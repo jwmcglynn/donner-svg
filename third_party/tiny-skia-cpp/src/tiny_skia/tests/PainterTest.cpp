@@ -6,6 +6,7 @@
 #include <limits>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include "tiny_skia/Color.h"
 #include "tiny_skia/Geom.h"
@@ -17,6 +18,7 @@
 #include "tiny_skia/Pixmap.h"
 #include "tiny_skia/Stroker.h"
 #include "tiny_skia/pipeline/Pipeline.h"
+#include "tiny_skia/shaders/Pattern.h"
 #include "tiny_skia/shaders/Shaders.h"
 
 namespace {
@@ -24,25 +26,28 @@ namespace {
 using tiny_skia::BlendMode;
 using tiny_skia::Color;
 using tiny_skia::ColorSpace;
-using tiny_skia::detail::DrawTiler;
 using tiny_skia::FillRule;
+using tiny_skia::FilterQuality;
 using tiny_skia::LineCap;
 using tiny_skia::LineJoin;
 using tiny_skia::Mask;
+using tiny_skia::MutablePixmapView;
 using tiny_skia::Paint;
 using tiny_skia::Path;
 using tiny_skia::PathBuilder;
 using tiny_skia::PathVerb;
 using tiny_skia::Pixmap;
-using tiny_skia::MutablePixmapView;
 using tiny_skia::PixmapPaint;
 using tiny_skia::PixmapView;
 using tiny_skia::Point;
+using tiny_skia::PremultipliedColorU8;
 using tiny_skia::Rect;
 using tiny_skia::ScreenIntRect;
+using tiny_skia::SpreadMode;
 using tiny_skia::Stroke;
 using tiny_skia::StrokeDash;
 using tiny_skia::Transform;
+using tiny_skia::detail::DrawTiler;
 
 // ---- Paint tests ----
 
@@ -1691,3 +1696,67 @@ TEST(LostPathTest, StrokeLimitsReportStrokesThatProduceNoPath) {
     EXPECT_FALSE(limits.exceeded);
   }
 }
+
+// ---- Repeated tiles of every width around a batch of 16 pixels ----
+
+class RepeatedTileTest : public ::testing::TestWithParam<std::uint32_t> {
+ protected:
+  static constexpr std::uint32_t kTileHeight = 3;
+  static constexpr std::uint32_t kWidth = 53;
+  static constexpr std::uint32_t kHeight = 2 * kTileHeight;
+
+  // Every pixel of the tile has its own color.
+  static PremultipliedColorU8 tileColor(std::uint32_t x, std::uint32_t y) {
+    return PremultipliedColorU8::fromRgbaUnchecked(static_cast<std::uint8_t>(10 * x + 1),
+                                                   static_cast<std::uint8_t>(80 * y + 1), 7, 255);
+  }
+
+  // Draws the tile over a whole picture whose first pixel is column `offset` of the tile.
+  static Pixmap draw(std::uint32_t tileWidth, std::uint32_t offset, BlendMode blendMode,
+                     const Mask* mask) {
+    auto tile = Pixmap::fromSize(tileWidth, kTileHeight).value();
+    for (std::uint32_t y = 0; y < kTileHeight; ++y) {
+      for (std::uint32_t x = 0; x < tileWidth; ++x) {
+        tile.pixels()[y * tileWidth + x] = tileColor(x, y);
+      }
+    }
+
+    Paint paint;
+    paint.blendMode = blendMode;
+    paint.shader = tiny_skia::Pattern(tile.view(), SpreadMode::Repeat, FilterQuality::Nearest, 1.0f,
+                                      Transform::fromTranslate(-static_cast<float>(offset), 0.0f));
+    auto pixmap = Pixmap::fromSize(kWidth, kHeight).value();
+    auto view = pixmap.mutableView();
+    tiny_skia::Painter::fillRect(view, Rect::fromXYWH(0.0f, 0.0f, kWidth, kHeight).value(), paint,
+                                 Transform::identity(), mask);
+    return pixmap;
+  }
+
+  static void expectRepeats(const Pixmap& pixmap, std::uint32_t tileWidth, std::uint32_t offset) {
+    std::vector<PremultipliedColorU8> expected;
+    for (std::uint32_t y = 0; y < kHeight; ++y) {
+      for (std::uint32_t x = 0; x < kWidth; ++x) {
+        expected.push_back(tileColor((x + offset) % tileWidth, y % kTileHeight));
+      }
+    }
+    EXPECT_THAT(pixmap.pixels(), ::testing::ElementsAreArray(expected))
+        << "The first pixel is column " << offset << " of the tile.";
+  }
+};
+
+TEST_P(RepeatedTileTest, IsSampledWithinItsRowThroughAMask) {
+  auto mask = Mask::fromSize(kWidth, kHeight).value();
+  std::ranges::fill(mask.data(), std::uint8_t{255});
+  for (std::uint32_t offset = 0; offset < GetParam(); ++offset) {
+    expectRepeats(draw(GetParam(), offset, BlendMode::SourceOver, &mask), GetParam(), offset);
+  }
+}
+
+TEST_P(RepeatedTileTest, IsSampledWithinItsRowWithoutAMask) {
+  for (std::uint32_t offset = 0; offset < GetParam(); ++offset) {
+    expectRepeats(draw(GetParam(), offset, BlendMode::Source, nullptr), GetParam(), offset);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(TileWidths, RepeatedTileTest,
+                         ::testing::Values(1u, 2u, 3u, 5u, 8u, 13u, 14u, 15u, 16u, 17u, 24u));

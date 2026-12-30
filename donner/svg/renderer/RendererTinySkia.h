@@ -435,6 +435,8 @@ private:
     Box2d bounds;
     /// Count of refusals for the masks when the clip was in place.
     std::uint64_t refusalsBefore = 0;
+    // INVARIANT: Present only when the clip charged one surface. The coverage is zero outside it.
+    std::optional<Box2d> reusablePixels;
   };
 
   struct SurfaceFrame {
@@ -603,6 +605,18 @@ private:
   /// `shape-rendering` turns it off.
   [[nodiscard]] bool shapeAntialias() const;
   [[nodiscard]] std::optional<tiny_skia::Mask> buildClipMask(const ResolvedClip& clip);
+  /// Limits the mask of a new clip to the clip that contains it, the last entry of `clipStack_`.
+  ///
+  /// @param clip New clip.
+  /// @param clipMask Mask of \p clip, which this function changes.
+  /// @param pixels Pixels of \p clipMask that the clip can cover.
+  /// @return Device rectangle that the mask now covers, or nullopt if it is not one rectangle.
+  [[nodiscard]] std::optional<Box2d> limitToOuterClip(const ResolvedClip& clip,
+                                                      tiny_skia::Mask& clipMask,
+                                                      const Box2d& pixels);
+  /// Takes a mask of this size from \ref reusableClipMasks_, or returns nothing if there is none.
+  [[nodiscard]] std::optional<tiny_skia::Mask> takeReusableClipMask(std::uint32_t width,
+                                                                    std::uint32_t height);
   /// Rasterize `FillPaint` and `StrokePaint` inputs across the filter region from the target
   /// element's resolved fill/stroke paint.
   void populateFilterPaintInputs(SurfaceFrame& frame, const FilterAdmission& admission);
@@ -748,6 +762,8 @@ private:
   std::optional<ClipMask> currentClipMask_;
   std::vector<std::optional<ClipMask>> clipStack_;
   std::vector<bool> clipRestoreStack_;
+  // INVARIANT: Each mask here is zero everywhere and holds one surface charged in the open frame.
+  std::vector<tiny_skia::Mask> reusableClipMasks_;
   bool clipMaskAllocationRejected_ = false;
   tiny_skia::Pixmap rejectedPixmap_;
   std::vector<SurfaceFrame> surfaceStack_;
