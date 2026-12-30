@@ -889,11 +889,14 @@ public:
                            SpanPatternKey(pattern, forStroke, SpanPatternSource::OwnReference))) {
       return;
     }
-    walk.patterns.push_back(SpanPatternPaint{
-        PaintResolvedReference{*resolved, elementRef.fallback,
-                               instantiateSpanPatternSubtree(styleEntity, dataEntity, branch),
-                               std::nullopt},
-        forStroke, SpanPatternSource::OwnReference});
+    auto subtree = instantiateSpanPatternSubtree(styleEntity, dataEntity, branch);
+    const bool refused =
+        !subtree && (isOffscreenTreeRefused(EntityHandle(registry_, styleEntity), branch) ||
+                     isOffscreenTreeRefused(EntityHandle(registry_, dataEntity), branch));
+    walk.patterns.push_back(
+        SpanPatternPaint{PaintResolvedReference{*resolved, elementRef.fallback, std::move(subtree),
+                                                std::nullopt, refused},
+                         forStroke, SpanPatternSource::OwnReference});
   }
 
   /// Records a `context-fill` or `context-stroke` pattern reference on a text span.
@@ -2081,14 +2084,26 @@ public:
     };
   }
 
-  std::optional<SubtreeInfo> instantiateOffscreenSubtree(EntityHandle shadowHostHandle,
-                                                         ShadowBranchType branchType) {
-    if (const auto* shared = shadowHostHandle.try_get<SharedPatternTreesComponent>()) {
-      if (const Entity host = shared->host(branchType); host != entt::null) {
-        shadowHostHandle = EntityHandle(registry_, host);
+  /// The trees of \p host, or for a shared pattern those of the instance that has it.
+  const ComputedShadowTreeComponent* offscreenTrees(EntityHandle host,
+                                                    ShadowBranchType branchType) const {
+    if (const auto* shared = host.try_get<SharedPatternTreesComponent>()) {
+      if (const Entity sharedHost = shared->host(branchType); sharedHost != entt::null) {
+        host = EntityHandle(*host.registry(), sharedHost);
       }
     }
-    const auto* computedShadowTree = shadowHostHandle.try_get<ComputedShadowTreeComponent>();
+    return host.try_get<ComputedShadowTreeComponent>();
+  }
+
+  /// Whether a limit refused the tree of \p host for \p branchType.
+  bool isOffscreenTreeRefused(EntityHandle host, ShadowBranchType branchType) const {
+    const auto* trees = offscreenTrees(host, branchType);
+    return trees && trees->isRefused(branchType);
+  }
+
+  std::optional<SubtreeInfo> instantiateOffscreenSubtree(EntityHandle shadowHostHandle,
+                                                         ShadowBranchType branchType) {
+    const auto* computedShadowTree = offscreenTrees(shadowHostHandle, branchType);
     if (!computedShadowTree) {
       return std::nullopt;
     }
@@ -2155,23 +2170,22 @@ public:
                      PaintServer(PaintServer::ContextStroke()), instance.worldFromEntityTransform);
   }
 
-  /// The shadow tree of the pattern \p patternElement for the paint of \p styleHandle. An instance
+  /// The element that has the tree of the pattern \p patternElement for \p styleHandle. An instance
   /// shares the tree of the element it shows if that element refers to the same pattern. Otherwise,
   /// for example if it inherits the paint from a `<use>`, it has a tree of its own, or in offscreen
   /// content shares one with other instances of the element.
-  std::optional<SubtreeInfo> instantiatePatternSubtree(EntityHandle styleHandle,
-                                                       ShadowBranchType branchType,
-                                                       Entity patternElement) {
+  EntityHandle patternTreeHost(EntityHandle styleHandle, ShadowBranchType branchType,
+                               Entity patternElement) const {
     if (const auto* shadow = styleHandle.try_get<ShadowEntityComponent>()) {
       const EntityHandle dataHandle(registry_, shadow->lightEntity);
       if (const auto* offscreen = dataHandle.try_get<OffscreenShadowTreeComponent>()) {
         const auto target = offscreen->branchTargetEntity(registry_, branchType);
         if (target && target->handle.entity() == patternElement) {
-          return instantiateOffscreenSubtree(dataHandle, branchType);
+          return dataHandle;
         }
       }
     }
-    return instantiateOffscreenSubtree(styleHandle, branchType);
+    return styleHandle;
   }
 
   ResolvedPaintServer resolvePatternReference(ShadowBranchType branchType, EntityHandle styleHandle,
@@ -2184,9 +2198,11 @@ public:
                           : ResolvedPaintServer(PaintServer::None());
     }
     activePatternElements_.insert(patternElement);
-    auto subtree = instantiatePatternSubtree(styleHandle, branchType, patternElement);
+    const EntityHandle treeHost = patternTreeHost(styleHandle, branchType, patternElement);
+    auto subtree = instantiateOffscreenSubtree(treeHost, branchType);
     activePatternElements_.erase(patternElement);
-    return PaintResolvedReference{resolvedRef, ref.fallback, std::move(subtree), std::nullopt};
+    return PaintResolvedReference{resolvedRef, ref.fallback, std::move(subtree), std::nullopt,
+                                  isOffscreenTreeRefused(treeHost, branchType)};
   }
 
   ResolvedPaintServer resolvePaint(ShadowBranchType branchType, EntityHandle styleHandle,
@@ -2539,6 +2555,12 @@ public:
 
     const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
     const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
+    if (computedShadow && computedShadow->isRefused(ShadowBranchType::OffscreenMask)) {
+      // INVARIANT: Keep a mask whose content was refused. An element without its mask would show
+      // what the mask hides.
+      return ResolvedMask{resolvedRef.value(), std::nullopt, MaskContentUnits::Default,
+                          /*contentRefused=*/true};
+    }
     if (!computedShadow ||
         !computedShadow->findOffscreenShadow(ShadowBranchType::OffscreenMask).has_value()) {
       return ResolvedMask{ResolvedReference{EntityHandle()}, std::nullopt,
@@ -2611,7 +2633,9 @@ public:
 
     const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
     const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
-    if (!computedShadow || !computedShadow->findOffscreenShadow(branchType).has_value()) {
+    const bool refused = computedShadow && computedShadow->isRefused(branchType);
+    if (!computedShadow ||
+        (!refused && !computedShadow->findOffscreenShadow(branchType).has_value())) {
       return ResolvedMarker{ResolvedReference{EntityHandle()}, std::nullopt, MarkerUnits::Default};
     }
 
@@ -2624,7 +2648,7 @@ public:
         resolvedRef.value(), std::move(subtree),
         PresentedMarkerComponent(*resolvedRef->handle.registry(), resolvedRef->handle.entity())
             ->markerUnits,
-        resolveMarkerLengths(dataHandle, resolvedRef->handle)};
+        resolveMarkerLengths(dataHandle, resolvedRef->handle), refused};
   }
 
 private:

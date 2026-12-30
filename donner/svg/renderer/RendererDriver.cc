@@ -54,6 +54,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowBranch.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
@@ -4414,6 +4415,10 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
     if (textFrameCache_->lostText) {
       recordLostContent();
     }
+  } else if (const auto* trees =
+                 instance.styleHandle(registry).try_get<components::ComputedShadowTreeComponent>();
+             trees && trees->isRefused(components::ShadowBranchType::Main)) {
+    recordLostContent();
   } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
@@ -4595,7 +4600,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     // (TightBoundsRotatedEllipseWithRotatingGradient).
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
-    const std::optional<std::size_t> filterStages = preparedFilterStageCount(entity);
+    const std::optional<std::size_t> filterStages = filterStageCountToDraw(entity);
     const std::size_t filterLayerCount = filterStages.value_or(0);
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
     const bool hasIsolatedLayer = pushRangeEntityIsolatedLayer(entity, style, filterHidesElement);
@@ -5518,7 +5523,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     }
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
-    const std::optional<std::size_t> filterStages = preparedFilterStageCount(entity);
+    const std::optional<std::size_t> filterStages = filterStageCountToDraw(entity);
     const std::size_t filterLayerCount = filterStages.value_or(0);
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
@@ -5670,7 +5675,7 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
     }
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
-    const std::optional<std::size_t> filterStages = preparedFilterStageCount(entity);
+    const std::optional<std::size_t> filterStages = filterStageCountToDraw(entity);
     const std::size_t filterLayerCount = filterStages.value_or(0);
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
@@ -6291,6 +6296,7 @@ int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
                          instance.worldFromEntityTransform, mc->maskContentUnits);
     }
     PushMaskWithColorSpace(renderer_, maskBounds, maskType, colorInterpolation);
+    recordRefusedContent(m->contentRefused);
 
     const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
     surfaceFromCanvasTransform_ = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
@@ -6396,6 +6402,24 @@ bool RendererDriver::admitPatternTile(const components::ComputedPatternComponent
   return !isEmpty;
 }
 
+void RendererDriver::recordRefusedContent(bool refused) {
+  if (refused) {
+    recordLostContent();
+  }
+}
+
+void RendererDriver::recordRefusedPattern(Registry& registry,
+                                          const components::RenderingInstanceComponent& instance,
+                                          const components::PaintResolvedReference& ref) {
+  // INVARIANT: The referenced document of an external use draws the paint, not the use itself.
+  if (!ref.contentRefused ||
+      instance.dataHandle(registry).all_of<components::ExternalUseComponent>()) {
+    return;
+  }
+  const auto* pattern = ref.reference.handle.try_get<components::ComputedPatternComponent>();
+  recordRefusedContent(pattern != nullptr && admitPatternTile(*pattern));
+}
+
 void RendererDriver::recordLostContent() {
   renderer_.recordLostContent();
 }
@@ -6483,6 +6507,7 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
                                    const components::PaintResolvedReference& refIn, bool forStroke,
                                    std::optional<std::uint64_t> spanSlot) {
   if (!refIn.subtreeInfo) {
+    recordRefusedPattern(registry, instance, refIn);
     return;
   }
 
@@ -6747,7 +6772,7 @@ std::optional<RendererDriver::ShownTextPatterns> RendererDriver::renderPaintPatt
       shownTextPatterns(registry, instance, drawsElement, shouldCancel);
   for (const bool forStroke : {false, true}) {
     const auto* ref = PatternReference(forStroke ? instance.resolvedStroke : instance.resolvedFill);
-    if (ref == nullptr || !ref->subtreeInfo) {
+    if (ref == nullptr || (!ref->subtreeInfo && !ref->contentRefused)) {
       continue;
     }
     if (shownByText ? shownByText->shown[static_cast<std::size_t>(forStroke)]
@@ -7123,6 +7148,8 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
     traverseRange(view, registry, marker.subtreeInfo->firstRenderedEntity,
                   marker.subtreeInfo->lastRenderedEntity);
     view.restore(savedPosition);
+  } else {
+    recordRefusedContent(marker.contentRefused);
   }
 
   if (needsClip) {
