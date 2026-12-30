@@ -64,7 +64,7 @@
         if (sourceBytes.length > maximumBytes) {
           throw new Error("Adobe Illustrator files must be no larger than 8 MiB.");
         }
-        session.pendingOpen = { handle: null };
+        session.pendingOpen = null;
         session.target = null;
         return { status: 0, name: file.name, sourceBytes };
       }
