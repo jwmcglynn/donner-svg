@@ -682,11 +682,12 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
   if (ShouldDeferUncachedExternal(fetchedOnlyCache, target.url)) {
     return;
   }
-  // Documents that are already loaded stay usable when another view of the file fails.
   if (DeferredImageStillBlocked(registry, entity, image.href)) {
     AttachNoImage(registry, entity, /*isRefused=*/true);
     return;
   }
+  // INVARIANT: Look for a loaded document before the failed URLs, or a view of a file that failed
+  // hides the other views of it.
   if (AttachCachedSubDocument(registry, entity, target)) {
     return;
   }
@@ -736,7 +737,8 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
                 VectorMap<std::string, size_t>* prechargedBytes = nullptr,
                 const ExternalFetchCache* fetchedOnlyCache = nullptr) {
   for (auto view = registry.view<ImageComponent>(); auto entity : view) {
-    // Secure-mode external references must not consult either the loader or a warmed cache.
+    // INVARIANT: Skip blocked references before the loader and the caches, or a document in secure
+    // mode shows external files.
     if (IsBlockedImageReference(&view.get<ImageComponent>(entity), allowExternalResources)) {
       continue;
     }
@@ -1869,9 +1871,6 @@ const LoadedImageComponent* ResourceManagerContext::getLoadedImageComponent(Enti
 
   ImageFailures{failedImageUrls_, refusedImageUrls_}.remember(target.url,
                                                               IsOverSizeLimit(imageResult));
-
-  // TODO(jwm): Plumb loading error out, and handle SvgImageContent once sub-document
-  // rendering is implemented.
   return nullptr;
 }
 

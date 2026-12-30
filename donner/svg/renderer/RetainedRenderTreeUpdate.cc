@@ -317,7 +317,8 @@ void AttachExternalUse(Registry& registry, Entity entity, const RcString& href,
     registry.emplace_or_replace<ExternalUseComponent>(entity, std::move(*subDocument),
                                                       ref.fragment());
   } else {
-    // A refused admission must not leave an earlier instance of the document drawing.
+    // INVARIANT: Remove the component if the document is not admitted, or an earlier instance of it
+    // is still drawn.
     registry.remove<ExternalUseComponent>(entity);
     if (resourceManager.isExternalSVGRefused(ref.documentUrl())) {
       registry.emplace<RefusedExternalUseComponent>(entity);

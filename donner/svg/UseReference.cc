@@ -94,7 +94,6 @@ void RetargetUseFromAttributes(EntityHandle handle) {
     return;
   }
 
-  // The next render attaches the new external instance to this use alone.
   components::LayoutSystem().invalidate(handle);
   handle.remove<components::ExternalUseComponent, components::RefusedExternalUseComponent>();
   handle.get_or_emplace<components::DirtyFlagsComponent>().mark(

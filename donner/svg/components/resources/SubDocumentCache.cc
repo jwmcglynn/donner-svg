@@ -105,7 +105,6 @@ bool SubDocumentCache::candidateFits(size_t entityCount, size_t payloadBytes) co
 std::optional<SVGDocumentHandle> SubDocumentCache::getOrParse(
     const RcString& resolvedUrl, const std::vector<uint8_t>& svgContent,
     const ParseCallback& parseCallback, ParseWarningSink& warningSink) {
-  // Check cache first.
   if (auto it = cache_.find(resolvedUrl); it != cache_.end()) {
     if (!acceptsCachedDocument(it->second)) {
       return std::nullopt;
@@ -123,7 +122,6 @@ std::optional<SVGDocumentHandle> SubDocumentCache::getOrParse(
     return std::nullopt;
   }
 
-  // Detect circular references.
   if (loading_.contains(resolvedUrl)) {
     ParseDiagnostic err;
     err.reason = "Circular SVG sub-document reference detected: " + std::string(resolvedUrl);
@@ -138,7 +136,6 @@ std::optional<SVGDocumentHandle> SubDocumentCache::getOrParse(
     return std::nullopt;
   }
 
-  // Mark as loading to guard against recursion.
   loading_.insert(resolvedUrl);
 
   ++securityStats_.parseAttempts;
