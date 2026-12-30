@@ -499,8 +499,8 @@ TEST(AiImportTest, SupportsAllColorSpacesAndFunctionTypes) {
   ASSERT_TRUE(res.has_value()) << res.error();
   EXPECT_THAT(res->svg, HasSubstr("fill=\"#ff0000\""));
   EXPECT_THAT(res->svg, HasSubstr("fill=\"#80ff80\""));
-  EXPECT_THAT(res->svg, HasSubstr("fill=\"#101010\""));
-  EXPECT_THAT(res->svg, HasSubstr("fill=\"#404040\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#474747\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#898989\""));
   EXPECT_THAT(res->svg, HasSubstr("fill=\"#0000ff\""));
   EXPECT_THAT(res->svg, HasSubstr("fill=\"#ff8800\""));
   EXPECT_THAT(res->svg, HasSubstr("fill=\"#80ff00\""));
@@ -680,6 +680,51 @@ TEST(AiImportTest, FixesType0InterpolationPsRoundMidPathCtmTextStateCsResetAndHa
   auto segRes = ConvertAiToSvg(ToBytes(pdf), segLimits);
   ASSERT_FALSE(segRes.has_value());
   EXPECT_EQ(segRes.error().code, AiImportErrorCode::LimitExceeded);
+}
+
+TEST(AiImportTest, UsesPaintTimeCtmForStrokeConvertsCalRgbAndResolvesIndirectPredictor) {
+  const std::string strokeContent =
+      "q 1 w 0 0 m 10 0 l 2 0 0 2 0 0 cm S Q\n"
+      "q 1 w 0 0 m 10 0 l 2 0 0 1 0 0 cm S Q\n"
+      "/CR cs 1 0 0 sc 0 0 10 10 re f\n"
+      "/CR cs 0 1 0 sc 10 0 10 10 re f\n";
+  const std::string plainStream = "0 0 5 5 re f";
+  std::vector<uint8_t> predicted;
+  const std::size_t cols = 4u;
+  for (std::size_t row = 0u; row < plainStream.size() / cols; ++row) {
+    predicted.push_back(2u);
+    for (std::size_t col = 0u; col < cols; ++col) {
+      const uint8_t cur = static_cast<uint8_t>(plainStream[row * cols + col]);
+      const uint8_t prev =
+          row == 0u ? 0u : static_cast<uint8_t>(plainStream[(row - 1u) * cols + col]);
+      predicted.push_back(static_cast<uint8_t>(cur - prev));
+    }
+  }
+  const auto compressed = ZlibCompress(predicted);
+  const std::string compressedStr(compressed.begin(), compressed.end());
+
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /ColorSpace << /CR 5 0 R >> >> /Contents [4 0 R 8 0 R] >>",
+      MakeStreamObj("", strokeContent),
+      "[/CalRGB << /WhitePoint [0.95047 1.0 1.08883] /Gamma [2.2 2.2 2.2] "
+      "/Matrix [0.35758 0.71516 0.11919 0.41246 0.21267 0.01933 0.18048 0.07217 0.95030] >>]",
+      "12",
+      "4",
+      MakeStreamObj("/Filter /FlateDecode /DecodeParms << /Predictor 6 0 R /Columns 7 0 R "
+                    "/Colors 1 /BitsPerComponent 8 >>",
+                    compressedStr),
+  });
+  auto res = ConvertAiToSvg(ToBytes(pdf));
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("d=\"M0 100 L10 100\" fill=\"none\" stroke=\"#000000\" "
+                                  "stroke-width=\"2\""));
+  EXPECT_THAT(res->svg, HasSubstr("d=\"M0 0 L5 0\" transform=\"matrix(2, 0, 0, -1, 0, 100)\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#00ff00\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#ff0000\""));
+  EXPECT_THAT(res->svg, HasSubstr("M0 100 L5 100 L5 95 L0 95 Z"));
 }
 
 }  // namespace

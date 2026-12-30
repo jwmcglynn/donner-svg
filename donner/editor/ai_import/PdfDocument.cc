@@ -486,22 +486,38 @@ std::optional<std::uint64_t> ReadBigEndianUint(std::span<const uint8_t> data, st
   return result;
 }
 
-void ReadOptionalPredictorInt(const PdfDict& dict, std::string_view key, int* out) {
-  if (const PdfValue* v = dict.find(key); v && v->asInt()) {
-    int narrowed = 0;
-    if (TryNarrowInt(*v->asInt(), &narrowed)) {
-      *out = narrowed;
-    }
+Expected<void, AiImportError> ReadOptionalPredictorInt(const PdfDocument& doc, const PdfDict& dict,
+                                                       std::string_view key, int* out) {
+  const PdfValue* v = dict.find(key);
+  if (v == nullptr) {
+    return {};
   }
+  auto resolved = doc.resolve(*v);
+  if (!resolved) {
+    return Unexpected(resolved.error());
+  }
+  int narrowed = 0;
+  if (resolved->asInt().has_value() && TryNarrowInt(*resolved->asInt(), &narrowed)) {
+    *out = narrowed;
+  }
+  return {};
 }
 
-PredictorParams ParsePredictorParams(const PdfDict& dict) {
+Expected<PredictorParams, AiImportError> ParsePredictorParams(const PdfDocument& doc,
+                                                              const PdfDict& dict) {
   PredictorParams params;
-  ReadOptionalPredictorInt(dict, "Predictor", &params.predictor);
-  ReadOptionalPredictorInt(dict, "Colors", &params.colors);
-  ReadOptionalPredictorInt(dict, "BitsPerComponent", &params.bitsPerComponent);
-  ReadOptionalPredictorInt(dict, "Columns", &params.columns);
-  ReadOptionalPredictorInt(dict, "EarlyChange", &params.earlyChange);
+  const std::pair<std::string_view, int*> kFields[] = {
+      {"Predictor", &params.predictor},
+      {"Colors", &params.colors},
+      {"BitsPerComponent", &params.bitsPerComponent},
+      {"Columns", &params.columns},
+      {"EarlyChange", &params.earlyChange},
+  };
+  for (const auto& [key, out] : kFields) {
+    if (auto ok = ReadOptionalPredictorInt(doc, dict, key, out); !ok) {
+      return Unexpected(ok.error());
+    }
+  }
   return params;
 }
 
@@ -640,7 +656,11 @@ Expected<void, AiImportError> ParseDecodeParms(const PdfDocument& doc, const Pdf
     return Unexpected(resolved.error());
   }
   if (const PdfDict* single = resolved->asDict()) {
-    (*filters)[0].params = ParsePredictorParams(*single);
+    auto params = ParsePredictorParams(doc, *single);
+    if (!params) {
+      return Unexpected(params.error());
+    }
+    (*filters)[0].params = *params;
     return {};
   }
   const PdfArray* arr = resolved->asArray();
@@ -651,7 +671,11 @@ Expected<void, AiImportError> ParseDecodeParms(const PdfDocument& doc, const Pdf
   for (std::size_t i = 0u; i < n; ++i) {
     auto r = doc.resolve(arr->items[i]);
     if (r && r->asDict() != nullptr) {
-      (*filters)[i].params = ParsePredictorParams(*r->asDict());
+      auto params = ParsePredictorParams(doc, *r->asDict());
+      if (!params) {
+        return Unexpected(params.error());
+      }
+      (*filters)[i].params = *params;
     }
   }
   return {};

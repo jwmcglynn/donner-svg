@@ -818,6 +818,31 @@ Expected<AiColorSpace, AiImportError> ParseIccBasedColorSpace(const PdfDocument&
   return AiColorSpace{.kind = AiColorSpaceKind::DeviceGray, .componentCount = 1u};
 }
 
+void ReadCalWhitePoint(const PdfDocument& doc, const PdfDict& dict, std::array<double, 3>* out) {
+  bool ok = true;
+  const auto wp = ReadNumberArray(doc, dict.find("WhitePoint"), &ok);
+  if (ok && wp.size() == 3u && std::isfinite(wp[0]) && std::isfinite(wp[1]) &&
+      std::isfinite(wp[2]) && wp[0] > 0.0 && wp[1] > 0.0 && wp[2] > 0.0) {
+    *out = {wp[0], wp[1], wp[2]};
+  }
+}
+
+void ReadCalMatrix(const PdfDocument& doc, const PdfDict& dict, std::array<double, 9>* out) {
+  bool ok = true;
+  const auto mat = ReadNumberArray(doc, dict.find("Matrix"), &ok);
+  if (!ok || mat.size() != 9u) {
+    return;
+  }
+  for (double entry : mat) {
+    if (!std::isfinite(entry)) {
+      return;
+    }
+  }
+  for (std::size_t i = 0u; i < 9u; ++i) {
+    (*out)[i] = mat[i];
+  }
+}
+
 Expected<AiColorSpace, AiImportError> ParseCalColorSpace(const PdfDocument& doc,
                                                          const PdfArray& arr, bool isRgb) {
   AiColorSpace cs{.kind = isRgb ? AiColorSpaceKind::CalRGB : AiColorSpaceKind::CalGray,
@@ -829,12 +854,14 @@ Expected<AiColorSpace, AiImportError> ParseCalColorSpace(const PdfDocument& doc,
   if (!dict || *dict == nullptr) {
     return cs;
   }
+  ReadCalWhitePoint(doc, **dict, &cs.whitePoint);
   if (!isRgb) {
     if (auto g = ResolveRequiredFiniteDouble(doc, **dict, "Gamma", "Invalid /Gamma")) {
       cs.gamma[0] = std::max(0.01, *g);
     }
     return cs;
   }
+  ReadCalMatrix(doc, **dict, &cs.calMatrix);
   bool ok = true;
   const auto gamma = ReadNumberArray(doc, (*dict)->find("Gamma"), &ok);
   if (ok && gamma.size() == 3u) {
@@ -1206,6 +1233,63 @@ Expected<int, AiImportError> ResolveFunctionType(const PdfDocument& doc, const P
   return static_cast<int>(*typeInt);
 }
 
+std::array<double, 3> Mul3x3(const std::array<double, 9>& m, const std::array<double, 3>& v) {
+  return {m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+          m[6] * v[0] + m[7] * v[1] + m[8] * v[2]};
+}
+
+double LinearToSrgb(double linear) {
+  const double c = Clamp01(linear);
+  return c <= 0.0031308 ? 12.92 * c : 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
+}
+
+RgbColor XyzToSrgb(const std::array<double, 3>& xyz, const std::array<double, 3>& whitePoint) {
+  constexpr std::array<double, 3> kD65 = {0.95047, 1.0, 1.08883};
+  constexpr std::array<double, 9> kBradford = {
+      0.8951000, 0.2664000, -0.1614000, -0.7502000, 1.7135000,
+      0.0367000, 0.0389000, -0.0685000, 1.0296000,
+  };
+  constexpr std::array<double, 9> kBradfordInv = {
+      0.9869929, -0.1470543, 0.1599627, 0.4323053, 0.5183603,
+      0.0492912, -0.0085287, 0.0400428, 0.9684867,
+  };
+  constexpr std::array<double, 9> kXyzToLinearSrgb = {
+      3.2404542, -1.5371385, -0.4985314, -0.9692660, 1.8760108,
+      0.0415560, 0.0556434,  -0.2040259, 1.0572252,
+  };
+  std::array<double, 3> adapted = xyz;
+  if (std::abs(whitePoint[0] - kD65[0]) > 1e-6 || std::abs(whitePoint[1] - kD65[1]) > 1e-6 ||
+      std::abs(whitePoint[2] - kD65[2]) > 1e-6) {
+    const std::array<double, 3> src = Mul3x3(kBradford, whitePoint);
+    const std::array<double, 3> dst = Mul3x3(kBradford, kD65);
+    const std::array<double, 3> lms = Mul3x3(kBradford, xyz);
+    if (std::abs(src[0]) > 1e-9 && std::abs(src[1]) > 1e-9 && std::abs(src[2]) > 1e-9) {
+      adapted = Mul3x3(kBradfordInv, {lms[0] * (dst[0] / src[0]), lms[1] * (dst[1] / src[1]),
+                                      lms[2] * (dst[2] / src[2])});
+    }
+  }
+  const std::array<double, 3> lin = Mul3x3(kXyzToLinearSrgb, adapted);
+  return ClampRgb(LinearToSrgb(lin[0]), LinearToSrgb(lin[1]), LinearToSrgb(lin[2]));
+}
+
+RgbColor EvaluateCalGray(const AiColorSpace& space, double a) {
+  // SPEC: PDF 32000-1 §8.6.5.2 maps CalGray through WhitePoint * A^G into CIE XYZ.
+  const double ag = std::pow(Clamp01(a), space.gamma[0]);
+  return XyzToSrgb({space.whitePoint[0] * ag, space.whitePoint[1] * ag, space.whitePoint[2] * ag},
+                   space.whitePoint);
+}
+
+RgbColor EvaluateCalRgb(const AiColorSpace& space, double a, double b, double c) {
+  // SPEC: PDF 32000-1 §8.6.5.3 stores /Matrix column-major as [XA YA ZA XB YB ZB XC YC ZC].
+  const double ag = std::pow(Clamp01(a), space.gamma[0]);
+  const double bg = std::pow(Clamp01(b), space.gamma[1]);
+  const double cg = std::pow(Clamp01(c), space.gamma[2]);
+  const auto& m = space.calMatrix;
+  return XyzToSrgb({m[0] * ag + m[3] * bg + m[6] * cg, m[1] * ag + m[4] * bg + m[7] * cg,
+                    m[2] * ag + m[5] * bg + m[8] * cg},
+                   space.whitePoint);
+}
+
 }  // namespace
 
 Expected<PdfFunction, AiImportError> PdfFunction::Parse(const PdfDocument& doc,
@@ -1296,12 +1380,9 @@ RgbColor EvaluateColor(const AiColorSpace& space, std::span<const double> compon
   };
   switch (space.kind) {
     case AiColorSpaceKind::DeviceGray: return GrayToRgb(at(0));
-    case AiColorSpaceKind::CalGray: return GrayToRgb(std::pow(Clamp01(at(0)), space.gamma[0]));
+    case AiColorSpaceKind::CalGray: return EvaluateCalGray(space, at(0));
     case AiColorSpaceKind::DeviceRGB: return ClampRgb(at(0), at(1), at(2));
-    case AiColorSpaceKind::CalRGB:
-      return ClampRgb(std::pow(Clamp01(at(0)), space.gamma[0]),
-                      std::pow(Clamp01(at(1)), space.gamma[1]),
-                      std::pow(Clamp01(at(2)), space.gamma[2]));
+    case AiColorSpaceKind::CalRGB: return EvaluateCalRgb(space, at(0), at(1), at(2));
     case AiColorSpaceKind::DeviceCMYK: return CmykToRgb(at(0), at(1), at(2), at(3));
     case AiColorSpaceKind::Separation:
     case AiColorSpaceKind::DeviceN: return EvaluateTintColor(space, components, limits);

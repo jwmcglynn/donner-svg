@@ -910,27 +910,68 @@ private:
     return res;
   }
 
+  static void EmitStoredPathInSvgRoot(XMLNode* node, const StreamCursorState& cursor) {
+    const Transform2d svgFromStored = cursor.pathHasUniformCtm ? cursor.pathCtm : Transform2d{};
+    node->setAttribute("d", BuildPathData(cursor.path, svgFromStored, cursor.pathHasUniformCtm));
+  }
+
+  static void EmitDirectPath(XMLNode* node, const StreamCursorState& cursor,
+                             const Transform2d& pathTransform, bool* foldTransformOut,
+                             double* uniformScaleOut) {
+    const bool fold = IsAxisAlignedUniformScale(pathTransform, uniformScaleOut);
+    *foldTransformOut = fold;
+    node->setAttribute("d", BuildPathData(cursor.path, pathTransform, fold));
+    if (!fold && !pathTransform.isIdentity()) {
+      node->setAttribute("transform", toSVGTransformString(pathTransform));
+    }
+  }
+
+  static void EmitTransformedStrokePath(XMLNode* node, const StreamCursorState& cursor) {
+    const Transform2d& paintSvgFromUser = cursor.state.svgFromUser;
+    const Transform2d userFromSvg = paintSvgFromUser.inverse();
+    if (!IsFiniteTransform(userFromSvg)) {
+      EmitStoredPathInSvgRoot(node, cursor);
+      return;
+    }
+    const Transform2d paintFromStored =
+        cursor.pathHasUniformCtm ? (cursor.pathCtm * userFromSvg) : userFromSvg;
+    node->setAttribute("d", BuildPathData(cursor.path, paintFromStored, true));
+    if (!paintSvgFromUser.isIdentity()) {
+      node->setAttribute("transform", toSVGTransformString(paintSvgFromUser));
+    }
+  }
+
+  static void EmitPathGeometry(XMLNode* node, const StreamCursorState& cursor, bool doStroke,
+                               bool* foldTransformOut, double* uniformScaleOut) {
+    const GraphicsState& state = cursor.state;
+    if (!doStroke) {
+      if (cursor.pathHasUniformCtm) {
+        EmitDirectPath(node, cursor, cursor.pathCtm, foldTransformOut, uniformScaleOut);
+      } else {
+        *foldTransformOut = false;
+        EmitStoredPathInSvgRoot(node, cursor);
+      }
+      return;
+    }
+    if (cursor.pathHasUniformCtm && TransformsEqual(cursor.pathCtm, state.svgFromUser)) {
+      EmitDirectPath(node, cursor, state.svgFromUser, foldTransformOut, uniformScaleOut);
+      return;
+    }
+    const bool fold = IsAxisAlignedUniformScale(state.svgFromUser, uniformScaleOut);
+    *foldTransformOut = fold;
+    if (fold) {
+      EmitStoredPathInSvgRoot(node, cursor);
+      return;
+    }
+    EmitTransformedStrokePath(node, cursor);
+  }
+
   void emitPath(const StreamCursorState& cursor, bool doFill, bool doStroke, bool evenOdd) {
     const GraphicsState& state = cursor.state;
-    const Transform2d pathTransform = cursor.pathHasUniformCtm ? cursor.pathCtm : state.svgFromUser;
-    double uniformScale = 1.0;
-    const bool foldTransform = IsAxisAlignedUniformScale(pathTransform, &uniformScale);
     XMLNode node = XMLNode::CreateElementNode(*xmlDoc_, "path");
-    if (cursor.pathHasUniformCtm) {
-      node.setAttribute("d", BuildPathData(cursor.path, pathTransform, foldTransform));
-      if (!foldTransform && !pathTransform.isIdentity()) {
-        node.setAttribute("transform", toSVGTransformString(pathTransform));
-      }
-    } else if (foldTransform) {
-      node.setAttribute("d", BuildPathData(cursor.path, Transform2d{}, false));
-    } else {
-      const Transform2d userFromSvg = state.svgFromUser.inverse();
-      node.setAttribute("d",
-                        BuildPathData(cursor.path, userFromSvg, IsFiniteTransform(userFromSvg)));
-      if (IsFiniteTransform(userFromSvg) && !state.svgFromUser.isIdentity()) {
-        node.setAttribute("transform", toSVGTransformString(state.svgFromUser));
-      }
-    }
+    double uniformScale = 1.0;
+    bool foldTransform = false;
+    EmitPathGeometry(&node, cursor, doStroke, &foldTransform, &uniformScale);
     if (doFill) {
       node.setAttribute("fill", state.fillColor.toHexString());
       if (evenOdd) {

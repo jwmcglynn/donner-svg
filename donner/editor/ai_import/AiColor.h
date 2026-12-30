@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <ostream>
@@ -115,13 +116,16 @@ inline std::ostream& operator<<(std::ostream& os, AiColorSpaceKind kind) {
 
 /// Parsed PDF color space with optional alternate space, tint transform, or lookup table.
 struct AiColorSpace {
-  AiColorSpaceKind kind = AiColorSpaceKind::DeviceGray;  //!< Resolved space kind.
-  std::size_t componentCount = 1u;                       //!< Number of input color operands.
-  std::vector<double> gamma = {1.0, 1.0, 1.0};           //!< Gamma for CalGray/CalRGB.
-  std::vector<PdfFunction> tintTransform;                //!< Optional tint function (size 0 or 1).
-  std::vector<AiColorSpace> alternate;                   //!< Base/alternate space (size 0 or 1).
-  int hival = 0;                                         //!< Max index for Indexed space.
-  std::vector<uint8_t> lookup;                           //!< Lookup table bytes for Indexed space.
+  AiColorSpaceKind kind = AiColorSpaceKind::DeviceGray;        //!< Resolved space kind.
+  std::size_t componentCount = 1u;                             //!< Number of input color operands.
+  std::vector<double> gamma = {1.0, 1.0, 1.0};                 //!< Gamma for CalGray/CalRGB.
+  std::array<double, 3> whitePoint = {0.95047, 1.0, 1.08883};  //!< CIE XYZ white point (D65).
+  std::array<double, 9> calMatrix = {1.0, 0.0, 0.0, 0.0, 1.0,  //!< CalRGB column-major XYZ
+                                     0.0, 0.0, 0.0, 1.0};      //!< matrix.
+  std::vector<PdfFunction> tintTransform;  //!< Optional tint function (size 0 or 1).
+  std::vector<AiColorSpace> alternate;     //!< Base/alternate space (size 0 or 1).
+  int hival = 0;                           //!< Max index for Indexed space.
+  std::vector<uint8_t> lookup;             //!< Lookup table bytes for Indexed space.
 };
 
 /// Resolve a PDF color-space specification (name, array, or indirect reference).
