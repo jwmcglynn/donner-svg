@@ -32,6 +32,7 @@
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/SVGWriter.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -42,6 +43,7 @@
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/common/RenderingInstanceView.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg::compositor {
 
@@ -1126,6 +1128,84 @@ TEST_F(CompositorGoldenTest, GroupScaleDragSettleRerasterUsesCurrentChildTransfo
       << "settle re-raster must vacate the red rect's pre-resize position";
 }
 
+/// A drag of a group that has a child with a transform of its own.
+struct GroupDragChildCase {
+  const char* name;            ///< Case name.
+  const char* childTransform;  ///< `transform` attribute of the child.
+  const char* childRect;       ///< Position and size attributes of the rect in the child.
+  const char* movedGroup;  ///< `transform` of the group after the drag; it starts at `scale(2)`.
+};
+
+class CompositorGroupDragChildTest : public CompositorGoldenTest,
+                                     public testing::WithParamInterface<GroupDragChildCase> {
+protected:
+  /// The document of the test case, with \p groupTransform on the group.
+  static SVGDocument ParseCase(std::string_view groupTransform) {
+    return parseDocument(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+        <rect width="200" height="100" fill="white"/>
+        <g id="group" transform=")svg" +
+                         std::string(groupTransform) + R"svg("><g transform=")svg" +
+                         GetParam().childTransform + R"svg("><rect fill="red" )svg" +
+                         GetParam().childRect + "/></g></g></svg>");
+  }
+};
+
+// A drag moves the cached picture of a promoted group and skips the document preparation. When the
+// layer is drawn again after the drag, its children must be at their new place. The reference is a
+// separate document, because preparing the composited one would repair the transforms under test.
+TEST_P(CompositorGroupDragChildTest, RedrawAfterGroupDragMatchesFullRender) {
+  SVGDocument movedDocument = ParseCase(GetParam().movedGroup);
+  auto movedGroup = movedDocument.querySelector("#group");
+  ASSERT_THAT(movedGroup, testing::Ne(std::nullopt));
+  Renderer referenceRenderer;
+  referenceRenderer.draw(movedDocument);
+
+  SVGDocument document = ParseCase("scale(2)");
+  auto group = document.querySelector("#group");
+  ASSERT_THAT(group, testing::Ne(std::nullopt));
+  const Entity entity = group->unsafeEntityHandle().entity();
+  CompositorController compositor(document, renderer_);
+  ASSERT_TRUE(compositor.promoteEntity(entity));
+  compositor.renderFrame(viewport_);
+  const CompositorLayer* layer = compositor.findLayerForTest(entity);
+  ASSERT_NE(layer, nullptr);
+  const uint64_t firstGeneration = layer->generation();
+
+  svg::internal::SetTransientElementTransform(*group,
+                                              movedGroup->cast<SVGGraphicsElement>().transform());
+  compositor.renderFrame(viewport_);
+  ASSERT_EQ(compositor.fastPathCountersForTesting().fastPathFrames, 1u)
+      << "the drag must take the path that skips the preparation";
+  layer = compositor.findLayerForTest(entity);
+  ASSERT_NE(layer, nullptr);
+  ASSERT_EQ(layer->generation(), firstGeneration) << "the drag must reuse the cached picture";
+
+  compositor.markPromotedLayerDirty(entity);
+  compositor.renderFrame(viewport_);
+  layer = compositor.findLayerForTest(entity);
+  ASSERT_NE(layer, nullptr);
+  ASSERT_NE(layer->generation(), firstGeneration) << "the layer must be drawn again";
+  editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                       std::string("group_drag_redrawn_") + GetParam().name,
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ChildTransforms, CompositorGroupDragChildTest,
+    testing::Values(GroupDragChildCase{"translated", "translate(20 5)",
+                                       R"(x="2" y="2" width="10" height="6")",
+                                       "translate(10 4) scale(2)"},
+                    GroupDragChildCase{"scaled", "scale(3)", R"(x="2" y="3" width="4" height="3")",
+                                       "translate(10 4) scale(2)"},
+                    GroupDragChildCase{"rotated", "translate(20 5) rotate(90)",
+                                       R"(x="2" y="-8" width="10" height="6")",
+                                       "translate(10 4) scale(2)"},
+                    GroupDragChildCase{"resized_group", "translate(20 5)",
+                                       R"(x="2" y="2" width="10" height="6")", "scale(4)"}),
+    [](const testing::TestParamInfo<GroupDragChildCase>& info) {
+      return std::string(info.param.name);
+    });
+
 /// A document whose `#target` reads `#ref` through one reference kind.
 struct IdRetargetCase {
   const char* name;  ///< Case name.
@@ -1370,60 +1450,6 @@ TEST_F(CompositorGoldenTest, IdEditThatHidesALayeredElementDuringADragDropsItsLa
         renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
         "id_edit_hides_layered_element_during_drag_" + std::to_string(frame),
         editor::tests::PixelmatchIdentityParams());
-  }
-}
-
-// The editor's structural writeback replaces the document with a reparsed one and remaps the
-// compositor's cached layers and tiles onto it. The ids the parser assigned are not edits, so the
-// unchanged layers survive the remap; an `id` edit made on the new document before its first frame
-// still reaches the frame, for static content, a promoted element and a mandatory filter layer.
-TEST_F(CompositorGoldenTest, IdEditAfterAStructuralRemapRedrawsTheReferencingElement) {
-  const char* kSource = R"svg(
-    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
-      <defs>
-        <clipPath id="a"><rect width="100" height="100"/></clipPath>
-        <clipPath id="b"><rect x="100" width="100" height="100"/></clipPath>
-        <filter id="f"><feOffset dx="12"/></filter>
-        <filter id="g"><feOffset dy="12"/></filter>
-      </defs>
-      <rect width="200" height="100" fill="white"/>
-      <rect id="clipped" width="200" height="60" fill="blue" clip-path="url(#a)"/>
-      <g id="glow" filter="url(#f)"><circle cx="60" cy="70" r="12" fill="orange"/></g>
-      <rect id="other" x="170" y="5" width="20" height="10" fill="green"/>
-    </svg>)svg";
-  for (const char* promoted : {"#other", "#clipped"}) {
-    SCOPED_TRACE(promoted);
-    SVGDocument document = parseDocument(kSource);
-    CompositorController compositor(document, renderer_);
-    ASSERT_EQ(
-        compositor.promoteEntity(document.querySelector(promoted)->unsafeEntityHandle().entity(),
-                                 InteractionHint::Selection),
-        CompositorController::PromoteResult::PromotedLayer);
-    compositor.renderFrame(viewport_);
-    compositor.renderFrame(viewport_);
-
-    SVGDocument reparsed = parseDocument(kSource);
-    EXPECT_FALSE(reparsed.unsafeRegistry().ctx().get<components::RenderTreeState>().hasChangedIds())
-        << "the ids a parse assigns are not edits";
-    const std::unordered_map<Entity, Entity> remap = BuildStructuralEntityRemap(document, reparsed);
-    ASSERT_FALSE(remap.empty());
-    document = std::move(reparsed);
-    ASSERT_TRUE(compositor.remapAfterStructuralReplace(remap));
-
-    document.querySelector("#a")->setId("old-a");
-    document.querySelector("#b")->setId("a");
-    document.querySelector("#f")->setId("old-f");
-    document.querySelector("#g")->setId("f");
-    for (int frame = 0; frame < 2; ++frame) {
-      compositor.renderFrame(viewport_);
-      svg::Renderer referenceRenderer;
-      RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
-      editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(),
-                                           referenceRenderer.takeSnapshot(),
-                                           std::string("id_edit_after_structural_remap_") +
-                                               (promoted + 1) + "_" + std::to_string(frame),
-                                           editor::tests::PixelmatchIdentityParams());
-    }
   }
 }
 
@@ -1820,7 +1846,7 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAPaintOfATextPseudoElementRedrawsT
             << "an unrelated promoted layer must not be drawn again";
         const RendererBitmap composited = renderer_.takeSnapshot();
 
-        SVGDocument fresh = parseDocument(document.source());
+        SVGDocument fresh = parseDocument(WriteSvg(document).value());
         svg::Renderer referenceRenderer;
         RendererDriver(referenceRenderer).draw(fresh, viewport_, Transform2d());
         const RendererBitmap reference = referenceRenderer.takeSnapshot();
@@ -3030,12 +3056,12 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
 
   struct StylePathEditCase {
     const char* name;
-    void (*apply)(SVGDocument& document);
+    void (*apply)(source::SourceView& view);
   };
   const std::array<StylePathEditCase, 3> cases = {{
       {"style_text_content_edit",
-       [](SVGDocument& d) {
-         auto style = d.querySelector("#s");
+       [](source::SourceView& view) {
+         auto style = view.document().querySelector("#s");
          ASSERT_THAT(style, testing::Optional(testing::_));
          style->cast<SVGStyleElement>().setTextContent(R"(
            #tp { d: "M 10 80 Q 100 10 190 80"; }
@@ -3043,47 +3069,55 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
          )");
        }},
       {"style_xml_source_edit_narrowed",
-       [](SVGDocument& d) {
-         const std::string source(d.source());
+       [](source::SourceView& view) {
+         const std::string source(view.sourceText());
          constexpr std::string_view kOldRules =
              "#tp { d: \"M 10 80 L 190 80\"; }\n        #plain { d: \"M 10 20 L 190 20\"; }";
          const std::size_t start = source.find(kOldRules);
          ASSERT_THAT(start, testing::Ne(std::string::npos));
-         const auto edit = d.applySourceEdit(xml::XMLEditIntent{
-             .range = SourceRange{FileOffset::Offset(start),
-                                  FileOffset::Offset(start + kOldRules.size())},
+         const source::SourceEditResult edit = view.applyEdit(source::SourceEdit{
+             .start = start,
+             .end = start + kOldRules.size(),
              .replacement = "#tp { d: \"M 10 80 Q 100 10 190 80\"; }\n        "
                             "#plain { d: \"M 10 40 L 190 10\"; }",
-             .sourceVersion = d.sourceVersion(),
+             .expectedVersion = view.sourceVersion(),
          });
-         ASSERT_THAT(edit.applied, testing::IsTrue());
+         ASSERT_THAT(edit.accepted, testing::IsTrue());
          ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
        }},
       {"style_xml_source_edit_full_rebuild",
-       [](SVGDocument& d) {
-         const std::string source(d.source());
+       [](source::SourceView& view) {
+         const std::string source(view.sourceText());
          constexpr std::string_view kOldRules =
              "#tp { d: \"M 10 80 L 190 80\"; }\n        #plain { d: \"M 10 20 L 190 20\"; }";
          const std::size_t start = source.find(kOldRules);
          ASSERT_THAT(start, testing::Ne(std::string::npos));
-         const auto edit = d.applySourceEdit(xml::XMLEditIntent{
-             .range = SourceRange{FileOffset::Offset(start),
-                                  FileOffset::Offset(start + kOldRules.size())},
+         const source::SourceEditResult edit = view.applyEdit(source::SourceEdit{
+             .start = start,
+             .end = start + kOldRules.size(),
              .replacement = "text { letter-spacing: 0px; }\n        "
                             "#tp { d: \"M 10 80 Q 100 10 190 80\"; }\n        "
                             "#plain { d: \"M 10 40 L 190 10\"; }",
-             .sourceVersion = d.sourceVersion(),
+             .expectedVersion = view.sourceVersion(),
          });
-         ASSERT_THAT(edit.applied, testing::IsTrue());
+         ASSERT_THAT(edit.accepted, testing::IsTrue());
          ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
        }},
   }};
+
+  const auto openView = [](std::string_view svg) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = source::SourceView::Open(svg, warnings);
+    EXPECT_FALSE(parsed.hasError()) << (parsed.hasError() ? parsed.error().reason.str() : "");
+    return std::move(parsed).result();
+  };
 
   for (const StylePathEditCase& testCase : cases) {
     SCOPED_TRACE(testCase.name);
     // 1. Retained plain renderer with cached text geometry warmed before the edit.
     {
-      SVGDocument document = parseDocument(kInitialSource);
+      source::SourceView view = openView(kInitialSource);
+      SVGDocument& document = view.document();
       RendererDriver driver(renderer_);
       driver.draw(document);
       const RendererBitmap before = renderer_.takeSnapshot();
@@ -3092,12 +3126,13 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
       EXPECT_THAT(labelBefore->cast<SVGTextContentElement>().getComputedTextLength(),
                   testing::Gt(0.0));
 
-      testCase.apply(document);
+      testCase.apply(view);
       driver.draw(document);
       const RendererBitmap updated = renderer_.takeSnapshot();
 
-      SVGDocument freshDocument = parseDocument(kInitialSource);
-      testCase.apply(freshDocument);
+      source::SourceView freshView = openView(kInitialSource);
+      SVGDocument& freshDocument = freshView.document();
+      testCase.apply(freshView);
       RendererDriver freshDriver(renderer_);
       freshDriver.draw(freshDocument);
       const RendererBitmap reference = renderer_.takeSnapshot();
@@ -3117,7 +3152,8 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
     }
     // 2. Compositor with another element promoted and cached text geometry warmed before the edit.
     {
-      SVGDocument document = parseDocument(kInitialSource);
+      source::SourceView view = openView(kInitialSource);
+      SVGDocument& document = view.document();
       CompositorController compositor(document, renderer_);
       auto other = document.querySelector("#other");
       ASSERT_THAT(other, testing::Optional(testing::_));
@@ -3131,12 +3167,13 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
       EXPECT_THAT(labelBefore->cast<SVGTextContentElement>().getComputedTextLength(),
                   testing::Gt(0.0));
 
-      testCase.apply(document);
+      testCase.apply(view);
       compositor.renderFrame(viewport_);
       const RendererBitmap composited = renderer_.takeSnapshot();
 
-      SVGDocument freshDocument = parseDocument(kInitialSource);
-      testCase.apply(freshDocument);
+      source::SourceView freshView = openView(kInitialSource);
+      SVGDocument& freshDocument = freshView.document();
+      testCase.apply(freshView);
       CompositorController freshCompositor(freshDocument, renderer_);
       auto freshOther = freshDocument.querySelector("#other");
       ASSERT_THAT(freshOther, testing::Optional(testing::_));
@@ -8250,163 +8287,6 @@ TEST_F(CompositorGoldenTest, ResetAllLayersAfterPromoteDoesNotCrash) {
   compositor.renderFrame(viewport_);
 }
 
-// Identity-remap baseline for `remapAfterStructuralReplace`: every old
-// entity maps to itself (trivial map). This exercises the remap plumbing
-// - hint re-emplacement, layer id rewrite, detector rebuild, resolver
-// re-run - without needing two documents. If this regresses, the full
-// cross-document remap test below is guaranteed to regress too, so
-// start here when debugging.
-TEST_F(CompositorGoldenTest, RemapAfterStructuralReplaceIdentityPreservesCaches) {
-  SVGDocument document = parseDocument(R"svg(
-<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
-  <defs><filter id="blur"><feGaussianBlur in="SourceGraphic" stdDeviation="3"/></filter></defs>
-  <rect width="200" height="100" fill="white"/>
-  <g id="glow" filter="url(#blur)"><circle cx="150" cy="50" r="20" fill="yellow"/></g>
-  <rect id="target" x="10" y="10" width="50" height="50" fill="red"/>
-</svg>
-  )svg");
-
-  auto target = document.querySelector("#target");
-  auto glow = document.querySelector("#glow");
-  ASSERT_TRUE(target.has_value());
-  ASSERT_TRUE(glow.has_value());
-
-  CompositorController compositor(document, renderer_);
-  compositor.setSkipMainComposeDuringSplit(true);
-
-  ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
-  compositor.renderFrame(viewport_);
-  // Drive a few drag frames so every cache is warm.
-  for (int i = 1; i <= 3; ++i) {
-    target->cast<SVGGraphicsElement>().setTransform(
-        Transform2d::Translate(Vector2d(static_cast<double>(i) * 2.0, 0.0)));
-    compositor.renderFrame(viewport_);
-  }
-
-  const uint8_t* glowBitmapBefore =
-      compositor.layerBitmapOf(glow->unsafeEntityHandle().entity()).pixels.data();
-  const uint8_t* targetBitmapBefore =
-      compositor.layerBitmapOf(target->unsafeEntityHandle().entity()).pixels.data();
-
-  // Build an identity remap: every entity in the registry maps to itself.
-  // Walk the whole registry so we don't miss ancillary entities.
-  std::unordered_map<Entity, Entity> identityRemap;
-  auto& registry = document.registry();
-  for (auto entity : registry.view<components::RenderingInstanceComponent>()) {
-    identityRemap[entity] = entity;
-  }
-
-  ASSERT_TRUE(compositor.remapAfterStructuralReplace(identityRemap))
-      << "identity remap must succeed - every required entity is present";
-
-  // Cached bitmaps should be preserved (same `.pixels.data()` pointer).
-  EXPECT_EQ(compositor.layerBitmapOf(glow->unsafeEntityHandle().entity()).pixels.data(),
-            glowBitmapBefore)
-      << "glow filter-layer bitmap was reallocated during identity remap - cache lost";
-  EXPECT_EQ(compositor.layerBitmapOf(target->unsafeEntityHandle().entity()).pixels.data(),
-            targetBitmapBefore)
-      << "drag-target bitmap was reallocated during identity remap - cache lost";
-
-  // Next render must stay on the steady-state fast path.
-  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(10.0, 0.0)));
-  compositor.renderFrame(viewport_);
-
-  EXPECT_EQ(compositor.layerBitmapOf(glow->unsafeEntityHandle().entity()).pixels.data(),
-            glowBitmapBefore)
-      << "glow bitmap was reallocated on the post-remap drag frame - fast path broke";
-}
-
-// Structural remap sanity: reparse the SAME bytes, build a remap between
-// the two resulting documents, and assert every element is accounted for.
-// The trees must be byte-identical so the remap covers every entity with
-// RIC.
-TEST_F(CompositorGoldenTest, BuildStructuralEntityRemapIdenticalTrees) {
-  const char* kSource = R"svg(
-<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
-  <defs><filter id="blur"><feGaussianBlur in="SourceGraphic" stdDeviation="3"/></filter></defs>
-  <rect width="200" height="100" fill="white"/>
-  <g id="glow" filter="url(#blur)"><circle cx="150" cy="50" r="20" fill="yellow"/></g>
-  <rect id="target" x="10" y="10" width="50" height="50" fill="red"/>
-</svg>
-  )svg";
-  SVGDocument docA = parseDocument(kSource);
-  SVGDocument docB = parseDocument(kSource);
-
-  const auto remap = BuildStructuralEntityRemap(docA, docB);
-  EXPECT_FALSE(remap.empty())
-      << "BuildStructuralEntityRemap returned empty for byte-identical documents";
-
-  // Same-doc trivial lookup: every element should have a remap entry.
-  auto targetInA = docA.querySelector("#target");
-  auto targetInB = docB.querySelector("#target");
-  ASSERT_TRUE(targetInA.has_value());
-  ASSERT_TRUE(targetInB.has_value());
-  const Entity oldTarget = targetInA->unsafeEntityHandle().entity();
-  ASSERT_TRUE(remap.contains(oldTarget)) << "#target is missing from remap";
-  EXPECT_EQ(remap.at(oldTarget), targetInB->unsafeEntityHandle().entity())
-      << "#target in docA doesn't map to #target in docB";
-}
-
-// Mismatched tree shape (docA has a rect, docB doesn't) → remap is empty
-// and the compositor must fall back to `resetAllLayers`.
-TEST_F(CompositorGoldenTest, BuildStructuralEntityRemapMismatchReturnsEmpty) {
-  SVGDocument docA = parseDocument(R"svg(
-<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-  <rect width="50" height="50" fill="red"/>
-  <rect width="50" height="50" fill="blue"/>
-</svg>
-  )svg");
-  SVGDocument docB = parseDocument(R"svg(
-<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-  <rect width="50" height="50" fill="red"/>
-</svg>
-  )svg");
-
-  const auto remap = BuildStructuralEntityRemap(docA, docB);
-  EXPECT_TRUE(remap.empty()) << "remap must be empty when child counts differ";
-}
-
-// Mismatched `id` → empty remap.
-TEST_F(CompositorGoldenTest, BuildStructuralEntityRemapIdChangeReturnsEmpty) {
-  SVGDocument docA = parseDocument(R"svg(
-<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-  <rect id="a" width="50" height="50" fill="red"/>
-</svg>
-  )svg");
-  SVGDocument docB = parseDocument(R"svg(
-<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-  <rect id="b" width="50" height="50" fill="red"/>
-</svg>
-  )svg");
-
-  const auto remap = BuildStructuralEntityRemap(docA, docB);
-  EXPECT_TRUE(remap.empty()) << "id rename must break structural equivalence";
-}
-
-// Transform-attribute-only change → remap IS valid. This mirrors the
-// drag-end writeback case: the source text changes only in `transform`
-// attribute values; structurally the tree is unchanged.
-TEST_F(CompositorGoldenTest, BuildStructuralEntityRemapIgnoresAttributeValueChanges) {
-  SVGDocument docA = parseDocument(R"svg(
-<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-  <rect id="drag" x="10" y="10" width="40" height="40" fill="red" transform="translate(0,0)"/>
-</svg>
-  )svg");
-  SVGDocument docB = parseDocument(R"svg(
-<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-  <rect id="drag" x="10" y="10" width="40" height="40" fill="red" transform="translate(30,0)"/>
-</svg>
-  )svg");
-
-  const auto remap = BuildStructuralEntityRemap(docA, docB);
-  EXPECT_FALSE(remap.empty())
-      << "attribute-value-only change must leave the structural remap intact";
-  auto dragA = docA.querySelector("#drag");
-  auto dragB = docB.querySelector("#drag");
-  ASSERT_TRUE(dragA.has_value() && dragB.has_value());
-  EXPECT_EQ(remap.at(dragA->unsafeEntityHandle().entity()), dragB->unsafeEntityHandle().entity());
-}
-
 // Incremental GL-upload discipline: on the first click-to-drag after
 // a cold render of the splash, the editor should observe AT MOST 3
 // compositor tiles advance their `generation` counter - the two halves
@@ -10021,7 +9901,7 @@ TEST_F(CompositorGoldenTest, CachedLayerChildScaleViaSetAttributeMatchesFreshRen
   compositor.renderFrame(viewport);
   const RendererBitmap composited = renderer_.takeSnapshot();
 
-  SVGDocument fresh = parseDocument(document.source());
+  SVGDocument fresh = parseDocument(WriteSvg(document).value());
   fresh.setCanvasSize(48, 48);
   svg::Renderer referenceRenderer;
   RendererDriver(referenceRenderer).draw(fresh, viewport, Transform2d());
@@ -10095,7 +9975,7 @@ TEST_F(CompositorGoldenTest, SettledFractionalTranslationMatchesFreshRender) {
     compositor.renderFrame(viewport);
     const RendererBitmap composited = caseRenderer.takeSnapshot();
 
-    SVGDocument fresh = parseDocument(document.source());
+    SVGDocument fresh = parseDocument(WriteSvg(document).value());
     fresh.setCanvasSize(48, 48);
     svg::Renderer referenceRenderer;
     RendererDriver(referenceRenderer).draw(fresh, viewport, Transform2d());
@@ -10129,7 +10009,7 @@ TEST_F(CompositorGoldenTest, SettledFractionalTranslationMatchesFreshRender) {
     EXPECT_GT(compositor.fastPathCountersForTesting().fastPathFrames, fastBefore);
     const RendererBitmap composited = caseRenderer.takeSnapshot();
 
-    SVGDocument fresh = parseDocument(document.source());
+    SVGDocument fresh = parseDocument(WriteSvg(document).value());
     fresh.setCanvasSize(48, 48);
     svg::Renderer referenceRenderer;
     RendererDriver(referenceRenderer).draw(fresh, viewport, Transform2d());

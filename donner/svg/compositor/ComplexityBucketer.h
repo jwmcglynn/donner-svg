@@ -143,21 +143,6 @@ public:
     bucketHints_.clear();
   }
 
-  /// Rebuild the bucket hint set against a new entity space after a
-  /// structurally-identical `setDocument`. Mirror of `MandatoryHint
-  /// Detector::rebuildForReplacedDocument` - release the stale hints
-  /// without touching the old entity ids, then run `reconcile` on the
-  /// new registry. Because the bucketer's decisions are a pure function
-  /// of the render-tree shape + complexity costs, a structurally-equal
-  /// document produces the identical bucket set keyed on the new ids.
-  void rebuildForReplacedDocument(Registry& newRegistry) {
-    for (auto& [entity, hint] : bucketHints_) {
-      hint.release();
-    }
-    bucketHints_.clear();
-    reconcile(newRegistry);
-  }
-
   /// Statistics from the most recent bucket reconciliation.
   [[nodiscard]] const ComplexityBucketerStats& stats() const { return stats_; }
 

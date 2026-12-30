@@ -5,14 +5,17 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::Eq;
@@ -35,6 +38,13 @@ SVGDocument Parse(std::string_view contents) {
   return std::move(result).result();
 }
 
+/// Like \ref Parse, with a view of the source.
+source::SourceView OpenView(std::string_view contents) {
+  Expected<source::SourceView, DomError> view = source::SourceView::Attach(Parse(contents));
+  EXPECT_TRUE(view.has_value()) << view.error().message;
+  return std::move(*view);
+}
+
 SVGScriptElement Script(const SVGDocument& document) {
   return SVGDocument(document).querySelector("script").value().cast<SVGScriptElement>();
 }
@@ -47,22 +57,51 @@ TEST(SVGScriptElementTests, KeepsItsText) {
   EXPECT_THAT(Script(document).textContent(), Eq("a = 1;if (a < 2 && a) {}"));
 }
 
+TEST(SVGScriptElementTests, KeepsTheLineBreaksAroundCData) {
+  const SVGDocument document = Parse("<script>\n<![CDATA[a()]]>\n</script>");
+  EXPECT_THAT(Script(document).textContent(), Eq("\na()\n"));
+}
+
 TEST(SVGScriptElementTests, SetTextContentEditsTheSource) {
-  SVGDocument document = Parse("<script>old()</script>");
+  source::SourceView view = OpenView("<script>old()</script>");
+  SVGDocument& document = view.document();
   EXPECT_THAT(Script(document).setTextContent("a < b"), Succeeds());
   EXPECT_THAT(Script(document).textContent(), Eq("a < b"));
-  EXPECT_THAT(document.source(), testing::HasSubstr("<script>a &lt; b</script>"));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("<script>a &lt; b</script>"));
 }
 
 TEST(SVGScriptElementTests, CreatedElementIsWrittenWithItsText) {
-  SVGDocument document = Parse("<g/>");
+  source::SourceView view = OpenView("<g/>");
+  SVGDocument& document = view.document();
   SVGScriptElement script = SVGScriptElement::Create(document);
   EXPECT_THAT(script.textContent(), Eq(""));
   EXPECT_THAT(script.setTextContent("run()"), Succeeds());
   document.svgElement().appendChild(script);
 
   EXPECT_THAT(Script(document).textContent(), Eq("run()"));
-  EXPECT_THAT(document.source(), testing::HasSubstr("<script>run()</script>"));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("<script>run()</script>"));
+}
+
+TEST(SVGScriptElementTests, SourceEditChangesTheText) {
+  source::SourceView view = OpenView("<script>old()</script>");
+  const SVGScriptElement script = Script(view.document());
+  const std::size_t start = view.sourceText().find("old");
+  EXPECT_TRUE(
+      view.applyEdit(source::SourceEdit{.start = start, .end = start + 3, .replacement = "new"})
+          .accepted);
+  EXPECT_THAT(script.textContent(), Eq("new()"));
+}
+
+TEST(SVGScriptElementTests, RemovingCDataKeepsTheLineBreaksWithAndWithoutAView) {
+  constexpr std::string_view kSource = "<script>\n  <![CDATA[a()]]>\n</script>";
+  const auto removeCData = [](SVGDocument& document) {
+    xml::XMLNode::TryCast(Script(document).entityHandle())->firstChild()->nextSibling()->remove();
+    return Script(document).textContent();
+  };
+  SVGDocument document = Parse(kSource);
+  EXPECT_THAT(removeCData(document), Eq("\n  \n"));
+  source::SourceView view = OpenView(kSource);
+  EXPECT_THAT(removeCData(view.document()), Eq("\n  \n"));
 }
 
 TEST(SVGScriptElementTests, CloneHasTheText) {

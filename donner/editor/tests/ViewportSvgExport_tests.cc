@@ -27,6 +27,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 namespace {
@@ -60,9 +61,10 @@ constexpr std::string_view kExternalResourceSvg =
     "width=\"100\" height=\"100\"/>\n"
     "</svg>\n";
 
-SVGDocument ParseOrDie(std::string_view source) {
+svg::source::SourceView ParseOrDie(std::string_view source) {
   ParseWarningSink warningSink = ParseWarningSink::Disabled();
-  ParseResult<SVGDocument> parseResult = SVGParser::ParseSVG(source, warningSink);
+  ParseResult<svg::source::SourceView> parseResult =
+      svg::source::SourceView::Open(source, warningSink);
   EXPECT_FALSE(parseResult.hasError())
       << "Parse error: " << (parseResult.hasError() ? parseResult.error() : ParseDiagnostic{});
   return std::move(parseResult).result();
@@ -102,7 +104,7 @@ testing::AssertionResult ReparsesCleanly(std::string_view exported) {
 }
 
 TEST(ViewportSvgExportTest, ViewBoxMatchesScreenToDocumentOfRenderPaneRect) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
 
   // zoom=2, panScreen=(0,0), panDoc=(10,20):
   //   screenToDocument(p) = (10,20) + p/2.
@@ -132,7 +134,7 @@ TEST(ViewportSvgExportTest, ViewBoxMatchesScreenToDocumentOfRenderPaneRect) {
 
 // Exported numbers use the classic locale whatever the global C++ locale is.
 TEST(ViewportSvgExportTest, ExportedNumbersIgnoreTheGlobalLocale) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1500.5\" height=\"400\" "
       "viewBox=\"0 0 1500.5 400\"><rect width=\"1500.5\" height=\"400\"/></svg>");
   const ViewportState viewport =
@@ -153,7 +155,7 @@ TEST(ViewportSvgExportTest, ExportedNumbersIgnoreTheGlobalLocale) {
 }
 
 TEST(ViewportSvgExportTest, FullyVisibleDocumentKeepsOriginalBoundsAndDimensions) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"800\" height=\"400\" "
       "viewBox=\"10 20 400 200\"><rect x=\"10\" y=\"20\" width=\"400\" height=\"200\"/>"
       "</svg>");
@@ -171,7 +173,7 @@ TEST(ViewportSvgExportTest, FullyVisibleDocumentKeepsOriginalBoundsAndDimensions
 }
 
 TEST(ViewportSvgExportTest, PartialViewportOnlyExportsOriginalDocumentIntersection) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"800\" height=\"400\" "
       "viewBox=\"10 20 400 200\"><rect x=\"10\" y=\"20\" width=\"400\" height=\"200\"/>"
       "</svg>");
@@ -189,7 +191,7 @@ TEST(ViewportSvgExportTest, PartialViewportOnlyExportsOriginalDocumentIntersecti
 }
 
 TEST(ViewportSvgExportTest, ViewBoxlessRootUsesCurrentIntrinsicBoundsOverStaleViewportCache) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\">"
       "<rect width=\"200\" height=\"100\" fill=\"red\"/></svg>");
   ViewportState viewport = IdentityViewport();
@@ -203,7 +205,7 @@ TEST(ViewportSvgExportTest, ViewBoxlessRootUsesCurrentIntrinsicBoundsOverStaleVi
 }
 
 TEST(ViewportSvgExportTest, TinyPositiveCropRetainsNonzeroDimensions) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\" "
       "viewBox=\"0 0 1000000000 1000000000\"/>");
   const ViewportState viewport =
@@ -220,7 +222,7 @@ TEST(ViewportSvgExportTest, TinyPositiveCropRetainsNonzeroDimensions) {
 }
 
 TEST(ViewportSvgExportTest, RejectsFiniteSourceDimensionsWhoseExportScaleOverflows) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1e200\" height=\"1\" "
       "viewBox=\"0 0 1e-200 1\" preserveAspectRatio=\"none\"/>");
   const ViewportState viewport = IdentityViewport();
@@ -231,7 +233,7 @@ TEST(ViewportSvgExportTest, RejectsFiniteSourceDimensionsWhoseExportScaleOverflo
 }
 
 TEST(ViewportSvgExportTest, ViewportOutsideDocumentHasNoExportableRegion) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport =
       MakeViewport(/*zoom=*/1.0, /*panDocPoint=*/Vector2d(700.0, 700.0),
                    /*panScreenPoint=*/Vector2d(0.0, 0.0),
@@ -247,7 +249,7 @@ TEST(ViewportSvgExportTest, ViewportOutsideDocumentHasNoExportableRegion) {
 TEST(ViewportSvgExportTest, RootViewBoxWithZeroSizeIsRefused) {
   for (const std::string_view viewBox : {"0 0 0 0", "0 0 0 100", "0 0 100 0"}) {
     SCOPED_TRACE(viewBox);
-    const SVGDocument doc = ParseOrDie(
+    const svg::source::SourceView doc = ParseOrDie(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" "
         "viewBox=\"" +
         std::string(viewBox) + "\"><rect width=\"100\" height=\"100\"/></svg>");
@@ -269,7 +271,7 @@ TEST(ViewportSvgExportTest, RootIdWithDoubleHyphenSanitizedInComment) {
       "xmlns=\"http://www.w3.org/2000/svg\">\n"
       "  <rect x=\"10\" y=\"20\" width=\"100\" height=\"50\" fill=\"red\"/>\n"
       "</svg>\n";
-  const SVGDocument doc = ParseOrDie(kDoubleHyphenIdSvg);
+  const svg::source::SourceView doc = ParseOrDie(kDoubleHyphenIdSvg);
 
   ViewportExportOptions options;
   const Result<std::string, std::string> result = ExportViewportAsSvg(
@@ -289,7 +291,7 @@ TEST(ViewportSvgExportTest, RootIdWithDoubleHyphenSanitizedInComment) {
 }
 
 TEST(ViewportSvgExportTest, ContentIsClippedToViewportRect) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport =
       MakeViewport(/*zoom=*/1.0, /*panDocPoint=*/Vector2d(0.0, 0.0),
                    /*panScreenPoint=*/Vector2d(0.0, 0.0),
@@ -324,7 +326,7 @@ TEST(ViewportSvgExportTest, InjectedClipPathIdIsUniquifiedAgainstSourceIds) {
       "clip-path=\"url(#donner-viewport-clip)\"/>\n"
       "</svg>\n";
 
-  const SVGDocument doc = ParseOrDie(kClipIdCollisionSvg);
+  const svg::source::SourceView doc = ParseOrDie(kClipIdCollisionSvg);
   const ViewportState viewport = MakeViewport(1.0, Vector2d(0.0, 0.0), Vector2d(0.0, 0.0),
                                               Vector2d(0.0, 0.0), Vector2d(400.0, 300.0));
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
@@ -349,7 +351,7 @@ TEST(ViewportSvgExportTest, InjectedClipPathIdIsUniquifiedAgainstSourceIds) {
 }
 
 TEST(ViewportSvgExportTest, OverlayGroupAbsentByDefault) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport = MakeViewport(1.0, Vector2d(0.0, 0.0), Vector2d(0.0, 0.0),
                                               Vector2d(0.0, 0.0), Vector2d(400.0, 300.0));
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
@@ -364,7 +366,7 @@ TEST(ViewportSvgExportTest, OverlayGroupAbsentByDefault) {
 }
 
 TEST(ViewportSvgExportTest, OverlayGroupPlaceholderEmittedWhenRequested) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport = MakeViewport(1.0, Vector2d(0.0, 0.0), Vector2d(0.0, 0.0),
                                               Vector2d(0.0, 0.0), Vector2d(400.0, 300.0));
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
@@ -392,8 +394,8 @@ TEST(ViewportSvgExportTest, OverlayGroupPlaceholderEmittedWhenRequested) {
 }
 
 TEST(ViewportSvgExportTest, ExportDoesNotMutateSourceDocument) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
-  const std::string sourceBefore(doc.source());
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
+  const std::string sourceBefore(doc.sourceText());
 
   const ViewportState viewport = MakeViewport(1.5, Vector2d(5.0, 5.0), Vector2d(0.0, 0.0),
                                               Vector2d(0.0, 0.0), Vector2d(300.0, 300.0));
@@ -404,12 +406,12 @@ TEST(ViewportSvgExportTest, ExportDoesNotMutateSourceDocument) {
       ExportViewportAsSvg(doc, viewport, renderPaneRect, options);
   ASSERT_TRUE(result.ok()) << result.error;
 
-  const std::string sourceAfter(doc.source());
+  const std::string sourceAfter(doc.sourceText());
   EXPECT_EQ(sourceBefore, sourceAfter);
 }
 
 TEST(ViewportSvgExportTest, SelfContainedExportRoundTripsWithMatchingViewBox) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport =
       MakeViewport(/*zoom=*/1.0, /*panDocPoint=*/Vector2d(0.0, 0.0),
                    /*panScreenPoint=*/Vector2d(0.0, 0.0),
@@ -435,7 +437,7 @@ TEST(ViewportSvgExportTest, SelfContainedExportRoundTripsWithMatchingViewBox) {
 }
 
 TEST(ViewportSvgExportTest, ExternalResourceReferenceIsRefused) {
-  const SVGDocument doc = ParseOrDie(kExternalResourceSvg);
+  const svg::source::SourceView doc = ParseOrDie(kExternalResourceSvg);
   const ViewportState viewport = MakeViewport(1.0, Vector2d(0.0, 0.0), Vector2d(0.0, 0.0),
                                               Vector2d(0.0, 0.0), Vector2d(400.0, 300.0));
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
@@ -450,7 +452,7 @@ TEST(ViewportSvgExportTest, ExternalResourceReferenceIsRefused) {
 }
 
 TEST(ViewportSvgExportTest, NonTransparentBackgroundPrependsCoveringRect) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport = MakeViewport(1.0, Vector2d(0.0, 0.0), Vector2d(0.0, 0.0),
                                               Vector2d(0.0, 0.0), Vector2d(400.0, 300.0));
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
@@ -465,20 +467,8 @@ TEST(ViewportSvgExportTest, NonTransparentBackgroundPrependsCoveringRect) {
               HasSubstr("<rect x=\"0\" y=\"0\" width=\"400\" height=\"300\" fill=\"#ffffff\"/>"));
 }
 
-TEST(ViewportSvgExportTest, ProgrammaticDocumentWithoutSourceStoreIsRefused) {
-  const SVGDocument doc;
-  const ViewportState viewport = IdentityViewport();
-  const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
-
-  const Result<std::string, std::string> result =
-      ExportViewportAsSvg(doc, viewport, renderPaneRect, ViewportExportOptions{});
-
-  EXPECT_FALSE(result.ok());
-  EXPECT_THAT(result.error, HasSubstr("source store"));
-}
-
 TEST(ViewportSvgExportTest, ExternalReferenceScannerSkipsHrefLikeAttributes) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\" "
       "xmlns:xlink=\"http://www.w3.org/1999/xlink\">"
       "<defs><rect id=\"shape\" hrefish=\"https://not-a-reference.example/image.png\" "
@@ -498,7 +488,7 @@ TEST(ViewportSvgExportTest, ExternalReferenceScannerSkipsHrefLikeAttributes) {
 }
 
 TEST(ViewportSvgExportTest, InternalFragmentReferencesAreAllowed) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\" "
       "xmlns:xlink=\"http://www.w3.org/1999/xlink\">"
       "<defs><rect id=\"shape\" width=\"10\" height=\"10\"/></defs>"
@@ -517,7 +507,7 @@ TEST(ViewportSvgExportTest, InternalFragmentReferencesAreAllowed) {
 }
 
 TEST(ViewportSvgExportTest, RootAttributeEscapingIsDeterministic) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg id=\"root&amp;source\" data-title='\"quoted\"' data-owner=\"Bob's\" "
       "data-lines=\"first&#10;second\" "
       "width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
@@ -543,7 +533,7 @@ TEST(ViewportSvgExportTest, RootAttributeEscapingIsDeterministic) {
 
   // Re-exporting the export is a fixed point: the id does not grow another `amp;`, and the
   // newline is still a newline rather than a space.
-  const SVGDocument reexportedDoc = ParseOrDie(result.value);
+  const svg::source::SourceView reexportedDoc = ParseOrDie(result.value);
   const Result<std::string, std::string> reexported =
       ExportViewportAsSvg(reexportedDoc, viewport, renderPaneRect, ViewportExportOptions{});
   ASSERT_TRUE(reexported.ok()) << reexported.error;
@@ -552,19 +542,20 @@ TEST(ViewportSvgExportTest, RootAttributeEscapingIsDeterministic) {
 }
 
 TEST(ViewportSvgExportTest, RawLessThanInRootAttributeIsEscapedAfterSourceEdit) {
-  SVGDocument doc = ParseOrDie(
+  svg::source::SourceView doc = ParseOrDie(
       "<svg id=\"root\" width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect width=\"10\" height=\"10\"/>"
       "</svg>");
-  const std::size_t rootOffset = doc.source().find("root");
+  const std::size_t rootOffset = doc.sourceText().find("root");
   ASSERT_NE(rootOffset, std::string_view::npos);
 
-  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(rootOffset), FileOffset::Offset(rootOffset + 4)},
+  const svg::source::SourceEditResult edit = doc.applyEdit(svg::source::SourceEdit{
+      .start = rootOffset,
+      .end = rootOffset + 4,
       .replacement = "a<b",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = doc.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted || edit.keptAsDraft);
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
       doc, IdentityViewport(), Recti(Vector2i(0, 0), Vector2i(100, 100)), ViewportExportOptions{});
@@ -575,7 +566,7 @@ TEST(ViewportSvgExportTest, RawLessThanInRootAttributeIsEscapedAfterSourceEdit) 
 }
 
 TEST(ViewportSvgExportTest, RootAttributeGreaterThanAndMissingDimensionsAreNormalized) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg id=\"root\" data-arrow=\"a>b\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect width=\"10\" height=\"10\"/>"
       "</svg>");
@@ -593,7 +584,7 @@ TEST(ViewportSvgExportTest, RootAttributeGreaterThanAndMissingDimensionsAreNorma
 }
 
 TEST(ViewportSvgExportTest, RootScannerSkipsPrologCommentsDoctypeAndProcessingInstructions) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<?xml version=\"1.0\"?>"
       "<!-- <svg-not-root/> -->"
       "<?editor instruction?>"
@@ -620,7 +611,7 @@ TEST(ViewportSvgExportTest, RootScannerSkipsProcessingInstructionContainingMarku
   // A processing instruction whose content contains `>` followed by an `<svg>`
   // element is not an element node, so the PI-embedded element is never
   // mistaken for the document root.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<?editor data=\"a>b\"><svg id=\"not-the-root\" width=\"0\"/>?>"
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect id=\"real-root-child\" width=\"10\" height=\"10\"/>"
@@ -641,7 +632,7 @@ TEST(ViewportSvgExportTest, RootScannerSkipsDeclarationWithQuotedTerminator) {
   // A `?>` inside a quoted declaration value does not end the declaration
   // (the parser skips quoted spans), so the markup that follows it is not
   // treated as the document root.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<?xml version=\"1.0\" data='a?><svg id=\"not-the-root\" width=\"0\"/>'?>"
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect id=\"real-root-child\" width=\"10\" height=\"10\"/>"
@@ -662,7 +653,7 @@ TEST(ViewportSvgExportTest, DoctypeInternalSubsetIsRefused) {
   // The parser expands entity references and drops the DOCTYPE node, so the export cannot
   // reproduce the declarations. Refuse rather than emit a body whose entity references no
   // longer resolve.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<!DOCTYPE svg [<!ENTITY data \"a> <svg id='not-the-root' width='0'/>\">]>"
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect id=\"real-root-child\" width=\"10\" height=\"10\"/>"
@@ -680,7 +671,7 @@ TEST(ViewportSvgExportTest, DoctypeInternalSubsetIsRefused) {
 TEST(ViewportSvgExportTest, DoctypeEntityReferencedFromBodyIsRefused) {
   // The sharp case: the body actually uses the declared entity, so an export carrying the
   // body verbatim without the declaration would reference an undeclared entity.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<!DOCTYPE svg [<!ENTITY shapeFill \"red\">]>"
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect id=\"real-root-child\" width=\"10\" height=\"10\" fill=\"&shapeFill;\"/>"
@@ -699,7 +690,7 @@ TEST(ViewportSvgExportTest, RootScannerFindsRootCloseBeforeTrailingComment) {
   // A `</svg` sequence after the root inside a trailing comment is comment text,
   // and the body end comes from the root's own closing-tag location, so the
   // comment cannot be mistaken for the root's closing tag.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect id=\"real-root-child\" width=\"10\" height=\"10\"/>"
       "</svg>"
@@ -720,7 +711,7 @@ TEST(ViewportSvgExportTest, DoctypeShapedCommentInPrologStillExports) {
   // The refusal comes from what the parser resolved, not from a scan for `<!DOCTYPE` in the
   // prolog bytes: a comment or processing instruction that merely looks like a DOCTYPE
   // declares nothing and must not cost the user their export.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<!-- <!DOCTYPE svg [<!ENTITY data \"unused\">]> -->"
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect id=\"real-root-child\" width=\"10\" height=\"10\"/>"
@@ -740,7 +731,7 @@ TEST(ViewportSvgExportTest, DoctypeEntityValueWithBracketsIsRefused) {
   // Brackets inside a quoted `<!ENTITY>` value do not affect internal-subset nesting, so the
   // markup-shaped entity value is part of the declaration, and the declaration refuses the
   // export rather than leaking `<svg id="not-the-root">` into the output.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<!DOCTYPE svg [<!ENTITY data ']><svg id=\"not-the-root\">'>]>"
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect id=\"real-root-child\" width=\"10\" height=\"10\"/>"
@@ -760,7 +751,7 @@ TEST(ViewportSvgExportTest, DoctypeInsideTheBodyIsRefused) {
   // The internal-subset refusal is document level, because the parser expands the declarations
   // away wherever they appeared. A doctype inside the body is refused for the same reason as
   // one in the prolog, rather than on where its markup-like entity value happens to sit.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<!DOCTYPE d [<!ENTITY y ']><svg id=\"faux\">'>]>"
       "<rect id=\"real-root-child\" width=\"10\" height=\"10\"/>"
@@ -779,7 +770,7 @@ TEST(ViewportSvgExportTest, DoctypeInsideTheBodyIsRefused) {
 TEST(ViewportSvgExportTest, NestedSvgCloseDoesNotEndRootBody) {
   // Nested `<svg>` elements are tracked, so an inner close cannot be mistaken
   // for the root's: the body extends past it to the root's own close tag.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<svg id=\"inner\" width=\"10\" height=\"10\"><rect width=\"5\" height=\"5\"/></svg>"
       "<rect id=\"outer-child\" width=\"10\" height=\"10\"/>"
@@ -799,19 +790,20 @@ TEST(ViewportSvgExportTest, NestedSvgCloseDoesNotEndRootBody) {
 TEST(ViewportSvgExportTest, NestedSvgWithMissingRootCloseIsRefused) {
   // The tree is stale while the source has errors: export refuses instead of
   // slicing the remainder.
-  SVGDocument doc = ParseOrDie(
+  svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<svg id=\"inner\" width=\"10\" height=\"10\"></svg>"
       "<rect id=\"outer-child\" width=\"10\" height=\"10\"/></svg>");
-  const std::size_t closeOffset = doc.source().rfind("</svg>");
+  const std::size_t closeOffset = doc.sourceText().rfind("</svg>");
   ASSERT_NE(closeOffset, std::string_view::npos);
 
-  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(closeOffset), FileOffset::Offset(closeOffset + 6)},
+  const svg::source::SourceEditResult edit = doc.applyEdit(svg::source::SourceEdit{
+      .start = closeOffset,
+      .end = closeOffset + 6,
       .replacement = "",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = doc.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted || edit.keptAsDraft);
   ASSERT_TRUE(edit.diagnostic.has_value());
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
@@ -824,15 +816,16 @@ TEST(ViewportSvgExportTest, NestedSvgWithMissingRootCloseIsRefused) {
 TEST(ViewportSvgExportTest, RootScannerRejectsUnterminatedPrologMarkup) {
   for (std::string_view prefix : {"<!--", "<?editor"}) {
     SCOPED_TRACE(prefix);
-    SVGDocument doc =
+    svg::source::SourceView doc =
         ParseOrDie("<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"/>");
 
-    const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-        .range = SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)},
+    const svg::source::SourceEditResult edit = doc.applyEdit(svg::source::SourceEdit{
+        .start = 0,
+        .end = 0,
         .replacement = std::string(prefix),
-        .sourceVersion = doc.sourceVersion(),
+        .expectedVersion = doc.sourceVersion(),
     });
-    ASSERT_TRUE(edit.applied);
+    ASSERT_TRUE(edit.accepted || edit.keptAsDraft);
     ASSERT_TRUE(edit.diagnostic.has_value());
 
     const Result<std::string, std::string> result =
@@ -860,7 +853,7 @@ TEST(ViewportSvgExportTest, RootScannerAcceptsSvgNameTerminators) {
 
   for (const std::string& source : sources) {
     SCOPED_TRACE(source);
-    const SVGDocument doc = ParseOrDie(source);
+    const svg::source::SourceView doc = ParseOrDie(source);
     const Result<std::string, std::string> result = ExportViewportAsSvg(
         doc, IdentityViewport(), Recti(Vector2i(0, 0), Vector2i(100, 80)), ViewportExportOptions{});
 
@@ -872,29 +865,37 @@ TEST(ViewportSvgExportTest, RootScannerAcceptsSvgNameTerminators) {
 }
 
 TEST(ViewportSvgExportTest, RootScannerAcceptsRawSlashTerminatedSvgStart) {
-  SVGDocument doc =
-      ParseOrDie("<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"/>");
-  const std::size_t attributeOffset = doc.source().find(" width=");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  svg::source::SourceView::Options openOptions;
+  openOptions.parseOptions.parseAsInlineSVG = true;
+  auto parsed = svg::source::SourceView::Open(
+      "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"/>", warnings,
+      openOptions);
+  ASSERT_TRUE(parsed.hasResult());
+  svg::source::SourceView doc = std::move(parsed.result());
+  const std::size_t attributeOffset = doc.sourceText().find(" width=");
   ASSERT_NE(attributeOffset, std::string_view::npos);
-  const std::size_t slashOffset = doc.source().find("/>");
+  const std::size_t slashOffset = doc.sourceText().find("/>");
   ASSERT_NE(slashOffset, std::string_view::npos);
 
-  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(attributeOffset), FileOffset::Offset(slashOffset)},
+  const svg::source::SourceEditResult edit = doc.applyEdit(svg::source::SourceEdit{
+      .start = attributeOffset,
+      .end = slashOffset,
       .replacement = "",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = doc.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted || edit.keptAsDraft);
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
       doc, IdentityViewport(), Recti(Vector2i(0, 0), Vector2i(100, 80)), ViewportExportOptions{});
 
   ASSERT_TRUE(result.ok()) << result.error;
-  EXPECT_THAT(result.value, HasSubstr("<svg width=\"100\" height=\"80\""));
+  EXPECT_THAT(result.value, HasSubstr("<svg "));
+  EXPECT_THAT(result.value, HasSubstr("width=\"100\" height=\"80\""));
 }
 
 TEST(ViewportSvgExportTest, SelfClosingRootExportsEmptyContentGroup) {
-  const SVGDocument doc =
+  const svg::source::SourceView doc =
       ParseOrDie("<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"/>");
   const ViewportState viewport = IdentityViewport();
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(100, 100));
@@ -907,7 +908,7 @@ TEST(ViewportSvgExportTest, SelfClosingRootExportsEmptyContentGroup) {
 }
 
 TEST(ViewportSvgExportTest, NonFiniteViewportValuesAreRejected) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   ViewportState viewport = IdentityViewport();
   const double infinity = std::numeric_limits<double>::infinity();
   viewport.panDocPoint = Vector2d(infinity, -infinity);
@@ -921,7 +922,7 @@ TEST(ViewportSvgExportTest, NonFiniteViewportValuesAreRejected) {
 }
 
 TEST(ViewportSvgExportTest, ZeroSizedViewportWithNegativeZeroPanIsRejected) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   ViewportState viewport = IdentityViewport();
   viewport.panDocPoint = Vector2d(-0.0, -0.0);
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(0, 0));
@@ -934,7 +935,7 @@ TEST(ViewportSvgExportTest, ZeroSizedViewportWithNegativeZeroPanIsRejected) {
 }
 
 TEST(ViewportSvgExportTest, ZeroSizedViewportWithRoundedNegativeZeroPanIsRejected) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   ViewportState viewport = IdentityViewport();
   viewport.panDocPoint = Vector2d(-0.0000001, -0.0000001);
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(0, 0));
@@ -947,7 +948,7 @@ TEST(ViewportSvgExportTest, ZeroSizedViewportWithRoundedNegativeZeroPanIsRejecte
 }
 
 TEST(ViewportSvgExportTest, FractionalViewportValuesTrimTrailingZeros) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport =
       MakeViewport(/*zoom=*/3.0, /*panDocPoint=*/Vector2d(0.5, 0.25),
                    /*panScreenPoint=*/Vector2d(0.0, 0.0),
@@ -962,17 +963,18 @@ TEST(ViewportSvgExportTest, FractionalViewportValuesTrimTrailingZeros) {
 }
 
 TEST(ViewportSvgExportTest, SourceWithoutRootSvgIsRejected) {
-  SVGDocument doc =
+  svg::source::SourceView doc =
       ParseOrDie("<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"/>");
-  const std::size_t nameOffset = doc.source().find("svg");
+  const std::size_t nameOffset = doc.sourceText().find("svg");
   ASSERT_NE(nameOffset, std::string_view::npos);
 
-  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(nameOffset), FileOffset::Offset(nameOffset + 3)},
+  const svg::source::SourceEditResult edit = doc.applyEdit(svg::source::SourceEdit{
+      .start = nameOffset,
+      .end = nameOffset + 3,
       .replacement = "g",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = doc.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted || edit.keptAsDraft);
   ASSERT_TRUE(edit.diagnostic.has_value());
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
@@ -983,18 +985,18 @@ TEST(ViewportSvgExportTest, SourceWithoutRootSvgIsRejected) {
 }
 
 TEST(ViewportSvgExportTest, MalformedRootOpenTagWithoutTerminatorIsRejected) {
-  SVGDocument doc =
+  svg::source::SourceView doc =
       ParseOrDie("<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"/>");
-  const std::size_t selfCloseOffset = doc.source().rfind("/>");
+  const std::size_t selfCloseOffset = doc.sourceText().rfind("/>");
   ASSERT_NE(selfCloseOffset, std::string_view::npos);
 
-  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range =
-          SourceRange{FileOffset::Offset(selfCloseOffset), FileOffset::Offset(doc.source().size())},
+  const svg::source::SourceEditResult edit = doc.applyEdit(svg::source::SourceEdit{
+      .start = selfCloseOffset,
+      .end = doc.sourceText().size(),
       .replacement = "",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = doc.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted || edit.keptAsDraft);
   ASSERT_TRUE(edit.diagnostic.has_value());
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
@@ -1005,18 +1007,18 @@ TEST(ViewportSvgExportTest, MalformedRootOpenTagWithoutTerminatorIsRejected) {
 }
 
 TEST(ViewportSvgExportTest, MalformedRootOpenTagEndingInWhitespaceIsRejected) {
-  SVGDocument doc =
+  svg::source::SourceView doc =
       ParseOrDie("<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"/>");
-  const std::size_t selfCloseOffset = doc.source().rfind("/>");
+  const std::size_t selfCloseOffset = doc.sourceText().rfind("/>");
   ASSERT_NE(selfCloseOffset, std::string_view::npos);
 
-  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range =
-          SourceRange{FileOffset::Offset(selfCloseOffset), FileOffset::Offset(doc.source().size())},
+  const svg::source::SourceEditResult edit = doc.applyEdit(svg::source::SourceEdit{
+      .start = selfCloseOffset,
+      .end = doc.sourceText().size(),
       .replacement = " ",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = doc.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted || edit.keptAsDraft);
   ASSERT_TRUE(edit.diagnostic.has_value());
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
@@ -1027,18 +1029,18 @@ TEST(ViewportSvgExportTest, MalformedRootOpenTagEndingInWhitespaceIsRejected) {
 }
 
 TEST(ViewportSvgExportTest, MalformedSelfClosingRootWithoutCloseAngleIsRejected) {
-  SVGDocument doc =
+  svg::source::SourceView doc =
       ParseOrDie("<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"/>");
-  const std::size_t closeAngleOffset = doc.source().rfind('>');
+  const std::size_t closeAngleOffset = doc.sourceText().rfind('>');
   ASSERT_NE(closeAngleOffset, std::string_view::npos);
 
-  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(closeAngleOffset),
-                           FileOffset::Offset(closeAngleOffset + 1)},
+  const svg::source::SourceEditResult edit = doc.applyEdit(svg::source::SourceEdit{
+      .start = closeAngleOffset,
+      .end = closeAngleOffset + 1,
       .replacement = "",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = doc.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted || edit.keptAsDraft);
   ASSERT_TRUE(edit.diagnostic.has_value());
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
@@ -1049,7 +1051,7 @@ TEST(ViewportSvgExportTest, MalformedSelfClosingRootWithoutCloseAngleIsRejected)
 }
 
 TEST(ViewportSvgExportTest, EmptyRootIdFallsBackToUntitledProvenance) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg id=\"\" width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect width=\"10\" height=\"10\"/>"
       "</svg>");
@@ -1063,15 +1065,16 @@ TEST(ViewportSvgExportTest, EmptyRootIdFallsBackToUntitledProvenance) {
 }
 
 TEST(ViewportSvgExportTest, SvgPrefixedElementInsertionIsRefused) {
-  SVGDocument doc =
+  svg::source::SourceView doc =
       ParseOrDie("<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"/>");
 
-  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)},
+  const svg::source::SourceEditResult edit = doc.applyEdit(svg::source::SourceEdit{
+      .start = 0,
+      .end = 0,
       .replacement = "<svgx id=\"not-root\"/>",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = doc.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted || edit.keptAsDraft);
   ASSERT_TRUE(edit.diagnostic.has_value());
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
@@ -1082,18 +1085,19 @@ TEST(ViewportSvgExportTest, SvgPrefixedElementInsertionIsRefused) {
 }
 
 TEST(ViewportSvgExportTest, MissingRootCloseTagIsRefused) {
-  SVGDocument doc = ParseOrDie(
+  svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect id=\"kept\" width=\"10\" height=\"10\"/></svg>");
-  const std::size_t closeOffset = doc.source().find("</svg>");
+  const std::size_t closeOffset = doc.sourceText().find("</svg>");
   ASSERT_NE(closeOffset, std::string_view::npos);
 
-  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(closeOffset), FileOffset::Offset(closeOffset + 6)},
+  const svg::source::SourceEditResult edit = doc.applyEdit(svg::source::SourceEdit{
+      .start = closeOffset,
+      .end = closeOffset + 6,
       .replacement = "",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = doc.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted || edit.keptAsDraft);
   ASSERT_TRUE(edit.diagnostic.has_value());
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
@@ -1104,7 +1108,7 @@ TEST(ViewportSvgExportTest, MissingRootCloseTagIsRefused) {
 }
 
 TEST(ViewportSvgExportTest, HrefLikeTextWithoutQuotedValueIsIgnored) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<text>href = https://example.com/not-an-attribute.png</text>"
       "<text>href</text>"
@@ -1120,18 +1124,18 @@ TEST(ViewportSvgExportTest, HrefLikeTextWithoutQuotedValueIsIgnored) {
 }
 
 TEST(ViewportSvgExportTest, MalformedTrailingSuffixIsRefused) {
-  SVGDocument doc = ParseOrDie(
+  svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<defs><rect id=\"shape\" width=\"10\" height=\"10\"/></defs>"
       "</svg>");
 
-  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(doc.source().size()),
-                           FileOffset::Offset(doc.source().size())},
+  const svg::source::SourceEditResult edit = doc.applyEdit(svg::source::SourceEdit{
+      .start = doc.sourceText().size(),
+      .end = doc.sourceText().size(),
       .replacement = " href href= href=\"\" href=\"#shape",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = doc.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted || edit.keptAsDraft);
   ASSERT_TRUE(edit.diagnostic.has_value());
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
@@ -1142,7 +1146,7 @@ TEST(ViewportSvgExportTest, MalformedTrailingSuffixIsRefused) {
 }
 
 TEST(ViewportSvgExportTest, ExternalReferenceScannerHandlesWhitespaceAndUppercaseSchemes) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<image href \n = \r\n \" \tHTTPS://example.com/image.png\" width=\"10\" height=\"10\"/>"
       "</svg>");
@@ -1159,7 +1163,7 @@ TEST(ViewportSvgExportTest, ExternalReferenceScannerHandlesWhitespaceAndUppercas
 TEST(ViewportSvgExportTest, ExternalReferenceInCommentIsIgnored) {
   // Only real parsed attributes are inspected: an `href` inside a comment is
   // inert, so it must not refuse the export.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<!-- <image href=\"https://example.com/commented-out.png\"/> -->"
       "<rect id=\"content\" width=\"10\" height=\"10\"/>"
@@ -1176,7 +1180,7 @@ TEST(ViewportSvgExportTest, ExternalReferenceInCommentIsIgnored) {
 
 TEST(ViewportSvgExportTest, DataHrefAttributeIsRefused) {
   // Attribute names ending in "href" keep the historical conservative match.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect data-href=\"https://example.com/data.png\" width=\"10\" height=\"10\"/>"
       "</svg>");
@@ -1194,20 +1198,21 @@ TEST(ViewportSvgExportTest, UnterminatedHrefValueIsRefused) {
   // An `href` attribute whose value never terminates (mid-edit) leaves the tree stale,
   // so the staleness gate refuses: failing closed preserves the historical verdict for
   // unparseable values.
-  SVGDocument doc = ParseOrDie(
+  svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<image href=\"https://example.com/x\" width=\"10\" height=\"10\"/>"
       "</svg>");
-  const std::size_t valueStart = doc.source().find("https://example.com/x\"");
+  const std::size_t valueStart = doc.sourceText().find("https://example.com/x\"");
   ASSERT_NE(valueStart, std::string_view::npos);
   const std::size_t deleteFrom = valueStart + std::string_view("https://example.com/x").size();
 
-  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(deleteFrom), FileOffset::Offset(doc.source().size())},
+  const svg::source::SourceEditResult edit = doc.applyEdit(svg::source::SourceEdit{
+      .start = deleteFrom,
+      .end = doc.sourceText().size(),
       .replacement = "",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = doc.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted || edit.keptAsDraft);
   ASSERT_TRUE(edit.diagnostic.has_value());
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
@@ -1218,17 +1223,18 @@ TEST(ViewportSvgExportTest, UnterminatedHrefValueIsRefused) {
 }
 
 TEST(ViewportSvgExportTest, StaleTreeRefusalNamesUnderlyingReason) {
-  SVGDocument doc =
+  svg::source::SourceView doc =
       ParseOrDie("<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"/>");
-  const std::size_t nameOffset = doc.source().find("svg");
+  const std::size_t nameOffset = doc.sourceText().find("svg");
   ASSERT_NE(nameOffset, std::string_view::npos);
 
-  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(nameOffset), FileOffset::Offset(nameOffset + 3)},
+  const svg::source::SourceEditResult edit = doc.applyEdit(svg::source::SourceEdit{
+      .start = nameOffset,
+      .end = nameOffset + 3,
       .replacement = "g",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = doc.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted || edit.keptAsDraft);
   ASSERT_TRUE(edit.diagnostic.has_value());
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
@@ -1236,13 +1242,13 @@ TEST(ViewportSvgExportTest, StaleTreeRefusalNamesUnderlyingReason) {
 
   EXPECT_FALSE(result.ok());
   EXPECT_THAT(result.error, HasSubstr("parses cleanly"));
-  EXPECT_THAT(result.error, HasSubstr("rename"));
+  EXPECT_THAT(result.error, HasSubstr("Unexpected element <g> at root"));
 }
 
 TEST(ViewportSvgExportTest, RootAttributesKeepSourceOrderFromTree) {
   // Attribute names deliberately out of alphabetical order: the tree stores them by
   // name, so the exporter must restore source order from their locations.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg zebra=\"1\" apple=\"2\" mango=\"3\" width=\"100\" height=\"100\" "
       "xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect width=\"10\" height=\"10\"/>"
@@ -1265,14 +1271,14 @@ TEST(ViewportSvgExportTest, RootAttributesKeepSourceOrderFromTree) {
 TEST(ViewportSvgExportTest, AnchorlessRootAttributeFallsBackToDecodedValue) {
   // Inline parsing injects `xmlns` without a source location; the exporter emits
   // its decoded value instead of dropping it.
-  SVGParser::Options options;
-  options.parseAsInlineSVG = true;
+  svg::source::SourceView::Options viewOptions;
+  viewOptions.parseOptions.parseAsInlineSVG = true;
   ParseWarningSink warnings;
-  ParseResult<SVGDocument> parsed = SVGParser::ParseSVG(
+  ParseResult<svg::source::SourceView> parsed = svg::source::SourceView::Open(
       "<svg width=\"100\" height=\"100\"><rect width=\"10\" height=\"10\"/></svg>", warnings,
-      options);
+      viewOptions);
   ASSERT_FALSE(parsed.hasError()) << parsed.error();
-  const SVGDocument doc = std::move(parsed).result();
+  const svg::source::SourceView doc = std::move(parsed).result();
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
       doc, IdentityViewport(), Recti(Vector2i(0, 0), Vector2i(100, 100)), ViewportExportOptions{});
@@ -1292,7 +1298,7 @@ TEST(ViewportSvgExportTest, ExternalHrefInsideForeignNamespaceIsRefused) {
         "<other:group xmlns:other=\"http://example.test/other\" "
         "href=\"http://example.com/direct.png\"/>"}) {
     SCOPED_TRACE(body);
-    const SVGDocument doc =
+    const svg::source::SourceView doc =
         ParseOrDie("<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">" +
                    std::string(body) + "</svg>");
 
@@ -1308,7 +1314,7 @@ TEST(ViewportSvgExportTest, ExternalHrefInsideForeignNamespaceIsRefused) {
 
 TEST(ViewportSvgExportTest, EntityEncodedSchemeIsRefused) {
   // Scheme matching runs on decoded values, so `https&#58;//` cannot evade it.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<image href=\"https&#58;//example.com/x.png\" width=\"10\" height=\"10\"/>"
       "</svg>");
@@ -1324,7 +1330,7 @@ TEST(ViewportSvgExportTest, EntityEncodedSchemeIsRefused) {
 TEST(ViewportSvgExportTest, DuplicateRootAttributeKeepsLastValue) {
   // Duplicate attributes are invalid XML; the parser keeps the last occurrence and
   // the exporter emits it once.
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg data-x=\"1\" data-x=\"2\" width=\"100\" height=\"100\" "
       "xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect width=\"10\" height=\"10\"/>"
@@ -1339,14 +1345,13 @@ TEST(ViewportSvgExportTest, DuplicateRootAttributeKeepsLastValue) {
 }
 
 TEST(ViewportSvgExportTest, CleanEditBeforeBodyKeepsBoundsCorrect) {
-  SVGDocument doc = ParseOrDie(
+  svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect id=\"kept\" width=\"10\" height=\"10\"/>"
       "</svg>");
 
-  const xml::ApplySourceEditResult edit = doc.setElementAttribute(doc.svgElement(), "id", "grown");
-  ASSERT_TRUE(edit.applied);
-  EXPECT_FALSE(doc.xmlDocument().sourceDiagnostic().has_value());
+  ASSERT_TRUE(doc.document().svgElement().setAttribute("id", "grown").has_value());
+  EXPECT_FALSE(doc.latestDiagnostic().has_value());
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
       doc, IdentityViewport(), Recti(Vector2i(0, 0), Vector2i(100, 100)), ViewportExportOptions{});
@@ -1404,7 +1409,7 @@ SelectionChromeSnapshot MakePathPointSnapshot() {
 }
 
 TEST(ViewportSvgExportTest, OverlayGroupPopulatedFromSnapshot) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport = IdentityViewport();
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
 
@@ -1432,7 +1437,7 @@ TEST(ViewportSvgExportTest, OverlayGroupPopulatedFromSnapshot) {
 }
 
 TEST(ViewportSvgExportTest, OverlayHandlesRendered) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport = IdentityViewport();
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
 
@@ -1451,7 +1456,7 @@ TEST(ViewportSvgExportTest, OverlayHandlesRendered) {
 }
 
 TEST(ViewportSvgExportTest, OverlayPathPointChromeRendered) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport = IdentityViewport();
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
 
@@ -1476,7 +1481,7 @@ TEST(ViewportSvgExportTest, OverlayPathPointChromeRendered) {
 }
 
 TEST(ViewportSvgExportTest, OverlaySelectedPathAndOrientedBoundsRendered) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport = IdentityViewport();
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
 
@@ -1511,7 +1516,7 @@ TEST(ViewportSvgExportTest, OverlaySelectedPathAndOrientedBoundsRendered) {
 }
 
 TEST(ViewportSvgExportTest, OverlayGroupCarriesClipPath) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport = IdentityViewport();
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
 
@@ -1533,7 +1538,7 @@ TEST(ViewportSvgExportTest, OverlayGroupCarriesClipPath) {
 }
 
 TEST(ViewportSvgExportTest, OverlayStyleIsDeterministic) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport = IdentityViewport();
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
 
@@ -1552,7 +1557,7 @@ TEST(ViewportSvgExportTest, OverlayStyleIsDeterministic) {
 }
 
 TEST(ViewportSvgExportTest, OverlayPaintResistsSourceStylesheet) {
-  const SVGDocument doc = ParseOrDie(R"svg(
+  const svg::source::SourceView doc = ParseOrDie(R"svg(
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
   <style>* { fill: red !important; stroke: none !important; stroke-width: 0 !important; }</style>
 </svg>
@@ -1567,9 +1572,9 @@ TEST(ViewportSvgExportTest, OverlayPaintResistsSourceStylesheet) {
       ExportViewportAsSvg(doc, viewport, renderPaneRect, options, &snapshot);
   ASSERT_TRUE(result.ok()) << result.error;
 
-  SVGDocument exported = ParseOrDie(result.value);
+  svg::source::SourceView exported = ParseOrDie(result.value);
   const std::optional<svg::SVGElement> overlayRect =
-      exported.querySelector("#donner-editor-overlay rect");
+      exported.document().querySelector("#donner-editor-overlay rect");
   ASSERT_TRUE(overlayRect.has_value()) << result.value;
   const auto& style = overlayRect->getComputedStyle();
   EXPECT_THAT(style.fill.get(), ::testing::Optional(svg::PaintServer(svg::PaintServer::None{})));
@@ -1580,7 +1585,7 @@ TEST(ViewportSvgExportTest, OverlayPaintResistsSourceStylesheet) {
 }
 
 TEST(ViewportSvgExportTest, OverlayScopeIsUniquifiedAgainstSourceIds) {
-  const SVGDocument doc = ParseOrDie(R"svg(
+  const svg::source::SourceView doc = ParseOrDie(R"svg(
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
   <g id = "donner-editor-overla&#x79;">
     <rect id="source-collision" class="donner-editor-overlay-line"
@@ -1598,8 +1603,9 @@ TEST(ViewportSvgExportTest, OverlayScopeIsUniquifiedAgainstSourceIds) {
       ExportViewportAsSvg(doc, viewport, renderPaneRect, options, &snapshot);
   ASSERT_TRUE(result.ok()) << result.error;
 
-  SVGDocument exported = ParseOrDie(result.value);
-  const std::optional<svg::SVGElement> sourceRect = exported.querySelector("#source-collision");
+  svg::source::SourceView exported = ParseOrDie(result.value);
+  const std::optional<svg::SVGElement> sourceRect =
+      exported.document().querySelector("#source-collision");
   ASSERT_TRUE(sourceRect.has_value()) << result.value;
   const auto& sourceStyle = sourceRect->getComputedStyle();
   EXPECT_THAT(sourceStyle.fill.get(), ::testing::Optional(svg::PaintServer(svg::PaintServer::Solid(
@@ -1612,7 +1618,7 @@ TEST(ViewportSvgExportTest, OverlayScopeIsUniquifiedAgainstSourceIds) {
 
   EXPECT_THAT(result.value, HasSubstr("#donner-editor-overlay-2 .donner-editor-overlay-line"));
   const std::optional<svg::SVGElement> generatedOverlayRect =
-      exported.querySelector("#donner-editor-overlay-2 rect");
+      exported.document().querySelector("#donner-editor-overlay-2 rect");
   ASSERT_TRUE(generatedOverlayRect.has_value()) << result.value;
   const auto& generatedStyle = generatedOverlayRect->getComputedStyle();
   EXPECT_THAT(generatedStyle.stroke.get(),
@@ -1621,8 +1627,8 @@ TEST(ViewportSvgExportTest, OverlayScopeIsUniquifiedAgainstSourceIds) {
 }
 
 TEST(ViewportSvgExportTest, OverlayExportDoesNotMutateSourceDocument) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
-  const std::string sourceBefore(doc.source());
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
+  const std::string sourceBefore(doc.sourceText());
 
   const ViewportState viewport = IdentityViewport();
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
@@ -1635,15 +1641,15 @@ TEST(ViewportSvgExportTest, OverlayExportDoesNotMutateSourceDocument) {
       ExportViewportAsSvg(doc, viewport, renderPaneRect, options, &snapshot);
   ASSERT_TRUE(result.ok()) << result.error;
 
-  const std::string sourceAfter(doc.source());
+  const std::string sourceAfter(doc.sourceText());
   EXPECT_EQ(sourceBefore, sourceAfter);
 }
 
 /// Parse and render an SVG string to a bitmap at its intrinsic size.
 svg::RendererBitmap RenderSvg(std::string_view svgSource) {
-  SVGDocument doc = ParseOrDie(svgSource);
+  svg::source::SourceView doc = ParseOrDie(svgSource);
   svg::Renderer renderer;
-  renderer.draw(doc);
+  renderer.draw(doc.document());
   return renderer.takeSnapshot();
 }
 
@@ -1652,7 +1658,7 @@ TEST(ViewportSvgExportTest, MeetCropUsesOriginalUniformScaleWithoutLetterbox) {
       "<rect width=\"400\" height=\"400\" fill=\"#e6e6e6\"/>"
       "<rect x=\"25\" y=\"50\" width=\"80\" height=\"200\" fill=\"#db3131\"/>"
       "<circle cx=\"170\" cy=\"300\" r=\"20\" fill=\"#315ee0\"/>";
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"800\" height=\"400\" "
       "viewBox=\"0 0 400 400\">" +
       std::string(kArtwork) + "</svg>");
@@ -1675,15 +1681,15 @@ TEST(ViewportSvgExportTest, MeetCropUsesOriginalUniformScaleWithoutLetterbox) {
 /// The pane shows the animated viewport, so the export crops and scales against it. The authored
 /// viewBox does not contain the visible region here.
 TEST(ViewportSvgExportTest, CropFollowsTheAnimatedRootViewport) {
-  SVGDocument doc = ParseOrDie(
+  svg::source::SourceView doc = ParseOrDie(
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" "
       "viewBox=\"0 0 10 10\">"
       "<set attributeName=\"viewBox\" to=\"0 0 100 100\" dur=\"2s\"/>"
       "<set attributeName=\"preserveAspectRatio\" to=\"none\" dur=\"2s\"/>"
       "<rect x=\"50\" y=\"50\" width=\"20\" height=\"20\"/></svg>");
-  doc.setTime(1.0);
+  doc.document().setTime(1.0);
   svg::Renderer renderer;
-  renderer.draw(doc);
+  renderer.draw(doc.document());
 
   const ViewportState viewport = MakeViewport(1.0, Vector2d(50.0, 50.0), Vector2d::Zero(),
                                               Vector2d::Zero(), Vector2d(20.0, 20.0));
@@ -1709,7 +1715,7 @@ TEST(ViewportSvgExportTest, ExportWritesTheAnimatedPreserveAspectRatioOnlyWhenIt
         std::string(attribute) + ">" + std::string(animation) +
         "<rect x=\"10\" y=\"10\" width=\"50\" height=\"80\" fill=\"red\"/></svg>");
   };
-  const auto exportDocument = [](const SVGDocument& doc) {
+  const auto exportDocument = [](const svg::source::SourceView& doc) {
     const ViewportState viewport = MakeViewport(1.0, Vector2d::Zero(), Vector2d::Zero(),
                                                 Vector2d::Zero(), Vector2d(100.0, 100.0));
     const Result<std::string, std::string> result = ExportViewportAsSvg(
@@ -1723,12 +1729,12 @@ TEST(ViewportSvgExportTest, ExportWritesTheAnimatedPreserveAspectRatioOnlyWhenIt
 
   for (const std::string_view authored : {"", " preserveAspectRatio=\"xMinYMin\""}) {
     SCOPED_TRACE(authored);
-    SVGDocument doc = documentWith(authored, kAnimation);
+    svg::source::SourceView doc = documentWith(authored, kAnimation);
     svg::Renderer renderer;
     const auto verifyFrameAt = [&](double time, const std::string& attribute, const char* label) {
       SCOPED_TRACE(label);
-      doc.setTime(time);
-      renderer.draw(doc);
+      doc.document().setTime(time);
+      renderer.draw(doc.document());
       const std::string exported = exportDocument(doc);
       const std::string rootTag = exported.substr(0, exported.find("<defs>"));
       EXPECT_THAT(rootTag, HasSubstr(attribute));
@@ -1770,16 +1776,17 @@ TEST(ViewportSvgExportTest, WholeDocumentExportHasTheAnimatedRootSize) {
              "svg { width: 40px; height: 40px }"},
         Case{"style_attribute", " style=\"width: 40px; height: 40px\"" + viewBox, ""}}) {
     SCOPED_TRACE(testCase.label);
-    SVGDocument doc = ParseOrDie("<svg xmlns=\"http://www.w3.org/2000/svg\"" +
-                                 testCase.rootAttributes + "><style>" + testCase.style +
-                                 "</style><set attributeName=\"width\" to=\"80\" dur=\"2s\"/>"
-                                 "<set attributeName=\"height\" to=\"80\" dur=\"2s\"/>"
-                                 "<rect x=\"5\" y=\"5\" width=\"20\" height=\"30\"/></svg>");
+    svg::source::SourceView doc =
+        ParseOrDie("<svg xmlns=\"http://www.w3.org/2000/svg\"" + testCase.rootAttributes +
+                   "><style>" + testCase.style +
+                   "</style><set attributeName=\"width\" to=\"80\" dur=\"2s\"/>"
+                   "<set attributeName=\"height\" to=\"80\" dur=\"2s\"/>"
+                   "<rect x=\"5\" y=\"5\" width=\"20\" height=\"30\"/></svg>");
     svg::Renderer renderer;
     const auto verifyFrameAt = [&](double time, int size) {
       SCOPED_TRACE(time);
-      doc.setTime(time);
-      renderer.draw(doc);
+      doc.document().setTime(time);
+      renderer.draw(doc.document());
       const svg::RendererBitmap frame = renderer.takeSnapshot();
       ASSERT_THAT(frame.dimensions, testing::Eq(Vector2i(size, size)));
       const ViewportState viewport = MakeViewport(1.0, Vector2d::Zero(), Vector2d::Zero(),
@@ -1801,7 +1808,7 @@ TEST(ViewportSvgExportTest, WholeDocumentExportHasTheAnimatedRootSize) {
 TEST(ViewportSvgExportTest, CropOfAStylesheetSizedRootKeepsTheCropSize) {
   for (const std::string_view priority : {"", " !important"}) {
     SCOPED_TRACE(priority);
-    const SVGDocument doc = ParseOrDie(
+    const svg::source::SourceView doc = ParseOrDie(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 40\" style=\"fill: red\">"
         "<style>svg { width: 80px" +
         std::string(priority) + "; height: 80px" + std::string(priority) +
@@ -1834,7 +1841,7 @@ TEST(ViewportSvgExportTest, CropKeepsItsSizeAfterAnUnfinishedStyleValue) {
              "<rect x=\"5\" y=\"5\" width=\"20\" height=\"30\"/></svg>";
     };
     const std::string styleAttribute = "style=\"" + std::string(style) + "\"";
-    const SVGDocument doc =
+    const svg::source::SourceView doc =
         ParseOrDie(rootMarkup("height=\"40\" viewBox=\"0 0 40 40\" " + styleAttribute));
     const ViewportState viewport = MakeViewport(1.0, Vector2d::Zero(), Vector2d::Zero(),
                                                 Vector2d::Zero(), Vector2d(10.0, 20.0));
@@ -1876,17 +1883,17 @@ TEST(ViewportSvgExportTest, AnimatedPreserveAspectRatioRoundTripsThroughTheExpor
   const auto verifyRoundTrip = [&](const std::string& authored, const std::string& text,
                                    const PreserveAspectRatio& expected) {
     SCOPED_TRACE(text);
-    SVGDocument doc = documentWith(authored, text);
-    doc.setTime(1.0);
+    svg::source::SourceView doc = documentWith(authored, text);
+    doc.document().setTime(1.0);
     svg::Renderer renderer;
-    renderer.draw(doc);
+    renderer.draw(doc.document());
     const ViewportState viewport = MakeViewport(1.0, Vector2d::Zero(), Vector2d::Zero(),
                                                 Vector2d::Zero(), Vector2d(100.0, 100.0));
     const Result<std::string, std::string> result = ExportViewportAsSvg(
         doc, viewport, Recti(Vector2i(0, 0), Vector2i(100, 100)), ViewportExportOptions{});
     ASSERT_TRUE(result.ok()) << result.error;
     EXPECT_THAT(result.value, HasSubstr(" preserveAspectRatio=\"" + text + "\">"));
-    EXPECT_EQ(ParseOrDie(result.value).svgElement().preserveAspectRatio(), expected);
+    EXPECT_EQ(ParseOrDie(result.value).document().svgElement().preserveAspectRatio(), expected);
   };
 
   struct AlignCase {
@@ -1913,7 +1920,7 @@ TEST(ViewportSvgExportTest, NoneCropRetainsIndependentRootScale) {
   constexpr std::string_view kArtwork =
       "<rect width=\"400\" height=\"400\" fill=\"#e6e6e6\"/>"
       "<rect x=\"25\" y=\"50\" width=\"80\" height=\"200\" fill=\"#db3131\"/>";
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"800\" height=\"400\" "
       "viewBox=\"0 0 400 400\" preserveAspectRatio=\"none\">" +
       std::string(kArtwork) + "</svg>");
@@ -1937,7 +1944,7 @@ TEST(ViewportSvgExportTest, SliceCropUsesOriginalUniformScale) {
   constexpr std::string_view kArtwork =
       "<rect width=\"400\" height=\"400\" fill=\"#e6e6e6\"/>"
       "<circle cx=\"100\" cy=\"200\" r=\"60\" fill=\"#315ee0\"/>";
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"800\" height=\"400\" "
       "viewBox=\"0 0 400 400\" preserveAspectRatio=\"xMidYMid slice\">" +
       std::string(kArtwork) + "</svg>");
@@ -1978,7 +1985,7 @@ int CountPixels(const svg::RendererBitmap& bmp,
 // the export is a faithful screenshot of the viewport crop. The export's
 // clip-group wrapper and injected clipPath must not distort the visible region.
 TEST(ViewportSvgExportTest, ExportRenderMatchesViewportCrop) {
-  const SVGDocument doc = ParseOrDie(kSelfContainedSvg);
+  const svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
   const ViewportState viewport = IdentityViewport();
   const Recti renderPaneRect(Vector2i(0, 0), Vector2i(400, 300));
 
@@ -2003,7 +2010,7 @@ TEST(ViewportSvgExportTest, ExportRenderMatchesViewportCrop) {
 // Content that lies outside the exported viewport crop must not appear in the
 // rendered export, while content inside the crop must.
 TEST(ViewportSvgExportTest, ExportRenderClampsContentOutsideViewport) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"600\" height=\"400\" viewBox=\"0 0 600 400\" "
       "xmlns=\"http://www.w3.org/2000/svg\">"
       "<rect x=\"50\" y=\"50\" width=\"60\" height=\"60\" fill=\"#ff0000\"/>"
@@ -2037,7 +2044,7 @@ TEST(ViewportSvgExportTest, ExportRenderClampsContentOutsideViewport) {
 // Those entities carry tree structure but no XML node type, so an export that walks the tree
 // must skip them instead of asking every child for its node type.
 TEST(ViewportSvgExportTest, ExportAfterRenderSkipsShadowTreeEntities) {
-  SVGDocument doc = ParseOrDie(
+  svg::source::SourceView doc = ParseOrDie(
       "<svg width=\"400\" height=\"300\" viewBox=\"0 0 400 300\" "
       "xmlns=\"http://www.w3.org/2000/svg\" "
       "xmlns:xlink=\"http://www.w3.org/1999/xlink\">"
@@ -2053,7 +2060,7 @@ TEST(ViewportSvgExportTest, ExportAfterRenderSkipsShadowTreeEntities) {
       "</svg>");
 
   svg::Renderer renderer;
-  renderer.draw(doc);
+  renderer.draw(doc.document());
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
       doc, IdentityViewport(), Recti(Vector2i(0, 0), Vector2i(400, 300)), ViewportExportOptions());
@@ -2066,16 +2073,16 @@ TEST(ViewportSvgExportTest, ExportAfterRenderSkipsShadowTreeEntities) {
 // text, so the export carries it. The export therefore reproduces source, and a DOM mutation
 // reaches the output exactly to the extent it was reflected.
 TEST(ViewportSvgExportTest, ExportCarriesReflectedProgrammaticAppend) {
-  SVGDocument doc = ParseOrDie(kSelfContainedSvg);
-  svg::SVGRectElement added = svg::SVGRectElement::Create(doc);
+  svg::source::SourceView doc = ParseOrDie(kSelfContainedSvg);
+  svg::SVGRectElement added = svg::SVGRectElement::Create(doc.document());
   added.setAttribute("id", "programmatic");
-  svg::SVGSVGElement root = doc.svgElement();
+  svg::SVGSVGElement root = doc.document().svgElement();
   root.appendChild(added);
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
       doc, IdentityViewport(), Recti(Vector2i(0, 0), Vector2i(400, 300)), ViewportExportOptions());
   ASSERT_TRUE(result.ok()) << result.error;
-  EXPECT_THAT(doc.source(), HasSubstr("id=\"programmatic\""));
+  EXPECT_THAT(doc.sourceText(), HasSubstr("id=\"programmatic\""));
   EXPECT_THAT(result.value, HasSubstr("id=\"programmatic\""));
   EXPECT_TRUE(ReparsesCleanly(result.value));
 }
@@ -2085,7 +2092,7 @@ TEST(ViewportSvgExportTest, ExportCarriesReflectedProgrammaticAppend) {
 // every injected element the same prefix. Unprefixed injections would land in no namespace and
 // the clipped group would stop being an SVG group.
 TEST(ViewportSvgExportTest, PrefixedRootKeepsInjectedMarkupInTheSvgNamespace) {
-  const SVGDocument doc = ParseOrDie(
+  const svg::source::SourceView doc = ParseOrDie(
       "<svg:svg xmlns:svg=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" "
       "viewBox=\"0 0 100 100\">"
       "<svg:rect id=\"body-shape\" width=\"10\" height=\"10\" fill=\"#ff0000\"/>"
@@ -2112,9 +2119,9 @@ TEST(ViewportSvgExportTest, PrefixedRootKeepsInjectedMarkupInTheSvgNamespace) {
 
   // The re-parsed export is a real SVG document: the clipped wrapper resolves to a group and
   // the carried body content is still reachable.
-  SVGDocument reparsed = ParseOrDie(result.value);
-  EXPECT_TRUE(reparsed.querySelector("#body-shape").has_value());
-  EXPECT_TRUE(reparsed.querySelector("#donner-editor-overlay").has_value());
+  svg::source::SourceView reparsed = ParseOrDie(result.value);
+  EXPECT_TRUE(reparsed.document().querySelector("#body-shape").has_value());
+  EXPECT_TRUE(reparsed.document().querySelector("#donner-editor-overlay").has_value());
 }
 
 // Inline-SVG parsing repairs a root whose prefix is not bound to any namespace by injecting a
@@ -2123,15 +2130,15 @@ TEST(ViewportSvgExportTest, PrefixedRootKeepsInjectedMarkupInTheSvgNamespace) {
 // export falls back to the unprefixed spelling that the injected `xmlns` covers.
 TEST(ViewportSvgExportTest, UnboundRootPrefixIsNotCarriedIntoInjectedMarkup) {
   ParseWarningSink warningSink = ParseWarningSink::Disabled();
-  SVGParser::Options options;
-  options.parseAsInlineSVG = true;
-  ParseResult<SVGDocument> parseResult = SVGParser::ParseSVG(
+  svg::source::SourceView::Options viewOptions;
+  viewOptions.parseOptions.parseAsInlineSVG = true;
+  ParseResult<svg::source::SourceView> parseResult = svg::source::SourceView::Open(
       "<svg:svg width=\"100\" height=\"100\" viewBox=\"0 0 100 100\">"
       "<rect id=\"body-shape\" width=\"10\" height=\"10\"/>"
       "</svg:svg>",
-      warningSink, options);
+      warningSink, viewOptions);
   ASSERT_FALSE(parseResult.hasError()) << parseResult.error();
-  const SVGDocument doc = std::move(parseResult).result();
+  const svg::source::SourceView doc = std::move(parseResult).result();
 
   const Result<std::string, std::string> result = ExportViewportAsSvg(
       doc, IdentityViewport(), Recti(Vector2i(0, 0), Vector2i(100, 100)), ViewportExportOptions{});
@@ -2159,7 +2166,7 @@ TEST(ViewportSvgExportTest, ManyCollidingClipAndOverlayIdsChooseNextAvailableSuf
   }
   svg += "</svg>";
 
-  const SVGDocument doc = ParseOrDie(svg);
+  const svg::source::SourceView doc = ParseOrDie(svg);
   ViewportExportOptions options;
   options.includeSelectionOverlay = true;
   const SelectionChromeSnapshot snapshot = MakeAabbSnapshot();

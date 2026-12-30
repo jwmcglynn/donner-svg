@@ -28,6 +28,7 @@
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg {
 namespace {
@@ -68,20 +69,22 @@ std::string Document(Source source, int size, std::string_view content) {
 }
 
 /// Changes the font size of the group in a `Document(source, 10, ...)` to 4px.
-void ChangeFontSize(SVGDocument& document, Source source) {
+void ChangeFontSize(source::SourceView& view, Source source) {
+  SVGDocument& document = view.document();
   switch (source) {
     case Source::Attribute: Get(document, "g").setAttribute("font-size", "4px"); break;
     case Source::StyleAttribute: Get(document, "g").setAttribute("style", "font-size: 4px"); break;
     case Source::StyleSheet: {
       constexpr std::string_view kOld = "10px";
-      const std::size_t start = document.source().find(kOld);
+      const std::size_t start = view.sourceText().find(kOld);
       ASSERT_NE(start, std::string_view::npos);
-      const xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-          .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + kOld.size())},
+      const source::SourceEditResult result = view.applyEdit(source::SourceEdit{
+          .start = start,
+          .end = start + kOld.size(),
           .replacement = "4px",
-          .sourceVersion = document.sourceVersion(),
+          .expectedVersion = view.sourceVersion(),
       });
-      EXPECT_TRUE(result.applied);
+      EXPECT_TRUE(result.accepted);
       break;
     }
   }
@@ -122,10 +125,18 @@ protected:
   }
 };
 
+source::SourceView OpenView(std::string_view source) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(source, warnings);
+  EXPECT_FALSE(parsed.hasError()) << parsed.error().reason;
+  return std::move(parsed.result());
+}
+
 TEST_P(QueryAfterFontSizeEditTest, AnswersLikeANewDocument) {
-  SVGDocument document = Parse(Document(EditedSource(), 10, Markup()));
+  source::SourceView view = OpenView(Document(EditedSource(), 10, Markup()));
+  SVGDocument& document = view.document();
   std::ignore = Draw(document);
-  ChangeFontSize(document, EditedSource());
+  ChangeFontSize(view, EditedSource());
   SVGDocument expected = Parse(Document(EditedSource(), 4, Markup()));
   EXPECT_THAT(Answers(document), testing::Eq(Answers(expected)));
   editor::tests::CompareBitmapToBitmap(Draw(document), Draw(expected), Label(),
@@ -134,10 +145,11 @@ TEST_P(QueryAfterFontSizeEditTest, AnswersLikeANewDocument) {
 
 /// The queries cache what they compute, also after the frame.
 TEST_P(QueryAfterFontSizeEditTest, AnswersLikeANewDocumentAfterAnotherQuery) {
-  SVGDocument document = Parse(Document(EditedSource(), 10, Markup()));
+  source::SourceView view = OpenView(Document(EditedSource(), 10, Markup()));
+  SVGDocument& document = view.document();
   std::ignore = Draw(document);
   std::ignore = Answers(document);
-  ChangeFontSize(document, EditedSource());
+  ChangeFontSize(view, EditedSource());
   SVGDocument expected = Parse(Document(EditedSource(), 4, Markup()));
   EXPECT_THAT(Answers(document), testing::Eq(Answers(expected)));
   editor::tests::CompareBitmapToBitmap(Draw(document), Draw(expected), Label(),
@@ -146,11 +158,12 @@ TEST_P(QueryAfterFontSizeEditTest, AnswersLikeANewDocumentAfterAnotherQuery) {
 
 /// An edit that keeps the render tree comes first in the same frame.
 TEST_P(QueryAfterFontSizeEditTest, AnswersLikeANewDocumentAfterAnotherEdit) {
-  SVGDocument document = Parse(Document(EditedSource(), 10, Markup()));
+  source::SourceView view = OpenView(Document(EditedSource(), 10, Markup()));
+  SVGDocument& document = view.document();
   std::ignore = Draw(document);
   Get(document, ".t").setAttribute("fill", "blue");
   std::ignore = Answers(document);
-  ChangeFontSize(document, EditedSource());
+  ChangeFontSize(view, EditedSource());
   Get(document, ".t").removeAttribute("fill");
   SVGDocument expected = Parse(Document(EditedSource(), 4, Markup()));
   EXPECT_THAT(Answers(document), testing::Eq(Answers(expected)));
@@ -196,12 +209,17 @@ std::uint64_t FullRebuilds(const SVGDocument& document) {
 
 /// The cases with `<use>` and `<image>` test the edits that keep the render tree.
 TEST(QueryAfterFontSizeEditRenderTreeTest, KeepsTheRenderTree) {
-  SVGDocument document = Parse(
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(
       Document(Source::Attribute, 10,
-               R"svg(<g id="r"><image width="2em" height="2em"/></g><use x="1em" href="#r"/>)svg"));
+               R"svg(<g id="r"><image width="2em" height="2em"/></g><use x="1em" href="#r"/>)svg"),
+      warnings);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+  source::SourceView view = std::move(parsed).result();
+  SVGDocument& document = view.document();
   std::ignore = Draw(document);
   const std::uint64_t before = FullRebuilds(document);
-  ChangeFontSize(document, Source::Attribute);
+  ChangeFontSize(view, Source::Attribute);
   std::ignore = Draw(document);
   EXPECT_THAT(FullRebuilds(document), testing::Eq(before));
 }
