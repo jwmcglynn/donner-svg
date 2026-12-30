@@ -43,6 +43,10 @@ std::optional<std::size_t> RendererDriver::preparedFilterStageCount(Entity /*ent
   return std::nullopt;
 }
 
+std::optional<std::size_t> RendererDriver::filterStageCountToDraw(Entity /*entity*/) {
+  return std::nullopt;
+}
+
 void RendererDriver::addPreparedFilterRegions(Entity /*entity*/,
                                               const Transform2d& /*surfaceFromEntity*/,
                                               Box2d& /*bounds*/) const {}

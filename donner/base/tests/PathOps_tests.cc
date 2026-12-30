@@ -1934,6 +1934,21 @@ TEST(PathOpsTest, FindFilledAreaIncludesCurveWithCusp) {
       FilledAreaIs(Optional(BoxEq(Vector2Near(0, 0), Vector2Near(100, 75)))));
 }
 
+/// @test The search for the intersections of two curves that are almost the same is long, so a
+/// caller can limit it.
+TEST(PathOpsTest, FindFilledAreaLimitsTheIntersections) {
+  const Path path = PathBuilder()
+                        .moveTo({0, 0})
+                        .curveTo({100, 10}, {300, 30}, {400, 40})
+                        .moveTo({0, 0})
+                        .curveTo({150, 15}, {200, 20}, {400, 40})
+                        .build();
+  const Transform2d targetFromPath = Transform2d::Scale(0.01);
+  const Box2d all = Box2d::FromXYWH(-1, -1, 6, 3);
+  EXPECT_FALSE(FindFilledArea(path, FillRule::NonZero, targetFromPath, all).tooComplex);
+  EXPECT_TRUE(FindFilledArea(path, FillRule::NonZero, targetFromPath, all, 2048).tooComplex);
+}
+
 TEST(PathOpsTest, FindFilledAreaIsLimitedToRect) {
   const Path path = PathBuilder().addRect(Box2d::FromXYWH(0, 0, 10, 10)).build();
   const Transform2d targetFromPath = Transform2d::Scale({2.0, 2.0});
