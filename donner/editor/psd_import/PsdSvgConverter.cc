@@ -1146,16 +1146,23 @@ private:
       AddWarning(&warnings_, options_.limits, "boolean_stroke_omitted",
                  "Stroke on Boolean-composed vector mask \"" + layer.name + "\" was omitted");
     }
-    std::string attrs;
-    appendCommonAttrs(
-        layer, CommonAttrsOptions{.includeFillOpacity = true, .omitOpacity = omitOpacity}, &attrs);
-    if (!appendUserMaskAttr(layer, &attrs) || !emitFillPaintAttribute(layer, bounds, &attrs)) {
+    std::string groupAttrs;
+    appendCommonAttrs(layer, CommonAttrsOptions{.omitOpacity = omitOpacity}, &groupAttrs);
+    if (!appendUserMaskAttr(layer, &groupAttrs)) {
       return false;
     }
+    std::string fillAttrs;
+    if (!emitFillPaintAttribute(layer, bounds, &fillAttrs)) {
+      return false;
+    }
+    if (layer.fillOpacity < 255) {
+      fillAttrs.append(" fill-opacity=\"" +
+                       FormatDouble(static_cast<double>(layer.fillOpacity) / 255.0) + "\"");
+    }
     const std::string pad(indent * 2, ' ');
-    return append(pad + "<rect" + attrs + " mask=\"url(#" + *boolMaskId +
-                  ")\" x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) + "\" height=\"" +
-                  std::to_string(doc_.height) + "\"/>\n");
+    return append(pad + "<g" + groupAttrs + ">\n" + pad + "  <rect" + fillAttrs + " mask=\"url(#" +
+                  *boolMaskId + ")\" x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) +
+                  "\" height=\"" + std::to_string(doc_.height) + "\"/>\n" + pad + "</g>\n");
   }
 
   bool emitAlignedShapeNode(const PsdLayer& layer, const LayerBounds& bounds, size_t indent,

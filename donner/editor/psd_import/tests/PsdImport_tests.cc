@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
@@ -1725,6 +1726,8 @@ std::vector<uint8_t> MakeBooleanMaskBlock() {
   AppendRectSubpathRecords(&vmsk, 0.0, 0.0, 0.6, 0.6, 1);  // Combine.
   AppendRectSubpathRecords(&vmsk, 0.3, 0.3, 0.9, 0.9, 1);  // Combine (overlapping union).
   AppendRectSubpathRecords(&vmsk, 0.4, 0.4, 0.5, 0.5, 2);  // Subtract hole.
+  AppendRectSubpathRecords(&vmsk, 0.1, 0.1, 0.8, 0.8, 3);  // Intersect.
+  AppendRectSubpathRecords(&vmsk, 0.2, 0.2, 0.7, 0.7, 0);  // Exclude.
   PsdBuilder block;
   block.evenBlock("8BIM", "vmsk", vmsk.data());
   return block.data();
@@ -1788,11 +1791,15 @@ TEST(PsdImportTest, HandlesTextVectorMaskStrokeFillOpacityAlignedGradBooleanOpsA
   // 3. Full-canvas aligned 45-degree linear gradient matches corner-to-corner endpoints.
   LayerSpec alignedGrad{.name = "Aligned45", .additionalInfo = MakeAligned45GradBlock()};
 
-  // 4. Boolean Combine + Subtract subpaths emit a luminance <mask id="bool-...">.
+  // 4. Boolean subpaths + enabled raster user mask emit nested <g mask="url(#umask-...)"><rect
+  // mask="url(#bool-...)"/>.
   PsdBuilder boolInfo;
   boolInfo.rawBytes(MakeBooleanMaskBlock());
   boolInfo.rawBytes(MakeSolidColorBlock(0, 200, 0));
-  LayerSpec boolShape{.name = "BoolShape", .additionalInfo = boolInfo.data()};
+  LayerSpec boolShape{.name = "BoolShape",
+                      .maskData = MakeUserMaskMeta(0, 0, 1, 1, 255),
+                      .channels = {{-2, MakeRawChannel(std::array<uint8_t, 1>{200})}},
+                      .additionalInfo = boolInfo.data()};
 
   const auto psd =
       BuildPsdWithLayers(100, 100, 3, 8, 3, {maskedText, zeroFillStroked, alignedGrad, boolShape});
@@ -1803,10 +1810,12 @@ TEST(PsdImportTest, HandlesTextVectorMaskStrokeFillOpacityAlignedGradBooleanOpsA
               HasSubstr("id=\"ZeroFillStroke\" data-name=\"ZeroFillStroke\" opacity=\"0\""));
   EXPECT_THAT(res->svg, HasSubstr("x1=\"0\" y1=\"100\" x2=\"100\" y2=\"0\""));
   EXPECT_THAT(res->svg, HasSubstr("<mask id=\"bool-"));
+  EXPECT_THAT(res->svg, HasSubstr("<clipPath id=\"isect-"));
+  EXPECT_THAT(res->svg, HasSubstr("<mask id=\"xnotb-"));
   EXPECT_THAT(res->svg, HasSubstr("fill=\"#000000\" fill-rule=\"evenodd\""));
   VerifySvgRoundTrips(res->svg);
 
-  // 5. Flattened ZIP-compressed (code 2) RGB Image Data decodes cleanly.
+  // 5. Flattened ZIP (code 2) and ZIP-with-prediction (code 3) RGB Image Data decode cleanly.
   const std::vector<uint8_t> rawPlanes = {255, 0, 0, 255, 0, 0};
   const std::vector<uint8_t> zBytes = ZlibCompress(rawPlanes);
   PsdBuilder mergedZip;
@@ -1817,6 +1826,17 @@ TEST(PsdImportTest, HandlesTextVectorMaskStrokeFillOpacityAlignedGradBooleanOpsA
   ASSERT_TRUE(zipRes.has_value()) << zipRes.error();
   const auto scanline = ExtractAndVerifyPngScanline(zipRes->svg, 2, 1);
   EXPECT_THAT(scanline, ElementsAre(0, 255, 0, 0, 255, 0, 255, 0, 255));
+
+  // Prediction deltas per 2-pixel row: R=[255, 1] -> [255, 0], G=[0, 255] -> [0, 255], B=[0, 0].
+  const std::vector<uint8_t> predPlanes = {255, 1, 0, 255, 0, 0};
+  PsdBuilder mergedZipPred;
+  mergedZipPred.u16(3);
+  mergedZipPred.rawBytes(ZlibCompress(predPlanes));
+  const auto zipPredPsd = BuildPsdWithLayers(2, 1, 3, 8, 3, {}, {}, mergedZipPred.data());
+  auto zipPredRes = ImportPsdToSvg(zipPredPsd);
+  ASSERT_TRUE(zipPredRes.has_value()) << zipPredRes.error();
+  EXPECT_THAT(ExtractAndVerifyPngScanline(zipPredRes->svg, 2, 1),
+              ElementsAre(0, 255, 0, 0, 255, 0, 255, 0, 255));
 }
 
 }  // namespace

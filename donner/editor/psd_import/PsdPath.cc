@@ -80,7 +80,8 @@ struct PathParseState {
 
 PsdPathOperation MapSubpathOperation(uint16_t rawOp) {
   switch (rawOp) {
-    case 1: return PsdPathOperation::Combine;
+    case 1:
+    case 0xFFFF: return PsdPathOperation::Combine;
     case 2: return PsdPathOperation::Subtract;
     case 3: return PsdPathOperation::Intersect;
     default: return PsdPathOperation::Exclude;
