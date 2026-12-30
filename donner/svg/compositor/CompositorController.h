@@ -2064,8 +2064,9 @@ private:
   bool tryPrepareDirectFirstFrame(Registry& registry, const RenderViewport& viewport,
                                   const Transform2d& surfaceFromCanvas, bool* documentNeedsPrepare,
                                   bool* preparedThisFrame);
-  /// True when the prepared document has no visible content on the canvas (always checks empty
-  /// scene counts; checks geometric bounds when `config_.preserveCompleteTileSet` is true).
+  /// True when the prepared document has no visible content on the canvas (checks full
+  /// `computeEntityRangeBounds`, including root background and bound `foreignObject` render
+  /// targets, when `config_.preserveCompleteTileSet` is true; otherwise returns false).
   bool isDocumentEmptyOrOffCanvas(Registry& registry, const RenderViewport& viewport,
                                   const Transform2d& surfaceFromCanvas) const;
   /// Enter direct mode after first-frame preparation when eligible.

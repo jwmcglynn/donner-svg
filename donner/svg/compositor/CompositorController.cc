@@ -2792,22 +2792,42 @@ bool CompositorController::shouldUseDirectMode(Registry& registry, const RenderV
   return ShouldUseDirectFirstMode(estimate, canvasSize, textureCompositing);
 }
 
+namespace {
+
+bool RootHasVisibleBackground(const Registry& registry, Entity rootEntity) {
+  const auto* style = registry.try_get<components::ComputedStyleComponent>(rootEntity);
+  if (style == nullptr || !style->properties()) {
+    return false;
+  }
+  const auto& properties = *style->properties();
+  if (!properties.backgroundColor.isSpecified() || properties.display.get() == Display::None) {
+    return false;
+  }
+  const css::RGBA fallback =
+      properties.color.isSpecified()
+          ? properties.color.get().value().resolve(css::RGBA(0, 0, 0, 255), 1.0f)
+          : css::RGBA(0, 0, 0, 255);
+  return properties.backgroundColor.get().value().resolve(fallback, 1.0f).a != 0;
+}
+
+}  // namespace
+
 bool CompositorController::isDocumentEmptyOrOffCanvas(Registry& registry,
                                                       const RenderViewport& viewport,
                                                       const Transform2d& surfaceFromCanvas) const {
+  if (!config_.preserveCompleteTileSet) {
+    return false;
+  }
+  // INVARIANT: Check root background-color before scanning instances and delegate emptiness to
+  // computeEntityRangeBounds rather than geometry counts so root backgrounds and bound
+  // foreignObject render targets are never discarded as empty.
+  const Entity rootEntity = document().svgElement().unsafeEntityHandle().entity();
+  if (RootHasVisibleBackground(registry, rootEntity)) {
+    return false;
+  }
   RenderingInstanceView view(registry);
   if (view.done()) {
     return true;
-  }
-  const Entity rootEntity = document().svgElement().unsafeEntityHandle().entity();
-  const Vector2i canvasSize = BitmapDimensionsForViewport(viewport);
-  const SceneDirectCostEstimate estimate = EstimateSceneDirectCost(
-      registry, rootEntity, canvasSize, renderer().supportsTextureSnapshotCompositing());
-  if (estimate.drawOps == 0 && estimate.textCount == 0 && estimate.imageCount == 0) {
-    return true;
-  }
-  if (!config_.preserveCompleteTileSet) {
-    return false;
   }
   const Entity first = view.currentEntity();
   Entity last = first;

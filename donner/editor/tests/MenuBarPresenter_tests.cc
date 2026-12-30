@@ -473,6 +473,10 @@ TEST(MenuBarPresenterActionsTest, ApplyMenuBarCommandMapsSimpleCommandsToActions
   EXPECT_TRUE(actions.openFile);
 
   actions = MenuBarActions{};
+  ApplyMenuBarCommand(true, MenuBarCommand::ImportFile, state, &actions);
+  EXPECT_TRUE(actions.importFile);
+
+  actions = MenuBarActions{};
   ApplyMenuBarCommand(true, MenuBarCommand::OpenSamples, state, &actions);
   EXPECT_TRUE(actions.openSamples);
 

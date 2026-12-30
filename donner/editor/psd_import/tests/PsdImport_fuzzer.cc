@@ -34,6 +34,8 @@ PsdImportOptions FuzzOptions() {
   options.limits.maxPathSubpaths = 32;
   options.limits.maxPathKnots = 256;
   options.limits.maxGradientStops = 16;
+  options.limits.maxEffectsPerLayer = 8;
+  options.limits.maxFilterPrimitives = 48;
   options.limits.maxDecompressedChannelBytes = 64 * 1024;
   options.limits.maxTotalDecompressedBytes = 128 * 1024;
   options.limits.maxExpansionRatio = 32;

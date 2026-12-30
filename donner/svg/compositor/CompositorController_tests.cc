@@ -4725,4 +4725,24 @@ TEST_F(CompositorControllerTest, DirectFirstDetectsOffCanvasDocumentWhenPreservi
   EXPECT_TRUE(compositor.isDirectModeEmpty());
 }
 
+TEST_F(CompositorControllerTest, DirectFirstKeepsRootBackgroundFrameNonEmpty) {
+  constexpr Vector2i kCanvasSize(40, 20);
+  SVGDocument document =
+      makeDocument(R"svg(<rect x="5000" y="0" width="8" height="8" fill="red" />)svg", kCanvasSize);
+  document.svgElement().setAttribute("style", "background-color: #ff0000");
+
+  configureMockForCaching();
+  CompositorConfig config;
+  config.promotionPolicy = PromotionPolicy::DirectFirst;
+  config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
+  config.autoPromoteAnimations = false;
+  config.complexityBucketing = true;
+  config.preserveCompleteTileSet = true;
+  CompositorController compositor(document, renderer_, config);
+
+  compositor.renderFrame(RenderViewport{kCanvasSize});
+  EXPECT_TRUE(compositor.isDirectModeActive());
+  EXPECT_FALSE(compositor.isDirectModeEmpty());
+}
+
 }  // namespace donner::svg::compositor

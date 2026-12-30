@@ -387,6 +387,25 @@ public:
   PointerEventResult dispatchPointerEvent(PointerAction action, const Vector2d& point,
                                           const PointerInput& input);
 
+  /**
+   * \overload
+   *
+   * For an application that shows frames later than it changes the document. The events go to what
+   * was at the position in the frame that the user saw, not to what is there now. The frame has a
+   * `<text>` in the whole box around its glyphs, by the properties of the `<text>` itself. If one
+   * of its characters is there now, the events go to the element that owns it, such as a `<tspan>`,
+   * and otherwise to the `<text>`.
+   *
+   * @param action What the pointer did.
+   * @param point Position in document coordinates.
+   * @param input The pointer and the keys that are held.
+   * @param target Result of \ref HitTestSnapshot::pointerTargetAt for the frame. If it is empty or
+   *   was removed from the document, the events go to the root element.
+   */
+  PointerEventResult dispatchPointerEvent(PointerAction action, const Vector2d& point,
+                                          const PointerInput& input,
+                                          const std::optional<PointerTarget>& target);
+
   /// \overload For a mouse, without any key.
   PointerEventResult dispatchPointerEvent(PointerAction action, const Vector2d& point) {
     return dispatchPointerEvent(action, point, PointerInput());
@@ -533,6 +552,10 @@ private:
   /// Get what is at a position: the frontmost element, or the root element if there is none.
   PointerPath pathAt(const Vector2d& point);
 
+  /// Get what is at a position if \p target, a target in an earlier frame, is a `<text>` that is
+  /// still there. The result then starts with the element that owns the character.
+  std::optional<PointerPath> pathInText(const Vector2d& point, const PointerTarget& target);
+
   /**
    * Send one event to listeners and to the declarative animations that wait for it.
    *
@@ -576,9 +599,17 @@ private:
   void sendMoveToEach(std::string_view type, const std::vector<EventTarget>& targets,
                       const EventTarget& related, const DomEventInit& init);
 
+  /// Send the events for an action of a pointer.
+  /// @param action What the pointer did.
+  /// @param point Position in document coordinates.
+  /// @param input The pointer and the keys that are held.
+  /// @param path What is at the position. Empty if the pointer left.
+  PointerEventResult dispatchToPath(PointerAction action, const Vector2d& point,
+                                    const PointerInput& input, PointerPath path);
+
   /// Update the state of a pointer for an action, without sending events.
   PointerChange updatePointer(PointerAction action, const Vector2d& point,
-                              const PointerInput& input);
+                              const PointerInput& input, PointerPath path);
 
   /// Send the pointer event and the mouse event of an action, and move the focus after a press.
   /// @return False if a listener prevented a default action.

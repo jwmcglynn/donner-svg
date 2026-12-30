@@ -50,11 +50,19 @@ bool ApplyCompositedRenderingCommand(MenuBarCommand command, MenuBarActions* act
   }
 }
 
+bool ApplyOpenOrImportCommand(MenuBarCommand command, MenuBarActions* actions) {
+  switch (command) {
+    case MenuBarCommand::OpenFile: actions->openFile = true; return true;
+    case MenuBarCommand::ImportFile: actions->importFile = true; return true;
+    default: return false;
+  }
+}
+
 }  // namespace
 
 void ApplyMenuBarCommand(bool activated, MenuBarCommand command, const MenuBarState& state,
                          MenuBarActions* actions) {
-  if (!activated || actions == nullptr) {
+  if (!activated || actions == nullptr || ApplyOpenOrImportCommand(command, actions)) {
     return;
   }
   if (ApplyPerfOverlayCommand(command, actions) ||
@@ -65,7 +73,6 @@ void ApplyMenuBarCommand(bool activated, MenuBarCommand command, const MenuBarSt
   switch (command) {
     case MenuBarCommand::OpenAbout: actions->openAbout = true; return;
     case MenuBarCommand::NewFile: actions->newFile = true; return;
-    case MenuBarCommand::OpenFile: actions->openFile = true; return;
     case MenuBarCommand::OpenSamples: actions->openSamples = true; return;
     case MenuBarCommand::SaveFile: actions->saveFile = true; return;
     case MenuBarCommand::SaveFileAs: actions->saveFileAs = true; return;
