@@ -56,7 +56,7 @@ std::ostream& operator<<(std::ostream& os, const ParityReport& report);
 
 /// Configuration controlling which parity dimensions are checked.
 struct DocumentParityOptions {
-  parser::SVGParser::Options parseOptions{};  ///< Options used when reparsing `edited.source()`.
+  parser::SVGParser::Options parseOptions{};  ///< Options used when reparsing the source text.
   bool checkTree = true;                      ///< Compare XML/SVG tree structure and attributes.
   bool checkText = true;                      ///< Compare node text and SVG text projections.
   bool checkTypedState = true;                ///< Compare typed getters and prepared render state.
@@ -70,7 +70,7 @@ struct DocumentParityOptions {
  * Compare \p edited directly against \p fresh across all enabled parity dimensions.
  *
  * @param edited Edited document to verify.
- * @param fresh Reference document (typically parsed fresh from `edited.source()`).
+ * @param fresh Reference document (typically parsed fresh from the source of \p edited).
  * @param beforeRevision Document revision captured immediately before the edit.
  * @param options Which dimensions and revision expectations to check.
  */
@@ -79,14 +79,17 @@ ParityReport CompareDocumentsParity(SVGDocument& edited, SVGDocument& fresh,
                                     const DocumentParityOptions& options = {});
 
 /**
- * Parse `edited.source()` from scratch using `options.parseOptions` and compare \p edited against
- * the freshly parsed document across all enabled parity dimensions.
+ * Parse \p sourceText from scratch using `options.parseOptions` and compare \p edited against
+ * the freshly parsed document across all enabled parity dimensions. The fresh document gets the
+ * URL, the canvas size and the time of \p edited, which are not in the text.
  *
  * @param edited Edited document to verify.
  * @param beforeRevision Document revision captured immediately before the edit.
+ * @param sourceText The source of \p edited after the edit.
  * @param options Parser options and parity checks to run.
  */
 ParityReport CompareEditedDocumentToFreshParse(SVGDocument& edited, std::uint64_t beforeRevision,
+                                               std::string_view sourceText,
                                                const DocumentParityOptions& options = {});
 
 }  // namespace donner::svg::tests

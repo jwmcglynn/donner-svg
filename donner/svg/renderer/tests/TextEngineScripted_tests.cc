@@ -2224,6 +2224,48 @@ TEST(TextEngineScriptedTest, VerticalTextPathUsesOneBidiRunAcrossPaintSpans) {
   }
 }
 
+/// Lay out spans in `sideways-lr`, whose lines run upward, with the anchors that style resolution
+/// gives in left-to-right inline terms.
+std::vector<TextRun> LayoutSidewaysLr(
+    Direction direction, std::vector<components::ComputedTextComponent::TextSpan> spans) {
+  Registry registry;
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  components::ComputedTextComponent text;
+  for (auto& span : spans) {
+    span.fontKerning = FontKerning::None;
+    span.rightToLeftInline = direction == Direction::Rtl;
+    span.textAnchor = span.rightToLeftInline ? TextAnchor::End : TextAnchor::Start;
+    text.spans.push_back(std::move(span));
+  }
+  TextLayoutParams params = MakeTextParams(20.0);
+  params.writingMode = WritingMode::SidewaysLr;
+  params.direction = direction;
+  return engine.layout(text, params);
+}
+
+TEST(TextEngineScriptedTest, SidewaysLrBidiRunsProgressUpward) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // From the lower edge up: bet, alef, A.
+  EXPECT_THAT(LayoutSidewaysLr(Direction::Ltr, {MakeSpan("\u05D0\u05D1A")}),
+              ElementsAre(RunGlyphsAre(ElementsAre(GlyphYPositionIs(DoubleNear(-10.0, 1e-6)),
+                                                   GlyphYPositionIs(DoubleNear(0.0, 1e-6)),
+                                                   GlyphYPositionIs(DoubleNear(-20.0, 1e-6))))));
+}
+
+TEST(TextEngineScriptedTest, SidewaysLrRtlTextStartsAtItsUpperEdgeAndContinuesDownward) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  auto next = MakeSpan("CD");
+  next.xList = {Lengthd(50.0, Lengthd::Unit::None)};
+  // Each glyph extends upward from its position. The first chunk covers y 0 to 20, and the chunk
+  // without an absolute y covers 20 to 40.
+  EXPECT_THAT(LayoutSidewaysLr(Direction::Rtl, {MakeSpan("AB"), std::move(next)}),
+              ElementsAre(RunGlyphsAre(ElementsAre(GlyphYPositionIs(DoubleNear(20.0, 1e-6)),
+                                                   GlyphYPositionIs(DoubleNear(10.0, 1e-6)))),
+                          RunGlyphsAre(ElementsAre(GlyphYPositionIs(DoubleNear(40.0, 1e-6)),
+                                                   GlyphYPositionIs(DoubleNear(30.0, 1e-6))))));
+}
+
 TEST(TextEngineScriptedTest, HorizontalBidiPathAppliesDyInLogicalOrder) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   for (const bool reverseClusters : {false, true}) {
@@ -4515,7 +4557,7 @@ TEST(TextEngineScriptedTest, OverflowWrapUsesInlineAndBlockAxes) {
   }
 }
 
-TEST(TextEngineScriptedTest, OverflowWrapPreservesFullWidthSourceIndicesAndSvgDeltas) {
+TEST(TextEngineScriptedTest, OverflowWrapPreservesFullWidthSourceIndicesAndIgnoresSvgDeltas) {
   const auto glyphs = LayoutEmergencyWrap("anywhere", "<tspan dx='0 20 30'>A😀B</tspan>",
                                           "overflow-wrap", "text-transform:full-width");
   ASSERT_THAT(glyphs, SizeIs(3));
@@ -4523,7 +4565,7 @@ TEST(TextEngineScriptedTest, OverflowWrapPreservesFullWidthSourceIndicesAndSvgDe
   EXPECT_THAT(glyphs[1].cluster, Eq(1u));
   EXPECT_THAT(glyphs[2].cluster, Eq(5u));
   EXPECT_THAT(glyphs[2].yPosition, Gt(glyphs[0].yPosition));
-  EXPECT_THAT(glyphs[2].xPosition - glyphs[0].xPosition, DoubleNear(50, 1e-5));
+  EXPECT_THAT(glyphs[2].xPosition - glyphs[0].xPosition, DoubleNear(0, 1e-5));
 }
 
 class VisualKernScriptedBackend : public ScriptedTextBackend {
@@ -4720,6 +4762,42 @@ TEST(TextEngineScriptedTest, OverflowWrapRtlTrimsNormalEndSpaceIncludingWordSpac
   }
 }
 
+/// Groups the source clusters of \p glyphs by line, in ascending order within each line. The
+/// scripted face raises ideographs by a constant that is smaller than half of the line height.
+std::vector<std::vector<uint32_t>> ClustersPerLine(const std::vector<TextGlyph>& glyphs) {
+  constexpr double kLineHeight = 20.0;
+  std::vector<std::vector<uint32_t>> lines;
+  for (const auto& glyph : glyphs) {
+    const auto line = static_cast<size_t>(std::lround(glyph.yPosition / kLineHeight));
+    lines.resize(std::max(lines.size(), line + 1));
+    lines[line].push_back(glyph.cluster);
+  }
+  for (auto& line : lines) {
+    std::sort(line.begin(), line.end());
+  }
+  return lines;
+}
+
+TEST(TextEngineScriptedTest, OverflowWrapPrefersOrdinaryOpportunitiesBetweenIdeographs) {
+  for (bool backward : {false, true}) {
+    SCOPED_TRACE(backward);
+    Registry registry;
+    FontManager fonts(registry);
+    TextEngine engine = MakeScriptedEngine(registry, fonts, backward);
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("漢字AAAAA");
+    span.overflowWrap = OverflowWrap::Anywhere;
+    span.fontKerning = FontKerning::None;
+    text.spans.push_back(std::move(span));
+    auto params = MakeTextParams(20);
+    params.inlineSizePx = 31;
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, SizeIs(1));
+    EXPECT_THAT(ClustersPerLine(runs[0].glyphs),
+                ElementsAre(ElementsAre(0u, 3u), ElementsAre(6u, 7u, 8u), ElementsAre(9u, 10u)));
+  }
+}
+
 TEST(TextEngineScriptedTest, OverflowWrapStyleMutationRetainsOriginalDomText) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
@@ -4732,17 +4810,17 @@ TEST(TextEngineScriptedTest, OverflowWrapStyleMutationRetainsOriginalDomText) {
   Registry& registry = document.registry();
   FontManager fonts(registry);
   TextEngine engine = MakeScriptedEngine(registry, fonts);
-  for (const char* value : {"normal", "anywhere", "normal"}) {
+  for (const char* value : {"overflow-wrap:normal;white-space:nowrap", "overflow-wrap:anywhere",
+                            "overflow-wrap:normal;white-space:nowrap"}) {
     SCOPED_TRACE(value);
-    element->setStyle(std::string("inline-size:22px;text-transform:full-width;overflow-wrap:") +
-                      value);
+    element->setStyle(std::string("inline-size:22px;text-transform:full-width;") + value);
     engine.prepareForElement(handle, warnings);
     const auto& geometry = engine.ensureComputedTextGeometryComponent(handle);
     ASSERT_THAT(geometry.runs, SizeIs(1));
     ASSERT_THAT(geometry.runs[0].glyphs, SizeIs(4));
     const auto& glyphs = geometry.runs[0].glyphs;
     EXPECT_THAT(glyphs.back().yPosition > glyphs.front().yPosition,
-                Eq(std::string_view(value) == "anywhere"));
+                Eq(std::string_view(value) == "overflow-wrap:anywhere"));
     EXPECT_THAT(engine.getNumberOfChars(handle), Eq(5));
     EXPECT_THAT(engine.getStartPositionOfChar(handle, 1),
                 Eq(engine.getStartPositionOfChar(handle, 2)));
@@ -4810,6 +4888,286 @@ TEST(TextEngineScriptedTest, OverflowWrapRejectsMetadataBeforeShapingAndReleases
   EXPECT_THAT(family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::Geometry),
               Eq(0u));
   EXPECT_THAT(text.spans[0].text.str(), Eq("ABCD"));
+}
+
+/// Number of lines of text whose glyphs are stored line by line.
+std::size_t CountLines(const std::vector<TextGlyph>& glyphs) {
+  std::size_t lines = glyphs.empty() ? 0 : 1;
+  for (std::size_t index = 1; index < glyphs.size(); ++index) {
+    lines += glyphs[index].yPosition != glyphs[index - 1].yPosition;
+  }
+  return lines;
+}
+
+/// Number of glyphs that bidi layout placed. Text in logical order has none.
+std::size_t CountBidiGlyphs(const std::vector<TextGlyph>& glyphs) {
+  return static_cast<std::size_t>(
+      std::count_if(glyphs.begin(), glyphs.end(),
+                    [](const TextGlyph& glyph) { return glyph.visualOrder.has_value(); }));
+}
+
+/// Lays out text in a document that may retain \p geometryBytes of geometry, and checks that the
+/// layout releases its memory and leaves the rest of the document usable.
+std::vector<TextGlyph> LayoutWithGeometryLimit(
+    std::size_t geometryBytes, const components::ComputedTextComponent::TextSpan& span,
+    const TextLayoutParams& params) {
+  Registry registry;
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.geometryBytes = geometryBytes;
+  auto family = std::make_shared<components::DocumentResourceFamilyBudget>(limits);
+  registry.ctx().emplace<components::DocumentResourceFamilyContext>(family);
+  FontManager fonts(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fonts);
+  components::ComputedTextComponent text;
+  text.spans.push_back(span);
+  const auto runs = engine.layout(text, params);
+  EXPECT_THAT(family->securityStats().rejected, Eq(false));
+  EXPECT_THAT(family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::Geometry),
+              Eq(0u));
+  EXPECT_THAT(runs, SizeIs(1));
+  return runs.empty() ? std::vector<TextGlyph>() : runs.front().glyphs;
+}
+
+TEST(TextEngineScriptedTest, LongWrappedTextWithARightToLeftLetterStaysVisible) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    std::size_t words;
+    bool ordered;
+  };
+  // The first text has 25000 Latin letters. The memory limit of bidi layout is a
+  // little over 80000 characters, and the second text has 92501.
+  for (const Case& input : {Case{6250, true}, Case{18500, false}}) {
+    SCOPED_TRACE(input.words);
+    std::string value;
+    for (std::size_t word = 0; word < input.words; ++word) {
+      value += "abcd ";
+    }
+    const std::size_t characters = value.size() + 1;
+    auto params = MakeTextParams(20);
+    params.inlineSizePx = 600;
+    const auto glyphs =
+        LayoutWithGeometryLimit(64u * 1024u * 1024u, MakeSpan(value + "\u05D0"), params);
+    ASSERT_THAT(glyphs.size(), Eq(characters));
+    EXPECT_THAT(CountBidiGlyphs(glyphs), Eq(input.ordered ? characters : 0u));
+    // A word and its space take 55 pixels, so a line holds about eleven words.
+    EXPECT_THAT(CountLines(glyphs), AllOf(Gt(input.words / 13), Lt(input.words / 9)));
+  }
+}
+
+TEST(TextEngineScriptedTest, BidiTextOverTheMemoryLimitKeepsItsLayoutInLogicalOrder) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    std::string_view name;
+    std::string value;
+    std::size_t lines;
+    double inlineSizePx = 0;
+    WhiteSpace whiteSpace = WhiteSpace::Normal;
+  };
+  const Case cases[] = {
+      {"one line", "ab \u05D0\u05D1", 1},
+      {"wrapped", "ab \u05D0\u05D1", 2, 22},
+      {"line feed", "ab\n\u05D0\u05D1", 2, 0, WhiteSpace::Pre},
+      {"tab", "ab\t\u05D0\u05D1", 1, 0, WhiteSpace::Pre},
+  };
+  for (const Case& input : cases) {
+    SCOPED_TRACE(input.name);
+    auto span = MakeSpan(input.value);
+    span.whiteSpace = input.whiteSpace;
+    auto params = MakeTextParams(20);
+    params.inlineSizePx = input.inlineSizePx;
+    const auto ordered = LayoutWithGeometryLimit(1024u * 1024u, span, params);
+    ASSERT_THAT(ordered, SizeIs(5));
+    EXPECT_THAT(CountBidiGlyphs(ordered), Eq(5u));
+
+    const auto logical = LayoutWithGeometryLimit(256, span, params);
+    ASSERT_THAT(logical, SizeIs(5));
+    EXPECT_THAT(CountBidiGlyphs(logical), Eq(0u));
+    EXPECT_THAT(CountLines(logical), Eq(input.lines));
+
+    // Every letter has the same advance, so the text takes the positions of left-to-right letters,
+    // which bidi layout does not touch.
+    std::string latin = input.value;
+    latin.replace(latin.size() - 4, 4, "xy");
+    span.text = RcString(latin);
+    span.end = latin.size();
+    const auto expected = LayoutWithGeometryLimit(1024u * 1024u, span, params);
+    ASSERT_THAT(expected, SizeIs(5));
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+      SCOPED_TRACE(index);
+      EXPECT_THAT(logical[index].xPosition, DoubleNear(expected[index].xPosition, 1e-6));
+      EXPECT_THAT(logical[index].yPosition, DoubleNear(expected[index].yPosition, 1e-6));
+    }
+  }
+
+  auto params = MakeTextParams(20);
+  params.writingMode = WritingMode::VerticalRl;
+  params.textLength = Lengthd(200, Lengthd::Unit::None);
+  const auto vertical = LayoutWithGeometryLimit(256, MakeSpan("ab \u05D0\u05D1"), params);
+  ASSERT_THAT(vertical, SizeIs(5));
+  EXPECT_THAT(CountBidiGlyphs(vertical), Eq(0u));
+  EXPECT_THAT(vertical.back().yPosition, Gt(vertical.front().yPosition + 100.0));
+}
+
+TEST(TextEngineScriptedTest, TextOverTheCharacterLimitIsNotLaidOut) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  components::ComputedTextComponent text;
+  text.spans.push_back(MakeSpan(std::string(1000001, 'a')));
+  for (const double inlineSizePx : {0.0, 600.0}) {
+    SCOPED_TRACE(inlineSizePx);
+    Registry registry;
+    FontManager fonts(registry);
+    TextEngine engine = MakeScriptedEngine(registry, fonts);
+    auto params = MakeTextParams(20);
+    params.inlineSizePx = inlineSizePx;
+    EXPECT_THAT(engine.layout(text, params), IsEmpty());
+  }
+}
+
+TEST(TextEngineScriptedTest, TextLengthOverTheBidiWorkLimitKeepsLogicalOrder) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Each of the nested elements visits all characters several times.
+  constexpr std::size_t kNesting = 200;
+  constexpr std::size_t kLetters = 12000;
+  std::string content = std::string(kLetters, 'a') + "\u05D0";
+  for (std::size_t level = 0; level < kNesting; ++level) {
+    content = "<tspan textLength='200000'>" + content + "</tspan>";
+  }
+  const auto glyphs = LayoutEmergencyWrap("normal", content, "overflow-wrap", "inline-size:0");
+  ASSERT_THAT(glyphs.size(), Eq(kLetters + 1));
+  EXPECT_THAT(CountBidiGlyphs(glyphs), Eq(0u));
+  EXPECT_THAT(glyphs.back().xPosition, Gt(100000.0)) << "textLength still applies";
+}
+
+TEST(TextEngineScriptedTest, TextPathOverTheBidiWorkLimitIsMeasuredOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const Path path = PathBuilder().moveTo(Vector2d(0.0, 0.0)).lineTo(Vector2d(200.0, 0.0)).build();
+  // The lowest limits refuse the second span after the first one is on the path.
+  for (std::size_t limit = 0; limit < 16; ++limit) {
+    SCOPED_TRACE(limit);
+    Registry registry;
+    components::DocumentResourceFamilyBudget::Limits limits;
+    // Enough to measure one line segment.
+    limits.textPathMeasurementWorkUnits = 2;
+    registry.ctx().emplace<components::DocumentResourceFamilyContext>(
+        std::make_shared<components::DocumentResourceFamilyBudget>(limits));
+    FontManager fonts(registry);
+    TextEngine engine = MakeScriptedEngine(registry, fonts);
+    engine.setBidiRunCandidateLimitForTesting(limit);
+    const Entity source = registry.create();
+    components::ComputedTextComponent text;
+    for (const char* value : {"ab", "\u05D0\u05D1"}) {
+      auto span = MakeSpan(value);
+      span.pathSpline = path;
+      span.textPathSourceEntity = source;
+      span.startsNewChunk = text.spans.empty();
+      text.spans.push_back(std::move(span));
+    }
+    EXPECT_THAT(engine.layout(text, MakeTextParams(20)),
+                ElementsAre(RunGlyphsAre(SizeIs(2)), RunGlyphsAre(SizeIs(2))));
+  }
+}
+
+/// Lays out \p spans, each span with a path on its own `<textPath>`, with limits on the work that
+/// orders the text and on the work that measures its paths.
+std::vector<TextRun> LayoutWithPathWork(
+    const std::vector<components::ComputedTextComponent::TextSpan>& spans,
+    std::size_t bidiRunCandidates, std::size_t pathWork) {
+  Registry registry;
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.textPathMeasurementWorkUnits = pathWork;
+  const auto family = std::make_shared<components::DocumentResourceFamilyBudget>(limits);
+  registry.ctx().emplace<components::DocumentResourceFamilyContext>(family);
+  components::ComputedTextComponent text;
+  for (auto span : spans) {
+    if (span.pathSpline) {
+      span.textPathSourceEntity = registry.create();
+    }
+    text.spans.push_back(std::move(span));
+  }
+  FontManager fonts(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fonts);
+  engine.setBidiRunCandidateLimitForTesting(bidiRunCandidates);
+  auto runs = engine.layout(text, MakeTextParams(20));
+  EXPECT_FALSE(family->securityStats().textPathMeasurementWorkRejected);
+  return runs;
+}
+
+std::vector<Vector2d> GlyphPositions(const TextRun& run) {
+  std::vector<Vector2d> positions;
+  for (const TextGlyph& glyph : run.glyphs) {
+    positions.emplace_back(glyph.xPosition, glyph.yPosition);
+  }
+  return positions;
+}
+
+TEST(TextEngineScriptedTest, TextPathBeforeFlatTextOverTheBidiWorkLimitIsMeasuredOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  auto onPath = MakeSpan("ab");
+  onPath.pathSpline = PathBuilder().moveTo(Vector2d(0.0, 0.0)).lineTo(Vector2d(200.0, 0.0)).build();
+  const std::vector<components::ComputedTextComponent::TextSpan> spans = {
+      onPath, MakeSpan("\u05D0a\u05D1b")};
+  std::size_t ordered = 0;
+  constexpr std::size_t kLimits = 256;
+  // The lowest limits refuse the flat span after the path before it is measured.
+  for (std::size_t limit = 0; limit < kLimits; ++limit) {
+    SCOPED_TRACE(limit);
+    const auto ample = LayoutWithPathWork(spans, limit, 1000);
+    // Enough to measure one line segment.
+    const auto limited = LayoutWithPathWork(spans, limit, 2);
+    ASSERT_THAT(ample, ElementsAre(RunGlyphsAre(SizeIs(2)), RunGlyphsAre(SizeIs(4))));
+    ASSERT_THAT(limited, ElementsAre(RunGlyphsAre(SizeIs(2)), RunGlyphsAre(SizeIs(4))));
+    EXPECT_THAT(limited[0].glyphs, testing::Each(GlyphIndexIs(Not(Eq(0)))));
+    EXPECT_THAT(GlyphPositions(limited[0]), Eq(GlyphPositions(ample[0])));
+    EXPECT_THAT(GlyphPositions(limited[1]), Eq(GlyphPositions(ample[1])));
+    ordered += CountBidiGlyphs(limited[1].glyphs) > 0u ? 1 : 0;
+  }
+  EXPECT_THAT(ordered, AllOf(Gt(0u), Lt(kLimits))) << "the limits must cover both orders";
+}
+
+TEST(TextEngineScriptedTest, InvalidTextPathOverTheBidiWorkLimitIsMeasuredOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  auto tooLong = MakeSpan("ab");
+  tooLong.pathSpline =
+      PathBuilder().moveTo(Vector2d(-1e308, 0.0)).lineTo(Vector2d(1e308, 0.0)).build();
+  auto onPath = MakeSpan("cd");
+  onPath.pathSpline = PathBuilder().moveTo(Vector2d(0.0, 0.0)).lineTo(Vector2d(200.0, 0.0)).build();
+  const std::vector<components::ComputedTextComponent::TextSpan> spans = {
+      tooLong, MakeSpan("\u05D0a\u05D1b"), onPath};
+  for (std::size_t limit = 0; limit < 64; ++limit) {
+    SCOPED_TRACE(limit);
+    // Enough to measure each of the two line segments once.
+    EXPECT_THAT(
+        LayoutWithPathWork(spans, limit, 4),
+        ElementsAre(RunGlyphsAre(IsEmpty()), RunGlyphsAre(SizeIs(4)), RunGlyphsAre(SizeIs(2))));
+  }
+}
+
+TEST(TextEngineScriptedTest, PreservedTabsOfBidiTextMeasureTheirStopOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  class TabStopBackend : public ScriptedTextBackend {
+  public:
+    mutable std::size_t zeros = 0;
+    ShapedRun shapeRun(FontHandle font, float size, std::string_view text, size_t start,
+                       size_t length, bool vertical, FontVariant variant,
+                       bool logical) const override {
+      zeros += text == "0";
+      return ScriptedTextBackend::shapeRun(font, size, text, start, length, vertical, variant,
+                                           logical);
+    }
+  };
+  Registry registry;
+  FontManager fonts(registry);
+  auto backend = std::make_unique<TabStopBackend>();
+  const auto& probe = *backend;
+  TextEngine engine(fonts, registry, std::move(backend));
+  components::ComputedTextComponent text;
+  auto span = MakeSpan("\t\t\u05D0\t\tb");
+  span.whiteSpace = WhiteSpace::Pre;
+  text.spans.push_back(std::move(span));
+  const auto runs = engine.layout(text, MakeTextParams(20));
+  ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(6))));
+  EXPECT_THAT(CountBidiGlyphs(runs.front().glyphs), Eq(6u));
+  EXPECT_THAT(probe.zeros, Eq(1u));
 }
 
 TEST(TextEngineScriptedTest, OverflowWrapDoesNotInventLamAlefLigatures) {

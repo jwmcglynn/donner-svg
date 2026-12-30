@@ -944,7 +944,7 @@ jobs:
           retention-days: 14
 
       # Last step, after every Bazel command: evicts the action cache to its budget and saves
-      # it on a main push.
+      # it on the first main push of each six-hour period.
       - name: Save Bazel action cache
         uses: ./.github/actions/cache-bazel-actions
         with:

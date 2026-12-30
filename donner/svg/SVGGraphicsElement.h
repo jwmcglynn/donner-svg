@@ -182,9 +182,11 @@ public:
    * `none` currently reports a box with zero position and size, because its glyphs are not laid
    * out; this limitation may be lifted.
    *
-   * With \ref SVGBoundingBoxOptions::stroke, a `vector-effect: non-scaling-stroke` stroke is sized
-   * in the queried element's coordinate system, not in the host coordinate system, so scales
-   * between the two do not shrink or grow its width.
+   * A `vector-effect: non-scaling-stroke` stroke has a constant width in the coordinate system of
+   * the root canvas. With \ref SVGBoundingBoxOptions::stroke, the size of the box therefore depends
+   * on the transforms of the element and its ancestors, the `viewBox` of the root \ref xml_svg and
+   * the canvas size. With \ref SVGBoundingBoxOptions::markers, markers with
+   * `markerUnits="strokeWidth"` on such a stroke follow its width and depend on the same.
    *
    * Reference chains are bounded: markers, clipping paths and `use` targets nest at most 64 deep,
    * and content measured inside nested references (such as markers in marker content) is limited

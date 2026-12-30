@@ -5,9 +5,14 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
+#include <numeric>
+#include <optional>
 #include <ostream>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/ThreadingConfig.h"
@@ -17,7 +22,6 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
-#include "donner/base/xml/XMLSourceStore.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/SVGAElement.h"
@@ -38,6 +42,7 @@
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/renderer/RendererUtils.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::AllOf;
@@ -296,6 +301,82 @@ TEST(SVGParser, CssImportDiagnosticsDoNotBypassStylesheetPayloadAdmission) {
   EXPECT_THAT(warnings.resourceLimitExceeded(), testing::IsFalse());
 }
 
+/// Parse an SVG with \p sheetCount style elements that each contain \p css, with a budget of 64 KiB
+/// for parsed values.
+ParseResult<SVGDocument> ParseEqualStylesheets(std::size_t sheetCount, std::string_view css) {
+  std::string source = "<svg xmlns='http://www.w3.org/2000/svg'>";
+  for (std::size_t i = 0; i < sheetCount; ++i) {
+    source.append("<style>").append(css).append("</style>");
+  }
+  source += "</svg>";
+
+  SVGParser::Options options;
+  options.maximumParsedPayloadSize = 64 * 1024;
+  ParseWarningSink warnings;
+  return SVGParser::ParseSVG(source, warnings, options);
+}
+
+/// The bytes reserved for the style sheet of each child of the root, or 0 without a reservation.
+/// Also checks that exactly the children with a style sheet in use have bytes.
+std::vector<std::size_t> StylesheetBytesOfChildren(SVGDocument& document) {
+  const auto& budget = document.registry().ctx().get<components::ParsedPayloadResourceBudget>();
+  std::vector<std::size_t> result;
+  for (std::optional<SVGElement> child = document.svgElement().firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    const EntityHandle handle = child->entityHandle();
+    result.push_back(budget.reservedBytes(
+        handle.entity(), components::ParsedPayloadResourceBudget::Category::Stylesheet));
+    EXPECT_THAT(result.back() != 0, testing::Eq(handle.all_of<components::StylesheetComponent>()))
+        << "style element " << result.size() - 1;
+  }
+  return result;
+}
+
+TEST(SVGParser, StylesheetsThatAreAllTooLargeToReadHaveNoBytes) {
+  std::string css;
+  for (std::size_t i = 0; i < 16; ++i) {
+    css.append("rect{stroke-dasharray:0 0 0 0}");
+  }
+  // The room that reading one of these sheets needs is larger than the whole budget.
+  ASSERT_THAT(components::ParsedPayloadResourceBudget::estimateStylesheetPreflightBytes(css.size(),
+                                                                                        css.size()),
+              testing::Optional(testing::Gt(std::size_t{64 * 1024})));
+
+  auto result = ParseEqualStylesheets(16, css);
+  ASSERT_THAT(result, NoParseError());
+  SVGDocument document = std::move(result).result();
+  const auto& stats =
+      document.registry().ctx().get<components::ParsedPayloadResourceBudget>().securityStats();
+
+  EXPECT_THAT(stats.rejected, testing::IsTrue());
+  EXPECT_THAT(stats.retainedBytes, testing::Le(std::size_t{64 * 1024}));
+  EXPECT_THAT(stats.stylesheetBytes, testing::Eq(0u)) << "a sheet that is not in use has bytes";
+  EXPECT_THAT(StylesheetBytesOfChildren(document),
+              AllOf(testing::SizeIs(16), testing::Each(testing::Eq(0u))));
+}
+
+TEST(SVGParser, FirstStylesheetsAreUsedUntilTheBudgetIsFull) {
+  constexpr std::size_t kSheetCount = 256;
+  auto result = ParseEqualStylesheets(kSheetCount, "rect{stroke-dasharray:0 0 0 0}");
+  ASSERT_THAT(result, NoParseError());
+  SVGDocument document = std::move(result).result();
+  const auto& stats =
+      document.registry().ctx().get<components::ParsedPayloadResourceBudget>().securityStats();
+
+  EXPECT_THAT(stats.rejected, testing::IsTrue());
+  EXPECT_THAT(stats.retainedBytes, testing::Le(std::size_t{64 * 1024}));
+  EXPECT_THAT(stats.stylesheetBytes, testing::Gt(0u)) << "no sheet is in use";
+
+  const std::vector<std::size_t> bytes = StylesheetBytesOfChildren(document);
+  ASSERT_THAT(bytes, testing::SizeIs(kSheetCount));
+  EXPECT_THAT(bytes.front(), testing::Gt(0u));
+  EXPECT_THAT(bytes.back(), testing::Eq(0u));
+  EXPECT_THAT(bytes, testing::WhenSortedBy(std::greater<>(), testing::ElementsAreArray(bytes)))
+      << "a sheet is in use behind one that found no room";
+  EXPECT_THAT(std::accumulate(bytes.begin(), bytes.end(), std::size_t{0}),
+              testing::Eq(stats.stylesheetBytes));
+}
+
 TEST(SVGParser, ExpandedMaskLayersAreChargedToParsedPayloadBudget) {
   std::string compactLayers;
   for (std::size_t i = 0; i < 64; ++i) {
@@ -458,12 +539,15 @@ TEST(SVGParser, RejectedSetStyleAttributePreservesSourceAttributeAndComputedStyl
   SVGParser::Options options;
   options.maximumParsedPayloadSize = 16 * 1024;
   ParseWarningSink warnings;
-  auto parsed = SVGParser::ParseSVG(
+  source::SourceView::Options viewOptions;
+  viewOptions.parseOptions = options;
+  auto parsed = source::SourceView::Open(
       "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' style='fill: red'/></svg>", warnings,
-      options);
+      viewOptions);
   ASSERT_THAT(parsed, NoParseError());
-  SVGDocument document = std::move(parsed).result();
-  const std::string sourceBefore(document.source());
+  source::SourceView view = std::move(parsed).result();
+  SVGDocument& document = view.document();
+  const std::string sourceBefore(view.sourceText());
 
   auto rect = document.querySelector("#r");
   ASSERT_THAT(rect, testing::Optional(testing::_));
@@ -476,7 +560,7 @@ TEST(SVGParser, RejectedSetStyleAttributePreservesSourceAttributeAndComputedStyl
   EXPECT_FALSE(rejectedEdit.applied);
   EXPECT_THAT(rejectedEdit.diagnostic,
               testing::Optional(ParseErrorIs(testing::HasSubstr("parsed-payload budget"))));
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(view.sourceText(), sourceBefore);
   EXPECT_THAT(rect->getAttribute("style"), testing::Optional(testing::Eq("fill: red")));
   ASSERT_THAT(rect->specifiedStyle(), testing::NotNull());
   EXPECT_THAT(rect->specifiedStyle()->maskImage.get(), testing::Eq(std::nullopt));
@@ -578,12 +662,15 @@ TEST(SVGParser, RejectedSetTransformAttributeDoesNotMutateLiveTransform) {
   SVGParser::Options options;
   options.maximumParsedPayloadSize = 4096;
   ParseWarningSink warnings;
-  auto parsed = SVGParser::ParseSVG(
+  source::SourceView::Options viewOptions;
+  viewOptions.parseOptions = options;
+  auto parsed = source::SourceView::Open(
       "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' transform='translate(5 0)'/></svg>",
-      warnings, options);
+      warnings, viewOptions);
   ASSERT_THAT(parsed, NoParseError());
-  SVGDocument document = std::move(parsed).result();
-  const std::string sourceBefore(document.source());
+  source::SourceView view = std::move(parsed).result();
+  SVGDocument& document = view.document();
+  const std::string sourceBefore(view.sourceText());
 
   auto rect = document.querySelector("#r");
   ASSERT_THAT(rect, testing::Optional(testing::_));
@@ -602,7 +689,7 @@ TEST(SVGParser, RejectedSetTransformAttributeDoesNotMutateLiveTransform) {
   EXPECT_FALSE(rejected.applied);
   EXPECT_THAT(rejected.diagnostic,
               testing::Optional(ParseErrorIs(testing::HasSubstr("parsed-payload budget"))));
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(view.sourceText(), sourceBefore);
   const auto* transformAfter = rect->entityHandle().try_get<components::TransformComponent>();
   ASSERT_THAT(transformAfter, testing::NotNull());
   const std::optional<CssTransform> afterCss = transformAfter->transform.get();
@@ -618,6 +705,8 @@ TEST(SVGParser, StylesheetPointMappingDoesNotChangeExistingRangeEndSemantics) {
               testing::Eq(FileOffset::Offset(300)));
   EXPECT_THAT(map.mapToDocumentSource(SourceRange{FileOffset::Offset(0), FileOffset::Offset(3)}),
               testing::Eq(SourceRange{FileOffset::Offset(100), FileOffset::Offset(103)}));
+  EXPECT_THAT(map.mapToDocumentSource(SourceRange{FileOffset::Offset(3), FileOffset::Offset(5)}),
+              testing::Eq(SourceRange{FileOffset::Offset(300), FileOffset::Offset(302)}));
 }
 
 TEST(SVGParser, StyleConcatenatesTextAndCDataAndIgnoresElementChildren) {
@@ -1145,26 +1234,28 @@ TEST(SVGParser, UnknownElementInSvgNamespace) {
 
 TEST(SVGParser, ForeignNamespaceElementsAreRetainedAsUnknown) {
   ParseWarningSink warnings;
-  auto result = SVGParser::ParseSVG(
+  auto result = source::SourceView::Open(
       R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:other="http://example.test/other">)"
       R"(<other:group id="foreign" custom="kept"><rect id="inner" width="10" height="10"/>))"
       R"(</other:group></svg>)",
       warnings);
   ASSERT_THAT(result, NoParseError());
+  source::SourceView view = std::move(result).result();
+  SVGDocument& document = view.document();
 
   // Retained and selectable, like unknown SVG-namespace elements.
-  auto foreign = result.result().querySelector("#foreign");
+  auto foreign = document.querySelector("#foreign");
   ASSERT_TRUE(foreign.has_value());
   EXPECT_EQ(foreign->type(), ElementType::Unknown);
 
   // SVG-namespace children inside the foreign wrapper project normally.
-  auto inner = result.result().querySelector("#inner");
+  auto inner = document.querySelector("#inner");
   ASSERT_TRUE(inner.has_value());
   EXPECT_EQ(inner->type(), ElementType::Rect);
   EXPECT_THAT(inner->getAttribute("width"), testing::Optional(RcString("10")));
 
   // The shared XML tree keeps the foreign element with attributes and source locations.
-  xml::XMLDocument xmlDoc = result.result().xmlDocument();
+  xml::XMLDocument xmlDoc = document.xmlDocument();
   std::optional<xml::XMLNode> svgNode = xmlDoc.root().firstChild();
   ASSERT_TRUE(svgNode.has_value());
   std::optional<xml::XMLNode> foreignNode = svgNode->firstChild();
@@ -1175,7 +1266,7 @@ TEST(SVGParser, ForeignNamespaceElementsAreRetainedAsUnknown) {
   ASSERT_TRUE(location.has_value());
   ASSERT_TRUE(location->start.offset.has_value());
   ASSERT_TRUE(location->end.offset.has_value());
-  const std::string_view source = result.result().source();
+  const std::string_view source = view.sourceText();
   EXPECT_THAT(
       source.substr(*location->start.offset, *location->end.offset - *location->start.offset),
       testing::StartsWith("<other:group"));
@@ -1192,9 +1283,10 @@ TEST(SVGParser, BrowserActiveMarkupIsInertInProjectionButRetainedInSource) {
       values="JavaScript:marker()"/></a>
 </svg>)svg";
   ParseWarningSink warnings;
-  auto result = SVGParser::ParseSVG(source, warnings);
+  auto result = source::SourceView::Open(source, warnings);
   ASSERT_THAT(result, NoParseError());
-  SVGDocument& document = result.result();
+  source::SourceView view = std::move(result).result();
+  SVGDocument& document = view.document();
 
   for (const char* id : {"html-frame", "html-iframe"}) {
     SCOPED_TRACE(id);
@@ -1214,8 +1306,8 @@ TEST(SVGParser, BrowserActiveMarkupIsInertInProjectionButRetainedInSource) {
   const auto animatedHref = document.querySelector("#animated-href");
   ASSERT_THAT(animatedHref, testing::Ne(std::nullopt));
   EXPECT_THAT(animatedHref->type(), testing::Eq(ElementType::Animate));
-  EXPECT_THAT(document.source(), testing::Eq(source));
-  EXPECT_THAT(document.source(), testing::HasSubstr("onload="));
+  EXPECT_THAT(view.sourceText(), testing::Eq(source));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("onload="));
 }
 
 TEST(SVGParser, XmlStylesheetInstructionIsParsedAsProcessingInstruction) {
@@ -1707,13 +1799,7 @@ namespace {
 /// character data.
 struct ProjectedTextRemovalWork {
   double namespaceScopeMaintenancePerNode = 0;  //!< XMLNamespaceContext invalidation/destroy work.
-  double anchorRetirementWorkPerNode = 0;       //!< XMLSourceStore::invalidateAnchor work.
 };
-
-std::ostream& operator<<(std::ostream& os, const ProjectedTextRemovalWork& work) {
-  return os << "{namespaceScopeMaintenancePerNode=" << work.namespaceScopeMaintenancePerNode
-            << ", anchorRetirementWorkPerNode=" << work.anchorRetirementWorkPerNode << "}";
-}
 
 ProjectedTextRemovalWork CountProjectedTextRemovalWork(std::string_view childTagName,
                                                        int childCount) {
@@ -1737,13 +1823,6 @@ ProjectedTextRemovalWork CountProjectedTextRemovalWork(std::string_view childTag
   }
 
   const Registry& registry = result.result().registry();
-  const auto& sourceStore =
-      registry.ctx().get<xml::components::XMLDocumentContext>().sourceStoreHolder->store;
-  EXPECT_NE(sourceStore, nullptr);
-  if (sourceStore == nullptr) {
-    return {};
-  }
-
   const double removedNodes = static_cast<double>(childCount);
   return {
       .namespaceScopeMaintenancePerNode =
@@ -1751,15 +1830,13 @@ ProjectedTextRemovalWork CountProjectedTextRemovalWork(std::string_view childTag
                                   .get<xml::components::XMLNamespaceContext>()
                                   .scopeMaintenanceWorkForTesting()) /
           removedNodes,
-      .anchorRetirementWorkPerNode =
-          static_cast<double>(sourceStore->anchorRetirementWorkForTesting()) / removedNodes,
   };
 }
 
 }  // namespace
 
 // Removing each projected character-data child inside `<text>` must not scan the namespace-scope
-// cache or shift the tail of the source-anchor vector.
+// cache.
 TEST(SVGParser, ProjectedTextRemovalWorkDoesNotGrowWithTheDocument) {
   constexpr double kMaximumWorkPerRemovedTextNode = 8;
   for (const std::string_view childTagName : {std::string_view("tspan"), std::string_view("g")}) {
@@ -1769,15 +1846,8 @@ TEST(SVGParser, ProjectedTextRemovalWorkDoesNotGrowWithTheDocument) {
       const std::string prefix = std::string(childTagName) + "_" + std::to_string(childCount) + "_";
       RecordProperty(prefix + "namespaceScopeMaintenancePerNode",
                      std::to_string(work.namespaceScopeMaintenancePerNode));
-      RecordProperty(prefix + "anchorRetirementWorkPerNode",
-                     std::to_string(work.anchorRetirementWorkPerNode));
-      EXPECT_THAT(work,
-                  AllOf(testing::Field("namespaceScopeMaintenancePerNode",
-                                       &ProjectedTextRemovalWork::namespaceScopeMaintenancePerNode,
-                                       testing::Le(kMaximumWorkPerRemovedTextNode)),
-                        testing::Field("anchorRetirementWorkPerNode",
-                                       &ProjectedTextRemovalWork::anchorRetirementWorkPerNode,
-                                       testing::Le(kMaximumWorkPerRemovedTextNode))));
+      EXPECT_THAT(work.namespaceScopeMaintenancePerNode,
+                  testing::Le(kMaximumWorkPerRemovedTextNode));
     }
   }
 }
@@ -2267,7 +2337,7 @@ TEST(SVGParser, XLinkHrefMatchesByNamespaceUri) {
 
 TEST(SVGParser, NamespaceEditReconcilesComponentBackedHrefs) {
   ParseWarningSink warnings;
-  auto documentResult = SVGParser::ParseSVG(
+  auto viewResult = source::SourceView::Open(
       R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink">
            <defs>
              <rect id="target" width="4" height="4"/>
@@ -2280,8 +2350,9 @@ TEST(SVGParser, NamespaceEditReconcilesComponentBackedHrefs) {
            <use id="u" xl:href="#target"/>
          </svg>)",
       warnings);
-  ASSERT_THAT(documentResult, NoParseError());
-  SVGDocument document = std::move(documentResult).result();
+  ASSERT_THAT(viewResult, NoParseError());
+  source::SourceView view = std::move(viewResult).result();
+  SVGDocument& document = view.document();
 
   const auto img = document.querySelector("#img")->cast<SVGImageElement>();
   const auto plainImg = document.querySelector("#plain-img")->cast<SVGImageElement>();
@@ -2304,12 +2375,13 @@ TEST(SVGParser, NamespaceEditReconcilesComponentBackedHrefs) {
   expectFeImageHref("fx.png");
 
   const auto replaceNamespaceDecl = [&](std::string_view current, std::string_view replacement) {
-    const std::size_t pos = document.source().find(current);
+    const std::size_t pos = view.sourceText().find(current);
     ASSERT_NE(pos, std::string_view::npos) << current;
-    const xml::ApplySourceEditResult edit = document.applySourceEdit(xml::XMLEditIntent{
-        .range = SourceRange{FileOffset::Offset(pos), FileOffset::Offset(pos + current.size())},
+    const source::SourceEditResult edit = view.applyEdit(source::SourceEdit{
+        .start = pos,
+        .end = pos + current.size(),
         .replacement = std::string(replacement),
-        .sourceVersion = document.sourceVersion(),
+        .expectedVersion = view.sourceVersion(),
     });
     ASSERT_EQ(edit.diagnostic, std::nullopt);
   };
@@ -2327,12 +2399,13 @@ TEST(SVGParser, NamespaceEditReconcilesComponentBackedHrefs) {
 
   // Rebinding xmlns:xl back to the XLink URI restores every component-backed href.
   {
-    const std::size_t insertPos = document.source().find('>');
+    const std::size_t insertPos = view.sourceText().find('>');
     ASSERT_NE(insertPos, std::string_view::npos);
-    const xml::ApplySourceEditResult restore = document.applySourceEdit(xml::XMLEditIntent{
-        .range = SourceRange{FileOffset::Offset(insertPos), FileOffset::Offset(insertPos)},
+    const source::SourceEditResult restore = view.applyEdit(source::SourceEdit{
+        .start = insertPos,
+        .end = insertPos,
         .replacement = std::string(" ") + std::string(kXLinkDecl),
-        .sourceVersion = document.sourceVersion(),
+        .expectedVersion = view.sourceVersion(),
     });
     ASSERT_EQ(restore.diagnostic, std::nullopt);
   }

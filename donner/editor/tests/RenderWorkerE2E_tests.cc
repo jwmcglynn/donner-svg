@@ -11,7 +11,6 @@ using ::testing::Field;
 using ::testing::Gt;
 using ::testing::ResultOf;
 using tests::PollForResult;
-using tests::PollUntil;
 using tests::WaitForIdle;
 using tests::WaitForNoRenderInFlight;
 using tests::WaitUntil;
@@ -740,7 +739,6 @@ EndToEndDragStats RunEditorFlowDragHarness(AsyncSVGDocument& asyncDoc, svg::Rend
     RenderRequest request(renderer, asyncDoc.document());
     request.version = version;
     request.documentGeneration = asyncDoc.documentGeneration();
-    request.structuralRemap = asyncDoc.consumePendingStructuralRemap();
     if (hasSelection) {
       request.selectedEntity = targetEntity;
     }
@@ -878,7 +876,6 @@ FaithfulFrameDragStats RunFaithfulEditorFrameDragHarness(AsyncSVGDocument& async
     RenderRequest request(renderer, asyncDoc.document());
     request.version = version;
     request.documentGeneration = asyncDoc.documentGeneration();
-    request.structuralRemap = asyncDoc.consumePendingStructuralRemap();
     if (hasSelection) {
       request.selectedEntity = targetEntity;
     }
@@ -1604,7 +1601,6 @@ TEST(RenderWorkerE2ETest, MultiShapeClickDragHiDpiRepro) {
     RenderRequest request(renderer, asyncDoc.document());
     request.version = version;
     request.documentGeneration = asyncDoc.documentGeneration();
-    request.structuralRemap = asyncDoc.consumePendingStructuralRemap();
     request.selectedEntity = selectedEntity;
     if (dragEntity != entt::null) {
       request.dragPreview = RenderRequest::DragPreview{
@@ -1771,7 +1767,6 @@ TEST(RenderWorkerE2ETest, PresentationStaysNonTransparentAcrossDragTargetSwap) {
     request.captureCpuSnapshot = true;
     request.version = version;
     request.documentGeneration = asyncDoc.documentGeneration();
-    request.structuralRemap = asyncDoc.consumePendingStructuralRemap();
     request.selectedEntity = selectedEntity;
     if (dragEntity != entt::null) {
       request.dragPreview = RenderRequest::DragPreview{
@@ -1874,13 +1869,9 @@ TEST(RenderWorkerE2ETest, PresentationStaysNonTransparentAcrossDragTargetSwap) {
   checkResult("click-O (drag-target swap)");
 }
 
-// Exercises the drag-end writeback → structural remap path end-to-end.
-// Drags, then pushes a `ReplaceDocumentCommand` with the current source
-// (with modified transform) as the writeback would. The compositor
-// should route through `remapAfterStructuralReplace`, not
-// `resetAllLayers(documentReplaced=true)`. Asserts the reset counter
-// does NOT bump - if it did, the remap path regressed.
-TEST(RenderWorkerE2ETest, DragEndWritebackTakesStructuralRemapPath) {
+// Drags an element and then writes its transform into the source, as the end of a drag does. The
+// compositor must keep its layers, so the reset counter does not change.
+TEST(RenderWorkerE2ETest, DragEndWritebackKeepsTheCompositorLayers) {
   const char* kSvgSource = R"svg(
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
@@ -1911,7 +1902,6 @@ TEST(RenderWorkerE2ETest, DragEndWritebackTakesStructuralRemapPath) {
     request.captureCpuSnapshot = true;
     request.version = version;
     request.documentGeneration = asyncDoc.documentGeneration();
-    request.structuralRemap = asyncDoc.consumePendingStructuralRemap();
     request.selectedEntity = targetEntity;
     if (drag) {
       request.dragPreview = RenderRequest::DragPreview{
@@ -1936,51 +1926,27 @@ TEST(RenderWorkerE2ETest, DragEndWritebackTakesStructuralRemapPath) {
   // must still be zero.
   EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u);
 
-  // Simulate drag-end writeback: push a `ReplaceDocumentCommand` with
-  // the same structural tree but updated transform attribute on
-  // `#target` (the writeback patch would produce this).
-  const std::string writebackSource = R"svg(
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
-  <defs><filter id="blur"><feGaussianBlur in="SourceGraphic" stdDeviation="3"/></filter></defs>
-  <rect width="400" height="200" fill="white"/>
-  <g id="glow" filter="url(#blur)"><circle cx="300" cy="100" r="30" fill="yellow"/></g>
-  <rect id="target" x="50" y="50" width="80" height="80" fill="red" transform="translate(30,0)"/>
-</svg>
-  )svg";
   asyncDoc.applyMutation(
-      EditorCommand::ReplaceDocumentCommand(writebackSource, /*preserveUndoOnReparse=*/true));
-  asyncDoc.flushFrame();
+      EditorCommand::SetAttributeCommand(*target, "transform", "translate(30,0)"));
+  ASSERT_TRUE(asyncDoc.flushFrame());
+  EXPECT_THAT(asyncDoc.sourceText(), ::testing::HasSubstr("translate(30,0)"));
 
-  // `flushFrame` applied the ReplaceDocument via `setDocumentMaybeStructural`.
-  // The remap should be sitting in pendingStructuralRemap_ for the next
-  // render request to carry.
+  RenderRequest postReleaseRequest(renderer, asyncDoc.document());
+  postReleaseRequest.captureCpuSnapshot = true;
+  postReleaseRequest.version = 100;
+  postReleaseRequest.documentGeneration = asyncDoc.documentGeneration();
+  postReleaseRequest.selectedEntity = targetEntity;
+  renderWorker.requestRender(postReleaseRequest);
+  auto postReleaseResult = waitForResult();
+  ASSERT_TRUE(postReleaseResult.has_value());
 
-  // Refetch the target entity - entity ids changed across the reparse.
-  auto targetAfterReplace = asyncDoc.document().querySelector("#target");
-  ASSERT_TRUE(targetAfterReplace.has_value());
-
-  // Post the next render request. The worker consumes the remap and
-  // takes the structural-remap path instead of resetAllLayers.
-  RenderRequest postReplaceRequest(renderer, asyncDoc.document());
-  postReplaceRequest.captureCpuSnapshot = true;
-  postReplaceRequest.version = 100;
-  postReplaceRequest.documentGeneration = asyncDoc.documentGeneration();
-  postReplaceRequest.structuralRemap = asyncDoc.consumePendingStructuralRemap();
-  postReplaceRequest.selectedEntity = targetAfterReplace->entity();
-  ASSERT_FALSE(postReplaceRequest.structuralRemap.empty())
-      << "structural remap should be populated after preserve-undo ReplaceDocumentCommand";
-  renderWorker.requestRender(postReplaceRequest);
-  auto postReplaceResult = waitForResult();
-  ASSERT_TRUE(postReplaceResult.has_value());
-
-  const svg::RendererBitmap& postReplaceBitmap = postReplaceResult->bitmap;
-  ASSERT_FALSE(postReplaceBitmap.empty()) << "post-replace CPU snapshot must refresh";
+  const svg::RendererBitmap& postReleaseBitmap = postReleaseResult->bitmap;
+  ASSERT_FALSE(postReleaseBitmap.empty()) << "post-release CPU snapshot must refresh";
   const auto pixelAt = [&](int x, int y) -> std::array<uint8_t, 4> {
     const size_t offset =
-        static_cast<size_t>(y) * postReplaceBitmap.rowBytes + static_cast<size_t>(x) * 4u;
-    return {postReplaceBitmap.pixels[offset + 0u], postReplaceBitmap.pixels[offset + 1u],
-            postReplaceBitmap.pixels[offset + 2u], postReplaceBitmap.pixels[offset + 3u]};
+        static_cast<size_t>(y) * postReleaseBitmap.rowBytes + static_cast<size_t>(x) * 4u;
+    return {postReleaseBitmap.pixels[offset + 0u], postReleaseBitmap.pixels[offset + 1u],
+            postReleaseBitmap.pixels[offset + 2u], postReleaseBitmap.pixels[offset + 3u]};
   };
   const auto movedOnlyPixel = pixelAt(150, 90);
   const auto originalOnlyPixel = pixelAt(60, 90);
@@ -1990,107 +1956,16 @@ TEST(RenderWorkerE2ETest, DragEndWritebackTakesStructuralRemapPath) {
       << "post-release CPU snapshot should have the white background at the old position";
 
   EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u)
-      << "drag-end writeback took the full-reset path instead of the structural remap path - "
-         "Option B regressed";
+      << "the writeback at the end of a drag reset the compositor";
 }
 
-TEST(RenderWorkerE2ETest, StructuralRemapSurvivesSupersededWritebackRequest) {
-  const char* kSvgSource = R"svg(
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
-  <defs><filter id="blur"><feGaussianBlur in="SourceGraphic" stdDeviation="3"/></filter></defs>
-  <rect width="400" height="200" fill="white"/>
-  <g id="glow" filter="url(#blur)"><circle cx="300" cy="100" r="30" fill="yellow"/></g>
-  <rect id="target" x="50" y="50" width="80" height="80" fill="red"/>
-</svg>
-  )svg";
-  const char* kSvgAfterWriteback = R"svg(
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
-  <defs><filter id="blur"><feGaussianBlur in="SourceGraphic" stdDeviation="3"/></filter></defs>
-  <rect width="400" height="200" fill="white"/>
-  <g id="glow" filter="url(#blur)"><circle cx="300" cy="100" r="30" fill="yellow"/></g>
-  <rect id="target" x="50" y="50" width="80" height="80" fill="red" transform="translate(30,0)"/>
-</svg>
-  )svg";
-
-  AsyncSVGDocument asyncDoc;
-  ASSERT_TRUE(asyncDoc.loadFromString(kSvgSource));
-  asyncDoc.document().setCanvasSize(400, 200);
-
-  auto target = asyncDoc.document().querySelector("#target");
-  ASSERT_TRUE(target.has_value());
-
-  svg::Renderer renderer;
-  RenderWorker renderWorker;
-
-  const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(renderWorker);
-  };
-  const auto waitUntilIdle = [&]() -> bool {
-    return PollUntil([&] { (void)renderWorker.pollResult(); },
-                     [&] { return !renderWorker.isBusy(); });
-  };
-
-  RenderRequest initialRequest(renderer, asyncDoc.document());
-  initialRequest.version = 1;
-  initialRequest.documentGeneration = asyncDoc.documentGeneration();
-  initialRequest.selectedEntity = target->entity();
-  initialRequest.dragPreview = RenderRequest::DragPreview{
-      .entity = target->entity(),
-      .interactionKind = svg::compositor::InteractionHint::Selection,
-  };
-  renderWorker.requestRender(initialRequest);
-  ASSERT_TRUE(waitForResult().has_value());
-  ASSERT_EQ(renderWorker.compositorResetCountForTesting(), 0u);
-
-  asyncDoc.applyMutation(
-      EditorCommand::ReplaceDocumentCommand(kSvgAfterWriteback, /*preserveUndoOnReparse=*/true));
-  ASSERT_TRUE(asyncDoc.flushFrame());
-  auto targetAfterWriteback = asyncDoc.document().querySelector("#target");
-  ASSERT_TRUE(targetAfterWriteback.has_value());
-
-  RenderRequest supersededRequest(renderer, asyncDoc.document());
-  supersededRequest.version = 2;
-  supersededRequest.documentGeneration = asyncDoc.documentGeneration();
-  supersededRequest.structuralRemap = asyncDoc.consumePendingStructuralRemap();
-  ASSERT_FALSE(supersededRequest.structuralRemap.empty());
-  // Simulate a writeback render request that got superseded before the worker
-  // advanced its compositor to the replacement document generation. The remap
-  // must remain available for the next real request.
-  renderWorker.requestRender(supersededRequest);
-  ASSERT_TRUE(waitUntilIdle());
-
-  RenderRequest followupRequest(renderer, asyncDoc.document());
-  followupRequest.version = 3;
-  followupRequest.documentGeneration = asyncDoc.documentGeneration();
-  followupRequest.selectedEntity = targetAfterWriteback->entity();
-  followupRequest.dragPreview = RenderRequest::DragPreview{
-      .entity = targetAfterWriteback->entity(),
-      .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
-  };
-  ASSERT_TRUE(followupRequest.structuralRemap.empty());
-  renderWorker.requestRender(followupRequest);
-  ASSERT_TRUE(waitForResult().has_value());
-
-  EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u)
-      << "A superseded writeback request consumed the only structural remap, so the follow-up "
-         "drag request reset every compositor layer.";
-}
-
-TEST(RenderWorkerE2ETest, StructuralWritebackDoesNotResizeCanvasAndRerasterFilterLayers) {
+TEST(RenderWorkerE2ETest, WritebackDoesNotResizeCanvasAndRerasterFilterLayers) {
   const char* kSvgSource = R"svg(
 <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
   <defs><filter id="blur"><feGaussianBlur in="SourceGraphic" stdDeviation="3"/></filter></defs>
   <rect width="200" height="100" fill="white"/>
   <g id="glow" filter="url(#blur)"><circle cx="150" cy="50" r="20" fill="yellow"/></g>
   <rect id="target" x="20" y="20" width="40" height="40" fill="red"/>
-</svg>
-  )svg";
-  const char* kSvgAfterWriteback = R"svg(
-<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
-  <defs><filter id="blur"><feGaussianBlur in="SourceGraphic" stdDeviation="3"/></filter></defs>
-  <rect width="200" height="100" fill="white"/>
-  <g id="glow" filter="url(#blur)"><circle cx="150" cy="50" r="20" fill="yellow"/></g>
-  <rect id="target" x="20" y="20" width="40" height="40" fill="red" transform="translate(10,0)"/>
 </svg>
   )svg";
 
@@ -2114,7 +1989,6 @@ TEST(RenderWorkerE2ETest, StructuralWritebackDoesNotResizeCanvasAndRerasterFilte
     RenderRequest request(renderer, asyncDoc.document());
     request.version = version;
     request.documentGeneration = asyncDoc.documentGeneration();
-    request.structuralRemap = asyncDoc.consumePendingStructuralRemap();
     request.selectedEntity = selectedEntity;
     if (selectedEntity != entt::null) {
       request.dragPreview = RenderRequest::DragPreview{
@@ -2139,59 +2013,28 @@ TEST(RenderWorkerE2ETest, StructuralWritebackDoesNotResizeCanvasAndRerasterFilte
   ASSERT_TRUE(glowGenerationBefore.has_value()) << "#glow should be a mandatory filter layer";
 
   asyncDoc.applyMutation(
-      EditorCommand::ReplaceDocumentCommand(kSvgAfterWriteback, /*preserveUndoOnReparse=*/true));
+      EditorCommand::SetAttributeCommand(*target, "transform", "translate(10,0)"));
   ASSERT_TRUE(asyncDoc.flushFrame());
-  // Mirrors RenderCoordinator's canvas maintenance. Before the fix, the
-  // structural reparse dropped back to 200x100 here, this branch called
-  // setCanvasSize(400,200), and the compositor took the needsFullRebuild
-  // path that rerasterized every preserved filter layer.
-  if (asyncDoc.document().canvasSize() != editorCanvasSize) {
-    asyncDoc.document().setCanvasSize(editorCanvasSize.x, editorCanvasSize.y);
-  }
+  EXPECT_EQ(asyncDoc.document().canvasSize(), editorCanvasSize);
 
-  auto targetAfterWriteback = asyncDoc.document().querySelector("#target");
-  auto glowAfterWriteback = asyncDoc.document().querySelector("#glow");
-  ASSERT_TRUE(targetAfterWriteback.has_value());
-  ASSERT_TRUE(glowAfterWriteback.has_value());
-
-  postRequest(2, targetAfterWriteback->entity());
+  postRequest(2, target->entity());
   ASSERT_TRUE(waitForResult().has_value());
 
   EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u);
-  const auto glowGenerationAfter = layerGeneration(glowAfterWriteback->entity());
+  const auto glowGenerationAfter = layerGeneration(glow->entity());
   ASSERT_TRUE(glowGenerationAfter.has_value());
   EXPECT_EQ(*glowGenerationAfter, *glowGenerationBefore)
-      << "Unchanged mandatory filter layer rerasterized across structural writeback; "
-         "the editor canvas size must be preserved before the remap reaches the worker.";
+      << "Unchanged mandatory filter layer rerasterized by the writeback of another element";
 }
 
-// Completes the Option B coverage matrix: a user-typed source-pane
-// edit that produces a `ReplaceDocumentCommand` whose new tree is
-// structurally equivalent to the old one (same tags, same ids) should
-// ALSO take the structural-remap path, not `resetAllLayers`. Without
-// it, a user tweaking a transform value by typing would pay the same
-// multi-second reset cost the drag-end path used to pay.
-//
-// The distinction from `DragEndWritebackTakesStructuralRemapPath` is the command's origin: source
-// pane fallback emits `preserveUndoOnReparse=false`, while self-writeback emits true. Undo metadata
-// must not determine whether an equivalent tree preserves the compositor entity space.
-TEST(RenderWorkerE2ETest, SourcePaneStructurallyEquivalentReparseAvoidsReset) {
+// An edit in the source pane keeps the document, so the compositor keeps its layers.
+TEST(RenderWorkerE2ETest, SourcePaneEditAvoidsReset) {
   const char* kSvgOriginal = R"svg(
 <svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
   <defs><filter id="blur"><feGaussianBlur in="SourceGraphic" stdDeviation="3"/></filter></defs>
   <rect width="400" height="200" fill="white"/>
   <g id="glow" filter="url(#blur)"><circle cx="300" cy="100" r="30" fill="yellow"/></g>
   <rect id="target" x="50" y="50" width="80" height="80" fill="red"/>
-</svg>
-  )svg";
-  // Same structure; only the `fill` value on #target changed (red →
-  // magenta). Structural-equivalence check should match.
-  const char* kSvgStructurallyEquivalentEdit = R"svg(
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
-  <defs><filter id="blur"><feGaussianBlur in="SourceGraphic" stdDeviation="3"/></filter></defs>
-  <rect width="400" height="200" fill="white"/>
-  <g id="glow" filter="url(#blur)"><circle cx="300" cy="100" r="30" fill="yellow"/></g>
-  <rect id="target" x="50" y="50" width="80" height="80" fill="magenta"/>
 </svg>
   )svg";
 
@@ -2214,7 +2057,6 @@ TEST(RenderWorkerE2ETest, SourcePaneStructurallyEquivalentReparseAvoidsReset) {
     RenderRequest request(renderer, asyncDoc.document());
     request.version = version;
     request.documentGeneration = asyncDoc.documentGeneration();
-    request.structuralRemap = asyncDoc.consumePendingStructuralRemap();
     request.selectedEntity = targetEntity;
     if (drag) {
       request.dragPreview = RenderRequest::DragPreview{
@@ -2230,25 +2072,25 @@ TEST(RenderWorkerE2ETest, SourcePaneStructurallyEquivalentReparseAvoidsReset) {
   ASSERT_TRUE(waitForResult().has_value());
   EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u);
 
-  // Force the source-pane fallback command rather than the targeted attribute classifier. The
-  // parsed tree is equivalent, so it must still take the structural-remap path.
-  asyncDoc.applyMutation(EditorCommand::ReplaceDocumentCommand(kSvgStructurallyEquivalentEdit,
-                                                               /*preserveUndoOnReparse=*/false));
-  asyncDoc.flushFrame();
-
-  auto targetAfterEdit = asyncDoc.document().querySelector("#target");
-  ASSERT_TRUE(targetAfterEdit.has_value());
+  constexpr std::string_view kFill = R"(fill="red")";
+  const std::size_t fill = asyncDoc.sourceText().find(kFill);
+  ASSERT_NE(fill, std::string_view::npos);
+  ASSERT_TRUE(
+      asyncDoc
+          .applySourceEdit(
+              {.start = fill, .end = fill + kFill.size(), .replacement = R"(fill="magenta")"})
+          .applied);
+  EXPECT_THAT(asyncDoc.document().querySelector("#target"), ::testing::Optional(*target));
 
   RenderRequest postEditRequest(renderer, asyncDoc.document());
   postEditRequest.version = 100;
   postEditRequest.documentGeneration = asyncDoc.documentGeneration();
-  postEditRequest.structuralRemap = asyncDoc.consumePendingStructuralRemap();
-  postEditRequest.selectedEntity = targetAfterEdit->entity();
+  postEditRequest.selectedEntity = targetEntity;
   renderWorker.requestRender(postEditRequest);
   ASSERT_TRUE(waitForResult().has_value());
 
   const uint64_t resetCount = renderWorker.compositorResetCountForTesting();
-  EXPECT_EQ(resetCount, 0u) << "source-pane structurally-equivalent edit took the reset path";
+  EXPECT_EQ(resetCount, 0u) << "the source-pane edit took the reset path";
 }
 
 }  // namespace

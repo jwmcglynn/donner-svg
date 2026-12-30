@@ -95,7 +95,7 @@ std::vector<Entity> CollectSubtreeEntities(const SVGElement& root) {
   while (!pending.empty()) {
     const SVGElement element = std::move(pending.back());
     pending.pop_back();
-    entities.push_back(element.entityHandle().entity());
+    entities.push_back(element.unsafeEntityHandle().entity());
     for (std::optional<SVGElement> child = element.firstChild(); child.has_value();
          child = child->nextSibling()) {
       pending.push_back(*child);
@@ -1346,6 +1346,14 @@ void Renderer::popMask() {
   impl_->popMask();
 }
 
+void Renderer::pushMaskCompositeLayer(MaskComposite mode) {
+  impl_->pushMaskCompositeLayer(mode);
+}
+
+void Renderer::popMaskCompositeLayer() {
+  impl_->popMaskCompositeLayer();
+}
+
 bool Renderer::beginPatternTile(const Box2d& tileRect, const Transform2d& targetFromPattern) {
   return impl_->beginPatternTile(tileRect, targetFromPattern);
 }
@@ -1438,6 +1446,10 @@ RendererSurfaceBudget* Renderer::surfaceBudget() {
 
 RendererFilterPreparationBudget* Renderer::filterPreparationBudget() {
   return impl_->filterPreparationBudget();
+}
+
+RendererCssMaskWorkBudget* Renderer::cssMaskWorkBudget() {
+  return impl_->cssMaskWorkBudget();
 }
 
 std::unique_ptr<RendererInterface> Renderer::createOffscreenInstance() const {

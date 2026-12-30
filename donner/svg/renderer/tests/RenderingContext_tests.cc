@@ -39,6 +39,7 @@
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -47,9 +48,11 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleCascadeMetrics.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/tests/ComputedStyleSnapshot.h"
@@ -2963,6 +2966,356 @@ TEST_F(RenderingContextTest, FindIntersectingRectReturnsFrontToBackOrder) {
   ASSERT_THAT(hits.size(), Gt(1u));
   EXPECT_EQ(hits.front(), frontEntity);
   EXPECT_THAT(hits, testing::Contains(backEntity));
+}
+
+namespace {
+
+/// Every hit test, at a place that hits nothing, so that it has to look at every rendered element.
+struct HitTestQuery {
+  std::string_view name;
+  std::function<void()> run;
+};
+
+std::vector<HitTestQuery> HitTestsOfEveryElement(SVGDocument& document) {
+  const Vector2d missed(5, 5);
+  const Box2d missedRect({4, 4}, {6, 6});
+  return {
+      {"findIntersecting",
+       [&document, missed] { (void)DonnerController(document).findIntersecting(missed); }},
+      {"findAllIntersecting",
+       [&document, missed] { (void)DonnerController(document).findAllIntersecting(missed); }},
+      {"cursorAt", [&document, missed] { (void)DonnerController(document).cursorAt(missed); }},
+      {"captureHitTest", [&document] { (void)DonnerController(document).captureHitTest(); }},
+      {"findIntersectingRect",
+       [&document, missedRect] {
+         (void)RenderingContext(document.registry()).findIntersectingRect(missedRect);
+       }},
+  };
+}
+
+/// Expects that no hit test of \p document visits more than \p elements elements for their bounds.
+void ExpectHitTestsVisitAtMost(SVGDocument& document, std::uint64_t elements) {
+  Registry& registry = document.registry();
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  RenderingContext(registry).instantiateRenderTree(false, disabledSink);
+  const auto visits = [&registry] {
+    return registry.ctx().get<RenderTreeState>().counters.boundsVisits;
+  };
+  for (const HitTestQuery& query : HitTestsOfEveryElement(document)) {
+    SCOPED_TRACE(query.name);
+    const std::uint64_t before = visits();
+    query.run();
+    EXPECT_THAT(visits() - before, testing::AllOf(Gt(0u), testing::Le(elements)));
+  }
+}
+
+/// Source of a chain of \p levels nested groups around one rectangle.
+std::string NestedGroups(int levels) {
+  std::string source;
+  for (int i = 0; i < levels; ++i) {
+    source += "<g>";
+  }
+  source += R"svg(<rect x="40" y="40" width="20" height="20"/>)svg";
+  for (int i = 0; i < levels; ++i) {
+    source += "</g>";
+  }
+  return source;
+}
+
+constexpr std::string_view kSvgPrefix =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">)svg";
+
+/// A document with every kind of element whose bounds differ from the union of its children, or
+/// that adds nothing to the bounds of its ancestors.
+constexpr std::string_view kMixedBoundsSource = R"svg(
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" pointer-events="bounding-box">
+    <defs>
+      <clipPath id="clip"><rect x="5" y="70" width="20" height="20"/></clipPath>
+      <mask id="mask"><g><rect width="60" height="200" fill="white"/></g></mask>
+      <pattern id="pattern" width="10" height="10" patternUnits="userSpaceOnUse">
+        <g><rect width="5" height="5"/></g>
+      </pattern>
+      <marker id="marker" markerWidth="4" markerHeight="4"><g><path d="M0 0H4V4Z"/></g></marker>
+      <symbol id="symbol" viewBox="0 0 10 10"><g><circle cx="5" cy="5" r="5"/></g></symbol>
+      <g id="shared">
+        <g transform="rotate(20)">
+          <rect width="20" height="10"/>
+          <text y="30" font-size="10">shared</text>
+        </g>
+      </g>
+    </defs>
+    <g id="transformed" transform="translate(20 20) rotate(30)">
+      <g transform="skewX(15)">
+        <rect width="40" height="10" stroke="black" stroke-width="6"/>
+      </g>
+      <path d="M0 40 L30 60" fill="none" stroke="red" marker-end="url(#marker)"/>
+    </g>
+    <g id="clipped" clip-path="url(#clip)"><g><rect y="65" width="50" height="50"/></g></g>
+    <g id="masked" mask="url(#mask)">
+      <rect y="120" width="90" height="20" fill="url(#pattern)"/>
+    </g>
+    <g id="hidden" visibility="hidden"><g><rect x="150" width="9" height="9"/></g></g>
+    <g id="notDisplayed">
+      <g display="none"><rect x="160" width="9" height="9"/></g>
+      <rect x="170" y="10" width="9" height="9"/>
+    </g>
+    <g id="empty"><g/></g>
+    <g id="flat"><g transform="scale(0)"><rect width="9" height="9"/></g></g>
+    <switch id="switch">
+      <g systemLanguage="xx"><rect x="100" y="100" width="50" height="50"/></g>
+      <g><rect x="100" y="100" width="20" height="5"/></g>
+      <g><rect x="0" y="0" width="200" height="5"/></g>
+    </switch>
+    <g id="conditional">
+      <rect systemLanguage="xx" x="100" y="110" width="80" height="80"/>
+      <rect x="100" y="110" width="8" height="8"/>
+    </g>
+    <g id="viewport">
+      <svg x="100" y="130" width="40" height="40" viewBox="0 0 10 10">
+        <g><rect x="2" y="2" width="20" height="3"/></g>
+      </svg>
+    </g>
+    <g id="sized">
+      <image x="150" y="130" width="12" height="7"/>
+      <foreignObject x="150" y="150" width="8" height="9"/>
+    </g>
+    <g id="label">
+      <text x="10" y="180" font-size="12">One <tspan dy="5" font-size="20">two</tspan></text>
+    </g>
+    <g id="uses">
+      <use href="#shared" x="60" y="20"/>
+      <g transform="translate(120 40)"><use href="#shared"/></g>
+      <use href="#symbol" x="180" y="180" width="15" height="15"/>
+    </g>
+  </svg>
+)svg";
+
+}  // namespace
+
+/// Every group needs the bounds of what is inside it. A hit test must not measure the innermost
+/// shape again for each group around it.
+TEST_F(RenderingContextTest, HitTestsOfNestedGroupsVisitEachElementOnce) {
+  constexpr int kLevels = 200;
+  for (const std::string_view pointerEvents : {"auto", "bounding-box"}) {
+    SCOPED_TRACE(pointerEvents);
+    SVGDocument document =
+        ParseSVG(std::string(kSvgPrefix) + "<g pointer-events=\"" + std::string(pointerEvents) +
+                 "\">" + NestedGroups(kLevels - 1) + "</g></svg>");
+    ExpectHitTestsVisitAtMost(document, kLevels + 2);
+  }
+}
+
+TEST_F(RenderingContextTest, HitTestsOfManySiblingsVisitEachElementOnce) {
+  constexpr int kSiblings = 300;
+  std::string siblings;
+  for (int i = 0; i < kSiblings; ++i) {
+    siblings += R"svg(<rect x="40" y="40" width="20" height="20"/>)svg";
+  }
+  SVGDocument document = ParseSVG(std::string(kSvgPrefix) + siblings + "</svg>");
+  ExpectHitTestsVisitAtMost(document, kSiblings + 1);
+}
+
+/// The two instances of the groups are elements of their own.
+TEST_F(RenderingContextTest, HitTestsOfNestedGroupsInUseVisitEachElementOnce) {
+  constexpr int kLevels = 100;
+  SVGDocument document =
+      ParseSVG(std::string(kSvgPrefix) + "<defs><g id=\"chain\">" + NestedGroups(kLevels - 1) +
+               "</g></defs><use href=\"#chain\"/><use href=\"#chain\" x=\"10\"/></svg>");
+  constexpr int kElementsOfUse = 1 + kLevels + 1;
+  constexpr int kRootAndDefinitions = 2;
+  ExpectHitTestsVisitAtMost(document, kRootAndDefinitions + 2 * kElementsOfUse);
+}
+
+/// Only the path of a shape with font-relative lengths needs font metrics, and only when it is
+/// built. A hit test of a drawn document builds no path.
+TEST_F(RenderingContextTest, HitTestsOfNestedGroupsDoNotResolveFontMetricsForEachElement) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr int kLevels = 100;
+  SVGDocument document = ParseSVG(std::string(kSvgPrefix) + NestedGroups(kLevels) + "</svg>");
+  Registry& registry = document.registry();
+  RenderingContext(registry).instantiateRenderTree(false, warningSink_);
+  auto* provider = registry.ctx().find<FontMetricsProvider>();
+  ASSERT_THAT(provider, NotNull());
+  int resolutions = 0;
+  provider->resolve = [&resolutions, original = provider->resolve](Registry& target, Entity entity,
+                                                                   const Box2d& viewBox) {
+    ++resolutions;
+    return original(target, entity, viewBox);
+  };
+  for (const HitTestQuery& query : HitTestsOfEveryElement(document)) {
+    SCOPED_TRACE(query.name);
+    resolutions = 0;
+    query.run();
+    EXPECT_THAT(resolutions, Eq(0));
+  }
+}
+
+/// `pointer-events: bounding-box` makes a group a target, over the bounds of all that is inside it.
+TEST_F(RenderingContextTest, PointerEventsBoundingBoxHitsNestedGroups) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <g id="outer" pointer-events="bounding-box">
+        <g id="inner" transform="translate(50 50)">
+          <rect id="moved" width="20" height="20"/>
+          <rect visibility="hidden" x="10" y="10" width="15" height="15"/>
+          <rect display="none" width="50" height="50"/>
+        </g>
+        <rect id="sibling" x="10" y="10" width="10" height="10"/>
+      </g>
+      <g id="other"><rect id="plain" x="80" y="10" width="10" height="10"/></g>
+    </svg>
+  )svg");
+  RenderingContext ctx(document.registry());
+  const auto entity = [&document](std::string_view selector) {
+    return document.querySelector(selector)->unsafeEntityHandle().entity();
+  };
+
+  EXPECT_THAT(ctx.findAllIntersecting(Vector2d(55, 55)),
+              ElementsAre(entity("#moved"), entity("#inner"), entity("#outer")));
+  EXPECT_THAT(ctx.findAllIntersecting(Vector2d(15, 15)),
+              ElementsAre(entity("#sibling"), entity("#outer")));
+  EXPECT_THAT(ctx.findAllIntersecting(Vector2d(72, 52)),
+              ElementsAre(entity("#inner"), entity("#outer")))
+      << "The hidden rectangle extends the bounds of the groups.";
+  EXPECT_THAT(ctx.findAllIntersecting(Vector2d(30, 40)), ElementsAre(entity("#outer")));
+  EXPECT_THAT(ctx.findAllIntersecting(Vector2d(85, 85)), testing::IsEmpty())
+      << "Content that is not displayed does not extend the bounds.";
+  EXPECT_THAT(ctx.findAllIntersecting(Vector2d(85, 15)), ElementsAre(entity("#plain")));
+}
+
+/// What one hit test knows about the bounds must not outlive it.
+TEST_F(RenderingContextTest, HitTestOfGroupBoundsFollowsAnEdit) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <g id="outer" pointer-events="bounding-box"><g><rect width="10" height="10"/></g></g>
+    </svg>
+  )svg");
+  RenderingContext ctx(document.registry());
+  const Entity outer = document.querySelector("#outer")->unsafeEntityHandle().entity();
+  EXPECT_THAT(ctx.findAllIntersecting(Vector2d(5, 5)), testing::Contains(outer));
+  EXPECT_THAT(ctx.findAllIntersecting(Vector2d(55, 55)), testing::IsEmpty());
+
+  document.querySelector("rect")->setAttribute("transform", "translate(50 50)");
+  EXPECT_THAT(ctx.findAllIntersecting(Vector2d(5, 5)), testing::IsEmpty());
+  EXPECT_THAT(ctx.findAllIntersecting(Vector2d(55, 55)), testing::Contains(outer));
+}
+
+/// A hit test uses the same bounds as a query of each element on its own.
+TEST_F(RenderingContextTest, HitTestBoundsMatchTheBoundsOfEachElement) {
+  SVGDocument document = ParseSVG(kMixedBoundsSource);
+  Registry& registry = document.registry();
+  RenderingContext ctx(registry);
+  const auto records = ctx.captureHitGeometry();
+  ASSERT_THAT(records, Optional(testing::Not(testing::IsEmpty())));
+  int measuredGroups = 0;
+  for (const RenderingContext::HitRecord& record : *records) {
+    if (record.geometry.textBounds) {
+      continue;
+    }
+    const std::optional<Box2d> bounds =
+        ShapeSystem().getShapeWorldBounds(EntityHandle(registry, record.entity));
+    ASSERT_THAT(bounds, Optional(testing::_)) << entt::to_integral(record.entity);
+    EXPECT_THAT(record.geometry.documentBounds,
+                Eq(bounds->inflatedBy(record.geometry.stroke.width)))
+        << entt::to_integral(record.entity);
+    measuredGroups += record.path.empty() ? 1 : 0;
+  }
+  EXPECT_THAT(measuredGroups, Gt(10));
+
+  for (const Box2d& rect :
+       {Box2d({0, 0}, {200, 200}), Box2d({45, 25}, {46, 26}), Box2d({155, 2}, {156, 3}),
+        Box2d({165, 2}, {166, 3}), Box2d({150, 175}, {151, 176}), Box2d({130, 60}, {131, 61}),
+        Box2d({10, 170}, {60, 190})}) {
+    std::vector<Entity> expected;
+    auto view = registry.view<RenderingInstanceComponent>();
+    for (auto it = view.rbegin(); it != view.rend(); ++it) {
+      const auto bounds = ShapeSystem().getShapeWorldBounds(EntityHandle(registry, *it));
+      if (bounds && bounds->topLeft.x <= rect.bottomRight.x &&
+          bounds->bottomRight.x >= rect.topLeft.x && bounds->topLeft.y <= rect.bottomRight.y &&
+          bounds->bottomRight.y >= rect.topLeft.y) {
+        expected.push_back(*it);
+      }
+    }
+    EXPECT_THAT(ctx.findIntersectingRect(rect), testing::ElementsAreArray(expected)) << rect;
+  }
+}
+
+/// These queries go from the outside to the inside. An element whose bounds are already known is
+/// visited once more, for its own query.
+TEST_F(RenderingContextTest, RectQueriesInUseVisitNestedGroupsTwiceAtMost) {
+  constexpr int kLevels = 100;
+  SVGDocument document =
+      ParseSVG(std::string(kSvgPrefix) + "<defs><g id=\"shared\">" + NestedGroups(kLevels - 1) +
+               R"svg(</g></defs><use id="use" href="#shared"/></svg>)svg");
+  RenderingContext ctx(document.registry());
+  ctx.instantiateRenderTree(false, warningSink_);
+  const Entity use = document.querySelector("#use")->unsafeEntityHandle().entity();
+  const Box2d missedRect({4, 4}, {6, 6});
+  const std::uint64_t& visits =
+      document.registry().ctx().get<RenderTreeState>().counters.boundsVisits;
+
+  std::uint64_t before = visits;
+  EXPECT_THAT(ctx.findUseIntersections(use, missedRect, /*maximumHits=*/10), testing::IsEmpty());
+  EXPECT_THAT(visits - before, testing::AllOf(Gt(0u), testing::Le(2u * (kLevels + 1))));
+
+  before = visits;
+  StrokeHitBudget budget;
+  EXPECT_THAT(ctx.matchesRect(use, missedRect, Transform2d(), RectMatch::Intersects, budget),
+              testing::IsFalse());
+  EXPECT_THAT(visits - before, testing::AllOf(Gt(0u), testing::Le(2u * (kLevels + 1))));
+}
+
+/// Bounds do not depend on what a query measured before. That includes elements that have bounds
+/// only when they are queried themselves, such as the definitions or a part of a text.
+TEST_F(RenderingContextTest, CachedWorldBoundsAreTheSameInEveryOrder) {
+  SVGDocument document = ParseSVG(kMixedBoundsSource);
+  Registry& registry = document.registry();
+  RenderingContext(registry).instantiateRenderTree(false, warningSink_);
+  std::vector<Entity> entities;
+  for (const Entity entity : registry.view<donner::components::TreeComponent>()) {
+    if (registry.any_of<ElementTypeComponent, ShadowEntityComponent>(entity)) {
+      entities.push_back(entity);
+    }
+  }
+  ASSERT_THAT(entities, testing::SizeIs(Gt(50u)));
+
+  for (const std::string_view order : {"storage order", "reverse storage order"}) {
+    SCOPED_TRACE(order);
+    ShapeWorldBoundsCache cache;
+    for (const Entity entity : entities) {
+      const EntityHandle handle(registry, entity);
+      EXPECT_THAT(ShapeSystem().getShapeWorldBounds(handle, cache),
+                  Eq(ShapeSystem().getShapeWorldBounds(handle)))
+          << "entity " << entt::to_integral(entity);
+    }
+    std::ranges::reverse(entities);
+  }
+}
+
+/// Content whose bounds overflow leaves every element around it without bounds, also if the bounds
+/// of the content are already known.
+TEST_F(RenderingContextTest, CachedWorldBoundsKeepOverflowOfDescendants) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <g id="outer">
+        <g id="inner">
+          <rect id="huge" transform="scale(1e300)" width="1e10" height="1e10"/>
+        </g>
+        <g id="finite"><rect width="10" height="20"/></g>
+      </g>
+    </svg>
+  )svg");
+  Registry& registry = document.registry();
+  RenderingContext(registry).instantiateRenderTree(false, warningSink_);
+  ShapeWorldBoundsCache cache;
+  const auto bounds = [&](std::string_view selector) {
+    return ShapeSystem().getShapeWorldBounds(document.querySelector(selector)->unsafeEntityHandle(),
+                                             cache);
+  };
+  EXPECT_THAT(bounds("#huge"), Eq(std::nullopt));
+  EXPECT_THAT(bounds("#inner"), Eq(std::nullopt));
+  EXPECT_THAT(bounds("#finite"), Optional(testing::_));
+  EXPECT_THAT(bounds("#outer"), Eq(std::nullopt));
 }
 
 TEST_F(RenderingContextTest, RecursiveMarkerKeepsNestedSubtreeOutsideParentRenderRange) {

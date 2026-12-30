@@ -337,6 +337,25 @@ donner_cc_library(
     deps = ["//donner/base"],
 )
 
+# Clips huge draws to the area around the target. Pure math, so it is tested in every configuration.
+donner_cc_library(
+    name = "geode_target_clip",
+    srcs = ["GeodeTargetClip.cc"],
+    hdrs = ["GeodeTargetClip.h"],
+    visibility = ["//donner/svg/renderer:__subpackages__"],
+    deps = ["//donner/base"],
+)
+
+donner_cc_test(
+    name = "geode_target_clip_tests",
+    srcs = ["tests/GeodeTargetClip_tests.cc"],
+    deps = [
+        ":geode_target_clip",
+        "//donner/base",
+        "//donner/base:gtest_timeout_main",
+    ],
+)
+
 donner_cc_test(
     name = "geode_anchored_sampling_tests",
     srcs = ["tests/GeodeAnchoredSampling_tests.cc"],
@@ -922,6 +941,7 @@ donner_cc_library(
         ":geode_anchored_sampling",
         ":geode_device_api",
         ":geode_nearest_sampling",
+        ":geode_target_clip",
         "//donner/base",
         "//donner/gpu/shader:image_blit_api",
         "//donner/gpu/shader:linked_projection",
@@ -947,6 +967,7 @@ donner_cc_library(
                ":geode_fill_tolerance",
                ":geode_path_encoder",
                ":geode_resident_path_component",
+               ":geode_target_clip",
                ":geode_texture_encoder",
                "//donner/base",
                "//donner/css",
