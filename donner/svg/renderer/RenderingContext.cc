@@ -1131,6 +1131,17 @@ public:
     return elements;
   }
 
+  /// The box of the text \p textRoot, or an empty box if it has none. The box of a text is measured
+  /// once per render tree, because the spans of one text follow each other.
+  const Box2d& decoratedTextBox(Entity textRoot) UTILS_LIFETIME_BOUND {
+    if (!decoratedTextBox_ || decoratedTextBox_->first != textRoot) {
+      decoratedTextBox_.emplace(
+          textRoot, textObjectBoundsInLocalSpace(textRoot, EntityHandle(registry_, textRoot))
+                        .value_or(Box2d()));
+    }
+    return decoratedTextBox_->second;
+  }
+
   /// Makes the box of the text \p textRoot the object bounding box of the pattern in \p paint, in
   /// place of the box of the span that the instance draws.
   void resolvePatternInTextBox(SpanPatternPaint& paint, Entity textRoot) {
@@ -1143,9 +1154,7 @@ public:
     }
     // SPEC: SVG 2, section 11.2: objectBoundingBox units are relative to the entire text element,
     // even for a paint that only a part of the text shows.
-    reference.contextRemap = PaintContextRemap{
-        textObjectBoundsInLocalSpace(textRoot, EntityHandle(registry_, textRoot)).value_or(Box2d()),
-        Transform2d()};
+    reference.contextRemap = PaintContextRemap{decoratedTextBox(textRoot), Transform2d()};
   }
 
   /// Records in \p walk the patterns of the lines at \p span, a span of the text \p textRoot. It
@@ -2702,6 +2711,8 @@ private:
 #ifdef DONNER_TEXT_ENABLED
   /// Decoration patterns recorded so far, at most \ref kMaxDecorationPatternPaints.
   std::size_t decorationPatternCount_ = 0;
+  /// The last text whose box a decoration pattern needed, and that box.
+  std::optional<std::pair<Entity, Box2d>> decoratedTextBox_;
 #endif
   bool feImageFragment_ = false;  //!< Whether this traversal instantiates an feImage fragment.
   /// Root \ref xml_text entity for the one effect-carrying span about to be instantiated. Cleared
