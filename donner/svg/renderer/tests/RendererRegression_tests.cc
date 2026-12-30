@@ -18027,6 +18027,46 @@ TEST_F(RendererRegressionTests, MaskWithAnImageThatLosesThePatternOfAUse) {
   }
 }
 
+/// A `<tspan>` with a clip path of its own has no tile for the pattern of a decoration around it,
+/// so the decoration is not painted. It could have hidden something, so a mask counts it as lost.
+/// Only the document of an image has such spans in a mask, because the content of the mask is a
+/// copy in which spans have no effects of their own. The middle of the image is above the
+/// underline.
+TEST_F(RendererRegressionTests, MaskWithAnImageOfADecorationWithoutATileHidesItsContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    std::string_view label;
+    std::string_view text;
+    std::string_view span;
+    std::array<uint8_t, 4> expected;
+  };
+  constexpr std::string_view kClip = R"svg(clip-path="url(#all)")svg";
+  constexpr Case kCases[] = {
+      {"fill_without_a_tile", R"svg(fill="url(#black)")svg", kClip, {0, 0, 0, 0}},
+      {"stroke_without_a_tile",
+       R"svg(fill="none" stroke="url(#black)" stroke-width="2")svg",
+       kClip,
+       {0, 0, 0, 0}},
+      {"fill_with_a_tile", R"svg(fill="url(#black)")svg", "", {0, 128, 0, 255}},
+      {"transparent_fill", R"svg(fill="url(#black)" fill-opacity="0")svg", kClip, {0, 128, 0, 255}},
+      {"solid_fill", R"svg(fill="black")svg", kClip, {0, 128, 0, 255}},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    const std::string image =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <clipPath id="all"><rect width="64" height="64"/></clipPath>
+              <pattern id="black" width="16" height="16" patternUnits="userSpaceOnUse">
+                <rect width="16" height="16"/></pattern>
+              <text y="48" font-size="32" text-decoration="underline" )svg" +
+        std::string(c.text) + R"svg(><tspan fill="none" stroke="none" )svg" + std::string(c.span) +
+        ">MM</tspan></text></svg>";
+    ExpectMaskedPixelInEachFrame(
+        R"svg(<image width="64" height="64" href=")svg" + EncodePercentSvgDataUrl(image) + "\"/>",
+        c.expected);
+  }
+}
+
 /// White shapes that a renderer draws as specified show the content, however unusual they are.
 TEST_F(RendererRegressionTests, MaskWithAWhiteShapeThatIsDrawnShowsItsContent) {
   struct WhiteCase {
