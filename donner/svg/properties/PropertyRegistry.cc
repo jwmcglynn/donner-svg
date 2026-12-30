@@ -789,7 +789,8 @@ std::optional<Lengthd> TryParseShadowMathLength(const css::ComponentValue& arg, 
   const double minClamp = nonNegative ? 0.0 : -std::numeric_limits<double>::infinity();
   auto parsed =
       parser::ParseLengthPercentage(arg, allowUserUnits, /*allowPercentage=*/false, minClamp);
-  if (parsed.hasError() || !IsSupportedDecorationLength(parsed.result())) {
+  if (parsed.hasError() ||
+      (!parsed.result().hasMathExpr() && !std::isfinite(parsed.result().value))) {
     return std::nullopt;
   }
   return parsed.result();
@@ -801,8 +802,7 @@ std::optional<Lengthd> TryParseShadowDimension(const css::Token::Dimension& dime
       !std::isfinite(dimension.value) || (nonNegative && dimension.value < 0.0)) {
     return std::nullopt;
   }
-  const Lengthd length(dimension.value, *dimension.suffixUnit);
-  return IsSupportedDecorationLength(length) ? std::optional<Lengthd>(length) : std::nullopt;
+  return Lengthd(dimension.value, *dimension.suffixUnit);
 }
 
 std::optional<Lengthd> TryParseShadowNumber(const css::Token::Number& number, bool allowUserUnits,

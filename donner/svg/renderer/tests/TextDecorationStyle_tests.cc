@@ -456,6 +456,17 @@ TEST(TextUnderlineOffsetAndPosition, OffsetShiftsUnderlineOutwardAndInward) {
       "underline_offset_from_font", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(TextUnderlineOffsetAndPosition, InheritedLineHeightUnitUsesDeclaringMetrics) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<g style='line-height:10px;text-underline-offset:1lh'>"
+                            "<text x='10' y='40' font-size='20' fill='red' "
+                            "style='line-height:50px;text-decoration:underline;"
+                            "text-decoration-thickness:2px'>XX</text></g>"),
+      RenderDecorationScene("<rect x='10' y='50' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_inherited_lh", editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(TextUnderlineOffsetAndPosition, UnderPlacesBandBelowDescenders) {
   // DecorationBackend at font-size 20 has descent -4px, so `under` places the top edge at y=44.
   editor::tests::CompareBitmapToBitmap(
@@ -780,6 +791,23 @@ TEST(TextShadow, ResolvesLineHeightUnitAgainstElementMetrics) {
                             "<rect x='10' y='18' width='1' height='2' fill='red'/>"
                             "<rect x='20' y='18' width='1' height='2' fill='red'/>"),
       "text_shadow_lh_unit", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, SupportsViewportAndChUnits) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='20' font-size='20' fill='red' "
+                            "style='text-shadow:10vw 0 0 blue'>XX</text>"),
+      RenderDecorationScene("<rect x='20' y='18' width='1' height='2' fill='blue'/>"
+                            "<rect x='30' y='18' width='1' height='2' fill='blue'/>"
+                            "<rect x='10' y='18' width='1' height='2' fill='red'/>"
+                            "<rect x='20' y='18' width='1' height='2' fill='red'/>"),
+      "text_shadow_vw_unit", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='20' font-size='20' fill='red' "
+                            "style='text-shadow:1ch 0 0 blue'>XX</text>"),
+      RenderDecorationScene("<text x='10' y='20' font-size='20' fill='red' "
+                            "style='text-shadow:calc(1ch) 0 0 blue'>XX</text>"),
+      "text_shadow_ch_matches_calc", editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

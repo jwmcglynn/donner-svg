@@ -4917,6 +4917,19 @@ TEST(PropertyRegistry, TextShadowGrammar) {
     properties.parseStyle("text-shadow:" + std::string(value));
     EXPECT_EQ(properties.textShadow.get(), valid);
   }
+  properties.parseStyle("text-shadow:1ch 2vw 0 blue, calc(1ch) 1vh 1ex red");
+  EXPECT_THAT(
+      properties.textShadow.get(),
+      Optional(testing::ElementsAre(
+          testing::AllOf(
+              testing::Field(&TextShadow::offsetX, LengthValueIs(1, Lengthd::Unit::Ch)),
+              testing::Field(&TextShadow::offsetY, LengthValueIs(2, Lengthd::Unit::Vw)),
+              testing::Field(&TextShadow::blurRadius, LengthValueIs(0, Lengthd::Unit::None)),
+              testing::Field(&TextShadow::color, Optional(Color(RGBA(0, 0, 255, 255))))),
+          testing::AllOf(
+              testing::Field(&TextShadow::offsetY, LengthValueIs(1, Lengthd::Unit::Vh)),
+              testing::Field(&TextShadow::blurRadius, LengthValueIs(1, Lengthd::Unit::Ex)),
+              testing::Field(&TextShadow::color, Optional(Color(RGBA(255, 0, 0, 255))))))));
   properties.parseStyle("text-shadow:none");
   EXPECT_THAT(properties.textShadow.get(), Optional(testing::IsEmpty()));
   // More than kMaximumTextShadows entries are rejected.

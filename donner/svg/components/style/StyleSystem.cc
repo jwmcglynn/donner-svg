@@ -3682,6 +3682,12 @@ bool HasFontMetricTextShadows(const PropertyRegistry& properties) {
   });
 }
 
+bool HasFontMetricUnderlineOffset(const PropertyRegistry& properties) {
+  const auto* offset = properties.textUnderlineOffset.getStoredValue();
+  return offset && offset->kind == TextUnderlineOffset::Kind::Length &&
+         offset->value.usesFontMetricUnit();
+}
+
 bool HasFontMetricInheritedLengths(const PropertyRegistry& properties) {
   const auto hasMetric = [](const auto& prop) {
     const Lengthd* stored = prop.getStoredValue();
@@ -3698,7 +3704,8 @@ bool HasFontMetricInheritedLengths(const PropertyRegistry& properties) {
       return true;
     }
   }
-  return HasFontMetricMaskLengths(properties) || HasFontMetricTextShadows(properties);
+  return HasFontMetricMaskLengths(properties) || HasFontMetricTextShadows(properties) ||
+         HasFontMetricUnderlineOffset(properties);
 }
 
 Lengthd ResolveFontMetricLength(const Lengthd& length, const FontMetrics& metrics) {
@@ -3777,6 +3784,14 @@ void ResolveFontMetricTextShadows(PropertyRegistry& properties, const FontMetric
   }
 }
 
+void ResolveFontMetricUnderlineOffset(PropertyRegistry& properties, const FontMetrics& metrics) {
+  if (!HasFontMetricUnderlineOffset(properties)) {
+    return;
+  }
+  properties.textUnderlineOffset.value->value =
+      ResolveFontMetricLength(properties.textUnderlineOffset.value->value, metrics);
+}
+
 void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontMetrics& metrics) {
   const auto resolveProp = [&](auto& prop) {
     if (const Lengthd* stored = prop.getStoredValue(); stored && stored->usesFontMetricUnit()) {
@@ -3795,6 +3810,7 @@ void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontM
   }
   ResolveFontMetricMaskLengths(properties, metrics);
   ResolveFontMetricTextShadows(properties, metrics);
+  ResolveFontMetricUnderlineOffset(properties, metrics);
 }
 
 bool HasFontRelativeOrMathUnit(const Lengthd& length) {
