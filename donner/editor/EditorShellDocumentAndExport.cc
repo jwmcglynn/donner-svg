@@ -2405,6 +2405,12 @@ void EditorShell::advanceFontPreviewGeneration() {
     sampleThumbnailRetryPending_ = false;
     return;
   }
+  if (fontPreviewsHeldByInput()) {
+    // INVARIANT: No wake is needed here. The release is an input event and brings its own frame,
+    // and nextFontPreviewWakeSeconds covers the pause after typing.
+    sampleThumbnailRetryPending_ = false;
+    return;
+  }
   const double displayScale = window_.displayScale();
   const Vector2i dimensions(
       std::max(1, static_cast<int>(std::ceil(kFontPreviewWidth * displayScale))),
@@ -2434,12 +2440,6 @@ void EditorShell::advanceFontPreviewGeneration() {
     }
   }
 #endif
-  if (fontPreviewsHeldByInput()) {
-    // INVARIANT: No wake is needed here. The release is an input event and brings its own frame,
-    // and nextFontPreviewWakeSeconds covers the pause after typing.
-    sampleThumbnailRetryPending_ = false;
-    return;
-  }
   if (!foregroundPresentationAcknowledged()) {
     requestForegroundPresentationWake();
     return;

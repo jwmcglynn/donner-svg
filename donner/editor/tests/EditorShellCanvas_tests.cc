@@ -389,6 +389,55 @@ TEST(EditorShellTest, FontPreviewWarmsFromDiskBeforeWorkerRender) {
   std::filesystem::remove_all(cachePath);
 }
 
+TEST(EditorShellTest, DragHoldsFontPreviewsFromTheDiskCacheUntilTheRelease) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  const auto cachePath =
+      std::filesystem::temp_directory_path() /
+      ("donner-preview-drag-" + std::to_string(reinterpret_cast<std::uintptr_t>(&window)));
+  std::filesystem::create_directories(cachePath);
+  auto options = OptionsWithSource(kInitialSvg);
+  options.editorBuildInfo = "test-build\ntest-commit\n";
+  options.fontPreviewCachePath = cachePath.string();
+  {
+    EditorShell shell(window, options);
+    ASSERT_THAT(shell.valid(), testing::IsTrue());
+    EditorShellTestAccess::RequestFontPreviews(shell, {"Bebas Neue"});
+    const bool stored = tests::WaitUntil([&] {
+      EditorShellTestAccess::AdvanceFontPreviewGeneration(shell);
+      return EditorShellTestAccess::FontPreviewForFamily(shell, "Bebas Neue").available();
+    });
+    ASSERT_THAT(stored, testing::IsTrue()) << "the first session must fill the disk cache";
+  }
+
+  {
+    EditorShell shell(window, options);
+    ASSERT_THAT(shell.valid(), testing::IsTrue());
+    const auto target =
+        EditorShellTestAccess::App(shell).document().document().querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EditorShellTestAccess::App(shell).setSelection(*target);
+    const Vector2d point(20.0, 20.0);
+    ASSERT_THAT(EditorShellTestAccess::BeginSelectedShapeDrag(
+                    shell, point, Box2d::FromXYWH(10.0, 12.0, 40.0, 24.0)),
+                testing::IsTrue());
+    EditorShellTestAccess::RequestFontPreviews(shell, {"Bebas Neue"});
+    EditorShellTestAccess::AdvanceFontPreviewGeneration(shell);
+    EXPECT_THAT(EditorShellTestAccess::CachedFontPreviewCount(shell), testing::Eq(0u))
+        << "the cache was read in the middle of the drag";
+
+    EditorShellTestAccess::EndSelectedShapeDrag(shell, point);
+    const std::size_t requestedBefore =
+        EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
+    EditorShellTestAccess::AdvanceFontPreviewGeneration(shell);
+    EXPECT_THAT(EditorShellTestAccess::CachedFontPreviewCount(shell), testing::Eq(1u));
+    EXPECT_THAT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell),
+                testing::Eq(requestedBefore))
+        << "the picture must come from the disk cache";
+  }
+  std::filesystem::remove_all(cachePath);
+}
+
 TEST(EditorShellTest, PrivateUiRenderHelpersCoverPaneToolbarAndPanelStates) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
