@@ -3740,5 +3740,58 @@ TEST(PsdImportTest, WrapsMaskedShapesInFilterPadsNativeStrokeRegionAndSamplesDoc
   VerifySvgRoundTrips(res->svg);
 }
 
+TEST(PsdImportTest, EmitsClippingBaseLayerEffectsOutsideSharedAlphaMask) {
+  PsdBuilder dropBody;
+  dropBody.u32(1);
+  dropBody.keyOrClass("DrSh");
+  dropBody.raw("Objc");
+  dropBody.unicodeString("");
+  dropBody.keyOrClass("DrSh");
+  dropBody.u32(2);
+  dropBody.keyOrClass("enab");
+  dropBody.raw("bool");
+  dropBody.u8(1);
+  dropBody.keyOrClass("Dstn");
+  dropBody.unitFloat("#Pxl", 8.0);
+  PsdBuilder lfx;
+  lfx.u32(0);
+  lfx.u32(16);
+  lfx.unicodeString("");
+  lfx.keyOrClass("Lefx");
+  lfx.rawBytes(dropBody.data());
+  PsdBuilder baseInfo;
+  baseInfo.evenBlock("8BIM", "lfx2", lfx.data());
+  baseInfo.evenBlock("8BIM", "iOpa", std::array<uint8_t, 1>{0});
+
+  LayerSpec rasterBase{
+      .name = "FxClipBase",
+      .top = 0,
+      .left = 0,
+      .bottom = 1,
+      .right = 1,
+      .channels =
+          {
+              {0, MakeRawChannel(std::array<uint8_t, 1>{255})},
+              {1, MakeRawChannel(std::array<uint8_t, 1>{0})},
+              {2, MakeRawChannel(std::array<uint8_t, 1>{0})},
+              {-1, MakeRawChannel(std::array<uint8_t, 1>{128})},
+          },
+      .additionalInfo = baseInfo.data(),
+  };
+  LayerSpec clipped{
+      .name = "Clipped",
+      .clipping = 1,
+      .additionalInfo = MakeSolidColorBlock(0, 0, 255),
+  };
+
+  const auto psd = BuildPsdWithLayers(32, 32, 3, 8, 3, {rasterBase, clipped});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<g filter=\"url(#filter-2)\">\n    <g mask=\"url(#mask-1)\">\n  "
+                                  "    <image id=\"FxClipBase\""));
+  EXPECT_THAT(res->svg, HasSubstr("values=\"1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0 0\""));
+  VerifySvgRoundTrips(res->svg);
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import

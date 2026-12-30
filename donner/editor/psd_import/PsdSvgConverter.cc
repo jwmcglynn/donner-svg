@@ -610,7 +610,7 @@ private:
   }
 
   std::optional<std::string> emitLayerEffectsDef(const PsdLayer& layer) {
-    if (!hasActiveLayerEffects(layer)) {
+    if (opaqueClipBase_ || !hasActiveLayerEffects(layer)) {
       return std::nullopt;
     }
     const std::string filterId = nextDefId("filter");
@@ -938,7 +938,7 @@ private:
                                  : " clip-path=\"url(#" + vmask->id + ")\"";
       }
     }
-    if (baseLayer.fillOpacity < 255) {
+    if (baseLayer.fillOpacity < 255 && !hasActiveLayerEffects(baseLayer)) {
       maskAttr.append(" opacity=\"" +
                       FormatDouble(static_cast<double>(baseLayer.fillOpacity) / 255.0) + "\"");
     }
@@ -1079,7 +1079,7 @@ private:
                                                       bool* outIsAlphaMask) {
     const LayerBounds bounds = ComputeLayerBounds(baseLayer, doc_.width, doc_.height);
     std::string attrs;
-    if (baseLayer.fillOpacity < 255) {
+    if (baseLayer.fillOpacity < 255 && !hasActiveLayerEffects(baseLayer)) {
       attrs.append(" opacity=\"" +
                    FormatDouble(static_cast<double>(baseLayer.fillOpacity) / 255.0) + "\"");
     }
@@ -1330,19 +1330,42 @@ private:
     return baseOk && (!normFilterId || append(pad + "</g>\n"));
   }
 
-  bool emitAlphaMaskedClipRun(const std::vector<LayerNode>& children, size_t start, size_t clipEnd,
-                              std::string_view maskId, bool wrapBase, size_t innerIndent) {
-    const std::string maskPad(innerIndent * 2, ' ');
-    const std::string hiddenAttr =
-        (!wrapBase && children[start].layer != nullptr && children[start].layer->hidden)
-            ? " display=\"none\""
-            : "";
+  bool emitOpaqueBaseAndClippedSiblings(const std::vector<LayerNode>& children, size_t start,
+                                        size_t clipEnd, std::string_view maskId,
+                                        const std::string& hiddenAttr, bool wrapBase,
+                                        size_t maskIndent) {
+    const std::string maskPad(maskIndent * 2, ' ');
     if (!append(maskPad + "<g mask=\"url(#" + std::string(maskId) + ")\"" + hiddenAttr + ">\n")) {
       return false;
     }
-    return emitNormalizedClipBaseNode(children[start], wrapBase, innerIndent + 1) &&
-           emitNodeRange(children, start + 1, clipEnd, innerIndent + 1) &&
+    return emitNormalizedClipBaseNode(children[start], wrapBase, maskIndent + 1) &&
+           emitNodeRange(children, start + 1, clipEnd, maskIndent + 1) &&
            append(maskPad + "</g>\n");
+  }
+
+  static std::string HiddenClipAttr(const PsdLayer* layer, bool wrapBase) {
+    return (!wrapBase && layer != nullptr && layer->hidden) ? " display=\"none\"" : "";
+  }
+
+  bool emitAlphaMaskedClipRun(const std::vector<LayerNode>& children, size_t start, size_t clipEnd,
+                              std::string_view maskId, bool wrapBase, size_t innerIndent) {
+    const PsdLayer* baseLayer = children[start].layer;
+    const auto baseFilterId = baseLayer != nullptr ? emitLayerEffectsDef(*baseLayer) : std::nullopt;
+    if (outputExceeded_) {
+      return false;
+    }
+    const std::string outerPad(innerIndent * 2, ' ');
+    const std::string hiddenAttr = HiddenClipAttr(baseLayer, wrapBase);
+    // INVARIANT: Generate clipping-base effects outside the shared alpha mask so shadows/strokes
+    // extend past the base silhouette while base coverage applies once inside.
+    if (baseFilterId &&
+        !append(outerPad + "<g filter=\"url(#" + *baseFilterId + ")\"" + hiddenAttr + ">\n")) {
+      return false;
+    }
+    const size_t maskIndent = baseFilterId ? innerIndent + 1 : innerIndent;
+    return emitOpaqueBaseAndClippedSiblings(children, start, clipEnd, maskId,
+                                            baseFilterId ? "" : hiddenAttr, wrapBase, maskIndent) &&
+           (!baseFilterId || append(outerPad + "</g>\n"));
   }
 
   bool emitOpenClippingWrap(const PsdLayer& baseLayer, const std::string& pad) {
