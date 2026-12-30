@@ -145,6 +145,17 @@ TEST_F(DocumentScriptsTest, ParseXmlDocumentRunsScripts) {
   EXPECT_THAT(RootAttribute(result.result(), "ran"), Optional(std::string("yes")));
 }
 
+/// The parser does not have the text here, so the lines count from the start of the code.
+TEST_F(DocumentScriptsTest, ErrorsOfAnXmlDocumentCountTheLinesOfTheScript) {
+  ParseResult<xml::XMLDocument> xml =
+      xml::XMLParser::Parse(Source("\n\n<script>\nmissing()</script>"));
+  ASSERT_THAT(xml, NoParseError());
+  ParseWarningSink sink;
+  ASSERT_THAT(SVGParser::ParseXMLDocument(std::move(xml).result(), sink, TestOptions()),
+              NoParseError());
+  EXPECT_THAT(Reasons(sink.warnings()), ElementsAre(HasSubstr("in line 2")));
+}
+
 TEST_F(DocumentScriptsTest, DocumentsWithoutScriptsHaveNoEngine) {
   EXPECT_EQ(parse(Source("<rect/>")).handle()->scriptHost(), nullptr);
   EXPECT_NE(parse(Source("<rect onclick=''/>")).handle()->scriptHost(), nullptr);
@@ -251,6 +262,17 @@ TEST_F(DocumentScriptsTest, ManyScriptsAfterALongText) {
   parse(Source("<!--" + std::string(5'000'000, ' ') + "-->" + scripts +
                "\n<script>\n\nmissing()</script>"));
   EXPECT_THAT(warnings, ElementsAre(HasSubstr("in line 4")));
+}
+
+/// The position of the warning, which a program prints before the message.
+TEST_F(DocumentScriptsTest, WarningsHaveTheLineOfTheElement) {
+  ParseWarningSink sink;
+  ASSERT_THAT(SVGParser::ParseSVG(Source("\n\n<script>\nmissing()</script>"), sink, TestOptions()),
+              NoParseError());
+  ASSERT_THAT(sink.warnings(), testing::SizeIs(1));
+  const auto line = sink.warnings()[0].range.start.lineInfo;
+  ASSERT_TRUE(line.has_value());
+  EXPECT_EQ(line->line, 3u);
 }
 
 TEST_F(DocumentScriptsTest, AnErrorEndsOnlyOneScript) {

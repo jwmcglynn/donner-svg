@@ -3,6 +3,6 @@
 namespace donner::script {
 
 void RunDocumentScripts(svg::SVGDocument& /*document*/, const ScriptLimits& /*limits*/,
-                        ParseWarningSink& /*warnings*/) {}
+                        const AddLineNumbers& /*addLineNumbers*/, ParseWarningSink& /*warnings*/) {}
 
 }  // namespace donner::script

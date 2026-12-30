@@ -64,7 +64,8 @@ bool IsJavaScript(std::string_view type) {
 }
 
 /// Read the code of an element and the line where it starts.
-void ReadCode(const xml::XMLNode& element, ElementScript& script) {
+void ReadCode(const xml::XMLNode& element, const AddLineNumbers& addLineNumbers,
+              ElementScript& script) {
   // SPEC: HTML, "child text content": the text of elements inside of the script does not count.
   // INVARIANT: All scripts together copy at most the text of the document. With the text of inner
   // elements, nested scripts would copy it once for each level.
@@ -78,18 +79,21 @@ void ReadCode(const xml::XMLNode& element, ElementScript& script) {
       script.code += std::string_view(child->value().value_or(RcString()));
     }
   }
-  if (const auto line = start.value_or(script.location).start.lineInfo) {
+  if (const auto line = addLineNumbers(start.value_or(script.location)).start.lineInfo) {
     script.line = static_cast<int>(line->line);
   }
 }
 
-ElementScript ReadScript(const svg::SVGScriptElement& element, const ScriptLimits& limits) {
+ElementScript ReadScript(const svg::SVGScriptElement& element, const ScriptLimits& limits,
+                         const AddLineNumbers& addLineNumbers) {
   ElementScript result;
   const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element.entityHandle());
   if (!node) {
     return result;
   }
-  result.location = node->getNodeLocation().value_or(result.location);
+  if (const std::optional<SourceRange> location = node->getNodeLocation()) {
+    result.location = addLineNumbers(*location);
+  }
   if (element.href()) {
     result.notSupported = "Scripts from other files are not supported";
   } else if (const RcString type = element.scriptType(); !IsJavaScript(type)) {
@@ -97,19 +101,19 @@ ElementScript ReadScript(const svg::SVGScriptElement& element, const ScriptLimit
   } else if (element.directTextSize().bytes > limits.sourceBytes) {
     result.notSupported = "The script is too long";
   } else {
-    ReadCode(*node, result);
+    ReadCode(*node, addLineNumbers, result);
   }
   return result;
 }
 
 /// Get all `<script>` elements in document order.
-std::vector<ElementScript> ReadScripts(const svg::SVGDocument& document,
-                                       const ScriptLimits& limits) {
+std::vector<ElementScript> ReadScripts(const svg::SVGDocument& document, const ScriptLimits& limits,
+                                       const AddLineNumbers& addLineNumbers) {
   std::vector<ElementScript> result;
   const svg::DocumentReadAccess access = document.readAccess();
   for (const svg::SVGElement& element : document.svgElement().querySelectorAll("script")) {
     if (const auto script = element.tryCast<svg::SVGScriptElement>()) {
-      result.push_back(ReadScript(*script, limits));
+      result.push_back(ReadScript(*script, limits, addLineNumbers));
     }
   }
   return result;
@@ -141,7 +145,8 @@ public:
   std::vector<ParseDiagnostic> takeDiagnostics() override;
 
   /// Run all `<script>` elements.
-  void runElements(const svg::SVGDocument& document, const ScriptLimits& limits);
+  void runElements(const svg::SVGDocument& document, const ScriptLimits& limits,
+                   const AddLineNumbers& addLineNumbers);
 
 private:
   /// Keep a diagnostic for \ref takeDiagnostics, unless there are too many.
@@ -167,9 +172,10 @@ std::shared_ptr<DocumentScripts> DocumentScripts::Create(svg::SVGDocument& docum
   return scripts->bindings_ != nullptr ? scripts : nullptr;
 }
 
-void DocumentScripts::runElements(const svg::SVGDocument& document, const ScriptLimits& limits) {
+void DocumentScripts::runElements(const svg::SVGDocument& document, const ScriptLimits& limits,
+                                  const AddLineNumbers& addLineNumbers) {
   const auto end = std::chrono::steady_clock::now() + limits.loadTime;
-  for (const ElementScript& script : ReadScripts(document, limits)) {
+  for (const ElementScript& script : ReadScripts(document, limits, addLineNumbers)) {
     if (script.notSupported) {
       if (!script.notSupported->empty()) {
         addDiagnostic(ParseDiagnostic::Warning(RcString(*script.notSupported), script.location));
@@ -231,7 +237,7 @@ void DocumentScripts::addDiagnostic(ParseDiagnostic diagnostic) {
 }  // namespace
 
 void RunDocumentScripts(svg::SVGDocument& document, const ScriptLimits& limits,
-                        ParseWarningSink& warnings) {
+                        const AddLineNumbers& addLineNumbers, ParseWarningSink& warnings) {
   const std::shared_ptr<DocumentScripts> scripts = DocumentScripts::Create(document, limits);
   if (scripts == nullptr) {
     warnings.add(ParseDiagnostic::Warning("Scripts need a higher memory or time limit to start",
@@ -239,7 +245,7 @@ void RunDocumentScripts(svg::SVGDocument& document, const ScriptLimits& limits,
     return;
   }
   document.handle()->setScriptHost(scripts);
-  scripts->runElements(document, limits);
+  scripts->runElements(document, limits, addLineNumbers);
   svg::DomEvent load("load");
   std::ignore = document.svgElement().dispatchEvent(load);
   for (ParseDiagnostic& diagnostic : scripts->takeDiagnostics()) {

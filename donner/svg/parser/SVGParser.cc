@@ -1052,7 +1052,9 @@ void RunScripts(SVGDocument& document, const SVGParserContext& context,
   if (context.hasScripts() && context.options().runScripts &&
       processingMode == ProcessingMode::DynamicInteractive &&
       !components::ResourceManagerContext::IsInSvgParseCallback()) {
-    script::RunDocumentScripts(document, context.options().scriptLimits, warningSink);
+    script::RunDocumentScripts(
+        document, context.options().scriptLimits,
+        [&context](SourceRange range) { return context.documentSourceRange(range); }, warningSink);
   }
 }
 
