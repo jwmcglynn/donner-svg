@@ -130,31 +130,6 @@ public:
     entity_ = entt::null;
   }
 
-  /// Re-target the handle at `(newRegistry, newEntity)` and publish a
-  /// fresh hint on the new entity. Used by `CompositorController::
-  /// remapAfterStructuralReplace` to preserve the hint graph across a
-  /// structurally-equivalent `setDocument`.
-  ///
-  /// `SVGDocument` owns shared document state - a `setDocument` frees the old Registry
-  /// outright, making any raw
-  /// `Registry*` the hint was holding a dangling pointer. The caller
-  /// must supply the NEW registry's address (the one backing the
-  /// freshly-swapped document) so we re-seat the pointer before
-  /// touching any ECS state.
-  ///
-  /// The old entity id is NOT touched - the old Registry is destroyed,
-  /// and the old `CompositorHintComponent` went with it.
-  ///
-  /// Preconditions:
-  ///   - `active()` - the handle is not moved-from.
-  ///   - `newEntity` is a valid entity in `newRegistry`.
-  void remapToNewEntity(Registry& newRegistry, Entity newEntity) {
-    registry_ = &newRegistry;
-    entity_ = newEntity;
-    auto& component = registry_->get_or_emplace<CompositorHintComponent>(entity_);
-    component.addHint(source_, weight_);
-  }
-
 private:
   ScopedCompositorHint(Registry& registry, Entity entity, HintSource source, uint16_t weight,
                        InteractionHint interactionKind);

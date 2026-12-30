@@ -1,20 +1,15 @@
 #pragma once
 /// @file
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcStringOrRef.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/TreeObserver.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
-
-namespace donner::xml {
-
-// Forward declaration
-struct XMLMutation;
-
-}  // namespace donner::xml
 
 namespace donner::components {
 
@@ -78,13 +73,10 @@ struct TreeMutationContext {
    * \ref donner::xml::XMLNode::replaceChild. Empty by default.
    *
    * The callback must call `change` once, which makes the change. It can then update what it
-   * derives from the tree, in the same lock if it uses one. `mutation` has the kind `NodeInserted`
-   * and the root of the inserted subtree. The change can destroy nodes that it removes.
-   *
-   * Edits through \ref donner::xml::XMLDocument return their mutations and do not call this.
+   * derives from the tree, in the same lock if it uses one. `insertedNode` is the root of the
+   * inserted subtree (or an invalid handle when not an insertion).
    */
-  std::function<void(const std::function<void()>& change, const donner::xml::XMLMutation& mutation)>
-      directChange;
+  std::function<void(const std::function<void()>& change, EntityHandle insertedNode)> directChange;
 
   /// The basic XML model never frees removed nodes, so there is nothing to retain.
   static std::shared_ptr<void> DefaultRetainRemovedNodes() { return nullptr; }
@@ -97,16 +89,38 @@ struct TreeMutationContext {
   /// edit leaves in the document.
   std::function<bool(EntityHandle node)> isRetainedWhenDetached;
 
-  /// Whether white space directly in \p element is part of its text, so that an edit must not add
-  /// or remove any to format the source. Unset if the document has no such elements.
-  std::function<bool(EntityHandle element)> isWhitespaceText;
-
   /// Assign a value in the basic XML model.
   /// @param node Node receiving the new value.
   /// @param value New text or node value.
   static void DefaultSetValue(EntityHandle node, const RcStringOrRef& value) {
     node.get_or_emplace<donner::xml::components::XMLValueComponent>().value = RcString(value);
   }
+
+  /**
+   * Optional observer (for example a source view) kept in sync via \ref ExecuteTreeChanges.
+   *
+   * The pointer changes only with write access. The owner of the observer can release it at any
+   * time and on any thread, without access to the document. Whoever uses the observer holds the
+   * result of \ref currentObserver meanwhile, so that it stays alive.
+   */
+  std::weak_ptr<TreeObserver> observer;
+
+  /// The observer, or null if there is none or its owner released it.
+  [[nodiscard]] std::shared_ptr<TreeObserver> currentObserver() const { return observer.lock(); }
+
+  /// Whether there is an observer that its owner did not release.
+  [[nodiscard]] bool hasObserver() const { return !observer.expired(); }
+
+  /// Optional document-layer hooks invoked by \ref ExecuteTreeChanges.
+  TreeModelHooks modelHooks;
+
+  /// Number of children that edits read to find the text of their parent, so that tests can compare
+  /// it with the size of an edit.
+  std::uint64_t textSiblingsRead = 0;
+
+  /// Parent whose text is still right after the last change of the tree, which added or removed one
+  /// of its child elements. Lets \ref TreeModelHooks::applyContents skip reading its children.
+  Entity parentWithCurrentText = entt::null;
 
   /// Basic XML defaults - operate on \ref TreeComponent directly.
   static void DefaultInsertBefore(EntityHandle parent, EntityHandle newNode,

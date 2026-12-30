@@ -17,6 +17,19 @@ class SVGElement;
  *
  * Works on both parsed documents and documents built programmatically.
  *
+ * Comments and processing instructions next to the root element are written in their order, as far
+ * as the document has them. Those that are not well-formed but that the parser accepts, such as a
+ * comment with two hyphens, are written as they are. An XML declaration and a document type
+ * declaration are not written: the text is UTF-8, and it has the text of entities instead of
+ * references to them.
+ *
+ * Elements without a prefix stay in or outside of the SVG namespace when the text is parsed again.
+ * An element that was inserted at a place where the default namespace is another one gets an
+ * `xmlns` attribute in the text:
+ * ```
+ * <s:svg xmlns:s="http://www.w3.org/2000/svg"><rect xmlns="http://www.w3.org/2000/svg"/></s:svg>
+ * ```
+ *
  * @param document Document to serialize.
  * @return Serialized SVG bytes, or a \ref xml::WriteError.
  */
@@ -45,8 +58,8 @@ Expected<std::string, xml::WriteError> WriteSvg(const SVGDocument& document);
  * function writes that element without a declaration, while \ref WriteSvg(const SVGDocument&) adds
  * one.
  *
- * Generated content, such as the instances of a `<use>` element, and the `xml-stylesheet`
- * instructions of the document are not written.
+ * Generated content, such as the instances of a `<use>` element, and the nodes next to the root
+ * element of the document are not written.
  *
  * @param element Element to serialize.
  * @return Serialized XML bytes, or a \ref xml::WriteError if a name or a string in the subtree
