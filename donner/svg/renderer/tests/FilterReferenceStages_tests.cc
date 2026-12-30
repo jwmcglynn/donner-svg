@@ -229,6 +229,10 @@ TEST(FilterReferenceStages, FiltersMoveOffCanvasMarkersAndMasksIntoView) {
       {"mask_in_a_filtered_group",
        R"svg(<g filter="url(#move)">
                <rect x="-30" y="12" width="10" height="20" fill="red" mask="url(#mask)"/></g>)svg"},
+      {"mask_layers_in_a_filtered_group",
+       R"svg(<g filter="url(#move)">
+               <rect x="-30" y="12" width="10" height="20" fill="red"
+                     style="mask-image: url(#mask), none"/></g>)svg"},
   };
   for (const Case& testCase : kCases) {
     SCOPED_TRACE(testCase.label);

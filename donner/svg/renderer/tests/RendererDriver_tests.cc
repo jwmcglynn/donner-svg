@@ -1915,6 +1915,12 @@ TEST_F(RendererDriverTest, CullsMarkerMaskAndPatternContentOnlyOutsideFilters) {
        R"svg(<rect width="8" height="8" mask="url(#mask)" filter="url(#f)"/>)svg", 0},
       {"mask in a filtered group",
        R"svg(<g filter="url(#f)"><rect width="8" height="8" mask="url(#mask)"/></g>)svg", 1},
+      {"mask layers", R"svg(<rect width="8" height="8" style="mask-image: url(#mask), none"/>)svg",
+       0},
+      {"mask layers in a filtered group",
+       R"svg(<g filter="url(#f)">
+               <rect width="8" height="8" style="mask-image: url(#mask), none"/></g>)svg",
+       1},
       {"pattern", R"svg(<rect width="8" height="8" fill="url(#outside)"/>)svg", 0},
       {"pattern in a filtered group",
        R"svg(<g filter="url(#f)"><rect width="8" height="8" fill="url(#outside)"/></g>)svg", 0},
