@@ -3710,9 +3710,11 @@ void RendererDriver::resetOwnedSecurityBudgets() {
 
 namespace {
 
-/// Whether \p snapshot has no commands, or not all fonts, because its document is over a limit.
+/// Whether \p snapshot has no commands, or not all fonts or text decorations, because its document
+/// is over a limit.
 bool IsIncomplete(const RenderSnapshot& snapshot) {
-  return snapshot.commandLimitExceeded() || snapshot.fontPayloadLimitExceeded();
+  return snapshot.commandLimitExceeded() || snapshot.fontPayloadLimitExceeded() ||
+         snapshot.decorationPayloadLimitExceeded();
 }
 
 }  // namespace

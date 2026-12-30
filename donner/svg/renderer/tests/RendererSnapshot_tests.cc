@@ -407,6 +407,7 @@ TEST(RendererSnapshotTests, DecorationCopyRefusalDropsOnlyDecorations) {
   RenderSnapshotRecorder recorder(snapshot, renderer, RenderSnapshot::kMaximumCapturedFontBytes, 0);
   Registry source;
   recorder.drawText(source, text, TextParams{});
+  EXPECT_TRUE(snapshot.decorationPayloadLimitExceeded());
   EXPECT_FALSE(family->securityStats().rejected);
   EXPECT_CALL(renderer, drawText(_, _, _))
       .WillOnce([](Registry&, const components::ComputedTextComponent& replay, const TextParams&) {
@@ -430,6 +431,14 @@ struct DrawnTexts {
   /// For each text, whether it came from a snapshot. Only a direct drawing holds document access.
   std::vector<bool> fromSnapshot;
 };
+
+/// Whether a captured snapshot of \p document is over a limit of \p maximumBytes of decorations.
+bool IsOverTheDecorationLimit(SVGDocument& document, std::size_t maximumBytes) {
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RendererDriver driver(renderer);
+  driver.setMaximumSnapshotDecorationBytesForTesting(maximumBytes);
+  return driver.captureRenderSnapshot(document).decorationPayloadLimitExceeded();
+}
 
 /// Draws \p document, and gives a snapshot room for \p maximumDecorationBytes of decorations.
 DrawnTexts DrawTexts(SVGDocument& document, std::size_t maximumDecorationBytes,
@@ -482,11 +491,13 @@ TEST(RendererSnapshotTests, DocumentOverTheDecorationLimitDrawsDirectly) {
     const DrawnTexts atTheLimit = DrawTexts(document, ordinary.decorationBytes, drawWithViewport);
     EXPECT_THAT(atTheLimit.decorations, testing::ElementsAre(1u, 1u));
     EXPECT_THAT(atTheLimit.fromSnapshot, testing::ElementsAre(true, true));
+    EXPECT_FALSE(IsOverTheDecorationLimit(document, ordinary.decorationBytes));
 
     const DrawnTexts overTheLimit =
         DrawTexts(document, ordinary.decorationBytes - 1u, drawWithViewport);
     EXPECT_THAT(overTheLimit.decorations, testing::ElementsAre(1u, 1u));
     EXPECT_THAT(overTheLimit.fromSnapshot, testing::ElementsAre(false, false));
+    EXPECT_TRUE(IsOverTheDecorationLimit(document, ordinary.decorationBytes - 1u));
   }
 }
 
