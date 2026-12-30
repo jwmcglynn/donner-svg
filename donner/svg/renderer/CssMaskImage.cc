@@ -381,10 +381,10 @@ struct RadialGeometry {
   Vector2d deviceRadii() const { return unitRadii * deviceScale; }
   /// Radius of the circle that is drawn for the ellipse of \ref unitRadii.
   double circleRadius() const {
-    // INVARIANT: The transforms from the circle to the tile and to the device have a determinant of
-    // at least 1e-10, however long the ellipse is. The renderers have no gradient for a transform
-    // with one near zero. A unit of the circle is about a device pixel, unless a user unit covers
-    // very many of them.
+    // INVARIANT: However long the ellipse is, the transforms from the circle to the tile and to the
+    // device have a determinant of at least 1e-10, unless the tile itself is skewed almost flat.
+    // The renderers refuse a gradient whose determinant is near zero, which counts as a loss. A
+    // unit of the circle is about a device pixel, unless a user unit covers very many of them.
     constexpr double kMaxDeviceScale = 1e5;
     const Vector2d radii = deviceRadii();
     return std::sqrt(radii.x * radii.y) *
@@ -698,8 +698,11 @@ public:
   GradientPainter(RendererInterface& renderer, Registry& registry, const CssMaskGradient& gradient,
                   const Box2d& tileSpaceBox, const Transform2d& deviceFromTile)
       : renderer_(renderer), tileSpaceBox_(tileSpaceBox) {
-    // INVARIANT: The box is drawn from an origin near its details, which a transform in doubles
-    // places. Renderers use floats, and a detail far from the origin would move at a high zoom.
+    // INVARIANT: The box of a uniform or radial gradient is drawn from an origin near its details,
+    // which a transform in doubles places. Renderers use floats, and a detail far from the origin
+    // would move at a high zoom. A linear gradient keeps the origin of the tile, because its
+    // details can be far from every point of the box. The check below then hides a box that is too
+    // far from there.
     Transform2d tileFromGradient;
     if (const auto* uniform = std::get_if<CssMaskGradient::Uniform>(&gradient.geometry)) {
       origin_ = NearestPoint(tileSpaceBox, Vector2d());
