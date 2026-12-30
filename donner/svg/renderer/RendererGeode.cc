@@ -3247,7 +3247,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return false;
     }
     if (frameCommandBuffers.empty()) {
-      return true;  // Nothing was split, so there is no edge to wait across.
+      return true;
     }
     if (!device->waitForSplitSubmissionRoom()) {
       return false;
@@ -6143,7 +6143,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     newEncoder->clear(css::RGBA(0, 0, 0, 0));
     replaceActiveEncoder(std::move(newEncoder));
     ClipStackEntry filterClipEntry;
-    // Round outward like the CPU executor's source crop.
+    // INVARIANT: Round outward, as the CPU backend does when it crops the source. Otherwise the
+    // edge pixels of the two backends differ.
     filterClipEntry.pixelRect =
         RoundOutward(deviceFromLocalTransform.transformBox(admission.region));
     filterClipEntry.valid = true;
