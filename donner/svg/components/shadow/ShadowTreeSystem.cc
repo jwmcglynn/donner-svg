@@ -516,10 +516,7 @@ std::optional<size_t> ShadowTreeSystem::populateInstance(EntityHandle entity,
     registry.emplace<ShadowTreeRootComponent>(shadowEntity, entity);
   }
 
-  // Handle sized element inheritance for &lt;use&gt; -> &lt;symbol&gt; shadow trees.
   if (shadowEntity != entt::null && branchType == ShadowBranchType::Main && sizedElementHandler_) {
-    // Use the provided sized element handler callback to process sized elements
-    // This avoids a direct dependency on the LayoutSystem
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     sizedElementHandler_(registry, shadowEntity, entity, lightTarget, branchType, disabledSink);
   }
