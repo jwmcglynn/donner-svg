@@ -1158,29 +1158,37 @@ struct FilterLayerLayout {
 
 /// Whether \p graph may run on \p raster although only \p counted counts for it. This depends on
 /// nothing but the filter and the size of its surface.
-/// @param graph Filter graph. @param memoryModel Retention model of the renderer.
+/// @param graph Filter graph. @param deviceFromFilter Filter user space to target pixels.
+/// @param memoryModel Retention model of the renderer.
 /// @param counted Raster that counts. @param raster Raster with content outside the surface.
 inline bool FilterMarginIsAllowed(const components::FilterGraph& graph,
+                                  const Transform2d& deviceFromFilter,
                                   components::FilterMemoryModel memoryModel,
                                   const FilterInputBuffer& counted,
                                   const FilterInputBuffer& raster) {
+  const auto pixels = [](const FilterInputBuffer& buffer) {
+    return static_cast<std::uint64_t>(std::max(buffer.width, 0)) *
+           static_cast<std::uint64_t>(std::max(buffer.height, 0));
+  };
   const auto work = [&](const FilterInputBuffer& buffer) -> std::optional<std::uint64_t> {
-    const std::uint64_t pixels = static_cast<std::uint64_t>(std::max(buffer.width, 0)) *
-                                 static_cast<std::uint64_t>(std::max(buffer.height, 0));
     std::uint64_t units = 0;
     std::uint64_t bytes = 0;
-    return components::FilterGraphExecutionCost(graph, pixels, memoryModel, units, bytes)
+    // INVARIANT: These are the arguments that the renderers plan a filter in one piece with. The
+    // scale and the dimensions change the cost of a blur on the GPU only.
+    return components::FilterGraphExecutionCost(
+               graph, pixels(buffer), memoryModel, units, bytes, UINT64_MAX, /*executions=*/1,
+               FilterDeviceScale(deviceFromFilter), Vector2i(buffer.width, buffer.height))
                ? std::optional(units)
                : std::nullopt;
   };
+  const auto within = [](std::uint64_t value, std::uint64_t base, std::uint64_t small) {
+    return value <= base + std::max(base / components::kFilterMarginWorkDivisor, small);
+  };
   const std::optional<std::uint64_t> countedWork = work(counted);
   const std::optional<std::uint64_t> rasterWork = work(raster);
-  if (!countedWork || !rasterWork) {
-    return false;
-  }
-  const std::uint64_t allowed = std::max(*countedWork / components::kFilterMarginWorkDivisor,
-                                         components::kSmallFilterMarginWorkUnits);
-  return *rasterWork <= *countedWork + allowed;
+  return countedWork && rasterWork &&
+         within(*rasterWork, *countedWork, components::kSmallFilterMarginWorkUnits) &&
+         within(pixels(raster), pixels(counted), components::kSmallFilterMarginPixels);
 }
 
 /// The raster over the part of a target that counts.
@@ -1235,13 +1243,14 @@ inline FilterLayerLayout LayoutFilterLayer(const components::FilterGraph& graph,
     counted.offsetX += surface.offsetX;
     counted.offsetY += surface.offsetY;
   }
-  if (FilterMarginIsAllowed(graph, memoryModel, counted, preferred)) {
+  if (FilterMarginIsAllowed(graph, deviceFromFilter, memoryModel, counted, preferred)) {
     return {preferred, counted};
   }
   // INVARIANT: On a small surface the rounding alone can be more than the limit allows, so try the
   // exact size before giving the content up.
   if (const FilterInputBuffer exact = layout(/*multiple=*/1);
-      !filterRegion && FilterMarginIsAllowed(graph, memoryModel, counted, exact)) {
+      !filterRegion &&
+      FilterMarginIsAllowed(graph, deviceFromFilter, memoryModel, counted, exact)) {
     return {exact, counted};
   }
   return {counted, counted};

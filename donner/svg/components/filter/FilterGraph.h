@@ -103,10 +103,12 @@ inline constexpr std::uint64_t kMaximumFilterWorkUnits = 256ULL * 1024 * 1024;
 /// that bounded workload while rejecting a fourth full-envelope blur and large repeated graphs.
 inline constexpr std::uint64_t kMaximumFilterFrameWorkUnits = 512ULL * 1024 * 1024;
 
-/// A filter may spend up to this part of its work, one in this many, on content outside the surface
-/// that it moves into view. That work does not count against \ref kMaximumFilterFrameWorkUnits, so
-/// a frame can do that part more. The rule looks at one filter only and never at the rest of the
-/// frame, so a filter gets the same picture when only a part of the document is drawn again.
+/// A filter may spend up to this part of its work and pixels, one in this many, on content outside
+/// the surface that it moves into view. They do not count against the limits of the frame, such as
+/// \ref kMaximumFilterFrameWorkUnits, so a frame can do that part more. The rule looks at one
+/// filter only and never at what is left of those limits, so a filter gets the same picture when
+/// only a part of the document is drawn again. The bounds of its content come from a scan that has
+/// a limit for each pass; past it, the content counts as unknown.
 inline constexpr std::uint64_t kFilterMarginWorkDivisor = 4;
 
 /// Work outside the surface that every filter may do, for small surfaces, where
@@ -114,6 +116,10 @@ inline constexpr std::uint64_t kFilterMarginWorkDivisor = 4;
 /// run stay within that part of the frame limit together.
 inline constexpr std::uint64_t kSmallFilterMarginWorkUnits =
     kMaximumFilterFrameWorkUnits / kFilterMarginWorkDivisor / 1024;
+
+/// Pixels outside the surface that every filter may have for \ref kSmallFilterMarginWorkUnits. A
+/// shadow without blur, the cheapest function that needs such pixels, does 12 units for each.
+inline constexpr std::uint64_t kSmallFilterMarginPixels = kSmallFilterMarginWorkUnits / 12;
 
 /// Maximum estimated bytes retained by filter intermediates during one execution.
 ///

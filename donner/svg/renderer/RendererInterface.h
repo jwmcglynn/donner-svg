@@ -161,13 +161,12 @@ public:
   /// Raises the byte limit until the next \ref reset, because a filter layer of this frame captures
   /// content outside the surface. The surfaces on such a layer are larger than without that
   /// content, by a quarter (\ref components::kFilterMarginWorkDivisor) or, if small, by the pixels
-  /// of \ref components::kSmallFilterMarginWorkUnits. They must not make the frame refuse a surface
+  /// of \ref components::kSmallFilterMarginPixels. They must not make the frame refuse a surface
   /// that it would accept otherwise.
   /// @param bytesPerPixel Bytes per pixel of the largest format that such a surface has.
   void allowFilterMargins(std::uint64_t bytesPerPixel) {
-    constexpr std::uint64_t kLeastWorkUnitsPerPixel = 5;
     const std::uint64_t smallSurfaceMarginBytes =
-        components::kSmallFilterMarginWorkUnits / kLeastWorkUnitsPerPixel * bytesPerPixel;
+        components::kSmallFilterMarginPixels * bytesPerPixel;
     filterMarginBytes_ = limits_.bytes / components::kFilterMarginWorkDivisor +
                          limits_.surfaces * smallSurfaceMarginBytes;
   }
