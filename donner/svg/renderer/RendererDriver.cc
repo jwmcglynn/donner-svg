@@ -4341,20 +4341,27 @@ void RendererDriver::popElementClip() {
 
 void RendererDriver::popEndedSubtrees(std::vector<DeferredPop>& markers, Entity entity) {
   while (!markers.empty() && markers.back().lastEntity == entity) {
-    const DeferredPop& deferred = markers.back();
-    if (deferred.hasViewportClip) {
-      popElementClip();
-    }
-    popFilterStages(deferred.filterLayerCount);
-    if (deferred.hasEntityClip) {
-      popElementClip();
-    }
-    for (int mi = 0; mi < deferred.maskDepth; ++mi) {
-      renderer_.popMask();
-    }
-    popElementIsolatedLayer(deferred);
+    popElementLayers(markers.back());
     markers.pop_back();
   }
+}
+
+void RendererDriver::popElementLayers(const DeferredPop& deferred) {
+  if (deferred.hasViewportClip) {
+    popElementClip();
+  }
+  popFilterStages(deferred.filterLayerCount);
+  if (deferred.refusalsBeforeHiddenFilterResult.has_value()) {
+    renderer_.popIsolatedLayer();
+    leaveInvisibleLayer(*deferred.refusalsBeforeHiddenFilterResult);
+  }
+  if (deferred.hasEntityClip) {
+    popElementClip();
+  }
+  for (int mi = 0; mi < deferred.maskDepth; ++mi) {
+    renderer_.popMask();
+  }
+  popElementIsolatedLayer(deferred);
 }
 
 bool RendererDriver::hasOpenFilterLayer(const std::vector<DeferredPop>& markers) const {
@@ -4485,13 +4492,12 @@ void RendererDriver::drawElementImage(Registry& registry,
 }
 
 bool RendererDriver::pushRangeEntityIsolatedLayer(Entity entity,
-                                                  const components::ComputedStyleComponent& style,
-                                                  bool filterHidesElement) {
-  const double opacity = filterHidesElement ? 0.0 : style.properties()->opacity.get().value();
+                                                  const components::ComputedStyleComponent& style) {
+  const double opacity = style.properties()->opacity.get().value();
   const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
   const Isolation isolation = style.properties()->isolation.get().value();
-  if (entity == deferredRootOpacityEntity_ && !filterHidesElement &&
-      blendMode == MixBlendMode::Normal && opacity > 0.0 && opacity < 1.0) {
+  if (entity == deferredRootOpacityEntity_ && blendMode == MixBlendMode::Normal && opacity > 0.0 &&
+      opacity < 1.0) {
     deferredRootOpacity_ = opacity;
     return false;
   }
@@ -4607,22 +4613,23 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     // (TightBoundsRotatedEllipseWithRotatingGradient).
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
-    const std::optional<std::size_t> filterStages = filterStagesToDraw(entity);
-    const std::size_t filterLayerCount = filterStages.value_or(0);
+    const std::optional<std::size_t> filterStages = preparedFilterStageCount(entity);
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
-    const bool hasIsolatedLayer = pushRangeEntityIsolatedLayer(entity, style, filterHidesElement);
-
-    int maskDepth = 0;
+    DeferredPop deferred;
+    deferred.filterLayerCount = filterStages.value_or(0);
+    deferred.hasIsolatedLayer = pushRangeEntityIsolatedLayer(entity, style);
 
     if (instance.mask.has_value() && instance.mask->valid()) {
-      maskDepth = renderRangeMask(view, registry, instance, style, entity, firstEntity, lastEntity);
+      deferred.maskDepth =
+          renderRangeMask(view, registry, instance, style, entity, firstEntity, lastEntity);
     }
 
     const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
-    const bool hasEntityClip = !entityClip.empty();
-    if (hasEntityClip) {
+    deferred.hasEntityClip = !entityClip.empty();
+    if (deferred.hasEntityClip) {
       pushElementClip(entityClip);
     }
+    pushFilterLoss(deferred, entity, filterHidesElement);
 
     const bool drawsElement = instance.visible && !filterHidesElement;
     const std::optional<ShownTextPatterns> textPatterns =
@@ -4635,12 +4642,12 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
 
     paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
                              /*belowFilter=*/true);
-    pushFilterStages(
-        entity, instance.worldFromEntityTransform * surfaceFromCanvasTransform_,
-        static_cast<std::uint32_t>(hasIsolatedLayer) + static_cast<std::uint32_t>(maskDepth));
+    pushFilterStages(entity, instance.worldFromEntityTransform * surfaceFromCanvasTransform_,
+                     static_cast<std::uint32_t>(deferred.hasIsolatedLayer) +
+                         static_cast<std::uint32_t>(deferred.maskDepth));
     paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
                              /*belowFilter=*/false);
-    const bool hasViewportClip = pushViewportClip(registry, instance);
+    deferred.hasViewportClip = pushViewportClip(registry, instance);
 
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, /*cullDraw=*/false);
     if (drawsElement) {
@@ -4648,28 +4655,10 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     }
 
     if (HasPendingSubtree(view, registry, instance)) {
-      DeferredPop deferred;
       deferred.lastEntity = instance.subtreeInfo->lastRenderedEntity;
-      deferred.hasViewportClip = hasViewportClip;
-      deferred.hasIsolatedLayer = hasIsolatedLayer;
-      deferred.filterLayerCount = filterLayerCount;
-      deferred.hasEntityClip = hasEntityClip;
-      deferred.maskDepth = maskDepth;
       subtreeMarkers_.push_back(deferred);
     } else {
-      if (hasViewportClip) {
-        popElementClip();
-      }
-      popFilterStages(filterLayerCount);
-      if (hasEntityClip) {
-        popElementClip();
-      }
-      for (int mi = 0; mi < maskDepth; ++mi) {
-        renderer_.popMask();
-      }
-      if (hasIsolatedLayer) {
-        renderer_.popIsolatedLayer();
-      }
+      popElementLayers(deferred);
     }
 
     popEndedSubtrees(subtreeMarkers_, entity);
@@ -4678,20 +4667,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
   // INVARIANT: The range can end at a subtree root whose layers are still open. Close them, or the
   // layer stack of the renderer stays unbalanced.
   while (!subtreeMarkers_.empty()) {
-    const DeferredPop& deferred = subtreeMarkers_.back();
-    if (deferred.hasViewportClip) {
-      popElementClip();
-    }
-    popFilterStages(deferred.filterLayerCount);
-    if (deferred.hasEntityClip) {
-      popElementClip();
-    }
-    for (int mi = 0; mi < deferred.maskDepth; ++mi) {
-      renderer_.popMask();
-    }
-    if (deferred.hasIsolatedLayer) {
-      renderer_.popIsolatedLayer();
-    }
+    popElementLayers(subtreeMarkers_.back());
     subtreeMarkers_.pop_back();
   }
   finishPreparedFilterImageCacheWrites(completed, ownsCacheWrites);
@@ -5522,15 +5498,10 @@ Box2d RendererDriver::targetSurfaceBounds() const {
 
 namespace {
 
-double EffectiveEntityOpacity(Registry& registry,
-                              const components::RenderingInstanceComponent& instance,
-                              const components::ComputedStyleComponent& style,
-                              bool filterHidesElement) {
-  if (instance.dataHandle(registry).get<components::ElementTypeComponent>().type() ==
-      ElementType::Mask) {
-    return 1.0;
-  }
-  return filterHidesElement ? 0.0 : style.properties()->opacity.get().value();
+bool IsMaskElementInstance(Registry& registry,
+                           const components::RenderingInstanceComponent& instance) {
+  return instance.dataHandle(registry).get<components::ElementTypeComponent>().type() ==
+         ElementType::Mask;
 }
 
 }  // namespace
@@ -5595,7 +5566,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     }
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
-    const std::optional<std::size_t> filterStages = filterStagesToDraw(entity);
+    const std::optional<std::size_t> filterStages = preparedFilterStageCount(entity);
     const std::size_t filterLayerCount = filterStages.value_or(0);
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
@@ -5691,8 +5662,9 @@ RendererDriver::DeferredPop RendererDriver::pushElementLayers(
   deferred.filterLayerCount = filterLayerCount;
   // INVARIANT: Push the layers in reverse of the SVG effect order: isolated layer, mask, clip
   // path, then filter. The pops then apply filter, clip-path, mask and opacity in that order.
+  const bool isMaskElement = IsMaskElementInstance(registry, instance);
   pushElementIsolatedLayer(deferred, style,
-                           EffectiveEntityOpacity(registry, instance, style, filterHidesElement));
+                           isMaskElement ? 1.0 : style.properties()->opacity.get().value());
 
   if (instance.mask.has_value() && instance.mask->valid()) {
     deferred.maskDepth = renderMask(view, registry, instance, *instance.mask);
@@ -5703,7 +5675,31 @@ RendererDriver::DeferredPop RendererDriver::pushElementLayers(
   if (deferred.hasEntityClip) {
     pushElementClip(entityClip);
   }
+  pushFilterLoss(deferred, entity, filterHidesElement && !isMaskElement);
   return deferred;
+}
+
+void RendererDriver::pushFilterLoss(DeferredPop& deferred, Entity entity, bool filterHidesElement) {
+  if (preparedFilterLostContent(entity)) {
+    recordLostContent();
+  }
+  if (filterHidesElement) {
+    // INVARIANT: This layer drops what is refused inside it, so count the loss of the filter first.
+    renderer_.pushIsolatedLayer(0.0, MixBlendMode::Normal);
+    deferred.refusalsBeforeHiddenFilterResult = enterInvisibleLayer();
+  }
+}
+
+std::uint64_t RendererDriver::enterInvisibleLayer() {
+  ++openLossScopes_;
+  return cssMaskWorkBudget_->refusals;
+}
+
+void RendererDriver::leaveInvisibleLayer(std::uint64_t refusalsBefore) {
+  // INVARIANT: A renderer also does this, and drops the refusal of the layer itself if that hides
+  // the content. A snapshot recorder does not.
+  cssMaskWorkBudget_->refusals = std::min(cssMaskWorkBudget_->refusals, refusalsBefore);
+  --openLossScopes_;
 }
 
 void RendererDriver::pushElementIsolatedLayer(DeferredPop& deferred,
@@ -5718,9 +5714,7 @@ void RendererDriver::pushElementIsolatedLayer(DeferredPop& deferred,
   }
   renderer_.pushIsolatedLayer(opacity, blendMode);
   if (opacity <= 0.0) {
-    // INVARIANT: Counted after the push, because the layer itself can be refused.
-    deferred.refusalsBeforeInvisibleLayer = cssMaskWorkBudget_->refusals;
-    ++openLossScopes_;
+    deferred.refusalsBeforeInvisibleLayer = enterInvisibleLayer();
   }
 }
 
@@ -5730,11 +5724,7 @@ void RendererDriver::popElementIsolatedLayer(const DeferredPop& deferred) {
   }
   renderer_.popIsolatedLayer();
   if (deferred.refusalsBeforeInvisibleLayer.has_value()) {
-    // INVARIANT: A renderer also does this, and drops the refusal of the layer itself if that hides
-    // the content. A snapshot recorder does not.
-    cssMaskWorkBudget_->refusals =
-        std::min(cssMaskWorkBudget_->refusals, *deferred.refusalsBeforeInvisibleLayer);
-    --openLossScopes_;
+    leaveInvisibleLayer(*deferred.refusalsBeforeInvisibleLayer);
   }
 }
 
@@ -5767,7 +5757,7 @@ void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& 
   }
   renderer_.setTransform(surfaceFromEntity);
 
-  const std::optional<std::size_t> filterStages = filterStagesToDraw(entity);
+  const std::optional<std::size_t> filterStages = preparedFilterStageCount(entity);
   const std::size_t filterLayerCount = filterStages.value_or(0);
   const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
   DeferredPop deferred = pushElementLayers(view, registry, entity, instance, style,

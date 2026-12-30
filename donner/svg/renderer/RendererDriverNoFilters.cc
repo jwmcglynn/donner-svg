@@ -48,8 +48,8 @@ void RendererDriver::addPreparedFilterRegions(Entity /*entity*/,
                                               const Transform2d& /*surfaceFromEntity*/,
                                               Box2d& /*bounds*/) const {}
 
-std::optional<std::size_t> RendererDriver::filterStagesToDraw(Entity /*entity*/) {
-  return std::nullopt;
+bool RendererDriver::preparedFilterLostContent(Entity /*entity*/) const {
+  return false;
 }
 
 std::uint64_t RendererDriver::preparedFilterReplayWork(Entity /*entity*/) const {

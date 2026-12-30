@@ -587,9 +587,8 @@ private:
   /// value means that it has no filter, or that preparing its filter failed and it must not be
   /// drawn.
   std::optional<std::size_t> preparedFilterStageCount(Entity entity) const;
-  /// Returns \ref preparedFilterStageCount of \p entity to draw it with, and records a refusal when
-  /// the filter lost content to a limit.
-  std::optional<std::size_t> filterStagesToDraw(Entity entity);
+  /// Whether a limit removed content from the filter of \p entity, or the whole filter.
+  bool preparedFilterLostContent(Entity entity) const;
   /// Work units of the filters prepared for \p entity when a mask draws it again.
   std::uint64_t preparedFilterReplayWork(Entity entity) const;
   /// Extend \p bounds by the regions that the filters prepared for \p entity can fill with its
@@ -1073,6 +1072,9 @@ private:
     int maskDepth = 0;
     /// Refusals of the frame before the content of an isolated layer with opacity 0.
     std::optional<std::uint64_t> refusalsBeforeInvisibleLayer;
+    /// The same for the layer that hides the element because its filter could not be prepared. That
+    /// layer is in the place of the filter layers.
+    std::optional<std::uint64_t> refusalsBeforeHiddenFilterResult;
   };
   /// Pushes the clip or the viewport clip of an element. A renderer drops the losses under it when
   /// it closes, if it leaves nothing visible, so a mask replay goes on until then. The clips that
@@ -1082,6 +1084,8 @@ private:
   /// Pops a clip of \ref pushElementClip.
   void popElementClip();
   void popEndedSubtrees(std::vector<DeferredPop>& markers, Entity entity);
+  /// Closes the layers and clips that \p deferred counts, from the inner to the outer.
+  void popElementLayers(const DeferredPop& deferred);
   /// True when one of @p markers, or a host of the document being drawn, has a filter layer open.
   /// Surface culling is unsafe then: a filter can move content from outside the surface into view.
   bool hasOpenFilterLayer(const std::vector<DeferredPop>& markers) const;
@@ -1092,12 +1096,22 @@ private:
   void traverseRangeEntity(RenderingInstanceView& view, Registry& registry,
                            std::vector<DeferredPop>& localDeferred);
   /// Opens the isolated layer, the mask and the clip of \p instance, which its filter stages
-  /// follow.
+  /// follow, and counts what its filter lost.
   [[nodiscard]] DeferredPop pushElementLayers(
       RenderingInstanceView& view, Registry& registry, Entity entity,
       const components::RenderingInstanceComponent& instance,
       const components::ComputedStyleComponent& style, bool filterHidesElement,
       std::size_t filterLayerCount);
+  /// Counts what the filter of \p entity lost, and opens a layer with opacity 0 if that filter
+  /// hides the element. Call it when the isolated layer, the mask and the clip of the element are
+  /// open, so that an empty clip or an opacity of 0 drops the loss.
+  void pushFilterLoss(DeferredPop& deferred, Entity entity, bool filterHidesElement);
+  /// Call it after a layer with opacity 0 was pushed. The layer itself can be refused, and that
+  /// counts.
+  /// @return Refusals to pass to \ref leaveInvisibleLayer.
+  std::uint64_t enterInvisibleLayer();
+  /// Call it after a layer with opacity 0 was popped. Drops the refusals inside it.
+  void leaveInvisibleLayer(std::uint64_t refusalsBefore);
   /// Opens the isolated layer that an element with \p style and \p opacity needs, if any.
   void pushElementIsolatedLayer(DeferredPop& deferred,
                                 const components::ComputedStyleComponent& style, double opacity);
@@ -1276,8 +1290,7 @@ private:
   bool isMaskedInstanceSuppressed(const components::RenderingInstanceComponent& instance) const;
   void suppressMaskedInstance(Registry& registry,
                               const components::RenderingInstanceComponent& instance);
-  bool pushRangeEntityIsolatedLayer(Entity entity, const components::ComputedStyleComponent& style,
-                                    bool filterHidesElement);
+  bool pushRangeEntityIsolatedLayer(Entity entity, const components::ComputedStyleComponent& style);
   /// Paints the canvas background as the first draw of the root element group when @p entity is
   /// the root, inside its pushed opacity, mask, clip-path and filter layers, then restores the
   /// entity's transform and @p paint. Paints nothing when @p filterHidesElement is set. Called once

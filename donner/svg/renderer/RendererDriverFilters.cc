@@ -1467,11 +1467,8 @@ std::optional<std::size_t> RendererDriver::preparedFilterStageCount(Entity entit
   return it != filters_->graphs.end() ? std::optional(it->second.size()) : std::nullopt;
 }
 
-std::optional<std::size_t> RendererDriver::filterStagesToDraw(Entity entity) {
-  if (filters_->withLostContent.contains(entity)) {
-    recordLostContent();
-  }
-  return preparedFilterStageCount(entity);
+bool RendererDriver::preparedFilterLostContent(Entity entity) const {
+  return filters_->withLostContent.contains(entity);
 }
 
 std::uint64_t RendererDriver::preparedFilterReplayWork(Entity entity) const {
@@ -2038,8 +2035,8 @@ void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Ent
     } else {
       filters_->withLostContent.erase(entity);
     }
-    // INVARIANT: What a filter lost counts where its element is drawn, see `filterStagesToDraw`. A
-    // mask can be open now that does not show the element.
+    // INVARIANT: What a filter lost counts where its element is drawn, see `pushFilterLoss`. A mask
+    // can be open now that does not show the element.
     cssMaskWorkBudget_->refusals = refusalsBefore;
   }
   MarkViewportAlignedFilterCaptures(registry, filters_->graphs);
