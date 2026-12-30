@@ -177,6 +177,7 @@ struct DrawTextCommand {
   components::ComputedTextComponent text;
   TextParams params;
   std::vector<css::FontFace> fontFaces;
+  std::vector<std::uint8_t> spanDrawMask;
   std::optional<size_t> fontDomain;
 #ifdef DONNER_TEXT_ENABLED
   std::vector<SnapshotFont> preparedFonts;
@@ -756,6 +757,7 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
             TextParams params = value.params;
             params.fontFaces =
                 std::span<const css::FontFace>(value.fontFaces.data(), value.fontFaces.size());
+            params.spanDrawMask = value.spanDrawMask;
             params.textRootEntity = entt::null;
 #ifdef DONNER_TEXT_ENABLED
             if (params.preparedTextDraw) {
@@ -1190,10 +1192,17 @@ std::size_t EstimateTextParamsBytes(const TextParams& params) {
 /// own.
 std::size_t EstimateCapturedTextPayloadBytes(const components::ComputedTextComponent& text,
                                              const TextParams& params) {
-  std::size_t bytes = AddSaturating(components::EstimateComputedTextCopyBytes(text),
-                                    EstimateTextParamsBytes(params));
+  std::size_t bytes = SumSaturating({components::EstimateComputedTextCopyBytes(text),
+                                     EstimateTextParamsBytes(params), params.spanDrawMask.size()});
   for (const components::ComputedTextComponent::TextSpan& span : text.spans) {
     bytes = AddSaturating(bytes, span.end > span.start ? span.end - span.start : 0);
+    if (span.textShadows) {
+      bytes =
+          AddSaturating(bytes, span.textShadows->size() * sizeof(components::ResolvedTextShadow));
+    }
+    if (span.emphasis && span.emphasis->style.kind == TextEmphasisStyle::Kind::String) {
+      bytes = AddSaturating(bytes, span.emphasis->style.text.size());
+    }
   }
   const SmallVector<RcString, 1>* previous = nullptr;
   const auto addList = [&](const components::ComputedTextComponent::TextSpan& span) {
@@ -1492,9 +1501,11 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
                                                                  command.fontDomain.has_value());
   command.params = params;
   command.params.fontFaces = {};
+  command.params.spanDrawMask = {};
   command.params.shouldCancel = {};
   command.params.textRootEntity = entt::null;
   command.fontFaces.assign(params.fontFaces.begin(), params.fontFaces.end());
+  command.spanDrawMask.assign(params.spanDrawMask.begin(), params.spanDrawMask.end());
 #ifdef DONNER_TEXT_ENABLED
   const auto captureFont = [&](FontHandle font) {
     return command.fontDomain ? snapshot_.impl_->resourceMapper.captureFont(sourceRegistry, font)

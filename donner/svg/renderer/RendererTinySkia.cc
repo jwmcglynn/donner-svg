@@ -2882,6 +2882,14 @@ void RendererTinySkia::pushFilterLayer(const components::FilterGraph& filterGrap
 #endif
 }
 
+bool RendererTinySkia::supportsFilterLayers() const {
+#ifdef DONNER_FILTERS_ENABLED
+  return true;
+#else
+  return false;
+#endif
+}
+
 #ifdef DONNER_FILTERS_ENABLED
 bool RendererTinySkia::assembleTransformedShadow(
     SurfaceFrame& frame, tiny_skia::Pixmap& localPixmap, const TransformedShadowGraphs& graphs,
@@ -4256,13 +4264,21 @@ std::optional<tiny_skia::Paint> RendererTinySkia::resolveSpanFillPaint(
 
 namespace {
 
-bool IsRunMaskedOut(std::size_t runIndex, std::span<const bool> mask) {
-  return runIndex < mask.size() && !mask[runIndex];
+bool IsRunMaskedOut(std::size_t runIndex, std::span<const std::uint8_t> mask) {
+  return !mask.empty() && (runIndex >= mask.size() || mask[runIndex] == 0);
 }
 
-bool ShouldSkipTinyRun(std::size_t runIndex, std::span<const bool> mask, bool isBitmapFont,
+bool ShouldSkipTinyRun(std::size_t runIndex, std::span<const std::uint8_t> mask, bool isBitmapFont,
                        float scale) {
   return IsRunMaskedOut(runIndex, mask) || !CanRenderTextRun(isBitmapFont, scale);
+}
+
+void ResetTinyStagedPatterns(bool retain, auto& fillPaint, auto& strokePaint, auto& spanTiles) {
+  if (!retain) {
+    fillPaint.reset();
+    strokePaint.reset();
+    spanTiles = {};
+  }
 }
 
 void DrawTinyTextEmphasis(const TextRun& run,
@@ -4607,14 +4623,10 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
         pixmapView, decorationWorkRemaining, *textMaterializationBudget_);
   }
 
-  // INVARIANT: A staged pattern belongs to one draw. One that stays would paint the next shape.
-  if (patternFillPaint_.has_value()) {
-    patternFillPaint_.reset();
-  }
-  if (patternStrokePaint_.has_value()) {
-    patternStrokePaint_.reset();
-  }
-  spanPatternTiles_ = SpanPatternTiles();
+  // INVARIANT: A staged pattern belongs to one draw unless a shadow pass keeps it for the
+  // foreground pass. One that stays past that would paint the next shape.
+  ResetTinyStagedPatterns(params.retainStagedPatterns, patternFillPaint_, patternStrokePaint_,
+                          spanPatternTiles_);
 #else
   (void)text;
   (void)params;

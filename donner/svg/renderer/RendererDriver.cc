@@ -1414,8 +1414,7 @@ double ResolveDecorationStrokeWidth(Registry& registry, Entity provider, const B
   return StrokeLengthResolver(EntityHandle(registry, provider), viewBox, strokeScale)(strokeWidth);
 }
 
-double ResolveDecorationLengthValue(const Lengthd& length, const PropertyRegistry& props,
-                                    double usedSize, const Box2d& viewBox,
+double ResolveDecorationLengthValue(const Lengthd& length, double usedSize, const Box2d& viewBox,
                                     const FontMetrics& decMetrics) {
   if (length.hasMathExpr()) {
     const CssMathExprPtr bound = length.mathExpr->bindDeclaringLengths(
@@ -1434,15 +1433,14 @@ void ResolveDecorationThicknessLength(components::TextDecorationOrigin& origin,
   const double usedSize =
       origin.font ? origin.font->usedSizePx : props.fontSize.get().value().value;
   if (origin.thickness.kind == TextDecorationThickness::Kind::Length) {
-    origin.thickness.value = Lengthd(
-        ResolveDecorationLengthValue(origin.thickness.value, props, usedSize, viewBox, decMetrics),
-        Lengthd::Unit::Px);
+    origin.thickness.value =
+        Lengthd(ResolveDecorationLengthValue(origin.thickness.value, usedSize, viewBox, decMetrics),
+                Lengthd::Unit::Px);
   }
   if (origin.underlineOffset.kind == TextUnderlineOffset::Kind::Length) {
-    origin.underlineOffset.value =
-        Lengthd(ResolveDecorationLengthValue(origin.underlineOffset.value, props, usedSize, viewBox,
-                                             decMetrics),
-                Lengthd::Unit::Px);
+    origin.underlineOffset.value = Lengthd(
+        ResolveDecorationLengthValue(origin.underlineOffset.value, usedSize, viewBox, decMetrics),
+        Lengthd::Unit::Px);
   }
 }
 
@@ -2217,12 +2215,12 @@ void ResolveSpanTextShadows(const PropertyRegistry& properties, const Box2d& vie
   auto resolvedShadows = std::make_shared<std::vector<components::ResolvedTextShadow>>();
   resolvedShadows->reserve(declaredShadows.size());
   for (const TextShadow& shadow : declaredShadows) {
-    const double ox = ResolveDecorationLengthValue(shadow.offsetX, properties, usedFontSize,
-                                                   viewBox, shadowMetrics);
-    const double oy = ResolveDecorationLengthValue(shadow.offsetY, properties, usedFontSize,
-                                                   viewBox, shadowMetrics);
-    const double br = ResolveDecorationLengthValue(shadow.blurRadius, properties, usedFontSize,
-                                                   viewBox, shadowMetrics);
+    const double ox =
+        ResolveDecorationLengthValue(shadow.offsetX, usedFontSize, viewBox, shadowMetrics);
+    const double oy =
+        ResolveDecorationLengthValue(shadow.offsetY, usedFontSize, viewBox, shadowMetrics);
+    const double br =
+        ResolveDecorationLengthValue(shadow.blurRadius, usedFontSize, viewBox, shadowMetrics);
     if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(br)) {
       continue;
     }
@@ -4423,15 +4421,59 @@ bool SpanHasActiveShadow(const components::ComputedTextComponent::TextSpan& span
          !span.textShadows->empty();
 }
 
+struct ShadowPadding {
+  double maxFontSize = 0.0;
+  double maxStrokeWidth = 0.0;
+  double maxDecorationReach = 0.0;
+  bool hasEmphasis = false;
+};
+
+void AccumulateDecorationReach(const components::ComputedTextComponent::TextSpan& span,
+                               double spanFontSize, ShadowPadding& pad) {
+  if (!span.decorations) {
+    return;
+  }
+  for (const components::TextDecorationOrigin& origin : span.decorations->origins()) {
+    const double thickness = origin.thickness.kind == TextDecorationThickness::Kind::Length &&
+                                     std::isfinite(origin.thickness.value.value)
+                                 ? std::abs(origin.thickness.value.value)
+                                 : spanFontSize * 0.2;
+    const double offset = origin.underlineOffset.kind == TextUnderlineOffset::Kind::Length &&
+                                  std::isfinite(origin.underlineOffset.value.value)
+                              ? std::abs(origin.underlineOffset.value.value)
+                              : 0.0;
+    const double underExtra =
+        hasFlag(origin.underlinePosition, TextUnderlinePosition::Under) ? spanFontSize * 0.3 : 0.0;
+    const double styleExtra =
+        origin.style == TextDecorationStyle::Double || origin.style == TextDecorationStyle::Wavy
+            ? thickness * 3.0
+            : thickness * 1.5;
+    pad.maxDecorationReach = std::max(pad.maxDecorationReach, offset + underExtra + styleExtra);
+  }
+}
+
+void AccumulateSpanPadding(const components::ComputedTextComponent::TextSpan& span,
+                           std::size_t index, const TextParams& params, ShadowPadding& pad) {
+  double spanFontSize = pad.maxFontSize;
+  if (params.preparedTextDraw != nullptr && index < params.preparedTextDraw->runs.size()) {
+    spanFontSize =
+        std::max(0.0, static_cast<double>(params.preparedTextDraw->runs[index].usedFontSizePx));
+  }
+  pad.maxFontSize = std::max(pad.maxFontSize, spanFontSize);
+  pad.maxStrokeWidth = std::max(pad.maxStrokeWidth, std::max(0.0, span.strokeWidth));
+  pad.hasEmphasis = pad.hasEmphasis || span.emphasis.has_value();
+  AccumulateDecorationReach(span, spanFontSize, pad);
+}
+
 std::vector<ShadowGroup> GroupSpansByShadow(const components::ComputedTextComponent& text,
-                                            Entity spanEffectOwner, double& maxStrokeWidth) {
+                                            const TextParams& params, ShadowPadding& pad) {
   std::vector<ShadowGroup> groups;
   for (std::size_t i = 0; i < text.spans.size(); ++i) {
     const auto& span = text.spans[i];
-    if (!SpanHasActiveShadow(span, spanEffectOwner)) {
+    if (!SpanHasActiveShadow(span, params.spanEffectOwner)) {
       continue;
     }
-    maxStrokeWidth = std::max(maxStrokeWidth, span.strokeWidth);
+    AccumulateSpanPadding(span, i, params, pad);
     const auto found = std::find_if(groups.begin(), groups.end(), [&](const ShadowGroup& group) {
       return *group.shadows == *span.textShadows;
     });
@@ -4481,22 +4523,31 @@ std::optional<Box2d> ShadowFilterRegion(const std::optional<Box2d>& baseBounds,
     return std::nullopt;
   }
   const double stdDev = shadow.blurRadiusPx * 0.5;
-  const double padX = std::abs(shadow.offsetX) + 3.0 * stdDev + basePad;
-  const double padY = std::abs(shadow.offsetY) + 3.0 * stdDev + basePad;
-  return Box2d(Vector2d(baseBounds->topLeft.x - padX, baseBounds->topLeft.y - padY),
-               Vector2d(baseBounds->bottomRight.x + padX, baseBounds->bottomRight.y + padY));
+  const double blurPad = 3.0 * stdDev + basePad;
+  const double left = baseBounds->topLeft.x - (std::max(0.0, -shadow.offsetX) + blurPad);
+  const double top = baseBounds->topLeft.y - (std::max(0.0, -shadow.offsetY) + blurPad);
+  const double right = baseBounds->bottomRight.x + (std::max(0.0, shadow.offsetX) + blurPad);
+  const double bottom = baseBounds->bottomRight.y + (std::max(0.0, shadow.offsetY) + blurPad);
+  if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(right) ||
+      !std::isfinite(bottom)) {
+    return std::nullopt;
+  }
+  return Box2d(Vector2d(left, top), Vector2d(right, bottom));
 }
 
 void EmitShadowGroup(RendererInterface& renderer, Registry& registry,
                      const components::ComputedTextComponent& text, const TextParams& params,
                      const ShadowGroup& group, const std::optional<Box2d>& baseBounds,
                      double basePad) {
-  std::vector<bool> mask;
+  std::vector<std::uint8_t> mask;
   TextParams shadowParams = params;
+  // INVARIANT: Shadow passes must not claim or trim the foreground text root's persistent cache.
+  shadowParams.textRootEntity = entt::null;
+  shadowParams.retainStagedPatterns = true;
   if (group.spanIndices.size() != text.spans.size()) {
-    mask.assign(text.spans.size(), false);
+    mask.assign(text.spans.size(), 0);
     for (const std::size_t index : group.spanIndices) {
-      mask[index] = true;
+      mask[index] = 1;
     }
     shadowParams.spanDrawMask = mask;
   }
@@ -4524,13 +4575,14 @@ std::optional<Box2d> PreparedTextBounds(const TextParams& params) {
 
 void DrawTextWithShadows(RendererInterface& renderer, Registry& registry,
                          const components::ComputedTextComponent& text, const TextParams& params) {
-  double maxStrokeWidth = params.strokeParams.strokeWidth;
-  const std::vector<ShadowGroup> groups =
-      GroupSpansByShadow(text, params.spanEffectOwner, maxStrokeWidth);
-  if (!groups.empty()) {
-    const double fontPx = params.fontSize.toPixels(params.viewBox, params.fontMetrics);
-    const double basePad =
-        std::max(0.0, std::isfinite(fontPx) ? fontPx : 0.0) * 0.75 + std::max(0.0, maxStrokeWidth);
+  const double fontPx = params.fontSize.toPixels(params.viewBox, params.fontMetrics);
+  ShadowPadding pad;
+  pad.maxFontSize = std::max(0.0, std::isfinite(fontPx) ? fontPx : 0.0);
+  pad.maxStrokeWidth = std::max(0.0, params.strokeParams.strokeWidth);
+  const std::vector<ShadowGroup> groups = GroupSpansByShadow(text, params, pad);
+  if (renderer.supportsFilterLayers() && !groups.empty()) {
+    const double basePad = pad.maxFontSize * (pad.hasEmphasis ? 1.4 : 0.75) + pad.maxStrokeWidth +
+                           pad.maxDecorationReach;
     const std::optional<Box2d> baseBounds = PreparedTextBounds(params);
     for (const ShadowGroup& group : groups) {
       EmitShadowGroup(renderer, registry, text, params, group, baseBounds, basePad);

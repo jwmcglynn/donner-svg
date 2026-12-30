@@ -609,5 +609,69 @@ TEST(TextEmphasis, RendersFilledOpenAndCurrentColorMarksExactly) {
       "emphasis_filled_dot", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(TextShadow, PreservesPatternPaintAcrossShadowAndForeground) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<defs><pattern id='p' width='10' height='10' patternUnits='userSpaceOnUse'>"
+          "<rect width='10' height='10' fill='red'/></pattern></defs>"
+          "<text x='10' y='40' font-size='20' fill='url(#p)' "
+          "style='text-shadow:5px 6px 0 blue'>XX</text>"),
+      RenderDecorationScene("<rect x='15' y='44' width='1' height='2' fill='blue'/>"
+                            "<rect x='25' y='44' width='1' height='2' fill='blue'/>" +
+                            std::string(kRedGlyphs)),
+      "text_shadow_pattern_preserved", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, IncludesLargeSpanAndUnderlineOffsetWithoutClipping) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='10' fill='red'>"
+                            "<tspan font-size='20' style='text-decoration:underline;"
+                            "text-decoration-thickness:2px;text-underline-offset:12px;"
+                            "text-shadow:4px 5px 0 blue'>XX</tspan></text>"),
+      RenderDecorationScene("<rect x='14' y='58' width='20' height='2' fill='blue'/>"
+                            "<rect x='14' y='43' width='1' height='2' fill='blue'/>"
+                            "<rect x='24' y='43' width='1' height='2' fill='blue'/>"
+                            "<rect x='10' y='53' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "text_shadow_large_span_and_underline_offset", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextEmphasis, KeepsSymbolsAndAuthorPunctuationMarkString) {
+  auto doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& engine = doc.registry().get<TextEngine>();
+  TextRun run;
+  run.font = doc.registry().get<FontManager>().defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0},
+      {.glyphIndex = 3, .xPosition = 10, .yPosition = 40, .xAdvance = 10, .cluster = 1},
+      {.glyphIndex = 3, .xPosition = 20, .yPosition = 40, .xAdvance = 10, .cluster = 2},
+      {.glyphIndex = 3, .xPosition = 30, .yPosition = 40, .xAdvance = 10, .cluster = 3},
+      {.glyphIndex = 3, .xPosition = 40, .yPosition = 40, .xAdvance = 10, .cluster = 4},
+  };
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::String, RcString("!")};
+  emp.color = css::RGBA::RGB(0, 0, 255);
+  EmitTextEmphasisPaths(run, emp, "A$+!B", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  // Content skips `!` (punctuation) while keeping `$` and `+` (symbols); author mark `!` renders.
+  EXPECT_THAT(marks, testing::SizeIs(4));
+}
+
+TEST(TextUnderlineOffsetAndPosition, SidewaysLrUnderMapsToRightSide) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='50' y='20' font-size='20' fill='red' text-anchor='end' "
+          "style='writing-mode:sideways-lr;text-decoration:underline;"
+          "text-decoration-thickness:2px;text-underline-position:under'>XX</text>"),
+      RenderDecorationScene("<g transform='matrix(0 -1 1 0 50 20)'>"
+                            "<rect x='-20' y='4' width='20' height='2' fill='red'/>"
+                            "<rect x='-20' y='-2' width='1' height='2' fill='red'/>"
+                            "<rect x='-10' y='-2' width='1' height='2' fill='red'/></g>"),
+      "underline_position_sideways_lr_under", editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

@@ -1476,9 +1476,12 @@ struct TextParams {
   /// The element's `color-rendering`. A renderer may convert colors accurately for every value, as
   /// the renderers in this library do.
   ColorRendering colorRendering = ColorRendering::Auto;
-  /// When non-empty, only runs whose index satisfies `spanDrawMask[runIndex]` are painted.
+  /// When non-empty, only runs whose index satisfies `spanDrawMask[runIndex] != 0` are painted.
   /// Layout still uses every run so glyph positions stay unchanged. Borrowed synchronously.
-  std::span<const bool> spanDrawMask;
+  std::span<const std::uint8_t> spanDrawMask;
+  /// When true, staged element and span pattern paints remain intact after this draw so a later
+  /// draw pass of the same text element (such as a foreground pass after shadows) can reuse them.
+  bool retainStagedPatterns = false;
 };
 
 /**
@@ -1835,6 +1838,9 @@ public:
       UTILS_LIFETIME_BOUND {
     return nullptr;
   }
+
+  /// Returns true when \ref pushFilterLayer executes filter graphs rather than acting as a no-op.
+  [[nodiscard]] virtual bool supportsFilterLayers() const { return true; }
 
   /// Returns true when offscreen payloads can stay on the GPU for composition on this renderer's
   /// device. This does not imply that a texture can be handed to another thread or device.

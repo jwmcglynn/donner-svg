@@ -176,6 +176,7 @@ public:
    */
   void pushFilterLayer(const components::FilterGraph& filterGraph,
                        const std::optional<Box2d>& filterRegion) override;
+  [[nodiscard]] bool supportsFilterLayers() const override;
 
   /// Pops the most recent filter layer.
   void popFilterLayer() override;

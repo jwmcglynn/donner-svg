@@ -3575,6 +3575,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   /// Hand every tile of \p slots back to the pool and empty them.
+  void releaseStagedPatternsIfUnretained(bool retain) {
+    if (!retain) {
+      releasePatternPaintSlot(patternFillPaint);
+      releasePatternPaintSlot(patternStrokePaint);
+      releaseSpanPatternPaints(spanPatternPaints);
+    }
+  }
+
   void releaseSpanPatternPaints(SpanPatternSlots& slots) {
     for (auto* tiles : {&slots.fill, &slots.stroke}) {
       for (auto& [unusedSlot, tile] : *tiles) {
@@ -12748,8 +12756,8 @@ struct RunGlyphOccurrence {
 };
 
 #ifdef DONNER_TEXT_ENABLED
-bool IsGeodeRunMaskedOut(std::size_t runIndex, std::span<const bool> mask) {
-  return runIndex < mask.size() && !mask[runIndex];
+bool IsGeodeRunMaskedOut(std::size_t runIndex, std::span<const std::uint8_t> mask) {
+  return !mask.empty() && (runIndex >= mask.size() || mask[runIndex] == 0);
 }
 
 std::string_view SafeSpanText(const components::ComputedTextComponent::TextSpan& span) {
@@ -12758,7 +12766,7 @@ std::string_view SafeSpanText(const components::ComputedTextComponent::TextSpan&
              : std::string_view();
 }
 
-bool ShouldSkipGeodeRun(std::size_t runIndex, std::span<const bool> mask, FontHandle font) {
+bool ShouldSkipGeodeRun(std::size_t runIndex, std::span<const std::uint8_t> mask, FontHandle font) {
   return font == FontHandle() || IsGeodeRunMaskedOut(runIndex, mask);
 }
 
@@ -12857,16 +12865,13 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   // the pending batch, so text would join a crisp shape's batch and lose its own antialiasing.
   impl_->flushPendingBatch();
 #ifdef DONNER_TEXT_ENABLED
-  // INVARIANT: Every way out of this draw releases the staged pattern slots. A slot that stays
-  // would paint the next shape.
+  // INVARIANT: Every way out of this draw releases the staged pattern slots unless a shadow pass
+  // keeps them for the foreground pass. A slot that stays past that would paint the next shape.
   struct PatternSlotRelease {
     Impl& impl;
-    ~PatternSlotRelease() {
-      impl.releasePatternPaintSlot(impl.patternFillPaint);
-      impl.releasePatternPaintSlot(impl.patternStrokePaint);
-      impl.releaseSpanPatternPaints(impl.spanPatternPaints);
-    }
-  } patternSlotRelease{*impl_};
+    bool retain;
+    ~PatternSlotRelease() { impl.releaseStagedPatternsIfUnretained(retain); }
+  } patternSlotRelease{*impl_, params.retainStagedPatterns};
   if (!impl_->device || !impl_->encoder || impl_->pixelWidth <= 0 || impl_->pixelHeight <= 0) {
     return;
   }

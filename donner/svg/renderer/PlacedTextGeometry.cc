@@ -1055,33 +1055,20 @@ namespace {
 constexpr double kCircleKappa = 0.5522847498307936;
 
 bool ShouldSkipEmphasisCodepoint(char32_t cp) {
-  // SPEC: CSS Text Decoration 3 section 3.1 skips whitespace, control chars, and most punctuation
-  // (keeping `#`, `%`, `&`, `*`, `@`).
-  constexpr std::string_view kKeptAsciiPunct = "#%&*@";
-  if (cp < 0x80 && kKeptAsciiPunct.find(static_cast<char>(cp)) != std::string_view::npos) {
-    return false;
-  }
+  // SPEC: CSS Text Decoration 3 section 3.1 skips separators, controls/format chars, and most
+  // punctuation (keeping symbols and `#`, `%`, `&`, `*`, `@`, `§`, `¶`, `†`, `‡`, `‰`, `‱`, `⁂`).
   struct CodeRange {
     char32_t first;
     char32_t last;
   };
-  constexpr std::array<CodeRange, 16> kSkippedRanges{{
-      {0x0000, 0x002F},
-      {0x003A, 0x0040},
-      {0x005B, 0x0060},
-      {0x007B, 0x007F},
-      {0x00A0, 0x00A0},
-      {0x1680, 0x1680},
-      {0x2000, 0x200A},
-      {0x2010, 0x2029},
-      {0x202F, 0x202F},
-      {0x205F, 0x205F},
-      {0x3000, 0x3002},
-      {0x3008, 0x301F},
-      {0xFF01, 0xFF0F},
-      {0xFF1A, 0xFF20},
-      {0xFF3B, 0xFF40},
-      {0xFF5B, 0xFF65},
+  static constexpr std::array<CodeRange, 32> kSkippedRanges{{
+      {0x0000, 0x0022}, {0x0027, 0x0029}, {0x002C, 0x002F}, {0x003A, 0x003B}, {0x003F, 0x003F},
+      {0x005B, 0x005D}, {0x005F, 0x005F}, {0x007B, 0x007B}, {0x007D, 0x007D}, {0x007F, 0x00A1},
+      {0x00AB, 0x00AB}, {0x00AD, 0x00AD}, {0x00BB, 0x00BB}, {0x00BF, 0x00BF}, {0x1680, 0x1680},
+      {0x2000, 0x200F}, {0x2010, 0x201F}, {0x2022, 0x202F}, {0x2032, 0x2037}, {0x2039, 0x203A},
+      {0x203C, 0x2041}, {0x2043, 0x2043}, {0x2045, 0x204D}, {0x204F, 0x2050}, {0x2053, 0x206F},
+      {0x3000, 0x3003}, {0x3008, 0x301F}, {0xFF01, 0xFF0F}, {0xFF1A, 0xFF20}, {0xFF3B, 0xFF40},
+      {0xFF5B, 0xFF65}, {0xFEFF, 0xFEFF},
   }};
   return std::any_of(kSkippedRanges.begin(), kSkippedRanges.end(),
                      [cp](const CodeRange& r) { return cp >= r.first && cp <= r.last; });
@@ -1151,7 +1138,8 @@ Path BuildEmphasisStringMark(const RcString& text, double markSize, FontHandle f
     return Path();
   }
   const auto [codepoint, byteCount] = Utf8::NextCodepoint(text);
-  if (byteCount <= 0 || ShouldSkipEmphasisCodepoint(codepoint)) {
+  (void)codepoint;
+  if (byteCount <= 0) {
     return Path();
   }
   const std::string_view firstGlyph(text.data(), static_cast<std::size_t>(byteCount));
@@ -1240,9 +1228,10 @@ Path BuildEmphasisMarkPath(const TextEmphasisStyle& style, bool vertical, double
   return builder.build();
 }
 
-bool ShouldEmitEmphasisForGlyph(const TextGlyph& glyph, bool vertical, std::string_view spanText) {
-  const bool visible =
-      vertical ? (glyph.glyphIndex != 0 && glyph.yAdvance != 0.0) : DecorationGlyphVisible(glyph);
+bool ShouldEmitEmphasisForGlyph(const TextGlyph& glyph, bool vertical, bool onPath,
+                                std::string_view spanText) {
+  const bool visible = vertical && !onPath ? (glyph.glyphIndex != 0 && glyph.yAdvance != 0.0)
+                                           : DecorationGlyphVisible(glyph);
   if (!visible) {
     return false;
   }
@@ -1255,6 +1244,21 @@ bool ShouldEmitEmphasisForGlyph(const TextGlyph& glyph, bool vertical, std::stri
   return true;
 }
 
+Transform2d VerticalPathEmphasisTransform(const TextGlyph& glyph, bool right, double halfEm,
+                                          double markSize) {
+  const double segmentRotationDeg = glyph.rotateDegrees + (glyph.sideways ? 0.0 : 90.0);
+  const double segmentRotationRad = segmentRotationDeg * MathConstants<double>::kDegToRad;
+  const double cosA = std::cos(segmentRotationRad);
+  const double sinA = std::sin(segmentRotationRad);
+  const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
+  const double crossOffset = glyph.verticalCrossOffset;
+  const double originX = glyph.xPosition - (inlineOffset * cosA + crossOffset * sinA);
+  const double originY = glyph.yPosition - (inlineOffset * sinA - crossOffset * cosA);
+  const double normalOffset = right ? -(halfEm + markSize * 0.6) : (halfEm + markSize * 0.6);
+  return Transform2d::Translate(glyph.xAdvance * 0.5, normalOffset) *
+         Transform2d::Rotate(segmentRotationRad) * Transform2d::Translate(originX, originY);
+}
+
 Vector2d EmphasisMarkCenter(const TextGlyph& glyph, bool vertical, bool over, bool right,
                             double ascent, double descent, double markSize) {
   if (!vertical) {
@@ -1264,9 +1268,10 @@ Vector2d EmphasisMarkCenter(const TextGlyph& glyph, bool vertical, bool over, bo
   }
   const double halfEm = (ascent - descent) * 0.5;
   const double glyphCenterX = glyph.xPosition - glyph.verticalCrossOffset;
+  const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
   return {
       right ? (glyphCenterX + halfEm + markSize * 0.6) : (glyphCenterX - halfEm - markSize * 0.6),
-      glyph.yPosition + glyph.yAdvance * 0.5};
+      glyph.yPosition - inlineOffset + glyph.yAdvance * 0.5};
 }
 
 Transform2d EmphasisMarkTransform(const TextGlyph& glyph, Vector2d center, bool vertical) {
@@ -1305,20 +1310,29 @@ void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmp
   const auto vMetrics = engine.fontVMetrics(run.font);
   const double ascent = static_cast<double>(vMetrics.ascent) * scale;
   const double descent = static_cast<double>(vMetrics.descent) * scale;
+  const double halfEm = (ascent - descent) * 0.5;
   const bool over = emphasis.position.horizontal == TextEmphasisPosition::Horizontal::Over;
   const bool right = emphasis.position.vertical == TextEmphasisPosition::Vertical::Right;
 
   for (const TextGlyph& glyph : run.glyphs) {
-    if (!ShouldEmitEmphasisForGlyph(glyph, vertical, spanText)) {
+    if (!ShouldEmitEmphasisForGlyph(glyph, vertical, run.onPath, spanText)) {
       continue;
     }
     if (!ChargeDecorationWork(markPoints, remainingWork)) {
       return;
     }
-    const Vector2d center =
-        EmphasisMarkCenter(glyph, vertical, over, right, ascent, descent, markSize);
-    if (ValidDecorationCoordinate(center.x) && ValidDecorationCoordinate(center.y)) {
-      emit(mark.transformed(EmphasisMarkTransform(glyph, center, vertical)));
+    const Transform2d localFromMark =
+        vertical && run.onPath
+            ? VerticalPathEmphasisTransform(glyph, right, halfEm, markSize)
+            : EmphasisMarkTransform(
+                  glyph,
+                  EmphasisMarkCenter(glyph, vertical, over, right, ascent, descent, markSize),
+                  vertical);
+    const Path placed = mark.transformed(localFromMark);
+    if (std::all_of(placed.points().begin(), placed.points().end(), [](const Vector2d& point) {
+          return ValidDecorationCoordinate(point.x) && ValidDecorationCoordinate(point.y);
+        })) {
+      emit(placed);
     }
   }
 }
