@@ -603,6 +603,7 @@ donner_cc_library(
         # through GeodeDevice as a black box, the transition baseline.
         "//donner/gpu:__subpackages__",
         "//donner/svg/compositor:__pkg__",
+        "//donner/svg/compositor/benchmarks:__pkg__",
         "//donner/svg/renderer:__subpackages__",
         "//examples:__pkg__",
     ],

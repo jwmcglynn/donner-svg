@@ -103,8 +103,9 @@ std::string MakeSimpleScene(int width, int height) {
   for (int i = 0; i < 8; ++i) {
     const int x = 60 + i * 140;
     const int y = 120 + (i % 3) * 140;
-    out << R"(<rect x=")" << x << R"(" y=")" << y << R"(" width="110" height="90" rx="10" fill="hsl()"
-        << (i * 41) % 360 << R"(, 65%, 52%)"/>)";
+    out << R"svg(<rect x=")svg" << x << R"svg(" y=")svg" << y
+        << R"svg(" width="110" height="90" rx="10" fill="hsl()svg" << (i * 41) % 360
+        << R"svg(, 65%, 52%)"/>)svg";
   }
   out << R"(<g id="animGroup" opacity="0.65">)";
   out << R"(<circle cx="420" cy="360" r="85" fill="#4cc9f0"/>)";
@@ -129,20 +130,22 @@ std::string MakeMediumScene(int width, int height) {
   out << R"(<clipPath id="cardClip"><rect x="40" y="40" width="1200" height="640" rx="20"/></clipPath>)";
   out << R"(</defs>)";
   out << R"(<g id="panRoot">)";
-  out << R"(<rect x="0" y="0" width="1280" height="720" fill="url(#bgGrad)"/>)";
-  out << R"(<g clip-path="url(#cardClip)">)";
+  out << R"svg(<rect x="0" y="0" width="1280" height="720" fill="url(#bgGrad)"/>)svg";
+  out << R"svg(<g clip-path="url(#cardClip)">)svg";
   for (int g = 0; g < 4; ++g) {
-    out << R"(<g id="bucket)" << g << R"(" opacity=")" << (g % 2 == 0 ? "0.85" : "0.7") << R"(">)";
+    out << R"svg(<g id="bucket)svg" << g << R"svg(" opacity=")svg"
+        << (g % 2 == 0 ? "0.85" : "0.7") << R"svg(">)svg";
     for (int i = 0; i < 44; ++i) {
       const int idx = g * 44 + i;
       const double x = 55.0 + (idx % 22) * 53.0;
       const double y = 60.0 + (idx / 22) * 76.0;
       if (idx % 5 == 0) {
-        out << R"(<circle cx=")" << (x + 22.0) << R"(" cy=")" << (y + 22.0)
-            << R"(" r="20" fill="url(#glowGrad)"/>)";
+        out << R"svg(<circle cx=")svg" << (x + 22.0) << R"svg(" cy=")svg" << (y + 22.0)
+            << R"svg(" r="20" fill="url(#glowGrad)"/>)svg";
       } else {
-        out << R"(<path d="M)" << x << " " << y << " h40 l6 24 l-6 24 h-40 l-6 -24 z"
-            << R"( fill="hsl()" << (idx * 17) % 360 << R"(, 62%, 52%)" stroke="#0e1116" stroke-width="1"/>)";
+        out << R"svg(<path d="M)svg" << x << " " << y
+            << R"svg( h40 l6 24 l-6 24 h-40 l-6 -24 z" fill="hsl()svg" << (idx * 17) % 360
+            << R"svg(, 62%, 52%)" stroke="#0e1116" stroke-width="1"/>)svg";
       }
     }
     out << R"(</g>)";
@@ -172,8 +175,9 @@ std::string MakeHeavyVectorScene(int width, int height) {
       const int row = idx / 50;
       const double x = 16.0 + col * 24.8;
       const double y = 14.0 + row * 17.2;
-      out << R"(<path d="M)" << x << " " << y << " h20 v12 c-4 2 -16 2 -20 0 z"
-          << R"( fill="hsl()" << (idx * 11) % 360 << R"(, 60%, 50%)"/>)";
+      out << R"svg(<path d="M)svg" << x << " " << y
+          << R"svg( h20 v12 c-4 2 -16 2 -20 0 z" fill="hsl()svg" << (idx * 11) % 360
+          << R"svg(, 60%, 50%)"/>)svg";
     }
     out << R"(</g>)";
   }
@@ -208,14 +212,15 @@ std::string MakeHeavyFilterScene(int width, int height) {
     const int row = i / 15;
     const double x = 24.0 + col * 82.0;
     const double y = 24.0 + row * 84.0;
-    out << R"(<rect x=")" << x << R"(" y=")" << y << R"(" width="66" height="62" rx="8" fill="hsl()"
-        << (i * 23) % 360 << R"(, 58%, 48%)"/>)";
+    out << R"svg(<rect x=")svg" << x << R"svg(" y=")svg" << y
+        << R"svg(" width="66" height="62" rx="8" fill="hsl()svg" << (i * 23) % 360
+        << R"svg(, 58%, 48%)"/>)svg";
   }
   for (int f = 0; f < 4; ++f) {
-    out << R"(<g filter="url(#blur)" << f << R"()">)";
-    out << R"(<rect x=")" << (100 + f * 260) << R"(" y=")" << (160 + (f % 2) * 160)
-        << R"(" width="220" height="170" rx="22" fill="hsl()" << (f * 80 + 20)
-        << R"(, 70%, 56%)"/>)";
+    out << R"svg(<g filter="url(#blur)svg" << f << R"svg()">)svg";
+    out << R"svg(<rect x=")svg" << (100 + f * 260) << R"svg(" y=")svg" << (160 + (f % 2) * 160)
+        << R"svg(" width="220" height="170" rx="22" fill="hsl()svg" << (f * 80 + 20)
+        << R"svg(, 70%, 56%)"/>)svg";
     out << R"(<circle cx=")" << (210 + f * 260) << R"(" cy=")" << (245 + (f % 2) * 160)
         << R"(" r="52" fill="#f8f9fa" opacity="0.85"/>)";
     out << R"(</g>)";
