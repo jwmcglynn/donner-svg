@@ -164,6 +164,7 @@ private:
   void append(const FilterEffect::DropShadow& value) { appendMembers<4>(value); }
   void append(const BaselineShift& value) { fields(value.keyword, value.length); }
   void append(const ClipPath& value) { appendMembers<1>(value); }
+  void append(const ClipRect& value) { appendMembers<5>(value); }
   void append(const RadialClipPath::Position& value) { appendMembers<2>(value); }
 
   void append(const PolygonClipPath& value) { appendMembers<3>(value); }

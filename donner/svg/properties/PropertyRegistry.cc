@@ -3124,6 +3124,120 @@ constexpr std::pair<std::string_view, WhiteSpace> kWhiteSpaceKeywords[] = {
     {"pre-line", WhiteSpace::PreLine},
 };
 
+constexpr std::pair<std::string_view, WhiteSpaceCollapse> kWhiteSpaceCollapseKeywords[] = {
+    {"collapse", WhiteSpaceCollapse::Collapse},
+    {"discard", WhiteSpaceCollapse::Discard},
+    {"preserve", WhiteSpaceCollapse::Preserve},
+    {"preserve-breaks", WhiteSpaceCollapse::PreserveBreaks},
+    {"preserve-spaces", WhiteSpaceCollapse::PreserveSpaces},
+    {"break-spaces", WhiteSpaceCollapse::BreakSpaces},
+};
+
+constexpr std::string_view kClipKeywordNames[] = {"auto"};
+
+ParseDiagnostic InvalidClip() {
+  ParseDiagnostic error;
+  error.reason = "Invalid clip value";
+  return error;
+}
+
+std::optional<std::optional<Lengthd>> ParseClipRectSide(const css::ComponentValue& component) {
+  if (const auto* ident = component.tryGetToken<css::Token::Ident>()) {
+    if (ident->value.equalsLowercase("auto")) {
+      return std::optional<Lengthd>{};
+    }
+    return std::nullopt;
+  }
+  const auto parsed =
+      parser::ParseLengthPercentage(component, /*allowUserUnits=*/false, /*allowPercentage=*/false);
+  if (parsed.hasError() ||
+      (!parsed.result().hasMathExpr() && !std::isfinite(parsed.result().value))) {
+    return std::nullopt;
+  }
+  return std::optional<Lengthd>(parsed.result());
+}
+
+bool ConsumeClipRectSeparator(std::span<const css::ComponentValue>& remaining, bool hadWhitespace,
+                              bool& sawComma, bool& sawSpaceOnly) {
+  if (TrySkipToken<css::Token::Comma>(remaining)) {
+    if (sawSpaceOnly) {
+      return false;
+    }
+    sawComma = true;
+    SkipWhitespace(remaining);
+    return true;
+  }
+  if (hadWhitespace && !sawComma) {
+    sawSpaceOnly = true;
+    return true;
+  }
+  return false;
+}
+
+ParseResult<ClipRect> ParseClipRectFunction(const css::Function& fn) {
+  std::span<const css::ComponentValue> remaining(fn.values);
+  SkipWhitespace(remaining);
+  std::array<std::optional<Lengthd>, 4> sides{};
+  bool sawComma = false;
+  bool sawSpaceOnly = false;
+  for (std::size_t i = 0; i < 4; ++i) {
+    if (remaining.empty()) {
+      return InvalidClip();
+    }
+    const auto side = ParseClipRectSide(remaining.front());
+    if (!side) {
+      return InvalidClip();
+    }
+    sides[i] = *side;
+    remaining = remaining.subspan(1);
+    const bool hadWhitespace = SkipWhitespace(remaining);
+    if (i < 3 && !ConsumeClipRectSeparator(remaining, hadWhitespace, sawComma, sawSpaceOnly)) {
+      return InvalidClip();
+    }
+  }
+  if (!remaining.empty()) {
+    return InvalidClip();
+  }
+  return ClipRect{.isAuto = false,
+                  .top = sides[0],
+                  .right = sides[1],
+                  .bottom = sides[2],
+                  .left = sides[3]};
+}
+
+ParseResult<ClipRect> ParseClipRect(std::span<const css::ComponentValue> components) {
+  if (components.size() != 1) {
+    return InvalidClip();
+  }
+  if (const auto* ident = components.front().tryGetToken<css::Token::Ident>()) {
+    return ident->value.equalsLowercase("auto") ? ParseResult<ClipRect>(ClipRect{})
+                                                : ParseResult<ClipRect>(InvalidClip());
+  }
+  const auto* fn = components.front().tryGet<css::Function>();
+  if (!fn || !fn->name.equalsLowercase("rect")) {
+    return InvalidClip();
+  }
+  return ParseClipRectFunction(*fn);
+}
+
+std::optional<ParseDiagnostic> ApplyWhiteSpace(PropertyRegistry& registry,
+                                               const parser::PropertyParseFnParams& params) {
+  std::optional<WhiteSpace> value;
+  if (params.explicitState == PropertyState::NotSet) {
+    const auto keyword = ParseKeyword(params.components(), kWhiteSpaceKeywords);
+    if (!keyword) {
+      ParseDiagnostic error;
+      error.reason = "Invalid white-space value";
+      return error;
+    }
+    value = *keyword;
+  }
+  ApplyShorthandLonghand(registry.whiteSpace, params, value);
+  ApplyShorthandLonghand(registry.whiteSpaceCollapse, params,
+                         value ? std::optional(CollapseForWhiteSpace(*value)) : std::nullopt);
+  return std::nullopt;
+}
+
 constexpr std::pair<std::string_view, OverflowWrap> kOverflowWrapKeywords[] = {
     {"normal", OverflowWrap::Normal},
     {"break-word", OverflowWrap::BreakWord},
@@ -3357,20 +3471,22 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                        },
                        &registry.textTransform);
                  }},
-                {"white-space",
+                {"white-space", ApplyWhiteSpace},
+                {"white-space-collapse",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
                    return Parse(
                        params,
-                       [](const parser::PropertyParseFnParams& value) -> ParseResult<WhiteSpace> {
+                       [](const parser::PropertyParseFnParams& value)
+                           -> ParseResult<WhiteSpaceCollapse> {
                          if (const auto keyword =
-                                 ParseKeyword(value.components(), kWhiteSpaceKeywords)) {
+                                 ParseKeyword(value.components(), kWhiteSpaceCollapseKeywords)) {
                            return *keyword;
                          }
                          ParseDiagnostic error;
-                         error.reason = "Invalid white-space value";
+                         error.reason = "Invalid white-space-collapse value";
                          return error;
                        },
-                       &registry.whiteSpace);
+                       &registry.whiteSpaceCollapse);
                  }},
                 {"direction",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
@@ -3763,6 +3879,15 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                        },
                        &registry.vectorEffect);
                  }},  //
+                {"clip",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseClipRect(params.components());
+                       },
+                       &registry.clip);
+                 }},  //
                 {"clip-path",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
                    return Parse(
@@ -4099,6 +4224,7 @@ std::span<const std::string_view> PropertyRegistry::keywordValues(std::string_vi
   static constexpr auto kKeywords =
       makeCompileTimeMap(std::to_array<std::pair<std::string_view, Keywords>>({
           {"alignment-baseline", KeywordNames<kAlignmentBaselineKeywords>},
+          {"clip", kClipKeywordNames},
           {"clip-rule", KeywordNames<kClipRuleKeywords>},
           {"color-interpolation", KeywordNames<kColorInterpolationKeywords>},
           {"color-interpolation-filters", KeywordNames<kColorInterpolationFiltersKeywords>},
@@ -4140,6 +4266,7 @@ std::span<const std::string_view> PropertyRegistry::keywordValues(std::string_vi
           {"vertical-align", KeywordNames<kVerticalAlignKeywords>},
           {"visibility", KeywordNames<kVisibilityKeywords>},
           {"white-space", KeywordNames<kWhiteSpaceKeywords>},
+          {"white-space-collapse", KeywordNames<kWhiteSpaceCollapseKeywords>},
           {"word-wrap", KeywordNames<kOverflowWrapKeywords>},
           {"writing-mode", KeywordNames<kWritingModeKeywords>},
       }));

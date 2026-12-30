@@ -5059,10 +5059,93 @@ TEST(PropertyRegistry, WhiteSpaceKeywordsAndInvalidDeclarations) {
   PropertyRegistry properties;
   properties.parseStyle("white-space: PrE-WrAp");
   EXPECT_THAT(properties.whiteSpace.get(), Optional(WhiteSpace::PreWrap));
+  EXPECT_THAT(properties.whiteSpaceCollapse.get(), Optional(WhiteSpaceCollapse::Preserve));
   for (const char* invalid : {"preserve", "normal pre", "1", "pre-wrap extra"}) {
     properties.parseStyle(std::string("white-space:") + invalid);
     EXPECT_THAT(properties.whiteSpace.get(), Optional(WhiteSpace::PreWrap));
+    EXPECT_THAT(properties.whiteSpaceCollapse.get(), Optional(WhiteSpaceCollapse::Preserve));
   }
+}
+
+TEST(PropertyRegistry, WhiteSpaceCollapseKeywordsAndShorthandInteraction) {
+  EXPECT_THAT(PropertyRegistry::keywordValues("white-space-collapse"),
+              testing::Contains("preserve-breaks"));
+  EXPECT_EQ(PropertyRegistry::isPresentationAttributeName("white-space-collapse"), false);
+  const std::pair<const char*, WhiteSpaceCollapse> cases[] = {
+      {"collapse", WhiteSpaceCollapse::Collapse},
+      {"discard", WhiteSpaceCollapse::Discard},
+      {"preserve", WhiteSpaceCollapse::Preserve},
+      {"preserve-breaks", WhiteSpaceCollapse::PreserveBreaks},
+      {"preserve-spaces", WhiteSpaceCollapse::PreserveSpaces},
+      {"break-spaces", WhiteSpaceCollapse::BreakSpaces},
+  };
+  for (const auto& [keyword, expected] : cases) {
+    SCOPED_TRACE(keyword);
+    PropertyRegistry properties;
+    properties.parseStyle(std::string("white-space-collapse: ") + keyword);
+    EXPECT_THAT(properties.whiteSpaceCollapse.get(), Optional(expected));
+  }
+
+  PropertyRegistry properties;
+  properties.parseStyle("white-space: pre-line");
+  EXPECT_THAT(properties.whiteSpace.get(), Optional(WhiteSpace::PreLine));
+  EXPECT_THAT(properties.whiteSpaceCollapse.get(), Optional(WhiteSpaceCollapse::PreserveBreaks));
+  properties.parseStyle("white-space-collapse: discard");
+  EXPECT_THAT(properties.whiteSpace.get(), Optional(WhiteSpace::PreLine));
+  EXPECT_THAT(properties.whiteSpaceCollapse.get(), Optional(WhiteSpaceCollapse::Discard));
+  for (const char* invalid : {"normal", "preserve wrap", "1"}) {
+    SCOPED_TRACE(invalid);
+    properties.parseStyle(std::string("white-space-collapse: ") + invalid);
+    EXPECT_THAT(properties.whiteSpaceCollapse.get(), Optional(WhiteSpaceCollapse::Discard));
+  }
+  properties.parseStyle("white-space: initial !important");
+  EXPECT_EQ(properties.whiteSpace.state, PropertyState::ExplicitInitial);
+  EXPECT_EQ(properties.whiteSpaceCollapse.state, PropertyState::ExplicitInitial);
+  properties.parseStyle("white-space: inherit !important");
+  EXPECT_EQ(properties.whiteSpace.state, PropertyState::Inherit);
+  EXPECT_EQ(properties.whiteSpaceCollapse.state, PropertyState::Inherit);
+  properties.parseStyle("white-space: unset !important");
+  EXPECT_EQ(properties.whiteSpace.state, PropertyState::ExplicitUnset);
+  EXPECT_EQ(properties.whiteSpaceCollapse.state, PropertyState::ExplicitUnset);
+
+  properties.parseStyle("white-space-collapse: preserve-spaces !important");
+  const PropertyRegistry child = PropertyRegistry().inheritFrom(properties);
+  EXPECT_THAT(child.whiteSpaceCollapse.get(), Optional(WhiteSpaceCollapse::PreserveSpaces));
+}
+
+TEST(PropertyRegistry, ClipPropertyGrammar) {
+  EXPECT_THAT(PropertyRegistry::keywordValues("clip"), testing::ElementsAre("auto"));
+  EXPECT_EQ(PropertyRegistry::isPresentationAttributeName("clip"), false);
+  PropertyRegistry properties;
+  EXPECT_TRUE(properties.clip.get()->isAuto);
+
+  properties.parseStyle("clip: rect(1px, auto, -2.5em, 0)");
+  const auto rect = properties.clip.get();
+  ASSERT_TRUE(rect.has_value());
+  EXPECT_FALSE(rect->isAuto);
+  EXPECT_THAT(rect->top, Optional(LengthValueIs(1, Lengthd::Unit::Px)));
+  EXPECT_EQ(rect->right, std::nullopt);
+  EXPECT_THAT(rect->bottom, Optional(LengthValueIs(-2.5, Lengthd::Unit::Em)));
+  EXPECT_THAT(rect->left, Optional(LengthValueIs(0, Lengthd::Unit::None)));
+
+  properties.parseStyle("clip: rect(2px 4px 6px 8px)");
+  ASSERT_FALSE(properties.clip.get()->isAuto);
+  EXPECT_THAT(properties.clip.get()->left, Optional(LengthValueIs(8, Lengthd::Unit::Px)));
+
+  const auto valid = properties.clip.get();
+  for (const char* invalid : {"none", "rect(1px, 2px, 3px)", "rect(1px, 2px, 3px, 4px, 5px)",
+                              "rect(1px, 2px 3px, 4px)", "rect(1px 2px, 3px, 4px)",
+                              "rect(1%, 2px, 3px, 4px)", "rect(1, 2px, 3px, 4px)",
+                              "rect(calc(1px + 2deg), 2px, 3px, 4px)", "inset(1px)", "auto extra",
+                              "rect(1px, 2px, 3px, 4px,)"}) {
+    SCOPED_TRACE(invalid);
+    properties.parseStyle(std::string("clip: ") + invalid);
+    EXPECT_EQ(properties.clip.get(), valid);
+  }
+  const PropertyRegistry child = PropertyRegistry().inheritFrom(properties);
+  EXPECT_TRUE(child.clip.get()->isAuto);
+  properties.parseStyle("clip: AUTO");
+  EXPECT_TRUE(properties.clip.get()->isAuto);
 }
 
 TEST(PropertyRegistry, OverflowWrapKeywordsShareTheWordWrapAliasCascadeSlot) {

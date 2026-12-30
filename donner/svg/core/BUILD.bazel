@@ -17,6 +17,7 @@ cc_library(
         "BaselineShift.h",
         "ChannelSelector.h",
         "ClipPathUnits.h",
+        "ClipRect.h",
         "ClipRule.h",
         "ColorInterpolation.h",
         "ColorInterpolationFilters.h",
