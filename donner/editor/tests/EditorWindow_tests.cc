@@ -469,7 +469,6 @@ std::optional<RenderResult> RenderSelectedPromotedPreview(
   RenderRequest request(renderer, app.document().document());
   request.version = version;
   request.documentGeneration = app.document().documentGeneration();
-  request.structuralRemap = app.document().consumePendingStructuralRemap();
   request.selectedEntity = selectedEntity;
   request.dragPreview = RenderRequest::DragPreview{
       .entity = selectedEntity,
@@ -2273,16 +2272,25 @@ RenderResult::CompositedTile OpaqueDocumentTile() {
   return tile;
 }
 
+/// How \ref PresentOneColorDocument presents its document.
+struct OneColorPresentation {
+  Vector2d pan;                        //!< Offset of the document from the window, logical pixels.
+  int windowSize = kPresentationSize;  //!< Side of the window, in logical pixels.
+  double contentScale = 1.0;           //!< Framebuffer pixels per logical pixel.
+  std::uint64_t frameId = 1;           //!< Identity of the presented frame.
+  bool drawFrameNumber = false;        //!< Whether to draw the frame number, too.
+};
+
 /// The window's pixels after it presents a document of one color. Empty if that failed.
-/// @param pan Offset of the document from the window's corner, in pixels.
-svg::RendererBitmap PresentOneColorDocument(const Vector2d& pan) {
+/// @param options Placement of the document and what else to draw.
+svg::RendererBitmap PresentOneColorDocument(const OneColorPresentation& options) {
   EditorWindow window(EditorWindowOptions{
       .title = "Document Presentation Between Pixels Test",
-      .initialWidth = kPresentationSize,
-      .initialHeight = kPresentationSize,
+      .initialWidth = options.windowSize,
+      .initialHeight = options.windowSize,
       .visible = false,
       .offscreen = true,
-      .offscreenContentScale = 1.0,
+      .offscreenContentScale = options.contentScale,
       .clearColor = {0.0f, 0.0f, 0.0f, 1.0f},
       .enableFramebufferReadback = true,
   });
@@ -2311,13 +2319,13 @@ svg::RendererBitmap PresentOneColorDocument(const Vector2d& pan) {
                                                                 textures.coverageDiagnostics());
 
   FramePresentationInput input;
-  input.frameId = 1;
-  input.viewport.paneSize = size;
+  input.frameId = options.frameId;
+  input.viewport.paneSize = Vector2d(options.windowSize, options.windowSize);
   input.viewport.documentViewBox = Box2d(Vector2d::Zero(), size);
-  input.viewport.devicePixelRatio = 1.0;
+  input.viewport.devicePixelRatio = options.contentScale;
   input.viewport.zoom = 1.0;
-  input.viewport.panScreenPoint = pan;
-  input.paneClipRect = Box2d(Vector2d::Zero(), size);
+  input.viewport.panScreenPoint = options.pan;
+  input.paneClipRect = Box2d(Vector2d::Zero(), input.viewport.paneSize);
   input.documentIdentity = identity;
   const auto frame = FramePresentation::Build(resources, input).frame;
   if (frame == nullptr) {
@@ -2329,7 +2337,8 @@ svg::RendererBitmap PresentOneColorDocument(const Vector2d& pan) {
   svg::RendererGeode renderer(window.geodeFramebufferDevice());
   FrameCostBreakdown::DirectPresentation cost;
   window.setWgpuUnderlayRenderCallback([&](const EditorWindowWgpuRenderTarget& target) {
-    cost = DrawDocumentPresentationToFramebuffer(checkerboard, renderer, target, *frame);
+    cost = DrawDocumentPresentationToFramebuffer(checkerboard, renderer, target, *frame,
+                                                 options.drawFrameNumber);
   });
   window.beginFrame();
   svg::RendererBitmap presented = window.endFrameAndReadPixels();
@@ -2343,7 +2352,7 @@ TEST(EditorWindowTest, WgpuDocumentPannedBetweenPixelsHidesTheCheckerboardAtItsE
   // The left and top edges lie between pixels, then the right and bottom edges.
   for (const double pan : {0.25, -0.25}) {
     SCOPED_TRACE(testing::Message() << "pan " << pan);
-    const svg::RendererBitmap presented = PresentOneColorDocument(Vector2d(pan, pan));
+    const svg::RendererBitmap presented = PresentOneColorDocument({.pan = Vector2d(pan, pan)});
     ASSERT_EQ(presented.dimensions, Vector2i(kPresentationSize, kPresentationSize));
     const std::array<std::uint8_t, 4> middle =
         PixelAt(presented, kPresentationSize / 2, kPresentationSize / 2);
@@ -2351,6 +2360,63 @@ TEST(EditorWindowTest, WgpuDocumentPannedBetweenPixelsHidesTheCheckerboardAtItsE
     tests::CompareBitmapToBitmap(presented, OneColorBitmap(middle),
                                  pan > 0.0 ? "document_pan_lower_right" : "document_pan_upper_left",
                                  tests::PixelmatchIdentityParams());
+  }
+}
+
+/// The rows of the frame number cells: '1' white, '0' black, '?' neither or not the same color in
+/// two opposite corners of the cell.
+/// @param presented Window pixels.
+/// @param corner Top-left corner of the cells, in logical pixels.
+/// @param scale Framebuffer pixels per logical pixel.
+std::vector<std::string> FrameNumberCells(const svg::RendererBitmap& presented,
+                                          const Vector2d& corner, double scale) {
+  const auto valueAt = [&](const Vector2d& position) {
+    const std::array<std::uint8_t, 4> pixel =
+        PixelAt(presented, static_cast<int>(std::floor(position.x * scale)),
+                static_cast<int>(std::floor(position.y * scale)));
+    const auto [darkest, lightest] = std::minmax({pixel[0], pixel[1], pixel[2]});
+    if (pixel[3] != 255u) {
+      return '?';
+    }
+    return darkest >= 252u ? '1' : lightest <= 3u ? '0' : '?';
+  };
+
+  std::vector<std::string> rows(3);
+  for (int row = 0; row < 3; ++row) {
+    for (int column = 0; column < 8; ++column) {
+      const Vector2d topLeft = corner + Vector2d(column * 16, row * 12);
+      const char first = valueAt(topLeft + Vector2d(1.0, 1.0));
+      const char last = valueAt(topLeft + Vector2d(15.0, 11.0));
+      rows[row].push_back(first == last ? first : '?');
+    }
+  }
+  return rows;
+}
+
+TEST(EditorWindowTest, WgpuDocumentFrameNumberIsDrawnAboveTheArtboardOnRequest) {
+  // Only the right edge of the document is in the window; the cells lie right of it and above it.
+  OneColorPresentation options{
+      .pan = Vector2d(-90.0, 96.0), .windowSize = 192, .frameId = 4096 + 0b1010'0011'0101};
+  const Vector2d corner = options.pan + Vector2d(148.0, -48.0);
+  for (const double scale : {1.0, 1.5, 2.0}) {
+    SCOPED_TRACE(testing::Message() << "scale " << scale);
+    options.contentScale = scale;
+    const int side = static_cast<int>(options.windowSize * scale);
+
+    options.drawFrameNumber = false;
+    const svg::RendererBitmap plain = PresentOneColorDocument(options);
+    ASSERT_EQ(plain.dimensions, Vector2i(side, side));
+    EXPECT_THAT(FrameNumberCells(plain, corner, scale), testing::Each("00000000"))
+        << "Without the request, the window keeps its black clear color there";
+
+    options.drawFrameNumber = true;
+    const svg::RendererBitmap numbered = PresentOneColorDocument(options);
+    ASSERT_EQ(numbered.dimensions, Vector2i(side, side));
+    // The lowest bit comes first. The inverted bits start in the middle of the second row.
+    EXPECT_THAT(FrameNumberCells(numbered, corner, scale),
+                testing::ElementsAre("10101100", "01010101", "00111010"));
+    EXPECT_EQ(PixelAt(numbered, 1, side - 1), PixelAt(plain, 1, side - 1))
+        << "The document keeps its color";
   }
 }
 
@@ -2961,7 +3027,7 @@ TEST(EditorWindowTest, WgpuPenFillLiveSourceSyncPublishesFilledLayerTile) {
   ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#36c317"));
   settle();
 
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   EXPECT_NE(source.find("fill: #36c317"), std::string::npos)
       << "The live source-sync path should mirror the selected path fill into source:\n"
       << source;

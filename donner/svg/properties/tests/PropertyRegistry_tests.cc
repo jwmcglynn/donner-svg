@@ -3,15 +3,18 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <initializer_list>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "donner/base/StringUtils.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/css/CSS.h"
@@ -31,6 +34,7 @@ using css::Token;
 
 using testing::Contains;
 using testing::Eq;
+using testing::Ge;
 using testing::Ne;
 using testing::Optional;
 
@@ -1156,6 +1160,20 @@ TEST(PropertyRegistry, FontStyleObliqueAngleIsPartOfTheDeclarationKey) {
   EXPECT_THAT(second.localDeclarationKey(), Ne(first.localDeclarationKey()));
   EXPECT_THAT(first, Eq(parse("oblique 10deg")));
   EXPECT_THAT(first, Ne(second));
+}
+
+TEST(PropertyRegistry, LocalDeclarationKeyIncludesTheSystemColor) {
+  const auto parse = [](std::string_view style) {
+    PropertyRegistry registry;
+    registry.parseStyle(style);
+    return registry;
+  };
+  const PropertyRegistry keyword = parse("fill: canvastext");
+  const PropertyRegistry plain = parse("fill: black");
+  ASSERT_THAT(keyword.localDeclarationKey(), Optional(testing::_));
+  EXPECT_THAT(parse("fill: CanvasText").localDeclarationKey(), Eq(keyword.localDeclarationKey()));
+  EXPECT_THAT(plain.localDeclarationKey(), Ne(keyword.localDeclarationKey()));
+  EXPECT_THAT(plain, Ne(keyword));
 }
 
 TEST(PropertyRegistry, FontVariationSettingsParseCascadeAndCanonicalize) {
@@ -2841,6 +2859,88 @@ TEST(PropertyRegistry, SupportsRenderingHintsWithValidValues) {
   EXPECT_FALSE(supports("glyph-orientation-horizontal: 0deg")) << "accepted without being parsed";
 }
 
+TEST(PropertyRegistry, SupportsColorSchemeValues) {
+  const auto supports = [](std::string_view value) {
+    return PropertyRegistry::supportsDeclaration(
+        css::CSS::ParseStyleAttribute("color-scheme: " + std::string(value)).at(0));
+  };
+  for (const std::string_view value :
+       {"normal", "light", "dark", "light dark", "dark light", "DARK", "only light", "light only",
+        "only light dark", "light dark only", "sepia", "none", "--x", "light sepia dark",
+        "light light", "inherit", "initial", "unset", "var(--x)"}) {
+    EXPECT_TRUE(supports(value)) << value;
+  }
+  for (const std::string_view value : {"only",
+                                       "only only",
+                                       "only normal",
+                                       "normal only",
+                                       "normal dark",
+                                       "light normal",
+                                       "light only dark",
+                                       "only light only",
+                                       "light, dark",
+                                       "light default",
+                                       "default",
+                                       "light inherit",
+                                       "light initial",
+                                       "light unset",
+                                       "light revert",
+                                       "light revert-layer",
+                                       "5",
+                                       "\"dark\"",
+                                       "light 5",
+                                       "light / dark"}) {
+    EXPECT_FALSE(supports(value)) << value;
+  }
+  EXPECT_FALSE(PropertyRegistry::isPresentationAttributeName("color-scheme"));
+}
+
+TEST(PropertyRegistry, ColorSchemeKeepsItsNamesAndInherits) {
+  PropertyRegistry parent;
+  EXPECT_THAT(parent.colorScheme.get(), Optional(ToStringIs("normal")));
+  const std::pair<const char*, const char*> cases[] = {
+      {"dark light", "dark light"},
+      {"only Dark", "dark only"},
+      {"light sepia only", "light sepia only"},
+      {"NORMAL", "normal"},
+      {"dark", "dark"},
+  };
+  for (const auto& [value, expected] : cases) {
+    SCOPED_TRACE(value);
+    parent.parseStyle(std::string("color-scheme: ") + value);
+    EXPECT_THAT(parent.colorScheme.get(), Optional(ToStringIs(expected)));
+  }
+  parent.parseStyle("color-scheme: light only dark");
+  EXPECT_THAT(parent.colorScheme.get(), Optional(ToStringIs("dark"))) << "invalid, so ignored";
+
+  EXPECT_THAT(PropertyRegistry().inheritFrom(parent).colorScheme.get(),
+              Optional(ToStringIs("dark")));
+  PropertyRegistry child;
+  child.parseStyle("color-scheme: initial");
+  EXPECT_THAT(child.inheritFrom(parent).colorScheme.get(), Optional(ToStringIs("normal")));
+}
+
+TEST(PropertyRegistry, ColorSchemeIsPartOfTheStyleKeyAndSize) {
+  const auto parse = [](std::string_view style) {
+    PropertyRegistry registry;
+    registry.parseStyle(style);
+    return registry;
+  };
+  const PropertyRegistry light = parse("color-scheme: light");
+  ASSERT_THAT(light.localDeclarationKey(), Optional(testing::_));
+  EXPECT_THAT(parse("color-scheme: light").localDeclarationKey(), Eq(light.localDeclarationKey()));
+  for (const char* style : {"color-scheme: dark", "color-scheme: light only",
+                            "color-scheme: light sepia", "color-scheme: light contrast"}) {
+    SCOPED_TRACE(style);
+    EXPECT_THAT(parse(style).localDeclarationKey(), Ne(light.localDeclarationKey()));
+    EXPECT_THAT(parse(style), Ne(light));
+  }
+  EXPECT_THAT(parse("color-scheme: light sepia").localDeclarationKey(),
+              Ne(parse("color-scheme: light contrast").localDeclarationKey()));
+  EXPECT_THAT(light.complexPropertyBytes(), Eq(0u));
+  EXPECT_THAT(parse("color-scheme: light sepia").complexPropertyBytes(), Ge(2 * sizeof(RcString)));
+}
+
 TEST(PropertyRegistry, EmptyComponentDeclarationsReportPropertySpecificErrors) {
   const std::pair<const char*, const char*> cases[] = {
       {"display", "Invalid display value"},
@@ -2848,6 +2948,7 @@ TEST(PropertyRegistry, EmptyComponentDeclarationsReportPropertySpecificErrors) {
       {"isolation", "Invalid isolation value"},
       {"image-rendering", "Invalid image-rendering value"},
       {"color-rendering", "Invalid color-rendering value"},
+      {"color-scheme", "Invalid color-scheme value"},
       {"shape-rendering", "Invalid shape-rendering value"},
       {"text-rendering", "Invalid text-rendering value"},
       {"paint-order", "Invalid paint-order value"},
@@ -2881,6 +2982,7 @@ TEST(PropertyRegistry, NonIdentSingleTokenDeclarationsReportPropertySpecificErro
       {"isolation", "Invalid isolation value"},
       {"image-rendering", "Invalid image-rendering value"},
       {"color-rendering", "Invalid color-rendering value"},
+      {"color-scheme", "Invalid color-scheme value"},
       {"shape-rendering", "Invalid shape-rendering value"},
       {"text-rendering", "Invalid text-rendering value"},
       {"paint-order", "Invalid paint-order value"},
@@ -4620,6 +4722,93 @@ TEST(PropertyRegistry, FilterParsing) {
     css::Declaration declaration = css::CSS::ParseStyleAttribute("filter: drop-shadow(1px)").at(0);
     EXPECT_THAT(registry.parseProperty(declaration, Specificity()),
                 ParseErrorIs("Expected offset-y for drop-shadow"));
+  }
+}
+
+TEST(PropertyRegistry, SystemColorsInColorProperties) {
+  // Every system color of CSS Color 4 and every deprecated one, in the spelling of the spec.
+  for (const std::string_view name : {"AccentColor",
+                                      "AccentColorText",
+                                      "ActiveText",
+                                      "ButtonBorder",
+                                      "ButtonFace",
+                                      "ButtonText",
+                                      "Canvas",
+                                      "CanvasText",
+                                      "Field",
+                                      "FieldText",
+                                      "GrayText",
+                                      "Highlight",
+                                      "HighlightText",
+                                      "LinkText",
+                                      "Mark",
+                                      "MarkText",
+                                      "SelectedItem",
+                                      "SelectedItemText",
+                                      "VisitedText",
+                                      "ActiveBorder",
+                                      "ActiveCaption",
+                                      "AppWorkspace",
+                                      "Background",
+                                      "ButtonHighlight",
+                                      "ButtonShadow",
+                                      "CaptionText",
+                                      "InactiveBorder",
+                                      "InactiveCaption",
+                                      "InactiveCaptionText",
+                                      "InfoBackground",
+                                      "InfoText",
+                                      "Menu",
+                                      "MenuText",
+                                      "Scrollbar",
+                                      "ThreeDDarkShadow",
+                                      "ThreeDFace",
+                                      "ThreeDHighlight",
+                                      "ThreeDLightShadow",
+                                      "ThreeDShadow",
+                                      "Window",
+                                      "WindowFrame",
+                                      "WindowText"}) {
+    const std::string lower = StringUtils::ToLowerAscii(name);
+    std::string upper(name);
+    std::transform(upper.begin(), upper.end(), upper.begin(), [](char ch) {
+      return ch >= 'a' && ch <= 'z' ? static_cast<char>(ch - 32) : ch;
+    });
+    const std::optional<Color> color = Color::ByName(lower);
+    if (!color) {
+      ADD_FAILURE() << name << " is not a color";
+      continue;
+    }
+
+    for (const std::string& spelling : {std::string(name), lower, upper}) {
+      SCOPED_TRACE(spelling);
+      PropertyRegistry style;
+      style.parseStyle("fill: " + spelling + "; stroke: " + spelling + "; stop-color: " + spelling +
+                       "; flood-color: " + spelling + "; filter: drop-shadow(1px 2px 3px " +
+                       spelling + ")");
+      PropertyRegistry attributes;
+      for (const std::string_view property : {"fill", "stroke", "stop-color", "flood-color"}) {
+        EXPECT_THAT(attributes.parsePresentationAttribute(property, spelling), ParseResultIs(true))
+            << property;
+      }
+      EXPECT_THAT(attributes.parsePresentationAttribute(
+                      "filter", "drop-shadow(1px 2px 3px " + spelling + ")"),
+                  ParseResultIs(true));
+
+      for (const PropertyRegistry* registry : {&style, &attributes}) {
+        SCOPED_TRACE(registry == &style ? "style" : "presentation attributes");
+        const auto isSolidColor = Optional(PaintServer(PaintServer::Solid(*color)));
+        EXPECT_THAT(registry->fill.get(), isSolidColor);
+        EXPECT_THAT(registry->stroke.get(), isSolidColor);
+        EXPECT_THAT(registry->stopColor.get(), Optional(*color));
+        EXPECT_THAT(registry->floodColor.get(), Optional(*color));
+        ASSERT_TRUE(registry->filter.isSpecified());
+        EXPECT_THAT(*registry->filter.getStoredValue(),
+                    testing::ElementsAre(FilterDropShadowIs(
+                        Lengthd(1, Lengthd::Unit::Px), Lengthd(2, Lengthd::Unit::Px),
+                        Lengthd(3, Lengthd::Unit::Px), *color)));
+      }
+    }
   }
 }
 

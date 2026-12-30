@@ -63,7 +63,7 @@ std::optional<components::FilterInput> ParseOptionalFilterInput(std::string_view
  */
 bool ParseFilterPrimitiveAttributes(SVGElement& element, const XMLQualifiedNameRef& name,
                                     std::string_view value) {
-  auto& primitive = element.entityHandle().get<components::FilterPrimitiveComponent>();
+  auto& primitive = element.unsafeEntityHandle().get<components::FilterPrimitiveComponent>();
   if (name == XMLQualifiedNameRef("in")) {
     primitive.in = ParseOptionalFilterInput(value);
     return true;
@@ -91,7 +91,7 @@ template <typename Component>
 bool ParseFilterElementAttribute(SVGElement& element, const XMLQualifiedNameRef& name,
                                  std::string_view value) {
   return name.namespacePrefix.empty() &&
-         components::ParseFilterAttribute(element.entityHandle().get<Component>(), name.name,
+         components::ParseFilterAttribute(element.unsafeEntityHandle().get<Component>(), name.name,
                                           value);
 }
 
@@ -125,7 +125,8 @@ bool ParseFilterRegionAttribute(AttributeParseContext& context, Region& region,
 bool ParsePrimitiveSubregion(AttributeParseContext& context, SVGElement& element,
                              const XMLQualifiedNameRef& name, std::string_view value) {
   return ParseFilterRegionAttribute(
-      context, element.entityHandle().get<components::FilterPrimitiveComponent>(), name, value);
+      context, element.unsafeEntityHandle().get<components::FilterPrimitiveComponent>(), name,
+      value);
 }
 
 template <typename T>
@@ -138,11 +139,11 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFilterElement>(AttributeParseCo
                                                                 SVGFilterElement element,
                                                                 const XMLQualifiedNameRef& name,
                                                                 std::string_view value) {
-  if (ParseFilterRegionAttribute(context, element.entityHandle().get<components::FilterComponent>(),
-                                 name, value)) {
+  if (ParseFilterRegionAttribute(
+          context, element.unsafeEntityHandle().get<components::FilterComponent>(), name, value)) {
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("filterUnits")) {
-    auto& filter = element.entityHandle().get<components::FilterComponent>();
+    auto& filter = element.unsafeEntityHandle().get<components::FilterComponent>();
     filter.filterUnits.reset();
     if (IsKeyword(value, "userSpaceOnUse")) {
       filter.filterUnits = FilterUnits::UserSpaceOnUse;
@@ -154,7 +155,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFilterElement>(AttributeParseCo
       context.addSubparserWarning(std::move(err), value);
     }
   } else if (name == XMLQualifiedNameRef("primitiveUnits")) {
-    auto& filter = element.entityHandle().get<components::FilterComponent>();
+    auto& filter = element.unsafeEntityHandle().get<components::FilterComponent>();
     filter.primitiveUnits.reset();
     if (IsKeyword(value, "userSpaceOnUse")) {
       filter.primitiveUnits = PrimitiveUnits::UserSpaceOnUse;
@@ -166,7 +167,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFilterElement>(AttributeParseCo
       context.addSubparserWarning(std::move(err), value);
     }
   } else if (name == XMLQualifiedNameRef("color-interpolation-filters")) {
-    auto& filter = element.entityHandle().get<components::FilterComponent>();
+    auto& filter = element.unsafeEntityHandle().get<components::FilterComponent>();
     filter.colorInterpolationFilters.reset();
     if (IsKeyword(value, "sRGB")) {
       filter.colorInterpolationFilters = ColorInterpolationFilters::SRGB;
@@ -175,7 +176,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFilterElement>(AttributeParseCo
     }
   } else if (IsPlainOrXLinkHref(element, name)) {
     if (!IsOverriddenXLinkHref(element, name)) {
-      auto& filter = element.entityHandle().get<components::FilterComponent>();
+      auto& filter = element.unsafeEntityHandle().get<components::FilterComponent>();
       filter.href =
           value.empty() ? std::nullopt : std::optional<Reference>(Reference(RcString(value)));
     }
@@ -196,7 +197,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEGaussianBlurElement>(
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("stdDeviation")) {
     const components::FEGaussianBlurComponent defaults;
-    auto& feBlur = element.entityHandle().get_or_emplace<components::FEGaussianBlurComponent>();
+    auto& feBlur =
+        element.unsafeEntityHandle().get_or_emplace<components::FEGaussianBlurComponent>();
     feBlur.stdDeviationX = defaults.stdDeviationX;
     feBlur.stdDeviationY = defaults.stdDeviationY;
     if (const std::optional<Vector2d> stdDeviation = components::ParseFilterNumberPair(value)) {
@@ -227,7 +229,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEBlendElement>(AttributeParseC
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("mode")) {
-    element.entityHandle().get<components::FEBlendComponent>().mode =
+    element.unsafeEntityHandle().get<components::FEBlendComponent>().mode =
         components::FEBlendComponent::ModeFromAttribute(value);
   } else {
     return ParseCommonAttribute(context, element, name, value);
@@ -322,19 +324,19 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFECompositeElement>(
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("operator")) {
-    element.entityHandle().get<components::FECompositeComponent>().op =
+    element.unsafeEntityHandle().get<components::FECompositeComponent>().op =
         components::FECompositeComponent::OperatorFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("k1")) {
-    element.entityHandle().get<components::FECompositeComponent>().k1 =
+    element.unsafeEntityHandle().get<components::FECompositeComponent>().k1 =
         components::ParseFilterNumber(value).value_or(components::FECompositeComponent().k1);
   } else if (name == XMLQualifiedNameRef("k2")) {
-    element.entityHandle().get<components::FECompositeComponent>().k2 =
+    element.unsafeEntityHandle().get<components::FECompositeComponent>().k2 =
         components::ParseFilterNumber(value).value_or(components::FECompositeComponent().k2);
   } else if (name == XMLQualifiedNameRef("k3")) {
-    element.entityHandle().get<components::FECompositeComponent>().k3 =
+    element.unsafeEntityHandle().get<components::FECompositeComponent>().k3 =
         components::ParseFilterNumber(value).value_or(components::FECompositeComponent().k3);
   } else if (name == XMLQualifiedNameRef("k4")) {
-    element.entityHandle().get<components::FECompositeComponent>().k4 =
+    element.unsafeEntityHandle().get<components::FECompositeComponent>().k4 =
         components::ParseFilterNumber(value).value_or(components::FECompositeComponent().k4);
   } else {
     return ParseCommonAttribute(context, element, name, value);
@@ -422,13 +424,14 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEImageElement>(AttributeParseC
     return std::nullopt;
   } else if (IsPlainOrXLinkHref(element, name)) {
     if (!IsOverriddenXLinkHref(element, name)) {
-      auto& comp = element.entityHandle().get<components::FEImageComponent>();
+      auto& comp = element.unsafeEntityHandle().get<components::FEImageComponent>();
       comp.href = RcString(value);
       // INVARIANT: Also set on ImageComponent so ResourceManagerContext loads the image.
       if (value.empty()) {
-        element.entityHandle().remove<components::ImageComponent>();
+        element.unsafeEntityHandle().remove<components::ImageComponent>();
       } else {
-        element.entityHandle().get_or_emplace<components::ImageComponent>().href = RcString(value);
+        element.unsafeEntityHandle().get_or_emplace<components::ImageComponent>().href =
+            RcString(value);
       }
     }
   } else if (ParseFilterElementAttribute<components::FEImageComponent>(element, name, value)) {
@@ -568,11 +571,11 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEOffsetElement>(AttributeParse
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("dx")) {
     const std::optional<double> dx = components::ParseFilterNumber(value);
-    element.entityHandle().get_or_emplace<components::FEOffsetComponent>().dx =
+    element.unsafeEntityHandle().get_or_emplace<components::FEOffsetComponent>().dx =
         dx.value_or(components::FEOffsetComponent().dx);
   } else if (name == XMLQualifiedNameRef("dy")) {
     const std::optional<double> dy = components::ParseFilterNumber(value);
-    element.entityHandle().get_or_emplace<components::FEOffsetComponent>().dy =
+    element.unsafeEntityHandle().get_or_emplace<components::FEOffsetComponent>().dy =
         dy.value_or(components::FEOffsetComponent().dy);
   } else {
     return ParseCommonAttribute(context, element, name, value);
@@ -602,7 +605,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEMergeNodeElement>(
     AttributeParseContext& context, SVGFEMergeNodeElement element, const XMLQualifiedNameRef& name,
     std::string_view value) {
   if (name == XMLQualifiedNameRef("in")) {
-    element.entityHandle().get<components::FEMergeNodeComponent>().in =
+    element.unsafeEntityHandle().get<components::FEMergeNodeComponent>().in =
         ParseOptionalFilterInput(value);
   } else {
     return ParseCommonAttribute(context, element, name, value);

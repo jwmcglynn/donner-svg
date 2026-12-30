@@ -1,7 +1,8 @@
 #pragma once
 /// @file
 
-#include "donner/base/EcsRegistry_fwd.h"
+#include "donner/base/EcsRegistry.h"
+#include "donner/svg/components/shadow/ShadowBranch.h"
 
 namespace donner::svg::components {
 
@@ -33,6 +34,24 @@ struct OffscreenBranchPlaceComponent {
   /// The filtered element for \ref xml_feImage, which renders its target like an \ref xml_use.
   /// Otherwise the \ref xml_pattern, \ref xml_mask or \ref xml_marker that the branch copies.
   Entity element;
+};
+
+/**
+ * On an instance in the content of an offscreen branch that inherits a pattern: the other instance
+ * of the same element whose \ref OffscreenShadowTreeComponent has the tree of that pattern.
+ */
+struct SharedPatternTreesComponent {
+  Entity fillHost = entt::null;    ///< Has the tree of the fill, or null.
+  Entity strokeHost = entt::null;  ///< Has the tree of the stroke, or null.
+
+  /// Returns the instance that has the tree for \p branchType, or null.
+  Entity host(ShadowBranchType branchType) const {
+    switch (branchType) {
+      case ShadowBranchType::OffscreenFill: return fillHost;
+      case ShadowBranchType::OffscreenStroke: return strokeHost;
+      default: return entt::null;
+    }
+  }
 };
 
 }  // namespace donner::svg::components

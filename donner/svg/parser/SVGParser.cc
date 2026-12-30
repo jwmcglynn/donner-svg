@@ -7,6 +7,7 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
@@ -16,10 +17,12 @@
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
+#include "donner/script/DocumentScripts.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentMedia.h"
@@ -90,47 +93,9 @@ bool ReserveContentProjection(SVGParserContext& context, EntityHandle handle,
   return false;
 }
 
-bool IsHrefDataUrl(const XMLNode& node, const XMLQualifiedNameRef& name, std::string_view value) {
-  if (name.name != "href") {
-    return false;
-  }
-  if (!name.namespacePrefix.empty() &&
-      node.getNamespaceUri(name.namespacePrefix) != xml::components::kXLinkNamespaceUri) {
-    return false;
-  }
-  return components::ParsedPayloadResourceBudget::isDataUrlValue(value);
-}
-
-std::optional<std::size_t> AttributePayloadBytes(const XMLNode& node) {
-  std::size_t sourceBytes = 0;
-  std::size_t opaqueDataBytes = 0;
-  std::size_t attributeCount = 0;
-  for (const XMLQualifiedNameRef& name : node.attributes()) {
-    const std::optional<RcString> value = node.getAttribute(name);
-    if (!value.has_value() || !CheckedAdd(sourceBytes, name.namespacePrefix.size()) ||
-        !CheckedAdd(sourceBytes, name.name.size())) {
-      return std::nullopt;
-    }
-    std::size_t& target = IsHrefDataUrl(node, name, *value) ? opaqueDataBytes : sourceBytes;
-    if (!CheckedAdd(target, value->size())) {
-      return std::nullopt;
-    }
-    ++attributeCount;
-  }
-  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(
-      sourceBytes, opaqueDataBytes, attributeCount);
-}
-
-bool ReserveAttributePayload(SVGParserContext& context, EntityHandle handle, const XMLNode& node) {
-  auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
-  const std::optional<std::size_t> bytes = AttributePayloadBytes(node);
-  if (bytes.has_value() &&
-      budget.reserve(handle.entity(), *bytes,
-                     components::ParsedPayloadResourceBudget::Category::Attribute)) {
+bool ReserveAttributePayload(SVGParserContext& context, EntityHandle handle) {
+  if (components::ReserveAttributes(handle)) {
     return true;
-  }
-  if (!bytes.has_value()) {
-    budget.recordRejection();
   }
   ParseDiagnostic warning;
   warning.reason = "Attributes exceed the document parsed-payload budget";
@@ -147,13 +112,33 @@ bool IsWhitespaceDataNode(const XMLNode& node) {
          std::string_view(*value).find_first_not_of(" \t\r\n") == std::string_view::npos;
 }
 
-bool ShouldKeepNonElementNode(const std::optional<SVGElement>& parent, const XMLNode& node) {
-  if (!parent.has_value()) {
-    return false;
-  }
+bool ShouldKeepNonElementNode(const std::optional<SVGElement>& parent, const XMLNode& node,
+                              bool preserveWhitespaceDataNodes) {
   const XMLNode::Type type = node.type();
-  return type == XMLNode::Type::Data || type == XMLNode::Type::CData ||
-         type == XMLNode::Type::Comment;
+  if (!parent.has_value()) {
+    return preserveWhitespaceDataNodes &&
+           (type == XMLNode::Type::DocType || type == XMLNode::Type::XMLDeclaration ||
+            type == XMLNode::Type::Comment || type == XMLNode::Type::ProcessingInstruction);
+  }
+  if (type == XMLNode::Type::Data) {
+    return preserveWhitespaceDataNodes || !IsWhitespaceDataNode(node);
+  }
+  return type == XMLNode::Type::CData || type == XMLNode::Type::Comment ||
+         type == XMLNode::Type::ProcessingInstruction;
+}
+
+bool ElementPreservesWhitespaceChildren(const SVGElement& element) {
+  switch (element.type()) {
+    case ElementType::Text:
+    case ElementType::TSpan:
+    case ElementType::TextPath:
+    case ElementType::Script:
+    case ElementType::Style:
+    case ElementType::Title:
+    case ElementType::Desc:
+    case ElementType::Metadata: return true;
+    default: return false;
+  }
 }
 
 struct ProjectedTextSize {
@@ -173,8 +158,10 @@ std::optional<ProjectedTextSize> MeasureProjectedText(SVGElement element, const 
     if (child->type() == XMLNode::Type::Data || child->type() == XMLNode::Type::CData) {
       ++size.chunkCount;
       if (auto value = child->value(); value && !CheckedAdd(size.contentBytes, value->size())) {
-        auto& budget =
-            element.entityHandle().registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+        auto& budget = element.unsafeEntityHandle()
+                           .registry()
+                           ->ctx()
+                           .get<components::ParsedPayloadResourceBudget>();
         budget.recordRejection();
         return std::nullopt;
       }
@@ -191,13 +178,14 @@ void ParseTextContents(SVGParserContext& context, SVGElement element, const XMLN
     return;
   }
   if (!ReserveContentProjection(
-          context, element.entityHandle(), size->contentBytes, size->chunkCount,
+          context, element.unsafeEntityHandle(), size->contentBytes, size->chunkCount,
           components::ParsedPayloadResourceBudget::Category::ProjectedText, "Text content")) {
     return;
   }
 
-  components::ProjectDirectText(element.entityHandle().get_or_emplace<components::TextComponent>(),
-                                node, size->contentBytes);
+  const EntityHandle handle = element.unsafeEntityHandle();
+  components::ProjectDirectText(handle.get_or_emplace<components::TextComponent>(), handle,
+                                size->contentBytes);
 }
 
 template <typename T>
@@ -264,7 +252,17 @@ ParseResult<ProjectedTextSize> MeasureStyleContents(SVGParserContext& context,
   return size;
 }
 
-void WarnStylesheetOverBudget(SVGParserContext& context) {
+/// Release the bytes of the stylesheet of \p style, which is not in use.
+void ReleaseStylesheetPayload(EntityHandle style) {
+  auto& budget = style.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+  (void)budget.reserve(style.entity(), 0,
+                       components::ParsedPayloadResourceBudget::Category::Stylesheet);
+}
+
+/// Release the bytes of the stylesheet of \p style, and warn that the parsed-payload budget has no
+/// room for it.
+void DropStylesheetOverBudget(SVGParserContext& context, EntityHandle style) {
+  ReleaseStylesheetPayload(style);
   ParseDiagnostic warning;
   warning.reason = "Stylesheet exceeds the document parsed-payload budget";
   context.addWarning(std::move(warning));
@@ -283,33 +281,14 @@ bool AdmitStylesheetParse(SVGParserContext& context, EntityHandle style, std::si
                                ParsedPayloadResourceBudget::Category::Stylesheet)) {
     return true;
   }
-  payloadBudget.recordRejection();
-  WarnStylesheetOverBudget(context);
+  payloadBudget.recordRefusal(style.entity(), ParsedPayloadResourceBudget::Category::Stylesheet);
+  DropStylesheetOverBudget(context, style);
   return false;
-}
-
-/// Where the \p size bytes of text in \p child start in the source, if the source holds them
-/// unchanged.
-std::optional<FileOffset> UnchangedTextStart(const XMLNode& child, std::size_t size) {
-  std::optional<SourceRange> location = child.getValueLocation();
-  if (!location.has_value() && child.type() == XMLNode::Type::Data) {
-    location = child.getNodeLocation();
-  }
-  if (!location.has_value()) {
-    return std::nullopt;
-  }
-  const std::optional<std::size_t> start = location->start.offset;
-  const std::optional<std::size_t> end = location->end.offset;
-  if (!start.has_value() || !end.has_value() || *end < *start || *end - *start != size) {
-    return std::nullopt;
-  }
-  return location->start;
 }
 
 /// Concatenate the text and CDATA children of a `<style>` element. There can be several, since
 /// whitespace between CDATA sections is kept.
-std::string CombineStyleContents(const XMLNode& node, std::size_t contentBytes,
-                                 components::StylesheetSourceMap& sourceMap) {
+std::string CombineStyleContents(const XMLNode& node, std::size_t contentBytes) {
   std::string combined;
   combined.reserve(contentBytes);
   for (auto child = node.firstChild(); child; child = child->nextSibling()) {
@@ -317,14 +296,9 @@ std::string CombineStyleContents(const XMLNode& node, std::size_t contentBytes,
       continue;
     }
     if (auto value = child->value()) {
-      const std::size_t cssStartOffset = combined.size();
       combined += value.value();
-      if (const auto sourceStart = UnchangedTextStart(*child, value->size())) {
-        sourceMap.addSegment(cssStartOffset, combined.size(), *sourceStart);
-      }
     }
   }
-  sourceMap.setCssLength(combined.size());
   return combined;
 }
 
@@ -351,7 +325,7 @@ void StoreStylesheet(SVGParserContext& context, EntityHandle style, std::string_
     payloadBudget.recordRejection();
   }
   stylesheetComponent = stylesheetComponent.withoutContents();
-  WarnStylesheetOverBudget(context);
+  DropStylesheetOverBudget(context, style);
 }
 
 /// Parse the stylesheet of a \ref xml_style element.
@@ -364,7 +338,7 @@ std::optional<ParseDiagnostic> ParseStyleContents(SVGParserContext& context,
   if (measured.hasError()) {
     return std::move(measured.error());
   }
-  const EntityHandle style = element.entityHandle();
+  const EntityHandle style = element.unsafeEntityHandle();
   const std::size_t contentBytes = measured.result().contentBytes;
   std::size_t projectedSourceBytes = 0;
   if (!ReserveContentProjection(context, style, contentBytes, measured.result().chunkCount,
@@ -374,10 +348,10 @@ std::optional<ParseDiagnostic> ParseStyleContents(SVGParserContext& context,
     return std::nullopt;
   }
 
-  components::StylesheetSourceMap sourceMap;
-  const std::string combined = CombineStyleContents(node, contentBytes, sourceMap);
+  const std::string combined = CombineStyleContents(node, contentBytes);
   if (!combined.empty()) {
-    StoreStylesheet(context, style, combined, std::move(sourceMap), projectedSourceBytes);
+    StoreStylesheet(context, style, combined, components::ReadStylesheetPositions(node),
+                    projectedSourceBytes);
   }
   return std::nullopt;
 }
@@ -396,7 +370,7 @@ void ParseDescriptiveText(SVGParserContext& context, SVGElement element, const X
   if (!size) {
     return;
   }
-  if (!ReserveContentProjection(context, element.entityHandle(), size->contentBytes,
+  if (!ReserveContentProjection(context, element.unsafeEntityHandle(), size->contentBytes,
                                 size->chunkCount,
                                 components::ParsedPayloadResourceBudget::Category::ProjectedText,
                                 "Descriptive content")) {
@@ -414,7 +388,8 @@ void ParseDescriptiveText(SVGParserContext& context, SVGElement element, const X
   }
 
   if (!combined.empty()) {
-    auto& component = element.entityHandle().get_or_emplace<components::DescriptiveTextComponent>();
+    auto& component =
+        element.unsafeEntityHandle().get_or_emplace<components::DescriptiveTextComponent>();
     component.text = RcString(combined);
   }
 }
@@ -517,6 +492,10 @@ std::optional<ParseDiagnostic> ParseAttributeList(SVGParserContext& context, SVG
     if (ShouldSkipForeignNamespaceAttribute(context, element, node, attributeName)) {
       continue;
     }
+    if (attributeName.namespacePrefix.empty() &&
+        std::string_view(attributeName.name).starts_with("on")) {
+      context.setHasScripts();
+    }
     const RcString value = node.getAttribute(attributeName).value();
 
     AttributeParseContext attrContext;
@@ -560,7 +539,10 @@ std::optional<ParseDiagnostic> ParseNodeContents(SVGParserContext& context,
 /// Parse the attributes, then the contents, of \p element.
 ParseResult<SVGElement> ParseAttributes(SVGParserContext& context, SVGElement element,
                                         const XMLNode& node) {
-  if (!ReserveAttributePayload(context, element.entityHandle(), node)) {
+  if (element.type() == ElementType::Script) {
+    context.setHasScripts();
+  }
+  if (!ReserveAttributePayload(context, element.unsafeEntityHandle())) {
     return std::move(element);
   }
   if (auto error = ParseAttributeList(context, element, node)) {
@@ -586,7 +568,7 @@ std::optional<ParseDiagnostic> ParseDescriptiveContentsWithinBudget(SVGParserCon
                                                                     const SVGElement& element,
                                                                     const XMLNode& node) {
   const auto& budget =
-      element.entityHandle().registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+      element.unsafeEntityHandle().registry()->ctx().get<components::ParsedPayloadResourceBudget>();
   const std::size_t rejectionsBefore = budget.securityStats().rejectedReservations;
   ParseDescriptiveContents(context, element, node);
   if (budget.securityStats().rejectedReservations == rejectionsBefore) {
@@ -638,7 +620,7 @@ std::optional<ParseDiagnostic> ParseEditedElementContents(const SVGParser::Optio
                                                           const XMLNode& node) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   SVGParserContext context(source, warnings, options);
-  const EntityHandle handle = element.entityHandle();
+  const EntityHandle handle = element.unsafeEntityHandle();
   std::optional<components::DescriptiveTextComponent> previous;
   if (auto* component = handle.try_get<components::DescriptiveTextComponent>()) {
     previous = std::move(*component);
@@ -663,8 +645,14 @@ private:
   std::optional<SVGDocument> document_;
   SVGDocumentHandle documentState_;
   SVGDocument::Settings settings_;
+  std::size_t nextStylesheetOrder_ = 0;
+  bool keepWhitespaceDataNodes_ = false;
   static constexpr std::size_t kTotalVisitedNodesMultiplier = 3;
 
+public:
+  void setKeepWhitespaceDataNodes(bool keep) { keepWhitespaceDataNodes_ = keep; }
+
+private:
   static std::size_t SaturatingMul(std::size_t value, std::size_t multiplier) {
     if (multiplier == 0) {
       return 0;
@@ -678,11 +666,18 @@ private:
   std::size_t visitedTreeNodes_ = 0;
   std::size_t totalVisitedNodes_ = 0;
 
-  /// Nesting depth of retained foreign-namespace subtrees currently being converted; nonzero
-  /// means the unsupported-namespace warning was already reported at the subtree's top.
-  /// Counted rather than a flag so a foreign element nested in a foreign element restores the
-  /// enclosing state instead of clearing it.
-  int foreignSubtreeDepth_ = 0;
+  /// An element whose children are being converted, or the document root.
+  struct OpenElement {
+    std::optional<SVGElement> element;  ///< Not set for the document root.
+    std::optional<XMLNode> child;       ///< The next child, or the one that is being converted.
+    /// Whether this element is in a retained foreign-namespace subtree, whose top has already
+    /// reported the unsupported-namespace warning.
+    bool inForeignSubtree = false;
+  };
+
+  /// The elements that are being converted, from the document root to the innermost one. This list
+  /// is on the heap, so the stack that the conversion needs does not depend on the tree depth.
+  std::vector<OpenElement> openElements_;
 
 public:
   explicit SVGParserImpl(SVGParserContext& context, std::shared_ptr<Registry> sharedRegistry,
@@ -710,7 +705,13 @@ public:
     }
   }
 
-  std::optional<SVGDocument> document() const { return document_; }
+  /// Return the document after all nodes were read, if there is one.
+  std::optional<SVGDocument> finishDocument() {
+    // INVARIANT: Do not divide the budget for parsed values before all nodes are read. The parser
+    // gives it to the first elements itself, and each division visits all elements.
+    documentState_->setFinishChange(&SVGDocument::divideParsedPayloadBudget);
+    return document_;
+  }
 
   /**
    * Create the SVG element matching \p tagName on \p node, or an unknown element if no enabled
@@ -736,39 +737,22 @@ public:
     return ParseAttributes(context_, element, node);
   }
 
-  /// Marks the conversion as being inside a retained foreign-namespace subtree for its lifetime.
-  /// Unconditional so early returns unwind it, and counted so nested foreign elements restore
-  /// the enclosing state rather than clearing it.
-  class ForeignSubtreeScope {
-  public:
-    ForeignSubtreeScope(SVGParserImpl* parser, bool foreign) : parser_(parser), foreign_(foreign) {
-      parser_->foreignSubtreeDepth_ += static_cast<int>(foreign_);
-    }
-    ~ForeignSubtreeScope() { parser_->foreignSubtreeDepth_ -= static_cast<int>(foreign_); }
-
-    ForeignSubtreeScope(const ForeignSubtreeScope&) = delete;
-    ForeignSubtreeScope& operator=(const ForeignSubtreeScope&) = delete;
-
-  private:
-    SVGParserImpl* parser_;
-    bool foreign_;
-  };
-
   /**
    * Resolve whether \p child is in the SVG namespace, reporting the unsupported-namespace
    * warning once at the top of a retained foreign subtree rather than once per descendant.
    *
    * @param child XML node being converted.
    * @param name Qualified tag name of \p child, already read by the caller.
-   * @param parent SVG element that contains \p child. Foreign content is the expected content of
-   *   a `foreignObject`, so it is retained there without a warning.
+   * @param parent The open element that contains \p child. Foreign content is the expected content
+   *   of a `foreignObject`, so it is retained there without a warning.
    * @return True when the tag name's prefix resolves to the SVG namespace.
    */
   bool resolveSvgNamespace(const XMLNode& child, const XMLQualifiedNameRef& name,
-                           const SVGElement& parent) {
+                           const OpenElement& parent) {
     const std::optional<RcString> maybeUri = child.getNamespaceUri(name.namespacePrefix);
     const bool isSvgNamespace = maybeUri == "http://www.w3.org/2000/svg";
-    if (isSvgNamespace || foreignSubtreeDepth_ > 0 || parent.type() == ElementType::ForeignObject) {
+    if (isSvgNamespace || parent.inForeignSubtree ||
+        parent.element->type() == ElementType::ForeignObject) {
       return isSvgNamespace;
     }
 
@@ -779,16 +763,17 @@ public:
     message += "', found '";
     message += name.namespacePrefix;
     message.push_back('\'');
+    const FileOffset offset = child.sourceStartOffset().value_or(FileOffset::Offset(0));
     context_.addWarning(ParseDiagnostic::Warning(
-        RcString(message), child.sourceStartOffset().value_or(FileOffset::Offset(0))));
+        RcString(message), context_.documentSourceRange(SourceRange{offset, offset})));
     return false;
   }
 
-  static ParseDiagnostic makeNodeError(std::string reason, const XMLNode& node) {
+  ParseDiagnostic makeNodeError(std::string reason, const XMLNode& node) const {
     ParseDiagnostic err;
     err.reason = std::move(reason);
     if (auto sourceOffset = node.sourceStartOffset()) {
-      err.range.start = *sourceOffset;
+      err.range = context_.documentSourceRange(SourceRange{*sourceOffset, *sourceOffset});
     }
     return err;
   }
@@ -855,15 +840,15 @@ public:
                                          child.sourceStartOffset().value_or(FileOffset::Offset(0)));
   }
 
-  std::optional<ParseDiagnostic> convertChildElement(const SVGElement& parent, XMLNode& child,
-                                                     const XMLQualifiedNameRef& name,
-                                                     std::size_t childDepth) {
+  /// Convert \p child, an element below the root `<svg>`, and open it to convert its children.
+  std::optional<ParseDiagnostic> openChildElement(XMLNode& child, const XMLQualifiedNameRef& name) {
     assert(document_.has_value());
+    const OpenElement& parent = openElements_.back();
 
     // INVARIANT: Keep elements of other namespaces in the tree as unknown elements. Readers of the
     // whole tree need them, and their children in the SVG namespace still project.
     const bool isSvgNamespace = resolveSvgNamespace(child, name, parent);
-    const ForeignSubtreeScope foreignScope(this, !isSvgNamespace);
+    const bool inForeignSubtree = parent.inForeignSubtree || !isSvgNamespace;
 
     auto maybeNewElement = createElement(child.tagName(), child, isSvgNamespace);
     if (maybeNewElement.hasError()) {
@@ -873,13 +858,15 @@ public:
       TryAttachHtmlLinkStylesheet(child, name);
     }
 
-    return walkChildren(maybeNewElement.result(), child, childDepth);
+    openElements_.push_back(
+        OpenElement{maybeNewElement.result(), child.firstChild(), inForeignSubtree});
+    return std::nullopt;
   }
 
-  std::optional<ParseDiagnostic> convertRootSvgElement(XMLNode& child,
-                                                       const XMLQualifiedNameRef& name,
-                                                       std::size_t childDepth, bool& foundRootSvg) {
-    if (name.name != "svg" || foundRootSvg) {
+  /// Convert \p child, an element at the document root, and open it to convert its children.
+  std::optional<ParseDiagnostic> openRootSvgElement(XMLNode& child,
+                                                    const XMLQualifiedNameRef& name) {
+    if (name.name != "svg" || document_) {
       return makeNodeError(
           "Unexpected element <" + name.toString() + "> at root, first element must be <svg>",
           child);
@@ -911,11 +898,11 @@ public:
       return std::move(maybeSvgElement.error());
     }
 
-    foundRootSvg = true;
-    return walkChildren(maybeSvgElement.result(), child, childDepth);
+    openElements_.push_back(OpenElement{maybeSvgElement.result(), child.firstChild()});
+    return std::nullopt;
   }
 
-  static bool TryAttachPrologXmlStylesheet(bool allowXmlStylesheet, const XMLNode& child) {
+  bool tryAttachPrologXmlStylesheet(bool allowXmlStylesheet, const XMLNode& child) {
     if (!allowXmlStylesheet || child.type() != XMLNode::Type::ProcessingInstruction ||
         child.tagName().name != "xml-stylesheet") {
       return false;
@@ -925,17 +912,21 @@ public:
     if (!spec) {
       return false;
     }
-    components::AttachExternalStylesheet(child.entityHandle(), *spec,
-                                         child.sourceStartOffset().value_or(FileOffset::Offset(0)));
+    const FileOffset orderOffset =
+        child.sourceStartOffset().value_or(FileOffset::Offset(nextStylesheetOrder_++));
+    components::AttachExternalStylesheet(child.entityHandle(), *spec, orderOffset);
     return true;
   }
 
   std::optional<ParseDiagnostic> handleNonElementChild(const std::optional<SVGElement>& element,
-                                                       bool foundRootSvg, XMLNode& node) {
-    if (TryAttachPrologXmlStylesheet(!element && !foundRootSvg, node)) {
+                                                       XMLNode& node) {
+    if (tryAttachPrologXmlStylesheet(!document_, node)) {
       return std::nullopt;
     }
-    if (!ShouldKeepNonElementNode(element, node)) {
+    const bool preserveWhitespace =
+        keepWhitespaceDataNodes_ ||
+        (element.has_value() && ElementPreservesWhitespaceChildren(*element));
+    if (!ShouldKeepNonElementNode(element, node, preserveWhitespace)) {
       node.removeForProjection();
       return std::nullopt;
     }
@@ -948,53 +939,55 @@ public:
     return std::nullopt;
   }
 
-  /**
-   * Convert \p rootNode's children into SVG elements.
-   *
-   * @param element Parent SVG element, or std::nullopt while looking for the root `<svg>`.
-   * @param rootNode XML node whose children are converted.
-   * @param parentDepth Element depth of \p rootNode, checked against the depth limit.
-   */
-  std::optional<ParseDiagnostic> walkChildren(std::optional<SVGElement> element,
-                                              const XMLNode& rootNode, std::size_t parentDepth) {
-    bool foundRootSvg = false;
+  /// Convert \p child, an element, and open it to convert its children.
+  std::optional<ParseDiagnostic> openElement(XMLNode& child) {
+    if (visitedTreeNodes_ >= context_.options().maximumTreeNodes) {
+      return makeNodeError("Maximum SVG conversion tree-node count exceeded", child);
+    }
+    ++visitedTreeNodes_;
 
+    const std::size_t childDepth = openElements_.size();
+    if (childDepth > context_.options().maximumTreeDepth) {
+      return makeNodeError("Maximum SVG conversion element depth exceeded", child);
+    }
+
+    const XMLQualifiedNameRef name = child.tagName();
+    return openElements_.back().element ? openChildElement(child, name)
+                                        : openRootSvgElement(child, name);
+  }
+
+  /// Convert the XML tree below \p root, the document root, into SVG elements.
+  std::optional<ParseDiagnostic> convertTree(const XMLNode& root) {
     const std::size_t maxTotalVisitedNodes =
         SaturatingMul(context_.options().maximumTreeNodes, kTotalVisitedNodesMultiplier);
-    for (auto child = rootNode.firstChild(); child;) {
-      if (totalVisitedNodes_ >= maxTotalVisitedNodes) {
-        return makeNodeError("Maximum SVG conversion tree-node count exceeded", *child);
-      }
-      ++totalVisitedNodes_;
-
-      if (child->type() != XMLNode::Type::Element) {
-        XMLNode node = child.value();
-        child = child->nextSibling();
-        if (auto error = handleNonElementChild(element, foundRootSvg, node)) {
-          return error;
+    openElements_.push_back(OpenElement{std::nullopt, root.firstChild()});
+    while (!openElements_.empty()) {
+      OpenElement& current = openElements_.back();
+      if (!current.child) {
+        openElements_.pop_back();
+        if (!openElements_.empty()) {
+          std::optional<XMLNode>& converted = openElements_.back().child;
+          converted = converted->nextSibling();
         }
         continue;
       }
 
-      if (visitedTreeNodes_ >= context_.options().maximumTreeNodes) {
-        return makeNodeError("Maximum SVG conversion tree-node count exceeded", *child);
+      XMLNode child = *current.child;
+      if (totalVisitedNodes_ >= maxTotalVisitedNodes) {
+        return makeNodeError("Maximum SVG conversion tree-node count exceeded", child);
       }
-      ++visitedTreeNodes_;
+      ++totalVisitedNodes_;
 
-      const std::size_t childDepth = parentDepth + 1;
-      if (childDepth > context_.options().maximumTreeDepth) {
-        return makeNodeError("Maximum SVG conversion element depth exceeded", *child);
+      std::optional<ParseDiagnostic> error;
+      if (child.type() == XMLNode::Type::Element) {
+        error = openElement(child);
+      } else {
+        current.child = child.nextSibling();
+        error = handleNonElementChild(current.element, child);
       }
-
-      const XMLQualifiedNameRef name = child->tagName();
-      std::optional<ParseDiagnostic> error =
-          element ? convertChildElement(*element, *child, name, childDepth)
-                  : convertRootSvgElement(*child, name, childDepth, foundRootSvg);
       if (error) {
         return error;
       }
-
-      child = child->nextSibling();
     }
 
     return std::nullopt;
@@ -1046,6 +1039,20 @@ SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
   return settings;
 }
 
+/// Run the scripts of a document that was just parsed, if they are enabled.
+void RunScripts(SVGDocument& document, const SVGParserContext& context,
+                ProcessingMode processingMode, ParseWarningSink& warningSink) {
+  // SPEC: SVG Integration, section 2: images never run scripts, also those that an application
+  // parses itself.
+  if (context.hasScripts() && context.options().runScripts &&
+      processingMode == ProcessingMode::DynamicInteractive &&
+      !components::ResourceManagerContext::IsInSvgParseCallback()) {
+    script::RunDocumentScripts(
+        document, context.options().scriptLimits,
+        [&context](SourceRange range) { return context.documentSourceRange(range); }, warningSink);
+  }
+}
+
 /// The ids assigned while parsing are part of the new document, not edits of it: clear the
 /// record of them, so that a compositor that adopts the document with its cached content (a
 /// structural remap after a reparse) sees only the edits made after this point.
@@ -1055,19 +1062,27 @@ void ForgetParsedIdEdits(Registry& registry) {
   }
 }
 
+/// Parses \p source, which can be compressed or in UTF-16. \p effectiveSource is then the UTF-8
+/// text that the offsets in the result refer to. It is part of \p source, \p decompressedData or
+/// \p utf8Source.
 ParseResult<xml::XMLDocument> ParseXmlDocument(std::string_view source,
                                                ParseWarningSink& warningSink,
-                                               const SVGParser::Options& options) {
+                                               const SVGParser::Options& options,
+                                               std::vector<uint8_t>& decompressedData,
+                                               std::string& utf8Source,
+                                               std::string_view& effectiveSource) {
   xml::XMLParser::Options xmlOptions;
   xmlOptions.parseComments = true;
+  xmlOptions.parseDoctype = true;
   xmlOptions.parseCustomEntities = true;
   xmlOptions.parseProcessingInstructions = true;
+  xmlOptions.trackSourceOffsets = true;
   xmlOptions.maximumInputSize = options.maximumInputSize;
   xmlOptions.maxElements = options.maximumTreeNodes;
   xmlOptions.maxNestingDepth = static_cast<int>(std::min(
       options.maximumTreeDepth, static_cast<std::size_t>(std::numeric_limits<int>::max())));
 
-  std::vector<uint8_t> decompressedData;
+  effectiveSource = source;
   if (source.size() >= 2 && static_cast<unsigned char>(source[0]) == 0x1F &&
       static_cast<unsigned char>(source[1]) == 0x8B) {
     auto maybeDecompressedData = Decompress::Gzip(source, options.maximumInputSize);
@@ -1075,11 +1090,26 @@ ParseResult<xml::XMLDocument> ParseXmlDocument(std::string_view source,
       return std::move(maybeDecompressedData.error());
     }
     decompressedData = std::move(maybeDecompressedData.result());
-    source =
+    effectiveSource =
         std::string_view(reinterpret_cast<char*>(decompressedData.data()), decompressedData.size());
   }
 
-  auto maybeDocument = xml::XMLParser::Parse(source, warningSink, xmlOptions);
+  // INVARIANT: Convert UTF-16 here and not in the XML parser. The offsets of the nodes refer to the
+  // UTF-8 text, and the caller counts the lines of warnings in it.
+  if (const xml::XMLSourceEncoding encoding = xml::XMLParser::DetectEncoding(effectiveSource);
+      encoding != xml::XMLSourceEncoding::Utf8) {
+    auto maybeUtf8 = xml::XMLParser::TranscodeToUtf8(effectiveSource, options.maximumInputSize);
+    if (maybeUtf8.hasError()) {
+      return std::move(maybeUtf8.error());
+    }
+    if (maybeUtf8.result().has_value()) {
+      utf8Source = std::move(*maybeUtf8.result());
+      effectiveSource = utf8Source;
+      xmlOptions.decodedFrom = encoding;
+    }
+  }
+
+  auto maybeDocument = xml::XMLParser::Parse(effectiveSource, warningSink, xmlOptions);
   if (maybeDocument.hasError()) {
     return std::move(maybeDocument.error());
   }
@@ -1099,23 +1129,29 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
 
   const bool usesBuiltInImageParser = !settings.svgParseCallback;
   settings = PrepareDocumentSettings(options, std::move(settings));
-  auto maybeXmlDocument = ParseXmlDocument(source, warningSink, options);
+  const ProcessingMode processingMode = settings.processingMode;
+  std::vector<uint8_t> decompressedData;
+  std::string utf8Source;
+  std::string_view effectiveSource = source;
+  auto maybeXmlDocument =
+      ParseXmlDocument(source, warningSink, options, decompressedData, utf8Source, effectiveSource);
   if (maybeXmlDocument.hasError()) {
     return std::move(maybeXmlDocument.error());
   }
   xml::XMLDocument xmlDocument(maybeXmlDocument.result());
-  SVGParserContext context(xmlDocument.source(), warningSink, options);
+  SVGParserContext context(effectiveSource, warningSink, options);
   SVGParserImpl parser(context, xmlDocument.sharedRegistry(), std::move(settings));
-  if (auto error = parser.walkChildren(std::nullopt, xmlDocument.root(), 0)) {
+  if (auto error = parser.convertTree(xmlDocument.root())) {
     return std::move(error.value());
   }
 
-  if (auto maybeDocument = parser.document()) {
+  if (auto maybeDocument = parser.finishDocument()) {
     Registry& registry = *xmlDocument.sharedRegistry();
     ForgetParsedIdEdits(registry);
     if (usesBuiltInImageParser) {
       registry.ctx().get<components::ResourceManagerContext>().markSvgParseCallbackBuiltIn();
     }
+    RunScripts(*maybeDocument, context, processingMode, warningSink);
     return std::move(maybeDocument.value());
   } else {
     ParseDiagnostic err;
@@ -1129,15 +1165,24 @@ ParseResult<SVGDocument> SVGParser::ParseXMLDocument(xml::XMLDocument&& xmlDocum
                                                      ParseWarningSink& warningSink,
                                                      SVGParser::Options options,
                                                      SVGDocument::Settings settings) noexcept {
+  const bool usesBuiltInImageParser = !settings.svgParseCallback;
+  settings = PrepareDocumentSettings(options, std::move(settings));
   xmlDocument.setSourceEditTreeLimits(options.maximumTreeNodes, options.maximumTreeDepth);
+  const ProcessingMode processingMode = settings.processingMode;
   SVGParserContext context(std::string_view(), warningSink, options);
   SVGParserImpl parser(context, xmlDocument.sharedRegistry(), std::move(settings));
-  if (auto error = parser.walkChildren(std::nullopt, xmlDocument.root(), 0)) {
+  parser.setKeepWhitespaceDataNodes(true);
+  if (auto error = parser.convertTree(xmlDocument.root())) {
     return std::move(error.value());
   }
 
-  if (auto maybeDocument = parser.document()) {
-    ForgetParsedIdEdits(*xmlDocument.sharedRegistry());
+  if (auto maybeDocument = parser.finishDocument()) {
+    Registry& registry = *xmlDocument.sharedRegistry();
+    ForgetParsedIdEdits(registry);
+    if (usesBuiltInImageParser) {
+      registry.ctx().get<components::ResourceManagerContext>().markSvgParseCallbackBuiltIn();
+    }
+    RunScripts(*maybeDocument, context, processingMode, warningSink);
     return std::move(maybeDocument.value());
   } else {
     ParseDiagnostic err;

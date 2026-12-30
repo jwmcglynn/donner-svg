@@ -65,6 +65,7 @@
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/resources/UrlLoader.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
@@ -2770,8 +2771,6 @@ TEST(RendererPublicApiTest, ExternalUseAnimatedInheritedPaintRetainsHostUrlOwner
   std::ignore = RenderPublicDocument(fixture.document);
   ASSERT_TRUE(*fixture.child);
   SVGDocument child = SVGDocument::CreateFromHandle(*fixture.child);
-  const std::string hostSource(fixture.document.source());
-  const std::string childSource(child.source());
   const auto inherited = RenderInlineDocument(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="8">
         <rect width="8" height="8" fill="red"/><rect x="8" width="8" height="8" fill="blue"/>
@@ -2794,8 +2793,6 @@ TEST(RendererPublicApiTest, ExternalUseAnimatedInheritedPaintRetainsHostUrlOwner
   editor::tests::CompareBitmapToBitmap(RenderPublicDocument(fixture.document), inherited,
                                        "external-paint-owner-restart",
                                        editor::tests::PixelmatchIdentityParams());
-  EXPECT_EQ(fixture.document.source(), hostSource);
-  EXPECT_EQ(child.source(), childSource);
   EXPECT_THAT(*fixture.requests, ElementsAre("external.svg"));
 }
 
@@ -2825,10 +2822,8 @@ TEST(RendererPublicApiTest, ExternalUseRepeatedFramesRestoreCachedChildAndSource
   EXPECT_THAT(*fixture.requests, ElementsAre("external.svg"));
   ASSERT_THAT(static_cast<bool>(*fixture.child), testing::IsTrue());
   SVGDocument child = SVGDocument::CreateFromHandle(*fixture.child);
-  EXPECT_EQ(child.source(), resource);
   const auto canonical = RenderPublicDocument(child);
   EXPECT_THAT(PixelAt(canonical, 4, 4), test::Rgba(0, 255, 0, 255));
-  EXPECT_EQ(child.source(), resource);
 }
 
 TEST(RendererPublicApiTest, ExternalUseSnapshotReplayOwnsGradientAfterSourceDestruction) {
@@ -3725,12 +3720,10 @@ TEST(RendererPublicApiTest, ExternalUseCallerSelfHandlePreservesHostAndSiblings)
   ASSERT_FALSE(parsed.hasError());
   SVGDocument document = std::move(parsed.result());
   *alias = document.handle();
-  const auto source = document.source();
   for (int frame = 0; frame < 2; ++frame) {
     const auto snapshot = RenderPublicDocument(document);
     EXPECT_THAT(PixelAt(snapshot, 1, 1), test::Rgba(255, 0, 0, 255));
     EXPECT_THAT(PixelAt(snapshot, 5, 1), test::Rgba(0, 0, 255, 255));
-    EXPECT_EQ(document.source(), source);
   }
   EXPECT_THAT(*requests, ElementsAre("external.svg"));
   // The caller deliberately supplied an alias; remove its cache self-reference during teardown.
@@ -3780,13 +3773,11 @@ TEST(RendererPublicApiTest, ExternalUseCallerAncestorHandlePreservesHostAndSibli
   ASSERT_FALSE(parsed.hasError());
   SVGDocument document = std::move(parsed.result());
   *root = document.handle();
-  const auto source = document.source();
   for (int frame = 0; frame < 2; ++frame) {
     const auto snapshot = RenderPublicDocument(document);
     EXPECT_THAT(PixelAt(snapshot, 1, 1), test::Rgba(255, 0, 0, 255));
     EXPECT_THAT(PixelAt(snapshot, 5, 1), test::Rgba(0, 255, 0, 255));
     EXPECT_THAT(PixelAt(snapshot, 9, 1), test::Rgba(0, 0, 255, 255));
-    EXPECT_EQ(document.source(), source);
   }
   EXPECT_THAT(*requests, ElementsAre("external.svg", "external.svg"));
   // Break only the synthetic callback alias edges after verifying cache reuse across both frames.
@@ -6293,7 +6284,6 @@ TEST(RendererPublicApiTest, ExternalUseRelativeTextLayoutRestoresAcrossHostsAndF
   editor::tests::CompareBitmapToBitmap(actualCanonical, expectedCanonical,
                                        "external-use-relative-text-canonical",
                                        editor::tests::PixelmatchIdentityParams());
-  EXPECT_EQ(child.source(), resource);
 }
 
 TEST(RendererSurfaceBudgetTest, RejectsAggregateBytesAndSurfaceCountWithoutOvershoot) {
@@ -7234,6 +7224,42 @@ TEST(RendererPublicApiTest, TextPathGeometryQueryRecoversAfterPriorWorkExhaustio
   EXPECT_THAT(engine.computedGlyphPaths(text->unsafeEntityHandle()),
               testing::ElementsAre(testing::Property(&Path::empty, false)));
   EXPECT_FALSE(family->securityStats().textPathMeasurementWorkRejected);
+}
+
+/// A limit on the work for one path removes the text of that path and nothing else.
+TEST(RendererPublicApiTest, RefusedTextPathIsNotedOnItsOwnRuns) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="64"
+        font-family="Public Sans" font-size="24">
+        <defs><path id="p" d="M8 40 C8 0 120 0 120 40"/></defs>
+        <text id="t">A<textPath href="#p" method="stretch">B<tspan>C</tspan></textPath>D</text>
+      </svg>)svg");
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.textPathMeasurementWorkUnits = 2;
+  document.registry().ctx().get<components::DocumentResourceFamilyContext>().budget =
+      std::make_shared<components::DocumentResourceFamilyBudget>(limits);
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, false, warnings);
+  ASSERT_FALSE(warnings.hasWarnings());
+  const EntityHandle text = document.querySelector("#t")->unsafeEntityHandle();
+
+  const auto& geometry =
+      document.registry().ctx().get<TextEngine>().ensureComputedTextGeometryComponent(text);
+
+  EXPECT_THAT(geometry.layoutRefused, testing::IsFalse());
+  const auto& spans = text.get<components::ComputedTextComponent>().spans;
+  ASSERT_THAT(geometry.runs, testing::SizeIs(spans.size()));
+  std::vector<std::pair<std::string, bool>> refusedByText;
+  for (std::size_t i = 0; i < spans.size(); ++i) {
+    if (spans[i].end > spans[i].start) {
+      refusedByText.emplace_back(
+          std::string(spans[i].text.data() + spans[i].start, spans[i].end - spans[i].start),
+          geometry.runs[i].refused);
+    }
+  }
+  EXPECT_THAT(refusedByText, ElementsAre(testing::Pair("A", false), testing::Pair("B", true),
+                                         testing::Pair("C", true), testing::Pair("D", false)));
 }
 
 TEST(RendererPublicApiTest, GroupBoundsQuerySharesTextPathWorkAcrossRoots) {
@@ -8607,27 +8633,31 @@ TEST(RendererPublicApiTest, SourceInsertedUnsupportedWrappersDoNotPaint) {
         "height='12' fill='red'/></unsupported>",
         "<other:g id='u'><rect id='inner' width='16' height='12' fill='red'/></other:g>"}) {
     SCOPED_TRACE(replacement);
-    SVGDocument document = ParseDocument(R"svg(
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    source::SourceView view = std::move(source::SourceView::Open(R"svg(
         <svg xmlns="http://www.w3.org/2000/svg" xmlns:other="http://example.test/other" width="16" height="12">
           <rect width="16" height="12" fill="green"/>
           <g id="host"><rect id="old"/></g>
         </svg>
-      )svg");
+      )svg",
+                                                                 warnings)
+                                            .result());
+    SVGDocument& document = view.document();
     SVGDocument expected = ParseDocument(R"svg(
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="12">
           <rect width="16" height="12" fill="green"/>
         </svg>
       )svg");
     constexpr std::string_view oldChild = R"(<rect id="old"/>)";
-    const size_t editStart = document.source().find(oldChild);
+    const size_t editStart = view.sourceText().find(oldChild);
     ASSERT_THAT(editStart, testing::Ne(std::string_view::npos));
-    const auto result = document.applySourceEdit(xml::XMLEditIntent{
-        .range = SourceRange{FileOffset::Offset(editStart),
-                             FileOffset::Offset(editStart + oldChild.size())},
-        .replacement = replacement,
-        .sourceVersion = document.sourceVersion(),
+    const source::SourceEditResult result = view.applyEdit(source::SourceEdit{
+        .start = editStart,
+        .end = editStart + oldChild.size(),
+        .replacement = std::string(replacement),
+        .expectedVersion = view.sourceVersion(),
     });
-    ASSERT_THAT(result.applied, testing::IsTrue());
+    ASSERT_THAT(result.accepted, testing::IsTrue());
     ASSERT_THAT(result.diagnostic, testing::Eq(std::nullopt));
     ASSERT_THAT(document.querySelector("#u"), testing::Ne(std::nullopt));
     EXPECT_THAT(document.querySelector("#u")->type(), testing::Eq(ElementType::Unknown));
@@ -8807,20 +8837,25 @@ TEST(RendererPublicApiTest, ForeignGradientStopIsExcludedAfterNamespaceEdit) {
 }
 
 TEST(RendererPublicApiTest, NamespaceSourceValueEditUpdatesMembership) {
-  SVGDocument document = ParseDocument(
-      "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='12'>"
-      "<g id='target' xmlns='http://www.w3.org/2000/svg'><rect width='16' height='12' "
-      "fill='green'/></g></svg>");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView view = std::move(
+      source::SourceView::Open(
+          "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='12'>"
+          "<g id='target' xmlns='http://www.w3.org/2000/svg'><rect width='16' height='12' "
+          "fill='green'/></g></svg>",
+          warnings)
+          .result());
+  SVGDocument& document = view.document();
   const std::string_view declaration = "http://www.w3.org/2000/svg";
-  const size_t offset = document.source().rfind(declaration);
+  const size_t offset = view.sourceText().rfind(declaration);
   ASSERT_THAT(offset, testing::Ne(std::string_view::npos));
-  const auto result = document.applySourceEdit(xml::XMLEditIntent{
-      .range =
-          SourceRange{FileOffset::Offset(offset), FileOffset::Offset(offset + declaration.size())},
+  const source::SourceEditResult result = view.applyEdit(source::SourceEdit{
+      .start = offset,
+      .end = offset + declaration.size(),
       .replacement = "http://example.test/foreign",
-      .sourceVersion = document.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  ASSERT_THAT(result.applied, testing::IsTrue());
+  ASSERT_THAT(result.accepted, testing::IsTrue());
   ASSERT_THAT(result.diagnostic, testing::Eq(std::nullopt));
   EXPECT_THAT(document.querySelector("#target")->type(), testing::Eq(ElementType::Unknown));
   Renderer renderer;
@@ -8977,7 +9012,6 @@ TEST(RendererPublicApiTest, RebindingForeignRectangleBuildsRenderableGeometry) {
                                                    "http://www.w3.org/2000/svg");
   ASSERT_THAT(result.applied, testing::IsTrue());
   ASSERT_THAT(result.diagnostic, testing::Eq(std::nullopt));
-  EXPECT_THAT(result.scope, testing::Eq(xml::ReparseScope::AttributeValue));
   EXPECT_THAT(shape->type(), testing::Eq(ElementType::Rect));
   renderer.draw(document);
   SVGDocument expectedDocument = ParseDocument(
@@ -9015,46 +9049,47 @@ TEST(RendererPublicApiTest, IncrementallyBuiltElementsRenderLikeAFreshParse) {
     std::string_view name;
     std::string_view label;
     std::string source;
-    std::function<xml::ApplySourceEditResult(SVGDocument&)> edit;
-    xml::ReparseScope scope;
+    std::function<bool(source::SourceView&)> edit;
   };
   const std::vector<EditCase> cases = {
       {"namespace rebind", "incrementally_built_by_rebind",
        std::string(kHeader) + elements + "</svg>",
-       [](SVGDocument& document) {
-         return document.setElementAttribute(document.svgElement(),
-                                             xml::XMLQualifiedNameRef("xmlns", "x"),
-                                             "http://www.w3.org/2000/svg");
-       },
-       xml::ReparseScope::AttributeValue},
+       [](source::SourceView& view) {
+         return view.document()
+             .setElementAttribute(view.document().svgElement(),
+                                  xml::XMLQualifiedNameRef("xmlns", "x"),
+                                  "http://www.w3.org/2000/svg")
+             .applied;
+       }},
       {"source insertion", "incrementally_built_by_insertion",
        std::string(kHeader) + "<g id='host'><rect id='old'/></g></svg>",
-       [&unprefixed](SVGDocument& document) {
+       [&unprefixed](source::SourceView& view) {
          constexpr std::string_view kOld = "<rect id='old'/>";
-         const std::size_t start = document.source().find(kOld);
-         return document.applySourceEdit(xml::XMLEditIntent{
-             .range =
-                 SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + kOld.size())},
-             .replacement = unprefixed,
-             .sourceVersion = document.sourceVersion(),
-         });
-       },
-       xml::ReparseScope::ElementSubtree},
+         const std::size_t start = view.sourceText().find(kOld);
+         return view
+             .applyEdit(source::SourceEdit{
+                 .start = start,
+                 .end = start + kOld.size(),
+                 .replacement = unprefixed,
+                 .expectedVersion = view.sourceVersion(),
+             })
+             .accepted;
+       }},
   };
   for (const EditCase& editCase : cases) {
     SCOPED_TRACE(editCase.name);
-    SVGDocument document = ParseDocument(editCase.source);
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    source::SourceView view =
+        std::move(source::SourceView::Open(editCase.source, warnings).result());
+    SVGDocument& document = view.document();
     Renderer renderer;
     renderer.draw(document);
 
-    const xml::ApplySourceEditResult result = editCase.edit(document);
-    ASSERT_THAT(result.applied, testing::IsTrue());
-    ASSERT_THAT(result.diagnostic, testing::Eq(std::nullopt));
-    EXPECT_THAT(result.scope, testing::Eq(editCase.scope));
+    ASSERT_THAT(editCase.edit(view), testing::IsTrue());
 
     renderer.draw(document);
     const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
-    SVGDocument reparsed = ParseDocument(document.source());
+    SVGDocument reparsed = ParseDocument(view.sourceText());
     Renderer reparsedRenderer;
     reparsedRenderer.draw(reparsed);
     const RendererBitmap expected = NormalizeSnapshot(reparsedRenderer.takeSnapshot());

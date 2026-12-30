@@ -115,14 +115,13 @@ Released 2026-10-23. See [RELEASE_NOTES.md](../RELEASE_NOTES.md) for the full no
 ### Structured Editing
 
 - **Structured editing API** (#598): `SVGDocument::setElementAttribute`, `insertElement`,
-  `removeElement`, and `setElementTextContent` return an `ApplySourceEditResult` whose
-  `XMLMutation` stream drives incremental re-render through the ECS
+  `removeElement`, and `setElementTextContent` return an `ApplySourceEditResult` and drive
+  incremental re-render through the ECS
   (`donner/svg/tests/SVGInvalidation_tests.cc`).
-- **Partial re-parsing** (#598): `XMLIncrementalParser` and `XMLDocument::applySourceEdit` reparse
-  the smallest affected scope (an attribute value, opening tag, text node, or element subtree)
-  and splice the result into the live document.
+- **Partial re-parsing** (#598): `SourceView::applyEdit` reparses a bounded run of siblings around
+  the changed text and splices the result into the live document.
 - **Reverse serialization** (#598): Canvas and DOM operations emit byte-level `XMLSourceDelta`s
-  through `XMLSourceStore`, and `DocumentSyncController::mirrorSourceDeltas` replays them into the
+  through `SourceView`, and `DocumentSyncController::mirrorSourceDeltas` replays them into the
   source pane in place, preserving the surrounding text and formatting. See
   [structured_source_editing](structured_source_editing.md).
 - **Invalid-region tolerance** (#531): `DocumentSyncController::syncParseErrorMarkers` surfaces
@@ -225,8 +224,8 @@ The editor's composited canvas shipped in v0.8. Remaining:
 
 ### Interactivity
 
-Donner answers hit-testing queries and accepts host-delivered events; it runs no event loop and
-executes no scripts. Available today:
+Donner answers hit-testing queries and accepts host-delivered events; it runs no event loop.
+Builds with the `scripting` setting run the scripts of a document. Available today:
 
 - `DonnerController::findIntersecting` and `findAllIntersecting` return the topmost or every
   painted element at a document-space point. `HitTestMode::SvgPointerEvents` (the default) honors
@@ -247,7 +246,7 @@ Remaining:
       intersecting a rectangle and for an element's world bounds.
 - [ ] `pointer-events` hit testing for text, images, and clipped content
       ([#1233](https://github.com/jwmcglynn/donner/issues/1233)).
-- [ ] `cursor` base URL resolution, loading, and platform mapping
+- [x] `cursor` base URL resolution, loading, and platform mapping
       ([#1234](https://github.com/jwmcglynn/donner/issues/1234)).
 - [ ] `<use>` instance interaction in the editor
       ([#1942](https://github.com/jwmcglynn/donner/issues/1942)).
@@ -346,14 +345,15 @@ Conformance under v0.5).
 
 Open feature gaps on the v1.0 milestone:
 
-- [ ] `svgView()` and media fragments
+- [x] `<view>` element and `#svgView(...)` fragment navigation
       ([#1236](https://github.com/jwmcglynn/donner/issues/1236)).
+- [ ] Media fragments (`#xywh=`, `#t=`).
 - [ ] `<foreignObject>` ([#1237](https://github.com/jwmcglynn/donner/issues/1237)).
 - [ ] A typed cascade and documented backend policy for the rendering hints
       ([#1235](https://github.com/jwmcglynn/donner/issues/1235)).
 - [x] Filters on the root `<svg>` element, and an evaluation of `backdrop-filter`
       ([#1252](https://github.com/jwmcglynn/donner/issues/1252)).
-- [ ] A settled contract for the at-risk SVG 2 `vector-effect` values
+- [x] A settled contract for the at-risk SVG 2 `vector-effect` values
       ([#1232](https://github.com/jwmcglynn/donner/issues/1232)).
 - [x] Clip silhouettes for bitmap-only glyphs
       ([#1231](https://github.com/jwmcglynn/donner/issues/1231)).

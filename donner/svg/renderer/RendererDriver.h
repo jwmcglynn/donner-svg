@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/css/MediaEnvironment.h"
 #include "donner/svg/components/FontResourceGraph.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
@@ -28,6 +29,7 @@ namespace donner::svg {
 class SVGDocument;
 namespace components {
 class StyleResourceBudget;
+struct ComputedPatternComponent;
 struct ComputedStyleComponent;
 struct LoadedImageComponent;
 struct LoadedSVGImageComponent;
@@ -117,6 +119,12 @@ public:
   /// @param maximumCommands Commands accepted before the document is over the limit.
   void setMaximumSnapshotCommandsForTesting(std::size_t maximumCommands) {
     maximumSnapshotCommands_ = maximumCommands;
+  }
+
+  /// Override the bytes of text decorations that a captured snapshot may hold for unit tests.
+  /// @param maximumBytes Bytes accepted before the document is over the limit.
+  void setMaximumSnapshotDecorationBytesForTesting(std::size_t maximumBytes) {
+    maximumSnapshotDecorationBytes_ = maximumBytes;
   }
 
   /**
@@ -701,6 +709,12 @@ private:
   bool drawPatternWindow(RenderingInstanceView& view, Registry& registry,
                          const components::RenderingInstanceComponent& instance,
                          const PlacedPatternTile& tile, const Transform2d& rasterFromTile);
+  /// Returns whether \p pattern has a tile with an area, and records a refusal if the size of the
+  /// tile was lost, see \ref recordLostContent.
+  bool admitPatternTile(const components::ComputedPatternComponent& pattern);
+  /// Tells the renderer that a pattern cannot be placed, or that a text is not drawn, so a mask
+  /// that lost it hides its content.
+  void recordLostContent();
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.
   struct PaintBounds {
     Box2d box;      ///< The bounds.
@@ -723,15 +737,46 @@ private:
                      const components::PaintResolvedReference& ref, bool forStroke,
                      std::optional<std::uint64_t> spanSlot);
 
+  /// Which patterns of an instance with text something shows.
+  struct ShownTextPatterns {
+    /// Index in \ref shown of the first of the `spanPatternPaints`. Those of the fill and of the
+    /// stroke of the instance come before it.
+    static constexpr std::size_t kFirstSpan = 2;
+    std::uint64_t slotBase = 0;  ///< Span pattern slot of the first of the `spanPatternPaints`.
+    std::vector<bool> shown;     ///< Whether something shows each pattern.
+
+    /// The index in \ref shown of the pattern of a fill or stroke in span pattern slot \p slot, or
+    /// without a slot if \p isOwn. Returns nullopt if the instance does not have the pattern.
+    std::optional<std::size_t> indexOf(bool forStroke, const std::optional<std::uint64_t>& slot,
+                                       bool isOwn) const;
+  };
+  /// Finds the patterns that the glyphs, the decorations and the filter of \p instance show.
+  /// Returns nullopt if it has no text or no pattern.
+  std::optional<ShownTextPatterns> shownTextPatterns(
+      Registry& registry, const components::RenderingInstanceComponent& instance, bool drawsElement,
+      const std::function<bool()>& shouldCancel);
+  /// Records lost content if a glyph or decoration of \p text, which is drawn now, shows a pattern
+  /// that is not among \p rendered, or if a limit removed a decoration of a visible span. A pattern
+  /// is missing if the instance does not have it, or if the text was prepared with other styles
+  /// when the tiles were rendered.
+  void recordLostTextContent(const PaintParams& paint,
+                             const components::ComputedTextComponent& text,
+                             const TextParams& params,
+                             const std::optional<ShownTextPatterns>& rendered);
+
   /**
    * Render the pattern tiles \p instance paints with before its draw: those of its own fill and
-   * stroke, and, when \p drawsElement, those of its text spans' own patterns. When the element is
-   * not drawn the span pattern content is skipped instead, so the view stays in step with the
-   * instances and no span tile is left staged for a later draw.
+   * stroke, unless its content stages them, and those of its text spans' own patterns. A pattern
+   * that nothing in a shape or a text shows is skipped instead, so the view stays in step with the
+   * instances and no tile is left staged for a later draw.
+   *
+   * @param shouldCancel Polled while a text is prepared.
+   * @return The patterns that the text of \p instance shows, for \ref drawElementContent.
    */
-  void renderPaintPatterns(RenderingInstanceView& view, Registry& registry,
-                           const components::RenderingInstanceComponent& instance,
-                           bool drawsElement);
+  std::optional<ShownTextPatterns> renderPaintPatterns(
+      RenderingInstanceView& view, Registry& registry,
+      const components::RenderingInstanceComponent& instance, bool drawsElement,
+      const std::function<bool()>& shouldCancel = {});
 
   /// Skip the tile content of the pattern \p ref names when it lies ahead of \p instance.
   void skipPatternContent(RenderingInstanceView& view, Registry& registry,
@@ -783,6 +828,7 @@ private:
   void drawElementContent(RenderingInstanceView& view, Registry& registry,
                           const components::RenderingInstanceComponent& instance, Entity entity,
                           const components::ComputedStyleComponent& style, const PaintParams& paint,
+                          const std::optional<ShownTextPatterns>& textPatterns,
                           const std::function<bool()>& shouldCancel = {});
   /// Draw the SVG document an `<image>` references into its viewport.
   void drawElementSvgImage(Registry& registry,
@@ -805,10 +851,11 @@ private:
                        const components::RenderingInstanceComponent& instance,
                        const components::ComputedStyleComponent& style, Registry& hostRegistry,
                        Entity hostEntity);
-  /// Draw a whole sub-document into @p viewportBounds. The referencing element's own opacity is
-  /// applied by its caller's layer, not here.
-  void drawSubDocument(SVGDocument& subDocument, const Box2d& viewportBounds,
-                       const PreserveAspectRatio& aspectRatio,
+  /// Draw a whole sub-document into @p viewportBounds, with its media queries evaluated against
+  /// @p mediaSettings. The referencing element's own opacity is applied by its caller's layer, not
+  /// here.
+  void drawSubDocument(SVGDocument& subDocument, const css::MediaSettings& mediaSettings,
+                       const Box2d& viewportBounds, const PreserveAspectRatio& aspectRatio,
                        const Transform2d& parentAbsoluteTransform, Registry& hostRegistry,
                        Entity hostEntity);
   void drawAdmittedSubDocument(SVGDocument& subDocument, const Box2d& viewportBounds,
@@ -1055,6 +1102,7 @@ private:
   RendererTextMaterializationBudget ownedClipGeometryCopyBudget_{kClipGeometryCopyLimits};
   RendererTextMaterializationBudget* clipGeometryCopyBudget_ = &ownedClipGeometryCopyBudget_;
   std::size_t maximumSnapshotCommands_ = RenderSnapshot::kMaximumCommandCount;
+  std::size_t maximumSnapshotDecorationBytes_ = RenderSnapshot::kMaximumCapturedDecorationBytes;
   SecurityStats* securityStats_ = nullptr;
   class DeferredWarnings;
   class UsageBeforeCapture;

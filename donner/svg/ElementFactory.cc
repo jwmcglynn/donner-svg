@@ -70,7 +70,7 @@ ElementCreator ElementFactory::FindCreator(std::string_view tagName,
 }
 
 bool ElementFactory::IsOmittedElement(const SVGElement& element) {
-  const EntityHandle handle = element.entityHandle();
+  const EntityHandle handle = element.unsafeEntityHandle();
   const auto& type = handle.get<components::ElementTypeComponent>();
   if (type.parsedType() != ElementType::Unknown || !type.inSvgNamespace()) {
     return false;

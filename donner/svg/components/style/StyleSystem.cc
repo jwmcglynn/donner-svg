@@ -26,9 +26,9 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLQualifiedName.h"
-#include "donner/base/xml/XMLSourceStore.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
@@ -129,11 +129,11 @@ double ComputedRootFontSize(const Registry& registry, Entity entity,
   return FontMetrics().rootFontSize;
 }
 
-/// Whether \p stylesheet has author rules that map to the document source, applied or not.
-bool IsSourceMappedAuthorStylesheet(const Registry& registry, Entity entity,
-                                    const StylesheetComponent& stylesheet) {
+/// Whether \p stylesheet is a `<style>` element with CSS, applied or not.
+bool IsStyleElementWithCss(const Registry& registry, Entity entity,
+                           const StylesheetComponent& stylesheet) {
   return HasSvgNamespace(registry, entity) && stylesheet.isCssType() &&
-         !stylesheet.isUserAgentStylesheet && !stylesheet.sourceMap.empty();
+         !stylesheet.isUserAgentStylesheet;
 }
 
 css::Specificity CascadeSpecificity(css::Specificity specificity, bool userAgent) {
@@ -661,6 +661,29 @@ void ApplyUserAgentRootColor(const Registry& registry, Entity treeEntity,
   if (!properties.color.isSpecified() || properties.color.specificity <= priority) {
     properties.color.set(css::Color(uaRootColor->color), priority);
   }
+}
+
+/// Replaces the system colors that an element declares by their color in its color scheme.
+/// @param parent Style that the element inherits from, or null for the root.
+/// @return The used color scheme of the element.
+css::ColorScheme ResolveElementSystemColors(const Registry& registry,
+                                            const ComputedStyleComponent* parent,
+                                            PropertyRegistry& properties) {
+  const PropertyRegistry* parentProperties = parent ? parent->properties() : nullptr;
+  if (parentProperties) {
+    properties.colorScheme.inherit(parentProperties->colorScheme);
+  }
+  const css::ColorScheme scheme = StyleSystem::usedColorScheme(registry, properties);
+  // SPEC: CSS Color 4, section 3.2: the initial value of `color` is `CanvasText`. The initial value
+  // of the property is its light color, so only a dark color scheme needs a value here.
+  const PropertyState colorState = properties.color.state;
+  const bool isInitial = colorState == PropertyState::ExplicitInitial ||
+                         (!parentProperties && colorState != PropertyState::Set);
+  if (isInitial && scheme == css::ColorScheme::Dark) {
+    properties.color.substitute(css::Color(css::SystemColor::CanvasText));
+  }
+  properties.resolveSystemColors(scheme);
+  return scheme;
 }
 
 bool ExternalPaintOrigin(PropertyState local, bool root, const ComputedStyleComponent* parent,
@@ -2898,6 +2921,8 @@ bool HasBoundedStagedValue(const std::optional<T>& value) {
     return !value->value.hasMathExpr();
   } else if constexpr (std::is_same_v<T, StrokeDasharray>) {
     return std::ranges::none_of(*value, [](const Lengthd& item) { return item.hasMathExpr(); });
+  } else if constexpr (std::is_same_v<T, SupportedColorSchemes>) {
+    return value->names == nullptr;
   } else {
     return std::is_trivially_copyable_v<T>;
   }
@@ -4252,6 +4277,17 @@ bool StyleSystem::beginComputeProperties(const Registry& registry, Entity entity
   return true;
 }
 
+css::ColorScheme StyleSystem::usedColorScheme(const Registry& registry,
+                                              const PropertyRegistry& style) {
+  const SupportedColorSchemes* schemes = style.colorScheme.getStoredValue();
+  if (!schemes) {
+    return css::ColorScheme::Light;
+  }
+  const auto* document = registry.ctx().find<SVGDocumentContext>();
+  return schemes->usedScheme(document ? document->mediaSettings.colorScheme
+                                      : css::ColorScheme::Light);
+}
+
 void StyleSystem::finishComputeProperties(const Registry& registry, PendingStyleFrame& frame,
                                           CascadePass& pass, ParseWarningSink& early,
                                           ParseWarningSink& late, SerialCascade* serial,
@@ -4288,9 +4324,11 @@ void StyleSystem::finishComputeProperties(const Registry& registry, PendingStyle
       registry, animationBudget, dataEntity, cacheState.parentStyle, properties, styleBudget, late);
   ApplySymbolInstanceDisplay(handle, dataEntity, properties);
   properties.resolveElementColors(late);
+  const css::ColorScheme colorScheme =
+      ResolveElementSystemColors(registry, cacheState.parentStyle, properties);
   const bool inheritPaint = CanInheritPaint(registry, parent, occurrence);
   ApplyPaintAnimationStyles(registry, animationBudget, dataEntity, cacheState.parentStyle,
-                            inheritPaint, properties);
+                            inheritPaint, colorScheme, properties);
   const PropertyState fillState = properties.fill.state;
   const PropertyState strokeState = properties.stroke.state;
 
@@ -4950,7 +4988,7 @@ struct StylesheetSourceIndexEntry {
 };
 
 struct StylesheetSourceIndexCache {
-  std::weak_ptr<xml::XMLSourceStore> source;
+  const void* observer = nullptr;
   std::uint64_t sourceVersion = 0;
   std::unordered_map<Entity, StylesheetSourceIndexEntry> entries;
   std::size_t retainedBytes = 0;
@@ -4967,9 +5005,9 @@ struct StylesheetSourceIndexCache {
     }
   }
 
-  void reset(const std::shared_ptr<xml::XMLSourceStore>& newSource, std::uint64_t newSourceVersion,
+  void reset(const void* newObserver, std::uint64_t newSourceVersion,
              std::size_t newMaximumRetainedBytes) {
-    source = newSource;
+    observer = newObserver;
     sourceVersion = newSourceVersion;
     entries.clear();
     retainedBytes = 0;
@@ -5057,24 +5095,17 @@ StylesheetSourceIndexCache& SourceIndexCache() {
   return cache;
 }
 
-const xml::XMLDecodedTextSourceMap* MapForStylesheet(Registry& registry, Entity entity,
-                                                     const StylesheetComponent& sheet,
-                                                     StylesheetSourceMapMode mode) {
-  const auto* document = registry.ctx().find<xml::components::XMLDocumentContext>();
-  if (!document || !document->sourceStoreHolder->store) {
-    return nullptr;
-  }
-  const auto& source = document->sourceStoreHolder->store;
+const xml::XMLDecodedTextSourceMap* MapForStylesheetWithObserver(
+    Registry& registry, Entity entity, const StylesheetComponent& sheet,
+    StylesheetSourceMapMode mode, const donner::components::TreeObserver& observer) {
   auto& cache = SourceIndexCache();
-  const auto version = source->sourceVersion();
-  const std::size_t maximumRetainedBytes = std::min(kMaximumStylesheetSourceIndexRetainedBytes,
-                                                    source->resourceLimits().maximumSourceSize);
-  if (cache.source.lock() != source || cache.sourceVersion != version) {
-    cache.reset(source, version, maximumRetainedBytes);
-  } else if (cache.maximumRetainedBytes != maximumRetainedBytes) {
-    cache.reset(source, version, maximumRetainedBytes);
+  const auto version = observer.sourceVersion();
+  const std::size_t maximumRetainedBytes =
+      std::min(kMaximumStylesheetSourceIndexRetainedBytes, observer.maximumSourceSize());
+  if (cache.observer != &observer || cache.sourceVersion != version ||
+      cache.maximumRetainedBytes != maximumRetainedBytes) {
+    cache.reset(&observer, version, maximumRetainedBytes);
   }
-
   const auto build = [&]() {
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
     return node ? node->decodedTextSourceMap(sheet.text) : std::nullopt;
@@ -5082,10 +5113,16 @@ const xml::XMLDecodedTextSourceMap* MapForStylesheet(Registry& registry, Entity 
   return cache.get(entity, sheet.contentRevision(), mode, build);
 }
 
-bool HasCurrentSourceProjection(const Registry& registry) {
-  const auto* document = registry.ctx().find<xml::components::XMLDocumentContext>();
-  return document && document->sourceStoreHolder->store &&
-         !document->sourceRequiresDocumentReparse && document->unreparsedSpans.empty();
+const xml::XMLDecodedTextSourceMap* MapForStylesheet(Registry& registry, Entity entity,
+                                                     const StylesheetComponent& sheet,
+                                                     StylesheetSourceMapMode mode) {
+  const auto* treeCtx = registry.ctx().find<donner::components::TreeMutationContext>();
+  const std::shared_ptr<donner::components::TreeObserver> observer =
+      treeCtx != nullptr ? treeCtx->currentObserver() : nullptr;
+  if (observer == nullptr) {
+    return nullptr;
+  }
+  return MapForStylesheetWithObserver(registry, entity, sheet, mode, *observer);
 }
 
 std::optional<SourceRange> MapEmbeddedStylesheetRange(Registry& registry, Entity stylesheetEntity,
@@ -5100,8 +5137,10 @@ std::optional<SourceRange> MapEmbeddedStylesheetRange(Registry& registry, Entity
   if (!start || !end || *end < *start || *end > sheet->text.size()) {
     return std::nullopt;
   }
-  const auto* mapping = MapForStylesheet(registry, stylesheetEntity, *sheet, mode);
-  return mapping ? mapping->mapRange(cssRange) : std::nullopt;
+  if (const auto* mapping = MapForStylesheet(registry, stylesheetEntity, *sheet, mode)) {
+    return mapping->mapRange(cssRange);
+  }
+  return FindStylesheetPositions(registry, stylesheetEntity, *sheet).mapToDocumentSource(cssRange);
 }
 
 std::optional<SourceRange> MapCustomPropertyWinner(Registry& registry,
@@ -5161,7 +5200,7 @@ bool BuildCustomPropertyQueryEntries(std::span<const std::string_view> names,
 CustomPropertyQueryStatus PrepareCustomPropertyQueryEntries(
     EntityHandle handle, std::span<CustomPropertyQueryEntry> entries,
     CustomPropertyProvenanceWork& work) {
-  if (!handle || !HasCurrentSourceProjection(*handle.registry())) {
+  if (!handle) {
     return CustomPropertyQueryStatus::Unavailable;
   }
   Registry& registry = *handle.registry();
@@ -5344,7 +5383,7 @@ std::uint64_t StyleSystem::InlineStyleSourceMapProbesForTesting() {
 
 std::optional<SourceRange> StyleSystem::mapStylesheetSourceRange(
     Registry& registry, Entity stylesheetEntity, const SourceRange& cssRange) const {
-  if (!HasCurrentSourceProjection(registry) || !registry.valid(stylesheetEntity)) {
+  if (!registry.valid(stylesheetEntity)) {
     return std::nullopt;
   }
   return MapEmbeddedStylesheetRange(registry, stylesheetEntity, cssRange,
@@ -5353,7 +5392,7 @@ std::optional<SourceRange> StyleSystem::mapStylesheetSourceRange(
 
 std::optional<bool> StyleSystem::preparedCustomPropertyHasValue(EntityHandle handle,
                                                                 std::string_view name) {
-  if (!handle || !HasCurrentSourceProjection(*handle.registry())) {
+  if (!handle) {
     return std::nullopt;
   }
   const auto* budget = handle.registry()->ctx().find<StyleResourceBudget>();
@@ -5415,12 +5454,13 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
     Registry& registry, std::size_t documentSourceOffset) const {
   for (auto view = registry.view<StylesheetComponent>(); auto stylesheetEntity : view) {
     const auto& stylesheet = view.get<StylesheetComponent>(stylesheetEntity);
-    if (!IsSourceMappedAuthorStylesheet(registry, stylesheetEntity, stylesheet)) {
+    if (!IsStyleElementWithCss(registry, stylesheetEntity, stylesheet)) {
       continue;
     }
 
-    std::optional<std::size_t> localOffset =
-        stylesheet.sourceMap.mapToLocalCssOffset(documentSourceOffset);
+    const StylesheetSourceMap positions =
+        FindStylesheetPositions(registry, stylesheetEntity, stylesheet);
+    std::optional<std::size_t> localOffset = positions.mapToLocalCssOffset(documentSourceOffset);
     if (!localOffset.has_value()) {
       continue;
     }
@@ -5433,9 +5473,9 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
       }
 
       std::optional<SourceRange> ruleSourceRange =
-          stylesheet.sourceMap.mapToDocumentSource(rule.ruleSourceRange);
+          positions.mapToDocumentSource(rule.ruleSourceRange);
       std::optional<SourceRange> selectorSourceRange =
-          stylesheet.sourceMap.mapToDocumentSource(rule.selectorSourceRange);
+          positions.mapToDocumentSource(rule.selectorSourceRange);
       if (!ruleSourceRange.has_value() || !selectorSourceRange.has_value()) {
         continue;
       }
@@ -5454,8 +5494,8 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
         }
 
         result.selectorEntryIndex = selectorEntryIndex;
-        if (std::optional<SourceRange> entrySourceRange = stylesheet.sourceMap.mapToDocumentSource(
-                rule.selectorEntrySourceRanges[selectorEntryIndex])) {
+        if (std::optional<SourceRange> entrySourceRange =
+                positions.mapToDocumentSource(rule.selectorEntrySourceRanges[selectorEntryIndex])) {
           result.selectorSourceRange = *entrySourceRange;
         }
         break;
@@ -5631,6 +5671,19 @@ void CopyAllowedPseudoProperty(const Prop& src, const Prop& base, Prop& dst, boo
   }
   dst = resolved;
   anySet = anySet || resolved.isSpecified();
+}
+
+/// Replaces the system colors of a pseudo-element by their color in the color scheme of its
+/// element. `color-scheme` itself does not apply to `::first-line` and `::first-letter`.
+/// @param source Declarations of the pseudo-element.
+/// @param base Computed style that the pseudo-element inherits from.
+/// @param filtered Values that apply to the pseudo-element.
+void ResolvePseudoSystemColors(const Registry& registry, const PropertyRegistry& source,
+                               const PropertyRegistry& base, PropertyRegistry& filtered) {
+  if (source.color.state == PropertyState::ExplicitInitial && filtered.color.isSpecified()) {
+    filtered.color.value = css::Color(css::SystemColor::CanvasText);
+  }
+  filtered.resolveSystemColors(StyleSystem::usedColorScheme(registry, base));
 }
 
 PropertyRegistry BuildEffectivePseudoFontProperties(const PropertyRegistry& base,
@@ -5985,6 +6038,7 @@ std::shared_ptr<const PropertyRegistry> FilterAllowedTextPseudoProperties(
     *outRawFiltered = MakeRetainedPseudoProperties(styleBudget, std::move(preVarRaw));
   }
   if (anySet) {
+    ResolvePseudoSystemColors(registry, raw, base, filtered);
     ResolvePseudoRelativeFontProperties(registry, entity, base, filtered);
   }
   return MakeRetainedPseudoProperties(styleBudget, std::move(filtered));
@@ -6933,6 +6987,7 @@ void ApplyRawPseudoLayerToOccurrence(
   if (!anySet) {
     return;
   }
+  ResolvePseudoSystemColors(registry, activeLayer, resolveBase, filtered);
   if (needsFontContext) {
     ResolvePseudoRelativeFontProperties(registry, resolveEntity, resolveBase, filtered,
                                         metricsResolver);

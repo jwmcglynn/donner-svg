@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -22,6 +23,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/css/FontFace.h"
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
@@ -30,10 +32,13 @@
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
+#include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
@@ -469,9 +474,8 @@ TEST(SVGTextElementPublicApiTests, VerticalTextPathLengthMatchesStraightTextAdva
       ASSERT_THAT(advance, testing::Gt(0.0));
       EXPECT_THAT(onPath.getComputedTextLength(), testing::DoubleNear(advance, 1e-6));
       EXPECT_THAT(onPath.getSubStringLength(0, 1), Optional(testing::DoubleNear(advance, 1e-6)));
-      const Vector2d start = ValueOrTestFailure(onPath.getStartPositionOfChar(0));
-      EXPECT_THAT(onPath.getEndPositionOfChar(0),
-                  Optional(Vector2Near(start.x, start.y + advance)));
+      EXPECT_THAT(onPath.getStartPositionOfChar(0), Optional(Vector2Near(40.0, 10.0)));
+      EXPECT_THAT(onPath.getEndPositionOfChar(0), Optional(Vector2Near(40.0, 10.0 + advance)));
     }
   }
 }
@@ -512,6 +516,39 @@ TEST(SVGTextElementPublicApiTests, PathEndpointIncludesAuthoredRotationInBothWri
       const Vector2d start = ValueOrTestFailure(text.getStartPositionOfChar(0));
       EXPECT_THAT(text.getEndPositionOfChar(0),
                   Optional(Vector2Near(start.x - 12.0, start.y + 16.0)));
+    }
+  }
+}
+
+TEST(SVGTextElementPublicApiTests, VerticalCharacterPositionsStayOnTheTextPosition) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Without baseline properties, the alignment point of the first character is the text position.
+  // Each later character starts where the previous one ends, on the same vertical line.
+  struct Case {
+    std::string_view style;
+    double direction = 1.0;  ///< 1 if the line goes down, -1 if it goes up.
+  };
+  for (const Case& c : {Case{"writing-mode:vertical-rl;text-orientation:upright"},
+                        Case{"writing-mode:vertical-lr;text-orientation:upright"},
+                        Case{"writing-mode:vertical-rl;text-orientation:mixed"},
+                        Case{"writing-mode:vertical-lr;text-orientation:mixed"},
+                        Case{"writing-mode:sideways-rl"}, Case{"writing-mode:sideways-lr", -1.0}}) {
+    SCOPED_TRACE(c.style);
+    SVGDocument document = instantiateSubtree(
+        "<text id='t' x='100' y='50' font-size='20' style='" + std::string(c.style) +
+        "'>H<tspan style='text-orientation:upright'>H</tspan>H</text>");
+    auto element = document.querySelector("#t");
+    ASSERT_THAT(element, Optional(testing::_));
+    const auto text = element->cast<SVGTextElement>();
+    ASSERT_THAT(text.getNumberOfChars(), Eq(3));
+    double y = 50.0;
+    for (std::size_t index = 0; index < 3; ++index) {
+      SCOPED_TRACE(index);
+      const double advance = ValueOrTestFailure(text.getSubStringLength(index, 1));
+      ASSERT_THAT(advance, testing::Gt(0.0));
+      EXPECT_THAT(text.getStartPositionOfChar(index), Optional(Vector2Near(100.0, y)));
+      y += c.direction * advance;
+      EXPECT_THAT(text.getEndPositionOfChar(index), Optional(Vector2Near(100.0, y)));
     }
   }
 }
@@ -566,9 +603,8 @@ TEST(SVGTextElementPublicApiTests, UprightPathEndpointIncludesAuthoredRotation) 
         ASSERT_THAT(run->glyphs[1].yAdvance, testing::DoubleEq(0.0));
         EXPECT_THAT(text.getEndPositionOfChar(1), Eq(text.getEndPositionOfChar(0)));
       }
-      const Vector2d start = ValueOrTestFailure(text.getStartPositionOfChar(0));
-      EXPECT_THAT(text.getEndPositionOfChar(0),
-                  Optional(Vector2Near(start.x - 12.0, start.y + 16.0)));
+      EXPECT_THAT(text.getStartPositionOfChar(0), Optional(Vector2Near(20.0, 20.0)));
+      EXPECT_THAT(text.getEndPositionOfChar(0), Optional(Vector2Near(8.0, 36.0)));
     }
   }
 }
@@ -1650,6 +1686,146 @@ TEST(SVGTextElementPublicApiTests, RtlChunkInLtrParagraphContinuesRightward) {
       << "EF continues at CD's right edge";
 }
 
+// CSS Text 3 section 5.5: any character with the BK or NL line breaking class is a forced line
+// break, regardless of the `white-space` value.
+TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksStartANewLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Returns the start positions of `A` and `B`, which one separator character divides.
+  const auto layOut = [](std::string_view separator, std::string_view whiteSpace) {
+    SVGDocument document = instantiateSubtree(
+        std::string(R"-(<svg viewBox="0 0 100 100"><text id="t" x="10" y="20" )-") +
+        R"-(font-family="fallback-font" font-size="12px" white-space=")-" +
+        std::string(whiteSpace) + "\">A" + std::string(separator) + "B</text></svg>");
+    const auto text = document.querySelector("#t")->cast<SVGTextElement>();
+    return std::pair(ValueOrTestFailure(text.getStartPositionOfChar(0)),
+                     ValueOrTestFailure(text.getStartPositionOfChar(2)));
+  };
+
+  const auto expectNewLine = [&](std::string_view separator, std::string_view whiteSpace) {
+    SCOPED_TRACE(testing::Message() << separator << " with white-space: " << whiteSpace);
+    const auto [a, b] = layOut(separator, whiteSpace);
+    EXPECT_THAT(b.x, testing::DoubleNear(a.x, 1e-6)) << "B starts at the line start";
+    EXPECT_THAT(b.y, testing::Gt(a.y)) << "B is on the next line";
+  };
+
+  // A preserved line feed shows the expected placement.
+  expectNewLine("&#x0A;", "pre");
+
+  for (const std::string_view separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    for (const std::string_view whiteSpace : {"normal", "nowrap", "pre"}) {
+      expectNewLine(separator, whiteSpace);
+    }
+  }
+}
+
+/// Lays out \p content in a `#t` element at (50, 20) with \p attributes.
+SVGDocument LayOutTextWithBreak(std::string_view attributes, std::string_view content) {
+  return instantiateSubtree(
+      std::string(R"-(<svg viewBox="0 0 100 100"><text id="t" x="50" y="20" )-") +
+      R"-(font-family="fallback-font" font-size="12px" )-" + std::string(attributes) + ">" +
+      std::string(content) + "</text></svg>");
+}
+
+/// The start position of character \p index of the `#t` element.
+Vector2d StartOfChar(SVGDocument& document, long index) {
+  return ValueOrTestFailure(
+      document.querySelector("#t")->cast<SVGTextElement>().getStartPositionOfChar(index));
+}
+
+// U+000B and U+000C have the BK line breaking class too. XML cannot hold them, so only text that
+// the DOM changes has them.
+TEST(SVGTextElementPublicApiTests, ControlCharactersSetThroughTheDomStartANewLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view content : {"A\vB", "A\fB"}) {
+    for (const std::string_view whiteSpace : {"normal", "nowrap", "pre"}) {
+      SCOPED_TRACE(testing::Message() << (content[1] == '\v' ? "U+000B" : "U+000C")
+                                      << " with white-space: " << whiteSpace);
+      SVGDocument document =
+          LayOutTextWithBreak("white-space=\"" + std::string(whiteSpace) + "\"", "");
+      auto text = document.querySelector("#t")->cast<SVGTextElement>();
+      text.appendText(content);
+
+      ASSERT_THAT(text.getNumberOfChars(), testing::Eq(3));
+      const Vector2d a = StartOfChar(document, 0);
+      const Vector2d b = StartOfChar(document, 2);
+      EXPECT_THAT(b.x, testing::DoubleNear(a.x, 1e-6)) << "B starts at the line start";
+      EXPECT_THAT(b.y, testing::Gt(a.y)) << "B is on the next line";
+    }
+  }
+}
+
+// CSS Text 3 section 4.1.2 removes collapsible spaces at the end and at the start of a line, also
+// those in other elements.
+TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksRemoveTheSpacesAroundThem) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    for (const std::string& content : {"A  " + std::string(separator) + "  B",
+                                       "A <tspan> " + std::string(separator) + " </tspan> B"}) {
+      SCOPED_TRACE(content);
+      SVGDocument document = LayOutTextWithBreak("", content);
+      EXPECT_THAT(document.querySelector("#t")->cast<SVGTextElement>().getNumberOfChars(),
+                  testing::Eq(3));
+      const Vector2d a = StartOfChar(document, 0);
+      const Vector2d b = StartOfChar(document, 2);
+      EXPECT_THAT(b.x, testing::DoubleNear(a.x, 1e-6)) << "B starts at the line start";
+      EXPECT_THAT(b.y, testing::Gt(a.y)) << "B is on the next line";
+    }
+  }
+}
+
+TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksStartANewVerticalLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    for (const std::string_view writingMode : {"vertical-rl", "vertical-lr"}) {
+      SCOPED_TRACE(testing::Message() << separator << " in " << writingMode);
+      SVGDocument document = LayOutTextWithBreak(
+          "writing-mode=\"" + std::string(writingMode) + "\"", "A" + std::string(separator) + "B");
+      const Vector2d a = StartOfChar(document, 0);
+      const Vector2d b = StartOfChar(document, 2);
+      EXPECT_THAT(b.y, testing::DoubleNear(a.y, 1e-6)) << "B starts at the line start";
+      const double towardNextLine = writingMode == "vertical-lr" ? 1.0 : -1.0;
+      EXPECT_THAT((b.x - a.x) * towardNextLine, testing::Gt(1.0)) << "B is on the next line";
+    }
+  }
+}
+
+// UAX #9 rule P1: U+0085 and U+2029 separate paragraphs, so `ab.` finds its own direction. U+2028
+// only separates lines, so `ab.` keeps the right-to-left direction of the Hebrew letter.
+TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksEndABidiParagraphExceptLineSeparator) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto layOut = [](std::string_view separator) {
+    return LayOutTextWithBreak(R"(unicode-bidi="plaintext")",
+                               "&#x5d0;" + std::string(separator) + "ab.");
+  };
+  for (const std::string_view separator : {"&#x85;", "&#x2029;"}) {
+    SCOPED_TRACE(separator);
+    SVGDocument document = layOut(separator);
+    EXPECT_THAT(StartOfChar(document, 2).y, testing::Gt(StartOfChar(document, 0).y));
+    EXPECT_THAT(StartOfChar(document, 4).x, testing::Gt(StartOfChar(document, 3).x))
+        << "the period is on the right of the word";
+  }
+  SVGDocument document = layOut("&#x2028;");
+  EXPECT_THAT(StartOfChar(document, 2).y, testing::Gt(StartOfChar(document, 0).y));
+  EXPECT_THAT(StartOfChar(document, 4).x, testing::Lt(StartOfChar(document, 3).x))
+      << "the period is on the left of the word";
+}
+
+// SVG 2 section 11.5, "resolve text length", skips a node that has a forced line break.
+TEST(SVGTextElementPublicApiTests, TextLengthDoesNotApplyToTextWithAUnicodeForcedBreak) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    SCOPED_TRACE(separator);
+    const std::string content = "AB" + std::string(separator) + "CD";
+    SVGDocument plain = LayOutTextWithBreak("", content);
+    SVGDocument stretched = LayOutTextWithBreak(R"(textLength="90")", content);
+    for (const long index : {0, 1, 3, 4}) {
+      EXPECT_THAT(StartOfChar(stretched, index),
+                  Vector2Near(StartOfChar(plain, index).x, StartOfChar(plain, index).y))
+          << "character " << index;
+    }
+  }
+}
+
 MATCHER(IsInIncreasingOrder, "is in increasing order") {
   return std::is_sorted(arg.begin(), arg.end());
 }
@@ -2289,6 +2465,14 @@ TEST(SVGTextElementPublicApiTests,
     return instantiateSubtree(source, parser::SVGParser::Options(), Vector2i(180, 60));
   };
 
+  // Only a source view keeps comments.
+  const auto openFullSize = [](std::string_view source) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    source::SourceView view = source::SourceView::Open(source, warnings).result();
+    view.document().setCanvasSize(180, 60);
+    return view;
+  };
+
   // 1. Insert <tspan>X</tspan> between Data("A") and CData("B"), then remove it.
   {
     SVGDocument doc =
@@ -2325,10 +2509,11 @@ TEST(SVGTextElementPublicApiTests,
 
   // 2. Replace a comment between Data("A") and CData("B") with <tspan>X</tspan>.
   {
-    SVGDocument doc = parseFullSize(
+    source::SourceView view = openFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<defs><tspan id="x">X</tspan></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<!--c--><![CDATA[B]]></text></svg>)");
+    SVGDocument& doc = view.document();
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto textNode = xml::XMLNode::TryCast(text.entityHandle());
     ASSERT_THAT(textNode, Ne(std::nullopt));
@@ -2350,16 +2535,17 @@ TEST(SVGTextElementPublicApiTests,
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<defs></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
-    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
               RendererTestUtils::renderToAsciiImage(std::move(freshAxb)).generated);
   }
 
   // 3. Insert <tspan>X</tspan> before a trailing comment after Data("A").
   {
-    SVGDocument doc =
-        parseFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
-                      R"(<defs><tspan id="x">X</tspan></defs>)"
-                      R"(<text id="t" x="4" y="24" font-size="16">A<!--c--></text></svg>)");
+    source::SourceView view =
+        openFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+                     R"(<defs><tspan id="x">X</tspan></defs>)"
+                     R"(<text id="t" x="4" y="24" font-size="16">A<!--c--></text></svg>)");
+    SVGDocument& doc = view.document();
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto textNode = xml::XMLNode::TryCast(text.entityHandle());
     ASSERT_THAT(textNode, Ne(std::nullopt));
@@ -2375,7 +2561,7 @@ TEST(SVGTextElementPublicApiTests,
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<defs></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan></text></svg>)");
-    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
               RendererTestUtils::renderToAsciiImage(std::move(freshAx)).generated);
   }
 
@@ -2502,28 +2688,31 @@ TEST(SVGTextElementPublicApiTests,
       const std::size_t insertAt = kLimitedSource.find("<tspan");
       ASSERT_NE(insertAt, std::string_view::npos);
       ParseWarningSink sink = ParseWarningSink::Disabled();
-      parser::SVGParser::Options opts;
-      opts.maximumInputSize = 512;
-      auto limited = parser::SVGParser::ParseSVG(kLimitedSource, sink, opts);
+      source::SourceView::Options viewOpts;
+      viewOpts.maximumSourceSize = 512;
+      viewOpts.parseOptions.maximumInputSize = 512;
+      auto limited = source::SourceView::Open(kLimitedSource, sink, viewOpts);
       ASSERT_FALSE(limited.hasError());
-      SVGDocument limitedDoc = std::move(limited.result());
+      source::SourceView limitedView = std::move(limited.result());
+      SVGDocument& limitedDoc = limitedView.document();
       limitedDoc.setCanvasSize(180, 60);
       const std::string huge(600, 'z');
-      const xml::ApplySourceEditResult overLimit =
-          limitedDoc.xmlDocument().applySourceEdit(xml::XMLEditIntent{
-              .range = SourceRange{FileOffset::Offset(insertAt), FileOffset::Offset(insertAt)},
-              .replacement = huge});
-      EXPECT_FALSE(overLimit.applied);
+      const source::SourceEditResult overLimit = limitedView.applyEdit(source::SourceEdit{
+          .start = insertAt,
+          .end = insertAt,
+          .replacement = huge,
+      });
+      EXPECT_FALSE(overLimit.accepted);
       EXPECT_TRUE(overLimit.limitExceeded);
 
       auto freshAxbLimited = parser::SVGParser::ParseSVG(
           R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
           R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)",
-          sink, opts);
+          sink, viewOpts.parseOptions);
       ASSERT_FALSE(freshAxbLimited.hasError());
       SVGDocument freshAxbLimitedDoc = std::move(freshAxbLimited.result());
       freshAxbLimitedDoc.setCanvasSize(180, 60);
-      EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(limitedDoc)).generated,
+      EXPECT_EQ(RendererTestUtils::renderToAsciiImage(SVGDocument(limitedDoc)).generated,
                 RendererTestUtils::renderToAsciiImage(std::move(freshAxbLimitedDoc)).generated);
     }
 
@@ -2551,6 +2740,355 @@ TEST(SVGTextElementPublicApiTests,
     EXPECT_EQ(text.textContent().str().substr(longPrefix.size(), 4), "zzzz");
   }
 }
+
+namespace {
+
+/// The bytes that the texts of \p document reserve.
+std::size_t BytesOfTexts(SVGDocument& document) {
+  return document.registry()
+      .ctx()
+      .get<components::ParsedPayloadResourceBudget>()
+      .securityStats()
+      .projectedTextBytes;
+}
+
+RcString TextInUse(const SVGElement& element) {
+  return element.entityHandle().get<components::TextComponent>().text;
+}
+
+SVGTSpanElement NewSpan(SVGDocument& document) {
+  SVGTSpanElement span = SVGTSpanElement::Create(document);
+  EXPECT_THAT(span.setTextContent("b"), Succeeds());
+  return span;
+}
+
+std::string TextWithSpans(std::string_view text, int spans) {
+  std::string result = "<text id=\"t\">" + std::string(text);
+  for (int i = 0; i < spans; ++i) {
+    result += "<tspan>b</tspan>";
+  }
+  return result + "</text>";
+}
+
+}  // namespace
+
+/// Without a source view too, a text with too many parts has no text of its own, and gets it back
+/// with fewer parts.
+TEST(SVGTextElementBudgetTests, ChildrenCountAgainstTheLimit) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document = instantiateSubtree(TextWithSpans("word", 2), options);
+  SVGElement text = document.querySelector("#t").value();
+  const auto expectSameAsParsed = [&](int spans) {
+    SCOPED_TRACE(testing::Message() << spans << " children");
+    SVGDocument parsed = instantiateSubtree(TextWithSpans("word", spans), options);
+    EXPECT_THAT(BytesOfTexts(document), Eq(BytesOfTexts(parsed)));
+    EXPECT_THAT(TextInUse(text), Eq(TextInUse(parsed.querySelector("#t").value())));
+  };
+  for (int spans = 3; spans <= 6; ++spans) {
+    EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+    expectSameAsParsed(spans);
+  }
+  for (int spans = 5; spans >= 1; --spans) {
+    text.lastChild()->remove();
+    expectSameAsParsed(spans);
+  }
+}
+
+namespace {
+
+/// The direct text of \p element before, between and after its child elements.
+std::vector<std::string> DirectTextPieces(const SVGElement& element) {
+  const auto& text = element.entityHandle().get<components::TextComponent>();
+  std::vector<std::string> pieces;
+  std::size_t begin = 0;
+  components::ForAllChildrenSplittingText(element.entityHandle(), [&](EntityHandle child) {
+    const std::size_t end = components::FirstChunkAfterChild(text, child, begin);
+    pieces.emplace_back(components::JoinTextChunks(text, begin, end).str());
+    begin = end;
+  });
+  pieces.emplace_back(components::JoinTextChunks(text, begin, text.textChunks.size()).str());
+  return pieces;
+}
+
+/// The bytes that the text of \p element reserves, without those of its children.
+std::size_t BytesOfText(const SVGElement& element) {
+  return element.entityHandle()
+      .registry()
+      ->ctx()
+      .get<components::ParsedPayloadResourceBudget>()
+      .reservedBytes(element.entityHandle().entity(),
+                     components::ParsedPayloadResourceBudget::Category::ProjectedText);
+}
+
+/// Compare the text of \p element with that of a parsed `<text>` with \p content.
+void ExpectSameTextAsParsed(const SVGElement& element, std::string_view content,
+                            const parser::SVGParser::Options& options) {
+  SCOPED_TRACE(content);
+  SVGDocument parsed = instantiateSubtree(
+      "<text id=\"t\" xmlns:x=\"urn:x\">" + std::string(content) + "</text>", options);
+  const SVGElement parsedText = parsed.querySelector("#t").value();
+  EXPECT_THAT(TextInUse(element), Eq(TextInUse(parsedText)));
+  EXPECT_THAT(DirectTextPieces(element), Eq(DirectTextPieces(parsedText)));
+  EXPECT_THAT(BytesOfText(element), Eq(BytesOfText(parsedText)));
+}
+
+}  // namespace
+
+/// Texts, moved children and replaced children also count, and each text keeps its place.
+TEST(SVGTextElementBudgetTests, EveryKindOfChangeCountsAgainstTheLimit) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document =
+      instantiateSubtree(R"(<text id="t" xmlns:x="urn:x"><a/><tspan id="b">b</tspan>)"
+                         R"(<a id="c"/><a id="d"/><a id="e"/></text>)"
+                         R"(<text id="o"/>)",
+                         options);
+  xml::XMLDocument tree = document.xmlDocument();
+  const auto node = [&](std::string_view selector) {
+    return xml::XMLNode::TryCast(document.querySelector(selector)->entityHandle()).value();
+  };
+  const auto expectSameAsParsed = [&](std::string_view content) {
+    ExpectSameTextAsParsed(document.querySelector("#t").value(), content, options);
+  };
+
+  EXPECT_THAT(
+      node("#t").replaceChild(xml::XMLNode::CreateElementNode(tree, "tspan"), node("#t > a")),
+      Succeeds());
+  expectSameAsParsed("<tspan/><tspan>b</tspan><a/><a/><a/>");
+  EXPECT_THAT(node("#t").insertBefore(xml::XMLNode::CreateDataNode(tree, "x"), node("#c")),
+              Succeeds());
+  expectSameAsParsed("<tspan/><tspan>b</tspan>x<a/><a/><a/>");
+  EXPECT_THAT(node("#t").replaceChild(node("#e"), node("#d")), Succeeds());
+  expectSameAsParsed("<tspan/><tspan>b</tspan>x<a/><a/>");
+  EXPECT_THAT(node("#t").replaceChild(node("#e"), node("#c")), Succeeds());
+  expectSameAsParsed("<tspan/><tspan>b</tspan>x<a/>");
+  EXPECT_THAT(TextInUse(document.querySelector("#t").value()), Eq("x"));
+  EXPECT_THAT(node("#o").appendChild(node("#b")), Succeeds());
+  expectSameAsParsed("<tspan/>x<a/>");
+  EXPECT_THAT(node("#t").appendChild(node("#b")), Succeeds());
+  expectSameAsParsed("<tspan/>x<a/><tspan>b</tspan>");
+  EXPECT_THAT(node("#t").appendChild(xml::XMLNode::CreateDataNode(tree, "y")), Succeeds());
+  expectSameAsParsed("<tspan/>x<a/><tspan>b</tspan>y");
+  EXPECT_THAT(node("#o").appendChild(node("#e")), Succeeds());
+  expectSameAsParsed("<tspan/>x<tspan>b</tspan>y");
+
+  EXPECT_THAT(node("#t").appendChild(xml::XMLNode::CreateCommentNode(tree, "c")), Succeeds());
+  expectSameAsParsed("<tspan/>x<tspan>b</tspan>y<!--c-->");
+  EXPECT_THAT(node("#t").appendChild(xml::XMLNode::CreateProcessingInstructionNode(tree, "p", "d")),
+              Succeeds());
+  expectSameAsParsed("<tspan/>x<tspan>b</tspan>y<!--c--><?p d?>");
+  EXPECT_THAT(TextInUse(document.querySelector("#t").value()), Eq("xy"));
+  EXPECT_THAT(node("#t").appendChild(
+                  xml::XMLNode::CreateElementNode(tree, xml::XMLQualifiedNameRef("x", "foreign"))),
+              Succeeds());
+  expectSameAsParsed("<tspan/>x<tspan>b</tspan>y<!--c--><?p d?><x:foreign/>");
+  EXPECT_THAT(TextInUse(document.querySelector("#t").value()), Eq(""));
+}
+
+/// Text added to a new element also counts, both when it is the part too many and later.
+TEST(SVGTextElementBudgetTests, AddedTextOfANewElementCountsAgainstTheLimit) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document = instantiateSubtree("<g/>", options);
+  SVGTextElement text = SVGTextElement::Create(document);
+  const auto expectSameAsParsed = [&](std::string_view content) {
+    ExpectSameTextAsParsed(text, content, options);
+  };
+
+  text.appendText("a");
+  EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+  text.appendText("b");
+  EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+  expectSameAsParsed("a<tspan>b</tspan>b<tspan>b</tspan>");
+  text.appendText("c");
+  expectSameAsParsed("a<tspan>b</tspan>b<tspan>b</tspan>c");
+  EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+  text.appendText("d");
+  expectSameAsParsed("a<tspan>b</tspan>b<tspan>b</tspan>c<tspan>b</tspan>d");
+  EXPECT_THAT(TextInUse(text), Eq(""));
+
+  text.firstChild()->remove();
+  text.firstChild()->remove();
+  text.firstChild()->remove();
+  EXPECT_THAT(TextInUse(text), Eq("abcd"));
+}
+
+/// A text that moved away through its node does not count for the element that it left.
+TEST(SVGTextElementBudgetTests, MovedTextOfANewElementDoesNotCountAgainstTheLimit) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document = instantiateSubtree(R"(<g/><text><tspan id="s"/></text>)", options);
+  SVGTextElement text = SVGTextElement::Create(document);
+  text.appendText("a");
+  EXPECT_THAT(text.appendChild(document.querySelector("#s").value()), Succeeds());
+  text.appendText("b");
+  const SVGElement lastSpan = NewSpan(document);
+  EXPECT_THAT(text.appendChild(lastSpan), Succeeds());
+
+  const xml::XMLNode firstSpanNode =
+      xml::XMLNode::TryCast(text.firstChild()->entityHandle()).value();
+  EXPECT_THAT(xml::XMLNode::TryCast(document.querySelector("g")->entityHandle())
+                  ->appendChild(firstSpanNode.previousSibling().value()),
+              Succeeds());
+  text.appendText("c");
+  EXPECT_THAT(TextInUse(text).str(), testing::EndsWith("c"));
+}
+
+/// A copy of a text with too many parts gets its own text back, whatever happens to the original.
+TEST(SVGTextElementBudgetTests, CopyCountsItsOwnChildrenAgainstTheLimit) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document = instantiateSubtree(TextWithSpans("word", 6), options);
+  SVGElement text = document.querySelector("#t").value();
+  text.lastChild()->remove();
+  SVGElement copy = text.cloneNode(/*deep=*/true);
+  text.lastChild()->remove();
+  text.lastChild()->remove();
+  EXPECT_THAT(TextInUse(text), Eq("word"));
+  EXPECT_THAT(TextInUse(copy), Eq(""));
+  copy.lastChild()->remove();
+  EXPECT_THAT(TextInUse(copy), Eq(""));
+  copy.lastChild()->remove();
+  EXPECT_THAT(TextInUse(copy), Eq("word"));
+  EXPECT_THAT(BytesOfText(copy), Eq(BytesOfText(text)));
+}
+
+/// A copy that has too many parts because of its texts uses none of them, nor text added later.
+TEST(SVGTextElementBudgetTests, CopyWithTooManyTextsUsesNoText) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document =
+      instantiateSubtree(R"(<text id="t">a<tspan/>b<tspan/>c<tspan/>d</text>)", options);
+  SVGTextElement copy =
+      document.querySelector("#t")->cloneNode(/*deep=*/true).cast<SVGTextElement>();
+  ExpectSameTextAsParsed(copy, "a<tspan/>b<tspan/>c<tspan/>d", options);
+  copy.appendText("x");
+  ExpectSameTextAsParsed(copy, "a<tspan/>b<tspan/>c<tspan/>dx", options);
+  EXPECT_THAT(document.svgElement().appendChild(copy), Succeeds());
+  ExpectSameTextAsParsed(copy, "a<tspan/>b<tspan/>c<tspan/>dx", options);
+
+  copy.firstChild()->remove();
+  copy.firstChild()->remove();
+  copy.firstChild()->remove();
+  EXPECT_THAT(TextInUse(copy), Eq(""));
+  xml::XMLNode::TryCast(copy.entityHandle())->firstChild()->remove();
+  EXPECT_THAT(TextInUse(copy), Eq("bcdx"));
+}
+
+/// Text added to a copy comes after its last child, also if the copy had too many child elements.
+TEST(SVGTextElementBudgetTests, CopyWithTooManyElementsKeepsTheOrder) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document = instantiateSubtree(
+      R"(<text id="t"><tspan/><tspan/><tspan/><tspan/><tspan/><tspan/></text>)", options);
+  SVGElement text = document.querySelector("#t").value();
+  text.lastChild()->remove();
+  for (const bool isInserted : {false, true}) {
+    SCOPED_TRACE(isInserted ? "inserted" : "not inserted");
+    SVGTextElement copy = text.cloneNode(/*deep=*/true).cast<SVGTextElement>();
+    if (isInserted) {
+      EXPECT_THAT(document.svgElement().appendChild(copy), Succeeds());
+    }
+    ExpectSameTextAsParsed(copy, "<tspan/><tspan/><tspan/><tspan/><tspan/>", options);
+    copy.lastChild()->remove();
+    copy.lastChild()->remove();
+    copy.appendText("x");
+    ExpectSameTextAsParsed(copy, "<tspan/><tspan/><tspan/>x", options);
+  }
+}
+
+/// Empty text nodes, which a copy leaves out, do not count for it.
+TEST(SVGTextElementBudgetTests, CopyWithFewerPartsHasText) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document = instantiateSubtree(R"(<text id="t">a<tspan/>b<tspan/></text>)", options);
+  const SVGElement text = document.querySelector("#t").value();
+  xml::XMLDocument tree = document.xmlDocument();
+  EXPECT_THAT(xml::XMLNode::TryCast(text.entityHandle())
+                  ->appendChild(xml::XMLNode::CreateDataNode(tree, "")),
+              Succeeds());
+  EXPECT_THAT(TextInUse(text), Eq(""));
+  ExpectSameTextAsParsed(text.cloneNode(/*deep=*/true), "a<tspan/>b<tspan/>", options);
+}
+
+/// The number of children does not change the cost of an edit of one child, also while the text has
+/// too many parts, and when it gets them or loses them.
+TEST(SVGTextElementBudgetTests, Issue3412_ReadsEachChildAFewTimesNearTheLimit) {
+  for (const int count : {100, 400}) {
+    for (const int limit : {20, count, count + count / 2}) {
+      SCOPED_TRACE(testing::Message() << count << " children, limit " << limit);
+      parser::SVGParser::Options options;
+      options.maximumContentProjectionChunks = static_cast<std::size_t>(limit);
+      SVGDocument document = instantiateSubtree(TextWithSpans("word", count), options);
+      SVGElement text = document.querySelector("#t").value();
+      const auto& mutations =
+          document.registry().ctx().get<donner::components::TreeMutationContext>();
+      const std::uint64_t readBefore = mutations.textSiblingsRead;
+      for (int i = 0; i < count; ++i) {
+        EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+      }
+      for (int i = 0; i < 2 * count; ++i) {
+        text.firstChild()->remove();
+      }
+      EXPECT_THAT(mutations.textSiblingsRead - readBefore,
+                  testing::Le(static_cast<std::uint64_t>(15 * count)));
+      EXPECT_THAT(TextInUse(text), Eq("word"));
+    }
+  }
+}
+
+/// The parameter is the text of an element that code creates.
+class CreatedTextBudgetTest : public testing::TestWithParam<std::string_view> {};
+
+TEST_P(CreatedTextBudgetTest, ChildrenCountAsInAParsedText) {
+  SVGDocument document = instantiateSubtree("<g/>");
+  SVGTextElement text = SVGTextElement::Create(document);
+  EXPECT_THAT(text.setTextContent(GetParam()), Succeeds());
+  EXPECT_THAT(document.svgElement().appendChild(text), Succeeds());
+  const auto expectSameAsParsed = [&](int spans) {
+    SCOPED_TRACE(testing::Message() << spans << " children");
+    SVGDocument parsed = instantiateSubtree(TextWithSpans(GetParam(), spans));
+    EXPECT_THAT(BytesOfTexts(document), Eq(BytesOfTexts(parsed)));
+    EXPECT_THAT(TextInUse(text), Eq(GetParam()));
+  };
+  expectSameAsParsed(0);
+  for (int spans = 1; spans <= 3; ++spans) {
+    EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+    expectSameAsParsed(spans);
+  }
+  for (int spans = 2; spans >= 0; --spans) {
+    text.lastChild()->remove();
+    expectSameAsParsed(spans);
+  }
+}
+
+/// The same for text that is added in parts, and for a copy.
+TEST_P(CreatedTextBudgetTest, AddedAndCopiedTextCountsAsInAParsedText) {
+  const std::string added(64, 'c');
+  const std::string source = "<text id=\"t\">" + std::string(GetParam()) + "<tspan>b</tspan>" +
+                             added + "<tspan>b</tspan></text>";
+  SVGDocument document = instantiateSubtree("<g/>");
+  SVGTextElement text = SVGTextElement::Create(document);
+  EXPECT_THAT(text.setTextContent(GetParam()), Succeeds());
+  EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+  text.appendText(added);
+  EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+  EXPECT_THAT(document.svgElement().appendChild(text), Succeeds());
+
+  SVGDocument parsed = instantiateSubtree(source);
+  EXPECT_THAT(BytesOfTexts(document), Eq(BytesOfTexts(parsed)));
+
+  SVGElement copy = text.cloneNode(true);
+  EXPECT_THAT(document.svgElement().appendChild(copy), Succeeds());
+  EXPECT_THAT(copy.appendChild(NewSpan(document)), Succeeds());
+  copy.lastChild()->remove();
+  EXPECT_THAT(TextInUse(copy), Eq(TextInUse(text)));
+  EXPECT_THAT(BytesOfTexts(document), Eq(2 * BytesOfTexts(parsed)));
+}
+
+INSTANTIATE_TEST_SUITE_P(SVGTextElement, CreatedTextBudgetTest, testing::Values("", "word"),
+                         [](const auto& info) { return info.param.empty() ? "NoText" : "Text"; });
 
 namespace {
 
@@ -2656,6 +3194,10 @@ INSTANTIATE_TEST_SUITE_P(
                         "<text id='t' y='50' style='font-size:20px;font-size-adjust:0.9;"
                         "inline-size:100px'><tspan style='font-size:10px;font-size-adjust:none;"
                         "vertical-align:top'>several words that wrap onto a few lines</tspan>"
+                        "</text>"},
+        PseudoColorCase{"RightToLeftTextInAdjustedFontSize",
+                        "<text id='t' x='200' y='50' style='font-size:20px;font-size-adjust:0.9;"
+                        "inline-size:100px;direction:rtl'>several words that wrap onto lines"
                         "</text>"},
         PseudoColorCase{"PreservedLineFeeds",
                         "<text id='t' y='50' style='font-size:30px;white-space:pre'>"
@@ -2855,6 +3397,166 @@ TEST(SVGTextElementPublicApiTests, LineAlignedTextAfterATextPathUsesTheFirstLine
   ASSERT_THAT(expected, testing::Gt(10.0)) << "the box of the first line is taller";
   EXPECT_THAT(topShift("<textPath href='#p'>cd</textPath>", 5),
               testing::DoubleNear(expected, 1e-3));
+}
+
+TEST(SVGTextElementPublicApiTests, TspanLineHeightGrowsOnlyItsOwnLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto startPos = [](SVGDocument& document, std::string_view selector) {
+    return ValueOrTestFailure(
+        document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(0));
+  };
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="20" inline-size="40" style="line-height:20px"><tspan
+        id="a">aaa</tspan> <tspan id="b" style="line-height:50px">bbb</tspan> <tspan
+        id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startPos(document, "#b").y - startPos(document, "#a").y,
+                testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(startPos(document, "#c").y - startPos(document, "#b").y,
+                testing::DoubleNear(50.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="20" inline-size="40" style="line-height:40px"><tspan
+        id="a">aaa</tspan> <tspan id="b" style="line-height:15px">bbb</tspan> <tspan
+        id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startPos(document, "#b").y - startPos(document, "#a").y,
+                testing::DoubleNear(40.0, 1e-4));
+    EXPECT_THAT(startPos(document, "#c").y - startPos(document, "#b").y,
+                testing::DoubleNear(40.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="10" style="white-space:pre;line-height:20px"><tspan
+        id="a">aaa</tspan>&#10;<tspan id="b" style="line-height:60px">bbb</tspan>&#10;<tspan
+        id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startPos(document, "#b").y - startPos(document, "#a").y,
+                testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(startPos(document, "#c").y - startPos(document, "#b").y,
+                testing::DoubleNear(60.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="20" inline-size="45"><tspan id="a">aaa</tspan> <tspan
+        id="b" font-size="60">b</tspan> <tspan id="c">ccc</tspan></text>)svg");
+    const double line0 = startPos(document, "#b").y - startPos(document, "#a").y;
+    const double line1 = startPos(document, "#c").y - startPos(document, "#b").y;
+    ASSERT_THAT(line0, testing::Gt(0.0));
+    EXPECT_THAT(line1, testing::DoubleNear(line0 * 3.0, 0.5));
+  }
+}
+
+TEST(SVGTextElementPublicApiTests, TspanLineHeightEdgeCases) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto startY = [](SVGDocument& document, std::string_view selector) {
+    return ValueOrTestFailure(
+               document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(0))
+        .y;
+  };
+  {
+    // Empty line holding only a preserved newline inside a tall tspan grows to 60px.
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="10" style="white-space:pre;line-height:20px"><tspan
+        id="a">aaa</tspan>&#10;<tspan style="line-height:60px">&#10;</tspan><tspan
+        id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startY(document, "#c") - startY(document, "#a"), testing::DoubleNear(80.0, 1e-4));
+  }
+  {
+    // line-height: 0 on a tspan does not shrink below the root; on root it yields to a tall tspan.
+    SVGDocument smaller = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="20" inline-size="40" style="line-height:40px"><tspan
+        id="a">aaa</tspan> <tspan id="b" style="line-height:0">bbb</tspan> <tspan
+        id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startY(smaller, "#b") - startY(smaller, "#a"), testing::DoubleNear(40.0, 1e-4));
+    EXPECT_THAT(startY(smaller, "#c") - startY(smaller, "#b"), testing::DoubleNear(40.0, 1e-4));
+
+    SVGDocument taller = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="20" inline-size="40" style="line-height:0"><tspan
+        id="a">aaa</tspan> <tspan id="b" style="line-height:30px">bbb</tspan> <tspan
+        id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startY(taller, "#b") - startY(taller, "#a"), testing::DoubleNear(0.0, 1e-4));
+    EXPECT_THAT(startY(taller, "#c") - startY(taller, "#b"), testing::DoubleNear(30.0, 1e-4));
+  }
+  {
+    // Absolute y reset starts a new block whose lines do not inherit the tall first line height.
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="10" style="white-space:pre;line-height:10px"><tspan
+        style="line-height:50px">ab</tspan>&#10;<tspan id="c" y="100">c</tspan>&#10;<tspan
+        id="d">d</tspan></text>)svg");
+    EXPECT_THAT(startY(document, "#c"), testing::DoubleNear(100.0, 1e-4));
+    EXPECT_THAT(startY(document, "#d") - startY(document, "#c"), testing::DoubleNear(10.0, 1e-4));
+  }
+  {
+    // A huge finite earlier line height must not swallow custom line offsets after a y reset.
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="10" style="white-space:pre;line-height:20px"><tspan
+        style="line-height:1e20px">ab</tspan>&#10;<tspan id="c" y="100"
+        style="line-height:40px">c</tspan>&#10;<tspan id="d">d</tspan></text>)svg");
+    EXPECT_THAT(startY(document, "#c"), testing::DoubleNear(100.0, 1e-4));
+    EXPECT_THAT(startY(document, "#d") - startY(document, "#c"), testing::DoubleNear(40.0, 1e-4));
+  }
+}
+
+TEST(SVGTextElementPublicApiTests, TallContentBeforeTextPathExpandsContinuedFirstLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  {
+    const std::vector<double> distances = LineDistances(CharacterStarts(
+        "#t::first-letter { line-height: 80px; }",
+        "<text id='t' y='50' style='font-size:10px;line-height:20px;inline-size:100px'>"
+        "a<textPath href='#p'>b</textPath>several words that wrap onto some more lines</text>"));
+    ASSERT_THAT(distances, testing::SizeIs(testing::Ge(3u)));
+    EXPECT_THAT(distances[1], testing::DoubleNear(80.0, 1e-3));
+    EXPECT_THAT(distances[2], testing::DoubleNear(20.0, 1e-3));
+  }
+  {
+    const std::vector<double> distances = LineDistances(CharacterStarts(
+        "",
+        "<text id='t' y='50' style='font-size:10px;line-height:20px;inline-size:100px'>"
+        "<tspan style='line-height:80px'>a</tspan><textPath href='#p'>b</textPath>"
+        "several words that wrap onto some more lines</text>"));
+    ASSERT_THAT(distances, testing::SizeIs(testing::Ge(3u)));
+    EXPECT_THAT(distances[1], testing::DoubleNear(80.0, 1e-3));
+    EXPECT_THAT(distances[2], testing::DoubleNear(20.0, 1e-3));
+  }
+}
+
+TEST(SVGTextElementPublicApiTests, TspanLineHeightAppliesToVerticalAndRtlWrappedLines) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto startPos = [](SVGDocument& document, std::string_view selector) {
+    return ValueOrTestFailure(
+        document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(0));
+  };
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="100" y="10" font-size="20" inline-size="40"
+        style="writing-mode:vertical-rl;line-height:20px"><tspan id="a">aaa</tspan> <tspan id="b"
+        style="line-height:50px">bbb</tspan> <tspan id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startPos(document, "#a").x - startPos(document, "#b").x,
+                testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(startPos(document, "#b").x - startPos(document, "#c").x,
+                testing::DoubleNear(50.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="20" y="10" font-size="20" inline-size="40"
+        style="writing-mode:vertical-lr;line-height:20px"><tspan id="a">aaa</tspan> <tspan id="b"
+        style="line-height:50px">bbb</tspan> <tspan id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startPos(document, "#b").x - startPos(document, "#a").x,
+                testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(startPos(document, "#c").x - startPos(document, "#b").x,
+                testing::DoubleNear(50.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="200" y="20" font-size="20" inline-size="40"
+        style="direction:rtl;line-height:20px"><tspan id="a">&#x05d0;&#x05d1;&#x05d2;</tspan>
+        <tspan id="b" style="line-height:50px">&#x05d3;&#x05d4;&#x05d5;</tspan> <tspan
+        id="c">&#x05d6;&#x05d7;&#x05d8;</tspan></text>)svg");
+    EXPECT_THAT(startPos(document, "#b").y - startPos(document, "#a").y,
+                testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(startPos(document, "#c").y - startPos(document, "#b").y,
+                testing::DoubleNear(50.0, 1e-4));
+  }
 }
 
 }  // namespace donner::svg

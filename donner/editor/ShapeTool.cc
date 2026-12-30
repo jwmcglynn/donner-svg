@@ -10,7 +10,6 @@
 #include "donner/base/FormatNumber.h"
 #include "donner/base/Utils.h"
 #include "donner/base/xml/XMLQualifiedName.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/svg/SVGCircleElement.h"
@@ -18,6 +17,7 @@
 #include "donner/svg/SVGEllipseElement.h"
 #include "donner/svg/SVGLineElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -199,9 +199,13 @@ void ShapeTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
   startDocument_ = documentPoint;
   pointerDocument_ = documentPoint;
   modifiers_ = modifiers;
-  for (const svg::SVGElement& selected : editor.selectedElements()) {
-    if (std::optional<AttributeWritebackTarget> place = captureAttributeWritebackTarget(selected)) {
-      selectionBefore_.push_back(std::move(*place));
+  if (editor.document().hasSourceView()) {
+    const svg::source::SourceView& view = editor.document().sourceView();
+    for (const svg::SVGElement& selected : editor.selectedElements()) {
+      if (const std::optional<SourceRange> open = view.openingTagRange(selected);
+          open.has_value() && open->start.offset.has_value()) {
+        selectionBeforeOffsets_.push_back(view.documentToPaneOffset(*open->start.offset));
+      }
     }
   }
 }
@@ -315,9 +319,8 @@ void ShapeTool::completeRelease(EditorApp& editor, bool mayBlock) {
       keepLostShape(editor);
     } else if (!IsDrawable(writtenGeometry_)) {
       removeShape(editor);
-    } else if (sourceBefore_.has_value()) {
-      editor.recordDocumentSourceUndoOnNextFlush(std::string(UndoLabel(kind_)), *element_,
-                                                 *sourceBefore_);
+    } else if (undoStart_.has_value()) {
+      editor.recordUndoStep(std::string(UndoLabel(kind_)), *undoStart_);
     }
   }
   reset();
@@ -335,9 +338,8 @@ bool ShapeTool::createElement(EditorApp& editor) {
     return false;
   }
   svg::SVGDocument& document = editor.document().document();
-  if (document.hasSourceStore()) {
-    sourceBefore_ = std::string(document.source());
-    historyRevision_ = editor.undoTimeline().revision();
+  if (editor.document().hasSourceView()) {
+    undoStart_ = editor.startUndoStep();
   }
   editor.rememberSelectionPaint();
 
@@ -408,8 +410,9 @@ void ShapeTool::removeShape(EditorApp& editor) {
   }
   editor.clearSelection();
   editor.applyMutation(EditorCommand::DeleteElementCommand(*element_));
+  editor.recordRestOfDividedUndoStep(std::string(UndoLabel(kind_)), undoStart_);
   // Resolved after the removal applies, when the tree is back to its shape before the drag.
-  editor.restoreSelectionAfterNextDocumentReplace(selectionBefore_);
+  editor.restoreSelectionAfterNextDocumentReplace(selectionBeforeOffsets_);
 }
 
 bool ShapeTool::refreshElement(EditorApp& editor) {
@@ -431,15 +434,10 @@ bool ShapeTool::refreshElement(EditorApp& editor) {
 }
 
 void ShapeTool::keepLostShape(EditorApp& editor) {
-  // Whatever the drag wrote stays as the document now has it. It gets its undo step unless the
-  // history moved on meanwhile (an undo, a redo, another recorded edit or a new document), which
-  // already accounts for the document as it is.
-  if (sourceBefore_.has_value() && editor.undoTimeline().revision() == historyRevision_) {
-    svg::SVGDocument& document = editor.document().document();
-    if (document.source() != *sourceBefore_) {
-      editor.recordDocumentSourceUndoOnNextFlush(std::string(UndoLabel(kind_)),
-                                                 document.svgElement(), *sourceBefore_);
-    }
+  // INVARIANT: Keep what the drag wrote and record it. The step has nothing that the history has
+  // already, because an undo, a redo, another edit or a new document moves its start behind it.
+  if (undoStart_.has_value()) {
+    editor.recordUndoStep(std::string(UndoLabel(kind_)), *undoStart_);
   }
   reset();
 }
@@ -463,13 +461,12 @@ void ShapeTool::reset() {
   element_.reset();
   writtenGeometry_ = Geometry{};
   parentFromDocument_ = Transform2d();
-  sourceBefore_.reset();
+  undoStart_.reset();
   insertParent_.reset();
   insertReference_.reset();
-  historyRevision_ = 0;
   generation_ = 0;
   insertionFlushed_ = false;
-  selectionBefore_.clear();
+  selectionBeforeOffsets_.clear();
 }
 
 }  // namespace donner::editor

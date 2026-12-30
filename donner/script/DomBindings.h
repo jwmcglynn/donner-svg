@@ -6,9 +6,11 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string_view>
 
 #include "donner/base/Utils.h"
 #include "donner/script/ScriptEngine.h"
+#include "donner/svg/DomEvent.h"
 #include "donner/svg/SVGDocument.h"
 
 namespace donner::script {
@@ -73,6 +75,16 @@ public:
    * @return The limit that a script reached, if any. Exceptions go to the error handler.
    */
   std::optional<ScriptError> setTime(std::chrono::duration<double> time);
+
+  /**
+   * Run the text of an event attribute, such as `onclick`, for an event that is being sent. The
+   * script can use the event as `evt` or `event`, and `this` is the element with the attribute. If
+   * it returns false, the default action of the event is prevented.
+   *
+   * @param event The event.
+   * @param code Text of the attribute.
+   */
+  void runEventAttribute(svg::DomEvent& event, std::string_view code);
 
   /**
    * Free the elements that were removed from the document and that neither scripts nor C++ code can

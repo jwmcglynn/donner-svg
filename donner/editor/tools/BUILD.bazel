@@ -29,6 +29,7 @@ donner_cc_library(
         "//donner/editor:viewport_svg_export",
         "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
     ],
 )
 

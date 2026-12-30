@@ -229,6 +229,10 @@ public:
   /// Current processing policy, shared with non-resource document systems.
   ProcessingMode processingMode() const { return processingMode_; }
 
+  /// Shared snapshot of the installed resource loader, safe to invoke after releasing document
+  /// access.
+  std::shared_ptr<ResourceLoaderInterface> loaderSnapshot() const { return loader_; }
+
   /**
    * Set the callback used to parse SVG content into sub-documents. This is called when an
    * `<image>` element references an SVG file. The callback is injected to avoid circular
@@ -248,6 +252,9 @@ public:
    * the document's write access. Replacing the callback clears the mark.
    */
   void markSvgParseCallbackBuiltIn() { svgParseCallbackIsBuiltIn_ = true; }
+
+  /// Whether this thread runs the SVG parse callback of any document, which parses an image.
+  static bool IsInSvgParseCallback();
 
   /// Whether the SVG parse callback is the library's own parser.
   bool svgParseCallbackIsBuiltIn() const { return svgParseCallbackIsBuiltIn_; }

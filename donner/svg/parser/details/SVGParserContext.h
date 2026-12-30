@@ -48,6 +48,12 @@ public:
                    const SVGParser::Options& options)
       : input_(input), warningSink_(warningSink), options_(options) {}
 
+  /// Record that the document has a `<script>` element or an event attribute.
+  void setHasScripts() { hasScripts_ = true; }
+
+  /// Whether \ref setHasScripts was called.
+  bool hasScripts() const { return hasScripts_; }
+
   /// Get the parser options.
   const SVGParser::Options& options() const { return options_; }
 
@@ -172,7 +178,7 @@ public:
   std::optional<SourceRange> getAttributeLocation(
       const SVGElement& element, const xml::XMLQualifiedNameRef& attributeName) const {
     // Convert the SVGElement into an XMLNode.
-    if (auto maybeNode = xml::XMLNode::TryCast(EntityHandle(element.entityHandle()))) {
+    if (auto maybeNode = xml::XMLNode::TryCast(EntityHandle(element.unsafeEntityHandle()))) {
       xml::XMLNode node = maybeNode.value();
       return addLineInfo(node.getAttributeLocation(input_, attributeName));
     }
@@ -267,6 +273,8 @@ private:
   /// The XML document's default namespace prefix, such as "http://www.w3.org/2000/svg".
   RcString namespacePrefix_;
 
+  /// See \ref hasScripts.
+  bool hasScripts_ = false;
   /// Whether attribute parsing skips common attributes.
   bool typedAttributesOnly_ = false;
   /// Whether an attribute fell through to the common attribute path since the last query.

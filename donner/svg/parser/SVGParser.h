@@ -7,6 +7,7 @@
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLDocument.h"
+#include "donner/script/ScriptLimits.h"
 #include "donner/svg/SVGDocument.h"
 
 namespace donner::svg::parser {
@@ -128,14 +129,29 @@ public:
 
     /** Maximum nested SVG element depth converted from an XML document. */
     size_t maximumTreeDepth = kDefaultMaximumTreeDepth;
+
+    /**
+     * Run the scripts of the document: `<script>` elements at the end of parsing, and later event
+     * attributes, listeners and timers. They run without access to files or the network. Without
+     * this, scripts stay in the document as text.
+     *
+     * Has an effect only if Donner was built with scripting, and only for
+     * \ref ProcessingMode::DynamicInteractive. Scripts never run in images.
+     *
+     * Scripts change the document. Set this to false to parse a document that is saved again.
+     */
+    bool runScripts = true;
+
+    /** What the scripts of the document can use before they are ended. */
+    script::ScriptLimits scriptLimits;
   };
 
   /**
    * Parses an SVG XML document from a string (typically the contents of a .svg file).
    *
-   * This is a rendering parser, not an SVG sanitizer. SVGDocument::source() retains the original
-   * markup, including browser-active constructs that Donner does not render. Do not serve that
-   * source as a trusted browser document or treat serialization as sanitized output.
+   * This is a rendering parser, not an SVG sanitizer. The document keeps the original markup,
+   * including browser-active constructs that Donner does not render. Do not serve the source as a
+   * trusted browser document or treat serialization as sanitized output.
    *
    * The input buffer does not need to be null-terminated, but if there are embedded null characters
    * parsing will stop. Gzip-compressed input (SVGZ) is detected and decompressed automatically.

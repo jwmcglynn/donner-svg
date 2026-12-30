@@ -35,9 +35,26 @@ namespace components {
 class DocumentResourceFamilyBudget;
 }
 
+class SVGDocument;
 class SVGElement;
 class SVGSVGElement;
 class SVGDocumentMutation;
+
+namespace internal {
+/// Internal helper to project an XML element subtree into SVG components without pulling
+/// source-editing projection symbols into `SVGDocument`'s constructor.
+std::optional<ParseDiagnostic> ProjectXMLSubtree(SVGDocument& document, const xml::XMLNode& node,
+                                                 bool contentsReparsed,
+                                                 std::span<const xml::XMLSourceDelta> deltas = {},
+                                                 bool withDescendants = true);
+
+/// Upgrade installed SVG tree model hooks on \p registry to use narrowed live-style invalidation
+/// for interactive source editing.
+void UpgradeSvgTreeModelHooksForLiveEditing(Registry& registry);
+
+/// Resynchronize document-prolog `<?xml-stylesheet?>` processing instructions on \p document.
+void SyncPrologXmlStylesheets(SVGDocument& document);
+}  // namespace internal
 
 /// A declarative animation boundary observed over a time interval.
 struct SVGAnimationEvent {
@@ -146,6 +163,11 @@ public:
 private:
   friend class SVGElement;
   friend class parser::SVGParserImpl;
+  friend std::optional<ParseDiagnostic> internal::ProjectXMLSubtree(
+      SVGDocument& document, const xml::XMLNode& node, bool contentsReparsed,
+      std::span<const xml::XMLSourceDelta> deltas, bool withDescendants);
+  friend void internal::UpgradeSvgTreeModelHooksForLiveEditing(Registry& registry);
+  friend void internal::SyncPrologXmlStylesheets(SVGDocument& document);
 
   /// Internal constructor used by \ref SVGElement, to rehydrate a SVGDocument from shared state.
   explicit SVGDocument(SVGDocumentHandle documentState)
@@ -257,7 +279,9 @@ public:
    * Run a callback with scoped write access to this document.
    *
    * Nested DOM setters called by the callback reuse this write access and coalesce their mutation
-   * revision bumps into one revision increment for the whole callback. Callbacks can accept either
+   * revision bumps into one revision increment for the whole callback. If the callback also changes
+   * another document, that one divides its budget for parsed values only at its next change.
+   * Callbacks can accept either
    * \ref donner::svg::DocumentWriteAccess for raw ECS work or
    * \ref donner::svg::SVGDocumentMutation for typed DOM mutation
    * helpers.
@@ -277,9 +301,6 @@ public:
   static SVGDocument CreateFromHandle(SVGDocumentHandle handle) {
     return SVGDocument(std::move(handle));
   }
-
-  /// Return true if the parsed SVG document has owned XML source text.
-  bool hasSourceStore() const;
 
   /**
    * Return true when the document carries render invalidation that the renderer has not yet
@@ -340,78 +361,18 @@ public:
   /// Measure the nodes that \ref nodeCount counts.
   ContentSize contentSize() const;
 
-  /// Number of levels of elements that a document can have when its source text is parsed or
-  /// edited. Editing the tree does not check it.
+  /// Number of levels of elements that a document can have when its source text is parsed. A
+  /// document with a \ref source::SourceView cannot get more levels. Without one, \ref
+  /// SVGElement::insertBefore and the functions like it do not check the number.
   std::size_t maximumTreeDepth() const;
 
   /**
-   * Return the current XML source text owned by this parsed SVG document.
-   *
-   * Programmatically-created documents may not have source text; in that case this returns an
-   * empty view.
-   *
-   * This, \ref sourceVersion and \ref hasSourceStore report the document's current source store,
-   * including one that \ref donner::xml::XMLDocument::setSource installed through \ref xmlDocument
-   * after the document was built. They do not touch the registry, so the thread that edits the
-   * source may call them without document access while another thread holds write access; any other
-   * thread needs read access. The view is valid until the source next changes, through a source
-   * edit or \ref donner::xml::XMLDocument::setSource; copy it to keep it longer.
-   */
-  std::string_view source() const UTILS_LIFETIME_BOUND;
-
-  /// Return the current XML source version, or 0 for documents without source text.
-  std::uint64_t sourceVersion() const;
-
-  /**
    * Rehydrate the underlying XML document facade over this SVG document's shared registry.
-   *
-   * The returned facade exposes the parsed XML tree, including source locations for
-   * source-backed documents. When \ref donner::xml::XMLDocument::sourceDiagnostic reports a pending
-   * diagnostic, the tree reflects the last valid parse and is stale relative to \ref source;
-   * consumers that slice current source bytes must refuse rather than use stale ranges.
-   *
-   * An element that is inserted directly through \ref donner::xml::XMLNode becomes an
-   * \ref SVGElement, like a parsed one, but is not added to \ref source. Edits to it change only
-   * the tree. Inserting it with \ref SVGElement::insertBefore, \ref SVGElement::appendChild or
-   * \ref SVGElement::replaceChild below an element that is in the source writes it to the source.
-   * Until then, a source edit that reads its parent's contents again removes it. Text that was set
-   * with \ref SVGElement::setTextContent before that is written too, unless it has characters that
-   * XML cannot hold. For appended text, see \ref SVGTextContentElement::appendText.
-   *
-   * Moving an element directly does not change \ref source either. If it is moved into an inserted
-   * element that is written later, its text is in the source twice.
-   *
-   * An element that is inserted deeper than \ref parser::SVGParser::Options::maximumTreeDepth stays
-   * in the XML tree only: it has no \ref SVGElement and is not drawn.
    */
   xml::XMLDocument xmlDocument() const;
 
   /**
-   * Apply an incremental source edit through the underlying XML document and update the SVG
-   * semantic projection from emitted XML mutations.
-   *
-   * Documents without XML source text are not modified, and the result carries a diagnostic.
-   *
-   * Elements that the edit inserts, or moves into the SVG namespace by changing an `xmlns`
-   * declaration, are built through the same element factory and attribute parsing as the parser,
-   * so they get the element type a fresh parse of the new source would give them, at the edit's
-   * incremental scope.
-   *
-   * An edit that changes the document raises its revision once. A refused edit and an edit that
-   * writes the same text again do not raise it. Writing the same markup again can raise it, and so
-   * does writing text again that was changed only in the document.
-   *
-   * @param intent Source edit request.
-   */
-  xml::ApplySourceEditResult applySourceEdit(const xml::XMLEditIntent& intent);
-
-  /**
-   * Set an element attribute and return any XML-owned source edit result.
-   *
-   * Source-backed documents mutate through the underlying XML document, then project emitted XML
-   * mutations back into SVG semantics. Programmatic documents without source text still mutate the
-   * SVG element, re-apply element-specific typed attributes, and return an unapplied source-edit
-   * result.
+   * Set an element attribute and project it into SVG semantics.
    *
    * @param element Element whose attribute should be set.
    * @param name Attribute name to set.
@@ -434,22 +395,19 @@ public:
                                                     const xml::XMLQualifiedNameRef& name);
 
   /**
-   * Insert an element into the document tree and return any XML-owned source edit result.
-   *
-   * This only edits source-backed documents. If the document has no source text, or \p parent has
-   * no XML source identity, the tree is not modified and the result is unapplied; use
-   * \ref SVGElement::insertBefore or \ref SVGElement::appendChild instead.
+   * Insert an element into the document tree. A \ref source::SourceView of the document gets the
+   * text of the element in the same change.
    *
    * SVG elements stay in the SVG namespace, also where their prefix has another meaning. An element
-   * that is new in the source can get another prefix, as \ref SVGElement::CreateElement describes.
-   * An element that moves within the source keeps its names and gets the `xmlns` attributes that
-   * the names of SVG elements in it need. Prefixes that only other names use, such as that of an
-   * `xlink:href` attribute, must be declared at the new place. An element without a prefix whose
-   * own `xmlns` attribute names another namespace leaves the SVG namespace if no prefix there means
-   * it.
+   * that is new in the document can get another prefix, as \ref SVGElement::CreateElement
+   * describes. An element that moves within the document keeps its names and gets the `xmlns`
+   * attributes that the names of SVG elements in it need. Prefixes that only other names use, such
+   * as that of an `xlink:href` attribute, must be declared at the new place. An element without a
+   * prefix whose own `xmlns` attribute names another namespace leaves the SVG namespace if no
+   * prefix there means it.
    *
    * An element without a prefix that is outside of the SVG namespace stays outside if it is new in
-   * the source. If it moves within the source, the default namespace at the new place applies.
+   * the document.
    *
    * @param parent Element that receives \p element as a child.
    * @param element Element to insert.
@@ -471,73 +429,20 @@ public:
   xml::ApplySourceEditResult removeElement(const SVGElement& element);
 
   /**
-   * Remove multiple elements from the document tree in a single batched source-store pass.
-   *
-   * Foreign, invalid, root \ref svgElement, duplicate, and descendant elements already covered by
-   * a selected ancestor are filtered out. Surviving source-backed elements are removed in one
-   * \ref donner::xml::XMLDocument::removeNodes pass and each affected parent is marked once.
+   * Remove multiple elements from the document tree.
    *
    * @param elements Elements to remove.
    */
   xml::ApplySourceEditResult removeElements(std::span<const SVGElement> elements);
 
   /**
-   * Revert element insertions that are the most recent edits to this document's source.
-   *
-   * Each element must have been inserted by \ref insertElement as a new, unparented element,
-   * oldest first, and \p insertions holds the single source delta each insertion returned. The
-   * source returns byte for byte to its state before the first insertion and each element is
-   * detached from its parent. See \ref donner::xml::XMLDocument::revertNodeInsertions for the
-   * conditions; when they do not hold, nothing changes and the result carries a diagnostic.
-   *
-   * @param elements Inserted elements, oldest first.
-   * @param insertions Source delta for each element, in the same order.
-   */
-  xml::ApplySourceEditResult revertElementInsertions(
-      std::span<const SVGElement> elements, std::span<const xml::XMLSourceDelta> insertions);
-
-  /**
-   * Replace an element's text content through this document and update owned source text.
-   *
-   * This is the DOM-side structured editing entry point for text-content writes: it replaces the
-   * element's text through \ref donner::xml::XMLSourceStore so source deltas are emitted, then
-   * updates the parsed text of text-content and `<style>` elements to match. It replaces everything
-   * between the tags of the element, including child elements such as `<tspan>`. If the document
-   * has no source text, nothing changes and the result is unapplied without a diagnostic. If only
-   * the element is not in the source, nothing changes either, and the result has a diagnostic.
-   *
-   * Text can be refused because it is over a limit of the document or because the element cannot
-   * hold text. If the element has child elements, nothing changes then, and the result has a
-   * diagnostic. If it has none, the source can have the new text although the parsed text keeps the
-   * old one. The result is applied then and has a diagnostic too.
-   *
-   * Use \ref SVGElement::setTextContent unless the source deltas are needed.
+   * Replace an element's text content and update typed state.
    *
    * @param element Element whose text content to replace.
    * @param text New text content (raw, unescaped). An empty string clears the content.
    */
   xml::ApplySourceEditResult setElementTextContent(const SVGElement& element,
                                                    std::string_view text);
-
-  /**
-   * Replace targeted byte spans within an element's text or CDATA content through this document
-   * while preserving untouched surrounding XML bytes (such as CDATA sections and comments).
-   *
-   * Delegates span validation and source updates to \ref
-   * donner::xml::XMLDocument::replaceElementTextSpans and projects the resulting XML mutations onto
-   * typed SVG components (such as `<style>` and
-   * `<text>`). If the document has no source store or \p edits is empty, nothing changes and the
-   * result is unapplied without a diagnostic.
-   *
-   * All spans together raise the revision of the document once. They do not raise it if none of
-   * them is applied, or if each of them writes the same text again.
-   *
-   * @param element Element whose text/CDATA content spans to replace.
-   * @param edits Ascending non-overlapping span replacements relative to the target text/CDATA
-   *   child's value range (or element inner body when `childIndex` is unset).
-   */
-  xml::ApplySourceEditResult replaceElementTextSpans(const SVGElement& element,
-                                                     std::span<const xml::XMLTextSpanEdit> edits);
 
   /// Get the root ECS Entity of the document, for advanced use.
   EntityHandle rootEntityHandle() const;
@@ -578,9 +483,22 @@ public:
    * \ref donner::svg::ProcessingMode::SecureStatic keep their clock but never apply animated
    * values.
    *
+   * If the document runs scripts, this also runs their timers and animation frames that waited for
+   * the time, each at most once. They can change the document. With
+   * \ref donner::svg::ThreadingMode::ConcurrentDom, they do not run while the thread holds access
+   * to the document, and \ref takeScriptDiagnostics reports that.
+   *
    * @param seconds Document time in seconds.
    */
   void setTime(double seconds);
+
+  /**
+   * Return the errors of the document's scripts since the last call, oldest first. Errors during
+   * parsing go to the \ref donner::ParseWarningSink instead. At most 100 errors are kept.
+   *
+   * A script controls the text of its exceptions, so do not trust it.
+   */
+  std::vector<ParseDiagnostic> takeScriptDiagnostics();
 
   /**
    * Get the current document time in seconds.
@@ -913,6 +831,9 @@ private:
    */
   void dispatchAnimationEventToPath(std::string_view name, std::span<const SVGElement> path);
 
+  /// Set the time for everything but scripts. See \ref setTime.
+  void setAnimationTime(double seconds);
+
   bool scheduleAnimationBoundary(const SVGElement& animation, double offset, bool begin);
   /**
    * Apply every XML mutation in \p result to this SVG document's semantic projection, keeping the
@@ -924,27 +845,6 @@ private:
                                                      const xml::XMLQualifiedNameRef& name,
                                                      std::string_view value,
                                                      bool markSettledTransformPaint);
-  void applyXMLMutations(xml::ApplySourceEditResult& result, bool sourceEdit = false,
-                         bool markSettledTransformPaint = true);
-
-  /**
-   * Apply a single XML mutation to this SVG document's semantic projection.
-   *
-   * @param mutation XML mutation emitted by the source-edit layer.
-   */
-  std::optional<ParseDiagnostic> applyXMLMutation(const xml::XMLMutation& mutation,
-                                                  std::span<const xml::XMLSourceDelta> deltas,
-                                                  bool markSettledTransformPaint = true);
-
-  /**
-   * Apply a text or CDATA value change to the SVG projection: the new content of a text or style
-   * element, or the new text of a `<title>`, `<desc>` or `<metadata>` element, which the parser
-   * that built this document parses again.
-   *
-   * @param mutation NodeValueChanged mutation emitted by the source-edit layer.
-   */
-  std::optional<ParseDiagnostic> applyNodeValueXMLMutation(
-      const xml::XMLMutation& mutation, std::span<const xml::XMLSourceDelta> deltas);
 
   /**
    * Parse the text of a `<title>`, `<desc>` or `<metadata>` element again, through the parser that
@@ -974,17 +874,6 @@ private:
                                                        bool markSettledTransformPaint = true);
 
   /**
-   * Apply an attribute set or removal to the SVG projection. A namespace declaration change
-   * reprojects the element's subtree, since it can change which descendants are SVG elements.
-   *
-   * @param mutation Attribute mutation emitted by the source-edit layer.
-   * @param handle Entity of the mutated element.
-   */
-  std::optional<ParseDiagnostic> applyAttributeXMLMutation(const xml::XMLMutation& mutation,
-                                                           EntityHandle handle,
-                                                           bool markSettledTransformPaint = true);
-
-  /**
    * Apply \p node's attributes to its projected SVG element. An attribute that cannot be parsed
    * does not affect the others.
    *
@@ -1006,57 +895,44 @@ private:
    * @param node XML element subtree root.
    * @param contentsReparsed Whether a subtree reparse just synced the subtree from source, so an
    *   existing `<title>`, `<desc>` or `<metadata>` element in it parses its text again.
-   * @return The first error. An invalid attribute does not stop the projection.
+   * @param deltas The edit of the source, to parse only the edited rules of a stylesheet again.
+   * @param withDescendants Whether to go into the child elements of \p node, or of the root
+   *   element if \p node is the document.
    */
-  std::optional<ParseDiagnostic> projectXMLSubtree(const xml::XMLNode& node, bool contentsReparsed);
+  std::optional<ParseDiagnostic> projectXMLSubtree(const xml::XMLNode& node, bool contentsReparsed,
+                                                   std::span<const xml::XMLSourceDelta> deltas = {},
+                                                   bool withDescendants = true);
+  static void ensureTreeModelHooks(Registry& registry);
+  static void upgradeTreeModelHooksForLiveEditing(Registry& registry);
 
   /**
-   * Whether an element has a location in the source text. An element that was inserted directly
-   * through \ref donner::xml::XMLNode does not, and edits to it change only the tree.
+   * Divide the budget for parsed values among the attributes and the contents of the elements in
+   * document order, as a parse does. Contents are texts and style sheets. The text of a `<style>`
+   * with another type than CSS gets no bytes. This runs at the end of each change, see \ref
+   * DocumentState::setFinishChange, if the reserved bytes changed and an element has no room for
+   * its attributes or its contents.
    *
-   * @param handle Entity of the element.
-   */
-  static bool IsInSource(EntityHandle handle);
-
-  /**
-   * Insert \p node into \p parent and write it to the source, if \p parent is in the source. The
-   * caller must defer the collection of detached nodes, since this detaches \p node first.
+   * Removed elements that are not destroyed yet and style properties with many values keep the
+   * bytes that they have and take no part in this. If they fill most of the budget, other elements
+   * can have room than after a parse of the same document.
    *
-   * @param parent Node that receives \p node as a child.
-   * @param node Node to insert. If it is only in the tree, it is written as a new element.
-   * @param reference Child of \p parent to insert before, or nullopt to append. It does not need to
-   *   be in the source.
+   * @param registry Registry of the document.
    */
-  xml::ApplySourceEditResult insertNodeIntoSource(const xml::XMLNode& parent,
-                                                  const xml::XMLNode& node,
-                                                  const std::optional<xml::XMLNode>& reference);
-
-  /**
-   * Prepare to insert \p element, in the tree only, below a parent that is not in the source:
-   * remove it from the source, and create the XML nodes that it needs to be written to the source
-   * together with the parent later.
-   *
-   * @param parent Element that will receive \p element as a child.
-   * @param element Element to insert.
-   * @param referenceElement Child of \p parent to insert before or to replace, or nullopt to
-   * append.
-   * @return False if \p element cannot be inserted. The tree is then unchanged.
-   */
-  bool prepareInsertionOutsideSource(const SVGElement& parent, const SVGElement& element,
-                                     const std::optional<SVGElement>& referenceElement);
+  static void divideParsedPayloadBudget(Registry& registry);
 
   /**
    * Make a change directly on the XML tree, and build the SVG elements that it adds.
    *
    * @param change Makes the change.
-   * @param mutation The change. Its node can have been destroyed when \p change returns.
+   * @param insertedNode Root entity of an inserted subtree, or an invalid handle.
    */
-  void applyDirectXMLChange(const std::function<void()>& change, const xml::XMLMutation& mutation);
+  void applyDirectXMLChange(const std::function<void()>& change, EntityHandle insertedNode);
 
   /**
    * Build the SVG elements for the XML elements at and below \p handle that have none, as the
-   * parser builds them. Elements that have one are not changed. Does nothing for a node outside the
-   * root `<svg>`, since the namespace of an element can depend on its ancestors, or for elements
+   * parser builds them. An element that has one only updates its reference, since the prefix
+   * of an `href` can mean something else at the new place. Does nothing for a node outside the root
+   * `<svg>`, since the namespace of an element can depend on its ancestors. Builds no elements
    * deeper than the document's limit for source edits, since drawing recurses into each level.
    *
    * @param handle Entity of the inserted node.
@@ -1072,28 +948,27 @@ private:
    */
   void buildXMLElement(const xml::XMLNode& node);
 
-  /**
-   * Project an XML element and everything in it, as \ref projectXMLSubtree describes. An attribute
-   * that cannot be parsed, or an error in a child, does not affect the rest. If the attributes,
-   * text or styles of an element exceed a limit, the element is left without its new children.
-   *
-   * @param node XML element.
-   * @param contentsReparsed Whether the contents were read from the source again.
-   * @return The first error.
-   */
-  std::optional<ParseDiagnostic> projectXMLElementSubtree(const xml::XMLNode& node,
-                                                          bool contentsReparsed);
-
-  /**
-   * Project the text and styles that are directly in an XML element.
-   *
-   * @param node XML element.
-   * @param builtTypedElement Whether the projection just built the element's type.
-   * @param contentsReparsed Whether the contents were read from the source again.
-   */
-  std::optional<ParseDiagnostic> projectXMLElementText(const xml::XMLNode& node,
-                                                       bool builtTypedElement,
-                                                       bool contentsReparsed);
+  std::optional<ParseDiagnostic> projectXMLNodeTextAndStyle(
+      EntityHandle handle, const xml::XMLNode& node, bool builtTypedElement, bool contentsReparsed,
+      std::span<const xml::XMLSourceDelta> deltas);
+  /// Project the subtree while the caller handles selector authority on a rejected projection.
+  /// @param node XML element subtree root.
+  /// @param contentsReparsed Whether authored contents were replaced from source.
+  std::optional<ParseDiagnostic> projectXMLSubtreeContents(
+      const xml::XMLNode& node, bool contentsReparsed,
+      std::span<const xml::XMLSourceDelta> deltas = {}, bool withDescendants = true);
+  std::optional<ParseDiagnostic> projectXMLChildren(
+      const xml::XMLNode& node, bool contentsReparsed,
+      std::span<const xml::XMLSourceDelta> deltas = {});
+  std::optional<ParseDiagnostic> reprojectAttributesNonIncremental(const xml::XMLNode& node,
+                                                                   bool builtTypedElement);
+  /// Project one XML element, and set \p firstDiagnostic to its first diagnostic if there is none.
+  /// @return Whether its children have to be projected too.
+  bool reprojectXMLElementNonIncremental(const xml::XMLNode& node, bool contentsReparsed,
+                                         std::optional<ParseDiagnostic>& firstDiagnostic);
+  std::optional<ParseDiagnostic> reprojectXMLSubtreeNonIncremental(const xml::XMLNode& node,
+                                                                   bool contentsReparsed);
+  void reconcileNamespaceMutation(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& name);
 
   void assertScopedRegistryAccessAllowed() const {
     UTILS_RELEASE_ASSERT_MSG(
@@ -1248,6 +1123,10 @@ struct SVGDocument::Settings {
    * other in a circle, directly or through others. A thread that draws a document, or refreshes its
    * fonts, keeps the access of that document while it waits for the access of the documents in it,
    * so threads that use documents of such a circle can wait for each other forever.
+   *
+   * Images do not run scripts, so \ref donner::svg::parser::SVGParser runs none while it is called
+   * from this callback. A callback that parses on another thread must set
+   * `SVGParser::Options::runScripts` to false.
    */
   SvgParseCallback svgParseCallback;
 

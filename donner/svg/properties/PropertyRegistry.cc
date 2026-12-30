@@ -2744,8 +2744,8 @@ ParseDiagnostic FontParseError(std::span<const css::ComponentValue> components,
   return error;
 }
 
-/// CSS-wide and reserved identifiers cannot name an unquoted font family.
-bool IsReservedFontFamilyIdentifier(const RcString& value) {
+/// The CSS-wide keywords and `default`, which are not a custom identifier.
+bool IsReservedIdentifier(const RcString& value) {
   for (std::string_view keyword :
        {"inherit", "initial", "unset", "revert", "revert-layer", "default"}) {
     if (value.equalsLowercase(keyword)) {
@@ -2755,12 +2755,62 @@ bool IsReservedFontFamilyIdentifier(const RcString& value) {
   return false;
 }
 
+bool IsOnlyKeyword(const RcString& name) {
+  return name.equalsLowercase("only");
+}
+
+/// Removes the keyword `only` from the start or the end of \p names, and returns if it was there.
+bool TakeOnlyKeyword(std::vector<RcString>& names) {
+  if (names.empty()) {
+    return false;
+  }
+  const bool atStart = IsOnlyKeyword(names.front());
+  if (!atStart && !IsOnlyKeyword(names.back())) {
+    return false;
+  }
+  names.erase(atStart ? names.begin() : names.end() - 1);
+  return true;
+}
+
+/// Parses `color-scheme`: `normal | [ light | dark | <custom-ident> ]+ && only?`.
+ParseResult<SupportedColorSchemes> ParseColorScheme(
+    std::span<const css::ComponentValue> components) {
+  ParseDiagnostic error;
+  error.reason = "Invalid color-scheme value";
+  error.range.start =
+      !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
+
+  std::vector<RcString> names;
+  for (const css::ComponentValue& component : components) {
+    if (component.isToken<css::Token::Whitespace>()) {
+      continue;
+    }
+    const auto* ident = component.tryGetToken<css::Token::Ident>();
+    if (!ident) {
+      return error;
+    }
+    names.push_back(ident->value);
+  }
+  if (names.size() == 1 && names.front().equalsLowercase("normal")) {
+    return SupportedColorSchemes();
+  }
+
+  const bool only = TakeOnlyKeyword(names);
+  const auto isReserved = [](const RcString& name) {
+    return IsOnlyKeyword(name) || name.equalsLowercase("normal") || IsReservedIdentifier(name);
+  };
+  if (names.empty() || std::ranges::any_of(names, isReserved)) {
+    return error;
+  }
+  return SupportedColorSchemes::FromNames(std::move(names), only);
+}
+
 /// Joins the identifier words in one unquoted family name.
 ParseResult<RcString> ParseUnquotedFontFamily(std::span<const css::ComponentValue>& components) {
   std::string name;
   while (!components.empty() && components.front().isToken<css::Token::Ident>()) {
     const auto& ident = components.front().get<css::Token>().get<css::Token::Ident>().value;
-    if (IsReservedFontFamilyIdentifier(ident)) {
+    if (IsReservedIdentifier(ident)) {
       return FontParseError(components, "Invalid font-family identifier");
     }
     if (!name.empty()) {
@@ -3606,6 +3656,15 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                          return ParseColorRendering(params.components());
                        },
                        &registry.colorRendering);
+                 }},  //
+                {"color-scheme",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseColorScheme(params.components());
+                       },
+                       &registry.colorScheme);
                  }},  //
                 {"shape-rendering",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
@@ -4468,6 +4527,13 @@ void AddCursorBytes(std::size_t& result, const Cursor* cursor) {
   }
 }
 
+/// Adds the names of a `color-scheme`. Their text is shared with the declaration, as for a cursor.
+void AddColorSchemeBytes(std::size_t& result, const SupportedColorSchemes* schemes) {
+  if (schemes && schemes->names) {
+    SaturatingAddArrayBytes(result, schemes->names->capacity(), sizeof(RcString));
+  }
+}
+
 }  // namespace
 
 std::size_t PropertyRegistry::complexPropertyBytes() const {
@@ -4480,6 +4546,7 @@ std::size_t PropertyRegistry::complexPropertyBytes() const {
   AddClipPathBytes(result, clipPath.getStoredValue());
   AddMaskLonghandBytes(result, *this);
   AddCursorBytes(result, cursor.getStoredValue());
+  AddColorSchemeBytes(result, colorScheme.getStoredValue());
   bool hasSharedDeclarations = false;
   for (const auto& entry : unparsedProperties) {
     const parser::UnparsedProperty& property = entry.second;
@@ -5461,6 +5528,69 @@ void PropertyRegistry::resolveElementColors(ParseWarningSink& warningSink) {
     }
     inlineDeferredDiagnostics_.reset();
   }
+}
+
+namespace {
+
+/// Replaces system colors by their color in one color scheme, in every kind of value that has one.
+class SystemColorResolver {
+public:
+  explicit SystemColorResolver(css::ColorScheme scheme) : scheme_(scheme) {}
+
+  template <typename T, PropertyCascade kCascade>
+  void operator()(Property<T, kCascade>& property) const {
+    if constexpr (requires { resolve(*property.value); }) {
+      if (property.value) {
+        resolve(*property.value);
+      }
+    }
+  }
+
+private:
+  void resolve(css::Color& color) const { color = color.resolveSystemColor(scheme_); }
+
+  void resolve(PaintServer& paint) const {
+    if (paint.is<PaintServer::Solid>()) {
+      resolve(paint.get<PaintServer::Solid>().color);
+    } else if (paint.is<PaintServer::ElementReference>()) {
+      if (auto& fallback = paint.get<PaintServer::ElementReference>().fallback) {
+        resolve(*fallback);
+      }
+    }
+  }
+
+  void resolve(std::vector<FilterEffect>& effects) const {
+    for (FilterEffect& effect : effects) {
+      if (effect.is<FilterEffect::DropShadow>()) {
+        resolve(effect.get<FilterEffect::DropShadow>().color);
+      }
+    }
+  }
+
+  void resolve(std::vector<MaskImageSource>& images) const {
+    for (MaskImageSource& image : images) {
+      std::visit([this](auto& source) { resolveStops(source); }, image.value);
+    }
+  }
+
+  template <typename Source>
+  void resolveStops(Source& source) const {
+    if constexpr (requires { source.stops; }) {
+      for (CssGradientStop& stop : source.stops) {
+        resolve(stop.color);
+      }
+    }
+  }
+
+  css::ColorScheme scheme_;
+};
+
+}  // namespace
+
+void PropertyRegistry::resolveSystemColors(css::ColorScheme scheme) {
+  const SystemColorResolver resolver(scheme);
+  std::apply([&resolver](auto&... properties) { (resolver(properties), ...); },
+             allPropertiesMutable());
 }
 
 bool PropertyRegistry::isPresentationAttributeInherited(std::string_view name) {

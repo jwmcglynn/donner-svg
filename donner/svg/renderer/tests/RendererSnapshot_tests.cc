@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <future>
 #include <memory>
 #include <optional>
@@ -19,6 +20,7 @@
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/PatternComponent.h"
+#include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/renderer/PlacedTextGeometry.h"
@@ -405,6 +407,7 @@ TEST(RendererSnapshotTests, DecorationCopyRefusalDropsOnlyDecorations) {
   RenderSnapshotRecorder recorder(snapshot, renderer, RenderSnapshot::kMaximumCapturedFontBytes, 0);
   Registry source;
   recorder.drawText(source, text, TextParams{});
+  EXPECT_TRUE(snapshot.decorationPayloadLimitExceeded());
   EXPECT_FALSE(family->securityStats().rejected);
   EXPECT_CALL(renderer, drawText(_, _, _))
       .WillOnce([](Registry&, const components::ComputedTextComponent& replay, const TextParams&) {
@@ -417,6 +420,85 @@ TEST(RendererSnapshotTests, DecorationCopyRefusalDropsOnlyDecorations) {
   driver.draw(snapshot);
   text.spans.clear();
   EXPECT_EQ(family->retainedBytes(DocumentResourceFamilyBudget::Kind::Geometry), 0u);
+}
+
+/// The texts that a driver passed to its renderer.
+struct DrawnTexts {
+  /// Number of decorations of each text.
+  std::vector<std::size_t> decorations;
+  /// Bytes that a snapshot needs for the decorations of all texts.
+  std::size_t decorationBytes = 0;
+  /// For each text, whether it came from a snapshot. Only a direct drawing holds document access.
+  std::vector<bool> fromSnapshot;
+};
+
+/// Whether a captured snapshot of \p document is over a limit of \p maximumBytes of decorations.
+bool IsOverTheDecorationLimit(SVGDocument& document, std::size_t maximumBytes) {
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RendererDriver driver(renderer);
+  driver.setMaximumSnapshotDecorationBytesForTesting(maximumBytes);
+  return driver.captureRenderSnapshot(document).decorationPayloadLimitExceeded();
+}
+
+/// Draws \p document, and gives a snapshot room for \p maximumDecorationBytes of decorations.
+DrawnTexts DrawTexts(SVGDocument& document, std::size_t maximumDecorationBytes,
+                     bool drawWithViewport) {
+  DrawnTexts drawn;
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  ON_CALL(renderer, drawText(_, _, _))
+      .WillByDefault(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            std::size_t decorations = 0;
+            for (const auto& span : text.spans) {
+              if (span.decorations) {
+                decorations += span.decorations->origins().size();
+                drawn.decorationBytes +=
+                    sizeof(components::TextDecorationData) +
+                    span.decorations->origins().size() * sizeof(components::TextDecorationOrigin);
+              }
+            }
+            drawn.decorations.push_back(decorations);
+            drawn.fromSnapshot.push_back(!document.handle()->currentThreadHasWriteAccess());
+          });
+  RendererDriver driver(renderer);
+  driver.setMaximumSnapshotDecorationBytesForTesting(maximumDecorationBytes);
+  if (drawWithViewport) {
+    driver.draw(document, RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0},
+                Transform2d::Translate(4.0, 4.0));
+  } else {
+    driver.draw(document);
+  }
+  return drawn;
+}
+
+/// Text decorations count against a limit of a snapshot. A document over that limit draws
+/// directly, with all of its decorations. A document that just fits draws from the snapshot.
+TEST(RendererSnapshotTests, DocumentOverTheDecorationLimitDrawsDirectly) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = MakeDocument(R"svg(
+    <text x="4" y="24" font-size="16" text-decoration="underline">A</text>
+    <text x="4" y="48" font-size="16" text-decoration="underline">B</text>
+  )svg");
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  for (const bool drawWithViewport : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+    const DrawnTexts ordinary =
+        DrawTexts(document, RenderSnapshot::kMaximumCapturedDecorationBytes, drawWithViewport);
+    ASSERT_THAT(ordinary.decorations, testing::ElementsAre(1u, 1u));
+    ASSERT_THAT(ordinary.fromSnapshot, testing::ElementsAre(true, true));
+
+    const DrawnTexts atTheLimit = DrawTexts(document, ordinary.decorationBytes, drawWithViewport);
+    EXPECT_THAT(atTheLimit.decorations, testing::ElementsAre(1u, 1u));
+    EXPECT_THAT(atTheLimit.fromSnapshot, testing::ElementsAre(true, true));
+    EXPECT_FALSE(IsOverTheDecorationLimit(document, ordinary.decorationBytes));
+
+    const DrawnTexts overTheLimit =
+        DrawTexts(document, ordinary.decorationBytes - 1u, drawWithViewport);
+    EXPECT_THAT(overTheLimit.decorations, testing::ElementsAre(1u, 1u));
+    EXPECT_THAT(overTheLimit.fromSnapshot, testing::ElementsAre(false, false));
+    EXPECT_TRUE(IsOverTheDecorationLimit(document, ordinary.decorationBytes - 1u));
+  }
 }
 
 TEST(RendererSnapshotTests, FirstLineBoxOfTextIsCapturedWithoutItsSourceEntity) {
@@ -1004,7 +1086,9 @@ TEST(RendererSnapshotTests, SnapshotImagePayloadBudgetFailsClosedWhenExceeded) {
   raster.height = 32;
   raster.data.assign(32u * 32u * 4u, 255u);
 
+  RendererCssMaskWorkBudget maskBudget;
   ::testing::NiceMock<MockRendererInterface> renderer;
+  ON_CALL(renderer, cssMaskWorkBudget()).WillByDefault(::testing::Return(&maskBudget));
 
   RenderSnapshot snapshot;
   {
@@ -1020,6 +1104,7 @@ TEST(RendererSnapshotTests, SnapshotImagePayloadBudgetFailsClosedWhenExceeded) {
 
   EXPECT_TRUE(snapshot.imagePayloadLimitExceeded());
   EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_TRUE(maskBudget.maskCompositeExhausted);
   EXPECT_EQ(snapshot.commandCount(), 0u);
   EXPECT_CALL(renderer, drawImage(_, _)).Times(0);
   snapshot.replay(renderer);
@@ -1041,7 +1126,9 @@ TEST(RendererSnapshotTests, SnapshotTextPayloadBudgetFailsClosedWhenExceeded) {
   prepared->runs.push_back(std::move(run));
   params.preparedTextDraw = std::move(prepared);
 
+  RendererCssMaskWorkBudget maskBudget;
   ::testing::NiceMock<MockRendererInterface> renderer;
+  ON_CALL(renderer, cssMaskWorkBudget()).WillByDefault(::testing::Return(&maskBudget));
 
   // Measure one draw's payload size, then cap at 2x so the 3rd draw exceeds the budget.
   RenderSnapshot probeSnapshot;
@@ -1063,6 +1150,7 @@ TEST(RendererSnapshotTests, SnapshotTextPayloadBudgetFailsClosedWhenExceeded) {
 
   EXPECT_TRUE(snapshot.textPayloadLimitExceeded());
   EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_TRUE(maskBudget.maskCompositeExhausted);
   EXPECT_EQ(snapshot.commandCount(), 0u);
   EXPECT_CALL(renderer, drawText(_, _, _)).Times(0);
   snapshot.replay(renderer);
@@ -1344,7 +1432,9 @@ TEST(RendererSnapshotTests, SnapshotFilterPayloadBudgetFailsClosedWhenExceeded) 
   node.primitive = std::move(convolve);
   filterGraph.nodes.push_back(std::move(node));
 
+  RendererCssMaskWorkBudget maskBudget;
   ::testing::NiceMock<MockRendererInterface> renderer;
+  ON_CALL(renderer, cssMaskWorkBudget()).WillByDefault(::testing::Return(&maskBudget));
 
   RenderSnapshot probeSnapshot;
   {
@@ -1366,6 +1456,7 @@ TEST(RendererSnapshotTests, SnapshotFilterPayloadBudgetFailsClosedWhenExceeded) 
 
   EXPECT_TRUE(snapshot.filterPayloadLimitExceeded());
   EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_TRUE(maskBudget.maskCompositeExhausted);
   EXPECT_EQ(snapshot.commandCount(), 0u);
   EXPECT_CALL(renderer, pushFilterLayer(_, _)).Times(0);
   snapshot.replay(renderer);
