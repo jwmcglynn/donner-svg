@@ -31,6 +31,7 @@ enum class PsdPathOperation : uint8_t {
   Combine = 1,    //!< Union / combine shapes.
   Subtract = 2,   //!< Subtract front shape from prior shapes.
   Intersect = 3,  //!< Keep only area intersecting prior shapes.
+  Merge = 4,      //!< Continue preceding compound subpath component (`0xFFFF` / `-1`).
 };
 
 /// Writes a human-readable name for \p op.
@@ -40,6 +41,7 @@ inline std::ostream& operator<<(std::ostream& os, PsdPathOperation op) {
     case PsdPathOperation::Combine: return os << "Combine";
     case PsdPathOperation::Subtract: return os << "Subtract";
     case PsdPathOperation::Intersect: return os << "Intersect";
+    case PsdPathOperation::Merge: return os << "Merge";
   }
   return os << "Unknown";
 }

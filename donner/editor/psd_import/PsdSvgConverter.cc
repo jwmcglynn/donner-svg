@@ -265,11 +265,15 @@ LayerBounds ComputeLayerBounds(const PsdLayer& layer, uint32_t docWidth, uint32_
 }
 
 bool HasBooleanSubpathOps(const PsdPath& path) {
-  if (path.subpaths.size() < 2) {
+  if (path.subpaths.empty()) {
     return false;
   }
+  if (path.subpaths[0].operation == PsdPathOperation::Subtract) {
+    return true;
+  }
   for (size_t i = 1; i < path.subpaths.size(); ++i) {
-    if (path.subpaths[i].operation != PsdPathOperation::Exclude) {
+    const PsdPathOperation op = path.subpaths[i].operation;
+    if (op != PsdPathOperation::Exclude && op != PsdPathOperation::Merge) {
       return true;
     }
   }
@@ -786,39 +790,64 @@ private:
     return true;
   }
 
-  bool applyBooleanSubpath(const PsdSubpath& subpath, bool isFirst, std::string* content) {
-    const std::string d = PsdSubpathToSvgD(subpath, doc_.width, doc_.height);
+  bool applyBooleanComponent(const std::string& d, PsdPathOperation op, bool isFirst,
+                             std::string* content) {
     if (d.empty()) {
       return true;
     }
-    if (isFirst || subpath.operation == PsdPathOperation::Combine) {
+    if (isFirst || op == PsdPathOperation::Combine) {
       content->append("      <path d=\"" + d + "\" fill=\"#ffffff\" fill-rule=\"evenodd\"/>\n");
       return true;
     }
-    if (subpath.operation == PsdPathOperation::Subtract) {
+    if (op == PsdPathOperation::Subtract) {
       content->append("      <path d=\"" + d + "\" fill=\"#000000\" fill-rule=\"evenodd\"/>\n");
       return true;
     }
-    if (subpath.operation == PsdPathOperation::Intersect) {
+    if (op == PsdPathOperation::Intersect) {
       return applyBooleanIntersect(d, content);
     }
     return applyBooleanExclude(d, content);
   }
 
+  std::string collectComponentPathD(const PsdPath& path, size_t start, size_t* outNext) const {
+    std::string combined = PsdSubpathToSvgD(path.subpaths[start], doc_.width, doc_.height);
+    size_t j = start + 1;
+    while (j < path.subpaths.size() && path.subpaths[j].operation == PsdPathOperation::Merge) {
+      const std::string cont = PsdSubpathToSvgD(path.subpaths[j], doc_.width, doc_.height);
+      if (!cont.empty()) {
+        if (!combined.empty()) {
+          combined.push_back(' ');
+        }
+        combined.append(cont);
+      }
+      ++j;
+    }
+    *outNext = j;
+    return combined;
+  }
+
   std::optional<std::string> emitBooleanMaskDef(const PsdPath& path) {
     constexpr size_t kMaxBooleanOps = 32;
-    std::string content = fullCanvasRect("#000000");
+    const bool startsWithSubtract =
+        !path.subpaths.empty() && path.subpaths[0].operation == PsdPathOperation::Subtract;
+    std::string content = fullCanvasRect(startsWithSubtract ? "#ffffff" : "#000000");
     size_t opCount = 0;
-    for (size_t i = 0; i < path.subpaths.size(); ++i) {
+    size_t i = 0;
+    while (i < path.subpaths.size()) {
       if (opCount >= kMaxBooleanOps) {
         AddWarning(&warnings_, options_.limits, "boolean_mask_depth_limit",
                    "Truncated vector Boolean subpath composition at safety limit");
         break;
       }
+      const PsdPathOperation op = path.subpaths[i].operation;
+      const bool isFirst = (i == 0 && !startsWithSubtract);
+      size_t next = i + 1;
+      const std::string d = collectComponentPathD(path, i, &next);
       ++opCount;
-      if (!applyBooleanSubpath(path.subpaths[i], i == 0, &content)) {
+      if (!applyBooleanComponent(d, op, isFirst, &content)) {
         return std::nullopt;
       }
+      i = next;
     }
     if (path.invert) {
       const std::string rawId = nextDefId("boolraw");
@@ -1191,6 +1220,23 @@ private:
     return emitNode(children[start], innerIndent, wrapBase) &&
            (!hasClipped || emitClippedStack(children, start + 1, clipEnd, children[start].layer,
                                             maskOrClipId, isAlphaMask, innerIndent));
+  }
+
+  size_t findClipRunEnd(const std::vector<LayerNode>& children, size_t start) const {
+    size_t clipEnd = start + 1;
+    while (clipEnd < children.size() && children[clipEnd].layer != nullptr &&
+           children[clipEnd].layer->clipping) {
+      ++clipEnd;
+    }
+    return clipEnd;
+  }
+
+  bool shouldWrapClippingBase(const PsdLayer* baseLayer, size_t start, size_t clipEnd) const {
+    if (clipEnd <= start + 1 || baseLayer == nullptr) {
+      return false;
+    }
+    const bool nonNormalBlend = baseLayer->blendMode != "norm" && baseLayer->blendMode != "pass";
+    return baseLayer->opacity < 255 || nonNormalBlend;
   }
 
   bool emitClippingGroup(const std::vector<LayerNode>& children, size_t start, size_t clipEnd,

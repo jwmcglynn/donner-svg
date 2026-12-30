@@ -2514,5 +2514,62 @@ TEST(PsdImportTest, RetainsRasterFillOpacityAndAlignedStrokeInClippingBaseMasks)
   VerifySvgRoundTrips(res->svg);
 }
 
+TEST(PsdImportTest, PreservesMergedSubpathHolesAndInitialSubtractSubpath) {
+  auto writeRectSubpath = [](PsdBuilder* b, uint16_t op, double l, double t, double r, double bt) {
+    auto writeFixed = [](PsdBuilder* out, double v) {
+      out->i32(static_cast<int32_t>(std::llround(v * 16777216.0)));
+    };
+    b->u16(0);
+    b->u16(4);
+    b->u16(op);
+    for (int i = 0; i < 20; ++i) {
+      b->u8(0);
+    }
+    const std::array<std::pair<double, double>, 4> pts = {{{l, t}, {r, t}, {r, bt}, {l, bt}}};
+    for (const auto& [x, y] : pts) {
+      b->u16(2);
+      for (int k = 0; k < 3; ++k) {
+        writeFixed(b, y);
+        writeFixed(b, x);
+      }
+    }
+  };
+
+  // 1. Compound ring (Combine + Merge 0xFFFF hole) unioned with separate rect keeps hole in one
+  //    even-odd <path>.
+  PsdBuilder ringVmsk;
+  ringVmsk.u32(3);
+  ringVmsk.u32(0);
+  writeRectSubpath(&ringVmsk, 1, 0.1, 0.1, 0.7, 0.7);
+  writeRectSubpath(&ringVmsk, 0xFFFF, 0.25, 0.25, 0.55, 0.55);
+  writeRectSubpath(&ringVmsk, 1, 0.6, 0.6, 0.9, 0.9);
+  PsdBuilder ringInfo;
+  ringInfo.evenBlock("8BIM", "vmsk", ringVmsk.data());
+  ringInfo.rawBytes(MakeSolidColorBlock(255, 0, 0));
+
+  // 2. Single initial Subtract subpath seeds full-canvas white coverage and subtracts the rect.
+  PsdBuilder subVmsk;
+  subVmsk.u32(3);
+  subVmsk.u32(0);
+  writeRectSubpath(&subVmsk, 2, 0.2, 0.2, 0.8, 0.8);
+  PsdBuilder subInfo;
+  subInfo.evenBlock("8BIM", "vmsk", subVmsk.data());
+  subInfo.rawBytes(MakeSolidColorBlock(0, 0, 255));
+
+  const auto psd =
+      BuildPsdWithLayers(100, 100, 3, 8, 3,
+                         {LayerSpec{.name = "RingUnion", .additionalInfo = ringInfo.data()},
+                          LayerSpec{.name = "InitSubtract", .additionalInfo = subInfo.data()}});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(
+      res->svg,
+      HasSubstr("M10 10 L70 10 L70 70 L10 70 L10 10 Z M25 25 L55 25 L55 55 L25 55 L25 25 Z"));
+  EXPECT_THAT(res->svg, HasSubstr("<rect x=\"0\" y=\"0\" width=\"100\" height=\"100\" "
+                                  "fill=\"#ffffff\"/>\n      <path d=\"M20 20"));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#000000\" fill-rule=\"evenodd\""));
+  VerifySvgRoundTrips(res->svg);
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import
