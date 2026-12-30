@@ -4161,6 +4161,37 @@ INSTANTIATE_TEST_SUITE_P(LayerFilterAndMask, RefusedFrameStackTest,
                            return std::string(info.param);
                          });
 
+/// A mask that lost a layer hides its element, because the layer could have hidden a part of it. A
+/// layer at opacity 0 shows nothing, so the mask loses nothing with it.
+TEST_F(RendererGeodeTest, ARefusedLayerCountsAsLostInAMaskOnlyIfItWouldShow) {
+  for (const double opacity : {0.0, 0.5}) {
+    SCOPED_TRACE(opacity);
+    RendererGeode renderer = createRenderer();
+    // The frame's own target and the mask take every surface.
+    renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/3u, /*maximumBytes=*/1u << 20);
+    beginFrame(renderer);
+    const Box2d whole = Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize);
+    renderer.pushMask(std::nullopt, MaskType::Luminance);
+    FillRect(renderer, whole, css::RGBA(255, 255, 255, 255));
+    EXPECT_THAT(renderer.resourceStats().surfaceBudgetRejected, testing::IsFalse());
+    renderer.pushIsolatedLayer(opacity, MixBlendMode::Normal);
+    EXPECT_THAT(renderer.resourceStats().surfaceBudgetRejected, testing::IsTrue());
+    FillRect(renderer, whole, css::RGBA(0, 0, 0, 255));
+    renderer.popIsolatedLayer();
+    renderer.transitionMaskToContent();
+    FillRect(renderer, whole, css::RGBA(0, 255, 0, 255));
+    renderer.popMask();
+    renderer.endFrame();
+
+    const RendererBitmap bitmap = renderer.takeSnapshot();
+    if (opacity > 0.0) {
+      EXPECT_THAT(PixelAt(bitmap, 32, 32), IsTransparent());
+    } else {
+      EXPECT_THAT(PixelAt(bitmap, 32, 32), RgbaEq(0, 255, 0, 255));
+    }
+  }
+}
+
 /// A mask needs two surfaces. When only the first is available the mask is refused, and a later
 /// group of the same frame can take that surface.
 TEST_F(RendererGeodeTest, AMaskWithRoomForOneSurfaceIsRefusedAndReturnsIt) {
