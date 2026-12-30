@@ -5354,9 +5354,9 @@ std::vector<double> WrappingAnchorShifts(std::vector<WrappingGlyph>& flat,
 
 /// Per-line block-axis offsets derived from each line's tallest inline box.
 struct WrappedLineOffsets {
-  double baseLineHeightPx = 0.0;         ///< Text root's default line height.
-  std::vector<double> prefixHeights;     ///< Cumulative line heights `[0..lineCount]`.
-  std::vector<size_t> customLineCounts;  ///< Cumulative count of lines != baseLineHeightPx.
+  double baseLineHeightPx = 0.0;         //!< Text root's default line height.
+  std::vector<double> prefixHeights;     //!< Cumulative line heights `[0..lineCount]`.
+  std::vector<size_t> customLineCounts;  //!< Cumulative count of lines != baseLineHeightPx.
 
   /// Distance from the start of \p item's block to \p item's line.
   double offsetFor(const WrappingGlyph& item) const {
@@ -5425,10 +5425,33 @@ void CollectLineMetadata(const std::vector<WrappingGlyph>& flat, size_t numLines
     if (item.blockStartsAtFirstLine && item.lineOffset == 0) {
       isFirstLine[item.line] = 1;
     }
-    if (!item.isBreak() && item.run < runCount) {
+    if (item.run < runCount) {
       lineRuns[item.line].push_back(item.run);
     }
   }
+}
+
+/// Pool deduplicated run indices across all lines belonging to the logical first line (including
+/// text before and after a `<textPath>` until the first line break).
+std::vector<size_t> CollectFirstLineRuns(std::span<const uint8_t> isFirstLine,
+                                         const std::vector<std::vector<size_t>>& lineRuns,
+                                         std::vector<uint8_t>& seen) {
+  std::vector<size_t> pooled;
+  for (size_t line = 0; line < lineRuns.size(); ++line) {
+    if (isFirstLine[line] == 0) {
+      continue;
+    }
+    for (const size_t ri : lineRuns[line]) {
+      if (!seen[ri]) {
+        seen[ri] = 1;
+        pooled.push_back(ri);
+      }
+    }
+  }
+  for (const size_t ri : pooled) {
+    seen[ri] = 0;
+  }
+  return pooled;
 }
 
 /// Accumulate line heights and prefix sums for \p flat across \p numLines lines.
@@ -5448,13 +5471,18 @@ WrappedLineOffsets BuildWrappedLineOffsets(
   std::vector<std::vector<size_t>> lineRuns;
   CollectLineMetadata(flat, numLines, runCount, isFirstLine, lineRuns);
   std::vector<uint8_t> seen(runCount, 0);
+  const std::vector<size_t> firstLineRuns = CollectFirstLineRuns(isFirstLine, lineRuns, seen);
   result.prefixHeights.assign(numLines + 1, 0.0);
   result.customLineCounts.assign(numLines + 1, 0);
   for (size_t line = 0; line < numLines; ++line) {
-    DeduplicateLineRuns(lineRuns[line], seen);
-    const double height =
-        ResolveLineHeightFromRuns(isFirstLine[line] != 0, lineRuns[line], lineHeightPx,
-                                  resolveFirstLineHeight, resolveSpanLineHeight);
+    const bool first = isFirstLine[line] != 0;
+    if (!first) {
+      DeduplicateLineRuns(lineRuns[line], seen);
+    }
+    const std::span<const size_t> runs =
+        first ? std::span<const size_t>(firstLineRuns) : std::span<const size_t>(lineRuns[line]);
+    const double height = ResolveLineHeightFromRuns(first, runs, lineHeightPx,
+                                                    resolveFirstLineHeight, resolveSpanLineHeight);
     result.prefixHeights[line + 1] = result.prefixHeights[line] + height;
     result.customLineCounts[line + 1] =
         result.customLineCounts[line] + static_cast<size_t>(height != lineHeightPx);
@@ -11690,13 +11718,14 @@ private:
   /// The height of the box of `::first-letter` in run \p ri.
   double firstLetterLineHeight(size_t ri) const {
     const std::optional<double>& explicitHeight = text_.spans[ri].pseudoLineHeightPx;
-    return explicitHeight ? *explicitHeight
+    return explicitHeight ? std::max(0.0, *explicitHeight)
                           : computeNormalLineHeight(runs_[ri].font ? runs_[ri].font : baseFont_,
                                                     runs_[ri].usedFontSizePx);
   }
 
-  /// The height of the first line, which has the runs \p firstLineRuns. A tspan does not count, as
-  /// on the other lines, but `::first-letter` does if its rule sets the height of its box.
+  /// Minimum height of the first line, combining the text root's first-line box with any
+  /// `::first-letter` run in \p firstLineRuns whose rule sets box height.
+  /// \ref BuildWrappedLineOffsets then takes the maximum with every participating span on the line.
   double resolveFirstLineHeight(double baseLineHeight,
                                 std::span<const size_t> firstLineRuns) const {
     double height = rootBoxFirstLineHeight(baseLineHeight);
@@ -11719,7 +11748,7 @@ private:
     if (span.firstLetterSetsLineHeight) {
       return firstLetterLineHeight(ri);
     }
-    if (span.hasFirstLinePseudoStyle) {
+    if (span.hasFirstLinePseudoStyle && span.pseudoStyle) {
       return span.pseudoLineHeightPx
                  ? std::max(0.0, *span.pseudoLineHeightPx)
                  : computeNormalLineHeight(runs_[ri].font ? runs_[ri].font : baseFont_,
