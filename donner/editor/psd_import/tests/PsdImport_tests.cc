@@ -3795,5 +3795,140 @@ TEST(PsdImportTest, EmitsClippingBaseLayerEffectsOutsideSharedAlphaMask) {
   VerifySvgRoundTrips(res->svg);
 }
 
+TEST(PsdImportTest, UsesCanvasBoundsForInvertedMaskEffectsAndWarnsOnUnsupportedEffectGradients) {
+  auto writeFixed = [](PsdBuilder* out, double v) {
+    out->i32(static_cast<int32_t>(std::llround(v * 16777216.0)));
+  };
+  auto makeGradObj = [](std::string_view typeId) {
+    PsdBuilder grad;
+    grad.keyOrClass("Type");
+    grad.raw("enum");
+    grad.keyOrClass("GrdT");
+    grad.keyOrClass(typeId);
+    grad.keyOrClass("Grad");
+    grad.raw("Objc");
+    grad.unicodeString("");
+    grad.keyOrClass("Grdn");
+    grad.u32(1);
+    grad.keyOrClass("Clrs");
+    grad.raw("VlLs");
+    grad.u32(2);
+    for (int i = 0; i < 2; ++i) {
+      grad.raw("Objc");
+      grad.unicodeString("");
+      grad.keyOrClass("Clrt");
+      grad.u32(2);
+      grad.keyOrClass("Lctn");
+      grad.raw("long");
+      grad.i32(i == 0 ? 0 : 4096);
+      grad.keyOrClass("Clr ");
+      grad.raw("Objc");
+      grad.colorDescriptor(i == 0 ? 255.0 : 0.0, 0.0, i == 0 ? 0.0 : 255.0);
+    }
+    return grad.data();
+  };
+
+  // Inverted vector mask (flag bit 0x01) with Color Overlay only must use full canvas bounds.
+  PsdBuilder invVmsk;
+  invVmsk.u32(3);
+  invVmsk.u32(1);
+  invVmsk.u16(0);
+  invVmsk.u16(4);
+  invVmsk.u16(1);
+  for (int i = 0; i < 20; ++i) {
+    invVmsk.u8(0);
+  }
+  const std::array<std::pair<double, double>, 4> pts = {
+      {{0.3, 0.3}, {0.6, 0.3}, {0.6, 0.6}, {0.3, 0.6}}};
+  for (const auto& [x, y] : pts) {
+    invVmsk.u16(2);
+    for (int k = 0; k < 3; ++k) {
+      writeFixed(&invVmsk, y);
+      writeFixed(&invVmsk, x);
+    }
+  }
+
+  PsdBuilder sofiBody;
+  sofiBody.u32(1);
+  sofiBody.keyOrClass("SoFi");
+  sofiBody.raw("Objc");
+  sofiBody.unicodeString("");
+  sofiBody.keyOrClass("SoFi");
+  sofiBody.u32(2);
+  sofiBody.keyOrClass("enab");
+  sofiBody.raw("bool");
+  sofiBody.u8(1);
+  sofiBody.keyOrClass("Clr ");
+  sofiBody.raw("Objc");
+  sofiBody.colorDescriptor(0.0, 255.0, 0.0);
+
+  PsdBuilder sofiLfx;
+  sofiLfx.u32(0);
+  sofiLfx.u32(16);
+  sofiLfx.unicodeString("");
+  sofiLfx.keyOrClass("Lefx");
+  sofiLfx.rawBytes(sofiBody.data());
+
+  PsdBuilder invInfo;
+  invInfo.evenBlock("8BIM", "vmsk", invVmsk.data());
+  invInfo.evenBlock("8BIM", "lfx2", sofiLfx.data());
+  invInfo.rawBytes(MakeSolidColorBlock(255, 0, 0));
+
+  PsdBuilder gradBody;
+  gradBody.u32(2);
+  gradBody.keyOrClass("GrFl");
+  gradBody.raw("Objc");
+  gradBody.unicodeString("");
+  gradBody.keyOrClass("GrFl");
+  gradBody.u32(3);
+  gradBody.keyOrClass("enab");
+  gradBody.raw("bool");
+  gradBody.u8(1);
+  gradBody.rawBytes(makeGradObj("Angl"));
+
+  gradBody.keyOrClass("FrFX");
+  gradBody.raw("Objc");
+  gradBody.unicodeString("");
+  gradBody.keyOrClass("FrFX");
+  gradBody.u32(4);
+  gradBody.keyOrClass("enab");
+  gradBody.raw("bool");
+  gradBody.u8(1);
+  gradBody.keyOrClass("PntT");
+  gradBody.raw("enum");
+  gradBody.keyOrClass("FrFl");
+  gradBody.keyOrClass("GrFl");
+  gradBody.rawBytes(makeGradObj("Dmnd"));
+
+  PsdBuilder gradLfx;
+  gradLfx.u32(0);
+  gradLfx.u32(16);
+  gradLfx.unicodeString("");
+  gradLfx.keyOrClass("Lefx");
+  gradLfx.rawBytes(gradBody.data());
+
+  PsdBuilder gradInfo;
+  gradInfo.evenBlock("8BIM", "lfx2", gradLfx.data());
+  gradInfo.rawBytes(MakeSolidColorBlock(0, 0, 255));
+
+  const auto psd = BuildPsdWithLayers(
+      100, 100, 3, 8, 3,
+      {LayerSpec{.name = "InvertedMaskFx", .additionalInfo = invInfo.data()},
+       LayerSpec{.name = "UnsupportedGradFx", .additionalInfo = gradInfo.data()}});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(
+      res->svg,
+      HasSubstr("filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"100\" height=\"100\""));
+  size_t gradWarnCount = 0;
+  for (const auto& w : res->warnings) {
+    if (w.code == "approximated_gradient_type") {
+      ++gradWarnCount;
+    }
+  }
+  EXPECT_EQ(gradWarnCount, 2u);
+  VerifySvgRoundTrips(res->svg);
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import

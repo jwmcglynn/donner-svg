@@ -577,8 +577,21 @@ private:
            layer.layerEffects->masterEnabled && !layer.layerEffects->effects.empty();
   }
 
+  static bool UsesFullCanvasVectorCoverage(const PsdLayer& layer) {
+    if (!layer.vectorMask || layer.vectorMask->disabled) {
+      return false;
+    }
+    return layer.vectorMask->invert ||
+           (!layer.vectorMask->subpaths.empty() &&
+            layer.vectorMask->subpaths[0].operation == PsdPathOperation::Subtract);
+  }
+
   PsdEffectBounds computeEffectBounds(const PsdLayer& layer) const {
     if (HasEnabledVector(layer)) {
+      if (UsesFullCanvasVectorCoverage(layer)) {
+        return PsdEffectBounds{0.0, 0.0, static_cast<double>(doc_.width),
+                               static_cast<double>(doc_.height)};
+      }
       const LayerBounds b = ComputeLayerBounds(layer, doc_.width, doc_.height);
       return PsdEffectBounds{b.left, b.top, b.right, b.bottom};
     }

@@ -210,8 +210,19 @@ PsdEffectStrokeStyle ParseStrokeStyleEnum(std::string_view valueId) {
   return PsdEffectStrokeStyle::Outside;
 }
 
+void WarnUnsupportedEffectGradientType(const PsdGradient& grad, const PsdImportLimits& limits,
+                                       std::vector<PsdImportWarning>* warnings,
+                                       std::string_view context, std::string_view layerName) {
+  if (grad.type == PsdGradient::Type::Unsupported) {
+    AddWarning(warnings, limits, "approximated_gradient_type",
+               "Approximated unsupported " + std::string(context) + " gradient type \"" +
+                   grad.rawType + "\" as linear on \"" + std::string(layerName) + "\"");
+  }
+}
+
 bool ApplyStrokeFields(const PsdDescriptor& desc, const PsdImportLimits& limits,
-                       PsdLayerEffects* out, PsdLayerEffect* effect) {
+                       PsdLayerEffects* out, std::vector<PsdImportWarning>* warnings,
+                       std::string_view layerName, PsdLayerEffect* effect) {
   effect->blurSize = ClampFinite(desc.findNumber("Sz  ").value_or(1.0), 0.0, kMaxEffectBlurPx, 1.0);
   if (const auto* styl = desc.findEnum("Styl")) {
     effect->strokeStyle = ParseStrokeStyleEnum(styl->valueId);
@@ -230,6 +241,7 @@ bool ApplyStrokeFields(const PsdDescriptor& desc, const PsdImportLimits& limits,
       out->unsupportedKeys.push_back("FrFX(gradient)");
       return false;
     }
+    WarnUnsupportedEffectGradientType(*grad, limits, warnings, "stroke effect", layerName);
     effect->gradient = std::move(*grad);
   }
   return true;
@@ -248,11 +260,12 @@ bool ApplyEffectSpecificFields(const PsdDescriptor& desc, const PsdImportLimits&
       out->unsupportedKeys.push_back("GrFl(noise/empty)");
       return false;
     }
+    WarnUnsupportedEffectGradientType(*grad, limits, warnings, "gradient overlay", layerName);
     effect->gradient = std::move(*grad);
     return true;
   }
   if (effect->kind == PsdEffectKind::Stroke) {
-    return ApplyStrokeFields(desc, limits, out, effect);
+    return ApplyStrokeFields(desc, limits, out, warnings, layerName, effect);
   }
   return true;
 }
