@@ -2214,7 +2214,7 @@ class RealTreeParityReportTests(unittest.TestCase):
         self.assertEqual(summary["total_cases"], report["summary"]["total_cases"])
         self.assertEqual(summary["unscored_release_additions"], len(unscored))
         self.assertEqual(unscored, parity_report.release_addition_cases(repo_root))
-        self.assertEqual(len(unscored), 78)
+        self.assertEqual(len(unscored), 80)
         scored_cases = [case for case in report["cases"] if case["path"] not in unscored]
         self.assertEqual(
             summary["donner_pixel_pass"],
