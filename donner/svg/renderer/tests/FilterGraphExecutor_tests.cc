@@ -3553,6 +3553,20 @@ TEST(FilterLayerLayoutTest, GpuMarginMayAddAQuarterOfThePixels) {
   }
 }
 
+/// A shadow on a canvas of this size is too large for the memory of the GPU renderer in one piece,
+/// so it runs in tiles. That does not take the content outside the canvas from it.
+TEST(FilterLayerLayoutTest, GpuMarginDoesNotDependOnTheMemoryOfOnePiece) {
+  const components::FilterGraph graph = ShadowFromTheLeft(100);
+  const FilterInputBuffer surface{2560, 1440, 0, 0};
+  ASSERT_FALSE(components::FilterGraphFitsExecutionBudget(
+      graph, 2560 * 1440, components::FilterMemoryModel::GpuAllNodes));
+  const FilterLayerLayout layout = LayoutFilterLayer(
+      graph, std::nullopt, Transform2d(), surface.width, surface.height, std::nullopt,
+      components::FilterMemoryModel::GpuAllNodes, /*granularity=*/1);
+  EXPECT_THAT(layout.raster, testing::Eq(FilterInputBuffer{2660, 1440, 100, 0}));
+  EXPECT_THAT(layout.counted, testing::Eq(surface));
+}
+
 TEST(FilterLayerLayoutTest, RoundingUpIsDroppedBeforeTheContentIs) {
   const components::FilterGraph graph = ShadowFunctions({{24, 0}}, Everywhere());
   EXPECT_THAT(LayerOnSquare(graph, 64, /*granularity=*/64).raster,
