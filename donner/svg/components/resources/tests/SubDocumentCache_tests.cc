@@ -448,6 +448,69 @@ TEST(SubDocumentCacheTest, ParseFailureIsNegativeCached) {
   EXPECT_EQ(cache.securityStats().negativeCacheHits, 1u);
 }
 
+/// Call beginParse on another thread.
+std::optional<SubDocumentCache::ParseReservation> BeginParseOnThread(SubDocumentCache& cache,
+                                                                     const RcString& url) {
+  std::optional<SubDocumentCache::ParseReservation> result;
+  std::thread([&] {
+    ParseWarningSink warnings;
+    result = cache.beginParse(url, warnings);
+  }).join();
+  return result;
+}
+
+TEST(SubDocumentCacheTest, ThreadsShareTheReservationOfAFile) {
+  SubDocumentCache cache;
+  ParseWarningSink warnings;
+  auto first = cache.beginParse("x.svg", warnings);
+  ASSERT_TRUE(first.has_value());
+  EXPECT_EQ(first->content(), nullptr);
+  first->setContent({'x'});
+  auto second = BeginParseOnThread(cache, "x.svg");
+  auto third = BeginParseOnThread(cache, "x.svg");
+  ASSERT_TRUE(second.has_value());
+  ASSERT_TRUE(third.has_value());
+  EXPECT_EQ(second->content(), first->content());
+  EXPECT_EQ(cache.securityStats().parseAttempts, 1u);
+
+  const SVGDocumentHandle document = MakeDocumentWithCanvas(1).handle();
+  EXPECT_EQ(cache.finishParse(std::move(*first), document), document);
+  EXPECT_EQ(cache.finishParse(std::move(*second), MakeDocumentWithCanvas(2).handle()), document);
+  EXPECT_EQ(cache.finishParse(std::move(*third), std::nullopt), document);
+  EXPECT_THAT(cache.documents(), testing::ElementsAre(document));
+  EXPECT_FALSE(cache.isRejected("x.svg"));
+  EXPECT_FALSE(cache.beginParse("x.svg", warnings).has_value());
+}
+
+TEST(SubDocumentCacheTest, EachAttemptOfOneThreadCounts) {
+  SubDocumentCache cache;
+  ParseWarningSink warnings;
+  auto first = cache.beginParse("x.svg", warnings);
+  auto nested = cache.beginParse("x.svg", warnings);
+  EXPECT_TRUE(first.has_value());
+  EXPECT_TRUE(nested.has_value());
+  EXPECT_EQ(cache.securityStats().parseAttempts, 2u);
+  first.reset();
+  nested.reset();
+  EXPECT_TRUE(BeginParseOnThread(cache, "x.svg").has_value());
+  EXPECT_EQ(cache.securityStats().parseAttempts, 3u);
+}
+
+TEST(SubDocumentCacheTest, FinishParseRemembersFailures) {
+  SubDocumentCache cache;
+  ParseWarningSink warnings;
+  const std::optional<SVGDocumentHandle> noDocument[] = {std::nullopt, SVGDocumentHandle()};
+  for (const auto& document : noDocument) {
+    const RcString url(document.has_value() ? "null.svg" : "none.svg");
+    auto reservation = cache.beginParse(url, warnings);
+    ASSERT_TRUE(reservation.has_value());
+    EXPECT_FALSE(cache.finishParse(std::move(*reservation), document).has_value());
+    EXPECT_TRUE(cache.isRejected(url));
+    EXPECT_FALSE(cache.beginParse(url, warnings).has_value());
+  }
+  EXPECT_THAT(cache.documents(), testing::IsEmpty());
+}
+
 TEST(SubDocumentCacheTest, NegativeCacheLatchesAfterBoundedEntries) {
   SubDocumentCache cache;
   for (size_t index = 0; index <= 256; ++index) {
@@ -805,6 +868,48 @@ TEST(ResourceManagerContextAggregateBudgetTest, AppliesBudgetAcrossExternalSvgLo
   EXPECT_TRUE(resourceManager.loadExternalSVG("first.svg", warnings).has_value());
   EXPECT_FALSE(resourceManager.loadExternalSVG("second.svg", warnings).has_value());
   EXPECT_TRUE(warnings.hasWarnings());
+}
+
+TEST(ResourceManagerContextAggregateBudgetTest, ChargesAFileOnceWhileItIsParsedLater) {
+  const std::string file = "<svg xmlns='http://www.w3.org/2000/svg'><view id='v'/></svg>";
+  for (const std::string_view href : {"a.svg", "a.svg#v", "a.svg#svgView(viewBox(0,0,1,1))"}) {
+    for (const bool parses : {true, false}) {
+      SCOPED_TRACE(testing::Message() << href << " parses: " << parses);
+      Registry registry;
+      auto& resourceManager =
+          registry.ctx().emplace<ResourceManagerContext>(registry, file.size() + 1);
+      auto loader = std::make_unique<TestResourceLoader>();
+      loader->addFile("a.svg", {file.begin(), file.end()});
+      loader->addFile("fits.svg", {'<'});
+      loader->addFile("too_much.svg", {'<'});
+      resourceManager.setResourceLoader(std::move(loader));
+      int parseCount = 0;
+      resourceManager.setSvgParseCallback(parses ? MakeProductionSvgParseCallback(parseCount)
+                                                 : MakeFailingCallback());
+      const Entity image = registry.create();
+      registry.emplace<ImageComponent>(image, ImageComponent{RcString(href)});
+
+      const auto pendingFetches = resourceManager.collectPendingExternalFetches(
+          /*includeImages=*/true, /*includeStylesheetImports=*/false, /*includeFonts=*/false, {});
+      resourceManager.commitFetchedExternalResources(
+          pendingFetches.cacheGeneration, pendingFetches.urls,
+          ResourceManagerContext::fetchPendingExternalResources(pendingFetches),
+          pendingFetches.attemptsReserved);
+      ParseWarningSink warnings;
+      int rounds = 0;
+      while (auto pending = resourceManager.collectPendingSvgFile({}, warnings)) {
+        ASSERT_LT(++rounds, 5);
+        ResourceManagerContext::parseSvgFile(*pending);
+        resourceManager.commitSvgFile(std::move(*pending), warnings);
+      }
+      EXPECT_EQ(registry.all_of<LoadedSVGImageComponent>(image), parses);
+
+      // One byte of the budget is left.
+      resourceManager.setSvgParseCallback(MakeDocumentCallback(1));
+      EXPECT_TRUE(resourceManager.loadExternalSVG("fits.svg", warnings).has_value());
+      EXPECT_FALSE(resourceManager.loadExternalSVG("too_much.svg", warnings).has_value());
+    }
+  }
 }
 
 TEST(ResourceManagerContextAggregateBudgetTest, IncludesDecodedImageBytes) {

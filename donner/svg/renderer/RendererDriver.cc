@@ -54,6 +54,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/components/shadow/ShadowBranch.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
@@ -3789,38 +3790,93 @@ bool ReloadCachedStylesheetImports(Registry& registry,
   return importsReloaded;
 }
 
-components::ResourceManagerContext::PendingExternalFetches CollectReadyExternalBatch(
+RendererDriver::PendingExternalResources CollectReadyExternalBatch(
     Registry& registry, components::ResourceManagerContext& resourceManager,
-    ParseWarningSink* fontWarnings) {
+    ParseWarningSink* warningSink, ParseWarningSink* fontWarnings) {
   components::StyleSystem::synchronizeDocumentFontFaces(registry);
-  ParseWarningSink disabledFontSink = ParseWarningSink::Disabled();
-  ParseWarningSink& targetFontSink = fontWarnings != nullptr ? *fontWarnings : disabledFontSink;
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   const bool fontsReady = resourceManager.loadResourcesForFontQuery(
-      targetFontSink, TextEngine::fontSourceCheck(registry));
+      fontWarnings != nullptr ? *fontWarnings : disabledSink,
+      TextEngine::fontSourceCheck(registry));
 
-  const std::vector<std::string> extraExternalUseUrls = CollectPendingExternalUseUrls(registry);
-  std::vector<std::string_view> extraExternalUseViews;
-  extraExternalUseViews.reserve(extraExternalUseUrls.size());
-  for (const std::string& url : extraExternalUseUrls) {
-    extraExternalUseViews.push_back(url);
-  }
-  return resourceManager.collectPendingExternalFetches(
+  const std::vector<std::string> useUrls = CollectPendingExternalUseUrls(registry);
+  const std::vector<std::string_view> useUrlViews(useUrls.begin(), useUrls.end());
+  RendererDriver::PendingExternalResources pending;
+  pending.fetches = resourceManager.collectPendingExternalFetches(
       /*includeImages=*/true, /*includeStylesheetImports=*/false, /*includeFonts=*/!fontsReady,
-      extraExternalUseViews);
+      useUrlViews);
+  if (pending.fetches.urls.empty()) {
+    pending.svgFile = resourceManager.collectPendingSvgFile(
+        useUrlViews, warningSink != nullptr ? *warningSink : disabledSink);
+  }
+  return pending;
+}
+
+/// Collect the next resources of \p document alone, without the SVG files that it uses.
+RendererDriver::PendingExternalResources CollectOwnExternalResources(
+    const SVGDocumentHandle& document, ParseWarningSink* warningSink,
+    ParseWarningSink* fontWarnings) {
+  Registry& registry = document->registry();
+  auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>();
+  if (resourceManager == nullptr) {
+    return {};
+  }
+
+  RendererDriver::PendingExternalResources pending;
+  do {
+    // INVARIANT: Install stylesheet imports before looking for font sources, or the `@font-face`
+    // rules inside imported sheets are missed.
+    pending.fetches = resourceManager->collectPendingExternalFetches(
+        /*includeImages=*/false, /*includeStylesheetImports=*/true, /*includeFonts=*/false);
+  } while (pending.fetches.urls.empty() &&
+           ReloadCachedStylesheetImports(registry, *resourceManager, warningSink));
+  if (pending.fetches.urls.empty()) {
+    pending = CollectReadyExternalBatch(registry, *resourceManager, warningSink, fontWarnings);
+  }
+  pending.document = document;
+  return pending;
+}
+
+/// The SVG files that \p document uses itself and whose resources the application can have to load.
+std::vector<SVGDocumentHandle> FilesParsedByApplication(const SVGDocumentHandle& document) {
+  const auto& context = document->registry().ctx();
+  const auto* resourceManager = context.find<components::ResourceManagerContext>();
+  const auto* cache = context.find<components::SubDocumentCache>();
+  if (resourceManager == nullptr || cache == nullptr ||
+      resourceManager->svgParseCallbackIsBuiltIn()) {
+    return {};
+  }
+  std::vector<SVGDocumentHandle> files = cache->documents();
+  std::erase_if(files, [](const SVGDocumentHandle& file) {
+    return file->threadingMode() != ThreadingMode::ConcurrentDom;
+  });
+  return files;
+}
+
+void ParseAndCommitSvgFile(const SVGDocumentHandle& document,
+                           components::ResourceManagerContext::PendingSvgFile file,
+                           ParseWarningSink* warningSink) {
+  components::ResourceManagerContext::parseSvgFile(file);
+  const DocumentWriteAccess access = document->write();
+  if (auto* resourceManager =
+          document->registry().ctx().find<components::ResourceManagerContext>()) {
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    resourceManager->commitSvgFile(std::move(file),
+                                   warningSink != nullptr ? *warningSink : disabledSink);
+  }
 }
 
 bool FetchAndCommitExternalBatch(
-    SVGDocument& document, std::optional<DocumentWriteAccess>& access,
+    const SVGDocumentHandle& document,
     const components::ResourceManagerContext::PendingExternalFetches& pending,
     const std::function<bool()>& shouldCancel) {
-  access.reset();
   size_t attemptedCount = 0;
   auto fetched = components::ResourceManagerContext::fetchPendingExternalResources(
       pending, shouldCancel, &attemptedCount);
   const bool cancelled = shouldCancel && shouldCancel();
-  access.emplace(document.writeAccess());
+  const DocumentWriteAccess access = document->write();
   if (auto* resourceManager =
-          document.registry().ctx().find<components::ResourceManagerContext>()) {
+          document->registry().ctx().find<components::ResourceManagerContext>()) {
     if (pending.attemptsReserved) {
       resourceManager->releaseUnusedFetchAttempts(
           pending.cacheGeneration, pending.urls.size() - attemptedCount, attemptedCount);
@@ -3835,29 +3891,35 @@ bool FetchAndCommitExternalBatch(
 
 }  // namespace
 
-components::ResourceManagerContext::PendingExternalFetches
-RendererDriver::collectPendingExternalResources(SVGDocument& document,
-                                                ParseWarningSink* warningSink,
-                                                ParseWarningSink* fontWarnings) {
-  Registry& registry = document.registry();
-  auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>();
-  if (resourceManager == nullptr) {
-    return {};
+bool RendererDriver::loadPendingExternalResources(PendingExternalResources pending,
+                                                  const std::function<bool()>& shouldCancel,
+                                                  ParseWarningSink* warningSink) {
+  if (pending.svgFile) {
+    ParseAndCommitSvgFile(pending.document, std::move(*pending.svgFile), warningSink);
+    return true;
   }
+  return FetchAndCommitExternalBatch(pending.document, pending.fetches, shouldCancel);
+}
 
-  for (;;) {
-    // INVARIANT: Install stylesheet imports before looking for font sources, or the `@font-face`
-    // rules inside imported sheets are missed.
-    auto pendingImports = resourceManager->collectPendingExternalFetches(
-        /*includeImages=*/false, /*includeStylesheetImports=*/true, /*includeFonts=*/false);
-    if (!pendingImports.urls.empty()) {
-      return pendingImports;
+RendererDriver::PendingExternalResources RendererDriver::collectPendingExternalResources(
+    SVGDocument& document, ParseWarningSink* warningSink, ParseWarningSink* fontWarnings) {
+  PendingExternalResources pending =
+      CollectOwnExternalResources(document.handle(), warningSink, fontWarnings);
+  std::vector<SVGDocumentHandle> files = FilesParsedByApplication(document.handle());
+  for (std::size_t i = 0; i < files.size() && pending.empty(); ++i) {
+    // INVARIANT: Hold the access of one file at a time. Another walk can enter the same files in
+    // the opposite order, and both would wait forever.
+    const SVGDocumentHandle file = files[i];
+    const DocumentWriteAccess access = file->write();
+    pending = CollectOwnExternalResources(file, warningSink, fontWarnings);
+    for (const SVGDocumentHandle& nested : FilesParsedByApplication(file)) {
+      if (nested != document.handle() &&
+          std::find(files.begin(), files.end(), nested) == files.end()) {
+        files.push_back(nested);
+      }
     }
-    if (ReloadCachedStylesheetImports(registry, *resourceManager, warningSink)) {
-      continue;
-    }
-    return CollectReadyExternalBatch(registry, *resourceManager, fontWarnings);
   }
+  return pending;
 }
 
 std::optional<DocumentWriteAccess> RendererDriver::acquireWriteAccessWithPrefetchedResources(
@@ -3875,15 +3937,15 @@ std::optional<DocumentWriteAccess> RendererDriver::acquireWriteAccessWithPrefetc
       return std::nullopt;
     }
     std::optional<DocumentWriteAccess> access(document.writeAccess());
-    const auto pending =
-        collectPendingExternalResources(document, warningSink, &pendingFontWarnings);
-    if (pending.urls.empty()) {
+    auto pending = collectPendingExternalResources(document, warningSink, &pendingFontWarnings);
+    if (pending.empty()) {
       if (warningSink != nullptr) {
         warningSink->merge(std::move(pendingFontWarnings));
       }
       return access;
     }
-    if (!FetchAndCommitExternalBatch(document, access, pending, shouldCancel)) {
+    access.reset();
+    if (!loadPendingExternalResources(std::move(pending), shouldCancel, warningSink)) {
       return std::nullopt;
     }
   }

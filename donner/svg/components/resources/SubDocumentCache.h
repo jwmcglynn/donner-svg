@@ -56,6 +56,25 @@ public:
   using ParseCallback = std::function<std::optional<SVGDocumentHandle>(
       const std::vector<uint8_t>& svgContent, ParseWarningSink& warningSink)>;
 
+  /// Right to parse one document, which the limits of the cache and of its families already count.
+  /// Threads that parse the same file at the same time share it, so that it counts once. Dropping
+  /// it returns the place of the document, but not the attempt to parse it.
+  class ParseReservation {
+  public:
+    /// Content to parse, or null if no thread has set it yet.
+    const std::vector<uint8_t>* content() const;
+    /// Set the content to parse, for all threads that share the reservation. Call it under write
+    /// access, before another thread can get the reservation.
+    /// @param content Content of the file, not compressed.
+    void setContent(std::vector<uint8_t> content);
+
+  private:
+    friend class SubDocumentCache;
+    struct State;
+    RcString url_;
+    std::shared_ptr<State> state_;
+  };
+
   /// Constructor.
   SubDocumentCache() = default;
   /// Create a cache with caller-selected document and parse limits.
@@ -88,6 +107,33 @@ public:
                                               const std::vector<uint8_t>& svgContent,
                                               const ParseCallback& parseCallback,
                                               ParseWarningSink& warningSink);
+
+  /**
+   * Start to parse a document. For a caller that cannot use \ref getOrParse, because it has to
+   * release the access of this document while it parses. If other threads parse the same document
+   * at the moment, the result shares their reservation.
+   *
+   * @param resolvedUrl The resolved URL used as the cache key.
+   * @param warningSink Sink to collect warnings.
+   * @return Reservation for \ref finishParse, or `std::nullopt` if the URL is cached, or refused by
+   * a limit or an earlier failure.
+   */
+  std::optional<ParseReservation> beginParse(const RcString& resolvedUrl,
+                                             ParseWarningSink& warningSink);
+
+  /**
+   * Add a document that was parsed after \ref beginParse.
+   *
+   * @param reservation Result of \ref beginParse.
+   * @param document Parsed document, or `std::nullopt` if it could not be parsed.
+   * @return Cached document-state handle, or `std::nullopt` on failure. It is another document than
+   *   \p document if another caller added one for the same URL first.
+   */
+  std::optional<SVGDocumentHandle> finishParse(ParseReservation reservation,
+                                               std::optional<SVGDocumentHandle> document);
+
+  /// The cached documents, in no particular order.
+  std::vector<SVGDocumentHandle> documents() const;
 
   /**
    * Get a previously cached sub-document by URL.
@@ -152,6 +198,9 @@ private:
 
   /// URLs currently being loaded, used to detect circular references.
   std::unordered_set<RcString> loading_;
+
+  /// Reservations of documents that other threads may parse at the moment.
+  std::unordered_map<RcString, std::weak_ptr<ParseReservation::State>> reservations_;
 
   /// URLs whose fetch or parse failed.
   std::unordered_set<RcString> rejected_;
