@@ -206,6 +206,7 @@ public:
     /// ID of the view that the document displays, or empty.
     RcString viewId;
     std::optional<SvgViewSpec> viewSpec;  ///< View that the document displays instead.
+    std::string externalUseUrl;           ///< URL of a file for a `<use>` element, otherwise empty.
 
     std::optional<SVGDocumentHandle> document;  ///< Result of \ref parseSvgFile.
     ParseWarningSink warnings;                  ///< Warnings of \ref parseSvgFile.

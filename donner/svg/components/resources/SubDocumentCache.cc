@@ -148,10 +148,12 @@ std::optional<SubDocumentCache::ParseReservation> SubDocumentCache::beginParse(
   if (const auto it = reservations_.find(resolvedUrl); it != reservations_.end()) {
     result.state_ = it->second.lock();
   }
-  // INVARIANT: Share a reservation only between threads. A parser that draws the document again
-  // needs a new attempt each time, or the recursion would not end.
+  // INVARIANT: Share a reservation only between threads, and only between a few. A parser that
+  // draws the document again, also on a new thread, needs new attempts, or the recursion would not
+  // end.
+  constexpr std::size_t kMaximumThreads = 8;
   const std::thread::id thread = std::this_thread::get_id();
-  if (result.state_ &&
+  if (result.state_ && result.state_->threads.size() < kMaximumThreads &&
       std::ranges::find(result.state_->threads, thread) == result.state_->threads.end()) {
     result.state_->threads.push_back(thread);
     return result;

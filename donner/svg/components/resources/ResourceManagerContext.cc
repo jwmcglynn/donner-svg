@@ -1540,6 +1540,9 @@ std::optional<ResourceManagerContext::PendingSvgFile> ResourceManagerContext::co
     if (externalFetchCache_.find(url) != externalFetchCache_.end() &&
         !cache.contains(RcString(url))) {
       std::ignore = loadExternalSVG(url, &pending, warningSink);
+      if (pending) {
+        pending->externalUseUrl = url;
+      }
     }
   }
 
@@ -1575,6 +1578,11 @@ void ResourceManagerContext::commitSvgFile(PendingSvgFile file, ParseWarningSink
   warningSink.merge(std::move(file.warnings));
   const auto document = PrepareSubDocumentCache(registry_).finishParse(std::move(file.reservation),
                                                                        std::move(file.document));
+  if (!file.externalUseUrl.empty()) {
+    // INVARIANT: The file is not loaded for a `<use>` element again. If the charge stayed, an image
+    // with the same URL would cost nothing.
+    prechargedExternalBytes_.erase(file.externalUseUrl);
+  }
   if (document && (file.viewSpec.has_value() || !file.viewId.empty())) {
     SetView(*document, file.viewId, file.viewSpec);
   }
