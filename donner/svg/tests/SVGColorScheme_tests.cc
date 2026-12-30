@@ -7,10 +7,14 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
@@ -25,6 +29,7 @@
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
+#include "donner/svg/resources/ResourceLoaderInterface.h"
 
 using testing::Eq;
 using testing::Optional;
@@ -47,9 +52,11 @@ std::string Svg(std::string_view rootStyle, std::string_view content) {
          std::string(rootStyle) + "\">" + std::string(content) + "</svg>";
 }
 
-SVGDocument Parse(std::string_view source, ColorScheme preferred = ColorScheme::Light) {
+SVGDocument Parse(std::string_view source, ColorScheme preferred = ColorScheme::Light,
+                  SVGDocument::Settings settings = {}) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  ParseResult<SVGDocument> parsed = parser::SVGParser::ParseSVG(source, warnings);
+  ParseResult<SVGDocument> parsed = parser::SVGParser::ParseSVG(
+      source, warnings, parser::SVGParser::Options(), std::move(settings));
   EXPECT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   document.setMediaSettings({.colorScheme = preferred});
@@ -450,6 +457,52 @@ TEST(SVGColorSchemeTests, ImagesOfOneFileHaveDifferentSchemes) {
   SVGDocument withoutSchemes = Parse(twoPlaces(themed, "", themed, ""));
   (void)Render(withoutSchemes);
   EXPECT_THAT(LoadedDocuments(withoutSchemes), Eq(1u));
+}
+
+/// Returns the same file for every URL.
+class SingleFileLoader final : public ResourceLoaderInterface {
+public:
+  explicit SingleFileLoader(std::string_view source) : bytes_(source.begin(), source.end()) {}
+
+  std::variant<std::vector<std::uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view /*url*/) override {
+    return bytes_;
+  }
+
+private:
+  std::vector<std::uint8_t> bytes_;
+};
+
+// The content of an external <use> inherits the scheme from the <use>, not from its own document.
+TEST(SVGColorSchemeTests, ExternalUseInheritsTheSchemeOfItsHost) {
+  const std::string file =
+      Svg("color-scheme: light", "<rect id='r' width='8' height='8' fill='canvas'/>");
+  struct Case {
+    std::string_view hostStyle;
+    ColorScheme preferred;
+    RGBA expected;
+  };
+  const Case cases[] = {
+      {"color-scheme: dark", ColorScheme::Light, kDarkCanvas},
+      {"color-scheme: light dark", ColorScheme::Dark, kDarkCanvas},
+      {"color-scheme: light dark", ColorScheme::Light, kWhite},
+      {"color-scheme: light", ColorScheme::Dark, kWhite},
+      {"", ColorScheme::Dark, kWhite},
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testing::Message()
+                 << "'" << testCase.hostStyle << "', the user prefers "
+                 << (testCase.preferred == ColorScheme::Dark ? "dark" : "light"));
+    SVGDocument::Settings settings;
+    settings.resourceLoader = std::make_unique<SingleFileLoader>(file);
+    SVGDocument document = Parse(Svg(testCase.hostStyle, "<use href='file.svg#r'/>"),
+                                 testCase.preferred, std::move(settings));
+    SVGDocument plain = Parse(
+        Svg("", "<rect width='8' height='8' fill='" + testCase.expected.toHexString() + "'/>"));
+    editor::tests::CompareBitmapToBitmap(Render(document), Render(plain),
+                                         "color_scheme_external_use",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 // No browser passes the scheme of an <feImage> to its document, and the specification does not ask
