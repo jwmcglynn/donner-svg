@@ -18,6 +18,7 @@
 #include "donner/base/FormatNumber.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/editor/CrosshairCursorSvg.h"
+#include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/PanClosedCursorSvg.h"
 #include "donner/editor/PanCursorSvg.h"
 #include "donner/editor/PathModifyCursorSvg.h"
@@ -497,7 +498,7 @@ std::optional<std::vector<unsigned char>> DownsampleToStraightAlphaTightRgba(
 std::optional<RotateCursorImage> RenderImageFromSvg(
     std::string_view svgSource, std::shared_ptr<geode::GeodeDevice> geodeDevice) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parseResult = svg::parser::SVGParser::ParseSVG(svgSource, warnings);
+  auto parseResult = svg::parser::SVGParser::ParseSVG(svgSource, warnings, EditorParseOptions());
   if (parseResult.hasError()) {
     return std::nullopt;
   }
@@ -676,7 +677,7 @@ bool RotateCursorSet::initialize(GLFWwindow* window,
   documents.reserve(specs.size());
   for (const NativeCursorSpec& spec : specs) {
     ParseWarningSink warnings = ParseWarningSink::Disabled();
-    auto parseResult = svg::parser::SVGParser::ParseSVG(spec.svg, warnings);
+    auto parseResult = svg::parser::SVGParser::ParseSVG(spec.svg, warnings, EditorParseOptions());
     if (parseResult.hasError()) {
       destroy();
       return false;

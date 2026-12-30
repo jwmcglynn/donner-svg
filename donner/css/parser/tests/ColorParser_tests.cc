@@ -55,6 +55,14 @@ TEST(ColorParser, ByName) {
   EXPECT_THAT(ColorParser::ParseString("RebeccaPurple"),
               ParseResultIs(Color(RGBA(102, 51, 153, 255))));
 
+  // System colors are ASCII case-insensitive too.
+  for (const std::string_view name : {"LinkText", "linktext", "LINKTEXT"}) {
+    EXPECT_THAT(ColorParser::ParseString(name), ParseResultIs(Color(RGBA(0, 0, 0xEE, 255))))
+        << name;
+  }
+  EXPECT_THAT(ColorParser::ParseString("Canvas"), ParseResultIs(Color(RGBA(255, 255, 255, 255))));
+  EXPECT_THAT(ColorParser::ParseString("WindowText"), ParseResultIs(Color(RGBA(0, 0, 0, 255))));
+
   // Invalid colors generate a parse error.
   EXPECT_THAT(ColorParser::Parse(std::initializer_list<ComponentValue>{
                   ComponentValue(Token(Token::Ident("test"), 0))  //

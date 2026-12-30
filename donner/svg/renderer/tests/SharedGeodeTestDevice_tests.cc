@@ -228,6 +228,22 @@ TEST(TestFrameStallBoundTest, WaitsLongerThanProductionWhereTheTestHasTime) {
   EXPECT_EQ(StallBound(seconds(900), seconds(300), seconds(880)), seconds(13));
 }
 
+TEST(TestGpuWaitLimitTest, ADeviceWithoutLimitsOfItsOwnTakesThemFromTheTest) {
+  const std::unique_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, Ne(nullptr));
+
+  // The time left shrinks while the test runs, so each limit lies between two readings of it.
+  const milliseconds before = geode::TestFrameStallBound();
+  const milliseconds queueLimit = device->defaultQueueIdleStallBound();
+  const milliseconds snapshotLimit = device->snapshotReadbackBudgetForTesting();
+  const milliseconds after = geode::TestFrameStallBound();
+
+  EXPECT_THAT(queueLimit, testing::AllOf(testing::Le(before), testing::Ge(after)));
+  EXPECT_THAT(snapshotLimit,
+              testing::AllOf(testing::Le(std::max(before, geode::kReadbackMapTimeout)),
+                             testing::Ge(std::max(after, geode::kReadbackMapTimeout))));
+}
+
 #else
 
 TEST(SharedGeodeTestDeviceTest, RequiresTheGeodeBackend) {

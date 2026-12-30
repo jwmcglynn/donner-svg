@@ -7,7 +7,6 @@
 #include <vector>
 
 #include "donner/base/RcString.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/FlashDecorations.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -70,12 +69,12 @@ struct StyleSourceAnnotations {
 /// One annotation contribution detached from a document registry.
 ///
 /// Background annotation work cannot return SVG element handles to the UI
-/// thread. Stable writeback targets preserve chip-action identity without
+/// thread. The opening-tag offsets of the elements keep chip-action identity without
 /// sharing the parsed worker document.
 struct DetachedStyleSourceContribution {
   /// Captured style contribution without retaining live element handles.
   StyleSourceContribution contribution;
-  /// Indices into the detached annotation set's elementTargets array.
+  /// Indices into \ref DetachedStyleSourceAnnotations::elementOpeningOffsets.
   std::vector<std::size_t> matchedElementTargetIndices;
 };
 
@@ -83,8 +82,8 @@ struct DetachedStyleSourceContribution {
 struct DetachedStyleSourceAnnotations {
   bool valid = false;  ///< False when the source could not be parsed.
 
-  /// Deduplicated, source-stable writeback targets shared by contribution match lists.
-  std::vector<AttributeWritebackTarget> elementTargets;
+  /// Deduplicated opening-tag byte offsets shared by contribution match lists.
+  std::vector<std::size_t> elementOpeningOffsets;
   /// Source declarations contributing to the captured style annotations.
   std::vector<DetachedStyleSourceContribution> contributions;
   /// True when an element, contribution, or aggregate fanout cap truncated analysis.
@@ -107,7 +106,7 @@ struct DetachedStyleSourceAnnotations {
 /**
  * Parse source in an isolated document and compute registry-independent style annotations.
  *
- * Intended for background editor work. The returned element locators must be
+ * Intended for background editor work. The returned element offsets must be
  * resolved against the current UI document after its source revision is
  * revalidated.
  *

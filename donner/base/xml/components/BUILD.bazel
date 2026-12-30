@@ -1,20 +1,35 @@
 load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
 
+# Tests build trees thousands of levels deep in fastbuild, and each insertion walks up to the root.
+# Keep explicit debug and release configurations unchanged.
+config_setting(
+    name = "components_fastbuild",
+    values = {"compilation_mode": "fastbuild"},
+)
+
+_COMPONENTS_FASTBUILD_COPTS = select({
+    ":components_fastbuild": ["-O1"],
+    "//conditions:default": [],
+})
+
 donner_cc_library(
     name = "components",
     srcs = [
         "AttributesComponent.cc",
         "TreeComponent.cc",
+        "TreeObserver.cc",
     ],
     hdrs = [
         "AttributesComponent.h",
         "EntityDeclarationsContext.h",
         "TreeComponent.h",
         "TreeMutationContext.h",
+        "TreeObserver.h",
         "XMLDocumentContext.h",
         "XMLNamespaceContext.h",
         "XMLValueComponent.h",
     ],
+    copts = _COMPONENTS_FASTBUILD_COPTS,
     visibility = [
         "//donner/base/xml:__subpackages__",
         "//donner/svg:__subpackages__",
@@ -22,6 +37,7 @@ donner_cc_library(
     deps = [
         "//donner/base",
         "//donner/base:mutex",
+        "//donner/base/xml:xml_node_type",
         "//donner/base/xml:xml_qualified_name",
     ],
 )
@@ -31,6 +47,7 @@ donner_cc_test(
     srcs = [
         "tests/AttributesComponent_tests.cc",
         "tests/TreeComponent_tests.cc",
+        "tests/TreeObserver_tests.cc",
     ],
     deps = [
         ":components",

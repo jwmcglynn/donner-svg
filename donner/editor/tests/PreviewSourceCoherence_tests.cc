@@ -5,7 +5,7 @@
 /// live preview render (rendering `AsyncSVGDocument::document()` - the same DOM
 /// the on-screen canvas composites) is pixel-identical to rendering the
 /// document's saved *source* after a save -> reload (reparse) roundtrip
-/// (`SVGParser::ParseSVG(document().source())`). In plain terms: "what you see
+/// (`SVGParser::ParseSVG(sourceText())`). In plain terms: "what you see
 /// in the editor" must equal "what you get when you save the SVG and reopen it",
 /// and this must hold after EACH kind of edit, not only at initial load.
 ///
@@ -18,7 +18,7 @@
 ///
 /// Each committed operation gets its own a/b/c coherence check:
 ///   a. Render the live document state (the preview) to an RGBA bitmap.
-///   b. Take `document().source()` bytes, reparse into a fresh `SVGDocument`
+///   b. Take `sourceText()` bytes, reparse into a fresh `SVGDocument`
 ///      (the "reload"), and render THAT at the same canvas size.
 ///   c. Assert the two bitmaps are pixel-identical via `CompareBitmapToBitmap`
 ///      with `PixelmatchIdentityParams()` (zero diff, no percentage threshold).
@@ -55,7 +55,7 @@ constexpr int kCanvas = 240;
 
 /// Parse \p svg into a source-backed SVGDocument, asserting success. Source
 /// backing is required so the committed ops write back into the XML source store
-/// and `document().source()` reflects every mutation.
+/// and `sourceText()` reflects every mutation.
 svg::SVGDocument Parse(std::string_view svg) {
   ParseWarningSink sink;
   auto result = svg::parser::SVGParser::ParseSVG(svg, sink);
@@ -85,7 +85,7 @@ svg::RendererBitmap RenderLivePreview(AsyncSVGDocument& async) {
 /// "reopen"), and render that. This is the "what you get when you save and
 /// reopen" side of the invariant.
 svg::RendererBitmap RenderReloadedFromSource(AsyncSVGDocument& async) {
-  const std::string savedSource(async.document().source());
+  const std::string savedSource(async.sourceText());
   svg::SVGDocument reloaded = Parse(savedSource);
   return Render(reloaded);
 }
@@ -193,8 +193,8 @@ TEST(PreviewSourceCoherence, MatchesAfterEachCommittedOperation) {
   // (a) Initial load.
   ExpectPreviewMatchesReloadedSource(async, "initial_load");
 
-  // (b) Move a shape. The editor commits a move as an attribute writeback into
-  // the XML source store (the live drag fast-path's transform is folded back to
+  // (b) Move a shape. The editor commits a move as an attribute edit that also
+  // changes the source text (the live drag fast-path's transform is folded back to
   // the `transform` attribute at commit time). We drive that committed form
   // directly via SetAttribute, which `AsyncSVGDocument::applyOne` routes through
   // `document_->setElementAttribute(...)` - mutating BOTH the live DOM and the

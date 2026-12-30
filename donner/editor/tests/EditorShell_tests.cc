@@ -298,7 +298,7 @@ TEST(EditorShellInternalTest, DisabledSourceFocusClearsBeforePendingEditsReachTh
     TextEditor source;
     source.setText(kInitialSvg);
     source.resetTextChanged();
-    source.setFocusPartition(ComputeFocusPartition(app.document().document(), *target));
+    source.setFocusPartition(ComputeFocusPartition(app.document().sourceView(), *target));
     ASSERT_THAT(source.hasFocusPartition(), testing::Eq(true));
 
     svg::SVGDocument& document = app.document().document();
@@ -400,6 +400,23 @@ TEST(EditorShellInternalTest, XrayPointerMovementUsesTwoScreenPixelThreshold) {
                                           kPixelsPerDocUnit));
   EXPECT_FALSE(internal::XrayPointerMoved(start, start + Vector2d(0.5, 0.0), kPixelsPerDocUnit));
   EXPECT_TRUE(internal::XrayPointerMoved(start, start + Vector2d(4.0, 0.0), kPixelsPerDocUnit));
+}
+
+TEST(EditorShellInternalTest, XrayHoldCountsShortFramesInFullAndALongFrameInPart) {
+  const auto held = [](std::initializer_list<float> downSeconds) {
+    double result = 0.0;
+    float previous = -1.0f;
+    for (const float current : downSeconds) {
+      result = internal::AdvanceXrayHold(result, previous, current);
+      previous = current;
+    }
+    return result;
+  };
+  EXPECT_THAT(held({0.0f, 0.05f, 0.15f, 0.25f, 0.35f}), testing::DoubleNear(0.35, 1e-6));
+  EXPECT_THAT(held({0.0f, 0.7f}), testing::DoubleNear(0.1, 1e-6));
+  EXPECT_THAT(held({0.0f, 0.7f, 0.75f}), testing::DoubleNear(0.15, 1e-6));
+  EXPECT_THAT(held({0.0f, 0.1f, 0.2f, -1.0f}), testing::DoubleEq(0.0)) << "after the release";
+  EXPECT_THAT(held({0.0f, 0.1f, 0.2f, 0.0f}), testing::DoubleEq(0.0)) << "at a new press";
 }
 
 TEST(EditorShellInternalTest, ActivePaintStateUsesFillAndStrokeAttributes) {
@@ -751,11 +768,11 @@ TEST(EditorShellInternalTest, PaintReferenceStateIncludesSameDocumentSourceRange
   svg::SVGDocument& document = app.document().document();
 
   const internal::ToolbarPaintReferenceState local = internal::ToolbarPaintReferenceStateFor(
-      &document, document.source(), svg::Reference("#paint"));
+      &document, app.document().sourceText(), svg::Reference("#paint"));
   EXPECT_EQ(local.href, "#paint");
   EXPECT_FALSE(local.external);
   ASSERT_TRUE(local.sourceRange.has_value());
-  EXPECT_NE(std::string_view(document.source())
+  EXPECT_NE(std::string_view(app.document().sourceText())
                 .substr(local.sourceRange->start, local.sourceRange->end - local.sourceRange->start)
                 .find("<linearGradient id=\"paint\""),
             std::string_view::npos);
@@ -765,7 +782,7 @@ TEST(EditorShellInternalTest, PaintReferenceStateIncludesSameDocumentSourceRange
   EXPECT_FALSE(withoutSource.sourceRange.has_value());
 
   const internal::ToolbarPaintReferenceState external = internal::ToolbarPaintReferenceStateFor(
-      &document, document.source(), svg::Reference("other.svg#paint"));
+      &document, app.document().sourceText(), svg::Reference("other.svg#paint"));
   EXPECT_TRUE(external.external);
   EXPECT_FALSE(external.sourceRange.has_value());
 }
@@ -777,11 +794,11 @@ TEST(EditorShellInternalTest, PaintReferenceThroughTheFileNameIsLocal) {
   svg::SVGDocument& document = app.document().document();
 
   const internal::ToolbarPaintReferenceState local = internal::ToolbarPaintReferenceStateFor(
-      &document, document.source(), svg::Reference("drawing.svg#paint"));
+      &document, app.document().sourceText(), svg::Reference("drawing.svg#paint"));
   EXPECT_FALSE(local.external);
   EXPECT_THAT(local.sourceRange, testing::Ne(std::nullopt));
   const internal::ToolbarPaintReferenceState external = internal::ToolbarPaintReferenceStateFor(
-      &document, document.source(), svg::Reference("other.svg#paint"));
+      &document, app.document().sourceText(), svg::Reference("other.svg#paint"));
   EXPECT_TRUE(external.external);
 }
 
@@ -790,7 +807,7 @@ TEST(EditorShellTest, AnimationPreviewWaitsForPresentationAndRestartsWithoutEdit
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   EditorApp& app = EditorShellTestAccess::App(shell);
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   const bool dirty = app.isDirty();
   const bool canUndo = app.canUndo();
 
@@ -814,7 +831,7 @@ TEST(EditorShellTest, AnimationPreviewWaitsForPresentationAndRestartsWithoutEdit
   EditorShellTestAccess::SetAnimationPreview(shell, true);
   EditorShellTestAccess::AdvanceAnimationPreview(shell, 20.0);
   EXPECT_DOUBLE_EQ(app.document().document().currentTime(), 0.0);
-  EXPECT_EQ(app.document().document().source(), source);
+  EXPECT_EQ(app.document().sourceText(), source);
   EXPECT_EQ(app.isDirty(), dirty);
   EXPECT_EQ(app.canUndo(), canUndo);
 }
@@ -851,7 +868,7 @@ TEST(EditorShellTest, AnimationPreviewEventFrameDoesNotStartAnotherOrdinaryTick)
   EditorShellTestAccess::AdvanceAnimationPreview(shell, 11.0, EditorFrameKind::Event);
   EXPECT_DOUBLE_EQ(document.document().currentTime(), 0.0);
   EXPECT_FALSE(EditorShellTestAccess::AnimationResetPending(shell));
-  EXPECT_EQ(document.document().source(), source);
+  EXPECT_EQ(document.sourceText(), source);
 }
 
 namespace {
@@ -882,7 +899,6 @@ TEST(EditorShellTest, AnimationPreviewStaticDocumentStaysIdleAfterInitialPresent
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
-  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   auto& document = EditorShellTestAccess::App(shell).document();
   EditorShellTestAccess::SetAnimationPreview(shell, true);
   const tests::HangGuard guard;
@@ -909,7 +925,6 @@ TEST(EditorShellTest, AnimationPreviewRedrawsAnimatedGifOnlyAtReportedFrameBound
   // INVARIANT: This GIF's repeat count adds one play after the first, ending on frame 1 at 210 ms.
   const std::string gifSvg = MakeTwoFrameGifSvg(/*delayCentiseconds=*/7, /*loopCount=*/1);
   EditorShell shell(window, OptionsWithSource(gifSvg));
-  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   auto& app = EditorShellTestAccess::App(shell);
   auto& document = app.document();
 
@@ -973,7 +988,6 @@ TEST(EditorShellTest, AnimationPreviewRedrawsAnimatedGifOnlyAtReportedFrameBound
 
 TEST(EditorShellTest, AnimationPreviewSchedulesDiscreteContinuousAndClampedLargeWakes) {
   auto settlePreview = [](gui::EditorWindow& window, EditorShell& shell) {
-    EditorShellTestAccess::DropBackgroundFontPreviews(shell);
     EditorShellTestAccess::SetAnimationPreview(shell, true);
     const tests::HangGuard guard;
     while (!EditorShellTestAccess::PreviewInputReady(shell) && guard.active()) {
@@ -1163,7 +1177,7 @@ TEST(EditorShellTest, QueuedPreviewClickStartsAtCurrentTimeUsingItsCapturedTarge
   ASSERT_THAT(target, testing::Ne(std::nullopt));
   EXPECT_EQ(target->element, *document.querySelector("#pad-instance"));
   EXPECT_THAT(target->instancePath, testing::ElementsAre(*document.querySelector("#pad")));
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
 
   EditorShellTestAccess::ClearPreviewPointer(shell);
   EditorShellTestAccess::SetPreviewStart(shell, 10);
@@ -1198,7 +1212,7 @@ TEST(EditorShellTest, QueuedPreviewClickStartsAtCurrentTimeUsingItsCapturedTarge
     ASSERT_TRUE(padBounds.has_value());
     EXPECT_NEAR(padBounds->topLeft.x, 70, 1e-6) << "The captured target moved before dispatch";
   }
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_FALSE(app.hasSelection());
   EXPECT_FALSE(app.isDirty());
   EXPECT_FALSE(app.canUndo());
@@ -1332,7 +1346,7 @@ TEST(EditorShellTest, LeavingPreviewRestoresAnAnimatedUseToItsAuthoredPosition) 
   auto& app = EditorShellTestAccess::App(shell);
   const auto use = app.document().document().querySelector("#u");
   ASSERT_THAT(use, testing::Ne(std::nullopt));
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
 
   EditorShellTestAccess::SetAnimationPreview(shell, true);
   const std::optional<Vector2d> point = AwaitPreviewPointerTarget(window, shell, authoredPoint);
@@ -1370,7 +1384,7 @@ TEST(EditorShellTest, LeavingPreviewRestoresAnAnimatedUseToItsAuthoredPosition) 
   EXPECT_THAT(authoredHit->id(), testing::Eq("u"));
   EXPECT_THAT(app.hitTest(animatedPoint), testing::Eq(std::nullopt))
       << "the <use> stayed at its Preview position after leaving Preview";
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_FALSE(app.isDirty());
 }
 
@@ -1471,7 +1485,7 @@ TEST(EditorShellTest, SelectToolDragsAUseInstanceAndUndoRestoresIt) {
   app.undo();
   ASSERT_TRUE(settle());
   EXPECT_EQ(use->cast<svg::SVGGraphicsElement>().transform(), Transform2d());
-  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
 }
 
 TEST(EditorShellTest, ReplacingDocumentStopsAnimationPreview) {
@@ -1789,7 +1803,6 @@ TEST(EditorShellTest, InputFramesLeaveActiveFontPreviewRunning) {
       window,
       OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>)"));
   ASSERT_TRUE(shell.valid());
-  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   RunShellFrame(window, shell);
   auto& worker = EditorShellTestAccess::Coordinator(shell).renderWorker();
   // The delay only holds the preview on the worker across the input frame; nothing asserts on it.
@@ -1997,8 +2010,6 @@ protected:
     shell_ = std::make_unique<EditorShell>(*window_, OptionsWithSource(source));
     ASSERT_TRUE(shell_->valid());
     RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator());
-    // INVARIANT: Only the document may use the render worker, so every counted render is its own.
-    EditorShellTestAccess::DropBackgroundFontPreviews(*shell_);
     EditorShellTestAccess::SetSourcePaneVisible(*shell_, true);
     settle();
   }
@@ -2434,9 +2445,6 @@ TEST(EditorShellTest, NothingToPresentRetriesPostFromIdleFrames) {
   RenderCoordinator& coordinator = EditorShellTestAccess::Coordinator(shell);
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
   coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
-  // INVARIANT: Remove startup font jobs so unrelated previews cannot consume the worker
-  // between this test's posted renders.
-  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   const std::size_t previewRequestsBefore =
       EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
 
@@ -2485,7 +2493,6 @@ TEST(EditorShellTest, DueNothingToPresentRetryWaitsForTheSamplePickerWithoutWaki
   RenderCoordinator& coordinator = EditorShellTestAccess::Coordinator(shell);
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
   coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
-  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   const auto runIdleFrames = [&](int frames) {
     RunIdleFramesToQuiescence(window, shell, frames);
     return coordinator.nothingToPresentResultTotalForDiagnostics();
@@ -2559,7 +2566,6 @@ TEST(EditorShellTest, DISABLED_ComparePreviewScreenshots) {
                                              1.0));
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(ReadTextFile(fixture)));
-  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   RunShellFrame(window, shell);
   EditorShellTestAccess::SetAnimationPreview(shell, true);
   // INVARIANT: Pause before waiting so animation does not replace the target frame during polling.
@@ -2663,7 +2669,7 @@ TEST(EditorShellTest, PreviewTransportSeeksForwardAndBackwardWhilePaused) {
   click(30);
   EditorShellTestAccess::AdvanceAnimationPreview(shell, PreviewSteadyClockSeconds() + 6);
   EXPECT_GT(doc.document().currentTime(), earlier);
-  EXPECT_EQ(doc.document().source(), source);
+  EXPECT_EQ(doc.sourceText(), source);
 }
 
 svg::RendererBitmap DrawRetinaDragFrame(gui::EditorWindow& window, EditorShell& shell,

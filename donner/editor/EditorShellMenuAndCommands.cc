@@ -46,7 +46,6 @@
 #include "donner/css/CSS.h"
 #include "donner/css/parser/ColorParser.h"
 #include "donner/css/parser/ValueParser.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
 #include "donner/editor/DocumentSave.h"
@@ -986,7 +985,7 @@ void EditorShell::copySelectedShapesToClipboard() {
     return;
   }
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(app_.document().document(), app_.selectedElements());
+      copySelectionToPayload(app_.document().sourceView(), app_.selectedElements());
   if (!payload.has_value()) {
     return;
   }
@@ -1005,7 +1004,7 @@ void EditorShell::cutSelectedShapesToClipboard() {
   }
   // INVARIANT: Delete only after serialization succeeds. A failed Cut must preserve the artwork.
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(app_.document().document(), app_.selectedElements());
+      copySelectionToPayload(app_.document().sourceView(), app_.selectedElements());
   if (!payload.has_value()) {
     return;
   }
@@ -1023,8 +1022,7 @@ void EditorShell::pasteShapesFromClipboard(bool inFront) {
     return;
   }
 
-  svg::SVGDocument& document = app_.document().document();
-  if (!document.hasSourceStore()) {
+  if (!app_.document().hasSourceView()) {
     return;
   }
 
@@ -1037,8 +1035,7 @@ void EditorShell::pasteShapesFromClipboard(bool inFront) {
     }
   }
 
-  const std::string sourceBefore(document.source());
-  app_.recordDocumentSourceUndoOnNextFlush("Paste shapes", document.svgElement(), sourceBefore);
+  app_.recordUndoStep("Paste shapes", app_.startUndoStep());
   app_.applyMutation(
       EditorCommand::PasteShapesCommand(std::move(*payload), inFront, std::move(selectedGroup)));
 }

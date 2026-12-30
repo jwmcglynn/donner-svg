@@ -187,6 +187,18 @@ _RULES: List[_Rule] = [
         ),
     ),
     _Rule(
+        pattern=re.compile(
+            r"\bSVGParser::Parse(?:SVG|XMLDocument)\s*\((?![^;]*\bEditorParseOptions\(\))"
+        ),
+        description="SVG parsed in the editor without EditorParseOptions()",
+        remediation=(
+            "Pass EditorParseOptions() from donner/editor/EditorParseOptions.h. With the default "
+            "options, the scripts of the user's file run and change it, and undo cannot replay them."
+        ),
+        exempt_path_prefixes=("/tests/",),
+        applicable_path_prefixes=("donner/editor/",),
+    ),
+    _Rule(
         pattern=re.compile(r"\bAddImageQuad\s*\("),
         description="ImGui AddImageQuad texture presentation",
         remediation=(
@@ -812,7 +824,6 @@ _TEST_PATH_RE = re.compile(
 # Preexisting sites, capped per file. The cap must equal the file's current count: growth fails, and
 # so does a stale cap after a site is removed, so the list only ratchets down.
 _XML_SCAN_ALLOWLIST: Dict[str, int] = {
-    "donner/base/xml/XMLDocument.cc": 1,
     "donner/benchmarks/StructuredEditingPerfBench.cpp": 1,
     "donner/editor/DocumentSyncController.cc": 2,
     "donner/editor/FocusView.cc": 2,

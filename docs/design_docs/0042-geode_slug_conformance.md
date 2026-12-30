@@ -70,9 +70,11 @@ and casts **two** rays (the analytic dual-ray scheme from
    rasterized by exactly one fragment invocation (no band-seam double-counting).
 3. **Root-find per curve, per ray:** `accumulateHoriz`/`accumulateVert`
    (`slug_fill.wgsl:254-323`) form the quadratic in the ray parameter and call
-   `solve_quadratic`, which uses the **numerically-stable Citardauq form** (`q = -(b +
-   sign(b)·√disc)/2`, `t0 = q/a`, `t1 = c/q`, with a `q≈0` double-root fallback).
-4. **Per-root coverage + weight:** each valid root (`t ≥ 0`) contributes a signed pixel
+   `solve_quadratic`, which uses the **numerically-stable Citardauq form** and returns one
+   crossing: `q = -(b + d·√disc)/2` and `t = c/q`, clamped to the curve, where `d` is the
+   sign of `end - start`. A curve counts only if the ray lies between its ends, so it
+   crosses the ray exactly once, in the direction from its start to its end.
+4. **Per-crossing coverage + weight:** each crossing (`t ≥ 0`) contributes a signed pixel
    distance `r = (crossing − sample) * ppem`, accumulating `cov += ±saturate(r + 0.5)`
    and `wgt = max(wgt, saturate(1 - 2|r|))` — Slug's analytic per-root coverage/weight
    formula (§1 in [0041](0041-geode_analytical_aa.md)).

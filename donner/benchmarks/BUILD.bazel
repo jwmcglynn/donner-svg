@@ -65,6 +65,7 @@ donner_cc_library(
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -190,6 +191,17 @@ donner_cc_binary(
 )
 
 donner_cc_binary(
+    name = "many_children_perf_bench",
+    srcs = ["ManyChildrenPerfBench.cpp"],
+    deps = [
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/source:source_view",
+    ],
+)
+
+donner_cc_binary(
     name = "render_snapshot_bench",
     srcs = ["RenderSnapshotBench.cpp"],
     deps = [
@@ -198,6 +210,7 @@ donner_cc_binary(
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/source:source_view",
         "@google_benchmark//:benchmark_main",
     ],
 )

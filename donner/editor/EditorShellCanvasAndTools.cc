@@ -44,7 +44,6 @@
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
 #include "donner/editor/DocumentSave.h"
@@ -282,16 +281,14 @@ void EditorShell::applyFormatBarActions(const FormatBarState& state,
 
   bool changed = editing && applyTextEditingFormatToggles(actions);
 
-  std::optional<std::string> sourceBeforeSelectionEdit;
+  std::optional<UndoStart> undoStart;
   if (!editing && HasSelectionFormattingAction(actions)) {
-    sourceBeforeSelectionEdit = std::string(app_.document().document().source());
+    undoStart = app_.startUndoStep();
   }
   const bool selectionChanged =
       ApplyFormatBarActionsToSelection(actions, state, /*routeTogglesToSelection=*/!editing, app_);
-  if (selectionChanged && sourceBeforeSelectionEdit.has_value()) {
-    app_.recordDocumentSourceUndoOnNextFlush(
-        "Format selected text", app_.document().document().svgElement(), *sourceBeforeSelectionEdit,
-        /*preserveSelection=*/true);
+  if (selectionChanged && undoStart.has_value()) {
+    app_.recordUndoStep("Format selected text", *undoStart, /*preserveSelection=*/true);
   }
   changed = selectionChanged || changed;
 
@@ -341,13 +338,13 @@ void EditorShell::convertSelectedTextToOutlines() {
   }
 
   svg::SVGDocument& document = app_.document().document();
-  if (!document.hasSourceStore()) {
+  if (!app_.document().hasSourceView()) {
     return;
   }
   if (!requireCatalogFontsForSelection()) {
     return;
   }
-  const std::string sourceBefore(document.source());
+  const UndoStart undoStart = app_.startUndoStep();
 
   const auto selectedElements = app_.selectedElements();
   auto batch = convertTextsToOutlines(document, selectedElements);
@@ -396,24 +393,21 @@ void EditorShell::convertSelectedTextToOutlines() {
   }
   app_.applyMutation(EditorCommand::ReplaceElementsCommand(std::move(commandReplacements)));
 
-  app_.recordDocumentSourceUndoOnNextFlush("Convert text to outlines", document.svgElement(),
-                                           sourceBefore);
+  app_.recordUndoStep("Convert text to outlines", undoStart);
   app_.selectReplacementsAfterNextFlush(std::move(selectionReplacements));
 }
 
 void EditorShell::requestRenderForAcceptedSourceEdit(std::uint64_t documentVersionBeforeTextSync) {
   // INVARIANT: Direct source edits bypass the queued mutation flush and need their own render
-  // request. The error of a refused change says nothing about the edits before it.
-  if (app_.document().currentFrameVersion() != documentVersionBeforeTextSync &&
-      (!app_.document().lastParseError().has_value() ||
-       documentSyncController_.hasRefusedSourceText())) {
+  // request. Only accepted edits change the version, so an error is about other text in the pane.
+  if (app_.document().currentFrameVersion() != documentVersionBeforeTextSync) {
     requestRenderAtEndOfFrame_ |= !showSamplePicker_ || samplePresentationPending_;
   }
 }
 
 void EditorShell::renderStructuredCssContextMenu() {
   const auto offset = textEditor_.getByteOffsetAtCoordinates(textEditor_.getCursorPosition());
-  const auto target = FindStructuredCssTarget(app_, textEditor_.getText(), offset);
+  const auto target = cssTargetAtPaneOffset(offset);
   if (!target || !ImGui::BeginMenu("CSS")) {
     return;
   }
@@ -430,7 +424,7 @@ void EditorShell::renderStructuredCssInspector() {
     return;
   }
   const auto offset = textEditor_.getByteOffsetAtCoordinates(textEditor_.getCursorPosition());
-  if (const auto target = FindStructuredCssTarget(app_, textEditor_.getText(), offset)) {
+  if (const auto target = cssTargetAtPaneOffset(offset)) {
     renderStructuredCssActions(*target);
   } else {
     ImGui::TextDisabled("Place the source cursor on a CSS rule or declaration.");
@@ -447,7 +441,7 @@ void EditorShell::renderStructuredCssMoveActions(const StructuredCssTarget& targ
     return;
   }
   const auto documentVersion = app_.document().currentFrameVersion();
-  const std::string source = textEditor_.getText();
+  const std::string source(app_.document().sourceText());
   const auto move = [&](const char* caption, bool after) {
     const bool enabled = CanMoveStructuredCss(app_, source, *markedCssMoveSource_, target, after);
     return ImGui::MenuItem(caption, nullptr, false, enabled) &&
@@ -463,15 +457,19 @@ void EditorShell::renderStructuredCssMoveActions(const StructuredCssTarget& targ
 
 void EditorShell::renderStructuredCssActions(const StructuredCssTarget& target) {
   const auto select = [&](const char* label, std::optional<SourceByteRange> range) {
-    if (ImGui::MenuItem(label, nullptr, false, range.has_value()) && range) {
+    if (!ImGui::MenuItem(label, nullptr, false, range.has_value()) || !range) {
+      return;
+    }
+    if (const std::optional<SourceByteRange> paneRange = paneRangeOf(*range)) {
       setSourcePaneVisible(true);
-      textEditor_.selectAndFocus(textEditor_.getCoordinatesAtByteOffset(range->start),
-                                 textEditor_.getCoordinatesAtByteOffset(range->end));
+      textEditor_.selectAndFocus(textEditor_.getCoordinatesAtByteOffset(paneRange->start),
+                                 textEditor_.getCoordinatesAtByteOffset(paneRange->end));
     }
   };
+  const bool canEdit = CanEditStructuredCss(app_, target);
   const auto edit = [&](const char* label, StructuredCssOperation operation,
                         std::string_view replacement, bool enabled = true) {
-    if (ImGui::MenuItem(label, nullptr, false, enabled)) {
+    if (ImGui::MenuItem(label, nullptr, false, canEdit && enabled)) {
       const auto before = app_.document().currentFrameVersion();
       if (ApplyStructuredCssEdit(app_, documentSyncController_, textEditor_, target, operation,
                                  replacement)) {
@@ -495,7 +493,7 @@ void EditorShell::renderStructuredCssActions(const StructuredCssTarget& target) 
   edit("Remove !important", StructuredCssOperation::RemoveImportant, {},
        target.priority.has_value());
   edit("Add declaration", StructuredCssOperation::InsertDeclaration, "fill: currentColor;",
-       CanInsertStructuredCssDeclaration(app_, textEditor_.getText(), target));
+       CanInsertStructuredCssDeclaration(app_, app_.document().sourceText(), target));
   edit("Remove declaration", StructuredCssOperation::RemoveDeclaration, {},
        target.declaration.has_value());
   renderStructuredCssMoveActions(target);
@@ -902,14 +900,9 @@ void EditorShell::applyPaintColor(PaintTarget target, const css::RGBA& color, bo
     slot = ToolbarPaintSlotStateForActiveAttribute(svgColor);
   }
   if (app_.hasSelection()) {
-    const std::string sourceBefore =
-        recordUndo ? std::string(app_.document().document().source()) : std::string();
+    const UndoStart undoStart = recordUndo ? app_.startUndoStep() : UndoStart();
     if (app_.setStylePropertyOnSelection(property, svgColor)) {
-      if (recordUndo) {
-        app_.recordDocumentSourceUndoOnNextFlush("Sample document color",
-                                                 app_.selectedElements().front(), sourceBefore,
-                                                 /*preserveSelection=*/true);
-      }
+      app_.recordUndoStep("Sample document color", undoStart, /*preserveSelection=*/true);
       flushQueuedMutationAndRefreshOverlay();
       return;
     }
@@ -1034,15 +1027,9 @@ ToolbarPaintState EditorShell::toolbarPaintStateForFrame(bool rendererBusy, bool
   const FillStrokeWidgetInteractionState interactionState = ResolveFillStrokeWidgetInteractionState(
       app_.hasDocument(), rendererBusy, authoringSuspended, paintSnapshotMatchesSelection);
   *canEditPaint = interactionState.canEdit;
-  std::string editorSource;
-  std::string documentSource;
   std::optional<std::string_view> sourceForRanges;
-  if (*canEditPaint) {
-    editorSource = textEditor_.getText();
-    documentSource = app_.document().document().source();
-    if (editorSource == documentSource) {
-      sourceForRanges = std::string_view(editorSource);
-    }
+  if (*canEditPaint && sourcePaneShowsDocument()) {
+    sourceForRanges = app_.document().sourceText();
   }
   // INVARIANT: Reuse paint snapshots during gestures and Preview to avoid worker-owned DOM reads.
   if (interactionState.refreshPaintSnapshot) {
@@ -1068,12 +1055,11 @@ void EditorShell::swapToolbarPaint(const ToolbarPaintState& paintState, bool can
     if (toolbarPaintSnapshot_ != nullptr) {
       std::swap(toolbarPaintSnapshot_->fill, toolbarPaintSnapshot_->stroke);
     }
-    const std::string sourceBefore(app_.document().document().source());
+    const UndoStart undoStart = app_.startUndoStep();
     const std::pair<std::string_view, std::string_view> paints[] = {{"fill", strokeStr},
                                                                     {"stroke", fillStr}};
     if (app_.setStylePropertiesOnSelection(paints)) {
-      app_.recordDocumentSourceUndoOnNextFlush("Swap fill and stroke",
-                                               app_.selectedElements().front(), sourceBefore);
+      app_.recordUndoStep("Swap fill and stroke", undoStart);
       flushQueuedMutationAndRefreshOverlay();
     } else {
       window_.wakeEventLoop();
@@ -1109,11 +1095,9 @@ bool EditorShell::clearSelectionPaint(bool fill) {
   std::string label = fill ? "Set fill to none" : "Set stroke to none";
   if (app_.document().hasPendingMutations()) {
     // INVARIANT: Queued edits make the current paint classification stale.
-    std::string sourceBefore(app_.document().document().source());
+    const UndoStart undoStart = app_.startUndoStep();
     if (app_.setStylePropertyOnSelection(fill ? "fill" : "stroke", "none")) {
-      app_.recordDocumentSourceUndoOnNextFlush(std::move(label), app_.selectedElements().front(),
-                                               std::move(sourceBefore),
-                                               /*preserveSelection=*/true);
+      app_.recordUndoStep(std::move(label), undoStart, /*preserveSelection=*/true);
       flushQueuedMutationAndRefreshOverlay();
     }
     return true;
@@ -1130,8 +1114,11 @@ bool EditorShell::clearSelectionPaint(bool fill) {
 }
 
 void EditorShell::revealToolbarPaintChipSource(const ToolbarPaintSlotState& slot) {
-  if (slot.reference.has_value() && slot.reference->sourceRange.has_value()) {
-    revealSourceRange(*slot.reference->sourceRange);
+  if (!slot.reference.has_value() || !slot.reference->sourceRange.has_value()) {
+    return;
+  }
+  if (const std::optional<SourceByteRange> range = paneRangeOf(*slot.reference->sourceRange)) {
+    revealSourceRange(*range);
   }
 }
 
@@ -1543,32 +1530,42 @@ EditorShell::BufferedClickIntent EditorShell::prepareBufferedClickIntent(
           occludedSelectedPress};
 }
 
+namespace {
+
+std::span<const Box2d> ActiveRedragBounds(const std::vector<Box2d>& displayed,
+                                          const std::vector<Box2d>& pending) {
+  return !displayed.empty() ? std::span<const Box2d>(displayed) : std::span<const Box2d>(pending);
+}
+
+}  // namespace
+
 bool EditorShell::tryBufferedSelectionRedrag(const BufferedClickIntent& intent,
                                              bool documentWriteAvailable) {
   const auto& pendingClick = *interactionController_.pendingClick();
-  const auto& boundsCache = renderCoordinator_.selectionBoundsCache();
-  const auto& redragBoundsDoc = !boundsCache.displayedBoundsDoc.empty()
-                                    ? boundsCache.displayedBoundsDoc
-                                    : boundsCache.pendingBoundsDoc;
-  const auto& redragOccludingBoundsDoc = !boundsCache.displayedOccludingBoundsDoc.empty()
-                                             ? boundsCache.displayedOccludingBoundsDoc
-                                             : boundsCache.pendingOccludingBoundsDoc;
   if (!intent.leftMouseDown && !pendingClick.releasedDragPoint) {
     return false;
   }
-  bool tookFastRedrag =
-      documentWriteAvailable && intent.redragEligible &&
-      selectTool_.tryStartRedragOnSelected(app_, pendingClick.documentPoint, pendingClick.modifiers,
-                                           redragBoundsDoc, redragOccludingBoundsDoc);
-  if (!tookFastRedrag && intent.selectDragIntent && documentWriteAvailable &&
-      intent.redragEligible) {
-    // INVARIANT: A held drag of selected artwork keeps priority over broader later-painted bounds.
-    // An un-moved click still reaches normal hit testing.
-    tookFastRedrag = selectTool_.tryStartRedragOnSelected(app_, pendingClick.documentPoint,
-                                                          pendingClick.modifiers, redragBoundsDoc,
-                                                          std::span<const Box2d>());
+  if (!documentWriteAvailable || !intent.redragEligible) {
+    return false;
   }
-  return tookFastRedrag;
+  documentSyncController_.flushPendingTextEdits(app_, textEditor_);
+  const auto& boundsCache = renderCoordinator_.selectionBoundsCache();
+  const std::span<const Box2d> redragBoundsDoc =
+      ActiveRedragBounds(boundsCache.displayedBoundsDoc, boundsCache.pendingBoundsDoc);
+  const std::span<const Box2d> redragOccludingBoundsDoc = ActiveRedragBounds(
+      boundsCache.displayedOccludingBoundsDoc, boundsCache.pendingOccludingBoundsDoc);
+  if (selectTool_.tryStartRedragOnSelected(app_, pendingClick.documentPoint, pendingClick.modifiers,
+                                           redragBoundsDoc, redragOccludingBoundsDoc)) {
+    return true;
+  }
+  if (!intent.selectDragIntent) {
+    return false;
+  }
+  // INVARIANT: A held drag of selected artwork keeps priority over broader later-painted bounds.
+  // An un-moved click still reaches normal hit testing.
+  return selectTool_.tryStartRedragOnSelected(app_, pendingClick.documentPoint,
+                                              pendingClick.modifiers, redragBoundsDoc,
+                                              std::span<const Box2d>());
 }
 
 void EditorShell::finishReleasedSelectionDrag(const PendingClick& click) {
@@ -1584,6 +1581,7 @@ void EditorShell::finishReleasedSelectionDrag(const PendingClick& click) {
 
 void EditorShell::dispatchBufferedToolPress(bool selectToolActive, bool penToolActive,
                                             bool textToolActive, bool leftMouseDown) {
+  documentSyncController_.flushPendingTextEdits(app_, textEditor_);
   const auto& pendingClick = *interactionController_.pendingClick();
   lastPostedScreenPoint_.reset();
   bool queuedMutationForNextFrame = false;
@@ -1636,6 +1634,7 @@ void EditorShell::dispatchBufferedTextPress(const PendingClick& click, bool left
 void EditorShell::dispatchIdleBufferedClick(bool selectToolActive, bool penToolActive,
                                             bool textToolActive,
                                             const BufferedClickIntent& intent) {
+  documentSyncController_.flushPendingTextEdits(app_, textEditor_);
   const auto& pendingClick = *interactionController_.pendingClick();
   const bool leftMouseDown = intent.leftMouseDown;
   const bool selectDragIntent = intent.selectDragIntent;
@@ -1889,7 +1888,8 @@ void EditorShell::flashRefusedPenInsertion(const MouseModifiers& modifiers) {
 }
 
 bool EditorShell::toolDraftLive() const {
-  return dragTool() != nullptr || penTool_.isDrafting();
+  // INVARIANT: Count a text session. Undo can remove the element that it edits.
+  return dragTool() != nullptr || penTool_.isDrafting() || textTool_.isEditing();
 }
 
 bool EditorShell::canvasInteractionActive() const {
@@ -2292,8 +2292,24 @@ void EditorShell::chooseXrayHit(std::size_t index, bool additive) {
   requestRenderAtEndOfFrame_ = true;
 }
 
+bool EditorShell::xrayHeldOrWake(bool heldAtLastFrame) {
+  // INVARIANT: The frame that reaches the time does not open the list. It can end a long gap
+  // between two frames, and a pointer move from that gap needs one more frame to arrive.
+  const double remaining = kXrayHoldSeconds - xrayHeldSeconds_;
+  if (heldAtLastFrame && remaining <= 0.0) {
+    return true;
+  }
+  selectionFlyoutWakeSeconds_ =
+      static_cast<float>(std::clamp(remaining, 0.0, kXrayHoldWakeSeconds));
+  return false;
+}
+
 bool EditorShell::handleXrayPress(bool eligible, const Vector2d& currentPoint,
                                   double pixelsPerDocUnit) {
+  const bool heldAtLastFrame = xrayHeldSeconds_ >= kXrayHoldSeconds;
+  const ImGuiIO& io = ImGui::GetIO();
+  xrayHeldSeconds_ = internal::AdvanceXrayHold(xrayHeldSeconds_, io.MouseDownDurationPrev[0],
+                                               io.MouseDownDuration[0]);
   const auto& pending = interactionController_.pendingClick();
   if (!eligible || !pending || pending->modifiers.doubleClick || pending->releasedDragPoint ||
       ImGui::IsMouseDragging(ImGuiMouseButton_Left, kXrayDragThresholdScreenPx)) {
@@ -2312,10 +2328,7 @@ bool EditorShell::handleXrayPress(bool eligible, const Vector2d& currentPoint,
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     chooseXrayHit(0, pending->modifiers.shift);
   } else {
-    const float remaining =
-        static_cast<float>(kXrayHoldSeconds - ImGui::GetIO().MouseDownDuration[0]);
-    if (remaining > 0.0f) {
-      selectionFlyoutWakeSeconds_ = remaining;
+    if (!xrayHeldOrWake(heldAtLastFrame)) {
       return true;
     }
     xrayAdditive_ = pending->modifiers.shift;
@@ -2631,7 +2644,7 @@ const IsolationTrail& EditorShell::isolationTrail() {
   }
   const auto& doc = app_.document().document();
   if (const auto access = doc.tryReadAccess()) {
-    const auto version = doc.sourceVersion();
+    const auto version = app_.document().sourceVersion();
     if (cachedTrail_.subject.empty() || trailSourceVersion_ != version) {
       cachedTrail_ = EditingScopeTrail(app_);
       trailSourceVersion_ = version;

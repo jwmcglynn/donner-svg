@@ -123,6 +123,22 @@ class CheckBannedPatternsTests(unittest.TestCase):
                 )
                 self.assertIn("compositor depends on presentation handoff policy", descriptions)
 
+    def test_editor_parses_only_with_its_own_options(self):
+        description = "SVG parsed in the editor without EditorParseOptions()"
+        path = "donner/editor/RenderWorker.cc"
+        for call in (
+            "SVGParser::ParseSVG(source, sink);",
+            "parser::SVGParser::ParseSVG(source, sink, {});\nUse(EditorParseOptions());",
+            "SVGParser::ParseXMLDocument(std::move(xml),\n    sink);",
+        ):
+            with self.subTest(call=call):
+                source = f"void Load() {{ {call} }}\n"
+                self.assertIn(description, self._descriptions_at_path(source, path))
+                for other in ("donner/svg/tool/Tool.cc", "donner/editor/tests/A_tests.cc"):
+                    self.assertNotIn(description, self._descriptions_at_path(source, other))
+        allowed = "void Load() { SVGParser::ParseSVG(Bytes(a),\n    sink, EditorParseOptions()); }\n"
+        self.assertNotIn(description, self._descriptions_at_path(allowed, path))
+
     def test_blocks_bare_abort_in_browser_runtime_sources(self):
         paths = [
             path + "NewBridge.cc" if path.endswith("/") else path
