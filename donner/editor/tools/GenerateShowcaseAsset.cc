@@ -51,6 +51,7 @@
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 namespace {
@@ -87,31 +88,31 @@ std::optional<std::string> FindReservedShowcaseId(const svg::SVGElement& root) {
   return std::nullopt;
 }
 
-/// Parse \p source into a source-backed document, or fail loudly. Source backing
-/// is required so `convertTextToOutlines` can locate the `<text>` source range.
-bool ParseDocument(std::string_view source, svg::SVGDocument& outDocument, std::string& error) {
+/// Parse \p source into a \ref svg::source::SourceView, or fail loudly.
+bool OpenSourceView(std::string_view source, std::optional<svg::source::SourceView>& outView,
+                    std::string& error) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  auto result = svg::parser::SVGParser::ParseSVG(source, sink);
+  auto result = svg::source::SourceView::Open(source, sink);
   if (result.hasError()) {
     std::ostringstream os;
     os << result.error();
     error = os.str();
     return false;
   }
-  outDocument = std::move(result).result();
+  outView.emplace(std::move(result).result());
   return true;
 }
 
-/// Return a diagnostic when a structured source edit did not apply.
-std::optional<std::string> ValidateSourceEdit(std::string_view action,
-                                              const xml::ApplySourceEditResult& result) {
-  if (result.diagnostic.has_value()) {
-    std::ostringstream os;
-    os << action << " failed: " << result.diagnostic->reason;
-    return os.str();
-  }
+/// Return a diagnostic when a DOM edit failed.
+std::optional<std::string> ValidateDomEdit(std::string_view action,
+                                           const xml::ApplySourceEditResult& result) {
   if (!result.applied) {
-    return std::string(action) + " did not update the source-backed document";
+    std::ostringstream os;
+    os << action << " failed";
+    if (result.diagnostic.has_value()) {
+      os << ": " << result.diagnostic->reason;
+    }
+    return os.str();
   }
   return std::nullopt;
 }
@@ -133,16 +134,14 @@ std::optional<svg::SVGTextElement> InsertShowcaseText(svg::SVGDocument& document
   text.setAttribute("font-weight", "bold");
   text.setAttribute("style", "fill: #ffffff");
 
-  const xml::ApplySourceEditResult inserted = document.insertElement(document.svgElement(), text);
-  if (const std::optional<std::string> editError =
-          ValidateSourceEdit("inserting showcase text", inserted)) {
+  if (const std::optional<std::string> editError = ValidateDomEdit(
+          "inserting showcase text", document.insertElement(document.svgElement(), text))) {
     error = *editError;
     return std::nullopt;
   }
 
-  const xml::ApplySourceEditResult content = document.setElementTextContent(text, "SVG");
-  if (const std::optional<std::string> editError =
-          ValidateSourceEdit("setting showcase text content", content)) {
+  if (const std::optional<std::string> editError = ValidateDomEdit(
+          "setting showcase text content", document.setElementTextContent(text, "SVG"))) {
     error = *editError;
     return std::nullopt;
   }
@@ -170,11 +169,12 @@ ViewportState MakeFullDocumentViewport(const Box2d& documentViewBox) {
 
 Result<std::string, std::string> GenerateShowcaseAsset(std::string_view source) {
   // 1. Parse the canonical base splash supplied by the caller.
-  svg::SVGDocument textDocument;
+  std::optional<svg::source::SourceView> view;
   std::string error;
-  if (!ParseDocument(source, textDocument, error)) {
+  if (!OpenSourceView(source, view, error)) {
     return Result<std::string, std::string>::Err("failed to parse input: " + error);
   }
+  svg::SVGDocument& textDocument = view->document();
   const std::optional<Box2d> viewBox = textDocument.svgElement().viewBox();
   if (!viewBox.has_value()) {
     return Result<std::string, std::string>::Err("input has no usable root viewBox");
@@ -228,23 +228,19 @@ Result<std::string, std::string> GenerateShowcaseAsset(std::string_view source) 
   if (!textParent.has_value()) {
     return Result<std::string, std::string>::Err("inserted <text> element has no parent");
   }
-  const xml::ApplySourceEditResult insertedGroup =
-      textDocument.insertElement(*textParent, *outlines.outlineGroup, textElement);
-  if (const std::optional<std::string> editError =
-          ValidateSourceEdit("inserting outline group", insertedGroup)) {
+  if (const std::optional<std::string> editError = ValidateDomEdit(
+          "inserting outline group",
+          textDocument.insertElement(*textParent, *outlines.outlineGroup, textElement))) {
     return Result<std::string, std::string>::Err(*editError);
   }
   for (svg::SVGElement& path : outlines.outlinePaths) {
-    const xml::ApplySourceEditResult insertedPath =
-        textDocument.insertElement(*outlines.outlineGroup, path);
-    if (const std::optional<std::string> editError =
-            ValidateSourceEdit("inserting outline path", insertedPath)) {
+    if (const std::optional<std::string> editError = ValidateDomEdit(
+            "inserting outline path", textDocument.insertElement(*outlines.outlineGroup, path))) {
       return Result<std::string, std::string>::Err(*editError);
     }
   }
-  const xml::ApplySourceEditResult removedText = textDocument.removeElement(textElement);
   if (const std::optional<std::string> editError =
-          ValidateSourceEdit("removing source text", removedText)) {
+          ValidateDomEdit("removing source text", textDocument.removeElement(textElement))) {
     return Result<std::string, std::string>::Err(*editError);
   }
 
@@ -277,8 +273,7 @@ Result<std::string, std::string> GenerateShowcaseAsset(std::string_view source) 
   options.transparentBackground = true;
   options.includeSelectionOverlay = true;
 
-  const auto exported =
-      ExportViewportAsSvg(outlinedDocument, viewport, renderPaneRect, options, &snapshot);
+  const auto exported = ExportViewportAsSvg(*view, viewport, renderPaneRect, options, &snapshot);
   if (!exported.ok()) {
     return Result<std::string, std::string>::Err("ExportViewportAsSvg failed: " + exported.error);
   }

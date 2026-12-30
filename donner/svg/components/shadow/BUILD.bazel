@@ -15,6 +15,7 @@ donner_cc_library(
     visibility = [
         "//donner/svg:__pkg__",
         "//donner/svg/components:__subpackages__",
+        "//donner/svg/source:__pkg__",
     ],
     deps = [
         "//donner/base",

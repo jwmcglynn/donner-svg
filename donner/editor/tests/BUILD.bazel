@@ -73,6 +73,7 @@ donner_cc_library(
         "//donner/svg/renderer/geode:__pkg__",
         "//donner/svg/renderer/tests:__pkg__",
         "//donner/svg/resources:__pkg__",
+        "//donner/svg/source/tests:__pkg__",
         "//donner/svg/tests:__pkg__",
         "//donner/svg/tool:__pkg__",
         "//examples:__pkg__",
@@ -124,6 +125,13 @@ donner_cc_library(
     testonly = 1,
     hdrs = ["AsyncTestPolling.h"],
     deps = ["//donner/base:stall_guard"],
+)
+
+donner_cc_library(
+    name = "held_document_access",
+    testonly = 1,
+    hdrs = ["HeldDocumentAccess.h"],
+    deps = ["//donner/svg"],
 )
 
 donner_cc_library(
@@ -333,6 +341,21 @@ donner_cc_test(
     opens_gpu_device = True,
     renderer_backend = "geode",
     shard_count = 2,
+    deps = [
+        ":editor_shell_test_fixture",
+        ":held_document_access",
+        "@com_google_gtest//:gtest_main",
+    ] + _EDITOR_SHELL_TEST_DEPS,
+)
+
+donner_cc_test(
+    name = "editor_shell_pane_offsets_tests",
+    # Depends on Geode-only editor libraries.
+    variant_neutral = False,
+    size = "medium",
+    srcs = ["EditorShellPaneOffsets_tests.cc"],
+    opens_gpu_device = True,
+    renderer_backend = "geode",
     deps = [
         ":editor_shell_test_fixture",
         "@com_google_gtest//:gtest_main",
@@ -681,6 +704,40 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "source_pane_keeps_document_tests",
+    srcs = ["SourcePaneKeepsDocument_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/editor:command_queue",
+        "//donner/editor:document_sync_controller",
+        "//donner/editor:editor_app",
+        "//donner/editor:source_edit_intent",
+        "//donner/editor:source_sync",
+        "//donner/editor:text_editor",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "//donner/svg/source/tests:source_view_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "structured_css_drafts_tests",
+    srcs = ["StructuredCssDrafts_tests.cc"],
+    deps = [
+        "//donner/editor:document_sync_controller",
+        "//donner/editor:editor_app",
+        "//donner/editor:imgui_headers",
+        "//donner/editor:select_tool",
+        "//donner/editor:structured_css_edit",
+        "//donner/editor:text_editor",
+        "//donner/svg/parser",
+        "@com_google_gtest//:gtest_main",
+        "@imgui",
+    ],
+)
+
+donner_cc_test(
     name = "source_structural_move_tests",
     srcs = ["SourceStructuralMove_tests.cc"],
     deps = [
@@ -743,6 +800,8 @@ donner_cc_test(
         "//donner/editor:text_editor",
         "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
+        "//donner/svg/source:source_view_internal",
         "@com_google_gtest//:gtest_main",
         "@imgui",
     ],
@@ -926,11 +985,14 @@ donner_cc_test(
     renderer_backend = "tiny_skia",
     srcs = ["AsyncSVGDocument_tests.cc"],
     deps = [
+        ":bitmap_golden_compare",
+        "//donner/base:threading_config",
         "//donner/base/encoding:base64",
         "//donner/editor:async_svg_document",
         "//donner/svg",
         "//donner/svg/renderer",
         "//donner/svg/renderer:gif_encoder",
+        "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "@com_google_gtest//:gtest_main",
     ],
@@ -975,7 +1037,6 @@ _RENDER_WORKER_TEST_DEPS = [
     "//donner/base:threading_config",
     "//donner/base/tasks:task_scheduler",
     "//donner/editor:async_svg_document",
-    "//donner/editor:attribute_writeback",
     "//donner/editor:captured_presentation",
     "//donner/editor:command_queue",
     "//donner/editor:editor_app",
@@ -1238,11 +1299,9 @@ donner_cc_test(
     deps = [
         ":bitmap_golden_compare",
         "//donner/editor:render_worker",
-        "//donner/editor:attribute_writeback",
         "//donner/editor:editor_app",
         "//donner/editor:select_tool",
         "//donner/editor:selection_aabb",
-        "//donner/editor:text_patch",
         "//donner/editor:viewport_state",
         "//donner/svg",
         "//donner/svg/renderer",
@@ -1257,7 +1316,6 @@ donner_cc_test(
     deps = [
         ":bitmap_golden_compare",
         "//donner/editor:render_worker",
-        "//donner/editor:attribute_writeback",
         "//donner/editor:command_queue",
         "//donner/editor:document_sync_controller",
         "//donner/editor:editor_app",
@@ -1279,13 +1337,12 @@ donner_cc_fuzzer(
     corpus = "testdata/editor_state_machine_fuzzer_corpus",
     deps = [
         "//donner/base:packaged_resource_test_fixture",
-        "//donner/editor:attribute_writeback",
         "//donner/editor:editor_app",
         "//donner/editor:focus_view",
         "//donner/editor:selection_aabb",
         "//donner/editor:source_sync",
         "//donner/editor:text_editor_core",
-        "//donner/editor:text_patch",
+        "//donner/editor:undo_timeline",
         "//donner/svg",
         "//donner/svg/renderer",
     ],
@@ -1321,6 +1378,7 @@ donner_cc_fuzzer(
         "//donner/editor:viewport_svg_export",
         "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -1335,7 +1393,9 @@ donner_cc_fuzzer(
         "//donner/editor:shape_clipboard_commands",
         "//donner/editor:shape_clipboard_payload",
         "//donner/svg",
+        "//donner/svg:svg_writer",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -1372,6 +1432,7 @@ donner_cc_test(
         "//donner/editor:editor_app",
         "//donner/editor:source_sync",
         "//donner/svg",
+        "//donner/svg/source:source_view",
         "//donner/svg/text:text_tier",
         "@com_google_gtest//:gtest_main",
     ],
@@ -1480,7 +1541,6 @@ donner_cc_test(
     deps = [
         ":bitmap_golden_compare",
         "//donner/base:base_test_utils",
-        "//donner/editor:attribute_writeback",
         "//donner/editor:document_sync_controller",
         "//donner/editor:editor_app",
         "//donner/editor:layer_tree_model",
@@ -1489,13 +1549,12 @@ donner_cc_test(
         "//donner/editor:source_sync",
         "//donner/editor:structured_css_edit",
         "//donner/editor:text_editor",
-        "//donner/editor:text_patch",
         "//donner/editor:viewport_svg_export",
         "//donner/svg",
         "//donner/svg/parser",
-        "//donner/svg/tests:source_recovery_policy_test_utils",
         "//donner/svg/renderer",
         "//donner/svg/renderer/tests:rgba_test_matchers",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -1506,6 +1565,7 @@ donner_cc_test(
     deps = [
         "//donner/base",
         "//donner/base:base_test_utils",
+        "//donner/base:threading_config",
         "//donner/editor:editor_app",
         "//donner/editor:select_tool",
         "//donner/svg",
@@ -1569,6 +1629,9 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/editor:editor_app",
         "//donner/editor:shape_tool",
+        "//donner/editor:source_edit_intent",
+        "//donner/editor:source_sync",
+        "//donner/editor:undo_timeline",
         "//donner/svg",
         "@com_google_gtest//:gtest_main",
     ],
@@ -1616,24 +1679,41 @@ donner_cc_test(
 )
 
 donner_cc_test(
-    name = "text_patch_tests",
-    srcs = ["TextPatch_tests.cc"],
+    name = "undo_parity_tests",
+    renderer_backend = "tiny_skia",
+    srcs = ["UndoParity_tests.cc"],
     deps = [
-        "//donner/editor:text_patch",
+        ":held_document_access",
+        "//donner/base",
+        "//donner/base:threading_config",
+        "//donner/editor:document_sync_controller",
+        "//donner/editor:editor_app",
+        "//donner/editor:select_tool",
+        "//donner/editor:shape_tool",
+        "//donner/editor:stroke_marker_prefabs",
+        "//donner/editor:text_editor",
+        "//donner/editor:text_tool",
+        "//donner/editor:undo_timeline",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
 
 donner_cc_test(
-    name = "attribute_writeback_tests",
+    name = "undo_history_tests",
     renderer_backend = "tiny_skia",
-    srcs = ["AttributeWriteback_tests.cc"],
+    srcs = ["UndoHistory_tests.cc"],
     deps = [
-        "//donner/editor:attribute_writeback",
-        "//donner/editor:text_patch",
+        "//donner/base",
+        "//donner/editor:document_sync_controller",
+        "//donner/editor:editor_app",
+        "//donner/editor:select_tool",
+        "//donner/editor:text_editor",
+        "//donner/editor:undo_timeline",
         "//donner/svg",
-        "//donner/svg/parser",
-        "//donner/svg/renderer",
+        "//donner/svg/source:source_view",
+        "//donner/svg/source/tests:source_view_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -1875,7 +1955,6 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base:threading_config",
         "//donner/editor:render_worker",
-        "//donner/editor:attribute_writeback",
         "//donner/editor:editor_app",
         "//donner/editor:imgui_headers",
         "//donner/editor:select_tool",
@@ -2091,6 +2170,7 @@ donner_cc_test(
         "//donner/base",
         "//donner/editor:session_svg_recording",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
         "//donner/svg/text:text_tier",
         "//donner/svg/renderer",
         "//donner/svg/renderer/tests:rgba_test_matchers",
@@ -2112,6 +2192,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -2135,6 +2216,22 @@ donner_cc_test(
         "//donner/editor:shape_clipboard_payload",
         "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "inserted_element_attributes_tests",
+    size = "small",
+    srcs = ["InsertedElementAttributes_tests.cc"],
+    deps = [
+        "//donner/editor:editor_app",
+        "//donner/editor:shape_clipboard_commands",
+        "//donner/editor:shape_clipboard_payload",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "//donner/svg/source/tests:source_view_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -2283,6 +2380,8 @@ donner_cc_test(
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/resources:font_manager",
+        "//donner/svg/source:source_view",
+        "//donner/svg:svg_writer",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -2338,6 +2437,7 @@ donner_cc_test(
     deps = [
         "//donner/base",
         "//donner/base:base_test_utils",
+        "//donner/base/xml",
         "//donner/editor:canvas_scrollbars",
         "//donner/editor:dialog_presenter",
         "//donner/editor:drag_coalesce",
@@ -2362,6 +2462,8 @@ donner_cc_test(
         "//donner/editor:xml_autocomplete",
         "//donner/svg/parser",
         "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/source:source_view",
+        "//donner/svg/source:source_view_internal",
         "@com_google_gtest//:gtest_main",
         "@imgui",
     ],
@@ -2393,6 +2495,7 @@ donner_cc_test(
         "//donner/editor:captured_presentation",
         "//donner/editor:frame_presentation",
         "//donner/svg",
+        "//donner/svg:svg_writer",
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "@com_google_gtest//:gtest_main",
@@ -2463,6 +2566,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )

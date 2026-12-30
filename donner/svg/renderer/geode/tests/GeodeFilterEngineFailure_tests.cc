@@ -1,6 +1,6 @@
 /// @file
 /// A filter engine whose programs the runtime refuses, built before the frame and by the first
-/// filter inside it.
+/// filter inside it, and an image whose texture the runtime refuses.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -35,11 +35,16 @@ namespace {
 /// What reached a \ref RefusingComputeDevice, kept by the test because the context owns the device.
 struct DeviceLog {
   size_t refusedComputePipelines = 0;
+  /// Whether the device refuses the textures of images.
+  bool refuseImageTextures = false;
+  /// Whether the device refuses to write pixels to a texture.
+  bool refuseTextureWrites = false;
   /// Command kinds of every submitted command buffer, in order.
   std::vector<std::vector<size_t>> submitted;
 };
 
-/// Accepts every operation except creating a compute pipeline, and completes work at once.
+/// Accepts every operation except creating a compute pipeline and what its log refuses, and
+/// completes work at once.
 class RefusingComputeDevice final : public gpu::Device {
 public:
   explicit RefusingComputeDevice(std::shared_ptr<DeviceLog> log) : log_(std::move(log)) {}
@@ -54,7 +59,10 @@ protected:
   gpu::Status onCreateBuffer(uint32_t, const gpu::BufferDescriptor&) override {
     return gpu::OkStatus();
   }
-  gpu::Status onCreateTexture(uint32_t, const gpu::TextureDescriptor&) override {
+  gpu::Status onCreateTexture(uint32_t, const gpu::TextureDescriptor& descriptor) override {
+    if (log_->refuseImageTextures && descriptor.label == "GeodeUploadedImage") {
+      return gpu::GpuError{gpu::GpuErrorType::InvalidState, "injected image texture refusal"};
+    }
     return gpu::OkStatus();
   }
   gpu::Status onCreateTextureView(uint32_t, uint32_t, const gpu::TextureViewDescriptor&) override {
@@ -85,6 +93,9 @@ protected:
   }
   gpu::Status onWriteTexture(uint32_t, std::span<const uint8_t>, const gpu::TexelCopyBufferLayout&,
                              const gpu::Extent2d&, const gpu::Origin2d&) override {
+    if (log_->refuseTextureWrites) {
+      return gpu::GpuError{gpu::GpuErrorType::InvalidState, "injected texture write refusal"};
+    }
     return gpu::OkStatus();
   }
   gpu::Status onSubmit(uint64_t, std::span<const gpu::SubmittedCommandBuffer> buffers) override {
@@ -215,6 +226,39 @@ TEST(GeodeFilterEngineFailure, RefusedProgramsEndTheFrameAlikeWheneverTheEngineI
       << "Premise: the second filter must get as far as the first";
   EXPECT_EQ(midFrame.refusedAfterSecondFilterFrame, midFrame.refusedComputePipelines)
       << "the second filter must not build a program again";
+}
+
+/// A mask must know that it lost an image, so an image that the device cannot hold counts as
+/// refused work of the frame.
+TEST(GeodeFilterEngineFailure, RefusedImageUploadCountsAsRefusedWork) {
+  svg::ImageResource image;
+  image.data = {0, 0, 0, 255};
+  image.width = 1;
+  image.height = 1;
+  struct Case {
+    std::string_view label;
+    bool refuseImageTextures;
+    bool refuseTextureWrites;
+    uint64_t refusals;
+  };
+  for (const Case& c : {Case{"accepted", false, false, 0}, Case{"texture refused", true, false, 1},
+                        Case{"write refused", false, true, 1}}) {
+    SCOPED_TRACE(c.label);
+    const auto log = std::make_shared<DeviceLog>();
+    const std::shared_ptr<GeodeDevice> device = GeodeDevice::CreateOverSelectedRoot(
+        AdoptRuntimeDeviceSource(std::make_shared<RefusingComputeSource>(log),
+                                 GeodeGpuRootCapabilities{},
+                                 std::make_shared<gpu::DeviceLostState>()),
+        gpu::TextureFormat::RGBA8Unorm);
+    ASSERT_THAT(device, testing::NotNull());
+    svg::RendererGeode renderer(device);
+    renderer.beginFrame(svg::RenderViewport{.size = Vector2d(64, 64), .devicePixelRatio = 1.0});
+    log->refuseImageTextures = c.refuseImageTextures;
+    log->refuseTextureWrites = c.refuseTextureWrites;
+    renderer.drawImage(image, svg::ImageParams{.targetRect = Box2d({0, 0}, {64, 64})});
+    EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Eq(c.refusals));
+    renderer.endFrame();
+  }
 }
 
 }  // namespace
