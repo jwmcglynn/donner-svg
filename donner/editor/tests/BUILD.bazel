@@ -1981,6 +1981,16 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "imgui_frame_starter_tests",
+    srcs = ["ImGuiFrameStarter_tests.cc"],
+    deps = [
+        "//donner/editor:imgui_headers",
+        "//donner/editor/gui:imgui_frame_starter",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "clipboard_interface_tests",
     srcs = ["ClipboardInterface_tests.cc"],
     deps = [
