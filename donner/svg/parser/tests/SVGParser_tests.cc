@@ -1193,6 +1193,23 @@ TEST(SVGParser, ParsesUtf16LeAndBeSvgWithBom) {
   }
 }
 
+/// A warning names the line and column in the text, not in the bytes of the UTF-16 file.
+TEST(SVGParser, WarningOfUtf16FileNamesTheLineOfTheText) {
+  const std::string svg =
+      "<?xml version='1.0' encoding='UTF-16'?>\n<svg xmlns='http://www.w3.org/2000/svg'>" +
+      std::string(20, '\n') + "<style>\n  @import 'a.css' supports(!);</style>\n</svg>";
+  for (const bool littleEndian : {true, false}) {
+    for (const bool withBom : {true, false}) {
+      SCOPED_TRACE(testing::Message() << "littleEndian=" << littleEndian << " bom=" << withBom);
+      ParseWarningSink warnings;
+      ASSERT_THAT(SVGParser::ParseSVG(EncodeSvgAsciiAsUtf16(svg, littleEndian, withBom), warnings),
+                  NoParseError());
+      EXPECT_THAT(warnings.warnings(),
+                  ElementsAre(ParseWarningIs(23, 2, testing::Eq(kIgnoredImport))));
+    }
+  }
+}
+
 TEST(SVGParser, RejectsMalformedAndMismatchedUtf16Svg) {
   ParseWarningSink warnings;
 
