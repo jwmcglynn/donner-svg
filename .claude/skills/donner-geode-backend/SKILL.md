@@ -80,8 +80,10 @@ Consequences:
 
 - **The lint checks _location_, not _frequency_.** A green `*_lint` test only proves the create
   call lives in an allowlisted file — a pipeline created per-frame inside an allowlisted class's
-  draw method still leaks (the exact #575 pattern). Audit that create calls run once, from a
-  constructor/init path, never per-draw or per-frame.
+  draw method still leaks (the exact #575 pattern). Audit that each create call runs
+  once per device, from a constructor/init path, never per-draw or per-frame. Creating a
+  pipeline on first use is fine when its owner then keeps it, as `GeodeDevice::maskPipeline()` and
+  `GeodeFilterEngine::program()` do.
 - **Adding a new pipeline**: copy `GeodeCheckerboardPipeline.{h,cc}` (~110 lines, the minimal
   single-shader template; `GeodeFilterEngine` is the pattern only for filter-primitive pipelines
   sharing one engine). Add ownership to `GeodeDevice::Impl`, expose it via a `GeodeDevice`
@@ -218,8 +220,8 @@ around. `docs/wgsl_compiler.md` is the reference.
 2. `vulkaninfo --summary | grep deviceName` (or `lspci | grep -i vga`) — an Intel Arc/Xe device
    name means the hardware-driver path; apply the llvmpipe force flags (section 4).
 3. Grep your diff for `createRenderPipeline`/`createComputePipeline` calls reached per-draw or
-   per-frame — even inside allowlisted files, only constructor/init-path creation is safe
-   (section 2).
+   per-frame — even inside allowlisted files, only constructor/init-path creation is safe,
+   apart from pipelines created on first use and then kept (section 2).
 
 ## 8. Embedding Geode in a host app
 

@@ -1962,10 +1962,10 @@ RendererBitmap RenderOnFreshDevice(const std::string& source, uint32_t maximumTi
   return renderer.takeSnapshot();
 }
 
-// Compiling every filter program is expensive, so a device pays for it only when a filter runs.
-// Renderers, frames, and texture releases on a device that never filtered leave the engine unbuilt;
-// the first filter builds it, in the middle of its frame, and draws what it would have drawn on a
-// device whose engine existed from the start.
+// Compiling a filter program is expensive, so a device pays for one only when a filter runs it.
+// Renderers, frames, and texture releases on a device that never filtered create no engine; the
+// first filter builds the programs it runs, in the middle of its frame, and draws what it would
+// have drawn on a device that had every program from the start.
 TEST_F(RendererGeodeTest, OnlyAFilterBuildsTheFilterEngine) {
   const std::string filtered = FilteredShapesSvg(R"(<feGaussianBlur stdDeviation="2" result="b"/>
       <feColorMatrix in="SourceGraphic" type="hueRotate" values="90"/>
@@ -1996,10 +1996,12 @@ TEST_F(RendererGeodeTest, OnlyAFilterBuildsTheFilterEngine) {
   EXPECT_EQ(device->filterEngineIfBuilt(), nullptr) << "destroying pooled textures";
 
   renderer.draw(*document);
-  EXPECT_NE(device->filterEngineIfBuilt(), nullptr) << "drawing a filter";
+  ASSERT_NE(device->filterEngineIfBuilt(), nullptr) << "drawing a filter";
+  EXPECT_FALSE(device->filterEngineIfBuilt()->hasAllProgramsForTesting())
+      << "the filter must not build programs it does not run";
   EXPECT_THAT(renderer.resourceStats().filterExecutions, testing::Gt(0u));
 
-  (void)referenceDevice->filterEngine();
+  referenceDevice->filterEngine().buildAllPrograms();
   RendererGeode reference(referenceDevice);
   reference.draw(*plain);
   reference.draw(*referenceDocument);
@@ -13495,10 +13497,12 @@ TEST_F(RendererGeodeTest, EvictingRightAfterAFrameSplitsKeepsThePixels) {
 
 // Filtered elements of many different sizes need more than the pool's starting budget. Once warm,
 // the pool keeps that whole working set from frame to frame instead of destroying and recreating
-// most of it every frame. This holds while the working set stays under the pool's ceiling.
+// most of it every frame. This holds while the working set stays under the pool's ceiling. No pixel
+// matters here, so the frames go to a recording device, which counts created textures as a GPU
+// does.
 TEST_F(RendererGeodeTest, VariedFilterSizesCreateNoTexturesOnceWarm) {
   SVGDocument document = ParseDocumentOrFail(VariedGlowSource());
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateRecordingGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   for (int frame = 0; frame < 3; ++frame) {
@@ -13546,16 +13550,30 @@ TEST_F(RendererGeodeTest, StaleBucketEvictionKeepsThePoolTotalsConsistent) {
 }
 
 // An embedder can give the pool's free textures back: to the floor when rendering goes idle, and
-// all of them when the app is hidden.
+// all of them when the app is hidden. The textures are large and need no filter, so that one quick
+// frame on the GPU returns more than the floor.
 TEST_F(RendererGeodeTest, TrimTexturePoolFreesFreeTextures) {
-  SVGDocument document = ParseDocumentOrFail(VariedGlowSource());
+  constexpr int kLayers = 5;
+  constexpr double kSize = 2048;  // Each layer is a 16 MiB texture.
   std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
-  for (int frame = 0; frame < 3; ++frame) {
-    renderer.draw(document);
+  RenderViewport viewport;
+  viewport.size = Vector2d(kSize, kSize);
+  viewport.devicePixelRatio = 1.0;
+  renderer.beginFrame(viewport);
+  for (int layer = 0; layer < kLayers; ++layer) {
+    renderer.pushIsolatedLayer(0.5, MixBlendMode::Normal);
   }
-  ASSERT_THAT(renderer.texturePoolStats().bytes, testing::Gt(kPoolFloorBytes));
+  renderer.setPaint(solidFill(css::RGBA(200, 40, 40, 255)));
+  renderer.drawRect(Box2d({16, 16}, {48, 48}), StrokeParams{});
+  for (int layer = 0; layer < kLayers; ++layer) {
+    renderer.popIsolatedLayer();
+  }
+  renderer.endFrame();
+  const RendererGeodeTexturePoolStats beforeTrim = renderer.texturePoolStats();
+  ASSERT_THAT(beforeTrim.bytes, testing::Gt(kPoolFloorBytes));
+  const std::uint64_t releasesBefore = device->lifetimeTextureReleases();
 
   renderer.trimTexturePool(RendererGeodeTexturePoolTrim::ToFloor);
   EXPECT_THAT(renderer.texturePoolStats().bytes, testing::Le(kPoolFloorBytes));
@@ -13564,18 +13582,23 @@ TEST_F(RendererGeodeTest, TrimTexturePoolFreesFreeTextures) {
   renderer.trimTexturePool(RendererGeodeTexturePoolTrim::All);
   EXPECT_THAT(renderer.texturePoolStats().bytes, testing::Eq(0u));
   EXPECT_THAT(renderer.texturePoolStats().textureCount, testing::Eq(0u));
+  EXPECT_THAT(device->lifetimeTextureReleases() - releasesBefore,
+              testing::Eq(beforeTrim.textureCount))
+      << "the device must release every texture that the pool dropped";
+  EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
 }
 
 // A trim forgets the heavy frame's working set even when rendering resumes before the idle decay:
 // the textures that frame returned after it submitted must not raise the budget again at the next
-// frame.
+// frame. Which textures the pool keeps does not depend on their pixels, so a recording device is
+// enough; TrimTexturePoolFreesFreeTextures trims on the GPU.
 TEST_F(RendererGeodeTest, TrimTexturePoolForgetsTheLastFrameReleases) {
   SVGDocument heavy = ParseDocumentOrFail(VariedGlowSource());
   SVGDocument light = ParseDocumentOrFail(GlowingPiecesSource(64, 64, 0));
   for (const RendererGeodeTexturePoolTrim level :
        {RendererGeodeTexturePoolTrim::ToFloor, RendererGeodeTexturePoolTrim::All}) {
     SCOPED_TRACE(level == RendererGeodeTexturePoolTrim::All ? "All" : "ToFloor");
-    std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+    std::shared_ptr<geode::GeodeDevice> device = geode::CreateRecordingGeodeDevice();
     ASSERT_THAT(device, testing::NotNull());
     RendererGeode renderer(device);
     for (int frame = 0; frame < 3; ++frame) {
@@ -13592,7 +13615,8 @@ TEST_F(RendererGeodeTest, TrimTexturePoolForgetsTheLastFrameReleases) {
 }
 
 // A device that stops rendering forgets its working set after two seconds, whether the next
-// event is a frame or an idle trim, so a scene rendered once does not keep its peak forever.
+// event is a frame or an idle trim, so a scene rendered once does not keep its peak forever. No
+// pixel matters here, so the frames go to a recording device.
 TEST_F(RendererGeodeTest, IdleTexturePoolReturnsToItsFloor) {
   SVGDocument heavy = ParseDocumentOrFail(VariedGlowSource());
   SVGDocument light = ParseDocumentOrFail(GlowingPiecesSource(64, 64, 0));
@@ -13600,7 +13624,7 @@ TEST_F(RendererGeodeTest, IdleTexturePoolReturnsToItsFloor) {
     SCOPED_TRACE(viaFrame ? "next frame" : "idle trim");
     // Declared first so it outlives the pool whose clock reads it.
     auto now = std::chrono::steady_clock::time_point();
-    std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+    std::shared_ptr<geode::GeodeDevice> device = geode::CreateRecordingGeodeDevice();
     ASSERT_THAT(device, testing::NotNull());
     RendererGeode renderer(device);
     renderer.setTexturePoolClockForTesting([&now] { return now; });
@@ -13647,13 +13671,16 @@ TEST_F(RendererGeodeTest, ParkedFilterTexturesStayChargedUntilTheFrameEnds) {
 }
 
 // A frame that takes longer than the idle decay is activity, not idleness: the textures it returns
-// when it ends keep the device's working set for the frame after it.
+// when it ends keep the device's working set for the frame after it. That frame is light, because a
+// heavy one would raise the budget again by itself. No pixel matters here, so the frames go to a
+// recording device.
 TEST_F(RendererGeodeTest, SlowFrameKeepsTheTexturePoolWorkingSet) {
   using namespace components;
   SVGDocument heavy = ParseDocumentOrFail(VariedGlowSource());
+  SVGDocument light = ParseDocumentOrFail(GlowingPiecesSource(64, 64, 0));
   // Declared first so it outlives the pool whose clock reads it.
   auto now = std::chrono::steady_clock::time_point();
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateRecordingGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   renderer.setTexturePoolClockForTesting([&now] { return now; });
@@ -13676,7 +13703,7 @@ TEST_F(RendererGeodeTest, SlowFrameKeepsTheTexturePoolWorkingSet) {
   renderer.endFrame();
 
   now += std::chrono::milliseconds(100);
-  renderer.draw(heavy);
+  renderer.draw(light);
   EXPECT_THAT(renderer.texturePoolStats().budgetBytes, testing::Gt(kPoolFloorBytes));
 }
 

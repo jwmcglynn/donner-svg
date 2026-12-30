@@ -1542,13 +1542,28 @@ TEST_F(RendererDriverTest, UseContentStagesOneTileForEachShape) {
     std::string_view content;
     int tiles;
   };
-  const std::array<Case, 6> cases = {{
+  const std::array<Case, 9> cases = {{
       {"no_use", R"svg(<rect width="8" height="8" fill="url(#pat)"/>)svg", 1},
       {"shape", R"svg(<use href="#shape" fill="url(#pat)"/>)svg", 1},
       {"group", R"svg(<use href="#group" fill="url(#pat)"/>)svg", 2},
       {"nested", R"svg(<use href="#nested" fill="url(#pat)"/>)svg", 1},
       {"fill_and_stroke", R"svg(<use href="#shape" fill="url(#pat)" stroke="url(#pat)"/>)svg", 2},
       {"filter", R"svg(<use href="#shape" fill="url(#pat)" filter="url(#f)"/>)svg", 2},
+      {"group_in_mask",
+       R"svg(<mask id="m"><use href="#group" fill="url(#pat)"/></mask>
+             <rect width="8" height="8" mask="url(#m)"/>)svg",
+       2},
+      {"group_in_marker",
+       R"svg(<marker id="k" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8">
+               <use href="#group" fill="url(#pat)"/></marker>
+             <path d="M0 0H8" fill="none" marker-start="url(#k)"/>)svg",
+       2},
+      // One of the three tiles is the outer pattern.
+      {"group_in_pattern",
+       R"svg(<pattern id="outer" width="8" height="8" patternUnits="userSpaceOnUse">
+               <use href="#group" fill="url(#pat)"/></pattern>
+             <rect width="8" height="8" fill="url(#outer)"/>)svg",
+       3},
   }};
   for (const Case& testCase : cases) {
     SCOPED_TRACE(testCase.label);

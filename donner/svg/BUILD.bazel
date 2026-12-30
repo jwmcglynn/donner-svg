@@ -5,6 +5,7 @@ load(":svg_core_compile_tests.bzl", "svg_core_audit_text_dependencies_test")
 donner_cc_library(
     name = "svg_document_handle",
     hdrs = [
+        "DocumentScriptHost.h",
         "DocumentState.h",
         "SVGDocumentHandle.h",
     ],
@@ -118,6 +119,7 @@ donner_cc_library(
     ],
     hdrs = [
         "AllSVGElements.h",
+        "DocumentScriptHost.h",
         "DocumentState.h",
         "DomEvent.h",
         "DonnerController.h",
@@ -298,6 +300,7 @@ donner_cc_library(
             "//donner/svg:svg_core",
             "//donner/svg:svg_element_impl",
         ],
+        forbidden_packages = ["//donner/script"],
         required = [
             "//donner/svg/components:components",
             "//donner/svg/components/accessibility:accessibility_system",
@@ -396,6 +399,7 @@ donner_cc_library(
         "//conditions:default": [":svg_filter_elements_none"],
     }),
     visibility = [
+        "//donner/script:__pkg__",
         "//donner/svg/parser:__pkg__",
     ],
     deps = [
