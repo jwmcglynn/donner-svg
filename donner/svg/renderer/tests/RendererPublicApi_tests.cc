@@ -10377,6 +10377,10 @@ TEST(RendererPublicApiTest, PathFunctionInStyleDrawsLikeTheAttribute) {
     return R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)" + result + "</svg>";
   };
   for (const std::string_view content : kContents) {
+    if (content.find("<text") != std::string_view::npos &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+      continue;
+    }
     SCOPED_TRACE(content);
     const RendererBitmap expected =
         RenderInlineDocument(document(content, "d='" + std::string(kData) + "'"));
