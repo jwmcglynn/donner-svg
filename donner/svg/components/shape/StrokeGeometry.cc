@@ -433,7 +433,10 @@ bool HasFillAtPoint(const Path& path, FillRule fillRule, const Vector2d& point) 
   if (SampledEdgeHasFill(path, fillRule, squareFromPath, square, RectSide::Inside)) {
     return true;
   }
-  const FilledArea area = FindFilledArea(path, fillRule, squareFromPath, square);
+  // INVARIANT: A mouse move can test many paths, so an edge with more intersections counts as
+  // filled.
+  constexpr std::size_t kMaxIntersections = 2048;
+  const FilledArea area = FindFilledArea(path, fillRule, squareFromPath, square, kMaxIntersections);
   return area.tooComplex || area.bounds.has_value();
 }
 
