@@ -1761,16 +1761,25 @@ struct GeodeFilterBuffer {
   int offsetY = 0;
 };
 
+/// The region of a filter that has none, such as a CSS filter function: the user space that the
+/// raster \p layout covers.
+/// @param layout Input raster. @param deviceFromFilter Filter user space to device pixels.
+Box2d UnboundedFilterRegion(const FilterInputBuffer& layout, const Transform2d& deviceFromFilter) {
+  const Box2d raster =
+      Box2d::FromXYWH(-layout.offsetX, -layout.offsetY, layout.width, layout.height);
+  const std::optional<Transform2d> filterFromDevice = FiniteFilterInverse(deviceFromFilter);
+  return filterFromDevice ? filterFromDevice->transformBox(raster) : raster;
+}
+
 std::optional<GeodeFilterBuffer> MakeGeodeFilterBuffer(const std::optional<Box2d>& filterRegion,
                                                        const FilterInputBuffer& layout,
-                                                       int viewportWidth, int viewportHeight) {
-  const GeodeFilterBuffer result{
-      filterRegion.value_or(Box2d(Vector2d::Zero(), Vector2d(viewportWidth, viewportHeight))),
-      layout.width, layout.height, layout.offsetX, layout.offsetY};
-  if (result.width <= 0 || result.height <= 0) {
+                                                       const Transform2d& deviceFromFilter) {
+  if (layout.width <= 0 || layout.height <= 0) {
     return std::nullopt;
   }
-  return result;
+  return GeodeFilterBuffer{
+      filterRegion ? *filterRegion : UnboundedFilterRegion(layout, deviceFromFilter), layout.width,
+      layout.height, layout.offsetX, layout.offsetY};
 }
 
 struct GeodeLocalRasterGeometry {
@@ -2228,7 +2237,7 @@ std::optional<GeodeFilterAdmission> AdmitGeodeFilter(
   const FilterInputBuffer expanded = ComputeRegionFilterInputBuffer(
       filterGraph, filterRegion, deviceFromFilter, viewportWidth, viewportHeight);
   const std::optional<GeodeFilterBuffer> buffer =
-      MakeGeodeFilterBuffer(filterRegion, expanded, viewportWidth, viewportHeight);
+      MakeGeodeFilterBuffer(filterRegion, expanded, deviceFromFilter);
   if (!buffer.has_value()) {
     budget.refuseOversizedGraph();
     return std::nullopt;
