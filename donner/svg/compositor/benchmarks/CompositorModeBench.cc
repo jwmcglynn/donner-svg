@@ -326,9 +326,12 @@ BenchTargets SelectBenchTargets(SVGDocument& document) {
   targets.pan = document.querySelector("#panRoot");
   targets.drag = document.querySelector("#dragTarget");
   if (!targets.drag.has_value()) {
-    targets.drag = document.querySelector("path");
+    targets.drag = document.querySelector("#Donner");
   }
   targets.anim = document.querySelector("#animGroup");
+  if (!targets.anim.has_value()) {
+    targets.anim = document.querySelector("#Sparks");
+  }
   if (!targets.anim.has_value()) {
     targets.anim = targets.drag;
   }
@@ -341,10 +344,13 @@ Transform2d ApplyWorkloadStep(std::string_view workload, BenchTargets& targets, 
         Transform2d::Translate((step % 25) * 4.0, (step % 17) * 3.0));
     return Transform2d();
   }
-  if (workload == "pan" && targets.pan.has_value()) {
-    targets.pan->cast<SVGGraphicsElement>().setTransform(
-        Transform2d::Translate((step % 25) * 5.0, (step % 15) * 3.0));
-    return Transform2d();
+  if (workload == "pan") {
+    const Transform2d delta = Transform2d::Translate((step % 25) * 5.0, (step % 15) * 3.0);
+    if (targets.pan.has_value()) {
+      targets.pan->cast<SVGGraphicsElement>().setTransform(delta);
+      return Transform2d();
+    }
+    return delta;
   }
   if (workload == "zoom") {
     const double scale = 0.75 + 0.08 * static_cast<double>(step % 10);

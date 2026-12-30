@@ -1191,9 +1191,8 @@ void CompositorController::finishFrameAfterStaticSegments(Registry& registry,
                                                           const Transform2d& surfaceFromCanvas,
                                                           const ResolveOptions& resolveOptions,
                                                           const Vector2i& currentCanvasSize) {
-  // A pan or DOM edit at a fixed canvas size and content scale only materializes new tiles during
-  // the rasterize passes above. Re-check settled interaction admissions now so promotions whose
-  // retained tile set grew past the budget are withdrawn in the same frame and composed cleanly.
+  // INVARIANT: Recheck settled admissions after rasterizing; tiles that grew past the budget must
+  // withdraw before composing so the frame stays consistent.
   if (!isCancelled() &&
       withdrawMemoryGrownAdmissions(registry, viewport, surfaceFromCanvas, resolveOptions)) {
     if (layers_.empty()) {
@@ -1612,9 +1611,7 @@ FallbackReason CompositorController::fallbackReasonsOf(Entity entity) const {
 void CompositorController::warmFirstFrameCaches(const RenderViewport& viewport,
                                                 const Transform2d& surfaceFromCanvas) {
   if (!offscreenSupportKnown_) {
-    // Probe through the pool so a successful probe's instance is retained
-    // for the tile rasterizations below instead of being torn down (the
-    // teardown blocks on GPU-idle device polls on the browser backend).
+    // INVARIANT: Probe through the pool so the instance is reused below instead of torn down.
     if (auto probe = acquireOffscreen()) {
       recycleOffscreen(std::move(probe));
       offscreenSupported_ = true;
@@ -1659,10 +1656,7 @@ void CompositorController::warmFirstFrameCaches(const RenderViewport& viewport,
     if (isCancelled()) {
       return;
     }
-    // Seed segment state via the preserving resync path so
-    // `staticSegmentBoundaries_` is consistent with the new layer
-    // set. Nothing to preserve yet (segments are empty), so every
-    // slot is marked dirty and rasterized.
+    // INVARIANT: Seed segment slots through resync so staticSegmentBoundaries_ matches layers_.
     {
       ZoneScopedN("Compositor::resyncSegmentsToLayerSet (first)");
       resyncSegmentsToLayerSet(currentCanvasSize, surfaceFromCanvas);
@@ -1900,9 +1894,7 @@ void CompositorController::renderWithoutPromotedLayers(const RenderViewport& vie
   }
   mainRendererHasCachedFrame_ = true;
   noteFlatFrameDrawn();
-  // The guarded draw runs preparation for the first frame. Defensively clear
-  // the rebuild flag so the eager-warmed compositor caches survive the next
-  // `renderFrame`.
+  // INVARIANT: Clear needsFullRebuild after the first guarded draw so warmed caches persist.
   if (registry.ctx().contains<components::RenderTreeState>()) {
     registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
   }
@@ -1924,10 +1916,7 @@ void CompositorController::renderWithoutPromotedLayers(const RenderViewport& vie
     return;
   }
 
-  // Populated RICs now exist. If the detectors haven't scanned yet, run
-  // them once against the populated view and rebuild `layers_`. A newly
-  // discovered mandatory filter/mask/isolated-layer promotes the affected
-  // subtree immediately.
+  // INVARIANT: Scan detectors once RICs exist so mandatory layers promote before warming caches.
   const auto firstFramePlanningStart = std::chrono::steady_clock::now();
   if (needsLayerPlanning) {
     ZoneScopedN("Compositor::firstFrameDetectorsAndWarmup");
@@ -1953,10 +1942,7 @@ void CompositorController::renderWithoutPromotedLayers(const RenderViewport& vie
     lastRenderFrameStats_.firstFramePlanningMs = elapsedMsSince(firstFramePlanningStart);
   }
 
-  // The flat output above is already the correct frame. Owners that allow flat first-frame
-  // presentation may defer the initial cache fill. Tile-only owners warm eagerly on every
-  // transition to an empty layer set, including a later selection demotion, so the root static
-  // segment remains publishable instead of disappearing until another promotion.
+  // INVARIANT: Tile-only owners warm eagerly when layers_ empties so the root segment publishes.
   if (config_.deferFirstFrameWarmup && needsLayerPlanning) {
     firstFrameWarmupPending_ = true;
   } else if (!config_.deferFirstFrameWarmup) {

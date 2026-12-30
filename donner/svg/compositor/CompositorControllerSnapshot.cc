@@ -379,12 +379,8 @@ Vector2d CompositorController::layerCanvasOffsetOf(Entity entity) const {
 void CompositorController::resetAllLayers(bool documentReplaced) {
   Registry& registry = document().registry();
   if (documentReplaced) {
-    // Old Registry was destroyed-and-reconstructed in place; the hints'
-    // cached `Registry*` points at a live object that knows nothing about
-    // the old entity IDs. Defuse every hint before clearing so the dtors
-    // don't dereference into entt sparse-set pages that don't exist in the
-    // new registry. The old `CompositorHintComponent`s went down with the
-    // old entity space, so there's nothing to clean up.
+    // INVARIANT: Old Registry was replaced in place; release hints before clearing so dtors never
+    // dereference stale entity IDs in the new registry.
     for (auto& [entity, hint] : activeHints_) {
       hint.release();
     }
@@ -394,9 +390,7 @@ void CompositorController::resetAllLayers(bool documentReplaced) {
     mandatoryDetector_.releaseAllHintsNoClean();
     complexityBucketer_.releaseAllHintsNoClean();
   } else {
-    // Registry is still live - run the normal RAII cleanup so the resolver
-    // can see the hints disappear and strip orphan `ComputedLayerAssignment
-    // Component`s.
+    // INVARIANT: Live Registry needs RAII hint cleanup so orphan layer assignments are stripped.
     mandatoryDetector_.clear();
     complexityBucketer_.clear();
   }
@@ -409,8 +403,7 @@ void CompositorController::resetAllLayers(bool documentReplaced) {
   owningTilesDragTarget_ = entt::null;
   maskedChildDragRefused_ = entt::null;
   maskedChildDragPieces_.reset();
-  // The hysteresis queue is tied to the old entity space; both
-  // document-replaced and live-registry resets must drop it.
+  // INVARIANT: Drop pending demotions because they hold entity IDs from the old state.
   pendingDemotions_.clear();
   resolveLayerAssignments(registry);
   reconcileLayers(registry);
@@ -438,8 +431,7 @@ void CompositorController::resetAllLayers(bool documentReplaced) {
     peakRetainedBytes_ = 0;
     evictionTotal_ = 0;
   }
-  // Main renderer's cached frame is for the old document - invalidate
-  // so the next `composeLayers` does a full first-frame compose.
+  // INVARIANT: Invalidate cached frame so the next compose draws the reset document fully.
   mainRendererHasCachedFrame_ = false;
   hasLastSurfaceFromCanvas_ = false;
 }
