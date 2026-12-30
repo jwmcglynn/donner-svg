@@ -18346,7 +18346,8 @@ TEST_F(RendererRegressionTests, ElementWithARefusedMaskIsHidden) {
 }
 
 /// Serves a file with a black box at the right under each name that starts with "box". A name that
-/// starts with "large" is over the size limit, and there are no other files.
+/// starts with "large" is over the size limit, and one that starts with "packed" is a compressed
+/// file that does not expand. There are no other files.
 class BoxFileLoader final : public ResourceLoaderInterface {
 public:
   std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
@@ -18354,20 +18355,25 @@ public:
     if (url.starts_with("large")) {
       return ResourceLoaderError::TooLarge;
     }
+    if (url.starts_with("packed")) {
+      return std::vector<uint8_t>{0x1f, 0x8b, 0x08, 0x00};
+    }
     if (!url.starts_with("box")) {
       return ResourceLoaderError::NotFound;
     }
     constexpr std::string_view kBox =
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <view id="v" viewBox="0 0 64 64"/>
           <rect id="b" x="40" width="24" height="64"/></svg>)svg";
     return std::vector<uint8_t>(kBox.begin(), kBox.end());
   }
 };
 
 /// Expects \p expected in the middle of a mask of a white rectangle and \p content, which can refer
-/// to the files of \ref BoxFileLoader.
+/// to the files of \ref BoxFileLoader. With \p isAnimated, the animations in it have started.
 void ExpectPixelBehindMaskWithFiles(std::string_view content,
-                                    const std::array<uint8_t, 4>& expected) {
+                                    const std::array<uint8_t, 4>& expected,
+                                    bool isAnimated = false) {
   SVGDocument::Settings settings;
   settings.processingMode = ProcessingMode::DynamicInteractive;
   settings.resourceLoader = std::make_unique<BoxFileLoader>();
@@ -18376,6 +18382,9 @@ void ExpectPixelBehindMaskWithFiles(std::string_view content,
       SourceWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" + std::string(content)),
       warnings, parser::SVGParser::Options(), std::move(settings));
   ASSERT_THAT(parsed, NoParseError());
+  if (isAnimated) {
+    parsed.result().setTime(1);
+  }
   ExpectMiddlePixelInEachFrame(parsed.result(), expected);
 }
 
@@ -18397,6 +18406,10 @@ TEST_F(RendererRegressionTests, MaskWithARefusedFileDoesNotShowWhatItHides) {
            R"svg(<image href="large.svg" width="64" height="64"/>)svg",
            R"svg(<image href="large.png" width="64" height="64"/>)svg",
            R"svg(<image href="large.png"/>)svg",
+           R"svg(<image href="large.png" width="0" height="64"/>
+                 <image href="large.png" width="64" height="64"/>)svg",
+           R"svg(<image href="large.png" width="64" height="64"/>
+                 <image href="large.png" width="0" height="64"/>)svg",
        }) {
     SCOPED_TRACE(content);
     ExpectPixelBehindMaskWithFiles(content, {0, 0, 0, 0});
@@ -18412,6 +18425,51 @@ TEST_F(RendererRegressionTests, MaskWithMoreFilesThanADocumentLoadsDoesNotShowWh
     const std::string_view size = element == "image" ? R"(width="64" height="64")" : "";
     ExpectPixelBehindMaskWithFiles(ElementsWithFiles(limit, element, size), {0, 128, 0, 255});
     ExpectPixelBehindMaskWithFiles(ElementsWithFiles(limit + 1, element, size), {0, 0, 0, 0});
+  }
+}
+
+/// An image without a size gets one from an animation, and would then be seen.
+TEST_F(RendererRegressionTests, MaskWithARefusedImageThatGetsASizeHidesItsContent) {
+  ExpectPixelBehindMaskWithFiles(
+      R"svg(<image href="large.png" width="0" height="64">
+              <set attributeName="width" to="64"/></image>)svg",
+      {0, 0, 0, 0}, /*isAnimated=*/true);
+  ExpectPixelBehindMaskWithFiles(
+      R"svg(<image href="large.png" width="64" height="64">
+              <set attributeName="width" to="0"/></image>)svg",
+      {0, 128, 0, 255}, /*isAnimated=*/true);
+}
+
+/// A view of a file is a document of its own. Images are loaded from the last to the first, so the
+/// file fits and its view does not. The files before it are not seen.
+TEST_F(RendererRegressionTests, MaskWithARefusedViewOfAFileHidesItsContent) {
+  const std::size_t limit = components::SubDocumentCache::Limits().maximumDocuments;
+  constexpr std::string_view kView =
+      R"svg(<image href="box-view.svg#v" width="64" height="64"/>)svg";
+  constexpr std::string_view kHidden = R"(width="64" height="64" visibility="hidden")";
+  ExpectPixelBehindMaskWithFiles(
+      std::string(kView) + ElementsWithFiles(limit - 2, "image", kHidden), {0, 128, 0, 255});
+  ExpectPixelBehindMaskWithFiles(
+      std::string(kView) + ElementsWithFiles(limit - 1, "image", kHidden), {0, 0, 0, 0});
+}
+
+/// The length of a file name is limited too.
+TEST_F(RendererRegressionTests, MaskWithATooLongFileNameHidesItsContent) {
+  const std::string name = "box" + std::string(5000, 'x') + ".svg#b";
+  ExpectPixelBehindMaskWithFiles("<use href=\"" + name + "\"/>", {0, 0, 0, 0});
+  ExpectPixelBehindMaskWithFiles("<image href=\"" + name + R"(" width="64" height="64"/>)",
+                                 {0, 0, 0, 0});
+}
+
+/// A document loads no more files after a compressed one that does not expand, for example because
+/// it would be too large.
+TEST_F(RendererRegressionTests, MaskWithACompressedFileThatDoesNotExpandHidesItsContent) {
+  for (const std::string_view content : {
+           R"svg(<use href="packed.svgz#b"/>)svg",
+           R"svg(<image href="packed.svgz" width="64" height="64"/>)svg",
+       }) {
+    SCOPED_TRACE(content);
+    ExpectPixelBehindMaskWithFiles(content, {0, 0, 0, 0});
   }
 }
 
