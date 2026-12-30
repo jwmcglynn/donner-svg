@@ -327,23 +327,23 @@ std::optional<std::string> RasterizeGradientPngUri(
   const double uy = -std::sin(rad);
   const double alignW = std::max(1e-3, alignRect.width);
   const double alignH = std::max(1e-3, alignRect.height);
-  const double alignCx = alignRect.x + alignW * 0.5;
-  const double alignCy = alignRect.y + alignH * 0.5;
+  const double cx = alignRect.x + (0.5 + ox) * alignW;
+  const double cy = alignRect.y + (0.5 + oy) * alignH;
+  const double radialRadius = std::max(1e-3, 0.5 * std::max(alignW, alignH) * scale);
+  const double halfSpan =
+      std::max(1e-3, 0.5 * scale * (alignW * std::abs(ux) + alignH * std::abs(uy)));
 
   for (uint32_t y = 0; y < kGradientOverlaySize; ++y) {
     const double py =
         paintRect.y + (static_cast<double>(y) + 0.5) * paintRect.height / kGradientOverlaySize;
-    const double ny = (py - alignCy) / alignH - oy;
+    const double dy = py - cy;
     for (uint32_t x = 0; x < kGradientOverlaySize; ++x) {
       const double px =
           paintRect.x + (static_cast<double>(x) + 0.5) * paintRect.width / kGradientOverlaySize;
-      const double nx = (px - alignCx) / alignW - ox;
-      double t = 0.0;
-      if (grad.type == PsdGradient::Type::Radial) {
-        t = std::hypot(nx, ny) / (0.5 * scale);
-      } else {
-        t = 0.5 + (nx * ux + ny * uy) / scale;
-      }
+      const double dx = px - cx;
+      const double t = (grad.type == PsdGradient::Type::Radial)
+                           ? (std::hypot(dx, dy) / radialRadius)
+                           : (0.5 + (dx * ux + dy * uy) / (2.0 * halfSpan));
       const PsdRgba8 c = SampleGradientColor(grad, t);
       const uint8_t a = static_cast<uint8_t>(std::lround(static_cast<double>(c.a) * effectOpacity));
       const size_t idx = (static_cast<size_t>(y) * kGradientOverlaySize + x) * 4;
@@ -528,11 +528,12 @@ bool IsPaddedEffect(PsdEffectKind kind) {
 }
 
 EffectRect ComputeFilterRegion(const PsdLayerEffects& effects, const PsdEffectBounds& bounds,
-                               uint32_t docWidth, uint32_t docHeight) {
-  double maxPad = 0.0;
+                               double nativeStrokePad, uint32_t docWidth, uint32_t docHeight) {
+  const double basePad = std::max(0.0, nativeStrokePad);
+  double maxPad = basePad;
   for (const PsdLayerEffect& fx : effects.effects) {
     if (IsPaddedEffect(fx.kind)) {
-      maxPad = std::max(maxPad, fx.distance + fx.blurSize * 2.0 + 4.0);
+      maxPad = std::max(maxPad, basePad + fx.distance + fx.blurSize * 2.0 + 4.0);
     }
   }
   const double docW = static_cast<double>(docWidth);
@@ -964,8 +965,8 @@ bool EmitFrontStrokesPass(const PsdLayerEffects& effects, FilterEmitState* state
 }
 
 std::string EmitLayerEffectsFilterDef(std::string_view filterId, const PsdLayerEffects& effects,
-                                      const PsdEffectBounds& layerBounds, uint32_t docWidth,
-                                      uint32_t docHeight, double fillOpacity,
+                                      const PsdEffectBounds& layerBounds, double nativeStrokePad,
+                                      uint32_t docWidth, uint32_t docHeight, double fillOpacity,
                                       const PsdImportLimits& limits, size_t* totalRasterBytes,
                                       bool* rasterBudgetExhausted,
                                       std::vector<PsdImportWarning>* warnings) {
@@ -974,7 +975,8 @@ std::string EmitLayerEffectsFilterDef(std::string_view filterId, const PsdLayerE
     return "";
   }
   const double clampedFill = ClampFinite(fillOpacity, 0.0, 1.0, 1.0);
-  const EffectRect region = ComputeFilterRegion(effects, layerBounds, docWidth, docHeight);
+  const EffectRect region =
+      ComputeFilterRegion(effects, layerBounds, nativeStrokePad, docWidth, docHeight);
   FilterEmitState state{.layerBounds = layerBounds,
                         .docWidth = docWidth,
                         .docHeight = docHeight,

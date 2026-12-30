@@ -592,6 +592,23 @@ private:
                            static_cast<double>(doc_.height)};
   }
 
+  double computeNativeStrokePad(const PsdLayer& layer) const {
+    if (!HasEnabledVector(layer) || !layer.vectorStroke || !layer.vectorStroke->strokeEnabled) {
+      return 0.0;
+    }
+    if (layer.vectorMask && !layer.vectorMask->disabled &&
+        HasBooleanSubpathOps(*layer.vectorMask)) {
+      return 0.0;
+    }
+    const PsdVectorStroke& stroke = *layer.vectorStroke;
+    if (stroke.lineAlignment == PsdVectorStroke::LineAlignment::Inside) {
+      return 0.0;
+    }
+    const double alignFactor =
+        stroke.lineAlignment == PsdVectorStroke::LineAlignment::Outside ? 1.0 : 0.5;
+    return std::max(0.0, stroke.lineWidth) * alignFactor;
+  }
+
   std::optional<std::string> emitLayerEffectsDef(const PsdLayer& layer) {
     if (!hasActiveLayerEffects(layer)) {
       return std::nullopt;
@@ -599,8 +616,9 @@ private:
     const std::string filterId = nextDefId("filter");
     const double fillOpacity = static_cast<double>(layer.fillOpacity) / 255.0;
     const std::string def = EmitLayerEffectsFilterDef(
-        filterId, *layer.layerEffects, computeEffectBounds(layer), doc_.width, doc_.height,
-        fillOpacity, options_.limits, &totalRasterBytes_, &rasterBudgetExhausted_, &warnings_);
+        filterId, *layer.layerEffects, computeEffectBounds(layer), computeNativeStrokePad(layer),
+        doc_.width, doc_.height, fillOpacity, options_.limits, &totalRasterBytes_,
+        &rasterBudgetExhausted_, &warnings_);
     if (def.empty()) {
       return std::nullopt;
     }
@@ -1645,9 +1663,17 @@ private:
                : std::nullopt;
   }
 
-  bool appendClipAwareMaskAndFilterAttrs(const PsdLayer& layer, std::string* attrs) {
-    return opaqueClipBase_ ? appendOptionalFilterAttr(layer, attrs)
-                           : appendMaskAndFilterAttrs(layer, attrs);
+  std::optional<std::string> buildBooleanFillAttrs(const PsdLayer& layer,
+                                                   const LayerBounds& bounds) {
+    std::string fillAttrs;
+    if (!emitFillPaintAttribute(layer, bounds, &fillAttrs)) {
+      return std::nullopt;
+    }
+    if (!opaqueClipBase_ && layer.fillOpacity < 255 && !hasActiveLayerEffects(layer)) {
+      fillAttrs.append(" fill-opacity=\"" +
+                       FormatDouble(static_cast<double>(layer.fillOpacity) / 255.0) + "\"");
+    }
+    return fillAttrs;
   }
 
   bool emitBooleanShapeNode(const PsdLayer& layer, const LayerBounds& bounds, size_t indent,
@@ -1664,22 +1690,36 @@ private:
     appendCommonAttrs(layer,
                       CommonAttrsOptions{.omitOpacity = omitOpacity, .omitBlend = omitOpacity},
                       &groupAttrs);
-    if (!appendClipAwareMaskAndFilterAttrs(layer, &groupAttrs)) {
+    const auto filterId = emitLayerEffectsDef(layer);
+    const auto userMaskId = opaqueClipBase_ ? std::nullopt : emitUserMaskDef(layer);
+    const auto fillAttrs = buildBooleanFillAttrs(layer, bounds);
+    if (outputExceeded_ || !fillAttrs) {
       return false;
     }
-    std::string fillAttrs;
-    if (!emitFillPaintAttribute(layer, bounds, &fillAttrs)) {
-      return false;
-    }
-    if (!opaqueClipBase_ && layer.fillOpacity < 255 && !hasActiveLayerEffects(layer)) {
-      fillAttrs.append(" fill-opacity=\"" +
-                       FormatDouble(static_cast<double>(layer.fillOpacity) / 255.0) + "\"");
-    }
-    const std::string pad(indent * 2, ' ');
     const std::string maskAttr = opaqueClipBase_ ? "" : " mask=\"url(#" + *boolMaskId + ")\"";
-    return append(pad + "<g" + groupAttrs + ">\n" + pad + "  <rect" + fillAttrs + maskAttr +
-                  " x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) + "\" height=\"" +
-                  std::to_string(doc_.height) + "\"/>\n" + pad + "</g>\n");
+    const std::string innerRect = "<rect" + *fillAttrs + maskAttr + " x=\"0\" y=\"0\" width=\"" +
+                                  std::to_string(doc_.width) + "\" height=\"" +
+                                  std::to_string(doc_.height) + "\"/>";
+    return emitMaskedFilteredGroup(groupAttrs, filterId, userMaskId, innerRect, indent);
+  }
+
+  bool emitMaskedFilteredGroup(std::string groupAttrs, const std::optional<std::string>& filterId,
+                               const std::optional<std::string>& userMaskId,
+                               const std::string& innerBody, size_t indent) {
+    const std::string pad(indent * 2, ' ');
+    if (filterId && userMaskId) {
+      // INVARIANT: Filter outside user-mask wrapper so effects follow the masked silhouette.
+      return append(pad + "<g" + groupAttrs + " filter=\"url(#" + *filterId + ")\">\n" + pad +
+                    "  <g mask=\"url(#" + *userMaskId + ")\">\n" + pad + "    " + innerBody + "\n" +
+                    pad + "  </g>\n" + pad + "</g>\n");
+    }
+    if (userMaskId) {
+      groupAttrs.append(" mask=\"url(#" + *userMaskId + ")\"");
+    }
+    if (filterId) {
+      groupAttrs.append(" filter=\"url(#" + *filterId + ")\"");
+    }
+    return append(pad + "<g" + groupAttrs + ">\n" + pad + "  " + innerBody + "\n" + pad + "</g>\n");
   }
 
   double effectiveFillOpacityScale(const PsdLayer& layer) const {
@@ -1701,7 +1741,9 @@ private:
                                          .omitBlend = omitOpacity,
                                          .opacityScale = effectiveFillOpacityScale(layer)},
                       &groupAttrs);
-    if (!appendClipAwareMaskAndFilterAttrs(layer, &groupAttrs)) {
+    const auto filterId = emitLayerEffectsDef(layer);
+    const auto userMaskId = opaqueClipBase_ ? std::nullopt : emitUserMaskDef(layer);
+    if (outputExceeded_) {
       return false;
     }
     std::string fillAttrs;
@@ -1716,11 +1758,9 @@ private:
     }
     const std::string fillEl = buildGeometryElement(layer, fillAttrs, /*forClipPath=*/false);
     const std::string strokeEl = buildGeometryElement(layer, strokeAttrs, /*forClipPath=*/false);
-    const std::string pad(indent * 2, ' ');
     const std::string first = inside ? fillEl : strokeEl;
     const std::string second = inside ? strokeEl : fillEl;
-    return append(pad + "<g" + groupAttrs + ">\n" + pad + "  " + first + "\n" + pad + "  " +
-                  second + "\n" + pad + "</g>\n");
+    return emitMaskedFilteredGroup(groupAttrs, filterId, userMaskId, first + "\n" + second, indent);
   }
 
   static bool UsesAlignedVectorStroke(const PsdLayer& layer, bool hasVector) {
@@ -1739,6 +1779,40 @@ private:
                               .opacityScale = shapeOpacityScale};
   }
 
+  std::string buildShapeElement(const PsdLayer& layer, bool hasVector, std::string_view attrs) {
+    if (hasVector) {
+      return buildGeometryElement(layer, attrs, /*forClipPath=*/false);
+    }
+    // SPEC: Solid/gradient fill layer without a vector mask fills the entire canvas.
+    return "<rect" + std::string(attrs) + " x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) +
+           "\" height=\"" + std::to_string(doc_.height) + "\"/>";
+  }
+
+  bool emitShapeMarkup(const PsdLayer& layer, const LayerBounds& bounds, bool hasVector,
+                       std::string attrs, const std::optional<std::string>& filterId,
+                       const std::optional<std::string>& userMaskId, size_t indent) {
+    const bool wrapMaskAndFilter = filterId.has_value() && userMaskId.has_value();
+    std::string paintAttrs;
+    if (!emitPaintAttributes(layer, bounds, wrapMaskAndFilter ? &paintAttrs : &attrs)) {
+      return false;
+    }
+    const std::string pad(indent * 2, ' ');
+    if (wrapMaskAndFilter) {
+      const std::string geom =
+          buildShapeElement(layer, hasVector, " mask=\"url(#" + *userMaskId + ")\"" + paintAttrs);
+      return geom.empty() || append(pad + "<g" + attrs + " filter=\"url(#" + *filterId + ")\">\n" +
+                                    pad + "  " + geom + "\n" + pad + "</g>\n");
+    }
+    if (userMaskId) {
+      attrs.append(" mask=\"url(#" + *userMaskId + ")\"");
+    }
+    if (filterId) {
+      attrs.append(" filter=\"url(#" + *filterId + ")\"");
+    }
+    const std::string geom = buildShapeElement(layer, hasVector, attrs);
+    return geom.empty() || append(pad + geom + "\n");
+  }
+
   bool emitShapeNode(const PsdLayer& layer, bool hasVector, size_t indent, bool omitOpacity) {
     const LayerBounds bounds = ComputeLayerBounds(layer, doc_.width, doc_.height);
     if (layer.vectorMask && !layer.vectorMask->disabled &&
@@ -1750,19 +1824,13 @@ private:
     }
     std::string attrs;
     appendCommonAttrs(layer, makeShapeCommonAttrs(layer, omitOpacity), &attrs);
-    if (!(opaqueClipBase_ ? appendOptionalFilterAttr(layer, &attrs)
-                          : appendMaskAndFilterAttrs(layer, &attrs)) ||
-        !emitPaintAttributes(layer, bounds, &attrs)) {
+    const auto filterId = emitLayerEffectsDef(layer);
+    const auto userMaskId = opaqueClipBase_ ? std::nullopt : emitUserMaskDef(layer);
+    if (outputExceeded_) {
       return false;
     }
-    const std::string pad(indent * 2, ' ');
-    if (hasVector) {
-      const std::string geom = buildGeometryElement(layer, attrs, /*forClipPath=*/false);
-      return geom.empty() || append(pad + geom + "\n");
-    }
-    // SPEC: Solid/gradient fill layer without a vector mask fills the entire canvas.
-    return append(pad + "<rect" + attrs + " x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) +
-                  "\" height=\"" + std::to_string(doc_.height) + "\"/>\n");
+    return emitShapeMarkup(layer, bounds, hasVector, std::move(attrs), filterId, userMaskId,
+                           indent);
   }
 
   bool emitRasterMarkup(const PsdRasterImage& img, std::string_view dataUri, std::string attrs,

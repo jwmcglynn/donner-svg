@@ -3594,5 +3594,151 @@ TEST(PsdImportTest, MovesTextCompositingOutsideEffectsAndFiltersMaskedGroupsAfte
   VerifySvgRoundTrips(res->svg);
 }
 
+TEST(PsdImportTest, WrapsMaskedShapesInFilterPadsNativeStrokeRegionAndSamplesDocSpaceGradients) {
+  auto writeEffectHeader = [](PsdBuilder* b, std::string_view key, std::string_view classId,
+                              uint32_t itemCount) {
+    b->keyOrClass(key);
+    b->raw("Objc");
+    b->unicodeString("");
+    b->keyOrClass(classId);
+    b->u32(itemCount);
+  };
+  auto buildLfxBlock = [](const PsdBuilder& body) {
+    PsdBuilder lfx;
+    lfx.u32(0);
+    lfx.u32(16);
+    lfx.unicodeString("");
+    lfx.keyOrClass("Lefx");
+    lfx.rawBytes(body.data());
+    PsdBuilder info;
+    info.evenBlock("8BIM", "lfx2", lfx.data());
+    return info.data();
+  };
+
+  // 1. Shape with user mask and DropShadow wraps the masked shape inside <g filter=...>.
+  PsdBuilder dropBody;
+  dropBody.u32(1);
+  writeEffectHeader(&dropBody, "DrSh", "DrSh", 2);
+  dropBody.keyOrClass("enab");
+  dropBody.raw("bool");
+  dropBody.u8(1);
+  dropBody.keyOrClass("Dstn");
+  dropBody.unitFloat("#Pxl", 6.0);
+  PsdBuilder maskedShapeInfo;
+  maskedShapeInfo.rawBytes(buildLfxBlock(dropBody));
+  maskedShapeInfo.rawBytes(MakeVectorMaskRectBlock(0.1, 0.1, 0.5, 0.5));
+  maskedShapeInfo.rawBytes(MakeSolidColorBlock(255, 0, 0));
+  PsdBuilder uMaskData;
+  uMaskData.i32(0);
+  uMaskData.i32(0);
+  uMaskData.i32(50);
+  uMaskData.i32(50);
+  uMaskData.u8(0);
+  uMaskData.u8(0);
+  uMaskData.u16(0);
+  LayerSpec maskedShape{
+      .name = "MaskedFxShape",
+      .maskData = uMaskData.data(),
+      .channels = {{-2, MakeRawChannel(std::vector<uint8_t>(50 * 50, 255))}},
+      .additionalInfo = maskedShapeInfo.data(),
+  };
+
+  // 2. Non-square 200x100 shape with 10px centered native stroke and Color Overlay only pads the
+  //    filter region by 5px beyond the geometry bounds (x=45, y=45, width=210, height=110).
+  PsdBuilder overlayBody;
+  overlayBody.u32(1);
+  writeEffectHeader(&overlayBody, "SoFi", "SoFi", 2);
+  overlayBody.keyOrClass("enab");
+  overlayBody.raw("bool");
+  overlayBody.u8(1);
+  overlayBody.keyOrClass("Clr ");
+  overlayBody.raw("Objc");
+  overlayBody.colorDescriptor(0.0, 0.0, 255.0);
+  PsdBuilder vstk;
+  vstk.u32(16);
+  vstk.unicodeString("");
+  vstk.keyOrClass("strokeStyle");
+  vstk.u32(3);
+  vstk.keyOrClass("strokeEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("fillEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("strokeStyleLineWidth");
+  vstk.unitFloat("#Pxl", 10.0);
+  PsdBuilder strokedInfo;
+  strokedInfo.rawBytes(buildLfxBlock(overlayBody));
+  strokedInfo.rawBytes(
+      MakeVectorMaskRectBlock(50.0 / 300.0, 50.0 / 200.0, 250.0 / 300.0, 150.0 / 200.0));
+  strokedInfo.rawBytes(MakeSolidColorBlock(255, 0, 0));
+  strokedInfo.evenBlock("8BIM", "vstk", vstk.data());
+  LayerSpec strokedOverlay{.name = "StrokedOverlay", .additionalInfo = strokedInfo.data()};
+
+  // 3. Radial Gradient Overlay on a 200x100 layer samples symmetrically in document pixels.
+  PsdBuilder radBody;
+  radBody.u32(1);
+  writeEffectHeader(&radBody, "GrFl", "GrFl", 4);
+  radBody.keyOrClass("enab");
+  radBody.raw("bool");
+  radBody.u8(1);
+  radBody.keyOrClass("Algn");
+  radBody.raw("bool");
+  radBody.u8(1);
+  radBody.keyOrClass("Type");
+  radBody.raw("enum");
+  radBody.keyOrClass("GrdT");
+  radBody.keyOrClass("Rdl ");
+  radBody.keyOrClass("Grad");
+  radBody.raw("Objc");
+  radBody.unicodeString("");
+  radBody.keyOrClass("Grdn");
+  radBody.u32(1);
+  radBody.keyOrClass("Clrs");
+  radBody.raw("VlLs");
+  radBody.u32(2);
+  for (int i = 0; i < 2; ++i) {
+    radBody.raw("Objc");
+    radBody.unicodeString("");
+    radBody.keyOrClass("Clrt");
+    radBody.u32(2);
+    radBody.keyOrClass("Lctn");
+    radBody.raw("long");
+    radBody.i32(i == 0 ? 0 : 4096);
+    radBody.keyOrClass("Clr ");
+    radBody.raw("Objc");
+    radBody.colorDescriptor(i == 0 ? 255.0 : 0.0, 0.0, i == 0 ? 0.0 : 255.0);
+  }
+  PsdBuilder radInfo;
+  radInfo.rawBytes(buildLfxBlock(radBody));
+  radInfo.rawBytes(MakeVectorMaskRectBlock(0.0, 0.0, 200.0 / 300.0, 100.0 / 200.0));
+  radInfo.rawBytes(MakeSolidColorBlock(255, 255, 255));
+  LayerSpec radialLayer{.name = "RadialNonSquare", .additionalInfo = radInfo.data()};
+
+  const auto psd =
+      BuildPsdWithLayers(300, 200, 3, 8, 3, {maskedShape, strokedOverlay, radialLayer});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("id=\"MaskedFxShape\" data-name=\"MaskedFxShape\" "
+                                  "filter=\"url(#filter-1)\">\n    <path mask=\"url(#umask-"));
+  EXPECT_THAT(res->svg, HasSubstr("filterUnits=\"userSpaceOnUse\" x=\"45\" y=\"45\" "
+                                  "width=\"210\" height=\"110\""));
+  const size_t feImagePos = res->svg.find("<feImage ");
+  ASSERT_NE(feImagePos, std::string::npos);
+  const auto scanlines =
+      ExtractAndVerifyPngScanline(std::string_view(res->svg).substr(feImagePos), 64, 64);
+  ASSERT_EQ(scanlines.size(), 64u * (1u + 64u * 4u));
+  // 200x100 sampled into 64x64: +25px X (~+8 cols) and +25px Y (~+16 rows) share equal radius.
+  const auto pixelAt = [&](size_t x, size_t y) -> std::array<uint8_t, 3> {
+    const size_t idx = y * (1u + 64u * 4u) + 1u + x * 4u;
+    return {scanlines[idx], scanlines[idx + 1], scanlines[idx + 2]};
+  };
+  const auto horiz = pixelAt(40, 32);
+  const auto vert = pixelAt(32, 48);
+  EXPECT_NEAR(horiz[0], vert[0], 16);
+  EXPECT_NEAR(horiz[2], vert[2], 16);
+  VerifySvgRoundTrips(res->svg);
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import

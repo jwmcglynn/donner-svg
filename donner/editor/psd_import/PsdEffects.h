@@ -111,6 +111,7 @@ struct PsdEffectBounds {
  * @param filterId Unique XML ID for the emitted `<filter>`.
  * @param effects Parsed compatible layer effects.
  * @param layerBounds Layer bounds in document pixels (for filter padding and aligned gradients).
+ * @param nativeStrokePad Extra padding in pixels for native vector strokes outside \p layerBounds.
  * @param docWidth Canvas width in pixels.
  * @param docHeight Canvas height in pixels.
  * @param fillOpacity Layer fill opacity `[0, 1]` applied to `SourceGraphic` without attenuating
@@ -124,7 +125,8 @@ struct PsdEffectBounds {
  */
 [[nodiscard]] std::string EmitLayerEffectsFilterDef(
     std::string_view filterId, const PsdLayerEffects& effects, const PsdEffectBounds& layerBounds,
-    uint32_t docWidth, uint32_t docHeight, double fillOpacity, const PsdImportLimits& limits,
-    size_t* totalRasterBytes, bool* rasterBudgetExhausted, std::vector<PsdImportWarning>* warnings);
+    double nativeStrokePad, uint32_t docWidth, uint32_t docHeight, double fillOpacity,
+    const PsdImportLimits& limits, size_t* totalRasterBytes, bool* rasterBudgetExhausted,
+    std::vector<PsdImportWarning>* warnings);
 
 }  // namespace donner::editor::psd_import
