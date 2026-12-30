@@ -160,4 +160,5 @@ planning.
 - \subpage md_docs_2design__docs_20055-binary__size
 - \subpage md_docs_2design__docs_20059-v0__8__showcase__retrospective
 - \subpage md_docs_2design__docs_20063-parse__string__finalization
+- \subpage md_docs_2design__docs_20084-memory__heap__stack__monitoring
 */
