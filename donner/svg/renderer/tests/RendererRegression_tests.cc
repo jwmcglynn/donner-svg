@@ -42,6 +42,7 @@
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
@@ -18057,6 +18058,8 @@ std::string DocumentWithCopies(std::string_view content, bool usesUpCopies) {
     <defs>
       <pattern id="tile" patternUnits="userSpaceOnUse" width="64" height="64">
         <rect width="64" height="64"/></pattern>
+      <pattern id="empty" patternUnits="userSpaceOnUse" width="0" height="64">
+        <rect width="64" height="64"/></pattern>
       <marker id="bar" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="64">
         <rect width="24" height="64"/></marker>
       <mask id="all" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
@@ -18132,11 +18135,58 @@ TEST_F(RendererRegressionTests, MaskWithAFilterImageWithoutItsElementDoesNotShow
   ExpectRefusedCopyHidesTheMiddle(R"svg(<rect width="64" height="64" filter="url(#image)"/>)svg");
 }
 
-/// A refused copy that no one would see is no loss.
+/// A filter that is refused by a limit of its frame is not drawn as written. A mask must not show
+/// what the filter would draw over.
+TEST_F(RendererRegressionTests, MaskWithAFilterThatIsNotPreparedDoesNotShowWhatItHides) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  // The transparent image of the first rectangle takes all bytes that a frame has for the images of
+  // filters.
+  constexpr std::string_view kLargeImage =
+      R"svg(<filter id="large" filterUnits="userSpaceOnUse" x="0" y="0" width="2048" height="2048">
+        <feImage href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"/></filter>
+      <rect width="1" height="1" filter="url(#large)"/>)svg";
+  constexpr std::string_view kDocumentImage =
+      R"svg(<feImage href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' )svg"
+      R"svg(width='64' height='64'%3E%3Crect x='40' width='24' height='64'/%3E%3C/svg%3E"/>)svg";
+  constexpr std::string_view kElementImage = R"svg(<feImage href="#right"/>)svg";
+  std::string tooManyPrimitives;
+  for (std::size_t i = 0; i < components::kMaximumFilterGraphNodes; ++i) {
+    tooManyPrimitives += "<feOffset/>";
+  }
+
+  struct Case {
+    std::string_view label;
+    std::string_view before;      ///< Content of the mask that uses up a limit.
+    std::string_view image;       ///< Image that draws black at the right.
+    std::string_view primitives;  ///< Further primitives of the same filter.
+    bool shown;                   ///< Whether the filter is within the limits.
+  };
+  for (const Case& c : {
+           Case{"document", "", kDocumentImage, "", true},
+           Case{"document_without_bytes", kLargeImage, kDocumentImage, "", false},
+           Case{"element", "", kElementImage, "", true},
+           Case{"element_without_bytes", kLargeImage, kElementImage, "", false},
+           Case{"too_many_primitives", "", kElementImage, tooManyPrimitives, false},
+       }) {
+    SCOPED_TRACE(c.label);
+    ExpectMaskedPixelInEachFrame(
+        std::string(c.before) +
+            R"svg(<defs><rect id="right" x="40" width="24" height="64"/></defs>
+            <filter id="own" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg" +
+            std::string(c.image) + std::string(c.primitives) +
+            R"svg(</filter><rect width="64" height="64" fill="white" filter="url(#own)"/>)svg",
+        c.shown ? std::array<uint8_t, 4>{0, 128, 0, 255} : std::array<uint8_t, 4>{0, 0, 0, 0});
+  }
+}
+
+/// A refused copy is no loss if the element that asked for it would not show it.
 TEST_F(RendererRegressionTests, MaskWithAnInvisibleRefusedCopyShowsItsContent) {
   for (const std::string_view content : {
            "",
            R"svg(<rect width="64" height="64" fill="url(#tile)" fill-opacity="0"/>)svg",
+           R"svg(<rect width="64" height="64" fill="url(#empty)"/>)svg",
            R"svg(<path d="M0 32H64" stroke="url(#tile)" stroke-width="0"/>)svg",
            R"svg(<path d="M40 0H41" marker-end="url(#none)" marker-mid="url(#bar)"/>)svg",
            R"svg(<g opacity="0"><use href="#box"/></g>)svg",
