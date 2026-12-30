@@ -437,7 +437,8 @@ void PublishSampleThumbnailStats(int requested, int started, int completed, int 
 void PublishInteractionStats(int selectedCount, int pendingClick, int workerBusy, int dragging,
                              int dragHasVisualChange, double pointerX, double pointerY,
                              int eyedropperArmed, int eyedropperReady, int eyedropperUnavailable,
-                             bool renderRequestPending, bool viewportSettlePending) {
+                             bool renderRequestPending, bool viewportSettlePending,
+                             bool popupOpen) {
   // INVARIANT: Publish the applied pointer in CSS pixels. A probe that observes only the DOM
   // move may click before its queued coordinates reach the app thread and hit an old position.
   // clang-format off
@@ -456,10 +457,12 @@ void PublishInteractionStats(int selectedCount, int pendingClick, int workerBusy
           'eyedropperUnavailable' : !!$9,
           'renderRequestPending' : !!$10,
           'viewportSettlePending' : !!$11,
+          'popupOpen' : !!$12,
         });
       },
       selectedCount, pendingClick, workerBusy, dragging, dragHasVisualChange, pointerX, pointerY,
-      eyedropperArmed, eyedropperReady, eyedropperUnavailable, renderRequestPending, viewportSettlePending);
+      eyedropperArmed, eyedropperReady, eyedropperUnavailable, renderRequestPending, viewportSettlePending,
+      popupOpen);
   // clang-format on
 }
 
@@ -796,12 +799,23 @@ void EditorShell::initializeFontPreviewCache() {
 }
 
 void EditorShell::queueBackgroundFontPreviews() {
-  for (const auto& family : fontCatalog_.families()) {
-    backgroundFontPreviewFamilies_.push_back(family.family);
-    pendingFontPreviews_.push_back(family.family);
+  if (std::exchange(backgroundFontPreviewsQueued_, true)) {
+    return;
   }
-  if (!pendingFontPreviews_.empty()) {
+  bool queued = false;
+  for (const svg::FontFamilyInfo& info : fontCatalog_.families()) {
+    const std::string& family = info.family;
+    if (fontPreviewBitmaps_.contains(family) || waitingFontPreviews_.contains(family) ||
+        fontPreviewInFlight_ == family ||
+        std::ranges::find(pendingFontPreviews_, family) != pendingFontPreviews_.end()) {
+      continue;
+    }
+    pendingFontPreviews_.push_back(family);
+    queued = true;
+  }
+  if (queued) {
     window_.wakeEventLoop();
+    publishSampleThumbnailStats();
   }
 }
 
@@ -1006,7 +1020,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   PrewarmEditorIcons();
 #ifndef __EMSCRIPTEN__
   if (options_.prepareFilterPrograms) {
-    (void)UiGeodeDevice(window_)->filterEngine();
+    while (UiGeodeDevice(window_)->buildFilterEngineStep()) {}
   }
   // INVARIANT: Create native cursors only after the first completed document presentation. They
   // need CPU pixels, and that readback must not delay the first frame.
@@ -1086,8 +1100,6 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
      nonNegativeBytes(heapAtStartup.arena) + nonNegativeBytes(heapAtStartup.hblkhd));
   // clang-format on
 #endif
-  // INVARIANT: Foreground renders take priority and background jobs share one worker lane.
-  queueBackgroundFontPreviews();
 }
 
 std::optional<float> EditorShell::nextViewportRenderWakeSeconds() {
@@ -1201,6 +1213,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
     includeWake(textTool_.nextPointFrameFadeWakeSeconds());
   }
   includeWake(nextKeyRepeatWakeSeconds());
+  includeWake(nextFontPreviewWakeSeconds());
   return result;
 }
 
@@ -1936,13 +1949,17 @@ void EditorShell::installFramePresentation(std::shared_ptr<const FramePresentati
     window_.setWgpuDirectRenderCallback({});
     return;
   }
+  bool drawNumber = false;
+#ifdef __EMSCRIPTEN__
+  drawNumber = BrowserTestControlForTesting() == BrowserTestControl::DrawnPositions;
+#endif
   window_.setWgpuUnderlayRenderCallback(
-      [this, frame](const gui::EditorWindowWgpuRenderTarget& target) {
+      [this, frame, drawNumber](const gui::EditorWindowWgpuRenderTarget& target) {
         if (directCheckerboardRenderer_ == nullptr || directDocumentRenderer_ == nullptr) {
           return;
         }
         lastDirectPresentationCost_ = DrawDocumentPresentationToFramebuffer(
-            *directCheckerboardRenderer_, *directDocumentRenderer_, target, *frame);
+            *directCheckerboardRenderer_, *directDocumentRenderer_, target, *frame, drawNumber);
 #ifdef __EMSCRIPTEN__
         PublishPendingUnderlayDrawStats(lastDirectPresentationCost_.checkerboardDrawCount,
                                         lastDirectPresentationCost_.overviewTileDrawCount,
@@ -2033,6 +2050,7 @@ void EditorShell::renderRenderPanePresentation(
       applyFormatBarActions(formatBarState, actions);
       visibleFontPreviewFamilies_.insert(actions.visibleFontFamilies.begin(),
                                          actions.visibleFontFamilies.end());
+      queueBackgroundFontPreviews();
       requestFontPreviews(actions.requestFontPreviews);
     }
     renderCanvasZoomControl();
@@ -4037,7 +4055,8 @@ void EditorShell::recordFrameTelemetry(
         renderCoordinator_.documentPixelCaptureFor(app_, interactionController_.viewport()) !=
             nullptr,
         renderCoordinator_.documentPixelCaptureUnavailable(), hasPendingRenderWorkForIdleStats(),
-        renderCoordinator_.hasPendingViewportSettle());
+        renderCoordinator_.hasPendingViewportSettle(),
+        ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
   }
   publishEyedropperTestStateIfEnabled();
   {
@@ -4496,6 +4515,12 @@ bool XrayPointerMoved(const Vector2d& start, const Vector2d& current, double pix
   }
   const double threshold = kXrayDragThresholdScreenPx / pixelsPerDocUnit;
   return (current - start).lengthSquared() >= threshold * threshold;
+}
+
+double AdvanceXrayHold(double heldSeconds, float previousDownSeconds, float downSeconds) {
+  const double sinceLastFrame = downSeconds - std::max(0.0f, previousDownSeconds);
+  const double held = heldSeconds + std::min(sinceLastFrame, kXrayHoldMaxFrameSeconds);
+  return std::clamp(held, 0.0, std::max(0.0, static_cast<double>(downSeconds)));
 }
 
 }  // namespace internal

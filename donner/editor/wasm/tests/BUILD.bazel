@@ -777,6 +777,15 @@ js_test(
 )
 
 js_test(
+    name = "editor_jspi_tests",
+    size = "small",
+    copy_data_to_bin = False,
+    data = ["//donner/editor/wasm:editor-jspi.js"],
+    entry_point = "editor-jspi.spec.mjs",
+    node_options = ["--test"],
+)
+
+js_test(
     name = "owned_process_lifecycle_tests",
     size = "small",
     data = ["owned-process-lifecycle.mjs"],

@@ -9,6 +9,7 @@ import {
   type DragRegression,
   dragRegressions,
   installCompositedProbe,
+  kFrameNumberRect,
   presentedFrameOrdering,
   readDocumentArtWidth,
   readViewportStats,
@@ -19,8 +20,9 @@ import {
 } from "./composited-probe";
 import {
   confirmBlueBodyRegressions,
-  diagnoseStaleReadbacks,
+  judgeReadbacks,
   kDragTolerancePx,
+  kFirefoxMaximumBlankRun,
   kMinimumPointerDeltaCssPx,
   kOrderingDrag,
   orderingTrajectoryRegion,
@@ -625,12 +627,12 @@ test.describe("composited drag invariants", () => {
     // selection position chip on top of it, and the images are what separate a
     // shape that moved from a shape with chrome over it.
     test.setTimeout(scaledMs(120_000));
-    // Firefox can return a stale read-back. Only there does the page record where the editor drew
-    // and the probe read the canvas twice, logging diagnostic data while keeping every violation
-    // failing.
+    // Firefox can return an old picture for one read. Only there does the editor draw the number of
+    // its frame beside the document and record where it drew the shape in every frame, so that the
+    // verdict can tell an old read from an old frame.
     const mayReadStale = browserName === "firefox";
     const failures = await openEditor(page, mayReadStale ? "drawn-positions" : undefined);
-    const { editorBounds, blueBounds } = await openBasicShapes(page);
+    const { editorBounds, documentRect, blueBounds } = await openBasicShapes(page);
     const target = { x: editorBounds.x + kBlueRectOffset.x, y: editorBounds.y + kBlueRectOffset.y };
     const measurement = orderingTrajectoryRegion(blueBounds);
 
@@ -650,7 +652,13 @@ test.describe("composited drag invariants", () => {
     // Resolution remains at least as fine as the prior 320x250 CSS / 96x96 readback contract.
     await installCompositedProbe(page, {
       captureReadbacks: true,
-      secondReadThresholdPx: mayReadStale ? kDragTolerancePx : undefined,
+      frameNumberCss: mayReadStale
+        ? {
+          ...kFrameNumberRect,
+          x: documentRect.x + kFrameNumberRect.x,
+          y: documentRect.y + kFrameNumberRect.y,
+        }
+        : undefined,
       sampleRegionCss: measurement,
       sampleWidth: measurement.sampleWidth,
       sampleHeight: measurement.sampleHeight,
@@ -678,10 +686,29 @@ test.describe("composited drag invariants", () => {
 
     assertProbeUsable(result, kMinimumProbeSamples);
 
+    const sampleBox = result.samples.find((sample) => sample.drawOk);
+    const readbacks = mayReadStale
+      ? judgeReadbacks({
+        samples: result.samples,
+        drawnDragPositions: result.drawnDragPositions,
+        press: target,
+        trace: stream.trace,
+        readbackScale: {
+          x: measurement.sampleWidth / (sampleBox?.cssWidth ?? measurement.width),
+          y: measurement.sampleHeight / (sampleBox?.cssHeight ?? measurement.height),
+        },
+      })
+      : { oldReadbacks: [], samples: result.samples, problems: [], summary: "" };
+    if (mayReadStale) {
+      console.log(
+        `drag-old-readbacks ${readbacks.summary}: ${JSON.stringify(readbacks.oldReadbacks)}`,
+      );
+    }
+
     // A centroid change needs object-identity evidence before it can establish an older frame.
     // Keep the existing latency window while retaining the exact images behind each candidate.
     const candidates = dragRegressions(
-      result.samples,
+      readbacks.samples,
       stream.trace,
       kDragTolerancePx,
       kMinimumPointerDeltaCssPx,
@@ -699,12 +726,12 @@ test.describe("composited drag invariants", () => {
           violation.sampleIndex + 1,
         ]),
       ];
-      const readbacks = await attachCompositedReadbacks(page, test.info(), indices);
+      const images = await attachCompositedReadbacks(page, test.info(), indices);
       // The editor's own completed frames over each candidate say whether the editor or only the
       // readback went back to an older position; composited-probe.json keeps them per sample.
       const editorFrames = editorFrameOrdering(result.samples, candidates);
       console.log(
-        `drag-readback-evidence ${JSON.stringify({ baselineIndex, ...readbacks, editorFrames })}`,
+        `drag-readback-evidence ${JSON.stringify({ baselineIndex, ...images, editorFrames })}`,
       );
     }
     const bodies = await retainedBlueBodyPairs(page, candidates);
@@ -714,24 +741,6 @@ test.describe("composited drag invariants", () => {
       stream.trace,
       scaledMs(150),
     );
-    const sampleBox = result.samples.find((sample) => sample.drawOk);
-    const staleReadback = diagnoseStaleReadbacks(violations, {
-      engine: browserName,
-      samples: result.samples,
-      secondReads: result.secondReads,
-      drawnDragPositions: result.drawnDragPositions,
-      trace: stream.trace,
-      readbackScale: {
-        x: measurement.sampleWidth / (sampleBox?.cssWidth ?? measurement.width),
-        y: measurement.sampleHeight / (sampleBox?.cssHeight ?? measurement.height),
-      },
-      maxLatencyMs: scaledMs(150),
-    });
-    if (staleReadback.staleReadbackCandidate !== null) {
-      console.log(
-        `drag-stale-readback-diagnostic ${JSON.stringify(staleReadback.staleReadbackCandidate)}`,
-      );
-    }
     const presentedFrames = new Set(
       result.samples.filter((sample) => sample.drawOk && sample.coloredWidth > 0).map((sample) =>
         `${Math.round(sample.coloredCentroidX)}x${Math.round(sample.coloredCentroidY)}`
@@ -741,7 +750,7 @@ test.describe("composited drag invariants", () => {
       `drag-frame-monotonicity engine=${browserName} samples=${result.samples.length}`
         + ` presentedFrames=${presentedFrames.size} candidates=${candidates.length}`
         + ` violations=${violations.length}`
-        + ` staleReadbackDiagnostic=${staleReadback.staleReadbackCandidate === null ? 0 : 1}`
+        + ` oldReadbacks=${readbacks.oldReadbacks.length}`
         + ` pointerEvents=${stream.pointerEvents}`
         + ` meanIntervalMs=${stream.meanIntervalMs.toFixed(1)}`,
     );
@@ -755,6 +764,11 @@ test.describe("composited drag invariants", () => {
         }}`,
     ).toBeGreaterThan(2);
     expect(
+      readbacks.problems.slice(0, 5),
+      `${readbacks.problems.length} problems with the frames that the samples show or that the`
+        + ` editor drew; ${readbacks.summary}`,
+    ).toEqual([]);
+    expect(
       violations.slice(0, 5),
       `${violations.length} samples presented an OLDER frame than one already shown`
         + (violations.length === 0
@@ -763,10 +777,7 @@ test.describe("composited drag invariants", () => {
             + ` editor-frame-went-backwards is an editor bug, readback-only means that the frame`
             + ` numbers and pointers do not show one):`
             + ` ${JSON.stringify(editorFrameOrdering(result.samples, violations))}`
-            + (staleReadback.staleReadbackCandidate !== null
-              ? `; stale-readback diagnostic matched:`
-                + ` ${JSON.stringify(staleReadback.staleReadbackCandidate)}`
-              : `; stale-readback diagnostic did not match: ${staleReadback.reasons.join(", ")}`)),
+            + (mayReadStale ? `; ${readbacks.summary}` : "")),
     ).toEqual([]);
     expect(failures).toEqual([]);
   });
@@ -837,7 +848,7 @@ test.describe("composited drag invariants", () => {
     expect(
       stats.longestRun,
       `the document was missing for ${stats.longestRun} consecutive composited frames`,
-    ).toBeLessThanOrEqual(browserName === "firefox" ? 3 : 2);
+    ).toBeLessThanOrEqual(browserName === "firefox" ? kFirefoxMaximumBlankRun : 2);
     expect(failures).toEqual([]);
   });
 

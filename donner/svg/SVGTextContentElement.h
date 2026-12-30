@@ -222,17 +222,17 @@ public:
   /**
    * Append text after this element's current text and child elements.
    *
-   * This does not change the source text or the XML tree. After the element was inserted into the
-   * source, also without text, or was read again after a source edit, the appended text is lost if
-   * the element is removed and inserted once more.
+   * The text becomes a new text node after the last child. If this element is in the source text of
+   * the document, the source is updated too. An empty \p text adds no node.
    *
-   * If the element was inserted through the XML API together with text, the appended text is
-   * already lost when the element is first written to the source. This can also happen with a copy
-   * made with \ref SVGElement::cloneNode, for example if its text has a CDATA section.
+   * The text cannot be appended if the source is updated and \p text has characters that XML cannot
+   * hold, such as U+0000. The DOM accepts such text.
    *
-   * @param text Text content to append.
+   * @param text Text content to append, not escaped.
+   * @return `OperationError` if the text cannot be appended. The element and the source are then
+   * unchanged.
    */
-  void appendText(std::string_view text);
+  Expected<void, DomError> appendText(std::string_view text);
 
   /**
    * Make sure that there is a direct-text chunk after the last child element.

@@ -167,6 +167,71 @@ static DONNER_CONSTEXPR_MAP auto kColors =
         {"currentcolor"sv, Color(Color::CurrentColor())},
     }));
 
+/// System colors that deprecated names also map to.
+/// @{
+constexpr Color kButtonBorder = RgbHex(0x000000);
+constexpr Color kButtonFace = RgbHex(0xEFEFEF);
+constexpr Color kCanvas = RgbHex(0xFFFFFF);
+constexpr Color kCanvasText = RgbHex(0x000000);
+constexpr Color kGrayText = RgbHex(0x6D6D6D);
+/// @}
+
+/**
+ * Values of the system colors, for a light color scheme.
+ *
+ * Chromium and Firefox agree on most of them. Where they differ, this is the value of Chromium,
+ * unless only the value of Firefox has a contrast of at least 4.5:1 with the color that it is used
+ * with: `AccentColor`, `ActiveText` and `GrayText`. `Highlight` is opaque, as in Firefox.
+ */
+static DONNER_CONSTEXPR_MAP auto kSystemColors =
+    makeCompileTimeMap(std::to_array<std::pair<std::string_view, Color>>({
+        {"accentcolor"sv, RgbHex(0x0060DF)},
+        {"accentcolortext"sv, RgbHex(0xFFFFFF)},
+        {"activetext"sv, RgbHex(0xEE0000)},
+        {"buttonborder"sv, kButtonBorder},
+        {"buttonface"sv, kButtonFace},
+        {"buttontext"sv, RgbHex(0x000000)},
+        {"canvas"sv, kCanvas},
+        {"canvastext"sv, kCanvasText},
+        {"field"sv, RgbHex(0xFFFFFF)},
+        {"fieldtext"sv, RgbHex(0x000000)},
+        {"graytext"sv, kGrayText},
+        {"highlight"sv, RgbHex(0x1967D2)},
+        {"highlighttext"sv, RgbHex(0xFFFFFF)},
+        {"linktext"sv, RgbHex(0x0000EE)},
+        {"mark"sv, RgbHex(0xFFFF00)},
+        {"marktext"sv, RgbHex(0x000000)},
+        {"selecteditem"sv, RgbHex(0x1967D2)},
+        {"selecteditemtext"sv, RgbHex(0xFFFFFF)},
+        {"visitedtext"sv, RgbHex(0x551A8B)},
+
+        // SPEC: CSS Color 4, appendix A: each deprecated name has the color of the system color
+        // that the appendix lists for it.
+        {"activeborder"sv, kButtonBorder},
+        {"activecaption"sv, kCanvas},
+        {"appworkspace"sv, kCanvas},
+        {"background"sv, kCanvas},
+        {"buttonhighlight"sv, kButtonFace},
+        {"buttonshadow"sv, kButtonFace},
+        {"captiontext"sv, kCanvasText},
+        {"inactiveborder"sv, kButtonBorder},
+        {"inactivecaption"sv, kCanvas},
+        {"inactivecaptiontext"sv, kGrayText},
+        {"infobackground"sv, kCanvas},
+        {"infotext"sv, kCanvasText},
+        {"menu"sv, kCanvas},
+        {"menutext"sv, kCanvasText},
+        {"scrollbar"sv, kCanvas},
+        {"threeddarkshadow"sv, kButtonBorder},
+        {"threedface"sv, kButtonFace},
+        {"threedhighlight"sv, kButtonBorder},
+        {"threedlightshadow"sv, kButtonBorder},
+        {"threedshadow"sv, kButtonBorder},
+        {"window"sv, kCanvas},
+        {"windowframe"sv, kButtonBorder},
+        {"windowtext"sv, kCanvasText},
+    }));
+
 template <typename... Ts>
 struct overloaded : Ts... {
   using Ts::operator()...;
@@ -248,12 +313,13 @@ std::string RGBA::toHexString() const {
 }
 
 std::optional<Color> Color::ByName(std::string_view name) {
-  const Color* const color = kColors.find(name);
-  if (color == nullptr) {
-    return std::nullopt;
+  if (const Color* const color = kColors.find(name)) {
+    return *color;
   }
-
-  return *color;
+  if (const Color* const color = kSystemColors.find(name)) {
+    return *color;
+  }
+  return std::nullopt;
 }
 
 RGBA Color::asRGBA() const {

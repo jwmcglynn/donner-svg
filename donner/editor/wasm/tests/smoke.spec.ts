@@ -2995,8 +2995,8 @@ test(
     try {
       const fatalMessages = await openEditor(page, { postInitializationDwellMs: 0 });
       expect(await page.evaluate(() => window.__catalogFontTest?.requestsAtFirstFrame)).toBe(0);
-      // Background previews may request other catalog faces, while Inter must be requested once
-      // for the visible Text and Style card before its document is opened.
+      // Other cards may request other catalog faces, while Inter must be requested once for the
+      // visible Text and Style card before its document is opened.
       await expect.poll(() => networkRequests.filter((url) => url === interUrl), {
         timeout: scaledMs(2000),
       }).toEqual([interUrl]);

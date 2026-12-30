@@ -75,15 +75,25 @@ export function presentedFrameOrdering(samples, regression) {
  * @returns {Promise<import("./composited-probe.ts").CompositedProbeResult>}
  */
 export async function stopCompositedProbe(page, testInfo, gesture) {
-  const result = await page.evaluate(() => {
+  const result = await page.evaluate(async () => {
     const probe = window.__donnerCompositedProbe;
     if (probe === undefined) {
       throw new Error("composited probe: install before stop");
     }
     probe.stop();
+    // The canvas can show a frame before the editor records that it completed.
+    const shown = probe.samples.map((sample) => sample.pictureFrame).filter(Number.isInteger);
+    const isRecorded = () => {
+      const record = window.__donnerDrawnDragPositions ?? [];
+      const frames = new Set(record.map(({ frameId }) => frameId % 4096));
+      return shown.every((frame) => frames.has(frame));
+    };
+    const deadline = performance.now() + 5_000;
+    while (shown.length > 0 && !isRecorded() && performance.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     return {
       samples: probe.samples.slice(),
-      secondReads: (probe.secondReads ?? []).slice(),
       drawnDragPositions: window.__donnerDrawnDragPositions ?? null,
       drawFailures: probe.drawFailures,
       frames: probe.frames,

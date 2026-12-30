@@ -2,11 +2,15 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 
 namespace tiny_skia {
 
 /// Work allowance for the analytic polygon converter. A renderer shares it between the
 /// frame's drawing surfaces and mask fills. Standalone fills use a fresh allowance.
+///
+/// It also reports lost paths: paths that cover part of the destination, but whose coordinates the
+/// scan converters cannot take, so that nothing is drawn. See \ref countLostPathsIn.
 class LinearPathBudget {
  public:
   static constexpr std::size_t kMaxIntersectionChecks = 1u << 20;
@@ -16,6 +20,17 @@ class LinearPathBudget {
     intersectionChecks_ = 0;
     rowWork_ = 0;
     declined_ = 0;
+  }
+
+  /// Adds one to \p counter for each lost path from now on. \p counter must outlive this allowance
+  /// and its copies; nullptr stops the count. \ref reset leaves both the counter and its value.
+  void countLostPathsIn(std::uint64_t* counter) { lostPaths_ = counter; }
+
+  /// Counts one lost path.
+  void recordLostPath() {
+    if (lostPaths_ != nullptr) {
+      ++*lostPaths_;
+    }
   }
 
   [[nodiscard]] std::size_t remainingChecks() const { return checkLimit_ - intersectionChecks_; }
@@ -51,6 +66,7 @@ class LinearPathBudget {
   std::size_t intersectionChecks_ = 0;
   std::size_t rowWork_ = 0;
   std::size_t declined_ = 0;
+  std::uint64_t* lostPaths_ = nullptr;
 };
 
 }  // namespace tiny_skia

@@ -69,6 +69,7 @@ donner_cc_library(
     visibility = [
         "//donner/base/encoding:__pkg__",
         "//donner/gpu:__subpackages__",
+        "//donner/script:__pkg__",
         "//donner/svg/compositor:__pkg__",
         "//donner/svg/renderer/geode:__pkg__",
         "//donner/svg/renderer/tests:__pkg__",
@@ -308,7 +309,9 @@ donner_cc_library(
     testonly = 1,
     srcs = ["EditorShellTestFixture.cc"],
     hdrs = ["EditorShellTestFixture.h"],
-    deps = _EDITOR_SHELL_TEST_DEPS,
+    deps = _EDITOR_SHELL_TEST_DEPS + [
+        "//donner/svg/renderer/geode:test_gpu_wait_limit",
+    ],
 )
 
 donner_cc_test(
@@ -585,6 +588,7 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_image_io",
         "//donner/svg/renderer/geode:geode_device",
         "//donner/svg/renderer/geode:shared_geode_test_device",
+        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/renderer/tests:renderer_image_test_utils",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "@com_google_gtest//:gtest_main",
@@ -658,10 +662,15 @@ donner_cc_test(
     deps = [
         "//donner/base:base_test_utils",
         "//donner/editor/gui:editor_window",
+        "//donner/gpu:gpu_test_utils",
         "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/renderer/geode:geode_device",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "@com_google_gtest//:gtest_main",
-    ],
+    ] + select({
+        "@platforms//os:macos": ["//donner/gpu/metal:metal_device"],
+        "//conditions:default": [],
+    }),
 )
 
 donner_cc_test(
@@ -2249,6 +2258,7 @@ donner_cc_test(
         "//donner/editor:layer_tree_model",
         "//donner/svg",
         "//donner/svg/renderer",
+        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -2271,6 +2281,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer",
+        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "@com_google_gtest//:gtest_main",
     ],
 )

@@ -1531,114 +1531,167 @@ RuntimeComputeProgram CreateReflectedProgram(gpu::Device& runtime,
 }
 
 GeodeFilterEngine::GeodeFilterEngine(GeodeDevice& device, bool verbose)
-    : GeodeFilterEngine(device, verbose, ProgramsBuiltLater{}) {
+    : device_(device), verbose_(verbose), resourceCache_(std::make_unique<FilterResourceCache>()) {
+  createColorTransferTable();
+}
+
+RuntimeComputeProgram GeodeFilterEngine::BuildProgram(FilterProgram id, gpu::Device& runtime) {
+  struct Program {
+    FilterProgram id;
+    RuntimeComputeProgram (*build)(gpu::Device&);
+  };
+  // INVARIANT: Binding slots and workgroup shapes come from the reflection of each precompiled
+  // artifact, so a shader edit that changes them cannot desynchronize the host.
+  static constexpr std::array<Program, kFilterProgramCount> kPrograms = {{
+      {FilterProgram::GaussianBlur,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlur),
+                                             "GaussianBlur");
+       }},
+      {FilterProgram::GaussianBlurLine,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlurLine), "GaussianBlurLine");
+       }},
+      {FilterProgram::Offset,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Offset),
+                                             "Offset");
+       }},
+      {FilterProgram::ColorMatrix,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterColorMatrix), "FilterColorMatrix");
+       }},
+      {FilterProgram::Flood,
+       [](gpu::Device& runtime) {
+         return CreateReflectedOutputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Flood),
+                                             "Flood");
+       }},
+      {FilterProgram::Merge,
+       [](gpu::Device& runtime) {
+         return CreateReflectedTwoInputProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(Merge), "Merge",
+             {"sourceTexture", "destinationTexture", "outputTexture", ""});
+       }},
+      {FilterProgram::Composite,
+       [](gpu::Device& runtime) {
+         return CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Composite),
+                                               "Composite",
+                                               {"sourceTexture", "destinationTexture"});
+       }},
+      {FilterProgram::Blend,
+       [](gpu::Device& runtime) {
+         return CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterBlend),
+                                               "FilterBlend", {"in1_tex", "in2_tex", "output_tex"});
+       }},
+      {FilterProgram::Morphology,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Morphology),
+                                             "Morphology");
+       }},
+      {FilterProgram::ComponentTransfer,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(ComponentTransfer), "ComponentTransfer");
+       }},
+      {FilterProgram::ConvolveMatrix,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(ConvolveMatrix),
+                                             "ConvolveMatrix");
+       }},
+      {FilterProgram::Turbulence,
+       [](gpu::Device& runtime) {
+         return CreateReflectedProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Turbulence),
+                                       "Turbulence");
+       }},
+      {FilterProgram::DisplacementMap,
+       [](gpu::Device& runtime) {
+         return CreateReflectedTwoInputProgram(runtime,
+                                               DONNER_LINKED_SHADER_ARTIFACT(DisplacementMap),
+                                               "DisplacementMap", {"sourceTexture", "mapTexture"});
+       }},
+      {FilterProgram::DiffuseLighting,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(DiffuseLighting), "DiffuseLighting");
+       }},
+      {FilterProgram::SpecularLighting,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(SpecularLighting), "SpecularLighting");
+       }},
+      {FilterProgram::DropShadow,
+       [](gpu::Device& runtime) {
+         return CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(DropShadow),
+                                               "DropShadow", {"sourceTexture", "blurredTexture"});
+       }},
+      {FilterProgram::Image,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterImage),
+                                             "FilterImage", "imageTexture");
+       }},
+      {FilterProgram::Tile,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Tile), "Tile");
+       }},
+      {FilterProgram::SubregionClip,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(SubregionClip),
+                                             "SubregionClip");
+       }},
+      {FilterProgram::Resolve,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterResolve),
+                                             "FilterResolve");
+       }},
+      {FilterProgram::ColorSpaceConvert,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(ColorSpaceConvert), "ColorSpaceConvert");
+       }},
+  }};
+  static_assert(
+      []() {
+        for (std::size_t i = 0; i < kPrograms.size(); ++i) {
+          if (kPrograms[i].id != static_cast<FilterProgram>(i)) {
+            return false;
+          }
+        }
+        return true;
+      }(),
+      "one row for each FilterProgram, in its order");
+  return kPrograms[static_cast<std::size_t>(id)].build(runtime);
+}
+
+const RuntimeComputeProgram& GeodeFilterEngine::program(FilterProgram id) {
+  std::lock_guard<std::mutex> lock(programsMutex_);
+  std::optional<RuntimeComputeProgram>& entry = programs_[static_cast<std::size_t>(id)];
+  if (!entry) {
+    entry = BuildProgram(id, device_.runtimeDevice());
+  }
+  return *entry;
+}
+
+bool GeodeFilterEngine::buildNextProgram() {
+  std::lock_guard<std::mutex> lock(programsMutex_);
+  const auto missing = [](const auto& entry) { return !entry.has_value(); };
+  const auto next = std::ranges::find_if(programs_, missing);
+  if (next == programs_.end()) {
+    return false;
+  }
+  *next =
+      BuildProgram(static_cast<FilterProgram>(next - programs_.begin()), device_.runtimeDevice());
+  return std::any_of(next, programs_.end(), missing);
+}
+
+void GeodeFilterEngine::buildAllPrograms() {
   while (buildNextProgram()) {}
 }
 
-GeodeFilterEngine::GeodeFilterEngine(GeodeDevice& device, bool verbose, ProgramsBuiltLater)
-    : device_(device), verbose_(verbose), resourceCache_(std::make_unique<FilterResourceCache>()) {}
-
-bool GeodeFilterEngine::buildNextProgram() {
-  // Every program is built from its precompiled artifact; binding slots and workgroup shapes
-  // come from reflection, so a shader edit that changes them cannot desynchronize the host.
-  using Step = void (*)(GeodeFilterEngine&, gpu::Device&);
-  static constexpr Step kSteps[] = {
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.blurProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlur), "GaussianBlur");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.blurLineProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlurLine), "GaussianBlurLine");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.offsetProgram_ =
-            CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Offset), "Offset");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.colorMatrixProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterColorMatrix), "FilterColorMatrix");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.floodProgram_ =
-            CreateReflectedOutputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Flood), "Flood");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.mergeProgram_ = CreateReflectedTwoInputProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(Merge), "Merge",
-            {"sourceTexture", "destinationTexture", "outputTexture", ""});
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.compositeProgram_ =
-            CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Composite),
-                                           "Composite", {"sourceTexture", "destinationTexture"});
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.blendProgram_ =
-            CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterBlend),
-                                           "FilterBlend", {"in1_tex", "in2_tex", "output_tex"});
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.morphologyProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(Morphology), "Morphology");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.componentTransferProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(ComponentTransfer), "ComponentTransfer");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.convolveMatrixProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(ConvolveMatrix), "ConvolveMatrix");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.turbulenceProgram_ = CreateReflectedProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(Turbulence), "Turbulence");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.displacementMapProgram_ =
-            CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(DisplacementMap),
-                                           "DisplacementMap", {"sourceTexture", "mapTexture"});
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.diffuseLightingProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(DiffuseLighting), "DiffuseLighting");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.specularLightingProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(SpecularLighting), "SpecularLighting");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.dropShadowProgram_ =
-            CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(DropShadow),
-                                           "DropShadow", {"sourceTexture", "blurredTexture"});
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.imageProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterImage), "FilterImage", "imageTexture");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.tileProgram_ =
-            CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Tile), "Tile");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.subregionClipProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(SubregionClip), "SubregionClip");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.filterResolveProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterResolve), "FilterResolve");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.colorSpaceConvertProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(ColorSpaceConvert), "ColorSpaceConvert");
-      },
-      [](GeodeFilterEngine& self, gpu::Device&) { self.createColorTransferTable(); },
-  };
-  if (nextProgram_ == std::size(kSteps)) {
-    return false;
-  }
-  kSteps[nextProgram_++](*this, device_.runtimeDevice());
-  return nextProgram_ < std::size(kSteps);
+bool GeodeFilterEngine::hasAllProgramsForTesting() const {
+  std::lock_guard<std::mutex> lock(programsMutex_);
+  return std::ranges::all_of(programs_, [](const auto& entry) { return entry.has_value(); });
 }
 
 void GeodeFilterEngine::createColorTransferTable() {
@@ -1912,6 +1965,28 @@ BoxBlurPlan computeBoxPasses(double sigma) {
   return plan;
 }
 
+/// Raster pixels between neighboring kernel taps of \p primitive along each axis. Without a
+/// `kernelUnitLength` that is positive on both axes the taps read neighboring pixels.
+/// @param bounds Object bounding box size.
+/// @param pixelScale Raster pixels per filter user unit along each axis.
+/// @param objectBounds Whether primitive lengths are fractions of \p bounds.
+Vector2d ConvolveKernelStep(const fp::ConvolveMatrix& primitive, Vector2d bounds,
+                            Vector2d pixelScale, bool objectBounds) {
+  if (!primitive.kernelUnitLength.has_value() || !(primitive.kernelUnitLength->x > 0.0) ||
+      !(primitive.kernelUnitLength->y > 0.0)) {
+    return Vector2d(1.0, 1.0);
+  }
+  const Vector2d step(svg::FilterLengthInPixels(primitive.kernelUnitLength->x, bounds.x,
+                                                pixelScale.x, objectBounds),
+                      svg::FilterLengthInPixels(primitive.kernelUnitLength->y, bounds.y,
+                                                pixelScale.y, objectBounds));
+  if (!std::isfinite(step.x) || !(step.x > 0.0) || !std::isfinite(step.y) || !(step.y > 0.0)) {
+    return Vector2d(1.0, 1.0);
+  }
+  const double maxStep = static_cast<double>(svg::components::kMaximumFilterPixelOffset);
+  return Vector2d(std::min(step.x, maxStep), std::min(step.y, maxStep));
+}
+
 /// Conservative sampling support of one graph in device pixels.
 struct FilterSamplingHalo {
   Vector2d scale;
@@ -2005,13 +2080,17 @@ struct FilterSamplingHalo {
     return true;
   }
 
+  /// The target can be any tap, so the farthest one lies up to `order - 1` kernel steps away. A tap
+  /// between two pixels also reads the pixel after it.
   bool add(const fp::ConvolveMatrix& value) {
     if (value.edgeMode == fp::ConvolveMatrix::EdgeMode::Wrap || value.orderX <= 0 ||
         value.orderY <= 0 || value.orderX > svg::components::kMaximumFilterConvolveOrder ||
         value.orderY > svg::components::kMaximumFilterConvolveOrder) {
       return false;
     }
-    halo += Vector2d(value.orderX, value.orderY);
+    const Vector2d step = ConvolveKernelStep(value, bounds, scale, objectBounds);
+    halo += Vector2d(std::ceil((value.orderX - 1) * step.x) + 1.0,
+                     std::ceil((value.orderY - 1) * step.y) + 1.0);
     return true;
   }
 
@@ -2023,6 +2102,8 @@ struct FilterSamplingHalo {
   }
 };
 
+/// The border in device pixels that a tile of \p graph needs around its core, or `std::nullopt`
+/// when a primitive reads its input at a distance that no border covers.
 std::optional<Vector2d> ComputeFilterSamplingHalo(const svg::components::FilterGraph& graph,
                                                   const Transform2d& transform) {
   const double scaleX = svg::FilterDeviceScaleX(transform);
@@ -2031,9 +2112,10 @@ std::optional<Vector2d> ComputeFilterSamplingHalo(const svg::components::FilterG
       graph.elementBoundingBox ? graph.elementBoundingBox->size() : Vector2d(1.0, 1.0);
   FilterSamplingHalo support{Vector2d(scaleX, scaleY), bounds, transform,
                              graph.primitiveUnits == svg::PrimitiveUnits::ObjectBoundingBox};
-  for (const auto& node : graph.nodes) {
-    if (!std::visit([&](const auto& primitive) { return support.add(primitive); },
-                    node.primitive) ||
+  for (size_t index = 0; index < graph.nodes.size(); ++index) {
+    if (svg::ConvolveRepeatsADistantEdge(graph, index) ||
+        !std::visit([&](const auto& primitive) { return support.add(primitive); },
+                    graph.nodes[index].primitive) ||
         !std::isfinite(support.halo.x) || !std::isfinite(support.halo.y)) {
       return std::nullopt;
     }
@@ -2810,23 +2892,16 @@ FilterTexture FilterNodeExecution::apply(const fp::ComponentTransfer& primitive)
 
 FilterTexture FilterNodeExecution::apply(const fp::ConvolveMatrix& primitive) {
   std::optional<Box2d> wrapRegion;
-  if (primitive.edgeMode == fp::ConvolveMatrix::EdgeMode::Wrap) {
+  if (primitive.edgeMode != fp::ConvolveMatrix::EdgeMode::None) {
     const Box2d inputRegion = coordinates.resolveInputSubregion(svg::FilterInputOrDefault(node, 0));
     const auto bounded = svg::IntersectFilterBoxes(inputRegion, coordinates.filterRegion);
     wrapRegion = bounded
                      ? coordinates.deviceFromFilter.transformBox(*bounded) - execution.tileOrigin
                      : Box2d::CreateEmpty(Vector2d::Zero());
   }
-  Vector2d kernelStep(1.0, 1.0);
-  if (primitive.kernelUnitLength.has_value() && primitive.kernelUnitLength->x > 0.0 &&
-      primitive.kernelUnitLength->y > 0.0) {
-    const double stepX = coordinates.toPixelX(primitive.kernelUnitLength->x);
-    const double stepY = coordinates.toPixelY(primitive.kernelUnitLength->y);
-    if (std::isfinite(stepX) && stepX > 0.0 && std::isfinite(stepY) && stepY > 0.0) {
-      const double maxStep = static_cast<double>(svg::components::kMaximumFilterPixelOffset);
-      kernelStep = Vector2d(std::min(stepX, maxStep), std::min(stepY, maxStep));
-    }
-  }
+  const Vector2d kernelStep = ConvolveKernelStep(
+      primitive, Vector2d(coordinates.boundingBoxWidth, coordinates.boundingBoxHeight),
+      Vector2d(coordinates.scaleX, coordinates.scaleY), coordinates.isObjectBoundingBox);
   return engine.applyConvolveMatrix(arena, toNodeSpace(input), primitive, wrapRegion, kernelStep);
 }
 
@@ -3059,7 +3134,7 @@ FilterTexture GeodeFilterEngine::runBlurPass(FilterResourceArena& arena, FilterT
   params.boxLeft = 0;
   params.boxRight = 0;
   if (clip != nullptr) {
-    // Corners arrive pre-rounded (floor/ceil), so the integer casts are exact.
+    // INVARIANT: The caller rounds the corners to whole pixels, so these casts are exact.
     params.clipMin = {static_cast<int32_t>(clip->topLeft.x), static_cast<int32_t>(clip->topLeft.y)};
     params.clipMax = {static_cast<int32_t>(clip->bottomRight.x),
                       static_cast<int32_t>(clip->bottomRight.y)};
@@ -3067,8 +3142,8 @@ FilterTexture GeodeFilterEngine::runBlurPass(FilterResourceArena& arena, FilterT
   }
   params.pad = 0;
 
-  if (!dispatchRuntimeInputOutputParameters(arena, blurProgram_, input, output,
-                                            UniformBytes(params), "GaussianBlurPass")) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::GaussianBlur), input,
+                                            output, UniformBytes(params), "GaussianBlurPass")) {
     return {};
   }
   return output;
@@ -3105,10 +3180,11 @@ FilterTexture GeodeFilterEngine::runBoxBlurPass(FilterResourceArena& arena, Filt
   const bool useLineProgram =
       allowRunningSum && *window >= gpu::shader::programs::kGaussianBlurRunningSumMinimumWindow;
   const gpu::Extent2d lineExtent = axis == 0 ? gpu::Extent2d{1, height} : gpu::Extent2d{width, 1};
-  const RuntimeComputeProgram& program = useLineProgram ? blurLineProgram_ : blurProgram_;
+  const RuntimeComputeProgram& blur =
+      program(useLineProgram ? FilterProgram::GaussianBlurLine : FilterProgram::GaussianBlur);
   const std::optional<gpu::Extent2d> dispatchExtent =
       useLineProgram ? std::optional(lineExtent) : std::nullopt;
-  if (!dispatchRuntimeInputOutputParameters(arena, program, input, output, UniformBytes(params),
+  if (!dispatchRuntimeInputOutputParameters(arena, blur, input, output, UniformBytes(params),
                                             useLineProgram ? "BoxBlurLinePass" : "BoxBlurPass",
                                             nullptr, dispatchExtent)) {
     return {};
@@ -3123,7 +3199,6 @@ FilterTexture GeodeFilterEngine::applyOffset(
     return {};
   }
 
-  // Zero offset → passthrough.
   if (primitive.dx == 0.0 && primitive.dy == 0.0) {
     return input;
   }
@@ -3138,7 +3213,7 @@ FilterTexture GeodeFilterEngine::applyOffset(
 
   const OffsetParams params = gpu::shader::programs::MakeOffsetParams(primitive.dx, primitive.dy);
 
-  if (!dispatchRuntimeInputOutputParameters(arena, offsetProgram_, input, output,
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::Offset), input, output,
                                             UniformBytes(params), "FilterOffsetPass")) {
     return {};
   }
@@ -3155,9 +3230,8 @@ FilterTexture GeodeFilterEngine::applyColorMatrix(
 
   FilterColorMatrixParams params = buildColorMatrix(primitive);
 
-  // Match tiny-skia's identity shortcut: skip the shader to avoid the
-  // unpremultiply→multiply→premultiply round-trip that introduces precision
-  // loss on semi-transparent pixels (e.g. gradient edges).
+  // INVARIANT: An identity matrix skips the shader, as on the CPU path. Unpremultiplying and
+  // premultiplying again would lose precision on semi-transparent pixels.
   if (isIdentityColorMatrix(params)) {
     return input;
   }
@@ -3170,8 +3244,9 @@ FilterTexture GeodeFilterEngine::applyColorMatrix(
     return {};
   }
 
-  if (!dispatchRuntimeInputOutputParameters(arena, colorMatrixProgram_, input, output,
-                                            UniformBytes(params), "FilterColorMatrixPass")) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::ColorMatrix), input,
+                                            output, UniformBytes(params),
+                                            "FilterColorMatrixPass")) {
     return {};
   }
 
@@ -3191,13 +3266,14 @@ FilterTexture GeodeFilterEngine::applySourceAlpha(FilterResourceArena& arena, Fi
     return {};
   }
 
-  // SourceAlpha is the color matrix that keeps alpha and zeroes the colors, so it runs through the
-  // same program rather than a second pipeline that would have to agree with it.
+  // INVARIANT: SourceAlpha runs the color matrix program with a matrix that keeps alpha and zeroes
+  // the colors, so no second program has to agree with it.
   FilterColorMatrixParams params{};
   params.col3[3] = 1.0f;
 
-  if (!dispatchRuntimeInputOutputParameters(arena, colorMatrixProgram_, input, output,
-                                            UniformBytes(params), "FilterSourceAlphaPass")) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::ColorMatrix), input,
+                                            output, UniformBytes(params),
+                                            "FilterSourceAlphaPass")) {
     return {};
   }
 
@@ -3207,7 +3283,8 @@ FilterTexture GeodeFilterEngine::applySourceAlpha(FilterResourceArena& arena, Fi
 FilterTexture GeodeFilterEngine::applyFlood(
     FilterResourceArena& arena, uint32_t width, uint32_t height,
     const svg::components::filter_primitive::Flood& primitive) {
-  if (!floodProgram_.pipeline.isValid()) {
+  const RuntimeComputeProgram& flood = program(FilterProgram::Flood);
+  if (!flood.pipeline.isValid()) {
     return {};
   }
 
@@ -3231,10 +3308,9 @@ FilterTexture GeodeFilterEngine::applyFlood(
     return {};
   }
 
-  // Flood has no input texture - only output + uniform, at the slots resolved at construction.
-  const auto bindings = floodProgram_.inputOutputParameterBindings;
+  const auto bindings = flood.inputOutputParameterBindings;
   const gpu::BindGroup* bindGroup = arena.createRuntimeBindGroup(
-      floodProgram_.bindGroupLayout,
+      flood.bindGroupLayout,
       {gpu::BindGroupEntry{bindings[1], gpu::TextureViewBinding{*outputView}},
        gpu::BindGroupEntry{bindings[2], gpu::BufferBinding{*uniforms.buffer, uniforms.offset,
                                                            sizeof(FloodParams)}}},
@@ -3243,8 +3319,8 @@ FilterTexture GeodeFilterEngine::applyFlood(
     return {};
   }
 
-  const gpu::WorkgroupSize workgroup = floodProgram_.workgroupSize;
-  if (!arena.dispatchComputePass("FilterFloodPass", floodProgram_.pipeline, *bindGroup,
+  const gpu::WorkgroupSize workgroup = flood.workgroupSize;
+  if (!arena.dispatchComputePass("FilterFloodPass", flood.pipeline, *bindGroup,
                                  (width + workgroup.x - 1) / workgroup.x,
                                  (height + workgroup.y - 1) / workgroup.y)) {
     return {};
@@ -3295,8 +3371,8 @@ FilterTexture GeodeFilterEngine::runMergePass(FilterResourceArena& arena, Filter
   const FilterTexture output = arena.createRuntimeTexture(gpu::TextureDescriptor{
       "FilterMergeOutput", extent, gpu::TextureFormat::RGBA32Float,
       gpu::TextureUsage::StorageBinding | gpu::TextureUsage::Sampled | gpu::TextureUsage::CopySrc});
-  if (!output || !dispatchRuntimeTwoInput(arena, mergeProgram_, src, dst, output, extent, {},
-                                          "FilterMergePass")) {
+  if (!output || !dispatchRuntimeTwoInput(arena, program(FilterProgram::Merge), src, dst, output,
+                                          extent, {}, "FilterMergePass")) {
     return {};
   }
   return output;
@@ -3326,7 +3402,7 @@ FilterTexture GeodeFilterEngine::applyComposite(
   params.k3 = static_cast<float>(primitive.k3);
   params.k4 = static_cast<float>(primitive.k4);
 
-  if (!dispatchRuntimeTwoInput(arena, compositeProgram_, in1, in2, output, extent,
+  if (!dispatchRuntimeTwoInput(arena, program(FilterProgram::Composite), in1, in2, output, extent,
                                UniformBytes(params), "FilterCompositePass")) {
     return {};
   }
@@ -3347,8 +3423,8 @@ FilterTexture GeodeFilterEngine::applyBlend(
     return {};
   }
   const BlendParams params{static_cast<uint32_t>(primitive.mode), 0, 0, 0};
-  if (!dispatchRuntimeTwoInput(arena, blendProgram_, in1, in2, output, extent, UniformBytes(params),
-                               "FilterBlendPass")) {
+  if (!dispatchRuntimeTwoInput(arena, program(FilterProgram::Blend), in1, in2, output, extent,
+                               UniformBytes(params), "FilterBlendPass")) {
     return {};
   }
   return output;
@@ -3391,8 +3467,8 @@ FilterTexture GeodeFilterEngine::applyMorphology(
       params.radiusX = axis == 0 ? radius : 0;
       params.radiusY = axis == 1 ? radius : 0;
       params.op = primitive.op == Op::Dilate ? 1u : 0u;
-      if (!dispatchRuntimeInputOutputParameters(arena, morphologyProgram_, current, output,
-                                                UniformBytes(params), kLabels[axis])) {
+      if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::Morphology), current,
+                                                output, UniformBytes(params), kLabels[axis])) {
         return {};
       }
       current = output;
@@ -3424,8 +3500,8 @@ FilterTexture GeodeFilterEngine::applyComponentTransfer(
   }
   const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t*>(data->data()),
                                        data->size() * sizeof(float));
-  if (!dispatchRuntimeInputOutputParameters(arena, componentTransferProgram_, input, output, bytes,
-                                            "FilterComponentTransferPass")) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::ComponentTransfer), input,
+                                            output, bytes, "FilterComponentTransferPass")) {
     return {};
   }
   return output;
@@ -3583,7 +3659,7 @@ FilterTexture GeodeFilterEngine::applyConvolveMatrix(
                 << primitive.orderY << ", targetX=" << targetX << ", targetY=" << targetY
                 << "); outputting transparent black\n";
     }
-    // Return a transparent texture (matches CPU reference behavior).
+    // INVARIANT: An unusable order or target gives transparent black, as on the CPU path.
     return createTransparentIntermediateTexture(arena, width, height,
                                                 "FilterConvolveMatrixTransparent");
   }
@@ -3601,9 +3677,10 @@ FilterTexture GeodeFilterEngine::applyConvolveMatrix(
   const std::span<const uint8_t> coefficients(
       reinterpret_cast<const uint8_t*>(dispatch->coefficients.data()),
       dispatch->coefficients.size() * sizeof(float));
-  if (!dispatchRuntimeInputOutputParameters(
-          arena, convolveMatrixProgram_, input, output, UniformBytes(dispatch->params),
-          "FilterConvolveMatrixPass", nullptr, std::nullopt, coefficients)) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::ConvolveMatrix), input,
+                                            output, UniformBytes(dispatch->params),
+                                            "FilterConvolveMatrixPass", nullptr, std::nullopt,
+                                            coefficients)) {
     return {};
   }
   return output;
@@ -3617,8 +3694,8 @@ FilterTexture GeodeFilterEngine::applyTurbulence(
   const double baseFrequencyY = boundedTurbulenceFrequency(primitive.baseFrequencyY);
   const double seed = boundedTurbulenceSeed(primitive.seed);
 
-  // Negative baseFrequency is invalid per SVG Filter Effects §15.20.3; produce transparent black
-  // (matching resvg/tiny-skia behavior).
+  // SPEC: Filter Effects 1, section 9.21 (feTurbulence): negative baseFrequency values are
+  // unsupported. They give transparent black, as on the CPU path.
   if (baseFrequencyX < 0.0 || baseFrequencyY < 0.0) {
     return createTransparentIntermediateTexture(arena, width, height,
                                                 "FilterTurbulenceTransparent");
@@ -3637,7 +3714,6 @@ FilterTexture GeodeFilterEngine::applyTurbulence(
       makeTurbulenceParams(stitchTileRect, deviceOrigin, primitive, deviceFromFilter,
                            baseFrequencyX, baseFrequencyY, seed);
 
-  // Generate permutation + gradient tables from the seed.
   TurbulenceTables tables{};
   generateTurbulenceTables(seed, tables);
 
@@ -3653,9 +3729,10 @@ FilterTexture GeodeFilterEngine::applyTurbulence(
   if (outputView == nullptr || paramsSlot.buffer == nullptr || tablesSlot.buffer == nullptr) {
     return {};
   }
+  const RuntimeComputeProgram& turbulence = program(FilterProgram::Turbulence);
   const auto& shader = DONNER_LINKED_SHADER_ARTIFACT(Turbulence);
   const gpu::BindGroup* bindGroup = arena.createRuntimeBindGroup(
-      turbulenceProgram_.bindGroupLayout,
+      turbulence.bindGroupLayout,
       {{shader.resource("outputTexture")->binding, gpu::TextureViewBinding{*outputView}},
        {shader.resource("params")->binding,
         gpu::BufferBinding{*paramsSlot.buffer, paramsSlot.offset, sizeof(params)}},
@@ -3665,8 +3742,8 @@ FilterTexture GeodeFilterEngine::applyTurbulence(
   if (bindGroup == nullptr) {
     return {};
   }
-  const auto workgroup = turbulenceProgram_.workgroupSize;
-  if (!arena.dispatchComputePass("FilterTurbulencePass", turbulenceProgram_.pipeline, *bindGroup,
+  const auto workgroup = turbulence.workgroupSize;
+  if (!arena.dispatchComputePass("FilterTurbulencePass", turbulence.pipeline, *bindGroup,
                                  (width + workgroup.x - 1) / workgroup.x,
                                  (height + workgroup.y - 1) / workgroup.y)) {
     return {};
@@ -3711,8 +3788,8 @@ FilterTexture GeodeFilterEngine::applyDisplacementMap(
   params.scaleYX = static_cast<float>(pixelScale.yx);
   params.scaleYY = static_cast<float>(pixelScale.yy);
 
-  if (!dispatchRuntimeTwoInput(arena, displacementMapProgram_, in1, in2, output, extent,
-                               UniformBytes(params), "FilterDisplacementMapPass")) {
+  if (!dispatchRuntimeTwoInput(arena, program(FilterProgram::DisplacementMap), in1, in2, output,
+                               extent, UniformBytes(params), "FilterDisplacementMapPass")) {
     return {};
   }
   return output;
@@ -3825,11 +3902,8 @@ FilterTexture GeodeFilterEngine::applyDiffuseLighting(
   const uint32_t width = input.width();
   const uint32_t height = input.height();
 
-  // Per Filter Effects §15.9, a lighting primitive with no child light source has
-  // no defined light and produces transparent-black output. The CPU path matches
-  // this (FilterGraphExecutor substitutes a default-constructed graph Image, which
-  // tiny-skia renders as transparent). Skip the lighting dispatch entirely rather
-  // than fabricating a head-on distant light (which would render a lit surface).
+  // INVARIANT: Without a light source the output is transparent black, as on the CPU path. A
+  // default light would show a lit surface.
   if (!primitive.light.has_value()) {
     return createTransparentIntermediateTexture(arena, width, height,
                                                 "FilterDiffuseLightingTransparent");
@@ -3848,9 +3922,8 @@ FilterTexture GeodeFilterEngine::applyDiffuseLighting(
   params.surfaceScale = static_cast<float>(primitive.surfaceScale);
   params.lightingConstant = static_cast<float>(primitive.diffuseConstant);
 
-  // feDiffuseLighting reads the input *alpha* as a height map (color-space-
-  // independent) and modulates the light color. In linearRGB, tiny-skia converts
-  // the light color sRGB→linear and the lit output linear→sRGB; match it.
+  // INVARIANT: In linearRGB, convert the light color too, as on the CPU path. The input needs no
+  // conversion, because only its alpha is read, as a height.
   const css::RGBA rgba = primitive.lightingColor.asRGBA();
   params.lightR = static_cast<float>(rgba.r) / 255.0f;
   params.lightG = static_cast<float>(rgba.g) / 255.0f;
@@ -3870,8 +3943,8 @@ FilterTexture GeodeFilterEngine::applyDiffuseLighting(
                   &params.pixelToUser1, &params.pixelToUser2, &params.pixelToUser3,
                   &params.pixelToUser4, &params.pixelToUser5, &params.hasShear);
 
-  // The light and pixel positions stay in the raster's pixels; the sample bounds index this
-  // texture.
+  // INVARIANT: The light and pixel positions stay in the raster's pixels, so that a tile is lit as
+  // part of the whole raster. The sample bounds index this texture.
   params.deviceOriginX = static_cast<int32_t>(deviceOrigin.x);
   params.deviceOriginY = static_cast<int32_t>(deviceOrigin.y);
   const Box2d samplePixels = deviceFromFilter.transformBox(sampleSubregion) - deviceOrigin;
@@ -3883,8 +3956,9 @@ FilterTexture GeodeFilterEngine::applyDiffuseLighting(
   params.sampleMaxY =
       boundedCeilInt32(samplePixels.bottomRight.y, 1, static_cast<int32_t>(height)) - 1;
 
-  if (!dispatchRuntimeInputOutputParameters(arena, diffuseLightingProgram_, input, output,
-                                            UniformBytes(params), "FilterDiffuseLightingPass")) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::DiffuseLighting), input,
+                                            output, UniformBytes(params),
+                                            "FilterDiffuseLightingPass")) {
     return {};
   }
   return output;
@@ -3902,10 +3976,9 @@ FilterTexture GeodeFilterEngine::applySpecularLighting(
   const uint32_t width = input.width();
   const uint32_t height = input.height();
 
-  // Per SVG spec, specularExponent must be in [1, 128]: values < 1 produce
-  // transparent output, values > 128 clamp to 128 (matches tiny-skia). Without a
-  // child light source there is no light, so the output is transparent black, as
-  // for feDiffuseLighting and on the CPU path.
+  // SPEC: SVG 1.1, section 15.22 (feSpecularLighting): specularExponent ranges from 1.0 to 128.0.
+  // Smaller values and a missing light source give transparent black, and larger values are
+  // clamped below, as on the CPU path.
   if (primitive.specularExponent < 1.0 || !primitive.light.has_value()) {
     return createTransparentIntermediateTexture(arena, width, height,
                                                 "FilterSpecularLightingTransparent");
@@ -3925,8 +3998,8 @@ FilterTexture GeodeFilterEngine::applySpecularLighting(
   params.lightingConstant = static_cast<float>(primitive.specularConstant);
   params.specularExponent = static_cast<float>(std::min(primitive.specularExponent, 128.0));
 
-  // feSpecularLighting: in linearRGB tiny-skia converts the light color sRGB→
-  // linear and the output linear→sRGB; match it. (Input alpha = height map.)
+  // INVARIANT: In linearRGB, convert the light color too, as on the CPU path. The input needs no
+  // conversion, because only its alpha is read, as a height.
   const css::RGBA rgba = primitive.lightingColor.asRGBA();
   params.lightR = static_cast<float>(rgba.r) / 255.0f;
   params.lightG = static_cast<float>(rgba.g) / 255.0f;
@@ -3946,8 +4019,8 @@ FilterTexture GeodeFilterEngine::applySpecularLighting(
                   &params.pixelToUser1, &params.pixelToUser2, &params.pixelToUser3,
                   &params.pixelToUser4, &params.pixelToUser5, &params.hasShear);
 
-  // The light and pixel positions stay in the raster's pixels; the sample bounds index this
-  // texture.
+  // INVARIANT: The light and pixel positions stay in the raster's pixels, so that a tile is lit as
+  // part of the whole raster. The sample bounds index this texture.
   params.deviceOriginX = static_cast<int32_t>(deviceOrigin.x);
   params.deviceOriginY = static_cast<int32_t>(deviceOrigin.y);
   const Box2d samplePixels = deviceFromFilter.transformBox(sampleSubregion) - deviceOrigin;
@@ -3959,8 +4032,9 @@ FilterTexture GeodeFilterEngine::applySpecularLighting(
   params.sampleMaxY =
       boundedCeilInt32(samplePixels.bottomRight.y, 1, static_cast<int32_t>(height)) - 1;
 
-  if (!dispatchRuntimeInputOutputParameters(arena, specularLightingProgram_, input, output,
-                                            UniformBytes(params), "FilterSpecularLightingPass")) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::SpecularLighting), input,
+                                            output, UniformBytes(params),
+                                            "FilterSpecularLightingPass")) {
     return {};
   }
   return output;
@@ -3977,9 +4051,6 @@ FilterTexture GeodeFilterEngine::applyDropShadow(
   const uint32_t width = input.width();
   const uint32_t height = input.height();
 
-  // Blur the input first (if any deviation). The compose shader reads the
-  // blurred texture's alpha at (coord - offset); blurring RGB at the same
-  // time is free because we already have to walk the taps.
   FilterTexture blurred =
       applyGaussianBlur(arena, input, pixelStdDevX, pixelStdDevY,
                         gpu::shader::programs::kGaussianBlurEdgeTransparent, allowRunningSum);
@@ -3996,8 +4067,8 @@ FilterTexture GeodeFilterEngine::applyDropShadow(
     return {};
   }
 
-  // The shader takes a straight color and premultiplies it, so unpremultiply the same quantized
-  // flood that feFlood produces.
+  // INVARIANT: The shader premultiplies a straight color, so unpremultiply the same quantized flood
+  // that feFlood produces.
   const std::array<float, 4> flood =
       PremultipliedFloodColor(primitive.floodColor, primitive.floodOpacity);
   DropShadowParams params{};
@@ -4013,8 +4084,8 @@ FilterTexture GeodeFilterEngine::applyDropShadow(
   params.weightX = shift.weightX;
   params.weightY = shift.weightY;
 
-  if (!dispatchRuntimeTwoInput(arena, dropShadowProgram_, input, blurred, output, {width, height},
-                               UniformBytes(params), "FilterDropShadowPass")) {
+  if (!dispatchRuntimeTwoInput(arena, program(FilterProgram::DropShadow), input, blurred, output,
+                               {width, height}, UniformBytes(params), "FilterDropShadowPass")) {
     return {};
   }
   return output;
@@ -4118,7 +4189,7 @@ FilterTexture GeodeFilterEngine::renderTransparentImage(FilterResourceArena& are
   ImageParams params{};
   params.m02 = -1000.0f;
   params.m12 = -1000.0f;
-  if (!dispatchRuntimeInputOutputParameters(arena, imageProgram_, empty, output,
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::Image), empty, output,
                                             UniformBytes(params), "FilterImageEmptyPass", nullptr,
                                             destinationExtent)) {
     return {};
@@ -4244,8 +4315,8 @@ FilterTexture GeodeFilterEngine::applyImage(
   if (!params) {
     return renderTransparentImage(arena, output, {width, height});
   }
-  // A raster rendered on the GPU is sampled where it was rendered: its texels are already
-  // premultiplied, which is what CPU pixels become on upload.
+  // INVARIANT: A raster rendered on the GPU is sampled where it was rendered. Its texels are
+  // already premultiplied, which is what CPU pixels become on upload.
   std::optional<gpu::TextureDescriptor> residentDesc;
   const ImageSource source = primitive.imageTexture != nullptr
                                  ? residentImageSource(primitive, imageTextures, residentDesc)
@@ -4258,7 +4329,7 @@ FilterTexture GeodeFilterEngine::applyImage(
   }
 
   if (!dispatchRuntimeInputOutputParameters(
-          arena, imageProgram_, source.texture, output, UniformBytes(*params),
+          arena, program(FilterProgram::Image), source.texture, output, UniformBytes(*params),
           primitive.isFragmentReference ? "FilterImageFragRefPass" : "FilterImagePass", nullptr,
           gpu::Extent2d{width, height})) {
     return {};
@@ -4284,7 +4355,7 @@ FilterTexture GeodeFilterEngine::applyTile(FilterResourceArena& arena, FilterTex
   params.srcY = srcY;
   params.srcW = srcW;
   params.srcH = srcH;
-  if (!dispatchRuntimeInputOutputParameters(arena, tileProgram_, input, output,
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::Tile), input, output,
                                             UniformBytes(params), "FilterTilePass")) {
     return {};
   }
@@ -4363,7 +4434,7 @@ FilterTexture GeodeFilterEngine::applyTransformedTile(FilterResourceArena& arena
   }
 
   const TileParams params = BuildTransformedTileParams(deviceFromFilter, sourceSubregion);
-  if (!dispatchRuntimeInputOutputParameters(arena, tileProgram_, input, output,
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::Tile), input, output,
                                             UniformBytes(params), "FilterTilePass")) {
     return {};
   }
@@ -4401,8 +4472,8 @@ FilterTexture GeodeFilterEngine::applySubregionClip(FilterResourceArena& arena, 
   params.pad1 = 0;
 
   if (!dispatchRuntimeInputOutputParameters(
-          arena, resolve ? filterResolveProgram_ : subregionClipProgram_, input, output,
-          UniformBytes(params), "FilterSubregionClipPass",
+          arena, program(resolve ? FilterProgram::Resolve : FilterProgram::SubregionClip), input,
+          output, UniformBytes(params), "FilterSubregionClipPass",
           resolve ? &colorTransferTable_ : nullptr)) {
     return {};
   }
@@ -4436,9 +4507,9 @@ FilterTexture GeodeFilterEngine::applyColorSpaceConversion(FilterResourceArena& 
   params.pad2 = 0;
 
   if (!colorTransferTable_.isValid() ||
-      !dispatchRuntimeInputOutputParameters(arena, colorSpaceConvertProgram_, input, output,
-                                            UniformBytes(params), "FilterColorSpaceConvertPass",
-                                            &colorTransferTable_)) {
+      !dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::ColorSpaceConvert), input,
+                                            output, UniformBytes(params),
+                                            "FilterColorSpaceConvertPass", &colorTransferTable_)) {
     return {};
   }
 

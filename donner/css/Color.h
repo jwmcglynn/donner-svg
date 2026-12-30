@@ -195,7 +195,10 @@ struct Color {
    * https://www.w3.org/TR/css-color-4/#named-colors, plus two special colors, `transparent` and
    * `currentcolor`.
    *
-   * @param name The color name, such as `red` or `steelblue`.
+   * System colors such as `canvastext`, https://www.w3.org/TR/css-color-4/#css-system-colors, and
+   * their deprecated names have fixed values for a light color scheme.
+   *
+   * @param name The color name in lowercase, such as `red` or `steelblue`.
    * @return The parsed color, or `std::nullopt` if the color could not be parsed.
    */
   static std::optional<Color> ByName(std::string_view name);

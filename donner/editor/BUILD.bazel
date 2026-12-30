@@ -187,6 +187,7 @@ donner_cc_library(
         ":rotate_cursor_svg",
         ":scale_cursor_svg",
         ":editor_cursor",
+        ":editor_parse_options",
         ":select_cursor_svg",
         ":selection_transform_handles",
         ":serial_renderer",
@@ -686,6 +687,7 @@ donner_cc_library(
     deps = [
         ":captured_presentation",
         ":composited_rendering_mode",
+        ":editor_parse_options",
         ":overlay_renderer",
         ":serial_renderer",
         ":tracy_wrapper",
@@ -941,6 +943,7 @@ donner_cc_library(
     srcs = ["EmbeddedSvgIcon.cc"],
     hdrs = ["EmbeddedSvgIcon.h"],
     deps = [
+        ":editor_parse_options",
         ":serial_renderer",
         "//donner/base",
         "//donner/base:packaged_resource",
@@ -1241,7 +1244,9 @@ donner_cc_library(
         ":tracy_wrapper",
         ":viewport_state",
         "//donner/base",
+        "//donner/css",
         "//donner/editor/gui:editor_window",
+        "//donner/svg",
         "//donner/svg/renderer:renderer_geode",
         "//donner/svg/renderer:renderer_interface",
     ],
