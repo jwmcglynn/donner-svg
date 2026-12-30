@@ -18,6 +18,7 @@
 #include "donner/svg/renderer/tests/DecorationTestScene.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
@@ -715,6 +716,7 @@ TEST(TextUnderlineOffsetAndPosition, VerticalLeftAndRightSelectOppositeSides) {
 }
 
 TEST(TextShadow, SharpShadowPaintsBehindTextInReverseOrder) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
                             "style='text-shadow:5px 6px 0 blue, 5px 6px 0 lime'>XX</text>"),
@@ -727,6 +729,7 @@ TEST(TextShadow, SharpShadowPaintsBehindTextInReverseOrder) {
 }
 
 TEST(TextShadow, PerSpanShadowAppliesOnlyToDeclaringSpan) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red'>X"
                             "<tspan style='text-shadow:4px 5px 0 blue'>X</tspan></text>"),
@@ -736,6 +739,7 @@ TEST(TextShadow, PerSpanShadowAppliesOnlyToDeclaringSpan) {
 }
 
 TEST(TextShadow, BlurredShadowMatchesFilterDropShadow) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
                             "style='text-shadow:6px 4px 4px blue'>XX</text>"),
@@ -844,6 +848,7 @@ TEST(TextEmphasis, RendersFilledOpenAndCurrentColorMarksExactly) {
 }
 
 TEST(TextShadow, PreservesPatternPaintAcrossShadowAndForeground) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene(
           "<defs><pattern id='p' width='10' height='10' patternUnits='userSpaceOnUse'>"
@@ -857,6 +862,7 @@ TEST(TextShadow, PreservesPatternPaintAcrossShadowAndForeground) {
 }
 
 TEST(TextShadow, IncludesLargeSpanAndUnderlineOffsetWithoutClipping) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene("<text x='10' y='40' font-size='10' fill='red'>"
                             "<tspan font-size='20' style='text-decoration:underline;"
@@ -1087,6 +1093,19 @@ TEST(TextEmphasis, UnicodeCategoriesAndLigatureUnits) {
     ASSERT_THAT(marks, testing::SizeIs(1));
     EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(7.0, 0.5));
   }
+
+  // Ligature glyph plus zero-advance combining glyph at cluster 0 ("fi\u0305") emits two marks.
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 20, .cluster = 0},
+      {.glyphIndex = 4, .xPosition = 10, .yPosition = 40, .xAdvance = 0, .cluster = 0},
+  };
+  EmitTextEmphasisPaths(run, emp, "fi\xCC\x85", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(2));
+  EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(5.0, 0.5));
+  EXPECT_THAT(centerX(marks[1]), testing::DoubleNear(15.0, 0.5));
 }
 
 TEST(TextEmphasis, PaintsBeneathLineThrough) {
@@ -1102,6 +1121,7 @@ TEST(TextEmphasis, PaintsBeneathLineThrough) {
 }
 
 TEST(TextShadow, TransparentFillStillCastsOpaqueShadow) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene("<text x='10' y='40' font-size='20' fill='rgba(255,0,0,0)' "
                             "style='text-shadow:4px 5px 0 blue'>XX</text>"),
@@ -1111,6 +1131,7 @@ TEST(TextShadow, TransparentFillStillCastsOpaqueShadow) {
 }
 
 TEST(TextShadow, ResolvesLineHeightUnitAgainstElementMetrics) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene("<text x='10' y='20' font-size='20' fill='red' "
                             "style='line-height:50px;text-shadow:1lh 0 0 blue'>X"
@@ -1123,6 +1144,7 @@ TEST(TextShadow, ResolvesLineHeightUnitAgainstElementMetrics) {
 }
 
 TEST(TextShadow, SupportsViewportAndChUnits) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene("<text x='10' y='20' font-size='20' fill='red' "
                             "style='text-shadow:10vw 0 0 blue'>XX</text>"),
@@ -1140,6 +1162,7 @@ TEST(TextShadow, SupportsViewportAndChUnits) {
 }
 
 TEST(TextShadow, AncestorLargeDecorationDoesNotClipShadow) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene(
           "<text x='10' y='20' font-size='10' fill='red'>"

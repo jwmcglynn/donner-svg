@@ -7421,6 +7421,7 @@ TEST(RendererPublicApiTest, GlyphCapIsConfigurableAndSharedWithOffscreenInstance
 
 TEST(RendererPublicApiTest, TextShadowMaskCountsOnlyDrawnGlyphsAgainstBudget) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = ParseDocument(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="90" height="40">
               <text x="10" y="30" font-size="24" fill="black"><tspan style="text-shadow:20px 0 blue">X</tspan><tspan>Y</tspan></text>

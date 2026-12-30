@@ -3746,6 +3746,7 @@ donner_cc_test(
         "//donner/svg/components/text:components",
         "//donner/svg/renderer:placed_text_geometry",
         "//donner/svg/resources:font_manager",
+        "//donner/svg/tests:parser_test_utils",
         "//donner/svg/text:text_engine",
         "@com_google_gtest//:gtest_main",
     ],

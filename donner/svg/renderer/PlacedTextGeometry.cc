@@ -1564,6 +1564,7 @@ Path BuildEmphasisMarkPath(const TextEmphasisStyle& style, bool vertical, double
 struct ClusterSpanInfo {
   uint32_t cluster = 0;
   std::size_t glyphCount = 0;
+  std::size_t visibleGlyphCount = 0;
   bool singleGrapheme = false;
   char32_t firstCodepoint = U'x';
   bool hasCombined = false;
@@ -1660,7 +1661,11 @@ void PopulateClusterAggregates(const TextRun& run, std::string_view spanText,
       continue;
     }
     const auto idx = FindClusterSpanIndex(glyph.cluster, info);
-    if (idx && info[*idx].singleGrapheme) {
+    if (!idx) {
+      continue;
+    }
+    ++info[*idx].visibleGlyphCount;
+    if (info[*idx].singleGrapheme) {
       MergeGlyphIntoCluster(info[*idx], glyph, vertical, run.onPath);
     }
   }
@@ -1701,7 +1706,7 @@ std::pair<std::size_t, std::size_t> FindClusterSpanRange(
   const std::size_t endOffset = *idx + 1 < clusterInfo.size()
                                     ? std::min<std::size_t>(clusterInfo[*idx + 1].cluster, textSize)
                                     : textSize;
-  return {endOffset, cur.glyphCount};
+  return {endOffset, cur.visibleGlyphCount};
 }
 
 std::vector<char32_t> EmphasisUnitsForGlyph(const TextGlyph& glyph, std::string_view spanText,
@@ -1709,12 +1714,13 @@ std::vector<char32_t> EmphasisUnitsForGlyph(const TextGlyph& glyph, std::string_
   if (spanText.empty() || glyph.cluster >= spanText.size()) {
     return {U'x'};
   }
-  const auto [endOffset, glyphCount] =
+  const auto [endOffset, visibleGlyphCount] =
       FindClusterSpanRange(glyph.cluster, spanText.size(), clusterInfo);
   std::vector<char32_t> units =
       SegmentGraphemeStarts(spanText.substr(glyph.cluster, endOffset - glyph.cluster));
-  // INVARIANT: Keep 1 mark per glyph when shaping splits one source character into multiple glyphs.
-  if (units.size() > 1 && glyphCount > 1) {
+  // INVARIANT: Keep 1 mark per visible glyph when shaping splits a cluster into advancing glyphs;
+  // zero-advance combining glyphs do not consume grapheme units.
+  if (units.size() > 1 && visibleGlyphCount > 1) {
     units.resize(1);
   }
   return units;
