@@ -1213,7 +1213,8 @@ FilterStageResult resolveFilterStages(Registry& registry,
 }
 
 /// The part of the surface that can be drawn into a filter layer: what the filter reads for the
-/// pixels of the target, inside its region.
+/// pixels of the target, inside its region. A CSS filter function has no region, but its input has
+/// bounds if the filter can move it into view.
 ///
 /// @param target The part of the surface that can be drawn into what is below the filter layer.
 /// @param stage The filter.
@@ -1222,17 +1223,19 @@ FilterStageResult resolveFilterStages(Registry& registry,
 Box2d FilterCaptureBounds(const Box2d& target, const components::FilterGraph& stage,
                           const Transform2d& surfaceFromFilter,
                           const Vector2d& rasterFromSurfaceScale) {
-  if (!stage.filterRegion) {
+  const std::optional<Box2d>& inputBounds =
+      stage.filterRegion ? stage.filterRegion : stage.contentBounds;
+  if (!inputBounds) {
     return target;
   }
   const Transform2d rasterFromSurface = Transform2d::Scale(rasterFromSurfaceScale);
   const Transform2d rasterFromFilter = surfaceFromFilter * rasterFromSurface;
   const Box2d targetRaster = rasterFromSurface.transformBox(target);
-  // INVARIANT: The bounds are finite for a filter region of any size. A filter raster that holds a
+  // INVARIANT: The bounds are finite for input bounds of any size. A filter raster that holds a
   // mask is upright and overlaps the target, so it cannot reach farther than its longest side.
   const Box2d reachable =
       targetRaster.inflatedBy(static_cast<double>(components::kMaximumFilterSurfaceDimension));
-  const Box2d region = rasterFromFilter.transformBox(*stage.filterRegion);
+  const Box2d region = rasterFromFilter.transformBox(*inputBounds);
   const std::optional<Box2d> reachableRegion =
       HasKnownPlace(region) ? IntersectFilterBoxes(region, reachable) : reachable;
   if (!reachableRegion) {
@@ -1244,7 +1247,8 @@ Box2d FilterCaptureBounds(const Box2d& target, const components::FilterGraph& st
   if (!captured) {
     return target;
   }
-  // INVARIANT: The renderers keep every pixel that the filter region touches.
+  // INVARIANT: The renderers keep every pixel that the filter region touches, and round the raster
+  // of a filter without a region outward.
   const Box2d wholePixels(
       Vector2d(std::floor(captured->topLeft.x), std::floor(captured->topLeft.y)),
       Vector2d(std::ceil(captured->bottomRight.x), std::ceil(captured->bottomRight.y)));
