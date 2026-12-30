@@ -65,4 +65,28 @@ struct IndexedTrimmedPath {
     std::span<const Path> paths, std::span<const std::size_t> itemIndices, double startPercent,
     double endPercent, double offsetDeg, bool useSharedLength, std::size_t maxOutputPoints);
 
+/// Compute the total flattened arc length of \p path.
+[[nodiscard]] double MeasurePathLength(const Path& path);
+
+/**
+ * Trim indexed paths against a caller-supplied global arc-length window
+ * `[partOffset, partOffset + sum(lengths)]` inside `[0, totalLength]` for Lottie `m: 2`
+ * shared-length trims. Contours completely covered by the active range are returned unmodified
+ * so their closing commands stay intact.
+ *
+ * @param paths Input paths.
+ * @param itemIndices Source item index for each path (must match `paths.size()`).
+ * @param startPercent Start percentage.
+ * @param endPercent End percentage.
+ * @param offsetDeg Phase offset in degrees.
+ * @param partOffset Arc-length offset of `paths[0]` inside `[0, totalLength]`.
+ * @param totalLength Total shared arc length across the full trim scope.
+ * @param maxOutputPoints Safety ceiling on emitted path points across all outputs.
+ * @return Trimmed paths paired with their source item indices.
+ */
+[[nodiscard]] std::vector<IndexedTrimmedPath> TrimIndexedPathsInWindow(
+    std::span<const Path> paths, std::span<const std::size_t> itemIndices, double startPercent,
+    double endPercent, double offsetDeg, double partOffset, double totalLength,
+    std::size_t maxOutputPoints);
+
 }  // namespace donner::lottie

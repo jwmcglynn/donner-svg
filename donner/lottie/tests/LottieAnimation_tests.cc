@@ -1303,5 +1303,163 @@ TEST(LottieAnimationTest, HandlesRound6ZeroOpacityInvertedIntersectWrappedJoinAn
       });
 }
 
+TEST(LottieAnimationTest, HandlesRound7SharedTrimGroupsOrderAndClosedContour) {
+  constexpr std::string_view kTwoPaintedGroupsSharedTrim = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"gr","it":[
+          {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[8,10],[56,10]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+          {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+          {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}
+        ]},
+        {"ty":"gr","it":[
+          {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[8,22],[56,22]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+          {"ty":"st","c":{"a":0,"k":[0,0,1,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+          {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}
+        ]},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":50},"o":{"a":0,"k":0},"m":2}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kTwoPaintedGroupsSharedTrim)), 64, 32,
+                      "lottie_anim_r7_two_painted_groups_shared_trim",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        svg::StrokeParams stroke;
+                        stroke.strokeWidth = 4.0;
+                        stroke.lineCap = svg::StrokeLinecap::Butt;
+                        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+                        svg::PaintParams paint;
+                        paint.viewBox = box;
+                        paint.fill = svg::PaintServer::None{};
+                        paint.stroke =
+                            svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+                        r.setPaint(paint);
+                        const Path first = PathBuilder().moveTo({8, 10}).lineTo({56, 10}).build();
+                        r.drawPath(svg::PathShape{.path = &first}, stroke);
+                      });
+
+  constexpr std::string_view kPaintedRepeaterSharedTrim = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[8,10],[56,10]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+        {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+        {"ty":"rp","c":{"a":0,"k":2},"o":{"a":0,"k":0},"m":1,
+         "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,12]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":100}}},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":50},"o":{"a":0,"k":0},"m":2}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kPaintedRepeaterSharedTrim)), 64, 32,
+                      "lottie_anim_r7_painted_repeater_shared_trim",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        svg::StrokeParams stroke;
+                        stroke.strokeWidth = 4.0;
+                        stroke.lineCap = svg::StrokeLinecap::Butt;
+                        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+                        svg::PaintParams paint;
+                        paint.viewBox = box;
+                        paint.fill = svg::PaintServer::None{};
+                        paint.stroke =
+                            svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+                        r.setPaint(paint);
+                        const Path first = PathBuilder().moveTo({8, 10}).lineTo({56, 10}).build();
+                        r.drawPath(svg::PathShape{.path = &first}, stroke);
+                      });
+
+  constexpr std::string_view kAlternatingScopesSharedTrim = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":40,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[8,8],[56,8]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+        {"ty":"gr","it":[
+          {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[8,20],[56,20]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+          {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":50}}
+        ]},
+        {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[8,32],[56,32]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":50},"o":{"a":0,"k":0},"m":2},
+        {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kAlternatingScopesSharedTrim)), 64, 40,
+                      "lottie_anim_r7_alternating_scopes_shared_trim",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        svg::StrokeParams stroke;
+                        stroke.strokeWidth = 4.0;
+                        stroke.lineCap = svg::StrokeLinecap::Butt;
+                        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+                        svg::PaintParams paint;
+                        paint.viewBox = box;
+                        paint.fill = svg::PaintServer::None{};
+                        paint.stroke =
+                            svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+                        r.setPaint(paint);
+                        const Path lineA = PathBuilder().moveTo({8, 8}).lineTo({56, 8}).build();
+                        r.drawPath(svg::PathShape{.path = &lineA}, stroke);
+                        r.pushIsolatedLayer(0.5, svg::MixBlendMode::Normal);
+                        const Path lineB = PathBuilder().moveTo({8, 20}).lineTo({32, 20}).build();
+                        r.drawPath(svg::PathShape{.path = &lineB}, stroke);
+                        r.popIsolatedLayer();
+                      });
+
+  const Path rectA = PathBuilder().addRect(Box2d::WithSize(Vector2d(20.0, 20.0))).build();
+  const Path rectB = PathBuilder().addRect(Box2d({30.0, 0.0}, {50.0, 20.0})).build();
+  const std::array<Path, 2> bothRects{rectA, rectB};
+  const std::array<std::size_t, 2> indices{0u, 1u};
+  const std::vector<IndexedTrimmedPath> half =
+      TrimIndexedPaths(bothRects, indices, 0.0, 50.0, 0.0, true, 256u);
+  ASSERT_EQ(half.size(), 1u);
+  bool hasClose = false;
+  for (const Path::Command& cmd : half[0].path.commands()) {
+    if (cmd.verb == Path::Verb::ClosePath) {
+      hasClose = true;
+    }
+  }
+  EXPECT_TRUE(hasClose);
+
+  constexpr std::string_view kScaledRepeaterSharedTrim = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":40,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[0,8],[20,8]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+        {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+        {"ty":"rp","c":{"a":0,"k":2},"o":{"a":0,"k":0},"m":1,
+         "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,12]},"s":{"a":0,"k":[200,200]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":100}}},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":50},"o":{"a":0,"k":0},"m":2}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kScaledRepeaterSharedTrim)), 64, 40,
+      "lottie_anim_r7_scaled_repeater_shared_trim",
+      [](svg::RendererInterface& r, const Box2d& box) {
+        svg::StrokeParams stroke;
+        stroke.strokeWidth = 4.0;
+        stroke.lineCap = svg::StrokeLinecap::Butt;
+        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::None{};
+        paint.stroke = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        r.setPaint(paint);
+        const Path copy0 = PathBuilder().moveTo({0, 8}).lineTo({20, 8}).build();
+        r.drawPath(svg::PathShape{.path = &copy0}, stroke);
+        r.pushTransform(Transform2d::Scale(2.0) * Transform2d::Translate(0.0, 12.0));
+        const Path copy1 = PathBuilder().moveTo({0, 8}).lineTo({5, 8}).build();
+        r.drawPath(svg::PathShape{.path = &copy1}, stroke);
+        r.popTransform();
+      });
+}
+
 }  // namespace
 }  // namespace donner::lottie

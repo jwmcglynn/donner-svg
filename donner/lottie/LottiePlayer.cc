@@ -573,6 +573,7 @@ void DrawStrokePaint(RenderContext& ctx, const Path& compound,
 struct CollectedScope {
   std::vector<Path> paths;
   std::vector<std::size_t> itemIndices;
+  std::vector<std::size_t> orderIndices;
   double opacity = 1.0;
 };
 
@@ -580,6 +581,7 @@ struct ScopeCollector {
   std::vector<CollectedScope> scopes;
   std::unordered_map<std::size_t, std::size_t> indexByScopeId;
   std::size_t nextScopeId = 0;
+  std::size_t nextOrderIndex = 0;
   std::size_t currentItemIndex = 0;
 
   void append(std::size_t scopeId, double opacity, Path path) {
@@ -590,8 +592,53 @@ struct ScopeCollector {
     CollectedScope& scope = scopes[it->second];
     scope.paths.push_back(std::move(path));
     scope.itemIndices.push_back(currentItemIndex);
+    scope.orderIndices.push_back(nextOrderIndex++);
   }
 };
+
+struct OrderedPath {
+  std::size_t orderIndex = 0;
+  std::size_t scopeIndex = 0;
+  std::size_t itemIndex = 0;
+  Path path;
+};
+
+struct TrailingTrim {
+  const ShapeTrimPath* trim = nullptr;
+  double partOffset = 0.0;
+  double totalLength = 0.0;
+  bool hasGlobalWindow = false;
+};
+
+struct TrimSnapshot {
+  const ShapeTrimPath* trim = nullptr;
+  std::size_t appliesAfterItem = 0;
+  std::vector<double> prefixLengths;
+  double totalLength = 0.0;
+  double outerPartOffset = 0.0;
+  bool hasGlobalWindow = false;
+};
+
+std::vector<OrderedPath> FlattenCollectorInOrder(ScopeCollector& collector) {
+  std::vector<OrderedPath> ordered;
+  for (std::size_t s = 0; s < collector.scopes.size(); ++s) {
+    CollectedScope& scope = collector.scopes[s];
+    for (std::size_t k = 0; k < scope.paths.size(); ++k) {
+      ordered.push_back(OrderedPath{
+          .orderIndex = scope.orderIndices[k],
+          .scopeIndex = s,
+          .itemIndex = scope.itemIndices[k],
+          .path = std::move(scope.paths[k]),
+      });
+    }
+    scope.paths.clear();
+    scope.itemIndices.clear();
+    scope.orderIndices.clear();
+  }
+  std::sort(ordered.begin(), ordered.end(),
+            [](const OrderedPath& a, const OrderedPath& b) { return a.orderIndex < b.orderIndex; });
+  return ordered;
+}
 
 void DrawFill(RenderContext& ctx, const Path& compound, const ShapeFill& fill, double frame) {
   const double opacity = std::clamp(EvaluateScalar(fill.opacityPercent, frame) / 100.0, 0.0, 1.0);
@@ -671,10 +718,10 @@ struct RenderEntry {
 };
 
 void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, double frame,
-                      std::span<const ShapeTrimPath* const> trailingTrims = {});
+                      std::span<const TrailingTrim> trailingTrims = {});
 
 void RenderShapeGroup(RenderContext& ctx, const ShapeGroup& group, double frame,
-                      std::span<const ShapeTrimPath* const> trailingTrims = {}) {
+                      std::span<const TrailingTrim> trailingTrims = {}) {
   const double groupOpacity = EvaluateOpacity(group.transform, frame);
   if (group.hidden || groupOpacity <= 0.0) {
     return;
@@ -785,17 +832,23 @@ void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double fr
   CollectShapeItemsInto(ctx, group.items, frame, localCollector);
   const std::size_t groupScopeId =
       (localOpacity < 1.0) ? ++collector.nextScopeId : enclosingScopeId;
-  for (CollectedScope& localScope : localCollector.scopes) {
-    const double mergedOpacity = groupOpacity * localScope.opacity;
-    const std::size_t mergedScopeId =
-        (localScope.opacity < 1.0) ? ++collector.nextScopeId : groupScopeId;
-    for (Path& path : localScope.paths) {
-      if (ctx.limitHit) {
-        return;
-      }
-      AppendCollectedPath(ctx, std::move(path), enclosingFromGroup, mergedOpacity, mergedScopeId,
-                          collector);
+  std::unordered_map<std::size_t, std::size_t> mergedScopeIds;
+  for (OrderedPath& entry : FlattenCollectorInOrder(localCollector)) {
+    if (ctx.limitHit) {
+      return;
     }
+    const CollectedScope& localScope = localCollector.scopes[entry.scopeIndex];
+    const double mergedOpacity = groupOpacity * localScope.opacity;
+    std::size_t mergedScopeId = groupScopeId;
+    if (localScope.opacity < 1.0) {
+      auto [it, inserted] = mergedScopeIds.emplace(entry.scopeIndex, 0u);
+      if (inserted) {
+        it->second = ++collector.nextScopeId;
+      }
+      mergedScopeId = it->second;
+    }
+    AppendCollectedPath(ctx, std::move(entry.path), enclosingFromGroup, mergedOpacity,
+                        mergedScopeId, collector);
   }
 }
 
@@ -906,38 +959,105 @@ void EmitScopesForEntry(RenderContext& ctx, const RenderEntry& entry, const Shap
   }
 }
 
-std::vector<const ShapeTrimPath*> CollectTrailingTrims(
-    std::span<const ShapeItem> after, std::span<const ShapeTrimPath* const> outerTrims) {
-  std::vector<const ShapeTrimPath*> trims;
+bool HasSharedTrailingTrim(std::span<const TrailingTrim> trims) {
+  for (const TrailingTrim& spec : trims) {
+    if (spec.trim != nullptr && !spec.trim->hidden &&
+        spec.trim->mode == LottieTrimMode::Individually) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<TrailingTrim> CollectTrailingTrims(std::span<const ShapeItem> after,
+                                               std::span<const TrailingTrim> outerTrims) {
+  std::vector<TrailingTrim> trims;
   for (const ShapeItem& item : after) {
     if (const auto* trim = std::get_if<ShapeTrimPath>(&item); trim != nullptr && !trim->hidden) {
-      trims.push_back(trim);
+      trims.push_back(TrailingTrim{.trim = trim});
     }
   }
   trims.insert(trims.end(), outerTrims.begin(), outerTrims.end());
   return trims;
 }
 
+std::vector<double> ComputePrefixLengths(const ScopeCollector& collector, std::size_t itemCount) {
+  std::vector<double> itemLengths(itemCount, 0.0);
+  for (const CollectedScope& scope : collector.scopes) {
+    for (std::size_t k = 0; k < scope.paths.size(); ++k) {
+      if (scope.itemIndices[k] < itemCount) {
+        itemLengths[scope.itemIndices[k]] += MeasurePathLength(scope.paths[k]);
+      }
+    }
+  }
+  std::vector<double> prefix(itemCount + 1u, 0.0);
+  for (std::size_t i = 0; i < itemCount; ++i) {
+    prefix[i + 1u] = prefix[i] + itemLengths[i];
+  }
+  return prefix;
+}
+
+void RecordTrimSnapshot(const ScopeCollector& collector, std::size_t itemCount,
+                        std::size_t appliesAfterItem, const TrailingTrim& spec,
+                        std::vector<TrimSnapshot>& snapshots) {
+  if (spec.trim == nullptr || spec.trim->hidden) {
+    return;
+  }
+  const bool useWindow = spec.hasGlobalWindow || spec.trim->mode == LottieTrimMode::Individually;
+  TrimSnapshot snapshot{.trim = spec.trim, .appliesAfterItem = appliesAfterItem};
+  if (useWindow) {
+    snapshot.prefixLengths = ComputePrefixLengths(collector, itemCount);
+    snapshot.totalLength =
+        spec.hasGlobalWindow ? spec.totalLength : snapshot.prefixLengths[itemCount];
+    snapshot.outerPartOffset = spec.partOffset;
+    snapshot.hasGlobalWindow = true;
+  }
+  snapshots.push_back(std::move(snapshot));
+}
+
+std::vector<TrailingTrim> TrimsFromSnapshots(std::span<const TrimSnapshot> snapshots,
+                                             std::size_t groupIndex) {
+  std::vector<TrailingTrim> trims;
+  for (const TrimSnapshot& snap : snapshots) {
+    if (snap.appliesAfterItem <= groupIndex) {
+      continue;
+    }
+    if (snap.hasGlobalWindow) {
+      const double partOffset =
+          groupIndex < snap.prefixLengths.size() ? snap.prefixLengths[groupIndex] : 0.0;
+      trims.push_back(TrailingTrim{
+          .trim = snap.trim,
+          .partOffset = snap.outerPartOffset + partOffset,
+          .totalLength = snap.totalLength,
+          .hasGlobalWindow = true,
+      });
+    } else {
+      trims.push_back(TrailingTrim{.trim = snap.trim});
+    }
+  }
+  return trims;
+}
+
 void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
                         const ShapeRepeater& rep, double frame,
-                        std::span<const ShapeTrimPath* const> trailingTrims);
+                        std::span<const TrailingTrim> trailingTrims);
 
 void EmitRenderEntries(RenderContext& ctx, std::span<const ShapeItem> items,
                        const std::vector<CollectedScope>& scopes,
-                       const std::vector<RenderEntry>& entries, double frame,
-                       std::span<const ShapeTrimPath* const> trailingTrims) {
+                       const std::vector<RenderEntry>& entries,
+                       std::span<const TrimSnapshot> snapshots, double frame,
+                       std::span<const TrailingTrim> trailingTrims) {
   std::unordered_map<std::uint64_t, Path> compoundCache;
   // SPEC: Lottie Animation Format (Shapes): items render back-to-front (index 0 is frontmost).
   for (auto it = entries.rbegin(); it != entries.rend() && !ctx.limitHit; ++it) {
     const ShapeItem& item = items[it->itemIndex];
     if (it->kind == RenderEntry::Kind::Group) {
-      const std::vector<const ShapeTrimPath*> trims =
-          CollectTrailingTrims(items.subspan(it->itemIndex + 1u), trailingTrims);
+      const std::vector<TrailingTrim> trims = TrimsFromSnapshots(snapshots, it->itemIndex);
       RenderShapeGroup(ctx, *std::get<std::unique_ptr<ShapeGroup>>(item), frame, trims);
       continue;
     }
     if (it->kind == RenderEntry::Kind::Repeater) {
-      const std::vector<const ShapeTrimPath*> trims =
+      const std::vector<TrailingTrim> trims =
           CollectTrailingTrims(items.subspan(it->itemIndex + 1u), trailingTrims);
       RenderWithRepeater(ctx, items.subspan(0, it->itemIndex), std::get<ShapeRepeater>(item), frame,
                          trims);
@@ -954,46 +1074,44 @@ void ClearCollectorScopes(ScopeCollector& collector) {
   for (CollectedScope& scope : collector.scopes) {
     scope.paths.clear();
     scope.itemIndices.clear();
+    scope.orderIndices.clear();
   }
 }
 
 void ApplySharedTrimAcrossScopes(RenderContext& ctx, ScopeCollector& collector, double startPct,
-                                 double endPct, double offsetDeg) {
+                                 double endPct, double offsetDeg, double partOffset = 0.0,
+                                 double totalLength = 0.0) {
+  std::vector<OrderedPath> ordered = FlattenCollectorInOrder(collector);
   std::vector<Path> allPaths;
   std::vector<std::size_t> allSlots;
-  std::vector<std::size_t> origScope;
-  std::vector<std::size_t> origItem;
+  allPaths.reserve(ordered.size());
+  allSlots.reserve(ordered.size());
   std::size_t inputPoints = 0;
-  for (std::size_t s = 0; s < collector.scopes.size(); ++s) {
-    const CollectedScope& scope = collector.scopes[s];
-    for (std::size_t k = 0; k < scope.paths.size(); ++k) {
-      const std::size_t pts = scope.paths[k].points().size();
-      if (pts > ctx.maxEmittedPathPoints - inputPoints) {
-        ctx.limitHit = true;
-        ClearCollectorScopes(collector);
-        return;
-      }
-      inputPoints += pts;
-      allSlots.push_back(allPaths.size());
-      allPaths.push_back(scope.paths[k]);
-      origScope.push_back(s);
-      origItem.push_back(scope.itemIndices[k]);
+  for (std::size_t slot = 0; slot < ordered.size(); ++slot) {
+    const std::size_t pts = ordered[slot].path.points().size();
+    if (pts > ctx.maxEmittedPathPoints - inputPoints) {
+      ctx.limitHit = true;
+      return;
     }
+    inputPoints += pts;
+    allSlots.push_back(slot);
+    allPaths.push_back(std::move(ordered[slot].path));
   }
   if (allPaths.empty() || !ctx.consumePathPoints(inputPoints)) {
-    if (ctx.limitHit) {
-      ClearCollectorScopes(collector);
-    }
     return;
   }
   const std::size_t remainingBudget = ctx.maxEmittedPathPoints - ctx.emittedPathPoints;
   std::vector<IndexedTrimmedPath> trimmed =
-      TrimIndexedPaths(allPaths, allSlots, startPct, endPct, offsetDeg, true, remainingBudget);
-  ClearCollectorScopes(collector);
+      totalLength > 0.0 ? TrimIndexedPathsInWindow(allPaths, allSlots, startPct, endPct, offsetDeg,
+                                                   partOffset, totalLength, remainingBudget)
+                        : TrimIndexedPaths(allPaths, allSlots, startPct, endPct, offsetDeg, true,
+                                           remainingBudget);
   for (IndexedTrimmedPath& entry : trimmed) {
-    CollectedScope& dst = collector.scopes[origScope[entry.itemIndex]];
+    const OrderedPath& src = ordered[entry.itemIndex];
+    CollectedScope& dst = collector.scopes[src.scopeIndex];
     dst.paths.push_back(std::move(entry.path));
-    dst.itemIndices.push_back(origItem[entry.itemIndex]);
+    dst.itemIndices.push_back(src.itemIndex);
+    dst.orderIndices.push_back(src.orderIndex);
   }
 }
 
@@ -1009,6 +1127,7 @@ void ApplyTrimToScope(RenderContext& ctx, CollectedScope& scope, double startPct
       ctx.limitHit = true;
       scope.paths.clear();
       scope.itemIndices.clear();
+      scope.orderIndices.clear();
       return;
     }
     inputPoints += pts;
@@ -1016,18 +1135,28 @@ void ApplyTrimToScope(RenderContext& ctx, CollectedScope& scope, double startPct
   if (!ctx.consumePathPoints(inputPoints)) {
     scope.paths.clear();
     scope.itemIndices.clear();
+    scope.orderIndices.clear();
     return;
   }
   const std::size_t remainingBudget = ctx.maxEmittedPathPoints - ctx.emittedPathPoints;
-  std::vector<IndexedTrimmedPath> trimmed = TrimIndexedPaths(
-      scope.paths, scope.itemIndices, startPct, endPct, offsetDeg, false, remainingBudget);
+  std::vector<std::size_t> slots(scope.paths.size());
+  for (std::size_t i = 0; i < slots.size(); ++i) {
+    slots[i] = i;
+  }
+  const std::vector<std::size_t> oldItems = std::move(scope.itemIndices);
+  const std::vector<std::size_t> oldOrders = std::move(scope.orderIndices);
+  std::vector<IndexedTrimmedPath> trimmed =
+      TrimIndexedPaths(scope.paths, slots, startPct, endPct, offsetDeg, false, remainingBudget);
   scope.paths.clear();
   scope.itemIndices.clear();
+  scope.orderIndices.clear();
   scope.paths.reserve(trimmed.size());
   scope.itemIndices.reserve(trimmed.size());
+  scope.orderIndices.reserve(trimmed.size());
   for (IndexedTrimmedPath& entry : trimmed) {
     scope.paths.push_back(std::move(entry.path));
-    scope.itemIndices.push_back(entry.itemIndex);
+    scope.itemIndices.push_back(oldItems[entry.itemIndex]);
+    scope.orderIndices.push_back(oldOrders[entry.itemIndex]);
   }
 }
 
@@ -1048,9 +1177,24 @@ void ApplyTrimToCollector(RenderContext& ctx, const ShapeTrimPath& trim, double 
   }
 }
 
+void ApplyTrimSpec(RenderContext& ctx, const TrailingTrim& spec, double frame,
+                   ScopeCollector& collector) {
+  if (spec.trim == nullptr || spec.trim->hidden || collector.scopes.empty() || ctx.limitHit) {
+    return;
+  }
+  if (!spec.hasGlobalWindow) {
+    ApplyTrimToCollector(ctx, *spec.trim, frame, collector);
+    return;
+  }
+  ApplySharedTrimAcrossScopes(ctx, collector, EvaluateScalar(spec.trim->startPercent, frame),
+                              EvaluateScalar(spec.trim->endPercent, frame),
+                              EvaluateScalar(spec.trim->offsetDeg, frame), spec.partOffset,
+                              spec.totalLength);
+}
+
 void RenderRepeaterCopy(RenderContext& ctx, std::span<const ShapeItem> prefix, double frame,
                         const Transform2d& parentFromCopy, double opacity,
-                        std::span<const ShapeTrimPath* const> trailingTrims) {
+                        std::span<const TrailingTrim> trailingTrims) {
   if (opacity <= 0.0 || ctx.limitHit) {
     return;
   }
@@ -1094,12 +1238,21 @@ void AppendRepeatedScopeCopies(RenderContext& ctx, const std::vector<CollectedSc
   if (copyOpacity <= 0.0) {
     return;
   }
-  for (const CollectedScope& srcScope : baseScopes) {
-    const double scopeOpacity = srcScope.opacity * copyOpacity;
-    const std::size_t copyScopeId = (scopeOpacity < 1.0) ? ++outCollector.nextScopeId : 0u;
-    for (const Path& path : srcScope.paths) {
-      AppendCollectedPath(ctx, path, parentFromCopy, scopeOpacity, copyScopeId, outCollector);
+  ScopeCollector temp;
+  temp.scopes = baseScopes;
+  std::unordered_map<std::size_t, std::size_t> copyScopeIds;
+  for (OrderedPath& entry : FlattenCollectorInOrder(temp)) {
+    const double scopeOpacity = baseScopes[entry.scopeIndex].opacity * copyOpacity;
+    std::size_t copyScopeId = 0u;
+    if (scopeOpacity < 1.0) {
+      auto [it, inserted] = copyScopeIds.emplace(entry.scopeIndex, 0u);
+      if (inserted) {
+        it->second = ++outCollector.nextScopeId;
+      }
+      copyScopeId = it->second;
     }
+    AppendCollectedPath(ctx, std::move(entry.path), parentFromCopy, scopeOpacity, copyScopeId,
+                        outCollector);
   }
 }
 
@@ -1132,9 +1285,180 @@ void CollectRepeatedPrefixGeometry(RenderContext& ctx,
   }
 }
 
+struct TrimRangeFractions {
+  double start = 0.0;
+  double end = 0.0;
+  double span = 0.0;
+  bool empty = true;
+  bool full = false;
+  bool wraps = false;
+};
+
+TrimRangeFractions NormalizeTrimFractions(double startPct, double endPct, double offsetDeg) {
+  if (!std::isfinite(startPct) || !std::isfinite(endPct) || !std::isfinite(offsetDeg)) {
+    return {};
+  }
+  double s = std::clamp(startPct, 0.0, 100.0) / 100.0;
+  double e = std::clamp(endPct, 0.0, 100.0) / 100.0;
+  if (s > e) {
+    std::swap(s, e);
+  }
+  const double span = e - s;
+  if (span <= 1e-6) {
+    return {};
+  }
+  if (span >= 1.0 - 1e-6) {
+    return {.start = 0.0, .end = 1.0, .span = 1.0, .empty = false, .full = true, .wraps = false};
+  }
+  double offset = std::fmod(offsetDeg / 360.0, 1.0);
+  if (offset < 0.0) {
+    offset += 1.0;
+  }
+  const double shiftedStart = std::fmod(s + offset, 1.0);
+  const double shiftedEnd = shiftedStart + span;
+  if (shiftedEnd > 1.0) {
+    return {.start = shiftedStart,
+            .end = shiftedEnd - 1.0,
+            .span = span,
+            .empty = false,
+            .full = false,
+            .wraps = true};
+  }
+  return {.start = shiftedStart,
+          .end = shiftedEnd,
+          .span = span,
+          .empty = false,
+          .full = false,
+          .wraps = false};
+}
+
+double ClippedIntervalLength(const TrimRangeFractions& range, double lo, double hi, double total) {
+  if (range.empty || hi <= lo || total <= 1e-9) {
+    return 0.0;
+  }
+  if (range.full) {
+    return hi - lo;
+  }
+  if (range.wraps) {
+    return std::max(0.0, std::min(hi, range.end * total) - lo) +
+           std::max(0.0, hi - std::max(lo, range.start * total));
+  }
+  return std::max(0.0, std::min(hi, range.end * total) - std::max(lo, range.start * total));
+}
+
+struct RepeaterCopyMetrics {
+  double baseLength = 0.0;
+  std::vector<double> copyLengths;
+  std::vector<double> scaleRatios;
+};
+
+double MeasureScaledCollectorLength(RenderContext& ctx, const ScopeCollector& baseCollector,
+                                    const Transform2d& parentFromCopy) {
+  double scaledLen = 0.0;
+  for (const CollectedScope& scope : baseCollector.scopes) {
+    for (const Path& path : scope.paths) {
+      if (!ctx.consumeCollectedPoints(path.points().size())) {
+        return 0.0;
+      }
+      scaledLen += MeasurePathLength(path.transformed(parentFromCopy));
+    }
+  }
+  return scaledLen;
+}
+
+double ComputeCollectorLength(const ScopeCollector& collector) {
+  double total = 0.0;
+  for (const CollectedScope& scope : collector.scopes) {
+    for (const Path& path : scope.paths) {
+      total += MeasurePathLength(path);
+    }
+  }
+  return total;
+}
+
+RepeaterCopyMetrics MeasureRepeaterCopies(RenderContext& ctx, std::span<const ShapeItem> prefix,
+                                          const ShapeRepeater& rep,
+                                          const std::vector<Transform2d>& parentFromCopyTransforms,
+                                          double startOp, double endOp, double frame) {
+  RepeaterCopyMetrics metrics;
+  ScopeCollector baseCollector;
+  CollectShapeItemsInto(ctx, prefix, frame, baseCollector);
+  metrics.baseLength = ComputeCollectorLength(baseCollector);
+  const std::size_t copyCount = parentFromCopyTransforms.size();
+  metrics.copyLengths.assign(copyCount, 0.0);
+  metrics.scaleRatios.assign(copyCount, 1.0);
+  if (metrics.baseLength <= 1e-9 || ctx.limitHit) {
+    return metrics;
+  }
+  for (std::size_t stepIdx = 0; stepIdx < copyCount && !ctx.limitHit; ++stepIdx) {
+    if (ctx.repeaterIterations >= ctx.maxRepeaterIterations) {
+      ctx.limitHit = true;
+      break;
+    }
+    const std::size_t copyIdx =
+        rep.order == LottieRepeaterOrder::Below ? (copyCount - 1u - stepIdx) : stepIdx;
+    const double t = copyCount > 1u ? static_cast<double>(copyIdx) / (copyCount - 1u) : 0.0;
+    if (startOp + (endOp - startOp) * t <= 0.0) {
+      continue;
+    }
+    ++ctx.repeaterIterations;
+    const double scaledLen =
+        MeasureScaledCollectorLength(ctx, baseCollector, parentFromCopyTransforms[copyIdx]);
+    metrics.copyLengths[stepIdx] = scaledLen;
+    metrics.scaleRatios[stepIdx] = scaledLen > 1e-9 ? (scaledLen / metrics.baseLength) : 1.0;
+  }
+  return metrics;
+}
+
+void AppendTrimStepForRepeaterCopies(const TrailingTrim& spec, const TrimRangeFractions& range,
+                                     const RepeaterCopyMetrics& metrics,
+                                     std::vector<std::vector<TrailingTrim>>& perCopy,
+                                     std::vector<double>& currentLengths) {
+  const std::size_t copyCount = currentLengths.size();
+  std::vector<double> prefix(copyCount + 1u, 0.0);
+  for (std::size_t i = 0; i < copyCount; ++i) {
+    prefix[i + 1u] = prefix[i] + currentLengths[i];
+  }
+  const bool useWindow = spec.hasGlobalWindow || spec.trim->mode == LottieTrimMode::Individually;
+  const double total = spec.hasGlobalWindow ? spec.totalLength : prefix[copyCount];
+  const double base = spec.hasGlobalWindow ? spec.partOffset : 0.0;
+  for (std::size_t i = 0; i < copyCount; ++i) {
+    if (useWindow) {
+      const double invScale = 1.0 / metrics.scaleRatios[i];
+      perCopy[i].push_back(TrailingTrim{
+          .trim = spec.trim,
+          .partOffset = (base + prefix[i]) * invScale,
+          .totalLength = total * invScale,
+          .hasGlobalWindow = true,
+      });
+      currentLengths[i] =
+          ClippedIntervalLength(range, base + prefix[i], base + prefix[i + 1u], total);
+    } else {
+      perCopy[i].push_back(TrailingTrim{.trim = spec.trim});
+      currentLengths[i] *= range.span;
+    }
+  }
+}
+
+std::vector<std::vector<TrailingTrim>> BuildRepeaterCopyTrims(
+    const RepeaterCopyMetrics& metrics, std::span<const TrailingTrim> trailingTrims, double frame) {
+  std::vector<std::vector<TrailingTrim>> perCopy(metrics.copyLengths.size());
+  std::vector<double> currentLengths = metrics.copyLengths;
+  for (const TrailingTrim& spec : trailingTrims) {
+    if (spec.trim == nullptr || spec.trim->hidden) {
+      continue;
+    }
+    const TrimRangeFractions range = NormalizeTrimFractions(
+        EvaluateScalar(spec.trim->startPercent, frame),
+        EvaluateScalar(spec.trim->endPercent, frame), EvaluateScalar(spec.trim->offsetDeg, frame));
+    AppendTrimStepForRepeaterCopies(spec, range, metrics, perCopy, currentLengths);
+  }
+  return perCopy;
+}
+
 void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
                         const ShapeRepeater& rep, double frame,
-                        std::span<const ShapeTrimPath* const> trailingTrims) {
+                        std::span<const TrailingTrim> trailingTrims) {
   if (!PrefixHasPaintOrGroup(prefix)) {
     return;
   }
@@ -1149,6 +1473,13 @@ void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
   const double startOp =
       std::clamp(EvaluateScalar(rep.startOpacityPercent, frame) / 100.0, 0.0, 1.0);
   const double endOp = std::clamp(EvaluateScalar(rep.endOpacityPercent, frame) / 100.0, 0.0, 1.0);
+  const bool needWindows = HasSharedTrailingTrim(trailingTrims);
+  std::vector<std::vector<TrailingTrim>> copyTrims;
+  if (needWindows) {
+    const RepeaterCopyMetrics metrics =
+        MeasureRepeaterCopies(ctx, prefix, rep, parentFromCopyTransforms, startOp, endOp, frame);
+    copyTrims = BuildRepeaterCopyTrims(metrics, trailingTrims, frame);
+  }
   for (std::size_t stepIdx = 0; stepIdx < copyCount && !ctx.limitHit; ++stepIdx) {
     if (ctx.repeaterIterations >= ctx.maxRepeaterIterations) {
       ctx.limitHit = true;
@@ -1158,8 +1489,11 @@ void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
     const std::size_t copyIdx =
         rep.order == LottieRepeaterOrder::Below ? (copyCount - 1u - stepIdx) : stepIdx;
     const double t = copyCount > 1u ? static_cast<double>(copyIdx) / (copyCount - 1u) : 0.0;
-    RenderRepeaterCopy(ctx, prefix, frame, parentFromCopyTransforms[copyIdx],
-                       startOp + (endOp - startOp) * t, trailingTrims);
+    const double copyOpacity = startOp + (endOp - startOp) * t;
+    const std::span<const TrailingTrim> activeTrims =
+        needWindows ? std::span<const TrailingTrim>(copyTrims[stepIdx]) : trailingTrims;
+    RenderRepeaterCopy(ctx, prefix, frame, parentFromCopyTransforms[copyIdx], copyOpacity,
+                       activeTrims);
   }
 }
 
@@ -1179,18 +1513,42 @@ void RecordShapeEntry(const ShapeItem& item, std::size_t index, std::size_t scop
   }
 }
 
-void ApplyTrailingTrims(RenderContext& ctx, std::span<const ShapeTrimPath* const> trailingTrims,
-                        double frame, ScopeCollector& collector) {
-  for (const ShapeTrimPath* trim : trailingTrims) {
-    ApplyTrimToCollector(ctx, *trim, frame, collector);
+void ApplyTrailingTrims(RenderContext& ctx, std::span<const TrailingTrim> trailingTrims,
+                        std::size_t itemCount, double frame, ScopeCollector& collector,
+                        std::vector<TrimSnapshot>* snapshots) {
+  for (const TrailingTrim& spec : trailingTrims) {
+    if (snapshots != nullptr) {
+      RecordTrimSnapshot(collector, itemCount, itemCount, spec, *snapshots);
+    }
+    ApplyTrimSpec(ctx, spec, frame, collector);
+  }
+}
+
+void ApplyTrimItemInShapeLoop(RenderContext& ctx, const ShapeTrimPath& trim, std::size_t itemCount,
+                              std::size_t itemIndex, double frame, bool hasGroupEntry,
+                              ScopeCollector& collector, std::vector<TrimSnapshot>& snapshots) {
+  if (hasGroupEntry) {
+    RecordTrimSnapshot(collector, itemCount, itemIndex, TrailingTrim{.trim = &trim}, snapshots);
+  }
+  ApplyTrimToCollector(ctx, trim, frame, collector);
+}
+
+void RecordGroupIfPresent(RenderContext& ctx, const ShapeItem& item, double frame,
+                          ScopeCollector& collector, bool& hasGroupEntry) {
+  if (const auto* groupPtr = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
+      groupPtr != nullptr && *groupPtr != nullptr) {
+    hasGroupEntry = true;
+    CollectGroupGeometry(ctx, **groupPtr, frame, Transform2d(), 1.0, 0u, collector);
   }
 }
 
 void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, double frame,
-                      std::span<const ShapeTrimPath* const> trailingTrims) {
+                      std::span<const TrailingTrim> trailingTrims) {
   // SPEC: Lottie Animation Format (Shapes): paints apply to preceding shapes including subgroups.
   ScopeCollector collector;
   std::vector<RenderEntry> entries;
+  std::vector<TrimSnapshot> snapshots;
+  bool hasGroupEntry = false;
   const Transform2d identity;
   for (std::size_t i = 0; i < items.size() && !ctx.limitHit; ++i) {
     collector.currentItemIndex = i;
@@ -1199,7 +1557,8 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
       continue;
     }
     if (const auto* trim = std::get_if<ShapeTrimPath>(&item)) {
-      ApplyTrimToCollector(ctx, *trim, frame, collector);
+      ApplyTrimItemInShapeLoop(ctx, *trim, items.size(), i, frame, hasGroupEntry, collector,
+                               snapshots);
       continue;
     }
     if (const auto* rep = std::get_if<ShapeRepeater>(&item); rep != nullptr && !rep->hidden) {
@@ -1209,6 +1568,8 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
         CollectRepeatedPrefixGeometry(ctx, collector.scopes, *rep, frame, repeated);
       }
       entries.clear();
+      snapshots.clear();
+      hasGroupEntry = false;
       if (PrefixHasPaintOrGroup(items.subspan(0, i))) {
         entries.push_back({RenderEntry::Kind::Repeater, i, 0u});
       }
@@ -1216,13 +1577,11 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
       continue;
     }
     RecordShapeEntry(item, i, collector.scopes.size(), entries);
-    if (const auto* groupPtr = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
-        groupPtr != nullptr && *groupPtr != nullptr) {
-      CollectGroupGeometry(ctx, **groupPtr, frame, identity, 1.0, 0u, collector);
-    }
+    RecordGroupIfPresent(ctx, item, frame, collector, hasGroupEntry);
   }
-  ApplyTrailingTrims(ctx, trailingTrims, frame, collector);
-  EmitRenderEntries(ctx, items, collector.scopes, entries, frame, trailingTrims);
+  ApplyTrailingTrims(ctx, trailingTrims, items.size(), frame, collector,
+                     hasGroupEntry ? &snapshots : nullptr);
+  EmitRenderEntries(ctx, items, collector.scopes, entries, snapshots, frame, trailingTrims);
 }
 
 Transform2d ComputeCompFromLayerTransform(const std::vector<Layer>& layers,

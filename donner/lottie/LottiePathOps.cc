@@ -346,26 +346,49 @@ Path TrimSegmentsBySubRanges(const std::vector<Segment>& segments, double partSt
   return builder.exceededMaximumPoints() ? Path() : builder.build();
 }
 
-std::vector<IndexedTrimmedPath> TrimIndexedCombined(std::span<const Path> paths,
-                                                    std::span<const std::size_t> itemIndices,
-                                                    const NormalizedRange& range,
-                                                    std::size_t maxOutputPoints) {
+bool IsContourFullyCovered(const NormalizedRange& range, double partStart, double partEnd,
+                           double totalLen) {
+  if (partEnd <= partStart + 1e-9 || totalLen <= 1e-9) {
+    return false;
+  }
+  if (range.wraps) {
+    return range.end * totalLen >= partEnd - 1e-6 || range.start * totalLen <= partStart + 1e-6;
+  }
+  return range.start * totalLen <= partStart + 1e-6 && range.end * totalLen >= partEnd - 1e-6;
+}
+
+std::vector<IndexedTrimmedPath> TrimIndexedCombinedInWindow(
+    std::span<const Path> paths, std::span<const std::size_t> itemIndices,
+    const NormalizedRange& range, double partOffset, double totalLengthOverride,
+    std::size_t maxOutputPoints) {
   std::vector<std::vector<Segment>> parts(paths.size());
   std::vector<double> starts(paths.size(), 0.0);
   std::vector<double> ends(paths.size(), 0.0);
-  double totalLen = 0.0;
+  double cursor = partOffset;
   for (std::size_t i = 0; i < paths.size(); ++i) {
     parts[i] = FlattenPathToSegments(paths[i]);
-    starts[i] = totalLen;
-    totalLen += TotalSegmentLength(parts[i]);
-    ends[i] = totalLen;
+    starts[i] = cursor;
+    cursor += TotalSegmentLength(parts[i]);
+    ends[i] = cursor;
+  }
+  const double totalLen = totalLengthOverride > 0.0 ? totalLengthOverride : cursor;
+  if (totalLen <= 1e-9) {
+    return {};
   }
   std::vector<IndexedTrimmedPath> out;
   std::size_t remaining = maxOutputPoints;
   for (std::size_t i = 0; i < paths.size(); ++i) {
-    Path piece = TrimSegmentsBySubRanges(parts[i], starts[i], ends[i], range, totalLen, remaining);
-    if (piece.points().size() > remaining) {
-      return {};
+    Path piece;
+    if (IsContourFullyCovered(range, starts[i], ends[i], totalLen)) {
+      if (paths[i].points().size() > remaining) {
+        return {};
+      }
+      piece = paths[i];
+    } else {
+      piece = TrimSegmentsBySubRanges(parts[i], starts[i], ends[i], range, totalLen, remaining);
+      if (piece.points().size() > remaining) {
+        return {};
+      }
     }
     remaining -= piece.points().size();
     if (!piece.empty()) {
@@ -373,6 +396,13 @@ std::vector<IndexedTrimmedPath> TrimIndexedCombined(std::span<const Path> paths,
     }
   }
   return out;
+}
+
+std::vector<IndexedTrimmedPath> TrimIndexedCombined(std::span<const Path> paths,
+                                                    std::span<const std::size_t> itemIndices,
+                                                    const NormalizedRange& range,
+                                                    std::size_t maxOutputPoints) {
+  return TrimIndexedCombinedInWindow(paths, itemIndices, range, 0.0, 0.0, maxOutputPoints);
 }
 
 std::vector<IndexedTrimmedPath> TrimIndexedEachPath(std::span<const Path> paths,
@@ -417,6 +447,32 @@ std::vector<IndexedTrimmedPath> TrimIndexedPaths(std::span<const Path> paths,
   }
   return TrimIndexedEachPath(paths, itemIndices, startPercent, endPercent, offsetDeg,
                              maxOutputPoints);
+}
+
+double MeasurePathLength(const Path& path) {
+  return TotalSegmentLength(FlattenPathToSegments(path));
+}
+
+std::vector<IndexedTrimmedPath> TrimIndexedPathsInWindow(std::span<const Path> paths,
+                                                         std::span<const std::size_t> itemIndices,
+                                                         double startPercent, double endPercent,
+                                                         double offsetDeg, double partOffset,
+                                                         double totalLength,
+                                                         std::size_t maxOutputPoints) {
+  const NormalizedRange range = NormalizeTrimRange(startPercent, endPercent, offsetDeg);
+  if (range.empty || paths.empty() || paths.size() != itemIndices.size()) {
+    return {};
+  }
+  if (range.full) {
+    std::vector<IndexedTrimmedPath> full;
+    full.reserve(paths.size());
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+      full.push_back(IndexedTrimmedPath{paths[i], itemIndices[i]});
+    }
+    return full;
+  }
+  return TrimIndexedCombinedInWindow(paths, itemIndices, range, partOffset, totalLength,
+                                     maxOutputPoints);
 }
 
 }  // namespace donner::lottie
