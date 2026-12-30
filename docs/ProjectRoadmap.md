@@ -345,8 +345,9 @@ Conformance under v0.5).
 
 Open feature gaps on the v1.0 milestone:
 
-- [ ] `svgView()` and media fragments
+- [x] `<view>` element and `#svgView(...)` fragment navigation
       ([#1236](https://github.com/jwmcglynn/donner/issues/1236)).
+- [ ] Media fragments (`#xywh=`, `#t=`).
 - [ ] `<foreignObject>` ([#1237](https://github.com/jwmcglynn/donner/issues/1237)).
 - [ ] A typed cascade and documented backend policy for the rendering hints
       ([#1235](https://github.com/jwmcglynn/donner/issues/1235)).
