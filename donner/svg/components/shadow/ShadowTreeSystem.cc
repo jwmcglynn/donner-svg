@@ -268,6 +268,23 @@ bool AdmitShadowExpansion(Registry& registry, Entity lightTarget,
   return true;
 }
 
+/// Calls AdmitShadowExpansion() and warns about the first shadow tree that the budget refuses.
+bool AdmitShadowExpansionOrWarn(Registry& registry, Entity lightTarget, const RcString& href,
+                                const std::set<Entity>& shadowHostParents,
+                                ShadowTreeResourceBudget& budget, ParseWarningSink& warningSink) {
+  const bool wasRejected = budget.rejected();
+  if (AdmitShadowExpansion(registry, lightTarget, shadowHostParents, budget)) {
+    return true;
+  }
+  // INVARIANT: Every later tree of the rebuild is refused too, so warn only about the first one.
+  if (!wasRejected) {
+    ParseDiagnostic err;
+    err.reason = "Shadow tree resource budget exceeded for '" + std::string(href) + "'";
+    warningSink.add(std::move(err));
+  }
+  return false;
+}
+
 bool PrepareShadowHostParents(EntityHandle entity, ShadowBranchType branchType, Entity lightTarget,
                               const RcString& href, std::set<Entity>& shadowHostParents,
                               ParseWarningSink& warningSink) {
@@ -505,17 +522,10 @@ std::optional<size_t> ShadowTreeSystem::populateInstance(EntityHandle entity,
   auto& resourceBudget = registry.ctx().contains<ShadowTreeResourceBudget>()
                              ? registry.ctx().get<ShadowTreeResourceBudget>()
                              : registry.ctx().emplace<ShadowTreeResourceBudget>();
-  const bool wasRejected = resourceBudget.rejected();
-  const bool admitted =
-      AdmitShadowExpansion(registry, lightTarget, shadowHostParents, resourceBudget);
+  const bool admitted = AdmitShadowExpansionOrWarn(registry, lightTarget, href, shadowHostParents,
+                                                   resourceBudget, warningSink);
   shadow.setRefused(branchType, !admitted);
   if (!admitted) {
-    // INVARIANT: Every later tree of the rebuild is refused too, so warn only about the first one.
-    if (!wasRejected) {
-      ParseDiagnostic err;
-      err.reason = "Shadow tree resource budget exceeded for '" + std::string(href) + "'";
-      warningSink.add(std::move(err));
-    }
     return std::nullopt;
   }
 
