@@ -391,9 +391,10 @@ public:
    * \overload
    *
    * For an application that shows frames later than it changes the document. The events go to what
-   * was at the position in the frame that the user saw, not to what is there now. If this is a
-   * `<text>` that is still there, they go to the element that owns the character there now, such as
-   * a `<tspan>`.
+   * was at the position in the frame that the user saw, not to what is there now. The frame has a
+   * `<text>` in the whole box around its glyphs, by the properties of the `<text>` itself. If one
+   * of its characters is there now, the events go to the element that owns it, such as a `<tspan>`,
+   * and otherwise to the `<text>`.
    *
    * @param action What the pointer did.
    * @param point Position in document coordinates.

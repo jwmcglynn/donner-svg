@@ -115,7 +115,8 @@ These risks remain:
 - Each event and each `setTime` call can use its whole time limit. An application with many documents
   should use lower limits in `SVGParser::Options::scriptLimits`.
 - A script can set an address, for example of an image. The application's resource loader, if there is
-  one, gets it like an address in the file, so it can carry data of the document.
+  one, gets it like an address in the file, so it can carry data of the document. The same is true for
+  a link that the user clicks, also in the editor's Preview.
 - In a WebAssembly build, the stack limit does not cover the stack that the browser keeps for calls. A
   script that calls itself without end could therefore stop the whole module. This case is not tested
   yet, so build without the setting there.

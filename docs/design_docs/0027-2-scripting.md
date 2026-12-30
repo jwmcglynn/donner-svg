@@ -339,8 +339,11 @@ copy only if it has scripts. `AsyncSVGDocument::presentedDocument` is then the c
 canvas uses it: saving, undo, the source and the panels stay with the user's document. Starting and
 ending the copy change the document generation, so that results for the other document are
 dropped. Pointer events go through `DonnerController`, to the element that was at the position in the
-frame that the user saw. If this is a text that is still there, they go to the element of the character
-that is there now. Preview sends the left mouse button and the keys that are held with it, but no other
+frame that the user saw. The frame has a text in the whole box around its glyphs, by the properties of
+the `<text>` itself. If one of its characters is there now, the events go to the element of that
+character, and otherwise to the `<text>`. So a gap between two lines of text covers what is below it,
+in contrast to other events, and a `<tspan>` that turns `pointer-events` on in a text without them
+gets no events. Preview sends the left mouse button and the keys that are held with it, but no other
 button, no wheel and no keyboard events. Seeking back in Preview does not undo what
 scripts did, and runs only their animation frames. Starting Preview again starts the scripts again.
 
