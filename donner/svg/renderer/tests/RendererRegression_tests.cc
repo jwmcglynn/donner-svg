@@ -18163,6 +18163,44 @@ TEST_F(RendererRegressionTests, CssMaskLayerThatRoundsToNothingHidesItsContent) 
   }
 }
 
+/// A mask layer is drawn exactly when a `viewBox` shows a tiny part of the document that is far
+/// from the origin. A float cannot tell positions there apart that are less than a pixel from each
+/// other.
+TEST_F(RendererRegressionTests, CssMaskLayerFarFromTheOriginIsExactAtHighZoom) {
+  struct Case {
+    std::string_view label;
+    std::string_view viewBox;
+    std::string_view rect;
+    std::string_view style;
+    RendererBitmap expected;
+  };
+  const Case cases[] = {
+      // 10 pixels in a unit, so the tile covers the pixel columns 59 and 60.
+      {"small_uniform_tile", "200000 0 6.4 6.4", R"(x="199990" y="-1" width="30" height="9")",
+       "mask-image: linear-gradient(white, white); mask-repeat: no-repeat; "
+       "mask-size: 0.2px 9px; mask-position: 15.9px 0px",
+       RenderReferenceContract(R"svg(<rect x="59" width="2" height="64" fill="green"/>)svg")},
+      // 6400 pixels in a unit, which puts the center at (25.6, 38.4) and the edge 18.7 from it. No
+      // pixel center is closer than 0.03 pixels to the edge.
+      {"circle_in_a_large_tile", "1000 1000 0.01 0.01", R"(width="2000" height="2000")",
+       "mask-image: radial-gradient(circle 0.00584375px at 1000.004px 1000.006px, white 50%, "
+       "transparent 50%)",
+       RenderGreenPixels(
+           [](const Vector2d& point) { return (point - Vector2d(25.6, 38.4)).length() < 18.7; })},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    ExpectVisibleBitmap(c.expected, c.label);
+    const RendererBitmap actual = RenderFullSvgDocument64(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox=")svg" +
+        std::string(c.viewBox) + R"svg("><rect fill="green" )svg" + std::string(c.rect) +
+        R"svg( style=")svg" + std::string(c.style) + R"svg("/></svg>)svg");
+    editor::tests::CompareBitmapToBitmap(actual, c.expected,
+                                         "css_mask_high_zoom_" + std::string(c.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// Paint that fills with \p color and does not stroke.
 PaintParams SolidFillPaint(const css::RGBA& color) {
   PaintParams paint;
