@@ -2370,5 +2370,30 @@ TEST(LottieAnimationTest, HandlesRound17RepeaterOffsetKeyframeEndPrecompTailAndL
                       [](svg::RendererInterface&, const Box2d&) {});
 }
 
+TEST(LottieAnimationTest, SelectsLastFrameAtRemappedPrecompEndpoint) {
+  constexpr std::string_view kRemapLastFrame = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":320,"h":32,
+    "assets":[{"id":"pre","w":320,"h":32,"layers":[
+      {"ind":1,"ty":1,"sw":16,"sh":32,"sc":"#ff0000","ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},
+             "p":{"a":1,"k":[{"t":0,"s":[0,0]},{"t":30,"s":[300,0]}]},
+             "s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
+    ]}],
+    "layers":[{"ind":1,"ty":0,"refId":"pre","w":320,"h":32,"ip":0,"op":30,"st":0,
+      "tm":{"a":0,"k":1.0},
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kRemapLastFrame)), 320, 32, "lottie_anim_r18_remap_last_frame",
+      [](svg::RendererInterface& r, const Box2d& box) {
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        paint.stroke = svg::PaintServer::None{};
+        r.setPaint(paint);
+        r.drawRect(Box2d(Vector2d(290.0, 0.0), Vector2d(306.0, 32.0)), svg::StrokeParams{});
+      });
+}
+
 }  // namespace
 }  // namespace donner::lottie

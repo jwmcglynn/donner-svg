@@ -16,8 +16,8 @@ double DegreesToRadians(double degrees) {
   return degrees * (kPi / 180.0);
 }
 
-bool IsFiniteTransform(const Transform2d& transform) {
-  for (double entry : transform.data) {
+bool IsFiniteTransform(const Transform2d& destFromSource) {
+  for (double entry : destFromSource.data) {
     if (!std::isfinite(entry)) {
       return false;
     }

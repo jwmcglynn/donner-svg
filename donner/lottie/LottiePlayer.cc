@@ -39,8 +39,8 @@ bool IsFinitePoint(const Vector2d& pt) {
   return std::isfinite(pt.x) && std::isfinite(pt.y);
 }
 
-bool IsFiniteTransform(const Transform2d& transform) {
-  for (double entry : transform.data) {
+bool IsFiniteTransform(const Transform2d& destFromSource) {
+  for (double entry : destFromSource.data) {
     if (!std::isfinite(entry)) {
       return false;
     }
@@ -1969,9 +1969,9 @@ double ResolvePrecompChildFrame(const Layer& layer, double frame, double frameRa
     return (frame - layer.startTime) / layer.timeStretch;
   }
   const double childFrame = EvaluateScalar(layer.timeRemap, frame) * frameRate;
-  // SPEC: Adjust endpoint against the precomp layer out-point, preserving blank child tails.
+  // SPEC: Match lottie-web CompElement.js: step back one full frame at the precomp out-point.
   if (layer.outPoint > 0.0 && childFrame >= layer.outPoint && childFrame <= layer.outPoint + 1e-6) {
-    return std::nextafter(layer.outPoint, 0.0);
+    return std::max(0.0, layer.outPoint - 1.0);
   }
   return childFrame;
 }
@@ -2106,11 +2106,7 @@ void RenderMatteSource(RenderContext& ctx, const std::vector<Layer>& layers,
                        std::vector<std::size_t>& visitingMattes) {
   if (layer.matteType == LottieMatteType::AlphaInverted) {
     ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Add);
-    // INVARIANT: Isolate the matte source so its blend mode cannot observe the synthetic black
-    // base.
-    ctx.renderer.pushIsolatedLayer(1.0, svg::MixBlendMode::Normal);
     RenderLayerOrMatte(ctx, layers, indexToSlot, matteSlot, frame, visitingMattes);
-    ctx.renderer.popIsolatedLayer();
     ctx.renderer.popMaskCompositeLayer();
     ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Subtract);
     DrawSolidWhiteRect(ctx, ctx.compBounds);
@@ -2118,11 +2114,7 @@ void RenderMatteSource(RenderContext& ctx, const std::vector<Layer>& layers,
   } else if (layer.matteType == LottieMatteType::LumaInverted) {
     DrawInvertedLumaMatte(ctx, layers, indexToSlot, matteSlot, frame, visitingMattes);
   } else {
-    // INVARIANT: Isolate the matte source so its blend mode cannot observe the synthetic black
-    // base.
-    ctx.renderer.pushIsolatedLayer(1.0, svg::MixBlendMode::Normal);
     RenderLayerOrMatte(ctx, layers, indexToSlot, matteSlot, frame, visitingMattes);
-    ctx.renderer.popIsolatedLayer();
   }
 }
 
