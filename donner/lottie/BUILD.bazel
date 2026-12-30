@@ -24,6 +24,9 @@ donner_cc_library(
         "JsonParser.h",
         "JsonValue.h",
     ],
+    implementation_deps = [
+        "//donner/base/parser",
+    ],
     visibility = ["//donner/lottie:__subpackages__"],
     deps = [
         "//donner/base",

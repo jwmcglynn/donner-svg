@@ -101,7 +101,9 @@ Path BuildRectPath(const ShapeRect& rect) {
   const double radius = std::max(0.0, rect.roundness.initialValue());
   PathBuilder builder;
   if (std::isfinite(radius) && radius > 0.0) {
-    builder.addRoundedRect(*box, radius, radius);
+    // SPEC: Lottie Animation Format (Shapes): rectangle roundness clamps to half the shorter side.
+    const double clampedRadius = std::min({radius, box->width() * 0.5, box->height() * 0.5});
+    builder.addRoundedRect(*box, clampedRadius, clampedRadius);
   } else {
     builder.addRect(*box);
   }
@@ -820,6 +822,9 @@ bool Player::render(svg::RendererInterface& renderer, const Box2d& targetRect,
   renderer.pushClip(compClip);
   renderer.pushTransform(
       preserveAspectRatio.elementContentFromViewBoxTransform(targetRect, compBounds));
+  svg::ResolvedClip boundsClip;
+  boundsClip.clipRect = compBounds;
+  renderer.pushClip(boundsClip);
 
   // SPEC: Retain the final visible frame below the exclusive composition out-point when done.
   const double renderFrame = (currentFrame_ >= data.outPoint && data.outPoint > data.inPoint)
@@ -831,6 +836,7 @@ bool Player::render(svg::RendererInterface& renderer, const Box2d& targetRect,
       RenderLayer(ctx, data, *it);
     }
   }
+  renderer.popClip();
   renderer.popTransform();
   renderer.popClip();
   return !ctx.limitHit;

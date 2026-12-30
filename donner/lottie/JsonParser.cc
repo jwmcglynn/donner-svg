@@ -1,6 +1,5 @@
 #include "donner/lottie/JsonParser.h"
 
-#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -9,6 +8,7 @@
 #include <vector>
 
 #include "donner/base/Utf8.h"
+#include "donner/base/parser/NumberParser.h"
 
 namespace donner::lottie {
 namespace {
@@ -486,63 +486,6 @@ private:
     return std::nullopt;
   }
 
-  static std::int64_t ParseSaturatingExponent(std::string_view token, std::size_t expPos) {
-    if (expPos == std::string_view::npos) {
-      return 0;
-    }
-    std::size_t i = expPos + 1;
-    const bool negative = (i < token.size() && token[i] == '-');
-    if (i < token.size() && (token[i] == '+' || token[i] == '-')) {
-      ++i;
-    }
-    constexpr std::int64_t kMaxAbsExp = 1000000;
-    std::int64_t magnitude = 0;
-    for (; i < token.size() && IsDigit(token[i]); ++i) {
-      if (magnitude < kMaxAbsExp) {
-        magnitude = magnitude * 10 + (token[i] - '0');
-      }
-    }
-    return negative ? -magnitude : magnitude;
-  }
-
-  static std::optional<std::int64_t> ComputeMantissaScale(std::string_view mantissa) {
-    bool seenDot = false;
-    bool seenNonZero = false;
-    std::int64_t intDigits = 0;
-    std::int64_t fracLeadingZeros = 0;
-    for (char ch : mantissa) {
-      if (ch == '.') {
-        seenDot = true;
-      } else if (!seenDot && (ch != '0' || intDigits > 0)) {
-        ++intDigits;
-        seenNonZero = true;
-      } else if (seenDot && !seenNonZero) {
-        if (ch == '0') {
-          ++fracLeadingZeros;
-        } else {
-          seenNonZero = true;
-        }
-      }
-    }
-    if (!seenNonZero) {
-      return std::nullopt;
-    }
-    return (intDigits > 0) ? (intDigits - 1) : -(fracLeadingZeros + 1);
-  }
-
-  static bool IsUnderflowToken(std::string_view token) {
-    const std::size_t start = (!token.empty() && token.front() == '-') ? 1u : 0u;
-    const std::size_t expPos = token.find_first_of("eE", start);
-    const std::string_view mantissa = (expPos == std::string_view::npos)
-                                          ? token.substr(start)
-                                          : token.substr(start, expPos - start);
-    const std::optional<std::int64_t> mantissaScale = ComputeMantissaScale(mantissa);
-    if (!mantissaScale.has_value()) {
-      return true;
-    }
-    return *mantissaScale + ParseSaturatingExponent(token, expPos) <= -300;
-  }
-
   std::optional<JsonError> parseNumber(double& out) {
     const std::size_t start = pos_;
     if (std::optional<JsonError> error = scanIntegerPart()) {
@@ -555,27 +498,18 @@ private:
       return error;
     }
     const std::string_view token = input_.substr(start, pos_ - start);
-    double parsed = 0.0;
-    const std::from_chars_result result =
-        std::from_chars(token.data(), token.data() + token.size(), parsed);
-    if (result.ptr != token.data() + token.size()) {
+    // SPEC: RFC 8259 section 6 permits IEEE-754 underflow to 0 while rejecting overflow;
+    // NumberParser matches C-locale strtod across all supported toolchains.
+    const ParseResult<parser::NumberParser::Result> result = parser::NumberParser::Parse(token);
+    if (result.hasError() || !std::isfinite(result.result().number)) {
+      pos_ = start;
+      return makeError(JsonError::Code::InvalidNumber, "JSON number is out of finite range");
+    }
+    if (result.result().consumedChars != token.size()) {
       pos_ = start;
       return makeError(JsonError::Code::InvalidNumber, "JSON number is malformed");
     }
-    if (result.ec == std::errc::result_out_of_range) {
-      // SPEC: RFC 8259 section 6 permits IEEE-754 underflow to 0 while rejecting overflow.
-      if (IsUnderflowToken(token)) {
-        out = token.front() == '-' ? -0.0 : 0.0;
-        return std::nullopt;
-      }
-      pos_ = start;
-      return makeError(JsonError::Code::InvalidNumber, "JSON number is out of finite range");
-    }
-    if (result.ec != std::errc{} || !std::isfinite(parsed)) {
-      pos_ = start;
-      return makeError(JsonError::Code::InvalidNumber, "JSON number is out of finite range");
-    }
-    out = parsed;
+    out = result.result().number;
     return std::nullopt;
   }
 

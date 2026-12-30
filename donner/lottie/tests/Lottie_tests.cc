@@ -594,5 +594,79 @@ TEST(LottieTest, CompositesEnclosingPaintScopesBackToFrontAndPreservesHoles) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(LottieTest, ClampsRectRoundnessAndClipsToCompositionBounds) {
+  constexpr std::string_view kCapsule = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[32,16]},"s":{"a":0,"k":[48,16]},"r":{"a":0,"k":40}},
+        {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}}
+      ]
+    }]
+  })";
+  const Box2d capsuleTarget = Box2d::WithSize(Vector2d(64.0, 32.0));
+  const svg::RenderViewport capsuleViewport{.size = Vector2d(64.0, 32.0), .devicePixelRatio = 1.0};
+  std::unique_ptr<svg::RendererInterface> lottieRenderer = svg::CreateActiveRendererInstance();
+  ASSERT_THAT(lottieRenderer, NotNull());
+  static_cast<void>(lottieRenderer->consumeReadbackStats());
+  lottieRenderer->beginFrame(capsuleViewport);
+  EXPECT_TRUE(Player(RequireAnimation(kCapsule)).render(*lottieRenderer, capsuleTarget));
+  lottieRenderer->endFrame();
+  EXPECT_EQ(lottieRenderer->consumeReadbackStats().count, 0);
+  const svg::RendererBitmap capsuleActual = svg::SnapshotActiveFrame(*lottieRenderer);
+  static_cast<void>(lottieRenderer->consumeReadbackStats());
+
+  std::unique_ptr<svg::RendererInterface> oracleRenderer = svg::CreateActiveRendererInstance();
+  ASSERT_THAT(oracleRenderer, NotNull());
+  oracleRenderer->beginFrame(capsuleViewport);
+  svg::PaintParams redPaint;
+  redPaint.viewBox = capsuleTarget;
+  redPaint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+  oracleRenderer->setPaint(redPaint);
+  const Path capsulePath =
+      PathBuilder()
+          .addRoundedRect(Box2d(Vector2d(8.0, 8.0), Vector2d(56.0, 24.0)), 8.0, 8.0)
+          .build();
+  svg::PathShape capsuleShape{.path = &capsulePath};
+  oracleRenderer->drawPath(capsuleShape, svg::StrokeParams{});
+  oracleRenderer->endFrame();
+  const svg::RendererBitmap capsuleExpected = svg::SnapshotActiveFrame(*oracleRenderer);
+  static_cast<void>(oracleRenderer->consumeReadbackStats());
+  editor::tests::CompareBitmapToBitmap(capsuleActual, capsuleExpected, "lottie_rect_shared_radius",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  constexpr std::string_view kOffComp = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[-8,16]},"s":{"a":0,"k":[32,32]}},
+        {"ty":"fl","c":{"a":0,"k":[0,0,1,1]},"o":{"a":0,"k":100}}
+      ]
+    }]
+  })";
+  lottieRenderer->beginFrame(capsuleViewport);
+  EXPECT_TRUE(Player(RequireAnimation(kOffComp)).render(*lottieRenderer, capsuleTarget));
+  lottieRenderer->endFrame();
+  EXPECT_EQ(lottieRenderer->consumeReadbackStats().count, 0);
+  const svg::RendererBitmap clippedActual = svg::SnapshotActiveFrame(*lottieRenderer);
+  static_cast<void>(lottieRenderer->consumeReadbackStats());
+
+  oracleRenderer->beginFrame(capsuleViewport);
+  svg::PaintParams bluePaint;
+  bluePaint.viewBox = capsuleTarget;
+  bluePaint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255)));
+  oracleRenderer->setPaint(bluePaint);
+  oracleRenderer->drawRect(Box2d(Vector2d(16.0, 0.0), Vector2d(24.0, 32.0)), svg::StrokeParams{});
+  oracleRenderer->endFrame();
+  const svg::RendererBitmap clippedExpected = svg::SnapshotActiveFrame(*oracleRenderer);
+  static_cast<void>(oracleRenderer->consumeReadbackStats());
+  editor::tests::CompareBitmapToBitmap(clippedActual, clippedExpected, "lottie_letterbox_comp_clip",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::lottie
