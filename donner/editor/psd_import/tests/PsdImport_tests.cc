@@ -2196,5 +2196,118 @@ TEST(PsdImportTest, HandlesInitialFillMaskCoincidentOpacityTruncatedFlatAndStrok
   VerifySvgRoundTrips(strokeRes->svg);
 }
 
+TEST(PsdImportTest, PreservesConcealAllMaskAndAppliesBooleanMasksToRasterAndGroups) {
+  auto writeRectSubpath = [](PsdBuilder* b, uint16_t op, double l, double t, double r, double bt) {
+    auto writeFixed = [](PsdBuilder* out, double v) {
+      out->i32(static_cast<int32_t>(std::llround(v * 16777216.0)));
+    };
+    b->u16(0);
+    b->u16(4);
+    b->u16(op);
+    for (int i = 0; i < 20; ++i) {
+      b->u8(0);
+    }
+    const std::array<std::pair<double, double>, 4> pts = {{{l, t}, {r, t}, {r, bt}, {l, bt}}};
+    for (const auto& [x, y] : pts) {
+      b->u16(2);
+      for (int k = 0; k < 3; ++k) {
+        writeFixed(b, y);
+        writeFixed(b, x);
+      }
+    }
+  };
+  PsdBuilder boolVmsk;
+  boolVmsk.u32(3);
+  boolVmsk.u32(0);
+  writeRectSubpath(&boolVmsk, 1, 0.1, 0.1, 0.7, 0.7);
+  writeRectSubpath(&boolVmsk, 1, 0.3, 0.3, 0.9, 0.9);
+  PsdBuilder boolInfo;
+  boolInfo.evenBlock("8BIM", "vmsk", boolVmsk.data());
+
+  // 1. Empty conceal-all mask (selector 8 = 0) on a text layer emits an empty clipPath.
+  PsdBuilder emptyVmsk;
+  emptyVmsk.u32(3);
+  emptyVmsk.u32(0);
+  emptyVmsk.u16(8);
+  emptyVmsk.u16(0);
+  for (int i = 0; i < 22; ++i) {
+    emptyVmsk.u8(0);
+  }
+  PsdBuilder textInfo;
+  textInfo.evenBlock("8BIM", "vmsk", emptyVmsk.data());
+  PsdBuilder textTd;
+  textTd.u32(16);
+  textTd.unicodeString("");
+  textTd.keyOrClass("TxLr");
+  textTd.u32(1);
+  textTd.keyOrClass("Txt ");
+  textTd.raw("TEXT");
+  textTd.unicodeString("Hidden");
+  PsdBuilder tysh;
+  tysh.u16(1);
+  tysh.f64(1.0);
+  tysh.f64(0.0);
+  tysh.f64(0.0);
+  tysh.f64(1.0);
+  tysh.f64(10.0);
+  tysh.f64(20.0);
+  tysh.u16(50);
+  tysh.rawBytes(textTd.data());
+  textInfo.evenBlock("8BIM", "TySh", tysh.data());
+  LayerSpec concealedText{.name = "ConcealedText", .additionalInfo = textInfo.data()};
+
+  // 2. Raster layer and raster clipping base with overlapping Combine Boolean vector mask.
+  LayerSpec boolRaster{
+      .name = "BoolRaster",
+      .top = 0,
+      .left = 0,
+      .bottom = 1,
+      .right = 1,
+      .channels =
+          {
+              {0, MakeRawChannel(std::array<uint8_t, 1>{200})},
+              {1, MakeRawChannel(std::array<uint8_t, 1>{10})},
+              {2, MakeRawChannel(std::array<uint8_t, 1>{20})},
+              {-1, MakeRawChannel(std::array<uint8_t, 1>{255})},
+          },
+      .additionalInfo = boolInfo.data(),
+  };
+  LayerSpec clippedRect{
+      .name = "Clipped",
+      .clipping = 1,
+      .additionalInfo = MakeSolidColorBlock(0, 255, 0),
+  };
+
+  // 3. Group with overlapping Combine Boolean vector mask and user mask (no duplicate mask=).
+  LayerSpec groupEnd{.name = "</Layer group>", .additionalInfo = MakeSectionDividerBlock(3)};
+  LayerSpec groupChild{.name = "Child", .additionalInfo = MakeSolidColorBlock(0, 0, 255)};
+  LayerSpec groupStart{.name = "BoolGroup"};
+  const auto div = MakeSectionDividerBlock(1);
+  groupStart.additionalInfo.insert(groupStart.additionalInfo.end(), div.begin(), div.end());
+  groupStart.additionalInfo.insert(groupStart.additionalInfo.end(), boolInfo.data().begin(),
+                                   boolInfo.data().end());
+  PsdBuilder uMaskData;
+  uMaskData.i32(0);
+  uMaskData.i32(0);
+  uMaskData.i32(1);
+  uMaskData.i32(1);
+  uMaskData.u8(255);
+  uMaskData.u8(0);
+  uMaskData.u16(0);
+  groupStart.maskData = uMaskData.data();
+  groupStart.channels.push_back({-2, MakeRawChannel(std::array<uint8_t, 1>{128})});
+
+  const auto psd = BuildPsdWithLayers(
+      100, 100, 3, 8, 3,
+      {concealedText, boolRaster, clippedRect, groupEnd, groupChild, groupStart});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<rect x=\"0\" y=\"0\" width=\"0\" height=\"0\"/>"));
+  EXPECT_THAT(res->svg, HasSubstr("<g clip-path=\"url(#vmask-"));
+  EXPECT_THAT(res->svg, HasSubstr("<image mask=\"url(#bool-"));
+  EXPECT_THAT(res->svg, HasSubstr("mask=\"url(#umask-"));
+  VerifySvgRoundTrips(res->svg);
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import

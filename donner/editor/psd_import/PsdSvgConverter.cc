@@ -792,14 +792,15 @@ private:
     if (!dataUri) {
       return std::nullopt;
     }
-    std::string clipAttr;
+    std::string maskAttr;
     if (hasVector) {
-      const auto clipId = emitVectorMaskClip(baseLayer);
+      const auto vmask = emitVectorMaskRef(baseLayer);
       if (outputExceeded_) {
         return std::nullopt;
       }
-      if (clipId) {
-        clipAttr = " clip-path=\"url(#" + *clipId + ")\"";
+      if (vmask) {
+        maskAttr = vmask->isMask ? " mask=\"url(#" + vmask->id + ")\""
+                                 : " clip-path=\"url(#" + vmask->id + ")\"";
       }
     }
     const std::string maskId = nextDefId("mask");
@@ -809,7 +810,7 @@ private:
                "    <mask id=\"" + maskId +
                "\" mask-type=\"alpha\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"" +
                std::to_string(doc_.width) + "\" height=\"" + std::to_string(doc_.height) +
-               "\">\n      <image" + clipAttr + " x=\"" + std::to_string(img.left) + "\" y=\"" +
+               "\">\n      <image" + maskAttr + " x=\"" + std::to_string(img.left) + "\" y=\"" +
                std::to_string(img.top) + "\" width=\"" + std::to_string(img.width) +
                "\" height=\"" + std::to_string(img.height) + "\" href=\"" + *dataUri +
                "\"/>\n    </mask>\n")
@@ -861,9 +862,13 @@ private:
     if (HasCustomClippingAlpha(baseLayer)) {
       return emitPaintedShapeBaseMask(baseLayer, outIsAlphaMask);
     }
-    const std::string geom = buildGeometryElement(baseLayer, "", /*forClipPath=*/true);
+    std::string geom = buildGeometryElement(baseLayer, "", /*forClipPath=*/true);
     if (geom.empty()) {
-      return std::nullopt;
+      if (baseLayer.vectorMask && !baseLayer.vectorMask->disabled) {
+        geom = "<rect x=\"0\" y=\"0\" width=\"0\" height=\"0\"/>";
+      } else {
+        return std::nullopt;
+      }
     }
     const std::string clipId = nextDefId("clip");
     return appendDef("    <clipPath id=\"" + clipId + "\">\n      " + geom + "\n    </clipPath>\n")
@@ -943,16 +948,43 @@ private:
     return std::nullopt;
   }
 
+  struct VectorMaskRef {
+    std::string id;
+    bool isMask = false;
+  };
+
   std::optional<std::string> emitVectorMaskClip(const PsdLayer& layer) {
-    const std::string pathEl = buildVectorPathElement(layer, "", /*forClipPath=*/true);
-    if (pathEl.empty()) {
+    if (!layer.vectorMask || layer.vectorMask->disabled) {
       return std::nullopt;
+    }
+    std::string pathEl = buildVectorPathElement(layer, "", /*forClipPath=*/true);
+    if (pathEl.empty()) {
+      // INVARIANT: Enabled empty conceal-all mask must still clip rather than drop the mask.
+      pathEl = "<rect x=\"0\" y=\"0\" width=\"0\" height=\"0\"/>";
     }
     const std::string clipId = nextDefId("vmask");
     return appendDef("    <clipPath id=\"" + clipId + "\">\n      " + pathEl +
                      "\n    </clipPath>\n")
                ? std::make_optional(clipId)
                : std::nullopt;
+  }
+
+  std::optional<VectorMaskRef> emitVectorMaskRef(const PsdLayer& layer) {
+    if (!layer.vectorMask || layer.vectorMask->disabled) {
+      return std::nullopt;
+    }
+    if (HasBooleanSubpathOps(*layer.vectorMask)) {
+      const auto boolId = emitBooleanMaskDef(*layer.vectorMask);
+      if (!boolId) {
+        return std::nullopt;
+      }
+      return VectorMaskRef{*boolId, /*isMask=*/true};
+    }
+    const auto clipId = emitVectorMaskClip(layer);
+    if (!clipId) {
+      return std::nullopt;
+    }
+    return VectorMaskRef{*clipId, /*isMask=*/false};
   }
 
   bool emitFillPaintAttribute(const PsdLayer& layer, const LayerBounds& bounds,
@@ -1187,21 +1219,42 @@ private:
     return wrapTextWithDocumentMasks(layer, text, fontSizePx, attrs, indent);
   }
 
+  bool emitBooleanMaskedGroup(const LayerNode& node, std::string_view maskId, std::string attrs,
+                              size_t indent) {
+    const auto userMaskId = emitUserMaskDef(*node.layer);
+    if (outputExceeded_) {
+      return false;
+    }
+    attrs.append(" mask=\"url(#" + std::string(maskId) + ")\"");
+    const std::string pad(indent * 2, ' ');
+    if (userMaskId) {
+      return append(pad + "<g" + attrs + ">\n" + pad + "  <g mask=\"url(#" + *userMaskId +
+                    ")\">\n") &&
+             emitChildrenWithClipping(node.children, indent + 2) &&
+             append(pad + "  </g>\n" + pad + "</g>\n");
+    }
+    return append(pad + "<g" + attrs + ">\n") &&
+           emitChildrenWithClipping(node.children, indent + 1) && append(pad + "</g>\n");
+  }
+
   bool emitGroupNode(const LayerNode& node, size_t indent, bool omitOpacity) {
     std::string attrs;
     appendCommonAttrs(
         *node.layer,
         CommonAttrsOptions{.isGroup = true, .omitOpacity = omitOpacity, .omitBlend = omitOpacity},
         &attrs);
-    if (!appendUserMaskAttr(*node.layer, &attrs)) {
-      return false;
-    }
-    const auto clipId = emitVectorMaskClip(*node.layer);
+    const auto vmask = emitVectorMaskRef(*node.layer);
     if (outputExceeded_) {
       return false;
     }
-    if (clipId) {
-      attrs.append(" clip-path=\"url(#" + *clipId + ")\"");
+    if (vmask && vmask->isMask) {
+      return emitBooleanMaskedGroup(node, vmask->id, std::move(attrs), indent);
+    }
+    if (!appendUserMaskAttr(*node.layer, &attrs)) {
+      return false;
+    }
+    if (vmask) {
+      attrs.append(" clip-path=\"url(#" + vmask->id + ")\"");
     }
     const std::string pad(indent * 2, ' ');
     return append(pad + "<g" + attrs + ">\n") &&
@@ -1351,15 +1404,22 @@ private:
                            .omitBlend = omitOpacity,
                            .opacityScale = static_cast<double>(layer.fillOpacity) / 255.0},
         &attrs);
-    const auto clipId = emitVectorMaskClip(layer);
+    const auto vmask = emitVectorMaskRef(layer);
     if (outputExceeded_) {
       return false;
     }
-    if (clipId) {
-      attrs.append(" clip-path=\"url(#" + *clipId + ")\"");
-    }
     const PsdRasterImage& img = *layer.rasterImage;
     const std::string pad(indent * 2, ' ');
+    if (vmask && vmask->isMask) {
+      return append(pad + "<g" + attrs + " mask=\"url(#" + vmask->id + ")\">\n" + pad +
+                    "  <image x=\"" + std::to_string(img.left) + "\" y=\"" +
+                    std::to_string(img.top) + "\" width=\"" + std::to_string(img.width) +
+                    "\" height=\"" + std::to_string(img.height) + "\" href=\"" + *dataUri +
+                    "\"/>\n" + pad + "</g>\n");
+    }
+    if (vmask) {
+      attrs.append(" clip-path=\"url(#" + vmask->id + ")\"");
+    }
     return append(pad + "<image" + attrs + " x=\"" + std::to_string(img.left) + "\" y=\"" +
                   std::to_string(img.top) + "\" width=\"" + std::to_string(img.width) +
                   "\" height=\"" + std::to_string(img.height) + "\" href=\"" + *dataUri + "\"/>\n");
