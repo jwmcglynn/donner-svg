@@ -15159,12 +15159,57 @@ private:
   bool exhausted_ = false;
 };
 
-/// Returns the hit for the text of the layout run \p run.
-TextEngine::TextHit TextHitOfRun(const components::ComputedTextGeometryComponent& geometry,
-                                 std::size_t run) {
-  return {.source = geometry.sourceEntityByRun[run],
+/// Returns whether \p point is in a character of \p run, and not only in the spacing after one.
+/// @param engine Engine that laid out \p run. @param run Run with a cell at \p point.
+/// @param point Point in text-local space.
+bool IsInCharacterOfRun(const TextEngine& engine, const TextRun& run, const Vector2d& point) {
+  // INVARIANT: Cells on a stretched path do not have the spacing.
+  return run.stretchedTextPath ||
+         std::ranges::any_of(
+             run.glyphs, [&, extent = RunCellExtent(engine, run)](const TextGlyph& glyph) {
+               const auto [top, bottom] = extent;
+               return !GlyphHitCell(run, glyph, top, bottom).isEmpty() &&
+                      PointInGlyphCell(glyph, GlyphCell(run, glyph, top, bottom), point);
+             });
+}
+
+/// Returns the nearest of \p source and its ancestors in the text that has \p point in its object
+/// bounding box, or `entt::null`.
+Entity NearestObjectBoundsAt(EntityHandle textRoot, Entity source,
+                             const components::ComputedTextGeometryComponent& geometry,
+                             const Vector2d& point) {
+  // WORKAROUND: Vertical text has no object bounding box (#3863), so all of its spacing counts.
+  // Remove this when that issue is fixed.
+  if (!geometry.objectBoundsByEntity.contains(source)) {
+    return source;
+  }
+  for (Entity current = source; current != entt::null;
+       current = textRoot.registry()->get<donner::components::TreeComponent>(current).parent()) {
+    const auto bounds = geometry.objectBoundsByEntity.find(current);
+    if (bounds != geometry.objectBoundsByEntity.end() && bounds->second.contains(point)) {
+      return current;
+    }
+    if (current == textRoot.entity()) {
+      break;
+    }
+  }
+  return entt::null;
+}
+
+/// Returns the hit at \p point for the text of the layout run \p owner.
+/// @param engine Engine that laid out the text. @param textRoot Root of the text.
+/// @param geometry Geometry of the text. @param owner Index of the run that owns the characters.
+/// @param run Run with their glyphs. @param point Point in text-local space.
+TextEngine::TextHit TextHitOfRun(const TextEngine& engine, EntityHandle textRoot,
+                                 const components::ComputedTextGeometryComponent& geometry,
+                                 std::size_t owner, const TextRun& run, const Vector2d& point) {
+  const Entity source = geometry.sourceEntityByRun[owner];
+  return {.source = source,
           .pseudoStyle =
-              run < geometry.pseudoStyleByRun.size() ? geometry.pseudoStyleByRun[run] : nullptr};
+              owner < geometry.pseudoStyleByRun.size() ? geometry.pseudoStyleByRun[owner] : nullptr,
+          .boundsOwner = IsInCharacterOfRun(engine, run, point)
+                             ? source
+                             : NearestObjectBoundsAt(textRoot, source, geometry, point)};
 }
 
 /// Returns the bounds of each cell of the layout run \p run if it is on a stretched path.
@@ -15180,12 +15225,14 @@ std::span<const std::optional<Box2d>> StretchedCellBoundsOfRun(
 std::vector<TextEngine::TextHit> TextEngine::textSourcesAtPosition(
     EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext,
     std::size_t maximumWork) const {
+  const EntityHandle textRoot(registry_, findTextRootEntity(handle));
   std::vector<TextHit> result;
   components::ComputedTextGeometryComponent occurrence;
   if (styleContext != nullptr) {
     std::vector<TextRun> runs;
     occurrence = occurrenceGeometry(handle, *styleContext, /*retainOutlines=*/false, &runs);
     occurrence.runs = std::move(runs);
+    BuildTextObjectBoundsIndex(registry_, textRoot.entity(), occurrence);
   }
   const components::ComputedTextGeometryComponent& geometry =
       styleContext != nullptr ? occurrence : ensureComputedTextGeometryComponent(handle);
@@ -15206,11 +15253,11 @@ std::vector<TextEngine::TextHit> TextEngine::textSourcesAtPosition(
       sharedClusterOwner = SharedClusterOwnerAt(*this, run, parts, point);
     }
     if (sharedClusterOwner) {
-      result.push_back(TextHitOfRun(geometry, *sharedClusterOwner));
+      result.push_back(TextHitOfRun(*this, textRoot, geometry, *sharedClusterOwner, run, point));
     }
     if (sharedClusterOwner != i &&
         tester.runContainsPoint(run, StretchedCellBoundsOfRun(geometry, i), clusterEnd)) {
-      result.push_back(TextHitOfRun(geometry, i));
+      result.push_back(TextHitOfRun(*this, textRoot, geometry, i, run, point));
     }
     // INVARIANT: A cell that was not examined may cover the text below it, so an incomplete search
     // reports nothing further.

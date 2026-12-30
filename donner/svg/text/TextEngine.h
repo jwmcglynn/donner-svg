@@ -419,6 +419,10 @@ public:
     /// Style that a `::first-line` or `::first-letter` rule gives the characters, or null if they
     /// have the style of their element.
     std::shared_ptr<const PropertyRegistry> pseudoStyle;
+    /// The element to test for `pointer-events="bounding-box"`: \ref source if the point is in one
+    /// of its characters. In the spacing after one, it is the nearest of \ref source and its
+    /// ancestors with the point in its object bounding box, or null.
+    Entity boundsOwner = entt::null;
   };
 
   /// Return the elements whose own text has a character cell at a point, topmost first. A cell

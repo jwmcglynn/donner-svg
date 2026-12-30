@@ -4678,6 +4678,34 @@ bool TextBoundingBoxContains(Registry& registry, Entity entity, EntityHandle tex
                                         .transformPosition(point));
 }
 
+/// Get the element that \p textHit can hit, or `entt::null`. This is the element that owns the
+/// character. With `pointer-events="bounding-box"`, it can be an ancestor, because the spacing
+/// after the last character of an element is not in the bounding box of the element.
+/// @param registry Document registry. @param textHit Hit to look up.
+/// @param instanceStyles Style mapping of a rendered `<use>` instance; null for authored text.
+Entity ElementOfTextHit(Registry& registry, const TextEngine::TextHit& textHit,
+                        const TextStyleContext* instanceStyles) {
+  const auto rendered = [&](Entity source) {
+    return instanceStyles != nullptr && source != entt::null
+               ? instanceStyles->styleEntityFor(source)
+               : source;
+  };
+  const auto usesBoundingBox = [&](Entity element) {
+    ParseWarningSink sink = ParseWarningSink::Disabled();
+    return element != entt::null && StyleSystem()
+                                            .computeStyle(EntityHandle(registry, element), sink)
+                                            .properties()
+                                            ->pointerEvents.get()
+                                            .value() == PointerEvents::BoundingBox;
+  };
+  const Entity owner = rendered(textHit.source);
+  if (!usesBoundingBox(owner)) {
+    return owner;
+  }
+  const Entity boundsOwner = rendered(textHit.boundsOwner);
+  return usesBoundingBox(boundsOwner) ? boundsOwner : Entity(entt::null);
+}
+
 /// Find the topmost character cell at a point whose element receives pointer events there.
 /// @param registry Document registry. @param entity Rendered entity of the text.
 /// @param textRoot The authored `<text>`. @param point Point in document coordinates.
@@ -4712,7 +4740,7 @@ Entity FindTextContent(Registry& registry, Entity entity, EntityHandle textRoot,
            textRoot, entityFromDocumentTransform.transformPosition(point),
            instanceStyles ? &*instanceStyles : nullptr)) {
     const Entity content =
-        instanceStyles ? instanceStyles->styleEntityFor(textHit.source) : textHit.source;
+        ElementOfTextHit(registry, textHit, instanceStyles ? &*instanceStyles : nullptr);
     if (filter.accepts(content, textHit.pseudoStyle.get())) {
       return content;
     }
