@@ -196,6 +196,8 @@ INSTANTIATE_TEST_SUITE_P(
                                   "text-decoration", "underline", "text-decoration: underline;"},
                     ShorthandCase{"baseline-shift: 1px; alignment-baseline: middle",
                                   "vertical-align", "baseline", "vertical-align: baseline;"},
+                    ShorthandCase{"white-space-collapse: preserve; fill: red", "white-space",
+                                  "nowrap", "fill: red; white-space: nowrap;"},
                     ShorthandCase{"text-orientation: upright", "glyph-orientation-vertical", "auto",
                                   "glyph-orientation-vertical: auto;"}));
 
@@ -207,6 +209,9 @@ INSTANTIATE_TEST_SUITE_P(
                                   "10px", "font: 20px serif; font-size: 10px; fill: red;"},
                     ShorthandCase{"font: 20px serif; fill: red", "font-size", "10px",
                                   "font: 20px serif; fill: red; font-size: 10px;"},
+                    ShorthandCase{"white-space-collapse: collapse; white-space: pre",
+                                  "white-space-collapse", "discard",
+                                  "white-space: pre; white-space-collapse: discard;"},
                     ShorthandCase{"overflow-wrap: normal; word-wrap: normal", "overflow-wrap",
                                   "anywhere", "word-wrap: normal; overflow-wrap: anywhere;"}));
 
