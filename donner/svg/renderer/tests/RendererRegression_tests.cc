@@ -17066,6 +17066,70 @@ TEST_F(RendererRegressionTests, ConcurrentDocumentOverTheSnapshotLimitDrawsDirec
   }
 }
 
+/// Expects that \p content shows all of its text decorations when they are over the limit of a
+/// snapshot, as it does in a direct drawing.
+void ExpectDecorationsOverTheSnapshotLimitAreDrawn(std::string_view content, bool drawWithViewport,
+                                                   std::string_view label) {
+  SVGDocument document =
+      ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+               std::string(content) + "</svg>");
+  document.setCanvasSize(64, 64);
+  const auto draw = [&](ThreadingMode mode, std::size_t maximumDecorationBytes) {
+    document.setThreadingMode(mode);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    RendererDriver driver(*renderer);
+    driver.setMaximumSnapshotDecorationBytesForTesting(maximumDecorationBytes);
+    if (drawWithViewport) {
+      driver.draw(document, RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0},
+                  Transform2d::Translate(4.0, 8.0));
+    } else {
+      driver.draw(document);
+    }
+    return renderer->takeSnapshot();
+  };
+
+  constexpr std::size_t kOrdinaryLimit = RenderSnapshot::kMaximumCapturedDecorationBytes;
+  const RendererBitmap direct = draw(ThreadingMode::SingleThreaded, kOrdinaryLimit);
+  ExpectVisibleBitmap(direct, label);
+  // A snapshot within the limit has the same picture, so only the limit can change the next one.
+  editor::tests::CompareBitmapToBitmap(draw(ThreadingMode::ConcurrentDom, kOrdinaryLimit), direct,
+                                       std::string(label) + "_within_the_limit",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(draw(ThreadingMode::ConcurrentDom, 1u), direct,
+                                       std::string(label) + "_over_the_limit",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, UnderlineOverTheSnapshotLimitIsDrawn) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectDecorationsOverTheSnapshotLimitAreDrawn(
+      R"svg(<text x="4" y="32" font-size="32" fill="green"
+                  style="text-decoration: underline 8px blue">Hi</text>)svg",
+      /*drawWithViewport=*/false, "underline");
+}
+
+TEST_F(RendererRegressionTests, UnderlineOverTheSnapshotLimitIsDrawnWithAViewport) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectDecorationsOverTheSnapshotLimitAreDrawn(
+      R"svg(<text x="4" y="32" font-size="32" fill="green"
+                  style="text-decoration: underline 8px blue">Hi</text>)svg",
+      /*drawWithViewport=*/true, "underline_viewport");
+}
+
+/// The black underline of the mask hides a part of the rectangle.
+TEST_F(RendererRegressionTests, UnderlineOverTheSnapshotLimitHidesContentInAMask) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectDecorationsOverTheSnapshotLimitAreDrawn(
+      R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+              <rect width="64" height="64" fill="white"/>
+              <text x="4" y="32" font-size="32"
+                    style="text-decoration: underline 8px black">Hi</text>
+            </mask>
+            <rect width="64" height="64" fill="green" mask="url(#m)"/>)svg",
+      /*drawWithViewport=*/false, "underline_mask");
+}
+
 TEST_F(RendererRegressionTests, CssMaskTinySkiaRejectedCompositeLayerFailsClosed) {
   RendererTinySkia renderer;
   // Admit frame target + outer mask + bottom composite layer (3 surfaces), then reject the 2nd

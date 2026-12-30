@@ -69,6 +69,7 @@ donner_cc_library(
     visibility = [
         "//donner/base/encoding:__pkg__",
         "//donner/gpu:__subpackages__",
+        "//donner/lottie:__pkg__",
         "//donner/script:__pkg__",
         "//donner/svg/compositor:__pkg__",
         "//donner/svg/renderer/geode:__pkg__",
@@ -1976,6 +1977,16 @@ donner_cc_test(
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_image_io",
         "//donner/svg/renderer/geode:test_gpu_wait_limit",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "imgui_frame_starter_tests",
+    srcs = ["ImGuiFrameStarter_tests.cc"],
+    deps = [
+        "//donner/editor:imgui_headers",
+        "//donner/editor/gui:imgui_frame_starter",
         "@com_google_gtest//:gtest_main",
     ],
 )

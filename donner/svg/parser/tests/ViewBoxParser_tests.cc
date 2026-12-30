@@ -22,6 +22,14 @@ TEST(ViewBoxParser, Valid) {
   EXPECT_THAT(ViewBoxParser::Parse("0 0 0 0"), ParseResultIs(Box2d({0, 0}, {0, 0})));
 }
 
+TEST(ViewBoxParser, NumbersAreExact) {
+  const ParseResult<std::array<double, 4>> numbers = ViewBoxParser::ParseNumbers("0.1 0 0.2 1");
+  ASSERT_THAT(numbers, NoParseError());
+  EXPECT_THAT(numbers.result(), testing::ElementsAre(0.1, 0.0, 0.2, 1.0));
+  EXPECT_THAT(ViewBoxParser::ParseNumbers("0 0 -1 1"),
+              ParseErrorIs("Width and height should be positive"));
+}
+
 TEST(ViewBoxParser, Commas) {
   // One comma, with spaces -> OK.
   EXPECT_THAT(ViewBoxParser::Parse("0,0,1,1"), ParseResultIs(Box2d({0, 0}, {1, 1})));

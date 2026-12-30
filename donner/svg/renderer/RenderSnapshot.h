@@ -87,6 +87,10 @@ public:
   /// True when copied font bytes or identity/payload storage exceeded the capture budget.
   [[nodiscard]] bool fontPayloadLimitExceeded() const;
 
+  /// True when retained text decorations exceeded the capture budget. The texts of the snapshot do
+  /// not have the decorations that did not fit.
+  [[nodiscard]] bool decorationPayloadLimitExceeded() const;
+
   /// True when the recorded command stream exceeded \ref kMaximumCommandCount and failed closed.
   [[nodiscard]] bool commandLimitExceeded() const;
 
@@ -116,6 +120,8 @@ public:
    *
    * A snapshot over the command, image, text or filter limit has no commands and draws nothing.
    * Check \ref commandLimitExceeded, and draw the document directly instead.
+   * A snapshot over the limit for text decorations draws its texts without some of them. Check
+   * \ref decorationPayloadLimitExceeded.
    *
    * @param renderer Backend receiving the recorded commands.
    */
