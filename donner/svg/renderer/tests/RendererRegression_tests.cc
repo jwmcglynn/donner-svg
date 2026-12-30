@@ -16224,6 +16224,117 @@ TEST_F(RendererRegressionTests, NestedViewportsClipInsideTurnedMarkers) {
   EXPECT_THAT(PixelAt(slanted, 38, 30), test::RgbaEq(0, 0, 0, 0)) << "right of the viewport";
 }
 
+/// One path with 300 vertices, 20 to a row, and a 2x2 marker at each. A blue square follows it.
+/// @param markerAttributes Attributes of the marker besides its size.
+/// @param markerContent Content of the marker, in a viewport of 2x2.
+std::string DocumentWith300Markers(std::string_view markerAttributes,
+                                   std::string_view markerContent) {
+  std::string document =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>"
+      "<marker id='m' markerUnits='userSpaceOnUse' markerWidth='2' markerHeight='2' ";
+  document += std::string(markerAttributes) + ">" + std::string(markerContent) + "</marker>";
+  document +=
+      "<path fill='none' marker-start='url(#m)' marker-mid='url(#m)' "
+      "marker-end='url(#m)' d='";
+  for (int i = 0; i < 300; ++i) {
+    document += (i == 0 ? "M" : "L") + std::to_string(i % 20 * 3 + 2) + " " +
+                std::to_string(i / 20 * 3 + 2);
+  }
+  return document + "'/><rect x='56' y='56' width='8' height='8' fill='blue'/></svg>";
+}
+
+/// Each marker clips its content to its viewport, and a clip that has ended does not count
+/// against the clips after it.
+TEST_F(RendererRegressionTests, EveryClippedMarkerOfALongPathIsDrawn) {
+  // The content fits the viewport, so clipping it changes nothing.
+  constexpr std::string_view kFits = "<rect width='2' height='2' fill='red'/>";
+  const RendererBitmap unclipped =
+      RenderFullSvgDocument64(DocumentWith300Markers("overflow='visible'", kFits));
+  EXPECT_THAT(PixelAt(unclipped, 2, 2), test::RgbaEq(255, 0, 0, 255)) << "first marker";
+  EXPECT_THAT(PixelAt(unclipped, 59, 44), test::RgbaEq(255, 0, 0, 255)) << "last marker";
+  EXPECT_THAT(PixelAt(unclipped, 60, 60), test::RgbaEq(0, 0, 255, 255)) << "after the path";
+
+  editor::tests::CompareBitmapToBitmap(RenderFullSvgDocument64(DocumentWith300Markers("", kFits)),
+                                       unclipped, "clipped_markers_that_fit",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // The content is larger than the viewport, so each clip has to cut it, and only there.
+  constexpr std::string_view kLarger = "<rect x='-8' y='-8' width='32' height='32' fill='red'/>";
+  editor::tests::CompareBitmapToBitmap(RenderFullSvgDocument64(DocumentWith300Markers("", kLarger)),
+                                       unclipped, "clipped_markers_that_are_cut",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// The clip of a turned marker is not aligned with the pixels.
+TEST_F(RendererRegressionTests, EveryClippedMarkerOfALongPathIsDrawnWhenTurned) {
+  const RendererBitmap turned = RenderFullSvgDocument64(DocumentWith300Markers(
+      "orient='30' refX='1' refY='1'", "<rect x='-8' y='-8' width='32' height='32' fill='red'/>"));
+  for (int i = 0; i < 300; ++i) {
+    // The vertex is a pixel corner in the middle of the marker.
+    const int x = i % 20 * 3 + 2;
+    const int y = i / 20 * 3 + 2;
+    EXPECT_THAT(PixelAt(turned, x, y)[3], testing::Gt(128)) << "marker " << i;
+  }
+  EXPECT_THAT(PixelAt(turned, 60, 60), test::RgbaEq(0, 0, 255, 255)) << "after the path";
+}
+
+/// The same holds for the viewports of nested `<svg>` elements.
+TEST_F(RendererRegressionTests, EveryNestedViewportOfManyIsDrawn) {
+  std::string nested = "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>";
+  std::string plain = nested;
+  for (int i = 0; i < 300; ++i) {
+    const std::string place = " x='" + std::to_string(i % 20 * 3) + "' y='" +
+                              std::to_string(i / 20 * 3) + "' width='2' height='2'";
+    nested += "<svg" + place + "><rect width='9' height='9' fill='red'/></svg>";
+    plain += "<rect" + place + " fill='red'/>";
+  }
+  const RendererBitmap expected = RenderFullSvgDocument64(plain + "</svg>");
+  EXPECT_THAT(PixelAt(expected, 57, 42), test::RgbaEq(255, 0, 0, 255)) << "last viewport";
+  editor::tests::CompareBitmapToBitmap(RenderFullSvgDocument64(nested + "</svg>"), expected,
+                                       "many_nested_viewports",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// A small viewport after a large one shows its content only inside itself. The content is a
+/// circle, since a rectangle can be cut without the coverage of the clip.
+TEST_F(RendererRegressionTests, ASmallViewportAfterALargeOneClipsToItself) {
+  constexpr std::string_view kRoot =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>";
+  const RendererBitmap actual = RenderFullSvgDocument64(
+      std::string(kRoot) +
+      "<svg width='40' height='40'><circle r='200' fill='red'/></svg>"
+      "<svg x='48' y='48' width='8' height='8'><circle r='200' fill='blue'/></svg></svg>");
+  EXPECT_THAT(PixelAt(actual, 20, 20), test::RgbaEq(255, 0, 0, 255)) << "large viewport";
+  EXPECT_THAT(PixelAt(actual, 52, 52), test::RgbaEq(0, 0, 255, 255)) << "small viewport";
+  EXPECT_THAT(PixelAt(actual, 44, 44), test::RgbaEq(0, 0, 0, 0)) << "between the viewports";
+
+  const RendererBitmap expected =
+      RenderFullSvgDocument64(std::string(kRoot) +
+                              "<rect width='40' height='40' fill='red'/>"
+                              "<rect x='48' y='48' width='8' height='8' fill='blue'/></svg>");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "small_viewport_after_large_one",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// The same inside a turned viewport, which also cuts both of them.
+TEST_F(RendererRegressionTests, ASmallViewportAfterALargeOneClipsToItselfWhenTurned) {
+  // The outer viewport is a diamond around the center. The large viewport is its upper left part,
+  // the small one a strip near its lower right edge. Both are longer than the outer one.
+  const RendererBitmap turned = RenderFullSvgDocument64(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>"
+      "<g transform='rotate(45 32 32)'><svg x='12' y='12' width='40' height='40'>"
+      "<svg x='-10' y='-10' width='34' height='60'><circle r='200' fill='red'/></svg>"
+      "<svg x='30' y='16' width='20' height='8'><circle r='200' fill='blue'/></svg>"
+      "</svg></g></svg>");
+  EXPECT_THAT(PixelAt(turned, 26, 26), test::RgbaEq(255, 0, 0, 255)) << "large viewport";
+  EXPECT_THAT(PixelAt(turned, 38, 18), test::RgbaEq(255, 0, 0, 255)) << "its upper right part";
+  EXPECT_THAT(PixelAt(turned, 18, 38), test::RgbaEq(255, 0, 0, 255)) << "its lower left part";
+  EXPECT_THAT(PixelAt(turned, 41, 41), test::RgbaEq(0, 0, 255, 255)) << "small viewport";
+  EXPECT_THAT(PixelAt(turned, 36, 36), test::RgbaEq(0, 0, 0, 0)) << "between the viewports";
+  EXPECT_THAT(PixelAt(turned, 14, 14), test::RgbaEq(0, 0, 0, 0)) << "large one, outside the outer";
+  EXPECT_THAT(PixelAt(turned, 49, 49), test::RgbaEq(0, 0, 0, 0)) << "small one, outside the outer";
+}
+
 /// The viewport clips the content and the filter applies to the clipped result, so a blur reaches
 /// outside the viewport. The other effects apply after the filter.
 TEST_F(RendererRegressionTests, FiltersReachOutsideTheirNestedViewport) {
@@ -19563,6 +19674,15 @@ TEST_F(RendererRegressionTests, MaskWithARotatedBoxThatCannotBeDrawnDoesNotShowW
          const ImageResource black{{0, 0, 0, 255}, 1, 1};
          renderer.drawImage(black, ImageParams{.targetRect = box});
        }},
+      {"clip_rect",
+       [](RendererInterface& renderer, const Box2d& box) {
+         ResolvedClip clip;
+         clip.clipRect = box;
+         renderer.pushClip(clip);
+         renderer.setTransform(Transform2d());
+         renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+         renderer.popClip();
+       }},
   };
   const Box2d surface = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
   for (const CornerRotation& rotation : kCornerRotations) {
@@ -19919,6 +20039,73 @@ TEST_F(RendererRegressionTests, MaskWithAGroupPastTheSurfaceLimitHidesTheContent
     const RendererBitmap refused =
         DrawDirectlyOrThroughSnapshot(throughSnapshot, draw, /*maximumSurfaces=*/3u);
     ExpectImageOf(refused, "", "mask_with_a_group_past_the_surface_limit");
+  }
+}
+
+/// Draws a green rectangle behind a mask that \p drawMask adds to a white rectangle. \p refusals
+/// receives the number of losses before the frame ends.
+RendererBitmap DrawBehindMask(const std::function<void(RendererInterface&)>& drawMask,
+                              std::optional<std::size_t> maximumSurfaces, std::uint64_t& refusals) {
+  const Box2d surface = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  return DrawDirectlyOrThroughSnapshot(
+      false,
+      [&](RendererInterface& renderer) {
+        renderer.beginFrame(RenderViewport{.size = surface.size(), .devicePixelRatio = 1.0});
+        renderer.pushMask(std::nullopt, MaskType::Luminance);
+        renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+        renderer.drawRect(surface, StrokeParams{});
+        drawMask(renderer);
+        renderer.transitionMaskToContent();
+        renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+        renderer.drawRect(surface, StrokeParams{});
+        renderer.popMask();
+        refusals = renderer.cssMaskWorkBudget()->refusals;
+        renderer.endFrame();
+      },
+      maximumSurfaces);
+}
+
+/// Clips that follow each other in a mask are all drawn, whatever their number, so none of them
+/// counts as lost.
+TEST_F(RendererRegressionTests, MaskWithManyClipsInTurnLosesNothing) {
+  std::uint64_t refusals = 0;
+  const RendererBitmap actual = DrawBehindMask(
+      [](RendererInterface& renderer) {
+        renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+        for (std::size_t i = 0; i < 2u * RendererSurfaceBudget::kMaximumSurfaces; ++i) {
+          ResolvedClip clip;
+          clip.clipRect = Box2d::FromXYWH(32.0 + static_cast<double>(i % 32u), 0.0, 1.0, 64.0);
+          renderer.pushClip(clip);
+          renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+          renderer.popClip();
+        }
+      },
+      /*maximumSurfaces=*/{}, refusals);
+  EXPECT_THAT(refusals, testing::Eq(0u));
+  ExpectImageOf(actual, R"svg(<rect width="32" height="64" fill="#008000"/>)svg",
+                "mask_with_many_clips_in_turn");
+}
+
+/// A clip that gets no surface counts as one loss, and the mask hides its content.
+TEST_F(RendererRegressionTests, MaskWithAClipPastTheSurfaceLimitCountsItOnce) {
+  std::uint64_t refusals = 0;
+  // The frame, the mask, its content and the first clip take the four surfaces.
+  const RendererBitmap actual = DrawBehindMask(
+      [](RendererInterface& renderer) {
+        ResolvedClip clip;
+        clip.clipRect = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+        renderer.pushClip(clip);
+        renderer.pushClip(clip);
+        renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+        renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+        renderer.popClip();
+        renderer.popClip();
+      },
+      /*maximumSurfaces=*/4u, refusals);
+  ExpectImageOf(actual, "", "mask_with_a_clip_past_the_surface_limit");
+  if (ActiveRendererBackend() == RendererBackend::TinySkia) {
+    EXPECT_THAT(refusals, testing::Eq(1u))
+        << "The GPU backend clips to rectangles without surfaces";
   }
 }
 
