@@ -221,6 +221,7 @@
 #define JS_ReadObject2 donner_quickjs_JS_ReadObject2
 #define js_realloc donner_quickjs_js_realloc
 #define js_realloc_rt donner_quickjs_js_realloc_rt
+#define JS_RequestInterrupt donner_quickjs_JS_RequestInterrupt
 #define JS_ResetUncatchableError donner_quickjs_JS_ResetUncatchableError
 #define JS_ResolveModule donner_quickjs_JS_ResolveModule
 #define JS_RunGC donner_quickjs_JS_RunGC

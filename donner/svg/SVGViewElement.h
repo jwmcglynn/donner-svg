@@ -32,9 +32,12 @@ namespace donner::svg {
  * </svg>
  * ```
  *
- * An \ref xml_image that references a file with a fragment, such as `sprites.svg#left`, shows that
- * view of it, and \ref SVGDocument::setCurrentView selects a view of the document itself. The
- * `svgView()` and media fragment forms such as `#xywh=0,0,10,10` are not supported.
+ * An \ref xml_image that references a file with a fragment, such as `sprites.svg#left` or
+ * `sprites.svg#svgView(viewBox(0,0,16,16))`, shows that view of it, and
+ * \ref SVGDocument::setCurrentView selects a named `<view>` of the document itself.
+ * `#svgView(...)` supports `viewBox(...)`, `preserveAspectRatio(...)`, and `transform(...)`;
+ * removed parameters (`viewTarget`, `zoomAndPan`) and media fragments such as `#xywh=0,0,10,10`
+ * are not supported.
  *
  * | Attribute             | Default         | Description |
  * | ---------------------:| :-------------: | :---------- |

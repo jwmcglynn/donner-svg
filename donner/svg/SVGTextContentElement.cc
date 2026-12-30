@@ -300,7 +300,7 @@ Expected<void, DomError> SVGTextContentElement::selectSubString(std::size_t char
   return {};
 }
 
-void SVGTextContentElement::appendText(std::string_view text) {
+Expected<void, DomError> SVGTextContentElement::appendText(std::string_view text) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   const EntityHandle selectorHandle = unsafeEntityHandle();
@@ -311,9 +311,11 @@ void SVGTextContentElement::appendText(std::string_view text) {
     if (const auto* treeCtx =
             selectorHandle.registry()->ctx().find<donner::components::TreeMutationContext>();
         treeCtx != nullptr && treeCtx->hasObserver()) {
-      if (!details::ExecuteChangesAndAppendText(selectorHandle, {}, RcString(text))) {
+      Expected<void, DomError> result =
+          details::ExecuteChangesAndAppendText(selectorHandle, {}, RcString(text));
+      if (!result) {
         mutation.cancel();
-        return;
+        return result;
       }
       projectedByTreeMutation = true;
     } else {
@@ -347,6 +349,7 @@ void SVGTextContentElement::appendText(std::string_view text) {
       components::IsSelectorEmpty(*selectorHandle.registry(), selectorHandle.entity(), nullptr)) {
     components::TreeMutation::InvalidateTextContentStyles(selectorHandle);
   }
+  return {};
 }
 
 void SVGTextContentElement::advanceTextChunk() {

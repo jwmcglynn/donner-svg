@@ -105,8 +105,8 @@ JSValue DomObjects::wrap(JSContext* context, const svg::SVGElement& element) {
     // before it ends the engine.
     const std::size_t used = engine_->memoryUsed();
     const std::size_t limit = engine_->limits().memoryBytes;
-    collectAtBytes_ =
-        std::max(MinimumCollectBytes(limit), used + std::min(used, (limit - used) / 2));
+    const std::size_t left = limit - std::min(used, limit);
+    collectAtBytes_ = std::max(MinimumCollectBytes(limit), used + std::min(used, left / 2));
   }
   const JSValue object = JS_NewObjectClass(context, elementClass_);
   if (JS_IsException(object)) {

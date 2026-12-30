@@ -24,6 +24,7 @@ def _tiny_defaults_test_impl(ctx):
     asserts.true(env, TINY_DEFAULTS["text"])
     asserts.false(env, TINY_DEFAULTS["text_full"])
     asserts.false(env, TINY_DEFAULTS["filters"])
+    asserts.false(env, TINY_DEFAULTS["scripting"])
     asserts.equals(env, resolve_config([]).config.keys(), TINY_DEFAULTS.keys())
     return unittest.end(env)
 
