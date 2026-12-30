@@ -16,6 +16,7 @@
 #include "donner/script/ScriptEngine.h"
 #include "donner/script/ScriptEvents.h"
 #include "donner/script/ScriptTimers.h"
+#include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGElementRef.h"
@@ -80,8 +81,10 @@ public:
   /// The document, or `std::nullopt` if it was deleted.
   std::optional<svg::SVGDocument> document() const;
 
-  /// Set the prototype of the objects for elements. Takes ownership of \p prototype.
-  void setElementPrototype(JSContext* context, JSValue prototype);
+  /// Set the prototype of the objects for elements of a type. Takes ownership of \p prototype.
+  void setElementPrototype(svg::ElementType type, JSValue prototype) {
+    elementPrototypes_[static_cast<std::size_t>(type)] = prototype;
+  }
 
   /// Set the prototype of the objects for a view. Takes ownership of \p prototype.
   void setViewPrototype(JSContext* context, ElementView view, JSValue prototype);
@@ -323,6 +326,7 @@ private:
   ScriptEngine* engine_ = nullptr;
   std::size_t collectAtBytes_ = 0;  ///< Memory use at which \ref wrap calls \ref collect.
   JSClassID elementClass_ = 0;
+  std::array<JSValue, svg::kElementTypeCount> elementPrototypes_;  ///< By \ref svg::ElementType.
   std::array<JSClassID, kElementViewCount> viewClasses_ = {};
   JSValue documentObject_ = JS_UNDEFINED;
   JSValue functionConstructor_ = JS_UNDEFINED;

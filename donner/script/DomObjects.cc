@@ -35,7 +35,9 @@ std::size_t MeasureText(const svg::SVGDocument& document) {
 DomObjects::DomObjects(const svg::SVGDocument& document)
     : document_(document.handle()),
       nodeQuota_(document, &MeasureNodes, ScriptErrorType::NodeLimit),
-      textQuota_(document, &MeasureText, ScriptErrorType::WriteLimit) {}
+      textQuota_(document, &MeasureText, ScriptErrorType::WriteLimit) {
+  elementPrototypes_.fill(JS_UNDEFINED);
+}
 
 DomObjects::~DomObjects() {
   *link_ = nullptr;
@@ -87,10 +89,6 @@ std::optional<svg::SVGDocument> DomObjects::document() const {
   return svg::SVGDocument::CreateFromHandle(std::move(handle));
 }
 
-void DomObjects::setElementPrototype(JSContext* context, JSValue prototype) {
-  JS_SetClassProto(context, elementClass_, prototype);
-}
-
 void DomObjects::setViewPrototype(JSContext* context, ElementView view, JSValue prototype) {
   JS_SetClassProto(context, viewClasses_[static_cast<std::size_t>(view)], prototype);
 }
@@ -108,7 +106,8 @@ JSValue DomObjects::wrap(JSContext* context, const svg::SVGElement& element) {
     const std::size_t left = limit - std::min(used, limit);
     collectAtBytes_ = std::max(MinimumCollectBytes(limit), used + std::min(used, left / 2));
   }
-  const JSValue object = JS_NewObjectClass(context, elementClass_);
+  const JSValue object = JS_NewObjectProtoClass(
+      context, elementPrototypes_[static_cast<std::size_t>(element.type())], elementClass_);
   if (JS_IsException(object)) {
     return object;
   }

@@ -82,7 +82,23 @@ INSTANTIATE_TEST_SUITE_P(
         ExpressionCase{"Classes",
                        "[a instanceof SVGElement, a instanceof Element, a instanceof Node,"
                        " a instanceof EventTarget, a instanceof Document]",
-                       "true,true,true,true,false"}),
+                       "true,true,true,true,false"},
+        ExpressionCase{"ClassOfRect",
+                       "[b instanceof SVGRectElement, b instanceof SVGGeometryElement,"
+                       " b instanceof SVGGraphicsElement, b instanceof SVGPathElement]",
+                       "true,true,true,false"},
+        ExpressionCase{"ClassOfText",
+                       "[c instanceof SVGTextElement, c instanceof SVGTextPositioningElement,"
+                       " c instanceof SVGTextContentElement, c instanceof SVGGeometryElement]",
+                       "true,true,true,false"},
+        ExpressionCase{"ClassOfRoot", "document.documentElement.constructor.name", "SVGSVGElement"},
+        ExpressionCase{"ClassOfUnknownElement",
+                       "document.createElementNS(svg, 'none').constructor.name", "SVGElement"},
+        ExpressionCase{"ClassOfCopy", "b.cloneNode().constructor.name", "SVGRectElement"},
+        ExpressionCase{
+            "PropertyOfClass",
+            "(() => { SVGRectElement.prototype.kind = 'rect'; return [b.kind, a.kind]; })()",
+            "rect,"}),
     CaseName);
 
 INSTANTIATE_TEST_SUITE_P(

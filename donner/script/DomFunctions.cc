@@ -12,6 +12,7 @@
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/script/ClassBuilder.h"
 #include "donner/script/DomCall.h"
+#include "donner/script/DomElementClasses.h"
 #include "donner/script/DomEvents.h"
 #include "donner/script/DomStyle.h"
 #include "donner/script/ScriptTimers.h"
@@ -965,7 +966,8 @@ bool AddDomFunctions(JSContext* context) {
   objects.setFunctionConstructor(JS_GetPropertyStr(context, global, "Function"));
   JS_FreeValue(context, global);
   AddTimerFunctions(builder);
-  objects.setElementPrototype(context, svgElement);
+  AddElementClasses(builder, svgElement);
+  JS_FreeValue(context, svgElement);
   JS_FreeValue(context, document);
   JS_FreeValue(context, element);
   JS_FreeValue(context, node);

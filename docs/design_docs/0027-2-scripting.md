@@ -285,6 +285,11 @@ Bindings are plain C++ functions listed in one table per interface: name, getter
 and argument count. The table is written by hand. Donner's DOM already has the C++ methods, so most
 entries only convert arguments, and Donner's compilers do not all support C++26 reflection.
 
+The object of an element has the class that the specifications give it, such as `SVGPathElement`,
+with the shared classes above it, such as `SVGGeometryElement`. An element that Donner does not know
+is an `SVGElement`. `DomElementClasses.cc` has the table; it does not compile if an element type has
+no class.
+
 Every change goes through the public DOM (`setAttribute`, `insertBefore` and so on), exactly as if a
 C++ program had made it. Style, layout and source updates follow from that. A `DomError` becomes a
 JavaScript exception. A function that needs layout, such as `getBBox()`, brings the layout up to date
