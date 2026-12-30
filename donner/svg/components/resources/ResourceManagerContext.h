@@ -20,6 +20,7 @@
 #include "donner/base/VectorSet.h"
 #include "donner/css/FontFace.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/resources/LottieImage.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/core/ProcessingMode.h"
 #include "donner/svg/core/SvgViewSpec.h"
@@ -314,6 +315,25 @@ public:
   bool svgParseCallbackIsBuiltIn() const { return svgParseCallbackIsBuiltIn_; }
 
   /**
+   * Set the callback used to parse Lottie content (`.json` or `.lottie`) referenced by `<image>`
+   * elements. Injected to keep resource loading decoupled from the opt-in `//donner/lottie`
+   * library.
+   *
+   * @param callback Callback that parses raw Lottie bytes into a \ref LottieImageInstance.
+   */
+  void setLottieParseCallback(LottieParseCallback callback) {
+    lottieParseCallback_ = std::move(callback);
+    lottieParseCallbackIsBuiltIn_ = false;
+    cacheGeneration_ = NextCacheGeneration();
+  }
+
+  /// Mark the current Lottie parse callback as the library's own built-in parser.
+  void markLottieParseCallbackBuiltIn() { lottieParseCallbackIsBuiltIn_ = true; }
+
+  /// Whether the Lottie parse callback is the library's own parser.
+  bool lottieParseCallbackIsBuiltIn() const { return lottieParseCallbackIsBuiltIn_; }
+
+  /**
    * Load an external SVG document by URL, for use by `<use>` elements referencing external files.
    * The document is cached in the \\ref SubDocumentCache.
    *
@@ -534,6 +554,12 @@ private:
   /// Whether \ref svgParseCallback_ is the library's own parser. An application's callback must not
   /// run while the document is locked.
   bool svgParseCallbackIsBuiltIn_ = false;
+
+  /// Callback to parse Lottie content into immutable animation handles.
+  LottieParseCallback lottieParseCallback_;
+
+  /// Whether \ref lottieParseCallback_ is the library's own parser.
+  bool lottieParseCallbackIsBuiltIn_ = false;
 
   /// Remaining raw and decoded resource bytes available to this document.
   mutable size_t remainingResourceBytes_;
