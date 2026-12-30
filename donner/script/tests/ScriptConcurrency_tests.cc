@@ -122,6 +122,34 @@ TEST_F(ScriptConcurrencyTest, BothThreadsSendEvents) {
               Eq(std::nullopt));
 }
 
+/// Both threads move the focus, whose listeners are scripts, and one removes elements that have it.
+TEST_F(ScriptConcurrencyTest, BothThreadsMoveTheFocus) {
+  ASSERT_THAT(
+      bindings->engine().run(
+          {.code = "var changes = 0;"
+                   "for (const id of ['a', 'b']) {"
+                   "  const e = document.getElementById(id); e.setAttribute('tabindex', '0');"
+                   "  for (const type of ['focus', 'blur']) e.addEventListener(type, () => {"
+                   "    changes += type === 'focus' ? 1 : -1; e.id; }); }"}),
+      Eq(std::nullopt));
+  svg::SVGElement a = document->getElementById("a").value();
+  runTogether("document.getElementById('b').focus(); document.activeElement.blur();", [&] {
+    a.focus();
+    a.blur();
+  });
+  document->activeElement().blur();
+  EXPECT_THAT(bindings->engine().run({.code = "if (changes !== 0) throw new Error(changes)"}),
+              Eq(std::nullopt));
+
+  runTogether("document.getElementById('b').focus();", [&] {
+    a.remove();
+    EXPECT_TRUE(document->svgElement().appendChild(a).has_value());
+    a.focus();
+  });
+  document->svgElement().focus();
+  EXPECT_THAT(document->activeElement(), Eq(document->svgElement()));
+}
+
 /// One thread sends events to elements with listeners, and removes them, while the script creates,
 /// removes and frees such elements.
 TEST_F(ScriptConcurrencyTest, CppRemovesElementsWithListeners) {

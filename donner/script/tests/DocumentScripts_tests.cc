@@ -333,6 +333,16 @@ TEST_F(DocumentScriptsTest, EventAttributesRunBeforeOtherListeners) {
   EXPECT_THAT(document.takeScriptDiagnostics(), IsEmpty());
 }
 
+TEST_F(DocumentScriptsTest, ScriptOfTheDocumentMovesTheFocusToElementsWithEventAttributes) {
+  SVGDocument document = parse(WithLog(R"svg(
+    <rect id="a" tabindex="0" onfocus="log('focus a')" onblur="log('blur a')"/>
+    <a id="b" href="#a" onfocus="log('focus ' + document.activeElement.id)"/>
+    <script>document.getElementById('a').focus(); document.getElementById('b').focus();</script>)svg"));
+  EXPECT_THAT(warnings, IsEmpty());
+  EXPECT_THAT(Log(document), testing::Eq("focus a;blur a;focus b;"));
+  EXPECT_THAT(document.getElementById("b"), Optional(document.activeElement()));
+}
+
 TEST_F(DocumentScriptsTest, EventAttributesFollowChangesAndCopies) {
   SVGDocument document = parse(WithLog(R"svg(
     <rect id="a" onclick="log('old')"/>

@@ -86,6 +86,8 @@ error inside the engine itself.** See [Security](#security-and-privacy).
 - [x] Milestone 5: Events in scripts
   - [x] `addEventListener`, `dispatchEvent` and event objects: `script_dom_tests`
   - [x] Timers and animation frames: `script_dom_tests`
+  - [x] `focus()`, `blur()` and `activeElement`, which share the focus of the document with
+        `DonnerController`: `script_dom_tests`
 - [ ] Milestone 6: Running a document's scripts
   - [x] `DocumentScripts` runs `<script>` elements, and `SVGParser` starts it unless
         `Options::runScripts` is false: `document_scripts_tests`

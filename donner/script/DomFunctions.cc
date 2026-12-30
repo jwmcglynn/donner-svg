@@ -711,6 +711,24 @@ JSValue Remove(DomCall& call) {
   return JS_UNDEFINED;
 }
 
+JSValue Focus(DomCall& call) {
+  const std::optional<SVGElement> element = call.thisElement();
+  if (!element) {
+    return JS_EXCEPTION;
+  }
+  element->focus();
+  return JS_UNDEFINED;
+}
+
+JSValue Blur(DomCall& call) {
+  const std::optional<SVGElement> element = call.thisElement();
+  if (!element) {
+    return JS_EXCEPTION;
+  }
+  element->blur();
+  return JS_UNDEFINED;
+}
+
 JSValue GetClassList(DomCall& call) {
   return call.thisElement()
              ? call.objects().view(call.context(), call.self(), ElementView::ClassList)
@@ -836,6 +854,11 @@ JSValue DocumentElement(DomCall& call) {
              : JS_EXCEPTION;
 }
 
+JSValue ActiveElement(DomCall& call) {
+  return call.isThisDocument() ? call.result(std::make_optional(call.document().activeElement()))
+                               : JS_EXCEPTION;
+}
+
 JSValue GetElementById(DomCall& call) {
   const std::optional<std::string> id = call.isThisDocument() ? call.text(0) : std::nullopt;
   return id ? call.result(call.document().getElementById(*id)) : JS_EXCEPTION;
@@ -919,6 +942,8 @@ constexpr std::array kElementMembers = {
 constexpr std::array kSvgElementMembers = {
     Property<&GetFromElement<&OwnerSvgOf>>("ownerSVGElement"),
     Property<&GetFromElement<&ViewportOf>>("viewportElement"),
+    Method<&Blur, 0>("blur"),
+    Method<&Focus, 0>("focus"),
 };
 
 constexpr std::array kClassListMembers = {
@@ -932,6 +957,7 @@ constexpr std::array kDocumentMembers = {
     Property<&DocumentElement>("documentElement"),  Property<&DocumentElement>("rootElement"),
     Property<&DocumentNodeName>("nodeName"),        Property<&NodeType<9>>("nodeType"),
     Method<&CreateElementNS, 2>("createElementNS"), Method<&GetElementById, 1>("getElementById"),
+    Property<&ActiveElement>("activeElement"),
 };
 
 }  // namespace
