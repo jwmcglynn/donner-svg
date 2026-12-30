@@ -429,23 +429,6 @@ public:
 
 private:
   /**
-   * Test whether a single entity is hit by the given point, applying pointer-events rules.
-   *
-   * @param entity Entity to test
-   * @param point Point in world coordinates
-   * @param mode Hit eligibility policy.
-   * @param strokeTolerance Document-space distance outside the stroke that still hits it. Must be
-   *   finite and non-negative; any other value counts as zero.
-   * @param budget Outline work left for the hit test this call belongs to.
-   * @return true if the entity is hit
-   */
-  bool hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode, double strokeTolerance,
-                     StrokeHitBudget& budget);
-  /// Prepare metadata and a path borrowed only until the next document mutation.
-  bool prepareHitGeometry(Entity entity, HitGeometry& geometry, const Path*& path,
-                          HitTestMode mode = HitTestMode::SvgPointerEvents);
-
-  /**
    * Bring the computed components up to date without the full rebuild when the frame's dirty set
    * only moves content, changes its compositing, or retargets external `<use>` elements; see
    * \ref RetainedUpdatePlan.

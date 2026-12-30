@@ -81,11 +81,13 @@ struct ResolvedTextInstance {
  * Produced by the text engine for simple and full shaping backends.
  */
 struct TextGlyph {
-  int glyphIndex = 0;        ///< Glyph index (backend-specific: stbtt or HarfBuzz).
-  double xPosition = 0;      ///< Absolute X position for this glyph.
-  double yPosition = 0;      ///< Absolute Y baseline position.
-  double xAdvance = 0;       ///< Horizontal advance; staged paths use canonical local X.
-  double yAdvance = 0;       ///< Flat vertical advance; zero after text-path staging.
+  int glyphIndex = 0;    ///< Glyph index (backend-specific: stbtt or HarfBuzz).
+  double xPosition = 0;  ///< Absolute X position for this glyph.
+  double yPosition = 0;  ///< Absolute Y baseline position.
+  double xAdvance = 0;   ///< Horizontal advance; staged paths use canonical local X.
+  /// Flat vertical advance, negative when the line runs upward (`sideways-lr`); zero after
+  /// text-path staging.
+  double yAdvance = 0;
   double xKern = 0;          ///< Kerning adjustment applied before this glyph (for path layout).
   double rotateDegrees = 0;  ///< Per-glyph rotation in degrees.
   uint32_t cluster = 0;      ///< Byte offset into the span text for the glyph's source cluster.
@@ -127,6 +129,26 @@ struct TextGlyph {
   /// Full intrinsic vertical inline offset, including sideways shaping offsets when available.
   std::optional<double> verticalInlineOffset;
 };
+
+/**
+ * Turns a flat vertical glyph by a half turn about the origin of the text's coordinate system.
+ * This converts between a `sideways-rl` and a `sideways-lr` layout.
+ *
+ * @param glyph Glyph to turn.
+ * @param degrees Change in the glyph's rotation, 180 or -180.
+ */
+inline void TurnGlyphHalfway(TextGlyph& glyph, double degrees) {
+  // INVARIANT: Subtracting from zero keeps a zero positive, so zero compares and prints alike.
+  glyph.xPosition = 0.0 - glyph.xPosition;
+  glyph.yPosition = 0.0 - glyph.yPosition;
+  glyph.yAdvance = 0.0 - glyph.yAdvance;
+  glyph.verticalOriginOffset = 0.0 - glyph.verticalOriginOffset;
+  glyph.verticalCrossOffset = 0.0 - glyph.verticalCrossOffset;
+  if (glyph.verticalInlineOffset) {
+    glyph.verticalInlineOffset = 0.0 - *glyph.verticalInlineOffset;
+  }
+  glyph.rotateDegrees += degrees;
+}
 
 /**
  * A run of positioned glyphs laid out with one primary face. Clusters that face cannot render

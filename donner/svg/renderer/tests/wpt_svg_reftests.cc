@@ -89,10 +89,6 @@ private:
 /// still run, and fail once they are identical to it so that the entry is removed.
 const std::map<std::string_view, std::string_view>& KnownFailures() {
   static const std::map<std::string_view, std::string_view> kFailures = {
-      {"painting/reftests/marker-units-strokewidth-non-scaling-stroke",
-       "Bug: markers scale with a non-scaling stroke (#3342)"},
-      {"painting/reftests/marker-units-strokewidth-non-scaling-stroke-bounds",
-       "Bug: markers scale with a non-scaling stroke (#3342)"},
       {"painting/reftests/gradient-external-reference",
        "Not impl: paint servers and markers in other documents (#3374)"},
       {"painting/reftests/marker-data-uri-reference",

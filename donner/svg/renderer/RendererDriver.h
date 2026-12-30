@@ -725,9 +725,9 @@ private:
 
   /**
    * Render the pattern tiles \p instance paints with before its draw: those of its own fill and
-   * stroke, and, when \p drawsElement, those of its text spans' own patterns. When the element is
-   * not drawn the span pattern content is skipped instead, so the view stays in step with the
-   * instances and no span tile is left staged for a later draw.
+   * stroke, unless its content stages them, and, when \p drawsElement, those of its text spans' own
+   * patterns. When the element is not drawn the span pattern content is skipped instead, so the
+   * view stays in step with the instances and no span tile is left staged for a later draw.
    */
   void renderPaintPatterns(RenderingInstanceView& view, Registry& registry,
                            const components::RenderingInstanceComponent& instance,

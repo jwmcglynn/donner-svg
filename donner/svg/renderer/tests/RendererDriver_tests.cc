@@ -863,6 +863,23 @@ TEST_F(RendererDriverTest, FirstLetterPseudoDecorationUsesPseudoPaintAndFont) {
   driver.draw(document);
 }
 
+TEST_F(RendererDriverTest, FirstLetterBlinkAddsNoDecoration) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>text::first-letter { text-decoration: blink; }</style>
+    <text x="10" y="50">Abc</text>
+  )svg",
+                                      Vector2i(200, 100));
+
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillOnce([](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+        ASSERT_THAT(text.spans, testing::Not(testing::IsEmpty()));
+        EXPECT_THAT(text.spans[0].decorations, testing::IsNull());
+      });
+
+  driver.draw(document);
+}
+
 TEST_F(RendererDriverTest, FirstLineAndFirstLetterKeepSeparateDecorationOrigins) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
@@ -1510,6 +1527,51 @@ TEST_F(RendererDriverTest, TextStagesATileOnlyForASpansOwnPattern) {
     } else {
       EXPECT_GE(spansWithSlots, 1u);
     }
+    ::testing::Mock::VerifyAndClearExpectations(&renderer);
+  }
+}
+
+TEST_F(RendererDriverTest, UseContentStagesOneTileForEachShape) {
+  // A `<use>` paints nothing itself, so each shape in it stages the inherited pattern once. Only a
+  // filter on the `<use>` can read its paint.
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+    int tiles;
+  };
+  const std::array<Case, 6> cases = {{
+      {"no_use", R"svg(<rect width="8" height="8" fill="url(#pat)"/>)svg", 1},
+      {"shape", R"svg(<use href="#shape" fill="url(#pat)"/>)svg", 1},
+      {"group", R"svg(<use href="#group" fill="url(#pat)"/>)svg", 2},
+      {"nested", R"svg(<use href="#nested" fill="url(#pat)"/>)svg", 1},
+      {"fill_and_stroke", R"svg(<use href="#shape" fill="url(#pat)" stroke="url(#pat)"/>)svg", 2},
+      {"filter", R"svg(<use href="#shape" fill="url(#pat)" filter="url(#f)"/>)svg", 2},
+  }};
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.label);
+    SVGDocument document = makeDocument(std::string(R"svg(<defs>
+          <pattern id="pat" width="4" height="4" patternUnits="userSpaceOnUse">
+            <rect width="2" height="2" fill="red"/></pattern>
+          <filter id="f"><feOffset in="FillPaint"/></filter>
+          <rect id="shape" width="8" height="8"/>
+          <g id="group"><rect width="4" height="8"/><rect x="4" width="4" height="8"/></g>
+          <g id="nested"><use href="#shape"/></g>
+        </defs>)svg") + std::string(testCase.content),
+                                        Vector2i(8, 8));
+    int begun = 0;
+    int ended = 0;
+    EXPECT_CALL(renderer, beginPatternTile(_, _))
+        .WillRepeatedly([&](const Box2d&, const Transform2d&) {
+          ++begun;
+          return true;
+        });
+    EXPECT_CALL(renderer, endPatternTile(_, _))
+        .WillRepeatedly([&](bool, std::optional<std::uint64_t>) { ++ended; });
+
+    driver.draw(document);
+
+    EXPECT_EQ(begun, testCase.tiles);
+    EXPECT_EQ(ended, testCase.tiles);
     ::testing::Mock::VerifyAndClearExpectations(&renderer);
   }
 }

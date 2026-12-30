@@ -52,7 +52,12 @@ donner_cc_library(
 
 donner_cc_library(
     name = "text_backend",
-    hdrs = ["FontDataUtils.h"],
+    hdrs = [
+        "FontDataUtils.h",
+        "NonSpacing.h",
+        "OpenTypeBaseTable.h",
+        "VerticalOrientation.h",
+    ],
     visibility = ["//donner/svg:__subpackages__"],
     deps = [
         ":text_types",
@@ -327,6 +332,28 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "line_break",
+    srcs = ["LineBreak.cc"],
+    hdrs = [
+        "LineBreak.h",
+        "LineBreakProperties.h",
+    ],
+)
+
+donner_cc_library(
+    name = "soft_wrap_opportunities",
+    srcs = ["SoftWrapOpportunities.cc"],
+    hdrs = ["SoftWrapOpportunities.h"],
+    implementation_deps = [
+        ":grapheme_break",
+        ":line_break",
+        ":text_transform",
+        "//donner/base",
+    ],
+    deps = ["//donner/svg/components/text:components"],
+)
+
+donner_cc_library(
     name = "text_transform",
     srcs = ["TextTransform.cc"],
     hdrs = [
@@ -335,6 +362,27 @@ donner_cc_library(
     ],
     visibility = ["//donner/svg:__subpackages__"],
     deps = ["//donner/base"],
+)
+
+donner_cc_library(
+    name = "auto_wrap_positions",
+    srcs = ["AutoWrapPositions.cc"],
+    hdrs = ["AutoWrapPositions.h"],
+    deps = [
+        ":bidi_control",
+        "//donner/base",
+        "//donner/svg/components/text:components",
+    ],
+)
+
+donner_cc_library(
+    name = "visual_text_length",
+    srcs = ["VisualTextLength.cc"],
+    hdrs = ["VisualTextLength.h"],
+    deps = [
+        "//donner/base",
+        "//donner/svg/core",
+    ],
 )
 
 donner_cc_library(
@@ -370,16 +418,19 @@ donner_cc_library(
         "//donner/svg:__subpackages__",
     ],
     deps = [
+        ":auto_wrap_positions",
         ":bidi_types",
         ":bitmap_glyph_silhouette",
         ":grapheme_break",
         ":open_type_variations",
+        ":soft_wrap_opportunities",
         ":text_backend",
         ":text_backend_simple",
         ":text_engine_headers",
         ":text_layout_params",
         ":text_transform",
         ":text_types",
+        ":visual_text_length",
         "//donner/base",
         "//donner/base/xml/components",
         "//donner/svg/components:components_core",
@@ -433,6 +484,7 @@ donner_cc_library(
     deps = [
         ":bitmap_glyph_utils",
         ":cbdt_glyph",
+        ":grapheme_break",
         ":open_type_variations",
         ":sbix_glyph",
         ":text_backend",
@@ -456,6 +508,16 @@ donner_cc_fuzzer(
     name = "font_data_utils_fuzzer",
     srcs = ["tests/FontDataUtils_fuzzer.cc"],
     corpus = "tests/font_data_utils_corpus",
+    deps = [":text_backend"],
+)
+
+# Each seed is a whole `BASE` table, written by hand: every baseline tag in one `DFLT` script, the
+# three coordinate formats, script records without values, more tags than coordinates, and a table
+# that ends inside its last coordinate.
+donner_cc_fuzzer(
+    name = "open_type_base_table_fuzzer",
+    srcs = ["tests/OpenTypeBaseTable_fuzzer.cc"],
+    corpus = "tests/opentype_base_table_corpus",
     deps = [":text_backend"],
 )
 
@@ -632,6 +694,7 @@ donner_cc_test(
         ":text_engine",
         ":text_layout_params",
         ":text_types",
+        "//donner/base",
         "//donner/svg/components/text:components",
         "//donner/svg/core",
         "@com_google_gtest//:gtest_main",
@@ -653,6 +716,26 @@ donner_cc_test(
     data = ["tests/unicode/GraphemeBreakTest.txt"],
     deps = [
         ":grapheme_break",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "visual_text_length_tests",
+    srcs = ["tests/VisualTextLength_tests.cc"],
+    deps = [
+        ":visual_text_length",
+        "//donner/svg/core",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "line_break_tests",
+    srcs = ["tests/LineBreak_tests.cc"],
+    data = ["tests/unicode/LineBreakTest.txt"],
+    deps = [
+        ":line_break",
         "@com_google_gtest//:gtest_main",
     ],
 )
