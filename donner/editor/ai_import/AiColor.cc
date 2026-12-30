@@ -40,11 +40,13 @@ bool TryDoubleToInt64(double v, std::int64_t* out) {
   return true;
 }
 
-bool TryDoubleToUint32(double v, std::uint32_t* out) {
-  if (!std::isfinite(v) || v < 0.0 || v > 4294967295.0) {
+bool TryDoubleToInt32(double v, std::int32_t* out) {
+  if (!std::isfinite(v) || std::floor(v) != v ||
+      v < static_cast<double>(std::numeric_limits<std::int32_t>::min()) ||
+      v > static_cast<double>(std::numeric_limits<std::int32_t>::max())) {
     return false;
   }
-  *out = static_cast<std::uint32_t>(v);
+  *out = static_cast<std::int32_t>(v);
   return true;
 }
 
@@ -463,18 +465,24 @@ bool ExecPsNot(PsMachine* m) {
   if (a.isBool) {
     return m->pushBool(!a.flag);
   }
-  std::uint32_t au = 0u;
-  return TryDoubleToUint32(a.num, &au) && m->pushNum(static_cast<double>(~au));
+  std::int32_t ai = 0;
+  if (!TryDoubleToInt32(a.num, &ai)) {
+    return false;
+  }
+  return m->pushNum(
+      static_cast<double>(static_cast<std::int32_t>(~static_cast<std::uint32_t>(ai))));
 }
 
 bool ExecPsBinaryBitwise(std::string_view tok, const PsValue& a, const PsValue& b, PsMachine* m) {
-  std::uint32_t au = 0u;
-  std::uint32_t bu = 0u;
-  if (!TryDoubleToUint32(a.num, &au) || !TryDoubleToUint32(b.num, &bu)) {
+  std::int32_t ai = 0;
+  std::int32_t bi = 0;
+  if (!TryDoubleToInt32(a.num, &ai) || !TryDoubleToInt32(b.num, &bi)) {
     return false;
   }
+  const std::uint32_t au = static_cast<std::uint32_t>(ai);
+  const std::uint32_t bu = static_cast<std::uint32_t>(bi);
   const std::uint32_t r = tok == "and" ? (au & bu) : (tok == "or" ? (au | bu) : (au ^ bu));
-  return m->pushNum(static_cast<double>(r));
+  return m->pushNum(static_cast<double>(static_cast<std::int32_t>(r)));
 }
 
 bool ExecPsBitwiseOrLogic(std::string_view tok, PsMachine* m) {

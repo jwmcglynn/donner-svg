@@ -817,5 +817,54 @@ TEST(AiImportTest, GuardsLengthCyclesNegType2DashBudgetNoneSeparationAndNullCont
   EXPECT_EQ(dashRes.error().code, AiImportErrorCode::LimitExceeded);
 }
 
+TEST(AiImportTest, ResetsDeviceCmykToBlackAcceptsNullFilterAndUsesSignedPsBitwise) {
+  // /DeviceCMYK cs resets fill to [0 0 0 1] (black).
+  const std::string cmykPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("/Filter null", "1 0 0 rg /DeviceCMYK cs 0 0 10 10 re f\n"),
+  });
+  auto cmykRes = ConvertAiToSvg(ToBytes(cmykPdf));
+  ASSERT_TRUE(cmykRes.has_value()) << cmykRes.error();
+  EXPECT_THAT(cmykRes->svg, HasSubstr("fill=\"#000000\""));
+  EXPECT_THAT(cmykRes->svg, Not(HasSubstr("fill=\"#ffffff\"")));
+
+  // Indirect /Filter resolving to null also decodes as unfiltered.
+  const std::string nullFilterPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("/Filter 5 0 R", "0 0 10 10 re f\n"),
+      "null",
+  });
+  auto nullFilterRes = ConvertAiToSvg(ToBytes(nullFilterPdf));
+  ASSERT_TRUE(nullFilterRes.has_value()) << nullFilterRes.error();
+  EXPECT_THAT(nullFilterRes->svg, HasSubstr("M0 100 L10 100 L10 90 L0 90 Z"));
+
+  // Type 4 bitwise operators preserve signed 32-bit two's-complement semantics.
+  const std::string bitPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1]", "{ pop 0 not neg }"),
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1]", "{ pop -1 1 and }"),
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [-1 1]", "{ pop -1 0 xor }"),
+  });
+  const auto bitBytes = ToBytes(bitPdf);
+  auto bitDoc = PdfDocument::Parse(bitBytes);
+  ASSERT_TRUE(bitDoc.has_value()) << bitDoc.error();
+  const double in[1] = {0.5};
+  auto notFn = PdfFunction::Parse(*bitDoc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_TRUE(notFn.has_value()) << notFn.error();
+  EXPECT_DOUBLE_EQ(notFn->evaluate(in, bitDoc->limits())[0], 1.0);
+  auto andFn = PdfFunction::Parse(*bitDoc, PdfValue{.data = PdfRef{.objNum = 5u, .gen = 0u}});
+  ASSERT_TRUE(andFn.has_value()) << andFn.error();
+  EXPECT_DOUBLE_EQ(andFn->evaluate(in, bitDoc->limits())[0], 1.0);
+  auto xorFn = PdfFunction::Parse(*bitDoc, PdfValue{.data = PdfRef{.objNum = 6u, .gen = 0u}});
+  ASSERT_TRUE(xorFn.has_value()) << xorFn.error();
+  EXPECT_DOUBLE_EQ(xorFn->evaluate(in, bitDoc->limits())[0], -1.0);
+}
+
 }  // namespace
 }  // namespace donner::editor::ai_import

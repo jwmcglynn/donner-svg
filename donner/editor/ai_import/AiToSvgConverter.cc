@@ -548,11 +548,15 @@ void ApplyColorSpaceOp(const PdfDocument& doc, const PdfDict& resources, bool is
     warnings->push_back(AiImportWarning{cs.error().message});
     return;
   }
-  // SPEC: `cs`/`CS` reset the current color to the new space's initial value (1 for tint spaces).
+  // SPEC: `cs`/`CS` reset the color to its space's initial value: `[0 0 0 1]` for DeviceCMYK,
+  // `1` for Separation/DeviceN tint spaces, and `0` otherwise.
   const double initComp =
       (cs->kind == AiColorSpaceKind::Separation || cs->kind == AiColorSpaceKind::DeviceN) ? 1.0
                                                                                           : 0.0;
-  const std::vector<double> defaults(cs->componentCount, initComp);
+  std::vector<double> defaults(cs->componentCount, initComp);
+  if (cs->kind == AiColorSpaceKind::DeviceCMYK && defaults.size() == 4u) {
+    defaults[3] = 1.0;
+  }
   const RgbColor initialColor = EvaluateColor(*cs, defaults, limits);
   if (isFill) {
     state->fillColorSpace = std::move(*cs);

@@ -625,6 +625,9 @@ Expected<void, AiImportError> ParseFilterNameList(const PdfDocument& doc, const 
   if (!resolved) {
     return Unexpected(resolved.error());
   }
+  if (resolved->isNull()) {
+    return {};
+  }
   if (const std::string* name = resolved->asName()) {
     filters->push_back(StreamFilterSpec{.name = *name});
     return {};
