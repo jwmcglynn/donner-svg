@@ -169,6 +169,9 @@ void VisualTextLength::scaleCells(std::span<const size_t> members, double scale)
     const size_t index = members[position];
     Cell& cell = cells_[index];
     if (position > 0 && members[position - 1] + 1 == index) {
+      if (!sameBlock(index - 1, index)) {
+        cell.value.gapScale *= scale;
+      }
       cell.gap = gapBefore(index, /*inside=*/true).at(scale);
     }
     if (cell.block == kNoBlock) {
@@ -207,6 +210,7 @@ std::vector<VisualLengthCell> VisualTextLength::place() const {
   double end = cells_.empty() ? 0.0 : cells_.front().value.start;
   for (const Cell& cell : cells_) {
     VisualLengthCell placed = cell.value;
+    placed.addedGap = cell.fixedGap;
     if (!placed.absolute) {
       placed.start = end + cell.gap;
     }

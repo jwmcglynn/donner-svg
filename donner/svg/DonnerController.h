@@ -126,7 +126,8 @@ public:
 
   /// Capture current hit geometry and targets for interaction with the corresponding rendered
   /// frame. Targets resolve as for \ref findIntersecting, so they remain valid document elements
-  /// after later render-tree rebuilds.
+  /// after later render-tree rebuilds. Unlike \ref findIntersecting, a snapshot hits a `<text>` in
+  /// the whole box around its glyphs, by the properties of the `<text>` itself.
   /// @return A snapshot; check \ref HitTestSnapshot::complete for budget exhaustion.
   std::shared_ptr<const HitTestSnapshot> captureHitTest();
 
@@ -176,6 +177,11 @@ public:
    * mask and marker content is painted as part of the element that references it and is never
    * returned.
    *
+   * A `<text>` is hit where one of its characters is, spaces and the spacing after a character
+   * included. The `pointer-events`, `visibility` and paint of the element that owns the character
+   * decide, so a `<tspan>` can receive events in a `<text>` that does not. EditorSelection hits a
+   * visible text in the whole box around its glyphs.
+   *
    * @param point Position in document coordinates.
    * @param mode SVG event targeting by default; EditorSelection ignores pointer-events while
    * retaining visible painted geometry. Neither mode changes the document's properties.
@@ -207,10 +213,11 @@ public:
       double strokeTolerance = 0.0);
 
   /**
-   * Returns the inherited CSS cursor value for the topmost interactive element at a point.
-   * Relative cursor URLs (in `url()` and `image-set()`) are resolved against the declaring
-   * imported stylesheet URL and, when \ref SVGDocument::Settings::documentUrl is set, against the
-   * document base URL. An `image-set()` is returned with all its options, without choosing one.
+   * Returns the inherited CSS cursor value for the topmost interactive element at a point. Over
+   * text, this is the element that owns the character there, such as a `<tspan>`. Relative cursor
+   * URLs (in `url()` and `image-set()`) are resolved against the declaring imported stylesheet URL
+   * and, when \ref SVGDocument::Settings::documentUrl is set, against the document base URL. An
+   * `image-set()` is returned with all its options, without choosing one.
    *
    * @param point Position in document coordinates, as for \ref findIntersecting.
    * @return Ordered image candidates and keyword fallback, or `std::nullopt` when no element is
@@ -261,13 +268,13 @@ public:
    * Resolution follows the document-tree ancestor chain. Inside a hit `<text>` it starts at the
    * element that owns the character whose cell is under the point, so an inline `<a>` resolves over
    * its own text, spaces included, and wins over a link around the `<text>`. The cell spans the
-   * character's advance and the font's ascent and descent. A character whose element has
-   * `pointer-events="none"`, or whose value requires it to be visible or painted when it is not, is
-   * skipped, and so is one that a `clip-path` hides at the point. Points of the `<text>` that are
-   * on no such character, such as a gap made by `dx`, resolve to a link around the whole `<text>`,
-   * if any. The work per query for text on a path with `method="stretch"` is limited. If the search
-   * reaches the limit before it finds such a character, it ends, and the point resolves the same
-   * way. Whether the `<text>` is hit at all is decided as for \ref findIntersecting. For a `<use>`
+   * character's advance, the spacing after it, and the font's ascent and descent. A character whose
+   * element has `pointer-events="none"`, or whose value requires it to be visible or painted when
+   * it is not, is skipped, and so is one that a `clip-path` hides at the point. A point on no such
+   * character, such as in a gap made by `dx`, does not hit the `<text>`, except with
+   * `pointer-events="bounding-box"`, where it resolves to a link around the whole `<text>`, if any.
+   * The work per query for text on a path with `method="stretch"` is limited. If the search reaches
+   * the limit before it finds such a character, the `<text>` is not hit either. For a `<use>`
    * hit, the nearest link in the instantiated branch takes precedence over links wrapping the
    * `<use>`.
    *
