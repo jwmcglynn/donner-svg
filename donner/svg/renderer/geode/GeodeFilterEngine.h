@@ -14,8 +14,10 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <ostream>
 #include <span>
@@ -330,22 +332,22 @@ struct FilterExecutionMemory {
  */
 class GeodeFilterEngine {
 public:
+  /// Creates an engine without its programs. A filter builds each program it runs when it first
+  /// needs it, and \ref buildNextProgram builds them ahead of use.
   /// @param device The Geode context whose runtime device the engine records and submits through.
   /// @param verbose If true, emit one-shot warnings for unsupported primitives.
   explicit GeodeFilterEngine(GeodeDevice& device, bool verbose = false);
 
-  /// Selects the constructor that builds no program.
-  struct ProgramsBuiltLater {};
-
-  /// Creates an engine without its programs, for a caller that builds them one at a time. It must
-  /// not run a filter until \ref buildNextProgram has returned false.
-  /// @param device The Geode context whose runtime device the engine records and submits through.
-  /// @param verbose If true, emit one-shot warnings for unsupported primitives.
-  GeodeFilterEngine(GeodeDevice& device, bool verbose, ProgramsBuiltLater);
-
-  /// Builds the next missing program. A program the runtime refuses stays null.
-  /// @return False once the engine is complete.
+  /// Builds one program that does not exist yet, for an owner that has time before a filter needs
+  /// it. A program the runtime refuses stays null and is not built again.
+  /// @return True while programs are missing.
   bool buildNextProgram();
+
+  /// Builds every program that does not exist yet.
+  void buildAllPrograms();
+
+  /// Whether every program was built or refused, so no filter has to build one.
+  bool hasAllProgramsForTesting() const;
 
   ~GeodeFilterEngine();
 
@@ -485,6 +487,36 @@ public:
   FilterExecutionMemory lastExecutionMemory() const { return lastExecutionMemory_; }
 
 private:
+  /// The compute programs filters run.
+  enum class FilterProgram : uint8_t {
+    GaussianBlur,       //!< Gaussian and small box blur windows.
+    GaussianBlurLine,   //!< Running-sum box blur over whole lines.
+    Offset,             //!< feOffset.
+    ColorMatrix,        //!< feColorMatrix and SourceAlpha.
+    Flood,              //!< feFlood.
+    Merge,              //!< feMerge source-over step.
+    Composite,          //!< feComposite Porter-Duff and arithmetic operators.
+    Blend,              //!< feBlend.
+    Morphology,         //!< feMorphology.
+    ComponentTransfer,  //!< feComponentTransfer.
+    ConvolveMatrix,     //!< feConvolveMatrix.
+    Turbulence,         //!< feTurbulence.
+    DisplacementMap,    //!< feDisplacementMap.
+    DiffuseLighting,    //!< feDiffuseLighting.
+    SpecularLighting,   //!< feSpecularLighting.
+    DropShadow,         //!< feDropShadow composition.
+    Image,              //!< feImage placement.
+    Tile,               //!< feTile.
+    SubregionClip,      //!< Primitive subregion clip.
+    Resolve,            //!< Final resolve to the filter's output format.
+    ColorSpaceConvert,  //!< sRGB and linearRGB conversion.
+    Count,              //!< Number of programs, not a program.
+  };
+  static constexpr std::size_t kFilterProgramCount = static_cast<std::size_t>(FilterProgram::Count);
+
+  /// Builds \p id on \p runtime from its precompiled artifact.
+  static RuntimeComputeProgram BuildProgram(FilterProgram id, gpu::Device& runtime);
+
   friend struct FilterResourceArena;
   friend struct FilterGraphExecution;
   friend struct FilterNodeExecution;
@@ -783,69 +815,18 @@ private:
   /// Uploads the table that resolve and color-space conversion share.
   void createColorTransferTable();
 
+  /// Returns \p id, building it first when no filter needed it before. It has null handles when the
+  /// runtime refused it.
+  const RuntimeComputeProgram& program(FilterProgram id);
+
   GeodeDevice& device_;
 
-  /// Step \ref buildNextProgram runs next.
-  std::size_t nextProgram_ = 0;
+  /// Guards which entries of \ref programs_ exist. An entry does not change once it does.
+  mutable std::mutex programsMutex_;
+  /// One entry per \ref FilterProgram, empty until it is built.
+  std::array<std::optional<RuntimeComputeProgram>, kFilterProgramCount> programs_;
 
-  // Gaussian blur pipelines.
-  RuntimeComputeProgram blurProgram_;
-  RuntimeComputeProgram blurLineProgram_;
-
-  // feOffset pipeline, recorded through the GPU runtime.
-  RuntimeComputeProgram offsetProgram_;
-
-  // feColorMatrix pipeline, recorded through the GPU runtime.
-  RuntimeComputeProgram colorMatrixProgram_;
-
-  // feFlood pipeline, recorded through the GPU runtime.
-  RuntimeComputeProgram floodProgram_;
-
-  /// Source-over merge pipeline recorded through the GPU runtime.
-  RuntimeComputeProgram mergeProgram_;
-
-  /// Porter-Duff and arithmetic pipeline recorded through the GPU runtime.
-  RuntimeComputeProgram compositeProgram_;
-
-  // feBlend W3C blend-mode pipeline (two inputs + output + uniform).
-  RuntimeComputeProgram blendProgram_;
-
-  // feMorphology erode/dilate pipeline (input + output + uniform).
-  RuntimeComputeProgram morphologyProgram_;
-
-  // feComponentTransfer LUT pipeline (input + output + storage buffer).
-  RuntimeComputeProgram componentTransferProgram_;
-
-  /// Matrix-convolution pipeline recorded through the GPU runtime.
-  RuntimeComputeProgram convolveMatrixProgram_;
-
-  // feTurbulence noise pipeline (output + parameter and table storage buffers).
-  RuntimeComputeProgram turbulenceProgram_;
-
-  // feDisplacementMap pipeline (two inputs + output + uniform).
-  RuntimeComputeProgram displacementMapProgram_;
-
-  // feDiffuseLighting pipeline (input + output + storage buffer).
-  RuntimeComputeProgram diffuseLightingProgram_;
-
-  // feSpecularLighting pipeline (input + output + storage buffer).
-  RuntimeComputeProgram specularLightingProgram_;
-
-  // feDropShadow compose pipeline (two inputs + output + uniform).
-  RuntimeComputeProgram dropShadowProgram_;
-
-  // feImage placement pipeline (input texture + output + uniform).
-  RuntimeComputeProgram imageProgram_;
-
-  // feTile wraparound pipeline (input + output + uniform).
-  RuntimeComputeProgram tileProgram_;
-
-  // Per-primitive subregion clipping pipeline, recorded through the GPU runtime.
-  RuntimeComputeProgram subregionClipProgram_;
-  RuntimeComputeProgram filterResolveProgram_;
-
-  // sRGB to linear color space conversion pipeline, recorded through the GPU runtime.
-  RuntimeComputeProgram colorSpaceConvertProgram_;
+  /// Transfer samples that resolve and color-space conversion read.
   gpu::Buffer colorTransferTable_;
 
   bool verbose_ = false;

@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -68,13 +69,25 @@ std::shared_ptr<const EventListener> TakeEventListener(Registry& registry, Entit
 bool HasEventListener(const Registry& registry, Entity target, ListenerHandle handle);
 
 /**
- * Whether \p target has a listener for an event.
+ * Whether \p target has a listener or an event attribute for an event.
  *
  * @param registry Registry of the document.
  * @param target Element, or null for the document.
  * @param type Name of the event.
  */
 bool HasEventListener(const Registry& registry, Entity target, std::string_view type);
+
+/**
+ * Get the text of the event attribute for an event, such as `onclick` for `click`. Only documents
+ * that run scripts have event attributes.
+ *
+ * @param registry Registry of the document.
+ * @param target Element, or null for the document.
+ * @param type Name of the event.
+ * @return The text, or `std::nullopt` if there is no such attribute.
+ */
+std::optional<RcString> FindEventAttribute(const Registry& registry, Entity target,
+                                           std::string_view type);
 
 /**
  * Get the listeners of \p target for one part of a dispatch.
@@ -89,7 +102,8 @@ std::vector<std::shared_ptr<const EventListener>> FindEventListeners(const Regis
                                                                      std::string_view type,
                                                                      bool capture);
 
-/// Return whether the document or one of its elements has, or had, an event listener.
+/// Return whether the document or one of its elements may have an event listener. It may also be an
+/// attribute of an element, if the document has scripts.
 bool HasEventListeners(const Registry& registry);
 
 /**

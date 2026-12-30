@@ -4541,9 +4541,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     clipMaskViews.clear();
   }
 
-  /// The device's shared GPU filter-graph executor. The first call on a device compiles every
-  /// filter program, so only code that is about to plan or run a filter may call this; cache
-  /// upkeep uses \ref geode::GeodeDevice::filterEngineIfBuilt.
+  /// The device's shared GPU filter-graph executor. The first call on a device creates it, so only
+  /// code that is about to plan or run a filter may call this; cache upkeep uses
+  /// \ref geode::GeodeDevice::filterEngineIfBuilt.
   geode::GeodeFilterEngine& filterEngine() const { return device->filterEngine(); }
 
   /// State for an in-progress `<mask>` element. Two offscreen

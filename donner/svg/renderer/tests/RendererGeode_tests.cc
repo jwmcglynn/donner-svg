@@ -1962,10 +1962,10 @@ RendererBitmap RenderOnFreshDevice(const std::string& source, uint32_t maximumTi
   return renderer.takeSnapshot();
 }
 
-// Compiling every filter program is expensive, so a device pays for it only when a filter runs.
-// Renderers, frames, and texture releases on a device that never filtered leave the engine unbuilt;
-// the first filter builds it, in the middle of its frame, and draws what it would have drawn on a
-// device whose engine existed from the start.
+// Compiling a filter program is expensive, so a device pays for one only when a filter runs it.
+// Renderers, frames, and texture releases on a device that never filtered create no engine; the
+// first filter builds the programs it runs, in the middle of its frame, and draws what it would
+// have drawn on a device that had every program from the start.
 TEST_F(RendererGeodeTest, OnlyAFilterBuildsTheFilterEngine) {
   const std::string filtered = FilteredShapesSvg(R"(<feGaussianBlur stdDeviation="2" result="b"/>
       <feColorMatrix in="SourceGraphic" type="hueRotate" values="90"/>
@@ -1996,10 +1996,12 @@ TEST_F(RendererGeodeTest, OnlyAFilterBuildsTheFilterEngine) {
   EXPECT_EQ(device->filterEngineIfBuilt(), nullptr) << "destroying pooled textures";
 
   renderer.draw(*document);
-  EXPECT_NE(device->filterEngineIfBuilt(), nullptr) << "drawing a filter";
+  ASSERT_NE(device->filterEngineIfBuilt(), nullptr) << "drawing a filter";
+  EXPECT_FALSE(device->filterEngineIfBuilt()->hasAllProgramsForTesting())
+      << "the filter must not build programs it does not run";
   EXPECT_THAT(renderer.resourceStats().filterExecutions, testing::Gt(0u));
 
-  (void)referenceDevice->filterEngine();
+  referenceDevice->filterEngine().buildAllPrograms();
   RendererGeode reference(referenceDevice);
   reference.draw(*plain);
   reference.draw(*referenceDocument);
