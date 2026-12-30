@@ -148,6 +148,7 @@ private:
   void append(const PaintOrder& value) { appendMembers<1>(value); }
   void append(const TextDecorationThickness& value) { appendMembers<2>(value); }
   void append(const Cursor& value) { appendMembers<2>(value); }
+  void append(const SupportedColorSchemes& value) { appendMembers<2>(value); }
   void append(const CursorImage& value) { appendMembers<3>(value); }
   void append(const CursorImageSetOption& value) { appendMembers<3>(value); }
   void append(const FilterEffect& value) { appendMembers<1>(value); }

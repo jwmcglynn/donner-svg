@@ -63,6 +63,7 @@ cc_library(
         "ProcessingMode.h",
         "ShapeRendering.h",
         "Stroke.h",
+        "SupportedColorSchemes.h",
         "SvgViewSpec.h",
         "TextAnchor.h",
         "TextDecoration.h",
