@@ -437,7 +437,8 @@ void PublishSampleThumbnailStats(int requested, int started, int completed, int 
 void PublishInteractionStats(int selectedCount, int pendingClick, int workerBusy, int dragging,
                              int dragHasVisualChange, double pointerX, double pointerY,
                              int eyedropperArmed, int eyedropperReady, int eyedropperUnavailable,
-                             bool renderRequestPending, bool viewportSettlePending) {
+                             bool renderRequestPending, bool viewportSettlePending,
+                             bool popupOpen) {
   // INVARIANT: Publish the applied pointer in CSS pixels. A probe that observes only the DOM
   // move may click before its queued coordinates reach the app thread and hit an old position.
   // clang-format off
@@ -456,10 +457,12 @@ void PublishInteractionStats(int selectedCount, int pendingClick, int workerBusy
           'eyedropperUnavailable' : !!$9,
           'renderRequestPending' : !!$10,
           'viewportSettlePending' : !!$11,
+          'popupOpen' : !!$12,
         });
       },
       selectedCount, pendingClick, workerBusy, dragging, dragHasVisualChange, pointerX, pointerY,
-      eyedropperArmed, eyedropperReady, eyedropperUnavailable, renderRequestPending, viewportSettlePending);
+      eyedropperArmed, eyedropperReady, eyedropperUnavailable, renderRequestPending, viewportSettlePending,
+      popupOpen);
   // clang-format on
 }
 
@@ -4052,7 +4055,8 @@ void EditorShell::recordFrameTelemetry(
         renderCoordinator_.documentPixelCaptureFor(app_, interactionController_.viewport()) !=
             nullptr,
         renderCoordinator_.documentPixelCaptureUnavailable(), hasPendingRenderWorkForIdleStats(),
-        renderCoordinator_.hasPendingViewportSettle());
+        renderCoordinator_.hasPendingViewportSettle(),
+        ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
   }
   publishEyedropperTestStateIfEnabled();
   {
@@ -4511,6 +4515,12 @@ bool XrayPointerMoved(const Vector2d& start, const Vector2d& current, double pix
   }
   const double threshold = kXrayDragThresholdScreenPx / pixelsPerDocUnit;
   return (current - start).lengthSquared() >= threshold * threshold;
+}
+
+double AdvanceXrayHold(double heldSeconds, float previousDownSeconds, float downSeconds) {
+  const double sinceLastFrame = downSeconds - std::max(0.0f, previousDownSeconds);
+  const double held = heldSeconds + std::min(sinceLastFrame, kXrayHoldMaxFrameSeconds);
+  return std::clamp(held, 0.0, std::max(0.0, static_cast<double>(downSeconds)));
 }
 
 }  // namespace internal
