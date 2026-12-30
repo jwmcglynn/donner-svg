@@ -315,6 +315,23 @@ TEST(Url, RefusesTextThatIsTooLong) {
   }
 }
 
+/// Without its tabs, the value would be short enough.
+TEST(Url, SettersRefuseValuesThatAreTooLong) {
+  const std::string tabs(Url::kMaximumSize, '\t');
+  std::optional<Url> url = Url::Parse("http://u:p@h:1/a?q#f");
+  ASSERT_TRUE(url);
+  EXPECT_TRUE(url->setProtocol(tabs + "ftp"));
+  EXPECT_TRUE(url->setPort(tabs + '2'));
+  for (const auto setter :
+       {&Url::setHost, &Url::setHostname, &Url::setPathname, &Url::setSearch, &Url::setHash}) {
+    EXPECT_TRUE(((*url).*setter)(tabs + 'z'));
+  }
+  EXPECT_EQ(url->href(), "http://u:p@h:1/a?q#f");
+
+  EXPECT_TRUE(url->setHash(tabs.substr(1) + 'z'));
+  EXPECT_EQ(url->hash(), "#z");
+}
+
 }  // namespace
 
 }  // namespace donner::parser

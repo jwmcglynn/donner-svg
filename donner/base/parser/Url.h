@@ -74,8 +74,9 @@ public:
 
   /// @name Setters
   /// Set one part, as the setter of the same name of the `URL` class does for scripts. A value that
-  /// is not valid, that does not fit the scheme, or that makes the URL longer than \ref
-  /// kMaximumSize changes nothing. They return false if the URL cannot have this part at all.
+  /// is not valid, that does not fit the scheme, that is longer than \ref kMaximumSize, or that
+  /// makes the URL longer than that changes nothing. They return false if the URL cannot have this
+  /// part at all.
   /// @{
 
   /// Set the scheme. Everything from a colon on is ignored.
@@ -141,8 +142,9 @@ private:
   bool setHostFrom(std::string_view value, HostSource source);
   void setQuery(std::string_view text);
 
-  /// Call \p change with this URL, and undo it if the URL gets too long.
-  void changeWithinLimit(const auto& change);
+  /// Call \p change, which sets a part to \p value, with this URL. Undo it if the URL gets too
+  /// long, and do nothing if \p value alone is.
+  void changeWithinLimit(std::string_view value, const auto& change);
 
   std::string scheme_;                   ///< Scheme without the colon.
   std::string username_;                 ///< User name, or empty.

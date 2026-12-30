@@ -722,7 +722,10 @@ void Url::setQuery(std::string_view text) {
   query_ = Encode(text, isSpecial() ? kSpecialQueryEncodeSet : kUrlQueryEncodeSet);
 }
 
-void Url::changeWithinLimit(const auto& change) {
+void Url::changeWithinLimit(std::string_view value, const auto& change) {
+  if (value.size() > kMaximumSize) {
+    return;
+  }
   Url previous = *this;
   change(*this);
   if (size() > kMaximumSize) {
@@ -732,6 +735,9 @@ void Url::changeWithinLimit(const auto& change) {
 
 // SPEC: https://url.spec.whatwg.org/#scheme-state with a state override.
 bool Url::setProtocol(std::string_view value) {
+  if (value.size() > kMaximumSize) {
+    return true;
+  }
   const std::string text = RemoveTabsAndNewlines(value) + ':';
   std::string_view rest = text;
   const std::optional<std::string_view> authored = SplitUrlScheme(rest);
@@ -744,7 +750,7 @@ bool Url::setProtocol(std::string_view value) {
       (isFile() && hostname().empty())) {
     return true;
   }
-  changeWithinLimit([&](Url& url) {
+  changeWithinLimit(value, [&](Url& url) {
     url.scheme_ = scheme;
     if (url.port_ && special != nullptr && special->defaultPort == url.port_) {
       url.port_ = std::nullopt;
@@ -757,7 +763,8 @@ bool Url::setUsername(std::string_view value) {
   if (!canHaveCredentialsOrPort()) {
     return false;
   }
-  changeWithinLimit([value](Url& url) { url.username_ = Encode(value, kUserInfoEncodeSet); });
+  changeWithinLimit(value,
+                    [value](Url& url) { url.username_ = Encode(value, kUserInfoEncodeSet); });
   return true;
 }
 
@@ -765,7 +772,8 @@ bool Url::setPassword(std::string_view value) {
   if (!canHaveCredentialsOrPort()) {
     return false;
   }
-  changeWithinLimit([value](Url& url) { url.password_ = Encode(value, kUserInfoEncodeSet); });
+  changeWithinLimit(value,
+                    [value](Url& url) { url.password_ = Encode(value, kUserInfoEncodeSet); });
   return true;
 }
 
@@ -781,11 +789,11 @@ bool Url::setHostFrom(std::string_view value, HostSource source) {
   if (hasOpaquePath_) {
     return false;
   }
-  const std::string text = RemoveTabsAndNewlines(value);
-  std::string_view host = text;
-  host = host.substr(0, host.find_first_of("?#"));
-  host = takeSegment(host);
-  changeWithinLimit([&](Url& url) {
+  changeWithinLimit(value, [value, source](Url& url) {
+    const std::string text = RemoveTabsAndNewlines(value);
+    std::string_view host = text;
+    host = host.substr(0, host.find_first_of("?#"));
+    host = url.takeSegment(host);
     // SPEC: https://url.spec.whatwg.org/#host-state: the host stays if only the port is not valid.
     (void)(url.isFile() ? url.setFileHost(host) : url.setHostAndPort(host, source));
   });
@@ -800,6 +808,9 @@ bool Url::setPort(std::string_view value) {
     port_ = std::nullopt;
     return true;
   }
+  if (value.size() > kMaximumSize) {
+    return true;
+  }
   const std::string text = RemoveTabsAndNewlines(value);
   if (const std::string_view digits = LeadingDigits(text); !digits.empty()) {
     (void)setPortFromDigits(digits);
@@ -811,7 +822,7 @@ bool Url::setPathname(std::string_view value) {
   if (hasOpaquePath_) {
     return false;
   }
-  changeWithinLimit([value](Url& url) {
+  changeWithinLimit(value, [value](Url& url) {
     url.path_.clear();
     url.setPathAfterAuthority(RemoveTabsAndNewlines(value));
     if (url.path_.empty() && !url.host_) {
@@ -824,7 +835,7 @@ bool Url::setPathname(std::string_view value) {
 }
 
 bool Url::setSearch(std::string_view value) {
-  changeWithinLimit([value](Url& url) {
+  changeWithinLimit(value, [value](Url& url) {
     if (value.empty()) {
       url.query_ = std::nullopt;
     } else {
@@ -835,7 +846,7 @@ bool Url::setSearch(std::string_view value) {
 }
 
 bool Url::setHash(std::string_view value) {
-  changeWithinLimit([value](Url& url) {
+  changeWithinLimit(value, [value](Url& url) {
     if (value.empty()) {
       url.fragment_ = std::nullopt;
     } else {
