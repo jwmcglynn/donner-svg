@@ -424,7 +424,7 @@ public:
     /// have the style of their element.
     std::shared_ptr<const PropertyRegistry> pseudoStyle;
     /// Whether the point is only in the spacing after a character, which is not always in the
-    /// object bounding box of \ref source. False if \ref source has no box.
+    /// object bounding box of \ref source.
     bool onlyInSpacing = false;
     std::size_t run = 0;  ///< Layout run of the characters. A later run is painted above it.
   };

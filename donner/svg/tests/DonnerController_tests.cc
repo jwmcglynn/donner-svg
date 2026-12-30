@@ -17,6 +17,7 @@
 #include "donner/base/MathUtils.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -1025,10 +1026,17 @@ TEST_F(DonnerControllerTest, InlineLinkInVerticalText) {
                                     R"svg(">HHH<a id="link" href="#x">HHH</a>HHH</text>
       </svg>)svg");
     DonnerController controller(document);
-    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#link", 0)), Optional(Eq("link")));
-    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#link", 2)), Optional(Eq("link")));
-    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#t", 1)), Eq(std::nullopt));
-    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#t", 7)), Eq(std::nullopt));
+    // The line passes through every cell, so the middle of a character's advance is in its cell.
+    const auto characterCenter = [&document](std::string_view selector, std::size_t charnum) {
+      const auto text = document.querySelector(selector)->cast<SVGTextContentElement>();
+      return (ValueOrTestFailure(text.getStartPositionOfChar(charnum)) +
+              ValueOrTestFailure(text.getEndPositionOfChar(charnum))) *
+             0.5;
+    };
+    EXPECT_THAT(LinkIdAt(controller, characterCenter("#link", 0)), Optional(Eq("link")));
+    EXPECT_THAT(LinkIdAt(controller, characterCenter("#link", 2)), Optional(Eq("link")));
+    EXPECT_THAT(LinkIdAt(controller, characterCenter("#t", 1)), Eq(std::nullopt));
+    EXPECT_THAT(LinkIdAt(controller, characterCenter("#t", 7)), Eq(std::nullopt));
   }
 }
 
@@ -1723,7 +1731,8 @@ TEST_F(DonnerControllerTest, EveryLineOfALongTextIsHit) {
   }
 }
 
-/// @test With `pointer-events="bounding-box"`, vertical text is hit in its whole bounding box too.
+/// @test With `pointer-events="bounding-box"`, vertical text and a span in it are hit in their
+/// whole bounding boxes too.
 TEST_F(DonnerControllerTest, BoundingBoxOfVerticalTextIsHitBetweenItsCharacters) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   struct Case {
@@ -1731,23 +1740,27 @@ TEST_F(DonnerControllerTest, BoundingBoxOfVerticalTextIsHitBetweenItsCharacters)
     std::string_view start;
     std::string_view gap;
   };
-  for (const auto& [writingMode, start, gap] :
-       {Case{"vertical-rl", "20", "60"}, Case{"vertical-lr", "20", "60"},
-        Case{"sideways-rl", "20", "60"}, Case{"sideways-lr", "120", "-60"}}) {
-    SCOPED_TRACE(writingMode);
-    SVGDocument document = ParseSVG(
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+  const std::string_view boundingBox = "pointer-events='bounding-box'";
+  for (const auto& [textAttribute, spanAttribute] :
+       {std::pair(boundingBox, std::string_view()), std::pair(std::string_view(), boundingBox)}) {
+    for (const auto& [writingMode, start, gap] :
+         {Case{"vertical-rl", "20", "60"}, Case{"vertical-lr", "20", "60"},
+          Case{"sideways-rl", "20", "60"}, Case{"sideways-lr", "120", "-60"}}) {
+      SCOPED_TRACE(std::string(writingMode) + (spanAttribute.empty() ? ", text" : ", span"));
+      SVGDocument document = ParseSVG(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
         <defs><text id="t" x="100" y=")svg" +
-        std::string(start) +
-        R"svg(" font-size="20" pointer-events="bounding-box" writing-mode=")svg" +
-        std::string(writingMode) + R"svg(">H<tspan dy=")svg" + std::string(gap) +
-        R"svg(">H</tspan></text></defs>
+          std::string(start) + R"svg(" font-size="20" )svg" + std::string(textAttribute) +
+          R"svg( writing-mode=")svg" + std::string(writingMode) + R"svg("><tspan )svg" +
+          std::string(spanAttribute) + R"svg(>H<tspan dy=")svg" + std::string(gap) +
+          R"svg(">H</tspan></tspan></text></defs>
         <use id="first" href="#t"/><use id="second" href="#t" x="200"/>
       </svg>)svg");
-    DonnerController controller(document);
-    EXPECT_THAT(controller.findIntersecting(Vector2d(100, 70)), Optional(ElementIdEq("first")));
-    EXPECT_THAT(controller.findIntersecting(Vector2d(300, 70)), Optional(ElementIdEq("second")));
-    EXPECT_THAT(controller.findIntersecting(Vector2d(140, 70)), Eq(std::nullopt));
+      DonnerController controller(document);
+      EXPECT_THAT(controller.findIntersecting(Vector2d(100, 70)), Optional(ElementIdEq("first")));
+      EXPECT_THAT(controller.findIntersecting(Vector2d(300, 70)), Optional(ElementIdEq("second")));
+      EXPECT_THAT(controller.findIntersecting(Vector2d(140, 70)), Eq(std::nullopt));
+    }
   }
 }
 

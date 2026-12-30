@@ -3780,39 +3780,26 @@ std::optional<Box2d> LocalHitBounds(Registry& registry, const RenderingInstanceC
 }
 
 #ifdef DONNER_TEXT_ENABLED
-/// Bounds of a `<text>` in its local space.
-struct TextLocalBounds {
-  Box2d object;                     ///< The object bounding box.
-  std::optional<Box2d> characters;  ///< Box around the areas that receive pointer events.
-};
-
-TextLocalBounds MeasureTextInLocalSpace(Registry& registry, Entity entity,
-                                        EntityHandle dataHandle) {
+/// Get the object bounding box of the `<text>` \p dataHandle rendered by \p entity in its local
+/// space, if it is not empty.
+std::optional<Box2d> TextObjectBoundsInLocalSpace(Registry& registry, Entity entity,
+                                                  EntityHandle dataHandle) {
   const auto* textEngine = registry.ctx().find<TextEngine>();
   if (textEngine == nullptr || !dataHandle.all_of<TextRootComponent>()) {
-    return {};
+    return std::nullopt;
   }
+  Box2d textBox;
   if (registry.all_of<ShadowEntityComponent>(entity)) {
     const auto* text = dataHandle.try_get<ComputedTextComponent>();
     const auto styleContext =
         text ? BuildShadowTextStyleContext(registry, entity, *text) : std::nullopt;
     if (!styleContext) {
-      return {};
+      return std::nullopt;
     }
-    const auto geometry = textEngine->occurrenceGeometry(dataHandle, *styleContext);
-    return {.object = geometry.emBoxBounds, .characters = geometry.characterHitBounds};
+    textBox = textEngine->occurrenceGeometry(dataHandle, *styleContext).emBoxBounds;
+  } else {
+    textBox = textEngine->computedObjectBoundingBox(dataHandle);
   }
-  TextLocalBounds result;
-  result.object = textEngine->computedObjectBoundingBox(dataHandle);
-  if (const auto* geometry = dataHandle.try_get<ComputedTextGeometryComponent>()) {
-    result.characters = geometry->characterHitBounds;
-  }
-  return result;
-}
-
-std::optional<Box2d> TextObjectBoundsInLocalSpace(Registry& registry, Entity entity,
-                                                  EntityHandle dataHandle) {
-  const Box2d textBox = MeasureTextInLocalSpace(registry, entity, dataHandle).object;
   return textBox.isEmpty() ? std::nullopt : std::optional(textBox);
 }
 #endif
@@ -4764,11 +4751,7 @@ private:
 /// \p entity.
 bool TextBoundingBoxContains(Registry& registry, Entity entity, EntityHandle textRoot,
                              const Vector2d& point) {
-  const TextLocalBounds measured = MeasureTextInLocalSpace(registry, entity, textRoot);
-  // WORKAROUND: The object bounding box of vertical text is empty (#3863), so the box around its
-  // characters stands in. Remove this when that issue is fixed.
-  const std::optional<Box2d> bounds =
-      measured.object.isEmpty() ? measured.characters : std::optional(measured.object);
+  const auto bounds = TextObjectBoundsInLocalSpace(registry, entity, textRoot);
   return bounds && bounds->contains(LayoutSystem()
                                         .getEntityFromWorldTransform(EntityHandle(registry, entity))
                                         .inverse()
@@ -5266,7 +5249,7 @@ bool StepFirstLetterCandidateAfterLetter(char32_t cp, FirstLetterCandidateState&
 
 bool StepFirstLetterCandidateCodepoint(char32_t cp, bool preservesNewlines,
                                        FirstLetterCandidateState& state) {
-  if (preservesNewlines && (cp == U'\n' || cp == U'\r')) {
+  if (ForcedBreakControl(cp) != 0 || (preservesNewlines && (cp == U'\n' || cp == U'\r'))) {
     state.done = true;
     return false;
   }
