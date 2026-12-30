@@ -115,6 +115,7 @@ private:
   bool hasCredentials() const { return !username_.empty() || !password_.empty(); }
   bool canHaveCredentialsOrPort() const { return host_ && !host_->empty() && !isFile(); }
   bool canHaveEmptyHost(HostSource source) const;
+  bool canChangeSchemeTo(std::string_view scheme) const;
   /// Get a size that \ref href does not exceed.
   std::size_t size() const;
 

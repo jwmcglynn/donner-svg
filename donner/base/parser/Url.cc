@@ -734,6 +734,11 @@ void Url::changeWithinLimit(std::string_view value, const auto& change) {
 }
 
 // SPEC: https://url.spec.whatwg.org/#scheme-state with a state override.
+bool Url::canChangeSchemeTo(std::string_view scheme) const {
+  return (FindSpecialScheme(scheme) != nullptr) == isSpecial() &&
+         !(scheme == "file" && (hasCredentials() || port_)) && !(isFile() && hostname().empty());
+}
+
 bool Url::setProtocol(std::string_view value) {
   if (value.size() > kMaximumSize) {
     return true;
@@ -745,13 +750,12 @@ bool Url::setProtocol(std::string_view value) {
     return true;
   }
   const std::string scheme = StringUtils::ToLowerAscii(*authored);
-  const SpecialScheme* special = FindSpecialScheme(scheme);
-  if ((special != nullptr) != isSpecial() || (scheme == "file" && (hasCredentials() || port_)) ||
-      (isFile() && hostname().empty())) {
+  if (!canChangeSchemeTo(scheme)) {
     return true;
   }
-  changeWithinLimit(value, [&](Url& url) {
+  changeWithinLimit(value, [&scheme](Url& url) {
     url.scheme_ = scheme;
+    const SpecialScheme* special = FindSpecialScheme(scheme);
     if (url.port_ && special != nullptr && special->defaultPort == url.port_) {
       url.port_ = std::nullopt;
     }

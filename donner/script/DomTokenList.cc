@@ -284,7 +284,9 @@ int DeleteIndexedToken(JSContext* context, JSValueConst object, JSAtom property)
 }
 
 /**
- * Refuse to define a property.
+ * Refuse to define a property. Only the engine can tell whether the running code is in strict mode,
+ * where a refused assignment throws. So this defines the property on an object that cannot have new
+ * ones.
  *
  * @param context Context of the engine.
  * @param property Name of the property.
@@ -292,8 +294,6 @@ int DeleteIndexedToken(JSContext* context, JSValueConst object, JSAtom property)
  * @return 0, or -1 after throwing.
  */
 int RefuseProperty(JSContext* context, JSAtom property, int flags) {
-  // WORKAROUND: Only the engine can tell whether the running code is in strict mode, where a
-  // refused assignment throws. So this defines the property on an object that cannot have new ones.
   const JSValue object = JS_NewObject(context);
   if (JS_IsException(object)) {
     return -1;
