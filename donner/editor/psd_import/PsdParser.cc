@@ -970,6 +970,25 @@ Expected<std::vector<uint8_t>, PsdImportError> DecodeMergedPackBits(
                                  static_cast<size_t>(doc.width) * bytesPerSample, dataOffset);
 }
 
+Expected<std::vector<uint8_t>, PsdImportError> DecodeMergedZip(
+    ByteReader* reader, uint16_t compression, const PsdDocument& doc, const PsdImportLimits& limits,
+    size_t dataOffset, size_t* totalDecompressedBytes) {
+  uint64_t combinedHeight = 0;
+  if (!CheckedMultiply(doc.height, doc.channels, &combinedHeight) ||
+      combinedHeight > std::numeric_limits<uint32_t>::max()) {
+    return Unexpected(LayerError(PsdImportErrorCode::LimitExceeded, dataOffset,
+                                 "Merged ZIP image dimensions overflow"));
+  }
+  const auto encoded = reader->readBytes(reader->remaining());
+  if (!encoded) {
+    return std::vector<uint8_t>{};
+  }
+  PsdImportLimits mergedLimits = limits;
+  mergedLimits.maxDecompressedChannelBytes = limits.maxTotalDecompressedBytes;
+  return DecodePsdChannel(compression, *encoded, doc.width, static_cast<uint32_t>(combinedHeight),
+                          doc.bitDepth, mergedLimits, totalDecompressedBytes, dataOffset);
+}
+
 Expected<std::vector<uint8_t>, PsdImportError> DecodeMergedPlanes(
     ByteReader* reader, uint16_t compression, const PsdDocument& doc, const PsdImportLimits& limits,
     size_t bytesPerSample, size_t totalBytes, size_t dataOffset, uint64_t nextTotal,
@@ -987,6 +1006,10 @@ Expected<std::vector<uint8_t>, PsdImportError> DecodeMergedPlanes(
   if (compression == static_cast<uint16_t>(PsdCompression::PackBitsRle)) {
     return DecodeMergedPackBits(reader, doc, limits, bytesPerSample, totalBytes, dataOffset,
                                 nextTotal, totalDecompressedBytes);
+  }
+  if (compression == static_cast<uint16_t>(PsdCompression::Zip) ||
+      compression == static_cast<uint16_t>(PsdCompression::ZipWithPrediction)) {
+    return DecodeMergedZip(reader, compression, doc, limits, dataOffset, totalDecompressedBytes);
   }
   return Unexpected(LayerError(PsdImportErrorCode::UnsupportedCompression, dataOffset,
                                "Unsupported merged image compression"));

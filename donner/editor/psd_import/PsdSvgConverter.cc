@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -219,35 +220,90 @@ void AppendStrokeDash(const PsdVectorStroke& stroke, std::string* attrs) {
   }
 }
 
-std::string FormatGradientHeader(std::string_view id, const PsdGradient& grad, uint32_t docWidth,
-                                 uint32_t docHeight) {
+struct LayerBounds {
+  double left = 0.0;
+  double top = 0.0;
+  double right = 0.0;
+  double bottom = 0.0;
+};
+
+LayerBounds ComputePathBounds(const PsdPath& path, uint32_t docWidth, uint32_t docHeight) {
+  double minX = std::numeric_limits<double>::infinity();
+  double minY = std::numeric_limits<double>::infinity();
+  double maxX = -std::numeric_limits<double>::infinity();
+  double maxY = -std::numeric_limits<double>::infinity();
+  for (const PsdSubpath& sp : path.subpaths) {
+    for (const PsdPathKnot& knot : sp.knots) {
+      minX = std::min({minX, knot.anchorX, knot.precedingX, knot.leavingX});
+      minY = std::min({minY, knot.anchorY, knot.precedingY, knot.leavingY});
+      maxX = std::max({maxX, knot.anchorX, knot.precedingX, knot.leavingX});
+      maxY = std::max({maxY, knot.anchorY, knot.precedingY, knot.leavingY});
+    }
+  }
+  if (!std::isfinite(minX) || !std::isfinite(minY) || maxX <= minX || maxY <= minY) {
+    return LayerBounds{0.0, 0.0, static_cast<double>(docWidth), static_cast<double>(docHeight)};
+  }
+  return LayerBounds{minX * docWidth, minY * docHeight, maxX * docWidth, maxY * docHeight};
+}
+
+LayerBounds ComputeLayerBounds(const PsdLayer& layer, uint32_t docWidth, uint32_t docHeight) {
+  const bool maskInverted =
+      layer.vectorMask && !layer.vectorMask->disabled && layer.vectorMask->invert;
+  if (!maskInverted && layer.originShape && !layer.originShape->invalidated &&
+      layer.originShape->right > layer.originShape->left &&
+      layer.originShape->bottom > layer.originShape->top) {
+    return LayerBounds{layer.originShape->left, layer.originShape->top, layer.originShape->right,
+                       layer.originShape->bottom};
+  }
+  if (layer.vectorMask && !layer.vectorMask->disabled) {
+    return ComputePathBounds(*layer.vectorMask, docWidth, docHeight);
+  }
+  return LayerBounds{0.0, 0.0, static_cast<double>(docWidth), static_cast<double>(docHeight)};
+}
+
+bool HasBooleanSubpathOps(const PsdPath& path) {
+  if (path.subpaths.size() < 2) {
+    return false;
+  }
+  for (size_t i = 1; i < path.subpaths.size(); ++i) {
+    if (path.subpaths[i].operation != PsdPathOperation::Exclude) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string FormatGradientHeader(std::string_view id, const PsdGradient& grad,
+                                 const LayerBounds& bounds, uint32_t docWidth, uint32_t docHeight) {
   const double scale = grad.scalePercent / 100.0;
   const double ox = grad.offsetXPercent / 100.0;
   const double oy = grad.offsetYPercent / 100.0;
-  const double unitW = grad.alignWithLayer ? 1.0 : static_cast<double>(docWidth);
-  const double unitH = grad.alignWithLayer ? 1.0 : static_cast<double>(docHeight);
-  const std::string_view unitsAttr = grad.alignWithLayer ? "" : " gradientUnits=\"userSpaceOnUse\"";
-  const double cx = (0.5 + ox) * unitW;
-  const double cy = (0.5 + oy) * unitH;
+  const bool useLayer =
+      grad.alignWithLayer && bounds.right > bounds.left && bounds.bottom > bounds.top;
+  const double originX = useLayer ? bounds.left : 0.0;
+  const double originY = useLayer ? bounds.top : 0.0;
+  const double unitW = useLayer ? (bounds.right - bounds.left) : static_cast<double>(docWidth);
+  const double unitH = useLayer ? (bounds.bottom - bounds.top) : static_cast<double>(docHeight);
+  const double cx = originX + (0.5 + ox) * unitW;
+  const double cy = originY + (0.5 + oy) * unitH;
 
   if (grad.type == PsdGradient::Type::Radial) {
     const double r = std::max(0.001, 0.5 * std::max(unitW, unitH) * scale);
-    return "    <radialGradient id=\"" + std::string(id) + "\"" + std::string(unitsAttr) +
-           " cx=\"" + FormatDouble(cx) + "\" cy=\"" + FormatDouble(cy) + "\" r=\"" +
-           FormatDouble(r) + "\">\n";
+    return "    <radialGradient id=\"" + std::string(id) +
+           "\" gradientUnits=\"userSpaceOnUse\" cx=\"" + FormatDouble(cx) + "\" cy=\"" +
+           FormatDouble(cy) + "\" r=\"" + FormatDouble(r) + "\">\n";
   }
   // SPEC: Photoshop gradient 0 deg points right and +90 deg points up (invert sin for SVG Y-down).
   const double rad = grad.angleDegrees * kPi / 180.0;
   const double cosA = std::cos(rad);
   const double sinA = std::sin(rad);
-  const double halfSpan = grad.alignWithLayer
-                              ? 0.5 * scale
-                              : 0.5 * scale * (unitW * std::abs(cosA) + unitH * std::abs(sinA));
+  const double halfSpan = 0.5 * scale * (unitW * std::abs(cosA) + unitH * std::abs(sinA));
   const double dx = halfSpan * cosA;
   const double dy = -halfSpan * sinA;
-  return "    <linearGradient id=\"" + std::string(id) + "\"" + std::string(unitsAttr) + " x1=\"" +
-         FormatDouble(cx - dx) + "\" y1=\"" + FormatDouble(cy - dy) + "\" x2=\"" +
-         FormatDouble(cx + dx) + "\" y2=\"" + FormatDouble(cy + dy) + "\">\n";
+  return "    <linearGradient id=\"" + std::string(id) +
+         "\" gradientUnits=\"userSpaceOnUse\" x1=\"" + FormatDouble(cx - dx) + "\" y1=\"" +
+         FormatDouble(cy - dy) + "\" x2=\"" + FormatDouble(cx + dx) + "\" y2=\"" +
+         FormatDouble(cy + dy) + "\">\n";
 }
 
 struct CommonAttrsOptions {
@@ -500,12 +556,12 @@ private:
     appendBlendAndIsolationStyle(layer, opts.isGroup, attrs);
   }
 
-  std::optional<std::string> emitGradientDef(const PsdGradient& grad) {
+  std::optional<std::string> emitGradientDef(const PsdGradient& grad, const LayerBounds& bounds) {
     if (grad.stops.empty()) {
       return std::nullopt;
     }
     const std::string id = nextDefId("grad");
-    std::string def = FormatGradientHeader(id, grad, doc_.width, doc_.height);
+    std::string def = FormatGradientHeader(id, grad, bounds, doc_.width, doc_.height);
     for (const PsdGradientStop& stop : grad.stops) {
       def.append("      <stop offset=\"" + FormatDouble(stop.offset) + "\" stop-color=\"" +
                  FormatHexColor(stop.color) + "\"");
@@ -628,6 +684,95 @@ private:
     return true;
   }
 
+  std::string wrapFullMask(std::string_view maskId, std::string_view inner) const {
+    return "    <mask id=\"" + std::string(maskId) +
+           "\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) +
+           "\" height=\"" + std::to_string(doc_.height) + "\">\n" + std::string(inner) +
+           "    </mask>\n";
+  }
+
+  std::string fullCanvasRect(std::string_view fillHex, std::string_view maskId = {}) const {
+    const std::string maskAttr =
+        maskId.empty() ? "" : " mask=\"url(#" + std::string(maskId) + ")\"";
+    return "      <rect x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) + "\" height=\"" +
+           std::to_string(doc_.height) + "\" fill=\"" + std::string(fillHex) + "\"" + maskAttr +
+           "/>\n";
+  }
+
+  bool applyBooleanIntersect(std::string_view d, std::string* content) {
+    const std::string clipId = nextDefId("isect");
+    if (!appendDef("    <clipPath id=\"" + clipId + "\">\n      <path d=\"" + std::string(d) +
+                   "\" clip-rule=\"evenodd\"/>\n    </clipPath>\n")) {
+      return false;
+    }
+    *content = fullCanvasRect("#000000") + "      <g clip-path=\"url(#" + clipId + ")\">\n" +
+               *content + "      </g>\n";
+    return true;
+  }
+
+  bool applyBooleanExclude(std::string_view d, std::string* content) {
+    const std::string prevId = nextDefId("xprev");
+    const std::string notBId = nextDefId("xnotb");
+    const std::string notPId = nextDefId("xnotp");
+    const std::string pathBlack =
+        "      <path d=\"" + std::string(d) + "\" fill=\"#000000\" fill-rule=\"evenodd\"/>\n";
+    if (!appendDef(wrapFullMask(prevId, *content)) ||
+        !appendDef(wrapFullMask(notBId, fullCanvasRect("#ffffff") + pathBlack)) ||
+        !appendDef(
+            wrapFullMask(notPId, fullCanvasRect("#ffffff") + fullCanvasRect("#000000", prevId)))) {
+      return false;
+    }
+    *content = fullCanvasRect("#000000") + "      <g mask=\"url(#" + notBId + ")\">\n" +
+               fullCanvasRect("#ffffff", prevId) + "      </g>\n      <path d=\"" + std::string(d) +
+               "\" fill=\"#ffffff\" fill-rule=\"evenodd\" mask=\"url(#" + notPId + ")\"/>\n";
+    return true;
+  }
+
+  bool applyBooleanSubpath(const PsdSubpath& subpath, bool isFirst, std::string* content) {
+    const std::string d = PsdSubpathToSvgD(subpath, doc_.width, doc_.height);
+    if (d.empty()) {
+      return true;
+    }
+    if (isFirst || subpath.operation == PsdPathOperation::Combine) {
+      content->append("      <path d=\"" + d + "\" fill=\"#ffffff\" fill-rule=\"evenodd\"/>\n");
+      return true;
+    }
+    if (subpath.operation == PsdPathOperation::Subtract) {
+      content->append("      <path d=\"" + d + "\" fill=\"#000000\" fill-rule=\"evenodd\"/>\n");
+      return true;
+    }
+    if (subpath.operation == PsdPathOperation::Intersect) {
+      return applyBooleanIntersect(d, content);
+    }
+    return applyBooleanExclude(d, content);
+  }
+
+  std::optional<std::string> emitBooleanMaskDef(const PsdPath& path) {
+    constexpr size_t kMaxBooleanOps = 32;
+    std::string content = fullCanvasRect("#000000");
+    size_t opCount = 0;
+    for (size_t i = 0; i < path.subpaths.size(); ++i) {
+      if (opCount >= kMaxBooleanOps) {
+        AddWarning(&warnings_, options_.limits, "boolean_mask_depth_limit",
+                   "Truncated vector Boolean subpath composition at safety limit");
+        break;
+      }
+      ++opCount;
+      if (!applyBooleanSubpath(path.subpaths[i], i == 0, &content)) {
+        return std::nullopt;
+      }
+    }
+    if (path.invert) {
+      const std::string rawId = nextDefId("boolraw");
+      if (!appendDef(wrapFullMask(rawId, content))) {
+        return std::nullopt;
+      }
+      content = fullCanvasRect("#ffffff") + fullCanvasRect("#000000", rawId);
+    }
+    const std::string maskId = nextDefId("bool");
+    return appendDef(wrapFullMask(maskId, content)) ? std::make_optional(maskId) : std::nullopt;
+  }
+
   std::optional<std::string> emitRasterBaseMask(const PsdLayer& baseLayer, bool hasVector,
                                                 bool* outIsAlphaMask) {
     const auto dataUri = getOrEncodePngDataUri(&*baseLayer.rasterImage);
@@ -661,6 +806,11 @@ private:
 
   std::optional<std::string> emitShapeBaseClipOrMask(const PsdLayer& baseLayer,
                                                      bool* outIsAlphaMask) {
+    if (baseLayer.vectorMask && !baseLayer.vectorMask->disabled &&
+        HasBooleanSubpathOps(*baseLayer.vectorMask)) {
+      *outIsAlphaMask = true;
+      return emitBooleanMaskDef(*baseLayer.vectorMask);
+    }
     const std::string geom = buildGeometryElement(baseLayer, "", /*forClipPath=*/true);
     if (geom.empty()) {
       return std::nullopt;
@@ -715,13 +865,14 @@ private:
                : std::nullopt;
   }
 
-  bool emitFillPaintAttribute(const PsdLayer& layer, std::string* attrs) {
+  bool emitFillPaintAttribute(const PsdLayer& layer, const LayerBounds& bounds,
+                              std::string* attrs) {
     if (layer.vectorStroke && !layer.vectorStroke->fillEnabled) {
       attrs->append(" fill=\"none\"");
       return true;
     }
     if (layer.gradientFill) {
-      const auto gradId = emitGradientDef(*layer.gradientFill);
+      const auto gradId = emitGradientDef(*layer.gradientFill, bounds);
       if (outputExceeded_) {
         return false;
       }
@@ -733,10 +884,10 @@ private:
     return true;
   }
 
-  bool emitStrokePaintAttributes(const PsdVectorStroke& stroke, std::string* attrs,
-                                 double widthScale = 1.0) {
+  bool emitStrokePaintAttributes(const PsdVectorStroke& stroke, const LayerBounds& bounds,
+                                 std::string* attrs, double widthScale = 1.0) {
     if (stroke.gradient) {
-      const auto gradId = emitGradientDef(*stroke.gradient);
+      const auto gradId = emitGradientDef(*stroke.gradient, bounds);
       if (outputExceeded_) {
         return false;
       }
@@ -757,12 +908,12 @@ private:
     return true;
   }
 
-  bool emitPaintAttributes(const PsdLayer& layer, std::string* attrs) {
-    if (!emitFillPaintAttribute(layer, attrs)) {
+  bool emitPaintAttributes(const PsdLayer& layer, const LayerBounds& bounds, std::string* attrs) {
+    if (!emitFillPaintAttribute(layer, bounds, attrs)) {
       return false;
     }
     if (layer.vectorStroke && layer.vectorStroke->strokeEnabled) {
-      return emitStrokePaintAttributes(*layer.vectorStroke, attrs);
+      return emitStrokePaintAttributes(*layer.vectorStroke, bounds, attrs);
     }
     return true;
   }
@@ -876,6 +1027,48 @@ private:
     attrs->append(" xml:space=\"preserve\"");
   }
 
+  bool emitTextContent(const PsdTextData& text, double fontSizePx, std::string_view attrs,
+                       size_t indent) {
+    const std::string pad(indent * 2, ' ');
+    const std::vector<std::string_view> lines = SplitTextLines(text.text);
+    if (lines.size() <= 1) {
+      const std::string_view single = lines.empty() ? std::string_view{} : lines.front();
+      return append(pad + "<text" + std::string(attrs) + ">" +
+                    EscapeText(single, text.hadInvalidChars, &warnings_, options_.limits) +
+                    "</text>\n");
+    }
+    if (!append(pad + "<text" + std::string(attrs) + ">")) {
+      return false;
+    }
+    for (size_t i = 0; i < lines.size(); ++i) {
+      const std::string dy = (i == 0) ? "0" : FormatDouble(fontSizePx * 1.2);
+      if (!append("<tspan x=\"0\" dy=\"" + dy + "\">" +
+                  EscapeText(lines[i], text.hadInvalidChars, &warnings_, options_.limits) +
+                  "</tspan>")) {
+        return false;
+      }
+    }
+    return append("</text>\n");
+  }
+
+  bool wrapTextWithVectorMask(const PsdLayer& layer, const PsdTextData& text, double fontSizePx,
+                              std::string_view attrs, size_t indent) {
+    const bool useBool =
+        layer.vectorMask && !layer.vectorMask->disabled && HasBooleanSubpathOps(*layer.vectorMask);
+    const auto id = useBool ? emitBooleanMaskDef(*layer.vectorMask) : emitVectorMaskClip(layer);
+    if (outputExceeded_) {
+      return false;
+    }
+    if (!id) {
+      return emitTextContent(text, fontSizePx, attrs, indent);
+    }
+    const std::string pad(indent * 2, ' ');
+    const std::string refAttr =
+        useBool ? " mask=\"url(#" + *id + ")\"" : " clip-path=\"url(#" + *id + ")\"";
+    return append(pad + "<g" + refAttr + ">\n") &&
+           emitTextContent(text, fontSizePx, attrs, indent + 1) && append(pad + "</g>\n");
+  }
+
   bool emitTextLayer(const PsdLayer& layer, size_t indent, bool omitOpacity) {
     if (!options_.importTextLayers || !layer.textData) {
       return true;
@@ -893,26 +1086,7 @@ private:
       AddWarning(&warnings_, options_.limits, "xml_char_sanitized",
                  "Replaced invalid XML character in text content");
     }
-    const std::string pad(indent * 2, ' ');
-    const std::vector<std::string_view> lines = SplitTextLines(text.text);
-    if (lines.size() <= 1) {
-      const std::string_view single = lines.empty() ? std::string_view{} : lines.front();
-      return append(pad + "<text" + attrs + ">" +
-                    EscapeText(single, text.hadInvalidChars, &warnings_, options_.limits) +
-                    "</text>\n");
-    }
-    if (!append(pad + "<text" + attrs + ">")) {
-      return false;
-    }
-    for (size_t i = 0; i < lines.size(); ++i) {
-      const std::string dy = (i == 0) ? "0" : FormatDouble(fontSizePx * 1.2);
-      if (!append("<tspan x=\"0\" dy=\"" + dy + "\">" +
-                  EscapeText(lines[i], text.hadInvalidChars, &warnings_, options_.limits) +
-                  "</tspan>")) {
-        return false;
-      }
-    }
-    return append("</text>\n");
+    return wrapTextWithVectorMask(layer, text, fontSizePx, attrs, indent);
   }
 
   bool emitGroupNode(const LayerNode& node, size_t indent, bool omitOpacity) {
@@ -962,28 +1136,51 @@ private:
                : std::nullopt;
   }
 
-  bool emitAlignedShapeNode(const PsdLayer& layer, size_t indent, bool omitOpacity) {
+  bool emitBooleanShapeNode(const PsdLayer& layer, const LayerBounds& bounds, size_t indent,
+                            bool omitOpacity) {
+    const auto boolMaskId = emitBooleanMaskDef(*layer.vectorMask);
+    if (outputExceeded_ || !boolMaskId) {
+      return !outputExceeded_;
+    }
+    if (layer.vectorStroke && layer.vectorStroke->strokeEnabled) {
+      AddWarning(&warnings_, options_.limits, "boolean_stroke_omitted",
+                 "Stroke on Boolean-composed vector mask \"" + layer.name + "\" was omitted");
+    }
+    std::string attrs;
+    appendCommonAttrs(
+        layer, CommonAttrsOptions{.includeFillOpacity = true, .omitOpacity = omitOpacity}, &attrs);
+    if (!appendUserMaskAttr(layer, &attrs) || !emitFillPaintAttribute(layer, bounds, &attrs)) {
+      return false;
+    }
+    const std::string pad(indent * 2, ' ');
+    return append(pad + "<rect" + attrs + " mask=\"url(#" + *boolMaskId +
+                  ")\" x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) + "\" height=\"" +
+                  std::to_string(doc_.height) + "\"/>\n");
+  }
+
+  bool emitAlignedShapeNode(const PsdLayer& layer, const LayerBounds& bounds, size_t indent,
+                            bool omitOpacity) {
     const bool inside = layer.vectorStroke->lineAlignment == PsdVectorStroke::LineAlignment::Inside;
     const auto clipOrMaskId = inside ? emitInsideStrokeClip(layer) : emitOutsideStrokeCutout(layer);
     if (outputExceeded_ || !clipOrMaskId) {
       return !outputExceeded_;
     }
     std::string groupAttrs;
-    appendCommonAttrs(layer, CommonAttrsOptions{.omitOpacity = omitOpacity}, &groupAttrs);
+    appendCommonAttrs(
+        layer,
+        CommonAttrsOptions{.omitOpacity = omitOpacity,
+                           .opacityScale = static_cast<double>(layer.fillOpacity) / 255.0},
+        &groupAttrs);
     if (!appendUserMaskAttr(layer, &groupAttrs)) {
       return false;
     }
     std::string fillAttrs;
-    if (!emitFillPaintAttribute(layer, &fillAttrs)) {
+    if (!emitFillPaintAttribute(layer, bounds, &fillAttrs)) {
       return false;
-    }
-    if (layer.fillOpacity < 255) {
-      fillAttrs.append(" fill-opacity=\"" +
-                       FormatDouble(static_cast<double>(layer.fillOpacity) / 255.0) + "\"");
     }
     std::string strokeAttrs = inside ? " fill=\"none\" clip-path=\"url(#" + *clipOrMaskId + ")\""
                                      : " fill=\"none\" mask=\"url(#" + *clipOrMaskId + ")\"";
-    if (!emitStrokePaintAttributes(*layer.vectorStroke, &strokeAttrs, /*widthScale=*/2.0)) {
+    if (!emitStrokePaintAttributes(*layer.vectorStroke, bounds, &strokeAttrs, /*widthScale=*/2.0)) {
       return false;
     }
     const std::string fillEl = buildGeometryElement(layer, fillAttrs, /*forClipPath=*/false);
@@ -1001,13 +1198,24 @@ private:
   }
 
   bool emitShapeNode(const PsdLayer& layer, bool hasVector, size_t indent, bool omitOpacity) {
-    if (UsesAlignedVectorStroke(layer, hasVector)) {
-      return emitAlignedShapeNode(layer, indent, omitOpacity);
+    const LayerBounds bounds = ComputeLayerBounds(layer, doc_.width, doc_.height);
+    if (layer.vectorMask && !layer.vectorMask->disabled &&
+        HasBooleanSubpathOps(*layer.vectorMask)) {
+      return emitBooleanShapeNode(layer, bounds, indent, omitOpacity);
     }
+    if (UsesAlignedVectorStroke(layer, hasVector)) {
+      return emitAlignedShapeNode(layer, bounds, indent, omitOpacity);
+    }
+    const bool hasNativeStroke = layer.vectorStroke && layer.vectorStroke->strokeEnabled;
     std::string attrs;
     appendCommonAttrs(
-        layer, CommonAttrsOptions{.includeFillOpacity = true, .omitOpacity = omitOpacity}, &attrs);
-    if (!appendUserMaskAttr(layer, &attrs) || !emitPaintAttributes(layer, &attrs)) {
+        layer,
+        CommonAttrsOptions{
+            .includeFillOpacity = !hasNativeStroke,
+            .omitOpacity = omitOpacity,
+            .opacityScale = hasNativeStroke ? static_cast<double>(layer.fillOpacity) / 255.0 : 1.0},
+        &attrs);
+    if (!appendUserMaskAttr(layer, &attrs) || !emitPaintAttributes(layer, bounds, &attrs)) {
       return false;
     }
     const std::string pad(indent * 2, ' ');

@@ -259,6 +259,8 @@ Expected<std::vector<uint8_t>, PsdImportError> DecodePackBitsScanlines(
   return out;
 }
 
+namespace {
+
 Expected<std::vector<uint8_t>, PsdImportError> DispatchChannelDecoder(
     uint16_t compression, std::span<const uint8_t> encoded, uint32_t width, uint32_t height,
     uint16_t bitDepth, size_t rowWidthBytes, size_t expectedBytes, size_t offset) {

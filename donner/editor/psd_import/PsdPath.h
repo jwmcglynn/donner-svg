@@ -4,6 +4,7 @@
 /// Adobe 8BIM path record and `vmsk`/`vsms` vector mask parsing and SVG path data formatting.
 
 #include <cstdint>
+#include <ostream>
 #include <span>
 #include <string>
 #include <vector>
@@ -24,9 +25,29 @@ struct PsdPathKnot {
   bool linked = true;
 };
 
+/// Boolean path operation stored on a Photoshop subpath length record.
+enum class PsdPathOperation : uint8_t {
+  Exclude = 0,    //!< XOR / exclude overlapping shapes (matches even-odd default).
+  Combine = 1,    //!< Union / combine shapes.
+  Subtract = 2,   //!< Subtract front shape from prior shapes.
+  Intersect = 3,  //!< Keep only area intersecting prior shapes.
+};
+
+/// Writes a human-readable name for \p op.
+inline std::ostream& operator<<(std::ostream& os, PsdPathOperation op) {
+  switch (op) {
+    case PsdPathOperation::Exclude: return os << "Exclude";
+    case PsdPathOperation::Combine: return os << "Combine";
+    case PsdPathOperation::Subtract: return os << "Subtract";
+    case PsdPathOperation::Intersect: return os << "Intersect";
+  }
+  return os << "Unknown";
+}
+
 /// An open or closed subpath consisting of ordered Bezier knots.
 struct PsdSubpath {
   bool closed = false;
+  PsdPathOperation operation = PsdPathOperation::Exclude;
   std::vector<PsdPathKnot> knots;
 };
 
@@ -68,5 +89,9 @@ struct PsdPath {
  * @return SVG path data string, or empty if \p path contains no drawable subpaths.
  */
 [[nodiscard]] std::string PsdPathToSvgD(const PsdPath& path, uint32_t docWidth, uint32_t docHeight);
+
+/// Convert a single \ref PsdSubpath into an SVG path data (`d`) attribute string.
+[[nodiscard]] std::string PsdSubpathToSvgD(const PsdSubpath& subpath, uint32_t docWidth,
+                                           uint32_t docHeight);
 
 }  // namespace donner::editor::psd_import

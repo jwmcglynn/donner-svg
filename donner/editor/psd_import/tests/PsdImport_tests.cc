@@ -1697,5 +1697,127 @@ TEST(PsdImportTest, HandlesVscgUserMasksRasterVectorClipTextWhitespaceAndStrokeA
   VerifySvgRoundTrips(res->svg);
 }
 
+void AppendRectSubpathRecords(PsdBuilder* b, double x0, double y0, double x1, double y1,
+                              uint16_t operation) {
+  auto toFixed = [](double v) -> int32_t {
+    return static_cast<int32_t>(std::lround(v * 16777216.0));
+  };
+  b->i16(0);
+  b->u16(4);
+  b->u16(operation);
+  for (int i = 0; i < 20; ++i) {
+    b->u8(0);
+  }
+  const std::array<std::pair<double, double>, 4> pts = {{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}};
+  for (const auto& [px, py] : pts) {
+    b->i16(2);
+    for (int k = 0; k < 3; ++k) {
+      b->i32(toFixed(py));
+      b->i32(toFixed(px));
+    }
+  }
+}
+
+std::vector<uint8_t> MakeBooleanMaskBlock() {
+  PsdBuilder vmsk;
+  vmsk.u32(3);
+  vmsk.u32(0);
+  AppendRectSubpathRecords(&vmsk, 0.0, 0.0, 0.6, 0.6, 1);  // Combine.
+  AppendRectSubpathRecords(&vmsk, 0.3, 0.3, 0.9, 0.9, 1);  // Combine (overlapping union).
+  AppendRectSubpathRecords(&vmsk, 0.4, 0.4, 0.5, 0.5, 2);  // Subtract hole.
+  PsdBuilder block;
+  block.evenBlock("8BIM", "vmsk", vmsk.data());
+  return block.data();
+}
+
+std::vector<uint8_t> MakeAligned45GradBlock() {
+  PsdBuilder grad;
+  grad.u32(16);
+  grad.unicodeString("");
+  grad.keyOrClass("GrFl");
+  grad.u32(4);
+  grad.keyOrClass("Type");
+  grad.raw("enum");
+  grad.keyOrClass("GrdT");
+  grad.keyOrClass("Lnr ");
+  grad.keyOrClass("Angl");
+  grad.unitFloat("#Ang", 45.0);
+  grad.keyOrClass("Algn");
+  grad.raw("bool");
+  grad.u8(1);
+  grad.keyOrClass("Grad");
+  grad.raw("Objc");
+  grad.unicodeString("");
+  grad.keyOrClass("Grdn");
+  grad.u32(1);
+  grad.keyOrClass("Clrs");
+  grad.raw("VlLs");
+  grad.u32(2);
+  for (int i = 0; i < 2; ++i) {
+    grad.raw("Objc");
+    grad.unicodeString("");
+    grad.keyOrClass("Clrt");
+    grad.u32(2);
+    grad.keyOrClass("Lctn");
+    grad.raw("long");
+    grad.i32(i == 0 ? 0 : 4096);
+    grad.keyOrClass("Clr ");
+    grad.raw("Objc");
+    grad.colorDescriptor(i == 0 ? 255.0 : 0.0, 0.0, i == 0 ? 0.0 : 255.0);
+  }
+  PsdBuilder block;
+  block.evenBlock("8BIM", "GdFl", grad.data());
+  return block.data();
+}
+
+TEST(PsdImportTest, HandlesTextVectorMaskStrokeFillOpacityAlignedGradBooleanOpsAndMergedZip) {
+  // 1. Text layer carrying an enabled vector mask wraps <text> in document-space clip-path.
+  PsdBuilder textInfo;
+  textInfo.rawBytes(MakePreservedTextBlock("ClippedText"));
+  textInfo.rawBytes(MakeVectorMaskRectBlock(0.1, 0.1, 0.9, 0.9));
+  LayerSpec maskedText{.name = "MaskedText", .additionalInfo = textInfo.data()};
+
+  // 2. Shape with native stroke and iOpa = 0 fades both fill and stroke via opacity="0".
+  PsdBuilder strokeInfo;
+  strokeInfo.evenBlock("8BIM", "iOpa", std::array<uint8_t, 1>{0});
+  strokeInfo.rawBytes(MakeVectorMaskRectBlock(0.0, 0.0, 0.5, 0.5));
+  strokeInfo.rawBytes(MakeSolidColorBlock(255, 0, 0));
+  strokeInfo.rawBytes(MakeAlignedStrokeBlock("strokeStyleAlignCenter", 4.0));
+  LayerSpec zeroFillStroked{.name = "ZeroFillStroke", .additionalInfo = strokeInfo.data()};
+
+  // 3. Full-canvas aligned 45-degree linear gradient matches corner-to-corner endpoints.
+  LayerSpec alignedGrad{.name = "Aligned45", .additionalInfo = MakeAligned45GradBlock()};
+
+  // 4. Boolean Combine + Subtract subpaths emit a luminance <mask id="bool-...">.
+  PsdBuilder boolInfo;
+  boolInfo.rawBytes(MakeBooleanMaskBlock());
+  boolInfo.rawBytes(MakeSolidColorBlock(0, 200, 0));
+  LayerSpec boolShape{.name = "BoolShape", .additionalInfo = boolInfo.data()};
+
+  const auto psd =
+      BuildPsdWithLayers(100, 100, 3, 8, 3, {maskedText, zeroFillStroked, alignedGrad, boolShape});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<g clip-path=\"url(#vmask-"));
+  EXPECT_THAT(res->svg,
+              HasSubstr("id=\"ZeroFillStroke\" data-name=\"ZeroFillStroke\" opacity=\"0\""));
+  EXPECT_THAT(res->svg, HasSubstr("x1=\"0\" y1=\"100\" x2=\"100\" y2=\"0\""));
+  EXPECT_THAT(res->svg, HasSubstr("<mask id=\"bool-"));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#000000\" fill-rule=\"evenodd\""));
+  VerifySvgRoundTrips(res->svg);
+
+  // 5. Flattened ZIP-compressed (code 2) RGB Image Data decodes cleanly.
+  const std::vector<uint8_t> rawPlanes = {255, 0, 0, 255, 0, 0};
+  const std::vector<uint8_t> zBytes = ZlibCompress(rawPlanes);
+  PsdBuilder mergedZip;
+  mergedZip.u16(2);
+  mergedZip.rawBytes(zBytes);
+  const auto zipPsd = BuildPsdWithLayers(2, 1, 3, 8, 3, {}, {}, mergedZip.data());
+  auto zipRes = ImportPsdToSvg(zipPsd);
+  ASSERT_TRUE(zipRes.has_value()) << zipRes.error();
+  const auto scanline = ExtractAndVerifyPngScanline(zipRes->svg, 2, 1);
+  EXPECT_THAT(scanline, ElementsAre(0, 255, 0, 0, 255, 0, 255, 0, 255));
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import

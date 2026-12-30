@@ -78,6 +78,15 @@ struct PathParseState {
   }
 };
 
+PsdPathOperation MapSubpathOperation(uint16_t rawOp) {
+  switch (rawOp) {
+    case 1: return PsdPathOperation::Combine;
+    case 2: return PsdPathOperation::Subtract;
+    case 3: return PsdPathOperation::Intersect;
+    default: return PsdPathOperation::Exclude;
+  }
+}
+
 Expected<void, PsdImportError> ParseSubpathHeader(ByteReader* rec, int16_t selector,
                                                   const PsdImportLimits& limits,
                                                   PathParseState* state) {
@@ -92,7 +101,11 @@ Expected<void, PsdImportError> ParseSubpathHeader(ByteReader* rec, int16_t selec
                                      rec->absoluteOffset(),
                                      "Truncated path subpath length record"});
   }
+  // SPEC: In PSD subpath length records, bytes 4..5 encode the Boolean operation
+  // (0=XOR,1=OR,2=SUB,3=AND).
+  const uint16_t rawOp = rec->readU16BE().value_or(0);
   state->current.closed = (selector == 0);
+  state->current.operation = MapSubpathOperation(rawOp);
   state->expectedKnots = *knotCount;
   state->inSubpath = true;
   return {};
@@ -210,32 +223,40 @@ Expected<PsdPath, PsdImportError> ParseVectorMaskBlock(std::span<const uint8_t> 
   return path;
 }
 
-std::string PsdPathToSvgD(const PsdPath& path, uint32_t docWidth, uint32_t docHeight) {
+std::string PsdSubpathToSvgD(const PsdSubpath& subpath, uint32_t docWidth, uint32_t docHeight) {
+  if (subpath.knots.empty()) {
+    return {};
+  }
   const double w = static_cast<double>(docWidth);
   const double h = static_cast<double>(docHeight);
   std::string out;
+  out.push_back('M');
+  AppendCoord(subpath.knots.front().anchorX * w, &out);
+  out.push_back(' ');
+  AppendCoord(subpath.knots.front().anchorY * h, &out);
+  for (size_t i = 1; i < subpath.knots.size(); ++i) {
+    AppendSegment(subpath.knots[i - 1], subpath.knots[i], w, h, &out);
+  }
+  if (subpath.closed) {
+    if (subpath.knots.size() >= 2) {
+      AppendSegment(subpath.knots.back(), subpath.knots.front(), w, h, &out);
+    }
+    out.append(" Z");
+  }
+  return out;
+}
 
+std::string PsdPathToSvgD(const PsdPath& path, uint32_t docWidth, uint32_t docHeight) {
+  std::string out;
   for (const auto& subpath : path.subpaths) {
-    if (subpath.knots.empty()) {
+    const std::string seg = PsdSubpathToSvgD(subpath, docWidth, docHeight);
+    if (seg.empty()) {
       continue;
     }
     if (!out.empty()) {
       out.push_back(' ');
     }
-    out.push_back('M');
-    AppendCoord(subpath.knots.front().anchorX * w, &out);
-    out.push_back(' ');
-    AppendCoord(subpath.knots.front().anchorY * h, &out);
-
-    for (size_t i = 1; i < subpath.knots.size(); ++i) {
-      AppendSegment(subpath.knots[i - 1], subpath.knots[i], w, h, &out);
-    }
-    if (subpath.closed) {
-      if (subpath.knots.size() >= 2) {
-        AppendSegment(subpath.knots.back(), subpath.knots.front(), w, h, &out);
-      }
-      out.append(" Z");
-    }
+    out.append(seg);
   }
   return out;
 }
