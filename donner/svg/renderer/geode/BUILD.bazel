@@ -678,6 +678,7 @@ donner_cc_library(
     ],
     deps = [
         ":geode_device",
+        ":geode_runtime_device_source",
         "//donner/gpu",
         "//donner/gpu:recording_device",
     ],
