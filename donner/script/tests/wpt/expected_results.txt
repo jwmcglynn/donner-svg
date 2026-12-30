@@ -594,7 +594,7 @@ svg/interact/scripted/tabindex-focus-flag.svg: OK
   FAIL canvas[tabindex] should be focusable.
   PASS circle[tabindex] should be focusable.
   PASS ellipse[tabindex] should be focusable.
-  FAIL foreignObject[tabindex] should be focusable.
+  PASS foreignObject[tabindex] should be focusable.
   PASS g[tabindex] should be focusable.
   PASS image[tabindex] should be focusable.
   PASS line[tabindex] should be focusable.
@@ -605,7 +605,7 @@ svg/interact/scripted/tabindex-focus-flag.svg: OK
   PASS svg[tabindex] should be focusable.
   PASS switch[tabindex] should be focusable.
   PASS text[tabindex] should be focusable.
-  FAIL textPath[tabindex] should be focusable.
+  PASS textPath[tabindex] should be focusable.
   PASS tspan[tabindex] should be focusable.
   FAIL unknown[tabindex] should be focusable.
   PASS use[tabindex] should be focusable.
