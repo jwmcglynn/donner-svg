@@ -1,7 +1,7 @@
 /// @file
-/// CSS filter functions such as `blur()` and `drop-shadow()` in documents whose user space is not
-/// the pixel grid of the canvas. A filter function has no authored filter region, so it must cover
-/// all the filtered content that the canvas shows.
+/// CSS filter functions such as `blur()` and `drop-shadow()` on content in a scaled user space, and
+/// near or outside the canvas. A filter function has no authored filter region, so its input and
+/// output must reach as far as the function draws.
 ///
 /// SPEC: https://drafts.csswg.org/filter-effects-1/#filter-region-for-shorthands
 
@@ -36,6 +36,8 @@ std::string SceneName(const testing::TestParamInfo<Scene>& info) {
   return std::string(info.param.name);
 }
 
+constexpr std::string_view kShadowToTheRight =
+    R"svg(<feDropShadow dx="24" dy="0" stdDeviation="0" flood-color="blue"/>)svg";
 constexpr std::string_view kBlur = R"svg(<feGaussianBlur stdDeviation="4"/>)svg";
 
 constexpr Scene kScenes[] = {
@@ -62,6 +64,79 @@ constexpr Scene kScenes[] = {
      "blur(2px) drop-shadow(4px 4px 0 blue)",
      R"svg(<feGaussianBlur stdDeviation="2"/>
            <feDropShadow dx="4" dy="4" stdDeviation="0" flood-color="blue"/>)svg"},
+    {"ShadowFromTheLeft",
+     R"svg(<rect x="-20" y="24" width="16" height="16" fill="seagreen" $F/>)svg",
+     "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
+    {"ShadowFromTheRight",
+     R"svg(<rect x="68" y="24" width="16" height="16" fill="seagreen" $F/>)svg",
+     "drop-shadow(-24px 0 0 blue)",
+     R"svg(<feDropShadow dx="-24" dy="0" stdDeviation="0" flood-color="blue"/>)svg"},
+    {"ShadowFromTheTop",
+     R"svg(<rect x="24" y="-20" width="16" height="16" fill="seagreen" $F/>)svg",
+     "drop-shadow(0 24px 0 blue)",
+     R"svg(<feDropShadow dx="0" dy="24" stdDeviation="0" flood-color="blue"/>)svg"},
+    {"ShadowFromTheBottom",
+     R"svg(<rect x="24" y="68" width="16" height="16" fill="seagreen" $F/>)svg",
+     "drop-shadow(0 -24px 0 blue)",
+     R"svg(<feDropShadow dx="0" dy="-24" stdDeviation="0" flood-color="blue"/>)svg"},
+    {"BlurFromTheLeft", R"svg(<rect x="-20" y="16" width="18" height="32" fill="seagreen" $F/>)svg",
+     "blur(4px)", kBlur},
+    {"BlurFromTheRight", R"svg(<rect x="66" y="16" width="18" height="32" fill="seagreen" $F/>)svg",
+     "blur(4px)", kBlur},
+    {"BlurFromTheTop", R"svg(<rect x="16" y="-20" width="32" height="18" fill="seagreen" $F/>)svg",
+     "blur(4px)", kBlur},
+    {"BlurFromTheBottom",
+     R"svg(<rect x="16" y="66" width="32" height="18" fill="seagreen" $F/>)svg", "blur(4px)",
+     kBlur},
+    {"BlurAcrossACorner",
+     R"svg(<rect x="-20" y="-20" width="40" height="40" fill="seagreen" $F/>)svg", "blur(4px)",
+     kBlur},
+    {"BlurredShadowFromFarOutside",
+     R"svg(<rect x="-60" y="24" width="16" height="16" fill="seagreen" $F/>)svg",
+     "drop-shadow(80px 0 3px blue)",
+     R"svg(<feDropShadow dx="80" dy="0" stdDeviation="3" flood-color="blue"/>)svg"},
+    {"ShadowOfAShadow", R"svg(<rect x="-36" y="24" width="16" height="16" fill="seagreen" $F/>)svg",
+     "drop-shadow(20px 0 0 blue) drop-shadow(20px 0 0 red)",
+     R"svg(<feDropShadow dx="20" dy="0" stdDeviation="0" flood-color="blue"/>
+           <feDropShadow dx="20" dy="0" stdDeviation="0" flood-color="red"/>)svg"},
+    {"ShadowOfABlur", R"svg(<rect x="-30" y="24" width="16" height="16" fill="seagreen" $F/>)svg",
+     "blur(2px) drop-shadow(34px 0 0 blue)",
+     R"svg(<feGaussianBlur stdDeviation="2"/>
+           <feDropShadow dx="34" dy="0" stdDeviation="0" flood-color="blue"/>)svg"},
+    {"FunctionsAroundAReference",
+     R"svg(<filter id="move" filterUnits="userSpaceOnUse" x="-200" y="-200" width="464"
+                   height="464" color-interpolation-filters="sRGB"><feOffset dy="4"/></filter>
+           <rect x="-36" y="20" width="16" height="16" fill="seagreen" $F/>)svg",
+     "drop-shadow(20px 0 0 blue) url(#move) drop-shadow(20px 0 0 red)",
+     R"svg(<feDropShadow dx="20" dy="0" stdDeviation="0" flood-color="blue"/>
+           <feOffset dy="4"/>
+           <feDropShadow dx="20" dy="0" stdDeviation="0" flood-color="red"/>)svg"},
+    {"ScaledGroup",
+     R"svg(<g transform="scale(0.5)">
+             <rect x="-40" y="48" width="32" height="32" fill="seagreen" $F/></g>)svg",
+     "drop-shadow(48px 0 0 blue)",
+     R"svg(<feDropShadow dx="48" dy="0" stdDeviation="0" flood-color="blue"/>)svg"},
+    {"TranslatedGroup",
+     R"svg(<g transform="translate(-50 0)">
+             <rect x="30" y="24" width="16" height="16" fill="seagreen" $F/></g>)svg",
+     "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
+    {"RotatedGroup",
+     R"svg(<g transform="rotate(30)">
+             <rect x="-20" y="24" width="16" height="16" fill="seagreen" $F/></g>)svg",
+     "drop-shadow(40px 0 0 blue)",
+     R"svg(<feDropShadow dx="40" dy="0" stdDeviation="0" flood-color="blue"/>)svg"},
+    {"FilteredChildOfAFilteredGroup",
+     R"svg(<g $F><rect x="-44" y="24" width="16" height="16" fill="seagreen" $F/></g>)svg",
+     "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
+    {"GroupWithOneChildOutside",
+     R"svg(<g $F><rect x="40" y="40" width="16" height="16" fill="seagreen"/>
+             <rect x="-20" y="8" width="16" height="16" fill="orange"/></g>)svg",
+     "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
+    {"MarkerOutside",
+     R"svg(<marker id="m" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16">
+             <rect width="16" height="16" fill="orange"/></marker>
+           <path d="M-20 24 H-19" stroke="none" fill="none" marker-start="url(#m)" $F/>)svg",
+     "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
 };
 
 RendererBitmap Render(std::string_view content, std::string_view filterAttribute,
