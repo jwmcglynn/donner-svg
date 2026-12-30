@@ -329,12 +329,50 @@ TEST_P(ScriptParserTimeTest, TheTimeLimitCanEndTheParserAnywhere) {
   EXPECT_THAT(endedCount, Gt(30));
 }
 
+INSTANTIATE_TEST_SUITE_P(Scripts, ScriptParserTimeTest,
+                         testing::Values("eval('function f() { \"first\"; \"second\";' + "
+                                         "'for (;;) break;'.repeat(2e3) + '}');"));
+
+class ScriptParserStepTest : public testing::TestWithParam<std::string_view> {};
+
+/// Runs loops and then \p script with a limit of \p timeChecks checks. A round of the first loop
+/// takes 5 steps of the engine, and one of the second loop takes 12.
+std::optional<ScriptError> RunAfterLoops(int firstRounds, int secondRounds, std::string_view script,
+                                         std::uint64_t timeChecks) {
+  const auto engine = ScriptEngine::Create(
+      {.limits = {.runTime = std::chrono::hours(1), .timeChecks = timeChecks}});
+  EXPECT_THAT(engine, NotNull());
+  return engine->run({.code = "{ let k = " + std::to_string(firstRounds) +
+                              "; while (k--); } for (let i = 0; i < " +
+                              std::to_string(secondRounds) + "; ++i); " + std::string(script)});
+}
+
+/// A script checks the time only at each 1000th step, so a script that repeats itself can miss a
+/// step each time. Here the first check ends the script, and the loops move it over each step.
+TEST_P(ScriptParserStepTest, TheTimeLimitCanEndTheParserAtEachStep) {
+  constexpr int kFirstRounds = 199;
+  constexpr int kSecondRounds = 4;
+  // The engine checks the time twice after a script. So with this limit, a script that ends
+  // normally has made no check itself.
+  constexpr std::uint64_t kChecksAfterScript = 2;
+  EXPECT_THAT(RunAfterLoops(0, kSecondRounds, GetParam(), kChecksAfterScript), Eq(std::nullopt));
+  EXPECT_THAT(RunAfterLoops(kFirstRounds, kSecondRounds, "", kChecksAfterScript),
+              IsError(ScriptErrorType::TimeLimit));
+
+  for (int first = 0; first <= kFirstRounds; ++first) {
+    for (int second = 0; second <= kSecondRounds; ++second) {
+      ASSERT_THAT(RunAfterLoops(first, second, GetParam(), 0), IsError(ScriptErrorType::TimeLimit));
+    }
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(
-    Scripts, ScriptParserTimeTest,
-    testing::Values("eval('function f() { \"first\"; \"second\";' + "
-                    "'for (;;) break;'.repeat(2e3) + '}');",
-                    // Functions inside of eval that use a variable of the function around it.
-                    "function f() { var x = 1; eval('() => x;'.repeat(3e3)); } f();"));
+    Scripts, ScriptParserStepTest,
+    testing::Values("eval('function f() { \"first\"; \"second\"; for (;;) break; }');",
+                    // Functions inside of eval that use a name from outside of it.
+                    "(() => { let x = 1; eval('() => x;'); })();",
+                    "(() => { let x = 1; eval('() => { x = 2; return typeof x; };'); })();",
+                    "class A { #p = 1; f() { eval('() => this.#p;'); } } new A().f();"));
 
 TEST_F(ScriptEngineTest, StackTraceCutsLongFunctionNames) {
   EXPECT_THAT(engine->run({.code = "const f = () => null.x;"
