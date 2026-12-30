@@ -13,6 +13,7 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
@@ -180,6 +181,64 @@ TEST_P(FilterFunctionRegion, MatchesAFilterElementWithALargeRegion) {
   const RendererBitmap actual = Render(
       scene.content, "style=\"filter: " + std::string(scene.functions) + "\"", scene.viewBox);
   ExpectBitmapsIdentical(actual, expected, "filter_function_region_" + std::string(scene.name));
+}
+
+/// An element whose picture is partly or completely outside the canvas on the left.
+struct ElementAtTheEdge {
+  std::string_view name;
+  std::string_view attributes;
+  std::string_view filter;    //!< Value of its `filter` property.
+  std::string_view expected;  //!< What it looks like in a group with a shadow to the right.
+
+  friend void PrintTo(const ElementAtTheEdge& element, std::ostream* os) { *os << element.name; }
+};
+
+constexpr ElementAtTheEdge kElementsAtTheEdge[] = {
+    {"PartlyOutside", R"svg(x="-12" y="24" width="24" height="16")svg", "none",
+     R"svg(<rect x="12" y="24" width="24" height="16" fill="blue"/>
+           <rect y="24" width="12" height="16" fill="green"/>)svg"},
+    {"WithAShadowOutside", R"svg(x="40" y="24" width="16" height="16")svg",
+     "drop-shadow(-60px 0 0 orange)",
+     R"svg(<rect x="4" y="24" width="16" height="16" fill="blue"/>
+           <rect x="40" y="24" width="16" height="16" fill="green"/>)svg"},
+    {"MovedOutside", R"svg(x="40" y="24" width="16" height="16")svg", "url(#left)",
+     R"svg(<rect x="4" y="24" width="16" height="16" fill="blue"/>)svg"},
+};
+
+/// A mask that shows everything.
+struct FullMask {
+  std::string_view name;
+  std::string_view style;
+
+  friend void PrintTo(const FullMask& mask, std::ostream* os) { *os << mask.name; }
+};
+
+constexpr FullMask kFullMasks[] = {
+    {"OneMask", "mask-image: url(#all)"},
+    {"TwoLayers", "mask-image: url(#all), none"},
+    {"IntersectedLayers", "mask-image: url(#all), url(#all); mask-composite: intersect"},
+    {"GradientWithoutAClip", "mask-image: linear-gradient(white, white); mask-clip: no-clip"},
+};
+
+class FilterFunctionRegionMasks
+    : public testing::TestWithParam<std::tuple<ElementAtTheEdge, FullMask>> {};
+
+/// The mask of an element must cover all that the filter of a group around it moves into view, also
+/// what the filter of the element draws outside the bounding box of the element.
+TEST_P(FilterFunctionRegionMasks, CoverWhatTheShadowOfAGroupMovesIntoView) {
+  const auto& [element, mask] = GetParam();
+  const std::string content = R"svg(
+      <filter id="left" filterUnits="userSpaceOnUse" x="-100" y="-100" width="264" height="264">
+        <feOffset dx="-60"/></filter>
+      <mask id="all" maskUnits="userSpaceOnUse" x="-64" y="-64" width="192" height="192">
+        <rect x="-64" y="-64" width="192" height="192" fill="white"/></mask>
+      <g style="filter: drop-shadow(24px 0 0 blue)"><rect fill="green" )svg" +
+                              std::string(element.attributes) +
+                              " style=\"filter: " + std::string(element.filter) + "; " +
+                              std::string(mask.style) + "\"/></g>";
+  ExpectBitmapsIdentical(
+      Render(content, "", {}), Render(element.expected, "", {}),
+      "filter_function_region_masks_" + std::string(element.name) + "_" + std::string(mask.name));
 }
 
 /// The GPU renderer runs a filter in tiles of 512 pixels if its picture is larger than that. One
@@ -442,6 +501,13 @@ TEST(FilterFunctionRegionMany, LayersInAGroupLeaveRoomForLaterElements) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Scenes, FilterFunctionRegion, testing::ValuesIn(kScenes), SceneName);
+INSTANTIATE_TEST_SUITE_P(
+    Masks, FilterFunctionRegionMasks,
+    testing::Combine(testing::ValuesIn(kElementsAtTheEdge), testing::ValuesIn(kFullMasks)),
+    [](const testing::TestParamInfo<FilterFunctionRegionMasks::ParamType>& info) {
+      return std::string(std::get<0>(info.param).name) + "_" +
+             std::string(std::get<1>(info.param).name);
+    });
 
 }  // namespace
 }  // namespace donner::svg
