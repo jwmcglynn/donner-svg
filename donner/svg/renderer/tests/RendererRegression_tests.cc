@@ -13579,6 +13579,12 @@ constexpr UsePatternCase kUsePatternCases[] = {
      R"svg(<use href="#s" fill="url(#p)"/><use href="#s" x="32" fill="url(#b)"/>)svg",
      R"svg(<rect width="24" height="32" fill="url(#p)"/>
              <rect width="24" height="32" transform="translate(32)" fill="url(#b)"/>)svg"},
+    {"one_pattern_for_two_boxes",
+     R"svg(<symbol id="s"><rect width="100%" height="32"/></symbol>)svg",
+     R"svg(<use href="#s" width="16" height="32" fill="url(#b)"/>
+             <use href="#s" x="24" width="32" height="32" fill="url(#b)"/>)svg",
+     R"svg(<rect width="16" height="32" fill="url(#b)"/>
+             <rect width="32" height="32" transform="translate(24)" fill="url(#b)"/>)svg"},
     {"own_pattern_of_a_shape",
      R"svg(<g id="s"><rect width="16" height="32" fill="url(#b)"/>
              <rect x="24" width="24" height="32"/></g>)svg",
@@ -13834,6 +13840,56 @@ TEST_F(RendererRegressionTests, UseContentFollowsEditsOfItsPattern) {
                       </pattern>
                       <rect x="8" width="48" height="16" fill="url(#edited)"/>)svg",
                 "use_edit_content");
+}
+
+// The same inside a mask that two elements use. Their copies of the mask share the copies of the
+// pattern, which must stay when the first element is removed.
+TEST_F(RendererRegressionTests, UseContentInAMaskFollowsEditsOfItsPattern) {
+  constexpr std::string_view kTargets =
+      R"svg(<g id="s"><rect width="24" height="64"/><rect x="32" width="24" height="64"/></g>)svg";
+  constexpr std::string_view kFirst =
+      R"svg(<rect id="first" width="64" height="20" fill="white" mask="url(#m)"/>)svg";
+  constexpr std::string_view kSecond =
+      R"svg(<rect y="20" width="64" height="44" fill="white" mask="url(#m)"/>)svg";
+  const auto maskWith = [](std::string_view content) {
+    return R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg" +
+           std::string(content) + "</mask>";
+  };
+  SVGDocument document = instantiateSubtree(
+      UsePatternMarkup(kTargets, maskWith(R"svg(<use id="u" href="#s" fill="url(#p)"/>)svg") +
+                                     std::string(kFirst) + std::string(kSecond)),
+      {}, Vector2i(64, 64));
+  const auto expectPicture = [&](std::string_view fill, std::string_view elements,
+                                 const std::string& label) {
+    const std::string shapes =
+        R"svg(
+        <pattern id="edited" patternUnits="userSpaceOnUse" width="8" height="8">
+          <rect width="4" height="4" fill="white"/>
+        </pattern>
+        <g fill=")svg" +
+        std::string(fill) +
+        R"svg("><rect width="24" height="64"/><rect x="32" width="24" height="64"/></g>)svg";
+    const RendererBitmap expected =
+        RenderUsePattern(kTargets, maskWith(shapes) + std::string(elements));
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, label,
+        editor::tests::PixelmatchIdentityParams());
+  };
+  const auto find = [&](std::string_view selector) {
+    std::optional<SVGElement> element = document.querySelector(selector);
+    UTILS_RELEASE_ASSERT(element.has_value());
+    return *element;
+  };
+  const std::string both = std::string(kFirst) + std::string(kSecond);
+
+  expectPicture("url(#p)", both, "use_in_mask_edit_before");
+  find("#p rect").setAttribute("height", "4");
+  expectPicture("url(#edited)", both, "use_in_mask_edit_content");
+  find("#u").setAttribute("fill", "url(#b)");
+  expectPicture("url(#b)", both, "use_in_mask_edit_fill");
+  find("#first").remove();
+  expectPicture("url(#b)", kSecond, "use_in_mask_remove_first");
 }
 
 // The size and position of an instance can depend on its styles: CSS `x` and `y` of an `<svg>`,
