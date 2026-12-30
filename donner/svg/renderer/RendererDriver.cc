@@ -4334,7 +4334,7 @@ void RendererDriver::popEndedSubtrees(std::vector<DeferredPop>& markers, Entity 
 }
 
 bool RendererDriver::hasOpenFilterLayer(const std::vector<DeferredPop>& markers) const {
-  return insideEnclosingFilterLayer_ ||
+  return pushedFilterLayers_ != 0 || insideEnclosingFilterLayer_ ||
          std::any_of(markers.begin(), markers.end(),
                      [](const DeferredPop& marker) { return marker.filterLayerCount != 0; });
 }
@@ -6302,6 +6302,9 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
   };
   activePatternTiles_.push_back(ActivePatternTile{&registry, pattern});
   const ActivePatternScope activePattern{activePatternTiles_};
+  // INVARIANT: A filter around the pattern sees only the finished tile, so it cannot move content
+  // from outside the tile into view.
+  const std::size_t savedPushedFilterLayers = std::exchange(pushedFilterLayers_, 0);
 
   // INVARIANT: A tile has its own coordinate system. The raster window of a fragment or the damage
   // rectangle of the frame must not cull its content.
@@ -6328,6 +6331,7 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
     view.restore(savedPosition);
   }
 
+  pushedFilterLayers_ = savedPushedFilterLayers;
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
   rasterFromSurfaceScale_ = savedRasterFromSurfaceScale;
   drawSurfaceSize_ = savedDrawSurfaceSize;

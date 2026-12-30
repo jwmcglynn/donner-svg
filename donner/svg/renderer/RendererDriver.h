@@ -974,7 +974,8 @@ private:
   };
   void popEndedSubtrees(std::vector<DeferredPop>& markers, Entity entity);
   /// True when one of @p markers, or a host of the document being drawn, has a filter layer open.
-  /// Surface culling is unsafe then: a filter can move content from outside the surface into view.
+  /// Also true for the content of a marker or mask while a filter layer is open around it. Surface
+  /// culling is unsafe then: a filter can move content from outside the surface into view.
   bool hasOpenFilterLayer(const std::vector<DeferredPop>& markers) const;
   [[nodiscard]] bool shouldCullEarlyLeaf(Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
@@ -1069,7 +1070,8 @@ private:
   std::unique_ptr<RendererDriverTextFrameCache> textFrameCache_;
   std::shared_ptr<components::StyleResourceBudget> externalUseStyleWork_;
 
-  /// Filter layers currently pushed on the renderer by this driver.
+  /// Filter layers that this driver has open on the current surface. A pattern tile is a surface of
+  /// its own and starts with none.
   std::size_t pushedFilterLayers_ = 0;
 
   /// True while drawing a sub-document under a filter layer its host opened. Culling against the
