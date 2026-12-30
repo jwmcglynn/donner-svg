@@ -339,6 +339,14 @@ public:
     return shell.pendingFontPreviews_.size();
   }
 
+  static const std::deque<std::string>& PendingFontPreviews(const EditorShell& shell) {
+    return shell.pendingFontPreviews_;
+  }
+
+  static std::size_t CatalogFontFamilyCount(const EditorShell& shell) {
+    return shell.fontCatalog_.families().size();
+  }
+
   static void PumpPickerPreviews(gui::EditorWindow& window, EditorShell& shell) {
     window.pollIdleGpu();
     shell.prepareFrame();

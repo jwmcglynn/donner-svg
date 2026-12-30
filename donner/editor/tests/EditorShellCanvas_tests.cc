@@ -141,6 +141,123 @@ TEST(EditorShellTest, TextFormatBarPrewarmsCatalogFamilyInItsOwnFace) {
   EXPECT_EQ(preview.height, 24.0f);
 }
 
+// Each preview is GPU work and a readback in front of the canvas, so nobody pays for one before the
+// font field is on screen.
+TEST(EditorShellTest, OpeningASampleRequestsNoFontPreviews) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Font previews after opening a sample",
+      .initialWidth = 1600,
+      .initialHeight = 900,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "WGPU hidden editor window is unavailable on this host";
+  }
+  EditorShellOptions options =
+      OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>)");
+  options.showWelcome = true;
+  EditorShell shell(window, options);
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell);
+
+  EditorShellTestAccess::QueueSampleLoad(shell, "basic-shapes");
+  EditorShellTestAccess::ConfirmPendingSampleLoadDiscard(shell);
+  EditorShellTestAccess::ProcessPendingSampleLoad(shell);
+  // The picker's own thumbnails share the counter, so count from the moment they are cancelled.
+  const std::size_t requestedBefore = EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
+  RunIdleFramesToQuiescence(window, shell, 10);
+
+  ASSERT_THAT(EditorShellTestAccess::ShowSamplePicker(shell), testing::IsFalse());
+  EXPECT_THAT(EditorShellTestAccess::PendingFontPreviews(shell), testing::IsEmpty());
+  EXPECT_THAT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell),
+              testing::Eq(requestedBefore));
+}
+
+TEST(EditorShellTest, FontFieldQueuesEveryFamilyBehindTheVisibleRows) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Font previews for the font field",
+      .initialWidth = 1600,
+      .initialHeight = 900,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "WGPU hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(
+      window,
+      OptionsWithSource(
+          R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><text id="label"
+      x="10" y="50" font-size="24">Hello</text></svg>)"));
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell, 10);
+  const auto startedPreviews = [&shell] {
+    return EditorShellTestAccess::PendingFontPreviewCount(shell) +
+           EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
+  };
+  ASSERT_THAT(startedPreviews(), testing::Eq(0u)) << "no text is selected, so no font field shows";
+
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto text = app.document().document().querySelector("#label");
+  ASSERT_THAT(text, testing::Ne(std::nullopt));
+  app.setSelection(*text);
+  const bool queued = tests::WaitUntil([&] {
+    RunShellFrame(window, shell);
+    return startedPreviews() > 0;
+  });
+  ASSERT_THAT(queued, testing::IsTrue()) << "showing the font field must start the previews";
+  EXPECT_THAT(startedPreviews(), testing::Eq(EditorShellTestAccess::CatalogFontFamilyCount(shell)));
+
+  const std::deque<std::string> background = EditorShellTestAccess::PendingFontPreviews(shell);
+  ASSERT_THAT(background, testing::SizeIs(testing::Ge(3u)));
+  const std::vector<std::string> rows(background.end() - 2, background.end());
+  EditorShellTestAccess::RequestFontPreviews(shell, rows);
+  const auto& pending = EditorShellTestAccess::PendingFontPreviews(shell);
+  EXPECT_THAT(pending, testing::SizeIs(background.size())) << "a row must not be drawn twice";
+  EXPECT_THAT(std::vector<std::string>(pending.begin(), pending.begin() + 2),
+              testing::ElementsAreArray(rows));
+}
+
+TEST(EditorShellTest, ANewDocumentDropsFontPreviewsUntilTheFontFieldShowsAgain) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Font previews across documents",
+      .initialWidth = 1600,
+      .initialHeight = 900,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "WGPU hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(
+      window,
+      OptionsWithSource(
+          R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><text id="label"
+      x="10" y="50" font-size="24">Hello</text></svg>)"));
+  ASSERT_TRUE(shell.valid());
+  const auto selectLabel = [&shell] {
+    EditorApp& app = EditorShellTestAccess::App(shell);
+    const auto text = app.document().document().querySelector("text");
+    ASSERT_THAT(text, testing::Ne(std::nullopt));
+    app.setSelection(*text);
+  };
+  const auto previewsQueued = [&] {
+    RunShellFrame(window, shell);
+    return EditorShellTestAccess::PendingFontPreviewCount(shell) > 0;
+  };
+  RunIdleFramesToQuiescence(window, shell);
+  selectLabel();
+  ASSERT_THAT(tests::WaitUntil(previewsQueued), testing::IsTrue());
+
+  EditorShellTestAccess::QueueSampleLoad(shell, "text-style");
+  EditorShellTestAccess::ConfirmPendingSampleLoadDiscard(shell);
+  EditorShellTestAccess::ProcessPendingSampleLoad(shell);
+  const std::size_t requestedBefore = EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
+  RunIdleFramesToQuiescence(window, shell, 10);
+  EXPECT_THAT(EditorShellTestAccess::PendingFontPreviews(shell), testing::IsEmpty());
+  EXPECT_THAT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell),
+              testing::Eq(requestedBefore));
+
+  selectLabel();
+  EXPECT_THAT(tests::WaitUntil(previewsQueued), testing::IsTrue())
+      << "the families without a preview must be queued again for the new document";
+}
+
 TEST(EditorShellTest, FontPreviewWarmsFromDiskBeforeWorkerRender) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
