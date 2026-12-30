@@ -1,0 +1,1 @@
+<!DOCTYPE svg [<!ENTITY % p "a"><!ENTITY s SYSTEM "b"><!ENTITY q PUBLIC "c" "d"><!ENTITY e '"'>]><svg xmlns="http://www.w3.org/2000/svg">&e;</svg>

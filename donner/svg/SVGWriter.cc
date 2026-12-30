@@ -3,8 +3,13 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include "donner/base/ParseResult.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/internal/XMLWriterEntity.h"
@@ -12,7 +17,6 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
-#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 
 namespace donner::svg {
@@ -32,43 +36,70 @@ std::optional<bool> IsInSvgNamespace(const Registry& registry, Entity entity) {
   return type != nullptr ? std::make_optional(type->inSvgNamespace()) : std::nullopt;
 }
 
-bool IsAttachedPrologXmlStylesheet(const Registry& registry, Entity entity) {
-  const auto* nodeType = registry.try_get<xml::components::XMLNodeTypeComponent>(entity);
-  if (nodeType == nullptr || nodeType->type() != xml::XMLNodeType::ProcessingInstruction) {
-    return false;
-  }
-  const auto* tree = registry.try_get<donner::components::TreeComponent>(entity);
-  const auto* sheet = registry.try_get<components::StylesheetComponent>(entity);
-  return tree != nullptr && tree->tagName().name == "xml-stylesheet" && sheet != nullptr &&
-         sheet->isDocumentLinkedStylesheet;
+/// Like \ref IsInSvgNamespace, for a tree whose root element does not declare the SVG namespace, so
+/// that an element that is outside of it in the tree can belong to it in the written text.
+std::optional<bool> IsKnownInSvgNamespace(const Registry& registry, Entity entity) {
+  return IsInSvgNamespace(registry, entity) == true ? std::make_optional(true) : std::nullopt;
 }
 
-std::optional<xml::WriteError> AppendPrologXmlStylesheets(
-    const EntityHandle rootHandle, const xml::internal::XmlEntityWriteOptions& options,
-    std::string& out) {
-  const Registry& registry = *rootHandle.registry();
-  const auto* rootTree = registry.try_get<donner::components::TreeComponent>(rootHandle.entity());
-  if (rootTree == nullptr || rootTree->parent() == entt::null) {
-    return std::nullopt;
-  }
-  const auto* parentTree = registry.try_get<donner::components::TreeComponent>(rootTree->parent());
-  if (parentTree == nullptr) {
-    return std::nullopt;
-  }
+/// Whether the name of \p root means the SVG namespace by the declarations in the tree.
+bool DeclaresSvgNamespace(const Registry& registry, Entity root) {
+  const auto* namespaces = registry.ctx().find<xml::components::XMLNamespaceContext>();
+  const auto* tree = registry.try_get<donner::components::TreeComponent>(root);
+  return namespaces != nullptr && tree != nullptr &&
+         namespaces->getNamespaceUri(registry, root, tree->tagName().namespacePrefix) ==
+             xml::components::kSvgNamespaceUri;
+}
 
-  for (Entity child = parentTree->firstChild(); child != entt::null && child != rootHandle.entity();
-       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
-    if (!IsAttachedPrologXmlStylesheet(registry, child)) {
-      continue;
-    }
-    Expected<std::string, xml::WriteError> pi =
-        xml::internal::WriteXmlEntity(EntityHandle(*rootHandle.registry(), child), options);
-    if (!pi.has_value()) {
-      return std::move(pi.error());
-    }
-    out.append(pi.value());
+/// The nodes that \ref WriteSvg writes for a document with the root element \p root: the element,
+/// and the comments and processing instructions next to it. The text needs no declarations, because
+/// it is UTF-8 and has no references to entities.
+std::vector<Entity> WrittenTopLevelNodes(const Registry& registry, Entity root) {
+  const Entity parent = registry.get<donner::components::TreeComponent>(root).parent();
+  if (parent == entt::null) {
+    return {root};
   }
-  return std::nullopt;
+  std::vector<Entity> nodes;
+  for (Entity child = registry.get<donner::components::TreeComponent>(parent).firstChild();
+       child != entt::null;
+       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+    const auto* type = registry.try_get<xml::components::XMLNodeTypeComponent>(child);
+    if (child == root ||
+        (type != nullptr && (type->type() == xml::XMLNodeType::Comment ||
+                             type->type() == xml::XMLNodeType::ProcessingInstruction))) {
+      nodes.push_back(child);
+    }
+  }
+  return nodes;
+}
+
+/// Write the comment or processing instruction \p handle next to the root element. The parser
+/// accepts some that are not well-formed, such as a comment with two hyphens. Those are written as
+/// they are if the parser reads the same node back.
+Expected<std::string, xml::WriteError> WriteNodeNextToRoot(EntityHandle handle) {
+  Expected<std::string, xml::WriteError> written = xml::internal::WriteXmlEntity(handle);
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle);
+  if (written.has_value() || !node.has_value()) {
+    return written;
+  }
+  const std::string value(node->value().value_or(RcString()).str());
+  std::string text = node->type() == xml::XMLNode::Type::Comment
+                         ? "<!--" + value + "-->"
+                         : "<?" + node->tagName().toString() + " " + value + "?>";
+  xml::XMLParser::Options options;
+  options.parseComments = true;
+  options.parseProcessingInstructions = true;
+  const ParseResult<xml::XMLDocument> parsed = xml::XMLParser::Parse(text + "<a/>", options);
+  if (parsed.hasError()) {
+    return written;
+  }
+  const std::optional<xml::XMLNode> copy = parsed.result().root().firstChild();
+  const bool isSameNode = copy.has_value() && copy->type() == node->type() &&
+                          copy->tagName() == node->tagName() && copy->value() == node->value();
+  if (isSameNode) {
+    return text;
+  }
+  return written;
 }
 
 /// Options for a tree of SVG elements, which leave generated shadow content out.
@@ -87,15 +118,20 @@ Expected<std::string, xml::WriteError> WriteSvg(const SVGDocument& document) {
   options.rootNamespaceUri = xml::components::kSvgNamespaceUri;
 
   const EntityHandle rootHandle = document.rootEntityHandle();
+  options.isInRootNamespace = DeclaresSvgNamespace(*rootHandle.registry(), rootHandle.entity())
+                                  ? &IsInSvgNamespace
+                                  : &IsKnownInSvgNamespace;
   std::string out;
-  if (std::optional<xml::WriteError> err = AppendPrologXmlStylesheets(rootHandle, options, out)) {
-    return Unexpected(std::move(*err));
+  for (const Entity node : WrittenTopLevelNodes(*rootHandle.registry(), rootHandle.entity())) {
+    Expected<std::string, xml::WriteError> written =
+        node == rootHandle.entity()
+            ? xml::internal::WriteXmlEntity(rootHandle, options)
+            : WriteNodeNextToRoot(EntityHandle(*rootHandle.registry(), node));
+    if (!written.has_value()) {
+      return Unexpected(std::move(written.error()));
+    }
+    out.append(written.value());
   }
-  Expected<std::string, xml::WriteError> root = xml::internal::WriteXmlEntity(rootHandle, options);
-  if (!root.has_value()) {
-    return Unexpected(std::move(root.error()));
-  }
-  out.append(root.value());
   return out;
 }
 

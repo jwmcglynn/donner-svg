@@ -3,13 +3,15 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Transform.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/DocumentSyncController.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
@@ -20,7 +22,6 @@
 #include "donner/editor/SourceSync.h"
 #include "donner/editor/StructuredCssEdit.h"
 #include "donner/editor/TextEditor.h"
-#include "donner/editor/TextPatch.h"
 #include "donner/editor/UndoTimeline.h"
 #include "donner/editor/ViewportSvgExport.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
@@ -31,7 +32,7 @@
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
-#include "donner/svg/tests/SourceRecoveryPolicyTestUtils.h"
+#include "donner/svg/source/SourceView.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
@@ -70,46 +71,14 @@ void RemoveSubstringOrAssert(std::string* source, std::string_view needle) {
   source->erase(pos, needle.size());
 }
 
-bool ApplyCompletedDragWriteback(std::string* source, const AttributeWritebackTarget& target,
-                                 const Transform2d& transform) {
-  const RcString serialized = toSVGTransformString(transform);
-  if (std::string_view(serialized).empty()) {
-    auto patch = buildAttributeRemoveWriteback(*source, target, "transform");
-    if (!patch.has_value()) {
-      return true;
-    }
-
-    const auto result = applyPatches(*source, {{*patch}});
-    return result.applied == 1u;
-  }
-
-  auto patch = buildAttributeWriteback(*source, target, "transform", std::string_view(serialized));
-  if (!patch.has_value()) {
-    return false;
-  }
-
-  const auto result = applyPatches(*source, {{*patch}});
-  return result.applied == 1u;
-}
-
 bool ApplyCompletedDragWriteback(std::string* source,
                                  const SelectTool::CompletedDragWriteback& writeback) {
-  return ApplyCompletedDragWriteback(source, writeback.target, writeback.transform);
-}
-
-bool ApplyCompletedDragWriteback(std::string* source,
-                                 const EditorApp::CompletedTransformWriteback& writeback) {
-  return ApplyCompletedDragWriteback(source, writeback.target, writeback.transform);
-}
-
-bool ApplyElementRemoveWriteback(std::string* source, const AttributeWritebackTarget& target) {
-  auto patch = buildElementRemoveWriteback(*source, target);
-  if (!patch.has_value()) {
+  const UndoTextChange& change = writeback.change;
+  if (change.offset > source->size() || change.oldBytes.size() > source->size() - change.offset) {
     return false;
   }
-
-  const auto result = applyPatches(*source, {{*patch}});
-  return result.applied == 1u;
+  source->replace(change.offset, change.oldBytes.size(), change.newBytes);
+  return true;
 }
 
 std::optional<SourceRange> GetNodeLocation(const svg::SVGElement& element) {
@@ -135,49 +104,31 @@ std::string SourceSlice(std::string_view source, const SourceRange& range) {
   return std::string(source.substr(start, end - start));
 }
 
-bool QueueDragWritebackReparse(EditorApp& app, std::string* source, std::string* previousSourceText,
-                               std::optional<std::string>* lastWritebackSourceText,
-                               const SelectTool::CompletedDragWriteback& writeback) {
+bool WriteDragIntoPane(EditorApp& app, std::string* source, std::string* previousSourceText,
+                       std::optional<std::string>* lastWritebackSourceText,
+                       const SelectTool::CompletedDragWriteback& writeback) {
   if (!ApplyCompletedDragWriteback(source, writeback)) {
     return false;
   }
 
-  QueueSourceWritebackReparse(app, *source, previousSourceText, lastWritebackSourceText);
+  ApplySourceWriteback(app, *source, previousSourceText, lastWritebackSourceText);
   return true;
 }
 
-bool QueueTransformWritebackReparse(EditorApp& app, std::string* source,
+/// The change signal of the pane after a writeback does nothing. The document has the text, and is
+/// the one that \p element, which has the ID "c", belongs to.
+void ExpectWritebackKeptTheDocument(EditorApp& app, std::string_view source,
                                     std::string* previousSourceText,
                                     std::optional<std::string>* lastWritebackSourceText,
-                                    const EditorApp::CompletedTransformWriteback& writeback) {
-  if (!ApplyCompletedDragWriteback(source, writeback)) {
-    return false;
-  }
-
-  QueueSourceWritebackReparse(app, *source, previousSourceText, lastWritebackSourceText);
-  return true;
-}
-
-bool FlushQueuedWritebackReparse(EditorApp& app, std::string_view source,
-                                 std::string* previousSourceText,
-                                 std::optional<std::string>* lastWritebackSourceText) {
+                                    const svg::SVGElement& element) {
   const auto dispatch =
       DispatchSourceTextChange(app, source, previousSourceText, lastWritebackSourceText);
   EXPECT_FALSE(dispatch.dispatchedMutation);
   EXPECT_TRUE(dispatch.skippedSelfWriteback);
-  return app.flushFrame();
-}
-
-bool QueueElementRemoveWritebackReparse(EditorApp& app, std::string* source,
-                                        std::string* previousSourceText,
-                                        std::optional<std::string>* lastWritebackSourceText,
-                                        const AttributeWritebackTarget& target) {
-  if (!ApplyElementRemoveWriteback(source, target)) {
-    return false;
-  }
-
-  QueueSourceWritebackReparse(app, *source, previousSourceText, lastWritebackSourceText);
-  return true;
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
+  EXPECT_THAT(app.document().document().querySelector("#c"), testing::Optional(element));
 }
 
 svg::SVGElement GetElementByIdOrDie(svg::SVGDocument& document, std::string_view selector) {
@@ -340,12 +291,7 @@ TEST(EditorSyncTest, UndoToIdentityRemovesTransformAttributeFromSource) {
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  auto completedUndo = app.consumeTransformWriteback();
-  ASSERT_TRUE(completedUndo.has_value());
-  ASSERT_TRUE(ApplyCompletedDragWriteback(&source, SelectTool::CompletedDragWriteback{
-                                                       .target = completedUndo->target,
-                                                       .transform = completedUndo->transform,
-                                                   }));
+  source = std::string(app.document().sourceText());
 
   EXPECT_EQ(source.find("transform="), std::string::npos);
   svg::SVGDocument reparsed = ParseOrDie(source);
@@ -367,30 +313,33 @@ TEST(EditorSyncTest, AttributeCommandsEditAttributeFromTypedSetter) {
   svg::SVGDocument& document = app.document().document();
   svg::SVGUseElement use = document.querySelector("use")->cast<svg::SVGUseElement>();
   use.setHref(RcString("#a"));
+  (void)app.document().sourceView().takePendingByteDeltas();
 
   app.applyMutation(EditorCommand::SetAttributeCommand(use, "href", "#b"));
   ASSERT_TRUE(app.flushFrame());
   EXPECT_THAT(app.document().lastFlushResult().sourceDeltas, testing::SizeIs(1));
   EXPECT_EQ(use.href(), "#b");
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<use href="#b"/>)"));
+  EXPECT_THAT(app.document().sourceText(), testing::HasSubstr(R"(<use href="#b"/>)"));
 
   app.applyMutation(EditorCommand::RemoveAttributeCommand(use, "href"));
   ASSERT_TRUE(app.flushFrame());
   EXPECT_THAT(app.document().lastFlushResult().sourceDeltas, testing::SizeIs(1));
-  EXPECT_EQ(document.source(), kUseSvg);
+  EXPECT_EQ(app.document().sourceText(), kUseSvg);
 
   use.setHref(RcString("#a"));
+  (void)app.document().sourceView().takePendingByteDeltas();
   app.applyMutation(EditorCommand::RemoveAttributeCommand(use, "href"));
   ASSERT_TRUE(app.flushFrame());
   EXPECT_THAT(app.document().lastFlushResult().sourceDeltas, testing::SizeIs(1));
   EXPECT_THAT(use.getAttribute("href"), testing::Eq(std::nullopt));
-  EXPECT_EQ(document.source(), kUseSvg);
+  EXPECT_EQ(app.document().sourceText(), kUseSvg);
 }
 
-TEST(EditorSyncTest, DragWritebackReparsePreservesUndoAndReplaysAgainstLiveDocument) {
+TEST(EditorSyncTest, DragWritebackPreservesUndoAndReplaysAgainstLiveDocument) {
   EditorApp app;
   SelectTool tool;
   ASSERT_TRUE(app.loadFromString(kCircleAt40Svg));
+  const svg::SVGElement original = GetElementByIdOrDie(app.document().document(), "#c");
 
   std::string source(kCircleAt40Svg);
   std::string previousSourceText = source;
@@ -401,11 +350,10 @@ TEST(EditorSyncTest, DragWritebackReparsePreservesUndoAndReplaysAgainstLiveDocum
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
   EXPECT_TRUE(app.canUndo());
 
-  ASSERT_TRUE(QueueDragWritebackReparse(app, &source, &previousSourceText, &lastWritebackSourceText,
-                                        *writeback));
   ASSERT_TRUE(
-      FlushQueuedWritebackReparse(app, source, &previousSourceText, &lastWritebackSourceText));
-  EXPECT_TRUE(app.document().lastFlushResult().preserveUndoOnReparse);
+      WriteDragIntoPane(app, &source, &previousSourceText, &lastWritebackSourceText, *writeback));
+  ExpectWritebackKeptTheDocument(app, source, &previousSourceText, &lastWritebackSourceText,
+                                 original);
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
   EXPECT_TRUE(app.canUndo());
 
@@ -415,7 +363,7 @@ TEST(EditorSyncTest, DragWritebackReparsePreservesUndoAndReplaysAgainstLiveDocum
   auto circle = app.document().document().querySelector("#c");
   ASSERT_TRUE(circle.has_value());
   EXPECT_DOUBLE_EQ(circle->cast<svg::SVGGraphicsElement>().transform().data[4], 0.0);
-  EXPECT_TRUE(app.consumeTransformWriteback().has_value());
+  EXPECT_EQ(app.document().sourceText().find("transform="), std::string_view::npos);
 }
 
 TEST(EditorSyncTest, UserReplaceDocumentClearsUndoTimeline) {
@@ -429,7 +377,6 @@ TEST(EditorSyncTest, UserReplaceDocumentClearsUndoTimeline) {
   app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kCircleSvg)));
   ASSERT_TRUE(app.flushFrame());
 
-  EXPECT_FALSE(app.document().lastFlushResult().preserveUndoOnReparse);
   EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
   EXPECT_FALSE(app.canUndo());
 }
@@ -446,15 +393,14 @@ TEST(EditorSyncTest, MixedWritebackAndUserReplaceDocumentClearsUndoTimeline) {
   auto writeback = DragCircleBy(app, tool, Vector2d(40.0, 40.0), 5.0);
   ASSERT_TRUE(writeback.has_value());
   ASSERT_EQ(app.undoTimeline().entryCount(), 1u);
-  ASSERT_TRUE(QueueDragWritebackReparse(app, &source, &previousSourceText, &lastWritebackSourceText,
-                                        *writeback));
+  ASSERT_TRUE(
+      WriteDragIntoPane(app, &source, &previousSourceText, &lastWritebackSourceText, *writeback));
 
   std::string userEditedSource = source;
   RemoveSubstringOrAssert(&userEditedSource, " cx=\"40\"");
   app.applyMutation(EditorCommand::ReplaceDocumentCommand(userEditedSource));
   ASSERT_TRUE(app.flushFrame());
 
-  EXPECT_FALSE(app.document().lastFlushResult().preserveUndoOnReparse);
   EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
   EXPECT_FALSE(app.canUndo());
 
@@ -463,10 +409,11 @@ TEST(EditorSyncTest, MixedWritebackAndUserReplaceDocumentClearsUndoTimeline) {
   EXPECT_FALSE(circle->getAttribute("cx").has_value());
 }
 
-TEST(EditorSyncTest, DragUndoDragUndoChainSurvivesWritebackReparses) {
+TEST(EditorSyncTest, DragUndoDragUndoChainSurvivesWritebacks) {
   EditorApp app;
   SelectTool tool;
   ASSERT_TRUE(app.loadFromString(kCircleAt40Svg));
+  const svg::SVGElement original = GetElementByIdOrDie(app.document().document(), "#c");
 
   std::string source(kCircleAt40Svg);
   std::string previousSourceText = source;
@@ -474,20 +421,16 @@ TEST(EditorSyncTest, DragUndoDragUndoChainSurvivesWritebackReparses) {
 
   auto firstWriteback = DragCircleBy(app, tool, Vector2d(40.0, 40.0), 5.0);
   ASSERT_TRUE(firstWriteback.has_value());
-  ASSERT_TRUE(QueueDragWritebackReparse(app, &source, &previousSourceText, &lastWritebackSourceText,
-                                        *firstWriteback));
-  ASSERT_TRUE(
-      FlushQueuedWritebackReparse(app, source, &previousSourceText, &lastWritebackSourceText));
+  ASSERT_TRUE(WriteDragIntoPane(app, &source, &previousSourceText, &lastWritebackSourceText,
+                                *firstWriteback));
+  ExpectWritebackKeptTheDocument(app, source, &previousSourceText, &lastWritebackSourceText,
+                                 original);
   EXPECT_TRUE(app.canUndo());
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  auto firstUndoWriteback = app.consumeTransformWriteback();
-  ASSERT_TRUE(firstUndoWriteback.has_value());
-  ASSERT_TRUE(QueueTransformWritebackReparse(app, &source, &previousSourceText,
-                                             &lastWritebackSourceText, *firstUndoWriteback));
-  ASSERT_TRUE(
-      FlushQueuedWritebackReparse(app, source, &previousSourceText, &lastWritebackSourceText));
+  source = std::string(app.document().sourceText());
+  previousSourceText = source;
 
   auto circleAfterFirstUndo = app.document().document().querySelector("#c");
   ASSERT_TRUE(circleAfterFirstUndo.has_value());
@@ -495,10 +438,10 @@ TEST(EditorSyncTest, DragUndoDragUndoChainSurvivesWritebackReparses) {
 
   auto secondWriteback = DragCircleBy(app, tool, Vector2d(40.0, 40.0), 8.0);
   ASSERT_TRUE(secondWriteback.has_value());
-  ASSERT_TRUE(QueueDragWritebackReparse(app, &source, &previousSourceText, &lastWritebackSourceText,
-                                        *secondWriteback));
-  ASSERT_TRUE(
-      FlushQueuedWritebackReparse(app, source, &previousSourceText, &lastWritebackSourceText));
+  ASSERT_TRUE(WriteDragIntoPane(app, &source, &previousSourceText, &lastWritebackSourceText,
+                                *secondWriteback));
+  ExpectWritebackKeptTheDocument(app, source, &previousSourceText, &lastWritebackSourceText,
+                                 original);
   EXPECT_TRUE(app.canUndo());
 
   auto movedCircle = app.document().document().querySelector("#c");
@@ -517,23 +460,16 @@ TEST(EditorSyncTest, DeleteMutationWritesElementRemovalBackToSource) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTwoRectsSvg));
 
-  std::string source(kTwoRectsSvg);
   const svg::SVGElement firstRect = GetElementByIdOrDie(app.document().document(), "#a");
-  const auto target = captureAttributeWritebackTarget(firstRect);
-  ASSERT_TRUE(target.has_value());
-
-  app.enqueueElementRemoveWriteback(EditorApp::CompletedElementRemoveWriteback{.target = *target});
   app.applyMutation(EditorCommand::DeleteElementCommand(firstRect));
   ASSERT_TRUE(app.flushFrame());
 
-  auto pendingRemove = app.consumeElementRemoveWritebacks();
-  ASSERT_EQ(pendingRemove.size(), 1u);
-  ASSERT_TRUE(ApplyElementRemoveWriteback(&source, pendingRemove.front().target));
+  const std::string source(app.document().sourceText());
   EXPECT_EQ(source.find("id=\"a\""), std::string::npos);
   EXPECT_NE(source.find("id=\"b\""), std::string::npos);
 }
 
-TEST(EditorSyncTest, DragWritebackReparseRefreshesNodeLocationAcrossRepeatedDrags) {
+TEST(EditorSyncTest, DragWritebackRefreshesNodeLocationAcrossRepeatedDrags) {
   EditorApp app;
   SelectTool tool;
   ASSERT_TRUE(app.loadFromString(kCircleAt40Svg));
@@ -549,14 +485,10 @@ TEST(EditorSyncTest, DragWritebackReparseRefreshesNodeLocationAcrossRepeatedDrag
 
   auto firstWriteback = DragCircleBy(app, tool, Vector2d(40.0, 40.0), 5.0);
   ASSERT_TRUE(firstWriteback.has_value());
-  ASSERT_TRUE(QueueDragWritebackReparse(app, &source, &previousSourceText, &lastWritebackSourceText,
-                                        *firstWriteback));
-
-  const auto firstDispatch =
-      DispatchSourceTextChange(app, source, &previousSourceText, &lastWritebackSourceText);
-  EXPECT_FALSE(firstDispatch.dispatchedMutation);
-  EXPECT_TRUE(firstDispatch.skippedSelfWriteback);
-  ASSERT_TRUE(app.flushFrame());
+  ASSERT_TRUE(WriteDragIntoPane(app, &source, &previousSourceText, &lastWritebackSourceText,
+                                *firstWriteback));
+  ExpectWritebackKeptTheDocument(app, source, &previousSourceText, &lastWritebackSourceText,
+                                 originalCircle);
 
   auto firstCircle = app.document().document().querySelector("#c");
   ASSERT_TRUE(firstCircle.has_value());
@@ -569,14 +501,10 @@ TEST(EditorSyncTest, DragWritebackReparseRefreshesNodeLocationAcrossRepeatedDrag
 
   auto secondWriteback = DragCircleBy(app, tool, Vector2d(45.0, 40.0), 5.0);
   ASSERT_TRUE(secondWriteback.has_value());
-  ASSERT_TRUE(QueueDragWritebackReparse(app, &source, &previousSourceText, &lastWritebackSourceText,
-                                        *secondWriteback));
-
-  const auto secondDispatch =
-      DispatchSourceTextChange(app, source, &previousSourceText, &lastWritebackSourceText);
-  EXPECT_FALSE(secondDispatch.dispatchedMutation);
-  EXPECT_TRUE(secondDispatch.skippedSelfWriteback);
-  ASSERT_TRUE(app.flushFrame());
+  ASSERT_TRUE(WriteDragIntoPane(app, &source, &previousSourceText, &lastWritebackSourceText,
+                                *secondWriteback));
+  ExpectWritebackKeptTheDocument(app, source, &previousSourceText, &lastWritebackSourceText,
+                                 originalCircle);
 
   auto secondCircle = app.document().document().querySelector("#c");
   ASSERT_TRUE(secondCircle.has_value());
@@ -593,50 +521,31 @@ TEST(EditorSyncTest, StructuredSelfWritebackDoesNotRetargetRepeatedUnidentifiedS
   app.setStructuredEditingEnabled(true);
   ASSERT_TRUE(app.loadFromString(kAdjacentUnidentifiedLettersSvg));
 
-  std::string source(kAdjacentUnidentifiedLettersSvg);
-  std::string previousSourceText = source;
-  std::optional<std::string> lastWritebackSourceText;
-
   const svg::SVGElement letters = GetElementByIdOrDie(app.document().document(), "#letters");
   auto firstLetter = ElementChildAt(letters, 0);
   auto secondLetter = ElementChildAt(letters, 1);
-  ASSERT_TRUE(firstLetter.has_value());
-  ASSERT_TRUE(secondLetter.has_value());
-
-  const auto firstTarget = captureAttributeWritebackTarget(*firstLetter);
-  const auto secondTarget = captureAttributeWritebackTarget(*secondLetter);
-  ASSERT_TRUE(firstTarget.has_value());
-  ASSERT_TRUE(secondTarget.has_value());
-  ASSERT_FALSE(firstTarget->elementId.has_value());
-  ASSERT_FALSE(secondTarget->elementId.has_value());
+  ASSERT_THAT(firstLetter, testing::Ne(std::nullopt));
+  ASSERT_THAT(secondLetter, testing::Ne(std::nullopt));
 
   auto writeFirstLetterTransform = [&](double translateX) {
-    auto liveFirstLetter = resolveAttributeWritebackTarget(app.document().document(), *firstTarget);
-    ASSERT_TRUE(liveFirstLetter.has_value());
+    const svg::SVGElement liveLetters = GetElementByIdOrDie(app.document().document(), "#letters");
+    auto liveFirstLetter = ElementChildAt(liveLetters, 0);
+    ASSERT_THAT(liveFirstLetter, testing::Ne(std::nullopt));
 
     const Transform2d letterFromParent = Transform2d::Translate(translateX, 0.0);
-    app.applyMutation(EditorCommand::SetTransformCommand(*liveFirstLetter, letterFromParent));
+    app.applyMutation(EditorCommand::SettleTransformCommand(
+        *liveFirstLetter, EditorCommand::SettleTransformPayload{.transform = letterFromParent}));
     ASSERT_TRUE(app.flushFrame());
-
-    ASSERT_TRUE(QueueTransformWritebackReparse(app, &source, &previousSourceText,
-                                               &lastWritebackSourceText,
-                                               EditorApp::CompletedTransformWriteback{
-                                                   .target = *firstTarget,
-                                                   .transform = letterFromParent,
-                                               }));
-    ASSERT_TRUE(
-        FlushQueuedWritebackReparse(app, source, &previousSourceText, &lastWritebackSourceText));
-    EXPECT_TRUE(app.document().lastFlushResult().preserveUndoOnReparse);
   };
 
   writeFirstLetterTransform(5.0);
   writeFirstLetterTransform(10.0);
 
-  auto finalFirstLetter = resolveAttributeWritebackTarget(app.document().document(), *firstTarget);
-  auto finalSecondLetter =
-      resolveAttributeWritebackTarget(app.document().document(), *secondTarget);
-  ASSERT_TRUE(finalFirstLetter.has_value());
-  ASSERT_TRUE(finalSecondLetter.has_value());
+  const svg::SVGElement finalLetters = GetElementByIdOrDie(app.document().document(), "#letters");
+  auto finalFirstLetter = ElementChildAt(finalLetters, 0);
+  auto finalSecondLetter = ElementChildAt(finalLetters, 1);
+  ASSERT_THAT(finalFirstLetter, testing::Ne(std::nullopt));
+  ASSERT_THAT(finalSecondLetter, testing::Ne(std::nullopt));
 
   const Transform2d firstLetterFromParent =
       finalFirstLetter->cast<svg::SVGGraphicsElement>().transform();
@@ -645,10 +554,10 @@ TEST(EditorSyncTest, StructuredSelfWritebackDoesNotRetargetRepeatedUnidentifiedS
   EXPECT_DOUBLE_EQ(firstLetterFromParent.data[4], 10.0);
   EXPECT_DOUBLE_EQ(firstLetterFromParent.data[5], 0.0);
   EXPECT_TRUE(secondLetterFromParent.isIdentity());
-  EXPECT_FALSE(finalSecondLetter->getAttribute("transform").has_value());
+  EXPECT_THAT(finalSecondLetter->getAttribute("transform"), testing::Eq(std::nullopt));
 }
 
-TEST(EditorSyncTest, DeleteWritebackReparseRefreshesFollowingElementLocation) {
+TEST(EditorSyncTest, DeleteWritebackRefreshesFollowingElementLocation) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTwoRectsSvg));
 
@@ -662,25 +571,21 @@ TEST(EditorSyncTest, DeleteWritebackReparseRefreshesFollowingElementLocation) {
   ASSERT_TRUE(originalSecondLocation.has_value());
   ASSERT_TRUE(originalSecondLocation->start.offset.has_value());
 
-  const auto target = captureAttributeWritebackTarget(firstRect);
-  ASSERT_TRUE(target.has_value());
-  app.enqueueElementRemoveWriteback(EditorApp::CompletedElementRemoveWriteback{.target = *target});
   app.applyMutation(EditorCommand::DeleteElementCommand(firstRect));
   ASSERT_TRUE(app.flushFrame());
 
-  auto pendingRemove = app.consumeElementRemoveWritebacks();
-  ASSERT_EQ(pendingRemove.size(), 1u);
-  ASSERT_TRUE(QueueElementRemoveWritebackReparse(
-      app, &source, &previousSourceText, &lastWritebackSourceText, pendingRemove.front().target));
+  source = std::string(app.document().sourceText());
+  ApplySourceWriteback(app, source, &previousSourceText, &lastWritebackSourceText);
 
   const auto dispatch =
       DispatchSourceTextChange(app, source, &previousSourceText, &lastWritebackSourceText);
   EXPECT_FALSE(dispatch.dispatchedMutation);
   EXPECT_TRUE(dispatch.skippedSelfWriteback);
-  ASSERT_TRUE(app.flushFrame());
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_FALSE(app.flushFrame());
 
   auto updatedSecondRect = app.document().document().querySelector("#b");
-  ASSERT_TRUE(updatedSecondRect.has_value());
+  ASSERT_THAT(updatedSecondRect, testing::Optional(secondRect));
   const auto updatedSecondLocation = GetNodeLocation(*updatedSecondRect);
   ASSERT_TRUE(updatedSecondLocation.has_value());
   ASSERT_TRUE(updatedSecondLocation->start.offset.has_value());
@@ -724,11 +629,11 @@ TEST(EditorSyncTest, StructuredCssChangeCommitsToDocumentAndUsesOneUndo) {
       ApplyStructuredCssEdit(app, sync, text, *target, StructuredCssOperation::RemoveDeclaration));
 
   EXPECT_TRUE(app.document().queue().empty());
-  EXPECT_EQ(app.document().document().source(), expected);
+  EXPECT_EQ(app.document().sourceText(), expected);
   EXPECT_FALSE(text.hasPendingSourceEditIntents());
   UndoStructuredCssForTest(app, sync, text);
   EXPECT_EQ(text.getText(), original);
-  EXPECT_EQ(app.document().document().source(), original);
+  EXPECT_EQ(app.document().sourceText(), original);
 }
 
 TEST(EditorSyncTest, StructuredCssInlineTargetMapsEncodedNameAndPriority) {
@@ -755,7 +660,7 @@ TEST(EditorSyncTest, StructuredCssInlineTargetMapsEncodedNameAndPriority) {
   std::string expected = original;
   expected.erase(expected.find("!important"), std::string_view("!important").size());
   EXPECT_EQ(text.getText(), expected);
-  EXPECT_EQ(app.document().document().source(), expected);
+  EXPECT_EQ(app.document().sourceText(), expected);
   EXPECT_FALSE(text.hasPendingSourceEditIntents());
   UndoStructuredCssForTest(app, sync, text);
   EXPECT_EQ(text.getText(), original);
@@ -783,7 +688,7 @@ TEST(EditorSyncTest, StructuredCssMoveLeavesTheSeparatorInPlace) {
   expected.replace(start, end - start, "stroke:black; /* separator */ fill:red;");
   EXPECT_EQ(text.getText(), expected);
   EXPECT_FALSE(text.hasPendingSourceEditIntents());
-  EXPECT_EQ(app.document().document().source(), text.getText());
+  EXPECT_EQ(app.document().sourceText(), text.getText());
   UndoStructuredCssForTest(app, sync, text);
   EXPECT_EQ(text.getText(), original);
   EXPECT_FALSE(text.canUndo());
@@ -811,11 +716,11 @@ TEST(EditorSyncTest, StructuredCssRuleMoveTransfersAcrossLayeredStylesheetOwners
               testing::HasSubstr("@layer destination { #r {fill:red;} #other {stroke:black;} }"));
   EXPECT_FALSE(MoveStructuredCss(app, sync, text, *from, *to, /*after=*/false));
 
-  EXPECT_EQ(app.document().document().source(), text.getText());
+  EXPECT_EQ(app.document().sourceText(), text.getText());
   EXPECT_FALSE(text.hasPendingSourceEditIntents());
   UndoStructuredCssForTest(app, sync, text);
   EXPECT_EQ(text.getText(), original);
-  EXPECT_EQ(app.document().document().source(), original);
+  EXPECT_EQ(app.document().sourceText(), original);
 }
 
 TEST(EditorSyncTest, StructuredCssCrossOwnerMovePreservesDocumentGenerationAndEntityIdentity) {
@@ -846,7 +751,7 @@ TEST(EditorSyncTest, StructuredCssCrossOwnerMovePreservesDocumentGenerationAndEn
     EXPECT_EQ(app.document().documentGeneration(), generationBefore)
         << "cross-style rule move must not escalate to a full-document reparse";
     EXPECT_EQ(app.document().document().querySelector("#middle"), middleBefore);
-    EXPECT_EQ(app.document().document().source(), text.getText());
+    EXPECT_EQ(app.document().sourceText(), text.getText());
   }
 
   {
@@ -876,7 +781,7 @@ TEST(EditorSyncTest, StructuredCssCrossOwnerMovePreservesDocumentGenerationAndEn
     EXPECT_EQ(app.document().documentGeneration(), generationBefore)
         << "moving a declaration between style attribute and <style> must not reparse the document";
     EXPECT_EQ(app.document().document().querySelector("#middle"), middleBefore);
-    EXPECT_EQ(app.document().document().source(), text.getText());
+    EXPECT_EQ(app.document().sourceText(), text.getText());
   }
 }
 
@@ -901,7 +806,7 @@ TEST(EditorSyncTest, StructuredCssDeclarationMoveSeparatesAnUnterminatedDestinat
   EXPECT_THAT(text.getText(),
               testing::HasSubstr("rect {  /* keep */ } circle {stroke:black; fill:red;}"));
   EXPECT_FALSE(text.hasPendingSourceEditIntents());
-  EXPECT_EQ(app.document().document().source(), text.getText());
+  EXPECT_EQ(app.document().sourceText(), text.getText());
   UndoStructuredCssForTest(app, sync, text);
   EXPECT_EQ(text.getText(), original);
 }
@@ -922,9 +827,9 @@ TEST(EditorSyncTest, StructuredCssMovePreservesEntitySpellingWithinAnInlineStyle
   ASSERT_THAT(to, testing::Optional(testing::_));
   ASSERT_TRUE(MoveStructuredCss(app, sync, text, *from, *to, /*after=*/true));
   EXPECT_THAT(text.getText(), testing::HasSubstr("fill:red; /* keep */ --a:'&lt;A &amp; B&gt;';"));
-  EXPECT_EQ(app.document().document().source(), text.getText());
+  EXPECT_EQ(app.document().sourceText(), text.getText());
   UndoStructuredCssForTest(app, sync, text);
-  EXPECT_EQ(app.document().document().source(), original);
+  EXPECT_EQ(app.document().sourceText(), original);
   EXPECT_FALSE(text.canUndo());
 }
 
@@ -948,7 +853,7 @@ TEST(EditorSyncTest, StructuredCssMoveReencodesCDataIntoPlainStylesheetText) {
       text.getText(),
       testing::HasSubstr("<style>#r { --a: 'A &amp; &lt;B&gt;'; } #other {fill:red;}</style>"));
   EXPECT_FALSE(text.hasPendingSourceEditIntents());
-  EXPECT_EQ(app.document().document().source(), text.getText());
+  EXPECT_EQ(app.document().sourceText(), text.getText());
   UndoStructuredCssForTest(app, sync, text);
   EXPECT_EQ(text.getText(), original);
 }
@@ -971,7 +876,7 @@ TEST(EditorSyncTest, StructuredCssMoveReencodesForTheDestinationAttributeQuote) 
   ASSERT_TRUE(MoveStructuredCss(app, sync, text, *from, *to, /*after=*/false));
   EXPECT_THAT(text.getText(), testing::HasSubstr("style='--a:&apos;A &amp; B&apos;; fill:red;'"));
   EXPECT_FALSE(text.hasPendingSourceEditIntents());
-  EXPECT_EQ(app.document().document().source(), text.getText());
+  EXPECT_EQ(app.document().sourceText(), text.getText());
   UndoStructuredCssForTest(app, sync, text);
   EXPECT_EQ(text.getText(), original);
 }
@@ -1037,10 +942,10 @@ TEST(EditorSyncTest, StructuredCssUsesLoadedSourceWithAnyFinalNewlines) {
                                          StructuredCssOperation::ReplaceValue, "tan"));
     }
     EXPECT_THAT(text.getText(), testing::HasSubstr(changed));
-    EXPECT_THAT(app.document().document().source(), testing::HasSubstr(changed));
+    EXPECT_THAT(app.document().sourceText(), testing::HasSubstr(changed));
     UndoStructuredCssForTest(app, sync, text);
     EXPECT_EQ(text.getText(), loaded);
-    EXPECT_EQ(app.document().document().source(), authored);
+    EXPECT_EQ(app.document().sourceText(), authored);
   };
   for (std::string_view ending : {"", "\n", "\n\n", "\r\n"}) {
     check(ending, /*move=*/false);
@@ -1065,14 +970,14 @@ TEST(EditorSyncTest, StructuredCssMoveRepairsInlineEofBeforeAddingSeparators) {
     ASSERT_THAT(to, testing::Optional(testing::_));
     ASSERT_TRUE(MoveStructuredCss(app, sync, text, *from, *to, after));
     EXPECT_THAT(text.getText(), testing::HasSubstr(expected));
-    EXPECT_EQ(app.document().document().source(), text.getText());
+    EXPECT_EQ(app.document().sourceText(), text.getText());
     const auto rect = app.document().document().querySelector("#r");
     ASSERT_THAT(rect, testing::Optional(testing::_));
     EXPECT_THAT(rect->getComputedStyle().fill.get(),
                 testing::Optional(svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)))));
     UndoStructuredCssForTest(app, sync, text);
     EXPECT_EQ(text.getText(), original);
-    EXPECT_EQ(app.document().document().source(), original);
+    EXPECT_EQ(app.document().sourceText(), original);
   };
   check(R"svg(<rect id="r" style="fill:red; --x:foo\"/>)svg", "--x:", "fill:red",
         /*after=*/false, R"(--x:foo\fffd; fill:red;)");
@@ -1102,7 +1007,7 @@ TEST(EditorSyncTest, StructuredCssMovePreservesXmlEncodedCssSeparator) {
   EXPECT_TRUE(stroke->declarationIncludesSemicolon);
   ASSERT_TRUE(MoveStructuredCss(app, sync, text, *stroke, *anchor, /*after=*/true));
   EXPECT_THAT(text.getText(), testing::HasSubstr("--x:&quot;x&quot;; stroke:blue&#59;"));
-  EXPECT_EQ(app.document().document().source(), text.getText());
+  EXPECT_EQ(app.document().sourceText(), text.getText());
   UndoStructuredCssForTest(app, sync, text);
   EXPECT_EQ(text.getText(), original);
 }
@@ -1128,7 +1033,7 @@ TEST(EditorSyncTest, StructuredCssEmptyValueHasAnEditableInsertionPoint) {
                                        StructuredCssOperation::ReplaceValue, " blue"));
     std::string expected = original;
     expected.insert(start + name.size(), " blue");
-    EXPECT_EQ(app.document().document().source(), expected);
+    EXPECT_EQ(app.document().sourceText(), expected);
     EXPECT_EQ(text.getText(), expected);
     UndoStructuredCssForTest(app, sync, text);
     EXPECT_EQ(text.getText(), original);
@@ -1157,7 +1062,7 @@ TEST(EditorSyncTest, StructuredCssAppendClosesRecoveredInlineValuesAndUndoesOnce
     const std::string expected =
         prefix + std::string(closedTail) + "; fill: red;" + std::string(end);
     EXPECT_EQ(text.getText(), expected);
-    EXPECT_EQ(app.document().document().source(), expected);
+    EXPECT_EQ(app.document().sourceText(), expected);
     const std::size_t fillOffset = expected.find("fill:");
     const auto fill = FindStructuredCssTarget(app, expected, fillOffset);
     ASSERT_THAT(fill, testing::Optional(testing::_));
@@ -1168,7 +1073,7 @@ TEST(EditorSyncTest, StructuredCssAppendClosesRecoveredInlineValuesAndUndoesOnce
                 testing::Optional(svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)))));
     UndoStructuredCssForTest(app, sync, text);
     EXPECT_EQ(text.getText(), original);
-    EXPECT_EQ(app.document().document().source(), original);
+    EXPECT_EQ(app.document().sourceText(), original);
   };
   check("var(--x, calc(", "var(--x, calc())");
   check("var(--x, calc(1px))", "var(--x, calc(1px))");
@@ -1195,7 +1100,7 @@ TEST(EditorSyncTest, StructuredCssInsertsBeforeDiscardedInlineTail) {
     const std::string expected =
         std::string(prefix) + std::string(editedValue) + std::string(suffix);
     EXPECT_EQ(text.getText(), expected);
-    EXPECT_EQ(app.document().document().source(), expected);
+    EXPECT_EQ(app.document().sourceText(), expected);
     const auto rect = app.document().document().querySelector("#r");
     ASSERT_THAT(rect, testing::Optional(testing::_));
     EXPECT_THAT(rect->getComputedStyle().stroke.get(),
@@ -1227,14 +1132,14 @@ TEST(EditorSyncTest, StructuredCssInsertsBeforeDiscardedEmbeddedTail) {
     const std::string expected =
         std::string(prefix) + std::string(editedStyleText) + std::string(suffix);
     EXPECT_EQ(text.getText(), expected);
-    EXPECT_EQ(app.document().document().source(), expected);
+    EXPECT_EQ(app.document().sourceText(), expected);
     const auto rect = app.document().document().querySelector("#r");
     ASSERT_THAT(rect, testing::Optional(testing::_));
     EXPECT_THAT(rect->getComputedStyle().stroke.get(),
                 testing::Optional(svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)))));
     UndoStructuredCssForTest(app, sync, text);
     EXPECT_EQ(text.getText(), original);
-    EXPECT_EQ(app.document().document().source(), original);
+    EXPECT_EQ(app.document().sourceText(), original);
   };
   check("rect { fill:red; invalid }", "rect { fill:red; stroke: red; invalid }");
   check("rect { invalid fn(a;b) }", "rect { stroke: red; invalid fn(a;b) }");
@@ -1258,7 +1163,7 @@ TEST(EditorSyncTest, StructuredCssDoesNotUseInnerBraceAsTheRuleInsertionPoint) {
     const auto target = FindStructuredCssTarget(app, original, original.find("--note:"));
     if (closingBrace.empty()) {
       EXPECT_FALSE(target.has_value());
-      EXPECT_EQ(app.document().document().source(), original);
+      EXPECT_EQ(app.document().sourceText(), original);
       EXPECT_FALSE(app.canUndo());
       return;
     }
@@ -1367,7 +1272,7 @@ TEST(EditorSyncTest, StructuredSourceEditAppliesThroughXMLDocumentWithoutCommand
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
   EXPECT_GT(app.document().currentFrameVersion(), previousFrameVersion);
-  EXPECT_EQ(app.document().document().source(), kEditedSvg);
+  EXPECT_EQ(app.document().sourceText(), kEditedSvg);
   EXPECT_EQ(previousSourceText, kEditedSvg);
 
   auto rect = app.document().document().querySelector("#r");
@@ -1415,7 +1320,7 @@ TEST(EditorSyncTest, StructuredSourceEditInsertsChildElementIncrementally) {
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
 
-  EXPECT_EQ(app.document().document().source(), editedSource);
+  EXPECT_EQ(app.document().sourceText(), editedSource);
   EXPECT_TRUE(app.document().document().querySelector("#c").has_value());
   EXPECT_TRUE(app.document().document().querySelector("#b").has_value());
 
@@ -1447,7 +1352,7 @@ TEST(EditorSyncTest, TypedElementAndDeletedTextReachTheDocumentWithoutReplacingI
                                                 .replacement = std::string(replacement)},
                                source, &previousSourceText);
       EXPECT_TRUE(app.document().queue().empty()) << source;
-      EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+      EXPECT_THAT(app.document().paneText(), testing::Eq(source));
       EXPECT_THAT(app.selectedElement(), testing::Optional(group));
     };
 
@@ -1488,7 +1393,7 @@ TEST(EditorSyncTest, SelfClosingElementThatGetsContentKeepsTheDocument) {
     EXPECT_FALSE(app.flushFrame());
     EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
     EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
-    EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
     EXPECT_THAT(app.selectedElement(), testing::Optional(group));
     EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#r").parentElement(),
                 testing::Optional(group));
@@ -1526,7 +1431,7 @@ TEST(EditorSyncTest, RefusedMarkupInTextDoesNotReadTheDocumentAgain) {
     EXPECT_FALSE(app.flushFrame());
     EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
     EXPECT_THAT(app.document().lastParseError(), testing::Ne(std::nullopt));
-    EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+    EXPECT_THAT(app.document().paneText(), testing::Eq(source));
     EXPECT_THAT(app.document().document().querySelector("tspan"), testing::Eq(std::nullopt));
     EXPECT_THAT(text.cast<svg::SVGTextElement>().textContent(), testing::Eq("old"));
     EXPECT_THAT(app.selectedElement(), testing::Optional(text));
@@ -1563,7 +1468,7 @@ TEST(EditorSyncTest, StructuredSourceEditDeletesChildElementIncrementally) {
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
 
-  EXPECT_EQ(app.document().document().source(), editedSource);
+  EXPECT_EQ(app.document().sourceText(), editedSource);
   EXPECT_FALSE(app.document().document().querySelector("#a").has_value());
 
   // The surviving sibling kept its entity.
@@ -1578,8 +1483,7 @@ TEST(EditorSyncTest, WholeTextDiffFallbackDoesNotDesyncDomFromSourceOnSimilarSib
   // adjacent sibling collapses under minimal prefix/suffix diffing into what
   // looks like a single-character `id="b"`->`id="c"` attribute edit. The
   // structured apply must NOT silently rename the existing sibling and drop the
-  // new element: the DOM must stay consistent with the (correct) source bytes,
-  // falling back to a full reparse if the incremental apply would desync.
+  // new element: the DOM must stay consistent with the (correct) source bytes.
   EditorApp app;
   ASSERT_TRUE(app.structuredEditingEnabled());
   ASSERT_TRUE(app.loadFromString(kTwoRectsSvg));
@@ -1595,11 +1499,9 @@ TEST(EditorSyncTest, WholeTextDiffFallbackDoesNotDesyncDomFromSourceOnSimilarSib
   const auto dispatch =
       DispatchSourceTextChange(app, editedSource, &previousSourceText, &lastWritebackSourceText);
   EXPECT_TRUE(dispatch.dispatchedMutation);
-  // A desync-detecting fallback may queue a ReplaceDocument; flush it so the DOM
-  // reflects the final source either way.
-  app.flushFrame();
+  EXPECT_FALSE(app.flushFrame());
 
-  EXPECT_EQ(app.document().document().source(), editedSource);
+  EXPECT_EQ(app.document().sourceText(), editedSource);
   // All three elements must exist in the live DOM, matching the source bytes.
   EXPECT_TRUE(app.document().document().querySelector("#a").has_value());
   EXPECT_TRUE(app.document().document().querySelector("#b").has_value())
@@ -1627,10 +1529,10 @@ TEST(EditorSyncTest, StructuredSourceEditingIsDefaultForNewEditorApps) {
   EXPECT_FALSE(dispatch.skippedSelfWriteback);
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), kEditedSvg);
+  EXPECT_EQ(app.document().sourceText(), kEditedSvg);
 }
 
-TEST(EditorSyncTest, StructuredSourceEditingRuntimeOptOutUsesDocumentReplace) {
+TEST(EditorSyncTest, StructuredSourceEditingRuntimeOptOutKeepsTheDocument) {
   constexpr std::string_view kSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" fill="red"/></svg>)";
   constexpr std::string_view kEditedSvg =
@@ -1639,6 +1541,7 @@ TEST(EditorSyncTest, StructuredSourceEditingRuntimeOptOutUsesDocumentReplace) {
   EditorApp app;
   app.setStructuredEditingEnabled(false);
   ASSERT_TRUE(app.loadFromString(kSvg));
+  const svg::SVGElement rect = GetElementByIdOrDie(app.document().document(), "#r");
 
   std::string previousSourceText(kSvg);
   std::optional<std::string> lastWritebackSourceText;
@@ -1648,10 +1551,10 @@ TEST(EditorSyncTest, StructuredSourceEditingRuntimeOptOutUsesDocumentReplace) {
 
   EXPECT_TRUE(dispatch.dispatchedMutation);
   EXPECT_FALSE(dispatch.skippedSelfWriteback);
-  EXPECT_FALSE(app.document().queue().empty());
-  ASSERT_TRUE(app.flushFrame());
-  EXPECT_TRUE(app.document().lastFlushResult().replacedDocument);
-  EXPECT_EQ(app.document().document().source(), kEditedSvg);
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_EQ(app.document().sourceText(), kEditedSvg);
+  EXPECT_THAT(app.document().document().querySelector("#r"), testing::Optional(rect));
 }
 
 TEST(EditorSyncTest, StructuredMalformedOpeningTagEditDoesNotQueueReplaceDocument) {
@@ -1674,7 +1577,8 @@ TEST(EditorSyncTest, StructuredMalformedOpeningTagEditDoesNotQueueReplaceDocumen
   EXPECT_FALSE(dispatch.skippedSelfWriteback);
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), kEditedSvg);
+  EXPECT_EQ(app.document().sourceText(), kSvg);
+  EXPECT_EQ(app.document().paneText(), kEditedSvg);
   ASSERT_TRUE(app.document().lastParseError().has_value());
 
   auto rect = app.document().document().querySelector("#r");
@@ -1708,7 +1612,7 @@ TEST(EditorSyncTest, StructuredOpeningTagRecoveryClearsDiagnosticWithoutCommand)
   EXPECT_FALSE(dispatch.skippedSelfWriteback);
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), kSvg);
+  EXPECT_EQ(app.document().sourceText(), kSvg);
   EXPECT_EQ(app.document().lastParseError(), std::nullopt);
 
   auto rect = app.document().document().querySelector("#r");
@@ -1793,13 +1697,14 @@ TEST(EditorSyncTest, DispatchSourceEditIntentsEmptyListDelegatesToTextChange) {
   EXPECT_FALSE(dispatch.skippedSelfWriteback);
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), kEditedSvg);
+  EXPECT_EQ(app.document().sourceText(), kEditedSvg);
   EXPECT_EQ(previousSourceText, kEditedSvg);
 }
 
-TEST(EditorSyncTest, DispatchSourceEditIntentsInvalidIntentQueuesDocumentReplace) {
+TEST(EditorSyncTest, DispatchSourceEditIntentsInvalidIntentKeepsTheDocument) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kCircleSvg));
+  const svg::SVGElement circle = GetElementByIdOrDie(app.document().document(), "#c");
 
   std::string previousSourceText(kCircleSvg);
   std::optional<std::string> lastWritebackSourceText;
@@ -1814,13 +1719,13 @@ TEST(EditorSyncTest, DispatchSourceEditIntentsInvalidIntentQueuesDocumentReplace
   EXPECT_FALSE(dispatch.skippedSelfWriteback);
   EXPECT_EQ(previousSourceText, kCircleAt40Svg);
   EXPECT_FALSE(lastWritebackSourceText.has_value());
-  EXPECT_FALSE(app.document().queue().empty());
-  ASSERT_TRUE(app.flushFrame());
-  EXPECT_TRUE(app.document().lastFlushResult().replacedDocument);
-  EXPECT_EQ(app.document().document().source(), kCircleAt40Svg);
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_EQ(app.document().sourceText(), kCircleAt40Svg);
+  EXPECT_THAT(app.document().document().querySelector("#c"), testing::Optional(circle));
 }
 
-TEST(EditorSyncTest, DispatchSourceEditIntentsStructuredOptOutQueuesDocumentReplace) {
+TEST(EditorSyncTest, DispatchSourceEditIntentsStructuredOptOutKeepsTheDocument) {
   constexpr std::string_view kSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" fill="red"/></svg>)";
   constexpr std::string_view kEditedSvg =
@@ -1829,6 +1734,7 @@ TEST(EditorSyncTest, DispatchSourceEditIntentsStructuredOptOutQueuesDocumentRepl
   EditorApp app;
   app.setStructuredEditingEnabled(false);
   ASSERT_TRUE(app.loadFromString(kSvg));
+  const svg::SVGElement rect = GetElementByIdOrDie(app.document().document(), "#r");
 
   const std::size_t redOffset = kSvg.find("red");
   ASSERT_NE(redOffset, std::string_view::npos);
@@ -1843,22 +1749,21 @@ TEST(EditorSyncTest, DispatchSourceEditIntentsStructuredOptOutQueuesDocumentRepl
 
   EXPECT_TRUE(dispatch.dispatchedMutation);
   EXPECT_FALSE(dispatch.skippedSelfWriteback);
-  EXPECT_FALSE(app.document().queue().empty());
-  ASSERT_TRUE(app.flushFrame());
-  EXPECT_TRUE(app.document().lastFlushResult().replacedDocument);
-  EXPECT_EQ(app.document().document().source(), kEditedSvg);
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_EQ(app.document().sourceText(), kEditedSvg);
+  EXPECT_THAT(app.document().document().querySelector("#r"), testing::Optional(rect));
 }
 
-TEST(EditorSyncTest, DispatchSourceEditIntentsFinalMismatchQueuesDocumentReplace) {
+TEST(EditorSyncTest, DispatchSourceEditIntentsFinalMismatchKeepsTheDocument) {
   constexpr std::string_view kSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" fill="red"/></svg>)";
-  constexpr std::string_view kIntentSvg =
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" fill="blue"/></svg>)";
   constexpr std::string_view kNewSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" fill="green"/></svg>)";
 
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));
+  const svg::SVGElement rect = GetElementByIdOrDie(app.document().document(), "#r");
 
   const std::size_t redOffset = kSvg.find("red");
   ASSERT_NE(redOffset, std::string_view::npos);
@@ -1873,11 +1778,10 @@ TEST(EditorSyncTest, DispatchSourceEditIntentsFinalMismatchQueuesDocumentReplace
 
   EXPECT_TRUE(dispatch.dispatchedMutation);
   EXPECT_FALSE(dispatch.skippedSelfWriteback);
-  EXPECT_EQ(app.document().document().source(), kIntentSvg);
-  EXPECT_FALSE(app.document().queue().empty());
-  ASSERT_TRUE(app.flushFrame());
-  EXPECT_TRUE(app.document().lastFlushResult().replacedDocument);
-  EXPECT_EQ(app.document().document().source(), kNewSvg);
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_EQ(app.document().sourceText(), kNewSvg);
+  EXPECT_THAT(app.document().document().querySelector("#r"), testing::Optional(rect));
   EXPECT_EQ(previousSourceText, kNewSvg);
 }
 
@@ -1908,7 +1812,7 @@ TEST(EditorSyncTest, DispatchSourceEditIntentsAppliesMultipleStructuredEdits) {
   EXPECT_FALSE(dispatch.skippedSelfWriteback);
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), kEditedSvg);
+  EXPECT_EQ(app.document().sourceText(), kEditedSvg);
   EXPECT_EQ(previousSourceText, kEditedSvg);
 
   auto rect = app.document().document().querySelector("#r");
@@ -1917,41 +1821,33 @@ TEST(EditorSyncTest, DispatchSourceEditIntentsAppliesMultipleStructuredEdits) {
   EXPECT_EQ(rect->getAttribute("stroke"), std::optional<RcString>(RcString("green")));
 }
 
-TEST(EditorSyncTest, SelfInitiatedWritebackDoesNotDispatchDuplicateReplaceDocument) {
+TEST(EditorSyncTest, SelfInitiatedWritebackReachesTheDocumentOnce) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kCircleSvg));
 
   std::string source(kCircleSvg);
   auto circle = app.document().document().querySelector("#c");
-  ASSERT_TRUE(circle.has_value());
+  ASSERT_THAT(circle, testing::Ne(std::nullopt));
 
-  auto patch = buildAttributeWriteback(source, *circle, "transform", "translate(5)");
-  ASSERT_TRUE(patch.has_value());
-  const auto patchResult = applyPatches(source, {{*patch}});
-  ASSERT_EQ(patchResult.applied, 1u);
+  const auto delta =
+      app.document().sourceView().planAttributeChange(*circle, "transform", "translate(5)");
+  ASSERT_THAT(delta, testing::Ne(std::nullopt));
+  source.replace(delta->start, delta->oldLength, delta->newText);
 
   std::string previousSourceText(kCircleSvg);
   std::optional<std::string> lastWritebackSourceText;
-  QueueSourceWritebackReparse(app, source, &previousSourceText, &lastWritebackSourceText);
+  ApplySourceWriteback(app, source, &previousSourceText, &lastWritebackSourceText);
 
-  const auto dispatch =
-      DispatchSourceTextChange(app, source, &previousSourceText, &lastWritebackSourceText);
-  EXPECT_FALSE(dispatch.dispatchedMutation);
-  EXPECT_TRUE(dispatch.skippedSelfWriteback);
-
-  auto effective = app.document().queue().flush();
-  ASSERT_EQ(effective.effectiveCommands.size(), 1u);
-  EXPECT_EQ(effective.effectiveCommands.front().kind, EditorCommand::Kind::ReplaceDocument);
-  EXPECT_EQ(effective.effectiveCommands.front().bytes, source);
-  EXPECT_TRUE(effective.effectiveCommands.front().preserveUndoOnReparse);
-  EXPECT_TRUE(effective.hadReplaceDocument);
-  EXPECT_TRUE(effective.preserveUndoOnReparse);
+  ExpectWritebackKeptTheDocument(app, source, &previousSourceText, &lastWritebackSourceText,
+                                 *circle);
+  EXPECT_THAT(circle->getAttribute("transform"), testing::Optional(RcString("translate(5)")));
 }
 
-TEST(EditorSyncTest, SelectionSurvivesForcedReparseAfterDragWriteback) {
+TEST(EditorSyncTest, SelectionSurvivesDragWriteback) {
   EditorApp app;
   SelectTool tool;
   ASSERT_TRUE(app.loadFromString(kCircleAt40Svg));
+  const svg::SVGElement original = GetElementByIdOrDie(app.document().document(), "#c");
 
   std::string source(kCircleAt40Svg);
   std::string previousSourceText = source;
@@ -1959,14 +1855,10 @@ TEST(EditorSyncTest, SelectionSurvivesForcedReparseAfterDragWriteback) {
 
   auto writeback = DragCircleBy(app, tool, Vector2d(40.0, 40.0), 5.0);
   ASSERT_TRUE(writeback.has_value());
-  ASSERT_TRUE(QueueDragWritebackReparse(app, &source, &previousSourceText, &lastWritebackSourceText,
-                                        *writeback));
-
-  const auto dispatch =
-      DispatchSourceTextChange(app, source, &previousSourceText, &lastWritebackSourceText);
-  EXPECT_FALSE(dispatch.dispatchedMutation);
-  EXPECT_TRUE(dispatch.skippedSelfWriteback);
-  ASSERT_TRUE(app.flushFrame());
+  ASSERT_TRUE(
+      WriteDragIntoPane(app, &source, &previousSourceText, &lastWritebackSourceText, *writeback));
+  ExpectWritebackKeptTheDocument(app, source, &previousSourceText, &lastWritebackSourceText,
+                                 original);
 
   ASSERT_TRUE(app.hasSelection());
   ASSERT_TRUE(app.selectedElement().has_value());
@@ -1987,6 +1879,43 @@ TEST(EditorSyncTest, SelectionRemapsByIdAcrossStructuralSourceEdit) {
   ASSERT_TRUE(app.flushFrame());
   ASSERT_TRUE(app.hasSelection());
   EXPECT_EQ(app.selectedElement()->id(), "c");
+}
+
+/// An edit that is not valid can make room for a draft that is. If that draft replaces the selected
+/// element, the selection must not keep the old one.
+TEST(EditorSyncTest, SelectionDropsAnElementThatAnAcceptedDraftReplaced) {
+  // The path keeps the two drafts apart. Drafts that touch each other become one.
+  std::string pane = R"(<svg xmlns="http://www.w3.org/2000/svg"><g/><path/><circle/></svg>)";
+  svg::source::SourceView::Options options;
+  options.maximumSourceSize = pane.size() + 30;
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto opened = svg::source::SourceView::Open(pane, sink, options);
+  ASSERT_THAT(opened, NoParseError());
+  EditorApp app;
+  app.document().setDocument(std::move(opened.result()));
+  const svg::SVGElement group = GetElementByIdOrDie(app.document().document(), "g");
+  app.setSelection(group);
+  const auto type = [&](std::string_view text, std::string_view replacement) {
+    std::string previousSourceText = pane;
+    std::optional<std::string> lastWritebackSourceText;
+    const std::vector<SourceEditIntent> intents = {{.offset = pane.find(text),
+                                                    .removedLength = text.size(),
+                                                    .replacement = std::string(replacement)}};
+    pane.replace(intents[0].offset, text.size(), replacement);
+    std::ignore = DispatchSourceEditIntents(app, intents, pane, &previousSourceText,
+                                            &lastWritebackSourceText, /*whileTyping=*/false);
+    ASSERT_THAT(app.document().paneText(), testing::Eq(pane));
+  };
+  const std::string longWord(20, 'b');
+  type("<circle", "<circle " + longWord);
+  type("<g/>", R"(<a k="1234567890"/>)");
+  ASSERT_THAT(app.selectedElement(), testing::Optional(testing::Eq(group)));
+
+  type(longWord, "b");
+  ASSERT_TRUE(app.document().hasDrafts());
+  ASSERT_THAT(app.document().document().querySelector("a"), testing::Ne(std::nullopt));
+  ASSERT_THAT(app.document().document().querySelector("g"), testing::Eq(std::nullopt));
+  EXPECT_THAT(app.selectedElements(), testing::Not(testing::Contains(group)));
 }
 
 TEST(EditorSyncTest, SelectionClearsAndDisplayedBoundsClearWhenElementDisappears) {
@@ -2012,27 +1941,9 @@ TEST(EditorSyncTest, SelectionClearsAndDisplayedBoundsClearWhenElementDisappears
   EXPECT_TRUE(cache.displayedBoundsDoc.empty());
 }
 
-// Interleave of drag + source-pane edit + undo. The user:
-//   1. Drags a shape (mutates DOM directly each frame).
-//   2. The drag-release writeback fires, patching the source text.
-//   3. The user types a character in the source pane - triggers a
-//      full reparse that destroys every entity id the undo timeline's
-//      `UndoSnapshot` references.
-//   4. User hits Cmd+Z expecting their drag to undo.
-//
-// The undo path in `EditorApp::undo` re-applies the pre-drag
-// `transform` via a `SetTransformCommand`. The snapshot holds the
-// element's HANDLE (a post-reparse dangling reference). Without
-// rehydration (matching the snapshot's `writebackTarget` against the
-// current DOM), the undo silently does nothing or crashes.
-//
-// This test documents the invariant. `EditorApp::undo` rehydrates a stale
-// `UndoSnapshot::element` by resolving `snapshot.writebackTarget` against the
-// live post-reparse document (see `ResolveSnapshotElement` in EditorApp.cc)
-// before replaying the transform, so the drag survives the reparse. This is
-// the same rehydration story as `SelectionRemapsByIdAcrossStructuralSourceEdit`,
-// but for the undo timeline instead of the selection.
-TEST(EditorSyncTest, DragThenSourceEditThenUndoReplaysAgainstFreshlyParsedElement) {
+// Undo after a drag and an edit in the source pane. Undo entries are text changes, so the drag can
+// be undone although the source edit came between.
+TEST(EditorSyncTest, DragThenSourceEditThenUndoTakesBackTheDrag) {
   constexpr std::string_view kSvg = R"svg(<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
   <rect id="r" x="10" y="10" width="20" height="20" fill="red"/>
@@ -2046,49 +1957,43 @@ TEST(EditorSyncTest, DragThenSourceEditThenUndoReplaysAgainstFreshlyParsedElemen
   auto rect = app.document().document().querySelector("#r");
   ASSERT_TRUE(rect.has_value());
 
-  const Transform2d before = Transform2d();
-  const Transform2d after = Transform2d::Translate(Vector2d(25.0, 0.0));
-  rect->cast<svg::SVGGraphicsElement>().setTransform(after);
-  UndoSnapshot beforeSnapshot{.element = *rect,
-                              .transform = before,
-                              .writebackTarget = captureAttributeWritebackTarget(*rect)};
-  UndoSnapshot afterSnapshot{.element = *rect,
-                             .transform = after,
-                             .writebackTarget = captureAttributeWritebackTarget(*rect)};
-  app.undoTimeline().record("Drag r", std::move(beforeSnapshot), std::move(afterSnapshot));
+  const std::string beforeSource(app.document().sourceText());
+  rect->setAttribute("transform", "translate(25,0)");
+  const std::optional<UndoTextChange> dragChange =
+      computeMinimalUndoTextChange(beforeSource, app.document().sourceText());
+  ASSERT_THAT(dragChange, testing::Ne(std::nullopt));
+  UndoStep dragStep;
+  dragStep.origin = UndoOrigin::Canvas;
+  dragStep.changes.push_back(*dragChange);
+  app.undoTimeline().record("Drag r", std::move(dragStep));
 
   ASSERT_TRUE(app.canUndo());
 
   constexpr std::string_view kSvgAfterEdit = R"svg(<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-  <rect id="r" x="10" y="10" width="20" height="20" fill="blue" transform="translate(25,0)"/>
+  <rect id="r" x="10" y="10" width="20" height="20" fill="red" transform="translate(25,0)"/>
+  <circle id="c" r="5"/>
 </svg>
 )svg";
-  app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kSvgAfterEdit),
-                                                          /*preserveUndoOnReparse=*/true));
-  ASSERT_TRUE(app.flushFrame());
-  ASSERT_TRUE(app.document().lastFlushResult().preserveUndoOnReparse);
+  std::string paneSource(app.document().sourceText());
+  std::optional<std::string> writeback;
+  ASSERT_TRUE(
+      DispatchSourceTextChange(app, kSvgAfterEdit, &paneSource, &writeback).dispatchedMutation);
+  (void)app.flushFrame();
+  ASSERT_THAT(app.document().sourceText(), testing::Eq(kSvgAfterEdit));
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
 
   auto rectAfterUndo = app.document().document().querySelector("#r");
-  ASSERT_TRUE(rectAfterUndo.has_value());
+  ASSERT_THAT(rectAfterUndo, testing::Ne(std::nullopt));
   const Transform2d finalTransform = rectAfterUndo->cast<svg::SVGGraphicsElement>().transform();
   EXPECT_TRUE(finalTransform.isIdentity())
-      << "undo after source-pane reparse failed to roll back the drag - snapshot dangled";
+      << "undo after a source edit failed to roll back the drag";
+  EXPECT_THAT(app.document().document().querySelector("#c"), testing::Ne(std::nullopt));
 }
 
-// Companion to `DragThenSourceEditThenUndoReplaysAgainstFreshlyParsedElement`,
-// covering the failure side of rehydration: a structural edit (element
-// deletion) after the snapshot was captured means the snapshot's
-// `writebackTarget` can no longer resolve in the reparsed document.
-// `ApplyTimelineSnapshot`/`ResolveSnapshotElement` in EditorApp.cc must skip
-// this entry gracefully - it must NOT fall back to dereferencing the stale
-// pre-reparse `snapshot.element` (which would otherwise risk applying a
-// mutation, or computing a writeback target, against an orphaned document
-// disconnected from what the user is looking at).
-TEST(EditorSyncTest, UndoSkipsGracefullyWhenSnapshotTargetNoLongerResolvesAfterReparse) {
+TEST(EditorSyncTest, UndoSkipsAStepWhoseTextASourceEditRemoved) {
   constexpr std::string_view kSvg = R"svg(<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
   <rect id="r" x="10" y="10" width="20" height="20" fill="red"/>
@@ -2100,48 +2005,44 @@ TEST(EditorSyncTest, UndoSkipsGracefullyWhenSnapshotTargetNoLongerResolvesAfterR
   app.setCleanSourceText(kSvg);
 
   auto rect = app.document().document().querySelector("#r");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
 
-  const Transform2d before = Transform2d();
-  const Transform2d after = Transform2d::Translate(Vector2d(25.0, 0.0));
-  rect->cast<svg::SVGGraphicsElement>().setTransform(after);
-  UndoSnapshot beforeSnapshot{.element = *rect,
-                              .transform = before,
-                              .writebackTarget = captureAttributeWritebackTarget(*rect)};
-  UndoSnapshot afterSnapshot{.element = *rect,
-                             .transform = after,
-                             .writebackTarget = captureAttributeWritebackTarget(*rect)};
-  ASSERT_TRUE(beforeSnapshot.writebackTarget.has_value());
-  app.undoTimeline().record("Drag r", std::move(beforeSnapshot), std::move(afterSnapshot));
+  const std::string beforeSource(app.document().sourceText());
+  rect->setAttribute("transform", "translate(25,0)");
+  const std::optional<UndoTextChange> dragChange =
+      computeMinimalUndoTextChange(beforeSource, app.document().sourceText());
+  ASSERT_THAT(dragChange, testing::Ne(std::nullopt));
+  UndoStep dragStep;
+  dragStep.origin = UndoOrigin::Canvas;
+  dragStep.changes.push_back(*dragChange);
+  app.undoTimeline().record("Drag r", std::move(dragStep));
 
   ASSERT_TRUE(app.canUndo());
 
-  // Structural edit deletes `#r` entirely - the writeback target this undo
-  // entry captured can never resolve again.
   constexpr std::string_view kSvgAfterDelete = R"svg(<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
 </svg>
 )svg";
-  app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kSvgAfterDelete),
-                                                          /*preserveUndoOnReparse=*/true));
-  ASSERT_TRUE(app.flushFrame());
+  std::string paneSource(app.document().sourceText());
+  std::optional<std::string> writeback;
+  ASSERT_TRUE(
+      DispatchSourceTextChange(app, kSvgAfterDelete, &paneSource, &writeback).dispatchedMutation);
+  (void)app.flushFrame();
+  ASSERT_THAT(app.document().sourceText(), testing::Eq(kSvgAfterDelete));
 
-  // Must not crash, and must not resurrect `#r` or otherwise touch the live
-  // (now-empty) document - the entry is skipped as unresolvable, so nothing
-  // is queued and this is a no-op flush.
+  // The step no longer fits the text, so it must not bring `#r` back or change anything else.
   app.undo();
-  EXPECT_FALSE(app.flushFrame());
+  (void)app.flushFrame();
 
-  EXPECT_FALSE(app.document().document().querySelector("#r").has_value());
+  EXPECT_THAT(app.document().document().querySelector("#r"), testing::Eq(std::nullopt));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(kSvgAfterDelete));
+  EXPECT_THAT(app.document().paneText(), testing::Eq(kSvgAfterDelete));
 }
 
-// An incremental apply commits its source bytes before reparsing, so a failed fragment reparse
-// records an unreparsed span while the source itself is already valid. Nothing forces a later
-// edit to cover that span, so the editor must reconcile against a fresh parse whenever the new
-// source parses: otherwise emptying an element's text in the source pane leaves a stale DOM
-// behind valid source, and every consumer that fails closed on staleness (viewport export)
-// stays refused until the document is reloaded.
-TEST(EditorSyncTest, EmptiedTextInSourcePaneRemountsStaleTreeSoExportSucceeds) {
+// Emptying an element's text in the source pane is valid source, so the document takes it at once.
+// Nothing stays unaccepted, and consumers that need the accepted text, such as the viewport export,
+// work.
+TEST(EditorSyncTest, EmptiedTextInSourcePaneReachesTheDocumentSoExportSucceeds) {
   constexpr std::string_view kSource =
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">"
       "<text id=\"t\" x=\"10\" y=\"20\">hello</text>"
@@ -2157,20 +2058,18 @@ TEST(EditorSyncTest, EmptiedTextInSourcePaneRemountsStaleTreeSoExportSucceeds) {
   std::string previousSourceText(kSource);
   std::optional<std::string> lastWritebackSourceText;
 
-  // A structured apply that handles the edit in place queues no mutation, so the flush is
-  // best-effort here rather than an assertion about which path handled the keystroke.
   DispatchSourceTextChange(app, kEmptiedSource, &previousSourceText, &lastWritebackSourceText);
   (void)app.flushFrame();
 
-  EXPECT_EQ(app.document().document().source(), kEmptiedSource);
-  EXPECT_FALSE(app.document().document().xmlDocument().sourceDiagnostic().has_value())
-      << "valid source must leave no unreparsed span behind";
+  EXPECT_EQ(app.document().sourceText(), kEmptiedSource);
+  EXPECT_FALSE(app.document().sourceView().latestDiagnostic().has_value())
+      << "valid source must leave no unaccepted text behind";
 
   ViewportState viewport;
   viewport.paneOrigin = Vector2d::Zero();
   viewport.paneSize = Vector2d(100.0, 100.0);
   const Result<std::string, std::string> exported =
-      ExportViewportAsSvg(app.document().document(), viewport,
+      ExportViewportAsSvg(app.document().sourceView(), viewport,
                           Recti(Vector2i(0, 0), Vector2i(100, 100)), ViewportExportOptions());
   EXPECT_TRUE(exported.ok()) << exported.error;
 }
@@ -2223,7 +2122,7 @@ TEST(EditorSyncTest, NamespaceRebindBuildsTypedElementsWithoutReparse) {
     // Incremental: a document reparse would queue a ReplaceDocumentCommand.
     EXPECT_TRUE(app.document().queue().empty());
     EXPECT_FALSE(app.flushFrame());
-    EXPECT_EQ(app.document().document().source(), editedSource);
+    EXPECT_EQ(app.document().sourceText(), editedSource);
     const svg::SVGElement picture = GetElementByIdOrDie(app.document().document(), "#picture");
     EXPECT_EQ(picture.type(), svg::ElementType::Image);
     EXPECT_EQ(picture.entityHandle().entity(), pictureEntity);
@@ -2259,7 +2158,7 @@ TEST(EditorSyncTest, NamespaceRebindKeepsElementsTheProjectionBuildsIncremental)
   // Incremental: a document reparse would queue a ReplaceDocumentCommand.
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), editedSource);
+  EXPECT_EQ(app.document().sourceText(), editedSource);
   const svg::SVGElement shape = GetElementByIdOrDie(app.document().document(), "#shape");
   EXPECT_EQ(shape.type(), svg::ElementType::Rect);
   EXPECT_EQ(shape.entityHandle().entity(), shapeEntity);
@@ -2298,7 +2197,7 @@ TEST(EditorSyncTest, SourceInsertedImageBuildsWithoutReparse) {
   // Incremental: a document reparse would queue a ReplaceDocumentCommand.
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), editedSource);
+  EXPECT_EQ(app.document().sourceText(), editedSource);
   EXPECT_EQ(GetElementByIdOrDie(app.document().document(), "#picture").type(),
             svg::ElementType::Image);
   EXPECT_EQ(GetElementByIdOrDie(app.document().document(), "#kept").entityHandle().entity(),
@@ -2315,103 +2214,59 @@ TEST(EditorSyncTest, TagRenameKeepsCustomEntityPaintOnTheActualSvgDocument) {
     ASSERT_TRUE(app.loadFromString(kSvg));
     const auto label = GetElementByIdOrDie(app.document().document(), "#label");
     app.setSelection(label);
-    const auto priorBefore = captureAttributeSnapshot(label, "data-prior", std::nullopt);
     ASSERT_TRUE(app.setAttributeOnSelection("data-prior", "kept"));
     ASSERT_TRUE(app.flushFrame());
-    app.undoTimeline().record("Earlier edit", priorBefore,
-                              captureAttributeSnapshot(label, "data-prior", "kept"));
+    app.undoTimeline().record("Earlier edit",
+                              UndoStep{.origin = UndoOrigin::Canvas,
+                                       .changes = app.document().lastFlushResult().undoChanges});
     const auto historyBefore = app.undoTimeline().entryCount();
-    const std::string before(app.document().document().source());
-    app.recordDocumentSourceUndoOnNextFlush("Rename", label, before, true);
+    const std::string before(app.document().sourceText());
+    app.recordUndoStep("Rename", app.startUndoStep(), /*preserveSelection=*/true);
     const std::size_t offset = before.find("<rect") + 1;
     std::string source(before);
     source.replace(offset, 4, "circle");
     std::string previous(before);
     const SourceEditIntent edit{.offset = offset, .removedLength = 4, .replacement = "circle"};
-    const auto parseBefore = xml::internal::PublicParseInvocationCountForTesting();
+    const auto generation = app.document().documentGeneration();
     EXPECT_TRUE(DispatchSourceEdit(app, preciseIntent, edit, source, &previous).dispatchedMutation);
-    EXPECT_FALSE(app.document().queue().empty())
-        << "Entity documents use established full recovery";
+    EXPECT_TRUE(app.document().queue().empty());
     EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#shape").getAttribute("fill"),
                 testing::Optional(testing::Eq("red")));
-    ASSERT_TRUE(app.flushFrame());
-    EXPECT_THAT(xml::internal::PublicParseInvocationCountForTesting() - parseBefore,
-                testing::Eq(1u));
+    EXPECT_FALSE(app.flushFrame());
+    EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
     EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(historyBefore + 1));
-    EXPECT_THAT(app.document().document().source(), testing::Eq(source));
-    EXPECT_THAT(app.document().document().xmlDocument().sourceDiagnostic(),
-                testing::Eq(std::nullopt));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
+    EXPECT_THAT(app.document().sourceView().latestDiagnostic(), testing::Eq(std::nullopt));
     EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#shape").getAttribute("fill"),
                 testing::Optional(testing::Eq("red")));
     EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#label")
                     .cast<svg::SVGTextElement>()
                     .textContent(),
                 testing::Eq("Hi"));
-    EXPECT_THAT(app.selectedElements(),
-                testing::ElementsAre(GetElementByIdOrDie(app.document().document(), "#label")));
+    EXPECT_THAT(app.document().document().querySelector("#label"), testing::Optional(label));
+    EXPECT_THAT(app.selectedElements(), testing::ElementsAre(label));
     EXPECT_THAT(svg::test::PixelAt(RenderDocument(app.document().document()), 5, 5),
                 testing::ElementsAre(255, 0, 0, 255));
     app.undo();
     ASSERT_TRUE(app.flushFrame());
-    EXPECT_THAT(app.document().document().source(), testing::Eq(before));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(before));
     EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#shape").type(),
                 testing::Eq(svg::ElementType::Rect));
     app.redo();
     ASSERT_TRUE(app.flushFrame());
-    EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
     EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#shape").type(),
                 testing::Eq(svg::ElementType::Circle));
   }
 }
 
-TEST(EditorSyncTest,
-     RestrictiveEntityPolicyLeavesDraftAndLastValidProjectionWithoutDefaultRecovery) {
-  constexpr std::string_view kSvg =
-      R"(<!DOCTYPE svg [<!ENTITY paint "red">]><svg xmlns="http://www.w3.org/2000/svg"><rect id="shape" fill="&paint;"/></svg>)";
-  for (const bool preciseIntent : {true, false}) {
-    xml::XMLParser::Options policy;
-    policy.parseCustomEntities = true;
-    policy.maxEntitySubstitutions = 1;
-    auto xmlResult = xml::XMLParser::Parse(kSvg, policy);
-    ASSERT_TRUE(xmlResult.hasResult());
-    ParseWarningSink sink;
-    auto svgResult = svg::parser::SVGParser::ParseXMLDocument(std::move(xmlResult.result()), sink);
-    ASSERT_TRUE(svgResult.hasResult());
-    EditorApp app;
-    app.document().setDocument(std::move(svgResult.result()));
-    const auto original = app.document().document();
-    const auto generation = app.document().documentGeneration();
-    const std::size_t offset = kSvg.find("<rect") + 1;
-    std::string source(kSvg);
-    source.replace(offset, 4, "circle stroke='&paint;'");
-    std::string previous(kSvg);
-    const SourceEditIntent edit{
-        .offset = offset, .removedLength = 4, .replacement = "circle stroke='&paint;'"};
-    const auto count = xml::internal::PublicParseInvocationCountForTesting();
-    EXPECT_TRUE(DispatchSourceEdit(app, preciseIntent, edit, source, &previous).dispatchedMutation);
-    EXPECT_TRUE(app.document().queue().empty());
-    (void)app.flushFrame();
-    EXPECT_THAT(xml::internal::PublicParseInvocationCountForTesting(), testing::Eq(count));
-    EXPECT_THAT(app.document().document(), testing::Eq(original));
-    EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
-    EXPECT_THAT(app.document().document().source(), testing::Eq(source));
-    EXPECT_THAT(app.document().document().xmlDocument().sourceDiagnostic(),
-                testing::Ne(std::nullopt));
-    EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#shape").getAttribute("fill"),
-                testing::Optional(testing::Eq("red")));
-    EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#shape").type(),
-                testing::Eq(svg::ElementType::Rect));
-    const auto options = xml::XMLParser::SourceOptions(app.document().document().xmlDocument());
-    ASSERT_THAT(options, testing::Ne(std::nullopt));
-    EXPECT_THAT(options->maxEntitySubstitutions, testing::Eq(1u));
-  }
-}
-
-TEST(EditorSyncTest, EntityIntentBatchQueuesAtMostOneOriginalPolicyRecovery) {
+TEST(EditorSyncTest, EntityIntentBatchKeepsTheDocument) {
   constexpr std::string_view kSvg =
       R"(<!DOCTYPE svg [<!ENTITY paint "red">]><svg xmlns="http://www.w3.org/2000/svg"><rect id="shape" fill="&paint;"/></svg>)";
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));
+  const svg::SVGElement shape = GetElementByIdOrDie(app.document().document(), "#shape");
+  const auto generation = app.document().documentGeneration();
   std::vector<SourceEditIntent> intents;
   std::string source(kSvg);
   for (int i = 0; i < 100; ++i) {
@@ -2425,132 +2280,22 @@ TEST(EditorSyncTest, EntityIntentBatchQueuesAtMostOneOriginalPolicyRecovery) {
   const auto began = std::chrono::steady_clock::now();
   EXPECT_TRUE(
       DispatchSourceEditIntents(app, intents, source, &previous, &writeback).dispatchedMutation);
-  ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(xml::internal::PublicParseInvocationCountForTesting() - before, testing::Eq(1u));
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
+  EXPECT_THAT(app.document().document().querySelector("#shape"), testing::Optional(shape));
+  EXPECT_THAT(shape.getAttribute("fill"), testing::Optional(testing::Eq("red")));
   RecordProperty("entity_batch_input_bytes", std::to_string(source.size()));
-  RecordProperty("entity_batch_parse_calls", "1");
-  RecordProperty("entity_batch_recovery_us",
+  RecordProperty("entity_batch_parse_calls",
+                 std::to_string(xml::internal::PublicParseInvocationCountForTesting() - before));
+  RecordProperty("entity_batch_apply_us",
                  std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(
                                     std::chrono::steady_clock::now() - began)
                                     .count()));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
-  EXPECT_THAT(app.document().document().xmlDocument().sourceDiagnostic(),
-              testing::Eq(std::nullopt));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
+  EXPECT_THAT(app.document().sourceView().latestDiagnostic(), testing::Eq(std::nullopt));
 }
 
-TEST(EditorSyncTest, ChangedRecoveryPolicyRefusesAtQueueAndFlushWithoutReplacementEffects) {
-  constexpr std::string_view kSvg =
-      R"(<!DOCTYPE svg [<!ENTITY paint "red">]><svg xmlns="http://www.w3.org/2000/svg"><rect id="shape" fill="&paint;"/></svg>)";
-  for (int mode = 0; mode < 6; ++mode) {
-    for (const bool afterQueue : {false, true}) {
-      SCOPED_TRACE(testing::Message() << "mode=" << mode << " afterQueue=" << afterQueue);
-      EditorApp app;
-      ASSERT_TRUE(app.loadFromString(kSvg));
-      const auto shape = GetElementByIdOrDie(app.document().document(), "#shape");
-      app.setSelection(shape);
-      const auto priorBefore = captureAttributeSnapshot(shape, "data-prior", std::nullopt);
-      ASSERT_TRUE(app.setAttributeOnSelection("data-prior", "kept"));
-      ASSERT_TRUE(app.flushFrame());
-      app.undoTimeline().record("Earlier edit", priorBefore,
-                                captureAttributeSnapshot(shape, "data-prior", "kept"));
-      const std::string before(app.document().document().source());
-      const auto generation = app.document().documentGeneration();
-      const auto history = app.undoTimeline().entryCount();
-      int callbacks = 0;
-      if (!afterQueue) {
-        svg::test::ChangeSourceRecoveryPolicy(app.document().document(), mode, callbacks);
-      }
-      std::string source(before);
-      const auto offset = source.find("<rect") + 1;
-      source.replace(offset, 4, "circle");
-      std::string previous(before);
-      const auto parses = xml::internal::PublicParseInvocationCountForTesting();
-      app.recordDocumentSourceUndoOnNextFlush("Rename", shape, before, true);
-      EXPECT_TRUE(
-          DispatchSourceEdit(
-              app, true,
-              SourceEditIntent{.offset = offset, .removedLength = 4, .replacement = "circle"},
-              source, &previous)
-              .dispatchedMutation);
-      if (afterQueue) {
-        svg::test::ChangeSourceRecoveryPolicy(app.document().document(), mode, callbacks);
-      }
-      EXPECT_FALSE(app.flushFrame());
-      EXPECT_FALSE(app.document().lastFlushResult().replacedDocument);
-      EXPECT_FALSE(app.document().lastFlushResult().appliedCommands);
-      EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
-      // The user's changed raw draft remains one undoable source edit; recovery adds no reset.
-      EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(history + 1));
-      EXPECT_THAT(xml::internal::PublicParseInvocationCountForTesting(), testing::Eq(parses));
-      EXPECT_THAT(callbacks, testing::Eq(0));
-      EXPECT_THAT(app.document().document().source(), testing::Eq(source));
-      EXPECT_THAT(app.selectedElements(), testing::ElementsAre(shape));
-      EXPECT_THAT(shape.getAttribute("fill"), testing::Optional(testing::Eq("red")));
-      EXPECT_THAT(shape.type(), testing::Eq(svg::ElementType::Rect));
-      EXPECT_THAT(app.document().document().xmlDocument().sourceDiagnostic(),
-                  testing::Ne(std::nullopt));
-    }
-  }
-}
-
-TEST(EditorSyncTest, RefusedRecoveryKeepsEarlierValidCommandsBeforeCoalescing) {
-  const std::string before =
-      R"(<!DOCTYPE svg [<!ENTITY paint "red">]><svg xmlns="http://www.w3.org/2000/svg"><rect id="shape" fill="&paint;"/></svg>)";
-  EditorApp app;
-  ASSERT_TRUE(app.loadFromString(before));
-  const auto shape = GetElementByIdOrDie(app.document().document(), "#shape");
-  app.applyMutation(
-      EditorCommand::SetTransformCommand(shape, Transform2d::Translate(Vector2d(7, 9))));
-  const auto offset = before.find("<rect") + 1;
-  std::string source(before);
-  source.replace(offset, 4, "circle");
-  std::string previous(before);
-  EXPECT_TRUE(DispatchSourceEdit(
-                  app, true,
-                  SourceEditIntent{.offset = offset, .removedLength = 4, .replacement = "circle"},
-                  source, &previous)
-                  .dispatchedMutation);
-  int callbacks = 0;
-  svg::test::ChangeSourceRecoveryPolicy(app.document().document(), 1, callbacks);
-  ASSERT_TRUE(app.flushFrame());
-  EXPECT_FALSE(app.document().lastFlushResult().replacedDocument);
-  EXPECT_TRUE(app.document().lastFlushResult().onlyTransformCommands);
-  EXPECT_THAT(shape.cast<svg::SVGGraphicsElement>().transform(),
-              testing::Eq(Transform2d::Translate(Vector2d(7, 9))));
-  EXPECT_THAT(shape.type(), testing::Eq(svg::ElementType::Rect));
-}
-
-TEST(EditorSyncTest, NewerRawDraftInvalidatesQueuedRecoveryWithoutParsing) {
-  const std::string before =
-      R"(<!DOCTYPE svg [<!ENTITY paint "red">]><svg xmlns="http://www.w3.org/2000/svg"><rect id="shape" fill="&paint;"/></svg>)";
-  EditorApp app;
-  ASSERT_TRUE(app.loadFromString(before));
-  const auto offset = before.find("<rect") + 1;
-  std::string source(before);
-  source.replace(offset, 4, "circle");
-  std::string previous(before);
-  EXPECT_TRUE(DispatchSourceEdit(
-                  app, true,
-                  SourceEditIntent{.offset = offset, .removedLength = 4, .replacement = "circle"},
-                  source, &previous)
-                  .dispatchedMutation);
-  auto document = app.document().document().xmlDocument();
-  const auto end = document.source().size();
-  ASSERT_TRUE(document
-                  .applySourceEdit(xml::XMLEditIntent{
-                      .range = SourceRange{FileOffset::Offset(end), FileOffset::Offset(end)},
-                      .replacement = " ",
-                      .sourceVersion = document.sourceVersion()})
-                  .applied);
-  const auto parses = xml::internal::PublicParseInvocationCountForTesting();
-  EXPECT_FALSE(app.flushFrame());
-  EXPECT_THAT(xml::internal::PublicParseInvocationCountForTesting(), testing::Eq(parses));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(source + " "));
-  EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#shape").type(),
-              testing::Eq(svg::ElementType::Rect));
-}
-
-TEST(EditorSyncTest, LatestValidRecoveryCoalescesToOneParse) {
+TEST(EditorSyncTest, RenamesNextToADoctypeKeepTheDocument) {
   const std::string before =
       R"(<!DOCTYPE svg [<!ENTITY paint "red">]><svg xmlns="http://www.w3.org/2000/svg"><rect id="shape" fill="&paint;"/></svg>)";
   EditorApp app;
@@ -2558,7 +2303,8 @@ TEST(EditorSyncTest, LatestValidRecoveryCoalescesToOneParse) {
   const auto offset = before.find("<rect") + 1;
   std::string previous(before);
   std::string source(before);
-  const auto parses = xml::internal::PublicParseInvocationCountForTesting();
+  const svg::SVGElement root = app.document().document().svgElement();
+  const auto generation = app.document().documentGeneration();
   for (const std::string name : {"circle", "ellipse"}) {
     const auto oldLength = source.find(' ', offset) - offset;
     source.replace(offset, oldLength, name);
@@ -2569,9 +2315,12 @@ TEST(EditorSyncTest, LatestValidRecoveryCoalescesToOneParse) {
             source, &previous)
             .dispatchedMutation);
   }
-  ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(xml::internal::PublicParseInvocationCountForTesting() - parses, testing::Eq(1u));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
+  EXPECT_THAT(app.document().document().svgElement(), testing::Eq(root));
+  EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#shape").getAttribute("fill"),
+              testing::Optional(testing::Eq("red")));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
   EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#shape").type(),
               testing::Eq(svg::ElementType::Ellipse));
 }
@@ -2602,46 +2351,48 @@ TEST(EditorSyncTest, UnacceptedNewPrologKeepsLaterFragmentsDiagnosticAndDecodedV
             source, &previous)
             .dispatchedMutation);
     (void)app.flushFrame();
-    EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+    EXPECT_THAT(app.document().paneText(), testing::Eq(source));
     EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#shape").getAttribute("fill"),
                 testing::Optional(testing::Eq("red")));
-    EXPECT_THAT(app.document().document().xmlDocument().sourceDiagnostic(),
-                testing::Ne(std::nullopt));
+    EXPECT_THAT(app.document().sourceView().latestDiagnostic(), testing::Ne(std::nullopt));
   }
 }
 
-TEST(EditorSyncTest, FreshDoctypeSourceRecoveryPreservesUndoTimeline) {
+TEST(EditorSyncTest, FreshDoctypePreservesUndoTimelineAndDocument) {
   const std::string initial = R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="shape"/></svg>)";
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(initial));
   const auto shape = GetElementByIdOrDie(app.document().document(), "#shape");
   app.setSelection(shape);
-  const auto priorBefore = captureAttributeSnapshot(shape, "data-prior", std::nullopt);
   ASSERT_TRUE(app.setAttributeOnSelection("data-prior", "kept"));
   ASSERT_TRUE(app.flushFrame());
-  app.undoTimeline().record("Earlier edit", priorBefore,
-                            captureAttributeSnapshot(shape, "data-prior", "kept"));
-  const std::string before(app.document().document().source());
+  app.undoTimeline().record("Earlier edit",
+                            UndoStep{.origin = UndoOrigin::Canvas,
+                                     .changes = app.document().lastFlushResult().undoChanges});
+  const std::string before(app.document().sourceText());
   const auto history = app.undoTimeline().entryCount();
   const std::string dtd = R"(<!DOCTYPE svg [<!ENTITY paint "red">]>)";
   const std::string source = dtd + before;
   std::string previous(before);
-  app.recordDocumentSourceUndoOnNextFlush("Add doctype", shape, before, true);
+  app.recordUndoStep("Add doctype", app.startUndoStep(), /*preserveSelection=*/true);
   EXPECT_TRUE(DispatchSourceEdit(
                   app, true, SourceEditIntent{.offset = 0, .removedLength = 0, .replacement = dtd},
                   source, &previous)
                   .dispatchedMutation);
-  ASSERT_TRUE(app.flushFrame());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
+  EXPECT_THAT(app.document().document().querySelector("#shape"), testing::Optional(shape));
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(history + 1));
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(app.document().document().source(), testing::Eq(before));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(before));
   app.redo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
+  EXPECT_THAT(app.document().document().querySelector("#shape"), testing::Optional(shape));
 }
 
-TEST(EditorSyncTest, LargeEntityTypingBatchUsesOneBoundedRecoveryParse) {
+TEST(EditorSyncTest, LargeEntityTypingBatchDoesNotReadTheWholeText) {
   std::string before =
       R"(<!DOCTYPE svg [<!ENTITY paint "red">]><svg xmlns="http://www.w3.org/2000/svg">)";
   for (int i = 0; i < 8000; ++i) {
@@ -2660,51 +2411,24 @@ TEST(EditorSyncTest, LargeEntityTypingBatchUsesOneBoundedRecoveryParse) {
   }
   std::string previous(before);
   std::optional<std::string> writeback;
-  const auto parses = xml::internal::PublicParseInvocationCountForTesting();
+  const auto generation = app.document().documentGeneration();
+  app.document().sourceView().resetBytesReadForTesting();
   const auto began = std::chrono::steady_clock::now();
   EXPECT_TRUE(
       DispatchSourceEditIntents(app, intents, source, &previous, &writeback).dispatchedMutation);
-  ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(xml::internal::PublicParseInvocationCountForTesting() - parses, testing::Eq(1u));
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
+  EXPECT_THAT(app.document().sourceView().bytesReadForTesting(), testing::Lt(source.size()));
   RecordProperty("entity_large_input_bytes", std::to_string(source.size()));
   RecordProperty("entity_large_element_count", "8001");
   RecordProperty("entity_large_custom_references", "900");
-  RecordProperty("entity_large_parse_calls", "1");
-  RecordProperty("entity_large_recovery_us",
+  RecordProperty("entity_large_bytes_read",
+                 std::to_string(app.document().sourceView().bytesReadForTesting()));
+  RecordProperty("entity_large_apply_us",
                  std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(
                                     std::chrono::steady_clock::now() - began)
                                     .count()));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
-}
-
-TEST(EditorSyncTest, ReplacedSourceStoreWithoutPolicyDoesNotAuthorizeDefaultRecovery) {
-  constexpr std::string_view kSvg =
-      R"(<!DOCTYPE svg [<!ENTITY paint "red">]><svg xmlns="http://www.w3.org/2000/svg"><rect id="shape" fill="&paint;"/></svg>)";
-  for (const bool preciseIntent : {true, false}) {
-    EditorApp app;
-    ASSERT_TRUE(app.loadFromString(kSvg));
-    auto xmlDocument = app.document().document().xmlDocument();
-    xmlDocument.setSource(std::string(kSvg));
-    ASSERT_THAT(xml::XMLParser::SourceOptions(xmlDocument), testing::Eq(std::nullopt));
-    const auto generation = app.document().documentGeneration();
-    const auto offset = kSvg.find("<rect") + 1;
-    std::string source(kSvg);
-    source.replace(offset, 4, "circle");
-    std::string previous(kSvg);
-    const auto count = xml::internal::PublicParseInvocationCountForTesting();
-    EXPECT_TRUE(DispatchSourceEdit(
-                    app, preciseIntent,
-                    SourceEditIntent{.offset = offset, .removedLength = 4, .replacement = "circle"},
-                    source, &previous)
-                    .dispatchedMutation);
-    EXPECT_TRUE(app.document().queue().empty());
-    (void)app.flushFrame();
-    EXPECT_THAT(xml::internal::PublicParseInvocationCountForTesting(), testing::Eq(count));
-    EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
-    EXPECT_THAT(xmlDocument.sourceDiagnostic(), testing::Ne(std::nullopt));
-    EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#shape").getAttribute("fill"),
-                testing::Optional(testing::Eq("red")));
-  }
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
 }
 
 // The reported source-pane sequence: typing into `<ellipse` turns it into an unknown element, and
@@ -2737,9 +2461,8 @@ TEST(EditorSyncTest, OpeningTagRenameAndUndoEditTheDocumentIncrementally) {
     // Incremental: a document reparse would queue a ReplaceDocumentCommand.
     EXPECT_TRUE(app.document().queue().empty());
     (void)app.flushFrame();
-    EXPECT_EQ(app.document().document().source(), typedSource);
-    EXPECT_THAT(app.document().document().xmlDocument().sourceDiagnostic(),
-                testing::Eq(std::nullopt));
+    EXPECT_EQ(app.document().sourceText(), typedSource);
+    EXPECT_THAT(app.document().sourceView().latestDiagnostic(), testing::Eq(std::nullopt));
     EXPECT_EQ(GetElementByIdOrDie(app.document().document(), "#e").type(),
               svg::ElementType::Unknown);
 
@@ -2751,9 +2474,8 @@ TEST(EditorSyncTest, OpeningTagRenameAndUndoEditTheDocumentIncrementally) {
     EXPECT_TRUE(app.document().queue().empty());
     (void)app.flushFrame();
 
-    EXPECT_EQ(app.document().document().source(), kSvg);
-    EXPECT_THAT(app.document().document().xmlDocument().sourceDiagnostic(),
-                testing::Eq(std::nullopt));
+    EXPECT_EQ(app.document().sourceText(), kSvg);
+    EXPECT_THAT(app.document().sourceView().latestDiagnostic(), testing::Eq(std::nullopt));
     EXPECT_EQ(GetElementByIdOrDie(app.document().document(), "#e").type(),
               svg::ElementType::Ellipse);
     EXPECT_EQ(GetElementByIdOrDie(app.document().document(), "#r").entityHandle().entity(),
@@ -2834,9 +2556,8 @@ TEST(EditorSyncTest, RenamingBothTagsOfAGroupStaysIncremental) {
     EXPECT_TRUE(app.document().queue().empty()) << "no document reparse";
     (void)app.flushFrame();
 
-    EXPECT_EQ(app.document().document().source(), source);
-    EXPECT_THAT(app.document().document().xmlDocument().sourceDiagnostic(),
-                testing::Eq(std::nullopt));
+    EXPECT_EQ(app.document().sourceText(), source);
+    EXPECT_THAT(app.document().sourceView().latestDiagnostic(), testing::Eq(std::nullopt));
     EXPECT_EQ(GetElementByIdOrDie(app.document().document(), "#grp").tagName().toString(), "a");
     EXPECT_EQ(GetElementByIdOrDie(app.document().document(), "#r").entityHandle().entity(),
               rectEntity);
@@ -2852,8 +2573,8 @@ struct RefusedEditCase {
 
 // The document has 5 nodes and may have 8, with a depth of 3.
 constexpr RefusedEditCase kRefusedEdits[] = {
-    {"nodes", "<rect id='r'/><path/><path/><path/><path/>", "tree-node limit"},
-    {"depth", "<g><g><rect id='r'/></g></g>", "tree-depth limit"},
+    {"nodes", "<rect id='r'/><path/><path/><path/><path/>", "maximum node limit"},
+    {"depth", "<g><g><rect id='r'/></g></g>", "maximum depth limit"},
 };
 
 constexpr std::string_view kLimitedSvg =
@@ -2888,7 +2609,7 @@ TEST(EditorSyncTest, EditRefusedAtALimitDoesNotReadTheDocument) {
       EXPECT_FALSE(app.flushFrame());
       EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
       EXPECT_THAT(app.document().lastParseError(), ParseErrorIs(testing::HasSubstr(test.reason)));
-      EXPECT_THAT(app.document().document().source(), testing::Eq(kLimitedSvg));
+      EXPECT_THAT(app.document().sourceText(), testing::Eq(kLimitedSvg));
       EXPECT_THAT(previousSourceText, testing::Eq(kLimitedSvg));
       EXPECT_THAT(app.selectedElement(), testing::Optional(rect));
     }
@@ -2918,7 +2639,7 @@ TEST(EditorSyncTest, BatchWithARefusedStepIsAppliedAsOneEdit) {
   EXPECT_FALSE(app.flushFrame());
   EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
   EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
   EXPECT_THAT(previousSourceText, testing::Eq(source));
   EXPECT_THAT(app.document().document().querySelector("#g > path"), testing::Ne(std::nullopt));
   EXPECT_THAT(app.document().document().querySelector("#t"), testing::Optional(text));
@@ -2944,7 +2665,7 @@ TEST(EditorSyncTest, BatchThatDoesNotFitKeepsItsEarlierEdits) {
   EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
   EXPECT_THAT(app.document().lastParseError(),
               ParseErrorIs(testing::HasSubstr(kRefusedEdits[1].reason)));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(accepted));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(accepted));
   EXPECT_THAT(previousSourceText, testing::Eq(accepted));
 }
 
@@ -2966,7 +2687,7 @@ TEST(EditorSyncTest, RefusedStepThatTheBatchTakesBackLeavesNoError) {
   EXPECT_TRUE(dispatch.dispatchedMutation);
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
   EXPECT_THAT(previousSourceText, testing::Eq(source));
 }
 
@@ -2995,14 +2716,14 @@ TEST(EditorSyncTest, ReplacedElementsAtTheNodeLimitKeepTheDocument) {
   EXPECT_FALSE(app.flushFrame());
   EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
   EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
   EXPECT_THAT(app.document().document().querySelector("#t"), testing::Optional(text));
 }
 
-// The rows of the Layers panel refer to the replaced elements, so these stay alive next to the new
-// ones, and both together exceed the limit. The result fits, so the document is read once. Most of
-// the nodes are in <defs>, for which the panel has no rows.
-TEST(EditorSyncTest, ReplacedElementsInTheLayersPanelReadTheDocumentOnce) {
+// The rows of the Layers panel refer to the replaced elements, so these stay alive until the panel
+// refreshes. Because the node limit counts only nodes in the document (#3502), replacing them
+// stays incremental and does not replace the document whether the panel is open or closed.
+TEST(EditorSyncTest, ReplacedElementsInTheLayersPanelDoNotReadTheDocumentAgain) {
   constexpr int kElements = 300;
   std::string stops;
   for (int i = 0; i < 65'000; ++i) {
@@ -3020,7 +2741,8 @@ TEST(EditorSyncTest, ReplacedElementsInTheLayersPanelReadTheDocumentOnce) {
     std::string source = "<svg xmlns='http://www.w3.org/2000/svg'><g id='g'>" + rects +
                          "</g><text id='t'/><defs>" + stops + "</defs></svg>";
     ASSERT_TRUE(app.loadFromString(source));
-    app.setSelection(GetElementByIdOrDie(app.document().document(), "#t"));
+    const svg::SVGElement textBefore = GetElementByIdOrDie(app.document().document(), "#t");
+    app.setSelection(textBefore);
     LayerTreeModel layers;
     if (panelOpen) {
       layers.refresh(app);
@@ -3033,14 +2755,15 @@ TEST(EditorSyncTest, ReplacedElementsInTheLayersPanelReadTheDocumentOnce) {
     (void)DispatchSourceEdit(app, /*preciseIntent=*/true, intent, source, &previousSourceText);
 
     EXPECT_THAT(previousSourceText, testing::Eq(source));
-    EXPECT_THAT(app.document().queue().empty(), testing::Eq(!panelOpen));
-    EXPECT_THAT(app.flushFrame(), testing::Eq(panelOpen));
-    EXPECT_THAT(app.document().documentGeneration() != generation, testing::Eq(panelOpen));
+    EXPECT_THAT(app.document().queue().empty(), testing::Eq(true));
+    EXPECT_THAT(app.flushFrame(), testing::Eq(false));
+    EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
     EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
-    EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
 
-    // The selection and the rows refer to the document that is shown now.
+    // The selection and the rows refer to the same document and element handle.
     const svg::SVGElement text = GetElementByIdOrDie(app.document().document(), "#t");
+    EXPECT_THAT(text, testing::Eq(textBefore));
     EXPECT_THAT(app.selectedElement(), testing::Optional(text));
     layers.refresh(app);
     std::size_t pathRows = 0;
@@ -3060,7 +2783,7 @@ TEST(EditorSyncTest, ReplacedElementsInTheLayersPanelReadTheDocumentOnce) {
     EXPECT_TRUE(app.document().queue().empty());
     EXPECT_FALSE(app.flushFrame());
     EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generationAfter));
-    EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
   }
 }
 

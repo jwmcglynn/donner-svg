@@ -25,10 +25,10 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/PresentationPose.h"
 #include "donner/editor/SelectionTransformHandles.h"
 #include "donner/editor/Tool.h"
+#include "donner/editor/UndoTimeline.h"
 #include "donner/svg/SVGElement.h"
 
 namespace donner::editor {
@@ -99,21 +99,17 @@ public:
     bool hasMoved = false;
   };
 
-  /// Payload needed to write a completed drag back into the source pane.
-  /// For multi-element drags this is the primary; additional writeback
-  /// entries are latched in `extras`.
+  /// Payload describing the byte change settled for a completed drag.
+  /// For multi-element drags this is the primary; additional entries are latched in `extras`.
   struct CompletedDragWriteback {
-    AttributeWritebackTarget target;
+    /// Planned pane-text byte change for this element's settled `transform` or `style` attribute.
+    UndoTextChange change;
     Transform2d transform;
 
-    /// The element's `transform=` bytes as authored at drag start, used by the
-    /// source writeback to preserve the author's function syntax instead of
-    /// canonicalizing to `matrix()`. `std::nullopt` when the element had no
-    /// transform attribute before the drag.
+    /// The element's `transform=` bytes as authored at drag start.
     std::optional<RcString> sourceTransformAttributeValue;
 
-    /// True when the element's `transform` came from a CSS rule or inline `style`, so writeback
-    /// updates inline `style` instead of writing a `transform` presentation attribute.
+    /// True when the element's `transform` came from a CSS rule or inline `style`.
     bool writesToInlineStyle = false;
 
     /// True when the winning CSS `transform` declaration is marked `!important`.
@@ -122,9 +118,7 @@ public:
     /// Original `style` attribute bytes captured at drag start when `writesToInlineStyle` is true.
     std::optional<RcString> sourceStyleAttributeValue;
 
-    /// Additional writeback entries for extra elements in a multi-element
-    /// drag. One per non-primary element that had a capturable writeback
-    /// target. Empty for single-element drags.
+    /// Additional writeback entries for extra elements in a multi-element drag.
     std::vector<CompletedDragWriteback> extras;
   };
 
@@ -310,14 +304,11 @@ private:
     /// Document-space transform of the element's parent captured at gesture start.
     Transform2d documentFromParent;
     Transform2d startDocumentFromElement;
-    std::optional<AttributeWritebackTarget> writebackTarget;
-    /// Original `transform` attribute value captured at drag start. Used
-    /// for `UndoSnapshot::sourceTransformAttributeValue` on release.
-    /// Captured eagerly in `onMouseDown` (which runs only when the async
-    /// renderer is idle) so `onMouseUp` never needs to touch the entt
-    /// registry itself - reads here racing with a concurrent background
-    /// render would hit `entt::fast_mod` assertions when the worker is
-    /// resizing a dense-map bucket array.
+    /// Opening-tag pane offset and bytes captured eagerly at drag start so `onMouseUp` can compute
+    /// the settled `UndoTextChange` without touching the ECS registry while the render worker runs.
+    std::optional<std::size_t> paneOpeningOffset;
+    std::string openingTagBytes;
+    /// Original `transform` attribute value captured at drag start.
     std::optional<RcString> sourceTransformAttributeValue;
     bool writesToInlineStyle = false;
     bool writesImportantInlineStyle = false;

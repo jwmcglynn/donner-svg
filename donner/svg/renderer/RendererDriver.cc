@@ -1550,7 +1550,7 @@ Entity OccurrenceTextRootEntity(const Registry& registry, Entity textRootEntity,
 ResolvedPseudoDecoration ResolveLightTreePseudoDecoration(
     const components::ComputedTextComponent::TextSpan::PseudoDecorationStyle& decStyle,
     Entity provider) {
-  if (!decStyle.style || decStyle.style->textDecoration.get().value() == TextDecoration::None) {
+  if (!decStyle.style || !hasDrawableDecoration(decStyle.style->textDecoration.get().value())) {
     return {};
   }
   return {decStyle.style.get(), provider, decStyle.overridesFill, decStyle.overridesStroke};
@@ -1671,7 +1671,7 @@ ResolvedPseudoDecoration ComputeOccurrencePseudoDecoration(
   }
   const TextDecoration layerDec =
       isFirstLine ? occMeta.firstLineDecoration : occMeta.firstLetterDecoration;
-  if (layerDec == TextDecoration::None) {
+  if (!hasDrawableDecoration(layerDec)) {
     outEntry.mergedStyle.reset();
     outEntry.valid = false;
     return {};
@@ -1810,7 +1810,7 @@ void ResolveSpanDecorations(Registry& registry, Entity textRootEntity, Entity st
     }
     const auto* walkStyle = registry.try_get<components::ComputedStyleComponent>(walkEntity);
     if (walkStyle && walkStyle->properties() &&
-        walkStyle->properties()->textDecoration.get().value() != TextDecoration::None) {
+        hasDrawableDecoration(walkStyle->properties()->textDecoration.get().value())) {
       if (count == origins.size()) {
         return;
       }
@@ -3004,7 +3004,9 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
     params.lineHeightPx = params.fontMetrics.lhPx;
   }
   params.textAnchor = properties.textAnchor.get().value();
-  params.direction = properties.direction.get().value();
+  params.direction =
+      UsedDirection(properties.direction.get().value(), properties.writingMode.get().value(),
+                    properties.textOrientation.get().value());
   params.bidiOverride = OverridesBidi(properties.unicodeBidi.get().value());
   params.bidiPlaintext = properties.unicodeBidi.get().value() == UnicodeBidi::Plaintext;
   params.textDecoration = properties.textDecoration.get().value();
@@ -6446,7 +6448,11 @@ void RendererDriver::renderPaintPatterns(RenderingInstanceView& view, Registry& 
         forStroke ? &instance.resolvedStroke : &instance.resolvedFill);
     if (ref != nullptr && ref->subtreeInfo &&
         ref->reference.handle.try_get<components::ComputedPatternComponent>()) {
-      renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
+      if (instance.contentStagesPaint) {
+        skipPatternContent(view, registry, instance, *ref);
+      } else {
+        renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
+      }
     }
   }
   if (instance.spanPatternPaints.empty()) {
@@ -6766,7 +6772,12 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   double markerScale = 1.0;
   if (markerComponent->markerUnits == MarkerUnits::StrokeWidth) {
     const double strokeWidth = ResolvedStrokeWidth(registry, instance, *style.properties());
-    markerScale = strokeWidth;
+    markerScale = MarkerStrokeWidthScale(strokeWidth,
+                                         style.properties()->vectorEffect.getOr(VectorEffect::None),
+                                         instance.worldFromEntityTransform);
+    if (!(markerScale > 0.0)) {
+      return;
+    }
   }
 
   const Transform2d markerUnitsFromViewBox =

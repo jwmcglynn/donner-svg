@@ -17,7 +17,8 @@ class TextEditor;
 /// XML source representation of the authored CSS item.
 enum class StructuredCssSourceEncoding : std::uint8_t { Text, CData, Attribute, Unmapped };
 
-/// Exact selection and edit boundaries for a source-backed CSS rule or declaration.
+/// Exact selection and edit boundaries for a source-backed CSS rule or declaration. All ranges are
+/// in the document's text, which can differ from the text of the source pane.
 struct StructuredCssTarget {
   SourceByteRange rule;                        ///< Complete qualified rule.
   SourceByteRange selector;                    ///< Authored selector list.
@@ -56,16 +57,22 @@ enum class StructuredCssOperation {
   RemoveRule,
 };
 
-/// Locate parsed CSS covering a source offset in the current editor snapshot.
+/// Locate parsed CSS covering an offset of the document's text.
 /// @param app Active editor document.
-/// @param source Current source pane contents.
+/// @param source Text of the document, without the text that it has not accepted.
 /// @param offset Byte position that identifies the target.
 std::optional<StructuredCssTarget> FindStructuredCssTarget(EditorApp& app, std::string_view source,
                                                            std::size_t offset);
 
+/// Check whether the document can take an edit of \p target. It cannot while the source pane has
+/// unaccepted text in the same `<style>` element, or in the same tag for a `style` attribute.
+/// @param app Active editor document.
+/// @param target Previously resolved CSS target of the current document.
+bool CanEditStructuredCss(const EditorApp& app, const StructuredCssTarget& target);
+
 /// Check whether a declaration can be inserted at the current parsed source boundary.
 /// @param app Active editor document.
-/// @param source Current source pane contents.
+/// @param source Text of the document, without the text that it has not accepted.
 /// @param target Previously resolved, revision-bound CSS target.
 bool CanInsertStructuredCssDeclaration(EditorApp& app, std::string_view source,
                                        const StructuredCssTarget& target);
@@ -84,7 +91,7 @@ bool ApplyStructuredCssEdit(EditorApp& app, DocumentSyncController& sync, TextEd
 
 /// Check whether two revision-bound CSS targets can be reordered.
 /// @param app Active editor document.
-/// @param source Current source pane contents.
+/// @param source Text of the document, without the text that it has not accepted.
 /// @param from Dragged CSS item.
 /// @param destination Compatible destination of the same item kind.
 /// @param after Insert after rather than before the destination.

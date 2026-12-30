@@ -1,8 +1,11 @@
 #include "donner/editor/StructuredCssEdit.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <ranges>
 #include <span>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "donner/base/xml/XMLDocument.h"
@@ -13,10 +16,12 @@
 #include "donner/css/parser/RuleParser.h"
 #include "donner/editor/DocumentSyncController.h"
 #include "donner/editor/EditorApp.h"
+#include "donner/editor/EditorCommand.h"
 #include "donner/editor/SourceSync.h"
 #include "donner/editor/TextEditor.h"
 #include "donner/editor/UndoTimeline.h"
 #include "donner/svg/SVGStyleQuery.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 namespace {
@@ -292,10 +297,110 @@ bool PrepareInlineDeclarationInsertion(const css::Declaration& last, std::string
   return true;
 }
 
+bool RangeContainsOffset(const std::optional<SourceRange>& range, std::size_t offset) {
+  return range.has_value() && range->start.offset.has_value() && range->end.offset.has_value() &&
+         offset >= *range->start.offset && offset < *range->end.offset;
+}
+
+std::optional<xml::XMLNode> FindNodeAtSourceOffset(const xml::XMLNode& root, std::size_t offset) {
+  std::optional<xml::XMLNode> match;
+  if (RangeContainsOffset(root.getNodeLocation(), offset)) {
+    match = root;
+  }
+  for (std::optional<xml::XMLNode> child = root.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (const std::optional<xml::XMLNode> nested = FindNodeAtSourceOffset(*child, offset)) {
+      return nested;
+    }
+  }
+  return match;
+}
+
+struct LocatedSourceAttribute {
+  xml::XMLNode node;
+  xml::XMLQualifiedName name;
+  SourceRange valueLocation;
+  char quote = '"';
+};
+
+xml::XMLQualifiedName SplitAttributeName(std::string_view raw) {
+  const std::size_t colon = raw.find(':');
+  if (colon == std::string_view::npos) {
+    return xml::XMLQualifiedName(RcString(raw));
+  }
+  return xml::XMLQualifiedName(RcString(raw.substr(0, colon)), RcString(raw.substr(colon + 1)));
+}
+
+/// Attribute with the tokens \p name and \p value of the opening tag \p tag at \p tagStart, if
+/// \p offset is in it. The attribute goes from its name to its closing quote.
+std::optional<LocatedSourceAttribute> MakeLocatedAttribute(
+    const xml::XMLNode& node, std::string_view tag, std::size_t tagStart, const xml::XMLToken& name,
+    const xml::XMLToken& value, std::size_t offset) {
+  const std::string_view attrName = name.text(tag);
+  const std::size_t absStart = tagStart + *value.range.start.offset;
+  const std::size_t absEnd = tagStart + *value.range.end.offset;
+  if (attrName.empty() || absEnd < absStart + 2 || offset < tagStart + *name.range.start.offset ||
+      offset >= absEnd) {
+    return std::nullopt;
+  }
+  return LocatedSourceAttribute{
+      .node = node,
+      .name = SplitAttributeName(attrName),
+      .valueLocation =
+          SourceRange{FileOffset::Offset(absStart + 1), FileOffset::Offset(absEnd - 1)},
+      .quote = tag[absStart - tagStart],
+  };
+}
+
+std::optional<std::pair<std::size_t, std::string_view>> ExtractOpeningTagSlice(
+    const xml::XMLNode& node, std::string_view source) {
+  const std::optional<SourceRange> opening = node.getOpeningTagLocation();
+  if (!opening.has_value() || !opening->start.offset.has_value() ||
+      !opening->end.offset.has_value()) {
+    return std::nullopt;
+  }
+  const std::size_t tagStart = *opening->start.offset;
+  const std::size_t tagEnd = *opening->end.offset;
+  if (tagEnd <= tagStart || tagEnd > source.size()) {
+    return std::nullopt;
+  }
+  return std::pair<std::size_t, std::string_view>{tagStart,
+                                                  source.substr(tagStart, tagEnd - tagStart)};
+}
+
+std::optional<LocatedSourceAttribute> FindAttributeAtSourceOffset(
+    const xml::XMLDocument& xmlDocument, std::string_view source, std::size_t offset) {
+  const std::optional<xml::XMLNode> node = FindNodeAtSourceOffset(xmlDocument.root(), offset);
+  if (!node.has_value() || node->type() != xml::XMLNode::Type::Element) {
+    return std::nullopt;
+  }
+  const auto slice = ExtractOpeningTagSlice(*node, source);
+  if (!slice.has_value()) {
+    return std::nullopt;
+  }
+  const auto [tagStart, tagSlice] = *slice;
+  std::optional<LocatedSourceAttribute> found;
+  std::optional<xml::XMLToken> currentName;
+  xml::Tokenize(tagSlice, [&](const xml::XMLToken& token) {
+    if (found.has_value() || !token.range.start.offset.has_value() ||
+        !token.range.end.offset.has_value()) {
+      return;
+    }
+    if (token.type == xml::XMLTokenType::AttributeName) {
+      currentName = token;
+    } else if (token.type == xml::XMLTokenType::AttributeValue && currentName.has_value()) {
+      found = MakeLocatedAttribute(*node, tagSlice, tagStart, *currentName, token, offset);
+    }
+  });
+  return found;
+}
+
 std::optional<StructuredCssTarget> FindInlineTarget(const svg::SVGDocument& document,
                                                     std::string_view source, std::size_t offset,
-                                                    std::uint64_t generation) {
-  const auto attribute = document.xmlDocument().attributeAtSourceOffset(offset);
+                                                    std::uint64_t generation,
+                                                    std::uint64_t sourceVersion) {
+  const std::optional<LocatedSourceAttribute> attribute =
+      FindAttributeAtSourceOffset(document.xmlDocument(), source, offset);
   if (!attribute || attribute->name != xml::XMLQualifiedNameRef("style")) {
     return std::nullopt;
   }
@@ -318,7 +423,7 @@ std::optional<StructuredCssTarget> FindInlineTarget(const svg::SVGDocument& docu
                              .inlineStyle = true,
                              .selectionOffset = offset,
                              .generation = generation,
-                             .sourceVersion = document.sourceVersion()};
+                             .sourceVersion = sourceVersion};
   const auto map = [&](const std::optional<SourceRange>& range) -> std::optional<SourceByteRange> {
     return range ? ByteRange(attribute->node.mapDecodedAttributeRange(attribute->name, *range),
                              source.size())
@@ -453,12 +558,47 @@ std::optional<CssReplacement> MakeReplacement(const StructuredCssTarget& target,
   return ReplaceEncodedExtent(target, operation, replacement);
 }
 
-bool IsCurrent(EditorApp& app, std::string_view source, const StructuredCssTarget& target) {
-  return FindStructuredCssTarget(app, source, target.selectionOffset) == target;
+/// Whether \p target is still in the document as it was found, and can be edited.
+bool IsCurrentAndEditable(EditorApp& app, std::string_view source,
+                          const StructuredCssTarget& target) {
+  return FindStructuredCssTarget(app, source, target.selectionOffset) == target &&
+         CanEditStructuredCss(app, target);
 }
 
+/// Part of the document that is parsed again after an edit of \p target: the `<style>` element of a
+/// rule, or the opening tag with a `style` attribute.
+std::optional<SourceByteRange> StyleOwnerRange(const svg::SVGDocument& document,
+                                               std::size_t sourceBytes,
+                                               const StructuredCssTarget& target) {
+  const auto access = document.tryReadAccess();
+  if (!access) {
+    return std::nullopt;
+  }
+  std::optional<xml::XMLNode> owner =
+      FindNodeAtSourceOffset(document.xmlDocument().root(), target.selectionOffset);
+  while (owner.has_value() && owner->type() != xml::XMLNode::Type::Element) {
+    owner = owner->parentElement();
+  }
+  if (!owner.has_value()) {
+    return std::nullopt;
+  }
+  return ByteRange(target.inlineStyle ? owner->getOpeningTagLocation() : owner->getNodeLocation(),
+                   sourceBytes);
+}
+
+/// The document's text if \p editor shows it, together with the text that is not accepted.
+std::optional<std::string> DocumentTextInPane(const EditorApp& app, const TextEditor& editor) {
+  if (editor.getText() != app.document().paneText()) {
+    return std::nullopt;
+  }
+  return std::string(app.document().sourceText());
+}
+
+/// Edits of the pane's text that make \p edits, whose ranges are in the document's \p source.
+/// @return `std::nullopt` if the edits are not valid or change nothing.
 std::optional<std::vector<SourceEditIntent>> BuildReplacementIntents(
-    std::string_view source, std::span<const CssReplacement> edits) {
+    const svg::source::SourceView& view, std::string_view source,
+    std::span<const CssReplacement> edits) {
   std::vector<SourceEditIntent> intents;
   intents.reserve(edits.size());
   bool changesSource = false;
@@ -473,7 +613,7 @@ std::optional<std::vector<SourceEditIntent>> BuildReplacementIntents(
     if (source.substr(edit.range.start, edit.range.end - edit.range.start) != edit.bytes) {
       changesSource = true;
     }
-    intents.push_back(SourceEditIntent{.offset = edit.range.start,
+    intents.push_back(SourceEditIntent{.offset = view.documentToPaneOffset(edit.range.start),
                                        .removedLength = edit.range.end - edit.range.start,
                                        .replacement = edit.bytes});
   }
@@ -483,26 +623,49 @@ std::optional<std::vector<SourceEditIntent>> BuildReplacementIntents(
   return intents;
 }
 
+/// One change for each of \p edits of \p pane, in the order in which they are made. A single change
+/// over all of them would include unaccepted text between them, and could then not be undone.
+std::vector<UndoTextChange> UndoChangesOf(std::string pane,
+                                          std::span<const SourceEditIntent> edits) {
+  std::vector<UndoTextChange> changes;
+  std::ptrdiff_t shift = 0;
+  for (const SourceEditIntent& edit : edits) {
+    const auto offset = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(edit.offset) + shift);
+    std::optional<UndoTextChange> change = computeMinimalUndoTextChange(
+        std::string_view(pane).substr(offset, edit.removedLength), edit.replacement);
+    pane.replace(offset, edit.removedLength, edit.replacement);
+    shift += static_cast<std::ptrdiff_t>(edit.replacement.size()) -
+             static_cast<std::ptrdiff_t>(edit.removedLength);
+    if (change.has_value()) {
+      change->offset += offset;
+      changes.push_back(std::move(*change));
+    }
+  }
+  return changes;
+}
+
 bool ApplyReplacements(EditorApp& app, DocumentSyncController& sync, TextEditor& editor,
                        std::string_view source, std::span<const CssReplacement> edits,
                        std::uint64_t sourceVersion) {
-  if (edits.empty() || editor.hasPendingSourceEditIntents() || sync.hasPendingSourceTextSync()) {
+  if (edits.empty() || editor.hasPendingSourceEditIntents() || sync.hasPendingSourceTextSync() ||
+      !app.document().hasSourceView()) {
     return false;
   }
   const std::optional<std::vector<SourceEditIntent>> intents =
-      BuildReplacementIntents(source, edits);
+      BuildReplacementIntents(app.document().sourceView(), source, edits);
   if (!intents.has_value()) {
     return false;
   }
-  const auto& document = app.document().document();
-  auto before = captureDocumentSourceSnapshot(document.svgElement(), document.source());
+  const std::string paneBefore = app.document().paneText();
   const auto deltas = CommitStructuredSourceEdits(app, *intents, sourceVersion);
   if (!deltas) {
     return false;
   }
-  const auto& committed = app.document().document();
-  auto after = captureDocumentSourceSnapshot(committed.svgElement(), committed.source());
-  app.undoTimeline().record("Edit CSS", std::move(before), std::move(after));
+  UndoStep step;
+  step.origin = UndoOrigin::Canvas;
+  step.changes = UndoChangesOf(paneBefore, *intents);
+  app.divideOpenUndoSteps(step.changes);
+  app.undoTimeline().record("Edit CSS", std::move(step));
   std::ignore = sync.mirrorSourceDeltas(app, editor, *deltas);
   return true;
 }
@@ -591,7 +754,8 @@ CssReplacement SwapAdjacent(std::string_view source, SourceByteRange item, Sourc
 std::optional<SourceByteRange> EnclosingElementRangeIfWholeTextRemoved(
     const svg::SVGDocument& document, std::string_view source, SourceByteRange from) {
   return document.withReadAccess([&](svg::DocumentReadAccess&) -> std::optional<SourceByteRange> {
-    const std::optional<xml::XMLNode> node = document.xmlDocument().nodeAtSourceOffset(from.start);
+    const std::optional<xml::XMLNode> node =
+        FindNodeAtSourceOffset(document.xmlDocument().root(), from.start);
     if (!node.has_value()) {
       return std::nullopt;
     }
@@ -700,7 +864,7 @@ bool CompatibleMoveTargets(const StructuredCssTarget& from, const StructuredCssT
 std::vector<CssReplacement> PlanMove(EditorApp& app, std::string_view source,
                                      const StructuredCssTarget& from,
                                      const StructuredCssTarget& destination, bool after) {
-  if (!IsCurrent(app, source, from) || !IsCurrent(app, source, destination) ||
+  if (!IsCurrentAndEditable(app, source, from) || !IsCurrentAndEditable(app, source, destination) ||
       !CompatibleMoveTargets(from, destination)) {
     return {};
   }
@@ -730,15 +894,16 @@ std::optional<StructuredCssTarget> FindStructuredCssTargetInternal(EditorApp& ap
   }
   const auto& document = app.document().document();
   const auto access = document.tryReadAccess();
-  if (!access || source != document.source()) {
+  if (!access || source != app.document().sourceText()) {
     return std::nullopt;
   }
   const auto generation = app.document().documentGeneration();
+  const auto sourceVersion = app.document().sourceVersion();
   const auto stylesheetRule = svg::CollectStylesheetRuleAtSourceOffset(document, offset);
   if (!stylesheetRule) {
-    return FindInlineTarget(document, source, offset, generation);
+    return FindInlineTarget(document, source, offset, generation, sourceVersion);
   }
-  return MakeEmbeddedTarget(*stylesheetRule, source, offset, generation, document.sourceVersion(),
+  return MakeEmbeddedTarget(*stylesheetRule, source, offset, generation, sourceVersion,
                             prepareInsertion);
 }
 
@@ -762,25 +927,40 @@ std::optional<StructuredCssTarget> FindStructuredCssTarget(EditorApp& app, std::
   return FindStructuredCssTargetInternal(app, source, offset, /*prepareInsertion=*/false);
 }
 
+bool CanEditStructuredCss(const EditorApp& app, const StructuredCssTarget& target) {
+  if (!app.hasDocument() || !app.document().hasSourceView()) {
+    return false;
+  }
+  const svg::source::SourceView& view = app.document().sourceView();
+  if (!view.hasDrafts()) {
+    return true;
+  }
+  const std::optional<SourceByteRange> owner =
+      StyleOwnerRange(app.document().document(), view.sourceText().size(), target);
+  return owner.has_value() && !view.hasLimitError() &&
+         !view.drafts().overlaps(owner->start, owner->end);
+}
+
 bool CanInsertStructuredCssDeclaration(EditorApp& app, std::string_view source,
                                        const StructuredCssTarget& target) {
-  return PrepareDeclarationInsertion(app, source, target).has_value();
+  return PrepareDeclarationInsertion(app, source, target).has_value() &&
+         CanEditStructuredCss(app, target);
 }
 
 bool ApplyStructuredCssEdit(EditorApp& app, DocumentSyncController& sync, TextEditor& editor,
                             const StructuredCssTarget& target, StructuredCssOperation operation,
                             std::string_view replacement) {
-  const std::string source = editor.getText();
-  if (!IsCurrent(app, source, target)) {
+  const std::optional<std::string> source = DocumentTextInPane(app, editor);
+  if (!source.has_value() || !IsCurrentAndEditable(app, *source, target)) {
     return false;
   }
   if (operation == StructuredCssOperation::InsertDeclaration && !target.inlineStyle) {
-    const auto prepared = PrepareDeclarationInsertion(app, source, target);
+    const auto prepared = PrepareDeclarationInsertion(app, *source, target);
     const auto edit = prepared ? MakeReplacement(*prepared, operation, replacement) : std::nullopt;
-    return edit && ApplyReplacement(app, sync, editor, source, *edit, target.sourceVersion);
+    return edit && ApplyReplacement(app, sync, editor, *source, *edit, target.sourceVersion);
   }
   const auto edit = MakeReplacement(target, operation, replacement);
-  return edit && ApplyReplacement(app, sync, editor, source, *edit, target.sourceVersion);
+  return edit && ApplyReplacement(app, sync, editor, *source, *edit, target.sourceVersion);
 }
 
 bool CanMoveStructuredCss(EditorApp& app, std::string_view source, const StructuredCssTarget& from,
@@ -791,9 +971,12 @@ bool CanMoveStructuredCss(EditorApp& app, std::string_view source, const Structu
 bool MoveStructuredCss(EditorApp& app, DocumentSyncController& sync, TextEditor& editor,
                        const StructuredCssTarget& from, const StructuredCssTarget& destination,
                        bool after) {
-  const std::string source = editor.getText();
-  const auto edits = PlanMove(app, source, from, destination, after);
-  return !edits.empty() && ApplyReplacements(app, sync, editor, source, edits, from.sourceVersion);
+  const std::optional<std::string> source = DocumentTextInPane(app, editor);
+  if (!source.has_value()) {
+    return false;
+  }
+  const auto edits = PlanMove(app, *source, from, destination, after);
+  return !edits.empty() && ApplyReplacements(app, sync, editor, *source, edits, from.sourceVersion);
 }
 
 }  // namespace donner::editor
