@@ -1693,13 +1693,15 @@ Path ShapeSystem::strokeOutlineInWorld(EntityHandle handle, const Path& path,
   return outline ? outline->path.transformed(outline->worldFromOutline) : Path();
 }
 
-std::optional<Box2d> ShapeSystem::getStrokeBounds(EntityHandle handle) {
+std::optional<Box2d> ShapeSystem::getStrokeBounds(EntityHandle handle,
+                                                  const Transform2d& targetFromEntity) {
   const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(handle);
   if (!absoluteTransform.valid) {
     return std::nullopt;
   }
-  const Transform2d outerEntityFromWorld = absoluteTransform.worldFromEntity.inverse();
-  return getTransformedShapeBounds(handle, outerEntityFromWorld, true);
+  const Transform2d targetFromWorld =
+      absoluteTransform.worldFromEntity.inverse() * targetFromEntity;
+  return getTransformedShapeBounds(handle, targetFromWorld, /*includeStroke=*/true);
 }
 
 Path ShapeSystem::circleClipPath(EntityHandle handle, const CircleClipPath& circle,
@@ -1864,14 +1866,7 @@ std::optional<Box2d> ShapeSystem::getCircleReferenceBox(EntityHandle handle,
       return getTransformedShapeBounds(handle, localFromWorld, false, &budget);
     case CircleClipPath::Box::Stroke:
       return getTransformedShapeBounds(handle, localFromWorld, true, &budget);
-    case CircleClipPath::Box::View: {
-      const Box2d viewBox = LayoutSystem().getViewBox(handle);
-      // SPEC: CSS Masking 1, section 5.1 (the clip-path property): `view-box` is positioned at the
-      // origin of the coordinate system that the `viewBox` establishes, not at its min-x and min-y.
-      return LayoutSystem().overridesViewBox(geometryHandle(handle))
-                 ? viewBox
-                 : Box2d::WithSize(viewBox.size());
-    }
+    case CircleClipPath::Box::View: return LayoutSystem().getViewBoxReferenceBox(handle);
   }
   return std::nullopt;
 }

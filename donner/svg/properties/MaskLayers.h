@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <ostream>
@@ -17,10 +18,16 @@
 
 namespace donner::svg {
 
-/// Maximum number of mask layers accepted in a single mask property value.
+/// Maximum number of mask layers drawn for one element. A valid `mask-image` with more layers hides
+/// the element, see \ref MaskImagesExceedLimits.
 inline constexpr std::size_t kMaxMaskLayers = 64;
 
-/// Maximum number of color stops accepted in a single CSS gradient mask image.
+/// Maximum number of values retained from one mask property list. The parsers validate every value
+/// and retain one past \ref kMaxMaskLayers, which marks a list that is over the limit.
+inline constexpr std::size_t kMaxRetainedMaskLayers = kMaxMaskLayers + 1;
+
+/// Maximum number of color stops drawn in a single CSS gradient mask image. The parsers validate
+/// every stop and retain one past this limit, which marks a gradient that is over it.
 inline constexpr std::size_t kMaxCssGradientStops = 256;
 
 /// `mask-mode` value for a single CSS mask layer.
@@ -202,6 +209,16 @@ std::ostream& operator<<(std::ostream& os, const std::vector<MaskPosition>& valu
 std::ostream& operator<<(std::ostream& os, const std::vector<MaskGeometryBox>& values);
 std::ostream& operator<<(std::ostream& os, const std::vector<MaskSize>& values);
 std::ostream& operator<<(std::ostream& os, const std::vector<MaskComposite>& values);
+
+/**
+ * Whether valid \p images have more layers or gradient stops than the renderer draws.
+ *
+ * Such a mask must hide the element. Treating the declaration as invalid would leave the element
+ * without a mask, and show content that the author hid.
+ *
+ * @param images Parsed `mask-image` layers.
+ */
+bool MaskImagesExceedLimits(std::span<const MaskImageSource> images);
 
 /// Parse a `mask-image` comma-separated list.
 ParseResult<std::vector<MaskImageSource>> ParseMaskImageList(

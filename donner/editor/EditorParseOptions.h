@@ -23,4 +23,12 @@ inline svg::parser::SVGParser::Options EditorParseOptions() {
   return options;
 }
 
+/// Parse options for the copy of the document that Preview plays and then throws away. Its scripts
+/// run, if Donner was built with scripting. Never save this copy.
+inline svg::parser::SVGParser::Options PreviewCopyParseOptions() {
+  svg::parser::SVGParser::Options options = EditorParseOptions();
+  options.runScripts = true;
+  return options;
+}
+
 }  // namespace donner::editor

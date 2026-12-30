@@ -5,6 +5,7 @@ load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_fuzzer", "donner_cc_test", "donner_multi_transitioned_binary", "donner_multi_transitioned_test")
 
 EDITOR_RENDERER_BACKEND = "geode"
+EDITOR_SCRIPTING = "true"
 EDITOR_TEXT = "true"
 EDITOR_TEXT_FULL = "true"
 
@@ -32,7 +33,7 @@ editor_full_text_guard = rule(
 )
 
 def editor_cc_binary(name, deps = [], tags = [], renderer_backend = EDITOR_RENDERER_BACKEND, **kwargs):
-    """Create an editor executable that always enables both text feature flags and Geode by default."""
+    """Create an editor executable that always enables full text and scripting, and Geode by default."""
     implementation_kwargs = dict(kwargs)
     implementation_kwargs["visibility"] = ["//visibility:private"]
     donner_cc_binary(
@@ -46,6 +47,7 @@ def editor_cc_binary(name, deps = [], tags = [], renderer_backend = EDITOR_RENDE
         dep = ":" + name + "_impl",
         renderer_backend = renderer_backend,
         full_text_only = True,
+        scripting = EDITOR_SCRIPTING,
         text = EDITOR_TEXT,
         text_full = EDITOR_TEXT_FULL,
         tags = tags,
@@ -71,6 +73,7 @@ def editor_cc_test(name, deps = [], tags = [], variants = None, renderer_backend
         dep = ":" + name + "_impl",
         renderer_backend = renderer_backend,
         full_text_only = True,
+        scripting = EDITOR_SCRIPTING,
         text = EDITOR_TEXT,
         text_full = EDITOR_TEXT_FULL,
         fixed_args = kwargs.get("args", []),
@@ -88,6 +91,7 @@ def editor_cc_test(name, deps = [], tags = [], variants = None, renderer_backend
             dep = ":" + name + "_impl",
             renderer_backend = "geode",
             full_text_only = True,
+            scripting = EDITOR_SCRIPTING,
             text = EDITOR_TEXT,
             text_full = EDITOR_TEXT_FULL,
             fixed_args = kwargs.get("args", []),

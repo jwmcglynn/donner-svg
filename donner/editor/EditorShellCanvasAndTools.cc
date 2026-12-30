@@ -1893,6 +1893,10 @@ void EditorShell::settleDocumentBeforeDrawing() {
   // INVARIANT: Apply the typed text before the drawing tool captures the document, as a save does.
   // Otherwise the undo step of the drawing would start before the text edit, and the reparse of
   // that edit would end the drawing at its first write.
+  applyWaitingEdits();
+}
+
+void EditorShell::applyWaitingEdits() {
   documentSyncController_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/1.0f);
   if (!flushQueuedMutationAndRefreshOverlay() && app_.document().hasPendingMutations()) {
     // INVARIANT: The renderer holds the document. Wait for it, as finishing a draft does, or the

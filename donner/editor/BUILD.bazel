@@ -1338,6 +1338,21 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "editor_import_dispatch",
+    srcs = ["EditorImportDispatch.cc"],
+    hdrs = ["EditorImportDispatch.h"],
+    implementation_deps = [
+        "//donner/editor/psd_import",
+        "//donner/svg/parser",
+    ],
+    visibility = ["//donner/editor:__subpackages__"],
+    deps = [
+        "//donner/base",
+        "//donner/base:mutex",
+    ],
+)
+
+donner_cc_library(
     name = "editor_frame_scheduling",
     srcs = ["EditorFrameScheduling.cc"],
     hdrs = ["EditorFrameScheduling.h"],
@@ -1377,6 +1392,7 @@ donner_cc_library(
         ":drag_coalesce",
         ":editor_dock_layout",
         ":editor_frame_scheduling",
+        ":editor_import_dispatch",
         ":editor_parse_options",
         ":editor_sample_catalog",
         ":editor_symbol_glyphs",
