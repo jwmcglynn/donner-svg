@@ -3228,4 +3228,111 @@ TEST(SVGTextElementPublicApiTests, LineAlignedTextAfterATextPathUsesTheFirstLine
               testing::DoubleNear(expected, 1e-3));
 }
 
+TEST(SVGTextElementPublicApiTests, TspanLineHeightGrowsOnlyItsOwnLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto baselineY = [](std::string_view markup, std::string_view selector) {
+    SVGDocument document = instantiateSubtree(markup);
+    return ValueOrTestFailure(
+               document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(0))
+        .y;
+  };
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="20" inline-size="40" style="line-height:20px"><tspan
+        id="a">aaa</tspan> <tspan id="b" style="line-height:50px">bbb</tspan> <tspan
+        id="c">ccc</tspan></text>)svg");
+    const auto y = [&](std::string_view selector) {
+      return ValueOrTestFailure(
+                 document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(
+                     0))
+          .y;
+    };
+    EXPECT_THAT(y("#b") - y("#a"), testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(y("#c") - y("#b"), testing::DoubleNear(50.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="20" inline-size="40" style="line-height:40px"><tspan
+        id="a">aaa</tspan> <tspan id="b" style="line-height:15px">bbb</tspan> <tspan
+        id="c">ccc</tspan></text>)svg");
+    const auto y = [&](std::string_view selector) {
+      return ValueOrTestFailure(
+                 document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(
+                     0))
+          .y;
+    };
+    EXPECT_THAT(y("#b") - y("#a"), testing::DoubleNear(40.0, 1e-4));
+    EXPECT_THAT(y("#c") - y("#b"), testing::DoubleNear(40.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="10" style="white-space:pre;line-height:20px"><tspan
+        id="a">aaa</tspan>&#10;<tspan id="b" style="line-height:60px">bbb</tspan>&#10;<tspan
+        id="c">ccc</tspan></text>)svg");
+    const auto y = [&](std::string_view selector) {
+      return ValueOrTestFailure(
+                 document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(
+                     0))
+          .y;
+    };
+    EXPECT_THAT(y("#b") - y("#a"), testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(y("#c") - y("#b"), testing::DoubleNear(60.0, 1e-4));
+  }
+  {
+    constexpr std::string_view kNormalFontSize =
+        R"svg(<text x="10" y="20" font-size="20" inline-size="45"><tspan id="a">aaa</tspan> <tspan
+        id="b" font-size="60">b</tspan> <tspan id="c">ccc</tspan></text>)svg";
+    const double line0 = baselineY(kNormalFontSize, "#b") - baselineY(kNormalFontSize, "#a");
+    const double line1 = baselineY(kNormalFontSize, "#c") - baselineY(kNormalFontSize, "#b");
+    EXPECT_THAT(line1, testing::DoubleNear(line0 * 3.0, 0.5));
+  }
+}
+
+TEST(SVGTextElementPublicApiTests, TspanLineHeightAppliesToVerticalAndRtlWrappedLines) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="100" y="10" font-size="20" inline-size="40"
+        style="writing-mode:vertical-rl;line-height:20px"><tspan id="a">aaa</tspan> <tspan id="b"
+        style="line-height:50px">bbb</tspan> <tspan id="c">ccc</tspan></text>)svg");
+    const auto x = [&](std::string_view selector) {
+      return ValueOrTestFailure(
+                 document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(
+                     0))
+          .x;
+    };
+    EXPECT_THAT(x("#a") - x("#b"), testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(x("#b") - x("#c"), testing::DoubleNear(50.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="20" y="10" font-size="20" inline-size="40"
+        style="writing-mode:vertical-lr;line-height:20px"><tspan id="a">aaa</tspan> <tspan id="b"
+        style="line-height:50px">bbb</tspan> <tspan id="c">ccc</tspan></text>)svg");
+    const auto x = [&](std::string_view selector) {
+      return ValueOrTestFailure(
+                 document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(
+                     0))
+          .x;
+    };
+    EXPECT_THAT(x("#b") - x("#a"), testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(x("#c") - x("#b"), testing::DoubleNear(50.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="200" y="20" font-size="20" inline-size="40"
+        style="direction:rtl;line-height:20px"><tspan id="a">&#x05d0;&#x05d1;&#x05d2;</tspan>
+        <tspan id="b" style="line-height:50px">&#x05d3;&#x05d4;&#x05d5;</tspan> <tspan
+        id="c">&#x05d6;&#x05d7;&#x05d8;</tspan></text>)svg");
+    const auto y = [&](std::string_view selector) {
+      return ValueOrTestFailure(
+                 document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(
+                     0))
+          .y;
+    };
+    EXPECT_THAT(y("#b") - y("#a"), testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(y("#c") - y("#b"), testing::DoubleNear(50.0, 1e-4));
+  }
+}
+
 }  // namespace donner::svg
