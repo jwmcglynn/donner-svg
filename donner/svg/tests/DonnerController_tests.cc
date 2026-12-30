@@ -1459,7 +1459,67 @@ TEST_F(DonnerControllerTest, BoundingBoxOfTextIsHitBetweenItsCharacters) {
   EXPECT_THAT(controller.findIntersecting(Vector2d(65, box.bottomRight.y + 1.0)), Eq(std::nullopt));
 }
 
-/// @test The same in vertical text.
+/// @test The spacing after the last character is not in the bounding box, so it is not hit.
+TEST_F(DonnerControllerTest, BoundingBoxOfTextEndsBeforeItsLastSpacing) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kBoundingBox = "pointer-events='bounding-box'";
+  for (const auto& [onText, onSpan] :
+       {std::pair(kBoundingBox, std::string_view()), std::pair(std::string_view(), kBoundingBox)}) {
+    SCOPED_TRACE(onSpan.empty() ? "text" : "tspan");
+    SVGDocument document = ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+        <rect id="behind" width="400" height="200"/>
+        <text id="t" x="20" y="40" font-size="20" )svg" +
+        std::string(onText) + "><tspan letter-spacing='60' " + std::string(onSpan) +
+        R"svg(>H<tspan>H</tspan></tspan></text>
+        <use id="u" href="#t" y="100"/>
+      </svg>)svg");
+    DonnerController controller(document);
+    for (const auto& [id, y] : {std::pair("t", 35.0), std::pair("u", 135.0)}) {
+      // The characters begin at 20 and 95, and are 15 wide.
+      EXPECT_THAT(controller.findIntersecting(Vector2d(65, y)), Optional(ElementIdEq(id)));
+      EXPECT_THAT(controller.findIntersecting(Vector2d(103, y)), Optional(ElementIdEq(id)));
+      EXPECT_THAT(controller.findIntersecting(Vector2d(140, y)), Optional(ElementIdEq("behind")));
+    }
+  }
+}
+
+/// @test The spacing after a nested span is in the bounding box of the span around it.
+TEST_F(DonnerControllerTest, BoundingBoxOfSpanIncludesSpacingOfNestedSpan) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view onText : {"", "pointer-events='bounding-box'"}) {
+    SCOPED_TRACE(onText);
+    SVGDocument document = ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+        <text id="t" x="20" y="40" font-size="20" )svg" +
+        std::string(onText) +
+        R"svg(><a href="#x" letter-spacing="60" pointer-events="bounding-box"
+          ><tspan>H</tspan>H</a></text>
+        <use id="u" href="#t" y="100"/>
+      </svg>)svg");
+    DonnerController controller(document);
+    for (const auto& [id, y] : {std::pair("t", 35.0), std::pair("u", 135.0)}) {
+      EXPECT_THAT(controller.findIntersecting(Vector2d(65, y)), Optional(ElementIdEq(id)));
+      EXPECT_THAT(controller.hitTestLink(Vector2d(65, y)), testing::Ne(std::nullopt));
+      EXPECT_THAT(controller.hitTestLink(Vector2d(140, y)), Eq(std::nullopt));
+    }
+  }
+}
+
+/// @test A turned character is hit where it is drawn, also outside the bounding box, which does not
+/// turn with it.
+TEST_F(DonnerControllerTest, TurnedCharacterOfSpanWithBoundingBoxIsHit) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <text id="t" x="60" y="40" font-size="20"
+        ><tspan rotate="180" pointer-events="bounding-box">H</tspan></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  EXPECT_THAT(controller.findIntersecting(Vector2d(52, 45)), Optional(ElementIdEq("t")));
+}
+
+/// @test With `pointer-events="bounding-box"`, vertical text is hit in its whole bounding box too.
 TEST_F(DonnerControllerTest, BoundingBoxOfVerticalTextIsHitBetweenItsCharacters) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   struct Case {
