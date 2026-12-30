@@ -1420,18 +1420,34 @@ TextEmphasisStyle::Kind ResolveConcreteEmphasisKind(TextEmphasisStyle::Kind kind
   return kind;
 }
 
+std::string_view FirstGraphemeSlice(std::string_view text) {
+  GraphemeBreaker breaker;
+  std::size_t offset = 0;
+  bool started = false;
+  while (offset < text.size()) {
+    const auto [codepoint, byteCount] = Utf8::NextCodepoint(text.substr(offset));
+    if (byteCount <= 0) {
+      break;
+    }
+    if (breaker.breakBefore(codepoint) && started) {
+      break;
+    }
+    started = true;
+    offset += static_cast<std::size_t>(byteCount);
+  }
+  return text.substr(0, offset);
+}
+
 Path BuildEmphasisStringMark(const RcString& text, double markSize, FontHandle font,
                              const TextEngine& engine) {
   if (text.empty() || !font) {
     return Path();
   }
-  const auto [codepoint, byteCount] = Utf8::NextCodepoint(text);
-  (void)codepoint;
-  if (byteCount <= 0) {
+  const std::string_view firstGrapheme = FirstGraphemeSlice(text);
+  if (firstGrapheme.empty()) {
     return Path();
   }
-  const std::string_view firstGlyph(text.data(), static_cast<std::size_t>(byteCount));
-  Path outline = engine.firstGlyphOutline(font, static_cast<float>(markSize), firstGlyph);
+  Path outline = engine.shapedTextOutline(font, static_cast<float>(markSize), firstGrapheme);
   if (outline.empty()) {
     return Path();
   }

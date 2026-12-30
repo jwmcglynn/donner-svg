@@ -8797,12 +8797,18 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// for) is still cached, so that miss also costs one backend call per
   /// document rather than one per occurrence per frame.
 #ifdef DONNER_TEXT_ENABLED
-  void admitTextRuns(Registry& registry, std::vector<TextRun>& runs) {
+  void admitTextRuns(Registry& registry, std::vector<TextRun>& runs,
+                     std::span<const std::uint8_t> spanDrawMask) {
     // Trim the document's glyph cache before admission can reject the runs, so a lowered glyph
     // cap also shrinks the cache on frames whose text it rejects.
     (void)glyphCache(registry);
     std::size_t glyphOccurrences = 0;
-    for (const TextRun& run : runs) {
+    for (std::size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
+      if (!spanDrawMask.empty() &&
+          (runIndex >= spanDrawMask.size() || spanDrawMask[runIndex] == 0)) {
+        continue;
+      }
+      const TextRun& run = runs[runIndex];
       if (run.glyphs.size() > std::numeric_limits<std::size_t>::max() - glyphOccurrences) {
         textMaterializationBudget->reject();
         runs.clear();
@@ -12987,7 +12993,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   const Box2d& textBounds = drawGeometry.elementBounds;
   RecordRefusedText(*this, drawGeometry, text, params.spanEffectOwner);
 
-  impl_->admitTextRuns(registry, runs);
+  impl_->admitTextRuns(registry, runs, params.spanDrawMask);
 
   const Path textBoundsPath =
       textBounds.isEmpty() ? Path() : PathBuilder().addRect(textBounds).build();

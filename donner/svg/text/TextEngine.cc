@@ -1583,11 +1583,18 @@ bool StyleLengthsNeedMeasuredFont(const PropertyRegistry& properties) {
          measuredLineHeight;
 }
 
+bool TextShadowsNeedMeasuredFont(const PropertyRegistry& properties) {
+  return std::ranges::any_of(properties.textShadow.get().value(), [](const TextShadow& shadow) {
+    return LengthNeedsMeasuredFont(shadow.offsetX) || LengthNeedsMeasuredFont(shadow.offsetY) ||
+           LengthNeedsMeasuredFont(shadow.blurRadius);
+  });
+}
+
 bool SpanNeedsMeasuredFont(const components::ComputedTextComponent::TextSpan& span,
                            const PropertyRegistry& properties) {
   const bool measuredTextLength = span.textLength && LengthNeedsMeasuredFont(*span.textLength);
   return StyleLengthsNeedMeasuredFont(properties) || measuredTextLength ||
-         PositionListsNeedMeasuredFont(span);
+         PositionListsNeedMeasuredFont(span) || TextShadowsNeedMeasuredFont(properties);
 }
 
 std::optional<double> ResolvePseudoSpanLineHeight(const PropertyRegistry& properties,
@@ -2595,6 +2602,60 @@ const PropertyRegistry* ResolveSpanLayoutProperties(
   return span.pseudoStyle.get();
 }
 
+double ResolveShadowLengthForLayout(const Lengthd& length, double usedSize, const Box2d& viewBox,
+                                    const FontMetrics& metrics) {
+  if (length.hasMathExpr()) {
+    const CssMathExprPtr bound =
+        length.mathExpr->bindDeclaringLengths(metrics.fontSize, metrics.rootFontSize, usedSize);
+    return bound->evaluate(viewBox, metrics, LengthExtent::Mixed);
+  }
+  if (length.unit == Lengthd::Unit::Percent) {
+    return length.value * usedSize / 100.0;
+  }
+  return length.toPixels(viewBox, metrics);
+}
+
+void ResolveSpanTextEffectsForLayout(const PropertyRegistry& properties, const Box2d& viewBox,
+                                     components::ComputedTextComponent::TextSpan& span) {
+  const css::RGBA currentColor =
+      properties.color.get().value().resolve(css::RGBA::RGB(0, 0, 0), /*opacity=*/1.0f);
+  const std::vector<TextShadow> declaredShadows = properties.textShadow.get().value();
+  if (declaredShadows.empty()) {
+    span.textShadows.reset();
+  } else {
+    const double usedFontSize = properties.fontSize.get().value().value;
+    const FontMetrics shadowMetrics =
+        span.fontMetrics ? *span.fontMetrics : FontMetrics::DefaultsWithFontSize(usedFontSize);
+    auto resolvedShadows = std::make_shared<std::vector<components::ResolvedTextShadow>>();
+    resolvedShadows->reserve(declaredShadows.size());
+    for (const TextShadow& shadow : declaredShadows) {
+      const double ox =
+          ResolveShadowLengthForLayout(shadow.offsetX, usedFontSize, viewBox, shadowMetrics);
+      const double oy =
+          ResolveShadowLengthForLayout(shadow.offsetY, usedFontSize, viewBox, shadowMetrics);
+      const double br =
+          ResolveShadowLengthForLayout(shadow.blurRadius, usedFontSize, viewBox, shadowMetrics);
+      if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(br)) {
+        continue;
+      }
+      const css::RGBA color =
+          shadow.color.value_or(css::Color(css::Color::CurrentColor{})).resolve(currentColor, 1.0f);
+      resolvedShadows->push_back(components::ResolvedTextShadow{ox, oy, std::max(0.0, br), color});
+    }
+    span.textShadows = resolvedShadows->empty() ? nullptr : std::move(resolvedShadows);
+  }
+  const TextEmphasisStyle emphasisStyle = properties.textEmphasisStyle.get().value();
+  if (emphasisStyle.kind == TextEmphasisStyle::Kind::None) {
+    span.emphasis.reset();
+    return;
+  }
+  const css::RGBA emphasisColor = properties.textEmphasisColor.get()
+                                      .value_or(css::Color(css::Color::CurrentColor{}))
+                                      .resolve(currentColor, 1.0f);
+  span.emphasis = components::ResolvedTextEmphasis{emphasisStyle, emphasisColor,
+                                                   properties.textEmphasisPosition.get().value()};
+}
+
 /// Resolves the layout style of \p span, and writes the pseudo-element style that it uses to \p
 /// effectivePseudoStyle if that is not null.
 void ResolveSpanLayoutStyle(Registry& registry, Entity textRootEntity,
@@ -2622,6 +2683,7 @@ void ResolveSpanLayoutStyle(Registry& registry, Entity textRootEntity,
 
   ResolveSpanTypography(registry, span, resolved.entity, properties, pseudoStyles, viewBox,
                         fontFamilyLists, metrics);
+  ResolveSpanTextEffectsForLayout(properties, viewBox, span);
   span.firstLetterSetsLineHeight = overrides.firstLetterLineHeight;
 
   ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics,
@@ -13700,21 +13762,71 @@ Path TextEngine::glyphOutline(FontHandle font, int glyphIndex, float scale,
                                               variations);
 }
 
-Path TextEngine::firstGlyphOutline(FontHandle font, float pixelHeight,
+namespace {
+
+bool IsFiniteShapedGlyph(const TextBackend::ShapedGlyph& glyph) {
+  return std::isfinite(glyph.xKern) && std::isfinite(glyph.xAdvance) &&
+         std::isfinite(glyph.xOffset) && std::isfinite(glyph.yOffset);
+}
+
+bool AppendShapedGlyphOutline(const TextBackend& backend, FontHandle font, float baseScale,
+                              const TextBackend::ShapedGlyph& glyph, double penX,
+                              PathBuilder& builder) {
+  const float glyphScale = baseScale * glyph.fontSizeScale;
+  if (glyph.glyphIndex == 0 || !(glyphScale > 0.0f) || !std::isfinite(glyphScale)) {
+    return false;
+  }
+  Path outline = backend.glyphOutline(font, glyph.glyphIndex, glyphScale);
+  if (outline.empty()) {
+    return false;
+  }
+  const double x = penX + glyph.xOffset;
+  const double y = glyph.yOffset;
+  if (!std::isfinite(x) || !std::isfinite(y)) {
+    return false;
+  }
+  if (x != 0.0 || y != 0.0) {
+    outline = outline.transformed(Transform2d::Translate(x, y));
+  }
+  builder.addPath(outline);
+  return true;
+}
+
+bool IsValidTextOutlineRequest(const TextBackend* backend, FontHandle font, float pixelHeight,
+                               std::string_view utf8) {
+  return backend != nullptr && font && !utf8.empty() && pixelHeight > 0.0f &&
+         std::isfinite(pixelHeight);
+}
+
+}  // namespace
+
+Path TextEngine::shapedTextOutline(FontHandle font, float pixelHeight,
                                    std::string_view utf8) const {
-  if (!backend_ || !font || utf8.empty() || !(pixelHeight > 0.0f) || !std::isfinite(pixelHeight)) {
+  if (!IsValidTextOutlineRequest(backend_.get(), font, pixelHeight, utf8)) {
     return Path();
   }
   const auto shaped = backend_->shapeRun(font, pixelHeight, utf8, 0, utf8.size(), false,
                                          FontVariant::Normal, false);
-  if (shaped.glyphs.empty() || shaped.glyphs.front().glyphIndex == 0) {
-    return Path();
-  }
   const float scale = backend_->scaleForPixelHeight(font, pixelHeight);
   if (!(scale > 0.0f) || !std::isfinite(scale)) {
     return Path();
   }
-  return backend_->glyphOutline(font, shaped.glyphs.front().glyphIndex, scale);
+  PathBuilder builder;
+  double penX = 0.0;
+  bool anyOutline = false;
+  for (size_t i = 0; i < shaped.glyphs.size(); ++i) {
+    const TextBackend::ShapedGlyph& glyph = shaped.glyphs[i];
+    if (!IsFiniteShapedGlyph(glyph)) {
+      return Path();
+    }
+    if (i != 0) {
+      penX += glyph.xKern;
+    }
+    anyOutline =
+        AppendShapedGlyphOutline(*backend_, font, scale, glyph, penX, builder) || anyOutline;
+    penX += glyph.xAdvance;
+  }
+  return anyOutline ? builder.build() : Path();
 }
 
 FontVariationSettings TextEngine::appliedFontVariations(

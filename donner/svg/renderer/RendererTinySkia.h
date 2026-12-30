@@ -639,7 +639,8 @@ private:
   bool compositeTransformedFilter(SurfaceFrame& frame);
   void compositeDeviceFilter(SurfaceFrame& frame);
   tiny_skia::Pixmap extractFilterViewport(const SurfaceFrame& frame, int width, int height);
-  bool admitTextGlyphBatch(const std::vector<TextRun>& runs, bool stroked);
+  bool admitTextGlyphBatch(const std::vector<TextRun>& runs,
+                           std::span<const std::uint8_t> spanDrawMask, bool stroked);
   bool admitGlyphPredecode(const TextEngine& textEngine, const FontManager& fontManager,
                            FontHandle font, int glyphIndex, const FontVariationSettings& variations,
                            bool warped, bool& hasComplexity);

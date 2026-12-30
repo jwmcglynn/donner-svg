@@ -7419,6 +7419,20 @@ TEST(RendererPublicApiTest, GlyphCapIsConfigurableAndSharedWithOffscreenInstance
   EXPECT_THAT(CoveredPixels(renderer.takeSnapshot(), 60, 0, 90, 30), Gt(0u));
 }
 
+TEST(RendererPublicApiTest, TextShadowMaskCountsOnlyDrawnGlyphsAgainstBudget) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="90" height="40">
+              <text x="10" y="30" font-size="24" fill="black"><tspan style="text-shadow:20px 0 blue">X</tspan><tspan>Y</tspan></text>
+            </svg>)svg");
+  Renderer renderer;
+  renderer.setMaximumGlyphs(3);
+  renderer.draw(document);
+  const RendererResourceStats stats = renderer.resourceStats();
+  EXPECT_EQ(stats.textGlyphOccurrences, 3u);
+  EXPECT_FALSE(stats.textMaterializationBudgetRejected);
+}
+
 /// A stroked "O" at font size 80, under \p transform, as many times as \p count.
 std::string StrokedGlyphs(std::string_view transform, int count = 1) {
   return R"svg(<text )svg" + std::string(transform) +

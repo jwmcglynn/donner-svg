@@ -4099,12 +4099,18 @@ void RendererTinySkia::drawBitmap(const RendererBitmap& bitmap, const ImageParam
 }
 
 #ifdef DONNER_TEXT_ENABLED
-bool RendererTinySkia::admitTextGlyphBatch(const std::vector<TextRun>& runs, bool stroked) {
+bool RendererTinySkia::admitTextGlyphBatch(const std::vector<TextRun>& runs,
+                                           std::span<const std::uint8_t> spanDrawMask,
+                                           bool stroked) {
   // Each glyph reserves a fill draw call, and a stroke draw call when the text can be stroked.
   const std::size_t drawCallsPerGlyph = stroked ? 2u : 1u;
   constexpr std::size_t kMaximumCountableGlyphs = std::numeric_limits<std::size_t>::max() / 2;
   std::size_t glyphCount = 0;
-  for (const TextRun& run : runs) {
+  for (std::size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
+    if (!spanDrawMask.empty() && (runIndex >= spanDrawMask.size() || spanDrawMask[runIndex] == 0)) {
+      continue;
+    }
+    const TextRun& run = runs[runIndex];
     if (run.glyphs.size() > kMaximumCountableGlyphs - glyphCount) {
       textMaterializationBudget_->reject();
       drawBudget_->reject();
@@ -4414,7 +4420,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   const Box2d& textBounds = drawGeometry.elementBounds;
   RecordRefusedText(*this, drawGeometry, text, params.spanEffectOwner);
 
-  (void)admitTextGlyphBatch(runs, TextMayStroke(text, paint_.stroke));
+  (void)admitTextGlyphBatch(runs, params.spanDrawMask, TextMayStroke(text, paint_.stroke));
   if (currentPixmap().width() == 0 || currentPixmap().height() == 0) {
     return;
   }

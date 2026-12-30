@@ -2010,6 +2010,28 @@ TEST(TextEngineTest, IncompatibleAdjacentTspansDoNotLigateAcrossBoundary) {
     EXPECT_THAT(docEngine.getSubStringLength(innerHandle, 0, 1),
                 testing::Optional(testing::Gt(20.0)));
   }
+  for (const std::string_view style : {"text-shadow:4px 0 blue", "text-emphasis:filled dot blue"}) {
+    SCOPED_TRACE(style);
+    ParseWarningSink warnings;
+    const std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text id="t" x="20" y="60" font-family="Amiri" font-size="32">f<tspan style=")svg" +
+        std::string(style) + R"svg(">i</tspan></text></svg>)svg";
+    auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(parsed, NoParseError());
+    auto doc = std::move(parsed).result();
+    Registry& docRegistry = doc.registry();
+    FontManager docFonts(docRegistry);
+    ASSERT_THAT(static_cast<bool>(LoadResvgFont(docFonts, "Amiri-Regular.ttf", "Amiri")),
+                testing::IsTrue());
+    TextEngine docEngine(docFonts, docRegistry,
+                         std::make_unique<TextBackendFull>(docFonts, docRegistry));
+    const auto textEl = doc.querySelector("#t");
+    ASSERT_THAT(textEl, testing::Optional(_));
+    const EntityHandle textHandle = textEl->unsafeEntityHandle();
+    docEngine.prepareForElement(textHandle, warnings);
+    const auto& geom = docEngine.ensureComputedTextGeometryComponent(textHandle);
+    EXPECT_THAT(geom.runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  }
 }
 
 TEST(TextEngineTest, DifferentScriptAdjacentTspansDoNotDegradeTrailingConjunct) {

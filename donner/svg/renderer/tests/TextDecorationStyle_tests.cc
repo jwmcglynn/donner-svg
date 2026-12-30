@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/Utf8.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/renderer/PlacedTextGeometry.h"
@@ -705,6 +706,89 @@ TEST(TextEmphasis, KeepsSymbolsAndAuthorPunctuationMarkString) {
                         [&](const Path& p) { marks.push_back(p); });
   // Content skips `!` (punctuation) while keeping `$` and `+` (symbols); author mark `!` renders.
   EXPECT_THAT(marks, testing::SizeIs(4));
+}
+
+TEST(TextEmphasis, CustomMarkPreservesCompleteFirstGrapheme) {
+  class CombiningMarkBackend final : public tests::DecorationBackend {
+  public:
+    mutable std::string lastShapedUtf8;
+
+    Path glyphOutline(FontHandle, int glyphIndex, float) const override {
+      if (glyphIndex == 10) {
+        return PathBuilder().addRect(Box2d::FromXYWH(0, -6, 6, 6)).build();
+      }
+      if (glyphIndex == 11) {
+        return PathBuilder().addRect(Box2d::FromXYWH(0, -3, 4, 3)).build();
+      }
+      if (glyphIndex == 12) {
+        return PathBuilder().addRect(Box2d::FromXYWH(0, -100, 100, 100)).build();
+      }
+      return Path();
+    }
+
+    ShapedRun shapeRun(FontHandle, float, std::string_view text, size_t begin, size_t length, bool,
+                       FontVariant, bool) const override {
+      const std::string_view slice = text.substr(begin, std::min(length, text.size() - begin));
+      lastShapedUtf8.assign(slice.data(), slice.size());
+      ShapedRun run;
+      for (size_t offset = 0; offset < slice.size();) {
+        const auto [cp, bytes] = Utf8::NextCodepoint(slice.substr(offset));
+        if (bytes <= 0) {
+          break;
+        }
+        if (cp == U'e') {
+          run.glyphs.push_back(
+              {.glyphIndex = 10, .xAdvance = 8, .cluster = static_cast<uint32_t>(offset)});
+        } else if (cp == 0x0301) {
+          run.glyphs.push_back({.glyphIndex = 11,
+                                .xAdvance = 0,
+                                .xKern = 1,
+                                .xOffset = -5,
+                                .yOffset = -9,
+                                .cluster = static_cast<uint32_t>(offset)});
+        } else {
+          run.glyphs.push_back(
+              {.glyphIndex = 12, .xAdvance = 12, .cluster = static_cast<uint32_t>(offset)});
+        }
+        offset += static_cast<size_t>(bytes);
+      }
+      return run;
+    }
+  };
+
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  auto backend = std::make_unique<CombiningMarkBackend>();
+  const CombiningMarkBackend* backendPtr = backend.get();
+  registry.ctx().erase<TextEngine>();
+  registry.ctx().emplace<TextEngine>(fonts, registry, std::move(backend));
+  auto& engine = registry.ctx().get<TextEngine>();
+
+  TextRun run;
+  run.font = fonts.defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.glyphs = {{.glyphIndex = 10, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0}};
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::String, RcString("e\xCC\x81x")};
+  emp.color = css::RGBA::RGB(0, 0, 255);
+  EmitTextEmphasisPaths(run, emp, "A", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+
+  EXPECT_EQ(backendPtr->lastShapedUtf8, "e\xCC\x81");
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  const Box2d bounds = marks.front().bounds();
+  EXPECT_THAT(bounds.bottomRight.x - bounds.topLeft.x, testing::DoubleNear(8.0, 0.01));
+  EXPECT_THAT(bounds.bottomRight.y - bounds.topLeft.y, testing::DoubleNear(12.0, 0.01));
+  int moveCount = 0;
+  for (const Path::Command& cmd : marks.front().commands()) {
+    if (cmd.verb == Path::Verb::MoveTo) {
+      ++moveCount;
+    }
+  }
+  EXPECT_EQ(moveCount, 2);
 }
 
 TEST(TextUnderlineOffsetAndPosition, SidewaysLrUnderMapsToRightSide) {

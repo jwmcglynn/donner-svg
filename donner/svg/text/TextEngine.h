@@ -242,9 +242,10 @@ public:
   /// Extract an outline at the effective OpenType variation coordinates.
   Path glyphOutline(FontHandle font, int glyphIndex, float scale, bool allowSyntheticOblique,
                     const FontVariationSettings& variations) const;
-  /// Shape a short UTF-8 string (such as a `text-emphasis-style` mark) and return the outline of
-  /// its first glyph at \p pixelHeight pixels, or an empty path when unavailable.
-  Path firstGlyphOutline(FontHandle font, float pixelHeight, std::string_view utf8) const;
+  /// Shape a short UTF-8 string (such as a `text-emphasis-style` grapheme mark) and return the
+  /// combined outline of its shaped glyphs at \p pixelHeight pixels, or an empty path when
+  /// unavailable.
+  Path shapedTextOutline(FontHandle font, float pixelHeight, std::string_view utf8) const;
   /// Return the requested coordinates that \p font can apply, clamped to its axis ranges. Static
   /// faces return an empty list, so caches can share their glyphs between requests.
   FontVariationSettings appliedFontVariations(FontHandle font,
