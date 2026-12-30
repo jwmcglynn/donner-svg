@@ -773,7 +773,8 @@ bool IsVisiblePaintEntry(const RenderEntry& entry, const ShapeItem& item, double
       const ShapeGradientStroke& stroke = std::get<ShapeGradientStroke>(item);
       return IsVisibleStroke(stroke.hidden, stroke.width, stroke.opacityPercent, frame);
     }
-    case RenderEntry::Kind::Group: return false;
+    case RenderEntry::Kind::Group:
+    case RenderEntry::Kind::Repeater: return false;
   }
   return false;
 }
@@ -794,7 +795,8 @@ void EmitPaintEntry(RenderContext& ctx, const RenderEntry& entry, const ShapeIte
     case RenderEntry::Kind::GradientStroke:
       DrawGradientStroke(ctx, compound, std::get<ShapeGradientStroke>(item), frame);
       break;
-    case RenderEntry::Kind::Group: break;
+    case RenderEntry::Kind::Group:
+    case RenderEntry::Kind::Repeater: break;
   }
   if (scopeOpacity < 1.0) {
     ctx.renderer.popIsolatedLayer();
