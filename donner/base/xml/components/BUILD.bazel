@@ -1,6 +1,7 @@
-load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+load("//build_defs:rules.bzl", "donner_cc_test", "donner_perf_sensitive_cc_library")
 
-donner_cc_library(
+# Tests build trees thousands of levels deep, and each insertion walks up to the root.
+donner_perf_sensitive_cc_library(
     name = "components",
     srcs = [
         "AttributesComponent.cc",
