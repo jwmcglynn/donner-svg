@@ -1952,5 +1952,109 @@ TEST(LottieAnimationTest, HandlesRound12RepeaterOffsetScaleOrderAndPaintBlendMod
                       });
 }
 
+TEST(LottieAnimationTest, HandlesRound13AboveOrderRepeaterOpacityProgression) {
+  constexpr std::string_view kAbovePaintedOpacity = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":40,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[8,16]},"s":{"a":0,"k":[12,16]},"r":{"a":0,"k":0}},
+        {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}},
+        {"ty":"rp","c":{"a":0,"k":2},"o":{"a":0,"k":0},"m":2,
+         "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[20,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":0}}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kAbovePaintedOpacity)), 40, 32,
+      "lottie_anim_r13_above_painted_opacity", [](svg::RendererInterface& r, const Box2d& box) {
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        paint.stroke = svg::PaintServer::None{};
+        r.setPaint(paint);
+        r.drawRect(Box2d(Vector2d(22.0, 8.0), Vector2d(34.0, 24.0)), svg::StrokeParams{});
+      });
+
+  constexpr std::string_view kBelowPaintedOpacity = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":40,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[8,16]},"s":{"a":0,"k":[12,16]},"r":{"a":0,"k":0}},
+        {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}},
+        {"ty":"rp","c":{"a":0,"k":2},"o":{"a":0,"k":0},"m":1,
+         "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[20,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":0}}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kBelowPaintedOpacity)), 40, 32,
+      "lottie_anim_r13_below_painted_opacity", [](svg::RendererInterface& r, const Box2d& box) {
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        paint.stroke = svg::PaintServer::None{};
+        r.setPaint(paint);
+        r.drawRect(Box2d(Vector2d(2.0, 8.0), Vector2d(14.0, 24.0)), svg::StrokeParams{});
+      });
+
+  constexpr std::string_view kAboveCollectedOpacityWithTrim = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":40,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[4,8],[24,8]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+        {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+        {"ty":"rp","c":{"a":0,"k":2},"o":{"a":0,"k":0},"m":2,
+         "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,12]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":0}}},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":50},"o":{"a":0,"k":0},"m":2}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kAboveCollectedOpacityWithTrim)), 40, 32,
+      "lottie_anim_r13_above_opacity_trim", [](svg::RendererInterface& r, const Box2d& box) {
+        svg::StrokeParams stroke;
+        stroke.strokeWidth = 4.0;
+        stroke.lineCap = svg::StrokeLinecap::Butt;
+        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::None{};
+        paint.stroke = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        r.setPaint(paint);
+        const Path line = PathBuilder().moveTo({4, 20}).lineTo({14, 20}).build();
+        r.drawPath(svg::PathShape{.path = &line}, stroke);
+      });
+
+  constexpr std::string_view kAboveCollectedGeometryThenFill = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":40,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[8,16]},"s":{"a":0,"k":[12,16]},"r":{"a":0,"k":0}},
+        {"ty":"rp","c":{"a":0,"k":2},"o":{"a":0,"k":0},"m":2,
+         "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[20,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":0}}},
+        {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kAboveCollectedGeometryThenFill)), 40, 32,
+      "lottie_anim_r13_above_collected_fill", [](svg::RendererInterface& r, const Box2d& box) {
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        paint.stroke = svg::PaintServer::None{};
+        r.setPaint(paint);
+        r.drawRect(Box2d(Vector2d(22.0, 8.0), Vector2d(34.0, 24.0)), svg::StrokeParams{});
+      });
+}
+
 }  // namespace
 }  // namespace donner::lottie

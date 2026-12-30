@@ -1292,6 +1292,14 @@ void AppendRepeatedScopeCopies(RenderContext& ctx, const std::vector<CollectedSc
   }
 }
 
+double RepeaterCopyOpacity(double startOp, double endOp, std::size_t stepIdx,
+                           std::size_t copyCount) {
+  // SPEC: Opacity runs from endOp (first-drawn/bottom) to startOp (last-drawn/top) in both modes.
+  const std::size_t opacityIdx = copyCount - 1u - stepIdx;
+  const double t = copyCount > 1u ? static_cast<double>(opacityIdx) / (copyCount - 1u) : 0.0;
+  return startOp + (endOp - startOp) * t;
+}
+
 void CollectRepeatedPrefixGeometry(RenderContext& ctx,
                                    const std::vector<CollectedScope>& baseScopes,
                                    const ShapeRepeater& rep, double frame,
@@ -1315,9 +1323,9 @@ void CollectRepeatedPrefixGeometry(RenderContext& ctx,
     ++ctx.repeaterIterations;
     const std::size_t copyIdx =
         rep.order == LottieRepeaterOrder::Below ? (copyCount - 1u - stepIdx) : stepIdx;
-    const double t = copyCount > 1u ? static_cast<double>(copyIdx) / (copyCount - 1u) : 0.0;
     AppendRepeatedScopeCopies(ctx, baseScopes, parentFromCopyTransforms[copyIdx],
-                              startOp + (endOp - startOp) * t, outCollector);
+                              RepeaterCopyOpacity(startOp, endOp, stepIdx, copyCount),
+                              outCollector);
   }
 }
 
@@ -1449,8 +1457,7 @@ RepeaterTrimState InitRepeaterTrimState(RenderContext& ctx, std::span<const Shap
     }
     const std::size_t copyIdx =
         rep.order == LottieRepeaterOrder::Below ? (copyCount - 1u - stepIdx) : stepIdx;
-    const double t = copyCount > 1u ? static_cast<double>(copyIdx) / (copyCount - 1u) : 0.0;
-    if (startOp + (endOp - startOp) * t <= 0.0) {
+    if (RepeaterCopyOpacity(startOp, endOp, stepIdx, copyCount) <= 0.0) {
       continue;
     }
     ++ctx.repeaterIterations;
@@ -1589,8 +1596,7 @@ void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
     ++ctx.repeaterIterations;
     const std::size_t copyIdx =
         rep.order == LottieRepeaterOrder::Below ? (copyCount - 1u - stepIdx) : stepIdx;
-    const double t = copyCount > 1u ? static_cast<double>(copyIdx) / (copyCount - 1u) : 0.0;
-    const double copyOpacity = startOp + (endOp - startOp) * t;
+    const double copyOpacity = RepeaterCopyOpacity(startOp, endOp, stepIdx, copyCount);
     const std::span<const TrailingTrim> activeTrims =
         needWindows ? std::span<const TrailingTrim>(copyTrims[stepIdx]) : trailingTrims;
     RenderRepeaterCopy(ctx, prefix, frame, parentFromCopyTransforms[copyIdx], copyOpacity,
