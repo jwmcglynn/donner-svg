@@ -149,8 +149,8 @@ bool TextRunStrokeCanLeaveMark(const PaintParams& paint,
 
 namespace {
 
-/// Whether \p span has the font size zero, so that it gets no glyphs. A size that is not resolved
-/// yet can be larger.
+/// Whether \p span has the font size zero, so that nothing of it is drawn. A size that is not
+/// resolved yet can be larger.
 bool HasFontSizeZero(const components::ComputedTextComponent::TextSpan& span) {
   return span.hasResolvedFontSize && !span.fontSize.hasMathExpr() && span.fontSize.value <= 0.0;
 }
