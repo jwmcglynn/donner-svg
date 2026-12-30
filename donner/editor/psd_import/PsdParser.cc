@@ -690,7 +690,7 @@ struct LayerChannelTarget {
 
 std::optional<LayerChannelTarget> ResolveChannelTarget(int16_t channelId, size_t colorCount,
                                                        uint32_t layerW, uint32_t layerH,
-                                                       uint32t maskW, uint32_t maskH,
+                                                       uint32_t maskW, uint32_t maskH,
                                                        bool hasMask) {
   if (channelId >= 0 && static_cast<size_t>(channelId) < colorCount) {
     return LayerChannelTarget{.isColor = true, .width = layerW, .height = layerH};
