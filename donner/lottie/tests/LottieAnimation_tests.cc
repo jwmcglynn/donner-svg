@@ -1196,5 +1196,112 @@ TEST(LottieAnimationTest, HandlesRound5SubgroupTrailingTrimAndInvertedSubtractMa
                       [](svg::RendererInterface&, const Box2d&) {});
 }
 
+TEST(LottieAnimationTest, HandlesRound6ZeroOpacityInvertedIntersectWrappedJoinAndCrossScopeTrim) {
+  constexpr std::string_view kAddThenZeroOpacityInvertedIntersect = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[{
+      "ind":1,"ty":1,"sw":32,"sh":32,"sc":"#ff0000","ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "masksProperties":[
+        {"mode":"a","inv":false,"o":{"a":0,"k":100},
+         "pt":{"a":0,"k":{"c":true,"v":[[0,0],[32,0],[32,32],[0,32]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}},
+        {"mode":"i","inv":true,"o":{"a":0,"k":0},
+         "pt":{"a":0,"k":{"c":true,"v":[[0,0],[16,0],[16,32],[0,32]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kAddThenZeroOpacityInvertedIntersect)), 32, 32,
+                      "lottie_anim_r6_zero_opacity_inv_intersect",
+                      [](svg::RendererInterface&, const Box2d&) {});
+
+  const Path closedRect = PathBuilder()
+                              .moveTo({12, 12})
+                              .lineTo({52, 12})
+                              .lineTo({52, 52})
+                              .lineTo({12, 52})
+                              .closePath()
+                              .build();
+  const auto countMoveTos = [](const Path& path) {
+    int count = 0;
+    for (const Path::Command& cmd : path.commands()) {
+      if (cmd.verb == Path::Verb::MoveTo) {
+        ++count;
+      }
+    }
+    return count;
+  };
+  const Path wrappedSingle = TrimPath(closedRect, 0.0, 50.0, 270.0, 256u);
+  EXPECT_EQ(countMoveTos(wrappedSingle), 1);
+  const std::vector<IndexedTrimmedPath> wrappedIndexed =
+      TrimIndexedPaths(std::span<const Path>(&closedRect, 1u), std::array<std::size_t, 1>{0u}, 0.0,
+                       50.0, 270.0, true, 256u);
+  ASSERT_EQ(wrappedIndexed.size(), 1u);
+  EXPECT_EQ(countMoveTos(wrappedIndexed[0].path), 1);
+
+  constexpr std::string_view kWrappedCornerTrim = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"sh","ks":{"a":0,"k":{"c":true,"v":[[12,12],[52,12],[52,52],[12,52]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":50},"o":{"a":0,"k":270},"m":1},
+        {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":8},"lc":1,"lj":1}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kWrappedCornerTrim)), 64, 64, "lottie_anim_r6_wrapped_corner_join",
+      [](svg::RendererInterface& r, const Box2d& box) {
+        svg::StrokeParams stroke;
+        stroke.strokeWidth = 8.0;
+        stroke.lineCap = svg::StrokeLinecap::Butt;
+        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::None{};
+        paint.stroke = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        r.setPaint(paint);
+        const Path corner =
+            PathBuilder().moveTo({12, 52}).lineTo({12, 12}).lineTo({52, 12}).build();
+        r.drawPath(svg::PathShape{.path = &corner}, stroke);
+      });
+
+  constexpr std::string_view kCrossScopeSharedTrim = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"gr","it":[
+          {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[8,10],[56,10]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+          {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}
+        ]},
+        {"ty":"gr","it":[
+          {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[8,22],[56,22]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+          {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":50}}
+        ]},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":50},"o":{"a":0,"k":0},"m":2},
+        {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kCrossScopeSharedTrim)), 64, 32,
+      "lottie_anim_r6_cross_scope_shared_trim", [](svg::RendererInterface& r, const Box2d& box) {
+        svg::StrokeParams stroke;
+        stroke.strokeWidth = 4.0;
+        stroke.lineCap = svg::StrokeLinecap::Butt;
+        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::None{};
+        paint.stroke = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        r.setPaint(paint);
+        const Path first = PathBuilder().moveTo({8, 10}).lineTo({56, 10}).build();
+        r.drawPath(svg::PathShape{.path = &first}, stroke);
+      });
+}
+
 }  // namespace
 }  // namespace donner::lottie

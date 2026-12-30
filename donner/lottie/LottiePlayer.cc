@@ -950,6 +950,87 @@ void EmitRenderEntries(RenderContext& ctx, std::span<const ShapeItem> items,
   }
 }
 
+void ClearCollectorScopes(ScopeCollector& collector) {
+  for (CollectedScope& scope : collector.scopes) {
+    scope.paths.clear();
+    scope.itemIndices.clear();
+  }
+}
+
+void ApplySharedTrimAcrossScopes(RenderContext& ctx, ScopeCollector& collector, double startPct,
+                                 double endPct, double offsetDeg) {
+  std::vector<Path> allPaths;
+  std::vector<std::size_t> allSlots;
+  std::vector<std::size_t> origScope;
+  std::vector<std::size_t> origItem;
+  std::size_t inputPoints = 0;
+  for (std::size_t s = 0; s < collector.scopes.size(); ++s) {
+    const CollectedScope& scope = collector.scopes[s];
+    for (std::size_t k = 0; k < scope.paths.size(); ++k) {
+      const std::size_t pts = scope.paths[k].points().size();
+      if (pts > ctx.maxEmittedPathPoints - inputPoints) {
+        ctx.limitHit = true;
+        ClearCollectorScopes(collector);
+        return;
+      }
+      inputPoints += pts;
+      allSlots.push_back(allPaths.size());
+      allPaths.push_back(scope.paths[k]);
+      origScope.push_back(s);
+      origItem.push_back(scope.itemIndices[k]);
+    }
+  }
+  if (allPaths.empty() || !ctx.consumePathPoints(inputPoints)) {
+    if (ctx.limitHit) {
+      ClearCollectorScopes(collector);
+    }
+    return;
+  }
+  const std::size_t remainingBudget = ctx.maxEmittedPathPoints - ctx.emittedPathPoints;
+  std::vector<IndexedTrimmedPath> trimmed =
+      TrimIndexedPaths(allPaths, allSlots, startPct, endPct, offsetDeg, true, remainingBudget);
+  ClearCollectorScopes(collector);
+  for (IndexedTrimmedPath& entry : trimmed) {
+    CollectedScope& dst = collector.scopes[origScope[entry.itemIndex]];
+    dst.paths.push_back(std::move(entry.path));
+    dst.itemIndices.push_back(origItem[entry.itemIndex]);
+  }
+}
+
+void ApplyTrimToScope(RenderContext& ctx, CollectedScope& scope, double startPct, double endPct,
+                      double offsetDeg) {
+  if (scope.paths.empty() || ctx.limitHit) {
+    return;
+  }
+  std::size_t inputPoints = 0;
+  for (const Path& p : scope.paths) {
+    const std::size_t pts = p.points().size();
+    if (pts > ctx.maxEmittedPathPoints - inputPoints) {
+      ctx.limitHit = true;
+      scope.paths.clear();
+      scope.itemIndices.clear();
+      return;
+    }
+    inputPoints += pts;
+  }
+  if (!ctx.consumePathPoints(inputPoints)) {
+    scope.paths.clear();
+    scope.itemIndices.clear();
+    return;
+  }
+  const std::size_t remainingBudget = ctx.maxEmittedPathPoints - ctx.emittedPathPoints;
+  std::vector<IndexedTrimmedPath> trimmed = TrimIndexedPaths(
+      scope.paths, scope.itemIndices, startPct, endPct, offsetDeg, false, remainingBudget);
+  scope.paths.clear();
+  scope.itemIndices.clear();
+  scope.paths.reserve(trimmed.size());
+  scope.itemIndices.reserve(trimmed.size());
+  for (IndexedTrimmedPath& entry : trimmed) {
+    scope.paths.push_back(std::move(entry.path));
+    scope.itemIndices.push_back(entry.itemIndex);
+  }
+}
+
 void ApplyTrimToCollector(RenderContext& ctx, const ShapeTrimPath& trim, double frame,
                           ScopeCollector& collector) {
   if (trim.hidden || collector.scopes.empty() || ctx.limitHit) {
@@ -958,39 +1039,12 @@ void ApplyTrimToCollector(RenderContext& ctx, const ShapeTrimPath& trim, double 
   const double startPct = EvaluateScalar(trim.startPercent, frame);
   const double endPct = EvaluateScalar(trim.endPercent, frame);
   const double offsetDeg = EvaluateScalar(trim.offsetDeg, frame);
-  const bool useSharedLength = (trim.mode == LottieTrimMode::Individually);
+  if (trim.mode == LottieTrimMode::Individually) {
+    ApplySharedTrimAcrossScopes(ctx, collector, startPct, endPct, offsetDeg);
+    return;
+  }
   for (CollectedScope& scope : collector.scopes) {
-    if (scope.paths.empty() || ctx.limitHit) {
-      continue;
-    }
-    std::size_t inputPoints = 0;
-    for (const Path& p : scope.paths) {
-      const std::size_t pts = p.points().size();
-      if (pts > ctx.maxEmittedPathPoints - inputPoints) {
-        ctx.limitHit = true;
-        scope.paths.clear();
-        scope.itemIndices.clear();
-        return;
-      }
-      inputPoints += pts;
-    }
-    if (!ctx.consumePathPoints(inputPoints)) {
-      scope.paths.clear();
-      scope.itemIndices.clear();
-      return;
-    }
-    const std::size_t remainingBudget = ctx.maxEmittedPathPoints - ctx.emittedPathPoints;
-    std::vector<IndexedTrimmedPath> trimmed =
-        TrimIndexedPaths(scope.paths, scope.itemIndices, startPct, endPct, offsetDeg,
-                         useSharedLength, remainingBudget);
-    scope.paths.clear();
-    scope.itemIndices.clear();
-    scope.paths.reserve(trimmed.size());
-    scope.itemIndices.reserve(trimmed.size());
-    for (IndexedTrimmedPath& entry : trimmed) {
-      scope.paths.push_back(std::move(entry.path));
-      scope.itemIndices.push_back(entry.itemIndex);
-    }
+    ApplyTrimToScope(ctx, scope, startPct, endPct, offsetDeg);
   }
 }
 
@@ -1249,7 +1303,7 @@ void RenderEmptyMaskEntry(RenderContext& ctx, const LottieMask& mask, double opa
     ctx.renderer.pushMaskCompositeLayer(ResolveMaskComposite(mask, firstMask));
     DrawOpacityWhiteRect(ctx, ctx.compBounds, opacity);
     ctx.renderer.popMaskCompositeLayer();
-  } else if (!firstMask && mask.mode == LottieMaskMode::Intersect && !mask.inverted) {
+  } else if (!firstMask && mask.mode == LottieMaskMode::Intersect) {
     ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Intersect);
     ctx.renderer.popMaskCompositeLayer();
   }

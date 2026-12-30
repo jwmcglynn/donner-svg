@@ -227,10 +227,8 @@ NormalizedRange NormalizeTrimRange(double startPercent, double endPercent, doubl
 }
 
 void EmitInterval(PathBuilder& builder, const std::vector<Segment>& segments, double fromDist,
-                  double toDist) {
+                  double toDist, bool& needMove, Vector2d& lastEnd) {
   double acc = 0.0;
-  bool needMove = true;
-  Vector2d lastEnd = Vector2d::Zero();
   for (const Segment& seg : segments) {
     const double segEnd = acc + seg.length;
     if (segEnd > fromDist && acc < toDist && seg.length > 1e-9) {
@@ -258,11 +256,14 @@ Path TrimSegmentsByRange(const std::vector<Segment>& segments, double totalLen,
     return Path();
   }
   PathBuilder builder(maxOutputPoints);
+  bool needMove = true;
+  Vector2d lastEnd = Vector2d::Zero();
   if (range.wraps) {
-    EmitInterval(builder, segments, range.start * totalLen, totalLen);
-    EmitInterval(builder, segments, 0.0, range.end * totalLen);
+    EmitInterval(builder, segments, range.start * totalLen, totalLen, needMove, lastEnd);
+    EmitInterval(builder, segments, 0.0, range.end * totalLen, needMove, lastEnd);
   } else {
-    EmitInterval(builder, segments, range.start * totalLen, range.end * totalLen);
+    EmitInterval(builder, segments, range.start * totalLen, range.end * totalLen, needMove,
+                 lastEnd);
   }
   return builder.exceededMaximumPoints() ? Path() : builder.build();
 }
@@ -326,17 +327,19 @@ Path TrimSegmentsBySubRanges(const std::vector<Segment>& segments, double partSt
     return Path();
   }
   PathBuilder builder(maxOutputPoints);
+  bool needMove = true;
+  Vector2d lastEnd = Vector2d::Zero();
   auto emitClipped = [&](double fromDist, double toDist) {
     const double lo = std::max(fromDist, partStart) - partStart;
     const double hi = std::min(toDist, partEnd) - partStart;
     if (hi > lo + 1e-9) {
-      EmitInterval(builder, segments, lo, hi);
+      EmitInterval(builder, segments, lo, hi, needMove, lastEnd);
     }
   };
   if (range.wraps) {
-    // INVARIANT: Emit in ascending distance order within this path so contours stay ordered.
-    emitClipped(0.0, range.end * totalLen);
+    // INVARIANT: Emit the tail before the head so wrapped closed contours stay joined at the seam.
     emitClipped(range.start * totalLen, totalLen);
+    emitClipped(0.0, range.end * totalLen);
   } else {
     emitClipped(range.start * totalLen, range.end * totalLen);
   }
