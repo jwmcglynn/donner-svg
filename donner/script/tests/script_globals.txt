@@ -1341,6 +1341,7 @@ global.SVGFETurbulenceElement.prototype:
 global.SVGFilterElement.prototype:
   constructor
   height
+  href
   width
   x
   y

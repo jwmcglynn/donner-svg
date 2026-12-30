@@ -117,6 +117,12 @@ INSTANTIATE_TEST_SUITE_P(
                        "(() => { a.className.animVal = 'z'; return a.className.baseVal; })()",
                        "x y"},
         ExpressionCase{"NoHrefOnRect", "b.href", "undefined"},
+        ExpressionCase{
+            "HrefOfFilter",
+            "(() => { const filter = document.createElementNS(svg, 'filter');"
+            " filter.setAttribute('href', '#a'); const before = filter.href.baseVal;"
+            " filter.href.baseVal = '#b'; return [before, filter.getAttribute('href')]; })()",
+            "#a,#b"},
         ExpressionCase{"NewHref",
                        "(() => { const use = document.createElementNS(svg, 'use');"
                        " use.href.baseVal = '#a'; return use.getAttribute('href'); })()",
@@ -164,6 +170,15 @@ INSTANTIATE_TEST_SUITE_P(
                        " ['svg', 'width'], ['line', 'x2']].map(([name, attribute]) =>"
                        "    document.createElementNS(svg, name)[attribute].baseVal.valueAsString)",
                        "-10%,120%,100%,50%,3,100%,100%,0"},
+        ExpressionCase{"FocalPointFollowsTheCenter",
+                       "(() => { const gradient = document.createElementNS(svg, 'radialGradient');"
+                       " const focus = () => [gradient.fx.baseVal.valueAsString,"
+                       "     gradient.fy.baseVal.valueAsString];"
+                       " const initial = focus(); gradient.setAttribute('cx', '20%');"
+                       " gradient.setAttribute('cy', '30%'); const center = focus();"
+                       " gradient.setAttribute('fx', 'invalid'); gradient.setAttribute('fy', '5');"
+                       " return [...initial, ...center, ...focus()]; })()",
+                       "50%,50%,20%,30%,20%,5"},
         ExpressionCase{"FollowsTheAttribute",
                        "(() => { const { baseVal } = b.width; b.setAttribute('width', '2in');"
                        " return [baseVal.value, baseVal.valueInSpecifiedUnits, baseVal.unitType,"
