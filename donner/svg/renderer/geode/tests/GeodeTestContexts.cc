@@ -7,9 +7,25 @@
 #include <utility>
 
 #include "donner/gpu/CommandEncoder.h"
+#include "donner/gpu/RecordingDevice.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/GeodeNativeRoot.h"
+#include "donner/svg/renderer/geode/GeodeRuntimeDeviceSource.h"
 
 namespace donner::geode {
+
+namespace {
+
+/// Opens a recording device per context. Such a device is never lost, so it needs no part in the
+/// root's loss condition.
+class RecordingDeviceSource final : public GeodeRuntimeDeviceSource {
+public:
+  std::unique_ptr<gpu::Device> openRuntimeDevice() override {
+    return std::make_unique<gpu::RecordingDevice>();
+  }
+};
+
+}  // namespace
 
 gpu::Result<std::vector<uint8_t>> ReadTexturePixels(gpu::Device& device,
                                                     const gpu::Texture& texture,
@@ -71,6 +87,14 @@ gpu::Result<std::vector<uint8_t>> ReadTexturePixels(gpu::Device& device,
   }
   (void)device.unmapBuffer(std::move(mapping).result());
   return pixels;
+}
+
+std::unique_ptr<GeodeDevice> CreateRecordingGeodeDevice() {
+  return GeodeDevice::CreateOverSelectedRoot(
+      AdoptRuntimeDeviceSource(std::make_shared<RecordingDeviceSource>(),
+                               GeodeGpuRootCapabilities{},
+                               std::make_shared<gpu::DeviceLostState>()),
+      gpu::TextureFormat::RGBA8Unorm);
 }
 
 }  // namespace donner::geode
