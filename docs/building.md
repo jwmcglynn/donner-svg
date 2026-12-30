@@ -240,6 +240,7 @@ for the external-consumer setup.
 | `DONNER_FILTERS`          | `ON`          | Enable SVG filter effects                                         |
 | `DONNER_THREADING`        | `ON`          | Run the task scheduler on worker threads; `OFF` compiles it out   |
 | `DONNER_WEBP`             | `ON`          | Decode WebP images through libwebp                                |
+| `DONNER_SCRIPTING`        | `OFF`         | Run the scripts of documents through QuickJS                      |
 
 The text options, and the matching Bazel settings below, select what the Donner libraries compile;
 they do not define preprocessor macros for code that uses Donner. To branch on the text support a

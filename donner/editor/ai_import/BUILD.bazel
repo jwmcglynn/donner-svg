@@ -1,0 +1,55 @@
+load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
+
+# Editor-only Adobe Illustrator (.ai) importer. Visibility stays inside //donner/editor/...
+# so core SVG and Donner Tiny targets never link PDF parsing or decompression code.
+package(default_visibility = ["//donner/editor:__subpackages__"])
+
+donner_cc_library(
+    name = "ai_import",
+    srcs = [
+        "AiColor.cc",
+        "AiToSvgConverter.cc",
+        "PdfDocument.cc",
+        "PdfStreamFilters.cc",
+    ],
+    hdrs = [
+        "AiColor.h",
+        "AiImportLimits.h",
+        "AiToSvgConverter.h",
+        "PdfDocument.h",
+        "PdfStreamFilters.h",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/base/xml:xml_writer",
+        "//third_party:zlib",
+    ],
+)
+
+donner_cc_test(
+    name = "ai_import_tests",
+    srcs = [
+        "tests/AiImport_tests.cc",
+    ],
+    deps = [
+        ":ai_import",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//third_party:zlib",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "ai_import_structured_fuzzer",
+    srcs = [
+        "tests/AiImport_structured_fuzzer.cc",
+    ],
+    corpus = "tests/ai_import_corpus",
+    deps = [
+        ":ai_import",
+        "//donner/base",
+        "//donner/base/xml",
+    ],
+)

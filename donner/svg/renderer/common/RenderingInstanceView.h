@@ -1,8 +1,11 @@
 #pragma once
 /// @file
 
-#include <algorithm>
+#include <cstddef>
+#include <memory>
 #include <span>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
@@ -57,7 +60,6 @@ public:
   /// Destructor.
   ~RenderingInstanceView() = default;
 
-  // Moveable and copyable on construction only.
   /// Copy constructor.
   RenderingInstanceView(const RenderingInstanceView&) = default;
   /// Move constructor.
@@ -65,25 +67,66 @@ public:
   RenderingInstanceView& operator=(const RenderingInstanceView&) = delete;
   RenderingInstanceView& operator=(RenderingInstanceView&&) = delete;
 
-  /// Returns whether this view captured the complete registry rather than an explicit subset.
-  bool isFullSnapshot() const { return fullSnapshot_; }
+  /**
+   * A view of every instance in \p registry, to find content that is outside this view. This view
+   * itself when it is complete already. Otherwise it is taken on first use and kept, so that one
+   * traversal lists the instances once. Instances added after that are not in it: the driver
+   * prepares filters, which adds instances, before it takes the view that it traverses.
+   *
+   * Callers share the cursor, so each must restore the position that it found.
+   *
+   * @param registry The registry of this view.
+   * @param workCounter Counter for \ref countWorkIn of a view that this call takes, or null.
+   */
+  RenderingInstanceView& fullSnapshot(Registry& registry, std::size_t* workCounter) {
+    if (fullSnapshot_) {
+      return *this;
+    }
+    if (completeView_ == nullptr) {
+      completeView_ = std::make_shared<RenderingInstanceView>(registry);
+      completeView_->countWorkIn(workCounter);
+    }
+    return *completeView_;
+  }
 
-  /// Returns true if the view has no more elements.
-  bool done() const { return current_ == end_; }
+  /// Optional non-owning callback that terminates iteration early when returning true.
+  using StopPredicate = bool (*)(const void*);
+
+  /// Configure an optional callback that causes \ref done() to return true early.
+  void setStopPredicate(StopPredicate predicate, const void* context) {
+    stopPredicate_ = predicate;
+    stopContext_ = context;
+  }
+
+  /**
+   * Counts the entities that this view holds, and those that it visits to find another, for
+   * diagnostics.
+   *
+   * @param counter Counter to add to, which must outlive the view. Null to count nothing.
+   */
+  void countWorkIn(std::size_t* counter) {
+    workCounter_ = counter;
+    countWork(entities_.size());
+  }
+
+  /// Returns true if the view has no more elements or the stop predicate fired.
+  bool done() const {
+    return current_ == end_ || (stopPredicate_ != nullptr && stopPredicate_(stopContext_));
+  }
 
   /**
    * Advances the view to the next element.
    *
-   * @pre List has elements remaining \ref done() is `false`.
+   * @pre List has elements remaining (`current_ < end_`).
    */
   void advance() {
-    assert(!done());
+    assert(current_ < end_);
     ++current_;
   }
 
   /// Returns the current entity.
   Entity currentEntity() const {
-    assert(!done());
+    assert(current_ < end_);
     return entities_[current_];
   }
 
@@ -99,33 +142,61 @@ public:
   void restore(const SavedState& state) { current_ = state.current; }
 
   /**
-   * Seek to an entity anywhere in this snapshot, preserving the cursor if it is absent.
+   * Seek to an entity anywhere in this snapshot, preserving the cursor if it is absent. The first
+   * call indexes the snapshot, and the later ones take constant time.
    *
    * @param entity Entity to locate.
    * @returns True if the entity is present and the cursor was moved to it.
    */
   bool seek(Entity entity) {
-    const auto it = std::find(entities_.begin(), entities_.end(), entity);
-    if (it == entities_.end()) {
+    if (positions_ == nullptr) {
+      indexPositions();
+    }
+    countWork(1);
+    const auto it = positions_->find(entity);
+    if (it == positions_->end()) {
       return false;
     }
-    current_ = static_cast<size_t>(it - entities_.begin());
+    current_ = it->second;
     return true;
   }
 
   /// Returns the current component.
   const components::RenderingInstanceComponent& get() const {
-    assert(!done());
+    assert(current_ < end_);
     return storage_.get(entities_[current_]);
   }
 
 private:
+  void indexPositions() {
+    auto positions = std::make_shared<std::unordered_map<Entity, size_t>>();
+    positions->reserve(entities_.size());
+    for (size_t i = 0; i < entities_.size(); ++i) {
+      positions->try_emplace(entities_[i], i);
+    }
+    countWork(entities_.size());
+    positions_ = std::move(positions);
+  }
+
+  void countWork(std::size_t entities) const {
+    if (workCounter_ != nullptr) {
+      *workCounter_ += entities;
+    }
+  }
+
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
   StorageType& storage_;          //!< The storage containing the components.
   std::vector<Entity> entities_;  //!< Snapshot of entity IDs in iteration order.
-  size_t current_ = 0;            //!< Index into \ref entities_ of the current element.
-  size_t end_ = 0;                //!< One past the last valid index.
+  /// Index of each entity in \ref entities_, null before the first \ref seek. Copies share it.
+  std::shared_ptr<const std::unordered_map<Entity, size_t>> positions_;
+  /// The view that \ref fullSnapshot took, or null.
+  std::shared_ptr<RenderingInstanceView> completeView_;
+  size_t current_ = 0;        //!< Index into \ref entities_ of the current element.
+  size_t end_ = 0;            //!< One past the last valid index.
   bool fullSnapshot_ = true;  //!< Whether all rendering instances were captured at construction.
+  StopPredicate stopPredicate_ = nullptr;  //!< Optional early-termination callback.
+  const void* stopContext_ = nullptr;      //!< Context pointer passed to \ref stopPredicate_.
+  std::size_t* workCounter_ = nullptr;     //!< Optional diagnostic of \ref countWorkIn.
 };
 
 }  // namespace donner::svg

@@ -562,6 +562,60 @@ TEST(BitmapGlyphClipTest, RebuildsOfOneEmbeddedDocumentShareTheDecodeLimitOfThei
                                large);
 }
 
+/// A mask that hides an emoji shows its element around the emoji. If a limit refused the emoji, the
+/// whole element is hidden, or the mask would show what the emoji hides.
+TEST(BitmapGlyphClipTest, MaskHidesItsElementIfALimitRefusedAGlyphOfItsClips) {
+  const InstalledBitmapFont font;
+  const std::size_t emoji = EmojiDecodeBytes();
+  ASSERT_THAT(emoji, testing::Gt(0u));
+  const std::size_t noLimit = BitmapSilhouetteBudget().decodedBytesLeft;
+  auto clipped = DocumentWithDecodeLimit(EmojiClip("only"), noLimit);
+  auto unmasked =
+      DocumentWithDecodeLimit(R"svg(<rect width="136" height="136" fill="lime"/>)svg", noLimit);
+  ASSERT_THAT(clipped, testing::Ne(std::nullopt));
+  ASSERT_THAT(unmasked, testing::Ne(std::nullopt));
+  Draw(*clipped);
+  const auto strike = DrawnStrike(*clipped);
+  ASSERT_THAT(strike, testing::Ne(std::nullopt));
+  ASSERT_THAT(strike->bitmap.scale, testing::DoubleNear(1.0, 1e-6));
+  ASSERT_THAT(strike->alphas(), testing::AllOf(testing::Contains(0), testing::Contains(255)));
+  const RendererBitmap everything = Draw(*unmasked);
+  struct Case {
+    std::string_view label;
+    std::size_t decodeLimit;
+    bool hidesAll;
+  };
+  const Case cases[] = {
+      {"within the limit", emoji, false},
+      {"over the limit", emoji - 1, true},
+  };
+  for (const Case& c : cases) {
+    const RendererBitmap expected = KeepPixels(everything, [&](const Vector2d& canvas) {
+      return !c.hidesAll && !strike->isInked(canvas - strike->origin);
+    });
+    for (const std::string_view clip : {"url(#emoji)", "url(#outer)"}) {
+      SCOPED_TRACE(testing::Message() << c.label << ", " << clip);
+      auto document = DocumentWithDecodeLimit(
+          R"svg(<defs><clipPath id="emoji">
+            <text y="110" font-family="Bitmap" font-size="109">&#x1F601;</text></clipPath>
+            <clipPath id="outer"><rect width="136" height="136" clip-path="url(#emoji)"/></clipPath>
+            <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="136" height="136">
+              <rect width="136" height="136" fill="white"/>
+              <rect width="136" height="136" fill="black" clip-path=")svg" +
+              std::string(clip) + R"svg("/></mask></defs>
+            <rect width="136" height="136" fill="lime" mask="url(#m)"/>)svg",
+          c.decodeLimit);
+      ASSERT_THAT(document, testing::Ne(std::nullopt));
+      // The second frame uses the clips that were prepared for the first one.
+      for (const std::string_view frame : {"first frame", "second frame"}) {
+        SCOPED_TRACE(frame);
+        editor::tests::CompareBitmapToBitmap(Draw(*document), expected, "mask_with_a_clip_to_emoji",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
 /// Composites two embedded documents that are in different tiles, because the element between them
 /// has a layer. Returns the bytes that they decoded.
 std::size_t CompositeEmbeddedClips(std::size_t decodeLimit) {

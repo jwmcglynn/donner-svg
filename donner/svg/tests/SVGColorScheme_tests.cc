@@ -290,6 +290,11 @@ TEST(SVGColorSchemeTests, EveryPlaceThatTakesAColorDrawsTheDarkValue) {
        "<rect width='8' height='8'><set attributeName='fill' to='%'/></rect>"},
       {"color_scheme_animate_current_color",
        "<rect width='8' height='8' fill='currentColor'><set attributeName='color' to='%'/></rect>"},
+      {"color_scheme_mask_linear_gradient",
+       "<rect width='8' height='8' style='mask: linear-gradient(%, %) luminance'/>"},
+      {"color_scheme_mask_current_color",
+       "<rect width='8' height='8' style='color: %;"
+       " mask: radial-gradient(currentcolor, currentcolor) luminance'/>"},
       {"color_scheme_flood_attribute",
        "<filter id='f' x='0' y='0' width='1' height='1'><feFlood flood-color='%'/></filter>"
        "<rect width='8' height='8' filter='url(#f)'/>",
