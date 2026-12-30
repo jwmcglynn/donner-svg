@@ -129,10 +129,12 @@ void CloseContainer(const WriteFrame& frame, std::size_t remainingDepth, int ind
   out.push_back(frame.isObject ? '}' : ']');
 }
 
+constexpr int kMaxIndent = 32;
+
 }  // namespace
 
 std::string SerializeJson(const JsonValue& value, const JsonSerializeOptions& options) {
-  const int indent = options.indent >= 0 ? options.indent : -1;
+  const int indent = options.indent >= 0 ? std::min(options.indent, kMaxIndent) : -1;
   std::string out;
   std::vector<WriteFrame> stack;
   BeginValue(value, options, stack, out);

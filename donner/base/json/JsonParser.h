@@ -18,6 +18,15 @@ enum class DuplicateKeyPolicy : std::uint8_t {
   Reject,    //!< Reject duplicate keys with \ref JsonError::Code::DuplicateKey.
 };
 
+/// Stream formatter for \ref DuplicateKeyPolicy.
+inline std::ostream& operator<<(std::ostream& os, DuplicateKeyPolicy policy) {
+  switch (policy) {
+    case DuplicateKeyPolicy::LastWins: return os << "LastWins";
+    case DuplicateKeyPolicy::Reject: return os << "Reject";
+  }
+  return os << "Unknown";
+}
+
 /// Resource caps enforced by \ref ParseJson.
 struct JsonLimits {
   std::size_t maxBytes = 16u * 1024u * 1024u;             //!< Maximum input size in bytes.

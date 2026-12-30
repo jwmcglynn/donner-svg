@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -26,8 +27,11 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   }
 
   const std::string compact = donner::json::SerializeJson(*root);
-  const donner::json::JsonResult reparsed = donner::json::ParseJson(compact, limits);
+  donner::json::JsonLimits reparseLimits = limits;
+  reparseLimits.maxBytes = std::max(limits.maxBytes, compact.size());
+  const donner::json::JsonResult reparsed = donner::json::ParseJson(compact, reparseLimits);
   const auto* roundTripped = std::get_if<donner::json::JsonValue>(&reparsed);
   UTILS_RELEASE_ASSERT_MSG(roundTripped != nullptr, "Serialized JSON must re-parse cleanly");
+  UTILS_RELEASE_ASSERT_MSG(*roundTripped == *root, "Serialized JSON must round-trip identically");
   return 0;
 }

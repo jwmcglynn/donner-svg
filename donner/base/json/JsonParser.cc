@@ -144,15 +144,6 @@ private:
       return std::nullopt;
     }
     JsonValue::Object* object = top.container.asObject();
-    if (object->size() >= limits_.maxObjectMembers) {
-      return makeError(JsonError::Code::TooManyObjectMembers,
-                       "JSON object exceeds maximum member count");
-    }
-    if (limits_.duplicateKeys == DuplicateKeyPolicy::Reject) {
-      if (!top.seenKeys.insert(top.pendingKey).second) {
-        return makeError(JsonError::Code::DuplicateKey, "Duplicate key in JSON object");
-      }
-    }
     object->push_back(JsonValue::Member{std::move(top.pendingKey), std::move(value)});
     top.pendingKey.clear();
     top.state = Frame::State::ExpectCommaOrClose;
@@ -252,8 +243,18 @@ private:
     if (pos_ >= input_.size() || input_[pos_] != '"') {
       return makeError(JsonError::Code::SyntaxError, "Expected quoted key in JSON object");
     }
+    if (top.container.asObject()->size() >= limits_.maxObjectMembers) {
+      return makeError(JsonError::Code::TooManyObjectMembers,
+                       "JSON object exceeds maximum member count");
+    }
+    const std::size_t keyStart = pos_;
     if (std::optional<JsonError> error = parseString(top.pendingKey)) {
       return error;
+    }
+    if (limits_.duplicateKeys == DuplicateKeyPolicy::Reject &&
+        !top.seenKeys.insert(top.pendingKey).second) {
+      pos_ = keyStart;
+      return makeError(JsonError::Code::DuplicateKey, "Duplicate key in JSON object");
     }
     top.state = Frame::State::ExpectColon;
     return std::nullopt;
@@ -331,7 +332,7 @@ private:
   }
 
   std::optional<std::uint16_t> parseHexQuad() {
-    if (pos_ + 4 > input_.size()) {
+    if (input_.size() - pos_ < 4u) {
       return std::nullopt;
     }
     std::uint16_t value = 0;
@@ -347,7 +348,7 @@ private:
   }
 
   std::optional<JsonError> decodeSurrogatePair(std::uint16_t high, char32_t& outCodepoint) {
-    if (pos_ + 2 > input_.size() || input_[pos_] != '\\' || input_[pos_ + 1] != 'u') {
+    if (input_.size() - pos_ < 2u || input_[pos_] != '\\' || input_[pos_ + 1] != 'u') {
       return makeError(JsonError::Code::InvalidUtf8, "Unpaired UTF-16 high surrogate");
     }
     pos_ += 2;

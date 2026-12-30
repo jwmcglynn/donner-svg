@@ -9,7 +9,7 @@ namespace donner::json {
 
 /// Formatting controls for \ref SerializeJson.
 struct JsonSerializeOptions {
-  int indent = -1;              //!< Spaces per nesting level, or negative for compact output.
+  int indent = -1;              //!< Spaces per level (clamped to 32), or negative for compact.
   bool sortObjectKeys = false;  //!< Emit object keys lexicographically when true.
 };
 

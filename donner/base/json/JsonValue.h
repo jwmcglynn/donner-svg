@@ -1,11 +1,11 @@
 #pragma once
 /// @file
 
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -172,14 +172,32 @@ public:
    */
   std::size_t erase(std::string_view key);
 
-  /// Structural equality across JSON types (integers compare numerically across signed/unsigned).
+  /// Structural equality across JSON types (integers compare numerically across signed/unsigned;
+  /// `-0.0 == 0.0`, `NaN != NaN`, and objects compare members in insertion order).
   [[nodiscard]] friend bool operator==(const JsonValue& lhs, const JsonValue& rhs);
 
 private:
+  // Destruction, copy, and equality recurse over container depth; callers parsing untrusted input
+  // should bound nesting via JsonLimits::maxDepth.
   std::variant<std::monostate, bool, std::int64_t, std::uint64_t, double, std::string, Array,
                Object>
       storage_;
 };
+
+/// Stream formatter for \ref JsonValue::Type.
+inline std::ostream& operator<<(std::ostream& os, JsonValue::Type type) {
+  switch (type) {
+    case JsonValue::Type::Null: return os << "Null";
+    case JsonValue::Type::Bool: return os << "Bool";
+    case JsonValue::Type::Integer: return os << "Integer";
+    case JsonValue::Type::Unsigned: return os << "Unsigned";
+    case JsonValue::Type::Float: return os << "Float";
+    case JsonValue::Type::String: return os << "String";
+    case JsonValue::Type::Array: return os << "Array";
+    case JsonValue::Type::Object: return os << "Object";
+  }
+  return os << "Unknown";
+}
 
 /// Ordered key-value entry in a JSON object.
 struct JsonValue::Member {
