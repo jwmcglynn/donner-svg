@@ -2228,9 +2228,10 @@ struct GeodeFilterCandidate {
 };
 
 /// \p counted on the raster of \p layout with content outside the surface, or nothing when the
-/// layer cannot have it. The cost stays that of \p counted, for work and for memory, so the limits
-/// of the frame give this filter, the ones inside it and every later one the same answer as without
-/// that content. \ref RendererSurfaceBudget::allowFilterMargins makes room for the larger textures.
+/// layer cannot have it. The cost stays that of \p counted, for work and for memory, so this
+/// filter, the ones inside it and every later one have at least as much room in the limits of the
+/// frame as without that content. \ref RendererSurfaceBudget::allowFilterMargins makes room for the
+/// larger textures, and can leave some for other filters too.
 std::optional<GeodeFilterPlan> PlanEnlargedGeodeFilter(const components::FilterGraph& filterGraph,
                                                        const std::optional<Box2d>& filterRegion,
                                                        const Transform2d& deviceFromFilter,
