@@ -530,6 +530,7 @@ std::optional<LottieError> ParseFillItem(const JsonValue& item, std::vector<Shap
                                          ParseContext& ctx) {
   ShapeFill fill;
   fill.hidden = ReadBoolOr(item.find("hd"), false);
+  fill.blendMode = ReadCheckedIntOr(item.find("bm"), 0);
   const int rule = ReadCheckedIntOr(item.find("r"), 1);
   fill.fillRule = rule == 2 ? LottieFillRule::EvenOdd : LottieFillRule::NonZero;
   if (auto err = ParseProperty(item.find("c"), fill.color, Color4d{}, ctx, DecodeColor)) {
@@ -571,6 +572,7 @@ std::optional<LottieError> ParseStrokeItem(const JsonValue& item, std::vector<Sh
                                            ParseContext& ctx) {
   ShapeStroke stroke;
   stroke.hidden = ReadBoolOr(item.find("hd"), false);
+  stroke.blendMode = ReadCheckedIntOr(item.find("bm"), 0);
   const int lc = ReadCheckedIntOr(item.find("lc"), 2);
   const int lj = ReadCheckedIntOr(item.find("lj"), 2);
   stroke.lineCap =
@@ -650,6 +652,7 @@ std::optional<LottieError> ParseGradientFillItem(const JsonValue& item,
                                                  ParseContext& ctx) {
   ShapeGradientFill fill;
   fill.hidden = ReadBoolOr(item.find("hd"), false);
+  fill.blendMode = ReadCheckedIntOr(item.find("bm"), 0);
   fill.type = ReadCheckedIntOr(item.find("t"), 1) == 2 ? LottieGradientType::Radial
                                                        : LottieGradientType::Linear;
   fill.fillRule =
@@ -710,6 +713,7 @@ std::optional<LottieError> ParseGradientStrokeItem(const JsonValue& item,
                                                    ParseContext& ctx) {
   ShapeGradientStroke stroke;
   stroke.hidden = ReadBoolOr(item.find("hd"), false);
+  stroke.blendMode = ReadCheckedIntOr(item.find("bm"), 0);
   stroke.type = ReadCheckedIntOr(item.find("t"), 1) == 2 ? LottieGradientType::Radial
                                                          : LottieGradientType::Linear;
   ApplyStrokeLineStyle(item, stroke.lineCap, stroke.lineJoin, stroke.miterLimit);

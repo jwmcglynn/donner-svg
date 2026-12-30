@@ -302,25 +302,24 @@ double ApplyFractionalScaleStep(double value, double scale, double frac) {
   return std::abs(step) > 1e-12 ? (value / step) : 0.0;
 }
 
-double RepeaterScaleFactor(double scale, double exponent) {
-  if (!std::isfinite(scale) || !std::isfinite(exponent)) {
+double RepeaterScaleFactor(double scale, double offset, double copyIndex) {
+  if (!std::isfinite(scale) || !std::isfinite(offset) || !std::isfinite(copyIndex)) {
     return 1.0;
   }
-  if (std::abs(exponent) <= 1e-12) {
-    return 1.0;
-  }
-  const double whole = std::trunc(exponent);
+  const double baseWhole = std::trunc(offset);
+  const double baseFrac = offset - baseWhole;
+  const double totalWhole = baseWhole + copyIndex;
   double result = 1.0;
-  if (std::abs(whole) > 0.0) {
+  if (std::abs(totalWhole) > 0.0) {
     if (std::abs(scale) <= 1e-12) {
       return 0.0;
     }
-    result = std::pow(scale, whole);
+    result = std::pow(scale, totalWhole);
     if (!std::isfinite(result)) {
       return 1.0;
     }
   }
-  result = ApplyFractionalScaleStep(result, scale, exponent - whole);
+  result = ApplyFractionalScaleStep(result, scale, baseFrac);
   return std::isfinite(result) ? result : 1.0;
 }
 
@@ -343,25 +342,32 @@ Transform2d EvaluateTransform(const TransformProps& props, double frame) {
   return IsFiniteTransform(parentFromLocal) ? parentFromLocal : Transform2d();
 }
 
-Transform2d EvaluateRepeaterCopyTransform(const TransformProps& props, double frame,
-                                          double copyFactor) {
+Transform2d EvaluateRepeaterCopyTransform(const TransformProps& props, double frame, double offset,
+                                          double copyIndex) {
+  const double copyFactor = offset + copyIndex;
   const Vector2d anchor = EvaluateVector2(props.anchor, frame);
   const Vector2d position = EvaluatePosition(props, frame) * copyFactor;
   const Vector2d scalePercent = EvaluateVector2(props.scale, frame);
-  const double scaleX = RepeaterScaleFactor(scalePercent.x / 100.0, copyFactor);
-  const double scaleY = RepeaterScaleFactor(scalePercent.y / 100.0, copyFactor);
+  const double scaleX = RepeaterScaleFactor(scalePercent.x / 100.0, offset, copyIndex);
+  const double scaleY = RepeaterScaleFactor(scalePercent.y / 100.0, offset, copyIndex);
   const double rotationRad =
       DegreesToRadians(EvaluateScalar(props.rotationDeg, frame) * copyFactor);
   const double skewDeg = std::clamp(EvaluateScalar(props.skewDeg, frame) * copyFactor, -89.0, 89.0);
   const double skewAxisRad = DegreesToRadians(EvaluateScalar(props.skewAxisDeg, frame));
 
-  // SPEC: Repeater anchor is a local pivot restored before applying the copy position offset.
-  Transform2d parentFromCopy =
-      Transform2d::Translate(-anchor.x, -anchor.y) * Transform2d::Scale(scaleX, scaleY);
+  // SPEC: Repeaters rotate before scaling around anchor, then restore anchor before position.
+  Transform2d parentFromCopy = Transform2d::Translate(-anchor.x, -anchor.y) *
+                               Transform2d::Rotate(rotationRad) *
+                               Transform2d::Scale(scaleX, scaleY);
   parentFromCopy = ApplySkew(parentFromCopy, DegreesToRadians(skewDeg), skewAxisRad) *
-                   Transform2d::Rotate(rotationRad) * Transform2d::Translate(anchor.x, anchor.y) *
+                   Transform2d::Translate(anchor.x, anchor.y) *
                    Transform2d::Translate(position.x, position.y);
   return IsFiniteTransform(parentFromCopy) ? parentFromCopy : Transform2d();
+}
+
+Transform2d EvaluateRepeaterCopyTransform(const TransformProps& props, double frame,
+                                          double copyFactor) {
+  return EvaluateRepeaterCopyTransform(props, frame, copyFactor, 0.0);
 }
 
 double EvaluateOpacity(const TransformProps& props, double frame) {

@@ -163,6 +163,7 @@ struct ShapeFill {
   Property<Color4d> color;
   Property<double> opacityPercent{{}, 100.0, {}};
   LottieFillRule fillRule = LottieFillRule::NonZero;
+  int blendMode = 0;
   bool hidden = false;
 };
 
@@ -174,6 +175,7 @@ struct ShapeStroke {
   LottieLineJoin lineJoin = LottieLineJoin::Round;
   double miterLimit = 4.0;
   std::vector<DashItem> dashes;
+  int blendMode = 0;
   bool hidden = false;
 };
 
@@ -269,6 +271,7 @@ struct ShapeGradientFill {
   Property<double> highlightLength;
   Property<double> highlightAngleDeg;
   GradientStops stops;
+  int blendMode = 0;
   bool hidden = false;
 };
 
@@ -285,6 +288,7 @@ struct ShapeGradientStroke {
   LottieLineJoin lineJoin = LottieLineJoin::Round;
   double miterLimit = 4.0;
   std::vector<DashItem> dashes;
+  int blendMode = 0;
   bool hidden = false;
 };
 

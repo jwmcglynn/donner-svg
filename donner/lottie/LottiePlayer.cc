@@ -539,8 +539,13 @@ std::shared_ptr<const svg::InlineGradient> BuildInlineGradient(
   return gradient;
 }
 
-void DrawFillPaint(RenderContext& ctx, const Path& compound, FillRule rule,
+void DrawFillPaint(RenderContext& ctx, const Path& compound, FillRule rule, int blendMode,
                    const svg::components::ResolvedPaintServer& fillServer) {
+  const svg::MixBlendMode blend = ConvertBlendMode(blendMode);
+  const bool isolate = blend != svg::MixBlendMode::Normal;
+  if (isolate) {
+    ctx.renderer.pushIsolatedLayer(1.0, blend);
+  }
   svg::PaintParams paint;
   paint.viewBox = ctx.compBounds;
   paint.fill = fillServer;
@@ -552,11 +557,19 @@ void DrawFillPaint(RenderContext& ctx, const Path& compound, FillRule rule,
   shape.path = &compound;
   shape.fillRule = rule;
   ctx.renderer.drawPath(shape, svg::StrokeParams{});
+  if (isolate) {
+    ctx.renderer.popIsolatedLayer();
+  }
 }
 
 void DrawStrokePaint(RenderContext& ctx, const Path& compound,
-                     const svg::StrokeParams& strokeParams,
+                     const svg::StrokeParams& strokeParams, int blendMode,
                      const svg::components::ResolvedPaintServer& strokeServer) {
+  const svg::MixBlendMode blend = ConvertBlendMode(blendMode);
+  const bool isolate = blend != svg::MixBlendMode::Normal;
+  if (isolate) {
+    ctx.renderer.pushIsolatedLayer(1.0, blend);
+  }
   svg::PaintParams paint;
   paint.viewBox = ctx.compBounds;
   paint.fill = svg::PaintServer::None{};
@@ -568,6 +581,9 @@ void DrawStrokePaint(RenderContext& ctx, const Path& compound,
   svg::PathShape shape;
   shape.path = &compound;
   ctx.renderer.drawPath(shape, strokeParams);
+  if (isolate) {
+    ctx.renderer.popIsolatedLayer();
+  }
 }
 
 struct CollectedScope {
@@ -649,7 +665,7 @@ void DrawFill(RenderContext& ctx, const Path& compound, const ShapeFill& fill, d
   }
   const svg::PaintServer::Solid solid(
       css::Color(ToRgba(EvaluateColor(fill.color, frame), opacity)));
-  DrawFillPaint(ctx, compound, ConvertFillRule(fill.fillRule), solid);
+  DrawFillPaint(ctx, compound, ConvertFillRule(fill.fillRule), fill.blendMode, solid);
 }
 
 void DrawGradientFill(RenderContext& ctx, const Path& compound, const ShapeGradientFill& fill,
@@ -664,7 +680,7 @@ void DrawGradientFill(RenderContext& ctx, const Path& compound, const ShapeGradi
   if (!gradient || !ctx.consumeDrawCall()) {
     return;
   }
-  DrawFillPaint(ctx, compound, ConvertFillRule(fill.fillRule), gradient);
+  DrawFillPaint(ctx, compound, ConvertFillRule(fill.fillRule), fill.blendMode, gradient);
 }
 
 svg::StrokeParams MakeStrokeParams(double width, LottieLineCap cap, LottieLineJoin join,
@@ -690,7 +706,7 @@ void DrawStroke(RenderContext& ctx, const Path& compound, const ShapeStroke& str
                                                           stroke.miterLimit, stroke.dashes, frame);
   const svg::PaintServer::Solid solid(
       css::Color(ToRgba(EvaluateColor(stroke.color, frame), opacity)));
-  DrawStrokePaint(ctx, compound, strokeParams, solid);
+  DrawStrokePaint(ctx, compound, strokeParams, stroke.blendMode, solid);
 }
 
 void DrawGradientStroke(RenderContext& ctx, const Path& compound, const ShapeGradientStroke& stroke,
@@ -709,7 +725,7 @@ void DrawGradientStroke(RenderContext& ctx, const Path& compound, const ShapeGra
   }
   const svg::StrokeParams strokeParams = MakeStrokeParams(width, stroke.lineCap, stroke.lineJoin,
                                                           stroke.miterLimit, stroke.dashes, frame);
-  DrawStrokePaint(ctx, compound, strokeParams, gradient);
+  DrawStrokePaint(ctx, compound, strokeParams, stroke.blendMode, gradient);
 }
 
 struct RenderEntry {
@@ -1235,7 +1251,7 @@ std::vector<Transform2d> BuildRepeaterMatrices(const TransformProps& transform, 
   std::vector<Transform2d> parentFromCopyTransforms(copyCount);
   for (std::size_t i = 0; i < copyCount; ++i) {
     parentFromCopyTransforms[i] =
-        EvaluateRepeaterCopyTransform(transform, frame, clampedOffset + static_cast<double>(i));
+        EvaluateRepeaterCopyTransform(transform, frame, clampedOffset, static_cast<double>(i));
   }
   return parentFromCopyTransforms;
 }

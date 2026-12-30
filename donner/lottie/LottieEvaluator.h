@@ -40,8 +40,13 @@ namespace donner::lottie {
 /// Evaluate a \ref TransformProps into a finite `parentFromLocal` transform at \p frame.
 [[nodiscard]] Transform2d EvaluateTransform(const TransformProps& props, double frame);
 
-/// Evaluate a repeater copy transform at \p frame and fractional copy index \p copyFactor,
-/// treating `anchor` as a rotation/scale pivot restored before applying `position`.
+/// Evaluate a repeater copy transform at \p frame for \p offset plus whole \p copyIndex steps,
+/// keeping the offset's fractional scale decomposition, rotating before scaling around `anchor`,
+/// and restoring `anchor` before applying `position`.
+[[nodiscard]] Transform2d EvaluateRepeaterCopyTransform(const TransformProps& props, double frame,
+                                                        double offset, double copyIndex);
+
+/// Evaluate a repeater copy transform at \p frame and fractional copy factor \p copyFactor.
 [[nodiscard]] Transform2d EvaluateRepeaterCopyTransform(const TransformProps& props, double frame,
                                                         double copyFactor);
 

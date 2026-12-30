@@ -1822,5 +1822,135 @@ TEST(LottieAnimationTest, ChargesInvertedLumaMatteBackgroundDrawAgainstBudget) {
   renderer->endFrame();
 }
 
+TEST(LottieAnimationTest, HandlesRound12RepeaterOffsetScaleOrderAndPaintBlendModes) {
+  TransformProps negOffsetScale;
+  negOffsetScale.scale.staticValue = Vector2d(200.0, 200.0);
+  const Vector2d copy0 = EvaluateRepeaterCopyTransform(negOffsetScale, 0.0, -0.5, 0.0)
+                             .transformPosition(Vector2d(1.0, 0.0));
+  const Vector2d copy1 = EvaluateRepeaterCopyTransform(negOffsetScale, 0.0, -0.5, 1.0)
+                             .transformPosition(Vector2d(1.0, 0.0));
+  EXPECT_NEAR(copy0.x, 2.0 / 3.0, 1e-9);
+  EXPECT_NEAR(copy1.x, 4.0 / 3.0, 1e-9);
+
+  TransformProps rotateBeforeScale;
+  rotateBeforeScale.scale.staticValue = Vector2d(200.0, 100.0);
+  rotateBeforeScale.rotationDeg.staticValue = 90.0;
+  const Vector2d rotated = EvaluateRepeaterCopyTransform(rotateBeforeScale, 0.0, 1.0, 0.0)
+                               .transformPosition(Vector2d(1.0, 0.0));
+  EXPECT_NEAR(rotated.x, 0.0, 1e-9);
+  EXPECT_NEAR(rotated.y, 1.0, 1e-9);
+
+  constexpr std::string_view kRepeaterNegOffsetRender = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":40,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[0,8],[18,8]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+        {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+        {"ty":"rp","c":{"a":0,"k":2},"o":{"a":0,"k":-0.5},"m":2,
+         "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,12]},"s":{"a":0,"k":[200,100]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":100}}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kRepeaterNegOffsetRender)), 64, 40,
+      "lottie_anim_r12_repeater_neg_offset", [](svg::RendererInterface& r, const Box2d& box) {
+        svg::StrokeParams stroke;
+        stroke.strokeWidth = 4.0;
+        stroke.lineCap = svg::StrokeLinecap::Butt;
+        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::None{};
+        paint.stroke = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        r.setPaint(paint);
+        const Path line0 = PathBuilder().moveTo({0, 2}).lineTo({12, 2}).build();
+        const Path line1 = PathBuilder().moveTo({0, 14}).lineTo({24, 14}).build();
+        r.drawPath(svg::PathShape{.path = &line0}, stroke);
+        r.drawPath(svg::PathShape{.path = &line1}, stroke);
+      });
+
+  constexpr std::string_view kGradientFillBlendMultiply = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[
+      {"ind":1,"ty":4,"ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+       "shapes":[
+         {"ty":"rc","p":{"a":0,"k":[16,16]},"s":{"a":0,"k":[32,32]},"r":{"a":0,"k":0}},
+         {"ty":"gf","t":1,"bm":1,"o":{"a":0,"k":100},"s":{"a":0,"k":[0,0]},"e":{"a":0,"k":[32,0]},
+          "g":{"p":2,"k":{"a":0,"k":[0,0,0,1,1,0,0,1]}}}
+       ]},
+      {"ind":2,"ty":1,"sw":32,"sh":32,"sc":"#ff0000","ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
+    ]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kGradientFillBlendMultiply)), 32, 32,
+                      "lottie_anim_r12_gradient_fill_multiply",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        svg::PaintParams paint;
+                        paint.viewBox = box;
+                        paint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)));
+                        paint.stroke = svg::PaintServer::None{};
+                        r.setPaint(paint);
+                        r.drawRect(box, svg::StrokeParams{});
+                      });
+
+  constexpr std::string_view kGradientStrokeBlendMultiply = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[
+      {"ind":1,"ty":4,"ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+       "shapes":[
+         {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[0,16],[32,16]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+         {"ty":"gs","t":1,"bm":1,"o":{"a":0,"k":100},"w":{"a":0,"k":32},"lc":1,"lj":1,
+          "s":{"a":0,"k":[0,0]},"e":{"a":0,"k":[32,0]},"g":{"p":2,"k":{"a":0,"k":[0,0,0,1,1,0,0,1]}}}
+       ]},
+      {"ind":2,"ty":1,"sw":32,"sh":32,"sc":"#ff0000","ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
+    ]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kGradientStrokeBlendMultiply)), 32, 32,
+                      "lottie_anim_r12_gradient_stroke_multiply",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        svg::PaintParams paint;
+                        paint.viewBox = box;
+                        paint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)));
+                        paint.stroke = svg::PaintServer::None{};
+                        r.setPaint(paint);
+                        r.drawRect(box, svg::StrokeParams{});
+                      });
+
+  constexpr std::string_view kSolidFillStrokeBlendMultiply = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[
+      {"ind":1,"ty":4,"ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+       "shapes":[
+         {"ty":"rc","p":{"a":0,"k":[8,16]},"s":{"a":0,"k":[16,32]},"r":{"a":0,"k":0}},
+         {"ty":"fl","bm":1,"c":{"a":0,"k":[0,0,1,1]},"o":{"a":0,"k":100}}
+       ]},
+      {"ind":2,"ty":4,"ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+       "shapes":[
+         {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[16,16],[32,16]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+         {"ty":"st","bm":1,"c":{"a":0,"k":[0,0,1,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":32},"lc":1,"lj":1}
+       ]},
+      {"ind":3,"ty":1,"sw":32,"sh":32,"sc":"#ff0000","ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
+    ]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kSolidFillStrokeBlendMultiply)), 32, 32,
+                      "lottie_anim_r12_solid_paint_multiply",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        svg::PaintParams paint;
+                        paint.viewBox = box;
+                        paint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)));
+                        paint.stroke = svg::PaintServer::None{};
+                        r.setPaint(paint);
+                        r.drawRect(box, svg::StrokeParams{});
+                      });
+}
+
 }  // namespace
 }  // namespace donner::lottie
