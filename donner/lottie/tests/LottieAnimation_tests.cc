@@ -37,7 +37,7 @@ using ::testing::VariantWith;
 Animation RequireAnimation(std::string_view json, const LottieLimits& limits = {}) {
   const auto* data = reinterpret_cast<const std::uint8_t*>(json.data());
   auto result = Animation::FromJson(std::span<const std::uint8_t>(data, json.size()), limits);
-  EXPECT_TRUE(std::holds_alternative<Animation>(result));
+  EXPECT_THAT(result, VariantWith<Animation>(::testing::_));
   if (const auto* err = std::get_if<LottieError>(&result)) {
     ADD_FAILURE() << "Unexpected LottieError: " << err->message;
     constexpr std::string_view kFallback = R"({"v":"5.7.0","fr":30,"ip":0,"op":1,"w":1,"h":1})";
@@ -2395,6 +2395,23 @@ TEST(LottieAnimationTest, SelectsLastFrameAtRemappedPrecompEndpoint) {
         r.setPaint(paint);
         r.drawRect(Box2d(Vector2d(290.0, 0.0), Vector2d(306.0, 32.0)), svg::StrokeParams{});
       });
+}
+
+TEST(LottieAnimationTest, RejectsGradientOpacityStopsExceedingLimit) {
+  constexpr std::string_view kTooManyOpacityStops = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[{"ind":1,"ty":4,"ip":0,"op":30,"st":0,"ks":{},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[16,16]},"s":{"a":0,"k":[32,32]},"r":{"a":0,"k":0}},
+        {"ty":"gf","t":1,"o":{"a":0,"k":100},"s":{"a":0,"k":[0,0]},"e":{"a":0,"k":[32,0]},
+         "g":{"p":1,"k":{"a":0,"k":[0,1,0,0,0,1,1,0.5]}}}
+      ]}]
+  })";
+  LottieLimits limits;
+  limits.maxGradientStops = 1u;
+  const auto result = Animation::FromJson(kTooManyOpacityStops, limits);
+  ASSERT_THAT(result, VariantWith<LottieError>(
+                          Field(&LottieError::code, LottieError::Code::LimitExceeded)));
 }
 
 }  // namespace

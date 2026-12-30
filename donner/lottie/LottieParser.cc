@@ -633,9 +633,15 @@ std::optional<LottieError> ParseStrokeItem(const JsonValue& item, std::vector<Sh
 }
 
 std::optional<std::vector<double>> DecodeDoubleArray(const JsonValue& value,
-                                                     std::size_t maxElements) {
+                                                     std::size_t maxElements,
+                                                     std::optional<LottieError>& limitError) {
   const JsonValue::Array* arr = value.asArray();
-  if (arr == nullptr || arr->size() > maxElements) {
+  if (arr == nullptr) {
+    return std::nullopt;
+  }
+  if (arr->size() > maxElements) {
+    limitError = LottieError{LottieError::Code::LimitExceeded,
+                             "Gradient stop count exceeds configured limit"};
     return std::nullopt;
   }
   std::vector<double> values;
@@ -669,10 +675,14 @@ std::optional<LottieError> ParseGradientStops(const JsonValue* gJson, GradientSt
   }
   // SPEC: `g.p` counts RGB stops only; opacity stops form a separate track bounded by the limit.
   const std::size_t maxStopDoubles = out.colorCount * 4u + maxStops * 2u;
-  auto decodeStops = [maxStopDoubles](const JsonValue& v) {
-    return DecodeDoubleArray(v, maxStopDoubles);
+  std::optional<LottieError> limitError;
+  auto decodeStops = [maxStopDoubles, &limitError](const JsonValue& v) {
+    return DecodeDoubleArray(v, maxStopDoubles, limitError);
   };
   auto err = ParseProperty(gJson->find("k"), out.data, std::vector<double>{}, ctx, decodeStops);
+  if (limitError.has_value()) {
+    return limitError;
+  }
   if (!err.has_value()) {
     std::size_t totalDoubles = out.data.staticValue.size();
     for (const auto& kf : out.data.keyframes) {
