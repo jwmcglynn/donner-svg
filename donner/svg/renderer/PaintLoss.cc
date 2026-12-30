@@ -147,29 +147,6 @@ bool TextRunStrokeCanLeaveMark(const PaintParams& paint,
   return CanLeaveMark(span.resolvedStroke, paint.currentColor, span.strokeOpacity * span.opacity);
 }
 
-namespace {
-
-/// Whether \p span has the font size zero, so that nothing of it is drawn. A size that is not
-/// resolved yet can be larger.
-bool HasFontSizeZero(const components::ComputedTextComponent::TextSpan& span) {
-  return span.hasResolvedFontSize && !span.fontSize.hasMathExpr() && span.fontSize.value <= 0.0;
-}
-
-}  // namespace
-
-void RecordRefusedText(RendererInterface& renderer, bool layoutRefused,
-                       const components::ComputedTextComponent& text,
-                       entt::entity spanEffectOwner) {
-  const auto canLeaveMark = [&](const components::ComputedTextComponent::TextSpan& span) {
-    return span.end > span.start && !HasFontSizeZero(span) && !span.hidden &&
-           span.visibility == Visibility::Visible && span.effectOwner == spanEffectOwner &&
-           span.opacity > 0.0;
-  };
-  if (layoutRefused && std::ranges::any_of(text.spans, canLeaveMark)) {
-    renderer.recordLostContent();
-  }
-}
-
 bool TextElementFillIsUsed(const components::ComputedTextComponent& text, std::size_t runCount) {
   return runCount > text.spans.size() ||
          std::ranges::any_of(text.spans,

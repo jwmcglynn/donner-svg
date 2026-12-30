@@ -140,7 +140,8 @@ public:
   /// Lay out all spans, returning positioned glyph runs.
   /// @param text Text to lay out.
   /// @param params Layout parameters.
-  /// @param[out] refused If not null, whether a limit removed the text or a part of it.
+  /// @param[out] refused If not null, whether a limit removed the whole text. A removed part is
+  ///   noted in \ref TextRun::refused.
   std::vector<TextRun> layout(const components::ComputedTextComponent& text,
                               const TextLayoutParams& params, bool* refused = nullptr);
 
