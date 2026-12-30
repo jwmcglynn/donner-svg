@@ -1,6 +1,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 
 #include <entt/entity/helper.hpp>  // entt::to_entity (2-arg overload)
+#include <optional>
 
 #include "donner/base/Utils.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
