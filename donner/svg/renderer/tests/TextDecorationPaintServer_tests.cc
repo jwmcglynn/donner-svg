@@ -650,5 +650,54 @@ TEST(TextDecorationPaintServer, PatternPaintsTheLineOfASpanWithAnEffectUpToTheLi
   ExpectSceneMatches(TextWithNestedLines(64), glyphs, "65_elements_with_lines");
 }
 
+TEST(TextDecorationPaintServer, ObjectBoundingBoxPatternAroundASpanWithAnEffectHasTheTextBox) {
+  // The text box is 40x20 at (10, 24), and the span with the effect covers its right half. Both
+  // patterns with objectBoundingBox units have the 10x10 tile of `#user` in the text box, and a
+  // tile of half the width in the box of the span.
+  const std::string definitions =
+      std::string(kEffectsWithoutAnEffect) +
+      "<defs>"
+      "<pattern id='tile' width='0.25' height='0.5'>"
+      "<rect width='10' height='10' fill='#d02020'/><rect width='5' height='5' fill='#ffe040'/>"
+      "</pattern>"
+      "<pattern id='content' x='10' y='24' width='10' height='10' patternUnits='userSpaceOnUse' "
+      "patternContentUnits='objectBoundingBox'>"
+      "<rect width='0.25' height='0.5' fill='#d02020'/>"
+      "<rect width='0.125' height='0.25' fill='#ffe040'/>"
+      "</pattern>"
+      "<pattern id='user' x='10' y='24' width='10' height='10' patternUnits='userSpaceOnUse'>"
+      "<rect width='10' height='10' fill='#d02020'/><rect width='5' height='5' fill='#ffe040'/>"
+      "</pattern>"
+      "</defs>";
+  struct Case {
+    std::string_view label;
+    std::string_view textPaint;
+    std::string_view linePaint;
+  };
+  constexpr Case kCases[] = {
+      {"tile_fill", "fill='url(#tile)'", "fill='url(#user)'"},
+      {"content_fill", "fill='url(#content)'", "fill='url(#user)'"},
+      {"tile_stroke", "fill='none' stroke='url(#tile)' stroke-width='2'",
+       "fill='none' stroke='url(#user)' stroke-width='2'"},
+      {"content_stroke", "fill='none' stroke='url(#content)' stroke-width='2'",
+       "fill='none' stroke='url(#user)' stroke-width='2'"},
+  };
+  constexpr std::string_view kSpanPaint = "fill='#101010' stroke='none'";
+  for (const std::string_view effect : SpanEffects()) {
+    SCOPED_TRACE(effect);
+    for (const Case& testCase : kCases) {
+      SCOPED_TRACE(testCase.label);
+      ExpectSceneMatches(
+          definitions + "<text x='10' y='40' " + std::string(testCase.textPaint) + " " +
+              std::string(kDecorated) + ";text-decoration-line:underline'>XX<tspan " +
+              std::string(effect) + " " + std::string(kSpanPaint) + ">XX</tspan></text>",
+          definitions + Band(10, kUnderlineTop, 20, testCase.linePaint) +
+              Glyphs(10, 2, testCase.linePaint) + Band(30, kUnderlineTop, 20, testCase.linePaint) +
+              Glyphs(30, 2, kSpanPaint),
+          "effect_span_box_" + std::string(testCase.label));
+    }
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
