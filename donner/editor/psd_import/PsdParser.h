@@ -89,6 +89,7 @@ struct PsdDocument {
   PsdColorMode colorMode = PsdColorMode::Rgb;
   double resolutionDpiX = 72.0;
   bool hasIccProfile = false;
+  bool hasMergedAlpha = false;
   std::vector<PsdPathResource> pathResources;
   std::vector<PsdLayer> layers;
   std::optional<PsdRasterImage> mergedImage;

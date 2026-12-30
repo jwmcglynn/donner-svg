@@ -44,33 +44,65 @@ uint32_t ReadU32BEAt(std::span<const uint8_t> bytes, size_t offset) {
          (static_cast<uint32_t>(bytes[offset + 2]) << 8) | static_cast<uint32_t>(bytes[offset + 3]);
 }
 
-std::vector<uint8_t> ExtractAndVerifyPngScanline(std::string_view svg, uint32_t expectedWidth,
-                                                 uint32_t expectedHeight) {
+bool ValidatePngChunkCrc(const std::vector<uint8_t>& png, size_t pos, uint32_t chunkLen,
+                         std::string_view type) {
+  const uint32_t actualCrc = ReadU32BEAt(png, pos + 8 + chunkLen);
+  uLong expectedCrc = crc32(0L, Z_NULL, 0);
+  expectedCrc = crc32(expectedCrc, png.data() + pos + 4, 4 + chunkLen);
+  EXPECT_EQ(actualCrc, static_cast<uint32_t>(expectedCrc)) << "CRC mismatch on chunk " << type;
+  return true;
+}
+
+void RecordPngChunk(std::string_view type, std::span<const uint8_t> payload, uint32_t expectedWidth,
+                    uint32_t expectedHeight, bool* sawIhdr, bool* sawIdat, bool* sawIend,
+                    std::vector<uint8_t>* idatBytes) {
+  if (type == "IHDR") {
+    *sawIhdr = true;
+    ASSERT_EQ(payload.size(), 13u);
+    EXPECT_EQ(ReadU32BEAt(payload, 0), expectedWidth);
+    EXPECT_EQ(ReadU32BEAt(payload, 4), expectedHeight);
+    EXPECT_EQ(payload[8], 8);
+    EXPECT_EQ(payload[9], 6);
+  } else if (type == "IDAT") {
+    *sawIdat = true;
+    idatBytes->insert(idatBytes->end(), payload.begin(), payload.end());
+  } else if (type == "IEND") {
+    *sawIend = true;
+    EXPECT_TRUE(payload.empty());
+  }
+}
+
+std::optional<std::vector<uint8_t>> DecodePngUri(std::string_view svg) {
   const std::string_view marker = "href=\"data:image/png;base64,";
   const size_t start = svg.find(marker);
   if (start == std::string_view::npos) {
     ADD_FAILURE() << "Missing embedded PNG data URI in SVG:\n" << svg;
-    return {};
+    return std::nullopt;
   }
   const size_t b64Start = start + marker.size();
   const size_t b64End = svg.find('"', b64Start);
   if (b64End == std::string_view::npos) {
     ADD_FAILURE() << "Unterminated PNG data URI attribute";
-    return {};
+    return std::nullopt;
   }
   auto decoded = DecodeBase64Data(svg.substr(b64Start, b64End - b64Start));
   if (!decoded.hasResult()) {
     ADD_FAILURE() << "Base64 decode failed: " << decoded.error().reason;
+    return std::nullopt;
+  }
+  return decoded.result();
+}
+
+std::vector<uint8_t> ExtractAndVerifyPngScanline(std::string_view svg, uint32_t expectedWidth,
+                                                 uint32_t expectedHeight) {
+  const auto pngOpt = DecodePngUri(svg);
+  if (!pngOpt || pngOpt->size() < 8) {
+    ADD_FAILURE() << "PNG missing or shorter than 8-byte signature";
     return {};
   }
-  const std::vector<uint8_t>& png = decoded.result();
-  if (png.size() < 8) {
-    ADD_FAILURE() << "PNG shorter than 8-byte signature";
-    return {};
-  }
+  const std::vector<uint8_t>& png = *pngOpt;
   EXPECT_THAT(std::span<const uint8_t>(png.data(), 8),
               ElementsAre(137, 'P', 'N', 'G', 13, 10, 26, 10));
-
   size_t pos = 8;
   bool sawIhdr = false;
   bool sawIdat = false;
@@ -83,28 +115,9 @@ std::vector<uint8_t> ExtractAndVerifyPngScanline(std::string_view svg, uint32_t 
       return {};
     }
     const std::string_view type(reinterpret_cast<const char*>(png.data() + pos + 4), 4);
-    const std::span<const uint8_t> payload(png.data() + pos + 8, chunkLen);
-    const uint32_t actualCrc = ReadU32BEAt(png, pos + 8 + chunkLen);
-    uLong expectedCrc = crc32(0L, Z_NULL, 0);
-    expectedCrc = crc32(expectedCrc, png.data() + pos + 4, 4 + chunkLen);
-    EXPECT_EQ(actualCrc, static_cast<uint32_t>(expectedCrc)) << "CRC mismatch on chunk " << type;
-
-    if (type == "IHDR") {
-      sawIhdr = true;
-      EXPECT_EQ(chunkLen, 13u);
-      if (chunkLen == 13) {
-        EXPECT_EQ(ReadU32BEAt(payload, 0), expectedWidth);
-        EXPECT_EQ(ReadU32BEAt(payload, 4), expectedHeight);
-        EXPECT_EQ(payload[8], 8);
-        EXPECT_EQ(payload[9], 6);
-      }
-    } else if (type == "IDAT") {
-      sawIdat = true;
-      idatBytes.insert(idatBytes.end(), payload.begin(), payload.end());
-    } else if (type == "IEND") {
-      sawIend = true;
-      EXPECT_EQ(chunkLen, 0u);
-    }
+    ValidatePngChunkCrc(png, pos, chunkLen, type);
+    RecordPngChunk(type, std::span<const uint8_t>(png.data() + pos + 8, chunkLen), expectedWidth,
+                   expectedHeight, &sawIhdr, &sawIdat, &sawIend, &idatBytes);
     pos += 12 + chunkLen;
   }
   EXPECT_EQ(pos, png.size());
@@ -524,7 +537,8 @@ TEST(PsdImportTest, ImportsGroupsShapeLayersBlendModesAndEscapesNames) {
   ASSERT_TRUE(res.has_value()) << res.error();
   EXPECT_EQ(res->width, 200u);
   EXPECT_EQ(res->height, 100u);
-  EXPECT_THAT(res->svg, HasSubstr("<g id=\"UI-Group\" data-name=\"UI Group\" display=\"none\">"));
+  EXPECT_THAT(res->svg, HasSubstr("<g id=\"UI-Group\" data-name=\"UI Group\" display=\"none\" "
+                                  "style=\"isolation: isolate\">"));
   EXPECT_THAT(res->svg, HasSubstr("data-name=\"Card &lt;A&gt; &amp; &quot;B&quot;\""));
   EXPECT_THAT(res->svg, HasSubstr("style=\"mix-blend-mode: multiply\""));
   EXPECT_THAT(res->svg, HasSubstr("fill=\"#ff8000\""));
@@ -1371,6 +1385,178 @@ TEST(PsdImportTest, ImportsEmptyCanvasAndReportsUnbalancedDividers) {
               Contains(Field(&PsdImportWarning::code, Eq("unmatched_group_divider"))));
   EXPECT_THAT(res->warnings,
               Contains(Field(&PsdImportWarning::code, Eq("unclosed_group_divider"))));
+  VerifySvgRoundTrips(res->svg);
+}
+
+TEST(PsdImportTest, PreservesRasterFillOpacityClippingOpacityFolderIsolationAndEvenOdd) {
+  // Raster layer with iOpa = 0 should emit opacity="0".
+  PsdBuilder iopa;
+  iopa.evenBlock("8BIM", "iOpa", std::array<uint8_t, 1>{0});
+  LayerSpec raster{
+      .name = "ZeroFill",
+      .top = 0,
+      .left = 0,
+      .bottom = 1,
+      .right = 1,
+      .channels =
+          {
+              {0, MakeRawChannel(std::array<uint8_t, 1>{255})},
+              {1, MakeRawChannel(std::array<uint8_t, 1>{0})},
+              {2, MakeRawChannel(std::array<uint8_t, 1>{0})},
+              {-1, MakeRawChannel(std::array<uint8_t, 1>{255})},
+          },
+      .additionalInfo = iopa.data(),
+  };
+
+  // Clipping base with opacity 128 wraps both base and clipped sibling in outer opacity group.
+  PsdBuilder baseInfo;
+  baseInfo.rawBytes(MakeVectorMaskRectBlock(0.0, 0.0, 0.5, 0.5));
+  baseInfo.rawBytes(MakeSolidColorBlock(255, 0, 0));
+  LayerSpec clipBase{.name = "Base", .opacity = 128, .additionalInfo = baseInfo.data()};
+  PsdBuilder clipInfo;
+  clipInfo.rawBytes(MakeVectorMaskRectBlock(0.0, 0.0, 1.0, 1.0));
+  clipInfo.rawBytes(MakeSolidColorBlock(0, 255, 0));
+  LayerSpec clipped{.name = "Clipped", .clipping = 1, .additionalInfo = clipInfo.data()};
+
+  // Normal folder isolates blend modes; pass-through folder does not.
+  LayerSpec normEnd{.name = "end", .additionalInfo = MakeSectionDividerBlock(3)};
+  LayerSpec normStart{
+      .name = "NormFolder", .blendMode = "norm", .additionalInfo = MakeSectionDividerBlock(1)};
+  LayerSpec passEnd{.name = "end2", .additionalInfo = MakeSectionDividerBlock(3)};
+  LayerSpec passStart{
+      .name = "PassFolder", .blendMode = "pass", .additionalInfo = MakeSectionDividerBlock(1)};
+
+  const auto psd = BuildPsdWithLayers(
+      100, 100, 3, 8, 3, {raster, clipBase, clipped, normEnd, normStart, passEnd, passStart});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("id=\"ZeroFill\" data-name=\"ZeroFill\" opacity=\"0\""));
+  EXPECT_THAT(res->svg, HasSubstr("<g opacity=\"0.502\">\n    <path id=\"Base\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill-rule=\"evenodd\""));
+  EXPECT_THAT(res->svg, HasSubstr("clip-rule=\"evenodd\""));
+  EXPECT_THAT(res->svg, HasSubstr("id=\"NormFolder\" data-name=\"NormFolder\" style=\"isolation: "
+                                  "isolate\""));
+  EXPECT_THAT(res->svg, HasSubstr("id=\"PassFolder\" data-name=\"PassFolder\">"));
+  VerifySvgRoundTrips(res->svg);
+}
+
+TEST(PsdImportTest, TreatsExtraMergedChannelAsOpaqueUnlessLayerCountIsNegative) {
+  const std::vector<uint8_t> merged = {
+      255, 255, 0, 0, 0, 0, 0, 0,
+  };
+  const auto psd = BuildPsdWithLayers(2, 1, 4, 8, 3, {}, {}, merged);
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  const auto scanline = ExtractAndVerifyPngScanline(res->svg, 2, 1);
+  EXPECT_THAT(scanline, ElementsAre(0, 255, 0, 0, 255, 255, 0, 0, 255));
+}
+
+TEST(PsdImportTest, RejectsTransformedLivePrimitiveAndUsesCanvasAlignedGradient) {
+  PsdBuilder trnf;
+  trnf.unicodeString("");
+  trnf.keyOrClass("Trnf");
+  trnf.u32(2);
+  trnf.keyOrClass("xx  ");
+  trnf.raw("doub");
+  trnf.f64(0.0);
+  trnf.keyOrClass("xy  ");
+  trnf.raw("doub");
+  trnf.f64(1.0);
+
+  PsdBuilder item;
+  item.unicodeString("");
+  item.keyOrClass("null");
+  item.u32(4);
+  item.keyOrClass("keyShapeInvalidated");
+  item.raw("bool");
+  item.u8(0);
+  item.keyOrClass("keyOriginType");
+  item.raw("long");
+  item.i32(1);
+  item.keyOrClass("keyOriginShapeBBox");
+  item.raw("Objc");
+  item.unicodeString("");
+  item.keyOrClass("classFloatRect");
+  item.u32(4);
+  item.keyOrClass("Top ");
+  item.raw("doub");
+  item.f64(10.0);
+  item.keyOrClass("Left");
+  item.raw("doub");
+  item.f64(10.0);
+  item.keyOrClass("Btom");
+  item.raw("doub");
+  item.f64(50.0);
+  item.keyOrClass("Rght");
+  item.raw("doub");
+  item.f64(50.0);
+  item.keyOrClass("Trnf");
+  item.raw("Objc");
+  item.rawBytes(trnf.data());
+
+  PsdBuilder vogkDesc;
+  vogkDesc.u32(1);
+  vogkDesc.u32(16);
+  vogkDesc.unicodeString("");
+  vogkDesc.keyOrClass("null");
+  vogkDesc.u32(1);
+  vogkDesc.keyOrClass("keyDescriptorList");
+  vogkDesc.raw("VlLs");
+  vogkDesc.u32(1);
+  vogkDesc.raw("Objc");
+  vogkDesc.rawBytes(item.data());
+
+  PsdBuilder info;
+  info.evenBlock("8BIM", "vogk", vogkDesc.data());
+  info.rawBytes(MakeVectorMaskRectBlock(0.1, 0.1, 0.5, 0.5));
+  info.rawBytes(MakeSolidColorBlock(0, 0, 255));
+  LayerSpec shape{.name = "RotatedRect", .additionalInfo = info.data()};
+
+  PsdBuilder grad;
+  grad.u32(16);
+  grad.unicodeString("");
+  grad.keyOrClass("GrFl");
+  grad.u32(4);
+  grad.keyOrClass("Type");
+  grad.raw("enum");
+  grad.keyOrClass("GrdT");
+  grad.keyOrClass("Lnr ");
+  grad.keyOrClass("Angl");
+  grad.unitFloat("#Ang", 0.0);
+  grad.keyOrClass("Algn");
+  grad.raw("bool");
+  grad.u8(0);
+  grad.keyOrClass("Grad");
+  grad.raw("Objc");
+  grad.unicodeString("");
+  grad.keyOrClass("Grdn");
+  grad.u32(1);
+  grad.keyOrClass("Clrs");
+  grad.raw("VlLs");
+  grad.u32(2);
+  for (int i = 0; i < 2; ++i) {
+    grad.raw("Objc");
+    grad.unicodeString("");
+    grad.keyOrClass("Clrt");
+    grad.u32(2);
+    grad.keyOrClass("Lctn");
+    grad.raw("long");
+    grad.i32(i == 0 ? 0 : 4096);
+    grad.keyOrClass("Clr ");
+    grad.raw("Objc");
+    grad.colorDescriptor(i == 0 ? 255.0 : 0.0, 0.0, i == 0 ? 0.0 : 255.0);
+  }
+  PsdBuilder gradInfo;
+  gradInfo.evenBlock("8BIM", "GdFl", grad.data());
+  gradInfo.rawBytes(MakeVectorMaskRectBlock(0.2, 0.2, 0.4, 0.4));
+  LayerSpec gradLayer{.name = "CanvasGrad", .additionalInfo = gradInfo.data()};
+
+  const auto psd = BuildPsdWithLayers(200, 100, 3, 8, 3, {shape, gradLayer});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<path id=\"RotatedRect\""));
+  EXPECT_THAT(res->svg, HasSubstr("gradientUnits=\"userSpaceOnUse\""));
+  EXPECT_THAT(res->svg, HasSubstr("x1=\"0\" y1=\"50\" x2=\"200\" y2=\"50\""));
   VerifySvgRoundTrips(res->svg);
 }
 

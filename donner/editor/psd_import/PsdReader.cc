@@ -41,6 +41,76 @@ size_t Utf8Length(uint32_t codepoint) {
   return 4;
 }
 
+bool ReadContinuationByte(std::string_view input, size_t pos, uint8_t* outByte) {
+  const auto byte = static_cast<uint8_t>(input[pos]);
+  if ((byte & 0xC0U) != 0x80U) {
+    return false;
+  }
+  *outByte = byte;
+  return true;
+}
+
+bool DecodeUtf8TwoByte(std::string_view input, uint8_t b0, size_t* index, uint32_t* outCodepoint) {
+  if (*index + 1 >= input.size()) {
+    return false;
+  }
+  uint8_t b1 = 0;
+  if (!ReadContinuationByte(input, *index + 1, &b1)) {
+    return false;
+  }
+  const uint32_t cp = ((b0 & 0x1FU) << 6) | (b1 & 0x3FU);
+  if (cp < 0x80U) {
+    return false;
+  }
+  *outCodepoint = cp;
+  *index += 2;
+  return true;
+}
+
+bool DecodeUtf8ThreeByte(std::string_view input, uint8_t b0, size_t* index,
+                         uint32_t* outCodepoint) {
+  if (*index + 2 >= input.size()) {
+    return false;
+  }
+  uint8_t b1 = 0;
+  uint8_t b2 = 0;
+  if (!ReadContinuationByte(input, *index + 1, &b1) ||
+      !ReadContinuationByte(input, *index + 2, &b2)) {
+    return false;
+  }
+  const uint32_t cp = ((b0 & 0x0FU) << 12) | ((b1 & 0x3FU) << 6) | (b2 & 0x3FU);
+  const bool valid = cp >= 0x800U && (cp < 0xD800U || cp > 0xDFFFU);
+  if (!valid) {
+    return false;
+  }
+  *outCodepoint = cp;
+  *index += 3;
+  return true;
+}
+
+bool DecodeUtf8FourByte(std::string_view input, uint8_t b0, size_t* index, uint32_t* outCodepoint) {
+  if (*index + 3 >= input.size()) {
+    return false;
+  }
+  uint8_t b1 = 0;
+  uint8_t b2 = 0;
+  uint8_t b3 = 0;
+  const bool ok = ReadContinuationByte(input, *index + 1, &b1) &&
+                  ReadContinuationByte(input, *index + 2, &b2) &&
+                  ReadContinuationByte(input, *index + 3, &b3);
+  if (!ok) {
+    return false;
+  }
+  const uint32_t cp =
+      ((b0 & 0x07U) << 18) | ((b1 & 0x3FU) << 12) | ((b2 & 0x3FU) << 6) | (b3 & 0x3FU);
+  if (cp < 0x10000U || cp > 0x10FFFFU) {
+    return false;
+  }
+  *outCodepoint = cp;
+  *index += 4;
+  return true;
+}
+
 bool DecodeNextUtf8(std::string_view input, size_t* index, uint32_t* outCodepoint) {
   const auto b0 = static_cast<uint8_t>(input[*index]);
   if (b0 < 0x80U) {
@@ -48,43 +118,59 @@ bool DecodeNextUtf8(std::string_view input, size_t* index, uint32_t* outCodepoin
     *index += 1;
     return true;
   }
-  if ((b0 & 0xE0U) == 0xC0U && *index + 1 < input.size()) {
-    const auto b1 = static_cast<uint8_t>(input[*index + 1]);
-    if ((b1 & 0xC0U) == 0x80U) {
-      const uint32_t cp = ((b0 & 0x1FU) << 6) | (b1 & 0x3FU);
-      if (cp >= 0x80U) {
-        *outCodepoint = cp;
-        *index += 2;
-        return true;
-      }
-    }
-  } else if ((b0 & 0xF0U) == 0xE0U && *index + 2 < input.size()) {
-    const auto b1 = static_cast<uint8_t>(input[*index + 1]);
-    const auto b2 = static_cast<uint8_t>(input[*index + 2]);
-    if ((b1 & 0xC0U) == 0x80U && (b2 & 0xC0U) == 0x80U) {
-      const uint32_t cp = ((b0 & 0x0FU) << 12) | ((b1 & 0x3FU) << 6) | (b2 & 0x3FU);
-      if (cp >= 0x800U && (cp < 0xD800U || cp > 0xDFFFU)) {
-        *outCodepoint = cp;
-        *index += 3;
-        return true;
-      }
-    }
-  } else if ((b0 & 0xF8U) == 0xF0U && *index + 3 < input.size()) {
-    const auto b1 = static_cast<uint8_t>(input[*index + 1]);
-    const auto b2 = static_cast<uint8_t>(input[*index + 2]);
-    const auto b3 = static_cast<uint8_t>(input[*index + 3]);
-    if ((b1 & 0xC0U) == 0x80U && (b2 & 0xC0U) == 0x80U && (b3 & 0xC0U) == 0x80U) {
-      const uint32_t cp =
-          ((b0 & 0x07U) << 18) | ((b1 & 0x3FU) << 12) | ((b2 & 0x3FU) << 6) | (b3 & 0x3FU);
-      if (cp >= 0x10000U && cp <= 0x10FFFFU) {
-        *outCodepoint = cp;
-        *index += 4;
-        return true;
-      }
-    }
+  if ((b0 & 0xE0U) == 0xC0U && DecodeUtf8TwoByte(input, b0, index, outCodepoint)) {
+    return true;
+  }
+  if ((b0 & 0xF0U) == 0xE0U && DecodeUtf8ThreeByte(input, b0, index, outCodepoint)) {
+    return true;
+  }
+  if ((b0 & 0xF8U) == 0xF0U && DecodeUtf8FourByte(input, b0, index, outCodepoint)) {
+    return true;
   }
   *index += 1;
   return false;
+}
+
+uint16_t ReadUtf16Unit(std::span<const uint8_t> bytes, size_t offset) {
+  return (static_cast<uint16_t>(bytes[offset]) << 8) | static_cast<uint16_t>(bytes[offset + 1]);
+}
+
+uint32_t DecodeNextUtf16Codepoint(std::span<const uint8_t> bytes, size_t* index, bool* replaced) {
+  const uint16_t unit = ReadUtf16Unit(bytes, *index);
+  if (unit >= 0xD800U && unit <= 0xDBFFU) {
+    if (*index + 3 < bytes.size()) {
+      const uint16_t low = ReadUtf16Unit(bytes, *index + 2);
+      if (low >= 0xDC00U && low <= 0xDFFFU) {
+        *index += 2;
+        return 0x10000U + (((static_cast<uint32_t>(unit) - 0xD800U) << 10) |
+                           (static_cast<uint32_t>(low) - 0xDC00U));
+      }
+    }
+    *replaced = true;
+    return 0xFFFDU;
+  }
+  if (unit >= 0xDC00U && unit <= 0xDFFFU) {
+    *replaced = true;
+    return 0xFFFDU;
+  }
+  return unit;
+}
+
+bool NormalizeUtf16Codepoint(uint32_t* codepoint, bool isLast, bool* replaced) {
+  if (*codepoint == 0) {
+    // SPEC: Adobe PSD Unicode strings may append a trailing NUL code unit.
+    if (isLast) {
+      return false;
+    }
+    *codepoint = 0xFFFDU;
+    *replaced = true;
+    return true;
+  }
+  if (!xml::IsValidXmlCharacter(*codepoint)) {
+    *codepoint = 0xFFFDU;
+    *replaced = true;
+  }
+  return true;
 }
 
 }  // namespace
@@ -116,44 +202,10 @@ std::optional<std::string> DecodeUtf16BeToUtf8(std::span<const uint8_t> bytes,
   bool replaced = false;
 
   for (size_t i = 0; i < bytes.size(); i += 2) {
-    const uint16_t unit =
-        (static_cast<uint16_t>(bytes[i]) << 8) | static_cast<uint16_t>(bytes[i + 1]);
-    uint32_t codepoint = 0;
-    if (unit >= 0xD800U && unit <= 0xDBFFU) {
-      if (i + 3 < bytes.size()) {
-        const uint16_t low =
-            (static_cast<uint16_t>(bytes[i + 2]) << 8) | static_cast<uint16_t>(bytes[i + 3]);
-        if (low >= 0xDC00U && low <= 0xDFFFU) {
-          codepoint = 0x10000U + (((static_cast<uint32_t>(unit) - 0xD800U) << 10) |
-                                  (static_cast<uint32_t>(low) - 0xDC00U));
-          i += 2;
-        } else {
-          codepoint = 0xFFFDU;
-          replaced = true;
-        }
-      } else {
-        codepoint = 0xFFFDU;
-        replaced = true;
-      }
-    } else if (unit >= 0xDC00U && unit <= 0xDFFFU) {
-      codepoint = 0xFFFDU;
-      replaced = true;
-    } else {
-      codepoint = unit;
+    uint32_t codepoint = DecodeNextUtf16Codepoint(bytes, &i, &replaced);
+    if (!NormalizeUtf16Codepoint(&codepoint, i + 2 == bytes.size(), &replaced)) {
+      break;
     }
-
-    if (codepoint == 0) {
-      // SPEC: Adobe PSD Unicode strings may append a trailing NUL code unit.
-      if (i + 2 == bytes.size()) {
-        break;
-      }
-      codepoint = 0xFFFDU;
-      replaced = true;
-    } else if (!xml::IsValidXmlCharacter(codepoint)) {
-      codepoint = 0xFFFDU;
-      replaced = true;
-    }
-
     const size_t needed = Utf8Length(codepoint);
     if (needed > maxOutputBytes - out.size()) {
       return std::nullopt;

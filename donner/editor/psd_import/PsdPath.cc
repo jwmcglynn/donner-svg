@@ -61,6 +61,95 @@ void AppendSegment(const PsdPathKnot& prev, const PsdPathKnot& next, double w, d
   AppendCoord(y1, out);
 }
 
+struct PathParseState {
+  PsdPath path;
+  PsdSubpath current;
+  bool inSubpath = false;
+  uint16_t expectedKnots = 0;
+  size_t totalKnots = 0;
+
+  void flushSubpath() {
+    if (inSubpath && !current.knots.empty()) {
+      path.subpaths.push_back(std::move(current));
+    }
+    current = PsdSubpath{};
+    inSubpath = false;
+    expectedKnots = 0;
+  }
+};
+
+Expected<void, PsdImportError> ParseSubpathHeader(ByteReader* rec, int16_t selector,
+                                                  const PsdImportLimits& limits,
+                                                  PathParseState* state) {
+  state->flushSubpath();
+  if (state->path.subpaths.size() >= limits.maxPathSubpaths) {
+    return Unexpected(PsdImportError{PsdImportErrorCode::LimitExceeded, rec->absoluteOffset(),
+                                     "Path subpath count exceeds limit"});
+  }
+  const auto knotCount = rec->readU16BE();
+  if (!knotCount) {
+    return Unexpected(PsdImportError{PsdImportErrorCode::MalformedLayerSection,
+                                     rec->absoluteOffset(),
+                                     "Truncated path subpath length record"});
+  }
+  state->current.closed = (selector == 0);
+  state->expectedKnots = *knotCount;
+  state->inSubpath = true;
+  return {};
+}
+
+std::optional<PsdPathKnot> ReadKnotCoords(ByteReader* rec, bool linked) {
+  const auto py = rec->readI32BE();
+  const auto px = rec->readI32BE();
+  const auto ay = rec->readI32BE();
+  const auto ax = rec->readI32BE();
+  const auto ly = rec->readI32BE();
+  const auto lx = rec->readI32BE();
+  if (!py || !px || !ay || !ax || !ly || !lx) {
+    return std::nullopt;
+  }
+  return PsdPathKnot{
+      .precedingY = Fixed824ToDouble(*py),
+      .precedingX = Fixed824ToDouble(*px),
+      .anchorY = Fixed824ToDouble(*ay),
+      .anchorX = Fixed824ToDouble(*ax),
+      .leavingY = Fixed824ToDouble(*ly),
+      .leavingX = Fixed824ToDouble(*lx),
+      .linked = linked,
+  };
+}
+
+Expected<void, PsdImportError> ParseBezierKnot(ByteReader* rec, int16_t selector,
+                                               const PsdImportLimits& limits,
+                                               PathParseState* state) {
+  if (!state->inSubpath) {
+    return {};
+  }
+  if (state->totalKnots >= limits.maxPathKnots) {
+    return Unexpected(PsdImportError{PsdImportErrorCode::LimitExceeded, rec->absoluteOffset(),
+                                     "Path knot count exceeds limit"});
+  }
+  const auto knot = ReadKnotCoords(rec, selector == 1 || selector == 4);
+  if (!knot) {
+    return Unexpected(PsdImportError{PsdImportErrorCode::MalformedLayerSection,
+                                     rec->absoluteOffset(), "Truncated path Bezier knot record"});
+  }
+  state->current.knots.push_back(*knot);
+  ++state->totalKnots;
+  if (state->expectedKnots > 0 && state->current.knots.size() == state->expectedKnots) {
+    state->flushSubpath();
+  }
+  return {};
+}
+
+bool IsSubpathSelector(int16_t selector) {
+  return selector == 0 || selector == 3;
+}
+
+bool IsKnotSelector(int16_t selector) {
+  return selector == 1 || selector == 2 || selector == 4 || selector == 5;
+}
+
 }  // namespace
 
 Expected<PsdPath, PsdImportError> ParsePsdPathRecords(std::span<const uint8_t> recordsBytes,
@@ -72,86 +161,29 @@ Expected<PsdPath, PsdImportError> ParsePsdPathRecords(std::span<const uint8_t> r
                                      "Path record count exceeds limit"});
   }
 
-  PsdPath path;
+  PathParseState state;
   ByteReader reader(recordsBytes, offset);
-  PsdSubpath current;
-  bool inSubpath = false;
-  uint16_t expectedKnots = 0;
-  size_t totalKnots = 0;
-
-  auto flushSubpath = [&]() {
-    if (inSubpath && !current.knots.empty()) {
-      path.subpaths.push_back(std::move(current));
-    }
-    current = PsdSubpath{};
-    inSubpath = false;
-    expectedKnots = 0;
-  };
-
   for (size_t i = 0; i < recordCount; ++i) {
-    auto recReaderOpt = reader.readSlice(kPathRecordSize);
-    if (!recReaderOpt) {
+    auto recOpt = reader.readSlice(kPathRecordSize);
+    if (!recOpt) {
       break;
     }
-    ByteReader& rec = *recReaderOpt;
-    const auto selectorOpt = rec.readI16BE();
-    if (!selectorOpt) {
+    const auto selector = recOpt->readI16BE();
+    if (!selector) {
       break;
     }
-    const int16_t selector = *selectorOpt;
-
-    if (selector == 0 || selector == 3) {
-      flushSubpath();
-      if (path.subpaths.size() >= limits.maxPathSubpaths) {
-        return Unexpected(PsdImportError{PsdImportErrorCode::LimitExceeded, rec.absoluteOffset(),
-                                         "Path subpath count exceeds limit"});
-      }
-      const auto knotCount = rec.readU16BE();
-      if (!knotCount) {
-        return Unexpected(PsdImportError{PsdImportErrorCode::MalformedLayerSection,
-                                         rec.absoluteOffset(),
-                                         "Truncated path subpath length record"});
-      }
-      current.closed = (selector == 0);
-      expectedKnots = *knotCount;
-      inSubpath = true;
-    } else if (selector == 1 || selector == 2 || selector == 4 || selector == 5) {
-      if (!inSubpath) {
-        continue;
-      }
-      if (totalKnots >= limits.maxPathKnots) {
-        return Unexpected(PsdImportError{PsdImportErrorCode::LimitExceeded, rec.absoluteOffset(),
-                                         "Path knot count exceeds limit"});
-      }
-      const auto py = rec.readI32BE();
-      const auto px = rec.readI32BE();
-      const auto ay = rec.readI32BE();
-      const auto ax = rec.readI32BE();
-      const auto ly = rec.readI32BE();
-      const auto lx = rec.readI32BE();
-      if (!py || !px || !ay || !ax || !ly || !lx) {
-        return Unexpected(PsdImportError{PsdImportErrorCode::MalformedLayerSection,
-                                         rec.absoluteOffset(),
-                                         "Truncated path Bezier knot record"});
-      }
-      PsdPathKnot knot;
-      knot.precedingY = Fixed824ToDouble(*py);
-      knot.precedingX = Fixed824ToDouble(*px);
-      knot.anchorY = Fixed824ToDouble(*ay);
-      knot.anchorX = Fixed824ToDouble(*ax);
-      knot.leavingY = Fixed824ToDouble(*ly);
-      knot.leavingX = Fixed824ToDouble(*lx);
-      knot.linked = (selector == 1 || selector == 4);
-      current.knots.push_back(knot);
-      ++totalKnots;
-      if (expectedKnots > 0 && current.knots.size() == expectedKnots) {
-        flushSubpath();
-      }
+    Expected<void, PsdImportError> status = {};
+    if (IsSubpathSelector(*selector)) {
+      status = ParseSubpathHeader(&*recOpt, *selector, limits, &state);
+    } else if (IsKnotSelector(*selector)) {
+      status = ParseBezierKnot(&*recOpt, *selector, limits, &state);
+    }
+    if (!status) {
+      return Unexpected(std::move(status).error());
     }
   }
-
-  flushSubpath();
-  return path;
+  state.flushSubpath();
+  return std::move(state.path);
 }
 
 Expected<PsdPath, PsdImportError> ParseVectorMaskBlock(std::span<const uint8_t> blockBytes,
