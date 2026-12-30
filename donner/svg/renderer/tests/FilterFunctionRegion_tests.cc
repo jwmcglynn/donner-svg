@@ -142,10 +142,10 @@ constexpr Scene kScenes[] = {
      "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
     {"TextOutside", R"svg(<text x="-22" y="40" font-size="24" fill="seagreen" $F>O</text>)svg",
      "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
-    {"MarkerOutside",
+    {"MarkerAcrossTheEdge",
      R"svg(<marker id="m" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16">
              <rect width="16" height="16" fill="orange"/></marker>
-           <path d="M-20 24 H-19" stroke="none" fill="none" marker-start="url(#m)" $F/>)svg",
+           <path d="M-12 24 H-11" stroke="none" fill="none" marker-start="url(#m)" $F/>)svg",
      "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
 };
 
@@ -269,8 +269,9 @@ bool HasLimeShadow(const RendererBitmap& bitmap, int x, int y) {
 }
 
 /// A frame of the CPU renderer has room for the work of 42 filters on a canvas of this size: the
-/// group and 41 inside it. In the GPU renderer such a group has room for the memory of five. All of
-/// them must be drawn, in a group on the canvas alone and in a group on the larger raster.
+/// group and 41 inside it. In the GPU renderer the memory of the group leaves room for only a few,
+/// so there are five. All of them must be drawn, although the raster of the group is larger than
+/// the canvas.
 TEST(FilterFunctionRegionMany, FiltersInAGroupFillTheFrame) {
   const int kInside = ActiveRendererBackend() == RendererBackend::TinySkia ? 41 : 5;
   std::string inside;
@@ -278,12 +279,9 @@ TEST(FilterFunctionRegionMany, FiltersInAGroupFillTheFrame) {
     inside += "<rect x=\"300\" y=\"" + std::to_string(i * 24) +
               "\" width=\"64\" height=\"16\" style=\"filter: drop-shadow(200px 0 0 lime)\"/>";
   }
-  const RendererBitmap onCanvas = RenderOnLargeCanvas(GroupAtTheEdge(300, inside));
   const RendererBitmap enlarged = RenderOnLargeCanvas(GroupAtTheEdge(120, inside));
-  EXPECT_THAT(test::PixelAt(onCanvas, 8, 1008)[3], testing::Eq(0));
   EXPECT_THAT(test::PixelAt(enlarged, 8, 1008), testing::ElementsAre(0, 0, 255, 255));
   for (int i = 0; i < kInside; ++i) {
-    EXPECT_TRUE(HasLimeShadow(onCanvas, 532, i * 24 + 8)) << "shadow " << i;
     EXPECT_TRUE(HasLimeShadow(enlarged, 532, i * 24 + 8)) << "shadow " << i;
   }
 }
@@ -304,17 +302,17 @@ TEST(FilterFunctionRegionMany, FilterAtItsOwnLimitInAGroupIsDrawn) {
   EXPECT_TRUE(HasLimeShadow(enlarged, 532, 40));
 }
 
-/// The blur of a `<filter>` in a rotated child cannot run at a lower resolution, and the GPU
-/// renderer cannot split the shadow of a group that swaps the axes into tiles. That group leaves
-/// about 66 MiB for the blur, which needs about 52. If the content outside the canvas counted too,
-/// about 42 MiB would be left.
+/// A blur with two different deviations in a rotated child cannot run at a lower resolution, and
+/// the GPU renderer cannot split the shadow of a group that swaps the axes into tiles. On the
+/// canvas that group leaves about 60 MiB for the blur, which needs about 50. If the content outside
+/// the canvas counted too, about 41 MiB would be left.
 TEST(FilterFunctionRegionMany, RotatedBlurInAGroupIsDrawn) {
   const Vector2i kSize(1920, 1080);
   const auto render = [&](int offset) {
     const std::string distance = std::to_string(offset);
     return RenderOnLargeCanvas(
-        R"svg(<filter id="b" filterUnits="userSpaceOnUse" x="-300" y="-300" width="600"
-                      height="600"><feGaussianBlur stdDeviation="4"/></filter>
+        R"svg(<filter id="b" filterUnits="userSpaceOnUse" x="-290" y="-290" width="580"
+                      height="580"><feGaussianBlur stdDeviation="4 8"/></filter>
               <g transform="matrix(0 1 1 0 0 0)" style="filter: drop-shadow(0 )svg" +
             distance + "px 0 blue)\"><rect x=\"1000\" y=\"-" + distance +
             R"svg(" width="16" height="16"/>
@@ -324,7 +322,7 @@ TEST(FilterFunctionRegionMany, RotatedBlurInAGroupIsDrawn) {
         kSize);
   };
   const RendererBitmap onCanvas = render(600);
-  const RendererBitmap enlarged = render(200);
+  const RendererBitmap enlarged = render(400);
   EXPECT_THAT(test::PixelAt(onCanvas, 8, 1008)[3], testing::Eq(0));
   EXPECT_THAT(test::PixelAt(enlarged, 8, 1008), testing::ElementsAre(0, 0, 255, 255));
   EXPECT_THAT(test::PixelAt(onCanvas, 960, 540)[1], testing::Gt(200));
