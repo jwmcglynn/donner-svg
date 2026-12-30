@@ -584,7 +584,8 @@ std::size_t ReadSampleBits(std::span<const uint8_t> data, std::size_t sampleInde
 }
 
 bool ValidSampleBitsPerSample(int bps) {
-  return bps == 1 || bps == 2 || bps == 4 || bps == 8 || bps == 16;
+  return bps == 1 || bps == 2 || bps == 4 || bps == 8 || bps == 12 || bps == 16 || bps == 24 ||
+         bps == 32;
 }
 
 Expected<std::int64_t, AiImportError> ResolveRequiredInt(const PdfDocument& doc,
@@ -622,7 +623,7 @@ Expected<void, AiImportError> ReadOptionalBitsPerSample(const PdfDocument& doc, 
     return {};
   }
   auto bps = ResolveRequiredInt(doc, dict, "BitsPerSample", "Invalid Type 0 /BitsPerSample");
-  if (!bps || *bps < 1 || *bps > 16) {
+  if (!bps || *bps < 1 || *bps > 32) {
     return Unexpected(
         AiImportError{AiImportErrorCode::MalformedPdf, "Invalid Type 0 /BitsPerSample", 0u});
   }

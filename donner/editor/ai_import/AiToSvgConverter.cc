@@ -1195,8 +1195,9 @@ Expected<AiImportResult, AiImportError> ConvertAiToSvg(std::span<const uint8_t> 
   XMLNode svgRoot = XMLNode::CreateElementNode(xmlDoc, "svg");
   svgRoot.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   svgRoot.setAttribute("viewBox", "0 0 " + FormatDouble(width) + " " + FormatDouble(height));
-  svgRoot.setAttribute("width", FormatDouble(width));
-  svgRoot.setAttribute("height", FormatDouble(height));
+  // SPEC: PDF default user units are 1/72 inch (pt), whereas unitless SVG lengths are 1/96 inch.
+  svgRoot.setAttribute("width", FormatDouble(width) + "pt");
+  svgRoot.setAttribute("height", FormatDouble(height) + "pt");
   (void)xmlDoc.root().appendChild(svgRoot);
 
   auto contentBytes = LoadPageContents(*doc, page->pageDict);

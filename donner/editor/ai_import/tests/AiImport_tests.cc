@@ -866,5 +866,34 @@ TEST(AiImportTest, ResetsDeviceCmykToBlackAcceptsNullFilterAndUsesSignedPsBitwis
   EXPECT_DOUBLE_EQ(xorFn->evaluate(in, bitDoc->limits())[0], -1.0);
 }
 
+TEST(AiImportTest, Supports12And24And32BitSampledFunctionsAndPreservesPointUnits) {
+  const std::string s12("\x00\x0f\xff", 3u);
+  const std::string s24("\x00\x00\x00\xff\xff\xff", 6u);
+  const std::string s32("\x00\x00\x00\x00\xff\xff\xff\xff", 8u);
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>",
+      MakeStreamObj("/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 12", s12),
+      MakeStreamObj("/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 24", s24),
+      MakeStreamObj("/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 32", s32),
+  });
+  const auto bytes = ToBytes(pdf);
+  auto doc = PdfDocument::Parse(bytes);
+  ASSERT_TRUE(doc.has_value()) << doc.error();
+  const double mid[1] = {0.5};
+  for (std::uint32_t objNum = 4u; objNum <= 6u; ++objNum) {
+    auto fn = PdfFunction::Parse(*doc, PdfValue{.data = PdfRef{.objNum = objNum, .gen = 0u}});
+    ASSERT_TRUE(fn.has_value()) << fn.error();
+    EXPECT_NEAR(fn->evaluate(mid, doc->limits())[0], 0.5, 1e-6);
+  }
+
+  auto svgRes = ConvertAiToSvg(bytes);
+  ASSERT_TRUE(svgRes.has_value()) << svgRes.error();
+  EXPECT_THAT(svgRes->svg, HasSubstr("width=\"72pt\""));
+  EXPECT_THAT(svgRes->svg, HasSubstr("height=\"72pt\""));
+  EXPECT_THAT(svgRes->svg, HasSubstr("viewBox=\"0 0 72 72\""));
+}
+
 }  // namespace
 }  // namespace donner::editor::ai_import
