@@ -5277,6 +5277,7 @@ std::span<const std::string_view> PropertyRegistry::longhandsOf(std::string_view
       "text-decoration-color", "text-decoration-line", "text-decoration-style",
       "text-decoration-thickness"};
   static constexpr std::string_view kVerticalAlign[] = {"alignment-baseline", "baseline-shift"};
+  static constexpr std::string_view kWhiteSpace[] = {"white-space-collapse"};
   static constexpr std::string_view kWordWrap[] = {"overflow-wrap"};
   static constexpr auto kShorthands = makeCompileTimeMap(
       std::to_array<std::pair<std::string_view, std::span<const std::string_view>>>({
@@ -5286,6 +5287,7 @@ std::span<const std::string_view> PropertyRegistry::longhandsOf(std::string_view
           {"mask", kMask},
           {"text-decoration", kTextDecoration},
           {"vertical-align", kVerticalAlign},
+          {"white-space", kWhiteSpace},
           {"word-wrap", kWordWrap},
       }));
   const auto* longhands = kShorthands.find(name);
