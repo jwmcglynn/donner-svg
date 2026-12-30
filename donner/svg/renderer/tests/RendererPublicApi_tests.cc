@@ -13848,55 +13848,63 @@ TEST(RendererPublicApiTest, RenderElementBoundsIncludeTextShadow) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
 
-  SVGDocument document = ParseDocument(R"svg(
+  static constexpr std::string_view kShadowSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="160" height="80">
       <text id="target" x="20" y="50" font-family="sans-serif" font-size="24" fill="red"
-            style="text-shadow: 40px 0 0 blue">X</text>
-    </svg>)svg");
+            stroke="none" stroke-width="0" style="text-shadow: 40px 0 0 blue">X</text>
+    </svg>)svg";
+  const Vector2i kMaxSize(160, 80);
+  SVGDocument document = ParseDocument(kShadowSvg);
   const std::optional<SVGElement> target = document.querySelector("#target");
   ASSERT_THAT(target.has_value(), testing::IsTrue());
+  SVGTextElement typedText = target->cast<SVGTextElement>();
+  ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(1));
+  const Box2d charExtent = ValueOrTestFailure(typedText.getExtentOfChar(0));
+  const Box2d expectedCrop(
+      Vector2d(std::max(0.0, charExtent.topLeft.x), std::max(0.0, charExtent.topLeft.y)),
+      Vector2d(std::min(160.0, charExtent.bottomRight.x + 40.0),
+               std::min(80.0, charExtent.bottomRight.y)));
+  const Vector2i expectedSize = ComputeExpectedElementImageSize(expectedCrop, kMaxSize);
+
   Renderer renderer;
-  const RendererBitmap crop =
-      NormalizeSnapshot(renderer.renderElement(*target, Vector2i(160, 80)).bitmap());
+  const RendererBitmap crop = NormalizeSnapshot(renderer.renderElement(*target, kMaxSize).bitmap());
   ASSERT_THAT(crop.empty(), testing::IsFalse());
-  bool foundBlue = false;
-  for (int y = 0; y < crop.dimensions.y && !foundBlue; ++y) {
-    for (int x = 0; x < crop.dimensions.x; ++x) {
-      const std::array<uint8_t, 4> px = PixelAt(crop, x, y);
-      if (px[2] > 180 && px[0] < 80 && px[3] > 180) {
-        foundBlue = true;
-        break;
-      }
-    }
-  }
-  EXPECT_THAT(foundBlue, testing::IsTrue());
+  EXPECT_THAT(crop.dimensions, testing::Eq(expectedSize));
+  ExpectNoFullDocumentInkOutsideCrop(kShadowSvg, expectedCrop, "render_element_text_shadow");
+  editor::tests::CompareBitmapToBitmap(
+      crop, RenderFullDocumentRegion(kShadowSvg, expectedCrop, expectedSize),
+      "render_element_text_shadow", editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(RendererPublicApiTest, RenderElementBoundsIncludeTextEmphasis) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
 
-  SVGDocument document = ParseDocument(R"svg(
-    <svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+  static constexpr std::string_view kEmphasisSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
       <text id="target" x="20" y="50" font-family="sans-serif" font-size="24" fill="red"
             style="text-emphasis: filled dot blue">X</text>
-    </svg>)svg");
+    </svg>)svg";
+  const Vector2i kMaxSize(120, 80);
+  SVGDocument document = ParseDocument(kEmphasisSvg);
   const std::optional<SVGElement> target = document.querySelector("#target");
   ASSERT_THAT(target.has_value(), testing::IsTrue());
+  SVGTextElement typedText = target->cast<SVGTextElement>();
+  ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(1));
+  const Box2d charExtent = ValueOrTestFailure(typedText.getExtentOfChar(0));
+  const Box2d padded = charExtent.inflatedBy(24.0 * 1.4);
+  const Box2d expectedCrop(
+      Vector2d(std::max(0.0, padded.topLeft.x), std::max(0.0, padded.topLeft.y)),
+      Vector2d(std::min(120.0, padded.bottomRight.x), std::min(80.0, padded.bottomRight.y)));
+  const Vector2i expectedSize = ComputeExpectedElementImageSize(expectedCrop, kMaxSize);
+
   Renderer renderer;
-  const RendererBitmap crop =
-      NormalizeSnapshot(renderer.renderElement(*target, Vector2i(120, 80)).bitmap());
+  const RendererBitmap crop = NormalizeSnapshot(renderer.renderElement(*target, kMaxSize).bitmap());
   ASSERT_THAT(crop.empty(), testing::IsFalse());
-  bool foundBlue = false;
-  for (int y = 0; y < crop.dimensions.y && !foundBlue; ++y) {
-    for (int x = 0; x < crop.dimensions.x; ++x) {
-      const std::array<uint8_t, 4> px = PixelAt(crop, x, y);
-      if (px[2] > 180 && px[0] < 80 && px[3] > 180) {
-        foundBlue = true;
-        break;
-      }
-    }
-  }
-  EXPECT_THAT(foundBlue, testing::IsTrue());
+  EXPECT_THAT(crop.dimensions, testing::Eq(expectedSize));
+  ExpectNoFullDocumentInkOutsideCrop(kEmphasisSvg, expectedCrop, "render_element_text_emphasis");
+  editor::tests::CompareBitmapToBitmap(
+      crop, RenderFullDocumentRegion(kEmphasisSvg, expectedCrop, expectedSize),
+      "render_element_text_emphasis", editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(RendererPublicApiTest, SupportsFilterLayersMatchesBackendFilterExecution) {

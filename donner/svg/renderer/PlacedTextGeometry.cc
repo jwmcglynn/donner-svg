@@ -2172,6 +2172,223 @@ std::string_view ResolveCrossSpanEmphasisText(
   return storage;
 }
 
+struct EmphasisChainData {
+  std::size_t chainStart = 0;
+  std::size_t chainEnd = 0;
+  bool exceededLimit = false;
+  std::string combinedText;
+  std::vector<std::size_t> baseOffsets;
+  EmphasisClusterData clusterData;
+  std::vector<std::size_t> touchedClusters;
+  std::vector<std::size_t> touchedGraphemes;
+};
+
+CrossSpanEmphasisCache::CrossSpanEmphasisCache() = default;
+CrossSpanEmphasisCache::~CrossSpanEmphasisCache() = default;
+CrossSpanEmphasisCache::CrossSpanEmphasisCache(CrossSpanEmphasisCache&&) noexcept = default;
+CrossSpanEmphasisCache& CrossSpanEmphasisCache::operator=(CrossSpanEmphasisCache&&) noexcept =
+    default;
+
+namespace {
+
+constexpr std::size_t kMaximumEmphasisChainBytes = 16384;
+
+void ResetTouchedChainAggregates(EmphasisChainData& chain) {
+  for (const std::size_t clusterIdx : chain.touchedClusters) {
+    chain.clusterData.clusters[clusterIdx].visibleGlyphCount = 0;
+  }
+  for (const std::size_t graphemeIdx : chain.touchedGraphemes) {
+    GraphemeSpan& entry = chain.clusterData.graphemes[graphemeIdx];
+    entry.hasCombined = false;
+    entry.emitted = false;
+    entry.minStart = 0.0;
+    entry.maxEnd = 0.0;
+  }
+  chain.touchedClusters.clear();
+  chain.touchedGraphemes.clear();
+}
+
+void BuildChainClusterTable(std::span<const TextRun> runs, EmphasisChainData& chain) {
+  const std::size_t textSize = chain.combinedText.size();
+  chain.clusterData.graphemes = SegmentGraphemeSpans(chain.combinedText);
+  std::vector<uint32_t> clusters;
+  for (std::size_t idx = chain.chainStart; idx < chain.chainEnd; ++idx) {
+    const std::size_t offset = chain.baseOffsets[idx - chain.chainStart];
+    for (const TextGlyph& glyph : runs[idx].glyphs) {
+      if (offset < textSize && glyph.cluster < textSize - offset) {
+        clusters.push_back(static_cast<uint32_t>(offset + glyph.cluster));
+      }
+    }
+  }
+  std::sort(clusters.begin(), clusters.end());
+  chain.clusterData.clusters.clear();
+  chain.clusterData.clusters.reserve(clusters.size() + 1);
+  for (const uint32_t cluster : clusters) {
+    if (chain.clusterData.clusters.empty() ||
+        chain.clusterData.clusters.back().cluster != cluster) {
+      chain.clusterData.clusters.push_back({.cluster = cluster});
+    }
+  }
+  chain.clusterData.clusters.push_back({.cluster = static_cast<uint32_t>(textSize)});
+  MapClustersToGraphemes(textSize, chain.clusterData);
+}
+
+bool PopulateChainTextAndOffsets(std::span<const components::ComputedTextComponent::TextSpan> spans,
+                                 EmphasisChainData& chain) {
+  chain.combinedText.clear();
+  chain.baseOffsets.clear();
+  chain.baseOffsets.reserve(chain.chainEnd - chain.chainStart);
+  for (std::size_t idx = chain.chainStart; idx < chain.chainEnd; ++idx) {
+    const std::string_view partText = SafeEmphasisSpanText(spans[idx]);
+    if (partText.size() > kMaximumEmphasisChainBytes - chain.combinedText.size()) {
+      chain.combinedText.clear();
+      chain.baseOffsets.clear();
+      chain.exceededLimit = true;
+      return false;
+    }
+    chain.baseOffsets.push_back(chain.combinedText.size());
+    chain.combinedText.append(partText);
+  }
+  return true;
+}
+
+EmphasisChainData& EnsureEmphasisChainData(
+    std::span<const TextRun> runs,
+    std::span<const components::ComputedTextComponent::TextSpan> spans, std::size_t runIndex,
+    CrossSpanEmphasisCache& cache) {
+  if (cache.data && runIndex >= cache.data->chainStart && runIndex < cache.data->chainEnd) {
+    ResetTouchedChainAggregates(*cache.data);
+    return *cache.data;
+  }
+  if (!cache.data) {
+    cache.data = std::make_unique<EmphasisChainData>();
+  }
+  EmphasisChainData& chain = *cache.data;
+  ResetTouchedChainAggregates(chain);
+  const auto [chainStart, chainEnd] = FindJointlyShapedRunRange(runs, spans, runIndex);
+  chain.chainStart = chainStart;
+  chain.chainEnd = chainEnd;
+  chain.exceededLimit = false;
+  chain.clusterData.graphemes.clear();
+  chain.clusterData.clusters.clear();
+  if (chainEnd == chainStart + 1) {
+    chain.combinedText.clear();
+    chain.baseOffsets.clear();
+    return chain;
+  }
+  if (!PopulateChainTextAndOffsets(spans, chain) || chain.combinedText.empty()) {
+    return chain;
+  }
+  BuildChainClusterTable(runs, chain);
+  return chain;
+}
+
+void PopulateChainRunAggregates(const TextRun& run, std::size_t baseOffset,
+                                EmphasisChainData& chain) {
+  const std::size_t textSize = chain.combinedText.size();
+  const bool vertical = isVertical(run.writingMode);
+  for (const TextGlyph& glyph : run.glyphs) {
+    if (!IsEmphasisGlyphVisible(glyph, vertical, run.onPath) || baseOffset >= textSize ||
+        glyph.cluster >= textSize - baseOffset) {
+      continue;
+    }
+    const auto idx = FindClusterSpanIndex(static_cast<uint32_t>(glyph.cluster + baseOffset),
+                                          chain.clusterData.clusters);
+    if (!idx) {
+      continue;
+    }
+    ClusterSpanInfo& cluster = chain.clusterData.clusters[*idx];
+    if (cluster.visibleGlyphCount == 0) {
+      chain.touchedClusters.push_back(*idx);
+    }
+    ++cluster.visibleGlyphCount;
+    if (cluster.graphemeCount == 1 && !chain.clusterData.graphemes[cluster.firstGrapheme].blocked) {
+      GraphemeSpan& grapheme = chain.clusterData.graphemes[cluster.firstGrapheme];
+      if (!grapheme.hasCombined) {
+        chain.touchedGraphemes.push_back(cluster.firstGrapheme);
+      }
+      MergeGlyphIntoBounds(grapheme, glyph, vertical, run.onPath);
+    }
+  }
+}
+
+void EmitEmphasisRunWithContext(const TextRun& run,
+                                const components::ResolvedTextEmphasis& emphasis, float fontSize,
+                                const TextEngine& engine, std::size_t& remainingWork,
+                                const std::function<void(const Path&)>& emit,
+                                const components::ComputedTextComponent::TextSpan* span,
+                                std::span<const RcString> fallbackFamilies,
+                                const TextEngine::ShapedTextOutlineBudget& outlineBudget,
+                                std::string_view spanText, EmphasisClusterData* clusterData,
+                                std::size_t clusterBaseOffset) {
+  TextEngine::ShapedTextOutlineBudget effectiveBudget = outlineBudget;
+  effectiveBudget.remainingWork = &remainingWork;
+  const bool vertical = isVertical(run.writingMode);
+  const double markSize = static_cast<double>(fontSize) * 0.5;
+  const FontVariationSettings* variations =
+      !run.fontVariationSettings.empty()                          ? &run.fontVariationSettings
+      : (span != nullptr && !span->fontVariationSettings.empty()) ? &span->fontVariationSettings
+                                                                  : nullptr;
+  const Path mark = BuildEmphasisMarkPath(emphasis.style, vertical, markSize, run.font, engine,
+                                          span, fallbackFamilies, variations, effectiveBudget);
+  if (mark.empty()) {
+    return;
+  }
+  const double scale = engine.scaleForPixelHeight(run.font, fontSize);
+  const auto vMetrics = engine.fontVMetrics(run.font);
+  const double ascent = static_cast<double>(vMetrics.ascent) * scale;
+  const double descent = static_cast<double>(vMetrics.descent) * scale;
+  const EmphasisPlacementContext ctx{
+      .mark = &mark,
+      .markPoints = std::max<std::size_t>(1, mark.points().size()),
+      .vertical = vertical,
+      .onPath = run.onPath,
+      .over = emphasis.position.horizontal == TextEmphasisPosition::Horizontal::Over,
+      .right = emphasis.position.vertical == TextEmphasisPosition::Vertical::Right,
+      .ascent = ascent,
+      .descent = descent,
+      .halfEm = (ascent - descent) * 0.5,
+      .markSize = markSize,
+      .spanText = spanText,
+      .clusterData = clusterData,
+      .clusterBaseOffset = clusterBaseOffset,
+  };
+  for (const TextGlyph& glyph : run.glyphs) {
+    if (!EmitEmphasisUnitsForGlyph(glyph, ctx, remainingWork, emit)) {
+      return;
+    }
+  }
+}
+
+}  // namespace
+
+void EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
+                                 std::span<const components::ComputedTextComponent::TextSpan> spans,
+                                 std::size_t runIndex,
+                                 const components::ResolvedTextEmphasis& emphasis, float fontSize,
+                                 const TextEngine& engine, std::size_t& remainingWork,
+                                 const std::function<void(const Path&)>& emit,
+                                 CrossSpanEmphasisCache& cache,
+                                 std::span<const RcString> fallbackFamilies,
+                                 const TextEngine::ShapedTextOutlineBudget& outlineBudget) {
+  if (runIndex >= runs.size() || runIndex >= spans.size() ||
+      !CanEmitTextEmphasis(runs[runIndex], emphasis, fontSize) || remainingWork == 0) {
+    return;
+  }
+  EmphasisChainData& chain = EnsureEmphasisChainData(runs, spans, runIndex, cache);
+  if (chain.chainEnd == chain.chainStart + 1 || chain.exceededLimit) {
+    EmitTextEmphasisPaths(runs[runIndex], emphasis, SafeEmphasisSpanText(spans[runIndex]), fontSize,
+                          engine, remainingWork, emit, &spans[runIndex], fallbackFamilies,
+                          outlineBudget);
+    return;
+  }
+  const std::size_t baseOffset = chain.baseOffsets[runIndex - chain.chainStart];
+  PopulateChainRunAggregates(runs[runIndex], baseOffset, chain);
+  EmitEmphasisRunWithContext(runs[runIndex], emphasis, fontSize, engine, remainingWork, emit,
+                             &spans[runIndex], fallbackFamilies, outlineBudget, chain.combinedText,
+                             &chain.clusterData, baseOffset);
+}
+
 void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
                            std::string_view spanText, float fontSize, const TextEngine& engine,
                            std::size_t& remainingWork, const std::function<void(const Path&)>& emit,

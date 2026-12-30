@@ -984,8 +984,8 @@ bool ExpandBoundsForShadowList(const Box2d& baseBounds, const PropertyRegistry& 
 bool ExpandBoundsForTextRunStyle(Registry& registry,
                                  const components::ComputedTextGeometryComponent& geometry,
                                  const TextBoundsContext& ctx, const Box2d& baseBounds,
-                                 Entity sourceEntity, std::size_t runIndex, double& maxEmphasisPad,
-                                 Box2d& localBounds) {
+                                 Entity sourceEntity, std::size_t runIndex, bool includeShadows,
+                                 double& maxEmphasisPad, Box2d& localBounds) {
   const TextRunStyleForBounds runStyle =
       ResolveTextRunStyleForBounds(registry, ctx.styleContext, geometry, sourceEntity, runIndex);
   if (runStyle.properties == nullptr) {
@@ -1004,6 +1004,9 @@ bool ExpandBoundsForTextRunStyle(Registry& registry,
       props.textEmphasisStyle.get().value().kind != TextEmphasisStyle::Kind::None ? safeFontPx * 1.4
                                                                                   : 0.0;
   maxEmphasisPad = std::max(maxEmphasisPad, emphasisPad);
+  if (!includeShadows) {
+    return true;
+  }
   const auto* shadows = props.textShadow.getStoredValue();
   if (!shadows || shadows->empty()) {
     return true;
@@ -1017,7 +1020,8 @@ bool ExpandBoundsForTextRunStyle(Registry& registry,
 bool ExpandBoundsForTextEffects(Registry& registry,
                                 const components::ComputedTextGeometryComponent& geometry,
                                 const TextEffectOwnerBoundsBucket& bucket,
-                                const TextBoundsContext& ctx, Box2d& localBounds) {
+                                const TextBoundsContext& ctx, bool includeShadows,
+                                Box2d& localBounds) {
   const Box2d baseBounds = localBounds;
   double maxEmphasisPad = 0.0;
   std::unordered_set<TextStyleBoundsKey, TextStyleBoundsKeyHash> seenStyles;
@@ -1027,7 +1031,7 @@ bool ExpandBoundsForTextEffects(Registry& registry,
       return true;
     }
     return ExpandBoundsForTextRunStyle(registry, geometry, ctx, baseBounds, sourceEntity, runIndex,
-                                       maxEmphasisPad, localBounds);
+                                       includeShadows, maxEmphasisPad, localBounds);
   };
   for (const IndexedSpanItemForBounds& item : bucket.glyphs) {
     const auto& glyph = geometry.glyphs[item.index];
@@ -1049,7 +1053,7 @@ bool ExpandBoundsForTextEffects(Registry& registry,
 
 bool AccumulateTextInstanceBounds(Registry& registry, Entity storageEntity,
                                   const components::RenderingInstanceComponent& instance,
-                                  LightTextRootBoundsCache& lightCache,
+                                  LightTextRootBoundsCache& lightCache, bool includeShadows,
                                   std::optional<Box2d>& worldBounds) {
   PreparedTextBoundsInput prepared;
   if (!PrepareTextBoundsInput(registry, storageEntity, instance, lightCache, prepared)) {
@@ -1070,7 +1074,7 @@ bool AccumulateTextInstanceBounds(Registry& registry, Entity storageEntity,
                                       prepared.context, localBounds, hasLocalBounds, visits);
   if (hasLocalBounds && !localBounds.isEmpty() &&
       !ExpandBoundsForTextEffects(registry, *prepared.geometry, *prepared.bucket, prepared.context,
-                                  localBounds)) {
+                                  includeShadows, localBounds)) {
     return false;
   }
   EnsureTextEngineForBounds(registry).recordElementBoundsVisits(visits);
@@ -1094,7 +1098,8 @@ void AccumulateImageInstanceBounds(Registry& registry, Entity storageEntity,
 }
 
 SubtreeRenderSpan ResolveSubtreeRenderSpan(Registry& registry,
-                                           const std::vector<Entity>& sortedSubtreeEntities) {
+                                           const std::vector<Entity>& sortedSubtreeEntities,
+                                           bool includeShadows) {
   SubtreeRenderSpan span;
   LightTextRootBoundsCache lightTextCache;
   int firstDrawOrder = 0;
@@ -1122,7 +1127,7 @@ SubtreeRenderSpan ResolveSubtreeRenderSpan(Registry& registry,
                            .template try_get<components::ComputedPathComponent>();
     if (path == nullptr) {
       if (!AccumulateTextInstanceBounds(registry, storageEntity, instance, lightTextCache,
-                                        span.worldBounds)) {
+                                        includeShadows, span.worldBounds)) {
         span.worldBounds.reset();
         return span;
       }
@@ -1195,7 +1200,8 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
   std::sort(subtreeEntities.begin(), subtreeEntities.end());
   subtreeEntities.erase(std::unique(subtreeEntities.begin(), subtreeEntities.end()),
                         subtreeEntities.end());
-  const SubtreeRenderSpan span = ResolveSubtreeRenderSpan(registry, subtreeEntities);
+  const SubtreeRenderSpan span =
+      ResolveSubtreeRenderSpan(registry, subtreeEntities, offscreenRenderer.supportsFilterLayers());
   if (span.firstEntity == entt::null || span.lastEntity == entt::null) {
     return RendererImage{};
   }

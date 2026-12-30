@@ -4369,7 +4369,8 @@ void DrawTinyTextEmphasis(std::span<const TextRun> runs,
                           const std::function<tiny_skia::Path(const Path&)>& toTinyPath,
                           tiny_skia::MutablePixmapView& pixmapView,
                           std::size_t& decorationWorkRemaining,
-                          RendererTextMaterializationBudget& budget) {
+                          RendererTextMaterializationBudget& budget,
+                          CrossSpanEmphasisCache& emphasisCache) {
   if (runIndex >= runs.size() || runIndex >= spans.size()) {
     return;
   }
@@ -4390,21 +4391,15 @@ void DrawTinyTextEmphasis(std::span<const TextRun> runs,
     return;
   }
   const tiny_skia::Paint emphasisPaint = makeSolidPaint(emphasisRgba);
-  std::string emphasisTextBuffer;
-  std::vector<std::size_t> externalClusterBounds;
-  std::size_t clusterBaseOffset = 0;
-  const std::string_view spanText = ResolveCrossSpanEmphasisText(
-      runs, spans, runIndex, emphasisTextBuffer, externalClusterBounds, &clusterBaseOffset);
   const std::size_t workBefore = decorationWorkRemaining;
-  EmitTextEmphasisPaths(
-      run, emphasis, spanText, spanFontSizePx, textEngine, decorationWorkRemaining,
+  EmitCachedTextEmphasisPaths(
+      runs, spans, runIndex, emphasis, spanFontSizePx, textEngine, decorationWorkRemaining,
       [&](const Path& path) {
         tiny_skia::Painter::fillPath(pixmapView, toTinyPath(path), emphasisPaint,
                                      tiny_skia::FillRule::Winding,
                                      toTinyTransform(deviceFromLocalTransform), mask);
       },
-      &span, fallbackFamilies, MakeTextOutlineBudget(budget), externalClusterBounds,
-      clusterBaseOffset);
+      emphasisCache, fallbackFamilies, MakeTextOutlineBudget(budget));
   budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
 }
 
@@ -4469,6 +4464,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, textMaterializationBudget_->remainingDecorationWork());
   OpenTypeSvgGlyphTextCache svgGlyphs(params.svgGlyphSelector);
+  CrossSpanEmphasisCache emphasisCache;
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
 
@@ -4717,7 +4713,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
         std::span<const RcString>(params.fontFamilies.data(), params.fontFamilies.size()),
         deviceFromLocalTransform_, mask, paint_.currentColor, params.drawAsShadowCoverage,
         makeSolidPaint, [](const Path& p) { return toTinyPath(p); }, pixmapView,
-        decorationWorkRemaining, *textMaterializationBudget_);
+        decorationWorkRemaining, *textMaterializationBudget_, emphasisCache);
     drawDecorations(TextDecoration::LineThrough);
   }
 

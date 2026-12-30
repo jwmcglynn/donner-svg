@@ -1312,6 +1312,23 @@ TEST(TextEmphasis, CrossSpanEmphasisTextUsesCombinedSourceAndExternalBoundaries)
       splitRuns[1], emp, combinedMark, 20.0f, engine, work,
       [&](const Path& p) { marks.push_back(p); }, nullptr, {}, {}, external, baseOffset);
   EXPECT_THAT(marks, testing::IsEmpty());
+
+  // Reusing CrossSpanEmphasisCache across both runs of a chain emits 1 mark on run 0 and 0 on 1.
+  CrossSpanEmphasisCache cache;
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  EmitCachedTextEmphasisPaths(
+      splitRuns, combiningSpans, 0, emp, 20.0f, engine, work,
+      [&](const Path& p) { marks.push_back(p); }, cache);
+  EXPECT_THAT(marks, testing::SizeIs(1));
+  const auto* cachedPtr = cache.data.get();
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  EmitCachedTextEmphasisPaths(
+      splitRuns, combiningSpans, 1, emp, 20.0f, engine, work,
+      [&](const Path& p) { marks.push_back(p); }, cache);
+  EXPECT_THAT(cache.data.get(), testing::Eq(cachedPtr));
+  EXPECT_THAT(marks, testing::IsEmpty());
 }
 
 TEST(TextShadow, MaskedPrepareTextDrawGeometrySkipsUnlinkedRuns) {

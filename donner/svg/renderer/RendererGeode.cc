@@ -12878,6 +12878,7 @@ void DrawGeodeEmphasis(std::span<const TextRun> runs, const components::Computed
                        std::span<const RcString> fallbackFamilies, css::RGBA currentColor,
                        bool drawAsShadowCoverage, std::size_t& decorationWorkRemaining,
                        RendererTextMaterializationBudget& budget,
+                       CrossSpanEmphasisCache& emphasisCache,
                        const std::function<void(const Path&, css::RGBA)>& emit) {
   if (runIndex >= runs.size() || !SpanHasGeodeEmphasis(text, runIndex) ||
       runs[runIndex].glyphs.empty()) {
@@ -12896,16 +12897,11 @@ void DrawGeodeEmphasis(std::span<const TextRun> runs, const components::Computed
   if (emphasisRgba.a == 0) {
     return;
   }
-  std::string emphasisTextBuffer;
-  std::vector<std::size_t> externalClusterBounds;
-  std::size_t clusterBaseOffset = 0;
-  const std::string_view spanText = ResolveCrossSpanEmphasisText(
-      runs, text.spans, runIndex, emphasisTextBuffer, externalClusterBounds, &clusterBaseOffset);
   const std::size_t workBefore = decorationWorkRemaining;
-  EmitTextEmphasisPaths(
-      run, emphasis, spanText, spanFontSizePx, textEngine, decorationWorkRemaining,
-      [&](const Path& path) { emit(path, emphasisRgba); }, &span, fallbackFamilies,
-      MakeTextOutlineBudget(budget), externalClusterBounds, clusterBaseOffset);
+  EmitCachedTextEmphasisPaths(
+      runs, text.spans, runIndex, emphasis, spanFontSizePx, textEngine, decorationWorkRemaining,
+      [&](const Path& path) { emit(path, emphasisRgba); }, emphasisCache, fallbackFamilies,
+      MakeTextOutlineBudget(budget));
   budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
 }
 
@@ -13037,6 +13033,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, impl_->textMaterializationBudget->remainingDecorationWork());
   OpenTypeSvgGlyphTextCache svgGlyphCache(params.svgGlyphSelector);
+  CrossSpanEmphasisCache emphasisCache;
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
     if (ShouldSkipGeodeRun(runIndex, params.spanDrawMask, run.font)) {
@@ -13418,7 +13415,8 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         runs, text, runIndex, spanFontSizePx, textEngine,
         std::span<const RcString>(params.fontFamilies.data(), params.fontFamilies.size()),
         currentColor, params.drawAsShadowCoverage, decorationWorkRemaining,
-        *impl_->textMaterializationBudget, [&](const Path& path, css::RGBA emphasisRgba) {
+        *impl_->textMaterializationBudget, emphasisCache,
+        [&](const Path& path, css::RGBA emphasisRgba) {
           const Impl::TextShape shape = impl_->textShape(textShapes, path);
           impl_->releaseGradientRamp(shape.gradientSlot);
           impl_->emitSolidFill(path, emphasisRgba, FillRule::NonZero, shape.encoded, shape.slot);

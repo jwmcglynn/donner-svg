@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -367,6 +368,45 @@ std::string_view ResolveCrossSpanEmphasisText(
     std::span<const components::ComputedTextComponent::TextSpan> spans, std::size_t runIndex,
     std::string& storage, std::vector<std::size_t>& externalClusterBounds,
     std::size_t* clusterBaseOffset = nullptr);
+
+struct EmphasisChainData;
+
+/// Per-draw cache reusing cross-span emphasis chain discovery, source concatenation, and
+/// grapheme segmentation across consecutive runs shaped jointly.
+struct CrossSpanEmphasisCache {
+  CrossSpanEmphasisCache();
+  ~CrossSpanEmphasisCache();
+  CrossSpanEmphasisCache(const CrossSpanEmphasisCache&) = delete;
+  CrossSpanEmphasisCache& operator=(const CrossSpanEmphasisCache&) = delete;
+  CrossSpanEmphasisCache(CrossSpanEmphasisCache&&) noexcept;
+  CrossSpanEmphasisCache& operator=(CrossSpanEmphasisCache&&) noexcept;
+
+  std::unique_ptr<EmphasisChainData> data;
+};
+
+/// Emit bounded CSS `text-emphasis` mark paths for one laid-out text run, reusing chain
+/// discovery, source concatenation, and grapheme segmentation across consecutive jointly-shaped
+/// runs via \p cache.
+/// @param runs All laid-out runs of the text element.
+/// @param spans Corresponding computed spans.
+/// @param runIndex Index of the run currently being emphasized.
+/// @param emphasis Resolved emphasis mark style, color, and side.
+/// @param fontSize Used run font size in local pixels.
+/// @param engine Font metrics and glyph outline provider (used for string marks).
+/// @param remainingWork Shared per-draw geometry work allowance.
+/// @param emit Paint callback for each generated mark path.
+/// @param cache Per-draw cache reused across runs in one `drawText` call.
+/// @param fallbackFamilies Element-level fallback families when the owning span has none.
+/// @param outlineBudget Optional admission callbacks for custom string-mark shaping and decoding.
+void EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
+                                 std::span<const components::ComputedTextComponent::TextSpan> spans,
+                                 std::size_t runIndex,
+                                 const components::ResolvedTextEmphasis& emphasis, float fontSize,
+                                 const TextEngine& engine, std::size_t& remainingWork,
+                                 const std::function<void(const Path&)>& emit,
+                                 CrossSpanEmphasisCache& cache,
+                                 std::span<const RcString> fallbackFamilies = {},
+                                 const TextEngine::ShapedTextOutlineBudget& outlineBudget = {});
 
 /// Emit bounded CSS `text-emphasis` mark paths for one laid-out text run.
 /// @param run Laid-out glyph run.
