@@ -1058,6 +1058,7 @@ _RENDER_WORKER_TEST_DEPS = [
     "//donner/svg/internal:rendering_diagnostics",
     "//donner/svg/internal:transient_transform",
     "//donner/svg/renderer",
+    "//donner/svg/renderer/geode:test_gpu_wait_limit",
     "//donner/svg/renderer/tests:mock_renderer_interface",
     "//donner/svg/renderer/tests:rgba_test_matchers",
     "//donner/svg/tests:parser_test_utils",
@@ -1238,6 +1239,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_image_io",
+        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -1919,6 +1921,7 @@ donner_cc_test(
         "//donner/editor/repro:repro_file",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/renderer/tests:renderer_image_test_utils",
     ],
 )
@@ -1971,6 +1974,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_image_io",
+        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "@com_google_gtest//:gtest_main",
     ],
 )
