@@ -2663,6 +2663,66 @@ std::optional<TinySkiaFilterPlan> PlanTinySkiaFilter(const components::FilterGra
   return plan;
 }
 
+/// The raster chosen for a filter layer, and what it counts for in the limits of the frame.
+struct TinySkiaFilterCandidate {
+  TinySkiaFilterPlan plan;             ///< Plan that runs.
+  TinySkiaFilterPlan counted;          ///< Plan that is charged.
+  std::optional<Box2d> countedPixels;  ///< See \ref FilterLayerLayout::countedPixels.
+};
+
+/// Prefers a raster over the part of the filter region the viewport can show, with the graph's
+/// input margin, but never lets the margin turn an admissible filter into a frame-wide rejection:
+/// falls back to the viewport layout when that raster is larger than the viewport and would not
+/// fit. TinySkia allocates a fresh CPU pixmap per filter layer (no GPU texture pool), so it keeps
+/// tight 1-pixel granularity rather than padding small regions up to 64x64. Returns nothing when no
+/// layout can execute. \p fits tells whether the frame has room for a plan.
+template <typename Fits>
+std::optional<TinySkiaFilterCandidate> ChooseTinySkiaFilterLayout(
+    const components::FilterGraph& filterGraph, const std::optional<Box2d>& filterRegion,
+    const Transform2d& deviceFromFilter, int viewportWidth, int viewportHeight,
+    const std::optional<Box2d>& countedPixels, std::uint64_t surfaceCount, const Fits& fits) {
+  const auto planFor = [&](const FilterInputBuffer& buffer) {
+    return PlanTinySkiaFilter(filterGraph, filterRegion, deviceFromFilter, buffer, surfaceCount);
+  };
+  const auto pixels = [](const FilterInputBuffer& buffer) {
+    return static_cast<std::uint64_t>(std::max(buffer.width, 0)) *
+           static_cast<std::uint64_t>(std::max(buffer.height, 0));
+  };
+  const FilterLayerLayout layout = LayoutFilterLayer(
+      filterGraph, filterRegion, deviceFromFilter, viewportWidth, viewportHeight, countedPixels,
+      components::FilterMemoryModel::CpuFloatNamedResults, /*granularity=*/1);
+  const FilterInputBuffer surface =
+      CountedFilterSurface(countedPixels, viewportWidth, viewportHeight);
+  std::optional<TinySkiaFilterPlan> counted = planFor(layout.counted);
+  if (pixels(layout.counted) > pixels(surface) && !fits(counted)) {
+    counted = planFor(surface);
+  }
+  if (!counted) {
+    return std::nullopt;
+  }
+  if (layout.enlarged()) {
+    // INVARIANT: A transformed blur also runs on a raster of its own, which is charged in full. So
+    // such a filter keeps the counted raster.
+    if (const std::optional<TinySkiaFilterPlan> enlarged = planFor(layout.raster);
+        enlarged && enlarged->fullExecutionFits && !enlarged->localRasterReserved) {
+      return TinySkiaFilterCandidate{*enlarged, *counted, layout.countedPixels()};
+    }
+  }
+  return TinySkiaFilterCandidate{*counted, *counted, std::nullopt};
+}
+
+std::optional<Box2d> RendererTinySkia::countedTargetPixels() const {
+  for (auto it = surfaceStack_.rbegin(); it != surfaceStack_.rend(); ++it) {
+    if (it->kind == SurfaceKind::FilterLayer) {
+      return it->countedPixels;
+    }
+    if (it->kind == SurfaceKind::PatternTile) {
+      return std::nullopt;
+    }
+  }
+  return std::nullopt;
+}
+
 std::optional<RendererTinySkia::FilterAdmission> RendererTinySkia::admitFilterLayer(
     const components::FilterGraph& filterGraph, const std::optional<Box2d>& filterRegion,
     const Transform2d& deviceFromFilter, int viewportWidth, int viewportHeight) {
@@ -2674,46 +2734,32 @@ std::optional<RendererTinySkia::FilterAdmission> RendererTinySkia::admitFilterLa
                                      static_cast<std::uint64_t>(usesStrokePaint) +
                                      static_cast<std::uint64_t>(readsBackdrop);
 
-  // Prefer a raster over the part of the filter region the viewport can show, with the graph's
-  // input margin, but never let the margin turn an admissible filter into a frame-wide rejection:
-  // fall back to the viewport layout when that raster is larger than the viewport and would not
-  // fit. TinySkia allocates a fresh CPU pixmap per filter layer (no GPU texture pool), so keep
-  // tight 1-pixel granularity rather than padding small regions up to 64x64.
-  const FilterInputBuffer expanded = ComputeRegionFilterInputBuffer(
-      filterGraph, filterRegion, deviceFromFilter, viewportWidth, viewportHeight,
-      /*granularity=*/1);
-  std::optional<TinySkiaFilterPlan> plan =
-      PlanTinySkiaFilter(filterGraph, filterRegion, deviceFromFilter, expanded, surfaceCount);
-  const auto surfaceShare = [&](const FilterInputBuffer& buffer) {
-    return FilterSurfaceShare(filterRegion, buffer, viewportWidth, viewportHeight);
-  };
   const auto fits = [&](const std::optional<TinySkiaFilterPlan>& candidate) {
     return candidate.has_value() &&
-           filterExecutionBudget_->canReserve(
-               filterGraph, candidate->executionPixelCount,
-               components::FilterMemoryModel::CpuFloatNamedResults, candidate->captureBytes, 0,
-               UINT64_MAX, 1, 0, std::nullopt, std::nullopt, surfaceShare(candidate->buffer));
+           filterExecutionBudget_->canReserve(filterGraph, candidate->executionPixelCount,
+                                              components::FilterMemoryModel::CpuFloatNamedResults,
+                                              candidate->captureBytes);
   };
-  const bool largerThanViewport = static_cast<std::uint64_t>(std::max(expanded.width, 0)) *
-                                      static_cast<std::uint64_t>(std::max(expanded.height, 0)) >
-                                  static_cast<std::uint64_t>(std::max(viewportWidth, 0)) *
-                                      static_cast<std::uint64_t>(std::max(viewportHeight, 0));
-  if (largerThanViewport && !fits(plan)) {
-    plan = PlanTinySkiaFilter(filterGraph, filterRegion, deviceFromFilter,
-                              FilterInputBuffer{viewportWidth, viewportHeight, 0, 0}, surfaceCount);
-  }
-  if (!plan.has_value()) {
+  const std::optional<TinySkiaFilterCandidate> candidate =
+      ChooseTinySkiaFilterLayout(filterGraph, filterRegion, deviceFromFilter, viewportWidth,
+                                 viewportHeight, countedTargetPixels(), surfaceCount, fits);
+  if (!candidate.has_value()) {
     filterExecutionBudget_->refuseOversizedGraph();
     return std::nullopt;
   }
 
+  // INVARIANT: Only the counted raster is charged, so this filter and every later one get the same
+  // answer as without content outside the surface.
   auto reservation = filterExecutionBudget_->reserve(
-      filterGraph, plan->executionPixelCount, components::FilterMemoryModel::CpuFloatNamedResults,
-      plan->captureBytes, 0, UINT64_MAX, 1, 0, std::nullopt, std::nullopt,
-      surfaceShare(plan->buffer));
+      filterGraph, candidate->counted.executionPixelCount,
+      components::FilterMemoryModel::CpuFloatNamedResults, candidate->counted.captureBytes);
   if (!reservation.has_value()) {
     return std::nullopt;
   }
+  if (candidate->countedPixels) {
+    surfaceBudget_->allowFilterMargins();
+  }
+  const TinySkiaFilterPlan* plan = &candidate->plan;
   return FilterAdmission{plan->buffer.width,
                          plan->buffer.height,
                          plan->buffer.offsetX,
@@ -2723,7 +2769,8 @@ std::optional<RendererTinySkia::FilterAdmission> RendererTinySkia::admitFilterLa
                          readsBackdrop,
                          !plan->fullExecutionFits,
                          plan->localRasterReserved,
-                         *reservation};
+                         *reservation,
+                         candidate->countedPixels};
 }
 
 bool RendererTinySkia::initializeFilterSurface(SurfaceFrame& frame,
@@ -2845,6 +2892,7 @@ void RendererTinySkia::pushFilterLayer(const components::FilterGraph& filterGrap
       admission->bufferOffsetY = 0;
     }
   }
+  frame.countedPixels = admission->countedPixels;
   frame.filterBufferOffsetX = admission->bufferOffsetX;
   frame.filterBufferOffsetY = admission->bufferOffsetY;
   filterLayerStack_.push_back(true);

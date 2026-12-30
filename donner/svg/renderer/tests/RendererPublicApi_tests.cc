@@ -13793,5 +13793,21 @@ TEST(RendererPublicApiTest, RenderElementBoundsWorkIsLinearInEffectOwningTextSpa
   EXPECT_THAT(ElementBoundsVisitsForClippedSpans(128), testing::Eq(4 * visitsFor32));
 }
 
+TEST(RendererSurfaceBudgetTest, SurfacesOnALargerFilterLayerFitWhereOrdinaryOnesDo) {
+  constexpr std::size_t kSurfaces = 16;
+  const auto reserve = [](RendererSurfaceBudget& budget, int width) {
+    return budget.reserve(width, 1024, kSurfaces);
+  };
+  RendererSurfaceBudget ordinary;
+  EXPECT_TRUE(reserve(ordinary, 4096)) << "exactly the limit";
+
+  RendererSurfaceBudget larger;
+  larger.allowFilterMargins();
+  EXPECT_TRUE(reserve(larger, 4096 + 1024));
+
+  larger.reset();
+  EXPECT_FALSE(reserve(larger, 4096 + 1024)) << "the next frame has the ordinary limit";
+}
+
 }  // namespace
 }  // namespace donner::svg

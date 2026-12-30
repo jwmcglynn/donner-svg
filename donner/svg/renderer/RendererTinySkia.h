@@ -464,6 +464,8 @@ private:
     bool localRasterReserved = false;  ///< Whether admission budgeted the transformed local raster.
     int filterBufferOffsetX = 0;
     int filterBufferOffsetY = 0;
+    /// Pixels of a filter capture that count for the filter layers inside, or no value for all.
+    std::optional<Box2d> countedPixels;
     std::optional<Box2d> maskBounds;
     Transform2d maskBoundsTransform;
     MaskType maskType = MaskType::Luminance;
@@ -504,6 +506,8 @@ private:
     bool localRasterRequired = false;
     bool localRasterReserved = false;
     components::FilterExecutionBudget::Reservation reservation;
+    /// Pixels of the raster that count for the filter layers inside, or no value for all of them.
+    std::optional<Box2d> countedPixels;
   };
 
   /// Last clip mask seen at one clip-stack depth, and the identity assigned to it.
@@ -626,6 +630,8 @@ private:
   [[nodiscard]] std::optional<FilterAdmission> admitFilterLayer(
       const components::FilterGraph& filterGraph, const std::optional<Box2d>& filterRegion,
       const Transform2d& deviceFromFilter, int viewportWidth, int viewportHeight);
+  /// Pixels of the current target that count for a filter layer on it, or no value for all of them.
+  [[nodiscard]] std::optional<Box2d> countedTargetPixels() const;
   bool initializeFilterSurface(SurfaceFrame& frame, const FilterAdmission& admission);
   bool assembleTransformedShadow(SurfaceFrame& frame, tiny_skia::Pixmap& localPixmap,
                                  const TransformedShadowGraphs& graphs,

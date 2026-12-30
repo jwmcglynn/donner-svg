@@ -851,6 +851,8 @@ struct FilterInputBuffer {
   int offsetX = 0;  ///< Raster pixels left of the viewport; negative when it starts inside it.
   int offsetY = 0;  ///< Raster pixels above the viewport; negative when it starts inside it.
 
+  bool operator==(const FilterInputBuffer&) const = default;
+
   /// Whether the raster extends past the viewport on any side.
   [[nodiscard]] bool exceedsViewport(int viewportWidth, int viewportHeight) const {
     return offsetX != 0 || offsetY != 0 || width != viewportWidth || height != viewportHeight;
@@ -1085,20 +1087,6 @@ inline FilterInputBuffer ComputeUnboundedFilterInputBuffer(const components::Fil
              : FilterInputBuffer{x.extent, y.extent, x.before, y.before};
 }
 
-/// The part of the pixels of \p buffer that a filter without a region would have without its
-/// margin, or 1 for a filter with a region. The filter budget counts the margin on its own.
-/// @param filterRegion Filter region, if any. @param buffer Input raster.
-/// @param viewportWidth Surface width. @param viewportHeight Surface height.
-inline double FilterSurfaceShare(const std::optional<Box2d>& filterRegion,
-                                 const FilterInputBuffer& buffer, int viewportWidth,
-                                 int viewportHeight) {
-  if (filterRegion || !buffer.exceedsViewport(viewportWidth, viewportHeight)) {
-    return 1.0;
-  }
-  return static_cast<double>(viewportWidth) * viewportHeight /
-         (static_cast<double>(buffer.width) * buffer.height);
-}
-
 /**
  * Lay out the input raster for a filter layer over only the part of its filter region that can
  * affect what a \p viewportWidth by \p viewportHeight surface shows.
@@ -1147,6 +1135,116 @@ inline FilterInputBuffer ComputeRegionFilterInputBuffer(
   const std::optional<FilterInputBuffer> layout =
       PixelAlignedFilterRaster(*raster, FilterGraphReadsRasterEdges(graph), granularity);
   return layout ? *layout : viewportLayout();
+}
+
+/// The raster of a filter layer, and the raster that counts for it in the limits of the frame.
+struct FilterLayerLayout {
+  FilterInputBuffer raster;   ///< Raster that the layer captures and filters.
+  FilterInputBuffer counted;  ///< Raster without content outside the surface.
+
+  /// Whether the layer captures content outside the surface that does not count.
+  [[nodiscard]] bool enlarged() const { return raster != counted; }
+
+  /// The pixels of \ref raster that are \ref counted, for the layers inside this one, or no value
+  /// for all of them.
+  [[nodiscard]] std::optional<Box2d> countedPixels() const {
+    if (!enlarged()) {
+      return std::nullopt;
+    }
+    return Box2d::FromXYWH(raster.offsetX - counted.offsetX, raster.offsetY - counted.offsetY,
+                           counted.width, counted.height);
+  }
+};
+
+/// Whether \p graph may run on \p raster although only \p counted counts for it. This depends on
+/// nothing but the filter and the size of its surface.
+/// @param graph Filter graph. @param memoryModel Retention model of the renderer.
+/// @param counted Raster that counts. @param raster Raster with content outside the surface.
+inline bool FilterMarginIsAllowed(const components::FilterGraph& graph,
+                                  components::FilterMemoryModel memoryModel,
+                                  const FilterInputBuffer& counted,
+                                  const FilterInputBuffer& raster) {
+  const auto work = [&](const FilterInputBuffer& buffer) -> std::optional<std::uint64_t> {
+    const std::uint64_t pixels = static_cast<std::uint64_t>(std::max(buffer.width, 0)) *
+                                 static_cast<std::uint64_t>(std::max(buffer.height, 0));
+    std::uint64_t units = 0;
+    std::uint64_t bytes = 0;
+    return components::FilterGraphExecutionCost(graph, pixels, memoryModel, units, bytes)
+               ? std::optional(units)
+               : std::nullopt;
+  };
+  const std::optional<std::uint64_t> countedWork = work(counted);
+  const std::optional<std::uint64_t> rasterWork = work(raster);
+  if (!countedWork || !rasterWork) {
+    return false;
+  }
+  const std::uint64_t allowed = std::max(*countedWork / components::kFilterMarginWorkDivisor,
+                                         components::kSmallFilterMarginWorkUnits);
+  return *rasterWork <= *countedWork + allowed;
+}
+
+/// The raster over the part of a target that counts.
+/// @param countedPixels That part, or no value for the whole target.
+/// @param targetWidth Target width. @param targetHeight Target height.
+inline FilterInputBuffer CountedFilterSurface(const std::optional<Box2d>& countedPixels,
+                                              int targetWidth, int targetHeight) {
+  if (!countedPixels) {
+    return {targetWidth, targetHeight, 0, 0};
+  }
+  return {static_cast<int>(countedPixels->width()), static_cast<int>(countedPixels->height()),
+          -static_cast<int>(countedPixels->topLeft.x), -static_cast<int>(countedPixels->topLeft.y)};
+}
+
+/**
+ * Lay out a filter layer on a target of \p targetWidth by \p targetHeight pixels.
+ *
+ * Inside a filter layer that captures content outside the surface, \p countedPixels is the part of
+ * the target that counts. A layer there also captures what it can use of the rest of the target. If
+ * the extra work is not allowed (\ref FilterMarginIsAllowed), the layer gets the raster that
+ * counts.
+ *
+ * @param graph Filter graph. @param filterRegion Filter region in user space, if any.
+ * @param deviceFromFilter Filter user space to target pixels.
+ * @param targetWidth Target width. @param targetHeight Target height.
+ * @param countedPixels Part of the target that counts, or no value for all of it.
+ * @param memoryModel Retention model of the renderer.
+ * @param granularity Multiple that raster dimensions round up to.
+ */
+inline FilterLayerLayout LayoutFilterLayer(const components::FilterGraph& graph,
+                                           const std::optional<Box2d>& filterRegion,
+                                           const Transform2d& deviceFromFilter, int targetWidth,
+                                           int targetHeight,
+                                           const std::optional<Box2d>& countedPixels,
+                                           components::FilterMemoryModel memoryModel,
+                                           int granularity = kFilterInputBufferGranularity) {
+  const auto layout = [&](int multiple) {
+    return ComputeRegionFilterInputBuffer(graph, filterRegion, deviceFromFilter, targetWidth,
+                                          targetHeight, multiple);
+  };
+  const FilterInputBuffer preferred = layout(granularity);
+  if (filterRegion && !countedPixels) {
+    return {preferred, preferred};
+  }
+  const FilterInputBuffer surface = CountedFilterSurface(countedPixels, targetWidth, targetHeight);
+  FilterInputBuffer counted = surface;
+  if (filterRegion) {
+    counted = ComputeRegionFilterInputBuffer(
+        graph, filterRegion,
+        deviceFromFilter * Transform2d::Translate(surface.offsetX, surface.offsetY), surface.width,
+        surface.height, granularity);
+    counted.offsetX += surface.offsetX;
+    counted.offsetY += surface.offsetY;
+  }
+  if (FilterMarginIsAllowed(graph, memoryModel, counted, preferred)) {
+    return {preferred, counted};
+  }
+  // INVARIANT: On a small surface the rounding alone can be more than the limit allows, so try the
+  // exact size before giving the content up.
+  if (const FilterInputBuffer exact = layout(/*multiple=*/1);
+      !filterRegion && FilterMarginIsAllowed(graph, memoryModel, counted, exact)) {
+    return {exact, counted};
+  }
+  return {counted, counted};
 }
 
 /// Whether a filter region shows nothing on a \p viewportWidth by \p viewportHeight surface: it

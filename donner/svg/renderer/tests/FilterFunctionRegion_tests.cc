@@ -8,6 +8,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
+#include <cstdint>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -132,6 +134,12 @@ constexpr Scene kScenes[] = {
      R"svg(<g $F><rect x="40" y="40" width="16" height="16" fill="seagreen"/>
              <rect x="-20" y="8" width="16" height="16" fill="orange"/></g>)svg",
      "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
+    {"LayersInAGroup",
+     R"svg(<mask id="k"><rect x="-64" width="128" height="64" fill="white"/></mask>
+           <g $F><g opacity="0.5"><rect x="-20" y="8" width="16" height="16" fill="seagreen"/>
+               <rect x="-16" y="12" width="16" height="16" fill="orange"/></g>
+             <rect x="-20" y="40" width="16" height="16" fill="seagreen" mask="url(#k)"/></g>)svg",
+     "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
     {"TextOutside", R"svg(<text x="-22" y="40" font-size="24" fill="seagreen" $F>O</text>)svg",
      "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
     {"MarkerOutside",
@@ -187,6 +195,65 @@ TEST(FilterFunctionRegionMany, EveryShadowFromOutsideIsDrawn) {
   const RendererBitmap expected = Render(expectedContent, "", {});
   const RendererBitmap actual = Render(content, "style=\"filter: drop-shadow(24px 0 0 blue)\"", {});
   ExpectBitmapsIdentical(actual, expected, "filter_function_region_many");
+}
+
+/// Side of a canvas where the limits of a frame are within reach of a few dozen elements.
+constexpr int kLargeCanvas = 1024;
+
+RendererBitmap RenderOnLargeCanvas(const std::string& content) {
+  SVGDocument document = instantiateSubtree(content, {}, Vector2i(kLargeCanvas, kLargeCanvas));
+  return RenderDocumentWithActiveBackend(document);
+}
+
+/// A frame has room for 42 unblurred shadows on a canvas of this size. If the content outside the
+/// canvas counted too, 35 of these would use up the frame. Every shadow is drawn when the frame
+/// draws all of them, and also when the last one is drawn alone.
+TEST(FilterFunctionRegionMany, ContentOutsideLeavesRoomForLaterFilters) {
+  constexpr int kShadows = 42;
+  const auto shadow = [](int index) {
+    return "<rect x=\"-200\" y=\"" + std::to_string(index * 16) +
+           "\" width=\"16\" height=\"16\" style=\"filter: drop-shadow(200px 0 0 blue)\"/>";
+  };
+  std::string content;
+  for (int i = 0; i < kShadows; ++i) {
+    content += shadow(i);
+  }
+  const RendererBitmap all = RenderOnLargeCanvas(content);
+  const RendererBitmap alone = RenderOnLargeCanvas(shadow(kShadows - 1));
+  constexpr std::array<uint8_t, 4> kBlue = {0, 0, 255, 255};
+  for (int i = 0; i < kShadows; ++i) {
+    EXPECT_THAT(test::PixelAt(all, 8, i * 16 + 8), testing::Eq(kBlue)) << "shadow " << i;
+  }
+  EXPECT_THAT(test::PixelAt(alone, 8, kShadows * 16 - 8), testing::Eq(kBlue));
+}
+
+/// Layers in a group whose raster holds content outside the canvas are as large as that raster. A
+/// frame has room for 64 surfaces of the size of this canvas, one of them the canvas itself, and
+/// must still draw all the layers here.
+TEST(FilterFunctionRegionMany, LayersInAGroupLeaveRoomForLaterElements) {
+  constexpr int kLayersInGroup = 52;
+  constexpr int kLayersAfterGroup = 10;
+  const auto layer = [](int x, int y) {
+    const std::string position = "x=\"" + std::to_string(x) + "\" y=\"" + std::to_string(y) + "\"";
+    return "<g opacity=\"0.5\" fill=\"red\"><rect width=\"8\" height=\"8\" " + position +
+           "/><rect width=\"4\" height=\"4\" " + position + "/></g>";
+  };
+  std::string content =
+      R"svg(<g style="filter: drop-shadow(200px 0 0 blue)">
+              <rect x="-200" y="500" width="16" height="16"/>)svg";
+  for (int i = 0; i < kLayersInGroup; ++i) {
+    content += layer(300, i * 16);
+  }
+  content += "</g>";
+  for (int i = 0; i < kLayersAfterGroup; ++i) {
+    content += layer(700, i * 16);
+  }
+  const RendererBitmap bitmap = RenderOnLargeCanvas(content);
+  EXPECT_THAT(test::PixelAt(bitmap, 8, 508), testing::ElementsAre(0, 0, 255, 255));
+  EXPECT_THAT(test::PixelAt(bitmap, 306, kLayersInGroup * 16 - 10)[3], testing::Gt(0))
+      << "last layer in the group";
+  EXPECT_THAT(test::PixelAt(bitmap, 706, kLayersAfterGroup * 16 - 10)[3], testing::Gt(0))
+      << "last layer after the group";
 }
 
 INSTANTIATE_TEST_SUITE_P(Scenes, FilterFunctionRegion, testing::ValuesIn(kScenes), SceneName);
