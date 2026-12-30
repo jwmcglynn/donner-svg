@@ -22280,6 +22280,43 @@ private:
   std::vector<std::pair<std::string, std::string>> files_;
 };
 
+using SvgFiles = std::vector<std::pair<std::string, std::string>>;
+
+/// Settings of a document that can use \p files, which can also use each other.
+SVGDocument::Settings SettingsWithFiles(
+    const SvgFiles& files,
+    const std::shared_ptr<components::DocumentResourceFamilyBudget>& family) {
+  SVGDocument::Settings settings;
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  settings.resourceFamilyBudget = family;
+  settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(files);
+  settings.svgParseCallback = [files, family](
+                                  const std::vector<uint8_t>& bytes,
+                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+    auto parsed = parser::SVGParser::ParseSVG(
+        std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), warnings,
+        parser::SVGParser::Options(), SettingsWithFiles(files, family));
+    if (parsed.hasError()) {
+      return std::nullopt;
+    }
+    return parsed.result().handle();
+  };
+  return settings;
+}
+
+/// Parses \p source, which can use \p files.
+SVGDocument ParseSvgWithFiles(std::string_view source, const SvgFiles& files) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      source, warnings, parser::SVGParser::Options(),
+      SettingsWithFiles(files, std::make_shared<components::DocumentResourceFamilyBudget>()));
+  if (parsed.hasError()) {
+    ADD_FAILURE() << parsed.error();
+    return SVGDocument();
+  }
+  return std::move(parsed.result());
+}
+
 /// A document over the snapshot limit is captured and then drawn directly. Each `<use>` of a text
 /// that wraps is charged for a copy of that text when its first line is measured. What the capture
 /// was charged must leave the direct draw all that a frame allows, or the clip gets the box that
@@ -22568,47 +22605,159 @@ TEST_F(RendererRegressionTests, ChainedExternalUseTransformPercentagesResolveAga
           std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">)svg") +
           std::string(middle.middleMarkup) + "</svg>";
 
-      const std::vector<std::pair<std::string, std::string>> files = {{"a.svg", aSvg},
-                                                                      {"b.svg", bSvg}};
-      auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
-      auto makeParseCallback =
-          [](auto& self, const std::vector<std::pair<std::string, std::string>>& allFiles,
-             const std::shared_ptr<components::DocumentResourceFamilyBudget>& budget)
-          -> std::function<std::optional<SVGDocumentHandle>(const std::vector<uint8_t>&,
-                                                            ParseWarningSink&)> {
-        return [self, allFiles, budget](
-                   const std::vector<uint8_t>& bytes,
-                   ParseWarningSink& subWarnings) -> std::optional<SVGDocumentHandle> {
-          SVGDocument::Settings subSettings;
-          subSettings.processingMode = ProcessingMode::DynamicInteractive;
-          subSettings.resourceFamilyBudget = budget;
-          subSettings.resourceLoader = std::make_unique<MapSvgResourceLoader>(allFiles);
-          subSettings.svgParseCallback = self(self, allFiles, budget);
-          auto subParsed = parser::SVGParser::ParseSVG(
-              std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
-              subWarnings, parser::SVGParser::Options(), std::move(subSettings));
-          if (subParsed.hasError()) {
-            return std::nullopt;
-          }
-          return subParsed.result().handle();
-        };
-      };
-
-      SVGDocument::Settings settings;
-      settings.processingMode = ProcessingMode::DynamicInteractive;
-      settings.resourceFamilyBudget = family;
-      settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(files);
-      settings.svgParseCallback = makeParseCallback(makeParseCallback, files, family);
-      ParseWarningSink warnings;
-      auto parsed = parser::SVGParser::ParseSVG(kHost, warnings, parser::SVGParser::Options(),
-                                                std::move(settings));
-      ASSERT_THAT(parsed, NoParseError());
-      SVGDocument document = std::move(parsed.result());
+      const SvgFiles files = {{"a.svg", aSvg}, {"b.svg", bSvg}};
+      SVGDocument document = ParseSvgWithFiles(kHost, files);
       document.setCanvasSize(64, 64);
       editor::tests::CompareBitmapToBitmap(
           RenderDocumentWithBackend(document, ActiveRendererBackend()), expected,
           "chained_ext_use_" + label, editor::tests::PixelmatchIdentityParams());
     }
+  }
+}
+
+/// Definitions of icons. One of them uses \ref kMaskedShapes, which are in the file
+/// \p shapesFile, or in the same document if that is empty.
+std::string MaskedIcons(std::string_view shapesFile) {
+  return R"svg(
+      <g id="filled"><rect x="8" y="8" width="32" height="40" fill="blue"/>
+        <rect x="40" y="16" width="16" height="24" fill="green"/></g>
+      <g id="stroked"><rect x="20" y="20" width="24" height="24" fill="none" stroke="blue"
+                            stroke-width="16"/></g>
+      <symbol id="symbol" viewBox="0 0 8 8"><rect width="8" height="4" fill="blue"/>
+        <rect y="4" width="4" height="4" fill="green"/></symbol>
+      <g id="nested"><use x="8" href=")svg" +
+         std::string(shapesFile) + R"svg(#shape"/></g>)svg";
+}
+
+constexpr std::string_view kMaskedShapes =
+    R"svg(<g id="shape"><rect x="8" y="24" width="32" height="24" fill="blue" stroke="green"
+                              stroke-width="8"/></g>)svg";
+
+/// A drawing of 64 by 64 pixels in its own file that defines \p content.
+std::string IconFile(std::string_view content) {
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+         std::string(content) + "</svg>";
+}
+
+/// The document of \p body, in which `{icons}` stands for the document of the icons and `{mask}`
+/// for \p mask. If not \p external, the icons are in the document itself.
+SVGDocument DocumentWithMaskedIcons(std::string body, std::string_view mask, bool external) {
+  for (const auto& [name, value] :
+       {std::pair<std::string_view, std::string_view>("{icons}", external ? "icons.svg" : ""),
+        std::pair<std::string_view, std::string_view>("{mask}", mask)}) {
+    for (std::size_t at = body.find(name); at != std::string::npos; at = body.find(name)) {
+      body.replace(at, name.size(), value);
+    }
+  }
+  if (!external) {
+    return ParseSvgWithFiles(
+        IconFile("<defs>" + MaskedIcons("") + std::string(kMaskedShapes) + "</defs>" + body), {});
+  }
+  return ParseSvgWithFiles(IconFile(body), {{"icons.svg", IconFile(MaskedIcons("shapes.svg"))},
+                                            {"shapes.svg", IconFile(kMaskedShapes)}});
+}
+
+/// The boxes that place the layers of a mask include the fill and the stroke of external content,
+/// as they do for the same content in the document of the masked element.
+TEST_F(RendererRegressionTests, MaskLayersOfExternalUsesLookLikeThoseOfTheSameContentInline) {
+  struct Case {
+    std::string_view label;
+    std::string_view body;
+  };
+  constexpr Case kCases[] = {
+      {"use", R"svg(<use href="{icons}#filled" style="{mask}"/>)svg"},
+      {"stroke_outside_the_fill_box", R"svg(<use href="{icons}#stroked" style="{mask}"/>)svg"},
+      {"group_with_a_shape_of_its_own",
+       R"svg(<g style="{mask}"><rect width="8" height="16" fill="green"/>
+               <use href="{icons}#stroked"/></g>)svg"},
+      {"transform_and_a_symbol_with_a_view_box",
+       R"svg(<use href="{icons}#symbol" x="4" y="4" width="16" height="16"
+                  transform="translate(8 8) scale(2)" style="{mask}"/>)svg"},
+      {"transform_inside_the_masked_group",
+       R"svg(<g transform="translate(8 0)" style="{mask}">
+               <use href="{icons}#stroked" transform="translate(8 8) scale(0.5)"/></g>)svg"},
+      {"nested_use", R"svg(<use href="{icons}#nested" style="{mask}"/>)svg"},
+      {"nested_use_in_a_group",
+       R"svg(<g style="{mask}"><use href="{icons}#nested" transform="translate(8 8)"/></g>)svg"},
+  };
+  struct Mask {
+    std::string_view label;
+    std::string_view style;
+    bool opaque;
+  };
+  constexpr Mask kMasks[] = {
+      {"opaque", "mask-image: linear-gradient(white, white)", true},
+      {"gradient", "mask-image: linear-gradient(to right, white, transparent)", false},
+      {"gradient_of_the_stroke_box",
+       "mask: linear-gradient(to right, white, transparent) stroke-box", false},
+  };
+  for (const Case& c : kCases) {
+    SVGDocument plainDocument =
+        DocumentWithMaskedIcons(std::string(c.body), "", /*external=*/false);
+    const RendererBitmap plain = RenderDocumentWithBackend(plainDocument, ActiveRendererBackend());
+    ExpectVisibleBitmap(plain, "external_use_without_a_mask_" + std::string(c.label));
+    for (const Mask& mask : kMasks) {
+      const std::string label = std::string(c.label) + "_" + std::string(mask.label);
+      SCOPED_TRACE(label);
+      SVGDocument inlineDocument =
+          DocumentWithMaskedIcons(std::string(c.body), mask.style, /*external=*/false);
+      const RendererBitmap expected =
+          RenderDocumentWithBackend(inlineDocument, ActiveRendererBackend());
+      if (mask.opaque) {
+        editor::tests::CompareBitmapToBitmap(expected, plain, "inline_use_" + label,
+                                             editor::tests::PixelmatchIdentityParams());
+      } else {
+        ExpectBitmapsDiffer(expected, plain, "inline_use_" + label);
+      }
+      // The first pass loads the files. A snapshot can use them, but must not call the parser of
+      // the application.
+      SVGDocument document =
+          DocumentWithMaskedIcons(std::string(c.body), mask.style, /*external=*/true);
+      for (const ThreadingMode mode :
+           {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+        SCOPED_TRACE(testing::Message() << "snapshot " << (mode == ThreadingMode::ConcurrentDom));
+        document.setThreadingMode(mode);
+        ExpectImageInEachFrame(document, expected, "external_use_" + label);
+      }
+    }
+  }
+}
+
+/// A masked element is hidden if the frame may not measure all of its external content, because
+/// its mask would have the wrong size. What is not masked is still drawn.
+TEST_F(RendererRegressionTests, MaskLayersHideExternalUsesThatCannotBeMeasured) {
+  using Limits = components::StyleResourceBudget::Limits;
+  struct Result {
+    RendererBitmap bitmap;
+    std::size_t measureWork = 0;
+  };
+  const auto draw = [](const Limits& limits) {
+    SVGDocument document = DocumentWithMaskedIcons(
+        std::string(kBlueBar) + R"svg(<use href="{icons}#nested" style="{mask}"/>)svg",
+        "mask-image: linear-gradient(white, white)", /*external=*/true);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    const auto work = std::make_shared<components::StyleResourceBudget>(limits);
+    RendererDriver driver(*renderer, /*verbose=*/false, /*securityStats=*/nullptr, work);
+    driver.draw(document);
+    return Result{renderer->takeSnapshot(), work->externalMeasureWork()};
+  };
+  const RendererBitmap shown =
+      ImageOf(std::string(kBlueBar) + R"svg(<g transform="translate(8)">)svg" +
+              std::string(kMaskedShapes) + "</g>");
+  const RendererBitmap hidden = ImageOf(kBlueBar);
+
+  const Result unlimited = draw(Limits{});
+  ASSERT_THAT(unlimited.measureWork, testing::Gt(1u));
+  const Result enough = draw(Limits{.externalMeasureEntities = unlimited.measureWork});
+  editor::tests::CompareBitmapToBitmap(enough.bitmap, shown, "measured_external_use",
+                                       editor::tests::PixelmatchIdentityParams());
+  // The first limit admits the icons and not the shapes that they use, and the second neither.
+  for (const std::size_t limit : {unlimited.measureWork - 1u, std::size_t{1}}) {
+    SCOPED_TRACE(testing::Message() << "limit=" << limit);
+    editor::tests::CompareBitmapToBitmap(draw(Limits{.externalMeasureEntities = limit}).bitmap,
+                                         hidden, "external_use_that_cannot_be_measured",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
