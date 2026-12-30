@@ -759,9 +759,9 @@ private:
 
   /**
    * Render the pattern tiles \p instance paints with before its draw: those of its own fill and
-   * stroke, and those of its text spans' own patterns. A pattern that nothing in a shape or a text
-   * shows is skipped instead, so the view stays in step with the instances and no tile is left
-   * staged for a later draw.
+   * stroke, unless its content stages them, and those of its text spans' own patterns. A pattern
+   * that nothing in a shape or a text shows is skipped instead, so the view stays in step with the
+   * instances and no tile is left staged for a later draw.
    *
    * @param shouldCancel Polled while a text is prepared.
    * @return The patterns that the text of \p instance shows, for \ref drawElementContent.

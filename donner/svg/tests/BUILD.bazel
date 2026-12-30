@@ -139,6 +139,37 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "svg_bidi_text_tests",
+    size = "small",
+    srcs = ["SVGBidiText_tests.cc"],
+    variants = ["text_full"],
+    deps = [
+        ":parser_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base:optional_test_utils",
+        "//donner/svg",
+        "//donner/svg/text:text_tier_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "svg_wrapped_text_tests",
+    size = "small",
+    srcs = ["SVGWrappedText_tests.cc"],
+    variants = ["text_full"],
+    deps = [
+        ":parser_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/base:optional_test_utils",
+        "//donner/svg",
+        "//donner/svg/text:text_tier_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "svg_paint_mask_dom_tests",
     size = "small",
     srcs = [
@@ -435,6 +466,7 @@ test_suite(
         ":document_with_filters_tests",
         ":dom_errors_tests",
         ":svg_animation_dom_tests",
+        ":svg_bidi_text_tests",
         ":svg_core_dom_tests",
         ":svg_core_render_tests",
         ":svg_filter_dom_tests",
@@ -444,6 +476,7 @@ test_suite(
         ":svg_shape_geometry_render_tests",
         ":svg_text_dom_tests",
         ":svg_text_render_tests",
+        ":svg_wrapped_text_tests",
         ":svg_writer_tests",
     ],
 )
