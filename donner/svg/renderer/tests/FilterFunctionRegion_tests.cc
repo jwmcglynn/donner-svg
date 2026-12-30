@@ -311,9 +311,11 @@ bool HasLimeShadow(const RendererBitmap& bitmap, int x, int y) {
 }
 
 /// In the GPU renderer the memory of the group leaves room for a few filters inside it at full
-/// resolution, and later ones run at a lower one. The left edge of each shadow is at an odd column,
-/// so the column before it is empty only at full resolution. The filters at full resolution must be
-/// drawn although the raster of the group is larger than the canvas.
+/// resolution, and later ones run at a lower one, on a grid of pixels of 2 by 2, 4 by 4 and so on.
+/// Each shadow covers 65 columns, from 501 to 565. An odd width cannot fill whole pixels of such a
+/// grid, so it reaches into column 500 or 566, wherever the grid starts. At full resolution both
+/// are empty. The filters at full resolution must be drawn although the raster of the group is
+/// larger than the canvas.
 TEST(FilterFunctionRegionMany, FiltersInAGroupFillTheFrame) {
   if (ActiveRendererBackend() == RendererBackend::TinySkia) {
     GTEST_SKIP() << "The CPU renderer has another limit, which has its own test";
@@ -322,17 +324,22 @@ TEST(FilterFunctionRegionMany, FiltersInAGroupFillTheFrame) {
   std::string inside;
   for (int i = 0; i < kInside; ++i) {
     inside += "<rect x=\"301\" y=\"" + std::to_string(i * 24) +
-              "\" width=\"64\" height=\"16\" style=\"filter: drop-shadow(200px 0 0 lime)\"/>";
+              "\" width=\"65\" height=\"16\" style=\"filter: drop-shadow(200px 0 0 lime)\"/>";
   }
   const RendererBitmap enlarged = RenderOnLargeCanvas(GroupAtTheEdge(120, inside));
+  const auto besideShadow = [&](int index) {
+    const int y = index * 24 + 8;
+    return std::array<int, 2>{test::PixelAt(enlarged, 500, y)[3],
+                              test::PixelAt(enlarged, 566, y)[3]};
+  };
   EXPECT_THAT(test::PixelAt(enlarged, 8, 1008), testing::ElementsAre(0, 0, 255, 255));
   for (int i = 0; i < kInside; ++i) {
     EXPECT_TRUE(HasLimeShadow(enlarged, 532, i * 24 + 8)) << "shadow " << i;
   }
   for (int i = 0; i < 5; ++i) {
-    EXPECT_THAT(test::PixelAt(enlarged, 500, i * 24 + 8)[3], testing::Eq(0)) << "shadow " << i;
+    EXPECT_THAT(besideShadow(i), testing::Each(testing::Eq(0))) << "shadow " << i;
   }
-  EXPECT_THAT(test::PixelAt(enlarged, 500, (kInside - 1) * 24 + 8)[3], testing::Gt(0))
+  EXPECT_THAT(besideShadow(kInside - 1), testing::Contains(testing::Gt(0)))
       << "Premise: the filters fill the frame";
 }
 
