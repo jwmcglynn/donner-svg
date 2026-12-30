@@ -2812,6 +2812,28 @@ public:
   }
 };
 
+/// Backend whose bitmap for 'A' decodes to 4x4 transparent texels, or cannot be decoded.
+class InklessBitmapBackend : public BitmapOutlineBackend {
+public:
+  explicit InklessBitmapBackend(bool decodes) : decodes_(decodes) {}
+
+  std::optional<BitmapGlyph> bitmapGlyph(FontHandle font, int glyphIndex, float scale,
+                                         const BitmapGlyphMetrics& admitted,
+                                         std::size_t /*maximumRgbaBytes*/) const override {
+    auto bitmap = BitmapOutlineBackend::bitmapGlyph(font, glyphIndex, scale);
+    bitmap->rgbaPixels.assign(admitted.rgbaBytes, 0);
+    return decodes_ ? bitmap : std::nullopt;
+  }
+
+  std::optional<BitmapGlyph> bitmapGlyph(FontHandle font, int glyphIndex,
+                                         float scale) const override {
+    return BitmapOutlineBackend::bitmapGlyph(font, glyphIndex, scale);
+  }
+
+private:
+  bool decodes_;
+};
+
 class MixedBitmapOutlineBackend : public BitmapOutlineBackend {
 public:
   Path glyphOutline(FontHandle font, int glyphIndex, float scale) const override {
@@ -4207,6 +4229,63 @@ TEST(TextEngineScriptedTest, ClipGlyphPathsLeaveOutBitmapsOverTheLimitOfTheDocum
   EXPECT_EQ(second.decodedBytesLeft, BitmapSilhouetteBudget().decodedBytesLeft);
   EXPECT_EQ(second.decodesLeft, BitmapSilhouetteBudget().decodesLeft);
   EXPECT_EQ(family->totalRetainedBytes(), 0u);
+}
+
+TEST(TextEngineScriptedTest, ClipGlyphPathsCountTheBitmapsThatALimitRefused) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  Registry registry;
+  FontManager manager(registry);
+  TextEngine engine(manager, registry, std::make_unique<OpaqueBitmapBackend>());
+  // 'A' takes 128 bytes to decode and four points for each copy. 'B' has no pixels.
+  const EntityHandle handle(registry, MakeTextRootWithSpan(registry, "AAB", MakeSpan("AAB")));
+  const auto refusalsWith = [&](BitmapSilhouetteBudget budget) {
+    // The second call finds the strike in the budget.
+    engine.computedClipGlyphPaths(handle, budget);
+    const std::size_t first = budget.refusals;
+    engine.computedClipGlyphPaths(handle, budget);
+    return std::vector<std::size_t>{first, budget.refusals - first};
+  };
+
+  EXPECT_THAT(refusalsWith({}), ElementsAre(0u, 0u));
+  EXPECT_THAT(refusalsWith({.decodedBytesLeft = 128, .decodesLeft = 1, .pointsLeft = 16}),
+              ElementsAre(0u, 0u));
+  EXPECT_THAT(refusalsWith({.pointsLeft = 15}), ElementsAre(0u, 1u));
+  EXPECT_THAT(refusalsWith({.pointsLeft = 7}), ElementsAre(1u, 2u));
+  EXPECT_THAT(refusalsWith({.pointsLeft = 3}), ElementsAre(2u, 2u));
+  EXPECT_THAT(refusalsWith({.decodesLeft = 0}), ElementsAre(2u, 2u));
+  EXPECT_THAT(refusalsWith({.decodedBytesLeft = 127}), ElementsAre(2u, 2u));
+
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.clipBitmapDecodeBytes = 127;
+  registry.ctx().insert_or_assign(components::DocumentResourceFamilyContext{
+      std::make_shared<components::DocumentResourceFamilyBudget>(limits)});
+  EXPECT_THAT(refusalsWith({}), ElementsAre(2u, 2u));
+}
+
+TEST(TextEngineScriptedTest, ClipGlyphPathsDoNotCountBitmapsWithoutInkAsRefused) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const bool decodes : {true, false}) {
+    SCOPED_TRACE(decodes ? "transparent bitmap" : "bitmap that cannot be decoded");
+    Registry registry;
+    FontManager manager(registry);
+    TextEngine engine(manager, registry, std::make_unique<InklessBitmapBackend>(decodes));
+    const EntityHandle handle(registry, MakeTextRootWithSpan(registry, "AA", MakeSpan("AA")));
+    BitmapSilhouetteBudget budget;
+    budget.pointsLeft = 0;
+
+    EXPECT_THAT(engine.computedClipGlyphPaths(handle, budget), IsEmpty());
+    EXPECT_THAT(budget.refusals, testing::Eq(0u));
+  }
+
+  // A glyph without pixels needs no decode, so it is not refused either.
+  Registry registry;
+  FontManager manager(registry);
+  TextEngine engine(manager, registry, std::make_unique<OpaqueBitmapBackend>());
+  const EntityHandle handle(registry, MakeTextRootWithSpan(registry, "B", MakeSpan("B")));
+  BitmapSilhouetteBudget noDecodes;
+  noDecodes.decodesLeft = 0;
+  EXPECT_THAT(engine.computedClipGlyphPaths(handle, noDecodes), IsEmpty());
+  EXPECT_THAT(noDecodes.refusals, testing::Eq(0u));
 }
 
 TEST(TextEngineScriptedTest, GeometryCacheTransformsQuadraticAndCubicOutlineSegments) {

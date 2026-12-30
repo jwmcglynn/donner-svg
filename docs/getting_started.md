@@ -268,6 +268,8 @@ donner.configure(scripting = True)
 use_repo(donner, "donner_config")
 ```
 
+In the CMake build, the option is `-DDONNER_SCRIPTING=ON`.
+
 Ship the license of the engine, `third_party/licenses/quickjs-ng.LICENSE.txt`, with your program.
 
 `SVGParser` then runs the scripts of each document that it parses. A script can read and change its
@@ -291,9 +293,9 @@ There are two ways to keep scripts from running:
 - Set `SVGParser::Options::runScripts` to false for one document. Do this if you save the document
   again, because its scripts could already have changed it.
 
-Scripts never run in SVG files that an `<image>` element shows, in documents with the processing mode
-`SecureAnimated` or `SecureStatic`, or in the Donner editor. `donner-cli --no-scripts` turns them off
-for the command-line tool. See \ref ThreatModelScripts for the risk.
+Scripts never run in SVG files that an `<image>` element shows, or in documents with the processing
+mode `SecureAnimated` or `SecureStatic`. The Donner editor runs them only in Preview, in a copy of the
+document, and the web editor does not run them. `donner-cli --no-scripts` turns them off for the command-line tool. See \ref ThreatModelScripts for the risk.
 
 ## Showing Host Content in a foreignObject {#GettingStartedForeignObject}
 

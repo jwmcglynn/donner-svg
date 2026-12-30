@@ -344,7 +344,7 @@ class GatekeeperTest(unittest.TestCase):
         # turns into FetchContent downloads.
         for path in ("tools/cmake/gen_cmakelists.py", "tools/cmake/external_deps.json",
                      "examples/cmake_consumer/CMakeLists.txt", "third_party/entt/CMakeLists.txt",
-                     "tools/cmake/apply_woff2_patch.cmake", "CMakePresets.json",
+                     "tools/cmake/apply_patch.cmake", "CMakePresets.json",
                      "donner/base/BUILD.bazel", "donner/base/RcString.h", "build_defs/rules.bzl",
                      "MODULE.bazel", "third_party/bazel/non_bcr_deps.bzl"):
             with self.subTest(path=path):

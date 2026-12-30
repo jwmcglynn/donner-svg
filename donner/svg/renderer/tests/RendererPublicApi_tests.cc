@@ -12216,6 +12216,37 @@ RendererBitmap RenderRotatedMaskContent(std::string_view maskContent) {
   return NormalizeSnapshot(renderer.takeSnapshot());
 }
 
+TEST(RendererPublicApiTest, MultiLayerMaskCompositeWorksThroughRendererFacade) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <defs>
+        <mask id="left" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect x="0" y="0" width="44" height="64" fill="white"/>
+        </mask>
+        <mask id="right" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect x="20" y="0" width="44" height="64" fill="white"/>
+        </mask>
+      </defs>
+      <rect width="64" height="64" fill="#008000" style="mask: url(#left) exclude, url(#right)"/>
+    </svg>
+  )svg");
+
+  // Left-only [0, 20) and right-only [44, 64) are visible; overlap [20, 44) is excluded.
+  SVGDocument expectedDocument = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <path d="M0 0H20V64H0ZM44 0H64V64H44Z" fill="#008000"/>
+    </svg>
+  )svg");
+
+  Renderer renderer;
+  renderer.draw(document);
+  Renderer expected;
+  expected.draw(expectedDocument);
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected.takeSnapshot(),
+                                       "css_mask_layers_through_renderer",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 
 TEST(RendererPublicApiTest, RotatedMaskRegionIntersectsOpaqueOverlapsOnce) {

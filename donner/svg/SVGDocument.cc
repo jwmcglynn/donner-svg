@@ -2006,6 +2006,11 @@ void SVGDocument::setTime(double seconds) {
   }
 }
 
+std::optional<double> SVGDocument::nextScriptTime() {
+  DocumentScriptHost* const scriptHost = documentState_->scriptHost();
+  return scriptHost != nullptr ? scriptHost->nextTime() : std::nullopt;
+}
+
 std::vector<ParseDiagnostic> SVGDocument::takeScriptDiagnostics() {
   DocumentScriptHost* const scriptHost = documentState_->scriptHost();
   return scriptHost != nullptr ? scriptHost->takeDiagnostics() : std::vector<ParseDiagnostic>();
@@ -2388,6 +2393,11 @@ void SVGDocument::setMediaSettings(const css::MediaSettings& settings) {
   components::RenderingContext renderingContext(registry);
   renderingContext.setMedia(usedSettings, documentContext.mediaViewport);
   renderingContext.invalidateRenderTree();
+}
+
+RcString SVGDocument::documentUrl() const {
+  DocumentReadAccess access = documentState_->read();
+  return access.registry().ctx().get<components::SVGDocumentContext>().documentUrl;
 }
 
 css::MediaSettings SVGDocument::mediaSettings() const {

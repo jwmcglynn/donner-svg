@@ -37,6 +37,7 @@ enum class TextRule {
   Opacity,         ///< A percentage becomes a number.
   Color,           ///< Functions and hex colors become `rgb()` or `rgba()`.
   Dashes,          ///< Commas separate the values.
+  Clip,            ///< Commas separate the sides of `rect()`, and zero gets the unit `px`.
   PaintOrder,      ///< Keywords that follow from the others are left out.
 };
 
@@ -49,6 +50,7 @@ std::optional<TextRule> RuleOf(std::string_view name) {
   static constexpr auto kRules =
       makeCompileTimeMap(std::to_array<std::pair<std::string_view, TextRule>>({
           {"background-color", TextRule::Color},
+          {"clip", TextRule::Clip},
           {"color", TextRule::Color},
           {"cx", TextRule::Length},
           {"cy", TextRule::Length},
@@ -231,17 +233,24 @@ css::ComponentValue CanonicalComponent(TextRule rule, const css::ComponentValue&
   return rule == TextRule::Color ? CanonicalColor(value) : value;
 }
 
-std::string DashesText(std::span<const css::ComponentValue> values) {
+/// The text of \p values with commas between them.
+std::string ListText(TextRule rule, std::span<const css::ComponentValue> values) {
   std::string text;
   for (const css::ComponentValue& value : values) {
     if (value.isToken<css::Token::Whitespace>() || value.isToken<css::Token::Comma>()) {
       continue;
     }
-    const css::ComponentValue canonical = CanonicalComponent(TextRule::Dashes, value);
+    const css::ComponentValue canonical = CanonicalComponent(rule, value);
     text += text.empty() ? "" : ", ";
     text += css::SerializeComponentValues(std::span(&canonical, 1));
   }
   return text;
+}
+
+/// Whether \p values is `rect()`, the only function that `clip` accepts.
+bool IsRect(std::span<const css::ComponentValue> values) {
+  return values.size() == 1 && values.front().is<css::Function>() &&
+         values.front().get<css::Function>().name.equalsLowercase("rect");
 }
 
 }  // namespace
@@ -281,7 +290,11 @@ std::string SerializePropertyValue(const css::Declaration& declaration) {
     return css::SerializeComponentValues(declaration.values);
   }
   if (rule == TextRule::Dashes) {
-    return DashesText(declaration.values);
+    return ListText(*rule, declaration.values);
+  }
+  if (rule == TextRule::Clip && IsRect(declaration.values)) {
+    const auto& rect = declaration.values.front().get<css::Function>();
+    return "rect(" + ListText(TextRule::Length, rect.values) + ")";
   }
   if (rule == TextRule::PaintOrder && declaration.values.size() > 1) {
     PropertyRegistry parsed;

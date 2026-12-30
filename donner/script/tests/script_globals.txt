@@ -121,6 +121,7 @@ global:
   TypeError
   UIEvent
   URIError
+  URL
   WeakMap
   WeakSet
   WheelEvent
@@ -148,6 +149,7 @@ global:
   unescape
 element:
 classList:
+  0
 style:
 event:
 arrayIterator:
@@ -414,6 +416,12 @@ global.SVGLength:
   length
   name
   prototype
+global.URL:
+  canParse
+  length
+  name
+  parse
+  prototype
 global.[[Prototype]]:
   __defineGetter__
   __defineSetter__
@@ -436,6 +444,8 @@ classList.[[Prototype]]:
   item
   length
   remove
+  replace
+  supports
   toString
   toggle
   value
@@ -446,6 +456,7 @@ style.[[Prototype]]:
   backgroundColor
   baseline-shift
   baselineShift
+  clip
   clip-path
   clip-rule
   clipPath
@@ -619,7 +630,9 @@ style.[[Prototype]]:
   verticalAlign
   visibility
   white-space
+  white-space-collapse
   whiteSpace
+  whiteSpaceCollapse
   width
   word-spacing
   word-wrap
@@ -1212,8 +1225,22 @@ global.SVGComponentTransferFunctionElement.prototype:
   constructor
 global.SVGAElement.prototype:
   constructor
+  hash
+  host
+  hostname
   href
+  hreflang
+  origin
+  password
+  pathname
+  port
+  protocol
+  rel
+  relList
+  search
   target
+  type
+  username
 global.SVGAnimateElement.prototype:
   constructor
 global.SVGAnimateMotionElement.prototype:
@@ -1477,6 +1504,21 @@ global.SVGUseElement.prototype:
 global.SVGViewElement.prototype:
   constructor
   viewBox
+global.URL.prototype:
+  constructor
+  hash
+  host
+  hostname
+  href
+  origin
+  password
+  pathname
+  port
+  protocol
+  search
+  toJSON
+  toString
+  username
 generator.[[Prototype]].[[Prototype]]:
   Symbol(Symbol.toStringTag)
   constructor

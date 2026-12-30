@@ -57,6 +57,17 @@ void PrintTo(const TextCase& value, std::ostream* os) {
   *os << value.name << ": " << value.value;
 }
 
+/// The value of `clip` that Donner parses, where zero always has the unit `px`.
+std::string ParsedClip(std::string_view value) {
+  ClipRect rect = Registry("clip", value).clip.get().value_or(ClipRect());
+  for (std::optional<Lengthd>* side : {&rect.top, &rect.right, &rect.bottom, &rect.left}) {
+    if (*side == Lengthd(0)) {
+      *side = Lengthd(0, Lengthd::Unit::Px);
+    }
+  }
+  return testing::PrintToString(rect);
+}
+
 /// The value that Donner parses, as text that does not depend on how the value was written.
 std::string ParsedValue(std::string_view name, std::string_view value) {
   constexpr std::string_view kLengths[] = {
@@ -75,6 +86,9 @@ std::string ParsedValue(std::string_view name, std::string_view value) {
   }
   if (name == "stop-opacity" || name == "flood-opacity") {
     return testing::PrintToString(parser::ParseAlphaValue(declaration.values));
+  }
+  if (name == "clip") {
+    return ParsedClip(value);
   }
   std::ostringstream registry;
   registry << Registry(name, value);
@@ -157,6 +171,7 @@ INSTANTIATE_TEST_SUITE_P(
     Keyword, CanonicalTextTest,
     testing::Values(TextCase{"pointer-events", "visiblePainted", "visiblepainted"},
                     TextCase{"text-rendering", "optimizeSpeed", "optimizespeed"},
+                    TextCase{"white-space-collapse", "Preserve-Breaks", "preserve-breaks"},
                     TextCase{"stroke-linecap", "INHERIT", "inherit"}));
 
 INSTANTIATE_TEST_SUITE_P(Dasharray, CanonicalTextTest,
@@ -164,6 +179,15 @@ INSTANTIATE_TEST_SUITE_P(Dasharray, CanonicalTextTest,
                                                   "10pt, 20%, 30pc, 40in"},
                                          TextCase{"stroke-dasharray", "1,2 3", "1, 2, 3"},
                                          TextCase{"stroke-dasharray", "None", "none"}));
+
+INSTANTIATE_TEST_SUITE_P(
+    Clip, CanonicalTextTest,
+    testing::Values(TextCase{"clip", "AUTO", "auto"},
+                    TextCase{"clip", "RECT(0, AUTO, 1.50PX, -2Em)", "rect(0px, auto, 1.5px, -2em)"},
+                    TextCase{"clip", "rect(1px 2px 3px 4px)", "rect(1px, 2px, 3px, 4px)"},
+                    TextCase{"clip", "rect( 1px,2px , 3px,4px )", "rect(1px, 2px, 3px, 4px)"},
+                    TextCase{"clip", "rect(calc(1px + 2px), 2px, calc(1px + 1em), 4px)",
+                             "rect(calc(3px), 2px, calc(1px + 1em), 4px)"}));
 
 INSTANTIATE_TEST_SUITE_P(
     ConstantMath, CanonicalTextTest,
@@ -221,6 +245,7 @@ TEST(PropertySerializationTest, UnreadableValueStaysAsWritten) {
   EXPECT_THAT(Canonical("fill", "rgb(1)"), Eq("rgb(1)"));
   EXPECT_THAT(Canonical("stop-color", "#12345"), Eq("#12345"));
   EXPECT_THAT(Canonical("paint-order", "fill fill"), Eq("fill fill"));
+  EXPECT_THAT(Canonical("clip", "inset(0)"), Eq("inset(0)"));
   EXPECT_THAT(Canonical("stroke-width", "calc(1px"), Eq("calc(1px)"));
   EXPECT_THAT(Canonical("stroke-width", "1e999px"), Eq("1e999px"));
   EXPECT_THAT(Canonical("stroke-width", "1e999"), Eq("1e999"));
