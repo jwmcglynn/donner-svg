@@ -5740,6 +5740,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// filter around it is not drawn.
   bool initializeClipEntry(const ResolvedClip& clip, ClipStackEntry& entry) {
     if (rejectedScopeDepth != 0) {
+      // INVARIANT: The pop of an invisible clip restores this count, so it must be the current one.
+      entry.refusalsBefore = cssMaskWorkBudget->refusals;
       pushClipEntry(std::move(entry));
       return false;
     }
@@ -10732,8 +10734,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   void resetForBeginFrame(const RenderViewport& nextViewport) {
-    // A frame that never reached endFrame submits nothing, and what it touched is retained or
-    // returned below; its entries' views go first, with the bind groups naming its clip masks.
+    // INVARIANT: The views of a frame that never reached endFrame go first, with the bind groups
+    // that name its clip masks. The frame submits nothing, and its textures are kept or returned
+    // below.
     if (frameRecordingOpen || frameRecordingAbandoned || frameArenaWriteFailed) {
       releaseAllRetainedViews();
     }
@@ -10753,9 +10756,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     encoder.reset();
     frameFinishedEncoders.clear();
     discardFrameGpuEncoder();
-    // An unfinished frame can leave pattern tiles, clips, open scopes, and pending releases
-    // behind. Retire them before resetting their budget. Unsubmitted work returns to the pool;
-    // resources whose submission is uncertain stay retained until device teardown.
+    // INVARIANT: What an unfinished frame left open is retired before its budget is reset. Textures
+    // of work that was not submitted return to the pool. If the submission is uncertain, they are
+    // kept until the device goes away.
     retireUnconsumedPatternTilesAtFrameEnd(OuterPatternState::kDrop);
     retireOpenFrameStacksAtBoundary(/*submitRecordedWork=*/false);
     if (frameRecordingAbandoned) {
@@ -10786,8 +10789,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     lastDrawSourceEntity = entt::null;
     pendingBatch.reset();
     beginFrameRetainedComposites();
-    // Nothing to give back after an endFrame. A frame that never reached one gives its loans back
-    // here.
+    // INVARIANT: A frame that never reached endFrame gives its loans back here.
     releaseFrameLoans();
     transientTextEncodes.clear();
   }
