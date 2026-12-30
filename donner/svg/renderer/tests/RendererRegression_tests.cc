@@ -22557,12 +22557,8 @@ TEST_F(RendererRegressionTests, MaskLayersWithATextOverTheCopyLimitHideTheConten
   }
 }
 
-/// On TinySkia, a group with opacity 0 that gets no surface draws nothing, so the mask is complete.
-/// Geode draws the content of such a group into the surface below, which is a loss.
+/// A group with opacity 0 shows nothing with or without a surface, so the mask is complete.
 TEST_F(RendererRegressionTests, MaskLayersIgnoreAnInvisibleGroupPastTheSurfaceLimit) {
-  if (ActiveRendererBackend() != RendererBackend::TinySkia) {
-    GTEST_SKIP() << "Geode hides the content";
-  }
   const auto draw = [](std::string_view group, std::string_view hostMask, ThreadingMode mode,
                        std::size_t maximumSurfaces) {
     SVGDocument document =
