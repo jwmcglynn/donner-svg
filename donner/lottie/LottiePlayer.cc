@@ -87,6 +87,11 @@ std::optional<Box2d> BuildCenteredBox(const Vector2d& center, const Vector2d& si
   return Box2d(topLeft, bottomRight);
 }
 
+Path ApplyShapeDirection(Path path, int direction) {
+  // SPEC: Lottie Animation Format (Shapes): direction 3 reverses contour winding.
+  return (direction == 3 && !path.empty()) ? path.reversed() : path;
+}
+
 Path BuildRectPath(const ShapeRect& rect) {
   const std::optional<Box2d> box =
       BuildCenteredBox(rect.position.initialValue(), rect.size.initialValue());
@@ -100,13 +105,15 @@ Path BuildRectPath(const ShapeRect& rect) {
   } else {
     builder.addRect(*box);
   }
-  return builder.build();
+  return ApplyShapeDirection(builder.build(), rect.direction);
 }
 
 Path BuildEllipsePath(const ShapeEllipse& ellipse) {
   const std::optional<Box2d> box =
       BuildCenteredBox(ellipse.position.initialValue(), ellipse.size.initialValue());
-  return box.has_value() ? PathBuilder().addEllipse(*box).build() : Path();
+  return box.has_value()
+             ? ApplyShapeDirection(PathBuilder().addEllipse(*box).build(), ellipse.direction)
+             : Path();
 }
 
 std::optional<std::size_t> ResolvePolyStarVertices(const ShapePolyStar& star, bool isStar,
@@ -124,6 +131,70 @@ std::optional<std::size_t> ResolvePolyStarVertices(const ShapePolyStar& star, bo
   return isStar ? pointCount * 2u : pointCount;
 }
 
+struct PolyStarVertex {
+  Vector2d point;
+  Vector2d tangent;
+  double handleLen = 0.0;
+};
+
+double SafeRoundnessFraction(double rawPercent) {
+  return std::isfinite(rawPercent) ? std::clamp(rawPercent / 100.0, -1.0, 1.0) : 0.0;
+}
+
+void AppendPolyStarEdge(PathBuilder& builder, const PolyStarVertex& prev,
+                        const PolyStarVertex& cur) {
+  if (prev.handleLen == 0.0 && cur.handleLen == 0.0) {
+    builder.lineTo(cur.point);
+    return;
+  }
+  const Vector2d c1 = prev.point + prev.tangent * prev.handleLen;
+  const Vector2d c2 = cur.point - cur.tangent * cur.handleLen;
+  if (IsFinitePoint(c1) && IsFinitePoint(c2)) {
+    builder.curveTo(c1, c2, cur.point);
+  } else {
+    builder.lineTo(cur.point);
+  }
+}
+
+std::vector<PolyStarVertex> BuildPolyStarVertices(const ShapePolyStar& star, bool isStar,
+                                                  std::size_t vertexCount, const Vector2d& center,
+                                                  double outerR, double innerR) {
+  const double outerRound = SafeRoundnessFraction(star.outerRoundness.initialValue());
+  const double innerRound = SafeRoundnessFraction(star.innerRoundness.initialValue());
+  const double magic = isStar ? 0.47829039 : 0.25;
+  const double startAngle = DegreesToRadians(star.rotationDeg.initialValue()) - (kPi * 0.5);
+  std::vector<PolyStarVertex> vertices;
+  vertices.reserve(vertexCount);
+  for (std::size_t i = 0; i < vertexCount; ++i) {
+    const double angle =
+        startAngle + (2.0 * kPi * static_cast<double>(i)) / static_cast<double>(vertexCount);
+    const bool isInner = isStar && (i % 2u == 1u);
+    const double radius = isInner ? innerR : outerR;
+    const Vector2d pt(center.x + std::cos(angle) * radius, center.y + std::sin(angle) * radius);
+    if (!IsFinitePoint(pt)) {
+      return {};
+    }
+    const double roundFrac = isInner ? innerRound : outerRound;
+    const double handleLen =
+        (2.0 * kPi * radius * roundFrac * magic) / static_cast<double>(vertexCount);
+    vertices.push_back(PolyStarVertex{pt, Vector2d(-std::sin(angle), std::cos(angle)), handleLen});
+  }
+  return vertices;
+}
+
+bool HasPolyStarRoundness(const ShapePolyStar& star, bool isStar) {
+  return SafeRoundnessFraction(star.outerRoundness.initialValue()) != 0.0 ||
+         (isStar && SafeRoundnessFraction(star.innerRoundness.initialValue()) != 0.0);
+}
+
+std::size_t SaturatingPathPointBudget(std::size_t maxVertices) {
+  constexpr std::size_t kMaxBudget = std::numeric_limits<std::size_t>::max();
+  if (maxVertices > (kMaxBudget - 1u) / 3u) {
+    return kMaxBudget;
+  }
+  return maxVertices * 3u + 1u;
+}
+
 Path BuildPolyStarPath(const ShapePolyStar& star, std::size_t maxVertices) {
   const bool isStar = (star.starType == 1);
   const std::optional<std::size_t> vertexCount = ResolvePolyStarVertices(star, isStar, maxVertices);
@@ -134,28 +205,23 @@ Path BuildPolyStarPath(const ShapePolyStar& star, std::size_t maxVertices) {
       !std::isfinite(innerR)) {
     return Path();
   }
-  const double startAngle = DegreesToRadians(star.rotationDeg.initialValue()) - (kPi * 0.5);
-  PathBuilder builder(maxVertices);
-  for (std::size_t i = 0; i < *vertexCount; ++i) {
-    const double angle =
-        startAngle + (2.0 * kPi * static_cast<double>(i)) / static_cast<double>(*vertexCount);
-    const double radius = (isStar && (i % 2u == 1u)) ? innerR : outerR;
-    const Vector2d pt(center.x + std::cos(angle) * radius, center.y + std::sin(angle) * radius);
-    if (!IsFinitePoint(pt)) {
-      return Path();
-    }
-    i == 0 ? builder.moveTo(pt) : builder.lineTo(pt);
+  const std::vector<PolyStarVertex> vertices =
+      BuildPolyStarVertices(star, isStar, *vertexCount, center, outerR, innerR);
+  if (vertices.empty()) {
+    return Path();
+  }
+  const bool hasCurve = HasPolyStarRoundness(star, isStar);
+  PathBuilder builder(hasCurve ? SaturatingPathPointBudget(*vertexCount) : maxVertices);
+  builder.moveTo(vertices.front().point);
+  for (std::size_t i = 1; i < vertices.size(); ++i) {
+    AppendPolyStarEdge(builder, vertices[i - 1u], vertices[i]);
+  }
+  if (hasCurve) {
+    AppendPolyStarEdge(builder, vertices.back(), vertices.front());
   }
   builder.closePath();
-  return builder.exceededMaximumPoints() ? Path() : builder.build();
-}
-
-std::size_t SaturatingPathPointBudget(std::size_t maxVertices) {
-  constexpr std::size_t kMaxBudget = std::numeric_limits<std::size_t>::max();
-  if (maxVertices > (kMaxBudget - 1u) / 3u) {
-    return kMaxBudget;
-  }
-  return maxVertices * 3u + 1u;
+  return builder.exceededMaximumPoints() ? Path()
+                                         : ApplyShapeDirection(builder.build(), star.direction);
 }
 
 bool AppendBezierSegment(PathBuilder& builder, const BezierShape& bezier, std::size_t i) {
@@ -199,7 +265,8 @@ Path BuildBezierPath(const ShapePath& shape, std::size_t maxVertices) {
   if (bezier.closed) {
     builder.closePath();
   }
-  return builder.exceededMaximumPoints() ? Path() : builder.build();
+  return builder.exceededMaximumPoints() ? Path()
+                                         : ApplyShapeDirection(builder.build(), shape.direction);
 }
 
 Path BuildCompoundPath(std::span<const Path> paths) {
@@ -356,24 +423,54 @@ void RenderShapeGroup(RenderContext& ctx, const ShapeGroup& group) {
 }
 
 bool TryCollectGeometry(const ShapeItem& item, std::size_t maxVertices,
-                        std::vector<Path>& collectedPaths) {
+                        const Transform2d& enclosingFromLocal, std::vector<Path>& collectedPaths) {
+  Path built;
   if (const auto* rect = std::get_if<ShapeRect>(&item)) {
-    collectedPaths.push_back(BuildRectPath(*rect));
-    return true;
+    built = BuildRectPath(*rect);
+  } else if (const auto* ellipse = std::get_if<ShapeEllipse>(&item)) {
+    built = BuildEllipsePath(*ellipse);
+  } else if (const auto* star = std::get_if<ShapePolyStar>(&item)) {
+    built = BuildPolyStarPath(*star, maxVertices);
+  } else if (const auto* path = std::get_if<ShapePath>(&item)) {
+    built = BuildBezierPath(*path, maxVertices);
+  } else {
+    return false;
   }
-  if (const auto* ellipse = std::get_if<ShapeEllipse>(&item)) {
-    collectedPaths.push_back(BuildEllipsePath(*ellipse));
-    return true;
+  if (!built.empty()) {
+    Path transformed = built.transformed(enclosingFromLocal);
+    const bool finite =
+        std::all_of(transformed.points().begin(), transformed.points().end(), IsFinitePoint);
+    if (finite) {
+      collectedPaths.push_back(std::move(transformed));
+    }
   }
-  if (const auto* star = std::get_if<ShapePolyStar>(&item)) {
-    collectedPaths.push_back(BuildPolyStarPath(*star, maxVertices));
-    return true;
+  return true;
+}
+
+void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group,
+                          const Transform2d& enclosingFromParent,
+                          std::vector<Path>& collectedPaths) {
+  if (group.hidden || ctx.limitHit) {
+    return;
   }
-  if (const auto* path = std::get_if<ShapePath>(&item)) {
-    collectedPaths.push_back(BuildBezierPath(*path, maxVertices));
-    return true;
+  const Transform2d enclosingFromGroup =
+      BuildParentFromLocalTransform(group.transform) * enclosingFromParent;
+  if (!IsFiniteTransform(enclosingFromGroup)) {
+    return;
   }
-  return false;
+  for (const ShapeItem& child : group.items) {
+    if (collectedPaths.size() >= ctx.maxEmittedPathPoints) {
+      ctx.limitHit = true;
+      return;
+    }
+    if (TryCollectGeometry(child, ctx.maxVerticesPerShape, enclosingFromGroup, collectedPaths)) {
+      continue;
+    }
+    if (const auto* subGroup = std::get_if<std::unique_ptr<ShapeGroup>>(&child);
+        subGroup != nullptr && *subGroup != nullptr) {
+      CollectGroupGeometry(ctx, **subGroup, enclosingFromGroup, collectedPaths);
+    }
+  }
 }
 
 const Path* GetOrBuildCompound(RenderContext& ctx, const std::vector<Path>& collectedPaths,
@@ -428,12 +525,13 @@ void EmitRenderEntries(RenderContext& ctx, const std::vector<ShapeItem>& items,
 }
 
 void RenderShapeItems(RenderContext& ctx, const std::vector<ShapeItem>& items) {
-  // SPEC: Lottie Animation Format (Shapes): paints apply only to preceding geometry in the group.
+  // SPEC: Lottie Animation Format (Shapes): paints apply to preceding shapes including subgroups.
   std::vector<Path> collectedPaths;
   std::vector<RenderEntry> entries;
-  for (std::size_t i = 0; i < items.size(); ++i) {
+  const Transform2d identity;
+  for (std::size_t i = 0; i < items.size() && !ctx.limitHit; ++i) {
     const ShapeItem& item = items[i];
-    if (TryCollectGeometry(item, ctx.maxVerticesPerShape, collectedPaths)) {
+    if (TryCollectGeometry(item, ctx.maxVerticesPerShape, identity, collectedPaths)) {
       continue;
     }
     if (std::holds_alternative<ShapeFill>(item)) {
@@ -443,6 +541,7 @@ void RenderShapeItems(RenderContext& ctx, const std::vector<ShapeItem>& items) {
     } else if (const auto* groupPtr = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
                groupPtr != nullptr && *groupPtr != nullptr) {
       entries.push_back(RenderEntry{RenderEntry::Kind::Group, i, 0u});
+      CollectGroupGeometry(ctx, **groupPtr, identity, collectedPaths);
     }
   }
   EmitRenderEntries(ctx, items, collectedPaths, entries);
@@ -637,9 +736,13 @@ bool Player::render(svg::RendererInterface& renderer, const Box2d& targetRect,
   renderer.pushTransform(
       preserveAspectRatio.elementContentFromViewBoxTransform(targetRect, compBounds));
 
+  // SPEC: Retain the final visible frame below the exclusive composition out-point when done.
+  const double renderFrame = (currentFrame_ >= data.outPoint && data.outPoint > data.inPoint)
+                                 ? std::nextafter(data.outPoint, data.inPoint)
+                                 : currentFrame_;
   // SPEC: Lottie Animation Format (Layers): layers draw back-to-front (index 0 is frontmost).
   for (auto it = data.layers.rbegin(); it != data.layers.rend() && !ctx.limitHit; ++it) {
-    if (!it->hidden && currentFrame_ >= it->inPoint && currentFrame_ < it->outPoint) {
+    if (!it->hidden && renderFrame >= it->inPoint && renderFrame < it->outPoint) {
       RenderLayer(ctx, data, *it);
     }
   }

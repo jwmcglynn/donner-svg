@@ -519,6 +519,10 @@ std::optional<LottieError> ParseStrokeItem(const JsonValue& item, std::vector<Sh
   return std::nullopt;
 }
 
+bool IsGeometryShapeType(std::string_view type) {
+  return type == "rc" || type == "el" || type == "sr" || type == "sh";
+}
+
 std::optional<LottieError> ParseSingleShapeItem(const JsonValue& item,
                                                 std::vector<ShapeItem>& outItems,
                                                 std::size_t groupDepth,
@@ -526,6 +530,10 @@ std::optional<LottieError> ParseSingleShapeItem(const JsonValue& item,
   const std::string type = ReadStringOr(item.find("ty"));
   if (type == "gr") {
     return ParseGroupItem(item, outItems, groupDepth, layerShapeCount, ctx);
+  }
+  // SPEC: Lottie Animation Format (Shapes): hidden geometry must not contribute to rendering.
+  if (IsGeometryShapeType(type) && ReadBoolOr(item.find("hd"), false)) {
+    return std::nullopt;
   }
   if (type == "rc") {
     return ParseRectItem(item, outItems, ctx);

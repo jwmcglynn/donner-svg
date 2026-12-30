@@ -376,5 +376,106 @@ TEST(LottieTest, ClampsHugePolyStarPointsAndHonorsDrawCallLimit) {
   EXPECT_EQ(renderer->consumeReadbackStats().count, 0);
 }
 
+TEST(LottieTest, AppliesEnclosingPaintsToChildGroupsSkipsHiddenAndRetainsFinalFrame) {
+  constexpr std::string_view kGroupPaintAndHidden = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"gr","it":[
+          {"ty":"rc","p":{"a":0,"k":[16,16]},"s":{"a":0,"k":[20,20]}},
+          {"ty":"rc","hd":true,"p":{"a":0,"k":[48,48]},"s":{"a":0,"k":[20,20]}},
+          {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}
+        ]},
+        {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}}
+      ]
+    }]
+  })";
+  Player player(RequireAnimation(kGroupPaintAndHidden));
+  player.setLoop(false);
+  player.setTimeSeconds(1.0);
+  EXPECT_TRUE(player.isFinishedAt(1.0));
+
+  std::unique_ptr<svg::RendererInterface> renderer = svg::CreateActiveRendererInstance();
+  ASSERT_THAT(renderer, NotNull());
+  static_cast<void>(renderer->consumeReadbackStats());
+  renderer->beginFrame({.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+  EXPECT_TRUE(player.render(*renderer, Box2d::WithSize(Vector2d(64.0, 64.0))));
+  renderer->endFrame();
+  EXPECT_EQ(renderer->consumeReadbackStats().count, 0);
+  const svg::RendererBitmap bmp = svg::SnapshotActiveFrame(*renderer);
+  static_cast<void>(renderer->consumeReadbackStats());
+  const std::size_t insideIdx = (16u * 64u + 16u) * 4u;
+  const std::size_t hiddenIdx = (48u * 64u + 48u) * 4u;
+  EXPECT_GT(bmp.pixels[insideIdx], 220);
+  EXPECT_EQ(bmp.pixels[hiddenIdx + 3u], 0);
+}
+
+TEST(LottieTest, HonorsOppositeShapeDirectionAndPolystarRoundness) {
+  constexpr std::string_view kNonZeroHole = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","d":1,"p":{"a":0,"k":[32,32]},"s":{"a":0,"k":[48,48]}},
+        {"ty":"rc","d":3,"p":{"a":0,"k":[32,32]},"s":{"a":0,"k":[24,24]}},
+        {"ty":"fl","r":1,"c":{"a":0,"k":[0,1,0,1]},"o":{"a":0,"k":100}}
+      ]
+    }]
+  })";
+  std::unique_ptr<svg::RendererInterface> renderer = svg::CreateActiveRendererInstance();
+  ASSERT_THAT(renderer, NotNull());
+  static_cast<void>(renderer->consumeReadbackStats());
+  renderer->beginFrame({.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+  EXPECT_TRUE(Player(RequireAnimation(kNonZeroHole))
+                  .render(*renderer, Box2d::WithSize(Vector2d(64.0, 64.0))));
+  renderer->endFrame();
+  EXPECT_EQ(renderer->consumeReadbackStats().count, 0);
+  const svg::RendererBitmap holeBmp = svg::SnapshotActiveFrame(*renderer);
+  static_cast<void>(renderer->consumeReadbackStats());
+  const std::size_t ringIdx = (12u * 64u + 32u) * 4u;
+  const std::size_t holeIdx = (32u * 64u + 32u) * 4u;
+  EXPECT_GT(holeBmp.pixels[ringIdx + 1u], 220);
+  EXPECT_EQ(holeBmp.pixels[holeIdx + 3u], 0);
+
+  constexpr std::string_view kRoundedStar = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[32,32]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"sr","sy":1,"pt":{"a":0,"k":5},"p":{"a":0,"k":[0,0]},"ir":{"a":0,"k":10},"or":{"a":0,"k":24},"is":{"a":0,"k":50},"os":{"a":0,"k":50}},
+        {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}}
+      ]
+    }]
+  })";
+  constexpr std::string_view kSharpStar = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[32,32]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"sr","sy":1,"pt":{"a":0,"k":5},"p":{"a":0,"k":[0,0]},"ir":{"a":0,"k":10},"or":{"a":0,"k":24}},
+        {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}}
+      ]
+    }]
+  })";
+  renderer->beginFrame({.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+  EXPECT_TRUE(Player(RequireAnimation(kRoundedStar))
+                  .render(*renderer, Box2d::WithSize(Vector2d(64.0, 64.0))));
+  renderer->endFrame();
+  const svg::RendererBitmap roundedBmp = svg::SnapshotActiveFrame(*renderer);
+  static_cast<void>(renderer->consumeReadbackStats());
+  renderer->beginFrame({.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+  EXPECT_TRUE(Player(RequireAnimation(kSharpStar))
+                  .render(*renderer, Box2d::WithSize(Vector2d(64.0, 64.0))));
+  renderer->endFrame();
+  const svg::RendererBitmap sharpBmp = svg::SnapshotActiveFrame(*renderer);
+  static_cast<void>(renderer->consumeReadbackStats());
+  EXPECT_NE(roundedBmp.pixels, sharpBmp.pixels);
+}
+
 }  // namespace
 }  // namespace donner::lottie
