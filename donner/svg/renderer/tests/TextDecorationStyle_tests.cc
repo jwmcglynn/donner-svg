@@ -674,5 +674,96 @@ TEST(TextUnderlineOffsetAndPosition, SidewaysLrUnderMapsToRightSide) {
       "underline_position_sideways_lr_under", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(TextUnderlineOffsetAndPosition, VerticalRightSwapsOverlineToOppositeSide) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='50' y='20' font-size='20' fill='red' "
+          "style='writing-mode:sideways-rl;text-decoration:underline overline;"
+          "text-decoration-thickness:2px;text-underline-position:right'>XX</text>"),
+      RenderDecorationScene("<g transform='matrix(0 1 -1 0 50 20)'>"
+                            "<rect x='0' y='-18' width='20' height='2' fill='red'/>"
+                            "<rect x='0' y='7' width='20' height='2' fill='red'/>"
+                            "<rect x='0' y='-2' width='1' height='2' fill='red'/>"
+                            "<rect x='10' y='-2' width='1' height='2' fill='red'/></g>"),
+      "vertical_right_swaps_overline", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextEmphasis, UnicodeCategoriesAndLigatureUnits) {
+  auto doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& engine = doc.registry().ctx().get<TextEngine>();
+  TextRun run;
+  run.font = doc.registry().ctx().get<FontManager>().defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::FilledDot, {}};
+  emp.color = css::RGBA::RGB(0, 0, 255);
+
+  // `・` (U+30FB) and `؟` (U+061F) are skipped; `＋` (U+FF0B), `％` (U+FF05), `＃` (U+FF03) kept.
+  const std::string_view unicodeText = "\xE3\x83\xBB\xD8\x9F\xEF\xBC\x8B\xEF\xBC\x85\xEF\xBC\x83";
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0},
+      {.glyphIndex = 3, .xPosition = 10, .yPosition = 40, .xAdvance = 10, .cluster = 3},
+      {.glyphIndex = 3, .xPosition = 20, .yPosition = 40, .xAdvance = 10, .cluster = 5},
+      {.glyphIndex = 3, .xPosition = 30, .yPosition = 40, .xAdvance = 10, .cluster = 8},
+      {.glyphIndex = 3, .xPosition = 40, .yPosition = 40, .xAdvance = 10, .cluster = 11},
+  };
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, emp, unicodeText, 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  EXPECT_THAT(marks, testing::SizeIs(3));
+
+  // One ligature glyph covering "fi" emits two marks (25% and 75% advance); "e\u0301" emits one.
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 20, .cluster = 0},
+      {.glyphIndex = 3, .xPosition = 20, .yPosition = 40, .xAdvance = 10, .cluster = 2},
+  };
+  EmitTextEmphasisPaths(run, emp, "fie\xCC\x81", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(3));
+  const auto centerX = [](const Path& mark) {
+    const Box2d b = mark.bounds();
+    return (b.topLeft.x + b.bottomRight.x) * 0.5;
+  };
+  EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(5.0, 0.5));
+  EXPECT_THAT(centerX(marks[1]), testing::DoubleNear(15.0, 0.5));
+  EXPECT_THAT(centerX(marks[2]), testing::DoubleNear(25.0, 0.5));
+}
+
+TEST(TextEmphasis, PaintsBeneathLineThrough) {
+  const RendererBitmap bitmap = RenderDecorationScene(
+      "<text x='10' y='40' font-size='20' fill='red' style='text-decoration:line-through;"
+      "text-decoration-thickness:80px;text-emphasis:filled dot blue'>XX</text>");
+  // At the center of the over-positioned emphasis dot, red line-through must cover blue emphasis.
+  const RendererBitmap strikeOnly = RenderDecorationScene(
+      "<text x='10' y='40' font-size='20' fill='red' style='text-decoration:line-through;"
+      "text-decoration-thickness:80px'>XX</text>");
+  editor::tests::CompareBitmapToBitmap(bitmap, strikeOnly, "emphasis_beneath_line_through",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, TransparentFillStillCastsOpaqueShadow) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='rgba(255,0,0,0)' "
+                            "style='text-shadow:4px 5px 0 blue'>XX</text>"),
+      RenderDecorationScene("<rect x='14' y='43' width='1' height='2' fill='blue'/>"
+                            "<rect x='24' y='43' width='1' height='2' fill='blue'/>"),
+      "text_shadow_transparent_fill", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, ResolvesLineHeightUnitAgainstElementMetrics) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='20' font-size='20' fill='red' "
+                            "style='line-height:50px;text-shadow:1lh 0 0 blue'>X"
+                            "<tspan style='line-height:100px'>X</tspan></text>"),
+      RenderDecorationScene("<rect x='60' y='18' width='1' height='2' fill='blue'/>"
+                            "<rect x='70' y='18' width='1' height='2' fill='blue'/>"
+                            "<rect x='10' y='18' width='1' height='2' fill='red'/>"
+                            "<rect x='20' y='18' width='1' height='2' fill='red'/>"),
+      "text_shadow_lh_unit", editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

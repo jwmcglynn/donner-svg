@@ -3671,6 +3671,17 @@ bool HasFontMetricMaskLengths(const PropertyRegistry& properties) {
   return false;
 }
 
+bool HasFontMetricTextShadows(const PropertyRegistry& properties) {
+  const auto* shadows = properties.textShadow.getStoredValue();
+  if (!shadows) {
+    return false;
+  }
+  return std::any_of(shadows->begin(), shadows->end(), [](const TextShadow& shadow) {
+    return shadow.offsetX.usesFontMetricUnit() || shadow.offsetY.usesFontMetricUnit() ||
+           shadow.blurRadius.usesFontMetricUnit();
+  });
+}
+
 bool HasFontMetricInheritedLengths(const PropertyRegistry& properties) {
   const auto hasMetric = [](const auto& prop) {
     const Lengthd* stored = prop.getStoredValue();
@@ -3687,7 +3698,7 @@ bool HasFontMetricInheritedLengths(const PropertyRegistry& properties) {
       return true;
     }
   }
-  return HasFontMetricMaskLengths(properties);
+  return HasFontMetricMaskLengths(properties) || HasFontMetricTextShadows(properties);
 }
 
 Lengthd ResolveFontMetricLength(const Lengthd& length, const FontMetrics& metrics) {
@@ -3755,6 +3766,17 @@ void ResolveFontMetricMaskLengths(PropertyRegistry& properties, const FontMetric
   }
 }
 
+void ResolveFontMetricTextShadows(PropertyRegistry& properties, const FontMetrics& metrics) {
+  if (!properties.textShadow.value.has_value()) {
+    return;
+  }
+  for (TextShadow& shadow : *properties.textShadow.value) {
+    shadow.offsetX = ResolveFontMetricLength(shadow.offsetX, metrics);
+    shadow.offsetY = ResolveFontMetricLength(shadow.offsetY, metrics);
+    shadow.blurRadius = ResolveFontMetricLength(shadow.blurRadius, metrics);
+  }
+}
+
 void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontMetrics& metrics) {
   const auto resolveProp = [&](auto& prop) {
     if (const Lengthd* stored = prop.getStoredValue(); stored && stored->usesFontMetricUnit()) {
@@ -3772,6 +3794,7 @@ void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontM
     }
   }
   ResolveFontMetricMaskLengths(properties, metrics);
+  ResolveFontMetricTextShadows(properties, metrics);
 }
 
 bool HasFontRelativeOrMathUnit(const Lengthd& length) {

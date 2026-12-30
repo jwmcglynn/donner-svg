@@ -190,6 +190,7 @@ public:
   void popClip() override;
   void pushIsolatedLayer(double opacity, MixBlendMode blendMode) override;
   void popIsolatedLayer() override;
+  [[nodiscard]] bool supportsFilterLayers() const override;
   void pushFilterLayer(const components::FilterGraph& filterGraph,
                        const std::optional<Box2d>& filterRegion) override;
   void popFilterLayer() override;

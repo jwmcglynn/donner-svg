@@ -1380,5 +1380,15 @@ TEST(RendererSnapshotTests, SnapshotFilterPayloadBudgetFailsClosedWhenExceeded) 
   snapshot.replay(renderer);
 }
 
+TEST(RendererSnapshotTests, SupportsFilterLayersMatchesFilterRecording) {
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  RenderSnapshotRecorder recorder(snapshot, renderer);
+  components::FilterGraph filterGraph;
+  recorder.pushFilterLayer(filterGraph, std::nullopt);
+  recorder.popFilterLayer();
+  EXPECT_EQ(recorder.supportsFilterLayers(), snapshot.commandCount() == 2u);
+}
+
 }  // namespace
 }  // namespace donner::svg

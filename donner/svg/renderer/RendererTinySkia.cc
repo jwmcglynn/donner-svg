@@ -3171,6 +3171,31 @@ void RendererTinySkia::populateFilterPaintInputs(SurfaceFrame& frame,
 
 #endif  // DONNER_FILTERS_ENABLED
 
+#ifdef DONNER_FILTERS_ENABLED
+namespace {
+
+bool RejectFilterLayerIfLocalRasterRequired(
+    bool localRasterRequiredForBudget, bool capturedLocally,
+    components::FilterExecutionBudget::Reservation& reservation,
+    components::FilterExecutionBudget& filterBudget, RendererCssMaskWorkBudget& maskBudget) {
+  if (!localRasterRequiredForBudget && !capturedLocally) {
+    return false;
+  }
+  // INVARIANT: There is no device capture to fall back to if the filter needed or captured a
+  // local raster.
+  filterBudget.reject();
+  maskBudget.recordRefusal();
+  filterBudget.release(reservation);
+  return true;
+}
+
+bool ShouldRestoreFilterCaptureTransform(bool capturedLocally, int offsetX, int offsetY) {
+  return capturedLocally || offsetX != 0 || offsetY != 0;
+}
+
+}  // namespace
+#endif  // DONNER_FILTERS_ENABLED
+
 void RendererTinySkia::popFilterLayer() {
 #ifdef DONNER_FILTERS_ENABLED
   if (!layerBackdropDepths_.empty()) {
@@ -3182,9 +3207,7 @@ void RendererTinySkia::popFilterLayer() {
   const bool layerAccepted = filterLayerStack_.back();
   filterLayerStack_.pop_back();
   if (!layerAccepted) {
-    if (rejectedFilterDepth_ != 0) {
-      --rejectedFilterDepth_;
-    }
+    rejectedFilterDepth_ -= static_cast<std::size_t>(rejectedFilterDepth_ != 0);
     return;
   }
   if (surfaceStack_.empty() || surfaceStack_.back().kind != SurfaceKind::FilterLayer) {
@@ -3202,7 +3225,8 @@ void RendererTinySkia::popFilterLayer() {
   clipEpoch_ = frame.savedClipEpoch;
   clipEpochStack_ = std::move(frame.savedClipEpochStack);
 
-  if (frame.capturedLocally || frame.filterBufferOffsetX != 0 || frame.filterBufferOffsetY != 0) {
+  if (ShouldRestoreFilterCaptureTransform(frame.capturedLocally, frame.filterBufferOffsetX,
+                                          frame.filterBufferOffsetY)) {
     deviceFromLocalTransform_ = deviceFromLocalTransform_ * frame.captureFromParent.inverse();
   }
 
@@ -3210,12 +3234,9 @@ void RendererTinySkia::popFilterLayer() {
     filterExecutionBudget_->release(frame.filterReservation);
     return;
   }
-  if (frame.localRasterRequiredForBudget || frame.capturedLocally) {
-    // INVARIANT: There is no device capture to fall back to if the filter needed or captured a
-    // local raster.
-    filterExecutionBudget_->reject();
-    cssMaskWorkBudget_->recordRefusal();
-    filterExecutionBudget_->release(frame.filterReservation);
+  if (RejectFilterLayerIfLocalRasterRequired(frame.localRasterRequiredForBudget,
+                                             frame.capturedLocally, frame.filterReservation,
+                                             *filterExecutionBudget_, *cssMaskWorkBudget_)) {
     return;
   }
   compositeDeviceFilter(frame);
@@ -4281,11 +4302,64 @@ void ResetTinyStagedPatterns(bool retain, auto& fillPaint, auto& strokePaint, au
   }
 }
 
+void ApplyTinyShadowCoveragePaints(
+    bool drawAsShadowCoverage, const PaintParams& paintState,
+    const components::ComputedTextComponent& text, std::size_t runIndex, double elementStrokeWidth,
+    double spanOpacity, const std::function<tiny_skia::Paint(const css::RGBA&)>& makeSolidPaint,
+    std::optional<tiny_skia::Paint>& spanFillPaint,
+    std::optional<tiny_skia::Paint>& spanStrokePaint) {
+  if (!drawAsShadowCoverage) {
+    spanFillPaint = PaintIfVisible(std::move(spanFillPaint),
+                                   TextRunFillCanLeaveMark(paintState, text, runIndex));
+    spanStrokePaint = PaintIfVisible(std::move(spanStrokePaint),
+                                     TextRunStrokeCanLeaveMark(paintState, text, runIndex));
+    return;
+  }
+  const tiny_skia::Paint coverage =
+      makeSolidPaint(css::Color(css::RGBA::RGB(0, 0, 0))
+                         .resolve(paintState.currentColor, NarrowToFloat(spanOpacity)));
+  const bool hasSpan = runIndex < text.spans.size();
+  const components::ResolvedPaintServer& fillServer = hasSpan && text.spans[runIndex].ownsFill()
+                                                          ? text.spans[runIndex].resolvedFill
+                                                          : paintState.fill;
+  spanFillPaint = std::holds_alternative<PaintServer::None>(fillServer)
+                      ? std::nullopt
+                      : std::optional<tiny_skia::Paint>(coverage);
+  const components::ResolvedPaintServer& strokeServer =
+      hasSpan ? text.spans[runIndex].resolvedStroke : paintState.stroke;
+  const double strokeWidth = hasSpan ? text.spans[runIndex].strokeWidth : elementStrokeWidth;
+  spanStrokePaint = strokeWidth > 0.0 && !std::holds_alternative<PaintServer::None>(strokeServer)
+                        ? std::optional<tiny_skia::Paint>(coverage)
+                        : std::nullopt;
+}
+
+void ApplyTinyShadowCoverageToDecoration(
+    bool drawAsShadowCoverage, bool hasSpanDecorations,
+    const components::TextDecorationOrigin& decoration, double spanOpacity, css::RGBA currentColor,
+    const std::function<tiny_skia::Paint(const css::RGBA&)>& makeSolidPaint,
+    std::optional<tiny_skia::Paint>& decoFillPaint,
+    std::optional<tiny_skia::Paint>& decoStrokePaint) {
+  if (!drawAsShadowCoverage) {
+    return;
+  }
+  const tiny_skia::Paint coverage = makeSolidPaint(
+      css::Color(css::RGBA::RGB(0, 0, 0)).resolve(currentColor, NarrowToFloat(spanOpacity)));
+  if (hasSpanDecorations) {
+    decoFillPaint = std::holds_alternative<PaintServer::None>(decoration.fill)
+                        ? std::nullopt
+                        : std::optional<tiny_skia::Paint>(coverage);
+  }
+  decoStrokePaint =
+      decoration.strokeWidth > 0.0 && !std::holds_alternative<PaintServer::None>(decoration.stroke)
+          ? std::optional<tiny_skia::Paint>(coverage)
+          : std::nullopt;
+}
+
 void DrawTinyTextEmphasis(const TextRun& run,
                           std::span<const components::ComputedTextComponent::TextSpan> spans,
                           std::size_t runIndex, float spanFontSizePx, TextEngine& textEngine,
                           const Transform2d& deviceFromLocalTransform, const tiny_skia::Mask* mask,
-                          css::RGBA currentColor,
+                          css::RGBA currentColor, bool drawAsShadowCoverage,
                           const std::function<tiny_skia::Paint(const css::RGBA&)>& makeSolidPaint,
                           const std::function<tiny_skia::Path(const Path&)>& toTinyPath,
                           tiny_skia::MutablePixmapView& pixmapView,
@@ -4300,7 +4374,9 @@ void DrawTinyTextEmphasis(const TextRun& run,
   }
   const auto& emphasis = *span.emphasis;
   const css::RGBA emphasisRgba =
-      css::Color(emphasis.color).resolve(currentColor, NarrowToFloat(span.opacity));
+      drawAsShadowCoverage
+          ? css::Color(css::RGBA::RGB(0, 0, 0)).resolve(currentColor, NarrowToFloat(span.opacity))
+          : css::Color(emphasis.color).resolve(currentColor, NarrowToFloat(span.opacity));
   if (emphasisRgba.a == 0) {
     return;
   }
@@ -4454,10 +4530,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
         spanStrokePaint.reset();
       }
     }
-    spanFillPaint =
-        PaintIfVisible(std::move(spanFillPaint), TextRunFillCanLeaveMark(paint_, text, runIndex));
-    spanStrokePaint = PaintIfVisible(std::move(spanStrokePaint),
-                                     TextRunStrokeCanLeaveMark(paint_, text, runIndex));
+    ApplyTinyShadowCoveragePaints(params.drawAsShadowCoverage, paint_, text, runIndex,
+                                  params.strokeParams.strokeWidth, spanOpacity, makeSolidPaint,
+                                  spanFillPaint, spanStrokePaint);
     runPaintLosses.end();
 
     // SPEC: CSS Text Decoration 3 sections 2 and 5.1 (Painting Order of Text Decorations), adopted
@@ -4479,12 +4554,15 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
                                : std::span<const components::TextDecorationOrigin>(&fallback, 1);
       ForEachEmittingOrigin(
           origins, emittedLines, [&](const components::TextDecorationOrigin& decoration) {
-            const std::optional<tiny_skia::Paint> decoFillPaint =
+            std::optional<tiny_skia::Paint> decoFillPaint =
                 span.decorations ? resolveTextDecorationPaint(decoration, /*forStroke=*/false,
                                                               span.opacity, textBounds)
                                  : spanFillPaint;
-            const std::optional<tiny_skia::Paint> decoStrokePaint = resolveTextDecorationPaint(
+            std::optional<tiny_skia::Paint> decoStrokePaint = resolveTextDecorationPaint(
                 decoration, /*forStroke=*/true, span.opacity, textBounds);
+            ApplyTinyShadowCoverageToDecoration(
+                params.drawAsShadowCoverage, static_cast<bool>(span.decorations), decoration,
+                span.opacity, paint_.currentColor, makeSolidPaint, decoFillPaint, decoStrokePaint);
 
             auto drawDecoPath = [&](const Path& path) {
               const tiny_skia::Path tinyPath = toTinyPath(path);
@@ -4616,12 +4694,13 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       }
     }
 
-    drawDecorations(TextDecoration::LineThrough);
-
+    // SPEC: CSS Text Decoration 3 section 5.1 paints emphasis marks beneath line-throughs.
     DrawTinyTextEmphasis(
         run, text.spans, runIndex, spanFontSizePx, textEngine, deviceFromLocalTransform_, mask,
-        paint_.currentColor, makeSolidPaint, [](const Path& p) { return toTinyPath(p); },
-        pixmapView, decorationWorkRemaining, *textMaterializationBudget_);
+        paint_.currentColor, params.drawAsShadowCoverage, makeSolidPaint,
+        [](const Path& p) { return toTinyPath(p); }, pixmapView, decorationWorkRemaining,
+        *textMaterializationBudget_);
+    drawDecorations(TextDecoration::LineThrough);
   }
 
   // INVARIANT: A staged pattern belongs to one draw unless a shadow pass keeps it for the

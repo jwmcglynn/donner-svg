@@ -2211,7 +2211,8 @@ void ResolveSpanTextShadows(const PropertyRegistry& properties, const Box2d& vie
     return;
   }
   const double usedFontSize = properties.fontSize.get().value().value;
-  const FontMetrics shadowMetrics = FontMetrics::DefaultsWithFontSize(usedFontSize);
+  const FontMetrics shadowMetrics =
+      span.fontMetrics ? *span.fontMetrics : FontMetrics::DefaultsWithFontSize(usedFontSize);
   auto resolvedShadows = std::make_shared<std::vector<components::ResolvedTextShadow>>();
   resolvedShadows->reserve(declaredShadows.size());
   for (const TextShadow& shadow : declaredShadows) {
@@ -4544,6 +4545,7 @@ void EmitShadowGroup(RendererInterface& renderer, Registry& registry,
   // INVARIANT: Shadow passes must not claim or trim the foreground text root's persistent cache.
   shadowParams.textRootEntity = entt::null;
   shadowParams.retainStagedPatterns = true;
+  shadowParams.drawAsShadowCoverage = true;
   if (group.spanIndices.size() != text.spans.size()) {
     mask.assign(text.spans.size(), 0);
     for (const std::size_t index : group.spanIndices) {

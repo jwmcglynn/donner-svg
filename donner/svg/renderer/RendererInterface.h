@@ -1482,6 +1482,9 @@ struct TextParams {
   /// When true, staged element and span pattern paints remain intact after this draw so a later
   /// draw pass of the same text element (such as a foreground pass after shadows) can reuse them.
   bool retainStagedPatterns = false;
+  /// When true, paint active fill, stroke, decoration, and emphasis geometry as opaque black
+  /// coverage (preserving span opacity) so `text-shadow` ignores foreground paint alpha.
+  bool drawAsShadowCoverage = false;
 };
 
 /**

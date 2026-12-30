@@ -1311,6 +1311,10 @@ bool RenderSnapshotRecorder::reserveCapturedFilterPayload(
   return true;
 }
 
+bool RenderSnapshotRecorder::supportsFilterLayers() const {
+  return renderer_detail::SnapshotsRecordFilters();
+}
+
 void RenderSnapshotRecorder::pushFilterLayer(const components::FilterGraph& filterGraph,
                                              const std::optional<Box2d>& filterRegion) {
   if (!renderer_detail::SnapshotsRecordFilters() || !reserveCapturedFilterPayload(filterGraph)) {
