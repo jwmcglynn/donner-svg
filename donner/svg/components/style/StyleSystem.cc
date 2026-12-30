@@ -663,6 +663,29 @@ void ApplyUserAgentRootColor(const Registry& registry, Entity treeEntity,
   }
 }
 
+/// Replaces the system colors that an element declares by their color in its color scheme.
+/// @param parent Style that the element inherits from, or null for the root.
+/// @return The used color scheme of the element.
+css::ColorScheme ResolveElementSystemColors(const Registry& registry,
+                                            const ComputedStyleComponent* parent,
+                                            PropertyRegistry& properties) {
+  const PropertyRegistry* parentProperties = parent ? parent->properties() : nullptr;
+  if (parentProperties) {
+    properties.colorScheme.inherit(parentProperties->colorScheme);
+  }
+  const css::ColorScheme scheme = StyleSystem::usedColorScheme(registry, properties);
+  // SPEC: CSS Color 4, section 3.2: the initial value of `color` is `CanvasText`. The initial value
+  // of the property is its light color, so only a dark color scheme needs a value here.
+  const PropertyState colorState = properties.color.state;
+  const bool isInitial = colorState == PropertyState::ExplicitInitial ||
+                         (!parentProperties && colorState != PropertyState::Set);
+  if (isInitial && scheme == css::ColorScheme::Dark) {
+    properties.color.substitute(css::Color(css::SystemColor::CanvasText));
+  }
+  properties.resolveSystemColors(scheme);
+  return scheme;
+}
+
 bool ExternalPaintOrigin(PropertyState local, bool root, const ComputedStyleComponent* parent,
                          bool stroke, bool allowPaint) {
   if (!allowPaint || !InheritsExternalPaint(local)) {
@@ -2898,6 +2921,8 @@ bool HasBoundedStagedValue(const std::optional<T>& value) {
     return !value->value.hasMathExpr();
   } else if constexpr (std::is_same_v<T, StrokeDasharray>) {
     return std::ranges::none_of(*value, [](const Lengthd& item) { return item.hasMathExpr(); });
+  } else if constexpr (std::is_same_v<T, SupportedColorSchemes>) {
+    return value->names == nullptr;
   } else {
     return std::is_trivially_copyable_v<T>;
   }
@@ -4252,6 +4277,17 @@ bool StyleSystem::beginComputeProperties(const Registry& registry, Entity entity
   return true;
 }
 
+css::ColorScheme StyleSystem::usedColorScheme(const Registry& registry,
+                                              const PropertyRegistry& style) {
+  const SupportedColorSchemes* schemes = style.colorScheme.getStoredValue();
+  if (!schemes) {
+    return css::ColorScheme::Light;
+  }
+  const auto* document = registry.ctx().find<SVGDocumentContext>();
+  return schemes->usedScheme(document ? document->mediaSettings.colorScheme
+                                      : css::ColorScheme::Light);
+}
+
 void StyleSystem::finishComputeProperties(const Registry& registry, PendingStyleFrame& frame,
                                           CascadePass& pass, ParseWarningSink& early,
                                           ParseWarningSink& late, SerialCascade* serial,
@@ -4288,9 +4324,11 @@ void StyleSystem::finishComputeProperties(const Registry& registry, PendingStyle
       registry, animationBudget, dataEntity, cacheState.parentStyle, properties, styleBudget, late);
   ApplySymbolInstanceDisplay(handle, dataEntity, properties);
   properties.resolveElementColors(late);
+  const css::ColorScheme colorScheme =
+      ResolveElementSystemColors(registry, cacheState.parentStyle, properties);
   const bool inheritPaint = CanInheritPaint(registry, parent, occurrence);
   ApplyPaintAnimationStyles(registry, animationBudget, dataEntity, cacheState.parentStyle,
-                            inheritPaint, properties);
+                            inheritPaint, colorScheme, properties);
   const PropertyState fillState = properties.fill.state;
   const PropertyState strokeState = properties.stroke.state;
 
@@ -5635,6 +5673,19 @@ void CopyAllowedPseudoProperty(const Prop& src, const Prop& base, Prop& dst, boo
   anySet = anySet || resolved.isSpecified();
 }
 
+/// Replaces the system colors of a pseudo-element by their color in the color scheme of its
+/// element. `color-scheme` itself does not apply to `::first-line` and `::first-letter`.
+/// @param source Declarations of the pseudo-element.
+/// @param base Computed style that the pseudo-element inherits from.
+/// @param filtered Values that apply to the pseudo-element.
+void ResolvePseudoSystemColors(const Registry& registry, const PropertyRegistry& source,
+                               const PropertyRegistry& base, PropertyRegistry& filtered) {
+  if (source.color.state == PropertyState::ExplicitInitial && filtered.color.isSpecified()) {
+    filtered.color.value = css::Color(css::SystemColor::CanvasText);
+  }
+  filtered.resolveSystemColors(StyleSystem::usedColorScheme(registry, base));
+}
+
 PropertyRegistry BuildEffectivePseudoFontProperties(const PropertyRegistry& base,
                                                     const PropertyRegistry& filtered) {
   PropertyRegistry effective = base;
@@ -5987,6 +6038,7 @@ std::shared_ptr<const PropertyRegistry> FilterAllowedTextPseudoProperties(
     *outRawFiltered = MakeRetainedPseudoProperties(styleBudget, std::move(preVarRaw));
   }
   if (anySet) {
+    ResolvePseudoSystemColors(registry, raw, base, filtered);
     ResolvePseudoRelativeFontProperties(registry, entity, base, filtered);
   }
   return MakeRetainedPseudoProperties(styleBudget, std::move(filtered));
@@ -6935,6 +6987,7 @@ void ApplyRawPseudoLayerToOccurrence(
   if (!anySet) {
     return;
   }
+  ResolvePseudoSystemColors(registry, activeLayer, resolveBase, filtered);
   if (needsFontContext) {
     ResolvePseudoRelativeFontProperties(registry, resolveEntity, resolveBase, filtered,
                                         metricsResolver);
