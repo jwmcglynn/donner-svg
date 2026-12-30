@@ -69,7 +69,12 @@ constexpr std::array kRootMembers = {
     Property<&GetAnimatedLength<Attribute::RootWidth>>("width"),
     Property<&GetAnimatedLength<Attribute::RootHeight>>("height"),
     Property<&GetViewBox>("viewBox"),
+    Method<&CheckEnclosure, 2>("checkEnclosure"),
+    Method<&CheckIntersection, 2>("checkIntersection"),
     Method<&CreateSvgPoint, 0>("createSVGPoint"),
+    Method<&CreateSvgRect, 0>("createSVGRect"),
+    Method<&GetEnclosureList, 2>("getEnclosureList"),
+    Method<&GetIntersectionList, 2>("getIntersectionList"),
 };
 
 constexpr std::array kRegionMembers = {

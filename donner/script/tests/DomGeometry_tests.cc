@@ -321,5 +321,59 @@ TEST_F(DomGeometryTest, GeometryElementMethodsAndSvgCreatePoint) {
               Eq("TypeError"));
 }
 
+TEST_F(DomGeometryTest, SvgRectQueriesAndCreateSvgRect) {
+  ParseWarningSink warnings;
+  ParseResult<svg::SVGDocument> parsed = svg::parser::SVGParser::ParseSVG(
+      R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+              <g id="grp">
+                <rect id="inside" x="10" y="10" width="20" height="20" fill="black"/>
+              </g>
+              <rect id="overlap" x="40" y="10" width="30" height="20" fill="black"/>
+              <rect id="outside" x="120" y="120" width="20" height="20" fill="black"/>
+            </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  document = std::move(parsed).result();
+  bindings = DomBindings::Create(*document, TestOptions());
+  ASSERT_THAT(bindings, testing::NotNull());
+
+  EXPECT_THAT(run("function errorName(f) { try { f(); return 'ok'; } catch (e) { return e.name; }"
+                  " }"),
+              Eq(std::nullopt));
+  EXPECT_THAT(evaluate("(() => { const r = document.getElementById('root').createSVGRect(); "
+                       "r.x = 5; return [r instanceof DOMRect, r instanceof SVGRect, "
+                       "r.x, r.y, r.width, r.height].join(','); })()"),
+              Eq("true,true,5,0,0,0"));
+  EXPECT_THAT(evaluate("(() => { const root = document.getElementById('root'); "
+                       "const box = root.createSVGRect(); "
+                       "box.x = 0; box.y = 0; box.width = 50; box.height = 50; "
+                       "const hit = root.getIntersectionList(box, null).map(e => e.id).join(','); "
+                       "const scoped = root.getIntersectionList(box, "
+                       "document.getElementById('grp')).map(e => e.id).join(','); "
+                       "const enc = root.getEnclosureList(box, null).map(e => e.id).join(','); "
+                       "return [hit, scoped, enc].join('|'); })()"),
+              Eq("inside,overlap|inside|inside"));
+  EXPECT_THAT(evaluate("(() => { const root = document.getElementById('root'); "
+                       "const box = new SVGRect(0, 0, 50, 50); "
+                       "return [root.checkIntersection(document.getElementById('overlap'), box), "
+                       "root.checkEnclosure(document.getElementById('overlap'), box), "
+                       "root.checkEnclosure(document.getElementById('inside'), box), "
+                       "root.checkIntersection(document.getElementById('outside'), box)]"
+                       ".join(','); })()"),
+              Eq("true,false,true,false"));
+  EXPECT_THAT(evaluate("errorName(() => document.getElementById('root').checkIntersection("
+                       "null, new SVGRect(0, 0, 10, 10)))"),
+              Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.getElementById('root').checkEnclosure("
+                       "null, new SVGRect(0, 0, 10, 10)))"),
+              Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.getElementById('root').getIntersectionList("
+                       "null, null))"),
+              Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.getElementById('root').createSVGRect.call("
+                       "document.getElementById('grp')))"),
+              Eq("TypeError"));
+}
+
 }  // namespace
 }  // namespace donner::script
