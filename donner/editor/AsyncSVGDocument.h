@@ -9,16 +9,16 @@
 /// The editor now renders on a dedicated `RenderWorker` thread. The worker
 /// shares the live document registry under ConcurrentDom access guards, while
 /// frame-version and document-generation counters let the UI discard stale
-/// results and preserve valid compositor state across structural reparses.
+/// results.
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -27,13 +27,17 @@
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
+#include "donner/base/Utils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLParser.h"
-#include "donner/base/xml/XMLSourceStore.h"
 #include "donner/editor/CommandQueue.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
+
+/// All changes that one command made in the source pane's text, in the order in which it made them.
+using SourceDeltasOfCommand = std::vector<svg::source::SourceByteDelta>;
 
 /// Wraps an `svg::SVGDocument` and the editor's per-frame command queue.
 ///
@@ -50,7 +54,6 @@ public:
     /// resources; any other edit invalidates that immutable guide cache.
     bool onlyTransformCommands = false;
     bool replacedDocument = false;
-    bool preserveUndoOnReparse = false;
     /// A failed replacement batch restored its exact pre-command source.
     bool rolledBackReplacementBatch = false;
     /// A prior command in this flush still changed source before that rollback.
@@ -64,7 +67,20 @@ public:
     /// Why a `PasteShapes` command was refused; empty when none was. Set even when the flush
     /// applied nothing.
     std::string pasteError;
-    std::vector<xml::XMLSourceDelta> sourceDeltas;
+    /// Changes of the source, in the order in which they were made.
+    std::vector<svg::source::SourceByteDelta> sourceDeltas;
+    /// Pane-space forward byte changes emitted by undo-recording commands in this flush.
+    std::vector<UndoTextChange> undoChanges;
+    /// Selection opening-tag pane offsets to restore when an `ApplyUndoStep` command ran.
+    std::optional<std::vector<std::size_t>> undoSelectionAfter;
+    /// Source-pane cursor byte offset to restore when an `ApplyUndoStep` command ran.
+    std::optional<std::size_t> undoCursorAfter;
+    /// True when the source pane should mirror `paneText()` directly (e.g. after undo/redo).
+    bool forceWholeSourceMirror = false;
+    /// True when an `ApplyUndoStep` command ran during this flush.
+    bool appliedUndoStep = false;
+    /// True when an `ApplyUndoStep` command failed `oldBytes` verification or was refused.
+    bool undoStepFailed = false;
   };
 
   AsyncSVGDocument();
@@ -75,57 +91,75 @@ public:
   AsyncSVGDocument(AsyncSVGDocument&&) = delete;
   AsyncSVGDocument& operator=(AsyncSVGDocument&&) = delete;
 
-  /// Replace the inner document. Clears any pending commands - they would
-  /// reference now-invalid entities. Bumps the frame version.
+  /// Replace the inner document by attaching a \ref svg::source::SourceView.
+  /// Clears any pending commands - they would reference now-invalid entities.
+  /// Bumps the frame version.
   void setDocument(svg::SVGDocument document);
 
-  /// Whether this document was loaded or fully reparsed with the editor's established policy.
-  [[nodiscard]] bool usesEditorParserForSourceRecovery() const;
-
-  /// Current source-pane recovery identity, available only while the original policy is intact.
-  [[nodiscard]] std::optional<EditorCommand::SourceRecoveryState> sourceRecoveryState() const;
-
-  /// Outcome of `setDocumentMaybeStructural`. `FullReplace` means the new
-  /// doc differs structurally from the current one (or there was no
-  /// current one) and every consumer of the old entity space must treat
-  /// their state as invalid - identical to `setDocument`'s contract.
-  /// `Structural` means the new doc has the same XML shape and element
-  /// ids, and the entity remap carried via the next `RenderRequest`
-  /// lets downstream consumers (the compositor) preserve their caches.
-  enum class ReplaceKind : uint8_t { FullReplace, Structural };
-
-  /// Like `setDocument`, but builds a structural entity remap against
-  /// the current document first. If the remap is non-empty (trees match
-  /// by tag name + id at every step), the replacement is tagged as
-  /// `Structural` - the next `RenderRequest` carries the remap so the
-  /// compositor can call `remapAfterStructuralReplace` instead of
-  /// `resetAllLayers(documentReplaced=true)`, preserving cached layer
-  /// bitmaps and segments across the swap. The current editor canvas
-  /// size is also carried forward for structural replacements so the
-  /// next render does not dirty every cache with a redundant resize.
-  /// If the trees differ (user
-  /// edited the source pane to change shape, etc.) the remap is empty
-  /// and we fall back to the standard `setDocument` path.
-  ReplaceKind setDocumentMaybeStructural(svg::SVGDocument newDocument);
-
-  /// Take ownership of the pending structural remap produced by the
-  /// most recent `setDocumentMaybeStructural(Structural)` call. Returns
-  /// an empty map if the last replacement was a `FullReplace` or nothing
-  /// has been replaced since the last consumption. Called by
-  /// `RenderCoordinator` when assembling the next `RenderRequest`.
-  std::unordered_map<Entity, Entity> consumePendingStructuralRemap() {
-    return std::move(pendingStructuralRemap_);
-  }
+  /// Replace the inner document with an already-opened \ref svg::source::SourceView.
+  void setDocument(svg::source::SourceView sourceView);
 
   /// Whether a document has been loaded yet.
-  [[nodiscard]] bool hasDocument() const { return document_.has_value(); }
+  [[nodiscard]] bool hasDocument() const { return sourceView_.has_value(); }
 
   /// Direct access to the inner document. UI thread only. The render thread
   /// should hold the snapshot returned by `acquireRenderSnapshot()` instead.
-  [[nodiscard]] svg::SVGDocument& document() { return *document_; }
+  [[nodiscard]] svg::SVGDocument& document() UTILS_LIFETIME_BOUND {
+    return sourceView_->document();
+  }
 
   /// Return the current parsed SVG document under the caller's document-access policy.
-  [[nodiscard]] const svg::SVGDocument& document() const { return *document_; }
+  [[nodiscard]] const svg::SVGDocument& document() const UTILS_LIFETIME_BOUND {
+    return sourceView_->document();
+  }
+
+  /// Whether a live \ref svg::source::SourceView is attached (always true when `hasDocument()`).
+  [[nodiscard]] bool hasSourceView() const { return sourceView_.has_value(); }
+
+  /// Mutable access to the owned \ref svg::source::SourceView. UI thread only.
+  [[nodiscard]] svg::source::SourceView& sourceView() UTILS_LIFETIME_BOUND { return *sourceView_; }
+
+  /// Const access to the owned \ref svg::source::SourceView. UI thread only.
+  [[nodiscard]] const svg::source::SourceView& sourceView() const UTILS_LIFETIME_BOUND {
+    return *sourceView_;
+  }
+
+  /// Accepted source text matching the live document tree byte-for-byte.
+  [[nodiscard]] std::string_view sourceText() const UTILS_LIFETIME_BOUND {
+    return sourceView_.has_value() ? sourceView_->sourceText() : std::string_view();
+  }
+
+  /// Monotonic source revision maintained by \ref svg::source::SourceView.
+  [[nodiscard]] std::uint64_t sourceVersion() const {
+    return sourceView_.has_value() ? sourceView_->sourceVersion() : 0u;
+  }
+
+  /// Source-pane text including any unaccepted drafts and preserved trailing newline.
+  [[nodiscard]] std::string paneText() const {
+    return sourceView_.has_value() ? sourceView_->paneText() : std::string();
+  }
+
+  /// True when at least one malformed source draft is pending.
+  [[nodiscard]] bool hasDrafts() const {
+    return sourceView_.has_value() && sourceView_->hasDrafts();
+  }
+
+  /// The edits that replace each draft in \ref paneText with the text that the document has there.
+  /// They are in the order of the text, and all offsets are in \ref paneText.
+  [[nodiscard]] std::vector<svg::source::SourceEdit> editsToSourceText() const;
+
+  /// True when any pending source draft exceeded a resource limit (blocks saving).
+  [[nodiscard]] bool hasLimitError() const {
+    return lastEditExceededLimit_ || (sourceView_.has_value() && sourceView_->hasLimitError());
+  }
+
+  /// Typed failure classification from the most recent \ref applySourceEdit call.
+  [[nodiscard]] svg::source::SourceEditFailureReason lastSourceEditFailureReason() const {
+    return lastSourceEditFailureReason_;
+  }
+
+  /// True when the most recent \ref applySourceEdit call stored a draft.
+  [[nodiscard]] bool lastSourceEditKeptAsDraft() const { return lastSourceEditKeptAsDraft_; }
 
   /// Push a command onto the per-frame queue. UI thread only.
   void applyMutation(EditorCommand command) { queue_.push(std::move(command)); }
@@ -134,12 +168,22 @@ public:
    * Apply an incremental source edit directly to the current document.
    *
    * Unlike \ref EditorCommand::Kind::ReplaceDocument, this preserves document identity and routes
-   * the edit through `donner/base/xml` so the XML source store owns both source bytes and emitted
-   * SVG mutations.
+   * the edit through \ref svg::source::SourceView.
    *
-   * @param intent Source edit request.
+   * @param edit Source edit request.
    */
-  xml::ApplySourceEditResult applySourceEdit(const xml::XMLEditIntent& intent);
+  xml::ApplySourceEditResult applySourceEdit(const svg::source::SourceEdit& edit);
+
+  /// Read the drafts of the source pane again, with the whole text if needed, and publish what is
+  /// still wrong. The pane text does not change.
+  /// @return True if the document took one of them.
+  bool retryDrafts();
+
+  /// Publish the diagnostic of the broken text again after commands moved it, unless a command
+  /// published something else.
+  ///
+  /// @param before Diagnostic of the broken text before the commands.
+  void publishMovedDiagnostic(const std::optional<ParseDiagnostic>& before);
 
   /// Publish the diagnostic of the document's own source in place of the last one, which is about
   /// an edit that was refused and that the user has taken back.
@@ -158,7 +202,10 @@ public:
   ///
   /// Bumps the frame version when commands are applied OR when the document
   /// itself was replaced via `setDocument` since the last flush.
-  bool flushFrame();
+  ///
+  /// @param onSplit Called at each split of the queue with its position, when the commands in front
+  /// of it are applied and those behind it are not. `lastFlushResult()` has the changes until then.
+  bool flushFrame(const std::function<void(std::uint64_t position)>& onSplit = {});
 
   /// Metadata from the most recent `flushFrame()` call.
   [[nodiscard]] const FlushResult& lastFlushResult() const { return lastFlushResult_; }
@@ -169,33 +216,40 @@ public:
   }
 
   /**
-   * Take the source deltas flushed since the previous call, in application order.
+   * Take the source deltas flushed since the previous call, in application order. Each entry has
+   * all deltas of one command. A command that moves an element has one that removes it and one that
+   * inserts it, and the pane must take both or none.
    *
    * Every `flushFrame()` resets `lastFlushResult()`, including a no-op flush, so a tool that
    * flushes its own edit and is followed by any other flush would otherwise lose the deltas before
    * the source pane mirrors them. These accumulate until taken. Replacing the document discards
    * them, because they describe source that no longer exists.
    *
-   * Hosts without a source pane never take them, so at most `kMaxUnmirroredSourceDeltas` are kept.
-   * Past that the list is dropped and this returns `std::nullopt` once: the caller must mirror the
-   * whole source instead.
+   * Hosts without a source pane never take them, so at most `kMaxUnmirroredSourceDeltas` with
+   * `kMaxUnmirroredSourceDeltaBytes` of text are kept. Past that the list is dropped and this
+   * returns `std::nullopt` once: the caller must compare its text with the whole source instead.
    */
-  [[nodiscard]] std::optional<std::vector<xml::XMLSourceDelta>> takeUnmirroredSourceDeltas() {
+  [[nodiscard]] std::optional<std::vector<SourceDeltasOfCommand>> takeUnmirroredSourceDeltas() {
+    std::vector<SourceDeltasOfCommand> deltas = std::exchange(unmirroredSourceDeltas_, {});
+    unmirroredSourceDeltaCount_ = 0;
+    unmirroredSourceDeltaBytes_ = 0;
     if (std::exchange(unmirroredSourceDeltasOverflowed_, false)) {
       return std::nullopt;
     }
-    return std::exchange(unmirroredSourceDeltas_, {});
+    return deltas;
   }
 
   /// Most flushed source deltas kept for `takeUnmirroredSourceDeltas()` before they are dropped.
   static constexpr std::size_t kMaxUnmirroredSourceDeltas = 4096;
+  /// Most bytes of old and new text in these deltas.
+  static constexpr std::size_t kMaxUnmirroredSourceDeltaBytes = 16u * 1024u * 1024u;
 
   /// Advances on every change that can alter a clip guide without changing the selected
   /// element's transform. Unlike lastFlushResult(), survives no-op frame flushes.
   [[nodiscard]] std::uint64_t nonTransformRevision() const { return nonTransformRevision_; }
 
   /// Generation counter bumped only when `setDocument` replaces the inner
-  /// SVGDocument (e.g. `ReplaceDocumentCommand` on source-pane edits). The
+  /// SVGDocument, as when a file is opened. An edit never does. The
   /// inner document's storage address is stable across a replacement (the
   /// optional lives inside this object), so pointer-identity is NOT a
   /// reliable "is this the same document" check - consumers that cache
@@ -285,6 +339,16 @@ public:
   /// @return True when the source parsed and replaced the document.
   [[nodiscard]] bool loadFromString(std::string_view svgBytes);
 
+  /// Load a document from the text of a source pane that can have drafts, and keep the drafts as
+  /// drafts. The file keeps the encoding of the current document.
+  ///
+  /// @param paneText Text of the source pane.
+  /// @param editsToSourceText What \ref editsToSourceText returned for \p paneText.
+  /// @return Why the text cannot be loaded, or `std::nullopt`. After an error nothing has changed,
+  ///   and \ref parseDiagnostics does not have the error.
+  [[nodiscard]] std::optional<ParseDiagnostic> loadPaneText(
+      std::string_view paneText, std::span<const svg::source::SourceEdit> editsToSourceText);
+
   /// Encode source text of this document as the bytes of a file, in the encoding of the file that
   /// the document was loaded from. Does not wait for access to the document.
   /// @param sourceText Source text in UTF-8.
@@ -310,7 +374,7 @@ public:
 private:
   std::uint64_t fontResourceRevision_ = 0;
   /// Apply one coalesced command. SetTransform changes only the transient layout transform;
-  /// ReplaceDocument parses the bytes into a new document that replaces \ref document_.
+  /// ReplaceDocument parses the bytes into a new document that replaces \ref sourceView_.
   void applyOne(const EditorCommand& command);
 
   /// Apply a text-outline selection as one all-or-nothing source/DOM edit.
@@ -331,77 +395,71 @@ private:
   /// Apply SetTextContent via source-preserving span edits when provided, else full text replace.
   void applySetTextContent(const EditorCommand& command);
 
+  /// Apply the commands of a flush in order, and call \p onSplit between them.
+  void applyQueuedCommands(CommandQueue::FlushResult& flush,
+                           const std::function<void(std::uint64_t position)>& onSplit);
+
   /// Apply an admitted queued command; return true if rollback invalidated later handles.
-  bool applyQueuedCommand(EditorCommand& command,
-                          std::unordered_map<Entity, Entity>& activeStructuralRemap);
+  bool applyQueuedCommand(EditorCommand& command);
 
   /// Count a leading contiguous run of DeleteElement commands eligible for batched removal.
   [[nodiscard]] std::size_t countContiguousDeleteBatch(
       std::span<const EditorCommand> remaining) const;
 
   /// Apply a contiguous run of DeleteElement commands in one batched source-store pass.
-  void applyDeleteBatch(std::span<EditorCommand> run,
-                        const std::unordered_map<Entity, Entity>& activeStructuralRemap);
+  void applyDeleteBatch(std::span<EditorCommand> run);
 
   /// Accumulate flush metadata only after deferred admission accepts the command.
   void recordAppliedCommand(const EditorCommand& command);
 
-  /// Remap any element handles in `command` through a structural writeback replacement.
-  void remapCommandTargets(EditorCommand* command, const std::unordered_map<Entity, Entity>& remap);
-
   void publishParseDiagnostics(std::vector<ParseDiagnostic> warnings,
                                std::optional<ParseDiagnostic> fatalError);
 
-  /// Parse the bytes of a file as the open document, with its URL. Every parse of the document goes
+  /// Drain pending byte deltas from `sourceView_` into `lastFlushResult_.sourceDeltas`.
+  void drainSourceViewDeltas(bool recordUndoChanges = true);
+  void applySettleTransform(const EditorCommand& command);
+  void applyUndoStep(const EditorCommand& command);
+
+  /// Open the bytes of a file as the open document, with its URL. Every parse of the document goes
   /// through this function.
-  ParseResult<svg::SVGDocument> parseBytes(std::string_view svgBytes, ParseWarningSink& sink) const;
+  ParseResult<svg::source::SourceView> openBytes(std::string_view svgBytes,
+                                                 ParseWarningSink& sink) const;
 
-  /// Parse \p sourceText, which may have the encoding declaration of the file it was decoded from.
-  ParseResult<svg::SVGDocument> parseSourceText(std::string_view sourceText,
-                                                ParseWarningSink& sink) const;
+  /// Open \p sourceText, which may have the encoding declaration of the file it was decoded from.
+  ParseResult<svg::source::SourceView> openSourceText(std::string_view sourceText,
+                                                      ParseWarningSink& sink) const;
 
-  /// Set \ref document_ and \ref sourceEncoding_ from \p document.
-  void installDocument(svg::SVGDocument document);
-
-  std::optional<svg::SVGDocument> document_;
-  /// Encoding of the file that the document was loaded from, which never changes. Stored so that
-  /// the UI thread can read it while the render worker writes the document.
-  xml::XMLSourceEncoding sourceEncoding_ = xml::XMLSourceEncoding::Utf8;
+  std::optional<svg::source::SourceView> sourceView_;
   RcString documentUrl_;             //!< URL of the open document, or empty.
-  bool documentUrlPending_ = false;  //!< \ref document_ does not have \ref documentUrl_ yet.
-  struct SourceRecoveryPolicy {
-    xml::XMLParser::Options parserOptions;
-    xml::XMLSourceStore::ResourceLimits sourceLimits;
-    std::weak_ptr<const xml::XMLSourceStore> sourceStore;
-    svg::SVGDocument::ResourcePolicySnapshot resources;
-    bool matchesSource(const xml::XMLDocument& document) const;
-  };
-  /// Capture only after an editor-owned parse; foreign installations clear this binding.
-  void captureSourceRecoveryPolicy();
-  std::optional<SourceRecoveryPolicy> sourceRecoveryPolicy_;
+  bool documentUrlPending_ = false;  //!< \ref sourceView_ does not have \ref documentUrl_ yet.
   CommandQueue queue_;
   std::atomic<std::uint64_t> frameVersion_{0};
   std::atomic<std::uint64_t> documentGeneration_{0};
   std::uint64_t nonTransformRevision_ = 0;
 
-  /// Remap from the previous document's entity ids to the current
-  /// document's entity ids, populated by `setDocumentMaybeStructural`
-  /// when the replacement was structurally equivalent. Consumed and
-  /// cleared by `consumePendingStructuralRemap`. Empty when the most
-  /// recent replacement was a `FullReplace` or there has been no
-  /// replacement since the last consumption.
-  std::unordered_map<Entity, Entity> pendingStructuralRemap_;
   std::optional<ParseDiagnostic> lastParseError_;
   std::vector<ParseDiagnostic> parseDiagnostics_;
   std::uint64_t parseDiagnosticsRevision_ = 0;
-  /// Keep `sourceDeltas` for `takeUnmirroredSourceDeltas()`, or mark the list overflowed.
-  void appendUnmirroredSourceDeltas(const std::vector<xml::XMLSourceDelta>& sourceDeltas);
+  /// Add the deltas of one command to `lastFlushResult_`, and keep them for
+  /// `takeUnmirroredSourceDeltas()`, or mark that list overflowed.
+  void addSourceDeltasOfCommand(SourceDeltasOfCommand sourceDeltas);
 
   FlushResult lastFlushResult_;
-  /// Flushed source deltas not yet taken by `takeUnmirroredSourceDeltas()`.
-  std::vector<xml::XMLSourceDelta> unmirroredSourceDeltas_;
-  /// Set when more than `kMaxUnmirroredSourceDeltas` accumulated and the list was dropped.
+  /// Flushed source deltas not yet taken by `takeUnmirroredSourceDeltas()`, one entry per command.
+  std::vector<SourceDeltasOfCommand> unmirroredSourceDeltas_;
+  /// Number of deltas in all entries of `unmirroredSourceDeltas_`.
+  std::size_t unmirroredSourceDeltaCount_ = 0;
+  /// Bytes of text in `unmirroredSourceDeltas_`.
+  std::size_t unmirroredSourceDeltaBytes_ = 0;
+  /// Set when more deltas accumulated than are kept and the list was dropped.
   bool unmirroredSourceDeltasOverflowed_ = false;
+  /// True after a refused edit hit a limit until cleared or replaced.
+  bool lastEditExceededLimit_ = false;
+  /// Typed failure classification from the most recent `applySourceEdit` call.
+  svg::source::SourceEditFailureReason lastSourceEditFailureReason_ =
+      svg::source::SourceEditFailureReason::None;
+  /// True when the most recent `applySourceEdit` call kept the edit as a draft.
+  bool lastSourceEditKeptAsDraft_ = false;
 };
 
 }  // namespace donner::editor

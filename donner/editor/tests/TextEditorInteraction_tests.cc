@@ -1430,7 +1430,7 @@ ellipse {fill:green;}
       testing::HasSubstr(
           "/* keep this comment */\ncircle {fill:blue;}\nellipse {fill:green;}\nrect {fill:red;}"));
   EXPECT_FALSE(editor.hasPendingSourceEditIntents());
-  EXPECT_EQ(app.document().document().source(), editor.getText());
+  EXPECT_EQ(app.document().sourceText(), editor.getText());
   ASSERT_TRUE(app.canUndo());
   app.undo();
   ASSERT_TRUE(app.flushFrame());

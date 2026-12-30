@@ -5,6 +5,7 @@
  * Helper type for an XML attribute name with an optional namespace.
  */
 
+#include <optional>
 #include <ostream>
 #include <string_view>
 
@@ -311,6 +312,32 @@ struct XMLQualifiedNameRef {
 
 inline XMLQualifiedName::XMLQualifiedName(const XMLQualifiedNameRef& attr)
     : namespacePrefix(RcString(attr.namespacePrefix)), name(RcString(attr.name)) {}
+
+/**
+ * The prefix that the attribute \p name declares, which is empty for the default namespace, or
+ * `std::nullopt` if the attribute is not a namespace declaration.
+ *
+ * The parser splits `xmlns:a` into a prefix and a local name. The DOM can also set an attribute
+ * with all of it in the local name, and both mean the same.
+ *
+ * @param name Name of an attribute.
+ */
+inline std::optional<RcString> DeclaredNamespacePrefix(const XMLQualifiedNameRef& name) {
+  constexpr std::string_view kPrefix = "xmlns:";
+  if (name.namespacePrefix == "xmlns") {
+    return RcString(name.name);
+  }
+  if (!name.namespacePrefix.empty()) {
+    return std::nullopt;
+  }
+  const std::string_view localName = name.name;
+  if (localName == "xmlns") {
+    return RcString();
+  }
+  return localName.starts_with(kPrefix)
+             ? std::make_optional(RcString(localName.substr(kPrefix.size())))
+             : std::nullopt;
+}
 
 }  // namespace donner::xml
 

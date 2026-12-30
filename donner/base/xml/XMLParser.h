@@ -15,6 +15,15 @@
 
 namespace donner::xml {
 
+/// Encoding of the bytes of an XML file.
+enum class XMLSourceEncoding : std::uint8_t {
+  Utf8,          ///< UTF-8, with or without a byte order mark.
+  Utf16LeBom,    ///< Little-endian UTF-16 with a byte order mark.
+  Utf16BeBom,    ///< Big-endian UTF-16 with a byte order mark.
+  Utf16LeNoBom,  ///< Little-endian UTF-16 that starts with an XML declaration.
+  Utf16BeNoBom,  ///< Big-endian UTF-16 that starts with an XML declaration.
+};
+
 /// Source offsets of an opening tag or XML declaration.
 struct XMLOpeningTagLocation {
   std::size_t start = 0;       ///< Offset of `<`.
@@ -130,12 +139,18 @@ public:
     uint64_t maxElements = kDefaultMaximumElements;
 
     /**
-     * Maximum number of attributes permitted on a single element. Defaults to 1'000, which is
-     * far more than any realistic SVG needs. Refuses the "billion-attribute" expansion where
-     * an attacker piles thousands of attributes onto a single tag to amplify per-attribute
-     * callback / validation work.
+     * Maximum number of attributes with different names on a single element. Defaults to 1'000,
+     * which is far more than any realistic SVG needs. An attribute that is repeated counts once,
+     * so \ref maximumInputSize bounds the work for it.
      */
     uint64_t maxAttributesPerElement = 1'000;
+
+    /**
+     * Maximum number of attributes on an element at the top level, if it is not
+     * \ref maxAttributesPerElement. A part of a document can be parsed in an element that declares
+     * all namespaces in scope, and several elements of the document can declare those.
+     */
+    std::optional<uint64_t> maxTopLevelAttributes;
 
     /** Maximum attributes retained across the whole document. */
     uint64_t maxTotalAttributes = kDefaultMaximumTotalAttributes;
@@ -154,6 +169,19 @@ public:
      * limit.
      */
     int maxNestingDepth = kDefaultMaximumNestingDepth;
+
+    /**
+     * Retain parse-time byte ranges on parsed XML nodes. Callers that do not inspect node source
+     * positions (such as lean \ref donner::svg::parser::SVGParser::ParseSVG) set this to false.
+     */
+    bool trackSourceOffsets = true;
+
+    /**
+     * Encoding of the file that the text was decoded from, if the input is not the file itself but
+     * the UTF-8 text from \ref TranscodeToUtf8. The encoding declaration must match this encoding,
+     * because it describes the file.
+     */
+    std::optional<XMLSourceEncoding> decodedFrom;
   };
 
   /**
@@ -191,24 +219,37 @@ public:
                                         const Options& options = Options());
 
   /**
+   * Detect the encoding of the bytes of an XML file, in the same way as \ref Parse.
+   *
+   * @param bytes Raw XML input bytes.
+   */
+  static XMLSourceEncoding DetectEncoding(std::string_view bytes);
+
+  /**
+   * Detect UTF-16 input and transcode it to validated UTF-8.
+   *
+   * @param str Raw XML input bytes.
+   * @param maximumInputSize Maximum input bytes accepted.
+   * @return `std::nullopt` when \p str is already valid UTF-8, the transcoded UTF-8 string for
+   *   UTF-16 inputs, or a parse diagnostic on invalid encoding or size overflow.
+   */
+  static ParseResult<std::optional<std::string>> TranscodeToUtf8(std::string_view str,
+                                                                 std::size_t maximumInputSize);
+
+  /**
    * Encode the source text of a document as the bytes of a file that \ref Parse can read again.
    *
    * UTF-16 without a byte order mark gets one if \p source does not start with an XML declaration,
    * because the encoding could not be detected.
    *
-   * @param source Source text in UTF-8, such as \ref XMLDocument::source.
-   * @param encoding Encoding of the file, such as \ref XMLDocument::sourceEncoding.
+   * @param source Source text in UTF-8, such as the result of \ref TranscodeToUtf8.
+   * @param encoding Encoding of the file, see \ref DetectEncoding.
    * @param options Options that limit the size of the result, see \ref Options::maximumInputSize.
    * @return The bytes, or an error if the XML declaration names another encoding, \p source is not
    *   valid UTF-8 and the file is UTF-16, or the result exceeds the size limit.
    */
   static ParseResult<std::string> EncodeSource(std::string_view source, XMLSourceEncoding encoding,
                                                const Options& options = Options());
-
-  /// Original source parser policy with any subsequently tightened document ceilings.
-  /// Returns nullopt after source replacement or when the original policy is unavailable.
-  /// @param document Source-backed document whose owner may need a full reparse.
-  static std::optional<Options> SourceOptions(const XMLDocument& document);
 
   /**
    * Parse the XML attributes and get the source location of a specific attribute.
@@ -228,8 +269,9 @@ public:
    *   `<`.
    * @param attributeName Name of the attribute to find.
    * @return The source range of the attribute in the input string, or std::nullopt if the
-   * attribute was not found, \p elementStartOffset is unresolved or out of range, or the opening
-   * tag is malformed.
+   * attribute was not found or \p elementStartOffset is unresolved or out of range. This is the
+   * last one if the attribute is repeated, because the element has its value. Attributes behind
+   * malformed text are not found.
    */
   static std::optional<SourceRange> GetAttributeLocation(std::string_view str,
                                                          FileOffset elementStartOffset,
@@ -259,19 +301,6 @@ public:
   static std::optional<XMLOpeningTagLocation> GetOpeningTagLocation(
       std::string_view source, std::size_t tagStart, const XMLQualifiedNameRef& tagName,
       XMLNode::Type type);
-
-  /**
-   * Locate the value of an attribute whose source range is known.
-   *
-   * @param source XML source text.
-   * @param attributeRange Range of the attribute, such as `fill="red"`.
-   * @param attributeName Expected name of the attribute.
-   * @return Location of the attribute and its value, or std::nullopt if the range is not exactly
-   *   one quoted attribute with this name.
-   */
-  static std::optional<XMLAttributeSourceLocation> GetAttributeValueLocation(
-      std::string_view source, const SourceRange& attributeRange,
-      const XMLQualifiedNameRef& attributeName);
 
   /**
    * Check that a string is exactly one complete opening tag, such as `<rect fill="red"/>`, or one

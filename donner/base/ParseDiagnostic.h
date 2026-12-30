@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstdint>
 #include <ostream>
 
 #include "donner/base/FileOffset.h"
@@ -23,6 +24,36 @@ inline std::ostream& operator<<(std::ostream& os, DiagnosticSeverity severity) {
   return os << "unknown";
 }
 
+/// What a \ref ParseDiagnostic is about, for code that acts on it. The wording of
+/// \ref ParseDiagnostic::reason may change, and it can contain names from the parsed text.
+enum class DiagnosticKind : uint8_t {
+  General,          ///< Anything that has no other kind.
+  UnclosedSection,  ///< A comment, CDATA section or instruction has no end. Text behind it can
+                    ///< complete it.
+  UnclosedElement,  ///< The tags of an element do not match or are not complete. Text around it
+                    ///< can complete them.
+  SourceSizeLimit,  ///< The text is larger than the limit.
+  EntityLimit,      ///< There are more entities or references to them than the limits allow.
+  NodeLimit,        ///< The tree has more nodes than the limit.
+  DepthLimit,       ///< The tree is deeper than the limit.
+  AttributeLimit,   ///< An element or the tree has more attributes than the limit.
+};
+
+/// Whether \p kind says that a text or a tree goes over a resource limit.
+constexpr bool IsLimit(DiagnosticKind kind) {
+  switch (kind) {
+    case DiagnosticKind::SourceSizeLimit:
+    case DiagnosticKind::EntityLimit:
+    case DiagnosticKind::NodeLimit:
+    case DiagnosticKind::DepthLimit:
+    case DiagnosticKind::AttributeLimit: return true;
+    case DiagnosticKind::General:
+    case DiagnosticKind::UnclosedSection:
+    case DiagnosticKind::UnclosedElement: return false;
+  }
+  return false;
+}
+
 /**
  * A diagnostic message from a parser, with severity, source range, and human-readable reason.
  *
@@ -39,14 +70,19 @@ struct ParseDiagnostic {
   /// the end is unknown, start == end.
   SourceRange range = {FileOffset::Offset(0), FileOffset::Offset(0)};
 
+  /// What this diagnostic is about.
+  DiagnosticKind kind = DiagnosticKind::General;
+
   /// Create an error diagnostic at a single offset.
-  static ParseDiagnostic Error(RcString reason, FileOffset location) {
-    return {DiagnosticSeverity::Error, std::move(reason), {location, location}};
+  static ParseDiagnostic Error(RcString reason, FileOffset location,
+                               DiagnosticKind kind = DiagnosticKind::General) {
+    return {DiagnosticSeverity::Error, std::move(reason), {location, location}, kind};
   }
 
   /// Create an error diagnostic with a source range.
-  static ParseDiagnostic Error(RcString reason, SourceRange range) {
-    return {DiagnosticSeverity::Error, std::move(reason), range};
+  static ParseDiagnostic Error(RcString reason, SourceRange range,
+                               DiagnosticKind kind = DiagnosticKind::General) {
+    return {DiagnosticSeverity::Error, std::move(reason), range, kind};
   }
 
   /// Create a warning diagnostic at a single offset.

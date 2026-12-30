@@ -24,6 +24,9 @@ struct StrokeParams {
   /// SVG pathLength attribute value; 0 means unused. When non-zero, dash arrays and offsets are
   /// scaled by the ratio of the actual path length to this value.
   double pathLength = 0.0;
+  /// True if the stroke should have dashes, but they could not be computed and are not in
+  /// \ref dashArray. The stroke is drawn solid. A mask with such a stroke hides its content.
+  bool leftOutDashes = false;
 };
 
 }  // namespace donner::svg

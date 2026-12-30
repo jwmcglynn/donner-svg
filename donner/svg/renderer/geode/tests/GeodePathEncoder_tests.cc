@@ -297,6 +297,25 @@ TEST(GeodePathEncoder, ChoosesBandCountFromCurveDistribution) {
       << "A compact path with many separated curve clusters needs more than one band";
 }
 
+// The shader divides by the size of a band. If a GPU multiplies by the reciprocal instead, and that
+// is a denormal number, every pixel gets the first band.
+TEST(GeodePathEncoder, HugePathHasNoBandWhoseReciprocalIsDenormal) {
+  const auto encodeTwoRects = [](double size) {
+    return GeodePathEncoder::encode(PathBuilder()
+                                        .addRect(Box2d({-size, -size}, {-0.6 * size, -0.6 * size}))
+                                        .addRect(Box2d({0.6 * size, 0.6 * size}, {size, size}))
+                                        .build(),
+                                    FillRule::NonZero);
+  };
+  const EncodedPath small = encodeTwoRects(1e37);
+  EXPECT_THAT(small.hBandCount, testing::Eq(2u));
+  EXPECT_THAT(small.vBandCount, testing::Eq(2u));
+
+  const EncodedPath huge = encodeTwoRects(1.6e38);
+  EXPECT_THAT(huge.hBandCount, testing::Eq(1u));
+  EXPECT_THAT(huge.vBandCount, testing::Eq(1u));
+}
+
 TEST(GeodePathEncoder, CurveEndingOnBandBoundaryIsReferencedByFollowingBand) {
   PathBuilder builder;
   for (int i = 0; i < 16; ++i) {

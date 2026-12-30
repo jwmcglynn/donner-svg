@@ -47,7 +47,8 @@ public:
    * buffer's row stride (`width * 4`) is not 256-aligned by copying rows into a padded staging
    * buffer before the upload.
    *
-   * Returns an empty texture if `width`, `height`, or `rgbaPixels` are invalid.
+   * Returns an empty texture if `width`, `height`, or `rgbaPixels` are invalid, or if the device
+   * refuses the texture or its pixels.
    *
    * @param context The recording context providing the GPU runtime device.
    * @param rgbaPixels RGBA8 pixels in row-major order.

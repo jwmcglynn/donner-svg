@@ -238,11 +238,12 @@ std::optional<WriteError> AppendTextData(std::string_view value, std::string& ou
     return WriteError{WriteErrorType::InvalidCharacter,
                       RcString("Text content contains characters forbidden in XML")};
   }
-  for (const char ch : std::string_view(*escaped)) {
-    if (ch == '\r') {
+  const std::string_view escapedView(*escaped);
+  for (std::size_t i = 0; i < escapedView.size(); ++i) {
+    if (escapedView[i] == '\r' && (i + 1 >= escapedView.size() || escapedView[i + 1] != '\n')) {
       out.append("&#13;");
     } else {
-      out.push_back(ch);
+      out.push_back(escapedView[i]);
     }
   }
   return std::nullopt;
@@ -468,11 +469,9 @@ RcString DefaultNamespaceUri(const Registry& registry, Entity entity,
   return belongs ? RcString(options.rootNamespaceUri) : RcString();
 }
 
-/// Append the namespace declarations that \p options ask for and that \p root does not have.
-/// \p defaultUri receives the default namespace, if a name in the subtree uses it.
-std::optional<WriteError> AppendMissingNamespaces(const Registry& registry, Entity root,
-                                                  const internal::XmlEntityWriteOptions& options,
-                                                  RcString& defaultUri, std::string& out) {
+/// Prefixes and URIs of the namespace declarations that \p options ask for at \p root.
+std::map<RcString, RcString> WantedNamespaces(const Registry& registry, Entity root,
+                                              const internal::XmlEntityWriteOptions& options) {
   std::map<RcString, RcString> declarations;
   if (options.inheritedNamespaceScope != entt::null) {
     std::set<RcString> prefixes;
@@ -487,8 +486,21 @@ std::optional<WriteError> AppendMissingNamespaces(const Registry& registry, Enti
     declarations.insert_or_assign(RcString(SplitName(tag).prefix.value_or("")),
                                   RcString(options.rootNamespaceUri));
   }
-  if (const auto it = declarations.find(RcString()); it != declarations.end()) {
-    it->second = defaultUri = DefaultNamespaceUri(registry, root, options, it->second);
+  return declarations;
+}
+
+/// Append the namespace declarations that \p options ask for and that \p root does not have.
+/// \p defaultUri receives the default namespace for the children of \p root.
+std::optional<WriteError> AppendMissingNamespaces(const Registry& registry, Entity root,
+                                                  const internal::XmlEntityWriteOptions& options,
+                                                  RcString& defaultUri, std::string& out) {
+  std::map<RcString, RcString> declarations = WantedNamespaces(registry, root, options);
+  const auto defaultDeclaration = declarations.find(RcString());
+  const bool needsDefault = defaultDeclaration != declarations.end();
+  defaultUri = DefaultNamespaceUri(registry, root, options,
+                                   needsDefault ? defaultDeclaration->second : RcString());
+  if (needsDefault) {
+    defaultDeclaration->second = defaultUri;
   }
 
   for (const auto& [prefix, uri] : declarations) {
@@ -615,8 +627,10 @@ Expected<std::string, WriteError> WriteXmlEntity(EntityHandle root, XmlEntityWri
         WriteError{WriteErrorType::InvalidName, RcString("Cannot serialize an invalid entity")});
   }
   std::string out;
-  if (std::optional<WriteError> err =
-          WriteEntityRecursive(*root.registry(), root.entity(), options, nullptr, 0, out)) {
+  const RcString* parentDefaultUri =
+      options.parentDefaultNamespaceUri.has_value() ? &*options.parentDefaultNamespaceUri : nullptr;
+  if (std::optional<WriteError> err = WriteEntityRecursive(*root.registry(), root.entity(), options,
+                                                           parentDefaultUri, 0, out)) {
     return Unexpected(std::move(*err));
   }
   return out;

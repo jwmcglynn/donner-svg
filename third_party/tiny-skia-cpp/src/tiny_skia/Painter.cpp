@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numbers>
+#include <span>
 
 #include "tiny_skia/Math.h"
 #include "tiny_skia/Stroker.h"
@@ -171,6 +173,9 @@ bool tryStrokeRectangleRing(MutablePixmapView& pixmap, const Path& path, const P
   if (blitter) {
     blitRectangleRing(*outer, *inner, pixmap.width(), pixmap.height(),
                       selectBlitter(wrapper, *blitter, paintCopy));
+  } else {
+    detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), Path::fromRect(*outer), paintCopy,
+                                     pixmap.size());
   }
   return true;
 }
@@ -185,6 +190,150 @@ bool detail::isTooBigForMath(const Path& path) {
 
   // Use ! expression so we return true if bounds contains NaN.
   return !(b.left() >= -kMax && b.top() >= -kMax && b.right() <= kMax && b.bottom() <= kMax);
+}
+
+namespace {
+
+/// Donner addition: the box around the points of a transformed path, which may be infinite.
+struct PathExtent {
+  /// Half of a level. A pixel that is covered by less does not change.
+  static constexpr float kSmallestCoverage = 0.5f / 255.0f;
+
+  float left = std::numeric_limits<float>::infinity();
+  float top = std::numeric_limits<float>::infinity();
+  float right = -std::numeric_limits<float>::infinity();
+  float bottom = -std::numeric_limits<float>::infinity();
+  bool hasNaN = false;
+
+  static PathExtent of(std::span<const Point> points, const Transform& transform) {
+    PathExtent result;
+    const bool identity = transform.isIdentity();
+    for (Point point : points) {
+      if (!identity) {
+        transform.mapPoints({&point, 1});
+      }
+      result.hasNaN = result.hasNaN || std::isnan(point.x) || std::isnan(point.y);
+      result.left = std::min(result.left, point.x);
+      result.top = std::min(result.top, point.y);
+      result.right = std::max(result.right, point.x);
+      result.bottom = std::max(result.bottom, point.y);
+    }
+    return result;
+  }
+
+  static PathExtent of(const Rect& rect, const Transform& transform) {
+    const std::array corners{
+        Point::fromXY(rect.left(), rect.top()), Point::fromXY(rect.right(), rect.top()),
+        Point::fromXY(rect.right(), rect.bottom()), Point::fromXY(rect.left(), rect.bottom())};
+    return of(corners, transform);
+  }
+
+  /// Whether the area, with a line of \p lineWidth around it, can change a pixel.
+  bool hasVisibleArea(float lineWidth) const {
+    return std::min(right - left + lineWidth, 1.0f) * std::min(bottom - top + lineWidth, 1.0f) >=
+           kSmallestCoverage;
+  }
+
+  bool reaches(const IntSize& size, float outset) const {
+    return right > -outset && bottom > -outset &&
+           left < static_cast<float>(size.width()) + outset &&
+           top < static_cast<float>(size.height()) + outset;
+  }
+
+  /// Whether the scan converters draw the path. They make the same checks.
+  bool isDrawable(float limit, float outset) const {
+    if (hasNaN || !(left >= -limit && top >= -limit && right <= limit && bottom <= limit)) {
+      return false;
+    }
+    const auto bounds =
+        Rect::fromLTRB(left - outset, top - outset, right + outset, bottom + outset);
+    return bounds.has_value() && bounds->roundOut().has_value();
+  }
+};
+
+/// Width in pixels that \ref Painter::strokePath draws a hairline of \p coverage with. It ignores
+/// the coverage for a blend mode that cannot use it as an opacity.
+float drawnHairlineWidth(float coverage, BlendMode blendMode) {
+  return shouldPreScaleCoverage(blendMode) ? coverage : 1.0f;
+}
+
+}  // namespace
+
+void detail::recordPathIfLost(LinearPathBudget* budget, const Path& path,
+                              const Transform& transform, IntSize size, PathDraw draw) {
+  if (budget == nullptr || path.points().empty()) {
+    return;
+  }
+  // INVARIANT: A hairline with caps reaches two pixels past its path, and its cubic coefficients
+  // are up to 12 times its coordinates. With a smaller outset or a larger limit, a hairline that is
+  // not drawn would not be counted.
+  const bool hairline = draw == PathDraw::Hairline;
+  const float outset = hairline ? 2.0f : 0.0f;
+  const float limit = hairline ? kScalarMax / 16.0f : kScalarMax / 4.0f;
+  // INVARIANT: What is drawable for a box is drawable for each point in it, so an ordinary path is
+  // not visited point by point.
+  const std::optional<Rect> bounds = path.finiteBounds();
+  if (bounds.has_value() && PathExtent::of(*bounds, transform).isDrawable(limit, outset)) {
+    return;
+  }
+
+  const PathExtent extent = PathExtent::of(path.points(), transform);
+  if (extent.hasNaN) {
+    budget->recordLostPath();
+    return;
+  }
+  const bool hasArea = hairline || !(isNearlyZero(extent.right - extent.left) ||
+                                     isNearlyZero(extent.bottom - extent.top));
+  if (hasArea && extent.reaches(size, outset) && !extent.isDrawable(limit, outset)) {
+    budget->recordLostPath();
+  }
+}
+
+void detail::recordPathIfShaderIsLost(LinearPathBudget* budget, const Path& path,
+                                      const Paint& paint, IntSize size,
+                                      std::optional<float> hairlineCoverage) {
+  const std::optional<Rect> bounds = path.finiteBounds();
+  if (budget == nullptr || !bounds.has_value() || paint.blendMode == BlendMode::Destination ||
+      !losesShaderTransform(paint.shader)) {
+    return;
+  }
+  float lineWidth = 0.0f;
+  float outset = 0.0f;
+  if (hairlineCoverage.has_value()) {
+    lineWidth = drawnHairlineWidth(*hairlineCoverage, paint.blendMode);
+    outset = 1.0f;
+    if (lineWidth < PathExtent::kSmallestCoverage) {
+      return;
+    }
+  }
+  const PathExtent extent = PathExtent::of(*bounds, Transform::identity());
+  if (extent.reaches(size, outset) && extent.hasVisibleArea(lineWidth)) {
+    budget->recordLostPath();
+  }
+}
+
+void detail::recordStrokeIfLost(LinearPathBudget* budget, const Path& path, const Stroke& stroke,
+                                const Transform& transform, IntSize size) {
+  // INVARIANT: Below this limit the differences and the cubic coefficients of the points are
+  // finite, so the stroker can compute a direction for each segment.
+  constexpr float kLimit = kScalarMax / 16.0f;
+  const std::optional<Rect> bounds = path.finiteBounds();
+  if (budget == nullptr || path.points().empty() ||
+      (bounds.has_value() && bounds->left() >= -kLimit && bounds->top() >= -kLimit &&
+       bounds->right() <= kLimit && bounds->bottom() <= kLimit)) {
+    return;
+  }
+  const bool hasMiter =
+      stroke.lineJoin == LineJoin::Miter || stroke.lineJoin == LineJoin::MiterClip;
+  const float halfWidths =
+      std::max(std::numbers::sqrt2_v<float>, hasMiter ? stroke.miterLimit : 0.0f);
+  const float scale = std::max(std::abs(transform.sx) + std::abs(transform.kx),
+                               std::abs(transform.ky) + std::abs(transform.sy));
+  const float outset = 1.0f + 0.5f * stroke.width * halfWidths * scale;
+  const PathExtent extent = PathExtent::of(path.points(), transform);
+  if (extent.hasNaN || extent.reaches(size, outset)) {
+    budget->recordLostPath();
+  }
 }
 
 std::optional<float> detail::treatAsHairline(const Paint& paint, float strokeWidth, Transform ts) {
@@ -237,6 +386,8 @@ void Painter::fillRect(MutablePixmapView& pixmap, const Rect& rect, const Paint&
     auto subpix = pixmap.subpixmap();
     auto blitter = pipeline::RasterPipelineBlitter::create(paint, submaskOpt, &subpix);
     if (!blitter.has_value()) {
+      detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), Path::fromRect(rect), paint,
+                                       pixmap.size());
       return;
     }
 
@@ -244,6 +395,10 @@ void Painter::fillRect(MutablePixmapView& pixmap, const Rect& rect, const Paint&
     if (paint.antiAlias) {
       scan::fillRectAa(rect, clip, target);
     } else {
+      if (!rect.round().has_value()) {
+        detail::recordPathIfLost(pixmap.polygonBudget(), Path::fromRect(rect), transform,
+                                 pixmap.size(), detail::PathDraw::Fill);
+      }
       scan::fillRect(rect, clip, target);
     }
   } else {
@@ -264,6 +419,11 @@ void paintPath(MutablePixmapView& pixmap, const Path& path, const Paint& paint, 
     return;
   }
   if (transform.isIdentity()) {
+    // INVARIANT: The check comes before the first return, because a path that is not finite has
+    // empty bounds and would look like a path without an area.
+    detail::recordPathIfLost(pixmap.polygonBudget(), path, transform, pixmap.size(),
+                             detail::PathDraw::Fill);
+
     // Skip empty paths and horizontal/vertical lines.
     const auto pathBounds = path.bounds();
     if (isNearlyZero(pathBounds.width()) || isNearlyZero(pathBounds.height())) {
@@ -275,6 +435,7 @@ void paintPath(MutablePixmapView& pixmap, const Path& path, const Paint& paint, 
     }
 
     if (auto tiler = detail::DrawTiler::create(pixmap.width(), pixmap.height())) {
+      detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), path, paint, pixmap.size());
       auto pathCopy = path;
       auto paintCopy = paint;
 
@@ -335,6 +496,7 @@ void paintPath(MutablePixmapView& pixmap, const Path& path, const Paint& paint, 
       auto subpix = pixmap.subpixmap();
       auto blitter = pipeline::RasterPipelineBlitter::create(paint, submaskOpt, &subpix);
       if (!blitter.has_value()) {
+        detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), path, paint, pixmap.size());
         return;
       }
 
@@ -349,6 +511,8 @@ void paintPath(MutablePixmapView& pixmap, const Path& path, const Paint& paint, 
   } else {
     auto transformed = path.transform(transform);
     if (!transformed.has_value()) {
+      detail::recordPathIfLost(pixmap.polygonBudget(), path, transform, pixmap.size(),
+                               detail::PathDraw::Fill);
       return;
     }
 
@@ -448,6 +612,8 @@ void Painter::strokePath(MutablePixmapView& pixmap, const Path& path, const Pain
   auto coverage = detail::treatAsHairline(paint, stroke.width, transform);
   if (coverage.has_value()) {
     // Hairline path.
+    detail::recordPathIfLost(pixmap.polygonBudget(), *pathPtr, transform, pixmap.size(),
+                             detail::PathDraw::Hairline);
     auto paintCopy = paint;
     if (*coverage == 1.0f) {
       // No changes to paint.
@@ -468,6 +634,8 @@ void Painter::strokePath(MutablePixmapView& pixmap, const Path& path, const Pain
         }
         pathCopy = std::move(*transformed);
       }
+      detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), pathCopy, paintCopy, pixmap.size(),
+                                       *coverage);
 
       while (auto tile = tiler->next()) {
         const auto ts = Transform::fromTranslate(-static_cast<float>(tile->x()),
@@ -505,13 +673,18 @@ void Painter::strokePath(MutablePixmapView& pixmap, const Path& path, const Pain
         if (!transformed.has_value()) {
           return;
         }
+        detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), *transformed, paintCopy,
+                                         pixmap.size(), *coverage);
         strokeHairline(*transformed, paintCopy, stroke.lineCap, submaskOpt, subpix, wrapper);
       } else {
+        detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), *pathPtr, paintCopy, pixmap.size(),
+                                         *coverage);
         strokeHairline(*pathPtr, paintCopy, stroke.lineCap, submaskOpt, subpix, wrapper);
       }
     }
   } else {
     // Thick stroke: stroke the path into a filled outline, then fill it.
+    detail::recordStrokeIfLost(pixmap.polygonBudget(), *pathPtr, stroke, transform, pixmap.size());
     auto strokedPath = pathPtr->stroke(stroke, resScale, limits);
     if (!strokedPath.has_value()) {
       return;

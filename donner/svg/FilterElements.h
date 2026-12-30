@@ -46,8 +46,8 @@ void CopyFilterElementState(EntityHandle source, EntityHandle target);
 /// from its animated value.
 bool IsSeparatedFilterAttribute(EntityHandle handle, std::string_view name);
 
-/// Gives a filter element whose `href` changed the new reference, or none.
-void ReconcileFilterElementHref(EntityHandle handle, const std::optional<RcString>& href);
+/// Gives a filter element the reference \p href, or none. Returns whether the reference changed.
+bool ReconcileFilterElementHref(EntityHandle handle, const std::optional<RcString>& href);
 
 /// Restores the default of a parsed filter attribute that was removed. Returns false if the
 /// attribute has none to restore.

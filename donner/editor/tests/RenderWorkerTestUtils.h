@@ -27,7 +27,6 @@
 #include "donner/base/tasks/TaskScheduler.h"
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/editor/AsyncSVGDocument.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CapturedPresentation.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"

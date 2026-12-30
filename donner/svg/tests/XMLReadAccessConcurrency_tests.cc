@@ -17,6 +17,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/source/SourceView.h"
 
 using testing::Eq;
 using testing::IsEmpty;
@@ -24,35 +25,36 @@ using testing::IsEmpty;
 namespace donner::svg {
 namespace {
 
-SVGDocument ParseConcurrent() {
+source::SourceView OpenConcurrent() {
   constexpr std::string_view kSource = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <text id="t">Text</text>
     </svg>)svg";
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(kSource, sink);
+  auto parsed = source::SourceView::Open(kSource, sink);
   EXPECT_FALSE(parsed.hasError()) << parsed.error().reason;
-  SVGDocument document = std::move(parsed).result();
-  document.setThreadingMode(ThreadingMode::ConcurrentDom);
-  return document;
+  source::SourceView view = std::move(parsed).result();
+  view.document().setThreadingMode(ThreadingMode::ConcurrentDom);
+  return view;
 }
 
 xml::XMLNode TextElement(SVGDocument& document) {
   return *xml::XMLNode::TryCast(document.querySelector("#t")->unsafeEntityHandle());
 }
 
-/// The text node inside `#t`. Parsing drops text nodes from the tree, and a source edit keeps them.
-xml::XMLNode TextNodeFromSourceEdit(SVGDocument& document) {
+/// The text node inside `#t`. A source edit keeps the text and CDATA nodes.
+xml::XMLNode TextNodeFromSourceEdit(source::SourceView& view) {
   constexpr std::string_view kBefore = R"(<text id="t">Text</text>)";
-  const std::size_t start = document.source().find(kBefore);
-  const auto edit = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + kBefore.size())},
+  const std::size_t start = view.sourceText().find(kBefore);
+  const source::SourceEditResult edit = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + kBefore.size(),
       .replacement = R"(<text id="t">Text<![CDATA[more]]></text>)",
-      .sourceVersion = document.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  EXPECT_TRUE(edit.applied);
+  EXPECT_TRUE(edit.accepted);
 
-  const std::optional<xml::XMLNode> node = TextElement(document).firstChild();
+  const std::optional<xml::XMLNode> node = TextElement(view.document()).firstChild();
   UTILS_RELEASE_ASSERT_MSG(node.has_value(), "The source edit kept no text node");
   EXPECT_THAT(node->type(), Eq(xml::XMLNode::Type::Data));
   return *node;
@@ -78,26 +80,26 @@ void OnFourReaders(const SVGDocument& document, const Callback& callback) {
 
 /// @test Several readers ask a node without attributes whether it has one.
 TEST(XMLReadAccessConcurrencyTests, HasAttributeOnTextNode) {
-  SVGDocument document = ParseConcurrent();
-  const xml::XMLNode text = TextNodeFromSourceEdit(document);
+  source::SourceView view = OpenConcurrent();
+  const xml::XMLNode text = TextNodeFromSourceEdit(view);
 
-  OnFourReaders(document, [&] { EXPECT_FALSE(text.hasAttribute("id")); });
+  OnFourReaders(view.document(), [&] { EXPECT_FALSE(text.hasAttribute("id")); });
 }
 
 /// @test Several readers get an attribute of a node without attributes.
 TEST(XMLReadAccessConcurrencyTests, GetAttributeOnTextNode) {
-  SVGDocument document = ParseConcurrent();
-  const xml::XMLNode text = TextNodeFromSourceEdit(document);
+  source::SourceView view = OpenConcurrent();
+  const xml::XMLNode text = TextNodeFromSourceEdit(view);
 
-  OnFourReaders(document, [&] { EXPECT_THAT(text.getAttribute("id"), Eq(std::nullopt)); });
+  OnFourReaders(view.document(), [&] { EXPECT_THAT(text.getAttribute("id"), Eq(std::nullopt)); });
 }
 
 /// @test Several readers list the attributes of a node without attributes.
 TEST(XMLReadAccessConcurrencyTests, AttributesOfTextNode) {
-  SVGDocument document = ParseConcurrent();
-  const xml::XMLNode text = TextNodeFromSourceEdit(document);
+  source::SourceView view = OpenConcurrent();
+  const xml::XMLNode text = TextNodeFromSourceEdit(view);
 
-  OnFourReaders(document, [&] { EXPECT_THAT(text.attributes(), IsEmpty()); });
+  OnFourReaders(view.document(), [&] { EXPECT_THAT(text.attributes(), IsEmpty()); });
 }
 
 }  // namespace

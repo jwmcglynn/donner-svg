@@ -617,6 +617,9 @@ std::optional<ContourMeasure> ContourMeasureIter::next() {
   }
 
   if (!std::isfinite(distance)) {
+    if (limits_ != nullptr) {
+      limits_->lost = true;
+    }
     return std::nullopt;
   }
 
@@ -657,9 +660,16 @@ std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resS
 
   // We also don't support the `SpecialLineRec` case.
 
+  const auto lost = [limits]() -> std::optional<Path> {
+    if (limits != nullptr) {
+      limits->lost = true;
+    }
+    return std::nullopt;
+  };
+
   auto params = DashParams::create(dash);
   if (!params.has_value()) {
-    return std::nullopt;
+    return lost();
   }
 
   PathBuilder pb;
@@ -696,7 +706,7 @@ std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resS
     constexpr float kMaxDashCount = 1000000.0f;
     dashCount += length * static_cast<float>(dash.array.size() >> 1) / params->intervalLen;
     if (dashCount > kMaxDashCount) {
-      return std::nullopt;
+      return lost();
     }
 
     // Using double precision to avoid looping indefinitely due to single
