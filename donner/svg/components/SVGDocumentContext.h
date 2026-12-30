@@ -285,6 +285,9 @@ public:
     return getSharedDocumentState()->activeDetachedNodeCollectionEpoch();
   }
 
+  /// Whether the document has scripts that run.
+  bool hasScriptHost() const { return getSharedDocumentState()->scriptHost() != nullptr; }
+
 private:
   /// Rehydrate the shared document state. Asserts if it has already been destroyed, which means
   /// that this object is likely invalid too.

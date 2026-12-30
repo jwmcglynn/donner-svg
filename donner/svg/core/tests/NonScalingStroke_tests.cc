@@ -34,13 +34,13 @@ TEST(NonScalingStroke, SimilarityClassification) {
 }
 
 TEST(NonScalingStroke, ModeIsScalingWithoutTheVectorEffect) {
-  EXPECT_EQ(ResolveNonScalingStrokeMode(VectorEffect::None, Transform2d::Scale({2.0, 1.0}),
-                                        /*geometryMustStayLocal=*/false),
-            NonScalingStrokeMode::Scaling);
-  EXPECT_EQ(
-      ResolveNonScalingStrokeMode(VectorEffect::NonScalingSize, Transform2d::Scale({2.0, 1.0}),
-                                  /*geometryMustStayLocal=*/false),
-      NonScalingStrokeMode::Scaling);
+  for (const VectorEffect effect : {VectorEffect::None, VectorEffect::NonScalingSize,
+                                    VectorEffect::NonRotation, VectorEffect::FixedPosition}) {
+    SCOPED_TRACE(effect);
+    EXPECT_EQ(ResolveNonScalingStrokeMode(effect, Transform2d::Scale({2.0, 1.0}),
+                                          /*geometryMustStayLocal=*/false),
+              NonScalingStrokeMode::Scaling);
+  }
 }
 
 TEST(NonScalingStroke, ModeSplitsOnSimilarityAndLocalGeometry) {
@@ -96,8 +96,11 @@ TEST(NonScalingStroke, EffectiveWidthFallsBackOnADegenerateTransform) {
 TEST(NonScalingStroke, MarkerScaleIsTheAuthoredWidthWithoutTheVectorEffect) {
   EXPECT_DOUBLE_EQ(MarkerStrokeWidthScale(4.0, VectorEffect::None, Transform2d::Scale(4.0)), 4.0);
   EXPECT_DOUBLE_EQ(MarkerStrokeWidthScale(4.0, VectorEffect::None, Transform2d::Scale(0.0)), 4.0);
-  EXPECT_DOUBLE_EQ(
-      MarkerStrokeWidthScale(4.0, VectorEffect::NonScalingSize, Transform2d::Scale(4.0)), 4.0);
+  for (const VectorEffect effect :
+       {VectorEffect::NonScalingSize, VectorEffect::NonRotation, VectorEffect::FixedPosition}) {
+    SCOPED_TRACE(effect);
+    EXPECT_DOUBLE_EQ(MarkerStrokeWidthScale(4.0, effect, Transform2d::Scale(4.0)), 4.0);
+  }
 }
 
 TEST(NonScalingStroke, MarkerScaleUndoesASimilarity) {

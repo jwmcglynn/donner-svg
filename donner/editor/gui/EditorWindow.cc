@@ -2801,9 +2801,8 @@ void EditorWindow::beginFrameImpl(const EditorWindowInputOverride* inputOverride
   }
 #endif
   if (frameDisplayScaleOverride_ > 0.0) {
-    // The null platform reports a 1:1 framebuffer/window ratio, so ImGui's GLFW
-    // backend just reset DisplayFramebufferScale to 1. Restore the emulated
-    // HiDPI scale and the matching logical DisplaySize for this frame.
+    // INVARIANT: Restore the emulated scale and the matching DisplaySize in every frame. The null
+    // platform reports a ratio of 1, so the GLFW backend of ImGui has just reset them.
     ImGuiIO& io = ImGui::GetIO();
     int framebufferWidth = 0;
     int framebufferHeight = 0;
@@ -2830,11 +2829,11 @@ void EditorWindow::beginFrameImpl(const EditorWindowInputOverride* inputOverride
   previousFrameBeginTime_ = beginFrameStart;
   inputEventsConsumedThisFrame_ = ImGui::GetCurrentContext() != nullptr &&
                                   ImGui::GetCurrentContext()->InputEventsQueue.Size > 0;
-  ImGui::NewFrame();
+  frameStarter_.newFrame();
   ApplyPostNewFrameStallClamp(excessFrameStallSeconds);
 #ifdef __EMSCRIPTEN__
-  // ImGui trickles conflicting transitions such as mouse-down and mouse-up across frames. Preserve
-  // that ordering after the browser coalesces both DOM events into one animation-frame wake.
+  // INVARIANT: Wake again while input waits. ImGui spreads a press and its release over two frames,
+  // also when the browser has delivered both in one wake.
   if (ImGui::GetCurrentContext()->InputEventsQueue.Size > 0) {
     wakeEventLoop();
   }

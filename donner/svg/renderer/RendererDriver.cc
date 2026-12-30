@@ -3130,24 +3130,30 @@ using InstanceTextVisitor =
 
 #ifdef DONNER_TEXT_ENABLED
 /// The laid-out runs for @p textRootHandle: its cached geometry when that is current for the fonts
-/// lent now, otherwise a fresh layout.
+/// lent now, otherwise a fresh layout. Sets @p refused to whether a limit removed the whole text.
 std::vector<TextRun> TextRootRuns(Registry& registry, TextEngine& textEngine,
                                   EntityHandle textRootHandle,
                                   const components::ComputedTextComponent& text,
-                                  const TextParams& params) {
+                                  const TextParams& params, bool& refused) {
   const auto* fonts = registry.ctx().find<FontManager>();
   const uint64_t hostFontKey = fonts ? fonts->hostFontKey() : 0;
   const auto* cached =
       registry.try_get<components::ComputedTextGeometryComponent>(textRootHandle.entity());
   if (cached == nullptr) {
-    return textEngine.layout(text, ToTextLayoutParams(params));
+    return textEngine.layout(text, ToTextLayoutParams(params), &refused);
   }
   // INVARIANT: Runs laid out under other lent fonts can name faces that this occurrence does not
   // see, so lay the text out again.
   if (cached->hostFontKey != hostFontKey || cached->retryAfterTextPathWorkRejection) {
-    return textEngine.ensureComputedTextGeometryComponent(textRootHandle).runs;
+    cached = &textEngine.ensureComputedTextGeometryComponent(textRootHandle);
+    refused = cached->layoutRefused;
+    return cached->runs;
   }
-  return cached->runs.empty() ? textEngine.layout(text, ToTextLayoutParams(params)) : cached->runs;
+  if (cached->runs.empty()) {
+    return textEngine.layout(text, ToTextLayoutParams(params), &refused);
+  }
+  refused = cached->layoutRefused;
+  return cached->runs;
 }
 
 /// Whether the renderers try the glyphs of run \p runIndex for SVG artwork: a visible span, no
@@ -3212,8 +3218,14 @@ void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
   }
   TextEngine& textEngine = registry.ctx().get<TextEngine>();
   textEngine.resolvePerSpanLayoutStyles(textRootHandle, *workingText);
-  const std::vector<TextRun> runs =
-      TextRootRuns(registry, textEngine, textRootHandle, *workingText, params);
+  bool layoutRefused = false;
+  std::vector<TextRun> runs =
+      TextRootRuns(registry, textEngine, textRootHandle, *workingText, params, layoutRefused);
+  if (layoutRefused) {
+    // INVARIANT: Keep the spans of a refused text. Their paint tells the masks whether they lose
+    // something.
+    runs.resize(std::max(runs.size(), workingText->spans.size()));
+  }
   preparedRoot.elementBounds = ComputeTextBounds(textEngine, runs);
   preparedRoot.svgGlyphs =
       SelectTextRootSvgGlyphs(registry, textEngine, *workingText, runs, params.shouldCancel);
@@ -3237,6 +3249,7 @@ void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
     if (!group.prepared) {
       group.prepared = std::make_shared<PreparedTextDraw>();
       group.prepared->elementBounds = preparedRoot.elementBounds;
+      group.prepared->layoutRefused = layoutRefused;
       group.text.spanPatternSlotsAssigned = workingText->spanPatternSlotsAssigned;
     }
     if (runIndex < workingText->spans.size()) {
@@ -3710,9 +3723,11 @@ void RendererDriver::resetOwnedSecurityBudgets() {
 
 namespace {
 
-/// Whether \p snapshot has no commands, or not all fonts, because its document is over a limit.
+/// Whether \p snapshot has no commands, or not all fonts or text decorations, because its document
+/// is over a limit.
 bool IsIncomplete(const RenderSnapshot& snapshot) {
-  return snapshot.commandLimitExceeded() || snapshot.fontPayloadLimitExceeded();
+  return snapshot.commandLimitExceeded() || snapshot.fontPayloadLimitExceeded() ||
+         snapshot.decorationPayloadLimitExceeded();
 }
 
 }  // namespace
@@ -3910,7 +3925,9 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
       prepareDocument(document);
 
       snapshot.setSourceRevision(document.handle()->revision());
-      RenderSnapshotRecorder recorder(snapshot, renderer_);
+      RenderSnapshotRecorder recorder(snapshot, renderer_,
+                                      RenderSnapshot::kMaximumCapturedFontBytes,
+                                      maximumSnapshotDecorationBytes_);
       recorder.setMaximumCommandCount(maximumSnapshotCommands_);
       RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_,
                                     warningSink_);
@@ -4016,7 +4033,8 @@ RenderSnapshot RendererDriver::captureRenderSnapshot(SVGDocument& document) {
 
   snapshot.setSourceRevision(document.handle()->revision());
 
-  RenderSnapshotRecorder recorder(snapshot, renderer_);
+  RenderSnapshotRecorder recorder(snapshot, renderer_, RenderSnapshot::kMaximumCapturedFontBytes,
+                                  maximumSnapshotDecorationBytes_);
   recorder.setMaximumCommandCount(maximumSnapshotCommands_);
   RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_, warningSink_);
   shareFilterObservations(snapshotDriver);
