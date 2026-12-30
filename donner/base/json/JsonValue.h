@@ -73,9 +73,9 @@ public:
   explicit JsonValue(Object value);
 
   /// Constructs an empty JSON array.
-  [[nodiscard]] static JsonValue MakeArray() { return JsonValue(Array{}); }
+  [[nodiscard]] static JsonValue MakeArray();
   /// Constructs an empty JSON object.
-  [[nodiscard]] static JsonValue MakeObject() { return JsonValue(Object{}); }
+  [[nodiscard]] static JsonValue MakeObject();
 
   /// Returns the stored value kind.
   [[nodiscard]] Type type() const { return static_cast<Type>(storage_.index()); }
@@ -221,6 +221,12 @@ inline JsonValue::JsonValue(double value) : storage_(value) {}
 inline JsonValue::JsonValue(std::string value) : storage_(std::move(value)) {}
 inline JsonValue::JsonValue(Array value) : storage_(std::move(value)) {}
 inline JsonValue::JsonValue(Object value) : storage_(std::move(value)) {}
+inline JsonValue JsonValue::MakeArray() {
+  return JsonValue(Array{});
+}
+inline JsonValue JsonValue::MakeObject() {
+  return JsonValue(Object{});
+}
 
 inline std::optional<double> JsonValue::toDouble() const {
   if (const auto* v = std::get_if<double>(&storage_)) {
