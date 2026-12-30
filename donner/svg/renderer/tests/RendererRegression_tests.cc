@@ -17863,6 +17863,10 @@ TEST_F(RendererRegressionTests, MaskWithATextOverTheCopyLimitDoesNotShowWhatTheT
 TEST_F(RendererRegressionTests, MaskWithATextThatIsNotLaidOutDoesNotShowWhatTheTextHides) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const std::string tooLong(1'000'001, 'a');
+  std::string tooManyWords;
+  while (tooManyWords.size() < tooLong.size()) {
+    tooManyWords += "aaa ";
+  }
   const auto text = [](std::string_view attributes, std::string_view content) {
     return "<text transform=\"translate(0 60)\" font-size=\"4\" " + std::string(attributes) + ">" +
            std::string(content) + "</text>";
@@ -17888,6 +17892,10 @@ TEST_F(RendererRegressionTests, MaskWithATextThatIsNotLaidOutDoesNotShowWhatTheT
            Case{"long text without a size", text("style=\"font-size: 0\"", tooLong), kShown},
            Case{"long text without a size that contains a letter with one",
                 text("style=\"font-size: 0\"", tooLong + "<tspan font-size=\"4\">a</tspan>"),
+                kHidden},
+           Case{"long text whose first line has no size",
+                "<style>text::first-line { font-size: 0 }</style>" +
+                    text("style=\"inline-size: 60px; letter-spacing: 1px\"", tooManyWords),
                 kHidden},
            Case{"long text in an image", ImageElementOf(text("", tooLong)), kHidden},
            Case{"hidden long text in an image",
