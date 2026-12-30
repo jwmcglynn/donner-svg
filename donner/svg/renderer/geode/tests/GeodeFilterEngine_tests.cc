@@ -1440,6 +1440,39 @@ TEST_F(GeodeFilterEngineTest, GrownPlanDoesAtMostAQuarterMoreWork) {
   }
 }
 
+// The run reserves the memory of the grown plan again and draws nothing if that fails. A rotated
+// shadow cannot run in tiles, so its larger raster passes the limit while the canvas still fits.
+TEST_F(GeodeFilterEngineTest, GrownPlanPassesTheReservationOfItsRun) {
+  using svg::components::FilterMemoryModel;
+  using svg::components::kMaximumFilterFrameBytes;
+  const auto graph = MakeShadowGraph(0);
+  const Transform2d rotated = Transform2d::Rotate(0.5);
+  size_t grownPlans = 0;
+  size_t onlyTheCanvasFits = 0;
+  for (uint32_t height = 600; height <= 1900; height += 20) {
+    SCOPED_TRACE(testing::Message() << "height " << height);
+    const auto plan = engine_->executionPlan(graph, 1600, height, rotated);
+    ASSERT_THAT(plan.tiles, testing::Eq(1u)) << "Premise: a rotated shadow has no tiles";
+    const auto grown = engine_->growPlan(graph, plan, 1792, height, rotated);
+    if (!grown) {
+      const auto cost = CostOf(graph, plan);
+      onlyTheCanvasFits +=
+          cost && cost->bytes + engine_->retainedBufferBytes() <= kMaximumFilterFrameBytes;
+      continue;
+    }
+    ++grownPlans;
+    svg::components::FilterExecutionBudget budget;
+    EXPECT_THAT(budget.reserve(graph, grown->workPixels(), FilterMemoryModel::GpuAllNodes,
+                               grown->additionalTextureBytes(), engine_->retainedBufferBytes(),
+                               grown->pixels(), grown->tiles, /*gpuSurfaces=*/0, Vector2d(1.0, 1.0),
+                               Vector2i(static_cast<int>(grown->tileWidth),
+                                        static_cast<int>(grown->tileHeight))),
+                testing::Optional(testing::_));
+  }
+  EXPECT_THAT(grownPlans, testing::Gt(0u));
+  EXPECT_THAT(onlyTheCanvasFits, testing::Gt(0u)) << "Premise: the heights cross the limit";
+}
+
 // The frame reserves memory and work for the tiles, so one pass in their place must need no more of
 // either.
 TEST_F(GeodeFilterEngineTest, OnePassNeverCostsMoreThanTheTilesItReplaces) {

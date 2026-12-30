@@ -156,6 +156,7 @@ public:
     rejected_ = false;
     refusedRequestBytes_ = 0;
     filterMarginBytes_ = 0;
+    smallSurfaceMarginBytes_ = 0;
   }
 
   /// Raises the byte limit until the next \ref reset, because a filter layer of this frame captures
@@ -165,10 +166,15 @@ public:
   /// that it would accept otherwise.
   /// @param bytesPerPixel Bytes per pixel of the largest format that such a surface has.
   void allowFilterMargins(std::uint64_t bytesPerPixel) {
-    const std::uint64_t smallSurfaceMarginBytes =
-        components::kSmallFilterMarginPixels * bytesPerPixel;
-    filterMarginBytes_ = limits_.bytes / components::kFilterMarginWorkDivisor +
-                         limits_.surfaces * smallSurfaceMarginBytes;
+    smallSurfaceMarginBytes_ = components::kSmallFilterMarginPixels * bytesPerPixel;
+    filterMarginBytes_ = marginBytes(limits_.bytes, limits_.surfaces);
+  }
+
+  /// The most bytes that textures can have which a filter estimates as \p bytes in \p surfaces
+  /// surfaces. The estimate leaves out content outside the surface, so this is more after
+  /// \ref allowFilterMargins.
+  [[nodiscard]] std::uint64_t estimateWithMargins(std::uint64_t bytes, std::size_t surfaces) const {
+    return filterMarginBytes_ == 0 ? bytes : bytes + marginBytes(bytes, surfaces);
   }
 
   /// Reserves matching surfaces; invalid dimensions or exhausted capacity latch rejection.
@@ -208,10 +214,11 @@ public:
     return true;
   }
 
-  /// Tests additional capacity without changing counters or latching a rejection.
-  /// @param bytes Additional allocation bytes. @param surfaces Additional texture count.
+  /// Tests capacity for the estimate of a filter without changing counters or latching a rejection.
+  /// @param bytes Estimated bytes. @param surfaces Estimated texture count.
   [[nodiscard]] bool canReserveBytes(std::uint64_t bytes, std::size_t surfaces) const {
-    return !rejected_ && bytes_ <= limitBytes() && bytes <= limitBytes() - bytes_ &&
+    return !rejected_ && bytes_ <= limitBytes() &&
+           estimateWithMargins(bytes, surfaces) <= limitBytes() - bytes_ &&
            surfaces_ <= limits_.surfaces && surfaces <= limits_.surfaces - surfaces_;
   }
 
@@ -289,8 +296,14 @@ public:
   }
 
 private:
+  /// Bytes that content outside the surface can add to \p bytes in \p surfaces surfaces.
+  std::uint64_t marginBytes(std::uint64_t bytes, std::size_t surfaces) const {
+    return bytes / components::kFilterMarginWorkDivisor + surfaces * smallSurfaceMarginBytes_;
+  }
+
   Limits limits_;
   std::uint64_t filterMarginBytes_ = 0;
+  std::uint64_t smallSurfaceMarginBytes_ = 0;
   std::uint64_t refusedRequestBytes_ = 0;
   std::uint64_t bytes_ = 0;
   std::uint64_t peakBytes_ = 0;

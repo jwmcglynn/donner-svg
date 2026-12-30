@@ -2127,10 +2127,8 @@ bool FitsPostChunkSurfaceBudget(const GeodeFilterPlan& plan, std::uint64_t persi
       plan.surfaces > limits.surfaces - remainingSurfaces) {
     return false;
   }
-  const std::uint64_t availableBytes = limits.bytes - remainingBytes;
-  return persistentBytes <= availableBytes &&
-         plan.captureBytes <= availableBytes - persistentBytes &&
-         plan.graphBytes <= availableBytes - persistentBytes - plan.captureBytes;
+  return surfaceBudget.estimateWithMargins(persistentBytes + plan.captureBytes + plan.graphBytes,
+                                           plan.surfaces) <= limits.bytes - remainingBytes;
 }
 
 /// Whether submitting a filter chunk can actually free filter memory and leave enough
@@ -3239,9 +3237,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   ///
   /// On native Metal, the call waits for the previous split submission before issuing another so
   /// at most one split stays in flight alongside the active chunk. This bounds driver-retained
-  /// texture memory to a soft 2x ceiling (`2 * kMaximumFilterFrameBytes` per renderer, plus brief
-  /// driver release lag after serial completion) without adding a wait to the first split or
-  /// blocking the browser main thread.
+  /// texture memory to a soft 2x ceiling (twice \ref RendererSurfaceBudget::limitBytes per
+  /// renderer, plus brief driver release lag after serial completion) without adding a wait to the
+  /// first split or blocking the browser main thread.
   [[nodiscard]] bool splitFrameSubmission() {
     if (frameArenaWriteFailed) {
       return false;
@@ -3906,7 +3904,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
    * budget again beside them. The bound is the frame's filter byte limit, 128 MiB in WebAssembly
    * builds and 256 MiB elsewhere, or the surface limit if a test made that smaller. On native
    * Metal, split pacing allows at most one split submission in flight, yielding a soft 2x
-   * driver-allocated texture-memory ceiling (`2 * kMaximumFilterFrameBytes` per renderer, plus
+   * driver-allocated texture-memory ceiling (twice \ref RendererSurfaceBudget::limitBytes per
+   * renderer, which \ref RendererSurfaceBudget::allowFilterMargins raises for a frame, plus
    * brief completion-thread release lag after serial completion). The browser backend cannot wait
    * synchronously on the GPU under document access, so it documents the same soft ceiling without
    * blocking the main thread. It covers this renderer's charge and the shared pool, not what other

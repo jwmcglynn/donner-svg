@@ -472,8 +472,10 @@ public:
   /// Stretches \p plan to a source with content outside the surface. The result has no more tiles
   /// than \p plan, each with the same halo and a larger core, so its work grows about as much as
   /// the pixels. A new plan could need one more row of tiles for a few more pixels. Returns nothing
-  /// if the result does not fit, or its work is past \ref
-  /// svg::components::kFilterMarginWorkDivisor.
+  /// if the work of the result is past \ref svg::components::kFilterMarginWorkDivisor, if the
+  /// source is larger than a texture of the device, or if \ref execute would refuse the result for
+  /// its memory. That limit includes the buffers that the engine retains now, and here the capture
+  /// too.
   /// @param graph Graph to execute. @param plan Plan from \ref executionPlan for \p graph.
   /// @param width New source width. @param height New source height.
   /// @param deviceFromFilter Original filter-to-device transform.

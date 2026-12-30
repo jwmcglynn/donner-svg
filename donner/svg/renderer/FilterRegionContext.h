@@ -1157,7 +1157,9 @@ struct FilterLayerLayout {
 };
 
 /// Whether \p graph may run on \p raster although only \p counted counts for it. This depends on
-/// nothing but the filter and the size of its surface.
+/// nothing but the filter and the size of its surface. It compares the filter in one piece, which
+/// is all there is on the CPU. On the GPU \ref geode::GeodeFilterEngine::growPlan compares the
+/// tiles too, with their borders and their line lengths, and can still refuse the raster.
 /// @param graph Filter graph. @param deviceFromFilter Filter user space to target pixels.
 /// @param memoryModel Retention model of the renderer.
 /// @param counted Raster that counts. @param raster Raster with content outside the surface.

@@ -2273,7 +2273,8 @@ std::optional<FilterTilePlan> GeodeFilterEngine::growPlan(
   const FilterTilePlan grown{width, height, x.tile, y.tile, x.core, y.core, columns * rows};
   const Vector2d pixelScale = svg::FilterDeviceScale(deviceFromFilter);
   uint64_t bytes = 0;
-  if (!FilterPlanFits(graph, grown, retainedBufferBytes(), pixelScale, bytes)) {
+  if (std::max(width, height) > device_.maxTextureDimension2D() ||
+      !FilterPlanFits(graph, grown, retainedBufferBytes(), pixelScale, bytes)) {
     return std::nullopt;
   }
   const std::optional<uint64_t> work = FilterPlanWork(graph, plan, pixelScale);
