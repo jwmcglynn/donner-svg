@@ -6448,7 +6448,11 @@ void RendererDriver::renderPaintPatterns(RenderingInstanceView& view, Registry& 
         forStroke ? &instance.resolvedStroke : &instance.resolvedFill);
     if (ref != nullptr && ref->subtreeInfo &&
         ref->reference.handle.try_get<components::ComputedPatternComponent>()) {
-      renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
+      if (instance.contentStagesPaint) {
+        skipPatternContent(view, registry, instance, *ref);
+      } else {
+        renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
+      }
     }
   }
   if (instance.spanPatternPaints.empty()) {
