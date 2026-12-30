@@ -44,6 +44,8 @@
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
@@ -17406,14 +17408,17 @@ TEST_F(RendererRegressionTests, MaskLayerWithARefusedFilterDoesNotShowWhatItHide
   }
 }
 
-/// A green rectangle in a mask of \p maskContent.
-SVGDocument DocumentWithMask(std::string_view maskContent) {
-  return ParseSvg(
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+/// Source of a green rectangle in a mask of \p maskContent.
+std::string SourceWithMask(std::string_view maskContent) {
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
         <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg" +
-      std::string(maskContent) + R"svg(
+         std::string(maskContent) + R"svg(
         </mask>
-        <rect width="64" height="64" fill="#008000" mask="url(#m)"/></svg>)svg");
+        <rect width="64" height="64" fill="#008000" mask="url(#m)"/></svg>)svg";
+}
+
+SVGDocument DocumentWithMask(std::string_view maskContent) {
+  return ParseSvg(SourceWithMask(maskContent));
 }
 
 /// Draws \p document three times with one renderer, and expects \p expected in the middle. The
@@ -18209,6 +18214,108 @@ TEST_F(RendererRegressionTests, ElementWithARefusedMaskIsHidden) {
         R"svg(<rect width="64" height="64" fill="#008000" mask="url(#all)"/>)svg", usesUpCopies));
     ExpectMiddlePixelInEachFrame(document, usesUpCopies ? std::array<uint8_t, 4>{0, 0, 0, 0}
                                                         : std::array<uint8_t, 4>{0, 128, 0, 255});
+  }
+}
+
+/// Serves a file with a black box at the right under each name that starts with "box". A name that
+/// starts with "large" is over the size limit, and there are no other files.
+class BoxFileLoader final : public ResourceLoaderInterface {
+public:
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    if (url.starts_with("large")) {
+      return ResourceLoaderError::TooLarge;
+    }
+    if (!url.starts_with("box")) {
+      return ResourceLoaderError::NotFound;
+    }
+    constexpr std::string_view kBox =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <rect id="b" x="40" width="24" height="64"/></svg>)svg";
+    return std::vector<uint8_t>(kBox.begin(), kBox.end());
+  }
+};
+
+/// Expects \p expected in the middle of a mask of a white rectangle and \p content, which can refer
+/// to the files of \ref BoxFileLoader.
+void ExpectPixelBehindMaskWithFiles(std::string_view content,
+                                    const std::array<uint8_t, 4>& expected) {
+  SVGDocument::Settings settings;
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  settings.resourceLoader = std::make_unique<BoxFileLoader>();
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      SourceWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" + std::string(content)),
+      warnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  ExpectMiddlePixelInEachFrame(parsed.result(), expected);
+}
+
+/// One element of name \p element for each of \p count files.
+std::string ElementsWithFiles(std::size_t count, std::string_view element,
+                              std::string_view attributes) {
+  std::string result;
+  for (std::size_t i = 0; i < count; ++i) {
+    result += "<" + std::string(element) + " href=\"box-" + std::to_string(i) + ".svg#b\" " +
+              std::string(attributes) + "/>";
+  }
+  return result;
+}
+
+/// A file that a limit refuses could have hidden something, so the mask hides everything.
+TEST_F(RendererRegressionTests, MaskWithARefusedFileDoesNotShowWhatItHides) {
+  for (const std::string_view content : {
+           R"svg(<use href="large.svg#b"/>)svg",
+           R"svg(<image href="large.svg" width="64" height="64"/>)svg",
+           R"svg(<image href="large.png" width="64" height="64"/>)svg",
+           R"svg(<image href="large.png"/>)svg",
+       }) {
+    SCOPED_TRACE(content);
+    ExpectPixelBehindMaskWithFiles(content, {0, 0, 0, 0});
+  }
+}
+
+/// A document loads a limited number of files. Each file here is visible, so it does not matter
+/// which one is refused.
+TEST_F(RendererRegressionTests, MaskWithMoreFilesThanADocumentLoadsDoesNotShowWhatTheyHide) {
+  const std::size_t limit = components::SubDocumentCache::Limits().maximumDocuments;
+  for (const std::string_view element : {"use", "image"}) {
+    SCOPED_TRACE(element);
+    const std::string_view size = element == "image" ? R"(width="64" height="64")" : "";
+    ExpectPixelBehindMaskWithFiles(ElementsWithFiles(limit, element, size), {0, 128, 0, 255});
+    ExpectPixelBehindMaskWithFiles(ElementsWithFiles(limit + 1, element, size), {0, 0, 0, 0});
+  }
+}
+
+/// The number of attempts to load files is limited too, also if all files before are missing.
+TEST_F(RendererRegressionTests, MaskWithMoreMissingFilesThanAttemptsHidesItsContent) {
+  std::string content;
+  for (std::size_t i = 0;
+       i <= components::ResourceManagerContext::kDefaultMaximumExternalFetchAttempts; ++i) {
+    content += R"svg(<image href="missing-)svg" + std::to_string(i) +
+               R"svg(.png" width="64" height="64"/>)svg";
+  }
+  ExpectPixelBehindMaskWithFiles(content, {0, 0, 0, 0});
+}
+
+/// A file that does not exist is an error of the document, and draws nothing. A refused file that
+/// no one would have seen is no loss.
+TEST_F(RendererRegressionTests, MaskWithAMissingOrInvisibleFileShowsItsContent) {
+  for (const std::string_view content : {
+           R"svg(<use href="box.svg#b"/>)svg",
+           R"svg(<image href="box.svg" width="64" height="64"/>)svg",
+           R"svg(<use href="missing.svg#b"/>)svg",
+           R"svg(<image href="missing.svg" width="64" height="64"/>)svg",
+           R"svg(<image href="missing.png" width="64" height="64"/>)svg",
+           R"svg(<use href="large.svg#b" opacity="0"/>)svg",
+           R"svg(<use href="large.svg#b" display="none"/>)svg",
+           R"svg(<image href="large.svg" width="64" height="64" visibility="hidden"/>)svg",
+           R"svg(<image href="large.png" width="64" height="64" opacity="0"/>)svg",
+           R"svg(<image href="large.png" width="0" height="64"/>)svg",
+           R"svg(<image href="large.png" style="width: 0; height: 64px"/>)svg",
+       }) {
+    SCOPED_TRACE(content);
+    ExpectPixelBehindMaskWithFiles(content, {0, 128, 0, 255});
   }
 }
 
