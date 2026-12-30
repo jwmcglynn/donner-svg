@@ -150,14 +150,14 @@ constexpr Scene kScenes[] = {
 };
 
 RendererBitmap Render(std::string_view content, std::string_view filterAttribute,
-                      std::string_view viewBox) {
+                      std::string_view viewBox, Vector2i size = Vector2i(64, 64)) {
   constexpr std::string_view kPlaceholder = "$F";
   std::string markup(content);
   for (std::size_t at = markup.find(kPlaceholder); at != std::string::npos;
        at = markup.find(kPlaceholder, at + filterAttribute.size())) {
     markup.replace(at, kPlaceholder.size(), filterAttribute);
   }
-  SVGDocument document = instantiateSubtree(markup, {}, Vector2i(64, 64));
+  SVGDocument document = instantiateSubtree(markup, {}, size);
   if (!viewBox.empty()) {
     document.svgElement().setAttribute("viewBox", viewBox);
   }
@@ -180,6 +180,30 @@ TEST_P(FilterFunctionRegion, MatchesAFilterElementWithALargeRegion) {
   const RendererBitmap actual = Render(
       scene.content, "style=\"filter: " + std::string(scene.functions) + "\"", scene.viewBox);
   ExpectBitmapsIdentical(actual, expected, "filter_function_region_" + std::string(scene.name));
+}
+
+/// The GPU renderer runs a filter in tiles of 512 pixels if its picture is larger than that. One
+/// element is outside each edge of the canvas, and one lies across the tiles.
+TEST(FilterFunctionRegionLarge, BlurFromEverySideMatchesAFilterElement) {
+  const Vector2i kSize(1100, 700);
+  constexpr std::string_view kContent =
+      R"svg(<rect x="-20" y="300" width="16" height="40" fill="seagreen" $F/>
+            <rect x="1104" y="400" width="16" height="40" fill="seagreen" $F/>
+            <rect x="300" y="-20" width="40" height="16" fill="seagreen" $F/>
+            <rect x="700" y="704" width="40" height="16" fill="seagreen" $F/>
+            <rect x="400" y="400" width="240" height="200" fill="orange" $F/>)svg";
+  const std::string definition =
+      R"svg(<filter id="reference" filterUnits="userSpaceOnUse" x="-200" y="-200" width="1500"
+                    height="1100" color-interpolation-filters="sRGB">
+              <feGaussianBlur stdDeviation="8"/></filter>)svg";
+  const RendererBitmap expected =
+      Render(definition + std::string(kContent), "filter=\"url(#reference)\"", {}, kSize);
+  const RendererBitmap actual = Render(kContent, "style=\"filter: blur(8px)\"", {}, kSize);
+  EXPECT_THAT(test::PixelAt(expected, 1, 320)[3], testing::Gt(0)) << "left";
+  EXPECT_THAT(test::PixelAt(expected, 1098, 420)[3], testing::Gt(0)) << "right";
+  EXPECT_THAT(test::PixelAt(expected, 320, 1)[3], testing::Gt(0)) << "top";
+  EXPECT_THAT(test::PixelAt(expected, 720, 698)[3], testing::Gt(0)) << "bottom";
+  ExpectBitmapsIdentical(actual, expected, "filter_function_region_large");
 }
 
 /// One element for each row of the canvas, all outside it, with their shadows inside.
@@ -207,13 +231,14 @@ RendererBitmap RenderOnLargeCanvas(const std::string& content,
 }
 
 /// A frame has room for 42 unblurred shadows on a canvas of this size. If the content outside the
-/// canvas counted too, 35 of these would use up the frame. Every shadow is drawn when the frame
-/// draws all of them, and also when the last one is drawn alone.
+/// canvas counted too, 34 of these would use up the frame. The offset is the largest one within the
+/// limit of a filter, and one for which the tiles of the GPU renderer repeat no pixels. Every
+/// shadow is drawn when the frame draws all of them, and also when the last one is drawn alone.
 TEST(FilterFunctionRegionMany, ContentOutsideLeavesRoomForLaterFilters) {
   constexpr int kShadows = 42;
   const auto shadow = [](int index) {
-    return "<rect x=\"-200\" y=\"" + std::to_string(index * 16) +
-           "\" width=\"16\" height=\"16\" style=\"filter: drop-shadow(200px 0 0 blue)\"/>";
+    return "<rect x=\"-256\" y=\"" + std::to_string(index * 16) +
+           "\" width=\"16\" height=\"16\" style=\"filter: drop-shadow(256px 0 0 blue)\"/>";
   };
   std::string content;
   for (int i = 0; i < kShadows; ++i) {
@@ -243,11 +268,11 @@ bool HasLimeShadow(const RendererBitmap& bitmap, int x, int y) {
   return pixel[1] > 100 && pixel[3] > 100;
 }
 
-/// A frame has room for the work of 42 filters on a canvas of this size: the group and 41 inside
-/// it. The GPU renderer can run out of memory before. No filter that is drawn in a group on the
-/// canvas alone may be missing in a group on the larger raster.
+/// A frame of the CPU renderer has room for the work of 42 filters on a canvas of this size: the
+/// group and 41 inside it. In the GPU renderer such a group has room for the memory of five. All of
+/// them must be drawn, in a group on the canvas alone and in a group on the larger raster.
 TEST(FilterFunctionRegionMany, FiltersInAGroupFillTheFrame) {
-  constexpr int kInside = 41;
+  const int kInside = ActiveRendererBackend() == RendererBackend::TinySkia ? 41 : 5;
   std::string inside;
   for (int i = 0; i < kInside; ++i) {
     inside += "<rect x=\"300\" y=\"" + std::to_string(i * 24) +
@@ -257,15 +282,10 @@ TEST(FilterFunctionRegionMany, FiltersInAGroupFillTheFrame) {
   const RendererBitmap enlarged = RenderOnLargeCanvas(GroupAtTheEdge(120, inside));
   EXPECT_THAT(test::PixelAt(onCanvas, 8, 1008)[3], testing::Eq(0));
   EXPECT_THAT(test::PixelAt(enlarged, 8, 1008), testing::ElementsAre(0, 0, 255, 255));
-  int drawn = 0;
   for (int i = 0; i < kInside; ++i) {
-    if (HasLimeShadow(onCanvas, 532, i * 24 + 8)) {
-      ++drawn;
-      EXPECT_TRUE(HasLimeShadow(enlarged, 532, i * 24 + 8)) << "shadow " << i;
-    }
+    EXPECT_TRUE(HasLimeShadow(onCanvas, 532, i * 24 + 8)) << "shadow " << i;
+    EXPECT_TRUE(HasLimeShadow(enlarged, 532, i * 24 + 8)) << "shadow " << i;
   }
-  const bool limitedByWork = ActiveRendererBackend() == RendererBackend::TinySkia;
-  EXPECT_THAT(drawn, testing::Ge(limitedByWork ? kInside : 1));
 }
 
 /// One filter may do 256 Mi units of work. 21 shadows on a canvas of this size stay just below
@@ -284,30 +304,31 @@ TEST(FilterFunctionRegionMany, FilterAtItsOwnLimitInAGroupIsDrawn) {
   EXPECT_TRUE(HasLimeShadow(enlarged, 532, 40));
 }
 
-/// The blur of a `<filter>` in a rotated child cannot run at a lower resolution. On the GPU the
-/// open group leaves about 80 MiB for it on a canvas of this size, and must leave as much when the
-/// group is on a larger raster. The three sizes of the filter region need between about 30 and 75
-/// MiB.
+/// The blur of a `<filter>` in a rotated child cannot run at a lower resolution, and the GPU
+/// renderer cannot split the shadow of a group that swaps the axes into tiles. That group leaves
+/// about 66 MiB for the blur, which needs about 52. If the content outside the canvas counted too,
+/// about 42 MiB would be left.
 TEST(FilterFunctionRegionMany, RotatedBlurInAGroupIsDrawn) {
   const Vector2i kSize(1920, 1080);
-  const auto alphaBesideTheRect = [&](int offset, int region) {
-    const std::string start = std::to_string(-region / 2);
-    const std::string length = std::to_string(region);
-    const std::string inside = "<filter id=\"b\" filterUnits=\"userSpaceOnUse\" x=\"" + start +
-                               "\" y=\"" + start + "\" width=\"" + length + "\" height=\"" +
-                               length +
-                               R"svg("><feGaussianBlur stdDeviation="4"/></filter>
-              <g transform="translate(960 540) rotate(30)">
-                <rect x="-32" y="-32" width="64" height="64" fill="lime" filter="url(#b)"/></g>)svg";
-    const RendererBitmap bitmap = RenderOnLargeCanvas(GroupAtTheEdge(offset, inside), kSize);
-    EXPECT_THAT(test::PixelAt(bitmap, 8, 1008)[3], testing::Eq(offset == 200 ? 255 : 0));
-    return test::PixelAt(bitmap, 990, 557)[3];
+  const auto render = [&](int offset) {
+    const std::string distance = std::to_string(offset);
+    return RenderOnLargeCanvas(
+        R"svg(<filter id="b" filterUnits="userSpaceOnUse" x="-300" y="-300" width="600"
+                      height="600"><feGaussianBlur stdDeviation="4"/></filter>
+              <g transform="matrix(0 1 1 0 0 0)" style="filter: drop-shadow(0 )svg" +
+            distance + "px 0 blue)\"><rect x=\"1000\" y=\"-" + distance +
+            R"svg(" width="16" height="16"/>
+                <g transform="translate(540 960) rotate(30)">
+                  <rect x="-32" y="-32" width="64" height="64" fill="lime" filter="url(#b)"/>
+                </g></g>)svg",
+        kSize);
   };
-  for (const int region : {500, 600, 700}) {
-    const int onCanvas = alphaBesideTheRect(600, region);
-    EXPECT_THAT(onCanvas, testing::Gt(10)) << "region " << region;
-    EXPECT_THAT(alphaBesideTheRect(200, region), testing::Gt(10)) << "region " << region;
-  }
+  const RendererBitmap onCanvas = render(600);
+  const RendererBitmap enlarged = render(200);
+  EXPECT_THAT(test::PixelAt(onCanvas, 8, 1008)[3], testing::Eq(0));
+  EXPECT_THAT(test::PixelAt(enlarged, 8, 1008), testing::ElementsAre(0, 0, 255, 255));
+  EXPECT_THAT(test::PixelAt(onCanvas, 960, 540)[1], testing::Gt(200));
+  EXPECT_THAT(test::PixelAt(enlarged, 960, 540)[1], testing::Gt(200));
 }
 
 /// Layers in a group whose raster holds content outside the canvas are as large as that raster. A
