@@ -650,7 +650,7 @@ TEST_F(ScriptFocusTest, ListenerCanChangeTheElementsOfTheMove) {
 }
 
 TEST_F(ScriptFocusTest, EndlessFocusEndsAsAStackOverflow) {
-  // Changing the document makes each call prepare it again, which needs the most memory.
+  // Each call computes the styles again, because the listener changes the document.
   run("let count = 0;"
       "rect.addEventListener('focus', () => { rect.setAttribute('x', ++count); group.focus(); });"
       "group.addEventListener('focus', () => { rect.setAttribute('x', ++count); rect.focus(); });");
