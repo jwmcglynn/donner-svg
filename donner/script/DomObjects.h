@@ -16,6 +16,7 @@
 #include "donner/script/ScriptEngine.h"
 #include "donner/script/ScriptEvents.h"
 #include "donner/script/ScriptTimers.h"
+#include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGElementRef.h"
@@ -23,14 +24,21 @@
 
 namespace donner::script {
 
-/// An object that shows one attribute of an element. It belongs to the object of the element.
+/// Kinds of objects that show one attribute of an element. They belong to the object of the
+/// element.
 enum class ElementView : std::uint8_t {
-  ClassList,  ///< `element.classList`.
-  Style,      ///< `element.style`.
+  ClassList,       ///< `element.classList`.
+  Style,           ///< `element.style`.
+  AnimatedString,  ///< For example `element.className`.
+  AnimatedLength,  ///< For example `rect.width`.
+  Length,          ///< For example `rect.width.baseVal`.
+  AnimatedNumber,  ///< `path.pathLength`.
+  AnimatedRect,    ///< `svg.viewBox`.
+  Rect,            ///< `svg.viewBox.baseVal`.
 };
 
 /// Number of values of \ref ElementView.
-inline constexpr std::size_t kElementViewCount = 2;
+inline constexpr std::size_t kElementViewCount = 8;
 
 /// A function of a script that waits for an event.
 struct ScriptListener {
@@ -80,8 +88,10 @@ public:
   /// The document, or `std::nullopt` if it was deleted.
   std::optional<svg::SVGDocument> document() const;
 
-  /// Set the prototype of the objects for elements. Takes ownership of \p prototype.
-  void setElementPrototype(JSContext* context, JSValue prototype);
+  /// Set the prototype of the objects for elements of a type. Takes ownership of \p prototype.
+  void setElementPrototype(svg::ElementType type, JSValue prototype) {
+    elementPrototypes_[static_cast<std::size_t>(type)] = prototype;
+  }
 
   /// Set the prototype of the objects for a view. Takes ownership of \p prototype.
   void setViewPrototype(JSContext* context, ElementView view, JSValue prototype);
@@ -92,6 +102,12 @@ public:
    * @param object Object without a class of its own.
    */
   void setDocumentObject(JSValue object) { documentObject_ = object; }
+
+  /// Set the constructor `Function`, which a script can replace later. Takes ownership.
+  void setFunctionConstructor(JSValue constructor) { functionConstructor_ = constructor; }
+
+  /// The constructor `Function`.
+  JSValueConst functionConstructor() const { return functionConstructor_; }
 
   /// Get the object of the document. The caller owns the result.
   JSValue documentObject(JSContext* context) const { return JS_DupValue(context, documentObject_); }
@@ -117,10 +133,12 @@ public:
    *
    * @param context Context of the engine.
    * @param elementObject Object of the element.
-   * @param view Which view.
+   * @param view Kind of view.
+   * @param attribute Which attribute it shows, for a kind that is used for several ones.
    * @return The object, which the caller owns, or an exception.
    */
-  JSValue view(JSContext* context, JSValueConst elementObject, ElementView view);
+  JSValue view(JSContext* context, JSValueConst elementObject, ElementView view,
+               std::size_t attribute = 0);
 
   /**
    * Get the element of an object.
@@ -137,11 +155,14 @@ public:
    *
    * @param document The document.
    * @param value Any value.
-   * @param view Which view it has to be.
+   * @param view Which kind of view it has to be.
    * @return The element, or `std::nullopt` if \p value is not such a view.
    */
   std::optional<svg::SVGElement> viewElement(const svg::SVGDocument& document, JSValueConst value,
                                              ElementView view) const;
+
+  /// Get the attribute that a view shows. \p value must be a view of this kind.
+  std::size_t viewAttribute(JSValueConst value, ElementView view) const;
 
   /// Objects of the events.
   ScriptEvents& events() { return events_; }
@@ -252,6 +273,16 @@ public:
   std::size_t size() const { return nodes_.size(); }
 
 private:
+  struct Node;
+
+  /// The object of one view. A JavaScript object points to it.
+  struct View {
+    Node* node;
+    ElementView kind;
+    std::size_t attribute;          ///< See \ref view.
+    JSValue object = JS_UNDEFINED;  ///< Owned.
+  };
+
   /// The object of one element. JavaScript objects point to it.
   struct Node {
     explicit Node(const svg::SVGElement& element) : element(element) {}
@@ -259,8 +290,8 @@ private:
     svg::SVGElementRef element;
     JSValue object = JS_UNDEFINED;  ///< The object. \ref nodes_ owns a reference, except while
                                     ///< \ref collect runs.
-    /// The views that a script used, by \ref ElementView. Owned.
-    std::array<JSValue, kElementViewCount> views = {JS_UNDEFINED, JS_UNDEFINED};
+    /// The views that a script used. Each has its own allocation, because objects point to it.
+    std::vector<std::unique_ptr<View>> views;
     JSValue next = JS_UNDEFINED;            ///< Next object in a removed tree. Owned. Only for
                                             ///< \ref collect.
     std::vector<ScriptListener> listeners;  ///< In the order in which they were added.
@@ -317,8 +348,10 @@ private:
   ScriptEngine* engine_ = nullptr;
   std::size_t collectAtBytes_ = 0;  ///< Memory use at which \ref wrap calls \ref collect.
   JSClassID elementClass_ = 0;
+  std::array<JSValue, svg::kElementTypeCount> elementPrototypes_;  ///< By \ref svg::ElementType.
   std::array<JSClassID, kElementViewCount> viewClasses_ = {};
   JSValue documentObject_ = JS_UNDEFINED;
+  JSValue functionConstructor_ = JS_UNDEFINED;
   std::unordered_map<Entity, std::unique_ptr<Node>> nodes_;
   ScriptEvents events_;
   ScriptTimers timers_;

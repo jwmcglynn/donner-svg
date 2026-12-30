@@ -86,6 +86,15 @@ struct TransitionMaskToContentCommand {};
 
 struct PopMaskCommand {};
 
+struct PushMaskCompositeLayerCommand {
+  MaskComposite mode = MaskComposite::Add;
+};
+
+struct PopMaskCompositeLayerCommand {};
+
+/// Content that the driver could not draw.
+struct RecordLostContentCommand {};
+
 struct BeginPatternTileCommand {
   Box2d tileRect;
   Transform2d targetFromPattern;
@@ -185,8 +194,10 @@ using RenderCommand =
                  PopTransformCommand, PushClipCommand, PopClipCommand, PushIsolatedLayerCommand,
                  PopIsolatedLayerCommand, PushFilterLayerCommand, PopFilterLayerCommand,
                  PushMaskCommand, TransitionMaskToContentCommand, PopMaskCommand,
-                 BeginPatternTileCommand, EndPatternTileCommand, SetPaintCommand, DrawPathCommand,
-                 DrawRectCommand, DrawEllipseCommand, DrawImageCommand, DrawTextCommand>;
+                 PushMaskCompositeLayerCommand, PopMaskCompositeLayerCommand,
+                 RecordLostContentCommand, BeginPatternTileCommand, EndPatternTileCommand,
+                 SetPaintCommand, DrawPathCommand, DrawRectCommand, DrawEllipseCommand,
+                 DrawImageCommand, DrawTextCommand>;
 
 template <typename... Ts>
 struct Overloaded : Ts... {
@@ -289,6 +300,7 @@ public:
     }
   }
   bool fontPayloadLimitExceeded() const { return fontPayloadLimitExceeded_; }
+  bool decorationPayloadLimitExceeded() const { return decorationPayloadLimitExceeded_; }
 
   components::ResolvedPaintServer mapPaint(components::ResolvedPaintServer paint) {
     if (auto* ref = std::get_if<components::PaintResolvedReference>(&paint)) {
@@ -364,6 +376,7 @@ public:
           }
         }
         if (!span.decorations) {
+          decorationPayloadLimitExceeded_ = true;
           span.textDecoration = TextDecoration::None;
         }
       }
@@ -507,6 +520,7 @@ private:
   size_t maximumCapturedFontBytes_ = RenderSnapshot::kMaximumCapturedFontBytes;
   size_t capturedFontBytes_ = 0;
   bool fontPayloadLimitExceeded_ = false;
+  bool decorationPayloadLimitExceeded_ = false;
 #ifdef DONNER_TEXT_ENABLED
   VectorMap<FontSourceKey, SnapshotFont> capturedFonts_;
 #endif
@@ -701,6 +715,11 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
           },
           [&](const TransitionMaskToContentCommand&) { renderer.transitionMaskToContent(); },
           [&](const PopMaskCommand&) { renderer.popMask(); },
+          [&](const PushMaskCompositeLayerCommand& value) {
+            renderer.pushMaskCompositeLayer(value.mode);
+          },
+          [&](const PopMaskCompositeLayerCommand&) { renderer.popMaskCompositeLayer(); },
+          [&](const RecordLostContentCommand&) { renderer.recordLostContent(); },
           [&](const BeginPatternTileCommand& value) { (void)value.begin(renderer); },
           [&](const EndPatternTileCommand& value) {
             renderer.endPatternTile(value.forStroke, value.spanSlot);
@@ -819,6 +838,10 @@ std::size_t RenderSnapshot::liveRegistryReferenceCountForTesting(const Registry&
 
 bool RenderSnapshot::fontPayloadLimitExceeded() const {
   return impl_->resourceMapper.fontPayloadLimitExceeded();
+}
+
+bool RenderSnapshot::decorationPayloadLimitExceeded() const {
+  return impl_->resourceMapper.decorationPayloadLimitExceeded();
 }
 
 bool RenderSnapshot::commandLimitExceeded() const {
@@ -1277,6 +1300,9 @@ bool RenderSnapshotRecorder::reserveCapturedFilterPayload(
     snapshot_.impl_->commands.clear();
     snapshot_.impl_->commands.shrink_to_fit();
     pathDeduplicator_->entityImages.clear();
+    if (auto* maskBudget = cssMaskWorkBudget()) {
+      maskBudget->rejectMaskComposites();
+    }
     return false;
   }
   snapshot_.impl_->capturedFilterBytes += payloadBytes;
@@ -1325,6 +1351,16 @@ void RenderSnapshotRecorder::transitionMaskToContent() {
 void RenderSnapshotRecorder::popMask() {
   AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
                         snapshot_.impl_->commandLimitExceeded, PopMaskCommand{});
+}
+
+void RenderSnapshotRecorder::pushMaskCompositeLayer(MaskComposite mode) {
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PushMaskCompositeLayerCommand{mode});
+}
+
+void RenderSnapshotRecorder::popMaskCompositeLayer() {
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PopMaskCompositeLayerCommand{});
 }
 
 bool RenderSnapshotRecorder::beginPatternTile(const Box2d& tileRect,
@@ -1408,6 +1444,9 @@ void RenderSnapshotRecorder::drawImage(const ImageResource& image, const ImagePa
       snapshot_.impl_->commands.clear();
       snapshot_.impl_->commands.shrink_to_fit();
       pathDeduplicator_->entityImages.clear();
+      if (auto* maskBudget = cssMaskWorkBudget()) {
+        maskBudget->rejectMaskComposites();
+      }
       return;
     }
     snapshot_.impl_->capturedImageBytes += payloadBytes;
@@ -1439,6 +1478,9 @@ bool RenderSnapshotRecorder::reserveCapturedTextPayload(
     snapshot_.impl_->commands.clear();
     snapshot_.impl_->commands.shrink_to_fit();
     pathDeduplicator_->entityImages.clear();
+    if (auto* maskBudget = cssMaskWorkBudget()) {
+      maskBudget->rejectMaskComposites();
+    }
     return false;
   }
   snapshot_.impl_->capturedTextBytes += payloadBytes;
@@ -1509,6 +1551,16 @@ RendererBitmap RenderSnapshotRecorder::takeSnapshot() const {
 
 RendererFilterPreparationBudget* RenderSnapshotRecorder::filterPreparationBudget() {
   return offscreenFactory_.filterPreparationBudget();
+}
+
+RendererCssMaskWorkBudget* RenderSnapshotRecorder::cssMaskWorkBudget() {
+  return offscreenFactory_.cssMaskWorkBudget();
+}
+
+void RenderSnapshotRecorder::recordLostContent() {
+  RendererInterface::recordLostContent();
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, RecordLostContentCommand{});
 }
 
 std::unique_ptr<RendererInterface> RenderSnapshotRecorder::createOffscreenInstance() const {

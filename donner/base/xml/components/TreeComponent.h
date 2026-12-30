@@ -1,6 +1,10 @@
 #pragma once
 /// @file
 
+#include <cassert>
+#include <optional>
+#include <string_view>
+
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
@@ -88,12 +92,18 @@ public:
   const xml::XMLQualifiedName& tagName() const UTILS_LIFETIME_BOUND { return tagName_; }
 
   /**
-   * Replace the qualified tag name. This does not change source text or any state that was derived
-   * from the old name.
+   * Replace the qualified tag name to change its namespace prefix.
    *
-   * @param tagName The new tag name.
+   * The namespace and the local name of an element are part of its identity and must stay the same.
+   * An element whose local name or namespace changes is replaced by a new one instead. The caller
+   * must invalidate the styles, because a selector can name the prefix.
+   *
+   * @param tagName Tag name with the same local name.
    */
-  void setTagName(const xml::XMLQualifiedName& tagName) { tagName_ = tagName; }
+  void setTagName(const xml::XMLQualifiedNameRef& tagName) {
+    assert(tagName.name == std::string_view(tagName_.name) && "The local name must not change");
+    tagName_ = xml::XMLQualifiedName(RcString(tagName.namespacePrefix), RcString(tagName.name));
+  }
 
   /// Get the parent of this node, if it has one. Returns \c entt::null if this is the root.
   Entity parent() const { return parent_; }
@@ -184,6 +194,17 @@ void ForAllChildrenRecursive(EntityHandle handle, const Func& func) {
     return true;
   });
 }
+
+/**
+ * Count the steps from \p node up to \p ancestor. Takes time that grows with the depth of \p node.
+ *
+ * @param registry Entity registry.
+ * @param node Node to start at. It and all its ancestors must have a \ref TreeComponent.
+ * @param ancestor Node to look for.
+ * @return 0 if both are the same node, 1 if \p ancestor is the parent of \p node and so on, or
+ *   `std::nullopt` if \p node is not inside \p ancestor.
+ */
+std::optional<int> StepsUpToAncestor(const Registry& registry, Entity node, Entity ancestor);
 
 /**
  * Iterate over all direct children of the given entity and call the given functor for each child.

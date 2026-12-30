@@ -16,8 +16,8 @@
 #include "donner/base/Path.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/Tool.h"
+#include "donner/editor/UndoStepRecorder.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGElement.h"
 
@@ -50,11 +50,11 @@ std::ostream& operator<<(std::ostream& os, ShapeKind kind);
  * removes the shape, leaves no document change and no undo entry, and restores the selection the
  * drag started from.
  *
- * The tool writes only to the element it created, found again by its own place in the tree after
- * the document is reparsed; it never takes the selection for its shape. When that element is gone
- * (cut, deleted or replaced with the document), the drag ends. Pointer positions that are not
- * finite are ignored. A drag frame does not wait while another thread (the renderer) holds the
- * document: the frame's writes, and a release, wait for a later frame.
+ * The tool writes only to the element it created. It never takes the selection or another element
+ * in the same place for its shape. When that element is gone (cut, deleted, or replaced by a source
+ * edit or with the document), the drag ends. Pointer positions that are not finite are ignored. A
+ * drag frame does not wait while another thread (the renderer) holds the document: the frame's
+ * writes, and a release, wait for a later frame.
  */
 class ShapeTool : public Tool {
 public:
@@ -179,22 +179,20 @@ private:
   Geometry writtenGeometry_;
   /// Maps document space into the user space of the element's parent.
   Transform2d parentFromDocument_;
-  /// Document source before the shape was inserted, for the undo step.
-  std::optional<std::string> sourceBefore_;
+  /// Where the undo step starts, taken before the shape was inserted.
+  std::optional<UndoStart> undoStart_;
   /// Where the element was inserted: its parent and the child it went before. A circle and ellipse
   /// swap uses these while the insertion is still queued, when the element has no parent yet.
   std::optional<svg::SVGElement> insertParent_;
   std::optional<svg::SVGElement> insertReference_;
-  /// The undo history's revision when \ref sourceBefore_ was captured.
-  std::uint64_t historyRevision_ = 0;
   /// Document generation \ref element_ belongs to.
   std::uint64_t generation_ = 0;
   /// True once the element's insertion has been applied to the document.
   bool insertionFlushed_ = false;
   /// True once a release was requested; it completes when the document is free.
   bool releasePending_ = false;
-  /// The selection when the drag started, restored when the shape is removed.
-  std::vector<AttributeWritebackTarget> selectionBefore_;
+  /// Pane opening-tag offsets of the selection when the drag started, restored on remove.
+  std::vector<std::size_t> selectionBeforeOffsets_;
 };
 
 }  // namespace donner::editor

@@ -1,5 +1,7 @@
 #include "donner/svg/SVGStopElement.h"
 
+#include <sstream>
+
 #include "donner/base/FormatNumber.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/NumericSetterGuards.h"
@@ -29,9 +31,15 @@ void SVGStopElement::setOffset(float value) {
 }
 
 void SVGStopElement::setStopColor(css::Color value) {
-  const std::string formatted =
-      value.isCurrentColor() ? std::string("currentColor") : value.asRGBA().toHexString();
-  (void)setAttribute("stop-color", formatted);
+  std::ostringstream text;
+  if (value.systemColor) {
+    text << *value.systemColor;
+  } else if (value.isCurrentColor()) {
+    text << "currentColor";
+  } else {
+    text << value.asRGBA().toHexString();
+  }
+  (void)setAttribute("stop-color", text.str());
 }
 
 void SVGStopElement::setStopOpacity(double value) {

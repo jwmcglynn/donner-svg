@@ -58,11 +58,28 @@ private:
   geode::GeodeCheckerboardPass checkerboardPass_;
 };
 
-/// Draw the checkerboard + presented document tiles directly onto the window
-/// framebuffer.
+/**
+ * Draw the checkerboard + presented document tiles directly onto the window
+ * framebuffer.
+ *
+ * With \p drawFrameNumber, the same renderer frame also draws the low 12 bits of
+ * \ref FramePresentation::frameId on the pasteboard above the artboard, so that a browser test can
+ * tell which frame a picture of the window shows. The number is an opaque block of 8 by 3 cells of
+ * 16 by 12 logical pixels. Its top-left corner lies 148 pixels right of the artboard's corner and
+ * 48 above it. Row by row, cell `i` is white if bit `i` is set, and cell `12 + i` is white if bit
+ * `i` is not set, so a picture in which something covers or mixes the cells shows no number.
+ *
+ * @param checkerboard Draws the transparency checkerboard.
+ * @param renderer Geode renderer bound to the window framebuffer.
+ * @param target Window framebuffer this frame draws into.
+ * @param frame Sealed frame to draw.
+ * @param drawFrameNumber Whether to draw the number, which only a browser test asks for.
+ * @return Draw counts and times of this pass.
+ */
 FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
     FramebufferCheckerboardRenderer& checkerboard, svg::RendererGeode& renderer,
-    const gui::EditorWindowWgpuRenderTarget& target, const FramePresentation& frame);
+    const gui::EditorWindowWgpuRenderTarget& target, const FramePresentation& frame,
+    bool drawFrameNumber = false);
 
 /// Draw editor chrome straight onto the window framebuffer, above the document
 /// tiles and below ImGui.

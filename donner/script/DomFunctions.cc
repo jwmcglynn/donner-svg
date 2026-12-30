@@ -11,7 +11,9 @@
 
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/script/ClassBuilder.h"
+#include "donner/script/DomAnimatedValues.h"
 #include "donner/script/DomCall.h"
+#include "donner/script/DomElementClasses.h"
 #include "donner/script/DomEvents.h"
 #include "donner/script/DomStyle.h"
 #include "donner/script/ScriptTimers.h"
@@ -29,7 +31,6 @@ using Elements = std::vector<SVGElement>;
 
 constexpr std::string_view kSvgNamespaceUri = "http://www.w3.org/2000/svg";
 constexpr std::string_view kXmlNamespaceUri = "http://www.w3.org/XML/1998/namespace";
-constexpr std::string_view kXmlnsNamespaceUri = "http://www.w3.org/2000/xmlns/";
 
 /// Split a qualified name at its colon. A name that is not valid stays whole, so that the DOM
 /// functions refuse it.
@@ -111,36 +112,6 @@ private:
   std::size_t nameCount_ = 0;
   bool stopped_ = false;
 };
-
-/// Get the namespace that \p prefix has on \p element, or an empty string if it is not declared.
-std::string NamespaceOf(const SVGElement& element, std::string_view prefix) {
-  return std::string(std::string_view(element.lookupNamespaceUri(prefix).value_or(RcString())));
-}
-
-/// Get the name of the attribute with a namespace and a local name. An empty namespace stands for
-/// none. Finds nothing if the script reaches a limit.
-std::optional<XMLQualifiedName> FindAttribute(DomCall& call, const SVGElement& element,
-                                              std::string_view uri, std::string_view localName) {
-  for (const XMLQualifiedNameRef& name : element.attributes()) {
-    if (std::string_view(name.name) != localName) {
-      continue;
-    }
-    // INVARIANT: The time to look up a prefix grows with the number of declarations.
-    if (!call.objects().engine().checkLimits()) {
-      break;
-    }
-    const std::string_view prefix(name.namespacePrefix);
-    // SPEC: Namespaces in XML 1.0, section 6.2: the default namespace does not apply to attributes.
-    // Section 3: `xmlns` itself is in the namespace of the declarations.
-    const std::string attributeUri = !prefix.empty()        ? NamespaceOf(element, prefix)
-                                     : localName == "xmlns" ? std::string(kXmlnsNamespaceUri)
-                                                            : std::string();
-    if (attributeUri == uri) {
-      return XMLQualifiedName(name);
-    }
-  }
-  return std::nullopt;
-}
 
 /// Get the elements below \p root in document order for which \p matches returns true. Stops early
 /// if the script reaches a limit.
@@ -462,7 +433,7 @@ std::optional<AttributeArguments> ReadAttributeArguments(DomCall& call) {
   if (!localName) {
     return std::nullopt;
   }
-  std::optional<XMLQualifiedName> name = FindAttribute(call, *element, *uri, *localName);
+  std::optional<XMLQualifiedName> name = call.findAttribute(*element, *uri, *localName);
   return AttributeArguments{*std::move(element), std::move(name)};
 }
 
@@ -546,7 +517,7 @@ JSValue SetAttributeNS(DomCall& call) {
     return call.fail(*error);
   }
   if (const std::optional<XMLQualifiedName> existing =
-          FindAttribute(call, *element, *uri, std::string_view(name.name))) {
+          call.findAttribute(*element, *uri, std::string_view(name.name))) {
     return call.writeAttribute(*element, *existing, *value);
   }
   return AddAttributeNS(call, *element, *uri, name, *value);
@@ -919,6 +890,7 @@ constexpr std::array kElementMembers = {
 constexpr std::array kSvgElementMembers = {
     Property<&GetFromElement<&OwnerSvgOf>>("ownerSVGElement"),
     Property<&GetFromElement<&ViewportOf>>("viewportElement"),
+    Property<&GetAnimatedString<StringAttribute::Class>>("className"),
 };
 
 constexpr std::array kClassListMembers = {
@@ -961,8 +933,13 @@ bool AddDomFunctions(JSContext* context) {
   objects.setViewPrototype(context, ElementView::ClassList, classList);
   AddStyleFunctions(builder, element);
   AddEventFunctions(builder, eventTarget);
+  const JSValue global = JS_GetGlobalObject(context);
+  objects.setFunctionConstructor(JS_GetPropertyStr(context, global, "Function"));
+  JS_FreeValue(context, global);
   AddTimerFunctions(builder);
-  objects.setElementPrototype(context, svgElement);
+  AddAnimatedValueClasses(builder);
+  AddElementClasses(builder, svgElement);
+  JS_FreeValue(context, svgElement);
   JS_FreeValue(context, document);
   JS_FreeValue(context, element);
   JS_FreeValue(context, node);

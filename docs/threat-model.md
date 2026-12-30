@@ -81,11 +81,41 @@ references, shadow trees, and retained computed state have independent cardinali
 Checked arithmetic protects sizes, offsets, and aggregate reservations.
 
 SVGZ inflation uses the same maximum as plain SVG input. External XML entities are not fetched or
-expanded. Scripts and `foreignObject` content are not executed.
+expanded. `foreignObject` content is not executed. Scripts run only in builds with the `scripting`
+setting; see [Scripts](#ThreatModelScripts).
 
 Resource limits are part of the public security behavior. An embedder may choose stricter parser
 options but must not assume that increasing one limit safely increases related recursion, work, or
 retained-memory limits.
+
+### Scripts {#ThreatModelScripts}
+
+The `scripting` setting is off by default. Without it, a program that uses Donner contains no script
+engine. With it, parsing a document runs the document's scripts, unless the application sets
+`SVGParser::Options::runScripts` to false. Scripts never run in the secure processing modes, in SVG
+images, or in the editor. An application that parses SVG images itself, on another thread, has to set
+`runScripts` to false for them.
+
+A script is as untrusted as the rest of the document. It gets the DOM of its own document and the
+JavaScript language, and nothing else: no files, network, processes, modules, real time, or other
+documents. Each document has its own engine. Limits bound the time of each call, the memory and stack
+of the engine, and the elements, text, listeners and timers that a script adds. Reaching one
+leaves the document usable. Most of them end the scripts of that document.
+
+These risks remain:
+
+- The engine, QuickJS-NG, is a large C library that runs in the process of the application. A memory
+  error in it can give a document control of that process. An application that opens files from
+  strangers and does not need scripts should build without them. One that needs them should run Donner
+  in a process with few rights.
+- A script can change what the document shows at any time, also in answer to the user's input. An
+  application must not treat a picture as proof of what the file contains, and should set
+  `runScripts` to false before it saves a document.
+- Each event and each `setTime` call can use its whole time limit. An application with many documents
+  should use lower limits in `SVGParser::Options::scriptLimits`.
+- A script can set an address, for example of an image. The application's resource loader, if there is
+  one, gets it like an address in the file, so it can carry data of the document.
+- A script controls the text of its errors. Escape it like any other text of the document.
 
 ### References and nested documents {#ThreatModelReferences}
 
@@ -149,10 +179,13 @@ The v0.8 editor parses and renders untrusted SVG in its own process. A document 
 the parser, layout, CPU decoder, GPU driver, and editor worker within that process. Process
 isolation is not a v0.8 boundary.
 
-Source-pane typing reparses incrementally when safe and compares the result with a fresh bounded
-parse. Invalid or ambiguous source preserves the last valid DOM. Clipboard fragments pass through
-the SVG parser before DOM mutation. New code must apply size limits before making unbounded
-clipboard or undo copies, not only when the final parse begins.
+Source-pane typing parses only the siblings around the edit, with the parser's limits, and checks
+the document's source size, node, depth, attribute and entity limits before it changes the DOM. If
+that is not enough, it reads the whole pane text once with the limits of a file load. Text that is
+invalid or over a limit stays a draft in the pane, and the last valid DOM stays. Only tests and
+fuzzers compare the result with a fresh parse. Clipboard fragments pass through the SVG parser
+before DOM mutation. New code must apply size limits before making unbounded clipboard or undo
+copies, not only when the final parse begins.
 
 File open, save, export, recording, and capture are local capabilities. Reads must be nonblocking,
 regular-file checked, and bounded before allocation. Writes must not follow symlinks or race through

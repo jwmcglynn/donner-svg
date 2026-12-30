@@ -1274,7 +1274,7 @@ TEST(SVGAnimationElementTests, VerticalAlignAnimatesThroughItsLonghandsOnly) {
     ASSERT_THAT(element, Optional(testing::_));
     const PropertyRegistry& computed = element->getComputedStyle();
     EXPECT_THAT(computed.alignmentBaseline.get(), Optional(DominantBaseline::Middle));
-    EXPECT_THAT(computed.baselineShift.get(), Optional(shift));
+    EXPECT_THAT(computed.baselineShift.get(), Optional(BaselineShift(shift)));
   }
 }
 

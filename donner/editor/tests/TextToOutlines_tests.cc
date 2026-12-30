@@ -38,11 +38,13 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGPathElement.h"
+#include "donner/svg/SVGWriter.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -184,7 +186,9 @@ std::string ApplyConversion(svg::SVGDocument& document, svg::SVGElement text,
   xml::ApplySourceEditResult removed = document.removeElement(text);
   EXPECT_FALSE(removed.diagnostic.has_value())
       << removed.diagnostic.value_or(ParseDiagnostic()).reason;
-  return std::string(document.source());
+  const auto written = svg::WriteSvg(document);
+  EXPECT_TRUE(written.has_value());
+  return written.has_value() ? written.value() : std::string();
 }
 
 EditorCommand SingleReplacementBatch(svg::SVGElement parent, svg::SVGElement original,
@@ -566,8 +570,7 @@ TEST(TextToOutlines, StrokedTranslucentRunSerializesOpacityAndStroke) {
 }
 
 // Apply path through AsyncSVGDocument: one replacement command inserts the
-// complete detached group and removes the text. A subsequent ReplaceDocument
-// with the original bytes (what undo replays) restores the live `<text>`.
+// complete detached group and removes the text. An undo step restores the text.
 TEST(TextToOutlines, AppliesThroughAsyncDocumentAndUndoRestoresText) {
   const std::string originalSource(kTextSvg);
 
@@ -590,14 +593,16 @@ TEST(TextToOutlines, AppliesThroughAsyncDocumentAndUndoRestoresText) {
   ASSERT_TRUE(async.flushFrame());
   EXPECT_FALSE(async.document().querySelector("text").has_value());
   EXPECT_TRUE(async.document().querySelector("#logo_outlines").has_value());
-  EXPECT_NE(std::string(async.document().source()).find("logo_outlines"), std::string::npos)
+  EXPECT_NE(std::string(async.sourceText()).find("logo_outlines"), std::string::npos)
       << "the DOM edits must reflect into the source";
 
-  // Undo replays the pre-conversion source. Use the same preserve-undo reparse
-  // path the undo timeline uses.
-  async.queue().push(EditorCommand::ReplaceDocumentCommand(originalSource,
-                                                           /*preserveUndoOnReparse=*/true));
+  const std::optional<UndoTextChange> change =
+      computeMinimalUndoTextChange(originalSource, async.sourceText());
+  ASSERT_THAT(change, testing::Ne(std::nullopt));
+  async.queue().push(
+      EditorCommand::ApplyUndoStepCommand(UndoStep{.changes = {*change}}.reversed()));
   ASSERT_TRUE(async.flushFrame());
+  EXPECT_THAT(async.sourceText(), Eq(originalSource));
   EXPECT_TRUE(async.document().querySelector("text").has_value())
       << "undo must restore the live <text> element";
   EXPECT_FALSE(async.document().querySelector("#logo_outlines").has_value());
@@ -610,7 +615,7 @@ TEST(TextToOutlines, CapacityRefusalMustNotDeleteSourceText) {
   ConvertTextToOutlinesResult result = convertTextToOutlines(async.document(), text);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::string sourceBefore(async.document().source());
+  const std::string sourceBefore(async.sourceText());
   async.document().xmlDocument().setSourceEditTreeLimits(0, 128);
   const auto parent = text.parentElement();
   ASSERT_THAT(parent, testing::Ne(std::nullopt));
@@ -620,7 +625,7 @@ TEST(TextToOutlines, CapacityRefusalMustNotDeleteSourceText) {
   async.queue().push(SingleReplacementBatch(*parent, text, *result.outlineGroup));
   EXPECT_THAT(async.flushFrame(), Eq(false));
 
-  EXPECT_THAT(async.document().source(), Eq(sourceBefore));
+  EXPECT_THAT(async.sourceText(), Eq(sourceBefore));
   EXPECT_THAT(async.document().querySelector("#logo"), testing::Optional(Eq(text)));
   EXPECT_THAT(async.lastParseError(), Eq(std::nullopt));
 }
@@ -638,16 +643,15 @@ TEST(TextToOutlines, CapacityRefusalKeepsEditorSelectionAndUndoUnchanged) {
   for (svg::SVGElement& path : result.outlinePaths) {
     result.outlineGroup->appendChild(path);
   }
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
   document.xmlDocument().setSourceEditTreeLimits(0, 128);
   app.setSelection(text);
-  app.recordDocumentSourceUndoOnNextFlush("Convert text to outlines", document.svgElement(),
-                                          sourceBefore);
+  app.recordUndoStep("Convert text to outlines", app.startUndoStep());
   app.applyMutation(SingleReplacementBatch(*parent, text, *result.outlineGroup));
   app.selectReplacementsAfterNextFlush({{text, *result.outlineGroup}});
   EXPECT_THAT(app.flushFrame(), Eq(false));
 
-  EXPECT_THAT(document.source(), Eq(sourceBefore));
+  EXPECT_THAT(app.document().sourceText(), Eq(sourceBefore));
   EXPECT_THAT(app.selectedElements(), testing::ElementsAre(text));
   EXPECT_THAT(app.canUndo(), Eq(false));
   EXPECT_THAT(app.isDirty(), Eq(false));
@@ -687,11 +691,10 @@ TEST(TextToOutlines, MultipleSelectionCapacityRefusalRollsBackAllText) {
   std::vector<svg::SVGElement> selected{*first, *second};
   ConvertTextsToOutlinesResult batch = convertTextsToOutlines(document, selected);
   ASSERT_TRUE(batch.ok) << batch.error;
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
   document.xmlDocument().setSourceEditTreeLimits(10, 128);
   app.setSelection(selected);
-  app.recordDocumentSourceUndoOnNextFlush("Convert text to outlines", document.svgElement(),
-                                          sourceBefore);
+  app.recordUndoStep("Convert text to outlines", app.startUndoStep());
   std::vector<EditorCommand::ElementReplacement> commandReplacements;
   std::vector<std::pair<svg::SVGElement, svg::SVGElement>> replacements;
   for (std::size_t i = 0; i < selected.size(); ++i) {
@@ -709,7 +712,7 @@ TEST(TextToOutlines, MultipleSelectionCapacityRefusalRollsBackAllText) {
   app.selectReplacementsAfterNextFlush(std::move(replacements));
   (void)app.flushFrame();
 
-  EXPECT_THAT(document.source(), Eq(sourceBefore));
+  EXPECT_THAT(app.document().sourceText(), Eq(sourceBefore));
   EXPECT_THAT(document.querySelector("#first"), testing::Optional(Eq(*first)));
   EXPECT_THAT(document.querySelector("#second"), testing::Optional(Eq(*second)));
   EXPECT_THAT(document.querySelector("#first_outlines"), Eq(std::nullopt));
@@ -755,12 +758,11 @@ TEST(TextToOutlines, FormattedMultipleSelectionRefusalDoesNotReparse) {
   std::vector<svg::SVGElement> selected{*first, *second};
   ConvertTextsToOutlinesResult batch = convertTextsToOutlines(document, selected);
   ASSERT_TRUE(batch.ok) << batch.error;
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
   const std::uint64_t generationBefore = app.document().documentGeneration();
   document.xmlDocument().setSourceEditTreeLimits(10, 128);
   app.setSelection(selected);
-  app.recordDocumentSourceUndoOnNextFlush("Convert text to outlines", document.svgElement(),
-                                          sourceBefore);
+  app.recordUndoStep("Convert text to outlines", app.startUndoStep());
   std::vector<EditorCommand::ElementReplacement> commandReplacements;
   std::vector<std::pair<svg::SVGElement, svg::SVGElement>> selectionReplacements;
   for (std::size_t i = 0; i < selected.size(); ++i) {
@@ -778,7 +780,7 @@ TEST(TextToOutlines, FormattedMultipleSelectionRefusalDoesNotReparse) {
   app.selectReplacementsAfterNextFlush(std::move(selectionReplacements));
   (void)app.flushFrame();
 
-  EXPECT_THAT(document.source(), Eq(sourceBefore));
+  EXPECT_THAT(app.document().sourceText(), Eq(sourceBefore));
   EXPECT_THAT(app.document().documentGeneration(), Eq(generationBefore));
   EXPECT_THAT(document.querySelector("#first"), testing::Optional(Eq(*first)));
   EXPECT_THAT(document.querySelector("#second"), testing::Optional(Eq(*second)));
@@ -802,12 +804,11 @@ TEST(TextToOutlines, DepthRefusalRestoresEntireSelection) {
   std::vector<svg::SVGElement> selected{*first, *second};
   ConvertTextsToOutlinesResult batch = convertTextsToOutlines(document, selected);
   ASSERT_TRUE(batch.ok) << batch.error;
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
   const std::uint64_t generationBefore = app.document().documentGeneration();
   document.xmlDocument().setSourceEditTreeLimits(8'192, 3);
   app.setSelection(selected);
-  app.recordDocumentSourceUndoOnNextFlush("Convert text to outlines", document.svgElement(),
-                                          sourceBefore);
+  app.recordUndoStep("Convert text to outlines", app.startUndoStep());
 
   std::vector<EditorCommand::ElementReplacement> commands;
   std::vector<std::pair<svg::SVGElement, svg::SVGElement>> selectionReplacements;
@@ -828,7 +829,7 @@ TEST(TextToOutlines, DepthRefusalRestoresEntireSelection) {
 
   // The first group is staged in indented source before the second exceeds the depth limit;
   // reverting its exact insertion restores the source without replacing the document.
-  EXPECT_THAT(document.source(), Eq(sourceBefore));
+  EXPECT_THAT(app.document().sourceText(), Eq(sourceBefore));
   EXPECT_THAT(app.document().documentGeneration(), Eq(generationBefore));
   EXPECT_THAT(app.document().lastFlushResult().replacedDocument, Eq(false));
   EXPECT_THAT(document.querySelector("#first"), testing::Optional(Eq(*first)));
@@ -854,7 +855,7 @@ TEST(TextToOutlines, NestedOriginalsAreRefusedBeforeStaging) {
   ASSERT_THAT(inner, testing::Ne(std::nullopt));
   const auto innerParent = inner->parentElement();
   ASSERT_THAT(innerParent, testing::Ne(std::nullopt));
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
   const std::uint64_t generationBefore = app.document().documentGeneration();
 
   svg::SVGGElement outerGroup = svg::SVGGElement::Create(document);
@@ -867,7 +868,7 @@ TEST(TextToOutlines, NestedOriginalsAreRefusedBeforeStaging) {
   }));
   (void)app.flushFrame();
 
-  EXPECT_THAT(document.source(), Eq(sourceBefore));
+  EXPECT_THAT(app.document().sourceText(), Eq(sourceBefore));
   EXPECT_THAT(app.document().documentGeneration(), Eq(generationBefore));
   EXPECT_THAT(app.document().lastFlushResult().replacedDocument, Eq(false));
   EXPECT_THAT(document.querySelector("#outer"), testing::Optional(Eq(*outer)));
@@ -892,7 +893,7 @@ TEST(TextToOutlines, MismatchedOriginalParentIsRefusedBeforeStaging) {
   const auto other = document.querySelector("#other");
   ASSERT_THAT(second, testing::Ne(std::nullopt));
   ASSERT_THAT(other, testing::Ne(std::nullopt));
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
   const std::uint64_t generationBefore = app.document().documentGeneration();
 
   svg::SVGGElement firstGroup = svg::SVGGElement::Create(document);
@@ -903,7 +904,7 @@ TEST(TextToOutlines, MismatchedOriginalParentIsRefusedBeforeStaging) {
   }));
   (void)app.flushFrame();
 
-  EXPECT_THAT(document.source(), Eq(sourceBefore));
+  EXPECT_THAT(app.document().sourceText(), Eq(sourceBefore));
   EXPECT_THAT(app.document().documentGeneration(), Eq(generationBefore));
   EXPECT_THAT(app.document().lastFlushResult().replacedDocument, Eq(false));
   EXPECT_THAT(document.querySelector("#first"), testing::Optional(Eq(*first)));
@@ -925,7 +926,7 @@ TEST(TextToOutlines, BusyDocumentDefersOutlineReplacementLockCheck) {
 
   app.setElementLocked(text, true);
   ASSERT_TRUE(app.flushFrame());
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
 
   document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
   std::promise<void> writerReady;
@@ -952,7 +953,7 @@ TEST(TextToOutlines, BusyDocumentDefersOutlineReplacementLockCheck) {
   EXPECT_THAT(queued.effectiveCommands.front().deferLayerLockCheck, Eq(true));
   app.document().queue().push(std::move(queued.effectiveCommands.front()));
   EXPECT_THAT(app.flushFrame(), Eq(false));
-  EXPECT_THAT(document.source(), Eq(sourceBefore));
+  EXPECT_THAT(app.document().sourceText(), Eq(sourceBefore));
   EXPECT_THAT(document.querySelector("#logo"), testing::Optional(Eq(text)));
 }
 
@@ -966,14 +967,16 @@ TEST(TextToOutlines, EmptyOutlineFailureLeavesDocumentUnchanged) {
   svg::SVGDocument document = Parse(kEmptyTextSvg);
   svg::SVGElement text = TextElement(document);
 
-  const std::string sourceBefore(document.source());
+  const auto sourceBeforeResult = svg::WriteSvg(document);
+  ASSERT_TRUE(sourceBeforeResult.has_value());
+  const std::string sourceBefore = sourceBeforeResult.value();
   const ConvertTextToOutlinesResult result = convertTextToOutlines(document, text);
   EXPECT_FALSE(result.ok);
   EXPECT_THAT(result.error, HasSubstr("outline"));
   EXPECT_FALSE(result.outlineGroup.has_value());
   EXPECT_TRUE(result.outlinePaths.empty());
   // The document source is untouched (convertTextToOutlines never mutates).
-  EXPECT_EQ(std::string(document.source()), sourceBefore);
+  EXPECT_EQ(svg::WriteSvg(document).value_or(std::string()), sourceBefore);
   EXPECT_TRUE(document.querySelector("text").has_value());
 }
 
@@ -998,7 +1001,9 @@ TEST(TextToOutlines, MixedBitmapGlyphRefusesPartialOutlineConversionAtomically) 
   EXPECT_THAT(mixedText.convertToPath(), testing::IsEmpty());
   EXPECT_THAT(mixedText.getExtentOfChar(1), Optional(Eq(bitmapExtentBefore)));
 
-  const std::string sourceBefore(document.source());
+  const auto sourceBeforeResult = svg::WriteSvg(document);
+  ASSERT_TRUE(sourceBeforeResult.has_value());
+  const std::string sourceBefore = sourceBeforeResult.value();
   const std::size_t elementsBefore = document.elementCount();
   const std::vector<svg::SVGElement> selected{*first, *mixed};
   const ConvertTextsToOutlinesResult batch = convertTextsToOutlines(document, selected);
@@ -1007,7 +1012,7 @@ TEST(TextToOutlines, MixedBitmapGlyphRefusesPartialOutlineConversionAtomically) 
   EXPECT_THAT(batch.error, HasSubstr("cannot be represented as outlines"));
   EXPECT_THAT(batch.conversions, testing::IsEmpty());
   EXPECT_THAT(document.elementCount(), Eq(elementsBefore));
-  EXPECT_THAT(document.source(), Eq(sourceBefore));
+  EXPECT_THAT(svg::WriteSvg(document).value_or(std::string()), Eq(sourceBefore));
   EXPECT_THAT(document.querySelector("#first"), Optional(Eq(*first)));
   EXPECT_THAT(document.querySelector("#mixed"), Optional(Eq(*mixed)));
   EXPECT_THAT(document.querySelector("#first_outlines"), Eq(std::nullopt));
@@ -1639,7 +1644,9 @@ TEST(TextToOutlines, ConvertTextToOutlinesRefusesAtomicallyWhenNodeBudgetExceede
   // converting "ABC" needs 1 <g> + 3 <path> = 4 nodes.
   document.xmlDocument().setSourceEditTreeLimits(5, 128);
   const std::size_t elementCountBefore = document.elementCount();
-  const std::string sourceBefore(document.source());
+  const auto sourceBeforeResult = svg::WriteSvg(document);
+  ASSERT_TRUE(sourceBeforeResult.has_value());
+  const std::string sourceBefore = sourceBeforeResult.value();
 
   const ConvertTextToOutlinesResult result = convertTextToOutlines(document, *text);
   EXPECT_THAT(result.ok, Eq(false));
@@ -1647,7 +1654,7 @@ TEST(TextToOutlines, ConvertTextToOutlinesRefusesAtomicallyWhenNodeBudgetExceede
   EXPECT_THAT(result.outlineGroup, Eq(std::nullopt));
   EXPECT_THAT(result.outlinePaths, testing::IsEmpty());
   EXPECT_THAT(document.elementCount(), Eq(elementCountBefore));
-  EXPECT_THAT(document.source(), Eq(sourceBefore));
+  EXPECT_THAT(svg::WriteSvg(document).value_or(std::string()), Eq(sourceBefore));
   EXPECT_THAT(document.querySelector("#t"), testing::Optional(Eq(*text)));
 }
 

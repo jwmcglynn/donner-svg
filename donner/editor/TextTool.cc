@@ -24,6 +24,7 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextContentElement.h"
+#include "donner/svg/core/WhiteSpace.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::editor {
@@ -104,10 +105,27 @@ std::string Utf8FromCodepoints(const std::u32string& codepoints) {
   return out;
 }
 
+/// Whether \p cp ends a line of the session's content. That is the '\n' of the session, which has
+/// no character in the DOM, or a character of an opened document that the layout breaks lines at.
+bool IsHardBreak(char32_t cp) {
+  return cp == U'\n' || svg::ForcedBreakControl(cp) != 0;
+}
+
+bool EndsWithHardBreak(const std::u32string& line) {
+  return !line.empty() && IsHardBreak(line.back());
+}
+
+/// Returns the length of \p line without the hard break at its end.
+std::size_t VisibleLength(const std::u32string& line) {
+  return line.size() - (EndsWithHardBreak(line) ? 1u : 0u);
+}
+
 /// True for code points the session accepts from the keyboard queue.
 bool IsInsertableCodepoint(char32_t cp) {
-  if (cp == U'\n' || cp == U'\r' || cp == U'\t') {
-    return false;  // Enter/Tab route through their own handlers.
+  // INVARIANT: Enter and Tab have their own handlers. A break that comes in here would start a line
+  // that the session does not store as '\n'.
+  if (IsHardBreak(cp) || cp == U'\r' || cp == U'\t') {
+    return false;
   }
   return cp >= 0x20 && cp != 0x7F;
 }
@@ -372,7 +390,8 @@ std::vector<Box2d> BuildSelectedLineExtents(const std::u32string& content,
   for (std::size_t domIndex = 0; domIndex < domCharCount; ++domIndex) {
     const std::size_t logicalIndex = cursor.logicalIndex(domIndex);
     if (logicalIndex >= content.size() || logicalIndex < selection.start ||
-        logicalIndex >= selection.end || logicalIndex >= displayLineByLogicalIndex.size()) {
+        logicalIndex >= selection.end || logicalIndex >= displayLineByLogicalIndex.size() ||
+        IsHardBreak(content[logicalIndex])) {
       continue;
     }
     const auto [start, end] = positions(domIndex);
@@ -458,7 +477,56 @@ std::optional<Box2d> CreationBoxForDrag(const Vector2d& dragDelta,
 }
 
 std::u32string StripHardBreak(const std::u32string& line) {
-  return !line.empty() && line.back() == U'\n' ? line.substr(0, line.size() - 1u) : line;
+  return line.substr(0, VisibleLength(line));
+}
+
+/// Splits \p content into lines. Each line keeps the hard break at its end, so the sizes of the
+/// lines add up to an index into the content.
+std::vector<std::u32string> SplitAtHardBreaks(const std::u32string& content) {
+  std::vector<std::u32string> lines(1);
+  for (const char32_t cp : content) {
+    lines.back().push_back(cp);
+    if (IsHardBreak(cp)) {
+      lines.emplace_back();
+    }
+  }
+  return lines;
+}
+
+/// Wraps one line of the content into the width of a text box. A line breaks after its last space,
+/// or else before the character that does not fit.
+///
+/// @param hardLine Line to wrap, with the hard break at its end.
+/// @param widths Widths of the characters from the start of \p hardLine on. A character without an
+///   entry has no width.
+/// @param boxWidth Width of the box.
+/// @param output List to append the wrapped lines to.
+void AppendWrappedLines(const std::u32string& hardLine, std::span<const double> widths,
+                        double boxWidth, std::vector<std::u32string>& output) {
+  const auto widthAt = [&](std::size_t index) {
+    return index < widths.size() ? widths[index] : 0.0;
+  };
+  std::size_t lineStart = 0;
+  std::size_t afterSpace = 0;
+  double lineWidth = 0.0;
+  for (std::size_t index = 0; index < VisibleLength(hardLine); ++index) {
+    lineWidth += widthAt(index);
+    if (hardLine[index] == U' ') {
+      afterSpace = index + 1u;
+    }
+    if (lineWidth <= boxWidth || index == lineStart) {
+      continue;
+    }
+    const std::size_t nextStart =
+        afterSpace > lineStart && afterSpace <= index ? afterSpace : index;
+    output.push_back(hardLine.substr(lineStart, nextStart - lineStart));
+    lineStart = nextStart;
+    lineWidth = 0.0;
+    for (std::size_t i = lineStart; i <= index; ++i) {
+      lineWidth += widthAt(i);
+    }
+  }
+  output.push_back(hardLine.substr(lineStart));
 }
 
 struct OccurrenceCaretCell {
@@ -474,6 +542,19 @@ struct OccurrenceCaretLine {
   double maxX = 0.0;
   std::vector<OccurrenceCaretCell> cells;
 };
+
+/// Returns the caret positions at both sides of the DOM character \p domIndex.
+OccurrenceCaretCell CaretCellForDomChar(const std::u32string& content, std::size_t domIndex,
+                                        const Vector2d& start, const Vector2d& end) {
+  const std::size_t logical = LogicalIndexForDomChar(content, domIndex);
+  // INVARIANT: The position after a hard break is on the next line, so a click on this line must
+  // not reach it.
+  const bool staysOnLine = logical < content.size() && !IsHardBreak(content[logical]);
+  return OccurrenceCaretCell{.before = logical,
+                             .after = staysOnLine ? logical + 1u : logical,
+                             .startX = start.x,
+                             .endX = end.x};
+}
 
 std::vector<OccurrenceCaretLine> BuildOccurrenceCaretLines(
     const svg::DonnerController::TextOccurrenceGeometry& occurrence,
@@ -492,11 +573,7 @@ std::vector<OccurrenceCaretLine> BuildOccurrenceCaretLines(
     OccurrenceCaretLine& line = lines.back();
     line.minX = std::min(line.minX, std::min(start.x, end.x));
     line.maxX = std::max(line.maxX, std::max(start.x, end.x));
-    const std::size_t logical = LogicalIndexForDomChar(content, i);
-    line.cells.push_back(OccurrenceCaretCell{.before = logical,
-                                             .after = std::min(logical + 1u, content.size()),
-                                             .startX = start.x,
-                                             .endX = end.x});
+    line.cells.push_back(CaretCellForDomChar(content, i, start, end));
   }
   return lines;
 }
@@ -527,8 +604,8 @@ OccurrenceCaretLocation ResolveOccurrenceCaretLocation(const std::u32string& con
   return OccurrenceCaretLocation{
       .domCharsBefore = DomCharsBeforeLogicalIndex(content, caretIndex),
       .startsLogicalLine = startsDisplayLine || (caretIndex > 0u && caretIndex <= content.size() &&
-                                                 content[caretIndex - 1u] == U'\n'),
-      .hasCharacterOnLine = caretIndex < content.size() && content[caretIndex] != U'\n'};
+                                                 IsHardBreak(content[caretIndex - 1u])),
+      .hasCharacterOnLine = caretIndex < content.size() && !IsHardBreak(content[caretIndex])};
 }
 
 double OccurrenceCaretX(const svg::DonnerController::TextOccurrenceGeometry& occurrence,
@@ -761,6 +838,7 @@ void TextTool::onMouseUp(EditorApp& editor, const Vector2d& documentPoint) {
 
 void TextTool::beginEditingSession(EditorApp& editor, const Vector2d& originDoc,
                                    const std::optional<Box2d>& boxDoc) {
+  applyWaitingEdits(editor);
   auto parent = ResolveInsertParent(editor);
   if (!parent) {
     state_ = State::Idle;
@@ -878,6 +956,7 @@ void TextTool::loadExistingTextGeometry(const svg::SVGTextElement& text) {
 
 void TextTool::beginEditingSessionForExisting(EditorApp& editor, const svg::SVGTextElement& text,
                                               const Vector2d& documentPoint) {
+  applyWaitingEdits(editor);
   beginSessionUndo(editor);
   previousSelection_ = editor.selectedElements();
   sessionText_ = text;
@@ -924,7 +1003,6 @@ std::optional<std::size_t> TextTool::caretIndexAtPoint(const Vector2d& documentP
   }
 
   const Vector2d textPoint = documentFromText_.inverse().transformPosition(documentPoint);
-  using CaretCell = OccurrenceCaretCell;
   using CaretLine = OccurrenceCaretLine;
   const auto occurrence = textOccurrenceGeometry();
   const std::vector<CaretLine> caretLines = BuildPreferredCaretLines(occurrence, content_, [this] {
@@ -945,11 +1023,7 @@ std::optional<std::size_t> TextTool::caretIndexAtPoint(const Vector2d& documentP
         CaretLine& line = lines.back();
         line.minX = std::min(line.minX, std::min(start.x, end.x));
         line.maxX = std::max(line.maxX, std::max(start.x, end.x));
-        const std::size_t logical = LogicalIndexForDomChar(content_, domIndex);
-        line.cells.push_back(CaretCell{.before = logical,
-                                       .after = std::min(logical + 1u, content_.size()),
-                                       .startX = start.x,
-                                       .endX = end.x});
+        line.cells.push_back(CaretCellForDomChar(content_, domIndex, start, end));
       }
       return lines;
     });
@@ -982,7 +1056,7 @@ std::optional<std::size_t> TextTool::caretIndexAtPoint(const Vector2d& documentP
 
   std::size_t nearestCaret = nearestLine->cells.front().before;
   double nearestCaretDistance = std::abs(textPoint.x - nearestLine->cells.front().startX);
-  for (const CaretCell& cell : nearestLine->cells) {
+  for (const OccurrenceCaretCell& cell : nearestLine->cells) {
     const double beforeDistance = std::abs(textPoint.x - cell.startX);
     if (beforeDistance < nearestCaretDistance) {
       nearestCaret = cell.before;
@@ -1103,6 +1177,7 @@ void TextTool::updateFrameGesture(EditorApp& editor, const Vector2d& documentPoi
   }
 
   if (frameGesture_ == FrameGesture::Rotate) {
+    applyWaitingEdits(editor);
     const double angleDelta =
         AngleFromCenter(rotateCenterDoc_, documentPoint) - rotateStartAngleRadians_;
     const Transform2d documentFromStartDocument =
@@ -1155,6 +1230,7 @@ void TextTool::commitFrameResize(EditorApp& editor) {
     return;
   }
 
+  applyWaitingEdits(editor);
   const Box2d newFrame = *boxText_;
   editor.applyMutation(EditorCommand::SetAttributeCommand(
       *sessionText_, "x", donner::detail::FormatNumberForSVG(originText_.x)));
@@ -1301,10 +1377,7 @@ void TextTool::moveCaret(EditorApp& editor, CaretMove move, bool extendSelection
       break;
     case CaretMove::LineStart: caretIndex_ -= column; break;
     case CaretMove::LineEnd: {
-      const std::u32string& current = lines[line];
-      const std::size_t visibleLength =
-          !current.empty() && current.back() == U'\n' ? current.size() - 1u : current.size();
-      caretIndex_ += visibleLength - column;
+      caretIndex_ += VisibleLength(lines[line]) - column;
       break;
     }
     case CaretMove::Up:
@@ -1318,10 +1391,7 @@ void TextTool::moveCaret(EditorApp& editor, CaretMove move, bool extendSelection
       for (std::size_t i = 0; i < targetLine; ++i) {
         index += lines[i].size();
       }
-      const std::u32string& target = lines[targetLine];
-      const std::size_t targetVisible =
-          !target.empty() && target.back() == U'\n' ? target.size() - 1u : target.size();
-      caretIndex_ = index + std::min(column, targetVisible);
+      caretIndex_ = index + std::min(column, VisibleLength(lines[targetLine]));
       break;
     }
   }
@@ -1399,6 +1469,7 @@ void TextTool::updateActiveStyleFromCaret() {
 }
 
 void TextTool::clearInheritedUnderline(EditorApp& editor) {
+  applyWaitingEdits(editor);
   const svg::TextDecoration decoration =
       sessionText_->getComputedStyle().textDecoration.get().value();
   std::string remaining;
@@ -1456,38 +1527,39 @@ bool TextTool::commit(EditorApp& editor) {
     return false;
   }
 
-  const bool empty = content_.empty();
-  if (empty && sessionText_.has_value() && createdBySession_) {
-    // An empty session leaves the document unchanged: delete the created
-    // element (soft delete, no undo entry) and restore the prior selection.
-    editor.applyMutation(EditorCommand::DeleteElementCommand(*sessionText_));
+  finishSession(editor);
+  cancel();
+  return true;
+}
+
+void TextTool::finishSession(EditorApp& editor) {
+  if (!sessionText_.has_value()) {
+    return;
+  }
+  if (!content_.empty()) {
+    if (sessionStart_.has_value()) {
+      editor.recordUndoStep(createdBySession_ ? "Insert text" : "Edit text", *sessionStart_);
+      editor.flushFrame();
+    }
+    return;
+  }
+
+  applyWaitingEdits(editor);
+  editor.applyMutation(EditorCommand::DeleteElementCommand(*sessionText_));
+  if (!createdBySession_) {
+    editor.clearSelection();
+    if (sessionStart_.has_value()) {
+      editor.recordUndoStep("Delete text", *sessionStart_);
+    }
+  } else {
+    editor.recordRestOfDividedUndoStep("Delete text", sessionStart_);
     if (previousSelection_.empty()) {
       editor.clearSelection();
     } else {
       editor.setSelection(previousSelection_);
     }
-    editor.flushFrame();
-  } else if (empty && sessionText_.has_value()) {
-    // Emptying an existing element deletes it - as a real undoable edit,
-    // since the pre-session document had content here.
-    editor.applyMutation(EditorCommand::DeleteElementCommand(*sessionText_));
-    editor.clearSelection();
-    if (sessionBeforeSource_.has_value()) {
-      editor.recordDocumentSourceUndoOnNextFlush(
-          "Delete text", editor.document().document().svgElement(), *sessionBeforeSource_);
-    }
-    editor.flushFrame();
-  } else if (sessionText_.has_value() && sessionBeforeSource_.has_value() &&
-             editor.document().document().source() != *sessionBeforeSource_) {
-    // Skip the undo entry when the session changed nothing (e.g. the user
-    // clicked into existing text and clicked away without typing).
-    editor.recordDocumentSourceUndoOnNextFlush(createdBySession_ ? "Insert text" : "Edit text",
-                                               *sessionText_, *sessionBeforeSource_);
-    editor.flushFrame();
   }
-
-  cancel();
-  return true;
+  editor.flushFrame();
 }
 
 void TextTool::cancel() {
@@ -1508,7 +1580,7 @@ void TextTool::cancel() {
   caretIndex_ = 0;
   selectionAnchorIndex_.reset();
   selectingText_ = false;
-  sessionBeforeSource_.reset();
+  sessionStart_.reset();
   previousSelection_.clear();
   pointFrameVisible_ = false;
   pointFrameFadeStart_.reset();
@@ -1548,8 +1620,7 @@ void TextTool::appendStyleRun(EditorApp& editor, svg::SVGDocument& document,
     }
     if (lineIndex > 0u) {
       tspan.setAttribute("dy", donner::detail::FormatNumberForSVG(lineHeight));
-      const std::u32string& previous = lines[lineIndex - 1u];
-      if (previous.empty() || previous.back() != U'\n') {
+      if (!EndsWithHardBreak(lines[lineIndex - 1u])) {
         tspan.setAttribute("data-donner-soft-wrap", "true");
       }
     }
@@ -1618,7 +1689,10 @@ void TextTool::syncContentToDom(EditorApp& editor) {
   if (!sessionText_.has_value()) {
     return;
   }
-  // Point text can query the adjacent glyph without an O(n) full-run scan.
+  applyWaitingEdits(editor);
+  // INVARIANT: The DOM gets each line as an element of its own, without the character that ends it.
+  // So the content must hold a '\n' there, which counts as no character of the DOM.
+  std::replace_if(content_.begin(), content_.end(), IsHardBreak, U'\n');
   const std::vector<std::u32string> lines = displayLines(editor);
   rebuildDomFromLines(editor, lines);
   if (!boxText_.has_value()) {
@@ -1635,73 +1709,19 @@ void TextTool::syncContentToDom(EditorApp& editor) {
 
 std::vector<std::u32string> TextTool::displayLines(EditorApp& editor) const {
   (void)editor;
-  // Split on hard breaks; each stored line KEEPS its trailing '\n' so caret
-  // index math can sum line sizes directly.
-  std::vector<std::u32string> hardLines;
-  std::u32string current;
-  for (const char32_t cp : content_) {
-    current.push_back(cp);
-    if (cp == U'\n') {
-      hardLines.push_back(std::move(current));
-      current.clear();
-    }
-  }
-  hardLines.push_back(std::move(current));
-
+  std::vector<std::u32string> hardLines = SplitAtHardBreaks(content_);
   if (!boxText_.has_value() || cachedCharWidths_.empty()) {
     return hardLines;
   }
 
-  // Greedy word wrap against the box width, using the measured width of each
-  // non-newline code point. `widthIndex` walks cachedCharWidths_ in lockstep
-  // with the non-newline code points of content_.
-  const double boxWidth = boxText_->size().x;
   std::vector<std::u32string> wrapped;
-  std::size_t widthIndex = 0;
+  std::span<const double> widths = cachedCharWidths_;
   for (const std::u32string& hardLine : hardLines) {
-    std::u32string line;
-    double lineWidth = 0.0;
-    std::size_t lastSpaceInLine = std::u32string::npos;
-    for (const char32_t cp : hardLine) {
-      if (cp == U'\n') {
-        line.push_back(cp);
-        break;
-      }
-      const double width =
-          widthIndex < cachedCharWidths_.size() ? cachedCharWidths_[widthIndex] : 0.0;
-      ++widthIndex;
-      line.push_back(cp);
-      lineWidth += width;
-      if (cp == U' ') {
-        lastSpaceInLine = line.size() - 1u;
-      }
-      if (lineWidth > boxWidth && line.size() > 1u) {
-        // Break after the last space when there is one; otherwise break
-        // before this code point.
-        std::u32string remainder;
-        if (lastSpaceInLine != std::u32string::npos && lastSpaceInLine + 1u < line.size()) {
-          remainder = line.substr(lastSpaceInLine + 1u);
-          line.erase(lastSpaceInLine + 1u);
-        } else {
-          remainder.push_back(line.back());
-          line.pop_back();
-        }
-        wrapped.push_back(std::move(line));
-        line = std::move(remainder);
-        lineWidth = 0.0;
-        lastSpaceInLine = std::u32string::npos;
-        for (std::size_t i = 0; i < line.size(); ++i) {
-          const std::size_t remainderWidthIndex = widthIndex - line.size() + i;
-          lineWidth += remainderWidthIndex < cachedCharWidths_.size()
-                           ? cachedCharWidths_[remainderWidthIndex]
-                           : 0.0;
-          if (line[i] == U' ') {
-            lastSpaceInLine = i;
-          }
-        }
-      }
-    }
-    wrapped.push_back(std::move(line));
+    AppendWrappedLines(hardLine, widths, boxText_->size().x, wrapped);
+    // INVARIANT: The widths are those of the characters that the DOM has, which are all but '\n'.
+    // Without that, the widths after a break would belong to other characters.
+    const std::size_t domCharacters = hardLine.size() - (hardLine.ends_with(U'\n') ? 1u : 0u);
+    widths = widths.subspan(std::min(domCharacters, widths.size()));
   }
   return wrapped;
 }
@@ -1733,11 +1753,10 @@ std::pair<std::size_t, std::size_t> TextTool::caretLineColumn(
   std::size_t remaining = caretIndex_;
   for (std::size_t line = 0; line < lines.size(); ++line) {
     const std::u32string& stored = lines[line];
-    const bool hardBreak = !stored.empty() && stored.back() == U'\n';
-    const std::size_t visible = hardBreak ? stored.size() - 1u : stored.size();
-    // A caret exactly at a hard break belongs to the END of this line; a
-    // caret at a soft (wrap) boundary belongs to the START of the next line,
-    // where the next typed character will land.
+    const bool hardBreak = EndsWithHardBreak(stored);
+    const std::size_t visible = VisibleLength(stored);
+    // INVARIANT: A caret at a hard break belongs to the end of this line, but one at a soft break
+    // to the start of the next line, because the next typed character lands there.
     if (remaining < visible || (hardBreak && remaining == visible) || line + 1u == lines.size()) {
       return {line, std::min(remaining, visible)};
     }
@@ -1749,12 +1768,18 @@ std::pair<std::size_t, std::size_t> TextTool::caretLineColumn(
   return {lines.empty() ? 0u : lines.size() - 1u, 0u};
 }
 
+void TextTool::applyWaitingEdits(EditorApp& editor) {
+  if (editor.hasWaitingUndoSteps()) {
+    editor.flushFrame();
+  }
+}
+
 void TextTool::beginSessionUndo(EditorApp& editor) {
-  if (sessionBeforeSource_.has_value()) {
+  if (sessionStart_.has_value()) {
     return;
   }
-  if (editor.document().hasDocument() && editor.document().document().hasSourceStore()) {
-    sessionBeforeSource_ = std::string(editor.document().document().source());
+  if (editor.document().hasSourceView()) {
+    sessionStart_ = editor.startUndoStep();
   }
 }
 

@@ -1,0 +1,79 @@
+load("//build_defs:rules.bzl", "donner_cc_library")
+
+# Tests read and edit documents up to the source limits in fastbuild and sanitizer runs. Keep
+# explicit debug and release configurations unchanged.
+config_setting(
+    name = "source_fastbuild",
+    values = {"compilation_mode": "fastbuild"},
+)
+
+_SOURCE_FASTBUILD_COPTS = select({
+    ":source_fastbuild": ["-O1"],
+    "//conditions:default": [],
+})
+
+donner_cc_library(
+    name = "source_view",
+    srcs = [
+        "CanvasToSource.cc",
+        "ChildLengths.cc",
+        "ChildLengths.h",
+        "NamespaceScope.cc",
+        "NamespaceScope.h",
+        "NodeLengths.cc",
+        "NodeLengths.h",
+        "SourceDraft.cc",
+        "SourceToCanvas.cc",
+        "SourceView.cc",
+        "SourceViewInternal.h",
+        "StyleOffsetMap.cc",
+        "WorkingText.cc",
+        "WorkingText.h",
+    ],
+    hdrs = [
+        "SourceDraft.h",
+        "SourceView.h",
+    ],
+    copts = _SOURCE_FASTBUILD_COPTS,
+    pch_profile = "o1",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//donner/base",
+        "//donner/base/encoding:decompress",
+        "//donner/base/xml",
+        "//donner/base/xml:xml_escape",
+        "//donner/base/xml:xml_writer_entity",
+        "//donner/base/xml/components",
+        "//donner/svg",
+        "//donner/svg:svg_writer",
+        "//donner/svg/components:components_core",
+        "//donner/svg/components:element_type_component",
+        "//donner/svg/components:node_lifetime_component",
+        "//donner/svg/components/shadow:components",
+        "//donner/svg/parser",
+    ],
+)
+
+# Lets tests call the helpers that a view uses to find markup in its text.
+donner_cc_library(
+    name = "source_view_internal",
+    testonly = True,
+    hdrs = [
+        "ChildLengths.h",
+        "NamespaceScope.h",
+        "NodeLengths.h",
+        "SourceViewInternal.h",
+        "WorkingText.h",
+    ],
+    visibility = [
+        "//donner/editor/tests:__pkg__",
+        "//donner/svg/source/tests:__pkg__",
+    ],
+    deps = [
+        ":source_view",
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/base/xml/components",
+        "//donner/svg",
+    ],
+)

@@ -545,6 +545,30 @@ std::vector<uint8_t> LayoutGsub(const LayoutGlyphs& glyphs, const LayoutOptions&
   return table;
 }
 
+/// `cmap` that maps only U+201C.
+std::vector<uint8_t> CmapWithOpeningQuote(int glyph) {
+  std::vector<uint8_t> table;
+  AppendAllBE16(&table, {0, 1, 3, 10, 0, 12});
+  // Format 12, with one group.
+  AppendAllBE16(&table, {12, 0, 0, 28, 0, 0, 0, 1});
+  AppendAllBE16(&table, {0, 0x201c, 0, 0x201c, 0, glyph});
+  return table;
+}
+
+/// `GSUB` that replaces \p glyph with \p vertical in vertical text.
+std::vector<uint8_t> GsubWithVerticalForm(int glyph, int vertical) {
+  std::vector<uint8_t> table;
+  AppendAllBE16(&table, {1, 0, 10, 30, 44});
+  // Script list, with a default language that uses feature 0.
+  AppendAllBE16(&table, {1, 0x4446, 0x4c54, 8, 4, 0, 0, 0xffff, 1, 0});
+  // Feature list, with `vert` using lookup 0.
+  AppendAllBE16(&table, {1, 0x7665, 0x7274, 8, 0, 1, 0});
+  // Lookup list, with one single substitution.
+  AppendAllBE16(&table, {1, 4, 1, 0, 1, 8});
+  AppendAllBE16(&table, {2, 8, 1, vertical, 1, 1, glyph});
+  return table;
+}
+
 class UntrustedVariationWork : public testing::Test {
 protected:
   /// Loads the fixture with \p tupleCount tuples on `a` and `b`.
@@ -770,6 +794,30 @@ TEST_F(UntrustedVariationWork, VerticalMetricsShareTheAllowance) {
   EXPECT_THAT(shapeVertical(heavy, &heavyLayout).glyphs, testing::IsEmpty());
   EXPECT_THAT(heavyLayout.budget.rejected, testing::IsTrue());
   EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(loads + 1));
+}
+
+TEST_F(UntrustedVariationWork, FindingVerticalFormsLoadsNoGlyphs) {
+  const int nominal = glyphIndex("a");
+  const int vertical = glyphIndex("b");
+  const FontHandle font =
+      manager_.loadFontData(FixtureWithTables({{"cmap", CmapWithOpeningQuote(nominal)},
+                                               {"GSUB", GsubWithVerticalForm(nominal, vertical)}}),
+                            FontDataTrust::Untrusted);
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  ASSERT_THAT(manager_.variationProfile(font).canVary, testing::IsTrue());
+  constexpr std::string_view kOpeningQuote = "\xE2\x80\x9C";
+  const auto loads = [&](TextOrientation orientation) {
+    const std::size_t before = backend_.variableGlyphLoadsForTesting();
+    const auto run =
+        backend_.shapeRunWithVariations(font, 40.0f, kOpeningQuote, 0, kOpeningQuote.size(), true,
+                                        orientation, FontVariant::Normal, false, {bold_, nullptr});
+    EXPECT_THAT(glyphIndices(run), testing::ElementsAre(vertical));
+    return backend_.variableGlyphLoadsForTesting() - before;
+  };
+  // Upright text needs no answer whether the glyph is a vertical form.
+  const std::size_t upright = loads(TextOrientation::Upright);
+  EXPECT_THAT(upright, testing::Ge(1u));
+  EXPECT_THAT(loads(TextOrientation::Mixed), testing::Eq(upright));
 }
 
 TEST_F(UntrustedVariationWork, DocumentFontSkipsHintingControlValues) {

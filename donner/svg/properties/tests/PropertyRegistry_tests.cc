@@ -3,15 +3,18 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <initializer_list>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "donner/base/StringUtils.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/css/CSS.h"
@@ -30,6 +33,7 @@ using css::Token;
 
 using testing::Contains;
 using testing::Eq;
+using testing::Ge;
 using testing::Ne;
 using testing::Optional;
 
@@ -142,7 +146,7 @@ TEST(PropertyRegistryTest, KeywordValuesExposeSupportedSpellings) {
   EXPECT_THAT(PropertyRegistry::keywordValues("vertical-align"),
               testing::UnorderedElementsAre("baseline", "text-bottom", "alphabetic", "ideographic",
                                             "middle", "central", "mathematical", "text-top", "sub",
-                                            "super", "first", "last"));
+                                            "super", "top", "center", "bottom", "first", "last"));
   EXPECT_THAT(PropertyRegistry::keywordValues("opacity"), testing::IsEmpty());
   EXPECT_THAT(PropertyRegistry::keywordValues("--custom"), testing::IsEmpty());
   EXPECT_THAT(PropertyRegistry::keywordValues("unknown"), testing::IsEmpty());
@@ -1157,6 +1161,20 @@ TEST(PropertyRegistry, FontStyleObliqueAngleIsPartOfTheDeclarationKey) {
   EXPECT_THAT(first, Ne(second));
 }
 
+TEST(PropertyRegistry, LocalDeclarationKeyIncludesTheSystemColor) {
+  const auto parse = [](std::string_view style) {
+    PropertyRegistry registry;
+    registry.parseStyle(style);
+    return registry;
+  };
+  const PropertyRegistry keyword = parse("fill: canvastext");
+  const PropertyRegistry plain = parse("fill: black");
+  ASSERT_THAT(keyword.localDeclarationKey(), Optional(testing::_));
+  EXPECT_THAT(parse("fill: CanvasText").localDeclarationKey(), Eq(keyword.localDeclarationKey()));
+  EXPECT_THAT(plain.localDeclarationKey(), Ne(keyword.localDeclarationKey()));
+  EXPECT_THAT(plain, Ne(keyword));
+}
+
 TEST(PropertyRegistry, FontVariationSettingsParseCascadeAndCanonicalize) {
   constexpr uint32_t kGrad = 0x47524144u;
   constexpr uint32_t kWeight = 0x77676874u;
@@ -1315,7 +1333,8 @@ TEST(PropertyRegistry, NegativeSpacingAndBaselineShiftRemainValid) {
   registry.parseStyle("letter-spacing:-2px; word-spacing:-3px; baseline-shift:-4px");
   EXPECT_THAT(registry.letterSpacing.get(), Optional(Lengthd(-2, Lengthd::Unit::Px)));
   EXPECT_THAT(registry.wordSpacing.get(), Optional(Lengthd(-3, Lengthd::Unit::Px)));
-  EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(-4, Lengthd::Unit::Px)));
+  EXPECT_THAT(registry.baselineShift.get(),
+              Optional(BaselineShift(Lengthd(-4, Lengthd::Unit::Px))));
 }
 
 TEST(PropertyRegistry, NumericFontWeightCanPrecedeEveryOptionalPrefix) {
@@ -2436,7 +2455,8 @@ TEST(PropertyRegistry, DisplayAnchorVisibilityOverflowAndPointerEventsErrors) {
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: 2px");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(2, Lengthd::Unit::Px)));
+    EXPECT_THAT(registry.baselineShift.get(),
+                Optional(BaselineShift(Lengthd(2, Lengthd::Unit::Px))));
   }
 }
 
@@ -2731,6 +2751,88 @@ TEST(PropertyRegistry, SupportsRenderingHintsWithValidValues) {
   EXPECT_FALSE(supports("glyph-orientation-horizontal: 0deg")) << "accepted without being parsed";
 }
 
+TEST(PropertyRegistry, SupportsColorSchemeValues) {
+  const auto supports = [](std::string_view value) {
+    return PropertyRegistry::supportsDeclaration(
+        css::CSS::ParseStyleAttribute("color-scheme: " + std::string(value)).at(0));
+  };
+  for (const std::string_view value :
+       {"normal", "light", "dark", "light dark", "dark light", "DARK", "only light", "light only",
+        "only light dark", "light dark only", "sepia", "none", "--x", "light sepia dark",
+        "light light", "inherit", "initial", "unset", "var(--x)"}) {
+    EXPECT_TRUE(supports(value)) << value;
+  }
+  for (const std::string_view value : {"only",
+                                       "only only",
+                                       "only normal",
+                                       "normal only",
+                                       "normal dark",
+                                       "light normal",
+                                       "light only dark",
+                                       "only light only",
+                                       "light, dark",
+                                       "light default",
+                                       "default",
+                                       "light inherit",
+                                       "light initial",
+                                       "light unset",
+                                       "light revert",
+                                       "light revert-layer",
+                                       "5",
+                                       "\"dark\"",
+                                       "light 5",
+                                       "light / dark"}) {
+    EXPECT_FALSE(supports(value)) << value;
+  }
+  EXPECT_FALSE(PropertyRegistry::isPresentationAttributeName("color-scheme"));
+}
+
+TEST(PropertyRegistry, ColorSchemeKeepsItsNamesAndInherits) {
+  PropertyRegistry parent;
+  EXPECT_THAT(parent.colorScheme.get(), Optional(ToStringIs("normal")));
+  const std::pair<const char*, const char*> cases[] = {
+      {"dark light", "dark light"},
+      {"only Dark", "dark only"},
+      {"light sepia only", "light sepia only"},
+      {"NORMAL", "normal"},
+      {"dark", "dark"},
+  };
+  for (const auto& [value, expected] : cases) {
+    SCOPED_TRACE(value);
+    parent.parseStyle(std::string("color-scheme: ") + value);
+    EXPECT_THAT(parent.colorScheme.get(), Optional(ToStringIs(expected)));
+  }
+  parent.parseStyle("color-scheme: light only dark");
+  EXPECT_THAT(parent.colorScheme.get(), Optional(ToStringIs("dark"))) << "invalid, so ignored";
+
+  EXPECT_THAT(PropertyRegistry().inheritFrom(parent).colorScheme.get(),
+              Optional(ToStringIs("dark")));
+  PropertyRegistry child;
+  child.parseStyle("color-scheme: initial");
+  EXPECT_THAT(child.inheritFrom(parent).colorScheme.get(), Optional(ToStringIs("normal")));
+}
+
+TEST(PropertyRegistry, ColorSchemeIsPartOfTheStyleKeyAndSize) {
+  const auto parse = [](std::string_view style) {
+    PropertyRegistry registry;
+    registry.parseStyle(style);
+    return registry;
+  };
+  const PropertyRegistry light = parse("color-scheme: light");
+  ASSERT_THAT(light.localDeclarationKey(), Optional(testing::_));
+  EXPECT_THAT(parse("color-scheme: light").localDeclarationKey(), Eq(light.localDeclarationKey()));
+  for (const char* style : {"color-scheme: dark", "color-scheme: light only",
+                            "color-scheme: light sepia", "color-scheme: light contrast"}) {
+    SCOPED_TRACE(style);
+    EXPECT_THAT(parse(style).localDeclarationKey(), Ne(light.localDeclarationKey()));
+    EXPECT_THAT(parse(style), Ne(light));
+  }
+  EXPECT_THAT(parse("color-scheme: light sepia").localDeclarationKey(),
+              Ne(parse("color-scheme: light contrast").localDeclarationKey()));
+  EXPECT_THAT(light.complexPropertyBytes(), Eq(0u));
+  EXPECT_THAT(parse("color-scheme: light sepia").complexPropertyBytes(), Ge(2 * sizeof(RcString)));
+}
+
 TEST(PropertyRegistry, EmptyComponentDeclarationsReportPropertySpecificErrors) {
   const std::pair<const char*, const char*> cases[] = {
       {"display", "Invalid display value"},
@@ -2738,6 +2840,7 @@ TEST(PropertyRegistry, EmptyComponentDeclarationsReportPropertySpecificErrors) {
       {"isolation", "Invalid isolation value"},
       {"image-rendering", "Invalid image-rendering value"},
       {"color-rendering", "Invalid color-rendering value"},
+      {"color-scheme", "Invalid color-scheme value"},
       {"shape-rendering", "Invalid shape-rendering value"},
       {"text-rendering", "Invalid text-rendering value"},
       {"paint-order", "Invalid paint-order value"},
@@ -2771,6 +2874,7 @@ TEST(PropertyRegistry, NonIdentSingleTokenDeclarationsReportPropertySpecificErro
       {"isolation", "Invalid isolation value"},
       {"image-rendering", "Invalid image-rendering value"},
       {"color-rendering", "Invalid color-rendering value"},
+      {"color-scheme", "Invalid color-scheme value"},
       {"shape-rendering", "Invalid shape-rendering value"},
       {"text-rendering", "Invalid text-rendering value"},
       {"paint-order", "Invalid paint-order value"},
@@ -3845,10 +3949,12 @@ TEST(PropertyRegistry, VerticalAlignSetsBothLonghands) {
   struct TestCase {
     std::string_view value;
     DominantBaseline alignment;
-    Lengthd shift;
+    BaselineShift shift;
   };
-  const Lengthd kNoShift(0, Lengthd::Unit::None);
-  const Lengthd kSuper(0.4, Lengthd::Unit::Em);
+  const BaselineShift kNoShift;
+  const auto length = [](double value, Lengthd::Unit unit) {
+    return BaselineShift(Lengthd(value, unit));
+  };
   for (const auto& [value, alignment, shift] : std::initializer_list<TestCase>{
            {"baseline", DominantBaseline::Auto, kNoShift},
            {"text-bottom", DominantBaseline::TextBottom, kNoShift},
@@ -3858,17 +3964,25 @@ TEST(PropertyRegistry, VerticalAlignSetsBothLonghands) {
            {"central", DominantBaseline::Central, kNoShift},
            {"mathematical", DominantBaseline::Mathematical, kNoShift},
            {"text-top", DominantBaseline::TextTop, kNoShift},
-           {"sub", DominantBaseline::Auto, Lengthd(-0.33, Lengthd::Unit::Em)},
-           {"super", DominantBaseline::Auto, kSuper},
-           {"-3px", DominantBaseline::Auto, Lengthd(-3, Lengthd::Unit::Px)},
-           {"25%", DominantBaseline::Auto, Lengthd(0.25, Lengthd::Unit::Em)},
+           {"sub", DominantBaseline::Auto, BaselineShift::Sub()},
+           {"super", DominantBaseline::Auto, BaselineShift::Super()},
+           {"top", DominantBaseline::Auto, BaselineShift::Top()},
+           {"center", DominantBaseline::Auto, BaselineShift::Center()},
+           {"bottom", DominantBaseline::Auto, BaselineShift::Bottom()},
+           {"-3px", DominantBaseline::Auto, length(-3, Lengthd::Unit::Px)},
+           {"25%", DominantBaseline::Auto, length(0.25, Lengthd::Unit::Em)},
+           {"40%", DominantBaseline::Auto, length(0.4, Lengthd::Unit::Em)},
+           {"0.4em", DominantBaseline::Auto, length(0.4, Lengthd::Unit::Em)},
            {"0", DominantBaseline::Auto, kNoShift},
-           {"calc(1px + 2px)", DominantBaseline::Auto, Lengthd(3, Lengthd::Unit::Px)},
+           {"calc(1px + 2px)", DominantBaseline::Auto, length(3, Lengthd::Unit::Px)},
            {"first", DominantBaseline::Auto, kNoShift},
            {"last", DominantBaseline::Auto, kNoShift},
-           {"middle super", DominantBaseline::Middle, kSuper},
-           {"2px text-top", DominantBaseline::TextTop, Lengthd(2, Lengthd::Unit::Px)},
-           {"SUPER Last Middle", DominantBaseline::Middle, kSuper},
+           {"middle super", DominantBaseline::Middle, BaselineShift::Super()},
+           {"2px text-top", DominantBaseline::TextTop, length(2, Lengthd::Unit::Px)},
+           {"SUPER Last Middle", DominantBaseline::Middle, BaselineShift::Super()},
+           {"middle top", DominantBaseline::Middle, BaselineShift::Top()},
+           {"first bottom", DominantBaseline::Auto, BaselineShift::Bottom()},
+           {"Center text-top LAST", DominantBaseline::TextTop, BaselineShift::Center()},
        }) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
@@ -3881,8 +3995,8 @@ TEST(PropertyRegistry, VerticalAlignSetsBothLonghands) {
   }
 }
 
-// Legacy SVG keywords belong to the longhands only, and `top`, `center` and `bottom` are not
-// supported by `baseline-shift`. A value with an invalid part must not set the valid part.
+// Legacy SVG keywords belong to the longhands only. A value with an invalid part must not set the
+// valid part.
 TEST(PropertyRegistry, VerticalAlignDropsInvalidDeclarationsWhole) {
   for (const std::string_view value : {"text-before-edge",
                                        "text-after-edge",
@@ -3890,11 +4004,6 @@ TEST(PropertyRegistry, VerticalAlignDropsInvalidDeclarationsWhole) {
                                        "after-edge",
                                        "hanging",
                                        "auto",
-                                       "top",
-                                       "center",
-                                       "bottom",
-                                       "middle top",
-                                       "first bottom",
                                        "first last",
                                        "last last",
                                        "middle central",
@@ -3902,6 +4011,11 @@ TEST(PropertyRegistry, VerticalAlignDropsInvalidDeclarationsWhole) {
                                        "sub super",
                                        "2px 3px",
                                        "super 2px",
+                                       "top bottom",
+                                       "center center",
+                                       "top super",
+                                       "2px bottom",
+                                       "top middle central",
                                        "5",
                                        "middle 5",
                                        "2deg",
@@ -3919,7 +4033,8 @@ TEST(PropertyRegistry, VerticalAlignDropsInvalidDeclarationsWhole) {
                 Optional(testing::Field("reason", &ParseDiagnostic::reason,
                                         Eq(RcString("Invalid vertical-align value")))));
     EXPECT_THAT(registry.alignmentBaseline.get(), Optional(DominantBaseline::Central));
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(9, Lengthd::Unit::Px)));
+    EXPECT_THAT(registry.baselineShift.get(),
+                Optional(BaselineShift(Lengthd(9, Lengthd::Unit::Px))));
   }
 
   PropertyRegistry empty;
@@ -3932,10 +4047,10 @@ TEST(PropertyRegistry, VerticalAlignCascadesPerLonghand) {
   struct TestCase {
     std::string_view style;
     DominantBaseline alignment;
-    Lengthd shift;
+    BaselineShift shift;
   };
-  const Lengthd kTwoPx(2, Lengthd::Unit::Px);
-  const Lengthd kSuper(0.4, Lengthd::Unit::Em);
+  const BaselineShift kTwoPx(Lengthd(2, Lengthd::Unit::Px));
+  const BaselineShift kSuper = BaselineShift::Super();
   for (const auto& [style, alignment, shift] : std::initializer_list<TestCase>{
            {"vertical-align: middle super; baseline-shift: 2px", DominantBaseline::Middle, kTwoPx},
            {"alignment-baseline: middle; baseline-shift: 2px; vertical-align: super",
@@ -3967,13 +4082,21 @@ TEST(PropertyRegistry, VerticalAlignCssWideKeywordsApplyToBothLonghands) {
     const bool inherits = value == "inherit";
     EXPECT_THAT(computed.alignmentBaseline.get(),
                 Optional(inherits ? DominantBaseline::Middle : DominantBaseline::Auto));
-    EXPECT_THAT(computed.baselineShift.get(), Optional(inherits ? Lengthd(0.4, Lengthd::Unit::Em)
-                                                                : Lengthd(0, Lengthd::Unit::None)));
+    EXPECT_THAT(computed.baselineShift.get(),
+                Optional(inherits ? BaselineShift::Super() : BaselineShift()));
   }
+
+  PropertyRegistry lineAlignedParent;
+  lineAlignedParent.parseStyle("vertical-align: middle top");
+  PropertyRegistry lineAlignedChild;
+  lineAlignedChild.parseStyle("vertical-align: inherit");
+  const PropertyRegistry inheritedTop = lineAlignedChild.inheritFrom(lineAlignedParent);
+  EXPECT_THAT(inheritedTop.alignmentBaseline.get(), Optional(DominantBaseline::Middle));
+  EXPECT_THAT(inheritedTop.baselineShift.get(), Optional(BaselineShift::Top()));
 
   const PropertyRegistry undeclared = PropertyRegistry().inheritFrom(parent);
   EXPECT_THAT(undeclared.alignmentBaseline.get(), Optional(DominantBaseline::Auto));
-  EXPECT_THAT(undeclared.baselineShift.get(), Optional(Lengthd(0, Lengthd::Unit::None)));
+  EXPECT_THAT(undeclared.baselineShift.get(), Optional(BaselineShift()));
 }
 
 // SVG 2 lists both longhands as presentation attributes, but not the shorthand.
@@ -3989,25 +4112,27 @@ TEST(PropertyRegistry, BaselineShiftSpacingAndDasharray) {
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: baseline");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(0, Lengthd::Unit::None)));
+    EXPECT_THAT(registry.baselineShift.get(),
+                Optional(BaselineShift(Lengthd(0, Lengthd::Unit::None))));
   }
 
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: sub");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(-0.33, Lengthd::Unit::Em)));
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Sub()));
   }
 
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: super");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(0.4, Lengthd::Unit::Em)));
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Super()));
   }
 
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: 50%");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(0.5, Lengthd::Unit::Em)));
+    EXPECT_THAT(registry.baselineShift.get(),
+                Optional(BaselineShift(Lengthd(0.5, Lengthd::Unit::Em))));
   }
 
   {
@@ -4492,6 +4617,93 @@ TEST(PropertyRegistry, FilterParsing) {
   }
 }
 
+TEST(PropertyRegistry, SystemColorsInColorProperties) {
+  // Every system color of CSS Color 4 and every deprecated one, in the spelling of the spec.
+  for (const std::string_view name : {"AccentColor",
+                                      "AccentColorText",
+                                      "ActiveText",
+                                      "ButtonBorder",
+                                      "ButtonFace",
+                                      "ButtonText",
+                                      "Canvas",
+                                      "CanvasText",
+                                      "Field",
+                                      "FieldText",
+                                      "GrayText",
+                                      "Highlight",
+                                      "HighlightText",
+                                      "LinkText",
+                                      "Mark",
+                                      "MarkText",
+                                      "SelectedItem",
+                                      "SelectedItemText",
+                                      "VisitedText",
+                                      "ActiveBorder",
+                                      "ActiveCaption",
+                                      "AppWorkspace",
+                                      "Background",
+                                      "ButtonHighlight",
+                                      "ButtonShadow",
+                                      "CaptionText",
+                                      "InactiveBorder",
+                                      "InactiveCaption",
+                                      "InactiveCaptionText",
+                                      "InfoBackground",
+                                      "InfoText",
+                                      "Menu",
+                                      "MenuText",
+                                      "Scrollbar",
+                                      "ThreeDDarkShadow",
+                                      "ThreeDFace",
+                                      "ThreeDHighlight",
+                                      "ThreeDLightShadow",
+                                      "ThreeDShadow",
+                                      "Window",
+                                      "WindowFrame",
+                                      "WindowText"}) {
+    const std::string lower = StringUtils::ToLowerAscii(name);
+    std::string upper(name);
+    std::transform(upper.begin(), upper.end(), upper.begin(), [](char ch) {
+      return ch >= 'a' && ch <= 'z' ? static_cast<char>(ch - 32) : ch;
+    });
+    const std::optional<Color> color = Color::ByName(lower);
+    if (!color) {
+      ADD_FAILURE() << name << " is not a color";
+      continue;
+    }
+
+    for (const std::string& spelling : {std::string(name), lower, upper}) {
+      SCOPED_TRACE(spelling);
+      PropertyRegistry style;
+      style.parseStyle("fill: " + spelling + "; stroke: " + spelling + "; stop-color: " + spelling +
+                       "; flood-color: " + spelling + "; filter: drop-shadow(1px 2px 3px " +
+                       spelling + ")");
+      PropertyRegistry attributes;
+      for (const std::string_view property : {"fill", "stroke", "stop-color", "flood-color"}) {
+        EXPECT_THAT(attributes.parsePresentationAttribute(property, spelling), ParseResultIs(true))
+            << property;
+      }
+      EXPECT_THAT(attributes.parsePresentationAttribute(
+                      "filter", "drop-shadow(1px 2px 3px " + spelling + ")"),
+                  ParseResultIs(true));
+
+      for (const PropertyRegistry* registry : {&style, &attributes}) {
+        SCOPED_TRACE(registry == &style ? "style" : "presentation attributes");
+        const auto isSolidColor = Optional(PaintServer(PaintServer::Solid(*color)));
+        EXPECT_THAT(registry->fill.get(), isSolidColor);
+        EXPECT_THAT(registry->stroke.get(), isSolidColor);
+        EXPECT_THAT(registry->stopColor.get(), Optional(*color));
+        EXPECT_THAT(registry->floodColor.get(), Optional(*color));
+        ASSERT_TRUE(registry->filter.isSpecified());
+        EXPECT_THAT(*registry->filter.getStoredValue(),
+                    testing::ElementsAre(FilterDropShadowIs(
+                        Lengthd(1, Lengthd::Unit::Px), Lengthd(2, Lengthd::Unit::Px),
+                        Lengthd(3, Lengthd::Unit::Px), *color)));
+      }
+    }
+  }
+}
+
 TEST(PropertyRegistry, TransformPresentationAttribute) {
   SVGDocument document;
   SVGRectElement rect = SVGRectElement::Create(document);
@@ -4756,9 +4968,11 @@ TEST(PropertyRegistry, DecorationLineLonghandGrammar) {
               Optional(TextDecoration::Overline | TextDecoration::LineThrough));
   properties.parseStyle("text-decoration-line:none");
   EXPECT_THAT(properties.textDecoration.get(), Optional(TextDecoration::None));
+  properties.parseStyle("text-decoration-line:blink");
+  EXPECT_THAT(properties.textDecoration.get(), Optional(TextDecoration::Blink));
   properties.parseStyle("text-decoration-line:underline");
-  for (const auto value : {"underline underline", "none underline", "blink", "dotted", "red", "1px",
-                           "underline, overline"}) {
+  for (const auto value : {"underline underline", "none underline", "blink blink", "none blink",
+                           "dotted", "red", "1px", "underline, overline"}) {
     SCOPED_TRACE(value);
     properties.parseStyle("text-decoration-line:" + std::string(value));
     EXPECT_THAT(properties.textDecoration.get(), Optional(TextDecoration::Underline));
@@ -5598,6 +5812,85 @@ TEST(PropertyRegistry, ClipPathAcceptsGeometryBoxAloneAndRejectsDuplicateBoxes) 
                 Optional(testing::Field(&ClipPath::value,
                                         testing::VariantWith<GeometryBoxClipPath>(
                                             GeometryBoxClipPath{RadialClipPath::Box::Fill}))));
+  }
+}
+
+TEST(PropertyRegistry, BlinkAndLineRelativeBaselineShift) {
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("text-decoration: underline blink");
+    EXPECT_TRUE(registry.textDecoration.isSpecified());
+    EXPECT_THAT(registry.textDecoration.get(),
+                Optional(TextDecoration::Underline | TextDecoration::Blink));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("text-decoration-line: blink");
+    EXPECT_TRUE(registry.textDecoration.isSpecified());
+    EXPECT_THAT(registry.textDecoration.get(), Optional(TextDecoration::Blink));
+  }
+
+  for (const std::string_view invalid :
+       {"text-decoration: none blink", "text-decoration: blink blink",
+        "text-decoration-line: blink none"}) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    registry.parseStyle(invalid);
+    EXPECT_FALSE(registry.textDecoration.isSpecified());
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: top");
+    EXPECT_TRUE(registry.baselineShift.isSpecified());
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Top()));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: center");
+    EXPECT_TRUE(registry.baselineShift.isSpecified());
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Center()));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: bottom");
+    EXPECT_TRUE(registry.baselineShift.isSpecified());
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Bottom()));
+  }
+
+  // Authored -0.33em / 0.4em lengths stay Length rather than colliding with sub / super keywords.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: -0.33em");
+    EXPECT_THAT(
+        registry.baselineShift.get(),
+        Optional(BaselineShift(BaselineShiftKeyword::Length, Lengthd(-0.33, Lengthd::Unit::Em))));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: 0.4em");
+    EXPECT_THAT(
+        registry.baselineShift.get(),
+        Optional(BaselineShift(BaselineShiftKeyword::Length, Lengthd(0.4, Lengthd::Unit::Em))));
+  }
+}
+
+TEST(PropertyRegistry, SidewaysWritingModes) {
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("writing-mode: sideways-rl");
+    EXPECT_TRUE(registry.writingMode.isSpecified());
+    EXPECT_THAT(registry.writingMode.get(), Optional(WritingMode::SidewaysRl));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("writing-mode: sideways-lr");
+    EXPECT_TRUE(registry.writingMode.isSpecified());
+    EXPECT_THAT(registry.writingMode.get(), Optional(WritingMode::SidewaysLr));
   }
 }
 

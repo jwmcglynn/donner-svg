@@ -54,11 +54,25 @@ std::optional<std::string> CommandQueue::pendingStyleAttribute(
   return std::nullopt;
 }
 
-void CommandQueue::discardStaleSourceRecoveries(
-    std::optional<EditorCommand::SourceRecoveryState> current) {
-  std::erase_if(pending_, [&](const EditorCommand& command) {
-    return command.sourceRecoveryState && command.sourceRecoveryState != current;
-  });
+std::uint64_t CommandQueue::split() {
+  const std::uint64_t position = endPosition();
+  if (splits_.empty() || splits_.back() != position) {
+    splits_.push_back(position);
+  }
+  return position;
+}
+
+void CommandQueue::dropFrom(std::uint64_t position) {
+  const std::size_t kept = position > firstPosition_
+                               ? static_cast<std::size_t>(std::min<std::uint64_t>(
+                                     position - firstPosition_, pending_.size()))
+                               : 0;
+  pending_.erase(pending_.begin() + static_cast<std::ptrdiff_t>(kept), pending_.end());
+  if (pending_.empty()) {
+    splits_.clear();
+  } else {
+    std::erase_if(splits_, [this](std::uint64_t split) { return split > endPosition(); });
+  }
 }
 
 CommandQueue::FlushResult CommandQueue::flush() {
@@ -66,44 +80,41 @@ CommandQueue::FlushResult CommandQueue::flush() {
     return {};
   }
 
-  // Find the latest structural-replace and drop everything queued before it.
-  // Commands queued after the latest structural-replace survive coalescing
-  // against each other, but anything before it is logically wiped out.
-  // ReplaceDocument and PasteShapes are both "swap the whole
-  // document" commands - they invalidate any element handles that earlier
-  // commands hold, so prior commands must be discarded.
+  // INVARIANT: Drop everything queued before the latest ReplaceDocument. The new document
+  // invalidates the element handles that earlier commands hold.
   std::size_t startIndex = 0;
   bool hadReplaceDocument = false;
-  bool allReplaceDocumentPreserveUndo = true;
   for (std::size_t i = 0; i < pending_.size(); ++i) {
     if (IsStructuralReplace(pending_[i].kind)) {
       hadReplaceDocument = true;
-      allReplaceDocumentPreserveUndo =
-          allReplaceDocumentPreserveUndo && pending_[i].preserveUndoOnReparse;
       startIndex = i;
     }
   }
 
   FlushResult result;
   result.hadReplaceDocument = hadReplaceDocument;
-  result.preserveUndoOnReparse = hadReplaceDocument && allReplaceDocumentPreserveUndo;
   result.effectiveCommands.reserve(pending_.size() - startIndex);
 
-  // Coalesce SetTransform by element identity. We walk forward and remember
-  // the index each element's most recent SetTransform landed at; later
-  // writes overwrite the earlier slot in-place. Order across distinct
-  // elements is preserved. The element identity key is pulled from the
-  // SVGElement handle - using the underlying entity id is safe because
-  // we're only using it as an opaque key, not dereferencing it into the
-  // registry.
+  // INVARIANT: A later SetTransform of an element overwrites the earlier one in its slot, so the
+  // order across elements stays. The entity is only a key here and is not looked up.
   std::unordered_map<Entity, std::size_t> setTransformSlot;
 
-  // Coalesce SetAttribute by (element, qualified attribute name). Successive
-  // writes to the same attribute on the same element collapse to the most
-  // recent value, just like SetTransform. `href` and `xlink:href` are distinct.
+  // INVARIANT: SetAttribute collapses in the same way, by element and qualified attribute name.
+  // `href` and `xlink:href` are distinct.
   std::map<AttributeSlotKey, std::size_t> setAttributeSlot;
 
+  auto split = splits_.begin();
+  const auto passSplitsBefore = [&](std::size_t index) {
+    for (; split != splits_.end() && *split <= firstPosition_ + index; ++split) {
+      result.splits.push_back(
+          Split{.position = *split, .commandIndex = result.effectiveCommands.size()});
+      setTransformSlot.clear();
+      setAttributeSlot.clear();
+    }
+  };
+
   for (std::size_t i = startIndex; i < pending_.size(); ++i) {
+    passSplitsBefore(i);
     EditorCommand& cmd = pending_[i];
     StopAttributeCoalescingAtRemoval(cmd, setAttributeSlot);
 
@@ -124,13 +135,14 @@ CommandQueue::FlushResult CommandQueue::flush() {
         result.effectiveCommands[it->second] = std::move(cmd);
       }
     } else {
-      // Structural replacements, insertions, and deletions: just emit. (At
-      // most one ReplaceDocument survives the startIndex walk above.)
       result.effectiveCommands.push_back(std::move(cmd));
     }
   }
 
+  passSplitsBefore(pending_.size());
+  firstPosition_ = endPosition();
   pending_.clear();
+  splits_.clear();
   return result;
 }
 

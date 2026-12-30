@@ -256,6 +256,45 @@ and animated GIF playback; run it with `bazel run //examples:svg_animation`.
 The editor's Preview mode plays animations and animated images automatically on frame boundaries,
 and `donner-cli --gif` exports an animation as an animated GIF (see \ref DonnerSvgTool).
 
+## Running the Scripts of an SVG {#GettingStartedScripts}
+
+Donner can run the JavaScript in an SVG file: `<script>` elements, event attributes such as
+`onclick`, listeners, and timers. This is not part of the default build. Select it in
+`MODULE.bazel`, which adds the QuickJS-NG engine:
+
+```py
+donner = use_extension("@donner//config:extensions.bzl", "donner")
+donner.configure(scripting = True)
+use_repo(donner, "donner_config")
+```
+
+Ship the license of the engine, `third_party/licenses/quickjs-ng.LICENSE.txt`, with your program.
+
+`SVGParser` then runs the scripts of each document that it parses. A script can read and change its
+document, but it has no access to files, the network, the clock or other documents. It has limits for
+time, memory and what it adds to the document, `SVGParser::Options::scriptLimits`. A script that
+reaches one is ended, and the document stays usable.
+
+After parsing, scripts run when the application sends something to the document:
+
+- `DonnerController` sends pointer, wheel and focus events.
+- `SVGDocument::setTime()` runs timers and animation frames. Donner has no clock of its own, so
+  without this call no timer runs.
+
+Errors during parsing go to the `ParseWarningSink`. Get later ones from
+`SVGDocument::takeScriptDiagnostics()`. A script writes the text of its errors, so do not trust it.
+
+There are two ways to keep scripts from running:
+
+- Build without the setting. The program then has no engine at all, which is best for an application
+  that only draws files.
+- Set `SVGParser::Options::runScripts` to false for one document. Do this if you save the document
+  again, because its scripts could already have changed it.
+
+Scripts never run in SVG files that an `<image>` element shows, in documents with the processing mode
+`SecureAnimated` or `SecureStatic`, or in the Donner editor. `donner-cli --no-scripts` turns them off
+for the command-line tool. See \ref ThreatModelScripts for the risk.
+
 ## Showing Host Content in a foreignObject {#GettingStartedForeignObject}
 
 Donner does not render the children of a `<foreignObject>`; instead the host supplies the pixels.

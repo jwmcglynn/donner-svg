@@ -9,6 +9,7 @@
 #include "donner/svg/SVGRectElement.h"  // For a negative cast test.
 #include "donner/svg/core/tests/PathTestUtils.h"
 #include "donner/svg/renderer/RendererUtils.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::AllOf;
@@ -202,44 +203,51 @@ TEST(SVGLineElementTests, AttributeMutationAcceptsCssTokens) {
 TEST(SVGLineElementTests, SourceEditOfCoordinateReportsOnlyInvalidValues) {
   constexpr std::string_view kSource =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><line x2="3"/></svg>)";
-  const auto editX2 = [&](SVGDocument& document, std::string_view value) {
-    const size_t start = document.source().find("3\"/>");
-    return document.applySourceEdit(xml::XMLEditIntent{
-        .range = {FileOffset::Offset(start), FileOffset::Offset(start + 1)},
+  const auto editX2 = [&](source::SourceView& view, std::string_view value) {
+    const size_t start = view.sourceText().find("3\"/>");
+    return view.applyEdit(source::SourceEdit{
+        .start = start,
+        .end = start + 1,
         .replacement = std::string(value),
-        .sourceVersion = document.sourceVersion(),
+        .expectedVersion = view.sourceVersion(),
     });
   };
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
 
-  SVGDocument valid = instantiateSubtree(kSource);
-  const auto validResult = editX2(valid, "9/**/");
-  EXPECT_TRUE(validResult.applied);
+  source::SourceView validView = std::move(source::SourceView::Open(kSource, warnings).result());
+  const source::SourceEditResult validResult = editX2(validView, "9/**/");
+  EXPECT_TRUE(validResult.accepted);
   EXPECT_THAT(validResult.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(valid.querySelector("line")->cast<SVGLineElement>().x2(),
+  EXPECT_THAT(validView.document().querySelector("line")->cast<SVGLineElement>().x2(),
               LengthIs(9.0, Lengthd::Unit::None));
 
-  SVGDocument invalid = instantiateSubtree(kSource);
-  const auto invalidResult = editX2(invalid, "9/**/9");
-  EXPECT_TRUE(invalidResult.applied);
+  source::SourceView invalidView = std::move(source::SourceView::Open(kSource, warnings).result());
+  const source::SourceEditResult invalidResult = editX2(invalidView, "9/**/9");
+  EXPECT_TRUE(invalidResult.accepted);
   EXPECT_THAT(invalidResult.diagnostic, testing::Ne(std::nullopt));
-  EXPECT_THAT(invalid.querySelector("line")->cast<SVGLineElement>().x2(),
+  EXPECT_THAT(invalidView.document().querySelector("line")->cast<SVGLineElement>().x2(),
               LengthIs(0.0, Lengthd::Unit::None));
 }
 
 /// @test A comment in one coordinate of an inserted line does not stop the ones after it.
 TEST(SVGLineElementTests, SourceInsertionReadsEveryCoordinate) {
   constexpr std::string_view kReplaced = R"(<rect id="old"/>)";
-  SVGDocument document = instantiateSubtree(kReplaced);
-  const size_t start = document.source().find(kReplaced);
-  const auto result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + kReplaced.size())},
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView view =
+      std::move(source::SourceView::Open(
+                    R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="old"/></svg>)", warnings)
+                    .result());
+  const size_t start = view.sourceText().find(kReplaced);
+  const source::SourceEditResult result = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + kReplaced.size(),
       .replacement = R"(<line x1="1/**/" x2="9/**/" y2="5"/>)",
-      .sourceVersion = document.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  EXPECT_TRUE(result.applied);
+  EXPECT_TRUE(result.accepted);
   EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
 
-  auto line = document.querySelector("line");
+  auto line = view.document().querySelector("line");
   ASSERT_TRUE(line.has_value());
   EXPECT_THAT(line->cast<SVGLineElement>().x1(), LengthIs(1.0, Lengthd::Unit::None));
   EXPECT_THAT(line->cast<SVGLineElement>().x2(), LengthIs(9.0, Lengthd::Unit::None));

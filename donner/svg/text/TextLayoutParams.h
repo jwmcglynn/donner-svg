@@ -33,6 +33,9 @@ struct TextLayoutParams {
   TextAnchor textAnchor = TextAnchor::Start;
   WritingMode writingMode = WritingMode::HorizontalTb;
   FontKerning fontKerning = FontKerning::Auto;
+  /// `font-size-adjust` of the text element. It also applies to spans whose own style is not
+  /// resolved. Alignment to the line reads the same value from
+  /// \ref donner::svg::components::ComputedTextComponent::rootFontSizeAdjust.
   std::optional<double> fontSizeAdjust;
   double letterSpacingPx = 0.0;
   double wordSpacingPx = 0.0;
@@ -65,7 +68,8 @@ struct TextLayoutParams {
   /// falling back to the font's normal line-height metrics.
   std::optional<double> lineHeightPx;
   /// `font-weight` of the `<text>` element. With \ref fontStyle and \ref fontStretch it selects the
-  /// face that sets the `normal` line height. Spans have their own values.
+  /// face that sets the `normal` line height and the box that `vertical-align: top`, `center` and
+  /// `bottom` measure. Spans have their own values.
   int fontWeight = 400;
   FontStyleValue fontStyle;                       ///< `font-style` of the `<text>` element.
   FontStretch fontStretch = FontStretch::Normal;  ///< `font-stretch` of the `<text>` element.

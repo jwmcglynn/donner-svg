@@ -106,6 +106,8 @@ struct ShapeStrokeLengths {
   double width = 0.0;             ///< `stroke-width`.
   std::vector<double> dashArray;  ///< `stroke-dasharray`; empty when solid.
   double dashOffset = 0.0;        ///< `stroke-dashoffset`.
+  /// True if the author's dashes cannot be computed, so the stroke is solid without them.
+  bool leftOutDashes = false;
 };
 
 /**
@@ -227,17 +229,26 @@ double StrokeHitFlattenTolerance(const Box2d& bounds, double width);
  *   it.
  * @param point Point to test, in user space.
  */
+bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& properties,
+                            const ComputedPathComponent& computedPath,
+                            const Transform2d& worldFromEntity, const Vector2d& point);
+
+/**
+ * Returns the transform from the world space of \p entity to the host coordinate space that
+ * `vector-effect` refers to: the root viewBox mapping and root transform when that world is the
+ * canvas, otherwise the identity. It can add components to the document root.
+ *
+ * @param entity Element whose layout has been computed.
+ */
+Transform2d HostFromWorldTransform(EntityHandle entity);
+
 /**
  * Returns the transform from \p entity's user space to the host coordinate space that
  * `vector-effect` refers to, composed as the renderer composes it: the element's world transform,
- * followed by the root viewBox mapping and root transform when that world is the canvas.
+ * followed by \ref HostFromWorldTransform.
  *
  * @param entity Element whose layout has been computed.
  */
 Transform2d HostFromEntityTransform(EntityHandle entity);
-
-bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& properties,
-                            const ComputedPathComponent& computedPath,
-                            const Transform2d& worldFromEntity, const Vector2d& point);
 
 }  // namespace donner::svg::components

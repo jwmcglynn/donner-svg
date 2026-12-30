@@ -142,7 +142,7 @@ void convolveMatrix(const Pixmap& src, Pixmap& dst, const ConvolveParams& params
 
 namespace {
 
-/// The full raster or a logical subrectangle used by wrapping samples.
+/// The full raster or a logical subrectangle whose edges are wrapped or duplicated.
 struct FloatSampleBounds {
   int left;
   int top;
@@ -152,7 +152,7 @@ struct FloatSampleBounds {
 
 FloatSampleBounds floatSampleBounds(int w, int h, ConvolveEdgeMode mode,
                                     std::optional<ScreenIntRect> wrapRegion) {
-  if (mode != ConvolveEdgeMode::Wrap || !wrapRegion) {
+  if (mode == ConvolveEdgeMode::None || !wrapRegion) {
     return {0, 0, w, h};
   }
   return {static_cast<int>(std::min(wrapRegion->left(), static_cast<std::uint32_t>(w))),
@@ -171,16 +171,16 @@ void fetchPixelFloat(const std::span<const float>& srcData, int stride, int x, i
                      ConvolveEdgeMode edgeMode, const FloatSampleBounds& bounds, double& r,
                      double& g, double& b, double& a) {
   if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) {
+    if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) {
+      r = g = b = a = 0.0;
+      return;
+    }
     switch (edgeMode) {
       case ConvolveEdgeMode::Duplicate:
         x = std::clamp(x, bounds.left, bounds.right - 1);
         y = std::clamp(y, bounds.top, bounds.bottom - 1);
         break;
       case ConvolveEdgeMode::Wrap:
-        if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) {
-          r = g = b = a = 0.0;
-          return;
-        }
         x = wrapCoordinate(x, bounds.left, bounds.right - bounds.left);
         y = wrapCoordinate(y, bounds.top, bounds.bottom - bounds.top);
         break;

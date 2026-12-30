@@ -1,0 +1,1938 @@
+# Results of the SVG tests of web-platform-tests that use testharness.js. For each file, its
+# status and then the status and name of each subtest. FAIL is what Donner does today, and not
+# what it should do.
+#
+# Do not edit this by hand. To write it again:
+#   UPDATE_WPT_EXPECTATIONS_DIR=$(bazel info workspace) bazel run //donner/script/tests/wpt:wpt_script_tests
+
+svg/animations/begin-event.svg: TIMEOUT
+  TIMEOUT begin-event
+
+svg/animations/end-event.svg: OK
+  FAIL end-event
+
+svg/animations/onbegin.svg: TIMEOUT
+  TIMEOUT onbegin
+
+svg/animations/onend.svg: OK
+  FAIL onend
+
+svg/animations/onrepeat.svg: OK
+  FAIL onrepeat
+
+svg/animations/repeat-event.svg: OK
+  FAIL repeat-event
+
+svg/animations/repeat-iteration-event-001.svg: OK
+  FAIL repeat-iteration-event-001
+
+svg/animations/repeat-iteration-event-002.svg: OK
+  FAIL repeat-iteration-event-002
+
+svg/animations/repeat-iteration-event-003.svg: OK
+  FAIL repeat-iteration-event-003
+
+svg/animations/repeat-iteration-event-004.svg: OK
+  FAIL repeat-iteration-event-004
+
+svg/animations/repeat-iteration-event-005.svg: OK
+  FAIL repeat-iteration-event-005
+
+svg/animations/repeat-iteration-event-006.svg: TIMEOUT
+  TIMEOUT repeat-iteration-event-006
+
+svg/animations/repeatcount-numeric-limit.tentative.svg: TIMEOUT
+  TIMEOUT repeatcount-numeric-limit
+
+svg/animations/scripted/end-element-on-inactive-element.svg: OK
+  FAIL endElement() on an inactive element
+
+svg/extensibility/foreignObject/properties.svg: OK
+  FAIL width and height default to auto (which computes to "0px")
+  FAIL style rules are applied
+  FAIL attributes set properties
+  FAIL style rules override attributes
+
+svg/extensibility/interfaces/foreignObject-graphics.svg: OK
+  PASS foreignObject-graphics
+
+svg/geometry/inheritance.svg: OK
+  FAIL Property cx has initial value 0px
+  FAIL Property cx does not inherit
+  FAIL Property cy has initial value 0px
+  FAIL Property cy does not inherit
+  FAIL Property r has initial value 0px
+  FAIL Property r does not inherit
+  FAIL Property rx has initial value auto
+  FAIL Property rx does not inherit
+  FAIL Property ry has initial value auto
+  FAIL Property ry does not inherit
+  FAIL Property x has initial value 0px
+  FAIL Property x does not inherit
+  FAIL Property y has initial value 0px
+  FAIL Property y does not inherit
+
+svg/geometry/parsing/cx-attribute-invalid.svg: OK
+  FAIL cx="auto" should be an invalid attribute value (ignored)
+  FAIL cx="none" should be an invalid attribute value (ignored)
+  FAIL cx="10px 20px" should be an invalid attribute value (ignored)
+  FAIL cx="garbage" should be an invalid attribute value (ignored)
+
+svg/geometry/parsing/cx-attribute-valid.svg: OK
+  FAIL cx="0" should be a valid attribute value
+  FAIL cx="5" should be a valid attribute value
+  FAIL cx="-10" should be a valid attribute value
+  FAIL cx="5px" should be a valid attribute value
+  FAIL cx="-10px" should be a valid attribute value
+  FAIL cx="5%" should be a valid attribute value
+
+svg/geometry/parsing/cx-computed.svg: OK
+  FAIL Property cx value '-10px'
+  FAIL Property cx value '0.5em'
+  FAIL Property cx value 'calc(10px + 0.5em)'
+  FAIL Property cx value 'calc(10px - 0.5em)'
+  FAIL Property cx value '40%'
+  FAIL Property cx value 'calc(50% + 60px)'
+
+svg/geometry/parsing/cx-invalid.svg: OK
+  PASS e.style['cx'] = "10" should not set the property value
+  PASS e.style['cx'] = "auto" should not set the property value
+  PASS e.style['cx'] = "10px 20px" should not set the property value
+
+svg/geometry/parsing/cx-valid.svg: OK
+  FAIL e.style['cx'] = "0" should set the property value
+  FAIL e.style['cx'] = "-1px" should set the property value
+  FAIL e.style['cx'] = "calc(2em + 3ex)" should set the property value
+  FAIL e.style['cx'] = "4%" should set the property value
+  FAIL e.style['cx'] = "5ch" should set the property value
+
+svg/geometry/parsing/cy-attribute-invalid.svg: OK
+  FAIL cy="auto" should be an invalid attribute value (ignored)
+  FAIL cy="none" should be an invalid attribute value (ignored)
+  FAIL cy="10px 20px" should be an invalid attribute value (ignored)
+  FAIL cy="garbage" should be an invalid attribute value (ignored)
+
+svg/geometry/parsing/cy-attribute-valid.svg: OK
+  FAIL cy="0" should be a valid attribute value
+  FAIL cy="5" should be a valid attribute value
+  FAIL cy="-10" should be a valid attribute value
+  FAIL cy="5px" should be a valid attribute value
+  FAIL cy="-10px" should be a valid attribute value
+  FAIL cy="5%" should be a valid attribute value
+
+svg/geometry/parsing/cy-computed.svg: OK
+  FAIL Property cy value '-10px'
+  FAIL Property cy value '0.5em'
+  FAIL Property cy value 'calc(10px + 0.5em)'
+  FAIL Property cy value 'calc(10px - 0.5em)'
+  FAIL Property cy value '40%'
+  FAIL Property cy value 'calc(50% + 60px)'
+
+svg/geometry/parsing/cy-invalid.svg: OK
+  PASS e.style['cy'] = "10" should not set the property value
+  PASS e.style['cy'] = "auto" should not set the property value
+  PASS e.style['cy'] = "10px 20px" should not set the property value
+
+svg/geometry/parsing/cy-valid.svg: OK
+  FAIL e.style['cy'] = "0" should set the property value
+  FAIL e.style['cy'] = "-1px" should set the property value
+  FAIL e.style['cy'] = "calc(2em + 3ex)" should set the property value
+  FAIL e.style['cy'] = "4%" should set the property value
+  FAIL e.style['cy'] = "5rem" should set the property value
+
+svg/geometry/parsing/ellipse-rx-attribute-invalid.svg: OK
+  FAIL rx="-10" should be an invalid attribute value (ignored)
+  FAIL rx="-10px" should be an invalid attribute value (ignored)
+  FAIL rx="-10%" should be an invalid attribute value (ignored)
+  FAIL rx="none" should be an invalid attribute value (ignored)
+  FAIL rx="10px 20px" should be an invalid attribute value (ignored)
+  FAIL rx="garbage" should be an invalid attribute value (ignored)
+
+svg/geometry/parsing/ellipse-rx-attribute-valid.svg: OK
+  FAIL rx="auto" should be a valid attribute value
+  FAIL rx="0" should be a valid attribute value
+  FAIL rx="5" should be a valid attribute value
+  FAIL rx="5px" should be a valid attribute value
+  FAIL rx="5%" should be a valid attribute value
+
+svg/geometry/parsing/ellipse-ry-attribute-invalid.svg: OK
+  FAIL ry="-10" should be an invalid attribute value (ignored)
+  FAIL ry="-10px" should be an invalid attribute value (ignored)
+  FAIL ry="-10%" should be an invalid attribute value (ignored)
+  FAIL ry="none" should be an invalid attribute value (ignored)
+  FAIL ry="10px 20px" should be an invalid attribute value (ignored)
+  FAIL ry="garbage" should be an invalid attribute value (ignored)
+
+svg/geometry/parsing/ellipse-ry-attribute-valid.svg: OK
+  FAIL ry="auto" should be a valid attribute value
+  FAIL ry="0" should be a valid attribute value
+  FAIL ry="5" should be a valid attribute value
+  FAIL ry="5px" should be a valid attribute value
+  FAIL ry="5%" should be a valid attribute value
+
+svg/geometry/parsing/height-attribute-invalid.svg: OK
+  FAIL height="-10" should be an invalid attribute value (ignored)
+  FAIL height="-10px" should be an invalid attribute value (ignored)
+  FAIL height="-10%" should be an invalid attribute value (ignored)
+  FAIL height="auto" should be an invalid attribute value (ignored)
+  FAIL height="none" should be an invalid attribute value (ignored)
+  FAIL height="10px 20px" should be an invalid attribute value (ignored)
+  FAIL height="garbage" should be an invalid attribute value (ignored)
+
+svg/geometry/parsing/height-attribute-valid.svg: OK
+  FAIL height="0" should be a valid attribute value
+  FAIL height="5" should be a valid attribute value
+  FAIL height="5px" should be a valid attribute value
+  FAIL height="5%" should be a valid attribute value
+
+svg/geometry/parsing/height-computed.svg: OK
+  FAIL undefined, <rect> initial
+  FAIL undefined, <rect> presentation attribute
+  FAIL undefined, <rect> inline style (auto)
+  FAIL undefined, <rect> inline style (pixels)
+  FAIL undefined, <rect> inline style (percentage)
+  FAIL undefined, <rect> inline style but "display: none"
+  FAIL undefined, <image> initial
+  FAIL undefined, <image> presentation attribute
+  FAIL undefined, <image> inline style (auto)
+  FAIL undefined, <image> inline style (pixels)
+  FAIL undefined, <image> inline style (percentage)
+  FAIL undefined, <image> inline style but "display: none"
+  FAIL undefined, <foreignObject> initial
+  FAIL undefined, <foreignObject> presentation attribute
+  FAIL undefined, <foreignObject> inline style (auto)
+  FAIL undefined, <foreignObject> inline style (pixels)
+  FAIL undefined, <foreignObject> inline style (percentage)
+  FAIL undefined, <foreignObject> inline style but "display: none"
+  FAIL undefined, <svg> initial
+  FAIL undefined, <svg> presentation attribute
+  FAIL undefined, <svg> inline style (auto)
+  FAIL undefined, <svg> inline style (pixels)
+  FAIL undefined, <svg> inline style (percentage)
+  FAIL undefined, <svg> inline style but "display: none"
+  FAIL undefined, <g> initial
+  FAIL undefined, <g> initial (with dummy attribute)
+  FAIL undefined, <g> inline style (auto)
+  FAIL undefined, <g> inline style (pixels)
+  FAIL undefined, <g> inline style (percentage)
+  FAIL undefined, <text> initial
+  FAIL undefined, <text> initial (with dummy attribute)
+  FAIL undefined, <text> inline style (auto)
+  FAIL undefined, <text> inline style (pixels)
+  FAIL undefined, <text> inline style (percentage)
+
+svg/geometry/parsing/negative-presentation-attribute-computed.svg: OK
+  FAIL negative rx presentation attribute computes to auto
+  FAIL negative ry presentation attribute computes to auto
+  FAIL negative r presentation attribute computes to 0px
+  FAIL negative cx presentation attribute is accepted
+
+svg/geometry/parsing/r-attribute-invalid.svg: OK
+  FAIL r="-10" should be an invalid attribute value (ignored)
+  FAIL r="-10px" should be an invalid attribute value (ignored)
+  FAIL r="-10%" should be an invalid attribute value (ignored)
+  FAIL r="auto" should be an invalid attribute value (ignored)
+  FAIL r="10px 20px" should be an invalid attribute value (ignored)
+  FAIL r="garbage" should be an invalid attribute value (ignored)
+
+svg/geometry/parsing/r-attribute-valid.svg: OK
+  FAIL r="0" should be a valid attribute value
+  FAIL r="5" should be a valid attribute value
+  FAIL r="5px" should be a valid attribute value
+  FAIL r="5%" should be a valid attribute value
+
+svg/geometry/parsing/r-computed.svg: OK
+  FAIL Property r value '10px'
+  FAIL Property r value '0.5em'
+  FAIL Property r value 'calc(10px + 0.5em)'
+  FAIL Property r value 'calc(10px - 0.5em)'
+  FAIL Property r value '40%'
+  FAIL Property r value 'calc(50% + 60px)'
+
+svg/geometry/parsing/r-invalid.svg: OK
+  PASS e.style['r'] = "10" should not set the property value
+  PASS e.style['r'] = "auto" should not set the property value
+  PASS e.style['r'] = "10px 20px" should not set the property value
+  PASS e.style['r'] = "-1px" should not set the property value
+  PASS e.style['r'] = "-10%" should not set the property value
+
+svg/geometry/parsing/r-valid.svg: OK
+  FAIL e.style['r'] = "0" should set the property value
+  FAIL e.style['r'] = "1px" should set the property value
+  FAIL e.style['r'] = "calc(2em + 3ex)" should set the property value
+  FAIL e.style['r'] = "4%" should set the property value
+  FAIL e.style['r'] = "5vmin" should set the property value
+
+svg/geometry/parsing/rx-attribute-invalid.svg: OK
+  FAIL rx="-10" should be an invalid attribute value (ignored)
+  FAIL rx="-10px" should be an invalid attribute value (ignored)
+  FAIL rx="-10%" should be an invalid attribute value (ignored)
+  FAIL rx="none" should be an invalid attribute value (ignored)
+  FAIL rx="10px 20px" should be an invalid attribute value (ignored)
+  FAIL rx="garbage" should be an invalid attribute value (ignored)
+
+svg/geometry/parsing/rx-attribute-valid.svg: OK
+  FAIL rx="auto" should be a valid attribute value
+  FAIL rx="0" should be a valid attribute value
+  FAIL rx="5" should be a valid attribute value
+  FAIL rx="5px" should be a valid attribute value
+  FAIL rx="5%" should be a valid attribute value
+
+svg/geometry/parsing/rx-computed.svg: OK
+  FAIL Property rx value 'auto'
+  FAIL Property rx value '10px'
+  FAIL Property rx value '0.5em'
+  FAIL Property rx value 'calc(10px + 0.5em)'
+  FAIL Property rx value 'calc(10px - 0.5em)'
+  FAIL Property rx value '40%'
+  FAIL Property rx value 'calc(50% + 60px)'
+
+svg/geometry/parsing/rx-invalid.svg: OK
+  PASS e.style['rx'] = "10" should not set the property value
+  PASS e.style['rx'] = "none" should not set the property value
+  PASS e.style['rx'] = "10px 20px" should not set the property value
+  PASS e.style['rx'] = "-1px" should not set the property value
+
+svg/geometry/parsing/rx-valid.svg: OK
+  FAIL e.style['rx'] = "auto" should set the property value
+  FAIL e.style['rx'] = "0" should set the property value
+  FAIL e.style['rx'] = "1px" should set the property value
+  FAIL e.style['rx'] = "calc(2em + 3ex)" should set the property value
+  FAIL e.style['rx'] = "4%" should set the property value
+  FAIL e.style['rx'] = "5vw" should set the property value
+
+svg/geometry/parsing/ry-attribute-invalid.svg: OK
+  FAIL ry="-10" should be an invalid attribute value (ignored)
+  FAIL ry="-10px" should be an invalid attribute value (ignored)
+  FAIL ry="-10%" should be an invalid attribute value (ignored)
+  FAIL ry="none" should be an invalid attribute value (ignored)
+  FAIL ry="10px 20px" should be an invalid attribute value (ignored)
+  FAIL ry="garbage" should be an invalid attribute value (ignored)
+
+svg/geometry/parsing/ry-attribute-valid.svg: OK
+  FAIL ry="auto" should be a valid attribute value
+  FAIL ry="0" should be a valid attribute value
+  FAIL ry="5" should be a valid attribute value
+  FAIL ry="5px" should be a valid attribute value
+  FAIL ry="5%" should be a valid attribute value
+
+svg/geometry/parsing/ry-computed.svg: OK
+  FAIL Property ry value 'auto'
+  FAIL Property ry value '10px'
+  FAIL Property ry value '0.5em'
+  FAIL Property ry value 'calc(10px + 0.5em)'
+  FAIL Property ry value 'calc(10px - 0.5em)'
+  FAIL Property ry value '40%'
+  FAIL Property ry value 'calc(50% + 60px)'
+
+svg/geometry/parsing/ry-invalid.svg: OK
+  PASS e.style['ry'] = "10" should not set the property value
+  PASS e.style['ry'] = "none" should not set the property value
+  PASS e.style['ry'] = "10px 20px" should not set the property value
+  PASS e.style['ry'] = "-1px" should not set the property value
+
+svg/geometry/parsing/ry-valid.svg: OK
+  FAIL e.style['ry'] = "auto" should set the property value
+  FAIL e.style['ry'] = "0" should set the property value
+  FAIL e.style['ry'] = "1px" should set the property value
+  FAIL e.style['ry'] = "calc(2em + 3ex)" should set the property value
+  FAIL e.style['ry'] = "4%" should set the property value
+  FAIL e.style['ry'] = "5vh" should set the property value
+
+svg/geometry/parsing/sizing-properties-computed.svg: OK
+  FAIL Property width value '10px'
+  FAIL Property width value '0.5em'
+  FAIL Property width value 'calc(10px + 0.5em)'
+  FAIL Property width value 'calc(10px - 0.5em)'
+  FAIL Property width value '40%'
+  FAIL Property width value 'calc(50% + 1.5em)'
+  FAIL Property height value '10px'
+  FAIL Property height value '0.5em'
+  FAIL Property height value 'calc(10px + 0.5em)'
+  FAIL Property height value 'calc(10px - 0.5em)'
+  FAIL Property height value '40%'
+  FAIL Property height value 'calc(50% + 1.5em)'
+  FAIL resolved value is computed value when display is none
+  FAIL resolved value is computed value when display is contents
+
+svg/geometry/parsing/width-attribute-invalid.svg: OK
+  FAIL width="-10" should be an invalid attribute value (ignored)
+  FAIL width="-10px" should be an invalid attribute value (ignored)
+  FAIL width="-10%" should be an invalid attribute value (ignored)
+  FAIL width="auto" should be an invalid attribute value (ignored)
+  FAIL width="none" should be an invalid attribute value (ignored)
+  FAIL width="10px 20px" should be an invalid attribute value (ignored)
+  FAIL width="garbage" should be an invalid attribute value (ignored)
+
+svg/geometry/parsing/width-attribute-valid.svg: OK
+  FAIL width="0" should be a valid attribute value
+  FAIL width="5" should be a valid attribute value
+  FAIL width="5px" should be a valid attribute value
+  FAIL width="5%" should be a valid attribute value
+
+svg/geometry/parsing/width-computed.svg: OK
+  FAIL undefined, <rect> initial
+  FAIL undefined, <rect> presentation attribute
+  FAIL undefined, <rect> inline style (percentage)
+  FAIL undefined, <rect> inline style (auto)
+  FAIL undefined, <rect> inline style (pixels)
+  FAIL undefined, <rect> inline style but "display: none"
+  FAIL undefined, <image> initial
+  FAIL undefined, <image> presentation attribute
+  FAIL undefined, <image> inline style (percentage)
+  FAIL undefined, <image> inline style (auto)
+  FAIL undefined, <image> inline style (pixels)
+  FAIL undefined, <image> inline style but "display: none"
+  FAIL undefined, <foreignObject> initial
+  FAIL undefined, <foreignObject> presentation attribute
+  FAIL undefined, <foreignObject> inline style (percentage)
+  FAIL undefined, <foreignObject> inline style (auto)
+  FAIL undefined, <foreignObject> inline style (pixels)
+  FAIL undefined, <foreignObject> inline style but "display: none"
+  FAIL undefined, <svg> initial
+  FAIL undefined, <svg> presentation attribute
+  FAIL undefined, <svg> inline style (auto)
+  FAIL undefined, <svg> inline style (pixels)
+  FAIL undefined, <svg> inline style (percentage)
+  FAIL undefined, <svg> inline style but "display: none"
+  FAIL undefined, <g> initial
+  FAIL undefined, <g> initial (with dummy attribute)
+  FAIL undefined, <g> inline style (percentage)
+  FAIL undefined, <g> inline style (auto)
+  FAIL undefined, <g> inline style (pixels)
+  FAIL undefined, <text> initial
+  FAIL undefined, <text> initial (with dummy attribute)
+  FAIL undefined, <text> inline style (percentage)
+  FAIL undefined, <text> inline style (auto)
+  FAIL undefined, <text> inline style (pixels)
+
+svg/geometry/parsing/x-attribute-invalid.svg: OK
+  FAIL x="auto" should be an invalid attribute value (ignored)
+  FAIL x="none" should be an invalid attribute value (ignored)
+  FAIL x="10px 20px" should be an invalid attribute value (ignored)
+  FAIL x="garbage" should be an invalid attribute value (ignored)
+
+svg/geometry/parsing/x-attribute-valid.svg: OK
+  FAIL x="0" should be a valid attribute value
+  FAIL x="5" should be a valid attribute value
+  FAIL x="-10" should be a valid attribute value
+  FAIL x="5px" should be a valid attribute value
+  FAIL x="-10px" should be a valid attribute value
+  FAIL x="5%" should be a valid attribute value
+
+svg/geometry/parsing/x-computed.svg: OK
+  FAIL Property x value '-10px'
+  FAIL Property x value '0.5em'
+  FAIL Property x value 'calc(10px + 0.5em)'
+  FAIL Property x value 'calc(10px - 0.5em)'
+  FAIL Property x value '40%'
+  FAIL Property x value 'calc(50% + 60px)'
+
+svg/geometry/parsing/x-invalid.svg: OK
+  PASS e.style['x'] = "10" should not set the property value
+  PASS e.style['x'] = "auto" should not set the property value
+  PASS e.style['x'] = "10px 20px" should not set the property value
+
+svg/geometry/parsing/x-valid.svg: OK
+  FAIL e.style['x'] = "0" should set the property value
+  FAIL e.style['x'] = "-1px" should set the property value
+  FAIL e.style['x'] = "calc(2em + 3ex)" should set the property value
+  FAIL e.style['x'] = "4%" should set the property value
+  FAIL e.style['x'] = "5cm" should set the property value
+
+svg/geometry/parsing/y-attribute-invalid.svg: OK
+  FAIL y="auto" should be an invalid attribute value (ignored)
+  FAIL y="none" should be an invalid attribute value (ignored)
+  FAIL y="10px 20px" should be an invalid attribute value (ignored)
+  FAIL y="garbage" should be an invalid attribute value (ignored)
+
+svg/geometry/parsing/y-attribute-valid.svg: OK
+  FAIL y="0" should be a valid attribute value
+  FAIL y="5" should be a valid attribute value
+  FAIL y="-10" should be a valid attribute value
+  FAIL y="5px" should be a valid attribute value
+  FAIL y="-10px" should be a valid attribute value
+  FAIL y="5%" should be a valid attribute value
+
+svg/geometry/parsing/y-computed.svg: OK
+  FAIL Property y value '-10px'
+  FAIL Property y value '0.5em'
+  FAIL Property y value 'calc(10px + 0.5em)'
+  FAIL Property y value 'calc(10px - 0.5em)'
+  FAIL Property y value '40%'
+  FAIL Property y value 'calc(50% + 60px)'
+
+svg/geometry/parsing/y-invalid.svg: OK
+  PASS e.style['y'] = "10" should not set the property value
+  PASS e.style['y'] = "auto" should not set the property value
+  PASS e.style['y'] = "10px 20px" should not set the property value
+
+svg/geometry/parsing/y-valid.svg: OK
+  FAIL e.style['y'] = "0" should set the property value
+  FAIL e.style['y'] = "-1px" should set the property value
+  FAIL e.style['y'] = "calc(2em + 3ex)" should set the property value
+  FAIL e.style['y'] = "4%" should set the property value
+  FAIL e.style['y'] = "5mm" should set the property value
+
+svg/interact/inheritance.svg: OK
+  FAIL Property pointer-events has initial value auto
+  FAIL Property pointer-events inherits
+
+svg/interact/parsing/pointer-events-computed.svg: OK
+  FAIL Property pointer-events value 'auto'
+  FAIL Property pointer-events value 'bounding-box'
+  FAIL Property pointer-events value 'visiblepainted'
+  FAIL Property pointer-events value 'visiblefill'
+  FAIL Property pointer-events value 'visiblestroke'
+  FAIL Property pointer-events value 'visible'
+  FAIL Property pointer-events value 'painted'
+  FAIL Property pointer-events value 'fill'
+  FAIL Property pointer-events value 'stroke'
+  FAIL Property pointer-events value 'all'
+  FAIL Property pointer-events value 'none'
+
+svg/interact/parsing/pointer-events-invalid.svg: OK
+  PASS e.style['pointer-events'] = "markers" should not set the property value
+  PASS e.style['pointer-events'] = "0" should not set the property value
+  PASS e.style['pointer-events'] = "visiblePainted visibleFill" should not set the property value
+
+svg/interact/parsing/pointer-events-valid.svg: OK
+  PASS e.style['pointer-events'] = "auto" should set the property value
+  PASS e.style['pointer-events'] = "bounding-box" should set the property value
+  FAIL e.style['pointer-events'] = "visiblePainted" should set the property value
+  FAIL e.style['pointer-events'] = "visibleFill" should set the property value
+  FAIL e.style['pointer-events'] = "visibleStroke" should set the property value
+  PASS e.style['pointer-events'] = "visible" should set the property value
+  PASS e.style['pointer-events'] = "painted" should set the property value
+  PASS e.style['pointer-events'] = "fill" should set the property value
+  PASS e.style['pointer-events'] = "stroke" should set the property value
+  PASS e.style['pointer-events'] = "all" should set the property value
+  PASS e.style['pointer-events'] = "none" should set the property value
+
+svg/interact/script-content.svg: OK
+  PASS script element is in elements' content model
+
+svg/interact/scripted/async-01.svg: OK
+  FAIL An async script does not block the parser while downloading
+
+svg/interact/scripted/composed.window.svg: OK
+  FAIL Focus events are composed
+
+svg/interact/scripted/defer-01.svg: OK
+  FAIL defer script runs later
+
+svg/interact/scripted/focus-events.svg: ERROR
+  NOTRUN focusing on a focusable element fires a focus event at the element
+  NOTRUN focusing on a focusable element fires a blur event at the previous focussed element
+
+svg/interact/scripted/focus-tabindex-default-value.svg: OK
+  FAIL The default value of tabIndex attribute must be 0 for elements that are focusable
+  FAIL The default value of tabIndex attribute must be -1 for elements that are not focusable
+
+svg/interact/scripted/focus-tabindex-invalid-value.svg: OK
+  FAIL default value of anchor.tabIndex
+  FAIL changing tabindex from "3" to "" resets anchor.tabIndex
+  FAIL changing tabindex from "3" to "invalid" resets anchor.tabIndex
+  FAIL changing tabindex from "3" to " " resets anchor.tabIndex
+  FAIL changing tabindex from "3" to "9999999999" resets anchor.tabIndex
+  FAIL changing tabindex from "3" to "-9999999999" resets anchor.tabIndex
+  FAIL trailing garbage after the digits of anchor's tabindex is ignored
+  FAIL removing tabindex resets anchor.tabIndex
+  FAIL default value of rect.tabIndex
+  FAIL changing tabindex from "3" to "" resets rect.tabIndex
+  FAIL changing tabindex from "3" to "invalid" resets rect.tabIndex
+  FAIL changing tabindex from "3" to " " resets rect.tabIndex
+  FAIL changing tabindex from "3" to "9999999999" resets rect.tabIndex
+  FAIL changing tabindex from "3" to "-9999999999" resets rect.tabIndex
+  FAIL trailing garbage after the digits of rect's tabindex is ignored
+  FAIL removing tabindex resets rect.tabIndex
+  FAIL default value of g.tabIndex
+  FAIL changing tabindex from "3" to "" resets g.tabIndex
+  FAIL changing tabindex from "3" to "invalid" resets g.tabIndex
+  FAIL changing tabindex from "3" to " " resets g.tabIndex
+  FAIL changing tabindex from "3" to "9999999999" resets g.tabIndex
+  FAIL changing tabindex from "3" to "-9999999999" resets g.tabIndex
+  FAIL trailing garbage after the digits of g's tabindex is ignored
+  FAIL removing tabindex resets g.tabIndex
+  FAIL default value of circle.tabIndex
+  FAIL changing tabindex from "3" to "" resets circle.tabIndex
+  FAIL changing tabindex from "3" to "invalid" resets circle.tabIndex
+  FAIL changing tabindex from "3" to " " resets circle.tabIndex
+  FAIL changing tabindex from "3" to "9999999999" resets circle.tabIndex
+  FAIL changing tabindex from "3" to "-9999999999" resets circle.tabIndex
+  FAIL trailing garbage after the digits of circle's tabindex is ignored
+  FAIL removing tabindex resets circle.tabIndex
+  FAIL default value of text.tabIndex
+  FAIL changing tabindex from "3" to "" resets text.tabIndex
+  FAIL changing tabindex from "3" to "invalid" resets text.tabIndex
+  FAIL changing tabindex from "3" to " " resets text.tabIndex
+  FAIL changing tabindex from "3" to "9999999999" resets text.tabIndex
+  FAIL changing tabindex from "3" to "-9999999999" resets text.tabIndex
+  FAIL trailing garbage after the digits of text's tabindex is ignored
+  FAIL removing tabindex resets text.tabIndex
+  FAIL default value of nested.tabIndex
+  FAIL changing tabindex from "3" to "" resets nested.tabIndex
+  FAIL changing tabindex from "3" to "invalid" resets nested.tabIndex
+  FAIL changing tabindex from "3" to " " resets nested.tabIndex
+  FAIL changing tabindex from "3" to "9999999999" resets nested.tabIndex
+  FAIL changing tabindex from "3" to "-9999999999" resets nested.tabIndex
+  FAIL trailing garbage after the digits of nested's tabindex is ignored
+  FAIL removing tabindex resets nested.tabIndex
+
+svg/interact/scripted/module-01.svg: OK
+  FAIL module script in SVG documents should be evaluated.
+
+svg/interact/scripted/tabindex-focus-flag.svg: OK
+  FAIL The document root element should be focusable.
+  FAIL rect should not be focusable.
+  FAIL svg should not be focusable.
+  FAIL a should not be focusable.
+  FAIL a[href] should be focusable.
+  FAIL iframe should be focusable.
+  FAIL audio[controls] should be focusable.
+  FAIL video[controls] should be focusable.
+  FAIL canvas[tabindex] should be focusable.
+  FAIL circle[tabindex] should be focusable.
+  FAIL ellipse[tabindex] should be focusable.
+  FAIL foreignObject[tabindex] should be focusable.
+  FAIL g[tabindex] should be focusable.
+  FAIL image[tabindex] should be focusable.
+  FAIL line[tabindex] should be focusable.
+  FAIL mesh[tabindex] should be focusable.
+  FAIL path[tabindex] should be focusable.
+  FAIL polygon[tabindex] should be focusable.
+  FAIL rect[tabindex] should be focusable.
+  FAIL svg[tabindex] should be focusable.
+  FAIL switch[tabindex] should be focusable.
+  FAIL text[tabindex] should be focusable.
+  FAIL textPath[tabindex] should be focusable.
+  FAIL tspan[tabindex] should be focusable.
+  FAIL unknown[tabindex] should be focusable.
+  FAIL use[tabindex] should be focusable.
+  FAIL clipPath[tabindex] should not be focusable.
+  FAIL defs[tabindex] should not be focusable.
+  FAIL desc[tabindex] should not be focusable.
+  FAIL linearGradient[tabindex] should not be focusable.
+  FAIL marker[tabindex] should not be focusable.
+  FAIL mask[tabindex] should not be focusable.
+  FAIL metadata[tabindex] should not be focusable.
+  FAIL pattern[tabindex] should not be focusable.
+  FAIL radialGradient[tabindex] should not be focusable.
+  FAIL script[tabindex] should not be focusable.
+  FAIL style[tabindex] should not be focusable.
+  FAIL title[tabindex] should not be focusable.
+  FAIL symbol[tabindex] should not be focusable.
+
+svg/linking/scripted/a-download-click.svg: OK
+  FAIL Clicking on an <a> element with a download attribute must not throw an exception
+
+svg/linking/scripted/a.hreflang-getter-01.svg: OK
+  PASS a
+  FAIL Test anchor's hreflang getter
+
+svg/linking/scripted/a.hreflang-setter-01.svg: OK
+  FAIL Test anchor's hreflang setter
+
+svg/linking/scripted/a.hyperlink-getter-01.svg: OK
+  FAIL Test anchor's protocol getter
+  FAIL Test anchor's hostname getter
+  FAIL Test anchor's port getter
+
+svg/linking/scripted/a.rel-getter-01.svg: OK
+  PASS a
+  FAIL Test anchor's rel getter
+
+svg/linking/scripted/a.rel-setter-01.svg: OK
+  PASS a
+  PASS Test anchor's rel setter
+
+svg/linking/scripted/a.type-getter-01.svg: OK
+  PASS a
+  FAIL Test anchor's type getter when type attribute missing
+
+svg/linking/scripted/a.type-getter-02.svg: OK
+  PASS a
+  FAIL Test anchor's type getter
+
+svg/linking/scripted/a.type-setter-01.svg: OK
+  FAIL Test anchor's type setter
+
+svg/linking/scripted/rellist-feature-detection.svg: OK
+  FAIL Make sure that relList based feature detection is working
+
+svg/painting/inheritance.svg: OK
+  FAIL Property fill has initial value rgb(0, 0, 0)
+  FAIL Property fill inherits
+  FAIL Property fill-rule has initial value nonzero
+  FAIL Property fill-rule inherits
+  FAIL Property fill-opacity has initial value 1
+  FAIL Property fill-opacity inherits
+  FAIL Property stroke has initial value none
+  FAIL Property stroke inherits
+  FAIL Property stroke-opacity has initial value 1
+  FAIL Property stroke-opacity inherits
+  FAIL Property stroke-width has initial value 1px
+  FAIL Property stroke-width inherits
+  FAIL Property stroke-linecap has initial value butt
+  FAIL Property stroke-linecap inherits
+  FAIL Property stroke-linejoin has initial value miter
+  FAIL Property stroke-linejoin inherits
+  FAIL Property stroke-miterlimit has initial value 4
+  FAIL Property stroke-miterlimit inherits
+  FAIL Property stroke-dasharray has initial value none
+  FAIL Property stroke-dasharray inherits
+  FAIL Property stroke-dashoffset has initial value 0px
+  FAIL Property stroke-dashoffset inherits
+  FAIL Property marker-start has initial value none
+  FAIL Property marker-start inherits
+  FAIL Property marker-mid has initial value none
+  FAIL Property marker-mid inherits
+  FAIL Property marker-end has initial value none
+  FAIL Property marker-end inherits
+  FAIL Property paint-order has initial value normal
+  FAIL Property paint-order inherits
+  FAIL Property color-interpolation has initial value srgb
+  FAIL Property color-interpolation inherits
+  FAIL Property shape-rendering has initial value auto
+  FAIL Property shape-rendering inherits
+  FAIL Property text-rendering has initial value auto
+  FAIL Property text-rendering inherits
+  FAIL Property image-rendering has initial value auto
+  FAIL Property image-rendering inherits
+
+svg/painting/parsing/color-interpolation-computed.svg: OK
+  FAIL Property color-interpolation value 'auto'
+  FAIL Property color-interpolation value 'srgb'
+  FAIL Property color-interpolation value 'linearrgb'
+
+svg/painting/parsing/color-interpolation-invalid.svg: OK
+  PASS e.style['color-interpolation'] = "none" should not set the property value
+  PASS e.style['color-interpolation'] = "auto srgb" should not set the property value
+
+svg/painting/parsing/color-interpolation-valid.svg: OK
+  PASS e.style['color-interpolation'] = "auto" should set the property value
+  PASS e.style['color-interpolation'] = "srgb" should set the property value
+  PASS e.style['color-interpolation'] = "linearrgb" should set the property value
+
+svg/painting/parsing/fill-computed.svg: OK
+  FAIL Property fill value 'none'
+  FAIL Property fill value 'rgb(12, 34, 56)'
+  FAIL Property fill value 'url("https://example.com/")'
+  FAIL Property fill value 'url("https://example.com/") none'
+  FAIL Property fill value 'url("https://example.com/") rgb(12, 34, 56)'
+  FAIL url values are made absolute
+
+svg/painting/parsing/fill-invalid.svg: OK
+  PASS e.style['fill'] = "auto" should not set the property value
+  PASS e.style['fill'] = "none red" should not set the property value
+  PASS e.style['fill'] = "none url(\\"https://example.com/\\")" should not set the property value
+  PASS e.style['fill'] = "red url(\\"https://example.com/\\")" should not set the property value
+  PASS e.style['fill'] = "url(\\"https://example.com/\\") none red" should not set the property value
+
+svg/painting/parsing/fill-opacity-computed.svg: OK
+  FAIL Property fill-opacity value '-1'
+  FAIL Property fill-opacity value '0.5'
+  FAIL Property fill-opacity value '3'
+  FAIL Property fill-opacity value '-100%'
+  FAIL Property fill-opacity value '50%'
+  FAIL Property fill-opacity value '300%'
+
+svg/painting/parsing/fill-opacity-invalid.svg: OK
+  PASS e.style['fill-opacity'] = "1." should not set the property value
+  PASS e.style['fill-opacity'] = "2 3" should not set the property value
+
+svg/painting/parsing/fill-opacity-valid.svg: OK
+  PASS e.style['fill-opacity'] = "-1" should set the property value
+  PASS e.style['fill-opacity'] = "0.5" should set the property value
+  PASS e.style['fill-opacity'] = "3" should set the property value
+  FAIL e.style['fill-opacity'] = "-100%" should set the property value
+  FAIL e.style['fill-opacity'] = "50%" should set the property value
+  FAIL e.style['fill-opacity'] = "300%" should set the property value
+
+svg/painting/parsing/fill-rule-computed.svg: OK
+  FAIL Property fill-rule value 'nonzero'
+  FAIL Property fill-rule value 'evenodd'
+
+svg/painting/parsing/fill-rule-invalid.svg: OK
+  PASS e.style['fill-rule'] = "auto" should not set the property value
+  PASS e.style['fill-rule'] = "nonzero evenodd" should not set the property value
+
+svg/painting/parsing/fill-rule-valid.svg: OK
+  PASS e.style['fill-rule'] = "nonzero" should set the property value
+  PASS e.style['fill-rule'] = "evenodd" should set the property value
+
+svg/painting/parsing/fill-valid.svg: OK
+  PASS e.style['fill'] = "none" should set the property value
+  PASS e.style['fill'] = "context-fill" should set the property value
+  PASS e.style['fill'] = "context-stroke" should set the property value
+  PASS e.style['fill'] = "rgb(12, 34, 56)" should set the property value
+  PASS e.style['fill'] = "url(\\"https://example.com/\\")" should set the property value
+  PASS e.style['fill'] = "url(\\"https://example.com/\\") none" should set the property value
+  PASS e.style['fill'] = "url(\\"https://example.com/\\") rgb(12, 34, 56)" should set the property value
+
+svg/painting/parsing/image-rendering-computed.svg: OK
+  FAIL Property image-rendering value 'auto'
+  FAIL Property image-rendering value 'optimizequality'
+  FAIL Property image-rendering value 'optimizespeed'
+
+svg/painting/parsing/image-rendering-invalid.svg: OK
+  PASS e.style['image-rendering'] = "optimizelegibility" should not set the property value
+  PASS e.style['image-rendering'] = "auto optimizequality" should not set the property value
+
+svg/painting/parsing/image-rendering-valid.svg: OK
+  PASS e.style['image-rendering'] = "auto" should set the property value
+  PASS e.style['image-rendering'] = "optimizequality" should set the property value
+  PASS e.style['image-rendering'] = "optimizespeed" should set the property value
+
+svg/painting/parsing/marker-computed.svg: OK
+  FAIL Property marker value 'none'
+  FAIL Property marker value 'url("https://example.com/")'
+  FAIL url values are made absolute
+  FAIL Setting a single marker value results in empty marker computed value
+  FAIL Setting a single marker value to "none" results in empty marker computed value
+
+svg/painting/parsing/marker-end-computed.svg: OK
+  FAIL Property marker-end value 'none'
+  FAIL Property marker-end value 'url("https://example.com/")'
+  FAIL url values are made absolute
+
+svg/painting/parsing/marker-end-invalid.svg: OK
+  PASS e.style['marker-end'] = "auto" should not set the property value
+  PASS e.style['marker-end'] = "none url(\\"https://example.com/\\")" should not set the property value
+
+svg/painting/parsing/marker-end-valid.svg: OK
+  PASS e.style['marker-end'] = "none" should set the property value
+  PASS e.style['marker-end'] = "url(\\"https://example.com/\\")" should set the property value
+
+svg/painting/parsing/marker-invalid.svg: OK
+  PASS e.style['marker'] = "auto" should not set the property value
+  PASS e.style['marker'] = "none url(\\"https://example.com/\\")" should not set the property value
+
+svg/painting/parsing/marker-mid-computed.svg: OK
+  FAIL Property marker-mid value 'none'
+  FAIL Property marker-mid value 'url("https://example.com/")'
+  FAIL url values are made absolute
+
+svg/painting/parsing/marker-mid-invalid.svg: OK
+  PASS e.style['marker-mid'] = "auto" should not set the property value
+  PASS e.style['marker-mid'] = "none url(\\"https://example.com/\\")" should not set the property value
+
+svg/painting/parsing/marker-mid-valid.svg: OK
+  PASS e.style['marker-mid'] = "none" should set the property value
+  PASS e.style['marker-mid'] = "url(\\"https://example.com/\\")" should set the property value
+
+svg/painting/parsing/marker-shorthand.svg: OK
+  FAIL e.style['marker'] = "none" should set marker-end
+  FAIL e.style['marker'] = "none" should set marker-mid
+  FAIL e.style['marker'] = "none" should set marker-start
+  FAIL e.style['marker'] = "none" should not set unrelated longhands
+  FAIL e.style['marker'] = "url(\\"https://example.com/\\")" should set marker-end
+  FAIL e.style['marker'] = "url(\\"https://example.com/\\")" should set marker-mid
+  FAIL e.style['marker'] = "url(\\"https://example.com/\\")" should set marker-start
+  FAIL e.style['marker'] = "url(\\"https://example.com/\\")" should not set unrelated longhands
+
+svg/painting/parsing/marker-start-computed.svg: OK
+  FAIL Property marker-start value 'none'
+  FAIL Property marker-start value 'url("https://example.com/")'
+  FAIL url values are made absolute
+
+svg/painting/parsing/marker-start-invalid.svg: OK
+  PASS e.style['marker-start'] = "auto" should not set the property value
+  PASS e.style['marker-start'] = "none url(\\"https://example.com/\\")" should not set the property value
+
+svg/painting/parsing/marker-start-valid.svg: OK
+  PASS e.style['marker-start'] = "none" should set the property value
+  PASS e.style['marker-start'] = "url(\\"https://example.com/\\")" should set the property value
+
+svg/painting/parsing/marker-valid.svg: OK
+  PASS e.style['marker'] = "none" should set the property value
+  PASS e.style['marker'] = "url(\\"https://example.com/\\")" should set the property value
+
+svg/painting/parsing/paint-order-computed.svg: OK
+  FAIL Property paint-order value 'normal'
+  FAIL Property paint-order value 'fill'
+  FAIL Property paint-order value 'stroke'
+  FAIL Property paint-order value 'markers'
+  FAIL Property paint-order value 'fill stroke'
+  FAIL Property paint-order value 'fill markers'
+  FAIL Property paint-order value 'stroke fill'
+  FAIL Property paint-order value 'stroke markers'
+  FAIL Property paint-order value 'markers fill'
+  FAIL Property paint-order value 'markers stroke'
+  FAIL Property paint-order value 'fill stroke markers'
+  FAIL Property paint-order value 'fill markers stroke'
+  FAIL Property paint-order value 'stroke fill markers'
+  FAIL Property paint-order value 'stroke markers fill'
+  FAIL Property paint-order value 'markers fill stroke'
+  FAIL Property paint-order value 'markers stroke fill'
+
+svg/painting/parsing/paint-order-invalid.svg: OK
+  PASS e.style['paint-order'] = "normal stroke" should not set the property value
+  PASS e.style['paint-order'] = "fill fill" should not set the property value
+  PASS e.style['paint-order'] = "markers normal" should not set the property value
+
+svg/painting/parsing/paint-order-valid.svg: OK
+  PASS e.style['paint-order'] = "normal" should set the property value
+  PASS e.style['paint-order'] = "fill" should set the property value
+  PASS e.style['paint-order'] = "stroke" should set the property value
+  PASS e.style['paint-order'] = "markers" should set the property value
+  FAIL e.style['paint-order'] = "fill stroke" should set the property value
+  PASS e.style['paint-order'] = "fill markers" should set the property value
+  FAIL e.style['paint-order'] = "stroke fill" should set the property value
+  PASS e.style['paint-order'] = "stroke markers" should set the property value
+  FAIL e.style['paint-order'] = "markers fill" should set the property value
+  PASS e.style['paint-order'] = "markers stroke" should set the property value
+  FAIL e.style['paint-order'] = "fill stroke markers" should set the property value
+  FAIL e.style['paint-order'] = "fill markers stroke" should set the property value
+  FAIL e.style['paint-order'] = "stroke fill markers" should set the property value
+  FAIL e.style['paint-order'] = "stroke markers fill" should set the property value
+  FAIL e.style['paint-order'] = "markers fill stroke" should set the property value
+  FAIL e.style['paint-order'] = "markers stroke fill" should set the property value
+
+svg/painting/parsing/shape-rendering-computed.svg: OK
+  FAIL Property shape-rendering value 'auto'
+  FAIL Property shape-rendering value 'optimizespeed'
+  FAIL Property shape-rendering value 'crispedges'
+  FAIL Property shape-rendering value 'geometricprecision'
+
+svg/painting/parsing/shape-rendering-invalid.svg: OK
+  PASS e.style['shape-rendering'] = "optimizelegibility" should not set the property value
+  PASS e.style['shape-rendering'] = "auto optimizespeed" should not set the property value
+
+svg/painting/parsing/shape-rendering-valid.svg: OK
+  PASS e.style['shape-rendering'] = "auto" should set the property value
+  PASS e.style['shape-rendering'] = "optimizespeed" should set the property value
+  PASS e.style['shape-rendering'] = "crispedges" should set the property value
+  PASS e.style['shape-rendering'] = "geometricprecision" should set the property value
+
+svg/painting/parsing/stroke-computed.svg: OK
+  FAIL Property stroke value 'none'
+  FAIL Property stroke value 'rgb(12, 34, 56)'
+  FAIL Property stroke value 'url("https://example.com/")'
+  FAIL Property stroke value 'url("https://example.com/") none'
+  FAIL Property stroke value 'url("https://example.com/") rgb(12, 34, 56)'
+  FAIL url values are made absolute
+
+svg/painting/parsing/stroke-dasharray-computed.svg: OK
+  FAIL Property stroke-dasharray value 'none'
+  FAIL Property stroke-dasharray value '10'
+  FAIL Property stroke-dasharray value 'calc(10px + 0.5em)'
+  FAIL Property stroke-dasharray value 'calc(10px - 0.5em)'
+  FAIL Property stroke-dasharray value '40%'
+  FAIL Property stroke-dasharray value 'calc(50% + 60px)'
+  FAIL Property stroke-dasharray value '10px 20% 30px'
+  FAIL Property stroke-dasharray value '0, 5'
+
+svg/painting/parsing/stroke-dasharray-invalid.svg: OK
+  PASS e.style['stroke-dasharray'] = "auto" should not set the property value
+  PASS e.style['stroke-dasharray'] = "none 10px" should not set the property value
+  PASS e.style['stroke-dasharray'] = "20px / 30px" should not set the property value
+  PASS e.style['stroke-dasharray'] = "-40px" should not set the property value
+  PASS e.style['stroke-dasharray'] = "calc(2px + 3)" should not set the property value
+  PASS e.style['stroke-dasharray'] = "calc(10% + 5)" should not set the property value
+  PASS e.style['stroke-dasharray'] = "calc(40 + calc(3px + 6%))" should not set the property value
+
+svg/painting/parsing/stroke-dasharray-valid.svg: OK
+  PASS e.style['stroke-dasharray'] = "none" should set the property value
+  PASS e.style['stroke-dasharray'] = "10px" should set the property value
+  PASS e.style['stroke-dasharray'] = "20%" should set the property value
+  PASS e.style['stroke-dasharray'] = "calc(2em + 3ex)" should set the property value
+  FAIL e.style['stroke-dasharray'] = "10pt 20% 30pc 40in" should set the property value
+  PASS e.style['stroke-dasharray'] = "10vmin, 20vmax, 30em, 40ex" should set the property value
+  PASS e.style['stroke-dasharray'] = "0, 5" should set the property value
+  PASS e.style['stroke-dasharray'] = "calc(3)" should set the property value
+  FAIL e.style['stroke-dasharray'] = "calc(2 + 1)" should set the property value
+  FAIL e.style['stroke-dasharray'] = "calc(2 + (7 - 5))" should set the property value
+
+svg/painting/parsing/stroke-dashoffset-computed.svg: OK
+  FAIL Property stroke-dashoffset value '10'
+  FAIL Property stroke-dashoffset value '0.5em'
+  FAIL Property stroke-dashoffset value 'calc(10px + 0.5em)'
+  FAIL Property stroke-dashoffset value 'calc(10px - 0.5em)'
+  FAIL Property stroke-dashoffset value '-40%'
+  FAIL Property stroke-dashoffset value 'calc(50% + 60px)'
+  FAIL Property stroke-dashoffset value '254cm'
+  FAIL Property stroke-dashoffset value '2540mm'
+  FAIL Property stroke-dashoffset value '10160Q'
+  FAIL Property stroke-dashoffset value '1in'
+  FAIL Property stroke-dashoffset value '6pc'
+  FAIL Property stroke-dashoffset value '72pt'
+
+svg/painting/parsing/stroke-dashoffset-invalid.svg: OK
+  PASS e.style['stroke-dashoffset'] = "auto" should not set the property value
+  PASS e.style['stroke-dashoffset'] = "-10.px" should not set the property value
+  PASS e.style['stroke-dashoffset'] = "30deg" should not set the property value
+  PASS e.style['stroke-dashoffset'] = "40px 50%" should not set the property value
+  PASS e.style['stroke-dashoffset'] = "calc(2px + 3)" should not set the property value
+  PASS e.style['stroke-dashoffset'] = "calc(10% + 5)" should not set the property value
+  PASS e.style['stroke-dashoffset'] = "calc(40 + calc(3px + 6%))" should not set the property value
+
+svg/painting/parsing/stroke-dashoffset-valid.svg: OK
+  PASS e.style['stroke-dashoffset'] = "0" should set the property value
+  PASS e.style['stroke-dashoffset'] = "10px" should set the property value
+  PASS e.style['stroke-dashoffset'] = "-20%" should set the property value
+  PASS e.style['stroke-dashoffset'] = "30" should set the property value
+  FAIL e.style['stroke-dashoffset'] = "40Q" should set the property value
+  PASS e.style['stroke-dashoffset'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['stroke-dashoffset'] = "calc(3)" should set the property value
+  FAIL e.style['stroke-dashoffset'] = "calc(2 + 1)" should set the property value
+  FAIL e.style['stroke-dashoffset'] = "calc(2 + (7 - 5))" should set the property value
+
+svg/painting/parsing/stroke-invalid.svg: OK
+  PASS e.style['stroke'] = "auto" should not set the property value
+  PASS e.style['stroke'] = "none red" should not set the property value
+  PASS e.style['stroke'] = "none url(\\"https://example.com/\\")" should not set the property value
+  PASS e.style['stroke'] = "red url(\\"https://example.com/\\")" should not set the property value
+  PASS e.style['stroke'] = "url(\\"https://example.com/\\") none red" should not set the property value
+
+svg/painting/parsing/stroke-linecap-computed.svg: OK
+  FAIL Property stroke-linecap value 'butt'
+  FAIL Property stroke-linecap value 'round'
+  FAIL Property stroke-linecap value 'square'
+
+svg/painting/parsing/stroke-linecap-invalid.svg: OK
+  PASS e.style['stroke-linecap'] = "auto" should not set the property value
+  PASS e.style['stroke-linecap'] = "butt round" should not set the property value
+
+svg/painting/parsing/stroke-linecap-valid.svg: OK
+  PASS e.style['stroke-linecap'] = "butt" should set the property value
+  PASS e.style['stroke-linecap'] = "round" should set the property value
+  PASS e.style['stroke-linecap'] = "square" should set the property value
+
+svg/painting/parsing/stroke-linejoin-computed.svg: OK
+  FAIL Property stroke-linejoin value 'miter'
+  FAIL Property stroke-linejoin value 'round'
+  FAIL Property stroke-linejoin value 'bevel'
+
+svg/painting/parsing/stroke-linejoin-invalid.svg: OK
+  PASS e.style['stroke-linejoin'] = "auto" should not set the property value
+  PASS e.style['stroke-linejoin'] = "round bevel" should not set the property value
+
+svg/painting/parsing/stroke-linejoin-valid.svg: OK
+  PASS e.style['stroke-linejoin'] = "miter" should set the property value
+  FAIL e.style['stroke-linejoin'] = "miter-clip" should set the property value
+  PASS e.style['stroke-linejoin'] = "round" should set the property value
+  PASS e.style['stroke-linejoin'] = "bevel" should set the property value
+  FAIL e.style['stroke-linejoin'] = "arcs" should set the property value
+
+svg/painting/parsing/stroke-miterlimit-computed.svg: OK
+  FAIL Property stroke-miterlimit value '0'
+  FAIL Property stroke-miterlimit value '0.5'
+  FAIL Property stroke-miterlimit value '1'
+  FAIL Property stroke-miterlimit value '7.5'
+
+svg/painting/parsing/stroke-miterlimit-invalid.svg: OK
+  PASS e.style['stroke-miterlimit'] = "1." should not set the property value
+  PASS e.style['stroke-miterlimit'] = "2 3" should not set the property value
+  PASS e.style['stroke-miterlimit'] = "-4" should not set the property value
+
+svg/painting/parsing/stroke-miterlimit-valid.svg: OK
+  PASS e.style['stroke-miterlimit'] = "0" should set the property value
+  PASS e.style['stroke-miterlimit'] = "0.5" should set the property value
+  PASS e.style['stroke-miterlimit'] = "1" should set the property value
+  PASS e.style['stroke-miterlimit'] = "7.5" should set the property value
+
+svg/painting/parsing/stroke-opacity-computed.svg: OK
+  FAIL Property stroke-opacity value '-1'
+  FAIL Property stroke-opacity value '0.5'
+  FAIL Property stroke-opacity value '3'
+  FAIL Property stroke-opacity value '-100%'
+  FAIL Property stroke-opacity value '50%'
+  FAIL Property stroke-opacity value '300%'
+
+svg/painting/parsing/stroke-opacity-invalid.svg: OK
+  PASS e.style['stroke-opacity'] = "1." should not set the property value
+  PASS e.style['stroke-opacity'] = "2 3" should not set the property value
+
+svg/painting/parsing/stroke-opacity-valid.svg: OK
+  PASS e.style['stroke-opacity'] = "-1" should set the property value
+  PASS e.style['stroke-opacity'] = "0.5" should set the property value
+  PASS e.style['stroke-opacity'] = "3" should set the property value
+  FAIL e.style['stroke-opacity'] = "-100%" should set the property value
+  FAIL e.style['stroke-opacity'] = "50%" should set the property value
+  FAIL e.style['stroke-opacity'] = "300%" should set the property value
+
+svg/painting/parsing/stroke-valid.svg: OK
+  PASS e.style['stroke'] = "none" should set the property value
+  PASS e.style['stroke'] = "context-fill" should set the property value
+  PASS e.style['stroke'] = "context-stroke" should set the property value
+  PASS e.style['stroke'] = "rgb(12, 34, 56)" should set the property value
+  PASS e.style['stroke'] = "url(\\"https://example.com/\\")" should set the property value
+  PASS e.style['stroke'] = "url(\\"https://example.com/\\") none" should set the property value
+  PASS e.style['stroke'] = "url(\\"https://example.com/\\") rgb(12, 34, 56)" should set the property value
+
+svg/painting/parsing/stroke-width-computed.svg: OK
+  FAIL Property stroke-width value '10'
+  FAIL Property stroke-width value 'calc(10px + 0.5em)'
+  FAIL Property stroke-width value 'calc(10px - 0.5em)'
+  FAIL Property stroke-width value '40%'
+  FAIL Property stroke-width value 'calc(50% + 60px)'
+  FAIL stroke-width computes em lengths
+  FAIL stroke-width computes ex lengths
+  FAIL stroke-width computes ch lengths
+  FAIL stroke-width computes rem lengths
+  FAIL stroke-width computes vw lengths
+  FAIL stroke-width computes vh lengths
+  FAIL stroke-width computes vmin lengths
+  FAIL stroke-width computes vmax lengths
+  FAIL stroke-width computes cm lengths
+  FAIL stroke-width computes mm lengths
+  FAIL stroke-width computes Q lengths
+  FAIL stroke-width computes in lengths
+  FAIL stroke-width computes pt lengths
+  FAIL stroke-width computes pc lengths
+  FAIL stroke-width computes px lengths
+
+svg/painting/parsing/stroke-width-invalid.svg: OK
+  PASS e.style['stroke-width'] = "auto" should not set the property value
+  PASS e.style['stroke-width'] = "10px 20px" should not set the property value
+  PASS e.style['stroke-width'] = "-1px" should not set the property value
+  PASS e.style['stroke-width'] = "-10%" should not set the property value
+  PASS e.style['stroke-width'] = "calc(2px + 3)" should not set the property value
+  PASS e.style['stroke-width'] = "calc(10% + 5)" should not set the property value
+  PASS e.style['stroke-width'] = "calc(40 + calc(3px + 6%))" should not set the property value
+
+svg/painting/parsing/stroke-width-valid.svg: OK
+  PASS e.style['stroke-width'] = "0" should set the property value
+  PASS e.style['stroke-width'] = "10" should set the property value
+  PASS e.style['stroke-width'] = "1px" should set the property value
+  PASS e.style['stroke-width'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['stroke-width'] = "4%" should set the property value
+  PASS e.style['stroke-width'] = "5vmin" should set the property value
+  PASS e.style['stroke-width'] = "calc(50% + 60px)" should set the property value
+  PASS e.style['stroke-width'] = "calc(3)" should set the property value
+  FAIL e.style['stroke-width'] = "calc(2 + 1)" should set the property value
+  FAIL e.style['stroke-width'] = "calc(2 + (7 - 5))" should set the property value
+
+svg/painting/parsing/text-rendering-computed.svg: OK
+  FAIL Property text-rendering value 'auto'
+  FAIL Property text-rendering value 'optimizespeed'
+  FAIL Property text-rendering value 'optimizelegibility'
+  FAIL Property text-rendering value 'geometricprecision'
+
+svg/painting/parsing/text-rendering-invalid.svg: OK
+  PASS e.style['text-rendering'] = "crispedges" should not set the property value
+  PASS e.style['text-rendering'] = "auto optimizespeed" should not set the property value
+
+svg/painting/parsing/text-rendering-valid.svg: OK
+  PASS e.style['text-rendering'] = "auto" should set the property value
+  PASS e.style['text-rendering'] = "optimizespeed" should set the property value
+  PASS e.style['text-rendering'] = "optimizelegibility" should set the property value
+  PASS e.style['text-rendering'] = "geometricprecision" should set the property value
+
+svg/painting/reftests/paint-context-005.svg: OK
+  PASS paint-context-005
+
+svg/painting/scripted/paint-order-computed-value-01.svg: OK
+  FAIL undefined, "normal" => "normal" (property)
+  FAIL undefined, "fill" => "fill" (property)
+  FAIL undefined, "stroke" => "stroke" (property)
+  FAIL undefined, "markers" => "markers" (property)
+  FAIL undefined, "fill stroke" => "fill" (property)
+  FAIL undefined, "fill markers" => "fill markers" (property)
+  FAIL undefined, "stroke fill" => "stroke" (property)
+  FAIL undefined, "stroke markers" => "stroke markers" (property)
+  FAIL undefined, "markers fill" => "markers" (property)
+  FAIL undefined, "markers stroke" => "markers stroke" (property)
+  FAIL undefined, "fill stroke markers" => "fill" (property)
+  FAIL undefined, "fill markers stroke" => "fill markers" (property)
+  FAIL undefined, "stroke fill markers" => "stroke" (property)
+  FAIL undefined, "stroke markers fill" => "stroke markers" (property)
+  FAIL undefined, "markers fill stroke" => "markers" (property)
+  FAIL undefined, "markers stroke fill" => "markers stroke" (property)
+  FAIL undefined, "foo" => "normal" (property)
+  FAIL undefined, "fill foo" => "normal" (property)
+  FAIL undefined, "stroke foo" => "normal" (property)
+  FAIL undefined, "markers foo" => "normal" (property)
+  FAIL undefined, "normal foo" => "normal" (property)
+  FAIL undefined, "fill markers stroke foo" => "normal" (property)
+  FAIL undefined, "normal" => "normal" (presentation attribute)
+  FAIL undefined, "fill" => "fill" (presentation attribute)
+  FAIL undefined, "stroke" => "stroke" (presentation attribute)
+  FAIL undefined, "markers" => "markers" (presentation attribute)
+  FAIL undefined, "fill stroke" => "fill" (presentation attribute)
+  FAIL undefined, "fill markers" => "fill markers" (presentation attribute)
+  FAIL undefined, "stroke fill" => "stroke" (presentation attribute)
+  FAIL undefined, "stroke markers" => "stroke markers" (presentation attribute)
+  FAIL undefined, "markers fill" => "markers" (presentation attribute)
+  FAIL undefined, "markers stroke" => "markers stroke" (presentation attribute)
+  FAIL undefined, "fill stroke markers" => "fill" (presentation attribute)
+  FAIL undefined, "fill markers stroke" => "fill markers" (presentation attribute)
+  FAIL undefined, "stroke fill markers" => "stroke" (presentation attribute)
+  FAIL undefined, "stroke markers fill" => "stroke markers" (presentation attribute)
+  FAIL undefined, "markers fill stroke" => "markers" (presentation attribute)
+  FAIL undefined, "markers stroke fill" => "markers stroke" (presentation attribute)
+  FAIL undefined, "foo" => "normal" (presentation attribute)
+  FAIL undefined, "fill foo" => "normal" (presentation attribute)
+  FAIL undefined, "stroke foo" => "normal" (presentation attribute)
+  FAIL undefined, "markers foo" => "normal" (presentation attribute)
+  FAIL undefined, "normal foo" => "normal" (presentation attribute)
+  FAIL undefined, "fill markers stroke foo" => "normal" (presentation attribute)
+
+svg/path/error-handling/bounding.svg: OK
+  FAIL bounding
+
+svg/path/interfaces/SVGAnimatedPathData-removed.svg: OK
+  PASS SVGAnimatedPathData-removed
+
+svg/path/interfaces/SVGPathSegment.svg: OK
+  FAIL SVGPathSegment interface exists
+  FAIL Test path.getPathData() straight lines
+  FAIL Test path.getPathData() arc
+  FAIL Test path.getPathData() cubic
+  FAIL Test path.getPathData({normalize: true}) straight lines
+  FAIL Test path.getPathData({normalize: true}) cubic
+  FAIL Test path.getPathData({normalize: true}) quadratic
+  FAIL Test path.getPathData({normalize: true}) elliptical arc
+  FAIL Test path.getPathData({normalize: true}) degenerate arc
+  FAIL Test path.getPathData({normalize: true}) degenerate arc 2
+
+svg/path/parsing/path-length-computed.tentative.svg: OK
+  FAIL Property path-length value 'none'
+  FAIL Property path-length value '0'
+  FAIL Property path-length value '100px'
+  FAIL Property path-length value '10em'
+  FAIL Property path-length value '2rem'
+  FAIL Property path-length value 'calc(1px + 2px)'
+  FAIL Property path-length value 'calc(-1px)'
+
+svg/path/parsing/path-length-invalid.tentative.svg: OK
+  PASS e.style['path-length'] = "-1" should not set the property value
+  PASS e.style['path-length'] = "-0.5" should not set the property value
+  PASS e.style['path-length'] = "auto" should not set the property value
+  PASS e.style['path-length'] = "1" should not set the property value
+  PASS e.style['path-length'] = "0.5" should not set the property value
+  PASS e.style['path-length'] = "100" should not set the property value
+  PASS e.style['path-length'] = "1e2" should not set the property value
+  PASS e.style['path-length'] = "-10px" should not set the property value
+  PASS e.style['path-length'] = "10%" should not set the property value
+  PASS e.style['path-length'] = "calc(10px + 5%)" should not set the property value
+  PASS e.style['path-length'] = "calc(infinity)" should not set the property value
+  PASS e.style['path-length'] = "1 2" should not set the property value
+  PASS e.style['path-length'] = "none 1" should not set the property value
+
+svg/path/parsing/path-length-valid.tentative.svg: OK
+  PASS e.style['path-length'] = "none" should set the property value
+  FAIL e.style['path-length'] = "0" should set the property value
+  PASS e.style['path-length'] = "100px" should set the property value
+  PASS e.style['path-length'] = "10em" should set the property value
+  PASS e.style['path-length'] = "2rem" should set the property value
+  FAIL e.style['path-length'] = "calc(1px + 2px)" should set the property value
+  FAIL e.style['path-length'] = "calc(10px + 2em)" should set the property value
+
+svg/path/property/d-interpolation-arc-zero-radius.svg: OK
+  FAIL "path("M 0 0 A 0 10 0 0 1 50 50")" and "path("M 0 0 A 20 30 0 0 1 50 50")" are valid d values
+  FAIL Animation between "path("M 0 0 A 0 10 0 0 1 50 50")" and "path("M 0 0 A 20 30 0 0 1 50 50")" at progress -1
+  FAIL Animation between "path("M 0 0 A 0 10 0 0 1 50 50")" and "path("M 0 0 A 20 30 0 0 1 50 50")" at progress 0
+  FAIL Animation between "path("M 0 0 A 0 10 0 0 1 50 50")" and "path("M 0 0 A 20 30 0 0 1 50 50")" at progress 0.5
+  FAIL Animation between "path("M 0 0 A 0 10 0 0 1 50 50")" and "path("M 0 0 A 20 30 0 0 1 50 50")" at progress 1
+  FAIL Animation between "path("M 0 0 A 0 10 0 0 1 50 50")" and "path("M 0 0 A 20 30 0 0 1 50 50")" at progress 2
+  FAIL "path("M 0 0 A 10 0 0 0 1 50 50")" and "path("M 0 0 A 30 20 0 0 1 50 50")" are valid d values
+  FAIL Animation between "path("M 0 0 A 10 0 0 0 1 50 50")" and "path("M 0 0 A 30 20 0 0 1 50 50")" at progress 0
+  FAIL Animation between "path("M 0 0 A 10 0 0 0 1 50 50")" and "path("M 0 0 A 30 20 0 0 1 50 50")" at progress 0.5
+  FAIL Animation between "path("M 0 0 A 10 0 0 0 1 50 50")" and "path("M 0 0 A 30 20 0 0 1 50 50")" at progress 1
+  FAIL "path("M 0 0 A 0 0 0 0 1 50 50")" and "path("M 0 0 A 0 0 0 0 1 100 100")" are valid d values
+  FAIL Animation between "path("M 0 0 A 0 0 0 0 1 50 50")" and "path("M 0 0 A 0 0 0 0 1 100 100")" at progress 0
+  FAIL Animation between "path("M 0 0 A 0 0 0 0 1 50 50")" and "path("M 0 0 A 0 0 0 0 1 100 100")" at progress 0.5
+  FAIL Animation between "path("M 0 0 A 0 0 0 0 1 50 50")" and "path("M 0 0 A 0 0 0 0 1 100 100")" at progress 1
+
+svg/path/property/d-interpolation-discrete.svg: OK
+  FAIL "path("M 0 0 H 1 H 2")" and "path("M 0 0 H 3")" are valid d values
+  FAIL Animation between "path("M 0 0 H 1 H 2")" and "path("M 0 0 H 3")" at progress -1
+  FAIL Animation between "path("M 0 0 H 1 H 2")" and "path("M 0 0 H 3")" at progress 0
+  FAIL Animation between "path("M 0 0 H 1 H 2")" and "path("M 0 0 H 3")" at progress 0.125
+  FAIL Animation between "path("M 0 0 H 1 H 2")" and "path("M 0 0 H 3")" at progress 0.875
+  FAIL Animation between "path("M 0 0 H 1 H 2")" and "path("M 0 0 H 3")" at progress 1
+  FAIL Animation between "path("M 0 0 H 1 H 2")" and "path("M 0 0 H 3")" at progress 2
+  FAIL "path("M 1 2 L 3 4 Z")" and "none" are valid d values
+  FAIL Animation between "path("M 1 2 L 3 4 Z")" and "none" at progress -1
+  FAIL Animation between "path("M 1 2 L 3 4 Z")" and "none" at progress 0
+  FAIL Animation between "path("M 1 2 L 3 4 Z")" and "none" at progress 0.125
+  FAIL Animation between "path("M 1 2 L 3 4 Z")" and "none" at progress 0.875
+  FAIL Animation between "path("M 1 2 L 3 4 Z")" and "none" at progress 1
+  FAIL Animation between "path("M 1 2 L 3 4 Z")" and "none" at progress 2
+  FAIL "path("M 10 0 H 11")" and "path("M 20 0 V 2")" are valid d values
+  FAIL Animation between "path("M 10 0 H 11")" and "path("M 20 0 V 2")" at progress -1
+  FAIL Animation between "path("M 10 0 H 11")" and "path("M 20 0 V 2")" at progress 0
+  FAIL Animation between "path("M 10 0 H 11")" and "path("M 20 0 V 2")" at progress 0.125
+  FAIL Animation between "path("M 10 0 H 11")" and "path("M 20 0 V 2")" at progress 0.875
+  FAIL Animation between "path("M 10 0 H 11")" and "path("M 20 0 V 2")" at progress 1
+  FAIL Animation between "path("M 10 0 H 11")" and "path("M 20 0 V 2")" at progress 2
+  FAIL "path("M 1 2 L 4 6 Z")" and "path("M 1 2 H 4 V 6")" are valid d values
+  FAIL Animation between "path("M 1 2 L 4 6 Z")" and "path("M 1 2 H 4 V 6")" at progress -1
+  FAIL Animation between "path("M 1 2 L 4 6 Z")" and "path("M 1 2 H 4 V 6")" at progress 0
+  FAIL Animation between "path("M 1 2 L 4 6 Z")" and "path("M 1 2 H 4 V 6")" at progress 0.125
+  FAIL Animation between "path("M 1 2 L 4 6 Z")" and "path("M 1 2 H 4 V 6")" at progress 0.875
+  FAIL Animation between "path("M 1 2 L 4 6 Z")" and "path("M 1 2 H 4 V 6")" at progress 1
+  FAIL Animation between "path("M 1 2 L 4 6 Z")" and "path("M 1 2 H 4 V 6")" at progress 2
+
+svg/path/property/d-interpolation-relative-absolute.svg: OK
+  FAIL "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 300 100 z")" are valid d values
+  FAIL Animation between "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 300 100 z")" at progress -1
+  FAIL Animation between "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 300 100 z")" at progress 0
+  FAIL Animation between "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 300 100 z")" at progress 0.125
+  FAIL Animation between "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 300 100 z")" at progress 0.875
+  FAIL Animation between "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 300 100 z")" at progress 1
+  FAIL Animation between "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 300 100 z")" at progress 2
+  FAIL "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 100 -100 z")" are valid d values
+  FAIL Animation between "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 100 -100 z")" at progress -1
+  FAIL Animation between "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 100 -100 z")" at progress 0
+  FAIL Animation between "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 100 -100 z")" at progress 0.125
+  FAIL Animation between "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 100 -100 z")" at progress 0.875
+  FAIL Animation between "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 100 -100 z")" at progress 1
+  FAIL Animation between "path("M 0 0 L 100 100 M 100 200 L 200 200 Z L 200 100 Z")" and "path("M 0 0 L 100 100 m 0 100 l 100 0 z l 100 -100 z")" at progress 2
+  FAIL "path("m 10 20 l 40 50 z l 40 60 z m 60 70 l 90 60 z t 70 130")" and "path("M 210 220 L 170 190 Z L 90 120 Z M 110 130 L 200 230 Z T 220 220")" are valid d values
+  FAIL Animation between "path("m 10 20 l 40 50 z l 40 60 z m 60 70 l 90 60 z t 70 130")" and "path("M 210 220 L 170 190 Z L 90 120 Z M 110 130 L 200 230 Z T 220 220")" at progress -1
+  FAIL Animation between "path("m 10 20 l 40 50 z l 40 60 z m 60 70 l 90 60 z t 70 130")" and "path("M 210 220 L 170 190 Z L 90 120 Z M 110 130 L 200 230 Z T 220 220")" at progress 0
+  FAIL Animation between "path("m 10 20 l 40 50 z l 40 60 z m 60 70 l 90 60 z t 70 130")" and "path("M 210 220 L 170 190 Z L 90 120 Z M 110 130 L 200 230 Z T 220 220")" at progress 0.125
+  FAIL Animation between "path("m 10 20 l 40 50 z l 40 60 z m 60 70 l 90 60 z t 70 130")" and "path("M 210 220 L 170 190 Z L 90 120 Z M 110 130 L 200 230 Z T 220 220")" at progress 0.875
+  FAIL Animation between "path("m 10 20 l 40 50 z l 40 60 z m 60 70 l 90 60 z t 70 130")" and "path("M 210 220 L 170 190 Z L 90 120 Z M 110 130 L 200 230 Z T 220 220")" at progress 1
+  FAIL Animation between "path("m 10 20 l 40 50 z l 40 60 z m 60 70 l 90 60 z t 70 130")" and "path("M 210 220 L 170 190 Z L 90 120 Z M 110 130 L 200 230 Z T 220 220")" at progress 2
+  FAIL "path("m 10 20 c 40 50 30 60 80 70 c 120 130 170 140 110 160")" and "path("M 130 100 C 130 150 120 160 210 170 C 290 300 340 310 320 330")" are valid d values
+  FAIL Animation between "path("m 10 20 c 40 50 30 60 80 70 c 120 130 170 140 110 160")" and "path("M 130 100 C 130 150 120 160 210 170 C 290 300 340 310 320 330")" at progress -1
+  FAIL Animation between "path("m 10 20 c 40 50 30 60 80 70 c 120 130 170 140 110 160")" and "path("M 130 100 C 130 150 120 160 210 170 C 290 300 340 310 320 330")" at progress 0
+  FAIL Animation between "path("m 10 20 c 40 50 30 60 80 70 c 120 130 170 140 110 160")" and "path("M 130 100 C 130 150 120 160 210 170 C 290 300 340 310 320 330")" at progress 0.125
+  FAIL Animation between "path("m 10 20 c 40 50 30 60 80 70 c 120 130 170 140 110 160")" and "path("M 130 100 C 130 150 120 160 210 170 C 290 300 340 310 320 330")" at progress 0.875
+  FAIL Animation between "path("m 10 20 c 40 50 30 60 80 70 c 120 130 170 140 110 160")" and "path("M 130 100 C 130 150 120 160 210 170 C 290 300 340 310 320 330")" at progress 1
+  FAIL Animation between "path("m 10 20 c 40 50 30 60 80 70 c 120 130 170 140 110 160")" and "path("M 130 100 C 130 150 120 160 210 170 C 290 300 340 310 320 330")" at progress 2
+  FAIL "path("m 10 20 q 30 60 40 50 q 110 80 90 80")" and "path("M 130 100 Q 120 160 130 150 Q 200 150 180 190")" are valid d values
+  FAIL Animation between "path("m 10 20 q 30 60 40 50 q 110 80 90 80")" and "path("M 130 100 Q 120 160 130 150 Q 200 150 180 190")" at progress -1
+  FAIL Animation between "path("m 10 20 q 30 60 40 50 q 110 80 90 80")" and "path("M 130 100 Q 120 160 130 150 Q 200 150 180 190")" at progress 0
+  FAIL Animation between "path("m 10 20 q 30 60 40 50 q 110 80 90 80")" and "path("M 130 100 Q 120 160 130 150 Q 200 150 180 190")" at progress 0.125
+  FAIL Animation between "path("m 10 20 q 30 60 40 50 q 110 80 90 80")" and "path("M 130 100 Q 120 160 130 150 Q 200 150 180 190")" at progress 0.875
+  FAIL Animation between "path("m 10 20 q 30 60 40 50 q 110 80 90 80")" and "path("M 130 100 Q 120 160 130 150 Q 200 150 180 190")" at progress 1
+  FAIL Animation between "path("m 10 20 q 30 60 40 50 q 110 80 90 80")" and "path("M 130 100 Q 120 160 130 150 Q 200 150 180 190")" at progress 2
+  FAIL "path("m 10 20 s 30 60 40 50 s 110 60 90 70")" and "path("M 130 140 S 120 160 130 150 S 200 170 140 180")" are valid d values
+  FAIL Animation between "path("m 10 20 s 30 60 40 50 s 110 60 90 70")" and "path("M 130 140 S 120 160 130 150 S 200 170 140 180")" at progress -1
+  FAIL Animation between "path("m 10 20 s 30 60 40 50 s 110 60 90 70")" and "path("M 130 140 S 120 160 130 150 S 200 170 140 180")" at progress 0
+  FAIL Animation between "path("m 10 20 s 30 60 40 50 s 110 60 90 70")" and "path("M 130 140 S 120 160 130 150 S 200 170 140 180")" at progress 0.125
+  FAIL Animation between "path("m 10 20 s 30 60 40 50 s 110 60 90 70")" and "path("M 130 140 S 120 160 130 150 S 200 170 140 180")" at progress 0.875
+  FAIL Animation between "path("m 10 20 s 30 60 40 50 s 110 60 90 70")" and "path("M 130 140 S 120 160 130 150 S 200 170 140 180")" at progress 1
+  FAIL Animation between "path("m 10 20 s 30 60 40 50 s 110 60 90 70")" and "path("M 130 140 S 120 160 130 150 S 200 170 140 180")" at progress 2
+  FAIL "path("m 10 20 h 30 v 60 h 10 v -10 l 110 60 Z")" and "path("M 130 140 H 120 V 160 H 130 V 150 L 200 170 Z")" are valid d values
+  FAIL Animation between "path("m 10 20 h 30 v 60 h 10 v -10 l 110 60 Z")" and "path("M 130 140 H 120 V 160 H 130 V 150 L 200 170 Z")" at progress -1
+  FAIL Animation between "path("m 10 20 h 30 v 60 h 10 v -10 l 110 60 Z")" and "path("M 130 140 H 120 V 160 H 130 V 150 L 200 170 Z")" at progress 0
+  FAIL Animation between "path("m 10 20 h 30 v 60 h 10 v -10 l 110 60 Z")" and "path("M 130 140 H 120 V 160 H 130 V 150 L 200 170 Z")" at progress 0.125
+  FAIL Animation between "path("m 10 20 h 30 v 60 h 10 v -10 l 110 60 Z")" and "path("M 130 140 H 120 V 160 H 130 V 150 L 200 170 Z")" at progress 0.875
+  FAIL Animation between "path("m 10 20 h 30 v 60 h 10 v -10 l 110 60 Z")" and "path("M 130 140 H 120 V 160 H 130 V 150 L 200 170 Z")" at progress 1
+  FAIL Animation between "path("m 10 20 h 30 v 60 h 10 v -10 l 110 60 Z")" and "path("M 130 140 H 120 V 160 H 130 V 150 L 200 170 Z")" at progress 2
+  FAIL "path("m 10 20 a 10 20 30 1 0 40 50 a 110 120 30 1 1 140 50")" and "path("M 18 12 A 50 100 70 0 1 90 110 A 150 160 70 0 1 70 80")" are valid d values
+  FAIL Animation between "path("m 10 20 a 10 20 30 1 0 40 50 a 110 120 30 1 1 140 50")" and "path("M 18 12 A 50 100 70 0 1 90 110 A 150 160 70 0 1 70 80")" at progress -1
+  FAIL Animation between "path("m 10 20 a 10 20 30 1 0 40 50 a 110 120 30 1 1 140 50")" and "path("M 18 12 A 50 100 70 0 1 90 110 A 150 160 70 0 1 70 80")" at progress 0
+  FAIL Animation between "path("m 10 20 a 10 20 30 1 0 40 50 a 110 120 30 1 1 140 50")" and "path("M 18 12 A 50 100 70 0 1 90 110 A 150 160 70 0 1 70 80")" at progress 0.125
+  FAIL Animation between "path("m 10 20 a 10 20 30 1 0 40 50 a 110 120 30 1 1 140 50")" and "path("M 18 12 A 50 100 70 0 1 90 110 A 150 160 70 0 1 70 80")" at progress 0.875
+  FAIL Animation between "path("m 10 20 a 10 20 30 1 0 40 50 a 110 120 30 1 1 140 50")" and "path("M 18 12 A 50 100 70 0 1 90 110 A 150 160 70 0 1 70 80")" at progress 1
+  FAIL Animation between "path("m 10 20 a 10 20 30 1 0 40 50 a 110 120 30 1 1 140 50")" and "path("M 18 12 A 50 100 70 0 1 90 110 A 150 160 70 0 1 70 80")" at progress 2
+
+svg/path/property/d-interpolation-single.svg: OK
+  FAIL "path("M 20 70")" and "path("M 100 30")" are valid d values
+  FAIL Animation between "path("M 20 70")" and "path("M 100 30")" at progress -1
+  FAIL Animation between "path("M 20 70")" and "path("M 100 30")" at progress 0
+  FAIL Animation between "path("M 20 70")" and "path("M 100 30")" at progress 0.125
+  FAIL Animation between "path("M 20 70")" and "path("M 100 30")" at progress 0.875
+  FAIL Animation between "path("M 20 70")" and "path("M 100 30")" at progress 1
+  FAIL Animation between "path("M 20 70")" and "path("M 100 30")" at progress 2
+  FAIL "path("m 20 70")" and "path("m 100 30")" are valid d values
+  FAIL Animation between "path("m 20 70")" and "path("m 100 30")" at progress -1
+  FAIL Animation between "path("m 20 70")" and "path("m 100 30")" at progress 0
+  FAIL Animation between "path("m 20 70")" and "path("m 100 30")" at progress 0.125
+  FAIL Animation between "path("m 20 70")" and "path("m 100 30")" at progress 0.875
+  FAIL Animation between "path("m 20 70")" and "path("m 100 30")" at progress 1
+  FAIL Animation between "path("m 20 70")" and "path("m 100 30")" at progress 2
+  FAIL "path("m 100 200 L 120 270")" and "path("m 100 200 L 200 230")" are valid d values
+  FAIL Animation between "path("m 100 200 L 120 270")" and "path("m 100 200 L 200 230")" at progress -1
+  FAIL Animation between "path("m 100 200 L 120 270")" and "path("m 100 200 L 200 230")" at progress 0
+  FAIL Animation between "path("m 100 200 L 120 270")" and "path("m 100 200 L 200 230")" at progress 0.125
+  FAIL Animation between "path("m 100 200 L 120 270")" and "path("m 100 200 L 200 230")" at progress 0.875
+  FAIL Animation between "path("m 100 200 L 120 270")" and "path("m 100 200 L 200 230")" at progress 1
+  FAIL Animation between "path("m 100 200 L 120 270")" and "path("m 100 200 L 200 230")" at progress 2
+  FAIL "path("m 100 200 l 20 70")" and "path("m 100 200 l 100 30")" are valid d values
+  FAIL Animation between "path("m 100 200 l 20 70")" and "path("m 100 200 l 100 30")" at progress -1
+  FAIL Animation between "path("m 100 200 l 20 70")" and "path("m 100 200 l 100 30")" at progress 0
+  FAIL Animation between "path("m 100 200 l 20 70")" and "path("m 100 200 l 100 30")" at progress 0.125
+  FAIL Animation between "path("m 100 200 l 20 70")" and "path("m 100 200 l 100 30")" at progress 0.875
+  FAIL Animation between "path("m 100 200 l 20 70")" and "path("m 100 200 l 100 30")" at progress 1
+  FAIL Animation between "path("m 100 200 l 20 70")" and "path("m 100 200 l 100 30")" at progress 2
+  FAIL "path("M 20 10 C 32 42 52 62 120 2200")" and "path("M 20 10 C 40 50 60 70 200 3000")" are valid d values
+  FAIL Animation between "path("M 20 10 C 32 42 52 62 120 2200")" and "path("M 20 10 C 40 50 60 70 200 3000")" at progress -1
+  FAIL Animation between "path("M 20 10 C 32 42 52 62 120 2200")" and "path("M 20 10 C 40 50 60 70 200 3000")" at progress 0
+  FAIL Animation between "path("M 20 10 C 32 42 52 62 120 2200")" and "path("M 20 10 C 40 50 60 70 200 3000")" at progress 0.125
+  FAIL Animation between "path("M 20 10 C 32 42 52 62 120 2200")" and "path("M 20 10 C 40 50 60 70 200 3000")" at progress 0.875
+  FAIL Animation between "path("M 20 10 C 32 42 52 62 120 2200")" and "path("M 20 10 C 40 50 60 70 200 3000")" at progress 1
+  FAIL Animation between "path("M 20 10 C 32 42 52 62 120 2200")" and "path("M 20 10 C 40 50 60 70 200 3000")" at progress 2
+  FAIL "path("m 20 10 c 12 32 32 52 100 2190")" and "path("m 20 10 c 20 40 40 60 180 2990")" are valid d values
+  FAIL Animation between "path("m 20 10 c 12 32 32 52 100 2190")" and "path("m 20 10 c 20 40 40 60 180 2990")" at progress -1
+  FAIL Animation between "path("m 20 10 c 12 32 32 52 100 2190")" and "path("m 20 10 c 20 40 40 60 180 2990")" at progress 0
+  FAIL Animation between "path("m 20 10 c 12 32 32 52 100 2190")" and "path("m 20 10 c 20 40 40 60 180 2990")" at progress 0.125
+  FAIL Animation between "path("m 20 10 c 12 32 32 52 100 2190")" and "path("m 20 10 c 20 40 40 60 180 2990")" at progress 0.875
+  FAIL Animation between "path("m 20 10 c 12 32 32 52 100 2190")" and "path("m 20 10 c 20 40 40 60 180 2990")" at progress 1
+  FAIL Animation between "path("m 20 10 c 12 32 32 52 100 2190")" and "path("m 20 10 c 20 40 40 60 180 2990")" at progress 2
+  FAIL "path("M 20 10 Q 32 42 120 2200")" and "path("M 20 10 Q 40 50 200 3000")" are valid d values
+  FAIL Animation between "path("M 20 10 Q 32 42 120 2200")" and "path("M 20 10 Q 40 50 200 3000")" at progress -1
+  FAIL Animation between "path("M 20 10 Q 32 42 120 2200")" and "path("M 20 10 Q 40 50 200 3000")" at progress 0
+  FAIL Animation between "path("M 20 10 Q 32 42 120 2200")" and "path("M 20 10 Q 40 50 200 3000")" at progress 0.125
+  FAIL Animation between "path("M 20 10 Q 32 42 120 2200")" and "path("M 20 10 Q 40 50 200 3000")" at progress 0.875
+  FAIL Animation between "path("M 20 10 Q 32 42 120 2200")" and "path("M 20 10 Q 40 50 200 3000")" at progress 1
+  FAIL Animation between "path("M 20 10 Q 32 42 120 2200")" and "path("M 20 10 Q 40 50 200 3000")" at progress 2
+  FAIL "path("m 20 10 q 12 32 100 2190")" and "path("m 20 10 q 20 40 180 2990")" are valid d values
+  FAIL Animation between "path("m 20 10 q 12 32 100 2190")" and "path("m 20 10 q 20 40 180 2990")" at progress -1
+  FAIL Animation between "path("m 20 10 q 12 32 100 2190")" and "path("m 20 10 q 20 40 180 2990")" at progress 0
+  FAIL Animation between "path("m 20 10 q 12 32 100 2190")" and "path("m 20 10 q 20 40 180 2990")" at progress 0.125
+  FAIL Animation between "path("m 20 10 q 12 32 100 2190")" and "path("m 20 10 q 20 40 180 2990")" at progress 0.875
+  FAIL Animation between "path("m 20 10 q 12 32 100 2190")" and "path("m 20 10 q 20 40 180 2990")" at progress 1
+  FAIL Animation between "path("m 20 10 q 12 32 100 2190")" and "path("m 20 10 q 20 40 180 2990")" at progress 2
+  FAIL "path("M 100 400 A 10 20 30 1 0 140 450")" and "path("M 300 200 A 50 60 70 0 1 380 290")" are valid d values
+  FAIL Animation between "path("M 100 400 A 10 20 30 1 0 140 450")" and "path("M 300 200 A 50 60 70 0 1 380 290")" at progress -1
+  FAIL Animation between "path("M 100 400 A 10 20 30 1 0 140 450")" and "path("M 300 200 A 50 60 70 0 1 380 290")" at progress 0
+  FAIL Animation between "path("M 100 400 A 10 20 30 1 0 140 450")" and "path("M 300 200 A 50 60 70 0 1 380 290")" at progress 0.125
+  FAIL Animation between "path("M 100 400 A 10 20 30 1 0 140 450")" and "path("M 300 200 A 50 60 70 0 1 380 290")" at progress 0.875
+  FAIL Animation between "path("M 100 400 A 10 20 30 1 0 140 450")" and "path("M 300 200 A 50 60 70 0 1 380 290")" at progress 1
+  FAIL Animation between "path("M 100 400 A 10 20 30 1 0 140 450")" and "path("M 300 200 A 50 60 70 0 1 380 290")" at progress 2
+  FAIL "path("m 100 400 a 10 20 30 1 0 40 50")" and "path("m 300 200 a 50 60 70 0 1 80 90")" are valid d values
+  FAIL Animation between "path("m 100 400 a 10 20 30 1 0 40 50")" and "path("m 300 200 a 50 60 70 0 1 80 90")" at progress -1
+  FAIL Animation between "path("m 100 400 a 10 20 30 1 0 40 50")" and "path("m 300 200 a 50 60 70 0 1 80 90")" at progress 0
+  FAIL Animation between "path("m 100 400 a 10 20 30 1 0 40 50")" and "path("m 300 200 a 50 60 70 0 1 80 90")" at progress 0.125
+  FAIL Animation between "path("m 100 400 a 10 20 30 1 0 40 50")" and "path("m 300 200 a 50 60 70 0 1 80 90")" at progress 0.875
+  FAIL Animation between "path("m 100 400 a 10 20 30 1 0 40 50")" and "path("m 300 200 a 50 60 70 0 1 80 90")" at progress 1
+  FAIL Animation between "path("m 100 400 a 10 20 30 1 0 40 50")" and "path("m 300 200 a 50 60 70 0 1 80 90")" at progress 2
+  FAIL "path("M 50 60 H 70")" and "path("M 10 140 H 270")" are valid d values
+  FAIL Animation between "path("M 50 60 H 70")" and "path("M 10 140 H 270")" at progress -1
+  FAIL Animation between "path("M 50 60 H 70")" and "path("M 10 140 H 270")" at progress 0
+  FAIL Animation between "path("M 50 60 H 70")" and "path("M 10 140 H 270")" at progress 0.125
+  FAIL Animation between "path("M 50 60 H 70")" and "path("M 10 140 H 270")" at progress 0.875
+  FAIL Animation between "path("M 50 60 H 70")" and "path("M 10 140 H 270")" at progress 1
+  FAIL Animation between "path("M 50 60 H 70")" and "path("M 10 140 H 270")" at progress 2
+  FAIL "path("m 50 60 h 20")" and "path("m 10 140 h 260")" are valid d values
+  FAIL Animation between "path("m 50 60 h 20")" and "path("m 10 140 h 260")" at progress -1
+  FAIL Animation between "path("m 50 60 h 20")" and "path("m 10 140 h 260")" at progress 0
+  FAIL Animation between "path("m 50 60 h 20")" and "path("m 10 140 h 260")" at progress 0.125
+  FAIL Animation between "path("m 50 60 h 20")" and "path("m 10 140 h 260")" at progress 0.875
+  FAIL Animation between "path("m 50 60 h 20")" and "path("m 10 140 h 260")" at progress 1
+  FAIL Animation between "path("m 50 60 h 20")" and "path("m 10 140 h 260")" at progress 2
+  FAIL "path("M 50 60 V 70")" and "path("M 10 140 V 270")" are valid d values
+  FAIL Animation between "path("M 50 60 V 70")" and "path("M 10 140 V 270")" at progress -1
+  FAIL Animation between "path("M 50 60 V 70")" and "path("M 10 140 V 270")" at progress 0
+  FAIL Animation between "path("M 50 60 V 70")" and "path("M 10 140 V 270")" at progress 0.125
+  FAIL Animation between "path("M 50 60 V 70")" and "path("M 10 140 V 270")" at progress 0.875
+  FAIL Animation between "path("M 50 60 V 70")" and "path("M 10 140 V 270")" at progress 1
+  FAIL Animation between "path("M 50 60 V 70")" and "path("M 10 140 V 270")" at progress 2
+  FAIL "path("m 50 60 v 10")" and "path("m 10 140 v 130")" are valid d values
+  FAIL Animation between "path("m 50 60 v 10")" and "path("m 10 140 v 130")" at progress -1
+  FAIL Animation between "path("m 50 60 v 10")" and "path("m 10 140 v 130")" at progress 0
+  FAIL Animation between "path("m 50 60 v 10")" and "path("m 10 140 v 130")" at progress 0.125
+  FAIL Animation between "path("m 50 60 v 10")" and "path("m 10 140 v 130")" at progress 0.875
+  FAIL Animation between "path("m 50 60 v 10")" and "path("m 10 140 v 130")" at progress 1
+  FAIL Animation between "path("m 50 60 v 10")" and "path("m 10 140 v 130")" at progress 2
+  FAIL "path("M 12 34 S 45 67 89 123")" and "path("M 20 26 S 61 51 113 99")" are valid d values
+  FAIL Animation between "path("M 12 34 S 45 67 89 123")" and "path("M 20 26 S 61 51 113 99")" at progress -1
+  FAIL Animation between "path("M 12 34 S 45 67 89 123")" and "path("M 20 26 S 61 51 113 99")" at progress 0
+  FAIL Animation between "path("M 12 34 S 45 67 89 123")" and "path("M 20 26 S 61 51 113 99")" at progress 0.125
+  FAIL Animation between "path("M 12 34 S 45 67 89 123")" and "path("M 20 26 S 61 51 113 99")" at progress 0.875
+  FAIL Animation between "path("M 12 34 S 45 67 89 123")" and "path("M 20 26 S 61 51 113 99")" at progress 1
+  FAIL Animation between "path("M 12 34 S 45 67 89 123")" and "path("M 20 26 S 61 51 113 99")" at progress 2
+  FAIL "path("m 12 34 s 33 33 77 89")" and "path("m 20 26 s 41 25 93 73")" are valid d values
+  FAIL Animation between "path("m 12 34 s 33 33 77 89")" and "path("m 20 26 s 41 25 93 73")" at progress -1
+  FAIL Animation between "path("m 12 34 s 33 33 77 89")" and "path("m 20 26 s 41 25 93 73")" at progress 0
+  FAIL Animation between "path("m 12 34 s 33 33 77 89")" and "path("m 20 26 s 41 25 93 73")" at progress 0.125
+  FAIL Animation between "path("m 12 34 s 33 33 77 89")" and "path("m 20 26 s 41 25 93 73")" at progress 0.875
+  FAIL Animation between "path("m 12 34 s 33 33 77 89")" and "path("m 20 26 s 41 25 93 73")" at progress 1
+  FAIL Animation between "path("m 12 34 s 33 33 77 89")" and "path("m 20 26 s 41 25 93 73")" at progress 2
+  FAIL "path("M 12 34 T 45 67")" and "path("M 20 26 T 61 51")" are valid d values
+  FAIL Animation between "path("M 12 34 T 45 67")" and "path("M 20 26 T 61 51")" at progress -1
+  FAIL Animation between "path("M 12 34 T 45 67")" and "path("M 20 26 T 61 51")" at progress 0
+  FAIL Animation between "path("M 12 34 T 45 67")" and "path("M 20 26 T 61 51")" at progress 0.125
+  FAIL Animation between "path("M 12 34 T 45 67")" and "path("M 20 26 T 61 51")" at progress 0.875
+  FAIL Animation between "path("M 12 34 T 45 67")" and "path("M 20 26 T 61 51")" at progress 1
+  FAIL Animation between "path("M 12 34 T 45 67")" and "path("M 20 26 T 61 51")" at progress 2
+  FAIL "path("m 12 34 t 33 33")" and "path("m 20 26 t 41 25")" are valid d values
+  FAIL Animation between "path("m 12 34 t 33 33")" and "path("m 20 26 t 41 25")" at progress -1
+  FAIL Animation between "path("m 12 34 t 33 33")" and "path("m 20 26 t 41 25")" at progress 0
+  FAIL Animation between "path("m 12 34 t 33 33")" and "path("m 20 26 t 41 25")" at progress 0.125
+  FAIL Animation between "path("m 12 34 t 33 33")" and "path("m 20 26 t 41 25")" at progress 0.875
+  FAIL Animation between "path("m 12 34 t 33 33")" and "path("m 20 26 t 41 25")" at progress 1
+  FAIL Animation between "path("m 12 34 t 33 33")" and "path("m 20 26 t 41 25")" at progress 2
+
+svg/path/property/getComputedStyle.svg: OK
+  FAIL d property of g0 should be none.
+  FAIL d property of p1 should be none.
+  FAIL d property of p2 should be path("M 10 2 H 20").
+  FAIL d property of p3 should be path("M 10 3 H 30").
+  FAIL d property of p4 should be path("M 10 4 H 40").
+  FAIL d property of g5 should be path("M 10 5 H 50").
+  FAIL d property of p6 should be path("M 10 5 H 50").
+  FAIL d property of p7 should be none.
+
+svg/path/property/inheritance.tentative.svg: OK
+  FAIL Property path-length has initial value none
+  FAIL Property path-length does not inherit
+
+svg/path/property/serialization.svg: OK
+  FAIL e.style['d'] = "path(\\"m 10 20 q 30 60 40 50 q 100 70 90 80\\")" should set the property value
+  FAIL Property d value 'path("m 10 20 q 30 60 40 50 q 100 70 90 80")'
+  FAIL e.style['d'] = "path(\\"M 0 0 L 100 100 m 0 100 l 100 0 Z l 160 20 Z\\")" should set the property value
+  FAIL Property d value 'path("M 0 0 L 100 100 m 0 100 l 100 0 Z l 160 20 Z")'
+  FAIL e.style['d'] = "path(\\"m 10 20   l 20 30   Z   l 50 60   Z   m 70 80   l 90 60   Z   t 70 120\\")" should set the property value
+  FAIL Property d value 'path("m 10 20   l 20 30   Z   l 50 60   Z   m 70 80   l 90 60   Z   t 70 120")'
+  FAIL e.style['d'] = "path(\\"m 10.0 170.0 h 90.00 v 30.00 m 0 0 s 1 2 3 4 z c 9 8 7 6 5 4\\")" should set the property value
+  FAIL Property d value 'path("m 10.0 170.0 h 90.00 v 30.00 m 0 0 s 1 2 3 4 z c 9 8 7 6 5 4")'
+  FAIL e.style['d'] = "  path(  \\"m 10 20 a 10 20 30 1 0 40 50 a 110 120 30 1 1 140 50\\"  )" should set the property value
+  FAIL Property d value '  path(  "m 10 20 a 10 20 30 1 0 40 50 a 110 120 30 1 1 140 50"  )'
+  FAIL e.style['d'] = "path(\\"m 10 20 a 0 20 30 1 0 40 50 l 10 10\\")" should set the property value
+  FAIL Property d value 'path("m 10 20 a 0 20 30 1 0 40 50 l 10 10")'
+  FAIL e.style['d'] = "path(\\"m 10 20 l 10 10 a 10 0 0 0 1 40 50\\")" should set the property value
+  FAIL Property d value 'path("m 10 20 l 10 10 a 10 0 0 0 1 40 50")'
+  FAIL e.style['d'] = "path(\\"m 10 20 a 0 0 0 0 1 40 50\\")" should set the property value
+  FAIL Property d value 'path("m 10 20 a 0 0 0 0 1 40 50")'
+
+svg/pservers/inheritance.svg: OK
+  FAIL Property stop-color has initial value rgb(0, 0, 0)
+  FAIL Property stop-color does not inherit
+  FAIL Property stop-opacity has initial value 1
+  FAIL Property stop-opacity does not inherit
+
+svg/pservers/parsing/stop-color-computed.svg: OK
+  FAIL Property stop-color value 'currentcolor'
+  FAIL Property stop-color value 'white'
+  FAIL Property stop-color value 'transparent'
+  FAIL Property stop-color value 'rgb(255, 255, 255)'
+  FAIL Property stop-color value '#ffffff'
+  FAIL Property stop-color value 'rgba(255, 255, 255, 1.0)'
+  FAIL Property stop-color value 'rgba(255, 255, 255, 0.4)'
+  FAIL Property stop-color value 'hsl(0deg, 100%, 100%)'
+  FAIL Property stop-color value 'hsla(0deg, 100%, 100%, 1.0)'
+  FAIL Property stop-color value 'hsla(0deg, 100%, 100%, 0.4)'
+
+svg/pservers/parsing/stop-color-invalid.svg: OK
+  PASS e.style['stop-color'] = "auto" should not set the property value
+  PASS e.style['stop-color'] = "123" should not set the property value
+  PASS e.style['stop-color'] = "#12" should not set the property value
+  PASS e.style['stop-color'] = "#123456789" should not set the property value
+  PASS e.style['stop-color'] = "rgb" should not set the property value
+  PASS e.style['stop-color'] = "rgb(1)" should not set the property value
+  PASS e.style['stop-color'] = "rgb(1,2,3,4,5)" should not set the property value
+  PASS e.style['stop-color'] = "hsla(1,2,3,4,5)" should not set the property value
+  PASS e.style['stop-color'] = "rgb(10%, 20, 30%)" should not set the property value
+  PASS e.style['stop-color'] = "rgba(-2, 300, 400%, -0.5)" should not set the property value
+
+svg/pservers/parsing/stop-color-valid.svg: OK
+  PASS e.style['stop-color'] = "currentcolor" should set the property value
+  PASS e.style['stop-color'] = "white" should set the property value
+  PASS e.style['stop-color'] = "transparent" should set the property value
+  PASS e.style['stop-color'] = "rgb(255, 255, 255)" should set the property value
+  FAIL e.style['stop-color'] = "#ffffff" should set the property value
+  FAIL e.style['stop-color'] = "rgba(255, 255, 255, 1.0)" should set the property value
+  PASS e.style['stop-color'] = "rgba(255, 255, 255, 0.4)" should set the property value
+  FAIL e.style['stop-color'] = "hsl(0deg, 100%, 100%)" should set the property value
+  FAIL e.style['stop-color'] = "hsla(0deg, 100%, 100%, 1.0)" should set the property value
+  FAIL e.style['stop-color'] = "hsla(0deg, 100%, 100%, 0.4)" should set the property value
+
+svg/pservers/parsing/stop-opacity-computed.svg: OK
+  FAIL Property stop-opacity value '-1'
+  FAIL Property stop-opacity value '0.5'
+  FAIL Property stop-opacity value '3'
+  FAIL Property stop-opacity value '-100%'
+  FAIL Property stop-opacity value '50%'
+  FAIL Property stop-opacity value '300%'
+
+svg/pservers/parsing/stop-opacity-invalid.svg: OK
+  PASS e.style['stop-opacity'] = "1." should not set the property value
+  PASS e.style['stop-opacity'] = "2 3" should not set the property value
+
+svg/pservers/parsing/stop-opacity-valid.svg: OK
+  FAIL e.style['stop-opacity'] = "-1" should set the property value
+  FAIL e.style['stop-opacity'] = "0.5" should set the property value
+  FAIL e.style['stop-opacity'] = "3" should set the property value
+  FAIL e.style['stop-opacity'] = "-100%" should set the property value
+  FAIL e.style['stop-opacity'] = "50%" should set the property value
+  FAIL e.style['stop-opacity'] = "300%" should set the property value
+
+svg/pservers/scripted/stop-color-inheritance-currentcolor.svg: OK
+  FAIL "currentcolor" is inherited as a keyword
+
+svg/scripted/text-attrs-dxdy-have-length.svg: OK
+  FAIL text-attrs-dxdy-have-length
+
+svg/scripted/text-attrs-xyrotate-have-length.svg: OK
+  FAIL text-attrs-xyrotate-have-length
+
+svg/scripted/text-tspan-attrs-have-length.svg: OK
+  FAIL text-tspan-attrs-have-length
+
+svg/scripted/text-tspan-attrs-indexed-access.svg: OK
+  FAIL text-tspan-attrs-indexed-access
+
+svg/scripted/tspan-attrs-dxdy-have-length.svg: OK
+  FAIL tspan-attrs-dxdy-have-length
+
+svg/scripted/tspan-attrs-xyrotate-have-length.svg: OK
+  FAIL tspan-attrs-xyrotate-have-length
+
+svg/shapes/line-getPointAtLength.svg: OK
+  FAIL line supports getPointAtLength
+  FAIL line getPointAtLength ignores pathLength
+
+svg/shapes/line-pathLength.svg: OK
+  PASS line supports pathLength attribute
+
+svg/shapes/rx-ry-not-inherited.svg: OK
+  FAIL rx-ry-not-inherited
+
+svg/shapes/scripted/disabled-shapes-not-hit.svg: OK
+  FAIL undefined: <rect>
+  FAIL undefined: <circle>
+  FAIL undefined: <ellipse>
+
+svg/shapes/scripted/ellipse-auto-radii.svg: OK
+  FAIL undefined, getTotalLength resolves auto rx/ry.
+  FAIL undefined, getTotalLength returns 0 when both rx and ry are auto.
+  FAIL undefined, getPointAtLength(0) at the 3 o'clock starting point.
+  FAIL undefined, isPointInFill resolves auto rx/ry.
+  FAIL undefined, isPointInStroke with dasharray resolves auto rx/ry.
+  FAIL undefined, getTotalLength resolves auto rx/ry against percentage values on the correct axis.
+  FAIL undefined, getPointAtLength(0) with percentage ry uses height-axis resolution.
+
+svg/shapes/scripted/shapes-clip-path.svg: OK
+  FAIL undefined: circle
+  FAIL undefined: ellipse
+  FAIL undefined: rect
+
+svg/shapes/scripted/stroke-dashes-hit-at-high-scale.svg: OK
+  FAIL stroke-dashes-hit-at-high-scale
+
+svg/struct/scripted/autofocus-attribute.svg: OK
+  FAIL <a> should support autofocus
+  FAIL Renderable element with tabindex should support autofocus
+  FAIL Never-rendered element with tabindex should not support autofocus
+
+svg/struct/scripted/svg-checkIntersection-001.svg: OK
+  PASS checkIntersection() / checkEnclosure() with null ref. element
+
+svg/struct/scripted/svg-checkIntersection-002.svg: OK
+  FAIL svg-checkIntersection-002
+
+svg/struct/scripted/svg-getIntersectionList-001.svg: OK
+  FAIL SVGSVGElement.getIntersectionList()
+
+svg/struct/scripted/svg-getIntersectionList-002.svg: OK
+  FAIL getIntersectionList() on clipped element
+
+svg/struct/scripted/svg-getIntersectionList-003.svg: OK
+  FAIL getIntersectionList() crash test
+
+svg/struct/scripted/svg-getIntersectionList-004.svg: OK
+  FAIL getIntersectionList() with nested <svg>
+
+svg/struct/scripted/svg-getIntersectionList-005.svg: OK
+  FAIL svg-getIntersectionList-005
+
+svg/struct/scripted/svg-getIntersectionList-006.svg: OK
+  FAIL svg-getIntersectionList-006
+
+svg/styling/required-properties.svg: OK
+  PASS Property "alignment-baseline" is supported
+  PASS Property "baseline-shift" is supported
+  FAIL Property "clip" is supported
+  PASS Property "clip-path" is supported
+  PASS Property "clip-rule" is supported
+  PASS Property "color" is supported
+  PASS Property "color-interpolation" is supported
+  PASS Property "color-interpolation-filters" is supported
+  PASS Property "cursor" is supported
+  PASS Property "direction" is supported
+  PASS Property "display" is supported
+  PASS Property "dominant-baseline" is supported
+  PASS Property "fill" is supported
+  PASS Property "fill-opacity" is supported
+  PASS Property "fill-rule" is supported
+  PASS Property "filter" is supported
+  PASS Property "flood-color" is supported
+  FAIL Property "flood-opacity" is supported
+  PASS Property "font" is supported
+  PASS Property "font-family" is supported
+  FAIL Property "font-feature-settings" is supported
+  PASS Property "font-kerning" is supported
+  PASS Property "font-size" is supported
+  PASS Property "font-size-adjust" is supported
+  PASS Property "font-stretch" is supported
+  PASS Property "font-style" is supported
+  PASS Property "font-variant" is supported
+  FAIL Property "font-variant-caps" is supported
+  FAIL Property "font-variant-east-asian" is supported
+  FAIL Property "font-variant-ligatures" is supported
+  FAIL Property "font-variant-numeric" is supported
+  FAIL Property "font-variant-position" is supported
+  PASS Property "font-weight" is supported
+  PASS Property "glyph-orientation-vertical" is supported
+  PASS Property "image-rendering" is supported
+  PASS Property "isolation" is supported
+  PASS Property "letter-spacing" is supported
+  PASS Property "lighting-color" is supported
+  PASS Property "line-height" is supported
+  PASS Property "marker" is supported
+  PASS Property "marker-end" is supported
+  PASS Property "marker-mid" is supported
+  PASS Property "marker-start" is supported
+  PASS Property "mask" is supported
+  PASS Property "opacity" is supported
+  PASS Property "overflow" is supported
+  PASS Property "paint-order" is supported
+  PASS Property "pointer-events" is supported
+  PASS Property "shape-rendering" is supported
+  PASS Property "stop-color" is supported
+  FAIL Property "stop-opacity" is supported
+  PASS Property "stroke" is supported
+  PASS Property "stroke-dasharray" is supported
+  PASS Property "stroke-dashoffset" is supported
+  PASS Property "stroke-linecap" is supported
+  PASS Property "stroke-linejoin" is supported
+  PASS Property "stroke-miterlimit" is supported
+  PASS Property "stroke-opacity" is supported
+  PASS Property "stroke-width" is supported
+  FAIL Property "text-align" is supported
+  FAIL Property "text-align-all" is supported
+  FAIL Property "text-align-last" is supported
+  PASS Property "text-anchor" is supported
+  PASS Property "text-decoration" is supported
+  PASS Property "text-decoration-color" is supported
+  PASS Property "text-decoration-line" is supported
+  PASS Property "text-decoration-style" is supported
+  PASS Property "text-indent" is supported
+  PASS Property "text-orientation" is supported
+  FAIL Property "text-overflow" is supported
+  PASS Property "text-rendering" is supported
+  FAIL Property "transform" is supported
+  PASS Property "transform-box" is supported
+  PASS Property "transform-origin" is supported
+  PASS Property "unicode-bidi" is supported
+  PASS Property "vector-effect" is supported
+  PASS Property "vertical-align" is supported
+  PASS Property "visibility" is supported
+  PASS Property "white-space" is supported
+  FAIL Property "white-space-collapse" is supported
+  PASS Property "word-spacing" is supported
+  PASS Property "writing-mode" is supported
+
+svg/styling/style-sheet-interfaces.svg: OK
+  FAIL sheet_property
+  FAIL sheet_property_updates
+  FAIL CSSStyleSheet_properties
+  FAIL CSSStyleSheet_property_values
+  FAIL StyleSheet_properties
+  FAIL StyleSheet_property_values
+
+svg/text/inheritance.svg: OK
+  FAIL Property inline-size has initial value auto
+  FAIL Property inline-size does not inherit
+  FAIL Property shape-margin has initial value 0px
+  FAIL Property shape-margin does not inherit
+  FAIL Property text-anchor has initial value start
+  FAIL Property text-anchor inherits
+
+svg/text/parsing/inline-size-invalid.svg: OK
+  PASS e.style['inline-size'] = "none" should not set the property value
+  FAIL e.style['inline-size'] = "-10px" should not set the property value
+  FAIL e.style['inline-size'] = "20" should not set the property value
+  PASS e.style['inline-size'] = "30deg" should not set the property value
+  PASS e.style['inline-size'] = "40px 50%" should not set the property value
+
+svg/text/parsing/inline-size-valid.svg: OK
+  PASS e.style['inline-size'] = "auto" should set the property value
+  FAIL e.style['inline-size'] = "0" should set the property value
+  PASS e.style['inline-size'] = "10px" should set the property value
+  PASS e.style['inline-size'] = "20%" should set the property value
+  PASS e.style['inline-size'] = "calc(2em + 3ex)" should set the property value
+
+svg/text/parsing/shape-margin-invalid.svg: OK
+  PASS e.style['shape-margin'] = "auto" should not set the property value
+  PASS e.style['shape-margin'] = "-10px" should not set the property value
+  PASS e.style['shape-margin'] = "20" should not set the property value
+  PASS e.style['shape-margin'] = "30deg" should not set the property value
+  PASS e.style['shape-margin'] = "40px 50%" should not set the property value
+
+svg/text/parsing/shape-margin-valid.svg: OK
+  FAIL e.style['shape-margin'] = "0" should set the property value
+  FAIL e.style['shape-margin'] = "10px" should set the property value
+  FAIL e.style['shape-margin'] = "20%" should set the property value
+  FAIL e.style['shape-margin'] = "calc(2em + 3ex)" should set the property value
+
+svg/text/parsing/text-anchor-computed.svg: OK
+  FAIL Property text-anchor value 'start'
+  FAIL Property text-anchor value 'middle'
+  FAIL Property text-anchor value 'end'
+
+svg/text/parsing/text-anchor-invalid.svg: OK
+  PASS e.style['text-anchor'] = "auto" should not set the property value
+  PASS e.style['text-anchor'] = "start middle" should not set the property value
+
+svg/text/parsing/text-anchor-valid.svg: OK
+  PASS e.style['text-anchor'] = "start" should set the property value
+  PASS e.style['text-anchor'] = "middle" should set the property value
+  PASS e.style['text-anchor'] = "end" should set the property value
+
+svg/text/parsing/text-decoration-color-computed.svg: OK
+  FAIL Property text-decoration-color value 'rgb(0, 0, 255)'
+  FAIL Property text-decoration-color value 'currentcolor'
+  FAIL Property text-decoration-color value 'inherit'
+
+svg/text/parsing/text-decoration-line-computed.svg: OK
+  FAIL Property text-decoration-line value 'none'
+  FAIL Property text-decoration-line value 'underline'
+  FAIL Property text-decoration-line value 'overline'
+  FAIL Property text-decoration-line value 'line-through'
+  FAIL Property text-decoration-line value 'blink'
+  FAIL Property text-decoration-line value 'underline overline'
+  FAIL Property text-decoration-line value 'underline line-through'
+  FAIL Property text-decoration-line value 'underline blink'
+  FAIL Property text-decoration-line value 'overline line-through'
+  FAIL Property text-decoration-line value 'overline blink'
+  FAIL Property text-decoration-line value 'line-through blink'
+  FAIL Property text-decoration-line value 'underline overline line-through'
+  FAIL Property text-decoration-line value 'underline overline blink'
+  FAIL Property text-decoration-line value 'underline line-through blink'
+  FAIL Property text-decoration-line value 'overline line-through blink'
+  FAIL Property text-decoration-line value 'underline overline line-through blink'
+  FAIL Property text-decoration-line value 'spelling-error'
+  FAIL Property text-decoration-line value 'grammar-error'
+
+svg/text/parsing/text-decoration-style-computed.svg: OK
+  FAIL Property text-decoration-style value 'solid'
+  FAIL Property text-decoration-style value 'double'
+  FAIL Property text-decoration-style value 'dotted'
+  FAIL Property text-decoration-style value 'dashed'
+  FAIL Property text-decoration-style value 'wavy'
+
+svg/text/scripted/textlength-inconsistent.svg: OK
+  FAIL The first characters should be on the left of the second character.
+
+svg/text/scripted/textpath-textlength-text-anchor-001.tentative.svg: OK
+  FAIL textpath-textlength-text-anchor-001
+
+svg/text/scripted/textpath-textlength-text-anchor-002.tentative.svg: OK
+  FAIL textpath-textlength-text-anchor-002
+
+svg/text/scripted/textpath-textlength-text-anchor-003.tentative.svg: OK
+  FAIL textpath-textlength-text-anchor-003
+
+svg/types/elements/SVGGeometryElement-rect.svg: OK
+  FAIL getTotalLength and getPointAtLength do not take pathLength into account
+  FAIL getPointAtLength() returns instance of SVGPoint
+  FAIL getTotalLength and getPointAtLength are not affected by zoom
+
+svg/types/scripted/SVGElement.className-01.svg: OK
+  PASS SVGElement
+
+svg/types/scripted/SVGGeometryElement.getPointAtLength-01.svg: OK
+  FAIL undefined, less than zero (SVGLineElement).
+  FAIL undefined, less than zero (SVGPathElement).
+  FAIL undefined, greater than 'length' (SVGLineElement).
+  FAIL undefined, greater than 'length' (SVGPathElement).
+
+svg/types/scripted/SVGGeometryElement.getPointAtLength-02.svg: OK
+  FAIL SVGGeometryElement
+
+svg/types/scripted/SVGGeometryElement.getPointAtLength-03.svg: OK
+  FAIL undefined with SVGPathElement
+  FAIL undefined with SVGRectElement
+  FAIL undefined with SVGCircleElement
+
+svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg: OK
+  FAIL undefined, path with display: default
+  FAIL undefined, path with display: none
+  FAIL undefined, path with display: none and inline style
+  FAIL undefined, rect with display: default
+  FAIL undefined, rect with display: none
+  FAIL undefined, circle with display: default
+  FAIL undefined, circle with display: none
+  FAIL undefined, polygon with display: default
+  FAIL undefined, polygon with display: none
+  FAIL undefined, polyline with display: default
+  FAIL undefined, polyline with display: none
+  FAIL undefined, ellipse with display: default
+  FAIL undefined, ellipse with display: none
+
+svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg: OK
+  FAIL undefined, path with display: default and an empty path
+  FAIL undefined, path with display: none and an empty path
+  FAIL undefined, rect with display: default and an empty path
+  FAIL undefined, rect with display: none and an empty path
+  FAIL undefined, circle with display: default and an empty path
+  FAIL undefined, circle with display: none and an empty path
+  FAIL undefined, polygon with display: default and an empty path
+  FAIL undefined, polygon with display: none and an empty path
+  FAIL undefined, polyline with display: default and an empty path
+  FAIL undefined, polyline with display: none and an empty path
+  FAIL undefined, ellipse with display: default and an empty path
+  FAIL undefined, ellipse with display: none and an empty path
+
+svg/types/scripted/SVGGeometryElement.getTotalLength-01.svg: OK
+  FAIL undefined, getTotalLength - path with pathLength
+  FAIL undefined, getTotalLength - rect
+  FAIL undefined, getTotalLength - rect in document
+  FAIL undefined, getTotalLength - rect in document with percent units
+  FAIL undefined, getTotalLength - rect in document with display none
+  FAIL undefined, getTotalLength - path modified with setPathData
+
+svg/types/scripted/SVGGeometryElement.isPointInFill-01.svg: OK
+  FAIL undefined, no arguments.
+  FAIL undefined, null/undefined.
+  FAIL undefined, non-finite argument.
+  FAIL undefined, functional test.
+  FAIL undefined, functional test with zoom.
+  FAIL undefined, points on the shape boundary are inside.
+  FAIL undefined, 'fill-rule'.
+  FAIL undefined, 'visibility' and 'pointer-events' have no effect.
+  FAIL undefined, 'clip-rule' never overrides 'fill-rule'.
+
+svg/types/scripted/SVGGeometryElement.isPointInStroke-01.svg: OK
+  FAIL undefined, no arguments.
+  FAIL undefined, null/undefined.
+  FAIL undefined, non-finite argument.
+  FAIL undefined, functional test.
+  FAIL undefined, functional test with zoom.
+  FAIL undefined, 'stroke-dasharray'.
+  FAIL undefined, 'stroke-dashoffset'.
+  FAIL undefined, 'stroke-miterlimit'.
+  FAIL undefined, 'stroke-linejoin'.
+  FAIL undefined, 'stroke-linecap'.
+  FAIL undefined, 'pathLength'.
+  FAIL undefined, 'vector-effect'.
+  FAIL undefined, 'visibility' and 'pointer-events' have no effect.
+
+svg/types/scripted/SVGGeometryElement.isPointInStroke-02.svg: OK
+  FAIL SVGGeometryElement
+
+svg/types/scripted/SVGGraphicsElement-clone.svg: OK
+  PASS check animVal equals baseVal by default
+  FAIL check clone does not copy the animated value
+
+svg/types/scripted/SVGGraphicsElement-padding.svg: OK
+  FAIL getScreenCTM with padding-left and rotation
+  FAIL getScreenCTM with padding-top and rotation
+  FAIL getScreenCTM with padding-right and rotation
+  FAIL getScreenCTM with padding and rotation
+  FAIL getScreenCTM with padding-left, rotation and content-box
+  FAIL getScreenCTM with padding-left, scale
+  FAIL getScreenCTM with border-width and rotation
+
+svg/types/scripted/SVGGraphicsElement.svg: OK
+  FAIL getBBox() returns instance of SVGRect
+  FAIL getCTM() returns instance of SVGMatrix
+  FAIL getScreenCTM() returns instance of SVGMatrix
+
+svg/types/scripted/event-handler-all-document-element-events.svg: OK
+  FAIL oncut: property must be on SVGElement not Element
+  FAIL oncut: the default value must be null
+  FAIL oncut: the content attribute must be compiled into a function as the corresponding property
+  FAIL oncut: the content attribute must execute when an event is dispatched
+  FAIL oncopy: property must be on SVGElement not Element
+  FAIL oncopy: the default value must be null
+  FAIL oncopy: the content attribute must be compiled into a function as the corresponding property
+  FAIL oncopy: the content attribute must execute when an event is dispatched
+  FAIL onpaste: property must be on SVGElement not Element
+  FAIL onpaste: the default value must be null
+  FAIL onpaste: the content attribute must be compiled into a function as the corresponding property
+  FAIL onpaste: the content attribute must execute when an event is dispatched
+  FAIL oncontextmenu: property must be on SVGElement not Element
+  FAIL oncontextmenu: the default value must be null
+  FAIL oncontextmenu: the content attribute must be compiled into a function as the corresponding property
+  FAIL oncontextmenu: the content attribute must execute when an event is dispatched

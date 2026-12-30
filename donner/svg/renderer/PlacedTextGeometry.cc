@@ -11,6 +11,7 @@
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/renderer/DecorationWorkBudget.h"
 #include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/text/TextGlyphCell.h"
 #include "donner/svg/text/TextPathWarp.h"
 
 namespace donner::svg {
@@ -46,19 +47,50 @@ TextDrawGeometry PrepareTextDrawGeometry(Registry& registry,
   TextDrawGeometry geometry;
   if (params.preparedTextDraw) {
     geometry.runs = params.preparedTextDraw->runs;
+    geometry.layoutRefused = params.preparedTextDraw->layoutRefused;
   } else if (params.textRootEntity != entt::null) {
     if (const auto* cached =
             registry.try_get<components::ComputedTextGeometryComponent>(params.textRootEntity)) {
       geometry.runs = cached->runs;
+      geometry.layoutRefused = cached->layoutRefused;
     }
   }
   if (geometry.runs.empty() && !params.preparedTextDraw) {
-    geometry.runs = textEngine.layout(text, ToTextLayoutParams(params));
+    geometry.runs = textEngine.layout(text, ToTextLayoutParams(params), &geometry.layoutRefused);
   }
   geometry.elementBounds = params.preparedTextDraw ? params.preparedTextDraw->elementBounds
                                                    : ComputeTextBounds(textEngine, geometry.runs);
   ClearUnpaintedSpanGlyphs(text, params.spanEffectOwner, geometry.runs);
   return geometry;
+}
+
+namespace {
+
+/// Whether \p span has the font size zero, so that nothing of it is drawn. A size that is not
+/// resolved yet can be larger.
+bool HasFontSizeZero(const components::ComputedTextComponent::TextSpan& span) {
+  return span.hasResolvedFontSize && !span.fontSize.hasMathExpr() && span.fontSize.value <= 0.0;
+}
+
+/// Whether \p span could leave a mark if its text were laid out.
+bool SpanCanLeaveMark(const components::ComputedTextComponent::TextSpan& span) {
+  return span.end > span.start && !HasFontSizeZero(span) && !span.hidden && !span.textPathFailed &&
+         span.visibility == Visibility::Visible && span.opacity > 0.0;
+}
+
+}  // namespace
+
+void RecordRefusedText(RendererInterface& renderer, const TextDrawGeometry& geometry,
+                       const components::ComputedTextComponent& text, Entity spanEffectOwner) {
+  for (std::size_t i = 0; i < text.spans.size(); ++i) {
+    const bool refused =
+        geometry.layoutRefused || (i < geometry.runs.size() && geometry.runs[i].refused);
+    if (refused && text.spans[i].effectOwner == spanEffectOwner &&
+        SpanCanLeaveMark(text.spans[i])) {
+      renderer.recordLostContent();
+      return;
+    }
+  }
 }
 
 Path TransformPath(const Path& path, const Transform2d& destinationFromSource) {
@@ -282,17 +314,6 @@ void ClearUnpaintedSpanGlyphs(const components::ComputedTextComponent& text,
   }
 }
 
-std::optional<Box2d> TextGlyphCellBounds(const TextRun& run, const TextGlyph& glyph, double emTop,
-                                         double emBottom) {
-  if (!run.stretchedTextPath || !glyph.textPathOrigin) {
-    const double geometricScaleY = glyph.stretchScaleY;
-    return Box2d::FromXYWH(glyph.xPosition, glyph.yPosition - emTop * geometricScaleY,
-                           glyph.xAdvance, (emTop + emBottom) * geometricScaleY);
-  }
-  const Path warpedCell = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
-  return warpedCell.empty() ? std::nullopt : std::optional(warpedCell.bounds());
-}
-
 Box2d ComputeTextBounds(const TextEngine& textEngine, const std::vector<TextRun>& runs) {
   double minX = std::numeric_limits<double>::max();
   double minY = std::numeric_limits<double>::max();
@@ -304,12 +325,10 @@ Box2d ComputeTextBounds(const TextEngine& textEngine, const std::vector<TextRun>
 
     const float runFontSizePx = run.usedFontSizePx;
 
-    // Em-box vertical extent from font v-metrics (ascent above baseline,
-    // |descent| below), not the raw font size.
     const float runScale =
         run.font ? textEngine.scaleForPixelHeight(run.font, runFontSizePx) : 0.0f;
-    double emTop = static_cast<double>(runFontSizePx);  // fallback: full size above baseline
-    double emBottom = 0.0;                              // fallback: baseline
+    double emTop = static_cast<double>(runFontSizePx);
+    double emBottom = 0.0;
     if (run.font && runScale > 0.0f) {
       const FontVMetrics metrics = textEngine.fontVMetrics(run.font);
       emTop = static_cast<double>(metrics.ascent) * runScale;
@@ -320,7 +339,7 @@ Box2d ComputeTextBounds(const TextEngine& textEngine, const std::vector<TextRun>
       if (glyph.glyphIndex == 0) {
         continue;
       }
-      const auto bounds = TextGlyphCellBounds(run, glyph, emTop, emBottom);
+      const auto bounds = PlacedGlyphCellBounds(run, glyph, emTop, emBottom);
       if (!bounds) {
         continue;
       }
@@ -341,6 +360,7 @@ namespace {
 struct DecorationMetrics {
   double ascent = 0;
   double descent = 0;
+  double central = 0;  ///< Height of the line's baseline above the alphabetic baseline.
   double underlinePosition = 0;
   double underlineWidth = 0;
   double strikePosition = 0;
@@ -358,6 +378,10 @@ DecorationMetrics GetDecorationMetrics(const TextRun& run,
   DecorationMetrics result;
   result.ascent = static_cast<double>(metrics.ascent) * scale;
   result.descent = static_cast<double>(metrics.descent) * scale;
+  // INVARIANT: `sideways-*` layout sets glyphs on the alphabetic baseline, not the central one.
+  result.central = isSidewaysWritingMode(run.writingMode) ? 0.0
+                   : metrics.centralBaseline              ? *metrics.centralBaseline * scale
+                                                          : (result.ascent + result.descent) * 0.5;
   if (const auto underline = engine.underlineMetrics(font.font)) {
     result.underlinePosition = -underline->position * emScale;
     result.underlineWidth = underline->thickness * emScale;
@@ -541,12 +565,27 @@ bool AppendStyledDecoration(PathBuilder& builder, TextDecorationStyle style, Tex
   UTILS_UNREACHABLE();
 }
 
+/// Returns the end of the decoration of a glyph of horizontal text, in the x coordinate that the
+/// glyph would have without its rotation: the end of its advance, or the x coordinate of the next
+/// glyph if that is less.
+///
+/// The latter is where the next glyph starts only if both are on one horizontal baseline, as kerned
+/// glyphs are. The band of a glyph that `rotate` or a path turns runs along its turned advance, but
+/// the distance to the next glyph is still measured along x. So it can end too early.
 double DecorationEnd(const TextRun& run, std::size_t index) {
-  const auto& glyph = run.glyphs[index];
-  const auto next =
-      std::find_if(run.glyphs.begin() + index + 1, run.glyphs.end(), DecorationGlyphVisible);
-  return next == run.glyphs.end() ? glyph.xPosition + glyph.xAdvance
-                                  : std::min(glyph.xPosition + glyph.xAdvance, next->xPosition);
+  const double start = run.glyphs[index].xPosition;
+  const double end = start + run.glyphs[index].xAdvance;
+  for (std::size_t next = index + 1; next < run.glyphs.size(); ++next) {
+    const TextGlyph& glyph = run.glyphs[next];
+    // INVARIANT: The place of a new line or text chunk says nothing about the glyph before it.
+    if (glyph.startsLine || glyph.startsTextChunk) {
+      return end;
+    }
+    if (DecorationGlyphVisible(glyph)) {
+      return glyph.xPosition > start ? std::min(end, glyph.xPosition) : end;
+    }
+  }
+  return end;
 }
 
 double DecorationOffset(TextDecoration line, const DecorationMetrics& metrics) {
@@ -683,12 +722,18 @@ void EmitRotatedDecoration(const TextRun& run, const DecorationBand& band,
   }
 }
 
+/// A glyph of a run in visual order.
+struct VisualDecorationGlyph {
+  const TextGlyph* glyph;
+  std::size_t chunk;  //!< Text chunk of the glyph, counted within its run.
+};
+
 /// Orders source-span glyph references after admitting the sort and temporary reference storage.
-std::optional<std::vector<const TextGlyph*>> VisualDecorationGlyphs(const TextRun& run,
-                                                                    std::size_t& remainingWork) {
+std::optional<std::vector<VisualDecorationGlyph>> VisualDecorationGlyphs(
+    const TextRun& run, std::size_t& remainingWork) {
   const bool visual = std::any_of(run.glyphs.begin(), run.glyphs.end(),
                                   [](const auto& glyph) { return glyph.visualOrder.has_value(); });
-  std::vector<const TextGlyph*> result;
+  std::vector<VisualDecorationGlyph> result;
   if (!visual) {
     return result;
   }
@@ -702,18 +747,50 @@ std::optional<std::vector<const TextGlyph*>> VisualDecorationGlyphs(const TextRu
     return std::nullopt;
   }
   result.reserve(count);
+  std::size_t chunk = 0;
   for (const auto& glyph : run.glyphs) {
-    result.push_back(&glyph);
+    chunk += glyph.startsTextChunk ? 1 : 0;
+    result.push_back({&glyph, chunk});
   }
-  std::stable_sort(result.begin(), result.end(), [](const TextGlyph* a, const TextGlyph* b) {
-    return a->visualOrder.value_or(std::numeric_limits<uint32_t>::max()) <
-           b->visualOrder.value_or(std::numeric_limits<uint32_t>::max());
+  std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
+    return a.glyph->visualOrder.value_or(std::numeric_limits<uint32_t>::max()) <
+           b.glyph->visualOrder.value_or(std::numeric_limits<uint32_t>::max());
   });
   return result;
 }
 
+/// Calls `visit(glyph, chunk)` for each glyph of \p run, with the text chunk of the glyph counted
+/// within the run.
+///
+/// @param run Run to visit.
+/// @param visual Glyphs of the run in visual order, or nothing to visit them in storage order.
+/// @param visit Function to call.
+template <typename Fn>
+void ForEachDecorationGlyph(const TextRun& run, std::span<const VisualDecorationGlyph> visual,
+                            const Fn& visit) {
+  if (!visual.empty()) {
+    for (const VisualDecorationGlyph& item : visual) {
+      visit(*item.glyph, item.chunk);
+    }
+    return;
+  }
+  // INVARIANT: The first glyph of a chunk can be one that has no decoration, so every glyph counts.
+  std::size_t chunk = 0;
+  for (const TextGlyph& glyph : run.glyphs) {
+    chunk += glyph.startsTextChunk ? 1 : 0;
+    visit(glyph, chunk);
+  }
+}
+
+/// Widest gap between two text chunks that a decoration crosses, in font sizes. It is twice a usual
+/// word space, so tracked letters and justified words stay on one line but table columns do not.
+constexpr double kMaximumDecorationGapEm = 0.5;
+
 struct StraightDecorationSegment {
+  double maximumChunkGap = 0;  //!< Widest gap to another text chunk that a segment crosses.
   std::optional<uint32_t> previousOrder;
+  std::size_t chunk = 0;      //!< Text chunk of the last glyph of the segment.
+  std::size_t nextChunk = 0;  //!< Text chunk of the next glyph.
   bool active = false;
   double left = 0;
   double right = 0;
@@ -728,6 +805,12 @@ struct StraightDecorationSegment {
     active = false;
   }
 
+  /// Whether a glyph from \p start to \p end is in another text chunk with a wide gap before it.
+  /// The gap can be on either side, because right-to-left chunks follow each other to the left.
+  bool leavesChunk(double start, double end) const {
+    return nextChunk != chunk && std::max(start - right, left - end) > maximumChunkGap;
+  }
+
   bool consecutive(const TextGlyph& glyph) const {
     return previousOrder && glyph.visualOrder &&
            *previousOrder < std::numeric_limits<uint32_t>::max() &&
@@ -736,20 +819,27 @@ struct StraightDecorationSegment {
 
   template <typename Fn>
   void add(const TextGlyph& glyph, const Fn& segment) {
-    if (active &&
-        (std::abs(glyph.yPosition - baseline) >= 1e-6 || glyph.rotateDegrees != rotation)) {
+    add(glyph, glyph.xPosition + glyph.xAdvance, segment);
+  }
+
+  /// Extends the segment over \p glyph up to \p end, or starts another one.
+  template <typename Fn>
+  void add(const TextGlyph& glyph, double end, const Fn& segment) {
+    if (active && (std::abs(glyph.yPosition - baseline) >= 1e-6 ||
+                   glyph.rotateDegrees != rotation || leavesChunk(glyph.xPosition, end))) {
       flush(segment);
     }
+    chunk = nextChunk;
     if (!active) {
       left = glyph.xPosition;
-      right = glyph.xPosition + glyph.xAdvance;
+      right = end;
       baseline = glyph.yPosition;
       rotation = glyph.rotateDegrees;
       active = true;
       return;
     }
     left = std::min(left, glyph.xPosition);
-    right = std::max(right, glyph.xPosition + glyph.xAdvance);
+    right = std::max(right, end);
   }
 
   template <typename Fn>
@@ -765,7 +855,10 @@ struct StraightDecorationSegment {
 };
 
 /// Resolve decoration extents in a horizontal frame whose quarter turn restores vertical layout.
-TextGlyph VerticalDecorationGlyph(const TextGlyph& glyph, double central) {
+TextGlyph VerticalDecorationGlyph(WritingMode mode, TextGlyph glyph, double central) {
+  if (mode == WritingMode::SidewaysLr) {
+    TurnGlyphHalfway(glyph, 180.0);
+  }
   TextGlyph result = glyph;
   result.xPosition =
       glyph.yPosition - glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
@@ -777,14 +870,16 @@ TextGlyph VerticalDecorationGlyph(const TextGlyph& glyph, double central) {
 }
 
 template <typename SegmentFn>
-void ForEachVerticalSegment(const TextRun& run, std::span<const TextGlyph* const> visual,
+void ForEachVerticalSegment(const TextRun& run, std::span<const VisualDecorationGlyph> visual,
                             double central, const SegmentFn& segment) {
-  StraightDecorationSegment current;
+  StraightDecorationSegment current{.maximumChunkGap =
+                                        kMaximumDecorationGapEm * run.usedFontSizePx};
   const auto withRotation = [&](double left, double baseline, double right) {
     segment(left, baseline, right, current.rotation);
   };
-  const auto add = [&](const TextGlyph& source) {
-    const TextGlyph glyph = VerticalDecorationGlyph(source, central);
+  ForEachDecorationGlyph(run, visual, [&](const TextGlyph& source, std::size_t chunk) {
+    current.nextChunk = chunk;
+    const TextGlyph glyph = VerticalDecorationGlyph(run.writingMode, source, central);
     if (!visual.empty()) {
       current.advance(glyph, withRotation);
     } else if (DecorationGlyphVisible(glyph)) {
@@ -793,33 +888,28 @@ void ForEachVerticalSegment(const TextRun& run, std::span<const TextGlyph* const
     if (DecorationGlyphVisible(glyph) && glyph.rotateDegrees != 0) {
       current.flush(withRotation);
     }
-  };
-  if (visual.empty()) {
-    for (const auto& glyph : run.glyphs) {
-      add(glyph);
-    }
-  } else {
-    for (const auto* glyph : visual) {
-      add(*glyph);
-    }
-  }
+  });
   current.flush(withRotation);
 }
 
-Transform2d VerticalLocalFromBand(double left, double baseline, double rotation) {
+/// Maps a decoration segment laid along x to vertical text. Segments of `sideways-lr` runs are
+/// measured a half turn from their final position, like the `sideways-rl` layout.
+Transform2d VerticalLocalFromBand(WritingMode mode, double left, double baseline, double rotation) {
   Transform2d localFromHorizontal;
   localFromHorizontal.data[0] = 0;
   localFromHorizontal.data[1] = 1;
   localFromHorizontal.data[2] = -1;
   localFromHorizontal.data[3] = 0;
+  const double turn = mode == WritingMode::SidewaysLr ? -1.0 : 1.0;
   return Transform2d::Rotate(rotation * MathConstants<double>::kDegToRad) *
-         Transform2d::Translate(left, baseline) * localFromHorizontal;
+         Transform2d::Translate(left, baseline) * localFromHorizontal *
+         Transform2d::Scale(turn, turn);
 }
 
-void EmitVerticalSegment(const DecorationBand& band, double left, double baseline, double right,
-                         double rotation, const Transform2d& deviceFromLocal,
+void EmitVerticalSegment(const DecorationBand& band, WritingMode mode, double left, double baseline,
+                         double right, double rotation, const Transform2d& deviceFromLocal,
                          const std::function<void(const Path&)>& emit) {
-  const Transform2d localFromBand = VerticalLocalFromBand(left, baseline, rotation);
+  const Transform2d localFromBand = VerticalLocalFromBand(mode, left, baseline, rotation);
   const auto [top, width] = ResolveDecorationBand(band, localFromBand * deviceFromLocal);
   const double length = right - left;
   const std::size_t points = StyledDecorationPoints(band.style, length, width);
@@ -848,7 +938,8 @@ void EmitVerticalDecoration(const TextRun& run, const DecorationBand& band, doub
   detail::DecorationWorkBudget<std::size_t> budget(remainingWork);
   ForEachVerticalSegment(
       run, *visual, central, [&](double left, double baseline, double right, double rotation) {
-        const Transform2d localFromBand = VerticalLocalFromBand(left, baseline, rotation);
+        const Transform2d localFromBand =
+            VerticalLocalFromBand(run.writingMode, left, baseline, rotation);
         const auto [top, width] = ResolveDecorationBand(band, localFromBand * deviceFromLocal);
         (void)top;
         budget.add(StyledDecorationPoints(band.style, right - left, width));
@@ -857,53 +948,35 @@ void EmitVerticalDecoration(const TextRun& run, const DecorationBand& band, doub
   if (budget.exceeded() || budget.points() == 0) {
     return;
   }
-  ForEachVerticalSegment(
-      run, *visual, central, [&](double left, double baseline, double right, double rotation) {
-        EmitVerticalSegment(band, left, baseline, right, rotation, deviceFromLocal, emit);
-      });
+  ForEachVerticalSegment(run, *visual, central,
+                         [&](double left, double baseline, double right, double rotation) {
+                           EmitVerticalSegment(band, run.writingMode, left, baseline, right,
+                                               rotation, deviceFromLocal, emit);
+                         });
 }
 
-/// Global visual adjacency proves that a source span's segment contains no other span's glyphs.
-/// Zero-advance marks participate in adjacency without changing the typographic band extent.
+/// Calls `segment(left, baseline, right)` for each straight decoration segment of a run: one for
+/// each group of successive glyphs on a baseline. So each wrapped line has its own, and so have
+/// text chunks with a wide gap between them.
+///
+/// \p visual holds the glyphs in visual order if the run has bidirectional text, or else nothing.
+/// Then a segment also ends where another span's glyphs come between, which the global visual order
+/// shows. Marks without an advance count in that order but do not change the segment.
 template <typename SegmentFn>
-void ForEachVisualStraightSegment(std::span<const TextGlyph* const> glyphs,
-                                  const SegmentFn& segment) {
-  StraightDecorationSegment current;
-  for (const auto* glyph : glyphs) {
-    current.advance(*glyph, segment);
-  }
-  current.flush(segment);
-}
-
-/// Call `segment(left, baseline, right)` for each straight decoration segment of a run: one span
-/// from the first to the last rendered glyph when they share a baseline, else one per glyph.
-template <typename SegmentFn>
-void ForEachStraightSegment(const TextRun& run, std::span<const TextGlyph* const> visual,
+void ForEachStraightSegment(const TextRun& run, std::span<const VisualDecorationGlyph> visual,
                             const SegmentFn& segment) {
-  if (!visual.empty()) {
-    ForEachVisualStraightSegment(visual, segment);
-    return;
-  }
-  const auto first = std::find_if(run.glyphs.begin(), run.glyphs.end(), DecorationGlyphVisible);
-  const auto last = std::find_if(run.glyphs.rbegin(), run.glyphs.rend(), DecorationGlyphVisible);
-  if (first == run.glyphs.end() || last == run.glyphs.rend()) {
-    return;
-  }
-  const bool sameBaseline =
-      std::all_of(run.glyphs.begin(), run.glyphs.end(), [&](const auto& glyph) {
-        return !DecorationGlyphVisible(glyph) ||
-               std::abs(glyph.yPosition - first->yPosition) < 1e-6;
-      });
-  if (sameBaseline) {
-    segment(first->xPosition, first->yPosition, last->xPosition + last->xAdvance);
-    return;
-  }
-  for (std::size_t index = 0; index < run.glyphs.size(); ++index) {
-    const auto& glyph = run.glyphs[index];
-    if (DecorationGlyphVisible(glyph)) {
-      segment(glyph.xPosition, glyph.yPosition, DecorationEnd(run, index));
+  StraightDecorationSegment current{.maximumChunkGap =
+                                        kMaximumDecorationGapEm * run.usedFontSizePx};
+  ForEachDecorationGlyph(run, visual, [&](const TextGlyph& glyph, std::size_t chunk) {
+    current.nextChunk = chunk;
+    if (!visual.empty()) {
+      current.advance(glyph, segment);
+    } else if (DecorationGlyphVisible(glyph)) {
+      const auto index = static_cast<std::size_t>(&glyph - run.glyphs.data());
+      current.add(glyph, DecorationEnd(run, index), segment);
     }
-  }
+  });
+  current.flush(segment);
 }
 
 void EmitStraightDecoration(const TextRun& run, const DecorationBand& band, double top,
@@ -947,8 +1020,8 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
   if (lineCount == 0) {
     return;
   }
-  // Charge 4 work units per glyph and emitted line, so the beneath and above passes together
-  // charge an origin once for each of its lines.
+  // INVARIANT: Each glyph costs 4 work units for each emitted line, so the passes beneath and above
+  // the text together charge an origin once for each of its lines.
   if (run.glyphs.size() > remainingWork / (4 * lineCount)) {
     remainingWork = 0;
     return;
@@ -969,11 +1042,11 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
         line,        origin.style, origin.lines,           origin.thickness,
         originCount, automatic,    metrics.underlineWidth, DecorationOffset(line, metrics)};
     if (isVertical(run.writingMode)) {
-      const double central = (metrics.ascent + metrics.descent) * 0.5;
       if (run.onPath) {
-        EmitVerticalPathDecoration(run, band, central, deviceFromLocal, remainingWork, emit);
+        EmitVerticalPathDecoration(run, band, metrics.central, deviceFromLocal, remainingWork,
+                                   emit);
       } else {
-        EmitVerticalDecoration(run, band, central, deviceFromLocal, remainingWork, emit);
+        EmitVerticalDecoration(run, band, metrics.central, deviceFromLocal, remainingWork, emit);
       }
     } else if (rotated) {
       EmitRotatedDecoration(run, band, deviceFromLocal, remainingWork, emit);

@@ -81,6 +81,8 @@ struct AnimationValueContext {
   bool* usedFallbackFontMetrics = nullptr;
   Lengthd::Extent extent = Lengthd::Extent::Mixed;   ///< Percentage reference axis.
   css::RGBA currentColor = css::RGBA::RGB(0, 0, 0);  ///< Resolved currentColor.
+  /// Used color scheme of the target, which selects the values of system colors.
+  css::ColorScheme colorScheme = css::ColorScheme::Light;
 };
 
 /// Parse a finite length list within the animation numeric-value limit. It is split like the CSS

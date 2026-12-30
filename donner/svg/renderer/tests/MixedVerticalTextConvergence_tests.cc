@@ -512,23 +512,19 @@ TEST_F(MixedVerticalTextConvergence, AmiriPrimaryKeepsJoinedArabicInRotatedSourc
   const auto records = arabicRecords(actual, {{"#text", -8}});
   EXPECT_THAT(records, testing::Pointwise(VerticalRunRecordNear(), expectedArabicRecords()));
   const auto text = actual.querySelector("#text")->cast<SVGTextElement>();
-  const auto metrics = backend_.fontVMetrics(amiriFont_);
-  const double central =
-      (metrics.ascent + metrics.descent) * 0.5 * backend_.scaleForEmToPixels(amiriFont_, 20);
+  // The characters start and end on the central baseline, which goes through the text position.
   double pen = 30 + cjkAdvance_;
   for (const auto& glyph : shape(" Hi! ").glyphs) {
     pen += glyph.xAdvance;
   }
   for (const auto& glyph : joined_.glyphs) {
     const size_t character = 6 + glyph.cluster / 2;
-    const Vector2d origin(160 - central - glyph.yOffset, pen + glyph.xOffset);
-    EXPECT_THAT(
-        text.getStartPositionOfChar(character),
-        ::testing::Optional(Vector2Eq(testing::DoubleNear(origin.x, 1e-6),
-                                      testing::DoubleNear(origin.y + glyph.xAdvance, 1e-6))));
+    EXPECT_THAT(text.getStartPositionOfChar(character),
+                ::testing::Optional(Vector2Eq(testing::DoubleNear(160, 1e-6),
+                                              testing::DoubleNear(pen + glyph.xAdvance, 1e-6))));
     EXPECT_THAT(text.getEndPositionOfChar(character),
-                ::testing::Optional(Vector2Eq(testing::DoubleNear(origin.x, 1e-6),
-                                              testing::DoubleNear(origin.y, 1e-6))));
+                ::testing::Optional(
+                    Vector2Eq(testing::DoubleNear(160, 1e-6), testing::DoubleNear(pen, 1e-6))));
     pen += glyph.xAdvance;
   }
 }
@@ -887,18 +883,22 @@ TEST(MixedVerticalDecoration, MultiAdvanceClusterRetainsPreviousGlyphMarkPivot) 
       Vector2Eq(testing::DoubleNear(expected.x, 1e-6), testing::DoubleNear(expected.y, 1e-6)));
 }
 
-TEST_F(MixedVerticalTextConvergence, VerticalLengthOwnerRetainsItsExistingLayoutProfile) {
-  auto supported = document(kArabic);
-  ASSERT_THAT(TextGeometry(supported), testing::NotNull());
-  EXPECT_THAT(supported.registry().ctx().get<TextEngine>().bidiRunCandidatesForTesting(),
-              testing::Gt(0));
+TEST_F(MixedVerticalTextConvergence, VerticalLengthOwnerIsReordered) {
   auto owned = document("<tspan textLength='60' lengthAdjust='spacingAndGlyphs'>اليابان</tspan>");
   const auto* geometry = TextGeometry(owned);
   ASSERT_THAT(geometry, testing::NotNull());
-  EXPECT_THAT(owned.querySelector("#text")->cast<SVGTextElement>().getComputedTextLength(),
-              testing::DoubleNear(60, 1e-6));
-  EXPECT_THAT(owned.registry().ctx().get<TextEngine>().bidiRunCandidatesForTesting(),
-              testing::Eq(0));
+  for (const auto& run : geometry->runs) {
+    for (const auto& glyph : run.glyphs) {
+      EXPECT_THAT(glyph.visualOrder, testing::Optional(testing::_));
+    }
+  }
+  const auto text = owned.querySelector("#text")->cast<SVGTextElement>();
+  EXPECT_THAT(text.getComputedTextLength(), testing::DoubleNear(60, 1e-6));
+  const auto first = text.getStartPositionOfChar(0);
+  const auto last = text.getEndPositionOfChar(6);
+  ASSERT_THAT(first, testing::Optional(testing::_));
+  ASSERT_THAT(last, testing::Optional(testing::_));
+  EXPECT_THAT(first->y - last->y, testing::DoubleNear(60, 1e-6)) << "the text runs upward";
 }
 
 TEST_F(MixedVerticalTextConvergence, MixedSidewaysJaKeepsHorizontalKerningAcrossPaintSpans) {
@@ -1030,7 +1030,30 @@ TEST(MixedVerticalDecoration, OrientationContextsPreserveCompleteMarkSelectorAnd
   }
 }
 
-TEST(MixedVerticalDecoration, OrientationContextAdmissionRejectsBeforeShapingAndReleasesCharges) {
+TEST(MixedVerticalDecoration, SidewaysModesShapeBidiTextSideways) {
+  for (const std::string_view mode : {"sideways-rl", "sideways-lr"}) {
+    for (const std::string_view orientation : {"mixed", "upright"}) {
+      SCOPED_TRACE(testing::Message() << mode << ", " << orientation);
+      auto document = instantiateSubtree(
+          "<text id='text' x='80' y='100' font-size='20' writing-mode='" + std::string(mode) +
+              "' text-orientation='" + std::string(orientation) + "'>日本 ب</text>",
+          {}, {200, 200});
+      auto& registry = document.registry();
+      auto& fonts = registry.ctx().emplace<FontManager>(registry);
+      auto backend = std::make_unique<ClusterContextBackend>();
+      const auto* probe = backend.get();
+      registry.ctx().emplace<TextEngine>(fonts, registry, std::move(backend));
+      ASSERT_THAT(AllPositionedGlyphs(document), testing::Not(testing::IsEmpty()));
+      ASSERT_THAT(probe->calls, testing::Not(testing::IsEmpty()));
+      EXPECT_THAT(probe->calls, testing::Each(testing::Field(
+                                    "orientation", &ClusterContextBackend::Call::orientation,
+                                    testing::Eq(TextOrientation::Sideways))));
+    }
+  }
+}
+
+TEST(MixedVerticalDecoration,
+     OrientationContextAdmissionFallsBackToLogicalOrderAndReleasesCharges) {
   for (const bool constrained : {true, false}) {
     SCOPED_TRACE(constrained);
     Registry registry;
@@ -1055,16 +1078,12 @@ TEST(MixedVerticalDecoration, OrientationContextAdmissionRejectsBeforeShapingAnd
     params.viewBox = Box2d::FromXYWH(0, 0, 200, 200);
     params.writingMode = WritingMode::VerticalRl;
     const auto runs = engine.layout(text, params);
-    if (constrained) {
-      EXPECT_THAT(runs, testing::IsEmpty());
-      EXPECT_THAT(probe->calls, testing::IsEmpty());
-      EXPECT_THAT(family->securityStats().rejected, testing::IsTrue());
-    } else {
-      ASSERT_THAT(runs, testing::Not(testing::IsEmpty()));
-      EXPECT_THAT(runs[0].glyphs, testing::Not(testing::IsEmpty()));
-      EXPECT_THAT(probe->calls, testing::Not(testing::IsEmpty()));
-      EXPECT_THAT(family->securityStats().rejected, testing::IsFalse());
-    }
+    ASSERT_THAT(runs, testing::Not(testing::IsEmpty()));
+    ASSERT_THAT(runs[0].glyphs, testing::Not(testing::IsEmpty()));
+    EXPECT_THAT(runs[0].glyphs[0].visualOrder.has_value(), testing::Eq(!constrained));
+    // Only bidi layout shapes with orientation contexts.
+    EXPECT_THAT(probe->calls.empty(), testing::Eq(constrained));
+    EXPECT_THAT(family->securityStats().rejected, testing::IsFalse());
     EXPECT_THAT(family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::Geometry),
                 testing::Eq(0));
   }

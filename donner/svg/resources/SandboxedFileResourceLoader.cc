@@ -1,6 +1,7 @@
 #include "donner/svg/resources/SandboxedFileResourceLoader.h"
 
 #include <cassert>
+#include <cctype>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -23,6 +24,7 @@
 #endif
 
 #include "donner/base/Utf8.h"
+#include "donner/base/encoding/UrlDecode.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 
 namespace donner::svg {
@@ -286,9 +288,56 @@ std::optional<std::filesystem::path> ResolveDocumentDirectory(
   return directory;
 }
 
+bool HasFileScheme(std::string_view url) {
+  constexpr std::string_view kScheme = "file://";
+  if (url.size() < kScheme.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < kScheme.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(url[i])) != kScheme[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::optional<std::variant<std::string, ResourceLoaderError>> DecodeFileUrlPath(
+    std::string_view url) {
+  if (!HasFileScheme(url)) {
+    return std::nullopt;
+  }
+  if (url.size() > SandboxedFileResourceLoader::kMaximumPathBytes || url.size() < 8 ||
+      url[7] != '/') {
+    return ResourceLoaderError::SandboxViolation;
+  }
+  const std::string_view rawPath = url.substr(7);
+  // INVARIANT: FileUrlFromPath percent-encodes '?' and '#', so literal delimiters are rejected.
+  if (rawPath.find_first_of("?#") != std::string_view::npos) {
+    return ResourceLoaderError::SandboxViolation;
+  }
+  const std::vector<uint8_t> decodedBytes = UrlDecode(rawPath);
+  std::string decoded(decodedBytes.begin(), decodedBytes.end());
+#ifdef _WIN32
+  if (decoded.size() >= 4 && decoded[0] == '/' &&
+      std::isalpha(static_cast<unsigned char>(decoded[1])) && decoded[2] == ':' &&
+      decoded[3] == '/') {
+    decoded.erase(decoded.begin());
+  }
+#endif
+  return decoded;
+}
+
 std::variant<std::filesystem::path, ResourceLoaderError> ResolveSandboxedPath(
     const std::filesystem::path& root, const std::filesystem::path& documentPath,
     std::string_view url) {
+  std::string decodedStorage;
+  if (auto decoded = DecodeFileUrlPath(url)) {
+    if (const auto* error = std::get_if<ResourceLoaderError>(&*decoded)) {
+      return *error;
+    }
+    decodedStorage = std::move(std::get<std::string>(*decoded));
+    url = decodedStorage;
+  }
   if (!IsBoundedUrlPath(url)) {
     return ResourceLoaderError::SandboxViolation;
   }

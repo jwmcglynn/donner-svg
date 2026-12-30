@@ -60,8 +60,11 @@ Reducing the raw totals is useful, but correctness and classification are the ac
   Obsolete writing-mode values and `glyph-orientation-vertical` receive only compatibility aliasing
   explicitly required by SVG 2 and CSS Writing Modes, not independent legacy behavior.
 - Implementing the at-risk `vector-effect` values `non-scaling-size`, `non-rotation`, or
-  `fixed-position`. They parse as typed values but currently render with `none` behavior; a separate
-  interoperability case is required before implementing their rendering semantics.
+  `fixed-position`. They parse as typed values and are pinned to render identically to `none` by
+  `RendererRegressionTests.VectorEffectAtRiskValuesRenderIdenticallyToNone` in
+  `//donner/svg/renderer/tests:renderer_regression_tests` (default TinySkia, `_text_full`, and
+  `_geode` variants); a separate interoperability case is required before implementing their
+  rendering semantics.
 - Promising exact pixels for advisory rendering hints where the specification intentionally allows
   implementation choice. The selected policies and their testable effects will be documented.
 - Adding unrestricted network access for any resource.
@@ -143,10 +146,13 @@ Reducing the raw totals is useful, but correctness and classification are the ac
         keyword fallback to the cascaded value returned by `cursorAt`.
   - [x] Add CSS `image-set()` cursor candidates, with every option in the value that `cursorAt`
         returns.
-  - [ ] Retain each cursor declaration's base so computed relative URLs become absolute as CSS Basic
-        UI requires.
-  - [ ] Connect `cursorAt` to editor and host resource loading, failure advancement, and platform
-        cursor selection without adding paint commands.
+  - [x] Retain each cursor declaration's base so computed relative URLs become absolute as CSS Basic
+        UI requires (`RebaseCursorDeclarations` in `StylesheetImportLoader.cc` +
+        `DonnerController::cursorAt`).
+  - [x] Add bounded cursor resource loading (`CursorLoader`), `image-set()` option selection,
+        failure advancement, strict 128x128 / 64 KiB decoded-frame caps, and `PlatformCursor`
+        mapping via `DonnerController::resolveCursorAt`.
+  - [ ] Connect `cursorAt` / `resolveCursorAt` to the editor UI without adding paint commands.
   - [ ] Verify every pointer-events value and cursor fallback path with
         `//donner/svg/properties/tests:properties_tests`,
         `//donner/svg/renderer/tests:renderer_driver_tests`, and `//donner/svg/tests:svg_tests`.
@@ -190,8 +196,8 @@ Reducing the raw totals is useful, but correctness and classification are the ac
         `//donner/svg/renderer/tests:renderer_driver_tests`, `:renderer_error_paths_tests`,
         `:filter_graph_executor_tests`, `:renderer_geode_golden_tests`, and `:resvg_test_suite`.
 - [ ] Milestone 9: Complete modern vertical text
-  - [ ] Replace the `codepoint < 0x2E80` vertical-orientation heuristic with Unicode Vertical
-        Orientation data and per-span itemization.
+  - [x] Choose vertical orientation from Unicode Vertical Orientation data, with per-span
+        itemization.
   - [ ] Add typed `text-orientation` and `font-size-adjust` behavior, including fallback-font metric
         adjustment.
   - [x] Preserve the existing normalization of obsolete writing-mode aliases into modern computed
@@ -278,8 +284,8 @@ requires a feature flag to make the next slice possible.
 - The bidi dependency is added only in the slice that calls it from the live paragraph analyzer and
   includes native, Wasm, fuzz, and malformed-input tests. Reverting that slice removes the caller,
   dependency, lock state, and build edges together.
-- Unicode vertical orientation replaces the `codepoint < 0x2E80` branches in both text backends in
-  one slice. The generated table and generator are removed by the same revert.
+- Both text backends read vertical orientation from one generated Unicode table. Reverting that
+  slice removes the table and its generator together.
 - TextPath features land as separate side, spacing, inline-path, shape-reference, and stretch
   slices. Decoration layers land afterward and remove the final backend-local decoration geometry
   callers in the same slice that activates shared geometry.

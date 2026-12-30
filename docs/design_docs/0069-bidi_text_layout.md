@@ -43,29 +43,33 @@ The slice uses cumulative limits for source scalars, paragraphs, visual runs, lo
 traversal and placed glyphs. Resource refusal rejects the entire layout. Decorations use visual
 adjacency to split a span into consecutive segments without bridging another span's glyphs.
 
-Flat `textLength` and visually contiguous nested length owners use the existing adjustment policy,
-including fixed child lengths and the trailing-gap convention. Visual scopes measure the initial
-minimum and maximum typographic cell endpoints. Spacing distributes the target delta between
-groups; authored positions that backtrack can leave the final visual extent different from the
-requested length. Actual visual bounds and logical continuation are recorded separately.
-If an authored parent length target
-contains a resolved child whose visual glyphs form separated islands interleaved with other
-ownership, the text subtree retains its prior layout. This boundary does not exclude flat length
-adjustment or every nested owner. Prior layout is also retained for a managed
-`spacingAndGlyphs` ancestor whose resolved descendant contains a negative authored horizontal
-`dx`, or an authored `x` after that descendant's first addressable source character. This
-conservative predicate includes potential backtracking across paint spans: the additive fixed-child
-scaling profile cannot represent arbitrary overlapping child extents and logical carry. Flat
-negative positioning, spacing parents and ordinary nested scaling remain in the new path.
+Reordered text applies `textLength` to typographic cells in visual order (`VisualTextLength`), from
+children to parents, along the inline axis of any writing mode. The length of an element is the
+distance between the outer edges of its cells. Text on a path takes up the inline axis between the
+flat text before and after it.
 
-Wrapped text, preserved line layout, vertical writing and textPath retain their existing placement.
+- `spacing` adds the same distance after every cell, the last one included, so the text that follows
+  moves too. Authored positions that move backward can leave the final extent different from the
+  requested length.
+- `spacingAndGlyphs` finds the scale that gives the requested length. The outermost cells can
+  change with the scale when cells overlap, so the search follows the length as a function of the
+  scale.
+- The cells of an adjusted child keep their size. Those next to each other keep their distance and
+  count as one unit of the parent. A child that reordering splits around other text has one unit
+  per island, so the parent can move the islands apart.
+- Text at an absolute inline position does not move.
+
+Bidi layout covers one-line, wrapped and multi-line text, vertical writing, text on a path and the
+text beside it.
 
 A second slice adds the typed inherited `direction` and non-inherited `unicode-bidi` properties.
 
-- A horizontal `<text>` element's `direction` sets the explicit level of each of its paragraphs.
+- A `<text>` element's `direction` sets the explicit level of each of its paragraphs. Vertical
+  text whose `text-orientation` is `upright` uses `ltr`.
 - `start` and `end` anchors name logical edges, so a chunk whose first span is `rtl` anchors at
-  its right edge on a horizontal line. This applies to all horizontal text that is not on a path,
-  including wrapped and preserved-line text, which still keep left-to-right visual order.
+  its right edge on a horizontal line, at its lower edge on a downward vertical line, and toward
+  the path start on a path. Every wrapped or preserved line anchors this way on its own, and
+  `text-indent` moves the first line away from that edge.
 - The `<text>` element's own `bidi-override` or `isolate-override` gives every character the
   paragraph level, split into script runs so each shapes with its own script.
 - A right-to-left chunk's pen runs leftward from its origin, so the current text position after
@@ -105,10 +109,9 @@ A third slice injects controls for inline elements and adds `plaintext`.
 
 Known gaps:
 
-- Right-to-left vertical text and textPath, direction-aware `dx` and `textLength` carry, and visual
-  caret movement remain separate work. Vertical lines ignore `direction` and `unicode-bidi`, and
-  `plaintext` applies only to text laid out through the paragraph plan (not wrapped, preserved-line
-  or textPath text). The simple tier gains ordering and mirroring, not Arabic joining.
+- Direction-aware `dx` and `textLength` carry, and visual caret movement remain separate work.
+  An emergency break never splits an optional ligature in bidi text. The simple tier gains ordering
+  and mirroring, not Arabic joining.
 
 The three normal mixed-script resvg cases are the initial convergence target; these slices do not
 complete the full design or tracking issue. Existing package and module limits remain unchanged
@@ -151,7 +154,7 @@ and must be checked on the actual configured products.
   `text/direction/rtl-with-vertical-writing-mode` row is classified as undefined behavior.
 - Arabic joining or other complex shaping in the simple text tier.
 - `selectSubString`, which remains a stub.
-- New line breaking. `inline-size` wrapping keeps its current break opportunities.
+- New line break opportunities. Reordering follows the lines that wrapping chooses.
 - A self-maintained Unicode property table or UAX #9 implementation.
 
 ## Next Steps
@@ -281,10 +284,12 @@ belongs to a later milestone (1b, 1c, or 2).
         caret from character edges instead of summed logical widths.
   - [ ] Build selection highlights from visually consecutive character cells.
 - [ ] Milestone 5: Vertical, textPath, and wrapped-line interplay (medium, about 600 lines)
-  - [ ] Treat `text-orientation: upright` boxes as strong left-to-right for bidi.
-  - [ ] Order right-to-left runs against the vertical inline axis.
-  - [ ] Analyze `inline-size` text as one paragraph and reorder each wrapped line.
-  - [ ] Verify textPath chunks and anchoring with direction.
+  - [x] Treat `text-orientation: upright` boxes as strong left-to-right for bidi.
+  - [x] Order right-to-left runs against the vertical inline axis.
+  - [x] Analyze `inline-size` text as one paragraph and reorder each wrapped line.
+  - [x] Verify textPath chunks and anchoring with direction.
+  - [x] Reorder vertical text, text beside a textPath, and interleaved or overlapping nested
+        elements that have a `textLength` owner.
   - [x] Render `text/writing-mode/mixed-languages-with-tb-and-underline` without a comparison as
         undefined behavior: CSS Text Decoration 3 leaves underline position and thickness to the
         user agent. `MixedVerticalTextConvergence_tests.cc` covers joined mixed-script
@@ -477,7 +482,7 @@ flowchart TD
 | Unit              | Boundary                                                      | Owner           |
 | ----------------- | ------------------------------------------------------------- | --------------- |
 | Anchored chunk    | Absolute `x` or `y`, `textPath` start, wrapped line start     | `TextEngine`    |
-| Bidi paragraph    | Anchored chunk, except that wrapped lines share one paragraph | `BidiParagraph` |
+| Bidi paragraph    | Anchored chunk or preserved line; wrapped lines share one     | `BidiParagraph` |
 | Line              | The chunk, or one wrapped line under `inline-size`            | `BidiParagraph` |
 | Level run         | Maximal logical range at one resolved level                   | `BidiParagraph` |
 | Shaping item      | Level run split at span boundaries, then at fallback faces    | `ChunkShaper`   |
@@ -492,8 +497,9 @@ element's direction, which is this design's base level; and per-chunk anchoring 
 when one chunk's glyphs cannot interleave with another's. A paragraph can span several spans, so it
 is built across spans, which is new: today each span is shaped alone.
 
-**Paragraph boundaries** are therefore absolute `x` or `y` values and `textPath` starts; wrapped
-line starts are line boundaries inside one paragraph.
+**Paragraph boundaries** are therefore absolute `x` or `y` values, `textPath` starts, U+0085,
+U+2029 and preserved line feeds. Wrapped line starts and U+2028 are line boundaries inside one
+paragraph.
 
 **Current text position.** The layout uses one positioning model, the SVG 2 and Blink pipeline.
 The pen pass produces shift-free CSS positions, and a chunk without an absolute `x` (for example
@@ -757,10 +763,8 @@ the spacing rule explicitly against `text/letter-spacing/non-ASCII-character` (`
 `text/text-anchor/end-with-letter-spacing` (`end`), both compared today. The scan is a guide, not
 evidence; the run under both rules is.
 
-Within a `textPath`, anchoring is scoped to the path's characters, as in Blink. Wrapped
-`inline-size` text skips anchoring and `textLength` today (`applyFinalAdjustments` returns early);
-Milestone 1b leaves that path alone, and Milestone 5 only starts each wrapped line at its start edge
-in the paragraph direction.
+Within a `textPath`, anchoring is scoped to the path's characters, as in Blink. Text on several lines
+skips `textLength`, and each of its lines anchors at the position where the first line starts.
 
 ### Run and decoration geometry
 
@@ -832,15 +836,19 @@ Milestone 2.
   without a comparison because its underline placement is user-agent defined.
 - `text-orientation: upright` boxes are treated as strong left-to-right, per box, following CSS
   rather than current browsers.
-- `direction: rtl` in a vertical mode follows CSS: inline base direction bottom to top, which only
-  changes anchoring. SVG WG [issue 618](https://github.com/w3c/svgwg/issues/618) leaves it open, the
+- `direction: rtl` in a vertical mode follows CSS: the inline base direction is bottom to top, which
+  changes anchoring and the order of runs. SVG WG [issue 618](https://github.com/w3c/svgwg/issues/618) leaves it open, the
   resvg row's title marks it undefined behavior, and `results.csv` records every renderer as
   unknown. The row is therefore classified `UndefinedBehavior`.
 - A `textPath` starts a chunk, so it is its own paragraph. Glyphs are reordered in pen space before
   path placement, and anchoring with direction shifts the chunk along the path.
-- Under `inline-size`, the whole `<text>` is one paragraph, lines are broken in logical order as
-  today, each line gets L1 and L2 separately, and each line starts at its start edge in the
-  paragraph direction. Wrapped text keeps skipping `text-anchor` and `textLength`, as today.
+- Under `inline-size`, the whole `<text>` is one paragraph unless it contains U+0085, U+2029 or a
+  preserved line feed. Lines are broken in logical order over the shaped clusters, each line gets L1
+  and L2 separately, and each line anchors at its start edge in the paragraph direction. Wrapped text
+  skips `textLength`.
+- A break never reshapes bidi text, so joining forms continue across it. An emergency break stays
+  outside lam-alef sequences for which the font has a required ligature.
+- A preserved tab is a segment separator, and its stops count from the start edge of the line.
 
 ### Performance
 
@@ -881,11 +889,17 @@ All text, control characters, nesting, and property values are untrusted.
   text subtree to 1,000,000 code points, 65,536 visual runs, and 1,000,000 placed glyphs. Injected
   controls count against the code point budget; fast-path lines count as one run each. The explicit
   depth limit is UAX #9's 125; deeper nesting is resolved by the algorithm's overflow counters,
-  never by recursion. Exceeding a budget returns the existing text-preparation resource error.
+  never by recursion. Text of more than 1,000,000 code points is not drawn, whatever its direction,
+  because its glyphs are not charged against the document budget. Text that exceeds another budget
+  is laid out again without reordering: it keeps its lines and positions, but its characters stay in
+  logical order.
 - **Decoding.** One decoder (`decodeUtf8`) feeds both analysis and layout. Malformed sequences
   become U+FFFD at the same logical index in both.
 - **Allocation.** SheenBidi allocates linear storage per paragraph; budget preflight bounds the
-  input before any SheenBidi call.
+  input before any SheenBidi call. The storage that only bidi layout needs is charged against the
+  document geometry budget and capped at 64 MiB for one text element, which is enough for about
+  80,000 characters. A refusal keeps the text in logical order and leaves the other text of the
+  document alone.
 - **Fuzzing.** `//donner/svg/text:bidi_paragraph_fuzzer` feeds arbitrary code points, random control
   injection trees, random line splits, and random base directions to `BidiParagraph`, and asserts
   that levels are at most 126, that each line's runs are a permutation of the line, and that every
@@ -1099,9 +1113,7 @@ property, and conformance data together.
 
 ## Open Questions
 
-1. **Interleaved length owners.** Define parent adjustment when a fixed child occupies visually
-   separated islands. The first slice preserves prior layout for this narrow case.
-2. **Future property costs.** Measure typed `direction` and `unicode-bidi` on actual editor and
+1. **Future property costs.** Measure typed `direction` and `unicode-bidi` on actual editor and
    standalone products before selecting their implementation. Historical probe headroom is not a
    current size allowance, and existing ceilings remain unchanged.
 

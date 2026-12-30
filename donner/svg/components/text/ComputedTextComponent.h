@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <bitset>
-#include <entt/entity/entity.hpp>  // entt::entity, entt::null
+#include <entt/entity/entity.hpp>
 #include <memory>
 #include <optional>
 #include <span>
@@ -20,6 +20,7 @@
 #include "donner/css/Color.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/text/TextPathComponent.h"
+#include "donner/svg/core/BaselineShift.h"
 #include "donner/svg/core/DominantBaseline.h"
 #include "donner/svg/core/FontKerning.h"
 #include "donner/svg/core/FontStretch.h"
@@ -382,17 +383,27 @@ struct ComputedTextComponent {
       fontFamilies = std::make_shared<const SmallVector<RcString, 1>>(std::move(families));
     }
 
-    /// Indicates whether baseline-shift was set via the `sub` or `super` keywords,
-    /// which should be resolved from font OS/2 metrics at layout time.
-    enum class BaselineShiftKeyword : uint8_t { Length, Sub, Super };
+    /// Indicates whether baseline-shift was set via a keyword (`sub`, `super`, `top`, `center`,
+    /// `bottom`) or an explicit length/percentage.
+    using BaselineShiftKeyword = donner::svg::BaselineShiftKeyword;
 
     /// CSS `baseline-shift` value for this span. For `Length` keyword, this is the explicit
     /// shift value. For `Sub`/`Super`, this is a fallback em-based value; layout engines
     /// should prefer font OS/2 metrics when available.
     Lengthd baselineShift;
 
-    /// Whether baseline-shift was `sub`, `super`, or an explicit length/percentage.
+    /// Whether baseline-shift was a keyword or an explicit length/percentage.
     BaselineShiftKeyword baselineShiftKeyword = BaselineShiftKeyword::Length;
+    /// Element whose style supplies \ref baselineShift; null until resolved.
+    entt::entity baselineShiftElement = entt::null;
+    /// A box of \ref baselineShiftElement that can declare a `baseline-shift`.
+    enum class BaselineShiftBox : uint8_t {
+      Element,      ///< The element's own box.
+      FirstLine,    ///< Its `::first-line` pseudo-element.
+      FirstLetter,  ///< Its `::first-letter` pseudo-element.
+    };
+    /// Box that declares \ref baselineShift.
+    BaselineShiftBox baselineShiftBox = BaselineShiftBox::Element;
 
     /// Unresolved baseline-shift values from ancestor tspan elements. Each entry is the ancestor's
     /// (baseline-shift keyword, baseline-shift Lengthd, font metrics). Layout engines
@@ -402,9 +413,14 @@ struct ComputedTextComponent {
       BaselineShiftKeyword keyword;
       Lengthd shift;
       std::shared_ptr<const FontMetrics> fontMetrics;
+      /// Element that declares this shift.
+      entt::entity element = entt::null;
     };
     /// Ordered stack of baseline shifts contributed by ancestor text spans.
     SmallVector<AncestorShift, 2> ancestorBaselineShifts;
+
+    /// Used `line-height` of this span's element in pixels, or unset for `normal`.
+    std::optional<double> lineHeightPx;
 
     /// Effective baseline alignment for this span: the CSS `alignment-baseline` value when not
     /// Auto, otherwise the span's resolved (inherited) `dominant-baseline`. Auto means the
@@ -439,6 +455,8 @@ struct ComputedTextComponent {
 
     /// All originating decoration declarations affecting this span, outermost first.
     std::shared_ptr<const TextDecorationData> decorations;
+    /// Whether \ref decorations lacks some because of a limit.
+    bool lostDecorations = false;
 
     /// Per-span text-anchor value. Used for per-chunk text-anchor adjustment:
     /// each text chunk uses the text-anchor of its first rendered character's element.
@@ -526,6 +544,11 @@ struct ComputedTextComponent {
   /// True when some span holds a \ref TextSpan::fillPatternSlot or \ref
   /// TextSpan::strokePatternSlot, so a draw that stages no span pattern has to clear them.
   bool spanPatternSlotsAssigned = false;
+  /// Baseline alignment of the text root's own content. Resolved only when some span has a
+  /// line-relative `baseline-shift`, which measures the root's box on each line.
+  DominantBaseline rootAlignmentBaseline = DominantBaseline::Auto;
+  /// `font-size-adjust` of the text root, resolved together with \ref rootAlignmentBaseline.
+  std::optional<double> rootFontSizeAdjust;
   /// One occurrence-resolved font size per authored text owner.
   std::unordered_map<entt::entity, Lengthd> textLengthOwnerFontSizes;
   /// Metrics of each authored textLength declaration owner, shared with spans of the same style.
