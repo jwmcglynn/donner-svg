@@ -1309,6 +1309,9 @@ private:
   void cancelSampleThumbnailGeneration();
   void requestFontPreviews(const std::vector<std::string>& families);
   void advanceFontPreviewGeneration();
+  /// Whether the user is doing something on the canvas that a font preview could delay. Queued
+  /// previews then stay queued.
+  [[nodiscard]] bool fontPreviewsHeldByInput() const;
   [[nodiscard]] Vector2i sampleThumbnailDimensions(std::size_t index) const;
   [[nodiscard]] SamplePickerThumbnail sampleThumbnailForCard(std::size_t index);
   [[nodiscard]] SamplePickerThumbnail sampleThumbnailForCard(std::size_t index,

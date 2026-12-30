@@ -1991,6 +1991,10 @@ void EditorShell::handleFontPreviewResult(SampleThumbnailRenderResult result, bo
     std::erase(fontPreviewOrder_, family);
     fontPreviewOrder_.push_back(family);
     trimFontPreviewMemory();
+  } else if (!fontPreviewBitmaps_.contains(family)) {
+    // INVARIANT: An interrupted preview stays queued. The font field queues each family only once
+    // per document.
+    pendingFontPreviews_.push_front(family);
   }
 }
 
@@ -2374,6 +2378,10 @@ void EditorShell::requestFontPreviews(const std::vector<std::string>& families) 
   }
 }
 
+bool EditorShell::fontPreviewsHeldByInput() const {
+  return canvasInteractionActive() || textTool_.isSelectingText();
+}
+
 void EditorShell::advanceFontPreviewGeneration() {
   pollAuxiliaryPreviewResult();
   retryPendingFontPreviews();
@@ -2412,6 +2420,11 @@ void EditorShell::advanceFontPreviewGeneration() {
     }
   }
 #endif
+  if (fontPreviewsHeldByInput()) {
+    // INVARIANT: No wake is needed here. The release is an input event and brings its own frame.
+    sampleThumbnailRetryPending_ = false;
+    return;
+  }
   if (!foregroundPresentationAcknowledged()) {
     requestForegroundPresentationWake();
     return;
