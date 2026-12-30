@@ -107,6 +107,8 @@ cc_library(
             "-ldbghelp",
         ],
         "@platforms//os:freebsd": ["-lexecinfo"],
+        # macOS has the dl functions in libSystem, which every program links.
+        "@platforms//os:macos": [],
         "//conditions:default": ["-ldl"],
     }),
 )
