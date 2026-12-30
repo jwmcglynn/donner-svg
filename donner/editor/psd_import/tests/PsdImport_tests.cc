@@ -1444,6 +1444,7 @@ TEST(PsdImportTest, PreservesRasterFillOpacityClippingOpacityFolderIsolationAndE
 
 TEST(PsdImportTest, TreatsExtraMergedChannelAsOpaqueUnlessLayerCountIsNegative) {
   const std::vector<uint8_t> merged = {
+      0,   0,  // Raw compression header.
       255, 255, 0, 0, 0, 0, 0, 0,
   };
   const auto psd = BuildPsdWithLayers(2, 1, 4, 8, 3, {}, {}, merged);

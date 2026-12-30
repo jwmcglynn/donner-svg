@@ -123,12 +123,12 @@ std::optional<PsdPathKnot> ReadKnotCoords(ByteReader* rec, bool linked) {
     return std::nullopt;
   }
   return PsdPathKnot{
-      .precedingY = Fixed824ToDouble(*py),
       .precedingX = Fixed824ToDouble(*px),
-      .anchorY = Fixed824ToDouble(*ay),
+      .precedingY = Fixed824ToDouble(*py),
       .anchorX = Fixed824ToDouble(*ax),
-      .leavingY = Fixed824ToDouble(*ly),
+      .anchorY = Fixed824ToDouble(*ay),
       .leavingX = Fixed824ToDouble(*lx),
+      .leavingY = Fixed824ToDouble(*ly),
       .linked = linked,
   };
 }
