@@ -44,12 +44,20 @@ public:
   static void Collect(Registry& registry);
 
   /**
-   * Do the collections that were put off because nothing could be freed at the time. Without any,
-   * this only checks two flags.
+   * Do the collections that were put off because nothing could be freed at the time. This looks
+   * only at the trees that changed since then, and does nothing while collection is deferred.
    *
    * @param registry Document registry.
    */
   static void CollectPutOff(Registry& registry);
+
+  /**
+   * Free the tree of \p root if no public handle refers to a node in it. Call this after \p root
+   * was removed from its parent and queued.
+   *
+   * @param root Root of a detached tree.
+   */
+  static void CollectRemoved(EntityHandle root);
 
   /**
    * Free the detached subtree that contains \p node if no public handle refers to a node in it.

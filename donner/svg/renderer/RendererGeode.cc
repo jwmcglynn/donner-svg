@@ -54,6 +54,7 @@
 #include "donner/svg/renderer/DashWork.h"
 #include "donner/svg/renderer/FilterRegionContext.h"
 #include "donner/svg/renderer/HeadlessDevicePool.h"
+#include "donner/svg/renderer/PaintLoss.h"
 #include "donner/svg/renderer/PatternTile.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/TextureHandOutQueue.h"
@@ -73,6 +74,7 @@
 #include "donner/svg/renderer/geode/GeodeResidentPathComponent.h"
 #include "donner/svg/renderer/geode/GeodeResourceBudget.h"
 #include "donner/svg/renderer/geode/GeodeStrokeTolerance.h"
+#include "donner/svg/renderer/geode/GeodeTargetClip.h"
 #include "donner/svg/resources/ImageResource.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/base/MathUtils.h"
@@ -746,67 +748,90 @@ std::optional<Transform2d> resolveGradientPathTransform(
   return pathFromGradient;
 }
 
+/// Whether \p bounds has no size on an axis, so that objectBoundingBox units do not exist in it.
+bool HasNoObjectBoundingBox(const Box2d& bounds) {
+  constexpr double kDegenerateBBoxTolerance = 1e-6;
+  return std::abs(bounds.width()) < kDegenerateBBoxTolerance ||
+         std::abs(bounds.height()) < kDegenerateBBoxTolerance;
+}
+
 /// Resolve the gradient's coordinate frame and `gradientFromPath` transform.
 /// Returns nullopt for malformed or degenerate frames (degenerate
 /// objectBoundingBox bounds, singular gradientTransform). Shared by the
 /// linear and radial resolvers - they only differ in which start/end /
 /// center/radius fields they then read from the typed gradient component.
+/// @param[out] lost Set if there is no frame only because its transform is not
+///   finite or has no usable inverse, although it is not singular. A gradient
+///   with one stop is never lost. Its `gradientFromPath` is not resolved, see
+///   \ref UseFiniteVectorForOneStop.
 std::optional<ResolvedGradientFrame> resolveGradientFrame(
     const EntityHandle handle, const components::ComputedGradientComponent& computedGradient,
     const Box2d& pathBounds, const Box2d& viewBox,
-    const std::optional<components::PaintContextRemap>& contextRemap) {
+    const std::optional<components::PaintContextRemap>& contextRemap, bool& lost) {
   const bool objectBoundingBox = computedGradient.gradientUnits == GradientUnits::ObjectBoundingBox;
 
-  // Paints inherited through `context-fill` / `context-stroke` are evaluated in the context
-  // element's space: objectBoundingBox units resolve against the context element's bounding box,
-  // and the gradient is remapped from the context element's user space into path-local space.
+  // SPEC: SVG 2 section 13.2 (Specifying paint): a paint server used through `context-fill` or
+  // `context-stroke` has the coordinate space and the bounding box of the context element.
   const Box2d& referenceBounds = contextRemap ? contextRemap->contextBounds : pathBounds;
 
-  // Degenerate path bounds disable objectBoundingBox gradients; ditto the
-  // other backends, which bail out rather than produce garbage coordinates.
-  constexpr double kDegenerateBBoxTolerance = 1e-6;
-  if (objectBoundingBox && (std::abs(referenceBounds.width()) < kDegenerateBBoxTolerance ||
-                            std::abs(referenceBounds.height()) < kDegenerateBBoxTolerance)) {
+  // SPEC: SVG 2 section 8.11 (Object bounding box units): the units do not apply to an element
+  // without width or height.
+  if (objectBoundingBox && HasNoObjectBoundingBox(referenceBounds)) {
     return std::nullopt;
   }
 
-  // pathFromGradient maps coordinates expressed in the gradient's own frame
-  // (which is either the path's unit bbox or the user-space viewBox) back
-  // into the path-space the fragment shader receives. We invert it once on
-  // the CPU so the GPU just multiplies row vectors per-pixel.
-  //
-  // In userSpaceOnUse mode, gradient space == path (user) space modulo the
-  // `gradientTransform` attribute, so pathFromGradient == gradientTransform
-  // and we can compose directly.
-  //
-  // In objectBoundingBox mode, coordinates are expressed in the unit box
-  // [0..1] relative to the path's bounding box. The mapping back to path
-  // space is:
-  //   pathFromGradient = bboxFromUnit * gradientTransform
-  //                    = Scale(size) · Translate(topLeft) · gradientTransform
-  // (post-multiply because the gradientTransform is applied first in the
-  // gradient's own local frame.)
   const Box2d& userSpaceViewBox = computedGradient.userSpaceViewBox.value_or(viewBox);
   const std::optional<Transform2d> maybePathFromGradient =
       resolveGradientPathTransform(handle, objectBoundingBox, referenceBounds, userSpaceViewBox,
                                    contextRemap, computedGradient.fontMetrics);
+  ResolvedGradientFrame frame;
+  frame.coordBounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
+  frame.numbersArePercent = objectBoundingBox;
+  if (computedGradient.stops.size() == 1) {
+    return IsSingular(maybePathFromGradient.value_or(Transform2d())) ? std::nullopt
+                                                                     : std::optional(frame);
+  }
   if (!maybePathFromGradient.has_value()) {
+    lost = true;
     return std::nullopt;
   }
   const Transform2d& pathFromGradient = *maybePathFromGradient;
   const double determinant = pathFromGradient.determinant();
   if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12) {
+    lost = !IsSingular(pathFromGradient);
     return std::nullopt;
   }
 
-  ResolvedGradientFrame frame;
   frame.gradientFromPath = pathFromGradient.inverse();
   if (!IsFiniteGradientTransform(frame.gradientFromPath)) {
+    lost = true;
     return std::nullopt;
   }
-  frame.coordBounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
-  frame.numbersArePercent = objectBoundingBox;
   return frame;
+}
+
+/// Gives \p params a vector that the shader can compute if there is one stop. The transform maps
+/// every point to the start of the vector.
+///
+/// SPEC: SVG 2, section 14.2.4 (Gradient stops): one stop is painted as a solid fill, so the vector
+/// does not matter, whatever its range is.
+void UseFiniteVectorForOneStop(geode::LinearGradientParams& params) {
+  if (params.stops.size() == 1) {
+    params.startGrad = Vector2d::Zero();
+    params.endGrad = Vector2d(1.0, 0.0);
+    params.gradientFromPath = Transform2d::Scale(0.0);
+  }
+}
+
+/// \ref UseFiniteVectorForOneStop for a radial gradient.
+void UseFiniteVectorForOneStop(geode::RadialGradientParams& params) {
+  if (params.stops.size() == 1) {
+    params.center = Vector2d::Zero();
+    params.focalCenter = Vector2d::Zero();
+    params.radius = 1.0;
+    params.focalRadius = 0.0;
+    params.gradientFromPath = Transform2d::Scale(0.0);
+  }
 }
 
 /// Map an SVG `GradientSpreadMethod` to the encoder's `spreadMode` integer.
@@ -841,6 +866,8 @@ struct GradientStopCharge {
   bool refused = false;
   /// Set when `reserve` charged the draw's stops.
   bool charged = false;
+  /// Set when the gradient has something to paint, but its transform cannot be used.
+  bool lost = false;
 
   /// Charges \p stops. @return Whether the draw may convert them.
   bool admit(std::size_t stops) {
@@ -958,9 +985,12 @@ std::optional<geode::LinearGradientParams> resolveLinearGradientParams(
   if (linear == nullptr) {
     return std::nullopt;
   }
+  if (computedGradient->stops.empty()) {
+    return std::nullopt;
+  }
 
-  auto frame =
-      resolveGradientFrame(handle, *computedGradient, pathBounds, viewBox, ref.contextRemap);
+  auto frame = resolveGradientFrame(handle, *computedGradient, pathBounds, viewBox,
+                                    ref.contextRemap, charge.lost);
   if (!frame.has_value()) {
     return std::nullopt;
   }
@@ -972,7 +1002,7 @@ std::optional<geode::LinearGradientParams> resolveLinearGradientParams(
       resolveGradientCoords(linear->x2, linear->y2, frame->coordBounds, frame->numbersArePercent,
                             computedGradient->fontMetrics);
 
-  if (computedGradient->stops.empty() || !charge.admit(computedGradient->stops.size())) {
+  if (!charge.admit(computedGradient->stops.size())) {
     return std::nullopt;
   }
 
@@ -985,6 +1015,7 @@ std::optional<geode::LinearGradientParams> resolveLinearGradientParams(
   params.spreadMode = toGeoSpreadMode(computedGradient->spreadMethod);
   params.linearLight = interpolatesInLinearLight(*computedGradient);
   params.stops = std::span<const geode::LinearGradientParams::Stop>(stopsStorage);
+  UseFiniteVectorForOneStop(params);
   return params;
 }
 
@@ -1057,6 +1088,14 @@ bool AdmitRadialGradient(double radius, double focalRadius, std::size_t stops,
   return charge.admit(stops);
 }
 
+/// Whether \p radial paints nothing with any transform: a radius is negative, or both circles are
+/// the same.
+bool RadialPaintsNothing(const components::ComputedRadialGradientComponent& radial) {
+  return radial.r.value < 0.0 || radial.fr.value < 0.0 ||
+         (radial.r == radial.fr && radial.fx.value_or(radial.cx) == radial.cx &&
+          radial.fy.value_or(radial.cy) == radial.cy);
+}
+
 /// Same shape as @ref resolveLinearGradientParams, but for radial gradients.
 /// Returns `nullopt` if the referenced entity isn't a radial gradient. If it
 /// IS a radial gradient but is degenerate (zero outer radius), returns a
@@ -1080,15 +1119,16 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
     return std::nullopt;
   }
 
-  auto frame =
-      resolveGradientFrame(handle, *computedGradient, pathBounds, viewBox, ref.contextRemap);
-  if (!frame.has_value()) {
+  if (computedGradient->stops.empty()) {
     // INVARIANT: Return an empty result, not nullopt, so that the caller drops the draw. nullopt
     // says that the reference is not a radial gradient.
     return ResolvedRadialGradient{};
   }
 
-  if (computedGradient->stops.empty()) {
+  auto frame = resolveGradientFrame(handle, *computedGradient, pathBounds, viewBox,
+                                    ref.contextRemap, charge.lost);
+  if (!frame.has_value()) {
+    charge.lost = charge.lost && !RadialPaintsNothing(*radial);
     return ResolvedRadialGradient{};
   }
 
@@ -1133,10 +1173,60 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
   params.spreadMode = toGeoSpreadMode(computedGradient->spreadMethod);
   params.linearLight = interpolatesInLinearLight(*computedGradient);
   params.stops = std::span<const geode::RadialGradientParams::Stop>(stopsStorage);
+  UseFiniteVectorForOneStop(params);
 
   ResolvedRadialGradient out;
   out.gradient = std::move(params);
   return out;
+}
+
+/// Whether a number that the gradient shaders compute fits in their floats.
+bool FitsShaderFloat(double value) {
+  return std::isfinite(value) && std::abs(value) <= std::numeric_limits<float>::max();
+}
+
+/// Furthest distance from \p origin to a point of \p pathBounds, in gradient units.
+double GradientReach(const Transform2d& gradientFromPath, const Box2d& pathBounds,
+                     const Vector2d& origin) {
+  const Box2d box = gradientFromPath.transformBox(pathBounds);
+  return Vector2d(
+             std::max(std::abs(box.topLeft.x - origin.x), std::abs(box.bottomRight.x - origin.x)),
+             std::max(std::abs(box.topLeft.y - origin.y), std::abs(box.bottomRight.y - origin.y)))
+      .length();
+}
+
+/// Whether the shader can compute the position along \p gradient for the points of \p pathBounds.
+/// It divides the product of two vectors by the square of one of them.
+bool FitsGradientShader(const geode::LinearGradientParams& gradient, const Box2d& pathBounds) {
+  const double axis = (gradient.endGrad - gradient.startGrad).length();
+  const double reach = GradientReach(gradient.gradientFromPath, pathBounds, gradient.startGrad);
+  return FitsShaderFloat(axis * axis) && FitsShaderFloat(axis * reach) &&
+         FitsShaderFloat(gradient.startGrad.length());
+}
+
+/// \ref FitsGradientShader for a radial gradient. The shader solves a quadratic equation, whose
+/// terms are products of four lengths. Only the pipeline for a single fill has a shorter way for
+/// two circles with one center, so it is not relied on.
+bool FitsGradientShader(const geode::RadialGradientParams& gradient, const Box2d& pathBounds) {
+  const double offset = (gradient.center - gradient.focalCenter).length();
+  const double growth = gradient.radius - gradient.focalRadius;
+  const double reach = GradientReach(gradient.gradientFromPath, pathBounds, gradient.focalCenter);
+  const double growthSquared = offset * offset + growth * growth;
+  const double reachSquared = reach * reach + gradient.focalRadius * gradient.focalRadius;
+  return FitsShaderFloat(gradient.center.length()) && FitsShaderFloat(gradient.radius) &&
+         FitsShaderFloat(growthSquared) && FitsShaderFloat(reachSquared) &&
+         FitsShaderFloat(growthSquared * reachSquared);
+}
+
+/// Whether the gradient that \p charge and \p paint describe has something to paint, but its
+/// numbers cannot be evaluated for a shape with \p geometryBounds.
+bool IsGradientLost(const GradientStopCharge& charge, const ResolvedGradientPaint& paint,
+                    const Box2d& geometryBounds) {
+  return charge.lost ||
+         (paint.linearParams() != nullptr &&
+          !FitsGradientShader(*paint.linearParams(), geometryBounds)) ||
+         (paint.radialParams() != nullptr &&
+          !FitsGradientShader(*paint.radialParams(), geometryBounds));
 }
 
 struct RendererGeodeTextureKey {
@@ -2735,6 +2825,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   std::shared_ptr<RendererFilterPreparationBudget> filterPreparationBudget =
       std::make_shared<RendererFilterPreparationBudget>();
   bool ownsFilterPreparationBudget = true;
+  std::shared_ptr<RendererCssMaskWorkBudget> cssMaskWorkBudget =
+      std::make_shared<RendererCssMaskWorkBudget>();
+  bool ownsCssMaskWorkBudget = true;
   /// Per-path encoder limits; tests lower them to reach the limit with small paths.
   geode::GeodePathEncoder::Limits pathEncoderLimits;
   std::shared_ptr<geode::GeodeFrameGeometryBudget> geometryBudget =
@@ -3753,19 +3846,18 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   /// Acquire a pooled texture matching `desc`, or create a fresh one
   /// on miss. Always increments the `textureCreates` counter on miss;
-  /// never on hit. Returns an invalid texture on device failure.
+  /// never on hit. Returns an invalid texture when the device fails or the surface budget refuses
+  /// it, and records the refusal for the open masks.
   gpu::Texture acquireTexture(const gpu::TextureDescriptor& desc) {
-    if (!texturePool) {
-      return gpu::Texture{};
+    // INVARIANT: A parked texture keeps its surface charge, which passes to the next user.
+    gpu::Texture texture = texturePool ? takeFrameReusableTexture(desc) : gpu::Texture{};
+    if (texturePool && !texture.isValid() && reserveTextureSurface(desc.size, desc.format)) {
+      texture = texturePool->acquire(desc, maximumFreeTextureBytes());
     }
-    // A parked texture keeps its surface charge, which passes to the reuser.
-    if (gpu::Texture parked = takeFrameReusableTexture(desc); parked.isValid()) {
-      return parked;
+    if (!texture.isValid()) {
+      cssMaskWorkBudget->recordRefusal();
     }
-    if (!reserveTextureSurface(desc.size, desc.format)) {
-      return gpu::Texture{};
-    }
-    return texturePool->acquire(desc, maximumFreeTextureBytes());
+    return texture;
   }
 
   /// Takes a texture this renderer parked in its open frame with exactly \p desc, if any.
@@ -3914,6 +4006,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// once the frame is submitted; or retain them when its submission is uncertain, as the frame's
   /// other pending releases are.
   void drainFrameReusableTextures(bool submissionUncertain) {
+    if (maskCompositeBackdrop.isValid()) {
+      frameReusableTextures.push_back(
+          {std::move(maskCompositeBackdrop), maskCompositeBackdropDesc});
+      maskCompositeBackdropDesc = {};
+    }
     for (PendingRelease& reusable : frameReusableTextures) {
       if (!submissionUncertain) {
         releaseTexture(std::move(reusable.texture), reusable.desc);
@@ -4082,6 +4179,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     /// `releaseTexture`.
     gpu::TextureDescriptor layerDesc = {};
     double opacity = 1.0;
+    /// \ref RendererCssMaskWorkBudget::refusals when the layer opened.
+    std::uint64_t refusalsBefore = 0;
     /// SVG `mix-blend-mode`. `Normal` (default) keeps the
     /// plain premultiplied source-over compositing path;
     /// anything else drives `popIsolatedLayer` through the blend-blit
@@ -4089,7 +4188,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     MixBlendMode blendMode = MixBlendMode::Normal;
     /// Index into \ref layerComposites for this layer's composite.
     size_t compositeIndex = kNoComposite;
-    bool allocationRejected = false;
   };
   static_assert(!std::is_copy_constructible_v<LayerStackFrame>,
                 "A copyable layer stack frame would let vector growth copy its texture handles.");
@@ -4435,9 +4533,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     clipMaskViews.clear();
   }
 
-  /// The device's shared GPU filter-graph executor. The first call on a device compiles every
-  /// filter program, so only code that is about to plan or run a filter may call this; cache
-  /// upkeep uses \ref geode::GeodeDevice::filterEngineIfBuilt.
+  /// The device's shared GPU filter-graph executor. The first call on a device creates it, so only
+  /// code that is about to plan or run a filter may call this; cache upkeep uses
+  /// \ref geode::GeodeDevice::filterEngineIfBuilt.
   geode::GeodeFilterEngine& filterEngine() const { return device->filterEngine(); }
 
   /// State for an in-progress `<mask>` element. Two offscreen
@@ -4455,8 +4553,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     Phase phase = Phase::Capturing;
     std::unique_ptr<geode::GeoEncoder> savedEncoder;
     gpu::Texture savedTarget;
-    gpu::Texture maskTexture;     // Mask element's content (RGBA).
-    gpu::Texture contentTexture;  // Masked element's content (RGBA).
+    gpu::Texture maskTexture;     //!< The content of the mask element (RGBA).
+    gpu::Texture contentTexture;  //!< The content of the masked element (RGBA).
     /// Descriptors captured at push for texture-pool release.
     gpu::TextureDescriptor maskDesc = {};
     gpu::TextureDescriptor contentDesc = {};
@@ -4470,18 +4568,200 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     /// mirrors `RendererTinySkia::SurfaceFrame::maskBoundsTransform`.
     Transform2d maskBoundsTransform;
     MaskType maskType = MaskType::Luminance;
-    // Outer clipping belongs to the completed composite, not to either capture. A prepared
-    // region clip already incorporates the outer path-mask coverage and is sampled only once.
+    /// The outer clips. They apply to the composite, not to the captures.
     std::vector<ClipStackEntry> savedClipStack;
+    /// The clip of the mask region, if it has one. It includes the coverage of the outer path mask.
     std::vector<ClipStackEntry> compositeRegionClip;
-    // Only rejected region admission remains active while capturing, to fail closed immediately.
+    /// Whether the clip of the mask region was refused. The captures then draw nothing.
     bool hasRegionClip = false;
     ColorInterpolation maskColorInterpolation = ColorInterpolation::SRGB;
-    bool allocationRejected = false;
+    /// \ref RendererCssMaskWorkBudget::refusals when the mask opened.
+    std::uint64_t refusalsBefore = 0;
+
+    /// Whether the mask has both of its textures. Without them it draws nothing.
+    [[nodiscard]] bool hasTextures() const {
+      return maskTexture.isValid() && contentTexture.isValid();
+    }
   };
   static_assert(!std::is_copy_constructible_v<MaskStackFrame>,
                 "A copyable mask stack frame would let vector growth copy its texture handles.");
   std::vector<MaskStackFrame> maskStack;
+
+  struct MaskCompositeStackFrame {
+    gpu::Texture layerTexture;
+    gpu::TextureDescriptor layerDesc;
+    gpu::Texture savedTarget;
+    std::unique_ptr<geode::GeoEncoder> savedEncoder;
+    MaskComposite mode = MaskComposite::Add;
+    /// \ref RendererCssMaskWorkBudget::refusals when the layer opened.
+    std::uint64_t refusalsBefore = 0;
+    /// Number of clips when the layer opened. The clips above it end with the layer.
+    std::size_t clipDepth = 0;
+  };
+  static_assert(!std::is_copy_constructible_v<MaskCompositeStackFrame>,
+                "A copyable mask composite frame would let vector growth copy its texture.");
+  std::vector<MaskCompositeStackFrame> maskCompositeStack;
+  /// Single reusable backdrop texture for GPU-resident multi-layer mask compositing (O(1) memory).
+  gpu::Texture maskCompositeBackdrop;
+  gpu::TextureDescriptor maskCompositeBackdropDesc;
+
+  bool ensureMaskCompositeBackdrop(gpu::Extent2d extent) {
+    const gpu::TextureDescriptor desired{
+        "RendererGeodeMaskCompositeBackdrop", extent, gpuTextureFormat(),
+        gpu::TextureUsage::Sampled | gpu::TextureUsage::CopySrc | gpu::TextureUsage::CopyDst};
+    if (maskCompositeBackdrop.isValid() && maskCompositeBackdropDesc.size.width == extent.width &&
+        maskCompositeBackdropDesc.size.height == extent.height &&
+        maskCompositeBackdropDesc.format == desired.format) {
+      return true;
+    }
+    if (maskCompositeBackdrop.isValid()) {
+      releaseTextureAtFrameEnd(std::move(maskCompositeBackdrop), maskCompositeBackdropDesc);
+    }
+    maskCompositeBackdropDesc = desired;
+    maskCompositeBackdrop = acquireTexture(desired);
+    return maskCompositeBackdrop.isValid();
+  }
+
+  void reopenMaskCompositeTarget(const gpu::Texture& targetTexture, bool clearTarget) {
+    target = Impl::aliasOf(targetTexture);
+    auto newEncoder =
+        std::make_unique<geode::GeoEncoder>(*device, *pipeline, *gradientPipeline, *imagePipeline,
+                                            targetTexture, targetExtent(), *frameGpuEncoder);
+    configurePathEncoder(*newEncoder);
+    if (clearTarget) {
+      newEncoder->clear(css::RGBA(0, 0, 0, 0));
+    } else {
+      newEncoder->setLoadPreserve();
+    }
+    replaceActiveEncoder(std::move(newEncoder));
+    updateEncoderScissor();
+  }
+
+  static components::FilterGraph MakeMaskCompositeFilterGraph(MaskComposite mode) {
+    components::FilterGraph graph;
+    components::FilterNode node;
+    components::filter_primitive::Composite comp;
+    if (mode == MaskComposite::Subtract) {
+      comp.op = components::filter_primitive::Composite::Operator::Out;
+    } else if (mode == MaskComposite::Intersect) {
+      comp.op = components::filter_primitive::Composite::Operator::In;
+    } else {
+      comp.op = components::filter_primitive::Composite::Operator::Xor;
+    }
+    node.primitive = comp;
+    node.inputs = {components::FilterInput(components::FilterStandardInput::SourceGraphic),
+                   components::FilterInput(components::FilterStandardInput::BackgroundImage)};
+    node.colorInterpolationFilters = ColorInterpolationFilters::SRGB;
+    graph.nodes.push_back(std::move(node));
+    return graph;
+  }
+
+  /// Whether a mask or a mask layer that opened at \p refusalsBefore may have lost coverage. The
+  /// draw, geometry and text limits stay closed for the rest of the frame, and later draws are
+  /// skipped without a refusal of their own. Images still draw then, so a mask must hide them.
+  [[nodiscard]] bool lostMaskCoverage(std::uint64_t refusalsBefore) const {
+    return cssMaskWorkBudget->refusals != refusalsBefore || skipsLaterDraws();
+  }
+
+  /// Whether the frame closed a limit that stays closed until the next frame.
+  [[nodiscard]] bool skipsLaterDraws() const {
+    return drawBudget->rejected() || geometryBudget->rejected() ||
+           textMaterializationBudget->rejected();
+  }
+
+  /// Records a refusal at the end of a frame that closed a limit.
+  void countClosedLimits() {
+    // INVARIANT: The frame of an offscreen instance that lost a draw counts as refused. A filter
+    // image outlives the frame that closed the limit.
+    if (skipsLaterDraws()) {
+      cssMaskWorkBudget->recordRefusal();
+    }
+  }
+
+  /// Opens the layer of a filter that the frame refused, which draws nothing.
+  void refuseFilterLayer() {
+    cssMaskWorkBudget->recordRefusal();
+    pushRejectedFilterFrame();
+  }
+
+  /**
+   * Submits the frame's work so far when that frees the memory that a mask operator needs, as
+   * \ref admitFilterLayer does for a filter layer.
+   *
+   * @param graph Filter of the operator.
+   * @param extent Size of the mask.
+   * @param maskTarget Target that the submitted work and the operator draw to.
+   * @return False when the submission failed, which abandons the frame.
+   */
+  [[nodiscard]] bool submitChunkForMaskComposite(const components::FilterGraph& graph,
+                                                 const gpu::Extent2d& extent,
+                                                 const gpu::Texture& maskTarget) {
+    if (!filterBudgetChunkAvailable()) {
+      return true;
+    }
+    const Box2d region = Box2d::FromXYWH(0.0, 0.0, extent.width, extent.height);
+    const GeodeFilterBuffer buffer{region, static_cast<int>(extent.width),
+                                   static_cast<int>(extent.height), 0, 0};
+    const GeodeFilterPlan plan = PlanGeodeFilter(graph, region, Transform2d(), buffer,
+                                                 filterEngine(), /*allowLocalPlan=*/false);
+    if (GeodeFilterPlanRefusal(graph, plan, *filterExecutionBudget, *surfaceBudget,
+                               filterEngine()) !=
+        components::FilterExecutionBudget::RejectionReason::MemoryLimit) {
+      return true;
+    }
+    reopenMaskCompositeTarget(maskTarget, /*clearTarget=*/false);
+    filterExecutionBudget->requireMemoryChunk();
+    (void)submitFilterBudgetChunk();
+    retireActiveEncoder();
+    return !frameRecordingAbandoned;
+  }
+
+  void compositeMaskLayerWithFilter(MaskCompositeStackFrame& frame) {
+    const gpu::Extent2d extent = frame.layerDesc.size;
+    const components::FilterGraph graph = MakeMaskCompositeFilterGraph(frame.mode);
+    if (!submitChunkForMaskComposite(graph, extent, frame.savedTarget)) {
+      target = aliasOf(frame.savedTarget);
+      replaceActiveEncoder(nullptr);
+      retainTextureAfterAbandonedFrame(std::move(frame.layerTexture), frame.layerDesc);
+      return;
+    }
+    if (!canCopyFrom(frame.savedTarget) || !ensureMaskCompositeBackdrop(extent)) {
+      // INVARIANT: Without its backdrop or filter work, the operator clears the mask. Keeping the
+      // coverage below it reveals content that `subtract`, `intersect` or `exclude` hides.
+      cssMaskWorkBudget->recordRefusal();
+      reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
+      releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
+      return;
+    }
+
+    const gpu::Status copied =
+        frameGpuEncoder->copyTextureToTexture(frame.savedTarget, maskCompositeBackdrop, extent);
+    UTILS_RELEASE_ASSERT_MSG(!copied.hasError(), "Failed to copy mask composite backdrop texture");
+
+    geode::FilterExecutionResult filtered;
+    if (suspendFrameForFilter()) {
+      const Box2d pixelRegion = Box2d::FromXYWH(0.0, 0.0, extent.width, extent.height);
+      filtered =
+          filterEngine().execute(graph, frame.layerTexture, frame.layerDesc, pixelRegion,
+                                 Transform2d(), *this, filterExecutionBudget.get(), std::nullopt,
+                                 this, &maskCompositeBackdrop, &maskCompositeBackdropDesc);
+    }
+    if (frameGpuEncoder == nullptr && !restoreFrameAfterFilter()) {
+      retainTextureWithoutCompletionProof(std::move(filtered.texture), filtered.desc);
+      retainTextureWithoutCompletionProof(std::move(frame.layerTexture), frame.layerDesc);
+      abandonFrameRecordingAfterFilterFailure(frame.savedTarget);
+      return;
+    }
+
+    reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
+    if (filtered.kind == geode::FilterExecutionResult::Kind::Output && filtered.texture.isValid()) {
+      encoder->blitFullTarget(filtered.texture, 1.0);
+    } else {
+      cssMaskWorkBudget->recordRefusal();
+    }
+    releaseTextureWithinFrame(std::move(filtered.texture), filtered.desc);
+    releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
+  }
 
   std::optional<PatternPaintSlot> patternFillPaint;
   std::optional<PatternPaintSlot> patternStrokePaint;
@@ -4523,6 +4803,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     bool drawsNothing = false;
     /// Intersection of every valid `pixelRect`; none when no entry has one.
     std::optional<Box2d> scissor;
+    /// Intersection of the \ref ClipStackEntry::bounds of every entry.
+    Box2d bounds = UnclippedBounds();
     ActiveClipPolygon polygon;
     /// Mask of the topmost entry that has one; both null when none does. They name the same
     /// objects as that entry's \ref ClipStackEntry::maskResolveTextureHandle and view, which stay
@@ -4552,6 +4834,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     bool boundsFallbackWhenStacked = false;
     /// The clip's bounded geometry is proven disjoint from the active target.
     bool knownEmpty = false;
+    /// The \ref ClipBounds of the clip, which tell whether something under it can be seen.
+    Box2d bounds = UnclippedBounds();
+    /// Count of refusals for the masks when the clip was in place.
+    std::uint64_t refusalsBefore = 0;
     /// The clip's coverage could not be produced, so nothing under it draws.
     bool allocationRejected = false;
     Vector2d polygonCorners[4];
@@ -4624,7 +4910,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                 "A copyable filter stack frame would let vector growth copy its clip entries.");
   std::vector<ClipStackEntry> clipStack;
   std::vector<FilterStackFrame> filterStack;
-  std::size_t rejectedScopeDepth = 0;
+  std::size_t rejectedFilterDepth = 0;
 
   /// The target beneath one open isolated, mask or filter layer, and the filter-stack depth at its
   /// push. A filter stage that reads the backdrop skips the filtered element's own layers through
@@ -4749,6 +5035,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       const ClipPathShape& shape = clip.clipPaths[s];
       const Transform2d deviceFromShape =
           shape.parentFromEntity * clip.clipPathUnitsTransform * deviceFromLocal;
+      if (leaveOutPathPastFloat(shape.path, deviceFromShape)) {
+        continue;
+      }
       encoder->setTransform(deviceFromShape);
       fillClipShapeIntoMask(clip, s, shape.path, shape.fillRule, deviceFromShape);
     }
@@ -5160,9 +5449,111 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return fitsGpuFloat(value.x) && fitsGpuFloat(value.y);
   }
 
+  /// Whether the corners and the size of \p value fit in floats.
+  static bool fitsGpuFloat(const Box2d& value) {
+    return fitsGpuFloat(value.topLeft) && fitsGpuFloat(value.bottomRight) &&
+           fitsGpuFloat(value.size());
+  }
+
   static bool fitsGpuFloat(const Transform2d& value) {
     return std::all_of(std::begin(value.data), std::end(value.data),
                        [](double coefficient) { return fitsGpuFloat(coefficient); });
+  }
+
+  /// The box of all points of \p path, control points included, if the box is finite but too large
+  /// for floats. Such a path is left out, as on the CPU renderer. A path that the encoder rejects
+  /// for another reason has no such box.
+  static std::optional<Box2d> boxPastFloat(const Path& path) {
+    const std::span<const Vector2d> points = path.points();
+    if (points.empty()) {
+      return std::nullopt;
+    }
+    Box2d box = Box2d::CreateEmpty(points.front());
+    bool finite = true;
+    for (const Vector2d& point : points) {
+      finite = finite && std::isfinite(point.x) && std::isfinite(point.y);
+      box.addPoint(point);
+    }
+    return finite && !fitsGpuFloat(box) ? std::optional(box) : std::nullopt;
+  }
+
+  /// Size of the active target in pixels, or zero without a live target, for example in a frame
+  /// whose target was refused. Nothing is visible there, so nothing can be lost.
+  [[nodiscard]] Vector2d targetSize() const {
+    if (!device) {
+      return Vector2d::Zero();
+    }
+    const gpu::Result<gpu::TextureDescriptor> descriptor =
+        device->runtimeDevice().textureDescriptor(target);
+    if (!descriptor.hasResult()) {
+      return Vector2d::Zero();
+    }
+    const gpu::Extent2d extent = descriptor.result().size;
+    return Vector2d(extent.width, extent.height);
+  }
+
+  /// Whether a draw of \p bounds can place its vertices near the target, and they fit in floats.
+  [[nodiscard]] bool canPlaceNearTarget(const Box2d& bounds,
+                                        const Transform2d& deviceFromLocal) const {
+    const geode::TargetClip clip = geode::ClipBoxNearTarget(bounds, deviceFromLocal, targetSize());
+    return clip.outcome != geode::TargetClip::Outcome::Lost && fitsGpuFloat(clip.box);
+  }
+
+  /// Records a refusal for a shape that covers part of the target but is not drawn, because its
+  /// place in device pixels does not fit in floats or cannot be rasterized. Without this, a mask
+  /// that lost a black shape would show what the shape hides.
+  /// @param bounds Bounds of the shape in local space. A shape without an area draws nothing.
+  /// @param deviceFromLocal Transform that the shape is drawn with.
+  void refuseShapeBeyondFloat(const Box2d& bounds, const Transform2d& deviceFromLocal) {
+    const Box2d deviceBox = deviceFromLocal.transformBox(bounds);
+    const bool fits = fitsGpuFloat(deviceFromLocal) && fitsGpuFloat(deviceBox.topLeft) &&
+                      fitsGpuFloat(deviceBox.bottomRight) &&
+                      canPlaceNearTarget(bounds, deviceFromLocal);
+    if (!fits) {
+      refuseShapeOnTarget(bounds, deviceFromLocal);
+    }
+  }
+
+  /// Records a refusal for a path that is drawn from its encode. In contrast to an image, a path is
+  /// also lost if its own coordinates do not fit in floats, whatever the transform makes of them.
+  /// @param pathBounds Bounds of the encode, see \ref encodeGeometry.
+  /// @param deviceFromLocal Transform that the path is drawn with.
+  void refuseEncodedPathBeyondFloat(const Box2d& pathBounds, const Transform2d& deviceFromLocal) {
+    if (fitsGpuFloat(pathBounds)) {
+      refuseShapeBeyondFloat(pathBounds, deviceFromLocal);
+    } else {
+      refuseShapeOnTarget(pathBounds, deviceFromLocal);
+    }
+  }
+
+  /// Charges the points of \p path, which \ref boxPastFloat visited, to the frame's geometry.
+  /// @return False if the frame has no room for them and draws nothing more.
+  bool chargeLeftOutPath(const Path& path) {
+    return geometryBudget->reserve(0u, path.points().size(), 0u);
+  }
+
+  /// Records a refusal for \p path, as \ref refuseEncodedPathBeyondFloat does for an encode.
+  /// @return Whether the caller must not encode the path, because its coordinates do not fit in
+  ///   floats. Such a path is left out alone, as on the CPU renderer.
+  bool leaveOutPathPastFloat(const Path& path, const Transform2d& deviceFromLocal) {
+    const std::optional<Box2d> box = boxPastFloat(path);
+    refuseEncodedPathBeyondFloat(box ? *box : path.bounds(), deviceFromLocal);
+    if (box.has_value()) {
+      (void)chargeLeftOutPath(path);
+    }
+    return box.has_value();
+  }
+
+  /// Records a refusal for a shape that is not drawn, unless it is outside the target.
+  /// @param bounds Bounds of the shape in local space. A shape without an area draws nothing.
+  /// @param deviceFromLocal Transform of the shape.
+  void refuseShapeOnTarget(const Box2d& bounds, const Transform2d& deviceFromLocal) {
+    if (!(bounds.width() > 0.0 && bounds.height() > 0.0)) {
+      return;
+    }
+    if (CanReachSurface(bounds, deviceFromLocal, targetSize())) {
+      cssMaskWorkBudget->recordRefusal();
+    }
   }
 
   static bool isLinearClipPath(const Path& path) {
@@ -5330,8 +5721,20 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return Box2d(Vector2d(x0, y0), Vector2d(std::max(x0, x1), std::max(y0, y1)));
   }
 
+  /// Whether double precision places the edges between \p corners to a thousandth of a pixel. False
+  /// if a coordinate is not a number.
+  static bool isExactClipPolygon(std::span<const Vector2d> corners) {
+    constexpr double kLargestCoordinate = 1.0e12;
+    return std::ranges::all_of(corners, [](const Vector2d& corner) {
+      return std::abs(corner.x) <= kLargestCoordinate && std::abs(corner.y) <= kLargestCoordinate;
+    });
+  }
+
+  /// Starts \p entry with the rectangle of \p clip. A turned rectangle that is too large for exact
+  /// edges clips everything, as on the CPU renderer, and counts as lost if it can reach the target.
+  /// @return False if the clip was pushed already, because a filter around it was refused.
   bool initializeClipEntry(const ResolvedClip& clip, ClipStackEntry& entry) {
-    if (rejectedScopeDepth != 0) {
+    if (rejectedFilterDepth != 0) {
       pushClipEntry(std::move(entry));
       return false;
     }
@@ -5351,8 +5754,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (axisAligned) {
       return true;
     }
-    // INVARIANT: The polygon clips the edges and its bounds only limit where it is tested, so they
-    // must hold every pixel that it covers partly.
+    // INVARIANT: The polygon clips the edges. Its bounds only limit where it is tested, so they are
+    // rounded outward.
     entry.pixelRect = RoundOutward(entry.pixelRect);
     const Box2d& local = *clip.clipRect;
     entry.polygonCorners[0] =
@@ -5363,6 +5766,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         deviceFromClip.transformPosition(Vector2d(local.bottomRight.x, local.bottomRight.y));
     entry.polygonCorners[3] =
         deviceFromClip.transformPosition(Vector2d(local.topLeft.x, local.bottomRight.y));
+    if (!isExactClipPolygon(entry.polygonCorners)) {
+      const bool isLost = CanReachSurface(local, deviceFromClip, targetSize());
+      entry.allocationRejected = isLost;
+      entry.knownEmpty = !isLost;
+      return true;
+    }
     entry.hasPolygon = true;
     entry.boundsFallbackWhenStacked = clip.boundsFallbackWhenStacked;
     return true;
@@ -5378,41 +5787,16 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return device && pipeline && gradientPipeline && imagePipeline && encoder;
   }
 
-  template <typename Frame>
-  void beginRejectedScope(Frame& frame) {
+  void pushRejectedFilterFrame() {
+    FilterStackFrame frame;
     frame.savedEncoder = std::move(encoder);
     frame.savedTarget = aliasOf(target);
     frame.allocationRejected = true;
-    ++rejectedScopeDepth;
-  }
-
-  template <typename Frame>
-  void endRejectedScope(Frame& frame) {
-    if (rejectedScopeDepth != 0) {
-      --rejectedScopeDepth;
-    }
-    if (frame.savedEncoder) {
-      target = aliasOf(frame.savedTarget);
-      replaceActiveEncoder(std::move(frame.savedEncoder));
-      updateEncoderScissor();
-    }
-  }
-
-  template <typename Frame>
-  void retireSavedEncoder(Frame& frame) {
-    if (frame.savedEncoder && frame.allocationRejected) {
-      frame.savedEncoder->finish();
-    }
-    retireFinishedEncoder(std::move(frame.savedEncoder));
-  }
-
-  void pushRejectedFilterFrame() {
-    FilterStackFrame frame;
-    beginRejectedScope(frame);
-    // INVARIANT: The frame holds the clip stack, because the pop restores it from there.
+    // The pop restores the clip stack from the frame, so the frame must hold it.
     frame.savedClipStack = std::move(clipStack);
     clipStack.clear();
     filterStack.push_back(std::move(frame));
+    ++rejectedFilterDepth;
   }
 
   /// Returns the referenced pattern entity when \p server points to a valid pattern, else null.
@@ -6120,6 +6504,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     const auto [source, sourceDesc] = localFilterSource(frame, localTexture, localDesc);
     if (const gpu::Texture* composited = filterOutput(localFiltered, source)) {
       drawLocalRasterComposite(*encoder, *composited, *geometry, deviceFromLocal);
+    } else {
+      cssMaskWorkBudget->recordRefusal();
     }
     releaseTextureAtFrameEnd(std::move(localFiltered.texture), localFiltered.desc);
     releaseTextureAtFrameEnd(std::move(localTexture), localDesc);
@@ -6227,10 +6613,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   static ClipFold FoldClipEntry(const ClipFold& below, const ClipStackEntry& entry,
                                 uint64_t& intersections, ClipVertices* overflowPolygon = nullptr) {
     ClipFold fold = below;
+    fold.bounds = intersectRectangles(fold.bounds, entry.bounds);
     if (entry.maskResolveViewHandle != nullptr) {
-      // Only the topmost path-clip mask is bound; nested path-clip intersections are a TODO
-      // (would need multiple clip-mask bindings in the fragment shader or a per-clip
-      // compositing pass).
+      // INVARIANT: A clip mask is built with the coverage of the mask below it, so the topmost one
+      // stands for all of them.
       fold.maskTexture = entry.maskResolveTextureHandle;
       fold.maskView = entry.maskResolveViewHandle;
     }
@@ -6254,7 +6640,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
     FoldClipPolygon(fold.polygon, entry, intersections, overflowPolygon);
     if (fold.polygon.empty) {
-      // The stacked polygons do not overlap, so nothing under them draws.
       fold.drawsNothing = true;
     }
     return fold;
@@ -6279,6 +6664,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         entry.fold.maskView = entry.maskResolveViewHandle;
         entry.fold.polygon = ActiveClipPolygon{};
       }
+    }
+    if (entry.allocationRejected) {
+      cssMaskWorkBudget->recordRefusal();
     }
     clipStack.push_back(std::move(entry));
   }
@@ -6440,6 +6828,15 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     geometryBudget->reject();
   }
 
+  /// Records a refusal for a stroke whose caller left out dashes, or whose outline is not drawn.
+  /// @param outlineBounds Bounds of the outline in local space.
+  void refuseLostStroke(const StrokeParams& stroke, const Box2d& outlineBounds) {
+    if (stroke.leftOutDashes) {
+      cssMaskWorkBudget->recordRefusal();
+    }
+    refuseEncodedPathBeyondFloat(outlineBounds, deviceFromLocalTransform);
+  }
+
   /// Charges the dash work of one stroke to the frame before its outline is built, as the CPU
   /// renderer does. Past the frame's cap the stroke is refused.
   /// @param units Result of \ref EstimateDashWorkUnits.
@@ -6502,6 +6899,30 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                                           : std::nullopt;
   }
 
+  /// Whether draws go to the coverage of an open mask, directly or through a layer in it.
+  [[nodiscard]] bool drawsMaskCoverage() const {
+    return std::ranges::any_of(maskStack, [](const MaskStackFrame& frame) {
+      return frame.phase == MaskStackFrame::Phase::Capturing;
+    });
+  }
+
+  /// Records a refusal for a stroke that was refused or does not follow its dash array. An outline
+  /// without its dash array is dropped in a mask, because the mask has no coverage after the
+  /// refusal. The outline can hold tens of thousands of dashes in a few pixels, and the GPU visits
+  /// all of them in each of these pixels.
+  /// @param style Stroke of the outline.
+  /// @param[in,out] outline Result of \ref Path::strokeToFill. Empty if it is dropped.
+  /// @param[in,out] refusal Refusal from the same call. It counts the points of a dropped outline.
+  void recordStrokeOutlineLoss(const StrokeStyle& style, Path& outline, StrokeRefusal& refusal) {
+    if (refusal.refused() || refusal.leftOutDashes || !std::isfinite(style.width)) {
+      cssMaskWorkBudget->recordRefusal();
+    }
+    if (refusal.leftOutDashes && !outline.empty() && drawsMaskCoverage()) {
+      refusal.points = outline.points().size();
+      outline = Path();
+    }
+  }
+
   /// Builds the stroke outline of \p geometry and records it for the perf/regression counters.
   /// Cache hits do not call this, so the counters measure the flattening work a frame actually
   /// performed - and, because the point count scales with the flattening density, it is the
@@ -6511,18 +6932,26 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// @param flattenTolerance Tolerance in the space of \p geometry; see \ref
   ///   strokeFlattenTolerance.
   /// @param dashBounds Area to build the dashes for; see \ref Path::strokeToFill.
-  /// @return The outline, or an empty path when the stroke has no area or is refused. Past a limit
-  ///   for one stroke, the rest of the frame is refused too. An outline that is empty for another
-  ///   reason leaves out only its stroke, until the points discarded that way pass the frame's cap
-  ///   for stroke outlines. Nothing is built once the frame's geometry has been refused.
+  /// @return The outline. It is empty if the stroke has no area, is refused, or is dropped by
+  ///   \ref recordStrokeOutlineLoss. Past a limit for one stroke, the rest of the frame is refused
+  ///   too. An outline that is empty for another reason leaves out only its stroke, until the
+  ///   points discarded that way pass the frame's cap for stroke outlines. Nothing is built once
+  ///   the frame's geometry has been refused. A stroke that is left out, or that does not follow
+  ///   its dash array, counts as a refusal for the masks.
+  /// @param[out] leftOutDashes If not null, set to \ref StrokeRefusal::leftOutDashes.
   Path buildStrokeOutline(const Path& geometry, const StrokeStyle& style, double flattenTolerance,
-                          const std::optional<Box2d>& dashBounds = std::nullopt) {
+                          const std::optional<Box2d>& dashBounds = std::nullopt,
+                          bool* leftOutDashes = nullptr) {
     if (geometryBudget->rejected()) {
       return Path();
     }
     StrokeRefusal refusal;
     Path outline = geometry.strokeToFill(style, flattenTolerance, /*usedCoarserOutline=*/nullptr,
                                          &refusal, dashBounds);
+    if (leftOutDashes != nullptr) {
+      *leftOutDashes = refusal.leftOutDashes;
+    }
+    recordStrokeOutlineLoss(style, outline, refusal);
     if (outline.empty()) {
       ++(refusal.refused() ? counters.strokeOutlinesRefused : counters.strokeOutlinesEmpty);
       if (refusal.cause == StrokeRefusal::Cause::Limit ||
@@ -7069,9 +7498,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     /// Points into the entity's cache slot on hit, or into
     /// `strokeScratchPath` on the no-entity fallback.
     const Path* strokedPath = nullptr;
-    /// Precomputed encode pointer for `GeoEncoder`. Non-null only when
-    /// the stroke came from a cache slot - the no-entity fallback
-    /// leaves this null and lets `GeoEncoder` encode inline.
+    /// Encode of `strokedPath`; set whenever `strokedPath` is, with or without a cache entry.
     const geode::EncodedPath* encoded = nullptr;
     /// True when both `strokedPath` and `encoded` live in the entity cache.
     bool persistent = false;
@@ -7159,9 +7586,24 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         path, rule, geode::FillCubicToleranceFor(deviceFromLocalTransform), pathEncoderLimits);
   }
 
+  /// Encodes \p path like \ref encodeAtDeviceTolerance, or refuses the rest of the frame if the
+  /// encoder's limits reject it.
+  ///
+  /// A path whose coordinates do not fit in floats gets an empty encode, so only this path is left
+  /// out, as on the CPU renderer. Its bounds are the box of all points of the path. Each draw of
+  /// the encode passes them to \ref refuseEncodedPathBeyondFloat, or a mask would not notice the
+  /// loss.
   std::optional<geode::EncodedPath> encodeGeometry(const Path& path, FillRule rule) {
     if (geometryBudget->rejected()) {
       return std::nullopt;
+    }
+    if (const std::optional<Box2d> box = boxPastFloat(path)) {
+      if (!chargeLeftOutPath(path)) {
+        return std::nullopt;
+      }
+      geode::EncodedPath leftOut;
+      leftOut.pathBounds = *box;
+      return leftOut;
     }
     geode::EncodedPath encoded = encodeAtDeviceTolerance(path, rule);
     if (encoded.rejected()) {
@@ -7272,7 +7714,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     bool pattern = false;  //!< Whether the run fills with \ref patternTile.
     /// Staged pattern tile for the run's fill, or null when none was staged.
     const PatternPaintSlot* patternTile = nullptr;
-    double opacity = 1.0;  //!< Opacity of a gradient or pattern fill.
+    double opacity = 1.0;    //!< Opacity of a gradient or pattern fill.
+    bool leavesMark = true;  //!< Whether the fill can leave a mark, see \ref CanLeaveMark.
   };
 
   /// The paint of one text decoration origin's lines. Gradients map onto the text element's
@@ -7284,12 +7727,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     /// Staged pattern tile for the fill, or null when the fill is not a pattern.
     const PatternPaintSlot* patternFill = nullptr;
     double fillOpacity = 1.0;              //!< Opacity of a gradient or pattern fill.
+    bool fillLeavesMark = true;            //!< Whether the fill can leave a mark.
     std::optional<css::RGBA> solidStroke;  //!< Solid stroke color, when stroked with one.
     /// Gradient stroke server, or null when the stroke is not a gradient.
     const components::ResolvedPaintServer* gradientStroke = nullptr;
     /// Staged pattern tile for the stroke, or null when the stroke is not a pattern.
     const PatternPaintSlot* patternStroke = nullptr;
     double strokeOpacity = 1.0;              //!< Opacity of a gradient or pattern stroke.
+    bool strokeLeavesMark = true;            //!< Whether the stroke can leave a mark.
     std::optional<StrokeStyle> strokeStyle;  //!< Set when the decoration is stroked.
     PaintOrder paintOrder;                   //!< Order of the decoration's fill and stroke.
   };
@@ -7329,9 +7774,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       result.gradientFill = runFill->gradient;
       result.patternFill = runFill->pattern ? runFill->patternTile : nullptr;
       result.fillOpacity = runFill->opacity;
+      result.fillLeavesMark = runFill->leavesMark;
       return;
     }
     result.fillOpacity = decoration.fillOpacity * spanOpacity;
+    result.fillLeavesMark = CanLeaveMark(decoration.fill, paint.currentColor, result.fillOpacity);
     if (paintReferenceIsGradient(decoration.fill)) {
       result.gradientFill = &decoration.fill;
     } else if (const PatternPaintSlot* tile =
@@ -7357,6 +7804,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return;
     }
     result.strokeOpacity = decoration.strokeOpacity * spanOpacity;
+    result.strokeLeavesMark =
+        CanLeaveMark(decoration.stroke, paint.currentColor, result.strokeOpacity);
     if (paintReferenceIsGradient(decoration.stroke)) {
       result.gradientStroke = &decoration.stroke;
     } else if (const PatternPaintSlot* tile =
@@ -7391,6 +7840,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return;
     }
     const auto fillDecoration = [&]() {
+      const PaintLossScope losses(*cssMaskWorkBudget, decorationPaint.fillLeavesMark);
       if (decorationPaint.gradientFill != nullptr) {
         const TextShape shape = textShape(shapes, path);
         drawPaintedPathAgainst(textBoundsPath, path, *decorationPaint.gradientFill,
@@ -7415,6 +7865,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (!decorationPaint.strokeStyle.has_value()) {
         return;
       }
+      const PaintLossScope losses(*cssMaskWorkBudget, decorationPaint.strokeLeavesMark);
       const Path stroked =
           buildStrokeOutline(path, *decorationPaint.strokeStyle, strokeFlattenTolerance());
       if (stroked.empty()) {
@@ -7491,7 +7942,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         resolved->a =
             static_cast<uint8_t>(std::lround(static_cast<double>(resolved->a) * alphaScale));
       }
-      if (resolved && resolved->a != 0) {
+      if (resolved && resolved->a != 0 &&
+          !leaveOutPathPastFloat(layer.path, deviceFromLocalTransform)) {
         emitSolidFill(layer.path, *resolved, FillRule::NonZero, nullptr, nullptr);
       }
     }
@@ -7499,18 +7951,24 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   /// Draw a decoded bitmap strike as a textured quad without GPU readback.
   void drawBitmapGlyph(const TextGlyph& glyph, TextBackend::BitmapGlyph bitmap, double opacity) {
+    if (opacity <= 0.0) {
+      return;
+    }
     const Transform2d deviceFromBitmap =
         text_engine_detail::computeLocalFromBitmapGlyph(glyph, bitmap) * deviceFromLocalTransform;
     const Box2d bitmapRect(Vector2d::Zero(), Vector2d(bitmap.width, bitmap.height));
-    // Resident outline fills are deferred; emit them before this immediate bitmap quad.
+    // INVARIANT: The outlines before this glyph can still wait in the batch, and the image is drawn
+    // at once, so the batch is drawn first.
     flushPendingBatch();
+    refuseShapeBeyondFloat(bitmapRect, deviceFromBitmap);
     encoder->setTransform(deviceFromBitmap);
-    // No specification governs resampling a glyph strike: `image-rendering` applies to images,
-    // not glyphs. Strikes use the kernel of an `<image>` with the default `image-rendering:
-    // auto`, as the software renderer does.
-    encoder->drawPremultipliedImage(
-        ImageResource{std::move(bitmap.rgbaPixels), bitmap.width, bitmap.height}, bitmapRect,
-        opacity, ImageRendering::Auto);
+    // INVARIANT: A glyph image is resampled like an `<image>` with `image-rendering: auto`, as on
+    // the CPU renderer. `image-rendering` itself does not apply to glyphs.
+    if (!encoder->drawPremultipliedImage(
+            ImageResource{std::move(bitmap.rgbaPixels), bitmap.width, bitmap.height}, bitmapRect,
+            opacity, ImageRendering::Auto)) {
+      cssMaskWorkBudget->recordRefusal();
+    }
     encoder->setTransform(deviceFromLocalTransform);
   }
 
@@ -7610,8 +8068,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
    * Draws the stroke outlines of one text chunk's glyphs, joining each group from
    * \ref textStrokeGroups into one NonZero shape, so a pixel where the strokes of touching glyphs
    * overlap is covered once. A group the encoder rejects is drawn outline by outline, so overlaps
-   * inside it are painted twice, as when every glyph was its own shape; an outline that cannot be
-   * encoded on its own rejects the frame, as any path does.
+   * inside it are painted twice, as when every glyph was its own shape. An outline that the
+   * encoder's limits reject on its own refuses the rest of the frame, as any path does.
    *
    * @param outlines Stroke outlines of the chunk's glyphs, in run order.
    * @param shapes The text draw's retained shapes, which each drawn shape takes the next of.
@@ -8266,18 +8724,35 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
   }
 
+  /// Moves the slots of \p shape to the slab of this device and document. A slot that is resident
+  /// in another slab uploads again.
+  void updateTextShapeSlabs(Registry& registry, geode::GeodeTextShapeCache::Shape& shape) {
+    std::shared_ptr<geode::GeodeResidentSlab> slab = residentSlab(registry);
+    if (shape.slot.slab.get() != slab.get()) {
+      shape.slot.reset();
+    }
+    shape.slot.slab = slab;
+    if (shape.gradientSlot.slab.get() != slab.get()) {
+      shape.gradientSlot.reset();
+    }
+    shape.gradientSlot.slab = std::move(slab);
+  }
+
   /**
    * The encode and residence of the next painted shape of a text draw, \p path in the element's
    * space: the retained shape when it holds exactly this path at the current tolerance, else a new
    * encode, retained when the element's shape cap and the document's cache budget allow and drawn
-   * for this frame only otherwise.
+   * for this frame only otherwise. A path whose coordinates do not fit in floats is left out alone.
    *
    * @param cursor The draw's shapes; see \ref beginTextShapes.
    * @param path Shape to paint.
-   * @param splittable Whether the caller can draw \p path in parts: then an encode the encoder's
-   *   limits refuse returns a null encode, leaving the frame admitted, instead of rejecting it.
+   * @param splittable Whether the caller can draw \p path in parts: then a path that the encoder
+   *   rejects returns a null encode, leaving the frame admitted.
    */
   TextShape textShape(TextShapeCursor& cursor, const Path& path, bool splittable = false) {
+    if (leaveOutPathPastFloat(path, deviceFromLocalTransform)) {
+      return {splittable ? nullptr : &emptyGeometry};
+    }
     if (!cursor.keeps) {
       return {splittable ? encodeTransientGeometryOrSplit(path, FillRule::NonZero)
                          : encodeTransientGeometry(path, FillRule::NonZero)};
@@ -8294,8 +8769,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       geode::EncodedPath encoded = encodeAtDeviceTolerance(path, FillRule::NonZero);
       if (encoded.rejected()) {
         if (splittable) {
-          // The caller draws the parts instead, from the ordinals this one would have taken, so a
-          // whole the encoder refuses costs its encode attempt each frame and nothing more.
+          // INVARIANT: The parts take the ordinals from that of the whole on, so that a refused
+          // whole leaves no gap.
           cursor.next = index;
           return {nullptr};
         }
@@ -8306,24 +8781,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       shape = cache.store(index, path, FillRule::NonZero, tolerance, encoded,
                           documentGeometryBudget(*cursor.registry), textShapeLimit);
       if (shape == nullptr) {
-        // Past the cap or refused by the budget: this draw encodes for the frame, its ordinal is
-        // left empty, and the later shapes of the element are still kept.
+        // INVARIANT: The ordinal of a shape that is not kept stays empty, so that the later shapes
+        // of the element keep theirs.
         cache.release(index);
         transientTextEncodes.push_back(std::move(encoded));
         return {&transientTextEncodes.back()};
       }
     }
-    // Wire the slots to this device's slab for the document, as the per-entity residence getters
-    // do; a slot resident in another slab re-uploads into this one.
-    std::shared_ptr<geode::GeodeResidentSlab> slab = residentSlab(*cursor.registry);
-    if (shape->slot.slab.get() != slab.get()) {
-      shape->slot.reset();
-    }
-    shape->slot.slab = slab;
-    if (shape->gradientSlot.slab.get() != slab.get()) {
-      shape->gradientSlot.reset();
-    }
-    shape->gradientSlot.slab = std::move(slab);
+    updateTextShapeSlabs(*cursor.registry, *shape);
     return {&shape->encoded, &shape->slot, &shape->gradientSlot};
   }
 
@@ -8538,6 +9003,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                      const Transform2d& deviceFromGlyph,
                      const geode::GeodeRecordSlab::Slot* recordSlot,
                      std::vector<uint8_t>* recordCache) {
+    refuseEncodedPathBeyondFloat(entry.encoded.pathBounds, deviceFromGlyph);
     if (entry.encoded.empty()) {
       return;
     }
@@ -9599,6 +10065,18 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return replaceable;
   }
 
+  /// Charges the frame for the dashes of a cached stroke outline and records a refusal for the
+  /// dashes that it leaves out, as when the outline was built.
+  /// @return Whether the draw may proceed. An outline that leaves out dashes is not drawn into a
+  ///   mask, see \ref recordStrokeOutlineLoss.
+  bool admitCachedStroke(const geode::GeodePathCacheComponent::StrokeVariant& variant) {
+    if (variant.leftOutDashes) {
+      cssMaskWorkBudget->recordRefusal();
+    }
+    return reserveDashWork(variant.dashWorkUnits) &&
+           !(variant.leftOutDashes && drawsMaskCoverage());
+  }
+
   /// Stroke-side of the cache. Builds (or reuses) the `strokeToFill` output and its encode in
   /// one of `source`'s `GeodePathCacheComponent::strokeVariants`, keyed by the stroke style, the
   /// device-derived flattening tolerance, the host transform of a `non-scaling-stroke` centerline,
@@ -9633,8 +10111,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       const auto visibleBounds = [this] { return localTargetBounds(/*padding=*/0.0); };
       if (const std::optional<std::size_t> hit =
               cache.strokeVariantFor(strokeStyle, flattenTolerance, hostFromLocal, visibleBounds)) {
-        return reserveDashWork(cache.strokeVariants[*hit]->dashWorkUnits) ? fromVariant(cache, *hit)
-                                                                          : result;
+        return admitCachedStroke(*cache.strokeVariants[*hit]) ? fromVariant(cache, *hit) : result;
       }
 
       const std::optional<std::size_t> dashWorkUnits = reserveDashWork(geometry, strokeStyle);
@@ -9642,7 +10119,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         return result;
       }
       const std::optional<Box2d> dashBounds = dashBoundsFor(*dashWorkUnits);
-      Path stroked = buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBounds);
+      bool leftOutDashes = false;
+      Path stroked =
+          buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBounds, &leftOutDashes);
       if (stroked.empty()) {
         return result;
       }
@@ -9661,6 +10140,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
               .strokedEncode = std::move(*encoded),
               .strokeFillRule = fillRule,
               .dashWorkUnits = *dashWorkUnits,
+              .leftOutDashes = leftOutDashes,
           });
       if (const std::optional<std::size_t> stored = storeStrokeVariant(source, cache, candidate)) {
         return fromVariant(cache, *stored);
@@ -9742,9 +10222,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// Resolves \p ref against \p geometryBounds into \p out, converting its stops into \p stops
   /// once \p charge admits them. Once the frame's stop budget or geometry budget has refused a
   /// draw, the frame draws nothing more, as on the CPU renderer, so nothing is resolved or
-  /// converted and \p out is marked refused.
+  /// converted and \p out is marked refused. A gradient whose numbers cannot be evaluated counts as
+  /// a refusal for the masks if it can be seen.
+  /// @param paintedPath Path that is painted, or null if it is not known.
   void resolveGradient(const components::PaintResolvedReference& ref, const Box2d& geometryBounds,
-                       float opacity, std::vector<geode::LinearGradientParams::Stop>& stops,
+                       const Path* paintedPath, float opacity,
+                       std::vector<geode::LinearGradientParams::Stop>& stops,
                        GradientStopCharge& charge, ResolvedGradientPaint& out) {
     out = ResolvedGradientPaint{};
     out.resolved = true;
@@ -9759,6 +10242,17 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                                paint.currentColor, opacity, stops, charge);
     }
     out.refused = charge.refused;
+    if (IsGradientLost(charge, out, geometryBounds) &&
+        CanLeaveMark(ref, paint.currentColor, opacity) && isVisibleOnTarget(paintedPath)) {
+      cssMaskWorkBudget->recordRefusal();
+    }
+  }
+
+  /// Whether a part of \p path can be seen on the target. A path that is not known can be.
+  bool isVisibleOnTarget(const Path* path) const {
+    const gpu::Extent2d extent = targetExtent();
+    return path == nullptr || IsVisibleOnSurface(path->bounds(), deviceFromLocalTransform,
+                                                 Vector2d(extent.width, extent.height));
   }
 
   /// Resolves the fill batch's gradient into \p out, charging its stops, so the batch can carry it
@@ -9777,8 +10271,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return false;
     }
     GradientStopCharge charge = gradientStopCharge();
-    resolveGradient(*ref, geometryPath.bounds(), static_cast<float>(effectiveOpacity),
-                    gradientStopScratch, charge, out);
+    resolveGradient(*ref, geometryPath.bounds(), &geometryPath,
+                    static_cast<float>(effectiveOpacity), gradientStopScratch, charge, out);
     return out.batchable();
   }
 
@@ -9797,12 +10291,19 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// converting their stops, as the CPU renderer does when it builds the element's paints. A run
   /// that paints with the element's paint draws from these and is not charged again.
   /// @param textBounds The text element's bounds, which the gradients map against.
+  /// @param text The text element.
+  /// @param runCount Number of runs, which can be more than the spans of \p text.
   /// @param stroked Whether the element's stroke has a positive width.
   /// @param patternFill Whether the driver staged a pattern for the element's fill.
-  void resolveTextElementGradients(const Box2d& textBounds, bool stroked, bool patternFill,
+  void resolveTextElementGradients(const Box2d& textBounds,
+                                   const components::ComputedTextComponent& text,
+                                   std::size_t runCount, bool stroked, bool patternFill,
                                    TextElementGradients& out) {
+    PaintLossScope fillLosses(*cssMaskWorkBudget, TextElementFillIsUsed(text, runCount));
     resolvePaintGradient(!patternFill, paint.fill, textBounds, paint.fillOpacity, out.fillStops,
                          out.fill);
+    fillLosses.end();
+    const PaintLossScope strokeLosses(*cssMaskWorkBudget, TextElementStrokeIsUsed(text, runCount));
     resolvePaintGradient(stroked && !patternStrokePaint.has_value(), paint.stroke, textBounds,
                          paint.strokeOpacity, out.strokeStops, out.stroke);
   }
@@ -9819,7 +10320,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return;
     }
     GradientStopCharge charge = gradientStopCharge();
-    resolveGradient(*ref, bounds, static_cast<float>(opacity), stops, charge, out);
+    resolveGradient(*ref, bounds, /*paintedPath=*/nullptr, static_cast<float>(opacity), stops,
+                    charge, out);
   }
 
   /// The gradient paint a text run draws with. A run with a paint of its own resolves it once
@@ -9974,7 +10476,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
     ResolvedGradientPaint resolved;
     GradientStopCharge charge = gradientStopCharge();
-    resolveGradient(ref, geometryPath.bounds(), opacity, gradientStopScratch, charge, resolved);
+    resolveGradient(ref, geometryPath.bounds(), &drawPath, opacity, gradientStopScratch, charge,
+                    resolved);
     return drawResolvedGradient(resolved, drawPath, rule, precomputedEncoded, residentSlot,
                                 gradientResidentSlot);
   }
@@ -10079,7 +10582,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   void retireOpenLayerStack(bool submitRecordedWork) {
     for (LayerStackFrame& frame : layerStack) {
       if (submitRecordedWork) {
-        retireSavedEncoder(frame);
+        retireFinishedEncoder(std::move(frame.savedEncoder));
       }
       releaseTextureAtFrameEnd(std::move(frame.layerTexture), frame.layerDesc);
     }
@@ -10088,8 +10591,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   void retireOpenFilterStack(bool submitRecordedWork) {
     for (FilterStackFrame& frame : filterStack) {
-      if (submitRecordedWork) {
-        retireSavedEncoder(frame);
+      if (submitRecordedWork && frame.savedEncoder) {
+        if (frame.allocationRejected) {
+          frame.savedEncoder->finish();
+        }
+        retireFinishedEncoder(std::move(frame.savedEncoder));
       }
       releaseTextureAtFrameEnd(std::move(frame.layerTexture), frame.layerDesc);
       releaseTextureAtFrameEnd(std::move(frame.backdropTexture), frame.backdropDesc);
@@ -10099,13 +10605,13 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       filterExecutionBudget->release(frame.filterReservation);
     }
     filterStack.clear();
-    rejectedScopeDepth = 0;
+    rejectedFilterDepth = 0;
   }
 
   void retireOpenMaskStack(bool submitRecordedWork) {
     for (MaskStackFrame& frame : maskStack) {
       if (submitRecordedWork) {
-        retireSavedEncoder(frame);
+        retireFinishedEncoder(std::move(frame.savedEncoder));
       }
       releaseTextureAtFrameEnd(std::move(frame.maskTexture), frame.maskDesc);
       releaseTextureAtFrameEnd(std::move(frame.contentTexture), frame.contentDesc);
@@ -10115,21 +10621,34 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     maskStack.clear();
   }
 
+  void retireOpenMaskCompositeStack(bool submitRecordedWork) {
+    for (MaskCompositeStackFrame& frame : maskCompositeStack) {
+      if (submitRecordedWork) {
+        retireFinishedEncoder(std::move(frame.savedEncoder));
+      }
+      releaseTextureAtFrameEnd(std::move(frame.layerTexture), frame.layerDesc);
+    }
+    maskCompositeStack.clear();
+  }
+
   /// Drop unclosed offscreen scopes without compositing their contents into the root target.
   /// Recorded encoders remain alive through submission; an abandoned frame can discard them.
   void retireOpenFrameStacksAtBoundary(bool submitRecordedWork) {
     releaseClipStackTexturesAtFrameEnd(clipStack);
     layerBackdropRecords.clear();
-    if (layerStack.empty() && filterStack.empty() && maskStack.empty()) {
+    if (layerStack.empty() && filterStack.empty() && maskStack.empty() &&
+        maskCompositeStack.empty()) {
       return;
     }
 
     counters.unclosedLayerScopes += layerStack.size();
     counters.unclosedFilterScopes += filterStack.size();
     counters.unclosedMaskScopes += maskStack.size();
+    counters.unclosedMaskCompositeScopes += maskCompositeStack.size();
     retireOpenLayerStack(submitRecordedWork);
     retireOpenFilterStack(submitRecordedWork);
     retireOpenMaskStack(submitRecordedWork);
+    retireOpenMaskCompositeStack(submitRecordedWork);
 
     geometryDebugEdges.clear();
     target = hostTarget.isValid() ? aliasOf(hostTarget) : aliasOf(ownedTarget);
@@ -10177,8 +10696,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   void resetForBeginFrame(const RenderViewport& nextViewport) {
-    // INVARIANT: Release the views of a frame that never reached endFrame first, with the bind
-    // groups that name its clip masks. What they view is retained or returned below.
+    // A frame that never reached endFrame submits nothing, and what it touched is retained or
+    // returned below; its entries' views go first, with the bind groups naming its clip masks.
     if (frameRecordingOpen || frameRecordingAbandoned || frameArenaWriteFailed) {
       releaseAllRetainedViews();
     }
@@ -10198,9 +10717,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     encoder.reset();
     frameFinishedEncoders.clear();
     discardFrameGpuEncoder();
-    // INVARIANT: Retire the pattern tiles, clips, open scopes and pending releases of an unfinished
-    // frame before resetting their budget. Unsubmitted work returns to the pool; resources whose
-    // submission is uncertain stay retained until device teardown.
+    // An unfinished frame can leave pattern tiles, clips, open scopes, and pending releases
+    // behind. Retire them before resetting their budget. Unsubmitted work returns to the pool;
+    // resources whose submission is uncertain stay retained until device teardown.
     retireUnconsumedPatternTilesAtFrameEnd(OuterPatternState::kDrop);
     retireOpenFrameStacksAtBoundary(/*submitRecordedWork=*/false);
     if (frameRecordingAbandoned) {
@@ -10209,7 +10728,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       drainPendingReleases();
     }
     geometryDebugEdges.clear();
-    rejectedScopeDepth = 0;
+    rejectedFilterDepth = 0;
     frameRecordingAbandoned = false;
     frameArenaWriteFailed = false;
     if (frameResourceScopeDepth == 0) {
@@ -10231,10 +10750,23 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     lastDrawSourceEntity = entt::null;
     pendingBatch.reset();
     beginFrameRetainedComposites();
-    // INVARIANT: A frame that never reached endFrame gives its loans back here. After an endFrame
-    // there are none.
+    // Nothing to give back after an endFrame. A frame that never reached one gives its loans back
+    // here.
     releaseFrameLoans();
     transientTextEncodes.clear();
+  }
+
+  /// Counts each image of \p graph that is larger than a texture of the device. The filter engine
+  /// leaves such an image transparent.
+  void countFilterImagesOverTheTextureLimit(const components::FilterGraph& graph) {
+    const std::uint32_t limit = device->maxTextureDimension2D();
+    for (const components::FilterNode& node : graph.nodes) {
+      const auto* image = std::get_if<components::filter_primitive::Image>(&node.primitive);
+      if (image != nullptr &&
+          std::cmp_greater(std::max(image->imageWidth, image->imageHeight), limit)) {
+        cssMaskWorkBudget->recordRefusal();
+      }
+    }
   }
 
   /// Counts a captured filter in the frame's reduced-raster or tiled statistics.
@@ -10256,6 +10788,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     filterRasterReduction = 1;
     if (ownsFilterPreparationBudget) {
       filterPreparationBudget->reset();
+    }
+    if (ownsCssMaskWorkBudget) {
+      cssMaskWorkBudget->reset();
     }
     if (ownsGeometryBudget) {
       geometryBudget->reset();
@@ -10373,6 +10908,22 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
   }
 
+  /// Drop the masks and mask composite layers that are still open, and their offscreens.
+  void releaseOpenMaskTexturesAtTeardown() {
+    for (MaskStackFrame& frame : maskStack) {
+      releaseRuntimeTexture(frame.maskTexture);
+      releaseRuntimeTexture(frame.contentTexture);
+      releaseClipStackTextures(frame.savedClipStack);
+      releaseClipStackTextures(frame.compositeRegionClip);
+    }
+    maskStack.clear();
+
+    for (MaskCompositeStackFrame& frame : maskCompositeStack) {
+      releaseRuntimeTexture(frame.layerTexture);
+    }
+    maskCompositeStack.clear();
+  }
+
   /// Drop every offscreen the open push/pop stacks still hold, and the stacks with them.
   ///
   /// Teardown, not a frame boundary: the pool these came from is going away too, so they are
@@ -10388,13 +10939,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
     layerStack.clear();
 
-    for (MaskStackFrame& frame : maskStack) {
-      releaseRuntimeTexture(frame.maskTexture);
-      releaseRuntimeTexture(frame.contentTexture);
-      releaseClipStackTextures(frame.savedClipStack);
-      releaseClipStackTextures(frame.compositeRegionClip);
-    }
-    maskStack.clear();
+    releaseOpenMaskTexturesAtTeardown();
 
     releaseClipStackTextures(clipStack);
     for (FilterStackFrame& frame : filterStack) {
@@ -11009,41 +11554,34 @@ void RendererGeode::beginFrame(const RenderViewport& viewport) {
 
 void RendererGeode::endFrame() {
   const bool hadOpenFrame = impl_->frameGenerationOpen;
-  // Flush any pending `<use>`-batch before closing out
-  // the frame. Without this, the last run of batchable draws in the
-  // frame would never emit.
   impl_->flushPendingBatch();
+  impl_->countClosedLimits();
 
-  // Before anything is submitted, so a submission failure retains these tiles along with the
-  // rest of what the frame named rather than returning them to a pool.
+  // INVARIANT: Retire the tiles before the submission, so that a failed one keeps them with the
+  // rest of the frame instead of returning them to a pool.
   impl_->retireUnconsumedPatternTilesAtFrameEnd(Impl::OuterPatternState::kRestore);
   impl_->retireOpenFrameStacksAtBoundary(impl_->frameRecordingOpen &&
                                          !impl_->frameRecordingAbandoned &&
                                          !impl_->frameArenaWriteFailed);
 
   if (impl_->encoder) {
-    // Ends the open render pass without submitting - shared-mode.
     impl_->retireActiveEncoder();
   }
   if (impl_->frameArenaWriteFailed && !impl_->frameRecordingAbandoned) {
     impl_->abandonFrameRecording();
   }
 
-  // Replay the captured post-vertex Slug triangle edges only after every
-  // normal paint, layer, filter, and mask composite. This makes the debug
-  // wireframe globally topmost within the renderer's final target.
+  // INVARIANT: The overlay comes after every paint, layer, filter and mask, so that it is on top of
+  // the final target.
   impl_->emitGeometryDebugOverlay();
   if (impl_->encoder) {
     impl_->retireActiveEncoder();
   }
 
-  // Hand the frame's command buffers to the queue together. After this one submit, all recorded
-  // render passes (base + every pushed layer / filter / mask) execute on the GPU in program
-  // order.
+  // INVARIANT: One submission runs all recorded passes in the order in which they were recorded.
   if (impl_->frameRecordingOpen) {
-    // That submission re-validates every resource the frame's command buffers name, so a handle
-    // dropped anywhere in the frame fails here. Drop the frame, not the process: a document must
-    // not be able to take the renderer down.
+    // INVARIANT: The submission checks every resource again, so a handle that was dropped in the
+    // frame fails here. A document must not stop the program, so only the frame is lost.
     const bool submitted = impl_->closeFrameGpuEncoder(false) && impl_->submitFrameCommandBuffers();
     if (!submitted) {
       impl_->device->markDeviceLost("the frame's command buffers could not be submitted");
@@ -11052,34 +11590,31 @@ void RendererGeode::endFrame() {
     impl_->frameGpuEncoders.clear();
     impl_->frameFinishedEncoders.clear();
     impl_->frameCommandBuffers.clear();
-    // Every encoder that could still reach these aliases is gone, and the textures they name are
-    // about to be recycled, so drop them before any of them can be handed out again.
+    // INVARIANT: Drop the aliases before their textures are used again. No encoder can reach them
+    // now.
     impl_->frameSnapshotImports.clear();
     impl_->frameSnapshotBackings.clear();
     impl_->device->drainDeferredTextureBackings();
     impl_->device->releaseRetiredHandles();
     if (!submitted) {
-      // Whether any of what the frame recorded reached the queue is exactly what the failure
-      // leaves unknown, so nothing it named may go back to a reusable pool.
+      // INVARIANT: It is unknown whether a part of the failed frame reached the queue, so nothing
+      // that it named may return to a pool.
       impl_->retainPendingFrameReleasesAfterFailure();
       impl_->frameRecordingAbandoned = true;
     }
   }
   impl_->finishRetainedCompositeFrame();
 
-  // The frame's work is submitted, so nothing it recorded can still be waiting
-  // to read a buffer: its generation stops holding back the caches that defer
-  // recycling until every frame that touched them has submitted.
+  // INVARIANT: Close the generation only after the submission. Caches wait for it before they use a
+  // buffer again.
   impl_->closeFrameGeneration();
 
-  // Now that the command buffer is submitted, it's safe to return the
-  // frame's transient layer / filter / mask / snapshot textures to
-  // the pool. WebGPU's driver tracks texture dependencies across
-  // submits, so acquiring these on the next frame will schedule the
-  // new writes after the previous submit's GPU work completes.
+  // INVARIANT: The textures of the frame return to the pool only after the submission. The driver
+  // orders later writes after its work.
   impl_->drainPendingReleases();
 
-  // The documents the frame drew are still held, so give back what it borrowed from them now.
+  // INVARIANT: The documents of the frame are still held here, so return now what it borrowed from
+  // them.
   impl_->releaseFrameLoans();
   impl_->drainFencedTextureBackings();
 
@@ -11128,25 +11663,13 @@ void RendererGeode::popTransform() {
 }
 
 void RendererGeode::pushClip(const ResolvedClip& clip) {
-  // Flush the batch before a state change - a subsequent
-  // drawPath inside the new clip is no longer "batch-compatible"
-  // with the pending run from the outer clip region.
+  // INVARIANT: Draw the batch first. It belongs to the outer clips, and its refusals must not count
+  // as refusals under this one.
   impl_->flushPendingBatch();
 
-  // Rectangular clip (the nested-`<svg>` viewport, `overflow: hidden`, and
-  // `<image>` dest-rect cases) is implemented via the WebGPU scissor rect, with
-  // the shaders covering the pixels that edges between pixels cross
-  // (plus the convex polygon clip for non-axis-aligned ancestors).
-  // A clip-path that is one rectangle along the pixel grid joins them; every other one is
-  // implemented via the mask pipeline below.
-  // `<mask>` alpha masks run through the mask
-  // blit pipeline via `pushMaskLayer` - by the time `pushClip` runs the
-  // mask is already composed upstream, so there's nothing to do for
-  // `clip.mask` here.
-
-  // Compose the incoming clip rect (in user-space) with the current
-  // transform to get pixel-space coordinates, then push onto the stack.
-  // The active scissor is the INTERSECTION of everything on the stack.
+  // INVARIANT: The clip rectangle and a clip path that is one rectangle along the pixel grid become
+  // the scissor rectangle, or a polygon if the rectangle is turned. Every other clip path becomes a
+  // mask texture. `clip.mask` is not used, because the driver draws masks with `pushMask`.
   Impl::ClipStackEntry entry;
   if (!impl_->initializeClipEntry(clip, entry)) {
     return;
@@ -11169,18 +11692,24 @@ void RendererGeode::pushClip(const ResolvedClip& clip) {
     }
   }
 
+  entry.bounds = ClipBounds(clip, impl_->deviceFromLocalTransform);
   impl_->pushClipEntry(std::move(entry));
+  impl_->clipStack.back().refusalsBefore = impl_->cssMaskWorkBudget->refusals;
   impl_->updateEncoderScissor();
 }
 
 void RendererGeode::popClip() {
-  // Flush before popping so the batched draws stay
-  // inside the clip region they were accumulated under.
+  // INVARIANT: Draw the batch first, because it belongs to this clip.
   impl_->flushPendingBatch();
 
   if (!impl_->clipStack.empty()) {
-    // Every draw under this clip is recorded, so a later clip of this frame may take its masks.
+    // INVARIANT: Every draw under this clip is recorded, so a later clip of this frame may take its
+    // masks, and the count of refusals has all of the draws.
     Impl::ClipStackEntry& entry = impl_->clipStack.back();
+    const PaintLossScope losses(
+        *impl_->cssMaskWorkBudget,
+        IsVisibleOnSurface(entry.fold.bounds, Transform2d(), impl_->targetSize()),
+        entry.refusalsBefore);
     for (auto& release : entry.maskLayerTextures) {
       if (impl_->frameRecordingAbandoned) {
         impl_->retainTextureAfterAbandonedFrame(std::move(release.texture), release.desc);
@@ -11200,29 +11729,25 @@ void RendererGeode::pushIsolatedLayer(double opacity, MixBlendMode blendMode) {
 
   if (!impl_->device || !impl_->pipeline || !impl_->gradientPipeline || !impl_->imagePipeline ||
       !impl_->encoder) {
-    // INVARIANT: Push a placeholder frame, so that popIsolatedLayer stays balanced.
+    // INVARIANT: Each push adds a frame, or the pops would not be balanced.
     impl_->layerStack.push_back({});
     return;
   }
 
-  // INVARIANT: The layer takes the outer target's extent, not the surface's. The composite maps the
-  // whole layer over the whole outer target, which is larger than the surface inside a filter layer
-  // with an input margin.
+  // INVARIANT: The layer has the extent of the outer target, not of the surface. The composite maps
+  // the one onto the other, and a filter layer with an input margin is larger than the surface.
   const gpu::TextureDescriptor td{"RendererGeodeIsolatedLayer", impl_->targetExtent(),
                                   impl_->gpuTextureFormat(),
                                   gpu::TextureUsage::RenderAttachment | gpu::TextureUsage::Sampled |
                                       gpu::TextureUsage::CopySrc};
   gpu::Texture layerTexture = impl_->acquireTexture(td);
   if (!layerTexture.isValid()) {
-    Impl::LayerStackFrame rejected;
-    impl_->beginRejectedScope(rejected);
-    impl_->layerStack.push_back(std::move(rejected));
+    impl_->layerStack.push_back({});
     return;
   }
   const size_t compositeIndex = impl_->layerComposites.claim();
 
-  // INVARIANT: Finish the outer encoder first, so that its draws are recorded before the layer's
-  // pass begins.
+  // INVARIANT: Finish the outer encoder first, so that its draws reach the target before the layer.
   impl_->encoder->finish();
 
   Impl::LayerStackFrame frame;
@@ -11231,6 +11756,7 @@ void RendererGeode::pushIsolatedLayer(double opacity, MixBlendMode blendMode) {
   frame.layerTexture = std::move(layerTexture);
   frame.layerDesc = td;
   frame.opacity = opacity;
+  frame.refusalsBefore = impl_->cssMaskWorkBudget->refusals;
   frame.blendMode = blendMode;
   frame.compositeIndex = compositeIndex;
 
@@ -11255,18 +11781,17 @@ void RendererGeode::popIsolatedLayer() {
   Impl::LayerStackFrame frame = std::move(impl_->layerStack.back());
   impl_->layerStack.pop_back();
 
-  if (frame.allocationRejected) {
-    impl_->endRejectedScope(frame);
-    return;
-  }
+  // INVARIANT: The content of a layer that got no texture was drawn into the target below, so its
+  // refusals stay.
   if (!frame.layerTexture.isValid()) {
     return;
   }
+  const PaintLossScope losses(*impl_->cssMaskWorkBudget, frame.opacity > 0.0, frame.refusalsBefore);
   if (!impl_->clipStack.empty()) {
     impl_->clipStack.pop_back();
   }
-  // INVARIANT: Check for an abandoned frame after closing the encoder, not before, because closing
-  // it can fail and abandon the frame.
+  // INVARIANT: Closing the pass can fail, which abandons the frame, so it comes before the check
+  // for that.
   if (impl_->encoder) {
     impl_->retireActiveEncoder();
   }
@@ -11281,16 +11806,14 @@ void RendererGeode::popIsolatedLayer() {
   impl_->target = Impl::aliasOf(frame.savedTarget);
 
   if (frame.blendMode != MixBlendMode::Normal) {
-    // INVARIANT: A render pass cannot read its own color attachment, so the blend reads the
-    // backdrop from a snapshot. The snapshot is the whole parent target, so that the blend samples
-    // it texel for texel wherever the layer lands.
+    // INVARIANT: A render pass cannot read its own color attachment, so the blend reads a copy of
+    // the parent target.
     const gpu::Extent2d backdropExtent = impl_->targetExtent();
     const gpu::TextureDescriptor snapDesc{"RendererGeodeBlendDstSnapshot", backdropExtent,
                                           impl_->gpuTextureFormat(),
                                           gpu::TextureUsage::Sampled | gpu::TextureUsage::CopyDst};
-    // INVARIANT: A target that the embedder supplied may not allow a copy. The layer is then drawn
-    // without the blend mode below, because a copy that the runtime refuses would let a document
-    // stop the renderer by naming a blend mode.
+    // INVARIANT: The target of an embedder may not allow copies. The layer is then drawn without
+    // the blend, because a refused copy would stop the program.
     gpu::Texture snapshot =
         impl_->canCopyFrom(frame.savedTarget) ? impl_->acquireTexture(snapDesc) : gpu::Texture();
 
@@ -11298,15 +11821,15 @@ void RendererGeode::popIsolatedLayer() {
       const gpu::Texture& savedTargetHandle = frame.savedTarget;
       const gpu::Texture& snapshotHandle = snapshot;
 
-      // INVARIANT: Record the copy outside a pass, after the layer's encoder is retired and before
-      // the composite, or the snapshot would not hold the backdrop as it is before the blend.
+      // INVARIANT: The copy is recorded after the pass of the layer has ended and before the
+      // composite, which is when the backdrop must be frozen.
       const gpu::Status copied = impl_->frameGpuEncoder->copyTextureToTexture(
           savedTargetHandle, snapshotHandle, backdropExtent);
       UTILS_RELEASE_ASSERT_MSG(!copied.hasError(),
                                "Failed to record the mix-blend-mode backdrop snapshot copy");
 
-      // INVARIANT: Load the target's contents instead of clearing them. An outer clip limits the
-      // blend to its rectangle, and a clear would lose the backdrop outside it.
+      // INVARIANT: Keep the contents of the target. The blend covers only the scissor of the clip,
+      // so a clear would lose the backdrop outside of it.
       auto newEncoder = std::make_unique<geode::GeoEncoder>(
           *impl_->device, *impl_->pipeline, *impl_->gradientPipeline, *impl_->imagePipeline,
           savedTargetHandle, backdropExtent, *impl_->frameGpuEncoder);
@@ -11317,9 +11840,9 @@ void RendererGeode::popIsolatedLayer() {
       impl_->encoder->blitFullTargetBlended(
           frame.layerTexture, snapshotHandle, static_cast<uint32_t>(frame.blendMode), frame.opacity,
           impl_->layerComposites.binding(frame.compositeIndex, frame.layerTexture));
-      // INVARIANT: The blend just recorded is the layer's last reader, so a later surface of this
-      // frame may take the layer. The snapshot waits for the frame's submission: its descriptor
-      // admits queue uploads, which would run ahead of the recorded blend.
+      // INVARIANT: The blend is the last reader of the layer, so a later surface of this frame may
+      // take it. The snapshot waits for the submission: its descriptor allows queue uploads, which
+      // would run before the recorded blend.
       impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
       impl_->releaseTextureAtFrameEnd(std::move(snapshot), snapDesc);
       return;
@@ -11337,9 +11860,8 @@ void RendererGeode::popIsolatedLayer() {
       frame.layerTexture, frame.opacity,
       impl_->layerComposites.binding(frame.compositeIndex, frame.layerTexture),
       geode::GeoEncoder::ClipEdges::AlreadyCovered);
-  // INVARIANT: The composite just recorded is the layer's last reader, so a later surface of this
-  // frame may take the layer: a frame of many sibling layers holds one target-sized texture, not
-  // one each.
+  // INVARIANT: The composite is the last reader of the layer, so a later surface of this frame may
+  // take it.
   impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
 }
 
@@ -11347,22 +11869,22 @@ void RendererGeode::pushFilterLayer(const components::FilterGraph& filterGraph,
                                     const std::optional<Box2d>& filterRegion) {
   impl_->flushPendingBatch();
   impl_->pushLayerBackdropRecord();
-  if (impl_->rejectedScopeDepth != 0) {
+  if (impl_->rejectedFilterDepth != 0) {
     impl_->pushRejectedFilterFrame();
     return;
   }
   if (!impl_->readyForFilterCapture()) {
-    // INVARIANT: The placeholder frame holds the clip stack, because the pop restores it from
-    // there.
+    // INVARIANT: A placeholder frame keeps the pops balanced, and its pop restores the clip stack
+    // that it saves.
     Impl::FilterStackFrame placeholder;
     placeholder.savedClipStack = std::move(impl_->clipStack);
     impl_->clipStack.clear();
     impl_->filterStack.push_back(std::move(placeholder));
     return;
   }
-  // INVARIANT: The capture takes the outer target's extent, not the surface's. The result
-  // composites back onto the whole outer target, which is larger than the surface inside a filter
-  // layer with an input margin.
+  // INVARIANT: The capture has the extent of the outer target, not of the surface. The composite
+  // maps the one onto the other, and a filter layer with an input margin is larger than the
+  // surface.
   const gpu::Extent2d outerExtent = impl_->targetExtent();
   const int outerWidth = static_cast<int>(outerExtent.width);
   const int outerHeight = static_cast<int>(outerExtent.height);
@@ -11375,16 +11897,17 @@ void RendererGeode::pushFilterLayer(const components::FilterGraph& filterGraph,
   std::optional<GeodeFilterAdmission> admission =
       impl_->admitFilterLayer(filterGraph, filterRegion, outerWidth, outerHeight);
   if (!admission.has_value()) {
-    impl_->pushRejectedFilterFrame();
+    impl_->refuseFilterLayer();
     return;
   }
   if (!impl_->beginFilterCapture(filterGraph, *admission, impl_->deviceFromLocalTransform)) {
     auto reservation = admission->reservation;
     impl_->filterExecutionBudget->release(reservation);
     impl_->filterExecutionBudget->reject();
-    impl_->pushRejectedFilterFrame();
+    impl_->refuseFilterLayer();
   } else {
     impl_->countAdmittedFilter(*admission);
+    impl_->countFilterImagesOverTheTextureLimit(filterGraph);
   }
 }
 
@@ -11396,8 +11919,8 @@ void RendererGeode::popFilterLayer() {
   }
   Impl::FilterStackFrame frame = std::move(impl_->filterStack.back());
   impl_->filterStack.pop_back();
-  // INVARIANT: Every path below either records the backdrop's last read before returning or records
-  // none. The texture returns to the pool at frame end, or is retained when the frame is abandoned.
+  // INVARIANT: Every path below records the last read of the backdrop before it returns, or records
+  // none.
   struct BackdropRelease {
     Impl& impl;
     Impl::FilterStackFrame& frame;
@@ -11411,15 +11934,22 @@ void RendererGeode::popFilterLayer() {
   impl_->restoreFilterCaptureTransform(frame);
 
   if (frame.allocationRejected) {
-    impl_->endRejectedScope(frame);
+    if (impl_->rejectedFilterDepth != 0) {
+      --impl_->rejectedFilterDepth;
+    }
+    if (frame.savedEncoder) {
+      impl_->target = Impl::aliasOf(frame.savedTarget);
+      impl_->replaceActiveEncoder(std::move(frame.savedEncoder));
+      impl_->updateEncoderScissor();
+    }
     return;
   }
 
   if (!frame.layerTexture.isValid()) {
     return;
   }
-  // INVARIANT: Check for an abandoned frame after closing the encoder, not before, because closing
-  // it can fail and abandon the frame.
+  // INVARIANT: Closing the pass can fail, which abandons the frame, so it comes before the check
+  // for that.
   if (impl_->encoder) {
     impl_->retireActiveEncoder();
   }
@@ -11457,16 +11987,16 @@ void RendererGeode::popFilterLayer() {
 
   impl_->beginFilterComposite(frame);
   if (filteredTexture == nullptr) {
+    impl_->cssMaskWorkBudget->recordRefusal();
     impl_->filterExecutionBudget->release(frame.filterReservation);
     impl_->releaseTextureAtFrameEnd(std::move(filtered.texture), filtered.desc);
     impl_->releaseTextureAtFrameEnd(std::move(frame.layerTexture), frame.layerDesc);
     return;
   }
   impl_->drawDeviceFilterOutput(frame, *filteredTexture, filteredDesc);
-  // INVARIANT: Defer the composited texture's release to endFrame: the composite recorded a sample
-  // from it into an encoder that has not reached the frame encoder yet. That is the output, or
-  // `frame.layerTexture` when the graph produced none. A layer the execution consumed is read only
-  // by work already recorded in order, so a later filter in this frame can take it.
+  // INVARIANT: The composite that reads this texture has not reached the frame encoder yet, so the
+  // texture stays until the frame ends. A layer that the execution consumed is read only by
+  // recorded work, so a later filter may take it.
   const bool compositedOutput = filtered.kind == geode::FilterExecutionResult::Kind::Output;
   impl_->releaseTextureAtFrameEnd(std::move(filtered.texture), filtered.desc);
   if (compositedOutput) {
@@ -11487,14 +12017,14 @@ void RendererGeode::pushMask(const std::optional<Box2d>& maskBounds, MaskType ma
   impl_->pushLayerBackdropRecord();
   if (!impl_->device || !impl_->pipeline || !impl_->gradientPipeline || !impl_->imagePipeline ||
       !impl_->encoder || impl_->pixelWidth <= 0 || impl_->pixelHeight <= 0) {
-    // INVARIANT: Push a placeholder frame, so that popMask stays balanced.
+    // INVARIANT: Each push adds a frame, or the pops would not be balanced.
     impl_->maskStack.push_back({});
     return;
   }
 
-  // INVARIANT: The mask and its content take the outer target's extent, not the surface's. popMask
-  // maps both over the whole outer target, which is larger than the surface inside a filter layer
-  // with an input margin.
+  // INVARIANT: The mask and its content have the extent of the outer target, not of the surface.
+  // The composite maps the one onto the other, and a filter layer with an input margin is larger
+  // than the surface.
   const gpu::Extent2d outerExtent = impl_->targetExtent();
   const auto allocTexture = [&](const char* label, gpu::Texture& outTexture,
                                 gpu::TextureDescriptor& outDesc) {
@@ -11505,28 +12035,27 @@ void RendererGeode::pushMask(const std::optional<Box2d>& maskBounds, MaskType ma
   };
 
   Impl::MaskStackFrame frame;
+  frame.refusalsBefore = impl_->cssMaskWorkBudget->refusals;
   allocTexture("RendererGeodeMaskCapture", frame.maskTexture, frame.maskDesc);
   allocTexture("RendererGeodeMaskContent", frame.contentTexture, frame.contentDesc);
-  if (!frame.maskTexture.isValid() || !frame.contentTexture.isValid()) {
-    impl_->releaseTextureWithinFrame(std::move(frame.maskTexture), frame.maskDesc);
-    impl_->releaseTextureWithinFrame(std::move(frame.contentTexture), frame.contentDesc);
-    Impl::MaskStackFrame rejected;
-    impl_->beginRejectedScope(rejected);
-    impl_->maskStack.push_back(std::move(rejected));
-    return;
-  }
   frame.maskBounds = maskBounds;
   frame.maskBoundsTransform = impl_->deviceFromLocalTransform;
   frame.maskType = maskType;
   frame.maskColorInterpolation = colorInterpolation;
 
-  // INVARIANT: Finish the outer encoder first, so that its draws are recorded before the mask's
-  // pass begins.
+  // INVARIANT: Finish the outer encoder first, so that its draws reach the target before the mask.
   impl_->encoder->finish();
 
   frame.savedEncoder = std::move(impl_->encoder);
   frame.savedTarget = Impl::aliasOf(impl_->target);
   frame.phase = Impl::MaskStackFrame::Phase::Capturing;
+  if (!frame.hasTextures()) {
+    // INVARIANT: No encoder is active while the mask has no textures. The mask and its content
+    // would otherwise draw onto the target unmasked.
+    impl_->maskStack.push_back(std::move(frame));
+    impl_->suspendMaskClipsForCapture(impl_->maskStack.back());
+    return;
+  }
 
   impl_->target = Impl::aliasOf(frame.maskTexture);
   auto captureEncoder = std::make_unique<geode::GeoEncoder>(
@@ -11537,10 +12066,8 @@ void RendererGeode::pushMask(const std::optional<Box2d>& maskBounds, MaskType ma
   impl_->replaceActiveEncoder(std::move(captureEncoder));
   impl_->maskStack.push_back(std::move(frame));
   if (RequiresMaskRegionClip(maskBounds, impl_->deviceFromLocalTransform)) {
-    // INVARIANT: Admit the transformed region while outer clips are available: pushClip
-    // incorporates the parent path-mask coverage into the prepared texture. Apply that texture only
-    // to the final composite, after overlapping mask primitives and nested offscreen content have
-    // resolved.
+    // INVARIANT: Admit the region while the outer clips are in place, because pushClip adds the
+    // coverage of the parent path mask to it. It applies only to the final composite.
     ResolvedClip regionClip;
     regionClip.clipPaths.push_back({.path = PathBuilder().addRect(*maskBounds).build()});
     pushClip(regionClip);
@@ -11553,7 +12080,7 @@ void RendererGeode::pushMask(const std::optional<Box2d>& maskBounds, MaskType ma
 }
 
 void RendererGeode::transitionMaskToContent() {
-  impl_->flushPendingBatch();  // Flush any pending `<use>` batch.
+  impl_->flushPendingBatch();
   if (impl_->maskStack.empty()) {
     return;
   }
@@ -11570,9 +12097,15 @@ void RendererGeode::transitionMaskToContent() {
     return;
   }
 
-  // Flush the mask-capture encoder so the mask texture is ready to
-  // sample in popMask. Closing it can fail, which abandons the frame.
+  // INVARIANT: Closing the pass can fail, which abandons the frame, so it comes before the check
+  // for that.
   impl_->retireActiveEncoder();
+  if (!impl_->frameRecordingAbandoned && impl_->lostMaskCoverage(frame.refusalsBefore)) {
+    // INVARIANT: A mask that lost coverage clears it. A lost shape could hide content that the rest
+    // of the mask reveals.
+    impl_->reopenMaskCompositeTarget(frame.maskTexture, /*clearTarget=*/true);
+    impl_->retireActiveEncoder();
+  }
   if (impl_->frameRecordingAbandoned) {
     frame.phase = Impl::MaskStackFrame::Phase::Content;
     return;
@@ -11602,15 +12135,11 @@ void RendererGeode::popMask() {
   Impl::MaskStackFrame frame = std::move(impl_->maskStack.back());
   impl_->maskStack.pop_back();
 
-  if (frame.allocationRejected) {
-    impl_->endRejectedScope(frame);
-    return;
-  }
   if (!frame.savedEncoder) {
     return;
   }
-  // INVARIANT: Check for an abandoned frame after closing the encoder, not before, because closing
-  // it can fail and abandon the frame.
+  // INVARIANT: Closing the pass can fail, which abandons the frame, so it comes before the check
+  // for that.
   if (impl_->encoder) {
     impl_->retireActiveEncoder();
   }
@@ -11640,28 +12169,108 @@ void RendererGeode::popMask() {
   impl_->replaceActiveEncoder(std::move(newEncoder));
   impl_->updateEncoderScissor();
 
-  // INVARIANT: Only an axis-aligned region needs the bounds check at pixel centers. A region that
-  // was captured as a path already has edge coverage, and the check would discard its partly
-  // covered pixels.
+  // INVARIANT: A region clip already has the coverage of its edges. A bounds check at the fragment
+  // centers would discard partial coverage.
   std::optional<Box2d> pixelMaskBounds;
   if (frame.maskBounds.has_value() &&
       !RequiresMaskRegionClip(frame.maskBounds, frame.maskBoundsTransform)) {
     pixelMaskBounds = frame.maskBoundsTransform.transformBox(*frame.maskBounds);
   }
 
-  impl_->encoder->blitFullTargetMasked(
-      frame.contentTexture, frame.maskTexture, frame.maskType, pixelMaskBounds,
-      frame.maskColorInterpolation,
-      impl_->maskComposites.binding(impl_->maskComposites.claim(), frame.contentTexture));
+  if (frame.hasTextures()) {
+    impl_->encoder->blitFullTargetMasked(
+        frame.contentTexture, frame.maskTexture, frame.maskType, pixelMaskBounds,
+        frame.maskColorInterpolation,
+        impl_->maskComposites.binding(impl_->maskComposites.claim(), frame.contentTexture));
+  }
   if (hasCompositeRegionClip) {
-    // INVARIANT: Pop the region clip after its only use, or it would clip the next sibling.
+    // INVARIANT: The region clip is only for this composite. The clips of the parent apply to the
+    // next sibling.
     popClip();
   }
 
-  // INVARIANT: The composite just recorded is the last reader of both, so a later surface of this
-  // frame may take them.
+  // INVARIANT: The composite is the last reader of both, so a later surface of this frame may take
+  // them.
   impl_->releaseTextureWithinFrame(std::move(frame.maskTexture), frame.maskDesc);
   impl_->releaseTextureWithinFrame(std::move(frame.contentTexture), frame.contentDesc);
+}
+
+void RendererGeode::pushMaskCompositeLayer(MaskComposite mode) {
+  impl_->flushPendingBatch();
+  if (!impl_->device || !impl_->pipeline || !impl_->gradientPipeline || !impl_->imagePipeline ||
+      !impl_->encoder || impl_->pixelWidth <= 0 || impl_->pixelHeight <= 0) {
+    impl_->maskCompositeStack.push_back({});
+    return;
+  }
+
+  const gpu::Extent2d outerExtent = impl_->targetExtent();
+  Impl::MaskCompositeStackFrame frame;
+  frame.mode = mode;
+  frame.layerDesc = gpu::TextureDescriptor{
+      RcString("RendererGeodeMaskCompositeLayer"), outerExtent, impl_->gpuTextureFormat(),
+      gpu::TextureUsage::RenderAttachment | gpu::TextureUsage::Sampled |
+          gpu::TextureUsage::CopySrc};
+  frame.refusalsBefore = impl_->cssMaskWorkBudget->refusals;
+  frame.clipDepth = impl_->clipStack.size();
+  if (impl_->clipStack.empty()) {
+    frame.layerTexture = impl_->acquireTexture(frame.layerDesc);
+  } else {
+    // INVARIANT: No clip is active when a layer opens. An operator replaces the whole mask, and a
+    // clip around it could leave coverage that reveals content the operator hides.
+    impl_->cssMaskWorkBudget->recordRefusal();
+  }
+
+  impl_->encoder->finish();
+  frame.savedEncoder = std::move(impl_->encoder);
+  frame.savedTarget = Impl::aliasOf(impl_->target);
+
+  // INVARIANT: No encoder is active while the layer has no texture. Its draws would otherwise go to
+  // the mask below it as `add` and reveal hidden content.
+  if (frame.layerTexture.isValid()) {
+    impl_->reopenMaskCompositeTarget(frame.layerTexture, /*clearTarget=*/true);
+  }
+  impl_->maskCompositeStack.push_back(std::move(frame));
+}
+
+void RendererGeode::popMaskCompositeLayer() {
+  impl_->flushPendingBatch();
+  if (impl_->maskCompositeStack.empty()) {
+    return;
+  }
+  Impl::MaskCompositeStackFrame frame = std::move(impl_->maskCompositeStack.back());
+  impl_->maskCompositeStack.pop_back();
+  if (!frame.savedEncoder) {
+    return;
+  }
+  while (impl_->clipStack.size() > frame.clipDepth) {
+    popClip();
+  }
+  if (impl_->encoder) {
+    impl_->retireActiveEncoder();
+  }
+  impl_->retireFinishedEncoder(std::move(frame.savedEncoder));
+  if (impl_->frameRecordingAbandoned) {
+    impl_->target = Impl::aliasOf(frame.savedTarget);
+    impl_->replaceActiveEncoder(nullptr);
+    impl_->retainTextureAfterAbandonedFrame(std::move(frame.layerTexture), frame.layerDesc);
+    return;
+  }
+  if (impl_->lostMaskCoverage(frame.refusalsBefore)) {
+    // INVARIANT: A layer that lost coverage clears the mask. Keeping the coverage below it reveals
+    // content that `subtract`, `intersect` or `exclude` hides.
+    impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
+    impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
+    return;
+  }
+  if (frame.mode == MaskComposite::Add) {
+    // INVARIANT: `add` only draws the layer onto the mask below it. The surface budget holds its
+    // texture, so it takes nothing from the filter budget.
+    impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/false);
+    impl_->encoder->blitFullTarget(frame.layerTexture, 1.0);
+    impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
+    return;
+  }
+  impl_->compositeMaskLayerWithFilter(frame);
 }
 
 bool RendererGeode::beginPatternTile(const Box2d& tileRect, const Transform2d& targetFromPattern) {
@@ -11675,8 +12284,8 @@ bool RendererGeode::beginPatternWindow(const Box2d& windowRect, const Transform2
 
 bool RendererGeode::beginPatternRaster(const Box2d& tileRect, const Transform2d& targetFromPattern,
                                        const std::optional<Vector2i>& rasterSize) {
-  if (impl_->frameRecordingAbandoned || impl_->frameGpuEncoder == nullptr ||
-      impl_->rejectedScopeDepth != 0 || !impl_->device || !impl_->pipeline) {
+  if (impl_->frameRecordingAbandoned || impl_->frameGpuEncoder == nullptr || !impl_->encoder ||
+      impl_->rejectedFilterDepth != 0 || !impl_->device || !impl_->pipeline) {
     return false;
   }
 
@@ -11684,6 +12293,9 @@ bool RendererGeode::beginPatternRaster(const Box2d& tileRect, const Transform2d&
   const std::optional<PatternTileRasterMetrics> rasterMetrics =
       ComputePatternTileRasterMetrics(tileRect, deviceFromPattern, rasterSize);
   if (!rasterMetrics.has_value()) {
+    if (PatternTileIsLost(tileRect, deviceFromPattern)) {
+      impl_->cssMaskWorkBudget->recordRefusal();
+    }
     return false;
   }
 
@@ -11691,9 +12303,8 @@ bool RendererGeode::beginPatternRaster(const Box2d& tileRect, const Transform2d&
   const int tilePixelWidth = rasterMetrics->pixelWidth;
   const int tilePixelHeight = rasterMetrics->pixelHeight;
 
-  // INVARIANT: Take the tile from the transient pool. The pool hands a bucket's textures out in the
-  // order the previous frame took them, so on an unchanged frame each tile draws into the texture
-  // it used before, and a resident fill keeps the bind group that names that texture's view.
+  // INVARIANT: The tile comes from the transient pool, which hands out its textures in the order of
+  // the previous frame. A resident fill of an unchanged frame therefore keeps its bind group.
   const gpu::TextureDescriptor tileDesc{
       "RendererGeodePatternTile",
       gpu::Extent2d{static_cast<uint32_t>(tilePixelWidth), static_cast<uint32_t>(tilePixelHeight)},
@@ -11706,8 +12317,8 @@ bool RendererGeode::beginPatternRaster(const Box2d& tileRect, const Transform2d&
   }
   const gpu::TextureViewRef tileView = impl_->patternTileView(tileTexture);
 
-  // INVARIANT: Finish the outer encoder first. Render passes cannot nest, and both encoders record
-  // into the frame's one command encoder. endPatternTile opens a new outer encoder.
+  // INVARIANT: An encoder owns its render pass, so the outer one finishes first. endPatternTile
+  // makes a new one.
   Impl::PatternStackFrame frame;
   if (impl_->encoder) {
     impl_->encoder->finish();
@@ -11718,13 +12329,12 @@ bool RendererGeode::beginPatternRaster(const Box2d& tileRect, const Transform2d&
   frame.savedDeviceFromLocalTransformStack = std::move(impl_->deviceFromLocalTransformStack);
   frame.savedPixelWidth = impl_->pixelWidth;
   frame.savedPixelHeight = impl_->pixelHeight;
-  // INVARIANT: Clear the clip stack. The tile has its own coordinate space, where an outer clip
-  // would cut the wrong part of it. endPatternTile restores the stack before the fill that samples
-  // the tile.
+  // INVARIANT: The clips of the outer target do not apply to the tile, which has its own coordinate
+  // space.
   frame.savedClipStack = std::move(impl_->clipStack);
   impl_->clipStack.clear();
-  // INVARIANT: Tile-content draws must not consume the outer element's pending pattern slots (a
-  // shape inside the tile would otherwise pick them up as its own fill/stroke and release them).
+  // INVARIANT: The shapes in the tile must not take the pending pattern paints of the outer
+  // element.
   frame.savedPatternFillPaint = std::move(impl_->patternFillPaint);
   frame.savedPatternStrokePaint = std::move(impl_->patternStrokePaint);
   frame.savedSpanPatternPaints = std::move(impl_->spanPatternPaints);
@@ -11742,14 +12352,11 @@ bool RendererGeode::beginPatternRaster(const Box2d& tileRect, const Transform2d&
   frame.filterStackDepth = impl_->filterStack.size();
   impl_->patternStack.push_back(std::move(frame));
 
-  // INVARIANT: pixelWidth and pixelHeight must match the tile texture, because the new encoder maps
-  // its coordinates to the target with them.
   impl_->pixelWidth = tilePixelWidth;
   impl_->pixelHeight = tilePixelHeight;
   impl_->target = Impl::aliasOf(impl_->patternStack.back().tileTexture);
   impl_->deviceFromLocalTransformStack.clear();
-  // INVARIANT: Start with the raster scale, so that a draw before the driver's next setTransform
-  // lands in the right place on the tile texture.
+  // INVARIANT: A draw before the next setTransform of the driver must land in the tile too.
   const Vector2d& rasterScale = impl_->patternStack.back().rasterScale;
   impl_->deviceFromLocalTransform = Transform2d::Scale(rasterScale.x, rasterScale.y);
 
@@ -11893,6 +12500,8 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   const Impl::AdmittedEncode fillAdmission =
       impl_->getFillEncodeForPaint(path.sourceEntity, drawPathGeometry, path.fillRule);
   const geode::EncodedPath* fillEncoded = fillAdmission.encoded;
+  PaintLossScope fillLosses(*impl_->cssMaskWorkBudget, FillCanLeaveMark(impl_->paint));
+  impl_->refuseEncodedPathBeyondFloat(fillEncoded->pathBounds, impl_->deviceFromLocalTransform);
 
   // INVARIANT: The fill of a stroked element may join only an ordered batch. The instanced batch
   // draws from the per-frame arena, so it would upload the fill's geometry again every frame.
@@ -11905,8 +12514,9 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
                                   !impl_->patternFillPaint.has_value() &&
                                   impl_->encoder != nullptr && impl_->paint.drawFillComponent;
 
-  // INVARIANT: Use `batchFill` only until this fill is drawn. Its parameters point into
-  // `gradientStopScratch`, which the next resolution into that scratch overwrites.
+  // INVARIANT: The parameters of `batchFill` point into `gradientStopScratch`, which the next
+  // resolution overwrites, so it is used only until this fill is drawn. A fill that leaves the
+  // batch draws from it too, so its stops are charged and converted once.
   ResolvedGradientPaint batchFill;
   if (kEnableSceneBatching && referenceFill && fillShapeBatchable &&
       !impl_->encoder->hasActiveClipState() && !impl_->encoder->hasOpenMaskPass()) {
@@ -11915,6 +12525,9 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   }
   const bool gradientFillBatchable = batchFill.batchable();
 
+  // INVARIANT: Without scene batching, the fill of a stroked element does not join a batch. That
+  // batch draws from the frame arena, so two resident fills would upload their geometry again in
+  // each frame.
   const bool fillBatchable = (kEnableSceneBatching || !hasStroke) && fillShapeBatchable &&
                              (solidFill || gradientFillBatchable);
 
@@ -11943,11 +12556,11 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   }
   if (fillAbsorbed) {
     impl_->releaseGradientRamp(residentGradientFill);
+    // INVARIANT: The stroke can join the same batch. Each path below that draws directly flushes
+    // the batch first, so the fill is painted before the stroke.
     if (!hasStroke) {
       return;
     }
-    // INVARIANT: Every path below that draws directly flushes this fill first, or the stroke lands
-    // under it.
   } else {
     impl_->flushPendingBatch();
     // INVARIANT: Skip the fill on a stroke-only pass, which the driver issues for `paint-order`, or
@@ -11957,6 +12570,8 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
                           residentGradientFill, &batchFill);
     }
   }
+
+  fillLosses.end();
 
   // INVARIANT: Stop without an encoder, as fillResolved() does, or the stroke below dereferences
   // null.
@@ -11969,6 +12584,8 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
     return;
   }
 
+  const PaintLossScope strokeLosses(*impl_->cssMaskWorkBudget,
+                                    StrokeCanLeaveMark(impl_->paint, stroke.strokeWidth));
   // INVARIANT: Composite all pieces of a stroke once, with the NonZero rule, or contours, caps and
   // dashes that overlap paint twice.
   const StrokeStyle strokeStyle = toStrokeStyle(stroke);
@@ -11978,6 +12595,7 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
     return;
   }
   const Path& strokedOutline = *strokeDerived.strokedPath;
+  impl_->refuseLostStroke(stroke, strokeDerived.encoded->pathBounds);
 
   if (impl_->patternStrokePaint.has_value()) {
     impl_->emitPatternStroke(path.sourceEntity, strokeDerived);
@@ -12013,10 +12631,9 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
     }
   }
 
-  // INVARIANT: Draw this element's pending fill first, so that the outline paints over it. Gradient
-  // units use the bounds of the original path, not of `strokedOutline`, because an object bounding
-  // box leaves out the stroke.
   impl_->flushPendingBatch();
+  // INVARIANT: A gradient stroke maps to the bounds of the original path, not to those of its
+  // outline.
   impl_->drawPaintedPathAgainst(drawPathGeometry, strokedOutline, strokeServer, effectiveOpacity,
                                 strokeDerived.fillRule, strokeDerived.encoded, residentStroke,
                                 residentGradientStroke);
@@ -12033,26 +12650,29 @@ void RendererGeode::drawEllipse(const Box2d& bounds, const StrokeParams& stroke)
 }
 
 void RendererGeode::drawImage(const ImageResource& image, const ImageParams& params) {
-  impl_->flushPendingBatch();  // Flush any pending `<use>` batch.
+  impl_->flushPendingBatch();
   if (!impl_->encoder || params.opacity <= 0.0) {
     return;
   }
   impl_->syncTransform();
+  impl_->refuseShapeBeyondFloat(params.targetRect, impl_->deviceFromLocalTransform);
   ImageRendering imageRendering = params.imageRendering;
   if (imageRendering == ImageRendering::Auto && params.imageRenderingPixelated) {
     imageRendering = ImageRendering::Pixelated;
   }
-  if (!impl_->encoder->acceptsImage(image, params.targetRect)) {
-    return;
-  }
   const double clampedOpacity = std::min(params.opacity, 1.0);
-  if (const gpu::Texture* texture = impl_->residentImageTexture(params.sourceEntity, image)) {
+  const gpu::Texture* texture = impl_->encoder->acceptsImage(image, params.targetRect)
+                                    ? impl_->residentImageTexture(params.sourceEntity, image)
+                                    : nullptr;
+  if (texture != nullptr) {
     impl_->encoder->drawImageTexture(
         *texture, Vector2i(image.width, image.height), params.targetRect, clampedOpacity,
         imageRendering, impl_->imageBlits.binding(impl_->imageBlits.claim(), *texture));
     return;
   }
-  impl_->encoder->drawImage(image, params.targetRect, clampedOpacity, imageRendering);
+  if (!impl_->encoder->drawImage(image, params.targetRect, clampedOpacity, imageRendering)) {
+    impl_->cssMaskWorkBudget->recordRefusal();
+  }
 }
 
 bool RendererGeodeTextureSnapshot::canSampleWith(const geode::GeodeDevice& device) const {
@@ -12086,10 +12706,8 @@ bool RendererGeode::drawTextureSnapshot(const RendererTextureSnapshot& texture,
     return false;
   }
 
-  // A snapshot may report a content extent smaller than its backing texture (host uploads
-  // keep an oversized allocation so a resized payload can reuse the texture). Sample only
-  // that region, otherwise the unused remainder is squeezed into `targetRect` and every
-  // tile edge lands in the wrong place.
+  // INVARIANT: Sample only the content of the snapshot. Its texture can be larger, because an
+  // upload keeps its allocation when the payload gets smaller.
   const Vector2i contentDimensions = geodeTexture->dimensions();
   const uint32_t textureWidth = static_cast<uint32_t>(geodeTexture->allocationDimensions().x);
   const uint32_t textureHeight = static_cast<uint32_t>(geodeTexture->allocationDimensions().y);
@@ -12101,10 +12719,11 @@ bool RendererGeode::drawTextureSnapshot(const RendererTextureSnapshot& texture,
 
   impl_->flushPendingBatch();
   impl_->syncTransform();
+  impl_->refuseShapeBeyondFloat(targetRect, impl_->deviceFromLocalTransform);
   if (geodeTexture->backing_) {
     impl_->frameSnapshotBackings.insert(geodeTexture->backing_);
   }
-  // `canSampleWith` admitted this snapshot, which means it names a texture.
+  // INVARIANT: canSampleWith admits only a snapshot that has a texture.
   const gpu::Texture* source = geodeTexture->runtimeTexture();
   UTILS_RELEASE_ASSERT(source != nullptr);
   if (source->deviceId() != impl_->device->runtimeDevice().deviceId()) {
@@ -12138,7 +12757,7 @@ struct RunGlyphOccurrence {
 /// @param hasStrokePaint Whether the run strokes its glyphs.
 /// @param decoration The run's decoration lines.
 bool RunPaintsOnlyColorGlyphs(bool hasFillPaint, bool hasStrokePaint, TextDecoration decoration) {
-  return !hasFillPaint && !hasStrokePaint && decoration == TextDecoration::None;
+  return !hasFillPaint && !hasStrokePaint && !hasDrawableDecoration(decoration);
 }
 
 template <typename Fill, typename Stroke>
@@ -12226,6 +12845,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   TextDrawGeometry drawGeometry = PrepareTextDrawGeometry(registry, text, params, textEngine);
   std::vector<TextRun>& runs = drawGeometry.runs;
   const Box2d& textBounds = drawGeometry.elementBounds;
+  RecordRefusedText(*this, drawGeometry, text, params.spanEffectOwner);
 
   impl_->admitTextRuns(registry, runs);
 
@@ -12236,8 +12856,9 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   const bool hasPatternStroke = impl_->patternStrokePaint.has_value();
   const css::RGBA currentColor = impl_->paint.currentColor;
   Impl::TextElementGradients elementGradients;
-  impl_->resolveTextElementGradients(textBounds, params.strokeParams.strokeWidth > 0.0,
-                                     hasPatternFill, elementGradients);
+  impl_->resolveTextElementGradients(textBounds, text, runs.size(),
+                                     params.strokeParams.strokeWidth > 0.0, hasPatternFill,
+                                     elementGradients);
 
   std::optional<css::RGBA> defaultFill =
       TextSolidPaint(impl_->paint.fill, impl_->paint.fillOpacity, currentColor, hasPatternFill);
@@ -12365,29 +12986,35 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     std::vector<geode::LinearGradientParams::Stop> runStrokeStops;
     ResolvedGradientPaint runFillResolution;
     ResolvedGradientPaint runStrokeResolution;
+    // INVARIANT: A run without glyphs paints nothing, so its paints are no loss for a mask. The
+    // text element itself has such a run if all of its text is in spans.
+    PaintLossScope runPaintLosses(*impl_->cssMaskWorkBudget, !run.glyphs.empty());
     const ResolvedGradientPaint* runFillGradient =
         impl_->runGradientPaint(true, spanOverridesFill, fillServer, textBounds, fillOpacity,
                                 runFillStops, runFillResolution, elementGradients.fill);
     const ResolvedGradientPaint* runStrokeGradient = impl_->runGradientPaint(
         strokeStyle.has_value(), spanOverridesStroke, *strokeServer, textBounds, strokeOpacity,
         runStrokeStops, runStrokeResolution, elementGradients.stroke);
+    runPaintLosses.end();
 
     const TextDecoration spanDecoration =
         runIndex < text.spans.size() ? text.spans[runIndex].textDecoration : params.textDecoration;
     const OpenTypeSvgGlyphContextPaint svgGlyphContext = TextRunSvgGlyphContextPaint(
         {.fill = impl_->paint.fill, .stroke = impl_->paint.stroke, .currentColor = currentColor},
         text, runIndex);
+    const double spanOpacity = TextRunOpacity(text, runIndex);
+    PaintLossScope colorGlyphLosses(*impl_->cssMaskWorkBudget, spanOpacity > 0.0);
     std::optional<PreparedColorGlyphRun> colorGlyphs =
         PrepareColorGlyphRun(!run.stretchedTextPath, *this, registry, fontManager, run, textEngine,
                              scale, runBitmapOnly, svgGlyphContext, impl_->deviceFromLocalTransform,
                              *impl_->textMaterializationBudget, params.shouldCancel, svgGlyphCache);
+    colorGlyphLosses.end();
     if (!colorGlyphs) {
       return;
     }
     const PreparedSvgGlyphRun& svgGlyphs = colorGlyphs->svg;
     const PreparedColrGlyphRun& colrGlyphs = colorGlyphs->colr;
     PreparedBitmapGlyphRun& bitmapGlyphs = colorGlyphs->bitmap;
-    const double spanOpacity = TextRunOpacity(text, runIndex);
 
     const bool foregroundHasSpanOpacity = spanOverridesFill;
     const auto drawColors = [&](std::size_t first, std::size_t end) {
@@ -12485,6 +13112,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       }
     }
 
+    const bool fillLeavesMark = TextRunFillCanLeaveMark(impl_->paint, text, runIndex);
     const auto drawRunFill = [&]() -> bool {
       const auto drawResident = [&](std::size_t outline) {
         const RunGlyphOccurrence& occurrence = runGlyphOccurrences[outline];
@@ -12501,6 +13129,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                              recordSlot, recordCache);
       };
       const auto drawPlaced = [&](std::size_t outline) {
+        const PaintLossScope losses(*impl_->cssMaskWorkBudget, fillLeavesMark);
         const Path& placed = runGlyphPaths[outline];
         if (fillIsGradient) {
           const Impl::TextShape shape = impl_->textShape(textShapes, placed);
@@ -12556,6 +13185,8 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     };
     const auto drawRunStroke = [&]() {
       if (hasStrokePaint) {
+        const PaintLossScope losses(*impl_->cssMaskWorkBudget,
+                                    TextRunStrokeCanLeaveMark(impl_->paint, text, runIndex));
         impl_->strokeTextRun(runGlyphPaths, runChunks, *strokeStyle, textShapes, drawStrokeShape);
       }
     };
@@ -12565,7 +13196,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     // line-throughs above it. The paint and the font metrics are those of the element that declares
     // the decoration.
     const auto drawDecorations = [&](TextDecoration emittedLines) {
-      if (spanDecoration == TextDecoration::None || run.glyphs.empty() ||
+      if (!hasDrawableDecoration(spanDecoration) || run.glyphs.empty() ||
           runIndex >= text.spans.size()) {
         return;
       }
@@ -12575,8 +13206,9 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       const auto origins = span.decorations
                                ? span.decorations->origins()
                                : std::span<const components::TextDecorationOrigin>(&fallback, 1);
-      const Impl::TextRunFillPaint runFill{spanFill, fillIsGradient ? &fillServer : nullptr,
-                                           usePatternFill, fillTile, fillOpacity};
+      const Impl::TextRunFillPaint runFill{spanFill,       fillIsGradient ? &fillServer : nullptr,
+                                           usePatternFill, fillTile,
+                                           fillOpacity,    fillLeavesMark};
       ForEachEmittingOrigin(
           origins, emittedLines, [&](const components::TextDecorationOrigin& decoration) {
             const Impl::TextDecorationPaint decorationPaint = impl_->resolveTextDecorationPaint(
@@ -12627,6 +13259,8 @@ std::unique_ptr<RendererInterface> RendererGeode::createOffscreenInstance() cons
   renderer->impl_->ownsFilterExecutionBudget = false;
   renderer->impl_->filterPreparationBudget = impl_->filterPreparationBudget;
   renderer->impl_->ownsFilterPreparationBudget = false;
+  renderer->impl_->cssMaskWorkBudget = impl_->cssMaskWorkBudget;
+  renderer->impl_->ownsCssMaskWorkBudget = false;
   renderer->impl_->geometryBudget = impl_->geometryBudget;
   renderer->impl_->ownsGeometryBudget = false;
   renderer->impl_->surfaceBudget = impl_->surfaceBudget;
@@ -12646,6 +13280,10 @@ RendererSurfaceBudget* RendererGeode::surfaceBudget() {
 
 RendererFilterPreparationBudget* RendererGeode::filterPreparationBudget() {
   return impl_->filterPreparationBudget.get();
+}
+
+RendererCssMaskWorkBudget* RendererGeode::cssMaskWorkBudget() {
+  return impl_->cssMaskWorkBudget.get();
 }
 
 void RendererGeode::setOffscreenCreationHookForTesting(std::function<void()> hook) {
@@ -13194,14 +13832,14 @@ RendererBitmap RendererGeodeTextureSnapshot::readTexture(std::shared_ptr<geode::
                                                          Vector2i dimensions, AlphaType alphaType,
                                                          const std::function<bool()>& shouldCancel,
                                                          std::shared_ptr<Backing> backing) {
-  (void)backing;  // Keep the source allocation leased through context-local resource teardown.
+  // INVARIANT: The unused parameter keeps the source allocation leased until the capture's own
+  // resources are released.
+  (void)backing;
   const auto captureStart = std::chrono::steady_clock::now();
   if (!device) {
     return {};
   }
-  const auto deadline =
-      captureStart +
-      std::chrono::milliseconds(device->snapshotReadbackBudgetMs_.load(std::memory_order_relaxed));
+  const auto deadline = captureStart + device->snapshotReadbackBudget();
   const std::function<void()> mapRequested = [&device] {
     device->notifySnapshotReadbackPhaseForTesting(
         geode::GeodeDevice::SnapshotReadbackPhase::MapRequested);

@@ -12,6 +12,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 
 namespace donner::svg::components {
@@ -97,7 +98,7 @@ EntityHandle FindPrevSplittingSibling(EntityHandle child, bool* hasDirectTextBef
 
 }  // namespace
 
-void ProjectDirectText(TextComponent& text, const xml::XMLNode& node, std::size_t contentBytes) {
+void ProjectDirectText(TextComponent& text, EntityHandle element, std::size_t contentBytes) {
   std::string combined;
   combined.reserve(contentBytes);
   text.textChunks.clear();
@@ -113,18 +114,17 @@ void ProjectDirectText(TextComponent& text, const xml::XMLNode& node, std::size_
     chunkHasText = false;
   };
 
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
-    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
-      const RcString value = child->value().value_or(RcString());
-      combined.append(value.data(), value.size());
-      chunkHasText = true;
-    } else if (child->type() == xml::XMLNode::Type::Element) {
+  donner::components::ForAllChildren(element, [&](EntityHandle child) {
+    if (SplitsDirectText(child)) {
       storeChunk();
       text.beginChunkAfterChild();
-      child->entityHandle().emplace_or_replace<TextChunkPositionComponent>(text.textChunks.size() -
-                                                                           1);
+      child.emplace_or_replace<TextChunkPositionComponent>(text.textChunks.size() - 1);
+    } else if (IsDirectTextNode(child)) {
+      const RcString value = TextNodeValue(child).value_or(RcString());
+      combined.append(value.data(), value.size());
+      chunkHasText = true;
     }
-  }
+  });
   storeChunk();
   text.text = RcString(combined);
 }
@@ -132,6 +132,22 @@ void ProjectDirectText(TextComponent& text, const xml::XMLNode& node, std::size_
 bool SplitsDirectText(EntityHandle child) {
   const auto* type = child.try_get<xml::components::XMLNodeTypeComponent>();
   return type == nullptr || type->type() == xml::XMLNode::Type::Element;
+}
+
+void CountPartsOverLimit(EntityHandle element, std::size_t maximumParts) {
+  auto* mutations = element.registry()->ctx().find<donner::components::TreeMutationContext>();
+  std::size_t parts = 0;
+  donner::components::ForAllChildren(element, [&](EntityHandle child) {
+    if (mutations != nullptr) {
+      ++mutations->textSiblingsRead;
+    }
+    if (SplitsDirectText(child) || IsDirectTextNode(child)) {
+      ++parts;
+    }
+  });
+  if (parts > maximumParts) {
+    element.emplace_or_replace<TextPartsOverLimitComponent>(parts);
+  }
 }
 
 Entity NextChildSplittingText(Registry& registry, Entity node, bool fromParent) {
@@ -157,7 +173,10 @@ void PlaceTextBeforeChildren(EntityHandle element) {
 bool SplitDirectTextAtInsertedChild(EntityHandle child) {
   Registry& registry = *child.registry();
   const auto& tree = child.get<donner::components::TreeComponent>();
-  if (!registry.all_of<TextComponent>(tree.parent()) || !SplitsDirectText(child)) {
+  // INVARIANT: No position is used while the text has too many parts. \ref ProjectDirectText sets
+  // all of them when the text comes back.
+  if (!registry.all_of<TextComponent>(tree.parent()) || !SplitsDirectText(child) ||
+      registry.all_of<TextPartsOverLimitComponent>(tree.parent())) {
     return true;
   }
 

@@ -462,6 +462,15 @@ public:
   }
 
   /**
+   * Forget everything that belongs to elements, because the canvas shows another document from now
+   * on. The last frame stays until the first frame of the other document is ready.
+   *
+   * @param presentsPreviewCopy Whether this is the copy of the document that Preview plays. Its
+   *   elements are not those that the user can select, so nothing is highlighted in it.
+   */
+  void forgetElements(bool presentsPreviewCopy);
+
+  /**
    * Reset presentation state after loading a different document.
    *
    * @param documentGeneration Generation of the newly loaded document.
@@ -514,8 +523,8 @@ public:
    * Return the selected layer whose cached pixels should be hidden while editor chrome remains
    * visible. This is used when the live selected element is `display:none`: hit-testing and the
    * next render already treat it as non-rendering, so the presenter must not keep drawing a stale
-   * promoted texture for that entity. If a source reparse remapped the selected element to a new
-   * entity, this returns the currently cached pre-reparse entity so that stale texture is hidden.
+   * promoted texture for that entity. If a source edit put a new element in the place of the
+   * selected one, this returns the entity of the cached texture, which is still the old element.
    * Deleted selected layers are also suppressed while the next render catches up so detached cached
    * tiles cannot remain visible.
    *
@@ -755,6 +764,8 @@ private:
 
   std::uint64_t displayedDocVersion_ = 0;
 
+  /// See \ref forgetElements.
+  bool presentsPreviewCopy_ = false;
   std::vector<svg::SVGElement> sourceHoverElements_;
   std::optional<SelectTool::LockedRejectionFlash> lockedRejectionFlash_;
   std::optional<svg::SVGElement> penLivePreviewElement_;

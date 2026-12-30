@@ -201,6 +201,8 @@ public:
 
   /// Pops the current mask and composites the masked content.
   void popMask() override;
+  void pushMaskCompositeLayer(MaskComposite mode) override;
+  void popMaskCompositeLayer() override;
 
   /**
    * Begins pattern tile recording.
@@ -304,6 +306,7 @@ public:
   [[nodiscard]] RendererResourceStats resourceStats() const override;
   [[nodiscard]] RendererSurfaceBudget* surfaceBudget() override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
+  [[nodiscard]] RendererCssMaskWorkBudget* cssMaskWorkBudget() override;
   void setMaximumGlyphs(std::size_t maximumGlyphs) override;
   [[nodiscard]] std::size_t maximumGlyphs() const override;
 
@@ -420,6 +423,7 @@ private:
     FilterLayer,
     MaskCapture,
     MaskContent,
+    MaskCompositeLayer,
     PatternTile,
   };
 
@@ -427,6 +431,12 @@ private:
     tiny_skia::Mask coverage;
     /// Present only while coverage represents a single device-space rectangle.
     std::optional<Box2d> deviceRect;
+    /// Holds everything that can be drawn under this clip and the clips around it.
+    Box2d bounds;
+    /// Count of refusals for the masks when the clip was in place.
+    std::uint64_t refusalsBefore = 0;
+    // INVARIANT: Present only when the clip charged one surface. The coverage is zero outside it.
+    std::optional<Box2d> reusablePixels;
   };
 
   struct SurfaceFrame {
@@ -439,6 +449,11 @@ private:
     std::optional<tiny_skia::Pixmap> backdropPixmap;
     double opacity = 1.0;
     MixBlendMode blendMode = MixBlendMode::Normal;
+    MaskComposite maskCompositeMode = MaskComposite::Add;
+    /// \ref RendererCssMaskWorkBudget::refusals when a mask or a mask layer opened.
+    std::uint64_t refusalsBefore = 0;
+    /// Number of clips when a mask layer opened. The clips above it end with the layer.
+    std::size_t clipDepth = 0;
     components::FilterGraph filterGraph;
     components::FilterExecutionBudget::Reservation filterReservation;
     std::optional<Box2d> filterRegion;
@@ -555,12 +570,31 @@ private:
   /// output has left.
   [[nodiscard]] tiny_skia::StrokeLimits frameStrokeLimits() const;
   /// Charges the measurement steps and outline points a stroke took under \p limits to the frame,
-  /// or rejects the draw budget when it passed a limit or the frame has no room for it.
+  /// or rejects the draw budget when it passed a limit or the frame has no room for it. Records a
+  /// refusal for a stroke that was lost without passing a limit; the rest of the frame is drawn.
   bool chargeStroke(const tiny_skia::StrokeLimits& limits);
   void resetOwnedFrameBudgets();
   void prepareRetainedClipEpochBudget(int pixelWidth, int pixelHeight);
   [[nodiscard]] bool applyPathLengthAdjustment(const Path& path, StrokeParams& stroke);
-  void drawPathFill(const PathShape& path, const std::function<const tiny_skia::Path&()>& tinyPath,
+  /// Makes the dashes of a path's stroke. A stroke that loses dashes counts as a refusal of
+  /// \ref cssMaskWorkBudget_.
+  /// @param stroke Stroke as the caller describes it.
+  /// @param adjustedStroke \p stroke after \ref applyPathLengthAdjustment.
+  /// @param[out] onlyZeroLengthGaps Set to whether every gap between the dashes has no length.
+  /// @return The dashes, or nullopt for a solid stroke.
+  [[nodiscard]] std::optional<tiny_skia::StrokeDash> makePathStrokeDash(
+      const StrokeParams& stroke, const StrokeParams& adjustedStroke, bool& onlyZeroLengthGaps);
+  /// Counts a stroke of \p outlines glyph outlines as a refusal of \ref cssMaskWorkBudget_ if
+  /// \p lengths stand for dashes, but \p dash has none because a value does not fit in floats.
+  /// Without an outline, no dash is lost.
+  void recordLostDashes(const std::optional<tiny_skia::StrokeDash>& dash,
+                        std::span<const double> lengths, std::size_t outlines);
+  /// Fills \p path.
+  /// @param pathBounds Bounds of the path; used only for a paint server.
+  /// @param tinyPath Converts the path when it is needed.
+  /// @param retained Where the coverage of the fill is kept.
+  void drawPathFill(const PathShape& path, const Box2d& pathBounds,
+                    const std::function<const tiny_skia::Path&()>& tinyPath,
                     const RetainedTarget& retained);
   void drawRectFill(const Box2d& rect, const tiny_skia::Rect& tinyRect);
   [[nodiscard]] std::optional<tiny_skia::Rect> rectangularAaClip(
@@ -571,6 +605,18 @@ private:
   /// `shape-rendering` turns it off.
   [[nodiscard]] bool shapeAntialias() const;
   [[nodiscard]] std::optional<tiny_skia::Mask> buildClipMask(const ResolvedClip& clip);
+  /// Limits the mask of a new clip to the clip that contains it, the last entry of `clipStack_`.
+  ///
+  /// @param clip New clip.
+  /// @param clipMask Mask of \p clip, which this function changes.
+  /// @param pixels Pixels of \p clipMask that the clip can cover.
+  /// @return Device rectangle that the mask now covers, or nullopt if it is not one rectangle.
+  [[nodiscard]] std::optional<Box2d> limitToOuterClip(const ResolvedClip& clip,
+                                                      tiny_skia::Mask& clipMask,
+                                                      const Box2d& pixels);
+  /// Takes a mask of this size from \ref reusableClipMasks_, or returns nothing if there is none.
+  [[nodiscard]] std::optional<tiny_skia::Mask> takeReusableClipMask(std::uint32_t width,
+                                                                    std::uint32_t height);
   /// Rasterize `FillPaint` and `StrokePaint` inputs across the filter region from the target
   /// element's resolved fill/stroke paint.
   void populateFilterPaintInputs(SurfaceFrame& frame, const FilterAdmission& admission);
@@ -597,9 +643,19 @@ private:
                            FontHandle font, int glyphIndex, const FontVariationSettings& variations,
                            bool warped, bool& hasComplexity);
   bool admitPlacedGlyph(bool hasPredecodeComplexity, const Path& path);
-  [[nodiscard]] std::optional<tiny_skia::Paint> makeFillPaint(const Box2d& bounds);
-  [[nodiscard]] std::optional<tiny_skia::Paint> makeStrokePaint(const Box2d& bounds,
-                                                                const StrokeParams& stroke);
+  /// Shader of the gradient that \p ref names for a shape with \p bounds. A gradient whose numbers
+  /// cannot be evaluated counts as a refusal of \ref cssMaskWorkBudget_ if it can be seen.
+  /// @param paintedBounds Local box that is painted, or nullopt if it is not known.
+  /// @return The shader, or nullopt if there is none and a fallback applies.
+  [[nodiscard]] std::optional<tiny_skia::Shader> makeGradientShader(
+      const components::PaintResolvedReference& ref, const Box2d& bounds, float opacity,
+      const std::optional<Box2d>& paintedBounds);
+  /// @param paintedBounds See \ref makeGradientShader.
+  [[nodiscard]] std::optional<tiny_skia::Paint> makeFillPaint(
+      const Box2d& bounds, const std::optional<Box2d>& paintedBounds);
+  /// @param paintedBounds See \ref makeGradientShader.
+  [[nodiscard]] std::optional<tiny_skia::Paint> makeStrokePaint(
+      const Box2d& bounds, const StrokeParams& stroke, const std::optional<Box2d>& paintedBounds);
   /**
    * The paint the glyphs of \p span fill with: the span's own solid, gradient or pattern fill, or
    * its fallback color, at the product of its `fill-opacity` and `opacity`; no paint when the
@@ -642,6 +698,14 @@ private:
       const css::Color& textFillColor);
   void drawImagePixmap(const tiny_skia::PixmapView& source, int sourceWidth, int sourceHeight,
                        const ImageParams& params);
+  /// Whether a mask or a mask layer that opened at \p refusalsBefore may have lost coverage. The
+  /// draw and text limits stay closed for the rest of the frame, and so does drawing after a clip
+  /// mask was refused. Later draws are skipped without a refusal of their own.
+  [[nodiscard]] bool lostMaskCoverage(std::uint64_t refusalsBefore) const;
+  /// Whether the frame closed a limit that stays closed until the next frame.
+  [[nodiscard]] bool skipsLaterDraws() const;
+  /// Reserves surfaces of the frame's budget, and records a refusal for the open masks.
+  [[nodiscard]] bool reserveSurfaces(int width, int height, std::size_t surfaceCount = 1);
   [[nodiscard]] tiny_skia::Pixmap createTransparentPixmap(int width, int height) const;
   /**
    * Builds the base paint for a pixmap composite into \p destination.
@@ -700,6 +764,8 @@ private:
   std::optional<ClipMask> currentClipMask_;
   std::vector<std::optional<ClipMask>> clipStack_;
   std::vector<bool> clipRestoreStack_;
+  // INVARIANT: Each mask here is zero everywhere and holds one surface charged in the open frame.
+  std::vector<tiny_skia::Mask> reusableClipMasks_;
   bool clipMaskAllocationRejected_ = false;
   tiny_skia::Pixmap rejectedPixmap_;
   std::vector<SurfaceFrame> surfaceStack_;
@@ -714,6 +780,9 @@ private:
   std::shared_ptr<RendererFilterPreparationBudget> filterPreparationBudget_ =
       std::make_shared<RendererFilterPreparationBudget>();
   bool ownsFilterPreparationBudget_ = true;
+  std::shared_ptr<RendererCssMaskWorkBudget> cssMaskWorkBudget_ =
+      std::make_shared<RendererCssMaskWorkBudget>();
+  bool ownsCssMaskWorkBudget_ = true;
   std::shared_ptr<RendererDrawBudget> drawBudget_ = std::make_shared<RendererDrawBudget>();
   bool ownsDrawBudget_ = true;
   std::shared_ptr<RendererSurfaceBudget> surfaceBudget_ = std::make_shared<RendererSurfaceBudget>();
@@ -724,6 +793,9 @@ private:
   bool failNextLocalFilterRasterAllocationForTesting_ = false;
   std::size_t frameResourceScopeDepth_ = 0;
   std::shared_ptr<DashedPathWorkBudget> dashedPathWorkBudget_;
+  /// Counts paths that TinySkia cannot draw as refusals of \ref cssMaskWorkBudget_, so a mask that
+  /// lost one hides its content. It points at the counter in that budget, so whatever replaces one
+  /// of the two must replace the other one too, as \ref createOffscreenInstance does.
   std::shared_ptr<tiny_skia::LinearPathBudget> polygonBudget_ =
       std::make_shared<tiny_skia::LinearPathBudget>();
   /// Most outline points one stroke expansion may emit; a stroke past it rejects the draw budget.

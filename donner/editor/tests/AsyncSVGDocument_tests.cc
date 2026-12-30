@@ -5,15 +5,23 @@
 #include <array>
 #include <future>
 #include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <thread>
+#include <tuple>
 
 #include "donner/base/RcString.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/encoding/Base64.h"
+#include "donner/editor/EditorCommand.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "gtest/gtest.h"
@@ -54,6 +62,16 @@ svg::RendererBitmap RenderDocument(svg::SVGDocument& document) {
   return renderer.takeSnapshot();
 }
 
+/// \p ascii as a UTF-16 file with a byte order mark.
+std::string AsciiAsUtf16(std::string_view ascii) {
+  std::string file = "\xFF\xFE";
+  for (const char ch : ascii) {
+    file.push_back(ch);
+    file.push_back('\0');
+  }
+  return file;
+}
+
 MATCHER_P2(Vector2dNear, expected, tolerance, "") {
   return testing::ExplainMatchResult(
       testing::AllOf(Field("x", &Vector2d::x, DoubleNear(expected.x, tolerance)),
@@ -85,7 +103,7 @@ TEST(AsyncSVGDocumentTest, LoadFromStringSucceedsAndBumpsVersion) {
 TEST(AsyncSVGDocumentTest, AnimationClockPreservesSourceIdentityAndCommands) {
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
-  const std::string source(doc.document().source());
+  const std::string source(doc.sourceText());
   const auto handle = doc.document().handle();
   const std::uint64_t generation = doc.documentGeneration();
   const std::uint64_t version = doc.currentFrameVersion();
@@ -95,7 +113,7 @@ TEST(AsyncSVGDocumentTest, AnimationClockPreservesSourceIdentityAndCommands) {
   EXPECT_EQ(doc.currentFrameVersion(), version + 1);
   EXPECT_EQ(doc.documentGeneration(), generation);
   EXPECT_EQ(doc.document().handle(), handle);
-  EXPECT_EQ(doc.document().source(), source);
+  EXPECT_EQ(doc.sourceText(), source);
   EXPECT_FALSE(doc.hasPendingMutations());
   EXPECT_FALSE(doc.hasUnmirroredSourceDeltas());
   EXPECT_FALSE(doc.setAnimationTime(0.5));
@@ -122,6 +140,87 @@ TEST(AsyncSVGDocumentTest, AnimationClockRetriesContendedDocumentAccess) {
   reader.join();
   EXPECT_TRUE(doc.setAnimationTime(0.5));
   EXPECT_EQ(doc.document().currentTime(), 0.5);
+}
+
+TEST(AsyncSVGDocumentTest, EditOfTheDocumentTypeKeepsTheDocumentUrl) {
+  constexpr std::string_view kSource =
+      R"(<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg"><rect id="r1"/></svg>)";
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kSource));
+  ASSERT_TRUE(doc.setDocumentUrl("drawing.svg"));
+  const svg::SVGDocumentHandle document = doc.document().handle();
+
+  EXPECT_TRUE(doc.applySourceEdit({.start = kSource.find('>'),
+                                   .end = kSource.find('>'),
+                                   .replacement = R"( [<!ENTITY color "red">])",
+                                   .expectedVersion = doc.sourceVersion()})
+                  .applied);
+  EXPECT_THAT(std::string(doc.sourceText()), testing::HasSubstr("<!ENTITY color"));
+  EXPECT_EQ(doc.document().handle(), document);
+  const auto named = doc.document().resolveFragment("drawing.svg#r1");
+  ASSERT_THAT(named, testing::Ne(std::nullopt));
+  EXPECT_EQ(named->id(), "r1");
+}
+
+/// An edit that is not valid can still change the document: it makes room for a draft that is.
+TEST(AsyncSVGDocumentTest, AnAcceptedDraftMakesANewFrameAlthoughTheEditItselfIsNotValid) {
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><circle/><g/></svg>)";
+  svg::source::SourceView::Options options;
+  options.maximumSourceSize = kSource.size() + 30;
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto opened = svg::source::SourceView::Open(kSource, sink, options);
+  ASSERT_TRUE(opened.hasResult());
+  AsyncSVGDocument doc;
+  doc.setDocument(std::move(opened.result()));
+  const auto replace = [&doc](std::string_view text, std::string_view replacement) {
+    const std::size_t start = doc.paneText().find(text);
+    return doc
+        .applySourceEdit(
+            {.start = start, .end = start + text.size(), .replacement = std::string(replacement)})
+        .applied;
+  };
+  const std::string longWord(20, 'b');
+  ASSERT_FALSE(replace("<circle", "<circle " + longWord));
+  ASSERT_FALSE(replace("<g/>", R"(<g k="1234567890"/>)"));
+  const svg::SVGElement group = doc.document().querySelector("g").value();
+  ASSERT_FALSE(group.hasAttribute("k"));
+  const std::uint64_t frame = doc.currentFrameVersion();
+  const std::uint64_t geometry = doc.nonTransformRevision();
+
+  ASSERT_FALSE(replace(longWord, "b"));
+  ASSERT_TRUE(group.hasAttribute("k"));
+  EXPECT_THAT(doc.currentFrameVersion(), Gt(frame));
+  EXPECT_THAT(doc.nonTransformRevision(), Gt(geometry));
+}
+
+/// The limits of a render snapshot must hold for the document of the editor, and it must still draw
+/// completely, also after edits and with text in the pane that the document did not accept.
+TEST(AsyncSVGDocumentTest, DocumentOverTheSnapshotLimitDrawsAfterEditsAndWithADraft) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
+  const auto rect = doc.document().querySelector("#r1");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  doc.applyMutation(EditorCommand::SetAttributeCommand(*rect, "fill", "blue"));
+  ASSERT_TRUE(doc.flushFrame());
+  const std::size_t end = doc.sourceText().find("</svg>");
+  std::ignore = doc.applySourceEdit(
+      {.start = end, .end = end, .replacement = "<x y", .expectedVersion = doc.sourceVersion()});
+  ASSERT_TRUE(doc.hasDrafts());
+
+  const svg::RendererBitmap reference = RenderDocument(doc.document());
+  ASSERT_THAT(PixelAt(reference, 5, 5), Rgba(0, 0, 255, 255));
+
+  if (kThreadingEnabled) {
+    doc.document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  }
+  svg::Renderer renderer;
+  svg::RendererDriver driver(renderer);
+  driver.setMaximumSnapshotCommandsForTesting(1u);
+  EXPECT_TRUE(driver.captureRenderSnapshot(doc.document()).commandLimitExceeded());
+  driver.draw(doc.document());
+  tests::CompareBitmapToBitmap(renderer.takeSnapshot(), reference, "async_document_snapshot_limit",
+                               tests::PixelmatchIdentityParams());
 }
 
 TEST(AsyncSVGDocumentTest, DocumentUrlWaitsForContendedDocumentAccess) {
@@ -251,7 +350,7 @@ TEST(AsyncSVGDocumentTest, NewPlaybackSessionRestartsNeverAnimation) {
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(kAnimation));
   const auto handle = doc.document().handle();
-  const std::string source(doc.document().source());
+  const std::string source(doc.sourceText());
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(0, 0, 0, 0));
   EXPECT_TRUE(doc.setAnimationTime(2.0));
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(255, 0, 0, 255));
@@ -261,7 +360,7 @@ TEST(AsyncSVGDocumentTest, NewPlaybackSessionRestartsNeverAnimation) {
   EXPECT_TRUE(doc.setAnimationTime(2.0));
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(255, 0, 0, 255));
   EXPECT_EQ(doc.document().handle(), handle);
-  EXPECT_EQ(doc.document().source(), source);
+  EXPECT_EQ(doc.sourceText(), source);
 }
 
 TEST(AsyncSVGDocumentTest, MouseHoverAndPressEffectsPreserveAuthoredSource) {
@@ -285,7 +384,7 @@ TEST(AsyncSVGDocumentTest, MouseHoverAndPressEffectsPreserveAuthoredSource) {
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(0, 0, 255, 255));
   EXPECT_TRUE(doc.dispatchMouseEvent(svg::EventType::MouseOut, *target));
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(255, 0, 0, 255));
-  EXPECT_EQ(doc.document().source(), source);
+  EXPECT_EQ(doc.sourceText(), source);
   EXPECT_FALSE(doc.hasUnmirroredSourceDeltas());
 }
 
@@ -308,7 +407,7 @@ TEST(AsyncSVGDocumentTest, MouseClickBubblesToNamedAnimationSourceAndRestarts) {
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(255, 0, 0, 255));
   EXPECT_TRUE(doc.dispatchMouseEvent(svg::EventType::Click, *target));
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(0, 0, 0, 0));
-  EXPECT_EQ(doc.document().source(), source);
+  EXPECT_EQ(doc.sourceText(), source);
 }
 
 TEST(AsyncSVGDocumentTest, MouseEndDoesNotRetargetAnAlreadyFrozenInterval) {
@@ -422,6 +521,38 @@ TEST(AsyncSVGDocumentTest, ParseDiagnosticsAdvanceAndClearOnNextSuccessfulParse)
   EXPECT_FALSE(doc.lastParseError().has_value());
 }
 
+TEST(AsyncSVGDocumentTest, TypedInvalidValueIsPublishedUntilItIsRepaired) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g/><rect width="5"/></svg>)";
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kSvg));
+  const auto replace = [&doc](std::string_view needle, std::string_view replacement) {
+    const std::size_t start = doc.paneText().find(needle);
+    ASSERT_NE(start, std::string::npos) << needle;
+    const svg::source::SourceEdit edit{
+        .start = start,
+        .end = start + needle.size(),
+        .replacement = std::string(replacement),
+    };
+    EXPECT_TRUE(doc.applySourceEdit(edit).applied);
+  };
+
+  replace("\"5\"", "\"not-a-length\"");
+  EXPECT_FALSE(doc.hasDrafts());
+  ASSERT_THAT(doc.parseDiagnostics(),
+              testing::ElementsAre(testing::Field(
+                  &ParseDiagnostic::reason, testing::HasSubstr("Invalid length or percentage"))));
+  const std::string_view attribute = "width=\"not-a-length\"";
+  const std::size_t start = doc.sourceText().find(attribute);
+  EXPECT_THAT(doc.parseDiagnostics().front().range,
+              testing::Eq(SourceRange{FileOffset::Offset(start),
+                                      FileOffset::Offset(start + attribute.size())}));
+
+  replace("\"not-a-length\"", "\"5\"");
+  EXPECT_THAT(doc.parseDiagnostics(), testing::IsEmpty());
+  EXPECT_THAT(doc.sourceText(), testing::Eq(kSvg));
+}
+
 TEST(AsyncSVGDocumentTest, FlushAppliesQueuedSetTransform) {
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
@@ -479,7 +610,6 @@ TEST(AsyncSVGDocumentTest, ReplaceDocumentSwapsTheTreeAndDropsPriorMutations) {
 
   EXPECT_TRUE(doc.flushFrame());
   EXPECT_TRUE(doc.lastFlushResult().replacedDocument);
-  EXPECT_FALSE(doc.lastFlushResult().preserveUndoOnReparse);
 
   EXPECT_FALSE(doc.document().querySelector("#r1").has_value());
   EXPECT_TRUE(doc.document().querySelector("#r2").has_value());
@@ -487,13 +617,9 @@ TEST(AsyncSVGDocumentTest, ReplaceDocumentSwapsTheTreeAndDropsPriorMutations) {
 
 TEST(AsyncSVGDocumentTest, ReplaceDocumentReadsTheDecodedTextOfAUtf16File) {
   const std::string declaration = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>";
-  std::string file = "\xFF\xFE";
-  for (const char ch : declaration + std::string(kTrivialSvg)) {
-    file.push_back(ch);
-    file.push_back('\0');
-  }
   AsyncSVGDocument doc;
-  ASSERT_THAT(doc.loadFromString(file), testing::IsTrue());
+  ASSERT_THAT(doc.loadFromString(AsciiAsUtf16(declaration + std::string(kTrivialSvg))),
+              testing::IsTrue());
 
   doc.applyMutation(
       EditorCommand::ReplaceDocumentCommand(declaration + std::string(kReplacementSvg)));
@@ -503,53 +629,17 @@ TEST(AsyncSVGDocumentTest, ReplaceDocumentReadsTheDecodedTextOfAUtf16File) {
   EXPECT_THAT(doc.document().querySelector("#r2"), testing::Ne(std::nullopt));
 }
 
-TEST(AsyncSVGDocumentTest, PreserveUndoMetadataSurvivesWritebackReplaceDocument) {
-  AsyncSVGDocument doc;
-  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
-
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kReplacementSvg), true));
-
-  EXPECT_TRUE(doc.flushFrame());
-  EXPECT_TRUE(doc.lastFlushResult().appliedCommands);
-  EXPECT_TRUE(doc.lastFlushResult().replacedDocument);
-  EXPECT_TRUE(doc.lastFlushResult().preserveUndoOnReparse);
+/// Change the whole text of the source pane to \p source with one edit.
+void EditWholeSource(AsyncSVGDocument& document, std::string_view source) {
+  EXPECT_THAT(
+      document
+          .applySourceEdit(
+              {.start = 0, .end = document.paneText().size(), .replacement = std::string(source)})
+          .applied,
+      testing::IsTrue());
 }
 
-TEST(AsyncSVGDocumentTest, CommandAfterStructuralWritebackReparseTargetsRemappedElement) {
-  constexpr std::string_view kInitialSvg =
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-           <path id="p" d="M 10 10 L 80 10 L 10 80 Z" style="fill: none; stroke: none"/>
-         </svg>)svg";
-  constexpr std::string_view kWritebackSvg =
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-           <path id="p" d="M 10 10 L 80 10 L 10 80 Z" style="fill: none; stroke: none"/>
-         </svg>)svg";
-
-  AsyncSVGDocument doc;
-  ASSERT_TRUE(doc.loadFromString(kInitialSvg));
-  auto pathBeforeReparse = doc.document().querySelector("#p");
-  ASSERT_TRUE(pathBeforeReparse.has_value());
-
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kWritebackSvg),
-                                                          /*preserveUndoOnReparse=*/true));
-  doc.applyMutation(EditorCommand::SetAttributeCommand(*pathBeforeReparse, "style",
-                                                       "fill: #ff0000; stroke: none"));
-
-  ASSERT_TRUE(doc.flushFrame());
-  ASSERT_TRUE(doc.lastFlushResult().replacedDocument);
-  ASSERT_TRUE(doc.lastFlushResult().preserveUndoOnReparse);
-
-  auto pathAfterReparse = doc.document().querySelector("#p");
-  ASSERT_TRUE(pathAfterReparse.has_value());
-  EXPECT_EQ(pathAfterReparse->getAttribute("style"), "fill: #ff0000; stroke: none");
-
-  const svg::RendererBitmap rendered = RenderDocument(doc.document());
-  ASSERT_FALSE(rendered.empty());
-  const std::array<std::uint8_t, 4> pixel = PixelAt(rendered, 24, 24);
-  EXPECT_THAT(pixel, Rgba(Gt(200), Lt(40), Lt(40), Gt(200)));
-}
-
-TEST(AsyncSVGDocumentTest, StructuralSourceResizeKeepsAutomaticCanvasSizing) {
+TEST(AsyncSVGDocumentTest, SourceEditOfTheSizeKeepsAutomaticCanvasSizing) {
   constexpr std::string_view first =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><rect id="r1" width="50%" height="50%" fill="red"/></svg>)";
   constexpr std::string_view restyled =
@@ -560,9 +650,7 @@ TEST(AsyncSVGDocumentTest, StructuralSourceResizeKeepsAutomaticCanvasSizing) {
   ASSERT_TRUE(doc.loadFromString(first));
   EXPECT_EQ(doc.document().canvasSize(), Vector2i(400, 100));
   for (const auto source : {restyled, resized}) {
-    doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(source)));
-    ASSERT_TRUE(doc.flushFrame());
-    EXPECT_FALSE(doc.consumePendingStructuralRemap().empty());
+    EditWholeSource(doc, source);
   }
   EXPECT_EQ(doc.document().canvasSize(), Vector2i(800, 200));
   const auto rendered = RenderDocument(doc.document());
@@ -570,7 +658,7 @@ TEST(AsyncSVGDocumentTest, StructuralSourceResizeKeepsAutomaticCanvasSizing) {
   EXPECT_THAT(PixelAt(rendered, 350, 50), Rgba(Lt(40), Lt(40), Gt(200), Gt(200)));
 }
 
-TEST(AsyncSVGDocumentTest, StructuralSourceResizePreservesExplicitCanvasBounds) {
+TEST(AsyncSVGDocumentTest, SourceEditOfTheSizePreservesExplicitCanvasBounds) {
   constexpr std::string_view first =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><rect id="r1" width="50%" height="50%"/></svg>)";
   constexpr std::string_view resized =
@@ -579,59 +667,8 @@ TEST(AsyncSVGDocumentTest, StructuralSourceResizePreservesExplicitCanvasBounds) 
   ASSERT_TRUE(doc.loadFromString(first));
   doc.document().setCanvasSize(200, 200);
   ASSERT_EQ(doc.document().canvasSize(), Vector2i(200, 50));
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(resized)));
-  ASSERT_TRUE(doc.flushFrame());
-  EXPECT_FALSE(doc.consumePendingStructuralRemap().empty());
+  EditWholeSource(doc, resized);
   EXPECT_EQ(doc.document().canvasSize(), Vector2i(50, 200));
-}
-
-TEST(AsyncSVGDocumentTest, StructuralWritebackPreservesCanvasSize) {
-  constexpr std::string_view kMovedSameTreeSvg =
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-           <rect id="r1" x="0" y="0" width="10" height="10" fill="red" transform="translate(7,0)"/>
-         </svg>)svg";
-
-  AsyncSVGDocument doc;
-  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
-  doc.document().setCanvasSize(200, 200);
-
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kMovedSameTreeSvg),
-                                                          /*preserveUndoOnReparse=*/true));
-  ASSERT_TRUE(doc.flushFrame());
-
-  EXPECT_EQ(doc.document().canvasSize(), Vector2i(200, 200));
-  EXPECT_FALSE(doc.consumePendingStructuralRemap().empty());
-}
-
-TEST(AsyncSVGDocumentTest, SourceReplacementPreservesStructurallyEquivalentEntitySpace) {
-  constexpr std::string_view kStyledSameTreeSvg =
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-           <rect id="r1" x="0" y="0" width="10" height="10" fill="blue"/>
-         </svg>)svg";
-
-  AsyncSVGDocument doc;
-  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
-  doc.document().setCanvasSize(200, 200);
-
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kStyledSameTreeSvg),
-                                                          /*preserveUndoOnReparse=*/false));
-  ASSERT_TRUE(doc.flushFrame());
-
-  EXPECT_FALSE(doc.lastFlushResult().preserveUndoOnReparse);
-  EXPECT_EQ(doc.document().canvasSize(), Vector2i(200, 200));
-  EXPECT_FALSE(doc.consumePendingStructuralRemap().empty());
-}
-
-TEST(AsyncSVGDocumentTest, MixedReplaceDocumentBatchClearsPreserveUndoMetadata) {
-  AsyncSVGDocument doc;
-  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
-
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kReplacementSvg), true));
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kTrivialSvg)));
-
-  EXPECT_TRUE(doc.flushFrame());
-  EXPECT_TRUE(doc.lastFlushResult().replacedDocument);
-  EXPECT_FALSE(doc.lastFlushResult().preserveUndoOnReparse);
 }
 
 TEST(AsyncSVGDocumentTest, FlushIsNoOpWhenQueueIsEmpty) {
@@ -711,25 +748,20 @@ TEST(AsyncSVGDocumentTest,
   // Valid span edit patches `#a` to `#b` while preserving CDATA and `>`.
   doc.applyMutation(EditorCommand::SetTextContentWithSpansCommand(
       *style, "#b > .c { fill: red; }",
-      {EditorCommand::TextSpanEdit{
-          .childIndex = std::nullopt, .startOffset = 10u, .endOffset = 11u, .replacement = "b"}}));
+      {EditorCommand::TextSpanEdit{.startOffset = 10u, .endOffset = 11u, .replacement = "b"}}));
   ASSERT_TRUE(doc.flushFrame());
-  EXPECT_THAT(std::string(doc.document().source()),
+  EXPECT_THAT(std::string(doc.sourceText()),
               ::testing::HasSubstr("<![CDATA[#b > .c { fill: red; }]]>"));
 
   // A multi-span batch with one out-of-range edit must reject before applying any span edit,
   // falling back cleanly to full text replacement instead of leaving a partial span mutation.
   doc.applyMutation(EditorCommand::SetTextContentWithSpansCommand(
       *style, "#fallback { fill: blue; }",
-      {EditorCommand::TextSpanEdit{
-           .childIndex = std::nullopt, .startOffset = 10u, .endOffset = 11u, .replacement = "c"},
-       EditorCommand::TextSpanEdit{.childIndex = std::nullopt,
-                                   .startOffset = 9999u,
-                                   .endOffset = 10000u,
-                                   .replacement = "bad"}}));
+      {EditorCommand::TextSpanEdit{.startOffset = 10u, .endOffset = 11u, .replacement = "c"},
+       EditorCommand::TextSpanEdit{
+           .startOffset = 9999u, .endOffset = 10000u, .replacement = "bad"}}));
   ASSERT_TRUE(doc.flushFrame());
-  EXPECT_THAT(std::string(doc.document().source()),
-              ::testing::HasSubstr("#fallback { fill: blue; }"));
+  EXPECT_THAT(std::string(doc.sourceText()), ::testing::HasSubstr("#fallback { fill: blue; }"));
 }
 
 TEST(AsyncSVGDocumentTest, FlushFrameBatchesConsecutiveDeleteElementsIntoSingleSourcePass) {
@@ -744,12 +776,8 @@ TEST(AsyncSVGDocumentTest, FlushFrameBatchesConsecutiveDeleteElementsIntoSingleS
 
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(svg));
-  const std::string originalSource(doc.document().source());
-  const std::uint64_t versionBefore = doc.document().sourceVersion();
-  const auto store = doc.document().xmlDocument().sharedSourceStore();
-  ASSERT_NE(store, nullptr);
-  const std::uint64_t workBefore = store->resourceStats().totalAnchorUpdateWork;
-  const std::size_t liveAnchorsBefore = store->resourceStats().liveAnchorCount;
+  const std::string originalSource(doc.sourceText());
+  const std::uint64_t versionBefore = doc.sourceVersion();
 
   // Queue contiguous DeleteElement commands including a group and its nested child.
   auto grp = doc.document().querySelector("#grp");
@@ -769,9 +797,9 @@ TEST(AsyncSVGDocumentTest, FlushFrameBatchesConsecutiveDeleteElementsIntoSingleS
   EXPECT_TRUE(doc.lastFlushResult().removedElements);
   EXPECT_FALSE(doc.lastFlushResult().onlyTransformCommands);
 
-  // Entire multi-element delete executed in one single XMLSourceStore pass.
-  EXPECT_EQ(doc.document().sourceVersion(), versionBefore + 1);
-  EXPECT_EQ(store->resourceStats().totalAnchorUpdateWork - workBefore, liveAnchorsBefore);
+  // Entire multi-element delete executed in one single SourceView update pass.
+  EXPECT_EQ(doc.sourceVersion(), versionBefore + 1);
+  EXPECT_TRUE(doc.sourceView().verifyLengthSumsForTesting());
 
   // Surviving element remains; deleted elements and nested child are gone.
   EXPECT_THAT(doc.document().querySelector("#keep"), ::testing::Optional(::testing::_));
@@ -785,12 +813,12 @@ TEST(AsyncSVGDocumentTest, FlushFrameBatchesConsecutiveDeleteElementsIntoSingleS
   // Replaying emitted sourceDeltas against the pre-flush source reproduces the exact post-flush
   // source.
   std::string replayed = originalSource;
-  for (const xml::XMLSourceDelta& delta : doc.lastFlushResult().sourceDeltas) {
-    ASSERT_LE(delta.offset + delta.removedLength, replayed.size());
-    EXPECT_EQ(delta.insertedLength, 0u);
-    replayed.erase(delta.offset, delta.removedLength);
+  for (const svg::source::SourceByteDelta& delta : doc.lastFlushResult().sourceDeltas) {
+    ASSERT_LE(delta.start + delta.oldLength, replayed.size());
+    EXPECT_EQ(delta.newText, "");
+    replayed.erase(delta.start, delta.oldLength);
   }
-  EXPECT_EQ(replayed, doc.document().source());
+  EXPECT_EQ(replayed, doc.sourceText());
 }
 
 TEST(AsyncSVGDocumentTest, FlushFrameBatchedDeleteSkipsLockedElements) {
@@ -804,7 +832,7 @@ TEST(AsyncSVGDocumentTest, FlushFrameBatchedDeleteSkipsLockedElements) {
 
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(std::string(kLockedSvg)));
-  const std::uint64_t versionBefore = doc.document().sourceVersion();
+  const std::uint64_t versionBefore = doc.sourceVersion();
 
   auto a = doc.document().querySelector("#a");
   auto locked = doc.document().querySelector("#locked");
@@ -820,7 +848,7 @@ TEST(AsyncSVGDocumentTest, FlushFrameBatchedDeleteSkipsLockedElements) {
   doc.applyMutation(EditorCommand::DeleteElementCommand(*b));
 
   ASSERT_TRUE(doc.flushFrame());
-  EXPECT_EQ(doc.document().sourceVersion(), versionBefore + 1);
+  EXPECT_EQ(doc.sourceVersion(), versionBefore + 1);
   EXPECT_THAT(doc.document().querySelector("#a"), ::testing::Eq(std::nullopt));
   EXPECT_THAT(doc.document().querySelector("#locked"), ::testing::Optional(::testing::_));
   EXPECT_THAT(doc.document().querySelector("#b"), ::testing::Eq(std::nullopt));
@@ -854,6 +882,89 @@ TEST(AsyncSVGDocumentTest, FlushFrameBatchedDeleteSkipsLockedElements) {
   doc.applyMutation(EditorCommand::DeleteElementCommand(*sibling));
   ASSERT_TRUE(doc.flushFrame());
   EXPECT_THAT(doc.document().querySelector("#b"), ::testing::Eq(std::nullopt));
+}
+
+constexpr std::string_view kScriptedSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect id="r" width="100" height="100" onclick="this.setAttribute('fill', 'blue')"/>
+      <script>
+        const rect = document.getElementById('r');
+        rect.setAttribute('x', '1');
+        setTimeout(() => rect.setAttribute('x', '2'), 500);
+      </script>
+    </svg>)svg";
+
+TEST(AsyncSVGDocumentTest, PreviewRunsScriptsInACopy) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kScriptedSource));
+  const std::string source(doc.sourceText());
+  const std::uint64_t generation = doc.documentGeneration();
+  const auto presented = [&doc](std::string_view name) {
+    return doc.presentedDocument().querySelector("#r")->getAttribute(name);
+  };
+
+  doc.startPreview();
+  ASSERT_TRUE(doc.isPreviewCopyPresented());
+  EXPECT_NE(doc.documentGeneration(), generation);
+  EXPECT_THAT(presented("x"), testing::Optional(testing::Eq("1")));
+  EXPECT_THAT(doc.nextAnimationFrameSchedule().nextFrameTime, testing::Optional(0.5));
+
+  EXPECT_TRUE(doc.setAnimationTime(0.5));
+  EXPECT_THAT(presented("x"), testing::Optional(testing::Eq("2")));
+  EXPECT_THAT(doc.nextAnimationFrameSchedule().nextFrameTime, testing::Eq(std::nullopt));
+
+  using Action = svg::DonnerController::PointerAction;
+  const std::uint64_t version = doc.currentFrameVersion();
+  const svg::DonnerController::PointerTarget target{
+      .element = doc.presentedDocument().querySelector("#r")->cast<svg::SVGGraphicsElement>(),
+      .instancePath = {}};
+  doc.dispatchPreviewPointer(Action::Move, Vector2d(50, 50), {}, target);
+  EXPECT_EQ(doc.currentFrameVersion(), version) << "Nothing changed";
+  doc.dispatchPreviewPointer(Action::Down, Vector2d(50, 50), {}, target);
+  doc.dispatchPreviewPointer(Action::Up, Vector2d(50, 50), {}, target);
+  EXPECT_THAT(presented("fill"), testing::Optional(testing::Eq("blue")));
+  EXPECT_GT(doc.currentFrameVersion(), version);
+
+  const std::uint64_t previewGeneration = doc.documentGeneration();
+  doc.endPreview();
+  EXPECT_FALSE(doc.isPreviewCopyPresented());
+  EXPECT_NE(doc.documentGeneration(), previewGeneration);
+  EXPECT_THAT(presented("x"), testing::Eq(std::nullopt));
+  EXPECT_EQ(doc.sourceText(), source);
+}
+
+TEST(AsyncSVGDocumentTest, PreviewRunsTheScriptsOfAUtf16File) {
+  const std::string declaration = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>";
+  const std::string element(kScriptedSource.substr(kScriptedSource.find('<')));
+  AsyncSVGDocument doc;
+  ASSERT_THAT(doc.loadFromString(AsciiAsUtf16(declaration + element)), testing::IsTrue());
+
+  doc.startPreview();
+
+  ASSERT_THAT(doc.isPreviewCopyPresented(), testing::IsTrue());
+  EXPECT_THAT(doc.presentedDocument().querySelector("#r")->getAttribute("x"),
+              testing::Optional(testing::Eq("1")));
+}
+
+TEST(AsyncSVGDocumentTest, PreviewWithoutScriptsKeepsTheDocument) {
+  AsyncSVGDocument doc;
+  doc.startPreview();
+  EXPECT_FALSE(doc.isPreviewCopyPresented());
+  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
+  const std::uint64_t generation = doc.documentGeneration();
+  doc.startPreview();
+  EXPECT_FALSE(doc.isPreviewCopyPresented());
+  doc.endPreview();
+  EXPECT_EQ(doc.documentGeneration(), generation);
+}
+
+TEST(AsyncSVGDocumentTest, ReplacingTheDocumentEndsThePreviewCopy) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kScriptedSource));
+  doc.startPreview();
+  ASSERT_TRUE(doc.isPreviewCopyPresented());
+  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
+  EXPECT_FALSE(doc.isPreviewCopyPresented());
 }
 
 }  // namespace

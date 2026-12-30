@@ -1,4 +1,22 @@
-load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("@donner_config//:config.bzl", "DONNER_CONFIG")
+load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
+load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test", "donner_multi_transitioned_test")
+
+# Whether documents run their scripts. Without this, the script engine is not linked.
+# Override with --//donner/script:scripting=true (or --config=scripting), or via
+# donner.configure(scripting = True).
+bool_flag(
+    name = "scripting",
+    build_setting_default = DONNER_CONFIG.get("scripting", False),
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "scripting_enabled",
+    flag_values = {":scripting": "true"},
+    visibility = ["//donner:__subpackages__"],
+)
 
 # Runs JavaScript that is not trusted, without access to a document.
 donner_cc_library(
@@ -9,6 +27,128 @@ donner_cc_library(
         ":quickjs_symbols",
         ":script_heap",
         "@quickjs-ng//:quickjs",
+    ],
+    visibility = ["//donner/script/tests/wpt:__pkg__"],
+    deps = [
+        ":script_limits",
+        "//donner/base",
+    ],
+)
+
+# Does not depend on the engine, so that the options of the parser can have it.
+donner_cc_library(
+    name = "script_limits",
+    hdrs = ["ScriptLimits.h"],
+    visibility = ["//donner:__subpackages__"],
+)
+
+# Runs the scripts of a document. The flag :scripting selects the implementation when a program
+# links, so the parser is compiled once for both.
+donner_cc_library(
+    name = "document_scripts",
+    hdrs = ["DocumentScripts.h"],
+    implementation_deps = select({
+        ":scripting_enabled": [":document_scripts_impl"],
+        "//conditions:default": [":document_scripts_none"],
+    }),
+    visibility = ["//donner/svg/parser:__pkg__"],
+    deps = [":document_scripts_headers"],
+)
+
+donner_cc_library(
+    name = "document_scripts_headers",
+    hdrs = ["DocumentScripts.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":script_limits",
+        "//donner/base",
+        "//donner/svg:svg_core",
+    ],
+)
+
+donner_cc_library(
+    name = "document_scripts_impl",
+    srcs = ["DocumentScripts.cc"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":document_scripts_headers",
+        ":dom_bindings",
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/svg:svg_core",
+    ],
+)
+
+donner_cc_library(
+    name = "document_scripts_none",
+    srcs = ["NoDocumentScripts.cc"],
+    visibility = ["//visibility:private"],
+    deps = [":document_scripts_headers"],
+)
+
+# The declarations of a `style` attribute.
+donner_cc_library(
+    name = "inline_style",
+    srcs = ["InlineStyle.cc"],
+    hdrs = ["InlineStyle.h"],
+    implementation_deps = [
+        "//donner/css",
+        "//donner/svg:svg_core",
+    ],
+    deps = ["//donner/base"],
+)
+
+# Gives scripts access to an SVG document.
+donner_cc_library(
+    name = "dom_bindings",
+    srcs = [
+        "ClassBuilder.cc",
+        "ClassBuilder.h",
+        "DomAnimatedValues.cc",
+        "DomAnimatedValues.h",
+        "DomBindings.cc",
+        "DomCall.cc",
+        "DomCall.h",
+        "DomElementClasses.cc",
+        "DomElementClasses.h",
+        "DomEvents.cc",
+        "DomEvents.h",
+        "DomFunctions.cc",
+        "DomFunctions.h",
+        "DomLengths.cc",
+        "DomLengths.h",
+        "DomLinks.cc",
+        "DomLinks.h",
+        "DomObjects.cc",
+        "DomObjects.h",
+        "DomStyle.cc",
+        "DomStyle.h",
+        "DomTokenList.cc",
+        "DomTokenList.h",
+        "DomUrl.cc",
+        "DomUrl.h",
+        "DomUrlParts.h",
+        "ScriptEvents.cc",
+        "ScriptEvents.h",
+        "ScriptTimers.cc",
+        "ScriptTimers.h",
+        "ScriptUrls.cc",
+        "ScriptUrls.h",
+    ],
+    hdrs = ["DomBindings.h"],
+    implementation_deps = [
+        ":inline_style",
+        ":quickjs_symbols",
+        "//donner/base/parser:url",
+        "//donner/base/xml",
+        "//donner/svg/parser:parser_core",
+        "@quickjs-ng//:quickjs",
+    ],
+    visibility = ["//donner/script/tests/wpt:__pkg__"],
+    deps = [
+        ":script_engine",
+        "//donner/base",
+        "//donner/svg:svg_core",
     ],
 )
 
@@ -24,6 +164,7 @@ donner_cc_library(
     srcs = ["ScriptHeap.cc"],
     hdrs = ["ScriptHeap.h"],
     visibility = ["//visibility:private"],
+    deps = ["//donner/base"],
 )
 
 donner_cc_test(
@@ -40,7 +181,173 @@ donner_cc_test(
     srcs = ["tests/ScriptEngine_tests.cc"],
     shard_count = 4,
     deps = [
+        ":quickjs_symbols",
         ":script_engine",
+        "@com_google_gtest//:gtest_main",
+        "@quickjs-ng//:quickjs",
+    ],
+)
+
+donner_cc_library(
+    name = "dom_bindings_test_utils",
+    testonly = 1,
+    hdrs = ["tests/DomBindingsTestUtils.h"],
+    visibility = ["//donner/benchmarks:__pkg__"],
+    deps = [
+        ":dom_bindings",
+        ":script_engine",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest",
+    ],
+)
+
+donner_cc_test(
+    name = "script_lifetime_tests",
+    srcs = ["tests/ScriptLifetime_tests.cc"],
+    deps = [
+        ":dom_bindings_test_utils",
+        "//donner/svg",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "script_dom_tests",
+    srcs = [
+        "tests/DomBindings_tests.cc",
+        "tests/DomLinks_tests.cc",
+        "tests/InlineStyle_tests.cc",
+        "tests/ScriptEvents_tests.cc",
+        "tests/ScriptTimers_tests.cc",
+        "tests/ScriptUrls_tests.cc",
+    ],
+    shard_count = 4,
+    deps = [
+        ":dom_bindings",
+        ":dom_bindings_test_utils",
+        ":inline_style",
+        "//donner/svg",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "document_scripts_tests",
+    srcs = ["tests/DocumentScripts_tests.cc"],
+    local_defines = select({
+        ":scripting_enabled": ["DONNER_SCRIPTING_ENABLED"],
+        "//conditions:default": [],
+    }),
+    # Compiles with DONNER_SCRIPTING_ENABLED when scripting is on.
+    variant_neutral = False,
+    variants = [
+        "scripting",
+        "tiny",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "interactive_documents_tests_impl",
+    srcs = ["tests/InteractiveDocuments_tests.cc"],
+    # Runs only in the variants below, which have scripting.
+    tags = ["manual"],
+    deps = [
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer/tests:renderer_test_backend",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+[
+    donner_multi_transitioned_test(
+        name = "interactive_documents_tests_" + backend,
+        dep = ":interactive_documents_tests_impl",
+        opens_gpu_device = True,
+        renderer_backend = backend,
+        scripting = "true",
+        testonly = True,
+        text = "true",
+    )
+    for backend in [
+        "geode",
+        "tiny_skia",
+    ]
+]
+
+donner_cc_test(
+    name = "script_globals_tests",
+    srcs = ["tests/ScriptGlobals_tests.cc"],
+    data = ["tests/script_globals.txt"],
+    deps = [
+        ":dom_bindings_test_utils",
+        "//donner/base:runfiles",
+        "//donner/svg",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# Donner Tiny links no part of the script engine.
+configured_dependency_audit_test(
+    name = "no_script_dependency_audit_test",
+    size = "small",
+    forbidden = [
+        "//donner/script:document_scripts_impl",
+        "//donner/script:dom_bindings",
+        "//donner/script:inline_style",
+        "//donner/script:script_engine",
+        "//donner/script:script_heap",
+    ],
+    forbidden_packages = ["@quickjs-ng//"],
+    required = ["//donner/script:document_scripts_none"],
+    scripting = "false",
+    target = "//examples:svg_to_png",
+)
+
+# The setting does link it. Without this, the test above could pass for a wrong reason.
+configured_dependency_audit_test(
+    name = "script_dependency_audit_test",
+    size = "small",
+    forbidden = ["//donner/script:document_scripts_none"],
+    required = [
+        "//donner/script:document_scripts_impl",
+        "//donner/script:script_engine",
+        "@quickjs-ng//:quickjs",
+    ],
+    scripting = "true",
+    target = "//examples:svg_to_png",
+)
+
+donner_cc_test(
+    name = "script_concurrency_tests",
+    srcs = ["tests/ScriptConcurrency_tests.cc"],
+    target_compatible_with = select({
+        "//donner/base:threading_disabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":dom_bindings",
+        ":script_engine",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/parser",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -52,5 +359,18 @@ donner_cc_fuzzer(
     deps = [
         ":script_engine",
         "//donner/base",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "script_dom_fuzzer",
+    srcs = ["tests/ScriptDom_fuzzer.cc"],
+    corpus = "tests/script_dom_corpus",
+    deps = [
+        ":dom_bindings",
+        ":script_engine",
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/parser",
     ],
 )

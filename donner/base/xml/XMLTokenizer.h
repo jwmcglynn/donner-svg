@@ -18,6 +18,7 @@
 /// when unused and avoids `std::function`'s per-call indirect dispatch and
 /// heap-capture risk.
 
+#include <algorithm>
 #include <cstddef>
 #include <string_view>
 
@@ -34,7 +35,10 @@ class XMLTokenizerImpl {
 public:
   /// Create a tokenizer over caller-owned XML source bytes.
   /// @param source Source text that must outlive this tokenizer.
-  explicit XMLTokenizerImpl(std::string_view source) : source_(source), size_(source.size()) {}
+  /// @param readEntityDeclarations Whether a `>` or bracket in the value of an entity declaration
+  /// is part of the value. The parser reads the declarations only in the first `<!DOCTYPE`.
+  explicit XMLTokenizerImpl(std::string_view source, bool readEntityDeclarations = true)
+      : source_(source), size_(source.size()), readEntityDeclarations_(readEntityDeclarations) {}
 
   /// Run the tokenizer, calling `emitFn(XMLToken)` for each token.
   template <typename EmitFn>
@@ -188,6 +192,27 @@ private:
     return next == '?' && pos_ + 6 < size_ && source_[pos_ + 6] == '>';
   }
 
+  /// Scan forward from pos_ looking for `?>` while skipping single- and double-quoted attribute
+  /// values inside an XML declaration (`<?xml ...?>`).
+  bool scanXmlDeclarationEnd() {
+    while (pos_ + 2 <= size_) {
+      if (source_[pos_] == '"' || source_[pos_] == '\'') {
+        if (!consumeQuotedValue()) {
+          pos_ = size_;
+          return false;
+        }
+        continue;
+      }
+      if (source_[pos_] == '?' && source_[pos_ + 1] == '>') {
+        pos_ += 2;
+        return true;
+      }
+      ++pos_;
+    }
+    pos_ = size_;
+    return false;
+  }
+
   /// Scan forward from pos_ looking for a terminator string (e.g. "-->").
   /// Returns true if found (pos_ is past the terminator), false if not found
   /// (pos_ is at end of input).
@@ -200,6 +225,84 @@ private:
       ++pos_;
     }
     pos_ = size_;
+    return false;
+  }
+
+  /// Move to the `>` that ends the entity declaration at \ref pos_. A `>` in a quoted value does
+  /// not end it.
+  /// @return Whether there is such a `>`. If not, \ref pos_ stays.
+  bool skipToEntityDeclarationEnd() {
+    char quote = '\0';
+    for (std::size_t i = pos_; i < size_; ++i) {
+      const char ch = source_[i];
+      if (quote != '\0') {
+        quote = ch == quote ? '\0' : quote;
+      } else if (ch == '"' || ch == '\'') {
+        quote = ch;
+      } else if (ch == '>') {
+        pos_ = i;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Move to the `[` or `>` behind the name and the external identifier of the document type
+  /// declaration at \ref pos_, or to the end of the source if there is none. A quoted identifier
+  /// can contain both characters. If a quoted identifier has no end, or if other text follows it,
+  /// \ref pos_ stays, so that quotes do not count in such a declaration: the parser refuses it, and
+  /// the user can be typing it.
+  void skipDoctypeExternalIdentifier() {
+    bool hasLiteral = false;
+    std::size_t i = pos_;
+    while (i < size_ && source_[i] != '[' && source_[i] != '>') {
+      const char ch = source_[i];
+      if (ch == '"' || ch == '\'') {
+        // SPEC: XML 1.0, section 2.3 (SystemLiteral, PubidLiteral): only the same quote ends a
+        // quoted identifier.
+        i = source_.find(ch, i + 1);
+        hasLiteral = true;
+      } else if (hasLiteral && !isWs(ch)) {
+        i = std::string_view::npos;
+      }
+      if (i == std::string_view::npos) {
+        // INVARIANT: Do not look for identifiers again after a wrong one, so that the rest of the
+        // source is read once and not once for each declaration.
+        identifiersHaveEnds_ = false;
+        return;
+      }
+      ++i;
+    }
+    pos_ = i;
+  }
+
+  /// Move behind the document type declaration that starts at \ref pos_, or to the end of the
+  /// source if the declaration has no end.
+  /// @return Whether the declaration has an end.
+  bool scanDoctypeEnd() {
+    constexpr std::string_view kEntity = "<!ENTITY";
+    int bracket = 0;
+    if (identifiersHaveEnds_) {
+      skipDoctypeExternalIdentifier();
+    }
+    while (pos_ < size_) {
+      const char ch = source_[pos_];
+      if (readEntityDeclarations_ && bracket > 0 && ch == '<' &&
+          source_.substr(pos_, kEntity.size()) == kEntity) {
+        // INVARIANT: Stop looking for the ends of entity declarations after one had none, also in
+        // other document type declarations, so that the rest of the source is read once and not
+        // once for each of them.
+        readEntityDeclarations_ = skipToEntityDeclarationEnd();
+      } else if (ch == '[') {
+        ++bracket;
+      } else if (ch == ']') {
+        bracket = std::max(0, bracket - 1);
+      }
+      ++pos_;
+      if (ch == '>' && bracket == 0) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -249,28 +352,14 @@ private:
 
     // DOCTYPE: <!DOCTYPE
     if (pos_ + 8 < size_ && source_.substr(pos_, 9) == "<!DOCTYPE") {
-      pos_ += 9;
-      int bracket = 0;
-      while (pos_ < size_) {
-        if (source_[pos_] == '[') {
-          ++bracket;
-        } else if (source_[pos_] == ']') {
-          --bracket;
-        } else if (source_[pos_] == '>' && bracket <= 0) {
-          ++pos_;
-          emit(fn, T::Doctype, tagStart, pos_);
-          return;
-        }
-        ++pos_;
-      }
-      emit(fn, T::ErrorRecovery, tagStart, pos_);
+      emit(fn, scanDoctypeEnd() ? T::Doctype : T::ErrorRecovery, tagStart, pos_);
       return;
     }
 
     // XML declaration: <?xml (any ASCII case) followed by XML whitespace or ?>
     if (isXmlDeclarationStart()) {
       pos_ += 5;
-      const bool found = scanUntil("?>");
+      const bool found = scanXmlDeclarationEnd();
       emit(fn, found ? T::XmlDeclaration : T::ErrorRecovery, tagStart, pos_);
       return;
     }
@@ -392,6 +481,9 @@ private:
 
   std::string_view source_;
   std::size_t size_;
+  bool readEntityDeclarations_;
+  /// Whether each external identifier of a document type declaration was correct until now.
+  bool identifiersHaveEnds_ = true;
   std::size_t pos_ = 0;
 };
 

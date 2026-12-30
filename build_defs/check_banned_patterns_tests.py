@@ -123,6 +123,23 @@ class CheckBannedPatternsTests(unittest.TestCase):
                 )
                 self.assertIn("compositor depends on presentation handoff policy", descriptions)
 
+    def test_editor_parses_only_with_its_own_options(self):
+        description = "SVG parsed in the editor without EditorParseOptions()"
+        path = "donner/editor/RenderWorker.cc"
+        for call in (
+            "SVGParser::ParseSVG(source, sink);",
+            "parser::SVGParser::ParseSVG(source, sink, {});\nUse(EditorParseOptions());",
+            "SVGParser::ParseXMLDocument(std::move(xml),\n    sink);",
+        ):
+            with self.subTest(call=call):
+                source = f"void Load() {{ {call} }}\n"
+                self.assertIn(description, self._descriptions_at_path(source, path))
+                for other in ("donner/svg/tool/Tool.cc", "donner/editor/tests/A_tests.cc"):
+                    self.assertNotIn(description, self._descriptions_at_path(source, other))
+        for options in ("EditorParseOptions()", "PreviewCopyParseOptions()"):
+            allowed = f"void Load() {{ SVGParser::ParseSVG(Bytes(a),\n    sink, {options}); }}\n"
+            self.assertNotIn(description, self._descriptions_at_path(allowed, path))
+
     def test_blocks_bare_abort_in_browser_runtime_sources(self):
         paths = [
             path + "NewBridge.cc" if path.endswith("/") else path
@@ -383,17 +400,14 @@ class CheckBannedPatternsTests(unittest.TestCase):
 
     def test_gpu_readback_allowlist_rejects_count_increase(self):
         path = "donner/svg/renderer/RendererDriver.cc"
-        self.assertEqual(2, check_banned_patterns._GPU_READBACK_ALLOWLIST[path])
-        two_calls = (
-            "void First() { (void)renderer_.takeSnapshot(); }\n"
-            "void Second() { (void)offscreen.takeSnapshot(); }\n"
-        )
-        self.assertEqual([], self._descriptions_at_path(two_calls, path))
+        self.assertEqual(1, check_banned_patterns._GPU_READBACK_ALLOWLIST[path])
+        one_call = "void First() { (void)renderer_.takeSnapshot(); }\n"
+        self.assertEqual([], self._descriptions_at_path(one_call, path))
 
-        three_calls = two_calls + "void Third() { (void)other->takeSnapshotInterruptibly({}); }\n"
+        two_calls = one_call + "void Second() { (void)other->takeSnapshotInterruptibly({}); }\n"
         self.assertEqual(
-            [f"{self._GPU_READBACK} (3 sites, allowlist cap 2)"] * 3,
-            self._descriptions_at_path(three_calls, path),
+            [f"{self._GPU_READBACK} (2 sites, allowlist cap 1)"] * 2,
+            self._descriptions_at_path(two_calls, path),
         )
 
     def test_gpu_readback_allowlist_allows_exact_counts(self):
@@ -446,9 +460,9 @@ class CheckBannedPatternsTests(unittest.TestCase):
                 "remove this file's entry",
             ),
             (
-                "donner/svg/renderer/RendererDriver.cc",
+                "donner/svg/renderer/Renderer.cc",
                 "void One() { (void)renderer_.takeSnapshot(); }\n",
-                "stale unreviewed GPU readback call allowlist cap (1 sites, allowlist cap 2)",
+                "stale unreviewed GPU readback call allowlist cap (1 sites, allowlist cap 4)",
                 "lower this file's cap to 1",
             ),
         )
@@ -1806,16 +1820,11 @@ class CommentPolicyTests(unittest.TestCase):
 
     def test_todo_allowlist_entries_must_be_positive_and_name_existing_files(self):
         allowlist = check_banned_patterns._UNLINKED_TODO_ALLOWLIST
+        listed_file = next(iter(allowlist))
         for entry, problem in (
-            (
-                {"donner/svg/components/shadow/ShadowTreeSystem.cc": 0},
-                "_UNLINKED_TODO_ALLOWLIST cap 0; remove the entry",
-            ),
+            ({listed_file: 0}, "_UNLINKED_TODO_ALLOWLIST cap 0; remove the entry"),
             ({"donner/svg/Gone.cc": 1}, "listed in _UNLINKED_TODO_ALLOWLIST but does not exist"),
-            (
-                {"./donner/svg/components/shadow/ShadowTreeSystem.cc": 1},
-                "is not a normalized repository-relative path",
-            ),
+            ({f"./{listed_file}": 1}, "is not a normalized repository-relative path"),
         ):
             with self.subTest(entry=entry), tempfile.TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir)
@@ -1828,14 +1837,15 @@ class CommentPolicyTests(unittest.TestCase):
 
     def test_classified_paths_must_name_an_existing_directory_or_file(self):
         name = "_CLASSIFIED_COMMENT_PATHS"
-        for path in ("donner/base/parser/", "donner/svg/components/shadow/ShadowTreeSystem.cc"):
+        listed_file = next(iter(check_banned_patterns._UNLINKED_TODO_ALLOWLIST))
+        for path in ("donner/base/parser/", listed_file):
             with self.subTest(path=path):
                 self.assertEqual([], self._invalid_entries(name, (path,)))
         for path, problem in (
             ("donner/base/gone/", "does not exist"),
             ("donner/base/Parser/", "does not exist"),
             ("donner/base/parser", "does not exist"),
-            ("donner/svg/components/shadow/ShadowTreeSystem.cc/", "does not exist"),
+            (f"{listed_file}/", "does not exist"),
             ("./donner/base/parser/", "is not a normalized repository-relative path"),
         ):
             with self.subTest(path=path):
@@ -1844,7 +1854,7 @@ class CommentPolicyTests(unittest.TestCase):
                 self.assertIn(f"{path}: listed in {name} but {problem}", problems[0])
 
     def test_list_entries_are_checked_by_both_allowlist_options(self):
-        todo_file = "donner/svg/components/shadow/ShadowTreeSystem.cc"
+        todo_file = next(iter(check_banned_patterns._UNLINKED_TODO_ALLOWLIST))
         for option in ("--require-allowlisted-files", "--allowlist-only"):
             with self.subTest(option=option), tempfile.TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir)

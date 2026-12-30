@@ -31,7 +31,9 @@ bool IsUse(const SVGElement& element) {
 DomEvent::DomEvent(std::string_view type, DomEventInit init)
     : type_(type), init_(std::move(init)) {}
 
-DomEvent::~DomEvent() = default;
+DomEvent::~DomEvent() {
+  status_->hasEnded = true;
+}
 
 void DomEvent::stopImmediatePropagation() {
   propagationStopped_ = true;
@@ -40,7 +42,7 @@ void DomEvent::stopImmediatePropagation() {
 
 void DomEvent::preventDefault() {
   if (init_.cancelable && !inPassiveListener_) {
-    defaultPrevented_ = true;
+    status_->defaultPrevented = true;
     preventedByCurrent_ = true;
   }
 }
@@ -137,13 +139,15 @@ std::vector<DomEvent::Step> DomEvent::path(DocumentState& documentState,
 
 Expected<bool, DomError> DomEvent::dispatch(SVGDocumentHandle documentState,
                                             const std::optional<SVGElement>& target) {
+  EndSignal end;
   return dispatch(std::move(documentState),
-                  FindScopes(Destination{.element = target, .instances = {}}, init_.relatedTarget));
+                  FindScopes(Destination{.element = target, .instances = {}}, init_.relatedTarget),
+                  end.flag());
 }
 
 Expected<bool, DomError> DomEvent::dispatch(SVGDocumentHandle documentState,
-                                            std::span<const Scope> scopes) {
-  if (dispatching_) {
+                                            std::span<const Scope> scopes, EndFlag input) {
+  if (status_->isDispatching) {
     return Unexpected(DomError{DomErrorType::InvalidStateError, "The event is already being sent"});
   }
   // INVARIANT: Listeners run without access to the document. Otherwise one that changes the
@@ -152,14 +156,16 @@ Expected<bool, DomError> DomEvent::dispatch(SVGDocumentHandle documentState,
                            "An event cannot be sent while this thread holds document access");
 
   const std::vector<Step> steps = path(*documentState, scopes);
-  dispatching_ = true;
+  status_->isDispatching = true;
+  input_ = std::move(input);
   const std::vector<SVGElement> observed = runListeners(*documentState, steps);
 
   phase_ = Phase::None;
   target_ = scopes.back().target;
   init_.relatedTarget = scopes.back().relatedTarget;
   currentTarget_.reset();
-  dispatching_ = false;
+  status_->isDispatching = false;
+  input_.reset();
   propagationStopped_ = false;
   immediatePropagationStopped_ = false;
   // INVARIANT: Animations get the event after the listeners, but at the elements that were found
@@ -168,7 +174,7 @@ Expected<bool, DomError> DomEvent::dispatch(SVGDocumentHandle documentState,
     SVGDocument::CreateFromHandle(std::move(documentState))
         .dispatchAnimationEventToPath(type_, observed);
   }
-  return !defaultPrevented_;
+  return !defaultPrevented();
 }
 
 std::vector<SVGElement> DomEvent::runListeners(DocumentState& documentState,
@@ -209,10 +215,21 @@ bool DomEvent::invoke(DocumentState& documentState, const Step& step, bool captu
   init_.relatedTarget = step.relatedTarget;
   currentTarget_ = step.current;
   const Entity entity = EntityOf(step.current);
+  std::optional<RcString> attribute;
   std::vector<std::shared_ptr<const components::EventListener>> listeners;
   {
     const DocumentReadAccess access = documentState.read();
+    if (!capture) {
+      attribute = components::FindEventAttribute(access.registry(), entity, type_);
+    }
     listeners = components::FindEventListeners(access.registry(), entity, type_, capture);
+  }
+
+  if (attribute) {
+    documentState.scriptHost()->runEventAttribute(*this, *attribute);
+    if (immediatePropagationStopped_) {
+      return preventedByCurrent_;
+    }
   }
 
   for (const auto& listener : listeners) {

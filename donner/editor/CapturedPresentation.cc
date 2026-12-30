@@ -56,6 +56,7 @@ bool IsNonPaintedElement(svg::ElementType type) {
   switch (type) {
     case svg::ElementType::Defs:
     case svg::ElementType::Style:
+    case svg::ElementType::Script:
     case svg::ElementType::Metadata:
     case svg::ElementType::Title:
     case svg::ElementType::Desc: return true;
@@ -187,8 +188,8 @@ bool ChargeHoverLeaf(const svg::SVGElement& node, std::unordered_set<Entity>& vi
     return false;
   }
   --remainingGeometryBudget;
-  // Only childless leaves are safe to pass to OverlayRenderer::captureChromeSnapshot on a
-  // truncated/split fallback path without re-expanding an unbounded child subtree.
+  // INVARIANT: Collect only leaves without children. OverlayRenderer::captureChromeSnapshot would
+  // expand the children of others again, without a bound.
   if (!node.firstChild().has_value()) {
     collectedLeaves.push_back(node);
   }
@@ -230,8 +231,8 @@ HoverSubtreeScanResult CollectBoundedHoverLeaves(
       break;
     }
 
-    // Descend even under renderable leaf types: SelectionAabb collects geometry below
-    // <text>/<image>/<use> and <use> bounds below geometry/text/image elements.
+    // INVARIANT: Descend below every type of element, because SelectionAabb also collects geometry
+    // below <text>, <image> and <use>, and bounds of <use> below geometry, text and images.
     PushChildrenReversed(node, stack, children);
   }
 

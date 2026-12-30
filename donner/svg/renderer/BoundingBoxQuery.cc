@@ -46,6 +46,7 @@
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/core/MarkerOrient.h"
 #include "donner/svg/core/MarkerUnits.h"
+#include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/ClipPath.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -277,6 +278,10 @@ public:
     return Transform2d();
   }
 
+  /// Sets the host coordinate space of `vector-effect` from the element that the query measures.
+  /// \p hostFromTarget maps the target space into it.
+  void setHostSpace(const Transform2d& hostFromTarget) { hostFromTarget_ = hostFromTarget; }
+
   /// Whether the query ran out of work, in which case its result is incomplete.
   bool exhausted() const { return nestedReferenceWork_ > kMaximumNestedReferenceWork; }
 
@@ -330,7 +335,8 @@ private:
       box = path->spline.transformedBounds(targetFromElement);
     }
     if (options.stroke) {
-      Unite(box, strokeBounds(element, path->spline, targetFromElement));
+      Unite(box,
+            strokeBounds(element, path->spline, targetFromElement, ComputedVectorEffect(element)));
     }
     if (options.markers) {
       Unite(box, measureMarkers(element, path->spline, targetFromElement, options));
@@ -339,16 +345,28 @@ private:
   }
 
   /// The stroke shape of \p path, ignoring the dash pattern; an unpainted stroke adds nothing.
+  /// \p vectorEffect is that of the shape or of the text root, see \ref ComputedVectorEffect.
   OptionalBox strokeBounds(EntityHandle styleElement, const Path& path,
-                           const Transform2d& targetFromPath,
+                           const Transform2d& targetFromPath, VectorEffect vectorEffect,
                            StrokeStyleOverride* styleOverride = nullptr) {
+    // SPEC: SVG 2 section 13.6 (Vector effects): a non-scaling stroke is outlined in the host
+    // coordinate space, and the outline is mapped back to user space.
+    Transform2d outlineSpaceFromPath = targetFromPath;
+    Transform2d targetFromOutlineSpace;
+    if (vectorEffect == VectorEffect::NonScalingStroke) {
+      outlineSpaceFromPath = targetFromPath * hostFromTarget_;
+      if (!std::isnormal(outlineSpaceFromPath.determinant())) {
+        return std::nullopt;
+      }
+      targetFromOutlineSpace = hostFromTarget_.inverse();
+    }
     const Path outline = shapes_.strokeOutlineInWorld(
-        styleElement, path, targetFromPath, /*includeUnpainted=*/false,
-        /*usedCoarserOutline=*/nullptr, /*outlineRefused=*/nullptr, styleOverride);
+        styleElement, path, outlineSpaceFromPath, /*includeUnpainted=*/false,
+        /*usedCoarserOutline=*/nullptr, /*outlineRefused=*/nullptr, styleOverride, vectorEffect);
     if (outline.empty()) {
       return std::nullopt;
     }
-    return outline.transformedBounds(Transform2d());
+    return outline.transformedBounds(targetFromOutlineSpace);
   }
 
   /// Whether a container renders its children; one that never does, such as `defs`, still
@@ -570,9 +588,7 @@ private:
                                : shadow->lightEntity;
       return registry_.try_get<ComputedPathComponent>(owner);
     }
-    return shapes_.createComputedPathIfShape(
-        element, LayoutSystem::resolveFontMetrics(registry_, element.entity(), Box2d()),
-        warningSink_);
+    return shapes_.createComputedPathIfShape(element, warningSink_);
   }
 
   /// The `x`, `y`, `width`, `height` rectangle of a sized element, in its own coordinates.
@@ -850,6 +866,13 @@ private:
     return box;
   }
 
+  /// The scale of a `markerUnits="strokeWidth"` marker on the shape \p element.
+  double markerStrokeWidthScale(EntityHandle element, const Transform2d& targetFromElement) {
+    const VectorEffect vectorEffect = style(element).vectorEffect.getOr(VectorEffect::None);
+    return MarkerStrokeWidthScale(ResolveComputedStrokeWidth(element), vectorEffect,
+                                  targetFromElement * hostFromTarget_);
+  }
+
   /// The marker element \p reference names, when it is a usable `marker`.
   std::optional<EntityHandle> resolveMarker(const Reference& reference) {
     const std::optional<ResolvedReference> resolved = reference.resolve(registry_);
@@ -877,9 +900,8 @@ private:
   std::optional<MarkerPlacement> markerPlacement(
       EntityHandle element, EntityHandle markerElement,
       const std::optional<ResolvedMarkerLengths>& lengths, const Path::Vertex& vertex,
-      MarkerOrient::MarkerType orientType) {
+      MarkerOrient::MarkerType orientType, const Transform2d& targetFromElement) {
     const MarkerComponent marker = *PresentedMarkerComponent(registry_, markerElement.entity());
-    // Marker percentages resolve against the viewport around the marker definition.
     const Box2d percentViewport = layout_.getViewBoxAround(markerElement);
     const FontMetrics markerFontMetrics =
         LayoutSystem::resolveFontMetrics(registry_, markerElement.entity(), percentViewport);
@@ -899,8 +921,12 @@ private:
         lengths
             ? Vector2d(lengths->refX, lengths->refY)
             : MarkerReferencePoint(marker, viewBox.value_or(percentViewport), markerFontMetrics);
-    const double markerScale =
-        marker.markerUnits == MarkerUnits::StrokeWidth ? ResolveComputedStrokeWidth(element) : 1.0;
+    const double markerScale = marker.markerUnits == MarkerUnits::StrokeWidth
+                                   ? markerStrokeWidthScale(element, targetFromElement)
+                                   : 1.0;
+    if (!(markerScale > 0.0)) {
+      return std::nullopt;
+    }
     const Transform2d markerUnitsFromViewBox =
         PresentedPreserveAspectRatio(registry_, markerElement.entity())
             .elementContentFromViewBoxTransform(Box2d::FromXYWH(0, 0, dimensions.x, dimensions.y),
@@ -914,7 +940,6 @@ private:
             Transform2d::Scale(markerScale) *
             Transform2d::Rotate(marker.orient.computeAngleRadians(vertex.orientation, orientType)) *
             Transform2d::Translate(vertex.point),
-        // The viewport, not the viewBox: they differ when preserveAspectRatio letterboxes or crops.
         .viewport = markerUnitsFromViewBox.inverse().transformBox(
             Box2d::FromXYWH(0, 0, dimensions.x, dimensions.y))};
   }
@@ -948,7 +973,7 @@ private:
       return std::nullopt;
     }
     const std::optional<MarkerPlacement> placement =
-        markerPlacement(element, *markerElement, lengths, vertex, orientType);
+        markerPlacement(element, *markerElement, lengths, vertex, orientType, targetFromElement);
     if (!placement || !beginReference(markerElement->entity())) {
       return std::nullopt;
     }
@@ -956,6 +981,13 @@ private:
         placement->elementFromMarkerContent * targetFromElement;
     const BoundingBoxOptions contentOptions{
         .fill = true, .stroke = true, .markers = true, .clipped = options.clipped};
+    // INVARIANT: The renderer takes the marker's own coordinates as the host space of the marker's
+    // content, so measure with the same, or the non-scaling strokes in it and the markers on them
+    // get another size.
+    const Transform2d outerHostFromTarget = hostFromTarget_;
+    hostFromTarget_ = targetFromMarkerContent.determinant() != 0.0
+                          ? targetFromMarkerContent.inverse()
+                          : Transform2d::Scale(0.0);
     OptionalBox box;
     for (Entity child = markerElement->get<TreeComponent>().firstChild(); child != entt::null;
          child = registry_.get<TreeComponent>(child).nextSibling()) {
@@ -966,10 +998,11 @@ private:
       Unite(box, measure(childHandle, childTransform(childHandle, targetFromMarkerContent),
                          contentOptions));
     }
+    hostFromTarget_ = outerHostFromTarget;
     endReference(markerElement->entity());
     if (options.clipped && clipsToViewport(*markerElement)) {
-      // Both boxes contain the clipped content, so their overlap does too; it is exact when the
-      // marker is not rotated or skewed in the target space.
+      // INVARIANT: Intersect only the boxes. Both contain the clipped content, so the overlap does
+      // too, and it is exact unless the marker is turned or skewed in the target space.
       box = Intersect(box, targetFromMarkerContent.transformBox(placement->viewport));
     }
     return box;
@@ -1069,7 +1102,9 @@ private:
       box = textFillBounds(*textEngine, data, occurrence->targetFromText, styleContextPtr);
     }
     if (options.stroke) {
-      Unite(box, textStrokeBounds(*textEngine, data, occurrence->targetFromText, styleContextPtr));
+      Unite(box,
+            textStrokeBounds(*textEngine, data, occurrence->targetFromText,
+                             ComputedVectorEffect(occurrence->rootOccurrence), styleContextPtr));
     }
     return box;
   }
@@ -1089,9 +1124,10 @@ private:
     return targetFromText.transformBox(cells);
   }
 
-  /// The stroke shapes of a text element's glyph outlines.
+  /// The stroke shapes of a text element's glyph outlines. \p vectorEffect is that of the text
+  /// root, which the renderer applies to the glyphs of every span.
   OptionalBox textStrokeBounds(TextEngine& textEngine, EntityHandle data,
-                               const Transform2d& targetFromText,
+                               const Transform2d& targetFromText, VectorEffect vectorEffect,
                                const TextStyleContext* styleContext) {
     std::size_t remainingWork = CircleClipGeometryBudget::kMaximumWork;
     const std::optional<TextEngine::ReferenceGeometry> geometry =
@@ -1103,7 +1139,7 @@ private:
     StrokeStyleOverrides runStyles;
     for (const TextEngine::GlyphOutline& glyph : geometry->outlines) {
       const EntityHandle source(registry_, glyph.sourceEntity);
-      Unite(box, strokeBounds(source, glyph.path, targetFromText,
+      Unite(box, strokeBounds(source, glyph.path, targetFromText, vectorEffect,
                               runStyles.forGlyph(source, glyph.strokeProperties.get())));
     }
     return box;
@@ -1120,6 +1156,9 @@ private:
   /// nesting depth is bounded.
   std::set<Entity> activeResources_;
   std::size_t nestedReferenceWork_ = 0;
+  /// Maps the target space into the host coordinate space of `vector-effect`, the one the renderer
+  /// strokes the measured content in: the canvas, or the marker's own coordinates in a marker.
+  Transform2d hostFromTarget_;
   /// Created by the first `use` this query expands.
   std::optional<UseExpansions> expansions_;
 };
@@ -1129,7 +1168,11 @@ private:
 Box2d ComputeBoundingBox(EntityHandle handle, const BoundingBoxOptions& options) {
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle.registry());
   BoundingBoxQuery query(*handle.registry());
-  const OptionalBox box = query.measure(handle, query.boxSpaceFromContent(handle), options);
+  const Transform2d boxSpaceFromContent = query.boxSpaceFromContent(handle);
+  if (options.stroke || options.markers) {
+    query.setHostSpace(boxSpaceFromContent.inverse() * HostFromEntityTransform(handle));
+  }
+  const OptionalBox box = query.measure(handle, boxSpaceFromContent, options);
   // INVARIANT: A query that ran out of work has an incomplete box, so it must report none.
   if (!box || query.exhausted() || !IsFiniteBox(*box)) {
     return Box2d();

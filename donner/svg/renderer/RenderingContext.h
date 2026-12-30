@@ -152,8 +152,11 @@ public:
   };
   /// Evaluated pointer-event geometry shared by live queries and immutable frame captures.
   struct HitGeometry {
-    Box2d documentBounds;  ///< Shape bounds in document space, inflated by the stroke width.
-    std::optional<Box2d> textBounds;  ///< Entity-space hit box for text roots and image instances.
+    /// Bounds in document space. Those of a shape are inflated by the stroke width.
+    Box2d documentBounds;
+    /// Entity-space hit box for text roots, images and `foreignObject`. The box of a text is its
+    /// ink box; \ref RenderingContext::findIntersecting tests its character cells instead.
+    std::optional<Box2d> textBounds;
     std::optional<Box2d> pathBounds;  ///< Entity-space bounds of the path without its stroke. If
                                       ///< not set, every stroke test looks at the whole path.
     Transform2d entityFromDocumentTransform;  ///< Maps document-space points to entity space.
@@ -245,6 +248,11 @@ public:
    * when the document has enough elements. Offscreen content is never hit; a hit on `<use>`
    * content returns its shadow entity, see \ref EventTargetEntity.
    *
+   * With \ref HitTestMode::SvgPointerEvents, a `<text>` is hit where one of its character cells is,
+   * if the element that owns the character receives pointer events. The spacing after a character
+   * belongs to its cell. \ref HitTestMode::EditorSelection hits a visible text in its whole ink
+   * box.
+   *
    * @param point Point to find the intersecting entity for
    * @param mode Hit eligibility policy.
    * @param strokeTolerance Document-space distance outside a stroke that still hits it. Must be
@@ -268,9 +276,8 @@ public:
   /**
    * Find the text content element whose own text is under a point inside a hit `<text>`.
    *
-   * \ref findIntersecting tests text on one box for the whole `<text>`. This narrows such a hit to
-   * the topmost character cell at the point whose element receives pointer events and is not
-   * clipped away there.
+   * \ref findIntersecting returns the `<text>`. This narrows such a hit to the topmost character
+   * cell at the point whose element receives pointer events and is not clipped away there.
    *
    * @param hit Rendered entity returned by \ref findIntersecting for \p point.
    * @param point Point that was hit-tested, in document coordinates.
@@ -368,7 +375,7 @@ public:
 
   /**
    * Set what the document's CSS media queries are evaluated against, and invalidate the rendering
-   * tree if that changes which stylesheet rules apply.
+   * tree if that changes which stylesheet rules apply or the used color scheme of an element.
    *
    * @param settings Host settings.
    * @param viewport Viewport of a document drawn inside another one, or std::nullopt to use the
@@ -427,23 +434,6 @@ public:
   void clearIsolatedTarget();
 
 private:
-  /**
-   * Test whether a single entity is hit by the given point, applying pointer-events rules.
-   *
-   * @param entity Entity to test
-   * @param point Point in world coordinates
-   * @param mode Hit eligibility policy.
-   * @param strokeTolerance Document-space distance outside the stroke that still hits it. Must be
-   *   finite and non-negative; any other value counts as zero.
-   * @param budget Outline work left for the hit test this call belongs to.
-   * @return true if the entity is hit
-   */
-  bool hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode, double strokeTolerance,
-                     StrokeHitBudget& budget);
-  /// Prepare metadata and a path borrowed only until the next document mutation.
-  bool prepareHitGeometry(Entity entity, HitGeometry& geometry, const Path*& path,
-                          HitTestMode mode = HitTestMode::SvgPointerEvents);
-
   /**
    * Bring the computed components up to date without the full rebuild when the frame's dirty set
    * only moves content, changes its compositing, or retargets external `<use>` elements; see

@@ -70,14 +70,15 @@ bool HasInfiniteDash(const ShapeStrokeLengths& lengths) {
 ///
 /// \param lengths Lengths in the space the stroke is drawn in.
 /// \param pathLength Upper bound for the length of the path in that space.
-void ReplaceInfiniteDashes(ShapeStrokeLengths& lengths, double pathLength) {
+/// \return False if no finite distances draw the same stroke, so that it is solid.
+bool ReplaceInfiniteDashes(ShapeStrokeLengths& lengths, double pathLength) {
   if (!std::isfinite(lengths.dashOffset)) {
     // SPEC: SVG 2 section 13.5.6 (Dashing strokes) does not define where an infinite offset starts
     // in the pattern. Draw a solid stroke, as browsers do, unless the pattern has only gaps.
     lengths.dashOffset = 0.0;
     if (HasVisibleDash(lengths.dashArray)) {
       lengths.dashArray.clear();
-      return;
+      return false;
     }
   }
 
@@ -90,11 +91,12 @@ void ReplaceInfiniteDashes(ShapeStrokeLengths& lengths, double pathLength) {
   const double beyondPath = pathLength * 2.0 + std::abs(lengths.dashOffset) + 1.0;
   if (startsInInfiniteDash || !std::isfinite(beyondPath)) {
     lengths.dashArray.clear();
-    return;
+    return startsInInfiniteDash;
   }
   for (double& dashLength : lengths.dashArray) {
     dashLength = std::fmin(dashLength, beyondPath);
   }
+  return true;
 }
 
 /// Upper bound for the length of a path of length \p localLength in the space its stroke is drawn
@@ -269,7 +271,10 @@ bool IsFinite(const Vector2d& point) {
 
 /// Resolves `stroke-dasharray` and `stroke-dashoffset` into \p lengths, including the author path
 /// length, which can make them infinite.
-void ResolveDashes(ShapeStrokeLengths& lengths, const StrokeDasharray& dashArray,
+///
+/// \return True if the author describes dashes. With an author path length of zero, every distance
+///   is infinite by definition, and a solid stroke leaves out nothing.
+bool ResolveDashes(ShapeStrokeLengths& lengths, const StrokeDasharray& dashArray,
                    EntityHandle dataHandle, EntityHandle styleHandle,
                    const PropertyRegistry& properties, const ComputedPathComponent* computedPath,
                    StrokeLengthResolver& toPixels) {
@@ -280,16 +285,18 @@ void ResolveDashes(ShapeStrokeLengths& lengths, const StrokeDasharray& dashArray
     lengths.dashArray.push_back(toPixels(dashLength));
   }
 
+  const bool describesDashes = StrokeStyle::DescribesDashes(lengths.dashArray);
   const std::optional<double> authorLength =
       ResolveAuthorPathLength(dataHandle, styleHandle, properties);
   if (!authorLength || !computedPath) {
-    return;
+    return describesDashes;
   }
   const double actualLength = computedPath->localPathLength();
   if (actualLength > 0.0 && std::isfinite(actualLength)) {
     ApplyAuthorPathLength(lengths, dashArray, dashOffset.usesPercentage(), *authorLength,
                           actualLength);
   }
+  return describesDashes && *authorLength > 0.0;
 }
 
 }  // namespace
@@ -361,11 +368,13 @@ ShapeStrokeLengths ResolveShapeStrokeLengths(EntityHandle dataHandle, EntityHand
   ShapeStrokeLengths lengths;
   lengths.width = toPixels(properties.strokeWidth.get().value());
 
+  bool describesDashes = false;
   const std::optional<StrokeDasharray> dashArray = properties.strokeDasharray.get();
   if (!dashArray || dashArray->empty()) {
     lengths.dashOffset = toPixels(properties.strokeDashoffset.get().value());
   } else {
-    ResolveDashes(lengths, *dashArray, dataHandle, styleHandle, properties, computedPath, toPixels);
+    describesDashes = ResolveDashes(lengths, *dashArray, dataHandle, styleHandle, properties,
+                                    computedPath, toPixels);
   }
 
   // INVARIANT: Scale the offset and the dashes like the width. A `ScaledLocal` stroke is drawn in
@@ -380,10 +389,12 @@ ShapeStrokeLengths ResolveShapeStrokeLengths(EntityHandle dataHandle, EntityHand
     }
   }
 
-  if (computedPath && !lengths.dashArray.empty() && HasInfiniteDash(lengths)) {
-    ReplaceInfiniteDashes(
-        lengths, StrokedPathLengthBound(computedPath->localPathLength(), mode, worldFromEntity));
-  }
+  const bool keepsDashes =
+      computedPath && !lengths.dashArray.empty() && HasInfiniteDash(lengths)
+          ? ReplaceInfiniteDashes(lengths, StrokedPathLengthBound(computedPath->localPathLength(),
+                                                                  mode, worldFromEntity))
+          : StrokeStyle::DescribesDashes(lengths.dashArray);
+  lengths.leftOutDashes = describesDashes && !keepsDashes;
   return lengths;
 }
 
@@ -422,21 +433,25 @@ bool HasFillAtPoint(const Path& path, FillRule fillRule, const Vector2d& point) 
   if (SampledEdgeHasFill(path, fillRule, squareFromPath, square, RectSide::Inside)) {
     return true;
   }
-  const FilledArea area = FindFilledArea(path, fillRule, squareFromPath, square);
+  // INVARIANT: A mouse move can test many paths, so an edge with more intersections counts as
+  // filled.
+  constexpr std::size_t kMaxIntersections = 2048;
+  const FilledArea area = FindFilledArea(path, fillRule, squareFromPath, square, kMaxIntersections);
   return area.tooComplex || area.bounds.has_value();
+}
+
+Transform2d HostFromWorldTransform(EntityHandle entity) {
+  return LayoutSystem().getAbsoluteTransformComponent(entity).worldIsCanvas
+             ? LayoutSystem().getCanvasFromDocumentTransform(*entity.registry())
+             : Transform2d();
 }
 
 Transform2d HostFromEntityTransform(EntityHandle entity) {
   // INVARIANT: Copy out of the component before computing the root transform, which can emplace
   // components and leave the reference dangling.
-  const ComputedAbsoluteTransformComponent& absolute =
-      LayoutSystem().getAbsoluteTransformComponent(entity);
-  const bool worldIsCanvas = absolute.worldIsCanvas;
-  const Transform2d worldFromEntity = absolute.worldFromEntity;
-  if (!worldIsCanvas) {
-    return worldFromEntity;
-  }
-  return worldFromEntity * LayoutSystem().getCanvasFromDocumentTransform(*entity.registry());
+  const Transform2d worldFromEntity =
+      LayoutSystem().getAbsoluteTransformComponent(entity).worldFromEntity;
+  return worldFromEntity * HostFromWorldTransform(entity);
 }
 
 StrokeStyle SolidStrokeStyle(const PropertyRegistry& properties, double width) {

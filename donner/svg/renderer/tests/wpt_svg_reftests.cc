@@ -89,10 +89,6 @@ private:
 /// still run, and fail once they are identical to it so that the entry is removed.
 const std::map<std::string_view, std::string_view>& KnownFailures() {
   static const std::map<std::string_view, std::string_view> kFailures = {
-      {"painting/reftests/marker-units-strokewidth-non-scaling-stroke",
-       "Bug: markers scale with a non-scaling stroke (#3342)"},
-      {"painting/reftests/marker-units-strokewidth-non-scaling-stroke-bounds",
-       "Bug: markers scale with a non-scaling stroke (#3342)"},
       {"painting/reftests/gradient-external-reference",
        "Not impl: paint servers and markers in other documents (#3374)"},
       {"painting/reftests/marker-data-uri-reference",
@@ -109,9 +105,7 @@ const std::map<std::string_view, std::string_view>& KnownFailures() {
        "Not in SVG 2: ignoring a paint server because of its parent"},
       {"pservers/reftests/pattern-inheritance-not-in-rendertree-01.tentative",
        "Not in SVG 2: ignoring a paint server because of its parent"},
-      {"path/property/marker-path", "Not in SVG 2: path() in the d property"},
-      {"path/property/mpath", "Not in SVG 2: path() in the d property"},
-      {"path/property/priority", "Not in SVG 2: path() in the d property"},
+      {"path/property/mpath", "The default calcMode of animateMotion ignores keyPoints"},
       {"render/order/z-index.tentative", "Not in SVG 2: the z-index property"},
       {"pservers/reftests/radialgradient-fully-overlapping",
        "Contradicts SVG 2: fully overlapping circles paint nothing"},

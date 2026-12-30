@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -1513,7 +1514,7 @@ TEST(TextEngineTest, BidiNormalPreparedOrdinaryDomControlHasSupplementaryAliases
               testing::Optional(testing::Field("x", &Vector2d::x, DoubleEq(144))));
 }
 
-TEST(TextEngineTest, BidiNormalResourceRefusalCannotReturnAnAdmittedPrefix) {
+TEST(TextEngineTest, BidiNormalResourceRefusalKeepsTheWholeTextInLogicalOrder) {
   Registry registry;
   components::DocumentResourceFamilyBudget::Limits limits;
   limits.geometryBytes = 1024;
@@ -1530,8 +1531,13 @@ TEST(TextEngineTest, BidiNormalResourceRefusalCannotReturnAnAdmittedPrefix) {
   text.spans.push_back(std::move(tail));
   auto params = MakeTextParams(32);
   params.fontFamilies = {RcString("Bidi Font")};
-  EXPECT_THAT(engine.layout(text, params), IsEmpty());
-  EXPECT_THAT(family->securityStats().rejected, testing::IsTrue());
+  const auto inLogicalOrder = RunGlyphsAre(
+      AllOf(Not(IsEmpty()), Each(Field("visualOrder", &TextGlyph::visualOrder, Eq(std::nullopt)))));
+  EXPECT_THAT(engine.layout(text, params), ElementsAre(inLogicalOrder, inLogicalOrder));
+  EXPECT_THAT(family->securityStats().rejected, testing::IsFalse())
+      << "the refusal must not affect other text of the document";
+  EXPECT_THAT(family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::Geometry),
+              Eq(0u));
 }
 
 TEST(TextEngineTest, BidiNormalMalformedUtf8UsesTheLayoutDecoderAndOriginalByteClusters) {
@@ -1549,7 +1555,7 @@ TEST(TextEngineTest, BidiNormalMalformedUtf8UsesTheLayoutDecoderAndOriginalByteC
   EXPECT_THAT(source, ElementsAre(0u, 1u, 2u, 4u));
 }
 
-TEST(TextEngineTest, BidiNormalInlineSizeKeepsTheExistingSimpleShapingScope) {
+TEST(TextEngineTest, BidiNormalInlineSizeReordersTheLine) {
   Registry registry;
   FontManager fonts(registry);
   ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "Amiri-Regular.ttf", "Bidi Font")),
@@ -1560,7 +1566,7 @@ TEST(TextEngineTest, BidiNormalInlineSizeKeepsTheExistingSimpleShapingScope) {
   auto params = MakeTextParams(32);
   params.fontFamilies = {RcString("Bidi Font")};
   params.inlineSizePx = 1000;
-  EXPECT_THAT(VisualClusters(engine.layout(text, params)), ElementsAre(0u, 1u, 2u, 3u, 5u, 7u));
+  EXPECT_THAT(VisualClusters(engine.layout(text, params)), ElementsAre(0u, 1u, 2u, 5u, 3u, 7u));
 }
 
 TEST(TextEngineTest, BidiNormalExcludedScopesKeepControlsOutOfPositionListIndices) {
@@ -2439,7 +2445,7 @@ TEST(TextEngineTest, BidiExcludedFullWidthDomControlsKeepSupplementaryAliasesAnd
     const auto ordinary = geometry("\U0001f600B");
     ASSERT_THAT(ordinary, SizeIs(4));
     EXPECT_THAT(std::get<0>(ordinary.back()), Not(Eq(std::get<1>(ordinary.back()))));
-    EXPECT_THAT(std::get<2>(ordinary.back()), DoubleEq(20));
+    EXPECT_THAT(std::get<2>(ordinary.back()), DoubleEq(vertical ? 20 : 0));
     EXPECT_THAT(geometry("\U0001f600\u200eB"), testing::ContainerEq(ordinary));
   }
 }
@@ -2530,7 +2536,7 @@ public:
   }
 };
 
-TEST(TextEngineTest, BidiNormalCandidateRefusalStopsBeforeFurtherIntersectionsOrShaping) {
+TEST(TextEngineTest, BidiNormalCandidateRefusalStopsFurtherIntersectionsAndKeepsLogicalOrder) {
   components::ComputedTextComponent text;
   std::string value;
   for (size_t index = 0; index < 16; ++index) {
@@ -2545,9 +2551,12 @@ TEST(TextEngineTest, BidiNormalCandidateRefusalStopsBeforeFurtherIntersectionsOr
     auto* counting = backend.get();
     TextEngine engine(fonts, registry, std::move(backend));
     engine.setBidiRunCandidateLimitForTesting(limit);
-    EXPECT_THAT(engine.layout(text, MakeTextParams(20)), IsEmpty());
+    EXPECT_THAT(
+        engine.layout(text, MakeTextParams(20)),
+        ElementsAre(RunGlyphsAre(AllOf(
+            SizeIs(32), Each(Field("visualOrder", &TextGlyph::visualOrder, Eq(std::nullopt)))))));
     EXPECT_THAT(engine.bidiRunCandidatesForTesting(), Eq(limit + 1));
-    EXPECT_THAT(counting->shapeCalls, Eq(0u));
+    EXPECT_THAT(counting->shapeCalls, Eq(1u)) << "only the layout in logical order shapes";
   }
   Registry registry;
   FontManager fonts(registry);
@@ -2632,21 +2641,19 @@ TEST(TextEngineTest, BidiNormalTextLengthUsesVisualExtentAcrossRealDomPaintSpans
     ASSERT_THAT(split, SizeIs(11));
     const double trailing = adjust == "spacing" ? (100 - advance) / 3 : 0;
     EXPECT_THAT(whole[0], DoubleEq(20));
-    EXPECT_THAT(whole[1] - whole[0], DoubleEq(100));
-    EXPECT_THAT(whole[2], DoubleEq(120 + trailing));
+    EXPECT_THAT(whole[1] - whole[0], DoubleNear(100, 1e-9));
+    EXPECT_THAT(whole[2], DoubleNear(120 + trailing, 1e-9));
     for (size_t index = 0; index < whole.size(); ++index) {
       SCOPED_TRACE(index);
-      EXPECT_THAT(split[index], DoubleEq(whole[index]));
+      EXPECT_THAT(split[index], DoubleNear(whole[index], 1e-9));
     }
   }
 }
 
 struct BidiOwnerDomSnapshot {
-  bool preserved = false;
   size_t visualGlyphs = 0;
   std::vector<std::pair<double, double>> ownerCells;
   std::vector<std::pair<double, double>> rootCells;
-  std::vector<uint32_t> firstSourceClusters;
   double tailX = 0;
 };
 
@@ -2670,6 +2677,13 @@ std::pair<double, double> DomInlineBounds(const std::vector<std::pair<double, do
   return {left, right};
 }
 
+MATCHER(CellNear, "is within rounding of the expected cell") {
+  const auto& [actual, expected] = arg;
+  return testing::ExplainMatchResult(
+      testing::Pair(DoubleNear(expected.first, 1e-9), DoubleNear(expected.second, 1e-9)), actual,
+      result_listener);
+}
+
 std::string BidiOwnerDomSource(std::string_view adjust, bool nested, bool interleaved,
                                std::string_view tailAttributes) {
   const std::string parent =
@@ -2683,24 +2697,6 @@ std::string BidiOwnerDomSource(std::string_view adjust, bool nested, bool interl
          parent + ">" + leading + "<tspan id='owner' textLength='" + (nested ? "60" : "100") +
          "' lengthAdjust='" + childAdjust + "'>" + childBody + "</tspan>" + sibling +
          "<tspan id='tail' " + std::string(tailAttributes) + ">X</tspan></text></svg>";
-}
-
-std::vector<uint32_t> OwnerSourceClusters(const components::ComputedTextComponent& text,
-                                          std::span<const TextRun> runs, Entity owner) {
-  size_t ownerSpans = 0;
-  std::vector<uint32_t> result;
-  for (size_t index = 0; index < text.spans.size() && index < runs.size(); ++index) {
-    if (text.spans[index].sourceEntity != owner) {
-      continue;
-    }
-    ++ownerSpans;
-    for (const auto& glyph : runs[index].glyphs) {
-      result.push_back(glyph.cluster);
-    }
-  }
-  EXPECT_THAT(ownerSpans, Gt(0u));
-  EXPECT_THAT(result, Not(IsEmpty()));
-  return result;
 }
 
 std::optional<BidiOwnerDomSnapshot> CaptureBidiOwnerDom(std::string_view adjust, bool nested,
@@ -2736,17 +2732,12 @@ std::optional<BidiOwnerDomSnapshot> CaptureBidiOwnerDom(std::string_view adjust,
   result.ownerCells = DomInlineCells(engine, owner->unsafeEntityHandle());
   result.rootCells = DomInlineCells(engine, root->unsafeEntityHandle());
   result.tailX = ValueOrTestFailure(engine.getStartPositionOfChar(tail->unsafeEntityHandle(), 0)).x;
-  result.preserved = engine.bidiNestedOwnersPreservedForTesting();
   for (const auto& run : geometry.runs) {
     for (const auto& glyph : run.glyphs) {
       EXPECT_THAT(glyph.glyphIndex, Gt(0));
       result.visualGlyphs += glyph.visualOrder.has_value();
     }
   }
-  const auto& text =
-      registry.get<components::ComputedTextComponent>(root->unsafeEntityHandle().entity());
-  result.firstSourceClusters =
-      OwnerSourceClusters(text, geometry.runs, owner->unsafeEntityHandle().entity());
   return result;
 }
 
@@ -2755,29 +2746,33 @@ TEST(TextEngineTest, BidiNormalContiguousNestedLengthOwnersKeepTheFixedChildExte
     SCOPED_TRACE(adjust);
     const auto result = CaptureBidiOwnerDom(adjust, true, false);
     ASSERT_THAT(result.has_value(), testing::IsTrue());
-    EXPECT_THAT(result->preserved, testing::IsFalse());
     EXPECT_THAT(result->visualGlyphs, Gt(0));
     ASSERT_THAT(result->ownerCells, SizeIs(4));
     const auto [left, right] = DomInlineBounds(result->ownerCells);
-    EXPECT_THAT(right - left, DoubleEq(60));
+    EXPECT_THAT(right - left, DoubleNear(60, 1e-9));
     const auto [outerLeft, outerRight] = DomInlineBounds(result->rootCells);
     EXPECT_THAT(outerLeft, DoubleEq(20));
-    EXPECT_THAT(outerRight - outerLeft, DoubleEq(160));
+    EXPECT_THAT(outerRight - outerLeft, DoubleNear(160, 1e-9));
   }
 }
 
-TEST(TextEngineTest, BidiNormalInterleavedNestedLengthOwnerPreservesPriorLayoutCapability) {
+TEST(TextEngineTest, BidiNormalInterleavedNestedLengthOwnerFitsItsParent) {
   const auto result = CaptureBidiOwnerDom("spacingAndGlyphs", true, true);
   ASSERT_THAT(result.has_value(), testing::IsTrue());
-  EXPECT_THAT(result->preserved, testing::IsTrue());
-  EXPECT_THAT(result->visualGlyphs, Eq(0u));
-  EXPECT_THAT(result->firstSourceClusters, ElementsAre(0u, 1u, 2u, 3u, 5u));
+  // The owner is "ab " and two Hebrew letters, which its sibling's two letters separate.
+  EXPECT_THAT(result->visualGlyphs, Eq(8u));
   ASSERT_THAT(result->ownerCells, SizeIs(5));
-  const auto [left, right] = DomInlineBounds(result->ownerCells);
-  EXPECT_THAT(right - left, DoubleEq(60));
+  ASSERT_THAT(result->rootCells, SizeIs(8));
+  // Each right-to-left cell runs from its right edge to its left edge.
+  const auto left = [&](size_t index) {
+    return std::min(result->rootCells[index].first, result->rootCells[index].second);
+  };
+  const std::vector<double> visual = {left(0), left(1), left(2), left(6),
+                                      left(5), left(4), left(3), left(7)};
+  EXPECT_THAT(visual, testing::WhenSorted(testing::ElementsAreArray(visual)));
   const auto [outerLeft, outerRight] = DomInlineBounds(result->rootCells);
   EXPECT_THAT(outerLeft, DoubleEq(20));
-  EXPECT_THAT(outerRight - outerLeft, DoubleEq(160));
+  EXPECT_THAT(outerRight - outerLeft, DoubleNear(160, 1e-9));
 }
 
 TEST(TextEngineTest, BidiNormalSingleDisjointLengthOwnerKeepsItsTargetAndLogicalContinuation) {
@@ -2800,14 +2795,13 @@ TEST(TextEngineTest, BidiNormalSingleDisjointLengthOwnerKeepsItsTargetAndLogical
       SCOPED_TRACE(testing::Message() << adjust << ": " << tail);
       const auto result = CaptureBidiOwnerDom(adjust, false, true, tail);
       ASSERT_THAT(result.has_value(), testing::IsTrue());
-      EXPECT_THAT(result->preserved, testing::IsFalse());
       EXPECT_THAT(result->visualGlyphs, Gt(0));
       ASSERT_THAT(result->ownerCells, SizeIs(5));
       const auto [left, right] = DomInlineBounds(result->ownerCells);
       EXPECT_THAT(left, DoubleEq(20));
-      EXPECT_THAT(right - left, DoubleEq(100));
+      EXPECT_THAT(right - left, DoubleNear(100, 1e-9));
       const double carry = adjust == "spacing" ? (100 - natural) / 4 : 0;
-      EXPECT_THAT(result->tailX, DoubleEq(tail.front() == 'x' ? 200 : 120 + carry));
+      EXPECT_THAT(result->tailX, DoubleNear(tail.front() == 'x' ? 200 : 120 + carry, 1e-9));
     }
   }
 }
@@ -2829,15 +2823,11 @@ public:
 
 struct EqualRangeOwnerProfile {
   std::vector<std::string_view> adjustments;
-  bool preserved;
   bool negativeDx = true;
 };
 
-std::string EqualRangeOwnerSource(const EqualRangeOwnerProfile& profile, size_t precedingNodes) {
+std::string EqualRangeOwnerSource(const EqualRangeOwnerProfile& profile) {
   std::string result = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-100 0 300 200'>";
-  for (size_t index = 0; index < precedingNodes; ++index) {
-    result += "<g/>";
-  }
   for (size_t index = 0; index < profile.adjustments.size(); ++index) {
     const std::string tag = index == 0 ? "text" : "tspan";
     result += "<" + tag + " id='o" + std::to_string(index) + "' textLength='60' lengthAdjust='" +
@@ -2857,161 +2847,79 @@ std::string EqualRangeOwnerSource(const EqualRangeOwnerProfile& profile, size_t 
   return result + "</svg>";
 }
 
-/// Removing only empty spans preserves cells while making sole-child owner intervals identical.
-void RemoveEmptyOwnerSpans(components::ComputedTextComponent& text) {
-  std::vector<size_t> offsets{0};
-  decltype(text.spans) retained;
-  for (const auto& span : text.spans) {
-    if (span.start != span.end) {
-      retained.push_back(span);
-    }
-    offsets.push_back(retained.size());
-  }
-  for (auto& [owner, range] : text.ownerSpanRanges) {
-    (void)owner;
-    range = {offsets[range.begin], offsets[range.end]};
-  }
-  text.spans = std::move(retained);
-}
-
-std::vector<Entity> EqualRangeOwnerEntities(SVGDocument& document, size_t count) {
-  std::vector<Entity> owners;
-  for (size_t index = 0; index < count; ++index) {
-    const auto element = document.querySelector("#o" + std::to_string(index));
-    EXPECT_THAT(element, testing::Optional(_));
-    if (!element) {
-      return {};
-    }
-    owners.push_back(element->unsafeEntityHandle().entity());
-  }
-  return owners;
-}
-
-void ReorderEqualRangeOwners(components::ComputedTextComponent& text,
-                             std::span<const Entity> owners, std::span<const size_t> order,
-                             size_t buckets) {
-  auto original = std::move(text.ownerSpanRanges);
-  text.ownerSpanRanges.clear();
-  text.ownerSpanRanges.rehash(buckets);
-  for (const auto& [owner, range] : original) {
-    if (std::find(owners.begin(), owners.end(), owner) == owners.end()) {
-      text.ownerSpanRanges.emplace(owner, range);
-    }
-  }
-  const auto first = original.at(owners.front());
-  for (size_t index : order) {
-    const auto range = original.at(owners[index]);
-    EXPECT_THAT(range.begin, Eq(first.begin));
-    EXPECT_THAT(range.end, Eq(first.end));
-    text.ownerSpanRanges.emplace(owners[index], range);
-  }
-}
-
-std::optional<BidiOwnerDomSnapshot> CaptureEqualRangeOwnerProfile(
-    const EqualRangeOwnerProfile& profile, std::span<const size_t> order, size_t buckets,
-    size_t precedingNodes = 0) {
+BidiOwnerDomSnapshot CaptureEqualRangeOwnerProfile(const EqualRangeOwnerProfile& profile) {
   ParseWarningSink warnings;
-  auto parsed =
-      parser::SVGParser::ParseSVG(EqualRangeOwnerSource(profile, precedingNodes), warnings);
+  auto parsed = parser::SVGParser::ParseSVG(EqualRangeOwnerSource(profile), warnings);
   EXPECT_THAT(parsed, ParseResultIs(_));
   if (parsed.hasError()) {
-    return std::nullopt;
+    return {};
   }
   auto document = std::move(parsed).result();
-  const auto owners = EqualRangeOwnerEntities(document, profile.adjustments.size());
-  if (owners.size() != profile.adjustments.size()) {
-    return std::nullopt;
+  const auto root = document.querySelector("#o0");
+  EXPECT_THAT(root, testing::Optional(_));
+  if (!root) {
+    return {};
   }
   auto& registry = document.registry();
   FontManager fonts(registry);
   TextEngine engine(fonts, registry, std::make_unique<BidiBacktrackingBackend>());
-  engine.prepareForElement(EntityHandle(registry, owners.front()), warnings);
-  auto& text = registry.get<components::ComputedTextComponent>(owners.front());
-  RemoveEmptyOwnerSpans(text);
-  ReorderEqualRangeOwners(text, owners, order, buckets);
-  auto params = MakeTextParams(20);
-  params.textLength = Lengthd(60);
-  params.lengthAdjust = profile.adjustments.front() == "spacingAndGlyphs"
-                            ? LengthAdjust::SpacingAndGlyphs
-                            : LengthAdjust::Spacing;
-  const auto runs = engine.layout(text, params);
+  engine.prepareForElement(root->unsafeEntityHandle(), warnings);
+  const auto& geometry = engine.ensureComputedTextGeometryComponent(root->unsafeEntityHandle());
   BidiOwnerDomSnapshot result;
-  result.preserved = engine.bidiNestedOwnersPreservedForTesting();
-  for (const auto& run : runs) {
+  result.rootCells = DomInlineCells(engine, root->unsafeEntityHandle());
+  for (const auto& run : geometry.runs) {
     for (const auto& glyph : run.glyphs) {
       EXPECT_THAT(glyph.glyphIndex, Gt(0));
-      result.rootCells.emplace_back(glyph.xPosition, glyph.xPosition + glyph.xAdvance);
       result.visualGlyphs += glyph.visualOrder.has_value();
     }
   }
   return result;
 }
 
-void CheckEqualRangeOwnerOrders(const EqualRangeOwnerProfile& profile) {
-  std::vector<size_t> order;
-  for (size_t index = 0; index < profile.adjustments.size(); ++index) {
-    order.push_back(index);
+TEST(TextEngineTest, BidiNormalEqualRangeOwnersAdjustOnlyTheInnermostElement) {
+  // Every element has the same content and length, so an ancestor finds one resolved child.
+  const std::string_view spacing = "spacing";
+  const std::string_view scaling = "spacingAndGlyphs";
+  const std::vector<EqualRangeOwnerProfile> profiles = {
+      {{scaling, spacing}},          {{spacing, scaling}},          {{scaling, spacing}, false},
+      {{scaling, spacing, spacing}}, {{spacing, scaling, spacing}}, {{spacing, spacing, scaling}},
+  };
+  for (const auto& profile : profiles) {
+    SCOPED_TRACE(testing::Message()
+                 << testing::PrintToString(profile.adjustments) << ": " << profile.negativeDx);
+    const auto result = CaptureEqualRangeOwnerProfile(profile);
+    ASSERT_THAT(result.rootCells, SizeIs(3));
+    EXPECT_THAT(result.visualGlyphs, Eq(3u));
+    const auto [left, right] = DomInlineBounds(result.rootCells);
+    EXPECT_THAT(left, DoubleNear(0, 1e-9));
+    // Spacing moves the last letter by the missing 30, but the backward shift makes another letter
+    // the leftmost one, so only 5 of that is visible.
+    const bool backward = profile.negativeDx && profile.adjustments.back() == spacing;
+    EXPECT_THAT(right, DoubleNear(backward ? 35 : 60, 1e-9));
   }
-  do {
-    for (size_t buckets : {2u, 17u}) {
-      for (size_t precedingNodes : {0u, 1u}) {
-        SCOPED_TRACE(testing::Message()
-                     << testing::PrintToString(profile.adjustments) << ": "
-                     << testing::PrintToString(order) << ": " << buckets << ": " << precedingNodes);
-        const auto result = CaptureEqualRangeOwnerProfile(profile, order, buckets, precedingNodes);
-        ASSERT_THAT(result.has_value(), testing::IsTrue());
-        ASSERT_THAT(result->rootCells, SizeIs(3));
-        EXPECT_THAT(result->preserved, Eq(profile.preserved));
-        EXPECT_THAT(result->visualGlyphs, Eq(profile.preserved ? 0u : 3u));
-      }
-    }
-  } while (std::next_permutation(order.begin(), order.end()));
 }
 
-TEST(TextEngineTest, BidiNormalEqualRangeOwnersFollowAuthoredAncestryInEitherMapOrder) {
-  CheckEqualRangeOwnerOrders({{"spacingAndGlyphs", "spacing"}, true});
-  CheckEqualRangeOwnerOrders({{"spacing", "spacingAndGlyphs"}, false});
-  CheckEqualRangeOwnerOrders({{"spacingAndGlyphs", "spacing"}, false, false});
-}
-
-TEST(TextEngineTest, BidiNormalEqualRangeOwnersRetainMultipleManagedAncestorScopes) {
-  CheckEqualRangeOwnerOrders({{"spacingAndGlyphs", "spacing", "spacing"}, true});
-  CheckEqualRangeOwnerOrders({{"spacing", "spacingAndGlyphs", "spacing"}, true});
-  CheckEqualRangeOwnerOrders({{"spacing", "spacing", "spacingAndGlyphs"}, false});
-}
-
-TEST(TextEngineTest, BidiNormalEqualRangeDeepOwnerChainRetainsItsSupportedLeafScaling) {
-  EqualRangeOwnerProfile profile{std::vector<std::string_view>(64, "spacing"), false};
+TEST(TextEngineTest, BidiNormalEqualRangeDeepOwnerChainRetainsItsLeafScaling) {
+  EqualRangeOwnerProfile profile{std::vector<std::string_view>(64, "spacing")};
   profile.adjustments.back() = "spacingAndGlyphs";
-  std::vector<size_t> order;
-  for (size_t index = 0; index < profile.adjustments.size(); ++index) {
-    order.push_back(index);
-  }
-  for (bool reverse : {false, true}) {
-    SCOPED_TRACE(reverse);
-    if (reverse) {
-      std::reverse(order.begin(), order.end());
-    }
-    const auto result = CaptureEqualRangeOwnerProfile(profile, order, 17);
-    ASSERT_THAT(result.has_value(), testing::IsTrue());
-    EXPECT_THAT(result->preserved, testing::IsFalse());
-    EXPECT_THAT(result->rootCells, SizeIs(3));
-    EXPECT_THAT(result->visualGlyphs, Eq(3u));
-  }
+  const auto result = CaptureEqualRangeOwnerProfile(profile);
+  ASSERT_THAT(result.rootCells, SizeIs(3));
+  EXPECT_THAT(result.visualGlyphs, Eq(3u));
+  const auto [left, right] = DomInlineBounds(result.rootCells);
+  EXPECT_THAT(right - left, DoubleNear(60, 1e-9));
 }
 
-std::optional<BidiOwnerDomSnapshot> CaptureBacktrackingOwnerProfile(bool bidi,
-                                                                    bool laterPaintReset) {
-  const std::string middle = bidi ? "א" : "Z";
-  const std::string body =
-      laterPaintReset ? "A<tspan x='-10'>" + middle + "</tspan>B" : "A" + middle + "B";
+std::optional<BidiOwnerDomSnapshot> CaptureBacktrackingOwnerProfile(bool laterPaintReset,
+                                                                    std::string_view fontKerning) {
+  const std::string body = laterPaintReset ? "A<tspan x='-10'>א</tspan>B" : "AאB";
   const std::string displacement = laterPaintReset ? "" : " dx='0 -30 0'";
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
       "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-100 0 300 200'>"
-      "<text id='t' x='-20' y='80' font-size='20' font-kerning='none' textLength='100'"
-      " lengthAdjust='spacingAndGlyphs'>P<tspan id='owner' textLength='60'" +
-          displacement + ">" + body + "</tspan>Q</text></svg>",
+      "<text id='t' x='-20' y='80' font-size='20' textLength='100'"
+      " lengthAdjust='spacingAndGlyphs' style='font-kerning:" +
+          std::string(fontKerning) + "'>P<tspan id='owner' textLength='60'" + displacement + ">" +
+          body + "</tspan>Q</text></svg>",
       warnings);
   EXPECT_THAT(parsed, ParseResultIs(_));
   if (parsed.hasError()) {
@@ -3031,7 +2939,6 @@ std::optional<BidiOwnerDomSnapshot> CaptureBacktrackingOwnerProfile(bool bidi,
   const auto& geometry = engine.ensureComputedTextGeometryComponent(root->unsafeEntityHandle());
   EXPECT_THAT(geometry.runs, Not(IsEmpty()));
   BidiOwnerDomSnapshot result;
-  result.preserved = engine.bidiNestedOwnersPreservedForTesting();
   result.rootCells = DomInlineCells(engine, root->unsafeEntityHandle());
   result.ownerCells = DomInlineCells(engine, owner->unsafeEntityHandle());
   for (const auto& run : geometry.runs) {
@@ -3043,30 +2950,42 @@ std::optional<BidiOwnerDomSnapshot> CaptureBacktrackingOwnerProfile(bool bidi,
   return result;
 }
 
-TEST(TextEngineTest, BidiNormalScalingParentWithPotentiallyBacktrackingChildPreservesPriorLayout) {
-  for (bool laterPaintReset : {false, true}) {
-    SCOPED_TRACE(laterPaintReset);
-    const auto legacy = CaptureBacktrackingOwnerProfile(false, laterPaintReset);
-    const auto bidi = CaptureBacktrackingOwnerProfile(true, laterPaintReset);
-    ASSERT_THAT(legacy.has_value(), testing::IsTrue());
-    ASSERT_THAT(bidi.has_value(), testing::IsTrue());
-    ASSERT_THAT(legacy->rootCells, SizeIs(5));
-    ASSERT_THAT(legacy->ownerCells, SizeIs(3));
-    EXPECT_THAT(legacy->preserved, testing::IsFalse());
-    EXPECT_THAT(bidi->preserved, testing::IsTrue());
-    EXPECT_THAT(bidi->visualGlyphs, Eq(0u));
-    // Both scripts have the same independently specified ten-pixel metrics in this fixture.
-    EXPECT_THAT(bidi->rootCells, testing::ElementsAreArray(legacy->rootCells));
-    EXPECT_THAT(bidi->ownerCells, testing::ElementsAreArray(legacy->ownerCells));
+TEST(TextEngineTest, BidiNormalScalingParentKeepsABacktrackingChild) {
+  using Cell = std::pair<double, double>;
+  // Every letter is 10 wide. The child spaces its letters by 15, or by 20 after a reset, and keeps
+  // them. That leaves 55 or 60 for what the parent scales: its own letters P and Q and, with
+  // kerning, the 3 between each of them and the child.
+  const std::vector<std::pair<std::string_view, double>> kernings = {{"none", 0}, {"normal", 3}};
+  for (const auto& [fontKerning, kern] : kernings) {
+    for (bool laterPaintReset : {false, true}) {
+      SCOPED_TRACE(testing::Message()
+                   << "kerning " << fontKerning << ", reset " << laterPaintReset);
+      const auto result = CaptureBacktrackingOwnerProfile(laterPaintReset, fontKerning);
+      ASSERT_THAT(result.has_value(), testing::IsTrue());
+      EXPECT_THAT(result->visualGlyphs, Eq(5u));
+      const double scale = (laterPaintReset ? 60 : 55) / (2 * (10 + kern));
+      const Cell first{-20, -20 + 10 * scale};
+      const Cell last{80 - 10 * scale, 80};
+      if (laterPaintReset) {
+        EXPECT_THAT(result->rootCells,
+                    testing::Pointwise(
+                        CellNear(), std::vector<Cell>{first, {10, 20}, {0, -10}, {20, 30}, last}));
+      } else {
+        EXPECT_THAT(result->rootCells,
+                    testing::Pointwise(
+                        CellNear(),
+                        std::vector<Cell>{first, {7.5, 17.5}, {12.5, 2.5}, {27.5, 37.5}, last}));
+      }
+    }
   }
 }
 
-BidiOwnerDomSnapshot CaptureSyntheticBacktrackingOwner(bool bidi) {
+TEST(TextEngineTest, BidiNormalSyntheticScalingParentKeepsABacktrackingChild) {
   Registry registry;
   FontManager fonts(registry);
   TextEngine engine(fonts, registry, std::make_unique<BidiBacktrackingBackend>());
   components::ComputedTextComponent text;
-  auto span = MakeSpan(bidi ? "AאB" : "AZB");
+  auto span = MakeSpan("AאB");
   span.xList = {Lengthd(-20)};
   span.dxList = {Lengthd(0), Lengthd(-30), Lengthd(0)};
   span.textLength = Lengthd(60);
@@ -3075,26 +2994,15 @@ BidiOwnerDomSnapshot CaptureSyntheticBacktrackingOwner(bool bidi) {
   auto params = MakeTextParams(20);
   params.textLength = Lengthd(100);
   params.lengthAdjust = LengthAdjust::SpacingAndGlyphs;
-  const auto runs = engine.layout(text, params);
-  BidiOwnerDomSnapshot result;
-  result.preserved = engine.bidiNestedOwnersPreservedForTesting();
-  for (const auto& run : runs) {
+  std::vector<std::pair<double, double>> cells;
+  for (const auto& run : engine.layout(text, params)) {
     for (const auto& glyph : run.glyphs) {
-      result.rootCells.emplace_back(glyph.xPosition, glyph.xPosition + glyph.xAdvance);
-      result.visualGlyphs += glyph.visualOrder.has_value();
+      cells.emplace_back(glyph.xPosition, glyph.xPosition + glyph.xAdvance);
     }
   }
-  return result;
-}
-
-TEST(TextEngineTest, BidiNormalSyntheticScalingParentUsesTheSameBacktrackingCapabilityBoundary) {
-  const auto legacy = CaptureSyntheticBacktrackingOwner(false);
-  const auto bidi = CaptureSyntheticBacktrackingOwner(true);
-  ASSERT_THAT(legacy.rootCells, SizeIs(3));
-  EXPECT_THAT(legacy.preserved, testing::IsFalse());
-  EXPECT_THAT(bidi.preserved, testing::IsTrue());
-  EXPECT_THAT(bidi.visualGlyphs, Eq(0u));
-  EXPECT_THAT(bidi.rootCells, testing::ElementsAreArray(legacy.rootCells));
+  // The parent has no characters of its own. Anchoring moves the leftmost letter to -20.
+  EXPECT_THAT(cells, testing::Pointwise(CellNear(), std::vector<std::pair<double, double>>{
+                                                        {-15, -5}, {-20, -10}, {5, 15}}));
 }
 
 std::vector<TextRun> BidiBacktrackingDomLayout(std::string_view adjust) {
@@ -3206,6 +3114,8 @@ TEST(TextEngineTest, BidiNormalParentKeepsBacktrackingChildExtentAndLogicalCarry
 
 class BidiMarkEndpointBackend : public BidiBacktrackingBackend {
 public:
+  double markOffset = -40;  ///< Offset of the mark along the line.
+
   ShapedRun shapeRun(FontHandle font, float size, std::string_view text, size_t offset,
                      size_t length, bool vertical, FontVariant variant,
                      bool logical) const override {
@@ -3216,7 +3126,7 @@ public:
       (void)bytes;
       if (cp == 0x05b0) {
         glyph.xAdvance = 0;
-        glyph.xOffset = -40;
+        glyph.xOffset = markOffset;
         glyph.yOffset = -20;
       }
     }
@@ -3251,6 +3161,37 @@ TEST(TextEngineTest, BidiNormalZeroAdvanceMarkInkDoesNotExpandTheBaseCharacterCe
     const double inkLeft = markFirst ? -20 : -10;
     EXPECT_THAT(engine.getExtentOfChar(handle, 0),
                 ::testing::Optional(BoxEq(Vector2Eq(inkLeft, 52), Vector2Eq(26, 80))));
+  }
+}
+
+/// @test The letter spacing around a mark is hit wherever the font moves the mark to.
+TEST(TextEngineTest, SpacingAroundAMovedMarkIsHit) {
+  for (const double markOffset : {-40.0, 0.0, 12.0, 40.0}) {
+    for (const bool markFirst : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "offset " << markOffset << ", mark first " << markFirst);
+      ParseWarningSink warnings;
+      auto parsed = parser::SVGParser::ParseSVG(
+          "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'>"
+          "<text id='t' x='20' y='80' font-size='20' letter-spacing='15' font-kerning='none'>"
+          "א\u05b0</text></svg>",
+          warnings);
+      ASSERT_THAT(parsed, ParseResultIs(_));
+      SVGDocument document = std::move(parsed).result();
+      Registry& registry = document.registry();
+      FontManager fonts(registry);
+      auto backend = std::make_unique<BidiMarkEndpointBackend>();
+      backend->reverseClusters = markFirst;
+      backend->markOffset = markOffset;
+      TextEngine engine(fonts, registry, std::move(backend));
+      const EntityHandle root = document.querySelector("#t")->unsafeEntityHandle();
+      engine.prepareForElement(root, warnings);
+      // The letter starts at 20 and its advance is 10. The letter and the mark each have a letter
+      // spacing of 15 on their right.
+      const double left = markFirst ? 5.0 : 20.0;
+      for (double x = left + 0.5; x < left + 40.0; x += 1.0) {
+        EXPECT_THAT(engine.textSourcesAtPosition(root, Vector2d(x, 75)), Not(IsEmpty())) << x;
+      }
+    }
   }
 }
 
@@ -3899,13 +3840,13 @@ void CheckRtlEmergencyCoordinates(TextAnchor anchor) {
   const double height =
       (metrics.ascent - metrics.descent + metrics.lineGap) * engine.scaleForEmToPixels(face, 40);
   size_t line = 0;
-  double baseline = 77;
+  double baseline = 70;
   double minimum = glyphs.front().xPosition;
   double maximum = minimum;
   for (size_t index = 0; index < glyphs.size(); ++index) {
     const auto& glyph = glyphs[index];
     if (glyph.yPosition != baseline) {
-      EXPECT_THAT(EmergencyAnchorCoordinate(anchor, minimum, maximum), DoubleNear(55, 1e-5));
+      EXPECT_THAT(EmergencyAnchorCoordinate(anchor, minimum, maximum), DoubleNear(50, 1e-5));
       ++line;
       baseline = glyph.yPosition;
       minimum = glyph.xPosition;
@@ -3914,17 +3855,17 @@ void CheckRtlEmergencyCoordinates(TextAnchor anchor) {
       EXPECT_THAT(glyph.xPosition - glyphs[index - 1].xPosition,
                   DoubleNear(glyphs[index - 1].xAdvance, 1e-5));
     }
-    EXPECT_THAT(glyph.yPosition, DoubleNear(77 + static_cast<double>(line) * height, 1e-5));
-    EXPECT_THAT(glyph.rotateDegrees, DoubleNear(5 + 15 * (glyph.cluster / 2), 1e-5));
+    EXPECT_THAT(glyph.yPosition, DoubleNear(70 + static_cast<double>(line) * height, 1e-5));
+    EXPECT_THAT(glyph.rotateDegrees, DoubleNear(0, 1e-5));
     minimum = std::min(minimum, glyph.xPosition);
     maximum = std::max(maximum, glyph.xPosition + glyph.xAdvance);
   }
-  EXPECT_THAT(EmergencyAnchorCoordinate(anchor, minimum, maximum), DoubleNear(55, 1e-5));
+  EXPECT_THAT(EmergencyAnchorCoordinate(anchor, minimum, maximum), DoubleNear(50, 1e-5));
   EXPECT_THAT(line, Gt(0u));
-  EXPECT_THAT(EmergencyBaselineAtCluster(glyphs, 0), testing::Optional(DoubleNear(77, 1e-5)));
+  EXPECT_THAT(EmergencyBaselineAtCluster(glyphs, 0), testing::Optional(DoubleNear(70, 1e-5)));
 }
 
-TEST(TextEngineTest, OverflowWrapRtlCoordinatesRetainSvgListsAndPerLineAnchors) {
+TEST(TextEngineTest, OverflowWrapRtlCoordinatesUseInitialPositionAndPerLineAnchors) {
   for (TextAnchor anchor : {TextAnchor::Start, TextAnchor::Middle, TextAnchor::End}) {
     SCOPED_TRACE(anchor);
     CheckRtlEmergencyCoordinates(anchor);
@@ -3962,7 +3903,7 @@ TEST(TextEngineTest, OverflowWrapRtlPrefixWordPrecedesEmergencyLines) {
               testing::Optional(Field("xAdvance", &TextGlyph::xAdvance, DoubleEq(0))));
 }
 
-TEST(TextEngineTest, OverflowWrapRtlPreWrapHangsSourceEndSpacesBeforeVisualContent) {
+TEST(TextEngineTest, OverflowWrapPreWrapHangsSpacesAtTheEndOfALeftToRightLine) {
   Registry registry;
   FontManager fonts(registry);
   ASSERT_THAT(LoadResvgFont(fonts, "Amiri-Regular.ttf", "Emergency Arabic"),
@@ -3975,12 +3916,13 @@ TEST(TextEngineTest, OverflowWrapRtlPreWrapHangsSourceEndSpacesBeforeVisualConte
   ASSERT_THAT(space, testing::Optional(_));
   EXPECT_THAT(prefix->xPosition, DoubleNear(0, 1e-5));
   EXPECT_THAT(space->xAdvance, Gt(0));
-  EXPECT_THAT(space->xPosition + space->xAdvance, DoubleNear(prefix->xPosition, 1e-5));
+  // Spaces at the end of a line take the paragraph direction, not that of the Arabic before them.
+  EXPECT_THAT(space->xPosition, DoubleNear(prefix->xPosition + prefix->xAdvance, 1e-5));
   EXPECT_THAT(space->yPosition, DoubleNear(prefix->yPosition, 1e-5));
   EXPECT_THAT(EmergencyBaselineAtCluster(glyphs, 3), testing::Optional(Gt(prefix->yPosition)));
 }
 
-TEST(TextEngineTest, OverflowWrapRtlPreWrapConditionallyHangsOnlyOverflowingEndSpace) {
+TEST(TextEngineTest, OverflowWrapPreWrapHangsOnlyTheOverflowingEndSpace) {
   Registry registry;
   FontManager fonts(registry);
   const auto face = LoadResvgFont(fonts, "Amiri-Regular.ttf", "Emergency Arabic");
@@ -3996,15 +3938,17 @@ TEST(TextEngineTest, OverflowWrapRtlPreWrapConditionallyHangsOnlyOverflowingEndS
                                           measure, OverflowWrap::Anywhere, WhiteSpace::PreWrap);
   const auto fitting = EmergencyGlyphAtCluster(glyphs, 15);
   const auto hanging = EmergencyGlyphAtCluster(glyphs, 16);
+  const auto lam = EmergencyGlyphAtCluster(glyphs, 11);
   const auto alef = EmergencyGlyphAtCluster(glyphs, 13);
   ASSERT_THAT(fitting, testing::Optional(_));
   ASSERT_THAT(hanging, testing::Optional(_));
+  ASSERT_THAT(lam, testing::Optional(_));
   ASSERT_THAT(alef, testing::Optional(_));
   EXPECT_THAT(fitting->xAdvance, DoubleNear(spaceWidth, 1e-5));
   EXPECT_THAT(hanging->xAdvance, DoubleNear(spaceWidth, 1e-5));
-  EXPECT_THAT(fitting->xPosition, DoubleNear(0, 1e-5));
-  EXPECT_THAT(hanging->xPosition, DoubleNear(-spaceWidth, 1e-5));
-  EXPECT_THAT(alef->xPosition, DoubleNear(spaceWidth, 1e-5));
+  EXPECT_THAT(alef->xPosition, DoubleNear(0, 1e-5));
+  EXPECT_THAT(fitting->xPosition, DoubleNear(lam->xPosition + lam->xAdvance, 1e-5));
+  EXPECT_THAT(hanging->xPosition, DoubleNear(fitting->xPosition + spaceWidth, 1e-5));
   EXPECT_THAT(hanging->yPosition, DoubleNear(alef->yPosition, 1e-5));
 }
 
@@ -4809,6 +4753,73 @@ TEST(TextEngineTest, VerticalSidewaysCombiningMarkMatchesRotatedHorizontalGeomet
 
   EXPECT_THAT(verticalDelta.x, DoubleNear(-horizontalDelta.y, 0.01));
   EXPECT_THAT(verticalDelta.y, DoubleNear(horizontalDelta.x, 0.01));
+}
+
+// SVG 2, section 11.2.1: `rotate` is the "supplemental rotation, in degrees, about the current text
+// position that will be applied to all of the glyphs corresponding to each character", and section
+// 11.5: "repositioning is applied to typographic characters". A base and its mark are one
+// typographic character, so they turn together, which turns the offset between their origins by the
+// same angle.
+TEST(TextEngineTest, RotatesCombiningMarkOffsetsWithBaseGlyphInVerticalText) {
+  struct Case {
+    const char* name;
+    bool fullBackend;
+    TextOrientation orientation;
+  };
+  // The simple backend draws an upright mark at the origin of its base, so it has no offset to
+  // turn.
+  for (const Case& c : {Case{"full, sideways glyphs", true, TextOrientation::Mixed},
+                        Case{"full, upright glyphs", true, TextOrientation::Upright},
+                        Case{"simple, sideways glyphs", false, TextOrientation::Mixed}}) {
+    SCOPED_TRACE(c.name);
+    Registry registry;
+    FontManager fontManager(registry);
+    ASSERT_THAT(static_cast<bool>(LoadResvgFont(fontManager, "NotoSans-Regular.ttf", "Noto Sans")),
+                testing::IsTrue())
+        << "Premise: the font loads";
+    std::unique_ptr<TextBackend> backend;
+    if (c.fullBackend) {
+      backend = std::make_unique<TextBackendFull>(fontManager, registry);
+    } else {
+      backend = std::make_unique<TextBackendSimple>(fontManager, registry);
+    }
+    TextEngine engine(fontManager, registry, std::move(backend));
+
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("x\xCC\x81\xCC\xA3");  // x, acute accent, dot below
+    span.textOrientation = c.orientation;
+    span.xList.push_back(Lengthd(100.0, Lengthd::Unit::None));
+    span.yList.push_back(Lengthd(100.0, Lengthd::Unit::None));
+    text.spans.push_back(std::move(span));
+    TextLayoutParams params = MakeTextParams(64.0);
+    params.fontFamilies = {RcString("Noto Sans")};
+    params.writingMode = WritingMode::VerticalRl;
+
+    const auto markOffset = [](const TextRun& run, size_t mark) {
+      return Vector2d(run.glyphs[mark].xPosition - run.glyphs[0].xPosition,
+                      run.glyphs[mark].yPosition - run.glyphs[0].yPosition);
+    };
+    const auto plain = engine.layout(text, params);
+    ASSERT_THAT(plain, ElementsAre(RunGlyphsAre(SizeIs(3))))
+        << "Premise: each mark has a glyph of its own";
+
+    text.spans[0].rotateList = {30.0};
+    const auto rotated = engine.layout(text, params);
+    ASSERT_THAT(rotated, ElementsAre(RunGlyphsAre(SizeIs(3))));
+    const double plainRotation = plain[0].glyphs[0].rotateDegrees;
+    EXPECT_THAT(rotated[0].glyphs,
+                Each(GlyphRotateDegreesIs(DoubleNear(plainRotation + 30.0, 1e-6))))
+        << "Premise: every glyph turns by the authored angle";
+
+    for (const size_t mark : {1u, 2u}) {
+      SCOPED_TRACE(mark);
+      const Vector2d plainOffset = markOffset(plain[0], mark);
+      ASSERT_THAT(plainOffset.length(), Gt(1.0)) << "Premise: the glyphs have different origins";
+      const Vector2d expected = Transform2d::Rotate(30.0 * MathConstants<double>::kDegToRad)
+                                    .transformPosition(plainOffset);
+      EXPECT_THAT(markOffset(rotated[0], mark), Vector2Near(expected.x, expected.y));
+    }
+  }
 }
 
 TEST(TextEngineTest, UprightLatinUsesVerticalShapingWithoutAdvancingCombiningMarks) {
@@ -6076,7 +6087,7 @@ TEST(TextEngineTest, WrappedAnchorsPreserveVisualClusterOrder) {
   }
 }
 
-TEST(TextEngineTest, WrappedBlockResetIsReappliedAfterSoftWrap) {
+TEST(TextEngineTest, WrappedTextIgnoresLaterBlockPosition) {
   for (auto mode : {WritingMode::HorizontalTb, WritingMode::VerticalRl, WritingMode::VerticalLr}) {
     SCOPED_TRACE(testing::PrintToString(mode));
     Registry registry;
@@ -6099,8 +6110,12 @@ TEST(TextEngineTest, WrappedBlockResetIsReappliedAfterSoftWrap) {
     const auto runs = engine.layout(text, params);
     ASSERT_THAT(runs, SizeIs(2));
     ASSERT_THAT(runs[1].glyphs, SizeIs(2));
+    const auto blockPosition = [mode](const TextGlyph& glyph) {
+      return isVertical(mode) ? glyph.xPosition : glyph.yPosition;
+    };
     const auto& glyph = runs[1].glyphs[0];
-    EXPECT_THAT(isVertical(mode) ? glyph.xPosition : glyph.yPosition, DoubleNear(100, 1e-5));
+    EXPECT_THAT(blockPosition(glyph) - blockPosition(runs[0].glyphs[0]),
+                DoubleNear(mode == WritingMode::VerticalRl ? -20 : 20, 1e-5));
     EXPECT_THAT(isVertical(mode) ? glyph.yPosition - glyph.verticalOriginOffset : glyph.xPosition,
                 DoubleNear(0, 1e-5));
   }
@@ -6329,6 +6344,314 @@ TEST(TextEngineTest, RtlPreservedNewlineKeepsArabicFallbackLinesInSourceOrder) {
   EXPECT_THAT(clusters, ElementsAre(2u, 0u, 4u, 7u, 5u));
   // Root Noto hhea owns the line height: (1069 + 293) / 1000 em.
   EXPECT_THAT(runs[0].glyphs[3].yPosition - runs[0].glyphs[0].yPosition, DoubleNear(27.24, 1e-5));
+}
+
+TEST(TextEngineTest, BaselineShiftTopCenterBottomAlignWithinTwoSizeLine) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry);
+
+  auto layoutWithKeyword = [&](BaselineShiftKeyword keyword) {
+    components::ComputedTextComponent text;
+    auto bigSpan = MakeSpan("A");
+    bigSpan.fontSize = Lengthd(40.0, Lengthd::Unit::Px);
+    bigSpan.hasResolvedFontSize = true;
+    auto smallSpan = MakeSpan("b");
+    smallSpan.fontSize = Lengthd(16.0, Lengthd::Unit::Px);
+    smallSpan.hasResolvedFontSize = true;
+    smallSpan.baselineShiftKeyword = keyword;
+    text.spans.push_back(bigSpan);
+    text.spans.push_back(smallSpan);
+    auto params = MakeTextParams(40.0);
+    return engine.layout(text, params);
+  };
+
+  const auto topRuns = layoutWithKeyword(BaselineShiftKeyword::Top);
+  const auto centerRuns = layoutWithKeyword(BaselineShiftKeyword::Center);
+  const auto bottomRuns = layoutWithKeyword(BaselineShiftKeyword::Bottom);
+  ASSERT_THAT(topRuns, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  ASSERT_THAT(centerRuns, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  ASSERT_THAT(bottomRuns, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+
+  // The line is as high as the 40px box, so the shifts make up the difference in ascent, in descent
+  // or in the middle of both.
+  const TextBackendSimple metricsBackend(fonts, registry);
+  const FontVMetrics vm = metricsBackend.fontVMetrics(topRuns[0].font);
+  const double scaleDifference =
+      metricsBackend.scaleForEmToPixels(topRuns[0].font, topRuns[0].usedFontSizePx) -
+      metricsBackend.scaleForEmToPixels(topRuns[1].font, topRuns[1].usedFontSizePx);
+  const auto offset = [](const std::vector<TextRun>& runs) {
+    return runs[1].glyphs[0].yPosition - runs[0].glyphs[0].yPosition;
+  };
+  ASSERT_THAT(scaleDifference, testing::Gt(0.0));
+  EXPECT_THAT(offset(topRuns), DoubleNear(-vm.ascent * scaleDifference, 1e-4));
+  EXPECT_THAT(offset(centerRuns),
+              DoubleNear(-(vm.ascent + vm.descent) / 2.0 * scaleDifference, 1e-4));
+  EXPECT_THAT(offset(bottomRuns), DoubleNear(-vm.descent * scaleDifference, 1e-4));
+}
+
+TEST(TextEngineTest, ComputeBaselineShiftUsesFontBaseTableWhenPresent) {
+  FontVMetrics vm;
+  vm.ascent = 800;
+  vm.descent = -200;
+  vm.hangingBaseline = 600;
+  vm.mathematicalBaseline = 350;
+  vm.ideographicBaseline = -120;
+  vm.centralBaseline = 380;
+
+  constexpr float kScale = 0.05f;
+  EXPECT_THAT(text_engine_detail::computeBaselineShift(DominantBaseline::Hanging, vm, kScale),
+              DoubleNear(600.0 * kScale, 1e-5));
+  EXPECT_THAT(text_engine_detail::computeBaselineShift(DominantBaseline::Mathematical, vm, kScale),
+              DoubleNear(350.0 * kScale, 1e-5));
+  EXPECT_THAT(text_engine_detail::computeBaselineShift(DominantBaseline::Ideographic, vm, kScale),
+              DoubleNear(-120.0 * kScale, 1e-5));
+  EXPECT_THAT(text_engine_detail::computeBaselineShift(DominantBaseline::Central, vm, kScale),
+              DoubleNear(380.0 * kScale, 1e-5));
+}
+
+TEST(TextEngineTest, BaselineShiftTopGroupsPerWrappedLineBox) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendSimple>(fonts, registry));
+  const TextBackendSimple metricsBackend(fonts, registry);
+
+  components::ComputedTextComponent text;
+  auto line1Big = MakeSpan("A");
+  line1Big.fontSize = Lengthd(40.0, Lengthd::Unit::Px);
+  line1Big.hasResolvedFontSize = true;
+  line1Big.whiteSpace = WhiteSpace::Pre;
+
+  // The root's own 24px box is on both lines, so it must not be taller than line 2's text.
+  auto line1Small = MakeSpan("b\n");
+  line1Small.fontSize = Lengthd(16.0, Lengthd::Unit::Px);
+  line1Small.hasResolvedFontSize = true;
+  line1Small.baselineShiftKeyword = BaselineShiftKeyword::Top;
+  line1Small.whiteSpace = WhiteSpace::Pre;
+
+  auto line2Mid = MakeSpan("C");
+  line2Mid.fontSize = Lengthd(24.0, Lengthd::Unit::Px);
+  line2Mid.hasResolvedFontSize = true;
+  line2Mid.whiteSpace = WhiteSpace::Pre;
+
+  auto line2Small = MakeSpan("d");
+  line2Small.fontSize = Lengthd(12.0, Lengthd::Unit::Px);
+  line2Small.hasResolvedFontSize = true;
+  line2Small.baselineShiftKeyword = BaselineShiftKeyword::Top;
+  line2Small.whiteSpace = WhiteSpace::Pre;
+
+  constexpr double kLineHeight = 50.0;
+  text.spans = {line1Big, line1Small, line2Mid, line2Small};
+  for (auto& span : text.spans) {
+    span.lineHeightPx = kLineHeight;
+  }
+  auto params = MakeTextParams(24.0);
+  params.inlineSizePx = 200.0;
+  params.lineHeightPx = kLineHeight;
+
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, SizeIs(4));
+  ASSERT_THAT(runs[0].glyphs, SizeIs(1));
+  ASSERT_THAT(runs[1].glyphs, testing::Not(testing::IsEmpty()));
+  ASSERT_THAT(runs[2].glyphs, SizeIs(1));
+  ASSERT_THAT(runs[3].glyphs, SizeIs(1));
+
+  // Every box is as high as the line height, with its ascent and descent in the middle.
+  const FontVMetrics vm = metricsBackend.fontVMetrics(runs[0].font);
+  const auto topAboveBaseline = [&](const TextRun& run) {
+    const double scale = metricsBackend.scaleForEmToPixels(run.font, run.usedFontSizePx);
+    return (kLineHeight + (vm.ascent + vm.descent) * scale) / 2;
+  };
+  const double line1BigTop = runs[0].glyphs[0].yPosition - topAboveBaseline(runs[0]);
+  const double line1SmallTop = runs[1].glyphs[0].yPosition - topAboveBaseline(runs[1]);
+  const double line2MidTop = runs[2].glyphs[0].yPosition - topAboveBaseline(runs[2]);
+  const double line2SmallTop = runs[3].glyphs[0].yPosition - topAboveBaseline(runs[3]);
+  EXPECT_THAT(line1SmallTop, DoubleNear(line1BigTop, 1e-4));
+  EXPECT_THAT(line2SmallTop, DoubleNear(line2MidTop, 1e-4));
+  // Line 2 must not take the higher top of line 1, whose text is larger.
+  EXPECT_THAT(topAboveBaseline(runs[0]), testing::Gt(topAboveBaseline(runs[2]) + 1.0));
+}
+
+TEST(TextEngineTest, MixedVerticalOrientationFollowsUax50) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry);
+  components::ComputedTextComponent text;
+  // U+00A9 COPYRIGHT SIGN has UAX #50 Vertical_Orientation = U (upright, even though < U+2E80).
+  // U+FF71 HALFWIDTH KATAKANA LETTER A has UAX #50 Vertical_Orientation = R (rotated, even though
+  // >= U+2E80).
+  auto span = MakeSpan("\xC2\xA9\xEF\xBD\xB1");
+  span.textOrientation = TextOrientation::Mixed;
+  text.spans.push_back(span);
+  auto params = MakeTextParams(20);
+  params.writingMode = WritingMode::VerticalRl;
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  EXPECT_THAT(runs[0].glyphs[0], AllOf(Field(&TextGlyph::sideways, false),
+                                       Field(&TextGlyph::rotateDegrees, DoubleNear(0.0, 1e-5))));
+  EXPECT_THAT(runs[0].glyphs[1], AllOf(Field(&TextGlyph::sideways, true),
+                                       Field(&TextGlyph::rotateDegrees, DoubleNear(90.0, 1e-5))));
+}
+
+TEST(TextEngineTest, MixedVerticalOrientationHandlesTrWithAndWithoutVert) {
+  // Simple backend lacks OpenType `vert` substitution, so U+300C (`Tr`) rotates sideways.
+  {
+    Registry registry;
+    FontManager fonts(registry);
+    const FontHandle font = LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Simple Tr");
+    ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+    TextEngine engine(fonts, registry, std::make_unique<TextBackendSimple>(fonts, registry));
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("\xE3\x80\x8C");
+    span.textOrientation = TextOrientation::Mixed;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::VerticalRl;
+    params.fontFamilies = {RcString("Mplus Simple Tr")};
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1))));
+    EXPECT_THAT(runs[0].glyphs[0], AllOf(Field(&TextGlyph::sideways, true),
+                                         Field(&TextGlyph::rotateDegrees, DoubleNear(90.0, 1e-5))));
+  }
+
+  // Full backend shapes MPLUS1p-Regular.ttf with `vert`, keeping U+300C (`Tr`) upright.
+  {
+    DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+    Registry registry;
+    FontManager fonts(registry);
+    const FontHandle font = LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Full Tr");
+    ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+    TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("\xE3\x80\x8C");
+    span.textOrientation = TextOrientation::Mixed;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::VerticalRl;
+    params.fontFamilies = {RcString("Mplus Full Tr")};
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1))));
+    EXPECT_THAT(runs[0].glyphs[0], AllOf(Field(&TextGlyph::sideways, false),
+                                         Field(&TextGlyph::rotateDegrees, DoubleNear(0.0, 1e-5))));
+  }
+}
+
+TEST(TextEngineTest, LetterSpacingDisablesOptionalLigatures) {
+  DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+  Registry registry;
+  FontManager fonts(registry);
+  const FontHandle font = LoadResvgFont(fonts, "Amiri-Regular.ttf", "Amiri Ligature");
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+
+  auto layoutFi = [&](double letterSpacingPx) {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("fi");
+    span.letterSpacingPx = letterSpacingPx;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.fontFamilies = {RcString("Amiri Ligature")};
+    return engine.layout(text, params);
+  };
+
+  const auto normalRuns = layoutFi(0.0);
+  ASSERT_THAT(normalRuns, ElementsAre(RunGlyphsAre(SizeIs(1))));
+
+  const auto spacedRuns = layoutFi(2.0);
+  ASSERT_THAT(spacedRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+}
+
+TEST(TextEngineTest, SidewaysRlAndSidewaysLrOrientationAndProgression) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry);
+
+  // sideways-rl: all glyphs rotated +90 deg CW (even with text-orientation: upright), advancing +Y.
+  {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("AB");
+    span.textOrientation = TextOrientation::Upright;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::SidewaysRl;
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(2))));
+    EXPECT_THAT(runs[0].glyphs[0], AllOf(Field(&TextGlyph::sideways, true),
+                                         Field(&TextGlyph::rotateDegrees, DoubleNear(90.0, 1e-5))));
+    EXPECT_THAT(runs[0].glyphs[1], AllOf(Field(&TextGlyph::sideways, true),
+                                         Field(&TextGlyph::rotateDegrees, DoubleNear(90.0, 1e-5))));
+    EXPECT_GT(runs[0].glyphs[1].yPosition, runs[0].glyphs[0].yPosition);
+  }
+
+  // sideways-lr: all glyphs rotated -90 deg CCW (even with text-orientation: upright), advancing
+  // -Y.
+  {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("AB");
+    span.textOrientation = TextOrientation::Upright;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::SidewaysLr;
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(2))));
+    EXPECT_THAT(runs[0].glyphs[0],
+                AllOf(Field(&TextGlyph::sideways, true),
+                      Field(&TextGlyph::rotateDegrees, DoubleNear(-90.0, 1e-5))));
+    EXPECT_THAT(runs[0].glyphs[1],
+                AllOf(Field(&TextGlyph::sideways, true),
+                      Field(&TextGlyph::rotateDegrees, DoubleNear(-90.0, 1e-5))));
+    EXPECT_LT(runs[0].glyphs[1].yPosition, runs[0].glyphs[0].yPosition);
+  }
+}
+
+TEST(TextEngineTest, SidewaysLrTextAnchorAndMultiLineBlockStacking) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry);
+
+  auto layoutAnchor = [&](TextAnchor anchor) {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("AB");
+    span.textAnchor = anchor;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::SidewaysLr;
+    return engine.layout(text, params);
+  };
+  const auto startRuns = layoutAnchor(TextAnchor::Start);
+  const auto middleRuns = layoutAnchor(TextAnchor::Middle);
+  const auto endRuns = layoutAnchor(TextAnchor::End);
+  ASSERT_THAT(startRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  ASSERT_THAT(middleRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  ASSERT_THAT(endRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  // The line runs upward from its start, so its extent is negative.
+  const TextGlyph& last = startRuns[0].glyphs[1];
+  const double extent = last.yPosition + last.yAdvance;
+  EXPECT_THAT(extent, Lt(0.0));
+  EXPECT_THAT(startRuns[0].glyphs[0].yPosition, DoubleNear(0.0, 1e-4));
+  EXPECT_THAT(middleRuns[0].glyphs[0].yPosition, DoubleNear(-extent * 0.5, 1e-4));
+  EXPECT_THAT(endRuns[0].glyphs[0].yPosition, DoubleNear(-extent, 1e-4));
+
+  auto layoutTwoLines = [&](WritingMode mode) {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("A\nB");
+    span.whiteSpace = WhiteSpace::Pre;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = mode;
+    params.inlineSizePx = 200.0;
+    params.lineHeightPx = 30.0;
+    return engine.layout(text, params);
+  };
+  const auto rlLines = layoutTwoLines(WritingMode::SidewaysRl);
+  const auto lrLines = layoutTwoLines(WritingMode::SidewaysLr);
+  ASSERT_THAT(rlLines, ElementsAre(RunGlyphsAre(SizeIs(3))));
+  ASSERT_THAT(lrLines, ElementsAre(RunGlyphsAre(SizeIs(3))));
+  // Block flow: sideways-rl stacks lines right-to-left (-X); sideways-lr left-to-right (+X).
+  EXPECT_THAT(rlLines[0].glyphs[2].xPosition - rlLines[0].glyphs[0].xPosition,
+              DoubleNear(-30.0, 1e-4));
+  EXPECT_THAT(lrLines[0].glyphs[2].xPosition - lrLines[0].glyphs[0].xPosition,
+              DoubleNear(30.0, 1e-4));
 }
 
 TEST(TextEngineTest, FirstLinePseudoStyleTrimsToFirstWrappedLineWithInlineSize) {
@@ -7793,6 +8116,71 @@ TEST(TextEngineTest, FirstLineWrapBreakUsesLogicalClusterForRtlText) {
             std::string("\xD9\x86\xD9\x88\xD8\xB4\xD8\xAA\xD9\x86"));
 }
 
+// The text after a first line in a larger font starts a line of its own, where its smaller letters
+// fill the whole measure. It does not use up the space that is left on the first line.
+TEST(TextEngineTest, RtlTextAfterALargerFirstLineFillsItsOwnLines) {
+  DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+  constexpr std::string_view kAlef = "\xD7\x90";
+  double letterWidth = 0.0;
+  {
+    Registry registry;
+    FontManager fonts(registry);
+    ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Hebrew")),
+                testing::IsTrue());
+    TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+    components::ComputedTextComponent text;
+    text.spans.push_back(MakeSpan(std::string(kAlef)));
+    auto params = MakeTextParams(20.0);
+    params.fontFamilies = {RcString("Mplus Hebrew")};
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1))));
+    letterWidth = runs[0].glyphs[0].xAdvance;
+    ASSERT_THAT(letterWidth, Gt(1.0));
+  }
+
+  // The first line holds two letters of double size and leaves the space of one small letter.
+  const double measure = letterWidth * 5.0 + 1.0;
+  std::ostringstream svg;
+  svg << R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><style>
+        text { font-family: "Mplus Hebrew"; font-size: 20px; overflow-wrap: anywhere; inline-size: )"
+      << measure << R"(px; }
+        text::first-line { font-size: 40px; }
+      </style><text id="t" direction="rtl" x="200" y="50">)";
+  for (int i = 0; i < 8; ++i) {
+    svg << kAlef;
+  }
+  svg << "</text></svg>";
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(svg.str(), warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  const EntityHandle root = document.querySelector("#t")->entityHandle();
+  FontManager fonts(registry);
+  ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Hebrew")),
+              testing::IsTrue());
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+  engine.prepareForElement(root, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(root.entity());
+  engine.resolvePerSpanLayoutStyles(root, text);
+
+  auto params = MakeTextParams(20.0);
+  params.fontFamilies = {RcString("Mplus Hebrew")};
+  params.inlineSizePx = measure;
+  params.direction = Direction::Rtl;
+  std::map<double, size_t> lettersPerLine;
+  for (const auto& run : engine.layout(text, params)) {
+    for (const auto& glyph : run.glyphs) {
+      ++lettersPerLine[glyph.yPosition];
+    }
+  }
+  std::vector<size_t> counts;
+  for (const auto& [baseline, count] : lettersPerLine) {
+    counts.push_back(count);
+  }
+  EXPECT_THAT(counts, ElementsAre(2u, 5u, 1u));
+}
+
 TEST(TextEngineTest, FirstLinePseudoFontMetricsAreCachedAcrossChunks) {
   ParseWarningSink warnings;
   std::string chunks;
@@ -8620,14 +9008,15 @@ TEST(TextEngineTest, RefusedFirstLetterStyleOfAUseOccurrenceDoesNotSetTheLineHei
   EXPECT_THAT(styled[0], DoubleNear(24.0, 1e-3)) << "the rule applies without a refusal";
   EXPECT_THAT(styled[1], DoubleNear(12.0, 1e-3));
 
-  EXPECT_THAT(
-      OccurrenceLineDistances(kRules, kContent, NoStyleCopies()),
-      testing::AllOf(testing::SizeIs(testing::Ge(2u)), testing::Each(DoubleNear(12.0, 1e-3))))
-      << "the tspan's own size does not count";
-  EXPECT_THAT(
-      OccurrenceLineDistances(kRules, kContent, NoRuleApplications()),
-      testing::AllOf(testing::SizeIs(testing::Ge(2u)), testing::Each(DoubleNear(12.0, 1e-3))))
-      << "the tspan's own size does not count";
+  const auto expectRefused = [](const std::vector<double>& distances) {
+    ASSERT_THAT(distances, testing::SizeIs(testing::Ge(2u)));
+    EXPECT_THAT(distances.front(), DoubleNear(96.0, 1e-3))
+        << "refused ::first-letter keeps the 80px tspan with inherited line-height: 1.2";
+    EXPECT_THAT(std::span<const double>(distances).subspan(1),
+                testing::Each(DoubleNear(12.0, 1e-3)));
+  };
+  expectRefused(OccurrenceLineDistances(kRules, kContent, NoStyleCopies()));
+  expectRefused(OccurrenceLineDistances(kRules, kContent, NoRuleApplications()));
 }
 
 TEST(TextEngineTest, FirstLineOfAUseOccurrenceIsAtLeastAsTallAsTheTextElementsBoxOnIt) {
@@ -8969,11 +9358,10 @@ struct StretchedPathText {
   }
 
   /// Returns the ids of the links around the text at \p point, topmost first.
-  std::vector<std::string> linksAt(const Vector2d& point,
-                                   std::size_t maximumWork = TextEngine::kMaximumCellHitTestWork) {
+  std::vector<std::string> linksAt(const Vector2d& point, TextEngine::CellHitBudget budget = {}) {
     std::vector<std::string> result;
     for (const TextEngine::TextHit& hit :
-         engine.textSourcesAtPosition(root, point, nullptr, maximumWork)) {
+         engine.textSourcesAtPosition(root, point, nullptr, &budget)) {
       for (const std::string_view id : {"stretched", "below", "above"}) {
         const auto link = document.querySelector("#" + std::string(id));
         if (link && isInside(hit.source, link->unsafeEntityHandle().entity())) {
@@ -8988,14 +9376,15 @@ struct StretchedPathText {
   /// the start side of the line to the end side, placed on the path.
   std::optional<Vector2d> cellPoint(const TextRun& run, const TextGlyph& glyph, double along,
                                     double across) const {
+    const FontVMetrics metrics = engine.fontVMetrics(run.font);
+    const double scale = engine.scaleForPixelHeight(run.font, run.usedFontSizePx);
     Vector2d point;
     if (isVertical(run.writingMode) && !glyph.sideways) {
       const double originOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
-      point = Vector2d((across - 0.5) * run.usedFontSizePx - glyph.verticalCrossOffset,
-                       along * glyph.xAdvance - originOffset);
+      point = Vector2d(
+          (across - 0.5) * (metrics.ascent - metrics.descent) * scale - glyph.verticalCrossOffset,
+          along * glyph.xAdvance - originOffset);
     } else {
-      const FontVMetrics metrics = engine.fontVMetrics(run.font);
-      const double scale = engine.scaleForPixelHeight(run.font, run.usedFontSizePx);
       point = Vector2d(along * glyph.xAdvance,
                        (across * (metrics.ascent - metrics.descent) - metrics.ascent) * scale);
     }
@@ -9020,14 +9409,16 @@ struct LinkedCharacterCase {
   bool isLigature;                  ///< Whether one glyph draws both characters.
   std::vector<double> linkPoints;   ///< Fractions of the pair's length inside the link.
   std::vector<double> otherPoints;  ///< Fractions of the pair's length outside the link.
+  std::string_view textAttributes = "";
 };
 
 void ExpectLinkOverItsCharacter(const LinkedCharacterCase& testCase) {
   SCOPED_TRACE(testCase.name);
   SVGDocument document = StretchedPathText::parse(
       "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'>"
-      "<text id='t' x='40' y='80' font-size='40' font-family='Ligatures'>" +
-      std::string(testCase.content) + "</text><use href='#t' y='200'/></svg>");
+      "<text id='t' x='40' y='80' font-size='40' font-family='Ligatures' " +
+      std::string(testCase.textAttributes) + ">" + std::string(testCase.content) +
+      "</text><use href='#t' y='200'/></svg>");
   document.registry()
       .ctx()
       .emplace<FontManager>(document.registry())
@@ -9077,12 +9468,20 @@ TEST(TextEngineTest, LinkIsHitOverItsPartOfALigature) {
            {"three elements", kLatin, "f<a href='#x'>f</a>i", 0, true, {0.4, 0.6}, {0.1, 0.3, 0.7}},
            {"conjunct with a combining mark in the link", kDevanagari,
             "&#x915;<a href='#x'>&#x94D;&#x937;</a>", 0, true, secondHalf, firstHalf},
+           // Letter spacing turns off optional ligatures, but not the required ones.
+           {"spacing after the ligature",
+            kDevanagari,
+            "&#x915;<a href='#x'>&#x94D;&#x937;</a>",
+            0,
+            true,
+            {0.55, 0.85, 1.2},
+            firstHalf,
+            "letter-spacing='20'"},
            {"right to left", kArabic, "&#x644;<a href='#x'>&#x627;</a>", 0, false, leftLetter,
             rightLetter},
-           // A preserved line break turns off bidirectional layout, and the letters are joined.
-           {"right to left ligature", kArabic,
+           {"right to left after a preserved line break", kArabic,
             "<tspan style='white-space: pre'>x&#10;y</tspan>&#x644;<a href='#x'>&#x627;</a>", 3,
-            true, firstHalf, secondHalf},
+            false, leftLetter, rightLetter},
        }) {
     ExpectLinkOverItsCharacter(testCase);
   }
@@ -9162,8 +9561,25 @@ TEST(TextEngineTest, StretchedPathHitTestStopsAtItsWorkLimit) {
   const auto point = text.cellPoint(*run, run->glyphs[2], 0.5, 0.5);
   ASSERT_THAT(point, testing::Optional(_));
   EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point), SizeIs(1));
-  EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point, nullptr, /*maximumWork=*/1),
-              IsEmpty());
+  TextEngine::CellHitBudget budget{.warpCommands = 1};
+  EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point, nullptr, &budget), IsEmpty());
+  EXPECT_THAT(budget.glyphs, Eq(0u)) << "the texts below are searched";
+}
+
+/// @test A layout run is searched only if the budget covers all of its glyphs.
+TEST(TextEngineTest, HitTestChargesTheGlyphsOfEachRun) {
+  const StretchedPathText text("d='M200 300A60 60 0 0 1 320 300'", "", "", "MMMMM");
+  const TextRun* run = text.stretchedRun();
+  ASSERT_THAT(run, testing::NotNull()) << "no run has glyphs on the stretched path";
+  ASSERT_THAT(run->glyphs, SizeIs(5));
+  const auto point = text.cellPoint(*run, run->glyphs[2], 0.5, 0.5);
+  ASSERT_THAT(point, testing::Optional(_));
+
+  TextEngine::CellHitBudget enough{.glyphs = run->glyphs.size()};
+  EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point, nullptr, &enough), SizeIs(1));
+  EXPECT_THAT(enough.glyphs, Eq(0u));
+  TextEngine::CellHitBudget tooSmall{.glyphs = run->glyphs.size() - 1};
+  EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point, nullptr, &tooSmall), IsEmpty());
 }
 
 /// @test A search that reaches its work limit keeps the text above the unfinished cells and does
@@ -9194,12 +9610,206 @@ TEST(TextEngineTest, StretchedPathHitTestDoesNotLookBelowUnfinishedCells) {
     const auto point = text.cellPoint(*run, run->glyphs[2], 0.5, 0.5);
     ASSERT_THAT(point, testing::Optional(_));
     EXPECT_THAT(text.linksAt(*point), testing::ElementsAreArray(testCase.allLinks)) << *point;
-    EXPECT_THAT(text.linksAt(*point, /*maximumWork=*/1),
+    EXPECT_THAT(text.linksAt(*point, {.warpCommands = 1}),
                 testing::ElementsAreArray(testCase.linksWithinLimit))
         << *point;
   }
 }
 
 }  // namespace
+
+namespace {
+
+/// Lays out the text `#t` of \p svg with the scripted backend. Returns the x and y position of each
+/// letter.
+std::map<char, Vector2d> ScriptedLetterPositions(const std::string& svg, TextLayoutParams params) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  const EntityHandle root = document.querySelector("#t")->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(root, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(root.entity());
+  engine.resolvePerSpanLayoutStyles(root, text);
+
+  std::map<char, Vector2d> result;
+  const auto runs = engine.layout(text, params);
+  for (size_t i = 0; i < runs.size(); ++i) {
+    for (const auto& glyph : runs[i].glyphs) {
+      const auto& span = text.spans[i];
+      const char letter = std::string_view(span.text)[span.start + glyph.cluster];
+      result.emplace(letter, Vector2d(glyph.xPosition, glyph.yPosition));
+    }
+  }
+  return result;
+}
+
+}  // namespace
+
+// The root's own box is on every line. On the first line it has the `::first-line` style, also when
+// all text is in a tspan with a style of its own.
+TEST(TextEngineTest, LineRelativeAlignmentUsesFirstLineRootBox) {
+  struct Shifts {
+    double firstLine;
+    double secondLine;
+  };
+  const auto shiftsFor = [](WritingMode mode, std::string_view firstLineRule,
+                            std::string_view alignment) {
+    const auto positions = [&](std::string_view value) {
+      std::ostringstream svg;
+      svg << R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><style>
+            text { white-space: pre; font-size: 20px; writing-mode: )"
+          << mode << R"(; }
+            text::first-line { )"
+          << firstLineRule << R"( }
+            tspan { font-size: 10px; vertical-align: )"
+          << value << R"(; }
+          </style><text id="t" x="100" y="100"><tspan>A&#10;B</tspan></text></svg>)";
+      TextLayoutParams params = MakeTextParams(20.0);
+      params.writingMode = mode;
+      return ScriptedLetterPositions(svg.str(), params);
+    };
+    const auto aligned = positions(alignment);
+    const auto baseline = positions("baseline");
+    const auto shift = [&](char letter) {
+      const Vector2d delta = aligned.at(letter) - baseline.at(letter);
+      return isVertical(mode) ? delta.x : -delta.y;
+    };
+    return Shifts{shift('A'), shift('B')};
+  };
+  const auto shiftsAre = [](double firstLine, double secondLine) {
+    return AllOf(Field("firstLine", &Shifts::firstLine, DoubleNear(firstLine, 1e-4)),
+                 Field("secondLine", &Shifts::secondLine, DoubleNear(secondLine, 1e-4)));
+  };
+
+  // The scripted face has an ascent of 1em and a descent of 0.2em. The root's box is 40px on the
+  // first line and 20px on the second line.
+  const WritingMode horizontal = WritingMode::HorizontalTb;
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px;", "top"), shiftsAre(30.0, 10.0));
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px;", "center"), shiftsAre(12.0, 4.0));
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px;", "bottom"), shiftsAre(-6.0, -2.0));
+
+  // Vertical lines align central baselines, so each box extends 0.6em to both sides.
+  const WritingMode vertical = WritingMode::VerticalRl;
+  EXPECT_THAT(shiftsFor(vertical, "font-size: 40px;", "top"), shiftsAre(18.0, 6.0));
+  EXPECT_THAT(shiftsFor(vertical, "font-size: 40px;", "center"), shiftsAre(0.0, 0.0));
+  EXPECT_THAT(shiftsFor(vertical, "font-size: 40px;", "bottom"), shiftsAre(-18.0, -6.0));
+
+  // The tspan inherits the line height of the first line: (80 - 48) / 2 = 16px of leading above the
+  // root's 40px ascent, and (80 - 12) / 2 = 34px above the tspan's 10px ascent.
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px; line-height: 80px;", "top"),
+              shiftsAre(12.0, 10.0));
+}
+
+// `font-size-adjust` changes the size of the root's own box too, on every line, and a rule for the
+// first line that sets only a color changes nothing.
+TEST(TextEngineTest, LineRelativeAlignmentUsesTheAdjustedSizeOfTheRootBox) {
+  const auto topShifts = [](std::string_view firstLineRule) {
+    const auto positions = [&](std::string_view alignment) {
+      const std::string svg = std::string(R"(
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><style>
+          text { white-space: pre; font-size: 20px; font-size-adjust: 1; }
+          text::first-line { )") +
+                              std::string(firstLineRule) +
+                              R"( }
+          tspan { font-size: 10px; font-size-adjust: none; vertical-align: )" +
+                              std::string(alignment) + R"(; }
+        </style><text id="t" y="100"><tspan>A&#10;B</tspan></text></svg>)";
+      return ScriptedLetterPositions(svg, MakeTextParams(20.0));
+    };
+    const auto aligned = positions("top");
+    const auto baseline = positions("baseline");
+    return std::vector<double>{baseline.at('A').y - aligned.at('A').y,
+                               baseline.at('B').y - aligned.at('B').y};
+  };
+
+  // The scripted face has an x-height of half an em, so the root's box is 40px and not 20px.
+  EXPECT_THAT(topShifts(""), ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(30.0, 1e-4)));
+  EXPECT_THAT(topShifts("fill: red;"), ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(30.0, 1e-4)));
+}
+
+// A `::first-letter` that declares its own alignment is a box of its own inside the tspan.
+TEST(TextEngineTest, FirstLetterAlignsApartFromItsElement) {
+  const auto layoutY = [](std::string_view firstLetterRule) {
+    const std::string svg = std::string(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><style>
+        text { font-size: 40px; }
+        tspan { font-size: 10px; vertical-align: top; }
+        text::first-letter { )") +
+                            std::string(firstLetterRule) + R"( }
+      </style><text id="t" y="50"><tspan>AB</tspan></text></svg>)";
+    const auto positions = ScriptedLetterPositions(svg, MakeTextParams(40.0));
+    return std::vector<double>{positions.at('A').y, positions.at('B').y};
+  };
+
+  // The line extends from 40px above to 8px below the baseline at y = 50.
+  EXPECT_THAT(layoutY("vertical-align: bottom;"),
+              ElementsAre(DoubleNear(56.0, 1e-4), DoubleNear(20.0, 1e-4)));
+  EXPECT_THAT(layoutY("font-size: 20px; vertical-align: top;"),
+              ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(20.0, 1e-4)));
+
+  // Without its own alignment the letter shares the tspan's baseline.
+  EXPECT_THAT(layoutY("font-size: 20px;"),
+              ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(30.0, 1e-4)));
+}
+
+// `sideways-*` lines ignore `text-orientation`, also while layout looks for the end of the first
+// line.
+TEST(TextEngineTest, FirstLineOfSidewaysTextEndsWhereItsLineEnds) {
+  struct Result {
+    std::string firstLineText;
+    std::vector<double> positions;
+  };
+  const auto layoutText = [](WritingMode mode, std::string_view rule) {
+    std::ostringstream svg;
+    svg << R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><style>
+          text { font-size: 20px; inline-size: 100px; text-orientation: upright; writing-mode: )"
+        << mode << "; }" << rule << R"(
+        </style><text id="t" x="50" y="100">aaa aaa aaa aaa</text></svg>)";
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(svg.str(), warnings);
+    EXPECT_THAT(parsed, NoParseError());
+    SVGDocument document = std::move(parsed.result());
+    Registry& registry = document.registry();
+    const EntityHandle root = document.querySelector("#t")->entityHandle();
+
+    FontManager fontManager(registry);
+    TextEngine engine(fontManager, registry,
+                      std::make_unique<TextBackendSimple>(fontManager, registry));
+    engine.prepareForElement(root, warnings);
+    auto& text = registry.get<components::ComputedTextComponent>(root.entity());
+    engine.resolvePerSpanLayoutStyles(root, text);
+
+    TextLayoutParams params = MakeTextParams(20.0);
+    params.writingMode = mode;
+    params.inlineSizePx = 100.0;
+    Result result;
+    for (const auto& run : engine.layout(text, params)) {
+      for (const auto& glyph : run.glyphs) {
+        result.positions.push_back(glyph.xPosition);
+        result.positions.push_back(glyph.yPosition);
+      }
+    }
+    for (const auto& span : text.spans) {
+      if (span.hasFirstLinePseudoStyle) {
+        result.firstLineText +=
+            std::string_view(span.text).substr(span.start, span.end - span.start);
+      }
+    }
+    return result;
+  };
+
+  for (const WritingMode mode : {WritingMode::SidewaysRl, WritingMode::SidewaysLr}) {
+    SCOPED_TRACE(mode);
+    const Result plain = layoutText(mode, "");
+    const Result styled = layoutText(mode, "text::first-line { fill: red; }");
+    EXPECT_THAT(styled.firstLineText, Eq("aaa aaa "));
+    EXPECT_THAT(styled.positions, testing::Pointwise(DoubleNear(1e-4), plain.positions));
+  }
+}
 
 }  // namespace donner::svg

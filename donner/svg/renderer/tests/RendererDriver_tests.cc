@@ -22,6 +22,7 @@
 #include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
@@ -30,9 +31,12 @@
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
+#include "donner/svg/components/paint/GradientComponent.h"
+#include "donner/svg/components/paint/LinearGradientComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/shadow/OffscreenShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -295,6 +299,7 @@ TEST_F(RendererDriverTest, ForeignObjectWithFrameAddsItsRectangleToPaintedBounds
 }
 
 TEST_F(RendererDriverTest, ScaleInvariantRangeBoundsClampsAtRangeEnd) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   auto document = makeDocument(R"svg(
     <defs>
       <clipPath id="clip">
@@ -857,6 +862,23 @@ TEST_F(RendererDriverTest, FirstLetterPseudoDecorationUsesPseudoPaintAndFont) {
         expectSolidColor(origin.fill, css::RGBA(255, 0, 0, 255));
         ASSERT_THAT(origin.font, testing::Optional(testing::_));
         EXPECT_FLOAT_EQ(origin.font->usedSizePx, 36.0f);
+      });
+
+  driver.draw(document);
+}
+
+TEST_F(RendererDriverTest, FirstLetterBlinkAddsNoDecoration) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>text::first-letter { text-decoration: blink; }</style>
+    <text x="10" y="50">Abc</text>
+  )svg",
+                                      Vector2i(200, 100));
+
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillOnce([](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+        ASSERT_THAT(text.spans, testing::Not(testing::IsEmpty()));
+        EXPECT_THAT(text.spans[0].decorations, testing::IsNull());
       });
 
   driver.draw(document);
@@ -1513,6 +1535,111 @@ TEST_F(RendererDriverTest, TextStagesATileOnlyForASpansOwnPattern) {
   }
 }
 
+TEST_F(RendererDriverTest, UseContentStagesOneTileForEachShape) {
+  // A `<use>` paints nothing itself, so each shape in it stages the inherited pattern once. Only a
+  // filter on the `<use>` can read its paint.
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+    int tiles;
+  };
+  const std::array<Case, 9> cases = {{
+      {"no_use", R"svg(<rect width="8" height="8" fill="url(#pat)"/>)svg", 1},
+      {"shape", R"svg(<use href="#shape" fill="url(#pat)"/>)svg", 1},
+      {"group", R"svg(<use href="#group" fill="url(#pat)"/>)svg", 2},
+      {"nested", R"svg(<use href="#nested" fill="url(#pat)"/>)svg", 1},
+      {"fill_and_stroke", R"svg(<use href="#shape" fill="url(#pat)" stroke="url(#pat)"/>)svg", 2},
+      {"filter", R"svg(<use href="#shape" fill="url(#pat)" filter="url(#f)"/>)svg", 2},
+      {"group_in_mask",
+       R"svg(<mask id="m"><use href="#group" fill="url(#pat)"/></mask>
+             <rect width="8" height="8" mask="url(#m)"/>)svg",
+       2},
+      {"group_in_marker",
+       R"svg(<marker id="k" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8">
+               <use href="#group" fill="url(#pat)"/></marker>
+             <path d="M0 0H8" fill="none" marker-start="url(#k)"/>)svg",
+       2},
+      // One of the three tiles is the outer pattern.
+      {"group_in_pattern",
+       R"svg(<pattern id="outer" width="8" height="8" patternUnits="userSpaceOnUse">
+               <use href="#group" fill="url(#pat)"/></pattern>
+             <rect width="8" height="8" fill="url(#outer)"/>)svg",
+       3},
+  }};
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.label);
+    SVGDocument document = makeDocument(std::string(R"svg(<defs>
+          <pattern id="pat" width="4" height="4" patternUnits="userSpaceOnUse">
+            <rect width="2" height="2" fill="red"/></pattern>
+          <filter id="f"><feOffset in="FillPaint"/></filter>
+          <rect id="shape" width="8" height="8"/>
+          <g id="group"><rect width="4" height="8"/><rect x="4" width="4" height="8"/></g>
+          <g id="nested"><use href="#shape"/></g>
+        </defs>)svg") + std::string(testCase.content),
+                                        Vector2i(8, 8));
+    int begun = 0;
+    int ended = 0;
+    EXPECT_CALL(renderer, beginPatternTile(_, _))
+        .WillRepeatedly([&](const Box2d&, const Transform2d&) {
+          ++begun;
+          return true;
+        });
+    EXPECT_CALL(renderer, endPatternTile(_, _))
+        .WillRepeatedly([&](bool, std::optional<std::uint64_t>) { ++ended; });
+
+    driver.draw(document);
+
+    EXPECT_EQ(begun, testCase.tiles);
+    EXPECT_EQ(ended, testCase.tiles);
+    ::testing::Mock::VerifyAndClearExpectations(&renderer);
+  }
+}
+
+TEST_F(RendererDriverTest, UseContentCountsALostPatternOnceForEachShapeThatShowsIt) {
+  // The tile is too small to draw. A `<use>` loses nothing itself, unless a filter reads its paint.
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+    std::uint64_t losses;
+  };
+  constexpr Case kCases[] = {
+      {"no_use", R"svg(<rect width="8" height="8" fill="url(#lost)"/>)svg", 1},
+      {"shape", R"svg(<use href="#shape" fill="url(#lost)"/>)svg", 1},
+      {"group", R"svg(<use href="#group" fill="url(#lost)"/>)svg", 2},
+      {"nested", R"svg(<use href="#nested" fill="url(#lost)"/>)svg", 1},
+      {"fill_and_stroke", R"svg(<use href="#shape" fill="url(#lost)" stroke="url(#lost)"/>)svg", 2},
+      {"opaque_shape_in_a_transparent_use",
+       R"svg(<use href="#opaque" fill="url(#lost)" fill-opacity="0"/>)svg", 1},
+      {"filter", R"svg(<use href="#shape" fill="url(#lost)" filter="url(#f)"/>)svg", 2},
+      {"shape_with_its_own_paint", R"svg(<use href="#white" fill="url(#lost)"/>)svg", 0},
+      {"transparent_shape", R"svg(<use href="#transparent" fill="url(#lost)"/>)svg", 0},
+      {"hidden_shape", R"svg(<use href="#hidden" fill="url(#lost)"/>)svg", 0},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    SVGDocument document = makeDocument(std::string(R"svg(<defs>
+          <pattern id="lost" width="1e-17" height="1e-17" patternUnits="userSpaceOnUse">
+            <rect width="8" height="8"/></pattern>
+          <filter id="f"><feOffset in="FillPaint"/></filter>
+          <rect id="shape" width="8" height="8"/>
+          <g id="group"><rect width="4" height="8"/><rect x="4" width="4" height="8"/></g>
+          <g id="nested"><use href="#shape"/></g>
+          <rect id="opaque" width="8" height="8" fill-opacity="1"/>
+          <rect id="white" width="8" height="8" fill="white"/>
+          <rect id="transparent" width="8" height="8" fill-opacity="0"/>
+          <rect id="hidden" width="8" height="8" visibility="hidden"/>
+        </defs>)svg") + std::string(testCase.content),
+                                        Vector2i(8, 8));
+    RendererCssMaskWorkBudget budget;
+    EXPECT_CALL(renderer, cssMaskWorkBudget()).WillRepeatedly(::testing::Return(&budget));
+
+    driver.draw(document);
+
+    EXPECT_THAT(budget.refusals, testing::Eq(testCase.losses));
+    ::testing::Mock::VerifyAndClearExpectations(&renderer);
+  }
+}
+
 TEST_F(RendererDriverTest, RejectedPatternTileSkipsContentAndEndCommand) {
   SVGDocument document = makeDocument(R"svg(
     <defs>
@@ -1721,6 +1848,46 @@ TEST_F(RendererDriverTest, SurfaceTransformCullUsesEntityThenSurfaceOrder) {
   EXPECT_EQ(drawPathCount, 1)
       << "The translated rect lands inside the bounded output only if culling applies the entity "
          "transform before the canvas-to-surface transform.";
+}
+
+/// Culling skips a shape outside the picture, but not one whose corners are not finite, because its
+/// box does not tell where it is.
+TEST_F(RendererDriverTest, CullsAShapeOnlyIfItsPlaceIsKnown) {
+  struct Case {
+    std::string_view label;
+    std::string_view shape;
+    int draws;
+  };
+  constexpr Case kCases[] = {
+      {"inside", R"svg(<rect width="4" height="4"/>)svg", 1},
+      {"outside", R"svg(<rect x="100" width="4" height="4"/>)svg", 0},
+      {"huge and outside", R"svg(<rect x="100" width="1e300" height="1e300"/>)svg", 0},
+      {"turned past double",
+       R"svg(<rect width="1e300" height="1e300"
+                   transform="translate(10 -30) rotate(45) scale(1e10)"/>)svg",
+       1},
+      {"turned the other way past double",
+       R"svg(<rect width="1e300" height="1e300"
+                   transform="translate(-30 10) rotate(315) scale(1e10)"/>)svg",
+       1},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    SVGDocument document = makeDocument(c.shape, Vector2i(20, 20));
+    int draws = 0;
+    EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+    EXPECT_CALL(renderer, endFrame()).Times(1);
+    EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+    EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+    EXPECT_CALL(renderer, drawPath(_, _))
+        .WillRepeatedly([&](const PathShape&, const StrokeParams&) { ++draws; });
+
+    driver.draw(document, RenderViewport{.size = Vector2d(20, 20), .devicePixelRatio = 1.0},
+                Transform2d());
+
+    EXPECT_THAT(draws, testing::Eq(c.draws));
+    testing::Mock::VerifyAndClearExpectations(&renderer);
+  }
 }
 
 TEST_F(RendererDriverTest, CullingUsesNonScalingStrokeAdjustedWidth) {
@@ -1997,6 +2164,7 @@ TEST_F(RendererDriverTest, InterruptibleDocumentRedrawIgnoresFeImageShadowSentin
 }
 
 TEST_F(RendererDriverTest, FilterPreparationStopsAtAggregateGraphLimit) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   std::string svg = R"svg(<defs><filter id="f"><feFlood/></filter></defs>)svg";
   for (std::size_t i = 0; i < RendererDriver::kMaximumPreparedFilterGraphs + 1; ++i) {
     svg += R"svg(<rect width="1" height="1" filter="url(#f)"/>)svg";
@@ -2016,6 +2184,7 @@ TEST_F(RendererDriverTest, FilterPreparationStopsAtAggregateGraphLimit) {
 }
 
 TEST_F(RendererDriverTest, PreparedFragmentImageKeepsFamilyReservationWithSharedPixels) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   // The fragment raster covers the feImage subregion; pin it to the 1x1 canvas so the reservation
   // matches the mock's 1x1 snapshot.
   SVGDocument document = makeDocument(R"svg(
@@ -2108,6 +2277,7 @@ const components::filter_primitive::Image* SingleImagePrimitive(
 /// reads nothing back, and charges the texture's bytes to the frame's preparation budget and to the
 /// document's computed-filter budget for as long as the texture is held.
 TEST_F(RendererDriverTest, TextureCompositingHostKeepsTheFragmentRasterOnTheGpu) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(kOnePixelFragmentImageSvg, Vector2i(1, 1));
   auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
   document.registry().ctx().emplace<components::ComputedFilterResourceBudget>(family);
@@ -2175,6 +2345,7 @@ std::size_t FilterStructureBytes(std::string_view svg) {
 /// A capture a texture-compositing host cannot use leaves the image empty, so it paints
 /// transparent, and is never read back to the CPU instead.
 TEST_F(RendererDriverTest, TextureCompositingHostLeavesAnUnusableCaptureEmpty) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   constexpr std::size_t kUnlimited = components::ComputedFilterResourceBudget::kMaximumBytes;
   // Admits the filter's structure and three bytes more, one short of the 1x1 raster.
   const std::size_t oneByteShort = FilterStructureBytes(kOnePixelFragmentImageSvg) + 3;
@@ -2222,7 +2393,55 @@ TEST_F(RendererDriverTest, TextureCompositingHostLeavesAnUnusableCaptureEmpty) {
   }
 }
 
+/// A mask must not show what the content of an `feImage` could hide. When a backend draws no image
+/// for the filter, the driver clears the mask itself, because the renderer does not know what is
+/// missing.
+TEST_F(RendererDriverTest, MissingFilterImageClearsTheMaskThatContainsIt) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  struct Case {
+    std::string_view name;
+    bool hasOffscreen;
+    RendererBitmap snapshot;
+    int clears;
+  };
+  const std::array<Case, 3> cases = {{
+      {"complete image", true, MockRendererInterface::makeDummyBitmap(), 0},
+      {"no offscreen renderer", false, RendererBitmap(), 1},
+      {"failed snapshot", true, RendererBitmap(), 1},
+  }};
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.name);
+    SVGDocument document = makeDocument(R"svg(
+      <defs>
+        <filter id="filter" x="0" y="0" width="1" height="1"><feImage href="#source"/></filter>
+        <rect id="source" width="1" height="1" fill="black"/>
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="1" height="1">
+          <rect width="1" height="1" fill="white"/>
+          <rect width="1" height="1" filter="url(#filter)"/>
+        </mask>
+      </defs>
+      <rect width="1" height="1" mask="url(#m)"/>
+    )svg",
+                                        Vector2i(1, 1));
+    ::testing::NiceMock<MockRendererInterface> host;
+    ON_CALL(host, createOffscreenInstance())
+        .WillByDefault([&]() -> std::unique_ptr<RendererInterface> {
+          if (!test.hasOffscreen) {
+            return nullptr;
+          }
+          auto offscreen = std::make_unique<::testing::NiceMock<MockRendererInterface>>();
+          ON_CALL(*offscreen, takeSnapshot()).WillByDefault(::testing::Return(test.snapshot));
+          return offscreen;
+        });
+    EXPECT_CALL(host, pushFilterLayer(_, _)).Times(1);
+    EXPECT_CALL(host, pushMaskCompositeLayer(MaskComposite::Intersect)).Times(test.clears);
+    RendererDriver hostDriver(host);
+    hostDriver.draw(document);
+  }
+}
+
 TEST_F(RendererDriverTest, PreparedFeImageCacheReusesAndInvalidatesSoftwareRaster) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(kOnePixelFragmentImageSvg, Vector2i(1, 1));
   RendererFilterPreparationBudget budget;
   ON_CALL(renderer, filterPreparationBudget()).WillByDefault(testing::Return(&budget));
@@ -2264,6 +2483,7 @@ TEST_F(RendererDriverTest, PreparedFeImageCacheReusesAndInvalidatesSoftwareRaste
 }
 
 TEST_F(RendererDriverTest, PreparedSvgFeImageCacheTracksReferencedDocumentRevision) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="filter"><feImage id="image" href="external.svg"/></filter></defs>
     <rect width="1" height="1" filter="url(#filter)"/>
@@ -2303,6 +2523,7 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageUsesTheRevisionObservedAtLookupAndD
   if (!kThreadingEnabled) {
     GTEST_SKIP() << "Documents have no locks without threading";
   }
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="filter"><feImage id="image" href="external.svg"/></filter></defs>
     <rect width="1" height="1" filter="url(#filter)"/>
@@ -2365,6 +2586,7 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageUsesTheRevisionObservedAtLookupAndD
 }
 
 TEST_F(RendererDriverTest, PreparedSvgFeImageReusesDistinctOccurrenceViewports) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument referenced = makeDocument(R"svg(<rect id="source" width="100%" height="100%"/>)svg");
   referenced.svgElement().removeAttribute("width");
   referenced.svgElement().removeAttribute("height");
@@ -2419,6 +2641,7 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageReusesDistinctOccurrenceViewports) 
 }
 
 TEST_F(RendererDriverTest, PreparedSvgFeImageCacheDeclinesMutableNestedDocument) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="filter"><feImage id="image" href="outer.svg"/></filter></defs>
     <rect width="1" height="1" filter="url(#filter)"/>
@@ -2462,6 +2685,7 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageCacheDeclinesMutableNestedDocument)
 }
 
 TEST_F(RendererDriverTest, PreparedSvgFeImageCacheDeclinesCachedNestedFeImage) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="filter"><feImage id="outer-image" href="outer.svg"/></filter></defs>
     <rect width="1" height="1" filter="url(#filter)"/>
@@ -2514,6 +2738,7 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageCacheDeclinesCachedNestedFeImage) {
 }
 
 TEST_F(RendererDriverTest, CancelledNestedDrawDoesNotPublishPreparedFeImageCacheEntries) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <rect id="inner" width="1" height="1" fill="red"/>
@@ -2617,6 +2842,7 @@ TEST(RendererFilterPreparationBudgetTest, PreparedImageCacheEvictsUnderPressureA
 }
 
 TEST_F(RendererDriverTest, LargeFeImageFragmentScalesRasterToFitPreparationBudget) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="filter" filterUnits="userSpaceOnUse" x="0" y="0" width="2048" height="2048">
@@ -2669,6 +2895,7 @@ TEST_F(RendererDriverTest, LargeFeImageFragmentScalesRasterToFitPreparationBudge
 }
 
 TEST_F(RendererDriverTest, LargeFeImageExternalSvgScalesRasterToFitPreparationBudget) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="filter" filterUnits="userSpaceOnUse" x="0" y="0" width="2048" height="2048">
@@ -2716,6 +2943,7 @@ TEST_F(RendererDriverTest, LargeFeImageExternalSvgScalesRasterToFitPreparationBu
 }
 
 TEST_F(RendererDriverTest, MultipleLargeFeImagesSharePreparationBudgetWithoutStarvation) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="filter" filterUnits="userSpaceOnUse" x="0" y="0" width="2048" height="2048">
@@ -2773,6 +3001,7 @@ TEST_F(RendererDriverTest, MultipleLargeFeImagesSharePreparationBudgetWithoutSta
 }
 
 TEST_F(RendererDriverTest, DegenerateZeroSizeExternalSvgFeImageDoesNotPoisonFrameBudget) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="zero" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
@@ -2799,6 +3028,7 @@ TEST_F(RendererDriverTest, DegenerateZeroSizeExternalSvgFeImageDoesNotPoisonFram
 }
 
 TEST_F(RendererDriverTest, DrawEntityRangeConvertsCssFilterFunctionsToFilterGraph) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <rect x="10" y="20" width="40" height="10" fill="red" />
   )svg",
@@ -2939,6 +3169,7 @@ TEST_F(RendererDriverTest, DrawEntityRangeConvertsCssFilterFunctionsToFilterGrap
 }
 
 TEST_F(RendererDriverTest, DrawEntityRangeUsesResolvedFilterReferenceObjectBoundingBoxRegion) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <rect x="10" y="20" width="40" height="10" fill="red" />
   )svg",
@@ -3020,6 +3251,7 @@ TEST_F(RendererDriverTest, DrawEntityRangeUsesResolvedFilterReferenceObjectBound
 }
 
 TEST_F(RendererDriverTest, DrawPreservesDegenerateShapeObjectBoundingBoxForFilterPrimitives) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="offset" x="0" y="0" width="100" height="100"
@@ -3131,6 +3363,7 @@ TEST_F(RendererDriverTest, DrawUsesTextObjectBoundingBoxForClipPathUnits) {
 }
 
 TEST_F(RendererDriverTest, DrawUsesTextObjectBoundingBoxForFilterRegion) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
@@ -3367,6 +3600,7 @@ TEST_F(RendererDriverTest, TextSpansShareOneResolvedDashListPerStyle) {
 }
 
 TEST_F(RendererDriverTest, FilteredTextSpansBoundObjectBoxWorkPerRoot) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   constexpr int kSpanCount = 16;
   std::string body = R"svg(
@@ -3440,6 +3674,7 @@ TEST_F(RendererDriverTest, PatternFilledEffectSpansPreserveOuterTextPreparation)
 }
 
 TEST_F(RendererDriverTest, FilterSpaceCaptureRequiresDeviceIndependentSource) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   struct Scene {
     std::string_view child;
     bool eligible;
@@ -3471,6 +3706,7 @@ TEST_F(RendererDriverTest, FilterSpaceCaptureRequiresDeviceIndependentSource) {
 }
 
 TEST_F(RendererDriverTest, NestedFilterOnlyBlocksTheEnclosingFilterSpaceCapture) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
       <feGaussianBlur stdDeviation="2"/>
@@ -3488,6 +3724,7 @@ TEST_F(RendererDriverTest, NestedFilterOnlyBlocksTheEnclosingFilterSpaceCapture)
 }
 
 TEST_F(RendererDriverTest, DrawEntityRangePreservesReferencedFilterStages) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <rect x="10" y="20" width="40" height="10" fill="red" />
   )svg",
@@ -3626,6 +3863,7 @@ TEST(SubDocumentWarningsTest, BatchesDifferingOnlyInLineInfoAreBothHeld) {
 }
 
 TEST_F(RendererDriverTest, ComputeEntityRangeBoundsDistinguishesEmptyFromUnmodeledContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   std::string overLimitPrimitives;
   for (std::size_t i = 0; i < components::kMaximumFilterGraphNodes + 1; ++i) {
     overLimitPrimitives += "<feOffset/>";
@@ -3684,6 +3922,7 @@ TEST_F(RendererDriverTest, ComputeEntityRangeBoundsDistinguishesEmptyFromUnmodel
 }
 
 TEST_F(RendererDriverTest, FilterPrimitiveLimitRendersUnfilteredAndWarns) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const auto repeat = [](std::string_view item, std::size_t count) {
     std::string result;
     for (std::size_t i = 0; i < count; ++i) {
@@ -3892,6 +4131,831 @@ TEST_F(RendererDriverTest, DrawInterruptiblyAbortsMidPrepareBeforeDrawing) {
     EXPECT_EQ(siblingStyle->properties()->fill.get().value(),
               PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))));
   }
+}
+
+/// A comma-separated list of \p count color stops that alternate between white and black.
+std::string AlternatingGradientStops(int count) {
+  std::string stops;
+  for (int i = 0; i < count; ++i) {
+    stops += (i > 0) ? ", " : "";
+    stops += (i % 2 == 0) ? "white" : "black";
+  }
+  return stops;
+}
+
+TEST_F(RendererDriverTest, CssGradientMaskDrawsAGradientInsteadOfAnImage) {
+  SVGDocument document = makeDocument(
+      R"svg(<rect width="16" height="16" fill="green"
+                  style="mask-image: linear-gradient(to right, white, transparent)"/>)svg",
+      Vector2i(16, 16));
+
+  EXPECT_CALL(renderer, drawImage(_, _)).Times(0);
+  EXPECT_CALL(renderer, pushMaskCompositeLayer(_)).Times(0);
+  EXPECT_CALL(renderer, setPaint(_)).Times(testing::AnyNumber());
+  EXPECT_CALL(renderer, setPaint(testing::Field(
+                            "fill", &PaintParams::fill,
+                            testing::VariantWith<components::PaintResolvedReference>(testing::_))))
+      .WillOnce([](const PaintParams& paint) {
+        const EntityHandle server =
+            std::get<components::PaintResolvedReference>(paint.fill).reference.handle;
+        const auto* gradient = server.try_get<components::ComputedGradientComponent>();
+        ASSERT_NE(gradient, nullptr);
+        EXPECT_TRUE(gradient->initialized);
+        EXPECT_THAT(gradient->stops, testing::SizeIs(2));
+        EXPECT_TRUE(server.all_of<components::ComputedLinearGradientComponent>());
+      });
+
+  driver.draw(document);
+}
+
+TEST_F(RendererDriverTest, CssMaskGradientStopLimitFailsClosed) {
+  // Each layer costs its 256 stops and a constant for its draws, so the frame limit allows about
+  // 480 layers of the 640 here. One CSS rule holds at most 16384 component values, which leaves
+  // room for 21 such layers, so the elements and not the layers have to add up to the limit.
+  constexpr int kLayers = 16;
+  constexpr int kElements = 40;
+  std::string layers;
+  for (int i = 0; i < kLayers; ++i) {
+    layers += (i > 0) ? ", " : "";
+    layers += "linear-gradient(" + AlternatingGradientStops(256) + ")";
+  }
+  std::string body = "<style>rect { mask-image: " + layers + "; }</style>";
+  for (int i = 0; i < kElements; ++i) {
+    body += R"svg(<rect width="16" height="16" fill="green"/>)svg";
+  }
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+
+  RendererCssMaskWorkBudget budget;
+  ON_CALL(renderer, cssMaskWorkBudget()).WillByDefault(testing::Return(&budget));
+  int maskPushes = 0;
+  ON_CALL(renderer, pushMask(_, _)).WillByDefault([&](const std::optional<Box2d>&, MaskType) {
+    ++maskPushes;
+  });
+  int pathDraws = 0;
+  ON_CALL(renderer, drawPath(_, _)).WillByDefault([&](const PathShape&, const StrokeParams&) {
+    ++pathDraws;
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(renderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskWorkRejected);
+  EXPECT_TRUE(budget.gradientStopsExhausted);
+  // Elements over the limit are hidden without opening a mask.
+  EXPECT_GT(maskPushes, 0);
+  EXPECT_LT(maskPushes, kElements);
+  EXPECT_LE(maskPushes * kLayers * 256,
+            static_cast<int>(RendererCssMaskWorkBudget::kMaxGradientStopsPerFrame));
+  EXPECT_EQ(pathDraws, maskPushes);
+}
+
+TEST_F(RendererDriverTest, ValidMasksOverTheLayerOrStopLimitHideTheElement) {
+  std::string layers;
+  for (std::size_t i = 0; i <= kMaxMaskLayers; ++i) {
+    layers += (i > 0) ? ", " : "";
+    layers += "linear-gradient(white, white)";
+  }
+  const std::string stops = AlternatingGradientStops(static_cast<int>(kMaxCssGradientStops) + 1);
+
+  struct Case {
+    std::string name;
+    std::string mask;
+    int expectedDraws;
+  };
+  // An invalid value leaves the element without a mask, as CSS requires.
+  for (const Case& testCase :
+       {Case{"too many layers", "mask-image: " + layers, 0},
+        Case{"too many layers in the shorthand", "mask: " + layers, 0},
+        Case{"too many linear stops", "mask-image: linear-gradient(" + stops + ")", 0},
+        Case{"too many radial stops", "mask-image: radial-gradient(" + stops + ")", 0},
+        Case{"too many layers, one invalid", "mask-image: " + layers + ", 5px", 1}}) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = makeDocument(
+        "<rect width=\"16\" height=\"16\" fill=\"green\" style=\"" + testCase.mask + "\"/>",
+        Vector2i(16, 16));
+    ::testing::NiceMock<MockRendererInterface> mockRenderer;
+    EXPECT_CALL(mockRenderer, drawPath(_, _)).Times(testCase.expectedDraws);
+    RendererDriver caseDriver(mockRenderer);
+    caseDriver.draw(document);
+  }
+}
+
+TEST_F(RendererDriverTest, CssMaskLayersPollCancellationBetweenLayers) {
+  std::string layers;
+  for (int i = 0; i < 8; ++i) {
+    layers += (i > 0) ? ", " : "";
+    layers += "linear-gradient(to right, white, transparent)";
+  }
+  SVGDocument document =
+      makeDocument(R"svg(<rect width="16" height="16" fill="green" style="mask-image: )svg" +
+                       layers + R"svg("/>)svg",
+                   Vector2i(16, 16));
+
+  int layerDraws = 0;
+  ON_CALL(renderer, drawRect(_, _)).WillByDefault([&](const Box2d&, const StrokeParams&) {
+    ++layerDraws;
+  });
+  // The incomplete stack is cleared, so that it cannot reveal the element.
+  EXPECT_CALL(renderer, pushMaskCompositeLayer(MaskComposite::Intersect)).Times(1);
+
+  const bool completed =
+      driver.drawInterruptibly(document, RenderViewport{.size = Vector2d(16, 16)}, Transform2d(),
+                               [&layerDraws]() { return layerDraws >= 2; });
+  EXPECT_FALSE(completed);
+  EXPECT_EQ(layerDraws, 2);
+}
+
+TEST_F(RendererDriverTest, CssMaskWorkBudgetIsSharedAcrossIndependentTileDrivers) {
+  const std::string body =
+      R"svg(<rect width="16" height="16" fill="green" style="mask-image: linear-gradient()svg" +
+      AlternatingGradientStops(40) + R"svg()"/>)svg";
+  SVGDocument doc1 = makeDocument(body, Vector2i(16, 16));
+  SVGDocument doc2 = makeDocument(body, Vector2i(16, 16));
+
+  RendererCssMaskWorkBudget sharedBudget;
+  sharedBudget.remainingGradientStops = 79;  // Enough for one of the two gradients.
+  ::testing::NiceMock<tests::MockRendererInterface> tile1;
+  ::testing::NiceMock<tests::MockRendererInterface> tile2;
+  ON_CALL(tile1, cssMaskWorkBudget()).WillByDefault(::testing::Return(&sharedBudget));
+  ON_CALL(tile2, cssMaskWorkBudget()).WillByDefault(::testing::Return(&sharedBudget));
+  EXPECT_CALL(tile1, pushMask(_, _)).Times(1);
+  EXPECT_CALL(tile2, pushMask(_, _)).Times(0);
+
+  RendererDriver::SecurityStats stats1;
+  RendererDriver driver1(tile1, /*verbose=*/false, &stats1);
+  driver1.draw(doc1);
+  EXPECT_FALSE(stats1.cssMaskWorkRejected);
+  EXPECT_FALSE(sharedBudget.gradientStopsExhausted);
+
+  RendererDriver::SecurityStats stats2;
+  RendererDriver driver2(tile2, /*verbose=*/false, &stats2);
+  driver2.draw(doc2);
+  EXPECT_TRUE(stats2.cssMaskWorkRejected);
+  EXPECT_TRUE(sharedBudget.gradientStopsExhausted);
+}
+
+TEST_F(RendererDriverTest, SharedStylesheetMaskGradientsShareImmutablePayloadsAcrossInstances) {
+  std::string stops;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      stops += ", ";
+    }
+    stops += (i % 2 == 0) ? "white" : "black";
+  }
+  std::string layers;
+  for (int i = 0; i < 16; ++i) {
+    if (i > 0) {
+      layers += ", ";
+    }
+    layers += "linear-gradient(" + stops + ")";
+  }
+  std::string body = "<style>rect { mask-image: " + layers + "; }</style>";
+  for (int i = 0; i < 128; ++i) {
+    body += R"svg(<rect width="8" height="8" fill="green"/>)svg";
+  }
+  SVGDocument document = makeDocument(body, Vector2i(8, 8));
+
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  const void* sharedOwner = nullptr;
+  const void* sharedLayerVec = nullptr;
+  const CssLinearGradient* sharedLayer0 = nullptr;
+  int maskedRects = 0;
+  for (auto view = document.registry().view<components::RenderingInstanceComponent>();
+       auto entity : view) {
+    const auto& instance = view.get<components::RenderingInstanceComponent>(entity);
+    if (!instance.mask.has_value() || instance.mask->layers().empty()) {
+      continue;
+    }
+    ASSERT_NE(instance.mask->computedStyleOwner, nullptr);
+    ASSERT_NE(instance.mask->sharedLayers, nullptr);
+    const auto* lin = std::get_if<const CssLinearGradient*>(&instance.mask->layers()[0].cssImage);
+    ASSERT_NE(lin, nullptr);
+    ASSERT_NE(*lin, nullptr);
+    if (sharedOwner == nullptr) {
+      sharedOwner = instance.mask->computedStyleOwner.get();
+      sharedLayerVec = instance.mask->sharedLayers.get();
+      sharedLayer0 = *lin;
+    } else {
+      EXPECT_EQ(instance.mask->computedStyleOwner.get(), sharedOwner);
+      EXPECT_EQ(instance.mask->sharedLayers.get(), sharedLayerVec);
+      EXPECT_EQ(*lin, sharedLayer0);
+    }
+    ++maskedRects;
+  }
+  EXPECT_EQ(maskedRects, 128);
+  const auto* layerBudget =
+      document.registry().ctx().find<components::ResolvedMaskLayerResourceBudget>();
+  ASSERT_NE(layerBudget, nullptr);
+  EXPECT_FALSE(layerBudget->rejected());
+  EXPECT_EQ(layerBudget->allocatedLayers(), 16u);
+}
+
+TEST_F(RendererDriverTest, MaskLayerBudgetDoesNotAccumulateOverRetainedUpdates) {
+  SVGDocument document = makeDocument(R"svg(
+    <rect id="masked" width="8" height="8" fill="green"
+          style="mask-image: linear-gradient(white, transparent),
+                             linear-gradient(to right, white, transparent)"/>
+    <rect id="edited" width="4" height="4" fill="blue"/>
+  )svg",
+                                      Vector2i(8, 8));
+  Registry& registry = document.registry();
+  registry.ctx().emplace<components::ResolvedMaskLayerResourceBudget>().setLimitForTesting(2u);
+
+  ParseWarningSink warnings;
+  components::RenderingContext context(registry);
+  context.instantiateRenderTree(false, warnings);
+  const auto& counters = registry.ctx().get<components::RenderTreeState>().counters;
+  const auto retainedUpdates = counters.retainedUpdates;
+
+  for (const char* opacity : {"0.5", "0.25", "0.75"}) {
+    SCOPED_TRACE(testing::Message() << "opacity=" << opacity);
+    document.querySelector("#edited")->setAttribute("opacity", opacity);
+    context.instantiateRenderTree(false, warnings);
+
+    const auto* instance = document.querySelector("#masked")
+                               ->entityHandle()
+                               .try_get<components::RenderingInstanceComponent>();
+    ASSERT_NE(instance, nullptr);
+    ASSERT_TRUE(instance->mask.has_value());
+    EXPECT_EQ(instance->mask->layers().size(), 2u);
+    EXPECT_FALSE(registry.ctx().get<components::ResolvedMaskLayerResourceBudget>().rejected());
+  }
+  EXPECT_GT(counters.retainedUpdates, retainedUpdates);
+}
+
+TEST_F(RendererDriverTest, UniqueInlineMaskLayersExceedingBudgetFailClosed) {
+  std::string body;
+  for (int i = 0; i < 8; ++i) {
+    std::string layers;
+    for (int l = 0; l < 8; ++l) {
+      if (l > 0) {
+        layers += ", ";
+      }
+      layers += "linear-gradient(" + std::to_string(i * 8 + l) + "deg, white, transparent)";
+    }
+    body += R"svg(<rect width="8" height="8" fill="green" style="mask-image: )svg" + layers +
+            R"svg("/>)svg";
+  }
+  SVGDocument document = makeDocument(body, Vector2i(8, 8));
+  auto& layerBudget =
+      document.registry().ctx().emplace<components::ResolvedMaskLayerResourceBudget>();
+  layerBudget.setLimitForTesting(32u);
+
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  EXPECT_TRUE(layerBudget.rejected());
+  EXPECT_EQ(layerBudget.allocatedLayers(), 32u);
+
+  int admittedRects = 0;
+  int failClosedRects = 0;
+  for (auto view = document.registry().view<components::RenderingInstanceComponent>();
+       auto entity : view) {
+    const auto& instance = view.get<components::RenderingInstanceComponent>(entity);
+    if (!instance.mask.has_value()) {
+      continue;
+    }
+    const auto layers = instance.mask->layers();
+    if (layers.size() == 8u) {
+      ++admittedRects;
+    } else {
+      ASSERT_EQ(layers.size(), 1u);
+      EXPECT_TRUE(layers[0].isNone);
+      EXPECT_EQ(instance.mask->sharedLayers, components::ResolvedMask::RejectedEmptyMaskLayers());
+      ++failClosedRects;
+    }
+  }
+  EXPECT_EQ(admittedRects, 4);
+  EXPECT_EQ(failClosedRects, 4);
+}
+
+TEST_F(RendererDriverTest, MultiMaskUrlFanoutStopsImmediatelyAfterShadowBudgetRejection) {
+  // Build a 6-level <use> fan-out (~127 entities per mask) so InstantiateMainShadowTrees stays
+  // well within budget while PopulateOffscreenPaintTrees crosses the 16,384-entity limit midway
+  // through extraMaskBranches() and short-circuits immediately.
+  std::string body = "<defs>";
+  for (int level = 0; level < 6; ++level) {
+    body += "<g id=\"dag" + std::to_string(level) + "\"><use href=\"#dag" +
+            std::to_string(level + 1) + "\"/><use href=\"#dag" + std::to_string(level + 1) +
+            "\"/></g>";
+  }
+  body += R"svg(<rect id="dag6" width="4" height="4" fill="white"/>)svg";
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    body += "<mask id=\"m" + std::to_string(i) + "\"><use href=\"#dag0\"/></mask>";
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m" + std::to_string(i) + ")";
+  }
+  body += "</defs><style>rect.target { mask-image: " + maskList + "; }</style>";
+  for (int i = 0; i < 64; ++i) {
+    body += R"svg(<rect class="target" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  const auto* budget = document.registry().ctx().find<components::ShadowTreeResourceBudget>();
+  ASSERT_NE(budget, nullptr);
+  EXPECT_TRUE(budget->rejected());
+  EXPECT_GT(budget->generatedEntities(), 0u);
+  EXPECT_LE(budget->generatedEntities(),
+            components::ShadowTreeResourceBudget::kMaximumGeneratedEntities);
+  // Only the first rejection adds a warning, not each remaining mask URL and host.
+  EXPECT_LE(warnings.warnings().size(), 2u);
+}
+
+TEST_F(RendererDriverTest, SharedMultiUrlMaskRuleSharesExtraOffscreenMaskBranches) {
+  std::string body = "<defs>";
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    body += "<mask id=\"m" + std::to_string(i) +
+            R"svg("><rect width="8" height="8" fill="white"/></mask>)svg";
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m" + std::to_string(i) + ")";
+  }
+  body += "</defs><style>rect.masked { mask-image: " + maskList + "; }</style>";
+  for (int i = 0; i < 128; ++i) {
+    body += R"svg(<rect class="masked" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  const void* sharedExtraPtr = nullptr;
+  int hostsWithExtras = 0;
+  for (auto view = document.registry().view<components::OffscreenShadowTreeComponent>();
+       auto entity : view) {
+    const auto& offscreen = view.get<components::OffscreenShadowTreeComponent>(entity);
+    if (offscreen.extraMaskBranches().empty()) {
+      continue;
+    }
+    EXPECT_EQ(offscreen.extraMaskBranches().size(), 63u);
+    ASSERT_NE(offscreen.sharedExtraMaskBranches(), nullptr);
+    if (sharedExtraPtr == nullptr) {
+      sharedExtraPtr = offscreen.sharedExtraMaskBranches().get();
+    } else {
+      EXPECT_EQ(offscreen.sharedExtraMaskBranches().get(), sharedExtraPtr);
+    }
+    ++hostsWithExtras;
+  }
+  EXPECT_EQ(hostsWithExtras, 128);
+}
+
+TEST_F(RendererDriverTest, MultiLayerMaskReplayBudgetStopsRepeatedMaskAmplification) {
+  // 256 hosts x 64 repeated url(#m) layers x 63 shapes inside #m = 1,048,576 mask replays if
+  // unbounded. The per-frame mask replay budget must cap replay work and fail closed cleanly.
+  std::string maskShapes;
+  for (int i = 0; i < 63; ++i) {
+    maskShapes += R"svg(<rect width="4" height="4" fill="white"/>)svg";
+  }
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m)";
+  }
+  std::string body = "<defs><mask id=\"m\">" + maskShapes +
+                     "</mask></defs><style>rect.host { mask-image: " + maskList + "; }</style>";
+  for (int i = 0; i < 64; ++i) {
+    body += R"svg(<rect class="host" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  RendererCssMaskWorkBudget budget;
+  ::testing::NiceMock<MockRendererInterface> mockRenderer;
+  ON_CALL(mockRenderer, cssMaskWorkBudget()).WillByDefault(testing::Return(&budget));
+
+  int maskCompositeLayerPushes = 0;
+  ON_CALL(mockRenderer, pushMaskCompositeLayer(_)).WillByDefault([&](MaskComposite) {
+    ++maskCompositeLayerPushes;
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskWorkRejected);
+  EXPECT_TRUE(budget.maskReplayExhausted);
+  // 64 * 64 = 4,096 potential mask composite pushes; 64K replay budget (~64 instances/layer)
+  // caps this around ~1,024 pushes instead of running all 4,096.
+  EXPECT_LT(maskCompositeLayerPushes, 1200);
+}
+
+/// Elements that share mask content must not each list or search every instance of the document to
+/// find it.
+TEST_F(RendererDriverTest, LookupsOfSharedMaskContentGrowLinearly) {
+  const auto visitedInstances = [&](std::string_view maskImage, int elements) {
+    std::string body = R"svg(<defs>
+        <mask id="a"><rect width="8" height="8" fill="white"/></mask>
+        <mask id="b"><rect width="4" height="8" fill="white"/></mask>
+      </defs>
+      <rect id="host" width="8" height="8" fill="green" style="mask-image: )svg";
+    body += std::string(maskImage) + "\"/>";
+    for (int i = 1; i < elements; ++i) {
+      body += R"svg(<use href="#host"/>)svg";
+    }
+    SVGDocument document = makeDocument(body, Vector2i(16, 16));
+    RendererCssMaskWorkBudget budget;
+    ::testing::NiceMock<MockRendererInterface> mockRenderer;
+    ON_CALL(mockRenderer, cssMaskWorkBudget()).WillByDefault(testing::Return(&budget));
+    RendererDriver::SecurityStats stats;
+    RendererDriver countingDriver(mockRenderer, /*verbose=*/false, &stats);
+    countingDriver.draw(document);
+    EXPECT_FALSE(stats.cssMaskWorkRejected);
+    return stats.maskContentInstancesVisited;
+  };
+
+  for (const std::string_view maskImage : {"url(#a)", "url(#a), url(#b)"}) {
+    SCOPED_TRACE(maskImage);
+    const std::size_t few = visitedInstances(maskImage, 32);
+    const std::size_t many = visitedInstances(maskImage, 128);
+    EXPECT_GT(few, 0u);
+    // Four times the elements have about four times the instances and four times the lookups.
+    EXPECT_LE(many, 4u * few);
+  }
+}
+
+TEST_F(RendererDriverTest, MultiLayerMaskReplayBudgetChargesMaskSubtreeTextWork) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // One <text> entity with 4,096 characters inside #m repeated across 64 mask layers would cost
+  // only 64 entity replays without text-work accounting, yet amplify 262,144 glyphs/characters.
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m)";
+  }
+  const std::string textPayload(4096, 'A');
+  const std::string body =
+      "<defs><mask id=\"m\"><text x=\"0\" y=\"10\" fill=\"white\">" + textPayload +
+      "</text></mask></defs><rect width=\"16\" height=\"16\" fill=\"green\" style=\"mask-image: " +
+      maskList + "\"/>";
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  RendererCssMaskWorkBudget budget;
+  ::testing::NiceMock<MockRendererInterface> mockRenderer;
+  ON_CALL(mockRenderer, cssMaskWorkBudget()).WillByDefault(testing::Return(&budget));
+
+  int maskCompositeLayerPushes = 0;
+  ON_CALL(mockRenderer, pushMaskCompositeLayer(_)).WillByDefault([&](MaskComposite) {
+    ++maskCompositeLayerPushes;
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskWorkRejected);
+  EXPECT_TRUE(budget.maskReplayExhausted);
+  // 65,536 replay budget / ~4,098 units per layer caps replay around 15-16 layers instead of 64.
+  EXPECT_LT(maskCompositeLayerPushes, 20);
+}
+
+TEST_F(RendererDriverTest, MultiLayerMaskReplayBudgetChargesMaskSubtreeFilterWork) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  // A single filtered child inside #m with 16 large 4,096-double convolution kernels (~512 KiB
+  // per layer) repeated across 64 mask layers must charge replay work and fail closed early.
+  std::string kernelValues;
+  kernelValues.reserve(4096 * 2);
+  for (int i = 0; i < 4096; ++i) {
+    if (i > 0) {
+      kernelValues += ' ';
+    }
+    kernelValues += (i == 0) ? '1' : '0';
+  }
+  std::string primitives;
+  for (int i = 0; i < 16; ++i) {
+    primitives += "<feConvolveMatrix order=\"64 64\" kernelMatrix=\"" + kernelValues + "\"/>";
+  }
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m)";
+  }
+  for (const std::string_view filterAttr : {"url(#f)", "url(#f) blur(0px)"}) {
+    SCOPED_TRACE(filterAttr);
+    const std::string body =
+        "<defs><filter id=\"f\">" + primitives +
+        "</filter><mask id=\"m\"><rect width=\"8\" height=\"8\" fill=\"white\" filter=\"" +
+        std::string(filterAttr) +
+        "\"/></mask></defs><rect width=\"16\" height=\"16\" fill=\"green\" style=\"mask-image: " +
+        maskList + "\"/>";
+
+    SVGDocument document = makeDocument(body, Vector2i(16, 16));
+    RendererCssMaskWorkBudget budget;
+    ::testing::NiceMock<MockRendererInterface> mockRenderer;
+    ON_CALL(mockRenderer, cssMaskWorkBudget()).WillByDefault(testing::Return(&budget));
+
+    int maskCompositeLayerPushes = 0;
+    ON_CALL(mockRenderer, pushMaskCompositeLayer(_)).WillByDefault([&](MaskComposite) {
+      ++maskCompositeLayerPushes;
+    });
+
+    RendererDriver::SecurityStats stats;
+    RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+    boundedDriver.draw(document);
+
+    EXPECT_TRUE(stats.cssMaskWorkRejected);
+    EXPECT_TRUE(budget.maskReplayExhausted);
+    // 512 KiB / 256 = 2,048 units per layer; 65,536 cap stops replay around ~31 layers instead of
+    // 64.
+    EXPECT_LT(maskCompositeLayerPushes, 40);
+  }
+}
+
+TEST_F(RendererDriverTest, MaskBranchResolutionBudgetExhaustionFailsClosed) {
+  std::string body = "<defs>";
+  for (int i = 0; i < 6; ++i) {
+    body += "<mask id=\"m" + std::to_string(i) + "\"/>";
+  }
+  body += "</defs>";
+  // Repeated identical hrefs in one declaration must deduplicate before charging resolutions.
+  // With cap 2 across 3 distinct styles, whichever rect is visited third must fail closed rather
+  // than discarding its mask.
+  body += R"svg(<rect id="r0" style="mask-image: url(#m0), url(#m0), url(#m0)" )svg"
+          R"svg(width="8" height="8" fill="red"/>)svg";
+  body += R"svg(<rect id="r1" style="mask-image: url(#m1)" width="8" height="8" fill="red"/>)svg";
+  body += R"svg(<rect id="r2" style="mask-image: url(#m2)" width="8" height="8" fill="red"/>)svg";
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  auto& branchBudget =
+      document.registry().ctx().emplace<components::MaskShadowBranchResourceBudget>();
+  branchBudget.setMaxMaskResolutionsForTesting(2u);
+
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  EXPECT_TRUE(branchBudget.rejected());
+  EXPECT_EQ(branchBudget.maskResolutions(), 2u);
+
+  int admittedCount = 0;
+  int rejectedCount = 0;
+  for (const char* selector : {"#r0", "#r1", "#r2"}) {
+    const auto elem = document.querySelector(selector);
+    ASSERT_TRUE(elem.has_value());
+    const auto* instance = elem->entityHandle().try_get<components::RenderingInstanceComponent>();
+    ASSERT_NE(instance, nullptr);
+    ASSERT_TRUE(instance->mask.has_value());
+    EXPECT_TRUE(instance->mask->valid());
+    if (instance->mask->sharedLayers == components::ResolvedMask::RejectedEmptyMaskLayers()) {
+      ++rejectedCount;
+    } else {
+      ++admittedCount;
+    }
+  }
+  EXPECT_EQ(admittedCount, 2);
+  EXPECT_EQ(rejectedCount, 1);
+}
+
+TEST_F(RendererDriverTest, MaskExtraBranchRefsBudgetExhaustionFailsClosed) {
+  std::string body = "<defs>";
+  for (int i = 0; i < 4; ++i) {
+    body += "<mask id=\"m" + std::to_string(i) +
+            R"svg("><rect width="8" height="8" fill="white"/></mask>)svg";
+  }
+  body += "</defs>";
+  body += R"svg(<rect id="victim" style="mask-image: url(#m0), url(#m1), url(#m2), url(#m3)" )svg"
+          R"svg(width="8" height="8" fill="red"/>)svg";
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  auto& branchBudget =
+      document.registry().ctx().emplace<components::MaskShadowBranchResourceBudget>();
+  branchBudget.setMaxExtraBranchRefsForTesting(1u);
+
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  EXPECT_TRUE(branchBudget.rejected());
+  const auto victim = document.querySelector("#victim");
+  ASSERT_TRUE(victim.has_value());
+  const auto* instance = victim->entityHandle().try_get<components::RenderingInstanceComponent>();
+  ASSERT_NE(instance, nullptr);
+  ASSERT_TRUE(instance->mask.has_value());
+  EXPECT_TRUE(instance->mask->valid());
+  EXPECT_EQ(instance->mask->sharedLayers, components::ResolvedMask::RejectedEmptyMaskLayers());
+}
+
+TEST_F(RendererDriverTest, MultiLayerMaskInlineSvgImageSubdocumentChargesReplayBudget) {
+  // Build an inline SVG <image> containing 200 child <rect> elements inside #m. The host mask
+  // subtree itself has only 2 instances, so 16 hosts x 64 layers would only charge 2,048 host
+  // instances unless traverseSubDocument charges the child registry's entities too.
+  std::string childSvg =
+      "%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%208%208%22%3E";
+  for (int i = 0; i < 200; ++i) {
+    childSvg += "%3Crect%20width=%224%22%20height=%224%22%20fill=%22white%22/%3E";
+  }
+  childSvg += "%3C/svg%3E";
+
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m)";
+  }
+  std::string body =
+      "<defs><mask id=\"m\"><image width=\"8\" height=\"8\" href=\"data:image/svg+xml," + childSvg +
+      "\"/></mask></defs><style>rect.host { mask-image: " + maskList + "; }</style>";
+  for (int i = 0; i < 16; ++i) {
+    body += R"svg(<rect class="host" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  RendererCssMaskWorkBudget budget;
+  ::testing::NiceMock<MockRendererInterface> mockRenderer;
+  ON_CALL(mockRenderer, cssMaskWorkBudget()).WillByDefault(testing::Return(&budget));
+
+  int maskCompositeLayerPushes = 0;
+  ON_CALL(mockRenderer, pushMaskCompositeLayer(_)).WillByDefault([&](MaskComposite) {
+    ++maskCompositeLayerPushes;
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskWorkRejected);
+  EXPECT_TRUE(budget.maskReplayExhausted);
+  // 16 * 64 = 1,024 potential layers; ~203 instances/layer hits the 64K budget around ~323 layers.
+  EXPECT_LT(maskCompositeLayerPushes, 400);
+}
+
+TEST_F(RendererDriverTest, ScaleInvariantBoundsCssGradientMaskIsConservativeUnknown) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <mask id="m"><rect width="20" height="20" fill="white"/></mask>
+    </defs>
+    <rect id="grad" x="10" y="10" width="20" height="20" fill="red"
+          style="mask-image: linear-gradient(white, white)"/>
+    <rect id="multi" x="10" y="10" width="20" height="20" fill="blue"
+          style="mask-image: url(#m), linear-gradient(white, white)"/>
+  )svg",
+                                      Vector2i(64, 64));
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  for (const char* selector : {"#grad", "#multi"}) {
+    const auto elem = document.querySelector(selector);
+    ASSERT_TRUE(elem.has_value());
+    const Entity entity = elem->entityHandle().entity();
+    bool unknown = false;
+    const std::optional<Box2d> bounds = RendererDriver::ComputeScaleInvariantRangeBounds(
+        document.registry(), entity, entity, unknown);
+    EXPECT_TRUE(unknown) << selector;
+    EXPECT_FALSE(bounds.has_value()) << selector;
+  }
+}
+
+TEST_F(RendererDriverTest, MultiLayerMaskCompositeBudgetStopsRepeatedNoneSubtractLayers) {
+  // 64 hosts x (1 url(#m) + 63 none layers under subtract) = 4,096 potential mask composite
+  // passes. Once the per-frame composite ceiling latches, all remaining layers and subsequent
+  // elements must fail closed immediately without pushing more composite layers.
+  std::string maskList = "url(#m)";
+  for (int i = 1; i < 64; ++i) {
+    maskList += ", none";
+  }
+  std::string body =
+      R"svg(<defs><mask id="m"><rect width="4" height="4" fill="white"/></mask></defs>)svg";
+  body += "<style>rect.host { mask-image: " + maskList + "; mask-composite: subtract; }</style>";
+  for (int i = 0; i < 64; ++i) {
+    body += R"svg(<rect class="host" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  RendererCssMaskWorkBudget budget;
+  ::testing::NiceMock<MockRendererInterface> mockRenderer;
+  ON_CALL(mockRenderer, cssMaskWorkBudget()).WillByDefault(testing::Return(&budget));
+
+  int maskCompositeLayerPushes = 0;
+  ON_CALL(mockRenderer, pushMaskCompositeLayer(_)).WillByDefault([&](MaskComposite) {
+    ++maskCompositeLayerPushes;
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskWorkRejected);
+  EXPECT_TRUE(budget.maskCompositeExhausted);
+  // At most kMaxMaskCompositePassesPerFrame admitted layers plus 1 fail-closed clear on the element
+  // that tripped the ceiling; all subsequent elements push zero composite layers.
+  EXPECT_LE(maskCompositeLayerPushes,
+            static_cast<int>(RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame) + 1);
+}
+
+TEST_F(RendererDriverTest, BackendMaskCompositeRejectionStopsRemainingCompositePasses) {
+  std::string maskList = "url(#m)";
+  for (int i = 1; i < 16; ++i) {
+    maskList += ", none";
+  }
+  std::string body =
+      R"svg(<defs><mask id="m"><rect width="4" height="4" fill="white"/></mask></defs>)svg";
+  body += "<style>rect.host { mask-image: " + maskList + "; mask-composite: intersect; }</style>";
+  for (int i = 0; i < 16; ++i) {
+    body += R"svg(<rect class="host" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  RendererCssMaskWorkBudget budget;
+  ::testing::NiceMock<MockRendererInterface> mockRenderer;
+  ON_CALL(mockRenderer, cssMaskWorkBudget()).WillByDefault(testing::Return(&budget));
+
+  int maskCompositeLayerPushes = 0;
+  ON_CALL(mockRenderer, pushMaskCompositeLayer(_)).WillByDefault([&](MaskComposite) {
+    ++maskCompositeLayerPushes;
+    if (maskCompositeLayerPushes >= 3) {
+      budget.rejectMaskComposites();
+    }
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskWorkRejected);
+  EXPECT_TRUE(budget.maskCompositeExhausted);
+  // 3 pushes up to rejection plus 1 fail-closed clear on the tripping element; all remaining
+  // layers and subsequent elements push zero composite layers.
+  EXPECT_EQ(maskCompositeLayerPushes, 4);
+}
+
+/// A layer that reports a failure may have drawn a part of itself, so the driver clears the mask.
+TEST_F(RendererDriverTest, FailedFirstMaskLayerClearsTheMask) {
+  // The middle of this gradient is too far from the origin for the float coordinates of a draw.
+  SVGDocument document = makeDocument(
+      R"svg(<rect width="8" height="8" style="mask-image: linear-gradient(white 60%, transparent);
+                  mask-size: 1e25px 1e25px; mask-position: center"/>)svg",
+      Vector2i(16, 16));
+  EXPECT_CALL(renderer, pushMaskCompositeLayer(MaskComposite::Intersect)).Times(1);
+  driver.draw(document);
+}
+
+TEST_F(RendererDriverTest, CssMaskGradientExhaustionSkipsSubsequentMaskPassesAndDraws) {
+  // The first rect needs more gradient stops than the frame has left. Every later CSS-masked rect
+  // must then be hidden without opening a mask or a filter layer, although it would fit.
+  const std::string stops = AlternatingGradientStops(32);
+  std::string body = "<defs><filter id=\"noop\"><feOffset dx=\"0\" dy=\"0\"/></filter></defs>";
+  body += "<style>rect.big { mask-image: linear-gradient(" + stops +
+          "); } rect.small { mask-image: linear-gradient(white, transparent); }</style>";
+  body += R"svg(<rect class="big" width="16" height="16" fill="red"/>)svg";
+  for (int i = 0; i < 64; ++i) {
+    body += R"svg(<rect class="small" filter="url(#noop)" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  RendererCssMaskWorkBudget budget;
+  budget.remainingGradientStops = 31;
+  ::testing::NiceMock<MockRendererInterface> mockRenderer;
+  ON_CALL(mockRenderer, cssMaskWorkBudget()).WillByDefault(testing::Return(&budget));
+
+  int maskPushes = 0;
+  ON_CALL(mockRenderer, pushMask(_)).WillByDefault([&](const std::optional<Box2d>&) {
+    ++maskPushes;
+  });
+  ON_CALL(mockRenderer, pushMask(_, _)).WillByDefault([&](const std::optional<Box2d>&, MaskType) {
+    ++maskPushes;
+  });
+  ON_CALL(mockRenderer, pushMask(_, _, _)).WillByDefault(testing::InvokeWithoutArgs([&] {
+    ++maskPushes;
+  }));
+
+  int filterPushes = 0;
+  ON_CALL(mockRenderer, pushFilterLayer(_, _)).WillByDefault(testing::InvokeWithoutArgs([&] {
+    ++filterPushes;
+  }));
+
+  int pathDraws = 0;
+  ON_CALL(mockRenderer, drawPath(_, _)).WillByDefault([&](const PathShape&, const StrokeParams&) {
+    ++pathDraws;
+  });
+  int rectDraws = 0;
+  ON_CALL(mockRenderer, drawRect(_, _)).WillByDefault([&](const Box2d&, const StrokeParams&) {
+    ++rectDraws;
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskWorkRejected);
+  EXPECT_TRUE(budget.gradientStopsExhausted);
+  EXPECT_EQ(maskPushes, 0);
+  EXPECT_EQ(filterPushes, 0);
+  EXPECT_EQ(pathDraws, 0);
+  EXPECT_EQ(rectDraws, 0);
 }
 
 TEST_F(RendererDriverTest, FirstLineOpacityAppliesToDescendantTspanDuringDraw) {

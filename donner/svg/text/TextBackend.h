@@ -30,6 +30,14 @@ struct FontVMetrics {
   int capHeight = 0;
   /// Number of design units in one em, or zero when unavailable.
   int unitsPerEm = 0;
+  /// Ideographic-under baseline (`ideo`) from the font's `BASE` table, in design units.
+  std::optional<int> ideographicBaseline;
+  /// Central baseline derived from the font's `BASE` table, in design units.
+  std::optional<double> centralBaseline;
+  /// Hanging baseline (`hang`) from the font's `BASE` table, in design units.
+  std::optional<int> hangingBaseline;
+  /// Mathematical baseline (`math`) from the font's `BASE` table, in design units.
+  std::optional<int> mathematicalBaseline;
 };
 
 /**
@@ -90,8 +98,6 @@ public:
   /// Whether this backend may consume only fonts whose byte provenance is trusted.
   virtual bool requiresTrustedFontData() const { return false; }
 
-  // ── Font metrics ──────────────────────────────────────────────
-
   /// Vertical metrics (ascent, descent, lineGap) in font design units.
   virtual FontVMetrics fontVMetrics(FontHandle font) const = 0;
 
@@ -102,8 +108,6 @@ public:
   /// Scale factor: em units → pixels. Differs from scaleForPixelHeight when
   /// ascent−descent != unitsPerEm. This is the correct scale for CSS font-size.
   virtual float scaleForEmToPixels(FontHandle font, float pixelHeight) const = 0;
-
-  // ── Table-derived metrics ─────────────────────────────────────
 
   /// Underline position/thickness from the 'post' table, in font design units.
   /// Returns std::nullopt if the table is missing.
@@ -116,8 +120,6 @@ public:
   /// Sub/superscript Y offsets from the OS/2 table, in font design units.
   /// Returns std::nullopt if the table is missing.
   virtual std::optional<SubSuperMetrics> subSuperMetrics(FontHandle font) const = 0;
-
-  // ── Glyph operations ─────────────────────────────────────────
 
   /// Extract a glyph outline as a Path. Coordinates are in font units
   /// scaled by \p scale, with Y flipped for SVG's y-down convention.
@@ -152,8 +154,6 @@ public:
   /// Returns true if the font is bitmap-only (no vector outlines).
   virtual bool isBitmapOnly(FontHandle font) const = 0;
 
-  // ── Capability queries ────────────────────────────────────────
-
   /// Returns true if letter-spacing should be suppressed for this codepoint
   /// (cursive/connected scripts like Arabic). Simple backends return false.
   virtual bool isCursive(uint32_t codepoint) const = 0;
@@ -176,8 +176,6 @@ public:
   virtual uint32_t singleConcreteScript([[maybe_unused]] std::string_view text) const {
     return kNeutralScript;
   }
-
-  // ── Bitmap glyphs (optional) ──────────────────────────────────
 
   /// Bitmap glyph data from supported color-font strikes (sbix or CBDT/CBLC).
   struct BitmapGlyph {
@@ -238,8 +236,6 @@ public:
   virtual std::optional<BitmapGlyph> bitmapGlyph(FontHandle font, int glyphIndex,
                                                  float scale) const = 0;
 
-  // ── Shaping ───────────────────────────────────────────────────
-
   struct VariationRequest;
 
   /// A single shaped glyph with advance and cluster info.
@@ -253,14 +249,22 @@ public:
     double yOffset = 0;          ///< Vertical offset (GPOS mark positioning; 0 for simple).
     uint32_t cluster = 0;        ///< Byte offset into the shaped text range.
     float fontSizeScale = 1.0f;  ///< < 1.0 for synthesized small-caps glyphs.
+    /// In vertical mixed shaping, whether the UAX #50 `Tr` cluster of this glyph is sideways. False
+    /// when a vertical alternate keeps it upright. Unset, which also means sideways, when the
+    /// backend does not look for alternates.
+    std::optional<bool> verticalTrSideways;
 
     /// Prints every field, for debugging and test failure messages.
     friend std::ostream& operator<<(std::ostream& os, const ShapedGlyph& glyph) {
-      return os << "ShapedGlyph{glyphIndex=" << glyph.glyphIndex << ", xAdvance=" << glyph.xAdvance
-                << ", yAdvance=" << glyph.yAdvance << ", xKern=" << glyph.xKern
-                << ", yKern=" << glyph.yKern << ", xOffset=" << glyph.xOffset
-                << ", yOffset=" << glyph.yOffset << ", cluster=" << glyph.cluster
-                << ", fontSizeScale=" << glyph.fontSizeScale << "}";
+      os << "ShapedGlyph{glyphIndex=" << glyph.glyphIndex << ", xAdvance=" << glyph.xAdvance
+         << ", yAdvance=" << glyph.yAdvance << ", xKern=" << glyph.xKern
+         << ", yKern=" << glyph.yKern << ", xOffset=" << glyph.xOffset
+         << ", yOffset=" << glyph.yOffset << ", cluster=" << glyph.cluster
+         << ", fontSizeScale=" << glyph.fontSizeScale;
+      if (glyph.verticalTrSideways.has_value()) {
+        os << ", verticalTrSideways=" << (*glyph.verticalTrSideways ? "true" : "false");
+      }
+      return os << "}";
     }
   };
 
@@ -347,8 +351,11 @@ public:
     size_t byteLength = 0;  ///< Length of the context.
     /// Backend-defined shaping properties detected for the whole context.
     struct Detected {
-      bool valid = false;              ///< Whether the fields below have been filled.
-      bool vertical = false;           ///< Whether the context is shaped vertically.
+      bool valid = false;     ///< Whether the fields below have been filled.
+      bool vertical = false;  ///< Whether the context is shaped vertically.
+      /// Whether mixed vertical text has an ideograph, kana, emoji or another character from U+2E80
+      /// up that is upright in every font.
+      bool hasUprightIdeograph = false;
       uint32_t direction = 0;          ///< Backend direction value.
       uint32_t script = 0;             ///< Backend script value.
       const void* language = nullptr;  ///< Backend language value.
@@ -358,8 +365,25 @@ public:
 
     /// Analysis-only shaping suppresses optional substitutions to propose emergency boundaries.
     bool suppressOptionalSubstitutions = false;
+    /// Whether the text has a nonzero `letter-spacing`, which turns optional ligatures off between
+    /// spaced characters. Required ligatures (`rlig`), emoji of several characters, and cursive
+    /// text, which gets no spacing, are not affected.
+    bool suppressOptionalLigatures = false;
     /// Analysis-only rlig comparison for font-dependent lam-alef candidate groups.
     bool suppressRligForAnalysis = false;
+
+    /// Two adjacent characters of shaped text. The characters around them are not combining marks,
+    /// because letters join across marks.
+    struct ShapedPair {
+      static constexpr int kAnyGlyph = -1;  ///< Stands for a glyph of another face.
+
+      std::array<int, 2> glyphs{};  ///< Drawn glyph of each character, the left one first.
+      uint32_t before = 0;          ///< Character before the pair in logical order, or zero.
+      uint32_t after = 0;           ///< Character after the pair in logical order, or zero.
+    };
+    /// Limits the kerning of a pair to the glyphs that shaping chose in the text. A character that
+    /// was drawn with another glyph, such as a ligature or a small capital, is not kerned.
+    std::optional<ShapedPair> kernedPair;
 
     /// Shared admission for all primary/fallback calls while preparing contextual fragments.
     struct WorkBudget {
@@ -538,7 +562,10 @@ public:
                                float curSizePx, uint32_t prevCodepoint, uint32_t curCodepoint,
                                bool isVertical) const = 0;
 
-  /// Compute cross-span kerning with the resolved vertical orientation.
+  /// Compute cross-span kerning in the orientation of the pair's glyphs. Vertical layout passes
+  /// the orientation that shaping chose for both glyphs: \ref TextOrientation::Upright or
+  /// \ref TextOrientation::Sideways. \ref TextOrientation::Mixed decides by the current codepoint
+  /// alone, without the font's vertical alternates.
   virtual double crossSpanKern(FontHandle prevFont, float prevSizePx, FontHandle curFont,
                                float curSizePx, uint32_t prevCodepoint, uint32_t curCodepoint,
                                bool isVertical, TextOrientation textOrientation) const {

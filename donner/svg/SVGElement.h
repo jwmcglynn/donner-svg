@@ -42,6 +42,10 @@ class CapturedPresentation;
 
 }  // namespace donner::editor
 
+namespace donner::svg::source {
+class SourceView;
+}  // namespace donner::svg::source
+
 namespace donner::svg {
 
 class SVGDocument;
@@ -264,12 +268,15 @@ private:
  * @see \ref SVGDocument
  */
 class SVGElement {
+  friend class AttributeTokenList;
   friend class donner::editor::AsyncSVGDocument;
   friend class donner::editor::CapturedPresentation;
   friend class DomEvent;
   friend class DonnerController;
   friend class SVGUseElement;
   friend class SVGDocument;
+  friend class source::SourceView;
+  friend class SVGElementRef;
   friend std::optional<ParseDiagnostic> ApplyLoadedCommonAttribute(
       SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
       bool* consumedAsPresentationAttribute);
@@ -318,8 +325,8 @@ public:
    * Names follow the XML rules, so that the element can be written to a file. The DOM also accepts
    * some names that XML does not, such as `a=b`.
    *
-   * In a document that was parsed from source, the element also stays in the SVG namespace when it
-   * is inserted at a place where its prefix, or a name without a prefix, has another meaning. Its
+   * In a document that was parsed, the element also stays in the SVG namespace when it is inserted
+   * at a place where its prefix, or a name without a prefix, has another meaning. Its
    * \ref tagName then gets a prefix that means the SVG namespace there. If there is none, it gets
    * no prefix, and the element gets an `xmlns` attribute.
    *
@@ -355,6 +362,22 @@ public:
 
   /// Get the owning XML qualified tag name for this element.
   xml::XMLQualifiedName tagName() const;
+
+  /**
+   * Get the URI of the namespace that this element is in, or std::nullopt if it is in none. An
+   * element that Donner created is in the SVG namespace, also before it is inserted.
+   */
+  std::optional<RcString> namespaceUri() const;
+
+  /**
+   * Get the URI of the namespace that a prefix stands for at this element. For an element that is
+   * not in the document, this also uses the declarations of the root element of the document.
+   *
+   * @param prefix Prefix to look up. An empty prefix gives the default namespace.
+   * @return The URI, which is empty for a default namespace that `xmlns=""` turned off, or
+   * std::nullopt if nothing declares the prefix.
+   */
+  std::optional<RcString> lookupNamespaceUri(std::string_view prefix) const;
 
   /// Get the owning XML qualified tag name if this handle still has XML tree identity.
   std::optional<xml::XMLQualifiedName> tryTagName() const;
@@ -396,10 +419,7 @@ public:
 
   /// Get the underlying \ref donner::EntityHandle, for advanced use-cases that require direct
   /// access to the ECS.
-  EntityHandle entityHandle() const {
-    handle_.assertScopedEntityHandleAccessAllowed();
-    return unsafeEntityHandle();
-  }
+  EntityHandle entityHandle() const;
 
   /**
    * Run a callback with scoped read access to this element's document and resolved entity handle.
@@ -582,6 +602,14 @@ public:
   SmallVector<xml::XMLQualifiedNameRef, 10> attributes() const;
 
   /**
+   * Whether \ref setAttribute accepts a name. The prefix can be given separately or as part of the
+   * name, as in `xlink:href`.
+   *
+   * @param name Name of an attribute.
+   */
+  static bool IsValidAttributeName(const xml::XMLQualifiedNameRef& name);
+
+  /**
    * Set the value of a generic XML attribute, which may be either a presentation attribute or
    * custom user-provided attribute.
    *
@@ -609,6 +637,10 @@ public:
    *
    * If this is a presentation attribute, the presentation attribute's value will be removed
    * (internally by setting the value to 'initial').
+   *
+   * Without the declaration of its namespace, the root element is in no namespace, and neither are
+   * the elements that use its prefix. This is also true if the document was created without a
+   * source text and the declaration was added by \ref setAttribute.
    *
    * @param name Name of the attribute to remove.
    */
@@ -838,6 +870,18 @@ public:
    * elements there.
    */
   RcString textContent() const;
+
+  /// Size of the text directly inside an element. See \ref directTextSize.
+  struct TextSize {
+    std::size_t nodes = 0;  ///< Number of text nodes and CDATA sections.
+    std::size_t bytes = 0;  ///< Length of all of them.
+  };
+
+  /**
+   * Measure the text directly inside this element. Unlike \ref textContent, this includes text that
+   * the element does not use. \ref cloneNode copies all of it.
+   */
+  TextSize directTextSize() const;
 
   /**
    * Replace all children of this element with \p text, as the DOM's `textContent` does. This
@@ -1228,7 +1272,7 @@ protected:
                                  const std::vector<TransformFunction>& functions);
 
 private:
-  using PresentationAttributeStore = void (*)(const ElementAnchor&, DocumentWriteAccess&,
+  using PresentationAttributeStore = bool (*)(const ElementAnchor&, DocumentWriteAccess&,
                                               std::string_view, std::string_view);
   /// Which value a presentation attribute contributes to the cascade.
   enum class PresentationValue {

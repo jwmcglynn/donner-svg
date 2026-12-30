@@ -1,5 +1,7 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
+#include "donner/editor/DocumentSave.h"
 #include "donner/editor/tests/EditorShellTestFixture.h"
+#include "donner/editor/tests/HeldDocumentAccess.h"
 
 namespace donner::editor {
 
@@ -340,7 +342,7 @@ TEST(EditorShellTest, ReplayActionSelectCommitsDraftPenPath) {
 
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
   EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
-  EXPECT_NE(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+  EXPECT_NE(EditorShellTestAccess::App(shell).document().sourceText().find("<path"),
             std::string_view::npos);
 }
 
@@ -368,7 +370,7 @@ TEST(EditorShellTest, PenEscapeAfterToolSwitchDiscardsSingleAnchorDraft) {
   });
   EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
   ASSERT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell));
-  ASSERT_NE(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+  ASSERT_NE(EditorShellTestAccess::App(shell).document().sourceText().find("<path"),
             std::string_view::npos);
 
   DriveGlobalShortcut(shell, {ImGuiKey_V});
@@ -376,7 +378,7 @@ TEST(EditorShellTest, PenEscapeAfterToolSwitchDiscardsSingleAnchorDraft) {
   DriveGlobalShortcut(shell, {ImGuiKey_Escape});
 
   EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
-  EXPECT_EQ(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+  EXPECT_EQ(EditorShellTestAccess::App(shell).document().sourceText().find("<path"),
             std::string_view::npos);
 }
 
@@ -408,7 +410,7 @@ TEST(EditorShellTest, SwitchingAwayFromPenDiscardsSingleAnchorDraft) {
 
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
   EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
-  EXPECT_EQ(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+  EXPECT_EQ(EditorShellTestAccess::App(shell).document().sourceText().find("<path"),
             std::string_view::npos);
 }
 
@@ -549,7 +551,7 @@ TEST(EditorShellTest, ReplayActionCommitPenPathCommitsDraftPathInPlace) {
 
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsPen(shell));
   EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
-  EXPECT_NE(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+  EXPECT_NE(EditorShellTestAccess::App(shell).document().sourceText().find("<path"),
             std::string_view::npos);
 }
 
@@ -799,6 +801,440 @@ TEST(EditorShellTest, OpenSaveAndRevertUpdateDocumentAndSourceState) {
   EXPECT_NE(EditorShellTestAccess::Source(shell).getText().find("opened"), std::string::npos);
 }
 
+TEST(EditorShellTest, SaveWithMalformedDraftWritesVerbatimWithWarning) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  constexpr std::string_view kSource =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect id=\"r\" width=\"10\" "
+      "height=\"10\"/></svg>\n";
+  EditorShell shell(window, OptionsWithSource(kSource));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+
+  const std::string broken =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect id=\"r\" width=\"10\" "
+      "height=\"10\"/><broken></svg>\n";
+  source.setText(broken);
+  app.markDirty();
+  EditorShellTestAccess::SyncController(shell).handleTextEdits(app, source, /*deltaSeconds=*/1.0f);
+  (void)app.flushFrame();
+  ASSERT_TRUE(app.document().hasDrafts());
+
+  const std::filesystem::path savePath = TempPathForTest("malformed_draft.svg");
+  std::string error;
+  ASSERT_TRUE(EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error));
+  EXPECT_EQ(error, "Saved file with malformed SVG drafts as shown.");
+  EXPECT_EQ(app.fileWarning(), "Saved file with malformed SVG drafts as shown.");
+  EXPECT_FALSE(app.isDirty());
+  EXPECT_TRUE(app.document().hasDrafts());
+  EXPECT_EQ(ReadTextFile(savePath), broken);
+  EXPECT_EQ(app.document().paneText(), broken);
+}
+
+TEST(EditorShellTest, SaveWithLimitExceededSourceEditRefusesWithoutOverwriting) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  constexpr std::string_view kSource =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect id=\"r\" width=\"10\" height=\"10\"/></svg>";
+  EditorShell shell(window, OptionsWithSource(kSource));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+
+  const std::filesystem::path savePath = TempPathForTest("limit_refused.svg");
+  ASSERT_TRUE(SaveSourceToPath(savePath, kSource).ok());
+
+  const std::size_t maxBytes = app.document().sourceView().maximumSourceSize();
+  const std::string oversized(maxBytes + 64u, ' ');
+  const svg::source::SourceEditResult editResult = app.document().sourceView().applyEdit({
+      .start = 0,
+      .end = 0,
+      .replacement = oversized,
+      .expectedVersion = app.document().sourceVersion(),
+  });
+  ASSERT_TRUE(editResult.limitExceeded);
+  ASSERT_TRUE(app.document().hasLimitError());
+  app.markDirty();
+
+  std::string error;
+  EXPECT_FALSE(EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error));
+  EXPECT_FALSE(error.empty());
+  EXPECT_TRUE(app.isDirty());
+  EXPECT_EQ(ReadTextFile(savePath), kSource);
+}
+
+TEST(EditorShellTest, SavedFileHasTheTextOfThePaneAfterUndoWithTextOverALimit) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  constexpr std::string_view kSource =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect id=\"r\" width=\"10\" "
+      "height=\"10\"/></svg>\n";
+  EditorShell shell(window, OptionsWithSource(kSource));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  const std::optional<svg::SVGElement> rect = app.document().document().querySelector("#r");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  app.setSelection(*rect);
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
+  RunShellFrame(window, shell);
+
+  const std::string textBeforePaste = source.getText();
+
+  std::string tooDeep;
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "<g>";
+  }
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "</g>";
+  }
+  source.setCursorPosition(source.getCoordinatesAtByteOffset(source.getText().find("</svg>")));
+  source.insertText(tooDeep);
+  EditorShellTestAccess::SyncController(shell).handleTextEdits(app, source, /*deltaSeconds=*/0.0f);
+  RunShellFrame(window, shell);
+  ASSERT_TRUE(app.document().hasLimitError());
+
+  EditorShellTestAccess::RequestUndo(shell);
+  RunShellFrame(window, shell);
+  EXPECT_THAT(source.getText(), testing::Eq(textBeforePaste));
+  const std::filesystem::path savePath = TempPathForTest("undo_with_text_over_a_limit.svg");
+  std::string error;
+  const bool saved = EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error);
+
+  // A refused save says why. A save that succeeds, and so shows the document as saved, has written
+  // everything the pane shows.
+  if (saved) {
+    EXPECT_THAT(ReadTextFile(savePath), testing::Eq(source.getText()));
+  } else {
+    EXPECT_THAT(error, testing::Not(testing::IsEmpty()));
+    EXPECT_TRUE(app.isDirty());
+  }
+}
+
+namespace {
+
+constexpr std::string_view kTypingSvg =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+  <text id="first" x="10" y="30">First</text>
+  <rect id="r1" x="10" y="50" width="30" height="30" fill="red"/>
+  <text id="second" x="10" y="120">Second</text>
+</svg>)svg";
+
+/// Copy of \p text with \p inserted in front of the first \p needle.
+std::string InsertedBefore(std::string text, std::string_view needle, std::string_view inserted) {
+  const std::size_t offset = text.find(needle);
+  EXPECT_NE(offset, std::string::npos) << needle;
+  return offset == std::string::npos ? text : text.insert(offset, inserted);
+}
+
+/// Type \p text in front of the first \p needle of the source pane. It waits for a pause in typing
+/// when an earlier change was sent just before.
+void TypeBefore(EditorShell& shell, std::string_view needle, std::string_view text) {
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  const std::size_t offset = source.getText().find(needle);
+  ASSERT_NE(offset, std::string::npos) << needle;
+  source.setCursorPosition(source.getCoordinatesAtByteOffset(offset));
+  source.insertText(text);
+  EditorShellTestAccess::SyncController(shell).handleTextEdits(EditorShellTestAccess::App(shell),
+                                                               source, /*deltaSeconds=*/0.0f);
+}
+
+/// Let the pause in typing pass that sends waiting text to the document.
+void PauseTyping(EditorShell& shell) {
+  EditorShellTestAccess::SyncController(shell).handleTextEdits(EditorShellTestAccess::App(shell),
+                                                               EditorShellTestAccess::Source(shell),
+                                                               /*deltaSeconds=*/0.2f);
+}
+
+/// Apply queued canvas edits and show them in the source pane, without a render.
+void FinishCanvasEdit(EditorShell& shell, SelectTool& tool) {
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  (void)app.flushFrame();
+  EditorShellTestAccess::SyncController(shell).applyPendingWritebacks(
+      app, tool, EditorShellTestAccess::Source(shell));
+}
+
+/// Expect that the pane and the document's text for it are both \p expected.
+void ExpectPane(EditorShell& shell, std::string_view expected) {
+  EXPECT_THAT(EditorShellTestAccess::Source(shell).getText(), testing::Eq(expected));
+  EXPECT_THAT(EditorShellTestAccess::App(shell).document().paneText(), testing::Eq(expected));
+}
+
+}  // namespace
+
+TEST(EditorShellTest, SavedFileHasTextTypedDuringARenderBesideBrokenText) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kTypingSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  TypeBefore(shell, "<rect", "<x y");
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasDrafts());
+
+  tests::HeldDocumentAccess render(app.document().document());
+  render.letEnd();
+  TypeBefore(shell, "<rect", "z");
+  PauseTyping(shell);
+  render.release();
+
+  const std::string expected = InsertedBefore(std::string(kTypingSvg), "<rect", "<x yz");
+  const std::filesystem::path savePath = TempPathForTest("typed_during_a_render.svg");
+  std::string error;
+  ASSERT_TRUE(EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error)) << error;
+  EXPECT_THAT(ReadTextFile(savePath), testing::Eq(expected));
+  ExpectPane(shell, expected);
+  EXPECT_TRUE(app.document().hasDrafts());
+  EXPECT_FALSE(app.isDirty());
+}
+
+// The pane is longer than the document while it has broken text, so positions in the two differ.
+TEST(EditorShellTest, SelectionBehindBrokenTextHighlightsItsSource) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kTypingSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  TypeBefore(shell, "<rect", "<x y");
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasDrafts());
+  const std::optional<svg::SVGElement> second = app.document().document().querySelector("#second");
+  ASSERT_THAT(second, testing::Ne(std::nullopt));
+
+  app.setSelection(*second);
+  EXPECT_TRUE(EditorShellTestAccess::HighlightSelectionSourceIfNeeded(shell));
+
+  constexpr std::string_view kSecondMarkup = R"(<text id="second" x="10" y="120">Second</text>)";
+  EXPECT_THAT(EditorShellTestAccess::Source(shell).getSelectedText(), testing::Eq(kSecondMarkup));
+  const std::size_t start = EditorShellTestAccess::Source(shell).getText().find(kSecondMarkup);
+  EXPECT_THAT(EditorShellTestAccess::SourceHoverRangesForElements(shell, {*second}),
+              testing::ElementsAre(SourceByteRange{start, start + kSecondMarkup.size()}));
+}
+
+TEST(EditorShellTest, CaretInAStyleRuleBehindBrokenTextFindsItsElements) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <circle r="5"/>
+  <style>.a { fill: red }</style>
+  <rect id="r1" class="a" width="30" height="30"/>
+</svg>)svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const svg::SVGElement rect = app.document().document().querySelector("#r1").value();
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  const auto elementsAtCaret = [&shell, &source]() {
+    source.setCursorPosition(source.getCoordinatesAtByteOffset(source.getText().find("fill:")));
+    const std::optional<StyleFocus> focus = EditorShellTestAccess::StyleFocusAtSourceCursor(shell);
+    return focus ? focus->impactedElements : std::vector<svg::SVGElement>();
+  };
+  EXPECT_THAT(elementsAtCaret(), testing::ElementsAre(rect));
+
+  TypeBefore(shell, "/>", " broken");
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasDrafts());
+
+  EXPECT_THAT(elementsAtCaret(), testing::ElementsAre(rect));
+}
+
+TEST(EditorShellTest, SaveIsRefusedAfterDragsBetweenBrokenTextAndTextOverALimit) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kTypingSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::filesystem::path savePath = TempPathForTest("over_a_limit_after_drags.svg");
+  ASSERT_TRUE(SaveSourceToPath(savePath, kTypingSvg).ok());
+
+  std::string tooDeep;
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "<g>";
+  }
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "</g>";
+  }
+  TypeBefore(shell, "<text id=\"first\"", "<x y");
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasDrafts());
+  TypeBefore(shell, "</svg>", tooDeep);
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasLimitError());
+  SelectTool tool;
+  FinishCanvasEdit(shell, tool);
+  for (const double x : {20.0, 45.0}) {
+    tool.onMouseDown(app, Vector2d(x, 60.0), MouseModifiers{});
+    tool.onMouseMove(app, Vector2d(x + 25.0, 60.0), /*buttonHeld=*/true);
+    tool.onMouseUp(app, Vector2d(x + 25.0, 60.0));
+    FinishCanvasEdit(shell, tool);
+  }
+
+  std::string expected = InsertedBefore(std::string(kTypingSvg), "<text id=\"first\"", "<x y");
+  expected = InsertedBefore(expected, "</svg>", tooDeep);
+  expected = InsertedBefore(expected, "/>\n  <text id=\"second\"", " transform=\"translate(50)\"");
+  ExpectPane(shell, expected);
+
+  std::string error;
+  EXPECT_FALSE(EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error));
+  EXPECT_THAT(error, testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(ReadTextFile(savePath), testing::Eq(kTypingSvg));
+  EXPECT_TRUE(app.isDirty());
+  EXPECT_TRUE(app.document().hasLimitError());
+  ExpectPane(shell, expected);
+}
+
+// Two pieces of typed text are over a limit only together. A drag makes the document check them
+// again, which it has not done when the user saves.
+TEST(EditorShellTest, SaveIsRefusedAfterADragNextToTagsOverALimit) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><circle r="1"/><path/>)"
+      R"(<rect id="r1" x="10" y="50" width="30" height="30" fill="red"/></svg>)";
+  EditorShell shell(window, OptionsWithSource(kSource));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  app.document().document().xmlDocument().setSourceEditTreeLimits(/*maximumTreeNodes=*/4,
+                                                                  /*maximumTreeDepth=*/128);
+  const std::filesystem::path savePath = TempPathForTest("tags_over_a_limit.svg");
+  ASSERT_TRUE(SaveSourceToPath(savePath, kSource).ok());
+  TypeBefore(shell, "<circle", "<g>");
+  TypeBefore(shell, "<rect", "</g>");
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasLimitError());
+
+  SelectTool tool;
+  FinishCanvasEdit(shell, tool);
+  tool.onMouseDown(app, Vector2d(20.0, 60.0), MouseModifiers{});
+  tool.onMouseMove(app, Vector2d(45.0, 60.0), /*buttonHeld=*/true);
+  tool.onMouseUp(app, Vector2d(45.0, 60.0));
+  FinishCanvasEdit(shell, tool);
+
+  std::string expected = InsertedBefore(std::string(kSource), "<circle", "<g>");
+  expected = InsertedBefore(expected, "<rect", "</g>");
+  expected = InsertedBefore(expected, "/></svg>", " transform=\"translate(25)\"");
+  ExpectPane(shell, expected);
+  std::string error;
+  EXPECT_FALSE(EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error));
+  EXPECT_THAT(error, testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(ReadTextFile(savePath), testing::Eq(kSource));
+  EXPECT_TRUE(app.isDirty());
+  ExpectPane(shell, expected);
+}
+
+TEST(EditorShellTest, UndoOfTextToOutlinesOnBothSidesOfBrokenText) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kTypingSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  SelectTool tool;
+  const std::string broken = InsertedBefore(std::string(kTypingSvg), "<rect", "<x y");
+  TypeBefore(shell, "<rect", "<x y");
+  PauseTyping(shell);
+  FinishCanvasEdit(shell, tool);
+  ASSERT_TRUE(app.document().hasDrafts());
+  ExpectPane(shell, broken);
+
+  svg::SVGDocument& document = app.document().document();
+  svg::Renderer renderer;
+  renderer.draw(document);
+  const std::optional<svg::SVGElement> first = document.querySelector("#first");
+  const std::optional<svg::SVGElement> second = document.querySelector("#second");
+  ASSERT_THAT(first, testing::Ne(std::nullopt));
+  ASSERT_THAT(second, testing::Ne(std::nullopt));
+  app.setSelection({*first, *second});
+  EditorShellTestAccess::ConvertSelectedTextToOutlines(shell);
+  ASSERT_THAT(EditorShellTestAccess::LastConvertTextError(shell), testing::IsEmpty());
+  FinishCanvasEdit(shell, tool);
+  const std::string converted = EditorShellTestAccess::Source(shell).getText();
+  ExpectPane(shell, converted);
+  EXPECT_THAT(converted, testing::Not(testing::HasSubstr("<text")));
+  EXPECT_THAT(converted, testing::HasSubstr("id=\"first_outlines\""));
+  EXPECT_THAT(converted, testing::HasSubstr("id=\"second_outlines\""));
+  EXPECT_THAT(converted, testing::HasSubstr("<x y<rect id=\"r1\""));
+
+  app.undo();
+  FinishCanvasEdit(shell, tool);
+  ExpectPane(shell, broken);
+  EXPECT_TRUE(app.document().hasDrafts());
+  app.redo();
+  FinishCanvasEdit(shell, tool);
+  ExpectPane(shell, converted);
+  EXPECT_TRUE(app.document().hasDrafts());
+  app.undo();
+  FinishCanvasEdit(shell, tool);
+  ExpectPane(shell, broken);
+  app.undo();
+  FinishCanvasEdit(shell, tool);
+  ExpectPane(shell, kTypingSvg);
+  EXPECT_FALSE(app.document().hasDrafts());
+}
+
+TEST(EditorShellTest, CanvasPressSendsTextThatWaitsForAPause) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  // A click on an element, and the start of a drag of the selected element.
+  for (const bool dragSelected : {false, true}) {
+    SCOPED_TRACE(dragSelected ? "drag of the selected element" : "click");
+    EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+    ASSERT_TRUE(shell.valid());
+    EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
+    EditorApp& app = EditorShellTestAccess::App(shell);
+    TextEditor& source = EditorShellTestAccess::Source(shell);
+    if (dragSelected) {
+      const std::optional<svg::SVGElement> target =
+          app.document().document().querySelector("#target");
+      ASSERT_THAT(target, testing::Ne(std::nullopt));
+      app.setSelection(*target);
+      EditorShellTestAccess::RefreshSelectionBoundsCache(shell);
+    }
+    const std::string typed = InsertedBefore(source.getText(), "Donner", "ab");
+    TypeBefore(shell, "Donner", "a");
+    const std::string sent = source.getText();
+    TypeBefore(shell, "Donner", "b");
+    ASSERT_THAT(source.getText(), testing::Eq(typed));
+    ASSERT_THAT(app.document().paneText(), testing::Eq(sent));
+
+    const Vector2d point(30.0, 24.0);
+    EditorShellTestAccess::BufferPendingClick(shell, point);
+    RenderPaneMouseFrame(window, shell, point, /*mouseDown=*/dragSelected);
+
+    EXPECT_FALSE(EditorShellTestAccess::HasPendingClick(shell));
+    EXPECT_THAT(EditorShellTestAccess::SelectToolIsDragging(shell), testing::Eq(dragSelected));
+    EXPECT_THAT(app.selectedElement(),
+                testing::Optional(testing::Property("id", &svg::SVGElement::id,
+                                                    testing::Eq(RcString("target")))));
+    EXPECT_THAT(source.getText(), testing::Eq(typed));
+    EXPECT_THAT(app.document().paneText(), testing::Eq(typed));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(typed));
+    RenderPaneMouseFrame(window, shell, point, /*mouseDown=*/false);
+  }
+}
+
 /// Replace the first \p from in the source pane, as a user does.
 void ReplaceInSourcePane(EditorShell& shell, std::string_view from, std::string_view to) {
   TextEditor& pane = EditorShellTestAccess::Source(shell);
@@ -807,6 +1243,51 @@ void ReplaceInSourcePane(EditorShell& shell, std::string_view from, std::string_
   pane.setSelection(pane.getCoordinatesAtByteOffset(offset),
                     pane.getCoordinatesAtByteOffset(offset + from.size()));
   pane.insertText(to);
+}
+
+TEST(EditorShellTest, SavedFileHasBrokenTextInFrontOfADeletedPasteOverALimit) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kTypingSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string broken = InsertedBefore(std::string(kTypingSvg), "<text id=\"second\"", "<g>");
+  TypeBefore(shell, "<text id=\"second\"", "<g>");
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasDrafts());
+
+  std::string tooDeep;
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "<g>";
+  }
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "</g>";
+  }
+  TypeBefore(shell, "<text id=\"second\"", tooDeep);
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasLimitError());
+  ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, tooDeep, ""));
+
+  const std::filesystem::path savePath = TempPathForTest("deleted_paste_over_a_limit.svg");
+  std::string error;
+  ASSERT_TRUE(EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error)) << error;
+  EXPECT_THAT(error, testing::Eq("Saved file with malformed SVG drafts as shown."));
+  EXPECT_THAT(ReadTextFile(savePath), testing::Eq(broken));
+  ExpectPane(shell, broken);
+
+  SelectTool tool;
+  tool.onMouseDown(app, Vector2d(20.0, 60.0), MouseModifiers{});
+  tool.onMouseMove(app, Vector2d(45.0, 60.0), /*buttonHeld=*/true);
+  tool.onMouseUp(app, Vector2d(45.0, 60.0));
+  FinishCanvasEdit(shell, tool);
+
+  const std::string moved =
+      InsertedBefore(broken, "/>\n  <g><text id=\"second\"", " transform=\"translate(25)\"");
+  ExpectPane(shell, moved);
+  ASSERT_TRUE(EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error)) << error;
+  EXPECT_THAT(ReadTextFile(savePath), testing::Eq(moved));
 }
 
 /// Edit the opened file, whose text is \p source, and save it.
@@ -923,6 +1404,92 @@ TEST(EditorShellTest, Utf16FileKeepsItsEncodingThroughSaveReopenAndRevert) {
   }
 }
 
+TEST(EditorShellTest, RevertAfterASaveWithDraftsRestoresTheSavedTextAndItsDrafts) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  for (const bool inBrowser : {false, true}) {
+    SCOPED_TRACE(inBrowser ? "browser save" : "native save");
+    EditorShell shell(window, OptionsWithSource(kTypingSvg, "first.svg"));
+    ASSERT_TRUE(shell.valid());
+    EditorApp& app = EditorShellTestAccess::App(shell);
+    TypeBefore(shell, "</svg>", "<x y");
+    PauseTyping(shell);
+    TypeBefore(shell, "<text id=\"first\"", "<a b");
+    PauseTyping(shell);
+    const std::string saved = EditorShellTestAccess::Source(shell).getText();
+    const auto drafts = [&app] { return app.document().sourceView().drafts().entries().size(); };
+    ASSERT_THAT(drafts(), testing::Eq(2u));
+
+    if (inBrowser) {
+      EditorShellTestAccess::StageBrowserSave(shell);
+      EditorShellTestAccess::CompleteBrowserSave(shell);
+    } else {
+      std::string error;
+      ASSERT_TRUE(EditorShellTestAccess::TrySavePath(
+          shell, TempPathForTest("saved_with_drafts.svg").string(), &error))
+          << error;
+    }
+    ASSERT_FALSE(app.isDirty());
+
+    for (const bool repairFirst : {false, true}) {
+      SCOPED_TRACE(repairFirst ? "a draft was repaired" : "both drafts are there");
+      SelectTool tool;
+      tool.onMouseDown(app, Vector2d(20.0, 60.0), MouseModifiers{});
+      tool.onMouseMove(app, Vector2d(45.0, 60.0), /*buttonHeld=*/true);
+      tool.onMouseUp(app, Vector2d(45.0, 60.0));
+      FinishCanvasEdit(shell, tool);
+      ASSERT_THAT(app.document().sourceText(), testing::HasSubstr("translate(25)"));
+      if (repairFirst) {
+        ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, "<x y", ""));
+        PauseTyping(shell);
+        ASSERT_THAT(drafts(), testing::Eq(1u));
+      }
+      ASSERT_TRUE(app.isDirty());
+
+      EditorShellTestAccess::RequestRevert(shell);
+      ExpectPane(shell, saved);
+      EXPECT_THAT(app.document().sourceText(), testing::Eq(kTypingSvg));
+      EXPECT_THAT(drafts(), testing::Eq(2u));
+      EXPECT_THAT(app.document().lastParseError(), testing::Ne(std::nullopt))
+          << "the drafts are still broken";
+      EXPECT_THAT(app.cleanSourceText(), testing::Eq(saved));
+      EXPECT_FALSE(app.isDirty());
+    }
+
+    // The restored drafts are drafts like the typed ones, so they can be repaired one by one.
+    ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, "<a b", ""));
+    PauseTyping(shell);
+    EXPECT_THAT(drafts(), testing::Eq(1u));
+    ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, "<x y", ""));
+    PauseTyping(shell);
+    ExpectPane(shell, kTypingSvg);
+    EXPECT_FALSE(app.document().hasDrafts());
+  }
+}
+
+TEST(EditorShellTest, RevertThatFailsSaysSoAndChangesNothing) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kTypingSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  app.setCleanSourceText("<svg");
+  app.markDirty();
+  const std::uint64_t diagnostics = app.document().parseDiagnosticsRevision();
+
+  EditorShellTestAccess::RequestRevert(shell);
+  EXPECT_THAT(app.fileWarning(), testing::HasSubstr("Cannot revert"));
+  EXPECT_THAT(app.document().parseDiagnosticsRevision(), testing::Eq(diagnostics))
+      << "the error has positions of a text that is not in the pane";
+  EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
+  ExpectPane(shell, kTypingSvg);
+  EXPECT_TRUE(app.isDirty());
+}
+
 TEST(EditorShellTest, RevertDoesNotWaitForDocumentWriter) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
@@ -1026,7 +1593,7 @@ TEST(EditorShellTest, NoSaveWritesOrDropsRefusedSourceText) {
   const std::string typed = EditorShellTestAccess::Source(shell).getText();
 
   const auto expectNothingSaved = [&](std::string_view error) {
-    EXPECT_THAT(error, testing::HasSubstr("tree-node limit"));
+    EXPECT_THAT(error, testing::HasSubstr("maximum node limit"));
     EXPECT_THAT(ReadTextFile(path), testing::Eq(saved));
     EXPECT_THAT(ReadTextFile(otherPath), testing::Eq("other file"));
     EXPECT_THAT(app.isDirty(), testing::IsTrue());
@@ -1080,7 +1647,7 @@ TEST(EditorShellTest, SaveRequestForRefusedSourceTextAsksWithTheError) {
   EditorShellTestAccess::RequestSave(shell);
 
   EXPECT_THAT(EditorShellTestAccess::NativeSaveRefusal(shell),
-              testing::Optional(testing::HasSubstr("tree-node limit")));
+              testing::Optional(testing::HasSubstr("maximum node limit")));
   EXPECT_THAT(ReadTextFile(path), testing::Eq(kRedRectSvg));
   EXPECT_THAT(EditorShellTestAccess::App(shell).isDirty(), testing::IsTrue());
   EXPECT_THAT(EditorShellTestAccess::SaveFileModalRequested(shell), testing::IsTrue());
@@ -1319,7 +1886,7 @@ TEST(EditorShellTest, FirstSelectionClickAfterDialogDoesNotMoveTheShape) {
   ASSERT_THAT(target, testing::Optional(testing::_));
   app.setSelection(*target);
   RunFramesUntilDisplayedSelectionBounds(window, shell);
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   ImGuiIO& io = ImGui::GetIO();
   io.MouseDown[0] = true;
   io.MouseClickedPos[0] = ImVec2(-500, -500);
@@ -1329,7 +1896,7 @@ TEST(EditorShellTest, FirstSelectionClickAfterDialogDoesNotMoveTheShape) {
   RenderPaneMouseFrame(window, shell, Vector2d(30, 24), true);
   RenderPaneMouseFrame(window, shell, Vector2d(30, 24), false);
   RunShellFrame(window, shell);
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
   EXPECT_FALSE(app.isDirty());
   EXPECT_FALSE(EditorShellTestAccess::SelectToolIsDragging(shell));
   ASSERT_TRUE(EditorShellTestAccess::BeginSelectedShapeDrag(
@@ -1344,7 +1911,7 @@ TEST(EditorShellTest, FirstSelectionClickAfterDialogDoesNotMoveTheShape) {
     saved = EditorShellTestAccess::TrySavePath(shell, path.string(), &error);
   }
   ASSERT_TRUE(saved) << error;
-  EXPECT_NE(app.document().document().source(), before);
+  EXPECT_NE(app.document().sourceText(), before);
   EditorShellTestAccess::RequestUndo(shell);
   for (const tests::HangGuard guard; guard.active();) {
     RunShellFrame(window, shell);
@@ -1402,7 +1969,7 @@ TEST(EditorShellTest, SaveUnderAnotherNameChangesReferencesButNotTheSource) {
   EXPECT_EQ(named(("file://" + path.generic_string() + "#a").c_str()), "a");
   EXPECT_EQ(named("saved.svg#a"), "");
   EXPECT_EQ(EditorShellTestAccess::Source(shell).getText(), source);
-  EXPECT_EQ(ReadTextFile(path), std::string(app.document().document().source()));
+  EXPECT_EQ(ReadTextFile(path), std::string(app.document().sourceText()));
 }
 
 // The name from one save can wait for document access until the next save. It must not look like an
@@ -1483,6 +2050,146 @@ TEST(EditorShellTest, SaveUnderAnotherNameRefreshesReferenceCountsAndHighlight) 
   EXPECT_THAT(referencingIds(), testing::ElementsAre("second", "third"));
 }
 
+TEST(EditorShellTest, SaveUnderAnotherNameKeepsTheDraftAndTheDocument) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+  <rect id="a" width="10" height="10"/>
+</svg>)svg";
+  EditorShell shell(window, OptionsWithSource(kSource, "first.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  const std::string text = source.getText();
+  source.setCursorPosition(source.getCoordinatesAtByteOffset(text.find("</svg>")));
+  source.insertText("<x y");
+  const std::string typed = source.getText();
+  const svg::SVGDocumentHandle document = app.document().document().handle();
+  const std::uint64_t generation = app.document().documentGeneration();
+
+  const std::filesystem::path path = TempPathForTest("draft_second.svg");
+  std::string error;
+  ASSERT_TRUE(EditorShellTestAccess::TrySavePath(shell, path.string(), &error)) << error;
+  EXPECT_EQ(ReadTextFile(path), typed);
+  EXPECT_EQ(source.getText(), typed);
+  EXPECT_EQ(app.document().paneText(), typed);
+  EXPECT_EQ(app.document().sourceText(), text);
+  EXPECT_TRUE(app.document().hasDrafts());
+  EXPECT_FALSE(app.isDirty());
+  EXPECT_TRUE(app.document().document().handle() == document);
+  EXPECT_EQ(app.document().documentGeneration(), generation);
+  const auto named =
+      app.document().document().resolveFragment(RcString("file://" + path.generic_string() + "#a"));
+  ASSERT_THAT(named, testing::Ne(std::nullopt));
+  EXPECT_EQ(named->id(), "a");
+}
+
+namespace {
+
+constexpr std::string_view kFocusTarget = "<rect id=\"target\"";
+constexpr std::string_view kFocusFiller = "<rect id=\"filler5\"";
+
+/// A document with \ref kFocusTarget and enough other lines to fold.
+std::string SourceToFocus() {
+  std::string svg =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\">\n  " + std::string(kFocusTarget) + "/>\n";
+  for (int i = 0; i < 12; ++i) {
+    svg += "  <rect id=\"filler" + std::to_string(i) + "\"/>\n";
+  }
+  return svg + "</svg>";
+}
+
+/// Select the target and focus the pane on it.
+void FocusOnTarget(EditorShell& shell) {
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  app.setSelection(*target);
+  EditorShellTestAccess::SetSourceFocusMode(shell, true);
+  ASSERT_TRUE(EditorShellTestAccess::HighlightSelectionSourceIfNeeded(shell));
+}
+
+/// Insert \p text at the end of the first line of the pane.
+void TypeInFirstLine(EditorShell& shell, std::string_view text) {
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  // The focus also selects the target. Select nothing, or the text would replace it.
+  const Coordinates end = source.getCoordinatesAtByteOffset(source.getText().find('\n'));
+  source.setSelection(end, end);
+  source.setCursorPosition(end);
+  source.insertText(text);
+}
+
+/// Expect that the pane shows the target and folds the other lines.
+void ExpectFocusOnTarget(EditorShell& shell) {
+  const TextEditor& source = EditorShellTestAccess::Source(shell);
+  const std::string text = source.getText();
+  ASSERT_THAT(text, testing::HasSubstr(kFocusTarget));
+  ASSERT_THAT(text, testing::HasSubstr(kFocusFiller));
+  const auto isShown = [&](std::string_view needle) {
+    return source.isPositionInsideFocusRange(source.getCoordinatesAtByteOffset(text.find(needle)));
+  };
+  EXPECT_TRUE(isShown(kFocusTarget));
+  EXPECT_FALSE(isShown(kFocusFiller));
+}
+
+}  // namespace
+
+// The pane moves its focus with the typed text. A new name must not set the focus from the text of
+// the document, which does not have the typed lines yet.
+TEST(EditorShellTest, SaveUnderAnotherNameKeepsTheFocusOnTextThatIsStillTyped) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(SourceToFocus(), "first.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_NO_FATAL_FAILURE(FocusOnTarget(shell));
+  EditorShellTestAccess::StageBrowserSave(shell);
+  TypeInFirstLine(shell, "\n\n\n");
+  ASSERT_TRUE(EditorShellTestAccess::Source(shell).isTextChanged());
+  ExpectFocusOnTarget(shell);
+
+  EditorShellTestAccess::CompleteBrowserSave(shell);
+  EXPECT_THAT(app.currentFilePath(), testing::Optional(testing::StrEq("saved.svg")));
+  ExpectFocusOnTarget(shell);
+
+  EditorShellTestAccess::SyncController(shell).handleTextEdits(
+      app, EditorShellTestAccess::Source(shell), /*deltaSeconds=*/1.0f);
+  (void)app.flushFrame();
+  EXPECT_TRUE(EditorShellTestAccess::HighlightSelectionSourceIfNeeded(shell))
+      << "the focus is set again when the document has the text";
+  ExpectFocusOnTarget(shell);
+}
+
+// The pane keeps text that the document refused at a limit, also when the document dropped it.
+TEST(EditorShellTest, SaveUnderAnotherNameKeepsTheFocusOnRefusedText) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(SourceToFocus(), "first.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_NO_FATAL_FAILURE(FocusOnTarget(shell));
+  EditorShellTestAccess::StageBrowserSave(shell);
+  std::string tooDeep = "\n\n\n";
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "<g>";
+  }
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "</g>";
+  }
+  TypeInFirstLine(shell, tooDeep);
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasLimitError());
+  app.document().discardRefusedEditDiagnostic();
+  ASSERT_FALSE(EditorShellTestAccess::Source(shell).isTextChanged());
+  ASSERT_FALSE(EditorShellTestAccess::SyncController(shell).hasPendingSourceTextSync());
+  ExpectFocusOnTarget(shell);
+
+  EditorShellTestAccess::CompleteBrowserSave(shell);
+  EXPECT_THAT(app.currentFilePath(), testing::Optional(testing::StrEq("saved.svg")));
+  ExpectFocusOnTarget(shell);
+}
+
 TEST(EditorShellTest, BrowserSaveCompletionDoesNotRenameAReplacementDocument) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
@@ -1521,13 +2228,18 @@ TEST(EditorShellTest, BrowserSaveCompletionTracksRevertOfSameFile) {
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
   app.applyMutation(EditorCommand::SetAttributeCommand(*target, "x", "31"));
-  ASSERT_TRUE(app.flushFrame());
+  // A save writes the text of the pane, so the pane has the change first.
+  SelectTool tool;
+  FinishCanvasEdit(shell, tool);
+  const std::string saved = EditorShellTestAccess::Source(shell).getText();
+  ASSERT_THAT(saved, testing::HasSubstr("x=\"31\""));
   EditorShellTestAccess::StageBrowserSave(shell);
   EditorShellTestAccess::RequestRevert(shell);
   ASSERT_FALSE(app.isDirty());
   EditorShellTestAccess::CompleteBrowserSave(shell);
   EXPECT_TRUE(app.isDirty());
-  EXPECT_NE(app.cleanSourceText(), EditorShellTestAccess::Source(shell).getText());
+  EXPECT_EQ(app.cleanSourceText(), saved);
+  EXPECT_EQ(EditorShellTestAccess::Source(shell).getText(), kInitialSvg);
 }
 
 TEST(EditorShellTest, BrowserSaveCompletionPreservesNewEditsAndPointerGesture) {
@@ -1724,6 +2436,33 @@ TEST(EditorShellTest, NativeViewportExportReportsPermanentErrorWithoutImGuiSaveD
   EXPECT_FALSE(EditorShellTestAccess::PendingNativeSavePath(shell).has_value());
   EXPECT_FALSE(EditorShellTestAccess::PendingViewportExport(shell));
   EXPECT_FALSE(EditorShellTestAccess::SaveFileModalRequested(shell));
+}
+
+/// @test A save that still waits is for the document of the user. Starting and ending a Preview
+/// with scripts does not cancel it, but opening another document does.
+TEST(EditorShellTest, NativeSaveGoesOnAfterPreviewStarts) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" onclick="0"/>)svg";
+  EditorShell shell(window, OptionsWithSource(kSource, "source.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorShellTestAccess::RequestSaveAs(shell);
+  EditorShellTestAccess::QueueNativeSaveSelection(shell, TempPathForTest("preview.svg").string());
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  ASSERT_TRUE(EditorShellTestAccess::App(shell).document().isPreviewCopyPresented());
+
+  std::string error;
+  EXPECT_THAT(EditorShellTestAccess::TryPendingNativeSave(shell, &error),
+              testing::Ne(EditorShellTestAccess::NativeSaveOutcome::Failed))
+      << error;
+  EditorShellTestAccess::SetAnimationPreview(shell, false);
+
+  EditorShellTestAccess::QueueNativeSaveSelection(shell, TempPathForTest("other.svg").string());
+  ASSERT_TRUE(EditorShellTestAccess::LoadSource(shell, kInitialSvg));
+  EXPECT_THAT(EditorShellTestAccess::TryPendingNativeSave(shell, &error),
+              testing::Eq(EditorShellTestAccess::NativeSaveOutcome::Failed));
+  EXPECT_THAT(error, testing::HasSubstr("document changed"));
 }
 
 TEST(EditorShellTest, NativeViewportExportTimesOutWithoutReopeningImGuiSaveDialog) {
@@ -2035,7 +2774,7 @@ TEST(EditorShellTest, StaleTransformAnnotationResultKeepsRefreshPending) {
   ASSERT_THAT(target, testing::Optional(testing::_));
   const std::uint64_t revision = app.document().nonTransformRevision();
   EditorShellTestAccess::StageReadyStyleAnnotationsForCurrentSource(shell);
-  const std::uint64_t sourceVersion = app.document().document().sourceVersion();
+  const std::uint64_t sourceVersion = app.document().sourceVersion();
   app.applyMutation(
       EditorCommand::SetTransformCommand(*target, Transform2d::Translate(Vector2d(1, 0))));
   ASSERT_THAT(app.flushFrame(), testing::IsTrue());
@@ -2043,10 +2782,10 @@ TEST(EditorShellTest, StaleTransformAnnotationResultKeepsRefreshPending) {
   const auto writeback =
       app.document().document().setElementAttribute(*target, "transform", "translate(1)");
   ASSERT_THAT(writeback.applied, testing::IsTrue());
-  EXPECT_THAT(app.document().document().sourceVersion(), testing::Gt(sourceVersion));
+  EXPECT_THAT(app.document().sourceVersion(), testing::Gt(sourceVersion));
   EXPECT_THAT(app.document().nonTransformRevision(), testing::Eq(revision));
   TextEditor& source = EditorShellTestAccess::Source(shell);
-  source.setText(app.document().document().source());
+  source.setText(app.document().sourceText());
   source.resetTextChanged();
   source.beginSourceStyleDecorationRefresh(app.document().documentGeneration(), revision);
   EditorShellTestAccess::UpdateSourceStyleDecorations(shell);
@@ -2250,7 +2989,7 @@ TEST(EditorShellTest, TypingStylesheetColorKeepsSourceFocusAndReferenceRopes) {
   EXPECT_THAT(EditorShellTestAccess::DisplayedDocVersion(shell),
               testing::Eq(EditorShellTestAccess::App(shell).document().currentFrameVersion()));
   EXPECT_THAT(source.getText(), testing::HasSubstr("fill: blue"));
-  EXPECT_THAT(std::string(EditorShellTestAccess::App(shell).document().document().source()),
+  EXPECT_THAT(std::string(EditorShellTestAccess::App(shell).document().sourceText()),
               testing::HasSubstr("fill: blue"));
   const std::optional<svg::SVGElement> targetAfter =
       EditorShellTestAccess::App(shell).document().document().querySelector("#target");

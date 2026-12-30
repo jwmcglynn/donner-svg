@@ -70,7 +70,7 @@ SourceStructuralMoveEvaluation BuildSourceStructuralMovePlan(
     return {.status = SourceStructuralMoveStatus::DocumentUnavailable};
   }
   svg::SVGDocument& document = app.document().document();
-  if (!document.hasSourceStore() || document.source() != source) {
+  if (!app.document().hasSourceView() || app.document().sourceText() != source) {
     return {.status = SourceStructuralMoveStatus::StaleRevision};
   }
 
@@ -134,8 +134,7 @@ SourceStructuralMoveStatus CommitSourceStructuralMove(EditorApp& app,
   }
   if (app.document().documentGeneration() != plan.expectedDocumentGeneration ||
       app.document().currentFrameVersion() != plan.expectedFrameVersion ||
-      SourceHash(source) != plan.expectedSourceHash ||
-      app.document().document().source() != source) {
+      SourceHash(source) != plan.expectedSourceHash || app.document().sourceText() != source) {
     return SourceStructuralMoveStatus::StaleRevision;
   }
   return app.moveElementBefore(plan.element, plan.parent, plan.referenceElement,

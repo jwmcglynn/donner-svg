@@ -74,6 +74,267 @@ TEST(TextDecorationStyle, DashedRepeatsThreeThicknessDashesEveryFive) {
       "decoration_style_dashed", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(TextDecorationStyle, BlinkKeepsTheOtherLinesAndDrawsNothing) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(DecoratedText("underline blink")),
+      RenderDecorationScene("<rect x='10' y='41' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "decoration_underline_blink", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(RenderDecorationScene(DecoratedText("blink")),
+                                       RenderDecorationScene(kRedGlyphs), "decoration_blink",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// `sideways-*` text is horizontal text turned by a quarter turn, with its decorations.
+TEST(TextDecorationStyle, SidewaysWritingModesTurnHorizontalDecorations) {
+  struct Case {
+    std::string_view mode;
+    std::string_view matrix;
+  };
+  for (const Case& c : {Case{"sideways-rl", "matrix(0 1 -1 0 50 20)"},
+                        Case{"sideways-lr", "matrix(0 -1 1 0 50 20)"}}) {
+    for (const std::string_view line : {"underline", "overline", "line-through"}) {
+      SCOPED_TRACE(std::string(c.mode) + " " + std::string(line));
+      const std::string rest = " font-size='20' fill='red' text-decoration='" + std::string(line) +
+                               "' text-anchor='" + (c.mode == "sideways-lr" ? "end" : "start") +
+                               "'>XX</text>";
+      const std::string sideways =
+          "<text x='50' y='20' writing-mode='" + std::string(c.mode) + "'" + rest;
+      const std::string turned = "<text transform='" + std::string(c.matrix) + "'" + rest;
+      editor::tests::CompareBitmapToBitmap(
+          RenderDecorationScene(sideways), RenderDecorationScene(turned),
+          "decoration_sideways_" + std::string(line), editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// Every line of `sideways-*` text has the decoration of a horizontal line, turned with it. The
+/// expected scene places each line in its own text, which also fixes the anchor and the indent.
+TEST(TextDecorationStyle, SidewaysLinesTurnHorizontalDecorations) {
+  struct Mode {
+    std::string_view name;
+    std::string_view position;
+    std::string_view matrix;
+  };
+  // The 10px indent leaves room for two glyphs on the first line. A line start keeps all of the
+  // indent, a line center half of it and a line end none.
+  struct Anchor {
+    std::string_view name;
+    std::string_view firstLineX;
+  };
+  for (const Mode& mode : {Mode{"sideways-rl", "x='60' y='40'", "matrix(0 1 -1 0 60 40)"},
+                           Mode{"sideways-lr", "x='40' y='60'", "matrix(0 -1 1 0 40 60)"}}) {
+    for (const Anchor& anchor :
+         {Anchor{"start", "10"}, Anchor{"middle", "5"}, Anchor{"end", "0"}}) {
+      for (const std::string_view line : {"underline", "overline", "line-through"}) {
+        const std::string name =
+            std::string(mode.name) + "_" + std::string(anchor.name) + "_" + std::string(line);
+        SCOPED_TRACE(name);
+        const std::string shared = " font-size='20' fill='red' text-decoration='" +
+                                   std::string(line) + "' text-anchor='" +
+                                   std::string(anchor.name) + "'";
+        const std::string sideways =
+            "<text " + std::string(mode.position) + " writing-mode='" + std::string(mode.name) +
+            "'" + shared +
+            " style='inline-size:35px;text-indent:10px;line-height:30px;overflow-wrap:anywhere'>"
+            "XXXXX</text>";
+        const std::string turned = "<g transform='" + std::string(mode.matrix) + "'><text x='" +
+                                   std::string(anchor.firstLineX) + "'" + shared +
+                                   ">XX</text><text y='30'" + shared + ">XXX</text></g>";
+        editor::tests::CompareBitmapToBitmap(
+            RenderDecorationScene(sideways), RenderDecorationScene(turned),
+            "decoration_lines_" + name, editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+/// CSS Text Decoration 3, section 2: an inline box with a decoration applies it "to all its
+/// fragments", and the lines "are drawn across all text (including white space, letter spacing, and
+/// word spacing) except spacing (white space, letter spacing, and word spacing) at the beginning
+/// and end of a line". Five glyphs in a 35px wide area give a line from x=10 to x=40 and one from
+/// x=10 to x=30, so each has a band of that length.
+TEST(TextDecorationStyle, EveryWrappedLineIsDecoratedToItsEnd) {
+  const auto wrappedText = [](std::string_view decoration) {
+    return "<text x='10' y='40' font-size='20' fill='red' style='inline-size:35px;"
+           "line-height:30px;overflow-wrap:anywhere;text-decoration:" +
+           std::string(decoration) + ";text-decoration-thickness:2px'>XXXXX</text>";
+  };
+  std::string glyphs;
+  for (const std::string_view position :
+       {"x='10' y='38'", "x='20' y='38'", "x='30' y='38'", "x='10' y='68'", "x='20' y='68'"}) {
+    glyphs += "<rect " + std::string(position) + " width='1' height='2' fill='red'/>";
+  }
+  {
+    SCOPED_TRACE("Premise: the text has three glyphs on its first line and two on its second");
+    editor::tests::CompareBitmapToBitmap(RenderDecorationScene(wrappedText("none")),
+                                         RenderDecorationScene(glyphs), "decoration_wrapped_glyphs",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  struct Case {
+    std::string_view line;
+    int firstTop;
+    int secondTop;
+  };
+  for (const Case& c :
+       {Case{"underline", 41, 71}, Case{"overline", 23, 53}, Case{"line-through", 33, 63}}) {
+    SCOPED_TRACE(c.line);
+    const std::string bands = "<rect x='10' y='" + std::to_string(c.firstTop) +
+                              "' width='30' height='2' fill='red'/><rect x='10' y='" +
+                              std::to_string(c.secondTop) + "' width='20' height='2' fill='red'/>";
+    editor::tests::CompareBitmapToBitmap(
+        RenderDecorationScene(wrappedText(c.line)), RenderDecorationScene(bands + glyphs),
+        "decoration_wrapped_" + std::string(c.line), editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// CSS Text Decoration 3, section 2, draws one line across all text of a line box, so the dashes
+/// do not start again at each glyph. A 4px thickness gives 12px dashes, one every 20px.
+TEST(TextDecorationStyle, DashesRunAcrossAWrappedLine) {
+  const std::string glyphs =
+      "<rect x='10' y='38' width='1' height='2' fill='red'/>"
+      "<rect x='20' y='38' width='1' height='2' fill='red'/>"
+      "<rect x='30' y='38' width='1' height='2' fill='red'/>"
+      "<rect x='10' y='68' width='1' height='2' fill='red'/>"
+      "<rect x='20' y='68' width='1' height='2' fill='red'/>";
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='10' y='40' font-size='20' fill='red' style='inline-size:35px;line-height:30px;"
+          "overflow-wrap:anywhere;text-decoration:underline dashed;"
+          "text-decoration-thickness:4px'>XXXXX</text>"),
+      RenderDecorationScene("<rect x='10' y='40' width='12' height='4' fill='red'/>"
+                            "<rect x='30' y='40' width='10' height='4' fill='red'/>"
+                            "<rect x='10' y='70' width='12' height='4' fill='red'/>" +
+                            glyphs),
+      "decoration_wrapped_dashed", editor::tests::PixelmatchIdentityParams());
+}
+
+/// Glyphs that a position list places where they stand anyway start text chunks without a gap.
+/// Their decoration is the one of the same text without the list: the dashes go on, a stroke goes
+/// around the whole line, and no seam shows between the glyphs.
+TEST(TextDecorationStyle, DecorationContinuesAcrossTouchingTextChunks) {
+  struct Case {
+    std::string_view label;
+    std::string_view withList;
+    std::string_view withoutList;
+    std::string_view content = "XXX";
+  };
+  constexpr std::string_view kHebrew = "&#x5d0;&#x5d1;&#x5d2;";
+  constexpr Case kCases[] = {
+      {"horizontal", "x='10 20 30' y='40'", "x='10' y='40'"},
+      {"same baseline", "x='10' y='40 40 40'", "x='10' y='40'"},
+      {"vertical", "writing-mode='vertical-rl' x='50' y='10.5 20.5 30.5'",
+       "writing-mode='vertical-rl' x='50' y='10.5'"},
+      {"right to left", "direction='rtl' x='40 30 20' y='40'", "direction='rtl' x='40' y='40'",
+       kHebrew},
+  };
+  for (const Case& c : kCases) {
+    for (const std::string_view decoration : {"underline", "underline dashed"}) {
+      for (const std::string_view stroke : {"", "stroke='blue' stroke-width='1'"}) {
+        SCOPED_TRACE(std::string(c.label) + " " + std::string(decoration) + " " +
+                     std::string(stroke));
+        const auto text = [&](std::string_view position) {
+          return "<text " + std::string(position) + " font-size='20' fill='red' " +
+                 std::string(stroke) + " style='text-decoration:" + std::string(decoration) +
+                 ";text-decoration-thickness:4px'>" + std::string(c.content) + "</text>";
+        };
+        editor::tests::CompareBitmapToBitmap(
+            RenderDecorationScene(text(c.withList)), RenderDecorationScene(text(c.withoutList)),
+            "decoration_touching_chunks", editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+/// Position lists also space the letters or the words of a line. The gaps are 0.1em, as in tracked
+/// text, and 0.3em, as between words without their space. One line goes through each text.
+TEST(TextDecorationStyle, DecorationContinuesAcrossSmallGapsOfTextChunks) {
+  for (const int step : {12, 16}) {
+    SCOPED_TRACE(step);
+    const std::string second = std::to_string(10 + step);
+    const std::string third = std::to_string(10 + 2 * step);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDecorationScene("<text x='10 " + second + " " + third +
+                              "' y='40' font-size='20' fill='red' "
+                              "style='text-decoration:underline;text-decoration-thickness:2px'>"
+                              "XXX</text>"),
+        RenderDecorationScene("<rect x='10' y='41' width='" + std::to_string(2 * step + 10) +
+                              "' height='2' fill='red'/>"
+                              "<rect x='10' y='38' width='1' height='2' fill='red'/><rect x='" +
+                              second + "' y='38' width='1' height='2' fill='red'/><rect x='" +
+                              third + "' y='38' width='1' height='2' fill='red'/>"),
+        "decoration_spaced_chunks", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A decoration does not cross a wide gap between two text chunks. So chunks far from each other
+/// look like texts of their own, whether or not another line follows.
+TEST(TextDecorationStyle, DecorationEndsWithItsTextChunk) {
+  struct Chunk {
+    std::string_view position;
+    std::string_view content;
+  };
+  struct Case {
+    std::string_view label;
+    std::string_view attributes;
+    std::string_view content;
+    std::vector<Chunk> chunks;
+  };
+  const std::vector<Case> cases = {
+      {"two chunks", "x='10 60' y='40'", "XXX", {{"x='10' y='40'", "X"}, {"x='60' y='40'", "XX"}}},
+      {"two chunks and a line",
+       "x='10 60 10' y='40 40 80'",
+       "XXX",
+       {{"x='10' y='40'", "X"}, {"x='60' y='40'", "X"}, {"x='10' y='80'", "X"}}},
+      {"right to left",
+       "x='10 60' y='40'",
+       "&#x5d0;&#x5d1;&#x5d2;",
+       {{"x='10' y='40'", "&#x5d0;"}, {"x='60' y='40'", "&#x5d1;&#x5d2;"}}},
+      {"vertical",
+       "x='50' y='10 60' writing-mode='vertical-rl'",
+       "XXX",
+       {{"x='50' y='10' writing-mode='vertical-rl'", "X"},
+        {"x='50' y='60' writing-mode='vertical-rl'", "XX"}}},
+      {"vertical right to left",
+       "x='50' y='10 60' writing-mode='vertical-rl'",
+       "&#x5d0;&#x5d1;&#x5d2;",
+       {{"x='50' y='10' writing-mode='vertical-rl'", "&#x5d0;"},
+        {"x='50' y='60' writing-mode='vertical-rl'", "&#x5d1;&#x5d2;"}}},
+  };
+  for (const Case& c : cases) {
+    for (const std::string_view decoration : {"underline", "line-through dashed"}) {
+      SCOPED_TRACE(std::string(c.label) + " " + std::string(decoration));
+      const auto text = [&](std::string_view attributes, std::string_view content) {
+        return "<text " + std::string(attributes) +
+               " font-size='20' fill='red' style='text-decoration:" + std::string(decoration) +
+               ";text-decoration-thickness:2px'>" + std::string(content) + "</text>";
+      };
+      std::string expected;
+      for (const Chunk& chunk : c.chunks) {
+        expected += text(chunk.position, chunk.content);
+      }
+      editor::tests::CompareBitmapToBitmap(
+          RenderDecorationScene(text(c.attributes, c.content)), RenderDecorationScene(expected),
+          "decoration_text_chunks", editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// Glyphs that `rotate` turns have a decoration each. The first one is the last of its line, so its
+/// decoration must not depend on where the second line starts.
+TEST(TextDecorationStyle, RotatedGlyphAtTheEndOfALineKeepsItsDecoration) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='10 10' y='40 70' rotate='0 90' font-size='20' fill='red' "
+          "style='text-decoration:underline;text-decoration-thickness:2px'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='41' width='10' height='2' fill='red'/>"
+                            "<rect x='10' y='38' width='1' height='2' fill='red'/>"
+                            "<rect x='7' y='70' width='2' height='10' fill='red'/>"
+                            "<rect x='10' y='70' width='2' height='1' fill='red'/>"),
+      "decoration_rotated_line_end", editor::tests::PixelmatchIdentityParams());
+}
+
 /// Path data for a unit-radius dot: four cubic quarter-circles with the standard 0.5522847498
 /// control distance. A `<circle>` element may use a backend's own circle primitive instead, so the
 /// scene spells out the curve.

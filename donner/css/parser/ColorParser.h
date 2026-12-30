@@ -22,7 +22,7 @@ public:
    * Supports named colors, hex colors, and the color functions `rgb()`, `hsl()`, `hwb()`, `lab()`,
    * `lch()`, `oklab()`, `oklch()` and `color()`. The last five are converted to sRGB, see \ref
    * ColorToSRGB.
-   * System colors, such as `CanvasText`, are not supported.
+   * System colors, such as `CanvasText`, are kept, see \ref Color::systemColor.
    *
    * @param components List of component values from the color declaration.
    * @return Parsed color.
@@ -35,7 +35,7 @@ public:
    * Supports named colors, hex colors, and the color functions `rgb()`, `hsl()`, `hwb()`, `lab()`,
    * `lch()`, `oklab()`, `oklch()` and `color()`. The last five are converted to sRGB, see \ref
    * ColorToSRGB.
-   * System colors, such as `CanvasText`, are not supported.
+   * System colors, such as `CanvasText`, are kept, see \ref Color::systemColor.
    *
    * @param str String that can be parsed into a list color declaration.
    * @return Parsed color.

@@ -1,7 +1,9 @@
 #pragma once
 /// @file
 
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -21,6 +23,54 @@ namespace donner {
  * @return A vector of decoded byte values.
  */
 std::vector<uint8_t> UrlDecode(std::string_view urlEncodedString);
+
+/// Characters that the URL parser percent-encodes in a query, in addition to control characters and
+/// those that are not ASCII. See https://url.spec.whatwg.org/#query-percent-encode-set.
+inline constexpr std::string_view kUrlQueryEncodeSet = " \"#<>";
+
+/// Same as \ref kUrlQueryEncodeSet, for a path. See
+/// https://url.spec.whatwg.org/#path-percent-encode-set.
+inline constexpr std::string_view kUrlPathEncodeSet = " \"#<>?^`{}";
+
+/// Whether \p c is in \p encodeSet, a control character, or not ASCII.
+constexpr bool IsPercentEncoded(char c, std::string_view encodeSet) {
+  const auto byte = static_cast<unsigned char>(c);
+  return byte < 0x20 || byte > 0x7E || encodeSet.find(c) != std::string_view::npos;
+}
+
+/// Get `%XX` for \p c.
+constexpr std::array<char, 3> PercentEncode(char c) {
+  constexpr std::string_view kHexDigits = "0123456789ABCDEF";
+  const auto byte = static_cast<unsigned char>(c);
+  return {'%', kHexDigits[byte >> 4], kHexDigits[byte & 0xF]};
+}
+
+/**
+ * Append \p text to \p result, with each byte percent-encoded for which \ref IsPercentEncoded is
+ * true.
+ *
+ * @param[in,out] result Text to append to.
+ * @param text Text to encode. A `%` in it stays as it is, unless it is in \p encodeSet.
+ * @param encodeSet Characters to encode, such as \ref kUrlPathEncodeSet.
+ */
+void AppendPercentEncoded(std::string& result, std::string_view text, std::string_view encodeSet);
+
+/**
+ * Take the scheme and the `:` after it from the start of a URL.
+ *
+ * @param[in,out] rest The URL. If it has no scheme, it does not change.
+ * @return The scheme as authored, or `std::nullopt` if there is none.
+ */
+std::optional<std::string_view> SplitUrlScheme(std::string_view& rest);
+
+/**
+ * Remove the text from the first \p delimiter on from the end of a URL.
+ *
+ * @param[in,out] rest The URL.
+ * @param delimiter The delimiter, such as `#`.
+ * @return The text after the delimiter, or `std::nullopt` if there is none.
+ */
+std::optional<std::string_view> SplitUrlAt(std::string_view& rest, char delimiter);
 
 /**
  * Percent-encode the parts of \p text that would change when it is written as the fragment of a URL

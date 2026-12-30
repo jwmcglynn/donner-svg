@@ -43,13 +43,13 @@
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
 #include "donner/editor/DocumentSave.h"
 #include "donner/editor/DragCoalesce.h"
 #include "donner/editor/EditorDockLayout.h"
 #include "donner/editor/EditorFrameScheduling.h"
+#include "donner/editor/EditorImportDispatch.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/EditorSampleCatalog.h"
 #include "donner/editor/EditorShellInternal.h"
@@ -301,12 +301,30 @@ bool EditorShell::tryOpenPath(std::string_view path, std::string* error) {
     return false;
   }
   cancelPendingSampleLoad();
-  auto contents = LoadFile(std::string(path));
+  bool tooLarge = false;
+  auto contents =
+      LoadBinaryFile(std::string(path), EditorImportDispatch::kMaxImportInputBytes, &tooLarge);
   if (!contents.has_value()) {
-    *error = "Could not open file.";
+    *error = tooLarge ? "File exceeds the 64 MiB limit." : "Could not open file.";
     return false;
   }
-  return tryLoadSource(*contents, std::string(path), error);
+  auto imported = DefaultEditorImportDispatch().importBytes(*contents, path);
+  if (!imported.has_value()) {
+    *error = imported.error().message;
+    return false;
+  }
+  std::optional<std::string> saveTarget =
+      imported->adoptsSaveTarget ? std::make_optional(std::string(path)) : std::nullopt;
+  if (!tryLoadSource(imported->svg, std::move(saveTarget), error)) {
+    return false;
+  }
+  if (!imported->adoptsSaveTarget) {
+    activeSampleId_.clear();
+  }
+  if (!imported->warnings.empty()) {
+    app_.setFileWarning(FormatImportWarningsSummary(imported->warnings));
+  }
+  return true;
 }
 
 bool EditorShell::tryLoadSource(std::string_view source, std::optional<std::string> path,
@@ -315,6 +333,7 @@ bool EditorShell::tryLoadSource(std::string_view source, std::optional<std::stri
     *error = "Failed to parse SVG.";
     return false;
   }
+  app_.clearFileWarning();
 
   stopSessionRecording(std::chrono::steady_clock::now());
   ++documentSessionId_;
@@ -322,7 +341,7 @@ bool EditorShell::tryLoadSource(std::string_view source, std::optional<std::stri
   welcomePlaceholderActive_ = false;
   samplePresentationPending_ = false;
   showSamplePicker_ = false;
-  textEditor_.setText(app_.document().document().source());
+  textEditor_.setText(app_.document().sourceText());
   textEditor_.resetTextChanged();
   const std::string canonicalSource = textEditor_.getText();
   if (path.has_value()) {
@@ -497,7 +516,7 @@ void EditorShell::resetPresentationForLoadedDocument(std::string_view canonicalS
   foregroundPresentationObligation_.reset();
   window_.clearLastFullyPresentedDocumentFrame();
   documentSyncController_.resetForLoadedDocument(std::string(canonicalSource));
-  app_.setCleanSourceText(canonicalSource);
+  app_.setCleanSourceText(canonicalSource, app_.document().editsToSourceText());
   lastHighlightedSelection_.clear();
   lastTreeSelection_.reset();
   textEditor_.clearFocusPartition();
@@ -548,6 +567,9 @@ bool EditorShell::synchronizeSourceBeforeSave(std::string* error, bool* retryWhe
     documentSyncController_.applyPendingWritebacks(app_, selectTool_, textEditor_);
     documentSyncController_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/1.0f);
   }
+  // INVARIANT: A canvas edit can leave drafts to check again. Do that now, because only then the
+  // document knows whether its text is over a limit and must not be saved.
+  documentSyncController_.flushPendingTextEdits(app_, textEditor_);
 
   if (!app_.document().queue().empty()) {
     if (retryWhenReady != nullptr) {
@@ -565,12 +587,41 @@ bool EditorShell::synchronizeSourceBeforeSave(std::string* error, bool* retryWhe
   return true;
 }
 
+namespace {
+
+std::optional<std::string> ValidateSavePathPreconditions(bool allowFileSystemActions,
+                                                         std::string_view path, bool hasDocument) {
+  if (!allowFileSystemActions) {
+    return "File operations are disabled for this session.";
+  }
+  if (path.empty()) {
+    return "Choose a file path.";
+  }
+  if (!hasDocument) {
+    return "No SVG document is loaded.";
+  }
+  return std::nullopt;
+}
+
+bool DocumentHasChangesAfterSave(const AsyncSVGDocument& document,
+                                 const DocumentSyncController& syncController,
+                                 std::uint64_t savedFrameVersion) {
+  return document.hasPendingMutations() || document.hasUnmirroredSourceDeltas() ||
+         syncController.hasPendingWritebacks() ||
+         document.currentFrameVersion() != savedFrameVersion;
+}
+
+}  // namespace
+
 std::string EditorShell::refusedSourceTextError() const {
-  const std::optional<ParseDiagnostic>& parseError = app_.document().lastParseError();
-  if (!parseError.has_value()) {
+  std::optional<ParseDiagnostic> reason = app_.document().lastParseError();
+  if (!reason.has_value() && app_.document().hasSourceView()) {
+    reason = app_.document().sourceView().latestDiagnostic();
+  }
+  if (!reason.has_value()) {
     return "Cannot save: the document could not apply the text in the source pane.";
   }
-  return SaveRefusalMessage(*parseError);
+  return SaveRefusalMessage(*reason);
 }
 
 std::optional<std::string> EditorShell::prepareDocumentSaveBytes(std::string* error,
@@ -578,12 +629,12 @@ std::optional<std::string> EditorShell::prepareDocumentSaveBytes(std::string* er
   if (!synchronizeSourceBeforeSave(error, retryWhenReady)) {
     return std::nullopt;
   }
-  if (!app_.document().document().hasSourceStore()) {
-    *error = "The current document has no XML source store.";
+  if (!app_.document().hasSourceView()) {
+    *error = "The current document has no source view.";
     return std::nullopt;
   }
-  const std::string source(app_.document().document().source());
-  if (textEditor_.getText() != source) {
+  const std::string source = app_.document().paneText();
+  if (app_.document().hasLimitError() || textEditor_.getText() != source) {
     *error = refusedSourceTextError();
     return std::nullopt;
   }
@@ -594,21 +645,14 @@ std::optional<std::string> EditorShell::prepareDocumentSaveBytes(std::string* er
   }
   return std::move(bytes).result();
 }
-
 bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* retryWhenReady) {
   if (retryWhenReady != nullptr) {
     *retryWhenReady = false;
   }
-  if (!options_.allowFileSystemActions) {
-    *error = "File operations are disabled for this session.";
-    return false;
-  }
-  if (path.empty()) {
-    *error = "Choose a file path.";
-    return false;
-  }
-  if (!app_.hasDocument()) {
-    *error = "No SVG document is loaded.";
+  if (std::optional<std::string> preconditionError =
+          ValidateSavePathPreconditions(options_.allowFileSystemActions, path, app_.hasDocument());
+      preconditionError.has_value()) {
+    *error = std::move(*preconditionError);
     return false;
   }
   const std::optional<std::string> bytes = prepareDocumentSaveBytes(error, retryWhenReady);
@@ -616,6 +660,7 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
     return false;
   }
 
+  const bool savingDrafts = app_.document().hasDrafts();
   const DocumentSaveResult result =
       SaveSourceToPath(std::filesystem::path(std::string(path)), *bytes);
   if (!result.ok()) {
@@ -627,9 +672,18 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
   // INVARIANT: Clear sample identity when the file obtains a backing path so the picker and
   // published active sample cannot display its old catalog identity.
   activeSampleId_.clear();
-  app_.setCleanSourceText(textEditor_.getText());
-  documentSyncController_.resetForLoadedDocument(textEditor_.getText());
-  dialogPresenter_.clearSaveFileError();
+  app_.setCleanSourceText(textEditor_.getText(), app_.document().editsToSourceText());
+  if (savingDrafts) {
+    constexpr std::string_view kWarning = "Saved file with malformed SVG drafts as shown.";
+    if (error != nullptr) {
+      *error = std::string(kWarning);
+    }
+    app_.setFileWarning(std::string(kWarning));
+  } else {
+    app_.clearFileWarning();
+    dialogPresenter_.clearSaveFileError();
+    documentSyncController_.resetForLoadedDocument(textEditor_.getText());
+  }
   updateWindowTitle();
   return true;
 }
@@ -709,7 +763,7 @@ std::optional<std::string> EditorShell::prepareViewportExportSource(std::string*
   }
 
   Result<std::string, std::string> exportResult =
-      ExportViewportAsSvg(app_.document().document(), viewport, renderPaneRect, options,
+      ExportViewportAsSvg(app_.document().sourceView(), viewport, renderPaneRect, options,
                           overlaySnapshot.has_value() ? &*overlaySnapshot : nullptr);
   if (!exportResult.ok()) {
     *error = exportResult.error;
@@ -952,8 +1006,8 @@ std::shared_ptr<const std::string> EditorShell::sessionArtworkFor(const FramePre
   if (!access) {
     return nullptr;
   }
-  std::string markup =
-      sessionArtworkCapture_.capture(svg, bounds, poses, livePath, document.nonTransformRevision());
+  std::string markup = sessionArtworkCapture_.capture(document.sourceView(), bounds, poses,
+                                                      livePath, document.nonTransformRevision());
   if (markup.empty()) {
     return nullptr;
   }
@@ -1270,11 +1324,41 @@ void EditorShell::renderPasteError() {
   ImGui::EndPopup();
 }
 
+std::optional<float> EditorShell::nextFileWarningWake() const {
+  const bool canOpen =
+      !app_.fileWarning().empty() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+  return canOpen || fileWarningAppearing_ ? std::optional(0.0f) : std::nullopt;
+}
+
+void EditorShell::renderFileWarning() {
+  constexpr const char* kFileWarningPopup = "File Warning";
+  constexpr float kFileWarningTextWidth = 360.0f;
+  if (!app_.fileWarning().empty() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+    ImGui::OpenPopup(kFileWarningPopup);
+  }
+  ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImGui::GetMainViewport()->WorkSize);
+  fileWarningAppearing_ = false;
+  if (!ImGui::BeginPopupModal(kFileWarningPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    return;
+  }
+  fileWarningAppearing_ = ImGui::IsWindowAppearing();
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + kFileWarningTextWidth);
+  ImGui::TextUnformatted(app_.fileWarning().c_str());
+  ImGui::PopTextWrapPos();
+  const bool confirmed = ImGui::Button("OK");
+  ImGui::SetItemDefaultFocus();
+  if (confirmed || app_.fileWarning().empty()) {
+    app_.clearFileWarning();
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+}
+
 void EditorShell::queueNativeSaveSelection(std::string path) {
   dialogPresenter_.consumeSaveFileModalRequest();
   pendingNativeSavePath_ = std::move(path);
-  pendingNativeSaveDocumentGeneration_ =
-      app_.hasDocument() ? app_.document().documentGeneration() : 0;
+  // INVARIANT: The generation of the document also changes when Preview shows a copy with scripts.
+  pendingNativeSaveSessionId_ = documentSessionId_;
   pendingNativeSaveDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
   window_.wakeEventLoop();
 }
@@ -1292,8 +1376,7 @@ EditorShell::NativeSaveOutcome EditorShell::tryPendingNativeSave(std::string* er
     return NativeSaveOutcome::Failed;
   }
   if (saveTarget_ != SaveTarget::Session &&
-      (!app_.hasDocument() ||
-       app_.document().documentGeneration() != pendingNativeSaveDocumentGeneration_)) {
+      (!app_.hasDocument() || documentSessionId_ != pendingNativeSaveSessionId_)) {
     pendingNativeSavePath_.reset();
     saveTarget_ = SaveTarget::Document;
     *error = "The document changed after choosing a save location. Choose a location again.";
@@ -1307,7 +1390,6 @@ EditorShell::NativeSaveOutcome EditorShell::tryPendingNativeSave(std::string* er
     return NativeSaveOutcome::Saved;
   }
   if (retryWhenReady) {
-    pendingNativeSaveDocumentGeneration_ = app_.document().documentGeneration();
     return NativeSaveOutcome::Deferred;
   }
 
@@ -1358,7 +1440,10 @@ void EditorShell::requestRevert() {
   cancelPendingSampleLoad();
 
   const std::string source(app_.cleanSourceText());
-  if (!app_.revertToCleanSource()) {
+  std::string error;
+  if (!app_.revertToCleanSource(&error)) {
+    app_.setFileWarning("Cannot revert to the last saved text: " + error + ".");
+    window_.wakeEventLoop();
     return;
   }
 
@@ -1392,6 +1477,7 @@ void EditorShell::consumeBrowserFileResult(BrowserFileDialog::Result result) {
       result.status != BrowserFileDialog::Status::Downloaded) {
     browserSavePending_ = false;
     browserSavedSource_.reset();
+    browserSavedEditsToSourceText_.clear();
     saveTarget_ = SaveTarget::Document;
     if (result.status == BrowserFileDialog::Status::Failed) {
       BrowserFileDialog::reportError(result.error.empty() ? "The file operation failed."
@@ -1412,26 +1498,36 @@ void EditorShell::consumeBrowserFileResult(BrowserFileDialog::Result result) {
 }
 
 void EditorShell::finishBrowserSave(const BrowserFileDialog::Result& result) {
-  if (result.status == BrowserFileDialog::Status::Success && browserSavedSource_ &&
-      app_.hasDocument() && documentSessionId_ == browserSaveSessionId_ &&
-      saveTarget_ == SaveTarget::Document) {
+  const bool applyDocumentSave = result.status == BrowserFileDialog::Status::Success &&
+                                 browserSavedSource_.has_value() && app_.hasDocument() &&
+                                 documentSessionId_ == browserSaveSessionId_ &&
+                                 saveTarget_ == SaveTarget::Document;
+  if (applyDocumentSave) {
     const std::string currentSource = textEditor_.getText();
-    const bool changedSinceSave =
-        app_.document().currentFrameVersion() != browserSavedFrameVersion_;
+    const bool changesAfterSave = DocumentHasChangesAfterSave(
+        app_.document(), documentSyncController_, browserSavedFrameVersion_);
     setSavedFilePath(result.name);
-    app_.setCleanSourceText(*browserSavedSource_);
+    const bool savedDrafts = !browserSavedEditsToSourceText_.empty();
+    app_.setCleanSourceText(*browserSavedSource_, std::move(browserSavedEditsToSourceText_));
     app_.syncDirtyFromSource(currentSource);
-    if (app_.document().hasPendingMutations() || app_.document().hasUnmirroredSourceDeltas() ||
-        documentSyncController_.hasPendingWritebacks() || changedSinceSave) {
+    if (changesAfterSave) {
       app_.markDirty();
     }
     activeSampleId_.clear();
+    if (savedDrafts) {
+      constexpr std::string_view kWarning = "Saved file with malformed SVG drafts as shown.";
+      app_.setFileWarning(std::string(kWarning));
+      BrowserFileDialog::reportError(std::string(kWarning));
+    } else {
+      app_.clearFileWarning();
+    }
     updateWindowTitle();
   }
   if (saveTarget_ == SaveTarget::Session) {
     sessionRecording_ = {};
   }
   browserSavedSource_.reset();
+  browserSavedEditsToSourceText_.clear();
   saveTarget_ = SaveTarget::Document;
 }
 
@@ -1454,6 +1550,12 @@ std::optional<std::string> EditorShell::prepareBrowserSaveSource(std::string* er
   return prepareDocumentSaveBytes(error, retry);
 }
 
+void EditorShell::rememberBrowserSavedText() {
+  browserSavedSource_ = textEditor_.getText();
+  browserSavedEditsToSourceText_ = app_.document().editsToSourceText();
+  browserSavedFrameVersion_ = app_.document().currentFrameVersion();
+}
+
 void EditorShell::servicePendingBrowserSave() {
   if (!browserSavePending_) {
     return;
@@ -1470,8 +1572,7 @@ void EditorShell::servicePendingBrowserSave() {
   browserSavePending_ = false;
   if (source) {
     if (saveTarget_ == SaveTarget::Document) {
-      browserSavedSource_ = textEditor_.getText();
-      browserSavedFrameVersion_ = app_.document().currentFrameVersion();
+      rememberBrowserSavedText();
     }
     if (browserDialogs_.write(*source)) {
       browserWriteUnfinished_ = true;
@@ -1481,6 +1582,7 @@ void EditorShell::servicePendingBrowserSave() {
     BrowserFileDialog::reportError(error);
   }
   browserSavedSource_.reset();
+  browserSavedEditsToSourceText_.clear();
   saveTarget_ = SaveTarget::Document;
 }
 
@@ -1674,9 +1776,16 @@ void EditorShell::requestHistoryAction(HistoryAction action) {
 }
 
 void EditorShell::applyPendingHistoryActions() {
-  if (pendingHistoryActions_.empty() || renderCoordinator_.renderWorker().isBusy()) {
-    return;
+  if (!pendingHistoryActions_.empty() && !renderCoordinator_.renderWorker().isBusy()) {
+    runPendingHistoryActions();
   }
+}
+
+void EditorShell::runPendingHistoryActions() {
+  // INVARIANT: Flush the typing that is still throttled before undo or redo, so that the history
+  // keeps the order of source edits and canvas mutations.
+  documentSyncController_.flushPendingTextEdits(app_, textEditor_);
+
   // INVARIANT: A finished draft whose flush waited for the renderer lands, with its undo step,
   // before undo.
   if (app_.document().hasPendingMutations()) {
@@ -1690,7 +1799,7 @@ void EditorShell::applyPendingHistoryActions() {
     // INVARIANT: Check for a draft when the action is applied, not when it is requested. A draft
     // can start while the request waits for the renderer.
     applied = app_.applyHistoryAction(action == HistoryAction::Undo, toolDraftLive(), [this] {
-      finishToolDraftsExcept(std::nullopt);
+      endLiveToolSession();
     }) || applied;
   }
   if (applied) {
@@ -1701,18 +1810,15 @@ void EditorShell::applyPendingHistoryActions() {
 void EditorShell::applyMenuHistoryActions(const MenuBarActions& menuActions,
                                           bool sourcePaneFocused) {
   if (menuActions.undo) {
-    if (sourcePaneFocused) {
-      textEditor_.undo();
-    } else {
-      requestHistoryAction(HistoryAction::Undo);
-    }
+    requestHistoryAction(HistoryAction::Undo);
   }
   if (menuActions.redo) {
-    if (sourcePaneFocused) {
-      textEditor_.redo();
-    } else {
-      requestHistoryAction(HistoryAction::Redo);
-    }
+    requestHistoryAction(HistoryAction::Redo);
+  }
+  if (sourcePaneFocused && app_.document().hasPendingMutations()) {
+    // INVARIANT: The flush also updates the pane. Do not do that while a render holds the document,
+    // because the writeback of a released drag would wait for it.
+    flushQueuedMutationAndRefreshOverlay();
   }
 }
 
@@ -1831,13 +1937,13 @@ void EditorShell::rememberOutputFontDemand(std::span<const svg::FontFaceDependen
   const auto& document = app_.document();
   const auto authoredVersion = document.currentFrameVersion() - document.fontResourceRevision();
   if (outputFontDocumentGeneration_ != document.documentGeneration() ||
-      outputFontSourceVersion_ != document.document().sourceVersion() ||
+      outputFontSourceVersion_ != document.sourceVersion() ||
       outputFontAuthoredFrameVersion_ != authoredVersion) {
     outputFontDemand_.clear();
     explicitFontRetries_.clear();
   }
   outputFontDocumentGeneration_ = document.documentGeneration();
-  outputFontSourceVersion_ = document.document().sourceVersion();
+  outputFontSourceVersion_ = document.sourceVersion();
   outputFontAuthoredFrameVersion_ = authoredVersion;
   for (const auto& dependency : dependencies) {
     const auto& id = dependency.availability.contentId;
@@ -1859,7 +1965,7 @@ void EditorShell::drainOutputFontDemand() {
   // INVARIANT: Compare the difference between counters to distinguish authored edits from
   // resource adoption, which increments both.
   if (outputFontDocumentGeneration_ != document.documentGeneration() ||
-      outputFontSourceVersion_ != document.document().sourceVersion() ||
+      outputFontSourceVersion_ != document.sourceVersion() ||
       outputFontAuthoredFrameVersion_ !=
           document.currentFrameVersion() - document.fontResourceRevision()) {
     outputFontDemand_.clear();
@@ -1895,12 +2001,20 @@ void EditorShell::adoptCatalogFontResources() {
   }
   drainOutputFontDemand();
   if (app_.hasDocument() && (!showSamplePicker_ || samplePresentationPending_)) {
-    if (app_.document().document().hasUnresolvedFontResources()) {
-      requestCatalogFonts(app_.document().document().renderedFontDependencies(), 0);
-      for (const auto& element : app_.selectedElements()) {
-        const auto preflight = app_.document().document().preflightFontResourcesForElement(element);
-        requestCatalogFonts(preflight.dependencies, 0);
-      }
+    requestDocumentFonts();
+  }
+}
+
+void EditorShell::requestDocumentFonts() {
+  if (app_.document().isPreviewCopyPresented() &&
+      app_.document().presentedDocument().hasUnresolvedFontResources()) {
+    requestCatalogFonts(app_.document().presentedDocument().renderedFontDependencies(), 0);
+  }
+  if (app_.document().document().hasUnresolvedFontResources()) {
+    requestCatalogFonts(app_.document().document().renderedFontDependencies(), 0);
+    for (const auto& element : app_.selectedElements()) {
+      const auto preflight = app_.document().document().preflightFontResourcesForElement(element);
+      requestCatalogFonts(preflight.dependencies, 0);
     }
   }
 }
@@ -1991,6 +2105,10 @@ void EditorShell::handleFontPreviewResult(SampleThumbnailRenderResult result, bo
     std::erase(fontPreviewOrder_, family);
     fontPreviewOrder_.push_back(family);
     trimFontPreviewMemory();
+  } else if (!fontPreviewBitmaps_.contains(family)) {
+    // INVARIANT: An interrupted preview stays queued. The font field queues each family only once
+    // per document.
+    pendingFontPreviews_.push_front(family);
   }
 }
 
@@ -2151,6 +2269,10 @@ bool EditorShell::auxiliaryPreviewWorkPaused() const {
 }
 
 void EditorShell::advanceVisiblePreviews() {
+  if (fontPreviewTypingPauseEnd_.has_value() &&
+      std::chrono::steady_clock::now() >= *fontPreviewTypingPauseEnd_) {
+    fontPreviewTypingPauseEnd_.reset();
+  }
   if (auxiliaryPreviewWorkPaused()) {
     return;
   }
@@ -2352,11 +2474,7 @@ void EditorShell::cancelSampleThumbnailGeneration() {
   waitingSamplePreviews_.clear();
   visibleFontPreviewFamilies_.clear();
   visibleSamplePreviewIndices_.clear();
-  for (const auto& family : backgroundFontPreviewFamilies_) {
-    if (!fontPreviewBitmaps_.contains(family)) {
-      pendingFontPreviews_.push_back(family);
-    }
-  }
+  backgroundFontPreviewsQueued_ = false;
   publishSampleThumbnailStats();
 }
 
@@ -2378,12 +2496,32 @@ void EditorShell::requestFontPreviews(const std::vector<std::string>& families) 
   }
 }
 
+bool EditorShell::fontPreviewsHeldByInput() const {
+  return canvasInteractionActive() || selectTool_.isMarqueeing() || textTool_.isSelectingText() ||
+         fontPreviewTypingPauseEnd_.has_value();
+}
+
+std::optional<float> EditorShell::nextFontPreviewWakeSeconds() const {
+  if (!fontPreviewTypingPauseEnd_.has_value() || pendingFontPreviews_.empty()) {
+    return std::nullopt;
+  }
+  return std::chrono::duration<float>(*fontPreviewTypingPauseEnd_ -
+                                      std::chrono::steady_clock::now())
+      .count();
+}
+
 void EditorShell::advanceFontPreviewGeneration() {
   pollAuxiliaryPreviewResult();
   retryPendingFontPreviews();
   auto& renderWorker = renderCoordinator_.renderWorker();
   if (fontPreviewInFlight_ || sampleThumbnailInFlightIndex_ || pendingFontPreviews_.empty() ||
       renderWorker.isBusy()) {
+    sampleThumbnailRetryPending_ = false;
+    return;
+  }
+  if (fontPreviewsHeldByInput()) {
+    // INVARIANT: No wake is needed here. The release is an input event and brings its own frame,
+    // and nextFontPreviewWakeSeconds covers the pause after typing.
     sampleThumbnailRetryPending_ = false;
     return;
   }

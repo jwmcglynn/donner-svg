@@ -2345,14 +2345,43 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         keys = [re.search(r"^        key: (.+)$", block, re.MULTILINE).group(1)
                 for block in (reader, writer)]
         self.assertEqual(keys[0], keys[1])
-        for dimension in ("runner.os", "runner.arch", "inputs.namespace", "github.sha"):
+        for dimension in ("runner.os", "runner.arch", "inputs.namespace",
+                          "env.BAZEL_DISK_CACHE_PERIOD"):
             self.assertIn(dimension, keys[0])
+        # A snapshot per revision fills the repository's cache storage within a day, and GitHub
+        # then evicts the nightly jobs' caches before their next run.
+        self.assertNotIn("github.sha", keys[0])
         self.assertIn("hashFiles('.bazelversion')", keys[0])
         restore = reader.split("restore-keys: |", 1)[1]
-        self.assertNotIn("github.sha", restore)
+        self.assertNotIn("BAZEL_DISK_CACHE_PERIOD", restore)
         self.assertIn("inputs.namespace", restore)
         self.assertNotIn("restore-keys", writer)
         self.assertNotIn("secrets.", action)
+
+    def test_action_cache_snapshot_period_changes_four_times_a_day(self):
+        action = self.supply_chain_files[".github/actions/cache-bazel-actions/action.yml"]
+        self.assertLess(action.index("- name: Name the snapshot period\n"),
+                        action.index("- name: Restore main action cache\n"))
+        step = action.split("    - name: Name the snapshot period\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("if: inputs.mode == 'restore'\n", step)
+        script = textwrap.dedent(step.split("      run: |\n", 1)[1])
+        periods = []
+        with tempfile.TemporaryDirectory() as directory:
+            date = Path(directory) / "date"
+            for hour in range(24):
+                date.write_text("#!/bin/bash\n[[ $1 == -u ]] || exit 1\n"
+                                "f=${2#+}; f=${f//%%Y/2026}; f=${f//%%m/01}; f=${f//%%d/09}\n"
+                                "echo \"${f//%%H/%02d}\"\n" % hour)
+                date.chmod(0o755)
+                env = Path(directory) / ("env-%d" % hour)
+                result = subprocess.run(
+                    ["/bin/bash", "-e", "-c", script], text=True, capture_output=True,
+                    env={"PATH": directory + ":/usr/bin:/bin", "GITHUB_ENV": str(env)},
+                    timeout=test_timing.STALL_GUARD_SECONDS)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                periods.append(env.read_text())
+        self.assertEqual(["BAZEL_DISK_CACHE_PERIOD=20260109-%d\n" % (hour // 6)
+                          for hour in range(24)], periods)
 
     def _restoring_jobs(self):
         """(where, steps) for every workflow job that uses the action cache."""
@@ -2388,7 +2417,9 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
 
     def test_action_cache_save_is_the_last_step_of_every_restoring_job(self):
         # Eviction must see every Bazel command's cache use, and a job that restores without
-        # saving would freeze its namespace's snapshot on main.
+        # saving would freeze its namespace's snapshot on main. The Perf job saves earlier, as
+        # test_perf_saves_its_build_before_the_uncached_tests checks.
+        perf = ".github/workflows/perf.yml:perf"
         action = "./.github/actions/cache-bazel-actions"
         restoring = 0
         for path, text in sorted(self.supply_chain_files.items()):
@@ -2403,14 +2434,30 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 self.assertEqual(2, len(steps), where)
                 restore, save = steps
                 self.assertIsNone(_with_key(restore, "mode", 8), where)
+                self.assertIsNone(_step_key(restore, "if", 8), where)
                 self.assertEqual("save", _with_key(save, "mode", 8), where)
                 self.assertIsNone(_step_key(save, "if", 8), where)
                 self.assertEqual(_with_key(restore, "namespace", 8),
                                  _with_key(save, "namespace", 8), where)
+                if where == perf:
+                    continue
                 self.assertEqual(save, _steps(job)[-1], where)
                 # tools/ci_runner_loss_rerun.py treats a step of this name as post-job cleanup.
                 self.assertEqual("Save Bazel action cache", _step_key(save, "name", 8), where)
-        self.assertEqual(3, restoring)
+        self.assertEqual(4, restoring)
+
+    def test_perf_saves_its_build_before_the_uncached_tests(self):
+        # The uncached tests take as long as the build. Saving between the two keeps the build
+        # when the tests reach the job limit, because a cancelled job runs no later step.
+        job = _jobs(self.supply_chain_files[".github/workflows/perf.yml"])["perf"]
+        names = [_step_key(step, "name", 8) for step in _steps(job)]
+        at = names.index("Save Bazel action cache before the tests")
+        build, save, test = _steps(job)[at - 1:at + 2]
+        self.assertEqual(["Build perf-tagged targets", "Test perf-tagged targets"],
+                         [names[at - 1], names[at + 1]])
+        self.assertEqual("save", _with_key(save, "mode", 8))
+        self.assertIn("bazelisk build ", build)
+        self.assertIn("--nocache_test_results", test)
 
     def test_only_main_pushes_save_actions_caches(self):
         self.assertEqual([], _cache_write_violations(self.supply_chain_files))
@@ -3150,16 +3197,21 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                               "--tool_deps=", "--keep_going"):
                 self.assertFalse(any(part.startswith(narrowing) for part in command.argv),
                                  command.argv)
+            # Each workspace selects its features in MODULE.bazel (tools/bcr_source_tests.py).
+            self.assertFalse(any(part.startswith("--@donner//") for part in command.argv),
+                             command.argv)
         labels = audit.argv[audit.argv.index("--labels") + 1]
         self.assertIsNotNone(query.stdout)
         self.assertEqual(query.stdout, labels, "the audit must read the file the query wrote")
         builds = [index for index, command in enumerate(plan)
                   if command.argv[:2] == ("bazelisk", "build")]
-        # The audited default configuration, then the one a consumer selects for full text.
-        self.assertEqual(len(builds), 2)
-        full_text = "--@donner//donner/svg/renderer:text_full=true"
-        self.assertEqual([full_text in plan[index].argv for index in builds], [False, True])
-        self.assertNotIn(full_text, query.argv)
+        # The audited default configuration, then Geode with full text.
+        self.assertEqual([plan[index].cwd for index in builds],
+                         [query.cwd, f"{query.cwd}-full"])
+        self.assertTrue(query.cwd.endswith("/consumer"), query.cwd)
+        self.assertEqual([command.cwd for command in plan
+                          if command.argv[:2] == ("bazelisk", "test")],
+                         [query.cwd, f"{query.cwd}-tiny"])
         self.assertLess(builds[-1], plan.index(query))
         # The audit tools and MODULE.bazel come from the source commit's checkout.
         heads = [index for index, command in enumerate(plan)
@@ -3204,9 +3256,12 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         query = next(command for command in plan if command.argv[:2] == ("bazelisk", "cquery"))
         audit = plan[-1]
 
-        def with_query(*extra):
-            changed = dataclasses.replace(query, argv=query.argv + extra)
+        def with_changed_query(**changes):
+            changed = dataclasses.replace(query, **changes)
             return [changed if command is query else command for command in plan]
+
+        def with_query(*extra):
+            return with_changed_query(argv=query.argv + extra)
 
         labels_at = audit.argv.index("--labels") + 1
         other_labels = dataclasses.replace(audit, argv=audit.argv[:labels_at] + (
@@ -3223,6 +3278,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "semicolon true": preflight.replace(run, run[:-1] + "; true\n", 1),
             "other subcommand": preflight.replace(run, run.replace("consumer", "verify"), 1),
         }
+        full_text = "--@donner//donner/svg/renderer:text_full=true"
         weakened_plans = {
             "no implicit deps": with_query("--noimplicit_deps"),
             "no tool deps": with_query("--notool_deps"),
@@ -3231,12 +3287,19 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "tool deps false": with_query("--tool_deps=false"),
             "command after the audit": plan + [bcr_preflight.Command("Pass", ("true",))],
             "no audit": plan[:-1],
-            "no full text build": [command for command in plan
-                                   if bcr_preflight.FULL_TEXT_FLAG not in command.argv],
-            "audited with full text": with_query(bcr_preflight.FULL_TEXT_FLAG),
+            "no full build": [command for command in plan
+                              if command.argv[1] != "build" or not command.cwd.endswith("-full")],
+            "no tiny test": [command for command in plan
+                             if not (command.cwd or "").endswith("-tiny")],
+            "libraries built with full text": [
+                dataclasses.replace(command, argv=(
+                    *command.argv[:2], full_text, *command.argv[2:]))
+                if command.argv[:2] == ("bazelisk", "build") else command for command in plan],
+            "audited with full text": with_changed_query(
+                argv=(*query.argv[:2], full_text, *query.argv[2:])),
+            "audited with other settings": with_changed_query(cwd=f"{query.cwd}-tiny"),
             "other labels file": plan[:-1] + [other_labels],
-            "unwritten labels file": [dataclasses.replace(query, stdout=None)
-                                      if command is query else command for command in plan],
+            "unwritten labels file": with_changed_query(stdout=None),
             "no source commit check": [command for command in plan
                                        if command.expect_stdout is None],
             "query before build": sorted(plan, key=lambda command: command.argv[1] != "cquery"),

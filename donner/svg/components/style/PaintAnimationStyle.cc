@@ -7,7 +7,7 @@
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/paint/StopComponent.h"
 
 namespace donner::svg::components {
@@ -73,7 +73,8 @@ std::optional<std::string> SerializeBase(const std::optional<T>& value, bool inh
     return std::string{};
   }
   if constexpr (std::is_same_v<T, PaintServer>) {
-    // Preserve the inherited URL's owner; serializing it would make it a local reference.
+    // INVARIANT: An inherited URL belongs to the document it comes from. As text, it would refer to
+    // this document.
     if (inherited && !value->template is<PaintServer::Solid>()) {
       return "inherit";
     }
@@ -253,19 +254,23 @@ void ApplyPaintProperty(AnimationResourceBudget* animationBudget,
   if (!budget.reserveContextualWork(found->second->evaluationWork)) {
     return;
   }
-  const auto initial = SerializeBase(property.getInitialFn(), false, budget);
+  const bool isColor = property.name == "color";
+  // SPEC: CSS Color 4, section 3.2: the initial value of `color` is `CanvasText`.
+  const auto initial = isColor ? std::optional<std::string>("canvastext")
+                               : SerializeBase(property.getInitialFn(), false, budget);
   const auto inherited = SerializeBase(parent.get(), true, budget);
   if (!initial || !inherited) {
     return;
   }
   const PaintKeywords keywords{*initial, *inherited, P::kCascadeMode != PropertyCascade::None,
-                               property.name == "color"};
+                               isColor};
   const auto sampled = SamplePaintStack(
       *found->second, property.name, keywords, context, budget,
       [&] { return SerializeBase(BaseValue(property, parent), UsesParent(property), budget); });
   if (sampled) {
     std::ignore = properties.parsePresentationAttribute(property.name, *sampled, EntityHandle(),
                                                         css::Specificity::Animation());
+    properties.resolveSystemColors(context.colorScheme);
   }
 }
 
@@ -280,16 +285,8 @@ void SeedResourceColors(const Registry& registry, Entity source, PropertyRegistr
   if (const auto* stop = registry.try_get<StopComponent>(source)) {
     SeedResourceColor(properties.stopColor, &stop->properties.stopColor);
   }
-  if (const auto* flood = registry.try_get<FEFloodComponent>(source)) {
-    SeedResourceColor(properties.floodColor, &flood->floodColor);
-  } else if (const auto* shadow = registry.try_get<FEDropShadowComponent>(source)) {
-    SeedResourceColor(properties.floodColor, &shadow->floodColor);
-  }
-  if (const auto* diffuse = registry.try_get<FEDiffuseLightingComponent>(source)) {
-    SeedResourceColor(properties.lightingColor, &diffuse->lightingColor);
-  } else if (const auto* specular = registry.try_get<FESpecularLightingComponent>(source)) {
-    SeedResourceColor(properties.lightingColor, &specular->lightingColor);
-  }
+  SeedResourceColor(properties.floodColor, FilterFloodColor(registry, source));
+  SeedResourceColor(properties.lightingColor, FilterLightingColor(registry, source));
 }
 
 struct DefaultPaintProperties {
@@ -325,13 +322,16 @@ const Prop& SelectParentProperty(const PropertyRegistry* parent,
 
 void ApplyPaintAnimationStyles(const Registry& registry, AnimationResourceBudget* animationBudget,
                                Entity source, const ComputedStyleComponent* parent,
-                               bool inheritPaint, PropertyRegistry& properties) {
+                               bool inheritPaint, css::ColorScheme colorScheme,
+                               PropertyRegistry& properties) {
   const auto* enabled = registry.ctx().find<AnimationStyleContext>();
   const auto* values = registry.try_get<AnimatedValuesComponent>(source);
   if (!enabled || !enabled->enabled || !values) {
     return;
   }
-  const DefaultPaintProperties defaults;
+  DefaultPaintProperties defaults;
+  defaults.color.substitute(
+      css::Color(css::SystemColor::CanvasText).resolveSystemColor(colorScheme));
   const PropertyRegistry* parentProps =
       parent && parent->properties() ? &*parent->properties() : nullptr;
   const PropertyRegistry* paintProps = inheritPaint ? parentProps : nullptr;
@@ -341,6 +341,7 @@ void ApplyPaintAnimationStyles(const Registry& registry, AnimationResourceBudget
       SelectParentProperty(parentProps, &PropertyRegistry::color, defaults.color);
   SeedResourceColors(registry, source, properties);
   AnimationValueContext context;
+  context.colorScheme = colorScheme;
   context.linearRgb = BaseValue(properties.colorInterpolation, inheritedColorInterp) ==
                       ColorInterpolation::LinearRGB;
   context.currentColor = inheritedColor.get()

@@ -774,65 +774,61 @@ fn load_v_curve(paint: PaintParams, index: u32) -> Quadratic {
   return q;
 }
 
-// Solve a monotone quadratic axis at an owned sample. Endpoint identity must survive
-// coefficient rounding, and only an exactly linear polynomial may use a linear solve.
-fn solve_quadratic(start: f32, control: f32, end: f32, sample: f32) -> vec2f {
-  var roots = vec2f(-1.0, -1.0);
+// Solve a monotone quadratic axis at an owned sample, which it crosses once. Returns the
+// parameter of the crossing, or -1 if a coordinate is not finite.
+// INVARIANT: There is exactly one result for finite coordinates that are less than the
+// largest float apart. If the ray misses its crossing or counts it twice, it gets a wrong
+// winding number, and pixels inside the shape stay empty.
+fn solve_quadratic(start: f32, control: f32, end: f32, sample: f32) -> f32 {
   if (!all(abs(vec4f(start, control, end, sample)) <= vec4f(3.402823466e38))) {
-    return roots;
+    return -1.0;
   }
   if (sample == start) {
-    return vec2f(0.0, -1.0);
+    return 0.0;
   }
   if (sample == end) {
-    return vec2f(1.0, -1.0);
+    return 1.0;
   }
 
-  var a = (start - control) + (end - control);
-  var b = 2.0 * (control - start);
-  var c = start - sample;
+  // INVARIANT: The coefficients are halved, which does not move the roots, or a long curve
+  // overflows them.
+  var a = (0.5 * start - 0.5 * control) + (0.5 * end - 0.5 * control);
+  var b = control - start;
+  var c = 0.5 * start - 0.5 * sample;
   if (!all(abs(vec3f(a, b, c)) <= vec3f(3.402823466e38))) {
-    return roots;
+    return -1.0;
+  }
+  // INVARIANT: A crossing this near to the start is the start, up to 4e-8 of the curve. Its
+  // product `a * c` below can underflow, and that moves the crossing to the end.
+  if (abs(c) <= abs(a) * 1e-15) {
+    return 0.0;
   }
   let coefficient_scale = max(max(abs(a), abs(b)), abs(c));
-  // Rescale extreme coefficients before squaring to avoid overflow and underflow.
-  if (coefficient_scale > 1e15 || (coefficient_scale > 0.0 && coefficient_scale < 1e-15)) {
-    a = a / coefficient_scale;
-    b = b / coefficient_scale;
-    c = c / coefficient_scale;
-  }
-  if (a == 0.0) {
-    if (b != 0.0) {
-      let t = -c / b;
-      if (t >= 0.0 && t <= 1.0) {
-        roots.x = t;
-      }
-    }
-    return roots;
+  // INVARIANT: Extreme coefficients are rescaled before squaring, or the squares overflow or
+  // underflow. The factors are 2^-70 and 2^100. A division by the largest coefficient can use its
+  // reciprocal, which is zero on a GPU without denormal numbers if the coefficient is huge.
+  if (coefficient_scale > 1e15) {
+    a = a * 8.470329472543003e-22;
+    b = b * 8.470329472543003e-22;
+    c = c * 8.470329472543003e-22;
+  } else if (coefficient_scale < 5e-12) {
+    a = a * 1.2676506002282294e30;
+    b = b * 1.2676506002282294e30;
+    c = c * 1.2676506002282294e30;
   }
 
-  let disc = b * b - 4.0 * a * c;
-  if (!(disc >= 0.0)) {
-    return roots;
-  }
-  let sqrt_disc = sqrt(disc);
-  let q = -0.5 * (b + select(-sqrt_disc, sqrt_disc, b >= 0.0));
+  // INVARIANT: A sample next to the extremum of the curve has a discriminant near zero, which
+  // can round to a negative number.
+  let root = sqrt(max(b * b - 4.0 * a * c, 0.0));
+  // INVARIANT: The slope at the crossing has the sign of `end - start`, which tells the crossing
+  // from the other solution. `b` has the same sign or is zero, so the sum cancels no digits.
+  let q = -0.5 * (b + select(-root, root, end > start));
+  // INVARIANT: `q` is zero only if the crossing is too close to the start to tell them apart.
   if (q == 0.0) {
-    let t = -b * (0.5 / a);
-    if (t >= 0.0 && t <= 1.0) {
-      roots.x = t;
-    }
-    return roots;
+    return 0.0;
   }
-  let t0 = q / a;
-  let t1 = c / q;
-  if (t0 >= 0.0 && t0 <= 1.0) {
-    roots.x = t0;
-  }
-  if (t1 >= 0.0 && t1 <= 1.0) {
-    roots.y = t1;
-  }
-  return roots;
+  // INVARIANT: The crossing next to an end of the curve can round to a place past that end.
+  return clamp(c / q, 0.0, 1.0);
 }
 
 // Each ray retains signed winding coverage and integrates local NonZero intervals.
@@ -973,26 +969,24 @@ fn accumulateHoriz(paint: PaintParams, slot: u32, sample: vec2f,
     if (!owns_axis_sample(curve.p0.y, curve.p2.y, sample.y)) {
       continue;
     }
-    let roots = solve_quadratic(curve.p0.y, curve.p1.y, curve.p2.y, sample.y);
-    for (var k = 0; k < 2; k = k + 1) {
-      let t = select(roots.y, roots.x, k == 0);
-      if (t < 0.0) {
-        continue;
-      }
-      let omt = 1.0 - t;
-      let x = omt * omt * curve.p0.x + 2.0 * omt * t * curve.p1.x + t * t * curve.p2.x;
-      // Signed pixel distance of the crossing from the pixel center along +X.
-      let r = (x - sample.x) * ppemX;
-      // Endpoint order preserves winding when the tangent derivative is zero.
-      let s = select(-1.0, 1.0, curve.p2.y > curve.p0.y);
-      // Preserve coincident constant-coordinate edges before grouping local crossings.
-      let eventCoordinate = select(x, curve.p0.x,
-          curve.p0.x == curve.p1.x && curve.p1.x == curve.p2.x);
-      add_ray_event(&events, (eventCoordinate - sample.x) * ppemX, s);
-      result.cov = result.cov + s * saturate(r + 0.5);
-      result.wgt = max(result.wgt, saturate(1.0 - abs(r) * 2.0));
-      result.winding = result.winding + s * select(0.0, 1.0, r >= 0.0);
+    let t = solve_quadratic(curve.p0.y, curve.p1.y, curve.p2.y, sample.y);
+    if (t < 0.0) {
+      continue;
     }
+    let omt = 1.0 - t;
+    let x = omt * omt * curve.p0.x + 2.0 * omt * t * curve.p1.x + t * t * curve.p2.x;
+    let r = (x - sample.x) * ppemX;
+    // INVARIANT: The direction comes from the order of the ends, because the slope at the
+    // crossing can be zero.
+    let s = select(-1.0, 1.0, curve.p2.y > curve.p0.y);
+    // INVARIANT: Edges with the same constant coordinate get the same event position, or
+    // rounding pulls crossings apart that cancel.
+    let eventCoordinate = select(x, curve.p0.x,
+        curve.p0.x == curve.p1.x && curve.p1.x == curve.p2.x);
+    add_ray_event(&events, (eventCoordinate - sample.x) * ppemX, s);
+    result.cov = result.cov + s * saturate(r + 0.5);
+    result.wgt = max(result.wgt, saturate(1.0 - abs(r) * 2.0));
+    result.winding = result.winding + s * select(0.0, 1.0, r >= 0.0);
   }
   return finish_ray(result, &events);
 }
@@ -1020,27 +1014,24 @@ fn accumulateVert(paint: PaintParams, slot: u32, sample: vec2f,
     if (!owns_axis_sample(curve.p0.x, curve.p2.x, sample.x)) {
       continue;
     }
-    // Solve for the t where the curve's X equals sample.x.
-    let roots = solve_quadratic(curve.p0.x, curve.p1.x, curve.p2.x, sample.x);
-    for (var k = 0; k < 2; k = k + 1) {
-      let t = select(roots.y, roots.x, k == 0);
-      if (t < 0.0) {
-        continue;
-      }
-      let omt = 1.0 - t;
-      let y = omt * omt * curve.p0.y + 2.0 * omt * t * curve.p1.y + t * t * curve.p2.y;
-      // Signed pixel distance of the crossing from the pixel center along +Y.
-      let r = (y - sample.y) * ppemY;
-      // Endpoint order preserves winding when the tangent derivative is zero.
-      let s = select(1.0, -1.0, curve.p2.x > curve.p0.x);
-      // Preserve coincident constant-coordinate edges before grouping local crossings.
-      let eventCoordinate = select(y, curve.p0.y,
-          curve.p0.y == curve.p1.y && curve.p1.y == curve.p2.y);
-      add_ray_event(&events, (eventCoordinate - sample.y) * ppemY, s);
-      result.cov = result.cov + s * saturate(r + 0.5);
-      result.wgt = max(result.wgt, saturate(1.0 - abs(r) * 2.0));
-      result.winding = result.winding + s * select(0.0, 1.0, r >= 0.0);
+    let t = solve_quadratic(curve.p0.x, curve.p1.x, curve.p2.x, sample.x);
+    if (t < 0.0) {
+      continue;
     }
+    let omt = 1.0 - t;
+    let y = omt * omt * curve.p0.y + 2.0 * omt * t * curve.p1.y + t * t * curve.p2.y;
+    let r = (y - sample.y) * ppemY;
+    // INVARIANT: The direction comes from the order of the ends, because the slope at the
+    // crossing can be zero.
+    let s = select(1.0, -1.0, curve.p2.x > curve.p0.x);
+    // INVARIANT: Edges with the same constant coordinate get the same event position, or
+    // rounding pulls crossings apart that cancel.
+    let eventCoordinate = select(y, curve.p0.y,
+        curve.p0.y == curve.p1.y && curve.p1.y == curve.p2.y);
+    add_ray_event(&events, (eventCoordinate - sample.y) * ppemY, s);
+    result.cov = result.cov + s * saturate(r + 0.5);
+    result.wgt = max(result.wgt, saturate(1.0 - abs(r) * 2.0));
+    result.winding = result.winding + s * select(0.0, 1.0, r >= 0.0);
   }
   return finish_ray(result, &events);
 }

@@ -17,6 +17,7 @@
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 namespace donner::svg {
@@ -69,6 +70,9 @@ TEST(ForeignObjectTests, ContentIsNotRendered) {
 }
 
 TEST(ForeignObjectTests, RectangleIsObjectBoundingBoxOfAncestor) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   const RendererBitmap expected =
       Render("<g filter='url(#box)'><rect x='4' y='3' width='8' height='6' fill='none'/></g>");
   ASSERT_THAT(test::PixelAt(expected, 8, 6), test::RgbaEq(0x20, 0xc0, 0x40, 0xff));
@@ -95,6 +99,9 @@ TEST(ForeignObjectTests, CssGeometryProperties) {
 }
 
 TEST(ForeignObjectTests, RuntimeGeometryEditsUpdateTheRectangle) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   // Edits after a frame has been drawn, through the same renderer, reach the next frame.
   std::optional<SVGDocument> document =
       Parse("<g filter='url(#box)'><foreignObject id='fo' x='1' y='1' width='3' height='3'/></g>");
@@ -152,6 +159,9 @@ TEST(ForeignObjectTests, MissingZeroOrNegativeSizeIsEmpty) {
 }
 
 TEST(ForeignObjectTests, OwnFilterRunsWithNothingBound) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   // A generating primitive paints its region even though the element has no content of its own.
   const RendererBitmap expected =
       Render("<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)'/>");
@@ -184,6 +194,9 @@ TEST(ForeignObjectTests, OwnClipPathUsesTheRectangle) {
 }
 
 TEST(ForeignObjectTests, OwnMaskAppliesToFilterOutput) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   // The mask applies to the filter output over the rectangle, as for an empty shape.
   constexpr std::string_view kHalf =
       "<defs>"

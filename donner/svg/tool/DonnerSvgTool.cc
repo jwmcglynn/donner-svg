@@ -79,6 +79,8 @@ struct CliOptions {
   bool quiet = false;
   bool verbose = false;
   bool experimental = false;
+  bool noScripts = false;
+  script::ScriptLimits scriptLimits;
   bool preview = false;
   bool interactive = false;
   /// Animated GIF output path; when set, the tool renders an animation instead of a PNG.
@@ -160,7 +162,7 @@ void PrintUsage(std::ostream& out) {
       << "USAGE:\n"
       << "  donner-cli <input.svg> [--output <file.png>] [--width <px>] [--height <px>]\n"
       << "             [--preview] [--interactive] [--start <s>] [--end <s>] [--fps <n>]\n"
-      << "             [--quiet] [--verbose] [--experimental] [--threads <n>]\n"
+      << "             [--quiet] [--verbose] [--experimental] [--no-scripts] [--threads <n>]\n"
       << "  donner-cli <input.svg> --gif <file.gif> --end <s> [--start <s>] [--fps <n>]\n"
       << "             [--scale <factor> | --width <px> --height <px>] [--background <color>]\n\n"
       << "FLAGS:\n"
@@ -173,6 +175,7 @@ void PrintUsage(std::ostream& out) {
       << "  --quiet           Suppress parse and render warnings\n"
       << "  --verbose         Enable verbose renderer logging\n"
       << "  --experimental    Enable experimental parser features\n"
+      << "  --no-scripts      Do not run the scripts of the document\n"
       << "  --threads <n>     Render with n worker threads, from 0 (serial) to 64\n"
       << "                    (default: the available CPUs minus one, from 1 to 32)\n"
       << "  --gif <gif>       Render the animation to a looping animated GIF\n"
@@ -294,6 +297,7 @@ bool ApplyFlag(std::string_view arg, CliOptions* options) {
       {"--quiet", &CliOptions::quiet},
       {"--verbose", &CliOptions::verbose},
       {"--experimental", &CliOptions::experimental},
+      {"--no-scripts", &CliOptions::noScripts},
       {"--preview", &CliOptions::preview},
       {"--interactive", &CliOptions::interactive},
   };
@@ -581,6 +585,8 @@ std::optional<SVGDocument> ParseDocument(const CliOptions& options, const std::s
   ParseWarningSink warningSink = options.quiet ? ParseWarningSink::Disabled() : ParseWarningSink();
   parser::SVGParser::Options parserOptions;
   parserOptions.enableExperimental = options.experimental;
+  parserOptions.runScripts = !options.noScripts;
+  parserOptions.scriptLimits = options.scriptLimits;
 
   SVGDocument::Settings settings;
   std::error_code pathError;
@@ -1122,7 +1128,11 @@ int RenderAnimatedGif(const CliOptions& options, SVGDocument& document, Renderer
   GifEncoder encoder(GifEncoder::Options{
       .width = gifSize.x, .height = gifSize.y, .background = options.background});
   for (int i = 0; i < frameCount; ++i) {
-    document.setTime(GifFrameTime(options.startSeconds, options.fps, i));
+    // INVARIANT: The caller has set the time of the first frame. Each `setTime` runs animation
+    // frames of scripts.
+    if (i > 0) {
+      document.setTime(GifFrameTime(options.startSeconds, options.fps, i));
+    }
     renderWarnings.draw(renderer, document);
     RendererBitmap frame = renderer.takeSnapshot();
     const Vector2i sampledSize = document.canvasSize();
@@ -1153,10 +1163,25 @@ int RenderAnimatedGif(const CliOptions& options, SVGDocument& document, Renderer
   return 0;
 }
 
-std::optional<double> NextPreviewFrameTime(SVGDocument& document) {
-  return document.withWriteAccess([](DocumentWriteAccess& access) {
+/// Delay a frame for \p time to \p earliest. If the preview ends in between, the frame comes just
+/// before the end instead, so that the last frame shows everything that happens until then.
+double DelayPreviewFrame(double time, double earliest, const std::optional<double>& end) {
+  const double delayed = std::max(time, earliest);
+  return end && time < *end && delayed >= *end ? std::nextafter(*end, 0.0) : delayed;
+}
+
+/// Get when the next frame differs. Timers ask for at most one frame in \ref CliOptions::fps.
+std::optional<double> NextPreviewFrameTime(SVGDocument& document, double currentTime,
+                                           const CliOptions& options) {
+  std::optional<double> result = document.withWriteAccess([](DocumentWriteAccess& access) {
     return components::AnimationSystem().nextAnimationFrameTime(access.registry());
   });
+  if (const std::optional<double> scriptTime = document.nextScriptTime()) {
+    const double frameTime =
+        DelayPreviewFrame(*scriptTime, currentTime + 1.0 / options.fps, options.endSeconds);
+    result = std::min(result.value_or(frameTime), frameTime);
+  }
+  return result;
 }
 
 class ScopedHiddenTerminalCursor {
@@ -1294,11 +1319,13 @@ std::optional<double> ComputeNextPreviewSampleTime(double currentTime,
   }
   double nextTime = *reportedNext;
   if (nextTime <= currentTime) {
-    const double step = 1.0 / options.fps;
-    nextTime = currentTime + step;
-    if (ttyMode) {
-      nextTime = std::max(nextTime, options.startSeconds + wallElapsedSeconds);
-    }
+    nextTime = currentTime + 1.0 / options.fps;
+  }
+  if (ttyMode) {
+    // INVARIANT: If drawing takes longer than the time between two frames, skip frames. The
+    // document must not play in slow motion.
+    nextTime =
+        DelayPreviewFrame(nextTime, options.startSeconds + wallElapsedSeconds, options.endSeconds);
   }
   if (options.endSeconds.has_value() && nextTime >= *options.endSeconds) {
     return std::nullopt;
@@ -1393,8 +1420,9 @@ void RunAnimatedPreview(const CliOptions& options, SVGDocument& document,
   while (true) {
     const double wallElapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - wallOrigin).count();
-    const auto nextTime = ComputeNextPreviewSampleTime(currentTime, NextPreviewFrameTime(document),
-                                                       wallElapsed, options, rawMode.enabled());
+    const auto nextTime = ComputeNextPreviewSampleTime(
+        currentTime, NextPreviewFrameTime(document, currentTime, options), wallElapsed, options,
+        rawMode.enabled());
     if (!nextTime.has_value() || (!rawMode.enabled() && renderedFrames >= kMaxGifFrames)) {
       break;
     }
@@ -1432,7 +1460,8 @@ void RunPreviewOutput(const CliOptions& options, SVGDocument& document, Renderer
   if (!options.preview) {
     return;
   }
-  if (NextPreviewFrameTime(document).has_value() || options.endSeconds.has_value()) {
+  if (NextPreviewFrameTime(document, options.startSeconds, options).has_value() ||
+      options.endSeconds.has_value()) {
     RunAnimatedPreview(options, document, renderer, snapshot, renderWarnings, out, err);
   } else {
     RenderPreview(snapshot, /*interactive=*/false, out, err);
@@ -1454,10 +1483,72 @@ bool SavePngOutputIfRequested(const CliOptions& options, RendererTinySkia& rende
   return true;
 }
 
+/// Set the time and the canvas size of the first frame. Returns false after printing an error.
+bool PrepareFirstFrame(const CliOptions& options, SVGDocument& document, RendererTinySkia& renderer,
+                       RenderWarningLog& renderWarnings, std::ostream& err) {
+  // Animated root width and height are applied when drawing, so size the canvas from the
+  // document as drawn at the time being rendered: --start for a GIF or preview, time zero for PNG.
+  if (!options.gifFile.empty() || (options.preview && options.startSeconds > 0.0)) {
+    document.setTime(options.startSeconds);
+  }
+  if (!options.gifFile.empty() || options.scale || options.width > 0 || options.height > 0) {
+    renderWarnings.draw(renderer, document);
+  }
+  return ApplyCanvasSize(options, &document, err);
+}
+
+/// Draw a parsed document and write what the options ask for. Returns a process-style exit code.
+int RenderDocument(const CliOptions& options, SVGDocument& document, std::ostream& out,
+                   std::ostream& err) {
+  // donner-cli always renders on the CPU (tiny-skia) backend. A one-shot
+  // command-line render cannot amortize the GPU backend's fixed device and
+  // shader setup cost, so the CPU raster path is strictly faster for
+  // single-frame output. The GPU backend serves interactive, multi-frame
+  // rendering such as the editor.
+  RenderWarningLog renderWarnings(!options.quiet);
+  // A backend uses only the scheduler it is given, so hand it the default task scheduler, which
+  // --threads configures. With zero workers it prepares serially.
+  RendererTinySkia renderer(
+      RendererOptions{.verbose = options.verbose, .scheduler = &tasks::DefaultTaskScheduler()});
+  if (!PrepareFirstFrame(options, document, renderer, renderWarnings, err)) {
+    renderWarnings.print(out);
+    return 1;
+  }
+
+  if (!options.gifFile.empty()) {
+    const int result = RenderAnimatedGif(options, document, renderer, renderWarnings, out, err);
+    renderWarnings.print(out);
+    return result;
+  }
+
+  renderWarnings.draw(renderer, document);
+  renderWarnings.print(out);
+
+  if (!SavePngOutputIfRequested(options, renderer, out, err)) {
+    return 4;
+  }
+
+  out << "Rendered size: " << renderer.width() << "x" << renderer.height() << "\n";
+  RunPreviewOutput(options, document, renderer, renderer.takeSnapshot(), renderWarnings, out, err);
+  return 0;
+}
+
+/// Print the errors of scripts that ran after parsing.
+void PrintScriptErrors(const CliOptions& options, SVGDocument& document, std::ostream& out) {
+  if (options.quiet) {
+    return;
+  }
+  for (const ParseDiagnostic& error : document.takeScriptDiagnostics()) {
+    out << EscapeTerminalText(FormatParseDiagnostic(error)) << "\n";
+  }
+}
+
 }  // namespace
 
-int RunDonnerSvgTool(int argc, char* argv[], std::ostream& out, std::ostream& err) {
+int RunDonnerSvgTool(int argc, char* argv[], std::ostream& out, std::ostream& err,
+                     const script::ScriptLimits& scriptLimits) {
   CliOptions options;
+  options.scriptLimits = scriptLimits;
   bool showedHelp = false;
   if (!ParseArgs(argc, argv, &options, out, err, &showedHelp)) {
     if (showedHelp) {
@@ -1482,46 +1573,9 @@ int RunDonnerSvgTool(int argc, char* argv[], std::ostream& out, std::ostream& er
 
   SVGDocument document = std::move(*maybeDocument);
 
-  // donner-cli always renders on the CPU (tiny-skia) backend. A one-shot
-  // command-line render cannot amortize the GPU backend's fixed device and
-  // shader setup cost, so the CPU raster path is strictly faster for
-  // single-frame output. The GPU backend serves interactive, multi-frame
-  // rendering such as the editor.
-  RenderWarningLog renderWarnings(!options.quiet);
-  // A backend uses only the scheduler it is given, so hand it the default task scheduler, which
-  // --threads configures. With zero workers it prepares serially.
-  RendererTinySkia renderer(
-      RendererOptions{.verbose = options.verbose, .scheduler = &tasks::DefaultTaskScheduler()});
-  // Animated root width and height are applied when drawing, so size the canvas from the
-  // document as drawn at the time being rendered: --start for a GIF or preview, time zero for PNG.
-  if (!options.gifFile.empty() || (options.preview && options.startSeconds > 0.0)) {
-    document.setTime(options.startSeconds);
-  }
-  if (!options.gifFile.empty() || options.scale || options.width > 0 || options.height > 0) {
-    renderWarnings.draw(renderer, document);
-  }
-
-  if (!ApplyCanvasSize(options, &document, err)) {
-    renderWarnings.print(out);
-    return 1;
-  }
-
-  if (!options.gifFile.empty()) {
-    const int result = RenderAnimatedGif(options, document, renderer, renderWarnings, out, err);
-    renderWarnings.print(out);
-    return result;
-  }
-
-  renderWarnings.draw(renderer, document);
-  renderWarnings.print(out);
-
-  if (!SavePngOutputIfRequested(options, renderer, out, err)) {
-    return 4;
-  }
-
-  out << "Rendered size: " << renderer.width() << "x" << renderer.height() << "\n";
-  RunPreviewOutput(options, document, renderer, renderer.takeSnapshot(), renderWarnings, out, err);
-  return 0;
+  const int result = RenderDocument(options, document, out, err);
+  PrintScriptErrors(options, document, out);
+  return result;
 }
 
 }  // namespace donner::svg

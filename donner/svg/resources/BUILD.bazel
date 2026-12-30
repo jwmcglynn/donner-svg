@@ -29,6 +29,7 @@ donner_cc_library(
     deps = [
         ":resource_loader_interface",
         "//donner/base",
+        "//donner/base/encoding:url_decode",
     ],
 )
 
@@ -66,6 +67,39 @@ donner_cc_library(
         ":resource_loader_interface",
         "//donner/base",
         "//donner/base/parser",
+    ],
+)
+
+donner_cc_library(
+    name = "cursor_loader",
+    srcs = ["CursorLoader.cc"],
+    hdrs = ["CursorLoader.h"],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = [
+        ":image_loader",
+        ":image_resource",
+        ":resource_loader_interface",
+        "//donner/base",
+        "//donner/base/encoding:url_decode",
+        "//donner/svg/core",
+    ],
+)
+
+donner_cc_test(
+    name = "cursor_loader_tests",
+    srcs = ["tests/CursorLoader_tests.cc"],
+    variants = [
+        "tiny",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        ":cursor_loader",
+        ":resource_loader_interface",
+        "//donner/base/encoding:base64",
+        "//donner/svg/core",
+        "//donner/svg/renderer:gif_encoder",
+        "@com_google_gtest//:gtest_main",
     ],
 )
 
@@ -389,6 +423,7 @@ donner_cc_test(
     # Exercise each supported backend configuration under `bazel test //...`.
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -412,6 +447,7 @@ donner_cc_test(
     srcs = ["tests/CatalogEncodedFontStore_tests.cc"],
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],

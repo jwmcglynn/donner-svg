@@ -4,6 +4,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -40,8 +41,7 @@
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationValueMath.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterSystem.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
@@ -55,7 +55,6 @@
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/resources/GifPlayback.h"
 #include "donner/svg/components/resources/ImageComponent.h"
-#include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shape/CircleComponent.h"
@@ -91,6 +90,7 @@
 #include "donner/svg/components/text/TextSystem.h"
 #include "donner/svg/core/CssTransform.h"
 #include "donner/svg/core/NonScalingStroke.h"
+#include "donner/svg/core/SupportedColorSchemes.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/TransformParser.h"
@@ -517,18 +517,18 @@ public:
     return !conditional || EvaluateConditionalProcessing(*conditional, conditionalContext());
   }
 
-  /// Instantiate one tree entity and retain only the state needed while its
-  /// children are traversed. Keeping this large operation out of the recursive
-  /// DFS bounds native/WASM call-frame usage on browsers with small stacks.
   std::optional<ResolvedFilterEffect> resolveElementFilter(
       EntityHandle dataHandle, bool hasFilterEffect,
       const std::vector<FilterEffect>& filterEffects) {
     if (!hasFilterEffect || dataHandle.get<ElementTypeComponent>().type() == ElementType::Mask) {
       return std::nullopt;
     }
-    return resolveFilter(dataHandle, filterEffects);
+    return ResolveFilterEffects(dataHandle, filterEffects);
   }
 
+  /// Instantiate one tree entity and retain only the state needed while its
+  /// children are traversed. Keeping this large operation out of the recursive
+  /// DFS bounds native/WASM call-frame usage on browsers with small stacks.
   std::optional<PreparedTraversalNode> prepareTraversalNode(Entity treeEntity) {
     // INVARIANT: Take the value out, so that it applies to this entity alone. Mask, pattern and
     // marker content is instantiated from inside this function, and it is not a text span of the
@@ -644,8 +644,8 @@ public:
         instantiateClipPath(dataHandle, styleEntity, instance, *clip);
       }
 
-      if (const std::optional<Reference> maskRef = properties.firstMaskUrlReference()) {
-        if (auto resolved = resolveMask(EntityHandle(registry_, styleEntity), *maskRef);
+      if (properties.hasMaskLayers()) {
+        if (auto resolved = resolveMaskLayers(EntityHandle(registry_, styleEntity), properties);
             resolved.valid()) {
           instance.mask = std::move(resolved);
         }
@@ -660,21 +660,23 @@ public:
     if (setsContextColors || (instance.visible && (geometryHandle.all_of<ComputedPathComponent>() ||
                                                    dataHandle.all_of<ComputedTextComponent>() ||
                                                    instance.textSpanRoot != entt::null))) {
+      const EntityHandle styleHandle(registry_, styleEntity);
       if (auto fill = properties.fill.get()) {
         instance.resolvedFill =
-            resolvePaint(ShadowBranchType::OffscreenFill, dataHandle, fill.value(),
+            resolvePaint(ShadowBranchType::OffscreenFill, styleHandle, fill.value(),
                          instance.worldFromEntityTransform, styleComponent.externalFill);
       }
 
       if (auto stroke = properties.stroke.get()) {
         instance.resolvedStroke =
-            resolvePaint(ShadowBranchType::OffscreenStroke, dataHandle, stroke.value(),
+            resolvePaint(ShadowBranchType::OffscreenStroke, styleHandle, stroke.value(),
                          instance.worldFromEntityTransform, styleComponent.externalStroke);
       }
 
       resolveSpanContextPaints(dataHandle, instance);
 
       if (setsContextColors) {
+        instance.contentStagesPaint = !hasFilterEffect;
         savedContextPaintServers = contextPaintServers_;
         contextPaintServers_.contextFill = instance.resolvedFill;
         contextPaintServers_.contextStroke = instance.resolvedStroke;
@@ -875,11 +877,14 @@ public:
                            SpanPatternKey(pattern, forStroke, SpanPatternSource::OwnReference))) {
       return;
     }
-    walk.patterns.push_back(SpanPatternPaint{
-        PaintResolvedReference{*resolved, elementRef.fallback,
-                               instantiateSpanPatternSubtree(styleEntity, dataEntity, branch),
-                               std::nullopt},
-        forStroke, SpanPatternSource::OwnReference});
+    auto subtree = instantiateSpanPatternSubtree(styleEntity, dataEntity, branch);
+    const bool refused =
+        !subtree && (isOffscreenTreeRefused(EntityHandle(registry_, styleEntity), branch) ||
+                     isOffscreenTreeRefused(EntityHandle(registry_, dataEntity), branch));
+    walk.patterns.push_back(
+        SpanPatternPaint{PaintResolvedReference{*resolved, elementRef.fallback, std::move(subtree),
+                                                std::nullopt, refused},
+                         forStroke, SpanPatternSource::OwnReference});
   }
 
   /// Records a `context-fill` or `context-stroke` pattern reference on a text span.
@@ -1201,14 +1206,12 @@ public:
   /// Resolves fill and stroke paint servers for filtered elements (such as `<g>`) whose own
   /// geometry did not trigger paint resolution in `prepareTraversalNode`, so `FillPaint` and
   /// `StrokePaint` filter inputs have their resolved paints and pattern subtrees ready.
-  void resolveFilterPaintInputsIfNeeded(Entity treeEntity, Entity styleEntity) {
+  void resolveFilterPaintInputsIfNeeded(Entity styleEntity) {
     const auto& initialInstance = registry_.get<RenderingInstanceComponent>(styleEntity);
     if (!initialInstance.resolvedFilter.has_value()) {
       return;
     }
-    const auto* shadowEntityComponent = registry_.try_get<ShadowEntityComponent>(treeEntity);
-    const EntityHandle dataHandle(
-        registry_, shadowEntityComponent ? shadowEntityComponent->lightEntity : treeEntity);
+    const EntityHandle styleHandle(registry_, styleEntity);
     const auto& styleComponent = registry_.get<ComputedStyleComponent>(styleEntity);
     const PropertyRegistry& properties = *styleComponent.properties();
     const Transform2d worldFromEntity = initialInstance.worldFromEntityTransform;
@@ -1216,8 +1219,8 @@ public:
     if (std::holds_alternative<PaintServer::None>(initialInstance.resolvedFill)) {
       if (auto fill = properties.fill.get()) {
         ResolvedPaintServer resolved =
-            resolvePaint(ShadowBranchType::OffscreenFill, dataHandle, fill.value(), worldFromEntity,
-                         styleComponent.externalFill);
+            resolvePaint(ShadowBranchType::OffscreenFill, styleHandle, fill.value(),
+                         worldFromEntity, styleComponent.externalFill);
         registry_.get<RenderingInstanceComponent>(styleEntity).resolvedFill = std::move(resolved);
       }
     }
@@ -1225,7 +1228,7 @@ public:
             registry_.get<RenderingInstanceComponent>(styleEntity).resolvedStroke)) {
       if (auto stroke = properties.stroke.get()) {
         ResolvedPaintServer resolved =
-            resolvePaint(ShadowBranchType::OffscreenStroke, dataHandle, stroke.value(),
+            resolvePaint(ShadowBranchType::OffscreenStroke, styleHandle, stroke.value(),
                          worldFromEntity, styleComponent.externalStroke);
         registry_.get<RenderingInstanceComponent>(styleEntity).resolvedStroke = std::move(resolved);
       }
@@ -1303,7 +1306,7 @@ public:
     if (!prepared.has_value() || isCancelled()) {
       return;
     }
-    resolveFilterPaintInputsIfNeeded(treeEntity, prepared->styleEntity);
+    resolveFilterPaintInputsIfNeeded(prepared->styleEntity);
 
     TraversalFrame frame{
         .treeEntity = treeEntity,
@@ -1419,6 +1422,7 @@ public:
     bool useSharedLists = true;
     bool inRootSpace = false;
     bool hasRootSpaceReset = false;
+    bool geometryRefused = false;
     bool cycleDetected = false;
     bool hasAnyChildren = false;
     bool valid = true;
@@ -1628,6 +1632,7 @@ public:
     collection.flattenedCount += child.list->flattenedCount;
     collection.hasRootSpaceReset =
         collection.hasRootSpaceReset || mapping.resetsToRootSpace || child.list->hasRootSpaceReset;
+    collection.geometryRefused = collection.geometryRefused || child.list->geometryRefused;
     collection.entries.emplace_back(ComputedClipPathsComponent::NestedClipPath{
         .list = child.list,
         .parentFromNested = mapping.parentFromNested,
@@ -1659,6 +1664,7 @@ public:
       parent.flattenedCount = unshared.flattenedCount;
       parent.transformBounds = unshared.transformBounds;
       parent.hasRootSpaceReset = parent.hasRootSpaceReset || unshared.hasRootSpaceReset;
+      parent.geometryRefused = parent.geometryRefused || unshared.geometryRefused;
     }
     return valid;
   }
@@ -1700,6 +1706,19 @@ public:
                                          targetClipAbsTransform.worldFromEntity);
   }
 
+  bool collectNestedBasicShape(EntityHandle entity, const ClipPath& clip,
+                               const Transform2d& rootClipFromEntity,
+                               ClipPathCollection& collection) {
+    if (!isFiniteClipTransform(rootClipFromEntity)) {
+      return false;
+    }
+    appendClipShapeEntry(std::make_shared<const Path>(basicShapeClipPath(entity, clip)),
+                         rootClipFromEntity, clip.clipRule(), true, collection.layer + 1,
+                         collection);
+    collection.geometryRefused = collection.geometryRefused || circleClipBudget_.rejected;
+    return collection.valid;
+  }
+
   bool collectNestedClipForEntity(EntityHandle entity, const ComputedPathComponent* clipPathData,
                                   ClipPathCollection& collection) {
     const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(entity);
@@ -1715,14 +1734,8 @@ public:
     const Transform2d referenceFromEntity =
         clipPathFromEntityTransform(entity, collection.clipPathRoot);
     if (!std::holds_alternative<Reference>(clip->value)) {
-      const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
-      if (!isFiniteClipTransform(rootClipFromEntity)) {
-        return false;
-      }
-      appendClipShapeEntry(std::make_shared<const Path>(basicShapeClipPath(entity, *clip)),
-                           rootClipFromEntity, clip->clipRule(), true, collection.layer + 1,
-                           collection);
-      return collection.valid;
+      return collectNestedBasicShape(
+          entity, *clip, referenceFromEntity * collection.rootClipFromReference, collection);
     }
     const ResolvedClipPath resolved = resolveClipPath(entity, *clip);
     if (!resolved.valid()) {
@@ -1769,8 +1782,7 @@ public:
   /// The faces consulted by the build are recorded again for each later reuse, so every element
   /// clipped by shared text depends on its fonts.
   template <typename Build>
-  const std::vector<std::shared_ptr<const Path>>& sharedClipGeometry(EntityHandle owner,
-                                                                     Build build) {
+  const SharedClipGeometryComponent& sharedClipGeometry(EntityHandle owner, Build build) {
     auto& shared = owner.get_or_emplace<SharedClipGeometryComponent>();
 #ifdef DONNER_TEXT_ENABLED
     auto* fontManager = registry_.ctx().find<FontManager>();
@@ -1779,18 +1791,18 @@ public:
       if (fontManager) {
         capture.emplace(*fontManager, shared.fontDependencies);
       }
-      build(shared.paths);
+      build(shared);
       shared.built = true;
     } else if (fontManager) {
       fontManager->recordDependencies(shared.fontDependencies);
     }
 #else
     if (!shared.built) {
-      build(shared.paths);
+      build(shared);
       shared.built = true;
     }
 #endif
-    return shared.paths;
+    return shared;
   }
 
   void appendClipGeometry(const ComputedPathComponent* clipPathData, EntityHandle dataEntity,
@@ -1807,29 +1819,32 @@ public:
         recordClipFontDependencies(instanceEntity);
       }
       const auto& shared =
-          sharedClipGeometry(dataEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
-            paths.push_back(std::make_shared<const Path>(clipPathData->spline));
+          sharedClipGeometry(dataEntity, [&](SharedClipGeometryComponent& geometry) {
+            geometry.paths.push_back(std::make_shared<const Path>(clipPathData->spline));
           });
-      appendClipShapeEntry(shared.front(), rootClipFromEntity, clipRule, false, collection.layer,
-                           collection);
+      appendClipShapeEntry(shared.paths.front(), rootClipFromEntity, clipRule, false,
+                           collection.layer, collection);
     }
 #ifdef DONNER_TEXT_ENABLED
     else if (auto* textEngine = registry_.ctx().find<TextEngine>()) {
       const auto& shared =
-          sharedClipGeometry(textEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
+          sharedClipGeometry(textEntity, [&](SharedClipGeometryComponent& geometry) {
             auto& budget = registry_.ctx().emplace<BitmapSilhouetteBudget>();
+            const std::size_t refusalsBefore = budget.refusals;
             for (Path& glyphPath : textEngine->computedClipGlyphPaths(textEntity, budget)) {
               if (!glyphPath.empty()) {
-                paths.push_back(std::make_shared<const Path>(std::move(glyphPath)));
+                geometry.paths.push_back(std::make_shared<const Path>(std::move(glyphPath)));
               }
             }
+            geometry.geometryRefused = budget.refusals != refusalsBefore;
             // INVARIANT: every clip child has a record. A nested clip without records clips
             // nothing.
-            if (paths.empty()) {
-              paths.push_back(emptyClipGeometry_);
+            if (geometry.paths.empty()) {
+              geometry.paths.push_back(emptyClipGeometry_);
             }
           });
-      for (const std::shared_ptr<const Path>& glyphPath : shared) {
+      collection.geometryRefused = collection.geometryRefused || shared.geometryRefused;
+      for (const std::shared_ptr<const Path>& glyphPath : shared.paths) {
         appendClipShapeEntry(glyphPath, rootClipFromEntity, clipRule, false, collection.layer,
                              collection);
       }
@@ -2057,6 +2072,7 @@ public:
       list->entries = std::move(entries);
       list->flattenedCount = collection.flattenedCount;
       list->hasRootSpaceReset = collection.hasRootSpaceReset;
+      list->geometryRefused = collection.geometryRefused;
       builtList = std::move(list);
     }
 
@@ -2069,15 +2085,35 @@ public:
     };
   }
 
+  /// The trees of \p host, or for a shared pattern those of the instance that has it.
+  const ComputedShadowTreeComponent* offscreenTrees(EntityHandle host,
+                                                    ShadowBranchType branchType) const {
+    if (const auto* shared = host.try_get<SharedPatternTreesComponent>()) {
+      if (const Entity sharedHost = shared->host(branchType); sharedHost != entt::null) {
+        host = EntityHandle(*host.registry(), sharedHost);
+      }
+    }
+    return host.try_get<ComputedShadowTreeComponent>();
+  }
+
+  /// Whether a limit refused the tree of \p host for \p branchType.
+  bool isOffscreenTreeRefused(EntityHandle host, ShadowBranchType branchType) const {
+    const auto* trees = offscreenTrees(host, branchType);
+    return trees && trees->isRefused(branchType);
+  }
+
   std::optional<SubtreeInfo> instantiateOffscreenSubtree(EntityHandle shadowHostHandle,
-                                                         ShadowBranchType branchType) {
-    const auto* computedShadowTree = shadowHostHandle.try_get<ComputedShadowTreeComponent>();
+                                                         ShadowBranchType branchType,
+                                                         Entity targetEntity = entt::null) {
+    const auto* computedShadowTree = offscreenTrees(shadowHostHandle, branchType);
     if (!computedShadowTree) {
       return std::nullopt;
     }
 
     const std::optional<size_t> maybeShadowIndex =
-        computedShadowTree->findOffscreenShadow(branchType);
+        targetEntity != entt::null
+            ? computedShadowTree->findOffscreenShadow(branchType, targetEntity)
+            : computedShadowTree->findOffscreenShadow(branchType);
     if (!maybeShadowIndex) {
       return std::nullopt;
     }
@@ -2138,7 +2174,25 @@ public:
                      PaintServer(PaintServer::ContextStroke()), instance.worldFromEntityTransform);
   }
 
-  ResolvedPaintServer resolvePatternReference(ShadowBranchType branchType, EntityHandle dataHandle,
+  /// The element that has the tree of the pattern \p patternElement for \p styleHandle. An instance
+  /// shares the tree of the element it shows if that element refers to the same pattern. Otherwise,
+  /// for example if it inherits the paint from a `<use>`, it has a tree of its own, or in offscreen
+  /// content shares one with other instances of the element.
+  EntityHandle patternTreeHost(EntityHandle styleHandle, ShadowBranchType branchType,
+                               Entity patternElement) const {
+    if (const auto* shadow = styleHandle.try_get<ShadowEntityComponent>()) {
+      const EntityHandle dataHandle(registry_, shadow->lightEntity);
+      if (const auto* offscreen = dataHandle.try_get<OffscreenShadowTreeComponent>()) {
+        const auto target = offscreen->branchTargetEntity(registry_, branchType);
+        if (target && target->handle.entity() == patternElement) {
+          return dataHandle;
+        }
+      }
+    }
+    return styleHandle;
+  }
+
+  ResolvedPaintServer resolvePatternReference(ShadowBranchType branchType, EntityHandle styleHandle,
                                               const PaintServer::ElementReference& ref,
                                               const ResolvedReference& resolvedRef) {
     const Entity patternElement = resolvedRef.handle.entity();
@@ -2148,12 +2202,14 @@ public:
                           : ResolvedPaintServer(PaintServer::None());
     }
     activePatternElements_.insert(patternElement);
-    auto subtree = instantiateOffscreenSubtree(dataHandle, branchType);
+    const EntityHandle treeHost = patternTreeHost(styleHandle, branchType, patternElement);
+    auto subtree = instantiateOffscreenSubtree(treeHost, branchType);
     activePatternElements_.erase(patternElement);
-    return PaintResolvedReference{resolvedRef, ref.fallback, std::move(subtree), std::nullopt};
+    return PaintResolvedReference{resolvedRef, ref.fallback, std::move(subtree), std::nullopt,
+                                  isOffscreenTreeRefused(treeHost, branchType)};
   }
 
-  ResolvedPaintServer resolvePaint(ShadowBranchType branchType, EntityHandle dataHandle,
+  ResolvedPaintServer resolvePaint(ShadowBranchType branchType, EntityHandle styleHandle,
                                    const PaintServer& paint, const Transform2d& worldFromEntity,
                                    bool externalHost = false) {
     if (externalHost) {
@@ -2164,13 +2220,13 @@ public:
     }
     if (paint.is<PaintServer::ElementReference>()) {
       const PaintServer::ElementReference& ref = paint.get<PaintServer::ElementReference>();
-      if (auto resolvedRef = ref.reference.resolve(*dataHandle.registry());
+      if (auto resolvedRef = ref.reference.resolve(*styleHandle.registry());
           resolvedRef && IsValidPaintServer(resolvedRef->handle)) {
         if (resolvedRef->handle.all_of<ComputedPatternComponent>()) {
-          return resolvePatternReference(branchType, dataHandle, ref, resolvedRef.value());
+          return resolvePatternReference(branchType, styleHandle, ref, resolvedRef.value());
         }
         return PaintResolvedReference{resolvedRef.value(), ref.fallback,
-                                      instantiateOffscreenSubtree(dataHandle, branchType),
+                                      instantiateOffscreenSubtree(styleHandle, branchType),
                                       std::nullopt};
       }
       return ref.fallback ? ResolvedPaintServer(PaintServer::Solid(ref.fallback.value()))
@@ -2432,6 +2488,7 @@ public:
       paths.basicShape.emplace(std::make_shared<const Path>(
                                    basicShapeClipPath(EntityHandle(registry_, styleEntity), clip)),
                                Transform2d(), clip.clipRule(), true, 0);
+      paths.geometryRefused = circleClipBudget_.rejected;
     } else {
       instance.clipPath = resolved;
       RecursionGuard guard;
@@ -2439,6 +2496,8 @@ public:
       ClipPathTraversalState state{guard};
       paths.sharedList =
           buildOrReuseSharedClipPath(resolved.reference.handle, state, /*depth=*/0).list;
+      paths.geometryRefused =
+          state.budgetExceeded || (paths.sharedList && paths.sharedList->geometryRefused);
     }
 #ifdef DONNER_TEXT_ENABLED
     capture.reset();
@@ -2464,6 +2523,8 @@ public:
     return ResolvedClipPath{ResolvedReference{EntityHandle()}, ClipPathUnits::Default};
   }
 
+  /// Whether resolving \p maskHandle would recurse, because it or the mask of its own `mask`
+  /// property is active, or because the reference depth limit is reached.
   bool maskHasDirectCycle(EntityHandle maskHandle) const {
     const Entity maskElement = maskHandle.entity();
     if (activeMaskElements_.count(maskElement) ||
@@ -2476,12 +2537,19 @@ public:
     if (!maskStyle || !maskStyle->properties()) {
       return false;
     }
-    const auto nestedMask = maskStyle->properties()->firstMaskUrlReference();
-    if (!nestedMask) {
+    const auto* nestedMasks = maskStyle->properties()->maskImage.getStoredValue();
+    if (!nestedMasks) {
       return false;
     }
-    const auto nestedRef = nestedMask->resolve(*maskHandle.registry());
-    return nestedRef && activeMaskElements_.count(nestedRef->handle.entity()) != 0;
+    for (const MaskImageSource& src : *nestedMasks) {
+      if (const auto* nestedMask = std::get_if<Reference>(&src.value)) {
+        const auto nestedRef = nestedMask->resolve(*maskHandle.registry());
+        if (nestedRef && activeMaskElements_.count(nestedRef->handle.entity()) != 0) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   EntityHandle resolveOffscreenShadowHost(EntityHandle styleHandle) const {
@@ -2491,30 +2559,220 @@ public:
     return styleHandle;
   }
 
-  ResolvedMask resolveMask(EntityHandle styleHandle, const Reference& reference) {
-    auto resolvedRef = reference.resolve(*styleHandle.registry());
+  enum class MaskElementLayerStatus {
+    Populated,
+    InvalidOrAbsent,
+    BudgetRejected,
+  };
+
+  bool isShadowBudgetRejected() const {
+    const auto* budget = registry_.ctx().find<ShadowTreeResourceBudget>();
+    return budget != nullptr && budget->rejected();
+  }
+
+  bool hasRejectedMaskBranches(EntityHandle styleHandle) const {
+    if (const auto* offscreen = styleHandle.try_get<OffscreenShadowTreeComponent>();
+        offscreen != nullptr && offscreen->maskBranchesRejected()) {
+      return true;
+    }
+    const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
+    if (shadowTreeHost == styleHandle) {
+      return false;
+    }
+    const auto* offscreen = shadowTreeHost.try_get<OffscreenShadowTreeComponent>();
+    return offscreen != nullptr && offscreen->maskBranchesRejected();
+  }
+
+  MaskElementLayerStatus populateMaskElementLayer(EntityHandle styleHandle,
+                                                  EntityHandle shadowTreeHost,
+                                                  const ComputedShadowTreeComponent* computedShadow,
+                                                  const Reference& ref, ResolvedMaskLayer& layer) {
+    auto resolvedRef = ref.resolve(*styleHandle.registry());
     if (!resolvedRef || !IsValidMask(resolvedRef->handle) ||
         maskHasDirectCycle(resolvedRef->handle)) {
-      return ResolvedMask{ResolvedReference{EntityHandle()}, std::nullopt,
-                          MaskContentUnits::Default};
+      return MaskElementLayerStatus::InvalidOrAbsent;
     }
+    const Entity maskElement = resolvedRef->handle.entity();
+    if (computedShadow == nullptr ||
+        !computedShadow->findOffscreenShadow(ShadowBranchType::OffscreenMask, maskElement)
+             .has_value()) {
+      return isShadowBudgetRejected() ? MaskElementLayerStatus::BudgetRejected
+                                      : MaskElementLayerStatus::InvalidOrAbsent;
+    }
+    activeMaskElements_.insert(maskElement);
+    auto subtree =
+        instantiateOffscreenSubtree(shadowTreeHost, ShadowBranchType::OffscreenMask, maskElement);
+    activeMaskElements_.erase(maskElement);
+    layer.reference = resolvedRef.value();
+    layer.subtreeInfo = std::move(subtree);
+    layer.contentUnits =
+        PresentedMaskComponent(*resolvedRef->handle.registry(), maskElement)->maskContentUnits;
+    return MaskElementLayerStatus::Populated;
+  }
+
+  bool populateMaskLayerSource(EntityHandle styleHandle, EntityHandle shadowTreeHost,
+                               const ComputedShadowTreeComponent* computedShadow,
+                               const MaskImageSource& src, ResolvedMaskLayer& layer,
+                               bool& outBudgetRejected) {
+    if (std::holds_alternative<MaskImageSource::None>(src.value)) {
+      layer.isNone = true;
+      return false;
+    }
+    if (const auto* ref = std::get_if<Reference>(&src.value)) {
+      const MaskElementLayerStatus status =
+          populateMaskElementLayer(styleHandle, shadowTreeHost, computedShadow, *ref, layer);
+      if (status == MaskElementLayerStatus::Populated) {
+        return true;
+      }
+      if (status == MaskElementLayerStatus::BudgetRejected) {
+        outBudgetRejected = true;
+      }
+      layer.isNone = true;
+      return false;
+    }
+    if (const auto* lin = std::get_if<CssLinearGradient>(&src.value)) {
+      layer.cssImage = lin;
+      return true;
+    }
+    layer.cssImage = &std::get<CssRadialGradient>(src.value);
+    return true;
+  }
+
+  template <typename T>
+  static T IndexedMaskProp(const std::vector<T>* values, std::size_t index, T fallback) {
+    return (values == nullptr || values->empty()) ? fallback : (*values)[index % values->size()];
+  }
+
+  ResolvedMaskLayerResourceBudget& maskLayerBudget() {
+    if (auto* budget = registry_.ctx().find<ResolvedMaskLayerResourceBudget>()) {
+      return *budget;
+    }
+    return registry_.ctx().emplace<ResolvedMaskLayerResourceBudget>();
+  }
+
+  static bool IsCssOnlyMaskImages(const std::vector<MaskImageSource>& images) {
+    return std::none_of(images.begin(), images.end(), [](const MaskImageSource& src) {
+      return std::holds_alternative<Reference>(src.value);
+    });
+  }
+
+  /// Whether the mask is valid CSS that needs more layers, stops or content than we draw.
+  bool isMaskOverLimits(EntityHandle styleHandle,
+                        const std::vector<MaskImageSource>& images) const {
+    return MaskImagesExceedLimits(images) || hasRejectedMaskBranches(styleHandle);
+  }
+
+  static ResolvedMask MakeRejectedMask() {
+    ResolvedMask rejected;
+    rejected.sharedLayers = ResolvedMask::RejectedEmptyMaskLayers();
+    return rejected;
+  }
+
+  std::shared_ptr<const std::vector<ResolvedMaskLayer>> buildMaskLayers(
+      EntityHandle styleHandle, const PropertyRegistry& properties,
+      const std::vector<MaskImageSource>& images, bool& outAnyValidLayer, bool& outBudgetRejected) {
+    const auto* modes = properties.maskMode.getStoredValue();
+    const auto* repeats = properties.maskRepeat.getStoredValue();
+    const auto* positions = properties.maskPosition.getStoredValue();
+    const auto* clips = properties.maskClip.getStoredValue();
+    const auto* origins = properties.maskOrigin.getStoredValue();
+    const auto* sizes = properties.maskSize.getStoredValue();
+    const auto* composites = properties.maskComposite.getStoredValue();
 
     const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
     const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
-    if (!computedShadow ||
-        !computedShadow->findOffscreenShadow(ShadowBranchType::OffscreenMask).has_value()) {
-      return ResolvedMask{ResolvedReference{EntityHandle()}, std::nullopt,
-                          MaskContentUnits::Default};
+
+    std::vector<ResolvedMaskLayer> built;
+    built.reserve(images.size());
+    outAnyValidLayer = false;
+    outBudgetRejected = false;
+    for (std::size_t i = 0; i < images.size(); ++i) {
+      ResolvedMaskLayer layer;
+      layer.mode = IndexedMaskProp(modes, i, MaskMode::MatchSource);
+      layer.repeat = IndexedMaskProp(repeats, i, MaskRepeat{});
+      layer.position = IndexedMaskProp(positions, i, MaskPosition{});
+      layer.clip = IndexedMaskProp(clips, i, MaskGeometryBox::BorderBox);
+      layer.origin = IndexedMaskProp(origins, i, MaskGeometryBox::BorderBox);
+      layer.size = IndexedMaskProp(sizes, i, MaskSize{});
+      layer.composite = IndexedMaskProp(composites, i, MaskComposite::Add);
+      outAnyValidLayer |= populateMaskLayerSource(styleHandle, shadowTreeHost, computedShadow,
+                                                  images[i], layer, outBudgetRejected);
+      if (outBudgetRejected) {
+        return nullptr;
+      }
+      built.push_back(std::move(layer));
+    }
+    if (!outAnyValidLayer) {
+      return nullptr;
+    }
+    return std::make_shared<const std::vector<ResolvedMaskLayer>>(std::move(built));
+  }
+
+  std::optional<ResolvedMask> lookupCachedCssMaskLayers(
+      const std::shared_ptr<const void>& styleOwner, bool cacheable) const {
+    if (!cacheable) {
+      return std::nullopt;
+    }
+    const auto it = sharedCssMaskLayersCache_.find(styleOwner);
+    if (it == sharedCssMaskLayersCache_.end()) {
+      return std::nullopt;
+    }
+    if (it->second == nullptr) {
+      return ResolvedMask{};
+    }
+    ResolvedMask cached;
+    cached.sharedLayers = it->second;
+    cached.computedStyleOwner = styleOwner;
+    return cached;
+  }
+
+  static ResolvedMask FinalizeResolvedMask(
+      std::shared_ptr<const std::vector<ResolvedMaskLayer>> shared,
+      std::shared_ptr<const void> styleOwner) {
+    if (shared == nullptr || shared->empty()) {
+      return {};
+    }
+    ResolvedMask result;
+    result.sharedLayers = std::move(shared);
+    result.computedStyleOwner = std::move(styleOwner);
+    if (result.sharedLayers->size() == 1 && (*result.sharedLayers)[0].isMaskElement()) {
+      result.reference = (*result.sharedLayers)[0].reference;
+      result.subtreeInfo = (*result.sharedLayers)[0].subtreeInfo;
+      result.contentUnits = (*result.sharedLayers)[0].contentUnits;
+    }
+    return result;
+  }
+
+  ResolvedMask resolveMaskLayers(EntityHandle styleHandle, const PropertyRegistry& properties) {
+    const auto* images = properties.maskImage.getStoredValue();
+    if (!images || images->empty()) {
+      return {};
+    }
+    if (isMaskOverLimits(styleHandle, *images)) {
+      return MakeRejectedMask();
     }
 
-    const Entity maskElement = resolvedRef->handle.entity();
-    activeMaskElements_.insert(maskElement);
-    auto subtree = instantiateOffscreenSubtree(shadowTreeHost, ShadowBranchType::OffscreenMask);
-    activeMaskElements_.erase(maskElement);
-    return ResolvedMask{
-        resolvedRef.value(), std::move(subtree),
-        PresentedMaskComponent(*resolvedRef->handle.registry(), resolvedRef->handle.entity())
-            ->maskContentUnits};
+    const auto* styleComp = styleHandle.try_get<ComputedStyleComponent>();
+    const std::shared_ptr<const void> styleOwner = styleComp ? styleComp->style : nullptr;
+    const bool cacheable = styleOwner != nullptr && IsCssOnlyMaskImages(*images);
+    if (auto cached = lookupCachedCssMaskLayers(styleOwner, cacheable)) {
+      return std::move(*cached);
+    }
+
+    if (!maskLayerBudget().reserve(images->size())) {
+      return MakeRejectedMask();
+    }
+
+    bool anyValidLayer = false;
+    bool budgetRejected = false;
+    auto shared = buildMaskLayers(styleHandle, properties, *images, anyValidLayer, budgetRejected);
+    if (budgetRejected) {
+      return MakeRejectedMask();
+    }
+    if (cacheable) {
+      sharedCssMaskLayersCache_.emplace(styleOwner, shared);
+    }
+    return anyValidLayer ? FinalizeResolvedMask(std::move(shared), styleOwner) : ResolvedMask{};
   }
 
   std::optional<ResolvedMarkerLengths> resolveMarkerLengths(EntityHandle dataHandle,
@@ -2573,7 +2831,9 @@ public:
 
     const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
     const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
-    if (!computedShadow || !computedShadow->findOffscreenShadow(branchType).has_value()) {
+    const bool refused = computedShadow && computedShadow->isRefused(branchType);
+    if (!computedShadow ||
+        (!refused && !computedShadow->findOffscreenShadow(branchType).has_value())) {
       return ResolvedMarker{ResolvedReference{EntityHandle()}, std::nullopt, MarkerUnits::Default};
     }
 
@@ -2586,27 +2846,7 @@ public:
         resolvedRef.value(), std::move(subtree),
         PresentedMarkerComponent(*resolvedRef->handle.registry(), resolvedRef->handle.entity())
             ->markerUnits,
-        resolveMarkerLengths(dataHandle, resolvedRef->handle)};
-  }
-
-  ResolvedFilterEffect resolveFilter(EntityHandle dataHandle,
-                                     const std::vector<FilterEffect>& filters) {
-    // INVARIANT: Resolve a single element reference here. Only the resolved reference carries the
-    // filter region of the `<filter>` element.
-    if (filters.size() == 1 && filters.front().is<FilterEffect::ElementReference>()) {
-      const FilterEffect::ElementReference& ref =
-          filters.front().get<FilterEffect::ElementReference>();
-
-      if (auto resolvedRef = ref.reference.resolve(*dataHandle.registry());
-          resolvedRef && HasSvgNamespace(*dataHandle.registry(), *resolvedRef) &&
-          resolvedRef->handle.all_of<FilterComponent>()) {
-        return resolvedRef.value();
-      } else {
-        return std::vector<FilterEffect>();
-      }
-    }
-
-    return filters;
+        resolveMarkerLengths(dataHandle, resolvedRef->handle), refused};
   }
 
 private:
@@ -2714,6 +2954,12 @@ private:
   /// active while all markers on one host shape are resolved, so a reciprocal marker does not
   /// expand the same cycle again from the opposite endpoint.
   std::set<std::pair<Entity, Entity>> cyclicMarkerReferences_;
+
+  /// Per-rebuild cache of immutable CSS-only resolved mask layers keyed by the shared immutable
+  /// ComputedStyleComponent::style payload, preventing O(N * L) per-instance copies.
+  std::unordered_map<std::shared_ptr<const void>,
+                     std::shared_ptr<const std::vector<ResolvedMaskLayer>>>
+      sharedCssMaskLayersCache_;
 };
 
 /**
@@ -2746,11 +2992,108 @@ void InstantiatePaintShadowTree(Registry& registry, Entity entity, ShadowBranchT
   SyncOffscreenBranch<PatternComponent>(registry, entity, branchType, reference);
 }
 
+struct CachedMaskShadowBranches {
+  std::optional<RcString> primaryHref;
+  std::shared_ptr<const std::vector<Reference>> extraRefs;
+  bool budgetRejected = false;
+};
+
+struct MaskShadowBranchState {
+  static_assert(MaskShadowBranchResourceBudget::kMaximumExtraBranchRefs ==
+                ShadowTreeResourceBudget::kMaximumGeneratedEntities);
+
+  MaskShadowBranchResourceBudget& budget;
+  std::unordered_map<std::shared_ptr<const void>, CachedMaskShadowBranches> cache;
+};
+
+CachedMaskShadowBranches BuildCachedMaskShadowBranches(const std::vector<Reference>& uniqueMaskRefs,
+                                                       MaskShadowBranchResourceBudget& budget) {
+  CachedMaskShadowBranches result;
+  if (uniqueMaskRefs.empty()) {
+    return result;
+  }
+  if (uniqueMaskRefs.size() > 1) {
+    const std::size_t extraCount = uniqueMaskRefs.size() - 1;
+    if (!budget.reserveExtraRefs(extraCount)) {
+      result.budgetRejected = true;
+      return result;
+    }
+    result.extraRefs = std::make_shared<const std::vector<Reference>>(uniqueMaskRefs.begin() + 1,
+                                                                      uniqueMaskRefs.end());
+  }
+  result.primaryHref = uniqueMaskRefs[0].href;
+  return result;
+}
+
+CachedMaskShadowBranches ResolveUniqueMaskBranches(Registry& registry,
+                                                   const std::vector<MaskImageSource>& maskImages,
+                                                   MaskShadowBranchState& state) {
+  std::vector<Reference> uniqueMaskRefs;
+  std::unordered_set<std::string_view> seenHrefs;
+  std::set<Entity> seenTargets;
+  for (const MaskImageSource& src : maskImages) {
+    const auto* ref = std::get_if<Reference>(&src.value);
+    if (ref == nullptr || !seenHrefs.insert(std::string_view(ref->href)).second) {
+      continue;
+    }
+    if (!state.budget.reserveResolution()) {
+      CachedMaskShadowBranches rejected;
+      rejected.budgetRejected = true;
+      return rejected;
+    }
+    if (auto resolved = ref->resolve(registry);
+        resolved && resolved->handle.all_of<MaskComponent>()) {
+      if (seenTargets.insert(resolved->handle.entity()).second) {
+        uniqueMaskRefs.push_back(*ref);
+      }
+    }
+  }
+  return BuildCachedMaskShadowBranches(uniqueMaskRefs, state.budget);
+}
+
+void ApplyMaskShadowBranches(Registry& registry, Entity entity,
+                             const CachedMaskShadowBranches& branches) {
+  if (branches.budgetRejected) {
+    auto& offscreen = registry.get_or_emplace<OffscreenShadowTreeComponent>(entity);
+    offscreen.clearBranch(ShadowBranchType::OffscreenMask);
+    offscreen.clearExtraMaskBranches();
+    offscreen.setMaskBranchesRejected(true);
+    return;
+  }
+  if (!branches.primaryHref.has_value()) {
+    if (auto* offscreen = registry.try_get<OffscreenShadowTreeComponent>(entity)) {
+      offscreen->clearBranch(ShadowBranchType::OffscreenMask);
+      offscreen->clearExtraMaskBranches();
+      offscreen->setMaskBranchesRejected(false);
+    }
+    return;
+  }
+  auto& offscreen = registry.get_or_emplace<OffscreenShadowTreeComponent>(entity);
+  offscreen.setBranchHref(ShadowBranchType::OffscreenMask, *branches.primaryHref);
+  offscreen.setExtraMaskBranches(branches.extraRefs);
+  offscreen.setMaskBranchesRejected(false);
+}
+
 void InstantiateMaskShadowTree(Registry& registry, Entity entity,
-                               const std::optional<Reference>& reference,
-                               ParseWarningSink& warningSink) {
-  SyncOffscreenBranch<MaskComponent>(registry, entity, ShadowBranchType::OffscreenMask,
-                                     reference ? &*reference : nullptr);
+                               const ComputedStyleComponent& styleComponent,
+                               MaskShadowBranchState& state) {
+  const auto* maskImages = styleComponent.properties()->maskImage.getStoredValue();
+  if (maskImages == nullptr || maskImages->empty()) {
+    ApplyMaskShadowBranches(registry, entity, {});
+    return;
+  }
+  if (styleComponent.style != nullptr) {
+    if (const auto it = state.cache.find(styleComponent.style); it != state.cache.end()) {
+      ApplyMaskShadowBranches(registry, entity, it->second);
+      return;
+    }
+    auto resolved = ResolveUniqueMaskBranches(registry, *maskImages, state);
+    auto [inserted, _] = state.cache.emplace(styleComponent.style, std::move(resolved));
+    ApplyMaskShadowBranches(registry, entity, inserted->second);
+    return;
+  }
+  ApplyMaskShadowBranches(registry, entity,
+                          ResolveUniqueMaskBranches(registry, *maskImages, state));
 }
 
 void InstantiateMarkerShadowTree(Registry& registry, Entity entity, ShadowBranchType branchType,
@@ -3041,6 +3384,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
 
   if (IsRenderTreeCurrent(renderState, hasDirtyEntities)) {
     renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
+    ReportOmittedFilters(registry_, warningSink);
     return true;
   }
   const StyleResourceBudget::ScopedOccurrenceWork preparationStyleWork(registry_);
@@ -3068,6 +3412,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
   renderState.markPreRenderQueriesCurrent();
+  ReportOmittedFilters(registry_, warningSink);
   return true;
 }
 
@@ -3144,6 +3489,11 @@ RenderingContext::ComputedComponentsResult RenderingContext::rebuildComputedComp
     return ComputedComponentsResult::Cancelled;
   }
   ShadowTreeSystem::beginRebuild(registry_);
+  if (auto* maskBranchBudget = registry_.ctx().find<MaskShadowBranchResourceBudget>()) {
+    maskBranchBudget->reset();
+  } else {
+    registry_.ctx().emplace<MaskShadowBranchResourceBudget>();
+  }
   const auto shadowView = registry_.view<ComputedShadowTreeComponent>();
   const std::vector<Entity> shadowHosts(shadowView.begin(), shadowView.end());
   for (const Entity entity : shadowHosts) {
@@ -3435,9 +3785,53 @@ bool IsInvertibleHitTransform(const Transform2d& transform) {
   return IsFiniteHitTransform(transform) && std::isnormal(transform.determinant());
 }
 
+/// Work that one hit test may still do to find out which clips contain the point. The step that
+/// reaches a limit is completed. If a hit test needs more, it cannot know the topmost element, so
+/// nothing further is hit.
+struct ClipHitBudget {
+  /// Shapes of clips plus the commands of their paths.
+  std::size_t commands = 512 * 1024;
+  /// Pairs of segments to compare in paths that have the point on their edge.
+  std::size_t segmentPairs = 64 * 1024 * 1024;
+  /// Whether a hit test needed more than one of the limits.
+  bool exceeded = false;
+
+  /// Takes \p amount from \p limit, one of the limits above.
+  /// @return False if a limit is exceeded, so that the work must not be done.
+  bool spend(std::size_t& limit, std::size_t amount) {
+    exceeded = exceeded || limit == 0;
+    limit -= std::min(limit, amount);
+    return !exceeded;
+  }
+};
+
+/// Same as \ref HasFillAtPoint for a shape of a clip, within the limits of \p budget.
+bool ClipFillContainsPoint(const Path& path, FillRule fillRule, const Vector2d& point,
+                           ClipHitBudget& budget) {
+  if (!budget.spend(budget.commands, path.commands().size()) ||
+      !IsPointInFillArea(path, fillRule, point)) {
+    return false;
+  }
+  if (!path.isOnPath(point, FillBoundaryTolerance(path.bounds()))) {
+    return true;
+  }
+  // INVARIANT: On an edge, HasFillAtPoint compares the segments of the path in pairs, up to a limit
+  // of about 4 million for each path. A curve can have several segments, so assume 16 for each
+  // command. Even two curves can have up to 2048 intersections, which it compares with each other.
+  constexpr std::size_t kMaximumSegments = 2048;
+  constexpr std::size_t kCurveIntersectionWork = 512 * 1024;
+  const std::size_t segments = std::min(16 * path.commands().size(), kMaximumSegments);
+  const bool hasCurves = std::ranges::any_of(path.commands(), [](const Path::Command& command) {
+    return command.verb == Path::Verb::QuadTo || command.verb == Path::Verb::CurveTo;
+  });
+  const std::size_t work = std::max(segments * segments, hasCurves ? kCurveIntersectionWork : 0);
+  return budget.spend(budget.segmentPairs, work) && HasFillAtPoint(path, fillRule, point);
+}
+
 bool HitClipShapeContainsPoint(const ComputedClipPathsComponent::ClipPath& shape,
                                const Transform2d& userFromObjectBox,
-                               const Transform2d& userFromClipPath, const Vector2d& ownerPoint) {
+                               const Transform2d& userFromClipPath, const Vector2d& ownerPoint,
+                               ClipHitBudget& budget) {
   if (!shape.path || shape.path->empty()) {
     return false;
   }
@@ -3450,7 +3844,7 @@ bool HitClipShapeContainsPoint(const ComputedClipPathsComponent::ClipPath& shape
   const Vector2d shapePoint = ownerFromShape.inverse().transformPosition(ownerPoint);
   const FillRule fillRule =
       shape.clipRule == ClipRule::EvenOdd ? FillRule::EvenOdd : FillRule::NonZero;
-  return HasFillAtPoint(*shape.path, fillRule, shapePoint);
+  return ClipFillContainsPoint(*shape.path, fillRule, shapePoint, budget);
 }
 
 /// Evaluates flattened clip shapes in reverse order using the same layer and group-marker rules
@@ -3460,6 +3854,7 @@ struct HitClipLayerEvaluator {
   const Transform2d& userFromObjectBox;
   const Transform2d& userFromClipPath;
   Vector2d ownerPoint;
+  ClipHitBudget& budget;
   std::ptrdiff_t index = 0;
   bool valid = true;
 
@@ -3474,7 +3869,8 @@ struct HitClipLayerEvaluator {
   bool evaluateShape(const ComputedClipPathsComponent::ClipPath& shape, std::ptrdiff_t lowerBound,
                      int depth) {
     if (shape.groupPathCount == 0) {
-      return HitClipShapeContainsPoint(shape, userFromObjectBox, userFromClipPath, ownerPoint);
+      return HitClipShapeContainsPoint(shape, userFromObjectBox, userFromClipPath, ownerPoint,
+                                       budget);
     }
     if (index < lowerBound ||
         shape.groupPathCount > static_cast<std::size_t>(index - lowerBound + 1) ||
@@ -3510,12 +3906,13 @@ struct HitClipLayerEvaluator {
   }
 };
 
-bool HitClipListContainsPoint(const RenderingContext::HitClip& clip, const Vector2d& ownerPoint) {
+bool HitClipListContainsPoint(const RenderingContext::HitClip& clip, const Vector2d& ownerPoint,
+                              ClipHitBudget& budget) {
   if (!clip.clipPathList) {
     return true;
   }
   const std::size_t count = clip.clipPathList->flattenedCount;
-  if (count == 0 || count > kMaximumHitClipShapes) {
+  if (count == 0 || count > kMaximumHitClipShapes || !budget.spend(budget.commands, count)) {
     return false;
   }
   std::vector<ComputedClipPathsComponent::ClipPath> shapes;
@@ -3538,13 +3935,15 @@ bool HitClipListContainsPoint(const RenderingContext::HitClip& clip, const Vecto
       .userFromObjectBox = clip.userFromObjectBox,
       .userFromClipPath = clip.userFromClipPath,
       .ownerPoint = ownerPoint,
+      .budget = budget,
       .index = static_cast<std::ptrdiff_t>(shapes.size()) - 1,
   };
   const bool hit = evaluator.evaluateLayer(shapes.back().layer, 0, 0);
   return evaluator.valid && evaluator.index == -1 && hit;
 }
 
-bool HitClipContainsPoint(const RenderingContext::HitClip& clip, const Vector2d& documentPoint) {
+bool HitClipContainsPoint(const RenderingContext::HitClip& clip, const Vector2d& documentPoint,
+                          ClipHitBudget& budget) {
   if (clip.emptyClip || !IsFiniteHitTransform(clip.ownerFromDocument)) {
     return false;
   }
@@ -3556,16 +3955,18 @@ bool HitClipContainsPoint(const RenderingContext::HitClip& clip, const Vector2d&
     return false;
   }
   if (clip.basicShape) {
-    return HitClipShapeContainsPoint(*clip.basicShape, Transform2d(), Transform2d(), ownerPoint);
+    return HitClipShapeContainsPoint(*clip.basicShape, Transform2d(), Transform2d(), ownerPoint,
+                                     budget);
   }
-  return HitClipListContainsPoint(clip, ownerPoint);
+  return HitClipListContainsPoint(clip, ownerPoint, budget);
 }
 
 bool ClipsContainPoint(const RenderingContext::HitClipNode* clipChain,
                        const Vector2d& documentPoint) {
+  ClipHitBudget budget;
   for (const RenderingContext::HitClipNode* node = clipChain; node != nullptr;
        node = node->parent.get()) {
-    if (!HitClipContainsPoint(node->clip, documentPoint)) {
+    if (!HitClipContainsPoint(node->clip, documentPoint, budget)) {
       return false;
     }
   }
@@ -3688,10 +4089,19 @@ Box2d SizedElementHitBox(Registry& registry, Entity entity, EntityHandle dataHan
   return Box2d();
 }
 
-std::optional<Box2d> ImageHitBounds(Registry& registry, const RenderingInstanceComponent& instance,
-                                    Entity entity, PointerEvents pointerEvents, HitTestMode mode) {
+/// Returns the entity-space hit box of an `<image>` or a `<foreignObject>`, which is empty if the
+/// element is not hit at all. Other elements have none.
+std::optional<Box2d> EmbeddedContentHitBounds(Registry& registry,
+                                              const RenderingInstanceComponent& instance,
+                                              Entity entity, PointerEvents pointerEvents,
+                                              HitTestMode mode) {
   const EntityHandle dataHandle = instance.dataHandle(registry);
   const auto* type = dataHandle.try_get<ElementTypeComponent>();
+  if (type != nullptr && type->type() == ElementType::ForeignObject) {
+    // SPEC: SVG 2 section 15.6, The 'pointer-events' property: a `foreignObject` is hit in its
+    // whole rectangle like a raster image, whatever is drawn in it.
+    return SizedElementHitBox(registry, entity, dataHandle);
+  }
   if (type == nullptr || type->type() != ElementType::Image) {
     return std::nullopt;
   }
@@ -3708,18 +4118,16 @@ std::optional<Box2d> LocalHitBounds(Registry& registry, const RenderingInstanceC
   if (const auto textBounds = TextHitBounds(registry, entity, instance.dataHandle(registry))) {
     return textBounds;
   }
-  return ImageHitBounds(registry, instance, entity, pointerEvents, mode);
+  return EmbeddedContentHitBounds(registry, instance, entity, pointerEvents, mode);
 }
 
-std::optional<Box2d> TextObjectBoundsInLocalSpace([[maybe_unused]] Registry& registry,
-                                                  [[maybe_unused]] Entity entity,
-                                                  [[maybe_unused]] EntityHandle dataHandle) {
 #ifdef DONNER_TEXT_ENABLED
-  if (!dataHandle.all_of<TextRootComponent>()) {
-    return std::nullopt;
-  }
+/// Get the object bounding box of the `<text>` \p dataHandle rendered by \p entity in its local
+/// space, if it is not empty.
+std::optional<Box2d> TextObjectBoundsInLocalSpace(Registry& registry, Entity entity,
+                                                  EntityHandle dataHandle) {
   const auto* textEngine = registry.ctx().find<TextEngine>();
-  if (textEngine == nullptr) {
+  if (textEngine == nullptr || !dataHandle.all_of<TextRootComponent>()) {
     return std::nullopt;
   }
   Box2d textBox;
@@ -3735,10 +4143,8 @@ std::optional<Box2d> TextObjectBoundsInLocalSpace([[maybe_unused]] Registry& reg
     textBox = textEngine->computedObjectBoundingBox(dataHandle);
   }
   return textBox.isEmpty() ? std::nullopt : std::optional(textBox);
-#else
-  return std::nullopt;
-#endif
 }
+#endif
 
 std::optional<Box2d> ClipObjectBoundingBox(Registry& registry, Entity owner,
                                            EntityHandle dataHandle) {
@@ -3816,35 +4222,30 @@ struct HitClipChainCache {
   std::unordered_map<Entity, Entry> byEntity;
 };
 
-void MarkInvisibleAncestors(HitClipChainCache* cache, std::span<const Entity> entities) {
-  if (cache == nullptr) {
-    return;
-  }
+void MarkInvisibleAncestors(HitClipChainCache& cache, std::span<const Entity> entities) {
   for (const Entity entity : entities) {
-    cache->byEntity[entity] = HitClipChainCache::Entry{.visible = false};
+    cache.byEntity[entity] = HitClipChainCache::Entry{.visible = false};
   }
 }
 
-bool CollectUncachedClipAncestors(Registry& registry, Entity entity, HitClipChainCache* cache,
+bool CollectUncachedClipAncestors(Registry& registry, Entity entity, HitClipChainCache& cache,
                                   std::vector<Entity>& ancestors, std::size_t& baseDepth,
                                   std::shared_ptr<const RenderingContext::HitClipNode>& chain) {
   const auto* documentContext = registry.ctx().find<SVGDocumentContext>();
   const Entity rootEntity =
       documentContext != nullptr ? documentContext->rootEntity : Entity(entt::null);
   for (Entity current = entity; current != entt::null && registry.valid(current);) {
-    if (cache != nullptr) {
-      if (const auto found = cache->byEntity.find(current); found != cache->byEntity.end()) {
-        if (!found->second.visible) {
-          MarkInvisibleAncestors(cache, ancestors);
-          return false;
-        }
-        if (ancestors.size() + found->second.depthFromRoot > kMaximumHitClipAncestorDepth) {
-          return false;
-        }
-        baseDepth = found->second.depthFromRoot;
-        chain = found->second.chain;
-        return true;
+    if (const auto found = cache.byEntity.find(current); found != cache.byEntity.end()) {
+      if (!found->second.visible) {
+        MarkInvisibleAncestors(cache, ancestors);
+        return false;
       }
+      if (ancestors.size() + found->second.depthFromRoot > kMaximumHitClipAncestorDepth) {
+        return false;
+      }
+      baseDepth = found->second.depthFromRoot;
+      chain = found->second.chain;
+      return true;
     }
     if (ancestors.size() + 1 > kMaximumHitClipAncestorDepth) {
       return false;
@@ -3861,7 +4262,7 @@ bool CollectUncachedClipAncestors(Registry& registry, Entity entity, HitClipChai
 
 bool CollectHitClips(Registry& registry, Entity entity,
                      std::shared_ptr<const RenderingContext::HitClipNode>& outChain,
-                     HitClipChainCache* cache = nullptr) {
+                     HitClipChainCache& cache) {
   std::vector<Entity> ancestors;
   std::size_t baseDepth = 0;
   std::shared_ptr<const RenderingContext::HitClipNode> currentChain;
@@ -3879,11 +4280,9 @@ bool CollectHitClips(Registry& registry, Entity entity,
       currentChain = std::make_shared<const RenderingContext::HitClipNode>(
           RenderingContext::HitClipNode{std::move(*clip), std::move(currentChain)});
     }
-    if (cache != nullptr) {
-      cache->byEntity.emplace(
-          anc, HitClipChainCache::Entry{
-                   .visible = true, .depthFromRoot = baseDepth, .chain = currentChain});
-    }
+    cache.byEntity.emplace(anc,
+                           HitClipChainCache::Entry{
+                               .visible = true, .depthFromRoot = baseDepth, .chain = currentChain});
   }
   outChain = std::move(currentChain);
   return true;
@@ -4333,21 +4732,111 @@ bool HitGeometryMatchesRect(EntityHandle child, const RenderingContext::HitGeome
     return LocalBoundsMatchRect(*geometry.textBounds, rectFromLocal, rect, match);
   }
   if (!path) {
-    if (match == RectMatch::Marquee) {
-      return geometry.boundsOnly && BoxCrossesRect(geometry.documentBounds, rect);
-    }
     // INVARIANT: The DOM queries only test graphics elements, but `pointer-events: bounding-box`
-    // also gives groups bounds. What is left without a path is `foreignObject`.
-    Registry& registry = *child.registry();
-    const EntityHandle data = child.get<RenderingInstanceComponent>().dataHandle(registry);
-    return geometry.boundsOnly &&
-           data.get<ElementTypeComponent>().type() == ElementType::ForeignObject &&
-           LocalBoundsMatchRect(SizedElementHitBox(registry, child.entity(), data), rectFromLocal,
-                                rect, match);
+    // also gives groups bounds.
+    return match == RectMatch::Marquee && geometry.boundsOnly &&
+           BoxCrossesRect(geometry.documentBounds, rect);
   }
   return geometry.boundsOnly ? LocalBoundsMatchRect(path->bounds(), rectFromLocal, rect, match)
                              : ShapeMatchesRect(child, geometry, *path, documentFromLocal, rect,
                                                 rectFromDocument, match, budget);
+}
+
+/// What one hit test already knows about the elements that it looked at, and the work that it has
+/// left. Create one for each hit test, because it does not follow changes of the document.
+struct HitTestCache {
+  HitClipChainCache clips;
+  ShapeWorldBoundsCache bounds;
+  ClipHitBudget clipBudget;
+  /// Whether the point is inside each clip that was tested. \ref clips owns the nodes.
+  std::unordered_map<const RenderingContext::HitClipNode*, bool> clipResults;
+#ifdef DONNER_TEXT_ENABLED
+  TextEngine::CellHitBudget textBudget;
+#endif
+
+  /// Whether \p point, which is the same for the whole hit test, is inside all clips of \p chain.
+  bool clipsContain(const RenderingContext::HitClipNode* chain, const Vector2d& point) {
+    for (const auto* node = chain; node != nullptr; node = node->parent.get()) {
+      const auto [known, isNew] = clipResults.try_emplace(node, false);
+      if (isNew) {
+        known->second = HitClipContainsPoint(node->clip, point, clipBudget);
+      }
+      if (!known->second) {
+        return false;
+      }
+    }
+    return true;
+  }
+};
+
+/// Which elements to prepare for a hit test.
+enum class HitCandidates {
+  WithHitArea,  //!< Only elements that something can hit.
+  WithGroups,   //!< Also groups without a hit area of their own, for their bounds.
+};
+
+/// Whether \p handle, which is neither text nor embedded content, is one of \p candidates. A group
+/// only has a hit area with `pointer-events: bounding-box`.
+bool IsHitCandidate(EntityHandle handle, const RenderingContext::HitGeometry& geometry,
+                    HitCandidates candidates) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  return candidates == HitCandidates::WithGroups || geometry.boundsOnly ||
+         ShapeSystem().createComputedPathIfShape(handle, sink) != nullptr;
+}
+
+/// Prepare the geometry of an element for a hit test.
+/// @param registry Document registry. @param entity Rendered entity.
+/// @param geometry Receives the geometry. @param path Receives the path of a shape, or null. It is
+/// borrowed until the next document mutation.
+/// @param mode Hit eligibility policy. @param cache Cache of this hit test.
+/// @param candidates Which elements to prepare.
+/// @return False if the element cannot be hit.
+bool PrepareHitGeometry(Registry& registry, Entity entity, RenderingContext::HitGeometry& geometry,
+                        const Path*& path, HitTestMode mode, HitTestCache& cache,
+                        HitCandidates candidates = HitCandidates::WithHitArea) {
+  path = nullptr;
+  const auto* instance = registry.try_get<RenderingInstanceComponent>(entity);
+  if (!IsHitTestableInstance(registry, instance, entity)) {
+    return false;
+  }
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
+  const PointerEvents pointerEvents = mode == HitTestMode::EditorSelection
+                                          ? PointerEvents::VisiblePainted
+                                          : style.properties()->pointerEvents.get().value();
+  const HitTestConfig config = configFromPointerEvents(pointerEvents);
+  if (pointerEvents == PointerEvents::None || (config.requireVisible && !instance->visible)) {
+    return false;
+  }
+  ConfigureHitPaint(registry, entity, style, config, geometry);
+  const Transform2d documentFromEntity =
+      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity));
+  geometry.entityFromDocumentTransform = documentFromEntity.inverse();
+  if (!CollectHitClips(registry, entity, geometry.clipChain, cache.clips)) {
+    return false;
+  }
+  geometry.textBounds = LocalHitBounds(registry, *instance, entity, pointerEvents, mode);
+  if (geometry.textBounds) {
+    geometry.documentBounds = documentFromEntity.transformBox(*geometry.textBounds);
+    return !geometry.textBounds->isEmpty();
+  }
+  const EntityHandle handle(registry, entity);
+  geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox;
+  // INVARIANT: The bounds of a group include all of its content, and measuring them lays out the
+  // text of each `<use>` instance in it. Do not measure a group that cannot be hit.
+  if (!IsHitCandidate(handle, geometry, candidates)) {
+    return false;
+  }
+  const auto bounds = ShapeSystem().getShapeWorldBounds(handle, cache.bounds);
+  if (!bounds) {
+    return false;
+  }
+  geometry.documentBounds = bounds->inflatedBy(geometry.stroke.width);
+  if (const auto* computed = ShapeSystem().createComputedPathIfShape(handle, sink)) {
+    path = &computed->spline;
+    geometry.pathBounds = computed->localBounds();
+  }
+  return true;
 }
 
 }  // namespace
@@ -4363,6 +4852,7 @@ std::vector<Entity> RenderingContext::findUseIntersections(Entity use, const Box
     return hits;
   }
   StrokeHitBudget budget = StrokeHitBudget::ForRectQuery();
+  HitTestCache cache;
   donner::components::ForAllChildrenRecursivePruned(
       EntityHandle(registry_, tree->mainBranch->shadowRoot()), [&](EntityHandle child) {
         if (hits.size() >= maximumHits) {
@@ -4370,7 +4860,8 @@ std::vector<Entity> RenderingContext::findUseIntersections(Entity use, const Box
         }
         HitGeometry geometry;
         const Path* path = nullptr;
-        if (prepareHitGeometry(child.entity(), geometry, path, HitTestMode::EditorSelection) &&
+        if (PrepareHitGeometry(registry_, child.entity(), geometry, path,
+                               HitTestMode::EditorSelection, cache) &&
             HitGeometryMatchesRect(child, geometry, path, rect, Transform2d(), RectMatch::Marquee,
                                    budget)) {
           hits.push_back(child.entity());
@@ -4393,76 +4884,18 @@ bool RenderingContext::matchesRect(Entity entity, const Box2d& rect,
     root = tree->mainBranch->shadowRoot();
   }
   bool matches = false;
+  HitTestCache cache;
   donner::components::ForAllChildrenRecursivePruned(
       EntityHandle(registry_, root), [&](EntityHandle child) {
         HitGeometry geometry;
         const Path* path = nullptr;
-        matches = matches || (prepareHitGeometry(child.entity(), geometry, path) &&
+        matches = matches || (PrepareHitGeometry(registry_, child.entity(), geometry, path,
+                                                 HitTestMode::SvgPointerEvents, cache) &&
                               HitGeometryMatchesRect(child, geometry, path, testRect,
                                                      rectFromDocument, match, budget));
         return !matches;
       });
   return matches;
-}
-
-namespace {
-
-bool PrepareHitGeometryWithCache(Registry& registry, Entity entity,
-                                 RenderingContext::HitGeometry& geometry, const Path*& path,
-                                 HitTestMode mode, HitClipChainCache* clipCache) {
-  path = nullptr;
-  const auto* instance = registry.try_get<RenderingInstanceComponent>(entity);
-  if (!IsHitTestableInstance(registry, instance, entity)) {
-    return false;
-  }
-  ParseWarningSink sink = ParseWarningSink::Disabled();
-  const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
-  const PointerEvents pointerEvents = mode == HitTestMode::EditorSelection
-                                          ? PointerEvents::VisiblePainted
-                                          : style.properties()->pointerEvents.get().value();
-  const HitTestConfig config = configFromPointerEvents(pointerEvents);
-  if (pointerEvents == PointerEvents::None || (config.requireVisible && !instance->visible)) {
-    return false;
-  }
-  ConfigureHitPaint(registry, entity, style, config, geometry);
-  geometry.entityFromDocumentTransform =
-      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity)).inverse();
-  if (!CollectHitClips(registry, entity, geometry.clipChain, clipCache)) {
-    return false;
-  }
-  geometry.textBounds = LocalHitBounds(registry, *instance, entity, pointerEvents, mode);
-  if (geometry.textBounds) {
-    return !geometry.textBounds->isEmpty();
-  }
-  const auto bounds = ShapeSystem().getShapeWorldBounds(EntityHandle(registry, entity));
-  if (!bounds) {
-    return false;
-  }
-  geometry.documentBounds = bounds->inflatedBy(geometry.stroke.width);
-  // INVARIANT: A frame bound to a `foreignObject` paints the whole rectangle, so all of it is hit.
-  geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox ||
-                        instance->dataHandle(registry).all_of<RenderTargetComponent>();
-  if (const auto* computed = ShapeSystem().createComputedPathIfShape(EntityHandle(registry, entity),
-                                                                     FontMetrics(), sink)) {
-    path = &computed->spline;
-    geometry.pathBounds = computed->localBounds();
-  }
-  return true;
-}
-
-}  // namespace
-
-bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, const Path*& path,
-                                          HitTestMode mode) {
-  return PrepareHitGeometryWithCache(registry_, entity, geometry, path, mode, nullptr);
-}
-
-bool RenderingContext::hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode,
-                                     double strokeTolerance, StrokeHitBudget& budget) {
-  HitGeometry geometry;
-  const Path* path = nullptr;
-  return prepareHitGeometry(entity, geometry, path, mode) &&
-         geometry.contains(point, path, strokeTolerance, budget);
 }
 
 namespace {
@@ -4546,14 +4979,44 @@ struct CapturedClipByteBudget {
 #ifdef DONNER_TEXT_ENABLED
 namespace {
 
-/// Returns the text of \p textRoot if a descendant element owns some of it, otherwise null.
-const ComputedTextComponent* TextOwnedByDescendants(EntityHandle textRoot) {
+/// Whether a descendant element of \p textRoot owns some of its text.
+bool HasTextOfDescendants(EntityHandle textRoot) {
   const auto* text = textRoot.try_get<ComputedTextComponent>();
-  const bool hasDescendantText =
-      text != nullptr && std::ranges::any_of(text->spans, [&](const auto& span) {
-        return span.sourceEntity != textRoot.entity();
-      });
-  return hasDescendantText ? text : nullptr;
+  return text != nullptr && std::ranges::any_of(text->spans, [&](const auto& span) {
+           return span.sourceEntity != textRoot.entity();
+         });
+}
+
+/// Whether \p entity has the computed value `pointer-events: bounding-box`.
+bool UsesBoundingBoxForPointerEvents(Registry& registry, Entity entity) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
+  return style.properties()->pointerEvents.get().value() == PointerEvents::BoundingBox;
+}
+
+/// Whether text owned by \p entity can receive pointer events, if it has the paint for them.
+bool CanReceivePointerEvents(Registry& registry, Entity entity) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
+  const PointerEvents pointerEvents = style.properties()->pointerEvents.get().value();
+  return pointerEvents != PointerEvents::None &&
+         (pointerEvents == PointerEvents::BoundingBox ||
+          !configFromPointerEvents(pointerEvents).requireVisible ||
+          style.properties()->visibility.get().value() == Visibility::Visible);
+}
+
+/// Whether any element of the `<use>` instance of a text can receive pointer events.
+bool InstanceCanReceivePointerEvents(Registry& registry, const ComputedTextComponent& text,
+                                     const TextStyleContext& styles) {
+  return std::ranges::any_of(text.spans,
+                             [&](const auto& span) {
+                               const Entity content = styles.styleEntityFor(span.sourceEntity);
+                               return content != entt::null &&
+                                      CanReceivePointerEvents(registry, content);
+                             }) ||
+         std::ranges::any_of(styles.entities | std::views::values, [&](Entity element) {
+           return UsesBoundingBoxForPointerEvents(registry, element);
+         });
 }
 
 /// Whether text owned by \p entity receives pointer events under its own computed style.
@@ -4561,20 +5024,16 @@ const ComputedTextComponent* TextOwnedByDescendants(EntityHandle textRoot) {
 /// or null if the text has the style of \p entity.
 bool TextReceivesPointerEvents(Registry& registry, Entity entity,
                                const PropertyRegistry* pseudoStyle) {
+  if (!CanReceivePointerEvents(registry, entity)) {
+    return false;
+  }
   ParseWarningSink sink = ParseWarningSink::Disabled();
   const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
   const PointerEvents pointerEvents = style.properties()->pointerEvents.get().value();
-  if (pointerEvents == PointerEvents::None) {
-    return false;
-  }
   if (pointerEvents == PointerEvents::BoundingBox) {
     return true;
   }
   const HitTestConfig config = configFromPointerEvents(pointerEvents);
-  if (config.requireVisible &&
-      style.properties()->visibility.get().value() != Visibility::Visible) {
-    return false;
-  }
   const PropertyRegistry& paint = pseudoStyle != nullptr ? *pseudoStyle : *style.properties();
   return HitTestsFill(config, paint) || HitTestsStroke(config, paint);
 }
@@ -4583,14 +5042,16 @@ bool TextReceivesPointerEvents(Registry& registry, Entity entity,
 class TextHitFilter {
 public:
   /// Creates a filter for \p point, in document coordinates, in the text rendered by \p textRoot.
-  TextHitFilter(Registry& registry, Entity textRoot, const Vector2d& point)
-      : registry_(registry), textRoot_(textRoot), point_(point) {}
+  /// \p clipBudget is the work left for clips.
+  TextHitFilter(Registry& registry, Entity textRoot, const Vector2d& point,
+                ClipHitBudget& clipBudget)
+      : registry_(registry), textRoot_(textRoot), point_(point), clipBudget_(clipBudget) {}
 
   /// Whether text owned by \p content receives pointer events and is not clipped away.
   /// \p pseudoStyle is the pseudo-element style that paints the text, or null if it has none.
   bool accepts(Entity content, const PropertyRegistry* pseudoStyle) {
-    return content != entt::null && TextReceivesPointerEvents(registry_, content, pseudoStyle) &&
-           isInsideClips(content);
+    return !clipBudget_.exceeded && content != entt::null &&
+           TextReceivesPointerEvents(registry_, content, pseudoStyle) && isInsideClips(content);
   }
 
 private:
@@ -4616,16 +5077,128 @@ private:
 
   bool isInsideOwnClip(Entity entity) const {
     const std::optional<RenderingContext::HitClip> clip = BuildHitClipForEntity(registry_, entity);
-    return !clip || HitClipContainsPoint(*clip, point_);
+    return !clip || HitClipContainsPoint(*clip, point_, clipBudget_);
   }
 
   Registry& registry_;
   Entity textRoot_;
   Vector2d point_;
+  ClipHitBudget& clipBudget_;
   /// INVARIANT: Holds the result for every element visited so far, its ancestors' clips included,
   /// so that one query tests each clip at most once.
   std::unordered_map<Entity, bool> insideClips_;
 };
+
+/// Whether \p point, in document coordinates, is in the bounding box of the `<text>` rendered by
+/// \p entity.
+bool TextBoundingBoxContains(Registry& registry, Entity entity, EntityHandle textRoot,
+                             const Vector2d& point) {
+  const auto bounds = TextObjectBoundsInLocalSpace(registry, entity, textRoot);
+  return bounds && bounds->contains(LayoutSystem()
+                                        .getEntityFromWorldTransform(EntityHandle(registry, entity))
+                                        .inverse()
+                                        .transformPosition(point));
+}
+
+/// Get the topmost element that \p filter accepts, or `entt::null`.
+/// @param registry Document registry. @param filter Filter for the point.
+/// @param hits Characters at the point, topmost first.
+/// @param boxes Elements whose bounding box has the point, topmost first.
+/// @param instanceStyles Style mapping of a rendered `<use>` instance; null for authored text.
+Entity FirstElementHit(Registry& registry, TextHitFilter& filter,
+                       std::span<const TextEngine::TextHit> hits,
+                       std::span<const TextEngine::BoxHit> boxes,
+                       const TextStyleContext* instanceStyles) {
+  const auto rendered = [&](Entity source) {
+    return instanceStyles != nullptr ? instanceStyles->styleEntityFor(source) : source;
+  };
+  // SPEC: SVG 2 section 15.6, The 'pointer-events' property: with `bounding-box`, an element is hit
+  // in its whole bounding box, so also between its characters.
+  const auto acceptedBox = [&](std::span<const TextEngine::BoxHit> candidates) -> Entity {
+    for (const TextEngine::BoxHit& box : candidates) {
+      const Entity element = rendered(box.element);
+      if (element != entt::null && UsesBoundingBoxForPointerEvents(registry, element) &&
+          filter.accepts(element, nullptr)) {
+        return element;
+      }
+    }
+    return entt::null;
+  };
+  for (const TextEngine::TextHit& hit : hits) {
+    const auto above = static_cast<std::size_t>(
+        std::ranges::find_if(boxes, [&](const auto& box) { return box.firstRun <= hit.run; }) -
+        boxes.begin());
+    if (const Entity element = acceptedBox(boxes.first(above)); element != entt::null) {
+      return element;
+    }
+    boxes = boxes.subspan(above);
+    const Entity content = rendered(hit.source);
+    if (filter.accepts(content, hit.pseudoStyle.get()) &&
+        !(hit.onlyInSpacing && UsesBoundingBoxForPointerEvents(registry, content))) {
+      return content;
+    }
+  }
+  return acceptedBox(boxes);
+}
+
+/// Find the topmost element of a text that receives pointer events at a point: an element that owns
+/// a character there, or one with `pointer-events: bounding-box` whose box has the point.
+/// @param registry Document registry. @param entity Rendered entity of the text.
+/// @param textRoot The authored `<text>`. @param point Point in document coordinates.
+/// @param cache Cache of this hit test.
+/// @return The element, in the tree of \p entity, or `entt::null`. Clips of
+///   \p entity and its ancestors are not tested.
+Entity FindTextContent(Registry& registry, Entity entity, EntityHandle textRoot,
+                       const Vector2d& point, HitTestCache& cache) {
+  const auto* textEngine = registry.ctx().find<TextEngine>();
+  const auto* text = textRoot.try_get<ComputedTextComponent>();
+  if (textEngine == nullptr || text == nullptr) {
+    return entt::null;
+  }
+  std::optional<TextStyleContext> instanceStyles;
+  if (registry.all_of<ShadowEntityComponent>(entity)) {
+    instanceStyles = BuildShadowTextStyleContext(registry, entity, *text);
+    // INVARIANT: The text of a `<use>` instance is laid out for each hit test, so skip text that
+    // cannot be hit anywhere.
+    if (!instanceStyles || !InstanceCanReceivePointerEvents(registry, *text, *instanceStyles)) {
+      return entt::null;
+    }
+  }
+
+  // SPEC: SVG 2 section 15.6, The 'pointer-events' property: text is hit-tested on a character cell
+  // basis, and each text content element's own value decides whether its cells receive events.
+  const Transform2d entityFromDocumentTransform =
+      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity)).inverse();
+  TextHitFilter filter(registry, entity, point, cache.clipBudget);
+  std::vector<TextEngine::BoxHit> boxes;
+  const std::vector<TextEngine::TextHit> hits = textEngine->textSourcesAtPosition(
+      textRoot, entityFromDocumentTransform.transformPosition(point),
+      instanceStyles ? &*instanceStyles : nullptr, &cache.textBudget, &boxes);
+  return FirstElementHit(registry, filter, hits, boxes,
+                         instanceStyles ? &*instanceStyles : nullptr);
+}
+
+/// Whether the `<text>` rendered by \p entity is hit at \p point under the pointer-events rules.
+bool TextIsHit(Registry& registry, Entity entity, EntityHandle textRoot, const Vector2d& point,
+               HitTestCache& cache) {
+  if (!CanReceivePointerEvents(registry, entity) && !HasTextOfDescendants(textRoot)) {
+    return false;
+  }
+  std::shared_ptr<const RenderingContext::HitClipNode> clips;
+  if (!CollectHitClips(registry, entity, clips, cache.clips)) {
+    return false;
+  }
+  // INVARIANT: The text of a `<use>` instance is laid out for each hit test, so its clips are
+  // tested first. Other text is looked at first, so that clips of text elsewhere cost nothing.
+  const bool isInstance = registry.all_of<ShadowEntityComponent>(entity);
+  if (isInstance && !cache.clipsContain(clips.get(), point)) {
+    return false;
+  }
+  return (FindTextContent(registry, entity, textRoot, point, cache) != entt::null ||
+          (UsesBoundingBoxForPointerEvents(registry, entity) &&
+           TextBoundingBoxContains(registry, entity, textRoot, point))) &&
+         cache.clipsContain(clips.get(), point);
+}
 
 }  // namespace
 #endif
@@ -4633,40 +5206,17 @@ private:
 Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector2d& point) {
 #ifdef DONNER_TEXT_ENABLED
   const auto* instance = registry_.try_get<RenderingInstanceComponent>(hit);
-  const auto* textEngine = registry_.ctx().find<TextEngine>();
-  if (instance == nullptr || textEngine == nullptr) {
-    return hit;
-  }
-  const EntityHandle textRoot = instance->dataHandle(registry_);
-  const ComputedTextComponent* text = TextOwnedByDescendants(textRoot);
-  if (text == nullptr) {
+  if (instance == nullptr || !HasTextOfDescendants(instance->dataHandle(registry_))) {
     return hit;
   }
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
-  std::optional<TextStyleContext> instanceStyles;
-  if (registry_.all_of<ShadowEntityComponent>(hit)) {
-    instanceStyles = BuildShadowTextStyleContext(registry_, hit, *text);
-    if (!instanceStyles) {
-      return hit;
-    }
-  }
-
-  // SPEC: SVG 2 section 15.6, The 'pointer-events' property: text is hit-tested on a character cell
-  // basis, and each text content element's own value decides whether its cells receive events.
-  const Transform2d entityFromDocumentTransform =
-      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry_, hit)).inverse();
-  TextHitFilter filter(registry_, hit, point);
-  for (const TextEngine::TextHit& textHit : textEngine->textSourcesAtPosition(
-           textRoot, entityFromDocumentTransform.transformPosition(point),
-           instanceStyles ? &*instanceStyles : nullptr)) {
-    const Entity content =
-        instanceStyles ? instanceStyles->styleEntityFor(textHit.source) : textHit.source;
-    if (filter.accepts(content, textHit.pseudoStyle.get())) {
-      return content;
-    }
-  }
-#endif
+  HitTestCache cache;
+  const Entity content =
+      FindTextContent(registry_, hit, instance->dataHandle(registry_), point, cache);
+  return content != entt::null ? content : hit;
+#else
   return hit;
+#endif
 }
 
 namespace {
@@ -4740,7 +5290,7 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
   maximumPathBytes = std::min<std::size_t>(maximumPathBytes, 32 * 1024 * 1024);
   std::size_t visited = 0;
   std::size_t retainedBytes = 0;
-  HitClipChainCache clipCache;
+  HitTestCache cache;
   CapturedClipByteBudget clipBudget{maximumPathBytes, retainedBytes, {}, {}, {}};
   std::vector<HitRecord> records;
   auto view = registry_.view<RenderingInstanceComponent>();
@@ -4750,8 +5300,8 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
     }
     HitGeometry geometry;
     const Path* path = nullptr;
-    if (!PrepareHitGeometryWithCache(registry_, *it, geometry, path, HitTestMode::SvgPointerEvents,
-                                     &clipCache)) {
+    if (!PrepareHitGeometry(registry_, *it, geometry, path, HitTestMode::SvgPointerEvents, cache,
+                            HitCandidates::WithGroups)) {
       continue;
     }
     const auto bytes = path != nullptr ? path->retainedBytes() : std::optional<std::size_t>(0);
@@ -4767,6 +5317,44 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
   return records;
 }
 
+namespace {
+
+/// Whether \p entity is hit at \p point, in document coordinates, if no limit is exceeded.
+bool InstanceContainsPoint(Registry& registry, Entity entity, const Vector2d& point,
+                           HitTestMode mode, double strokeTolerance, HitTestCache& cache,
+                           StrokeHitBudget& budget) {
+#ifdef DONNER_TEXT_ENABLED
+  if (mode == HitTestMode::SvgPointerEvents) {
+    const auto* instance = registry.try_get<RenderingInstanceComponent>(entity);
+    if (!IsHitTestableInstance(registry, instance, entity)) {
+      return false;
+    }
+    const EntityHandle data = instance->dataHandle(registry);
+    if (data.all_of<TextRootComponent>() && registry.ctx().contains<TextEngine>()) {
+      return TextIsHit(registry, entity, data, point, cache);
+    }
+  }
+#endif
+  RenderingContext::HitGeometry geometry;
+  const Path* path = nullptr;
+  if (!PrepareHitGeometry(registry, entity, geometry, path, mode, cache)) {
+    return false;
+  }
+  const auto clips = std::exchange(geometry.clipChain, nullptr);
+  return geometry.contains(point, path, strokeTolerance, budget) &&
+         cache.clipsContain(clips.get(), point);
+}
+
+/// Whether \p entity is hit at \p point, in document coordinates.
+bool InstanceIsHit(Registry& registry, Entity entity, const Vector2d& point, HitTestMode mode,
+                   double strokeTolerance, HitTestCache& cache, StrokeHitBudget& budget) {
+  return !cache.clipBudget.exceeded &&
+         InstanceContainsPoint(registry, entity, point, mode, strokeTolerance, cache, budget) &&
+         !cache.clipBudget.exceeded;
+}
+
+}  // namespace
+
 Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mode,
                                           double strokeTolerance) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
@@ -4774,13 +5362,10 @@ Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mod
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
 
   StrokeHitBudget budget;
-  HitClipChainCache clipCache;
+  HitTestCache cache;
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
-    HitGeometry geometry;
-    const Path* path = nullptr;
-    if (PrepareHitGeometryWithCache(registry_, *it, geometry, path, mode, &clipCache) &&
-        geometry.contains(point, path, strokeTolerance, budget)) {
+    if (InstanceIsHit(registry_, *it, point, mode, strokeTolerance, cache, budget)) {
       return *it;
     }
   }
@@ -4795,15 +5380,12 @@ std::vector<Entity> RenderingContext::findAllIntersecting(const Vector2d& point,
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
 
   StrokeHitBudget budget;
-  HitClipChainCache clipCache;
+  HitTestCache cache;
   std::vector<Entity> results;
 
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
-    HitGeometry geometry;
-    const Path* path = nullptr;
-    if (PrepareHitGeometryWithCache(registry_, *it, geometry, path, mode, &clipCache) &&
-        geometry.contains(point, path, strokeTolerance, budget)) {
+    if (InstanceIsHit(registry_, *it, point, mode, strokeTolerance, cache, budget)) {
       results.push_back(*it);
     }
   }
@@ -4817,6 +5399,7 @@ std::vector<Entity> RenderingContext::findIntersectingRect(const Box2d& rect) {
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
 
   std::vector<Entity> results;
+  ShapeWorldBoundsCache boundsCache;
 
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
@@ -4827,7 +5410,8 @@ std::vector<Entity> RenderingContext::findIntersectingRect(const Box2d& rect) {
       continue;
     }
 
-    const auto bounds = ShapeSystem().getShapeWorldBounds(instance.styleHandle(registry_));
+    const auto bounds =
+        ShapeSystem().getShapeWorldBounds(instance.styleHandle(registry_), boundsCache);
     if (bounds && bounds->topLeft.x <= rect.bottomRight.x &&
         bounds->bottomRight.x >= rect.topLeft.x && bounds->topLeft.y <= rect.bottomRight.y &&
         bounds->bottomRight.y >= rect.topLeft.y) {
@@ -4869,12 +5453,33 @@ void RenderingContext::invalidateRenderTree() {
   renderState.requestFullStyleRecompute();
 }
 
+namespace {
+
+/// Whether a computed style has another color scheme if the user prefers the other one. An element
+/// whose style is not computed yet needs no invalidation.
+bool AnyColorSchemeDependsOnPreference(const Registry& registry) {
+  for (const auto& [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
+    const PropertyRegistry* properties = style.properties();
+    const SupportedColorSchemes* schemes =
+        properties ? properties->colorScheme.getStoredValue() : nullptr;
+    if (schemes && schemes->dependsOnPreference()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
 bool RenderingContext::setMedia(const css::MediaSettings& settings,
                                 std::optional<Vector2d> viewport) {
   auto& documentContext = registry_.ctx().get<SVGDocumentContext>();
+  // INVARIANT: System colors depend on the color scheme without a rule that queries it.
+  const bool colorSchemeChanged = documentContext.mediaSettings.colorScheme != settings.colorScheme;
   documentContext.mediaSettings = settings;
   documentContext.mediaViewport = viewport;
-  if (!UpdateStylesheetMedia(registry_)) {
+  const bool rulesChanged = UpdateStylesheetMedia(registry_);
+  if (!rulesChanged && !(colorSchemeChanged && AnyColorSchemeDependsOnPreference(registry_))) {
     return false;
   }
   invalidateRenderTree();
@@ -5007,7 +5612,7 @@ bool StepFirstLetterCandidateAfterLetter(char32_t cp, FirstLetterCandidateState&
 
 bool StepFirstLetterCandidateCodepoint(char32_t cp, bool preservesNewlines,
                                        FirstLetterCandidateState& state) {
-  if (preservesNewlines && (cp == U'\n' || cp == U'\r')) {
+  if (ForcedBreakControl(cp) != 0 || (preservesNewlines && (cp == U'\n' || cp == U'\r'))) {
     state.done = true;
     return false;
   }
@@ -5249,9 +5854,17 @@ void InstantiateTextPseudoPaintTrees(Registry& registry, Entity entity,
       pseudoStyles ? PseudoLayerPaint(pseudoStyles->firstLetter, true) : std::nullopt, warningSink);
 }
 
-void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSink) {
+bool InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSink,
+                                 const std::function<bool()>& shouldCancel) {
+  auto& maskBranchBudget = registry.ctx().contains<MaskShadowBranchResourceBudget>()
+                               ? registry.ctx().get<MaskShadowBranchResourceBudget>()
+                               : registry.ctx().emplace<MaskShadowBranchResourceBudget>();
+  MaskShadowBranchState maskBranchState{maskBranchBudget, {}};
   FirstLetterScanCache firstLetterCache;
   for (auto view = registry.view<ComputedStyleComponent>(); auto entity : view) {
+    if (shouldCancel && shouldCancel()) {
+      return false;
+    }
     auto [styleComponent] = view.get(entity);
 
     const auto& properties = *styleComponent.properties();
@@ -5263,13 +5876,27 @@ void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSi
                                StyleSystem::localPaintForInstantiation(styleComponent, true),
                                warningSink);
     InstantiateTextPseudoPaintTrees(registry, entity, properties, firstLetterCache, warningSink);
-    InstantiateMaskShadowTree(registry, entity, properties.firstMaskUrlReference(), warningSink);
+    InstantiateMaskShadowTree(registry, entity, styleComponent, maskBranchState);
     InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerStart,
                                 properties.markerStart.get(), warningSink);
     InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerMid,
                                 properties.markerMid.get(), warningSink);
     InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerEnd,
                                 properties.markerEnd.get(), warningSink);
+  }
+  return true;
+}
+
+void PopulateAndStyleOffscreenBranch(Registry& registry, Entity entity, ShadowBranchType branchType,
+                                     Entity targetEntity, const RcString& href,
+                                     ParseWarningSink& warningSink) {
+  auto& computedShadow = registry.get_or_emplace<ComputedShadowTreeComponent>(entity);
+  const std::optional<size_t> maybeInstanceIndex = createShadowTreeSystem().populateInstance(
+      EntityHandle(registry, entity), computedShadow, branchType, targetEntity, href, warningSink);
+  if (maybeInstanceIndex) {
+    const std::span<const Entity> shadowEntities =
+        computedShadow.offscreenShadowEntities(maybeInstanceIndex.value());
+    StyleSystem().computeStylesFor(registry, shadowEntities, warningSink);
   }
 }
 
@@ -5278,17 +5905,8 @@ void PopulateOffscreenPaintTrees(Registry& registry, ParseWarningSink& warningSi
     auto [offscreenTree] = view.get(entity);
     for (auto [branchType, ref] : offscreenTree.branches()) {
       if (auto targetEntity = offscreenTree.branchTargetEntity(registry, branchType)) {
-        auto& computedShadow = registry.get_or_emplace<ComputedShadowTreeComponent>(entity);
-
-        const std::optional<size_t> maybeInstanceIndex = createShadowTreeSystem().populateInstance(
-            EntityHandle(registry, entity), computedShadow, branchType, targetEntity.value(),
-            ref.href, warningSink);
-
-        if (maybeInstanceIndex) {
-          const std::span<const Entity> shadowEntities =
-              computedShadow.offscreenShadowEntities(maybeInstanceIndex.value());
-          StyleSystem().computeStylesFor(registry, shadowEntities, warningSink);
-        }
+        PopulateAndStyleOffscreenBranch(registry, entity, branchType, targetEntity.value(),
+                                        ref.href, warningSink);
       } else {
         ParseDiagnostic err;
         err.reason =
@@ -5297,82 +5915,147 @@ void PopulateOffscreenPaintTrees(Registry& registry, ParseWarningSink& warningSi
         warningSink.add(std::move(err));
       }
     }
+    for (const Reference& extraRef : offscreenTree.extraMaskBranches()) {
+      // INVARIANT: One refused mask hides the element, so stop there. Many elements can share a
+      // long list of masks.
+      const auto* trees = registry.try_get<ComputedShadowTreeComponent>(entity);
+      if (trees && trees->isRefused(ShadowBranchType::OffscreenMask)) {
+        break;
+      }
+      if (auto targetEntity = extraRef.resolve(registry)) {
+        PopulateAndStyleOffscreenBranch(registry, entity, ShadowBranchType::OffscreenMask,
+                                        targetEntity->handle.entity(), extraRef.href, warningSink);
+      }
+    }
   }
 }
 
-void InstantiateNestedMarkerTrees(Registry& registry, ParseWarningSink& warningSink) {
-  {
-    // INVARIANT: Collect the work first. Adding components while iterating over the views would
-    // invalidate them.
-    struct MarkerWork {
-      Entity shadowEntity;
-      ShadowBranchType branchType;
-      Reference reference;
-    };
-    std::vector<MarkerWork> nestedMarkerWork;
+/// Whether an element has a resolved fill and stroke: a shape, text, a `<use>`, whose content can
+/// take its paint through `context-fill` and `context-stroke`, or any element with a filter, which
+/// can read `FillPaint` and `StrokePaint`.
+bool HasResolvedPaint(ElementType type, const PropertyRegistry& properties) {
+  constexpr std::array kPaintedTypes = {
+      ElementType::A,    ElementType::Circle,   ElementType::Ellipse,  ElementType::Line,
+      ElementType::Path, ElementType::Polygon,  ElementType::Polyline, ElementType::Rect,
+      ElementType::Text, ElementType::TextPath, ElementType::TSpan,    ElementType::Use};
+  const std::vector<FilterEffect>* filter = properties.filter.getStoredValue();
+  return (filter && !filter->empty()) ||
+         std::ranges::find(kPaintedTypes, type) != kPaintedTypes.end();
+}
 
-    for (auto view = registry.view<ComputedShadowTreeComponent>(); auto entity : view) {
-      const auto& computedShadow = view.get<ComputedShadowTreeComponent>(entity);
-      const auto* offscreen = registry.try_get<OffscreenShadowTreeComponent>(entity);
-      if (!offscreen) {
+/// Gives the content of offscreen trees the patterns that it inherits. The elements that this
+/// content copies have trees only for their own style, which lacks what a `<use>` in the content
+/// passes on. Markers need no such trees, because instances are drawn with those of the element
+/// they copy.
+class NestedPaintTreeBuilder {
+public:
+  NestedPaintTreeBuilder(Registry& registry, ParseWarningSink& warningSink)
+      : registry_(registry), warningSink_(warningSink) {}
+
+  /// Adds the instances \p entities of an offscreen tree.
+  void add(std::span<const Entity> entities) {
+    pending_.insert(pending_.end(), entities.begin(), entities.end());
+  }
+
+  /// Builds the trees for the added instances, and for those in the new trees. Returns the
+  /// instances of each new tree.
+  std::vector<std::vector<Entity>> build() {
+    for (std::size_t index = 0; index < pending_.size(); ++index) {
+      const Entity instance = pending_[index];
+      const auto* style = registry_.try_get<ComputedStyleComponent>(instance);
+      if (!style || !style->properties()) {
         continue;
       }
-      for (auto [branchType, ref] : offscreen->branches()) {
-        const std::optional<size_t> instanceIndex = computedShadow.findOffscreenShadow(branchType);
-        if (!instanceIndex) {
-          continue;
-        }
-        for (const Entity shadowEntity : computedShadow.offscreenShadowEntities(*instanceIndex)) {
-          const auto* shadowStyle = registry.try_get<ComputedStyleComponent>(shadowEntity);
-          if (!shadowStyle || !shadowStyle->properties()) {
-            continue;
-          }
-          const auto& props = *shadowStyle->properties();
-          if (auto m = props.markerStart.get()) {
-            nestedMarkerWork.push_back(
-                {shadowEntity, ShadowBranchType::OffscreenMarkerStart, m.value()});
-          }
-          if (auto m = props.markerMid.get()) {
-            nestedMarkerWork.push_back(
-                {shadowEntity, ShadowBranchType::OffscreenMarkerMid, m.value()});
-          }
-          if (auto m = props.markerEnd.get()) {
-            nestedMarkerWork.push_back(
-                {shadowEntity, ShadowBranchType::OffscreenMarkerEnd, m.value()});
-          }
-        }
+      // INVARIANT: Copy the values out of the style. Each new tree adds computed styles.
+      const auto fill = StyleSystem::localPaintForInstantiation(*style, false);
+      const auto stroke = StyleSystem::localPaintForInstantiation(*style, true);
+      const auto* shadow = registry_.try_get<ShadowEntityComponent>(instance);
+      const Entity element = shadow ? shadow->lightEntity : entt::null;
+      const auto* type = shadow ? registry_.try_get<ElementTypeComponent>(element) : nullptr;
+      const bool hasPaint = type && HasResolvedPaint(type->type(), *style->properties());
+
+      if (hasPaint) {
+        buildPattern(instance, element, ShadowBranchType::OffscreenFill, fill);
+        buildPattern(instance, element, ShadowBranchType::OffscreenStroke, stroke);
+      }
+    }
+    return std::move(created_);
+  }
+
+private:
+  /// Gives \p entity, an instance of \p element, its tree of a pattern.
+  void buildPattern(Entity entity, Entity element, ShadowBranchType branchType,
+                    const std::optional<PaintServer>& paint) {
+    if (!paint || !paint->is<PaintServer::ElementReference>()) {
+      return;
+    }
+    const Reference& reference = paint->get<PaintServer::ElementReference>().reference;
+    const std::optional<ResolvedReference> pattern = reference.resolve(registry_);
+    if (!pattern || !pattern->handle.all_of<PatternComponent>()) {
+      return;
+    }
+    const Entity patternElement = pattern->handle.entity();
+    if (const auto* offscreen = registry_.try_get<OffscreenShadowTreeComponent>(element)) {
+      const auto target = offscreen->branchTargetEntity(registry_, branchType);
+      if (target && target->handle.entity() == patternElement) {
+        return;
       }
     }
 
-    for (const auto& work : nestedMarkerWork) {
-      InstantiateMarkerShadowTree(registry, work.shadowEntity, work.branchType, work.reference,
-                                  warningSink);
+    // INVARIANT: The instances of one element share the tree of a pattern. The elements and
+    // patterns then limit the number of trees, and patterns that refer to each other come to an
+    // end.
+    const auto [it, isFirst] =
+        patternHosts_.try_emplace({element, branchType, patternElement}, entity);
+    if (!isFirst) {
+      auto& shared = registry_.get_or_emplace<SharedPatternTreesComponent>(entity);
+      (branchType == ShadowBranchType::OffscreenStroke ? shared.strokeHost : shared.fillHost) =
+          it->second;
+      return;
     }
+    InstantiatePaintShadowTree(registry_, entity, branchType, paint, warningSink_);
+    populate(entity, branchType, reference.href);
+  }
 
-    for (const auto& work : nestedMarkerWork) {
-      auto* offscreen = registry.try_get<OffscreenShadowTreeComponent>(work.shadowEntity);
-      if (!offscreen) {
-        continue;
-      }
-      auto targetEntity = offscreen->branchTargetEntity(registry, work.branchType);
-      if (!targetEntity) {
-        continue;
-      }
-      auto& computedShadow =
-          registry.get_or_emplace<ComputedShadowTreeComponent>(work.shadowEntity);
-      if (computedShadow.findOffscreenShadow(work.branchType).has_value()) {
-        continue;
-      }
-      const std::optional<size_t> maybeInstanceIndex = createShadowTreeSystem().populateInstance(
-          EntityHandle(registry, work.shadowEntity), computedShadow, work.branchType,
-          targetEntity.value(), work.reference.href, warningSink);
-      if (maybeInstanceIndex) {
-        const std::span<const Entity> shadowEntities =
-            computedShadow.offscreenShadowEntities(maybeInstanceIndex.value());
-        StyleSystem().computeStylesFor(registry, shadowEntities, warningSink);
-      }
+  void populate(Entity host, ShadowBranchType branchType, const RcString& href) {
+    const auto* offscreen = registry_.try_get<OffscreenShadowTreeComponent>(host);
+    const auto target =
+        offscreen ? offscreen->branchTargetEntity(registry_, branchType) : std::nullopt;
+    if (!target) {
+      return;
+    }
+    auto& computedShadow = registry_.get_or_emplace<ComputedShadowTreeComponent>(host);
+    if (computedShadow.findOffscreenShadow(branchType)) {
+      return;
+    }
+    const std::optional<std::size_t> index =
+        createShadowTreeSystem().populateInstance(EntityHandle(registry_, host), computedShadow,
+                                                  branchType, target->handle, href, warningSink_);
+    if (!index) {
+      return;
+    }
+    const std::span<const Entity> content = computedShadow.offscreenShadowEntities(*index);
+    StyleSystem().computeStylesFor(registry_, content, warningSink_);
+    created_.emplace_back(content.begin(), content.end());
+    add(content);
+  }
+
+  Registry& registry_;
+  ParseWarningSink& warningSink_;
+  std::vector<Entity> pending_;               ///< Instances added so far, in the order of the work.
+  std::vector<std::vector<Entity>> created_;  ///< Instances of each tree built so far.
+  /// The instance that has the tree, by the element it copies, the paint and the pattern.
+  std::map<std::tuple<Entity, ShadowBranchType, Entity>, Entity> patternHosts_;
+};
+
+void InstantiateNestedPaintTrees(Registry& registry, ParseWarningSink& warningSink) {
+  NestedPaintTreeBuilder builder(registry, warningSink);
+  for (const auto& [host, shadow] : registry.view<const ComputedShadowTreeComponent>().each()) {
+    for (const auto& branch : shadow.branches) {
+      builder.add(branch.shadowEntities);
     }
   }
+  std::ignore = builder.build();
 }
 
 #ifdef DONNER_TEXT_ENABLED
@@ -5573,11 +6256,15 @@ void DropCachedTextLayouts(Registry& registry) {
 
 bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSink,
                                                      const std::function<bool()>& shouldCancel) {
+  if (!InstantiateStyledPaintTrees(registry_, warningSink, shouldCancel) ||
+      IsPreparationCancelled(shouldCancel)) {
+    return false;
+  }
+
   using PhaseFn = void (*)(Registry&, ParseWarningSink&);
-  constexpr std::array<PhaseFn, 9> kPhases = {
-      &InstantiateStyledPaintTrees,
+  constexpr std::array<PhaseFn, 8> kPhases = {
       &PopulateOffscreenPaintTrees,
-      &InstantiateNestedMarkerTrees,
+      &InstantiateNestedPaintTrees,
       [](Registry& reg, ParseWarningSink& sink) {
         ShapeSystem::ensureTransformReferenceBoxProvider(reg);
         LayoutSystem().instantiateAllComputedComponents(reg, sink);
@@ -5597,9 +6284,7 @@ bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSi
       [](Registry& reg, ParseWarningSink& sink) {
         PaintSystem().instantiateAllComputedComponents(reg, sink);
       },
-      [](Registry& reg, ParseWarningSink& sink) {
-        FilterSystem().instantiateAllComputedComponents(reg, sink);
-      },
+      [](Registry& reg, ParseWarningSink& sink) { InstantiateComputedFilters(reg, sink); },
   };
 
   for (const PhaseFn phase : kPhases) {
@@ -5705,11 +6390,18 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
     return std::nullopt;
   }
 
-  const std::span<const Entity> shadowEntities =
+  const std::span<const Entity> fragmentEntities =
       computedShadow.offscreenShadowEntities(maybeIndex.value());
-  StyleSystem().computeStylesFor(registry_, shadowEntities, disabledSink);
-  LayoutSystem().sizeNestedUseInstances(registry_, shadowEntities, disabledSink);
-  ShapeSystem().instantiateShadowComputedPaths(registry_, shadowEntities, disabledSink);
+  StyleSystem().computeStylesFor(registry_, fragmentEntities, disabledSink);
+  // INVARIANT: Share pattern trees only inside the fragment. Each fragment is destroyed alone.
+  NestedPaintTreeBuilder nestedTrees(registry_, disabledSink);
+  nestedTrees.add(fragmentEntities);
+  std::vector<std::vector<Entity>> trees = nestedTrees.build();
+  trees.emplace_back(fragmentEntities.begin(), fragmentEntities.end());
+  for (const std::vector<Entity>& tree : trees) {
+    LayoutSystem().sizeNestedUseInstances(registry_, tree, disabledSink);
+    ShapeSystem().instantiateShadowComputedPaths(registry_, tree, disabledSink);
+  }
 
   const Entity shadowRoot = computedShadow.offscreenShadowRoot(maybeIndex.value());
   if (shadowRoot == entt::null) {
@@ -5770,6 +6462,11 @@ std::vector<Entity> BuildIsolatedTargetSpine(const Registry& registry, Entity ro
 bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
     bool verbose, const std::function<bool()>& shouldCancel) {
   invalidateRenderTree();
+  // INVARIANT: The budget counts the layers of one instance tree. Retained updates rebuild that
+  // tree without new computed components, and a sum over updates would come to hide every mask.
+  if (auto* maskLayerBudget = registry_.ctx().find<ResolvedMaskLayerResourceBudget>()) {
+    maskLayerBudget->reset();
+  }
 
   // INVARIANT: An external use draws only its instance, whether or not this document itself is
   // rendered.

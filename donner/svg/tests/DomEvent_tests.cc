@@ -6,7 +6,6 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,6 +20,7 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGWriter.h"
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::svg {
@@ -192,6 +192,25 @@ TEST_P(DomEventTest, PreventDefaultNeedsACancelableEventAndAnActiveListener) {
   EXPECT_THAT(element("r").dispatchEvent(passive), HoldsValue(true));
 }
 
+TEST_P(DomEventTest, StatusFollowsTheEventToItsEnd) {
+  std::shared_ptr<const DomEvent::Status> status;
+  element("r").addEventListener("click", [&status](DomEvent& event) {
+    EXPECT_TRUE(status->isDispatching);
+    event.preventDefault();
+  });
+  {
+    DomEvent event("click", {.cancelable = true});
+    status = event.status();
+    EXPECT_FALSE(status->isDispatching);
+    EXPECT_FALSE(status->defaultPrevented);
+    EXPECT_THAT(element("r").dispatchEvent(event), HoldsValue(false));
+    EXPECT_FALSE(status->isDispatching);
+    EXPECT_FALSE(status->hasEnded);
+  }
+  EXPECT_TRUE(status->defaultPrevented);
+  EXPECT_TRUE(status->hasEnded);
+}
+
 TEST_P(DomEventTest, OnceListenerRunsOnceEvenIfItSendsTheEventAgain) {
   element("r").addEventListener("click",
                                 [this](DomEvent&) {
@@ -325,13 +344,13 @@ TEST_P(DomEventTest, CopiedElementHasNoListeners) {
   EXPECT_THAT(log, IsEmpty());
 }
 
-TEST_P(DomEventTest, ListenersDoNotChangeTheSource) {
-  const std::string before(document.source());
+TEST_P(DomEventTest, ListenersDoNotChangeTheDocument) {
+  const std::string before = WriteSvg(document).value();
   const auto revision = document.handle()->mutationSequence();
 
   element("r").addEventListener("click", record("r"));
 
-  EXPECT_THAT(std::string(document.source()), Eq(before));
+  EXPECT_THAT(WriteSvg(document).value(), Eq(before));
   EXPECT_THAT(document.handle()->mutationSequence(), Eq(revision));
 }
 

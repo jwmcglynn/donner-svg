@@ -8,7 +8,6 @@
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -16,9 +15,12 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/ComponentCopy.h"
 #include "donner/svg/ElementFactory.h"
+#include "donner/svg/FilterElements.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/UseReference.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ClassComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
@@ -37,8 +39,6 @@
 #include "donner/svg/components/animation/AnimateValueComponent.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/SetAnimationComponent.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
@@ -62,6 +62,7 @@
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
@@ -71,45 +72,25 @@ namespace donner::svg::details {
 
 namespace {
 
-/// Components that hold what the author wrote. Attributes and stylesheets are copied separately.
+/// Components that hold what the author wrote. Attributes, stylesheets and the components of filter
+/// elements are copied separately.
 using AuthoredComponents = entt::type_list<
     components::AnimateMotionComponent, components::AnimateTransformComponent,
     components::AnimateValueComponent, components::AnimationTimingComponent,
     components::CircleComponent, components::ClassComponent, components::ClipPathComponent,
     components::ConditionalProcessingComponent, components::DescriptiveTextComponent,
-    components::ElementTypeComponent, components::EllipseComponent, components::FEBlendComponent,
-    components::FEColorMatrixComponent, components::FEComponentTransferComponent,
-    components::FECompositeComponent, components::FEConvolveMatrixComponent,
-    components::FEDiffuseLightingComponent, components::FEDisplacementMapComponent,
-    components::FEDropShadowComponent, components::FEFloodComponent, components::FEFuncComponent,
-    components::FEGaussianBlurComponent, components::FEImageComponent, components::FEMergeComponent,
-    components::FEMergeNodeComponent, components::FEMorphologyComponent,
-    components::FEOffsetComponent, components::FESpecularLightingComponent,
-    components::FETileComponent, components::FETurbulenceComponent, components::FilterComponent,
-    components::FilterPrimitiveComponent, components::GradientComponent,
+    components::ElementTypeComponent, components::EllipseComponent, components::GradientComponent,
     components::HyperlinkComponent, components::IdComponent, components::ImageComponent,
-    components::LightSourceComponent, components::LineComponent,
-    components::LinearGradientComponent, components::MPathComponent, components::MarkerComponent,
-    components::MaskComponent, components::PathComponent, components::PathLengthComponent,
-    components::PatternComponent, components::PolyComponent,
-    components::PreserveAspectRatioComponent, components::RadialGradientComponent,
-    components::RectComponent, components::RenderingBehaviorComponent,
-    components::SetAnimationComponent, components::SizedElementComponent, components::StopComponent,
-    components::StyleComponent, components::SymbolComponent, components::TextChunkPositionComponent,
-    components::TextComponent, components::TextPathComponent, components::TextPositioningComponent,
+    components::LineComponent, components::LinearGradientComponent, components::MPathComponent,
+    components::MarkerComponent, components::MaskComponent, components::NoAttributeRoomComponent,
+    components::PathComponent, components::PathLengthComponent, components::PatternComponent,
+    components::PolyComponent, components::PreserveAspectRatioComponent,
+    components::RadialGradientComponent, components::RectComponent,
+    components::RenderingBehaviorComponent, components::SetAnimationComponent,
+    components::SizedElementComponent, components::StopComponent, components::StyleComponent,
+    components::SymbolComponent, components::TextChunkPositionComponent, components::TextComponent,
+    components::TextPathComponent, components::TextPositioningComponent,
     components::TextRootComponent, components::TransformComponent, components::ViewBoxComponent>;
-
-template <typename Component>
-void CopyComponent(EntityHandle source, EntityHandle target) {
-  if (!source.all_of<Component>()) {
-    target.remove<Component>();
-  } else if constexpr (std::is_empty_v<Component>) {
-    target.emplace_or_replace<Component>();
-  } else {
-    Component copy = source.get<Component>();
-    target.emplace_or_replace<Component>(std::move(copy));
-  }
-}
 
 using CopyFunction = void (*)(EntityHandle source, EntityHandle target);
 
@@ -130,21 +111,18 @@ void CopyAttributes(EntityHandle source, EntityHandle target) {
   }
 }
 
-/// The text of the `<style>` element \p source. The parser leaves text that is not CSS only in the
-/// tree, not in \p stylesheet.
+/// The text of the `<style>` element \p source. If it is not CSS, \p stylesheet can be without it,
+/// and it is only in the tree.
 RcString StyleText(EntityHandle source, const components::StylesheetComponent& stylesheet) {
-  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(source);
-  if (stylesheet.isCssType() || !node) {
+  if (stylesheet.isCssType()) {
     return stylesheet.text;
   }
   std::string text;
-  for (std::optional<xml::XMLNode> child = node->firstChild(); child;
-       child = child->nextSibling()) {
-    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
-      const RcString value = child->value().value_or(RcString());
-      text.append(value.data(), value.size());
+  donner::components::ForAllChildren(source, [&text](EntityHandle child) {
+    if (const std::optional<RcString> value = components::TextNodeValue(child)) {
+      text.append(value->data(), value->size());
     }
-  }
+  });
   return RcString(text);
 }
 
@@ -199,6 +177,25 @@ void ClearText(EntityHandle handle) {
   }
 }
 
+/// Reserve the bytes for the child elements of the text of \p handle. \ref CopyTextNodes adds the
+/// text nodes, and each one counts when it is inserted. Text without room or with too many parts
+/// reserves nothing.
+void ReserveChildElementsOfText(EntityHandle handle) {
+  auto* budget = handle.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
+  if (budget == nullptr || !handle.all_of<components::TextComponent>() ||
+      handle.all_of<components::TextPartsOverLimitComponent>() ||
+      budget->refusedContents().contains(handle.entity())) {
+    return;
+  }
+  std::size_t count = 0;
+  components::ForAllChildrenSplittingText(handle, [&count](EntityHandle) { ++count; });
+  if (const std::optional<std::size_t> bytes =
+          components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(0, count)) {
+    (void)budget->reserve(handle.entity(), *bytes,
+                          components::ParsedPayloadResourceBudget::Category::ProjectedText);
+  }
+}
+
 /// Whether `cloneNode` copies \p child. It leaves out XML elements that have no SVG element.
 bool IsCopiedElement(EntityHandle child) {
   return child.all_of<components::ElementTypeComponent>() &&
@@ -235,9 +232,14 @@ bool CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
   for (const CopyFunction copy : kCopyFunctions) {
     copy(source, target);
   }
+  CopyFilterElementState(source, target);
   CopyAttributes(source, target);
   if (target.get<components::ElementTypeComponent>().type() == ElementType::Use) {
     RetargetUseFromAttributes(target);
+  }
+  if (auto* budget = target.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
+      budget != nullptr && copyText) {
+    budget->copyRefusedContents(source.entity(), target.entity());
   }
   const bool stylesheetAccepted = CopyStylesheet(source, target, copyText);
 
@@ -245,6 +247,7 @@ bool CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
     ClearText(target);
     return false;
   }
+  ReserveChildElementsOfText(target);
   return target.get<components::ElementTypeComponent>().type() != ElementType::Style ||
          stylesheetAccepted;
 }
@@ -272,6 +275,7 @@ void CopyTextNodes(xml::XMLDocument document,
                                     : EntityHandle();
       CloneDirectTextChild(document, clone, child, next);
     });
+    components::TreeMutation::UpdateTextOfCopy(source, clone);
   }
 }
 

@@ -27,10 +27,21 @@ public:
 
   /**
    * Invalidate nonlocal selector results after an element's emptiness changes. Does nothing when
-   * no stylesheet has a selector that depends on text content.
+   * no stylesheet has a selector that depends on text content, or while a
+   * \ref ScopedSkipTextContentStyles exists.
    * @param element Modified element; the caller holds document write access.
    */
   static void InvalidateTextContentStyles(EntityHandle element);
+
+  /**
+   * Update the text of a copied element that has all its children. A \p source with more texts and
+   * child elements than the limit has no text in use, but \p copy can have fewer of them. Does
+   * nothing if \p source is not over the limit.
+   *
+   * @param source Original element.
+   * @param copy Copy of \p source.
+   */
+  static void UpdateTextOfCopy(EntityHandle source, EntityHandle copy);
 
   /**
    * Insert \p newNode as a child of \p parent before \p referenceNode.
@@ -79,24 +90,13 @@ public:
   static void Remove(EntityHandle entity);
 
   /**
-   * Put \p node back where \ref Remove took it from. Unlike after \ref InsertBefore, \p node splits
-   * the text of \p parent at the same place as before. The children and the text of \p parent must
-   * not have changed since the removal.
+   * Replace \p oldElement with \p newElement in place while keeping all children of \p oldElement
+   * attached to \p newElement in their original order without splitting adjacent text nodes.
    *
-   * @param parent Former parent of \p node.
-   * @param node Removed entity.
-   * @param nextSibling Former next sibling of \p node, or an invalid handle if it was the last
-   *   child.
+   * @param oldElement Existing element to replace and detach.
+   * @param newElement Replacement element receiving \p oldElement's children.
    */
-  static void UndoRemove(EntityHandle parent, EntityHandle node, EntityHandle nextSibling);
-
-  /**
-   * Whether white space directly in \p element is part of a text that the document draws or keeps,
-   * such as in a `<text>`, in an `<a>` inside of one, or in a `<title>`.
-   *
-   * @param element Entity of the element.
-   */
-  static bool IsWhitespaceText(EntityHandle element);
+  static void ReplaceElementKeepingChildren(EntityHandle oldElement, EntityHandle newElement);
 };
 
 }  // namespace donner::svg::components

@@ -15,6 +15,7 @@
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #if DONNER_THREADING_ENABLED
 #include <future>
 #endif
@@ -40,13 +41,13 @@
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
 #include "donner/editor/DocumentSave.h"
 #include "donner/editor/DragCoalesce.h"
 #include "donner/editor/EditorDockLayout.h"
 #include "donner/editor/EditorFrameScheduling.h"
+#include "donner/editor/EditorImportDispatch.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/EditorSampleCatalog.h"
 #include "donner/editor/EditorShellInternal.h"
@@ -437,7 +438,8 @@ void PublishSampleThumbnailStats(int requested, int started, int completed, int 
 void PublishInteractionStats(int selectedCount, int pendingClick, int workerBusy, int dragging,
                              int dragHasVisualChange, double pointerX, double pointerY,
                              int eyedropperArmed, int eyedropperReady, int eyedropperUnavailable,
-                             bool renderRequestPending, bool viewportSettlePending) {
+                             bool renderRequestPending, bool viewportSettlePending,
+                             bool popupOpen) {
   // INVARIANT: Publish the applied pointer in CSS pixels. A probe that observes only the DOM
   // move may click before its queued coordinates reach the app thread and hit an old position.
   // clang-format off
@@ -456,10 +458,12 @@ void PublishInteractionStats(int selectedCount, int pendingClick, int workerBusy
           'eyedropperUnavailable' : !!$9,
           'renderRequestPending' : !!$10,
           'viewportSettlePending' : !!$11,
+          'popupOpen' : !!$12,
         });
       },
       selectedCount, pendingClick, workerBusy, dragging, dragHasVisualChange, pointerX, pointerY,
-      eyedropperArmed, eyedropperReady, eyedropperUnavailable, renderRequestPending, viewportSettlePending);
+      eyedropperArmed, eyedropperReady, eyedropperUnavailable, renderRequestPending, viewportSettlePending,
+      popupOpen);
   // clang-format on
 }
 
@@ -796,12 +800,23 @@ void EditorShell::initializeFontPreviewCache() {
 }
 
 void EditorShell::queueBackgroundFontPreviews() {
-  for (const auto& family : fontCatalog_.families()) {
-    backgroundFontPreviewFamilies_.push_back(family.family);
-    pendingFontPreviews_.push_back(family.family);
+  if (std::exchange(backgroundFontPreviewsQueued_, true)) {
+    return;
   }
-  if (!pendingFontPreviews_.empty()) {
+  bool queued = false;
+  for (const svg::FontFamilyInfo& info : fontCatalog_.families()) {
+    const std::string& family = info.family;
+    if (fontPreviewBitmaps_.contains(family) || waitingFontPreviews_.contains(family) ||
+        fontPreviewInFlight_ == family ||
+        std::ranges::find(pendingFontPreviews_, family) != pendingFontPreviews_.end()) {
+      continue;
+    }
+    pendingFontPreviews_.push_back(family);
+    queued = true;
+  }
+  if (queued) {
     window_.wakeEventLoop();
+    publishSampleThumbnailStats();
   }
 }
 
@@ -969,8 +984,16 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   installCatalogFonts();
   initializeFontPreviewCache();
   std::optional<std::string> initialSource = options_.initialSource;
+  bool initialAdoptsSaveTarget = true;
+  std::vector<std::string> initialImportWarnings;
   if (!initialSource.has_value() && !options_.svgPath.empty()) {
-    initialSource = LoadFile(options_.svgPath);
+    if (auto bytes = LoadBinaryFile(options_.svgPath, EditorImportDispatch::kMaxImportInputBytes)) {
+      if (auto imported = DefaultEditorImportDispatch().importBytes(*bytes, options_.svgPath)) {
+        initialSource = std::move(imported->svg);
+        initialAdoptsSaveTarget = imported->adoptsSaveTarget;
+        initialImportWarnings = std::move(imported->warnings);
+      }
+    }
   }
   if (!initialSource.has_value()) {
     return;
@@ -980,14 +1003,25 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   // INVARIANT: The pane holds the text of the document, so that edits apply to both. After a load
   // failure it holds the file instead, and the shell stays available, so the user can repair it.
   const bool loaded = app_.loadFromString(*initialSource);
-  textEditor_.setText(loaded ? app_.document().document().source() : *initialSource);
+  textEditor_.setText(loaded ? app_.document().sourceText() : *initialSource);
   textEditor_.resetTextChanged();
   documentSyncController_.resetForLoadedDocument(textEditor_.getText());
   textEditor_.setActiveAutocomplete(true);
+  textEditor_.setExternalHistoryHandler(TextEditor::ExternalHistoryHandler{
+      .canUndo = [this]() { return undoAvailable() || textEditor_.isTextChanged(); },
+      .canRedo = [this]() { return app_.canRedo(); },
+      .undo = [this]() { requestHistoryAction(HistoryAction::Undo); },
+      .redo = [this]() { requestHistoryAction(HistoryAction::Redo); },
+  });
   shapeClipboard_ = std::make_unique<ImGuiClipboard>();
   configureSourceAutocomplete();
   configureEditorFonts();
-  assignInitialFilePathIfAllowed();
+  if (initialAdoptsSaveTarget) {
+    assignInitialFilePathIfAllowed();
+  }
+  if (!initialImportWarnings.empty()) {
+    app_.setFileWarning(FormatImportWarningsSummary(initialImportWarnings));
+  }
   app_.setCleanSourceText(textEditor_.getText());
   renderCoordinator_.refreshSelectionBoundsCache(app_);
   if (app_.hasDocument()) {
@@ -1000,7 +1034,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   PrewarmEditorIcons();
 #ifndef __EMSCRIPTEN__
   if (options_.prepareFilterPrograms) {
-    (void)UiGeodeDevice(window_)->filterEngine();
+    while (UiGeodeDevice(window_)->buildFilterEngineStep()) {}
   }
   // INVARIANT: Create native cursors only after the first completed document presentation. They
   // need CPU pixels, and that readback must not delay the first frame.
@@ -1080,8 +1114,6 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
      nonNegativeBytes(heapAtStartup.arena) + nonNegativeBytes(heapAtStartup.hblkhd));
   // clang-format on
 #endif
-  // INVARIANT: Foreground renders take priority and background jobs share one worker lane.
-  queueBackgroundFontPreviews();
 }
 
 std::optional<float> EditorShell::nextViewportRenderWakeSeconds() {
@@ -1174,6 +1206,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
   }
   includeWake(nextSessionRecordingWake());
   includeWake(nextPasteErrorWake());
+  includeWake(nextFileWarningWake());
   includeWake(nextDiscardChangesPromptWake());
   includeWake(nextSessionCountdownWake());
   includeWake(selectionFlyoutWakeSeconds_);
@@ -1194,6 +1227,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
     includeWake(textTool_.nextPointFrameFadeWakeSeconds());
   }
   includeWake(nextKeyRepeatWakeSeconds());
+  includeWake(nextFontPreviewWakeSeconds());
   return result;
 }
 
@@ -1274,7 +1308,7 @@ void EditorShell::queueScrollEventForReplayForTesting(RenderPaneScrollEvent even
 repro::ReplaySemanticActionCost EditorShell::estimateReplayActionCostForTesting(
     const repro::ReproAction& action) const {
   const std::size_t documentSourceBytes =
-      app_.hasDocument() ? app_.document().document().source().size() : 0;
+      app_.hasDocument() ? app_.document().sourceText().size() : 0;
   return repro::EstimateReplaySemanticActionCost(action, documentSourceBytes,
                                                  app_.selectedElements().size());
 }
@@ -1282,7 +1316,7 @@ repro::ReplaySemanticActionCost EditorShell::estimateReplayActionCostForTesting(
 repro::ReplayInputFrameCost EditorShell::estimateReplayInputCostForTesting(
     const repro::ReproFrame& frame, std::size_t heldRepeatSourceRewriteUnits) const {
   const std::size_t documentSourceBytes =
-      app_.hasDocument() ? app_.document().document().source().size() : 0;
+      app_.hasDocument() ? app_.document().sourceText().size() : 0;
   const std::size_t selectedElementCount = app_.selectedElements().size();
   const std::size_t potentialDocumentElementCount =
       app_.hasDocument() ? app_.document().document().elementCount() : 0;
@@ -1331,10 +1365,10 @@ std::optional<std::string> EditorShell::selectedElementLabelForReadback() const 
 }
 
 std::optional<std::string> EditorShell::documentSourceForReadback() const {
-  if (!app_.hasDocument() || !app_.document().document().hasSourceStore()) {
+  if (!app_.document().hasSourceView()) {
     return std::nullopt;
   }
-  return std::string(app_.document().document().source());
+  return std::string(app_.document().sourceText());
 }
 
 LayerInspectorStatusReadback EditorShell::layerInspectorStatusForReadback() const {
@@ -1342,7 +1376,7 @@ LayerInspectorStatusReadback EditorShell::layerInspectorStatusForReadback() cons
   const Vector2i viewportDesiredCanvas = viewport.desiredCanvasSize();
   const bool workerBusy = renderCoordinator_.renderWorker().isBusy();
   const Vector2i documentCanvas = (!workerBusy && app_.hasDocument())
-                                      ? app_.document().document().canvasSize()
+                                      ? app_.document().presentedDocument().canvasSize()
                                       : renderCoordinator_.renderWorker().lastDocumentCanvasSize();
   const Vector2i compositorCanvas = renderCoordinator_.renderWorker().compositorState().canvasSize;
   const CanvasFreshness freshness =
@@ -1506,6 +1540,7 @@ void EditorShell::applyReplayHitSelection(const EditorShellDocumentReplayInput& 
 }
 
 void EditorShell::applyReplayPointerPress(const EditorShellDocumentReplayInput& input) {
+  documentSyncController_.flushPendingTextEdits(app_, textEditor_);
   lastPostedScreenPoint_.reset();
   if (Tool* tool = genericPointerTool()) {
     lastToolDragInput_.reset();
@@ -1928,13 +1963,17 @@ void EditorShell::installFramePresentation(std::shared_ptr<const FramePresentati
     window_.setWgpuDirectRenderCallback({});
     return;
   }
+  bool drawNumber = false;
+#ifdef __EMSCRIPTEN__
+  drawNumber = BrowserTestControlForTesting() == BrowserTestControl::DrawnPositions;
+#endif
   window_.setWgpuUnderlayRenderCallback(
-      [this, frame](const gui::EditorWindowWgpuRenderTarget& target) {
+      [this, frame, drawNumber](const gui::EditorWindowWgpuRenderTarget& target) {
         if (directCheckerboardRenderer_ == nullptr || directDocumentRenderer_ == nullptr) {
           return;
         }
         lastDirectPresentationCost_ = DrawDocumentPresentationToFramebuffer(
-            *directCheckerboardRenderer_, *directDocumentRenderer_, target, *frame);
+            *directCheckerboardRenderer_, *directDocumentRenderer_, target, *frame, drawNumber);
 #ifdef __EMSCRIPTEN__
         PublishPendingUnderlayDrawStats(lastDirectPresentationCost_.checkerboardDrawCount,
                                         lastDirectPresentationCost_.overviewTileDrawCount,
@@ -2025,6 +2064,7 @@ void EditorShell::renderRenderPanePresentation(
       applyFormatBarActions(formatBarState, actions);
       visibleFontPreviewFamilies_.insert(actions.visibleFontFamilies.begin(),
                                          actions.visibleFontFamilies.end());
+      queueBackgroundFontPreviews();
       requestFontPreviews(actions.requestFontPreviews);
     }
     renderCanvasZoomControl();
@@ -2234,7 +2274,7 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
   const ImVec2 paneOriginImGui = ImGui::GetCursorScreenPos();
   const std::optional<Box2d> documentViewBox =
       app_.hasDocument()
-          ? ResolveDocumentViewBoxForFrame(app_.document().document(),
+          ? ResolveDocumentViewBoxForFrame(app_.document().presentedDocument(),
                                            renderCoordinator_.renderWorker().isBusy())
           : std::nullopt;
   interactionController_.updatePaneLayout(Vector2d(paneOriginImGui.x, paneOriginImGui.y),
@@ -2605,6 +2645,14 @@ void EditorShell::renderSamplePicker(const ImVec2& paneOrigin, const ImVec2& con
   }
 }
 
+namespace {
+
+bool RequestedOpenOrImport(const MenuBarActions& actions) {
+  return actions.openFile || actions.importFile;
+}
+
+}  // namespace
+
 void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
   const bool sourcePaneFocused =
       !adaptiveUiLayout_.compactTouch() && sourcePaneVisible_ && textEditor_.isFocused();
@@ -2616,7 +2664,8 @@ void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
     cancelPendingSampleLoad();
     requestNewDocument();
   }
-  if (ShouldRequestFileAction(options_.allowFileSystemActions, menuActions.openFile)) {
+  if (ShouldRequestFileAction(options_.allowFileSystemActions,
+                              RequestedOpenOrImport(menuActions))) {
     cancelSampleThumbnailGeneration();
     cancelPendingSampleLoad();
     dialogPresenter_.requestOpenFile(app_.currentFilePath());
@@ -2978,7 +3027,7 @@ void EditorShell::renderCompactTopBar() {
     window_.wakeEventLoop();
   }
   ImGui::SameLine(0.0f, kButtonGap);
-  if (button("##compact_undo", CompactIcon::Undo, "Undo", previewAllowsEditing(app_.canUndo()),
+  if (button("##compact_undo", CompactIcon::Undo, "Undo", previewAllowsEditing(undoAvailable()),
              false)) {
     requestHistoryAction(HistoryAction::Undo);
   }
@@ -3013,6 +3062,12 @@ void EditorShell::renderCompactTopBar() {
       ImVec2(static_cast<float>(windowSize.x), adaptiveUiLayout_.topBarHeight - 1.0f),
       theme.borderSubtle);
   ImGui::End();
+}
+
+EditorApp* EditorShell::liveAppForLayers(bool rendererBusy) {
+  // INVARIANT: The Layers panel must not edit during Preview. ImGui does not disable its keys, and
+  // the canvas may show a copy, which hides the change.
+  return rendererBusy || animationPreview_ ? nullptr : &app_;
 }
 
 void EditorShell::renderSidebars() {
@@ -3189,7 +3244,7 @@ void EditorShell::renderSidebars() {
   }
   layersPanel_.setToolSessionOwnsKeyboard(toolSessionOwnedKeyboardThisFrame());
   layersPanel_.render(
-      liveAppForClicks,
+      liveAppForLayers(rendererBusy),
       compactSheet ? LayersPanel::ThumbnailTextureProvider{} : thumbnailTextureProvider,
       layerIconTextureProvider, compactSheet ? 44.0f : 0.0f,
       compactSheet ? LayersPanel::ThumbnailTextureSnapshotProvider{}
@@ -3638,8 +3693,7 @@ void EditorShell::syncSelectionFromSourceCursorIfNeeded() {
     return;
   }
 
-  const std::string documentSource(app_.document().document().source());
-  if (textEditor_.getText() != documentSource) {
+  if (!sourcePaneShowsDocument()) {
     return;
   }
 
@@ -3655,7 +3709,7 @@ void EditorShell::syncSelectionFromSourceCursorIfNeeded() {
   }
 
   std::optional<svg::SVGElement> element =
-      FindElementAtSourceCursor(app_.document().document(), textEditor_);
+      elementAtPaneOffset(textEditor_.getByteOffsetAtCoordinates(textEditor_.getCursorPosition()));
   if (!element.has_value()) {
     return;
   }
@@ -3714,22 +3768,15 @@ void EditorShell::snapshotReproFrame() {
 
 namespace {
 
-struct MenuHistoryAvailability {
-  bool canUndo;
-  bool canRedo;
-  bool canRevert;
-};
-
-MenuHistoryAvailability MenuHistoryForFocus(const EditorApp& app, const TextEditor& source,
-                                            bool sourcePaneFocused) {
-  return {
-      .canUndo = sourcePaneFocused ? source.canUndo() : app.canUndo(),
-      .canRedo = sourcePaneFocused ? source.canRedo() : app.canRedo(),
-      .canRevert = app.hasDocument() && app.isDirty() && !app.cleanSourceText().empty(),
-  };
+bool CanRevert(const EditorApp& app) {
+  return app.hasDocument() && app.isDirty() && !app.cleanSourceText().empty();
 }
 
 }  // namespace
+
+bool EditorShell::undoAvailable() const {
+  return app_.canUndo() || documentSyncController_.hasPendingSourceTextSync() || toolDraftLive();
+}
 
 bool EditorShell::previewAllowsEditing(bool allowed) const {
   return !animationPreview_ && allowed;
@@ -3756,16 +3803,15 @@ void EditorShell::applyPreviewMenuState(MenuBarState& state) const {
 MenuBarState EditorShell::buildMenuBarState(bool compactUi) {
   const bool rendererIdle = !renderCoordinator_.renderWorker().isBusy();
   const bool sourcePaneFocused = !compactUi && sourcePaneVisible_ && textEditor_.isFocused();
-  const MenuHistoryAvailability history = MenuHistoryForFocus(app_, textEditor_, sourcePaneFocused);
   MenuBarState state{
       .sourcePaneFocused = sourcePaneFocused,
       .textToolEditing = !sourcePaneFocused && activeTool_ == ToolId::Text && textTool_.isEditing(),
       .inspectorTextInputFocused = !sourcePaneFocused && ImGui::GetIO().WantTextInput,
       .canSave = options_.allowFileSystemActions && app_.hasDocument(),
       .canOpenSessionRecording = supportsSessionRecordingControls(),
-      .canRevert = history.canRevert,
-      .canUndo = history.canUndo,
-      .canRedo = history.canRedo,
+      .canRevert = CanRevert(app_),
+      .canUndo = undoAvailable(),
+      .canRedo = app_.canRedo(),
       .sourceFocusMode = sourceFocusMode_,
       .hasShapeSelection = app_.hasSelection(),
       .hasShapeClipboard = shapeClipboard_ != nullptr && shapeClipboard_->hasText(),
@@ -3810,6 +3856,11 @@ void EditorShell::renderMenuBarAndDialogs(bool compactUi) {
   }
   applyMenuActions(menuActions);
 
+  if (std::vector<std::string> droppedPaths = inputBridge_.takeDroppedPaths();
+      options_.allowFileSystemActions && !droppedPaths.empty()) {
+    openChosenFileUnlessUnsaved(
+        {.name = std::move(droppedPaths.front()), .browserSource = std::nullopt});
+  }
   serviceNativeDialogs();
   dialogPresenter_.render(
       [this](std::string_view path, std::string* error) {
@@ -3821,6 +3872,7 @@ void EditorShell::renderMenuBarAndDialogs(bool compactUi) {
     renderSessionRecordingNotice();
   }
   renderPasteError();
+  renderFileWarning();
 }
 
 bool EditorShell::hasPendingMutationIdleWake() {
@@ -4037,7 +4089,8 @@ void EditorShell::recordFrameTelemetry(
         renderCoordinator_.documentPixelCaptureFor(app_, interactionController_.viewport()) !=
             nullptr,
         renderCoordinator_.documentPixelCaptureUnavailable(), hasPendingRenderWorkForIdleStats(),
-        renderCoordinator_.hasPendingViewportSettle());
+        renderCoordinator_.hasPendingViewportSettle(),
+        ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
   }
   publishEyedropperTestStateIfEnabled();
   {
@@ -4122,7 +4175,11 @@ void EditorShell::presentDocumentUrlChange() {
   styleSourceAnnotationPendingDocumentGeneration_ = 0;
   styleSourceDecorationsValid_ = false;
   lastReferenceHighlightSelection_.clear();
-  if (!sourceFocusOriginatedInStyle_) {
+  if (!sourcePaneShowsDocument()) {
+    // INVARIANT: Do not set the focus from the text of the document while the pane has other text.
+    // No text has this version, so the focus is set when the document has the text of the pane.
+    sourceFocusSourceVersion_ = std::numeric_limits<std::uint64_t>::max();
+  } else if (!sourceFocusOriginatedInStyle_) {
     updateSourceFocusView(/*scrollToSelection=*/false);
   }
   requestRenderAtEndOfFrame_ = !showSamplePicker_ || samplePresentationPending_;
@@ -4160,7 +4217,7 @@ void EditorShell::refreshDocumentViewBoxCache() {
     documentViewBoxCacheDocument_.reset();
     documentViewBoxCache_.reset();
   } else {
-    svg::SVGDocument& document = app_.document().document();
+    svg::SVGDocument& document = app_.document().presentedDocument();
     const svg::SVGDocumentHandle documentHandle = document.handle();
     if (documentViewBoxCacheDocument_ != documentHandle) {
       documentViewBoxCacheDocument_ = documentHandle;
@@ -4255,7 +4312,7 @@ void EditorShell::layoutDockViewport(const FramePaneLayout& layout, const Vector
   }
   const std::optional<Box2d> documentViewBox =
       app_.hasDocument()
-          ? ResolveDocumentViewBoxForFrame(app_.document().document(),
+          ? ResolveDocumentViewBoxForFrame(app_.document().presentedDocument(),
                                            renderCoordinator_.renderWorker().isBusy())
           : std::nullopt;
   interactionController_.updatePaneLayout(renderPaneOrigin, renderPaneSize, documentViewBox,
@@ -4492,6 +4549,12 @@ bool XrayPointerMoved(const Vector2d& start, const Vector2d& current, double pix
   }
   const double threshold = kXrayDragThresholdScreenPx / pixelsPerDocUnit;
   return (current - start).lengthSquared() >= threshold * threshold;
+}
+
+double AdvancePressHold(double heldSeconds, float previousDownSeconds, float downSeconds) {
+  const double sinceLastFrame = downSeconds - std::max(0.0f, previousDownSeconds);
+  const double held = heldSeconds + std::min(sinceLastFrame, kPressHoldMaxFrameSeconds);
+  return std::clamp(held, 0.0, std::max(0.0, static_cast<double>(downSeconds)));
 }
 
 }  // namespace internal

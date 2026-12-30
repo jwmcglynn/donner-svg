@@ -14,7 +14,6 @@
 #include <vector>
 
 #include "donner/base/VectorMap.h"
-#include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/LinearGradientComponent.h"
@@ -22,6 +21,7 @@
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/paint/RadialGradientComponent.h"
 #include "donner/svg/components/text/TextCopyBytes.h"
+#include "donner/svg/renderer/RenderSnapshotFilters.h"
 
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/renderer/PlacedTextGeometry.h"
@@ -70,7 +70,7 @@ struct PushIsolatedLayerCommand {
 struct PopIsolatedLayerCommand {};
 
 struct PushFilterLayerCommand {
-  components::FilterGraph filterGraph;
+  std::shared_ptr<const components::FilterGraph> filterGraph;  ///< Never null.
   std::optional<Box2d> filterRegion;
 };
 
@@ -85,6 +85,15 @@ struct PushMaskCommand {
 struct TransitionMaskToContentCommand {};
 
 struct PopMaskCommand {};
+
+struct PushMaskCompositeLayerCommand {
+  MaskComposite mode = MaskComposite::Add;
+};
+
+struct PopMaskCompositeLayerCommand {};
+
+/// Content that the driver could not draw.
+struct RecordLostContentCommand {};
 
 struct BeginPatternTileCommand {
   Box2d tileRect;
@@ -185,8 +194,10 @@ using RenderCommand =
                  PopTransformCommand, PushClipCommand, PopClipCommand, PushIsolatedLayerCommand,
                  PopIsolatedLayerCommand, PushFilterLayerCommand, PopFilterLayerCommand,
                  PushMaskCommand, TransitionMaskToContentCommand, PopMaskCommand,
-                 BeginPatternTileCommand, EndPatternTileCommand, SetPaintCommand, DrawPathCommand,
-                 DrawRectCommand, DrawEllipseCommand, DrawImageCommand, DrawTextCommand>;
+                 PushMaskCompositeLayerCommand, PopMaskCompositeLayerCommand,
+                 RecordLostContentCommand, BeginPatternTileCommand, EndPatternTileCommand,
+                 SetPaintCommand, DrawPathCommand, DrawRectCommand, DrawEllipseCommand,
+                 DrawImageCommand, DrawTextCommand>;
 
 template <typename... Ts>
 struct Overloaded : Ts... {
@@ -289,6 +300,7 @@ public:
     }
   }
   bool fontPayloadLimitExceeded() const { return fontPayloadLimitExceeded_; }
+  bool decorationPayloadLimitExceeded() const { return decorationPayloadLimitExceeded_; }
 
   components::ResolvedPaintServer mapPaint(components::ResolvedPaintServer paint) {
     if (auto* ref = std::get_if<components::PaintResolvedReference>(&paint)) {
@@ -364,6 +376,7 @@ public:
           }
         }
         if (!span.decorations) {
+          decorationPayloadLimitExceeded_ = true;
           span.textDecoration = TextDecoration::None;
         }
       }
@@ -445,19 +458,6 @@ public:
     return clip;
   }
 
-  components::FilterGraph mapFilterGraph(components::FilterGraph filterGraph) {
-    for (components::FilterNode& node : filterGraph.nodes) {
-      if (auto* image = std::get_if<components::filter_primitive::Image>(&node.primitive)) {
-        // INVARIANT: Drop the references of the image, or a replay renders a live document. The
-        // driver has already drawn them into `imageData` if the backend can render offscreen;
-        // otherwise the image is unavailable.
-        image->svgSubDocument.reset();
-        image->fragmentId = RcString();
-      }
-    }
-    return filterGraph;
-  }
-
 private:
   template <typename Component>
   void cloneIfPresent(EntityHandle source, Entity target) {
@@ -487,10 +487,7 @@ private:
     if (const auto mask = components::PresentedMaskComponent(*source.registry(), source.entity())) {
       registry_.emplace_or_replace<components::MaskComponent>(target, *mask);
     }
-    cloneIfPresent<components::ComputedFilterComponent>(source, target);
-    if (source.all_of<components::FilterPrimitiveLimitExceededComponent>()) {
-      registry_.emplace<components::FilterPrimitiveLimitExceededComponent>(target);
-    }
+    renderer_detail::CopyComputedFilter(source, EntityHandle(registry_, target));
 
     return EntityHandle(registry_, target);
   }
@@ -510,6 +507,20 @@ private:
   components::ResolvedMask mapMask(components::ResolvedMask mask) {
     mask.reference = mapReference(mask.reference);
     mask.subtreeInfo.reset();
+    const auto layers = mask.layers();
+    const bool needsLayerRemap =
+        std::any_of(layers.begin(), layers.end(), [](const components::ResolvedMaskLayer& layer) {
+          return layer.reference.valid() || layer.subtreeInfo.has_value();
+        });
+    if (needsLayerRemap) {
+      std::vector<components::ResolvedMaskLayer> mapped(layers.begin(), layers.end());
+      for (auto& layer : mapped) {
+        layer.reference = mapReference(layer.reference);
+        layer.subtreeInfo.reset();
+      }
+      mask.sharedLayers =
+          std::make_shared<const std::vector<components::ResolvedMaskLayer>>(std::move(mapped));
+    }
     return mask;
   }
 
@@ -523,6 +534,7 @@ private:
   size_t maximumCapturedFontBytes_ = RenderSnapshot::kMaximumCapturedFontBytes;
   size_t capturedFontBytes_ = 0;
   bool fontPayloadLimitExceeded_ = false;
+  bool decorationPayloadLimitExceeded_ = false;
 #ifdef DONNER_TEXT_ENABLED
   VectorMap<FontSourceKey, SnapshotFont> capturedFonts_;
 #endif
@@ -553,7 +565,11 @@ std::size_t CountReferenceToRegistry(const PaintParams& paint, const Registry& r
 
 std::size_t CountReferenceToRegistry(const components::ResolvedMask& mask,
                                      const Registry& registry) {
-  return CountReferenceToRegistry(mask.reference, registry);
+  std::size_t count = CountReferenceToRegistry(mask.reference, registry);
+  for (const auto& layer : mask.layers()) {
+    count += CountReferenceToRegistry(layer.reference, registry);
+  }
+  return count;
 }
 
 /// Counts the source entity and the mask of \p clip. Its clip path shapes hold no handles.
@@ -705,7 +721,7 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
           },
           [&](const PopIsolatedLayerCommand&) { renderer.popIsolatedLayer(); },
           [&](const PushFilterLayerCommand& value) {
-            renderer.pushFilterLayer(value.filterGraph, value.filterRegion);
+            renderer.pushFilterLayer(*value.filterGraph, value.filterRegion);
           },
           [&](const PopFilterLayerCommand&) { renderer.popFilterLayer(); },
           [&](const PushMaskCommand& value) {
@@ -717,6 +733,11 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
           },
           [&](const TransitionMaskToContentCommand&) { renderer.transitionMaskToContent(); },
           [&](const PopMaskCommand&) { renderer.popMask(); },
+          [&](const PushMaskCompositeLayerCommand& value) {
+            renderer.pushMaskCompositeLayer(value.mode);
+          },
+          [&](const PopMaskCompositeLayerCommand&) { renderer.popMaskCompositeLayer(); },
+          [&](const RecordLostContentCommand&) { renderer.recordLostContent(); },
           [&](const BeginPatternTileCommand& value) { (void)value.begin(renderer); },
           [&](const EndPatternTileCommand& value) {
             renderer.endPatternTile(value.forStroke, value.spanSlot);
@@ -835,6 +856,10 @@ std::size_t RenderSnapshot::liveRegistryReferenceCountForTesting(const Registry&
 
 bool RenderSnapshot::fontPayloadLimitExceeded() const {
   return impl_->resourceMapper.fontPayloadLimitExceeded();
+}
+
+bool RenderSnapshot::decorationPayloadLimitExceeded() const {
+  return impl_->resourceMapper.decorationPayloadLimitExceeded();
 }
 
 bool RenderSnapshot::commandLimitExceeded() const {
@@ -1211,26 +1236,6 @@ std::size_t EstimateCapturedTextPayloadBytes(const components::ComputedTextCompo
   return bytes;
 }
 
-std::size_t EstimateCapturedFilterGraphBytes(const components::FilterGraph& filterGraph) {
-  std::size_t bytes = sizeof(components::FilterGraph);
-  const std::size_t nodeBytes =
-      MultiplySaturating(filterGraph.nodes.size(), sizeof(components::FilterNode));
-  bytes = AddSaturating(bytes, nodeBytes);
-  for (const components::FilterNode& node : filterGraph.nodes) {
-    const std::size_t inputBytes =
-        MultiplySaturating(node.inputs.size(), sizeof(components::FilterInput));
-    bytes = AddSaturating(bytes, inputBytes);
-    const std::uint64_t primitiveBytes = components::FilterPrimitivePayloadBytes(node.primitive);
-    const std::size_t clampedPrimitiveBytes = static_cast<std::size_t>(
-        std::min<std::uint64_t>(primitiveBytes, std::numeric_limits<std::size_t>::max()));
-    bytes = AddSaturating(bytes, clampedPrimitiveBytes);
-    if (node.result.has_value()) {
-      bytes = AddSaturating(bytes, node.result->size());
-    }
-  }
-  return bytes;
-}
-
 }  // namespace
 
 void RenderSnapshotRecorder::setMaximumCommandCount(std::size_t maximumCommandCount) {
@@ -1304,7 +1309,7 @@ bool RenderSnapshotRecorder::reserveCapturedFilterPayload(
   if (snapshot_.impl_->commandLimitExceeded) {
     return false;
   }
-  const std::size_t payloadBytes = EstimateCapturedFilterGraphBytes(filterGraph);
+  const std::size_t payloadBytes = renderer_detail::FilterGraphCopyBytes(filterGraph);
   if (snapshot_.impl_->capturedFilterBytes > snapshot_.impl_->maximumCapturedFilterBytes ||
       payloadBytes >
           snapshot_.impl_->maximumCapturedFilterBytes - snapshot_.impl_->capturedFilterBytes) {
@@ -1313,6 +1318,9 @@ bool RenderSnapshotRecorder::reserveCapturedFilterPayload(
     snapshot_.impl_->commands.clear();
     snapshot_.impl_->commands.shrink_to_fit();
     pathDeduplicator_->entityImages.clear();
+    if (auto* maskBudget = cssMaskWorkBudget()) {
+      maskBudget->rejectMaskComposites();
+    }
     return false;
   }
   snapshot_.impl_->capturedFilterBytes += payloadBytes;
@@ -1321,17 +1329,19 @@ bool RenderSnapshotRecorder::reserveCapturedFilterPayload(
 
 void RenderSnapshotRecorder::pushFilterLayer(const components::FilterGraph& filterGraph,
                                              const std::optional<Box2d>& filterRegion) {
-  if (!reserveCapturedFilterPayload(filterGraph)) {
+  if (!renderer_detail::SnapshotsRecordFilters() || !reserveCapturedFilterPayload(filterGraph)) {
     return;
   }
   AppendSnapshotCommand(
       snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
       snapshot_.impl_->commandLimitExceeded,
-      PushFilterLayerCommand{snapshot_.impl_->resourceMapper.mapFilterGraph(filterGraph),
-                             filterRegion});
+      PushFilterLayerCommand{renderer_detail::CopyFilterGraphForReplay(filterGraph), filterRegion});
 }
 
 void RenderSnapshotRecorder::popFilterLayer() {
+  if (!renderer_detail::SnapshotsRecordFilters()) {
+    return;
+  }
   AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
                         snapshot_.impl_->commandLimitExceeded, PopFilterLayerCommand{});
 }
@@ -1359,6 +1369,16 @@ void RenderSnapshotRecorder::transitionMaskToContent() {
 void RenderSnapshotRecorder::popMask() {
   AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
                         snapshot_.impl_->commandLimitExceeded, PopMaskCommand{});
+}
+
+void RenderSnapshotRecorder::pushMaskCompositeLayer(MaskComposite mode) {
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PushMaskCompositeLayerCommand{mode});
+}
+
+void RenderSnapshotRecorder::popMaskCompositeLayer() {
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PopMaskCompositeLayerCommand{});
 }
 
 bool RenderSnapshotRecorder::beginPatternTile(const Box2d& tileRect,
@@ -1442,6 +1462,9 @@ void RenderSnapshotRecorder::drawImage(const ImageResource& image, const ImagePa
       snapshot_.impl_->commands.clear();
       snapshot_.impl_->commands.shrink_to_fit();
       pathDeduplicator_->entityImages.clear();
+      if (auto* maskBudget = cssMaskWorkBudget()) {
+        maskBudget->rejectMaskComposites();
+      }
       return;
     }
     snapshot_.impl_->capturedImageBytes += payloadBytes;
@@ -1473,6 +1496,9 @@ bool RenderSnapshotRecorder::reserveCapturedTextPayload(
     snapshot_.impl_->commands.clear();
     snapshot_.impl_->commands.shrink_to_fit();
     pathDeduplicator_->entityImages.clear();
+    if (auto* maskBudget = cssMaskWorkBudget()) {
+      maskBudget->rejectMaskComposites();
+    }
     return false;
   }
   snapshot_.impl_->capturedTextBytes += payloadBytes;
@@ -1543,6 +1569,17 @@ RendererBitmap RenderSnapshotRecorder::takeSnapshot() const {
 
 RendererFilterPreparationBudget* RenderSnapshotRecorder::filterPreparationBudget() {
   return offscreenFactory_.filterPreparationBudget();
+}
+
+RendererCssMaskWorkBudget* RenderSnapshotRecorder::cssMaskWorkBudget() {
+  return offscreenFactory_.cssMaskWorkBudget();
+}
+
+void RenderSnapshotRecorder::recordLostContent() {
+  // INVARIANT: Only the replay counts the loss. It knows whether a clip or a paint hides the loss.
+  // A driver that saw the count now would clear a mask that is complete.
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, RecordLostContentCommand{});
 }
 
 std::unique_ptr<RendererInterface> RenderSnapshotRecorder::createOffscreenInstance() const {

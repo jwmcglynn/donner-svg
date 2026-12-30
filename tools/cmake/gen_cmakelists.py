@@ -88,13 +88,20 @@ class CMakeConfig:
     text_full: bool
     filters: bool
     threading: bool = True
+    scripting: bool = False
 
 
 _FEATURE_CONFIGS: Tuple[CMakeConfig, ...] = (
     CMakeConfig("default", (), text=True, text_full=False, filters=True),
     CMakeConfig("no_text", ("--config=no-text",), text=False, text_full=False, filters=True),
     CMakeConfig("no_filters", ("--config=no-filters",), text=True, text_full=False, filters=False),
-    CMakeConfig("tiny", ("--config=tiny",), text=False, text_full=False, filters=False),
+    CMakeConfig(
+        "no_text_no_filters",
+        ("--config=no-text", "--config=no-filters"),
+        text=False,
+        text_full=False,
+        filters=False,
+    ),
     CMakeConfig("text_full", ("--config=text-full",), text=True, text_full=True, filters=True),
     CMakeConfig(
         "text_full_no_filters",
@@ -108,7 +115,8 @@ _FEATURE_CONFIGS: Tuple[CMakeConfig, ...] = (
 # The matrix covers every valid combination of the public CMake feature
 # booleans (`DONNER_TEXT_FULL` implies `DONNER_TEXT`), each with threading on
 # and off.  Per-config Bazel attrs are merged into CMake conditions from this
-# truth table.
+# truth table.  Scripting is sampled once, because no other option changes what
+# it adds.
 CMAKE_CONFIGS: Tuple[CMakeConfig, ...] = _FEATURE_CONFIGS + tuple(
     CMakeConfig(
         config.name + "_no_threads",
@@ -119,6 +127,15 @@ CMAKE_CONFIGS: Tuple[CMakeConfig, ...] = _FEATURE_CONFIGS + tuple(
         threading=False,
     )
     for config in _FEATURE_CONFIGS
+) + (
+    CMakeConfig(
+        "scripting",
+        ("--//donner/script:scripting=true",),
+        text=True,
+        text_full=False,
+        filters=True,
+        scripting=True,
+    ),
 )
 
 _CONFIG_BY_NAME = {config.name: config for config in CMAKE_CONFIGS}
@@ -421,6 +438,94 @@ def _write_libwebp(f, module_bazel: str, build_file: str) -> None:
         "  target_compile_definitions(donner_libwebp PRIVATE DONNER_WEBP_NO_SSE41)\n"
         "endif()\n"
         "endif() # DONNER_WEBP\n\n"
+    )
+
+
+_QUICKJS_ARCHIVE = re.compile(
+    r'http_archive\(\s*name\s*=\s*"quickjs-ng",[^)]*?'
+    r'patches\s*=\s*\["//([^":]+):([^"]+)"\][^)]*?'
+    r'sha256\s*=\s*"([0-9a-f]{64})"[^)]*?urls\s*=\s*\["(https://[^"]+)"\]',
+    re.DOTALL,
+)
+
+
+def quickjs_build_file() -> str:
+    """Return the text of the BUILD file that Bazel builds QuickJS with."""
+    return (_find_module_bazel().parent / "third_party" / "BUILD.quickjs").read_text()
+
+
+def _quickjs_attributes(build_file: str) -> Dict[str, List[str]]:
+    """Return the attributes of the library in third_party/BUILD.quickjs that CMake needs."""
+    calls = [
+        {keyword.arg: keyword.value for keyword in node.value.keywords}
+        for node in ast.parse(build_file).body
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+        and getattr(node.value.func, "id", "") == "cc_library"
+    ]
+    if len(calls) != 1 or not isinstance(calls[0]["copts"], ast.BinOp):
+        raise RuntimeError("Update _quickjs_attributes with third_party/BUILD.quickjs")
+    library = calls[0]
+    return {
+        "srcs": ast.literal_eval(library["srcs"]),
+        # The other operand selects -O2 for builds that are not optimized.
+        "copts": ast.literal_eval(library["copts"].left),
+        "local_defines": ast.literal_eval(library["local_defines"]),
+    }
+
+
+def _patch_command(patch: str) -> Tuple[str, str]:
+    """Return what to write before FetchContent_Declare, and its PATCH_COMMAND, for a patch.
+
+    CMake runs the step again in an existing build directory only if the command changes, so the
+    command contains the hash of the patch.
+    """
+    path = f"${{CMAKE_CURRENT_SOURCE_DIR}}/{patch}"
+    return (
+        f'file(SHA256 "{path}" donner_patch_sha256)\n'
+        f'set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "{path}")\n',
+        "  PATCH_COMMAND ${CMAKE_COMMAND}\n"
+        "    \"-DSOURCE_DIR=<SOURCE_DIR>\"\n"
+        f"    \"-DPATCH_FILE={path}\"\n"
+        "    \"-DPATCH_SHA256=${donner_patch_sha256}\"\n"
+        "    -P \"${CMAKE_CURRENT_SOURCE_DIR}/tools/cmake/apply_patch.cmake\"\n",
+    )
+
+
+def _write_quickjs(f, module_bazel: str, build_file: str) -> None:
+    """Write the engine as third_party/BUILD.quickjs builds it, from the archive Bazel patches."""
+    archive = _QUICKJS_ARCHIVE.search(module_bazel)
+    if archive is None:
+        raise RuntimeError("MODULE.bazel has no patched http_archive for quickjs-ng")
+    attributes = _quickjs_attributes(build_file)
+    copts = attributes["copts"]
+    include = copts.index("-include")
+    options = [f'"SHELL:-include {copts[include + 1]}"', *copts[:include], *copts[include + 2:]]
+    prepare_patch, patch_command = _patch_command(f"{archive.group(1)}/{archive.group(2)}")
+    f.write(
+        "if(DONNER_SCRIPTING)\n"
+        f"{prepare_patch}"
+        "FetchContent_Declare(quickjs_ng\n"
+        f"  URL {archive.group(4)}\n"
+        f"  URL_HASH SHA256={archive.group(3)}\n"
+        f"{patch_command}"
+        # Without a CMakeLists.txt there, FetchContent only downloads.
+        "  SOURCE_SUBDIR not-built-by-its-own-project\n"
+        ")\n"
+        "FetchContent_MakeAvailable(quickjs_ng)\n"
+        "add_library(donner_quickjs STATIC\n"
+    )
+    for path in attributes["srcs"]:
+        f.write(f"  ${{quickjs_ng_SOURCE_DIR}}/{path}\n")
+    f.write(
+        ")\n"
+        "target_include_directories(donner_quickjs PRIVATE ${PROJECT_SOURCE_DIR})\n"
+        "target_include_directories(donner_quickjs SYSTEM PUBLIC ${quickjs_ng_SOURCE_DIR})\n"
+        f"target_compile_options(donner_quickjs PRIVATE {' '.join(options)}\n"
+        # Without optimization, ordinary scripts reach the limit of the stack.
+        '  "$<$<NOT:$<CONFIG:Release,RelWithDebInfo,MinSizeRel>>:-O2>")\n'
+        f"target_compile_definitions(donner_quickjs PRIVATE {' '.join(attributes['local_defines'])})\n"
+        "set_target_properties(donner_quickjs PROPERTIES POSITION_INDEPENDENT_CODE YES)\n"
+        "endif() # DONNER_SCRIPTING\n\n"
     )
 
 
@@ -906,6 +1011,7 @@ _CONDITION_VARIABLES: Tuple[Tuple[str, str], ...] = (
     ("DONNER_TEXT_FULL", "text_full"),
     ("DONNER_FILTERS", "filters"),
     ("DONNER_THREADING", "threading"),
+    ("DONNER_SCRIPTING", "scripting"),
 )
 
 
@@ -1211,7 +1317,8 @@ def generate_root(output_dir: Path = Path(".")) -> None:
         f.write("option(DONNER_FILTERS \"Enable SVG filter effects\" ON)\n")
         f.write("option(DONNER_THREADING \"Run the task scheduler on worker threads; OFF compiles "
                 "threading out\" ON)\n")
-        f.write("option(DONNER_WEBP \"Decode WebP images through libwebp\" ON)\n\n")
+        f.write("option(DONNER_WEBP \"Decode WebP images through libwebp\" ON)\n")
+        f.write("option(DONNER_SCRIPTING \"Run the scripts of documents through QuickJS\" OFF)\n\n")
 
         # Validation
         f.write("# Validate options\n")
@@ -1294,6 +1401,7 @@ def generate_root(output_dir: Path = Path(".")) -> None:
         )
 
         _write_libwebp(f, _find_module_bazel().read_text(), libwebp_build_file())
+        _write_quickjs(f, _find_module_bazel().read_text(), quickjs_build_file())
 
         # ── stb_truetype (locally vendored) ────────────────────────────
         f.write(
@@ -1340,14 +1448,13 @@ def generate_root(output_dir: Path = Path(".")) -> None:
         f.write("# woff2 font decoding\n")
         f.write("set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING \"\" FORCE)\n")
         woff2_commit = woff2_fetchcontent_commit(_find_module_bazel().read_text())
+        prepare_patch, patch_command = _patch_command("third_party/woff2_bounded_decode.patch")
         f.write(
+            f"{prepare_patch}"
             "FetchContent_Declare(woff2\n"
             "  GIT_REPOSITORY https://github.com/google/woff2.git\n"
             f"  GIT_TAG        {woff2_commit}\n"
-            "  PATCH_COMMAND ${CMAKE_COMMAND}\n"
-            "    \"-DSOURCE_DIR=<SOURCE_DIR>\"\n"
-            "    \"-DPATCH_FILE=${CMAKE_CURRENT_SOURCE_DIR}/third_party/woff2_bounded_decode.patch\"\n"
-            "    -P \"${CMAKE_CURRENT_SOURCE_DIR}/tools/cmake/apply_woff2_patch.cmake\"\n"
+            f"{patch_command}"
             ")\n"
         )
         f.write("FetchContent_MakeAvailable(woff2)\n")
@@ -1518,9 +1625,11 @@ def _scope_for_target(kind: str, has_concrete_sources: bool) -> str:
 
 
 def _cmake_compile_option(option: str) -> str:
-    """Keep positive Clang evaluator budgets local to compatible CMake compilers."""
+    """Pass the budgets for constant evaluation only to the compilers that know them."""
     if re.fullmatch(r"-fconstexpr-steps=[1-9][0-9]*", option):
         return f"$<$<CXX_COMPILER_ID:Clang,AppleClang>:{option}>"
+    if re.fullmatch(r"-fconstexpr-ops-limit=[1-9][0-9]*", option):
+        return f"$<$<CXX_COMPILER_ID:GNU>:{option}>"
     return option
 
 
@@ -2028,6 +2137,7 @@ _KNOWN_EXTERNAL_TARGETS: Set[str] = {
     # STB hand-written targets
     "stb_image", "stb_image_write", "stb_truetype",
     "donner_libwebp",
+    "donner_quickjs",
     # Brotli / WOFF2
     "brotlidec", "brotlienc", "woff2dec",
     # System libraries
@@ -2475,6 +2585,7 @@ def _generate_unchecked(output_dir):
     print("  -DDONNER_FILTERS=OFF                  Disable filter effects")
     print("  -DDONNER_THREADING=OFF                Compile threading out of the task scheduler")
     print("  -DDONNER_WEBP=OFF                     Leave out WebP decoding and libwebp")
+    print("  -DDONNER_SCRIPTING=ON                 Run the scripts of documents through QuickJS")
 
 
 

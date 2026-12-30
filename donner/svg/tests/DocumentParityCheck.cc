@@ -14,9 +14,12 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/renderer/RenderingContext.h"
@@ -536,6 +539,7 @@ void AppendFilterTypedSummary(const SVGElement& el, std::ostringstream& os) {
        << ",w=" << FormatOptLength(prim->width) << ",h=" << FormatOptLength(prim->height)
        << ",result=" << FormatOptRcString(prim->result) << ")";
   }
+#ifdef DONNER_FILTERS_ENABLED
   if (el.isa<SVGFilterElement>()) {
     const auto f = el.cast<SVGFilterElement>();
     os << " filter(x=" << FormatLength(f.x()) << ",y=" << FormatLength(f.y())
@@ -564,6 +568,7 @@ void AppendFilterTypedSummary(const SVGElement& el, std::ostringstream& os) {
        << ",k3=" << donner::detail::FormatNumberForSVG(f.k3())
        << ",k4=" << donner::detail::FormatNumberForSVG(f.k4()) << ")";
   }
+#endif
 }
 
 void AppendResourceTypedSummary(const SVGElement& el, std::ostringstream& os) {
@@ -618,15 +623,54 @@ void CompareElementAttributePositions(const XMLNode& editedNode, const XMLNode& 
              "attribute source range out of bounds: " + FormatAttrLocation(editedLoc));
       continue;
     }
-    const bool same =
-        editedLoc.has_value() == freshLoc.has_value() &&
-        (!editedLoc || (RangesHaveSameByteOffsets(editedLoc->fullRange, freshLoc->fullRange) &&
-                        RangesHaveSameByteOffsets(editedLoc->valueRange, freshLoc->valueRange) &&
-                        editedLoc->quote == freshLoc->quote));
+    if (!freshLoc.has_value()) {
+      continue;
+    }
+    const bool same = editedLoc.has_value() &&
+                      RangesHaveSameByteOffsets(editedLoc->fullRange, freshLoc->fullRange) &&
+                      RangesHaveSameByteOffsets(editedLoc->valueRange, freshLoc->valueRange) &&
+                      editedLoc->quote == freshLoc->quote;
     if (!same) {
       Record(report, ParityMismatchCategory::NodePositions, path + "/@" + attr.toString(),
              "attribute position mismatch: edited=" + FormatAttrLocation(editedLoc) +
                  " fresh=" + FormatAttrLocation(freshLoc));
+    }
+  }
+}
+
+/// The stylesheet of \p node if it is a `<style>` element, or null.
+const components::StylesheetComponent* StylesheetOf(const XMLNode& node) {
+  const EntityHandle handle = node.entityHandle();
+  const auto* type = handle.try_get<components::ElementTypeComponent>();
+  return type != nullptr && type->type() == ElementType::Style
+             ? handle.try_get<components::StylesheetComponent>()
+             : nullptr;
+}
+
+/// Compare where the rules of a `<style>` element are in the source. A rule without a position in
+/// the parsed document, such as one with an entity in it, is not compared.
+void CompareStyleRulePositions(const XMLNode& editedNode, const XMLNode& freshNode,
+                               const std::string& path, ParityReport& report) {
+  const components::StylesheetComponent* edited = StylesheetOf(editedNode);
+  const components::StylesheetComponent* fresh = StylesheetOf(freshNode);
+  if (edited == nullptr || fresh == nullptr) {
+    return;
+  }
+  const auto positionsOf = [](const XMLNode& node, const components::StylesheetComponent& sheet) {
+    const EntityHandle handle = node.entityHandle();
+    return components::FindStylesheetPositions(*handle.registry(), handle.entity(), sheet);
+  };
+  const components::StylesheetSourceMap editedPositions = positionsOf(editedNode, *edited);
+  const components::StylesheetSourceMap freshPositions = positionsOf(freshNode, *fresh);
+  const auto editedRules = edited->stylesheet.rulesInAnyMedia();
+  const auto freshRules = fresh->stylesheet.rulesInAnyMedia();
+  for (std::size_t i = 0; i < std::min(editedRules.size(), freshRules.size()); ++i) {
+    const auto editedRange = editedPositions.mapToDocumentSource(editedRules[i].ruleSourceRange);
+    const auto freshRange = freshPositions.mapToDocumentSource(freshRules[i].ruleSourceRange);
+    if (freshRange.has_value() && !RangesHaveSameByteOffsets(editedRange, freshRange)) {
+      Record(report, ParityMismatchCategory::NodePositions, path,
+             "position of style rule " + std::to_string(i) + " mismatch: edited=" +
+                 FormatRange(editedRange) + " fresh=" + FormatRange(freshRange));
     }
   }
 }
@@ -649,12 +693,14 @@ void CompareNamedRange(std::string_view label, const std::optional<SourceRange>&
 void CompareCoalescedDataNodePositions(const LogicalChild& editedEntry,
                                        const LogicalChild& freshEntry, std::size_t sourceSize,
                                        const std::string& path, ParityReport& report) {
-  // Adjacent coalesced Data nodes: verify their raw ranges form a contiguous union equal to fresh.
-  const auto freshLoc = freshEntry.rawNodes.front().getNodeLocation();
-  if (!freshLoc) {
+  // Adjacent coalesced Data nodes: verify their raw ranges form a contiguous union equal to fresh,
+  // which can have more than one node too.
+  const auto freshFirst = freshEntry.rawNodes.front().getNodeLocation();
+  const auto freshLast = freshEntry.rawNodes.back().getNodeLocation();
+  if (!freshFirst || !freshLast) {
     return;
   }
-  std::optional<std::size_t> expectedStart = freshLoc->start.offset;
+  std::optional<std::size_t> expectedStart = freshFirst->start.offset;
   for (const XMLNode& piece : editedEntry.rawNodes) {
     const auto loc = piece.getNodeLocation();
     if (!loc || !RangeInBounds(loc, sourceSize) || loc->start.offset != expectedStart) {
@@ -664,10 +710,21 @@ void CompareCoalescedDataNodePositions(const LogicalChild& editedEntry,
     }
     expectedStart = loc->end.offset;
   }
-  if (expectedStart != freshLoc->end.offset) {
+  if (expectedStart != freshLast->end.offset) {
     Record(report, ParityMismatchCategory::NodePositions, path,
            "coalesced Data node end offset disagrees with fresh parse");
   }
+}
+
+/// Range between the tags of \p element, or `std::nullopt` if it closes itself. A parsed document
+/// records the last text of an element instead, so its value range cannot be compared directly.
+std::optional<SourceRange> ContentRangeBetweenTags(const XMLNode& element) {
+  const std::optional<SourceRange> opening = element.getOpeningTagLocation();
+  const std::optional<SourceRange> closing = element.getClosingTagLocation();
+  if (!opening || !closing) {
+    return std::nullopt;
+  }
+  return SourceRange{opening->end, closing->start};
 }
 
 void CompareSingleNodePositions(const LogicalChild& editedEntry, const LogicalChild& freshEntry,
@@ -680,16 +737,30 @@ void CompareSingleNodePositions(const LogicalChild& editedEntry, const LogicalCh
 
   const XMLNode& editedNode = editedEntry.rawNodes.front();
   const XMLNode& freshNode = freshEntry.rawNodes.front();
-  CompareNamedRange("nodeLocation", editedNode.getNodeLocation(), freshNode.getNodeLocation(),
-                    sourceSize, path, report);
-  CompareNamedRange("openingTagLocation", editedNode.getOpeningTagLocation(),
-                    freshNode.getOpeningTagLocation(), sourceSize, path, report);
-  CompareNamedRange("closingTagLocation", editedNode.getClosingTagLocation(),
-                    freshNode.getClosingTagLocation(), sourceSize, path, report);
-  CompareNamedRange("valueLocation", editedNode.getValueLocation(), freshNode.getValueLocation(),
-                    sourceSize, path, report);
+  // A parser knows no position for a text that starts or ends in an entity. A source view gives it
+  // the bytes of the reference.
+  if (editedEntry.type != XMLNode::Type::Data || freshNode.getNodeLocation().has_value() ||
+      !RangeInBounds(editedNode.getNodeLocation(), sourceSize)) {
+    CompareNamedRange("nodeLocation", editedNode.getNodeLocation(), freshNode.getNodeLocation(),
+                      sourceSize, path, report);
+  }
   if (editedEntry.type == XMLNode::Type::Element) {
+    CompareNamedRange("openingTagLocation", editedNode.getOpeningTagLocation(),
+                      freshNode.getOpeningTagLocation(), sourceSize, path, report);
+    CompareNamedRange("closingTagLocation", editedNode.getClosingTagLocation(),
+                      freshNode.getClosingTagLocation(), sourceSize, path, report);
+    CompareNamedRange("contentLocation", editedNode.getValueLocation(),
+                      ContentRangeBetweenTags(freshNode), sourceSize, path, report);
     CompareElementAttributePositions(editedNode, freshNode, sourceSize, path, report);
+    CompareStyleRulePositions(editedNode, freshNode, path, report);
+  }
+  if (editedEntry.type == XMLNode::Type::Comment || editedEntry.type == XMLNode::Type::CData ||
+      editedEntry.type == XMLNode::Type::ProcessingInstruction) {
+    CompareNamedRange("valueLocation", editedNode.getValueLocation(), freshNode.getValueLocation(),
+                      sourceSize, path, report);
+  } else if (!RangeInBounds(editedNode.getValueLocation(), sourceSize)) {
+    Record(report, ParityMismatchCategory::NodePositions, path,
+           "valueLocation out of bounds: " + FormatRange(editedNode.getValueLocation()));
   }
 }
 
@@ -866,15 +937,22 @@ void ComparePreparedRenderState(SVGDocument& edited, SVGDocument& fresh, ParityR
   PrepareRenderTree(edited);
   PrepareRenderTree(fresh);
 
-  const auto editedStyles = components::PositionedStyles(edited);
-  const auto freshStyles = components::PositionedStyles(fresh);
+  auto editedStyles = components::PositionedStyles(edited);
+  auto freshStyles = components::PositionedStyles(fresh);
+  auto isNonElementStyle = [](const components::PositionedStyle& entry) {
+    return entry.properties == nullptr;
+  };
+  std::erase_if(editedStyles, isNonElementStyle);
+  std::erase_if(freshStyles, isNonElementStyle);
+
+  auto editedInstances = components::PositionedRenderInstances(edited);
+  auto freshInstances = components::PositionedRenderInstances(fresh);
+
   if (editedStyles != freshStyles) {
     Record(report, ParityMismatchCategory::TypedState, "render/styles",
            FormatPositionedStylesDiff(editedStyles, freshStyles));
   }
 
-  const auto editedInstances = components::PositionedRenderInstances(edited);
-  const auto freshInstances = components::PositionedRenderInstances(fresh);
   if (editedInstances != freshInstances) {
     Record(report, ParityMismatchCategory::TypedState, "render/instances",
            FormatRenderInstancesDiff(editedInstances, freshInstances));
@@ -898,9 +976,50 @@ void CompareDocumentRevision(const SVGDocument& edited, std::uint64_t beforeRevi
   }
 }
 
+bool HasTrackedNodePositions(const SVGDocument& doc) {
+  for (std::optional<XMLNode> child = doc.xmlDocument().root().firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (child->type() == XMLNode::Type::Element) {
+      return child->getOpeningTagLocation().has_value();
+    }
+  }
+  return false;
+}
+
+std::size_t MaxTrackedEndOffset(const XMLNode& node) {
+  std::size_t maxEnd = 0;
+  if (const auto loc = node.getNodeLocation(); loc && loc->end.offset.has_value()) {
+    maxEnd = std::max(maxEnd, *loc->end.offset);
+  }
+  for (std::optional<XMLNode> child = node.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    maxEnd = std::max(maxEnd, MaxTrackedEndOffset(*child));
+  }
+  return maxEnd;
+}
+
 bool CanCompareNodePositions(const SVGDocument& edited, const SVGDocument& fresh) {
-  return edited.hasSourceStore() && fresh.hasSourceStore() &&
-         !edited.xmlDocument().sourceDiagnostic().has_value();
+  return HasTrackedNodePositions(edited) && HasTrackedNodePositions(fresh);
+}
+
+ParityReport CompareDocumentsParityWithSourceSize(SVGDocument& edited, SVGDocument& fresh,
+                                                  std::uint64_t beforeRevision,
+                                                  std::size_t sourceSize,
+                                                  const DocumentParityOptions& options) {
+  ParityReport report;
+  CompareDocumentRevision(edited, beforeRevision, options, report);
+
+  DocumentParityOptions subtreeOptions = options;
+  if (!CanCompareNodePositions(edited, fresh)) {
+    subtreeOptions.checkNodePositions = false;
+  }
+  CompareSubtree(edited.xmlDocument().root(), fresh.xmlDocument().root(), "", sourceSize,
+                 subtreeOptions, report);
+
+  if (options.checkTypedState && options.checkPreparedRenderState) {
+    ComparePreparedRenderState(edited, fresh, report);
+  }
+  return report;
 }
 
 }  // namespace
@@ -940,38 +1059,46 @@ std::ostream& operator<<(std::ostream& os, const ParityReport& report) {
 ParityReport CompareDocumentsParity(SVGDocument& edited, SVGDocument& fresh,
                                     std::uint64_t beforeRevision,
                                     const DocumentParityOptions& options) {
-  ParityReport report;
-  CompareDocumentRevision(edited, beforeRevision, options, report);
-
-  const std::size_t sourceSize = edited.hasSourceStore() ? edited.source().size() : 0;
-  DocumentParityOptions subtreeOptions = options;
-  if (!CanCompareNodePositions(edited, fresh)) {
-    subtreeOptions.checkNodePositions = false;
-  }
-  CompareSubtree(edited.xmlDocument().root(), fresh.xmlDocument().root(), "", sourceSize,
-                 subtreeOptions, report);
-
-  if (options.checkTypedState && options.checkPreparedRenderState) {
-    ComparePreparedRenderState(edited, fresh, report);
-  }
-  return report;
+  const std::size_t sourceSize = std::max(MaxTrackedEndOffset(edited.xmlDocument().root()),
+                                          MaxTrackedEndOffset(fresh.xmlDocument().root()));
+  return CompareDocumentsParityWithSourceSize(edited, fresh, beforeRevision, sourceSize, options);
 }
 
 ParityReport CompareEditedDocumentToFreshParse(SVGDocument& edited, std::uint64_t beforeRevision,
+                                               std::string_view sourceText,
                                                const DocumentParityOptions& options) {
   ParityReport report;
-  if (!edited.hasSourceStore()) {
+  if (sourceText.empty()) {
     Record(report, ParityMismatchCategory::SourceParse, "document",
-           "edited document has no source store to reparse");
+           "edited document has no source text to reparse");
     return report;
   }
 
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(edited.source(), warnings, options.parseOptions);
+  xml::XMLParser::Options xmlOptions;
+  xmlOptions.parseComments = true;
+  xmlOptions.parseProcessingInstructions = true;
+  xmlOptions.parseDoctype = true;
+  xmlOptions.parseCustomEntities = true;
+  xmlOptions.trackSourceOffsets = true;
+  xmlOptions.maximumInputSize = options.parseOptions.maximumInputSize;
+  xmlOptions.maxElements = options.parseOptions.maximumTreeNodes;
+  auto xmlParsed = xml::XMLParser::Parse(sourceText, xmlOptions);
+  if (xmlParsed.hasError()) {
+    std::ostringstream os;
+    os << "fresh parse of sourceText failed: " << xmlParsed.error() << " (source=" << sourceText
+       << ")";
+    Record(report, ParityMismatchCategory::SourceParse, "document", os.str());
+    return report;
+  }
+  SVGDocument::Settings settings;
+  settings.documentUrl = edited.registry().ctx().get<components::SVGDocumentContext>().documentUrl;
+  auto parsed = parser::SVGParser::ParseXMLDocument(std::move(xmlParsed.result()), warnings,
+                                                    options.parseOptions, std::move(settings));
   if (parsed.hasError()) {
     std::ostringstream os;
-    os << "fresh parse of edited.source() failed: " << parsed.error()
-       << " (source=" << edited.source() << ")";
+    os << "fresh parse of sourceText failed: " << parsed.error() << " (source=" << sourceText
+       << ")";
     Record(report, ParityMismatchCategory::SourceParse, "document", os.str());
     return report;
   }
@@ -981,7 +1108,8 @@ ParityReport CompareEditedDocumentToFreshParse(SVGDocument& edited, std::uint64_
     fresh.setCanvasSize(overrideSize->x, overrideSize->y);
   }
   fresh.setTime(edited.currentTime());
-  return CompareDocumentsParity(edited, fresh, beforeRevision, options);
+  return CompareDocumentsParityWithSourceSize(edited, fresh, beforeRevision, sourceText.size(),
+                                              options);
 }
 
 }  // namespace donner::svg::tests

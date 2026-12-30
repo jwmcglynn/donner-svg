@@ -1,0 +1,64 @@
+load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
+
+package(default_visibility = ["//donner/editor:__subpackages__"])
+
+donner_cc_library(
+    name = "psd_import",
+    srcs = [
+        "PsdCompression.cc",
+        "PsdDescriptor.cc",
+        "PsdEffects.cc",
+        "PsdParser.cc",
+        "PsdPath.cc",
+        "PsdReader.cc",
+        "PsdSvgConverter.cc",
+    ],
+    hdrs = [
+        "PsdCompression.h",
+        "PsdDescriptor.h",
+        "PsdEffects.h",
+        "PsdImporter.h",
+        "PsdParser.h",
+        "PsdPath.h",
+        "PsdReader.h",
+        "PsdSvgConverter.h",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base/encoding:base64",
+        "//donner/base/encoding:decompress",
+        "//donner/base/parser",
+        "//donner/base/xml",
+        "//third_party:zlib",
+    ],
+)
+
+donner_cc_test(
+    name = "psd_import_tests",
+    srcs = [
+        "tests/PsdImport_tests.cc",
+    ],
+    deps = [
+        ":psd_import",
+        "//donner/base:base_test_utils",
+        "//donner/base/encoding:base64",
+        "//donner/base/encoding:decompress",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//third_party:zlib",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "psd_import_fuzzer",
+    srcs = [
+        "tests/PsdImport_fuzzer.cc",
+    ],
+    corpus = "tests/psd_import_corpus",
+    deps = [
+        ":psd_import",
+        "//donner/base",
+    ],
+)

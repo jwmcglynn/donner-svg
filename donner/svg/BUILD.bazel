@@ -5,6 +5,7 @@ load(":svg_core_compile_tests.bzl", "svg_core_audit_text_dependencies_test")
 donner_cc_library(
     name = "svg_document_handle",
     hdrs = [
+        "DocumentScriptHost.h",
         "DocumentState.h",
         "SVGDocumentHandle.h",
     ],
@@ -41,6 +42,8 @@ _SVG_ELEMENT_FASTBUILD_COPTS = select({
 donner_cc_library(
     name = "svg_element_impl",
     srcs = [
+        "AttributeTokenList.cc",
+        "ComponentCopy.h",
         "ComputedGeometryQuery.cc",
         "ComputedGeometryQuery.h",
         "DomEvent.cc",
@@ -50,13 +53,13 @@ donner_cc_library(
         "ElementAttributeApply.h",
         "ElementAttributeEdit.cc",
         "ElementAttributeEdit.h",
+        "ElementAttributeParsing.h",
         "ElementClone.cc",
         "ElementClone.h",
         "ElementFactory.cc",
         "ElementText.cc",
         "ElementText.h",
-        "FilterAttributes.cc",
-        "FilterAttributes.h",
+        "InsertedSvgNames.cc",
         "NumericSetterGuards.h",
         "SVGAElement.cc",
         "SVGAccessibilityQuery.cc",
@@ -67,37 +70,12 @@ donner_cc_library(
         "SVGAnimationQuery.cc",
         "SVGCircleElement.cc",
         "SVGClipPathElement.cc",
-        "SVGComponentTransferFunctionElement.cc",
         "SVGDefsElement.cc",
         "SVGDescElement.cc",
         "SVGDocument.cc",
         "SVGElement.cc",
+        "SVGElementRef.cc",
         "SVGEllipseElement.cc",
-        "SVGFEBlendElement.cc",
-        "SVGFEColorMatrixElement.cc",
-        "SVGFEComponentTransferElement.cc",
-        "SVGFECompositeElement.cc",
-        "SVGFEConvolveMatrixElement.cc",
-        "SVGFEDiffuseLightingElement.cc",
-        "SVGFEDisplacementMapElement.cc",
-        "SVGFEDistantLightElement.cc",
-        "SVGFEDropShadowElement.cc",
-        "SVGFEFloodElement.cc",
-        "SVGFEFuncElements.cc",
-        "SVGFEGaussianBlurElement.cc",
-        "SVGFEImageElement.cc",
-        "SVGFEMergeElement.cc",
-        "SVGFEMergeNodeElement.cc",
-        "SVGFEMorphologyElement.cc",
-        "SVGFEOffsetElement.cc",
-        "SVGFEPointLightElement.cc",
-        "SVGFESpecularLightingElement.cc",
-        "SVGFESpotLightElement.cc",
-        "SVGFETileElement.cc",
-        "SVGFETurbulenceElement.cc",
-        "SVGFilterElement.cc",
-        "SVGFilterInputAttributes.cc",
-        "SVGFilterPrimitiveStandardAttributes.cc",
         "SVGForeignObjectElement.cc",
         "SVGGElement.cc",
         "SVGGeometryElement.cc",
@@ -119,6 +97,7 @@ donner_cc_library(
         "SVGRadialGradientElement.cc",
         "SVGRectElement.cc",
         "SVGSVGElement.cc",
+        "SVGScriptElement.cc",
         "SVGSetElement.cc",
         "SVGStopElement.cc",
         "SVGStyleElement.cc",
@@ -141,10 +120,14 @@ donner_cc_library(
     ],
     hdrs = [
         "AllSVGElements.h",
+        "AttributeTokenList.h",
+        "DocumentScriptHost.h",
         "DocumentState.h",
         "DomEvent.h",
         "DonnerController.h",
         "ElementFactory.h",
+        "FilterElements.h",
+        "InsertedSvgNames.h",
         "SVGAElement.h",
         "SVGAccessibilityQuery.h",
         "SVGAnimateElement.h",
@@ -161,6 +144,7 @@ donner_cc_library(
         "SVGDocumentHandle.h",
         "SVGElement.h",
         "SVGElementNames.h",
+        "SVGElementRef.h",
         "SVGEllipseElement.h",
         "SVGFEBlendElement.h",
         "SVGFEColorMatrixElement.h",
@@ -211,6 +195,7 @@ donner_cc_library(
         "SVGRadialGradientElement.h",
         "SVGRectElement.h",
         "SVGSVGElement.h",
+        "SVGScriptElement.h",
         "SVGSetElement.h",
         "SVGStopElement.h",
         "SVGStyleElement.h",
@@ -247,6 +232,7 @@ donner_cc_library(
         "//donner/svg/components/animation:components",
         "//donner/svg/components/events:event_listeners",
         "//donner/svg/components/filter:components",
+        "//donner/svg/components/filter:filter_support_headers",
         "//donner/svg/components/layout:layout_system_headers",
         "//donner/svg/components/paint:paint_system_headers",
         "//donner/svg/components/resources:components",
@@ -267,6 +253,7 @@ donner_cc_library(
         "//donner/svg/renderer:pixel_format_utils",
         "//donner/svg/renderer:renderer_image",
         "//donner/svg/renderer:rendering_context_headers",
+        "//donner/svg/resources:cursor_loader",
         "//donner/svg/resources:font_catalog_types",
         "//donner/svg/resources:resource_loader_interface",
         "//donner/svg/resources:sandboxed_file_resource_loader",
@@ -316,6 +303,7 @@ donner_cc_library(
             "//donner/svg:svg_core",
             "//donner/svg:svg_element_impl",
         ],
+        forbidden_packages = ["//donner/script"],
         required = [
             "//donner/svg/components:components",
             "//donner/svg/components/accessibility:accessibility_system",
@@ -332,12 +320,89 @@ donner_cc_library(
     ]
 ]
 
+# The classes and attribute parsing of <filter> and its children. The two libraries define the same
+# functions of FilterElements.h, and svg_core links one of them.
+#
+# Both depend on svg_system_implementations only for the link order. They pull svg_element_impl behind
+# the other dependencies of svg_core, and linkers that search each archive once, such as GNU gold,
+# need the systems after all elements that use them.
+donner_cc_library(
+    name = "svg_filter_elements",
+    srcs = [
+        "FilterAttributes.cc",
+        "FilterAttributes.h",
+        "FilterElementAttributes.cc",
+        "FilterElements.cc",
+        "SVGComponentTransferFunctionElement.cc",
+        "SVGFEBlendElement.cc",
+        "SVGFEColorMatrixElement.cc",
+        "SVGFEComponentTransferElement.cc",
+        "SVGFECompositeElement.cc",
+        "SVGFEConvolveMatrixElement.cc",
+        "SVGFEDiffuseLightingElement.cc",
+        "SVGFEDisplacementMapElement.cc",
+        "SVGFEDistantLightElement.cc",
+        "SVGFEDropShadowElement.cc",
+        "SVGFEFloodElement.cc",
+        "SVGFEFuncElements.cc",
+        "SVGFEGaussianBlurElement.cc",
+        "SVGFEImageElement.cc",
+        "SVGFEMergeElement.cc",
+        "SVGFEMergeNodeElement.cc",
+        "SVGFEMorphologyElement.cc",
+        "SVGFEOffsetElement.cc",
+        "SVGFEPointLightElement.cc",
+        "SVGFESpecularLightingElement.cc",
+        "SVGFESpotLightElement.cc",
+        "SVGFETileElement.cc",
+        "SVGFETurbulenceElement.cc",
+        "SVGFilterElement.cc",
+        "SVGFilterInputAttributes.cc",
+        "SVGFilterPrimitiveStandardAttributes.cc",
+    ],
+    copts = _SVG_ELEMENT_FASTBUILD_COPTS,
+    implementation_deps = [":svg_system_implementations"],
+    pch_profile = "o1",
+    deps = [
+        ":element_type",
+        ":svg_element_impl",
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/base/xml/components",
+        "//donner/svg/components:components_core",
+        "//donner/svg/components/filter:components",
+        "//donner/svg/components/filter:filter_attributes",
+        "//donner/svg/components/resources:components",
+        "//donner/svg/parser:parser_core",
+        "//donner/svg/renderer:rendering_context_headers",
+    ],
+    alwayslink = True,
+)
+
+donner_cc_library(
+    name = "svg_filter_elements_none",
+    srcs = ["NoFilterElements.cc"],
+    implementation_deps = [":svg_system_implementations"],
+    deps = [
+        ":element_type",
+        ":svg_element_impl",
+        "//donner/base",
+        "//donner/base/xml",
+    ],
+    alwayslink = True,
+)
+
 # Internal split so //donner/svg/parser can compile against element types without a cycle.
 # Linking SVGDocument without //donner/svg/parser is unsupported; consumers must depend on
 # //donner/svg.
 donner_cc_library(
     name = "svg_core",
+    implementation_deps = select({
+        "//donner/svg/renderer:filters_enabled": [":svg_filter_elements"],
+        "//conditions:default": [":svg_filter_elements_none"],
+    }),
     visibility = [
+        "//donner/script:__pkg__",
         "//donner/svg/parser:__pkg__",
     ],
     deps = [
@@ -369,6 +434,7 @@ donner_cc_library(
     srcs = ["SVGWriter.cc"],
     hdrs = ["SVGWriter.h"],
     implementation_deps = [
+        "//donner/base/xml",
         "//donner/base/xml:xml_node_type",
         "//donner/base/xml:xml_writer_entity",
         "//donner/base/xml/components",
@@ -399,3 +465,23 @@ donner_cc_library(
         "//donner/svg/properties:property_parsing",
     ],
 )
+
+[
+    configured_dependency_audit_test(
+        name = ("" if tier == "basic" else tier + "_") + "svg_excludes_source_view_audit_test",
+        size = "small",
+        forbidden = [
+            "//donner/svg/source:source_view",
+        ],
+        required = [
+            "//donner/svg:svg_core",
+        ],
+        target = ":svg",
+        text_configuration = tier,
+    )
+    for tier in [
+        "none",
+        "basic",
+        "full",
+    ]
+]

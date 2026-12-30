@@ -18,6 +18,8 @@ TEST(DomError, NamesAreTheOnesScriptsSee) {
   EXPECT_THAT(DomErrorName(DomErrorType::InvalidCharacterError), Eq("InvalidCharacterError"));
   EXPECT_THAT(DomErrorName(DomErrorType::NotFoundError), Eq("NotFoundError"));
   EXPECT_THAT(DomErrorName(DomErrorType::NotSupportedError), Eq("NotSupportedError"));
+  EXPECT_THAT(DomErrorName(DomErrorType::NoModificationAllowedError),
+              Eq("NoModificationAllowedError"));
   EXPECT_THAT(DomErrorName(DomErrorType::InvalidStateError), Eq("InvalidStateError"));
   EXPECT_THAT(DomErrorName(DomErrorType::SyntaxError), Eq("SyntaxError"));
   EXPECT_THAT(DomErrorName(DomErrorType::NamespaceError), Eq("NamespaceError"));

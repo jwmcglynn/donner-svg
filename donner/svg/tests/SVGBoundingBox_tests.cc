@@ -295,6 +295,149 @@ TEST(SVGBoundingBoxTests, StrokeOptionIncludesCapsOfClosedPoint) {
   EXPECT_THAT(Graphics(document, "#gap").getBBox(StrokeOnly()), IsBox(70, 70, 60, 60));
 }
 
+// A non-scaling stroke is painted 8 canvas pixels wide under any transform. The boxes are in the
+// user space of the element.
+TEST(SVGBoundingBoxTests, StrokeOptionOfNonScalingStrokes) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <marker id="m" markerWidth="6" markerHeight="6"><rect width="6" height="6" /></marker>
+      <defs>
+        <rect id="rect" x="10" y="10" width="20" height="10" stroke="black" stroke-width="8"
+              vector-effect="non-scaling-stroke" />
+      </defs>
+      <g stroke="black" stroke-width="8">
+        <rect id="scaling" x="10" y="10" width="20" height="10" transform="scale(4)" />
+        <rect id="scaled" x="10" y="10" width="20" height="10" transform="scale(4)"
+              vector-effect="non-scaling-stroke" />
+        <rect id="uneven" x="10" y="10" width="20" height="10" transform="scale(4 2)"
+              vector-effect="non-scaling-stroke" />
+        <rect id="flat" x="10" y="10" width="20" height="10" transform="scale(4 0)"
+              vector-effect="non-scaling-stroke" />
+      </g>
+      <path id="decorated" d="M10 10H30V20H10Z" transform="scale(4)" stroke="black"
+            stroke-width="8" vector-effect="non-scaling-stroke" marker-mid="url(#m)" />
+      <use id="instance" href="#rect" x="10" transform="scale(4)" />
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#scaling").getBBox({.stroke = true}), IsBox(6, 6, 28, 18));
+  EXPECT_THAT(Graphics(document, "#scaled").getBBox({.stroke = true}), IsBox(9, 9, 22, 12));
+  EXPECT_THAT(Graphics(document, "#uneven").getBBox({.stroke = true}), IsBox(9, 8, 22, 14));
+  EXPECT_THAT(Graphics(document, "#flat").getBBox(StrokeOnly()), IsBox(0, 0, 0, 0));
+  EXPECT_THAT(Graphics(document, "#instance").getBBox({.stroke = true}), IsBox(19, 9, 22, 12));
+
+  // The markers at the corners are 6 painted stroke widths wide, 12 units.
+  EXPECT_THAT(Graphics(document, "#decorated").getBBox({.stroke = true, .markers = true}),
+              IsBox(9, 9, 33, 23));
+}
+
+// Text in which the stroke of the "H" is 8 canvas pixels wide, so 2 units under `scale(4)`, or 8
+// units wide if it scales. The "H" has only straight edges, so equal strokes have equal boxes.
+SVGDocument ParseNonScalingTextStrokes() {
+  return ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">
+      <defs>
+        <text id="definition" x="10" y="30" vector-effect="non-scaling-stroke"><tspan>H</tspan></text>
+        <text id="scalingDefinition" x="10" y="30"><tspan
+              vector-effect="non-scaling-stroke">H</tspan></text>
+        <text id="inheritingDefinition" x="10" y="30"
+              vector-effect="inherit"><tspan>H</tspan></text>
+      </defs>
+      <g font-size="20" stroke="black" stroke-width="8">
+        <text id="thin" x="10" y="30" transform="scale(4)" stroke-width="2">H</text>
+        <text id="wide" x="10" y="30" transform="scale(4)">H</text>
+
+        <text id="plain" x="10" y="30" transform="scale(4)"
+              vector-effect="non-scaling-stroke">H</text>
+        <text id="textEffect" x="10" y="30" transform="scale(4)"
+              vector-effect="non-scaling-stroke"><tspan id="span">H</tspan></text>
+        <text id="spanEffect" x="10" y="30" transform="scale(4)"><tspan
+              id="effectSpan" vector-effect="non-scaling-stroke">H</tspan></text>
+
+        <use id="use" href="#definition" transform="scale(4)" />
+        <use id="scalingUse" href="#scalingDefinition" transform="scale(4)" />
+        <use id="inheritingUse" href="#inheritingDefinition" transform="scale(4)"
+             vector-effect="non-scaling-stroke" />
+      </g>
+    </svg>
+  )svg");
+}
+
+// `vector-effect` is not inherited, and the one of the text root applies to the glyphs of every
+// span, whatever the span itself says.
+TEST(SVGBoundingBoxTests, StrokeOptionOfNonScalingTextStrokes) {
+  SVGDocument document = ParseNonScalingTextStrokes();
+  const Box2d thin = Graphics(document, "#thin").getBBox(StrokeOnly());
+  const Box2d wide = Graphics(document, "#wide").getBBox(StrokeOnly());
+  ASSERT_THAT(thin, IsNonEmptyBox());
+  ASSERT_THAT(wide,
+              IsBox(thin.topLeft.x - 3, thin.topLeft.y - 3, thin.width() + 6, thin.height() + 6));
+
+  for (const std::string_view selector :
+       {"#plain", "#textEffect", "#span", "#use", "#inheritingUse"}) {
+    EXPECT_THAT(Graphics(document, selector).getBBox(StrokeOnly()), MatchesBox(thin)) << selector;
+  }
+  for (const std::string_view selector : {"#spanEffect", "#effectSpan", "#scalingUse"}) {
+    EXPECT_THAT(Graphics(document, selector).getBBox(StrokeOnly()), MatchesBox(wide)) << selector;
+  }
+}
+
+// The same for the bounds that are the `stroke-box` reference box of a `clip-path`.
+TEST(SVGBoundingBoxTests, NonScalingTextStrokesInShapeSystemStrokeBounds) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseNonScalingTextStrokes();
+  // The first query prepares the document.
+  ASSERT_THAT(Graphics(document, "#thin").getBBox(StrokeOnly()), IsNonEmptyBox());
+  components::ShapeSystem shapes;
+  const auto strokeBounds = [&](std::string_view selector) {
+    return shapes.getStrokeBounds(Graphics(document, selector).unsafeEntityHandle());
+  };
+  const std::optional<Box2d> thin = strokeBounds("#thin");
+  const std::optional<Box2d> wide = strokeBounds("#wide");
+  ASSERT_THAT(thin, testing::Optional(IsNonEmptyBox()));
+  ASSERT_THAT(wide, testing::Optional(IsNonEmptyBox()));
+  ASSERT_THAT(wide->width(), testing::Gt(thin->width()));
+
+  for (const std::string_view selector :
+       {"#plain", "#textEffect", "#span", "#use", "#inheritingUse"}) {
+    EXPECT_THAT(strokeBounds(selector), testing::Optional(MatchesBox(*thin))) << selector;
+  }
+  for (const std::string_view selector : {"#spanEffect", "#effectSpan", "#scalingUse"}) {
+    EXPECT_THAT(strokeBounds(selector), testing::Optional(MatchesBox(*wide))) << selector;
+  }
+}
+
+// The `stroke-box` reference box of a `clip-path` includes the scale of the root `viewBox`, as
+// getBBox does: 8 canvas pixels are 4 units here, or 1 unit under a further `scale(4)`.
+TEST(SVGBoundingBoxTests, NonScalingStrokesInShapeSystemStrokeBoundsUnderViewBox) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100">
+      <g stroke="black" stroke-width="8">
+        <rect id="scaling" x="10" y="10" width="20" height="10" />
+        <rect id="plain" x="10" y="10" width="20" height="10"
+              vector-effect="non-scaling-stroke" />
+        <rect id="scaled" x="10" y="10" width="20" height="10" transform="scale(4)"
+              vector-effect="non-scaling-stroke" />
+        <g id="group"><rect x="10" y="10" width="20" height="10"
+              vector-effect="non-scaling-stroke" /></g>
+      </g>
+    </svg>
+  )svg");
+
+  components::ShapeSystem shapes;
+  const auto expectStrokeBounds = [&](std::string_view selector, const auto& matcher) {
+    SCOPED_TRACE(selector);
+    const SVGGraphicsElement element = Graphics(document, selector);
+    // This query also prepares the document.
+    EXPECT_THAT(element.getBBox({.stroke = true}), matcher);
+    EXPECT_THAT(shapes.getStrokeBounds(element.unsafeEntityHandle()), testing::Optional(matcher));
+  };
+  expectStrokeBounds("#scaling", IsBox(6, 6, 28, 18));
+  expectStrokeBounds("#plain", IsBox(8, 8, 24, 14));
+  expectStrokeBounds("#scaled", IsBox(9.5, 9.5, 21, 11));
+  expectStrokeBounds("#group", IsBox(8, 8, 24, 14));
+}
+
 TEST(SVGBoundingBoxTests, MarkersOption) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
@@ -328,6 +471,102 @@ TEST(SVGBoundingBoxTests, MarkersOption) {
 
   // The option reaches descendants, including content instanced by `use`.
   EXPECT_THAT(Graphics(document, "#group").getBBox({.markers = true}), IsBox(100, 94, 56, 12));
+}
+
+// A marker in strokeWidth units is 6 painted stroke widths wide, and a non-scaling stroke is
+// painted 4 canvas pixels wide under any transform. The boxes are in the user space of the element.
+TEST(SVGBoundingBoxTests, MarkersOfNonScalingStrokes) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <marker id="m" markerWidth="6" markerHeight="6" refY="3">
+        <rect width="6" height="6" />
+      </marker>
+      <marker id="userSpace" markerWidth="6" markerHeight="6" refY="3"
+              markerUnits="userSpaceOnUse">
+        <rect width="6" height="6" />
+      </marker>
+      <defs>
+        <line id="line" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              stroke-width="4" marker-start="url(#m)" />
+      </defs>
+      <g stroke-width="4" marker-start="url(#m)">
+        <line id="scaling" x1="2" y1="8" x2="6" y2="8" transform="scale(4)" />
+        <line id="up" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              transform="scale(4)" />
+        <line id="down" x1="32" y1="128" x2="96" y2="128" vector-effect="non-scaling-stroke"
+              transform="scale(0.25)" />
+        <line id="uneven" x1="1" y1="32" x2="4" y2="32" vector-effect="non-scaling-stroke"
+              stroke-width="10" transform="scale(7 1)" />
+        <line id="turned" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              transform="matrix(0 4 -4 0 100 0)" />
+        <line id="flat" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              transform="scale(4 0)" />
+        <line id="userSpaceMarker" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              marker-start="url(#userSpace)" transform="scale(4)" />
+      </g>
+      <use id="instance" href="#line" x="10" transform="scale(4)" />
+      <g id="group" transform="scale(2)"><g transform="scale(2)"><use href="#line" /></g></g>
+    </svg>
+  )svg");
+  const auto markerBox = [&](std::string_view selector) {
+    return Graphics(document, selector).getBBox({.fill = false, .markers = true});
+  };
+
+  EXPECT_THAT(markerBox("#scaling"), IsBox(2, -4, 24, 24));
+  EXPECT_THAT(markerBox("#up"), IsBox(2, 5, 6, 6));
+  EXPECT_THAT(markerBox("#down"), IsBox(32, 80, 96, 96));
+  // The axis scales 7 and 1 average to their root mean square, 5.
+  EXPECT_THAT(markerBox("#uneven"), IsBox(1, 26, 12, 12));
+  EXPECT_THAT(markerBox("#turned"), IsBox(2, 5, 6, 6));
+  // A shape whose transform has no inverse is not rendered, and no marker size fits its stroke.
+  EXPECT_THAT(markerBox("#flat"), IsBox(0, 0, 0, 0));
+  EXPECT_THAT(markerBox("#userSpaceMarker"), IsBox(2, 5, 6, 6));
+  // The box of a `use` is in the space that its `x` translates.
+  EXPECT_THAT(markerBox("#instance"), IsBox(12, 5, 6, 6));
+  // The scales of the group and its child both apply, but the box is in the space of the group.
+  EXPECT_THAT(markerBox("#group"), IsBox(4, 10, 12, 12));
+}
+
+// The viewBox of the outermost svg is part of the transform to the host coordinate space.
+TEST(SVGBoundingBoxTests, MarkersOfNonScalingStrokesUnderViewBoxes) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100">
+      <marker id="m" markerWidth="6" markerHeight="6" refY="3">
+        <rect width="6" height="6" />
+      </marker>
+      <g stroke-width="4" marker-start="url(#m)">
+        <line id="outer" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke" />
+        <svg width="100" height="100" viewBox="0 0 50 50">
+          <line id="inner" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke" />
+        </svg>
+      </g>
+    </svg>
+  )svg");
+  const SVGBoundingBoxOptions markersOnly{.fill = false, .markers = true};
+
+  EXPECT_THAT(Graphics(document, "#outer").getBBox(markersOnly), IsBox(2, 2, 12, 12));
+  EXPECT_THAT(Graphics(document, "#inner").getBBox(markersOnly), IsBox(2, 5, 6, 6));
+}
+
+// The renderer strokes marker content in the coordinates of the marker, so the transform of the
+// shape with the outer marker does not change the size of the inner marker in them.
+TEST(SVGBoundingBoxTests, MarkersOfNonScalingStrokesInsideMarkers) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <marker id="inner" markerWidth="1" markerHeight="2">
+        <rect width="1" height="2" />
+      </marker>
+      <marker id="outer" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse">
+        <path d="M1 1H2" transform="scale(2)" vector-effect="non-scaling-stroke" stroke-width="4"
+              marker-start="url(#inner)" />
+      </marker>
+      <path id="shape" d="M2 4H4" transform="scale(4)" marker-start="url(#outer)" />
+    </svg>
+  )svg");
+
+  // The inner marker is 4 by 8 units at (2, 2) in the outer one, which is at (2, 4).
+  EXPECT_THAT(Graphics(document, "#shape").getBBox({.fill = false, .markers = true}),
+              IsBox(4, 6, 4, 8));
 }
 
 // The markers of a path of one moveto alone are the only part of it with an area.
@@ -570,6 +809,52 @@ TEST(SVGBoundingBoxTests, TextUsesObjectBoundingBox) {
   EXPECT_NEAR(span.bottomRight.x, expectedText.bottomRight.x, 1e-6);
   EXPECT_NEAR(span.topLeft.y, expectedText.topLeft.y, 1e-6);
   EXPECT_NEAR(span.height(), expectedText.height(), 1e-6);
+}
+
+// SVG 2, section 8.10: "For vertical text that is typeset sideways, the full glyph cell must have
+// width equal to the EM box and height equal to the horizontal advance. For other vertical text,
+// the full glyph cell must have width equal to the EM box and height equal to the vertical
+// advance". The same section makes the EM box the height of the cells of horizontal text, and says
+// that such a cell "extends vertically to the full ascent and descent values for the font".
+TEST(SVGBoundingBoxTests, VerticalTextUsesVerticalGlyphCells) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <text id="horizontal" x="100" y="50" font-size="40">HH</text>
+      <text id="sideways" x="100" y="50" font-size="40" writing-mode="vertical-rl"
+            style="text-orientation: sideways">HH</text>
+      <text id="mixed" x="100" y="50" font-size="40" writing-mode="vertical-rl">HH</text>
+      <text id="upright" x="100" y="50" font-size="40" writing-mode="vertical-rl"
+            style="text-orientation: upright">HH</text>
+      <text id="sideways-rl" x="100" y="50" font-size="40" writing-mode="sideways-rl">HH</text>
+      <text id="sideways-lr" x="100" y="50" font-size="40" writing-mode="sideways-lr">HH</text>
+    </svg>
+  )svg");
+  const Box2d horizontal = Graphics(document, "#horizontal").getBBox();
+  ASSERT_THAT(horizontal, IsNonEmptyBox()) << "Premise: horizontal text has glyph cells";
+  const double verticalAdvance =
+      Graphics(document, "#upright").cast<SVGTextElement>().getComputedTextLength();
+  ASSERT_THAT(verticalAdvance, testing::Gt(0.0)) << "Premise: upright text advances";
+
+  struct Case {
+    std::string_view selector;
+    double height;
+    double top = 50.0;
+  };
+  const double length = horizontal.width();
+  // Lines of `sideways-lr` text go up from the text position.
+  for (const Case& c :
+       {Case{"#sideways", length}, Case{"#mixed", length}, Case{"#upright", verticalAdvance},
+        Case{"#sideways-rl", length}, Case{"#sideways-lr", length, 50.0 - length}}) {
+    SCOPED_TRACE(c.selector);
+    const Box2d box = Graphics(document, c.selector).getBBox();
+    EXPECT_THAT(box.width(), testing::DoubleNear(horizontal.height(), 1e-3));
+    EXPECT_THAT(box.height(), testing::DoubleNear(c.height, 1e-3));
+    // The first cell starts at the text position, and the vertical line passes through the cells.
+    EXPECT_THAT(box.topLeft.y, testing::DoubleNear(c.top, 1e-3));
+    EXPECT_THAT(box.topLeft.x, testing::Lt(100.0));
+    EXPECT_THAT(box.bottomRight.x, testing::Gt(100.0));
+  }
 }
 
 // A text content element with `display: none` is not laid out, so it has no glyph cells to measure.

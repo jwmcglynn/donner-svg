@@ -55,8 +55,8 @@ TEST(SVGDescElementTests, NotRenderedChangesNoPixels) {
   const AsciiImage withDesc = RendererTestUtils::renderToAsciiImage(R"(
     <svg width="16" height="16">
       <g>
-        <rect x="4" y="4" width="8" height="8" fill="white"/>
-        <desc>A white square<circle cx="8" cy="8" r="6" fill="white"/></desc>
+        <rect x="4" y="4" width="8" height="8" fill="black"/>
+        <desc>A square<circle cx="8" cy="8" r="6" fill="black"/></desc>
       </g>
     </svg>
   )");
@@ -64,12 +64,13 @@ TEST(SVGDescElementTests, NotRenderedChangesNoPixels) {
   const AsciiImage withoutDesc = RendererTestUtils::renderToAsciiImage(R"(
     <svg width="16" height="16">
       <g>
-        <rect x="4" y="4" width="8" height="8" fill="white"/>
+        <rect x="4" y="4" width="8" height="8" fill="black"/>
       </g>
     </svg>
   )");
 
   EXPECT_EQ(withDesc.generated, withoutDesc.generated);
+  EXPECT_THAT(withoutDesc.generated, testing::HasSubstr("@"));
 }
 
 }  // namespace donner::svg

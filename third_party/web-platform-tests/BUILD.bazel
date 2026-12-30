@@ -1,19 +1,31 @@
-"""web-platform-tests: the script-free SVG reference tests.
+"""web-platform-tests: the script-free SVG reference tests and the SVG tests that run scripts.
 
 Vendored from https://github.com/web-platform-tests/wpt at commit
 146d8da75992b51c71af28aedcd679e6bb26761c (3-Clause BSD; see LICENSE.md). The files are
 byte-identical to upstream and keep their upstream paths.
 
-This is a subset of upstream's `svg/` directory: each `.svg` test there that names an `.svg`
-reference with `rel="match"`, where neither file uses scripts or HTML elements, plus the files those
-tests and references load. The Ahem font is in the public domain.
+This is a subset of upstream's `svg/` directory:
 
-Two things are left out:
+- Reference tests: each `.svg` test there that names an `.svg` reference with `rel="match"`, where
+  neither file uses scripts or HTML elements, plus the files those tests and references load. The
+  Ahem font is in the public domain.
+- Script tests: each `.svg` file there that loads `testharness.js`, plus the files those tests load
+  from `css/`, `html/`, `resources/` and `svg/`.
+
+Left out of the reference tests:
 
 - `svg/import/woffs/FreeSans.woff`, because of its GPL license. Tests that name it use the fallback
   font in both the test and its reference.
 - `svg/embedded/image-large-bitmap.svg` and its reference. Their image decodes to more than the 64 MiB
   that Donner allows for one image, so both sides would be blank.
+
+Left out of the script tests:
+
+- `resources/testharnessreport.js`. Upstream leaves its content to each engine; the one for Donner is
+  in `donner/script/tests/wpt/WptScriptRunner.cc`.
+- `svg/import/struct-dom-01-b-manual.svg` and `svg/import/struct-svg-02-f-manual.svg`. They are for a
+  person to look at, and they name a `testharness.js` that does not exist upstream.
+- `svg/interact/scripted/log.py`, which only the upstream server can run.
 """
 
 package(default_visibility = ["//visibility:public"])
@@ -28,6 +40,18 @@ filegroup(
     srcs = glob([
         "fonts/**",
         "images/**",
+        "svg/**",
+    ]),
+)
+
+# The tests that load testharness.js, with the scripts and documents that they load.
+filegroup(
+    name = "svg_script_tests",
+    srcs = glob([
+        "css/**",
+        "fonts/**",
+        "html/**",
+        "resources/**",
         "svg/**",
     ]),
 )

@@ -26,6 +26,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -300,6 +301,9 @@ public:
   }
 
   static TextEditor& Source(EditorShell& shell) { return shell.textEditor_; }
+  static DocumentSyncController& SyncController(EditorShell& shell) {
+    return shell.documentSyncController_;
+  }
   static bool SourceTextSyncPending(const EditorShell& shell) {
     return shell.textEditor_.isTextChanged() ||
            shell.documentSyncController_.hasPendingSourceTextSync();
@@ -328,15 +332,16 @@ public:
     RequestFontPreviews(shell, {std::move(family)});
   }
 
-  /// Drops the startup queue of background font previews, so no preview work shares the render
-  /// worker with a test's foreground renders.
-  static void DropBackgroundFontPreviews(EditorShell& shell) {
-    shell.pendingFontPreviews_.clear();
-    shell.backgroundFontPreviewFamilies_.clear();
-  }
-
   static std::size_t PendingFontPreviewCount(const EditorShell& shell) {
     return shell.pendingFontPreviews_.size();
+  }
+
+  static const std::deque<std::string>& PendingFontPreviews(const EditorShell& shell) {
+    return shell.pendingFontPreviews_;
+  }
+
+  static std::size_t CatalogFontFamilyCount(const EditorShell& shell) {
+    return shell.fontCatalog_.families().size();
   }
 
   static void PumpPickerPreviews(gui::EditorWindow& window, EditorShell& shell) {
@@ -384,6 +389,17 @@ public:
   static void HandleSampleThumbnailResult(EditorShell& shell, SampleThumbnailRenderResult result) {
     result.taskGeneration = shell.previewTaskGeneration_;
     shell.handleAuxiliaryPreviewResult(std::move(result));
+  }
+
+  /// Deliver the result of a font preview as if the render worker had just finished it.
+  static void HandleFontPreviewResult(EditorShell& shell, const std::string& family,
+                                      SampleThumbnailRenderOutcome outcome) {
+    shell.fontPreviewInFlight_ = family;
+    shell.handleAuxiliaryPreviewResult(
+        SampleThumbnailRenderResult{.kind = AuxiliaryPreviewKind::FontFamily,
+                                    .key = internal::FontPreviewKey(family),
+                                    .taskGeneration = shell.previewTaskGeneration_,
+                                    .outcome = outcome});
   }
 
   static bool SampleThumbnailLaneDrained(const EditorShell& shell) {
@@ -438,6 +454,20 @@ public:
   static void SeekMotionFrame(EditorShell& shell, int frame) { shell.seekMotionFrame(frame); }
   static void ToggleMotionPlayback(EditorShell& shell) { shell.toggleMotionPlayback(); }
   static void SetMotionLoop(EditorShell& shell, bool loop) { shell.motionLoop_ = loop; }
+  /// Removes the last key of the active timeline row. Returns false if there is none to remove.
+  static bool RemoveLastMotionKey(EditorShell& shell) {
+    const MotionLayer* layer = shell.activeMotionLayer();
+    if (layer == nullptr || !layer->keys || layer->keys->size() < 2) {
+      return false;
+    }
+    auto keys = *layer->keys;
+    keys.erase(std::prev(keys.end()));
+    shell.commitMotionKeys(*layer, std::move(keys));
+    return true;
+  }
+  static bool HasPendingMotionKey(const EditorShell& shell) {
+    return shell.pendingMotionKey_.has_value();
+  }
   static void SetMotionRecording(EditorShell& shell, bool recording) {
     shell.motionRecording_ = recording;
   }
@@ -526,6 +556,11 @@ public:
   static void DrainOutputFonts(EditorShell& shell) { shell.drainOutputFontDemand(); }
   static std::size_t OutputFontDemandCount(const EditorShell& shell) {
     return shell.outputFontDemand_.size();
+  }
+
+  static bool LoadSource(EditorShell& shell, std::string_view source) {
+    std::string error;
+    return shell.tryLoadSource(source, std::nullopt, &error);
   }
 
   static bool TryOpenPath(EditorShell& shell, std::string_view path, std::string* error) {
@@ -652,9 +687,8 @@ public:
   }
 
   static void StageBrowserSave(EditorShell& shell) {
-    shell.browserSavedSource_ = std::string(shell.app_.document().document().source());
     shell.browserSaveSessionId_ = shell.documentSessionId_;
-    shell.browserSavedFrameVersion_ = shell.app_.document().currentFrameVersion();
+    shell.rememberBrowserSavedText();
   }
 
   static void CompleteBrowserSave(
@@ -774,8 +808,7 @@ public:
     shell.styleSourceAnnotationsFuture_ = promise.get_future();
     shell.styleSourceAnnotationPendingDocumentGeneration_ =
         shell.app_.document().documentGeneration();
-    shell.styleSourceAnnotationPendingSourceVersion_ =
-        shell.app_.document().document().sourceVersion();
+    shell.styleSourceAnnotationPendingSourceVersion_ = shell.app_.document().sourceVersion();
     shell.styleSourceDecorationsValid_ = false;
   }
 
@@ -1045,6 +1078,15 @@ public:
   static void RenderFillStrokeToolbarWidget(EditorShell& shell) {
     shell.renderFillStrokeToolbarWidget();
   }
+
+  /// Click the chip of the fill, which shows the source of its paint server.
+  static void ClickFillPaintChip(EditorShell& shell) {
+    bool canEditPaint = false;
+    const internal::ToolbarPaintState paint = shell.currentToolbarPaintState(&canEditPaint);
+    shell.handleFillStrokeWidgetClick(internal::FillStrokeWidgetRegion::FillChip, paint,
+                                      canEditPaint);
+  }
+
   static const PaintPopupController& PaintPopup(const EditorShell& shell) {
     return shell.paintPopup_;
   }
@@ -1297,6 +1339,10 @@ public:
                                                             shell.viewportForReadback());
   }
 
+  static MenuBarState MenuState(EditorShell& shell) {
+    return shell.buildMenuBarState(/*compactUi=*/false);
+  }
+
   static bool TextToolIsEditing(const EditorShell& shell) { return shell.textTool_.isEditing(); }
 
   static bool FormatBarShouldShow(const EditorShell& shell) { return shell.formatBarShouldShow(); }
@@ -1311,6 +1357,11 @@ public:
   }
 
   static bool CommitTextEditing(EditorShell& shell) { return shell.textTool_.commit(shell.app_); }
+
+  /// Enter \p text in the open text session.
+  static void EnterText(EditorShell& shell, std::u32string_view text) {
+    shell.textTool_.insertCodepoints(shell.app_, text);
+  }
 
   static void ToggleTextBold(EditorShell& shell) { shell.textTool_.toggleBold(shell.app_); }
   static void ToggleTextItalic(EditorShell& shell) { shell.textTool_.toggleItalic(shell.app_); }
@@ -1346,6 +1397,10 @@ public:
 
   static bool SelectToolIsDragging(const EditorShell& shell) {
     return shell.selectTool_.isDragging();
+  }
+
+  static void BeginMarquee(EditorShell& shell, const Vector2d& documentPoint) {
+    shell.selectTool_.beginMarquee(shell.app_, documentPoint, /*additive=*/false);
   }
 
   static bool SelectToolIsMarqueeing(const EditorShell& shell) {
@@ -1654,7 +1709,8 @@ void ClickToolbar(gui::EditorWindow& window, EditorShell& shell, const ImVec2& c
 std::optional<ImVec2> CurrentPopupFirstButtonCenter();
 void RenderToolPaletteFrame(gui::EditorWindow& window, EditorShell& shell, const ImVec2& paneOrigin,
                             const ImVec2& contentRegion, const ImVec2& mouse, bool mouseDown,
-                            const char* capture = nullptr);
+                            const char* capture = nullptr,
+                            std::optional<double> deltaSeconds = std::nullopt);
 ImVec2 ToolbarSlotCenter(EditorShell& shell, const ImVec2& paneOrigin, const ImVec2& contentRegion,
                          ToolbarSlot slot);
 void RenderPaneMouseFrame(gui::EditorWindow& window, EditorShell& shell,
@@ -1689,5 +1745,8 @@ void WriteEditorScreenshot(const svg::RendererBitmap& bitmap, std::string_view n
 svg::RendererBitmap CapturePaintWidgetFrame(gui::EditorWindow& window, EditorShell& shell,
                                             const ImVec2& cursor);
 void ClickAt(gui::EditorWindow& window, EditorShell& shell, const ImVec2& pos);
+/// Open the inspector's CSS menu for the item at the caret of the source pane, and click \p item.
+void ClickStructuredCssInspectorItem(gui::EditorWindow& window, EditorShell& shell,
+                                     const char* item);
 
 }  // namespace donner::editor

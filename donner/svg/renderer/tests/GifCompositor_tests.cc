@@ -25,6 +25,7 @@
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg {
 namespace {
@@ -144,6 +145,7 @@ TEST(GifCompositorTests, DirectStaticSegment) {
 }
 
 TEST(GifCompositorTests, PromotedGifLayer) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const std::string body =
       "<defs><filter id='noop' x='0' y='0' width='32' height='16' filterUnits='userSpaceOnUse'>"
       "<feOffset dx='0' dy='0'/></filter></defs>"
@@ -331,6 +333,7 @@ TEST(GifCompositorTests, FrameChangeSurvivesHitTestBeforeComposite) {
 }
 
 TEST(GifCompositorTests, BlurredGifDirectLayerGroupLayerFeImageAndDeferredWarmup) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const std::string blurDef =
       "<defs><filter id='blur' x='0' y='0' width='32' height='16' filterUnits='userSpaceOnUse'>"
       "<feGaussianBlur stdDeviation='1.5'/></filter></defs>";

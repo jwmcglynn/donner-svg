@@ -19,6 +19,7 @@
 #include "donner/css/Color.h"
 #include "donner/css/Declaration.h"
 #include "donner/svg/components/filter/FilterEffect.h"
+#include "donner/svg/core/BaselineShift.h"
 #include "donner/svg/core/ClipRule.h"
 #include "donner/svg/core/ColorInterpolation.h"
 #include "donner/svg/core/ColorInterpolationFilters.h"
@@ -45,6 +46,7 @@
 #include "donner/svg/core/PointerEvents.h"
 #include "donner/svg/core/ShapeRendering.h"
 #include "donner/svg/core/Stroke.h"
+#include "donner/svg/core/SupportedColorSchemes.h"
 #include "donner/svg/core/TextAnchor.h"
 #include "donner/svg/core/TextDecoration.h"
 #include "donner/svg/core/TextOrientation.h"
@@ -141,6 +143,7 @@ public:
  * | Property | Member | Default |
  * |----------|--------|---------|
  * | `color` | \ref color | `black` |
+ * | `color-scheme` | \ref colorScheme | `normal` |
  * | `background-color` | \ref backgroundColor | `transparent` |
  * | `flood-color` | \ref floodColor | `black` |
  * | `stop-color` | \ref stopColor | `black` |
@@ -330,7 +333,9 @@ public:
 
   /// `vector-effect` property, which modifies how the element is affected by coordinate system
   /// transformations. Not inherited per spec. Defaults to \ref VectorEffect::None. Only
-  /// \ref VectorEffect::NonScalingStroke is honored during rendering.
+  /// \ref VectorEffect::NonScalingStroke is honored during rendering; the at-risk SVG 2 CR values
+  /// (`non-scaling-size`, `non-rotation`, `fixed-position`) are deliberately excluded and pinned
+  /// to render identically to `none`.
   Property<VectorEffect> vectorEffect{
       "vector-effect", []() -> std::optional<VectorEffect> { return VectorEffect::None; }};
 
@@ -408,20 +413,6 @@ public:
       }
     }
     return false;
-  }
-
-  /// First URL `<mask>` reference in `mask-image`, or `std::nullopt` when none is specified.
-  [[nodiscard]] std::optional<Reference> firstMaskUrlReference() const {
-    const auto* images = maskImage.getStoredValue();
-    if (!images) {
-      return std::nullopt;
-    }
-    for (const MaskImageSource& src : *images) {
-      if (const auto* ref = std::get_if<Reference>(&src.value)) {
-        return *ref;
-      }
-    }
-    return std::nullopt;
   }
 
   /// `mask-type` property, which selects how rendered `<mask>` content becomes coverage.
@@ -625,10 +616,10 @@ public:
       "word-spacing", []() -> std::optional<Lengthd> { return Lengthd(0, Lengthd::Unit::None); }};
 
   /// `baseline-shift` property. Shifts the dominant baseline of the element.
-  /// Not inherited. "baseline" = 0, "sub"/"super" map to em-relative offsets.
-  /// Positive = shift up (per CSS). Stored as Lengthd.
-  Property<Lengthd> baselineShift{
-      "baseline-shift", []() -> std::optional<Lengthd> { return Lengthd(0, Lengthd::Unit::None); }};
+  /// Not inherited. Supports `baseline`, `sub`, `super`, `top`, `center`, `bottom`, lengths, and
+  /// percentages. Positive = shift up (per CSS).
+  Property<BaselineShift> baselineShift{
+      "baseline-shift", []() -> std::optional<BaselineShift> { return BaselineShift(); }};
 
   /// `alignment-baseline` property. Specifies how an inline element aligns with its parent's
   /// baseline. Uses the same enum as dominant-baseline (`baseline` parses to
@@ -694,6 +685,12 @@ public:
   Property<Lengthd, PropertyCascade::Inherit> textIndent{
       "text-indent", []() -> std::optional<Lengthd> { return Lengthd(0, Lengthd::Unit::Px); }};
 
+  /// `color-scheme` property. Selects the value of each system color, such as `CanvasText`, that
+  /// the element declares. Inherited. It is not a presentation attribute.
+  Property<SupportedColorSchemes, PropertyCascade::Inherit> colorScheme{
+      "color-scheme",
+      []() -> std::optional<SupportedColorSchemes> { return SupportedColorSchemes(); }};
+
   /// Inheritance distance to the declaring ancestor of `textIndent` (0 = declared locally).
   uint16_t textIndentAncestorHops = 0;
 
@@ -753,7 +750,7 @@ public:
         textDecorationColor, textDecorationThickness, dominantBaseline, writingMode,
         textOrientation, inlineSize, letterSpacing, wordSpacing, baselineShift, alignmentBaseline,
         mixBlendMode, isolation, imageRendering, colorRendering, shapeRendering, textRendering,
-        paintOrder, textIndent);
+        paintOrder, textIndent, colorScheme);
   }
 
   /**
@@ -834,6 +831,14 @@ public:
    * @param warningSink Receives invalid color diagnostics.
    */
   void resolveElementColors(ParseWarningSink& warningSink);
+
+  /**
+   * Replace each system color, such as `CanvasText`, in the values of this element by its color in
+   * \p scheme. A child inherits the color, not the name (CSS Color 4, section 15.5).
+   *
+   * @param scheme Used color scheme of the element.
+   */
+  void resolveSystemColors(css::ColorScheme scheme);
 
   /**
    * Inherit the value of each element in the stylesheet.
