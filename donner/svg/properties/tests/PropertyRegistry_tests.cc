@@ -2740,6 +2740,57 @@ TEST(PropertyRegistry, ComplexPropertyBytesChargesCursorImages) {
             imageCapacity * sizeof(CursorImage) + optionCapacity * sizeof(CursorImageSetOption));
 }
 
+// CSS Shapes 1 section 3.1: data that does not follow the path grammar makes `path()` invalid.
+TEST(PropertyRegistry, PathDataPropertyGrammar) {
+  const auto supports = [](std::string_view value) {
+    return PropertyRegistry::supportsDeclaration(
+        css::CSS::ParseStyleAttribute("d: " + std::string(value)).at(0));
+  };
+  for (const std::string_view valid : {
+           R"(path("M1 2H3V4Z"))",
+           R"(PATH('M1 2H3V4Z'))",
+           R"(path( "m1,2 h3 v4 z" ))",
+           R"(path(/**/"M1 2H3V4Z"/**/))",
+           R"(path("M1 2H3V4Z")",
+           R"(path("M1 2"))",
+           R"(path(""))",
+           R"(path(" "))",
+           R"("M1 2H3V4Z")",
+           R"("M1 2H3V4Z X")",
+           "none",
+           "NONE",
+           "initial",
+       }) {
+    EXPECT_TRUE(supports(valid)) << valid;
+  }
+  for (const std::string_view invalid : {
+           "path()",
+           "path(M1 2H3V4Z)",
+           "path(none)",
+           R"(path(nonzero, "M1 2H3V4Z"))",
+           R"(path(evenodd, "M1 2H3V4Z"))",
+           R"(path(evenodd "M1 2H3V4Z"))",
+           R"(path("M1 2H3V4Z", "M0 0H9"))",
+           R"(path("M1 2H3V4Z" "M0 0H9"))",
+           R"(path("M1 2H3V4Z",))",
+           R"(path(url("M1 2H3V4Z")))",
+           R"(path("M1 2H3V4Z") none)",
+           R"(path("M1 2H3V4Z") path("M1 2H3V4Z"))",
+           R"(path("M1 2H3V4Z"), none)",
+           R"(path("M1 2H3V4Z X"))",
+           R"(path("M1 2H3V4Z L 5"))",
+           R"(path("M1 2H3V4Z M"))",
+           R"(path("M1 2H3V4Z,"))",
+           R"(path("M1 2A5 5 0 2 1 3 3"))",
+           R"(path("X"))",
+           R"(path("1 2"))",
+           R"(path("L1 2"))",
+           R"(shape("M1 2H3V4Z"))",
+       }) {
+    EXPECT_FALSE(supports(invalid)) << invalid;
+  }
+}
+
 TEST(PropertyRegistry, SupportsRenderingHintsWithValidValues) {
   const auto supports = [](std::string_view style) {
     return PropertyRegistry::supportsDeclaration(css::CSS::ParseStyleAttribute(style).at(0));
