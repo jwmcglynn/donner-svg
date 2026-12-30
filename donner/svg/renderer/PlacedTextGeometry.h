@@ -34,12 +34,16 @@ struct TextParams;
 struct PreparedTextDraw {
   std::vector<TextRun> runs;
   Box2d elementBounds;
+  /// Whether a limit removed the whole text. A removed part is noted in \ref TextRun::refused.
+  bool layoutRefused = false;
 };
 
 /// Mutable per-call run copy after effect ownership and visibility filtering.
 struct TextDrawGeometry {
   std::vector<TextRun> runs;
   Box2d elementBounds;
+  /// Whether a limit removed the whole text. A removed part is noted in \ref TextRun::refused.
+  bool layoutRefused = false;
 };
 
 /// Convert renderer-facing text parameters to the shared layout engine's input.
@@ -49,6 +53,16 @@ struct TextDrawGeometry {
 [[nodiscard]] TextDrawGeometry PrepareTextDrawGeometry(
     Registry& registry, const components::ComputedTextComponent& text, const TextParams& params,
     TextEngine& textEngine);
+
+/// Records \p text as lost content of \p renderer if a limit removed spans that could have left a
+/// mark. The paint does not matter: the fonts are not known without a layout, and a color glyph
+/// needs no fill.
+/// @param renderer Renderer that draws the text.
+/// @param geometry Layout of the text.
+/// @param text Text that is drawn.
+/// @param spanEffectOwner Only spans with this `effectOwner` are drawn.
+void RecordRefusedText(RendererInterface& renderer, const TextDrawGeometry& geometry,
+                       const components::ComputedTextComponent& text, Entity spanEffectOwner);
 
 /**
  * @brief Apply an affine transform to every point of a path.
