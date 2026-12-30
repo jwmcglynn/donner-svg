@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "donner/base/Path.h"
+#include "donner/base/Transform.h"
 
 namespace donner::lottie {
 
@@ -82,11 +83,12 @@ struct IndexedTrimmedPath {
  * @param partOffset Arc-length offset of `paths[0]` inside `[0, totalLength]`.
  * @param totalLength Total shared arc length across the full trim scope.
  * @param maxOutputPoints Safety ceiling on emitted path points across all outputs.
+ * @param measureFromLocal Affine transform mapping local \p paths into the arc-length space.
  * @return Trimmed paths paired with their source item indices.
  */
 [[nodiscard]] std::vector<IndexedTrimmedPath> TrimIndexedPathsInWindow(
     std::span<const Path> paths, std::span<const std::size_t> itemIndices, double startPercent,
     double endPercent, double offsetDeg, double partOffset, double totalLength,
-    std::size_t maxOutputPoints);
+    std::size_t maxOutputPoints, const Transform2d& measureFromLocal = Transform2d());
 
 }  // namespace donner::lottie

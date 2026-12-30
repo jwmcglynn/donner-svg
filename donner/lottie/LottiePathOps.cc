@@ -226,16 +226,44 @@ NormalizedRange NormalizeTrimRange(double startPercent, double endPercent, doubl
   return {.start = shiftedStart, .end = shiftedEnd, .empty = false, .full = false, .wraps = false};
 }
 
-void EmitInterval(PathBuilder& builder, const std::vector<Segment>& segments, double fromDist,
-                  double toDist, bool& needMove, Vector2d& lastEnd) {
+Segment TransformSegment(const Segment& seg, const Transform2d& xform) {
+  Segment out = seg;
+  out.p0 = xform.transformPosition(seg.p0);
+  out.c1 = xform.transformPosition(seg.c1);
+  out.c2 = xform.transformPosition(seg.c2);
+  out.p1 = xform.transformPosition(seg.p1);
+  out.length = MeasureSegment(out);
+  return out;
+}
+
+std::vector<Segment> TransformSegments(const std::vector<Segment>& local,
+                                       const Transform2d& xform) {
+  if (xform.isIdentity()) {
+    return local;
+  }
+  std::vector<Segment> out;
+  out.reserve(local.size());
+  for (const Segment& seg : local) {
+    out.push_back(TransformSegment(seg, xform));
+  }
+  return out;
+}
+
+void EmitIntervalMeasured(PathBuilder& builder, const std::vector<Segment>& localSegments,
+                          const std::vector<Segment>& measureSegments, double fromDist,
+                          double toDist, bool& needMove, Vector2d& lastEnd) {
   double acc = 0.0;
-  for (const Segment& seg : segments) {
-    const double segEnd = acc + seg.length;
-    if (segEnd > fromDist && acc < toDist && seg.length > 1e-9) {
-      const double t0 = acc < fromDist ? FindParamForLength(seg, fromDist - acc) : 0.0;
-      const double t1 = segEnd > toDist ? FindParamForLength(seg, toDist - acc) : 1.0;
+  for (std::size_t i = 0; i < localSegments.size(); ++i) {
+    const Segment& localSeg = localSegments[i];
+    const Segment& measureSeg = measureSegments[i];
+    const double segEnd = acc + measureSeg.length;
+    if (segEnd > fromDist && acc < toDist && measureSeg.length > 1e-9) {
+      const double t0 = acc < fromDist ? FindParamForLength(measureSeg, fromDist - acc) : 0.0;
+      const double t1 = segEnd > toDist ? FindParamForLength(measureSeg, toDist - acc) : 1.0;
       if (t1 > t0 + 1e-6) {
-        const Segment sliced = SliceSegment(seg, t0, t1);
+        // INVARIANT: Affine transforms preserve de Casteljau parameter `t`, so slicing localSeg
+        // with parameters solved in measureSeg space yields exact transformed arc-length trims.
+        const Segment sliced = SliceSegment(localSeg, t0, t1);
         if (!needMove && (sliced.p0 - lastEnd).lengthSquared() > 1e-6) {
           needMove = true;
         }
@@ -248,6 +276,11 @@ void EmitInterval(PathBuilder& builder, const std::vector<Segment>& segments, do
       break;
     }
   }
+}
+
+void EmitInterval(PathBuilder& builder, const std::vector<Segment>& segments, double fromDist,
+                  double toDist, bool& needMove, Vector2d& lastEnd) {
+  EmitIntervalMeasured(builder, segments, segments, fromDist, toDist, needMove, lastEnd);
 }
 
 Path TrimSegmentsByRange(const std::vector<Segment>& segments, double totalLen,
@@ -320,8 +353,9 @@ std::vector<Path> TrimPaths(std::span<const Path> paths, double startPercent, do
   return out;
 }
 
-Path TrimSegmentsBySubRanges(const std::vector<Segment>& segments, double partStart, double partEnd,
-                             const NormalizedRange& range, double totalLen,
+Path TrimSegmentsBySubRanges(const std::vector<Segment>& localSegments,
+                             const std::vector<Segment>& measureSegments, double partStart,
+                             double partEnd, const NormalizedRange& range, double totalLen,
                              std::size_t maxOutputPoints) {
   if (range.empty || totalLen <= 1e-9 || partEnd <= partStart) {
     return Path();
@@ -333,7 +367,7 @@ Path TrimSegmentsBySubRanges(const std::vector<Segment>& segments, double partSt
     const double lo = std::max(fromDist, partStart) - partStart;
     const double hi = std::min(toDist, partEnd) - partStart;
     if (hi > lo + 1e-9) {
-      EmitInterval(builder, segments, lo, hi, needMove, lastEnd);
+      EmitIntervalMeasured(builder, localSegments, measureSegments, lo, hi, needMove, lastEnd);
     }
   };
   if (range.wraps) {
@@ -360,15 +394,17 @@ bool IsContourFullyCovered(const NormalizedRange& range, double partStart, doubl
 std::vector<IndexedTrimmedPath> TrimIndexedCombinedInWindow(
     std::span<const Path> paths, std::span<const std::size_t> itemIndices,
     const NormalizedRange& range, double partOffset, double totalLengthOverride,
-    std::size_t maxOutputPoints) {
-  std::vector<std::vector<Segment>> parts(paths.size());
+    const Transform2d& measureFromLocal, std::size_t maxOutputPoints) {
+  std::vector<std::vector<Segment>> localParts(paths.size());
+  std::vector<std::vector<Segment>> measureParts(paths.size());
   std::vector<double> starts(paths.size(), 0.0);
   std::vector<double> ends(paths.size(), 0.0);
   double cursor = partOffset;
   for (std::size_t i = 0; i < paths.size(); ++i) {
-    parts[i] = FlattenPathToSegments(paths[i]);
+    localParts[i] = FlattenPathToSegments(paths[i]);
+    measureParts[i] = TransformSegments(localParts[i], measureFromLocal);
     starts[i] = cursor;
-    cursor += TotalSegmentLength(parts[i]);
+    cursor += TotalSegmentLength(measureParts[i]);
     ends[i] = cursor;
   }
   const double totalLen = totalLengthOverride > 0.0 ? totalLengthOverride : cursor;
@@ -385,7 +421,8 @@ std::vector<IndexedTrimmedPath> TrimIndexedCombinedInWindow(
       }
       piece = paths[i];
     } else {
-      piece = TrimSegmentsBySubRanges(parts[i], starts[i], ends[i], range, totalLen, remaining);
+      piece = TrimSegmentsBySubRanges(localParts[i], measureParts[i], starts[i], ends[i], range,
+                                      totalLen, remaining);
       if (piece.points().size() > remaining) {
         return {};
       }
@@ -402,7 +439,8 @@ std::vector<IndexedTrimmedPath> TrimIndexedCombined(std::span<const Path> paths,
                                                     std::span<const std::size_t> itemIndices,
                                                     const NormalizedRange& range,
                                                     std::size_t maxOutputPoints) {
-  return TrimIndexedCombinedInWindow(paths, itemIndices, range, 0.0, 0.0, maxOutputPoints);
+  return TrimIndexedCombinedInWindow(paths, itemIndices, range, 0.0, 0.0, Transform2d(),
+                                     maxOutputPoints);
 }
 
 std::vector<IndexedTrimmedPath> TrimIndexedEachPath(std::span<const Path> paths,
@@ -453,12 +491,10 @@ double MeasurePathLength(const Path& path) {
   return TotalSegmentLength(FlattenPathToSegments(path));
 }
 
-std::vector<IndexedTrimmedPath> TrimIndexedPathsInWindow(std::span<const Path> paths,
-                                                         std::span<const std::size_t> itemIndices,
-                                                         double startPercent, double endPercent,
-                                                         double offsetDeg, double partOffset,
-                                                         double totalLength,
-                                                         std::size_t maxOutputPoints) {
+std::vector<IndexedTrimmedPath> TrimIndexedPathsInWindow(
+    std::span<const Path> paths, std::span<const std::size_t> itemIndices, double startPercent,
+    double endPercent, double offsetDeg, double partOffset, double totalLength,
+    std::size_t maxOutputPoints, const Transform2d& measureFromLocal) {
   const NormalizedRange range = NormalizeTrimRange(startPercent, endPercent, offsetDeg);
   if (range.empty || paths.empty() || paths.size() != itemIndices.size()) {
     return {};
@@ -472,7 +508,7 @@ std::vector<IndexedTrimmedPath> TrimIndexedPathsInWindow(std::span<const Path> p
     return full;
   }
   return TrimIndexedCombinedInWindow(paths, itemIndices, range, partOffset, totalLength,
-                                     maxOutputPoints);
+                                     measureFromLocal, maxOutputPoints);
 }
 
 }  // namespace donner::lottie

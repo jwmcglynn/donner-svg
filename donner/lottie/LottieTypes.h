@@ -217,6 +217,7 @@ enum class LottieMaskMode : std::uint8_t {
   Subtract,
   Intersect,
   Difference,
+  Darken,
 };
 
 /// Stream formatter for \ref LottieMaskMode.
@@ -227,6 +228,7 @@ inline std::ostream& operator<<(std::ostream& os, LottieMaskMode mode) {
     case LottieMaskMode::Subtract: return os << "Subtract";
     case LottieMaskMode::Intersect: return os << "Intersect";
     case LottieMaskMode::Difference: return os << "Difference";
+    case LottieMaskMode::Darken: return os << "Darken";
   }
   return os << "Unknown";
 }

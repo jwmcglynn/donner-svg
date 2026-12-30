@@ -607,6 +607,7 @@ struct TrailingTrim {
   const ShapeTrimPath* trim = nullptr;
   double partOffset = 0.0;
   double totalLength = 0.0;
+  Transform2d measureFromLocal;
   bool hasGlobalWindow = false;
 };
 
@@ -616,6 +617,7 @@ struct TrimSnapshot {
   std::vector<double> prefixLengths;
   double totalLength = 0.0;
   double outerPartOffset = 0.0;
+  Transform2d outerMeasureFromLocal;
   bool hasGlobalWindow = false;
 };
 
@@ -785,8 +787,7 @@ void CollectRepeatedPrefixGeometry(RenderContext& ctx,
                                    ScopeCollector& outCollector);
 void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double frame,
                           const Transform2d& enclosingFromParent, double enclosingOpacity,
-                          std::size_t enclosingScopeId, ScopeCollector& collector,
-                          double* outScaleRatio = nullptr);
+                          std::size_t enclosingScopeId, ScopeCollector& collector);
 
 void CollectShapeItemsInto(RenderContext& ctx, std::span<const ShapeItem> items, double frame,
                            ScopeCollector& outCollector) {
@@ -828,22 +829,9 @@ std::size_t ResolveMergedGroupScopeId(std::size_t scopeIndex, double localScopeO
   return it->second;
 }
 
-void WriteScaleRatio(double* outScaleRatio, double localLength, double outerLength) {
-  if (outScaleRatio != nullptr && localLength > 1e-9 && outerLength > 1e-9) {
-    *outScaleRatio = outerLength / localLength;
-  }
-}
-
-void AccumulateTransformedLength(const Path& path, const Transform2d& enclosingFromGroup,
-                                 double& localLength, double& outerLength) {
-  localLength += MeasurePathLength(path);
-  outerLength += MeasurePathLength(path.transformed(enclosingFromGroup));
-}
-
 void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double frame,
                           const Transform2d& enclosingFromParent, double enclosingOpacity,
-                          std::size_t enclosingScopeId, ScopeCollector& collector,
-                          double* outScaleRatio) {
+                          std::size_t enclosingScopeId, ScopeCollector& collector) {
   const double localOpacity = EvaluateOpacity(group.transform, frame);
   const double groupOpacity = enclosingOpacity * localOpacity;
   if (group.hidden || groupOpacity <= 0.0 || ctx.limitHit) {
@@ -860,14 +848,9 @@ void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double fr
   const std::size_t groupScopeId =
       (localOpacity < 1.0) ? ++collector.nextScopeId : enclosingScopeId;
   std::unordered_map<std::size_t, std::size_t> mergedScopeIds;
-  double localLength = 0.0;
-  double outerLength = 0.0;
   for (OrderedPath& entry : FlattenCollectorInOrder(localCollector)) {
     if (ctx.limitHit) {
       return;
-    }
-    if (outScaleRatio != nullptr) {
-      AccumulateTransformedLength(entry.path, enclosingFromGroup, localLength, outerLength);
     }
     const double localScopeOpacity = localCollector.scopes[entry.scopeIndex].opacity;
     const std::size_t mergedScopeId = ResolveMergedGroupScopeId(
@@ -875,7 +858,6 @@ void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double fr
     AppendCollectedPath(ctx, std::move(entry.path), enclosingFromGroup,
                         groupOpacity * localScopeOpacity, mergedScopeId, collector);
   }
-  WriteScaleRatio(outScaleRatio, localLength, outerLength);
 }
 
 std::uint64_t ScopeCacheKey(std::size_t scopeIndex, std::size_t pathCount) {
@@ -1007,12 +989,16 @@ std::vector<TrailingTrim> CollectTrailingTrims(std::span<const ShapeItem> after,
   return trims;
 }
 
-std::vector<double> ComputePrefixLengths(const ScopeCollector& collector, std::size_t itemCount) {
+std::vector<double> ComputePrefixLengths(const ScopeCollector& collector, std::size_t itemCount,
+                                         const Transform2d& measureFromLocal) {
+  const bool isIdentity = measureFromLocal.isIdentity();
   std::vector<double> itemLengths(itemCount, 0.0);
   for (const CollectedScope& scope : collector.scopes) {
     for (std::size_t k = 0; k < scope.paths.size(); ++k) {
       if (scope.itemIndices[k] < itemCount) {
-        itemLengths[scope.itemIndices[k]] += MeasurePathLength(scope.paths[k]);
+        itemLengths[scope.itemIndices[k]] +=
+            isIdentity ? MeasurePathLength(scope.paths[k])
+                       : MeasurePathLength(scope.paths[k].transformed(measureFromLocal));
       }
     }
   }
@@ -1032,19 +1018,20 @@ void RecordTrimSnapshot(const ScopeCollector& collector, std::size_t itemCount,
   const bool useWindow = spec.hasGlobalWindow || spec.trim->mode == LottieTrimMode::Individually;
   TrimSnapshot snapshot{.trim = spec.trim, .appliesAfterItem = appliesAfterItem};
   if (useWindow) {
-    snapshot.prefixLengths = ComputePrefixLengths(collector, itemCount);
+    snapshot.prefixLengths = ComputePrefixLengths(collector, itemCount, spec.measureFromLocal);
     snapshot.totalLength =
         spec.hasGlobalWindow ? spec.totalLength : snapshot.prefixLengths[itemCount];
     snapshot.outerPartOffset = spec.partOffset;
+    snapshot.outerMeasureFromLocal = spec.measureFromLocal;
     snapshot.hasGlobalWindow = true;
   }
   snapshots.push_back(std::move(snapshot));
 }
 
 std::vector<TrailingTrim> TrimsFromSnapshots(std::span<const TrimSnapshot> snapshots,
-                                             std::size_t targetIndex, double scaleRatio) {
+                                             std::size_t targetIndex,
+                                             const Transform2d& currentFromChild) {
   std::vector<TrailingTrim> trims;
-  const double invScale = scaleRatio > 1e-9 ? (1.0 / scaleRatio) : 1.0;
   for (const TrimSnapshot& snap : snapshots) {
     if (snap.appliesAfterItem <= targetIndex) {
       continue;
@@ -1054,8 +1041,9 @@ std::vector<TrailingTrim> TrimsFromSnapshots(std::span<const TrimSnapshot> snaps
           targetIndex < snap.prefixLengths.size() ? snap.prefixLengths[targetIndex] : 0.0;
       trims.push_back(TrailingTrim{
           .trim = snap.trim,
-          .partOffset = (snap.outerPartOffset + partOffset) * invScale,
-          .totalLength = snap.totalLength * invScale,
+          .partOffset = snap.outerPartOffset + partOffset,
+          .totalLength = snap.totalLength,
+          .measureFromLocal = currentFromChild * snap.outerMeasureFromLocal,
           .hasGlobalWindow = true,
       });
     } else {
@@ -1073,21 +1061,22 @@ void EmitRenderEntries(RenderContext& ctx, std::span<const ShapeItem> items,
                        const std::vector<CollectedScope>& scopes,
                        const std::vector<RenderEntry>& entries,
                        std::span<const TrimSnapshot> snapshots,
-                       std::span<const double> groupScaleRatios, double frame) {
+                       std::span<const Transform2d> groupTransforms, double frame) {
   std::unordered_map<std::uint64_t, Path> compoundCache;
   // SPEC: Lottie Animation Format (Shapes): items render back-to-front (index 0 is frontmost).
   for (auto it = entries.rbegin(); it != entries.rend() && !ctx.limitHit; ++it) {
     const ShapeItem& item = items[it->itemIndex];
     if (it->kind == RenderEntry::Kind::Group) {
-      const double scaleRatio =
-          it->itemIndex < groupScaleRatios.size() ? groupScaleRatios[it->itemIndex] : 1.0;
+      const Transform2d currentFromChild =
+          it->itemIndex < groupTransforms.size() ? groupTransforms[it->itemIndex] : Transform2d();
       const std::vector<TrailingTrim> trims =
-          TrimsFromSnapshots(snapshots, it->itemIndex, scaleRatio);
+          TrimsFromSnapshots(snapshots, it->itemIndex, currentFromChild);
       RenderShapeGroup(ctx, *std::get<std::unique_ptr<ShapeGroup>>(item), frame, trims);
       continue;
     }
     if (it->kind == RenderEntry::Kind::Repeater) {
-      const std::vector<TrailingTrim> trims = TrimsFromSnapshots(snapshots, it->itemIndex, 1.0);
+      const std::vector<TrailingTrim> trims =
+          TrimsFromSnapshots(snapshots, it->itemIndex, Transform2d());
       RenderWithRepeater(ctx, items.subspan(0, it->itemIndex), std::get<ShapeRepeater>(item), frame,
                          trims);
       continue;
@@ -1109,7 +1098,8 @@ void ClearCollectorScopes(ScopeCollector& collector) {
 
 void ApplySharedTrimAcrossScopes(RenderContext& ctx, ScopeCollector& collector, double startPct,
                                  double endPct, double offsetDeg, double partOffset = 0.0,
-                                 double totalLength = 0.0) {
+                                 double totalLength = 0.0,
+                                 const Transform2d& measureFromLocal = Transform2d()) {
   std::vector<OrderedPath> ordered = FlattenCollectorInOrder(collector);
   std::vector<Path> allPaths;
   std::vector<std::size_t> allSlots;
@@ -1131,10 +1121,11 @@ void ApplySharedTrimAcrossScopes(RenderContext& ctx, ScopeCollector& collector, 
   }
   const std::size_t remainingBudget = ctx.maxEmittedPathPoints - ctx.emittedPathPoints;
   std::vector<IndexedTrimmedPath> trimmed =
-      totalLength > 0.0 ? TrimIndexedPathsInWindow(allPaths, allSlots, startPct, endPct, offsetDeg,
-                                                   partOffset, totalLength, remainingBudget)
-                        : TrimIndexedPaths(allPaths, allSlots, startPct, endPct, offsetDeg, true,
-                                           remainingBudget);
+      totalLength > 0.0
+          ? TrimIndexedPathsInWindow(allPaths, allSlots, startPct, endPct, offsetDeg, partOffset,
+                                     totalLength, remainingBudget, measureFromLocal)
+          : TrimIndexedPaths(allPaths, allSlots, startPct, endPct, offsetDeg, true,
+                             remainingBudget);
   for (IndexedTrimmedPath& entry : trimmed) {
     const OrderedPath& src = ordered[entry.itemIndex];
     CollectedScope& dst = collector.scopes[src.scopeIndex];
@@ -1218,7 +1209,7 @@ void ApplyTrimSpec(RenderContext& ctx, const TrailingTrim& spec, double frame,
   ApplySharedTrimAcrossScopes(ctx, collector, EvaluateScalar(spec.trim->startPercent, frame),
                               EvaluateScalar(spec.trim->endPercent, frame),
                               EvaluateScalar(spec.trim->offsetDeg, frame), spec.partOffset,
-                              spec.totalLength);
+                              spec.totalLength, spec.measureFromLocal);
 }
 
 void RenderRepeaterCopy(RenderContext& ctx, std::span<const ShapeItem> prefix, double frame,
@@ -1375,21 +1366,15 @@ double ClippedIntervalLength(const TrimRangeFractions& range, double lo, double 
   return std::max(0.0, std::min(hi, range.end * total) - std::max(lo, range.start * total));
 }
 
-struct RepeaterCopyMetrics {
-  double baseLength = 0.0;
-  std::vector<double> copyLengths;
-  std::vector<double> scaleRatios;
-};
-
 double MeasureScaledCollectorLength(RenderContext& ctx, const ScopeCollector& baseCollector,
-                                    const Transform2d& parentFromCopy) {
+                                    const Transform2d& measureFromLocal) {
   double scaledLen = 0.0;
   for (const CollectedScope& scope : baseCollector.scopes) {
     for (const Path& path : scope.paths) {
       if (!ctx.consumeCollectedPoints(path.points().size())) {
         return 0.0;
       }
-      scaledLen += MeasurePathLength(path.transformed(parentFromCopy));
+      scaledLen += MeasurePathLength(path.transformed(measureFromLocal));
     }
   }
   return scaledLen;
@@ -1405,18 +1390,32 @@ double ComputeCollectorLength(const ScopeCollector& collector) {
   return total;
 }
 
+struct RepeaterCopyMetrics {
+  std::vector<double> copyLengths;
+  std::vector<Transform2d> measureTransforms;
+};
+
+Transform2d FirstGlobalMeasureTransform(std::span<const TrailingTrim> trailingTrims) {
+  for (const TrailingTrim& spec : trailingTrims) {
+    if (spec.hasGlobalWindow) {
+      return spec.measureFromLocal;
+    }
+  }
+  return Transform2d();
+}
+
 RepeaterCopyMetrics MeasureRepeaterCopies(RenderContext& ctx, std::span<const ShapeItem> prefix,
                                           const ShapeRepeater& rep,
                                           const std::vector<Transform2d>& parentFromCopyTransforms,
-                                          double startOp, double endOp, double frame) {
+                                          const Transform2d& outerMeasureFromLocal, double startOp,
+                                          double endOp, double frame) {
   RepeaterCopyMetrics metrics;
   ScopeCollector baseCollector;
   CollectShapeItemsInto(ctx, prefix, frame, baseCollector);
-  metrics.baseLength = ComputeCollectorLength(baseCollector);
   const std::size_t copyCount = parentFromCopyTransforms.size();
   metrics.copyLengths.assign(copyCount, 0.0);
-  metrics.scaleRatios.assign(copyCount, 1.0);
-  if (metrics.baseLength <= 1e-9 || ctx.limitHit) {
+  metrics.measureTransforms.resize(copyCount);
+  if (ComputeCollectorLength(baseCollector) <= 1e-9 || ctx.limitHit) {
     return metrics;
   }
   for (std::size_t stepIdx = 0; stepIdx < copyCount && !ctx.limitHit; ++stepIdx) {
@@ -1431,10 +1430,10 @@ RepeaterCopyMetrics MeasureRepeaterCopies(RenderContext& ctx, std::span<const Sh
       continue;
     }
     ++ctx.repeaterIterations;
-    const double scaledLen =
-        MeasureScaledCollectorLength(ctx, baseCollector, parentFromCopyTransforms[copyIdx]);
-    metrics.copyLengths[stepIdx] = scaledLen;
-    metrics.scaleRatios[stepIdx] = scaledLen > 1e-9 ? (scaledLen / metrics.baseLength) : 1.0;
+    const Transform2d measureFromCopy = parentFromCopyTransforms[copyIdx] * outerMeasureFromLocal;
+    metrics.measureTransforms[stepIdx] = measureFromCopy;
+    metrics.copyLengths[stepIdx] =
+        MeasureScaledCollectorLength(ctx, baseCollector, measureFromCopy);
   }
   return metrics;
 }
@@ -1453,11 +1452,11 @@ void AppendTrimStepForRepeaterCopies(const TrailingTrim& spec, const TrimRangeFr
   const double base = spec.hasGlobalWindow ? spec.partOffset : 0.0;
   for (std::size_t i = 0; i < copyCount; ++i) {
     if (useWindow) {
-      const double invScale = 1.0 / metrics.scaleRatios[i];
       perCopy[i].push_back(TrailingTrim{
           .trim = spec.trim,
-          .partOffset = (base + prefix[i]) * invScale,
-          .totalLength = total * invScale,
+          .partOffset = base + prefix[i],
+          .totalLength = total,
+          .measureFromLocal = metrics.measureTransforms[i],
           .hasGlobalWindow = true,
       });
       currentLengths[i] =
@@ -1505,8 +1504,9 @@ void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
   const bool needWindows = HasSharedTrailingTrim(trailingTrims);
   std::vector<std::vector<TrailingTrim>> copyTrims;
   if (needWindows) {
-    const RepeaterCopyMetrics metrics =
-        MeasureRepeaterCopies(ctx, prefix, rep, parentFromCopyTransforms, startOp, endOp, frame);
+    const Transform2d outerMeasure = FirstGlobalMeasureTransform(trailingTrims);
+    const RepeaterCopyMetrics metrics = MeasureRepeaterCopies(
+        ctx, prefix, rep, parentFromCopyTransforms, outerMeasure, startOp, endOp, frame);
     copyTrims = BuildRepeaterCopyTrims(metrics, trailingTrims, frame);
   }
   for (std::size_t stepIdx = 0; stepIdx < copyCount && !ctx.limitHit; ++stepIdx) {
@@ -1564,13 +1564,12 @@ void ApplyTrimItemInShapeLoop(RenderContext& ctx, const ShapeTrimPath& trim, std
 
 void RecordGroupIfPresent(RenderContext& ctx, const ShapeItem& item, std::size_t itemIndex,
                           double frame, ScopeCollector& collector, bool& hasDeferredEntry,
-                          std::vector<double>& groupScaleRatios) {
+                          std::vector<Transform2d>& groupTransforms) {
   if (const auto* groupPtr = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
       groupPtr != nullptr && *groupPtr != nullptr) {
     hasDeferredEntry = true;
-    double scaleRatio = 1.0;
-    CollectGroupGeometry(ctx, **groupPtr, frame, Transform2d(), 1.0, 0u, collector, &scaleRatio);
-    groupScaleRatios[itemIndex] = scaleRatio;
+    groupTransforms[itemIndex] = EvaluateTransform((*groupPtr)->transform, frame);
+    CollectGroupGeometry(ctx, **groupPtr, frame, Transform2d(), 1.0, 0u, collector);
   }
 }
 
@@ -1580,7 +1579,7 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
   ScopeCollector collector;
   std::vector<RenderEntry> entries;
   std::vector<TrimSnapshot> snapshots;
-  std::vector<double> groupScaleRatios(items.size(), 1.0);
+  std::vector<Transform2d> groupTransforms(items.size());
   bool hasDeferredEntry = false;
   const Transform2d identity;
   for (std::size_t i = 0; i < items.size() && !ctx.limitHit; ++i) {
@@ -1611,11 +1610,11 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
       continue;
     }
     RecordShapeEntry(item, i, collector.scopes.size(), entries);
-    RecordGroupIfPresent(ctx, item, i, frame, collector, hasDeferredEntry, groupScaleRatios);
+    RecordGroupIfPresent(ctx, item, i, frame, collector, hasDeferredEntry, groupTransforms);
   }
   ApplyTrailingTrims(ctx, trailingTrims, items.size(), frame, collector,
                      hasDeferredEntry ? &snapshots : nullptr);
-  EmitRenderEntries(ctx, items, collector.scopes, entries, snapshots, groupScaleRatios, frame);
+  EmitRenderEntries(ctx, items, collector.scopes, entries, snapshots, groupTransforms, frame);
 }
 
 Transform2d ComputeCompFromLayerTransform(const std::vector<Layer>& layers,
@@ -1967,16 +1966,24 @@ std::optional<std::size_t> FindMatteSlot(const std::vector<Layer>& layers,
   return std::nullopt;
 }
 
+constexpr std::size_t kMaxMatteChainDepth = 64u;
+
+void RenderLayerOrMatte(RenderContext& ctx, const std::vector<Layer>& layers,
+                        const std::unordered_map<int, std::size_t>& indexToSlot,
+                        std::size_t layerSlot, double frame,
+                        std::vector<std::size_t>& visitingMattes);
+
 void DrawInvertedLumaMatte(RenderContext& ctx, const std::vector<Layer>& layers,
                            const std::unordered_map<int, std::size_t>& indexToSlot,
-                           const Layer& matteLayer, double frame) {
+                           std::size_t matteSlot, double frame,
+                           std::vector<std::size_t>& visitingMattes) {
   svg::PaintParams bgPaint;
   bgPaint.viewBox = ctx.compBounds;
   bgPaint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)));
   bgPaint.stroke = svg::PaintServer::None{};
   ctx.renderer.setPaint(bgPaint);
   ctx.renderer.drawRect(ctx.compBounds, svg::StrokeParams{});
-  RenderLayerBody(ctx, layers, indexToSlot, matteLayer, frame);
+  RenderLayerOrMatte(ctx, layers, indexToSlot, matteSlot, frame, visitingMattes);
   // INVARIANT: Difference against opaque white computes `1 - RGB` without optional SVG filters.
   ctx.renderer.pushIsolatedLayer(1.0, svg::MixBlendMode::Difference);
   DrawSolidWhiteRect(ctx, ctx.compBounds);
@@ -1985,18 +1992,19 @@ void DrawInvertedLumaMatte(RenderContext& ctx, const std::vector<Layer>& layers,
 
 void RenderMatteSource(RenderContext& ctx, const std::vector<Layer>& layers,
                        const std::unordered_map<int, std::size_t>& indexToSlot, const Layer& layer,
-                       const Layer& matte, double frame) {
+                       std::size_t matteSlot, double frame,
+                       std::vector<std::size_t>& visitingMattes) {
   if (layer.matteType == LottieMatteType::AlphaInverted) {
     ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Add);
-    RenderLayerBody(ctx, layers, indexToSlot, matte, frame);
+    RenderLayerOrMatte(ctx, layers, indexToSlot, matteSlot, frame, visitingMattes);
     ctx.renderer.popMaskCompositeLayer();
     ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Subtract);
     DrawSolidWhiteRect(ctx, ctx.compBounds);
     ctx.renderer.popMaskCompositeLayer();
   } else if (layer.matteType == LottieMatteType::LumaInverted) {
-    DrawInvertedLumaMatte(ctx, layers, indexToSlot, matte, frame);
+    DrawInvertedLumaMatte(ctx, layers, indexToSlot, matteSlot, frame, visitingMattes);
   } else {
-    RenderLayerBody(ctx, layers, indexToSlot, matte, frame);
+    RenderLayerOrMatte(ctx, layers, indexToSlot, matteSlot, frame, visitingMattes);
   }
 }
 
@@ -2016,7 +2024,8 @@ svg::MaskType MatteMaskType(LottieMatteType matteType) {
 
 void RenderLayerWithMatte(RenderContext& ctx, const std::vector<Layer>& layers,
                           const std::unordered_map<int, std::size_t>& indexToSlot,
-                          std::size_t layerSlot, std::size_t matteSlot, double frame) {
+                          std::size_t layerSlot, std::size_t matteSlot, double frame,
+                          std::vector<std::size_t>& visitingMattes) {
   const Layer& layer = layers[layerSlot];
   const double opacity = EvaluateOpacity(layer.transform, frame);
   if (!IsRenderableLayer(layer.type) || opacity <= 0.0) {
@@ -2035,7 +2044,7 @@ void RenderLayerWithMatte(RenderContext& ctx, const std::vector<Layer>& layers,
     ctx.renderer.pushIsolatedLayer(opacity, blend);
   }
   ctx.renderer.pushMask(ctx.compBounds, MatteMaskType(layer.matteType));
-  RenderMatteSource(ctx, layers, indexToSlot, layer, matte, frame);
+  RenderMatteSource(ctx, layers, indexToSlot, layer, matteSlot, frame, visitingMattes);
   ctx.renderer.transitionMaskToContent();
   RenderLayerBody(ctx, layers, indexToSlot, layer, frame, /*applyComposite=*/false);
   ctx.renderer.popMask();
@@ -2044,25 +2053,43 @@ void RenderLayerWithMatte(RenderContext& ctx, const std::vector<Layer>& layers,
   }
 }
 
+void RenderLayerOrMatte(RenderContext& ctx, const std::vector<Layer>& layers,
+                        const std::unordered_map<int, std::size_t>& indexToSlot,
+                        std::size_t layerSlot, double frame,
+                        std::vector<std::size_t>& visitingMattes) {
+  if (ctx.limitHit) {
+    return;
+  }
+  if (visitingMattes.size() >= kMaxMatteChainDepth ||
+      std::find(visitingMattes.begin(), visitingMattes.end(), layerSlot) != visitingMattes.end()) {
+    ctx.limitHit = true;
+    return;
+  }
+  if (ctx.layerVisits >= ctx.maxLayerVisits) {
+    ctx.limitHit = true;
+    return;
+  }
+  ++ctx.layerVisits;
+  if (const std::optional<std::size_t> matteSlot = FindMatteSlot(layers, indexToSlot, layerSlot)) {
+    visitingMattes.push_back(layerSlot);
+    RenderLayerWithMatte(ctx, layers, indexToSlot, layerSlot, *matteSlot, frame, visitingMattes);
+    visitingMattes.pop_back();
+  } else {
+    RenderLayerBody(ctx, layers, indexToSlot, layers[layerSlot], frame);
+  }
+}
+
 void RenderLayerList(RenderContext& ctx, const std::vector<Layer>& layers,
                      const std::unordered_map<int, std::size_t>& indexToSlot, double frame) {
+  std::vector<std::size_t> visitingMattes;
   // SPEC: Lottie Animation Format (Layers): layers draw back-to-front (index 0 is frontmost).
   for (std::size_t rev = 0; rev < layers.size() && !ctx.limitHit; ++rev) {
-    if (ctx.layerVisits >= ctx.maxLayerVisits) {
-      ctx.limitHit = true;
-      break;
-    }
-    ++ctx.layerVisits;
     const std::size_t slot = layers.size() - 1u - rev;
     const Layer& layer = layers[slot];
     if (layer.hidden || layer.isMatteSource || frame < layer.inPoint || frame >= layer.outPoint) {
       continue;
     }
-    if (const std::optional<std::size_t> matteSlot = FindMatteSlot(layers, indexToSlot, slot)) {
-      RenderLayerWithMatte(ctx, layers, indexToSlot, slot, *matteSlot, frame);
-    } else {
-      RenderLayerBody(ctx, layers, indexToSlot, layer, frame);
-    }
+    RenderLayerOrMatte(ctx, layers, indexToSlot, slot, frame, visitingMattes);
   }
 }
 
