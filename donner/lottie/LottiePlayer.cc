@@ -2033,6 +2033,9 @@ void DrawInvertedLumaMatte(RenderContext& ctx, const std::vector<Layer>& layers,
                            const std::unordered_map<int, std::size_t>& indexToSlot,
                            std::size_t matteSlot, double frame,
                            std::vector<std::size_t>& visitingMattes) {
+  if (!ctx.consumeDrawCall()) {
+    return;
+  }
   svg::PaintParams bgPaint;
   bgPaint.viewBox = ctx.compBounds;
   bgPaint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)));

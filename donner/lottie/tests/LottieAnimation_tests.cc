@@ -1792,5 +1792,35 @@ TEST(LottieAnimationTest, HandlesRound10MultiLevelRepeaterSharedTrims) {
                       });
 }
 
+TEST(LottieAnimationTest, ChargesInvertedLumaMatteBackgroundDrawAgainstBudget) {
+  constexpr std::string_view kInvertedLumaMatte = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[
+      {"ind":2,"ty":1,"sw":16,"sh":32,"sc":"#ffffff","td":1,"ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}},
+      {"ind":1,"ty":1,"sw":32,"sh":32,"sc":"#ff0000","tt":4,"tp":2,"ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
+    ]
+  })";
+  const Box2d target = Box2d::WithSize(Vector2d(32.0, 32.0));
+  const svg::RenderViewport viewport{.size = Vector2d(32.0, 32.0), .devicePixelRatio = 1.0};
+
+  LottieLimits tightLimits;
+  tightLimits.maxDrawCallsPerFrame = 3u;
+  Player tightPlayer(RequireAnimation(kInvertedLumaMatte, tightLimits));
+  std::unique_ptr<svg::RendererInterface> renderer = svg::CreateActiveRendererInstance();
+  ASSERT_THAT(renderer, NotNull());
+  renderer->beginFrame(viewport);
+  EXPECT_FALSE(tightPlayer.render(*renderer, target));
+  renderer->endFrame();
+
+  LottieLimits exactLimits;
+  exactLimits.maxDrawCallsPerFrame = 4u;
+  Player exactPlayer(RequireAnimation(kInvertedLumaMatte, exactLimits));
+  renderer->beginFrame(viewport);
+  EXPECT_TRUE(exactPlayer.render(*renderer, target));
+  renderer->endFrame();
+}
+
 }  // namespace
 }  // namespace donner::lottie
