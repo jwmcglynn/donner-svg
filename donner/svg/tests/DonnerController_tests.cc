@@ -1506,6 +1506,50 @@ TEST_F(DonnerControllerTest, BoundingBoxOfSpanIncludesSpacingOfNestedSpan) {
   }
 }
 
+/// @test A span with `pointer-events="bounding-box"` is hit in its whole bounding box, whatever the
+/// elements around it and in it use.
+TEST_F(DonnerControllerTest, BoundingBoxOfSpanIsHitBetweenItsCharacters) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kSpan = "<tspan pointer-events='bounding-box'>";
+  // The characters begin at 20 and 95, and are 15 wide.
+  for (const std::string& content :
+       {std::string(kSpan) + "H<tspan dx='60'>H</tspan></tspan>",
+        std::string(kSpan) +
+            "<tspan pointer-events='none'>H<tspan dx='60'>H</tspan></tspan></tspan>",
+        std::string(kSpan) + "<tspan pointer-events='none' letter-spacing='60'>" +
+            std::string(kSpan) + "H</tspan>H</tspan></tspan>"}) {
+    SCOPED_TRACE(content);
+    SVGDocument document = ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+        <rect id="behind" width="400" height="200"/>
+        <text id="t" x="20" y="40" font-size="20" pointer-events="none">)svg" +
+        content + R"svg(</text>
+        <use id="u" href="#t" y="100"/>
+      </svg>)svg");
+    DonnerController controller(document);
+    for (const auto& [id, y] : {std::pair("t", 35.0), std::pair("u", 135.0)}) {
+      EXPECT_THAT(controller.findIntersecting(Vector2d(65, y)), Optional(ElementIdEq(id)));
+      EXPECT_THAT(controller.findIntersecting(Vector2d(103, y)), Optional(ElementIdEq(id)));
+      EXPECT_THAT(controller.findIntersecting(Vector2d(140, y)), Optional(ElementIdEq("behind")));
+    }
+  }
+}
+
+/// @test The clip of a span with `pointer-events="bounding-box"` also cuts its bounding box. A
+/// span with a clip is hit as an element of its own.
+TEST_F(DonnerControllerTest, BoundingBoxOfSpanIsNotHitOutsideItsClip) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <clipPath id="left"><rect width="60" height="100"/></clipPath>
+      <text x="20" y="40" font-size="20"><tspan id="s" clip-path="url(#left)"
+          pointer-events="bounding-box">H<tspan dx="60">H</tspan></tspan></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  EXPECT_THAT(controller.findIntersecting(Vector2d(50, 35)), Optional(ElementIdEq("s")));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(70, 35)), Eq(std::nullopt));
+}
+
 /// @test A turned character is hit where it is drawn, also outside the bounding box, which does not
 /// turn with it.
 TEST_F(DonnerControllerTest, TurnedCharacterOfSpanWithBoundingBoxIsHit) {
