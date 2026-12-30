@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <ostream>
 #include <string>
 
@@ -183,7 +185,6 @@ TEST_F(CommandQueueTest, EmptyFlushReturnsNothing) {
   const auto& effective = flushResult.effectiveCommands;
   EXPECT_THAT(effective, IsEmpty());
   EXPECT_FALSE(flushResult.hadReplaceDocument);
-  EXPECT_FALSE(flushResult.preserveUndoOnReparse);
   EXPECT_TRUE(queue.empty());
 }
 
@@ -240,7 +241,6 @@ TEST_F(CommandQueueTest, ReplaceDocumentDropsAllPriorCommands) {
   EXPECT_THAT(effective, ElementsAre(AllOf(CommandKindIs(EditorCommand::Kind::ReplaceDocument),
                                            CommandBytesIs("<svg/>"))));
   EXPECT_TRUE(flushResult.hadReplaceDocument);
-  EXPECT_FALSE(flushResult.preserveUndoOnReparse);
 }
 
 TEST_F(CommandQueueTest, CommandsAfterReplaceDocumentSurvive) {
@@ -272,34 +272,6 @@ TEST_F(CommandQueueTest, MultipleReplaceDocumentKeepsOnlyLatestAndCommandsAfter)
           AllOf(CommandKindIs(EditorCommand::Kind::ReplaceDocument), CommandBytesIs("second")),
           AllOf(CommandKindIs(EditorCommand::Kind::SetTransform), CommandElementIdIs("c"))));
   EXPECT_TRUE(flushResult.hadReplaceDocument);
-  EXPECT_FALSE(flushResult.preserveUndoOnReparse);
-}
-
-TEST_F(CommandQueueTest, PreserveUndoReparseSurvivesSingleReplaceDocumentBatch) {
-  CommandQueue queue;
-  queue.push(EditorCommand::ReplaceDocumentCommand("writeback", /*preserveUndoOnReparse=*/true));
-
-  const auto flushResult = queue.flush();
-  const auto& effective = flushResult.effectiveCommands;
-  EXPECT_THAT(effective,
-              ElementsAre(AllOf(
-                  CommandKindIs(EditorCommand::Kind::ReplaceDocument), CommandBytesIs("writeback"),
-                  Field("preserveUndoOnReparse", &EditorCommand::preserveUndoOnReparse, true))));
-  EXPECT_TRUE(flushResult.hadReplaceDocument);
-  EXPECT_TRUE(flushResult.preserveUndoOnReparse);
-}
-
-TEST_F(CommandQueueTest, UserReplaceInMixedBatchClearsPreserveUndoMetadata) {
-  CommandQueue queue;
-  queue.push(EditorCommand::ReplaceDocumentCommand("writeback", /*preserveUndoOnReparse=*/true));
-  queue.push(EditorCommand::ReplaceDocumentCommand("user-edit"));
-
-  const auto flushResult = queue.flush();
-  const auto& effective = flushResult.effectiveCommands;
-  EXPECT_THAT(effective, ElementsAre(AllOf(CommandKindIs(EditorCommand::Kind::ReplaceDocument),
-                                           CommandBytesIs("user-edit"))));
-  EXPECT_TRUE(flushResult.hadReplaceDocument);
-  EXPECT_FALSE(flushResult.preserveUndoOnReparse);
 }
 
 TEST_F(CommandQueueTest, ClearDropsPendingWithoutFlushing) {
@@ -341,6 +313,49 @@ TEST_F(CommandQueueTest, InsertElementCommandNotCoalesced) {
                                 CommandParentElementIdIs("a"), CommandElementIdIs("b")),
                           AllOf(CommandKindIs(EditorCommand::Kind::InsertElement),
                                 CommandParentElementIdIs("a"), CommandElementIdIs("c"))));
+}
+
+MATCHER_P2(IsSplit, position, commandIndex, "") {
+  *result_listener << "is at position " << arg.position << ", command " << arg.commandIndex;
+  return arg.position == position && arg.commandIndex == static_cast<std::size_t>(commandIndex);
+}
+
+TEST_F(CommandQueueTest, CommandsOnBothSidesOfASplitAreNotCoalesced) {
+  CommandQueue queue;
+  queue.push(EditorCommand::SetTransformCommand(*a, MakeTranslation(1.0, 0.0)));
+  queue.push(EditorCommand::SetTransformCommand(*a, MakeTranslation(2.0, 0.0)));
+  const std::uint64_t position = queue.split();
+  EXPECT_EQ(queue.split(), position);
+  queue.push(EditorCommand::SetTransformCommand(*a, MakeTranslation(3.0, 0.0)));
+  queue.push(EditorCommand::SetAttributeCommand(*b, "fill", "red"));
+  const std::uint64_t last = queue.split();
+
+  const auto flushResult = queue.flush();
+  EXPECT_THAT(flushResult.effectiveCommands,
+              ElementsAre(CommandKindIs(EditorCommand::Kind::SetTransform),
+                          CommandKindIs(EditorCommand::Kind::SetTransform),
+                          CommandKindIs(EditorCommand::Kind::SetAttribute)));
+  EXPECT_THAT(flushResult.splits, ElementsAre(IsSplit(position, 1), IsSplit(last, 3)));
+
+  queue.push(EditorCommand::SetAttributeCommand(*b, "fill", "blue"));
+  EXPECT_GT(queue.split(), last) << "positions go on behind a flush";
+}
+
+TEST_F(CommandQueueTest, DropFromKeepsTheCommandsInFrontOfThePosition) {
+  CommandQueue queue;
+  queue.push(EditorCommand::SetAttributeCommand(*a, "fill", "red"));
+  ASSERT_THAT(queue.flush().effectiveCommands, testing::SizeIs(1));
+
+  queue.push(EditorCommand::SetAttributeCommand(*a, "fill", "blue"));
+  const std::uint64_t position = queue.split();
+  queue.push(EditorCommand::DeleteElementCommand(*b));
+  (void)queue.split();
+  queue.dropFrom(position);
+
+  const auto flushResult = queue.flush();
+  EXPECT_THAT(flushResult.effectiveCommands,
+              ElementsAre(CommandKindIs(EditorCommand::Kind::SetAttribute)));
+  EXPECT_THAT(flushResult.splits, ElementsAre(IsSplit(position, 1)));
 }
 
 }  // namespace

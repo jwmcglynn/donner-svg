@@ -32,6 +32,7 @@
 #include "donner/editor/OverlayRenderer.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -141,7 +142,7 @@ std::string SerializeOverlaySnapshotToSvg(const SelectionChromeSnapshot& snapsho
  * @return Exported SVG text, or a human-readable error string.
  */
 Result<std::string, std::string> ExportViewportAsSvg(
-    const svg::SVGDocument& doc, const ViewportState& viewport, const Recti& renderPaneRect,
+    const svg::source::SourceView& view, const ViewportState& viewport, const Recti& renderPaneRect,
     const ViewportExportOptions& options, const SelectionChromeSnapshot* overlaySnapshot = nullptr);
 
 }  // namespace donner::editor

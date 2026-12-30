@@ -61,7 +61,7 @@ class PaintServerEditingTest : public ::testing::Test {
 protected:
   void load(std::string_view source) { ASSERT_TRUE(app_.loadFromString(source)); }
 
-  std::string source() const { return std::string(app_.document().document().source()); }
+  std::string source() const { return std::string(app_.document().sourceText()); }
 
   std::optional<svg::SVGElement> find(std::string_view id) {
     return app_.document().document().querySelector("#" + std::string(id));
@@ -1022,13 +1022,13 @@ TEST_F(PaintServerEditingTest, StylesheetSourceEditKeepsRulesVisibleToTheUsersQu
   const std::string text = source();
   const std::size_t start = text.find(".x {");
   ASSERT_NE(start, std::string::npos);
-  const xml::ApplySourceEditResult edit = app_.document().applySourceEdit({
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + 4)},
+  const svg::source::SourceEditResult edit = app_.document().sourceView().applyEdit({
+      .start = start,
+      .end = start + 4,
       .replacement = ".x, .y {",
-      .sourceVersion = app_.document().document().sourceVersion(),
+      .expectedVersion = app_.document().sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
-  EXPECT_EQ(edit.scope, xml::ReparseScope::TextNode);
+  ASSERT_TRUE(edit.accepted);
   app_.flushFrame();
 
   // The reparsed rule keeps its source range, so the rule user `b` is still found.

@@ -1041,7 +1041,7 @@ public:
   /// Check whether the prepared cascade contains a usable custom property.
   /// @param handle Element whose computed style is inspected.
   /// @param name Decoded, case-sensitive custom-property identifier.
-  /// @return Whether the value exists, or \c std::nullopt if the source or style is unavailable.
+  /// @return Whether the value exists, or \c std::nullopt if the style is unavailable.
   static std::optional<bool> preparedCustomPropertyHasValue(EntityHandle handle,
                                                             std::string_view name);
   /// Maximum defensive work accepted by the legacy one-name query.
