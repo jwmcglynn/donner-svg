@@ -2390,6 +2390,11 @@ void SVGDocument::setMediaSettings(const css::MediaSettings& settings) {
   renderingContext.invalidateRenderTree();
 }
 
+RcString SVGDocument::documentUrl() const {
+  DocumentReadAccess access = documentState_->read();
+  return access.registry().ctx().get<components::SVGDocumentContext>().documentUrl;
+}
+
 css::MediaSettings SVGDocument::mediaSettings() const {
   DocumentReadAccess access = documentState_->read();
   return access.registry().ctx().get<components::SVGDocumentContext>().mediaSettings;
