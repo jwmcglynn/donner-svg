@@ -174,7 +174,7 @@ public:
 
   /// Structural equality across JSON types (integers compare numerically across signed/unsigned;
   /// `-0.0 == 0.0`, `NaN != NaN`, and objects compare members in insertion order).
-  [[nodiscard]] friend bool operator==(const JsonValue& lhs, const JsonValue& rhs);
+  friend bool operator==(const JsonValue& lhs, const JsonValue& rhs);
 
 private:
   // Destruction, copy, and equality recurse over container depth; callers parsing untrusted input
