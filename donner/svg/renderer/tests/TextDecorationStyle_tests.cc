@@ -1178,6 +1178,23 @@ TEST(TextEmphasis, UnicodeCategoriesAndLigatureUnits) {
     EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(7.0, 0.5));
   }
 
+  // Split-cluster single grapheme (basic backend byte-offset clusters 0 and 3 for U+0915 U+093F)
+  // emits one centered mark across both glyphs in either order.
+  for (const bool reversed : {false, true}) {
+    marks.clear();
+    work = Path::kMaximumGeometryQueryWork;
+    const TextGlyph first{
+        .glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 7.62, .cluster = 0};
+    const TextGlyph second{
+        .glyphIndex = 4, .xPosition = 7.62, .yPosition = 40, .xAdvance = 2.59, .cluster = 3};
+    run.glyphs =
+        reversed ? std::vector<TextGlyph>{second, first} : std::vector<TextGlyph>{first, second};
+    EmitTextEmphasisPaths(run, emp, "\xE0\xA4\x95\xE0\xA4\xBF", 20.0f, engine, work,
+                          [&](const Path& p) { marks.push_back(p); });
+    ASSERT_THAT(marks, testing::SizeIs(1));
+    EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(5.105, 0.5));
+  }
+
   // Ligature glyph plus zero-advance combining glyph at cluster 0 ("fi\u0305") emits two marks.
   marks.clear();
   work = Path::kMaximumGeometryQueryWork;

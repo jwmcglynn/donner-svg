@@ -1613,17 +1613,28 @@ Path BuildEmphasisMarkPath(const TextEmphasisStyle& style, bool vertical, double
   return builder.build();
 }
 
-struct ClusterSpanInfo {
-  uint32_t cluster = 0;
-  std::size_t glyphCount = 0;
-  std::size_t visibleGlyphCount = 0;
-  bool singleGrapheme = false;
+struct GraphemeSpan {
+  std::size_t start = 0;
+  std::size_t end = 0;
   char32_t firstCodepoint = U'x';
+  bool blocked = false;
   bool hasCombined = false;
   bool emitted = false;
   double minStart = 0.0;
   double maxEnd = 0.0;
   TextGlyph combinedGlyph;
+};
+
+struct ClusterSpanInfo {
+  uint32_t cluster = 0;
+  std::size_t visibleGlyphCount = 0;
+  std::size_t firstGrapheme = 0;
+  std::size_t graphemeCount = 0;
+};
+
+struct EmphasisClusterData {
+  std::vector<GraphemeSpan> graphemes;
+  std::vector<ClusterSpanInfo> clusters;
 };
 
 bool IsEmphasisGlyphVisible(const TextGlyph& glyph, bool vertical, bool onPath) {
@@ -1642,20 +1653,40 @@ std::optional<std::size_t> FindClusterSpanIndex(uint32_t cluster,
   return static_cast<std::size_t>(cur - clusterInfo.begin());
 }
 
-std::vector<char32_t> SegmentGraphemeStarts(std::string_view slice) {
-  std::vector<char32_t> units;
+std::vector<GraphemeSpan> SegmentGraphemeSpans(std::string_view text) {
+  std::vector<GraphemeSpan> spans;
   GraphemeBreaker breaker;
-  while (!slice.empty()) {
-    const auto [codepoint, byteCount] = Utf8::NextCodepoint(slice);
+  std::size_t offset = 0;
+  while (offset < text.size()) {
+    const auto [codepoint, byteCount] = Utf8::NextCodepoint(text.substr(offset));
     if (byteCount <= 0) {
       break;
     }
-    slice.remove_prefix(static_cast<std::size_t>(byteCount));
-    if (breaker.breakBefore(codepoint)) {
-      units.push_back(codepoint);
+    const auto step = static_cast<std::size_t>(byteCount);
+    if (breaker.breakBefore(codepoint) || spans.empty()) {
+      spans.push_back({.start = offset, .end = offset + step, .firstCodepoint = codepoint});
+    } else {
+      spans.back().end = offset + step;
     }
+    offset += step;
   }
-  return units;
+  return spans;
+}
+
+std::pair<std::size_t, std::size_t> FindOverlappingGraphemeRange(
+    std::size_t start, std::size_t end, std::span<const GraphemeSpan> graphemes) {
+  if (graphemes.empty() || start >= end) {
+    return {0, 0};
+  }
+  const auto firstIt = std::upper_bound(
+      graphemes.begin(), graphemes.end(), start,
+      [](std::size_t value, const GraphemeSpan& span) { return value < span.end; });
+  const auto first = static_cast<std::size_t>(firstIt - graphemes.begin());
+  std::size_t last = first;
+  while (last < graphemes.size() && graphemes[last].start < end) {
+    ++last;
+  }
+  return {first, last - first};
 }
 
 void UnionNormalizedInterval(double a, double b, double& minStart, double& maxEnd) {
@@ -1663,7 +1694,7 @@ void UnionNormalizedInterval(double a, double b, double& minStart, double& maxEn
   maxEnd = std::max(maxEnd, std::max(a, b));
 }
 
-void ApplyVerticalClusterBounds(ClusterSpanInfo& entry, const TextGlyph& glyph) {
+void ApplyVerticalClusterBounds(GraphemeSpan& entry, const TextGlyph& glyph) {
   const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
   const double start = glyph.yPosition - inlineOffset;
   UnionNormalizedInterval(start, start + glyph.yAdvance, entry.minStart, entry.maxEnd);
@@ -1675,7 +1706,7 @@ void ApplyVerticalClusterBounds(ClusterSpanInfo& entry, const TextGlyph& glyph) 
       negative ? (entry.minStart - entry.maxEnd) : (entry.maxEnd - entry.minStart);
 }
 
-void ApplyHorizontalClusterBounds(ClusterSpanInfo& entry, const TextGlyph& glyph) {
+void ApplyHorizontalClusterBounds(GraphemeSpan& entry, const TextGlyph& glyph) {
   UnionNormalizedInterval(glyph.xPosition, glyph.xPosition + glyph.xAdvance, entry.minStart,
                           entry.maxEnd);
   const bool negative = entry.combinedGlyph.xAdvance < 0.0;
@@ -1684,8 +1715,7 @@ void ApplyHorizontalClusterBounds(ClusterSpanInfo& entry, const TextGlyph& glyph
       negative ? (entry.minStart - entry.maxEnd) : (entry.maxEnd - entry.minStart);
 }
 
-void MergeGlyphIntoCluster(ClusterSpanInfo& entry, const TextGlyph& glyph, bool vertical,
-                           bool onPath) {
+void MergeGlyphIntoBounds(GraphemeSpan& entry, const TextGlyph& glyph, bool vertical, bool onPath) {
   if (!entry.hasCombined) {
     entry.hasCombined = true;
     entry.combinedGlyph = glyph;
@@ -1709,40 +1739,49 @@ void MergeGlyphIntoCluster(ClusterSpanInfo& entry, const TextGlyph& glyph, bool 
   }
 }
 
-void PopulateClusterAggregates(const TextRun& run, std::string_view spanText,
-                               std::vector<ClusterSpanInfo>& info) {
-  const bool vertical = isVertical(run.writingMode);
-  for (std::size_t i = 0; i + 1 < info.size(); ++i) {
-    ClusterSpanInfo& entry = info[i];
-    if (entry.glyphCount <= 1) {
-      continue;
-    }
-    const std::size_t endOffset = std::min<std::size_t>(info[i + 1].cluster, spanText.size());
-    const std::vector<char32_t> units =
-        SegmentGraphemeStarts(spanText.substr(entry.cluster, endOffset - entry.cluster));
-    if (units.size() == 1) {
-      entry.singleGrapheme = true;
-      entry.firstCodepoint = units.front();
-    }
-  }
-  for (const TextGlyph& glyph : run.glyphs) {
-    if (!IsEmphasisGlyphVisible(glyph, vertical, run.onPath)) {
-      continue;
-    }
-    const auto idx = FindClusterSpanIndex(glyph.cluster, info);
-    if (!idx) {
-      continue;
-    }
-    ++info[*idx].visibleGlyphCount;
-    if (info[*idx].singleGrapheme) {
-      MergeGlyphIntoCluster(info[*idx], glyph, vertical, run.onPath);
+void MapClustersToGraphemes(std::size_t textSize, EmphasisClusterData& data) {
+  for (std::size_t i = 0; i + 1 < data.clusters.size(); ++i) {
+    ClusterSpanInfo& entry = data.clusters[i];
+    const std::size_t endOffset = std::min<std::size_t>(data.clusters[i + 1].cluster, textSize);
+    const auto [first, count] =
+        FindOverlappingGraphemeRange(entry.cluster, endOffset, data.graphemes);
+    entry.firstGrapheme = first;
+    entry.graphemeCount = count;
+    if (count > 1) {
+      for (std::size_t k = 0; k < count; ++k) {
+        data.graphemes[first + k].blocked = true;
+      }
     }
   }
 }
 
-std::vector<ClusterSpanInfo> CollectSortedClusterInfo(const TextRun& run,
-                                                      std::string_view spanText) {
+void PopulateClusterAggregates(const TextRun& run, std::size_t textSize,
+                               EmphasisClusterData& data) {
+  MapClustersToGraphemes(textSize, data);
+  const bool vertical = isVertical(run.writingMode);
+  for (const TextGlyph& glyph : run.glyphs) {
+    if (!IsEmphasisGlyphVisible(glyph, vertical, run.onPath)) {
+      continue;
+    }
+    const auto idx = FindClusterSpanIndex(glyph.cluster, data.clusters);
+    if (!idx) {
+      continue;
+    }
+    ClusterSpanInfo& cluster = data.clusters[*idx];
+    ++cluster.visibleGlyphCount;
+    if (cluster.graphemeCount == 1 && !data.graphemes[cluster.firstGrapheme].blocked) {
+      MergeGlyphIntoBounds(data.graphemes[cluster.firstGrapheme], glyph, vertical, run.onPath);
+    }
+  }
+}
+
+EmphasisClusterData CollectEmphasisClusterData(const TextRun& run, std::string_view spanText) {
+  EmphasisClusterData data;
+  if (spanText.empty()) {
+    return data;
+  }
   const std::size_t textSize = spanText.size();
+  data.graphemes = SegmentGraphemeSpans(spanText);
   std::vector<uint32_t> clusters;
   clusters.reserve(run.glyphs.size());
   for (const TextGlyph& glyph : run.glyphs) {
@@ -1751,45 +1790,35 @@ std::vector<ClusterSpanInfo> CollectSortedClusterInfo(const TextRun& run,
     }
   }
   std::sort(clusters.begin(), clusters.end());
-  std::vector<ClusterSpanInfo> info;
-  info.reserve(clusters.size() + 1);
+  data.clusters.reserve(clusters.size() + 1);
   for (const uint32_t cluster : clusters) {
-    if (!info.empty() && info.back().cluster == cluster) {
-      ++info.back().glyphCount;
-    } else {
-      info.push_back({.cluster = cluster, .glyphCount = 1});
+    if (data.clusters.empty() || data.clusters.back().cluster != cluster) {
+      data.clusters.push_back({.cluster = cluster});
     }
   }
-  info.push_back({.cluster = static_cast<uint32_t>(textSize), .glyphCount = 0});
-  PopulateClusterAggregates(run, spanText, info);
-  return info;
-}
-
-std::pair<std::size_t, std::size_t> FindClusterSpanRange(
-    uint32_t cluster, std::size_t textSize, std::span<const ClusterSpanInfo> clusterInfo) {
-  const auto idx = FindClusterSpanIndex(cluster, clusterInfo);
-  if (!idx) {
-    return {textSize, 1};
-  }
-  const auto& cur = clusterInfo[*idx];
-  const std::size_t endOffset = *idx + 1 < clusterInfo.size()
-                                    ? std::min<std::size_t>(clusterInfo[*idx + 1].cluster, textSize)
-                                    : textSize;
-  return {endOffset, cur.visibleGlyphCount};
+  data.clusters.push_back({.cluster = static_cast<uint32_t>(textSize)});
+  PopulateClusterAggregates(run, textSize, data);
+  return data;
 }
 
 std::vector<char32_t> EmphasisUnitsForGlyph(const TextGlyph& glyph, std::string_view spanText,
-                                            std::span<const ClusterSpanInfo> clusterInfo) {
+                                            const EmphasisClusterData& clusterData) {
   if (spanText.empty() || glyph.cluster >= spanText.size()) {
     return {U'x'};
   }
-  const auto [endOffset, visibleGlyphCount] =
-      FindClusterSpanRange(glyph.cluster, spanText.size(), clusterInfo);
-  std::vector<char32_t> units =
-      SegmentGraphemeStarts(spanText.substr(glyph.cluster, endOffset - glyph.cluster));
+  const auto idx = FindClusterSpanIndex(glyph.cluster, clusterData.clusters);
+  if (!idx) {
+    return {U'x'};
+  }
+  const ClusterSpanInfo& cluster = clusterData.clusters[*idx];
+  std::vector<char32_t> units;
+  units.reserve(cluster.graphemeCount);
+  for (std::size_t k = 0; k < cluster.graphemeCount; ++k) {
+    units.push_back(clusterData.graphemes[cluster.firstGrapheme + k].firstCodepoint);
+  }
   // INVARIANT: Keep 1 mark per visible glyph when shaping splits a cluster into advancing glyphs;
   // zero-advance combining glyphs do not consume grapheme units.
-  if (units.size() > 1 && visibleGlyphCount > 1) {
+  if (units.size() > 1 && cluster.visibleGlyphCount > 1) {
     units.resize(1);
   }
   return units;
@@ -1854,7 +1883,7 @@ struct EmphasisPlacementContext {
   double halfEm = 0.0;
   double markSize = 0.0;
   std::string_view spanText;
-  std::span<ClusterSpanInfo> clusterInfo;
+  EmphasisClusterData* clusterData = nullptr;
 };
 
 void EmitValidEmphasisMark(const Path& mark, const Transform2d& localFromMark,
@@ -1898,19 +1927,24 @@ bool EmitEmphasisUnitsForGlyph(const TextGlyph& glyph, const EmphasisPlacementCo
   if (!IsEmphasisGlyphVisible(glyph, ctx.vertical, ctx.onPath)) {
     return true;
   }
-  if (!ctx.spanText.empty()) {
-    if (const auto idx = FindClusterSpanIndex(glyph.cluster, ctx.clusterInfo);
-        idx && ctx.clusterInfo[*idx].singleGrapheme) {
-      ClusterSpanInfo& entry = ctx.clusterInfo[*idx];
-      if (entry.emitted) {
-        return true;
+  if (!ctx.spanText.empty() && ctx.clusterData != nullptr) {
+    if (const auto idx = FindClusterSpanIndex(glyph.cluster, ctx.clusterData->clusters);
+        idx && ctx.clusterData->clusters[*idx].graphemeCount == 1) {
+      GraphemeSpan& entry =
+          ctx.clusterData->graphemes[ctx.clusterData->clusters[*idx].firstGrapheme];
+      if (!entry.blocked) {
+        if (entry.emitted) {
+          return true;
+        }
+        entry.emitted = true;
+        const std::array<char32_t, 1> singleUnit{entry.firstCodepoint};
+        return EmitUnitMarkList(entry.combinedGlyph, singleUnit, ctx, remainingWork, emit);
       }
-      entry.emitted = true;
-      const std::array<char32_t, 1> singleUnit{entry.firstCodepoint};
-      return EmitUnitMarkList(entry.combinedGlyph, singleUnit, ctx, remainingWork, emit);
     }
   }
-  const std::vector<char32_t> units = EmphasisUnitsForGlyph(glyph, ctx.spanText, ctx.clusterInfo);
+  const std::vector<char32_t> units =
+      ctx.clusterData != nullptr ? EmphasisUnitsForGlyph(glyph, ctx.spanText, *ctx.clusterData)
+                                 : std::vector<char32_t>{U'x'};
   return EmitUnitMarkList(glyph, units, ctx, remainingWork, emit);
 }
 
@@ -2004,8 +2038,7 @@ void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmp
   const auto vMetrics = engine.fontVMetrics(run.font);
   const double ascent = static_cast<double>(vMetrics.ascent) * scale;
   const double descent = static_cast<double>(vMetrics.descent) * scale;
-  std::vector<ClusterSpanInfo> clusterInfo =
-      spanText.empty() ? std::vector<ClusterSpanInfo>{} : CollectSortedClusterInfo(run, spanText);
+  EmphasisClusterData clusterData = CollectEmphasisClusterData(run, spanText);
   const EmphasisPlacementContext ctx{
       .mark = &mark,
       .markPoints = std::max<std::size_t>(1, mark.points().size()),
@@ -2018,7 +2051,7 @@ void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmp
       .halfEm = (ascent - descent) * 0.5,
       .markSize = markSize,
       .spanText = spanText,
-      .clusterInfo = clusterInfo,
+      .clusterData = &clusterData,
   };
   for (const TextGlyph& glyph : run.glyphs) {
     if (!EmitEmphasisUnitsForGlyph(glyph, ctx, remainingWork, emit)) {
