@@ -91,6 +91,7 @@
 #include "donner/svg/components/text/TextSystem.h"
 #include "donner/svg/core/CssTransform.h"
 #include "donner/svg/core/NonScalingStroke.h"
+#include "donner/svg/core/SupportedColorSchemes.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/TransformParser.h"
@@ -4870,6 +4871,24 @@ void RenderingContext::invalidateRenderTree() {
   renderState.requestFullStyleRecompute();
 }
 
+namespace {
+
+/// Whether a computed style has another color scheme if the user prefers the other one. An element
+/// whose style is not computed yet needs no invalidation.
+bool AnyColorSchemeDependsOnPreference(const Registry& registry) {
+  for (const auto& [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
+    const PropertyRegistry* properties = style.properties();
+    const SupportedColorSchemes* schemes =
+        properties ? properties->colorScheme.getStoredValue() : nullptr;
+    if (schemes && schemes->dependsOnPreference()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
 bool RenderingContext::setMedia(const css::MediaSettings& settings,
                                 std::optional<Vector2d> viewport) {
   auto& documentContext = registry_.ctx().get<SVGDocumentContext>();
@@ -4877,7 +4896,8 @@ bool RenderingContext::setMedia(const css::MediaSettings& settings,
   const bool colorSchemeChanged = documentContext.mediaSettings.colorScheme != settings.colorScheme;
   documentContext.mediaSettings = settings;
   documentContext.mediaViewport = viewport;
-  if (!UpdateStylesheetMedia(registry_) && !colorSchemeChanged) {
+  const bool rulesChanged = UpdateStylesheetMedia(registry_);
+  if (!rulesChanged && !(colorSchemeChanged && AnyColorSchemeDependsOnPreference(registry_))) {
     return false;
   }
   invalidateRenderTree();

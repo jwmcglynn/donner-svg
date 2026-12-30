@@ -29,12 +29,12 @@ struct SupportedColorSchemes {
   bool operator==(const SupportedColorSchemes&) const = default;
 
   /**
-   * Returns the used color scheme: \p preferred if it is in the list, otherwise the first of
-   * `light` and `dark` in the list, and light if there is none.
+   * Returns \p preferred if it is in the list, otherwise the first of `light` and `dark` in the
+   * list, and `std::nullopt` if there is none.
    *
    * @param preferred The color scheme that the user prefers.
    */
-  css::ColorScheme usedScheme(css::ColorScheme preferred) const {
+  std::optional<css::ColorScheme> supportedScheme(css::ColorScheme preferred) const {
     std::optional<css::ColorScheme> first;
     for (const RcString& name : names) {
       const bool isDark = name.equalsLowercase("dark");
@@ -47,7 +47,22 @@ struct SupportedColorSchemes {
       }
       first = first.value_or(scheme);
     }
-    return first.value_or(css::ColorScheme::Light);
+    return first;
+  }
+
+  /**
+   * Returns the used color scheme: \ref supportedScheme, or light if there is none.
+   *
+   * @param preferred The color scheme that the user prefers.
+   */
+  css::ColorScheme usedScheme(css::ColorScheme preferred) const {
+    return supportedScheme(preferred).value_or(css::ColorScheme::Light);
+  }
+
+  /// Returns true if the list contains both `light` and `dark`, so that the preferred color scheme
+  /// selects the used one.
+  bool dependsOnPreference() const {
+    return usedScheme(css::ColorScheme::Light) != usedScheme(css::ColorScheme::Dark);
   }
 };
 
