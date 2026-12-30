@@ -137,8 +137,11 @@ INSTANTIATE_TEST_SUITE_P(
         ExpressionCase{"HrefHidesXLink", "(x.setAttribute('href', 'e'), x.pathname)", "/dir/e"},
         ExpressionCase{"NoHref", "all(newLink())", "|:||||||||"},
         ExpressionCase{"NotValid", "all(newLink('http://a b/'))", "|:||||||||"},
-        ExpressionCase{"NoStringOfTheUrl",
-                       "['href' in a, a.toString === Object.prototype.toString]", "false,true"},
+        ExpressionCase{
+            "HrefIsNoString",
+            "[a.href instanceof SVGAnimatedString, a.href.baseVal === a.getAttribute('href'),"
+            "    a.toString === Object.prototype.toString]",
+            "true,true,true"},
         ExpressionCase{"NeedsALink",
                        "['origin', ...parts].every((name) => {"
                        "  const {get, set} ="
