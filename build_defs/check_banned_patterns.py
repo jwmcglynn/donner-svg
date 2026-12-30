@@ -812,7 +812,6 @@ _TEST_PATH_RE = re.compile(
 # Preexisting sites, capped per file. The cap must equal the file's current count: growth fails, and
 # so does a stale cap after a site is removed, so the list only ratchets down.
 _XML_SCAN_ALLOWLIST: Dict[str, int] = {
-    "donner/base/xml/XMLDocument.cc": 1,
     "donner/benchmarks/StructuredEditingPerfBench.cpp": 1,
     "donner/editor/DocumentSyncController.cc": 2,
     "donner/editor/FocusView.cc": 2,
@@ -1000,8 +999,10 @@ _GPU_READBACK_ALLOWLIST: Dict[str, int] = {
     "donner/svg/renderer/OpenTypeSvgGlyphRenderer.cc": 1,
     # Thumbnail/atlas non-texture fallbacks and Renderer::takeSnapshot[Interruptibly] forwarding.
     "donner/svg/renderer/Renderer.cc": 4,
-    # RendererDriver::takeSnapshot() forwarding and non-texture filter-raster fallback.
-    "donner/svg/renderer/RendererDriver.cc": 2,
+    # RendererDriver::takeSnapshot() forwarding.
+    "donner/svg/renderer/RendererDriver.cc": 1,
+    # Non-texture-compositing backend fallback for prepared filter images.
+    "donner/svg/renderer/RendererDriverFilters.cc": 1,
     # Lazy RendererImage::bitmap() readback accessor for explicit CPU consumers.
     "donner/svg/renderer/RendererImage.h": 1,
     # Explicit C-ABI RGBA pixel buffer export for JS callers (donner_render_svg).
@@ -1127,7 +1128,6 @@ _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/css/parser/tests/SelectorParser_tests.cc": 1,
     "donner/editor/TextEditor.cc": 3,
     "donner/editor/TextEditor.h": 1,
-    "donner/svg/ElementAttributeApply.cc": 3,
     "donner/svg/SVGTextContentElement.cc": 1,
     "donner/svg/components/layout/LayoutSystem.cc": 4,
     "donner/svg/components/paint/StopComponent.cc": 1,

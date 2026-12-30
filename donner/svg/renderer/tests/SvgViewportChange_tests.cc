@@ -24,6 +24,7 @@
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
 #define SVG_NS "xmlns=\"http://www.w3.org/2000/svg\""
@@ -62,25 +63,25 @@ SVGElement Get(SVGDocument& document, std::string_view selector) {
   return document.querySelector(selector).value();
 }
 
-/// Replaces the first \p needle in the source text of \p document.
-void EditSource(SVGDocument& document, std::string_view needle, std::string_view replacement) {
-  const std::size_t start = document.source().find(needle);
+/// Replaces the first \p needle in the source text of \p view.
+void EditSource(source::SourceView& view, std::string_view needle, std::string_view replacement) {
+  const std::size_t start = view.sourceText().find(needle);
   ASSERT_NE(start, std::string_view::npos) << needle;
-  const xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + needle.size())},
-      .replacement = replacement,
-      .sourceVersion = document.sourceVersion(),
+  const source::SourceEditResult result = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + needle.size(),
+      .replacement = std::string(replacement),
+      .expectedVersion = view.sourceVersion(),
   });
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.scope, testing::Ne(xml::ReparseScope::Document));
+  EXPECT_TRUE(result.accepted);
 }
 
 /// One edit of a drawn document. The views refer to string literals.
 struct ViewportEdit {
-  std::string_view name;       ///< Test name, a string literal.
-  std::string_view before;     ///< Source of the document that is drawn and edited, a literal.
-  void (*edit)(SVGDocument&);  ///< The edit.
-  std::string_view after;      ///< Source of a new document in the edited state, a literal.
+  std::string_view name;              ///< Test name, a string literal.
+  std::string_view before;            ///< Source of the document that is drawn and edited.
+  void (*edit)(source::SourceView&);  ///< The edit.
+  std::string_view after;             ///< Source of a new document in the edited state.
 
   friend std::ostream& operator<<(std::ostream& os, const ViewportEdit& edit) {
     return os << edit.name;
@@ -95,11 +96,15 @@ class SvgViewportEditTest : public testing::TestWithParam<ViewportEdit> {};
 
 TEST_P(SvgViewportEditTest, DrawsLikeANewDocument) {
   const ViewportEdit& param = GetParam();
-  SVGDocument document = Parse(param.before);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(param.before, warnings);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  source::SourceView view = std::move(parsed.result());
+  SVGDocument& document = view.document();
   std::ignore = Draw(document);
   const SVGElement rect = Get(document, "rect");
 
-  param.edit(document);
+  param.edit(view);
   const RendererBitmap actual = Draw(document);
 
   SVGDocument expected = Parse(param.after);
@@ -121,60 +126,75 @@ constexpr std::string_view kRootHeight16 =
 INSTANTIATE_TEST_SUITE_P(
     RootSize, SvgViewportEditTest,
     testing::Values(
-        ViewportEdit{"SetWidth", kRoot,
-                     [](SVGDocument& d) { d.svgElement().setAttribute("width", "16"); },
-                     kRootWidth16},
+        ViewportEdit{
+            "SetWidth", kRoot,
+            [](source::SourceView& v) { v.document().svgElement().setAttribute("width", "16"); },
+            kRootWidth16},
         ViewportEdit{"SetWidthInSource", kRoot,
-                     [](SVGDocument& d) { EditSource(d, "width=\"64\"", "width=\"16\""); },
+                     [](source::SourceView& v) { EditSource(v, "width=\"64\"", "width=\"16\""); },
                      kRootWidth16},
-        ViewportEdit{"AddWidth", kRootNoWidth,
-                     [](SVGDocument& d) { d.svgElement().setAttribute("width", "16"); },
-                     kRootWidth16},
-        ViewportEdit{"AddWidthInSource", kRootNoWidth,
-                     [](SVGDocument& d) { EditSource(d, " height", " width=\"16\" height"); },
-                     kRootWidth16},
-        ViewportEdit{"RemoveWidth", kRoot,
-                     [](SVGDocument& d) { d.svgElement().removeAttribute("width"); }, kRootNoWidth},
+        ViewportEdit{
+            "AddWidth", kRootNoWidth,
+            [](source::SourceView& v) { v.document().svgElement().setAttribute("width", "16"); },
+            kRootWidth16},
+        ViewportEdit{
+            "AddWidthInSource", kRootNoWidth,
+            [](source::SourceView& v) { EditSource(v, " height", " width=\"16\" height"); },
+            kRootWidth16},
+        ViewportEdit{
+            "RemoveWidth", kRoot,
+            [](source::SourceView& v) { v.document().svgElement().removeAttribute("width"); },
+            kRootNoWidth},
         ViewportEdit{"RemoveWidthInSource", kRoot,
-                     [](SVGDocument& d) { EditSource(d, " width=\"64\"", ""); }, kRootNoWidth},
-        ViewportEdit{"SetHeight", kRoot,
-                     [](SVGDocument& d) { d.svgElement().setAttribute("height", "16"); },
-                     kRootHeight16},
+                     [](source::SourceView& v) { EditSource(v, " width=\"64\"", ""); },
+                     kRootNoWidth},
+        ViewportEdit{
+            "SetHeight", kRoot,
+            [](source::SourceView& v) { v.document().svgElement().setAttribute("height", "16"); },
+            kRootHeight16},
         ViewportEdit{"SetHeightInSource", kRoot,
-                     [](SVGDocument& d) { EditSource(d, "height=\"64\"", "height=\"16\""); },
-                     kRootHeight16},
-        ViewportEdit{"AddHeight", kRootNoHeight,
-                     [](SVGDocument& d) { d.svgElement().setAttribute("height", "16"); },
+                     [](source::SourceView& v) { EditSource(v, "height=\"64\"", "height=\"16\""); },
                      kRootHeight16},
         ViewportEdit{
-            "AddHeightInSource", kRootNoHeight,
-            [](SVGDocument& d) { EditSource(d, " width=\"64\"", " width=\"64\" height=\"16\""); },
+            "AddHeight", kRootNoHeight,
+            [](source::SourceView& v) { v.document().svgElement().setAttribute("height", "16"); },
             kRootHeight16},
-        ViewportEdit{"RemoveHeight", kRoot,
-                     [](SVGDocument& d) { d.svgElement().removeAttribute("height"); },
-                     kRootNoHeight},
+        ViewportEdit{"AddHeightInSource", kRootNoHeight,
+                     [](source::SourceView& v) {
+                       EditSource(v, " width=\"64\"", " width=\"64\" height=\"16\"");
+                     },
+                     kRootHeight16},
+        ViewportEdit{
+            "RemoveHeight", kRoot,
+            [](source::SourceView& v) { v.document().svgElement().removeAttribute("height"); },
+            kRootNoHeight},
         ViewportEdit{"RemoveHeightInSource", kRoot,
-                     [](SVGDocument& d) { EditSource(d, " height=\"64\"", ""); }, kRootNoHeight}),
+                     [](source::SourceView& v) { EditSource(v, " height=\"64\"", ""); },
+                     kRootNoHeight}),
     EditName);
 
 INSTANTIATE_TEST_SUITE_P(
     NestedSize, SvgViewportEditTest,
     testing::Values(
-        ViewportEdit{"ShrinkWidth", NESTED("width=\"40\" height=\"40\""),
-                     [](SVGDocument& d) { Get(d, "#n").setAttribute("width", "16"); },
-                     NESTED("width=\"16\" height=\"40\"")},
-        ViewportEdit{"GrowWidth", NESTED("width=\"16\" height=\"40\""),
-                     [](SVGDocument& d) { Get(d, "#n").setAttribute("width", "40"); },
-                     NESTED("width=\"40\" height=\"40\"")},
-        ViewportEdit{"ShrinkHeight", NESTED("width=\"40\" height=\"40\""),
-                     [](SVGDocument& d) { Get(d, "#n").setAttribute("height", "16"); },
-                     NESTED("width=\"40\" height=\"16\"")},
-        ViewportEdit{"RemoveWidth", NESTED("width=\"40\" height=\"40\""),
-                     [](SVGDocument& d) { Get(d, "#n").removeAttribute("width"); },
-                     NESTED("height=\"40\"")},
+        ViewportEdit{
+            "ShrinkWidth", NESTED("width=\"40\" height=\"40\""),
+            [](source::SourceView& v) { Get(v.document(), "#n").setAttribute("width", "16"); },
+            NESTED("width=\"16\" height=\"40\"")},
+        ViewportEdit{
+            "GrowWidth", NESTED("width=\"16\" height=\"40\""),
+            [](source::SourceView& v) { Get(v.document(), "#n").setAttribute("width", "40"); },
+            NESTED("width=\"40\" height=\"40\"")},
+        ViewportEdit{
+            "ShrinkHeight", NESTED("width=\"40\" height=\"40\""),
+            [](source::SourceView& v) { Get(v.document(), "#n").setAttribute("height", "16"); },
+            NESTED("width=\"40\" height=\"16\"")},
+        ViewportEdit{
+            "RemoveWidth", NESTED("width=\"40\" height=\"40\""),
+            [](source::SourceView& v) { Get(v.document(), "#n").removeAttribute("width"); },
+            NESTED("height=\"40\"")},
         ViewportEdit{
             "SizeInPercentOfTheRoot", NESTED("width=\"50%\" height=\"50%\""),
-            [](SVGDocument& d) { d.svgElement().setAttribute("width", "32"); },
+            [](source::SourceView& v) { v.document().svgElement().setAttribute("width", "32"); },
             "<svg " SVG_NS
             " width=\"32\" height=\"64\"><svg id=\"n\" width=\"50%\" height=\"50%\">" HALF_RECT
             "</svg></svg>"}),
@@ -182,57 +202,78 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     FontSize, SvgViewportEditTest,
-    testing::Values(
-        ViewportEdit{"OfTheSvg", ROOT(EM_SVG("font-size=\"10\"")),
-                     [](SVGDocument& d) { Get(d, "#n").setAttribute("font-size", "4"); },
-                     ROOT(EM_SVG("font-size=\"4\""))},
-        ViewportEdit{"OfAGroupAroundIt", EM_IN_GROUP("font-size=\"10\""),
-                     [](SVGDocument& d) { Get(d, "#g").setAttribute("font-size", "4"); },
-                     EM_IN_GROUP("font-size=\"4\"")},
-        ViewportEdit{"OfAGroupInAStyleAttribute", EM_IN_GROUP("style=\"font-size: 10px\""),
-                     [](SVGDocument& d) { Get(d, "#g").setAttribute("style", "font-size: 4px"); },
-                     EM_IN_GROUP("style=\"font-size: 4px\"")},
-        ViewportEdit{"InAStyleSheet", EM_WITH_SHEET("10"),
-                     [](SVGDocument& d) { EditSource(d, "10px", "4px"); }, EM_WITH_SHEET("4")},
-        ViewportEdit{"OfTheRootWithRem", REM_SVG("10"),
-                     [](SVGDocument& d) { d.svgElement().setAttribute("font-size", "4"); },
-                     REM_SVG("4")}),
+    testing::Values(ViewportEdit{"OfTheSvg", ROOT(EM_SVG("font-size=\"10\"")),
+                                 [](source::SourceView& v) {
+                                   Get(v.document(), "#n").setAttribute("font-size", "4");
+                                 },
+                                 ROOT(EM_SVG("font-size=\"4\""))},
+                    ViewportEdit{"OfAGroupAroundIt", EM_IN_GROUP("font-size=\"10\""),
+                                 [](source::SourceView& v) {
+                                   Get(v.document(), "#g").setAttribute("font-size", "4");
+                                 },
+                                 EM_IN_GROUP("font-size=\"4\"")},
+                    ViewportEdit{"OfAGroupInAStyleAttribute",
+                                 EM_IN_GROUP("style=\"font-size: 10px\""),
+                                 [](source::SourceView& v) {
+                                   Get(v.document(), "#g").setAttribute("style", "font-size: 4px");
+                                 },
+                                 EM_IN_GROUP("style=\"font-size: 4px\"")},
+                    ViewportEdit{"InAStyleSheet", EM_WITH_SHEET("10"),
+                                 [](source::SourceView& v) { EditSource(v, "10px", "4px"); },
+                                 EM_WITH_SHEET("4")},
+                    ViewportEdit{"OfTheRootWithRem", REM_SVG("10"),
+                                 [](source::SourceView& v) {
+                                   v.document().svgElement().setAttribute("font-size", "4");
+                                 },
+                                 REM_SVG("4")}),
     EditName);
 
 INSTANTIATE_TEST_SUITE_P(
     Move, SvgViewportEditTest,
-    testing::Values(
-        ViewportEdit{"AppendChild", TWO_SVGS(HALF_RECT, ""),
-                     [](SVGDocument& d) { Get(d, "#b").appendChild(Get(d, "rect")); },
-                     TWO_SVGS("", HALF_RECT)},
-        ViewportEdit{"AppendChildOfAGroup", TWO_SVGS("<g>" HALF_RECT "</g>", ""),
-                     [](SVGDocument& d) { Get(d, "#b").appendChild(Get(d, "g")); },
-                     TWO_SVGS("", "<g>" HALF_RECT "</g>")},
-        ViewportEdit{"AppendChildToTheRoot", TWO_SVGS(HALF_RECT, ""),
-                     [](SVGDocument& d) { d.svgElement().appendChild(Get(d, "rect")); }, kRoot},
-        ViewportEdit{
-            "InsertBefore", TWO_SVGS(HALF_RECT, "<g id=\"r\"/>"),
-            [](SVGDocument& d) { Get(d, "#b").insertBefore(Get(d, "rect"), Get(d, "#r")); },
-            TWO_SVGS("", HALF_RECT)},
-        ViewportEdit{
-            "ReplaceChild", TWO_SVGS(HALF_RECT, "<circle id=\"r\" r=\"50%\"/>"),
-            [](SVGDocument& d) { Get(d, "#b").replaceChild(Get(d, "rect"), Get(d, "#r")); },
-            TWO_SVGS("", HALF_RECT)},
-        ViewportEdit{"RemoveAndInsert", TWO_SVGS(HALF_RECT, ""),
-                     [](SVGDocument& d) {
-                       SVGElement rect = Get(d, "rect");
-                       rect.remove();
-                       Get(d, "#b").appendChild(rect);
-                     },
-                     TWO_SVGS("", HALF_RECT)},
-        ViewportEdit{"RemoveDrawAndInsert", TWO_SVGS(HALF_RECT, ""),
-                     [](SVGDocument& d) {
-                       SVGElement rect = Get(d, "rect");
-                       rect.remove();
-                       std::ignore = Draw(d);
-                       Get(d, "#b").appendChild(rect);
-                     },
-                     TWO_SVGS("", HALF_RECT)}),
+    testing::Values(ViewportEdit{"AppendChild", TWO_SVGS(HALF_RECT, ""),
+                                 [](source::SourceView& v) {
+                                   Get(v.document(), "#b").appendChild(Get(v.document(), "rect"));
+                                 },
+                                 TWO_SVGS("", HALF_RECT)},
+                    ViewportEdit{"AppendChildOfAGroup", TWO_SVGS("<g>" HALF_RECT "</g>", ""),
+                                 [](source::SourceView& v) {
+                                   Get(v.document(), "#b").appendChild(Get(v.document(), "g"));
+                                 },
+                                 TWO_SVGS("", "<g>" HALF_RECT "</g>")},
+                    ViewportEdit{"AppendChildToTheRoot", TWO_SVGS(HALF_RECT, ""),
+                                 [](source::SourceView& v) {
+                                   v.document().svgElement().appendChild(Get(v.document(), "rect"));
+                                 },
+                                 kRoot},
+                    ViewportEdit{"InsertBefore", TWO_SVGS(HALF_RECT, "<g id=\"r\"/>"),
+                                 [](source::SourceView& v) {
+                                   Get(v.document(), "#b")
+                                       .insertBefore(Get(v.document(), "rect"),
+                                                     Get(v.document(), "#r"));
+                                 },
+                                 TWO_SVGS("", HALF_RECT)},
+                    ViewportEdit{
+                        "ReplaceChild", TWO_SVGS(HALF_RECT, "<circle id=\"r\" r=\"50%\"/>"),
+                        [](source::SourceView& v) {
+                          Get(v.document(), "#b")
+                              .replaceChild(Get(v.document(), "rect"), Get(v.document(), "#r"));
+                        },
+                        TWO_SVGS("", HALF_RECT)},
+                    ViewportEdit{"RemoveAndInsert", TWO_SVGS(HALF_RECT, ""),
+                                 [](source::SourceView& v) {
+                                   SVGElement rect = Get(v.document(), "rect");
+                                   rect.remove();
+                                   Get(v.document(), "#b").appendChild(rect);
+                                 },
+                                 TWO_SVGS("", HALF_RECT)},
+                    ViewportEdit{"RemoveDrawAndInsert", TWO_SVGS(HALF_RECT, ""),
+                                 [](source::SourceView& v) {
+                                   SVGElement rect = Get(v.document(), "rect");
+                                   rect.remove();
+                                   std::ignore = Draw(v.document());
+                                   Get(v.document(), "#b").appendChild(rect);
+                                 },
+                                 TWO_SVGS("", HALF_RECT)}),
     EditName);
 
 /// Content with percentages, drawn in a nested `<svg>`. The views refer to string literals.
@@ -561,11 +602,14 @@ TEST(SvgViewportTextUnitTest, MeasuredTextFollowsTheRootHeightOnACanvas) {
 class SvgViewportQueryTest : public testing::TestWithParam<ViewportEdit> {};
 
 TEST_P(SvgViewportQueryTest, BoundingBoxIsThatOfANewDocument) {
-  SVGDocument document = Parse(GetParam().before);
-  std::ignore = Draw(document);
-  GetParam().edit(document);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto opened = source::SourceView::Open(GetParam().before, warnings);
+  ASSERT_FALSE(opened.hasError()) << opened.error();
+  source::SourceView view = std::move(opened.result());
+  std::ignore = Draw(view.document());
+  GetParam().edit(view);
   SVGDocument expected = Parse(GetParam().after);
-  EXPECT_THAT(Get(document, "rect").cast<SVGGraphicsElement>().getBBox(),
+  EXPECT_THAT(Get(view.document(), "rect").cast<SVGGraphicsElement>().getBBox(),
               testing::Eq(Get(expected, "rect").cast<SVGGraphicsElement>().getBBox()));
 }
 
@@ -574,37 +618,46 @@ class SvgViewportMatrixTest : public SvgViewportQueryTest {};
 /// The rect gets a transform in percent of its viewport, so that its matrix depends on it.
 TEST_P(SvgViewportMatrixTest, MatrixIsThatOfANewDocument) {
   constexpr std::string_view kTransform = "transform: translate(50%, 50%)";
-  SVGDocument document = Parse(GetParam().before);
-  Get(document, "rect").setAttribute("style", kTransform);
-  std::ignore = Draw(document);
-  GetParam().edit(document);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto opened = source::SourceView::Open(GetParam().before, warnings);
+  ASSERT_FALSE(opened.hasError()) << opened.error();
+  source::SourceView view = std::move(opened.result());
+  Get(view.document(), "rect").setAttribute("style", kTransform);
+  std::ignore = Draw(view.document());
+  GetParam().edit(view);
   SVGDocument expected = Parse(GetParam().after);
   Get(expected, "rect").setAttribute("style", kTransform);
 
   const auto matrix = [](SVGDocument& from) {
     return testing::PrintToString(Get(from, "rect").cast<SVGGraphicsElement>().getCTM());
   };
-  EXPECT_THAT(matrix(document), testing::Eq(matrix(expected)));
+  EXPECT_THAT(matrix(view.document()), testing::Eq(matrix(expected)));
 }
 
 INSTANTIATE_TEST_SUITE_P(
     FontSize, SvgViewportQueryTest,
-    testing::Values(
-        ViewportEdit{"FontSizeOfAGroup", EM_IN_GROUP("font-size=\"10\""),
-                     [](SVGDocument& d) { Get(d, "#g").setAttribute("font-size", "4"); },
-                     EM_IN_GROUP("font-size=\"4\"")},
-        ViewportEdit{"FontSizeInAStyleSheet", EM_WITH_SHEET("10"),
-                     [](SVGDocument& d) { EditSource(d, "10px", "4px"); }, EM_WITH_SHEET("4")}),
+    testing::Values(ViewportEdit{"FontSizeOfAGroup", EM_IN_GROUP("font-size=\"10\""),
+                                 [](source::SourceView& v) {
+                                   Get(v.document(), "#g").setAttribute("font-size", "4");
+                                 },
+                                 EM_IN_GROUP("font-size=\"4\"")},
+                    ViewportEdit{"FontSizeInAStyleSheet", EM_WITH_SHEET("10"),
+                                 [](source::SourceView& v) { EditSource(v, "10px", "4px"); },
+                                 EM_WITH_SHEET("4")}),
     EditName);
 
 const auto kSizeEdits = testing::Values(
-    ViewportEdit{"RootWidth", kRoot,
-                 [](SVGDocument& d) { d.svgElement().setAttribute("width", "16"); }, kRootWidth16},
+    ViewportEdit{
+        "RootWidth", kRoot,
+        [](source::SourceView& v) { v.document().svgElement().setAttribute("width", "16"); },
+        kRootWidth16},
     ViewportEdit{"NestedWidth", NESTED("width=\"40\" height=\"40\""),
-                 [](SVGDocument& d) { Get(d, "#n").setAttribute("width", "16"); },
+                 [](source::SourceView& v) { Get(v.document(), "#n").setAttribute("width", "16"); },
                  NESTED("width=\"16\" height=\"40\"")},
     ViewportEdit{"AppendChild", TWO_SVGS(HALF_RECT, ""),
-                 [](SVGDocument& d) { Get(d, "#b").appendChild(Get(d, "rect")); },
+                 [](source::SourceView& v) {
+                   Get(v.document(), "#b").appendChild(Get(v.document(), "rect"));
+                 },
                  TWO_SVGS("", HALF_RECT)});
 
 INSTANTIATE_TEST_SUITE_P(Edits, SvgViewportQueryTest, kSizeEdits, EditName);

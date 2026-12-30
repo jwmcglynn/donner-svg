@@ -14,6 +14,7 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 namespace donner::svg {
@@ -183,6 +184,9 @@ TEST(InvisibleFilterWorkTest, GraphPastTheFrameWorkLeavesLaterGraphsRunning) {
 /// Content shown through another element stays filtered even when its own definition sits in an
 /// invisible container or is never rendered in place.
 TEST(InvisibleFilterWorkTest, ReferencedContentStaysFiltered) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   constexpr std::string_view kFlood =
       "<filter id='flood' filterUnits='userSpaceOnUse' x='0' y='0' width='128' height='128'>"
       "<feFlood flood-color='#d02020'/><feComposite in2='SourceAlpha' operator='in'/></filter>";
@@ -255,6 +259,9 @@ TEST(InvisibleFilterWorkTest, ReferencedContentStaysFiltered) {
 /// A filter can paint without any source paint, so a shape with transparent fill and no stroke
 /// still runs its filter.
 TEST(InvisibleFilterWorkTest, TransparentPaintStillRunsItsFilter) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   const Frame frame = Draw(
       "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'><defs>"
       "<filter id='fill' filterUnits='userSpaceOnUse' x='0' y='0' width='32' height='32'>"
@@ -268,6 +275,9 @@ TEST(InvisibleFilterWorkTest, TransparentPaintStillRunsItsFilter) {
 /// no source; browsers render nothing for it. A visible element inside a hidden group still draws
 /// and still runs its filter.
 TEST(InvisibleFilterWorkTest, HiddenLeafRunsNoFilterButVisibleChildOfHiddenGroupDoes) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   constexpr std::string_view kHead =
       "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'><defs>"
       "<filter id='fill' filterUnits='userSpaceOnUse' x='0' y='0' width='32' height='32'>"
@@ -293,6 +303,9 @@ TEST(InvisibleFilterWorkTest, HiddenLeafRunsNoFilterButVisibleChildOfHiddenGroup
 /// `visibility` hides graphics elements, not a container's own filter output. An empty hidden
 /// container has no graphics to hide, so a filter that paints with no source still paints for it.
 TEST(InvisibleFilterWorkTest, EmptyHiddenContainersStillRunTheirFilters) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   constexpr std::string_view kContainers[] = {
       "<g visibility='hidden' filter='url(#fill)'/>",
       "<svg visibility='hidden' filter='url(#fill)'/>",

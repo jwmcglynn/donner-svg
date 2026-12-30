@@ -1,5 +1,8 @@
 #include "donner/svg/ElementText.h"
 
+#include <utility>
+#include <vector>
+
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
@@ -31,6 +34,7 @@ enum class TextStorage {
   Direct,       //!< In a \ref components::TextComponent, split at the child elements.
   Descriptive,  //!< As one string, for `<title>`, `<desc>` and `<metadata>`.
   Stylesheet,   //!< As CSS.
+  TreeOnly,     //!< Only in the XML tree, for `<script>`.
 };
 
 TextStorage StorageOf(EntityHandle element) {
@@ -43,6 +47,7 @@ TextStorage StorageOf(EntityHandle element) {
     case ElementType::Desc:
     case ElementType::Metadata: return TextStorage::Descriptive;
     case ElementType::Style: return TextStorage::Stylesheet;
+    case ElementType::Script: return TextStorage::TreeOnly;
     default: return TextStorage::None;
   }
 }
@@ -63,6 +68,15 @@ void ReplaceXmlTextChildren(EntityHandle element, const RcString& text) {
   components::TreeMutation::AppendChild(element, data.entityHandle());
 }
 
+/// Reserve the bytes for the text of \p element, which becomes one node of \p size bytes.
+void ReserveTextNode(EntityHandle element, std::size_t size) {
+  if (auto* budget = element.registry()->ctx().find<Budget>()) {
+    const std::optional<std::size_t> bytes =
+        size == 0 ? std::optional<std::size_t>(0) : Budget::estimateProjectedContentBytes(size, 1);
+    (void)budget->reserve(element.entity(), bytes.value_or(0), Budget::Category::ProjectedText);
+  }
+}
+
 void ApplyElementContents(EntityHandle element, const RcString& text) {
   switch (StorageOf(element)) {
     case TextStorage::Direct: {
@@ -70,11 +84,13 @@ void ApplyElementContents(EntityHandle element, const RcString& text) {
       component.text = text;
       component.textChunks.clear();
       component.textChunks.emplace_back(text);
+      ReserveTextNode(element, text.size());
       (void)components::InvalidateTextLayout(element);
       break;
     }
     case TextStorage::Descriptive:
       element.get_or_emplace<components::DescriptiveTextComponent>().text = text;
+      ReserveTextNode(element, text.size());
       break;
     case TextStorage::Stylesheet: {
       auto& stylesheetComponent = components::GetOrCreateStylesheet(element);
@@ -97,6 +113,7 @@ void ApplyElementContents(EntityHandle element, const RcString& text) {
       }
       break;
     }
+    case TextStorage::TreeOnly:
     case TextStorage::None: break;
   }
 }
@@ -131,6 +148,7 @@ void ReplaceContentWithText(EntityHandle element, const RcString& text) {
   const bool wasEmpty = components::IsSelectorEmpty(registry, element.entity(), nullptr);
   {
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(registry);
+    components::ScopedSkipTextContentStyles skipStyles(registry);
     for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;) {
       const Entity next = registry.get<TreeComponent>(child).nextSibling();
       if (!registry.all_of<components::ShadowEntityComponent>(child)) {
@@ -142,8 +160,8 @@ void ReplaceContentWithText(EntityHandle element, const RcString& text) {
     components::ResetSelectorTextContent(element);
     ApplyElementContents(element, text);
     if (!text.empty() && StorageOf(element) != TextStorage::None) {
-      // Stylesheet CSS path may already have replaced direct text nodes; ensure exactly one Data
-      // node.
+      // INVARIANT: For a stylesheet, ApplyElementContents can already have replaced the text nodes.
+      // There must be only one afterwards.
       bool hasDataChild = false;
       for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;
            child = registry.get<TreeComponent>(child).nextSibling()) {
@@ -160,6 +178,24 @@ void ReplaceContentWithText(EntityHandle element, const RcString& text) {
   if (wasEmpty != components::IsSelectorEmpty(registry, element.entity(), nullptr)) {
     components::TreeMutation::InvalidateTextContentStyles(element);
   }
+}
+
+Expected<void, DomError> ExecuteChangesAndAppendText(
+    EntityHandle element, std::vector<donner::components::TreeChange> changes,
+    const RcString& text) {
+  Registry& registry = *element.registry();
+  if (text.empty()) {
+    return donner::components::ExecuteTreeChanges(registry, changes);
+  }
+  xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
+      registry.ctx().get<components::SVGDocumentContext>().sharedRegistry());
+  const EntityHandle node = xml::XMLNode::CreateDataNode(xmlDoc, text).entityHandle();
+  changes.push_back(donner::components::TreeChange::InsertNode(element, node));
+  Expected<void, DomError> result = donner::components::ExecuteTreeChanges(registry, changes);
+  if (!result) {
+    registry.destroy(node.entity());
+  }
+  return result;
 }
 
 }  // namespace donner::svg::details

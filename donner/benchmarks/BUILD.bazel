@@ -65,6 +65,7 @@ donner_cc_library(
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -144,6 +145,20 @@ donner_cc_test(
     ],
 )
 
+# C++ memory that scripts can keep. The allocation tracker replaces the global operator new and
+# delete, so this is not part of the tests in //donner/script, which also run with AddressSanitizer.
+donner_cc_test(
+    name = "script_memory_tests",
+    srcs = [
+        "ScriptMemory_tests.cc",
+        "SvgParseAllocationTracker.h",
+    ],
+    deps = [
+        "//donner/script:dom_bindings_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_binary(
     name = "structured_editing_perf_bench",
     srcs = ["StructuredEditingPerfBench.cpp"],
@@ -176,6 +191,17 @@ donner_cc_binary(
 )
 
 donner_cc_binary(
+    name = "many_children_perf_bench",
+    srcs = ["ManyChildrenPerfBench.cpp"],
+    deps = [
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/source:source_view",
+    ],
+)
+
+donner_cc_binary(
     name = "render_snapshot_bench",
     srcs = ["RenderSnapshotBench.cpp"],
     deps = [
@@ -184,6 +210,7 @@ donner_cc_binary(
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/source:source_view",
         "@google_benchmark//:benchmark_main",
     ],
 )

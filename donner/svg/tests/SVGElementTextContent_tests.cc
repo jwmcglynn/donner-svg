@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
@@ -28,8 +29,10 @@
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGTitleElement.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/source/SourceView.h"
 
 using testing::Eq;
 using testing::Optional;
@@ -48,6 +51,22 @@ SVGDocument ParseSource(std::string_view source, const parser::SVGParser::Option
   ParseResult<SVGDocument> result = parser::SVGParser::ParseSVG(source, warnings, options);
   EXPECT_THAT(result, NoParseError());
   return std::move(result).result();
+}
+
+source::SourceView OpenSourceView(std::string_view source,
+                                  const parser::SVGParser::Options& options = {}) {
+  source::SourceView::Options viewOptions;
+  viewOptions.parseOptions = options;
+  viewOptions.maximumSourceSize = options.maximumInputSize;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  ParseResult<source::SourceView> result = source::SourceView::Open(source, warnings, viewOptions);
+  EXPECT_THAT(result, NoParseError());
+  return std::move(result).result();
+}
+
+source::SourceView OpenView(std::string_view content,
+                            const parser::SVGParser::Options& options = {}) {
+  return OpenSourceView(Svg(content), options);
 }
 
 SVGDocument Parse(std::string_view content, const parser::SVGParser::Options& options = {}) {
@@ -166,12 +185,13 @@ TEST(SVGElementTextContent, ReadsDeeplyNestedElements) {
 }
 
 TEST(SVGElementTextContent, SetterReplacesChildrenAndTheSource) {
-  SVGDocument document = Parse(kMixed);
+  source::SourceView view = OpenView(kMixed);
+  SVGDocument& document = view.document();
   SVGElement text = Get(document, "#t");
 
   EXPECT_THAT(text.setTextContent("new"), Succeeds());
 
-  EXPECT_THAT(document.source(), Eq(Svg(R"(<text id="t">new</text>)")));
+  EXPECT_THAT(view.sourceText(), Eq(Svg(R"(<text id="t">new</text>)")));
   EXPECT_THAT(text.textContent(), Eq("new"));
   EXPECT_THAT(text.firstChild(), Eq(std::nullopt));
   EXPECT_THAT(document.querySelector("#s"), Eq(std::nullopt));
@@ -191,7 +211,8 @@ TEST_P(SVGElementTextContentSource, SetterWritesTextThatReadsBack) {
     return "<" + std::string(tag) + R"( id="t">)" + std::string(inner) + "</" + std::string(tag) +
            ">";
   };
-  SVGDocument document = Parse("<g>" + element(content) + "<rect/></g>");
+  source::SourceView view = OpenView("<g>" + element(content) + "<rect/></g>");
+  SVGDocument& document = view.document();
   SVGElement target = Get(document, "#t");
 
   for (const auto& [text, escaped] :
@@ -199,7 +220,7 @@ TEST_P(SVGElementTextContentSource, SetterWritesTextThatReadsBack) {
         std::pair("&amp;", "&amp;amp;"), std::pair(" x ", " x "), std::pair("", "")}) {
     SCOPED_TRACE(text);
     EXPECT_THAT(target.setTextContent(text), Succeeds());
-    EXPECT_THAT(document.source(), Eq(Svg("<g>" + element(escaped) + "<rect/></g>")));
+    EXPECT_THAT(view.sourceText(), Eq(Svg("<g>" + element(escaped) + "<rect/></g>")));
     EXPECT_THAT(target.textContent(), Eq(text));
 
     SVGDocument reparsed = Parse("<g>" + element(escaped) + "<rect/></g>");
@@ -222,38 +243,44 @@ INSTANTIATE_TEST_SUITE_P(
                     ContentCase{"Metadata", "metadata", "<x:a xmlns:x='urn:x'>b</x:a>"},
                     ContentCase{"Style", "style", "<![CDATA[rect{}]]>"},
                     ContentCase{"EmptyStyle", "style", ""},
+                    ContentCase{"Script", "script", "a<![CDATA[<b]]>"},
+                    ContentCase{"EmptyScript", "script", ""},
                     ContentCase{"EmptyCDataStyle", "style", "<![CDATA[]]>"}),
     [](const testing::TestParamInfo<ContentCase>& info) { return std::string(info.param.name); });
 
 TEST(SVGElementTextContent, SetterExpandsASelfClosingElement) {
-  SVGDocument document = Parse(R"(<text id="t"/>)");
+  source::SourceView view = OpenView(R"(<text id="t"/>)");
+  SVGDocument& document = view.document();
   SVGElement text = Get(document, "#t");
 
   EXPECT_THAT(text.setTextContent(""), Succeeds());
-  EXPECT_THAT(document.source(), Eq(Svg(R"(<text id="t"/>)")));
+  EXPECT_THAT(view.sourceText(), Eq(Svg(R"(<text id="t"/>)")));
 
   EXPECT_THAT(text.setTextContent("a"), Succeeds());
-  EXPECT_THAT(document.source(), Eq(Svg(R"(<text id="t">a</text>)")));
+  EXPECT_THAT(view.sourceText(), Eq(Svg(R"(<text id="t">a</text>)")));
 }
 
 TEST(SVGElementTextContent, SetterWorksInADocumentWithEntities) {
   const std::string prefix =
       R"(<!DOCTYPE svg [<!ENTITY e "entity">]><svg xmlns="http://www.w3.org/2000/svg">)";
-  SVGDocument document = ParseSource(prefix + R"(<text id="t">&e;<tspan>b</tspan></text></svg>)");
+  source::SourceView view =
+      OpenSourceView(prefix + R"(<text id="t">&e;<tspan>b</tspan></text></svg>)");
+  SVGDocument& document = view.document();
 
   EXPECT_THAT(Get(document, "#t").setTextContent("a"), Succeeds());
 
-  EXPECT_THAT(document.source(), Eq(prefix + R"(<text id="t">a</text></svg>)"));
+  EXPECT_THAT(view.sourceText(), Eq(prefix + R"(<text id="t">a</text></svg>)"));
   EXPECT_THAT(Get(document, "#t").textContent(), Eq("a"));
 }
 
 TEST(SVGElementTextContent, SetterWithTheSameTextDoesNotEditTheSource) {
-  SVGDocument document = Parse(R"(<text id="t">a &amp; b</text>)");
-  const std::uint64_t version = document.sourceVersion();
+  source::SourceView view = OpenView(R"(<text id="t">a &amp; b</text>)");
+  SVGDocument& document = view.document();
+  const std::uint64_t version = view.sourceVersion();
 
   EXPECT_THAT(Get(document, "#t").setTextContent("a & b"), Succeeds());
 
-  EXPECT_THAT(document.sourceVersion(), Eq(version));
+  EXPECT_THAT(view.sourceVersion(), Eq(version));
 }
 
 TEST(SVGElementTextContent, SetterAddsOneRevisionForEachChange) {
@@ -306,7 +333,8 @@ TEST(SVGElementTextContent, SourceEditAddsOneRevision) {
 TEST(SVGElementTextContent, SetterWithTheSameTextMakesItTheTextOfADetachedElement) {
   for (const std::string_view content : {"", "a"}) {
     SCOPED_TRACE(content);
-    SVGDocument document = Parse(R"(<g id="from"/><g id="to"/>)");
+    source::SourceView view = OpenView(R"(<g id="from"/><g id="to"/>)");
+    SVGDocument& document = view.document();
     SVGTextElement text = SVGTextElement::Create(document);
     EXPECT_THAT(text.setTextContent(content), Succeeds());
     Get(document, "#from").appendChild(text);
@@ -316,7 +344,7 @@ TEST(SVGElementTextContent, SetterWithTheSameTextMakesItTheTextOfADetachedElemen
     text.appendText("b");
     Get(document, "#to").appendChild(text);
 
-    EXPECT_THAT(document.source(), testing::HasSubstr(">" + std::string(content) + "b</text></g>"));
+    EXPECT_THAT(view.sourceText(), testing::HasSubstr(">" + std::string(content) + "b</text></g>"));
   }
 }
 
@@ -329,6 +357,63 @@ TEST(SVGElementTextContent, SetterWithAnEmptyTextMakesADetachedElementEmpty) {
   EXPECT_THAT(group.setTextContent(""), Succeeds());
 
   EXPECT_THAT(group.isEmptyForSelector(), Eq(true));
+}
+
+// Each check looks at every stylesheet.
+TEST(SVGElementTextContent, ManyTextsNeedOnlyAFewChecksOfTheStylesheets) {
+  std::string texts;
+  for (int i = 0; i < 100; ++i) {
+    texts += "<![CDATA[a]]>b<!-- c -->";
+  }
+  const auto checksFor = [](SVGDocument& document, const auto& change) {
+    const auto& context = document.registry().ctx().get<components::SVGDocumentContext>();
+    const std::uint64_t before = context.textContentStyleChecks;
+    change();
+    return context.textContentStyleChecks - before;
+  };
+  for (const std::string_view tag : {"g", "text", "title", "style", "script"}) {
+    for (const auto& [isRemoved, hasSource] : {std::pair(false, false), std::pair(true, false),
+                                               std::pair(false, true), std::pair(true, true)}) {
+      for (const std::string_view newText : {"", "new"}) {
+        SCOPED_TRACE(testing::Message() << tag << (hasSource ? " with source" : "")
+                                        << (isRemoved ? " removed '" : " '") << newText);
+        SVGDocument document =
+            Parse("<" + std::string(tag) + " id=\"e\">" + texts + "</" + std::string(tag) + ">");
+        std::optional<source::SourceView> view;
+        if (hasSource) {
+          Expected<source::SourceView, DomError> attached = source::SourceView::Attach(document);
+          ASSERT_TRUE(attached.has_value()) << attached.error().message;
+          view.emplace(std::move(*attached));
+        }
+        SVGElement element = Get(document, "#e");
+        EXPECT_THAT(checksFor(document, [&] { std::ignore = element.cloneNode(true); }), Eq(0u));
+        if (isRemoved) {
+          element.remove();
+        }
+        EXPECT_THAT(checksFor(document, [&] { std::ignore = element.setTextContent(newText); }),
+                    testing::Le(4u));
+      }
+    }
+  }
+}
+
+// The texts around the removed element are one text in the source, but stay two nodes.
+TEST(SVGElementTextContent, InsertingManyTextsNeedsOnlyAFewChecksOfTheStylesheets) {
+  std::string texts;
+  for (int i = 0; i < 100; ++i) {
+    texts += "<![CDATA[a]]>";
+  }
+  source::SourceView view = OpenView(R"(<g id="g">x<a/>y)" + texts + "</g>");
+  SVGDocument& document = view.document();
+  SVGElement group = Get(document, "#g");
+  group.remove();
+  group.firstChild()->remove();
+  const auto& context = document.registry().ctx().get<components::SVGDocumentContext>();
+  const std::uint64_t before = context.textContentStyleChecks;
+  document.svgElement().appendChild(group);
+  EXPECT_THAT(context.textContentStyleChecks - before, testing::Le(4u));
+  EXPECT_THAT(group.textContent(), Eq("xy" + std::string(100, 'a')));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("<g id=\"g\">xy" + texts + "</g>"));
 }
 
 TEST(SVGElementTextContent, RefusedTextKeepsAnimatedValues) {
@@ -389,14 +474,15 @@ TEST(SVGElementTextContent, SetterRestoresAnimatedValuesWithoutSource) {
 TEST(SVGElementTextContent, SetterReplacesTextThatIsNotInTheSource) {
   for (const std::string_view content : {"", "a"}) {
     SCOPED_TRACE(content);
-    SVGDocument document = Parse(R"(<text id="t">)" + std::string(content) + "</text>");
+    source::SourceView view = OpenView(R"(<text id="t">)" + std::string(content) + "</text>");
+    SVGDocument& document = view.document();
     SVGTextElement text = Get(document, "#t").cast<SVGTextElement>();
     text.appendText("b");
 
     EXPECT_THAT(text.setTextContent(content), Succeeds());
 
     EXPECT_THAT(text.textContent(), Eq(content));
-    EXPECT_THAT(document.source(), Eq(Svg(R"(<text id="t">)" + std::string(content) + "</text>")));
+    EXPECT_THAT(view.sourceText(), Eq(Svg(R"(<text id="t">)" + std::string(content) + "</text>")));
   }
 }
 
@@ -411,9 +497,10 @@ TEST(SVGElementTextContent, SetterAcceptsTheStoredTextOfTheElement) {
 }
 
 TEST(SVGElementTextContent, SetterAcceptsTextOfTheSource) {
-  SVGDocument document = Parse(kMixed);
+  source::SourceView view = OpenView(kMixed);
+  SVGDocument& document = view.document();
   SVGElement text = Get(document, "#t");
-  const std::string_view source = document.source();
+  const std::string_view source = view.sourceText();
 
   EXPECT_THAT(text.setTextContent(source.substr(source.find("One"), 3)), Succeeds());
 
@@ -421,11 +508,12 @@ TEST(SVGElementTextContent, SetterAcceptsTextOfTheSource) {
 }
 
 TEST(SVGElementTextContent, SetterRemovesEveryChildOfAnyElementWithAnEmptyText) {
-  SVGDocument document = Parse(R"(<g id="g">a<rect/><!--b--><g><circle/></g></g>)");
+  source::SourceView view = OpenView(R"(<g id="g">a<rect/><!--b--><g><circle/></g></g>)");
+  SVGDocument& document = view.document();
 
   EXPECT_THAT(Get(document, "#g").setTextContent(""), Succeeds());
 
-  EXPECT_THAT(document.source(), Eq(Svg(R"(<g id="g"></g>)")));
+  EXPECT_THAT(view.sourceText(), Eq(Svg(R"(<g id="g"></g>)")));
   EXPECT_THAT(Get(document, "#g").firstChild(), Eq(std::nullopt));
   EXPECT_THAT(Get(document, "#g").isEmptyForSelector(), Eq(true));
 }
@@ -435,7 +523,8 @@ TEST(SVGElementTextContent, RefusedTextLeavesElementAndChildrenUnchanged) {
   options.maximumParsedPayloadSize = 32'768;
   const std::string source =
       std::string(kMixed) + R"(<style id="css">rect{}</style><g id="g"><rect/></g>)";
-  SVGDocument document = Parse(source, options);
+  source::SourceView view = OpenView(source, options);
+  SVGDocument& document = view.document();
 
   for (const auto& [selector, text] :
        {std::pair("#t", std::string("\x01")), std::pair("#t", std::string("\xC3")),
@@ -448,7 +537,7 @@ TEST(SVGElementTextContent, RefusedTextLeavesElementAndChildrenUnchanged) {
 
     EXPECT_THAT(element.setTextContent(text), IsDomError(DomErrorType::OperationError));
 
-    EXPECT_THAT(document.source(), Eq(Svg(source)));
+    EXPECT_THAT(view.sourceText(), Eq(Svg(source)));
     EXPECT_THAT(element.textContent(), Eq(before));
     EXPECT_THAT(element.firstChild(), Eq(childBefore));
   }
@@ -456,7 +545,8 @@ TEST(SVGElementTextContent, RefusedTextLeavesElementAndChildrenUnchanged) {
 
 TEST(SVGElementTextContent, RefusedSourceEditKeepsTheChildren) {
   const std::string source = R"(<g id="g"><rect/></g>)";
-  SVGDocument document = Parse(source);
+  source::SourceView view = OpenView(source);
+  SVGDocument& document = view.document();
   const SVGElement group = Get(document, "#g");
   const std::optional<SVGElement> child = group.firstChild();
 
@@ -466,7 +556,7 @@ TEST(SVGElementTextContent, RefusedSourceEditKeepsTheChildren) {
   EXPECT_THAT(result.diagnostic, testing::Ne(std::nullopt));
   EXPECT_THAT(child, testing::Ne(std::nullopt));
   EXPECT_THAT(group.firstChild(), Eq(child));
-  EXPECT_THAT(document.source(), Eq(Svg(source)));
+  EXPECT_THAT(view.sourceText(), Eq(Svg(source)));
 }
 
 /// A document in which the text "@" is replaced in the source, so that the element `#t` ends there
@@ -476,8 +566,8 @@ struct SplitCase {
   std::string_view replacement;
 };
 
-// The closing tag that the tree knows for `#t` belongs to `#u`, which is not in the tree. Replacing
-// everything up to that tag would remove `#u`.
+// Typing splits `#u` off `#t`. Replacing everything up to the closing tag that `#t` had before
+// would remove `#u`.
 TEST(SVGElementTextContent, SetterKeepsAnElementSplitOffInTheSource) {
   constexpr std::string_view kSplitText = R"(b</text><text id="u">c)";
   constexpr std::string_view kSplitGroup = R"(b</g><g id="u">c)";
@@ -496,31 +586,39 @@ TEST(SVGElementTextContent, SetterKeepsAnElementSplitOffInTheSource) {
        }) {
     for (const std::string_view text : {"new", ""}) {
       SCOPED_TRACE(testing::Message() << content << " " << replacement << " \"" << text << '"');
-      SVGDocument document = Parse(content);
-      const std::size_t start = document.source().find('@');
-      ASSERT_THAT(document
-                      .applySourceEdit(xml::XMLEditIntent{
-                          .range = {FileOffset::Offset(start), FileOffset::Offset(start + 1)},
-                          .replacement = replacement,
-                          .sourceVersion = document.sourceVersion(),
-                      })
-                      .applied,
-                  Eq(true));
-      ASSERT_THAT(document.querySelector("#u"), Eq(std::nullopt));
+      source::SourceView view = OpenView(content);
+      SVGDocument& document = view.document();
+      const std::size_t start = view.sourceText().find('@');
+      const source::SourceEditResult edit = view.applyEdit(source::SourceEdit{
+          .start = start,
+          .end = start + 1,
+          .replacement = std::string(replacement),
+          .expectedVersion = view.sourceVersion(),
+      });
+      ASSERT_THAT(edit.accepted, Eq(true));
+      const std::optional<SVGElement> split = document.querySelector("#u");
+      ASSERT_THAT(split, testing::Ne(std::nullopt));
+      const RcString splitText = split->textContent();
       SVGElement element = Get(document, "#t");
-      const std::string source(document.source());
-      const std::string before = element.textContent().str();
-      const std::optional<SVGElement> child = element.firstChild();
-      const std::uint64_t revision = document.handle()->revision();
+      const std::string source(view.sourceText());
+      const std::string rest = source.substr(view.nodeRange(element).value().end.offset.value());
 
-      EXPECT_THAT(document.setElementTextContent(element, text).diagnostic,
-                  testing::Ne(std::nullopt));
-      EXPECT_THAT(element.setTextContent(text), IsDomError(DomErrorType::OperationError));
+      // A `<g>` can only be emptied.
+      const bool takesText = text.empty() || element.type() == ElementType::Text;
+      if (takesText) {
+        EXPECT_THAT(element.setTextContent(text), Succeeds());
+        EXPECT_THAT(element.textContent(), Eq(text));
+      } else {
+        EXPECT_THAT(element.setTextContent(text), IsDomError(DomErrorType::OperationError));
+        EXPECT_THAT(view.sourceText(), Eq(source));
+      }
 
-      EXPECT_THAT(document.source(), Eq(source));
-      EXPECT_THAT(element.textContent(), Eq(before));
-      EXPECT_THAT(element.firstChild(), Eq(child));
-      EXPECT_THAT(document.handle()->revision(), Eq(revision));
+      EXPECT_THAT(document.querySelector("#u"), Eq(split));
+      EXPECT_THAT(split->textContent(), Eq(splitText));
+      const std::string written(view.sourceText());
+      EXPECT_THAT(written, testing::EndsWith(rest));
+      EXPECT_THAT(ParseSource(written).svgElement().textContent(),
+                  Eq(document.svgElement().textContent()));
     }
   }
 }
@@ -531,23 +629,26 @@ TEST(SVGElementTextContent, SetterReplacesContentThatLooksLikeTags) {
         R"(<?p </text> ?><a>b<tspan x="1">c</tspan ></a><!--c--> )",
         R"(<tspan><![CDATA[<]]></tspan><tspan dx=">"/>)"}) {
     SCOPED_TRACE(content);
-    SVGDocument document = Parse(R"(<text id="t">)" + std::string(content) + "</text><rect/>");
+    source::SourceView view =
+        OpenView(R"(<text id="t">)" + std::string(content) + "</text><rect/>");
+    SVGDocument& document = view.document();
 
     EXPECT_THAT(Get(document, "#t").setTextContent("new"), Succeeds());
 
-    EXPECT_THAT(document.source(), Eq(Svg(R"(<text id="t">new</text><rect/>)")));
+    EXPECT_THAT(view.sourceText(), Eq(Svg(R"(<text id="t">new</text><rect/>)")));
   }
 }
 
 TEST(SVGElementTextContent, TextOverTheSourceLimitIsRefused) {
   parser::SVGParser::Options options;
   options.maximumInputSize = Svg(kMixed).size() + 10;
-  SVGDocument document = Parse(kMixed, options);
+  source::SourceView view = OpenView(kMixed, options);
+  SVGDocument& document = view.document();
   SVGElement text = Get(document, "#t");
 
   EXPECT_THAT(text.setTextContent(std::string(200, 'a')), IsDomError(DomErrorType::OperationError));
 
-  EXPECT_THAT(document.source(), Eq(Svg(kMixed)));
+  EXPECT_THAT(view.sourceText(), Eq(Svg(kMixed)));
   EXPECT_THAT(text.textContent(), Eq("Onetwothree"));
 }
 
@@ -558,15 +659,17 @@ TEST(SVGElementTextContent, SetterWorksAtTheNodeLimit) {
   while (parser::SVGParser::ParseSVG(Svg(kMixed), warnings, options).hasError()) {
     ++options.maximumTreeNodes;
   }
-  SVGDocument document = Parse(kMixed, options);
+  source::SourceView view = OpenView(kMixed, options);
+  SVGDocument& document = view.document();
 
   EXPECT_THAT(Get(document, "#t").setTextContent("a"), Succeeds());
 
-  EXPECT_THAT(document.source(), Eq(Svg(R"(<text id="t">a</text>)")));
+  EXPECT_THAT(view.sourceText(), Eq(Svg(R"(<text id="t">a</text>)")));
 }
 
 TEST(SVGElementTextContent, RemovedChildrenCanBeInsertedAgain) {
-  SVGDocument document = Parse(kMixed);
+  source::SourceView view = OpenView(kMixed);
+  SVGDocument& document = view.document();
   SVGElement text = Get(document, "#t");
   SVGElement span = Get(document, "#s");
 
@@ -575,25 +678,26 @@ TEST(SVGElementTextContent, RemovedChildrenCanBeInsertedAgain) {
   EXPECT_THAT(span.textContent(), Eq("two"));
 
   text.appendChild(span);
-  EXPECT_THAT(document.source(), Eq(Svg(R"(<text id="t">a<tspan id="s">two</tspan></text>)")));
+  EXPECT_THAT(view.sourceText(), Eq(Svg(R"(<text id="t">a<tspan id="s">two</tspan></text>)")));
   EXPECT_THAT(text.textContent(), Eq("atwo"));
   EXPECT_THAT(document.querySelector("#s"), Optional(Eq(span)));
 }
 
 TEST(SVGElementTextContent, SetterOnADetachedElementDoesNotEditTheSource) {
-  SVGDocument document = Parse(std::string(kMixed) + R"(<g id="g"/>)");
+  source::SourceView view = OpenView(std::string(kMixed) + R"(<g id="g"/>)");
+  SVGDocument& document = view.document();
   SVGElement text = Get(document, "#t");
   text.remove();
-  const std::string source(document.source());
+  const std::string source(view.sourceText());
 
   EXPECT_THAT(text.setTextContent("a"), Succeeds());
 
-  EXPECT_THAT(document.source(), Eq(source));
+  EXPECT_THAT(view.sourceText(), Eq(source));
   EXPECT_THAT(text.textContent(), Eq("a"));
   EXPECT_THAT(text.firstChild(), Eq(std::nullopt));
 
   Get(document, "#g").appendChild(text);
-  EXPECT_THAT(document.source(), Eq(Svg(R"(<g id="g"><text id="t">a</text></g>)")));
+  EXPECT_THAT(view.sourceText(), Eq(Svg(R"(<g id="g"><text id="t">a</text></g>)")));
   EXPECT_THAT(text.textContent(), Eq("a"));
 }
 
@@ -608,24 +712,26 @@ SVGElement AppendOutsideSource(SVGDocument& document, const SVGElement& parent) 
 }
 
 TEST(SVGElementTextContent, SetterOnAnElementOutsideTheSourceDoesNotEditTheSource) {
-  SVGDocument document = Parse(R"(<g id="g"/>)");
+  source::SourceView view = OpenView(R"(<g id="g"/>)");
+  SVGDocument& document = view.document();
+  // Detached element is outside the source; mutating it does not touch sourceText().
+  SVGTextElement detached = SVGTextElement::Create(document);
+  EXPECT_THAT(detached.setTextContent("new"), Succeeds());
+  EXPECT_THAT(detached.textContent(), Eq("new"));
+  EXPECT_THAT(view.sourceText(), Eq(Svg(R"(<g id="g"/>)")));
+
+  // Attaching an XMLNode element into the observed document reflects it into sourceText() (#3429).
   SVGElement text = AppendOutsideSource(document, Get(document, "#g"));
-
-  EXPECT_THAT(text.setTextContent("new"), Succeeds());
-  EXPECT_THAT(text.textContent(), Eq("new"));
-  EXPECT_THAT(document.source(), Eq(Svg(R"(<g id="g"/>)")));
-
-  const xml::ApplySourceEditResult result = document.setElementTextContent(text, "refused");
-  EXPECT_THAT(result.applied, Eq(false));
-  EXPECT_THAT(result.diagnostic, testing::Ne(std::nullopt));
-  EXPECT_THAT(text.textContent(), Eq("new"));
-  EXPECT_THAT(document.source(), Eq(Svg(R"(<g id="g"/>)")));
+  EXPECT_THAT(text.setTextContent("updated"), Succeeds());
+  EXPECT_THAT(text.textContent(), Eq("updated"));
+  EXPECT_THAT(view.sourceText(), Eq(Svg(R"(<g id="g"><text id="added">updated</text></g>)")));
 }
 
 TEST(SVGElementTextContent, SetterRemovesChildrenThatAreNotInTheSource) {
   for (const std::string_view newText : {"", "a", "b"}) {
     SCOPED_TRACE(newText);
-    SVGDocument document = Parse(R"(<text id="t">a</text>)");
+    source::SourceView view = OpenView(R"(<text id="t">a</text>)");
+    SVGDocument& document = view.document();
     SVGElement text = Get(document, "#t");
     const SVGElement added = AppendOutsideSource(document, text);
 
@@ -634,14 +740,15 @@ TEST(SVGElementTextContent, SetterRemovesChildrenThatAreNotInTheSource) {
     EXPECT_THAT(text.textContent(), Eq(newText));
     EXPECT_THAT(text.firstChild(), Eq(std::nullopt));
     EXPECT_THAT(added.parentElement(), Eq(std::nullopt));
-    EXPECT_THAT(document.source(), Eq(Svg(R"(<text id="t">)" + std::string(newText) + "</text>")));
+    EXPECT_THAT(view.sourceText(), Eq(Svg(R"(<text id="t">)" + std::string(newText) + "</text>")));
   }
 }
 
 TEST(SVGElementTextContent, SetterWithTheOldTextRemovesNodesThatAreNotInTheSource) {
   for (const bool comment : {false, true}) {
     SCOPED_TRACE(comment ? "comment" : "text");
-    SVGDocument document = Parse(R"(<text id="t">a</text>)");
+    source::SourceView view = OpenView(R"(<text id="t">a</text>)");
+    SVGDocument& document = view.document();
     SVGElement text = Get(document, "#t");
     xml::XMLDocument xmlDocument = document.xmlDocument();
     xml::XMLNode node = xml::XMLNode::TryCast(text.entityHandle()).value();
@@ -655,7 +762,7 @@ TEST(SVGElementTextContent, SetterWithTheOldTextRemovesNodesThatAreNotInTheSourc
     EXPECT_THAT(node.firstChild()->type(), Eq(xml::XMLNode::Type::Data));
     EXPECT_THAT(node.firstChild()->value(), testing::Optional(Eq("a")));
     EXPECT_THAT(node.firstChild()->nextSibling(), Eq(std::nullopt));
-    EXPECT_THAT(document.source(), Eq(Svg(R"(<text id="t">a</text>)")));
+    EXPECT_THAT(view.sourceText(), Eq(Svg(R"(<text id="t">a</text>)")));
   }
 }
 

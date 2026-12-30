@@ -72,6 +72,27 @@ double EffectiveStrokeWidth(double authoredWidth, NonScalingStrokeMode mode,
                             const Transform2d& worldFromEntity);
 
 /**
+ * Returns the scale of a `markerUnits="strokeWidth"` marker: the painted stroke width of the shape
+ * that references it, in that shape's user units.
+ *
+ * SVG 2 section 13.7.1 makes the markers of a `vector-effect: non-scaling-stroke` shape
+ * non-scaling too, but does not say which width counts when a non-uniform scale or a skew makes the
+ * painted width differ by direction in user space. As in Chrome, the authored width is then divided
+ * by the root mean square of the lengths that the CTM maps the unit x and y vectors to.
+ *
+ * Unlike a \ref NonScalingStrokeMode::HostSpace stroke, a marker keeps the shape of the user space:
+ * the CTM still stretches, skews and turns it.
+ *
+ * @param authoredWidth The computed `stroke-width` of the shape.
+ * @param vectorEffect The computed `vector-effect` of the shape.
+ * @param worldFromEntity The CTM of the shape, as used to stroke it.
+ * @return The scale, or zero if the marker does not render because a non-scaling stroke has a CTM
+ *   that cannot be inverted.
+ */
+double MarkerStrokeWidthScale(double authoredWidth, VectorEffect vectorEffect,
+                              const Transform2d& worldFromEntity);
+
+/**
  * Returns the furthest distance a stroke of \p strokeWidth can reach from its centerline.
  *
  * Half the stroke width, except at the two places a stroke reaches past that:

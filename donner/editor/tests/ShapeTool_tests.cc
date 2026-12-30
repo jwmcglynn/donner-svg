@@ -16,6 +16,9 @@
 #include "donner/base/Transform.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/editor/EditorApp.h"
+#include "donner/editor/SourceEditIntent.h"
+#include "donner/editor/SourceSync.h"
+#include "donner/editor/UndoTimeline.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -49,7 +52,7 @@ class ShapeToolTest : public ::testing::Test {
 protected:
   void SetUp() override { ASSERT_TRUE(app.loadFromString(kEmptySvg)); }
 
-  std::string source() { return std::string(app.document().document().source()); }
+  std::string source() { return std::string(app.document().sourceText()); }
 
   /// Press at `from`, drag to `to` in a few steps and release, all with `modifiers`.
   void Drag(ShapeTool& tool, const Vector2d& from, const Vector2d& to,
@@ -371,7 +374,14 @@ TEST_F(ShapeToolTest, ShapeRemovedMidDragIsNotReinserted) {
 
   EXPECT_THAT(shapes(), IsEmpty());
   EXPECT_FALSE(ellipse.hasActiveDrag());
-  EXPECT_EQ(app.undoTimeline().entryCount(), 1u) << "only the removal is undoable";
+  EXPECT_EQ(app.undoTimeline().entryCount(), 2u) << "one for the drawing, one for the removal";
+
+  app.undo();
+  app.flushFrame();
+  EXPECT_THAT(shapes(), ElementsAre("ellipse cx=25 cy=20 rx=15 ry=10"));
+  app.undo();
+  app.flushFrame();
+  EXPECT_THAT(shapes(), IsEmpty());
 }
 
 // After the document is replaced the tool does not take an element of the new document for its
@@ -396,36 +406,41 @@ TEST_F(ShapeToolTest, DocumentReplacementEndsTheLivePreview) {
   EXPECT_FALSE(rectangle.hasActiveDrag());
 }
 
-// A reparse that changes the drawn shape (here a source edit of its width) ends the drag: the shape
+// A source edit that puts another element in the place of the drawn one ends the drag: the shape
 // stays as the document now has it, with the undo step for the whole drag.
-TEST_F(ShapeToolTest, ReparseThatChangesTheShapeKeepsItWithItsUndoStep) {
+TEST_F(ShapeToolTest, SourceEditThatReplacesTheShapeKeepsItWithItsUndoStep) {
   const std::string before = source();
   rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
   rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
   ASSERT_TRUE(app.flushFrame());
-  std::string edited = source();
-  ASSERT_THAT(edited, HasSubstr(R"(width="30")"));
-  const std::size_t width = edited.find(R"(width="30")");
-  edited.replace(width, 10, R"(width="31")");
-  app.applyMutation(EditorCommand::ReplaceDocumentCommand(edited, /*preserveUndoOnReparse=*/true));
-  ASSERT_TRUE(app.flushFrame());
+  ASSERT_THAT(shapes(), ElementsAre("rect x=10 y=10 width=30 height=30"));
+  // The writer sorts the attributes of a new element by name, so find the tag without them.
+  const std::string drawn = source();
+  const std::size_t start = drawn.find("<rect ");
+  ASSERT_NE(start, std::string::npos) << drawn;
+  const std::size_t end = drawn.find("/>", start);
+  ASSERT_NE(end, std::string::npos) << drawn;
+  const SourceEditIntent edit{.offset = start,
+                              .removedLength = end - start,
+                              .replacement = R"(<ellipse cx="25" cy="25" rx="15" ry="16")"};
+  ASSERT_THAT(CommitStructuredSourceEdit(app, edit, app.document().sourceVersion()),
+              testing::Ne(std::nullopt));
 
   rectangle.onMouseDrag(app, Vector2d(60, 60), Modifiers());
   rectangle.onMouseUp(app, Vector2d(60, 60));
   app.flushFrame();
 
   EXPECT_FALSE(rectangle.hasActiveDrag());
-  EXPECT_THAT(shapes(), ElementsAre("rect x=10 y=10 width=31 height=30"));
+  EXPECT_THAT(shapes(), ElementsAre("ellipse cx=25 cy=25 rx=15 ry=16"));
   ASSERT_EQ(app.undoTimeline().entryCount(), 1u);
   app.undo();
   app.flushFrame();
   EXPECT_EQ(source(), before);
 }
 
-// After a document replacement removes the drawn shape, a pre-existing shape with the same
-// geometry that moves into its place is never taken for it: the rest of the drag and Escape leave
-// it alone.
-TEST_F(ShapeToolTest, ReplacementNeverAdoptsAnIdenticalExistingShape) {
+// After an edit removes the drawn shape, a pre-existing shape with the same geometry that moves
+// into its place is never taken for it: the rest of the drag and Escape leave it alone.
+TEST_F(ShapeToolTest, RemovalNeverAdoptsAnIdenticalExistingShape) {
   ASSERT_TRUE(
       app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
       <rect id="a" x="0" y="0" width="5" height="5"/>
@@ -441,10 +456,11 @@ TEST_F(ShapeToolTest, ReplacementNeverAdoptsAnIdenticalExistingShape) {
                           "rect x=10 y=10 width=30 height=30"))
       << "the drawn rect sits between #a and #b";
 
-  // A replacement the tool did not make (as an unfinished undo would) takes the drawn rect out,
-  // so #b moves into its place in the tree.
-  app.applyMutation(EditorCommand::ReplaceDocumentCommand(before, /*preserveUndoOnReparse=*/true));
+  // An undo the tool did not make takes the drawn rect out, so #b moves into its place in the tree.
+  const UndoStep drawing{.changes = app.document().lastFlushResult().undoChanges};
+  app.applyMutation(EditorCommand::ApplyUndoStepCommand(drawing.reversed()));
   ASSERT_TRUE(app.flushFrame());
+  ASSERT_EQ(source(), before);
   rectangle.onMouseDrag(app, Vector2d(60, 60), Modifiers());
   app.flushFrame();
   EXPECT_EQ(rectangle.onKeyDown(app, ToolKey::Escape), ToolKeyResult::Ignored);

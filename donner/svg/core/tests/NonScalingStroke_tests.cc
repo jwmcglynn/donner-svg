@@ -93,6 +93,49 @@ TEST(NonScalingStroke, EffectiveWidthFallsBackOnADegenerateTransform) {
       EffectiveStrokeWidth(10.0, NonScalingStrokeMode::ScaledLocal, WithComponent(0, kNaN)), 10.0);
 }
 
+TEST(NonScalingStroke, MarkerScaleIsTheAuthoredWidthWithoutTheVectorEffect) {
+  EXPECT_DOUBLE_EQ(MarkerStrokeWidthScale(4.0, VectorEffect::None, Transform2d::Scale(4.0)), 4.0);
+  EXPECT_DOUBLE_EQ(MarkerStrokeWidthScale(4.0, VectorEffect::None, Transform2d::Scale(0.0)), 4.0);
+  EXPECT_DOUBLE_EQ(
+      MarkerStrokeWidthScale(4.0, VectorEffect::NonScalingSize, Transform2d::Scale(4.0)), 4.0);
+}
+
+TEST(NonScalingStroke, MarkerScaleUndoesASimilarity) {
+  const auto scaleUnder = [](const Transform2d& worldFromEntity) {
+    return MarkerStrokeWidthScale(4.0, VectorEffect::NonScalingStroke, worldFromEntity);
+  };
+  EXPECT_DOUBLE_EQ(scaleUnder(Transform2d()), 4.0);
+  EXPECT_DOUBLE_EQ(scaleUnder(Transform2d::Scale(4.0)), 1.0);
+  EXPECT_DOUBLE_EQ(scaleUnder(Transform2d::Scale(0.25)), 16.0);
+  EXPECT_DOUBLE_EQ(scaleUnder(Transform2d::Scale({-4.0, 4.0})), 1.0);
+  EXPECT_DOUBLE_EQ(scaleUnder(Transform2d::Translate({5.0, 9.0})), 4.0);
+  EXPECT_NEAR(scaleUnder(Transform2d::Scale(4.0) * Transform2d::Rotate(0.7)), 1.0, 1e-12);
+}
+
+// The root mean square of the two axis scales, which is not the geometric mean that a stroke in
+// local space uses.
+TEST(NonScalingStroke, MarkerScaleAveragesTheAxesOfOtherTransforms) {
+  EXPECT_DOUBLE_EQ(
+      MarkerStrokeWidthScale(10.0, VectorEffect::NonScalingStroke, Transform2d::Scale({7.0, 1.0})),
+      2.0);
+
+  // The unit vectors map to (1, 0) and (0.6, 0.8), which both have the length 1.
+  Transform2d skewed;
+  skewed.data[2] = 0.6;
+  skewed.data[3] = 0.8;
+  EXPECT_DOUBLE_EQ(MarkerStrokeWidthScale(10.0, VectorEffect::NonScalingStroke, skewed), 10.0);
+}
+
+TEST(NonScalingStroke, MarkerScaleIsZeroUnderATransformWithoutInverse) {
+  for (const Transform2d& worldFromEntity :
+       {Transform2d::Scale(0.0), Transform2d::Scale({4.0, 0.0}), WithComponent(0, kNaN),
+        WithComponent(0, kInfinity)}) {
+    EXPECT_DOUBLE_EQ(MarkerStrokeWidthScale(10.0, VectorEffect::NonScalingStroke, worldFromEntity),
+                     0.0)
+        << worldFromEntity;
+  }
+}
+
 TEST(NonScalingStroke, CullHalfExtentCoversTheMiterTip) {
   EXPECT_DOUBLE_EQ(StrokeCullHalfExtent(20.0, StrokeLinecap::Butt, StrokeLinejoin::Round, 4.0),
                    10.0);

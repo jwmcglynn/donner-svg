@@ -26,9 +26,9 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLQualifiedName.h"
-#include "donner/base/xml/XMLSourceStore.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
@@ -48,7 +48,7 @@
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/RootSizeResolution.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
@@ -129,11 +129,11 @@ double ComputedRootFontSize(const Registry& registry, Entity entity,
   return FontMetrics().rootFontSize;
 }
 
-/// Whether \p stylesheet has author rules that map to the document source, applied or not.
-bool IsSourceMappedAuthorStylesheet(const Registry& registry, Entity entity,
-                                    const StylesheetComponent& stylesheet) {
+/// Whether \p stylesheet is a `<style>` element with CSS, applied or not.
+bool IsStyleElementWithCss(const Registry& registry, Entity entity,
+                           const StylesheetComponent& stylesheet) {
   return HasSvgNamespace(registry, entity) && stylesheet.isCssType() &&
-         !stylesheet.isUserAgentStylesheet && !stylesheet.sourceMap.empty();
+         !stylesheet.isUserAgentStylesheet;
 }
 
 css::Specificity CascadeSpecificity(css::Specificity specificity, bool userAgent) {
@@ -291,14 +291,10 @@ MatchedOpacityInput StopOpacityInput(const Registry& registry, Entity dataEntity
 }
 
 MatchedOpacityInput FloodOpacityInput(const Registry& registry, Entity dataEntity) {
-  static const FEFloodComponent defaults;
-  if (const auto* flood = registry.try_get<FEFloodComponent>(dataEntity)) {
-    return OpacityInput(flood->floodOpacity);
-  }
-  if (const auto* shadow = registry.try_get<FEDropShadowComponent>(dataEntity)) {
-    return OpacityInput(shadow->floodOpacity);
-  }
-  return OpacityInput(defaults.floodOpacity);
+  static const Property<double> initial{"flood-opacity",
+                                        []() -> std::optional<double> { return 1.0; }};
+  const Property<double>* floodOpacity = FilterFloodOpacity(registry, dataEntity);
+  return OpacityInput(floodOpacity ? *floodOpacity : initial);
 }
 
 std::array<const css::Declaration*, 2> ResourceOpacityDeclarations(
@@ -1917,6 +1913,8 @@ struct StyleSystem::RuleTrace {
            canonicalContextMatches(parent, *hit);
   }
 
+  /// Whether the local parse can wait until after the late cache probe. A complete trace without
+  /// diagnostics has already parsed these inputs without a warning, so the delay reorders none.
   static bool mayDeferMaterialization(const RuleTrace* trace, const MatchedCacheState& state) {
     return trace && trace->replayed && !trace->diagnostics && !state.parentReady &&
            state.initiallyCacheable;
@@ -2369,8 +2367,8 @@ private:
 
   static bool defaultStyleInputs(const Registry& registry, Entity entity,
                                  const StyleComponent* local) {
-    return (!local || local->hasEmptyDeclarations()) &&
-           !registry.any_of<StopComponent, FEFloodComponent, FEDropShadowComponent>(entity);
+    return (!local || local->hasEmptyDeclarations()) && !registry.all_of<StopComponent>(entity) &&
+           !FilterFloodOpacity(registry, entity);
   }
 
   static bool sameParentStyle(const Registry& registry, Entity parentEntity,
@@ -2691,13 +2689,13 @@ StyleSystem::PreparedBatch::PreparedBatch(Registry& registry, std::span<const En
       donner::components::TreeComponent, donner::components::AttributesComponent,
       ElementTypeComponent, IdComponent, ClassComponent, StyleComponent, StylesheetComponent,
       ShadowEntityComponent, ShadowTreeRootComponent, xml::components::XMLNodeTypeComponent,
-      xml::components::XMLValueComponent, StopComponent, FEFloodComponent, FEDropShadowComponent,
-      FEDiffuseLightingComponent, FESpecularLightingComponent, DoNotInheritFillOrStrokeTag,
+      xml::components::XMLValueComponent, StopComponent, DoNotInheritFillOrStrokeTag,
       DescriptiveTextComponent, TextComponent, SelectorRejectedTextTag, ComputedStyleComponent,
       AnimatedValuesComponent, AnimateValueComponent, SVGDocumentContext, AnimationStyleContext,
       DisableMatchedPropertiesCacheForTesting, UnindexedCascadeForTesting, ExternalUseStyleContext,
       StyleResourceBudget, StyleCascadeMetrics, MatchedPropertiesCache, CascadeAncestorFilters,
       UnfilteredCascadeForTesting>();
+  WarmFilterStyleTypes();
   auto& traces = impl_->traces;
   traces.preparedIndex = preparedIndex;
   if (preparedIndex) {
@@ -3347,7 +3345,7 @@ bool IsVerticalWritingMode(const PropertyRegistry* properties) {
     return false;
   }
   const WritingMode wm = properties->writingMode.get().value();
-  return wm == WritingMode::VerticalRl || wm == WritingMode::VerticalLr;
+  return isVertical(wm);
 }
 
 Entity WalkStyleAncestorHops(const Registry& registry, Entity start, uint16_t hops) {
@@ -4952,7 +4950,7 @@ struct StylesheetSourceIndexEntry {
 };
 
 struct StylesheetSourceIndexCache {
-  std::weak_ptr<xml::XMLSourceStore> source;
+  const void* observer = nullptr;
   std::uint64_t sourceVersion = 0;
   std::unordered_map<Entity, StylesheetSourceIndexEntry> entries;
   std::size_t retainedBytes = 0;
@@ -4969,9 +4967,9 @@ struct StylesheetSourceIndexCache {
     }
   }
 
-  void reset(const std::shared_ptr<xml::XMLSourceStore>& newSource, std::uint64_t newSourceVersion,
+  void reset(const void* newObserver, std::uint64_t newSourceVersion,
              std::size_t newMaximumRetainedBytes) {
-    source = newSource;
+    observer = newObserver;
     sourceVersion = newSourceVersion;
     entries.clear();
     retainedBytes = 0;
@@ -5059,24 +5057,17 @@ StylesheetSourceIndexCache& SourceIndexCache() {
   return cache;
 }
 
-const xml::XMLDecodedTextSourceMap* MapForStylesheet(Registry& registry, Entity entity,
-                                                     const StylesheetComponent& sheet,
-                                                     StylesheetSourceMapMode mode) {
-  const auto* document = registry.ctx().find<xml::components::XMLDocumentContext>();
-  if (!document || !document->sourceStoreHolder->store) {
-    return nullptr;
-  }
-  const auto& source = document->sourceStoreHolder->store;
+const xml::XMLDecodedTextSourceMap* MapForStylesheetWithObserver(
+    Registry& registry, Entity entity, const StylesheetComponent& sheet,
+    StylesheetSourceMapMode mode, const donner::components::TreeObserver& observer) {
   auto& cache = SourceIndexCache();
-  const auto version = source->sourceVersion();
-  const std::size_t maximumRetainedBytes = std::min(kMaximumStylesheetSourceIndexRetainedBytes,
-                                                    source->resourceLimits().maximumSourceSize);
-  if (cache.source.lock() != source || cache.sourceVersion != version) {
-    cache.reset(source, version, maximumRetainedBytes);
-  } else if (cache.maximumRetainedBytes != maximumRetainedBytes) {
-    cache.reset(source, version, maximumRetainedBytes);
+  const auto version = observer.sourceVersion();
+  const std::size_t maximumRetainedBytes =
+      std::min(kMaximumStylesheetSourceIndexRetainedBytes, observer.maximumSourceSize());
+  if (cache.observer != &observer || cache.sourceVersion != version ||
+      cache.maximumRetainedBytes != maximumRetainedBytes) {
+    cache.reset(&observer, version, maximumRetainedBytes);
   }
-
   const auto build = [&]() {
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
     return node ? node->decodedTextSourceMap(sheet.text) : std::nullopt;
@@ -5084,10 +5075,16 @@ const xml::XMLDecodedTextSourceMap* MapForStylesheet(Registry& registry, Entity 
   return cache.get(entity, sheet.contentRevision(), mode, build);
 }
 
-bool HasCurrentSourceProjection(const Registry& registry) {
-  const auto* document = registry.ctx().find<xml::components::XMLDocumentContext>();
-  return document && document->sourceStoreHolder->store &&
-         !document->sourceRequiresDocumentReparse && document->unreparsedSpans.empty();
+const xml::XMLDecodedTextSourceMap* MapForStylesheet(Registry& registry, Entity entity,
+                                                     const StylesheetComponent& sheet,
+                                                     StylesheetSourceMapMode mode) {
+  const auto* treeCtx = registry.ctx().find<donner::components::TreeMutationContext>();
+  const std::shared_ptr<donner::components::TreeObserver> observer =
+      treeCtx != nullptr ? treeCtx->currentObserver() : nullptr;
+  if (observer == nullptr) {
+    return nullptr;
+  }
+  return MapForStylesheetWithObserver(registry, entity, sheet, mode, *observer);
 }
 
 std::optional<SourceRange> MapEmbeddedStylesheetRange(Registry& registry, Entity stylesheetEntity,
@@ -5102,8 +5099,10 @@ std::optional<SourceRange> MapEmbeddedStylesheetRange(Registry& registry, Entity
   if (!start || !end || *end < *start || *end > sheet->text.size()) {
     return std::nullopt;
   }
-  const auto* mapping = MapForStylesheet(registry, stylesheetEntity, *sheet, mode);
-  return mapping ? mapping->mapRange(cssRange) : std::nullopt;
+  if (const auto* mapping = MapForStylesheet(registry, stylesheetEntity, *sheet, mode)) {
+    return mapping->mapRange(cssRange);
+  }
+  return FindStylesheetPositions(registry, stylesheetEntity, *sheet).mapToDocumentSource(cssRange);
 }
 
 std::optional<SourceRange> MapCustomPropertyWinner(Registry& registry,
@@ -5163,7 +5162,7 @@ bool BuildCustomPropertyQueryEntries(std::span<const std::string_view> names,
 CustomPropertyQueryStatus PrepareCustomPropertyQueryEntries(
     EntityHandle handle, std::span<CustomPropertyQueryEntry> entries,
     CustomPropertyProvenanceWork& work) {
-  if (!handle || !HasCurrentSourceProjection(*handle.registry())) {
+  if (!handle) {
     return CustomPropertyQueryStatus::Unavailable;
   }
   Registry& registry = *handle.registry();
@@ -5346,7 +5345,7 @@ std::uint64_t StyleSystem::InlineStyleSourceMapProbesForTesting() {
 
 std::optional<SourceRange> StyleSystem::mapStylesheetSourceRange(
     Registry& registry, Entity stylesheetEntity, const SourceRange& cssRange) const {
-  if (!HasCurrentSourceProjection(registry) || !registry.valid(stylesheetEntity)) {
+  if (!registry.valid(stylesheetEntity)) {
     return std::nullopt;
   }
   return MapEmbeddedStylesheetRange(registry, stylesheetEntity, cssRange,
@@ -5355,7 +5354,7 @@ std::optional<SourceRange> StyleSystem::mapStylesheetSourceRange(
 
 std::optional<bool> StyleSystem::preparedCustomPropertyHasValue(EntityHandle handle,
                                                                 std::string_view name) {
-  if (!handle || !HasCurrentSourceProjection(*handle.registry())) {
+  if (!handle) {
     return std::nullopt;
   }
   const auto* budget = handle.registry()->ctx().find<StyleResourceBudget>();
@@ -5417,12 +5416,13 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
     Registry& registry, std::size_t documentSourceOffset) const {
   for (auto view = registry.view<StylesheetComponent>(); auto stylesheetEntity : view) {
     const auto& stylesheet = view.get<StylesheetComponent>(stylesheetEntity);
-    if (!IsSourceMappedAuthorStylesheet(registry, stylesheetEntity, stylesheet)) {
+    if (!IsStyleElementWithCss(registry, stylesheetEntity, stylesheet)) {
       continue;
     }
 
-    std::optional<std::size_t> localOffset =
-        stylesheet.sourceMap.mapToLocalCssOffset(documentSourceOffset);
+    const StylesheetSourceMap positions =
+        FindStylesheetPositions(registry, stylesheetEntity, stylesheet);
+    std::optional<std::size_t> localOffset = positions.mapToLocalCssOffset(documentSourceOffset);
     if (!localOffset.has_value()) {
       continue;
     }
@@ -5435,9 +5435,9 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
       }
 
       std::optional<SourceRange> ruleSourceRange =
-          stylesheet.sourceMap.mapToDocumentSource(rule.ruleSourceRange);
+          positions.mapToDocumentSource(rule.ruleSourceRange);
       std::optional<SourceRange> selectorSourceRange =
-          stylesheet.sourceMap.mapToDocumentSource(rule.selectorSourceRange);
+          positions.mapToDocumentSource(rule.selectorSourceRange);
       if (!ruleSourceRange.has_value() || !selectorSourceRange.has_value()) {
         continue;
       }
@@ -5456,8 +5456,8 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
         }
 
         result.selectorEntryIndex = selectorEntryIndex;
-        if (std::optional<SourceRange> entrySourceRange = stylesheet.sourceMap.mapToDocumentSource(
-                rule.selectorEntrySourceRanges[selectorEntryIndex])) {
+        if (std::optional<SourceRange> entrySourceRange =
+                positions.mapToDocumentSource(rule.selectorEntrySourceRanges[selectorEntryIndex])) {
           result.selectorSourceRange = *entrySourceRange;
         }
         break;

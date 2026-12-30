@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -10,14 +9,13 @@
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/ElementAttributeApply.h"
+#include "donner/svg/FilterElements.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
-#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
@@ -74,8 +72,8 @@ bool IsLineCoordinate(const SVGElement& element, const XMLQualifiedNameRef& name
 
 bool IsHrefAttribute(const SVGElement& element, const XMLQualifiedNameRef& name) {
   return name == XMLQualifiedNameRef("href") ||
-         xml::components::IsXLinkAttribute(*element.entityHandle().registry(),
-                                           element.entityHandle().entity(), name, "href");
+         xml::components::IsXLinkAttribute(*element.unsafeEntityHandle().registry(),
+                                           element.unsafeEntityHandle().entity(), name, "href");
 }
 
 bool IsSeparatedViewBoxElementType(ElementType type) {
@@ -113,7 +111,7 @@ bool IsSeparatedViewportOrGeometryAttribute(ElementType type, EntityHandle handl
   }
   return IsSeparatedBoxLengthName(name) &&
          handle.any_of<components::SizedElementComponent, components::PatternComponent,
-                       components::MaskComponent, components::FilterComponent>();
+                       components::MaskComponent>();
 }
 
 bool IsSeparatedGradientOrPaintAttribute(EntityHandle handle, std::string_view name) {
@@ -138,63 +136,6 @@ bool IsSeparatedContainerOrMarkerAttribute(EntityHandle handle, std::string_view
          HasNamedParameter<components::MarkerComponent>(handle, name, kMarker);
 }
 
-bool IsSeparatedColorFilterParameter(EntityHandle handle, std::string_view name) {
-  constexpr std::array<std::string_view, 1> kBlend{"mode"};
-  constexpr std::array<std::string_view, 5> kComposite{"operator", "k1", "k2", "k3", "k4"};
-  constexpr std::array<std::string_view, 2> kColorMatrix{"type", "values"};
-  constexpr std::array<std::string_view, 7> kFunc{"type",      "tableValues", "slope", "intercept",
-                                                  "amplitude", "exponent",    "offset"};
-  constexpr std::array<std::string_view, 1> kMergeNode{"in"};
-  return HasNamedParameter<components::FEBlendComponent>(handle, name, kBlend) ||
-         HasNamedParameter<components::FECompositeComponent>(handle, name, kComposite) ||
-         HasNamedParameter<components::FEColorMatrixComponent>(handle, name, kColorMatrix) ||
-         HasNamedParameter<components::FEFuncComponent>(handle, name, kFunc) ||
-         HasNamedParameter<components::FEMergeNodeComponent>(handle, name, kMergeNode);
-}
-
-bool IsSeparatedSamplingFilterParameter(EntityHandle handle, std::string_view name) {
-  constexpr std::array<std::string_view, 2> kBlur{"stdDeviation", "edgeMode"};
-  constexpr std::array<std::string_view, 2> kOffset{"dx", "dy"};
-  constexpr std::array<std::string_view, 8> kConvolve{"order",    "kernelMatrix", "divisor",
-                                                      "bias",     "targetX",      "targetY",
-                                                      "edgeMode", "preserveAlpha"};
-  constexpr std::array<std::string_view, 3> kDisplace{"scale", "xChannelSelector",
-                                                      "yChannelSelector"};
-  constexpr std::array<std::string_view, 3> kDropShadow{"dx", "dy", "stdDeviation"};
-  constexpr std::array<std::string_view, 2> kMorph{"operator", "radius"};
-  constexpr std::array<std::string_view, 5> kTurb{"type", "baseFrequency", "numOctaves", "seed",
-                                                  "stitchTiles"};
-  return HasNamedParameter<components::FEGaussianBlurComponent>(handle, name, kBlur) ||
-         HasNamedParameter<components::FEOffsetComponent>(handle, name, kOffset) ||
-         HasNamedParameter<components::FEConvolveMatrixComponent>(handle, name, kConvolve) ||
-         HasNamedParameter<components::FEDisplacementMapComponent>(handle, name, kDisplace) ||
-         HasNamedParameter<components::FEDropShadowComponent>(handle, name, kDropShadow) ||
-         HasNamedParameter<components::FEMorphologyComponent>(handle, name, kMorph) ||
-         HasNamedParameter<components::FETurbulenceComponent>(handle, name, kTurb);
-}
-
-bool IsSeparatedLightingFilterParameter(EntityHandle handle, std::string_view name) {
-  constexpr std::array<std::string_view, 2> kDiffuse{"surfaceScale", "diffuseConstant"};
-  constexpr std::array<std::string_view, 3> kSpecular{"surfaceScale", "specularConstant",
-                                                      "specularExponent"};
-  constexpr std::array<std::string_view, 10> kLight{
-      "azimuth",          "elevation",        "x", "y", "z", "pointsAtX", "pointsAtY", "pointsAtZ",
-      "specularExponent", "limitingConeAngle"};
-  return HasNamedParameter<components::FEDiffuseLightingComponent>(handle, name, kDiffuse) ||
-         HasNamedParameter<components::FESpecularLightingComponent>(handle, name, kSpecular) ||
-         HasNamedParameter<components::LightSourceComponent>(handle, name, kLight);
-}
-
-bool IsSeparatedFilterAttribute(EntityHandle handle, std::string_view name) {
-  constexpr std::array<std::string_view, 2> kFilter{"filterUnits", "primitiveUnits"};
-  constexpr std::array<std::string_view, 3> kPrim{"result", "in", "in2"};
-  return HasNamedParameter<components::FilterComponent>(handle, name, kFilter) ||
-         HasNamedParameter<components::FilterPrimitiveComponent>(handle, name, kPrim) ||
-         IsSeparatedColorFilterParameter(handle, name) ||
-         IsSeparatedSamplingFilterParameter(handle, name) ||
-         IsSeparatedLightingFilterParameter(handle, name);
-}
-
 bool IsSeparatedTextAttribute(EntityHandle handle, std::string_view name) {
   constexpr std::array<std::string_view, 2> kText{"textLength", "lengthAdjust"};
   constexpr std::array<std::string_view, 5> kTextPos{"x", "y", "dx", "dy", "rotate"};
@@ -208,11 +149,11 @@ bool UsesSeparatedAnimationGeometry(const SVGElement& element, const XMLQualifie
   if (!name.namespacePrefix.empty()) {
     return false;
   }
-  const EntityHandle handle = element.entityHandle();
+  const EntityHandle handle = element.unsafeEntityHandle();
   return IsSeparatedViewportOrGeometryAttribute(element.type(), handle, name.name) ||
          IsSeparatedGradientOrPaintAttribute(handle, name.name) ||
          IsSeparatedContainerOrMarkerAttribute(handle, name.name) ||
-         IsSeparatedFilterAttribute(handle, name.name) ||
+         details::IsSeparatedFilterAttribute(handle, name.name) ||
          IsSeparatedTextAttribute(handle, name.name);
 }
 
@@ -231,13 +172,13 @@ bool HasTypedStateToReapply(const SVGElement& element, const XMLQualifiedNameRef
       IsTextPathGeometryAttribute(element, name)) {
     return true;
   }
-  const auto* animated = element.entityHandle().try_get<components::AnimatedValuesComponent>();
+  const auto* animated =
+      element.unsafeEntityHandle().try_get<components::AnimatedValuesComponent>();
   return animated == nullptr || !animated->overrides.contains(name.toString());
 }
 
 void DropComputedFilterGraph(Registry& registry, const SVGElement& /*element*/) {
-  registry.clear<components::ComputedFilterComponent>();
-  registry.clear<components::FilterPrimitiveLimitExceededComponent>();
+  components::ClearComputedFilters(registry);
   components::RenderingContext(registry).invalidateRenderTree();
 }
 
@@ -248,9 +189,10 @@ void ReapplyRemainingLink(AttributeParseContext& context, SVGElement& element,
   std::optional<xml::XMLQualifiedName> xlinkName;
   std::optional<RcString> xlinkValue;
   if (const auto* attributes =
-          element.entityHandle().try_get<donner::components::AttributesComponent>()) {
-    xlinkName = xml::components::FindXLinkAttributeName(
-        *element.entityHandle().registry(), element.entityHandle().entity(), *attributes, "href");
+          element.unsafeEntityHandle().try_get<donner::components::AttributesComponent>()) {
+    xlinkName = xml::components::FindXLinkAttributeName(*element.unsafeEntityHandle().registry(),
+                                                        element.unsafeEntityHandle().entity(),
+                                                        *attributes, "href");
     if (xlinkName) {
       xlinkValue = attributes->getAttribute(*xlinkName);
     }
@@ -364,7 +306,7 @@ void InvalidateShapeOrGeometry(EntityHandle handle, ElementType type,
   auto& dirty = handle.get_or_emplace<components::DirtyFlagsComponent>();
   dirty.mark(components::DirtyFlagsComponent::Shape |
              components::DirtyFlagsComponent::RenderInstance);
-  // Editing pathLength must mark style dirty so dependent <textPath> layout refreshes (#3679).
+  // INVARIANT: `pathLength` also changes the layout of each `<textPath>` on this path (#3679).
   if (name == XMLQualifiedNameRef("pathLength")) {
     dirty.mark(components::DirtyFlagsComponent::Style | components::DirtyFlagsComponent::Paint);
     components::StyleSystem().invalidateComputed(handle);
@@ -409,8 +351,8 @@ void InvalidateEditedElement(EntityHandle handle, ElementType type,
 void ClearRemovedAndReapplyLink(AttributeParseContext& context, SVGElement& element,
                                 const XMLQualifiedNameRef& name, bool removed) {
   if (removed) {
-    ClearRemovedPaintServerAttribute(element.entityHandle(), name);
-    ClearRemovedViewAttribute(element.entityHandle(), name);
+    ClearRemovedPaintServerAttribute(element.unsafeEntityHandle(), name);
+    ClearRemovedViewAttribute(element.unsafeEntityHandle(), name);
   }
   if (IsHrefAttribute(element, name)) {
     ReapplyRemainingLink(context, element, name);
@@ -425,7 +367,7 @@ std::optional<ParseDiagnostic> ApplyEditedTypedAttribute(const SVGElement& eleme
     return std::nullopt;
   }
 
-  const EntityHandle handle = element.entityHandle();
+  const EntityHandle handle = element.unsafeEntityHandle();
   const ElementType type = element.type();
   const std::optional<RcString> editedValue = element.getAttribute(name);
   if (IsRemovedUseSizeAttribute(element, name, editedValue)) {
@@ -462,76 +404,6 @@ std::optional<ParseDiagnostic> ApplyEditedTypedAttribute(const SVGElement& eleme
   }
   return EditDiagnostic(warnings, editedValue, std::move(diagnostic), warningsBefore,
                         editedWarningsEnd);
-}
-
-namespace {
-
-bool IsHrefDataUrl(EntityHandle handle, const xml::XMLQualifiedNameRef& name,
-                   std::string_view value) {
-  if (name.name != "href") {
-    return false;
-  }
-  if (!name.namespacePrefix.empty() &&
-      !xml::components::IsXLinkAttribute(*handle.registry(), handle.entity(), name, "href")) {
-    return false;
-  }
-  return components::ParsedPayloadResourceBudget::isDataUrlValue(value);
-}
-
-bool AddPayloadBytes(std::size_t& sourceBytes, std::size_t& opaqueDataBytes,
-                     std::size_t& attributeCount, EntityHandle handle,
-                     const xml::XMLQualifiedNameRef& name, std::string_view value) {
-  if (name.namespacePrefix.size() > std::numeric_limits<std::size_t>::max() - sourceBytes) {
-    return false;
-  }
-  sourceBytes += name.namespacePrefix.size();
-  if (name.name.size() > std::numeric_limits<std::size_t>::max() - sourceBytes) {
-    return false;
-  }
-  sourceBytes += name.name.size();
-  std::size_t& target = IsHrefDataUrl(handle, name, value) ? opaqueDataBytes : sourceBytes;
-  if (value.size() > std::numeric_limits<std::size_t>::max() - target) {
-    return false;
-  }
-  target += value.size();
-  ++attributeCount;
-  return true;
-}
-
-}  // namespace
-
-std::optional<std::size_t> ProspectiveAttributePayloadBytes(
-    const SVGElement& element, const xml::XMLQualifiedNameRef& editedName,
-    std::optional<std::string_view> newValue) {
-  const EntityHandle handle = element.entityHandle();
-  std::size_t sourceBytes = 0;
-  std::size_t opaqueDataBytes = 0;
-  std::size_t attributeCount = 0;
-  bool sawEdited = false;
-  for (const xml::XMLQualifiedNameRef& attr : element.attributes()) {
-    std::optional<RcString> existingValue;
-    std::optional<std::string_view> effectiveValue = newValue;
-    if (attr == editedName) {
-      sawEdited = true;
-    } else {
-      existingValue = element.getAttribute(attr);
-      if (!existingValue.has_value()) {
-        return std::nullopt;
-      }
-      effectiveValue = *existingValue;
-    }
-    if (effectiveValue.has_value() && !AddPayloadBytes(sourceBytes, opaqueDataBytes, attributeCount,
-                                                       handle, attr, *effectiveValue)) {
-      return std::nullopt;
-    }
-  }
-  if (!sawEdited && newValue.has_value() &&
-      !AddPayloadBytes(sourceBytes, opaqueDataBytes, attributeCount, handle, editedName,
-                       *newValue)) {
-    return std::nullopt;
-  }
-  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(
-      sourceBytes, opaqueDataBytes, attributeCount);
 }
 
 }  // namespace donner::svg

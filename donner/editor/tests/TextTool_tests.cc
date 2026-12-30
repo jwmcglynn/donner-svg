@@ -495,8 +495,7 @@ TEST_F(TextToolTest, SelectedFormattingSurvivesTypingAndReopening) {
   ASSERT_EQ(tspanCount(), 3);
   EXPECT_THAT(attr(*text().firstChild()->nextSibling(), "font-weight"), Eq("bold"));
   ASSERT_TRUE(tool.commit(app));
-  EXPECT_THAT(std::string(app.document().document().source()),
-              testing::HasSubstr("font-weight=\"bold\""));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::HasSubstr("font-weight=\"bold\""));
 
   const Vector2d glyphStart = ValueOrTestFailure(text().getStartPositionOfChar(1));
   const Vector2d glyphEnd = ValueOrTestFailure(text().getEndPositionOfChar(1));
@@ -903,10 +902,10 @@ TEST_F(TextToolExistingTextTest, EditingExistingTextCommitRecordsEditUndo) {
 }
 
 TEST_F(TextToolExistingTextTest, NextBoxGestureKeepsTextSessionUndoAndRedoSeparate) {
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   clickAt(pointInChar(4, /*rightHalf=*/true));
   type("!");
-  const std::string afterEdit(app.document().document().source());
+  const std::string afterEdit(app.document().sourceText());
 
   tool.onMouseDown(app, Vector2d(250.0, 250.0), MouseModifiers{});
   EXPECT_EQ(app.canUndo(), true);
@@ -915,80 +914,80 @@ TEST_F(TextToolExistingTextTest, NextBoxGestureKeepsTextSessionUndoAndRedoSepara
   type("Next");
   ASSERT_EQ(tool.commit(app), true);
   app.flushFrame();
-  const std::string afterBox(app.document().document().source());
+  const std::string afterBox(app.document().sourceText());
   EXPECT_EQ(textElementCount(), 2);
 
   ASSERT_EQ(app.canUndo(), true);
   app.undo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), afterEdit);
+  EXPECT_EQ(app.document().sourceText(), afterEdit);
   ASSERT_EQ(app.canUndo(), true);
   app.undo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
   EXPECT_EQ(app.canUndo(), false);
   app.redo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), afterEdit);
+  EXPECT_EQ(app.document().sourceText(), afterEdit);
   EXPECT_EQ(textElementCount(), 1);
   app.redo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), afterBox);
+  EXPECT_EQ(app.document().sourceText(), afterBox);
   EXPECT_EQ(app.canRedo(), false);
 }
 
 TEST_F(TextToolExistingTextTest, CommitToEmptyCanvasFinalizesUndoImmediately) {
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   clickAt(pointInChar(4, /*rightHalf=*/true));
   type("!");
-  const std::string afterEdit(app.document().document().source());
+  const std::string afterEdit(app.document().sourceText());
   clickAt(Vector2d(300.0, 300.0));
   ASSERT_EQ(app.canUndo(), true);
   app.undo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
   EXPECT_EQ(app.canUndo(), false);
   app.redo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), afterEdit);
+  EXPECT_EQ(app.document().sourceText(), afterEdit);
   EXPECT_EQ(app.canRedo(), false);
 }
 
 TEST_F(TextToolExistingTextTest, CanceledNextGestureDoesNotDelayOrDuplicatePriorUndo) {
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   clickAt(pointInChar(4, /*rightHalf=*/true));
   type("!");
-  const std::string afterEdit(app.document().document().source());
+  const std::string afterEdit(app.document().sourceText());
   tool.onMouseDown(app, Vector2d(300.0, 300.0), MouseModifiers{});
   tool.onMouseMove(app, Vector2d(360.0, 360.0), /*buttonHeld=*/true);
   tool.cancel();
   ASSERT_EQ(app.canUndo(), true);
   app.undo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
   EXPECT_EQ(app.canUndo(), false);
   app.redo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), afterEdit);
+  EXPECT_EQ(app.document().sourceText(), afterEdit);
   EXPECT_EQ(textElementCount(), 1);
 }
 
 TEST_F(TextToolExistingTextTest, EmptyNextSessionDoesNotPollutePriorRedo) {
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   clickAt(pointInChar(4, /*rightHalf=*/true));
   type("!");
-  const std::string afterEdit(app.document().document().source());
+  const std::string afterEdit(app.document().sourceText());
   doubleClickAt(Vector2d(300.0, 300.0));
   ASSERT_EQ(tool.commit(app), true);
   EXPECT_EQ(textElementCount(), 1);
   ASSERT_EQ(app.canUndo(), true);
   app.undo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
   EXPECT_EQ(app.canUndo(), false);
   app.redo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), afterEdit);
+  EXPECT_EQ(app.document().sourceText(), afterEdit);
   EXPECT_EQ(textElementCount(), 1);
 }
 
@@ -997,10 +996,10 @@ TEST_F(TextToolExistingTextTest, CommitToExistingTextFinalizesPriorSessionBefore
       <text x="50" y="80" font-size="20">Hello</text>
       <text id="second" x="50" y="200" font-size="20">World</text></svg>)"),
             true);
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   clickAt(pointInChar(4, /*rightHalf=*/true));
   type("!");
-  const std::string afterFirst(app.document().document().source());
+  const std::string afterFirst(app.document().sourceText());
   auto second = app.document().document().querySelector("#second")->cast<svg::SVGTextElement>();
   const Box2d extent = second.withWriteAccess([&second](svg::DocumentWriteAccess&, EntityHandle) {
     return ValueOrTestFailure(second.getExtentOfChar(0));
@@ -1012,20 +1011,20 @@ TEST_F(TextToolExistingTextTest, CommitToExistingTextFinalizesPriorSessionBefore
   type("X");
   ASSERT_EQ(tool.commit(app), true);
   app.flushFrame();
-  const std::string afterSecond(app.document().document().source());
+  const std::string afterSecond(app.document().sourceText());
   app.undo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), afterFirst);
+  EXPECT_EQ(app.document().sourceText(), afterFirst);
   app.undo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
   EXPECT_EQ(app.canUndo(), false);
   app.redo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), afterFirst);
+  EXPECT_EQ(app.document().sourceText(), afterFirst);
   app.redo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), afterSecond);
+  EXPECT_EQ(app.document().sourceText(), afterSecond);
 }
 
 TEST_F(TextToolExistingTextTest, ClickInAndAwayWithoutTypingRecordsNoUndo) {
@@ -1180,11 +1179,11 @@ TEST_F(TextToolExistingTextTest, PositionedStyledTspanIsNotDestructivelyRebuilt)
              ><tspan id="segment" x="90" dx="2" fill="red" class="accent">Hi</tspan></text>
          </svg>)";
   ASSERT_TRUE(app.loadFromString(kRichTextSvg));
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   clickAt(pointInChar(0, /*rightHalf=*/true));
 
   EXPECT_FALSE(tool.isEditing());
-  EXPECT_THAT(std::string(app.document().document().source()), Eq(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), Eq(before));
   EXPECT_TRUE(app.document().document().querySelector("#segment").has_value());
   EXPECT_EQ(app.document().queue().size(), 0u);
 }

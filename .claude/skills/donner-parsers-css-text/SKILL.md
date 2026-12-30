@@ -20,7 +20,7 @@ Four parser layers, each in its own namespace and directory (full reference:
 | Namespace             | Directory             | Contents                                                                                                                                                                                                         |
 | --------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `donner::parser`      | `donner/base/parser/` | Shared scalar parsers: `NumberParser`, `LengthParser`, `IntegerParser`, `DataUrlParser`, `LineOffsets`                                                                                                           |
-| `donner::xml`         | `donner/base/xml/`    | `XMLParser`, `XMLTokenizer.h`, `XMLIncrementalParser`, `XMLDocument`/`XMLNode`                                                                                                                                   |
+| `donner::xml`         | `donner/base/xml/`    | `XMLParser`, `XMLTokenizer.h`, `XMLDocument`/`XMLNode`                                                                                                                                                           |
 | `donner::svg::parser` | `donner/svg/parser/`  | `SVGParser::ParseSVG` entry point, plus `PathParser`, `TransformParser`, `ViewBoxParser`, `AttributeParser`, `ListParser`, ...                                                                                   |
 | `donner::css::parser` | `donner/css/parser/`  | `StylesheetParser`, `SelectorParser`, `DeclarationListParser`, `ValueParser`, `ColorParser`, `AnbMicrosyntaxParser`; tokenizer internals in `donner/css/parser/details/Tokenizer.h` and `ComponentValueStream.h` |
 
@@ -165,7 +165,7 @@ The `.bazelrc` is the source of truth for tier flags — if any doc disagrees wi
 | default (no config)  | `text=true`                | `TextBackendSimple` | stb_truetype (TTF/OTF/WOFF1)                            |
 | `--config=text-full` | `text=true text_full=true` | `TextBackendFull`   | FreeType + HarfBuzz + WOFF2; defines `DONNER_TEXT_FULL` |
 | `--config=no-text`   | `text=false`               | none                | —                                                       |
-| `--config=tiny`      | `filters=false text=false` | none                | —                                                       |
+| `--config=tiny`      | `text=true filters=false`  | `TextBackendSimple` | stb_truetype (TTF/OTF/WOFF1)                            |
 
 Verify current flag wiring anytime with: `grep -n 'text' .bazelrc` (from the repo root).
 

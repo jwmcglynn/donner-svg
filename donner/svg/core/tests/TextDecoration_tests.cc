@@ -16,6 +16,11 @@ TEST(TextDecorationTest, OstreamOutput) {
   EXPECT_THAT(TextDecoration::Underline, ToStringIs("underline"));
   EXPECT_THAT(TextDecoration::Overline, ToStringIs("overline"));
   EXPECT_THAT(TextDecoration::LineThrough, ToStringIs("line-through"));
+  EXPECT_THAT(TextDecoration::Blink, ToStringIs("blink"));
+  EXPECT_THAT(TextDecoration::Underline | TextDecoration::Blink, ToStringIs("underline blink"));
+  EXPECT_FALSE(hasDrawableDecoration(TextDecoration::None));
+  EXPECT_FALSE(hasDrawableDecoration(TextDecoration::Blink));
+  EXPECT_TRUE(hasDrawableDecoration(TextDecoration::Underline | TextDecoration::Blink));
 }
 
 }  // namespace donner::svg

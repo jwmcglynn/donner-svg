@@ -215,7 +215,7 @@ WASM_CHECKS = {
 )}
 
 
-_VARIANT_SUFFIXES = ("_tiny", "_text_full", "_geode", "_basic", "_full", "_none")
+_VARIANT_SUFFIXES = ("_tiny", "_no_text", "_text_full", "_geode", "_basic", "_full", "_none")
 _VARIANT_FUZZER_TAGS = frozenset({"fuzz_geode", "fuzz_text_full"})
 
 # Suite-executed Darwin Geode targets that have no ordinary Linux or Darwin variant.

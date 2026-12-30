@@ -525,6 +525,8 @@ bool ParseDecorationIdent(const RcString& value, ParsedDecoration& parsed) {
     line = TextDecoration::Overline;
   } else if (value.equalsLowercase("line-through")) {
     line = TextDecoration::LineThrough;
+  } else if (value.equalsLowercase("blink")) {
+    line = TextDecoration::Blink;
   } else if (value.equalsLowercase("none")) {
     if (parsed.lineSpecified) {
       return false;
@@ -776,13 +778,15 @@ ParseResult<MixBlendMode> ParseMixBlendMode(std::span<const css::ComponentValue>
   return err;
 }
 
-/// Parse writing-mode: SVG1 values (lr-tb, lr, rl-tb, rl, tb-rl, tb, tb-lr) and
-/// CSS3 values (horizontal-tb, vertical-rl, vertical-lr).
+/// Parse writing-mode: CSS Writing Modes 3/4 values (horizontal-tb, vertical-rl, vertical-lr,
+/// sideways-rl, sideways-lr) and SVG 1.1 aliases (lr-tb, lr, rl-tb, rl, tb-rl, tb, tb-lr).
 constexpr std::pair<std::string_view, WritingMode> kWritingModeKeywords[] = {
-    // CSS Writing Modes values followed by supported SVG 1.1 aliases.
+    // SPEC: CSS Writing Modes 4 section 3.2 values, then the SVG 1.1 aliases.
     {"horizontal-tb", WritingMode::HorizontalTb},
     {"vertical-rl", WritingMode::VerticalRl},
     {"vertical-lr", WritingMode::VerticalLr},
+    {"sideways-rl", WritingMode::SidewaysRl},
+    {"sideways-lr", WritingMode::SidewaysLr},
     {"lr-tb", WritingMode::HorizontalTb},
     {"lr", WritingMode::HorizontalTb},
     {"rl-tb", WritingMode::HorizontalTb},
@@ -857,32 +861,43 @@ ParseResult<TextOrientation> ParseGlyphOrientationVertical(
   return err;
 }
 
-/// Parse "baseline | sub | super | <length> | <percentage>" for baseline-shift.
-/// "sub" and "super" are converted to em-relative values matching typical browser rendering.
+/// Parse `baseline | sub | super | top | center | bottom | <length> | <percentage>` for
+/// `baseline-shift`.
 /// Percentages are relative to font-size per SVG spec, converted to em units.
 /// Positive values shift the baseline up (per CSS convention).
-ParseResult<Lengthd> ParseBaselineShift(std::span<const css::ComponentValue> components,
-                                        bool allowUserUnits) {
+ParseResult<BaselineShift> ParseBaselineShift(std::span<const css::ComponentValue> components,
+                                              bool allowUserUnits) {
   if (components.size() == 1) {
     if (const auto* ident = components.front().tryGetToken<css::Token::Ident>()) {
       if (ident->value.equalsLowercase("baseline")) {
-        return Lengthd(0, Lengthd::Unit::None);
+        return BaselineShift(Lengthd(0, Lengthd::Unit::None));
       }
       if (ident->value.equalsLowercase("sub")) {
-        // Subscript: shift down (~33% of font-size). Negative = down per CSS convention.
-        return Lengthd(-0.33, Lengthd::Unit::Em);
+        return BaselineShift::Sub();
       }
       if (ident->value.equalsLowercase("super")) {
-        // Superscript: shift up (~40% of font-size). Positive = up per CSS convention.
-        return Lengthd(0.4, Lengthd::Unit::Em);
+        return BaselineShift::Super();
+      }
+      if (ident->value.equalsLowercase("top")) {
+        return BaselineShift::Top();
+      }
+      if (ident->value.equalsLowercase("center")) {
+        return BaselineShift::Center();
+      }
+      if (ident->value.equalsLowercase("bottom")) {
+        return BaselineShift::Bottom();
       }
     }
-    // Check for percentage: convert to em (percentage of font-size per SVG spec).
+    // SPEC: SVG 1.1 section 10.9.2: a percentage refers to the font size.
     if (const auto* pct = components.front().tryGetToken<css::Token::Percentage>()) {
-      return Lengthd(pct->value / 100.0, Lengthd::Unit::Em);
+      return BaselineShift(Lengthd(pct->value / 100.0, Lengthd::Unit::Em));
     }
   }
-  return parser::ParseLengthPercentage(components, allowUserUnits);
+  auto parsed = parser::ParseLengthPercentage(components, allowUserUnits);
+  if (parsed.hasError()) {
+    return std::move(parsed.error());
+  }
+  return BaselineShift(parsed.result());
 }
 
 /// Keywords of `vertical-align`. Those from the `alignment-baseline` grammar have a baseline.
@@ -899,6 +914,9 @@ constexpr std::pair<std::string_view, std::optional<DominantBaseline>> kVertical
     {"text-top", DominantBaseline::TextTop},
     {"sub", std::nullopt},
     {"super", std::nullopt},
+    {"top", std::nullopt},
+    {"center", std::nullopt},
+    {"bottom", std::nullopt},
     {"first", std::nullopt},
     {"last", std::nullopt},
 };
@@ -906,7 +924,7 @@ constexpr std::pair<std::string_view, std::optional<DominantBaseline>> kVertical
 /// Longhand values of one `vertical-align` declaration. Omitted components keep the initial value.
 struct ParsedVerticalAlign {
   DominantBaseline alignment = DominantBaseline::Auto;
-  Lengthd shift = Lengthd(0, Lengthd::Unit::None);
+  BaselineShift shift;
   bool alignmentSpecified = false;
   bool shiftSpecified = false;
   /// `first` or `last` was given. This sets `baseline-source`, which chooses between the baseline

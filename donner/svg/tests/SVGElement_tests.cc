@@ -34,6 +34,7 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/source/SourceView.h"
 
 using testing::ElementsAre;
 using testing::ElementsAreArray;
@@ -86,6 +87,16 @@ protected:
     return result;
   }
 
+  source::SourceView openSourceView(std::string_view input) {
+    source::SourceView::Options options;
+    options.parseOptions.parseAsInlineSVG = true;
+
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    auto maybeResult = source::SourceView::Open(input, disabled, options);
+    EXPECT_THAT(maybeResult, NoParseError());
+    return std::move(maybeResult).result();
+  }
+
   SVGDocument parseSVG(std::string_view input) {
     parser::SVGParser::Options options;
     options.parseAsInlineSVG = true;
@@ -98,6 +109,44 @@ protected:
 
   SVGDocument document_;
 };
+
+TEST_F(SVGElementTests, NamespaceUriOfParsedElements) {
+  auto document = parseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg"
+              xmlns:o="urn:other">
+           <s:g id="a"/><o:g id="b"/><g id="c" xmlns=""/><g id="d" xmlns="urn:other"/></svg>)");
+  const auto namespaceOf = [&](std::string_view selector) {
+    return document.querySelector(selector)->namespaceUri();
+  };
+  EXPECT_THAT(document.svgElement().namespaceUri(),
+              Optional(testing::Eq("http://www.w3.org/2000/svg")));
+  EXPECT_THAT(namespaceOf("#a"), Optional(testing::Eq("http://www.w3.org/2000/svg")));
+  EXPECT_THAT(namespaceOf("#b"), Optional(testing::Eq("urn:other")));
+  EXPECT_THAT(namespaceOf("#c"), testing::Eq(std::nullopt));
+  EXPECT_THAT(namespaceOf("#d"), Optional(testing::Eq("urn:other")));
+}
+
+/// A new element has no declaration above it.
+TEST_F(SVGElementTests, NamespaceUriOfNewElement) {
+  SVGDocument document;
+  EXPECT_THAT(SVGGElement::Create(document).namespaceUri(),
+              Optional(testing::Eq("http://www.w3.org/2000/svg")));
+}
+
+TEST_F(SVGElementTests, LookupNamespaceUri) {
+  auto document = parseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:o="urn:outer">
+           <g id="a" xmlns:o="urn:inner"><g id="b"/></g></svg>)");
+  const SVGElement b = document.querySelector("#b").value();
+  EXPECT_THAT(b.lookupNamespaceUri("o"), Optional(testing::Eq("urn:inner")));
+  EXPECT_THAT(document.svgElement().lookupNamespaceUri("o"), Optional(testing::Eq("urn:outer")));
+  EXPECT_THAT(b.lookupNamespaceUri(""), Optional(testing::Eq("http://www.w3.org/2000/svg")));
+  EXPECT_THAT(b.lookupNamespaceUri("xml"),
+              Optional(testing::Eq("http://www.w3.org/XML/1998/namespace")));
+  EXPECT_THAT(b.lookupNamespaceUri("xmlns"),
+              Optional(testing::Eq("http://www.w3.org/2000/xmlns/")));
+  EXPECT_THAT(b.lookupNamespaceUri("missing"), testing::Eq(std::nullopt));
+}
 
 TEST_F(SVGElementTests, EmptySelectorIncludesTextAndCDataContent) {
   auto doc = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
@@ -191,6 +240,20 @@ TEST_F(SVGElementTests, EmptySelectorTracksRawTextValueChanges) {
   EXPECT_THAT(QueriedId(doc.querySelector("#target:empty")), Optional(testing::_));
 }
 
+TEST_F(SVGElementTests, EmptySelectorTracksTextAfterTheRootMovedIntoAnotherElement) {
+  auto doc = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>g { opacity: .2 } g:empty { opacity: .8 }</style><g id="target"/>
+  </svg>)svg");
+  auto target = doc.querySelector("#target").value();
+  auto parent = SVGGElement::Create(doc);
+  parent.appendChild(doc.svgElement());
+  EXPECT_THAT(target.getComputedStyle().opacity.get(), Optional(.8));
+  auto xmlDocument = doc.xmlDocument();
+  auto text = xml::XMLNode::CreateDataNode(xmlDocument, "word");
+  xml::XMLNode::TryCast(target.unsafeEntityHandle())->appendChild(text);
+  EXPECT_THAT(target.getComputedStyle().opacity.get(), Optional(.2));
+}
+
 TEST_F(SVGElementTests, EmptySelectorTracksRawTextUnderTypedElements) {
   auto doc = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>text:empty, title:empty { opacity: .8 } text, title { opacity: .2 }</style>
@@ -251,6 +314,27 @@ TEST_F(SVGElementTests, SelectorTraversalChargesSkippedRawNodes) {
     options.traversalBudget = &enough;
     EXPECT_TRUE(parsed.result().matches(target, options).matched);
   }
+}
+
+/// A selector that is matched directly compares namespaces, and not prefixes.
+TEST_F(SVGElementTests, SelectorComparesNamespaces) {
+  auto document = parseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg"
+              xmlns:o="urn:other"><g/><s:g id="a"/><o:g id="b"/></svg>)");
+  auto selector = css::parser::SelectorParser::Parse(":first-of-type");
+  ASSERT_THAT(selector, NoParseError());
+  EXPECT_FALSE(selector.result().matches(document.querySelector("#a").value()).matched);
+  EXPECT_TRUE(selector.result().matches(document.querySelector("#b").value()).matched);
+}
+
+TEST_F(SVGElementTests, NamespaceUriOfRemovedElement) {
+  auto document = parseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:o="urn:other"><o:g id="b"/></svg>)");
+  SVGElement element = document.querySelector("#b").value();
+  const SVGElement clone = element.cloneNode(true);
+  element.remove();
+  EXPECT_THAT(element.namespaceUri(), Optional(testing::Eq("urn:other")));
+  EXPECT_THAT(clone.namespaceUri(), Optional(testing::Eq("urn:other")));
 }
 
 TEST_F(SVGElementTests, QuerySelectorSharesTraversalBudgetAcrossCandidates) {
@@ -1187,12 +1271,13 @@ TEST_F(SVGElementTests, PresentationProbeRetainsGeometryFallbackAndDirtyFlags) {
 }
 
 TEST_F(SVGElementTests, PresentationAttributeOnlyInTheDomIsWrittenToSource) {
-  auto document = parseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)");
+  auto view = openSourceView(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)");
+  SVGDocument& document = view.document();
   SVGElement rect = document.querySelector("rect").value();
   xml::XMLNode::TryCast(rect.entityHandle())->setAttribute("fill", "red");
   EXPECT_THAT(rect.trySetPresentationAttribute("fill", "blue"), ParseResultIs(true));
   EXPECT_THAT(rect.getAttribute("fill"), Optional(RcString("blue")));
-  EXPECT_EQ(document.source(),
+  EXPECT_EQ(view.sourceText(),
             R"(<svg xmlns="http://www.w3.org/2000/svg"><rect fill="blue"/></svg>)");
 }
 
@@ -1384,11 +1469,12 @@ TEST_F(SVGElementTests, TrySetPresentationAttribute) {
 
 TEST_F(SVGElementTests, RemoveAttributeUndoesTrySetPresentationAttributeOnParsedDocument) {
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto parsed = source::SourceView::Open(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t" fill="blue"/></g></svg>)",
       warnings);
   ASSERT_THAT(parsed, NoParseError());
-  SVGDocument document = std::move(parsed.result());
+  source::SourceView view = std::move(parsed.result());
+  SVGDocument& document = view.document();
   std::optional<SVGElement> maybeRect = document.querySelector("#t");
   ASSERT_TRUE(maybeRect.has_value());
   SVGElement rect = *maybeRect;
@@ -1405,7 +1491,7 @@ TEST_F(SVGElementTests, RemoveAttributeUndoesTrySetPresentationAttributeOnParsed
   rect.removeAttribute("fill");
   EXPECT_THAT(computedFill(), Optional(kRed));
   EXPECT_EQ(rect.getAttribute("fill"), std::nullopt);
-  EXPECT_EQ(document.source(),
+  EXPECT_EQ(view.sourceText(),
             R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t"/></g></svg>)");
 
   // 2) Re-set fill with trySetPresentationAttribute -> updates both computed style and source.
@@ -1413,38 +1499,38 @@ TEST_F(SVGElementTests, RemoveAttributeUndoesTrySetPresentationAttributeOnParsed
   EXPECT_THAT(computedFill(), Optional(kBlue));
   EXPECT_THAT(rect.getAttribute("fill"), Optional(RcString("blue")));
   EXPECT_EQ(
-      document.source(),
+      view.sourceText(),
       R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t" fill="blue"/></g></svg>)");
 
   // 3) Second removeAttribute must undo trySetPresentationAttribute and inherit red again.
   rect.removeAttribute("fill");
   EXPECT_THAT(computedFill(), Optional(kRed));
   EXPECT_EQ(rect.getAttribute("fill"), std::nullopt);
-  EXPECT_EQ(document.source(),
+  EXPECT_EQ(view.sourceText(),
             R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t"/></g></svg>)");
 
   // 4) Setting a presentation attribute never present in source, updating it, rejecting an invalid
   //    value cleanly, and removing it all keep source and DOM coherent.
   EXPECT_THAT(rect.trySetPresentationAttribute("stroke", "lime"), ParseResultIs(true));
   EXPECT_THAT(rect.getAttribute("stroke"), Optional(RcString("lime")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(stroke="lime")"));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr(R"(stroke="lime")"));
 
   EXPECT_THAT(rect.trySetPresentationAttribute("stroke", "green"), ParseResultIs(true));
   EXPECT_THAT(rect.getAttribute("stroke"), Optional(RcString("green")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(stroke="green")"));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr(R"(stroke="green")"));
 
   EXPECT_THAT(rect.trySetPresentationAttribute("stroke", "not-a-color"),
               ParseErrorIs("Invalid paint server"));
   EXPECT_THAT(rect.getAttribute("stroke"), Optional(RcString("green")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(stroke="green")"));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr(R"(stroke="green")"));
 
   EXPECT_THAT(rect.trySetPresentationAttribute("unknown-attr", "12"), ParseResultIs(false));
   EXPECT_EQ(rect.getAttribute("unknown-attr"), std::nullopt);
-  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("unknown-attr")));
+  EXPECT_THAT(view.sourceText(), testing::Not(testing::HasSubstr("unknown-attr")));
 
   rect.removeAttribute("stroke");
   EXPECT_EQ(rect.getAttribute("stroke"), std::nullopt);
-  EXPECT_EQ(document.source(),
+  EXPECT_EQ(view.sourceText(),
             R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t"/></g></svg>)");
 }
 

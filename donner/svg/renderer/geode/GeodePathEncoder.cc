@@ -276,14 +276,19 @@ uint16_t chooseBandCount(const std::vector<CurveWithRange>& curves, const Box2d&
 
   uint16_t bestCount = 1;
   BandMetrics bestMetrics = evaluateBandCount(curves, bounds, axis, bestCount);
-  // A shorter worst-case band is not useful if it multiplies encode work and
-  // resident reference bytes without bound. Two references per canonical curve
-  // keeps the indirection table compact while still allowing strongly clustered
-  // geometry to split into many cells.
+  // INVARIANT: The curve references stay below a fixed multiple of the curves. A shorter band is
+  // not worth encode work and resident bytes without bound.
   constexpr uint64_t kMaxReferenceExpansion = 2u;
   const uint64_t maxReferences = static_cast<uint64_t>(curves.size()) * kMaxReferenceExpansion;
+  // INVARIANT: The shader divides by the band size. A GPU without denormal numbers can take the
+  // reciprocal of a larger size as zero, and then only the first band is found.
+  constexpr double kMaxBandSize = 1.0 / std::numeric_limits<float>::min();
+  const double extent = axis == BandAxis::Y ? bounds.height() : bounds.width();
   bool foundAllowedSplit = false;
   for (uint16_t candidate = startCount; candidate > 1u; candidate /= 2u) {
+    if (extent / candidate > kMaxBandSize) {
+      break;
+    }
     const BandMetrics metrics = evaluateBandCount(curves, bounds, axis, candidate);
     if (metrics.totalReferences > maxReferences) {
       continue;

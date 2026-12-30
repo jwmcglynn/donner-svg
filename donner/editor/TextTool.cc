@@ -761,6 +761,7 @@ void TextTool::onMouseUp(EditorApp& editor, const Vector2d& documentPoint) {
 
 void TextTool::beginEditingSession(EditorApp& editor, const Vector2d& originDoc,
                                    const std::optional<Box2d>& boxDoc) {
+  applyWaitingEdits(editor);
   auto parent = ResolveInsertParent(editor);
   if (!parent) {
     state_ = State::Idle;
@@ -878,6 +879,7 @@ void TextTool::loadExistingTextGeometry(const svg::SVGTextElement& text) {
 
 void TextTool::beginEditingSessionForExisting(EditorApp& editor, const svg::SVGTextElement& text,
                                               const Vector2d& documentPoint) {
+  applyWaitingEdits(editor);
   beginSessionUndo(editor);
   previousSelection_ = editor.selectedElements();
   sessionText_ = text;
@@ -1103,6 +1105,7 @@ void TextTool::updateFrameGesture(EditorApp& editor, const Vector2d& documentPoi
   }
 
   if (frameGesture_ == FrameGesture::Rotate) {
+    applyWaitingEdits(editor);
     const double angleDelta =
         AngleFromCenter(rotateCenterDoc_, documentPoint) - rotateStartAngleRadians_;
     const Transform2d documentFromStartDocument =
@@ -1155,6 +1158,7 @@ void TextTool::commitFrameResize(EditorApp& editor) {
     return;
   }
 
+  applyWaitingEdits(editor);
   const Box2d newFrame = *boxText_;
   editor.applyMutation(EditorCommand::SetAttributeCommand(
       *sessionText_, "x", donner::detail::FormatNumberForSVG(originText_.x)));
@@ -1399,6 +1403,7 @@ void TextTool::updateActiveStyleFromCaret() {
 }
 
 void TextTool::clearInheritedUnderline(EditorApp& editor) {
+  applyWaitingEdits(editor);
   const svg::TextDecoration decoration =
       sessionText_->getComputedStyle().textDecoration.get().value();
   std::string remaining;
@@ -1456,38 +1461,39 @@ bool TextTool::commit(EditorApp& editor) {
     return false;
   }
 
-  const bool empty = content_.empty();
-  if (empty && sessionText_.has_value() && createdBySession_) {
-    // An empty session leaves the document unchanged: delete the created
-    // element (soft delete, no undo entry) and restore the prior selection.
-    editor.applyMutation(EditorCommand::DeleteElementCommand(*sessionText_));
+  finishSession(editor);
+  cancel();
+  return true;
+}
+
+void TextTool::finishSession(EditorApp& editor) {
+  if (!sessionText_.has_value()) {
+    return;
+  }
+  if (!content_.empty()) {
+    if (sessionStart_.has_value()) {
+      editor.recordUndoStep(createdBySession_ ? "Insert text" : "Edit text", *sessionStart_);
+      editor.flushFrame();
+    }
+    return;
+  }
+
+  applyWaitingEdits(editor);
+  editor.applyMutation(EditorCommand::DeleteElementCommand(*sessionText_));
+  if (!createdBySession_) {
+    editor.clearSelection();
+    if (sessionStart_.has_value()) {
+      editor.recordUndoStep("Delete text", *sessionStart_);
+    }
+  } else {
+    editor.recordRestOfDividedUndoStep("Delete text", sessionStart_);
     if (previousSelection_.empty()) {
       editor.clearSelection();
     } else {
       editor.setSelection(previousSelection_);
     }
-    editor.flushFrame();
-  } else if (empty && sessionText_.has_value()) {
-    // Emptying an existing element deletes it - as a real undoable edit,
-    // since the pre-session document had content here.
-    editor.applyMutation(EditorCommand::DeleteElementCommand(*sessionText_));
-    editor.clearSelection();
-    if (sessionBeforeSource_.has_value()) {
-      editor.recordDocumentSourceUndoOnNextFlush(
-          "Delete text", editor.document().document().svgElement(), *sessionBeforeSource_);
-    }
-    editor.flushFrame();
-  } else if (sessionText_.has_value() && sessionBeforeSource_.has_value() &&
-             editor.document().document().source() != *sessionBeforeSource_) {
-    // Skip the undo entry when the session changed nothing (e.g. the user
-    // clicked into existing text and clicked away without typing).
-    editor.recordDocumentSourceUndoOnNextFlush(createdBySession_ ? "Insert text" : "Edit text",
-                                               *sessionText_, *sessionBeforeSource_);
-    editor.flushFrame();
   }
-
-  cancel();
-  return true;
+  editor.flushFrame();
 }
 
 void TextTool::cancel() {
@@ -1508,7 +1514,7 @@ void TextTool::cancel() {
   caretIndex_ = 0;
   selectionAnchorIndex_.reset();
   selectingText_ = false;
-  sessionBeforeSource_.reset();
+  sessionStart_.reset();
   previousSelection_.clear();
   pointFrameVisible_ = false;
   pointFrameFadeStart_.reset();
@@ -1618,6 +1624,7 @@ void TextTool::syncContentToDom(EditorApp& editor) {
   if (!sessionText_.has_value()) {
     return;
   }
+  applyWaitingEdits(editor);
   // Point text can query the adjacent glyph without an O(n) full-run scan.
   const std::vector<std::u32string> lines = displayLines(editor);
   rebuildDomFromLines(editor, lines);
@@ -1749,12 +1756,18 @@ std::pair<std::size_t, std::size_t> TextTool::caretLineColumn(
   return {lines.empty() ? 0u : lines.size() - 1u, 0u};
 }
 
+void TextTool::applyWaitingEdits(EditorApp& editor) {
+  if (editor.hasWaitingUndoSteps()) {
+    editor.flushFrame();
+  }
+}
+
 void TextTool::beginSessionUndo(EditorApp& editor) {
-  if (sessionBeforeSource_.has_value()) {
+  if (sessionStart_.has_value()) {
     return;
   }
-  if (editor.document().hasDocument() && editor.document().document().hasSourceStore()) {
-    sessionBeforeSource_ = std::string(editor.document().document().source());
+  if (editor.document().hasSourceView()) {
+    sessionStart_ = editor.startUndoStep();
   }
 }
 

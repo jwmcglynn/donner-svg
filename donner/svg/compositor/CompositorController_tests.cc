@@ -28,6 +28,7 @@
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/tests/MockRendererInterface.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
@@ -191,6 +192,7 @@ std::unique_ptr<NiceMock<MockRendererInterface>> MakeStyleAdmissionRenderer(int&
 class CompositorStyleAdmissionTest : public testing::TestWithParam<bool> {};
 
 TEST_P(CompositorStyleAdmissionTest, DirtyTilesAndSegmentsShareFrameAllowance) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = MakeStyleAdmissionDocument();
   int blueDraws = 0;
   auto renderer = MakeStyleAdmissionRenderer(blueDraws);
@@ -225,6 +227,7 @@ TEST_P(CompositorStyleAdmissionTest, DirtyTilesAndSegmentsShareFrameAllowance) {
 }
 
 TEST(CompositorStyleWarmupTest, DeferredWarmupHasOneIndependentAllowance) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = MakeStyleAdmissionDocument();
   int blueDrawCommands = 0;
   auto renderer = MakeStyleAdmissionRenderer(blueDrawCommands);
@@ -362,6 +365,32 @@ TEST_F(CompositorControllerTest, GeometryDebugFlatRenderStopsBeforeTraversalWhen
   EXPECT_FALSE(compositor.hasPendingFirstFrameWarmup());
 }
 
+/// Nothing clears the record of a document that no compositor draws, so it must not grow forever.
+TEST_F(CompositorControllerTest, RecordOfChangedIdsIsLimited) {
+  for (const auto& [length, changes] : {std::pair<std::size_t, int>(1, 1100), {10'000, 10}}) {
+    SCOPED_TRACE(length);
+    SVGDocument document = makeDocument(R"svg(
+      <rect id="target" width="10" height="10" fill="red" />
+    )svg");
+    CompositorController compositor(document, renderer_);
+    compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+
+    SVGElement target = *document.querySelector("#target");
+    const std::string prefix(length, 'x');
+    for (int i = 0; i < changes; ++i) {
+      target.setId(prefix + std::to_string(i));
+    }
+    const auto& state = document.unsafeRegistry().ctx().get<components::RenderTreeState>();
+    EXPECT_TRUE(state.tooManyChangedIds);
+    EXPECT_TRUE(state.hasChangedIds());
+    EXPECT_THAT(state.changedIds, testing::IsEmpty());
+    EXPECT_THAT(state.changedIdEntities, testing::IsEmpty());
+
+    compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+    EXPECT_FALSE(state.hasChangedIds());
+  }
+}
+
 TEST_F(CompositorControllerTest, GeometryDebugOverlayClearsPendingIdEdits) {
   SVGDocument document = makeDocument(R"svg(
     <rect id="target" width="10" height="10" fill="red" />
@@ -414,6 +443,7 @@ TEST_F(CompositorControllerTest, ConcurrentLastLayerRemovalPreservesLiveTextIden
   if (!kThreadingEnabled) {
     GTEST_SKIP() << "Documents have no locks without threading";
   }
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="blur"><feGaussianBlur stdDeviation="1"/></filter></defs>
@@ -494,21 +524,27 @@ TEST_F(CompositorControllerTest, PromoteSameEntityWithInteractionGateDisabledSta
 }
 
 TEST_F(CompositorControllerTest, PromoteRootAfterSourceElementBecomesTextUsesCurrentTree) {
-  SVGDocument document = makeDocument(R"svg(
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
   <rect id="first" width="10" height="10"/>
   <ellipse id="last" cx="20" cy="20" rx="5" ry="5"/>
-)svg");
+</svg>)svg",
+      warnings);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+  source::SourceView view = std::move(parsed).result();
+  SVGDocument& document = view.document();
   CompositorController compositor(document, renderer_);
   compositor.renderFrame(RenderViewport{Vector2i(100, 100)});
-  const std::string source(document.source());
+  const std::string source(view.sourceText());
   const std::size_t offset = source.find("  <ellipse");
   ASSERT_THAT(offset, testing::Ne(std::string::npos));
-  const auto edit = document.applySourceEdit(xml::XMLEditIntent{
-      .range =
-          SourceRange{FileOffset::Offset(offset), FileOffset::Offset(source.find("\n", offset))},
-      .replacement = "x",
-      .sourceVersion = document.sourceVersion()});
-  ASSERT_THAT(edit.applied, testing::IsTrue());
+  const source::SourceEditResult edit =
+      view.applyEdit(source::SourceEdit{.start = offset,
+                                        .end = source.find("\n", offset),
+                                        .replacement = "x",
+                                        .expectedVersion = view.sourceVersion()});
+  ASSERT_THAT(edit.accepted, testing::IsTrue());
   ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
   ASSERT_THAT(document.querySelector("#last"), testing::Eq(std::nullopt));
   const Entity root = document.svgElement().unsafeEntityHandle().entity();
@@ -1383,6 +1419,7 @@ TEST_F(CompositorControllerTest, SimpleFillNoFallback) {
 }
 
 TEST_F(CompositorControllerTest, FilterTriggersFallback) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="blur"><feGaussianBlur stdDeviation="5" /></filter>
@@ -1545,7 +1582,8 @@ TEST_F(CompositorControllerTest, PromoteDescendantUnderRawCompositingAncestorUse
               CompositorController::PromoteRefusalReason::None);
   };
 
-  expectOwningTiles(R"svg(
+  if (BuildHasFilters()) {
+    expectOwningTiles(R"svg(
     <defs>
       <filter id="blur"><feGaussianBlur stdDeviation="2" /></filter>
     </defs>
@@ -1553,6 +1591,7 @@ TEST_F(CompositorControllerTest, PromoteDescendantUnderRawCompositingAncestorUse
       <rect id="target" width="10" height="10" fill="red" />
     </g>
   )svg");
+  }
   expectOwningTiles(R"svg(
     <defs>
       <clipPath id="cp"><rect width="5" height="5" /></clipPath>
@@ -2517,6 +2556,7 @@ TEST_F(CompositorControllerTest, CancelledRenderLeavesDirtyLayerForNextFrame) {
 }
 
 TEST_F(CompositorControllerTest, IntrinsicSizeMandatoryFilterLayerHasNonZeroCanvasOffset) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   // Mandatory-detected filter layers rasterize
   // into an offscreen sized to their tight canvas bounds (with 1px AA
   // padding), not the full viewport. The MockRenderer's takeSnapshot
@@ -2592,6 +2632,7 @@ TEST_F(CompositorControllerTest, EditorPromotedLayerAlsoUsesIntrinsicSize) {
 }
 
 TEST_F(CompositorControllerTest, IntrinsicSizeLayerFastPathTranslationStillWorks) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   // The fast-path delta math is independent of bitmap size. Verify
   // that a translation applied to an in-bounds mandatory-filter parent group
   // produces the expected `canvasFromBitmap` translation on top of
@@ -2636,6 +2677,7 @@ TEST_F(CompositorControllerTest, IntrinsicSizeLayerFastPathTranslationStillWorks
 }
 
 TEST_F(CompositorControllerTest, CanvasClippedMandatoryFilterLayerRerasterizesOnTranslation) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   // A mandatory filter layer whose default -10% filter region starts clipped against the canvas
   // edge (at (0, 0)) must re-rasterize when translated inward rather than sliding the clipped tile.
   SVGDocument document = makeDocument(R"svg(
@@ -2669,6 +2711,7 @@ TEST_F(CompositorControllerTest, CanvasClippedMandatoryFilterLayerRerasterizesOn
 }
 
 TEST_F(CompositorControllerTest, MandatoryFilterLayerSurvivesCanvasResize) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   // Regression for the detector-ordering bug surfaced by the layer
   // inspector: `RenderingContext::invalidateRenderTree()`
   // (called by `SVGDocument::setCanvasSize`) clears every
@@ -2717,6 +2760,7 @@ TEST_F(CompositorControllerTest, MandatoryFilterLayerSurvivesCanvasResize) {
 }
 
 TEST_F(CompositorControllerTest, DeferredFirstFrameWarmupDoesNotDelayPresentableDraw) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="f"><feGaussianBlur stdDeviation="2"/></filter>
@@ -2745,6 +2789,7 @@ TEST_F(CompositorControllerTest, DeferredFirstFrameWarmupDoesNotDelayPresentable
 }
 
 TEST_F(CompositorControllerTest, SnapshotLayerInspectorRowsFormatsFallbackReasons) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="f"><feGaussianBlur stdDeviation="2"/></filter>
@@ -2803,40 +2848,6 @@ TEST_F(CompositorControllerTest, ResetAllLayersAllowsRepromotion) {
   EXPECT_TRUE(compositor.isPromoted(entity));
 }
 
-TEST_F(CompositorControllerTest, BuildStructuralEntityRemapMapsEquivalentTrees) {
-  SVGDocument oldDocument = makeDocument(R"svg(
-    <g id="parent">
-      <rect id="target" x="1" y="2" width="10" height="10" fill="red" />
-      <circle cx="20" cy="20" r="5" />
-    </g>
-  )svg");
-  SVGDocument newDocument = makeDocument(R"svg(
-    <g id="parent">
-      <rect id="target" x="3" y="4" width="20" height="20" fill="blue" />
-      <circle cx="25" cy="25" r="6" />
-    </g>
-  )svg");
-
-  auto oldParent = oldDocument.querySelector("#parent");
-  auto oldTarget = oldDocument.querySelector("#target");
-  auto newParent = newDocument.querySelector("#parent");
-  auto newTarget = newDocument.querySelector("#target");
-  ASSERT_TRUE(oldParent.has_value());
-  ASSERT_TRUE(oldTarget.has_value());
-  ASSERT_TRUE(newParent.has_value());
-  ASSERT_TRUE(newTarget.has_value());
-
-  const auto remap = BuildStructuralEntityRemap(oldDocument, newDocument);
-
-  ASSERT_FALSE(remap.empty());
-  EXPECT_EQ(remap.at(oldDocument.svgElement().unsafeEntityHandle().entity()),
-            newDocument.svgElement().unsafeEntityHandle().entity());
-  EXPECT_EQ(remap.at(oldParent->unsafeEntityHandle().entity()),
-            newParent->unsafeEntityHandle().entity());
-  EXPECT_EQ(remap.at(oldTarget->unsafeEntityHandle().entity()),
-            newTarget->unsafeEntityHandle().entity());
-}
-
 /// A document with \p levels nested `<g>` elements and a `<rect>` in the innermost one.
 SVGDocument CreateNestedGroups(int levels) {
   SVGDocument document;
@@ -2858,7 +2869,6 @@ TEST_F(CompositorControllerTest, StackUseDoesNotGrowWithNestedGroups) {
   const auto measure = [](int levels) {
     return StackBytesUsedBy([levels](MeasuredStack& stack) {
       SVGDocument document = CreateNestedGroups(levels);
-      const SVGDocument sameDocument = CreateNestedGroups(levels);
       NiceMock<MockRendererInterface> renderer;
       CompositorController compositor(document, renderer);
       compositor.renderFrame(RenderViewport{Vector2d(8, 8)});
@@ -2866,108 +2876,10 @@ TEST_F(CompositorControllerTest, StackUseDoesNotGrowWithNestedGroups) {
 
       stack.restart();
       EXPECT_TRUE(compositor.promoteEntity(group));
-      // Each group, the rectangle and the root.
-      EXPECT_THAT(BuildStructuralEntityRemap(document, sameDocument), testing::SizeIs(levels + 2));
     });
   };
   const std::size_t shallowBytes = measure(10);
   EXPECT_THAT(measure(1000), testing::Le(shallowBytes + MeasuredStack::kPageBytes));
-}
-
-TEST_F(CompositorControllerTest, BuildStructuralEntityRemapRejectsStructuralMismatches) {
-  SVGDocument oldDocument = makeDocument(R"svg(
-    <g id="parent">
-      <rect id="target" width="10" height="10" fill="red" />
-    </g>
-  )svg");
-
-  SVGDocument tagMismatch = makeDocument(R"svg(
-    <g id="parent">
-      <circle id="target" cx="5" cy="5" r="5" fill="red" />
-    </g>
-  )svg");
-  SVGDocument idMismatch = makeDocument(R"svg(
-    <g id="parent">
-      <rect id="other" width="10" height="10" fill="red" />
-    </g>
-  )svg");
-  SVGDocument childCountMismatch = makeDocument(R"svg(
-    <g id="parent">
-      <rect id="target" width="10" height="10" fill="red" />
-      <rect id="extra" width="5" height="5" fill="blue" />
-    </g>
-  )svg");
-
-  EXPECT_TRUE(BuildStructuralEntityRemap(oldDocument, tagMismatch).empty());
-  EXPECT_TRUE(BuildStructuralEntityRemap(oldDocument, idMismatch).empty());
-  EXPECT_TRUE(BuildStructuralEntityRemap(oldDocument, childCountMismatch).empty());
-}
-
-TEST_F(CompositorControllerTest, RemapAfterStructuralReplaceFailsWhenActiveHintIsMissing) {
-  SVGDocument document = makeDocument(R"svg(
-    <rect id="target" width="10" height="10" fill="red" />
-  )svg");
-
-  auto target = document.querySelector("#target");
-  ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
-
-  CompositorController compositor(document, renderer_);
-  ASSERT_TRUE(compositor.promoteEntity(entity));
-
-  EXPECT_FALSE(compositor.remapAfterStructuralReplace({}));
-
-  compositor.resetAllLayers();
-}
-
-TEST_F(CompositorControllerTest, RemapAfterStructuralReplaceFailsWhenMandatoryLayerIsMissing) {
-  SVGDocument document = makeDocument(R"svg(
-    <defs>
-      <filter id="blur"><feGaussianBlur stdDeviation="2" /></filter>
-    </defs>
-    <g id="target" filter="url(#blur)">
-      <rect width="10" height="10" fill="red" />
-    </g>
-  )svg");
-
-  auto target = document.querySelector("#target");
-  ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
-
-  CompositorController compositor(document, renderer_);
-  configureMockForCaching();
-  compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
-  ASSERT_NE(compositor.findLayerForTest(entity), nullptr)
-      << "test setup requires a mandatory filter layer";
-
-  EXPECT_FALSE(compositor.remapAfterStructuralReplace({}));
-
-  compositor.resetAllLayers();
-}
-
-TEST_F(CompositorControllerTest, RemapAfterStructuralReplaceFailsWhenLayerRangeIsPartial) {
-  SVGDocument document = makeDocument(R"svg(
-    <g id="group">
-      <rect id="child" width="10" height="10" fill="red" />
-    </g>
-  )svg");
-
-  ParseWarningSink warningSink;
-  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warningSink);
-
-  auto group = document.querySelector("#group");
-  ASSERT_TRUE(group.has_value());
-  const Entity groupEntity = group->unsafeEntityHandle().entity();
-
-  CompositorController compositor(document, renderer_);
-  ASSERT_TRUE(compositor.promoteEntity(groupEntity));
-  const CompositorLayer* layer = compositor.findLayerForTest(groupEntity);
-  ASSERT_NE(layer, nullptr);
-  ASSERT_NE(layer->lastEntity(), groupEntity) << "test setup needs a widened group paint range";
-
-  EXPECT_FALSE(compositor.remapAfterStructuralReplace({{groupEntity, groupEntity}}));
-
-  compositor.resetAllLayers();
 }
 
 // Tile rasterization pools its offscreen renderer: the first acquisition of a
@@ -3598,6 +3510,7 @@ TEST_F(CompositorControllerCpuSnapshotTest, EmptySnapshotDestroysTheOffscreenAnd
 // An empty snapshot the surface budget refused is a budget strike, as on the texture path: two at
 // the same canvas size switch the tile to direct compose and stop further attempts.
 TEST_F(CompositorControllerCpuSnapshotTest, PersistentBudgetRefusalFallsBackToDirectCompose) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="blur"><feGaussianBlur stdDeviation="1" /></filter></defs>
     <rect id="target" x="10" y="10" width="20" height="20" fill="red" filter="url(#blur)" />
@@ -3752,6 +3665,7 @@ TEST_F(CompositorControllerTest, SurfaceBudgetRejectionStopsFurtherTileAttemptsI
 }
 
 TEST_F(CompositorControllerTest, PaintOrderCompletenessRequiresBothLayerAndSegmentPayloads) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   for (const int failingAttempt : {1, 2}) {
     SCOPED_TRACE(failingAttempt);
     SVGDocument document = makeDocument(R"svg(
@@ -3797,6 +3711,7 @@ TEST_F(CompositorControllerTest, PaintOrderCompletenessRequiresBothLayerAndSegme
 // presented immediately (direct-drawn into the main frame) and no further
 // allocations are attempted until the canvas size changes.
 TEST_F(CompositorControllerTest, PersistentSurfaceBudgetRejectionFallsBackToDirectCompose) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="blur"><feGaussianBlur stdDeviation="1" /></filter></defs>
     <rect id="target" x="10" y="10" width="20" height="20" fill="red" filter="url(#blur)" />
@@ -3884,6 +3799,7 @@ TEST_F(CompositorControllerTest, ComposeDrawsNothingIntoARefusedFrameTarget) {
 // for the incomplete tile set. A frame whose target the budget refuses holds no document and does
 // not stand in.
 TEST_F(CompositorControllerTest, ComposedFrameStandsInForTilesPresentedDirectly) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="blur"><feGaussianBlur stdDeviation="1" /></filter></defs>
     <rect id="target" x="10" y="10" width="20" height="20" fill="red" filter="url(#blur)" />
@@ -3955,6 +3871,7 @@ TEST_F(CompositorControllerTest, NonBudgetAllocationFailureKeepsImmediateLayerIm
 // by a CPU upload: the compose counts it and marks the layer dirty so the next
 // frame re-rasterizes the tile.
 TEST_F(CompositorControllerTest, ComposeTextureDrawFailureMarksLayerDirtyWithoutCpuFallback) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="blur"><feGaussianBlur stdDeviation="1" /></filter></defs>
     <rect id="target" x="10" y="10" width="20" height="20" fill="red" filter="url(#blur)" />
@@ -3992,6 +3909,7 @@ TEST_F(CompositorControllerTest, ComposeTextureDrawFailureMarksLayerDirtyWithout
 // A declined texture draw earns one re-rasterize; if the fresh payload is declined too, the
 // tile stops re-rasterizing rather than allocating a new texture every frame.
 TEST_F(CompositorControllerTest, RepeatedComposeDeclineStopsReRasterizingAfterTwoStrikes) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="blur"><feGaussianBlur stdDeviation="1" /></filter></defs>
     <rect id="target" x="10" y="10" width="20" height="20" fill="red" filter="url(#blur)" />

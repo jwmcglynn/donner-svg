@@ -1,8 +1,11 @@
 #pragma once
 /// @file
 
+#include <span>
 #include <string>
 #include <string_view>
+
+#include "donner/css/ComponentValue.h"
 
 namespace donner::css {
 
@@ -36,5 +39,16 @@ std::string SerializeStringContents(std::string_view value, char quote);
  * @return Escaped url token value.
  */
 std::string SerializeUrlTokenValue(std::string_view value);
+
+/**
+ * Serialize component values so that they parse as the same values again. Unlike
+ * \ref ComponentValue::toCssText, this escapes names and strings, and puts a comment between two
+ * tokens that would otherwise become one.
+ *
+ * @param values Component values, for example those of a \ref Declaration.
+ * @return CSS text.
+ * @see https://www.w3.org/TR/css-syntax-3/#serialization
+ */
+std::string SerializeComponentValues(std::span<const ComponentValue> values);
 
 }  // namespace donner::css

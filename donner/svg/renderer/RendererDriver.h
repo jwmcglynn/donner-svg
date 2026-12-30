@@ -28,6 +28,7 @@ namespace donner::svg {
 class SVGDocument;
 namespace components {
 class StyleResourceBudget;
+struct ComputedPatternComponent;
 struct ComputedStyleComponent;
 struct LoadedImageComponent;
 struct LoadedSVGImageComponent;
@@ -515,7 +516,7 @@ public:
 private:
   /**
    * Resolve and pre-render the filter graph for every entity with a resolved filter in `entities`,
-   * caching each result in \ref preparedFilterGraphs_. Must be called BEFORE any `traverse` pass
+   * caching each result in \ref FilterState. Must be called BEFORE any `traverse` pass
    * so that `traverse` does not mutate \ref components::RenderingInstanceComponent storage while
    * iterating it (which would invalidate iterators and references held by the traverse loop).
    *
@@ -554,15 +555,8 @@ private:
   using RendererFilterImageCacheKey = renderer_detail::RendererFilterImageCacheKey;
   using RendererFilterPreparedImage = renderer_detail::RendererFilterPreparedImage;
 
-  struct PreparedFilterImageCacheWrite {
-    RendererFilterImageCacheKey key;
-    RendererFilterPreparedImage image;
-    std::uint64_t bytes = 0;
-  };
-  struct PreparedFilterImageDependencyObservation {
-    std::weak_ptr<const void> rootDocument;  ///< Immediate source the candidate key covers.
-    bool cannotReuse = false;  ///< Revision drift, a descendant document or borrowed styles.
-  };
+  struct PreparedFilterImageCacheWrite;
+  struct PreparedFilterImageDependencyObservation;
   [[nodiscard]] std::optional<RendererFilterPreparedImage> findPreparedFilterImage(
       const RendererFilterImageCacheKey& key);
   void stagePreparedFilterImage(RendererFilterImageCacheKey key, RendererFilterPreparedImage image,
@@ -584,14 +578,31 @@ private:
                                           std::uint64_t bytes);
   void observePreparedFilterImageDocument(const std::weak_ptr<const void>& document);
 
-  /// Return prepared stages whose storage remains valid until the next preparation pass.
-  /// A missing entry indicates preparation failed; an empty vector disables filtering.
-  const std::vector<components::FilterGraph>* preparedFilterStagesFor(Entity entity) const;
+  /// Number of filter layers prepared for \p entity. Zero means that it is drawn unfiltered. No
+  /// value means that it has no filter, or that preparing its filter failed and it must not be
+  /// drawn.
+  std::optional<std::size_t> preparedFilterStageCount(Entity entity) const;
+  /// Extend \p bounds by the regions that the filters prepared for \p entity can fill with its
+  /// paint.
+  void addPreparedFilterRegions(Entity entity, const Transform2d& surfaceFromEntity,
+                                Box2d& bounds) const;
   /// Pushes \p entity's prepared filter stages, outermost first. \p elementLayers counts the
   /// isolated and mask layers \p entity pushed before them, which a stage reading the backdrop
   /// skips together with the stages that wrap it.
   void pushFilterStages(Entity entity, std::uint32_t elementLayers);
   void popFilterStages(std::size_t count);
+  /// Forget the filters prepared for this frame.
+  void clearPreparedFilters();
+  /// Start a new frame's filter budget. Returns false when the renderer shares its budget.
+  bool resetOwnedFilterBudget();
+  /// Filter budget of the current frame, or null in a build without filters.
+  [[nodiscard]] RendererFilterPreparationBudget* activeFilterBudget() const;
+  /// Let \p nested report the documents that its filter images depend on to this driver's
+  /// observers.
+  void shareFilterObservations(RendererDriver& nested) const;
+  /// Set the prepared filters aside while another document is drawn. Destroying the result restores
+  /// them.
+  [[nodiscard]] std::shared_ptr<void> suspendFilters();
 
   void drawPreparedDocument(SVGDocument& document);
   void drawPreparedDocument(SVGDocument& document, const RenderViewport& viewport,
@@ -691,6 +702,12 @@ private:
   bool drawPatternWindow(RenderingInstanceView& view, Registry& registry,
                          const components::RenderingInstanceComponent& instance,
                          const PlacedPatternTile& tile, const Transform2d& rasterFromTile);
+  /// Returns whether \p pattern has a tile with an area, and records a refusal if the size of the
+  /// tile was lost, see \ref recordLostContent.
+  bool admitPatternTile(const components::ComputedPatternComponent& pattern);
+  /// Tells the renderer that a pattern cannot be placed, or that a text is not drawn, so a mask
+  /// that lost it hides its content.
+  void recordLostContent();
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.
   struct PaintBounds {
     Box2d box;      ///< The bounds.
@@ -713,15 +730,46 @@ private:
                      const components::PaintResolvedReference& ref, bool forStroke,
                      std::optional<std::uint64_t> spanSlot);
 
+  /// Which patterns of an instance with text something shows.
+  struct ShownTextPatterns {
+    /// Index in \ref shown of the first of the `spanPatternPaints`. Those of the fill and of the
+    /// stroke of the instance come before it.
+    static constexpr std::size_t kFirstSpan = 2;
+    std::uint64_t slotBase = 0;  ///< Span pattern slot of the first of the `spanPatternPaints`.
+    std::vector<bool> shown;     ///< Whether something shows each pattern.
+
+    /// The index in \ref shown of the pattern of a fill or stroke in span pattern slot \p slot, or
+    /// without a slot if \p isOwn. Returns nullopt if the instance does not have the pattern.
+    std::optional<std::size_t> indexOf(bool forStroke, const std::optional<std::uint64_t>& slot,
+                                       bool isOwn) const;
+  };
+  /// Finds the patterns that the glyphs, the decorations and the filter of \p instance show.
+  /// Returns nullopt if it has no text or no pattern.
+  std::optional<ShownTextPatterns> shownTextPatterns(
+      Registry& registry, const components::RenderingInstanceComponent& instance, bool drawsElement,
+      const std::function<bool()>& shouldCancel);
+  /// Records lost content if a glyph or decoration of \p text, which is drawn now, shows a pattern
+  /// that is not among \p rendered, or if a limit removed a decoration of a visible span. A pattern
+  /// is missing if the instance does not have it, or if the text was prepared with other styles
+  /// when the tiles were rendered.
+  void recordLostTextContent(const PaintParams& paint,
+                             const components::ComputedTextComponent& text,
+                             const TextParams& params,
+                             const std::optional<ShownTextPatterns>& rendered);
+
   /**
    * Render the pattern tiles \p instance paints with before its draw: those of its own fill and
-   * stroke, and, when \p drawsElement, those of its text spans' own patterns. When the element is
-   * not drawn the span pattern content is skipped instead, so the view stays in step with the
-   * instances and no span tile is left staged for a later draw.
+   * stroke, unless its content stages them, and those of its text spans' own patterns. A pattern
+   * that nothing in a shape or a text shows is skipped instead, so the view stays in step with the
+   * instances and no tile is left staged for a later draw.
+   *
+   * @param shouldCancel Polled while a text is prepared.
+   * @return The patterns that the text of \p instance shows, for \ref drawElementContent.
    */
-  void renderPaintPatterns(RenderingInstanceView& view, Registry& registry,
-                           const components::RenderingInstanceComponent& instance,
-                           bool drawsElement);
+  std::optional<ShownTextPatterns> renderPaintPatterns(
+      RenderingInstanceView& view, Registry& registry,
+      const components::RenderingInstanceComponent& instance, bool drawsElement,
+      const std::function<bool()>& shouldCancel = {});
 
   /// Skip the tile content of the pattern \p ref names when it lies ahead of \p instance.
   void skipPatternContent(RenderingInstanceView& view, Registry& registry,
@@ -759,8 +807,8 @@ private:
   /**
    * The fonts @p host lends @p child's occurrences this frame, built at most once per host, and
    * per overlay the host was itself lent, each frame. Nothing is lent to a document without text
-   * or `<use>` elements of its own, since nothing there would read it, nor in builds without
-   * text.
+   * or `<use>` elements of its own, where only lengths in font metric units, such as `ex` and `ch`,
+   * would read them, nor in builds without text.
    */
   std::shared_ptr<const FontManager::HostFontOverlay> hostFontOverlay(Registry& host,
                                                                       Registry& child);
@@ -773,6 +821,7 @@ private:
   void drawElementContent(RenderingInstanceView& view, Registry& registry,
                           const components::RenderingInstanceComponent& instance, Entity entity,
                           const components::ComputedStyleComponent& style, const PaintParams& paint,
+                          const std::optional<ShownTextPatterns>& textPatterns,
                           const std::function<bool()>& shouldCancel = {});
   /// Draw the SVG document an `<image>` references into its viewport.
   void drawElementSvgImage(Registry& registry,
@@ -1014,28 +1063,12 @@ private:
   std::unique_ptr<RendererDriverTextFrameCache> textFrameCache_;
   std::shared_ptr<components::StyleResourceBudget> externalUseStyleWork_;
 
-  /// Recursion guard for feImage fragment rendering. Tracks entity IDs currently being rendered
-  /// as feImage fragments to prevent infinite recursion. Shared across nested RendererDriver
-  /// instances via pointer.
-  std::vector<entt::id_type>* feImageFragmentGuard_ = nullptr;
-
   /// Filter layers currently pushed on the renderer by this driver.
   std::size_t pushedFilterLayers_ = 0;
 
   /// True while drawing a sub-document under a filter layer its host opened. Culling against the
   /// surface is unsafe there, as it is under the sub-document's own filter layers.
   bool insideEnclosingFilterLayer_ = false;
-
-  /// Nesting depth of the current feImage fragment pre-render. The visited-set above stops a
-  /// *cyclic* reference (A→A, A→B→A) because it keys on the light-tree entity, but a sufficiently
-  /// long *acyclic* chain (filter1→rect3→filter2→rect4→...) still recurses once per link and could
-  /// exhaust the native stack - observed as a segfault on macOS/Metal CI (issue #552), where every
-  /// nested fragment pre-render also stands up a GPU offscreen instance and amplifies per-frame
-  /// stack usage. This counter caps the chain length so an over-deep fragment renders as empty
-  /// (transparent) rather than crashing, matching Donner's never-crash-on-untrusted-input
-  /// invariant. Shared across nested `RendererDriver` instances by copying the parent's value into
-  /// the sub-driver (see `preRenderFeImageFragments`).
-  int feImageFragmentDepth_ = 0;
 
   /// A pattern element on the active render chain, keyed by its document's registry because this
   /// driver also traverses sub-documents, whose entity ids overlap the host's.
@@ -1052,14 +1085,11 @@ private:
   /// empty between frames.
   std::vector<ActivePatternTile> activePatternTiles_;
 
-  RendererFilterPreparationBudget ownedFilterPreparationBudget_;
-  RendererFilterPreparationBudget* filterPreparationBudget_ = &ownedFilterPreparationBudget_;
-  std::vector<PreparedFilterImageCacheWrite> ownedPreparedFilterImageCacheWrites_;
-  std::vector<PreparedFilterImageCacheWrite>* preparedFilterImageCacheWrites_ = nullptr;
-  std::vector<PreparedFilterImageDependencyObservation*>
-      ownedPreparedFilterImageDependencyObservations_;
-  std::vector<PreparedFilterImageDependencyObservation*>*
-      preparedFilterImageDependencyObservations_ = nullptr;
+  /// Filter preparation of this driver. A build without filters leaves the type undefined and the
+  /// pointer null.
+  struct FilterState;
+  static std::shared_ptr<FilterState> CreateFilterState(RendererInterface& renderer);
+  std::shared_ptr<FilterState> filters_;
   /// Charges each clip shape as one outline within \ref kClipGeometryCopyLimits.
   RendererTextMaterializationBudget ownedClipGeometryCopyBudget_{kClipGeometryCopyLimits};
   RendererTextMaterializationBudget* clipGeometryCopyBudget_ = &ownedClipGeometryCopyBudget_;
@@ -1088,11 +1118,6 @@ private:
 
   Entity deferredRootOpacityEntity_ = entt::null;
   double deferredRootOpacity_ = 1.0;
-
-  /// Filter graphs resolved and pre-rendered by \ref prepareFilterGraphs. Keyed by the entity
-  /// whose filter produced the graph. Populated in a pre-pass before \ref traverse so the main
-  /// traversal never mutates \ref components::RenderingInstanceComponent storage mid-iteration.
-  std::unordered_map<Entity, std::vector<components::FilterGraph>> preparedFilterGraphs_;
 
   /// Per-registry object bounding boxes measured this frame; see \ref objectBoundingBox.
   std::unordered_map<const Registry*, std::unordered_map<Entity, std::optional<Box2d>>>
