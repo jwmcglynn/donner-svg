@@ -1234,11 +1234,26 @@ TEST_F(RendererRegressionTests, CssMaskLinearAndRadialGradients) {
     SCOPED_TRACE("radial_gradient_circle");
     SVGDocument doc = instantiateSubtree(
         R"svg(<rect width="64" height="64" fill="#008000"
-                    style="mask-image: radial-gradient(circle, white 0%, white 35%, transparent 36%)"/>)svg",
+                    style="mask-image: radial-gradient(circle, white 35.45%, transparent 35.45%)"/>)svg",
         {}, Vector2i(64, 64));
-    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
-    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 128, 0, 255));
-    EXPECT_THAT(PixelAt(actual, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+    // The gradient reaches the corners, so it changes at 35.45% of 32 * sqrt(2). No pixel center is
+    // closer than 0.08 pixels to that circle, so each row of the picture is a run of whole pixels.
+    const double radius = 0.3545 * 32.0 * std::sqrt(2.0);
+    std::string rows;
+    for (int y = 0; y < 64; ++y) {
+      int halfWidth = 0;
+      while (std::hypot(halfWidth + 0.5, y + 0.5 - 32.0) < radius) {
+        ++halfWidth;
+      }
+      if (halfWidth > 0) {
+        rows += "<rect height=\"1\" fill=\"#008000\" x=\"" + std::to_string(32 - halfWidth) +
+                "\" y=\"" + std::to_string(y) + "\" width=\"" + std::to_string(2 * halfWidth) +
+                "\"/>";
+      }
+    }
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(doc, ActiveRendererBackend()),
+                                         RenderReferenceContract(rows), "css_mask_radial_circle",
+                                         editor::tests::PixelmatchIdentityParams());
   }
   {
     SCOPED_TRACE("mask_size_position_no_repeat");

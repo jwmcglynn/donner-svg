@@ -317,25 +317,15 @@ void ExpectDrawsNothing(std::string_view label, std::string_view body) {
   ExpectDrawsTheSame(label, body, "");
 }
 
-/// The RGBA components of the pixel of \p bitmap at (\p x, \p y).
-std::vector<std::uint8_t> PixelAt(const RendererBitmap& bitmap, int x, int y) {
-  if (x >= bitmap.dimensions.x || y >= bitmap.dimensions.y) {
-    ADD_FAILURE() << "The picture has no pixel at (" << x << ", " << y << ")";
-    return {};
-  }
-  const std::size_t rowBytes =
-      bitmap.rowBytes != 0 ? bitmap.rowBytes : static_cast<std::size_t>(bitmap.dimensions.x) * 4;
-  const auto pixel = bitmap.pixels.begin() + static_cast<std::ptrdiff_t>(y * rowBytes + x * 4);
-  return {pixel, pixel + 4};
-}
-
 /// Checks that \p body draws an opaque lime pixel inside the glyph of SmallGlyph().
 void ExpectDrawsSmallGlyph(std::string_view body) {
   auto document = DocumentWithFont(body, LoadSbixFontWithoutOutlines());
   ASSERT_THAT(document, testing::Ne(std::nullopt));
   const RendererBitmap bitmap = Draw(*document);
   ASSERT_THAT(bitmap.dimensions, testing::Eq(Vector2i(256, 256)));
-  EXPECT_THAT(PixelAt(bitmap, 90, 150), testing::ElementsAre(0, 255, 0, 255));
+  const std::size_t rowBytes = bitmap.rowBytes != 0 ? bitmap.rowBytes : std::size_t{256} * 4;
+  const auto pixel = bitmap.pixels.begin() + static_cast<std::ptrdiff_t>(150 * rowBytes + 90 * 4);
+  EXPECT_THAT(std::vector<std::uint8_t>(pixel, pixel + 4), testing::ElementsAre(0, 255, 0, 255));
 }
 
 /// A text element whose only glyph is an opaque square with its lower left corner at (80, 160).
@@ -578,8 +568,18 @@ TEST(BitmapGlyphClipTest, MaskHidesItsElementIfALimitRefusedAGlyphOfItsClips) {
   const InstalledBitmapFont font;
   const std::size_t emoji = EmojiDecodeBytes();
   ASSERT_THAT(emoji, testing::Gt(0u));
-  const std::vector<std::uint8_t> hidden = {0, 0, 0, 0};
-  const std::vector<std::uint8_t> lime = {0, 255, 0, 255};
+  const std::size_t noLimit = BitmapSilhouetteBudget().decodedBytesLeft;
+  auto clipped = DocumentWithDecodeLimit(EmojiClip("only"), noLimit);
+  auto unmasked =
+      DocumentWithDecodeLimit(R"svg(<rect width="136" height="136" fill="lime"/>)svg", noLimit);
+  ASSERT_THAT(clipped, testing::Ne(std::nullopt));
+  ASSERT_THAT(unmasked, testing::Ne(std::nullopt));
+  Draw(*clipped);
+  const auto strike = DrawnStrike(*clipped);
+  ASSERT_THAT(strike, testing::Ne(std::nullopt));
+  ASSERT_THAT(strike->bitmap.scale, testing::DoubleNear(1.0, 1e-6));
+  ASSERT_THAT(strike->alphas(), testing::AllOf(testing::Contains(0), testing::Contains(255)));
+  const RendererBitmap everything = Draw(*unmasked);
   struct Case {
     std::string_view label;
     std::size_t decodeLimit;
@@ -590,6 +590,9 @@ TEST(BitmapGlyphClipTest, MaskHidesItsElementIfALimitRefusedAGlyphOfItsClips) {
       {"over the limit", emoji - 1, true},
   };
   for (const Case& c : cases) {
+    const RendererBitmap expected = KeepPixels(everything, [&](const Vector2d& canvas) {
+      return !c.hidesAll && !strike->isInked(canvas - strike->origin);
+    });
     for (const std::string_view clip : {"url(#emoji)", "url(#outer)"}) {
       SCOPED_TRACE(testing::Message() << c.label << ", " << clip);
       auto document = DocumentWithDecodeLimit(
@@ -606,16 +609,8 @@ TEST(BitmapGlyphClipTest, MaskHidesItsElementIfALimitRefusedAGlyphOfItsClips) {
       // The second frame uses the clips that were prepared for the first one.
       for (const std::string_view frame : {"first frame", "second frame"}) {
         SCOPED_TRACE(frame);
-        const RendererBitmap bitmap = Draw(*document);
-        if (c.hidesAll) {
-          RendererBitmap transparent = bitmap;
-          std::fill(transparent.pixels.begin(), transparent.pixels.end(), std::uint8_t{0});
-          editor::tests::CompareBitmapToBitmap(bitmap, transparent, "mask_with_a_refused_emoji",
-                                               editor::tests::PixelmatchIdentityParams());
-        } else {
-          EXPECT_THAT(PixelAt(bitmap, 68, 60), testing::ElementsAreArray(hidden));
-          EXPECT_THAT(PixelAt(bitmap, 2, 2), testing::ElementsAreArray(lime));
-        }
+        editor::tests::CompareBitmapToBitmap(Draw(*document), expected, "mask_with_a_clip_to_emoji",
+                                             editor::tests::PixelmatchIdentityParams());
       }
     }
   }
