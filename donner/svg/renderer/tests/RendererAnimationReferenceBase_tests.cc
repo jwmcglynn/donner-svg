@@ -27,6 +27,7 @@
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/TextTier.h"
 
@@ -108,6 +109,23 @@ std::string Attribute(std::string_view name, const std::optional<std::string>& v
   return " " + std::string(name) + "='" + *value + "'";
 }
 
+/// The source view of \p item with \p attributes on the target, followed by \p animation.
+source::SourceView MakeSourceView(const ReferenceCase& item, std::string_view attributes,
+                                  std::string_view animation = {}) {
+  std::string markup = item.markup;
+  markup.replace(markup.find('@'), 1, attributes);
+  const std::string svg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">)"
+      "<g xmlns:xlink='http://www.w3.org/1999/xlink'>" +
+      markup + std::string(animation) + "</g></svg>";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto opened = source::SourceView::Open(svg, warnings);
+  UTILS_RELEASE_ASSERT(!opened.hasError());
+  source::SourceView view = std::move(opened).result();
+  view.document().setCanvasSize(16, 16);
+  return view;
+}
+
 /// The document of \p item with \p attributes on the target, followed by \p animation.
 SVGDocument MakeDocument(const ReferenceCase& item, std::string_view attributes,
                          std::string_view animation = {}) {
@@ -155,8 +173,9 @@ RendererBitmap RenderAuthored(const ReferenceCase& item, std::string_view attrib
   return RenderDocumentWithActiveBackend(document);
 }
 
-/// Applies \p edit to `#p` and returns the attributes that \p document then has on it.
-std::string ApplyEdit(const ReferenceCase& item, Edit edit, SVGDocument& document) {
+/// Applies \p edit to `#p` and returns the attributes that \p view then has on it.
+std::string ApplyEdit(const ReferenceCase& item, Edit edit, source::SourceView& view) {
+  SVGDocument& document = view.document();
   SVGElement target = Target(document);
   const xml::XMLQualifiedName name = AttributeName(item);
   switch (edit) {
@@ -175,15 +194,16 @@ std::string ApplyEdit(const ReferenceCase& item, Edit edit, SVGDocument& documen
       return Attribute("xlink:href", item.edited);
     case Edit::SourceEdit: {
       const std::string authored = Attribute(item.attribute, item.base);
-      const std::size_t start = document.source().find(authored);
+      const std::size_t start = view.sourceText().find(authored);
       UTILS_RELEASE_ASSERT(start != std::string_view::npos);
       const std::string replacement = Attribute(item.attribute, item.edited);
-      const auto result = document.applySourceEdit(xml::XMLEditIntent{
-          .range = {FileOffset::Offset(start), FileOffset::Offset(start + authored.size())},
+      const auto result = view.applyEdit(source::SourceEdit{
+          .start = start,
+          .end = start + authored.size(),
           .replacement = replacement,
-          .sourceVersion = document.sourceVersion(),
+          .expectedVersion = view.sourceVersion(),
       });
-      EXPECT_TRUE(result.applied);
+      EXPECT_TRUE(result.accepted);
       break;
     }
   }
@@ -333,11 +353,12 @@ TEST_P(RendererAnimationReferenceEdit, WithoutAnimation) {
   if (!IsSupported(item)) {
     GTEST_SKIP() << "Filters or text are disabled in this configuration";
   }
-  SVGDocument document = MakeDocument(item, AuthoredAttributes(item, edit));
+  source::SourceView view = MakeSourceView(item, AuthoredAttributes(item, edit));
+  SVGDocument& document = view.document();
   const std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
   (void)DrawAt(*renderer, document, 0.5);
 
-  const std::string attributes = ApplyEdit(item, edit, document);
+  const std::string attributes = ApplyEdit(item, edit, view);
   SVGDocument reference = MakeDocument(item, attributes);
   const std::optional<RcString> expected = item.getter(Target(reference));
   EXPECT_THAT(item.getter(Target(document)), Eq(expected));
@@ -355,11 +376,12 @@ TEST_P(RendererAnimationReferenceEdit, DuringPlaybackMatchesTheAuthoredMarkup) {
   const std::string name = item.name + std::string(EditName(edit));
   const RendererBitmap animated = RenderAuthored(item, Attribute(item.attribute, item.animated));
 
-  SVGDocument document = MakeDocument(item, AuthoredAttributes(item, edit), SetFor1s(item));
+  source::SourceView view = MakeSourceView(item, AuthoredAttributes(item, edit), SetFor1s(item));
+  SVGDocument& document = view.document();
   const std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
   (void)DrawAt(*renderer, document, 0.5);
 
-  const std::string attributes = ApplyEdit(item, edit, document);
+  const std::string attributes = ApplyEdit(item, edit, view);
   SVGDocument reference = MakeDocument(item, attributes);
   const std::optional<RcString> expected = item.getter(Target(reference));
   const RendererBitmap edited = RenderAuthored(item, attributes);
