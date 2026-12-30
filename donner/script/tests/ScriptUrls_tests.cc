@@ -50,6 +50,12 @@ INSTANTIATE_TEST_SUITE_P(
                        "  const child = new Child('http://h:4/');"
                        "  return [child instanceof URL, child.twice]; })()",
                        "true,8"},
+        ExpressionCase{"PrototypeThatIsNoObject",
+                       "[1, null, undefined].map((prototype) => {"
+                       "  const f = function() {}; f.prototype = prototype;"
+                       "  const url = Reflect.construct(URL, ['http://h/'], f);"
+                       "  return Object.getPrototypeOf(url) === URL.prototype && url.host; })",
+                       "h,h,h"},
         ExpressionCase{"LoneSurrogate", "new URL('http://h/\\ud800').pathname", "/%EF%BF%BD"},
         ExpressionCase{"Parse",
                        "[URL.parse('b', 'http://h/a').href, URL.parse('b') === null,"

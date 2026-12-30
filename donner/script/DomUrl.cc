@@ -84,8 +84,16 @@ JSValue ConstructUrl(DomCall& call) {
   if (!ParseArguments(call, url)) {
     return JS_EXCEPTION;
   }
-  return url ? CreateUrl(call, JS_GetPropertyStr(call.context(), call.self(), "prototype"), *url)
-             : ThrowInvalidUrl(call);
+  if (!url) {
+    return ThrowInvalidUrl(call);
+  }
+  // SPEC: https://webidl.spec.whatwg.org/#internally-create-a-new-object-implementing-the-interface
+  JSValue prototype = JS_GetPropertyStr(call.context(), call.self(), "prototype");
+  if (!JS_IsObject(prototype) && !JS_IsException(prototype)) {
+    JS_FreeValue(call.context(), prototype);
+    prototype = call.objects().urls().prototype(call.context());
+  }
+  return CreateUrl(call, prototype, *url);
 }
 
 JSValue ParseUrl(DomCall& call) {
