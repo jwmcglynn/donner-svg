@@ -2066,10 +2066,13 @@ std::optional<std::size_t> FindMatteSlot(const std::vector<Layer>& layers,
     return (it != indexToSlot.end() && it->second != layerSlot) ? std::optional(it->second)
                                                                 : std::nullopt;
   }
-  if (layerSlot > 0 && layers[layerSlot - 1u].isMatteSource) {
-    return layerSlot - 1u;
-  }
-  return std::nullopt;
+  // SPEC: Without explicit `tp`, Lottie uses the immediately preceding layer regardless of `td`.
+  return layerSlot > 0 ? std::optional(layerSlot - 1u) : std::nullopt;
+}
+
+bool IsImplicitMatteSource(const std::vector<Layer>& layers, std::size_t slot) {
+  return slot + 1u < layers.size() && layers[slot + 1u].matteType != LottieMatteType::None &&
+         !layers[slot + 1u].matteTargetIndex.has_value();
 }
 
 constexpr std::size_t kMaxMatteChainDepth = 64u;
@@ -2195,7 +2198,8 @@ void RenderLayerList(RenderContext& ctx, const std::vector<Layer>& layers,
   for (std::size_t rev = 0; rev < layers.size() && !ctx.limitHit; ++rev) {
     const std::size_t slot = layers.size() - 1u - rev;
     const Layer& layer = layers[slot];
-    if (layer.hidden || layer.isMatteSource || frame < layer.inPoint || frame >= layer.outPoint) {
+    if (layer.hidden || layer.isMatteSource || IsImplicitMatteSource(layers, slot) ||
+        frame < layer.inPoint || frame >= layer.outPoint) {
       continue;
     }
     RenderLayerOrMatte(ctx, layers, indexToSlot, slot, frame, visitingMattes);

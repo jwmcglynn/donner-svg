@@ -2210,5 +2210,57 @@ TEST(LottieAnimationTest, HandlesRound14PrimitiveOriginsOpenWrapColorEaseAndShap
   EXPECT_EQ(std::get<LottieError>(limitResult).code, LottieError::Code::LimitExceeded);
 }
 
+TEST(LottieAnimationTest, HandlesRound15SubpathBoundariesAndImplicitMattesWithoutTd) {
+  const Path openSquare = PathBuilder()
+                              .moveTo({0.0, 0.0})
+                              .lineTo({100.0, 0.0})
+                              .lineTo({100.0, 100.0})
+                              .lineTo({0.0, 100.0})
+                              .lineTo({0.0, 0.0})
+                              .build();
+  const Path firstTrim = TrimPath(openSquare, 0.0, 50.0, 270.0, 1024u);
+  const Path secondTrim = TrimPath(firstTrim, 0.0, 75.0, 0.0, 1024u);
+  int moveCount = 0;
+  for (const Path::Command& cmd : secondTrim.commands()) {
+    if (cmd.verb == Path::Verb::MoveTo) {
+      ++moveCount;
+    }
+  }
+  EXPECT_EQ(moveCount, 2);
+
+  const std::array<Path, 1> indexedFirst{firstTrim};
+  const std::array<std::size_t, 1> slots{0u};
+  const std::vector<IndexedTrimmedPath> indexedSecond =
+      TrimIndexedPathsInWindow(indexedFirst, slots, 0.0, 75.0, 0.0, 0.0, 200.0, 1024u);
+  ASSERT_EQ(indexedSecond.size(), 1u);
+  int indexedMoveCount = 0;
+  for (const Path::Command& cmd : indexedSecond[0].path.commands()) {
+    if (cmd.verb == Path::Verb::MoveTo) {
+      ++indexedMoveCount;
+    }
+  }
+  EXPECT_EQ(indexedMoveCount, 2);
+
+  constexpr std::string_view kImplicitMatteWithoutTd = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[
+      {"ind":1,"ty":1,"sw":16,"sh":32,"sc":"#ffffff","ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}},
+      {"ind":2,"ty":1,"sw":32,"sh":32,"sc":"#ff0000","tt":1,"ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
+    ]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kImplicitMatteWithoutTd)), 32, 32,
+                      "lottie_anim_r15_implicit_matte_no_td",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        svg::PaintParams paint;
+                        paint.viewBox = box;
+                        paint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+                        paint.stroke = svg::PaintServer::None{};
+                        r.setPaint(paint);
+                        r.drawRect(Box2d::WithSize(Vector2d(16.0, 32.0)), svg::StrokeParams{});
+                      });
+}
+
 }  // namespace
 }  // namespace donner::lottie

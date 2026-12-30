@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace donner::lottie {
@@ -286,27 +287,39 @@ std::vector<Segment> TransformSegments(const std::vector<Segment>& local,
   return out;
 }
 
+void EmitMeasuredSegmentSlice(PathBuilder& builder, const Segment& localSeg,
+                              const Segment& measureSeg, double acc, double segEnd, double fromDist,
+                              double toDist, bool& needMove, Vector2d& lastEnd,
+                              std::optional<std::size_t>& lastContourId) {
+  const double t0 = acc < fromDist ? FindParamForLength(measureSeg, fromDist - acc) : 0.0;
+  const double t1 = segEnd > toDist ? FindParamForLength(measureSeg, toDist - acc) : 1.0;
+  if (t1 <= t0 + 1e-6) {
+    return;
+  }
+  // INVARIANT: Affine transforms preserve de Casteljau parameter `t`, so slicing localSeg
+  // with parameters solved in measureSeg space yields exact transformed arc-length trims.
+  const Segment sliced = SliceSegment(localSeg, t0, t1);
+  if (!needMove &&
+      (localSeg.contourId != lastContourId || (sliced.p0 - lastEnd).lengthSquared() > 1e-6)) {
+    needMove = true;
+  }
+  EmitSegment(builder, sliced, needMove);
+  lastEnd = sliced.p1;
+  lastContourId = localSeg.contourId;
+}
+
 void EmitIntervalMeasured(PathBuilder& builder, const std::vector<Segment>& localSegments,
                           const std::vector<Segment>& measureSegments, double fromDist,
-                          double toDist, bool& needMove, Vector2d& lastEnd) {
+                          double toDist, bool& needMove, Vector2d& lastEnd,
+                          std::optional<std::size_t>& lastContourId) {
   double acc = 0.0;
   for (std::size_t i = 0; i < localSegments.size(); ++i) {
     const Segment& localSeg = localSegments[i];
     const Segment& measureSeg = measureSegments[i];
     const double segEnd = acc + measureSeg.length;
     if (segEnd > fromDist && acc < toDist && measureSeg.length > 1e-9) {
-      const double t0 = acc < fromDist ? FindParamForLength(measureSeg, fromDist - acc) : 0.0;
-      const double t1 = segEnd > toDist ? FindParamForLength(measureSeg, toDist - acc) : 1.0;
-      if (t1 > t0 + 1e-6) {
-        // INVARIANT: Affine transforms preserve de Casteljau parameter `t`, so slicing localSeg
-        // with parameters solved in measureSeg space yields exact transformed arc-length trims.
-        const Segment sliced = SliceSegment(localSeg, t0, t1);
-        if (!needMove && (sliced.p0 - lastEnd).lengthSquared() > 1e-6) {
-          needMove = true;
-        }
-        EmitSegment(builder, sliced, needMove);
-        lastEnd = sliced.p1;
-      }
+      EmitMeasuredSegmentSlice(builder, localSeg, measureSeg, acc, segEnd, fromDist, toDist,
+                               needMove, lastEnd, lastContourId);
     }
     acc = segEnd;
     if (acc >= toDist) {
@@ -316,8 +329,10 @@ void EmitIntervalMeasured(PathBuilder& builder, const std::vector<Segment>& loca
 }
 
 void EmitInterval(PathBuilder& builder, const std::vector<Segment>& segments, double fromDist,
-                  double toDist, bool& needMove, Vector2d& lastEnd) {
-  EmitIntervalMeasured(builder, segments, segments, fromDist, toDist, needMove, lastEnd);
+                  double toDist, bool& needMove, Vector2d& lastEnd,
+                  std::optional<std::size_t>& lastContourId) {
+  EmitIntervalMeasured(builder, segments, segments, fromDist, toDist, needMove, lastEnd,
+                       lastContourId);
 }
 
 Path TrimSegmentsByRange(const std::vector<Segment>& segments, double totalLen,
@@ -328,15 +343,17 @@ Path TrimSegmentsByRange(const std::vector<Segment>& segments, double totalLen,
   PathBuilder builder(maxOutputPoints);
   bool needMove = true;
   Vector2d lastEnd = Vector2d::Zero();
+  std::optional<std::size_t> lastContourId;
   if (range.wraps) {
-    EmitInterval(builder, segments, range.start * totalLen, totalLen, needMove, lastEnd);
+    EmitInterval(builder, segments, range.start * totalLen, totalLen, needMove, lastEnd,
+                 lastContourId);
     if (!CanJoinWrappedSeam(segments)) {
       needMove = true;
     }
-    EmitInterval(builder, segments, 0.0, range.end * totalLen, needMove, lastEnd);
+    EmitInterval(builder, segments, 0.0, range.end * totalLen, needMove, lastEnd, lastContourId);
   } else {
-    EmitInterval(builder, segments, range.start * totalLen, range.end * totalLen, needMove,
-                 lastEnd);
+    EmitInterval(builder, segments, range.start * totalLen, range.end * totalLen, needMove, lastEnd,
+                 lastContourId);
   }
   return builder.exceededMaximumPoints() ? Path() : builder.build();
 }
@@ -399,11 +416,13 @@ Path TrimSegmentsBySubRanges(const std::vector<Segment>& localSegments,
   PathBuilder builder(maxOutputPoints);
   bool needMove = true;
   Vector2d lastEnd = Vector2d::Zero();
+  std::optional<std::size_t> lastContourId;
   auto emitClipped = [&](double fromDist, double toDist) {
     const double lo = std::max(fromDist, partStart) - partStart;
     const double hi = std::min(toDist, partEnd) - partStart;
     if (hi > lo + 1e-9) {
-      EmitIntervalMeasured(builder, localSegments, measureSegments, lo, hi, needMove, lastEnd);
+      EmitIntervalMeasured(builder, localSegments, measureSegments, lo, hi, needMove, lastEnd,
+                           lastContourId);
     }
   };
   if (range.wraps) {
