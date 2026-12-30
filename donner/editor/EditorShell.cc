@@ -4517,9 +4517,9 @@ bool XrayPointerMoved(const Vector2d& start, const Vector2d& current, double pix
   return (current - start).lengthSquared() >= threshold * threshold;
 }
 
-double AdvanceXrayHold(double heldSeconds, float previousDownSeconds, float downSeconds) {
+double AdvancePressHold(double heldSeconds, float previousDownSeconds, float downSeconds) {
   const double sinceLastFrame = downSeconds - std::max(0.0f, previousDownSeconds);
-  const double held = heldSeconds + std::min(sinceLastFrame, kXrayHoldMaxFrameSeconds);
+  const double held = heldSeconds + std::min(sinceLastFrame, kPressHoldMaxFrameSeconds);
   return std::clamp(held, 0.0, std::max(0.0, static_cast<double>(downSeconds)));
 }
 

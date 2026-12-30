@@ -14,10 +14,12 @@ class AnimationResourceBudget;
  * @param source Source element holding animation recipes.
  * @param parent Final computed parent, or null for the root.
  * @param inheritPaint Whether the parent permits fill/stroke inheritance.
+ * @param colorScheme Used color scheme of the element, for system colors in animation values.
  * @param properties Local cascade, updated only by admitted, valid animation values.
  */
 void ApplyPaintAnimationStyles(const Registry& registry, AnimationResourceBudget* animationBudget,
                                Entity source, const ComputedStyleComponent* parent,
-                               bool inheritPaint, PropertyRegistry& properties);
+                               bool inheritPaint, css::ColorScheme colorScheme,
+                               PropertyRegistry& properties);
 
 }  // namespace donner::svg::components
