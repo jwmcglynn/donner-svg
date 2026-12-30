@@ -373,12 +373,13 @@ TEST(SVGColorSchemeTests, PreferenceChangesStylesBeforeTheFirstDrawing) {
       Parse(Svg("color-scheme: light dark", "<rect id='r' width='8' height='8' fill='canvas'/>"));
   ASSERT_THAT(Style(document), FillIs(kWhite));
   document.setMediaSettings({.colorScheme = ColorScheme::Dark});
-  EXPECT_THAT(Style(document), FillIs(kDarkCanvas));
 
+  // No query here, because it would compute the styles again and hide a stale one from the drawing.
   SVGDocument plain = Parse(Svg("", "<rect width='8' height='8' fill='#121212'/>"));
   editor::tests::CompareBitmapToBitmap(Render(document), Render(plain),
                                        "color_scheme_before_the_first_drawing",
                                        editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(Style(document), FillIs(kDarkCanvas));
 }
 
 TEST(SVGColorSchemeTests, PreferenceReachesAnImageWithoutAStylesheet) {
