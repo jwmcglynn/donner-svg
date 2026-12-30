@@ -288,7 +288,8 @@ to `x86_64` and `aarch64`.
 - Added a transparent-clear fast path in `src/tiny_skia/Pixmap.cpp`:
   - `Pixmap::fill()` now short-circuits fully transparent colors before premultiply and uses
     `memset` for transparent black (`RGBA = 0,0,0,0`), removing avoidable per-pixel store
-    overhead in benchmark clear loops.
+    overhead in benchmark clear loops. Since 2026-12-30, it uses `std::fill` instead, which is
+    also defined for an empty pixmap.
 - Validation run after this update:
   - `bazel build //...` passed
   - `bazel test //...` passed
