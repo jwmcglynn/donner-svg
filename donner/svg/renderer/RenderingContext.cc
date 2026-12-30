@@ -1131,9 +1131,26 @@ public:
     return elements;
   }
 
-  /// Records in \p walk the patterns of the lines at \p span, which has an instance of its own and
-  /// so cannot use the tiles of the elements around it.
-  void collectDecorationPatterns(Entity span, TextSpanWalk& walk) {
+  /// Makes the box of the text \p textRoot the object bounding box of the pattern in \p paint, in
+  /// place of the box of the span that the instance draws.
+  void resolvePatternInTextBox(SpanPatternPaint& paint, Entity textRoot) {
+    PaintResolvedReference& reference = paint.reference;
+    const auto& pattern = reference.reference.handle.get<ComputedPatternComponent>();
+    if (reference.contextRemap.has_value() ||
+        (pattern.patternUnits != PatternUnits::ObjectBoundingBox &&
+         pattern.patternContentUnits != PatternContentUnits::ObjectBoundingBox)) {
+      return;
+    }
+    // SPEC: SVG 2, section 11.2: objectBoundingBox units are relative to the entire text element,
+    // even for a paint that only a part of the text shows.
+    reference.contextRemap = PaintContextRemap{
+        textObjectBoundsInLocalSpace(textRoot, EntityHandle(registry_, textRoot)).value_or(Box2d()),
+        Transform2d()};
+  }
+
+  /// Records in \p walk the patterns of the lines at \p span, a span of the text \p textRoot. It
+  /// has an instance of its own and so cannot use the tiles of the elements around it.
+  void collectDecorationPatterns(Entity span, Entity textRoot, TextSpanWalk& walk) {
     for (const Entity element : decorationPaintElements(span)) {
       for (const bool forStroke : {false, true}) {
         if (decorationPatternCount_ >= kMaxDecorationPatternPaints) {
@@ -1141,7 +1158,10 @@ public:
         }
         const std::size_t before = walk.patterns.size();
         collectSpanPattern(element, element, forStroke, walk);
-        decorationPatternCount_ += walk.patterns.size() - before;
+        if (walk.patterns.size() > before) {
+          ++decorationPatternCount_;
+          resolvePatternInTextBox(walk.patterns.back(), textRoot);
+        }
       }
     }
   }
@@ -1227,7 +1247,7 @@ public:
       return {};
     }
     walk.collectsPatterns = instance->visible;
-    const bool collectsDecorations = walk.collectsPatterns && instance->textSpanRoot != entt::null;
+    const Entity textSpanRoot = instance->textSpanRoot;
     walk.ownFill = instance->resolvedFill;
     walk.ownStroke = instance->resolvedStroke;
     walk.spanContextFill = instance->spanContextFill;
@@ -1235,11 +1255,11 @@ public:
     const Entity walkRoot =
         registry_.all_of<ShadowEntityComponent>(treeEntity) ? treeEntity : dataHandle.entity();
     if (walk.collectsPatterns) {
-      collectPseudoSpanPatterns(walkRoot, instance->textSpanRoot, walk);
+      collectPseudoSpanPatterns(walkRoot, textSpanRoot, walk);
     }
     walkTextSpans(walkRoot, walk);
-    if (collectsDecorations) {
-      collectDecorationPatterns(walkRoot, walk);
+    if (walk.collectsPatterns && textSpanRoot != entt::null) {
+      collectDecorationPatterns(walkRoot, textSpanRoot, walk);
     }
 
     if (!walk.patterns.empty()) {

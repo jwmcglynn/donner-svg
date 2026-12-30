@@ -47,7 +47,8 @@ struct SubtreeInfo {
  */
 struct PaintContextRemap {
   /// Bounding box of the context element in its own user space, used to resolve
-  /// `objectBoundingBox` paint units. May be empty (e.g. for a zero-size shape), in which case
+  /// `objectBoundingBox` paint units. For a decoration of a span with an instance of its own, the
+  /// box of the whole text. May be empty (e.g. for a zero-size shape), in which case
   /// `objectBoundingBox` context paints fail to instantiate and render nothing.
   Box2d contextBounds;
 
