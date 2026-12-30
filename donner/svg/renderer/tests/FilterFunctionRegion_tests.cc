@@ -220,11 +220,67 @@ TEST(FilterFunctionRegionMany, ContentOutsideLeavesRoomForLaterFilters) {
   }
   const RendererBitmap all = RenderOnLargeCanvas(content);
   const RendererBitmap alone = RenderOnLargeCanvas(shadow(kShadows - 1));
-  constexpr std::array<uint8_t, 4> kBlue = {0, 0, 255, 255};
   for (int i = 0; i < kShadows; ++i) {
-    EXPECT_THAT(test::PixelAt(all, 8, i * 16 + 8), testing::Eq(kBlue)) << "shadow " << i;
+    EXPECT_THAT(test::PixelAt(all, 8, i * 16 + 8), testing::ElementsAre(0, 0, 255, 255))
+        << "shadow " << i;
   }
-  EXPECT_THAT(test::PixelAt(alone, 8, kShadows * 16 - 8), testing::Eq(kBlue));
+  EXPECT_THAT(test::PixelAt(alone, 8, kShadows * 16 - 8), testing::ElementsAre(0, 0, 255, 255));
+}
+
+/// A group with \p inside and an element outside the canvas, whose shadow moves by \p offset pixels
+/// to (8, 1008). With an offset of 120 the group is drawn on a larger raster than the canvas. With
+/// 300 that would cost too much, so it is drawn on the canvas alone.
+std::string GroupAtTheEdge(int offset, const std::string& inside) {
+  const std::string distance = std::to_string(offset);
+  return "<g style=\"filter: drop-shadow(" + distance + "px 0 0 blue)\"><rect x=\"-" + distance +
+         "\" y=\"1000\" width=\"16\" height=\"16\"/>" + inside + "</g>";
+}
+
+/// Whether the lime shadow around (\p x, \p y) is drawn, also at a lower resolution.
+bool HasLimeShadow(const RendererBitmap& bitmap, int x, int y) {
+  const std::array<uint8_t, 4> pixel = test::PixelAt(bitmap, x, y);
+  return pixel[1] > 100 && pixel[3] > 100;
+}
+
+/// A frame has room for the work of 42 filters on a canvas of this size: the group and 41 inside
+/// it. The GPU renderer can run out of memory before. No filter that is drawn in a group on the
+/// canvas alone may be missing in a group on the larger raster.
+TEST(FilterFunctionRegionMany, FiltersInAGroupFillTheFrame) {
+  constexpr int kInside = 41;
+  std::string inside;
+  for (int i = 0; i < kInside; ++i) {
+    inside += "<rect x=\"300\" y=\"" + std::to_string(i * 24) +
+              "\" width=\"64\" height=\"16\" style=\"filter: drop-shadow(200px 0 0 lime)\"/>";
+  }
+  const RendererBitmap onCanvas = RenderOnLargeCanvas(GroupAtTheEdge(300, inside));
+  const RendererBitmap enlarged = RenderOnLargeCanvas(GroupAtTheEdge(120, inside));
+  EXPECT_THAT(test::PixelAt(onCanvas, 8, 1008)[3], testing::Eq(0));
+  EXPECT_THAT(test::PixelAt(enlarged, 8, 1008), testing::ElementsAre(0, 0, 255, 255));
+  int drawn = 0;
+  for (int i = 0; i < kInside; ++i) {
+    if (HasLimeShadow(onCanvas, 532, i * 24 + 8)) {
+      ++drawn;
+      EXPECT_TRUE(HasLimeShadow(enlarged, 532, i * 24 + 8)) << "shadow " << i;
+    }
+  }
+  const bool limitedByWork = ActiveRendererBackend() == RendererBackend::TinySkia;
+  EXPECT_THAT(drawn, testing::Ge(limitedByWork ? kInside : 1));
+}
+
+/// One filter may do 256 Mi units of work. 21 shadows on a canvas of this size stay just below
+/// that, and would be above it on the raster of the group.
+TEST(FilterFunctionRegionMany, FilterAtItsOwnLimitInAGroupIsDrawn) {
+  std::string functions = "drop-shadow(200px 0 0 lime)";
+  for (int i = 0; i < 20; ++i) {
+    functions += " drop-shadow(0 0 0 lime)";
+  }
+  const std::string inside =
+      "<rect x=\"300\" y=\"24\" width=\"64\" height=\"32\" style=\"filter: " + functions + "\"/>";
+  const RendererBitmap onCanvas = RenderOnLargeCanvas(GroupAtTheEdge(300, inside));
+  const RendererBitmap enlarged = RenderOnLargeCanvas(GroupAtTheEdge(120, inside));
+  EXPECT_THAT(test::PixelAt(enlarged, 8, 1008), testing::ElementsAre(0, 0, 255, 255));
+  EXPECT_TRUE(HasLimeShadow(onCanvas, 532, 40));
+  EXPECT_TRUE(HasLimeShadow(enlarged, 532, 40));
 }
 
 /// Layers in a group whose raster holds content outside the canvas are as large as that raster. A

@@ -13802,7 +13802,7 @@ TEST(RendererSurfaceBudgetTest, SurfacesOnALargerFilterLayerFitWhereOrdinaryOnes
   EXPECT_TRUE(reserve(ordinary, 4096)) << "exactly the limit";
 
   RendererSurfaceBudget larger;
-  larger.allowFilterMargins();
+  larger.allowFilterMargins(/*bytesPerPixel=*/4);
   EXPECT_TRUE(reserve(larger, 4096 + 1024));
 
   larger.reset();

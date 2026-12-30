@@ -614,6 +614,55 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorMatchesFullRender) {
                                     "compositor_root_background_promoted_matches_full");
 }
 
+// A filter function reads content from outside the canvas up to a limit that depends on that filter
+// alone. The shadow of one element is within the limit and the shadow of the other is past it. Both
+// must look the same in a cached layer, in a layer drawn again on its own, and in the full render.
+TEST_F(CompositorGoldenTest, FilterFunctionsFromOutsideTheCanvasMatchFullRender) {
+#ifndef DONNER_FILTERS_ENABLED
+  GTEST_SKIP() << "Draws CSS filter functions";
+#endif
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <rect width="200" height="100" fill="white"/>
+      <rect id="within" x="-60" y="10" width="20" height="20"
+            style="filter: drop-shadow(80px 0 0 red)"/>
+      <rect id="past" x="-140" y="60" width="20" height="20"
+            style="filter: drop-shadow(160px 0 0 red)"/>
+      <rect id="other" x="100" y="10" width="20" height="20" fill="green"/>
+    </svg>
+  )svg");
+  auto within = document.querySelector("#within");
+  auto past = document.querySelector("#past");
+  auto other = document.querySelector("#other");
+  ASSERT_THAT(within, testing::Optional(testing::_));
+  ASSERT_THAT(past, testing::Optional(testing::_));
+  ASSERT_THAT(other, testing::Optional(testing::_));
+
+  CompositorConfig config;
+  config.complexityBucketing = false;
+  config.immediateStaticSpans = false;
+  config.dynamicImmediateStaticSpans = false;
+  CompositorController compositor(document, renderer_, config);
+  const auto expectSamePicture = [&](std::string_view step) {
+    ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                      "compositor_filter_from_outside_" + std::string(step));
+    const RendererBitmap full = renderer_.takeSnapshot();
+    EXPECT_THAT(getPixel(full, 30, 22), IsRed()) << step;
+    EXPECT_THAT(getPixel(full, 30, 72), IsWhite()) << step;
+  };
+  compositor.renderFrame(viewport_);
+  expectSamePicture("cached");
+  EXPECT_THAT(compositor.findLayerForTest(within->unsafeEntityHandle().entity()),
+              testing::NotNull());
+
+  other->setAttribute("x", "120");
+  expectSamePicture("other_moved");
+  within->setAttribute("y", "14");
+  expectSamePicture("within_drawn_again");
+  past->setAttribute("y", "64");
+  expectSamePicture("past_drawn_again");
+}
+
 // The span that begins at the root carries the canvas background, so its cached tile covers the
 // canvas even when the span's own content is a small box (which would otherwise crop the tile)
 // or lies wholly outside the canvas (which would otherwise store an empty placeholder).

@@ -2696,17 +2696,16 @@ std::optional<TinySkiaFilterCandidate> ChooseTinySkiaFilterLayout(
   std::optional<TinySkiaFilterPlan> counted = planFor(layout.counted);
   if (pixels(layout.counted) > pixels(surface) && !fits(counted)) {
     counted = planFor(surface);
-  }
-  if (!counted) {
-    return std::nullopt;
-  }
-  if (layout.enlarged()) {
+  } else if (counted && layout.enlarged()) {
     // INVARIANT: A transformed blur also runs on a raster of its own, which is charged in full. So
     // such a filter keeps the counted raster.
     if (const std::optional<TinySkiaFilterPlan> enlarged = planFor(layout.raster);
         enlarged && enlarged->fullExecutionFits && !enlarged->localRasterReserved) {
       return TinySkiaFilterCandidate{*enlarged, *counted, layout.countedPixels()};
     }
+  }
+  if (!counted) {
+    return std::nullopt;
   }
   return TinySkiaFilterCandidate{*counted, *counted, std::nullopt};
 }
@@ -2757,7 +2756,7 @@ std::optional<RendererTinySkia::FilterAdmission> RendererTinySkia::admitFilterLa
     return std::nullopt;
   }
   if (candidate->countedPixels) {
-    surfaceBudget_->allowFilterMargins();
+    surfaceBudget_->allowFilterMargins(/*bytesPerPixel=*/4);
   }
   const TinySkiaFilterPlan* plan = &candidate->plan;
   return FilterAdmission{plan->buffer.width,

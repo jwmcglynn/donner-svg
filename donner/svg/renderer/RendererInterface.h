@@ -163,13 +163,13 @@ public:
   /// content, by a quarter (\ref components::kFilterMarginWorkDivisor) or, if small, by the pixels
   /// of \ref components::kSmallFilterMarginWorkUnits. They must not make the frame refuse a surface
   /// that it would accept otherwise.
-  void allowFilterMargins() {
+  /// @param bytesPerPixel Bytes per pixel of the largest format that such a surface has.
+  void allowFilterMargins(std::uint64_t bytesPerPixel) {
     constexpr std::uint64_t kLeastWorkUnitsPerPixel = 5;
-    constexpr std::uint64_t kBytesPerPixel = 4;
-    constexpr std::uint64_t kSmallSurfaceMarginBytes =
-        components::kSmallFilterMarginWorkUnits / kLeastWorkUnitsPerPixel * kBytesPerPixel;
+    const std::uint64_t smallSurfaceMarginBytes =
+        components::kSmallFilterMarginWorkUnits / kLeastWorkUnitsPerPixel * bytesPerPixel;
     filterMarginBytes_ = limits_.bytes / components::kFilterMarginWorkDivisor +
-                         limits_.surfaces * kSmallSurfaceMarginBytes;
+                         limits_.surfaces * smallSurfaceMarginBytes;
   }
 
   /// Reserves matching surfaces; invalid dimensions or exhausted capacity latch rejection.
