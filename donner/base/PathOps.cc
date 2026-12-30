@@ -2139,8 +2139,8 @@ bool SegmentMayTouchRect(const Segment& segment, const Box2d& rect, double toler
 }  // namespace
 
 FilledArea FindFilledArea(const Path& path, FillRule fillRule, const Transform2d& targetFromPath,
-                          const Box2d& rect) {
-  const PathBooleanOptions options;
+                          const Box2d& rect, std::size_t maxIntersections) {
+  const PathBooleanOptions options{.maxIntersections = maxIntersections};
   const double tolerance = options.geometricTolerance;
   const Path contours =
       FilterContoursOverlappingRect(path.transformed(targetFromPath), rect, tolerance);

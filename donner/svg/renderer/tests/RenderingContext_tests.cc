@@ -2747,6 +2747,29 @@ TEST_F(RenderingContextTest, HitTestRespectsClipPathOnText) {
               Eq(Entity(entt::null)));
 }
 
+/// @test A hit test lays out the text of a `<use>` instance only if some of the text can be hit.
+TEST_F(RenderingContextTest, HitTestDoesNotLayOutInstancesOfInertText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto layoutsOfHitTest = [&](std::string_view attributes) {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <defs><text id="t" x="10" y="50" font-size="24" )svg" +
+                             std::string(attributes) + R"svg(>A<tspan>B</tspan></text></defs>
+        <use href="#t"/><use href="#t" x="50"/>
+      </svg>
+    )svg");
+    RenderingContext ctx(document.registry());
+    ctx.instantiateRenderTree(false, warningSink_);
+    const auto& engine = document.registry().ctx().get<TextEngine>();
+    const std::size_t before = engine.layoutCallCountForTesting();
+    EXPECT_THAT(ctx.findIntersecting(Vector2d(190, 90)), Eq(Entity(entt::null)));
+    return engine.layoutCallCountForTesting() - before;
+  };
+  EXPECT_THAT(layoutsOfHitTest(R"(pointer-events="none")"), Eq(0u));
+  EXPECT_THAT(layoutsOfHitTest(R"(visibility="hidden")"), Eq(0u));
+  EXPECT_THAT(layoutsOfHitTest(""), testing::Gt(0u)) << "The test must be able to see a layout";
+}
+
 namespace {
 
 std::size_t ClipChainDepth(const RenderingContext::HitClipNode* chain) {
