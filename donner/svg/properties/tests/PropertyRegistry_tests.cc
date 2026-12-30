@@ -1160,6 +1160,20 @@ TEST(PropertyRegistry, FontStyleObliqueAngleIsPartOfTheDeclarationKey) {
   EXPECT_THAT(first, Ne(second));
 }
 
+TEST(PropertyRegistry, LocalDeclarationKeyIncludesTheSystemColor) {
+  const auto parse = [](std::string_view style) {
+    PropertyRegistry registry;
+    registry.parseStyle(style);
+    return registry;
+  };
+  const PropertyRegistry keyword = parse("fill: canvastext");
+  const PropertyRegistry plain = parse("fill: black");
+  ASSERT_THAT(keyword.localDeclarationKey(), Optional(testing::_));
+  EXPECT_THAT(parse("fill: CanvasText").localDeclarationKey(), Eq(keyword.localDeclarationKey()));
+  EXPECT_THAT(plain.localDeclarationKey(), Ne(keyword.localDeclarationKey()));
+  EXPECT_THAT(plain, Ne(keyword));
+}
+
 TEST(PropertyRegistry, FontVariationSettingsParseCascadeAndCanonicalize) {
   constexpr uint32_t kGrad = 0x47524144u;
   constexpr uint32_t kWeight = 0x77676874u;

@@ -140,7 +140,7 @@ private:
   void append(const TransformOrigin& value) { appendMembers<2>(value); }
   void append(const css::RGBA& value) { appendMembers<4>(value); }
   void append(const css::HSLA& value) { appendMembers<4>(value); }
-  void append(const css::Color& value) { appendMembers<1>(value); }
+  void append(const css::Color& value) { appendMembers<2>(value); }
   void append(const PaintServer& value) { appendMembers<1>(value); }
   void append(const PaintServer::Solid& value) { appendMembers<1>(value); }
   void append(const PaintServer::ElementReference& value) { appendMembers<2>(value); }

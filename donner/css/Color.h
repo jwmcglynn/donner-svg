@@ -7,6 +7,8 @@
 #include <string_view>
 #include <variant>
 
+#include "donner/css/MediaEnvironment.h"
+
 namespace donner::css {
 
 /**
@@ -128,6 +130,45 @@ struct HSLA {
   friend std::ostream& operator<<(std::ostream& os, const HSLA& color);
 };
 
+/// The system colors of CSS Color 4, https://www.w3.org/TR/css-color-4/#css-system-colors.
+enum class SystemColor : std::uint8_t {
+  AccentColor,       ///< Background of accented controls.
+  AccentColorText,   ///< Text on \ref AccentColor.
+  ActiveText,        ///< Text of active links.
+  ButtonBorder,      ///< Border of buttons.
+  ButtonFace,        ///< Background of buttons.
+  ButtonText,        ///< Text on buttons.
+  Canvas,            ///< Background of documents.
+  CanvasText,        ///< Text on \ref Canvas.
+  Field,             ///< Background of input fields.
+  FieldText,         ///< Text in input fields.
+  GrayText,          ///< Disabled text.
+  Highlight,         ///< Background of selected text.
+  HighlightText,     ///< Selected text.
+  LinkText,          ///< Text of links that are not visited.
+  Mark,              ///< Background of marked text.
+  MarkText,          ///< Marked text.
+  SelectedItem,      ///< Background of selected items.
+  SelectedItemText,  ///< Text of selected items.
+  VisitedText,       ///< Text of visited links.
+};
+
+/**
+ * Returns the value of a system color, which is always opaque.
+ *
+ * @param color The system color.
+ * @param scheme The used color scheme of the element.
+ */
+RGBA SystemColorValue(SystemColor color, ColorScheme scheme);
+
+/**
+ * Ostream output operator, which outputs the name in lowercase, such as `canvastext`.
+ *
+ * @param os The output stream.
+ * @param color The system color to output.
+ */
+std::ostream& operator<<(std::ostream& os, SystemColor color);
+
 /**
  * Represents a CSS color value, like a \ref RGBA color from a `#rrggbb` or `#rgb` hex value, or the
  * `currentcolor` keyword.
@@ -137,6 +178,10 @@ struct HSLA {
  * Colors are sRGB. The parser converts every color function to \ref RGBA, including `hsl()` and
  * functions of other color spaces such as `oklch()`. It never stores an \ref HSLA, which is for
  * colors that are built in code.
+ *
+ * A system color such as `CanvasText` depends on the used color scheme of the element that declares
+ * it. \ref systemColor keeps it until \ref resolveSystemColor replaces it, and \ref value is its
+ * value in a light color scheme until then.
  */
 struct Color {
   /// Represents the `currentColor` keyword.
@@ -156,6 +201,9 @@ struct Color {
   /// The color value.
   Type value;
 
+  /// The system color that this color was specified as, if any.
+  std::optional<SystemColor> systemColor;
+
   /**
    * Construct a new color object from a supported color type.
    *
@@ -168,13 +216,14 @@ struct Color {
    */
   /* implicit */ constexpr Color(Type value) : value(value) {}
 
-  /// Equality operator.
-  bool operator==(const Color& other) const { return value == other.value; }
+  /// Construct a system color, with its value in a light color scheme.
+  explicit Color(SystemColor color);
+
+  /// Equality operator. A system color is not equal to a plain color with the same value.
+  bool operator==(const Color& other) const = default;
 
   /// Equality operator for Color == RGBA.
-  bool operator==(const RGBA& other) const {
-    return std::holds_alternative<RGBA>(value) && std::get<RGBA>(value) == other;
-  }
+  bool operator==(const RGBA& other) const { return *this == Color(Type(other)); }
 
   /// Equality operator RGBA == Color.
   friend bool operator==(const RGBA& lhs, const Color& rhs) { return rhs == lhs; }
@@ -195,8 +244,9 @@ struct Color {
    * https://www.w3.org/TR/css-color-4/#named-colors, plus two special colors, `transparent` and
    * `currentcolor`.
    *
-   * System colors such as `canvastext`, https://www.w3.org/TR/css-color-4/#css-system-colors, and
-   * their deprecated names have fixed values for a light color scheme.
+   * System colors such as `canvastext` give a color with \ref systemColor. Each deprecated name,
+   * https://www.w3.org/TR/css-color-4/#deprecated-system-colors, gives the system color that
+   * replaces it.
    *
    * @param name The color name in lowercase, such as `red` or `steelblue`.
    * @return The parsed color, or `std::nullopt` if the color could not be parsed.
@@ -225,6 +275,13 @@ struct Color {
    * @pre `hasHSLA()` returns true.
    */
   HSLA hsla() const { return std::get<HSLA>(value); }
+
+  /**
+   * Returns the color that a system color computes to, or this color if it is not a system color.
+   *
+   * @param scheme The used color scheme of the element that declares the color.
+   */
+  Color resolveSystemColor(ColorScheme scheme) const;
 
   /**
    * Returns the color as RGBA. Note that \ref isCurrentColor() colors cannot be converted to RGBA
