@@ -1108,14 +1108,15 @@ void EmitRenderEntries(RenderContext& ctx, std::span<const ShapeItem> items,
                        const std::vector<CollectedScope>& scopes,
                        const std::vector<RenderEntry>& entries,
                        std::span<const TrimSnapshot> snapshots,
-                       std::span<const Transform2d> groupTransforms, double frame) {
+                       std::span<const Transform2d> currentFromGroupTransforms, double frame) {
   std::unordered_map<std::uint64_t, Path> compoundCache;
   // SPEC: Lottie Animation Format (Shapes): items render back-to-front (index 0 is frontmost).
   for (auto it = entries.rbegin(); it != entries.rend() && !ctx.limitHit; ++it) {
     const ShapeItem& item = items[it->itemIndex];
     if (it->kind == RenderEntry::Kind::Group) {
-      const Transform2d currentFromChild =
-          it->itemIndex < groupTransforms.size() ? groupTransforms[it->itemIndex] : Transform2d();
+      const Transform2d currentFromChild = it->itemIndex < currentFromGroupTransforms.size()
+                                               ? currentFromGroupTransforms[it->itemIndex]
+                                               : Transform2d();
       const std::vector<TrailingTrim> trims =
           TrimsFromSnapshots(snapshots, it->itemIndex, currentFromChild);
       RenderShapeGroup(ctx, *std::get<std::unique_ptr<ShapeGroup>>(item), frame, trims);
@@ -1673,11 +1674,11 @@ void ApplyTrimItemInShapeLoop(RenderContext& ctx, const ShapeTrimPath& trim, std
 
 void RecordGroupIfPresent(RenderContext& ctx, const ShapeItem& item, std::size_t itemIndex,
                           double frame, ScopeCollector& collector, bool& hasDeferredEntry,
-                          std::vector<Transform2d>& groupTransforms) {
+                          std::vector<Transform2d>& currentFromGroupTransforms) {
   if (const auto* groupPtr = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
       groupPtr != nullptr && *groupPtr != nullptr) {
     hasDeferredEntry = true;
-    groupTransforms[itemIndex] = EvaluateTransform((*groupPtr)->transform, frame);
+    currentFromGroupTransforms[itemIndex] = EvaluateTransform((*groupPtr)->transform, frame);
     CollectGroupGeometry(ctx, **groupPtr, frame, Transform2d(), 1.0, 0u, collector);
   }
 }
@@ -1688,7 +1689,7 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
   ScopeCollector collector;
   std::vector<RenderEntry> entries;
   std::vector<TrimSnapshot> snapshots;
-  std::vector<Transform2d> groupTransforms(items.size());
+  std::vector<Transform2d> currentFromGroupTransforms(items.size());
   bool hasDeferredEntry = false;
   const Transform2d identity;
   for (std::size_t i = 0; i < items.size() && !ctx.limitHit; ++i) {
@@ -1719,11 +1720,13 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
       continue;
     }
     RecordShapeEntry(item, i, collector.scopes.size(), entries);
-    RecordGroupIfPresent(ctx, item, i, frame, collector, hasDeferredEntry, groupTransforms);
+    RecordGroupIfPresent(ctx, item, i, frame, collector, hasDeferredEntry,
+                         currentFromGroupTransforms);
   }
   ApplyTrailingTrims(ctx, trailingTrims, items.size(), frame, collector,
                      hasDeferredEntry ? &snapshots : nullptr);
-  EmitRenderEntries(ctx, items, collector.scopes, entries, snapshots, groupTransforms, frame);
+  EmitRenderEntries(ctx, items, collector.scopes, entries, snapshots, currentFromGroupTransforms,
+                    frame);
 }
 
 Transform2d ComputeCompFromLayerTransform(const std::vector<Layer>& layers,
