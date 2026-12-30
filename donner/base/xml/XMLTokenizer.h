@@ -247,6 +247,35 @@ private:
     return false;
   }
 
+  /// Move to the `[` or `>` behind the name and the external identifier of the document type
+  /// declaration at \ref pos_, or to the end of the source if there is none. A quoted identifier
+  /// can contain both characters. If a quoted identifier has no end, or if other text follows it,
+  /// \ref pos_ stays, so that such a declaration ends at its first `>`: the parser refuses it, and
+  /// the user can be typing it.
+  void skipDoctypeExternalIdentifier() {
+    bool hasLiteral = false;
+    std::size_t i = pos_;
+    while (i < size_ && source_[i] != '[' && source_[i] != '>') {
+      const char ch = source_[i];
+      if (ch == '"' || ch == '\'') {
+        // SPEC: XML 1.0, section 2.3 (SystemLiteral, PubidLiteral): only the same quote ends a
+        // quoted identifier.
+        i = source_.find(ch, i + 1);
+        hasLiteral = true;
+      } else if (hasLiteral && !isWs(ch)) {
+        i = std::string_view::npos;
+      }
+      if (i == std::string_view::npos) {
+        // INVARIANT: Do not look for identifiers again after a wrong one, so that the rest of the
+        // source is read once and not once for each declaration.
+        identifiersHaveEnds_ = false;
+        return;
+      }
+      ++i;
+    }
+    pos_ = i;
+  }
+
   /// Move behind the document type declaration that starts at \ref pos_, or to the end of the
   /// source if the declaration has no end.
   /// @return Whether the declaration has an end.
@@ -256,6 +285,9 @@ private:
     // INVARIANT: Stop looking for the ends of entity declarations after one had none, so that the
     // rest of the source is read once and not once for each declaration.
     bool entitiesHaveEnds = readEntityDeclarations_;
+    if (identifiersHaveEnds_) {
+      skipDoctypeExternalIdentifier();
+    }
     while (pos_ < size_) {
       const char ch = source_[pos_];
       if (entitiesHaveEnds && bracket > 0 && ch == '<' &&
@@ -450,6 +482,8 @@ private:
   std::string_view source_;
   std::size_t size_;
   bool readEntityDeclarations_;
+  /// Whether each external identifier of a document type declaration was correct until now.
+  bool identifiersHaveEnds_ = true;
   std::size_t pos_ = 0;
 };
 

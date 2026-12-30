@@ -223,6 +223,34 @@ TEST(XMLTokenizer, DoctypeWithMarkupCharactersInEntityValues) {
   }
 }
 
+// Only the same quote ends a quoted external identifier.
+TEST(XMLTokenizer, DoctypeWithMarkupCharactersInItsIdentifier) {
+  for (const std::string_view identifier :
+       {R"(SYSTEM "a>b")", R"(SYSTEM "a[b")", R"(SYSTEM 'a]>"b')", R"(PUBLIC "a>'b" 'c["d')"}) {
+    for (const std::string_view subset : {"", " [<!ENTITY a \"b\">]"}) {
+      const std::string doctype =
+          "<!DOCTYPE svg " + std::string(identifier) + std::string(subset) + ">";
+      SCOPED_TRACE(doctype);
+      EXPECT_THAT(TokenizeWithText(doctype + "<svg/>"),
+                  ElementsAre(Tok(T::Doctype, doctype), Tok(T::TagOpen, "<"),
+                              Tok(T::TagName, "svg"), Tok(T::TagSelfClose, "/>")));
+    }
+  }
+}
+
+// While the user types an identifier, the markup behind the declaration keeps its tokens, also when
+// a quote in that markup could close the identifier.
+TEST(XMLTokenizer, DoctypeWithAWrongIdentifierEndsAtItsBracket) {
+  for (const std::string_view doctype :
+       {R"(<!DOCTYPE svg SYSTEM "a>)", R"(<!DOCTYPE svg SYSTEM "a" b>)"}) {
+    for (const std::string_view text : {"text", "it\"s text"}) {
+      SCOPED_TRACE(std::string(doctype) + std::string(text));
+      EXPECT_THAT(TokenizeWithText(std::string(doctype) + std::string(text)),
+                  ElementsAre(Tok(T::Doctype, doctype), Tok(T::TextContent, text)));
+    }
+  }
+}
+
 // The parser accepts closing brackets without an opening one.
 TEST(XMLTokenizer, DoctypeWithTooManyClosingBrackets) {
   constexpr std::string_view kDoctype = "<!DOCTYPE svg ] [ > ]>";

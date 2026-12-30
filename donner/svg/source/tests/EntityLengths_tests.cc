@@ -410,8 +410,39 @@ INSTANTIATE_TEST_SUITE_P(
         // first bracket in the value.
         DoctypeInContentCase{"SecondWithABracketInAValue",
                              "<!DOCTYPE svg>" + InSvg("<!DOCTYPE x [<!ENTITY e \"]>\">]>" +
+                                                      std::string(kElement) + "<b/>")},
+        DoctypeInContentCase{"WithABracketInItsIdentifier",
+                             InSvg("<!DOCTYPE x SYSTEM \"a>b\">" + std::string(kElement) + "<b/>")},
+        DoctypeInContentCase{"SecondWithABracketInItsIdentifier",
+                             "<!DOCTYPE svg>" + InSvg("<!DOCTYPE x SYSTEM \"a[b\">" +
                                                       std::string(kElement) + "<b/>")}),
     [](const testing::TestParamInfo<DoctypeInContentCase>& info) { return info.param.name; });
+
+// The text behind the declaration starts at the `>` that ends it, not at the one in its identifier.
+TEST(DoctypeWithABracketInItsIdentifierTest, TextBehindItIsReplacedExactly) {
+  const std::string declaration = "<!DOCTYPE x SYSTEM \"a>b\">";
+  SourceView view =
+      OpenView("<!DOCTYPE svg>" + InSvg("<text id=\"t\">" + declaration + "hello</text>"));
+  SVGDocument document = view.document();
+  const std::uint64_t revision = document.handle()->revision();
+  xml::XMLNode text = XmlNode(Find(document, "#t")).lastChild().value();
+  ASSERT_THAT(text.value(), Optional(Eq("hello")));
+  text.setValue("new");
+  EXPECT_THAT(view.sourceText(),
+              Eq("<!DOCTYPE svg>" + InSvg("<text id=\"t\">" + declaration + "new</text>")));
+  EXPECT_THAT(DifferencesFromFreshParse(view, revision), IsEmpty());
+}
+
+TEST(DoctypeWithABracketInItsIdentifierTest, IsNotRemovedWhileItsEntitiesAreUsed) {
+  SourceView view =
+      OpenView(InSvg("<g id=\"g\"><!DOCTYPE x SYSTEM \"a[b\" [<!ENTITY e \"v\">]></g>"
+                     "<text>&e;</text>"));
+  SVGDocument document = view.document();
+  const ViewState before = StateOf(view);
+  EXPECT_THAT(XmlNode(document.svgElement()).removeChild(XmlNode(Find(document, "#g"))),
+              Not(Succeeds()));
+  EXPECT_THAT(StateOf(view), Eq(before));
+}
 
 /// An edit on the canvas in a document whose group `#g` has a document type declaration. An edit
 /// of text with a reference to an entity or with the declaration is refused.
