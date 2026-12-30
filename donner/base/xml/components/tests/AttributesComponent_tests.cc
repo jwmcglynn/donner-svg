@@ -661,4 +661,107 @@ TEST(AttributesComponent, NamespaceEntityDestructionWorkDoesNotGrowWithElementCo
   }
 }
 
+TEST(AttributesComponent, PromotesFromFlatStorageToMapAndPreservesSemantics) {
+  Registry registry;
+  auto& namespaceContext = registry.ctx().emplace<XMLNamespaceContext>(registry);
+
+  Entity entity = registry.create();
+  AttributesComponent& component = registry.emplace<AttributesComponent>(entity);
+
+  component.setAttribute(registry, XMLQualifiedNameRef("xmlns", "pre"), "https://example.com/pre");
+  component.setAttribute(registry, "anchor-attr", "v-anchor");
+  auto* preSlot = component.attributeSourceAnchorsSlot("anchor-attr");
+  ASSERT_NE(preSlot, nullptr);
+  *preSlot = AttributesComponent::AttributeSourceAnchors{11, 22, 33, 44, '\''};
+
+  // Fill to exact flat capacity (64) including the two attributes above.
+  for (std::size_t i = 0; i < AttributesComponent::kFlatStorageLimit - 2u; ++i) {
+    const std::string key =
+        "a" + std::to_string(1000u + (AttributesComponent::kFlatStorageLimit - i));
+    const std::string val = "v" + std::to_string(i);
+    component.setAttribute(registry, XMLQualifiedNameRef(std::string_view(key)), RcString(val));
+  }
+  EXPECT_EQ(component.attributeCount(), AttributesComponent::kFlatStorageLimit);
+
+  // Overwrite both a regular attribute and a namespace override at exact limit 64.
+  component.setAttribute(registry, "anchor-attr", "v-anchor-updated");
+  component.setAttribute(registry, XMLQualifiedNameRef("xmlns", "pre"),
+                         "https://example.com/pre-v2");
+  EXPECT_EQ(component.attributeCount(), AttributesComponent::kFlatStorageLimit);
+  EXPECT_TRUE(component.hasNamespaceOverrides());
+  EXPECT_EQ(namespaceContext.getNamespaceUri(registry, entity, "pre"),
+            "https://example.com/pre-v2");
+
+  // Promote from 64 to 65+ using a name view aliasing an existing attribute name slice.
+  const auto namesBeforePromote = component.attributes();
+  const std::string_view aliasedSlice =
+      std::string_view(namesBeforePromote.front().name).substr(0, 3);
+  component.setAttribute(registry, XMLQualifiedNameRef(aliasedSlice), "sliced");
+  component.setAttribute(registry, XMLQualifiedNameRef("xmlns", "post"),
+                         "https://example.com/post");
+  component.setAttribute(registry, XMLQualifiedNameRef("ns", "anchor-attr"), "namespaced");
+  EXPECT_EQ(component.attributeCount(), AttributesComponent::kFlatStorageLimit + 3u);
+
+  const auto anchorsAfter = component.getAttributeSourceAnchors("anchor-attr");
+  ASSERT_TRUE(anchorsAfter.has_value());
+  EXPECT_EQ(anchorsAfter->fullStartAnchorId, 11u);
+  EXPECT_EQ(anchorsAfter->fullEndAnchorId, 22u);
+  EXPECT_EQ(anchorsAfter->valueStartAnchorId, 33u);
+  EXPECT_EQ(anchorsAfter->valueEndAnchorId, 44u);
+  EXPECT_EQ(anchorsAfter->quote, '\'');
+
+  EXPECT_EQ(component.getAttribute("anchor-attr"), "v-anchor-updated");
+  EXPECT_EQ(component.getAttribute(XMLQualifiedNameRef("ns", "anchor-attr")), "namespaced");
+  EXPECT_THAT(component.findMatchingAttributes(XMLQualifiedNameRef("*", "anchor-attr")),
+              ElementsAre("anchor-attr", XMLQualifiedNameRef("ns", "anchor-attr")));
+  EXPECT_EQ(namespaceContext.getNamespaceUri(registry, entity, "pre"),
+            "https://example.com/pre-v2");
+  EXPECT_EQ(namespaceContext.getNamespaceUri(registry, entity, "post"), "https://example.com/post");
+
+  const auto names = component.attributes();
+  ASSERT_EQ(names.size(), AttributesComponent::kFlatStorageLimit + 3u);
+  for (std::size_t i = 1; i < names.size(); ++i) {
+    EXPECT_LT(names[i - 1], names[i]);
+  }
+
+  // Self-aliasing removals in map storage, including namespace overrides.
+  for (const auto& ref : names) {
+    if (ref == XMLQualifiedNameRef("xmlns", "pre") || ref == XMLQualifiedNameRef("xmlns", "post") ||
+        ref == "anchor-attr") {
+      component.removeAttribute(registry, ref);
+    }
+  }
+  EXPECT_FALSE(component.hasAttribute("anchor-attr"));
+  EXPECT_FALSE(component.hasNamespaceOverrides());
+  EXPECT_THAT(namespaceContext.getNamespaceUri(registry, entity, "pre"), testing::Eq(std::nullopt));
+  EXPECT_THAT(namespaceContext.getNamespaceUri(registry, entity, "post"),
+              testing::Eq(std::nullopt));
+}
+
+TEST(AttributesComponent, SelfAliasingSetAndRemoveInFlatStorage) {
+  Registry registry;
+  auto& namespaceContext = registry.ctx().emplace<XMLNamespaceContext>(registry);
+
+  Entity entity = registry.create();
+  AttributesComponent& component = registry.emplace<AttributesComponent>(entity);
+  component.setAttribute(registry, XMLQualifiedNameRef("xmlns", "a"), "https://example.com/a");
+  component.setAttribute(registry, "foobar", "1");
+
+  const auto names = component.attributes();
+  ASSERT_EQ(names.size(), 2u);
+  ASSERT_EQ(names[1], "foobar");
+  component.setAttribute(registry, names[1], "2");
+  component.setAttribute(registry,
+                         XMLQualifiedNameRef(std::string_view(names[1].name).substr(0, 3)), "3");
+  EXPECT_EQ(component.getAttribute("foobar"), "2");
+  EXPECT_EQ(component.getAttribute("foo"), "3");
+
+  for (const auto& ref : component.attributes()) {
+    component.removeAttribute(registry, ref);
+  }
+  EXPECT_EQ(component.attributeCount(), 0u);
+  EXPECT_FALSE(component.hasNamespaceOverrides());
+  EXPECT_THAT(namespaceContext.getNamespaceUri(registry, entity, "a"), testing::Eq(std::nullopt));
+}
+
 }  // namespace donner::components
