@@ -25,13 +25,11 @@
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/tests/TestTempDir.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
-#include "donner/editor/TextPatch.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/editor/repro/ReproFile.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
@@ -170,10 +168,6 @@ void DeleteCurrentSelection(EditorApp& app) {
   const std::vector<svg::SVGElement> selected = app.selectedElements();
   app.clearSelection();
   for (const auto& element : selected) {
-    if (auto target = captureAttributeWritebackTarget(element); target.has_value()) {
-      app.enqueueElementRemoveWriteback(
-          EditorApp::CompletedElementRemoveWriteback{.target = *target});
-    }
     app.applyMutation(EditorCommand::DeleteElementCommand(element));
   }
 }
@@ -231,7 +225,6 @@ std::optional<RenderResult> RequestRenderAndWait(RenderWorker& renderWorker,
   request.captureCpuSnapshot = true;
   request.version = app.document().currentFrameVersion();
   request.documentGeneration = app.document().documentGeneration();
-  request.structuralRemap = app.document().consumePendingStructuralRemap();
   request.selectedEntity = SelectedGraphicsEntity(app);
   if (auto preview = selectTool.activeDragPreview(); preview.has_value()) {
     request.dragPreview = RenderRequest::DragPreview{
@@ -257,45 +250,18 @@ std::optional<RenderResult> RequestRenderAndWait(RenderWorker& renderWorker,
   return std::nullopt;
 }
 
-// Drain SelectTool's completed drag writeback, patch the SVG source
-// in place, and dispatch a `ReplaceDocumentCommand(preserveUndoOnReparse=true)`.
-// Mirrors `DocumentSyncController::applyPendingWritebacks` minus the
-// TextEditor widget: the in-memory source is the equivalent of
-// `textEditor.getText()`. Returns true if a writeback was applied -
-// caller should request a render to pick up the new docGeneration.
-bool DrainWritebackAndReparse(EditorApp& app, SelectTool& selectTool, std::string* source) {
+// Drain SelectTool's completed drag writeback and copy the source, which
+// already has the edit. Mirrors `DocumentSyncController::applyPendingWritebacks`
+// minus the TextEditor widget. Returns true if there was a writeback.
+bool DrainWriteback(EditorApp& app, SelectTool& selectTool, std::string* source) {
   auto completed = selectTool.consumeCompletedDragWriteback();
   if (!completed.has_value()) {
     return false;
   }
-
-  std::vector<TextPatch> patches;
-  patches.reserve(1u + completed->extras.size());
-
-  const auto appendPatchForTarget = [&](const AttributeWritebackTarget& target,
-                                        const Transform2d& transform) {
-    const RcString serialized = toSVGTransformString(transform);
-    std::optional<TextPatch> patch;
-    if (std::string_view(serialized).empty()) {
-      patch = buildAttributeRemoveWriteback(*source, target, "transform");
-    } else {
-      patch = buildAttributeWriteback(*source, target, "transform", std::string_view(serialized));
-    }
-    if (patch.has_value()) {
-      patches.push_back(*std::move(patch));
-    }
-  };
-
-  appendPatchForTarget(completed->target, completed->transform);
-  for (const auto& extra : completed->extras) {
-    appendPatchForTarget(extra.target, extra.transform);
+  if (app.document().hasPendingMutations()) {
+    (void)app.flushFrame();
   }
-  if (patches.empty()) {
-    return false;
-  }
-
-  applyPatches(*source, patches);
-  app.applyMutation(EditorCommand::ReplaceDocumentCommand(*source, /*preserveUndoOnReparse=*/true));
+  *source = std::string(app.document().sourceText());
   return true;
 }
 
@@ -310,17 +276,12 @@ protected:
   std::optional<RenderThreadMode> renderThreadMode_;
   bool stopAfterAllFrames_ = false;
   // When true, the per-frame loop drains SelectTool's completed drag
-  // writeback after the input events are processed and dispatches a
-  // `ReplaceDocumentCommand` against an in-memory copy of the source
-  // text. Production fires this from `DocumentSyncController::apply
-  // PendingWritebacks` every frame; the legacy replay tests don't need
-  // it (they assert on pre-writeback bitmaps), so default-off keeps
-  // their behavior unchanged.
+  // writeback after the input events are processed. Production fires this from
+  // `DocumentSyncController::applyPendingWritebacks` every frame; the legacy replay tests don't
+  // need it (they assert on pre-writeback bitmaps), so default-off keeps their behavior unchanged.
   bool drainWritebacksEachFrame_ = false;
-  /// In-memory mirror of the source pane's text. The writeback drain
-  /// patches this in place and dispatches a ReplaceDocumentCommand
-  /// using its bytes, mimicking `DocumentSyncController` without
-  /// pulling in the TextEditor widget.
+  /// In-memory mirror of the source pane's text, without pulling in the
+  /// TextEditor widget.
   std::string liveSource_;
 
   struct ReplaySnapshot {
@@ -451,7 +412,7 @@ protected:
       leftButtonHeld = nowHeld;
 
       if (drainWritebacksEachFrame_) {
-        frameNeedsRender |= DrainWritebackAndReparse(app, selectTool, &liveSource_);
+        frameNeedsRender |= DrainWriteback(app, selectTool, &liveSource_);
       }
 
       const bool flushedFrame = app.flushFrame();
@@ -525,8 +486,7 @@ TEST_F(RnrReplayTest, FilterDisappearRepro3MatchesGoldenAfterSecondMouseUp) {
           : tests::ApprovedPixelToleranceParams(0.01f, kTinySkiaComparatorRoundingBudget, true));
 }
 
-// Structural remaps must preserve the compositor across drag-release source
-// reparses. Reconstruct count stays at the initial construction.
+// A drag release must preserve the compositor. Reconstruct count stays at the initial construction.
 TEST_F(RnrReplayTest, FilterSnapbackReproPreservesCompositorAcrossWriteback) {
   ReplaySnapshot snapshot;
   stopAfterAllFrames_ = true;  // .rnr has exactly one mouse-up; play to EOF.
@@ -536,14 +496,12 @@ TEST_F(RnrReplayTest, FilterSnapbackReproPreservesCompositorAcrossWriteback) {
   ASSERT_FALSE(snapshot.bitmap.empty()) << "Replay produced an empty final bitmap";
   EXPECT_EQ(snapshot.compositorReconstructCount, 1u)
       << "Compositor was reconstructed " << snapshot.compositorReconstructCount
-      << " times - the post-drag-release source reparse must route through "
-         "remapAfterStructuralReplace, not a destructive `compositor_ = "
-         "make_unique<...>` rebuild that flushes the in-flight drag bitmap and "
-         "leaves the editor blitting cached textures at zero offset.";
+      << " times - a drag release must not rebuild it. A rebuild flushes the in-flight drag bitmap "
+         "and leaves the editor blitting cached textures at zero offset.";
 }
 
 // Programmatic regression for the operator-visible "delete-element flash"
-// bug: after moving several shapes (drag-end writebacks → reparse), the
+// bug: after moving several shapes (drag-end writebacks), the
 // user clicks a different filter group (`Lightning_glow_dark`) and
 // presses Delete. The user reports that for a few frames the
 // previously-moved shapes appear at their pre-move positions and
@@ -551,21 +509,14 @@ TEST_F(RnrReplayTest, FilterSnapbackReproPreservesCompositorAcrossWriteback) {
 // the correct state.
 //
 // This test drives the same pipeline programmatically without ImGui /
-// SelectTool: writebacks are simulated by running source-text patches
-// through `ReplaceDocumentCommand(preserveUndoOnReparse=true)` - the
-// production path the source-pane uses for any change the classifier
-// can't reduce to a single `SetAttribute`. The delete writeback's
-// element-remove patch is multi-byte and always falls through to
-// `ReplaceDocumentCommand`, matching what `DocumentSyncController`
-// dispatches in the editor.
+// SelectTool: writebacks are simulated by the attribute commands that a
+// drag release queues.
 //
-// The test captures bitmaps at three checkpoints - after the moves,
-// immediately after the delete, and after the delete's reparse - and
-// compares the per-pixel difference between "after moves" and "after
-// delete" against an independently-rendered ground truth: the same
-// source with `Lightning_glow_dark` removed up-front via the SVG
-// parser. If the post-delete bitmap differs from the ground truth, the
-// previously-moved shapes are NOT where they should be.
+// The test captures bitmaps after the moves, immediately after the delete, and
+// after the compositor settled. It compares the last two with an independently
+// rendered ground truth: the final source in a new editor. If the post-delete
+// bitmap differs from the ground truth, the previously-moved shapes are NOT
+// where they should be.
 TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
   // Load the splash directly - no .rnr, just programmatic mutations.
   const std::filesystem::path splashPath("donner_splash.svg");
@@ -597,13 +548,7 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
     ASSERT_FALSE(initial->bitmap.empty());
   }
 
-  // For each "dragged" shape, simulate the drag-end writeback by
-  // patching the source text to insert a `transform="translate(...)"`
-  // attribute on the element's opening tag, then dispatch a
-  // `ReplaceDocumentCommand(preserveUndoOnReparse=true)` - the exact
-  // command shape the classifier emits when it falls through to the
-  // structural path (and what `DocumentSyncController` re-dispatches
-  // for any unclassifiable diff).
+  // For each "dragged" shape, write the transform as a drag release does.
   //
   // Per-shape translation chosen large enough to be visible in any
   // pixel-diff but small enough to keep the shape on-canvas. The
@@ -620,16 +565,11 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
       ShapeDrag{"Lightning_glow_bright", -30, 20},
   };
   for (const auto& drag : drags) {
-    const std::string openingTag = std::string("<g id=\"") + std::string(drag.id) + "\"";
-    const auto pos = liveSource_.find(openingTag);
-    ASSERT_NE(pos, std::string::npos) << "Could not find shape " << drag.id << " in source";
-    const auto endOfTag = pos + openingTag.size();
-    const std::string transformAttr =
-        " transform=\"translate(" + std::to_string(drag.dx) + "," + std::to_string(drag.dy) + ")\"";
-    liveSource_.insert(endOfTag, transformAttr);
-
-    app.applyMutation(
-        EditorCommand::ReplaceDocumentCommand(liveSource_, /*preserveUndoOnReparse=*/true));
+    const auto shape = app.document().document().querySelector("#" + std::string(drag.id));
+    ASSERT_TRUE(shape.has_value()) << "Could not find shape " << drag.id;
+    app.applyMutation(EditorCommand::SetAttributeCommand(
+        *shape, "transform",
+        "translate(" + std::to_string(drag.dx) + "," + std::to_string(drag.dy) + ")"));
     ASSERT_TRUE(app.flushFrame());
     auto result = RequestRenderAndWait(renderWorker, renderer, app, selectTool);
     ASSERT_TRUE(result.has_value()) << "Render after drag of " << drag.id << " timed out";
@@ -646,8 +586,6 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
   // the user's "I clicked the lighting_glow_dark in my repro" step).
   auto target = app.document().document().querySelector("#Lightning_glow_dark");
   ASSERT_TRUE(target.has_value()) << "Lightning_glow_dark missing from live DOM";
-  auto removeTarget = captureAttributeWritebackTarget(*target);
-  ASSERT_TRUE(removeTarget.has_value());
   app.setSelection(*target);
   // One render with the selection active so the compositor's
   // promote-on-selection path runs (the user's repro has the element
@@ -658,11 +596,8 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
   }
 
   // Press Delete: the editor's shortcut handler clears selection
-  // first, then enqueues the element-remove writeback and dispatches
-  // `DeleteElementCommand`. Mirror that order exactly.
+  // first, then dispatches `DeleteElementCommand`.
   app.setSelection(std::nullopt);
-  app.enqueueElementRemoveWriteback(
-      EditorApp::CompletedElementRemoveWriteback{.target = *removeTarget});
   app.applyMutation(EditorCommand::DeleteElementCommand(*target));
   ASSERT_TRUE(app.flushFrame());
 
@@ -679,23 +614,7 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
     ASSERT_TRUE(stateAfterHysteresis.has_value());
   }
 
-  // Drain the element-remove writeback to patch source text and
-  // dispatch `ReplaceDocumentCommand(preserveUndoOnReparse=true)` -
-  // exactly what `DocumentSyncController::applyPendingWritebacks`
-  // does for the post-delete source-pane sync.
-  auto removals = app.consumeElementRemoveWritebacks();
-  ASSERT_EQ(removals.size(), 1u);
-  auto patch = buildElementRemoveWriteback(liveSource_, removals[0].target);
-  ASSERT_TRUE(patch.has_value()) << "Failed to build element-remove patch";
-  applyPatches(liveSource_, {{*patch}});
-  app.applyMutation(
-      EditorCommand::ReplaceDocumentCommand(liveSource_, /*preserveUndoOnReparse=*/true));
-  ASSERT_TRUE(app.flushFrame());
-
-  auto stateAfterReparse = RequestRenderAndWait(renderWorker, renderer, app, selectTool);
-  ASSERT_TRUE(stateAfterReparse.has_value()) << "Post-reparse render timed out";
-  ASSERT_FALSE(stateAfterReparse->bitmap.empty());
-
+  liveSource_ = std::string(app.document().sourceText());
   // Independent ground truth: render the FINAL source (post-drag,
   // post-delete) through a fresh `EditorApp` + `RenderWorker`. No
   // compositor-state carryover, no drag/select/delete path. If
@@ -723,8 +642,7 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
   dump(stateAfterMoves->bitmap, "01_after_moves");
   dump(stateAfterDelete->bitmap, "02_after_delete");
   dump(stateAfterHysteresis->bitmap, "02b_after_hysteresis");
-  dump(stateAfterReparse->bitmap, "03_after_reparse");
-  dump(groundTruth->bitmap, "04_ground_truth");
+  dump(groundTruth->bitmap, "03_ground_truth");
 
   // Approved exception: the replay and fresh-load ground truth still differ at AA edges. Keep the
   // tolerance explicit so converting this case to identity remains visible follow-up work.
@@ -735,14 +653,11 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
   tests::CompareBitmapToBitmap(stateAfterHysteresis->bitmap, groundTruth->bitmap,
                                "delete_flash_post_hysteresis_vs_ground_truth",
                                deleteReplayTolerance);
-  tests::CompareBitmapToBitmap(stateAfterReparse->bitmap, groundTruth->bitmap,
-                               "delete_flash_post_reparse_vs_ground_truth", deleteReplayTolerance);
 }
 
-// Replay must match fresh-load ground truth after a structural-remap drag
-// session. This rejects stale composed snapshots after mouse-up while keeping
-// compositor preservation coverage intact. Diff artifacts are written under
-// `$TEST_UNDECLARED_OUTPUTS_DIR/filter_post_drag_jump_*.png` on failure.
+// Replay must match fresh-load ground truth after a drag session. This rejects stale composed
+// snapshots after mouse-up while keeping compositor preservation coverage intact. Diff artifacts
+// are written under `$TEST_UNDECLARED_OUTPUTS_DIR/filter_post_drag_jump_*.png` on failure.
 TEST_F(RnrReplayTest, FilterPostDragJumpReplayMatchesGroundTruth) {
   ReplaySnapshot snapshot;
   stopAfterAllFrames_ = true;

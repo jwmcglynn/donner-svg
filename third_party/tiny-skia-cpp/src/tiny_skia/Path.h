@@ -86,6 +86,7 @@ class Path {
 
   /// @internal
   void addPoint(Point point) {
+    pointsAreFinite_ = pointsAreFinite_ && std::isfinite(point.x) && std::isfinite(point.y);
     if (bounds_.has_value()) {
       const auto current = bounds_.value();
       bounds_ =
@@ -178,6 +179,13 @@ class Path {
     return bounds_.value_or(Rect::fromLTRB(0.0f, 0.0f, 0.0f, 0.0f).value());
   }
 
+  /// Donner addition: \ref bounds, or nullopt if the path has no points or one of them is not
+  /// finite. The bounds alone do not tell, because their comparisons skip a coordinate that is not
+  /// a number.
+  [[nodiscard]] std::optional<Rect> finiteBounds() const {
+    return pointsAreFinite_ ? bounds_ : std::nullopt;
+  }
+
   /// Returns a transformed copy. Nullopt if the transform produces non-finite values.
   [[nodiscard]] std::optional<Path> transform(const Transform& ts) const {
     auto pts = points_;
@@ -226,6 +234,7 @@ class Path {
   }
 
   void recomputeBounds() {
+    pointsAreFinite_ = true;
     if (points_.empty()) {
       bounds_.reset();
       return;
@@ -241,6 +250,7 @@ class Path {
       right = std::max(right, point.x);
       top = std::min(top, point.y);
       bottom = std::max(bottom, point.y);
+      pointsAreFinite_ = pointsAreFinite_ && std::isfinite(point.x) && std::isfinite(point.y);
     }
 
     bounds_ = Rect::fromLTRB(left, top, right, bottom);
@@ -249,6 +259,7 @@ class Path {
   std::vector<PathVerb> verbs_;
   std::vector<Point> points_;
   std::optional<Rect> bounds_;
+  bool pointsAreFinite_ = true;
 };
 
 /// Fill rule for path filling.

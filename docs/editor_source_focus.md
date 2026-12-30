@@ -4,9 +4,9 @@
 
 ## Overview
 
-The editor source pane is a view over `XMLDocument::source()`. Source focus
+The editor source pane shows `SourceView::paneText()`. Source focus
 mode, CSS provenance, hover preview, soft wrap, and source flashes are view-layer
-features on top of that source buffer. They do not create a second source store,
+features on top of that text. They do not create a second source store,
 rewrite XML, or change save output.
 
 Source focus mode is enabled by default. Users can toggle it from the View menu,

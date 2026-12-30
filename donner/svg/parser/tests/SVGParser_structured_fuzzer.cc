@@ -107,14 +107,12 @@ void AddDistributedAttributePayload(XMLDocument& document, XMLNode& svgElement) 
   }
 }
 
+/// Add equal style sheets that are each small enough to be read within the budget of the parse, but
+/// too many to all be used.
 void AddDistributedStylesheets(XMLDocument& document, XMLNode& svgElement) {
-  std::string css;
-  for (std::size_t i = 0; i < 16; ++i) {
-    css.append("rect{stroke-dasharray:0 0 0 0}");
-  }
-  for (std::size_t i = 0; i < 16; ++i) {
+  for (std::size_t i = 0; i < 256; ++i) {
     XMLNode style = XMLNode::CreateElementNode(document, "style");
-    style.appendChild(XMLNode::CreateDataNode(document, std::string_view(css)));
+    style.appendChild(XMLNode::CreateDataNode(document, "rect{stroke-dasharray:0 0 0 0}"));
     svgElement.appendChild(style);
   }
 }

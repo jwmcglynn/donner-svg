@@ -27,6 +27,7 @@
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/style/StyleCascadeMetrics.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg {
 namespace {
@@ -138,12 +139,12 @@ testing::Matcher<const PreparationWork&> SameWork(const PreparationWork& expecte
       Field("instanceRebuilds", &PreparationWork::instanceRebuilds, Eq(expected.instanceRebuilds)));
 }
 
-/// Snapshot the work counters of \p document.
-PreparationWork CaptureWork(SVGDocument& document, const LayoutWork& layout) {
-  Registry& registry = document.registry();
+/// Snapshot the work counters of \p view.
+PreparationWork CaptureWork(const source::SourceView& view, const LayoutWork& layout) {
+  const Registry& registry = view.document().registry();
   const auto& render = registry.ctx().get<components::RenderTreeState>();
   return PreparationWork{
-      .sourceVersion = document.sourceVersion(),
+      .sourceVersion = view.sourceVersion(),
       .rootEntity = registry.ctx().get<components::SVGDocumentContext>().rootEntity,
       .elementsCascaded =
           registry.ctx().get<components::StyleCascadeMetrics>().counters.elementsCascaded,
@@ -171,9 +172,10 @@ class ForeignObjectInvalidationTest : public testing::Test {
 protected:
   void SetUp() override {
     ParseWarningSink warnings;
-    auto parsed = parser::SVGParser::ParseSVG(kDocument, warnings);
+    auto parsed = source::SourceView::Open(kDocument, warnings);
     ASSERT_THAT(parsed.hasError(), IsFalse()) << parsed.error();
-    document_.emplace(std::move(parsed.result()));
+    view_.emplace(std::move(parsed.result()));
+    document_ = &view_->document();
     element_.emplace(document_->querySelector("#fo")->cast<SVGForeignObjectElement>());
     // The first frame builds everything; the cases count only the work after it.
     renderer_.draw(*document_);
@@ -182,14 +184,15 @@ protected:
 
   void TearDown() override { layout_.reset(); }
 
-  std::optional<SVGDocument> document_;
+  std::optional<source::SourceView> view_;
+  SVGDocument* document_ = nullptr;
   std::optional<SVGForeignObjectElement> element_;
   std::optional<LayoutWork> layout_;
   Renderer renderer_;
 };
 
 TEST_F(ForeignObjectInvalidationTest, BindingsDoNoPreparationWork) {
-  const PreparationWork before = CaptureWork(*document_, *layout_);
+  const PreparationWork before = CaptureWork(*view_, *layout_);
   ASSERT_THAT(before.elementsCascaded, Gt(0u)) << "the first frame must have counted its styles";
 
   constexpr int kBindings = 6;
@@ -212,7 +215,7 @@ TEST_F(ForeignObjectInvalidationTest, BindingsDoNoPreparationWork) {
 
     renderer_.draw(*document_);
     EXPECT_THAT(document_->hasPendingRenderInvalidation(), IsFalse());
-    EXPECT_THAT(CaptureWork(*document_, *layout_), SameWork(before))
+    EXPECT_THAT(CaptureWork(*view_, *layout_), SameWork(before))
         << "no reparse, style pass, layout or render-tree rebuild";
   }
   EXPECT_THAT(document_->registry()
@@ -223,13 +226,13 @@ TEST_F(ForeignObjectInvalidationTest, BindingsDoNoPreparationWork) {
 }
 
 TEST_F(ForeignObjectInvalidationTest, BindingsBetweenFramesCoalesce) {
-  const PreparationWork before = CaptureWork(*document_, *layout_);
+  const PreparationWork before = CaptureWork(*view_, *layout_);
   for (int i = 0; i < 5; ++i) {
     ASSERT_THAT(element_->setRenderTarget(RendererImage(Frame(static_cast<std::uint8_t>(i)))),
                 IsTrue());
   }
   renderer_.draw(*document_);
-  EXPECT_THAT(CaptureWork(*document_, *layout_), SameWork(before));
+  EXPECT_THAT(CaptureWork(*view_, *layout_), SameWork(before));
   EXPECT_THAT(document_->registry().view<components::DirtyFlagsComponent>().empty(), IsTrue());
 }
 
@@ -238,13 +241,13 @@ TEST_F(ForeignObjectInvalidationTest, BindingAlongsideAnEditAddsNoWork) {
   std::optional<SVGElement> rect = document_->querySelector("rect.shape");
   ASSERT_THAT(rect.has_value(), IsTrue());
   const auto workOf = [&](std::string_view fill, bool bind) {
-    const PreparationWork before = CaptureWork(*document_, *layout_);
+    const PreparationWork before = CaptureWork(*view_, *layout_);
     if (bind) {
       EXPECT_THAT(element_->setRenderTarget(RendererImage(Frame(10))), IsTrue());
     }
     rect->setStyle(fill);
     renderer_.draw(*document_);
-    const PreparationWork after = CaptureWork(*document_, *layout_);
+    const PreparationWork after = CaptureWork(*view_, *layout_);
     return PreparationWork{
         .sourceVersion = after.sourceVersion - before.sourceVersion,
         .rootEntity = after.rootEntity,
@@ -291,7 +294,7 @@ TEST(ForeignObjectQueryWorkTest, HitTestsBetweenBindingAndDrawDoNoWork) {
   // The frame is drawn through pattern content, so the draw after a binding restyles nothing but
   // redraws the painted shape. Hit tests before that draw must not do that work, however many.
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto parsed = source::SourceView::Open(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
         <defs><pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16">
           <foreignObject id="fo" width="8" height="8"/></pattern></defs>
@@ -300,25 +303,26 @@ TEST(ForeignObjectQueryWorkTest, HitTestsBetweenBindingAndDrawDoNoWork) {
       </svg>)svg",
       warnings);
   ASSERT_THAT(parsed.hasError(), IsFalse());
-  SVGDocument document = std::move(parsed.result());
+  source::SourceView view = std::move(parsed.result());
+  SVGDocument& document = view.document();
   SVGForeignObjectElement element = document.querySelector("#fo")->cast<SVGForeignObjectElement>();
   Renderer renderer;
   renderer.draw(document);
   LayoutWork layout(document.registry());
 
   ASSERT_THAT(element.setRenderTarget(RendererImage(Frame(10))), IsTrue());
-  const PreparationWork before = CaptureWork(document, layout);
+  const PreparationWork before = CaptureWork(view, layout);
   DonnerController hitTester(document);
   for (int i = 0; i < 5; ++i) {
     SCOPED_TRACE(i);
     std::ignore = hitTester.findIntersecting(Vector2d(10, 10));
-    EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+    EXPECT_THAT(CaptureWork(view, layout), SameWork(before));
     EXPECT_THAT(document.hasPendingRenderInvalidation(), IsTrue());
   }
 
   renderer.draw(document);
   EXPECT_THAT(document.hasPendingRenderInvalidation(), IsFalse());
-  const PreparationWork after = CaptureWork(document, layout);
+  const PreparationWork after = CaptureWork(view, layout);
   EXPECT_THAT(after.fullRebuilds + after.retainedUpdates,
               Eq(before.fullRebuilds + before.retainedUpdates + 1))
       << "the draw prepares once to redraw the shape that paints the pattern";

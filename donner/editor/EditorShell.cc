@@ -15,6 +15,7 @@
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #if DONNER_THREADING_ENABLED
 #include <future>
 #endif
@@ -40,7 +41,6 @@
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
 #include "donner/editor/DocumentSave.h"
@@ -983,10 +983,16 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   // INVARIANT: The pane holds the text of the document, so that edits apply to both. After a load
   // failure it holds the file instead, and the shell stays available, so the user can repair it.
   const bool loaded = app_.loadFromString(*initialSource);
-  textEditor_.setText(loaded ? app_.document().document().source() : *initialSource);
+  textEditor_.setText(loaded ? app_.document().sourceText() : *initialSource);
   textEditor_.resetTextChanged();
   documentSyncController_.resetForLoadedDocument(textEditor_.getText());
   textEditor_.setActiveAutocomplete(true);
+  textEditor_.setExternalHistoryHandler(TextEditor::ExternalHistoryHandler{
+      .canUndo = [this]() { return undoAvailable() || textEditor_.isTextChanged(); },
+      .canRedo = [this]() { return app_.canRedo(); },
+      .undo = [this]() { requestHistoryAction(HistoryAction::Undo); },
+      .redo = [this]() { requestHistoryAction(HistoryAction::Redo); },
+  });
   shapeClipboard_ = std::make_unique<ImGuiClipboard>();
   configureSourceAutocomplete();
   configureEditorFonts();
@@ -1177,6 +1183,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
   }
   includeWake(nextSessionRecordingWake());
   includeWake(nextPasteErrorWake());
+  includeWake(nextFileWarningWake());
   includeWake(nextDiscardChangesPromptWake());
   includeWake(nextSessionCountdownWake());
   includeWake(selectionFlyoutWakeSeconds_);
@@ -1277,7 +1284,7 @@ void EditorShell::queueScrollEventForReplayForTesting(RenderPaneScrollEvent even
 repro::ReplaySemanticActionCost EditorShell::estimateReplayActionCostForTesting(
     const repro::ReproAction& action) const {
   const std::size_t documentSourceBytes =
-      app_.hasDocument() ? app_.document().document().source().size() : 0;
+      app_.hasDocument() ? app_.document().sourceText().size() : 0;
   return repro::EstimateReplaySemanticActionCost(action, documentSourceBytes,
                                                  app_.selectedElements().size());
 }
@@ -1285,7 +1292,7 @@ repro::ReplaySemanticActionCost EditorShell::estimateReplayActionCostForTesting(
 repro::ReplayInputFrameCost EditorShell::estimateReplayInputCostForTesting(
     const repro::ReproFrame& frame, std::size_t heldRepeatSourceRewriteUnits) const {
   const std::size_t documentSourceBytes =
-      app_.hasDocument() ? app_.document().document().source().size() : 0;
+      app_.hasDocument() ? app_.document().sourceText().size() : 0;
   const std::size_t selectedElementCount = app_.selectedElements().size();
   const std::size_t potentialDocumentElementCount =
       app_.hasDocument() ? app_.document().document().elementCount() : 0;
@@ -1334,10 +1341,10 @@ std::optional<std::string> EditorShell::selectedElementLabelForReadback() const 
 }
 
 std::optional<std::string> EditorShell::documentSourceForReadback() const {
-  if (!app_.hasDocument() || !app_.document().document().hasSourceStore()) {
+  if (!app_.document().hasSourceView()) {
     return std::nullopt;
   }
-  return std::string(app_.document().document().source());
+  return std::string(app_.document().sourceText());
 }
 
 LayerInspectorStatusReadback EditorShell::layerInspectorStatusForReadback() const {
@@ -1509,6 +1516,7 @@ void EditorShell::applyReplayHitSelection(const EditorShellDocumentReplayInput& 
 }
 
 void EditorShell::applyReplayPointerPress(const EditorShellDocumentReplayInput& input) {
+  documentSyncController_.flushPendingTextEdits(app_, textEditor_);
   lastPostedScreenPoint_.reset();
   if (Tool* tool = genericPointerTool()) {
     lastToolDragInput_.reset();
@@ -2981,7 +2989,7 @@ void EditorShell::renderCompactTopBar() {
     window_.wakeEventLoop();
   }
   ImGui::SameLine(0.0f, kButtonGap);
-  if (button("##compact_undo", CompactIcon::Undo, "Undo", previewAllowsEditing(app_.canUndo()),
+  if (button("##compact_undo", CompactIcon::Undo, "Undo", previewAllowsEditing(undoAvailable()),
              false)) {
     requestHistoryAction(HistoryAction::Undo);
   }
@@ -3641,8 +3649,7 @@ void EditorShell::syncSelectionFromSourceCursorIfNeeded() {
     return;
   }
 
-  const std::string documentSource(app_.document().document().source());
-  if (textEditor_.getText() != documentSource) {
+  if (!sourcePaneShowsDocument()) {
     return;
   }
 
@@ -3658,7 +3665,7 @@ void EditorShell::syncSelectionFromSourceCursorIfNeeded() {
   }
 
   std::optional<svg::SVGElement> element =
-      FindElementAtSourceCursor(app_.document().document(), textEditor_);
+      elementAtPaneOffset(textEditor_.getByteOffsetAtCoordinates(textEditor_.getCursorPosition()));
   if (!element.has_value()) {
     return;
   }
@@ -3717,22 +3724,15 @@ void EditorShell::snapshotReproFrame() {
 
 namespace {
 
-struct MenuHistoryAvailability {
-  bool canUndo;
-  bool canRedo;
-  bool canRevert;
-};
-
-MenuHistoryAvailability MenuHistoryForFocus(const EditorApp& app, const TextEditor& source,
-                                            bool sourcePaneFocused) {
-  return {
-      .canUndo = sourcePaneFocused ? source.canUndo() : app.canUndo(),
-      .canRedo = sourcePaneFocused ? source.canRedo() : app.canRedo(),
-      .canRevert = app.hasDocument() && app.isDirty() && !app.cleanSourceText().empty(),
-  };
+bool CanRevert(const EditorApp& app) {
+  return app.hasDocument() && app.isDirty() && !app.cleanSourceText().empty();
 }
 
 }  // namespace
+
+bool EditorShell::undoAvailable() const {
+  return app_.canUndo() || documentSyncController_.hasPendingSourceTextSync() || toolDraftLive();
+}
 
 bool EditorShell::previewAllowsEditing(bool allowed) const {
   return !animationPreview_ && allowed;
@@ -3759,16 +3759,15 @@ void EditorShell::applyPreviewMenuState(MenuBarState& state) const {
 MenuBarState EditorShell::buildMenuBarState(bool compactUi) {
   const bool rendererIdle = !renderCoordinator_.renderWorker().isBusy();
   const bool sourcePaneFocused = !compactUi && sourcePaneVisible_ && textEditor_.isFocused();
-  const MenuHistoryAvailability history = MenuHistoryForFocus(app_, textEditor_, sourcePaneFocused);
   MenuBarState state{
       .sourcePaneFocused = sourcePaneFocused,
       .textToolEditing = !sourcePaneFocused && activeTool_ == ToolId::Text && textTool_.isEditing(),
       .inspectorTextInputFocused = !sourcePaneFocused && ImGui::GetIO().WantTextInput,
       .canSave = options_.allowFileSystemActions && app_.hasDocument(),
       .canOpenSessionRecording = supportsSessionRecordingControls(),
-      .canRevert = history.canRevert,
-      .canUndo = history.canUndo,
-      .canRedo = history.canRedo,
+      .canRevert = CanRevert(app_),
+      .canUndo = undoAvailable(),
+      .canRedo = app_.canRedo(),
       .sourceFocusMode = sourceFocusMode_,
       .hasShapeSelection = app_.hasSelection(),
       .hasShapeClipboard = shapeClipboard_ != nullptr && shapeClipboard_->hasText(),
@@ -3824,6 +3823,7 @@ void EditorShell::renderMenuBarAndDialogs(bool compactUi) {
     renderSessionRecordingNotice();
   }
   renderPasteError();
+  renderFileWarning();
 }
 
 bool EditorShell::hasPendingMutationIdleWake() {
@@ -4126,7 +4126,11 @@ void EditorShell::presentDocumentUrlChange() {
   styleSourceAnnotationPendingDocumentGeneration_ = 0;
   styleSourceDecorationsValid_ = false;
   lastReferenceHighlightSelection_.clear();
-  if (!sourceFocusOriginatedInStyle_) {
+  if (!sourcePaneShowsDocument()) {
+    // INVARIANT: Do not set the focus from the text of the document while the pane has other text.
+    // No text has this version, so the focus is set when the document has the text of the pane.
+    sourceFocusSourceVersion_ = std::numeric_limits<std::uint64_t>::max();
+  } else if (!sourceFocusOriginatedInStyle_) {
     updateSourceFocusView(/*scrollToSelection=*/false);
   }
   requestRenderAtEndOfFrame_ = !showSamplePicker_ || samplePresentationPending_;
