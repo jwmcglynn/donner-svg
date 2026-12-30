@@ -250,7 +250,7 @@ private:
   /// Move to the `[` or `>` behind the name and the external identifier of the document type
   /// declaration at \ref pos_, or to the end of the source if there is none. A quoted identifier
   /// can contain both characters. If a quoted identifier has no end, or if other text follows it,
-  /// \ref pos_ stays, so that such a declaration ends at its first `>`: the parser refuses it, and
+  /// \ref pos_ stays, so that quotes do not count in such a declaration: the parser refuses it, and
   /// the user can be typing it.
   void skipDoctypeExternalIdentifier() {
     bool hasLiteral = false;
@@ -282,17 +282,17 @@ private:
   bool scanDoctypeEnd() {
     constexpr std::string_view kEntity = "<!ENTITY";
     int bracket = 0;
-    // INVARIANT: Stop looking for the ends of entity declarations after one had none, so that the
-    // rest of the source is read once and not once for each declaration.
-    bool entitiesHaveEnds = readEntityDeclarations_;
     if (identifiersHaveEnds_) {
       skipDoctypeExternalIdentifier();
     }
     while (pos_ < size_) {
       const char ch = source_[pos_];
-      if (entitiesHaveEnds && bracket > 0 && ch == '<' &&
+      if (readEntityDeclarations_ && bracket > 0 && ch == '<' &&
           source_.substr(pos_, kEntity.size()) == kEntity) {
-        entitiesHaveEnds = skipToEntityDeclarationEnd();
+        // INVARIANT: Stop looking for the ends of entity declarations after one had none, also in
+        // other document type declarations, so that the rest of the source is read once and not
+        // once for each of them.
+        readEntityDeclarations_ = skipToEntityDeclarationEnd();
       } else if (ch == '[') {
         ++bracket;
       } else if (ch == ']') {
