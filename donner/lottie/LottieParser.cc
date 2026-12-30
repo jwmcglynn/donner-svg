@@ -948,6 +948,9 @@ LottieMaskMode DecodeMaskMode(std::string_view mode) {
   if (mode == "d") {
     return LottieMaskMode::Darken;
   }
+  if (mode == "l") {
+    return LottieMaskMode::Lighten;
+  }
   return LottieMaskMode::None;
 }
 
@@ -984,6 +987,10 @@ std::optional<LottieError> ParseMasks(const JsonValue* masksJson, std::vector<Lo
     if (mask.mode == LottieMaskMode::Darken) {
       return LottieError{LottieError::Code::UnsupportedFeature,
                          "Darken mask mode ('d') is not supported"};
+    }
+    if (mask.mode == LottieMaskMode::Lighten) {
+      return LottieError{LottieError::Code::UnsupportedFeature,
+                         "Lighten mask mode ('l') is not supported"};
     }
     mask.inverted = ReadBoolOr(item.find("inv"), false);
     if (auto err = ParseProperty(item.find("pt"), mask.path, BezierShape{}, ctx, bezier)) {

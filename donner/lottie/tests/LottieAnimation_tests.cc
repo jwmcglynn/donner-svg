@@ -2262,5 +2262,31 @@ TEST(LottieAnimationTest, HandlesRound15SubpathBoundariesAndImplicitMattesWithou
                       });
 }
 
+TEST(LottieAnimationTest, HandlesRound16LightenMaskRejectionAndSkewAxisSigns) {
+  constexpr std::string_view kLightenMask = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[{
+      "ind":1,"ty":1,"sw":32,"sh":32,"sc":"#ff0000","ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "masksProperties":[
+        {"mode":"l","inv":false,"o":{"a":0,"k":100},
+         "pt":{"a":0,"k":{"c":true,"v":[[0,0],[16,0],[16,32],[0,32]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}}
+      ]
+    }]
+  })";
+  const auto* lightenData = reinterpret_cast<const std::uint8_t*>(kLightenMask.data());
+  const auto lightenResult =
+      Animation::FromJson(std::span<const std::uint8_t>(lightenData, kLightenMask.size()));
+  ASSERT_TRUE(std::holds_alternative<LottieError>(lightenResult));
+  EXPECT_EQ(std::get<LottieError>(lightenResult).code, LottieError::Code::UnsupportedFeature);
+
+  TransformProps skewProps;
+  skewProps.skewDeg.staticValue = 45.0;
+  skewProps.skewAxisDeg.staticValue = 45.0;
+  const Vector2d skewed = EvaluateTransform(skewProps, 0.0).transformPosition(Vector2d(1.0, 0.0));
+  EXPECT_NEAR(skewed.x, 0.5, 1e-9);
+  EXPECT_NEAR(skewed.y, 0.5, 1e-9);
+}
+
 }  // namespace
 }  // namespace donner::lottie

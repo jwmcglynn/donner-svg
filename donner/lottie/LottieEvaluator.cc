@@ -288,8 +288,9 @@ Vector2d EvaluatePosition(const TransformProps& props, double frame) {
 
 Transform2d ApplySkew(Transform2d parentFromLocal, double skewRad, double skewAxisRad) {
   if (std::abs(skewRad) > 1e-9) {
-    parentFromLocal = parentFromLocal * Transform2d::Rotate(-skewAxisRad) *
-                      Transform2d::SkewX(-skewRad) * Transform2d::Rotate(skewAxisRad);
+    // SPEC: Match lottie-web skewFromAxis: rotate(+axis), shear(-skew), rotate(-axis).
+    parentFromLocal = parentFromLocal * Transform2d::Rotate(skewAxisRad) *
+                      Transform2d::SkewX(-skewRad) * Transform2d::Rotate(-skewAxisRad);
   }
   return parentFromLocal;
 }
