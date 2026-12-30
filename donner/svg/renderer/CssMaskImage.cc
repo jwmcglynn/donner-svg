@@ -618,8 +618,10 @@ PaintParams WhitePaint(double coverage) {
   return paint;
 }
 
-/// Creates a gradient paint server for \p gradient, which must not be uniform.
-PaintParams GradientPaint(Registry& registry, const CssMaskGradient& gradient) {
+/// Creates a gradient paint server for \p gradient, which must not be uniform. The coordinates of
+/// the paint start at the point \p origin of the tile.
+PaintParams GradientPaint(Registry& registry, const CssMaskGradient& gradient,
+                          const Vector2d& origin) {
   const EntityHandle server(registry, registry.create());
   auto& computed = server.emplace<components::ComputedGradientComponent>();
   computed.initialized = true;
@@ -636,10 +638,10 @@ PaintParams GradientPaint(Registry& registry, const CssMaskGradient& gradient) {
   const auto pixels = [](double value) { return Lengthd(value, Lengthd::Unit::Px); };
   if (const auto* linear = std::get_if<CssMaskGradient::Linear>(&gradient.geometry)) {
     auto& component = server.emplace<components::ComputedLinearGradientComponent>();
-    component.x1 = pixels(linear->start.x);
-    component.y1 = pixels(linear->start.y);
-    component.x2 = pixels(linear->end.x);
-    component.y2 = pixels(linear->end.y);
+    component.x1 = pixels(linear->start.x - origin.x);
+    component.y1 = pixels(linear->start.y - origin.y);
+    component.x2 = pixels(linear->end.x - origin.x);
+    component.y2 = pixels(linear->end.y - origin.y);
   } else if (const auto* radial = std::get_if<CssMaskGradient::Radial>(&gradient.geometry)) {
     auto& component = server.emplace<components::ComputedRadialGradientComponent>();
     component.cx = pixels(0.0);
@@ -647,8 +649,8 @@ PaintParams GradientPaint(Registry& registry, const CssMaskGradient& gradient) {
     component.r = pixels(radial->outerRadius);
     component.fr = pixels(radial->innerRadius);
     auto& transform = server.emplace<components::ComputedLocalTransformComponent>();
-    transform.parentFromEntity = radial->tileFromCircle;
-    transform.rawCssTransform = CssTransform(radial->tileFromCircle);
+    transform.parentFromEntity = radial->tileFromCircle * Transform2d::Translate(-origin);
+    transform.rawCssTransform = CssTransform(transform.parentFromEntity);
   }
 
   PaintParams paint;
@@ -684,41 +686,54 @@ bool KeepsSizeInFloat(const Box2d& box, const Transform2d& deviceFromBox) {
          KeepsSizeInFloat(box.topLeft.y, box.bottomRight.y, deviceScale.y);
 }
 
-/// Draws one gradient over boxes of tile space.
+/// The point of \p box that is nearest to \p point.
+Vector2d NearestPoint(const Box2d& box, const Vector2d& point) {
+  return Vector2d(std::clamp(point.x, box.topLeft.x, box.bottomRight.x),
+                  std::clamp(point.y, box.topLeft.y, box.bottomRight.y));
+}
+
+/// Draws one gradient over a box of tile space.
 class GradientPainter {
 public:
   GradientPainter(RendererInterface& renderer, Registry& registry, const CssMaskGradient& gradient,
-                  const Transform2d& deviceFromTile)
-      : renderer_(renderer), deviceFromTile_(deviceFromTile) {
+                  const Box2d& tileSpaceBox, const Transform2d& deviceFromTile)
+      : renderer_(renderer), tileSpaceBox_(tileSpaceBox) {
+    // INVARIANT: The box is drawn from an origin near its details, which a transform in doubles
+    // places. Renderers use floats, and a detail far from the origin would move at a high zoom.
+    Transform2d tileFromGradient;
     if (const auto* uniform = std::get_if<CssMaskGradient::Uniform>(&gradient.geometry)) {
+      origin_ = NearestPoint(tileSpaceBox, Vector2d());
+      tileFromGradient = Transform2d::Translate(origin_);
       paint_ = WhitePaint(uniform->coverage);
-      return;
+    } else {
+      if (const auto* radial = std::get_if<CssMaskGradient::Radial>(&gradient.geometry)) {
+        tileFromGradient = radial->tileFromCircle;
+        origin_ = NearestPoint(tileSpaceBox, tileFromGradient.transformPosition(Vector2d()));
+      }
+      paint_ = GradientPaint(registry, gradient, origin_);
     }
-    paint_ = GradientPaint(registry, gradient);
-    if (const auto* radial = std::get_if<CssMaskGradient::Radial>(&gradient.geometry)) {
-      tileFromGradient_ = radial->tileFromCircle;
-    }
+    drawable_ = KeepsSizeInFloat(tileFromGradient.inverse().transformBox(tileSpaceBox),
+                                 tileFromGradient * deviceFromTile);
   }
 
-  /// Draws the gradient of the tile that \p targetFromTile places over \p tileSpaceBox. Returns
-  /// false when the box is too far from the origin of the tile or of the gradient to draw.
-  [[nodiscard]] bool draw(const Box2d& tileSpaceBox, const Transform2d& targetFromTile) {
-    const Box2d gradientSpaceBox = tileFromGradient_.inverse().transformBox(tileSpaceBox);
-    if (!KeepsSizeInFloat(tileSpaceBox, deviceFromTile_) ||
-        !KeepsSizeInFloat(gradientSpaceBox, tileFromGradient_ * deviceFromTile_)) {
+  /// Draws the gradient of the tile that \p targetFromTile places. Returns false when the box is
+  /// too far from the origin of the gradient to draw.
+  [[nodiscard]] bool draw(const Transform2d& targetFromTile) {
+    if (!drawable_) {
       return false;
     }
-    renderer_.setTransform(targetFromTile);
+    renderer_.setTransform(Transform2d::Translate(origin_) * targetFromTile);
     renderer_.setPaint(paint_);
-    renderer_.drawRect(tileSpaceBox, StrokeParams{});
+    renderer_.drawRect(tileSpaceBox_ + -origin_, StrokeParams{});
     return true;
   }
 
 private:
   RendererInterface& renderer_;
   PaintParams paint_;
-  Transform2d deviceFromTile_;
-  Transform2d tileFromGradient_;
+  Box2d tileSpaceBox_;
+  Vector2d origin_;        ///< Point of the tile where the coordinates of the paint start.
+  bool drawable_ = false;  ///< Whether floats are exact enough for the box and the gradient.
 };
 
 Box2d Intersection(const Box2d& a, const Box2d& b) {
@@ -796,7 +811,6 @@ bool DrawRepeated(RendererInterface& renderer, GradientPainter& painter,
                   const CssMaskTiling& tiling, const Box2d& paintBox,
                   const CssMaskLayerPlacement& placement) {
   const Box2d cell = Box2d::WithSize(tiling.period);
-  const Box2d tileBox = CellTileBox(tiling);
   Box2d visibleBox = placement.surfaceFromEntity.transformBox(paintBox);
   if (!HasKnownPlace(visibleBox)) {
     return false;
@@ -821,7 +835,7 @@ bool DrawRepeated(RendererInterface& renderer, GradientPainter& painter,
       renderer.setTransform(Transform2d());
       renderer.pushClip(clip);
     }
-    drawn = painter.draw(tileBox, Transform2d::Translate(origin)) && drawn;
+    drawn = painter.draw(Transform2d::Translate(origin)) && drawn;
     if (origins.size() > 1) {
       renderer.popClip();
     }
@@ -943,14 +957,14 @@ bool DrawCssMaskLayer(RendererInterface& renderer, Registry& gradientRegistry,
   if (std::holds_alternative<CssMaskGradient::Undrawable>(gradient.geometry)) {
     return false;
   }
-  GradientPainter painter(renderer, gradientRegistry, gradient, deviceFromTile);
   if (std::holds_alternative<CssMaskGradient::Uniform>(gradient.geometry) &&
       (tileOrigin || HasNoGaps(*tiling))) {
-    return painter.draw(paintBox, placement.surfaceFromEntity);
+    return GradientPainter(renderer, gradientRegistry, gradient, paintBox, deviceFromTile)
+        .draw(placement.surfaceFromEntity);
   }
+  GradientPainter painter(renderer, gradientRegistry, gradient, drawnBox, deviceFromTile);
   if (tileOrigin) {
-    return painter.draw(drawnBox,
-                        Transform2d::Translate(*tileOrigin) * placement.surfaceFromEntity);
+    return painter.draw(Transform2d::Translate(*tileOrigin) * placement.surfaceFromEntity);
   }
   return DrawRepeated(renderer, painter, *tiling, paintBox, placement);
 }
