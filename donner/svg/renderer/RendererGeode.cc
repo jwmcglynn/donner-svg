@@ -2231,7 +2231,8 @@ struct GeodeFilterCandidate {
 /// layer cannot have it. The cost stays that of \p counted, for work and for memory, so this
 /// filter, the ones inside it and every later one have at least as much room in the limits of the
 /// frame as without that content. \ref RendererSurfaceBudget::allowFilterMargins makes room for the
-/// larger textures, and can leave some for other filters too.
+/// larger textures. The higher surface limit can admit a larger filter at full resolution, which
+/// then uses more of it.
 std::optional<GeodeFilterPlan> PlanEnlargedGeodeFilter(const components::FilterGraph& filterGraph,
                                                        const std::optional<Box2d>& filterRegion,
                                                        const Transform2d& deviceFromFilter,

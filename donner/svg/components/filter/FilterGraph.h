@@ -106,9 +106,9 @@ inline constexpr std::uint64_t kMaximumFilterFrameWorkUnits = 512ULL * 1024 * 10
 /// A filter may spend up to this part of its work and pixels, one in this many, on content outside
 /// the surface that it moves into view. They do not count against the limits of the frame, such as
 /// \ref kMaximumFilterFrameWorkUnits, so a frame can do that part more. The rule looks at one
-/// filter only and never at what is left of those limits, so a filter gets the same picture when
-/// only a part of the document is drawn again. The bounds of its content come from a scan that has
-/// a limit for each pass; past it, the content counts as unknown.
+/// filter only and never at what is left of those limits, so it gives a filter a raster of the same
+/// size when only a part of the document is drawn again. The bounds of its content come from a scan
+/// that has a limit for each pass; past it, the content counts as unknown.
 inline constexpr std::uint64_t kFilterMarginWorkDivisor = 4;
 
 /// Work outside the surface that every filter may do, for small surfaces, where

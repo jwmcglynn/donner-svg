@@ -2747,8 +2747,8 @@ std::optional<RendererTinySkia::FilterAdmission> RendererTinySkia::admitFilterLa
     return std::nullopt;
   }
 
-  // INVARIANT: Only the counted raster is charged, so this filter and every later one get the same
-  // answer as without content outside the surface.
+  // INVARIANT: Only the counted raster is charged, so this filter and every later one have at least
+  // as much room as without content outside the surface.
   auto reservation = filterExecutionBudget_->reserve(
       filterGraph, candidate->counted.executionPixelCount,
       components::FilterMemoryModel::CpuFloatNamedResults, candidate->counted.captureBytes);
