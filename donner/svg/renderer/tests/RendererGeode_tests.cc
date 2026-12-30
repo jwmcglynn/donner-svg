@@ -14742,7 +14742,24 @@ std::string maskedColumns(int layers, std::string_view composite) {
   return svg + "</svg>";
 }
 
-TEST_F(RendererGeodeTest, MultiLayerMaskCompositeChargesAndExhaustsFrameFilterBudget) {
+/// Checks that \p actual shows the first \p visible columns of maskedColumns() and nothing else.
+void expectVisibleColumns(const RendererBitmap& actual, std::uint64_t visible,
+                          std::string_view label) {
+  RendererBitmap expected;
+  expected.dimensions = Vector2i(64, 64);
+  expected.rowBytes = 64 * 4;
+  expected.alphaType = AlphaType::Unpremultiplied;
+  constexpr std::array<uint8_t, 4> kGreen = {0, 128, 0, 255};
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  for (std::uint64_t pixel = 0; pixel < 64 * 64; ++pixel) {
+    const std::array<uint8_t, 4>& color = pixel % 64 < visible ? kGreen : kHidden;
+    expected.pixels.insert(expected.pixels.end(), color.begin(), color.end());
+  }
+  editor::tests::CompareBitmapToBitmap(actual, expected, label,
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererGeodeTest, MultiLayerMaskExcludeChargesFilterBudgetAndStopsAtThePassLimit) {
   // Single multi-layer `exclude` mask charges the frame filter execution budget.
   {
     ParseWarningSink warnings;
@@ -14767,22 +14784,28 @@ TEST_F(RendererGeodeTest, MultiLayerMaskCompositeChargesAndExhaustsFrameFilterBu
     EXPECT_FALSE(stats.filterBudgetRejected);
   }
 
-  // Many elements with `exclude` layers reach a limit of the frame. An odd number of layers shows
-  // an element, so the first one is visible, and those after the limit must be hidden.
+  // Many elements with `exclude` layers use up the composite passes of the frame. An odd number of
+  // layers shows an element, so the elements that get a pass for each layer are visible. The one
+  // that runs out of passes and those after it must be hidden. Each element takes one filter
+  // execution less than passes, so the passes run out first.
   {
+    constexpr int kLayers = 21;
+    static_assert(RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame <=
+                  components::FilterExecutionBudget::kMaximumExecutions);
     // The filter engine of a device keeps its parameter buffers. As many as this frame needs would
     // leave the later tests on the shared device less room in a small surface budget.
     const std::shared_ptr<geode::GeodeDevice> ownDevice = geode::GeodeDevice::CreateHeadless();
     ASSERT_THAT(ownDevice, testing::NotNull());
     RendererGeode renderer(ownDevice);
-    SVGDocument document = ParseDocumentOrFail(maskedColumns(/*layers=*/21, "exclude"));
+    SVGDocument document = ParseDocumentOrFail(maskedColumns(kLayers, "exclude"));
     renderer.draw(document);
+    EXPECT_TRUE(renderer.cssMaskWorkBudget()->maskCompositeExhausted);
     EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Gt(0u));
     EXPECT_LE(renderer.resourceStats().filterExecutions,
               components::FilterExecutionBudget::kMaximumExecutions);
-    const RendererBitmap actual = renderer.takeSnapshot();
-    EXPECT_THAT(PixelAt(actual, 0, 32), RgbaEq(0, 128, 0, 255));
-    EXPECT_THAT(PixelAt(actual, 63, 32), IsTransparent());
+    expectVisibleColumns(renderer.takeSnapshot(),
+                         RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame / kLayers,
+                         "mask_exclude_layers_past_the_pass_limit");
   }
 }
 
@@ -14812,18 +14835,20 @@ TEST_F(RendererGeodeTest, MultiLayerMaskNoneSkippedAndAddModeTakesCompositePasse
     EXPECT_EQ(stats.filterExecutions, 0u);
     EXPECT_EQ(renderer.cssMaskWorkBudget()->remainingMaskCompositePasses,
               RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame - 1);
+    expectVisibleColumns(renderer.takeSnapshot(), 64, "mask_add_with_none_layers");
   }
 
-  // Many elements with `add` layers use up the composite passes of the frame. The elements after
-  // the limit must be hidden.
+  // Many elements with `add` layers use up the composite passes of the frame. The element that runs
+  // out of passes and those after it must be hidden.
   {
+    constexpr int kLayers = 20;
     RendererGeode renderer = createRenderer();
-    SVGDocument document = ParseDocumentOrFail(maskedColumns(/*layers=*/20, "add"));
+    SVGDocument document = ParseDocumentOrFail(maskedColumns(kLayers, "add"));
     renderer.draw(document);
     EXPECT_TRUE(renderer.cssMaskWorkBudget()->maskCompositeExhausted);
-    const RendererBitmap actual = renderer.takeSnapshot();
-    EXPECT_THAT(PixelAt(actual, 0, 32), RgbaEq(0, 128, 0, 255));
-    EXPECT_THAT(PixelAt(actual, 63, 32), IsTransparent());
+    expectVisibleColumns(renderer.takeSnapshot(),
+                         RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame / kLayers,
+                         "mask_add_layers_past_the_pass_limit");
   }
 }
 
