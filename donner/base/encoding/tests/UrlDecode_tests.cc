@@ -106,4 +106,32 @@ TEST(StripUrlWhitespace, KeepsNulAndDataPayload) {
   EXPECT_EQ(StripUrlWhitespace(" data:,a\n\tb "), "data:,a\n\tb");
 }
 
+TEST(AppendPercentEncoded, EncodesTheSetControlCharactersAndNonAscii) {
+  std::string result = "a";
+  AppendPercentEncoded(result, "b c%20\x7F\n\xC3\xA9?^", kUrlQueryEncodeSet);
+  EXPECT_EQ(result, "ab%20c%20%7F%0A%C3%A9?^");
+  result.clear();
+  AppendPercentEncoded(result, "a/b?^", kUrlPathEncodeSet);
+  EXPECT_EQ(result, "a/b%3F%5E");
+}
+
+TEST(SplitUrlScheme, TakesOnlyAValidScheme) {
+  std::string_view rest = "Ab+1.-:c:d";
+  EXPECT_EQ(SplitUrlScheme(rest), "Ab+1.-");
+  EXPECT_EQ(rest, "c:d");
+  for (const std::string_view url : {"", ":a", "1a:b", "a/b:c", "a", "\xC3\xA9:a"}) {
+    rest = url;
+    EXPECT_EQ(SplitUrlScheme(rest), std::nullopt) << url;
+    EXPECT_EQ(rest, url);
+  }
+}
+
+TEST(SplitUrlAt, SplitsAtTheFirstDelimiter) {
+  std::string_view rest = "a#b#c";
+  EXPECT_EQ(SplitUrlAt(rest, '#'), "b#c");
+  EXPECT_EQ(rest, "a");
+  EXPECT_EQ(SplitUrlAt(rest, '#'), std::nullopt);
+  EXPECT_EQ(rest, "a");
+}
+
 }  // namespace donner
