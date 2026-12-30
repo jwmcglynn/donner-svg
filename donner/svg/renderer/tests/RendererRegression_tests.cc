@@ -9215,6 +9215,47 @@ TEST_F(RendererRegressionTests, VectorEffectNonScalingStrokeChangesOutput) {
       << "vector-effect: non-scaling-stroke had no effect on the rendered output";
 }
 
+// The at-risk SVG 2 CR `vector-effect` values are deliberately excluded from rendering and pinned
+// to render identically to `none` under scale, rotation, and translation. A `non-scaling-stroke`
+// control on the same scene confirms that `vector-effect` is active on the tested element.
+TEST_F(RendererRegressionTests, VectorEffectAtRiskValuesRenderIdenticallyToNone) {
+  const auto renderWithEffect = [this](std::string_view effect) {
+    SVGDocument document = ParseSvg(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"80\">"
+        "<g transform=\"translate(60, 40) rotate(25) scale(2, 1.2)\">"
+        "<rect x=\"-15\" y=\"-10\" width=\"30\" height=\"20\" fill=\"#3366cc\" "
+        "stroke=\"#112233\" stroke-width=\"4\" vector-effect=\"" +
+        std::string(effect) +
+        "\"/>"
+        "</g></svg>");
+    return RenderDocumentWithActiveBackend(document);
+  };
+
+  const RendererBitmap baseline = renderWithEffect("none");
+  ASSERT_FALSE(baseline.empty());
+
+  const RendererBitmap nonScalingStroke = renderWithEffect("non-scaling-stroke");
+  ASSERT_FALSE(nonScalingStroke.empty());
+  const editor::tests::BitmapGoldenCompareParams countChanged{
+      .threshold = 0.0f,
+      .maxMismatchedPixels = std::numeric_limits<int>::max(),
+      .includeAntiAliasing = true,
+  };
+  int changedPixels = 0;
+  editor::tests::CompareBitmapToBitmap(nonScalingStroke, baseline, "vector_effect_at_risk_control",
+                                       countChanged, &changedPixels);
+  EXPECT_THAT(changedPixels, testing::Gt(0));
+
+  for (const std::string_view effect : {"non-scaling-size", "non-rotation", "fixed-position"}) {
+    SCOPED_TRACE(effect);
+    const RendererBitmap actual = renderWithEffect(effect);
+    ASSERT_FALSE(actual.empty());
+    editor::tests::CompareBitmapToBitmap(actual, baseline,
+                                         "vector_effect_fallback_" + std::string(effect),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // `vector-effect: non-scaling-stroke` must hold the authored width under a non-uniform CTM.
 // `scale(2, 1)` doubles a vertical stroke's device x extent while leaving a horizontal stroke's y
 // extent unchanged; a single area-average scale factor cannot satisfy both. Both strokes must
@@ -13708,6 +13749,12 @@ constexpr UsePatternCase kUsePatternCases[] = {
      R"svg(<use href="#s" fill="url(#p)"/><use href="#s" x="32" fill="url(#b)"/>)svg",
      R"svg(<rect width="24" height="32" fill="url(#p)"/>
              <rect width="24" height="32" transform="translate(32)" fill="url(#b)"/>)svg"},
+    {"one_pattern_for_two_boxes",
+     R"svg(<symbol id="s"><rect width="100%" height="32"/></symbol>)svg",
+     R"svg(<use href="#s" width="16" height="32" fill="url(#b)"/>
+             <use href="#s" x="24" width="32" height="32" fill="url(#b)"/>)svg",
+     R"svg(<rect width="16" height="32" fill="url(#b)"/>
+             <rect width="32" height="32" transform="translate(24)" fill="url(#b)"/>)svg"},
     {"own_pattern_of_a_shape",
      R"svg(<g id="s"><rect width="16" height="32" fill="url(#b)"/>
              <rect x="24" width="24" height="32"/></g>)svg",
@@ -13746,49 +13793,187 @@ TEST_F(RendererRegressionTests, UseContentInheritsAPatternFromTheUse) {
   }
 }
 
+/// A `<use>` whose content paints with `context-fill` or `context-stroke`.
+constexpr UsePatternCase kUseContextPatternCases[] = {
+    {"shape", R"svg(<rect id="s" width="24" height="32" fill="context-fill"/>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"user_space_of_the_use",
+     R"svg(<g id="s"><rect width="12" height="16" transform="translate(4) scale(2)"
+                           fill="context-fill"/></g>)svg",
+     R"svg(<use href="#s" x="4" fill="url(#p)"/>)svg",
+     R"svg(<rect x="4" width="24" height="32" transform="translate(4)" fill="url(#p)"/>)svg"},
+    {"box_of_the_use",
+     R"svg(<g id="s" fill="context-fill"><rect width="16" height="32"/>
+             <rect x="24" width="32" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#b)"/>)svg",
+     R"svg(<path d="M0 0H16V32H0ZM24 0H56V32H24Z" fill="url(#b)"/>)svg"},
+    {"next_to_an_inherited_pattern",
+     R"svg(<g id="s"><rect width="24" height="32" transform="translate(4)"/>
+             <rect x="28" width="24" height="32" transform="translate(4)"
+                   fill="context-fill"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" transform="translate(4)" fill="url(#p)"/>
+             <rect x="32" width="24" height="32" fill="url(#p)"/>)svg"},
+    {"context_fill_as_stroke",
+     R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
+                           stroke="context-fill"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
+    {"context_stroke",
+     R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
+                           stroke="context-stroke"/></g>)svg",
+     R"svg(<use href="#s" stroke="url(#p)"/>)svg",
+     R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
+};
+
 // SVG 2 section 13.2: for `context-fill` and `context-stroke` in the content of a `<use>`, the
 // `<use>` is the context element. Its pattern keeps the user space and the box of the `<use>`,
 // while an inherited pattern has those of each shape.
 TEST_F(RendererRegressionTests, UseContentPaintsWithTheContextPatternOfTheUse) {
-  constexpr UsePatternCase kCases[] = {
-      {"shape", R"svg(<rect id="s" width="24" height="32" fill="context-fill"/>)svg",
-       R"svg(<use href="#s" fill="url(#p)"/>)svg",
-       R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
-      {"user_space_of_the_use",
-       R"svg(<g id="s"><rect width="12" height="16" transform="translate(4) scale(2)"
-                             fill="context-fill"/></g>)svg",
-       R"svg(<use href="#s" x="4" fill="url(#p)"/>)svg",
-       R"svg(<rect x="4" width="24" height="32" transform="translate(4)" fill="url(#p)"/>)svg"},
-      {"box_of_the_use",
-       R"svg(<g id="s" fill="context-fill"><rect width="16" height="32"/>
-               <rect x="24" width="32" height="32"/></g>)svg",
-       R"svg(<use href="#s" fill="url(#b)"/>)svg",
-       R"svg(<path d="M0 0H16V32H0ZM24 0H56V32H24Z" fill="url(#b)"/>)svg"},
-      {"next_to_an_inherited_pattern",
-       R"svg(<g id="s"><rect width="24" height="32" transform="translate(4)"/>
-               <rect x="28" width="24" height="32" transform="translate(4)"
-                     fill="context-fill"/></g>)svg",
-       R"svg(<use href="#s" fill="url(#p)"/>)svg",
-       R"svg(<rect width="24" height="32" transform="translate(4)" fill="url(#p)"/>
-               <rect x="32" width="24" height="32" fill="url(#p)"/>)svg"},
-      {"context_fill_as_stroke",
-       R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
-                             stroke="context-fill"/></g>)svg",
-       R"svg(<use href="#s" fill="url(#p)"/>)svg",
-       R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
-      {"context_stroke",
-       R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
-                             stroke="context-stroke"/></g>)svg",
-       R"svg(<use href="#s" stroke="url(#p)"/>)svg",
-       R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
-  };
-  for (const UsePatternCase& testCase : kCases) {
+  for (const UsePatternCase& testCase : kUseContextPatternCases) {
     const std::string label = "use_context_pattern_" + std::string(testCase.label);
     const RendererBitmap expected = RenderUsePattern(testCase.target, testCase.expected);
     ExpectVisibleBitmap(expected, label);
     editor::tests::CompareBitmapToBitmap(RenderUsePattern(testCase.target, testCase.use), expected,
                                          label, editor::tests::PixelmatchIdentityParams());
   }
+}
+
+/// A resource that draws its content once at its place in the picture, in user space.
+struct UsePatternResource {
+  std::string_view label;
+  std::string_view before;  ///< Markup before the content.
+  std::string_view after;   ///< Markup after the content, with a shape that uses the resource.
+  bool needsFilters = false;
+};
+constexpr UsePatternResource kUsePatternResources[] = {
+    {"mask", R"svg(<mask id="w" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg",
+     R"svg(</mask><rect width="64" height="64" fill="white" mask="url(#w)"/>)svg"},
+    {"pattern", R"svg(<pattern id="w" patternUnits="userSpaceOnUse" width="64" height="64">)svg",
+     R"svg(</pattern><rect width="64" height="64" fill="url(#w)"/>)svg"},
+    {"marker",
+     R"svg(<marker id="w" markerUnits="userSpaceOnUse" markerWidth="64" markerHeight="64">)svg",
+     R"svg(</marker><path d="M0 0H1" fill="none" marker-start="url(#w)"/>)svg"},
+    {"fe_image", R"svg(<defs><g id="w">)svg",
+     R"svg(</g><filter id="wf" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+             <feImage href="#w"/></filter></defs>
+           <rect width="64" height="64" filter="url(#wf)"/>)svg",
+     /*needsFilters=*/true},
+};
+
+/// Compares the `<use>` of each case with its expected picture inside each resource.
+void ExpectUsePatternsInResources(std::span<const UsePatternCase> cases, std::string_view prefix) {
+  for (const UsePatternResource& resource : kUsePatternResources) {
+    if (resource.needsFilters &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
+    for (const UsePatternCase& testCase : cases) {
+      if (testCase.label == "text" && !IsTextBuiltIn()) {
+        continue;
+      }
+      const std::string label = std::string(prefix) + "_" + std::string(resource.label) + "_" +
+                                std::string(testCase.label);
+      SCOPED_TRACE(label);
+      const auto render = [&](std::string_view content) {
+        return RenderUsePattern(
+            testCase.target,
+            std::string(resource.before) + std::string(content) + std::string(resource.after));
+      };
+      const RendererBitmap expected = render(testCase.expected);
+      ExpectVisibleBitmap(expected, label);
+      editor::tests::CompareBitmapToBitmap(render(testCase.use), expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// The content of a resource is copied for each element that uses it. A shape in such a copy has its
+// own tile of a pattern that it inherits, like a shape in the document.
+TEST_F(RendererRegressionTests, UseContentInResourcesInheritsAPatternFromTheUse) {
+  ExpectUsePatternsInResources(kUsePatternCases, "use_pattern_in");
+}
+
+TEST_F(RendererRegressionTests, UseContentInResourcesPaintsWithTheContextPatternOfTheUse) {
+  ExpectUsePatternsInResources(kUseContextPatternCases, "use_context_pattern_in");
+}
+
+// A mask that is black everywhere hides its element, also where the black comes from a pattern that
+// several shapes inherit.
+TEST_F(RendererRegressionTests, MaskWithAnInheritedPatternHidesBehindEachShape) {
+  const RendererBitmap masked = RenderReferenceContract(R"svg(
+    <defs>
+      <pattern id="black" width="8" height="8" patternUnits="userSpaceOnUse">
+        <rect width="8" height="8" fill="black"/>
+      </pattern>
+      <g id="g"><rect width="32" height="64"/><rect x="32" width="32" height="64"/></g>
+      <mask id="m">
+        <rect width="64" height="64" fill="white"/>
+        <use href="#g" fill="url(#black)"/>
+      </mask>
+    </defs>
+    <rect width="64" height="64" fill="red" mask="url(#m)"/>)svg");
+  editor::tests::CompareBitmapToBitmap(masked, RenderReferenceContract(""),
+                                       "mask_with_inherited_pattern",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// The content of a pattern can itself inherit a pattern from a `<use>`. The copies follow such
+// references to any depth, for each element that uses the outer resource, and end at a cycle.
+TEST_F(RendererRegressionTests, UseContentInheritsPatternsThroughOtherPatterns) {
+  constexpr std::string_view kDefinitions = R"svg(<defs>
+    <g id="two"><rect width="16" height="64"/><rect x="24" width="16" height="64"/></g>
+    <pattern id="inner" patternUnits="userSpaceOnUse" width="8" height="8">
+      <rect width="8" height="4" fill="white"/>
+    </pattern>
+    <pattern id="outer" patternUnits="userSpaceOnUse" width="64" height="64">
+      <use href="#two" fill="url(#inner)"/>
+    </pattern>
+    <pattern id="outer-plain" patternUnits="userSpaceOnUse" width="64" height="64">
+      <rect width="16" height="64" fill="url(#inner)"/>
+      <rect x="24" width="16" height="64" fill="url(#inner)"/>
+    </pattern>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <use href="#two" fill="url(#outer)"/>
+    </mask>
+    <mask id="m-plain" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="16" height="64" fill="url(#outer-plain)"/>
+      <rect x="24" width="16" height="64" fill="url(#outer-plain)"/>
+    </mask>
+    <pattern id="cycle" patternUnits="userSpaceOnUse" width="64" height="64">
+      <use href="#two" fill="url(#cycle)"/>
+      <rect y="8" width="64" height="8" fill="white"/>
+    </pattern>
+    <pattern id="cycle-plain" patternUnits="userSpaceOnUse" width="64" height="64">
+      <rect y="8" width="64" height="8" fill="white"/>
+    </pattern>
+  </defs>)svg";
+  const auto render = [&](std::string_view content) {
+    return RenderReferenceContract(std::string(kDefinitions) + std::string(content));
+  };
+  const auto expectSame = [&](std::string_view content, std::string_view expectedContent,
+                              const std::string& label) {
+    const RendererBitmap expected = render(expectedContent);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(render(content), expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+
+  expectSame(R"svg(<rect width="64" height="64" fill="url(#outer)"/>)svg",
+             R"svg(<rect width="64" height="64" fill="url(#outer-plain)"/>)svg",
+             "use_pattern_depth_one");
+  expectSame(R"svg(<rect width="64" height="64" fill="white" mask="url(#m)"/>)svg",
+             R"svg(<rect width="64" height="64" fill="white" mask="url(#m-plain)"/>)svg",
+             "use_pattern_depth_two");
+  expectSame(R"svg(<rect width="20" height="64" fill="white" mask="url(#m)"/>
+                   <rect x="20" width="44" height="64" fill="white" mask="url(#m)"/>)svg",
+             R"svg(<rect width="20" height="64" fill="white" mask="url(#m-plain)"/>
+                   <rect x="20" width="44" height="64" fill="white" mask="url(#m-plain)"/>)svg",
+             "use_pattern_two_elements");
+  expectSame(R"svg(<rect width="64" height="64" fill="url(#cycle)"/>)svg",
+             R"svg(<rect width="64" height="64" fill="url(#cycle-plain)"/>)svg",
+             "use_pattern_cycle");
 }
 
 // The instances of a pattern follow an edit of the `<use>`, of the pattern's content and of the
@@ -13825,6 +14010,56 @@ TEST_F(RendererRegressionTests, UseContentFollowsEditsOfItsPattern) {
                       </pattern>
                       <rect x="8" width="48" height="16" fill="url(#edited)"/>)svg",
                 "use_edit_content");
+}
+
+// The same inside a mask that two elements use. Their copies of the mask share the copies of the
+// pattern, which must stay when the first element is removed.
+TEST_F(RendererRegressionTests, UseContentInAMaskFollowsEditsOfItsPattern) {
+  constexpr std::string_view kTargets =
+      R"svg(<g id="s"><rect width="24" height="64"/><rect x="32" width="24" height="64"/></g>)svg";
+  constexpr std::string_view kFirst =
+      R"svg(<rect id="first" width="64" height="20" fill="white" mask="url(#m)"/>)svg";
+  constexpr std::string_view kSecond =
+      R"svg(<rect y="20" width="64" height="44" fill="white" mask="url(#m)"/>)svg";
+  const auto maskWith = [](std::string_view content) {
+    return R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg" +
+           std::string(content) + "</mask>";
+  };
+  SVGDocument document = instantiateSubtree(
+      UsePatternMarkup(kTargets, maskWith(R"svg(<use id="u" href="#s" fill="url(#p)"/>)svg") +
+                                     std::string(kFirst) + std::string(kSecond)),
+      {}, Vector2i(64, 64));
+  const auto expectPicture = [&](std::string_view fill, std::string_view elements,
+                                 const std::string& label) {
+    const std::string shapes =
+        R"svg(
+        <pattern id="edited" patternUnits="userSpaceOnUse" width="8" height="8">
+          <rect width="4" height="4" fill="white"/>
+        </pattern>
+        <g fill=")svg" +
+        std::string(fill) +
+        R"svg("><rect width="24" height="64"/><rect x="32" width="24" height="64"/></g>)svg";
+    const RendererBitmap expected =
+        RenderUsePattern(kTargets, maskWith(shapes) + std::string(elements));
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, label,
+        editor::tests::PixelmatchIdentityParams());
+  };
+  const auto find = [&](std::string_view selector) {
+    std::optional<SVGElement> element = document.querySelector(selector);
+    UTILS_RELEASE_ASSERT(element.has_value());
+    return *element;
+  };
+  const std::string both = std::string(kFirst) + std::string(kSecond);
+
+  expectPicture("url(#p)", both, "use_in_mask_edit_before");
+  find("#p rect").setAttribute("height", "4");
+  expectPicture("url(#edited)", both, "use_in_mask_edit_content");
+  find("#u").setAttribute("fill", "url(#b)");
+  expectPicture("url(#b)", both, "use_in_mask_edit_fill");
+  find("#first").remove();
+  expectPicture("url(#b)", kSecond, "use_in_mask_remove_first");
 }
 
 // The size and position of an instance can depend on its styles: CSS `x` and `y` of an `<svg>`,
@@ -16870,6 +17105,70 @@ TEST_F(RendererRegressionTests, ConcurrentDocumentOverTheSnapshotLimitDrawsDirec
   }
 }
 
+/// Expects that \p content shows all of its text decorations when they are over the limit of a
+/// snapshot, as it does in a direct drawing.
+void ExpectDecorationsOverTheSnapshotLimitAreDrawn(std::string_view content, bool drawWithViewport,
+                                                   std::string_view label) {
+  SVGDocument document =
+      ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+               std::string(content) + "</svg>");
+  document.setCanvasSize(64, 64);
+  const auto draw = [&](ThreadingMode mode, std::size_t maximumDecorationBytes) {
+    document.setThreadingMode(mode);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    RendererDriver driver(*renderer);
+    driver.setMaximumSnapshotDecorationBytesForTesting(maximumDecorationBytes);
+    if (drawWithViewport) {
+      driver.draw(document, RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0},
+                  Transform2d::Translate(4.0, 8.0));
+    } else {
+      driver.draw(document);
+    }
+    return renderer->takeSnapshot();
+  };
+
+  constexpr std::size_t kOrdinaryLimit = RenderSnapshot::kMaximumCapturedDecorationBytes;
+  const RendererBitmap direct = draw(ThreadingMode::SingleThreaded, kOrdinaryLimit);
+  ExpectVisibleBitmap(direct, label);
+  // A snapshot within the limit has the same picture, so only the limit can change the next one.
+  editor::tests::CompareBitmapToBitmap(draw(ThreadingMode::ConcurrentDom, kOrdinaryLimit), direct,
+                                       std::string(label) + "_within_the_limit",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(draw(ThreadingMode::ConcurrentDom, 1u), direct,
+                                       std::string(label) + "_over_the_limit",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, UnderlineOverTheSnapshotLimitIsDrawn) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectDecorationsOverTheSnapshotLimitAreDrawn(
+      R"svg(<text x="4" y="32" font-size="32" fill="green"
+                  style="text-decoration: underline 8px blue">Hi</text>)svg",
+      /*drawWithViewport=*/false, "underline");
+}
+
+TEST_F(RendererRegressionTests, UnderlineOverTheSnapshotLimitIsDrawnWithAViewport) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectDecorationsOverTheSnapshotLimitAreDrawn(
+      R"svg(<text x="4" y="32" font-size="32" fill="green"
+                  style="text-decoration: underline 8px blue">Hi</text>)svg",
+      /*drawWithViewport=*/true, "underline_viewport");
+}
+
+/// The black underline of the mask hides a part of the rectangle.
+TEST_F(RendererRegressionTests, UnderlineOverTheSnapshotLimitHidesContentInAMask) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectDecorationsOverTheSnapshotLimitAreDrawn(
+      R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+              <rect width="64" height="64" fill="white"/>
+              <text x="4" y="32" font-size="32"
+                    style="text-decoration: underline 8px black">Hi</text>
+            </mask>
+            <rect width="64" height="64" fill="green" mask="url(#m)"/>)svg",
+      /*drawWithViewport=*/false, "underline_mask");
+}
+
 TEST_F(RendererRegressionTests, CssMaskTinySkiaRejectedCompositeLayerFailsClosed) {
   RendererTinySkia renderer;
   // Admit frame target + outer mask + bottom composite layer (3 surfaces), then reject the 2nd
@@ -17951,17 +18250,19 @@ std::string TextThatIsCopied(std::size_t characters) {
          std::string(characters, 'b') + "</tspan></text>";
 }
 
+/// An `<image>` of an SVG drawing of 64 by 64 pixels that holds \p content.
+std::string ImageElementOf(const std::string& content) {
+  const std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+      "</svg>";
+  return R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
+         EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg";
+}
+
 /// The long text is over the limit for copies, so it is not drawn. It could have hidden something,
 /// so the mask hides everything, unless no one would have seen the text.
 TEST_F(RendererRegressionTests, MaskWithATextOverTheCopyLimitDoesNotShowWhatTheTextHides) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  const auto imageOf = [](const std::string& content) {
-    const std::string svg =
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
-        "</svg>";
-    return R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
-           EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg";
-  };
   const std::string shortText = TextThatIsCopied(4);
   const std::string longText = TextThatIsCopied(400000);
   constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
@@ -17976,12 +18277,106 @@ TEST_F(RendererRegressionTests, MaskWithATextOverTheCopyLimitDoesNotShowWhatTheT
            Case{"long text", longText, kHidden},
            Case{"long text that no one sees", R"svg(<g opacity="0">)svg" + longText + "</g>",
                 kShown},
-           Case{"short text in an image", imageOf(shortText), kShown},
-           Case{"long text in an image", imageOf(longText), kHidden},
+           Case{"short text in an image", ImageElementOf(shortText), kShown},
+           Case{"long text in an image", ImageElementOf(longText), kHidden},
        }) {
     SCOPED_TRACE(c.label);
     ExpectMaskedPixelInEachFrame(c.content, c.expected);
   }
+}
+
+/// More characters than the layout takes. The text has no `x` or `y` in the tests below, because
+/// the copy of its positions would be refused before the layout.
+std::string TextThatIsNotLaidOut() {
+  return std::string(1'000'001, 'a');
+}
+
+/// A text element in the middle of a \ref DocumentWithMask.
+std::string TextElementInAMask(std::string_view attributes, std::string_view content) {
+  return "<text transform=\"translate(0 60)\" font-size=\"4\" " + std::string(attributes) + ">" +
+         std::string(content) + "</text>";
+}
+
+struct MaskedTextCase {
+  std::string_view label;
+  std::string content;
+};
+
+void ExpectMaskedPixelForEachText(std::initializer_list<MaskedTextCase> cases,
+                                  const std::array<uint8_t, 4>& expected) {
+  for (const MaskedTextCase& c : cases) {
+    SCOPED_TRACE(c.label);
+    ExpectMaskedPixelInEachFrame(c.content, expected);
+  }
+}
+
+/// A text with too many characters is not laid out, so nothing of it is drawn. The text counts as
+/// lost without a fill too, because color glyphs do not need one.
+TEST_F(RendererRegressionTests, MaskWithATextThatIsNotLaidOutDoesNotShowWhatTheTextHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string tooLong = TextThatIsNotLaidOut();
+  std::string tooManyWords;
+  while (tooManyWords.size() < tooLong.size()) {
+    tooManyWords += "aaa ";
+  }
+  ExpectMaskedPixelForEachText(
+      {
+          {"long text", TextElementInAMask("", tooLong)},
+          {"copy of a long text",
+           "<defs>" + TextElementInAMask("id=\"t\"", tooLong) + "</defs><use href=\"#t\"/>"},
+          {"long text with a painted span",
+           TextElementInAMask("fill=\"none\"", "<tspan fill=\"black\">" + tooLong + "</tspan>")},
+          {"long text without fill", TextElementInAMask("fill=\"none\"", tooLong)},
+          {"long text without a size that contains a letter with one",
+           TextElementInAMask("style=\"font-size: 0\"",
+                              tooLong + "<tspan font-size=\"4\">a</tspan>")},
+          {"long text whose first line has no size",
+           "<style>text::first-line { font-size: 0 }</style>" +
+               TextElementInAMask("style=\"inline-size: 60px; letter-spacing: 1px\"",
+                                  tooManyWords)},
+          {"long text in an image", ImageElementOf(TextElementInAMask("", tooLong))},
+      },
+      {0, 0, 0, 0});
+}
+
+/// Text that would leave no mark is no loss.
+TEST_F(RendererRegressionTests, MaskWithAnInvisibleTextThatIsNotLaidOutShowsItsContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string tooLong = TextThatIsNotLaidOut();
+  ExpectMaskedPixelForEachText(
+      {
+          {"short text", TextElementInAMask("", "a")},
+          {"transparent long text",
+           TextElementInAMask("", "<tspan opacity=\"0\">" + tooLong + "</tspan>")},
+          {"hidden long text", TextElementInAMask("visibility=\"hidden\"", tooLong)},
+          {"hidden long text with a letter on a path that does not exist",
+           TextElementInAMask("",
+                              "<textPath href=\"#none\">a</textPath><tspan "
+                              "visibility=\"hidden\">" +
+                                  tooLong + "</tspan>")},
+          {"long text without a size", TextElementInAMask("style=\"font-size: 0\"", tooLong)},
+          {"hidden long text in an image",
+           ImageElementOf(TextElementInAMask("visibility=\"hidden\"", tooLong))},
+      },
+      {0, 128, 0, 255});
+}
+
+/// The span has more bytes than the layout can break into lines at any place, but not too many
+/// characters for the text. Only the span is not laid out.
+TEST_F(RendererRegressionTests, MaskWithASpanThatIsNotLaidOutHidesItsContentIfTheSpanIsVisible) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kFourByteLetter = "\U00010400";
+  std::string longSpan;
+  while (longSpan.size() < 700'000) {
+    longSpan += kFourByteLetter;
+  }
+  const auto text = [&](std::string_view spanAttributes) {
+    return TextElementInAMask(
+        "style=\"inline-size: 60px; overflow-wrap: anywhere\"",
+        "a<tspan " + std::string(spanAttributes) + ">" + longSpan + "</tspan>");
+  };
+  ExpectMaskedPixelForEachText({{"hidden span", text("visibility=\"hidden\"")}}, {0, 128, 0, 255});
+  ExpectMaskedPixelForEachText({{"visible span", text("")}}, {0, 0, 0, 0});
 }
 
 /// The same for the paint input of a filter.

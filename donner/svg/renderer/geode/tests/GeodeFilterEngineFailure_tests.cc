@@ -1,6 +1,6 @@
 /// @file
-/// A filter engine whose programs the runtime refuses, built before the frame and by the first
-/// filter inside it, and an image whose texture the runtime refuses.
+/// When the filter engine builds its programs, what happens when the runtime refuses them, and an
+/// image whose texture the runtime refuses.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -10,6 +10,7 @@
 #include <memory>
 #include <ostream>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -32,9 +33,11 @@
 namespace donner::geode {
 namespace {
 
-/// What reached a \ref RefusingComputeDevice, kept by the test because the context owns the device.
+/// What reached a \ref FakeComputeDevice, kept by the test because the context owns the device.
 struct DeviceLog {
   size_t refusedComputePipelines = 0;
+  /// Labels of the compute pipelines the device created, in order.
+  std::vector<std::string> createdComputePipelines;
   /// Whether the device refuses the textures of images.
   bool refuseImageTextures = false;
   /// Whether the device refuses to write pixels to a texture.
@@ -43,11 +46,15 @@ struct DeviceLog {
   std::vector<std::vector<size_t>> submitted;
 };
 
-/// Accepts every operation except creating a compute pipeline and what its log refuses, and
-/// completes work at once.
-class RefusingComputeDevice final : public gpu::Device {
+/// Whether a \ref FakeComputeDevice creates the compute pipelines it is asked for.
+enum class ComputePipelines { Refused, Created };
+
+/// Accepts every operation, except creating a compute pipeline when told to refuse it and what its
+/// log refuses, and completes work at once.
+class FakeComputeDevice final : public gpu::Device {
 public:
-  explicit RefusingComputeDevice(std::shared_ptr<DeviceLog> log) : log_(std::move(log)) {}
+  FakeComputeDevice(std::shared_ptr<DeviceLog> log, ComputePipelines computePipelines)
+      : log_(std::move(log)), computePipelines_(computePipelines) {}
 
   gpu::ShaderSourceKind shaderSourceKind() const override { return gpu::ShaderSourceKind::Wgsl; }
   uint64_t completedSerial() const override { return lastSubmittedSerial(); }
@@ -83,7 +90,12 @@ protected:
   gpu::Status onCreateRenderPipeline(uint32_t, const gpu::RenderPipelineDescriptor&) override {
     return gpu::OkStatus();
   }
-  gpu::Status onCreateComputePipeline(uint32_t, const gpu::ComputePipelineDescriptor&) override {
+  gpu::Status onCreateComputePipeline(uint32_t,
+                                      const gpu::ComputePipelineDescriptor& descriptor) override {
+    if (computePipelines_ == ComputePipelines::Created) {
+      log_->createdComputePipelines.emplace_back(std::string_view(descriptor.label));
+      return gpu::OkStatus();
+    }
     ++log_->refusedComputePipelines;
     return gpu::GpuError{gpu::GpuErrorType::InvalidState, "injected compute pipeline refusal"};
   }
@@ -110,21 +122,34 @@ protected:
 
 private:
   std::shared_ptr<DeviceLog> log_;
+  ComputePipelines computePipelines_;
 };
 
-class RefusingComputeSource final : public GeodeRuntimeDeviceSource {
+class FakeComputeSource final : public GeodeRuntimeDeviceSource {
 public:
-  explicit RefusingComputeSource(std::shared_ptr<DeviceLog> log) : log_(std::move(log)) {}
+  FakeComputeSource(std::shared_ptr<DeviceLog> log, ComputePipelines computePipelines)
+      : log_(std::move(log)), computePipelines_(computePipelines) {}
 
   std::unique_ptr<gpu::Device> openRuntimeDevice() override {
-    return std::make_unique<RefusingComputeDevice>(log_);
+    return std::make_unique<FakeComputeDevice>(log_, computePipelines_);
   }
 
 private:
   std::shared_ptr<DeviceLog> log_;
+  ComputePipelines computePipelines_;
 };
 
-enum class EngineBuild { BeforeTheFrame, ByTheFirstFilter };
+/// A Geode context over a \ref FakeComputeDevice that reports to \p log.
+std::shared_ptr<GeodeDevice> CreateFakeComputeContext(std::shared_ptr<DeviceLog> log,
+                                                      ComputePipelines computePipelines) {
+  return GeodeDevice::CreateOverSelectedRoot(
+      AdoptRuntimeDeviceSource(
+          std::make_shared<FakeComputeSource>(std::move(log), computePipelines),
+          GeodeGpuRootCapabilities{}, std::make_shared<gpu::DeviceLostState>()),
+      gpu::TextureFormat::RGBA8Unorm);
+}
+
+enum class ProgramBuild { BeforeTheFrame, ByTheFirstFilter };
 
 /// How a frame with one filter, a frame without one, and another frame with the filter ended.
 struct Outcome {
@@ -134,8 +159,6 @@ struct Outcome {
   uint64_t filterExecutions = 0;
   uint64_t secondFilterExecutions = 0;
   bool filterBudgetRejected = false;
-  size_t refusedComputePipelines = 0;
-  size_t refusedAfterSecondFilterFrame = 0;
   std::vector<std::vector<size_t>> submitted;
 
   bool operator==(const Outcome&) const = default;
@@ -144,26 +167,30 @@ struct Outcome {
     return os << "lost " << outcome.lostAfterFilterFrame << "/" << outcome.lostAfterPlainFrame
               << "/" << outcome.lostAfterSecondFilterFrame << ", executions "
               << outcome.filterExecutions << "/" << outcome.secondFilterExecutions << ", rejected "
-              << outcome.filterBudgetRejected << ", refused " << outcome.refusedComputePipelines
-              << "/" << outcome.refusedAfterSecondFilterFrame << ", submitted "
+              << outcome.filterBudgetRejected << ", submitted "
               << testing::PrintToString(outcome.submitted);
   }
 };
 
-Outcome DrawWithRefusedPrograms(EngineBuild build) {
+/// The \ref Outcome of the frames, with how many programs the runtime had refused by then.
+struct RefusedDrawing {
   Outcome outcome;
+  size_t refusedAfterPlainFrame = 0;
+  size_t refusedAfterSecondFilterFrame = 0;
+};
+
+RefusedDrawing DrawWithRefusedPrograms(ProgramBuild build) {
+  RefusedDrawing drawing;
+  Outcome& outcome = drawing.outcome;
   const auto log = std::make_shared<DeviceLog>();
-  const std::shared_ptr<GeodeDevice> device = GeodeDevice::CreateOverSelectedRoot(
-      AdoptRuntimeDeviceSource(std::make_shared<RefusingComputeSource>(log),
-                               GeodeGpuRootCapabilities{},
-                               std::make_shared<gpu::DeviceLostState>()),
-      gpu::TextureFormat::RGBA8Unorm);
+  const std::shared_ptr<GeodeDevice> device =
+      CreateFakeComputeContext(log, ComputePipelines::Refused);
   EXPECT_THAT(device, testing::NotNull());
   if (!device) {
-    return outcome;
+    return drawing;
   }
-  if (build == EngineBuild::BeforeTheFrame) {
-    (void)device->filterEngine();
+  if (build == ProgramBuild::BeforeTheFrame) {
+    device->filterEngine().buildAllPrograms();
   }
 
   svg::RendererGeode renderer(device);
@@ -177,21 +204,21 @@ Outcome DrawWithRefusedPrograms(EngineBuild build) {
       svg::components::FilterNode{.primitive = svg::components::filter_primitive::GaussianBlur{
                                       .stdDeviationX = 3, .stdDeviationY = 3}});
 
-  const auto drawFilterFrame = [&](bool engineExists) {
+  const auto drawFilterFrame = [&](bool programsRefused) {
     renderer.beginFrame(viewport);
     renderer.setPaint(paint);
     renderer.drawRect(Box2d({0, 0}, {8, 8}), svg::StrokeParams{});
-    EXPECT_EQ(device->filterEngineIfBuilt() != nullptr, engineExists)
-        << "Premise: whether the filter must build the engine inside the frame";
+    EXPECT_EQ(log->refusedComputePipelines != 0, programsRefused)
+        << "Premise: whether the filter must ask for its programs inside the frame";
     renderer.pushFilterLayer(graph, Box2d({0, 0}, {64, 64}));
     renderer.setPaint(paint);
     renderer.drawRect(Box2d({16, 16}, {48, 48}), svg::StrokeParams{});
     renderer.popFilterLayer();
-    EXPECT_NE(device->filterEngineIfBuilt(), nullptr);
+    EXPECT_NE(log->refusedComputePipelines, 0u);
     renderer.drawRect(Box2d({50, 50}, {60, 60}), svg::StrokeParams{});
     renderer.endFrame();
   };
-  drawFilterFrame(build == EngineBuild::BeforeTheFrame);
+  drawFilterFrame(build == ProgramBuild::BeforeTheFrame);
   outcome.lostAfterFilterFrame = renderer.deviceLost();
   outcome.filterExecutions = renderer.resourceStats().filterExecutions;
   outcome.filterBudgetRejected = renderer.resourceStats().filterBudgetRejected;
@@ -201,31 +228,68 @@ Outcome DrawWithRefusedPrograms(EngineBuild build) {
   renderer.drawRect(Box2d({16, 16}, {48, 48}), svg::StrokeParams{});
   renderer.endFrame();
   outcome.lostAfterPlainFrame = renderer.deviceLost();
-  outcome.refusedComputePipelines = log->refusedComputePipelines;
+  drawing.refusedAfterPlainFrame = log->refusedComputePipelines;
 
   drawFilterFrame(true);
   outcome.lostAfterSecondFilterFrame = renderer.deviceLost();
   outcome.secondFilterExecutions = renderer.resourceStats().filterExecutions;
-  outcome.refusedAfterSecondFilterFrame = log->refusedComputePipelines;
+  drawing.refusedAfterSecondFilterFrame = log->refusedComputePipelines;
   outcome.submitted = log->submitted;
-  return outcome;
+  return drawing;
 }
 
 /// The runtime can refuse the filter programs in the middle of the frame that first needs them. The
-/// frame must then end exactly as it does when the engine was already there without its programs:
-/// the same commands reach the queue, and the device's state is the same afterwards. A later filter
-/// finds the same engine and does not ask the runtime for the refused programs again.
-TEST(GeodeFilterEngineFailure, RefusedProgramsEndTheFrameAlikeWheneverTheEngineIsBuilt) {
-  const Outcome early = DrawWithRefusedPrograms(EngineBuild::BeforeTheFrame);
-  const Outcome midFrame = DrawWithRefusedPrograms(EngineBuild::ByTheFirstFilter);
+/// frame must then end exactly as it does when they had been refused before it: the same commands
+/// reach the queue, and the device's state is the same afterwards. A later filter does not ask the
+/// runtime for the refused programs again.
+TEST(GeodeFilterEngineFailure, RefusedProgramsEndTheFrameAlikeWheneverTheyAreBuilt) {
+  const RefusedDrawing early = DrawWithRefusedPrograms(ProgramBuild::BeforeTheFrame);
+  const RefusedDrawing midFrame = DrawWithRefusedPrograms(ProgramBuild::ByTheFirstFilter);
 
-  ASSERT_THAT(early.refusedComputePipelines, testing::Gt(0u));
-  EXPECT_THAT(early.submitted, testing::Not(testing::IsEmpty()));
-  EXPECT_EQ(midFrame, early);
-  EXPECT_EQ(midFrame.secondFilterExecutions, midFrame.filterExecutions)
+  EXPECT_THAT(early.outcome.submitted, testing::Not(testing::IsEmpty()));
+  EXPECT_EQ(midFrame.outcome, early.outcome);
+  EXPECT_THAT(midFrame.refusedAfterPlainFrame,
+              testing::AllOf(testing::Gt(0u), testing::Lt(early.refusedAfterPlainFrame)))
+      << "the filter must ask only for the programs it runs";
+  EXPECT_EQ(midFrame.outcome.secondFilterExecutions, midFrame.outcome.filterExecutions)
       << "Premise: the second filter must get as far as the first";
-  EXPECT_EQ(midFrame.refusedAfterSecondFilterFrame, midFrame.refusedComputePipelines)
+  EXPECT_EQ(midFrame.refusedAfterSecondFilterFrame, midFrame.refusedAfterPlainFrame)
       << "the second filter must not build a program again";
+}
+
+/// A native compile of one program takes long enough to matter, so a filter compiles the programs
+/// it runs and leaves the others alone, and drawing it again compiles nothing.
+TEST(GeodeFilterEnginePrograms, AFilterBuildsOnlyTheProgramsItRuns) {
+  const auto log = std::make_shared<DeviceLog>();
+  const std::shared_ptr<GeodeDevice> device =
+      CreateFakeComputeContext(log, ComputePipelines::Created);
+  ASSERT_THAT(device, testing::NotNull());
+
+  svg::RendererGeode renderer(device);
+  svg::RenderViewport viewport;
+  viewport.size = Vector2d(64, 64);
+  viewport.devicePixelRatio = 1.0;
+  svg::PaintParams paint;
+  paint.fill = svg::PaintServer::Solid{css::Color(css::RGBA(200, 40, 40, 255))};
+  svg::components::FilterGraph graph;
+  graph.nodes.push_back(
+      svg::components::FilterNode{.primitive = svg::components::filter_primitive::Flood{}});
+  const auto drawFilterFrame = [&] {
+    renderer.beginFrame(viewport);
+    renderer.pushFilterLayer(graph, Box2d({0, 0}, {64, 64}));
+    renderer.setPaint(paint);
+    renderer.drawRect(Box2d({16, 16}, {48, 48}), svg::StrokeParams{});
+    renderer.popFilterLayer();
+    renderer.endFrame();
+  };
+
+  drawFilterFrame();
+  ASSERT_THAT(renderer.resourceStats().filterExecutions, testing::Eq(1u));
+  const std::vector<std::string> first = log->createdComputePipelines;
+  EXPECT_THAT(first, testing::UnorderedElementsAre("Flood", "SubregionClip", "FilterResolve"));
+
+  drawFilterFrame();
+  EXPECT_THAT(log->createdComputePipelines, testing::ElementsAreArray(first));
 }
 
 /// A mask must know that it lost an image, so an image that the device cannot hold counts as
@@ -245,11 +309,8 @@ TEST(GeodeFilterEngineFailure, RefusedImageUploadCountsAsRefusedWork) {
                         Case{"write refused", false, true, 1}}) {
     SCOPED_TRACE(c.label);
     const auto log = std::make_shared<DeviceLog>();
-    const std::shared_ptr<GeodeDevice> device = GeodeDevice::CreateOverSelectedRoot(
-        AdoptRuntimeDeviceSource(std::make_shared<RefusingComputeSource>(log),
-                                 GeodeGpuRootCapabilities{},
-                                 std::make_shared<gpu::DeviceLostState>()),
-        gpu::TextureFormat::RGBA8Unorm);
+    const std::shared_ptr<GeodeDevice> device =
+        CreateFakeComputeContext(log, ComputePipelines::Refused);
     ASSERT_THAT(device, testing::NotNull());
     svg::RendererGeode renderer(device);
     renderer.beginFrame(svg::RenderViewport{.size = Vector2d(64, 64), .devicePixelRatio = 1.0});

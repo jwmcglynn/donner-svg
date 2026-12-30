@@ -474,9 +474,8 @@ TEST(SVGTextElementPublicApiTests, VerticalTextPathLengthMatchesStraightTextAdva
       ASSERT_THAT(advance, testing::Gt(0.0));
       EXPECT_THAT(onPath.getComputedTextLength(), testing::DoubleNear(advance, 1e-6));
       EXPECT_THAT(onPath.getSubStringLength(0, 1), Optional(testing::DoubleNear(advance, 1e-6)));
-      const Vector2d start = ValueOrTestFailure(onPath.getStartPositionOfChar(0));
-      EXPECT_THAT(onPath.getEndPositionOfChar(0),
-                  Optional(Vector2Near(start.x, start.y + advance)));
+      EXPECT_THAT(onPath.getStartPositionOfChar(0), Optional(Vector2Near(40.0, 10.0)));
+      EXPECT_THAT(onPath.getEndPositionOfChar(0), Optional(Vector2Near(40.0, 10.0 + advance)));
     }
   }
 }
@@ -517,6 +516,39 @@ TEST(SVGTextElementPublicApiTests, PathEndpointIncludesAuthoredRotationInBothWri
       const Vector2d start = ValueOrTestFailure(text.getStartPositionOfChar(0));
       EXPECT_THAT(text.getEndPositionOfChar(0),
                   Optional(Vector2Near(start.x - 12.0, start.y + 16.0)));
+    }
+  }
+}
+
+TEST(SVGTextElementPublicApiTests, VerticalCharacterPositionsStayOnTheTextPosition) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Without baseline properties, the alignment point of the first character is the text position.
+  // Each later character starts where the previous one ends, on the same vertical line.
+  struct Case {
+    std::string_view style;
+    double direction = 1.0;  ///< 1 if the line goes down, -1 if it goes up.
+  };
+  for (const Case& c : {Case{"writing-mode:vertical-rl;text-orientation:upright"},
+                        Case{"writing-mode:vertical-lr;text-orientation:upright"},
+                        Case{"writing-mode:vertical-rl;text-orientation:mixed"},
+                        Case{"writing-mode:vertical-lr;text-orientation:mixed"},
+                        Case{"writing-mode:sideways-rl"}, Case{"writing-mode:sideways-lr", -1.0}}) {
+    SCOPED_TRACE(c.style);
+    SVGDocument document = instantiateSubtree(
+        "<text id='t' x='100' y='50' font-size='20' style='" + std::string(c.style) +
+        "'>H<tspan style='text-orientation:upright'>H</tspan>H</text>");
+    auto element = document.querySelector("#t");
+    ASSERT_THAT(element, Optional(testing::_));
+    const auto text = element->cast<SVGTextElement>();
+    ASSERT_THAT(text.getNumberOfChars(), Eq(3));
+    double y = 50.0;
+    for (std::size_t index = 0; index < 3; ++index) {
+      SCOPED_TRACE(index);
+      const double advance = ValueOrTestFailure(text.getSubStringLength(index, 1));
+      ASSERT_THAT(advance, testing::Gt(0.0));
+      EXPECT_THAT(text.getStartPositionOfChar(index), Optional(Vector2Near(100.0, y)));
+      y += c.direction * advance;
+      EXPECT_THAT(text.getEndPositionOfChar(index), Optional(Vector2Near(100.0, y)));
     }
   }
 }
@@ -571,9 +603,8 @@ TEST(SVGTextElementPublicApiTests, UprightPathEndpointIncludesAuthoredRotation) 
         ASSERT_THAT(run->glyphs[1].yAdvance, testing::DoubleEq(0.0));
         EXPECT_THAT(text.getEndPositionOfChar(1), Eq(text.getEndPositionOfChar(0)));
       }
-      const Vector2d start = ValueOrTestFailure(text.getStartPositionOfChar(0));
-      EXPECT_THAT(text.getEndPositionOfChar(0),
-                  Optional(Vector2Near(start.x - 12.0, start.y + 16.0)));
+      EXPECT_THAT(text.getStartPositionOfChar(0), Optional(Vector2Near(20.0, 20.0)));
+      EXPECT_THAT(text.getEndPositionOfChar(0), Optional(Vector2Near(8.0, 36.0)));
     }
   }
 }
@@ -1653,6 +1684,146 @@ TEST(SVGTextElementPublicApiTests, RtlChunkInLtrParagraphContinuesRightward) {
       text.getStartPositionOfChar(4),
       testing::Optional(testing::Field("x", &Vector2d::x, testing::DoubleNear(cdRight, 1e-6))))
       << "EF continues at CD's right edge";
+}
+
+// CSS Text 3 section 5.5: any character with the BK or NL line breaking class is a forced line
+// break, regardless of the `white-space` value.
+TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksStartANewLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Returns the start positions of `A` and `B`, which one separator character divides.
+  const auto layOut = [](std::string_view separator, std::string_view whiteSpace) {
+    SVGDocument document = instantiateSubtree(
+        std::string(R"-(<svg viewBox="0 0 100 100"><text id="t" x="10" y="20" )-") +
+        R"-(font-family="fallback-font" font-size="12px" white-space=")-" +
+        std::string(whiteSpace) + "\">A" + std::string(separator) + "B</text></svg>");
+    const auto text = document.querySelector("#t")->cast<SVGTextElement>();
+    return std::pair(ValueOrTestFailure(text.getStartPositionOfChar(0)),
+                     ValueOrTestFailure(text.getStartPositionOfChar(2)));
+  };
+
+  const auto expectNewLine = [&](std::string_view separator, std::string_view whiteSpace) {
+    SCOPED_TRACE(testing::Message() << separator << " with white-space: " << whiteSpace);
+    const auto [a, b] = layOut(separator, whiteSpace);
+    EXPECT_THAT(b.x, testing::DoubleNear(a.x, 1e-6)) << "B starts at the line start";
+    EXPECT_THAT(b.y, testing::Gt(a.y)) << "B is on the next line";
+  };
+
+  // A preserved line feed shows the expected placement.
+  expectNewLine("&#x0A;", "pre");
+
+  for (const std::string_view separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    for (const std::string_view whiteSpace : {"normal", "nowrap", "pre"}) {
+      expectNewLine(separator, whiteSpace);
+    }
+  }
+}
+
+/// Lays out \p content in a `#t` element at (50, 20) with \p attributes.
+SVGDocument LayOutTextWithBreak(std::string_view attributes, std::string_view content) {
+  return instantiateSubtree(
+      std::string(R"-(<svg viewBox="0 0 100 100"><text id="t" x="50" y="20" )-") +
+      R"-(font-family="fallback-font" font-size="12px" )-" + std::string(attributes) + ">" +
+      std::string(content) + "</text></svg>");
+}
+
+/// The start position of character \p index of the `#t` element.
+Vector2d StartOfChar(SVGDocument& document, long index) {
+  return ValueOrTestFailure(
+      document.querySelector("#t")->cast<SVGTextElement>().getStartPositionOfChar(index));
+}
+
+// U+000B and U+000C have the BK line breaking class too. XML cannot hold them, so only text that
+// the DOM changes has them.
+TEST(SVGTextElementPublicApiTests, ControlCharactersSetThroughTheDomStartANewLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view content : {"A\vB", "A\fB"}) {
+    for (const std::string_view whiteSpace : {"normal", "nowrap", "pre"}) {
+      SCOPED_TRACE(testing::Message() << (content[1] == '\v' ? "U+000B" : "U+000C")
+                                      << " with white-space: " << whiteSpace);
+      SVGDocument document =
+          LayOutTextWithBreak("white-space=\"" + std::string(whiteSpace) + "\"", "");
+      auto text = document.querySelector("#t")->cast<SVGTextElement>();
+      text.appendText(content);
+
+      ASSERT_THAT(text.getNumberOfChars(), testing::Eq(3));
+      const Vector2d a = StartOfChar(document, 0);
+      const Vector2d b = StartOfChar(document, 2);
+      EXPECT_THAT(b.x, testing::DoubleNear(a.x, 1e-6)) << "B starts at the line start";
+      EXPECT_THAT(b.y, testing::Gt(a.y)) << "B is on the next line";
+    }
+  }
+}
+
+// CSS Text 3 section 4.1.2 removes collapsible spaces at the end and at the start of a line, also
+// those in other elements.
+TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksRemoveTheSpacesAroundThem) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    for (const std::string& content : {"A  " + std::string(separator) + "  B",
+                                       "A <tspan> " + std::string(separator) + " </tspan> B"}) {
+      SCOPED_TRACE(content);
+      SVGDocument document = LayOutTextWithBreak("", content);
+      EXPECT_THAT(document.querySelector("#t")->cast<SVGTextElement>().getNumberOfChars(),
+                  testing::Eq(3));
+      const Vector2d a = StartOfChar(document, 0);
+      const Vector2d b = StartOfChar(document, 2);
+      EXPECT_THAT(b.x, testing::DoubleNear(a.x, 1e-6)) << "B starts at the line start";
+      EXPECT_THAT(b.y, testing::Gt(a.y)) << "B is on the next line";
+    }
+  }
+}
+
+TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksStartANewVerticalLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    for (const std::string_view writingMode : {"vertical-rl", "vertical-lr"}) {
+      SCOPED_TRACE(testing::Message() << separator << " in " << writingMode);
+      SVGDocument document = LayOutTextWithBreak(
+          "writing-mode=\"" + std::string(writingMode) + "\"", "A" + std::string(separator) + "B");
+      const Vector2d a = StartOfChar(document, 0);
+      const Vector2d b = StartOfChar(document, 2);
+      EXPECT_THAT(b.y, testing::DoubleNear(a.y, 1e-6)) << "B starts at the line start";
+      const double towardNextLine = writingMode == "vertical-lr" ? 1.0 : -1.0;
+      EXPECT_THAT((b.x - a.x) * towardNextLine, testing::Gt(1.0)) << "B is on the next line";
+    }
+  }
+}
+
+// UAX #9 rule P1: U+0085 and U+2029 separate paragraphs, so `ab.` finds its own direction. U+2028
+// only separates lines, so `ab.` keeps the right-to-left direction of the Hebrew letter.
+TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksEndABidiParagraphExceptLineSeparator) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto layOut = [](std::string_view separator) {
+    return LayOutTextWithBreak(R"(unicode-bidi="plaintext")",
+                               "&#x5d0;" + std::string(separator) + "ab.");
+  };
+  for (const std::string_view separator : {"&#x85;", "&#x2029;"}) {
+    SCOPED_TRACE(separator);
+    SVGDocument document = layOut(separator);
+    EXPECT_THAT(StartOfChar(document, 2).y, testing::Gt(StartOfChar(document, 0).y));
+    EXPECT_THAT(StartOfChar(document, 4).x, testing::Gt(StartOfChar(document, 3).x))
+        << "the period is on the right of the word";
+  }
+  SVGDocument document = layOut("&#x2028;");
+  EXPECT_THAT(StartOfChar(document, 2).y, testing::Gt(StartOfChar(document, 0).y));
+  EXPECT_THAT(StartOfChar(document, 4).x, testing::Lt(StartOfChar(document, 3).x))
+      << "the period is on the left of the word";
+}
+
+// SVG 2 section 11.5, "resolve text length", skips a node that has a forced line break.
+TEST(SVGTextElementPublicApiTests, TextLengthDoesNotApplyToTextWithAUnicodeForcedBreak) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    SCOPED_TRACE(separator);
+    const std::string content = "AB" + std::string(separator) + "CD";
+    SVGDocument plain = LayOutTextWithBreak("", content);
+    SVGDocument stretched = LayOutTextWithBreak(R"(textLength="90")", content);
+    for (const long index : {0, 1, 3, 4}) {
+      EXPECT_THAT(StartOfChar(stretched, index),
+                  Vector2Near(StartOfChar(plain, index).x, StartOfChar(plain, index).y))
+          << "character " << index;
+    }
+  }
 }
 
 MATCHER(IsInIncreasingOrder, "is in increasing order") {
@@ -3226,6 +3397,166 @@ TEST(SVGTextElementPublicApiTests, LineAlignedTextAfterATextPathUsesTheFirstLine
   ASSERT_THAT(expected, testing::Gt(10.0)) << "the box of the first line is taller";
   EXPECT_THAT(topShift("<textPath href='#p'>cd</textPath>", 5),
               testing::DoubleNear(expected, 1e-3));
+}
+
+TEST(SVGTextElementPublicApiTests, TspanLineHeightGrowsOnlyItsOwnLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto startPos = [](SVGDocument& document, std::string_view selector) {
+    return ValueOrTestFailure(
+        document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(0));
+  };
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="20" inline-size="40" style="line-height:20px"><tspan
+        id="a">aaa</tspan> <tspan id="b" style="line-height:50px">bbb</tspan> <tspan
+        id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startPos(document, "#b").y - startPos(document, "#a").y,
+                testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(startPos(document, "#c").y - startPos(document, "#b").y,
+                testing::DoubleNear(50.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="20" inline-size="40" style="line-height:40px"><tspan
+        id="a">aaa</tspan> <tspan id="b" style="line-height:15px">bbb</tspan> <tspan
+        id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startPos(document, "#b").y - startPos(document, "#a").y,
+                testing::DoubleNear(40.0, 1e-4));
+    EXPECT_THAT(startPos(document, "#c").y - startPos(document, "#b").y,
+                testing::DoubleNear(40.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="10" style="white-space:pre;line-height:20px"><tspan
+        id="a">aaa</tspan>&#10;<tspan id="b" style="line-height:60px">bbb</tspan>&#10;<tspan
+        id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startPos(document, "#b").y - startPos(document, "#a").y,
+                testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(startPos(document, "#c").y - startPos(document, "#b").y,
+                testing::DoubleNear(60.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="20" inline-size="45"><tspan id="a">aaa</tspan> <tspan
+        id="b" font-size="60">b</tspan> <tspan id="c">ccc</tspan></text>)svg");
+    const double line0 = startPos(document, "#b").y - startPos(document, "#a").y;
+    const double line1 = startPos(document, "#c").y - startPos(document, "#b").y;
+    ASSERT_THAT(line0, testing::Gt(0.0));
+    EXPECT_THAT(line1, testing::DoubleNear(line0 * 3.0, 0.5));
+  }
+}
+
+TEST(SVGTextElementPublicApiTests, TspanLineHeightEdgeCases) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto startY = [](SVGDocument& document, std::string_view selector) {
+    return ValueOrTestFailure(
+               document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(0))
+        .y;
+  };
+  {
+    // Empty line holding only a preserved newline inside a tall tspan grows to 60px.
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="10" style="white-space:pre;line-height:20px"><tspan
+        id="a">aaa</tspan>&#10;<tspan style="line-height:60px">&#10;</tspan><tspan
+        id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startY(document, "#c") - startY(document, "#a"), testing::DoubleNear(80.0, 1e-4));
+  }
+  {
+    // line-height: 0 on a tspan does not shrink below the root; on root it yields to a tall tspan.
+    SVGDocument smaller = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="20" inline-size="40" style="line-height:40px"><tspan
+        id="a">aaa</tspan> <tspan id="b" style="line-height:0">bbb</tspan> <tspan
+        id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startY(smaller, "#b") - startY(smaller, "#a"), testing::DoubleNear(40.0, 1e-4));
+    EXPECT_THAT(startY(smaller, "#c") - startY(smaller, "#b"), testing::DoubleNear(40.0, 1e-4));
+
+    SVGDocument taller = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="20" inline-size="40" style="line-height:0"><tspan
+        id="a">aaa</tspan> <tspan id="b" style="line-height:30px">bbb</tspan> <tspan
+        id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startY(taller, "#b") - startY(taller, "#a"), testing::DoubleNear(0.0, 1e-4));
+    EXPECT_THAT(startY(taller, "#c") - startY(taller, "#b"), testing::DoubleNear(30.0, 1e-4));
+  }
+  {
+    // Absolute y reset starts a new block whose lines do not inherit the tall first line height.
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="10" style="white-space:pre;line-height:10px"><tspan
+        style="line-height:50px">ab</tspan>&#10;<tspan id="c" y="100">c</tspan>&#10;<tspan
+        id="d">d</tspan></text>)svg");
+    EXPECT_THAT(startY(document, "#c"), testing::DoubleNear(100.0, 1e-4));
+    EXPECT_THAT(startY(document, "#d") - startY(document, "#c"), testing::DoubleNear(10.0, 1e-4));
+  }
+  {
+    // A huge finite earlier line height must not swallow custom line offsets after a y reset.
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="10" style="white-space:pre;line-height:20px"><tspan
+        style="line-height:1e20px">ab</tspan>&#10;<tspan id="c" y="100"
+        style="line-height:40px">c</tspan>&#10;<tspan id="d">d</tspan></text>)svg");
+    EXPECT_THAT(startY(document, "#c"), testing::DoubleNear(100.0, 1e-4));
+    EXPECT_THAT(startY(document, "#d") - startY(document, "#c"), testing::DoubleNear(40.0, 1e-4));
+  }
+}
+
+TEST(SVGTextElementPublicApiTests, TallContentBeforeTextPathExpandsContinuedFirstLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  {
+    const std::vector<double> distances = LineDistances(CharacterStarts(
+        "#t::first-letter { line-height: 80px; }",
+        "<text id='t' y='50' style='font-size:10px;line-height:20px;inline-size:100px'>"
+        "a<textPath href='#p'>b</textPath>several words that wrap onto some more lines</text>"));
+    ASSERT_THAT(distances, testing::SizeIs(testing::Ge(3u)));
+    EXPECT_THAT(distances[1], testing::DoubleNear(80.0, 1e-3));
+    EXPECT_THAT(distances[2], testing::DoubleNear(20.0, 1e-3));
+  }
+  {
+    const std::vector<double> distances = LineDistances(CharacterStarts(
+        "",
+        "<text id='t' y='50' style='font-size:10px;line-height:20px;inline-size:100px'>"
+        "<tspan style='line-height:80px'>a</tspan><textPath href='#p'>b</textPath>"
+        "several words that wrap onto some more lines</text>"));
+    ASSERT_THAT(distances, testing::SizeIs(testing::Ge(3u)));
+    EXPECT_THAT(distances[1], testing::DoubleNear(80.0, 1e-3));
+    EXPECT_THAT(distances[2], testing::DoubleNear(20.0, 1e-3));
+  }
+}
+
+TEST(SVGTextElementPublicApiTests, TspanLineHeightAppliesToVerticalAndRtlWrappedLines) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto startPos = [](SVGDocument& document, std::string_view selector) {
+    return ValueOrTestFailure(
+        document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(0));
+  };
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="100" y="10" font-size="20" inline-size="40"
+        style="writing-mode:vertical-rl;line-height:20px"><tspan id="a">aaa</tspan> <tspan id="b"
+        style="line-height:50px">bbb</tspan> <tspan id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startPos(document, "#a").x - startPos(document, "#b").x,
+                testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(startPos(document, "#b").x - startPos(document, "#c").x,
+                testing::DoubleNear(50.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="20" y="10" font-size="20" inline-size="40"
+        style="writing-mode:vertical-lr;line-height:20px"><tspan id="a">aaa</tspan> <tspan id="b"
+        style="line-height:50px">bbb</tspan> <tspan id="c">ccc</tspan></text>)svg");
+    EXPECT_THAT(startPos(document, "#b").x - startPos(document, "#a").x,
+                testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(startPos(document, "#c").x - startPos(document, "#b").x,
+                testing::DoubleNear(50.0, 1e-4));
+  }
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="200" y="20" font-size="20" inline-size="40"
+        style="direction:rtl;line-height:20px"><tspan id="a">&#x05d0;&#x05d1;&#x05d2;</tspan>
+        <tspan id="b" style="line-height:50px">&#x05d3;&#x05d4;&#x05d5;</tspan> <tspan
+        id="c">&#x05d6;&#x05d7;&#x05d8;</tspan></text>)svg");
+    EXPECT_THAT(startPos(document, "#b").y - startPos(document, "#a").y,
+                testing::DoubleNear(20.0, 1e-4));
+    EXPECT_THAT(startPos(document, "#c").y - startPos(document, "#b").y,
+                testing::DoubleNear(50.0, 1e-4));
+  }
 }
 
 }  // namespace donner::svg

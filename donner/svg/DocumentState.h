@@ -20,6 +20,7 @@
 #include "donner/base/ThreadSafetyAnnotations.h"
 #include "donner/base/ThreadingConfig.h"
 #include "donner/base/Utils.h"
+#include "donner/svg/DocumentScriptHost.h"
 
 #if DONNER_THREADING_ENABLED
 #include <thread>
@@ -366,6 +367,19 @@ public:
 
   /// Get the shared registry retained by this state.
   std::shared_ptr<Registry> sharedRegistry() const { return registry_; }
+
+  /// The object that runs the scripts of the document, or null if it does not run any.
+  DocumentScriptHost* scriptHost() const { return scriptHost_.get(); }
+
+  /**
+   * Set the object that runs the scripts of the document. Called at most once, before any other
+   * thread can reach the document.
+   *
+   * @param scriptHost The object.
+   */
+  void setScriptHost(std::shared_ptr<DocumentScriptHost> scriptHost) {
+    scriptHost_ = std::move(scriptHost);
+  }
 
   /// Return the reader/writer lock guarding this document for Thread Safety Analysis annotations.
   const DocumentAccessLock& accessLock() const noexcept UTILS_LIFETIME_BOUND
@@ -747,6 +761,7 @@ private:
   std::thread::id ownerThread_ = std::this_thread::get_id();
 #endif
   mutable DocumentAccessLock accessMutex_;
+  std::shared_ptr<DocumentScriptHost> scriptHost_;  // INVARIANT: Deleted before the registry.
 
   static constexpr std::size_t kMaxMutationLogRecords = 4096;
 };

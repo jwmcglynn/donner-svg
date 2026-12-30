@@ -326,8 +326,7 @@ struct RenderingInstanceComponent {
 
   /// True for a `<use>` that needs no pattern tiles for its own \ref resolvedFill and
   /// \ref resolvedStroke. It paints nothing itself, no filter reads its paint, and each shape in
-  /// its content has a tile of its own. A `<use>` inside a pattern, mask, marker or feImage
-  /// fragment stages the tiles, because shapes there have no tree for a pattern that they inherit.
+  /// its content has a tile of its own.
   bool contentStagesPaint = false;
 
   /**
