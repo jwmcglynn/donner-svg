@@ -245,6 +245,25 @@ public:
   /// sharing by asserting this count stays flat across repeated operations.
   static int headlessCreationCountForTesting();
 
+  /// Returns the limit a wait uses in a test, given the product's limit for that wait.
+  using WaitLimitForTesting = std::chrono::milliseconds (*)(std::chrono::milliseconds productLimit);
+
+  /**
+   * Replaces two product limits on every Geode device in this process, so a test also reaches the
+   * devices that renderers create themselves:
+   * - \ref defaultQueueIdleStallBound, \ref kDefaultGpuWaitTimeout in the product;
+   * - the total time of a snapshot capture, \ref kReadbackMapTimeout in the product.
+   *
+   * No other limit changes: not a bound that a caller passes, and not the limits of the runtime
+   * devices or of the editor's presentation queue. A limit set on a device with
+   * \ref setDefaultQueueIdleStallBoundForTesting or \ref setSnapshotReadbackBudgetForTesting takes
+   * precedence.
+   *
+   * @param limit Called on the waiting thread as each wait starts, so it can return the time the
+   *   test has left. Null restores the product limits.
+   */
+  static void SetWaitLimitForTesting(WaitLimitForTesting limit);
+
   /// Destructor releases logical resources before their runtime device and selected root. Native
   /// builds wait, bounded by lack of progress, for this context's submitted work, and a declared
   /// loss skips those waits; a Vulkan runtime device still proves its own submissions complete
@@ -294,8 +313,9 @@ public:
 
   /// Override the default stall bound used when \ref waitForQueueIdle() or internal queue-idle
   /// waits (submission pacing, split-frame sync, filter chunk sync, teardown, and ordered texture
-  /// registration) wait without an explicit caller bound. Explicit caller bounds still take
-  /// precedence. Production default remains \ref kDefaultGpuWaitTimeout.
+  /// registration) wait without an explicit caller bound, and by the editor's frame readback.
+  /// Explicit caller bounds still take precedence. Production default remains
+  /// \ref kDefaultGpuWaitTimeout.
   /// @param bound Positive stall bound (clamped to `[1ms, 1h]`).
   void setDefaultQueueIdleStallBoundForTesting(std::chrono::milliseconds bound) {
     constexpr int64_t kMaxStallBoundMs =
@@ -305,10 +325,9 @@ public:
         std::memory_order_relaxed);
   }
 
-  /// Default stall bound used by queue-idle waits when no explicit bound is supplied.
-  [[nodiscard]] std::chrono::milliseconds defaultQueueIdleStallBound() const {
-    return std::chrono::milliseconds(defaultQueueIdleStallBoundMs_.load(std::memory_order_relaxed));
-  }
+  /// Default stall bound used by queue-idle waits when no explicit bound is supplied, and by the
+  /// editor's frame readback.
+  [[nodiscard]] std::chrono::milliseconds defaultQueueIdleStallBound() const;
 
   /// Number of \ref waitForQueueIdle calls on this context so far, including ones that returned at
   /// once. Test accessor.
@@ -445,7 +464,7 @@ public:
 
   /// Current total capture budget for snapshot readbacks. Test accessor.
   [[nodiscard]] std::chrono::milliseconds snapshotReadbackBudgetForTesting() const {
-    return std::chrono::milliseconds(snapshotReadbackBudgetMs_.load(std::memory_order_relaxed));
+    return snapshotReadbackBudget();
   }
 
   /// Explicit capture phases exposed only for deterministic protocol tests.
@@ -1110,6 +1129,9 @@ private:
    */
   void pollIdleSnapshotCaptureContext();
   void recordSnapshotCaptureTimeout();
+
+  /// Longest a snapshot capture that starts now may take, including the wait for its context.
+  [[nodiscard]] std::chrono::milliseconds snapshotReadbackBudget() const;
   void notifySnapshotReadbackPhaseForTesting(SnapshotReadbackPhase phase) const;
   GeodeSnapshotReadbackPipeline& snapshotReadbackPipeline() const;
   SnapshotReadbackResources acquireSnapshotReadbackResources(uint32_t width, uint32_t height);
@@ -1207,8 +1229,10 @@ private:
   std::atomic<int> readbackCount_{0};
   std::atomic<int> readbackPollIterations_{0};
   std::atomic<bool> readbackUsedTimedWaitAny_{false};
-  std::atomic<int64_t> defaultQueueIdleStallBoundMs_{kDefaultGpuWaitTimeout.count()};
-  std::atomic<int64_t> snapshotReadbackBudgetMs_{kReadbackMapTimeout.count()};
+  /// Marks a limit that no test has set on this device.
+  static constexpr int64_t kNoLimitSet = -1;
+  std::atomic<int64_t> defaultQueueIdleStallBoundMs_{kNoLimitSet};
+  std::atomic<int64_t> snapshotReadbackBudgetMs_{kNoLimitSet};
   std::atomic<uint64_t> readbackCaptureCancellations_{0};
   std::atomic<uint64_t> readbackCaptureTimeouts_{0};
   std::atomic<uint64_t> readbackContextCreates_{0};
