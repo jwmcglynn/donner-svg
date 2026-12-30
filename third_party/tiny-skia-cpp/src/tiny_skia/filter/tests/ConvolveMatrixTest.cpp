@@ -207,5 +207,33 @@ TEST(ConvolveMatrixTest, FloatKernelUnitLengthExtremeStepNoOverflow) {
   }
 }
 
+TEST(ConvolveMatrixTest, FloatDuplicateRepeatsTheEdgesOfTheInputRegion) {
+  auto input = FloatPixmap::fromSize(5, 1);
+  auto output = FloatPixmap::fromSize(5, 1);
+  ASSERT_THAT(input, testing::Optional(testing::_));
+  ASSERT_THAT(output, testing::Optional(testing::_));
+  auto src = input->data();
+  // Alpha 0.25, 0.5 and 0.75 in the region, and 1 on both sides of it.
+  for (int x = 0; x < 5; ++x) {
+    src[x * 4 + 3] = x == 0 || x == 4 ? 1.0f : 0.25f * static_cast<float>(x);
+  }
+  const auto alphas = [&](double kernelUnitLength, ScreenIntRect region) {
+    constexpr std::array<double, 3> kernel{0.0, 0.0, 1.0};
+    const ConvolveParams params{
+        3,     1,   kernel, 1.0, 0.0, 1, 0, ConvolveEdgeMode::Duplicate, false, kernelUnitLength,
+        1.0};
+    convolveMatrix(*input, *output, params, region);
+    const auto dst = output->data();
+    return std::array<float, 5>{dst[3], dst[7], dst[11], dst[15], dst[19]};
+  };
+
+  const std::optional<ScreenIntRect> middle = ScreenIntRect::fromXYWH(1, 0, 3, 1);
+  ASSERT_THAT(middle, testing::Optional(testing::_));
+  EXPECT_THAT(alphas(1.0, *middle), testing::ElementsAre(0.25f, 0.25f, 0.25f, 0.5f, 0.75f));
+  EXPECT_THAT(alphas(1.5, *middle), testing::ElementsAre(0.25f, 0.25f, 0.25f, 0.375f, 0.625f));
+  EXPECT_THAT(alphas(1.0, ScreenIntRect{}), testing::Each(0.0f)) << "an empty region has no edge";
+  EXPECT_THAT(alphas(1.5, ScreenIntRect{}), testing::Each(0.0f)) << "an empty region has no edge";
+}
+
 }  // namespace
 }  // namespace tiny_skia::filter
