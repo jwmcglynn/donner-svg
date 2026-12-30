@@ -16,6 +16,7 @@
 #include "donner/script/DomLinks.h"
 #include "donner/script/DomStyle.h"
 #include "donner/script/DomTokenList.h"
+#include "donner/script/DomUrl.h"
 #include "donner/script/ScriptTimers.h"
 #include "donner/svg/SVGSVGElement.h"
 
@@ -802,6 +803,7 @@ bool AddDomFunctions(JSContext* context) {
   JS_FreeValue(context, global);
   AddTimerFunctions(builder);
   AddLinkFunctions(builder, svgElement);
+  AddUrlFunctions(builder);
   objects.setElementPrototype(context, svgElement);
   JS_FreeValue(context, document);
   JS_FreeValue(context, element);

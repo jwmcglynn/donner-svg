@@ -71,7 +71,8 @@ bool DomObjects::start(JSContext* context, ScriptEngine& engine) {
       {"DOMTokenList", &TokenListIndexes()},
   }};
   JS_NewClassID(runtime, &elementClass_);
-  if (!events_.start(context) || JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
+  if (!events_.start(context) || !urls_.start(context) ||
+      JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
     return false;
   }
   for (std::size_t i = 0; i < kElementViewCount; ++i) {

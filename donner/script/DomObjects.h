@@ -16,6 +16,7 @@
 #include "donner/script/ScriptEngine.h"
 #include "donner/script/ScriptEvents.h"
 #include "donner/script/ScriptTimers.h"
+#include "donner/script/ScriptUrls.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGElementRef.h"
@@ -155,6 +156,9 @@ public:
 
   /// Objects of the events.
   ScriptEvents& events() { return events_; }
+
+  /// Objects of the class `URL`.
+  ScriptUrls& urls() { return urls_; }
 
   /// Functions that wait for a time.
   ScriptTimers& timers() { return timers_; }
@@ -337,6 +341,7 @@ private:
   std::unordered_map<Entity, std::unique_ptr<Node>> nodes_;
   ScriptEvents events_;
   ScriptTimers timers_;
+  ScriptUrls urls_;
   std::vector<ScriptListener> documentListeners_;
   std::size_t listenerCount_ = 0;  ///< Listeners of the document and of all \ref nodes_.
   std::uint64_t lastListenerId_ = 0;

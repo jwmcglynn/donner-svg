@@ -306,6 +306,9 @@ Scripts see some differences from a browser:
   event from the application.
 - Events have no `timeStamp`, `composedPath` or constants such as `Event.AT_TARGET`.
 - `classList` and `relList` have no `forEach` and no iterator.
+- `URL` has no `searchParams` and no object URLs. A URL whose host name is not ASCII is not valid,
+  because Donner has no tables for IDNA. The same applies to the links in `a` elements.
+- A relative link in a document without a URL, or with a relative one, is not valid.
 - An element that was removed or copied uses the namespace prefixes of the root element, if it does not
   declare its own. `setAttributeNS` can add an `xmlns:` attribute, and refuses a prefix that already
   stands for another namespace.
