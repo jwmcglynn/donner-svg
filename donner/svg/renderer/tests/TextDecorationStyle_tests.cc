@@ -416,27 +416,44 @@ TEST(TextDecorationColor, UnsetKeepsTheSvgFillRule) {
 }
 
 TEST(TextUnderlineOffsetAndPosition, OffsetShiftsUnderlineOutwardAndInward) {
+  // SPEC: CSS Text Decoration 4 section 2.8.1 measures explicit offsets from the alphabetic
+  // baseline (y=40) with line thickness extending outward when text-underline-position is auto.
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:0px'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='40' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_zero", editor::tests::PixelmatchIdentityParams());
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
                             "style='text-decoration:underline;text-decoration-thickness:2px;"
                             "text-underline-offset:3px'>XX</text>"),
-      RenderDecorationScene("<rect x='10' y='44' width='20' height='2' fill='red'/>" +
+      RenderDecorationScene("<rect x='10' y='43' width='20' height='2' fill='red'/>" +
                             std::string(kRedGlyphs)),
       "underline_offset_positive", editor::tests::PixelmatchIdentityParams());
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
                             "style='text-decoration:underline;text-decoration-thickness:2px;"
                             "text-underline-offset:-1px'>XX</text>"),
-      RenderDecorationScene("<rect x='10' y='40' width='20' height='2' fill='red'/>" +
+      RenderDecorationScene("<rect x='10' y='39' width='20' height='2' fill='red'/>" +
                             std::string(kRedGlyphs)),
       "underline_offset_negative", editor::tests::PixelmatchIdentityParams());
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
                             "style='text-decoration:underline;text-decoration-thickness:2px;"
                             "text-underline-offset:10%'>XX</text>"),
-      RenderDecorationScene("<rect x='10' y='43' width='20' height='2' fill='red'/>" +
+      RenderDecorationScene("<rect x='10' y='42' width='20' height='2' fill='red'/>" +
                             std::string(kRedGlyphs)),
       "underline_offset_percent", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-position:from-font;"
+                            "text-underline-offset:3px'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='44' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_from_font", editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(TextUnderlineOffsetAndPosition, UnderPlacesBandBelowDescenders) {
@@ -629,10 +646,10 @@ TEST(TextShadow, IncludesLargeSpanAndUnderlineOffsetWithoutClipping) {
                             "<tspan font-size='20' style='text-decoration:underline;"
                             "text-decoration-thickness:2px;text-underline-offset:12px;"
                             "text-shadow:4px 5px 0 blue'>XX</tspan></text>"),
-      RenderDecorationScene("<rect x='14' y='58' width='20' height='2' fill='blue'/>"
+      RenderDecorationScene("<rect x='14' y='57' width='20' height='2' fill='blue'/>"
                             "<rect x='14' y='43' width='1' height='2' fill='blue'/>"
                             "<rect x='24' y='43' width='1' height='2' fill='blue'/>"
-                            "<rect x='10' y='53' width='20' height='2' fill='red'/>" +
+                            "<rect x='10' y='52' width='20' height='2' fill='red'/>" +
                             std::string(kRedGlyphs)),
       "text_shadow_large_span_and_underline_offset", editor::tests::PixelmatchIdentityParams());
 }

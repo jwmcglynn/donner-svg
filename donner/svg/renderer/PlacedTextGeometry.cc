@@ -615,19 +615,28 @@ double ResolveVerticalBandSide(bool positiveBandSide, double ascent, double desc
                           : -ascent - width / 2.0 - extraOffset;
 }
 
+double ResolveAutoOrFromFontUnderlineOffset(const DecorationBand& band, double width,
+                                            bool hasExplicitOffset, double extraOffset) {
+  if (!hasExplicitOffset || hasFlag(band.underlinePosition, TextUnderlinePosition::FromFont)) {
+    return band.offset + extraOffset;
+  }
+  // SPEC: CSS Text Decoration 4 section 2.8.1 sets the zero position for `auto` at the
+  // alphabetic baseline with thickness extending outward.
+  return width / 2.0 + extraOffset;
+}
+
 double ResolveUnderlineOffset(const DecorationBand& band, double width) {
-  const double extraOffset = band.underlineOffset.kind == TextUnderlineOffset::Kind::Length &&
-                                     std::isfinite(band.underlineOffset.value.value)
-                                 ? band.underlineOffset.value.value
-                                 : 0.0;
+  const bool hasExplicitOffset = band.underlineOffset.kind == TextUnderlineOffset::Kind::Length &&
+                                 std::isfinite(band.underlineOffset.value.value);
+  const double extraOffset = hasExplicitOffset ? band.underlineOffset.value.value : 0.0;
   if (!isVertical(band.writingMode)) {
-    const double base = hasFlag(band.underlinePosition, TextUnderlinePosition::Under)
-                            ? -band.descent + width / 2.0
-                            : band.offset;
-    return base + extraOffset;
+    if (hasFlag(band.underlinePosition, TextUnderlinePosition::Under)) {
+      return -band.descent + width / 2.0 + extraOffset;
+    }
+    return ResolveAutoOrFromFontUnderlineOffset(band, width, hasExplicitOffset, extraOffset);
   }
   if (!hasFlag(band.underlinePosition, kVerticalUnderlineFlags)) {
-    return band.offset + extraOffset;
+    return ResolveAutoOrFromFontUnderlineOffset(band, width, hasExplicitOffset, extraOffset);
   }
   const bool sideLeft = VerticalUnderlineSideLeft(band.underlinePosition, band.writingMode);
   const bool positiveBandSide = band.writingMode == WritingMode::SidewaysLr ? !sideLeft : sideLeft;
