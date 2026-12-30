@@ -863,10 +863,11 @@ private:
   bool xraySceneMatches() const;
   void refreshXrayCandidates(const Vector2d& point, bool sameScene);
   void updateXrayHover(bool eligible, const Vector2d& point);
-  /// Whether the X-ray press is held long enough to open the list. If not, plans a frame that
+  /// Counts this frame for the left mouse press. More calls in one frame have no effect.
+  void advancePressHold();
+  /// Whether the left mouse press is held long enough to open a list. If not, plans a frame that
   /// checks again.
-  /// @param heldAtLastFrame Whether the held time was already reached at the frame before.
-  bool xrayHeldOrWake(bool heldAtLastFrame);
+  bool pressHeldOrWake();
   bool handleXrayPress(bool eligible, const Vector2d& currentPoint, double pixelsPerDocUnit);
   void renderXrayMenu();
   [[nodiscard]] bool xrayPresentationMatches(const PresentationIdentity& identity) const;
@@ -1561,7 +1562,9 @@ private:
   XraySnapshot xray_;
   std::size_t xrayEmphasis_ = 0;
   bool xrayAdditive_ = false;
-  double xrayHeldSeconds_ = 0.0;
+  double pressHeldSeconds_ = 0.0;
+  bool pressHeldAtLastFrame_ = false;  //!< Whether the held time was reached at the frame before.
+  int pressHeldFrame_ = -1;            //!< ImGui frame that last changed \ref pressHeldSeconds_.
   ToolId previousEyedropperTool_ = ToolId::Select;
   PaintTarget activePaintTarget_ = PaintTarget::Fill;
   PaintTarget eyedropperTarget_ = PaintTarget::Fill;

@@ -281,6 +281,10 @@ public:
   /// Current processing policy, shared with non-resource document systems.
   ProcessingMode processingMode() const { return processingMode_; }
 
+  /// Shared snapshot of the installed resource loader, safe to invoke after releasing document
+  /// access.
+  std::shared_ptr<ResourceLoaderInterface> loaderSnapshot() const { return loader_; }
+
   /**
    * Set the callback used to parse SVG content into sub-documents. This is called when an
    * `<image>` element references an SVG file. The callback is injected to avoid circular
