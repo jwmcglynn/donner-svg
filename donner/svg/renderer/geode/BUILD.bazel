@@ -722,6 +722,32 @@ donner_cc_library(
     ],
 )
 
+# Test support: a test that links this library takes the queue-idle and snapshot limits of its Geode
+# devices from its own timeout, also on the devices its renderers create themselves. It exports no
+# headers, so a test that compiles once for all product variants can depend on it. Without Geode it
+# is empty.
+donner_cc_library(
+    name = "test_gpu_wait_limit",
+    testonly = 1,
+    srcs = select({
+        "//donner/svg/renderer:renderer_backend_geode": ["tests/TestGpuWaitLimit.cc"],
+        "//conditions:default": [],
+    }),
+    implementation_deps = select({
+        "//donner/svg/renderer:renderer_backend_geode": [
+            ":geode_device",
+            ":shared_geode_test_device",
+        ],
+        "//conditions:default": [],
+    }),
+    visibility = [
+        "//donner/editor/tests:__pkg__",
+        "//donner/svg/renderer:__subpackages__",
+        "//examples:__pkg__",
+    ],
+    alwayslink = True,
+)
+
 # Test support: a context over fake browser bridges, for counting the browser calls Geode work
 # makes from a client thread.
 donner_cc_library(
@@ -1030,6 +1056,7 @@ donner_cc_test(
         ":geode_device",
         ":geode_fill_variants",
         ":shared_geode_test_device",
+        ":test_gpu_wait_limit",
         "//donner/base",
         "//donner/base:base_test_utils",
         "//donner/base:gtest_timeout_main",
@@ -1204,7 +1231,11 @@ donner_cc_test(
         "//donner/gpu:recording_device",
         "//donner/svg/renderer:renderer_geode",
         "//donner/svg/renderer:renderer_interface",
-    ] + wgsl_alternate_projections_for_tests(),
+    ] + select({
+        "@platforms//os:macos": ["//donner/gpu/metal:metal_device"],
+        "@platforms//os:linux": ["//donner/gpu/vulkan:vulkan_device"],
+        "//conditions:default": [],
+    }) + wgsl_alternate_projections_for_tests(),
 )
 
 donner_multi_transitioned_test(
@@ -1237,6 +1268,7 @@ donner_cc_test(
         "//donner/base:gtest_timeout_main",
         "//donner/gpu:gpu_test_utils",
         "//donner/gpu:recording_device",
+        "//donner/gpu/vulkan:vulkan_device",
         "//donner/svg/renderer:renderer_geode",
         "//donner/svg/renderer:renderer_interface",
     ] + wgsl_alternate_projections_for_tests(),

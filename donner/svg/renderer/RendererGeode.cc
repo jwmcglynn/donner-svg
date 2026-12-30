@@ -4533,9 +4533,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     clipMaskViews.clear();
   }
 
-  /// The device's shared GPU filter-graph executor. The first call on a device compiles every
-  /// filter program, so only code that is about to plan or run a filter may call this; cache
-  /// upkeep uses \ref geode::GeodeDevice::filterEngineIfBuilt.
+  /// The device's shared GPU filter-graph executor. The first call on a device creates it, so only
+  /// code that is about to plan or run a filter may call this; cache upkeep uses
+  /// \ref geode::GeodeDevice::filterEngineIfBuilt.
   geode::GeodeFilterEngine& filterEngine() const { return device->filterEngine(); }
 
   /// State for an in-progress `<mask>` element. Two offscreen
@@ -13825,14 +13825,14 @@ RendererBitmap RendererGeodeTextureSnapshot::readTexture(std::shared_ptr<geode::
                                                          Vector2i dimensions, AlphaType alphaType,
                                                          const std::function<bool()>& shouldCancel,
                                                          std::shared_ptr<Backing> backing) {
-  (void)backing;  // Keep the source allocation leased through context-local resource teardown.
+  // INVARIANT: The unused parameter keeps the source allocation leased until the capture's own
+  // resources are released.
+  (void)backing;
   const auto captureStart = std::chrono::steady_clock::now();
   if (!device) {
     return {};
   }
-  const auto deadline =
-      captureStart +
-      std::chrono::milliseconds(device->snapshotReadbackBudgetMs_.load(std::memory_order_relaxed));
+  const auto deadline = captureStart + device->snapshotReadbackBudget();
   const std::function<void()> mapRequested = [&device] {
     device->notifySnapshotReadbackPhaseForTesting(
         geode::GeodeDevice::SnapshotReadbackPhase::MapRequested);

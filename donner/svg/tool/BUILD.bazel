@@ -85,6 +85,7 @@ donner_cc_library(
         "//donner/base/tasks:task_scheduler",
         "//donner/css:core",
         "//donner/css/parser",
+        "//donner/script:script_limits",
         "//donner/svg",
         "//donner/svg/components/animation:animation_system",
         "//donner/svg/renderer:gif_encoder",
@@ -129,6 +130,27 @@ donner_cc_test(
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/renderer/tests:gif_test_decoder",
         "//donner/svg/text:text_tier",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "donner_svg_tool_scripts_tests",
+    srcs = ["DonnerSvgToolScripts_tests.cc"],
+    local_defines = select({
+        "//donner/script:scripting_enabled": ["DONNER_SCRIPTING_ENABLED"],
+        "//conditions:default": [],
+    }),
+    # Compiles with DONNER_SCRIPTING_ENABLED when scripting is on.
+    variant_neutral = False,
+    variants = ["scripting"],
+    deps = [
+        ":donner_svg_tool_lib",
+        "//donner/base",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/script:script_limits",
+        "//donner/svg/renderer:renderer_image",
+        "//donner/svg/renderer/tests:renderer_image_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )

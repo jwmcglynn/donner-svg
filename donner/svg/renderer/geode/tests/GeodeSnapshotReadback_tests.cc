@@ -11,10 +11,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
+#include <thread>
 #include <utility>
 
 #include "donner/gpu/GpuLimits.h"
@@ -25,6 +28,12 @@
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #include "donner/svg/renderer/geode/GeodePipeline.h"
 #include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
+#if defined(__APPLE__)
+#include "donner/gpu/metal/MetalDevice.h"
+#elif defined(__linux__)
+#include "donner/gpu/vulkan/VulkanDevice.h"
+#include "donner/svg/renderer/geode/GeodeNativeRoot.h"
+#endif
 
 namespace donner::svg {
 
@@ -367,6 +376,122 @@ TEST_F(GeodeSnapshotReadbackTest, ReadbackStatsReportBytesHeldAfterTheProducerRe
   exported.reset();
   EXPECT_EQ(renderer.consumeReadbackStats().sharedTextureTailBytes, 0u);
 }
+
+/// Captures under a wait limit that replaces the product limits for the process. The short limit
+/// takes the place of a limit that a slow machine passes, so no case waits for a real one.
+class GeodeTestWaitLimitTest : public GeodeSnapshotReadbackTest {
+protected:
+  static constexpr std::chrono::milliseconds kShortLimit{100};
+
+  /// Installs \ref kShortLimit and counts in \ref shortCaptureLimitUses, from zero, how often a
+  /// capture takes it in place of its product limit.
+  static void UseShortLimit() {
+    shortCaptureLimitUses = 0;
+    geode::GeodeDevice::SetWaitLimitForTesting([](std::chrono::milliseconds productLimit) {
+      if (productLimit == geode::kReadbackMapTimeout) {
+        ++shortCaptureLimitUses;
+      }
+      return kShortLimit;
+    });
+  }
+
+  static void UseLongLimit() {
+    geode::GeodeDevice::SetWaitLimitForTesting(
+        [](std::chrono::milliseconds) { return std::chrono::milliseconds(30000); });
+  }
+
+  void TearDown() override { geode::GeodeDevice::SetWaitLimitForTesting(nullptr); }
+
+  static inline std::atomic<int> shortCaptureLimitUses{0};
+};
+
+TEST_F(GeodeTestWaitLimitTest, ACaptureSlowerThanTheShortLimitSucceedsUnderTheLongOne) {
+  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeodeTextureSnapshot snapshot =
+      createTestSnapshot(device, gpu::TextureUsage::Sampled | gpu::TextureUsage::CopySrc);
+  ASSERT_THAT(snapshot.isValid(), testing::IsTrue());
+  device->setSnapshotReadbackHookForTesting([](geode::GeodeDevice::SnapshotReadbackPhase phase) {
+    if (phase == geode::GeodeDevice::SnapshotReadbackPhase::MapRequested) {
+      std::this_thread::sleep_for(2 * kShortLimit);
+    }
+  });
+
+  UseShortLimit();
+  EXPECT_THAT(snapshot.takeSnapshot().empty(), testing::IsTrue());
+  EXPECT_THAT(device->consumeReadbackStats().captureTimeouts, testing::Eq(1u));
+
+  // The same device takes the new limit: each capture reads it when it starts.
+  UseLongLimit();
+  EXPECT_THAT(snapshot.takeSnapshot().empty(), testing::IsFalse());
+  EXPECT_THAT(device->consumeReadbackStats().captureTimeouts, testing::Eq(0u));
+  EXPECT_THAT(device->isDeviceLost(), testing::IsFalse());
+  device->setSnapshotReadbackHookForTesting({});
+}
+
+#if defined(__APPLE__) || defined(__linux__)
+
+#if defined(__APPLE__)
+using PausableDevice = gpu::metal::MetalDevice;
+
+/// A context whose runtime devices can hold submitted work, or null when the host has none.
+std::shared_ptr<geode::GeodeDevice> CreatePausableContext() {
+  return geode::GeodeDevice::CreateHeadless();
+}
+#else
+using PausableDevice = gpu::vulkan::VulkanDevice;
+
+/// A context whose runtime devices can hold submitted work, or null when the driver lacks the
+/// timeline semaphores this needs.
+std::shared_ptr<geode::GeodeDevice> CreatePausableContext() {
+  auto loss = std::make_shared<gpu::DeviceLostState>();
+  std::shared_ptr<gpu::vulkan::VulkanSharedRoot> native =
+      gpu::vulkan::VulkanDevice::CreateSharedRootWithTimelineSemaphoreForTest(loss);
+  if (native == nullptr) {
+    return nullptr;
+  }
+  std::shared_ptr<geode::GeodeGpuRoot> root = geode::AdoptNativeVulkanRoot(native, loss);
+  if (root == nullptr) {
+    return nullptr;
+  }
+  return geode::GeodeDevice::CreateOverSelectedRoot(std::move(root),
+                                                    gpu::TextureFormat::RGBA8Unorm);
+}
+#endif
+
+TEST_F(GeodeTestWaitLimitTest, ACaptureThatNeverCompletesFailsAtTheLimitWithAMessage) {
+  std::shared_ptr<geode::GeodeDevice> device = CreatePausableContext();
+  if (device == nullptr) {
+    GTEST_SKIP() << "This host has no device that can hold submitted work";
+  }
+  RendererGeodeTextureSnapshot snapshot =
+      createTestSnapshot(device, gpu::TextureUsage::Sampled | gpu::TextureUsage::CopySrc);
+  ASSERT_THAT(snapshot.isValid(), testing::IsTrue());
+  // The first capture creates the capture context, which later captures use again. Holding its work
+  // before the short limit starts leaves nothing else for that limit to cover.
+  UseLongLimit();
+  PausableDevice* captureDevice = nullptr;
+  device->setSnapshotCaptureRuntimeHookForTesting(
+      [&](gpu::Device& runtime) { captureDevice = &static_cast<PausableDevice&>(runtime); });
+  ASSERT_THAT(snapshot.takeSnapshot().empty(), testing::IsFalse());
+  device->setSnapshotCaptureRuntimeHookForTesting({});
+  ASSERT_THAT(captureDevice, testing::NotNull());
+  ASSERT_THAT(captureDevice->pauseSubmissionsForTest(), gpu::IsOk());
+
+  UseShortLimit();
+  testing::internal::CaptureStderr();
+  const RendererBitmap bitmap = snapshot.takeSnapshot();
+  const std::string log = testing::internal::GetCapturedStderr();
+  UseLongLimit();
+  captureDevice->resumeSubmissionsForTest();
+
+  EXPECT_THAT(bitmap.empty(), testing::IsTrue());
+  EXPECT_THAT(log, testing::HasSubstr("[Geode] snapshot capture deadline expired"));
+  EXPECT_THAT(shortCaptureLimitUses.load(), testing::Ge(1))
+      << "the capture did not ask for the limit of the test";
+}
+
+#endif  // defined(__APPLE__) || defined(__linux__)
 
 }  // namespace
 }  // namespace donner::svg

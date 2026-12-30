@@ -70,7 +70,8 @@ from that BUILD file. To move to another release:
 
 Donner builds the engine of QuickJS-NG, without its library for files and processes, from the
 release tag's source archive with `third_party/BUILD.quickjs`. A patch makes the engine check its
-time limit inside built-in functions, which upstream does not do. To move to another release:
+time limit inside built-in functions, which upstream does not do, and adds `JS_RequestInterrupt` for
+the memory limit. To move to another release:
 
 1. Update the archive in `MODULE.bazel`, and the source list from upstream's `CMakeLists.txt`. Apply
    `third_party/patches/quickjs-check-time-in-built-ins.patch` to the new source. If the release has

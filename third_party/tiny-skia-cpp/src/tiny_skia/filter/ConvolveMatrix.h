@@ -48,8 +48,9 @@ void convolveMatrix(const Pixmap& src, Pixmap& dst, const ConvolveParams& params
 /// @param src Source pixmap (premultiplied RGBA).
 /// @param dst Destination pixmap (must be same size as src).
 /// @param params Convolution parameters.
-/// @param wrapRegion Logical input image for wrapping, clipped to the source pixmap. A missing
-/// region uses the full pixmap. An empty region supplies transparent black.
+/// @param wrapRegion Logical input image whose edges are wrapped or duplicated, clipped to the
+/// source pixmap. A missing region uses the full pixmap. An empty region supplies transparent
+/// black. ConvolveEdgeMode::None ignores the region.
 void convolveMatrix(const FloatPixmap& src, FloatPixmap& dst, const ConvolveParams& params,
                     std::optional<ScreenIntRect> wrapRegion = std::nullopt);
 
