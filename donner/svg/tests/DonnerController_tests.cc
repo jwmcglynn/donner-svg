@@ -1535,6 +1535,46 @@ TEST_F(DonnerControllerTest, BoundingBoxOfSpanIsHitBetweenItsCharacters) {
   }
 }
 
+/// @test Where the bounding box of one element overlaps a character of another one, the element
+/// that is painted later is hit.
+TEST_F(DonnerControllerTest, CharactersAndBoundingBoxesOfSpansAreHitInPaintOrder) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kWide =
+      "<a href='#wide' pointer-events='bounding-box'><tspan x='20'>H</tspan>"
+      "<tspan x='120'>H</tspan></a>";
+  struct Case {
+    std::string_view name;
+    std::string content;
+    std::string_view expected;  ///< Link that is hit at x = 75, or "none".
+  };
+  for (const auto& [name, content, expected] :
+       {Case{"box after the character",
+             "<a href='#one'><tspan x='70'>H</tspan></a>" + std::string(kWide), "#wide"},
+        Case{"box before the character",
+             std::string(kWide) + "<a href='#one'><tspan x='70'>H</tspan></a>", "#one"},
+        Case{"box in the element of the character, after it",
+             "<tspan x='70'>H" + std::string(kWide) + "</tspan>", "#wide"},
+        Case{"box in the element of the character, before it",
+             "<tspan x='0 0 70'>" + std::string(kWide) + "H</tspan>", "none"},
+        Case{"box of an element that receives no events",
+             "<a href='#one'><tspan x='70'>H</tspan></a><a href='#wide'><tspan x='20'>H</tspan>"
+             "<tspan x='120'>H</tspan></a>",
+             "#one"}}) {
+    SCOPED_TRACE(name);
+    SVGDocument document = ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+        <text id="t" y="40" font-size="20">)svg" +
+        content + R"svg(</text>
+        <use href="#t" y="100"/>
+      </svg>)svg");
+    DonnerController controller(document);
+    for (const double y : {35.0, 135.0}) {
+      const auto link = controller.hitTestLink(Vector2d(75, y));
+      EXPECT_THAT(link ? link->href : RcString("none"), Eq(expected)) << y;
+    }
+  }
+}
+
 /// @test The clip of a span with `pointer-events="bounding-box"` also cuts its bounding box. A
 /// span with a clip is hit as an element of its own.
 TEST_F(DonnerControllerTest, BoundingBoxOfSpanIsNotHitOutsideItsClip) {
