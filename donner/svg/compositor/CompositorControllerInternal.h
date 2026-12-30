@@ -68,7 +68,7 @@ struct StaticSpanPresentationCost {
 /// Deterministic whole-scene direct-render cost estimate for `PromotionPolicy::DirectFirst`.
 struct SceneDirectCostEstimate {
   int drawOps = 0;
-  int pathVerbs = 0;
+  uint64_t pathVerbs = 0;
   int filterCount = 0;
   int maskCount = 0;
   int isolatedGroupCount = 0;

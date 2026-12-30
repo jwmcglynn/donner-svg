@@ -2495,7 +2495,7 @@ void RenderWorker::finalizePresentationOutput(
   if (!compositedPreview.has_value() && hasFullCanvasPresentation) {
     UTILS_RELEASE_ASSERT_MSG(
         fullCanvasPresentationAllowed,
-        "A non-Off editor render produced no compositor tiles. Refusing monolithic full-canvas "
+        "A non-Direct editor render produced no compositor tiles. Refusing monolithic full-canvas "
         "presentation.");
     const Entity previewEntity = compositor_ != nullptr ? compositorEntity_ : entt::null;
     const svg::compositor::InteractionHint interactionKind = InteractionKindForRequest(request);

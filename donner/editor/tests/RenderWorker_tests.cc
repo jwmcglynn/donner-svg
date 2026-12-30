@@ -591,7 +591,7 @@ TEST_P(RenderWorkerModeTest, CompositedRenderingModesProduceIdenticalPixels) {
   // and after it, is the sharp case: FilterOnly must not extract it (the
   // inline group's isolation would be split - trailing siblings re-enter at
   // full alpha and the tile blit resets paint), so it renders inline and the
-  // pixels stay identical across all three modes.
+  // pixels stay identical across all four modes.
   document.setCanvasSize(64, 64);
 
   svg::Renderer renderer;

@@ -2442,6 +2442,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   bool preparedThisFrame = false;
   if (config_.promotionPolicy == PromotionPolicy::DirectFirst) {
     if (documentPrepared_ && documentNeedsPrepare) {
+      ZoneScopedN("Compositor::prepareDocumentForRendering");
       ParseWarningSink warningSink;
       RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink,
                                                  renderer_.get().preparationScheduler());
@@ -2453,10 +2454,11 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     }
     if (documentPrepared_) {
       if (shouldUseDirectMode(registry, viewport, surfaceFromCanvas)) {
-        if (!layers_.empty() || !staticSegments_.empty() || !activeHints_.empty()) {
+        if (!layers_.empty() || !staticSegments_.empty() || !staticSpanPlans_.empty() ||
+            !staticSegmentTextures_.empty() || !activeHints_.empty() ||
+            !pendingDemotions_.empty()) {
           releaseRetainedTilesForDirectMode(registry);
         }
-        directModeActive_ = true;
         renderDirectModeFrame(viewport, surfaceFromCanvas, /*markPrepared=*/true);
         return;
       }
@@ -2864,8 +2866,10 @@ void CompositorController::renderDirectModeFrame(const RenderViewport& viewport,
           .count();
   if (!completed) {
     mainRendererHasCachedFrame_ = false;
+    directModeActive_ = false;
     return;
   }
+  directModeActive_ = true;
   mainRendererHasCachedFrame_ = true;
   noteFlatFrameDrawn();
   if (markPrepared) {
@@ -2952,7 +2956,9 @@ void CompositorController::evictForWorkingSetBudget(Registry& registry) {
       size_t slotBytes = staticSegments_[i].pixels.size();
       if (i < staticSegmentTextures_.size() && staticSegmentTextures_[i] != nullptr) {
         const Vector2i dims = staticSegmentTextures_[i]->dimensions();
-        slotBytes += static_cast<size_t>(dims.x) * static_cast<size_t>(dims.y) * 4u;
+        if (dims.x > 0 && dims.y > 0) {
+          slotBytes += static_cast<size_t>(dims.x) * static_cast<size_t>(dims.y) * 4u;
+        }
       }
       if (slotBytes > bestBytes) {
         bestBytes = slotBytes;

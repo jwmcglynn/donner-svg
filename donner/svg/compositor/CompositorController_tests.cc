@@ -4296,10 +4296,13 @@ TEST_F(CompositorControllerTest, DirectFirstEvictsLowPriorityTilesAboveWorkingSe
       CompositorController::PromoteResult::PromotedLayer);
   compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
   compositor.demoteEntity(plain->unsafeEntityHandle().entity());
-  for (int i = 0; i < 4 && compositor.totalEvictionCount() == 0u; ++i) {
+  for (int i = 0; i < 32 && (compositor.totalEvictionCount() == 0u || compositor.layerCount() > 1u);
+       ++i) {
     compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
   }
   EXPECT_FALSE(compositor.isDirectModeActive());
+  EXPECT_EQ(compositor.layerCount(), 1u)
+      << "Filtered mandatory layer must remain promoted while low-priority tiles are evicted";
   EXPECT_GT(compositor.peakRetainedMemoryBytes(), 0u);
   EXPECT_GT(compositor.totalEvictionCount(), 0u);
   EXPECT_LE(compositor.lastRenderFrameStats().evictionCount, compositor.totalEvictionCount());
@@ -4368,12 +4371,19 @@ TEST_F(CompositorControllerTest, DirectFirstUsesZeroReadbacksOnFilteredTextureCo
   )svg");
 
   GpuCompositionCpuHandoffRenderer gpuRenderer;
-  ON_CALL(gpuRenderer, drawTextureSnapshot(_, _, _, _)).WillByDefault(::testing::Return(true));
+  int drawTextureSnapshotCalls = 0;
+  ON_CALL(gpuRenderer, drawTextureSnapshot(_, _, _, _))
+      .WillByDefault(
+          [&drawTextureSnapshotCalls](const RendererTextureSnapshot&, const Box2d&, double, bool) {
+            ++drawTextureSnapshotCalls;
+            return true;
+          });
   ON_CALL(gpuRenderer, createOffscreenInstance()).WillByDefault([&]() {
     auto offscreen = std::make_unique<GpuCompositionCpuHandoffRenderer>();
     ON_CALL(*offscreen, takeTextureSnapshot()).WillByDefault([]() {
       return std::make_shared<FakeTextureSnapshot>(Vector2i(28, 28));
     });
+    EXPECT_CALL(*offscreen, requiresTextureSnapshotPresentation()).Times(0);
     EXPECT_CALL(*offscreen, takeSnapshot()).Times(0);
     EXPECT_CALL(*offscreen, takeSnapshotInterruptibly(_)).Times(0);
     return offscreen;
@@ -4387,9 +4397,12 @@ TEST_F(CompositorControllerTest, DirectFirstUsesZeroReadbacksOnFilteredTextureCo
   config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
   CompositorController compositor(document, gpuRenderer, config);
   compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+  compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
 
   EXPECT_FALSE(compositor.isDirectModeActive());
   EXPECT_EQ(compositor.layerCount(), 1u);
+  EXPECT_GT(drawTextureSnapshotCalls, 0);
+  EXPECT_EQ(compositor.lastRenderFrameStats().composePayloadRefusalCount, 0);
   EXPECT_EQ(gpuRenderer.bitmapUploads, 0);
 }
 

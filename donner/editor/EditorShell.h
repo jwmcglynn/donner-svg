@@ -2047,10 +2047,10 @@ private:
   /// Render-pane frame-timing/perf overlay mode. Off by default; set via the
   /// View menu's Performance Overlay submenu.
   PerfOverlayMode perfOverlayMode_ = PerfOverlayMode::Off;
-  /// How the render worker uses the compositor (full / filters only / not at
-  /// all). Full compositing by default; set via the View menu's Composited
-  /// Rendering submenu and applied to the render worker through
-  /// `RenderWorker::setCompositedRenderingMode`.
+  /// How the render worker uses the compositor (`Auto` / `Direct` /
+  /// `FilterOnly` / `All`). Direct-first `Auto` by default; set via the View
+  /// menu's Composited Rendering submenu and applied to the render worker
+  /// through `RenderWorker::setCompositedRenderingMode`.
   CompositedRenderingMode compositedRenderingMode_ = CompositedRenderingMode::Auto;
   /// Whether the Geode geometry debug overlay is enabled on the document
   /// renderer. It shows the dynamically-dilated post-vertex Slug quad

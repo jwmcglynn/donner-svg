@@ -1105,7 +1105,7 @@ public:
   /// change applies at the start of the next worker iteration: entering `Direct`
   /// destroys the live `CompositorController`; leaving `Direct` or changing
   /// between the other modes reconstructs it with the matching
-  /// `CompositorConfig`. Every mode produces identical pixels.
+  /// `CompositorConfig`. All modes target identical rendered output.
   ///
   /// Same threading contract as
   /// \ref donner::editor::RenderWorker::setTightBoundedSegmentsEnabled
@@ -1323,7 +1323,7 @@ private:
   /// Run one foreground render iteration shared by Dedicated and Inline modes.
   void runForegroundIteration(RenderRequest& request, svg::Renderer& requestRenderer,
                               RenderResult::WorkerTimingBreakdown& workerTiming);
-  /// Clear compositor state when entering CompositedRenderingMode::Off.
+  /// Clear compositor state when entering CompositedRenderingMode::Direct.
   void resetCompositorForOffMode();
   /// Reconstruct compositor controller for a new renderer or composited mode.
   void reconstructCompositorForRequest(const RenderRequest& request,

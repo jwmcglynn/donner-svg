@@ -163,8 +163,10 @@ All decisions use deterministic scene geometry, effect flags, canvas size, and
 ## Security / Privacy
 
 - Untrusted SVG documents cannot force unbounded compositor surface allocation: direct-first skips
-  backing surfaces on simple/medium documents, and `evictForWorkingSetBudget` plus
-  `RendererSurfaceBudget` bound retained surfaces on large canvases and complex documents.
+  backing surfaces on simple/medium documents, `evictForWorkingSetBudget` provides a soft cap
+  (evicting complexity-bucket layers, filter-free non-active layers, and immediate-safe static
+  segments while keeping filtered and active-interaction layers intact), and
+  `RendererSurfaceBudget` enforces the hard allocation cap on large canvases and complex documents.
 - Zero new GPU-to-CPU readbacks, snapshots, or re-uploads occur during ordinary rendering,
   composition, or presentation. Enforced by `//donner/svg/compositor:compositor_tests`
   (`DirectFirstHandlesTextureCompositionWithoutReadbackFallback` and
@@ -177,12 +179,14 @@ All decisions use deterministic scene geometry, effect flags, canvas size, and
     (`DirectFirstKeepsSimpleVectorSceneDirectWithZeroTileMemory`).
   - Adding/removing `<filter>` transitions cleanly between direct mode and selective compositing
     (`DirectFirstTransitionsToSelectiveCompositingWhenFilterAdded`).
-  - Exceeding `workingSetMemoryBudgetBytes` evicts low-priority payloads and increments eviction
-    counters (`DirectFirstEvictsLowPriorityTilesAboveWorkingSetBudget`).
+  - Exceeding `workingSetMemoryBudgetBytes` evicts low-priority payloads, retains the mandatory
+    filtered layer, and increments eviction counters
+    (`DirectFirstEvictsLowPriorityTilesAboveWorkingSetBudget`).
   - Payloadless immediate spans do not skip main-target composition
     (`DirectFirstDoesNotSkipMainComposeWithPayloadlessImmediateSpan`).
   - Texture-snapshot composition never calls `requiresTextureSnapshotPresentation()`,
-    `takeSnapshot()`, or `takePremultipliedSnapshot()`
+    `takeSnapshot()`, or `takeSnapshotInterruptibly()` on main or offscreen renderers, draws via
+    `drawTextureSnapshot`, and performs zero CPU bitmap uploads
     (`DirectFirstHandlesTextureCompositionWithoutReadbackFallback`,
     `DirectFirstUsesZeroReadbacksOnFilteredTextureComposition`).
 - `//donner/editor/tests:editor_widget_unit_tests`, `//donner/editor/tests:menu_bar_presenter_tests`,
@@ -206,9 +210,13 @@ frame times reflect CPU-emulated rasterization; memory counts and relative direc
 reflect the compositor policy directly. Every row recorded `readback_count=0` and
 `shared_tail_bytes=0`.
 
-Note: `3840x2160 heavy_filter drag` `auto` below reflects the initial `DirectFirst` run prior to
-the `heavy_vector` static-span weight tune (the 120-rect background remains immediate at 4K under
-both weight sets, because 4K cache overhead is 519,424 vs 3,600/7,200 redraw cost).
+Note: `3840x2160 heavy_filter drag` `auto` reflects immediate static-segment behavior for solid
+backgrounds when `activeHints_` is empty; active drags keep static-segment payloads populated so
+split drag frames present complete tile sets. On `Geode 5120x2880 simple idle`, `direct` and
+`filter-only` medians reflect `llvmpipe` command-buffer batching (with `478.3 ms` max and
+`271.1 ms` p95 spikes), whereas `auto` records synchronous completion (`160.14 ms`). On
+`Geode 3840x2160 heavy_filter drag`, immediate redraw trades higher `llvmpipe` frame time
+(`92.40 ms` vs `37.21 ms` cached) for `69%` less retained memory (`14.95 MB` vs `48.12 MB`).
 
 ### 1280x720 (`--iterations=10 --warmup=2`)
 
@@ -248,10 +256,10 @@ both weight sets, because 4K cache overhead is 519,424 vs 3,600/7,200 redraw cos
   FNV-1a hashes across `direct`, `filter-only`, `all`, and `auto`.
 - On TinySkia, `simple` and `heavy_vector` match across all four modes. On `heavy_filter` and
   `splash`, `auto` matches `filter-only` identically (`373f4fb34b4b4960` and `03ffadf73a922a76`).
-- Pre-existing baseline runs showed different hashes across `direct`, `filter-only`, and `all` on
-  `splash` (both backends) and TinySkia `medium` / `heavy_filter` (`Auto` inherits `FilterOnly`
-  scope on `splash` and `heavy_filter`, and matches `medium` selective layer behavior). Investigating
-  those pre-existing cross-mode differences is tracked separately from `DirectFirst` policy gating.
+- Cross-mode hash differences remain on `splash` (both backends) and TinySkia `medium` /
+  `heavy_filter` across `direct`, `filter-only`, and `all` (`Auto` inherits `FilterOnly` scope on
+  `splash` and `heavy_filter`, and matches `medium` selective layer behavior). Investigating those
+  differences is tracked separately from `DirectFirst` policy gating.
 
 ## Alternatives Considered
 

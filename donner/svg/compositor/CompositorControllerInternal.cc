@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <variant>
 #include <vector>
 
@@ -502,8 +503,18 @@ StaticSpanCostEstimate EstimateEntityRangeCost(Registry& registry, Entity firstE
 }
 
 uint64_t EstimateStaticSpanRetainedBytes(const Box2d& boundsCanvas) {
-  const double width = std::ceil(std::max(0.0, boundsCanvas.width()));
-  const double height = std::ceil(std::max(0.0, boundsCanvas.height()));
+  const double rawWidth = boundsCanvas.width();
+  const double rawHeight = boundsCanvas.height();
+  if (!std::isfinite(rawWidth) || !std::isfinite(rawHeight) || rawWidth <= 0.0 ||
+      rawHeight <= 0.0) {
+    return 0u;
+  }
+  const double width = std::ceil(rawWidth);
+  const double height = std::ceil(rawHeight);
+  constexpr double kMaxPixels = static_cast<double>(uint64_t{1} << 61);
+  if (width >= kMaxPixels || height >= kMaxPixels || width >= kMaxPixels / height) {
+    return std::numeric_limits<uint64_t>::max();
+  }
   return static_cast<uint64_t>(width * height) * 4u;
 }
 
@@ -592,7 +603,12 @@ SceneDirectCostEstimate EstimateSceneDirectCost(Registry& registry, Entity rootE
     const EntityHandle dataHandle = instance.dataHandle(registry);
     if (const auto* path = dataHandle.try_get<components::ComputedPathComponent>()) {
       ++estimate.drawOps;
-      estimate.pathVerbs += static_cast<int>(path->spline.verbCount());
+      const uint64_t verbs = static_cast<uint64_t>(path->spline.verbCount());
+      if (std::numeric_limits<uint64_t>::max() - estimate.pathVerbs < verbs) {
+        estimate.pathVerbs = std::numeric_limits<uint64_t>::max();
+      } else {
+        estimate.pathVerbs += verbs;
+      }
     } else if (dataHandle.try_get<components::ComputedTextComponent>()) {
       ++estimate.textCount;
     } else if (dataHandle.try_get<components::LoadedImageComponent>() ||
