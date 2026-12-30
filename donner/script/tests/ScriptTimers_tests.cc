@@ -10,9 +10,11 @@
 
 #include "donner/script/tests/DomBindingsTestUtils.h"
 
+using testing::DoubleEq;
 using testing::ElementsAre;
 using testing::Eq;
 using testing::HasSubstr;
+using testing::Optional;
 
 namespace donner::script {
 namespace {
@@ -85,6 +87,39 @@ TEST_F(ScriptTimersTest, OnlyTimersGetTheGlobalObjectAsThis) {
           "requestAnimationFrame(function() { 'use strict'; log('frame', this === undefined); })"),
       Eq(std::nullopt));
   EXPECT_THAT(logAt(1), Eq("timeout true,interval true,frame true"));
+}
+
+TEST_F(ScriptTimersTest, NextTimeIsThatOfTheFirstTimer) {
+  using Milliseconds = std::chrono::duration<double, std::milli>;
+  const auto nextTime = [this]() {
+    const auto time = bindings->nextTime();
+    return time ? std::make_optional(Milliseconds(*time).count()) : std::nullopt;
+  };
+  EXPECT_THAT(nextTime(), Eq(std::nullopt));
+  EXPECT_THAT(run("setTimeout(log, 50); const frequent = setInterval(log, 20)"), Eq(std::nullopt));
+  EXPECT_THAT(nextTime(), Optional(DoubleEq(20)));
+  logAt(30);
+  EXPECT_THAT(nextTime(), Optional(DoubleEq(40)));
+  EXPECT_THAT(run("clearInterval(frequent)"), Eq(std::nullopt));
+  EXPECT_THAT(nextTime(), Optional(DoubleEq(50)));
+  EXPECT_THAT(run("requestAnimationFrame(log)"), Eq(std::nullopt));
+  EXPECT_THAT(nextTime(), Optional(DoubleEq(30))) << "An animation frame runs as soon as possible";
+  logAt(50);
+  EXPECT_THAT(nextTime(), Eq(std::nullopt));
+}
+
+/// An application must not get a time just after the current one, or it would draw a frame for it.
+TEST_F(ScriptTimersTest, NextTimeIsExactIfAFunctionDoesNotWait) {
+  for (const double frame : {1.0, 250.0, 484.0}) {
+    SCOPED_TRACE(frame);
+    const std::chrono::duration<double> time(frame / 60.0);
+    EXPECT_THAT(bindings->setTime(time), Eq(std::nullopt));
+    EXPECT_THAT(run("requestAnimationFrame(log)"), Eq(std::nullopt));
+    EXPECT_THAT(bindings->nextTime(), Eq(time));
+    EXPECT_THAT(bindings->setTime(time), Eq(std::nullopt));
+    EXPECT_THAT(run("setTimeout(log, 0)"), Eq(std::nullopt));
+    EXPECT_THAT(bindings->nextTime(), Eq(time));
+  }
 }
 
 TEST_F(ScriptTimersTest, IntervalRunsOnceAfterAJump) {

@@ -28,11 +28,7 @@ XMLQualifiedName ShownAttribute(DomCall& call, const SVGElement& element,
     case StringAttribute::Href: break;
   }
   // SPEC: SVG 2, section 4.6.7: `baseVal` uses the deprecated `xlink:href` if there is no `href`.
-  const XMLQualifiedName href("href");
-  if (element.hasAttribute(href)) {
-    return href;
-  }
-  return call.findAttribute(element, "http://www.w3.org/1999/xlink", "href").value_or(href);
+  return call.hrefAttribute(element);
 }
 
 /// Get the attribute that the `SVGAnimatedString` of this call shows.

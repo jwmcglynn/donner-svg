@@ -22,17 +22,6 @@ using testing::Ne;
 namespace donner::script {
 namespace {
 
-/// An expression, and its value as text.
-struct ExpressionCase {
-  std::string_view name;
-  std::string_view expression;
-  std::string_view expected;
-};
-
-std::string CaseName(const testing::TestParamInfo<ExpressionCase>& info) {
-  return std::string(info.param.name);
-}
-
 /// Expressions with this document. The variables a, b and c are the elements with these ids.
 class DomExpressionTest : public DomBindingsTest,
                           public testing::WithParamInterface<ExpressionCase> {
@@ -474,7 +463,74 @@ INSTANTIATE_TEST_SUITE_P(
                        "InvalidCharacterErrorx y"},
         ExpressionCase{"ItemWithoutIndex", "nameOfError(() => a.classList.item())", "TypeError"},
         ExpressionCase{"Assign", "(a.classList = 'q', a.classList.value + String(a.classList))",
-                       "qq"}),
+                       "qq"},
+        ExpressionCase{
+            "Replace",
+            "[a.classList.replace('x', 'z'), a.classList.replace('x', 'w'), a.classList]",
+            "true,false,z y"},
+        ExpressionCase{"ReplaceErrors",
+                       "[['p q', ''], ['p q', 'x'], ['x']].map("
+                       "    (names) => nameOfError(() => a.classList.replace(...names)))",
+                       "SyntaxError,InvalidCharacterError,TypeError"},
+        ExpressionCase{"NoSupportedNames", "nameOfError(() => a.classList.supports('x'))",
+                       "TypeError"},
+        ExpressionCase{"Index", "[a.classList[0], a.classList['1'], a.classList[2]]", "x,y,"},
+        ExpressionCase{
+            "NamesThatAreNoIndex",
+            "[a.classList['01'], a.classList[-1], a.classList['1.0'],"
+            " a.classList[4294967295], a.classList[4294967296], a.classList[Symbol('0')],"
+            " a.classList['']]",
+            ",,,,,,"},
+        ExpressionCase{"IndexExists",
+                       "[1 in a.classList, 2 in a.classList, a.classList.hasOwnProperty(0)]",
+                       "true,false,true"},
+        ExpressionCase{"IndexCannotBeWritten", "(a.classList[0] = 'z', a.classList[0])", "x"},
+        ExpressionCase{"IndexOfInheritingObject", "Object.create(a.classList)[1]", "y"},
+        ExpressionCase{"MissingIndexCannotBeWritten",
+                       "((list) => { list[2] = 'z'; const exists = 2 in list; list.add('w');"
+                       "  return [exists, list[2]]; })(a.classList)",
+                       "false,w"},
+        ExpressionCase{
+            "WritingAnIndexInStrictMode",
+            "[0, 2].map((i) => nameOfError("
+            "    () => { 'use strict'; a.classList[i] = 'z'; })).concat(a.classList.value)",
+            "TypeError,TypeError,x y"},
+        ExpressionCase{"IndexCannotBeDefined",
+                       "[0, 2].map((i) => ["
+                       "    nameOfError(() => Object.defineProperty(a.classList, i, {value: 'z'})),"
+                       "    Reflect.defineProperty(a.classList, i, {get() { return 'z'; }}),"
+                       "    a.classList[i]])",
+                       "TypeError,false,x,TypeError,false,"},
+        ExpressionCase{"OtherNamesCanBeDefined",
+                       "(() => { 'use strict'; const list = a.classList;"
+                       "  list.p = 1; list.p = 2; list['01'] = 3; list[4294967295] = 4;"
+                       "  Object.defineProperty(list, 'q', {get() { return 5; }});"
+                       "  return [list.p, list['01'], list[4294967295], list.q, delete list.p,"
+                       "          'p' in list]; })()",
+                       "2,3,4,5,true,false"},
+        ExpressionCase{"PreventExtensions",
+                       "((list) => { Object.preventExtensions(list);"
+                       "  return [Reflect.defineProperty(list, 'p', {value: 1}), 'p' in list]; })"
+                       "(a.classList)",
+                       "false,false"},
+        ExpressionCase{"DeleteIndex",
+                       "[delete a.classList[0], delete a.classList[2], a.classList[0],"
+                       " nameOfError(() => { 'use strict'; delete a.classList[0]; }),"
+                       " nameOfError(() => { 'use strict'; delete a.classList[2]; })]",
+                       "false,true,x,TypeError,none"},
+        ExpressionCase{"ListIndexes",
+                       "[Object.keys(a.classList), Object.getOwnPropertyNames(a.classList),"
+                       " Object.entries(a.classList), Object.assign([], a.classList)].join('|')",
+                       "0,1|0,1|0,x,1,y|x,y"},
+        ExpressionCase{"ForInIndexes",
+                       "(() => { const names = [];"
+                       "  for (const name in a.classList) {"
+                       "    if (Object.hasOwn(a.classList, name)) names.push(name);"
+                       "  }"
+                       "  return names; })()",
+                       "0,1"},
+        ExpressionCase{"ListIndexesOfEmptyList",
+                       "(a.removeAttribute('class'), Reflect.ownKeys(a.classList).length)", "0"}),
     CaseName);
 
 INSTANTIATE_TEST_SUITE_P(
@@ -763,7 +819,8 @@ INSTANTIATE_TEST_SUITE_P(Functions, DomWriteLimitTest,
                          testing::Values("a.id = text", "a.setAttribute('x', text)",
                                          "a.textContent = text", "a.cloneNode(true)",
                                          "a.classList = text", "a.style = '--a:' + text",
-                                         "a.style.setProperty('--a', text)"));
+                                         "a.style.setProperty('--a', text)",
+                                         "a.classList.replace('b', text)"));
 
 TEST_F(DomBindingsTest, ElementsCannotBeNestedTooDeeply) {
   load("");
@@ -969,7 +1026,8 @@ INSTANTIATE_TEST_SUITE_P(
     Functions, DomArgumentMemoryTest,
     testing::Values("a.setAttribute(text, nested)", "a.setAttributeNS(text, nested, '')",
                     "a.getAttributeNS(text, nested)", "a.classList.add(text, nested)",
-                    "a.style.setProperty(text, nested)", "document.createElementNS(text, nested)",
+                    "a.classList.replace(text, nested)", "a.style.setProperty(text, nested)",
+                    "document.createElementNS(text, nested)",
                     "a.addEventListener(text, () => {}, {get once() { nested.toString(); }})",
                     "a.removeEventListener(text, null, {get capture() { nested.toString(); }})"));
 

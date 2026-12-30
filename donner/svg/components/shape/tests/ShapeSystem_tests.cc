@@ -875,6 +875,25 @@ TEST_F(ShapeSystemTest, GetShapeBoundsGroupChildren) {
   EXPECT_NEAR(bounds->bottomRight.y, 70.0, 1.0);
 }
 
+// The bounds are those of the turned stroke itself and not of its box in the space of the group.
+TEST_F(ShapeSystemTest, StrokeBoundsAreTightInTheTargetSpace) {
+  auto document = ParseAndComputeShapes(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <g id="grp" transform="translate(100 0)">
+        <rect x="10" y="20" width="20" height="30" stroke="black" stroke-width="4"
+              transform="rotate(45)"/>
+      </g>
+    </svg>
+  )svg");
+  const auto group = document.querySelector("#grp");
+  ASSERT_THAT(group, testing::Optional(testing::_));
+
+  const Transform2d targetFromGroup =
+      Transform2d::Rotate(MathConstants<double>::kPi * -0.25) * Transform2d::Scale({2.0, 2.0});
+  EXPECT_THAT(shapeSystem.getStrokeBounds(group->entityHandle(), targetFromGroup),
+              testing::Optional(BoxEq(Vector2Near(16, 36), Vector2Near(64, 104))));
+}
+
 TEST_F(ShapeSystemTest, ContainerBoundsExcludeNonrenderableChildren) {
   struct NonrenderableChildCase {
     std::string_view name;

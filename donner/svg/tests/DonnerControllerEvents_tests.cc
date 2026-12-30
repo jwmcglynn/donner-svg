@@ -85,6 +85,32 @@ protected:
   std::vector<std::string> log;
 };
 
+TEST_P(DonnerControllerEventsTest, EventsGoToTheTargetOfAnEarlierFrame) {
+  const auto frame = controller.captureHitTest();
+  SVGElement moved = element("a");
+  moved.setAttribute("x", "60");
+  record({"pointerdown", "click"});
+  const auto clickAt = [&](const Vector2d& point) {
+    controller.dispatchPointerEvent(Action::Down, point, Input(), frame->pointerTargetAt(point));
+    return controller
+        .dispatchPointerEvent(Action::Up, point, Input(), frame->pointerTargetAt(point))
+        .clicked;
+  };
+  EXPECT_THAT(clickAt(kInA), Optional(moved));
+  EXPECT_THAT(takeLog(), ElementsAre("pointerdown a", "click a"));
+
+  clickAt(kInUse);
+  EXPECT_THAT(takeLog(), ElementsAre("pointerdown use", "click use"));
+
+  moved.remove();
+  clickAt(kInA);
+  EXPECT_THAT(takeLog(), ElementsAre("pointerdown root", "click root"));
+  clickAt(kEmpty);
+  EXPECT_THAT(takeLog(), ElementsAre("pointerdown root", "click root"));
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Leave, kInA, Input(), std::nullopt).target,
+              Eq(std::nullopt));
+}
+
 TEST_P(DonnerControllerEventsTest, MoveEntersAndLeavesElements) {
   record({"pointerover", "pointerenter", "pointermove", "pointerout", "pointerleave", "mouseover",
           "mouseenter", "mousemove", "mouseout", "mouseleave"});
@@ -254,6 +280,30 @@ TEST_P(DonnerControllerTextEventsTest, EventsGoToTheElementOfTheCharacter) {
   controller.dispatchPointerEvent(Action::Down, pointIn("span"));
   controller.dispatchPointerEvent(Action::Up, pointIn("link"));
   EXPECT_THAT(takeLog(), ElementsAre("pointerover link", "click text"));
+}
+
+/// @test The target of an earlier frame is a whole text. Its events still go to the element of the
+/// character, as long as the text is there.
+TEST_P(DonnerControllerTextEventsTest, EventsForAnEarlierFrameGoToTheElementOfTheCharacter) {
+  const auto frame = controller.captureHitTest();
+  const Vector2d span = pointIn("span");
+  const Vector2d link = pointIn("link");
+  const auto clickAt = [&](const Vector2d& point) {
+    controller.dispatchPointerEvent(Action::Down, point, Input(), frame->pointerTargetAt(point));
+    return controller.dispatchPointerEvent(Action::Up, point, Input(),
+                                           frame->pointerTargetAt(point));
+  };
+  EXPECT_THAT(clickAt(span).clicked, Optional(element("span")));
+  EXPECT_THAT(clickAt(link).clickedLink.has_value(), Eq(true));
+
+  std::vector<std::string> targets;
+  element("span").addEventListener(
+      "click", [&](DomEvent& event) { targets.push_back(NameOf(event.target())); });
+  EXPECT_THAT(clickAt(span + Vector2d(0, 100)).clicked, Optional(element("use")));
+  EXPECT_THAT(targets, ElementsAre("span"));
+
+  element("text").setAttribute("transform", "translate(0 50)");
+  EXPECT_THAT(clickAt(span).clicked, Optional(element("text")));
 }
 
 TEST_P(DonnerControllerTextEventsTest, ClickReportsTheLinkInsideTheText) {

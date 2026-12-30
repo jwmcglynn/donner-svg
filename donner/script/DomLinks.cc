@@ -1,0 +1,103 @@
+#include "donner/script/DomLinks.h"
+
+#include <array>
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "donner/base/RcString.h"
+#include "donner/base/parser/Url.h"
+#include "donner/script/DomCall.h"
+#include "donner/script/DomUrlParts.h"
+#include "donner/svg/ElementType.h"
+#include "donner/svg/SVGElement.h"
+
+namespace donner::script {
+
+namespace {
+
+using svg::SVGElement;
+
+constexpr char kHrefLang[] = "hreflang";
+constexpr char kRel[] = "rel";
+constexpr char kType[] = "type";
+
+/// Get the `a` element that the function was called on. If there is none, throws and returns
+/// nothing.
+std::optional<SVGElement> ThisLink(DomCall& call) {
+  std::optional<SVGElement> element = call.thisElement();
+  if (element && element->type() != svg::ElementType::A) {
+    JS_ThrowTypeError(call.context(), "Illegal invocation");
+    return std::nullopt;
+  }
+  return element;
+}
+
+/// Get the attribute \p kName, or an empty string if there is none.
+// SPEC: https://html.spec.whatwg.org/#reflecting-content-attributes-in-idl-attributes
+template <const char* kName>
+JSValue GetReflected(DomCall& call) {
+  const std::optional<SVGElement> element = ThisLink(call);
+  return element ? call.result(std::string_view(element->getAttribute(kName).value_or(RcString())))
+                 : JS_EXCEPTION;
+}
+
+template <const char* kName>
+JSValue SetReflected(DomCall& call) {
+  std::optional<SVGElement> element = ThisLink(call);
+  const std::optional<std::string> value = element ? call.text(0) : std::nullopt;
+  return value ? call.writeAttribute(*element, kName, *value) : JS_EXCEPTION;
+}
+
+/// The URL of a link.
+class LinkUrl {
+public:
+  explicit LinkUrl(const SVGElement& element) : element_(element) {}
+
+  static std::optional<LinkUrl> Of(DomCall& call) {
+    const std::optional<SVGElement> element = ThisLink(call);
+    return element ? std::make_optional<LinkUrl>(*element) : std::nullopt;
+  }
+
+  // SPEC: https://svgwg.org/svg2-draft/linking.html#InterfaceSVGAElement, "set the url". In a
+  // document without an absolute URL there is no base, so only an absolute link has a URL.
+  std::optional<parser::Url> read(DomCall& call) const {
+    const std::optional<RcString> href = element_.getAttribute(call.hrefAttribute(element_));
+    if (!href) {
+      return std::nullopt;
+    }
+    const std::optional<parser::Url> base = parser::Url::Parse(call.document().documentUrl());
+    return parser::Url::Parse(*href, base ? &*base : nullptr);
+  }
+
+  JSValue write(DomCall& call, const parser::Url& url) {
+    return call.writeAttribute(element_, call.hrefAttribute(element_), url.href());
+  }
+
+private:
+  SVGElement element_;
+};
+
+JSValue GetRelList(DomCall& call) {
+  return ThisLink(call) ? call.objects().view(call.context(), call.self(), ElementView::RelList)
+                        : JS_EXCEPTION;
+}
+
+constexpr std::array kLinkMembers = {
+    WritableProperty<&GetReflected<kHrefLang>, &SetReflected<kHrefLang>>("hreflang"),
+    WritableProperty<&GetReflected<kRel>, &SetReflected<kRel>>("rel"),
+    WritableProperty<&GetReflected<kType>, &SetReflected<kType>>("type"),
+    // SPEC: https://svgwg.org/svg2-draft/linking.html#InterfaceSVGAElement: `relList` has
+    // `[PutForwards=value]`, so setting it sets `rel`.
+    WritableProperty<&GetRelList, &SetReflected<kRel>>("relList"),
+};
+
+}  // namespace
+
+void AddLinkFunctions(ClassBuilder& builder) {
+  const JSValueConst link = DomObjects::Of(builder.context()).elementPrototype(svg::ElementType::A);
+  builder.addMembers(link, kLinkMembers);
+  builder.addMembers(link, kUrlPartMembers<LinkUrl>);
+}
+
+}  // namespace donner::script

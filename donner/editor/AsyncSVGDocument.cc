@@ -344,7 +344,52 @@ void AsyncSVGDocument::drainSourceViewDeltas(bool recordUndoChanges) {
   addSourceDeltasOfCommand(std::move(raw));
 }
 
+void AsyncSVGDocument::documentReplaced() {
+  frameVersion_.fetch_add(1, std::memory_order_release);
+  documentGeneration_.fetch_add(1, std::memory_order_release);
+  ++nonTransformRevision_;
+}
+
+void AsyncSVGDocument::startPreview() {
+  endPreview();
+  if (!sourceView_.has_value()) {
+    return;
+  }
+  auto result = parsePreviewCopy();
+  if (result.hasError() || result.result().handle()->scriptHost() == nullptr) {
+    return;
+  }
+  svg::SVGDocument copy = std::move(result.result());
+  copy.setThreadingMode(sourceView_->document().threadingMode());
+  if (const std::optional<Vector2i> canvasSize = sourceView_->document().canvasSizeOverride()) {
+    copy.setCanvasSize(canvasSize->x, canvasSize->y);
+  }
+  preview_.emplace(ScriptPreview{copy, svg::DonnerController(copy)});
+  documentReplaced();
+}
+
+void AsyncSVGDocument::endPreview() {
+  if (preview_) {
+    preview_.reset();
+    documentReplaced();
+  }
+}
+
+svg::DonnerController::PointerEventResult AsyncSVGDocument::dispatchPreviewPointer(
+    svg::DonnerController::PointerAction action, const Vector2d& point,
+    const svg::DonnerController::PointerInput& input,
+    const std::optional<svg::DonnerController::PointerTarget>& target) {
+  const std::uint64_t revision = preview_->document.handle()->revision();
+  auto result = preview_->controller.dispatchPointerEvent(action, point, input, target);
+  if (preview_->document.handle()->revision() != revision) {
+    frameVersion_.fetch_add(1, std::memory_order_release);
+    ++nonTransformRevision_;
+  }
+  return result;
+}
+
 void AsyncSVGDocument::setDocument(svg::source::SourceView sourceView) {
+  preview_.reset();
   sourceView_.emplace(std::move(sourceView));
   queue_.clear();
   unmirroredSourceDeltas_.clear();
@@ -355,9 +400,7 @@ void AsyncSVGDocument::setDocument(svg::source::SourceView sourceView) {
   lastSourceEditFailureReason_ = svg::source::SourceEditFailureReason::None;
   lastSourceEditKeptAsDraft_ = false;
   publishParseDiagnostics({}, std::nullopt);
-  frameVersion_.fetch_add(1, std::memory_order_release);
-  documentGeneration_.fetch_add(1, std::memory_order_release);
-  ++nonTransformRevision_;
+  documentReplaced();
 }
 
 void AsyncSVGDocument::setDocument(svg::SVGDocument document) {
@@ -569,11 +612,11 @@ bool AsyncSVGDocument::restartAnimations() {
   if (!sourceView_.has_value()) {
     return false;
   }
-  const auto access = sourceView_->document().tryWriteAccess();
+  const auto access = presentedDocument().tryWriteAccess();
   if (!access.has_value()) {
     return false;
   }
-  sourceView_->document().restartAnimations();
+  presentedDocument().restartAnimations();
   frameVersion_.fetch_add(1, std::memory_order_release);
   ++nonTransformRevision_;
   return true;
@@ -583,7 +626,7 @@ std::optional<AsyncSVGDocument::PreviewRange> AsyncSVGDocument::previewRange() {
   if (!sourceView_.has_value()) {
     return std::nullopt;
   }
-  const auto access = sourceView_->document().tryWriteAccess();
+  const auto access = presentedDocument().tryWriteAccess();
   if (!access) {
     return std::nullopt;
   }
@@ -595,34 +638,51 @@ AsyncSVGDocument::AnimationFrameSchedule AsyncSVGDocument::nextAnimationFrameSch
   if (!sourceView_.has_value()) {
     return {};
   }
-  const auto access = sourceView_->document().tryWriteAccess();
-  if (!access.has_value()) {
-    return {};
+  AnimationFrameSchedule schedule;
+  {
+    const auto access = presentedDocument().tryWriteAccess();
+    if (!access.has_value()) {
+      return {};
+    }
+    schedule = {.available = true,
+                .currentTime = presentedDocument().currentTime(),
+                .nextFrameTime = svg::internal::NextAnimationFrameTime(access->registry())};
   }
-  Registry& registry = access->registry();
-  return AnimationFrameSchedule{
-      .available = true,
-      .currentTime = sourceView_->document().currentTime(),
-      .nextFrameTime = svg::internal::NextAnimationFrameTime(registry),
-  };
+  if (const std::optional<double> scriptTime = presentedDocument().nextScriptTime()) {
+    schedule.nextFrameTime = std::min(schedule.nextFrameTime.value_or(*scriptTime), *scriptTime);
+  }
+  return schedule;
 }
 
 bool AsyncSVGDocument::setAnimationTime(double seconds) {
   if (!sourceView_.has_value() || !std::isfinite(seconds)) {
     return false;
   }
-  const auto access = sourceView_->document().tryWriteAccess();
-  if (!access.has_value() || sourceView_->document().currentTime() == seconds) {
-    return false;
+  {
+    const auto access = presentedDocument().tryWriteAccess();
+    if (!access.has_value() || presentedDocument().currentTime() == seconds) {
+      return false;
+    }
+    if (!preview_) {
+      sourceView_->document().setTime(seconds);
+    }
   }
-  sourceView_->document().setTime(seconds);
+  if (preview_) {
+    // INVARIANT: Scripts do not run while the thread holds access to their document.
+    preview_->document.setTime(seconds);
+  }
   frameVersion_.fetch_add(1, std::memory_order_release);
   ++nonTransformRevision_;
   return true;
 }
 
 bool AsyncSVGDocument::refreshFontResources() {
-  if (!sourceView_.has_value() || !sourceView_->document().refreshFontResources()) {
+  if (!sourceView_.has_value()) {
+    return false;
+  }
+  const bool documentChanged = sourceView_->document().refreshFontResources();
+  const bool copyChanged = preview_ && preview_->document.refreshFontResources();
+  if (!documentChanged && !copyChanged) {
     return false;
   }
   ++fontResourceRevision_;
@@ -705,6 +765,23 @@ ParseResult<std::string> AsyncSVGDocument::encodeSource(std::string_view sourceT
   return xml::XMLParser::EncodeSource(sourceText, sourceView_.has_value()
                                                       ? sourceView_->sourceEncoding()
                                                       : xml::XMLSourceEncoding::Utf8);
+}
+
+ParseResult<svg::SVGDocument> AsyncSVGDocument::parsePreviewCopy() const {
+  const std::string_view sourceText = sourceView_->sourceText();
+  std::string encoded;
+  if (sourceView_->sourceEncoding() != xml::XMLSourceEncoding::Utf8) {
+    ParseResult<std::string> bytes = encodeSource(sourceText);
+    if (bytes.hasError()) {
+      return std::move(bytes.error());
+    }
+    encoded = std::move(bytes.result());
+  }
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  svg::SVGDocument::Settings settings;
+  settings.documentUrl = documentUrl_;
+  return svg::parser::SVGParser::ParseSVG(encoded.empty() ? sourceText : encoded, sink,
+                                          PreviewCopyParseOptions(), std::move(settings));
 }
 
 ParseResult<svg::source::SourceView> AsyncSVGDocument::openBytes(std::string_view svgBytes,

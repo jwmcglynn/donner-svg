@@ -462,6 +462,15 @@ public:
   }
 
   /**
+   * Forget everything that belongs to elements, because the canvas shows another document from now
+   * on. The last frame stays until the first frame of the other document is ready.
+   *
+   * @param presentsPreviewCopy Whether this is the copy of the document that Preview plays. Its
+   *   elements are not those that the user can select, so nothing is highlighted in it.
+   */
+  void forgetElements(bool presentsPreviewCopy);
+
+  /**
    * Reset presentation state after loading a different document.
    *
    * @param documentGeneration Generation of the newly loaded document.
@@ -755,6 +764,8 @@ private:
 
   std::uint64_t displayedDocVersion_ = 0;
 
+  /// See \ref forgetElements.
+  bool presentsPreviewCopy_ = false;
   std::vector<svg::SVGElement> sourceHoverElements_;
   std::optional<SelectTool::LockedRejectionFlash> lockedRejectionFlash_;
   std::optional<svg::SVGElement> penLivePreviewElement_;
