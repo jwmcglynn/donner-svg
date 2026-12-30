@@ -2344,5 +2344,118 @@ TEST(PsdImportTest, PreservesBlankLinesInMultilineTextTspanAdvances) {
   VerifySvgRoundTrips(res->svg);
 }
 
+TEST(PsdImportTest, AppliesClipBaseCoverageOnceCoversUnmaskedFillAndIgnoresResDisplayUnit) {
+  // 1. 50%-alpha raster clipping base + clipped solid layer applies mask once around both.
+  LayerSpec halfAlphaBase{
+      .name = "HalfBase",
+      .top = 0,
+      .left = 0,
+      .bottom = 1,
+      .right = 1,
+      .channels =
+          {
+              {0, MakeRawChannel(std::array<uint8_t, 1>{255})},
+              {1, MakeRawChannel(std::array<uint8_t, 1>{0})},
+              {2, MakeRawChannel(std::array<uint8_t, 1>{0})},
+              {-1, MakeRawChannel(std::array<uint8_t, 1>{128})},
+          },
+  };
+  LayerSpec clippedTop{
+      .name = "ClippedTop", .clipping = 1, .additionalInfo = MakeSolidColorBlock(0, 0, 255)};
+
+  // 2. Unmasked translucent gradient fill base emits full-canvas alpha mask for clipped sibling.
+  PsdBuilder gradDesc;
+  gradDesc.u32(16);
+  gradDesc.unicodeString("");
+  gradDesc.keyOrClass("GrdL");
+  gradDesc.u32(2);
+  gradDesc.keyOrClass("Type");
+  gradDesc.raw("enum");
+  gradDesc.keyOrClass("GrdT");
+  gradDesc.keyOrClass("Lnr ");
+  gradDesc.keyOrClass("Grad");
+  gradDesc.raw("Objc");
+  gradDesc.unicodeString("");
+  gradDesc.keyOrClass("Grdn");
+  gradDesc.u32(2);
+  gradDesc.keyOrClass("Clrs");
+  gradDesc.raw("VlLs");
+  gradDesc.u32(2);
+  for (int i = 0; i < 2; ++i) {
+    gradDesc.raw("Objc");
+    gradDesc.unicodeString("");
+    gradDesc.keyOrClass("Clrt");
+    gradDesc.u32(2);
+    gradDesc.keyOrClass("Lctn");
+    gradDesc.raw("long");
+    gradDesc.i32(i == 0 ? 0 : 4096);
+    gradDesc.keyOrClass("Clr ");
+    gradDesc.raw("Objc");
+    gradDesc.colorDescriptor(255.0, 0.0, 0.0);
+  }
+  gradDesc.keyOrClass("Trns");
+  gradDesc.raw("VlLs");
+  gradDesc.u32(2);
+  for (int i = 0; i < 2; ++i) {
+    gradDesc.raw("Objc");
+    gradDesc.unicodeString("");
+    gradDesc.keyOrClass("TrnS");
+    gradDesc.u32(2);
+    gradDesc.keyOrClass("Lctn");
+    gradDesc.raw("long");
+    gradDesc.i32(i == 0 ? 0 : 4096);
+    gradDesc.keyOrClass("Opct");
+    gradDesc.unitFloat("#Prc", i == 0 ? 0.0 : 100.0);
+  }
+  PsdBuilder gradInfo;
+  gradInfo.evenBlock("8BIM", "GdFl", gradDesc.data());
+  LayerSpec gradBase{.name = "GradBase", .additionalInfo = gradInfo.data()};
+  LayerSpec gradClipped{
+      .name = "GradClipped", .clipping = 1, .additionalInfo = MakeSolidColorBlock(0, 255, 0)};
+
+  // 3. ResolutionInfo with hResUnit=2 (px/cm display unit) still keeps hRes in px/inch.
+  PsdBuilder resInfo;
+  resInfo.u32(300u << 16);
+  resInfo.u16(2);
+  resInfo.u16(1);
+  resInfo.u32(300u << 16);
+  resInfo.u16(2);
+  resInfo.u16(1);
+  PsdBuilder resources;
+  resources.raw("8BIM");
+  resources.u16(1005);
+  resources.pascal("", 2);
+  resources.section(resInfo.data());
+  PsdBuilder vstk;
+  vstk.u32(16);
+  vstk.unicodeString("");
+  vstk.keyOrClass("strokeStyle");
+  vstk.u32(3);
+  vstk.keyOrClass("strokeEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("fillEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("strokeStyleLineWidth");
+  vstk.unitFloat("#Pnt", 6.0);
+  PsdBuilder strokeInfo;
+  strokeInfo.rawBytes(MakeVectorMaskRectBlock(0.1, 0.1, 0.9, 0.9));
+  strokeInfo.rawBytes(MakeSolidColorBlock(20, 40, 60));
+  strokeInfo.evenBlock("8BIM", "vstk", vstk.data());
+  LayerSpec resStroke{.name = "CmDisplayStroke", .additionalInfo = strokeInfo.data()};
+
+  const auto psd = BuildPsdWithLayers(40, 20, 3, 8, 3,
+                                      {halfAlphaBase, clippedTop, gradBase, gradClipped, resStroke},
+                                      resources.data());
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<g mask=\"url(#mask-1)\">\n    <image id=\"HalfBase\""));
+  EXPECT_THAT(res->svg, HasSubstr("<g mask=\"url(#mask-3)\">\n    <rect id=\"GradBase\""));
+  EXPECT_THAT(res->svg, Not(HasSubstr("clipping_base_unavailable")));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-width=\"25\""));
+  VerifySvgRoundTrips(res->svg);
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import

@@ -576,7 +576,7 @@ private:
     for (const PsdGradientStop& stop : grad.stops) {
       def.append("      <stop offset=\"" + FormatDouble(stop.offset) + "\" stop-color=\"" +
                  FormatHexColor(stop.color) + "\"");
-      if (stop.color.a < 255) {
+      if (!opaqueClipBase_ && stop.color.a < 255) {
         def.append(" stop-opacity=\"" + FormatDouble(static_cast<double>(stop.color.a) / 255.0) +
                    "\"");
       }
@@ -585,6 +585,51 @@ private:
     def.append(grad.type == PsdGradient::Type::Radial ? "    </radialGradient>\n"
                                                       : "    </linearGradient>\n");
     return appendDef(def) ? std::make_optional(id) : std::nullopt;
+  }
+
+  static bool HasPartialAlpha(std::span<const uint8_t> rgba) {
+    for (size_t i = 3; i < rgba.size(); i += 4) {
+      if (rgba[i] > 0 && rgba[i] < 255) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static std::vector<uint8_t> MakeOpaqueRgbCopy(const std::vector<uint8_t>& rgba) {
+    std::vector<uint8_t> out = rgba;
+    for (size_t i = 3; i < out.size(); i += 4) {
+      if (out[i] > 0) {
+        out[i] = 255;
+      }
+    }
+    return out;
+  }
+
+  std::optional<std::string> getOrEncodeOpaquePngDataUri(const PsdRasterImage* image) {
+    if (image == nullptr || image->width == 0 || image->height == 0 ||
+        !HasPartialAlpha(image->rgba)) {
+      return getOrEncodePngDataUri(image);
+    }
+    if (const auto it = opaquePngUriCache_.find(image); it != opaquePngUriCache_.end()) {
+      return it->second;
+    }
+    if (rasterBudgetExhausted_ || totalRasterBytes_ >= options_.limits.maxTotalRasterEmbedBytes) {
+      return getOrEncodePngDataUri(image);
+    }
+    const size_t remainingBudget = options_.limits.maxTotalRasterEmbedBytes - totalRasterBytes_;
+    auto png = EncodeRgba8Png(image->width, image->height, MakeOpaqueRgbCopy(image->rgba),
+                              remainingBudget);
+    if (!png) {
+      if (png.error().code == PsdImportErrorCode::LimitExceeded) {
+        rasterBudgetExhausted_ = true;
+      }
+      AddWarning(&warnings_, options_.limits, "raster_encode_skipped", png.error().message);
+      return getOrEncodePngDataUri(image);
+    }
+    totalRasterBytes_ += png->size();
+    std::string uri = "data:image/png;base64," + EncodeBase64Data(*png);
+    return opaquePngUriCache_.emplace(image, std::move(uri)).first->second;
   }
 
   std::optional<std::string> getOrEncodePngDataUri(const PsdRasterImage* image) {
@@ -837,7 +882,11 @@ private:
     if (!appendUserMaskAttr(baseLayer, &attrs) || !emitPaintAttributes(baseLayer, bounds, &attrs)) {
       return std::nullopt;
     }
-    const std::string painted = buildGeometryElement(baseLayer, attrs, /*forClipPath=*/false);
+    const std::string painted = HasEnabledVector(baseLayer)
+                                    ? buildGeometryElement(baseLayer, attrs, /*forClipPath=*/false)
+                                    : "<rect" + attrs + " x=\"0\" y=\"0\" width=\"" +
+                                          std::to_string(doc_.width) + "\" height=\"" +
+                                          std::to_string(doc_.height) + "\"/>";
     if (painted.empty()) {
       return std::nullopt;
     }
@@ -862,7 +911,10 @@ private:
     if (HasCustomClippingAlpha(baseLayer)) {
       return emitPaintedShapeBaseMask(baseLayer, outIsAlphaMask);
     }
-    std::string geom = buildGeometryElement(baseLayer, "", /*forClipPath=*/true);
+    std::string geom = HasEnabledVector(baseLayer)
+                           ? buildGeometryElement(baseLayer, "", /*forClipPath=*/true)
+                           : "<rect x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) +
+                                 "\" height=\"" + std::to_string(doc_.height) + "\"/>";
     if (geom.empty()) {
       if (baseLayer.vectorMask && !baseLayer.vectorMask->disabled) {
         geom = "<rect x=\"0\" y=\"0\" width=\"0\" height=\"0\"/>";
@@ -947,7 +999,7 @@ private:
     if (baseLayer.rasterImage) {
       return emitRasterBaseMask(baseLayer, isShapeBase, outIsAlphaMask);
     }
-    if (isShapeBase) {
+    if (isShapeBase || HasShapeStyle(baseLayer)) {
       return emitShapeBaseClipOrMask(baseLayer, outIsAlphaMask);
     }
     return std::nullopt;
@@ -1027,7 +1079,7 @@ private:
           (stroke.solidColor ? FormatHexColor(*stroke.solidColor) : std::string("#000000")) + "\"");
     }
     attrs->append(" stroke-width=\"" + FormatDouble(stroke.lineWidth * widthScale) + "\"");
-    if (stroke.opacity < 1.0) {
+    if (!opaqueClipBase_ && stroke.opacity < 1.0) {
       attrs->append(" stroke-opacity=\"" + FormatDouble(stroke.opacity) + "\"");
     }
     AppendStrokeCapAndJoin(stroke, attrs);
@@ -1055,14 +1107,74 @@ private:
     return true;
   }
 
-  bool emitClippedSiblings(const std::vector<LayerNode>& children, size_t start, size_t end,
-                           const PsdLayer* baseLayer, size_t indent) {
-    bool isAlphaMask = false;
-    const auto maskOrClipId =
-        baseLayer != nullptr ? emitClipOrMaskForBase(*baseLayer, &isAlphaMask) : std::nullopt;
-    if (outputExceeded_) {
+  bool emitAlphaMaskedClipRun(const std::vector<LayerNode>& children, size_t start, size_t clipEnd,
+                              std::string_view maskId, bool wrapBase, size_t innerIndent) {
+    const std::string maskPad(innerIndent * 2, ' ');
+    const std::string hiddenAttr =
+        (!wrapBase && children[start].layer != nullptr && children[start].layer->hidden)
+            ? " display=\"none\""
+            : "";
+    if (!append(maskPad + "<g mask=\"url(#" + std::string(maskId) + ")\"" + hiddenAttr + ">\n")) {
       return false;
     }
+    // INVARIANT: Emit base at opaque coverage inside the alpha mask so coverage applies once.
+    opaqueClipBase_ = true;
+    const bool baseOk = emitNode(children[start], innerIndent + 1, wrapBase);
+    opaqueClipBase_ = false;
+    return baseOk && emitNodeRange(children, start + 1, clipEnd, innerIndent + 1) &&
+           append(maskPad + "</g>\n");
+  }
+
+  bool emitOpenClippingWrap(const PsdLayer& baseLayer, const std::string& pad) {
+    std::string wrapAttrs;
+    if (baseLayer.opacity < 255) {
+      wrapAttrs.append(" opacity=\"" +
+                       FormatDouble(static_cast<double>(baseLayer.opacity) / 255.0) + "\"");
+    }
+    if (baseLayer.hidden) {
+      wrapAttrs.append(" display=\"none\"");
+    }
+    appendBlendAndIsolationStyle(baseLayer, /*isGroup=*/false, /*omitBlend=*/false, &wrapAttrs);
+    return append(pad + "<g" + wrapAttrs + ">\n");
+  }
+
+  bool emitClippingBody(const std::vector<LayerNode>& children, size_t start, size_t clipEnd,
+                        const std::optional<std::string>& maskOrClipId, bool isAlphaMask,
+                        bool wrapBase, size_t innerIndent) {
+    const bool hasClipped = clipEnd > start + 1;
+    if (hasClipped && maskOrClipId && isAlphaMask) {
+      return emitAlphaMaskedClipRun(children, start, clipEnd, *maskOrClipId, wrapBase, innerIndent);
+    }
+    return emitNode(children[start], innerIndent, wrapBase) &&
+           (!hasClipped || emitClippedStack(children, start + 1, clipEnd, children[start].layer,
+                                            maskOrClipId, isAlphaMask, innerIndent));
+  }
+
+  bool emitClippingGroup(const std::vector<LayerNode>& children, size_t start, size_t clipEnd,
+                         size_t indent) {
+    const LayerNode& base = children[start];
+    const bool wrapBase = shouldWrapClippingBase(base.layer, start, clipEnd);
+    const std::string pad(indent * 2, ' ');
+    bool isAlphaMask = false;
+    std::optional<std::string> maskOrClipId;
+    if (clipEnd > start + 1 && base.layer != nullptr) {
+      maskOrClipId = emitClipOrMaskForBase(*base.layer, &isAlphaMask);
+      if (outputExceeded_) {
+        return false;
+      }
+    }
+    if (wrapBase && !emitOpenClippingWrap(*base.layer, pad)) {
+      return false;
+    }
+    const size_t innerIndent = wrapBase ? indent + 1 : indent;
+    return emitClippingBody(children, start, clipEnd, maskOrClipId, isAlphaMask, wrapBase,
+                            innerIndent) &&
+           (!wrapBase || append(pad + "</g>\n"));
+  }
+
+  bool emitClippedStack(const std::vector<LayerNode>& children, size_t start, size_t end,
+                        const PsdLayer* baseLayer, const std::optional<std::string>& maskOrClipId,
+                        bool isAlphaMask, size_t indent) {
     if (!maskOrClipId) {
       AddWarning(&warnings_, options_.limits, "clipping_base_unavailable",
                  "Could not build clipping geometry for layer group");
@@ -1075,53 +1187,6 @@ private:
         (isAlphaMask ? "<g mask=\"url(#" : "<g clip-path=\"url(#") + *maskOrClipId + ")\"";
     return append(pad + refAttr + hiddenAttr + ">\n") &&
            emitNodeRange(children, start, end, indent + 1) && append(pad + "</g>\n");
-  }
-
-  size_t findClipRunEnd(const std::vector<LayerNode>& children, size_t start) const {
-    size_t clipEnd = start + 1;
-    while (clipEnd < children.size() && children[clipEnd].layer != nullptr &&
-           children[clipEnd].layer->clipping) {
-      ++clipEnd;
-    }
-    return clipEnd;
-  }
-
-  bool shouldWrapClippingBase(const PsdLayer* baseLayer, size_t start, size_t clipEnd) const {
-    if (clipEnd <= start + 1 || baseLayer == nullptr) {
-      return false;
-    }
-    const bool nonNormalBlend = baseLayer->blendMode != "norm" && baseLayer->blendMode != "pass";
-    return baseLayer->opacity < 255 || nonNormalBlend;
-  }
-
-  bool emitClippingGroup(const std::vector<LayerNode>& children, size_t start, size_t clipEnd,
-                         size_t indent) {
-    const LayerNode& base = children[start];
-    const bool wrapBase = shouldWrapClippingBase(base.layer, start, clipEnd);
-    const std::string pad(indent * 2, ' ');
-    if (wrapBase) {
-      std::string wrapAttrs;
-      if (base.layer->opacity < 255) {
-        wrapAttrs.append(" opacity=\"" +
-                         FormatDouble(static_cast<double>(base.layer->opacity) / 255.0) + "\"");
-      }
-      if (base.layer->hidden) {
-        wrapAttrs.append(" display=\"none\"");
-      }
-      appendBlendAndIsolationStyle(*base.layer, /*isGroup=*/false, /*omitBlend=*/false, &wrapAttrs);
-      if (!append(pad + "<g" + wrapAttrs + ">\n")) {
-        return false;
-      }
-    }
-    const size_t innerIndent = wrapBase ? indent + 1 : indent;
-    if (!emitNode(base, innerIndent, wrapBase)) {
-      return false;
-    }
-    if (clipEnd > start + 1 &&
-        !emitClippedSiblings(children, start + 1, clipEnd, base.layer, innerIndent)) {
-      return false;
-    }
-    return !wrapBase || append(pad + "</g>\n");
   }
 
   bool emitChildrenWithClipping(const std::vector<LayerNode>& children, size_t indent) {
@@ -1156,8 +1221,10 @@ private:
       attrs->append(" fill=\"" + FormatHexColor(*text.fillColor) + "\"");
     }
     const double combinedFillOpacity =
-        (static_cast<double>(layer.fillOpacity) / 255.0) *
-        (text.fillColor ? static_cast<double>(text.fillColor->a) / 255.0 : 1.0);
+        opaqueClipBase_
+            ? 1.0
+            : (static_cast<double>(layer.fillOpacity) / 255.0) *
+                  (text.fillColor ? static_cast<double>(text.fillColor->a) / 255.0 : 1.0);
     if (combinedFillOpacity < 0.9999) {
       attrs->append(" fill-opacity=\"" + FormatDouble(combinedFillOpacity) + "\"");
     }
@@ -1185,6 +1252,11 @@ private:
 
   bool wrapTextWithDocumentMasks(const PsdLayer& layer, const PsdTextData& text, double fontSizePx,
                                  std::string_view attrs, size_t indent) {
+    std::string inner = formatTextElement(text, fontSizePx, attrs);
+    const std::string pad(indent * 2, ' ');
+    if (opaqueClipBase_) {
+      return append(pad + inner + "\n");
+    }
     const bool useBool =
         layer.vectorMask && !layer.vectorMask->disabled && HasBooleanSubpathOps(*layer.vectorMask);
     const auto vmaskId =
@@ -1193,8 +1265,6 @@ private:
     if (outputExceeded_) {
       return false;
     }
-    std::string inner = formatTextElement(text, fontSizePx, attrs);
-    const std::string pad(indent * 2, ' ');
     if (vmaskId) {
       const std::string refAttr =
           useBool ? " mask=\"url(#" + *vmaskId + ")\"" : " clip-path=\"url(#" + *vmaskId + ")\"";
@@ -1308,21 +1378,34 @@ private:
     appendCommonAttrs(layer,
                       CommonAttrsOptions{.omitOpacity = omitOpacity, .omitBlend = omitOpacity},
                       &groupAttrs);
-    if (!appendUserMaskAttr(layer, &groupAttrs)) {
+    if (!opaqueClipBase_ && !appendUserMaskAttr(layer, &groupAttrs)) {
       return false;
     }
     std::string fillAttrs;
     if (!emitFillPaintAttribute(layer, bounds, &fillAttrs)) {
       return false;
     }
-    if (layer.fillOpacity < 255) {
+    if (!opaqueClipBase_ && layer.fillOpacity < 255) {
       fillAttrs.append(" fill-opacity=\"" +
                        FormatDouble(static_cast<double>(layer.fillOpacity) / 255.0) + "\"");
     }
     const std::string pad(indent * 2, ' ');
+    if (opaqueClipBase_) {
+      return append(pad + "<g" + groupAttrs + ">\n" + pad + "  <rect" + fillAttrs +
+                    " x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) + "\" height=\"" +
+                    std::to_string(doc_.height) + "\"/>\n" + pad + "</g>\n");
+    }
     return append(pad + "<g" + groupAttrs + ">\n" + pad + "  <rect" + fillAttrs + " mask=\"url(#" +
                   *boolMaskId + ")\" x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) +
                   "\" height=\"" + std::to_string(doc_.height) + "\"/>\n" + pad + "</g>\n");
+  }
+
+  double effectiveFillOpacityScale(const PsdLayer& layer) const {
+    return opaqueClipBase_ ? 1.0 : static_cast<double>(layer.fillOpacity) / 255.0;
+  }
+
+  bool appendOptionalUserMask(const PsdLayer& layer, std::string* attrs) {
+    return opaqueClipBase_ || appendUserMaskAttr(layer, attrs);
   }
 
   bool emitAlignedShapeNode(const PsdLayer& layer, const LayerBounds& bounds, size_t indent,
@@ -1333,13 +1416,12 @@ private:
       return !outputExceeded_;
     }
     std::string groupAttrs;
-    appendCommonAttrs(
-        layer,
-        CommonAttrsOptions{.omitOpacity = omitOpacity,
-                           .omitBlend = omitOpacity,
-                           .opacityScale = static_cast<double>(layer.fillOpacity) / 255.0},
-        &groupAttrs);
-    if (!appendUserMaskAttr(layer, &groupAttrs)) {
+    appendCommonAttrs(layer,
+                      CommonAttrsOptions{.omitOpacity = omitOpacity,
+                                         .omitBlend = omitOpacity,
+                                         .opacityScale = effectiveFillOpacityScale(layer)},
+                      &groupAttrs);
+    if (!appendOptionalUserMask(layer, &groupAttrs)) {
       return false;
     }
     std::string fillAttrs;
@@ -1365,6 +1447,15 @@ private:
            layer.vectorStroke->lineAlignment != PsdVectorStroke::LineAlignment::Center;
   }
 
+  CommonAttrsOptions makeShapeCommonAttrs(const PsdLayer& layer, bool omitOpacity) const {
+    const bool hasNativeStroke = layer.vectorStroke && layer.vectorStroke->strokeEnabled;
+    return CommonAttrsOptions{
+        .includeFillOpacity = !opaqueClipBase_ && !hasNativeStroke,
+        .omitOpacity = omitOpacity,
+        .omitBlend = omitOpacity,
+        .opacityScale = hasNativeStroke ? effectiveFillOpacityScale(layer) : 1.0};
+  }
+
   bool emitShapeNode(const PsdLayer& layer, bool hasVector, size_t indent, bool omitOpacity) {
     const LayerBounds bounds = ComputeLayerBounds(layer, doc_.width, doc_.height);
     if (layer.vectorMask && !layer.vectorMask->disabled &&
@@ -1374,17 +1465,9 @@ private:
     if (UsesAlignedVectorStroke(layer, hasVector)) {
       return emitAlignedShapeNode(layer, bounds, indent, omitOpacity);
     }
-    const bool hasNativeStroke = layer.vectorStroke && layer.vectorStroke->strokeEnabled;
     std::string attrs;
-    appendCommonAttrs(
-        layer,
-        CommonAttrsOptions{
-            .includeFillOpacity = !hasNativeStroke,
-            .omitOpacity = omitOpacity,
-            .omitBlend = omitOpacity,
-            .opacityScale = hasNativeStroke ? static_cast<double>(layer.fillOpacity) / 255.0 : 1.0},
-        &attrs);
-    if (!appendUserMaskAttr(layer, &attrs) || !emitPaintAttributes(layer, bounds, &attrs)) {
+    appendCommonAttrs(layer, makeShapeCommonAttrs(layer, omitOpacity), &attrs);
+    if (!appendOptionalUserMask(layer, &attrs) || !emitPaintAttributes(layer, bounds, &attrs)) {
       return false;
     }
     const std::string pad(indent * 2, ' ');
@@ -1398,18 +1481,20 @@ private:
   }
 
   bool emitRasterNode(const PsdLayer& layer, size_t indent, bool omitOpacity) {
-    const auto dataUri = getOrEncodePngDataUri(&*layer.rasterImage);
+    const auto dataUri = opaqueClipBase_ ? getOrEncodeOpaquePngDataUri(&*layer.rasterImage)
+                                         : getOrEncodePngDataUri(&*layer.rasterImage);
     if (!dataUri) {
       return true;
     }
     std::string attrs;
     appendCommonAttrs(
         layer,
-        CommonAttrsOptions{.omitOpacity = omitOpacity,
-                           .omitBlend = omitOpacity,
-                           .opacityScale = static_cast<double>(layer.fillOpacity) / 255.0},
+        CommonAttrsOptions{
+            .omitOpacity = omitOpacity,
+            .omitBlend = omitOpacity,
+            .opacityScale = opaqueClipBase_ ? 1.0 : static_cast<double>(layer.fillOpacity) / 255.0},
         &attrs);
-    const auto vmask = emitVectorMaskRef(layer);
+    const auto vmask = opaqueClipBase_ ? std::nullopt : emitVectorMaskRef(layer);
     if (outputExceeded_) {
       return false;
     }
@@ -1468,11 +1553,13 @@ private:
   std::vector<PsdImportWarning> warnings_;
   std::unordered_set<std::string> usedIds_;
   std::unordered_map<const PsdRasterImage*, std::string> pngUriCache_;
+  std::unordered_map<const PsdRasterImage*, std::string> opaquePngUriCache_;
   std::string defs_;
   std::string body_;
   size_t defCounter_ = 0;
   size_t totalRasterBytes_ = 0;
   bool rasterBudgetExhausted_ = false;
+  bool opaqueClipBase_ = false;
   bool outputExceeded_ = false;
 };
 

@@ -95,11 +95,8 @@ void ParseResolutionResource(ByteReader* res, PsdDocument* doc) {
   if (!hResFixed || !hResUnit || *hResFixed == 0) {
     return;
   }
-  double dpi = static_cast<double>(*hResFixed) / 65536.0;
-  // SPEC: ResolutionInfo hResUnit 1 = pixels/inch, 2 = pixels/cm.
-  if (*hResUnit == 2) {
-    dpi *= 2.54;
-  }
+  const double dpi = static_cast<double>(*hResFixed) / 65536.0;
+  // SPEC: ResolutionInfo stores hRes in pixels/inch; hResUnit is display-only metadata.
   if (dpi >= 1.0 && dpi <= 4800.0) {
     doc->resolutionDpiX = dpi;
   }
