@@ -998,17 +998,50 @@ TEST_F(OutsideOfACreatedRootTest, CanBeEditedOnCanvas) {
   EXPECT_THAT(DifferencesInNodes(*view_), IsEmpty());
 }
 
-/// Only the first declaration declares entities, but both end at the same character for the parser
-/// and in the text. Otherwise the comment in the second one would be removed.
-TEST(OutsideRemove, FindsTheCommentBehindASecondDoctype) {
-  const std::string doctypes =
-      "<!DOCTYPE svg><!DOCTYPE svg [<!ENTITY e \"]>\"><!--in the declaration-->]>";
-  SourceView view = OpenView(doctypes + "<!--behind it-->" + InSvg("<g/>"));
-  xml::XMLDocument tree = view.document().xmlDocument();
-  EXPECT_THAT(tree.root().removeChild(ChildOfType(tree, xml::XMLNode::Type::Comment)), Succeeds());
-  EXPECT_THAT(view.sourceText(), Eq(doctypes + InSvg("<g/>")));
-  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+/// A second document type declaration, with text in it that looks like its end.
+struct SecondDoctypeCase {
+  std::string name;
+  std::string subset;
+
+  friend std::ostream& operator<<(std::ostream& os, const SecondDoctypeCase& param) {
+    return os << param.name;
+  }
+};
+
+constexpr std::string_view kEmptyRoot = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+
+/// Only the first declaration declares entities, but the parser and the source view have to find
+/// the same end for the second one too. Otherwise an edit changes the element or the comment in it.
+class BehindASecondDoctypeTest : public testing::TestWithParam<SecondDoctypeCase> {
+protected:
+  std::string doctypes_ = "<!DOCTYPE svg><!DOCTYPE svg [" + GetParam().subset + "]>";
+  SourceView view_ = OpenView(doctypes_ + "<!--behind it-->" + std::string(kEmptyRoot));
+};
+
+TEST_P(BehindASecondDoctypeTest, AttributeIsWrittenIntoTheRoot) {
+  EXPECT_THAT(view_.document().svgElement().setAttribute("fill", "green"), Succeeds());
+  EXPECT_THAT(view_.sourceText(),
+              Eq(doctypes_ + "<!--behind it-->" +
+                 ApplyToText(std::string(kEmptyRoot), {"/>", " fill=\"green\"/>"})));
+  EXPECT_THAT(DifferencesInContent(view_), IsEmpty());
 }
+
+TEST_P(BehindASecondDoctypeTest, CommentIsRemoved) {
+  xml::XMLDocument tree = view_.document().xmlDocument();
+  EXPECT_THAT(tree.root().removeChild(ChildOfType(tree, xml::XMLNode::Type::Comment)), Succeeds());
+  EXPECT_THAT(view_.sourceText(), Eq(doctypes_ + std::string(kEmptyRoot)));
+  EXPECT_THAT(DifferencesInContent(view_), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Subsets, BehindASecondDoctypeTest,
+    testing::Values(SecondDoctypeCase{"EndInAValue", "<!ENTITY e \"]><!--inner--><svg/>\">"},
+                    SecondDoctypeCase{"EndInAComment", "<!--]><svg/>--><!--inner-->"},
+                    SecondDoctypeCase{"EndInAProcessingInstruction", "<?p ]><!--inner--><svg/>?>"},
+                    SecondDoctypeCase{"OpeningBracketInAValue", "<!ENTITY e \"[\">"},
+                    SecondDoctypeCase{"OpeningBracketInAComment", "<!--[-->"},
+                    SecondDoctypeCase{"GreaterThanInAValue", "<!ENTITY e \">\">"}),
+    [](const testing::TestParamInfo<SecondDoctypeCase>& info) { return info.param.name; });
 
 /// Without the declarations, the references would mean something else.
 TEST(OutsideRemove, KeepsADoctypeWhoseEntitiesAreUsed) {
