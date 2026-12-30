@@ -46,6 +46,7 @@
 #include "donner/svg/core/PointerEvents.h"
 #include "donner/svg/core/ShapeRendering.h"
 #include "donner/svg/core/Stroke.h"
+#include "donner/svg/core/SupportedColorSchemes.h"
 #include "donner/svg/core/TextAnchor.h"
 #include "donner/svg/core/TextDecoration.h"
 #include "donner/svg/core/TextOrientation.h"
@@ -142,6 +143,7 @@ public:
  * | Property | Member | Default |
  * |----------|--------|---------|
  * | `color` | \ref color | `black` |
+ * | `color-scheme` | \ref colorScheme | `normal` |
  * | `background-color` | \ref backgroundColor | `transparent` |
  * | `flood-color` | \ref floodColor | `black` |
  * | `stop-color` | \ref stopColor | `black` |
@@ -698,6 +700,12 @@ public:
   Property<Lengthd, PropertyCascade::Inherit> textIndent{
       "text-indent", []() -> std::optional<Lengthd> { return Lengthd(0, Lengthd::Unit::Px); }};
 
+  /// `color-scheme` property. Selects the value of each system color, such as `CanvasText`, that
+  /// the element declares. Inherited. It is not a presentation attribute.
+  Property<SupportedColorSchemes, PropertyCascade::Inherit> colorScheme{
+      "color-scheme",
+      []() -> std::optional<SupportedColorSchemes> { return SupportedColorSchemes(); }};
+
   /// Inheritance distance to the declaring ancestor of `textIndent` (0 = declared locally).
   uint16_t textIndentAncestorHops = 0;
 
@@ -757,7 +765,7 @@ public:
         textDecorationColor, textDecorationThickness, dominantBaseline, writingMode,
         textOrientation, inlineSize, letterSpacing, wordSpacing, baselineShift, alignmentBaseline,
         mixBlendMode, isolation, imageRendering, colorRendering, shapeRendering, textRendering,
-        paintOrder, textIndent);
+        paintOrder, textIndent, colorScheme);
   }
 
   /**
@@ -838,6 +846,14 @@ public:
    * @param warningSink Receives invalid color diagnostics.
    */
   void resolveElementColors(ParseWarningSink& warningSink);
+
+  /**
+   * Replace each system color, such as `CanvasText`, in the values of this element by its color in
+   * \p scheme. A child inherits the color, not the name (CSS Color 4, section 15.5).
+   *
+   * @param scheme Used color scheme of the element.
+   */
+  void resolveSystemColors(css::ColorScheme scheme);
 
   /**
    * Inherit the value of each element in the stylesheet.
