@@ -368,77 +368,115 @@ void StartAtCenter(std::vector<LineStop>& stops) {
   stops.front() = LineStop{0.0, coverage, std::nullopt};
 }
 
-CssMaskGradient ResolveRadialPad(std::vector<LineStop> stops, double radius,
-                                 const Transform2d& tileFromCircle) {
+/// How the ending shape of a radial gradient is drawn.
+struct RadialGeometry {
+  /// Half the width and height of the ellipse at the stop position 1, in user units.
+  Vector2d unitRadii;
+  /// Device pixels that a user unit along each axis of the tile covers.
+  Vector2d deviceScale;
+
+  /// Device pixels that \ref unitRadii covers along each axis of the tile.
+  Vector2d deviceRadii() const { return unitRadii * deviceScale; }
+  /// Radius of the circle that is drawn for the ellipse of \ref unitRadii. A unit is a device pixel
+  /// along the x-axis of the tile, so that the renderers get no very small or large numbers from a
+  /// `viewBox` with such a scale.
+  double circleRadius() const { return deviceRadii().x; }
+  /// Maps that circle around the origin to the ellipse around \p center.
+  Transform2d tileFromCircle(const Vector2d& center) const {
+    return Transform2d::Scale(unitRadii / circleRadius()) * Transform2d::Translate(center);
+  }
+};
+
+CssMaskGradient ResolveRadialPad(std::vector<LineStop> stops, const RadialGeometry& shape,
+                                 const Vector2d& center) {
+  // SPEC: CSS Images 3, section 3.2.3 (Degenerate Radial Gradients): an ending shape with a width
+  // but no height shows the last color. So does one whose stops are all closer to its center line
+  // than any raster can show, which would give the renderers a radius near zero.
+  constexpr double kMinVisibleDistance = 1e-3;
+  const Vector2d deviceRadii = shape.deviceRadii();
   StartAtCenter(stops);
+  double last = stops.back().position;
+  if (last * std::min(deviceRadii.x, deviceRadii.y) < kMinVisibleDistance) {
+    return UniformGradient(stops.back().coverage);
+  }
   if (HasOneCoverage(stops)) {
     return UniformGradient(stops.front().coverage);
   }
-  double last = stops.back().position;
   if (stops[stops.size() - 2].position == last) {
     last += 1.0;
   }
+  const double outerRadius = last * shape.circleRadius();
   return DrawableOrNot(
       CssMaskGradient{
           .geometry = CssMaskGradient::Radial{.innerRadius = 0.0,
-                                              .outerRadius = last * radius,
-                                              .tileFromCircle = tileFromCircle},
+                                              .outerRadius = outerRadius,
+                                              .tileFromCircle = shape.tileFromCircle(center)},
           .stops = ToOffsets(stops, 0.0, last),
           .spreadMethod = GradientSpreadMethod::Pad,
       },
-      {Vector2d(last * radius, 0.0), tileFromCircle.translation()});
+      {Vector2d(outerRadius, 0.0), center});
 }
 
-CssMaskGradient ResolveRadialRepeat(const std::vector<LineStop>& stops, const Vector2d& radii,
-                                    const Transform2d& tileFromCircle,
-                                    const Transform2d& deviceFromTile) {
+CssMaskGradient ResolveRadialRepeat(const std::vector<LineStop>& stops, const RadialGeometry& shape,
+                                    const Vector2d& center, const Transform2d& deviceFromTile) {
   const double first = stops.front().position;
   const double length = stops.back().position - first;
-  if (!IsRepetitionVisible(Vector2d(1.0, 0.0), length * radii.x, deviceFromTile) ||
-      !IsRepetitionVisible(Vector2d(0.0, 1.0), length * radii.y, deviceFromTile)) {
+  if (!IsRepetitionVisible(Vector2d(1.0, 0.0), length * shape.unitRadii.x, deviceFromTile) ||
+      !IsRepetitionVisible(Vector2d(0.0, 1.0), length * shape.unitRadii.y, deviceFromTile)) {
     return UniformGradient(AverageCoverage(stops));
   }
   const double inner = std::fmod(std::fmod(first, length) + length, length);
-  const double outerRadius = (inner + length) * radii.x;
+  const double outerRadius = (inner + length) * shape.circleRadius();
   return DrawableOrNot(
       CssMaskGradient{
-          .geometry = CssMaskGradient::Radial{.innerRadius = inner * radii.x,
+          .geometry = CssMaskGradient::Radial{.innerRadius = inner * shape.circleRadius(),
                                               .outerRadius = outerRadius,
-                                              .tileFromCircle = tileFromCircle},
+                                              .tileFromCircle = shape.tileFromCircle(center)},
           .stops = ToOffsets(stops, first, first + length),
           .spreadMethod = GradientSpreadMethod::Repeat,
       },
-      {Vector2d(outerRadius, 0.0), tileFromCircle.translation()});
+      {Vector2d(outerRadius, 0.0), center});
 }
 
-/// Whether an ending shape is too flat to draw its stops.
-bool IsFlat(const Vector2d& radii) {
-  // SPEC: CSS Images 3, section 3.2.3 (Degenerate Radial Gradients): an ending shape with a width
-  // but no height shows the last color, or the average color when it repeats. The limit keeps the
-  // ellipse transform invertible.
-  constexpr double kMaxWidthToHeight = 1e6;
-  return radii.x > radii.y * kMaxWidthToHeight;
+/// Device pixels that a user unit along each axis of the tile covers, or 1 for both if
+/// \p deviceFromTile shows nothing.
+Vector2d DeviceScale(const Transform2d& deviceFromTile) {
+  const Vector2d scale(deviceFromTile.transformVector(Vector2d(1.0, 0.0)).length(),
+                       deviceFromTile.transformVector(Vector2d(0.0, 1.0)).length());
+  return IsFinite(scale) && scale.x > 0.0 && scale.y > 0.0 ? scale : Vector2d(1.0, 1.0);
 }
 
-/// The ending shape to draw for a shape of \p radii that is not flat.
-Vector2d DrawnRadii(const Vector2d& radii, CssRadialGradient::Shape shape) {
+/// The length of the stop position 1, in user units, for an ending shape that is \p radiusX wide.
+double RadialStopUnit(double radiusX, const Vector2d& deviceScale) {
+  // INVARIANT: A shape that is too narrow to see still has stops at absolute positions, so their
+  // positions are then measured in device pixels and not in radii.
+  constexpr double kMinDeviceRadius = 1e-3;
+  return radiusX * deviceScale.x >= kMinDeviceRadius ? radiusX : 1.0 / deviceScale.x;
+}
+
+/// The geometry to draw for an ending shape of \p radii, whose stops are measured in \p unit.
+RadialGeometry ResolveRadialGeometry(const Vector2d& radii, CssRadialGradient::Shape shape,
+                                     double unit, const Vector2d& deviceScale) {
   // SPEC: CSS Images 3, section 3.2.3: a circle without a radius is drawn as a very small circle,
   // and an ellipse without a width as a very narrow and very tall one. Percentages are then at the
-  // center, but stops at absolute positions stay visible. The size returned here is the unit of the
-  // stop positions, so a very small shape is drawn as a shape that is one user unit wide. At the
-  // largest ratio, the sides of the ellipse look like vertical lines at any raster size.
-  constexpr double kMinWidth = 1e-3;
-  constexpr double kMaxHeightToWidth = 1e5;
-  if (radii.x >= kMinWidth && radii.y <= radii.x * kMaxHeightToWidth) {
-    return radii;
-  }
-  const double width = radii.x >= kMinWidth ? radii.x : 1.0;
+  // center, but stops at absolute positions stay visible.
+  Vector2d unitRadii = radii;
   if (shape == CssRadialGradient::Shape::Circle) {
-    return Vector2d(width, width);
+    unitRadii = Vector2d(unit, unit);
+  } else if (unit != radii.x) {
+    unitRadii = Vector2d(
+        unit, radii.x > 0.0 ? unit * (radii.y / radii.x) : std::numeric_limits<double>::infinity());
   }
-  const double heightToWidth =
-      radii.x > 0.0 ? std::min(radii.y / radii.x, kMaxHeightToWidth) : kMaxHeightToWidth;
-  return Vector2d(width, width * heightToWidth);
+  // INVARIANT: The transform of the ellipse to the device is well-conditioned. At the largest ratio
+  // of its sides there, the long ones look like straight lines at any raster size.
+  constexpr double kMaxDeviceRatio = 1e5;
+  const double heightToWidth = kMaxDeviceRatio * deviceScale.x / deviceScale.y;
+  const double widthToHeight = kMaxDeviceRatio * deviceScale.y / deviceScale.x;
+  unitRadii.y = std::min(unitRadii.y, unitRadii.x * heightToWidth);
+  if (unitRadii.y > 0.0) {
+    unitRadii.x = std::min(unitRadii.x, unitRadii.y * widthToHeight);
+  }
+  return RadialGeometry{.unitRadii = unitRadii, .deviceScale = deviceScale};
 }
 
 CssMaskGradient ResolveRadial(const CssRadialGradient& gradient, MaskMode mode,
@@ -452,24 +490,20 @@ CssMaskGradient ResolveRadial(const CssRadialGradient& gradient, MaskMode mode,
   if (!IsFinite(center) || !IsFinite(radii)) {
     return CssMaskGradient{.geometry = CssMaskGradient::Undrawable{}, .stops = {}};
   }
-  const Vector2d drawnRadii = DrawnRadii(radii, gradient.shape);
-  const std::vector<LineStop> stops =
-      ResolveLineStops(gradient.stops, GradientLine{.length = radii.x, .unit = drawnRadii.x}, mode,
+  const Vector2d deviceScale = DeviceScale(deviceFromTile);
+  const double unit = RadialStopUnit(radii.x, deviceScale);
+  std::vector<LineStop> stops =
+      ResolveLineStops(gradient.stops, GradientLine{.length = radii.x, .unit = unit}, mode,
                        fontMetrics, currentColor);
   if (stops.empty()) {
     return UniformGradient(0.0);
   }
-  if (IsFlat(radii)) {
-    return UniformGradient(gradient.repeating ? AverageCoverage(stops) : stops.back().coverage);
-  }
   if (HasOneCoverage(stops)) {
     return UniformGradient(stops.front().coverage);
   }
-
-  const Transform2d tileFromCircle =
-      Transform2d::Scale(1.0, drawnRadii.y / drawnRadii.x) * Transform2d::Translate(center);
-  return gradient.repeating ? ResolveRadialRepeat(stops, drawnRadii, tileFromCircle, deviceFromTile)
-                            : ResolveRadialPad(stops, drawnRadii.x, tileFromCircle);
+  const RadialGeometry shape = ResolveRadialGeometry(radii, gradient.shape, unit, deviceScale);
+  return gradient.repeating ? ResolveRadialRepeat(stops, shape, center, deviceFromTile)
+                            : ResolveRadialPad(std::move(stops), shape, center);
 }
 
 struct TileAxis {
