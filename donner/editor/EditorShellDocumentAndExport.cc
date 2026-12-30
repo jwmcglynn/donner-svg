@@ -1357,8 +1357,8 @@ void EditorShell::renderFileWarning() {
 void EditorShell::queueNativeSaveSelection(std::string path) {
   dialogPresenter_.consumeSaveFileModalRequest();
   pendingNativeSavePath_ = std::move(path);
-  pendingNativeSaveDocumentGeneration_ =
-      app_.hasDocument() ? app_.document().documentGeneration() : 0;
+  // INVARIANT: The generation of the document also changes when Preview shows a copy with scripts.
+  pendingNativeSaveSessionId_ = documentSessionId_;
   pendingNativeSaveDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
   window_.wakeEventLoop();
 }
@@ -1376,8 +1376,7 @@ EditorShell::NativeSaveOutcome EditorShell::tryPendingNativeSave(std::string* er
     return NativeSaveOutcome::Failed;
   }
   if (saveTarget_ != SaveTarget::Session &&
-      (!app_.hasDocument() ||
-       app_.document().documentGeneration() != pendingNativeSaveDocumentGeneration_)) {
+      (!app_.hasDocument() || documentSessionId_ != pendingNativeSaveSessionId_)) {
     pendingNativeSavePath_.reset();
     saveTarget_ = SaveTarget::Document;
     *error = "The document changed after choosing a save location. Choose a location again.";
@@ -1391,7 +1390,6 @@ EditorShell::NativeSaveOutcome EditorShell::tryPendingNativeSave(std::string* er
     return NativeSaveOutcome::Saved;
   }
   if (retryWhenReady) {
-    pendingNativeSaveDocumentGeneration_ = app_.document().documentGeneration();
     return NativeSaveOutcome::Deferred;
   }
 
@@ -1778,9 +1776,12 @@ void EditorShell::requestHistoryAction(HistoryAction action) {
 }
 
 void EditorShell::applyPendingHistoryActions() {
-  if (pendingHistoryActions_.empty() || renderCoordinator_.renderWorker().isBusy()) {
-    return;
+  if (!pendingHistoryActions_.empty() && !renderCoordinator_.renderWorker().isBusy()) {
+    runPendingHistoryActions();
   }
+}
+
+void EditorShell::runPendingHistoryActions() {
   // INVARIANT: Flush the typing that is still throttled before undo or redo, so that the history
   // keeps the order of source edits and canvas mutations.
   documentSyncController_.flushPendingTextEdits(app_, textEditor_);
@@ -2000,12 +2001,20 @@ void EditorShell::adoptCatalogFontResources() {
   }
   drainOutputFontDemand();
   if (app_.hasDocument() && (!showSamplePicker_ || samplePresentationPending_)) {
-    if (app_.document().document().hasUnresolvedFontResources()) {
-      requestCatalogFonts(app_.document().document().renderedFontDependencies(), 0);
-      for (const auto& element : app_.selectedElements()) {
-        const auto preflight = app_.document().document().preflightFontResourcesForElement(element);
-        requestCatalogFonts(preflight.dependencies, 0);
-      }
+    requestDocumentFonts();
+  }
+}
+
+void EditorShell::requestDocumentFonts() {
+  if (app_.document().isPreviewCopyPresented() &&
+      app_.document().presentedDocument().hasUnresolvedFontResources()) {
+    requestCatalogFonts(app_.document().presentedDocument().renderedFontDependencies(), 0);
+  }
+  if (app_.document().document().hasUnresolvedFontResources()) {
+    requestCatalogFonts(app_.document().document().renderedFontDependencies(), 0);
+    for (const auto& element : app_.selectedElements()) {
+      const auto preflight = app_.document().document().preflightFontResourcesForElement(element);
+      requestCatalogFonts(preflight.dependencies, 0);
     }
   }
 }

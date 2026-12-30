@@ -136,8 +136,9 @@ class CheckBannedPatternsTests(unittest.TestCase):
                 self.assertIn(description, self._descriptions_at_path(source, path))
                 for other in ("donner/svg/tool/Tool.cc", "donner/editor/tests/A_tests.cc"):
                     self.assertNotIn(description, self._descriptions_at_path(source, other))
-        allowed = "void Load() { SVGParser::ParseSVG(Bytes(a),\n    sink, EditorParseOptions()); }\n"
-        self.assertNotIn(description, self._descriptions_at_path(allowed, path))
+        for options in ("EditorParseOptions()", "PreviewCopyParseOptions()"):
+            allowed = f"void Load() {{ SVGParser::ParseSVG(Bytes(a),\n    sink, {options}); }}\n"
+            self.assertNotIn(description, self._descriptions_at_path(allowed, path))
 
     def test_blocks_bare_abort_in_browser_runtime_sources(self):
         paths = [

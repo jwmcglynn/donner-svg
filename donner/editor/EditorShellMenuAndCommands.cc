@@ -1151,8 +1151,25 @@ void EditorShell::resetPreviewPointer() {
   previewPressedInstancePath_.clear();
   previewPreviousPointerPosition_.reset();
   previewPressedDoubleClick_ = false;
+  previewPressedPoint_.reset();
   previewPointerOverflow_ = false;
 }
+
+namespace {
+
+svg::DonnerController::PointerInput HeldKeys() {
+  const ImGuiIO& io = ImGui::GetIO();
+  // INVARIANT: With this setting, ImGui exchanges the Ctrl and Command keys.
+  const bool isExchanged = io.ConfigMacOSXBehaviors;
+  svg::DonnerController::PointerInput result;
+  result.ctrlKey = isExchanged ? io.KeySuper : io.KeyCtrl;
+  result.shiftKey = io.KeyShift;
+  result.altKey = io.KeyAlt;
+  result.metaKey = isExchanged ? io.KeyCtrl : io.KeySuper;
+  return result;
+}
+
+}  // namespace
 
 void EditorShell::capturePreviewPointer(bool canvasHovered, bool spaceHeld, bool overScrollbar) {
   if (!animationPreview_) {
@@ -1163,9 +1180,11 @@ void EditorShell::capturePreviewPointer(bool canvasHovered, bool spaceHeld, bool
   const ImVec2 position = ImGui::GetMousePos();
   previewPointerInput_ = {
       .point = eligible ? std::make_optional(Vector2d(position.x, position.y)) : std::nullopt,
+      .documentPoint = std::nullopt,
       .pressed = ImGui::IsMouseClicked(ImGuiMouseButton_Left),
       .released = ImGui::IsMouseReleased(ImGuiMouseButton_Left),
       .doubleClick = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left),
+      .keys = HeldKeys(),
   };
   const auto frame = renderCoordinator_.framePresentation();
   if (frame && previewPointerInput_.point) {
@@ -1173,6 +1192,8 @@ void EditorShell::capturePreviewPointer(bool canvasHovered, bool spaceHeld, bool
       previewPointerInput_.target = std::move(hit->element);
       previewPointerInput_.instancePath = std::move(hit->instancePath);
     }
+    previewPointerInput_.documentPoint =
+        frame->viewport().screenToDocument(*previewPointerInput_.point);
     previewPointerInput_.documentGeneration = frame->identity().documentGeneration;
   } else {
     previewPointerInput_.documentGeneration = app_.document().documentGeneration();
@@ -1348,6 +1369,10 @@ void EditorShell::applyPreviewPointerInput(double nowSeconds) {
   if (!seconds) {
     return;
   }
+  if (app_.document().isPreviewCopyPresented()) {
+    applyScriptPreviewPointerInput(*seconds);
+    return;
+  }
   const auto access = app_.document().document().tryWriteAccess();
   if (!access) {
     return;
@@ -1375,6 +1400,108 @@ void EditorShell::applyPreviewPointerInput(double nowSeconds) {
   }
 }
 
+void EditorShell::applyScriptPreviewPointerInput(double seconds) {
+  if (!applyAnimationPreviewTime(seconds)) {
+    return;
+  }
+  // INVARIANT: The queue is empty before a script runs, so an input is never sent twice.
+  const std::vector<PreviewPointerInput> edges = std::exchange(previewPointerEdges_, {});
+  if (std::exchange(previewPointerOverflow_, false)) {
+    sendScriptPreviewPointer(PreviewPointerInput{.released = true});
+  }
+  for (const PreviewPointerInput& input : edges) {
+    if (input.documentGeneration == app_.document().documentGeneration()) {
+      sendScriptPreviewPointer(input);
+    }
+  }
+  PreviewPointerInput hoverOnly = previewPointerInput_;
+  hoverOnly.pressed = hoverOnly.released = hoverOnly.doubleClick = false;
+  if (hoverOnly.documentGeneration == app_.document().documentGeneration()) {
+    sendScriptPreviewPointer(hoverOnly);
+  }
+  // INVARIANT: A listener can set a timer without changing the document.
+  previewSchedule_ = {};
+  requestRenderAtEndOfFrame_ = true;
+}
+
+namespace {
+
+/// Get the target of a pointer event for a \ref svg::DonnerController, if it is a graphics element.
+std::optional<svg::DonnerController::PointerTarget> ControllerTarget(
+    const std::optional<svg::SVGElement>& target,
+    const std::vector<svg::SVGElement>& instancePath) {
+  if (!target) {
+    return std::nullopt;
+  }
+  auto graphics = target->tryCast<svg::SVGGraphicsElement>();
+  if (!graphics) {
+    return std::nullopt;
+  }
+  return svg::DonnerController::PointerTarget{.element = *std::move(graphics),
+                                              .instancePath = instancePath};
+}
+
+}  // namespace
+
+bool EditorShell::rememberPreviewPointer(const PreviewPointerInput& input) {
+  const bool changed = input.target != previewHoveredElement_ ||
+                       input.instancePath != previewHoveredInstancePath_ ||
+                       input.point != previewPreviousPointerPosition_;
+  previewHoveredElement_ = input.target;
+  previewHoveredInstancePath_ = input.instancePath;
+  previewPreviousPointerPosition_ = input.point;
+  return changed;
+}
+
+void EditorShell::leavePreviewCanvas(const PreviewPointerInput& input, bool changed) {
+  using Action = svg::DonnerController::PointerAction;
+  const std::optional<svg::DonnerController::PointerTarget> target =
+      ControllerTarget(input.target, input.instancePath);
+  // INVARIANT: The document sees a button released that it saw pressed, also outside the canvas.
+  const bool releasedOutside = input.released && previewPressedPoint_;
+  if (releasedOutside) {
+    app_.document().dispatchPreviewPointer(Action::Up, *previewPressedPoint_, input.keys, target);
+    previewPressedPoint_.reset();
+  }
+  if (releasedOutside || (changed && !previewPressedPoint_)) {
+    app_.document().dispatchPreviewPointer(Action::Leave, Vector2d(), input.keys, target);
+  }
+}
+
+void EditorShell::sendScriptPreviewPointer(const PreviewPointerInput& input) {
+  using Action = svg::DonnerController::PointerAction;
+  const std::optional<svg::DonnerController::PointerTarget> target =
+      ControllerTarget(input.target, input.instancePath);
+  svg::DonnerController::PointerInput pointer = input.keys;
+  const auto send = [&](Action action) {
+    return app_.document().dispatchPreviewPointer(action, *input.documentPoint, pointer, target);
+  };
+  const bool changed = rememberPreviewPointer(input);
+  if (!input.documentPoint) {
+    leavePreviewCanvas(input, changed);
+    return;
+  }
+  if (changed) {
+    send(Action::Move);
+  }
+  if (input.pressed) {
+    previewPressedDoubleClick_ = input.doubleClick;
+  }
+  pointer.clickCount = previewPressedDoubleClick_ ? 2 : 1;
+  if (input.pressed || previewPressedPoint_) {
+    previewPressedPoint_ = input.documentPoint;
+  }
+  if (input.pressed) {
+    send(Action::Down);
+  }
+  if (input.released) {
+    previewPressedPoint_.reset();
+    if (const auto link = send(Action::Up).clickedLink) {
+      followPreviewLink(link->href);
+    }
+  }
+}
+
 void EditorShell::dispatchPreviewMouseEvent(const PreviewMouseDispatch& event) {
   const bool changed =
       app_.document().dispatchMouseEvent(event.type, event.target, event.instancePath);
@@ -1397,7 +1524,7 @@ void EditorShell::followPreviewLink(const RcString& href) {
     pendingPreviewWebUrl_ = href;
     return;
   }
-  const auto target = app_.document().document().resolveFragment(href);
+  const auto target = app_.document().presentedDocument().resolveFragment(href);
   if (!target) {
     return;
   }
@@ -1417,15 +1544,53 @@ void EditorShell::stopSessionRecordingForPreview(bool enabled) {
   }
 }
 
-void EditorShell::setAnimationPreview(bool enabled) {
-  if (enabled == animationPreview_) {
-    return;
+void EditorShell::presentPreviewCopy(bool enabled) {
+  const std::uint64_t generation = app_.document().documentGeneration();
+  if (enabled) {
+    app_.document().startPreview();
+  } else {
+    app_.document().endPreview();
   }
-  if (enabled && (!app_.hasDocument() || showSamplePicker_ || selectTool_.isDragging() ||
-                  penTool_.isDrafting() || interactionController_.pendingClick().has_value())) {
+  // INVARIANT: The copy can already be gone, if the document was replaced in this frame.
+  if (!enabled || app_.document().documentGeneration() != generation) {
+    renderCoordinator_.forgetElements(app_.document().isPreviewCopyPresented());
+  }
+}
+
+bool EditorShell::canStartAnimationPreview() const {
+  return app_.hasDocument() && !showSamplePicker_ && !selectTool_.isDragging() &&
+         !penTool_.isDrafting() && !interactionController_.pendingClick().has_value();
+}
+
+void EditorShell::finishActionsBeforePreview() {
+  applyWaitingEdits();
+  // INVARIANT: Wait for the renderer here. The copy would not show an undo that is applied later,
+  // and a new document generation drops a waiting timeline key.
+  if (!pendingHistoryActions_.empty()) {
+    runPendingHistoryActions();
+    applyWaitingEdits();
+  }
+  if (pendingMotionKey_) {
+    {
+      const auto access = app_.document().document().writeAccess();
+      applyPendingMotionKey();
+    }
+    applyWaitingEdits();
+  }
+}
+
+void EditorShell::setAnimationPreview(bool enabled) {
+  if (enabled == animationPreview_ || (enabled && !canStartAnimationPreview())) {
     return;
   }
   commitTextToolIfNeeded();
+  if (enabled) {
+    finishActionsBeforePreview();
+    if (motionTimelineOpen_ &&
+        app_.document().documentGeneration() != animationPreviewDocumentGeneration_) {
+      resetMotionDocument();
+    }
+  }
   cancelEyedropper(true);
   resetPreviewPointer();
   stopSessionRecordingForPreview(enabled);
@@ -1435,6 +1600,7 @@ void EditorShell::setAnimationPreview(bool enabled) {
   previewRange_.reset();
   previewSchedule_ = {};
   animationPreview_ = enabled;
+  presentPreviewCopy(enabled);
   motionRecording_ = false;
   motionSeek_.reset();
   if (!enabled && motionTimelineOpen_) {
@@ -1487,7 +1653,9 @@ bool EditorShell::holdMotionPlayhead(double nowSeconds) {
 bool EditorShell::resetAnimationClockIfStale() {
   if (!app_.hasDocument() ||
       app_.document().documentGeneration() != animationPreviewDocumentGeneration_) {
-    animationPreview_ = false;
+    if (std::exchange(animationPreview_, false)) {
+      renderCoordinator_.forgetElements(/*presentsPreviewCopy=*/false);
+    }
     resetMotionDocument();
     animationResetPending_ = false;
     renderCoordinator_.setPointerTargetCaptureEnabled(false);
@@ -1718,8 +1886,8 @@ bool EditorShell::applyAnimationPreviewTime(double seconds) {
   if (app_.document().setAnimationTime(seconds)) {
     requestRenderAtEndOfFrame_ = true;
   } else {
-    const auto access = app_.document().document().tryReadAccess();
-    if (!access.has_value() || app_.document().document().currentTime() != seconds) {
+    const auto access = app_.document().presentedDocument().tryReadAccess();
+    if (!access.has_value() || app_.document().presentedDocument().currentTime() != seconds) {
       TracePreviewAdvance(7);
       return false;
     }
@@ -1755,14 +1923,16 @@ bool EditorShell::servicePreviewSeek(double now) {
 }
 
 void EditorShell::togglePreviewPlayback(double now) {
+  // INVARIANT: Scripts can go on after the last declarative animation.
+  const bool ends = previewRange_ && previewRange_->duration > 0 && !previewRange_->loops &&
+                    !app_.document().isPreviewCopyPresented();
   if (!previewPaused_) {
     pendingPreviewSeek_ = std::max(0.0, now - animationPreviewStartSeconds_);
-    if (previewRange_ && previewRange_->duration > 0 && !previewRange_->loops) {
+    if (ends) {
       pendingPreviewSeek_ = std::min(*pendingPreviewSeek_, previewRange_->duration);
     }
   }
-  if (previewPaused_ && previewRange_ && !previewRange_->loops && previewRange_->duration > 0 &&
-      animationPreviewLastTime_ >= previewRange_->duration) {
+  if (previewPaused_ && ends && animationPreviewLastTime_ >= previewRange_->duration) {
     pendingPreviewSeek_ = 0;
   }
   previewPaused_ = !previewPaused_;

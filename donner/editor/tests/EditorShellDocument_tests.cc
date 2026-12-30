@@ -2438,6 +2438,33 @@ TEST(EditorShellTest, NativeViewportExportReportsPermanentErrorWithoutImGuiSaveD
   EXPECT_FALSE(EditorShellTestAccess::SaveFileModalRequested(shell));
 }
 
+/// @test A save that still waits is for the document of the user. Starting and ending a Preview
+/// with scripts does not cancel it, but opening another document does.
+TEST(EditorShellTest, NativeSaveGoesOnAfterPreviewStarts) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" onclick="0"/>)svg";
+  EditorShell shell(window, OptionsWithSource(kSource, "source.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorShellTestAccess::RequestSaveAs(shell);
+  EditorShellTestAccess::QueueNativeSaveSelection(shell, TempPathForTest("preview.svg").string());
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  ASSERT_TRUE(EditorShellTestAccess::App(shell).document().isPreviewCopyPresented());
+
+  std::string error;
+  EXPECT_THAT(EditorShellTestAccess::TryPendingNativeSave(shell, &error),
+              testing::Ne(EditorShellTestAccess::NativeSaveOutcome::Failed))
+      << error;
+  EditorShellTestAccess::SetAnimationPreview(shell, false);
+
+  EditorShellTestAccess::QueueNativeSaveSelection(shell, TempPathForTest("other.svg").string());
+  ASSERT_TRUE(EditorShellTestAccess::LoadSource(shell, kInitialSvg));
+  EXPECT_THAT(EditorShellTestAccess::TryPendingNativeSave(shell, &error),
+              testing::Eq(EditorShellTestAccess::NativeSaveOutcome::Failed));
+  EXPECT_THAT(error, testing::HasSubstr("document changed"));
+}
+
 TEST(EditorShellTest, NativeViewportExportTimesOutWithoutReopeningImGuiSaveDialog) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
