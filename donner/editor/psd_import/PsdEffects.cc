@@ -41,14 +41,15 @@ size_t EstimateDropOrGlowPrimitives(const PsdLayerEffect& fx) {
   return 2 + (hasOffset ? 1 : 0) + (spreadRadius > 1e-3 ? 1 : 0) + (sigma > 1e-3 ? 1 : 0);
 }
 
-size_t EstimateInnerPrimitives(const PsdLayerEffect& fx) {
+size_t EstimateInnerPrimitives(const PsdLayerEffect& fx, double fillOpacity = 1.0) {
   const bool isShadow = (fx.kind == PsdEffectKind::InnerShadow);
   const bool inverted = isShadow || !fx.innerGlowFromCenter;
   const double chokeRadius = inverted ? fx.blurSize * (fx.spreadOrChoke / 100.0) * 0.5 : 0.0;
   const double sigma = std::max(0.0, fx.blurSize * 0.5);
   const bool hasOffset = isShadow && fx.distance > 1e-4;
-  return 4 + (inverted ? 2 : 0) + (hasOffset ? 1 : 0) + (chokeRadius > 1e-3 ? 1 : 0) +
-         (sigma > 1e-3 ? 1 : 0);
+  const size_t blendAtopExtra = (fillOpacity >= 0.9999 && fx.blendMode != "norm") ? 1 : 0;
+  return 4 + blendAtopExtra + (inverted ? 2 : 0) + (hasOffset ? 1 : 0) +
+         (chokeRadius > 1e-3 ? 1 : 0) + (sigma > 1e-3 ? 1 : 0);
 }
 
 size_t EstimateStrokePrimitives(const PsdLayerEffect& fx) {
@@ -773,6 +774,44 @@ void EmitBehindMerge(FilterEmitState* state) {
   state->baseStack = topMerged;
 }
 
+size_t CurrentBehindMergeReserve(const FilterEmitState& state) {
+  if (state.behindLayers.empty()) {
+    return 0;
+  }
+  return state.hasNonNormalBehind ? state.behindLayers.size() : 1;
+}
+
+void CompositeInnerEffect(const PsdLayerEffect& fx, std::string_view clipped,
+                          FilterEmitState* state) {
+  const std::string next = state->nextId("fx_comp");
+  if (state->fillOpacity < 0.9999) {
+    state->body.append(CompositeOverOrBlend(state->currentTop, clipped, fx.blendMode, next,
+                                            state->warnings, state->limits));
+    state->currentTop = next;
+    return;
+  }
+  bool supported = true;
+  const std::string_view cssMode = BlendModeToFilterKeyword(fx.blendMode, &supported);
+  if (!supported) {
+    AddWarning(state->warnings, state->limits, "unsupported_effect_blend_mode",
+               "Unsupported effect blend mode \"" + fx.blendMode.str() + "\" rendered as normal");
+  }
+  // INVARIANT: Compose inner shading atop currentTop before behind-merge to preserve intrinsic
+  // alpha.
+  if (cssMode == "normal") {
+    state->body.append("      <feComposite in=\"" + std::string(clipped) + "\" in2=\"" +
+                       state->currentTop + "\" operator=\"atop\" result=\"" + next + "\"/>\n");
+  } else {
+    const std::string blended = state->nextId("fx_inbld");
+    state->body.append("      <feBlend in=\"" + std::string(clipped) + "\" in2=\"" +
+                       state->currentTop + "\" mode=\"" + std::string(cssMode) + "\" result=\"" +
+                       blended + "\"/>\n");
+    state->body.append("      <feComposite in=\"" + blended + "\" in2=\"" + state->currentTop +
+                       "\" operator=\"atop\" result=\"" + next + "\"/>\n");
+  }
+  state->currentTop = next;
+}
+
 void EmitInnerShadowOrGlow(const PsdLayerEffect& fx, FilterEmitState* state) {
   const bool isShadow = (fx.kind == PsdEffectKind::InnerShadow);
   const double rad = fx.angleDegrees * kPi / 180.0;
@@ -801,10 +840,7 @@ void EmitInnerShadowOrGlow(const PsdLayerEffect& fx, FilterEmitState* state) {
                      "\" operator=\"in\" result=\"" + colored + "\"/>\n");
   state->body.append("      <feComposite in=\"" + colored +
                      "\" in2=\"SourceAlpha\" operator=\"in\" result=\"" + clipped + "\"/>\n");
-  const std::string next = state->nextId("fx_comp");
-  state->body.append(CompositeOverOrBlend(state->baseStack, clipped, fx.blendMode, next,
-                                          state->warnings, state->limits));
-  state->baseStack = next;
+  CompositeInnerEffect(fx, clipped, state);
 }
 
 std::optional<std::string> EmitOverlayPaintNode(const PsdLayerEffect& fx, double paintOpacity,
@@ -955,7 +991,8 @@ bool EmitInnerEffectsPass(const PsdLayerEffects& effects, FilterEmitState* state
       if (fx.kind != kind) {
         continue;
       }
-      if (!state->checkBudget(fx, 0)) {
+      if (!state->checkBudget(fx, CurrentBehindMergeReserve(*state),
+                              EstimateInnerPrimitives(fx, state->fillOpacity))) {
         return false;
       }
       EmitInnerShadowOrGlow(fx, state);
@@ -1013,10 +1050,10 @@ std::string EmitLayerEffectsFilterDef(std::string_view filterId, const PsdLayerE
   if (withinBudget) {
     withinBudget = EmitBehindEffectsPass(effects, &state);
   }
-  EmitBehindMerge(&state);
   if (withinBudget) {
     withinBudget = EmitInnerEffectsPass(effects, &state);
   }
+  EmitBehindMerge(&state);
   if (withinBudget) {
     (void)EmitFrontStrokesPass(effects, &state);
   }

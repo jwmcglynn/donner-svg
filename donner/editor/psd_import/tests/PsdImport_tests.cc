@@ -3930,5 +3930,84 @@ TEST(PsdImportTest, UsesCanvasBoundsForInvertedMaskEffectsAndWarnsOnUnsupportedE
   VerifySvgRoundTrips(res->svg);
 }
 
+TEST(PsdImportTest, PreservesIntrinsicAlphaWhenCompositingInnerEffects) {
+  PsdBuilder body;
+  body.u32(3);
+  body.keyOrClass("DrSh");
+  body.raw("Objc");
+  body.unicodeString("");
+  body.keyOrClass("DrSh");
+  body.u32(2);
+  body.keyOrClass("enab");
+  body.raw("bool");
+  body.u8(1);
+  body.keyOrClass("Dstn");
+  body.unitFloat("#Pxl", 4.0);
+
+  body.keyOrClass("IrSh");
+  body.raw("Objc");
+  body.unicodeString("");
+  body.keyOrClass("IrSh");
+  body.u32(4);
+  body.keyOrClass("enab");
+  body.raw("bool");
+  body.u8(1);
+  body.keyOrClass("Opct");
+  body.unitFloat("#Prc", 100.0);
+  body.keyOrClass("Dstn");
+  body.unitFloat("#Pxl", 0.0);
+  body.keyOrClass("blur");
+  body.unitFloat("#Pxl", 0.0);
+
+  body.keyOrClass("IrGl");
+  body.raw("Objc");
+  body.unicodeString("");
+  body.keyOrClass("IrGl");
+  body.u32(3);
+  body.keyOrClass("enab");
+  body.raw("bool");
+  body.u8(1);
+  body.keyOrClass("Md  ");
+  body.raw("enum");
+  body.keyOrClass("BlnM");
+  body.keyOrClass("Mltp");
+  body.keyOrClass("blur");
+  body.unitFloat("#Pxl", 0.0);
+
+  PsdBuilder lfx;
+  lfx.u32(0);
+  lfx.u32(16);
+  lfx.unicodeString("");
+  lfx.keyOrClass("Lefx");
+  lfx.rawBytes(body.data());
+
+  PsdBuilder info;
+  info.evenBlock("8BIM", "lfx2", lfx.data());
+  info.rawBytes(MakeVectorMaskRectBlock(0.1, 0.1, 0.9, 0.9));
+  info.rawBytes(MakeSolidColorBlock(255, 0, 0));
+
+  const auto psd = BuildPsdWithLayers(
+      64, 64, 3, 8, 3, {LayerSpec{.name = "TranslucentInnerFx", .additionalInfo = info.data()}});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  // Inner glow (multiply) blends and composites atop currentTop before feMerge.
+  const size_t irglPos = res->svg.find("result=\"fx_irgl_");
+  const size_t inbldPos = res->svg.find("mode=\"multiply\" result=\"fx_inbld_");
+  const size_t irshPos = res->svg.find("result=\"fx_irsh_");
+  const size_t mergePos = res->svg.find("<feMerge result=\"fx_base_");
+  ASSERT_NE(irglPos, std::string::npos);
+  ASSERT_NE(inbldPos, std::string::npos);
+  ASSERT_NE(irshPos, std::string::npos);
+  ASSERT_NE(mergePos, std::string::npos);
+  EXPECT_LT(irglPos, inbldPos);
+  EXPECT_LT(inbldPos, irshPos);
+  EXPECT_LT(irshPos, mergePos);
+  EXPECT_THAT(res->svg, HasSubstr("in=\"fx_inbld_"));
+  EXPECT_THAT(res->svg, HasSubstr("in2=\"SourceGraphic\" operator=\"atop\" result=\"fx_comp_"));
+  EXPECT_THAT(res->svg, HasSubstr("in=\"fx_irsh_"));
+  EXPECT_THAT(res->svg, HasSubstr("operator=\"atop\" result=\"fx_comp_"));
+  VerifySvgRoundTrips(res->svg);
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import
