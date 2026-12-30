@@ -79,6 +79,20 @@ double EffectiveStrokeWidth(double authoredWidth, NonScalingStrokeMode mode,
   return authoredWidth / scale;
 }
 
+double MarkerStrokeWidthScale(double authoredWidth, VectorEffect vectorEffect,
+                              const Transform2d& worldFromEntity) {
+  if (vectorEffect != VectorEffect::NonScalingStroke) {
+    return authoredWidth;
+  }
+
+  if (!std::isnormal(worldFromEntity.determinant())) {
+    return 0.0;
+  }
+
+  const auto& m = worldFromEntity.data;
+  return authoredWidth / std::sqrt((m[0] * m[0] + m[1] * m[1] + m[2] * m[2] + m[3] * m[3]) / 2.0);
+}
+
 double StrokeCullHalfExtent(double strokeWidth, StrokeLinecap linecap, StrokeLinejoin linejoin,
                             double miterLimit) {
   const double halfStroke = strokeWidth * 0.5;
