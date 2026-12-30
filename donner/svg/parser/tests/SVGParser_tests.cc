@@ -17,6 +17,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/tests/StackUseTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
@@ -1563,6 +1564,42 @@ TEST(SVGParser, ParseXMLDocumentEnforcesConversionTreeDepthLimit) {
   ParseWarningSink warnings;
   EXPECT_THAT(SVGParser::ParseXMLDocument(std::move(xmlDocument), warnings, options),
               ParseErrorIs(testing::HasSubstr("element depth")));
+}
+
+/// How much stack it takes to convert an XML document with \p levels nested groups.
+std::size_t StackBytesUsedToConvertNestedGroups(int levels) {
+  std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg">)";
+  for (int i = 0; i < levels; ++i) {
+    source += "<g>";
+  }
+  for (int i = 0; i < levels; ++i) {
+    source += "</g>";
+  }
+  source += "</svg>";
+
+  return StackBytesUsedBy([&source, levels](MeasuredStack& stack) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    xml::XMLParser::Options xmlOptions;
+    xmlOptions.maxNestingDepth = levels + 1;
+    auto xmlDocument = xml::XMLParser::Parse(source, warnings, xmlOptions);
+    ASSERT_THAT(xmlDocument, NoParseError());
+
+    SVGParser::Options options;
+    options.maximumTreeDepth = static_cast<std::size_t>(levels) + 1;
+    stack.restart();
+    EXPECT_THAT(SVGParser::ParseXMLDocument(std::move(xmlDocument.result()), warnings, options),
+                NoParseError());
+  });
+}
+
+// A caller can raise the limit for the tree depth, so the stack that the conversion needs must not
+// grow with it.
+TEST(SVGParser, StackUseDoesNotGrowWithTreeDepth) {
+  const std::size_t shallow = StackBytesUsedToConvertNestedGroups(10);
+  const std::size_t deep = StackBytesUsedToConvertNestedGroups(1000);
+
+  // Memory allocation can need a different amount of stack in each run.
+  EXPECT_THAT(deep, testing::Le(shallow + 16 * 1024));
 }
 
 TEST(SVGParser, ParseSVGAppliesConversionLimitsToRawInput) {

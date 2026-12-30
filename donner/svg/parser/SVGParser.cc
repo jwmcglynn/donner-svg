@@ -7,6 +7,7 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
@@ -657,11 +658,18 @@ private:
   std::size_t visitedTreeNodes_ = 0;
   std::size_t totalVisitedNodes_ = 0;
 
-  /// Nesting depth of retained foreign-namespace subtrees currently being converted; nonzero
-  /// means the unsupported-namespace warning was already reported at the subtree's top.
-  /// Counted rather than a flag so a foreign element nested in a foreign element restores the
-  /// enclosing state instead of clearing it.
-  int foreignSubtreeDepth_ = 0;
+  /// An element whose children are being converted, or the document root.
+  struct OpenElement {
+    std::optional<SVGElement> element;  ///< Not set for the document root.
+    std::optional<XMLNode> child;       ///< The next child, or the one that is being converted.
+    /// Whether this element is in a retained foreign-namespace subtree, whose top has already
+    /// reported the unsupported-namespace warning.
+    bool inForeignSubtree = false;
+  };
+
+  /// The elements that are being converted, from the document root to the innermost one. This list
+  /// is on the heap, so the stack that the conversion needs does not depend on the tree depth.
+  std::vector<OpenElement> openElements_;
 
 public:
   explicit SVGParserImpl(SVGParserContext& context, std::shared_ptr<Registry> sharedRegistry,
@@ -721,39 +729,22 @@ public:
     return ParseAttributes(context_, element, node);
   }
 
-  /// Marks the conversion as being inside a retained foreign-namespace subtree for its lifetime.
-  /// Unconditional so early returns unwind it, and counted so nested foreign elements restore
-  /// the enclosing state rather than clearing it.
-  class ForeignSubtreeScope {
-  public:
-    ForeignSubtreeScope(SVGParserImpl* parser, bool foreign) : parser_(parser), foreign_(foreign) {
-      parser_->foreignSubtreeDepth_ += static_cast<int>(foreign_);
-    }
-    ~ForeignSubtreeScope() { parser_->foreignSubtreeDepth_ -= static_cast<int>(foreign_); }
-
-    ForeignSubtreeScope(const ForeignSubtreeScope&) = delete;
-    ForeignSubtreeScope& operator=(const ForeignSubtreeScope&) = delete;
-
-  private:
-    SVGParserImpl* parser_;
-    bool foreign_;
-  };
-
   /**
    * Resolve whether \p child is in the SVG namespace, reporting the unsupported-namespace
    * warning once at the top of a retained foreign subtree rather than once per descendant.
    *
    * @param child XML node being converted.
    * @param name Qualified tag name of \p child, already read by the caller.
-   * @param parent SVG element that contains \p child. Foreign content is the expected content of
-   *   a `foreignObject`, so it is retained there without a warning.
+   * @param parent The open element that contains \p child. Foreign content is the expected content
+   *   of a `foreignObject`, so it is retained there without a warning.
    * @return True when the tag name's prefix resolves to the SVG namespace.
    */
   bool resolveSvgNamespace(const XMLNode& child, const XMLQualifiedNameRef& name,
-                           const SVGElement& parent) {
+                           const OpenElement& parent) {
     const std::optional<RcString> maybeUri = child.getNamespaceUri(name.namespacePrefix);
     const bool isSvgNamespace = maybeUri == "http://www.w3.org/2000/svg";
-    if (isSvgNamespace || foreignSubtreeDepth_ > 0 || parent.type() == ElementType::ForeignObject) {
+    if (isSvgNamespace || parent.inForeignSubtree ||
+        parent.element->type() == ElementType::ForeignObject) {
       return isSvgNamespace;
     }
 
@@ -841,15 +832,15 @@ public:
                                          child.sourceStartOffset().value_or(FileOffset::Offset(0)));
   }
 
-  std::optional<ParseDiagnostic> convertChildElement(const SVGElement& parent, XMLNode& child,
-                                                     const XMLQualifiedNameRef& name,
-                                                     std::size_t childDepth) {
+  /// Convert \p child, an element below the root `<svg>`, and open it to convert its children.
+  std::optional<ParseDiagnostic> openChildElement(XMLNode& child, const XMLQualifiedNameRef& name) {
     assert(document_.has_value());
+    const OpenElement& parent = openElements_.back();
 
     // INVARIANT: Keep elements of other namespaces in the tree as unknown elements. Readers of the
     // whole tree need them, and their children in the SVG namespace still project.
     const bool isSvgNamespace = resolveSvgNamespace(child, name, parent);
-    const ForeignSubtreeScope foreignScope(this, !isSvgNamespace);
+    const bool inForeignSubtree = parent.inForeignSubtree || !isSvgNamespace;
 
     auto maybeNewElement = createElement(child.tagName(), child, isSvgNamespace);
     if (maybeNewElement.hasError()) {
@@ -859,13 +850,15 @@ public:
       TryAttachHtmlLinkStylesheet(child, name);
     }
 
-    return walkChildren(maybeNewElement.result(), child, childDepth);
+    openElements_.push_back(
+        OpenElement{maybeNewElement.result(), child.firstChild(), inForeignSubtree});
+    return std::nullopt;
   }
 
-  std::optional<ParseDiagnostic> convertRootSvgElement(XMLNode& child,
-                                                       const XMLQualifiedNameRef& name,
-                                                       std::size_t childDepth, bool& foundRootSvg) {
-    if (name.name != "svg" || foundRootSvg) {
+  /// Convert \p child, an element at the document root, and open it to convert its children.
+  std::optional<ParseDiagnostic> openRootSvgElement(XMLNode& child,
+                                                    const XMLQualifiedNameRef& name) {
+    if (name.name != "svg" || document_) {
       return makeNodeError(
           "Unexpected element <" + name.toString() + "> at root, first element must be <svg>",
           child);
@@ -897,8 +890,8 @@ public:
       return std::move(maybeSvgElement.error());
     }
 
-    foundRootSvg = true;
-    return walkChildren(maybeSvgElement.result(), child, childDepth);
+    openElements_.push_back(OpenElement{maybeSvgElement.result(), child.firstChild()});
+    return std::nullopt;
   }
 
   bool tryAttachPrologXmlStylesheet(bool allowXmlStylesheet, const XMLNode& child) {
@@ -918,8 +911,8 @@ public:
   }
 
   std::optional<ParseDiagnostic> handleNonElementChild(const std::optional<SVGElement>& element,
-                                                       bool foundRootSvg, XMLNode& node) {
-    if (tryAttachPrologXmlStylesheet(!element && !foundRootSvg, node)) {
+                                                       XMLNode& node) {
+    if (tryAttachPrologXmlStylesheet(!document_, node)) {
       return std::nullopt;
     }
     const bool preserveWhitespace =
@@ -938,53 +931,55 @@ public:
     return std::nullopt;
   }
 
-  /**
-   * Convert \p rootNode's children into SVG elements.
-   *
-   * @param element Parent SVG element, or std::nullopt while looking for the root `<svg>`.
-   * @param rootNode XML node whose children are converted.
-   * @param parentDepth Element depth of \p rootNode, checked against the depth limit.
-   */
-  std::optional<ParseDiagnostic> walkChildren(std::optional<SVGElement> element,
-                                              const XMLNode& rootNode, std::size_t parentDepth) {
-    bool foundRootSvg = false;
+  /// Convert \p child, an element, and open it to convert its children.
+  std::optional<ParseDiagnostic> openElement(XMLNode& child) {
+    if (visitedTreeNodes_ >= context_.options().maximumTreeNodes) {
+      return makeNodeError("Maximum SVG conversion tree-node count exceeded", child);
+    }
+    ++visitedTreeNodes_;
 
+    const std::size_t childDepth = openElements_.size();
+    if (childDepth > context_.options().maximumTreeDepth) {
+      return makeNodeError("Maximum SVG conversion element depth exceeded", child);
+    }
+
+    const XMLQualifiedNameRef name = child.tagName();
+    return openElements_.back().element ? openChildElement(child, name)
+                                        : openRootSvgElement(child, name);
+  }
+
+  /// Convert the XML tree below \p root, the document root, into SVG elements.
+  std::optional<ParseDiagnostic> convertTree(const XMLNode& root) {
     const std::size_t maxTotalVisitedNodes =
         SaturatingMul(context_.options().maximumTreeNodes, kTotalVisitedNodesMultiplier);
-    for (auto child = rootNode.firstChild(); child;) {
-      if (totalVisitedNodes_ >= maxTotalVisitedNodes) {
-        return makeNodeError("Maximum SVG conversion tree-node count exceeded", *child);
-      }
-      ++totalVisitedNodes_;
-
-      if (child->type() != XMLNode::Type::Element) {
-        XMLNode node = child.value();
-        child = child->nextSibling();
-        if (auto error = handleNonElementChild(element, foundRootSvg, node)) {
-          return error;
+    openElements_.push_back(OpenElement{std::nullopt, root.firstChild()});
+    while (!openElements_.empty()) {
+      OpenElement& current = openElements_.back();
+      if (!current.child) {
+        openElements_.pop_back();
+        if (!openElements_.empty()) {
+          std::optional<XMLNode>& converted = openElements_.back().child;
+          converted = converted->nextSibling();
         }
         continue;
       }
 
-      if (visitedTreeNodes_ >= context_.options().maximumTreeNodes) {
-        return makeNodeError("Maximum SVG conversion tree-node count exceeded", *child);
+      XMLNode child = *current.child;
+      if (totalVisitedNodes_ >= maxTotalVisitedNodes) {
+        return makeNodeError("Maximum SVG conversion tree-node count exceeded", child);
       }
-      ++visitedTreeNodes_;
+      ++totalVisitedNodes_;
 
-      const std::size_t childDepth = parentDepth + 1;
-      if (childDepth > context_.options().maximumTreeDepth) {
-        return makeNodeError("Maximum SVG conversion element depth exceeded", *child);
+      std::optional<ParseDiagnostic> error;
+      if (child.type() == XMLNode::Type::Element) {
+        error = openElement(child);
+      } else {
+        current.child = child.nextSibling();
+        error = handleNonElementChild(current.element, child);
       }
-
-      const XMLQualifiedNameRef name = child->tagName();
-      std::optional<ParseDiagnostic> error =
-          element ? convertChildElement(*element, *child, name, childDepth)
-                  : convertRootSvgElement(*child, name, childDepth, foundRootSvg);
       if (error) {
         return error;
       }
-
-      child = child->nextSibling();
     }
 
     return std::nullopt;
@@ -1103,7 +1098,7 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
   xml::XMLDocument xmlDocument(maybeXmlDocument.result());
   SVGParserContext context(effectiveSource, warningSink, options);
   SVGParserImpl parser(context, xmlDocument.sharedRegistry(), std::move(settings));
-  if (auto error = parser.walkChildren(std::nullopt, xmlDocument.root(), 0)) {
+  if (auto error = parser.convertTree(xmlDocument.root())) {
     return std::move(error.value());
   }
 
@@ -1132,7 +1127,7 @@ ParseResult<SVGDocument> SVGParser::ParseXMLDocument(xml::XMLDocument&& xmlDocum
   SVGParserContext context(std::string_view(), warningSink, options);
   SVGParserImpl parser(context, xmlDocument.sharedRegistry(), std::move(settings));
   parser.setKeepWhitespaceDataNodes(true);
-  if (auto error = parser.walkChildren(std::nullopt, xmlDocument.root(), 0)) {
+  if (auto error = parser.convertTree(xmlDocument.root())) {
     return std::move(error.value());
   }
 
