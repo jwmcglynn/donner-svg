@@ -1,9 +1,11 @@
 #include "donner/lottie/LottiePlayer.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -12,11 +14,16 @@
 #include "donner/base/Path.h"
 #include "donner/base/Transform.h"
 #include "donner/css/Color.h"
+#include "donner/lottie/LottieEvaluator.h"
+#include "donner/lottie/LottiePathOps.h"
 #include "donner/lottie/LottieTypes.h"
+#include "donner/svg/core/Gradient.h"
+#include "donner/svg/core/MaskType.h"
 #include "donner/svg/core/MixBlendMode.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/core/Stroke.h"
 #include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/resources/ImageResource.h"
 
 namespace donner::lottie {
 namespace {
@@ -31,15 +38,6 @@ bool IsFinitePoint(const Vector2d& pt) {
   return std::isfinite(pt.x) && std::isfinite(pt.y);
 }
 
-css::RGBA ToRgba(const Color4d& color, double opacityMultiplier) {
-  const double clampedOpacity = std::clamp(opacityMultiplier, 0.0, 1.0);
-  const auto channel = [](double v) {
-    return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0));
-  };
-  return css::RGBA(channel(color.r), channel(color.g), channel(color.b),
-                   channel(color.a * clampedOpacity));
-}
-
 bool IsFiniteTransform(const Transform2d& transform) {
   for (double entry : transform.data) {
     if (!std::isfinite(entry)) {
@@ -49,30 +47,30 @@ bool IsFiniteTransform(const Transform2d& transform) {
   return true;
 }
 
-Transform2d BuildParentFromLocalTransform(const TransformProps& props) {
-  const Vector2d anchor = props.anchor.initialValue();
-  const Vector2d position =
-      props.splitPosition ? Vector2d(props.positionX.initialValue(), props.positionY.initialValue())
-                          : props.position.initialValue();
-  const Vector2d scalePercent = props.scale.initialValue();
-  const double rotationRad = DegreesToRadians(props.rotationDeg.initialValue());
-  const double skewDeg = std::clamp(props.skewDeg.initialValue(), -89.0, 89.0);
-  const double skewRad = DegreesToRadians(skewDeg);
-  const double skewAxisRad = DegreesToRadians(props.skewAxisDeg.initialValue());
-
-  Transform2d parentFromLocal = Transform2d::Translate(-anchor.x, -anchor.y) *
-                                Transform2d::Scale(scalePercent.x / 100.0, scalePercent.y / 100.0);
-  if (std::abs(skewRad) > 1e-9) {
-    parentFromLocal = parentFromLocal * Transform2d::Rotate(-skewAxisRad) *
-                      Transform2d::SkewX(-skewRad) * Transform2d::Rotate(skewAxisRad);
-  }
-  parentFromLocal = parentFromLocal * Transform2d::Rotate(rotationRad) *
-                    Transform2d::Translate(position.x, position.y);
-  return IsFiniteTransform(parentFromLocal) ? parentFromLocal : Transform2d();
+css::RGBA ToRgba(const Color4d& color, double opacityMultiplier) {
+  const double clampedOpacity =
+      std::isfinite(opacityMultiplier) ? std::clamp(opacityMultiplier, 0.0, 1.0) : 0.0;
+  const auto channel = [](double v) {
+    const double safe = std::isfinite(v) ? std::clamp(v, 0.0, 1.0) : 0.0;
+    return static_cast<std::uint8_t>(std::lround(safe * 255.0));
+  };
+  return css::RGBA(channel(color.r), channel(color.g), channel(color.b),
+                   channel(color.a * clampedOpacity));
 }
 
-double NormalizedOpacity(const TransformProps& props) {
-  return std::clamp(props.opacityPercent.initialValue() / 100.0, 0.0, 1.0);
+svg::MixBlendMode ConvertBlendMode(int bm) {
+  static constexpr std::array<svg::MixBlendMode, 17> kBlendModes = {
+      svg::MixBlendMode::Normal,     svg::MixBlendMode::Multiply,    svg::MixBlendMode::Screen,
+      svg::MixBlendMode::Overlay,    svg::MixBlendMode::Darken,      svg::MixBlendMode::Lighten,
+      svg::MixBlendMode::ColorDodge, svg::MixBlendMode::ColorBurn,   svg::MixBlendMode::HardLight,
+      svg::MixBlendMode::SoftLight,  svg::MixBlendMode::Difference,  svg::MixBlendMode::Exclusion,
+      svg::MixBlendMode::Hue,        svg::MixBlendMode::Saturation,  svg::MixBlendMode::Color,
+      svg::MixBlendMode::Luminosity, svg::MixBlendMode::PlusLighter,
+  };
+  if (bm >= 0 && static_cast<std::size_t>(bm) < kBlendModes.size()) {
+    return kBlendModes[static_cast<std::size_t>(bm)];
+  }
+  return svg::MixBlendMode::Normal;
 }
 
 std::optional<Box2d> BuildCenteredBox(const Vector2d& center, const Vector2d& size) {
@@ -92,13 +90,13 @@ Path ApplyShapeDirection(Path path, int direction) {
   return (direction == 3 && !path.empty()) ? path.reversed() : path;
 }
 
-Path BuildRectPath(const ShapeRect& rect) {
+Path BuildRectPath(const ShapeRect& rect, double frame) {
   const std::optional<Box2d> box =
-      BuildCenteredBox(rect.position.initialValue(), rect.size.initialValue());
+      BuildCenteredBox(EvaluateVector2(rect.position, frame), EvaluateVector2(rect.size, frame));
   if (!box.has_value()) {
     return Path();
   }
-  const double radius = std::max(0.0, rect.roundness.initialValue());
+  const double radius = std::max(0.0, EvaluateScalar(rect.roundness, frame));
   PathBuilder builder;
   if (std::isfinite(radius) && radius > 0.0) {
     // SPEC: Lottie Animation Format (Shapes): rectangle roundness clamps to half the shorter side.
@@ -110,17 +108,17 @@ Path BuildRectPath(const ShapeRect& rect) {
   return ApplyShapeDirection(builder.build(), rect.direction);
 }
 
-Path BuildEllipsePath(const ShapeEllipse& ellipse) {
-  const std::optional<Box2d> box =
-      BuildCenteredBox(ellipse.position.initialValue(), ellipse.size.initialValue());
+Path BuildEllipsePath(const ShapeEllipse& ellipse, double frame) {
+  const std::optional<Box2d> box = BuildCenteredBox(EvaluateVector2(ellipse.position, frame),
+                                                    EvaluateVector2(ellipse.size, frame));
   return box.has_value()
              ? ApplyShapeDirection(PathBuilder().addEllipse(*box).build(), ellipse.direction)
              : Path();
 }
 
 std::optional<std::size_t> ResolvePolyStarVertices(const ShapePolyStar& star, bool isStar,
-                                                   std::size_t maxVertices) {
-  const double rawPoints = star.points.initialValue();
+                                                   double frame, std::size_t maxVertices) {
+  const double rawPoints = EvaluateScalar(star.points, frame);
   const std::size_t minVertices = isStar ? 6u : 3u;
   if (!std::isfinite(rawPoints) || rawPoints < 3.0 || maxVertices < minVertices) {
     return std::nullopt;
@@ -160,11 +158,11 @@ void AppendPolyStarEdge(PathBuilder& builder, const PolyStarVertex& prev,
 
 std::vector<PolyStarVertex> BuildPolyStarVertices(const ShapePolyStar& star, bool isStar,
                                                   std::size_t vertexCount, const Vector2d& center,
-                                                  double outerR, double innerR) {
-  const double outerRound = SafeRoundnessFraction(star.outerRoundness.initialValue());
-  const double innerRound = SafeRoundnessFraction(star.innerRoundness.initialValue());
+                                                  double outerR, double innerR, double frame) {
+  const double outerRound = SafeRoundnessFraction(EvaluateScalar(star.outerRoundness, frame));
+  const double innerRound = SafeRoundnessFraction(EvaluateScalar(star.innerRoundness, frame));
   const double magic = isStar ? 0.47829039 : 0.25;
-  const double startAngle = DegreesToRadians(star.rotationDeg.initialValue()) - (kPi * 0.5);
+  const double startAngle = DegreesToRadians(EvaluateScalar(star.rotationDeg, frame)) - (kPi * 0.5);
   std::vector<PolyStarVertex> vertices;
   vertices.reserve(vertexCount);
   for (std::size_t i = 0; i < vertexCount; ++i) {
@@ -184,9 +182,9 @@ std::vector<PolyStarVertex> BuildPolyStarVertices(const ShapePolyStar& star, boo
   return vertices;
 }
 
-bool HasPolyStarRoundness(const ShapePolyStar& star, bool isStar) {
-  return SafeRoundnessFraction(star.outerRoundness.initialValue()) != 0.0 ||
-         (isStar && SafeRoundnessFraction(star.innerRoundness.initialValue()) != 0.0);
+bool HasPolyStarRoundness(const ShapePolyStar& star, bool isStar, double frame) {
+  return SafeRoundnessFraction(EvaluateScalar(star.outerRoundness, frame)) != 0.0 ||
+         (isStar && SafeRoundnessFraction(EvaluateScalar(star.innerRoundness, frame)) != 0.0);
 }
 
 std::size_t SaturatingPathPointBudget(std::size_t maxVertices) {
@@ -197,22 +195,23 @@ std::size_t SaturatingPathPointBudget(std::size_t maxVertices) {
   return maxVertices * 3u + 1u;
 }
 
-Path BuildPolyStarPath(const ShapePolyStar& star, std::size_t maxVertices) {
+Path BuildPolyStarPath(const ShapePolyStar& star, double frame, std::size_t maxVertices) {
   const bool isStar = (star.starType == 1);
-  const std::optional<std::size_t> vertexCount = ResolvePolyStarVertices(star, isStar, maxVertices);
-  const double outerR = std::max(0.0, star.outerRadius.initialValue());
-  const double innerR = std::max(0.0, star.innerRadius.initialValue());
-  const Vector2d center = star.position.initialValue();
+  const std::optional<std::size_t> vertexCount =
+      ResolvePolyStarVertices(star, isStar, frame, maxVertices);
+  const double outerR = std::max(0.0, EvaluateScalar(star.outerRadius, frame));
+  const double innerR = std::max(0.0, EvaluateScalar(star.innerRadius, frame));
+  const Vector2d center = EvaluateVector2(star.position, frame);
   if (!vertexCount.has_value() || !IsFinitePoint(center) || !std::isfinite(outerR) ||
       !std::isfinite(innerR)) {
     return Path();
   }
   const std::vector<PolyStarVertex> vertices =
-      BuildPolyStarVertices(star, isStar, *vertexCount, center, outerR, innerR);
+      BuildPolyStarVertices(star, isStar, *vertexCount, center, outerR, innerR, frame);
   if (vertices.empty()) {
     return Path();
   }
-  const bool hasCurve = HasPolyStarRoundness(star, isStar);
+  const bool hasCurve = HasPolyStarRoundness(star, isStar, frame);
   PathBuilder builder(hasCurve ? SaturatingPathPointBudget(*vertexCount) : maxVertices);
   builder.moveTo(vertices.front().point);
   for (std::size_t i = 1; i < vertices.size(); ++i) {
@@ -250,8 +249,8 @@ bool AppendBezierSegment(PathBuilder& builder, const BezierShape& bezier, std::s
   return true;
 }
 
-Path BuildBezierPath(const ShapePath& shape, std::size_t maxVertices) {
-  const BezierShape& bezier = shape.path.initialValue();
+Path BuildBezierPathFromShape(const BezierShape& bezier, std::size_t maxVertices,
+                              int direction = 1) {
   const std::size_t count = bezier.vertices.size();
   if (count == 0 || !IsFinitePoint(bezier.vertices[0])) {
     return Path();
@@ -267,8 +266,7 @@ Path BuildBezierPath(const ShapePath& shape, std::size_t maxVertices) {
   if (bezier.closed) {
     builder.closePath();
   }
-  return builder.exceededMaximumPoints() ? Path()
-                                         : ApplyShapeDirection(builder.build(), shape.direction);
+  return builder.exceededMaximumPoints() ? Path() : ApplyShapeDirection(builder.build(), direction);
 }
 
 Path BuildCompoundPath(std::span<const Path> paths) {
@@ -283,17 +281,21 @@ Path BuildCompoundPath(std::span<const Path> paths) {
 
 struct RenderContext {
   svg::RendererInterface& renderer;
+  const AnimationData& data;
   Box2d compBounds;
-  std::size_t maxVerticesPerShape = 8192u;
   std::size_t drawCallsUsed = 0;
-  std::size_t maxDrawCalls = 8192u;
   std::size_t collectedPathPoints = 0;
   std::size_t emittedPathPoints = 0;
   std::size_t maxEmittedPathPoints = 1024u * 1024u;
+  std::size_t precompDepth = 0;
+  std::size_t layerVisits = 0;
+  std::size_t maxLayerVisits = 4096u;
+  std::size_t repeaterIterations = 0;
+  std::size_t maxRepeaterIterations = 1024u;
   bool limitHit = false;
 
   bool consumeDrawCall() {
-    if (drawCallsUsed >= maxDrawCalls) {
+    if (drawCallsUsed >= data.maxDrawCallsPerFrame) {
       limitHit = true;
       return false;
     }
@@ -342,9 +344,10 @@ FillRule ConvertFillRule(LottieFillRule rule) {
   return rule == LottieFillRule::EvenOdd ? FillRule::EvenOdd : FillRule::NonZero;
 }
 
-void AppendStrokeDashes(const ShapeStroke& stroke, svg::StrokeParams& strokeParams) {
-  for (const DashItem& dash : stroke.dashes) {
-    const double val = dash.value.initialValue();
+void AppendStrokeDashes(const std::vector<DashItem>& dashes, double frame,
+                        svg::StrokeParams& strokeParams) {
+  for (const DashItem& dash : dashes) {
+    const double val = EvaluateScalar(dash.value, frame);
     if (!std::isfinite(val)) {
       continue;
     }
@@ -359,47 +362,99 @@ void AppendStrokeDashes(const ShapeStroke& stroke, svg::StrokeParams& strokePara
   }
 }
 
-void DrawFill(RenderContext& ctx, const Path& compound, const ShapeFill& fill) {
-  if (fill.hidden || compound.empty()) {
-    return;
+double SampleOpacityTrack(const std::vector<double>& raw, std::size_t alphaStart, double offset) {
+  const std::size_t pairCount = (raw.size() - alphaStart) / 2u;
+  if (pairCount == 0) {
+    return 1.0;
   }
-  const double opacity = std::clamp(fill.opacityPercent.initialValue() / 100.0, 0.0, 1.0);
-  if (opacity <= 0.0 || !ctx.consumeDrawCall()) {
-    return;
+  if (offset <= raw[alphaStart]) {
+    return std::clamp(raw[alphaStart + 1u], 0.0, 1.0);
   }
+  for (std::size_t i = 1; i < pairCount; ++i) {
+    const double prevO = raw[alphaStart + (i - 1u) * 2u];
+    const double prevA = raw[alphaStart + (i - 1u) * 2u + 1u];
+    const double curO = raw[alphaStart + i * 2u];
+    const double curA = raw[alphaStart + i * 2u + 1u];
+    if (offset <= curO) {
+      const double span = curO - prevO;
+      const double t = span > 1e-9 ? (offset - prevO) / span : 1.0;
+      return std::clamp(prevA + (curA - prevA) * t, 0.0, 1.0);
+    }
+  }
+  return std::clamp(raw[alphaStart + (pairCount - 1u) * 2u + 1u], 0.0, 1.0);
+}
+
+std::shared_ptr<const svg::InlineGradient> BuildInlineGradient(
+    LottieGradientType type, const Property<Vector2d>& startProp, const Property<Vector2d>& endProp,
+    const Property<double>& hLenProp, const Property<double>& hAngleProp,
+    const GradientStops& stopsProp, double frame, double opacity, std::size_t maxStops) {
+  const std::vector<double> raw = EvaluateDoubles(stopsProp.data, frame);
+  const std::size_t colorCount = std::min(stopsProp.colorCount, maxStops);
+  if (colorCount == 0 || raw.size() < colorCount * 4u) {
+    return nullptr;
+  }
+  auto gradient = std::make_shared<svg::InlineGradient>();
+  const Vector2d start = EvaluateVector2(startProp, frame);
+  const Vector2d end = EvaluateVector2(endProp, frame);
+  if (!IsFinitePoint(start) || !IsFinitePoint(end)) {
+    return nullptr;
+  }
+  gradient->start = start;
+  gradient->end = end;
+  if (type == LottieGradientType::Radial) {
+    gradient->type = svg::InlineGradient::Type::Radial;
+    const Vector2d delta = end - start;
+    const double radius = delta.length();
+    if (!std::isfinite(radius)) {
+      return nullptr;
+    }
+    const double angle =
+        std::atan2(delta.y, delta.x) + DegreesToRadians(EvaluateScalar(hAngleProp, frame));
+    const double dist = std::clamp(EvaluateScalar(hLenProp, frame) / 100.0, -0.99, 0.99) * radius;
+    gradient->radius = radius;
+    gradient->focal = start + Vector2d(std::cos(angle) * dist, std::sin(angle) * dist);
+    if (!IsFinitePoint(gradient->focal)) {
+      return nullptr;
+    }
+    gradient->focalRadius = 0.0;
+  }
+  const std::size_t alphaStart = colorCount * 4u;
+  gradient->stops.reserve(colorCount);
+  for (std::size_t i = 0; i < colorCount; ++i) {
+    const double off = std::clamp(raw[i * 4u], 0.0, 1.0);
+    const Color4d color{raw[i * 4u + 1u], raw[i * 4u + 2u], raw[i * 4u + 3u],
+                        SampleOpacityTrack(raw, alphaStart, off)};
+    gradient->stops.push_back(svg::GradientStop{
+        .offset = static_cast<float>(off),
+        .color = css::Color(ToRgba(color, opacity)),
+        .opacity = 1.0f,
+    });
+  }
+  return gradient;
+}
+
+void DrawFillPaint(RenderContext& ctx, const Path& compound, FillRule rule,
+                   const svg::components::ResolvedPaintServer& fillServer) {
   svg::PaintParams paint;
   paint.viewBox = ctx.compBounds;
-  paint.fill = svg::PaintServer::Solid(css::Color(ToRgba(fill.color.initialValue(), opacity)));
+  paint.fill = fillServer;
   paint.stroke = svg::PaintServer::None{};
   paint.drawFillComponent = true;
   paint.drawStrokeComponent = false;
   ctx.renderer.setPaint(paint);
   svg::PathShape shape;
   shape.path = &compound;
-  shape.fillRule = ConvertFillRule(fill.fillRule);
+  shape.fillRule = rule;
   ctx.renderer.drawPath(shape, svg::StrokeParams{});
 }
 
-void DrawStroke(RenderContext& ctx, const Path& compound, const ShapeStroke& stroke) {
-  if (stroke.hidden || compound.empty()) {
-    return;
-  }
-  const double width = stroke.width.initialValue();
-  const double opacity = std::clamp(stroke.opacityPercent.initialValue() / 100.0, 0.0, 1.0);
-  if (width <= 0.0 || !std::isfinite(width) || opacity <= 0.0 || !ctx.consumeDrawCall()) {
-    return;
-  }
-  svg::StrokeParams strokeParams;
-  strokeParams.strokeWidth = width;
-  strokeParams.lineCap = ConvertLineCap(stroke.lineCap);
-  strokeParams.lineJoin = ConvertLineJoin(stroke.lineJoin);
-  strokeParams.miterLimit = stroke.miterLimit;
-  AppendStrokeDashes(stroke, strokeParams);
-
+void DrawStrokePaint(RenderContext& ctx, const Path& compound,
+                     const svg::StrokeParams& strokeParams,
+                     const svg::components::ResolvedPaintServer& strokeServer) {
   svg::PaintParams paint;
   paint.viewBox = ctx.compBounds;
   paint.fill = svg::PaintServer::None{};
-  paint.stroke = svg::PaintServer::Solid(css::Color(ToRgba(stroke.color.initialValue(), opacity)));
+  paint.stroke = strokeServer;
   paint.strokeParams = strokeParams;
   paint.drawFillComponent = false;
   paint.drawStrokeComponent = true;
@@ -432,27 +487,99 @@ struct ScopeCollector {
   }
 };
 
+void DrawFill(RenderContext& ctx, const Path& compound, const ShapeFill& fill, double frame) {
+  const double opacity = std::clamp(EvaluateScalar(fill.opacityPercent, frame) / 100.0, 0.0, 1.0);
+  if (fill.hidden || compound.empty() || opacity <= 0.0 || !ctx.consumeDrawCall()) {
+    return;
+  }
+  const svg::PaintServer::Solid solid(
+      css::Color(ToRgba(EvaluateColor(fill.color, frame), opacity)));
+  DrawFillPaint(ctx, compound, ConvertFillRule(fill.fillRule), solid);
+}
+
+void DrawGradientFill(RenderContext& ctx, const Path& compound, const ShapeGradientFill& fill,
+                      double frame) {
+  const double opacity = std::clamp(EvaluateScalar(fill.opacityPercent, frame) / 100.0, 0.0, 1.0);
+  if (fill.hidden || compound.empty() || opacity <= 0.0) {
+    return;
+  }
+  const auto gradient = BuildInlineGradient(fill.type, fill.startPoint, fill.endPoint,
+                                            fill.highlightLength, fill.highlightAngleDeg,
+                                            fill.stops, frame, opacity, ctx.data.maxGradientStops);
+  if (!gradient || !ctx.consumeDrawCall()) {
+    return;
+  }
+  DrawFillPaint(ctx, compound, ConvertFillRule(fill.fillRule), gradient);
+}
+
+svg::StrokeParams MakeStrokeParams(double width, LottieLineCap cap, LottieLineJoin join,
+                                   double miterLimit, const std::vector<DashItem>& dashes,
+                                   double frame) {
+  svg::StrokeParams strokeParams;
+  strokeParams.strokeWidth = width;
+  strokeParams.lineCap = ConvertLineCap(cap);
+  strokeParams.lineJoin = ConvertLineJoin(join);
+  strokeParams.miterLimit = miterLimit;
+  AppendStrokeDashes(dashes, frame, strokeParams);
+  return strokeParams;
+}
+
+void DrawStroke(RenderContext& ctx, const Path& compound, const ShapeStroke& stroke, double frame) {
+  const double width = EvaluateScalar(stroke.width, frame);
+  const double opacity = std::clamp(EvaluateScalar(stroke.opacityPercent, frame) / 100.0, 0.0, 1.0);
+  if (stroke.hidden || compound.empty() || width <= 0.0 || !std::isfinite(width) ||
+      opacity <= 0.0 || !ctx.consumeDrawCall()) {
+    return;
+  }
+  const svg::StrokeParams strokeParams = MakeStrokeParams(width, stroke.lineCap, stroke.lineJoin,
+                                                          stroke.miterLimit, stroke.dashes, frame);
+  const svg::PaintServer::Solid solid(
+      css::Color(ToRgba(EvaluateColor(stroke.color, frame), opacity)));
+  DrawStrokePaint(ctx, compound, strokeParams, solid);
+}
+
+void DrawGradientStroke(RenderContext& ctx, const Path& compound, const ShapeGradientStroke& stroke,
+                        double frame) {
+  const double width = EvaluateScalar(stroke.width, frame);
+  const double opacity = std::clamp(EvaluateScalar(stroke.opacityPercent, frame) / 100.0, 0.0, 1.0);
+  if (stroke.hidden || compound.empty() || width <= 0.0 || !std::isfinite(width) ||
+      opacity <= 0.0) {
+    return;
+  }
+  const auto gradient = BuildInlineGradient(
+      stroke.type, stroke.startPoint, stroke.endPoint, stroke.highlightLength,
+      stroke.highlightAngleDeg, stroke.stops, frame, opacity, ctx.data.maxGradientStops);
+  if (!gradient || !ctx.consumeDrawCall()) {
+    return;
+  }
+  const svg::StrokeParams strokeParams = MakeStrokeParams(width, stroke.lineCap, stroke.lineJoin,
+                                                          stroke.miterLimit, stroke.dashes, frame);
+  DrawStrokePaint(ctx, compound, strokeParams, gradient);
+}
+
 struct RenderEntry {
-  enum class Kind : std::uint8_t { Fill, Stroke, Group };
+  enum class Kind : std::uint8_t { Fill, Stroke, GradientFill, GradientStroke, Group };
   Kind kind = Kind::Fill;
   std::size_t itemIndex = 0;
   std::size_t scopeCount = 0;
 };
 
-void RenderShapeItems(RenderContext& ctx, const std::vector<ShapeItem>& items);
+void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, double frame);
 
-void RenderShapeGroup(RenderContext& ctx, const ShapeGroup& group) {
-  const double groupOpacity = NormalizedOpacity(group.transform);
+void RenderShapeGroup(RenderContext& ctx, const ShapeGroup& group, double frame) {
+  const double groupOpacity = EvaluateOpacity(group.transform, frame);
   if (group.hidden || groupOpacity <= 0.0) {
     return;
   }
-  ctx.renderer.pushTransform(BuildParentFromLocalTransform(group.transform));
-  if (groupOpacity < 1.0) {
-    ctx.renderer.pushIsolatedLayer(groupOpacity, svg::MixBlendMode::Normal);
-    RenderShapeItems(ctx, group.items);
+  const svg::MixBlendMode blend = ConvertBlendMode(group.blendMode);
+  const bool isolate = (groupOpacity < 1.0 || blend != svg::MixBlendMode::Normal);
+  ctx.renderer.pushTransform(EvaluateTransform(group.transform, frame));
+  if (isolate) {
+    ctx.renderer.pushIsolatedLayer(groupOpacity, blend);
+  }
+  RenderShapeItems(ctx, group.items, frame);
+  if (isolate) {
     ctx.renderer.popIsolatedLayer();
-  } else {
-    RenderShapeItems(ctx, group.items);
   }
   ctx.renderer.popTransform();
 }
@@ -475,18 +602,19 @@ void AppendCollectedPath(RenderContext& ctx, Path built, const Transform2d& encl
   collector.append(scopeId, opacity, std::move(transformed));
 }
 
-bool TryCollectGeometry(RenderContext& ctx, const ShapeItem& item,
+bool TryCollectGeometry(RenderContext& ctx, const ShapeItem& item, double frame,
                         const Transform2d& enclosingFromLocal, double opacity, std::size_t scopeId,
                         ScopeCollector& collector) {
   Path built;
   if (const auto* rect = std::get_if<ShapeRect>(&item)) {
-    built = BuildRectPath(*rect);
+    built = BuildRectPath(*rect, frame);
   } else if (const auto* ellipse = std::get_if<ShapeEllipse>(&item)) {
-    built = BuildEllipsePath(*ellipse);
+    built = BuildEllipsePath(*ellipse, frame);
   } else if (const auto* star = std::get_if<ShapePolyStar>(&item)) {
-    built = BuildPolyStarPath(*star, ctx.maxVerticesPerShape);
+    built = BuildPolyStarPath(*star, frame, ctx.data.maxVerticesPerShape);
   } else if (const auto* path = std::get_if<ShapePath>(&item)) {
-    built = BuildBezierPath(*path, ctx.maxVerticesPerShape);
+    built = BuildBezierPathFromShape(EvaluateBezier(path->path, frame),
+                                     ctx.data.maxVerticesPerShape, path->direction);
   } else {
     return false;
   }
@@ -494,16 +622,16 @@ bool TryCollectGeometry(RenderContext& ctx, const ShapeItem& item,
   return true;
 }
 
-void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group,
+void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double frame,
                           const Transform2d& enclosingFromParent, double enclosingOpacity,
                           std::size_t enclosingScopeId, ScopeCollector& collector) {
-  const double localOpacity = NormalizedOpacity(group.transform);
+  const double localOpacity = EvaluateOpacity(group.transform, frame);
   const double groupOpacity = enclosingOpacity * localOpacity;
   if (group.hidden || groupOpacity <= 0.0 || ctx.limitHit) {
     return;
   }
   const Transform2d enclosingFromGroup =
-      BuildParentFromLocalTransform(group.transform) * enclosingFromParent;
+      EvaluateTransform(group.transform, frame) * enclosingFromParent;
   if (!IsFiniteTransform(enclosingFromGroup)) {
     return;
   }
@@ -513,12 +641,13 @@ void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group,
     if (ctx.limitHit) {
       return;
     }
-    if (TryCollectGeometry(ctx, child, enclosingFromGroup, groupOpacity, groupScopeId, collector)) {
+    if (TryCollectGeometry(ctx, child, frame, enclosingFromGroup, groupOpacity, groupScopeId,
+                           collector)) {
       continue;
     }
     if (const auto* subGroup = std::get_if<std::unique_ptr<ShapeGroup>>(&child);
         subGroup != nullptr && *subGroup != nullptr) {
-      CollectGroupGeometry(ctx, **subGroup, enclosingFromGroup, groupOpacity, groupScopeId,
+      CollectGroupGeometry(ctx, **subGroup, frame, enclosingFromGroup, groupOpacity, groupScopeId,
                            collector);
     }
   }
@@ -557,44 +686,75 @@ const Path* GetOrBuildCompound(RenderContext& ctx, const std::vector<Path>& scop
   return &inserted->second;
 }
 
-bool IsVisiblePaintEntry(const RenderEntry& entry, const ShapeItem& item) {
-  if (entry.kind == RenderEntry::Kind::Fill) {
-    const ShapeFill& fill = std::get<ShapeFill>(item);
-    return !fill.hidden && std::clamp(fill.opacityPercent.initialValue() / 100.0, 0.0, 1.0) > 0.0;
-  }
-  const ShapeStroke& stroke = std::get<ShapeStroke>(item);
-  const double width = stroke.width.initialValue();
-  return !stroke.hidden && width > 0.0 && std::isfinite(width) &&
-         std::clamp(stroke.opacityPercent.initialValue() / 100.0, 0.0, 1.0) > 0.0;
+bool IsVisibleFill(bool hidden, const Property<double>& opacityPercent, double frame) {
+  return !hidden && std::clamp(EvaluateScalar(opacityPercent, frame) / 100.0, 0.0, 1.0) > 0.0;
 }
 
-void DrawEntryForScope(RenderContext& ctx, const RenderEntry& entry, const ShapeItem& item,
-                       const Path& compound, double scopeOpacity) {
+bool IsVisibleStroke(bool hidden, const Property<double>& widthProp,
+                     const Property<double>& opacityPercent, double frame) {
+  const double width = EvaluateScalar(widthProp, frame);
+  return !hidden && width > 0.0 && std::isfinite(width) &&
+         std::clamp(EvaluateScalar(opacityPercent, frame) / 100.0, 0.0, 1.0) > 0.0;
+}
+
+bool IsVisiblePaintEntry(const RenderEntry& entry, const ShapeItem& item, double frame) {
+  switch (entry.kind) {
+    case RenderEntry::Kind::Fill: {
+      const ShapeFill& fill = std::get<ShapeFill>(item);
+      return IsVisibleFill(fill.hidden, fill.opacityPercent, frame);
+    }
+    case RenderEntry::Kind::GradientFill: {
+      const ShapeGradientFill& fill = std::get<ShapeGradientFill>(item);
+      return IsVisibleFill(fill.hidden, fill.opacityPercent, frame);
+    }
+    case RenderEntry::Kind::Stroke: {
+      const ShapeStroke& stroke = std::get<ShapeStroke>(item);
+      return IsVisibleStroke(stroke.hidden, stroke.width, stroke.opacityPercent, frame);
+    }
+    case RenderEntry::Kind::GradientStroke: {
+      const ShapeGradientStroke& stroke = std::get<ShapeGradientStroke>(item);
+      return IsVisibleStroke(stroke.hidden, stroke.width, stroke.opacityPercent, frame);
+    }
+    case RenderEntry::Kind::Group: return false;
+  }
+  return false;
+}
+
+void EmitPaintEntry(RenderContext& ctx, const RenderEntry& entry, const ShapeItem& item,
+                    const Path& compound, double scopeOpacity, double frame) {
   if (scopeOpacity < 1.0) {
     ctx.renderer.pushIsolatedLayer(scopeOpacity, svg::MixBlendMode::Normal);
   }
-  if (entry.kind == RenderEntry::Kind::Fill) {
-    DrawFill(ctx, compound, std::get<ShapeFill>(item));
-  } else {
-    DrawStroke(ctx, compound, std::get<ShapeStroke>(item));
+  switch (entry.kind) {
+    case RenderEntry::Kind::Fill: DrawFill(ctx, compound, std::get<ShapeFill>(item), frame); break;
+    case RenderEntry::Kind::Stroke:
+      DrawStroke(ctx, compound, std::get<ShapeStroke>(item), frame);
+      break;
+    case RenderEntry::Kind::GradientFill:
+      DrawGradientFill(ctx, compound, std::get<ShapeGradientFill>(item), frame);
+      break;
+    case RenderEntry::Kind::GradientStroke:
+      DrawGradientStroke(ctx, compound, std::get<ShapeGradientStroke>(item), frame);
+      break;
+    case RenderEntry::Kind::Group: break;
   }
   if (scopeOpacity < 1.0) {
     ctx.renderer.popIsolatedLayer();
   }
 }
 
-void EmitRenderEntries(RenderContext& ctx, const std::vector<ShapeItem>& items,
+void EmitRenderEntries(RenderContext& ctx, std::span<const ShapeItem> items,
                        const std::vector<CollectedScope>& scopes,
-                       const std::vector<RenderEntry>& entries) {
+                       const std::vector<RenderEntry>& entries, double frame) {
   std::unordered_map<std::uint64_t, Path> compoundCache;
   // SPEC: Lottie Animation Format (Shapes): items render back-to-front (index 0 is frontmost).
   for (auto it = entries.rbegin(); it != entries.rend() && !ctx.limitHit; ++it) {
     const ShapeItem& item = items[it->itemIndex];
     if (it->kind == RenderEntry::Kind::Group) {
-      RenderShapeGroup(ctx, *std::get<std::unique_ptr<ShapeGroup>>(item));
+      RenderShapeGroup(ctx, *std::get<std::unique_ptr<ShapeGroup>>(item), frame);
       continue;
     }
-    if (!IsVisiblePaintEntry(*it, item)) {
+    if (!IsVisiblePaintEntry(*it, item, frame)) {
       continue;
     }
     for (std::size_t s = it->scopeCount; s-- > 0 && !ctx.limitHit;) {
@@ -604,13 +764,137 @@ void EmitRenderEntries(RenderContext& ctx, const std::vector<ShapeItem>& items,
       const std::size_t count = static_cast<std::size_t>(endIt - scope.itemIndices.begin());
       const Path* compound = GetOrBuildCompound(ctx, scope.paths, s, count, compoundCache);
       if (compound != nullptr) {
-        DrawEntryForScope(ctx, *it, item, *compound, scope.opacity);
+        EmitPaintEntry(ctx, *it, item, *compound, scope.opacity, frame);
       }
     }
   }
 }
 
-void RenderShapeItems(RenderContext& ctx, const std::vector<ShapeItem>& items) {
+void ApplyTrimModifier(RenderContext& ctx, const ShapeTrimPath& trim, double frame,
+                       ScopeCollector& collector) {
+  if (trim.hidden || collector.scopes.empty() || ctx.limitHit) {
+    return;
+  }
+  const double startPct = EvaluateScalar(trim.startPercent, frame);
+  const double endPct = EvaluateScalar(trim.endPercent, frame);
+  const double offsetDeg = EvaluateScalar(trim.offsetDeg, frame);
+  for (CollectedScope& scope : collector.scopes) {
+    if (scope.paths.empty() || ctx.limitHit) {
+      continue;
+    }
+    std::size_t inputPoints = 0;
+    for (const Path& p : scope.paths) {
+      const std::size_t pts = p.points().size();
+      if (pts > ctx.maxEmittedPathPoints - inputPoints) {
+        ctx.limitHit = true;
+        scope.paths.clear();
+        scope.itemIndices.clear();
+        return;
+      }
+      inputPoints += pts;
+    }
+    if (!ctx.consumePathPoints(inputPoints)) {
+      scope.paths.clear();
+      scope.itemIndices.clear();
+      return;
+    }
+    const std::size_t remainingBudget = ctx.maxEmittedPathPoints - ctx.emittedPathPoints;
+    const std::size_t lastItemIndex = scope.itemIndices.back();
+    scope.paths = TrimPaths(scope.paths, startPct, endPct, offsetDeg,
+                            trim.mode == LottieTrimMode::Individually, remainingBudget);
+    scope.itemIndices.assign(scope.paths.size(), lastItemIndex);
+  }
+}
+
+void RenderRepeaterCopy(RenderContext& ctx, std::span<const ShapeItem> prefix, double frame,
+                        const Transform2d& copyTransform, double opacity) {
+  if (opacity <= 0.0 || ctx.limitHit) {
+    return;
+  }
+  ctx.renderer.pushTransform(copyTransform);
+  if (opacity < 1.0) {
+    ctx.renderer.pushIsolatedLayer(opacity, svg::MixBlendMode::Normal);
+  }
+  RenderShapeItems(ctx, prefix, frame);
+  if (opacity < 1.0) {
+    ctx.renderer.popIsolatedLayer();
+  }
+  ctx.renderer.popTransform();
+}
+
+std::vector<Transform2d> BuildRepeaterMatrices(const Transform2d& step, std::size_t copyCount,
+                                               double offset) {
+  const int wholeOffset =
+      std::isfinite(offset) ? static_cast<int>(std::clamp(std::trunc(offset), -128.0, 128.0)) : 0;
+  Transform2d base;
+  const int absOff = std::abs(wholeOffset);
+  for (int i = 0; i < absOff; ++i) {
+    base = base * step;
+  }
+  if (wholeOffset < 0) {
+    base = base.inverse();
+  }
+  std::vector<Transform2d> matrices(copyCount);
+  Transform2d current = IsFiniteTransform(base) ? base : Transform2d();
+  for (std::size_t i = 0; i < copyCount; ++i) {
+    matrices[i] = current;
+    current = current * step;
+    if (!IsFiniteTransform(current)) {
+      current = Transform2d();
+    }
+  }
+  return matrices;
+}
+
+void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
+                        const ShapeRepeater& rep, double frame) {
+  const double rawCopies = EvaluateScalar(rep.copies, frame);
+  if (!std::isfinite(rawCopies) || rawCopies <= 0.0) {
+    return;
+  }
+  const std::size_t copyCount = std::min(
+      static_cast<std::size_t>(std::ceil(std::min(rawCopies, 1e6))), ctx.data.maxRepeaterCopies);
+  const std::vector<Transform2d> matrices = BuildRepeaterMatrices(
+      EvaluateTransform(rep.transform, frame), copyCount, EvaluateScalar(rep.offset, frame));
+  const double startOp =
+      std::clamp(EvaluateScalar(rep.startOpacityPercent, frame) / 100.0, 0.0, 1.0);
+  const double endOp = std::clamp(EvaluateScalar(rep.endOpacityPercent, frame) / 100.0, 0.0, 1.0);
+  for (std::size_t stepIdx = 0; stepIdx < copyCount && !ctx.limitHit; ++stepIdx) {
+    if (ctx.repeaterIterations >= ctx.maxRepeaterIterations) {
+      ctx.limitHit = true;
+      break;
+    }
+    ++ctx.repeaterIterations;
+    const std::size_t copyIdx =
+        rep.order == LottieRepeaterOrder::Below ? (copyCount - 1u - stepIdx) : stepIdx;
+    const double t = copyCount > 1u ? static_cast<double>(copyIdx) / (copyCount - 1u) : 0.0;
+    RenderRepeaterCopy(ctx, prefix, frame, matrices[copyIdx], startOp + (endOp - startOp) * t);
+  }
+}
+
+void RecordShapeEntry(const ShapeItem& item, std::size_t index, std::size_t scopeCount,
+                      std::vector<RenderEntry>& entries) {
+  if (std::holds_alternative<ShapeFill>(item)) {
+    entries.push_back({RenderEntry::Kind::Fill, index, scopeCount});
+  } else if (std::holds_alternative<ShapeStroke>(item)) {
+    entries.push_back({RenderEntry::Kind::Stroke, index, scopeCount});
+  } else if (std::holds_alternative<ShapeGradientFill>(item)) {
+    entries.push_back({RenderEntry::Kind::GradientFill, index, scopeCount});
+  } else if (std::holds_alternative<ShapeGradientStroke>(item)) {
+    entries.push_back({RenderEntry::Kind::GradientStroke, index, scopeCount});
+  } else if (const auto* groupPtr = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
+             groupPtr != nullptr && *groupPtr != nullptr) {
+    entries.push_back({RenderEntry::Kind::Group, index, 0u});
+  }
+}
+
+void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, double frame) {
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    if (const auto* rep = std::get_if<ShapeRepeater>(&items[i]); rep != nullptr && !rep->hidden) {
+      RenderWithRepeater(ctx, items.subspan(0, i), *rep, frame);
+      return;
+    }
+  }
   // SPEC: Lottie Animation Format (Shapes): paints apply to preceding shapes including subgroups.
   ScopeCollector collector;
   std::vector<RenderEntry> entries;
@@ -618,37 +902,161 @@ void RenderShapeItems(RenderContext& ctx, const std::vector<ShapeItem>& items) {
   for (std::size_t i = 0; i < items.size() && !ctx.limitHit; ++i) {
     collector.currentItemIndex = i;
     const ShapeItem& item = items[i];
-    if (TryCollectGeometry(ctx, item, identity, 1.0, 0u, collector)) {
+    if (TryCollectGeometry(ctx, item, frame, identity, 1.0, 0u, collector)) {
       continue;
     }
-    if (std::holds_alternative<ShapeFill>(item)) {
-      entries.push_back(RenderEntry{RenderEntry::Kind::Fill, i, collector.scopes.size()});
-    } else if (std::holds_alternative<ShapeStroke>(item)) {
-      entries.push_back(RenderEntry{RenderEntry::Kind::Stroke, i, collector.scopes.size()});
-    } else if (const auto* groupPtr = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
-               groupPtr != nullptr && *groupPtr != nullptr) {
-      entries.push_back(RenderEntry{RenderEntry::Kind::Group, i, 0u});
-      CollectGroupGeometry(ctx, **groupPtr, identity, 1.0, 0u, collector);
+    if (const auto* trim = std::get_if<ShapeTrimPath>(&item)) {
+      ApplyTrimModifier(ctx, *trim, frame, collector);
+      continue;
+    }
+    RecordShapeEntry(item, i, collector.scopes.size(), entries);
+    if (const auto* groupPtr = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
+        groupPtr != nullptr && *groupPtr != nullptr) {
+      CollectGroupGeometry(ctx, **groupPtr, frame, identity, 1.0, 0u, collector);
     }
   }
-  EmitRenderEntries(ctx, items, collector.scopes, entries);
+  EmitRenderEntries(ctx, items, collector.scopes, entries, frame);
 }
 
-Transform2d ComputeCompFromLayerTransform(const AnimationData& data, const Layer& layer) {
-  Transform2d compFromLayer = BuildParentFromLocalTransform(layer.transform);
+Transform2d ComputeCompFromLayerTransform(const std::vector<Layer>& layers,
+                                          const std::unordered_map<int, std::size_t>& indexToSlot,
+                                          const Layer& layer, double frame) {
+  Transform2d compFromLayer = EvaluateTransform(layer.transform, frame);
   std::optional<int> parentIndex = layer.parentIndex;
-  for (std::size_t depth = 0; depth < data.layers.size() && parentIndex.has_value(); ++depth) {
-    const auto it = data.layerIndexToSlot.find(*parentIndex);
-    if (it == data.layerIndexToSlot.end()) {
+  for (std::size_t depth = 0; depth < layers.size() && parentIndex.has_value(); ++depth) {
+    const auto it = indexToSlot.find(*parentIndex);
+    if (it == indexToSlot.end()) {
       break;
     }
-    const Layer& parent = data.layers[it->second];
-    const Transform2d grandparentFromParent = BuildParentFromLocalTransform(parent.transform);
-    compFromLayer = compFromLayer * grandparentFromParent;
+    const Layer& parent = layers[it->second];
+    compFromLayer = compFromLayer * EvaluateTransform(parent.transform, frame);
     parentIndex = parent.parentIndex;
   }
   return IsFiniteTransform(compFromLayer) ? compFromLayer : Transform2d();
 }
+
+void DrawSolidWhiteRect(RenderContext& ctx, const Box2d& rect) {
+  svg::PaintParams paint;
+  paint.viewBox = ctx.compBounds;
+  paint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(255, 255, 255, 255)));
+  paint.stroke = svg::PaintServer::None{};
+  ctx.renderer.setPaint(paint);
+  ctx.renderer.drawRect(rect, svg::StrokeParams{});
+}
+
+void DrawMaskShape(RenderContext& ctx, const Path& maskPath, double opacity) {
+  svg::PaintParams paint;
+  paint.viewBox = ctx.compBounds;
+  paint.fill = svg::PaintServer::Solid(css::Color(ToRgba(Color4d{1.0, 1.0, 1.0, 1.0}, opacity)));
+  paint.stroke = svg::PaintServer::None{};
+  ctx.renderer.setPaint(paint);
+  svg::PathShape shape{.path = &maskPath};
+  ctx.renderer.drawPath(shape, svg::StrokeParams{});
+}
+
+void RenderMaskLayerEntry(RenderContext& ctx, const LottieMask& mask,
+                          const Transform2d& compFromLayer, double frame, bool& firstMask) {
+  const double opacity = std::clamp(EvaluateScalar(mask.opacityPercent, frame) / 100.0, 0.0, 1.0);
+  const Path path =
+      BuildBezierPathFromShape(EvaluateBezier(mask.path, frame), ctx.data.maxVerticesPerShape)
+          .transformed(compFromLayer);
+  if (path.empty() || opacity <= 0.0) {
+    return;
+  }
+  svg::MaskComposite composite = svg::MaskComposite::Add;
+  if (!firstMask && (mask.mode == LottieMaskMode::Intersect ||
+                     (mask.mode == LottieMaskMode::Subtract && mask.inverted))) {
+    composite = svg::MaskComposite::Intersect;
+  } else if (!firstMask && mask.mode == LottieMaskMode::Difference) {
+    composite = svg::MaskComposite::Exclude;
+  }
+  ctx.renderer.pushMaskCompositeLayer(composite);
+  // INVARIANT: MaskComposite::Subtract computes `upper * (1 - lower)`, so draw the mask shape
+  // first and subtract from a full-bounds opaque white upper layer to produce `1 - S`.
+  if (mask.inverted) {
+    DrawMaskShape(ctx, path, opacity);
+    ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Subtract);
+    DrawSolidWhiteRect(ctx, ctx.compBounds);
+    ctx.renderer.popMaskCompositeLayer();
+  } else {
+    DrawMaskShape(ctx, path, opacity);
+  }
+  ctx.renderer.popMaskCompositeLayer();
+  firstMask = false;
+}
+
+void PartitionLayerMasks(const std::vector<LottieMask>& masks,
+                         std::vector<const LottieMask*>& subtracts,
+                         std::vector<const LottieMask*>& positives) {
+  for (const LottieMask& mask : masks) {
+    if (mask.mode == LottieMaskMode::None) {
+      continue;
+    }
+    if (mask.mode == LottieMaskMode::Subtract && !mask.inverted) {
+      subtracts.push_back(&mask);
+    } else {
+      positives.push_back(&mask);
+    }
+  }
+}
+
+void PushSubtractMask(RenderContext& ctx, const LottieMask& sub, const Transform2d& compFromLayer,
+                      double frame) {
+  const double opacity = std::clamp(EvaluateScalar(sub.opacityPercent, frame) / 100.0, 0.0, 1.0);
+  const Path path =
+      BuildBezierPathFromShape(EvaluateBezier(sub.path, frame), ctx.data.maxVerticesPerShape)
+          .transformed(compFromLayer);
+  ctx.renderer.pushMask(ctx.compBounds, svg::MaskType::Alpha);
+  if (!path.empty() && opacity > 0.0) {
+    // INVARIANT: MaskComposite::Subtract computes `upper * (1 - lower)`, yielding `1 - S`.
+    ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Add);
+    DrawMaskShape(ctx, path, opacity);
+    ctx.renderer.popMaskCompositeLayer();
+    ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Subtract);
+    DrawSolidWhiteRect(ctx, ctx.compBounds);
+    ctx.renderer.popMaskCompositeLayer();
+  } else {
+    ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Add);
+    DrawSolidWhiteRect(ctx, ctx.compBounds);
+    ctx.renderer.popMaskCompositeLayer();
+  }
+  ctx.renderer.transitionMaskToContent();
+}
+
+template <typename DrawContentFn>
+void WithLayerMasks(RenderContext& ctx, const Layer& layer, const Transform2d& compFromLayer,
+                    double frame, DrawContentFn&& drawContent) {
+  std::vector<const LottieMask*> subtracts;
+  std::vector<const LottieMask*> positives;
+  PartitionLayerMasks(layer.masks, subtracts, positives);
+  if (positives.empty() && subtracts.empty()) {
+    drawContent();
+    return;
+  }
+  // INVARIANT: Subtract masks nest as inverted alpha masks (`1 - S`) so `dst * (1 - S)` holds on
+  // both TinySkia and Geode without CPU readbacks.
+  for (const LottieMask* sub : subtracts) {
+    PushSubtractMask(ctx, *sub, compFromLayer, frame);
+  }
+  if (!positives.empty()) {
+    ctx.renderer.pushMask(ctx.compBounds, svg::MaskType::Alpha);
+    bool firstMask = true;
+    for (const LottieMask* mask : positives) {
+      RenderMaskLayerEntry(ctx, *mask, compFromLayer, frame, firstMask);
+    }
+    ctx.renderer.transitionMaskToContent();
+    drawContent();
+    ctx.renderer.popMask();
+  } else {
+    drawContent();
+  }
+  for (std::size_t i = 0; i < subtracts.size(); ++i) {
+    ctx.renderer.popMask();
+  }
+}
+
+void RenderLayerList(RenderContext& ctx, const std::vector<Layer>& layers,
+                     const std::unordered_map<int, std::size_t>& indexToSlot, double frame);
 
 void RenderSolidLayer(RenderContext& ctx, const Layer& layer) {
   if (layer.solidWidth <= 0.0 || layer.solidHeight <= 0.0 || !ctx.consumeDrawCall()) {
@@ -663,27 +1071,174 @@ void RenderSolidLayer(RenderContext& ctx, const Layer& layer) {
                         svg::StrokeParams{});
 }
 
-void RenderLayer(RenderContext& ctx, const AnimationData& data, const Layer& layer) {
-  if (layer.type != LayerType::Solid && layer.type != LayerType::Shape) {
+void RenderImageLayer(RenderContext& ctx, const Layer& layer) {
+  const auto assetIt = ctx.data.assetIdToSlot.find(layer.refId);
+  if (assetIt == ctx.data.assetIdToSlot.end()) {
     return;
   }
-  const double opacity = NormalizedOpacity(layer.transform);
-  if (opacity <= 0.0) {
+  const Asset& asset = ctx.data.assets[assetIt->second];
+  if (!asset.image.has_value() || !ctx.consumeDrawCall()) {
     return;
   }
-  ctx.renderer.pushTransform(ComputeCompFromLayerTransform(data, layer));
-  if (opacity < 1.0) {
-    ctx.renderer.pushIsolatedLayer(opacity, svg::MixBlendMode::Normal);
+  svg::ImageResource image;
+  image.width = static_cast<int>(asset.image->width);
+  image.height = static_cast<int>(asset.image->height);
+  image.data = asset.image->rgba;
+  const double drawW = asset.width > 0.0 ? asset.width : static_cast<double>(image.width);
+  const double drawH = asset.height > 0.0 ? asset.height : static_cast<double>(image.height);
+  svg::ImageParams params;
+  params.targetRect = Box2d::WithSize(Vector2d(drawW, drawH));
+  ctx.renderer.drawImage(image, params);
+}
+
+void RenderPrecompLayer(RenderContext& ctx, const Layer& layer, double frame) {
+  if (ctx.precompDepth >= ctx.data.maxPrecompDepth) {
+    ctx.limitHit = true;
+    return;
   }
-  if (layer.type == LayerType::Solid) {
-    RenderSolidLayer(ctx, layer);
+  const auto assetIt = ctx.data.assetIdToSlot.find(layer.refId);
+  if (assetIt == ctx.data.assetIdToSlot.end()) {
+    return;
+  }
+  const Asset& asset = ctx.data.assets[assetIt->second];
+  if (!asset.isPrecomp) {
+    return;
+  }
+  const double clipW = layer.precompWidth > 0.0 ? layer.precompWidth : asset.width;
+  const double clipH = layer.precompHeight > 0.0 ? layer.precompHeight : asset.height;
+  const double childFrame = layer.hasTimeRemap
+                                ? EvaluateScalar(layer.timeRemap, frame) * ctx.data.frameRate
+                                : (frame - layer.startTime) / layer.timeStretch;
+  ++ctx.precompDepth;
+  if (clipW > 0.0 && clipH > 0.0) {
+    svg::ResolvedClip clip;
+    clip.clipRect = Box2d::WithSize(Vector2d(clipW, clipH));
+    ctx.renderer.pushClip(clip);
+    RenderLayerList(ctx, asset.layers, asset.layerIndexToSlot, childFrame);
+    ctx.renderer.popClip();
   } else {
-    RenderShapeItems(ctx, layer.shapes);
+    RenderLayerList(ctx, asset.layers, asset.layerIndexToSlot, childFrame);
   }
-  if (opacity < 1.0) {
-    ctx.renderer.popIsolatedLayer();
+  --ctx.precompDepth;
+}
+
+void DispatchLayerContent(RenderContext& ctx, const Layer& layer, double frame) {
+  switch (layer.type) {
+    case LayerType::Solid: RenderSolidLayer(ctx, layer); break;
+    case LayerType::Shape: RenderShapeItems(ctx, layer.shapes, frame); break;
+    case LayerType::Precomp: RenderPrecompLayer(ctx, layer, frame); break;
+    case LayerType::Image: RenderImageLayer(ctx, layer); break;
+    default: break;
   }
-  ctx.renderer.popTransform();
+}
+
+bool IsRenderableLayer(LayerType type) {
+  return type == LayerType::Solid || type == LayerType::Shape || type == LayerType::Precomp ||
+         type == LayerType::Image;
+}
+
+void RenderLayerBody(RenderContext& ctx, const std::vector<Layer>& layers,
+                     const std::unordered_map<int, std::size_t>& indexToSlot, const Layer& layer,
+                     double frame) {
+  const double opacity = EvaluateOpacity(layer.transform, frame);
+  if (!IsRenderableLayer(layer.type) || opacity <= 0.0) {
+    return;
+  }
+  const Transform2d compFromLayer =
+      ComputeCompFromLayerTransform(layers, indexToSlot, layer, frame);
+  const svg::MixBlendMode blend = ConvertBlendMode(layer.blendMode);
+  const bool isolate = (opacity < 1.0 || blend != svg::MixBlendMode::Normal);
+  WithLayerMasks(ctx, layer, compFromLayer, frame, [&]() {
+    ctx.renderer.pushTransform(compFromLayer);
+    if (isolate) {
+      ctx.renderer.pushIsolatedLayer(opacity, blend);
+    }
+    DispatchLayerContent(ctx, layer, frame);
+    if (isolate) {
+      ctx.renderer.popIsolatedLayer();
+    }
+    ctx.renderer.popTransform();
+  });
+}
+
+std::optional<std::size_t> FindMatteSlot(const std::vector<Layer>& layers,
+                                         const std::unordered_map<int, std::size_t>& indexToSlot,
+                                         std::size_t layerSlot) {
+  const Layer& layer = layers[layerSlot];
+  if (layer.matteType == LottieMatteType::None) {
+    return std::nullopt;
+  }
+  if (layer.matteTargetIndex.has_value()) {
+    const auto it = indexToSlot.find(*layer.matteTargetIndex);
+    return (it != indexToSlot.end() && it->second != layerSlot) ? std::optional(it->second)
+                                                                : std::nullopt;
+  }
+  if (layerSlot > 0 && layers[layerSlot - 1u].isMatteSource) {
+    return layerSlot - 1u;
+  }
+  return std::nullopt;
+}
+
+void DrawInvertedLumaMatte(RenderContext& ctx, const std::vector<Layer>& layers,
+                           const std::unordered_map<int, std::size_t>& indexToSlot,
+                           const Layer& matteLayer, double frame) {
+  ctx.renderer.pushInvertRgbFilterLayer(ctx.compBounds);
+  svg::PaintParams bgPaint;
+  bgPaint.viewBox = ctx.compBounds;
+  bgPaint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)));
+  bgPaint.stroke = svg::PaintServer::None{};
+  ctx.renderer.setPaint(bgPaint);
+  ctx.renderer.drawRect(ctx.compBounds, svg::StrokeParams{});
+  RenderLayerBody(ctx, layers, indexToSlot, matteLayer, frame);
+  ctx.renderer.popFilterLayer();
+}
+
+void RenderLayerWithMatte(RenderContext& ctx, const std::vector<Layer>& layers,
+                          const std::unordered_map<int, std::size_t>& indexToSlot,
+                          std::size_t layerSlot, std::size_t matteSlot, double frame) {
+  const Layer& layer = layers[layerSlot];
+  const Layer& matte = layers[matteSlot];
+  const bool isLuma =
+      layer.matteType == LottieMatteType::Luma || layer.matteType == LottieMatteType::LumaInverted;
+  const svg::MaskType maskType = isLuma ? svg::MaskType::Luminance : svg::MaskType::Alpha;
+  ctx.renderer.pushMask(ctx.compBounds, maskType);
+  if (layer.matteType == LottieMatteType::AlphaInverted) {
+    ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Add);
+    RenderLayerBody(ctx, layers, indexToSlot, matte, frame);
+    ctx.renderer.popMaskCompositeLayer();
+    ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Subtract);
+    DrawSolidWhiteRect(ctx, ctx.compBounds);
+    ctx.renderer.popMaskCompositeLayer();
+  } else if (layer.matteType == LottieMatteType::LumaInverted) {
+    DrawInvertedLumaMatte(ctx, layers, indexToSlot, matte, frame);
+  } else {
+    RenderLayerBody(ctx, layers, indexToSlot, matte, frame);
+  }
+  ctx.renderer.transitionMaskToContent();
+  RenderLayerBody(ctx, layers, indexToSlot, layer, frame);
+  ctx.renderer.popMask();
+}
+
+void RenderLayerList(RenderContext& ctx, const std::vector<Layer>& layers,
+                     const std::unordered_map<int, std::size_t>& indexToSlot, double frame) {
+  // SPEC: Lottie Animation Format (Layers): layers draw back-to-front (index 0 is frontmost).
+  for (std::size_t rev = 0; rev < layers.size() && !ctx.limitHit; ++rev) {
+    if (ctx.layerVisits >= ctx.maxLayerVisits) {
+      ctx.limitHit = true;
+      break;
+    }
+    ++ctx.layerVisits;
+    const std::size_t slot = layers.size() - 1u - rev;
+    const Layer& layer = layers[slot];
+    if (layer.hidden || layer.isMatteSource || frame < layer.inPoint || frame >= layer.outPoint) {
+      continue;
+    }
+    if (const std::optional<std::size_t> matteSlot = FindMatteSlot(layers, indexToSlot, slot)) {
+      RenderLayerWithMatte(ctx, layers, indexToSlot, slot, *matteSlot, frame);
+    } else {
+      RenderLayerBody(ctx, layers, indexToSlot, layer, frame);
+    }
+  }
 }
 
 }  // namespace
@@ -813,9 +1368,8 @@ bool Player::render(svg::RendererInterface& renderer, const Box2d& targetRect,
   }
   RenderContext ctx{
       .renderer = renderer,
+      .data = data,
       .compBounds = compBounds,
-      .maxVerticesPerShape = data.maxVerticesPerShape,
-      .maxDrawCalls = data.maxDrawCallsPerFrame,
   };
   svg::ResolvedClip compClip;
   compClip.clipRect = targetRect;
@@ -830,12 +1384,7 @@ bool Player::render(svg::RendererInterface& renderer, const Box2d& targetRect,
   const double renderFrame = (currentFrame_ >= data.outPoint && data.outPoint > data.inPoint)
                                  ? std::nextafter(data.outPoint, data.inPoint)
                                  : currentFrame_;
-  // SPEC: Lottie Animation Format (Layers): layers draw back-to-front (index 0 is frontmost).
-  for (auto it = data.layers.rbegin(); it != data.layers.rend() && !ctx.limitHit; ++it) {
-    if (!it->hidden && renderFrame >= it->inPoint && renderFrame < it->outPoint) {
-      RenderLayer(ctx, data, *it);
-    }
-  }
+  RenderLayerList(ctx, data.layers, data.layerIndexToSlot, renderFrame);
   renderer.popClip();
   renderer.popTransform();
   renderer.popClip();

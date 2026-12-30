@@ -1,0 +1,322 @@
+#include "donner/lottie/LottiePathOps.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <vector>
+
+namespace donner::lottie {
+namespace {
+
+constexpr int kArcSamples = 16;
+
+struct Segment {
+  enum class Kind : std::uint8_t { Line, Quad, Cubic };
+  Kind kind = Kind::Line;
+  Vector2d p0;
+  Vector2d c1;
+  Vector2d c2;
+  Vector2d p1;
+  double length = 0.0;
+};
+
+Vector2d Lerp(const Vector2d& a, const Vector2d& b, double t) {
+  return a + (b - a) * t;
+}
+
+Vector2d EvalSegment(const Segment& seg, double t) {
+  if (seg.kind == Segment::Kind::Line) {
+    return Lerp(seg.p0, seg.p1, t);
+  }
+  if (seg.kind == Segment::Kind::Quad) {
+    const Vector2d q0 = Lerp(seg.p0, seg.c1, t);
+    const Vector2d q1 = Lerp(seg.c1, seg.p1, t);
+    return Lerp(q0, q1, t);
+  }
+  const Vector2d a = Lerp(seg.p0, seg.c1, t);
+  const Vector2d b = Lerp(seg.c1, seg.c2, t);
+  const Vector2d c = Lerp(seg.c2, seg.p1, t);
+  return Lerp(Lerp(a, b, t), Lerp(b, c, t), t);
+}
+
+double MeasureSegment(const Segment& seg) {
+  if (seg.kind == Segment::Kind::Line) {
+    return (seg.p1 - seg.p0).length();
+  }
+  double total = 0.0;
+  Vector2d prev = seg.p0;
+  for (int i = 1; i <= kArcSamples; ++i) {
+    const double u = static_cast<double>(i) / static_cast<double>(kArcSamples);
+    const Vector2d pt = EvalSegment(seg, u);
+    total += (pt - prev).length();
+    prev = pt;
+  }
+  return std::isfinite(total) ? total : 0.0;
+}
+
+double FindParamForLength(const Segment& seg, double targetLen) {
+  if (seg.kind == Segment::Kind::Line || seg.length <= 1e-9) {
+    return seg.length > 1e-9 ? std::clamp(targetLen / seg.length, 0.0, 1.0) : 0.0;
+  }
+  const double clamped = std::clamp(targetLen, 0.0, seg.length);
+  std::array<double, kArcSamples + 1> lengths{};
+  Vector2d prev = seg.p0;
+  double acc = 0.0;
+  for (int i = 1; i <= kArcSamples; ++i) {
+    const double u = static_cast<double>(i) / static_cast<double>(kArcSamples);
+    const Vector2d pt = EvalSegment(seg, u);
+    acc += (pt - prev).length();
+    lengths[static_cast<std::size_t>(i)] = acc;
+    prev = pt;
+  }
+  const auto it = std::lower_bound(lengths.begin(), lengths.end(), clamped);
+  const std::size_t upper =
+      static_cast<std::size_t>(std::clamp<std::ptrdiff_t>(it - lengths.begin(), 1, kArcSamples));
+  const double l0 = lengths[upper - 1u];
+  const double l1 = lengths[upper];
+  const double local = (l1 > l0) ? (clamped - l0) / (l1 - l0) : 0.0;
+  return (static_cast<double>(upper - 1u) + local) / static_cast<double>(kArcSamples);
+}
+
+Segment SliceSegmentRight(const Segment& seg, double t0) {
+  if (seg.kind == Segment::Kind::Line) {
+    return {Segment::Kind::Line, Lerp(seg.p0, seg.p1, t0), {}, {}, seg.p1, 0.0};
+  }
+  if (seg.kind == Segment::Kind::Quad) {
+    const Vector2d q1 = Lerp(seg.c1, seg.p1, t0);
+    const Vector2d s0 = EvalSegment(seg, t0);
+    return {Segment::Kind::Quad, s0, q1, {}, seg.p1, 0.0};
+  }
+  const Vector2d b = Lerp(seg.c1, seg.c2, t0);
+  const Vector2d c = Lerp(seg.c2, seg.p1, t0);
+  const Vector2d e = Lerp(b, c, t0);
+  const Vector2d s0 = EvalSegment(seg, t0);
+  return {Segment::Kind::Cubic, s0, e, c, seg.p1, 0.0};
+}
+
+Segment SliceSegmentLeft(const Segment& seg, double t1) {
+  if (seg.kind == Segment::Kind::Line) {
+    return {Segment::Kind::Line, seg.p0, {}, {}, Lerp(seg.p0, seg.p1, t1), 0.0};
+  }
+  if (seg.kind == Segment::Kind::Quad) {
+    const Vector2d q0 = Lerp(seg.p0, seg.c1, t1);
+    const Vector2d s1 = EvalSegment(seg, t1);
+    return {Segment::Kind::Quad, seg.p0, q0, {}, s1, 0.0};
+  }
+  const Vector2d a = Lerp(seg.p0, seg.c1, t1);
+  const Vector2d b = Lerp(seg.c1, seg.c2, t1);
+  const Vector2d d = Lerp(a, b, t1);
+  const Vector2d s1 = EvalSegment(seg, t1);
+  return {Segment::Kind::Cubic, seg.p0, a, d, s1, 0.0};
+}
+
+Segment SliceSegment(const Segment& seg, double t0, double t1) {
+  if (t0 <= 0.0 && t1 >= 1.0) {
+    return seg;
+  }
+  const Segment right = (t0 > 0.0) ? SliceSegmentRight(seg, t0) : seg;
+  const double denom = 1.0 - t0;
+  const double remappedT1 = denom > 1e-9 ? std::clamp((t1 - t0) / denom, 0.0, 1.0) : 1.0;
+  return (t1 < 1.0) ? SliceSegmentLeft(right, remappedT1) : right;
+}
+
+void EmitSegment(PathBuilder& builder, const Segment& seg, bool& needMove) {
+  if (needMove) {
+    builder.moveTo(seg.p0);
+    needMove = false;
+  }
+  if (seg.kind == Segment::Kind::Line) {
+    builder.lineTo(seg.p1);
+  } else if (seg.kind == Segment::Kind::Quad) {
+    builder.quadTo(seg.c1, seg.p1);
+  } else {
+    builder.curveTo(seg.c1, seg.c2, seg.p1);
+  }
+}
+
+void AppendCommandSegments(const Path::Command& cmd, std::span<const Vector2d> pts,
+                           Vector2d& current, Vector2d& subpathStart, std::vector<Segment>& out) {
+  if (cmd.verb == Path::Verb::MoveTo) {
+    current = pts[cmd.pointIndex];
+    subpathStart = current;
+    return;
+  }
+  if (cmd.verb == Path::Verb::ClosePath) {
+    if ((subpathStart - current).lengthSquared() > 1e-12) {
+      Segment seg{Segment::Kind::Line, current, {}, {}, subpathStart, 0.0};
+      seg.length = MeasureSegment(seg);
+      out.push_back(seg);
+      current = subpathStart;
+    }
+    return;
+  }
+  Segment seg;
+  if (cmd.verb == Path::Verb::LineTo) {
+    seg = {Segment::Kind::Line, current, {}, {}, pts[cmd.pointIndex], 0.0};
+  } else if (cmd.verb == Path::Verb::QuadTo) {
+    seg = {Segment::Kind::Quad, current, pts[cmd.pointIndex], {}, pts[cmd.pointIndex + 1u], 0.0};
+  } else {
+    seg = {Segment::Kind::Cubic,     current, pts[cmd.pointIndex], pts[cmd.pointIndex + 1u],
+           pts[cmd.pointIndex + 2u], 0.0};
+  }
+  seg.length = MeasureSegment(seg);
+  if (seg.length > 1e-9) {
+    out.push_back(seg);
+  }
+  current = seg.p1;
+}
+
+std::vector<Segment> FlattenPathToSegments(const Path& source) {
+  std::vector<Segment> segments;
+  const std::span<const Vector2d> pts = source.points();
+  Vector2d current = Vector2d::Zero();
+  Vector2d subpathStart = Vector2d::Zero();
+  for (const Path::Command& cmd : source.commands()) {
+    AppendCommandSegments(cmd, pts, current, subpathStart, segments);
+  }
+  return segments;
+}
+
+double TotalSegmentLength(const std::vector<Segment>& segments) {
+  double total = 0.0;
+  for (const Segment& seg : segments) {
+    total += seg.length;
+  }
+  return total;
+}
+
+struct NormalizedRange {
+  double start = 0.0;
+  double end = 0.0;
+  bool empty = true;
+  bool full = false;
+  bool wraps = false;
+};
+
+NormalizedRange NormalizeTrimRange(double startPercent, double endPercent, double offsetDeg) {
+  if (!std::isfinite(startPercent) || !std::isfinite(endPercent) || !std::isfinite(offsetDeg)) {
+    return {};
+  }
+  double s = std::clamp(startPercent, 0.0, 100.0) / 100.0;
+  double e = std::clamp(endPercent, 0.0, 100.0) / 100.0;
+  if (s > e) {
+    std::swap(s, e);
+  }
+  const double span = e - s;
+  if (span <= 1e-6) {
+    return {};
+  }
+  if (span >= 1.0 - 1e-6) {
+    return {.start = 0.0, .end = 1.0, .empty = false, .full = true, .wraps = false};
+  }
+  double offset = std::fmod(offsetDeg / 360.0, 1.0);
+  if (offset < 0.0) {
+    offset += 1.0;
+  }
+  double shiftedStart = std::fmod(s + offset, 1.0);
+  double shiftedEnd = shiftedStart + span;
+  if (shiftedEnd > 1.0) {
+    return {.start = shiftedStart,
+            .end = shiftedEnd - 1.0,
+            .empty = false,
+            .full = false,
+            .wraps = true};
+  }
+  return {.start = shiftedStart, .end = shiftedEnd, .empty = false, .full = false, .wraps = false};
+}
+
+void EmitInterval(PathBuilder& builder, const std::vector<Segment>& segments, double fromDist,
+                  double toDist) {
+  double acc = 0.0;
+  bool needMove = true;
+  Vector2d lastEnd = Vector2d::Zero();
+  for (const Segment& seg : segments) {
+    const double segEnd = acc + seg.length;
+    if (segEnd > fromDist && acc < toDist && seg.length > 1e-9) {
+      const double t0 = acc < fromDist ? FindParamForLength(seg, fromDist - acc) : 0.0;
+      const double t1 = segEnd > toDist ? FindParamForLength(seg, toDist - acc) : 1.0;
+      if (t1 > t0 + 1e-6) {
+        const Segment sliced = SliceSegment(seg, t0, t1);
+        if (!needMove && (sliced.p0 - lastEnd).lengthSquared() > 1e-6) {
+          needMove = true;
+        }
+        EmitSegment(builder, sliced, needMove);
+        lastEnd = sliced.p1;
+      }
+    }
+    acc = segEnd;
+    if (acc >= toDist) {
+      break;
+    }
+  }
+}
+
+Path TrimSegmentsByRange(const std::vector<Segment>& segments, double totalLen,
+                         const NormalizedRange& range, std::size_t maxOutputPoints) {
+  if (range.empty || totalLen <= 1e-9) {
+    return Path();
+  }
+  PathBuilder builder(maxOutputPoints);
+  if (range.wraps) {
+    EmitInterval(builder, segments, range.start * totalLen, totalLen);
+    EmitInterval(builder, segments, 0.0, range.end * totalLen);
+  } else {
+    EmitInterval(builder, segments, range.start * totalLen, range.end * totalLen);
+  }
+  return builder.exceededMaximumPoints() ? Path() : builder.build();
+}
+
+}  // namespace
+
+Path TrimPath(const Path& source, double startPercent, double endPercent, double offsetDeg,
+              std::size_t maxOutputPoints) {
+  const NormalizedRange range = NormalizeTrimRange(startPercent, endPercent, offsetDeg);
+  if (range.empty || source.empty()) {
+    return Path();
+  }
+  if (range.full) {
+    return source;
+  }
+  const std::vector<Segment> segments = FlattenPathToSegments(source);
+  return TrimSegmentsByRange(segments, TotalSegmentLength(segments), range, maxOutputPoints);
+}
+
+std::vector<Path> TrimPaths(std::span<const Path> paths, double startPercent, double endPercent,
+                            double offsetDeg, bool individually, std::size_t maxOutputPoints) {
+  const NormalizedRange range = NormalizeTrimRange(startPercent, endPercent, offsetDeg);
+  if (range.empty || paths.empty()) {
+    return {};
+  }
+  if (range.full) {
+    return std::vector<Path>(paths.begin(), paths.end());
+  }
+  std::vector<Path> out;
+  std::size_t remaining = maxOutputPoints;
+  if (individually) {
+    out.reserve(paths.size());
+    for (const Path& p : paths) {
+      Path trimmed = TrimPath(p, startPercent, endPercent, offsetDeg, remaining);
+      if (trimmed.points().size() > remaining) {
+        return {};
+      }
+      remaining -= trimmed.points().size();
+      if (!trimmed.empty()) {
+        out.push_back(std::move(trimmed));
+      }
+    }
+    return out;
+  }
+  std::vector<Segment> combined;
+  for (const Path& p : paths) {
+    std::vector<Segment> part = FlattenPathToSegments(p);
+    combined.insert(combined.end(), part.begin(), part.end());
+  }
+  Path trimmed = TrimSegmentsByRange(combined, TotalSegmentLength(combined), range, remaining);
+  if (!trimmed.empty()) {
+    out.push_back(std::move(trimmed));
+  }
+  return out;
+}
+
+}  // namespace donner::lottie

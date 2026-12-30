@@ -36,12 +36,14 @@ struct BezierShape {
 /// Single keyframe record retained for animation evaluation.
 template <typename T>
 struct Keyframe {
-  double timeFrame = 0.0;      //!< Keyframe timestamp in composition frames (`t`).
-  T startValue{};              //!< Start value (`s`).
-  std::optional<T> endValue;   //!< Optional legacy end value (`e`).
-  bool hold = false;           //!< Step interpolation when `h == 1`.
-  Vector2d easeOut{0.0, 0.0};  //!< Cubic easing out handle (`o`).
-  Vector2d easeIn{1.0, 1.0};   //!< Cubic easing in handle (`i`).
+  double timeFrame = 0.0;              //!< Keyframe timestamp in composition frames (`t`).
+  T startValue{};                      //!< Start value (`s`).
+  std::optional<T> endValue;           //!< Optional legacy end value (`e`).
+  bool hold = false;                   //!< Step interpolation when `h == 1`.
+  Vector2d easeOut{0.0, 0.0};          //!< Cubic easing out handle (`o`).
+  Vector2d easeIn{1.0, 1.0};           //!< Cubic easing in handle (`i`).
+  std::optional<Vector2d> spatialOut;  //!< Optional relative outgoing tangent (`to`).
+  std::optional<Vector2d> spatialIn;   //!< Optional relative incoming tangent (`ti`).
 };
 
 /// Static or keyframed Lottie property.
@@ -173,14 +175,157 @@ struct ShapeStroke {
   bool hidden = false;
 };
 
+/// Gradient type matching Lottie `t` field.
+enum class LottieGradientType : std::uint8_t {
+  Linear = 1,
+  Radial = 2,
+};
+
+/// Stream formatter for \ref LottieGradientType.
+inline std::ostream& operator<<(std::ostream& os, LottieGradientType type) {
+  return os << (type == LottieGradientType::Radial ? "Radial" : "Linear");
+}
+
+/// Trim path combination mode matching Lottie `m` field.
+enum class LottieTrimMode : std::uint8_t {
+  Simultaneously = 1,
+  Individually = 2,
+};
+
+/// Stream formatter for \ref LottieTrimMode.
+inline std::ostream& operator<<(std::ostream& os, LottieTrimMode mode) {
+  return os << (mode == LottieTrimMode::Individually ? "Individually" : "Simultaneously");
+}
+
+/// Repeater composite order matching Lottie `m` field.
+enum class LottieRepeaterOrder : std::uint8_t {
+  Below = 1,
+  Above = 2,
+};
+
+/// Stream formatter for \ref LottieRepeaterOrder.
+inline std::ostream& operator<<(std::ostream& os, LottieRepeaterOrder order) {
+  return os << (order == LottieRepeaterOrder::Above ? "Above" : "Below");
+}
+
+/// Mask combine mode matching Lottie `mode` string.
+enum class LottieMaskMode : std::uint8_t {
+  None,
+  Add,
+  Subtract,
+  Intersect,
+  Difference,
+};
+
+/// Stream formatter for \ref LottieMaskMode.
+inline std::ostream& operator<<(std::ostream& os, LottieMaskMode mode) {
+  switch (mode) {
+    case LottieMaskMode::None: return os << "None";
+    case LottieMaskMode::Add: return os << "Add";
+    case LottieMaskMode::Subtract: return os << "Subtract";
+    case LottieMaskMode::Intersect: return os << "Intersect";
+    case LottieMaskMode::Difference: return os << "Difference";
+  }
+  return os << "Unknown";
+}
+
+/// Track matte type matching Lottie `tt` field.
+enum class LottieMatteType : std::uint8_t {
+  None = 0,
+  Alpha = 1,
+  AlphaInverted = 2,
+  Luma = 3,
+  LumaInverted = 4,
+};
+
+/// Stream formatter for \ref LottieMatteType.
+inline std::ostream& operator<<(std::ostream& os, LottieMatteType type) {
+  switch (type) {
+    case LottieMatteType::None: return os << "None";
+    case LottieMatteType::Alpha: return os << "Alpha";
+    case LottieMatteType::AlphaInverted: return os << "AlphaInverted";
+    case LottieMatteType::Luma: return os << "Luma";
+    case LottieMatteType::LumaInverted: return os << "LumaInverted";
+  }
+  return os << "Unknown";
+}
+
+/// Packed Lottie gradient stops (`g.p` color stop count and `g.k` flat array).
+struct GradientStops {
+  std::size_t colorCount = 0;          //!< Number of RGB color stops (`g.p`).
+  Property<std::vector<double>> data;  //!< Packed `[o,r,g,b,...,(o,a,...)]` stop data (`g.k`).
+};
+
+struct ShapeGradientFill {
+  LottieGradientType type = LottieGradientType::Linear;
+  LottieFillRule fillRule = LottieFillRule::NonZero;
+  Property<double> opacityPercent{{}, 100.0, {}};
+  Property<Vector2d> startPoint;
+  Property<Vector2d> endPoint;
+  Property<double> highlightLength;
+  Property<double> highlightAngleDeg;
+  GradientStops stops;
+  bool hidden = false;
+};
+
+struct ShapeGradientStroke {
+  LottieGradientType type = LottieGradientType::Linear;
+  Property<double> opacityPercent{{}, 100.0, {}};
+  Property<double> width{{}, 1.0, {}};
+  Property<Vector2d> startPoint;
+  Property<Vector2d> endPoint;
+  Property<double> highlightLength;
+  Property<double> highlightAngleDeg;
+  GradientStops stops;
+  LottieLineCap lineCap = LottieLineCap::Round;
+  LottieLineJoin lineJoin = LottieLineJoin::Round;
+  double miterLimit = 4.0;
+  std::vector<DashItem> dashes;
+  bool hidden = false;
+};
+
+struct ShapeTrimPath {
+  Property<double> startPercent{{}, 0.0, {}};
+  Property<double> endPercent{{}, 100.0, {}};
+  Property<double> offsetDeg{{}, 0.0, {}};
+  LottieTrimMode mode = LottieTrimMode::Simultaneously;
+  bool hidden = false;
+};
+
+struct ShapeRepeater {
+  Property<double> copies{{}, 1.0, {}};
+  Property<double> offset{{}, 0.0, {}};
+  LottieRepeaterOrder order = LottieRepeaterOrder::Below;
+  TransformProps transform;
+  Property<double> startOpacityPercent{{}, 100.0, {}};
+  Property<double> endOpacityPercent{{}, 100.0, {}};
+  bool hidden = false;
+};
+
+struct LottieMask {
+  LottieMaskMode mode = LottieMaskMode::Add;
+  bool inverted = false;
+  Property<BezierShape> path;
+  Property<double> opacityPercent{{}, 100.0, {}};
+};
+
+/// Decoded embedded image asset in tightly packed unpremultiplied RGBA8.
+struct DecodedImage {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  std::vector<std::uint8_t> rgba;
+};
+
 struct ShapeGroup;
 
 using ShapeItem = std::variant<ShapeRect, ShapeEllipse, ShapePolyStar, ShapePath, ShapeFill,
-                               ShapeStroke, std::unique_ptr<ShapeGroup>>;
+                               ShapeStroke, ShapeGradientFill, ShapeGradientStroke, ShapeTrimPath,
+                               ShapeRepeater, std::unique_ptr<ShapeGroup>>;
 
 struct ShapeGroup {
   std::string name;
   bool hidden = false;
+  int blendMode = 0;
   std::vector<ShapeItem> items;
   TransformProps transform;
 };
@@ -227,8 +372,17 @@ struct Layer {
   Color4d solidColor;        //!< Solid layer color (`sc`).
 
   std::vector<ShapeItem> shapes;  //!< Shape layer items (`shapes`).
+  std::vector<LottieMask> masks;  //!< Vector masks (`masksProperties`).
+  int blendMode = 0;              //!< Layer blend mode (`bm`, 0..16).
+  LottieMatteType matteType = LottieMatteType::None;
+  bool isMatteSource = false;           //!< Legacy matte source flag (`td == 1`).
+  std::optional<int> matteTargetIndex;  //!< Explicit matte layer index (`tp`).
 
-  std::string refId;  //!< Precomp or image asset reference (`refId`).
+  std::string refId;           //!< Precomp or image asset reference (`refId`).
+  double precompWidth = 0.0;   //!< Precomp layer viewport width (`w`).
+  double precompHeight = 0.0;  //!< Precomp layer viewport height (`h`).
+  Property<double> timeRemap;  //!< Optional precomp time remap in seconds (`tm`).
+  bool hasTimeRemap = false;   //!< True when `tm` was supplied on a precomp layer.
 };
 
 struct Asset {
@@ -237,6 +391,8 @@ struct Asset {
   double width = 0.0;
   double height = 0.0;
   std::vector<Layer> layers;
+  std::unordered_map<int, std::size_t> layerIndexToSlot;
+  std::optional<DecodedImage> image;
 };
 
 /// Internal immutable parsed Lottie composition.
@@ -251,9 +407,13 @@ struct AnimationData {
   std::vector<Layer> layers;
   std::unordered_map<int, std::size_t> layerIndexToSlot;
   std::vector<Asset> assets;
+  std::unordered_map<std::string, std::size_t> assetIdToSlot;
   std::size_t retainedBytes = 0;
   std::size_t maxVerticesPerShape = 8192u;
   std::size_t maxDrawCallsPerFrame = 8192u;
+  std::size_t maxPrecompDepth = 16u;
+  std::size_t maxRepeaterCopies = 128u;
+  std::size_t maxGradientStops = 256u;
 };
 
 }  // namespace donner::lottie

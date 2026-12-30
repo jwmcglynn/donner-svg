@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <entt/entity/helper.hpp>  // entt::to_entity (2-arg overload)
+#include <memory>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -13,6 +14,7 @@
 #include "donner/base/Transform.h"
 #include "donner/svg/components/filter/FilterEffect.h"
 #include "donner/svg/core/ClipPathUnits.h"
+#include "donner/svg/core/Gradient.h"
 #include "donner/svg/core/MarkerUnits.h"
 #include "donner/svg/core/MaskUnits.h"
 #include "donner/svg/properties/PaintServer.h"
@@ -150,7 +152,8 @@ struct ResolvedMarker {
 
 /// The resolved paint server for a fill or stroke.
 using ResolvedPaintServer =
-    std::variant<PaintServer::None, PaintServer::Solid, PaintResolvedReference>;
+    std::variant<PaintServer::None, PaintServer::Solid, PaintResolvedReference,
+                 std::shared_ptr<const InlineGradient>>;
 
 /// The resolved filter effect for a filter.
 using ResolvedFilterEffect = std::variant<std::vector<FilterEffect>, ResolvedReference>;
@@ -174,7 +177,9 @@ inline bool HasPaint(const ResolvedPaintServer& paint) {
  * @param rhs Second paint.
  */
 inline bool IsProvablySamePaint(const ResolvedPaintServer& lhs, const ResolvedPaintServer& rhs) {
-  if (std::holds_alternative<PaintResolvedReference>(lhs) || lhs.index() != rhs.index()) {
+  if (std::holds_alternative<PaintResolvedReference>(lhs) ||
+      std::holds_alternative<std::shared_ptr<const InlineGradient>>(lhs) ||
+      lhs.index() != rhs.index()) {
     return false;
   }
   const auto* lhsSolid = std::get_if<PaintServer::Solid>(&lhs);

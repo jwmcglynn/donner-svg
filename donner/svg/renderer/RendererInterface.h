@@ -1622,6 +1622,29 @@ public:
   virtual void popFilterLayer() = 0;
 
   /**
+   * Pushes a filter layer that inverts RGB channels while preserving alpha (used for inverted
+   * luminance masks without exposing internal filter-graph types).
+   *
+   * @param region Optional filter region in local coordinates.
+   */
+  void pushInvertRgbFilterLayer(const std::optional<Box2d>& region) {
+    components::FilterGraph graph;
+    components::FilterNode node;
+    components::filter_primitive::ColorMatrix matrix;
+    matrix.type = ColorMatrixType::Matrix;
+    matrix.values = {
+        -1.0, 0.0,  0.0,  0.0, 1.0,  //
+        0.0,  -1.0, 0.0,  0.0, 1.0,  //
+        0.0,  0.0,  -1.0, 0.0, 1.0,  //
+        0.0,  0.0,  0.0,  1.0, 0.0,
+    };
+    node.primitive = std::move(matrix);
+    node.inputs = {components::FilterInput(components::FilterStandardInput::SourceGraphic)};
+    graph.nodes.push_back(std::move(node));
+    pushFilterLayer(graph, region);
+  }
+
+  /**
    * Begins mask rendering. The driver renders the mask content between pushMask and
    * transitionMaskToContent, then renders the actual content between transitionMaskToContent
    * and popMask.

@@ -48,6 +48,27 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "lottie_evaluator",
+    srcs = ["LottieEvaluator.cc"],
+    hdrs = ["LottieEvaluator.h"],
+    visibility = ["//donner/lottie:__subpackages__"],
+    deps = [
+        ":lottie_internal",
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "lottie_path_ops",
+    srcs = ["LottiePathOps.cc"],
+    hdrs = ["LottiePathOps.h"],
+    visibility = ["//donner/lottie:__subpackages__"],
+    deps = [
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
     name = "lottie_core",
     srcs = [
         "LottieAnimation.cc",
@@ -64,7 +85,12 @@ donner_cc_library(
     implementation_deps = [
         ":dot_lottie",
         ":json_parser",
+        ":lottie_evaluator",
         ":lottie_internal",
+        ":lottie_path_ops",
+        "//donner/base/encoding:base64",
+        "//donner/base/encoding:jpeg_decoder",
+        "//donner/base/encoding:png_decoder",
         "//donner/svg/renderer:renderer_interface",
     ],
     visibility = ["//visibility:public"],
@@ -115,6 +141,24 @@ donner_cc_test(
     deps = [
         ":lottie_core",
         "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/renderer/tests:renderer_test_backend",
+        "@com_google_gtest//:gtest_main",
+        "@zlib",
+    ],
+)
+
+donner_cc_test(
+    name = "lottie_animation_tests",
+    srcs = ["tests/LottieAnimation_tests.cc"],
+    opens_gpu_device = True,
+    variants = ["geode"],
+    deps = [
+        ":lottie_core",
+        ":lottie_evaluator",
+        ":lottie_internal",
+        ":lottie_path_ops",
+        "//donner/base/encoding:base64",
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/renderer/tests:renderer_test_backend",
         "@com_google_gtest//:gtest_main",
