@@ -69,6 +69,7 @@
 #endif
 #include "donner/svg/text/TextBackendSimple.h"
 #include "donner/svg/text/TextEngineHelpers.h"
+#include "donner/svg/text/TextGlyphCell.h"
 #include "donner/svg/text/TextPathWarp.h"
 #include "donner/svg/text/TextTransform.h"
 #ifdef DONNER_TEXT_FULL
@@ -285,9 +286,18 @@ FontHandle selectBackendSafeFont(const TextBackend& backend, FontManager& fontMa
   return font;
 }
 
-/// Existing shaping treats line feeds and tabs as blanks while retaining source byte offsets.
+/// The characters of computed text that shape as blanks and keep their byte offsets: line feeds,
+/// the forced breaks \ref kParagraphBreak and \ref kLineBreak, and tabs.
+constexpr std::string_view kBlankShapingControls = "\n\v\f\t";
+
 bool IsBlankShapingControl(char32_t cp) {
-  return cp == '\n' || cp == '\t';
+  return cp == U'\n' || cp == U'\v' || cp == U'\f' || cp == U'\t';
+}
+
+/// The first character of \p text at or after \p from that forces a new line under \p mode, or
+/// `npos`.
+size_t FindForcedLineBreak(std::string_view text, WhiteSpace mode, size_t from = 0) {
+  return text.find_first_of(PreservesSegmentBreaks(mode) ? "\n\v\f" : "\v\f", from);
 }
 
 /// Identifies the same typographic interior for shaping and paragraph boundaries.
@@ -2987,17 +2997,19 @@ void StageTextPathRun(TextRun& run, size_t runIndex,
       glyph.xPosition += state.advance - cluster.pathOffset;
     }
     state.advance += glyph.xAdvance;
+    glyph.trailingSpacing = 0.0;
     cluster.glyphEnd = gi + 1;
     cluster.advance = state.advance - cluster.pathOffset;
     if (EndsTextPathCluster(run, gi, charIndex, mappings)) {
       size_t byteIndex = GetPositioningCluster(run.glyphs[cluster.glyphStart]);
       const uint32_t codepoint = decodeUtf8(spanText, byteIndex);
       if (!backend.isCursive(codepoint)) {
-        state.advance += span.letterSpacingPx;
+        glyph.trailingSpacing += span.letterSpacingPx;
       }
       if (codepoint == 0x20) {
-        state.advance += span.wordSpacingPx;
+        glyph.trailingSpacing += span.wordSpacingPx;
       }
+      state.advance += glyph.trailingSpacing;
     }
   }
 }
@@ -3316,16 +3328,26 @@ double InlinePenPosition(const TextGlyph& glyph, bool vertical) {
              : glyph.xPosition;
 }
 
-/**
- * Moves a glyph's pen position to \p pen and scales its inline advance by \p scale. The stretch
- * of an upright vertical glyph along the inline axis also stretches its offset from the pen.
- */
-void PlaceStretchedGlyph(TextGlyph& glyph, double pen, double scale, bool vertical) {
+/// Scales the distances along the line from the pen to the origin of \p glyph.
+void ScaleInlineOffsets(TextGlyph& glyph, double scale, bool vertical) {
+  glyph.horizontalPenOffset.x *= scale;
   if (vertical) {
     glyph.verticalOriginOffset *= scale;
     if (glyph.verticalInlineOffset) {
       *glyph.verticalInlineOffset *= scale;
     }
+  }
+}
+
+/**
+ * Moves a glyph's pen position to \p pen and scales its inline advance and the spacing after it by
+ * \p scale. The stretch of an upright vertical glyph along the inline axis also stretches its
+ * offset from the pen.
+ */
+void PlaceStretchedGlyph(TextGlyph& glyph, double pen, double scale, bool vertical) {
+  glyph.trailingSpacing *= scale;
+  ScaleInlineOffsets(glyph, scale, vertical);
+  if (vertical) {
     glyph.yPosition = pen + glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
     glyph.yAdvance *= scale;
   } else {
@@ -3383,6 +3405,10 @@ struct OrdinaryLengthScope {
   /// loop accrues that adjustment after the last character but leaves following text undefined;
   /// Chrome shifts it by the accrued amount, and the resvg references agree.
   double trailingAdvance = 0;
+  /// Distance that the enclosing scopes add between this scope and the text after it.
+  double spacingAfter = 0;
+  /// Whether no text follows this scope, or only text with a position of its own.
+  bool endsText = false;
   double position = 0;
   bool absoluteReset = false;
 };
@@ -3946,6 +3972,18 @@ private:
     return !target || lengths.adjust(members, *target, scope.adjust);
   }
 
+  /// Sets the spacing after the cell \p index from \p spacing, which it had before `textLength`.
+  /// @param cells All cells at their final position. @param index Cell in \p cells.
+  /// @param spacing Letter and word spacing after the last glyph of the cell.
+  /// @param[out] last Last glyph of the cell.
+  static void setVisualSpacing(std::span<const VisualLengthCell> cells, size_t index,
+                               double spacing, TextGlyph& last) {
+    if (index + 1 < cells.size() && !cells[index + 1].absolute) {
+      const VisualLengthCell& next = cells[index + 1];
+      last.trailingSpacing = spacing * next.gapScale + next.addedGap;
+    }
+  }
+
   void emitVisualItems(std::span<const VisualLengthItem> items,
                        std::span<const VisualLengthCell> cells) {
     const LengthAnchorIndex anchorIndex = IndexLengthAnchors(anchors_, runs_.size(), vertical_);
@@ -3959,9 +3997,19 @@ private:
           origin = {cell.start, cluster.pathOffset};
         }
         cluster.pathOffset = origin.localOffset + cell.start - origin.output;
+        TextGlyph* last = cluster.glyphEnd > cluster.glyphStart
+                              ? &runs_[cluster.runIndex].glyphs[cluster.glyphEnd - 1]
+                              : nullptr;
+        const double spacing = last ? last->trailingSpacing : 0.0;
         scalePathCluster(cluster, cell.scale);
+        if (last) {
+          setVisualSpacing(cells, index, spacing, *last);
+        }
       } else {
+        TextGlyph& last = runs_[item.index].glyphs[item.glyphEnd - 1];
+        const double spacing = last.trailingSpacing;
         emitVisualGlyphs(item, cell, anchorIndex);
+        setVisualSpacing(cells, index, spacing, last);
       }
     }
   }
@@ -4136,6 +4184,19 @@ private:
     positionItems(scope);
   }
 
+  /// Returns whether \p item is the last of the text, or the text after it has its own position.
+  static bool itemEndsText(const OrdinaryLengthScope& scope, const Item& item) {
+    return &item == &scope.items.back() ? scope.endsText : (&item + 1)->absoluteReset;
+  }
+
+  /// Returns the distance that `textLength` adds between \p item and the text after it.
+  static double spacingAfterItem(const OrdinaryLengthScope& scope, const Item& item) {
+    if (itemEndsText(scope, item)) {
+      return 0.0;
+    }
+    return &item == &scope.items.back() ? scope.spacing + scope.spacingAfter : scope.spacing;
+  }
+
   void emitLeaf(const OrdinaryLengthScope& scope, const Item& item, double position) {
     auto& run = runs_[item.index];
     const double glyphBase = position + item.glyphOrigin - item.start;
@@ -4146,13 +4207,18 @@ private:
                          scope.spacing * static_cast<double>(index - item.glyphBegin);
       PlaceStretchedGlyph(glyph, pen, scope.scale, vertical_);
       StretchGlyphAlongInlineAxis(glyph, scope.scale, vertical_);
+      const bool endsItem = index + 1 == item.glyphEnd;
+      glyph.trailingSpacing += endsItem ? spacingAfterItem(scope, item) : scope.spacing;
     }
   }
 
   void emitItem(const OrdinaryLengthScope& scope, const Item& item) {
     const double position = scope.position + item.position;
     if (item.scope) {
-      scopes_[item.index].position = position;
+      auto& child = scopes_[item.index];
+      child.position = position;
+      child.endsText = itemEndsText(scope, item);
+      child.spacingAfter = spacingAfterItem(scope, item);
     } else if (item.path) {
       pathOutputPositions_[item.group][item.index] = position;
     } else {
@@ -4162,6 +4228,7 @@ private:
 
   void emitScopes() {
     scopes_.front().position = scopes_.front().start;
+    scopes_.front().endsText = true;
     pathOutputPositions_.reserve(paths_.size());
     for (const auto& path : paths_) {
       pathOutputPositions_.emplace_back(path.clusters.size());
@@ -4194,6 +4261,10 @@ private:
     cluster.pathOffset =
         origin.localOffset + *pathOutputPositions_[item.group][item.index] - origin.output;
     scalePathCluster(cluster, scope.scale);
+    if (cluster.glyphEnd > cluster.glyphStart) {
+      runs_[cluster.runIndex].glyphs[cluster.glyphEnd - 1].trailingSpacing +=
+          spacingAfterItem(scope, item);
+    }
   }
 
   void scalePathCluster(TextPathCluster& cluster, double scale) {
@@ -4201,8 +4272,12 @@ private:
     auto& run = runs_[cluster.runIndex];
     for (size_t index = cluster.glyphStart; index < cluster.glyphEnd; ++index) {
       auto& glyph = run.glyphs[index];
+      // INVARIANT: A staged x position contains the inline offset. Unless both are scaled, the pen
+      // that is found from them is not where the advance starts.
       glyph.xPosition *= scale;
       glyph.xAdvance *= scale;
+      glyph.trailingSpacing *= scale;
+      ScaleInlineOffsets(glyph, scale, vertical_);
       StretchGlyphAlongInlineAxis(glyph, scale, vertical_);
     }
   }
@@ -4250,6 +4325,17 @@ std::optional<bool> ApplyTextLengthOwnerPlan(Registry& registry, std::vector<Tex
   return TextLengthOwnerPlan(registry, runs, text, runExtents, params, vertical, paths, anchors,
                              visualWork)
       .apply();
+}
+
+/// Moves glyph \p index of \p glyphCount by the gaps that `textLength` adds before it, and records
+/// the gap after it. The last glyph has none.
+void AddGapsBeforeGlyph(TextGlyph& glyph, std::size_t index, std::size_t glyphCount, double gap,
+                        bool vertical) {
+  double& position = vertical ? glyph.yPosition : glyph.xPosition;
+  position += gap * static_cast<double>(index);
+  if (index + 1 < glyphCount) {
+    glyph.trailingSpacing += gap;
+  }
 }
 
 void applyTextLength(std::vector<TextRun>& runs, const components::ComputedTextComponent& text,
@@ -4381,11 +4467,7 @@ void applyTextLength(std::vector<TextRun>& runs, const components::ComputedTextC
           if (traversalStats) {
             ++traversalStats->glyphVisits;
           }
-          if (vertical) {
-            run.glyphs[gi].yPosition += extraPerGap * static_cast<double>(gi);
-          } else {
-            run.glyphs[gi].xPosition += extraPerGap * static_cast<double>(gi);
-          }
+          AddGapsBeforeGlyph(run.glyphs[gi], gi, run.glyphs.size(), extraPerGap, vertical);
         }
       } else {
         const double scaleFactor = targetLength / naturalLength;
@@ -4442,11 +4524,7 @@ void applyTextLength(std::vector<TextRun>& runs, const components::ComputedTextC
         size_t glyphIdx = 0;
         for (auto& r : runs) {
           for (auto& g : r.glyphs) {
-            if (vertical) {
-              g.yPosition += extraPerGap * static_cast<double>(glyphIdx);
-            } else {
-              g.xPosition += extraPerGap * static_cast<double>(glyphIdx);
-            }
+            AddGapsBeforeGlyph(g, glyphIdx, totalGlyphs, extraPerGap, vertical);
             ++glyphIdx;
           }
         }
@@ -4553,6 +4631,19 @@ void MarkTextChunkStarts(std::vector<TextRun>& runs, std::span<const ChunkBounda
   }
 }
 
+/// Flags the first glyph that a run has on each line after its first one.
+/// @param runs Runs to change.
+/// @param glyphLines Line of each glyph of each run.
+void MarkLineStarts(std::vector<TextRun>& runs,
+                    const std::vector<std::vector<size_t>>& glyphLines) {
+  for (size_t ri = 0; ri < std::min(runs.size(), glyphLines.size()); ++ri) {
+    const std::vector<size_t>& lines = glyphLines[ri];
+    for (size_t gi = 1; gi < std::min(runs[ri].glyphs.size(), lines.size()); ++gi) {
+      runs[ri].glyphs[gi].startsLine = lines[gi] != lines[gi - 1];
+    }
+  }
+}
+
 void CompactRejectedAnchorGlyphs(std::vector<TextRun>& runs,
                                  const std::vector<std::vector<bool>>& rejected) {
   for (size_t ri = 0; ri < rejected.size(); ++ri) {
@@ -4603,13 +4694,14 @@ double TextAreaIndent(const TextLayoutParams& params) {
   return params.inlineSizePx > 0.0 ? params.textIndentPx : 0.0;
 }
 
-/// Whether text is laid out in lines: it wraps, or it preserves a line feed or a tab.
+/// Whether text is laid out in lines: it wraps, forces a line break, or preserves a tab.
 bool HasLineLayout(const components::ComputedTextComponent& text, const TextLayoutParams& params) {
   return params.inlineSizePx > 0.0 ||
          std::any_of(text.spans.begin(), text.spans.end(), [](const auto& span) {
-           return PreservesSegmentBreaks(span.whiteSpace) &&
-                  std::string_view(span.text.data() + span.start, span.end - span.start)
-                          .find_first_of("\n\t") != std::string_view::npos;
+           const std::string_view value(span.text.data() + span.start, span.end - span.start);
+           return FindForcedLineBreak(value, span.whiteSpace) != std::string_view::npos ||
+                  (PreservesSegmentBreaks(span.whiteSpace) &&
+                   value.find('\t') != std::string_view::npos);
          });
 }
 
@@ -4888,7 +4980,7 @@ struct WrappingGlyph {
   bool backward = false;
 
   bool isSpace() const { return codepoint == ' ' || codepoint == '\t' || codepoint == 0x3000; }
-  bool isBreak() const { return codepoint == '\n' && PreservesSegmentBreaks(mode); }
+  bool isBreak() const { return ForcesLineBreak(codepoint, mode); }
 };
 
 /// The orientation that applies to a line: `text-orientation` only affects vertical text.
@@ -5540,6 +5632,11 @@ WrappedLineOffsets BuildWrappedLineOffsets(
 void PlaceWrappedGlyph(TextGlyph& glyph, const WrappingGlyph& item, const TextLayoutParams& params,
                        double shift, const WrappedLineOffsets& lineOffsets) {
   const double lineOffset = lineOffsets.offsetFor(item);
+  // INVARIANT: A line break, or a space that is removed at the end of a line, leaves no spacing
+  // behind. A combining mark has no advance of its own, but keeps the spacing after it.
+  if (item.isBreak() || (item.advance == 0.0 && item.originalAdvance != 0.0)) {
+    glyph.trailingSpacing = 0.0;
+  }
   if (isVertical(params.writingMode)) {
     glyph.yPosition = item.origin + item.x + shift +
                       glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
@@ -6061,6 +6158,23 @@ void BuildTextObjectBoundsIndex(Registry& registry, Entity textRootEntity,
     const Box2d childBounds = bounds->second;
     const Entity parent = registry.get<donner::components::TreeComponent>(*it).parent();
     AddTextObjectBounds(cache, parent, childBounds);
+  }
+}
+
+/// Fills \ref components::ComputedTextGeometryComponent::firstRunByEntity for all elements of a
+/// text.
+void BuildFirstRunIndex(const Registry& registry, Entity textRootEntity,
+                        components::ComputedTextGeometryComponent& cache) {
+  cache.firstRunByEntity.clear();
+  for (std::size_t run = 0; run < cache.sourceEntityByRun.size(); ++run) {
+    // INVARIANT: If an element has an entry, all elements around it have one too. So this visits
+    // each element once.
+    for (Entity entity = cache.sourceEntityByRun[run];
+         entity != entt::null && cache.firstRunByEntity.try_emplace(entity, run).second &&
+         entity != textRootEntity;) {
+      const auto* tree = registry.try_get<donner::components::TreeComponent>(entity);
+      entity = tree != nullptr ? tree->parent() : Entity(entt::null);
+    }
   }
 }
 
@@ -7504,6 +7618,11 @@ public:
     return true;
   }
 
+  /// Whether \p character is a forced line break that also ends its paragraph.
+  static bool endsParagraph(const Character& character) {
+    return character.control == U'\n' || character.control == U'\v';
+  }
+
   bool reject() {
     budget.rejected = true;
     return false;
@@ -7875,7 +7994,7 @@ private:
 
   bool startsParagraph(const TextSpan& span, size_t byte, size_t position, char32_t cp,
                        bool previousJoiner, bool pathBoundary) const {
-    if (paragraphs.empty() || pathBoundary || characters.back().control == U'\n') {
+    if (paragraphs.empty() || pathBoundary || endsParagraph(characters.back())) {
       return true;
     }
     // INVARIANT: The first addressable character owns the leading controls, including those in
@@ -7923,10 +8042,9 @@ private:
     return path != previous || (path && *path == entt::null);
   }
 
-  /// Marks the last character when it is a preserved tab or line feed of flat text.
+  /// Marks the last character when it is a preserved tab or a forced line break of flat text.
   void recordPreservedControl(const TextSpan& span, char32_t decoded) {
-    const bool preserved =
-        decoded == U'\t' || (decoded == U'\n' && PreservesSegmentBreaks(span.whiteSpace));
+    const bool preserved = decoded == U'\t' || ForcesLineBreak(decoded, span.whiteSpace);
     if (preserved && !span.pathSpline) {
       characters.back().control = decoded;
     }
@@ -8657,7 +8775,7 @@ std::vector<EmergencyAnalysisKey> EmergencyAnalysisKeys(const TextBackend::Shape
 bool EmergencySpace(const EmergencyCluster& cluster, std::string_view text) {
   size_t byte = cluster.start;
   const uint32_t cp = byte < text.size() ? decodeUtf8(text, byte) : 0;
-  return cp == ' ' || cp == '\t' || cp == '\n' || cp == 0x3000;
+  return cp == ' ' || IsBlankShapingControl(cp) || cp == 0x3000;
 }
 
 bool EmergencyWordOverflows(std::span<const EmergencyCluster> clusters, double measure,
@@ -9098,8 +9216,8 @@ private:
       return true;
     }
     const size_t next = node.range.byteEnd;
-    return next < options_.logicalText.size() && options_.logicalText[next] == '\n' &&
-           PreservesSegmentBreaks(options_.whiteSpace);
+    return next < options_.logicalText.size() &&
+           ForcesLineBreak(options_.logicalText[next], options_.whiteSpace);
   }
 
   void trimCollapsedSpaces(Node& node, std::vector<uint32_t> clusters) {
@@ -9323,15 +9441,15 @@ struct PreparedSpanChunk {
 };
 
 /// Keep forced lines in source order while each line shapes into its own visual order.
-std::vector<ChunkRange> SplitShapingRangesAtLineBreaks(std::string_view text,
+std::vector<ChunkRange> SplitShapingRangesAtLineBreaks(std::string_view text, WhiteSpace mode,
                                                        const std::vector<ChunkRange>& ranges) {
   std::vector<ChunkRange> result;
   result.reserve(ranges.size());
   for (const auto& range : ranges) {
     const auto chunk = text.substr(range.byteStart, range.byteEnd - range.byteStart);
     size_t start = 0;
-    for (size_t position = chunk.find('\n'); position != std::string_view::npos;
-         position = chunk.find('\n', position + 1)) {
+    for (size_t position = FindForcedLineBreak(chunk, mode); position != std::string_view::npos;
+         position = FindForcedLineBreak(chunk, mode, position + 1)) {
       if (position != start) {
         result.push_back({range.byteStart + start, range.byteStart + position});
       }
@@ -9350,9 +9468,8 @@ std::vector<ChunkRange> FindSpanShapingRanges(
     const SmallVector<std::optional<Lengthd>, 1>& xList,
     const SmallVector<std::optional<Lengthd>, 1>& yList) {
   auto ranges = findChunkRanges(text, xList, yList);
-  if (!span.pathSpline && PreservesSegmentBreaks(span.whiteSpace) &&
-      text.find('\n') != std::string_view::npos) {
-    return SplitShapingRangesAtLineBreaks(text, ranges);
+  if (!span.pathSpline && FindForcedLineBreak(text, span.whiteSpace) != std::string_view::npos) {
+    return SplitShapingRangesAtLineBreaks(text, span.whiteSpace, ranges);
   }
   return ranges;
 }
@@ -9361,14 +9478,14 @@ std::vector<ChunkRange> FindSpanShapingRanges(
 std::vector<bool> FindForcedShapingSeparators(
     const components::ComputedTextComponent::TextSpan& span, std::string_view text,
     const std::vector<ChunkRange>& ranges) {
-  if (span.pathSpline || !PreservesSegmentBreaks(span.whiteSpace) ||
-      text.find('\n') == std::string_view::npos) {
+  if (span.pathSpline || FindForcedLineBreak(text, span.whiteSpace) == std::string_view::npos) {
     return {};
   }
   std::vector<bool> result;
   result.reserve(ranges.size());
   for (const auto& range : ranges) {
-    result.push_back(range.byteStart < text.size() && text[range.byteStart] == '\n');
+    result.push_back(range.byteStart < text.size() &&
+                     ForcesLineBreak(text[range.byteStart], span.whiteSpace));
   }
   return result;
 }
@@ -10272,6 +10389,8 @@ private:
     bool fontKerning = true;
     double defaultY = 0.0;
     double verticalBaselineOffset = 0.0;
+    /// Index in \ref run of the last glyph of vertical text that advances the pen.
+    std::optional<size_t> lastAdvancingGlyph;
     double penX = 0.0;
     double penY = 0.0;
     double initialInlineDisplacement = 0.0;
@@ -10556,7 +10675,7 @@ private:
   }
 
   void prepareControlShapingText(SpanState& state) {
-    if (state.text.find_first_of("\n\t") != std::string_view::npos) {
+    if (state.text.find_first_of(kBlankShapingControls) != std::string_view::npos) {
       // INVARIANT: Shape controls as blank glyphs instead of removing them. Line layout and the DOM
       // methods need their byte clusters.
       state.controlShapingText = std::string(state.text);
@@ -10577,7 +10696,7 @@ private:
         continue;
       }
       return next.pathSpline.has_value() ||
-             (PreservesSegmentBreaks(next.whiteSpace) && next.text.data()[next.start] == '\n');
+             ForcesLineBreak(next.text.data()[next.start], next.whiteSpace);
     }
     return true;
   }
@@ -10680,22 +10799,23 @@ private:
     return LastWrappingLine(flat);
   }
 
-  /// The bidi text of a span with its preserved line feeds, which otherwise shape as spaces. Empty
-  /// when the span has none.
-  std::string bidiTextWithLineFeeds(const SpanState& state) const {
+  /// The bidi text of a span with the line breaks that end a paragraph, which otherwise shape as
+  /// spaces. Empty when the span has none. A line break inside a paragraph stays a space, because
+  /// layout breaks the lines of a paragraph after shaping.
+  std::string bidiTextWithParagraphBreaks(const SpanState& state) const {
     std::string result;
     if (!normalBidi_.enabled) {
       return result;
     }
     const auto& range = normalBidi_.spans[state.span - text_.spans.data()];
     for (size_t index = range.first; index < range.end; ++index) {
-      if (normalBidi_.characters[index].control != U'\n') {
+      if (!NormalBidiPlan::endsParagraph(normalBidi_.characters[index])) {
         continue;
       }
       if (result.empty()) {
         result = std::string(state.text);
       }
-      result[normalBidi_.characters[index].byte - range.byte] = '\n';
+      result[normalBidi_.characters[index].byte - range.byte] = kParagraphBreak;
     }
     return result;
   }
@@ -10725,8 +10845,8 @@ private:
   }
 
   void prepareShapingRanges(SpanState& state) const {
-    const std::string lineFeedText = bidiTextWithLineFeeds(state);
-    const std::string_view text = lineFeedText.empty() ? state.text : lineFeedText;
+    const std::string paragraphText = bidiTextWithParagraphBreaks(state);
+    const std::string_view text = paragraphText.empty() ? state.text : paragraphText;
     state.chunkRanges = FindSpanShapingRanges(*state.span, text, state.xList, state.yList);
     state.forcedSeparators = FindForcedShapingSeparators(*state.span, text, state.chunkRanges);
   }
@@ -11058,18 +11178,15 @@ private:
                               cluster);
   }
 
-  void advanceVerticalPen(SpanState& state, const PreparedSpanChunk& prepared, size_t glyphIndex,
-                          uint32_t codepoint, const TextGlyph& glyph) const {
-    state.penY += glyph.yAdvance;
+  /// Returns the letter and word spacing after a glyph.
+  double spacingAfter(const SpanState& state, const PreparedSpanChunk& prepared, size_t glyphIndex,
+                      uint32_t codepoint) const {
     if (suppressesEmergencySpacing(state, prepared.shaped.glyphs[glyphIndex].cluster)) {
-      return;
+      return 0.0;
     }
-    if (!backend_.isCursive(codepoint)) {
-      state.penY += state.span->letterSpacingPx;
-    }
-    if (IsWordSpacingGroupEnd(prepared, glyphIndex, codepoint)) {
-      state.penY += state.span->wordSpacingPx;
-    }
+    const double letter = backend_.isCursive(codepoint) ? 0.0 : state.span->letterSpacingPx;
+    const bool endsWord = IsWordSpacingGroupEnd(prepared, glyphIndex, codepoint);
+    return letter + (endsWord ? state.span->wordSpacingPx : 0.0);
   }
 
   void layoutVerticalGlyph(SpanState& state, size_t chunkIndex, size_t glyphIndex,
@@ -11096,15 +11213,38 @@ private:
     glyph.verticalCrossOffset = glyph.xPosition - state.penX;
     glyph.verticalInlineOffset = glyph.yPosition - state.penY;
     glyph.xPosition += state.verticalBaselineOffset;
+    rotateDetachedVerticalMark(state, glyph);
     if (state.span->pathSpline) {
       glyph.xPosition -= state.penX;
       glyph.yPosition -= state.penY;
       glyph.xKern = shapedGlyph.yKern;
     }
     recordBidiPlacement(state, prepared, glyphIndex, codepoint, positioningCluster, glyph);
+    glyph.trailingSpacing = spacingAfter(state, prepared, glyphIndex, codepoint);
+    if (glyph.yAdvance != 0.0) {
+      state.lastAdvancingGlyph = state.run.glyphs.size();
+    }
     state.run.glyphs.push_back(glyph);
     state.lastSideways = glyph.sideways;
-    advanceVerticalPen(state, prepared, glyphIndex, codepoint, glyph);
+    state.penY += glyph.yAdvance;
+    state.penY += glyph.trailingSpacing;
+  }
+
+  /// Turns the offset of a combining mark from its base by the authored rotation, so that the mark
+  /// stays on its turned base.
+  void rotateDetachedVerticalMark(const SpanState& state, TextGlyph& glyph) const {
+    // INVARIANT: Bidirectional placement turns the marks itself, after it moved their bases.
+    // Turning them here as well would apply the rotation twice.
+    if (normalBidi_.enabled || state.span->pathSpline || glyph.yAdvance != 0.0 ||
+        glyph.rotateDegrees == (glyph.sideways ? 90.0 : 0.0)) {
+      return;
+    }
+    if (state.lastAdvancingGlyph) {
+      const TextGlyph& base = state.run.glyphs[*state.lastAdvancingGlyph];
+      if (GetPositioningCluster(base) == GetPositioningCluster(glyph)) {
+        rotateVerticalMark(glyph, base);
+      }
+    }
   }
 
   void applyHorizontalKerning(SpanState& state, size_t glyphIndex,
@@ -11154,6 +11294,7 @@ private:
     glyph.xAdvance = shapedGlyph.xAdvance;
     glyph.yAdvance = shapedGlyph.yAdvance;
     glyph.xKern = shapedGlyph.xKern;
+    glyph.horizontalPenOffset = Vector2d(shapedGlyph.xOffset, shapedGlyph.yOffset);
     glyph.fontSizeScale = shapedGlyph.fontSizeScale;
     glyph.cluster = shapedGlyph.cluster;
     glyph.positioningCluster = positioningCluster;
@@ -11180,20 +11321,6 @@ private:
     glyph.yPosition = base.yPosition + dx * sine + dy * cosine;
   }
 
-  void advanceHorizontalPen(SpanState& state, const PreparedSpanChunk& prepared, size_t glyphIndex,
-                            uint32_t codepoint, const TextBackend::ShapedGlyph& shapedGlyph) const {
-    state.penX += shapedGlyph.xAdvance;
-    if (suppressesEmergencySpacing(state, shapedGlyph.cluster)) {
-      return;
-    }
-    if (!backend_.isCursive(codepoint)) {
-      state.penX += state.span->letterSpacingPx;
-    }
-    if (IsWordSpacingGroupEnd(prepared, glyphIndex, codepoint)) {
-      state.penX += state.span->wordSpacingPx;
-    }
-  }
-
   void layoutHorizontalGlyph(SpanState& state, size_t chunkIndex, size_t glyphIndex,
                              uint32_t codepoint, unsigned int charIndex,
                              uint32_t positioningCluster, const std::optional<Lengthd>& groupX,
@@ -11213,8 +11340,10 @@ private:
     glyph.font = prepared.face(glyphIndex);
     rotateDetachedMark(state, hasAbsoluteX, hasAbsoluteY, glyph);
     recordBidiPlacement(state, prepared, glyphIndex, codepoint, positioningCluster, glyph);
+    glyph.trailingSpacing = spacingAfter(state, prepared, glyphIndex, codepoint);
     state.run.glyphs.push_back(glyph);
-    advanceHorizontalPen(state, prepared, glyphIndex, codepoint, shapedGlyph);
+    state.penX += shapedGlyph.xAdvance;
+    state.penX += glyph.trailingSpacing;
   }
 
   void recordBidiPlacement(const SpanState& state, const PreparedSpanChunk& prepared,
@@ -12069,6 +12198,9 @@ private:
       return true;
     }
     MarkTextChunkStarts(runs_, chunkBoundaries_);
+    if (wrapped_) {
+      MarkLineStarts(runs_, wrappedGlyphLines_);
+    }
     const bool vertical = isVertical(params_.writingMode);
     const std::optional<bool> ownerHandled =
         wrapped_ ? true
@@ -12182,9 +12314,10 @@ private:
                : std::nullopt;
   }
 
-  bool followsBidiLineFeed(size_t paragraph) const {
+  /// Whether a forced line break ends the paragraph before \p paragraph.
+  bool followsBidiParagraphBreak(size_t paragraph) const {
     const size_t first = normalBidi_.paragraphs[paragraph].first;
-    return first > 0 && normalBidi_.characters[first - 1].control == U'\n';
+    return first > 0 && NormalBidiPlan::endsParagraph(normalBidi_.characters[first - 1]);
   }
 
   void beginBidiParagraph(std::vector<size_t>& order, const NormalBidiPlan::Character& initial,
@@ -12210,7 +12343,7 @@ private:
     if (newLine) {
       startChunkOnBidiLine(chunkBoundaries_.back());
     }
-    chunkBoundaries_.back().startsLine = followsBidiLineFeed(initial.paragraph) && !x && !y &&
+    chunkBoundaries_.back().startsLine = followsBidiParagraphBreak(initial.paragraph) && !x && !y &&
                                          !(initial.sourceByte == 0 && span.startsNewChunk);
   }
 
@@ -12849,6 +12982,7 @@ private:
     }
     glyph.xPosition = pen.x + item.offsetX + source.dx;
     glyph.yPosition = pen.y + item.baseline + item.offsetY + source.dy;
+    glyph.trailingSpacing = item.spacing;
     glyph.rightToLeft = source.level % 2 != 0;
     glyph.visualOrder = pen.visualOrder++;
     glyph.absoluteInlinePosition = (isVertical(params_.writingMode) ? absoluteY : absoluteX) ||
@@ -13006,7 +13140,7 @@ private:
     const bool hasBreakingY = (!nextSpan.pathSpline || state.vertical) && nextSpan.hasExplicitY();
     return !nextSpan.hasExplicitX() && !hasBreakingY &&
            nextSpan.textTransform != TextTransform::FullWidth &&
-           nextText.find_first_of("\n\t") == std::string_view::npos;
+           nextText.find_first_of(kBlankShapingControls) == std::string_view::npos;
   }
 
   bool matchesCrossSpanPathScope(const TextSpan& span, const TextSpan& nextSpan) const {
@@ -13838,55 +13972,46 @@ std::pair<double, double> RunCellExtent(const TextEngine& engine, const TextRun&
           -static_cast<double>(metrics.descent) * scale};
 }
 
-/// Whether \p glyph stands upright in vertical text, so that its cell is centered on the pen.
-bool IsUprightInVerticalText(const TextRun& run, const TextGlyph& glyph) {
-  return isVertical(run.writingMode) && !glyph.sideways;
-}
-
-/// Returns the character cell of \p glyph in glyph space, before its rotation and placement.
-Box2d GlyphCell(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom) {
-  double advance = isVertical(run.writingMode) && !run.onPath ? glyph.yAdvance : glyph.xAdvance;
-  if (run.writingMode == WritingMode::SidewaysLr && !run.onPath) {
-    // INVARIANT: The advance is negative because the line goes up, but the glyph's own axis goes up
-    // too. Without the change of sign the cell would cover the preceding character.
-    advance = -advance;
+/// Returns the area of \p glyph that receives pointer events, in glyph space: its character cell
+/// and the letter and word spacing after it. The spacing turns with the glyph, as its advance does.
+/// The glyph must not be on a stretched path.
+///
+/// On a path, layout reports a glyph that falls off the path with glyph index 0, which is also the
+/// index of a missing glyph (`.notdef`). Nothing in the layout of a path with `method="align"`
+/// tells them apart, so a missing glyph on such a path has no area either.
+Box2d GlyphHitCell(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom) {
+  // INVARIANT: A glyph that fell off its path was never placed, so its position is meaningless and
+  // must not be tested.
+  if (run.onPath && glyph.glyphIndex == 0) {
+    return Box2d();
+  }
+  Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
+  if (glyph.trailingSpacing <= 0.0) {
+    return cell;
   }
   if (IsUprightInVerticalText(run, glyph)) {
-    // INVARIANT: An upright glyph's origin is offset from the pen. The cell is centered on the pen,
-    // so without removing the offset the cell would miss half of the glyph.
-    const Vector2d pen(-glyph.verticalCrossOffset,
-                       -glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset));
-    const double halfEm = run.usedFontSizePx * 0.5;
-    return Box2d(pen - Vector2d(halfEm, 0.0), pen + Vector2d(halfEm, advance));
+    cell.bottomRight.y += glyph.trailingSpacing;
+    return cell;
   }
-  return Box2d(Vector2d(std::min(0.0, advance), -emTop * glyph.stretchScaleY),
-               Vector2d(std::max(0.0, advance), emBottom * glyph.stretchScaleY));
-}
-
-/// Returns the character cell of \p glyph warped along its stretched path. It is empty if the glyph
-/// is not on the path or has no area.
-Path PlaceStretchedCharacterCell(const TextRun& run, const TextGlyph& glyph, double emTop,
-                                 double emBottom) {
-  const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
-  if (cell.isEmpty()) {
-    return Path();
+  const bool vertical = isVertical(run.writingMode);
+  // INVARIANT: In a line that goes up, the advance and the offset are negative, but the glyph's own
+  // axis goes up too, and the spacing is a distance.
+  const double axis = run.writingMode == WritingMode::SidewaysLr && !run.onPath ? -1.0 : 1.0;
+  const double advance = vertical && !run.onPath ? axis * glyph.yAdvance : glyph.xAdvance;
+  const Vector2d penOffset = vertical
+                                 ? Vector2d(axis * glyph.verticalInlineOffset.value_or(0.0), 0.0)
+                                 : glyph.horizontalPenOffset;
+  const double spacingStart = advance - penOffset.x;
+  const double spacingEnd = spacingStart + glyph.trailingSpacing;
+  if (advance == 0.0) {
+    // INVARIANT: A mark has no cell, only spacing. The spacing is on the line, at the pen, so it
+    // must not move along the line with a mark that is placed over a letter.
+    return Box2d(Vector2d(spacingStart, cell.topLeft.y - penOffset.y),
+                 Vector2d(spacingEnd, cell.bottomRight.y - penOffset.y));
   }
-  return IsUprightInVerticalText(run, glyph)
-             ? PlaceStretchedTextPathOutline(PathBuilder().addRect(cell).build(), run, glyph)
-             : PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
-}
-
-/// Returns the bounds of the cell that \ref PlaceStretchedCharacterCell places for \p glyph.
-/// \p objectCell is the glyph's cell for the object bounding box, which is the same one unless the
-/// glyph is upright in vertical text.
-std::optional<Box2d> StretchedCharacterCellBounds(const TextRun& run, const TextGlyph& glyph,
-                                                  double emTop, double emBottom,
-                                                  const Path& objectCell) {
-  if (IsUprightInVerticalText(run, glyph)) {
-    const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
-    return cell.empty() ? std::nullopt : std::optional(cell.bounds());
-  }
-  return objectCell.empty() ? std::nullopt : std::optional(objectCell.bounds());
+  cell.topLeft.x = std::min(cell.topLeft.x, spacingStart);
+  cell.bottomRight.x = std::max(cell.bottomRight.x, spacingEnd);
+  return cell;
 }
 
 /// Returns the union of the glyph cells of \p run. If the run is on a stretched path, also sets
@@ -13899,21 +14024,36 @@ std::optional<Box2d> CachedTextRunCellBounds(
   outStretchedCellBounds.assign(run.stretchedTextPath ? run.glyphs.size() : 0u, std::nullopt);
   for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
     const TextGlyph& glyph = run.glyphs[glyphIndex];
-    Path cell;
-    if (run.stretchedTextPath && glyph.textPathOrigin) {
-      cell = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
-      outStretchedCellBounds[glyphIndex] =
-          StretchedCharacterCellBounds(run, glyph, emTop, emBottom, cell);
-    } else {
-      const double geometricScaleY = glyph.stretchScaleY;
-      cell = PathBuilder()
-                 .addRect(Box2d::FromXYWH(0.0, -emTop * geometricScaleY, glyph.xAdvance,
-                                          (emTop + emBottom) * geometricScaleY))
-                 .build();
-      cell = transformPath(cell, Transform2d::Translate(glyph.xPosition, glyph.yPosition));
+    const std::optional<Box2d> cell = PlacedGlyphCellBounds(run, glyph, emTop, emBottom);
+    if (!cell) {
+      continue;
     }
-    if (!cell.empty()) {
-      addBox(result, initialized, cell.bounds());
+    if (run.stretchedTextPath && glyph.textPathOrigin) {
+      outStretchedCellBounds[glyphIndex] = cell;
+    }
+    addBox(result, initialized, *cell);
+  }
+  return initialized ? std::optional(result) : std::nullopt;
+}
+
+/// Returns the bounds of the areas of \p run that receive pointer events, or `std::nullopt` if
+/// there are none.
+/// @param run Run to add. @param emTop Ascent of its cells. @param emBottom Descent of its cells.
+/// @param stretchedCellBounds Bounds of the cells of a run on a stretched path.
+std::optional<Box2d> CharacterHitBounds(const TextRun& run, double emTop, double emBottom,
+                                        std::span<const std::optional<Box2d>> stretchedCellBounds) {
+  bool initialized = false;
+  Box2d result;
+  for (const std::optional<Box2d>& cell : stretchedCellBounds) {
+    if (cell) {
+      addBox(result, initialized, *cell);
+    }
+  }
+  if (!run.stretchedTextPath) {
+    for (const TextGlyph& glyph : run.glyphs) {
+      if (const Box2d cell = GlyphHitCell(run, glyph, emTop, emBottom); !cell.isEmpty()) {
+        addBox(result, initialized, TextRootFromGlyph(glyph).transformBox(cell));
+      }
     }
   }
   return initialized ? std::optional(result) : std::nullopt;
@@ -13945,6 +14085,30 @@ Vector2d CachedTextPathAdvance(const TextGlyph& glyph, bool vertical) {
                   glyph.xAdvance * sine + glyph.yAdvance * cosine);
 }
 
+/// Returns the alignment point of \p glyph, where its advance starts. In vertical text the origin
+/// of the outline is offset from that point.
+Vector2d GlyphAlignmentPoint(const TextRun& run, const TextGlyph& glyph) {
+  const Vector2d position(glyph.xPosition, glyph.yPosition);
+  const double across = isVertical(run.writingMode) ? glyph.verticalCrossOffset : 0.0;
+  const double along = isVertical(run.writingMode)
+                           ? glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset)
+                           : 0.0;
+  if (!run.onPath) {
+    return position - Vector2d(across, along);
+  }
+  // INVARIANT: On a path, the offset turns with the glyph. The point must be found in glyph space,
+  // or it would leave the path wherever the path is not vertical.
+  const Vector2d glyphPoint = glyph.sideways ? Vector2d(-along, across) : Vector2d(-across, -along);
+  if (run.stretchedTextPath) {
+    const double rotation = glyph.textPathLocalRotateDegrees.value_or(0.0);
+    return MapTextPathPoint(*run.stretchedTextPath, glyph,
+                            Transform2d::Rotate(rotation * MathConstants<double>::kDegToRad)
+                                .transformPosition(glyphPoint))
+        .value_or(position);
+  }
+  return TextRootFromGlyph(glyph).transformPosition(glyphPoint);
+}
+
 void UpdateRtlCharacterEdges(
     const TextGlyph& glyph, const Vector2d& start,
     components::ComputedTextGeometryComponent::CharacterGeometry& character, bool vertical) {
@@ -13971,10 +14135,7 @@ void UpdateRtlCharacterEdges(
 void UpdateCachedCharacterGeometry(
     const TextRun& run, const TextGlyph& glyph, bool vertical,
     components::ComputedTextGeometryComponent::CharacterGeometry& charGeom) {
-  const auto warpedStart = run.stretchedTextPath
-                               ? MapTextPathPoint(*run.stretchedTextPath, glyph, Vector2d(0.0, 0.0))
-                               : std::nullopt;
-  const Vector2d start = warpedStart.value_or(Vector2d(glyph.xPosition, glyph.yPosition));
+  const Vector2d start = GlyphAlignmentPoint(run, glyph);
   if (!charGeom.rendered) {
     charGeom.startPosition =
         glyph.rightToLeft && !run.onPath ? start + Vector2d(glyph.xAdvance, glyph.yAdvance) : start;
@@ -14356,6 +14517,13 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
     ++objectBoundingBoxSpanVisits;
     AddTextObjectBounds(cache, span.sourceEntity, *runEmBounds);
   }
+  cache.characterHitBoundsByRun.resize(runIndex + 1);
+  if (const auto hitBounds =
+          CharacterHitBounds(run, emTop, emBottom, cache.stretchedCellBounds[runIndex])) {
+    cache.characterHitBoundsByRun[runIndex] = hitBounds;
+    cache.characterHitBounds =
+        Box2d::Union(cache.characterHitBounds.value_or(*hitBounds), *hitBounds);
+  }
   const bool hasPaintedGlyphs = HasPaintedTextGlyphs(span, run);
   CachedRunOutlineTagger tagger(runIndex);
   // INVARIANT: The cached outlines are the ones the renderers draw: every glyph of the run but
@@ -14479,14 +14647,10 @@ bool ReferenceSpanIsInSubtree(Registry& registry, Entity source, Entity subtree,
   return false;
 }
 
-Transform2d TextRootFromReferenceGlyph(const TextGlyph& glyph) {
-  return Transform2d::Rotate(glyph.rotateDegrees * MathConstants<double>::kPi / 180.0) *
-         Transform2d::Translate(glyph.xPosition, glyph.yPosition);
-}
-
 bool AddReferenceGlyphCell(TextEngine::ReferenceGeometry& result, const TextRun& run,
                            const TextGlyph& glyph, double emTop, double emBottom,
                            TextReferenceWork& work) {
+  const Box2d localCell = GlyphCell(run, glyph, emTop, emBottom);
   Box2d cell;
   if (run.stretchedTextPath && glyph.textPathOrigin) {
     constexpr std::size_t kCellCommandsAndPoints = 5u + 4u;
@@ -14494,16 +14658,14 @@ bool AddReferenceGlyphCell(TextEngine::ReferenceGeometry& result, const TextRun&
         !work.reserve(1u)) {
       return false;
     }
-    Path cellPath = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
+    const Path cellPath =
+        PlaceStretchedTextPathOutline(PathBuilder().addRect(localCell).build(), run, glyph);
     if (cellPath.empty()) {
       return work.reject();
     }
     cell = cellPath.bounds();
   } else {
-    const double geometricScaleY = glyph.stretchScaleY;
-    const Box2d localCell(Vector2d(std::min(0.0, glyph.xAdvance), -emTop * geometricScaleY),
-                          Vector2d(std::max(0.0, glyph.xAdvance), emBottom * geometricScaleY));
-    cell = TextRootFromReferenceGlyph(glyph).transformBox(localCell);
+    cell = TextRootFromGlyph(glyph).transformBox(localCell);
   }
   if (!std::isfinite(cell.topLeft.x) || !std::isfinite(cell.topLeft.y) ||
       !std::isfinite(cell.bottomRight.x) || !std::isfinite(cell.bottomRight.y)) {
@@ -14823,6 +14985,7 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
   // unseen scalable bitmap strike.
   cache.bitmapGlyphDecodeRevision = bitmapGlyphDecodeRevision();
   BuildTextObjectBoundsIndex(registry_, textRootEntity, cache);
+  BuildFirstRunIndex(registry_, textRootEntity, cache);
 
   cache.runs = runs;
   cache.retryAfterTextPathWorkRejection =
@@ -15092,25 +15255,20 @@ namespace {
 
 /// Returns \p point, in text-local space, in the space of \p glyph if its character cell \p cell
 /// contains the point. The glyph must not be on a stretched path.
-///
-/// On a path, layout reports a glyph that falls off the path with glyph index 0, which is also the
-/// index of a missing glyph (`.notdef`). Nothing in the layout of a path with `method="align"`
-/// tells them apart, so a missing glyph on such a path contains no point either.
-std::optional<Vector2d> PointInGlyphCell(const TextRun& run, const TextGlyph& glyph,
-                                         const Box2d& cell, const Vector2d& point) {
-  // INVARIANT: A glyph that fell off its path was never placed, so its position is meaningless and
-  // must not be tested.
-  if ((run.onPath && glyph.glyphIndex == 0) || cell.isEmpty()) {
+std::optional<Vector2d> PointInGlyphCell(const TextGlyph& glyph, const Box2d& cell,
+                                         const Vector2d& point) {
+  if (cell.isEmpty()) {
     return std::nullopt;
   }
-  const Vector2d glyphPoint = TextRootFromReferenceGlyph(glyph).inverse().transformPosition(point);
+  const Vector2d glyphPoint = TextRootFromGlyph(glyph).inverse().transformPosition(point);
   return cell.contains(glyphPoint) ? std::optional(glyphPoint) : std::nullopt;
 }
 
 using SharedClusterPart = components::ComputedTextGeometryComponent::SharedClusterPart;
 
 /// Returns the run whose characters in a shared cluster are at \p point, in text-local space. The
-/// characters divide the length of the cluster equally.
+/// characters divide the advance of the cluster equally. The spacing after it belongs to the
+/// character next to it.
 /// @param engine Engine that laid out \p run.
 /// @param run Run with the glyphs of the cluster. It must not be on a stretched path.
 /// @param parts Parts of the cluster, in logical order.
@@ -15127,13 +15285,15 @@ std::optional<std::size_t> SharedClusterOwnerAt(const TextEngine& engine, const 
     }
     const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
     const bool upright = IsUprightInVerticalText(run, glyph);
-    if (const auto glyphPoint = PointInGlyphCell(run, glyph, cell, point)) {
+    const double advance = upright ? cell.height() : cell.width();
+    if (const auto glyphPoint =
+            PointInGlyphCell(glyph, GlyphHitCell(run, glyph, emTop, emBottom), point)) {
       const Vector2d fromCellStart = *glyphPoint - cell.topLeft;
-      pointDistance = length + (upright ? fromCellStart.y : fromCellStart.x);
+      pointDistance = length + std::min(advance, upright ? fromCellStart.y : fromCellStart.x);
     }
-    length += upright ? cell.height() : cell.width();
+    length += advance;
   }
-  if (!pointDistance) {
+  if (!pointDistance || length <= 0.0) {
     return std::nullopt;
   }
   const double logicalDistance =
@@ -15159,15 +15319,27 @@ std::span<const SharedClusterPart> SharedClusterOfRun(
   return {parts.begin(), parts.end()};
 }
 
-/// Finds the character cells that contain one point, within a limit on the work for cells that must
-/// be warped along a path.
+/// Finds the character cells that contain one point, within a limit on the work.
 class CharacterCellHitTester {
 public:
   /// @param engine Engine that laid out the runs.
   /// @param point Point in text-local space.
-  /// @param maximumWork Limit on the path commands of the warped cells that are examined.
-  CharacterCellHitTester(const TextEngine& engine, const Vector2d& point, std::size_t maximumWork)
-      : engine_(engine), point_(point), remainingWork_(maximumWork) {}
+  /// @param budget Work left for the hit test. It must outlive this object.
+  CharacterCellHitTester(const TextEngine& engine, const Vector2d& point,
+                         TextEngine::CellHitBudget& budget UTILS_LIFETIME_BOUND)
+      : engine_(engine), point_(point), budget_(budget) {}
+
+  /// Charges the glyphs of \p run, which the search looks at a fixed number of times. Returns
+  /// false, and sets \ref exhausted, if they are more than what is left. The run must then not be
+  /// searched.
+  bool chargeRun(const TextRun& run) {
+    if (run.glyphs.size() > budget_.glyphs) {
+      stop();
+      return false;
+    }
+    budget_.glyphs -= run.glyphs.size();
+    return true;
+  }
 
   /// Returns whether a character cell of \p run contains the point. If this returns false and
   /// \ref exhausted is true, not every cell was examined.
@@ -15184,7 +15356,7 @@ public:
       return std::ranges::any_of(
           run.glyphs, [&, top = emTop, bottom = emBottom](const auto& glyph) {
             return glyph.cluster < clusterEnd &&
-                   PointInGlyphCell(run, glyph, GlyphCell(run, glyph, top, bottom), point_);
+                   PointInGlyphCell(glyph, GlyphHitCell(run, glyph, top, bottom), point_);
           });
     }
     const std::size_t count = std::min(run.glyphs.size(), stretchedCellBounds.size());
@@ -15201,78 +15373,187 @@ public:
   bool exhausted() const { return exhausted_; }
 
 private:
+  /// Ends the search here and in the texts below, because a cell that was not examined may cover
+  /// them.
+  void stop() {
+    exhausted_ = true;
+    budget_ = {.glyphs = 0, .warpCommands = 0};
+  }
+
   bool stretchedCellContainsPoint(const TextRun& run, const TextGlyph& glyph, double emTop,
                                   double emBottom) {
-    if (remainingWork_ == 0) {
-      exhausted_ = true;
+    if (budget_.warpCommands == 0) {
+      stop();
       return false;
     }
-    const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
+    const Path cell = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
     const std::size_t work = cell.commands().size();
     // INVARIANT: The warper emits at most kMaximumTextPathWarpExpansion (256) lines for each of the
     // rectangle's 4 points, plus a move and a close. The one cell that is warped before this check
     // therefore exceeds the limit by fewer than 1,026 commands.
-    if (work > remainingWork_) {
-      exhausted_ = true;
+    if (work > budget_.warpCommands) {
+      stop();
       return false;
     }
-    remainingWork_ -= work;
+    budget_.warpCommands -= work;
     return cell.isInside(point_, FillRule::NonZero, /*boundaryTolerance=*/0.0);
   }
 
   const TextEngine& engine_;
   Vector2d point_;
-  std::size_t remainingWork_;
+  TextEngine::CellHitBudget& budget_;
   bool exhausted_ = false;
 };
 
-}  // namespace
+/// Returns whether \p point is in a character of \p run, and not only in the spacing after one.
+/// @param engine Engine that laid out \p run. @param run Run with a cell at \p point.
+/// @param point Point in text-local space.
+bool IsInCharacterOfRun(const TextEngine& engine, const TextRun& run, const Vector2d& point) {
+  // INVARIANT: Cells on a stretched path do not have the spacing.
+  return run.stretchedTextPath ||
+         std::ranges::any_of(
+             run.glyphs, [&, extent = RunCellExtent(engine, run)](const TextGlyph& glyph) {
+               const auto [top, bottom] = extent;
+               return !GlyphHitCell(run, glyph, top, bottom).isEmpty() &&
+                      PointInGlyphCell(glyph, GlyphCell(run, glyph, top, bottom), point);
+             });
+}
 
-std::vector<TextEngine::TextHit> TextEngine::textSourcesAtPosition(
-    EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext,
-    std::size_t maximumWork) const {
-  std::vector<TextHit> result;
-  components::ComputedTextGeometryComponent occurrence;
-  if (styleContext != nullptr) {
-    std::vector<TextRun> runs;
-    occurrence = occurrenceGeometry(handle, *styleContext, /*retainOutlines=*/false, &runs);
-    occurrence.runs = std::move(runs);
+/// Returns the hit at \p point for the text of the layout run \p owner.
+/// @param engine Engine that laid out the text. @param geometry Geometry of the text.
+/// @param owner Index of the run that owns the characters. @param run Run with their glyphs.
+/// @param point Point in text-local space.
+TextEngine::TextHit TextHitOfRun(const TextEngine& engine,
+                                 const components::ComputedTextGeometryComponent& geometry,
+                                 std::size_t owner, const TextRun& run, const Vector2d& point) {
+  return {.source = geometry.sourceEntityByRun[owner],
+          .pseudoStyle =
+              owner < geometry.pseudoStyleByRun.size() ? geometry.pseudoStyleByRun[owner] : nullptr,
+          .onlyInSpacing = !IsInCharacterOfRun(engine, run, point),
+          .run = owner};
+}
+
+/// Returns the elements of the text \p textRoot that have \p point in their object bounding box,
+/// topmost first. An element is above its ancestors and the siblings before it.
+std::vector<TextEngine::BoxHit> ObjectBoundsAt(
+    EntityHandle textRoot, const components::ComputedTextGeometryComponent& geometry,
+    const Vector2d& point) {
+  std::vector<TextEngine::BoxHit> result;
+  std::vector<Entity> pending{textRoot.entity()};
+  while (!pending.empty()) {
+    const Entity entity = pending.back();
+    pending.pop_back();
+    const auto bounds = geometry.objectBoundsByEntity.find(entity);
+    // INVARIANT: The box of an element contains the boxes of its descendants.
+    if (bounds == geometry.objectBoundsByEntity.end() || !bounds->second.contains(point)) {
+      continue;
+    }
+    const auto firstRun = geometry.firstRunByEntity.find(entity);
+    result.push_back({.element = entity,
+                      .firstRun = firstRun != geometry.firstRunByEntity.end() ? firstRun->second
+                                                                              : std::size_t(0)});
+    const auto& registry = *textRoot.registry();
+    for (Entity child = registry.get<donner::components::TreeComponent>(entity).lastChild();
+         child != entt::null;
+         child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
+      pending.push_back(child);
+    }
   }
-  const components::ComputedTextGeometryComponent& geometry =
-      styleContext != nullptr ? occurrence : ensureComputedTextGeometryComponent(handle);
-  const auto addHit = [&](std::size_t run) {
-    result.push_back({.source = geometry.sourceEntityByRun[run],
-                      .pseudoStyle = run < geometry.pseudoStyleByRun.size()
-                                         ? geometry.pseudoStyleByRun[run]
-                                         : nullptr});
-  };
+  std::ranges::reverse(result);
+  return result;
+}
+
+/// Returns the bounds of each cell of the layout run \p run if it is on a stretched path.
+std::span<const std::optional<Box2d>> StretchedCellBoundsOfRun(
+    const components::ComputedTextGeometryComponent& geometry UTILS_LIFETIME_BOUND,
+    std::size_t run) {
+  return run < geometry.stretchedCellBounds.size() ? std::span(geometry.stretchedCellBounds[run])
+                                                   : std::span<const std::optional<Box2d>>();
+}
+
+/// Returns whether \p bounds exist and contain \p point.
+bool Contains(const std::optional<Box2d>& bounds, const Vector2d& point) {
+  return bounds && bounds->contains(point);
+}
+
+/// Returns the hit for each run of a text that has a cell at a point, topmost first.
+/// @param engine Engine that laid out the text. @param geometry Geometry of the text.
+/// @param point Point in text-local space.
+/// @param budget Work left for the hit test.
+/// @param[out] outComplete Whether every cell was examined.
+std::vector<TextEngine::TextHit> FindTextHits(
+    const TextEngine& engine, const components::ComputedTextGeometryComponent& geometry,
+    const Vector2d& point, TextEngine::CellHitBudget& budget, bool& outComplete) {
+  outComplete = true;
+  std::vector<TextEngine::TextHit> result;
+  if (!Contains(geometry.characterHitBounds, point)) {
+    return result;
+  }
   // INVARIANT: Layout runs are in paint order. Scanning from the last one reports the topmost text
   // first.
-  CharacterCellHitTester tester(*this, point, maximumWork);
-  for (std::size_t i = std::min(geometry.runs.size(), geometry.sourceEntityByRun.size());
+  CharacterCellHitTester tester(engine, point, budget);
+  for (std::size_t i = std::min(geometry.runs.size(), geometry.characterHitBoundsByRun.size());
        i-- > 0;) {
+    if (!Contains(geometry.characterHitBoundsByRun[i], point)) {
+      continue;
+    }
     const TextRun& run = geometry.runs[i];
-    const auto stretchedCellBounds = i < geometry.stretchedCellBounds.size()
-                                         ? std::span(geometry.stretchedCellBounds[i])
-                                         : std::span<const std::optional<Box2d>>();
+    if (!tester.chargeRun(run)) {
+      outComplete = false;
+      break;
+    }
     std::size_t clusterEnd = std::numeric_limits<std::size_t>::max();
     std::optional<std::size_t> sharedClusterOwner;
     if (const std::span<const SharedClusterPart> parts = SharedClusterOfRun(geometry, i);
         !parts.empty()) {
       clusterEnd = parts.front().clusterStart;
-      sharedClusterOwner = SharedClusterOwnerAt(*this, run, parts, point);
+      sharedClusterOwner = SharedClusterOwnerAt(engine, run, parts, point);
     }
     if (sharedClusterOwner) {
-      addHit(*sharedClusterOwner);
+      result.push_back(TextHitOfRun(engine, geometry, *sharedClusterOwner, run, point));
     }
-    if (sharedClusterOwner != i && tester.runContainsPoint(run, stretchedCellBounds, clusterEnd)) {
-      addHit(i);
+    if (sharedClusterOwner != i &&
+        tester.runContainsPoint(run, StretchedCellBoundsOfRun(geometry, i), clusterEnd)) {
+      result.push_back(TextHitOfRun(engine, geometry, i, run, point));
     }
     // INVARIANT: A cell that was not examined may cover the text below it, so an incomplete search
     // reports nothing further.
     if (tester.exhausted()) {
+      outComplete = false;
       break;
     }
+  }
+  return result;
+}
+
+}  // namespace
+
+std::vector<TextEngine::TextHit> TextEngine::textSourcesAtPosition(
+    EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext,
+    CellHitBudget* budget, std::vector<BoxHit>* outBoxes) const {
+  if (budget != nullptr && budget->glyphs == 0) {
+    if (outBoxes != nullptr) {
+      outBoxes->clear();
+    }
+    return {};
+  }
+  const EntityHandle textRoot(registry_, findTextRootEntity(handle));
+  components::ComputedTextGeometryComponent occurrence;
+  if (styleContext != nullptr) {
+    std::vector<TextRun> runs;
+    occurrence = occurrenceGeometry(handle, *styleContext, /*retainOutlines=*/false, &runs);
+    occurrence.runs = std::move(runs);
+    BuildTextObjectBoundsIndex(registry_, textRoot.entity(), occurrence);
+    BuildFirstRunIndex(registry_, textRoot.entity(), occurrence);
+  }
+  const components::ComputedTextGeometryComponent& geometry =
+      styleContext != nullptr ? occurrence : ensureComputedTextGeometryComponent(handle);
+  bool complete = false;
+  CellHitBudget ownBudget;
+  std::vector<TextHit> result =
+      FindTextHits(*this, geometry, point, budget != nullptr ? *budget : ownBudget, complete);
+  if (outBoxes != nullptr) {
+    *outBoxes = complete ? ObjectBoundsAt(textRoot, geometry, point) : std::vector<BoxHit>();
   }
   return result;
 }

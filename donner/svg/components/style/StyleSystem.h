@@ -711,6 +711,14 @@ public:
   /// Capacity of the calling thread's candidate list, in entries, for tests of the retention cap.
   static std::size_t CandidateListCapacityForTesting();
 
+  /**
+   * Returns the used color scheme of an element (CSS Color Adjustment 1, section 2.1).
+   *
+   * @param registry Registry of the document, which has the color scheme that the user prefers.
+   * @param style Computed style of the element.
+   */
+  static css::ColorScheme usedColorScheme(const Registry& registry, const PropertyRegistry& style);
+
   /// Resolve definite automatic root dimensions without mutating style or layout state.
   static std::optional<Vector2d> resolveAutomaticViewportSize(const Registry& registry);
 

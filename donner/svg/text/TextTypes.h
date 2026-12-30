@@ -124,10 +124,18 @@ struct TextGlyph {
   /// First glyph, in storage order, of an SVG text chunk. Within a run, the glyphs from one such
   /// glyph up to the next belong to one chunk.
   bool startsTextChunk = false;
+  /// First glyph, in storage order, that its run has on a line after the first one of the run.
+  bool startsLine = false;
   /// Intrinsic vertical glyph-origin X offset from its pen, excluding baseline alignment.
   double verticalCrossOffset = 0;
   /// Full intrinsic vertical inline offset, including sideways shaping offsets when available.
   std::optional<double> verticalInlineOffset;
+  /// Offset of the glyph from the pen in horizontal text, already included in \ref xPosition and
+  /// \ref yPosition. Marks that attach to a letter have one.
+  Vector2d horizontalPenOffset;
+  /// Distance that `letter-spacing`, `word-spacing` and `textLength` add between the end of the
+  /// glyph's advance and the pen of the next glyph in visual order. It is not part of the advance.
+  double trailingSpacing = 0;
 };
 
 /**

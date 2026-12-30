@@ -30,6 +30,7 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/css/MediaEnvironment.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGAccessibilityQuery.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -2746,6 +2747,29 @@ TEST_F(RenderingContextTest, HitTestRespectsClipPathOnText) {
               Eq(Entity(entt::null)));
 }
 
+/// @test A hit test lays out the text of a `<use>` instance only if some of the text can be hit.
+TEST_F(RenderingContextTest, HitTestDoesNotLayOutInstancesOfInertText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto layoutsOfHitTest = [&](std::string_view attributes) {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <defs><text id="t" x="10" y="50" font-size="24" )svg" +
+                             std::string(attributes) + R"svg(>A<tspan>B</tspan></text></defs>
+        <use href="#t"/><use href="#t" x="50"/>
+      </svg>
+    )svg");
+    RenderingContext ctx(document.registry());
+    ctx.instantiateRenderTree(false, warningSink_);
+    const auto& engine = document.registry().ctx().get<TextEngine>();
+    const std::size_t before = engine.layoutCallCountForTesting();
+    EXPECT_THAT(ctx.findIntersecting(Vector2d(190, 90)), Eq(Entity(entt::null)));
+    return engine.layoutCallCountForTesting() - before;
+  };
+  EXPECT_THAT(layoutsOfHitTest(R"(pointer-events="none")"), Eq(0u));
+  EXPECT_THAT(layoutsOfHitTest(R"(visibility="hidden")"), Eq(0u));
+  EXPECT_THAT(layoutsOfHitTest(""), testing::Gt(0u)) << "The test must be able to see a layout";
+}
+
 namespace {
 
 std::size_t ClipChainDepth(const RenderingContext::HitClipNode* chain) {
@@ -4363,6 +4387,33 @@ TEST_F(RenderingContextTest, BBoxOverManyUsesHasOnePseudoStyleAllowance) {
   const double limitedWidth = rowWidth();
   EXPECT_THAT(limitedWidth, Lt(fullWidth));
   EXPECT_THAT(rowWidth(), Eq(limitedWidth)) << "The next query starts with a new allowance.";
+}
+
+TEST_F(RenderingContextTest, PreferredColorSchemeRestylesOnlyDocumentsThatDependOnIt) {
+  struct Case {
+    std::string_view description;
+    std::string_view content;
+    bool restyles;
+  };
+  const std::array<Case, 6> cases = {{
+      {"no color scheme", "<rect fill='canvas'/>", false},
+      {"normal", "<rect fill='canvas' style='color-scheme: normal'/>", false},
+      {"one scheme", "<rect fill='canvas' style='color-scheme: dark'/>", false},
+      {"both schemes", "<rect fill='canvas' style='color-scheme: light dark'/>", true},
+      {"both schemes on an ancestor",
+       "<g style='color-scheme: dark light'><rect fill='canvas'/></g>", true},
+      {"media query", "<style>@media (prefers-color-scheme: dark) { rect { fill: red } }</style>",
+       true},
+  }};
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    SVGDocument document = ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'>" +
+                                    std::string(testCase.content) + "</svg>");
+    RenderingContext context(document.registry());
+    context.instantiateRenderTree(false, warningSink_);
+    EXPECT_THAT(context.setMedia({.colorScheme = css::ColorScheme::Dark}, std::nullopt),
+                Eq(testCase.restyles));
+  }
 }
 
 }  // namespace donner::svg::components
