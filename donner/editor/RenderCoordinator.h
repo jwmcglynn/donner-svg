@@ -514,8 +514,8 @@ public:
    * Return the selected layer whose cached pixels should be hidden while editor chrome remains
    * visible. This is used when the live selected element is `display:none`: hit-testing and the
    * next render already treat it as non-rendering, so the presenter must not keep drawing a stale
-   * promoted texture for that entity. If a source reparse remapped the selected element to a new
-   * entity, this returns the currently cached pre-reparse entity so that stale texture is hidden.
+   * promoted texture for that entity. If a source edit put a new element in the place of the
+   * selected one, this returns the entity of the cached texture, which is still the old element.
    * Deleted selected layers are also suppressed while the next render catches up so detached cached
    * tiles cannot remain visible.
    *

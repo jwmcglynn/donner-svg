@@ -77,8 +77,8 @@ TEST(StrokeMarkerPrefabs, InsertsDefinitionAndStyleAsOneUndoableDocumentEdit) {
   EXPECT_EQ(marker->getAttribute("orient"), "auto-start-reverse");
   EXPECT_THAT(std::string(std::string_view(*target->getAttribute("style"))),
               HasSubstr("marker-end: url(#donner-marker-filled-arrow)"));
-  EXPECT_THAT(std::string(app.document().document().source()), HasSubstr("<defs>"));
-  EXPECT_THAT(std::string(app.document().document().source()), HasSubstr("context-stroke"));
+  EXPECT_THAT(std::string(app.document().sourceText()), HasSubstr("<defs>"));
+  EXPECT_THAT(std::string(app.document().sourceText()), HasSubstr("context-stroke"));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
 
   app.undo();
@@ -98,7 +98,7 @@ TEST(StrokeMarkerPrefabs, ReusesTaggedDefinitionForStartAndEnd) {
   ASSERT_TRUE(app.flushFrame());
   ASSERT_TRUE(ApplyStrokeMarkerPrefab(app, "marker-start", StrokeMarkerPrefab::OpenArrow));
   ASSERT_TRUE(app.flushFrame());
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   EXPECT_THAT(source, HasSubstr("marker-start: url(#donner-marker-open-arrow)"));
   EXPECT_THAT(source, HasSubstr("marker-end: url(#donner-marker-open-arrow)"));
   EXPECT_EQ(source.find("<marker", source.find("<marker") + 1), std::string::npos);
@@ -184,7 +184,7 @@ TEST(StrokeMarkerPrefabs, PreservesExistingIdAndDefs) {
   EXPECT_EQ(prefab->getAttribute("data-donner-prefab-marker"), "dot");
   EXPECT_EQ(app.document().document().querySelector("#existing-defs")->getAttribute("id"),
             "existing-defs");
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               HasSubstr("marker-end: url(#donner-marker-dot-1)"));
 }
 
@@ -213,7 +213,7 @@ TEST(StrokeMarkerPrefabs, UnsafeTaggedIdCannotInjectCssOrCauseRepeatedDefinition
               HasSubstr("marker-end: url(#donner-marker-filled-arrow)"));
   EXPECT_THAT(std::string(std::string_view(*style)), Not(HasSubstr("fill: red")));
   EXPECT_THAT(std::string(std::string_view(*style)), Not(HasSubstr("https://")));
-  const std::string serialized(app.document().document().source());
+  const std::string serialized(app.document().sourceText());
   const std::size_t first = serialized.find("<marker");
   ASSERT_NE(first, std::string::npos);
   const std::size_t second = serialized.find("<marker", first + 1u);
@@ -238,7 +238,7 @@ TEST(StrokeMarkerPrefabs, DuplicateIdThatResolvesToAnotherElementIsNotReused) {
   ASSERT_TRUE(created.has_value());
   const auto target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               HasSubstr("marker-end: url(#donner-marker-filled-arrow-1)"));
 }
 

@@ -103,12 +103,6 @@ bool ElementTagEndsAt(const svg::SVGElement& element, std::string_view source, s
 
 }  // namespace
 
-bool HighlightElementSource(TextEditor& textEditor, const svg::SVGElement& element) {
-  const std::string source = textEditor.getText();
-  const std::optional<SourceByteRange> byteRange = ElementSourceByteRange(element, source);
-  return byteRange.has_value() && HighlightSourceByteRange(textEditor, *byteRange);
-}
-
 bool HighlightSourceByteRange(TextEditor& textEditor, SourceByteRange byteRange) {
   if (byteRange.end <= byteRange.start || byteRange.end > textEditor.getText().size()) {
     return false;
@@ -217,13 +211,6 @@ std::optional<svg::SVGElement> FindElementNearSourceOffset(const svg::SVGDocumen
 
     return current;
   });
-}
-
-std::optional<svg::SVGElement> FindElementAtSourceCursor(const svg::SVGDocument& document,
-                                                         const TextEditor& textEditor) {
-  const std::size_t offset = textEditor.getByteOffsetAtCoordinates(textEditor.getCursorPosition());
-  const std::string source = textEditor.getText();
-  return FindElementNearSourceOffset(document, source, offset);
 }
 
 }  // namespace donner::editor

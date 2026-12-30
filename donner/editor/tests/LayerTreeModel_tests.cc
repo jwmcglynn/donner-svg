@@ -12,6 +12,7 @@
 #include "donner/svg/DocumentState.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGRectElement.h"
 
 namespace donner::editor {
 namespace {
@@ -743,6 +744,38 @@ TEST(LayerTreeModelTest, GroupEditScopeShowsOnlyChildrenOfIsolatedGroup) {
   EXPECT_EQ(FindRow(model, "leaf"), nullptr);
   EXPECT_NE(FindRow(model, "rectTop"), nullptr);
   EXPECT_NE(FindRow(model, "rectBottom"), nullptr);
+}
+
+// Regression test for #3502: repeated create/delete cycles keep live nodes bounded and the Layers
+// panel model reflects only currently attached elements without detached zombies.
+TEST(LayerTreeModelTest, RepeatedInsertAndRemoveKeepsLiveLayerRowsBounded) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect id="keep" width="10" height="10"/></svg>)"));
+
+  LayerTreeModel model;
+  model.refresh(app);
+  ASSERT_EQ(model.rows().size(), 1u);
+  ASSERT_NE(FindRow(model, "keep"), nullptr);
+
+  svg::SVGDocument& doc = app.document().document();
+  for (int i = 0; i < 64; ++i) {
+    const std::string id = "ephemeral_" + std::to_string(i);
+    svg::SVGRectElement rect = svg::SVGRectElement::Create(doc);
+    ASSERT_THAT(rect.setAttribute("id", id),
+                ::testing::Property(&Expected<void, DomError>::has_value, true));
+    ASSERT_THAT(doc.svgElement().appendChild(rect),
+                ::testing::Property(&Expected<void, DomError>::has_value, true));
+    model.refresh(app);
+    ASSERT_EQ(model.rows().size(), 2u);
+    ASSERT_NE(FindRow(model, id), nullptr);
+
+    rect.remove();
+    model.refresh(app);
+    ASSERT_EQ(model.rows().size(), 1u);
+    ASSERT_EQ(FindRow(model, id), nullptr);
+    ASSERT_NE(FindRow(model, "keep"), nullptr);
+  }
 }
 
 }  // namespace

@@ -3004,7 +3004,9 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
     params.lineHeightPx = params.fontMetrics.lhPx;
   }
   params.textAnchor = properties.textAnchor.get().value();
-  params.direction = properties.direction.get().value();
+  params.direction =
+      UsedDirection(properties.direction.get().value(), properties.writingMode.get().value(),
+                    properties.textOrientation.get().value());
   params.bidiOverride = OverridesBidi(properties.unicodeBidi.get().value());
   params.bidiPlaintext = properties.unicodeBidi.get().value() == UnicodeBidi::Plaintext;
   params.textDecoration = properties.textDecoration.get().value();
@@ -6446,7 +6448,11 @@ void RendererDriver::renderPaintPatterns(RenderingInstanceView& view, Registry& 
         forStroke ? &instance.resolvedStroke : &instance.resolvedFill);
     if (ref != nullptr && ref->subtreeInfo &&
         ref->reference.handle.try_get<components::ComputedPatternComponent>()) {
-      renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
+      if (instance.contentStagesPaint) {
+        skipPatternContent(view, registry, instance, *ref);
+      } else {
+        renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
+      }
     }
   }
   if (instance.spanPatternPaints.empty()) {
