@@ -1,6 +1,5 @@
 /// @file
-/// CompositorController snapshot queries, thumbnail generation, structural entity remapping,
-/// and layer reset/policy controls.
+/// CompositorController snapshot queries, thumbnail generation, and layer reset/policy controls.
 
 #include <algorithm>
 #include <cmath>
@@ -10,18 +9,13 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "donner/svg/SVGDocument.h"
-#include "donner/svg/SVGElement.h"
-#include "donner/svg/components/DirtyFlagsComponent.h"
-#include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/compositor/CompositorControllerInternal.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
-#include "donner/svg/renderer/RendererUtils.h"
 
 namespace donner::svg::compositor {
 
@@ -165,92 +159,6 @@ CompositorController::CompositeTileSnapshot BuildCompositeTileSnapshot(
     tile.textureSnapshot = texture;
   }
   return tile;
-}
-
-bool RemapActiveHints(Registry& registry, const std::unordered_map<Entity, Entity>& remap,
-                      std::unordered_map<Entity, ScopedCompositorHint>& activeHints) {
-  std::unordered_map<Entity, ScopedCompositorHint> newActiveHints;
-  newActiveHints.reserve(activeHints.size());
-  for (auto& [oldEntity, hint] : activeHints) {
-    const auto it = remap.find(oldEntity);
-    if (it == remap.end()) {
-      return false;
-    }
-    hint.remapToNewEntity(registry, it->second);
-    newActiveHints.emplace(it->second, std::move(hint));
-  }
-  activeHints = std::move(newActiveHints);
-  return true;
-}
-
-void RemapPendingDemotions(const std::unordered_map<Entity, Entity>& remap,
-                           std::unordered_map<Entity, uint32_t>& pendingDemotions) {
-  std::unordered_map<Entity, uint32_t> newPendingDemotions;
-  newPendingDemotions.reserve(pendingDemotions.size());
-  for (const auto& [oldEntity, framesRemaining] : pendingDemotions) {
-    const auto it = remap.find(oldEntity);
-    if (it != remap.end()) {
-      newPendingDemotions.emplace(it->second, framesRemaining);
-    }
-  }
-  pendingDemotions = std::move(newPendingDemotions);
-}
-
-bool RemapLayerEntities(const std::unordered_map<Entity, Entity>& remap,
-                        std::vector<CompositorLayer>& layers) {
-  for (auto& layer : layers) {
-    const auto eIt = remap.find(layer.entity());
-    const auto firstIt = remap.find(layer.firstEntity());
-    const auto lastIt = remap.find(layer.lastEntity());
-    if (eIt == remap.end() || firstIt == remap.end() || lastIt == remap.end()) {
-      return false;
-    }
-    layer.remapEntities(eIt->second, firstIt->second, lastIt->second);
-  }
-  return true;
-}
-
-bool TryRevalidateInteractionLayerCache(RendererInterface& renderer, Registry& registry,
-                                        CompositorLayer& layer, const RenderViewport& viewport,
-                                        const Transform2d& surfaceFromCanvas) {
-  if (!layer.bitmapEntityFromWorldTransform().has_value() ||
-      !registry.all_of<components::RenderingInstanceComponent>(layer.entity())) {
-    return false;
-  }
-  const auto& instance = registry.get<components::RenderingInstanceComponent>(layer.entity());
-  const Transform2d canvasFromBitmap = layer.bitmapEntityFromWorldTransform()->inverse() *
-                                       (instance.worldFromEntityTransform * surfaceFromCanvas);
-  Vector2d roundedTranslation;
-  if (!IsIntegerTranslation(canvasFromBitmap, &roundedTranslation)) {
-    return false;
-  }
-  const LayerRasterGeometry geometry = ComputeLayerRasterGeometry(
-      renderer, registry, layer.firstEntity(), layer.lastEntity(), viewport, surfaceFromCanvas,
-      /*retainFullInteractionBounds=*/true);
-  const Vector2i expectedBitmapDims = BitmapDimensionsForViewport(geometry.viewport);
-  const Vector2d composedCanvasOffset = layer.canvasOffset() + roundedTranslation;
-  const bool cacheStillValid = LayerPayloadDimensions(layer) == expectedBitmapDims &&
-                               (!geometry.tight || composedCanvasOffset == geometry.canvasOffset);
-  if (cacheStillValid) {
-    layer.setCanvasFromBitmap(Transform2d::Translate(roundedTranslation));
-  }
-  return cacheStillValid;
-}
-
-void InvalidateStaleInteractionLayers(
-    RendererInterface& renderer, Registry& registry,
-    const std::unordered_map<Entity, ScopedCompositorHint>& activeHints,
-    std::vector<CompositorLayer>& layers, const RenderViewport& viewport,
-    const Transform2d& surfaceFromCanvas) {
-  for (auto& layer : layers) {
-    if (layer.isDirty() || !layer.hasRenderablePayload() || !activeHints.contains(layer.entity())) {
-      continue;
-    }
-    if (!TryRevalidateInteractionLayerCache(renderer, registry, layer, viewport,
-                                            surfaceFromCanvas)) {
-      layer.markDirty();
-    }
-  }
 }
 
 std::optional<CompositorController::CompositeTileSnapshot> BuildSegmentTileSnapshot(
@@ -466,203 +374,6 @@ const RendererBitmap& CompositorController::layerBitmapOf(Entity entity) const {
 Vector2d CompositorController::layerCanvasOffsetOf(Entity entity) const {
   const CompositorLayer* layer = findLayer(entity);
   return layer ? layer->canvasOffset() : Vector2d::Zero();
-}
-
-std::unordered_map<Entity, Entity> BuildStructuralEntityRemap(const SVGDocument& oldDoc,
-                                                              const SVGDocument& newDoc) {
-  std::unordered_map<Entity, Entity> remap;
-
-  const auto mapTrees = [&remap](const SVGElement& oldRoot, const SVGElement& newRoot) {
-    std::vector<std::pair<SVGElement, SVGElement>> pending{{oldRoot, newRoot}};
-    while (!pending.empty()) {
-      const auto [oldElement, newElement] = std::move(pending.back());
-      pending.pop_back();
-      if (oldElement.tagName() != newElement.tagName() || oldElement.id() != newElement.id()) {
-        return false;
-      }
-      // INVARIANT: The map has every element, also those without compositor state, because they can
-      // be ancestors of a layer range.
-      remap[oldElement.unsafeEntityHandle().entity()] = newElement.unsafeEntityHandle().entity();
-
-      std::optional<SVGElement> oldChild = oldElement.firstChild();
-      std::optional<SVGElement> newChild = newElement.firstChild();
-      while (oldChild.has_value() && newChild.has_value()) {
-        pending.emplace_back(*oldChild, *newChild);
-        oldChild = oldChild->nextSibling();
-        newChild = newChild->nextSibling();
-      }
-      if (oldChild.has_value() != newChild.has_value()) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  bool sameStructure = false;
-  oldDoc.withReadAccess([&](DocumentReadAccess&) {
-    newDoc.withReadAccess([&](DocumentReadAccess&) {
-      sameStructure = mapTrees(oldDoc.svgElement(), newDoc.svgElement());
-    });
-  });
-  if (!sameStructure) {
-    remap.clear();
-  }
-  return remap;
-}
-
-bool CompositorController::remapAncillaryInteractionEntities(
-    const std::unordered_map<Entity, Entity>& remap) {
-  failedExclusiveInteractionRoot_ = entt::null;
-  failedExclusiveCanvasSize_ = Vector2i::Zero();
-  const auto remapRequired = [&](Entity* entity) {
-    if (*entity == entt::null) {
-      return true;
-    }
-    const auto it = remap.find(*entity);
-    if (it == remap.end()) {
-      return false;
-    }
-    *entity = it->second;
-    return true;
-  };
-  if (!remapRequired(&exclusiveInteractionRoot_) || !remapRequired(&selectedBucketDescendant_)) {
-    return false;
-  }
-  if (splitStaticLayersEntity_ != entt::null) {
-    const auto it = remap.find(splitStaticLayersEntity_);
-    splitStaticLayersEntity_ = it != remap.end() ? it->second : entt::null;
-  }
-  remapMaskedChildDrag(remap);
-  return true;
-}
-
-void CompositorController::invalidateMovedMandatoryLayersAfterRemap() {
-  for (auto& layer : layers_) {
-    if (!activeHints_.contains(layer.entity()) && layer.hasRenderablePayload() &&
-        !layer.canvasFromBitmap().isIdentity()) {
-      // This layer was carried by a live gesture, even though its interaction hint may have
-      // been refused and its mandatory hint remains. Source writeback is the crisp-settle
-      // boundary: rerasterize just that moved owner under the new document and root clip.
-      layer.markDirty();
-    }
-  }
-}
-
-bool CompositorController::remapAfterStructuralReplace(
-    const std::unordered_map<Entity, Entity>& remap) {
-  Registry& registry = document().registry();
-
-  // Prepare the new document FIRST. `prepareDocumentForRendering` builds
-  // all the component storages (`RenderingInstanceComponent`, computed
-  // style caches, etc.) for the new entity space. Skipping this and
-  // trying to `get_or_emplace<CompositorHintComponent>` on the bare
-  // post-swap registry trips an entt assertion in `dense_map::fast_mod`
-  // - the new registry's internal storage hasn't been warmed, so the
-  // power-of-two capacity invariant isn't established yet. Preparing
-  // the doc fixes that, plus sets `documentPrepared_=true` so the
-  // post-remap `renderFrame` skips redundant prepare work.
-  ParseWarningSink warningSink;
-  RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink,
-                                             renderer_.get().preparationScheduler());
-  documentPrepared_ = true;
-  if (registry.ctx().contains<components::RenderTreeState>()) {
-    registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
-  }
-
-  // Step 1: rebuild `activeHints_` against the new entity space. The
-  // underlying `ScopedCompositorHint`'s `registry_` pointer is still
-  // valid (same storage address), but its `entity_` id is from the
-  // old entity space; `remapToNewEntity` re-emplaces the hint on the
-  // new entity without touching the stale old id.
-  if (!RemapActiveHints(registry, remap, activeHints_)) {
-    return false;
-  }
-
-  // Remap the hysteresis queue alongside `activeHints_`. Entries
-  // whose entity id doesn't survive the remap are dropped - the layer
-  // they were guarding is already gone from the new entity space, so
-  // there's nothing left to demote later.
-  RemapPendingDemotions(remap, pendingDemotions_);
-
-  // Step 2: rebuild the auto-promotion detectors against the new
-  // registry. `prepareDocumentForRendering` above populated RICs, so
-  // `reconcile` has the data it needs to re-detect filter / bucket
-  // layers and publish fresh hints keyed on the new entity ids.
-  mandatoryDetector_.rebuildForReplacedDocument(registry);
-  rebuildRenderTargetHints(registry);
-  if (config_.complexityBucketing) {
-    complexityBucketer_.rebuildForReplacedDocument(registry);
-  }
-  hintsScanned_ = true;
-
-  // Step 3: remap layer entity ids. Cached `bitmap_`, `canvasFromBitmap_`,
-  // `bitmapEntityFromWorldTransform_`, and `fallbackReasons_` survive
-  // initially because they are keyed on the paint-order slot. After
-  // reconcile refreshes assignments, the validation pass below dirties
-  // interaction layers whose preserved bitmap is no longer pixel-exact
-  // for the reparsed DOM.
-  if (!RemapLayerEntities(remap, layers_)) {
-    return false;
-  }
-
-  // Step 4: remap transient selection and split-cache references.
-  if (!remapAncillaryInteractionEntities(remap)) {
-    return false;
-  }
-
-  // Re-resolve and reconcile so `ComputedLayerAssignmentComponent`s
-  // land on the new entities. `reconcileLayers` iterates the layer
-  // assignment view and updates/adds layers; my `findLayer` lookup
-  // (keyed on `layer.entity()` which we just remapped to new ids)
-  // lets it find the existing layer entries and keep their cached
-  // bitmaps.
-  const ResolveOptions resolveOptions{
-      .enableInteractionHints = config_.autoPromoteInteractions,
-      .enableAnimationHints = config_.autoPromoteAnimations,
-      .enableComplexityBucketHints = config_.complexityBucketing,
-  };
-  resolveLayerAssignments(registry, resolveOptions);
-  reconcileLayers(registry);
-  if (dropUnsafeInteractionHints(registry)) {
-    resolveLayerAssignments(registry, resolveOptions);
-    reconcileLayers(registry);
-    markAllSegmentsDirty();
-  }
-
-  invalidateMovedMandatoryLayersAfterRemap();
-
-  // The remap proves the tree shape survived, not that cached layer pixels
-  // are still a pixel-exact final render. Drag writeback commonly changes
-  // only a `transform` attribute: during the live drag, shifting a cached
-  // bitmap is fine for interactivity, but after the DOM has been reparsed the
-  // settled render must match a fresh vector raster. A non-integer
-  // translation, a non-translation delta, or a changed tight raster rectangle
-  // requires re-rasterizing just that layer. Limit this to interaction
-  // layers: mandatory / bucket layers do not carry the editor's live drag
-  // delta, and their cache validity is already governed by normal dirty
-  // flags. Their resolved metadata can shift during prepare even when their
-  // pixel cache is still reusable, so validating them here would throw away
-  // unrelated filter caches on every source writeback.
-  const RenderViewport viewport = hasLastViewport_ ? lastViewport_
-                                                   : RenderViewport{
-                                                         .size = Vector2d(document().canvasSize()),
-                                                         .devicePixelRatio = 1.0,
-                                                     };
-  const Transform2d surfaceFromCanvas =
-      hasLastSurfaceFromCanvas_ ? lastSurfaceFromCanvas_ : Transform2d();
-  // A held affine preview may safely transform its complete cached filter image across the
-  // artboard. Source writeback ends that preview: restore owning tiles before the settled
-  // raster so the root clip is evaluated against the new SVG transform.
-  dropOversizedInteractionHintsForViewport(registry, viewport, surfaceFromCanvas,
-                                           /*firstViewport=*/true, /*surfaceChanged=*/false,
-                                           /*viewportSizeChanged=*/false, {}, {},
-                                           /*allowAffineDragPreview=*/false);
-  InvalidateStaleInteractionLayers(renderer(), registry, activeHints_, layers_, viewport,
-                                   surfaceFromCanvas);
-
-  refreshLayerMetadata();
-
-  return true;
 }
 
 void CompositorController::resetAllLayers(bool documentReplaced) {

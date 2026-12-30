@@ -132,22 +132,6 @@ public:
     hints_.clear();
   }
 
-  /// Rebuild the hint set against a new entity space after a structurally-
-  /// identical `setDocument`. The detector's hints are derived from
-  /// `RenderingInstanceComponent` features (opacity < 1, filter, mask,
-  /// isolation...) - rather than surgical-remap the old hint set, we release
-  /// the stale hints (they point into a destroyed entt sparse set) and
-  /// run `reconcile()` against the new registry. The detector's `reconcile`
-  /// is deterministic on the ECS state, so a structurally-identical
-  /// re-parse yields the identical hint set, keyed on the new entity ids.
-  void rebuildForReplacedDocument(Registry& newRegistry) {
-    for (auto& [entity, hint] : hints_) {
-      hint.release();
-    }
-    hints_.clear();
-    reconcile(newRegistry);
-  }
-
   /// Stats from the most recent `reconcile()` call. Zeroed on entry.
   [[nodiscard]] const MandatoryHintDetectorStats& stats() const { return stats_; }
 

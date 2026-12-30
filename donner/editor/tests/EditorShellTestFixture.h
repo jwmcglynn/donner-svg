@@ -300,6 +300,9 @@ public:
   }
 
   static TextEditor& Source(EditorShell& shell) { return shell.textEditor_; }
+  static DocumentSyncController& SyncController(EditorShell& shell) {
+    return shell.documentSyncController_;
+  }
   static bool SourceTextSyncPending(const EditorShell& shell) {
     return shell.textEditor_.isTextChanged() ||
            shell.documentSyncController_.hasPendingSourceTextSync();
@@ -664,9 +667,8 @@ public:
   }
 
   static void StageBrowserSave(EditorShell& shell) {
-    shell.browserSavedSource_ = std::string(shell.app_.document().document().source());
     shell.browserSaveSessionId_ = shell.documentSessionId_;
-    shell.browserSavedFrameVersion_ = shell.app_.document().currentFrameVersion();
+    shell.rememberBrowserSavedText();
   }
 
   static void CompleteBrowserSave(
@@ -786,8 +788,7 @@ public:
     shell.styleSourceAnnotationsFuture_ = promise.get_future();
     shell.styleSourceAnnotationPendingDocumentGeneration_ =
         shell.app_.document().documentGeneration();
-    shell.styleSourceAnnotationPendingSourceVersion_ =
-        shell.app_.document().document().sourceVersion();
+    shell.styleSourceAnnotationPendingSourceVersion_ = shell.app_.document().sourceVersion();
     shell.styleSourceDecorationsValid_ = false;
   }
 
@@ -1057,6 +1058,15 @@ public:
   static void RenderFillStrokeToolbarWidget(EditorShell& shell) {
     shell.renderFillStrokeToolbarWidget();
   }
+
+  /// Click the chip of the fill, which shows the source of its paint server.
+  static void ClickFillPaintChip(EditorShell& shell) {
+    bool canEditPaint = false;
+    const internal::ToolbarPaintState paint = shell.currentToolbarPaintState(&canEditPaint);
+    shell.handleFillStrokeWidgetClick(internal::FillStrokeWidgetRegion::FillChip, paint,
+                                      canEditPaint);
+  }
+
   static const PaintPopupController& PaintPopup(const EditorShell& shell) {
     return shell.paintPopup_;
   }
@@ -1309,6 +1319,10 @@ public:
                                                             shell.viewportForReadback());
   }
 
+  static MenuBarState MenuState(EditorShell& shell) {
+    return shell.buildMenuBarState(/*compactUi=*/false);
+  }
+
   static bool TextToolIsEditing(const EditorShell& shell) { return shell.textTool_.isEditing(); }
 
   static bool FormatBarShouldShow(const EditorShell& shell) { return shell.formatBarShouldShow(); }
@@ -1323,6 +1337,11 @@ public:
   }
 
   static bool CommitTextEditing(EditorShell& shell) { return shell.textTool_.commit(shell.app_); }
+
+  /// Enter \p text in the open text session.
+  static void EnterText(EditorShell& shell, std::u32string_view text) {
+    shell.textTool_.insertCodepoints(shell.app_, text);
+  }
 
   static void ToggleTextBold(EditorShell& shell) { shell.textTool_.toggleBold(shell.app_); }
   static void ToggleTextItalic(EditorShell& shell) { shell.textTool_.toggleItalic(shell.app_); }
@@ -1705,5 +1724,8 @@ void WriteEditorScreenshot(const svg::RendererBitmap& bitmap, std::string_view n
 svg::RendererBitmap CapturePaintWidgetFrame(gui::EditorWindow& window, EditorShell& shell,
                                             const ImVec2& cursor);
 void ClickAt(gui::EditorWindow& window, EditorShell& shell, const ImVec2& pos);
+/// Open the inspector's CSS menu for the item at the caret of the source pane, and click \p item.
+void ClickStructuredCssInspectorItem(gui::EditorWindow& window, EditorShell& shell,
+                                     const char* item);
 
 }  // namespace donner::editor

@@ -301,6 +301,12 @@ public:
   /// Pops the current mask and composites the masked content.
   void popMask() override;
 
+  /// Begins an offscreen layer to be composited into the active mask buffer.
+  void pushMaskCompositeLayer(MaskComposite mode) override;
+
+  /// Ends the active mask-composite layer and composites it into the active mask buffer.
+  void popMaskCompositeLayer() override;
+
   /**
    * Begins pattern tile recording.
    *
@@ -419,6 +425,7 @@ public:
 
   [[nodiscard]] RendererSurfaceBudget* surfaceBudget() override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
+  [[nodiscard]] RendererCssMaskWorkBudget* cssMaskWorkBudget() override;
 
   /// Creates an offscreen renderer of the active backend type.
   [[nodiscard]] std::unique_ptr<RendererInterface> createOffscreenInstance() const override;

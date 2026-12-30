@@ -7,18 +7,21 @@
 
 #include "donner/base/RcString.h"
 #include "donner/base/xml/XMLQualifiedName.h"
-#include "donner/editor/AttributeWriteback.h"
+#include "donner/css/CSS.h"
+#include "donner/css/Declaration.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/LockState.h"
 #include "donner/editor/SelectionAabb.h"
 #include "donner/editor/SelectionTransformHandles.h"
+#include "donner/editor/TransformSyntaxPreserving.h"
 #include "donner/editor/UndoTimeline.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/internal/TransientTransform.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -190,6 +193,82 @@ InlineStyleTransformBaseline CaptureInlineStyleTransformBaseline(const svg::SVGE
   };
 }
 
+struct CapturedOpeningTag {
+  std::optional<std::size_t> paneOpeningOffset;
+  std::string openingTagBytes;
+};
+
+CapturedOpeningTag CaptureOpeningTag(const EditorApp& editor, const svg::SVGElement& element) {
+  CapturedOpeningTag captured;
+  if (!editor.document().hasSourceView()) {
+    return captured;
+  }
+  const svg::source::SourceView& view = editor.document().sourceView();
+  const std::optional<SourceRange> openRange = view.openingTagRange(element);
+  if (!openRange.has_value() || !openRange->start.offset.has_value() ||
+      !openRange->end.offset.has_value()) {
+    return captured;
+  }
+  const std::size_t start = *openRange->start.offset;
+  const std::size_t end = *openRange->end.offset;
+  const std::string_view src = view.sourceText();
+  if (start < end && end <= src.size()) {
+    captured.paneOpeningOffset = view.documentToPaneOffset(start);
+    captured.openingTagBytes.assign(src.substr(start, end - start));
+  }
+  return captured;
+}
+
+std::string BuildTransformAttrValue(const Transform2d& transform,
+                                    const std::optional<RcString>& sourceTransformAttributeValue,
+                                    bool writesToInlineStyle, bool writesImportantInlineStyle,
+                                    const std::optional<RcString>& sourceStyleAttributeValue,
+                                    bool fullPrecision) {
+  if (writesToInlineStyle) {
+    std::string update = "transform: " + std::string(serializeTransformForCssStyle(transform));
+    if (writesImportantInlineStyle) {
+      update += " !important";
+    }
+    const std::vector<css::Declaration> updateDecls = css::CSS::ParseStyleAttribute(update);
+    const std::vector<css::Declaration> existingDecls = css::CSS::ParseStyleAttribute(
+        sourceStyleAttributeValue.has_value() ? std::string_view(*sourceStyleAttributeValue)
+                                              : std::string_view());
+    return css::mergeStyleDeclarations(existingDecls, updateDecls);
+  }
+  const RcString serialized =
+      fullPrecision ? (transform.isIdentity() ? RcString() : toSVGTransformString(transform))
+                    : serializeTransformForWriteback(sourceTransformAttributeValue, transform);
+  return std::string(serialized);
+}
+
+std::optional<UndoTextChange> PlanParticipantTransformChange(
+    std::string_view openingTagBytes, std::optional<std::size_t> paneOpeningOffset,
+    const Transform2d& transform, const std::optional<RcString>& sourceTransformAttributeValue,
+    bool writesToInlineStyle, bool writesImportantInlineStyle,
+    const std::optional<RcString>& sourceStyleAttributeValue, bool fullPrecision) {
+  if (!paneOpeningOffset.has_value() || openingTagBytes.empty()) {
+    return std::nullopt;
+  }
+  const std::string_view attrName = writesToInlineStyle ? "style" : "transform";
+  const std::string attrValue =
+      BuildTransformAttrValue(transform, sourceTransformAttributeValue, writesToInlineStyle,
+                              writesImportantInlineStyle, sourceStyleAttributeValue, fullPrecision);
+  const std::optional<std::string_view> valueArg = (writesToInlineStyle || !attrValue.empty())
+                                                       ? std::optional<std::string_view>(attrValue)
+                                                       : std::nullopt;
+  const std::optional<svg::source::SourceByteDelta> delta =
+      svg::source::SourceView::PlanOpeningTagAttributeChange(
+          openingTagBytes, *paneOpeningOffset, xml::XMLQualifiedNameRef(attrName), valueArg);
+  if (!delta.has_value() || delta->oldText == delta->newText) {
+    return std::nullopt;
+  }
+  return UndoTextChange{
+      .offset = delta->start,
+      .oldBytes = delta->oldText,
+      .newBytes = delta->newText,
+  };
+}
+
 }  // namespace
 
 bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& documentPoint,
@@ -235,7 +314,7 @@ bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& doc
         return element.cast<svg::SVGGraphicsElement>();
       });
   const Transform2d primaryStartTransform = graphicsElement.transform();
-  const auto primaryWritebackTarget = captureAttributeWritebackTarget(element);
+  const CapturedOpeningTag primaryOpeningTag = CaptureOpeningTag(editor, element);
   const std::optional<RcString> sourceTransformAttributeValue =
       element.withReadAccess([&element](svg::DocumentReadAccess&, EntityHandle) {
         return element.getAttribute("transform");
@@ -258,7 +337,8 @@ bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& doc
               .currentTransform = primaryStartTransform,
               .documentFromParent = DocumentFromParentTransform(element),
               .startDocumentFromElement = graphicsElement.elementFromWorld(),
-              .writebackTarget = primaryWritebackTarget,
+              .paneOpeningOffset = primaryOpeningTag.paneOpeningOffset,
+              .openingTagBytes = primaryOpeningTag.openingTagBytes,
               .sourceTransformAttributeValue = sourceTransformAttributeValue,
               .writesToInlineStyle = inlineStyle.writesToInlineStyle,
               .writesImportantInlineStyle = inlineStyle.writesImportantInlineStyle,
@@ -387,6 +467,7 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
           return element.getAttribute("transform");
         });
     const InlineStyleTransformBaseline inlineStyle = CaptureInlineStyleTransformBaseline(element);
+    const CapturedOpeningTag openingTag = CaptureOpeningTag(editor, element);
     return PerElementDrag{
         .element = element,
         .entity = EntityOf(element),
@@ -394,7 +475,8 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
         .currentTransform = startTransform,
         .documentFromParent = DocumentFromParentTransform(element) * instanceFromSource,
         .startDocumentFromElement = graphicsElement.elementFromWorld() * instanceFromSource,
-        .writebackTarget = captureAttributeWritebackTarget(element),
+        .paneOpeningOffset = openingTag.paneOpeningOffset,
+        .openingTagBytes = openingTag.openingTagBytes,
         .sourceTransformAttributeValue = sourceTransformAttributeValue,
         .writesToInlineStyle = inlineStyle.writesToInlineStyle,
         .writesImportantInlineStyle = inlineStyle.writesImportantInlineStyle,
@@ -772,6 +854,20 @@ void SelectTool::finishMarquee(EditorApp& editor) {
   }
 }
 
+namespace {
+
+const char* DragUndoLabel(bool isResize, bool isRotate, bool multiElement) {
+  if (isResize) {
+    return multiElement ? "Resize elements" : "Resize element";
+  }
+  if (isRotate) {
+    return multiElement ? "Rotate elements" : "Rotate element";
+  }
+  return multiElement ? "Move elements" : "Move element";
+}
+
+}  // namespace
+
 void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/) {
   // Marquee resolution: convert the rect to a selection set. The tool
   // can only ever be in one of {drag, marquee} at a time, so both
@@ -792,89 +888,57 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
   // at the final position; we only need to record the undo snapshot
   // and latch the writeback target here.
   if (dragState_->hasMoved) {
-    const bool multiElement = !dragState_->extras.empty();
-    const char* undoLabel = multiElement ? "Move elements" : "Move element";
-    switch (dragState_->gestureKind) {
-      case DragState::GestureKind::Move:
-        undoLabel = multiElement ? "Move elements" : "Move element";
-        break;
-      case DragState::GestureKind::Resize:
-        undoLabel = multiElement ? "Resize elements" : "Resize element";
-        break;
-      case DragState::GestureKind::Rotate:
-        undoLabel = multiElement ? "Rotate elements" : "Rotate element";
-        break;
+    const char* undoLabel = DragUndoLabel(dragState_->gestureKind == DragState::GestureKind::Resize,
+                                          dragState_->gestureKind == DragState::GestureKind::Rotate,
+                                          /*multiElement=*/!dragState_->extras.empty());
+    editor.recordUndoStep(undoLabel, editor.startUndoStep());
+
+    const bool fullPrecision = dragState_->gestureKind != DragState::GestureKind::Move;
+    std::optional<UndoTextChange> primaryChange;
+    std::vector<CompletedDragWriteback> extraWritebacks;
+    const auto processParticipant = [&](const PerElementDrag& p, bool isPrimary) {
+      const std::optional<UndoTextChange> change = PlanParticipantTransformChange(
+          p.openingTagBytes, p.paneOpeningOffset, p.currentTransform,
+          p.sourceTransformAttributeValue, p.writesToInlineStyle, p.writesImportantInlineStyle,
+          p.sourceStyleAttributeValue, fullPrecision);
+      if (isPrimary) {
+        primaryChange = change;
+      } else {
+        extraWritebacks.push_back(CompletedDragWriteback{
+            .change = change.value_or(UndoTextChange{}),
+            .transform = p.currentTransform,
+            .sourceTransformAttributeValue = p.sourceTransformAttributeValue,
+            .writesToInlineStyle = p.writesToInlineStyle,
+            .writesImportantInlineStyle = p.writesImportantInlineStyle,
+            .sourceStyleAttributeValue = p.sourceStyleAttributeValue,
+        });
+      }
+      EditorCommand::SettleTransformPayload payload{
+          .transform = p.currentTransform,
+          .sourceTransformAttributeValue = p.sourceTransformAttributeValue,
+          .writesToInlineStyle = p.writesToInlineStyle,
+          .writesImportantInlineStyle = p.writesImportantInlineStyle,
+          .sourceStyleAttributeValue = p.sourceStyleAttributeValue,
+          .fullPrecision = fullPrecision,
+      };
+      editor.applyMutation(EditorCommand::SettleTransformCommand(
+          p.element, std::move(payload), /*suppressUndoDeltaRecording=*/false));
+    };
+
+    processParticipant(dragState_->primary, /*isPrimary=*/true);
+    for (const auto& extra : dragState_->extras) {
+      processParticipant(extra, /*isPrimary=*/false);
     }
-    UndoSnapshot before{
-        .element = dragState_->primary.element,
-        .transform = dragState_->primary.startTransform,
-        .writebackTarget = dragState_->primary.writebackTarget,
+
+    completedDragWriteback_ = CompletedDragWriteback{
+        .change = primaryChange.value_or(UndoTextChange{}),
+        .transform = dragState_->primary.currentTransform,
         .sourceTransformAttributeValue = dragState_->primary.sourceTransformAttributeValue,
-        .restoreSourceTransformAttributeValue = true,
         .writesToInlineStyle = dragState_->primary.writesToInlineStyle,
         .writesImportantInlineStyle = dragState_->primary.writesImportantInlineStyle,
         .sourceStyleAttributeValue = dragState_->primary.sourceStyleAttributeValue,
-        .restoreSourceStyleAttributeValue = true};
-    // The forward ("after") snapshot carries the author's original bytes too so
-    // redo re-derives the same syntax-preserving writeback (restore stays
-    // false: this is a forward apply, not a verbatim restore).
-    UndoSnapshot after{
-        .element = dragState_->primary.element,
-        .transform = dragState_->primary.currentTransform,
-        .writebackTarget = dragState_->primary.writebackTarget,
-        .sourceTransformAttributeValue = dragState_->primary.sourceTransformAttributeValue,
-        .writesToInlineStyle = dragState_->primary.writesToInlineStyle,
-        .writesImportantInlineStyle = dragState_->primary.writesImportantInlineStyle,
-        .sourceStyleAttributeValue = dragState_->primary.sourceStyleAttributeValue};
-    before.extras.reserve(dragState_->extras.size());
-    after.extras.reserve(dragState_->extras.size());
-    for (const auto& extra : dragState_->extras) {
-      before.extras.push_back(
-          UndoSnapshot{.element = extra.element,
-                       .transform = extra.startTransform,
-                       .writebackTarget = extra.writebackTarget,
-                       .sourceTransformAttributeValue = extra.sourceTransformAttributeValue,
-                       .restoreSourceTransformAttributeValue = true,
-                       .writesToInlineStyle = extra.writesToInlineStyle,
-                       .writesImportantInlineStyle = extra.writesImportantInlineStyle,
-                       .sourceStyleAttributeValue = extra.sourceStyleAttributeValue,
-                       .restoreSourceStyleAttributeValue = true});
-      after.extras.push_back(
-          UndoSnapshot{.element = extra.element,
-                       .transform = extra.currentTransform,
-                       .writebackTarget = extra.writebackTarget,
-                       .sourceTransformAttributeValue = extra.sourceTransformAttributeValue,
-                       .writesToInlineStyle = extra.writesToInlineStyle,
-                       .writesImportantInlineStyle = extra.writesImportantInlineStyle,
-                       .sourceStyleAttributeValue = extra.sourceStyleAttributeValue});
-    }
-    editor.undoTimeline().record(undoLabel, std::move(before), std::move(after));
-
-    if (dragState_->primary.writebackTarget.has_value()) {
-      std::vector<CompletedDragWriteback> extraWritebacks;
-      extraWritebacks.reserve(dragState_->extras.size());
-      for (const auto& extra : dragState_->extras) {
-        if (extra.writebackTarget.has_value()) {
-          extraWritebacks.push_back(CompletedDragWriteback{
-              .target = *extra.writebackTarget,
-              .transform = extra.currentTransform,
-              .sourceTransformAttributeValue = extra.sourceTransformAttributeValue,
-              .writesToInlineStyle = extra.writesToInlineStyle,
-              .writesImportantInlineStyle = extra.writesImportantInlineStyle,
-              .sourceStyleAttributeValue = extra.sourceStyleAttributeValue,
-          });
-        }
-      }
-      completedDragWriteback_ = CompletedDragWriteback{
-          .target = *dragState_->primary.writebackTarget,
-          .transform = dragState_->primary.currentTransform,
-          .sourceTransformAttributeValue = dragState_->primary.sourceTransformAttributeValue,
-          .writesToInlineStyle = dragState_->primary.writesToInlineStyle,
-          .writesImportantInlineStyle = dragState_->primary.writesImportantInlineStyle,
-          .sourceStyleAttributeValue = dragState_->primary.sourceStyleAttributeValue,
-          .extras = std::move(extraWritebacks),
-      };
-    }
+        .extras = std::move(extraWritebacks),
+    };
   }
 
   dragState_.reset();

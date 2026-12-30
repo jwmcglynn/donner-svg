@@ -12,8 +12,11 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLWriter.h"
+#include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -121,8 +124,9 @@ TEST(SVGWriterTests, RefusesInvalidElementNames) {
   SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
   xml::XMLDocument xmlDoc = document.xmlDocument();
   xml::XMLNode bad = xml::XMLNode::CreateElementNode(xmlDoc, "1invalid");
-  xml::XMLNode root = xmlDoc.root().firstChild().value();
-  root.appendChild(bad);
+  const EntityHandle root = document.svgElement().entityHandle();
+  root.get<donner::components::TreeComponent>().appendChild(*root.registry(),
+                                                            bad.entityHandle().entity());
 
   const auto written = WriteSvg(document);
   ASSERT_THAT(written, testing::Not(HoldsValue(testing::_)));
@@ -152,9 +156,9 @@ TEST(SVGWriterTests, AcceptsLexicalQualifiedAttributeNamesAndRefusesMalformedOne
   for (const std::string_view badName : {"a:b:c", ":bad", "bad:"}) {
     SCOPED_TRACE(badName);
     SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
-    xml::XMLDocument xmlDoc = document.xmlDocument();
-    xml::XMLNode root = xmlDoc.root().firstChild().value();
-    root.setAttribute(xml::XMLQualifiedNameRef(badName), "v");
+    const EntityHandle root = document.svgElement().entityHandle();
+    root.get<donner::components::AttributesComponent>().setAttribute(
+        *root.registry(), xml::XMLQualifiedNameRef(badName), RcString("v"));
 
     const auto badWritten = WriteSvg(document);
     ASSERT_THAT(badWritten, testing::Not(HoldsValue(testing::_)));
@@ -197,6 +201,66 @@ TEST(SVGWriterTests, PreservesAttachedPrologXmlStylesheetInstructionsInOrder) {
 
   const SVGDocument reparsed = ParseOrFail(twoWritten.value());
   EXPECT_EQ(AttachedPrologXmlStylesheets(reparsed), AttachedPrologXmlStylesheets(twoDoc));
+}
+
+TEST(SVGWriterTests, WritesCommentsAndInstructionsNextToTheRoot) {
+  constexpr std::string_view kRoot = R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)";
+  SVGDocument document = ParseOrFail(kRoot);
+  xml::XMLDocument tree = document.xmlDocument();
+  xml::XMLNode top = tree.root();
+  const std::optional<xml::XMLNode> root = top.firstChild();
+  ASSERT_THAT(top.insertBefore(xml::XMLNode::CreateDocTypeNode(tree, "svg"), root), Succeeds());
+  ASSERT_THAT(top.insertBefore(xml::XMLNode::CreateCommentNode(tree, "a"), root), Succeeds());
+  ASSERT_THAT(
+      top.insertBefore(xml::XMLNode::CreateProcessingInstructionNode(tree, "foo", "a"), root),
+      Succeeds());
+  ASSERT_THAT(top.appendChild(xml::XMLNode::CreateProcessingInstructionNode(tree, "foo", "b")),
+              Succeeds());
+  ASSERT_THAT(top.appendChild(xml::XMLNode::CreateCommentNode(tree, "b")), Succeeds());
+
+  EXPECT_THAT(WriteSvg(document), HoldsValue(testing::Eq("<!--a--><?foo a?>" + std::string(kRoot) +
+                                                         "<?foo b?><!--b-->")));
+}
+
+/// The parser accepts these with a warning, so a document from a file can have them.
+TEST(SVGWriterTests, WritesNodesNextToTheRootThatTheParserAccepts) {
+  constexpr std::string_view kRoot = R"(<svg xmlns="http://www.w3.org/2000/svg"/>)";
+  for (const std::string_view value : {" made by a -- b ", "- title -", "-", "--", ">"}) {
+    SCOPED_TRACE(value);
+    SVGDocument document = ParseOrFail(kRoot);
+    xml::XMLDocument tree = document.xmlDocument();
+    ASSERT_THAT(tree.root().appendChild(xml::XMLNode::CreateCommentNode(tree, value)), Succeeds());
+    EXPECT_THAT(WriteSvg(document),
+                HoldsValue(testing::Eq(std::string(kRoot) + "<!--" + std::string(value) + "-->")));
+  }
+  SVGDocument document = ParseOrFail(kRoot);
+  xml::XMLDocument tree = document.xmlDocument();
+  ASSERT_THAT(
+      tree.root().appendChild(xml::XMLNode::CreateProcessingInstructionNode(tree, "a:b", "c")),
+      Succeeds());
+  EXPECT_THAT(WriteSvg(document), HoldsValue(testing::Eq(std::string(kRoot) + "<?a:b c?>")));
+}
+
+/// The parser would read other nodes from the text of these.
+TEST(SVGWriterTests, RefusesNodesNextToTheRootThatEndEarlier) {
+  const auto errorOf = [](const auto& create) {
+    SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
+    xml::XMLDocument tree = document.xmlDocument();
+    EXPECT_THAT(tree.root().appendChild(create(tree)), Succeeds());
+    const auto written = WriteSvg(document);
+    return written.has_value() ? std::nullopt : std::make_optional(written.error().type);
+  };
+  for (const std::string_view value : {"a-->b", "a--><b/><!--"}) {
+    SCOPED_TRACE(value);
+    EXPECT_THAT(errorOf([value](xml::XMLDocument& tree) {
+                  return xml::XMLNode::CreateCommentNode(tree, value);
+                }),
+                testing::Optional(xml::WriteErrorType::InvalidComment));
+  }
+  EXPECT_THAT(errorOf([](xml::XMLDocument& tree) {
+                return xml::XMLNode::CreateProcessingInstructionNode(tree, "foo", "a?>b");
+              }),
+              testing::Optional(xml::WriteErrorType::InvalidProcessingInstruction));
 }
 
 /// Describe \p node and its subtree by resolved namespaces, leaving out the declarations.
@@ -353,6 +417,78 @@ TEST(SVGWriterTests, DocumentDeclaresTheNamespaceOfAPrefixedRoot) {
   ASSERT_THAT(written, HoldsValue(testing::Eq(kSource)));
   EXPECT_THAT(ParseOrFail(written.value()).querySelector("g"), testing::Ne(std::nullopt));
   EXPECT_THAT(WriteSvg(document.svgElement()), HoldsValue(testing::Eq("<s:svg><s:g/></s:svg>")));
+}
+
+struct InsertedNamespaceCase {
+  std::string_view name;
+  std::string_view source;    ///< Document with a place `#to`.
+  std::string_view expected;  ///< Text of `#to` with a new `<g><rect/></g>` in it.
+
+  friend std::ostream& operator<<(std::ostream& os, const InsertedNamespaceCase& value) {
+    return os << value.name;
+  }
+};
+
+class SVGWriterInsertedNamespaceTests : public testing::TestWithParam<InsertedNamespaceCase> {};
+
+/// Issue #3803: a new SVG element is still one when the written text is parsed.
+TEST_P(SVGWriterInsertedNamespaceTests, NewElementsStayInTheSvgNamespace) {
+  SVGDocument document = ParseOrFail(GetParam().source);
+  SVGGElement group = SVGGElement::Create(document);
+  ASSERT_THAT(group.appendChild(SVGRectElement::Create(document)), Succeeds());
+  ASSERT_THAT(document.querySelector("#to").value().appendChild(group), Succeeds());
+
+  const auto written = WriteSvg(document);
+  ASSERT_THAT(written, HoldsValue(HasSubstr(GetParam().expected)));
+
+  SVGDocument reparsed = ParseOrFail(written.value());
+  const std::optional<SVGElement> rect = reparsed.querySelector("#to > g > rect");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt)) << written.value();
+  EXPECT_THAT(rect->type(), testing::Eq(ElementType::Rect)) << written.value();
+  EXPECT_THAT(WriteSvg(reparsed), HoldsValue(testing::Eq(written.value())));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Insertions, SVGWriterInsertedNamespaceTests,
+    testing::Values(
+        InsertedNamespaceCase{"DefaultNamespace",
+                              R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"/></svg>)",
+                              R"(<g id="to"><g><rect/></g></g>)"},
+        InsertedNamespaceCase{
+            "PrefixOfTheRoot",
+            R"(<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:g id="to"/></s:svg>)",
+            R"(<s:g id="to"><s:g><s:rect/></s:g></s:g>)"},
+        InsertedNamespaceCase{"PrefixAndForeignDefaultNamespace",
+                              R"(<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns="urn:d">)"
+                              R"(<s:g id="to"><data/></s:g></s:svg>)",
+                              R"(<s:g id="to"><data/><s:g><s:rect/></s:g></s:g>)"},
+        InsertedNamespaceCase{"PrefixAndDefaultNamespace",
+                              R"(<s:svg xmlns:s="http://www.w3.org/2000/svg" )"
+                              R"(xmlns="http://www.w3.org/2000/svg"><s:g id="to"/></s:svg>)",
+                              R"(<s:g id="to"><g><rect/></g></s:g>)"}),
+    [](const testing::TestParamInfo<InsertedNamespaceCase>& info) {
+      return std::string(info.param.name);
+    });
+
+TEST(SVGWriterTests, InsertedForeignElementStaysOutsideOfTheSvgNamespace) {
+  SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                                     R"(<n xmlns=""><rect id="e"/></n><g id="to"/></svg>)");
+  const SVGElement element = document.querySelector("#e").value();
+  ASSERT_THAT(element.type(), testing::Eq(ElementType::Unknown));
+  ASSERT_THAT(document.querySelector("#to").value().appendChild(element), Succeeds());
+
+  const auto written = WriteSvg(document);
+  ASSERT_THAT(written, HoldsValue(HasSubstr(R"(<g id="to"><rect xmlns="" id="e"/></g>)")));
+  EXPECT_THAT(ParseOrFail(written.value()).querySelector("#e")->type(),
+              testing::Eq(ElementType::Unknown));
+}
+
+TEST(SVGWriterTests, RootWithoutItsDeclarationKeepsItsChildrenInTheSvgNamespace) {
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g><rect/></g></svg>)";
+  SVGDocument document = ParseOrFail(kSource);
+  document.svgElement().removeAttribute(xml::XMLQualifiedNameRef("xmlns"));
+  EXPECT_THAT(WriteSvg(document), HoldsValue(testing::Eq(kSource)));
 }
 
 TEST(SVGWriterTests, RemovedElementStaysOutsideOfTheSvgNamespace) {

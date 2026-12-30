@@ -71,14 +71,14 @@ void ExpectReferencedFontRefresh(std::string_view source, std::string_view evide
 
   svg::Renderer renderer;
   renderer.draw(document);
-  const auto sourceBefore = std::string(document.source());
+  const auto sourceBefore = std::string(app.document().sourceText());
   ASSERT_EQ(StageInter(*store, catalog), true);
   ASSERT_EQ(store->adoptReadyAssets(), true);
   ASSERT_EQ(app.document().refreshFontResources(), true);
   EXPECT_EQ(document.hasPendingRenderInvalidation(), true);
   renderer.draw(document);
   const auto actual = renderer.takeSnapshot();
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_EQ(app.canUndo(), false);
 
   svg::FontCatalog embedded;
@@ -107,7 +107,7 @@ TEST(CatalogFontResourcesTest, FontReadyReplacesFallbackWithoutSourceMutation) {
   EXPECT_DOUBLE_EQ(second.getComputedTextLength(), fallbackLength);
   ASSERT_THAT(document.fontDependenciesForElement(first), SizeIs(1));
   ASSERT_THAT(document.fontDependenciesForElement(second), SizeIs(1));
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
   const auto frameBefore = app.document().currentFrameVersion();
   const auto fontRevisionBefore = app.document().fontResourceRevision();
   const auto generationBefore = app.document().documentGeneration();
@@ -123,7 +123,7 @@ TEST(CatalogFontResourcesTest, FontReadyReplacesFallbackWithoutSourceMutation) {
   EXPECT_EQ(app.document().currentFrameVersion(), frameBefore + 1);
   EXPECT_EQ(app.document().fontResourceRevision(), fontRevisionBefore + 1);
   EXPECT_EQ(app.document().documentGeneration(), generationBefore);
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_EQ(app.canUndo(), false);
   EXPECT_DOUBLE_EQ(unchanged.getComputedTextLength(), unchangedLength);
   EXPECT_THAT(first.getComputedTextLength(), Not(testing::DoubleEq(fallbackLength)));
@@ -156,12 +156,12 @@ TEST(CatalogFontResourcesTest, FontCompletionAfterDocumentSwitchIsIgnored) {
   ASSERT_EQ(app.loadFromString(
                 "<svg xmlns='http://www.w3.org/2000/svg'><rect width='10' height='10'/></svg>"),
             true);
-  const std::string replacement(app.document().document().source());
+  const std::string replacement(app.document().sourceText());
   const auto frame = app.document().currentFrameVersion();
   ASSERT_EQ(store->adoptReadyAssets(), true);
   EXPECT_EQ(app.document().refreshFontResources(), false);
   EXPECT_EQ(app.document().currentFrameVersion(), frame);
-  EXPECT_EQ(app.document().document().source(), replacement);
+  EXPECT_EQ(app.document().sourceText(), replacement);
   EXPECT_THAT(app.document().document().renderedFontDependencies(), IsEmpty());
   EXPECT_EQ(app.canUndo(), false);
 }
@@ -178,7 +178,7 @@ TEST(CatalogFontResourcesTest, OffscreenOutputDiscoversFontAndRefusesFallbackGeo
   auto& document = app.document().document();
   AttachProvider(document, catalog);
   const auto target = *document.querySelector("#offscreen");
-  const std::string original(document.source());
+  const std::string original(app.document().sourceText());
   const auto preflight = document.preflightFontResourcesForElement(target);
   EXPECT_EQ(preflight.status, svg::FontResourcePreflight::Status::PendingFonts);
   const auto& dependencies = preflight.dependencies;
@@ -188,7 +188,7 @@ TEST(CatalogFontResourcesTest, OffscreenOutputDiscoversFontAndRefusesFallbackGeo
   const auto pending = convertTextToOutlines(document, target);
   EXPECT_EQ(pending.ok, false);
   EXPECT_THAT(pending.error, testing::HasSubstr("font is not ready"));
-  EXPECT_EQ(document.source(), original);
+  EXPECT_EQ(app.document().sourceText(), original);
   ASSERT_EQ(StageInter(*store, catalog), true);
   ASSERT_EQ(store->adoptReadyAssets(), true);
   ASSERT_EQ(app.document().refreshFontResources(), true);
@@ -261,14 +261,14 @@ TEST(CatalogFontResourcesTest, SharedClipGeometryRetainsInstanceAndLightFontDepe
 
   svg::Renderer renderer;
   renderer.draw(document);
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
   ASSERT_EQ(StageInter(*store, catalog), true);
   ASSERT_EQ(store->adoptReadyAssets(), true);
   ASSERT_EQ(app.document().refreshFontResources(), true);
   EXPECT_EQ(document.hasPendingRenderInvalidation(), true);
   renderer.draw(document);
   const auto actual = renderer.takeSnapshot();
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_EQ(app.canUndo(), false);
 
   EditorApp control;
@@ -325,11 +325,11 @@ TEST(CatalogFontResourcesTest, PreflightPreservesPendingRenderInvalidation) {
   auto target = *document.querySelector("#first");
   target.setAttribute("font-size", "36");
   ASSERT_EQ(document.hasPendingRenderInvalidation(), true);
-  const auto sourceBefore = std::string(document.source());
+  const auto sourceBefore = std::string(app.document().sourceText());
   EXPECT_EQ(document.preflightFontResourcesForElement(target).status,
             svg::FontResourcePreflight::Status::NeedsRender);
   EXPECT_EQ(document.hasPendingRenderInvalidation(), true);
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
 }
 
 TEST(CatalogFontResourcesTest, DependencyOverflowCannotPassOutputPreflight) {
@@ -370,14 +370,14 @@ TEST(CatalogFontResourcesTest, PendingSecondOutlineTargetPreventsAllMaterializat
             svg::FontResourcePreflight::Status::Ready);
   ASSERT_EQ(document.preflightFontResourcesForElement(selected[1]).status,
             svg::FontResourcePreflight::Status::PendingFonts);
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
   const auto elementCount = document.elementCount();
   const auto batch = convertTextsToOutlines(document, selected);
   EXPECT_EQ(batch.ok, false);
   EXPECT_THAT(batch.error, testing::HasSubstr("font is not ready"));
   EXPECT_THAT(batch.conversions, IsEmpty());
   EXPECT_EQ(document.elementCount(), elementCount);
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_THAT(app.selectedElements(), testing::ElementsAre(selected[0], selected[1]));
   EXPECT_EQ(app.canUndo(), false);
 }
@@ -396,7 +396,7 @@ TEST(CatalogFontResourcesTest, EmptySecondOutlineTargetLeavesAuthoredStateUnchan
   const std::vector<svg::SVGElement> selected = {*document.querySelector("#first"),
                                                  *document.querySelector("#second")};
   app.setSelection(selected);
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
   const auto batch = convertTextsToOutlines(document, selected);
   EXPECT_EQ(batch.ok, false);
   EXPECT_THAT(batch.error, testing::HasSubstr("glyph outlines"));
@@ -404,7 +404,7 @@ TEST(CatalogFontResourcesTest, EmptySecondOutlineTargetLeavesAuthoredStateUnchan
   EXPECT_EQ(document.querySelector("#first").has_value(), true);
   EXPECT_EQ(document.querySelector("#second").has_value(), true);
   EXPECT_EQ(document.querySelector("#first_outlines").has_value(), false);
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_THAT(app.selectedElements(), testing::ElementsAre(selected[0], selected[1]));
   EXPECT_EQ(app.canUndo(), false);
 }

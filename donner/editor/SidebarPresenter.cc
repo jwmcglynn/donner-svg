@@ -45,6 +45,7 @@
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/source/SourceView.h"
 #include "embed_resources/BootstrapIcons.h"
 #include "embed_resources/EditorIcons.h"
 
@@ -1182,8 +1183,8 @@ void SidebarPresenter::captureTreeNode(const donner::svg::SVGElement& element,
 
 void SidebarPresenter::refreshMarkerCache(const EditorApp& app) {
   const svg::SVGElement rootElement = app.document().document().svgElement();
-  const std::uint64_t sourceVersion = app.document().document().sourceVersion();
-  const std::string_view sourceText = app.document().document().source();
+  const std::uint64_t sourceVersion = app.document().sourceVersion();
+  const std::string_view sourceText = app.document().sourceText();
   const bool sourceChanged = sourceVersion == 0 ? markerCacheSourceText_ != sourceText
                                                 : markerCacheSourceVersion_ != sourceVersion;
   if (!markerCacheRoot_.has_value() || *markerCacheRoot_ != rootElement || sourceChanged ||
@@ -1839,11 +1840,11 @@ bool SidebarPresenter::prepareStrokeScalarEdit(EditorApp* app, StrokeScalarField
     if (app == nullptr) {
       return deferStrokeFieldTransition();
     }
-    std::optional<std::string> restoredSource = restoreStrokeLengthForTransition(*app, nextLength);
+    restoreStrokeLengthForTransition(*app, nextLength);
     if (strokeScalarEdit_.has_value()) {
       finishStrokeScalarEdit(*app, strokeScalarEdit_->field);
     }
-    startStrokeScalarEdit(*app, field, std::move(restoredSource));
+    startStrokeScalarEdit(*app, field);
   } else if (app != nullptr && !strokeScalarEdit_.has_value()) {
     startStrokeScalarEdit(*app, field);
   }
@@ -1864,14 +1865,14 @@ bool SidebarPresenter::deferStrokeFieldTransition() {
   return !strokeEditSettlementPending();
 }
 
-std::optional<std::string> SidebarPresenter::restoreStrokeLengthForTransition(
-    EditorApp& app, StrokeLengthEditStart* nextLength) {
+void SidebarPresenter::restoreStrokeLengthForTransition(EditorApp& app,
+                                                        StrokeLengthEditStart* nextLength) {
   if (!strokeLengthEditStart_.has_value()) {
-    return std::nullopt;
+    return;
   }
   const StrokeLengthEditStart previous = *strokeLengthEditStart_;
   if (!settleStrokeLengthEdit(app)) {
-    return std::nullopt;
+    return;
   }
   // Rollback is queued until the frame flush. The next edit starts from the restored state,
   // not the still-visible intermediate DOM/source, so its own cancellation and undo stay separate.
@@ -1879,17 +1880,14 @@ std::optional<std::string> SidebarPresenter::restoreStrokeLengthForTransition(
     nextLength->styles = previous.styles;
     nextLength->activeWidth = previous.activeWidth;
   }
-  return strokeScalarEdit_->beforeSource;
 }
 
-void SidebarPresenter::startStrokeScalarEdit(EditorApp& app, StrokeScalarField field,
-                                             std::optional<std::string> beforeSource) {
+void SidebarPresenter::startStrokeScalarEdit(EditorApp& app, StrokeScalarField field) {
   strokeScalarEdit_ = StrokeScalarEdit{
       .owner = strokeEditOwner(&app),
       .field = field,
       .selection = app.selectedElements(),
-      .beforeSource = beforeSource.has_value() ? std::move(*beforeSource)
-                                               : std::string(app.document().document().source()),
+      .undoStart = app.startUndoStep(),
   };
 }
 
@@ -2462,12 +2460,10 @@ bool SidebarPresenter::applyStyleProperty(EditorApp& liveApp, std::string_view p
   if (!liveApp.hasSelection() || !liveApp.document().hasDocument()) {
     return false;
   }
-  const std::string before(liveApp.document().document().source());
+  const UndoStart start = liveApp.startUndoStep();
   const bool queued = liveApp.setStylePropertyOnSelection(property, value);
   if (queued) {
-    liveApp.recordDocumentSourceUndoOnNextFlush(std::string(undoLabel),
-                                                liveApp.document().document().svgElement(), before,
-                                                /*preserveSelection=*/true);
+    liveApp.recordUndoStep(std::string(undoLabel), start, /*preserveSelection=*/true);
   }
   return queued;
 }
@@ -2543,15 +2539,14 @@ void SidebarPresenter::finishStrokeScalarEdit(EditorApp& liveApp, StrokeScalarFi
   }
   StrokeScalarEdit completed = std::move(*strokeScalarEdit_);
   strokeScalarEdit_.reset();
-  if (!completed.changed) {
-    return;
-  }
   const char* label = field == StrokeScalarField::Width        ? "Change stroke width"
                       : field == StrokeScalarField::MiterLimit ? "Change miter limit"
                                                                : "Change dash offset";
-  liveApp.recordDocumentSourceUndoOnNextFlush(label, liveApp.document().document().svgElement(),
-                                              std::move(completed.beforeSource),
-                                              /*preserveSelection=*/true);
+  if (!completed.changed) {
+    liveApp.recordRestOfDividedUndoStep(label, completed.undoStart);
+    return;
+  }
+  liveApp.recordUndoStep(label, completed.undoStart, /*preserveSelection=*/true);
 }
 
 void SidebarPresenter::renderTransformHeading(bool editable) const {
@@ -2968,35 +2963,72 @@ SidebarPresenter::TransformEditState SidebarPresenter::captureTransformBaseline(
   state.sourceStyleAttributeValue = element.getAttribute("style");
   state.unitViewBox = PercentReference(app.document().document());
   state.unitFontMetrics = TypedUnitFontMetrics(app.document().document().svgElement(), element);
-  state.writebackTarget = captureAttributeWritebackTarget(element);
+  if (app.document().hasSourceView()) {
+    const svg::source::SourceView& view = app.document().sourceView();
+    if (const std::optional<SourceRange> open = view.openingTagRange(element);
+        open.has_value() && open->start.offset.has_value() && open->end.offset.has_value()) {
+      const std::size_t start = *open->start.offset;
+      const std::size_t end = *open->end.offset;
+      const std::string_view src = view.sourceText();
+      if (start < end && end <= src.size()) {
+        state.paneOpeningOffset = view.documentToPaneOffset(start);
+        state.openingTagBytes.assign(src.substr(start, end - start));
+      }
+    }
+  }
   return state;
 }
+
+namespace {
+
+std::string MergeTransformIntoStyleAttribute(const Transform2d& currentTransform, bool important,
+                                             const std::optional<RcString>& existingStyle) {
+  std::string update = "transform: " + std::string(serializeTransformForCssStyle(currentTransform));
+  if (important) {
+    update += " !important";
+  }
+  const std::vector<css::Declaration> updateDecls = css::CSS::ParseStyleAttribute(update);
+  const std::vector<css::Declaration> existingDecls = css::CSS::ParseStyleAttribute(
+      existingStyle.has_value() ? std::string_view(*existingStyle) : std::string_view());
+  return css::mergeStyleDeclarations(existingDecls, updateDecls);
+}
+
+}  // namespace
 
 void SidebarPresenter::carryCommittedTransformBaseline(const svg::SVGElement& element,
                                                        const TransformEditState& completed,
                                                        TransformEditState& next) {
+  std::string_view attrName = "transform";
+  std::optional<std::string> newAttrValue;
   if (completed.writesToInlineStyle) {
+    attrName = "style";
     next.writesToInlineStyle = true;
     next.writesImportantInlineStyle = completed.writesImportantInlineStyle;
-    std::string update =
-        "transform: " + std::string(serializeTransformForCssStyle(completed.currentTransform));
-    if (completed.writesImportantInlineStyle) {
-      update += " !important";
-    }
-    const std::vector<css::Declaration> updateDecls = css::CSS::ParseStyleAttribute(update);
-    const std::vector<css::Declaration> existingDecls =
-        css::CSS::ParseStyleAttribute(completed.sourceStyleAttributeValue.has_value()
-                                          ? std::string_view(*completed.sourceStyleAttributeValue)
-                                          : std::string_view());
-    next.sourceStyleAttributeValue =
-        RcString(css::mergeStyleDeclarations(existingDecls, updateDecls));
+    next.sourceStyleAttributeValue = RcString(MergeTransformIntoStyleAttribute(
+        completed.currentTransform, completed.writesImportantInlineStyle,
+        completed.sourceStyleAttributeValue));
+    newAttrValue = std::string(*next.sourceStyleAttributeValue);
   } else {
     const RcString serialized = serializeTransformForWriteback(
         completed.sourceTransformAttributeValue, completed.currentTransform);
     next.sourceTransformAttributeValue =
         std::string_view(serialized).empty() ? std::nullopt : std::optional<RcString>(serialized);
+    if (next.sourceTransformAttributeValue.has_value()) {
+      newAttrValue = std::string(*next.sourceTransformAttributeValue);
+    }
   }
-  next.writebackTarget = completed.writebackTarget;
+  next.paneOpeningOffset = completed.paneOpeningOffset;
+  next.openingTagBytes = completed.openingTagBytes;
+  if (!next.openingTagBytes.empty()) {
+    const std::optional<svg::source::SourceByteDelta> delta =
+        svg::source::SourceView::PlanOpeningTagAttributeChange(
+            next.openingTagBytes, 0, xml::XMLQualifiedNameRef(attrName),
+            newAttrValue.has_value() ? std::optional<std::string_view>(*newAttrValue)
+                                     : std::nullopt);
+    if (delta.has_value() && delta->start + delta->oldLength <= next.openingTagBytes.size()) {
+      next.openingTagBytes.replace(delta->start, delta->oldLength, delta->newText);
+    }
+  }
   const bool pendingGeometry = next.startTransform != completed.currentTransform;
   next.startTransform = completed.currentTransform;
   if (pendingGeometry) {
@@ -3225,61 +3257,34 @@ void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
   // attribute back and leave history untouched.
   if (std::equal(std::begin(state.currentTransform.data), std::end(state.currentTransform.data),
                  std::begin(state.startTransform.data))) {
-    if (state.writebackTarget.has_value()) {
-      liveApp.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-          .target = *state.writebackTarget,
-          .transform = state.startTransform,
-          .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
-          .restoreSourceTransformAttributeValue = true,
-          .writesToInlineStyle = state.writesToInlineStyle,
-          .writesImportantInlineStyle = state.writesImportantInlineStyle,
-          .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
-          .restoreSourceStyleAttributeValue = true,
-      });
-    }
+    EditorCommand::SettleTransformPayload payload{
+        .transform = state.startTransform,
+        .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
+        .restoreSourceTransformAttributeValue = true,
+        .writesToInlineStyle = state.writesToInlineStyle,
+        .writesImportantInlineStyle = state.writesImportantInlineStyle,
+        .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
+        .restoreSourceStyleAttributeValue = true,
+    };
+    liveApp.applyMutation(EditorCommand::SettleTransformCommand(
+        state.element, std::move(payload), /*suppressUndoDeltaRecording=*/true));
     completedTransformBaseline_ = CompletedTransformBaseline{
         std::move(state), liveApp.document().currentFrameVersion(), true};
     return;
   }
 
-  // One undo step per completed edit, mirroring SelectTool's end-of-drag
-  // recording: per-frame SetTransformCommands already moved the DOM, so only
-  // the snapshot pair and the source writeback remain.
-  UndoSnapshot before{.element = state.element,
-                      .transform = state.startTransform,
-                      .writebackTarget = state.writebackTarget,
-                      .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
-                      .restoreSourceTransformAttributeValue = true,
-                      .writesToInlineStyle = state.writesToInlineStyle,
-                      .writesImportantInlineStyle = state.writesImportantInlineStyle,
-                      .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
-                      .restoreSourceStyleAttributeValue = true};
-  // Carry the author's original transform bytes on the forward ("after")
-  // snapshot too so redo re-derives the same syntax-preserving writeback the
-  // original edit produced (restore stays false: this is a forward apply).
-  UndoSnapshot after{.element = state.element,
-                     .transform = state.currentTransform,
-                     .writebackTarget = state.writebackTarget,
-                     .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
-                     .writesToInlineStyle = state.writesToInlineStyle,
-                     .writesImportantInlineStyle = state.writesImportantInlineStyle,
-                     .sourceStyleAttributeValue = state.sourceStyleAttributeValue};
-  liveApp.undoTimeline().record(state.undoLabel, std::move(before), std::move(after));
+  liveApp.recordUndoStep(state.undoLabel, liveApp.startUndoStep(), /*preserveSelection=*/true);
 
-  // Keep the source pane's transform= attribute in lock-step with the DOM;
-  // DocumentSyncController drains this queue once per frame. The original
-  // attribute bytes let the writeback preserve the author's function syntax
-  // (rotate()/translate()/scale()) instead of canonicalizing to matrix().
-  if (state.writebackTarget.has_value()) {
-    liveApp.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-        .target = *state.writebackTarget,
-        .transform = state.currentTransform,
-        .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
-        .writesToInlineStyle = state.writesToInlineStyle,
-        .writesImportantInlineStyle = state.writesImportantInlineStyle,
-        .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
-    });
-  }
+  EditorCommand::SettleTransformPayload payload{
+      .transform = state.currentTransform,
+      .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
+      .writesToInlineStyle = state.writesToInlineStyle,
+      .writesImportantInlineStyle = state.writesImportantInlineStyle,
+      .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
+      .fullPrecision = true,
+  };
+  liveApp.applyMutation(EditorCommand::SettleTransformCommand(
+      state.element, std::move(payload), /*suppressUndoDeltaRecording=*/false));
   completedTransformBaseline_ =
       CompletedTransformBaseline{std::move(state), liveApp.document().currentFrameVersion(), false};
 }

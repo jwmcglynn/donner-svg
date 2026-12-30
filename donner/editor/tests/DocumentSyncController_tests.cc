@@ -15,7 +15,6 @@
 #include "donner/base/MathUtils.h"
 #include "donner/base/Transform.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/ImGuiIncludes.h"
@@ -165,7 +164,7 @@ TEST_F(DocumentSyncControllerTest, StylesheetColorAppliesAsSoonAsTypingCompletes
     (void)app_.flushFrame();
   }
 
-  EXPECT_NE(app_.document().document().source().find("fill: red"), std::string_view::npos);
+  EXPECT_NE(app_.document().sourceText().find("fill: red"), std::string_view::npos);
   const std::optional<svg::SVGElement> target = app_.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
   EXPECT_EQ(target->getComputedStyle().fill.get(),
@@ -201,8 +200,7 @@ TEST_F(DocumentSyncControllerTest, NewStylesheetRuleRecoversAfterPauseInIncomple
     (void)app_.flushFrame();
   }
 
-  EXPECT_NE(app_.document().document().source().find(".cls-5 { fill: red; }"),
-            std::string_view::npos);
+  EXPECT_NE(app_.document().sourceText().find(".cls-5 { fill: red; }"), std::string_view::npos);
   const std::optional<svg::SVGElement> target = app_.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
   EXPECT_EQ(target->getComputedStyle().fill.get(),
@@ -235,8 +233,7 @@ TEST_F(DocumentSyncControllerTest, PartialOpeningTagEditPreservesSelectionWhileI
   EXPECT_FALSE(app_.document().lastParseError().has_value());
   ASSERT_TRUE(app_.hasSelection());
   EXPECT_TRUE(app_.selectedElements().front() == *rect);
-  EXPECT_NE(app_.document().document().source().find(R"(style="display:none")"),
-            std::string_view::npos);
+  EXPECT_NE(app_.document().sourceText().find(R"(style="display:none")"), std::string_view::npos);
 }
 
 TEST_F(DocumentSyncControllerTest, TypingDisplayNoneBeforePathClassKeepsSelectionAfterFlush) {
@@ -330,7 +327,7 @@ TEST_F(DocumentSyncControllerTest, SourceBackedDragWritebackMirrorsWithoutTextCh
 
   controller_.applyPendingWritebacks(app_, tool, textEditor_);
 
-  EXPECT_EQ(textEditor_.getText(), app_.document().document().source());
+  EXPECT_EQ(textEditor_.getText(), app_.document().sourceText());
   EXPECT_FALSE(textEditor_.isTextChanged());
   EXPECT_TRUE(textEditor_.nextFlashWakeSeconds().has_value());
   EXPECT_TRUE(app_.document().queue().empty());
@@ -387,15 +384,14 @@ TEST_F(DocumentSyncControllerTest, ForwardWritebackPreservesAuthorSyntaxAndUndoR
 
   auto r1 = app.document().document().querySelector("#r1");
   ASSERT_TRUE(r1.has_value());
-  auto r1Target = captureAttributeWritebackTarget(*r1);
-  ASSERT_TRUE(r1Target.has_value());
 
   // Forward edit: rotate(45) -> rotate(60), carrying the author's bytes.
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r1Target,
-      .transform = Transform2d::Rotate(60.0 * MathConstants<double>::kDegToRad),
-      .sourceTransformAttributeValue = RcString("rotate(45)"),
-  });
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r1, EditorCommand::SettleTransformPayload{
+               .transform = Transform2d::Rotate(60.0 * MathConstants<double>::kDegToRad),
+               .sourceTransformAttributeValue = RcString("rotate(45)"),
+           }));
+  ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, tool, textEditor);
 
   r1 = app.document().document().querySelector("#r1");
@@ -405,12 +401,13 @@ TEST_F(DocumentSyncControllerTest, ForwardWritebackPreservesAuthorSyntaxAndUndoR
   EXPECT_NE(textEditor.getText().find("transform=\"rotate(60)\""), std::string::npos);
 
   // Verbatim restore (the undo path): exact original bytes come back.
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r1Target,
-      .transform = Transform2d::Rotate(45.0 * MathConstants<double>::kDegToRad),
-      .sourceTransformAttributeValue = RcString("rotate(45)"),
-      .restoreSourceTransformAttributeValue = true,
-  });
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r1, EditorCommand::SettleTransformPayload{
+               .transform = Transform2d::Rotate(45.0 * MathConstants<double>::kDegToRad),
+               .sourceTransformAttributeValue = RcString("rotate(45)"),
+               .restoreSourceTransformAttributeValue = true,
+           }));
+  ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, tool, textEditor);
 
   r1 = app.document().document().querySelector("#r1");
@@ -435,19 +432,18 @@ TEST_F(DocumentSyncControllerTest, AppTransformWritebacksDrainAllQueuedEntries) 
   auto r2 = app.document().document().querySelector("#r2");
   ASSERT_TRUE(r1.has_value());
   ASSERT_TRUE(r2.has_value());
-  auto r1Target = captureAttributeWritebackTarget(*r1);
-  auto r2Target = captureAttributeWritebackTarget(*r2);
-  ASSERT_TRUE(r1Target.has_value());
-  ASSERT_TRUE(r2Target.has_value());
 
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r1Target, .transform = Transform2d::Translate(Vector2d(5.0, 0.0))});
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r2Target, .transform = Transform2d::Translate(Vector2d(11.0, 0.0))});
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r1, EditorCommand::SettleTransformPayload{.transform =
+                                                     Transform2d::Translate(Vector2d(5.0, 0.0))}));
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r2, EditorCommand::SettleTransformPayload{.transform =
+                                                     Transform2d::Translate(Vector2d(11.0, 0.0))}));
+  ASSERT_TRUE(app.flushFrame());
 
   controller.applyPendingWritebacks(app, tool, textEditor);
 
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
+  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
   EXPECT_FALSE(textEditor.isTextChanged());
   r1 = app.document().document().querySelector("#r1");
   r2 = app.document().document().querySelector("#r2");
@@ -482,7 +478,7 @@ TEST_F(DocumentSyncControllerTest, MultiSelectionDragWritebackDrainsSelectToolEx
 
   controller.applyPendingWritebacks(app, tool, textEditor);
 
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
+  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
   EXPECT_FALSE(textEditor.isTextChanged());
   r1 = app.document().document().querySelector("#r1");
   r2 = app.document().document().querySelector("#r2");
@@ -517,36 +513,27 @@ TEST_F(DocumentSyncControllerTest, TransformWritebackRestoreAndEmptyTransformBra
   ASSERT_TRUE(r1.has_value());
   ASSERT_TRUE(r2.has_value());
   ASSERT_TRUE(r3.has_value());
-  auto r1Target = captureAttributeWritebackTarget(*r1);
-  auto r2Target = captureAttributeWritebackTarget(*r2);
-  auto r3Target = captureAttributeWritebackTarget(*r3);
-  ASSERT_TRUE(r1Target.has_value());
-  ASSERT_TRUE(r2Target.has_value());
-  ASSERT_TRUE(r3Target.has_value());
 
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = AttributeWritebackTarget{},
-      .transform = Transform2d::Translate(Vector2d(99.0, 0.0)),
-  });
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r1Target,
-      .transform = Transform2d::Translate(Vector2d(7.0, 0.0)),
-      .sourceTransformAttributeValue = RcString("translate(4 5)"),
-      .restoreSourceTransformAttributeValue = true,
-  });
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r2Target,
-      .transform = Transform2d::Translate(Vector2d(7.0, 0.0)),
-      .restoreSourceTransformAttributeValue = true,
-  });
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r3Target,
-      .transform = Transform2d(),
-  });
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r1, EditorCommand::SettleTransformPayload{
+               .transform = Transform2d::Translate(Vector2d(7.0, 0.0)),
+               .sourceTransformAttributeValue = RcString("translate(4 5)"),
+               .restoreSourceTransformAttributeValue = true,
+           }));
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r2, EditorCommand::SettleTransformPayload{
+               .transform = Transform2d::Translate(Vector2d(7.0, 0.0)),
+               .restoreSourceTransformAttributeValue = true,
+           }));
+  app.applyMutation(
+      EditorCommand::SettleTransformCommand(*r3, EditorCommand::SettleTransformPayload{
+                                                     .transform = Transform2d(),
+                                                 }));
+  ASSERT_TRUE(app.flushFrame());
 
   controller.applyPendingWritebacks(app, tool, textEditor);
 
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
+  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
   EXPECT_FALSE(textEditor.isTextChanged());
   r1 = app.document().document().querySelector("#r1");
   r2 = app.document().document().querySelector("#r2");
@@ -568,10 +555,7 @@ TEST_F(DocumentSyncControllerTest, SourceBackedDeleteWritebackMirrorsFlushDeltaW
 
   std::optional<svg::SVGElement> rect = app_.document().document().querySelector("#r1");
   ASSERT_THAT(rect, testing::Ne(std::nullopt));
-  std::optional<AttributeWritebackTarget> target = captureAttributeWritebackTarget(*rect);
-  ASSERT_TRUE(target.has_value());
 
-  app_.enqueueElementRemoveWriteback(EditorApp::CompletedElementRemoveWriteback{.target = *target});
   app_.applyMutation(EditorCommand::DeleteElementCommand(*rect));
   ASSERT_TRUE(app_.flushFrame());
   EXPECT_FALSE(app_.document().lastFlushResult().replacedDocument);
@@ -580,7 +564,7 @@ TEST_F(DocumentSyncControllerTest, SourceBackedDeleteWritebackMirrorsFlushDeltaW
 
   controller_.applyPendingWritebacks(app_, tool, textEditor_);
 
-  EXPECT_EQ(textEditor_.getText(), app_.document().document().source());
+  EXPECT_EQ(textEditor_.getText(), app_.document().sourceText());
   EXPECT_FALSE(textEditor_.isTextChanged());
   EXPECT_TRUE(app_.document().queue().empty());
   EXPECT_FALSE(app_.document().document().querySelector("#r1").has_value());
@@ -607,7 +591,7 @@ TEST_F(DocumentSyncControllerTest, MirrorsDeltasFlushedBeforeALaterNoOpFlush) {
 
   controller_.applyPendingWritebacks(app_, tool, textEditor_);
 
-  EXPECT_EQ(textEditor_.getText(), app_.document().document().source());
+  EXPECT_EQ(textEditor_.getText(), app_.document().sourceText());
   EXPECT_NE(textEditor_.getText().find("fill=\"blue\""), std::string::npos);
   EXPECT_NE(textEditor_.getText().find("id=\"inserted\""), std::string::npos);
   EXPECT_FALSE(textEditor_.isTextChanged());
@@ -630,7 +614,7 @@ TEST_F(DocumentSyncControllerTest, MirrorsWholeSourceAfterTooManyUnmirroredDelta
   controller_.applyPendingWritebacks(app_, tool, textEditor_);
 
   EXPECT_FALSE(app_.document().hasUnmirroredSourceDeltas());
-  EXPECT_EQ(textEditor_.getText(), app_.document().document().source());
+  EXPECT_EQ(textEditor_.getText(), app_.document().sourceText());
   EXPECT_FALSE(textEditor_.isTextChanged());
 }
 
@@ -665,7 +649,7 @@ TEST_F(DocumentSyncControllerTest, PathOperationMirrorsInsertAndDeletesWithoutTe
 
   controller.applyPendingWritebacks(app, tool, textEditor);
 
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
+  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
   EXPECT_FALSE(textEditor.isTextChanged());
   EXPECT_TRUE(app.document().document().querySelector("path").has_value());
   EXPECT_FALSE(app.document().document().querySelector("#r1").has_value());
@@ -719,9 +703,10 @@ TEST_F(DocumentSyncControllerTest, FailedOutlineBatchAfterEarlierEditMirrorsLive
   EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
   controller.applyPendingWritebacks(app, tool, textEditor);
 
-  EXPECT_THAT(textEditor.getText(), testing::Eq(std::string(document.source())));
+  EXPECT_THAT(textEditor.getText(), testing::Eq(std::string(app.document().sourceText())));
   EXPECT_THAT(textEditor.getText(), testing::HasSubstr(R"(<rect id="r" fill="blue"/>)"));
-  EXPECT_THAT(document.source(), testing::HasSubstr("\n  <text id=\"first\">ABC</text>\n"));
+  EXPECT_THAT(app.document().sourceText(),
+              testing::HasSubstr("\n  <text id=\"first\">ABC</text>\n"));
   EXPECT_THAT(document.querySelector("#first"), testing::Optional(testing::Eq(*first)));
   EXPECT_THAT(document.querySelector("#second"), testing::Optional(testing::Eq(*second)));
   EXPECT_THAT(document.querySelector("#first_outlines"), testing::Eq(std::nullopt));
@@ -851,7 +836,7 @@ TEST_F(DocumentSyncControllerTest, SelectAllDeleteRemovesTheGroupsItEmpties) {
   controller.applyPendingWritebacks(app, tool, textEditor);
 
   svg::SVGDocument& document = app.document().document();
-  EXPECT_EQ(textEditor.getText(), std::string(document.source()));
+  EXPECT_EQ(textEditor.getText(), std::string(app.document().sourceText()));
   EXPECT_THAT(textEditor.getText(), testing::Not(testing::HasSubstr("<g")));
   EXPECT_THAT(document.svgElement().firstChild(), testing::Eq(std::nullopt))
       << textEditor.getText();
@@ -899,7 +884,7 @@ TEST_F(DocumentSyncControllerTest, DeleteKeepsGroupsWithRemainingOrLockedChildre
   ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, tool, textEditor);
 
-  EXPECT_EQ(textEditor.getText(), std::string(document.source()));
+  EXPECT_EQ(textEditor.getText(), std::string(app.document().sourceText()));
   EXPECT_THAT(document.querySelector("#a"), testing::Eq(std::nullopt));
   EXPECT_THAT(document.querySelector("#free"), testing::Eq(std::nullopt));
   EXPECT_THAT(document.querySelector("#partial"), testing::Optional(testing::_))
@@ -942,7 +927,7 @@ TEST_F(DocumentSyncControllerTest, DeleteInsideAnEditedGroupKeepsTheGroup) {
   controller.applyPendingWritebacks(app, tool, textEditor);
 
   svg::SVGDocument& document = app.document().document();
-  EXPECT_EQ(textEditor.getText(), std::string(document.source()));
+  EXPECT_EQ(textEditor.getText(), std::string(app.document().sourceText()));
   EXPECT_THAT(document.querySelector("#scope"), testing::Optional(testing::_));
   EXPECT_THAT(document.querySelector("#inner"), testing::Eq(std::nullopt));
   EXPECT_THAT(app.editingScope(), testing::Optional(*scope));
@@ -978,7 +963,7 @@ TEST_F(DocumentSyncControllerTest, DeletingAGroupWithItsOwnChildIsOneRemoval) {
   ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, tool, textEditor);
 
-  EXPECT_EQ(textEditor.getText(), std::string(document.source()));
+  EXPECT_EQ(textEditor.getText(), std::string(app.document().sourceText()));
   EXPECT_THAT(document.querySelector("#grp"), testing::Eq(std::nullopt));
   EXPECT_THAT(document.querySelector("#other"), testing::Optional(testing::_));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
@@ -1017,12 +1002,11 @@ TEST_F(DocumentSyncControllerTest, SetTextContentMirrorsIntoSourceText) {
   // edit - text content edits are structural DOM edits like any other, so
   // they must not be lost on save or on the next source reparse.
   EXPECT_EQ(text->cast<svg::SVGTextElement>().textContent(), "updated content");
-  EXPECT_NE(std::string(app.document().document().source()).find("updated content"),
-            std::string::npos)
+  EXPECT_NE(std::string(app.document().sourceText()).find("updated content"), std::string::npos)
       << "SetTextContent must emit source deltas; got source:\n"
-      << std::string(app.document().document().source());
+      << std::string(app.document().sourceText());
   EXPECT_NE(textEditor.getText().find("updated content"), std::string::npos);
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
+  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
 
   // Clearing the content removes the text node from the source too.
   app.applyMutation(EditorCommand::SetTextContentCommand(*text, ""));
@@ -1059,7 +1043,7 @@ struct OpenedFile {
     (void)app.flushFrame();
     EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
     EXPECT_THAT(textEditor.getText(), testing::Eq(expectedSource));
-    EXPECT_THAT(app.document().document().source(), testing::Eq(expectedSource));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(expectedSource));
   }
 
   EditorApp app;
@@ -1137,7 +1121,7 @@ TEST_F(DocumentSyncControllerTest, LongTimeStepDispatchesTextTypedDuringTheThrot
   file.controller.handleTextEdits(file.app, file.textEditor, /*deltaSeconds=*/1.0f);
 
   EXPECT_THAT(file.controller.hasPendingSourceTextSync(), testing::IsFalse());
-  EXPECT_THAT(file.app.document().document().source(),
+  EXPECT_THAT(file.app.document().sourceText(),
               testing::Eq(WithReplacement(std::string(kTrivialSvg), "red", "green")));
 }
 
@@ -1245,7 +1229,7 @@ TEST(DocumentSyncControllerStructuredTest, BatchedSiblingSourceEditsStayLocal) {
 
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), edited);
+  EXPECT_EQ(app.document().sourceText(), edited);
 
   auto rect = app.document().document().querySelector("#a");
   ASSERT_THAT(rect, testing::Ne(std::nullopt));
@@ -1282,7 +1266,7 @@ TEST(DocumentSyncControllerStructuredTest, ElementSubtreeSourceInsertStaysLocal)
 
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), edited);
+  EXPECT_EQ(app.document().sourceText(), edited);
 
   auto inserted = app.document().document().querySelector("#b");
   ASSERT_TRUE(inserted.has_value());
@@ -1577,33 +1561,9 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasWithoutDocumentRetu
   textEditor.resetTextChanged();
   DocumentSyncController controller{std::string(kTwoRectSvg)};
 
-  xml::XMLSourceDelta delta;
-  delta.offset = 0;
-  delta.removedLength = 0;
-  delta.insertedLength = 1;
+  const std::vector<svg::source::SourceByteDelta> deltas = {{.newText = "a"}};
 
-  EXPECT_FALSE(controller.mirrorSourceDeltas(app, textEditor, {delta}));
-  EXPECT_EQ(textEditor.getText(), std::string(kTwoRectSvg));
-}
-
-TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasWithSourceLessDocumentReturnsFalse) {
-  EditorApp app;
-  svg::SVGDocument document;
-  app.document().setDocument(std::move(document));
-  ASSERT_TRUE(app.hasDocument());
-  ASSERT_FALSE(app.document().document().hasSourceStore());
-
-  TextEditor textEditor;
-  textEditor.setText(kTwoRectSvg);
-  textEditor.resetTextChanged();
-  DocumentSyncController controller{std::string(kTwoRectSvg)};
-
-  xml::XMLSourceDelta delta;
-  delta.offset = 0;
-  delta.removedLength = 0;
-  delta.insertedLength = 1;
-
-  EXPECT_FALSE(controller.mirrorSourceDeltas(app, textEditor, {delta}));
+  EXPECT_FALSE(controller.mirrorSourceDeltas(app, textEditor, deltas));
   EXPECT_EQ(textEditor.getText(), std::string(kTwoRectSvg));
 }
 
@@ -1622,15 +1582,14 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasOutOfRangeFallsBack
   // out-of-range guard, which falls back to a full document mirror rather than
   // applying a corrupt splice. The mirror still succeeds (returns true) and
   // leaves the editor text equal to the document source.
-  std::vector<xml::XMLSourceDelta> deltas;
-  xml::XMLSourceDelta delta;
-  delta.offset = 100000;
-  delta.removedLength = 5;
-  delta.insertedLength = 5;
-  deltas.push_back(delta);
+  const std::vector<svg::source::SourceByteDelta> deltas = {{.start = 100000,
+                                                             .paneStart = 100000,
+                                                             .oldLength = 5,
+                                                             .newText = "abcde",
+                                                             .oldText = "fghij"}};
 
   EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
+  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
 }
 
 TEST(DocumentSyncControllerStructuredTest, ResetForLoadedDocumentClearsThrottleState) {
@@ -1698,6 +1657,10 @@ TEST(DocumentSyncControllerStructuredTest, DebouncedTrailingEditAppliesOnIdle) {
   EXPECT_EQ(rect->getAttribute("width"), std::optional<RcString>(RcString("24")));
 }
 
+std::vector<svg::source::SourceByteDelta> TakeSourceDeltas(EditorApp& app) {
+  return app.document().sourceView().takePendingByteDeltas();
+}
+
 TEST(DocumentSyncControllerStructuredTest, MultiDeltaMoveMirrorsIntoTextPane) {
   constexpr std::string_view kSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="moved" fill="red" /><g id="target" /></svg>)";
@@ -1720,14 +1683,14 @@ TEST(DocumentSyncControllerStructuredTest, MultiDeltaMoveMirrorsIntoTextPane) {
 
   xml::ApplySourceEditResult result = app.document().document().insertElement(*target, *moved);
   ASSERT_TRUE(result.applied);
-  ASSERT_EQ(result.sourceDeltas.size(), 2u);
-  EXPECT_TRUE(std::ranges::any_of(result.sourceDeltas, [](const xml::XMLSourceDelta& delta) {
-    return delta.insertedLength > 0;
-  }));
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
+  ASSERT_GE(deltas.size(), 2u);
+  EXPECT_TRUE(std::ranges::any_of(
+      deltas, [](const svg::source::SourceByteDelta& delta) { return !delta.newText.empty(); }));
 
-  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, result.sourceDeltas));
+  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
 
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
+  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
   EXPECT_FALSE(textEditor.isTextChanged());
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
@@ -1736,7 +1699,8 @@ TEST(DocumentSyncControllerStructuredTest, MultiDeltaMoveMirrorsIntoTextPane) {
   EXPECT_TRUE(app.isDirty());
 }
 
-TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasPreservesLocalEditAndQueuesReparse) {
+TEST(DocumentSyncControllerStructuredTest,
+     MirrorSourceDeltasPreservesLocalEditAndGivesItToTheDocument) {
   EditorApp app;
   app.setStructuredEditingEnabled(true);
   ASSERT_TRUE(app.loadFromString(kTwoRectSvg));
@@ -1758,14 +1722,18 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasPreservesLocalEditA
   xml::ApplySourceEditResult result =
       app.document().document().setElementAttribute(*rect, "fill", "green");
   ASSERT_TRUE(result.applied);
-  ASSERT_FALSE(result.sourceDeltas.empty());
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
+  ASSERT_FALSE(deltas.empty());
 
-  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, result.sourceDeltas));
+  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
 
   EXPECT_NE(textEditor.getText().find("<!-- local -->"), std::string::npos);
   EXPECT_NE(textEditor.getText().find(R"(fill="green")"), std::string::npos);
   EXPECT_FALSE(textEditor.isTextChanged());
-  EXPECT_FALSE(app.document().queue().empty());
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(textEditor.getText()));
+  EXPECT_THAT(app.document().document().querySelector("#" + std::string(rect->id().str())),
+              testing::Optional(*rect));
 }
 
 TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasMapsBeforeLocalEdit) {
@@ -1790,14 +1758,18 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasMapsBeforeLocalEdit
   xml::ApplySourceEditResult result =
       app.document().document().setElementAttribute(*rect, "fill", "green");
   ASSERT_TRUE(result.applied);
-  ASSERT_FALSE(result.sourceDeltas.empty());
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
+  ASSERT_FALSE(deltas.empty());
 
-  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, result.sourceDeltas));
+  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
 
   EXPECT_NE(textEditor.getText().find("<!-- local tail -->"), std::string::npos);
   EXPECT_NE(textEditor.getText().find(R"(fill="green")"), std::string::npos);
   EXPECT_FALSE(textEditor.isTextChanged());
-  EXPECT_FALSE(app.document().queue().empty());
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(textEditor.getText()));
+  EXPECT_THAT(app.document().document().querySelector("#" + std::string(rect->id().str())),
+              testing::Optional(*rect));
 }
 
 TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasMapsAfterLocalEdit) {
@@ -1822,19 +1794,23 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasMapsAfterLocalEdit)
   xml::ApplySourceEditResult result =
       app.document().document().setElementAttribute(*rect, "fill", "blue");
   ASSERT_TRUE(result.applied);
-  ASSERT_FALSE(result.sourceDeltas.empty());
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
+  ASSERT_FALSE(deltas.empty());
 
-  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, result.sourceDeltas));
+  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
 
   EXPECT_NE(textEditor.getText().find("<!-- local head -->"), std::string::npos);
   const std::size_t r2Offset = textEditor.getText().find(R"(id="r2")");
   ASSERT_NE(r2Offset, std::string::npos);
   EXPECT_NE(textEditor.getText().find(R"(fill="blue")", r2Offset), std::string::npos);
   EXPECT_FALSE(textEditor.isTextChanged());
-  EXPECT_FALSE(app.document().queue().empty());
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(textEditor.getText()));
+  EXPECT_THAT(app.document().document().querySelector("#" + std::string(rect->id().str())),
+              testing::Optional(*rect));
 }
 
-TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenDeleteOverlapsLocalEdit) {
+TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasKeepsLocalEditInDeletedElement) {
   EditorApp app;
   app.setStructuredEditingEnabled(true);
   ASSERT_TRUE(app.loadFromString(kTwoRectSvg));
@@ -1857,17 +1833,24 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenDelete
   ASSERT_THAT(rect, testing::Ne(std::nullopt));
   xml::ApplySourceEditResult result = app.document().document().removeElement(*rect);
   ASSERT_TRUE(result.applied);
-  ASSERT_EQ(result.sourceDeltas.size(), 1u);
-  ASSERT_GT(result.sourceDeltas.front().removedLength, 0u);
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
+  ASSERT_EQ(deltas.size(), 1u);
+  ASSERT_GT(deltas.front().oldLength, 0u);
+  const std::string edited = textEditor.getText();
 
-  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, result.sourceDeltas));
+  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
 
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
-  EXPECT_EQ(textEditor.getText().find("id=\"r1\""), std::string::npos);
+  EXPECT_THAT(textEditor.getText(), testing::Eq(edited));
   EXPECT_FALSE(textEditor.isTextChanged());
+  EXPECT_TRUE(controller.hasPendingSourceTextSync());
+
+  controller.handleTextEdits(app, textEditor, /*deltaSeconds=*/0.2f);
+
+  EXPECT_THAT(textEditor.getText(), testing::Eq(edited));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(edited));
 }
 
-TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenInsertionContextIsGone) {
+TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasKeepsLocalDeleteAroundAnInsertion) {
   EditorApp app;
   app.setStructuredEditingEnabled(true);
   ASSERT_TRUE(app.loadFromString(kTwoRectSvg));
@@ -1879,8 +1862,8 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenInsert
   DocumentSyncController controller{std::string(kTwoRectSvg)};
 
   // The append lands on its own line right after the last child, so delete that whole tail
-  // locally (the last <rect> through </svg>). The insertion context is now gone, and the
-  // mirror must fall back to a full resync rather than patch into a stale offset.
+  // locally (the last <rect> through </svg>). The insertion context is now gone, so the mirror
+  // must neither patch into a stale offset nor bring the deleted text back.
   const std::size_t lastRectOffset = textEditor.getText().rfind("<rect");
   ASSERT_NE(lastRectOffset, std::string::npos);
   textEditor.setSelection(textEditor.getCoordinatesAtByteOffset(lastRectOffset),
@@ -1895,14 +1878,21 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenInsert
   xml::ApplySourceEditResult result =
       app.document().document().insertElement(app.document().document().svgElement(), inserted);
   ASSERT_TRUE(result.applied);
-  ASSERT_EQ(result.sourceDeltas.size(), 1u);
-  ASSERT_EQ(result.sourceDeltas.front().removedLength, 0u);
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
+  ASSERT_EQ(deltas.size(), 1u);
+  ASSERT_EQ(deltas.front().oldLength, 0u);
+  const std::string edited = textEditor.getText();
 
-  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, result.sourceDeltas));
+  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
 
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
-  EXPECT_NE(textEditor.getText().find("</svg>"), std::string::npos);
-  EXPECT_NE(textEditor.getText().find(R"(id="inserted")"), std::string::npos);
+  EXPECT_THAT(textEditor.getText(), testing::Eq(edited));
+  EXPECT_TRUE(controller.hasPendingSourceTextSync());
+
+  controller.handleTextEdits(app, textEditor, /*deltaSeconds=*/0.2f);
+
+  EXPECT_THAT(textEditor.getText(), testing::Eq(edited));
+  EXPECT_THAT(app.document().paneText(), testing::Eq(edited));
+  EXPECT_TRUE(app.document().hasDrafts());
 }
 
 TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasInsertsNewRootChildIntoLocalText) {
@@ -1929,38 +1919,50 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasInsertsNewRootChild
   xml::ApplySourceEditResult result =
       app.document().document().insertElement(app.document().document().svgElement(), inserted);
   ASSERT_TRUE(result.applied);
-  ASSERT_EQ(result.sourceDeltas.size(), 1u);
-  ASSERT_EQ(result.sourceDeltas.front().removedLength, 0u);
-  ASSERT_GT(result.sourceDeltas.front().insertedLength, 0u);
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
+  ASSERT_EQ(deltas.size(), 1u);
+  ASSERT_EQ(deltas.front().oldLength, 0u);
+  ASSERT_GT(deltas.front().newText.size(), 0u);
 
-  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, result.sourceDeltas));
+  EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
 
   EXPECT_NE(textEditor.getText().find("<!-- local -->"), std::string::npos);
   EXPECT_NE(textEditor.getText().find(R"(id="inserted")"), std::string::npos);
   EXPECT_LT(textEditor.getText().find("<!-- local -->"), textEditor.getText().find("</svg>"));
   EXPECT_FALSE(textEditor.isTextChanged());
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(textEditor.getText()));
+  EXPECT_THAT(app.document().document().querySelector("#inserted"),
+              testing::Optional(svg::SVGElement(inserted)));
 }
 
-TEST(DocumentSyncControllerStructuredTest, InvalidSourceBackedTransformWritebackMirrorsSource) {
+TEST(DocumentSyncControllerStructuredTest, TransformWritebackKeepsTextThatTheDocumentNeverHad) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTwoRectSvg));
   app.setCleanSourceText(kTwoRectSvg);
 
   TextEditor textEditor;
-  textEditor.setText("stale text");
+  textEditor.setText("other text");
   textEditor.resetTextChanged();
   SelectTool tool;
   DocumentSyncController controller{std::string(kTwoRectSvg)};
 
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = AttributeWritebackTarget{},
-      .transform = Transform2d::Translate(Vector2d(5.0, 0.0)),
-  });
+  auto r1 = app.document().document().querySelector("#r1");
+  ASSERT_THAT(r1, testing::Ne(std::nullopt));
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r1, EditorCommand::SettleTransformPayload{.transform =
+                                                     Transform2d::Translate(Vector2d(5.0, 0.0))}));
+  ASSERT_TRUE(app.flushFrame());
 
   controller.applyPendingWritebacks(app, tool, textEditor);
 
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
+  EXPECT_THAT(textEditor.getText(), testing::Eq("other text"));
   EXPECT_FALSE(textEditor.isTextChanged());
+  EXPECT_TRUE(controller.hasPendingSourceTextSync());
+
+  controller.handleTextEdits(app, textEditor, /*deltaSeconds=*/0.2f);
+
+  EXPECT_THAT(textEditor.getText(), testing::Eq("other text"));
+  EXPECT_THAT(app.document().paneText(), testing::Eq("other text"));
 }
 
 TEST(DocumentSyncControllerStructuredTest, TransformWritebackAfterFailedParseKeepsNeighbor) {
@@ -1972,174 +1974,31 @@ TEST(DocumentSyncControllerStructuredTest, TransformWritebackAfterFailedParseKee
   app.setCleanSourceText(kSvg);
   svg::SVGDocument& document = app.document().document();
   const svg::SVGElement rect = document.querySelector("rect").value();
-  const std::optional<AttributeWritebackTarget> target = captureAttributeWritebackTarget(rect);
-  ASSERT_TRUE(target.has_value());
 
-  const std::size_t start = document.source().find(kRect);
-  const xml::ApplySourceEditResult broken = document.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + kRect.size())},
+  const std::size_t start = app.document().sourceText().find(kRect);
+  const svg::source::SourceEditResult broken = app.document().sourceView().applyEdit({
+      .start = start,
+      .end = start + kRect.size(),
       .replacement = "<rect>",
-      .sourceVersion = document.sourceVersion(),
+      .expectedVersion = app.document().sourceVersion(),
   });
-  ASSERT_TRUE(broken.diagnostic.has_value());
-  const std::string source(document.source());
+  ASSERT_THAT(broken.diagnostic, testing::Ne(std::nullopt));
+  const std::string pane(app.document().paneText());
 
   TextEditor textEditor;
-  textEditor.setText(source);
+  textEditor.setText(pane);
   textEditor.resetTextChanged();
   SelectTool tool;
-  DocumentSyncController controller{source};
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *target, .transform = Transform2d::Translate(Vector2d(5.0, 0.0))});
-  controller.applyPendingWritebacks(app, tool, textEditor);
-
-  EXPECT_EQ(document.source(), source);
-  EXPECT_EQ(textEditor.getText(), source);
-}
-
-TEST(DocumentSyncControllerStructuredTest, SourceLessElementRemoveWritebackPatchesText) {
-  const auto makeRectTarget = [](std::size_t rectIndex, RcString id) {
-    return AttributeWritebackTarget{
-        .elementPath =
-            {
-                AttributeWritebackPathSegment{0, xml::XMLQualifiedName(RcString("svg"))},
-                AttributeWritebackPathSegment{rectIndex, xml::XMLQualifiedName(RcString("rect"))},
-            },
-        .elementId = std::move(id),
-    };
-  };
-
-  EditorApp app;
-  svg::SVGDocument document;
-  app.document().setDocument(std::move(document));
-  ASSERT_TRUE(app.hasDocument());
-  ASSERT_FALSE(app.document().document().hasSourceStore());
-
-  TextEditor textEditor;
-  textEditor.setText(kTwoRectSvg);
-  textEditor.resetTextChanged();
-  SelectTool tool;
-  DocumentSyncController controller{std::string(kTwoRectSvg)};
-
-  app.enqueueElementRemoveWriteback(EditorApp::CompletedElementRemoveWriteback{
-      .target = AttributeWritebackTarget{},
-  });
-  app.enqueueElementRemoveWriteback(EditorApp::CompletedElementRemoveWriteback{
-      .target = makeRectTarget(0, RcString("r1")),
-  });
-
-  controller.applyPendingWritebacks(app, tool, textEditor);
-
-  EXPECT_EQ(textEditor.getText().find(R"(id="r1")"), std::string::npos);
-  EXPECT_NE(textEditor.getText().find(R"(id="r2")"), std::string::npos);
-  EXPECT_TRUE(textEditor.isTextChanged());
-  EXPECT_FALSE(app.document().queue().empty());
-}
-
-TEST(DocumentSyncControllerStructuredTest, SourceLessInvalidTransformWritebackDrainsWithoutPatch) {
-  EditorApp app;
-  svg::SVGDocument document;
-  app.document().setDocument(std::move(document));
-  ASSERT_TRUE(app.hasDocument());
-  ASSERT_FALSE(app.document().document().hasSourceStore());
-
-  TextEditor textEditor;
-  textEditor.setText(kTwoRectSvg);
-  textEditor.resetTextChanged();
-  SelectTool tool;
-  DocumentSyncController controller{std::string(kTwoRectSvg)};
-
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = AttributeWritebackTarget{},
-      .transform = Transform2d::Translate(Vector2d(8.0, 0.0)),
-  });
-
-  controller.applyPendingWritebacks(app, tool, textEditor);
-
-  EXPECT_EQ(textEditor.getText(), std::string(kTwoRectSvg));
-  EXPECT_FALSE(textEditor.isTextChanged());
-  EXPECT_TRUE(app.document().queue().empty());
-}
-
-TEST(DocumentSyncControllerStructuredTest, ProgrammaticDocumentTransformWritebacksPatchText) {
-  constexpr std::string_view kSvg =
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect id="r1" width="10" height="10"/><rect id="r2" width="10" height="10" transform="translate(2)"/><rect id="r3" width="10" height="10" transform="translate(3)"/><rect id="r4" width="10" height="10"/></svg>)svg";
-
-  svg::SVGDocument document;
-  const auto makeRectTarget = [](std::size_t rectIndex, RcString id) {
-    return AttributeWritebackTarget{
-        .elementPath =
-            {
-                AttributeWritebackPathSegment{0, xml::XMLQualifiedName(RcString("svg"))},
-                AttributeWritebackPathSegment{rectIndex, xml::XMLQualifiedName(RcString("rect"))},
-            },
-        .elementId = std::move(id),
-    };
-  };
-  AttributeWritebackTarget r1Target = makeRectTarget(0, RcString("r1"));
-  AttributeWritebackTarget r2Target = makeRectTarget(1, RcString("r2"));
-  AttributeWritebackTarget r3Target = makeRectTarget(2, RcString("r3"));
-  AttributeWritebackTarget r4Target = makeRectTarget(3, RcString("r4"));
-
-  EditorApp app;
-  app.document().setDocument(std::move(document));
-  ASSERT_TRUE(app.hasDocument());
-  ASSERT_FALSE(app.document().document().hasSourceStore());
-  app.setCleanSourceText(kSvg);
-
-  TextEditor textEditor;
-  textEditor.setText(kSvg);
-  textEditor.resetTextChanged();
-  SelectTool tool;
-  DocumentSyncController controller{std::string(kSvg)};
-
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = r1Target,
-      .transform = Transform2d::Translate(Vector2d(6.0, 0.0)),
-      .sourceTransformAttributeValue = RcString("translate(9)"),
-      .restoreSourceTransformAttributeValue = true,
-  });
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = r2Target,
-      .transform = Transform2d::Translate(Vector2d(6.0, 0.0)),
-      .restoreSourceTransformAttributeValue = true,
-  });
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = r3Target,
-      .transform = Transform2d(),
-  });
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = r4Target,
-      .transform = Transform2d::Translate(Vector2d(8.0, 0.0)),
-  });
-
-  controller.applyPendingWritebacks(app, tool, textEditor);
-
-  EXPECT_NE(textEditor.getText().find("id=\"r1\""), std::string::npos);
-  EXPECT_NE(textEditor.getText().find("transform=\"translate(9)\""), std::string::npos);
-  EXPECT_NE(textEditor.getText().find(R"(<rect id="r2" width="10" height="10"/>)"),
-            std::string::npos);
-  EXPECT_NE(textEditor.getText().find(R"(<rect id="r3" width="10" height="10"/>)"),
-            std::string::npos);
-  const std::size_t r4Offset = textEditor.getText().find(R"(id="r4")");
-  ASSERT_NE(r4Offset, std::string::npos);
-  EXPECT_NE(textEditor.getText().find("transform=\"translate(8)\"", r4Offset), std::string::npos);
-  EXPECT_FALSE(app.document().queue().empty());
-
+  DocumentSyncController controller{pane};
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      rect, EditorCommand::SettleTransformPayload{.transform =
+                                                      Transform2d::Translate(Vector2d(5.0, 0.0))}));
   ASSERT_TRUE(app.flushFrame());
-  ASSERT_TRUE(app.document().document().hasSourceStore());
-  auto parsedR1 = app.document().document().querySelector("#r1");
-  auto parsedR2 = app.document().document().querySelector("#r2");
-  auto parsedR3 = app.document().document().querySelector("#r3");
-  auto parsedR4 = app.document().document().querySelector("#r4");
-  ASSERT_TRUE(parsedR1.has_value());
-  ASSERT_TRUE(parsedR2.has_value());
-  ASSERT_TRUE(parsedR3.has_value());
-  ASSERT_TRUE(parsedR4.has_value());
-  EXPECT_EQ(parsedR1->getAttribute("transform"), std::optional<RcString>(RcString("translate(9)")));
-  EXPECT_FALSE(parsedR2->getAttribute("transform").has_value());
-  EXPECT_FALSE(parsedR3->getAttribute("transform").has_value());
-  EXPECT_EQ(parsedR4->getAttribute("transform"), std::optional<RcString>(RcString("translate(8)")));
+  controller.applyPendingWritebacks(app, tool, textEditor);
+
+  EXPECT_THAT(textEditor.getText(), testing::Eq(pane));
+  EXPECT_THAT(app.document().paneText(), testing::Eq(pane));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(kSvg));
 }
 
 /// A source pane and a document that may have 6 nodes and has 4.
@@ -2189,25 +2048,25 @@ TEST_F(RefusedSourceTextTest, NextEditIsComparedWithTheDocument) {
 
   Type("<rect id='r'/>", "<path/><path/><path/><path/><path/>");
   ExpectDocumentKept();
-  EXPECT_EQ(document().source(), kSvg);
+  EXPECT_EQ(app_.document().sourceText(), kSvg);
   EXPECT_THAT(app_.document().lastParseError(),
-              ParseErrorIs(testing::HasSubstr("tree-node limit")));
+              ParseErrorIs(testing::HasSubstr("maximum node limit")));
   EXPECT_TRUE(app_.isDirty());
 
   // Still one node too many, and an edit in another place.
   Type("<path/>", "");
   Type("id='s'", "id='s' x='1'");
   ExpectDocumentKept();
-  EXPECT_EQ(document().source(), kSvg);
+  EXPECT_EQ(app_.document().sourceText(), kSvg);
   EXPECT_THAT(app_.document().lastParseError(),
-              ParseErrorIs(testing::HasSubstr("tree-node limit")));
+              ParseErrorIs(testing::HasSubstr("maximum node limit")));
 
   Type("<path/>", "");
   ExpectDocumentKept();
   EXPECT_EQ(textEditor_.getText(),
             "<svg xmlns='http://www.w3.org/2000/svg'><g id='g'><path/><path/><path/></g>"
             "<rect id='s' x='1'/></svg>");
-  EXPECT_EQ(document().source(), textEditor_.getText());
+  EXPECT_EQ(app_.document().sourceText(), textEditor_.getText());
   EXPECT_THAT(app_.document().lastParseError(), testing::Eq(std::nullopt));
   EXPECT_EQ(document().querySelector("#s"), std::optional(other));
   EXPECT_EQ(other.getAttribute("x"), std::optional<RcString>("1"));
@@ -2216,14 +2075,14 @@ TEST_F(RefusedSourceTextTest, NextEditIsComparedWithTheDocument) {
   // Later edits are precise again.
   Type("x='1'", "x='2'");
   ExpectDocumentKept();
-  EXPECT_EQ(document().source(), textEditor_.getText());
+  EXPECT_EQ(app_.document().sourceText(), textEditor_.getText());
   EXPECT_EQ(other.getAttribute("x"), std::optional<RcString>("2"));
 }
 
 TEST_F(RefusedSourceTextTest, TakingTheEditBackClearsTheError) {
   Type("<rect id='r'/>", "<rect id='r'/><path/><path/><path/>");
   EXPECT_THAT(app_.document().lastParseError(),
-              ParseErrorIs(testing::HasSubstr("tree-node limit")));
+              ParseErrorIs(testing::HasSubstr("maximum node limit")));
 
   Type("<path/><path/><path/>", "");
 
@@ -2239,18 +2098,18 @@ TEST_F(RefusedSourceTextTest, ChangeOfTheDocumentKeepsTheTextInThePane) {
 
   const xml::ApplySourceEditResult moved = document().setElementAttribute(other, "x", "5");
   ASSERT_TRUE(moved.applied);
-  EXPECT_TRUE(controller_.mirrorSourceDeltas(app_, textEditor_, moved.sourceDeltas));
+  EXPECT_TRUE(controller_.mirrorSourceDeltas(app_, textEditor_, TakeSourceDeltas(app_)));
 
   ExpectDocumentKept();
   EXPECT_NE(textEditor_.getText().find("<path/><path/><path/>"), std::string::npos);
   EXPECT_NE(textEditor_.getText().find("x=\"5\""), std::string::npos);
   EXPECT_THAT(app_.document().lastParseError(),
-              ParseErrorIs(testing::HasSubstr("tree-node limit")));
+              ParseErrorIs(testing::HasSubstr("maximum node limit")));
   EXPECT_TRUE(app_.isDirty());
 
   Type("<path/><path/>", "");
   ExpectDocumentKept();
-  EXPECT_EQ(document().source(), textEditor_.getText());
+  EXPECT_EQ(app_.document().sourceText(), textEditor_.getText());
   EXPECT_THAT(app_.document().lastParseError(), testing::Eq(std::nullopt));
   EXPECT_EQ(document().querySelector("#s"), std::optional(other));
 }
@@ -2259,33 +2118,31 @@ TEST_F(RefusedSourceTextTest, WritebackWithoutAChangeKeepsTheTextInThePane) {
   Type("<rect id='r'/>", "<rect id='r'/><path/><path/><path/>");
   const std::string text = textEditor_.getText();
   SelectTool tool;
-  app_.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = AttributeWritebackTarget{},
-      .transform = Transform2d::Translate(Vector2d(5.0, 0.0)),
-  });
 
   controller_.applyPendingWritebacks(app_, tool, textEditor_);
 
   ExpectDocumentKept();
   EXPECT_EQ(textEditor_.getText(), text);
   EXPECT_THAT(app_.document().lastParseError(),
-              ParseErrorIs(testing::HasSubstr("tree-node limit")));
+              ParseErrorIs(testing::HasSubstr("maximum node limit")));
 }
 
-// Both the document and the pane changed the same element, so the pane gets the whole source.
+// A canvas edit overlapping an over-limit draft is refused so the pasted text is preserved.
 TEST_F(RefusedSourceTextTest, ReplacedPaneTextClearsTheError) {
   Type("<rect id='r'/>", "<path/><path/><path/><path/><path/>");
   EXPECT_THAT(app_.document().lastParseError(),
-              ParseErrorIs(testing::HasSubstr("tree-node limit")));
+              ParseErrorIs(testing::HasSubstr("maximum node limit")));
+  const std::string paneBefore = textEditor_.getText();
   const svg::SVGElement changed = document().querySelector("#r").value();
   const xml::ApplySourceEditResult removed = document().removeElementAttribute(changed, "id");
-  ASSERT_TRUE(removed.applied);
-
-  EXPECT_TRUE(controller_.mirrorSourceDeltas(app_, textEditor_, removed.sourceDeltas));
+  EXPECT_FALSE(removed.applied);
+  EXPECT_TRUE(removed.diagnostic.has_value());
 
   ExpectDocumentKept();
-  EXPECT_EQ(textEditor_.getText(), document().source());
-  EXPECT_THAT(app_.document().lastParseError(), testing::Eq(std::nullopt));
+  EXPECT_EQ(textEditor_.getText(), paneBefore);
+  EXPECT_EQ(app_.document().paneText(), paneBefore);
+  EXPECT_THAT(app_.document().lastParseError(),
+              ParseErrorIs(testing::HasSubstr("maximum node limit")));
 }
 
 TEST_F(DocumentSyncControllerTest, DraggingCssStyledTransformUpdatesInlineStyleAndUndoes) {
@@ -2314,7 +2171,7 @@ TEST_F(DocumentSyncControllerTest, DraggingCssStyledTransformUpdatesInlineStyleA
   const Transform2d parentFromEntityAfterMove = rect->cast<svg::SVGGraphicsElement>().transform();
   EXPECT_NEAR(parentFromEntityAfterMove.data[4], 25.0, 1e-6);
   EXPECT_NEAR(parentFromEntityAfterMove.data[5], 30.0, 1e-6);
-  EXPECT_EQ(textEditor_.getText(), app_.document().document().source());
+  EXPECT_EQ(textEditor_.getText(), app_.document().sourceText());
 
   app_.undo();
   ASSERT_TRUE(app_.flushFrame());
@@ -2409,7 +2266,7 @@ TEST_F(DocumentSyncControllerTest,
   const Transform2d parentFromEntityAfterMove = rect->cast<svg::SVGGraphicsElement>().transform();
   EXPECT_NEAR(parentFromEntityAfterMove.data[4], 25.0, 1e-6);
   EXPECT_NEAR(parentFromEntityAfterMove.data[5], 30.0, 1e-6);
-  EXPECT_THAT(textEditor_.getText(), testing::Eq(app_.document().document().source()));
+  EXPECT_THAT(textEditor_.getText(), testing::Eq(app_.document().sourceText()));
 
   app_.undo();
   ASSERT_TRUE(app_.flushFrame());
@@ -2422,6 +2279,39 @@ TEST_F(DocumentSyncControllerTest,
   EXPECT_NEAR(parentFromEntityAfterUndo.data[4], 10.0, 1e-6);
   EXPECT_NEAR(parentFromEntityAfterUndo.data[5], 20.0, 1e-6);
   EXPECT_THAT(textEditor_.getText(), testing::Eq(kSvg));
+}
+
+TEST_F(DocumentSyncControllerTest,
+       FirstEditAfterLoadingTrailingNewlinePreservesNewlineWithoutReload) {
+  constexpr std::string_view kSvgWithTrailingNewline =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">"
+      "<rect id=\"r\" width=\"10\" height=\"10\" fill=\"red\"/></svg>\n";
+  ASSERT_TRUE(app_.loadFromString(kSvgWithTrailingNewline));
+  app_.setCleanSourceText(kSvgWithTrailingNewline);
+  const std::uint64_t generationBefore = app_.document().documentGeneration();
+  const auto rectBefore = app_.document().document().querySelector("#r");
+  ASSERT_TRUE(rectBefore.has_value());
+
+  const std::string visibleText(kSvgWithTrailingNewline);
+  textEditor_.setText(visibleText);
+  textEditor_.resetTextChanged();
+  controller_.resetForLoadedDocument(visibleText);
+
+  const std::size_t fillOffset = visibleText.find("red");
+  ASSERT_NE(fillOffset, std::string::npos);
+  textEditor_.setSelection(Coordinates(0, static_cast<int>(fillOffset)),
+                           Coordinates(0, static_cast<int>(fillOffset + 3)));
+  textEditor_.insertText("blue");
+
+  controller_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/1.0f);
+  EXPECT_FALSE(app_.flushFrame());
+  EXPECT_EQ(app_.document().documentGeneration(), generationBefore);
+  EXPECT_THAT(app_.document().paneText(),
+              testing::Eq(WithReplacement(visibleText, "fill=\"red\"", "fill=\"blue\"")));
+  EXPECT_THAT(textEditor_.getText(), testing::Eq(app_.document().paneText()));
+  const auto rectAfter = app_.document().document().querySelector("#r");
+  ASSERT_TRUE(rectAfter.has_value());
+  EXPECT_EQ(rectAfter->entity(), rectBefore->entity());
 }
 
 }  // namespace
