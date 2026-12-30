@@ -168,18 +168,36 @@ ParseResult<double> ParseAlphaValue(std::span<const css::ComponentValue> compone
   return err;
 }
 
+namespace {
+
+/// The string in `path("...")`, or \c nullptr if \p value is something else.
+const css::Token::String* PathFunctionString(const css::ComponentValue& value) {
+  if (!value.is<css::Function>() ||
+      !value.get<css::Function>().name.equalsLowercase(std::string_view("path"))) {
+    return nullptr;
+  }
+  const auto arguments = TrimWhitespace(value.get<css::Function>().values);
+  return arguments.size() == 1 ? arguments.front().tryGetToken<css::Token::String>() : nullptr;
+}
+
+}  // namespace
+
 ParseResult<RcString> ParsePathDataProperty(std::span<const css::ComponentValue> components) {
   if (auto maybeIdent = TryGetSingleIdent(components);
       maybeIdent && maybeIdent->equalsLowercase("none")) {
     return RcString();
   } else if (components.size() == 1) {
-    if (const auto* str = components[0].tryGetToken<css::Token::String>()) {
+    const auto* str = components[0].tryGetToken<css::Token::String>();
+    if (!str) {
+      str = PathFunctionString(components[0]);
+    }
+    if (str) {
       return str->value;
     }
   }
 
   ParseDiagnostic err;
-  err.reason = "Expected string or 'none'";
+  err.reason = "Expected 'none', path() with one string, or a string";
   err.range.start = !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
   return err;
 }

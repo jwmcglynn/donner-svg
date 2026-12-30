@@ -507,6 +507,20 @@ private:
   components::ResolvedMask mapMask(components::ResolvedMask mask) {
     mask.reference = mapReference(mask.reference);
     mask.subtreeInfo.reset();
+    const auto layers = mask.layers();
+    const bool needsLayerRemap =
+        std::any_of(layers.begin(), layers.end(), [](const components::ResolvedMaskLayer& layer) {
+          return layer.reference.valid() || layer.subtreeInfo.has_value();
+        });
+    if (needsLayerRemap) {
+      std::vector<components::ResolvedMaskLayer> mapped(layers.begin(), layers.end());
+      for (auto& layer : mapped) {
+        layer.reference = mapReference(layer.reference);
+        layer.subtreeInfo.reset();
+      }
+      mask.sharedLayers =
+          std::make_shared<const std::vector<components::ResolvedMaskLayer>>(std::move(mapped));
+    }
     return mask;
   }
 
@@ -551,7 +565,11 @@ std::size_t CountReferenceToRegistry(const PaintParams& paint, const Registry& r
 
 std::size_t CountReferenceToRegistry(const components::ResolvedMask& mask,
                                      const Registry& registry) {
-  return CountReferenceToRegistry(mask.reference, registry);
+  std::size_t count = CountReferenceToRegistry(mask.reference, registry);
+  for (const auto& layer : mask.layers()) {
+    count += CountReferenceToRegistry(layer.reference, registry);
+  }
+  return count;
 }
 
 /// Counts the source entity and the mask of \p clip. Its clip path shapes hold no handles.
@@ -1558,7 +1576,8 @@ RendererCssMaskWorkBudget* RenderSnapshotRecorder::cssMaskWorkBudget() {
 }
 
 void RenderSnapshotRecorder::recordLostContent() {
-  RendererInterface::recordLostContent();
+  // INVARIANT: Only the replay counts the loss. It knows whether a clip or a paint hides the loss.
+  // A driver that saw the count now would clear a mask that is complete.
   AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
                         snapshot_.impl_->commandLimitExceeded, RecordLostContentCommand{});
 }

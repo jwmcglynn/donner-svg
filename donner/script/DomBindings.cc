@@ -56,9 +56,8 @@ std::optional<ScriptError> DomBindings::setTime(std::chrono::duration<double> ti
   constexpr std::chrono::duration<double> kMaximum(9e9);
   const std::optional<ScriptError> error = engine_->call([&](JSContext* context) {
     if (const std::optional<svg::SVGDocument> document = objects_->document()) {
-      objects_->timers().advance(
-          context, *objects_,
-          std::chrono::round<ScriptTime>(std::clamp(time, -kMaximum, kMaximum)));
+      time_ = std::clamp(time, -kMaximum, kMaximum);
+      objects_->timers().advance(context, *objects_, std::chrono::round<ScriptTime>(time_));
     }
     return true;
   });
@@ -68,6 +67,20 @@ std::optional<ScriptError> DomBindings::setTime(std::chrono::duration<double> ti
     return std::nullopt;
   }
   return error;
+}
+
+std::optional<std::chrono::duration<double>> DomBindings::nextTime() {
+  std::optional<std::chrono::duration<double>> result;
+  objects_->report(engine_->call([&](JSContext*) {
+    const ScriptTimers& timers = objects_->timers();
+    if (const std::optional<ScriptTime> next = timers.nextTime()) {
+      // INVARIANT: The time of the timers is rounded, and must not be just after the exact time.
+      // Compare whole numbers, because the conversion to seconds rounds too.
+      result = *next <= timers.now() ? time_ : std::chrono::duration<double>(*next);
+    }
+    return true;
+  }));
+  return result;
 }
 
 void DomBindings::runEventAttribute(svg::DomEvent& event, std::string_view code) {

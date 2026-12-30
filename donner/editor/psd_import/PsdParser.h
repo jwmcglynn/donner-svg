@@ -13,6 +13,7 @@
 #include "donner/base/Expected.h"
 #include "donner/editor/psd_import/PsdCompression.h"
 #include "donner/editor/psd_import/PsdDescriptor.h"
+#include "donner/editor/psd_import/PsdEffects.h"
 #include "donner/editor/psd_import/PsdImporter.h"
 #include "donner/editor/psd_import/PsdPath.h"
 
@@ -75,7 +76,7 @@ struct PsdLayer {
   std::optional<PsdTextData> textData;
   std::optional<PsdRasterImage> rasterImage;
   std::optional<PsdUserMask> userMask;
-  bool hasLayerEffects = false;
+  std::optional<PsdLayerEffects> layerEffects;
   bool hasAdjustmentLayer = false;
   bool hasPatternFill = false;
 };

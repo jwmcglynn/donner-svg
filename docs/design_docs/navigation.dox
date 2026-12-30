@@ -108,6 +108,7 @@ investigations.
 - \subpage md_docs_2design__docs_20068-diagramming
 - \subpage md_docs_2design__docs_20077-editor__paint__server__editing
 - \subpage md_docs_2design__docs_20079-editor__sandbox__ipc
+- \subpage md_docs_2design__docs_20080-editor__ai__import
 - \subpage md_docs_2design__docs_20082-editor__psd__import
 */
 
@@ -160,4 +161,5 @@ planning.
 - \subpage md_docs_2design__docs_20055-binary__size
 - \subpage md_docs_2design__docs_20059-v0__8__showcase__retrospective
 - \subpage md_docs_2design__docs_20063-parse__string__finalization
+- \subpage md_docs_2design__docs_20084-memory__heap__stack__monitoring
 */

@@ -40,6 +40,8 @@ struct PsdImportLimits {
   size_t maxPathSubpaths = 512;
   size_t maxPathKnots = 4096;
   size_t maxGradientStops = 64;
+  size_t maxEffectsPerLayer = 32;
+  size_t maxFilterPrimitives = 32;
   size_t maxDecompressedChannelBytes = 64ULL * 1024 * 1024;
   size_t maxTotalDecompressedBytes = 128ULL * 1024 * 1024;
   size_t maxExpansionRatio = 128;

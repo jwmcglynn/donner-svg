@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -34,6 +35,10 @@ public:
    * @param seconds Time of the document.
    */
   virtual void setTime(double seconds) = 0;
+
+  /// Return the time for which the next function waits, in seconds. Empty if none waits. The thread
+  /// has no access to the document.
+  virtual std::optional<double> nextTime() = 0;
 
   /// Return the errors since the last call, oldest first.
   virtual std::vector<ParseDiagnostic> takeDiagnostics() = 0;

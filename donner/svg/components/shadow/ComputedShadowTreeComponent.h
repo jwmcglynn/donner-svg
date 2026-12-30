@@ -73,6 +73,17 @@ struct ComputedShadowTreeComponent {
     return std::nullopt;
   }
 
+  /// Find the offscreen shadow tree matching both \p branchType and \p lightTarget.
+  std::optional<size_t> findOffscreenShadow(ShadowBranchType branchType, Entity lightTarget) const {
+    for (size_t i = 0; i < offscreenShadowCount(); ++i) {
+      if (branches[i].branchType == branchType && branches[i].lightTarget == lightTarget) {
+        return i;
+      }
+    }
+
+    return std::nullopt;
+  }
+
   /// Records whether a limit refused the tree of \p branchType, so that nothing was copied.
   void setRefused(ShadowBranchType branchType, bool refused) {
     const std::uint32_t bit = std::uint32_t{1} << static_cast<std::uint32_t>(branchType);
