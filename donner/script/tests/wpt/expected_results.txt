@@ -583,7 +583,7 @@ svg/interact/scripted/module-01.svg: OK
   FAIL module script in SVG documents should be evaluated.
 
 svg/interact/scripted/tabindex-focus-flag.svg: OK
-  PASS The document root element should be focusable.
+  FAIL The document root element should be focusable.
   PASS rect should not be focusable.
   PASS svg should not be focusable.
   PASS a should not be focusable.
