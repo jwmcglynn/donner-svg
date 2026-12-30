@@ -248,18 +248,26 @@ std::optional<BezierShape> DecodeBezierShape(const JsonValue& value, ParseContex
   };
 }
 
+template <typename T>
+struct ParsedKeyframeEntry {
+  Keyframe<T> keyframe;
+  bool hasStartValue = false;
+};
+
 template <typename T, typename DecodeFn>
-Keyframe<T> ParseKeyframe(const JsonValue& item, const T& defaultValue, ParseContext& ctx,
-                          DecodeFn&& decode) {
-  Keyframe<T> kf;
+ParsedKeyframeEntry<T> ParseKeyframe(const JsonValue& item, const T& defaultValue,
+                                     ParseContext& ctx, DecodeFn&& decode) {
+  ParsedKeyframeEntry<T> entry;
+  Keyframe<T>& kf = entry.keyframe;
   kf.timeFrame = ReadFiniteNumberOr(item.find("t"), 0.0);
   kf.hold = ReadBoolOr(item.find("h"), false);
   kf.easeOut = DecodeEaseHandle(item.find("o"), {0.0, 0.0});
   kf.easeIn = DecodeEaseHandle(item.find("i"), {1.0, 1.0});
   const JsonValue* startVal = item.find("s");
+  entry.hasStartValue = (startVal != nullptr);
   kf.startValue = startVal ? decode(*startVal).value_or(defaultValue) : defaultValue;
   if (ctx.error.has_value()) {
-    return kf;
+    return entry;
   }
   if (const JsonValue* endVal = item.find("e")) {
     kf.endValue = decode(*endVal);
@@ -272,7 +280,24 @@ Keyframe<T> ParseKeyframe(const JsonValue& item, const T& defaultValue, ParseCon
       kf.spatialIn = DecodeVector2(*tiVal);
     }
   }
-  return kf;
+  return entry;
+}
+
+template <typename T>
+void FinalizeKeyframes(std::vector<ParsedKeyframeEntry<T>>& parsed,
+                       std::vector<Keyframe<T>>& outKeyframes) {
+  std::stable_sort(parsed.begin(), parsed.end(), [](const auto& a, const auto& b) {
+    return a.keyframe.timeFrame < b.keyframe.timeFrame;
+  });
+  outKeyframes.reserve(parsed.size());
+  // SPEC: Lottie keyframes may omit `s` on a terminal keyframe, reusing the prior endpoint.
+  for (std::size_t i = 0; i < parsed.size(); ++i) {
+    if (!parsed[i].hasStartValue && i > 0) {
+      const Keyframe<T>& prev = outKeyframes[i - 1u];
+      parsed[i].keyframe.startValue = prev.endValue.has_value() ? *prev.endValue : prev.startValue;
+    }
+    outKeyframes.push_back(std::move(parsed[i].keyframe));
+  }
 }
 
 template <typename T, typename DecodeFn>
@@ -298,18 +323,17 @@ std::optional<LottieError> ParseProperty(const JsonValue* json, Property<T>& out
     return LottieError{LottieError::Code::LimitExceeded, "Property exceeds maximum keyframe count"};
   }
   out.animated = true;
-  out.keyframes.reserve(list->size());
+  std::vector<ParsedKeyframeEntry<T>> parsed;
+  parsed.reserve(list->size());
   for (const JsonValue& item : *list) {
     if (item.isObject()) {
-      out.keyframes.push_back(ParseKeyframe(item, defaultValue, ctx, decode));
+      parsed.push_back(ParseKeyframe(item, defaultValue, ctx, decode));
     }
     if (ctx.error.has_value()) {
       return ctx.error;
     }
   }
-  std::stable_sort(
-      out.keyframes.begin(), out.keyframes.end(),
-      [](const Keyframe<T>& a, const Keyframe<T>& b) { return a.timeFrame < b.timeFrame; });
+  FinalizeKeyframes(parsed, out.keyframes);
   ctx.addBytes(out.keyframes.size() * sizeof(Keyframe<T>));
   return std::nullopt;
 }

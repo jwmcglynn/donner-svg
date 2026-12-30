@@ -384,6 +384,60 @@ double SampleOpacityTrack(const std::vector<double>& raw, std::size_t alphaStart
   return std::clamp(raw[alphaStart + (pairCount - 1u) * 2u + 1u], 0.0, 1.0);
 }
 
+Color4d SampleColorTrack(const std::vector<double>& raw, std::size_t colorCount, double offset) {
+  if (colorCount == 0 || raw.size() < colorCount * 4u) {
+    return Color4d{};
+  }
+  if (offset <= raw[0]) {
+    return Color4d{raw[1], raw[2], raw[3], 1.0};
+  }
+  for (std::size_t i = 1; i < colorCount; ++i) {
+    const double prevO = raw[(i - 1u) * 4u];
+    const double curO = raw[i * 4u];
+    if (offset <= curO) {
+      const double span = curO - prevO;
+      const double t = span > 1e-9 ? (offset - prevO) / span : 1.0;
+      const std::size_t p = (i - 1u) * 4u;
+      const std::size_t c = i * 4u;
+      return Color4d{
+          raw[p + 1u] + (raw[c + 1u] - raw[p + 1u]) * t,
+          raw[p + 2u] + (raw[c + 2u] - raw[p + 2u]) * t,
+          raw[p + 3u] + (raw[c + 3u] - raw[p + 3u]) * t,
+          1.0,
+      };
+    }
+  }
+  const std::size_t last = (colorCount - 1u) * 4u;
+  return Color4d{raw[last + 1u], raw[last + 2u], raw[last + 3u], 1.0};
+}
+
+std::vector<double> CollectGradientOffsets(const std::vector<double>& raw, std::size_t colorCount,
+                                           std::size_t alphaStart, std::size_t maxTotalStops) {
+  std::vector<double> offsets;
+  offsets.reserve(colorCount);
+  for (std::size_t i = 0; i < colorCount; ++i) {
+    offsets.push_back(std::clamp(raw[i * 4u], 0.0, 1.0));
+  }
+  if (raw.size() > alphaStart) {
+    const std::size_t pairCount = (raw.size() - alphaStart) / 2u;
+    for (std::size_t i = 0; i < pairCount; ++i) {
+      offsets.push_back(std::clamp(raw[alphaStart + i * 2u], 0.0, 1.0));
+    }
+  }
+  std::sort(offsets.begin(), offsets.end());
+  std::vector<double> unique;
+  unique.reserve(std::min(offsets.size(), maxTotalStops));
+  for (double off : offsets) {
+    if (unique.empty() || std::abs(off - unique.back()) > 1e-9) {
+      unique.push_back(off);
+      if (unique.size() >= maxTotalStops) {
+        break;
+      }
+    }
+  }
+  return unique;
+}
+
 std::shared_ptr<const svg::InlineGradient> BuildInlineGradient(
     LottieGradientType type, const Property<Vector2d>& startProp, const Property<Vector2d>& endProp,
     const Property<double>& hLenProp, const Property<double>& hAngleProp,
@@ -419,11 +473,14 @@ std::shared_ptr<const svg::InlineGradient> BuildInlineGradient(
     gradient->focalRadius = 0.0;
   }
   const std::size_t alphaStart = colorCount * 4u;
-  gradient->stops.reserve(colorCount);
-  for (std::size_t i = 0; i < colorCount; ++i) {
-    const double off = std::clamp(raw[i * 4u], 0.0, 1.0);
-    const Color4d color{raw[i * 4u + 1u], raw[i * 4u + 2u], raw[i * 4u + 3u],
-                        SampleOpacityTrack(raw, alphaStart, off)};
+  const std::size_t maxTotalStops =
+      maxStops <= std::numeric_limits<std::size_t>::max() / 2u ? maxStops * 2u : maxStops;
+  const std::vector<double> offsets =
+      CollectGradientOffsets(raw, colorCount, alphaStart, maxTotalStops);
+  gradient->stops.reserve(offsets.size());
+  for (double off : offsets) {
+    Color4d color = SampleColorTrack(raw, colorCount, off);
+    color.a = SampleOpacityTrack(raw, alphaStart, off);
     gradient->stops.push_back(svg::GradientStop{
         .offset = static_cast<float>(off),
         .color = css::Color(ToRgba(color, opacity)),
@@ -558,10 +615,11 @@ void DrawGradientStroke(RenderContext& ctx, const Path& compound, const ShapeGra
 }
 
 struct RenderEntry {
-  enum class Kind : std::uint8_t { Fill, Stroke, GradientFill, GradientStroke, Group };
+  enum class Kind : std::uint8_t { Fill, Stroke, GradientFill, GradientStroke, Group, Repeater };
   Kind kind = Kind::Fill;
   std::size_t itemIndex = 0;
   std::size_t scopeCount = 0;
+  std::optional<std::size_t> frozenScopesIndex;
 };
 
 void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, double frame);
@@ -743,8 +801,29 @@ void EmitPaintEntry(RenderContext& ctx, const RenderEntry& entry, const ShapeIte
   }
 }
 
+void EmitScopesForEntry(RenderContext& ctx, const RenderEntry& entry, const ShapeItem& item,
+                        const std::vector<CollectedScope>& scopes, double frame,
+                        std::unordered_map<std::uint64_t, Path>& compoundCache,
+                        std::uint64_t cacheSalt) {
+  for (std::size_t s = entry.scopeCount; s-- > 0 && !ctx.limitHit;) {
+    const CollectedScope& scope = scopes[s];
+    const auto endIt =
+        std::lower_bound(scope.itemIndices.begin(), scope.itemIndices.end(), entry.itemIndex);
+    const std::size_t count = static_cast<std::size_t>(endIt - scope.itemIndices.begin());
+    const Path* compound =
+        GetOrBuildCompound(ctx, scope.paths, s + cacheSalt, count, compoundCache);
+    if (compound != nullptr) {
+      EmitPaintEntry(ctx, entry, item, *compound, scope.opacity, frame);
+    }
+  }
+}
+
+void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
+                        const ShapeRepeater& rep, double frame);
+
 void EmitRenderEntries(RenderContext& ctx, std::span<const ShapeItem> items,
                        const std::vector<CollectedScope>& scopes,
+                       const std::vector<std::vector<CollectedScope>>& frozenScopes,
                        const std::vector<RenderEntry>& entries, double frame) {
   std::unordered_map<std::uint64_t, Path> compoundCache;
   // SPEC: Lottie Animation Format (Shapes): items render back-to-front (index 0 is frontmost).
@@ -754,27 +833,87 @@ void EmitRenderEntries(RenderContext& ctx, std::span<const ShapeItem> items,
       RenderShapeGroup(ctx, *std::get<std::unique_ptr<ShapeGroup>>(item), frame);
       continue;
     }
+    if (it->kind == RenderEntry::Kind::Repeater) {
+      RenderWithRepeater(ctx, items.subspan(0, it->itemIndex), std::get<ShapeRepeater>(item),
+                         frame);
+      continue;
+    }
     if (!IsVisiblePaintEntry(*it, item, frame)) {
       continue;
     }
-    for (std::size_t s = it->scopeCount; s-- > 0 && !ctx.limitHit;) {
-      const CollectedScope& scope = scopes[s];
-      const auto endIt =
-          std::lower_bound(scope.itemIndices.begin(), scope.itemIndices.end(), it->itemIndex);
-      const std::size_t count = static_cast<std::size_t>(endIt - scope.itemIndices.begin());
-      const Path* compound = GetOrBuildCompound(ctx, scope.paths, s, count, compoundCache);
-      if (compound != nullptr) {
-        EmitPaintEntry(ctx, *it, item, *compound, scope.opacity, frame);
-      }
+    const std::vector<CollectedScope>& activeScopes =
+        it->frozenScopesIndex.has_value() ? frozenScopes[*it->frozenScopesIndex] : scopes;
+    const std::uint64_t cacheSalt =
+        it->frozenScopesIndex.has_value()
+            ? (static_cast<std::uint64_t>(*it->frozenScopesIndex + 1u) << 16u)
+            : 0u;
+    EmitScopesForEntry(ctx, *it, item, activeScopes, frame, compoundCache, cacheSalt);
+  }
+}
+
+bool IsPaintEntryKind(RenderEntry::Kind kind) {
+  return kind == RenderEntry::Kind::Fill || kind == RenderEntry::Kind::Stroke ||
+         kind == RenderEntry::Kind::GradientFill || kind == RenderEntry::Kind::GradientStroke;
+}
+
+void FreezePrecedingPaintEntries(RenderContext& ctx, const ScopeCollector& collector,
+                                 std::vector<std::vector<CollectedScope>>& frozenScopes,
+                                 std::vector<RenderEntry>& entries) {
+  bool needsSnapshot = false;
+  for (const RenderEntry& entry : entries) {
+    if (IsPaintEntryKind(entry.kind) && !entry.frozenScopesIndex.has_value()) {
+      needsSnapshot = true;
+      break;
+    }
+  }
+  if (!needsSnapshot) {
+    return;
+  }
+  std::size_t points = 0;
+  for (const CollectedScope& scope : collector.scopes) {
+    for (const Path& p : scope.paths) {
+      points += p.points().size();
+    }
+  }
+  if (!ctx.consumeCollectedPoints(points)) {
+    return;
+  }
+  const std::size_t snapshotIndex = frozenScopes.size();
+  frozenScopes.push_back(collector.scopes);
+  for (RenderEntry& entry : entries) {
+    if (IsPaintEntryKind(entry.kind) && !entry.frozenScopesIndex.has_value()) {
+      entry.frozenScopesIndex = snapshotIndex;
     }
   }
 }
 
+void TrimSingleScopeIndividually(CollectedScope& scope, double startPct, double endPct,
+                                 double offsetDeg, std::size_t remainingBudget) {
+  std::vector<Path> trimmedPaths;
+  std::vector<std::size_t> trimmedIndices;
+  std::size_t usedBudget = remainingBudget;
+  for (std::size_t i = 0; i < scope.paths.size(); ++i) {
+    const std::span<const Path> single(&scope.paths[i], 1u);
+    std::vector<Path> piece = TrimPaths(single, startPct, endPct, offsetDeg, true, usedBudget);
+    for (Path& p : piece) {
+      const std::size_t pts = p.points().size();
+      usedBudget = pts <= usedBudget ? (usedBudget - pts) : 0u;
+      trimmedPaths.push_back(std::move(p));
+      trimmedIndices.push_back(scope.itemIndices[i]);
+    }
+  }
+  scope.paths = std::move(trimmedPaths);
+  scope.itemIndices = std::move(trimmedIndices);
+}
+
 void ApplyTrimModifier(RenderContext& ctx, const ShapeTrimPath& trim, double frame,
-                       ScopeCollector& collector) {
+                       ScopeCollector& collector,
+                       std::vector<std::vector<CollectedScope>>& frozenScopes,
+                       std::vector<RenderEntry>& entries) {
   if (trim.hidden || collector.scopes.empty() || ctx.limitHit) {
     return;
   }
+  FreezePrecedingPaintEntries(ctx, collector, frozenScopes, entries);
   const double startPct = EvaluateScalar(trim.startPercent, frame);
   const double endPct = EvaluateScalar(trim.endPercent, frame);
   const double offsetDeg = EvaluateScalar(trim.offsetDeg, frame);
@@ -799,19 +938,22 @@ void ApplyTrimModifier(RenderContext& ctx, const ShapeTrimPath& trim, double fra
       return;
     }
     const std::size_t remainingBudget = ctx.maxEmittedPathPoints - ctx.emittedPathPoints;
-    const std::size_t lastItemIndex = scope.itemIndices.back();
-    scope.paths = TrimPaths(scope.paths, startPct, endPct, offsetDeg,
-                            trim.mode == LottieTrimMode::Individually, remainingBudget);
-    scope.itemIndices.assign(scope.paths.size(), lastItemIndex);
+    if (trim.mode == LottieTrimMode::Individually) {
+      TrimSingleScopeIndividually(scope, startPct, endPct, offsetDeg, remainingBudget);
+    } else {
+      const std::size_t lastItemIndex = scope.itemIndices.back();
+      scope.paths = TrimPaths(scope.paths, startPct, endPct, offsetDeg, false, remainingBudget);
+      scope.itemIndices.assign(scope.paths.size(), lastItemIndex);
+    }
   }
 }
 
 void RenderRepeaterCopy(RenderContext& ctx, std::span<const ShapeItem> prefix, double frame,
-                        const Transform2d& copyTransform, double opacity) {
+                        const Transform2d& parentFromCopy, double opacity) {
   if (opacity <= 0.0 || ctx.limitHit) {
     return;
   }
-  ctx.renderer.pushTransform(copyTransform);
+  ctx.renderer.pushTransform(parentFromCopy);
   if (opacity < 1.0) {
     ctx.renderer.pushIsolatedLayer(opacity, svg::MixBlendMode::Normal);
   }
@@ -822,39 +964,69 @@ void RenderRepeaterCopy(RenderContext& ctx, std::span<const ShapeItem> prefix, d
   ctx.renderer.popTransform();
 }
 
-std::vector<Transform2d> BuildRepeaterMatrices(const Transform2d& step, std::size_t copyCount,
-                                               double offset) {
+std::vector<Transform2d> BuildRepeaterMatrices(const Transform2d& parentFromStep,
+                                               std::size_t copyCount, double offset) {
   const int wholeOffset =
       std::isfinite(offset) ? static_cast<int>(std::clamp(std::trunc(offset), -128.0, 128.0)) : 0;
-  Transform2d base;
+  Transform2d parentFromBase;
   const int absOff = std::abs(wholeOffset);
   for (int i = 0; i < absOff; ++i) {
-    base = base * step;
+    parentFromBase = parentFromBase * parentFromStep;
   }
   if (wholeOffset < 0) {
-    base = base.inverse();
+    parentFromBase = parentFromBase.inverse();
   }
-  std::vector<Transform2d> matrices(copyCount);
-  Transform2d current = IsFiniteTransform(base) ? base : Transform2d();
+  std::vector<Transform2d> parentFromCopyTransforms(copyCount);
+  Transform2d parentFromCurrent =
+      IsFiniteTransform(parentFromBase) ? parentFromBase : Transform2d();
   for (std::size_t i = 0; i < copyCount; ++i) {
-    matrices[i] = current;
-    current = current * step;
-    if (!IsFiniteTransform(current)) {
-      current = Transform2d();
+    parentFromCopyTransforms[i] = parentFromCurrent;
+    parentFromCurrent = parentFromCurrent * parentFromStep;
+    if (!IsFiniteTransform(parentFromCurrent)) {
+      parentFromCurrent = Transform2d();
     }
   }
-  return matrices;
+  return parentFromCopyTransforms;
 }
 
-void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
-                        const ShapeRepeater& rep, double frame) {
+bool PrefixHasPaintOrGroup(std::span<const ShapeItem> prefix) {
+  for (const ShapeItem& item : prefix) {
+    if (std::holds_alternative<ShapeFill>(item) || std::holds_alternative<ShapeStroke>(item) ||
+        std::holds_alternative<ShapeGradientFill>(item) ||
+        std::holds_alternative<ShapeGradientStroke>(item) ||
+        std::holds_alternative<std::unique_ptr<ShapeGroup>>(item)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void AppendRepeatedScopeCopies(RenderContext& ctx, const std::vector<CollectedScope>& baseScopes,
+                               const Transform2d& parentFromCopy, double copyOpacity,
+                               ScopeCollector& outCollector) {
+  if (copyOpacity <= 0.0) {
+    return;
+  }
+  for (const CollectedScope& srcScope : baseScopes) {
+    const double scopeOpacity = srcScope.opacity * copyOpacity;
+    const std::size_t copyScopeId = (scopeOpacity < 1.0) ? ++outCollector.nextScopeId : 0u;
+    for (const Path& path : srcScope.paths) {
+      AppendCollectedPath(ctx, path, parentFromCopy, scopeOpacity, copyScopeId, outCollector);
+    }
+  }
+}
+
+void CollectRepeatedPrefixGeometry(RenderContext& ctx,
+                                   const std::vector<CollectedScope>& baseScopes,
+                                   const ShapeRepeater& rep, double frame,
+                                   ScopeCollector& outCollector) {
   const double rawCopies = EvaluateScalar(rep.copies, frame);
   if (!std::isfinite(rawCopies) || rawCopies <= 0.0) {
     return;
   }
   const std::size_t copyCount = std::min(
       static_cast<std::size_t>(std::ceil(std::min(rawCopies, 1e6))), ctx.data.maxRepeaterCopies);
-  const std::vector<Transform2d> matrices = BuildRepeaterMatrices(
+  const std::vector<Transform2d> parentFromCopyTransforms = BuildRepeaterMatrices(
       EvaluateTransform(rep.transform, frame), copyCount, EvaluateScalar(rep.offset, frame));
   const double startOp =
       std::clamp(EvaluateScalar(rep.startOpacityPercent, frame) / 100.0, 0.0, 1.0);
@@ -868,35 +1040,61 @@ void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
     const std::size_t copyIdx =
         rep.order == LottieRepeaterOrder::Below ? (copyCount - 1u - stepIdx) : stepIdx;
     const double t = copyCount > 1u ? static_cast<double>(copyIdx) / (copyCount - 1u) : 0.0;
-    RenderRepeaterCopy(ctx, prefix, frame, matrices[copyIdx], startOp + (endOp - startOp) * t);
+    AppendRepeatedScopeCopies(ctx, baseScopes, parentFromCopyTransforms[copyIdx],
+                              startOp + (endOp - startOp) * t, outCollector);
+  }
+}
+
+void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
+                        const ShapeRepeater& rep, double frame) {
+  if (!PrefixHasPaintOrGroup(prefix)) {
+    return;
+  }
+  const double rawCopies = EvaluateScalar(rep.copies, frame);
+  if (!std::isfinite(rawCopies) || rawCopies <= 0.0) {
+    return;
+  }
+  const std::size_t copyCount = std::min(
+      static_cast<std::size_t>(std::ceil(std::min(rawCopies, 1e6))), ctx.data.maxRepeaterCopies);
+  const std::vector<Transform2d> parentFromCopyTransforms = BuildRepeaterMatrices(
+      EvaluateTransform(rep.transform, frame), copyCount, EvaluateScalar(rep.offset, frame));
+  const double startOp =
+      std::clamp(EvaluateScalar(rep.startOpacityPercent, frame) / 100.0, 0.0, 1.0);
+  const double endOp = std::clamp(EvaluateScalar(rep.endOpacityPercent, frame) / 100.0, 0.0, 1.0);
+  for (std::size_t stepIdx = 0; stepIdx < copyCount && !ctx.limitHit; ++stepIdx) {
+    if (ctx.repeaterIterations >= ctx.maxRepeaterIterations) {
+      ctx.limitHit = true;
+      break;
+    }
+    ++ctx.repeaterIterations;
+    const std::size_t copyIdx =
+        rep.order == LottieRepeaterOrder::Below ? (copyCount - 1u - stepIdx) : stepIdx;
+    const double t = copyCount > 1u ? static_cast<double>(copyIdx) / (copyCount - 1u) : 0.0;
+    RenderRepeaterCopy(ctx, prefix, frame, parentFromCopyTransforms[copyIdx],
+                       startOp + (endOp - startOp) * t);
   }
 }
 
 void RecordShapeEntry(const ShapeItem& item, std::size_t index, std::size_t scopeCount,
                       std::vector<RenderEntry>& entries) {
   if (std::holds_alternative<ShapeFill>(item)) {
-    entries.push_back({RenderEntry::Kind::Fill, index, scopeCount});
+    entries.push_back({RenderEntry::Kind::Fill, index, scopeCount, std::nullopt});
   } else if (std::holds_alternative<ShapeStroke>(item)) {
-    entries.push_back({RenderEntry::Kind::Stroke, index, scopeCount});
+    entries.push_back({RenderEntry::Kind::Stroke, index, scopeCount, std::nullopt});
   } else if (std::holds_alternative<ShapeGradientFill>(item)) {
-    entries.push_back({RenderEntry::Kind::GradientFill, index, scopeCount});
+    entries.push_back({RenderEntry::Kind::GradientFill, index, scopeCount, std::nullopt});
   } else if (std::holds_alternative<ShapeGradientStroke>(item)) {
-    entries.push_back({RenderEntry::Kind::GradientStroke, index, scopeCount});
+    entries.push_back({RenderEntry::Kind::GradientStroke, index, scopeCount, std::nullopt});
   } else if (const auto* groupPtr = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
              groupPtr != nullptr && *groupPtr != nullptr) {
-    entries.push_back({RenderEntry::Kind::Group, index, 0u});
+    entries.push_back({RenderEntry::Kind::Group, index, 0u, std::nullopt});
   }
 }
 
 void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, double frame) {
-  for (std::size_t i = 0; i < items.size(); ++i) {
-    if (const auto* rep = std::get_if<ShapeRepeater>(&items[i]); rep != nullptr && !rep->hidden) {
-      RenderWithRepeater(ctx, items.subspan(0, i), *rep, frame);
-      return;
-    }
-  }
   // SPEC: Lottie Animation Format (Shapes): paints apply to preceding shapes including subgroups.
   ScopeCollector collector;
+  std::vector<std::vector<CollectedScope>> frozenScopes;
   std::vector<RenderEntry> entries;
   const Transform2d identity;
   for (std::size_t i = 0; i < items.size() && !ctx.limitHit; ++i) {
@@ -906,7 +1104,21 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
       continue;
     }
     if (const auto* trim = std::get_if<ShapeTrimPath>(&item)) {
-      ApplyTrimModifier(ctx, *trim, frame, collector);
+      ApplyTrimModifier(ctx, *trim, frame, collector, frozenScopes, entries);
+      continue;
+    }
+    if (const auto* rep = std::get_if<ShapeRepeater>(&item); rep != nullptr && !rep->hidden) {
+      ScopeCollector repeated;
+      repeated.currentItemIndex = i;
+      if (i + 1u < items.size()) {
+        CollectRepeatedPrefixGeometry(ctx, collector.scopes, *rep, frame, repeated);
+      }
+      entries.clear();
+      frozenScopes.clear();
+      if (PrefixHasPaintOrGroup(items.subspan(0, i))) {
+        entries.push_back({RenderEntry::Kind::Repeater, i, 0u, std::nullopt});
+      }
+      collector = std::move(repeated);
       continue;
     }
     RecordShapeEntry(item, i, collector.scopes.size(), entries);
@@ -915,7 +1127,7 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
       CollectGroupGeometry(ctx, **groupPtr, frame, identity, 1.0, 0u, collector);
     }
   }
-  EmitRenderEntries(ctx, items, collector.scopes, entries, frame);
+  EmitRenderEntries(ctx, items, collector.scopes, frozenScopes, entries, frame);
 }
 
 Transform2d ComputeCompFromLayerTransform(const std::vector<Layer>& layers,
@@ -985,19 +1197,18 @@ void RenderMaskLayerEntry(RenderContext& ctx, const LottieMask& mask,
   firstMask = false;
 }
 
-void PartitionLayerMasks(const std::vector<LottieMask>& masks,
-                         std::vector<const LottieMask*>& subtracts,
-                         std::vector<const LottieMask*>& positives) {
+bool IsSubtractMask(const LottieMask& mask) {
+  return mask.mode == LottieMaskMode::Subtract && !mask.inverted;
+}
+
+std::vector<const LottieMask*> CollectActiveMasks(const std::vector<LottieMask>& masks) {
+  std::vector<const LottieMask*> active;
   for (const LottieMask& mask : masks) {
-    if (mask.mode == LottieMaskMode::None) {
-      continue;
-    }
-    if (mask.mode == LottieMaskMode::Subtract && !mask.inverted) {
-      subtracts.push_back(&mask);
-    } else {
-      positives.push_back(&mask);
+    if (mask.mode != LottieMaskMode::None) {
+      active.push_back(&mask);
     }
   }
+  return active;
 }
 
 void PushSubtractMask(RenderContext& ctx, const LottieMask& sub, const Transform2d& compFromLayer,
@@ -1024,35 +1235,47 @@ void PushSubtractMask(RenderContext& ctx, const LottieMask& sub, const Transform
 }
 
 template <typename DrawContentFn>
-void WithLayerMasks(RenderContext& ctx, const Layer& layer, const Transform2d& compFromLayer,
-                    double frame, DrawContentFn&& drawContent) {
-  std::vector<const LottieMask*> subtracts;
-  std::vector<const LottieMask*> positives;
-  PartitionLayerMasks(layer.masks, subtracts, positives);
-  if (positives.empty() && subtracts.empty()) {
+void ApplyMaskChain(RenderContext& ctx, std::span<const LottieMask* const> active,
+                    const Transform2d& compFromLayer, double frame, DrawContentFn&& drawContent) {
+  if (active.empty()) {
     drawContent();
     return;
   }
-  // INVARIANT: Subtract masks nest as inverted alpha masks (`1 - S`) so `dst * (1 - S)` holds on
-  // both TinySkia and Geode without CPU readbacks.
-  for (const LottieMask* sub : subtracts) {
-    PushSubtractMask(ctx, *sub, compFromLayer, frame);
-  }
-  if (!positives.empty()) {
-    ctx.renderer.pushMask(ctx.compBounds, svg::MaskType::Alpha);
-    bool firstMask = true;
-    for (const LottieMask* mask : positives) {
-      RenderMaskLayerEntry(ctx, *mask, compFromLayer, frame, firstMask);
-    }
-    ctx.renderer.transitionMaskToContent();
-    drawContent();
+  const LottieMask* last = active.back();
+  if (IsSubtractMask(*last)) {
+    PushSubtractMask(ctx, *last, compFromLayer, frame);
+    ApplyMaskChain(ctx, active.subspan(0, active.size() - 1u), compFromLayer, frame, drawContent);
     ctx.renderer.popMask();
-  } else {
-    drawContent();
+    return;
   }
-  for (std::size_t i = 0; i < subtracts.size(); ++i) {
-    ctx.renderer.popMask();
+  std::size_t runStart = active.size();
+  while (runStart > 0 && !IsSubtractMask(*active[runStart - 1u])) {
+    --runStart;
   }
+  ctx.renderer.pushMask(ctx.compBounds, svg::MaskType::Alpha);
+  bool firstMask = true;
+  if (runStart > 0) {
+    // INVARIANT: Preserve exact Lottie mask evaluation order (e.g. (A - B) + C) by nesting the
+    // preceding prefix inside an Add composite layer before applying the trailing positive run.
+    ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Add);
+    ApplyMaskChain(ctx, active.subspan(0, runStart), compFromLayer, frame,
+                   [&]() { DrawSolidWhiteRect(ctx, ctx.compBounds); });
+    ctx.renderer.popMaskCompositeLayer();
+    firstMask = false;
+  }
+  for (std::size_t i = runStart; i < active.size(); ++i) {
+    RenderMaskLayerEntry(ctx, *active[i], compFromLayer, frame, firstMask);
+  }
+  ctx.renderer.transitionMaskToContent();
+  drawContent();
+  ctx.renderer.popMask();
+}
+
+template <typename DrawContentFn>
+void WithLayerMasks(RenderContext& ctx, const Layer& layer, const Transform2d& compFromLayer,
+                    double frame, DrawContentFn&& drawContent) {
+  const std::vector<const LottieMask*> active = CollectActiveMasks(layer.masks);
+  ApplyMaskChain(ctx, active, compFromLayer, frame, std::forward<DrawContentFn>(drawContent));
 }
 
 void RenderLayerList(RenderContext& ctx, const std::vector<Layer>& layers,
@@ -1198,6 +1421,15 @@ void RenderLayerWithMatte(RenderContext& ctx, const std::vector<Layer>& layers,
                           std::size_t layerSlot, std::size_t matteSlot, double frame) {
   const Layer& layer = layers[layerSlot];
   const Layer& matte = layers[matteSlot];
+  const bool matteVisible = !matte.hidden && frame >= matte.inPoint && frame < matte.outPoint;
+  const bool isInverted = layer.matteType == LottieMatteType::AlphaInverted ||
+                          layer.matteType == LottieMatteType::LumaInverted;
+  if (!matteVisible) {
+    if (isInverted) {
+      RenderLayerBody(ctx, layers, indexToSlot, layer, frame);
+    }
+    return;
+  }
   const bool isLuma =
       layer.matteType == LottieMatteType::Luma || layer.matteType == LottieMatteType::LumaInverted;
   const svg::MaskType maskType = isLuma ? svg::MaskType::Luminance : svg::MaskType::Alpha;

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -17,9 +18,11 @@
 #include "donner/base/Path.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/css/Color.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/lottie/LottieEvaluator.h"
 #include "donner/lottie/LottiePathOps.h"
 #include "donner/lottie/LottiePlayer.h"
+#include "donner/svg/core/Gradient.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
@@ -61,16 +64,69 @@ svg::RendererBitmap RenderFrameWithZeroReadbacks(const Player& player, int width
   return bitmap;
 }
 
-std::array<std::uint8_t, 4> PixelAt(const svg::RendererBitmap& bitmap, int x, int y) {
-  const std::size_t idx =
-      (static_cast<std::size_t>(y) * static_cast<std::size_t>(bitmap.dimensions.x) +
-       static_cast<std::size_t>(x)) *
-      4u;
-  if (idx + 3u >= bitmap.pixels.size()) {
-    return {0, 0, 0, 0};
+template <typename DrawFn>
+svg::RendererBitmap RenderOracle(int width, int height, DrawFn&& drawFn) {
+  const svg::RenderViewport viewport{.size = Vector2d(width, height), .devicePixelRatio = 1.0};
+  std::unique_ptr<svg::RendererInterface> renderer = svg::CreateActiveRendererInstance();
+  EXPECT_THAT(renderer, NotNull());
+  if (!renderer) {
+    return {};
   }
-  return {bitmap.pixels[idx], bitmap.pixels[idx + 1u], bitmap.pixels[idx + 2u],
-          bitmap.pixels[idx + 3u]};
+  static_cast<void>(renderer->consumeReadbackStats());
+  renderer->beginFrame(viewport);
+  drawFn(*renderer, Box2d::WithSize(Vector2d(width, height)));
+  renderer->endFrame();
+  const svg::RendererBitmap bitmap = svg::SnapshotActiveFrame(*renderer);
+  static_cast<void>(renderer->consumeReadbackStats());
+  return bitmap;
+}
+
+void ExpectMatchesOracle(const Player& player, int width, int height, std::string_view label,
+                         const std::function<void(svg::RendererInterface&, const Box2d&)>& draw) {
+  const svg::RendererBitmap actual = RenderFrameWithZeroReadbacks(player, width, height);
+  const svg::RendererBitmap expected = RenderOracle(width, height, draw);
+  editor::tests::CompareBitmapToBitmap(actual, expected, label,
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+svg::PaintParams SolidFillPaint(const Box2d& viewBox, css::RGBA rgba) {
+  svg::PaintParams paint;
+  paint.viewBox = viewBox;
+  paint.fill = svg::PaintServer::Solid(css::Color(rgba));
+  paint.stroke = svg::PaintServer::None{};
+  return paint;
+}
+
+std::shared_ptr<const svg::InlineGradient> MakeTwoStopLinear(Vector2d start, Vector2d end,
+                                                             css::RGBA c0, css::RGBA c1) {
+  auto grad = std::make_shared<svg::InlineGradient>();
+  grad->type = svg::InlineGradient::Type::Linear;
+  grad->start = start;
+  grad->end = end;
+  grad->stops = {
+      {.offset = 0.0f, .color = css::Color(c0), .opacity = 1.0f},
+      {.offset = 1.0f, .color = css::Color(c1), .opacity = 1.0f},
+  };
+  return grad;
+}
+
+std::shared_ptr<const svg::InlineGradient> MakeTwoStopRadial(Vector2d center, double radius,
+                                                             css::RGBA c0, css::RGBA c1) {
+  auto grad = std::make_shared<svg::InlineGradient>();
+  grad->type = svg::InlineGradient::Type::Radial;
+  grad->start = center;
+  grad->focal = center;
+  grad->radius = radius;
+  grad->focalRadius = 0.0;
+  grad->stops = {
+      {.offset = 0.0f, .color = css::Color(c0), .opacity = 1.0f},
+      {.offset = 1.0f, .color = css::Color(c1), .opacity = 1.0f},
+  };
+  return grad;
+}
+
+Path BuildQuadMaskPath(Vector2d topLeft, Vector2d bottomRight) {
+  return PathBuilder().addRect(Box2d(topLeft, bottomRight)).build();
 }
 
 void AppendBe32(std::vector<std::uint8_t>& out, std::uint32_t v) {
@@ -202,14 +258,16 @@ TEST(LottieAnimationTest, RendersLinearAndRadialGradientsWithZeroReadbacks) {
       ]
     }]
   })";
-  const svg::RendererBitmap linearBmp =
-      RenderFrameWithZeroReadbacks(Player(RequireAnimation(kLinear)), 64, 64);
-  const auto left = PixelAt(linearBmp, 2, 32);
-  const auto right = PixelAt(linearBmp, 61, 32);
-  EXPECT_GT(left[0], 200);
-  EXPECT_LT(left[2], 60);
-  EXPECT_GT(right[2], 200);
-  EXPECT_LT(right[0], 60);
+  ExpectMatchesOracle(Player(RequireAnimation(kLinear)), 64, 64, "lottie_anim_linear_gradient",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        svg::PaintParams paint;
+                        paint.viewBox = box;
+                        paint.fill = MakeTwoStopLinear({0, 32}, {64, 32}, css::RGBA(255, 0, 0, 255),
+                                                       css::RGBA(0, 0, 255, 255));
+                        paint.stroke = svg::PaintServer::None{};
+                        r.setPaint(paint);
+                        r.drawRect(box, svg::StrokeParams{});
+                      });
 
   constexpr std::string_view kRadial = R"({
     "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
@@ -224,12 +282,69 @@ TEST(LottieAnimationTest, RendersLinearAndRadialGradientsWithZeroReadbacks) {
       ]
     }]
   })";
-  const svg::RendererBitmap radialBmp =
-      RenderFrameWithZeroReadbacks(Player(RequireAnimation(kRadial)), 64, 64);
-  const auto center = PixelAt(radialBmp, 32, 32);
-  const auto corner = PixelAt(radialBmp, 2, 2);
-  EXPECT_GT(center[1], 200);
-  EXPECT_GT(corner[2], 200);
+  ExpectMatchesOracle(Player(RequireAnimation(kRadial)), 64, 64, "lottie_anim_radial_gradient",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        svg::PaintParams paint;
+                        paint.viewBox = box;
+                        paint.fill = MakeTwoStopRadial({32, 32}, 32.0, css::RGBA(0, 255, 0, 255),
+                                                       css::RGBA(0, 0, 255, 255));
+                        paint.stroke = svg::PaintServer::None{};
+                        r.setPaint(paint);
+                        r.drawRect(box, svg::StrokeParams{});
+                      });
+
+  constexpr std::string_view kZeroRadiusRadial = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[16,16]},"s":{"a":0,"k":[32,32]}},
+        {"ty":"gf","t":2,"o":{"a":0,"k":100},"s":{"a":0,"k":[16,16]},"e":{"a":0,"k":[16,16]},
+         "h":{"a":0,"k":0},"a":{"a":0,"k":0},
+         "g":{"p":2,"k":{"a":0,"k":[0,1,0,0,1,0,0,1]}}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kZeroRadiusRadial)), 32, 32,
+                      "lottie_anim_zero_radius_radial",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        r.setPaint(SolidFillPaint(box, css::RGBA(0, 0, 255, 255)));
+                        r.drawRect(box, svg::StrokeParams{});
+                      });
+
+  constexpr std::string_view kOpacityBreakpoint = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[32,16]},"s":{"a":0,"k":[64,32]}},
+        {"ty":"gf","t":1,"o":{"a":0,"k":100},"s":{"a":0,"k":[0,16]},"e":{"a":0,"k":[64,16]},
+         "g":{"p":3,"k":{"a":0,"k":[0,1,1,1,0.75,1,1,1,1,1,1,1,0,1,0.5,0,1,1]}}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kOpacityBreakpoint)), 64, 32, "lottie_anim_gradient_opacity_midpoint",
+      [](svg::RendererInterface& r, const Box2d& box) {
+        auto grad = std::make_shared<svg::InlineGradient>();
+        grad->type = svg::InlineGradient::Type::Linear;
+        grad->start = {0, 16};
+        grad->end = {64, 16};
+        grad->stops = {
+            {.offset = 0.0f, .color = css::Color(css::RGBA(255, 255, 255, 255)), .opacity = 1.0f},
+            {.offset = 0.5f, .color = css::Color(css::RGBA(255, 255, 255, 0)), .opacity = 1.0f},
+            {.offset = 0.75f, .color = css::Color(css::RGBA(255, 255, 255, 128)), .opacity = 1.0f},
+            {.offset = 1.0f, .color = css::Color(css::RGBA(255, 255, 255, 255)), .opacity = 1.0f},
+        };
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = grad;
+        paint.stroke = svg::PaintServer::None{};
+        r.setPaint(paint);
+        r.drawRect(box, svg::StrokeParams{});
+      });
 }
 
 TEST(LottieAnimationTest, RendersMasksSubtractAndTrackMattesWithZeroReadbacks) {
@@ -246,11 +361,37 @@ TEST(LottieAnimationTest, RendersMasksSubtractAndTrackMattesWithZeroReadbacks) {
       ]
     }]
   })";
-  const svg::RendererBitmap maskedBmp =
-      RenderFrameWithZeroReadbacks(Player(RequireAnimation(kMasked)), 64, 64);
-  EXPECT_EQ(PixelAt(maskedBmp, 2, 2)[3], 0);
-  EXPECT_GT(PixelAt(maskedBmp, 16, 16)[0], 220);
-  EXPECT_EQ(PixelAt(maskedBmp, 32, 32)[3], 0);
+  ExpectMatchesOracle(Player(RequireAnimation(kMasked)), 64, 64, "lottie_anim_mask_add_subtract",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        const Path ring = PathBuilder()
+                                              .addRect(Box2d({8, 8}, {56, 56}))
+                                              .addRect(Box2d({24, 24}, {40, 40}))
+                                              .build();
+                        r.setPaint(SolidFillPaint(box, css::RGBA(255, 0, 0, 255)));
+                        svg::PathShape shape{.path = &ring, .fillRule = FillRule::EvenOdd};
+                        r.drawPath(shape, svg::StrokeParams{});
+                      });
+
+  constexpr std::string_view kMaskOrder = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
+    "layers":[{
+      "ind":1,"ty":1,"sw":64,"sh":64,"sc":"#ff0000","ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "masksProperties":[
+        {"mode":"a","inv":false,"o":{"a":0,"k":100},
+         "pt":{"a":0,"k":{"c":true,"v":[[8,8],[56,8],[56,56],[8,56]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}},
+        {"mode":"s","inv":false,"o":{"a":0,"k":100},
+         "pt":{"a":0,"k":{"c":true,"v":[[8,8],[56,8],[56,56],[8,56]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}},
+        {"mode":"a","inv":false,"o":{"a":0,"k":100},
+         "pt":{"a":0,"k":{"c":true,"v":[[8,8],[56,8],[56,56],[8,56]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kMaskOrder)), 64, 64, "lottie_anim_mask_order_a_s_a",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        r.setPaint(SolidFillPaint(box, css::RGBA(255, 0, 0, 255)));
+                        r.drawRect(Box2d({8, 8}, {56, 56}), svg::StrokeParams{});
+                      });
 
   constexpr std::string_view kAlphaInverted = R"({
     "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
@@ -261,10 +402,25 @@ TEST(LottieAnimationTest, RendersMasksSubtractAndTrackMattesWithZeroReadbacks) {
        "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
     ]
   })";
-  const svg::RendererBitmap matteBmp =
-      RenderFrameWithZeroReadbacks(Player(RequireAnimation(kAlphaInverted)), 64, 64);
-  EXPECT_EQ(PixelAt(matteBmp, 10, 32)[3], 0);
-  EXPECT_GT(PixelAt(matteBmp, 50, 32)[1], 220);
+  ExpectMatchesOracle(Player(RequireAnimation(kAlphaInverted)), 64, 64,
+                      "lottie_anim_alpha_inverted_matte",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        r.setPaint(SolidFillPaint(box, css::RGBA(0, 255, 0, 255)));
+                        r.drawRect(Box2d({32, 0}, {64, 64}), svg::StrokeParams{});
+                      });
+
+  constexpr std::string_view kOutOfRangeMatte = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
+    "layers":[
+      {"ind":1,"ty":1,"sw":64,"sh":64,"sc":"#ffffff","td":1,"ip":10,"op":20,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}},
+      {"ind":2,"ty":1,"sw":64,"sh":64,"sc":"#00ff00","tt":1,"tp":1,"ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
+    ]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kOutOfRangeMatte)), 64, 64,
+                      "lottie_anim_matte_out_of_range",
+                      [](svg::RendererInterface&, const Box2d&) {});
 }
 
 TEST(LottieAnimationTest, RendersPrecompRepeaterBlendModeAndDepthLimit) {
@@ -290,16 +446,58 @@ TEST(LottieAnimationTest, RendersPrecompRepeaterBlendModeAndDepthLimit) {
        "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
     ]
   })";
-  const svg::RendererBitmap bmp =
-      RenderFrameWithZeroReadbacks(Player(RequireAnimation(kPrecompAndRepeater)), 64, 64);
-  const auto copy0 = PixelAt(bmp, 8, 8);
-  const auto copy1 = PixelAt(bmp, 24, 8);
-  const auto bg = PixelAt(bmp, 50, 50);
-  EXPECT_LT(copy0[0], 20);
-  EXPECT_LT(copy0[1], 20);
-  EXPECT_LT(copy1[0], 20);
-  EXPECT_GT(bg[1], 220);
-  EXPECT_GT(bg[2], 220);
+  ExpectMatchesOracle(Player(RequireAnimation(kPrecompAndRepeater)), 64, 64,
+                      "lottie_anim_precomp_repeater_multiply",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        r.setPaint(SolidFillPaint(box, css::RGBA(0, 255, 255, 255)));
+                        r.drawRect(box, svg::StrokeParams{});
+                        r.pushIsolatedLayer(1.0, svg::MixBlendMode::Multiply);
+                        r.setPaint(SolidFillPaint(box, css::RGBA(255, 0, 0, 255)));
+                        r.drawRect(Box2d({2, 2}, {14, 14}), svg::StrokeParams{});
+                        r.drawRect(Box2d({18, 2}, {30, 14}), svg::StrokeParams{});
+                        r.popIsolatedLayer();
+                      });
+
+  constexpr std::string_view kRepeaterBeforeFill = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[12,16]},"s":{"a":0,"k":[12,12]}},
+        {"ty":"rp","c":{"a":0,"k":2},"o":{"a":0,"k":0},"m":1,
+         "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[24,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":100}}},
+        {"ty":"fl","c":{"a":0,"k":[0,0,1,1]},"o":{"a":0,"k":100}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kRepeaterBeforeFill)), 64, 32,
+                      "lottie_anim_repeater_before_fill",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        r.setPaint(SolidFillPaint(box, css::RGBA(0, 0, 255, 255)));
+                        r.drawRect(Box2d({6, 10}, {18, 22}), svg::StrokeParams{});
+                        r.drawRect(Box2d({30, 10}, {42, 22}), svg::StrokeParams{});
+                      });
+
+  constexpr std::string_view kTrimAfterFill = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[16,16]},"s":{"a":0,"k":[16,16]}},
+        {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}},
+        {"ty":"rc","p":{"a":0,"k":[48,16]},"s":{"a":0,"k":[16,16]}},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":100},"o":{"a":0,"k":0},"m":1}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kTrimAfterFill)), 64, 32,
+                      "lottie_anim_trim_preserves_prior_fill",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        r.setPaint(SolidFillPaint(box, css::RGBA(255, 0, 0, 255)));
+                        r.drawRect(Box2d({8, 8}, {24, 24}), svg::StrokeParams{});
+                      });
 
   constexpr std::string_view kRecursivePrecomp = R"({
     "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
@@ -328,17 +526,14 @@ TEST(LottieAnimationTest, RendersEmbeddedPngImageAssetWithZeroReadbacks) {
       R"({"v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,"assets":[{"id":"img_0","w":16,"h":16,"e":1,"p":")" +
       dataUri +
       R"("}],"layers":[{"ind":1,"ty":2,"refId":"img_0","ip":0,"op":30,"st":0,"ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[8,8]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}]})";
-  const svg::RendererBitmap bmp =
-      RenderFrameWithZeroReadbacks(Player(RequireAnimation(json)), 32, 32);
-  const auto inside = PixelAt(bmp, 16, 16);
-  const auto outside = PixelAt(bmp, 2, 2);
-  EXPECT_GT(inside[0], 220);
-  EXPECT_GT(inside[1], 100);
-  EXPECT_LT(inside[2], 30);
-  EXPECT_EQ(outside[3], 0);
+  ExpectMatchesOracle(Player(RequireAnimation(json)), 32, 32, "lottie_anim_embedded_png",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        r.setPaint(SolidFillPaint(box, css::RGBA(255, 128, 0, 255)));
+                        r.drawRect(Box2d({8, 8}, {24, 24}), svg::StrokeParams{});
+                      });
 }
 
-TEST(LottieAnimationTest, SortsUnsortedKeyframesHandlesHugeLerpAndInvertedMask) {
+TEST(LottieAnimationTest, SortsUnsortedKeyframesHandlesValuelessTerminalAndInvertedMask) {
   constexpr std::string_view kUnsorted = R"({
     "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
     "layers":[{
@@ -352,9 +547,30 @@ TEST(LottieAnimationTest, SortsUnsortedKeyframesHandlesHugeLerpAndInvertedMask) 
   })";
   Player unsortedPlayer(RequireAnimation(kUnsorted));
   unsortedPlayer.setFrame(10.0);
-  const svg::RendererBitmap bmp = RenderFrameWithZeroReadbacks(unsortedPlayer, 64, 64);
-  EXPECT_GT(PixelAt(bmp, 30, 32)[0], 220);
-  EXPECT_EQ(PixelAt(bmp, 10, 32)[3], 0);
+  ExpectMatchesOracle(unsortedPlayer, 64, 64, "lottie_anim_unsorted_keyframes",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        r.setPaint(SolidFillPaint(box, css::RGBA(255, 0, 0, 255)));
+                        r.drawRect(Box2d({24, 26}, {36, 38}), svg::StrokeParams{});
+                      });
+
+  constexpr std::string_view kValuelessTerminal = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":1,"k":[{"t":0,"s":[10,16],"e":[40,16]},{"t":10}]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[12,12]}},
+        {"ty":"fl","c":{"a":0,"k":[0,1,0,1]},"o":{"a":0,"k":100}}
+      ]
+    }]
+  })";
+  Player terminalPlayer(RequireAnimation(kValuelessTerminal));
+  terminalPlayer.setFrame(10.0);
+  ExpectMatchesOracle(terminalPlayer, 64, 32, "lottie_anim_valueless_terminal_kf",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        r.setPaint(SolidFillPaint(box, css::RGBA(0, 255, 0, 255)));
+                        r.drawRect(Box2d({34, 10}, {46, 22}), svg::StrokeParams{});
+                      });
 
   Property<double> extreme;
   extreme.animated = true;
@@ -376,10 +592,15 @@ TEST(LottieAnimationTest, SortsUnsortedKeyframesHandlesHugeLerpAndInvertedMask) 
       ]
     }]
   })";
-  const svg::RendererBitmap invBmp =
-      RenderFrameWithZeroReadbacks(Player(RequireAnimation(kInvertedMask)), 64, 64);
-  EXPECT_GT(PixelAt(invBmp, 4, 4)[2], 220);
-  EXPECT_EQ(PixelAt(invBmp, 32, 32)[3], 0);
+  ExpectMatchesOracle(Player(RequireAnimation(kInvertedMask)), 64, 64, "lottie_anim_inverted_mask",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        const Path hole = BuildQuadMaskPath({0, 0}, {64, 64});
+                        const Path cut =
+                            PathBuilder().addPath(hole).addRect(Box2d({20, 20}, {44, 44})).build();
+                        r.setPaint(SolidFillPaint(box, css::RGBA(0, 0, 255, 255)));
+                        svg::PathShape shape{.path = &cut, .fillRule = FillRule::EvenOdd};
+                        r.drawPath(shape, svg::StrokeParams{});
+                      });
 }
 
 TEST(LottieAnimationTest, RendersLumaAndLumaInvertedMattesAndGradientStrokeWithZeroReadbacks) {
@@ -392,10 +613,11 @@ TEST(LottieAnimationTest, RendersLumaAndLumaInvertedMattesAndGradientStrokeWithZ
        "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
     ]
   })";
-  const svg::RendererBitmap lumaBmp =
-      RenderFrameWithZeroReadbacks(Player(RequireAnimation(kLumaMatte)), 64, 64);
-  EXPECT_GT(PixelAt(lumaBmp, 10, 32)[0], 220);
-  EXPECT_EQ(PixelAt(lumaBmp, 50, 32)[3], 0);
+  ExpectMatchesOracle(Player(RequireAnimation(kLumaMatte)), 64, 64, "lottie_anim_luma_matte",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        r.setPaint(SolidFillPaint(box, css::RGBA(255, 0, 0, 255)));
+                        r.drawRect(Box2d({0, 0}, {32, 64}), svg::StrokeParams{});
+                      });
 
   constexpr std::string_view kLumaInverted = R"({
     "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
@@ -406,10 +628,12 @@ TEST(LottieAnimationTest, RendersLumaAndLumaInvertedMattesAndGradientStrokeWithZ
        "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
     ]
   })";
-  const svg::RendererBitmap lumaInvBmp =
-      RenderFrameWithZeroReadbacks(Player(RequireAnimation(kLumaInverted)), 64, 64);
-  EXPECT_EQ(PixelAt(lumaInvBmp, 10, 32)[3], 0);
-  EXPECT_GT(PixelAt(lumaInvBmp, 50, 32)[2], 220);
+  ExpectMatchesOracle(Player(RequireAnimation(kLumaInverted)), 64, 64,
+                      "lottie_anim_luma_inverted_matte",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        r.setPaint(SolidFillPaint(box, css::RGBA(0, 0, 255, 255)));
+                        r.drawRect(Box2d({32, 0}, {64, 64}), svg::StrokeParams{});
+                      });
 
   constexpr std::string_view kGradientStroke = R"({
     "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
@@ -423,10 +647,26 @@ TEST(LottieAnimationTest, RendersLumaAndLumaInvertedMattesAndGradientStrokeWithZ
       ]
     }]
   })";
-  const svg::RendererBitmap gsBmp =
-      RenderFrameWithZeroReadbacks(Player(RequireAnimation(kGradientStroke)), 64, 64);
-  EXPECT_GT(PixelAt(gsBmp, 8, 32)[0], 200);
-  EXPECT_GT(PixelAt(gsBmp, 56, 32)[2], 200);
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kGradientStroke)), 64, 64, "lottie_anim_gradient_stroke",
+      [](svg::RendererInterface& r, const Box2d& box) {
+        svg::StrokeParams stroke;
+        stroke.strokeWidth = 10.0;
+        stroke.lineCap = svg::StrokeLinecap::Round;
+        stroke.lineJoin = svg::StrokeLinejoin::Round;
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::None{};
+        paint.stroke = MakeTwoStopLinear({8, 32}, {56, 32}, css::RGBA(255, 0, 0, 255),
+                                         css::RGBA(0, 0, 255, 255));
+        paint.strokeParams = stroke;
+        paint.drawFillComponent = false;
+        paint.drawStrokeComponent = true;
+        r.setPaint(paint);
+        const Path rect = PathBuilder().addRect(Box2d({8, 8}, {56, 56})).build();
+        svg::PathShape shape{.path = &rect};
+        r.drawPath(shape, stroke);
+      });
 }
 
 }  // namespace

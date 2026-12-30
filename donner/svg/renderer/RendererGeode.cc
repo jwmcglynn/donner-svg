@@ -10290,15 +10290,15 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         gradient.radius < 0.0 || gradient.focalRadius < 0.0) {
       return std::nullopt;
     }
-    if (radialCirclesCoincide(gradient.start, gradient.radius, gradient.focal,
-                              gradient.focalRadius)) {
-      return std::nullopt;
-    }
     ResolvedRadialGradient radial;
     if (gradient.radius <= 1e-9) {
       const GradientStop& last = gradient.stops.back();
       radial.solidFallback = last.color.resolve(paint.currentColor, last.opacity * opacity);
       return radial;
+    }
+    if (radialCirclesCoincide(gradient.start, gradient.radius, gradient.focal,
+                              gradient.focalRadius)) {
+      return std::nullopt;
     }
     geode::RadialGradientParams params;
     params.center = gradient.start;
