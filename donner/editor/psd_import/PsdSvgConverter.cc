@@ -885,11 +885,16 @@ private:
              EscapeText(single, text.hadInvalidChars, &warnings_, options_.limits) + "</text>";
     }
     std::string out = "<text" + std::string(attrs) + ">";
-    for (size_t i = 0; i < lines.size(); ++i) {
-      const std::string dy = (i == 0) ? "0" : FormatDouble(fontSizePx * 1.2);
+    size_t pendingLines = 0;
+    for (const std::string_view line : lines) {
+      if (line.empty()) {
+        ++pendingLines;
+        continue;
+      }
+      const std::string dy = FormatDouble(static_cast<double>(pendingLines) * fontSizePx * 1.2);
       out.append("<tspan x=\"0\" dy=\"" + dy + "\">" +
-                 EscapeText(lines[i], text.hadInvalidChars, &warnings_, options_.limits) +
-                 "</tspan>");
+                 EscapeText(line, text.hadInvalidChars, &warnings_, options_.limits) + "</tspan>");
+      pendingLines = 1;
     }
     out.append("</text>");
     return out;

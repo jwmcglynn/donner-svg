@@ -2309,5 +2309,40 @@ TEST(PsdImportTest, PreservesConcealAllMaskAndAppliesBooleanMasksToRasterAndGrou
   VerifySvgRoundTrips(res->svg);
 }
 
+TEST(PsdImportTest, PreservesBlankLinesInMultilineTextTspanAdvances) {
+  auto makeTextLayer = [](std::string_view name, std::string_view content) {
+    PsdBuilder td;
+    td.u32(16);
+    td.unicodeString("");
+    td.keyOrClass("TxLr");
+    td.u32(1);
+    td.keyOrClass("Txt ");
+    td.raw("TEXT");
+    td.unicodeString(content);
+    PsdBuilder tysh;
+    tysh.u16(1);
+    tysh.f64(1.0);
+    tysh.f64(0.0);
+    tysh.f64(0.0);
+    tysh.f64(1.0);
+    tysh.f64(0.0);
+    tysh.f64(0.0);
+    tysh.u16(50);
+    tysh.rawBytes(td.data());
+    PsdBuilder info;
+    info.evenBlock("8BIM", "TySh", tysh.data());
+    return LayerSpec{.name = std::string(name), .additionalInfo = info.data()};
+  };
+
+  const auto psd = BuildPsdWithLayers(
+      100, 100, 3, 8, 3, {makeTextLayer("MidBlank", "A\r\rB"), makeTextLayer("LeadBlank", "\rC")});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg,
+              HasSubstr("<tspan x=\"0\" dy=\"0\">A</tspan><tspan x=\"0\" dy=\"38.4\">B</tspan>"));
+  EXPECT_THAT(res->svg, HasSubstr("<tspan x=\"0\" dy=\"19.2\">C</tspan>"));
+  VerifySvgRoundTrips(res->svg);
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import
