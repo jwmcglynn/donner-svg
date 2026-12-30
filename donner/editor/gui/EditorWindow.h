@@ -1193,16 +1193,6 @@ public:
   /// Drives the same timeout declaration and immediate diagnostic observation as production.
   void declarePresentationTimeoutLossForTesting(std::chrono::milliseconds age);
 
-  /**
-   * Test seam: bounds how long \ref donner::editor::gui::EditorWindow::endFrameAndReadPixels
-   * "endFrameAndReadPixels" waits for its readback map while the device makes no progress, in
-   * place of the editor's readback bound, so a case can reach the bound without spending it. A map
-   * whose work stops progressing for the bound declares the framebuffer device lost either way.
-   *
-   * @param budget Longest the map may wait without progress. Clamped to the editor's bound; zero
-   *   or less restores it.
-   */
-  void setFramebufferReadbackBudgetForTesting(std::chrono::milliseconds budget);
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
   /// Make the next native window-surface acquire report loss, for lifecycle regression tests.
   void forcePresentationSurfaceLossForTesting();

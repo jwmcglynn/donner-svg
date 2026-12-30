@@ -26,8 +26,10 @@ void PrintTo(const ScriptError& error, std::ostream* os) {
 namespace {
 
 using testing::AllOf;
+using testing::AnyOf;
 using testing::Eq;
 using testing::Field;
+using testing::Gt;
 using testing::HasSubstr;
 
 using testing::NotNull;
@@ -188,6 +190,32 @@ INSTANTIATE_TEST_SUITE_P(
                     "eval('for (const key in all) break;'.repeat(4e3));",
                     "String.raw({raw: {length: 2 ** 53 - 1}});"));
 
+/// These get one value after another from a built-in iterator, without a call of a script function.
+INSTANTIATE_TEST_SUITE_P(
+    Iterators, ScriptBuiltInTimeTest,
+    testing::Values("[].keys.call({length: 2 ** 32 - 1}).drop(Infinity).next();",
+                    "[].keys.call({length: 2 ** 32 - 1}).includes(0, Infinity);",
+                    "Math.sumPrecise([].keys.call({length: 2 ** 32 - 1}));",
+                    "const all = {length: 2 ** 32 - 1, [Symbol.iterator]: [].keys};"
+                    "Iterator.concat(all, all).drop(Infinity).next();",
+                    "new Set([-1]).intersection({size: 0, has: () => true, "
+                    "keys: () => [].keys.call({length: 2 ** 32 - 1})});",
+                    "new Set([-1]).difference({size: 0, has: () => true, "
+                    "keys: () => [].keys.call({length: 2 ** 32 - 1})});",
+                    "new Set([-1]).isDisjointFrom({size: 0, has: () => true, "
+                    "keys: () => [].keys.call({length: 2 ** 32 - 1})});"));
+
+/// A match counts as a call, and each of its steps counts too. The patterns are short, because the
+/// compiler for patterns also checks the limit.
+INSTANTIATE_TEST_SUITE_P(
+    ShortMatches, ScriptBuiltInTimeTest,
+    testing::Values("'a'.repeat(2e5).replace(/(?=a+)a/g, '');",
+                    "'a'.repeat(4e6).replace(/a{900}b|a/g, '');",
+                    "'a'.repeat(4e6).replace(/a/g, '');",
+                    "const short = /a{900}b/y; short.exec = 0; const all = /a/;"
+                    "all.constructor = {[Symbol.species]: function () { return short; }};"
+                    "all[Symbol.split]('a'.repeat(4e6));"));
+
 INSTANTIATE_TEST_SUITE_P(
     TextAndNumbers, ScriptBuiltInTimeTest,
     testing::Values("'a'.repeat(4e6).includes('a'.repeat(2e6) + 'b');",
@@ -270,7 +298,90 @@ INSTANTIATE_TEST_SUITE_P(
         "new RegExp('\\\\p{L}'.repeat(1e5), 'iu');",
         "new RegExp('[' + '\\\\p{L}'.repeat(1e5) + ']', 'iv');",
         "new RegExp('[' + '\\\\p{RGI_Emoji_Flag_Sequence}'.repeat(3e4) + ']', 'v');",
-        "new RegExp('^(a{20000})(?:' + '\\\\1b|'.repeat(200) + 'c)').test('a'.repeat(4e4));"));
+        "new RegExp('^(a{20000})(?:' + '\\\\1b|'.repeat(200) + 'c)').test('a'.repeat(4e4));",
+        "eval('(' + Array.from({length: 6e4}, (_, i) => 'a' + i) + ') => 1');",
+        "eval('function f() {' + 'for (;;) break;'.repeat(6e4) + '}');",
+        // Each function has to pass every variable on to the innermost one.
+        "eval('function f() { var ' + Array.from({length: 2e3}, (_, i) => 'a' + i) + ';' + "
+        "'(() => {'.repeat(40) + 'eval(\"\")' + '})'.repeat(40) + '}');"));
+
+INSTANTIATE_TEST_SUITE_P(StackTraces, ScriptBuiltInTimeTest,
+                         testing::Values("const f = n => n ? f(n - 1) : "
+                                         "eval('new Error;'.repeat(4e3)); f(70);"));
+
+class ScriptParserTimeTest : public testing::TestWithParam<std::string_view> {};
+
+/// The time limit ends the script at each check of the parser once. The parser then has to release
+/// what it made so far.
+TEST_P(ScriptParserTimeTest, TheTimeLimitCanEndTheParserAnywhere) {
+  int endedCount = 0;
+  for (;; ++endedCount) {
+    const auto engine =
+        ScriptEngine::Create({.limits = {.runTime = std::chrono::hours(1),
+                                         .timeChecks = static_cast<std::uint64_t>(endedCount)}});
+    ASSERT_THAT(engine, NotNull());
+    const std::optional<ScriptError> error = engine->run({.code = std::string(GetParam())});
+    if (error == std::nullopt) {
+      break;
+    }
+    ASSERT_THAT(error, IsError(ScriptErrorType::TimeLimit));
+  }
+  EXPECT_THAT(endedCount, Gt(30));
+}
+
+INSTANTIATE_TEST_SUITE_P(Scripts, ScriptParserTimeTest,
+                         testing::Values("eval('function f() { \"first\"; \"second\";' + "
+                                         "'for (;;) break;'.repeat(2e3) + '}');"));
+
+class ScriptParserStepTest : public testing::TestWithParam<std::string_view> {};
+
+/// Runs loops and then \p script with a limit of \p timeChecks checks. A round of the first loop
+/// takes 5 steps of the engine, and one of the second loop takes 12.
+std::optional<ScriptError> RunAfterLoops(int firstRounds, int secondRounds, std::string_view script,
+                                         std::uint64_t timeChecks) {
+  const auto engine = ScriptEngine::Create(
+      {.limits = {.runTime = std::chrono::hours(1), .timeChecks = timeChecks}});
+  EXPECT_THAT(engine, NotNull());
+  return engine->run({.code = "{ let k = " + std::to_string(firstRounds) +
+                              "; while (k--); } for (let i = 0; i < " +
+                              std::to_string(secondRounds) + "; ++i); " + std::string(script)});
+}
+
+/// A script checks the time only at each 1000th step, so a script that repeats itself can miss a
+/// step each time. Here the first check ends the script, and the loops move it over each step.
+TEST_P(ScriptParserStepTest, TheTimeLimitCanEndTheParserAtEachStep) {
+  constexpr int kFirstRounds = 199;
+  constexpr int kSecondRounds = 4;
+  // The engine checks the time twice after a script. So with this limit, a script that ends
+  // normally has made no check itself.
+  constexpr std::uint64_t kChecksAfterScript = 2;
+  EXPECT_THAT(RunAfterLoops(0, kSecondRounds, GetParam(), kChecksAfterScript), Eq(std::nullopt));
+  EXPECT_THAT(RunAfterLoops(kFirstRounds, kSecondRounds, "", kChecksAfterScript),
+              IsError(ScriptErrorType::TimeLimit));
+
+  for (int first = 0; first <= kFirstRounds; ++first) {
+    for (int second = 0; second <= kSecondRounds; ++second) {
+      ASSERT_THAT(RunAfterLoops(first, second, GetParam(), 0), IsError(ScriptErrorType::TimeLimit));
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Scripts, ScriptParserStepTest,
+    testing::Values("eval('function f() { \"first\"; \"second\"; for (;;) break; }');",
+                    // Functions inside of eval that use a name from outside of it.
+                    "(() => { let x = 1; eval('() => x;'); })();",
+                    "(() => { let x = 1; eval('() => { x = 2; return typeof x; };'); })();",
+                    "class A { #p = 1; f() { eval('() => this.#p;'); } } new A().f();"));
+
+TEST_F(ScriptEngineTest, StackTraceCutsLongFunctionNames) {
+  EXPECT_THAT(engine->run({.code = "const f = () => null.x;"
+                                   "Object.defineProperty(f, 'name', {value: 'a'.repeat(1e5)});"
+                                   "var length; try { f(); } catch (e) { length = e.stack.length; }"
+                                   "var isShort = length > 1000 && length < 2000;"}),
+              Eq(std::nullopt));
+  EXPECT_THAT(Evaluate(*engine, "isShort"), Eq("true"));
+}
 
 TEST(ScriptEngine, NormalizesManyCombiningMarks) {
   const auto engine = ScriptEngine::Create(
@@ -278,6 +389,50 @@ TEST(ScriptEngine, NormalizesManyCombiningMarks) {
   ASSERT_THAT(engine, NotNull());
   EXPECT_THAT(Evaluate(*engine, "'\\u0301\\u0316'.repeat(1e6).normalize('NFD').length"),
               Eq("2000000"));
+}
+
+/// The engine can go past its memory limit until the next check, so a function that allocates
+/// memory in a loop has to check.
+TEST(ScriptEngine, SplittingTextIntoCharactersChecksTheLimits) {
+  const auto engine = ScriptEngine::Create(
+      {.limits = {
+           .memoryBytes = 256 * 1024 * 1024, .runTime = std::chrono::hours(1), .timeChecks = 500}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(engine->run({.code = "'a'.repeat(1e6).split('');"}),
+              IsError(ScriptErrorType::TimeLimit));
+}
+
+/// Each script makes long text in a few steps. The engine has to check the limits each time that
+/// the text grows, because the memory for it is not refused.
+class ScriptLongTextTest : public testing::TestWithParam<std::string_view> {};
+
+TEST_P(ScriptLongTextTest, ChecksTheLimits) {
+  const auto engine = ScriptEngine::Create(
+      {.limits = {
+           .memoryBytes = 256 * 1024 * 1024, .runTime = std::chrono::hours(1), .timeChecks = 4}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(engine->run({.code = GetParam()}), IsError(ScriptErrorType::TimeLimit));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Scripts, ScriptLongTextTest,
+    testing::Values("JSON.stringify('\\x01'.repeat(5e6));",
+                    "'\\ufdfa'.repeat(1e6).normalize('NFKD');",
+                    "let text = 'a'.repeat(1e6) + 'b'; for (let i = 0; i < 5; ++i) text += text; "
+                    "[text, text].join();"));
+
+/// Each `break` leaves a scope with many variables that a function uses, so the compiler makes far
+/// more code than the script has.
+TEST(ScriptEngine, LeavingALargeScopeManyTimesChecksTheLimits) {
+  const auto engine = ScriptEngine::Create({.limits = {.memoryBytes = 256 * 1024 * 1024,
+                                                       .runTime = std::chrono::hours(1),
+                                                       .timeChecks = 1000}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(
+      engine->run({.code = "const names = Array.from({length: 1e3}, (_, i) => 'a' + i);"
+                           "eval('function f() { for (;;) { let ' + names + '; () => ' + "
+                           "names.join('+') + ';' + 'if ([]) break;'.repeat(3e3) + '} }');"}),
+      IsError(ScriptErrorType::TimeLimit));
 }
 
 TEST(ScriptEngine, TimeLimitAlsoAppliesToAScriptThatTheEngineNeverChecks) {
@@ -295,6 +450,70 @@ TEST(ScriptEngine, SortsCombiningMarksByClassAndKeepsTheirOrder) {
                        "(c) => c.charCodeAt(0).toString(16)).join()"),
               Eq("61,316,301,300,62,300,301"));
 }
+
+TEST(ScriptEngine, ManySetsWithTheSameWeakKeyAreFreed) {
+  const auto engine = ScriptEngine::Create({.limits = {.runTime = std::chrono::hours(1)}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(engine->run({.code = R"(
+      let key = {};
+      let sets = Array.from({length: 5}, () => new WeakSet([key]));
+      const map = new WeakMap([[key, 'value']]);
+      sets[2].delete(key);
+      sets[0].delete(key);
+      map.delete(key);
+      sets[4].delete(key);
+      map.set(key, 'again');
+      sets[2].add(key);)"}),
+              Eq(std::nullopt));
+  EXPECT_THAT(Evaluate(*engine, "sets.map(set => set.has(key)).join() + ' ' + map.get(key)"),
+              Eq("false,true,true,true,false again"));
+  // The sets are freed before the key, and the key before the map.
+  EXPECT_THAT(engine->run({.code = "sets = null; map.set({}, 'other'); key = null;"}),
+              Eq(std::nullopt));
+  EXPECT_THAT(engine->run({.code = "sets = Array.from({length: 20000}, () => new WeakSet([map]));"
+                                   "sets = null;"}),
+              Eq(std::nullopt));
+}
+
+/// Each script makes a long chain of objects, and then the engine follows it. With a level of
+/// recursion for each link, it would need more than the stack of any thread. Whether the script
+/// gets an exception depends on the compiler, which can turn some recursions into loops.
+class ScriptLongChainTest : public testing::TestWithParam<std::string_view> {};
+
+TEST_P(ScriptLongChainTest, DoesNotOverflowTheStack) {
+  const auto engine = ScriptEngine::Create(
+      {.limits = {.memoryBytes = 256 * 1024 * 1024, .runTime = std::chrono::hours(1)}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(engine->run({.code = GetParam()}),
+              AnyOf(Eq(std::nullopt), IsException(HasSubstr("call stack size exceeded"))));
+  EXPECT_FALSE(engine->stopped());
+  EXPECT_THAT(Evaluate(*engine, "[1, 2, 3].values().map(x => 2 * x).drop(1).toArray()"), Eq("4,6"));
+}
+
+INSTANTIATE_TEST_SUITE_P(WeakKeys, ScriptLongChainTest,
+                         testing::Values("const map = new WeakMap(); let last = Symbol();"
+                                         "for (let i = 0; i < 300000; ++i) {"
+                                         "  const key = Symbol(); map.set(key, last); last = key;"
+                                         "}"
+                                         "last = null;"));
+
+INSTANTIATE_TEST_SUITE_P(
+    IteratorHelpers, ScriptLongChainTest,
+    testing::Values("let it = [1].values(); for (let i = 0; i < 200000; ++i) it = it.take(1);"
+                    "it.next();",
+                    "let it = [1].values(); for (let i = 0; i < 200000; ++i) it = it.map(x => x);"
+                    "it.next();"));
+
+INSTANTIATE_TEST_SUITE_P(
+    BoundFunctions, ScriptLongChainTest,
+    testing::Values("const bind = Function.prototype.bind;"
+                    "let f = Object.setPrototypeOf(function () {}, null);"
+                    "for (let i = 0; i < 200000; ++i) { delete f.name; f = bind.call(f, null); }"
+                    "({}) instanceof f;",
+                    "const bind = Function.prototype.bind;"
+                    "let f = Object.setPrototypeOf(function () {}, null);"
+                    "for (let i = 0; i < 200000; ++i) { delete f.name; f = bind.call(f, null); }"
+                    "Reflect.construct(Map, [], f);"));
 
 TEST_F(ScriptEngineTest, ErrorTextThatHandlesItsOwnPromiseIsReported) {
   EXPECT_THAT(engine->run({.code = "let done = false; const promise = Promise.reject({toString() {"
@@ -351,6 +570,73 @@ INSTANTIATE_TEST_SUITE_P(
                     // The script must not get away with handling the error.
                     "for (;;) { try { const list = []; for (;;) list.push([]); } catch {} }",
                     "try { 'a'.repeat(1e8); } catch {}"));
+
+/// These scripts reach the memory limit at many different points, and each time the engine has to
+/// end them safely. The tests of ScriptHeap check that small requests past the limit succeed,
+/// because this test can pass without that.
+class ScriptMemoryLimitAnywhereTest : public testing::TestWithParam<std::string_view> {};
+
+TEST_P(ScriptMemoryLimitAnywhereTest, EndsTheScript) {
+  constexpr std::size_t kStep = 509;
+  std::size_t memory = 0;
+  std::unique_ptr<ScriptEngine> engine;
+  while (engine == nullptr) {
+    memory += kStep;
+    engine = ScriptEngine::Create({.limits = {.memoryBytes = memory}});
+  }
+  int endedCount = 0;
+  while (engine->run({.code = GetParam()}) != std::nullopt) {
+    EXPECT_TRUE(engine->stopped());
+    ++endedCount;
+    memory += kStep;
+    engine = ScriptEngine::Create({.limits = {.memoryBytes = memory}});
+    ASSERT_THAT(engine, NotNull());
+  }
+  EXPECT_THAT(endedCount, Gt(3));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Scripts, ScriptMemoryLimitAnywhereTest,
+    testing::Values(
+        "{let a = 1; {let b = 2; {let c = a + b; {let d = c; {let e = d; {let f = e;}}}}}}"
+        "try { throw 1; } catch (e) { try { throw 2; } catch {} finally { e = 3; } }",
+        "class A { #x = 1; static s = 2; get g() { return this.#x; } set g(v) { this.#x = v; } "
+        "static { this.t = 1; } m() { return super.toString(); } }"
+        "class B extends A { constructor() { super(); this.z = 1; } } new B().m();",
+        "function f(a, b = 1, {c, d: [e]} = {d: [1]}, ...r) { return () => a + b + c + e + "
+        "r.length "
+        "+ arguments.length; } f(1)();"
+        "async function g() { for await (const x of [1, Promise.resolve(2)]) await x; } "
+        "Promise.allSettled([g(), g()]);",
+        "function* h() { try { yield 1; yield* [2, 3]; } finally {} } const [p, ...q] = h();"
+        "const o = {...{a: 1}, [p]: q, get x() { return 1; }}; for (const k in o) {}"
+        "label: for (let i = 0; i < 3; ++i) { switch (i) { case 0: continue label; case 1: { "
+        "const u = () => i; u(); break; } default: break label; } }",
+        "/(?<y>a+)(?:b|c)*?(?=d)\\k<y>/dgiu.exec('AAbda'); 'aXbX'.replace(/x/gi, m => m + m);"
+        "JSON.parse('{\"a\": [1, {\"b\": null}]}', (k, v) => v); JSON.stringify({a: [1]}, null, "
+        "2);",
+        "const map = new Map([[1, {}], [{}, 2]]); const weak = new WeakMap(); weak.set(map, map);"
+        "[3, 1, 2].sort((a, b) => a - b).map(String).concat([1, [2, [3]]].flat(9)).join();"
+        "(123456789n ** 20n).toString(); `a${1}`.normalize('NFD').padStart(99, 'yz');"
+        "[1, 2, 3].values().map(x => x * 2).filter(x => x > 2).take(5).toArray(); eval('var "
+        "z;');"));
+
+TEST(ScriptEngine, TheMemoryLimitCanBeReachedInsideNestedBlocks) {
+  // The parser needs one more scope for each block, in an array that grows.
+  std::string code = "function f() {";
+  for (int i = 0; i < 100'000; ++i) {
+    code += "if (0) a;";
+  }
+  code += "}";
+  for (std::size_t memory = 2 * 1024 * 1024; memory < 24 * 1024 * 1024; memory += 512 * 1024) {
+    const auto engine =
+        ScriptEngine::Create({.limits = {.memoryBytes = memory, .runTime = std::chrono::hours(1)}});
+    ASSERT_THAT(engine, NotNull());
+    EXPECT_THAT(engine->run({.code = code}),
+                AnyOf(Eq(std::nullopt), IsError(ScriptErrorType::MemoryLimit)))
+        << "with " << memory << " bytes";
+  }
+}
 
 TEST(ScriptEngine, TooLittleMemoryToStartIsNotACrash) {
   bool started = false;

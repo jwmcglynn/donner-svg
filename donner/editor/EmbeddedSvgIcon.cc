@@ -11,6 +11,7 @@
 
 #include "donner/base/Length.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/SerialRenderer.h"
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -72,7 +73,8 @@ svg::RendererInterface& SharedIconRenderer() {
 std::optional<svg::SVGDocument> ParseEmbeddedSvgIcon(std::span<const unsigned char> svgBytes,
                                                      int outputSizePx) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parseResult = svg::parser::SVGParser::ParseSVG(StringViewFromSpan(svgBytes), warnings);
+  auto parseResult = svg::parser::SVGParser::ParseSVG(StringViewFromSpan(svgBytes), warnings,
+                                                      EditorParseOptions());
   if (parseResult.hasError()) {
     return std::nullopt;
   }
