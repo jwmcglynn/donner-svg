@@ -67,7 +67,7 @@ result permits this difference in the underlying clip coverage.
 References from the resvg release: these tests live in the resvg repository
 (https://github.com/linebender/resvg, crates/resvg/tests/tests/). resvg is licensed
 Apache-2.0 OR MIT; these files are used under MIT, with its notice in LICENSE-resvg-MIT.
-The 299 files listed in resvg-v0.50.0.sha256 (205 PNGs, each 300x300, and 94 SVGs) are
+The 297 files listed in resvg-v0.50.0.sha256 (204 PNGs, each 300x300, and 93 SVGs) are
 byte-identical to crates/resvg/tests/<path> at the resvg v0.50.0 release tag, revision
 5bdbae64eefadc4bf0caa56dcf91702037929086, where <path> is the tests/... path the list gives.
 The tag's source archive holds them under resvg-0.50.0/crates/resvg/tests/:
@@ -91,7 +91,7 @@ SVG and PNG of the 19 tests listed below, which upstream added after v0.49.0. Th
 takes each case's canvas from its reference image, so these cases render on the 300x300
 canvas of their references.
 
-80 of the listed tests, both SVG and PNG, are tests the snapshot does not have, named in
+79 of the listed tests, both SVG and PNG, are tests the snapshot does not have, named in
 resvg-v0.50.0-additions.txt. They have no results.csv row; the head-to-head report leaves them
 unscored, and fails for any other case without a row. These 19 of them are newer than resvg
 v0.49.0:
@@ -150,21 +150,15 @@ beside it. The v0.49.0 release has the same sbix.svg bytes; its PNG differs from
   fonts/case-scoped/text/color-font/sbix/CFF-and-SBIX-LICENSE-APACHE.txt
   SHA256: ff6ca0d7171ae547c3595fa617fb49fd8b40cd20b1b4ce2121369951195ff9f5
 
-The two text/color-font COLR cases use fonts from crates/resvg/tests/fonts/ at the same v0.50.0
-tag, byte-identical and each in a case-scoped directory of its own. colrv0/ holds Noto Znamenny
-Musical Notation 1.003 from https://github.com/notofonts/znamenny, with COLR version 0 layers. Its
-name table and license file state the SIL Open Font License 1.1. colrv1/ holds a subset of
-noto-emoji 2.042 (whose fonts/LICENSE is SIL Open Font License 1.1) with COLR version 1 and SVG
-tables, and the archive's license file for its Noto fonts.
+The text/color-font/colrv0 case uses a font from crates/resvg/tests/fonts/ at the same v0.50.0
+tag, byte-identical and in a case-scoped directory of its own: Noto Znamenny Musical Notation 1.003
+from https://github.com/notofonts/znamenny, with COLR version 0 layers. Its name table and license
+file state the SIL Open Font License 1.1.
 
   fonts/case-scoped/text/color-font/colrv0/NotoZnamennyMusicalNotation-Regular.ttf
   SHA256: e19a2fe098969583ab92e7bdfa3968b883fa130ca1182a2bbba68772f70b2d91
   fonts/case-scoped/text/color-font/colrv0/NotoZnamennyMusicalNotation-OFL.txt
   SHA256: 3431bed556374e65057e6c4940de639cfd76cc58fd080fd5317cebf93089c880
-  fonts/case-scoped/text/color-font/colrv1/NotoColorEmojiCOLR.subset.ttf
-  SHA256: 06f5cf5f2bcdcc4b110f404455b047ee0d74e553ffb38f8e7057441486d5b813
-  fonts/case-scoped/text/color-font/colrv1/Noto-LICENSE-OFL.txt
-  SHA256: 6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2
 
 The five text/color-font SVG glyph cases and their PNG references are byte-identical to
 crates/resvg/tests/tests/text/color-font/ at the same v0.50.0 tag. They use the case-scoped

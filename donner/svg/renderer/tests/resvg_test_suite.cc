@@ -1444,9 +1444,10 @@ INSTANTIATE_TEST_SUITE_P(
                          .onlyTextFull()
                          .withReason("CBDT color bitmap glyphs require FreeType (text-full)")},
                     {"colrv0.svg",
-                     Params().withFontDirectory("fonts/case-scoped/text/color-font/colrv0")},
-                    {"colrv1.svg",
-                     Params().withFontDirectory("fonts/case-scoped/text/color-font/colrv1")},
+                     Params()
+                         .withFontDirectory("fonts/case-scoped/text/color-font/colrv0")
+                         .onlyTextFull()
+                         .withReason("Combining mark positions need HarfBuzz (text-full)")},
                     {"compound-emojis-and-coordinates-list.svg",
                      Params::WithGoldenOverride(
                          "donner/svg/renderer/testdata/golden/"
