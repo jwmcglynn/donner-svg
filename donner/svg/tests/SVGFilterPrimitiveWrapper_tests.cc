@@ -45,6 +45,7 @@
 #include "donner/svg/SVGFETurbulenceElement.h"
 #include "donner/svg/SVGFilterElement.h"
 #include "donner/svg/components/filter/FilterComponent.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg {
@@ -223,21 +224,33 @@ TEST(SVGFilterPrimitiveWrapperTests, In2ReflectsTheIn2Attribute) {
   ExpectIn2Reflects<SVGFEDisplacementMapElement>();
 }
 
+/// Opens a `SourceView` for a filter whose `<ElementT id="p">` has \p attributes.
+template <typename ElementT>
+source::SourceView OpenViewWith(std::string_view attributes) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string svg = "<svg xmlns='http://www.w3.org/2000/svg'><filter id='f'><" +
+                          std::string(ElementT::Tag) + " id='p' " + std::string(attributes) +
+                          "/></filter></svg>";
+  auto parsed = source::SourceView::Open(svg, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  return std::move(parsed.result());
+}
+
 /// The typed setters update the DOM and the source text, and later attribute edits keep them.
 TEST(SVGFilterPrimitiveWrapperTests, TypedValuesSurviveLaterAttributeEdits) {
-  SVGDocument document = DocumentWith<SVGFECompositeElement>("in='a'");
-  SVGFECompositeElement composite = ElementP<SVGFECompositeElement>(document);
+  source::SourceView view = OpenViewWith<SVGFECompositeElement>("in='a'");
+  SVGFECompositeElement composite = ElementP<SVGFECompositeElement>(view.document());
   composite.setIn1("b");
   composite.setIn2("c");
   composite.setCompositeOperator(CompositeOperator::Arithmetic);
   composite.setK1(0.5);
-  EXPECT_THAT(document.source(), testing::HasSubstr("in='b'"));
-  EXPECT_THAT(document.source(), testing::HasSubstr("in2=\"c\""));
-  EXPECT_THAT(document.source(), testing::HasSubstr("operator=\"arithmetic\""));
-  EXPECT_THAT(document.source(), testing::HasSubstr("k1=\"0.5\""));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("in='b'"));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("in2=\"c\""));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("operator=\"arithmetic\""));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("k1=\"0.5\""));
 
   composite.setAttribute("result", "out");
-  EXPECT_THAT(document.source(), testing::HasSubstr("result=\"out\""));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("result=\"out\""));
   EXPECT_THAT(composite.in1(), Optional(RcString("b")));
   EXPECT_THAT(composite.in2(), Optional(RcString("c")));
   EXPECT_THAT(composite.compositeOperator(), Eq(CompositeOperator::Arithmetic));
@@ -252,20 +265,20 @@ TEST(SVGFilterPrimitiveWrapperTests, TypedValuesSurviveLaterAttributeEdits) {
 /// After a typed setter added or removed `in` on the DOM only, attribute edits bring the DOM and
 /// the source text back in step.
 TEST(SVGFilterPrimitiveWrapperTests, AttributeEditsAfterTypedSettersUpdateTheSource) {
-  SVGDocument added = DocumentWith<SVGFEOffsetElement>("");
-  SVGFEOffsetElement offset = ElementP<SVGFEOffsetElement>(added);
+  source::SourceView added = OpenViewWith<SVGFEOffsetElement>("");
+  SVGFEOffsetElement offset = ElementP<SVGFEOffsetElement>(added.document());
   offset.setIn1("a");
   offset.setAttribute("in", "b");
   EXPECT_THAT(offset.in1(), Optional(RcString("b")));
-  EXPECT_THAT(added.source(), testing::HasSubstr("in=\"b\""));
+  EXPECT_THAT(added.sourceText(), testing::HasSubstr("in=\"b\""));
 
-  SVGDocument removed = DocumentWith<SVGFEOffsetElement>("in='authored'");
-  SVGFEOffsetElement authored = ElementP<SVGFEOffsetElement>(removed);
+  source::SourceView removed = OpenViewWith<SVGFEOffsetElement>("in='authored'");
+  SVGFEOffsetElement authored = ElementP<SVGFEOffsetElement>(removed.document());
   authored.setIn1(std::nullopt);
   authored.removeAttribute("in");
   EXPECT_THAT(authored.in1(), Eq(std::nullopt));
   EXPECT_THAT(authored.getAttribute("in"), Eq(std::nullopt));
-  EXPECT_THAT(removed.source(), testing::Not(testing::HasSubstr("authored")));
+  EXPECT_THAT(removed.sourceText(), testing::Not(testing::HasSubstr("authored")));
 }
 
 TEST(SVGFilterPrimitiveWrapperTests, TypedSettersUpdateAttributeSelectors) {

@@ -7,6 +7,7 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/XMLValueComponent.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -20,10 +21,9 @@ bool IsText(const Registry& registry, Entity entity) {
   return type != nullptr && type->type() == xml::XMLNodeType::Data;
 }
 
-/// Whether \p entity is a text node directly behind another one.
-bool ContinuesText(const Registry& registry, Entity entity) {
-  const Entity previous = registry.get<donner::components::TreeComponent>(entity).previousSibling();
-  return previous != entt::null && IsText(registry, entity) && IsText(registry, previous);
+bool HasNoValue(const Registry& registry, Entity entity) {
+  const auto* value = registry.try_get<xml::components::XMLValueComponent>(entity);
+  return value == nullptr || value->value.empty();
 }
 
 void CollectPositionedEntities(const Registry& registry, Entity entity, const std::string& position,
@@ -31,12 +31,15 @@ void CollectPositionedEntities(const Registry& registry, Entity entity, const st
   entities.push_back(PositionedEntity{.position = position, .entity = entity});
 
   int childIndex = 0;
+  bool isBehindText = false;
   for (Entity child = registry.get<donner::components::TreeComponent>(entity).firstChild();
        child != entt::null;
        child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
-    if (ContinuesText(registry, child)) {
+    const bool isText = IsText(registry, child);
+    if (isText && (isBehindText || HasNoValue(registry, child))) {
       continue;
     }
+    isBehindText = isText;
     std::ostringstream childPosition;
     childPosition << position << "/"
                   << registry.get<donner::components::TreeComponent>(child).tagName() << "["

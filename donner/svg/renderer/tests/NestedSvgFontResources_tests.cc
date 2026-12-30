@@ -20,6 +20,7 @@
 #include "donner/svg/resources/EmbeddedFontProvider.h"
 #include "donner/svg/resources/FontCatalog.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
@@ -113,9 +114,11 @@ void ExpectChildRefresh(std::string_view source, std::string_view selector, std:
   auto store = std::make_shared<CatalogEncodedFontStore>();
   FontCatalog catalog(store);
   ScopedDefaultProvider defaults(catalog);
-  auto parsed = ParseDocument(source);
-  ASSERT_EQ(parsed.has_value(), true);
-  auto& document = *parsed;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(source, warnings);
+  ASSERT_EQ(parsed.hasError(), false);
+  source::SourceView view = std::move(parsed.result());
+  SVGDocument& document = view.document();
   const auto host = *document.querySelector("#first");
   EXPECT_EQ(document.preflightFontResourcesForElement(host).status,
             FontResourcePreflight::Status::NeedsRender);
@@ -131,7 +134,7 @@ void ExpectChildRefresh(std::string_view source, std::string_view selector, std:
   auto& childManager = child->registry().ctx().get<FontManager>();
   EXPECT_EQ(childManager.compressedFontDecompressionAttempts(), 0u);
   EXPECT_THAT(document.registry().ctx().get<FontManager>().faceDependencies(), IsEmpty());
-  const auto sourceBefore = std::string(document.source());
+  const auto sourceBefore = std::string(view.sourceText());
   EXPECT_EQ(sourceBefore, source);
   const Entity unrelated = document.querySelector("#unrelated")->unsafeEntityHandle().entity();
   ASSERT_EQ(StageInter(*store, catalog), true);
@@ -150,7 +153,7 @@ void ExpectChildRefresh(std::string_view source, std::string_view selector, std:
   EXPECT_EQ(document.hasUnresolvedFontResources(), false);
   EXPECT_EQ(document.preflightFontResourcesForElement(host).status,
             FontResourcePreflight::Status::Ready);
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(view.sourceText(), sourceBefore);
 
   FontCatalog embedded;
   ScopedDefaultProvider nativeDefaults(embedded);

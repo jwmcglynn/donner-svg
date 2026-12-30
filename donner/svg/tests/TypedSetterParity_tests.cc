@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -24,6 +25,7 @@
 #include "donner/svg/parser/PointsListParser.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/DocumentParityCheck.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -44,24 +46,33 @@ RendererBitmap RenderDocument(SVGDocument& document) {
   return renderer.takeSnapshot();
 }
 
-void ExpectParity(SVGDocument& document, std::string_view label) {
+source::SourceView OpenOrFail(std::string_view source) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto result = source::SourceView::Open(source, sink);
+  EXPECT_FALSE(result.hasError()) << (result.hasError() ? result.error().reason.str() : "");
+  return std::move(result).result();
+}
+
+void ExpectParity(source::SourceView& view, std::string_view label) {
   DocumentParityOptions options;
   options.checkNodePositions = false;
   options.checkRevision = false;
-  const ParityReport report = CompareEditedDocumentToFreshParse(document, 0, options);
+  const ParityReport report =
+      CompareEditedDocumentToFreshParse(view.document(), 0, view.sourceText(), options);
   EXPECT_TRUE(report.ok()) << label << ":\n" << report;
 }
 
 TEST(TypedSetterParityTests, BasicShapeSettersMatchFreshParse) {
-  SVGDocument doc =
-      ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">)"
-                  R"(<rect id="r" x="1" y="2" width="10" height="20" rx="3" ry="4"/>)"
-                  R"(<circle id="c" cx="10" cy="20" r="5"/>)"
-                  R"(<ellipse id="e" cx="10" cy="20" rx="5" ry="7"/>)"
-                  R"(<line id="l" x1="1" y1="2" x2="3" y2="4"/>)"
-                  R"(<polygon id="pg" points="0,0 10,0 10,10"/>)"
-                  R"(<polyline id="pl" points="0,0 5,5 10,0"/>)"
-                  R"(</svg>)");
+  source::SourceView view =
+      OpenOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">)"
+                 R"(<rect id="r" x="1" y="2" width="10" height="20" rx="3" ry="4"/>)"
+                 R"(<circle id="c" cx="10" cy="20" r="5"/>)"
+                 R"(<ellipse id="e" cx="10" cy="20" rx="5" ry="7"/>)"
+                 R"(<line id="l" x1="1" y1="2" x2="3" y2="4"/>)"
+                 R"(<polygon id="pg" points="0,0 10,0 10,10"/>)"
+                 R"(<polyline id="pl" points="0,0 5,5 10,0"/>)"
+                 R"(</svg>)");
+  SVGDocument& doc = view.document();
 
   auto r = doc.querySelector("#r")->cast<SVGRectElement>();
   r.setX(Lengthd(5, Lengthd::Unit::Px));
@@ -70,47 +81,48 @@ TEST(TypedSetterParityTests, BasicShapeSettersMatchFreshParse) {
   r.setHeight(Lengthd(40, Lengthd::Unit::Px));
   r.setRx(Lengthd(2, Lengthd::Unit::Px));
   r.setRy(std::nullopt);
-  ExpectParity(doc, "rect");
+  ExpectParity(view, "rect");
 
   auto c = doc.querySelector("#c")->cast<SVGCircleElement>();
   c.setCx(Lengthd(15, Lengthd::Unit::Px));
   c.setCy(Lengthd(25, Lengthd::Unit::Px));
   c.setR(Lengthd(12, Lengthd::Unit::Px));
-  ExpectParity(doc, "circle");
+  ExpectParity(view, "circle");
 
   auto e = doc.querySelector("#e")->cast<SVGEllipseElement>();
   e.setCx(Lengthd(20, Lengthd::Unit::Px));
   e.setCy(Lengthd(30, Lengthd::Unit::Px));
   e.setRx(Lengthd(9, Lengthd::Unit::Px));
   e.setRy(std::nullopt);
-  ExpectParity(doc, "ellipse");
+  ExpectParity(view, "ellipse");
 
   auto l = doc.querySelector("#l")->cast<SVGLineElement>();
   l.setX1(Lengthd(10, Lengthd::Unit::Px));
   l.setY1(Lengthd(11, Lengthd::Unit::Px));
   l.setX2(Lengthd(50, Lengthd::Unit::Px));
   l.setY2(Lengthd(51, Lengthd::Unit::Px));
-  ExpectParity(doc, "line");
+  ExpectParity(view, "line");
 
   auto pg = doc.querySelector("#pg")->cast<SVGPolygonElement>();
   pg.setPoints({Vector2d(1, 2), Vector2d(30, 4), Vector2d(15, 40)});
-  ExpectParity(doc, "polygon");
+  ExpectParity(view, "polygon");
 
   auto pl = doc.querySelector("#pl")->cast<SVGPolylineElement>();
   pl.setPoints({Vector2d(2, 3), Vector2d(20, 25)});
-  ExpectParity(doc, "polyline");
+  ExpectParity(view, "polyline");
 }
 
 TEST(TypedSetterParityTests, PathSettersAndSplineRoundTrip) {
-  SVGDocument doc =
-      ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">)"
-                  R"(<path id="p" d="M 0 0 L 10 10" fill="black"/>)"
-                  R"(</svg>)");
+  source::SourceView view =
+      OpenOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">)"
+                 R"(<path id="p" d="M 0 0 L 10 10" fill="black"/>)"
+                 R"(</svg>)");
+  SVGDocument& doc = view.document();
 
   auto p = doc.querySelector("#p")->cast<SVGPathElement>();
   p.setD("M 5 5 L 25 25 L 5 45 Z");
   p.setPathLength(100.0);
-  ExpectParity(doc, "path setD+pathLength");
+  ExpectParity(view, "path setD+pathLength");
 
   const Path spline = PathBuilder()
                           .moveTo(Vector2d(10.1234567, 20.7654321))
@@ -120,10 +132,10 @@ TEST(TypedSetterParityTests, PathSettersAndSplineRoundTrip) {
                           .lineTo(Vector2d(70, 60))
                           .build();
   p.setSpline(spline);
-  ExpectParity(doc, "path setSpline multi-subpath");
+  ExpectParity(view, "path setSpline multi-subpath");
   EXPECT_EQ(p.d(), spline.toSVGPathData());
 
-  SVGDocument fresh = ParseOrFail(doc.source());
+  SVGDocument fresh = ParseOrFail(view.sourceText());
   Renderer docRenderer;
   docRenderer.draw(doc);
   Renderer freshRenderer;
@@ -144,10 +156,10 @@ TEST(TypedSetterParityTests, PathSettersAndSplineRoundTrip) {
   // Empty spline clears path data.
   p.setSpline(Path());
   EXPECT_EQ(p.d(), "");
-  ExpectParity(doc, "path empty setSpline");
+  ExpectParity(view, "path empty setSpline");
 
   p.setPathLength(std::nullopt);
-  ExpectParity(doc, "path clear pathLength");
+  ExpectParity(view, "path clear pathLength");
 }
 
 TEST(TypedSetterParityTests, PathSetSplineTenThousandPointsBenchmark) {
@@ -171,7 +183,7 @@ TEST(TypedSetterParityTests, PathSetSplineTenThousandPointsBenchmark) {
 }
 
 TEST(TypedSetterParityTests, ViewportPaintTextAndFilterSettersMatchFreshParse) {
-  SVGDocument doc = ParseOrFail(
+  source::SourceView view = OpenOrFail(
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">)"
       R"(<defs>)"
       R"(<linearGradient id="lg"><stop id="st" offset="0.1" stop-color="#ff0000" stop-opacity="0.5"/></linearGradient>)"
@@ -194,6 +206,7 @@ TEST(TypedSetterParityTests, ViewportPaintTextAndFilterSettersMatchFreshParse) {
       R"(<mpath id="mp" href="#tp_path"/>)"
       R"(<rect id="box" width="10" height="10"/>)"
       R"(</svg>)");
+  SVGDocument& doc = view.document();
 
   auto root = doc.svgElement();
   root.setViewBox(Box2d::FromXYWH(10, 20, 80, 60));
@@ -333,18 +346,18 @@ TEST(TypedSetterParityTests, ViewportPaintTextAndFilterSettersMatchFreshParse) {
   ASSERT_THAT(box.setSystemLanguage(std::vector<RcString>{"en", "fr"}), Succeeds());
   box.setId("box2");
 
-  ExpectParity(doc, "all element families");
+  ExpectParity(view, "all element families");
 
   // Verify clearing SVGAElement href clears xlink:href as well.
-  SVGDocument xlinkDoc = ParseOrFail(
+  source::SourceView xlinkView = OpenOrFail(
       R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">)"
       R"(<a id="a" xlink:href="#old"/>)"
       R"(</svg>)");
-  auto xlinkA = xlinkDoc.querySelector("#a")->cast<SVGAElement>();
+  auto xlinkA = xlinkView.document().querySelector("#a")->cast<SVGAElement>();
   xlinkA.setHref(std::nullopt);
   EXPECT_FALSE(xlinkA.hasAttribute(xml::XMLQualifiedNameRef("href")));
   EXPECT_FALSE(xlinkA.hasAttribute(xml::XMLQualifiedNameRef("xlink", "href")));
-  ExpectParity(xlinkDoc, "a clear xlink:href");
+  ExpectParity(xlinkView, "a clear xlink:href");
 }
 
 TEST(TypedSetterParityTests, Issue3679TextPathRefreshesAfterPathLengthSetter) {
@@ -354,15 +367,16 @@ TEST(TypedSetterParityTests, Issue3679TextPathRefreshesAfterPathLengthSetter) {
       R"(<text font-size="20" fill="black"><textPath href="#p" startOffset="50%">A</textPath></text>)"
       R"(</svg>)";
 
-  SVGDocument edited = ParseOrFail(kSvg);
+  source::SourceView editedView = OpenOrFail(kSvg);
+  SVGDocument& edited = editedView.document();
   Renderer renderer;
   renderer.draw(edited);
 
   auto p = edited.querySelector("#p")->cast<SVGPathElement>();
   p.setPathLength(200.0);
-  ExpectParity(edited, "issue 3679 pathLength");
+  ExpectParity(editedView, "issue 3679 pathLength");
 
-  SVGDocument fresh = ParseOrFail(edited.source());
+  SVGDocument fresh = ParseOrFail(editedView.sourceText());
   Renderer editedRenderer;
   editedRenderer.draw(edited);
   Renderer freshRenderer;
@@ -373,15 +387,15 @@ TEST(TypedSetterParityTests, Issue3679TextPathRefreshesAfterPathLengthSetter) {
 }
 
 TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
-  auto expectCleared = [](SVGDocument& doc, SVGElement& element, std::string_view label,
+  auto expectCleared = [](source::SourceView& view, SVGElement& element, std::string_view label,
                           bool hasHref) {
     EXPECT_FALSE(hasHref) << label;
     EXPECT_FALSE(element.hasAttribute(xml::XMLQualifiedNameRef("href"))) << label;
     EXPECT_FALSE(element.hasAttribute(xml::XMLQualifiedNameRef("xlink", "href"))) << label;
-    const std::string source(doc.source());
+    const std::string source(view.sourceText());
     EXPECT_EQ(source.find("xlink:href"), std::string::npos) << label << ": " << source;
     EXPECT_EQ(source.find(" href="), std::string::npos) << label << ": " << source;
-    ExpectParity(doc, label);
+    ExpectParity(view, label);
   };
 
   SVGDocument expectedRedDoc = ParseOrFail(
@@ -409,14 +423,15 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
           R"(<stop offset="0" stop-color="red"/></linearGradient><linearGradient id="g" )" +
           std::string(attrs) +
           R"svg(/></defs><rect width="20" height="20" fill="url(#g)"/></svg>)svg";
-      SVGDocument doc = ParseOrFail(svg);
+      source::SourceView view = OpenOrFail(svg);
+      SVGDocument& doc = view.document();
       editor::tests::CompareBitmapToBitmap(RenderDocument(doc), expectedRed,
                                            "set_href_nullopt_gradient_before_" + std::string(c.tag),
                                            editor::tests::PixelmatchIdentityParams());
 
       auto grad = doc.querySelector("#g")->cast<SVGGradientElement>();
       grad.setHref(std::nullopt);
-      expectCleared(doc, grad, "gradient", grad.href().has_value());
+      expectCleared(view, grad, "gradient", grad.href().has_value());
       editor::tests::CompareBitmapToBitmap(RenderDocument(doc), expectedEmptyGrad,
                                            "set_href_nullopt_gradient_after_" + std::string(c.tag),
                                            editor::tests::PixelmatchIdentityParams());
@@ -431,14 +446,15 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
           R"(<pattern id="p" )" +
           std::string(attrs) +
           R"svg(/></defs><rect width="20" height="20" fill="url(#p)"/></svg>)svg";
-      SVGDocument doc = ParseOrFail(svg);
+      source::SourceView view = OpenOrFail(svg);
+      SVGDocument& doc = view.document();
       editor::tests::CompareBitmapToBitmap(RenderDocument(doc), expectedRed,
                                            "set_href_nullopt_pattern_before_" + std::string(c.tag),
                                            editor::tests::PixelmatchIdentityParams());
 
       auto pat = doc.querySelector("#p")->cast<SVGPatternElement>();
       pat.setHref(std::nullopt);
-      expectCleared(doc, pat, "pattern", pat.href().has_value());
+      expectCleared(view, pat, "pattern", pat.href().has_value());
       editor::tests::CompareBitmapToBitmap(RenderDocument(doc), expectedEmptyPat,
                                            "set_href_nullopt_pattern_after_" + std::string(c.tag),
                                            editor::tests::PixelmatchIdentityParams());
@@ -452,11 +468,12 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
           R"(<feFlood flood-color="red"/></filter><filter id="f" )" +
           std::string(attrs) +
           R"svg(/></defs><rect width="20" height="20" fill="blue" filter="url(#f)"/></svg>)svg";
-      SVGDocument doc = ParseOrFail(svg);
+      source::SourceView view = OpenOrFail(svg);
+      SVGDocument& doc = view.document();
       auto fl = doc.querySelector("#f")->cast<SVGFilterElement>();
       ASSERT_EQ(fl.href(), "#tmpl") << attrs;
       fl.setHref(std::nullopt);
-      expectCleared(doc, fl, "filter", fl.href().has_value());
+      expectCleared(view, fl, "filter", fl.href().has_value());
     }
 
     // MPath: setHref(std::nullopt) removes only `href`, leaving `xlink:href` fallback active.
@@ -466,7 +483,8 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
           R"(<defs><path id="tmpl" d="M 0 0 L 10 10"/></defs>)"
           R"(<mpath id="mp" )" +
           std::string(attrs) + R"(/></svg>)";
-      SVGDocument doc = ParseOrFail(svg);
+      source::SourceView view = OpenOrFail(svg);
+      SVGDocument& doc = view.document();
       auto mp = doc.querySelector("#mp")->cast<SVGMPathElement>();
       ASSERT_EQ(mp.href(), "#tmpl") << attrs;
       mp.setHref(std::nullopt);
@@ -478,14 +496,14 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
       } else {
         EXPECT_THAT(mp.href(), testing::Eq(std::nullopt)) << attrs;
       }
-      ExpectParity(doc, "mpath");
+      ExpectParity(view, "mpath");
     }
   }
 }
 
 TEST(TypedSetterParityTests, SetHrefNulloptMatchesXLinkByNamespaceUri) {
-  auto verifyClearedCustomPrefix = [](SVGDocument& doc, SVGElement& element, std::string_view label,
-                                      bool hasHref) {
+  auto verifyClearedCustomPrefix = [](source::SourceView& view, SVGElement& element,
+                                      std::string_view label, bool hasHref) {
     EXPECT_FALSE(hasHref) << label;
     EXPECT_FALSE(element.hasAttribute(xml::XMLQualifiedNameRef("href"))) << label;
     EXPECT_FALSE(element.hasAttribute(xml::XMLQualifiedNameRef("xl", "href"))) << label;
@@ -493,7 +511,7 @@ TEST(TypedSetterParityTests, SetHrefNulloptMatchesXLinkByNamespaceUri) {
     EXPECT_EQ(element.getAttribute(xml::XMLQualifiedNameRef("xlink", "href")),
               std::optional<RcString>("#other"))
         << label;
-    ExpectParity(doc, label);
+    ExpectParity(view, label);
   };
 
   constexpr std::string_view kNsDecls =
@@ -502,67 +520,67 @@ TEST(TypedSetterParityTests, SetHrefNulloptMatchesXLinkByNamespaceUri) {
 
   // Linear gradient.
   {
-    SVGDocument doc = ParseOrFail(
+    source::SourceView view = OpenOrFail(
         "<svg " + std::string(kNsDecls) +
         R"(><defs><linearGradient id="tmpl"/><linearGradient id="g" href="#tmpl" xl:href="#tmpl" xlink:href="#other"/></defs></svg>)");
-    auto grad = doc.querySelector("#g")->cast<SVGGradientElement>();
+    auto grad = view.document().querySelector("#g")->cast<SVGGradientElement>();
     grad.setHref(std::nullopt);
-    verifyClearedCustomPrefix(doc, grad, "linearGradient-xl", grad.href().has_value());
+    verifyClearedCustomPrefix(view, grad, "linearGradient-xl", grad.href().has_value());
   }
 
   // Radial gradient.
   {
-    SVGDocument doc = ParseOrFail(
+    source::SourceView view = OpenOrFail(
         "<svg " + std::string(kNsDecls) +
         R"(><defs><radialGradient id="tmpl"/><radialGradient id="g" href="#tmpl" xl:href="#tmpl" xlink:href="#other"/></defs></svg>)");
-    auto grad = doc.querySelector("#g")->cast<SVGGradientElement>();
+    auto grad = view.document().querySelector("#g")->cast<SVGGradientElement>();
     grad.setHref(std::nullopt);
-    verifyClearedCustomPrefix(doc, grad, "radialGradient-xl", grad.href().has_value());
+    verifyClearedCustomPrefix(view, grad, "radialGradient-xl", grad.href().has_value());
   }
 
   // Pattern.
   {
-    SVGDocument doc = ParseOrFail(
+    source::SourceView view = OpenOrFail(
         "<svg " + std::string(kNsDecls) +
         R"(><defs><pattern id="tmpl"/><pattern id="p" href="#tmpl" xl:href="#tmpl" xlink:href="#other"/></defs></svg>)");
-    auto pat = doc.querySelector("#p")->cast<SVGPatternElement>();
+    auto pat = view.document().querySelector("#p")->cast<SVGPatternElement>();
     pat.setHref(std::nullopt);
-    verifyClearedCustomPrefix(doc, pat, "pattern-xl", pat.href().has_value());
+    verifyClearedCustomPrefix(view, pat, "pattern-xl", pat.href().has_value());
   }
 
   // Filter.
   {
-    SVGDocument doc = ParseOrFail(
+    source::SourceView view = OpenOrFail(
         "<svg " + std::string(kNsDecls) +
         R"(><defs><filter id="tmpl"/><filter id="f" href="#tmpl" xl:href="#tmpl" xlink:href="#other"/></defs></svg>)");
-    auto fl = doc.querySelector("#f")->cast<SVGFilterElement>();
+    auto fl = view.document().querySelector("#f")->cast<SVGFilterElement>();
     fl.setHref(std::nullopt);
-    verifyClearedCustomPrefix(doc, fl, "filter-xl", fl.href().has_value());
+    verifyClearedCustomPrefix(view, fl, "filter-xl", fl.href().has_value());
   }
 
   // Anchor element.
   {
-    SVGDocument doc =
-        ParseOrFail("<svg " + std::string(kNsDecls) +
-                    R"(><a id="a" href="#tmpl" xl:href="#tmpl" xlink:href="#other"/></svg>)");
-    auto anchor = doc.querySelector("#a")->cast<SVGAElement>();
+    source::SourceView view =
+        OpenOrFail("<svg " + std::string(kNsDecls) +
+                   R"(><a id="a" href="#tmpl" xl:href="#tmpl" xlink:href="#other"/></svg>)");
+    auto anchor = view.document().querySelector("#a")->cast<SVGAElement>();
     anchor.setHref(std::nullopt);
-    verifyClearedCustomPrefix(doc, anchor, "a-xl", anchor.href().has_value());
+    verifyClearedCustomPrefix(view, anchor, "a-xl", anchor.href().has_value());
   }
 
   // MPath removes only `href`, leaving custom-prefix XLink `xl:href` fallback active.
   {
-    SVGDocument doc = ParseOrFail(
+    source::SourceView view = OpenOrFail(
         "<svg " + std::string(kNsDecls) +
         R"(><defs><path id="tmpl" d="M 0 0 L 10 10"/></defs><mpath id="mp" href="#tmpl" xl:href="#tmpl" xlink:href="#other"/></svg>)");
-    auto mp = doc.querySelector("#mp")->cast<SVGMPathElement>();
+    auto mp = view.document().querySelector("#mp")->cast<SVGMPathElement>();
     ASSERT_EQ(mp.href(), "#tmpl");
     mp.setHref(std::nullopt);
     EXPECT_FALSE(mp.hasAttribute(xml::XMLQualifiedNameRef("href")));
     EXPECT_TRUE(mp.hasAttribute(xml::XMLQualifiedNameRef("xl", "href")));
     EXPECT_TRUE(mp.hasAttribute(xml::XMLQualifiedNameRef("xlink", "href")));
     EXPECT_EQ(mp.href(), "#tmpl");
-    ExpectParity(doc, "mpath-xl");
+    ExpectParity(view, "mpath-xl");
   }
 }
 
@@ -578,11 +596,12 @@ TEST(TypedSetterParityTests, RemoveHrefFallsBackToCustomXLinkPrefix) {
            pos = expanded.find(placeholder, pos)) {
         expanded.replace(pos, placeholder.size(), std::string(prefix) + ":");
       }
-      SVGDocument doc = ParseOrFail("<svg " + std::string(kNsDecls) + ">" + expanded + "</svg>");
-      auto element = doc.querySelector("#t").value();
+      source::SourceView view =
+          OpenOrFail("<svg " + std::string(kNsDecls) + ">" + expanded + "</svg>");
+      auto element = view.document().querySelector("#t").value();
       element.removeAttribute("href");
       EXPECT_EQ(getHref(element), "#two") << label << "-" << prefix;
-      ExpectParity(doc, std::string(label) + "-" + std::string(prefix));
+      ExpectParity(view, std::string(label) + "-" + std::string(prefix));
     }
   };
 
@@ -829,15 +848,16 @@ TEST(TypedSetterParityTests, AttributePayloadBudgetRejectsOversizedEditsBeforeMu
       "data:image/png;base64,"
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJg"
       "gg==";
-  SVGDocument doc = ParseOrFail(
-      std::string(R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">)") +
-      R"(<image id="im" width="10" height="10" href=")" + std::string(kRedPixelDataUrl) +
-      R"("/></svg>)");
+  source::SourceView view =
+      OpenOrFail(std::string(R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">)") +
+                 R"(<image id="im" width="10" height="10" href=")" + std::string(kRedPixelDataUrl) +
+                 R"("/></svg>)");
+  SVGDocument& doc = view.document();
 
   SVGDocument expectedRedDoc = ParseOrFail(
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff00007f"/></svg>)");
   auto image = doc.querySelector("#im")->cast<SVGImageElement>();
-  const RcString sourceBefore(doc.source());
+  const RcString sourceBefore(view.sourceText());
   const std::optional<RcString> attrBefore = image.getAttribute("href");
   const RcString hrefBefore = image.href();
   const RendererBitmap snapshotBefore = RenderDocument(doc);
@@ -851,7 +871,7 @@ TEST(TypedSetterParityTests, AttributePayloadBudgetRejectsOversizedEditsBeforeMu
   const Expected<void, DomError> err = image.setAttribute("href", oversizedDataUrl);
   ASSERT_THAT(err, testing::Not(Succeeds()));
   EXPECT_EQ(err.error().type, DomErrorType::OperationError);
-  EXPECT_EQ(doc.source(), sourceBefore);
+  EXPECT_EQ(view.sourceText(), sourceBefore);
   EXPECT_EQ(image.getAttribute("href"), attrBefore);
   EXPECT_EQ(image.href(), hrefBefore);
   editor::tests::CompareBitmapToBitmap(RenderDocument(doc), snapshotBefore,
@@ -859,7 +879,7 @@ TEST(TypedSetterParityTests, AttributePayloadBudgetRejectsOversizedEditsBeforeMu
                                        editor::tests::PixelmatchIdentityParams());
 
   image.setHref(std::string_view(oversizedDataUrl));
-  EXPECT_EQ(doc.source(), sourceBefore);
+  EXPECT_EQ(view.sourceText(), sourceBefore);
   EXPECT_EQ(image.getAttribute("href"), attrBefore);
   EXPECT_EQ(image.href(), hrefBefore);
   editor::tests::CompareBitmapToBitmap(RenderDocument(doc), snapshotBefore,
@@ -900,20 +920,21 @@ TEST(TypedSetterParityTests, AttributePayloadBudgetRejectsOversizedEditsBeforeMu
 }
 
 TEST(TypedSetterParityTests, ShrinkingAttributeWithinBudgetSucceeds) {
-  parser::SVGParser::Options options;
-  options.maximumParsedPayloadSize = 16384;
+  source::SourceView::Options viewOpts;
+  viewOpts.parseOptions.maximumParsedPayloadSize = 16384;
   ParseWarningSink sink = ParseWarningSink::Disabled();
   const std::string initial(200, 'a');
   const std::string shrunk(190, 'b');
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto opened = source::SourceView::Open(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect data-x=")" + initial + R"("/></svg>)", sink,
-      options);
-  ASSERT_FALSE(parsed.hasError()) << parsed.error();
-  SVGDocument doc = std::move(parsed.result());
+      viewOpts);
+  ASSERT_FALSE(opened.hasError()) << opened.error();
+  source::SourceView view = std::move(opened.result());
+  SVGDocument& doc = view.document();
   auto rect = doc.querySelector("rect").value();
   ASSERT_THAT(rect.setAttribute("data-x", shrunk), Succeeds());
   EXPECT_EQ(rect.getAttribute("data-x"), RcString(shrunk));
-  EXPECT_NE(doc.source().find(shrunk), std::string_view::npos);
+  EXPECT_NE(view.sourceText().find(shrunk), std::string_view::npos);
 }
 
 constexpr std::size_t kSmallPayloadLimit = 16 * 1024;
@@ -926,94 +947,122 @@ std::size_t ReservedAttributeBytes(const SVGDocument& document) {
       .attributeBytes;
 }
 
-/// Parse \p source with \ref kSmallPayloadLimit. Then edit the source so that the value of its
-/// `data-x="0"` takes that element over the limit. The edit changes the text and no typed value.
-SVGDocument ParseAndExceedPayloadLimit(std::string_view source) {
-  parser::SVGParser::Options options;
-  options.maximumParsedPayloadSize = kSmallPayloadLimit;
+/// Open \p source with \ref kSmallPayloadLimit.
+source::SourceView OpenWithSmallLimit(std::string_view source) {
+  source::SourceView::Options options;
+  options.parseOptions.maximumParsedPayloadSize = kSmallPayloadLimit;
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(source, sink, options);
-  EXPECT_FALSE(parsed.hasError()) << (parsed.hasError() ? parsed.error().reason.str() : "");
-  SVGDocument document = std::move(parsed).result();
+  auto opened = source::SourceView::Open(source, sink, options);
+  EXPECT_FALSE(opened.hasError()) << (opened.hasError() ? opened.error().reason.str() : "");
+  return std::move(opened).result();
+}
 
+TEST(TypedSetterParityTests, EditOfAnImageWithADataUrlKeepsItsTypedValues) {
+  // The URL fits as opaque data, but would be over the limit if each byte counted like other text.
+  const std::string href = "data:image/png;base64," + std::string(1000, 'A');
+  source::SourceView view = OpenWithSmallLimit(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><image width="10" height="10" href=")" + href +
+      R"("/></svg>)");
+  auto image = view.document().querySelector("image")->cast<SVGImageElement>();
+  ASSERT_THAT(image.width(), testing::Optional(testing::Eq(Lengthd(10))));
+
+  ASSERT_THAT(image.setAttribute("x", "1"), Succeeds());
+  EXPECT_THAT(image.x(), testing::Eq(Lengthd(1)));
+  EXPECT_THAT(image.width(), testing::Optional(testing::Eq(Lengthd(10))));
+  EXPECT_THAT(image.href(), testing::Eq(std::string_view(href)));
+  EXPECT_THAT(ReservedAttributeBytes(view.document()),
+              testing::Eq(ReservedAttributeBytes(ParseOrFail(view.sourceText()))));
+}
+
+/// Open \p source with \ref OpenWithSmallLimit. Then edit the source so that the value of its
+/// `data-x="0"` takes that element over the limit. The text keeps the value and the user is told.
+/// The element then has no typed values, like after opening that text.
+source::SourceView OpenAndExceedPayloadLimit(std::string_view source) {
+  source::SourceView view = OpenWithSmallLimit(source);
   constexpr std::string_view kAttribute = R"(data-x="0")";
-  const std::size_t valueOffset = document.source().find(kAttribute) + kAttribute.size() - 2;
-  const std::string longValue(300, 'x');
-  const xml::ApplySourceEditResult edit = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 1)},
-      .replacement = longValue,
-      .sourceVersion = document.sourceVersion(),
+  const std::size_t valueOffset = view.sourceText().find(kAttribute) + kAttribute.size() - 2;
+  const source::SourceEditResult edit = view.applyEdit(source::SourceEdit{
+      .start = valueOffset,
+      .end = valueOffset + 1,
+      .replacement = std::string(300, 'x'),
+      .expectedVersion = view.sourceVersion(),
   });
-  EXPECT_TRUE(edit.applied);
+  EXPECT_TRUE(edit.accepted);
   EXPECT_THAT(edit.diagnostic, testing::Ne(std::nullopt));
-  return document;
+  return view;
+}
+
+/// Expect that the document of \p view looks like after opening its text with the same limit.
+void ExpectRendersLikeItsSource(source::SourceView& view, std::string_view label) {
+  source::SourceView opened = OpenWithSmallLimit(view.sourceText());
+  editor::tests::CompareBitmapToBitmap(RenderDocument(view.document()),
+                                       RenderDocument(opened.document()), std::string(label),
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(TypedSetterParityTests, SetAttributeOnElementThatStaysOverPayloadLimitChangesNothing) {
-  SVGDocument document =
-      ParseAndExceedPayloadLimit(R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
-                                 R"(<rect width="10" height="8" fill="red" data-x="0"/></svg>)");
-  SVGDocument expected =
-      ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
-                  R"(<rect width="10" height="8" fill="red"/></svg>)");
+  source::SourceView view =
+      OpenAndExceedPayloadLimit(R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
+                                R"(<rect width="10" height="8" fill="red" data-x="0"/></svg>)");
+  SVGDocument& document = view.document();
   auto rect = document.querySelector("rect")->cast<SVGRectElement>();
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(view.sourceText());
+  const Lengthd widthBefore = rect.width();
+  const RendererBitmap snapshotBefore = RenderDocument(document);
 
   EXPECT_THAT(rect.setAttribute("width", "5"), IsDomError(DomErrorType::OperationError));
-  EXPECT_THAT(document.source(), testing::Eq(sourceBefore));
+  EXPECT_THAT(view.sourceText(), testing::Eq(sourceBefore));
   EXPECT_THAT(rect.getAttribute("width"), testing::Optional(testing::Eq("10")));
-  EXPECT_THAT(rect.width(), testing::Eq(Lengthd(10)));
-  editor::tests::CompareBitmapToBitmap(RenderDocument(document), RenderDocument(expected),
+  EXPECT_THAT(rect.width(), testing::Eq(widthBefore));
+  editor::tests::CompareBitmapToBitmap(RenderDocument(document), snapshotBefore,
                                        "set_attribute_stays_over_payload_limit",
                                        editor::tests::PixelmatchIdentityParams());
 
-  // INVARIANT: Edits work again as soon as the element fits, and the refused call leaves no charge.
+  // Edits work again as soon as the element fits, and the refused call leaves no charge.
   EXPECT_THAT(rect.setAttribute("data-x", "1"), Succeeds());
+  EXPECT_THAT(rect.width(), testing::Eq(Lengthd(10)));
   EXPECT_THAT(rect.setAttribute("width", "5"), Succeeds());
   EXPECT_THAT(rect.getAttribute("width"), testing::Optional(testing::Eq("5")));
   EXPECT_THAT(rect.width(), testing::Eq(Lengthd(5)));
   EXPECT_THAT(ReservedAttributeBytes(document),
-              testing::Eq(ReservedAttributeBytes(ParseOrFail(document.source()))));
-  ExpectParity(document, "set after the element fits");
+              testing::Eq(ReservedAttributeBytes(ParseOrFail(view.sourceText()))));
+  ExpectParity(view, "set after the element fits");
 }
 
 TEST(TypedSetterParityTests, RemoveAttributeOnElementOverPayloadLimitRemovesTypedValue) {
-  SVGDocument document =
-      ParseAndExceedPayloadLimit(R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
-                                 R"(<rect width="10" height="8" fill="red" data-x="0"/></svg>)");
-  SVGDocument expected =
-      ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
-                  R"(<rect width="10" height="8" data-x="0"/></svg>)");
+  source::SourceView view =
+      OpenAndExceedPayloadLimit(R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
+                                R"(<rect width="10" height="8" fill="red" data-x="0"/></svg>)");
+  SVGDocument& document = view.document();
   auto rect = document.querySelector("rect")->cast<SVGRectElement>();
 
   rect.removeAttribute("fill");
-  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("fill")));
+  EXPECT_THAT(view.sourceText(), testing::Not(testing::HasSubstr("fill")));
   EXPECT_THAT(rect.getAttribute("fill"), testing::Eq(std::nullopt));
-  editor::tests::CompareBitmapToBitmap(RenderDocument(document), RenderDocument(expected),
-                                       "remove_attribute_over_payload_limit",
-                                       editor::tests::PixelmatchIdentityParams());
+  ExpectRendersLikeItsSource(view, "remove_attribute_over_payload_limit");
 
   rect.removeAttribute("width");
   EXPECT_THAT(rect.getAttribute("width"), testing::Eq(std::nullopt));
   EXPECT_THAT(rect.width(), testing::Eq(SVGRectElement::Create(document).width()));
 
-  // INVARIANT: The element fits without its longest attribute, so its charge matches its text.
+  // The element fits without its longest attribute, so its charge matches its text.
   rect.removeAttribute("data-x");
   EXPECT_THAT(ReservedAttributeBytes(document),
-              testing::Eq(ReservedAttributeBytes(ParseOrFail(document.source()))));
-  ExpectParity(document, "remove from an element over the limit");
+              testing::Eq(ReservedAttributeBytes(ParseOrFail(view.sourceText()))));
+  ExpectParity(view, "remove from an element over the limit");
 }
 
 TEST(TypedSetterParityTests, RemoveStyleWithoutRoomForTheOtherPropertiesRemovesTypedValue) {
-  parser::SVGParser::Options options;
-  options.maximumParsedPayloadSize = 256 * 1024;
+  source::SourceView::Options options;
+  options.parseOptions.maximumParsedPayloadSize = 256 * 1024;
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
-      R"(<rect width="10" height="8" style="fill: blue"/></svg>)",
-      sink, options);
-  ASSERT_FALSE(parsed.hasError()) << parsed.error();
-  SVGDocument document = std::move(parsed).result();
+  auto opened =
+      source::SourceView::Open(R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
+                               R"(<rect width="10" height="8" style="fill: blue"/></svg>)",
+                               sink, options);
+  ASSERT_FALSE(opened.hasError()) << opened.error();
+  source::SourceView view = std::move(opened).result();
+  SVGDocument& document = view.document();
   SVGElement rect = document.querySelector("rect").value();
   std::string dashes = "1";
   for (int i = 1; i < 300; ++i) {
@@ -1024,7 +1073,7 @@ TEST(TypedSetterParityTests, RemoveStyleWithoutRoomForTheOtherPropertiesRemovesT
   using Budget = components::ParsedPayloadResourceBudget;
   const auto& budget = document.registry().ctx().get<Budget>();
   const std::size_t bytesLeft =
-      options.maximumParsedPayloadSize - budget.securityStats().retainedBytes;
+      options.parseOptions.maximumParsedPayloadSize - budget.securityStats().retainedBytes;
   const std::size_t valueLength =
       (bytesLeft - Budget::kBytesPerAttribute) / Budget::kAttributeBytesPerSourceByte -
       std::string_view("data-x").size();
@@ -1033,19 +1082,81 @@ TEST(TypedSetterParityTests, RemoveStyleWithoutRoomForTheOtherPropertiesRemovesT
 
   rect.removeAttribute("style");
   EXPECT_THAT(rect.getAttribute("style"), testing::Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("style")));
-  SVGDocument expected = ParseOrFail(document.source());
+  EXPECT_THAT(view.sourceText(), testing::Not(testing::HasSubstr("style")));
+  SVGDocument expected = ParseOrFail(view.sourceText());
   editor::tests::CompareBitmapToBitmap(RenderDocument(document), RenderDocument(expected),
                                        "remove_style_without_room_for_other_properties",
                                        editor::tests::PixelmatchIdentityParams());
 }
+
+/// The text of a style can grow into the bytes that its old value needed in parsed form.
+TEST(TypedSetterParityTests, LongerStyleFitsInTheBytesOfALargerParsedStyle) {
+  source::SourceView view = OpenWithSmallLimit(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                                               R"(<rect width="10" height="8"/></svg>)");
+  SVGDocument& document = view.document();
+  auto rect = document.querySelector("rect")->cast<SVGRectElement>();
+
+  std::string layers = "mask: 0";
+  while (rect.setAttribute("style", layers).has_value()) {
+    ASSERT_THAT(layers.size(), testing::Lt(kSmallPayloadLimit));
+    layers += ",0";
+  }
+  const std::size_t oldLength = rect.getAttribute("style").value().size();
+
+  using Budget = components::ParsedPayloadResourceBudget;
+  const auto& budget = document.registry().ctx().get<Budget>();
+  const std::size_t bytesLeft = kSmallPayloadLimit - budget.securityStats().retainedBytes;
+  const std::size_t styleBytes =
+      budget.reservedBytes(rect.entityHandle().entity(), Budget::Category::StylePayload);
+  const std::size_t addedLength =
+      (bytesLeft + styleBytes / 2) / Budget::kAttributeBytesPerSourceByte;
+  ASSERT_THAT(addedLength * Budget::kAttributeBytesPerSourceByte, testing::Gt(bytesLeft));
+  std::string longer = "fill: red;";
+  longer.resize(std::max(longer.size(), oldLength + addedLength), ' ');
+
+  ASSERT_THAT(rect.setAttribute("style", longer), Succeeds());
+  EXPECT_THAT(rect.width(), testing::Eq(Lengthd(10)));
+  EXPECT_THAT(ReservedAttributeBytes(document),
+              testing::Eq(ReservedAttributeBytes(ParseOrFail(view.sourceText()))));
+  ExpectParity(view, "longer style with a smaller parsed form");
+}
+
+TEST(TypedSetterParityTests, SetTransformOverPayloadLimitChangesNothing) {
+  source::SourceView view = OpenWithSmallLimit(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                                               R"(<rect width="10" height="8"/></svg>)");
+  SVGDocument& document = view.document();
+  auto rect = document.querySelector("rect")->cast<SVGRectElement>();
+
+  // Fill the limit, so that no other attribute fits.
+  using Budget = components::ParsedPayloadResourceBudget;
+  const auto& budget = document.registry().ctx().get<Budget>();
+  const std::size_t bytesLeft = kSmallPayloadLimit - budget.securityStats().retainedBytes;
+  const std::size_t valueLength =
+      (bytesLeft - Budget::kBytesPerAttribute) / Budget::kAttributeBytesPerSourceByte -
+      std::string_view("data-x").size();
+  ASSERT_THAT(rect.setAttribute("data-x", std::string(valueLength, 'x')), Succeeds());
+  const std::string sourceBefore(view.sourceText());
+
+  rect.setTransform(Transform2d::Translate(7.0, 9.0));
+  EXPECT_THAT(view.sourceText(), testing::Eq(sourceBefore));
+  EXPECT_THAT(rect.getAttribute("transform"), testing::Eq(std::nullopt));
+  EXPECT_THAT(rect.transform(), testing::Eq(Transform2d()));
+  EXPECT_THAT(rect.width(), testing::Eq(Lengthd(10)));
+}
+
+/// Where the element of a \ref StylePayloadLimitCase is.
+enum class StylePayloadElement {
+  DetachedWithSourceView,  ///< Not in the tree of a document with a source view.
+  Detached,                ///< Not in the tree of a document without a source view.
+  Attached,                ///< In the tree of a document without a source view.
+};
 
 struct StylePayloadLimitCase {
   std::string_view name;
   std::string_view attribute;
   std::string_view smallValue;
   std::string_view longValuePrefix;
-  bool parsedDocument;
+  StylePayloadElement element;
 };
 
 void PrintTo(const StylePayloadLimitCase& testCase, std::ostream* os) {
@@ -1054,14 +1165,10 @@ void PrintTo(const StylePayloadLimitCase& testCase, std::ostream* os) {
 
 class StylePayloadLimitTests : public testing::TestWithParam<StylePayloadLimitCase> {
 protected:
-  static SVGDocument MakeDocument() {
-    if (GetParam().parsedDocument) {
-      parser::SVGParser::Options options;
-      options.maximumParsedPayloadSize = kSmallPayloadLimit;
-      ParseWarningSink sink = ParseWarningSink::Disabled();
-      return parser::SVGParser::ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)", sink,
-                                         options)
-          .result();
+  SVGDocument makeDocument() {
+    if (GetParam().element == StylePayloadElement::DetachedWithSourceView) {
+      view_ = OpenWithSmallLimit(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
+      return view_->document();
     }
     SVGDocument document;
     Registry& registry = document.registry();
@@ -1076,24 +1183,35 @@ protected:
     const PropertyRegistry* style = element.specifiedStyle();
     return style != nullptr && style->maskImage.get() ? style->maskImage.get()->size() : 0;
   }
+
+private:
+  /// Keeps the source view of the document, if it has one.
+  std::optional<source::SourceView> view_;
 };
 
 INSTANTIATE_TEST_SUITE_P(
     ElementsOutsideTheSource, StylePayloadLimitTests,
-    testing::Values(
-        StylePayloadLimitCase{"DetachedStyle", "style", "mask: url(#m)", "mask: ", true},
-        StylePayloadLimitCase{"DetachedMask", "mask", "url(#m)", "", true},
-        StylePayloadLimitCase{"ProgrammaticStyle", "style", "mask: url(#m)", "mask: ", false},
-        StylePayloadLimitCase{"ProgrammaticMask", "mask", "url(#m)", "", false}),
+    testing::Values(StylePayloadLimitCase{"DetachedStyle", "style", "mask: url(#m)",
+                                          "mask: ", StylePayloadElement::DetachedWithSourceView},
+                    StylePayloadLimitCase{"DetachedMask", "mask", "url(#m)", "",
+                                          StylePayloadElement::DetachedWithSourceView},
+                    StylePayloadLimitCase{"DetachedStyleWithoutSourceView", "style",
+                                          "mask: url(#m)", "mask: ", StylePayloadElement::Detached},
+                    StylePayloadLimitCase{"DetachedMaskWithoutSourceView", "mask", "url(#m)", "",
+                                          StylePayloadElement::Detached},
+                    StylePayloadLimitCase{"ProgrammaticStyle", "style", "mask: url(#m)",
+                                          "mask: ", StylePayloadElement::Attached},
+                    StylePayloadLimitCase{"ProgrammaticMask", "mask", "url(#m)", "",
+                                          StylePayloadElement::Attached}),
     [](const testing::TestParamInfo<StylePayloadLimitCase>& info) {
       return std::string(info.param.name);
     });
 
 TEST_P(StylePayloadLimitTests, SetAttributeOverTheLimitChangesNothing) {
   const StylePayloadLimitCase& param = GetParam();
-  SVGDocument document = MakeDocument();
+  SVGDocument document = makeDocument();
   SVGRectElement rect = SVGRectElement::Create(document);
-  if (!param.parsedDocument) {
+  if (param.element == StylePayloadElement::Attached) {
     ASSERT_THAT(document.svgElement().appendChild(rect), Succeeds());
   }
   ASSERT_THAT(rect.setAttribute(param.attribute, param.smallValue), Succeeds());
@@ -1116,18 +1234,19 @@ TEST_P(StylePayloadLimitTests, SetAttributeOverTheLimitChangesNothing) {
 }
 
 TEST(TypedSetterParityTests, SetTransformListReturnsFalseOverBudgetAndKeepsOverride) {
-  parser::SVGParser::Options options;
-  options.maximumParsedPayloadSize = 16384;
+  source::SourceView::Options viewOpts;
+  viewOpts.parseOptions.maximumParsedPayloadSize = 16384;
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto opened = source::SourceView::Open(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="10" height="10"/></svg>)",
-      sink, options);
-  ASSERT_FALSE(parsed.hasError()) << parsed.error();
-  SVGDocument doc = std::move(parsed.result());
+      sink, viewOpts);
+  ASSERT_FALSE(opened.hasError()) << opened.error();
+  source::SourceView view = std::move(opened.result());
+  SVGDocument& doc = view.document();
   auto rect = doc.querySelector("#r")->cast<SVGGraphicsElement>();
   const Transform2d parentFromEntityAfterDrag = Transform2d::Translate(7.0, 9.0);
   rect.setTransform(parentFromEntityAfterDrag);
-  const std::string sourceBefore(doc.source());
+  const std::string sourceBefore(view.sourceText());
 
   std::vector<TransformFunction> huge;
   huge.reserve(400);
@@ -1135,27 +1254,28 @@ TEST(TypedSetterParityTests, SetTransformListReturnsFalseOverBudgetAndKeepsOverr
     huge.push_back(TransformFunction::Translate(Vector2d(i, i)));
   }
   EXPECT_FALSE(rect.setTransformList(huge));
-  EXPECT_EQ(doc.source(), sourceBefore);
+  EXPECT_EQ(view.sourceText(), sourceBefore);
   EXPECT_EQ(rect.transform(), parentFromEntityAfterDrag);
 }
 
 TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
-  parser::SVGParser::Options options;
-  options.maximumParsedPayloadSize = 16384;
+  source::SourceView::Options viewOpts;
+  viewOpts.parseOptions.maximumParsedPayloadSize = 16384;
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  auto parsed =
-      parser::SVGParser::ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">)"
-                                  R"(<rect id="r" width="8" height="8" style="fill: red"/>)"
-                                  R"(<rect id="plain" width="8" height="8" fill="red"/></svg>)",
-                                  sink, options);
-  ASSERT_FALSE(parsed.hasError()) << parsed.error();
-  SVGDocument doc = std::move(parsed.result());
+  auto opened =
+      source::SourceView::Open(R"(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">)"
+                               R"(<rect id="r" width="8" height="8" style="fill: red"/>)"
+                               R"(<rect id="plain" width="8" height="8" fill="red"/></svg>)",
+                               sink, viewOpts);
+  ASSERT_FALSE(opened.hasError()) << opened.error();
+  source::SourceView view = std::move(opened.result());
+  SVGDocument& doc = view.document();
   auto& ctx = doc.registry().ctx().get<components::SVGDocumentContext>();
 
   SVGDocument expectedRedDoc = ParseOrFail(
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>)");
   auto rect = doc.querySelector("#r").value();
-  const std::string sourceBefore(doc.source());
+  const std::string sourceBefore(view.sourceText());
   const std::optional<RcString> styleBefore = rect.getAttribute("style");
   const RendererBitmap snapshotBefore = RenderDocument(doc);
   editor::tests::CompareBitmapToBitmap(snapshotBefore, RenderDocument(expectedRedDoc),
@@ -1165,7 +1285,7 @@ TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
 
   const std::string huge = "fill: lime; --pad: " + std::string(4000, 'x');
   rect.updateStyle(huge);
-  EXPECT_EQ(doc.source(), sourceBefore);
+  EXPECT_EQ(view.sourceText(), sourceBefore);
   EXPECT_EQ(rect.getAttribute("style"), styleBefore);
   EXPECT_EQ(rect.entityHandle().get<components::StyleComponent>().properties().fill.get(),
             PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF)))));
@@ -1178,7 +1298,7 @@ TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
   auto plain = doc.querySelector("#plain").value();
   const std::uint64_t plainRevBefore = ctx.mutationRevision();
   plain.updateStyle(huge);
-  EXPECT_EQ(doc.source(), sourceBefore);
+  EXPECT_EQ(view.sourceText(), sourceBefore);
   EXPECT_THAT(plain.getAttribute("style"), testing::Eq(std::nullopt));
   EXPECT_EQ(plain.entityHandle().get<components::StyleComponent>().properties().fill.get(),
             PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF)))));
@@ -1190,7 +1310,7 @@ TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
   rect.updateStyle(
       std::string_view("fill: lime; --x: a\x01"
                        "b"));
-  EXPECT_EQ(doc.source(), sourceBefore);
+  EXPECT_EQ(view.sourceText(), sourceBefore);
   EXPECT_EQ(rect.getAttribute("style"), styleBefore);
   EXPECT_EQ(rect.entityHandle().get<components::StyleComponent>().properties().fill.get(),
             PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF)))));
@@ -1208,7 +1328,7 @@ TEST(TypedSetterParityTests, NumericSettersRejectNonFiniteValues) {
   };
   for (const double bad : kBadValues) {
     SCOPED_TRACE(bad);
-    SVGDocument doc = ParseOrFail(
+    source::SourceView view = OpenOrFail(
         R"(<svg xmlns="http://www.w3.org/2000/svg">)"
         R"(<rect id="r" x="1" y="2" width="10" height="20" rx="3" ry="4"/>)"
         R"(<circle id="c" cx="5" cy="6" r="7"/>)"
@@ -1229,7 +1349,8 @@ TEST(TypedSetterParityTests, NumericSettersRejectNonFiniteValues) {
         R"(<feSpotLight id="fspot" x="1" y="2" z="3" pointsAtX="4" pointsAtY="5" pointsAtZ="6" )"
         R"(specularExponent="7" limitingConeAngle="8"/>)"
         R"(</filter></svg>)");
-    const std::string before(doc.source());
+    SVGDocument& doc = view.document();
+    const std::string before(view.sourceText());
     const Lengthd badLen(bad, Lengthd::Unit::Px);
 
     auto rect = doc.querySelector("#r")->cast<SVGRectElement>();
@@ -1320,7 +1441,7 @@ TEST(TypedSetterParityTests, NumericSettersRejectNonFiniteValues) {
     fspot.setSpecularExponent(bad);
     fspot.setLimitingConeAngle(bad);
 
-    EXPECT_EQ(doc.source(), before);
+    EXPECT_EQ(view.sourceText(), before);
   }
 }
 

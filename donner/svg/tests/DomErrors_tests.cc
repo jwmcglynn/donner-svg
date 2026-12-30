@@ -38,6 +38,7 @@
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/components/ClassComponent.h"
+#include "donner/svg/source/SourceView.h"
 
 using testing::Eq;
 using testing::HasSubstr;
@@ -48,7 +49,10 @@ using testing::SizeIs;
 namespace donner::svg {
 namespace {
 
-enum class DocumentKind { Parsed, Built };
+enum class DocumentKind {
+  Parsed,  ///< Has an open source view.
+  Built,   ///< Was made without source.
+};
 
 std::ostream& operator<<(std::ostream& os, DocumentKind kind) {
   return os << (kind == DocumentKind::Parsed ? "Parsed" : "Built");
@@ -103,7 +107,21 @@ std::string Describe(const SVGElement& element) {
 
 /// The elements that the calls in the table use.
 struct Fixture {
-  explicit Fixture(DocumentKind kind) : document(MakeDocument(kind)) {}
+  explicit Fixture(DocumentKind kind)
+      : sourceView(
+            kind == DocumentKind::Parsed
+                ? std::optional<source::SourceView>(std::move(
+                      source::SourceView::Open(
+                          R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><path id="p" font-size="0"/><text id="t">ABC</text><animate id="s" begin="indefinite"/></g></svg>)",
+                          []() -> ParseWarningSink& {
+                            static ParseWarningSink sink = ParseWarningSink::Disabled();
+                            return sink;
+                          }())
+                          .result()))
+                : std::nullopt),
+        document(sourceView ? sourceView->document() : MakeDocument(DocumentKind::Built)) {}
+
+  std::string_view sourceText() const { return sourceView ? sourceView->sourceText() : ""; }
 
   SVGElement group() { return document.querySelector("#g").value(); }
   SVGPathElement emptyPath() { return document.querySelector("#p")->cast<SVGPathElement>(); }
@@ -117,6 +135,7 @@ struct Fixture {
     return path;
   }
 
+  std::optional<source::SourceView> sourceView;
   SVGDocument document;
 };
 
@@ -383,7 +402,7 @@ TEST_P(DomErrorsTest, ReportsTheExceptionAndChangesNothing) {
   const auto& [kind, call] = GetParam();
   Fixture fixture(kind);
   const std::string treeBefore = Describe(fixture.document.svgElement());
-  const std::string sourceBefore(fixture.document.source());
+  const std::string sourceBefore(fixture.sourceText());
   ASSERT_THAT(treeBefore, HasSubstr("id=t"));
 
   const std::optional<DomError> error = call.call(fixture);
@@ -391,7 +410,7 @@ TEST_P(DomErrorsTest, ReportsTheExceptionAndChangesNothing) {
   ASSERT_THAT(error, Optional(testing::Field("type", &DomError::type, Eq(call.type))));
   EXPECT_THAT(std::string_view(error->message), testing::Not(IsEmpty()));
   EXPECT_THAT(Describe(fixture.document.svgElement()), Eq(treeBefore));
-  EXPECT_THAT(std::string(fixture.document.source()), Eq(sourceBefore));
+  EXPECT_THAT(std::string(fixture.sourceText()), Eq(sourceBefore));
 }
 
 INSTANTIATE_TEST_SUITE_P(AllMethods, DomErrorsTest,
@@ -414,8 +433,9 @@ TEST(DomErrors, EveryMethodThatReturnsADomErrorIsInTheTable) {
   for (const auto& entry : std::filesystem::directory_iterator(directory)) {
     const std::string name = entry.path().filename().string();
     // The function in DomEvent.h is private, and both dispatchEvent methods return its result.
-    const bool internal =
-        name == "SVGQuerySelector.h" || name == "FilterAttributes.h" || name == "DomEvent.h";
+    const bool internal = name == "SVGQuerySelector.h" || name == "FilterAttributes.h" ||
+                          name == "InsertedSvgNames.h" || name == "ElementText.h" ||
+                          name == "DomEvent.h";
     if (entry.path().extension() != ".h" || internal) {
       continue;
     }
@@ -530,7 +550,7 @@ TEST_P(DomErrorsKindTest, SetAttributeRefusesNamesThatXmlCannotHold) {
   Fixture fixture(GetParam());
   SVGElement group = fixture.group();
   const std::string treeBefore = Describe(fixture.document.svgElement());
-  const std::string sourceBefore(fixture.document.source());
+  const std::string sourceBefore(fixture.sourceText());
 
   // The last two contain invalid UTF-8 and U+FFFF.
   for (const char* name :
@@ -544,7 +564,7 @@ TEST_P(DomErrorsKindTest, SetAttributeRefusesNamesThatXmlCannotHold) {
   EXPECT_THAT(group.setAttribute(std::string_view("a\0b", 3), "v"),
               IsDomError(DomErrorType::InvalidCharacterError));
   EXPECT_THAT(Describe(fixture.document.svgElement()), Eq(treeBefore));
-  EXPECT_THAT(std::string(fixture.document.source()), Eq(sourceBefore));
+  EXPECT_THAT(std::string(fixture.sourceText()), Eq(sourceBefore));
 }
 
 TEST_P(DomErrorsKindTest, SetAttributeAcceptsXmlNames) {
@@ -579,7 +599,7 @@ TEST(DomErrors, SetAttributeReportsAValueThatTheSourceCannotHold) {
   SVGElement group = fixture.group();
   ASSERT_THAT(group.setAttribute("title", "old"), Succeeds());
   const std::string treeBefore = Describe(fixture.document.svgElement());
-  const std::string sourceBefore(fixture.document.source());
+  const std::string sourceBefore(fixture.sourceText());
 
   for (const std::string_view value : kValuesOutsideXml) {
     SCOPED_TRACE(testing::PrintToString(value));
@@ -594,7 +614,7 @@ TEST(DomErrors, SetAttributeReportsAValueThatTheSourceCannotHold) {
                 IsDomError(DomErrorType::OperationError));
   }
   EXPECT_THAT(Describe(fixture.document.svgElement()), Eq(treeBefore));
-  EXPECT_THAT(std::string(fixture.document.source()), Eq(sourceBefore));
+  EXPECT_THAT(std::string(fixture.sourceText()), Eq(sourceBefore));
 }
 
 TEST(DomErrors, SetAttributeReportsARefusedValueThatTheTreeAlreadyHas) {
@@ -628,21 +648,18 @@ TEST(DomErrors, SetAttributeStoresAnyValueInADocumentWithoutSource) {
   }
 }
 
-// An element that was inserted through the XML API is in the tree, but not in the source.
+// A detached element (not attached to the document tree) is outside the source.
 TEST(DomErrors, ElementOutsideTheSourceStoresAnyValue) {
   Fixture fixture(DocumentKind::Parsed);
-  xml::XMLDocument xmlDocument = fixture.document.xmlDocument();
-  xml::XMLNode node = xml::XMLNode::CreateElementNode(xmlDocument, "g");
-  node.setAttribute("id", "added");
-  xml::XMLNode::TryCast(fixture.group().entityHandle())->appendChild(node);
-  SVGElement added = fixture.document.querySelector("#added").value();
-  const std::string sourceBefore(fixture.document.source());
+  SVGGElement added = SVGGElement::Create(fixture.document);
+  added.setId("added");
+  const std::string sourceBefore(fixture.sourceText());
 
   EXPECT_THAT(added.setAttribute("title", "a\x01"), Succeeds());
   EXPECT_THAT(added.getAttribute("title"), Optional(Eq("a\x01")));
   EXPECT_THAT(added.addClass("b\x01"), Succeeds());
   EXPECT_THAT(added.getAttribute("class"), Optional(Eq("b\x01")));
-  EXPECT_THAT(std::string(fixture.document.source()), Eq(sourceBefore));
+  EXPECT_THAT(std::string(fixture.sourceText()), Eq(sourceBefore));
 }
 
 TEST(DomErrors, RemoveClassReportsRemainingNamesThatTheSourceCannotHold) {
@@ -661,7 +678,7 @@ TEST(DomErrors, ClassMethodsReportANameThatTheSourceCannotHold) {
   Fixture fixture(DocumentKind::Parsed);
   SVGElement group = fixture.group();
   ASSERT_THAT(group.addClass("a"), Succeeds());
-  const std::string sourceBefore(fixture.document.source());
+  const std::string sourceBefore(fixture.sourceText());
 
   EXPECT_THAT(group.addClass("b\x01"), IsDomError(DomErrorType::OperationError));
   EXPECT_THAT(group.toggleClass("b\x01"), IsDomError(DomErrorType::OperationError));
@@ -670,7 +687,7 @@ TEST(DomErrors, ClassMethodsReportANameThatTheSourceCannotHold) {
   EXPECT_THAT(group.toggleClass("b\x01", false), HoldsValue(false));
 
   EXPECT_THAT(group.getAttribute("class"), Optional(Eq("a")));
-  EXPECT_THAT(std::string(fixture.document.source()), Eq(sourceBefore));
+  EXPECT_THAT(std::string(fixture.sourceText()), Eq(sourceBefore));
 }
 
 TEST_P(DomErrorsKindTest, SelectSubStringChecksTheRange) {

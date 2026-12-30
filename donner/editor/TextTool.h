@@ -31,6 +31,7 @@
 #include "donner/editor/PresentationPose.h"
 #include "donner/editor/SelectionTransformHandles.h"
 #include "donner/editor/Tool.h"
+#include "donner/editor/UndoStepRecorder.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGTextElement.h"
 
@@ -265,6 +266,8 @@ public:
 
 private:
   std::optional<svg::DocumentWriteAccess> tryEditingAccess(EditorApp& editor) const;
+  /// Record what the session changed as one undo step, or remove its element if it has no text.
+  void finishSession(EditorApp& editor);
   enum class State {
     Idle,         //!< No session.
     DraggingBox,  //!< Mouse held, dragging out a text box.
@@ -349,6 +352,10 @@ private:
   /// Map the caret index into (displayLine, column) against `lines`.
   [[nodiscard]] std::pair<std::size_t, std::size_t> caretLineColumn(
       const std::vector<std::u32string>& lines) const;
+  /// Apply the edits of others that wait for the document, before the session queues its own. An
+  /// undo step ends where the next one starts, so commands of the session that are queued behind
+  /// such an edit would belong to its step.
+  static void applyWaitingEdits(EditorApp& editor);
   /// Record the pre-session source baseline for the single session undo.
   void beginSessionUndo(EditorApp& editor);
   /// Restart the caret blink phase (caret becomes visible immediately).
@@ -423,8 +430,8 @@ private:
   double fontSize_ = kDefaultFontSize;
   /// Cached per-code-point widths from the last sync, for wrapping.
   std::vector<double> cachedCharWidths_;
-  /// Pre-session source for the single finalize undo entry.
-  std::optional<std::string> sessionBeforeSource_;
+  /// Where the undo step of the session starts.
+  std::optional<UndoStart> sessionStart_;
   /// Selection to restore when an empty session is discarded.
   std::vector<svg::SVGElement> previousSelection_;
   /// Start of the current caret blink phase; reset on every caret-affecting

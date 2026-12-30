@@ -135,8 +135,8 @@ An application-level paint action shared with the current color popup updates th
 slot and selected elements' corresponding CSS style property. A selected-element change records one
 source-based undo entry before the queued DOM mutations flush, including multi-selection; the
 active authoring default alone stays outside document undo. This requires explicit undo handling:
-the current color-popup mutation path queues style writes but does not itself call
-`recordDocumentSourceUndoOnNextFlush`.
+queued style writes do not record an undo step themselves. The action takes
+`EditorApp::startUndoStep()` before its first write and passes it to `EditorApp::recordUndoStep()`.
 
 ### Pixel source and freshness
 

@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -22,6 +23,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/css/FontFace.h"
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
@@ -30,10 +32,13 @@
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
+#include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
@@ -2460,6 +2465,14 @@ TEST(SVGTextElementPublicApiTests,
     return instantiateSubtree(source, parser::SVGParser::Options(), Vector2i(180, 60));
   };
 
+  // Only a source view keeps comments.
+  const auto openFullSize = [](std::string_view source) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    source::SourceView view = source::SourceView::Open(source, warnings).result();
+    view.document().setCanvasSize(180, 60);
+    return view;
+  };
+
   // 1. Insert <tspan>X</tspan> between Data("A") and CData("B"), then remove it.
   {
     SVGDocument doc =
@@ -2496,10 +2509,11 @@ TEST(SVGTextElementPublicApiTests,
 
   // 2. Replace a comment between Data("A") and CData("B") with <tspan>X</tspan>.
   {
-    SVGDocument doc = parseFullSize(
+    source::SourceView view = openFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<defs><tspan id="x">X</tspan></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<!--c--><![CDATA[B]]></text></svg>)");
+    SVGDocument& doc = view.document();
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto textNode = xml::XMLNode::TryCast(text.entityHandle());
     ASSERT_THAT(textNode, Ne(std::nullopt));
@@ -2521,16 +2535,17 @@ TEST(SVGTextElementPublicApiTests,
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<defs></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
-    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
               RendererTestUtils::renderToAsciiImage(std::move(freshAxb)).generated);
   }
 
   // 3. Insert <tspan>X</tspan> before a trailing comment after Data("A").
   {
-    SVGDocument doc =
-        parseFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
-                      R"(<defs><tspan id="x">X</tspan></defs>)"
-                      R"(<text id="t" x="4" y="24" font-size="16">A<!--c--></text></svg>)");
+    source::SourceView view =
+        openFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+                     R"(<defs><tspan id="x">X</tspan></defs>)"
+                     R"(<text id="t" x="4" y="24" font-size="16">A<!--c--></text></svg>)");
+    SVGDocument& doc = view.document();
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto textNode = xml::XMLNode::TryCast(text.entityHandle());
     ASSERT_THAT(textNode, Ne(std::nullopt));
@@ -2546,7 +2561,7 @@ TEST(SVGTextElementPublicApiTests,
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<defs></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan></text></svg>)");
-    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
               RendererTestUtils::renderToAsciiImage(std::move(freshAx)).generated);
   }
 
@@ -2673,28 +2688,31 @@ TEST(SVGTextElementPublicApiTests,
       const std::size_t insertAt = kLimitedSource.find("<tspan");
       ASSERT_NE(insertAt, std::string_view::npos);
       ParseWarningSink sink = ParseWarningSink::Disabled();
-      parser::SVGParser::Options opts;
-      opts.maximumInputSize = 512;
-      auto limited = parser::SVGParser::ParseSVG(kLimitedSource, sink, opts);
+      source::SourceView::Options viewOpts;
+      viewOpts.maximumSourceSize = 512;
+      viewOpts.parseOptions.maximumInputSize = 512;
+      auto limited = source::SourceView::Open(kLimitedSource, sink, viewOpts);
       ASSERT_FALSE(limited.hasError());
-      SVGDocument limitedDoc = std::move(limited.result());
+      source::SourceView limitedView = std::move(limited.result());
+      SVGDocument& limitedDoc = limitedView.document();
       limitedDoc.setCanvasSize(180, 60);
       const std::string huge(600, 'z');
-      const xml::ApplySourceEditResult overLimit =
-          limitedDoc.xmlDocument().applySourceEdit(xml::XMLEditIntent{
-              .range = SourceRange{FileOffset::Offset(insertAt), FileOffset::Offset(insertAt)},
-              .replacement = huge});
-      EXPECT_FALSE(overLimit.applied);
+      const source::SourceEditResult overLimit = limitedView.applyEdit(source::SourceEdit{
+          .start = insertAt,
+          .end = insertAt,
+          .replacement = huge,
+      });
+      EXPECT_FALSE(overLimit.accepted);
       EXPECT_TRUE(overLimit.limitExceeded);
 
       auto freshAxbLimited = parser::SVGParser::ParseSVG(
           R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
           R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)",
-          sink, opts);
+          sink, viewOpts.parseOptions);
       ASSERT_FALSE(freshAxbLimited.hasError());
       SVGDocument freshAxbLimitedDoc = std::move(freshAxbLimited.result());
       freshAxbLimitedDoc.setCanvasSize(180, 60);
-      EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(limitedDoc)).generated,
+      EXPECT_EQ(RendererTestUtils::renderToAsciiImage(SVGDocument(limitedDoc)).generated,
                 RendererTestUtils::renderToAsciiImage(std::move(freshAxbLimitedDoc)).generated);
     }
 
@@ -2722,6 +2740,355 @@ TEST(SVGTextElementPublicApiTests,
     EXPECT_EQ(text.textContent().str().substr(longPrefix.size(), 4), "zzzz");
   }
 }
+
+namespace {
+
+/// The bytes that the texts of \p document reserve.
+std::size_t BytesOfTexts(SVGDocument& document) {
+  return document.registry()
+      .ctx()
+      .get<components::ParsedPayloadResourceBudget>()
+      .securityStats()
+      .projectedTextBytes;
+}
+
+RcString TextInUse(const SVGElement& element) {
+  return element.entityHandle().get<components::TextComponent>().text;
+}
+
+SVGTSpanElement NewSpan(SVGDocument& document) {
+  SVGTSpanElement span = SVGTSpanElement::Create(document);
+  EXPECT_THAT(span.setTextContent("b"), Succeeds());
+  return span;
+}
+
+std::string TextWithSpans(std::string_view text, int spans) {
+  std::string result = "<text id=\"t\">" + std::string(text);
+  for (int i = 0; i < spans; ++i) {
+    result += "<tspan>b</tspan>";
+  }
+  return result + "</text>";
+}
+
+}  // namespace
+
+/// Without a source view too, a text with too many parts has no text of its own, and gets it back
+/// with fewer parts.
+TEST(SVGTextElementBudgetTests, ChildrenCountAgainstTheLimit) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document = instantiateSubtree(TextWithSpans("word", 2), options);
+  SVGElement text = document.querySelector("#t").value();
+  const auto expectSameAsParsed = [&](int spans) {
+    SCOPED_TRACE(testing::Message() << spans << " children");
+    SVGDocument parsed = instantiateSubtree(TextWithSpans("word", spans), options);
+    EXPECT_THAT(BytesOfTexts(document), Eq(BytesOfTexts(parsed)));
+    EXPECT_THAT(TextInUse(text), Eq(TextInUse(parsed.querySelector("#t").value())));
+  };
+  for (int spans = 3; spans <= 6; ++spans) {
+    EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+    expectSameAsParsed(spans);
+  }
+  for (int spans = 5; spans >= 1; --spans) {
+    text.lastChild()->remove();
+    expectSameAsParsed(spans);
+  }
+}
+
+namespace {
+
+/// The direct text of \p element before, between and after its child elements.
+std::vector<std::string> DirectTextPieces(const SVGElement& element) {
+  const auto& text = element.entityHandle().get<components::TextComponent>();
+  std::vector<std::string> pieces;
+  std::size_t begin = 0;
+  components::ForAllChildrenSplittingText(element.entityHandle(), [&](EntityHandle child) {
+    const std::size_t end = components::FirstChunkAfterChild(text, child, begin);
+    pieces.emplace_back(components::JoinTextChunks(text, begin, end).str());
+    begin = end;
+  });
+  pieces.emplace_back(components::JoinTextChunks(text, begin, text.textChunks.size()).str());
+  return pieces;
+}
+
+/// The bytes that the text of \p element reserves, without those of its children.
+std::size_t BytesOfText(const SVGElement& element) {
+  return element.entityHandle()
+      .registry()
+      ->ctx()
+      .get<components::ParsedPayloadResourceBudget>()
+      .reservedBytes(element.entityHandle().entity(),
+                     components::ParsedPayloadResourceBudget::Category::ProjectedText);
+}
+
+/// Compare the text of \p element with that of a parsed `<text>` with \p content.
+void ExpectSameTextAsParsed(const SVGElement& element, std::string_view content,
+                            const parser::SVGParser::Options& options) {
+  SCOPED_TRACE(content);
+  SVGDocument parsed = instantiateSubtree(
+      "<text id=\"t\" xmlns:x=\"urn:x\">" + std::string(content) + "</text>", options);
+  const SVGElement parsedText = parsed.querySelector("#t").value();
+  EXPECT_THAT(TextInUse(element), Eq(TextInUse(parsedText)));
+  EXPECT_THAT(DirectTextPieces(element), Eq(DirectTextPieces(parsedText)));
+  EXPECT_THAT(BytesOfText(element), Eq(BytesOfText(parsedText)));
+}
+
+}  // namespace
+
+/// Texts, moved children and replaced children also count, and each text keeps its place.
+TEST(SVGTextElementBudgetTests, EveryKindOfChangeCountsAgainstTheLimit) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document =
+      instantiateSubtree(R"(<text id="t" xmlns:x="urn:x"><a/><tspan id="b">b</tspan>)"
+                         R"(<a id="c"/><a id="d"/><a id="e"/></text>)"
+                         R"(<text id="o"/>)",
+                         options);
+  xml::XMLDocument tree = document.xmlDocument();
+  const auto node = [&](std::string_view selector) {
+    return xml::XMLNode::TryCast(document.querySelector(selector)->entityHandle()).value();
+  };
+  const auto expectSameAsParsed = [&](std::string_view content) {
+    ExpectSameTextAsParsed(document.querySelector("#t").value(), content, options);
+  };
+
+  EXPECT_THAT(
+      node("#t").replaceChild(xml::XMLNode::CreateElementNode(tree, "tspan"), node("#t > a")),
+      Succeeds());
+  expectSameAsParsed("<tspan/><tspan>b</tspan><a/><a/><a/>");
+  EXPECT_THAT(node("#t").insertBefore(xml::XMLNode::CreateDataNode(tree, "x"), node("#c")),
+              Succeeds());
+  expectSameAsParsed("<tspan/><tspan>b</tspan>x<a/><a/><a/>");
+  EXPECT_THAT(node("#t").replaceChild(node("#e"), node("#d")), Succeeds());
+  expectSameAsParsed("<tspan/><tspan>b</tspan>x<a/><a/>");
+  EXPECT_THAT(node("#t").replaceChild(node("#e"), node("#c")), Succeeds());
+  expectSameAsParsed("<tspan/><tspan>b</tspan>x<a/>");
+  EXPECT_THAT(TextInUse(document.querySelector("#t").value()), Eq("x"));
+  EXPECT_THAT(node("#o").appendChild(node("#b")), Succeeds());
+  expectSameAsParsed("<tspan/>x<a/>");
+  EXPECT_THAT(node("#t").appendChild(node("#b")), Succeeds());
+  expectSameAsParsed("<tspan/>x<a/><tspan>b</tspan>");
+  EXPECT_THAT(node("#t").appendChild(xml::XMLNode::CreateDataNode(tree, "y")), Succeeds());
+  expectSameAsParsed("<tspan/>x<a/><tspan>b</tspan>y");
+  EXPECT_THAT(node("#o").appendChild(node("#e")), Succeeds());
+  expectSameAsParsed("<tspan/>x<tspan>b</tspan>y");
+
+  EXPECT_THAT(node("#t").appendChild(xml::XMLNode::CreateCommentNode(tree, "c")), Succeeds());
+  expectSameAsParsed("<tspan/>x<tspan>b</tspan>y<!--c-->");
+  EXPECT_THAT(node("#t").appendChild(xml::XMLNode::CreateProcessingInstructionNode(tree, "p", "d")),
+              Succeeds());
+  expectSameAsParsed("<tspan/>x<tspan>b</tspan>y<!--c--><?p d?>");
+  EXPECT_THAT(TextInUse(document.querySelector("#t").value()), Eq("xy"));
+  EXPECT_THAT(node("#t").appendChild(
+                  xml::XMLNode::CreateElementNode(tree, xml::XMLQualifiedNameRef("x", "foreign"))),
+              Succeeds());
+  expectSameAsParsed("<tspan/>x<tspan>b</tspan>y<!--c--><?p d?><x:foreign/>");
+  EXPECT_THAT(TextInUse(document.querySelector("#t").value()), Eq(""));
+}
+
+/// Text added to a new element also counts, both when it is the part too many and later.
+TEST(SVGTextElementBudgetTests, AddedTextOfANewElementCountsAgainstTheLimit) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document = instantiateSubtree("<g/>", options);
+  SVGTextElement text = SVGTextElement::Create(document);
+  const auto expectSameAsParsed = [&](std::string_view content) {
+    ExpectSameTextAsParsed(text, content, options);
+  };
+
+  text.appendText("a");
+  EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+  text.appendText("b");
+  EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+  expectSameAsParsed("a<tspan>b</tspan>b<tspan>b</tspan>");
+  text.appendText("c");
+  expectSameAsParsed("a<tspan>b</tspan>b<tspan>b</tspan>c");
+  EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+  text.appendText("d");
+  expectSameAsParsed("a<tspan>b</tspan>b<tspan>b</tspan>c<tspan>b</tspan>d");
+  EXPECT_THAT(TextInUse(text), Eq(""));
+
+  text.firstChild()->remove();
+  text.firstChild()->remove();
+  text.firstChild()->remove();
+  EXPECT_THAT(TextInUse(text), Eq("abcd"));
+}
+
+/// A text that moved away through its node does not count for the element that it left.
+TEST(SVGTextElementBudgetTests, MovedTextOfANewElementDoesNotCountAgainstTheLimit) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document = instantiateSubtree(R"(<g/><text><tspan id="s"/></text>)", options);
+  SVGTextElement text = SVGTextElement::Create(document);
+  text.appendText("a");
+  EXPECT_THAT(text.appendChild(document.querySelector("#s").value()), Succeeds());
+  text.appendText("b");
+  const SVGElement lastSpan = NewSpan(document);
+  EXPECT_THAT(text.appendChild(lastSpan), Succeeds());
+
+  const xml::XMLNode firstSpanNode =
+      xml::XMLNode::TryCast(text.firstChild()->entityHandle()).value();
+  EXPECT_THAT(xml::XMLNode::TryCast(document.querySelector("g")->entityHandle())
+                  ->appendChild(firstSpanNode.previousSibling().value()),
+              Succeeds());
+  text.appendText("c");
+  EXPECT_THAT(TextInUse(text).str(), testing::EndsWith("c"));
+}
+
+/// A copy of a text with too many parts gets its own text back, whatever happens to the original.
+TEST(SVGTextElementBudgetTests, CopyCountsItsOwnChildrenAgainstTheLimit) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document = instantiateSubtree(TextWithSpans("word", 6), options);
+  SVGElement text = document.querySelector("#t").value();
+  text.lastChild()->remove();
+  SVGElement copy = text.cloneNode(/*deep=*/true);
+  text.lastChild()->remove();
+  text.lastChild()->remove();
+  EXPECT_THAT(TextInUse(text), Eq("word"));
+  EXPECT_THAT(TextInUse(copy), Eq(""));
+  copy.lastChild()->remove();
+  EXPECT_THAT(TextInUse(copy), Eq(""));
+  copy.lastChild()->remove();
+  EXPECT_THAT(TextInUse(copy), Eq("word"));
+  EXPECT_THAT(BytesOfText(copy), Eq(BytesOfText(text)));
+}
+
+/// A copy that has too many parts because of its texts uses none of them, nor text added later.
+TEST(SVGTextElementBudgetTests, CopyWithTooManyTextsUsesNoText) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document =
+      instantiateSubtree(R"(<text id="t">a<tspan/>b<tspan/>c<tspan/>d</text>)", options);
+  SVGTextElement copy =
+      document.querySelector("#t")->cloneNode(/*deep=*/true).cast<SVGTextElement>();
+  ExpectSameTextAsParsed(copy, "a<tspan/>b<tspan/>c<tspan/>d", options);
+  copy.appendText("x");
+  ExpectSameTextAsParsed(copy, "a<tspan/>b<tspan/>c<tspan/>dx", options);
+  EXPECT_THAT(document.svgElement().appendChild(copy), Succeeds());
+  ExpectSameTextAsParsed(copy, "a<tspan/>b<tspan/>c<tspan/>dx", options);
+
+  copy.firstChild()->remove();
+  copy.firstChild()->remove();
+  copy.firstChild()->remove();
+  EXPECT_THAT(TextInUse(copy), Eq(""));
+  xml::XMLNode::TryCast(copy.entityHandle())->firstChild()->remove();
+  EXPECT_THAT(TextInUse(copy), Eq("bcdx"));
+}
+
+/// Text added to a copy comes after its last child, also if the copy had too many child elements.
+TEST(SVGTextElementBudgetTests, CopyWithTooManyElementsKeepsTheOrder) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document = instantiateSubtree(
+      R"(<text id="t"><tspan/><tspan/><tspan/><tspan/><tspan/><tspan/></text>)", options);
+  SVGElement text = document.querySelector("#t").value();
+  text.lastChild()->remove();
+  for (const bool isInserted : {false, true}) {
+    SCOPED_TRACE(isInserted ? "inserted" : "not inserted");
+    SVGTextElement copy = text.cloneNode(/*deep=*/true).cast<SVGTextElement>();
+    if (isInserted) {
+      EXPECT_THAT(document.svgElement().appendChild(copy), Succeeds());
+    }
+    ExpectSameTextAsParsed(copy, "<tspan/><tspan/><tspan/><tspan/><tspan/>", options);
+    copy.lastChild()->remove();
+    copy.lastChild()->remove();
+    copy.appendText("x");
+    ExpectSameTextAsParsed(copy, "<tspan/><tspan/><tspan/>x", options);
+  }
+}
+
+/// Empty text nodes, which a copy leaves out, do not count for it.
+TEST(SVGTextElementBudgetTests, CopyWithFewerPartsHasText) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document = instantiateSubtree(R"(<text id="t">a<tspan/>b<tspan/></text>)", options);
+  const SVGElement text = document.querySelector("#t").value();
+  xml::XMLDocument tree = document.xmlDocument();
+  EXPECT_THAT(xml::XMLNode::TryCast(text.entityHandle())
+                  ->appendChild(xml::XMLNode::CreateDataNode(tree, "")),
+              Succeeds());
+  EXPECT_THAT(TextInUse(text), Eq(""));
+  ExpectSameTextAsParsed(text.cloneNode(/*deep=*/true), "a<tspan/>b<tspan/>", options);
+}
+
+/// The number of children does not change the cost of an edit of one child, also while the text has
+/// too many parts, and when it gets them or loses them.
+TEST(SVGTextElementBudgetTests, Issue3412_ReadsEachChildAFewTimesNearTheLimit) {
+  for (const int count : {100, 400}) {
+    for (const int limit : {20, count, count + count / 2}) {
+      SCOPED_TRACE(testing::Message() << count << " children, limit " << limit);
+      parser::SVGParser::Options options;
+      options.maximumContentProjectionChunks = static_cast<std::size_t>(limit);
+      SVGDocument document = instantiateSubtree(TextWithSpans("word", count), options);
+      SVGElement text = document.querySelector("#t").value();
+      const auto& mutations =
+          document.registry().ctx().get<donner::components::TreeMutationContext>();
+      const std::uint64_t readBefore = mutations.textSiblingsRead;
+      for (int i = 0; i < count; ++i) {
+        EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+      }
+      for (int i = 0; i < 2 * count; ++i) {
+        text.firstChild()->remove();
+      }
+      EXPECT_THAT(mutations.textSiblingsRead - readBefore,
+                  testing::Le(static_cast<std::uint64_t>(15 * count)));
+      EXPECT_THAT(TextInUse(text), Eq("word"));
+    }
+  }
+}
+
+/// The parameter is the text of an element that code creates.
+class CreatedTextBudgetTest : public testing::TestWithParam<std::string_view> {};
+
+TEST_P(CreatedTextBudgetTest, ChildrenCountAsInAParsedText) {
+  SVGDocument document = instantiateSubtree("<g/>");
+  SVGTextElement text = SVGTextElement::Create(document);
+  EXPECT_THAT(text.setTextContent(GetParam()), Succeeds());
+  EXPECT_THAT(document.svgElement().appendChild(text), Succeeds());
+  const auto expectSameAsParsed = [&](int spans) {
+    SCOPED_TRACE(testing::Message() << spans << " children");
+    SVGDocument parsed = instantiateSubtree(TextWithSpans(GetParam(), spans));
+    EXPECT_THAT(BytesOfTexts(document), Eq(BytesOfTexts(parsed)));
+    EXPECT_THAT(TextInUse(text), Eq(GetParam()));
+  };
+  expectSameAsParsed(0);
+  for (int spans = 1; spans <= 3; ++spans) {
+    EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+    expectSameAsParsed(spans);
+  }
+  for (int spans = 2; spans >= 0; --spans) {
+    text.lastChild()->remove();
+    expectSameAsParsed(spans);
+  }
+}
+
+/// The same for text that is added in parts, and for a copy.
+TEST_P(CreatedTextBudgetTest, AddedAndCopiedTextCountsAsInAParsedText) {
+  const std::string added(64, 'c');
+  const std::string source = "<text id=\"t\">" + std::string(GetParam()) + "<tspan>b</tspan>" +
+                             added + "<tspan>b</tspan></text>";
+  SVGDocument document = instantiateSubtree("<g/>");
+  SVGTextElement text = SVGTextElement::Create(document);
+  EXPECT_THAT(text.setTextContent(GetParam()), Succeeds());
+  EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+  text.appendText(added);
+  EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+  EXPECT_THAT(document.svgElement().appendChild(text), Succeeds());
+
+  SVGDocument parsed = instantiateSubtree(source);
+  EXPECT_THAT(BytesOfTexts(document), Eq(BytesOfTexts(parsed)));
+
+  SVGElement copy = text.cloneNode(true);
+  EXPECT_THAT(document.svgElement().appendChild(copy), Succeeds());
+  EXPECT_THAT(copy.appendChild(NewSpan(document)), Succeeds());
+  copy.lastChild()->remove();
+  EXPECT_THAT(TextInUse(copy), Eq(TextInUse(text)));
+  EXPECT_THAT(BytesOfTexts(document), Eq(2 * BytesOfTexts(parsed)));
+}
+
+INSTANTIATE_TEST_SUITE_P(SVGTextElement, CreatedTextBudgetTest, testing::Values("", "word"),
+                         [](const auto& info) { return info.param.empty() ? "NoText" : "Text"; });
 
 namespace {
 
