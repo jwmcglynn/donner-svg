@@ -3910,7 +3910,9 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
       prepareDocument(document);
 
       snapshot.setSourceRevision(document.handle()->revision());
-      RenderSnapshotRecorder recorder(snapshot, renderer_);
+      RenderSnapshotRecorder recorder(snapshot, renderer_,
+                                      RenderSnapshot::kMaximumCapturedFontBytes,
+                                      maximumSnapshotDecorationBytes_);
       recorder.setMaximumCommandCount(maximumSnapshotCommands_);
       RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_,
                                     warningSink_);
@@ -4016,7 +4018,8 @@ RenderSnapshot RendererDriver::captureRenderSnapshot(SVGDocument& document) {
 
   snapshot.setSourceRevision(document.handle()->revision());
 
-  RenderSnapshotRecorder recorder(snapshot, renderer_);
+  RenderSnapshotRecorder recorder(snapshot, renderer_, RenderSnapshot::kMaximumCapturedFontBytes,
+                                  maximumSnapshotDecorationBytes_);
   recorder.setMaximumCommandCount(maximumSnapshotCommands_);
   RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_, warningSink_);
   shareFilterObservations(snapshotDriver);
