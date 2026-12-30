@@ -1289,6 +1289,21 @@ void CompositorController::dropOversizedInteractionHintsForViewport(
   splitStaticLayersViewport_ = Vector2i::Zero();
 }
 
+namespace {
+
+void ClearWorkingSetEvictionLatch(CompositorLayer& layer) {
+  ImmediateLayerPlan plan = layer.immediatePlan();
+  if (plan.budgetImmediate && !plan.budgetRejected) {
+    plan.immediate = false;
+    plan.budgetImmediate = false;
+    plan.budgetCanvasSize = Vector2i::Zero();
+    layer.setImmediatePlan(plan);
+    layer.markDirty();
+  }
+}
+
+}  // namespace
+
 bool CompositorController::assignInteractionLayer(Registry& registry, Entity entity,
                                                   InteractionHint interactionKind,
                                                   bool needsExclusiveLayer,
@@ -1311,10 +1326,13 @@ bool CompositorController::assignInteractionLayer(Registry& registry, Entity ent
   const auto* assignment = registry.try_get<ComputedLayerAssignmentComponent>(entity);
   if (assignment != nullptr && assignment->layerId != 0) {
     CompositorLayer* layer = findLayer(entity);
-    if (layer != nullptr && hasLastViewport_ && hasLastSurfaceFromCanvas_) {
-      layer->setAdmissionRaster(
-          CompositorLayer::AdmissionRaster{.canvasSize = BitmapDimensionsForViewport(lastViewport_),
-                                           .contentScale = ContentScale(lastSurfaceFromCanvas_)});
+    if (layer != nullptr) {
+      ClearWorkingSetEvictionLatch(*layer);
+      if (hasLastViewport_ && hasLastSurfaceFromCanvas_) {
+        layer->setAdmissionRaster(CompositorLayer::AdmissionRaster{
+            .canvasSize = BitmapDimensionsForViewport(lastViewport_),
+            .contentScale = ContentScale(lastSurfaceFromCanvas_)});
+      }
     }
     return true;
   }
@@ -1654,6 +1672,7 @@ void CompositorController::warmFirstFrameCaches(const RenderViewport& viewport,
       ZoneScopedN("Compositor::rasterizeDirtyStaticSegments (first)");
       rasterizeDirtyStaticSegments(viewport, surfaceFromCanvas);
     }
+    recordRetainedMemoryHighWater();
     finishDirectFirstWarmup();
   } else {
     offscreenSupportKnown_ = true;
@@ -2920,7 +2939,6 @@ void CompositorController::finishDirectFirstWarmup() {
   if (config_.promotionPolicy != PromotionPolicy::DirectFirst) {
     return;
   }
-  recordRetainedMemoryHighWater();
   evictForWorkingSetBudget(document().registry());
   recordRetainedMemoryHighWater();
 }

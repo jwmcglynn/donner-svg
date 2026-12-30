@@ -4486,4 +4486,42 @@ TEST_F(CompositorControllerTest, DirectFirstRecordsPeakBeforeLaterFrameEviction)
   EXPECT_GE(preEvictionPeak, compositor.totalBitmapMemory());
 }
 
+TEST_F(CompositorControllerTest, DirectFirstRetriesEvictedMandatoryOpacityLayerWhenSelected) {
+  constexpr Vector2i kCanvasSize(64, 64);
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <filter id="blur"><feGaussianBlur stdDeviation="1" /></filter>
+    </defs>
+    <rect id="filtered" x="4" y="4" width="20" height="20" fill="red" filter="url(#blur)" />
+    <g id="opacityGroup" opacity="0.5">
+      <rect x="30" y="30" width="20" height="20" fill="blue" />
+    </g>
+  )svg",
+                                      kCanvasSize);
+
+  configureMockForCaching();
+  CompositorConfig config;
+  config.promotionPolicy = PromotionPolicy::DirectFirst;
+  config.mandatoryHintScope = MandatoryHintScope::All;
+  config.autoPromoteAnimations = false;
+  config.complexityBucketing = true;
+  config.workingSetMemoryBudgetBytes = 1u;
+  CompositorController compositor(document, renderer_, config);
+
+  compositor.renderFrame(RenderViewport{kCanvasSize});
+  ASSERT_GT(compositor.totalEvictionCount(), 0u);
+  const size_t bytesAfterEviction = compositor.totalBitmapMemory();
+  EXPECT_FALSE(compositor.hasCompleteTileSetForPresentation());
+
+  auto opacityGroup = document.querySelector("#opacityGroup");
+  ASSERT_TRUE(opacityGroup.has_value());
+  ASSERT_EQ(compositor.promoteEntity(opacityGroup->unsafeEntityHandle().entity(),
+                                     InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::PromotedLayer);
+  compositor.renderFrame(RenderViewport{kCanvasSize});
+  EXPECT_TRUE(compositor.hasCompleteTileSetForPresentation())
+      << "Promoting an evicted mandatory layer must clear its working-set eviction latch";
+  EXPECT_GT(compositor.totalBitmapMemory(), bytesAfterEviction);
+}
+
 }  // namespace donner::svg::compositor

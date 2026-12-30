@@ -485,7 +485,7 @@ bool RunCase(const BenchConfig& config, std::string_view backend, std::string_vi
 
   std::vector<double> samplesMs;
   samplesMs.reserve(static_cast<std::size_t>(config.iterations));
-  size_t peakRetainedBytes = compositor != nullptr ? compositor->totalBitmapMemory() : 0u;
+  size_t peakRetainedBytes = compositor != nullptr ? compositor->peakRetainedMemoryBytes() : 0u;
   uint64_t peakSurfaceBytes = renderer->resourceStats().surfacePeakBytes;
   for (int i = 0; i < config.iterations; ++i) {
     const Transform2d surfaceFromCanvas = ApplyWorkloadStep(workload, targets, config.warmup + i);
@@ -495,8 +495,8 @@ bool RunCase(const BenchConfig& config, std::string_view backend, std::string_vi
       return false;
     }
     samplesMs.push_back(ToMs(Clock::now() - start));
-    peakRetainedBytes =
-        std::max(peakRetainedBytes, compositor != nullptr ? compositor->totalBitmapMemory() : 0u);
+    peakRetainedBytes = std::max(
+        peakRetainedBytes, compositor != nullptr ? compositor->peakRetainedMemoryBytes() : 0u);
     peakSurfaceBytes = std::max(peakSurfaceBytes, renderer->resourceStats().surfacePeakBytes);
   }
 
