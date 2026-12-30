@@ -1810,8 +1810,8 @@ TEST_F(ResourceManagerContextTest, LoadResourcesLoadsRasterImage) {
   EXPECT_FALSE(warnings.hasWarnings());
 }
 
-/// An image that has to wait for memory counts as refused by a limit, also if the loader changes
-/// meanwhile. It loads once there is room.
+/// An image that has to wait for memory counts as refused by a limit, also if its href changes and
+/// changes back. It loads once there is room.
 TEST_F(ResourceManagerContextTest, ImageThatWaitsForMemoryIsRefusedUntilItLoads) {
   constexpr std::size_t kImageBytes = 2 * 2 * 4;
   DocumentResourceFamilyBudget::Limits limits;
@@ -1822,9 +1822,11 @@ TEST_F(ResourceManagerContextTest, ImageThatWaitsForMemoryIsRefusedUntilItLoads)
               testing::IsTrue());
   const Entity imageEntity = addImage(kTinyPngDataUrl);
 
+  setResourceLoader(std::make_unique<TestResourceLoader>());
+
   for (int i = 0; i < 2; ++i) {
-    SCOPED_TRACE(testing::Message() << "loader " << i);
-    setResourceLoader(std::make_unique<TestResourceLoader>());
+    SCOPED_TRACE(testing::Message() << "load " << i);
+    registry_.remove<LoadedImageComponent>(imageEntity);  // As a change of the href does.
     ParseWarningSink warnings;
     resourceManager_->loadResources(warnings, AcceptAnyFont);
     EXPECT_THAT(registry_.try_get<LoadedImageComponent>(imageEntity),
