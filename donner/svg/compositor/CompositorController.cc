@@ -406,14 +406,9 @@ CompositorController::CompositorController(
       styleWork_(styleWork ? std::move(styleWork)
                            : std::make_shared<components::StyleResourceBudget>()),
       mandatoryDetector_(config.mandatoryHintScope),
-      // Only carve subtrees into bucket layers when they're actually
-      // expensive to re-rasterize. `filterPenalty = 16` (default) plus the
-      // subtree's own entity cost puts any filter group well above this
-      // threshold, so filter-heavy subtrees still auto-bucket, while a lone
-      // `<rect>` or two-element `<g>` stays in the root where it belongs.
-      // `ComplexityBucketerConfig`'s docstring calls out the drawEntityRange
-      // edge case that the `minCostToBucket = 1` default can expose; this
-      // production value sidesteps it.
+      // INVARIANT: Keep both thresholds above 1 to avoid ComplexityBucketerConfig's drawEntityRange
+      // edge case. Explicit uses 5 so filterPenalty (16) plus entity cost auto-buckets filter
+      // groups; DirectFirst uses 48 (4 buckets, 1 reserved) so small groups stay direct.
       complexityBucketer_(config.promotionPolicy == PromotionPolicy::DirectFirst
                               ? ComplexityBucketerConfig{.targetBucketCount = 4,
                                                          .reservedSlots = 1,
@@ -1299,6 +1294,13 @@ void ClearWorkingSetEvictionLatch(CompositorLayer& layer) {
     plan.budgetCanvasSize = Vector2i::Zero();
     layer.setImmediatePlan(plan);
     layer.markDirty();
+  }
+}
+
+void ClearSpanWorkingSetEvictionLatch(CompositorController::StaticSpanPlan& plan) {
+  if (plan.budgetImmediate && !plan.budgetRejected) {
+    plan.budgetImmediate = false;
+    plan.budgetCanvasSize = Vector2i::Zero();
   }
 }
 
@@ -3080,6 +3082,7 @@ bool CompositorController::rehydratePayloadlessSpansForInteraction() {
     const bool hasTexture =
         i < staticSegmentTextures_.size() && staticSegmentTextures_[i] != nullptr;
     if (!hasBitmap && !hasTexture) {
+      ClearSpanWorkingSetEvictionLatch(staticSpanPlans_[i]);
       staticSegmentDirty_[i] = true;
       dirtiedAny = true;
     }
