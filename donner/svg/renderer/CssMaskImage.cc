@@ -318,6 +318,18 @@ Vector2d LineDirection(const CssLinearGradient& gradient, const Vector2d& tileSi
   return Vector2d(std::sin(radians), -std::cos(radians));
 }
 
+/// Moves an end of the line from \p first to \p last outward if two stops share it.
+void ExtendSharedEnds(std::span<const LineStop> stops, double& first, double& last) {
+  // INVARIANT: No two stops share the offset 0 or 1, or the renderers cannot tell which of the two
+  // extends beyond the gradient.
+  if (stops[1].position == first) {
+    first -= 1.0;
+  }
+  if (stops[stops.size() - 2].position == last) {
+    last += 1.0;
+  }
+}
+
 CssMaskGradient ResolveLinear(const CssLinearGradient& gradient, MaskMode mode,
                               const Vector2d& tileSize, const Transform2d& deviceFromTile,
                               const FontMetrics& fontMetrics, css::RGBA currentColor) {
@@ -345,14 +357,7 @@ CssMaskGradient ResolveLinear(const CssLinearGradient& gradient, MaskMode mode,
       return UniformGradient(AverageCoverage(stops));
     }
   } else {
-    // INVARIANT: No two stops share the offset 0 or 1, or the renderers cannot tell which of the
-    // two extends beyond the gradient.
-    if (stops[1].position == first) {
-      first -= 1.0;
-    }
-    if (stops[stops.size() - 2].position == last) {
-      last += 1.0;
-    }
+    ExtendSharedEnds(stops, first, last);
   }
 
   const Vector2d lineStart = tileSize * 0.5 - direction * (lineLength * 0.5);
