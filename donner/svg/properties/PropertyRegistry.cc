@@ -6013,6 +6013,14 @@ private:
     }
   }
 
+  void resolve(std::vector<TextShadow>& shadows) const {
+    for (TextShadow& shadow : shadows) {
+      if (shadow.color) {
+        resolve(*shadow.color);
+      }
+    }
+  }
+
   void resolve(std::vector<MaskImageSource>& images) const {
     for (MaskImageSource& image : images) {
       std::visit([this](auto& source) { resolveStops(source); }, image.value);
