@@ -256,6 +256,8 @@ INSTANTIATE_TEST_SUITE_P(
                     SetterCase{"foo://h/a", &Url::setHost, "", "foo:///a"},
                     SetterCase{"foo://u@h/a", &Url::setHost, "", "foo://u@h/a"},
                     SetterCase{"foo:/a", &Url::setHost, "h", "foo://h/a"},
+                    SetterCase{"foo:/a", &Url::setHost, "", "foo:///a"},
+                    SetterCase{"foo:/.//a", &Url::setHostname, "", "foo:////a"},
                     SetterCase{"data:a", &Url::setHost, "h", "data:a"},
                     SetterCase{"file://h/a", &Url::setHost, "localhost", "file:///a"},
                     SetterCase{"file://h/a", &Url::setHost, "i:1", "file://h/a"},
@@ -299,6 +301,21 @@ TEST(Url, SettersTellWhetherTheUrlCanHaveThePart) {
   for (const auto setter : {&Url::setProtocol, &Url::setSearch, &Url::setHash}) {
     EXPECT_TRUE((opaque.*setter)(""));
   }
+}
+
+TEST(Url, SettersAcceptPartsOfTheSameUrl) {
+  constexpr std::string_view kHref = "http://user:password@example.com:81/path/of/the/file?q#f";
+  std::optional<Url> url = Url::Parse(kHref);
+  ASSERT_THAT(url, testing::Ne(std::nullopt));
+
+  EXPECT_THAT(url->setUsername(url->username()), testing::IsTrue());
+  EXPECT_THAT(url->href(), testing::Eq(kHref));
+  EXPECT_THAT(url->setPassword(url->password()), testing::IsTrue());
+  EXPECT_THAT(url->href(), testing::Eq(kHref));
+  EXPECT_THAT(url->setHostname(url->hostname()), testing::IsTrue());
+  EXPECT_THAT(url->href(), testing::Eq(kHref));
+  EXPECT_THAT(url->setPathname(url->pathname()), testing::IsTrue());
+  EXPECT_THAT(url->href(), testing::Eq(kHref));
 }
 
 TEST(Url, RefusesTextThatIsTooLong) {
