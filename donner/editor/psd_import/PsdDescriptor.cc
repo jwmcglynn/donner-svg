@@ -480,6 +480,26 @@ std::optional<std::string_view> FindBracketArrayAfterKey(std::string_view dict,
   return dict.substr(openBracket + 1, closeBracket - openBracket - 1);
 }
 
+std::optional<PsdRgba8> ConvertEngineFillValues(int32_t type, std::span<const double> values) {
+  if (type == 0 && values.size() == 2) {
+    const uint8_t gray = ClampUnitToU8(values[1]);
+    return PsdRgba8{gray, gray, gray, ClampUnitToU8(values[0])};
+  }
+  if (type == 1 && values.size() == 4) {
+    return PsdRgba8{ClampUnitToU8(values[1]), ClampUnitToU8(values[2]), ClampUnitToU8(values[3]),
+                    ClampUnitToU8(values[0])};
+  }
+  if (type == 2 && values.size() == 5) {
+    // SPEC: EngineData CMYK stores [A, C, M, Y, K] ink fractions in [0, 1].
+    const double k = std::clamp(values[4], 0.0, 1.0);
+    const double r = (1.0 - std::clamp(values[1], 0.0, 1.0)) * (1.0 - k);
+    const double g = (1.0 - std::clamp(values[2], 0.0, 1.0)) * (1.0 - k);
+    const double b = (1.0 - std::clamp(values[3], 0.0, 1.0)) * (1.0 - k);
+    return PsdRgba8{ClampUnitToU8(r), ClampUnitToU8(g), ClampUnitToU8(b), ClampUnitToU8(values[0])};
+  }
+  return std::nullopt;
+}
+
 std::optional<PsdRgba8> ParseEngineDataFillColor(std::string_view text) {
   const size_t fillPos = FindEngineKey(text, "/FillColor");
   if (fillPos == std::string_view::npos) {
@@ -493,21 +513,21 @@ std::optional<PsdRgba8> ParseEngineDataFillColor(std::string_view text) {
                         ? SliceEngineDict(text, cursor + 2)
                         : std::nullopt;
   const auto list = dict ? FindBracketArrayAfterKey(*dict, "/Values") : std::nullopt;
-  if (!list) {
+  if (!dict || !list) {
     return std::nullopt;
   }
-  std::array<double, 4> values{};
+  const int32_t colorType =
+      static_cast<int32_t>(ParseAsciiDoubleAfter(*dict, "/Type").value_or(1.0));
+  std::vector<double> values;
   size_t i = 0;
-  for (double& out : values) {
+  while (values.size() < 6) {
     const auto val = ParseEngineNumberAt(*list, &i);
     if (!val) {
-      return std::nullopt;
+      break;
     }
-    out = *val;
+    values.push_back(*val);
   }
-  // SPEC: EngineData FillColor values are ordered [A, R, G, B] in [0, 1].
-  return PsdRgba8{ClampUnitToU8(values[1]), ClampUnitToU8(values[2]), ClampUnitToU8(values[3]),
-                  ClampUnitToU8(values[0])};
+  return ConvertEngineFillValues(colorType, values);
 }
 
 char DecodeEngineEscape(std::string_view slice, size_t* index) {
@@ -542,19 +562,27 @@ std::optional<std::string> DecodeEngineFontString(std::string raw, size_t maxStr
   return raw.empty() ? std::nullopt : std::optional<std::string>(SanitizeForXml(raw));
 }
 
-std::optional<std::string> ParseEngineDataFontName(std::string_view text, size_t maxStringBytes) {
-  const size_t fontSetPos = FindEngineKey(text, "/FontSet");
-  if (fontSetPos == std::string_view::npos) {
-    return std::nullopt;
+std::optional<size_t> ParseSelectedFontIndex(std::string_view text) {
+  const size_t styleRunPos = FindEngineKey(text, "/StyleRun");
+  if (styleRunPos != std::string_view::npos) {
+    const std::string_view runSlice =
+        text.substr(styleRunPos, std::min<size_t>(2048, text.size() - styleRunPos));
+    if (const auto idx = ParseAsciiDoubleAfter(runSlice, "/Font"); idx && *idx >= 0.0) {
+      return static_cast<size_t>(std::llround(*idx));
+    }
   }
-  const std::string_view slice =
-      text.substr(fontSetPos, std::min<size_t>(1024, text.size() - fontSetPos));
-  const size_t namePos = FindEngineKey(slice, "/Name");
-  const size_t openParen =
-      namePos != std::string_view::npos ? slice.find('(', namePos) : std::string_view::npos;
-  if (openParen == std::string_view::npos) {
-    return std::nullopt;
+  const size_t normalPos = FindEngineKey(text, "/StyleSheetSet");
+  if (normalPos != std::string_view::npos) {
+    const std::string_view sheetSlice =
+        text.substr(normalPos, std::min<size_t>(2048, text.size() - normalPos));
+    if (const auto idx = ParseAsciiDoubleAfter(sheetSlice, "/Font"); idx && *idx >= 0.0) {
+      return static_cast<size_t>(std::llround(*idx));
+    }
   }
+  return 0;
+}
+
+std::string ReadEngineParenStringAt(std::string_view slice, size_t openParen) {
   std::string raw;
   for (size_t i = openParen + 1; i < slice.size() && raw.size() < 512; ++i) {
     if (slice[i] == '\\' && i + 1 < slice.size()) {
@@ -566,7 +594,36 @@ std::optional<std::string> ParseEngineDataFontName(std::string_view text, size_t
     }
     raw.push_back(slice[i]);
   }
-  return DecodeEngineFontString(std::move(raw), maxStringBytes);
+  return raw;
+}
+
+std::optional<std::string> ParseEngineDataFontName(std::string_view text, size_t maxStringBytes) {
+  const size_t fontSetPos = FindEngineKey(text, "/FontSet");
+  if (fontSetPos == std::string_view::npos) {
+    return std::nullopt;
+  }
+  const size_t targetIndex = ParseSelectedFontIndex(text).value_or(0);
+  const std::string_view slice =
+      text.substr(fontSetPos, std::min<size_t>(8192, text.size() - fontSetPos));
+  size_t searchPos = 0;
+  size_t currentIndex = 0;
+  while (searchPos < slice.size()) {
+    const size_t namePos = FindEngineKey(slice.substr(searchPos), "/Name");
+    if (namePos == std::string_view::npos) {
+      return std::nullopt;
+    }
+    const size_t absNamePos = searchPos + namePos;
+    const size_t openParen = slice.find('(', absNamePos);
+    if (openParen == std::string_view::npos) {
+      return std::nullopt;
+    }
+    if (currentIndex == targetIndex) {
+      return DecodeEngineFontString(ReadEngineParenStringAt(slice, openParen), maxStringBytes);
+    }
+    ++currentIndex;
+    searchPos = openParen + 1;
+  }
+  return std::nullopt;
 }
 
 PsdRgba8 LerpColor(PsdRgba8 a, PsdRgba8 b, double t) {

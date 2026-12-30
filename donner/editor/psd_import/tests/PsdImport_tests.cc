@@ -1980,5 +1980,87 @@ TEST(PsdImportTest, HandlesPaintedClipAlphaDisabledMaskGlobal4BytePadMidpointsAn
   VerifySvgRoundTrips(res->svg);
 }
 
+TEST(PsdImportTest, HandlesTextClipBaseTextMaskOutsideTransformClipBlendAndEngineDataFontColor) {
+  // 1. Transformed text layer with EngineData /Font 1, CMYK FillColor red, and raster user mask.
+  const std::string engineData =
+      "<< /EngineDict << /StyleRun << /RunArray [ << /StyleSheet << /StyleSheetData "
+      "<< /Font 1 /FontSize 20 /FillColor << /Type 2 /Values [1 0 1 1 0] >> >> >> >> ] >> >> "
+      "/ResourceDict << /FontSet [ << /Name (UnusedFont) >> << /Name (SelectedFont) >> ] >> >>";
+  PsdBuilder td;
+  td.u32(16);
+  td.unicodeString("");
+  td.keyOrClass("TxLr");
+  td.u32(2);
+  td.keyOrClass("Txt ");
+  td.raw("TEXT");
+  td.unicodeString("Clip");
+  td.keyOrClass("EngineData");
+  td.raw("tdta");
+  td.u32(static_cast<uint32_t>(engineData.size()));
+  td.raw(engineData);
+  PsdBuilder tysh;
+  tysh.u16(1);
+  tysh.f64(1.0);
+  tysh.f64(0.0);
+  tysh.f64(0.0);
+  tysh.f64(1.0);
+  tysh.f64(50.0);
+  tysh.f64(50.0);
+  tysh.u16(50);
+  tysh.rawBytes(td.data());
+  PsdBuilder textInfo;
+  textInfo.evenBlock("8BIM", "TySh", tysh.data());
+  LayerSpec textBase{.name = "TextBase",
+                     .blendMode = "mul ",
+                     .maskData = MakeUserMaskMeta(50, 50, 52, 52, 255),
+                     .channels = {{-2, MakeRawChannel(std::array<uint8_t, 4>{255, 255, 0, 0})}},
+                     .additionalInfo = textInfo.data()};
+  PsdBuilder clippedInfo;
+  clippedInfo.rawBytes(MakeVectorMaskRectBlock(0.0, 0.0, 1.0, 1.0));
+  clippedInfo.rawBytes(MakeSolidColorBlock(0, 255, 0));
+  LayerSpec clipped{.name = "Clipped", .clipping = 1, .additionalInfo = clippedInfo.data()};
+
+  // 2. Grayscale EngineData fill color (/Type 0 /Values [0.5 1]).
+  const std::string grayEngine =
+      "<< /EngineDict << /StyleRun << /RunArray [ << /StyleSheet << /StyleSheetData "
+      "<< /FillColor << /Type 0 /Values [0.5 1] >> >> >> >> ] >> >> >>";
+  PsdBuilder grayTd;
+  grayTd.u32(16);
+  grayTd.unicodeString("");
+  grayTd.keyOrClass("TxLr");
+  grayTd.u32(2);
+  grayTd.keyOrClass("Txt ");
+  grayTd.raw("TEXT");
+  grayTd.unicodeString("Gray");
+  grayTd.keyOrClass("EngineData");
+  grayTd.raw("tdta");
+  grayTd.u32(static_cast<uint32_t>(grayEngine.size()));
+  grayTd.raw(grayEngine);
+  PsdBuilder grayTysh;
+  grayTysh.u16(1);
+  grayTysh.f64(1.0);
+  grayTysh.f64(0.0);
+  grayTysh.f64(0.0);
+  grayTysh.f64(1.0);
+  grayTysh.f64(0.0);
+  grayTysh.f64(0.0);
+  grayTysh.u16(50);
+  grayTysh.rawBytes(grayTd.data());
+  PsdBuilder grayInfo;
+  grayInfo.evenBlock("8BIM", "TySh", grayTysh.data());
+  LayerSpec grayText{.name = "GrayText", .additionalInfo = grayInfo.data()};
+
+  const auto psd = BuildPsdWithLayers(100, 100, 3, 8, 3, {textBase, clipped, grayText});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<g style=\"mix-blend-mode: multiply\">"));
+  EXPECT_THAT(res->svg, HasSubstr("<g mask=\"url(#umask-"));
+  EXPECT_THAT(res->svg, HasSubstr("<g mask=\"url(#mask-"));
+  EXPECT_THAT(res->svg, HasSubstr("font-family=\"SelectedFont\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#ff0000\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#ffffff\" fill-opacity=\"0.502\""));
+  VerifySvgRoundTrips(res->svg);
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import
