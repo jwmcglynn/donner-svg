@@ -7,6 +7,7 @@
 #include <tuple>
 #include <utility>
 
+#include "donner/script/DomEvents.h"
 #include "donner/script/DomFunctions.h"
 #include "donner/script/DomObjects.h"
 #include "donner/script/QuickJsSymbols.h"
@@ -67,6 +68,15 @@ std::optional<ScriptError> DomBindings::setTime(std::chrono::duration<double> ti
     return std::nullopt;
   }
   return error;
+}
+
+void DomBindings::runEventAttribute(svg::DomEvent& event, std::string_view code) {
+  if (code.size() > engine_->limits().sourceBytes) {
+    objects_->report(ScriptError{ScriptErrorType::SourceTooLong, "The script is too long", {}});
+    return;
+  }
+  objects_->report(engine_->call(
+      [&](JSContext* context) { return RunEventAttribute(context, event, code); }, event.input()));
 }
 
 void DomBindings::collectRemovedElements() {

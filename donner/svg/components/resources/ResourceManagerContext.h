@@ -250,6 +250,9 @@ public:
    */
   void markSvgParseCallbackBuiltIn() { svgParseCallbackIsBuiltIn_ = true; }
 
+  /// Whether this thread runs the SVG parse callback of any document, which parses an image.
+  static bool IsInSvgParseCallback();
+
   /// Whether the SVG parse callback is the library's own parser.
   bool svgParseCallbackIsBuiltIn() const { return svgParseCallbackIsBuiltIn_; }
 

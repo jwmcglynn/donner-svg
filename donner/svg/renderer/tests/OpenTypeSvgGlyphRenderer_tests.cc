@@ -769,6 +769,47 @@ TEST(OpenTypeSvgGlyphRendererTest, CancellationPublishesNoPayload) {
       << "a cancelled operation must not persist its callback into the cached document";
 }
 
+/// A mask compares the count of refusals, so that it does not show what the glyph would hide.
+TEST(OpenTypeSvgGlyphRendererTest, GlyphWithoutASurfaceCountsAsARefusal) {
+  SVGDocument document = MakeHostDocument();
+  Registry& registry = document.registry();
+  FontManager& fontManager = HostFontManager(registry);
+  const FontHandle font =
+      fontManager.loadFontData(LoadSvgGlyphRendererFont(), FontDataTrust::Trusted);
+  ASSERT_THAT(font, testing::Ne(FontHandle()));
+  const OpenTypeSvgGlyphContextPaint context = SolidGlyphContext(css::RGBA(0, 0, 0, 255));
+
+  struct Case {
+    std::string_view label;
+    std::size_t surfaces;
+    bool cancelled;
+    bool drawn;
+    bool refused;
+  };
+  for (const Case& c :
+       {Case{"drawn", RendererSurfaceBudget::kMaximumSurfaces, false, true, false},
+        Case{"cancelled", 1, true, false, false}, Case{"no surface left", 1, false, false, true}}) {
+    SCOPED_TRACE(c.label);
+    std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+    ASSERT_THAT(renderer, testing::NotNull());
+    renderer->replaceSurfaceBudgetLimitsForTesting(
+        {.bytes = RendererSurfaceBudget::kMaximumBytes, .surfaces = c.surfaces});
+    renderer->beginFrame(RenderViewport{.size = Vector2d(96, 96), .devicePixelRatio = 1.0});
+    RendererTextMaterializationBudget budget;
+    OpenTypeSvgGlyphTextCache cache;
+    // The second glyph is the same, and also counts. The first can be in an invisible span.
+    for (int occurrence = 0; occurrence < 2; ++occurrence) {
+      const std::uint64_t before = renderer->cssMaskWorkBudget()->refusals;
+      const auto prepared =
+          cache.prepare(*renderer, registry, fontManager, font, 5, 64.0, Transform2d(), context,
+                        budget, [&] { return c.cancelled; });
+      EXPECT_THAT(prepared != nullptr, testing::Eq(c.drawn));
+      EXPECT_THAT(renderer->cssMaskWorkBudget()->refusals > before, testing::Eq(c.refused));
+    }
+    renderer->endFrame();
+  }
+}
+
 /// Render a 300 by 300 scene in the suite's 200-unit view box with the unmodified emoji face.
 RendererBitmap RenderSuiteScaleScene(std::string_view body) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();

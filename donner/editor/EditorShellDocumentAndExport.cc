@@ -2076,6 +2076,10 @@ void EditorShell::handleFontPreviewResult(SampleThumbnailRenderResult result, bo
     std::erase(fontPreviewOrder_, family);
     fontPreviewOrder_.push_back(family);
     trimFontPreviewMemory();
+  } else if (!fontPreviewBitmaps_.contains(family)) {
+    // INVARIANT: An interrupted preview stays queued. The font field queues each family only once
+    // per document.
+    pendingFontPreviews_.push_front(family);
   }
 }
 
@@ -2236,6 +2240,10 @@ bool EditorShell::auxiliaryPreviewWorkPaused() const {
 }
 
 void EditorShell::advanceVisiblePreviews() {
+  if (fontPreviewTypingPauseEnd_.has_value() &&
+      std::chrono::steady_clock::now() >= *fontPreviewTypingPauseEnd_) {
+    fontPreviewTypingPauseEnd_.reset();
+  }
   if (auxiliaryPreviewWorkPaused()) {
     return;
   }
@@ -2437,11 +2445,7 @@ void EditorShell::cancelSampleThumbnailGeneration() {
   waitingSamplePreviews_.clear();
   visibleFontPreviewFamilies_.clear();
   visibleSamplePreviewIndices_.clear();
-  for (const auto& family : backgroundFontPreviewFamilies_) {
-    if (!fontPreviewBitmaps_.contains(family)) {
-      pendingFontPreviews_.push_back(family);
-    }
-  }
+  backgroundFontPreviewsQueued_ = false;
   publishSampleThumbnailStats();
 }
 
@@ -2463,12 +2467,32 @@ void EditorShell::requestFontPreviews(const std::vector<std::string>& families) 
   }
 }
 
+bool EditorShell::fontPreviewsHeldByInput() const {
+  return canvasInteractionActive() || selectTool_.isMarqueeing() || textTool_.isSelectingText() ||
+         fontPreviewTypingPauseEnd_.has_value();
+}
+
+std::optional<float> EditorShell::nextFontPreviewWakeSeconds() const {
+  if (!fontPreviewTypingPauseEnd_.has_value() || pendingFontPreviews_.empty()) {
+    return std::nullopt;
+  }
+  return std::chrono::duration<float>(*fontPreviewTypingPauseEnd_ -
+                                      std::chrono::steady_clock::now())
+      .count();
+}
+
 void EditorShell::advanceFontPreviewGeneration() {
   pollAuxiliaryPreviewResult();
   retryPendingFontPreviews();
   auto& renderWorker = renderCoordinator_.renderWorker();
   if (fontPreviewInFlight_ || sampleThumbnailInFlightIndex_ || pendingFontPreviews_.empty() ||
       renderWorker.isBusy()) {
+    sampleThumbnailRetryPending_ = false;
+    return;
+  }
+  if (fontPreviewsHeldByInput()) {
+    // INVARIANT: No wake is needed here. The release is an input event and brings its own frame,
+    // and nextFontPreviewWakeSeconds covers the pause after typing.
     sampleThumbnailRetryPending_ = false;
     return;
   }

@@ -13,9 +13,13 @@ namespace donner::editor {
 /// assignment below pins the requirement so a future default change cannot
 /// silently break authoring. Every editor-side parse (document load, structural
 /// replace, clipboard validation) uses this.
+///
+/// Scripts do not run, because they would change the user's file, and undo would have to replay
+/// them.
 inline svg::parser::SVGParser::Options EditorParseOptions() {
   svg::parser::SVGParser::Options options;
   options.disableUserAttributes = false;
+  options.runScripts = false;
   return options;
 }
 

@@ -58,51 +58,62 @@ bool DeclaresPrefix(EntityHandle node, const RcString& prefix) {
          });
 }
 
-EntityHandle ParentOf(EntityHandle node) {
-  const Entity parent = node.get<TreeComponent>().parent();
-  return parent != entt::null ? EntityHandle(*node.registry(), parent) : EntityHandle();
-}
-
 EntityHandle DocumentElement(Registry& registry) {
   return EntityHandle(registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity);
 }
 
 bool IsInDocumentTree(EntityHandle node) {
-  const EntityHandle documentElement = DocumentElement(*node.registry());
-  for (EntityHandle current = node; current; current = ParentOf(current)) {
-    if (current == documentElement) {
-      return true;
-    }
-  }
-  return false;
+  Registry& registry = *node.registry();
+  return donner::components::StepsUpToAncestor(registry, node.entity(),
+                                               DocumentElement(registry).entity())
+      .has_value();
 }
 
-/// Add the prefixes that \p node declares to \p declared, and those of them that mean the SVG
-/// namespace and are new to \p svgPrefixes.
-void AddDeclaredPrefixes(EntityHandle node, std::set<RcString>& declared,
+/// Add the prefixes that an element with \p attributes declares to \p declared, and those of them
+/// that mean the SVG namespace and are new to \p svgPrefixes.
+void AddDeclaredPrefixes(const AttributesComponent& attributes, std::set<RcString>& declared,
                          std::set<RcString>& svgPrefixes) {
-  const auto* attributes = node.try_get<AttributesComponent>();
-  if (attributes == nullptr || !attributes->hasNamespaceOverrides()) {
-    return;
-  }
-  for (const xml::XMLQualifiedNameRef& name : attributes->attributes()) {
+  for (const xml::XMLQualifiedNameRef& name : attributes.attributes()) {
     const std::optional<RcString> prefix = xml::DeclaredNamespacePrefix(name);
     if (prefix.has_value() && declared.insert(*prefix).second &&
-        attributes->getAttribute(name) == kSvgNamespaceUri) {
+        attributes.getAttribute(name) == kSvgNamespaceUri) {
       svgPrefixes.insert(*prefix);
     }
   }
 }
 
-/// The prefixes that mean the SVG namespace at \p node. The default namespace has an empty prefix.
-/// Reads each attribute of \p node and its ancestors once.
-std::set<RcString> SvgPrefixesAt(EntityHandle node) {
-  std::set<RcString> declared;
+/// What the ancestors of a node say about a place in the document.
+struct PlaceInDocument {
+  bool isInDocumentTree = false;  ///< Whether the node is the root element or inside it.
+  /// Prefixes that mean the SVG namespace at the node. The default namespace has an empty prefix.
   std::set<RcString> svgPrefixes;
-  for (EntityHandle current = node; current; current = ParentOf(current)) {
-    AddDeclaredPrefixes(current, declared, svgPrefixes);
+};
+
+/// Find the place of \p node. Visits \p node and each of its ancestors once, and reads their
+/// attributes only if \p node is in the document tree.
+PlaceInDocument PlaceOf(EntityHandle node) {
+  const Registry& registry = *node.registry();
+  const Entity documentElement = DocumentElement(*node.registry()).entity();
+  const auto* trees = registry.storage<TreeComponent>();
+  const auto* allAttributes = registry.storage<AttributesComponent>();
+
+  PlaceInDocument result;
+  std::vector<const AttributesComponent*> withDeclarations;
+  for (Entity current = node.entity(); current != entt::null;
+       current = trees->get(current).parent()) {
+    result.isInDocumentTree = result.isInDocumentTree || current == documentElement;
+    if (allAttributes != nullptr && allAttributes->contains(current) &&
+        allAttributes->get(current).hasNamespaceOverrides()) {
+      withDeclarations.push_back(&allAttributes->get(current));
+    }
   }
-  return svgPrefixes;
+  if (result.isInDocumentTree) {
+    std::set<RcString> declared;
+    for (const AttributesComponent* attributes : withDeclarations) {
+      AddDeclaredPrefixes(*attributes, declared, result.svgPrefixes);
+    }
+  }
+  return result;
 }
 
 Unexpected<DomError> Refuse(std::string_view message) {
@@ -122,14 +133,16 @@ public:
    * Plan the changes in a subtree.
    *
    * @param insertion Subtree, and an element in the document tree that will receive it.
+   * @param parentPrefixes Prefixes that mean the SVG namespace at the element that will receive it.
    */
-  explicit InsertedSvgNames(const SvgInsertion& insertion)
+  InsertedSvgNames(const SvgInsertion& insertion, std::set<RcString> parentPrefixes)
       : root_(insertion.root),
         isMove_(IsInDocumentTree(insertion.root)),
-        parentPrefixes_(SvgPrefixesAt(insertion.parent)) {
+        parentPrefixes_(std::move(parentPrefixes)) {
     // INVARIANT: A document that was not parsed has no declarations, and its elements are in the
     // SVG namespace anyway. The writer declares the namespace on the root element.
-    if (parentPrefixes_.empty() && SvgPrefixesAt(DocumentElement(*root_.registry())).empty()) {
+    if (parentPrefixes_.empty() &&
+        PlaceOf(DocumentElement(*root_.registry())).svgPrefixes.empty()) {
       return;
     }
     if (isMove_) {
@@ -222,7 +235,7 @@ private:
     if (lostPrefixes.empty()) {
       return;
     }
-    const std::set<RcString> rootPrefixes = SvgPrefixesAt(root_);
+    const std::set<RcString> rootPrefixes = PlaceOf(root_).svgPrefixes;
     std::vector<NamespaceDeclaration> added;
     for (const RcString& prefix : lostPrefixes) {
       if (rootPrefixes.contains(prefix) && !DeclaresPrefix(root_, prefix)) {
@@ -400,8 +413,8 @@ Expected<void, DomError> InsertAllWithSvgNames(
   std::vector<InsertedSvgNames> names;
   names.reserve(insertions.size());
   for (const SvgInsertion& insertion : insertions) {
-    if (IsInDocumentTree(insertion.parent)) {
-      names.emplace_back(insertion);
+    if (PlaceInDocument place = PlaceOf(insertion.parent); place.isInDocumentTree) {
+      names.emplace_back(insertion, std::move(place.svgPrefixes));
     }
   }
   for (std::size_t i = 0; i < names.size(); ++i) {

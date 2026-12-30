@@ -284,6 +284,7 @@ donner_cc_library(
         "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
         "//conditions:default": [],
     }),
+    visibility = ["//donner/script:__pkg__"],
     implementation_deps = [
         "//donner/svg/renderer",
         # The tiny-skia renderer is linked in every build (pure CPU, no wgpu).
@@ -363,6 +364,7 @@ donner_cc_library(
     }),
     visibility = [
         "//donner/editor/tests:__pkg__",
+        "//donner/script:__pkg__",
         "//donner/svg:__subpackages__",
     ],
     deps = [
@@ -3422,6 +3424,15 @@ donner_cc_test(
     for mode in ["native", "scalar"]
 ]
 
+donner_cc_test(
+    name = "tiny_skia_pixmap_tests",
+    srcs = ["TinySkiaPixmap_tests.cc"],
+    deps = [
+        "@com_google_gtest//:gtest_main",
+        "@tiny-skia-cpp//src:tiny_skia_lib",
+    ],
+)
+
 donner_cc_library(
     name = "test_font_directory",
     testonly = 1,
@@ -4073,8 +4084,8 @@ donner_perf_cc_test(
 )
 
 # Animated external-use sprite: the correctness half counts sprite-sheet restyles on the PR gate;
-# the wall-clock half compares bitmap and vector sprite frame times in the manual perf lane (run
-# it with `--config=geode` for the GPU backend).
+# the wall-clock half compares bitmap and vector sprite frame times, and reports those of a page
+# with external icons, in the manual perf lane (run it with `--config=geode` for the GPU backend).
 donner_perf_cc_test(
     name = "external_use_sprite_tests",
     # gtest deals the cases out to the shards in order, so a new case moves the ones after it. Two of
@@ -4092,6 +4103,7 @@ donner_perf_cc_test(
         "//donner/svg/components",
         "//donner/svg/parser",
         "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer:rendering_context",
         "@com_google_gtest//:gtest_main",
     ],

@@ -946,7 +946,12 @@ std::shared_ptr<const PreparedOpenTypeSvgGlyph> OpenTypeSvgGlyphTextCache::prepa
                 ContextPaintIdentity(supportedContext.fill, currentColor),
                 ContextPaintIdentity(supportedContext.stroke, currentColor));
   const auto found = entries_.find(key);
+  // INVARIANT: The font has an image for this glyph, so a glyph without one is lost for a mask that
+  // is open now. The caller draws the outline or nothing.
   if (found != entries_.end()) {
+    if (!found->second) {
+      renderer.recordLostContent();
+    }
     return found->second;
   }
   std::optional<PreparedOpenTypeSvgGlyph> prepared =
@@ -958,6 +963,8 @@ std::shared_ptr<const PreparedOpenTypeSvgGlyph> OpenTypeSvgGlyphTextCache::prepa
   std::shared_ptr<const PreparedOpenTypeSvgGlyph> retained;
   if (prepared) {
     retained = std::make_shared<const PreparedOpenTypeSvgGlyph>(std::move(*prepared));
+  } else {
+    renderer.recordLostContent();
   }
   entries_.emplace(key, retained);
   return retained;

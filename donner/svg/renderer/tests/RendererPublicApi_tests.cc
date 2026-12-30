@@ -7244,6 +7244,42 @@ TEST(RendererPublicApiTest, TextPathGeometryQueryRecoversAfterPriorWorkExhaustio
   EXPECT_FALSE(family->securityStats().textPathMeasurementWorkRejected);
 }
 
+/// A limit on the work for one path removes the text of that path and nothing else.
+TEST(RendererPublicApiTest, RefusedTextPathIsNotedOnItsOwnRuns) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="64"
+        font-family="Public Sans" font-size="24">
+        <defs><path id="p" d="M8 40 C8 0 120 0 120 40"/></defs>
+        <text id="t">A<textPath href="#p" method="stretch">B<tspan>C</tspan></textPath>D</text>
+      </svg>)svg");
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.textPathMeasurementWorkUnits = 2;
+  document.registry().ctx().get<components::DocumentResourceFamilyContext>().budget =
+      std::make_shared<components::DocumentResourceFamilyBudget>(limits);
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, false, warnings);
+  ASSERT_FALSE(warnings.hasWarnings());
+  const EntityHandle text = document.querySelector("#t")->unsafeEntityHandle();
+
+  const auto& geometry =
+      document.registry().ctx().get<TextEngine>().ensureComputedTextGeometryComponent(text);
+
+  EXPECT_THAT(geometry.layoutRefused, testing::IsFalse());
+  const auto& spans = text.get<components::ComputedTextComponent>().spans;
+  ASSERT_THAT(geometry.runs, testing::SizeIs(spans.size()));
+  std::vector<std::pair<std::string, bool>> refusedByText;
+  for (std::size_t i = 0; i < spans.size(); ++i) {
+    if (spans[i].end > spans[i].start) {
+      refusedByText.emplace_back(
+          std::string(spans[i].text.data() + spans[i].start, spans[i].end - spans[i].start),
+          geometry.runs[i].refused);
+    }
+  }
+  EXPECT_THAT(refusedByText, ElementsAre(testing::Pair("A", false), testing::Pair("B", true),
+                                         testing::Pair("C", true), testing::Pair("D", false)));
+}
+
 TEST(RendererPublicApiTest, GroupBoundsQuerySharesTextPathWorkAcrossRoots) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = ParseDocument(
