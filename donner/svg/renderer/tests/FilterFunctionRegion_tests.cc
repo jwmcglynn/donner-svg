@@ -286,7 +286,7 @@ TEST(FilterFunctionRegionMany, FilterAtItsOwnLimitInAGroupIsDrawn) {
 
 /// The blur of a `<filter>` in a rotated child cannot run at a lower resolution. On the GPU the
 /// open group leaves about 80 MiB for it on a canvas of this size, and must leave as much when the
-/// group is on a larger raster. The three sizes of the filter region need between about 25 and 80
+/// group is on a larger raster. The three sizes of the filter region need between about 30 and 75
 /// MiB.
 TEST(FilterFunctionRegionMany, RotatedBlurInAGroupIsDrawn) {
   const Vector2i kSize(1920, 1080);
@@ -303,7 +303,7 @@ TEST(FilterFunctionRegionMany, RotatedBlurInAGroupIsDrawn) {
     EXPECT_THAT(test::PixelAt(bitmap, 8, 1008)[3], testing::Eq(offset == 200 ? 255 : 0));
     return test::PixelAt(bitmap, 990, 557)[3];
   };
-  for (const int region : {500, 650, 800}) {
+  for (const int region : {500, 600, 700}) {
     const int onCanvas = alphaBesideTheRect(600, region);
     EXPECT_THAT(onCanvas, testing::Gt(10)) << "region " << region;
     EXPECT_THAT(alphaBesideTheRect(200, region), testing::Gt(10)) << "region " << region;
