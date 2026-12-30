@@ -45,17 +45,20 @@ void RecordWasmScrollDebug(int zoomModifierHeld, double xoffset, double yoffset,
 
 EditorInputBridge::EditorInputBridge(gui::EditorWindow& window, double wheelZoomStep)
     : window_(window) {
-  if (!window_.receivesHostInput()) {
+  if (!window_.receivesHostInput() || window_.rawHandle() == nullptr) {
     return;
   }
   window_.setUserPointer(&pendingScrollEvents_);
   pendingScrollEvents_.previousCallback =
       window_.setScrollCallback(&EditorInputBridge::ScrollCallback);
+  pendingScrollEvents_.previousDropCallback =
+      window_.setDropCallback(&EditorInputBridge::DropCallback);
   (void)InstallPinchEventMonitor(window_.rawHandle(), &pendingScrollEvents_.events, wheelZoomStep);
 }
 
 EditorInputBridge::~EditorInputBridge() {
   if (window_.receivesHostInput() && window_.rawHandle() != nullptr) {
+    std::ignore = window_.setDropCallback(pendingScrollEvents_.previousDropCallback);
     std::ignore = window_.setScrollCallback(pendingScrollEvents_.previousCallback);
     window_.setUserPointer(nullptr);
   }
@@ -63,6 +66,12 @@ EditorInputBridge::~EditorInputBridge() {
 
 void EditorInputBridge::clear() {
   pendingScrollEvents_.events.clear();
+}
+
+std::vector<std::string> EditorInputBridge::takeDroppedPaths() {
+  std::vector<std::string> out;
+  out.swap(pendingScrollEvents_.droppedPaths);
+  return out;
 }
 
 void EditorInputBridge::ScrollCallback(GLFWwindow* window, double xoffset, double yoffset) {
@@ -104,6 +113,25 @@ void EditorInputBridge::ScrollCallback(GLFWwindow* window, double xoffset, doubl
       .cursorScreen = Vector2d(cursorX, cursorY),
       .zoomModifierHeld = zoomModifierHeld,
   });
+}
+
+void EditorInputBridge::DropCallback(GLFWwindow* window, int pathCount, const char* paths[]) {
+  auto* state = static_cast<PendingScrollEvents*>(glfwGetWindowUserPointer(window));
+  if (state == nullptr) {
+    return;
+  }
+  if (state->previousDropCallback != nullptr) {
+    state->previousDropCallback(window, pathCount, paths);
+  }
+  if (pathCount <= 0 || paths == nullptr) {
+    return;
+  }
+  constexpr size_t kMaxQueuedDrops = 16;
+  for (int i = 0; i < pathCount && state->droppedPaths.size() < kMaxQueuedDrops; ++i) {
+    if (paths[i] != nullptr && paths[i][0] != '\0') {
+      state->droppedPaths.emplace_back(paths[i]);
+    }
+  }
 }
 
 }  // namespace donner::editor

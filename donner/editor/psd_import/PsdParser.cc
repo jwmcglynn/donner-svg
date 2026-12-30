@@ -5,6 +5,7 @@
 #include <limits>
 #include <utility>
 
+#include "donner/editor/psd_import/PsdEffects.h"
 #include "donner/editor/psd_import/PsdReader.h"
 
 namespace donner::editor::psd_import {
@@ -370,14 +371,26 @@ Expected<void, PsdImportError> ParseTyShBlock(std::span<const uint8_t> payload,
   return {};
 }
 
+Expected<void, PsdImportError> ParseLayerEffectsInfoBlock(
+    std::span<const uint8_t> payload, size_t blockOffset, const PsdImportLimits& limits,
+    PsdDescriptorBudget* budget, PsdLayer* layer, std::vector<PsdImportWarning>* warnings) {
+  auto parsedEffects =
+      ParseLayerEffectsBlock(payload, limits, budget, warnings, layer->name, blockOffset);
+  if (parsedEffects) {
+    layer->layerEffects = std::move(*parsedEffects);
+    return {};
+  }
+  if (parsedEffects.error().code == PsdImportErrorCode::LimitExceeded) {
+    return Unexpected(std::move(parsedEffects).error());
+  }
+  AddWarning(warnings, limits, "malformed_layer_effects",
+             "Skipped malformed layer effects descriptor on layer \"" + layer->name + "\"");
+  return {};
+}
+
 void DispatchUnsupportedInfoBlock(FourCC key, const PsdImportLimits& limits, PsdLayer* layer,
                                   std::vector<PsdImportWarning>* warnings) {
-  if (key == "lfx2" || key == "lmfx") {
-    layer->hasLayerEffects = true;
-    AddWarning(warnings, limits, "unsupported_layer_effect",
-               "Layer effects descriptor detected on layer \"" + layer->name +
-                   "\" and not lowered to SVG filters");
-  } else if (key == "Lr16" || key == "Lr32") {
+  if (key == "Lr16" || key == "Lr32") {
     AddWarning(warnings, limits, "unsupported_lr16_block",
                "16/32-bit layer container block skipped");
   } else if (key == "PtFl") {
@@ -473,6 +486,9 @@ Expected<void, PsdImportError> DispatchAdditionalInfoBlock(
   }
   if (key == "TySh") {
     return ParseTyShBlock(payload, limits, budget, layer, warnings);
+  }
+  if (key == "lfx2" || key == "lmfx") {
+    return ParseLayerEffectsInfoBlock(payload, blockOffset, limits, budget, layer, warnings);
   }
   return DispatchShapeInfoBlock(key, payload, blockOffset, limits, dpiX, budget, layer, warnings);
 }

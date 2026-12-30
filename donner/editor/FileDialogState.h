@@ -27,6 +27,9 @@ struct FileDialogFilter {
 /// The editor's canonical filter set: SVG documents.
 [[nodiscard]] std::vector<FileDialogFilter> SvgFileDialogFilters();
 
+/// Filter set offered by open/import dialogs (native SVG plus supported import formats).
+[[nodiscard]] std::vector<FileDialogFilter> EditorOpenFileDialogFilters();
+
 /// Tracks the directory the user last browsed to and the most-recently
 /// opened/saved files, so the next dialog can seed a sensible starting
 /// directory and (on platforms without an OS recents list) an in-editor

@@ -506,6 +506,9 @@ void OverridePaintStateFromElement(ToolbarPaintState* state, const svg::SVGEleme
 [[nodiscard]] float ReferenceHighlightChipFontSize();
 [[nodiscard]] ImVec2 ReferenceHighlightChipTextSize(std::string_view label);
 [[nodiscard]] std::optional<std::string> LoadFile(const std::string& filename);
+[[nodiscard]] std::optional<std::vector<uint8_t>> LoadBinaryFile(const std::string& filename,
+                                                                 size_t maxBytes,
+                                                                 bool* tooLarge = nullptr);
 [[nodiscard]] std::size_t FirstSourceContentOffset(std::string_view source, std::size_t lineStart);
 [[nodiscard]] Box2d ResolveDocumentViewBoxWithAccess(svg::SVGDocument& document);
 
