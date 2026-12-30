@@ -258,6 +258,88 @@ TEST(EditorShellTest, ANewDocumentDropsFontPreviewsUntilTheFontFieldShowsAgain) 
       << "the families without a preview must be queued again for the new document";
 }
 
+TEST(EditorShellTest, CancelledFontPreviewStaysQueued) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorShellTestAccess::RequestFontPreviews(shell, {"Bitter"});
+  ASSERT_THAT(EditorShellTestAccess::PendingFontPreviews(shell), testing::ElementsAre("Bitter"));
+
+  EditorShellTestAccess::HandleFontPreviewResult(shell, "Bebas Neue",
+                                                 SampleThumbnailRenderOutcome::Cancelled);
+  EXPECT_THAT(EditorShellTestAccess::PendingFontPreviews(shell),
+              testing::ElementsAre("Bebas Neue", "Bitter"))
+      << "a canvas render interrupts a preview, and nothing else would ask for it again";
+
+  EditorShellTestAccess::HandleFontPreviewResult(shell, "Inter",
+                                                 SampleThumbnailRenderOutcome::RenderError);
+  EXPECT_THAT(EditorShellTestAccess::PendingFontPreviews(shell),
+              testing::ElementsAre("Bebas Neue", "Bitter"))
+      << "a preview that failed must not be tried forever";
+}
+
+// The press that selects a text also shows the font field, and often goes on as a drag. Between two
+// frames of that drag the canvas is up to date, so only the drag itself can hold the previews back.
+TEST(EditorShellTest, DraggingASelectedTextHoldsFontPreviewsUntilTheRelease) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Font previews during a text drag",
+      .initialWidth = 1600,
+      .initialHeight = 900,
+  }));
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  EditorShell shell(
+      window,
+      OptionsWithSource(
+          R"(<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120"><text id="label"
+      x="10" y="75" font-size="48">Donner</text></svg>)"));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 10);
+  const std::size_t requestedBefore = EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
+  const auto frameWithMouse = [&](const Vector2d& documentPoint, bool mouseDown) {
+    const Vector2d screen = shell.viewportForReadback().documentToScreen(documentPoint);
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(static_cast<float>(screen.x), static_cast<float>(screen.y));
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, mouseDown);
+    EditorShellTestAccess::PumpPickerPreviews(window, shell);
+  };
+
+  const Vector2d start(18.0, 55.0);
+  frameWithMouse(start, false);
+  frameWithMouse(start, true);
+  const bool dragging = tests::WaitUntil([&] {
+    frameWithMouse(start + Vector2d(4.0, 2.0), true);
+    return EditorShellTestAccess::SelectToolIsDragging(shell);
+  });
+  ASSERT_THAT(dragging, testing::IsTrue()) << "the press must select the text and start a drag";
+
+  Vector2d pointer = start;
+  for (const Vector2d& offset : {Vector2d(10.0, 5.0), Vector2d(20.0, 10.0), Vector2d(30.0, 15.0)}) {
+    SCOPED_TRACE(testing::PrintToString(offset));
+    pointer = start + offset;
+    const bool canvasUpToDate = tests::WaitUntil([&] {
+      frameWithMouse(pointer, true);
+      return EditorShellTestAccess::PendingFontPreviewCount(shell) > 0 &&
+             !EditorShellTestAccess::RendererBusy(shell) &&
+             EditorShellTestAccess::ForegroundPresentationAcknowledged(shell);
+    });
+    ASSERT_THAT(canvasUpToDate, testing::IsTrue())
+        << "previews must be queued while the drag waits with a finished canvas";
+    frameWithMouse(pointer, true);
+    ASSERT_THAT(EditorShellTestAccess::SelectToolIsDragging(shell), testing::IsTrue());
+    EXPECT_THAT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell),
+                testing::Eq(requestedBefore))
+        << "a font preview went onto the GPU queue in the middle of the drag";
+  }
+
+  frameWithMouse(pointer, false);
+  const bool resumed = tests::WaitUntil([&] {
+    EditorShellTestAccess::PumpPickerPreviews(window, shell);
+    return EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell) > requestedBefore;
+  });
+  EXPECT_THAT(resumed, testing::IsTrue()) << "the previews must go on after the release";
+}
+
 TEST(EditorShellTest, FontPreviewWarmsFromDiskBeforeWorkerRender) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {

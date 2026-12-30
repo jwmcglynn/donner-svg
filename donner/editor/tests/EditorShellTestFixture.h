@@ -387,6 +387,17 @@ public:
     shell.handleAuxiliaryPreviewResult(std::move(result));
   }
 
+  /// Deliver the result of a font preview as if the render worker had just finished it.
+  static void HandleFontPreviewResult(EditorShell& shell, const std::string& family,
+                                      SampleThumbnailRenderOutcome outcome) {
+    shell.fontPreviewInFlight_ = family;
+    shell.handleAuxiliaryPreviewResult(
+        SampleThumbnailRenderResult{.kind = AuxiliaryPreviewKind::FontFamily,
+                                    .key = FontPreviewKey(family),
+                                    .taskGeneration = shell.previewTaskGeneration_,
+                                    .outcome = outcome});
+  }
+
   static bool SampleThumbnailLaneDrained(const EditorShell& shell) {
     return shell.sampleThumbnailLaneDrained(SampleThumbnailRenderStats{});
   }
