@@ -393,7 +393,7 @@ public:
     shell.fontPreviewInFlight_ = family;
     shell.handleAuxiliaryPreviewResult(
         SampleThumbnailRenderResult{.kind = AuxiliaryPreviewKind::FontFamily,
-                                    .key = FontPreviewKey(family),
+                                    .key = internal::FontPreviewKey(family),
                                     .taskGeneration = shell.previewTaskGeneration_,
                                     .outcome = outcome});
   }
