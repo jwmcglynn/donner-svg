@@ -18917,6 +18917,73 @@ TEST_F(RendererRegressionTests, MaskWithAGroupPastTheSurfaceLimitHidesTheContent
   }
 }
 
+/// Draws a green rectangle behind a mask that \p drawMask adds to a white rectangle. \p refusals
+/// receives the number of losses before the frame ends.
+RendererBitmap DrawBehindMask(const std::function<void(RendererInterface&)>& drawMask,
+                              std::optional<std::size_t> maximumSurfaces, std::uint64_t& refusals) {
+  const Box2d surface = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  return DrawDirectlyOrThroughSnapshot(
+      false,
+      [&](RendererInterface& renderer) {
+        renderer.beginFrame(RenderViewport{.size = surface.size(), .devicePixelRatio = 1.0});
+        renderer.pushMask(std::nullopt, MaskType::Luminance);
+        renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+        renderer.drawRect(surface, StrokeParams{});
+        drawMask(renderer);
+        renderer.transitionMaskToContent();
+        renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+        renderer.drawRect(surface, StrokeParams{});
+        renderer.popMask();
+        refusals = renderer.cssMaskWorkBudget()->refusals;
+        renderer.endFrame();
+      },
+      maximumSurfaces);
+}
+
+/// Clips that follow each other in a mask are all drawn, whatever their number, so none of them
+/// counts as lost.
+TEST_F(RendererRegressionTests, MaskWithManyClipsInTurnLosesNothing) {
+  std::uint64_t refusals = 0;
+  const RendererBitmap actual = DrawBehindMask(
+      [](RendererInterface& renderer) {
+        renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+        for (std::size_t i = 0; i < 2u * RendererSurfaceBudget::kMaximumSurfaces; ++i) {
+          ResolvedClip clip;
+          clip.clipRect = Box2d::FromXYWH(32.0 + static_cast<double>(i % 32u), 0.0, 1.0, 64.0);
+          renderer.pushClip(clip);
+          renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+          renderer.popClip();
+        }
+      },
+      /*maximumSurfaces=*/{}, refusals);
+  EXPECT_THAT(refusals, testing::Eq(0u));
+  ExpectImageOf(actual, R"svg(<rect width="32" height="64" fill="#008000"/>)svg",
+                "mask_with_many_clips_in_turn");
+}
+
+/// A clip that gets no surface counts as one loss, and the mask hides its content.
+TEST_F(RendererRegressionTests, MaskWithAClipPastTheSurfaceLimitCountsItOnce) {
+  std::uint64_t refusals = 0;
+  // The frame, the mask, its content and the first clip take the four surfaces.
+  const RendererBitmap actual = DrawBehindMask(
+      [](RendererInterface& renderer) {
+        ResolvedClip clip;
+        clip.clipRect = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+        renderer.pushClip(clip);
+        renderer.pushClip(clip);
+        renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+        renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+        renderer.popClip();
+        renderer.popClip();
+      },
+      /*maximumSurfaces=*/4u, refusals);
+  ExpectImageOf(actual, "", "mask_with_a_clip_past_the_surface_limit");
+  if (ActiveRendererBackend() == RendererBackend::TinySkia) {
+    EXPECT_THAT(refusals, testing::Eq(1u))
+        << "The GPU backend clips to rectangles without surfaces";
+  }
+}
+
 // A mask that lost a gradient to the frame's draw limits must not show an image that the gradient
 // hides. The white part of the mask is an image too.
 TEST_F(RendererRegressionTests, TinySkiaMaskWithARefusedGradientDoesNotShowAnImage) {
