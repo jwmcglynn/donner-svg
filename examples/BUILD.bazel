@@ -83,7 +83,10 @@ donner_cc_binary(
         "codeql_text_full",
     ],
     # The shipped-configuration size budget measures this tool as the GPU command-line product.
-    visibility = ["//tools/ci:__pkg__"],
+    visibility = [
+        "//donner/script:__pkg__",
+        "//tools/ci:__pkg__",
+    ],
     deps = select({
         ":native_text_enabled": ["//donner/base:packaged_resource"],
         "//conditions:default": [],

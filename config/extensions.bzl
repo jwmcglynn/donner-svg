@@ -47,6 +47,13 @@ Threading:
                      no thread is started. Same as --@donner//donner/base:threading=false.
                      Incompatible with renderer="geode" (Geode always builds with threads).
 
+Scripts:
+  - scripting=True:  Documents run their scripts when they are parsed, without access to files or the
+                     network. An application can turn this off for each document with
+                     SVGParser::Options::runScripts.
+  - scripting=False: Scripts do not run, and the script engine is not linked (default). Same as
+                     --@donner//donner/script:scripting=false.
+
 Images:
   - webp=True:  WebP images decode, through libwebp (default).
   - webp=False: libwebp is not linked and a WebP image fails to load with a warning. Same as
@@ -56,6 +63,7 @@ Images:
 _DEFAULTS = dict(
     renderer = "tiny_skia",
     filters = True,
+    scripting = False,
     text = True,
     text_full = False,
     threading = True,
@@ -67,6 +75,7 @@ _DEFAULTS = dict(
 TINY_DEFAULTS = dict(
     renderer = "tiny_skia",
     filters = False,
+    scripting = False,
     text = True,
     text_full = False,
     threading = True,
@@ -80,6 +89,7 @@ def _config_attrs(defaults):
             values = ["geode", "skia", "tiny_skia"],
         ),
         "filters": attr.bool(default = defaults["filters"]),
+        "scripting": attr.bool(default = defaults["scripting"]),
         "text": attr.bool(default = defaults["text"]),
         "text_full": attr.bool(default = defaults["text_full"]),
         "threading": attr.bool(default = defaults["threading"]),
@@ -95,6 +105,7 @@ def _donner_config_repo_impl(rctx):
 DONNER_CONFIG = {{
     "renderer": {renderer},
     "filters": {filters},
+    "scripting": {scripting},
     "text": {text},
     "text_full": {text_full},
     "threading": {threading},
@@ -103,6 +114,7 @@ DONNER_CONFIG = {{
 """.format(
         renderer = repr(rctx.attr.renderer),
         filters = repr(rctx.attr.filters),
+        scripting = repr(rctx.attr.scripting),
         text = repr(rctx.attr.text),
         text_full = repr(rctx.attr.text_full),
         threading = repr(rctx.attr.threading),
@@ -118,6 +130,7 @@ def _tag_config(tag):
     return dict(
         renderer = tag.renderer,
         filters = tag.filters,
+        scripting = tag.scripting,
         text = tag.text,
         text_full = tag.text_full,
         threading = tag.threading,

@@ -1962,10 +1962,10 @@ RendererBitmap RenderOnFreshDevice(const std::string& source, uint32_t maximumTi
   return renderer.takeSnapshot();
 }
 
-// Compiling every filter program is expensive, so a device pays for it only when a filter runs.
-// Renderers, frames, and texture releases on a device that never filtered leave the engine unbuilt;
-// the first filter builds it, in the middle of its frame, and draws what it would have drawn on a
-// device whose engine existed from the start.
+// Compiling a filter program is expensive, so a device pays for one only when a filter runs it.
+// Renderers, frames, and texture releases on a device that never filtered create no engine; the
+// first filter builds the programs it runs, in the middle of its frame, and draws what it would
+// have drawn on a device that had every program from the start.
 TEST_F(RendererGeodeTest, OnlyAFilterBuildsTheFilterEngine) {
   const std::string filtered = FilteredShapesSvg(R"(<feGaussianBlur stdDeviation="2" result="b"/>
       <feColorMatrix in="SourceGraphic" type="hueRotate" values="90"/>
@@ -1996,10 +1996,12 @@ TEST_F(RendererGeodeTest, OnlyAFilterBuildsTheFilterEngine) {
   EXPECT_EQ(device->filterEngineIfBuilt(), nullptr) << "destroying pooled textures";
 
   renderer.draw(*document);
-  EXPECT_NE(device->filterEngineIfBuilt(), nullptr) << "drawing a filter";
+  ASSERT_NE(device->filterEngineIfBuilt(), nullptr) << "drawing a filter";
+  EXPECT_FALSE(device->filterEngineIfBuilt()->hasAllProgramsForTesting())
+      << "the filter must not build programs it does not run";
   EXPECT_THAT(renderer.resourceStats().filterExecutions, testing::Gt(0u));
 
-  (void)referenceDevice->filterEngine();
+  referenceDevice->filterEngine().buildAllPrograms();
   RendererGeode reference(referenceDevice);
   reference.draw(*plain);
   reference.draw(*referenceDocument);
@@ -16578,6 +16580,194 @@ INSTANTIATE_TEST_SUITE_P(Filters, TiledFilterExactnessTest, testing::ValuesIn(kT
                          [](const testing::TestParamInfo<ReducedFilterCase>& info) {
                            return std::string(info.param.name);
                          });
+
+/// Tiles leave room for a kernel that `kernelUnitLength` spreads over more pixels than its order.
+/// Each kernel moves the circle by 16 pixels, along x or along y. A 512 x 512 canvas fits in one
+/// pass without a smaller tile extent.
+TEST_F(RendererGeodeTest, TiledConvolveWithKernelUnitLengthMatchesOnePass) {
+  for (const std::string_view order : {"3 1", "1 3"}) {
+    SCOPED_TRACE(testing::Message() << "kernel order " << order);
+    const std::string source = WholeCanvasFilterSource(
+        "<feConvolveMatrix order=\"" + std::string(order) +
+        "\" kernelMatrix=\"0 0 1\" edgeMode=\"none\" kernelUnitLength=\"2\"/>");
+    uint64_t onePassTiles = 0;
+    RendererResourceStats stats;
+    const RendererBitmap onePass =
+        RenderOnTiledDevice(source, {512, 512}, /*maximumTileExtent=*/0, onePassTiles, stats);
+    ASSERT_THAT(onePassTiles, testing::Eq(1u));
+    ASSERT_THAT(test::CountNonTransparentPixels(onePass), testing::Gt(0u));
+    for (const uint32_t extent : {333u, 256u}) {
+      SCOPED_TRACE(testing::Message() << "tile extent " << extent);
+      uint64_t tiles = 0;
+      const RendererBitmap tiled = RenderOnTiledDevice(source, {512, 512}, extent, tiles, stats);
+      ASSERT_THAT(tiles, testing::Gt(1u)) << "Premise: the filter must execute in tiles";
+      editor::tests::CompareBitmapToBitmap(tiled, onePass,
+                                           "tiled_convolve_kernel_unit_length_order_" +
+                                               std::string(order.substr(0, 1)) + "_" +
+                                               std::to_string(extent),
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// Kernel taps between pixels take the same weights in a tile as in one pass, also where the
+/// position of the output pixel is not a power of two.
+TEST_F(RendererGeodeTest, TiledConvolveBetweenPixelsMatchesOnePass) {
+  const std::string source = WholeCanvasFilterSource(
+      R"(<feConvolveMatrix order="3" kernelMatrix="1 2 1 2 4 2 1 2 1" edgeMode="none"
+                           kernelUnitLength="1.3 0.7"/>)");
+  uint64_t onePassTiles = 0;
+  RendererResourceStats stats;
+  const RendererBitmap onePass =
+      RenderOnTiledDevice(source, {512, 512}, /*maximumTileExtent=*/0, onePassTiles, stats);
+  ASSERT_THAT(onePassTiles, testing::Eq(1u));
+  ASSERT_THAT(test::CountNonTransparentPixels(onePass), testing::Gt(0u));
+  for (const uint32_t extent : {333u, 256u}) {
+    SCOPED_TRACE(testing::Message() << "tile extent " << extent);
+    uint64_t tiles = 0;
+    const RendererBitmap tiled = RenderOnTiledDevice(source, {512, 512}, extent, tiles, stats);
+    ASSERT_THAT(tiles, testing::Gt(1u)) << "Premise: the filter must execute in tiles";
+    editor::tests::CompareBitmapToBitmap(tiled, onePass,
+                                         "tiled_convolve_between_pixels_" + std::to_string(extent),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A canvas wider than one tile runs a convolution in tiles without a test tile extent. The kernel
+/// moves the bar by 100 pixels, over the first tile border.
+TEST_F(RendererGeodeTest, WideConvolveWithKernelUnitLengthMovesTheWholeBar) {
+  const std::string open =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 96">)svg";
+  const std::string filtered = open + R"svg(
+      <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="1200" height="96">
+        <feConvolveMatrix order="3 1" kernelMatrix="0 0 1" edgeMode="none"
+                          kernelUnitLength="100"/>
+      </filter>
+      <rect x="450" y="20" width="100" height="50" fill="#0f0" filter="url(#f)"/></svg>)svg";
+  const std::string moved =
+      open + R"svg(<rect x="550" y="20" width="100" height="50" fill="#0f0"/></svg>)svg";
+  uint64_t tiles = 0;
+  RendererResourceStats stats;
+  const RendererBitmap actual =
+      RenderOnTiledDevice(filtered, {1200, 96}, /*maximumTileExtent=*/0, tiles, stats);
+  ASSERT_THAT(tiles, testing::Gt(1u)) << "Premise: the filter must execute in tiles";
+  const RendererBitmap expected =
+      RenderFilterCanvas(sharedDevice(), moved, {1200, 96}, std::nullopt, stats);
+  ASSERT_THAT(test::CountNonTransparentPixels(expected), testing::Eq(100u * 50u));
+  editor::tests::CompareBitmapToBitmap(actual, expected, "wide_convolve_kernel_unit_length",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// A 1024 x 1024 canvas with a \p primitives filter that no tile can hold runs in one pass when
+/// there is room. Under a surface budget that one pass exceeds, the filter runs on a raster of half
+/// the size, and shows the 512 x 512 canvas with each pixel doubled.
+void ExpectOnePassWithinTheSurfaceBudget(const std::string& primitives, uint64_t surfaceBytes,
+                                         const std::string& name) {
+  const std::string source = WholeCanvasFilterSource(primitives);
+  uint64_t tiles = 0;
+  RendererResourceStats stats;
+  (void)RenderOnTiledDevice(source, {1024, 1024}, /*maximumTileExtent=*/0, tiles, stats);
+  EXPECT_THAT(tiles, testing::Eq(1u)) << "no tile holds the pixels the filter reads";
+  EXPECT_THAT(stats, ReducedFilterRasters(0, 1)) << "with room the filter keeps full resolution";
+
+  const std::shared_ptr<geode::GeodeDevice> device = geode::AcquireSharedGeodeTestDevice();
+  const RendererBitmap reference =
+      RenderFilterCanvas(device, source, {512, 512}, std::nullopt, stats);
+  ASSERT_THAT(test::CountNonTransparentPixels(reference), testing::Gt(0u));
+  const RendererBitmap bounded =
+      RenderFilterCanvas(device, source, {1024, 1024}, surfaceBytes, stats);
+  EXPECT_THAT(stats, ReducedFilterRasters(1, 2));
+  EXPECT_THAT(stats, TiledFilterGraphs(0));
+  editor::tests::CompareBitmapToBitmap(bounded, ReplicatePixels(reference, 2), name,
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// The kernel spreads over 640 pixels along both axes, more than a tile can keep around its core.
+TEST_F(RendererGeodeTest, ConvolveSpreadPastATileStaysWithinTheSurfaceBudget) {
+  ExpectOnePassWithinTheSurfaceBudget(
+      R"(<feConvolveMatrix order="3" kernelMatrix="0 0 0 0 0 0 0 0 1" edgeMode="none"
+                           kernelUnitLength="20"/>)",
+      32 * 1024 * 1024, "one_pass_convolve_kernel_unit_length");
+}
+
+/// The input of the convolution ends inside the filter region, in the first and the last tile. Each
+/// kernel moves the picture by one pixel, and the edge that it moves away from repeats.
+TEST_F(RendererGeodeTest, WideConvolveRepeatsTheEdgesOfASmallerInput) {
+  const std::string open =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 96">)svg";
+  struct Case {
+    std::string_view kernel;
+    std::string_view expected;
+  };
+  constexpr std::array<Case, 2> cases = {{
+      {"0 0 1", R"svg(<rect x="100" y="20" width="2" height="40" fill="#f00"/>
+                      <rect x="481" y="20" width="60" height="40" fill="#00f"/>)svg"},
+      {"1 0 0", R"svg(<rect x="479" y="20" width="60" height="40" fill="#00f"/>
+                      <rect x="998" y="20" width="2" height="40" fill="#00f"/>)svg"},
+  }};
+  for (const Case& test : cases) {
+    SCOPED_TRACE(testing::Message() << "kernel " << test.kernel);
+    const std::string filtered = open + R"svg(
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="1200" height="96">
+          <feOffset x="100" y="20" width="900" height="40" result="bounded"/>
+          <feConvolveMatrix in="bounded" order="3 1" kernelMatrix=")svg" +
+                                 std::string(test.kernel) + R"svg("/>
+        </filter>
+        <g filter="url(#f)">
+          <rect x="100" y="20" width="1" height="40" fill="#f00"/>
+          <rect x="480" y="20" width="60" height="40" fill="#00f"/>
+          <rect x="999" y="20" width="1" height="40" fill="#00f"/>
+        </g></svg>)svg";
+    uint64_t tiles = 0;
+    RendererResourceStats stats;
+    const RendererBitmap actual =
+        RenderOnTiledDevice(filtered, {1200, 96}, /*maximumTileExtent=*/0, tiles, stats);
+    ASSERT_THAT(tiles, testing::Gt(1u)) << "Premise: the filter must execute in tiles";
+    const RendererBitmap expected =
+        RenderFilterCanvas(sharedDevice(), open + std::string(test.expected) + "</svg>", {1200, 96},
+                           std::nullopt, stats);
+    editor::tests::CompareBitmapToBitmap(
+        actual, expected, "wide_convolve_smaller_input_" + std::string(test.kernel.substr(0, 1)),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A convolution whose own subregion is larger than its input repeats the input's edges over whole
+/// tiles, so the filter runs in one pass.
+TEST_F(RendererGeodeTest, WideConvolveRepeatsADistantEdgeInOnePass) {
+  const std::string open =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 96">)svg";
+  const std::string filtered = open + R"svg(
+      <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="1200" height="96">
+        <feOffset x="600" y="20" width="10" height="40" result="bounded"/>
+        <feConvolveMatrix in="bounded" order="1" kernelMatrix="1" x="0" y="0" width="1200"
+                          height="96"/>
+      </filter>
+      <g filter="url(#f)">
+        <rect x="600" y="20" width="5" height="40" fill="#f00"/>
+        <rect x="605" y="20" width="5" height="40" fill="#00f"/>
+      </g></svg>)svg";
+  const std::string repeated = open + R"svg(<rect width="605" height="96" fill="#f00"/>
+      <rect x="605" width="595" height="96" fill="#00f"/></svg>)svg";
+  uint64_t tiles = 0;
+  RendererResourceStats stats;
+  const RendererBitmap actual =
+      RenderOnTiledDevice(filtered, {1200, 96}, /*maximumTileExtent=*/0, tiles, stats);
+  EXPECT_THAT(tiles, testing::Eq(1u));
+  const RendererBitmap expected =
+      RenderFilterCanvas(sharedDevice(), repeated, {1200, 96}, std::nullopt, stats);
+  editor::tests::CompareBitmapToBitmap(actual, expected, "wide_convolve_distant_edge",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// The same kind of filter does not take more memory than the frame allows.
+TEST_F(RendererGeodeTest, ConvolveWithADistantEdgeStaysWithinTheSurfaceBudget) {
+  ExpectOnePassWithinTheSurfaceBudget(
+      R"(<feOffset x="10" y="10" width="20" height="20" result="bounded"/>
+         <feConvolveMatrix in="bounded" order="1" kernelMatrix="1" x="0" y="0" width="64"
+                           height="64"/>)",
+      64 * 1024 * 1024, "one_pass_convolve_distant_edge");
+}
 
 /// A graph the frame's surface budget cannot hold untiled, even in an empty frame, tries tiles at
 /// full resolution before a reduced raster: under a 24 MiB budget a 768 x 768 displacement,

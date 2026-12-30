@@ -5,10 +5,13 @@
 #include <gtest/gtest.h>
 
 #include <deque>
+#include <optional>
 #include <vector>
 
 using testing::ElementsAre;
 using testing::ElementsAreArray;
+using testing::Eq;
+using testing::Optional;
 
 namespace donner::components {
 
@@ -390,6 +393,22 @@ TEST_F(TreeComponentTests, ForAllChildrenRecursivePrunedRejectingRootVisitsOnlyR
   });
 
   EXPECT_THAT(visited, ElementsAre(root));
+}
+
+TEST_F(TreeComponentTests, StepsUpToAncestor) {
+  const Entity root = createEntity();
+  const Entity middle = createEntity();
+  const Entity leaf = createEntity();
+  const Entity sibling = createEntity();
+  tree(root).appendChild(registry_, middle);
+  tree(root).appendChild(registry_, sibling);
+  tree(middle).appendChild(registry_, leaf);
+
+  EXPECT_THAT(StepsUpToAncestor(registry_, leaf, leaf), Optional(0));
+  EXPECT_THAT(StepsUpToAncestor(registry_, leaf, middle), Optional(1));
+  EXPECT_THAT(StepsUpToAncestor(registry_, leaf, root), Optional(2));
+  EXPECT_THAT(StepsUpToAncestor(registry_, leaf, sibling), Eq(std::nullopt));
+  EXPECT_THAT(StepsUpToAncestor(registry_, root, leaf), Eq(std::nullopt));
 }
 
 TEST_F(TreeComponentTests, TypeString) {

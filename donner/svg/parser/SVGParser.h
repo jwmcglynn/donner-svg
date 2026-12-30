@@ -7,6 +7,7 @@
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLDocument.h"
+#include "donner/script/ScriptLimits.h"
 #include "donner/svg/SVGDocument.h"
 
 namespace donner::svg::parser {
@@ -128,6 +129,21 @@ public:
 
     /** Maximum nested SVG element depth converted from an XML document. */
     size_t maximumTreeDepth = kDefaultMaximumTreeDepth;
+
+    /**
+     * Run the scripts of the document: `<script>` elements at the end of parsing, and later event
+     * attributes, listeners and timers. They run without access to files or the network. Without
+     * this, scripts stay in the document as text.
+     *
+     * Has an effect only if Donner was built with scripting, and only for
+     * \ref ProcessingMode::DynamicInteractive. Scripts never run in images.
+     *
+     * Scripts change the document. Set this to false to parse a document that is saved again.
+     */
+    bool runScripts = true;
+
+    /** What the scripts of the document can use before they are ended. */
+    script::ScriptLimits scriptLimits;
   };
 
   /**
