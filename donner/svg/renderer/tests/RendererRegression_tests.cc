@@ -13617,49 +13617,187 @@ TEST_F(RendererRegressionTests, UseContentInheritsAPatternFromTheUse) {
   }
 }
 
+/// A `<use>` whose content paints with `context-fill` or `context-stroke`.
+constexpr UsePatternCase kUseContextPatternCases[] = {
+    {"shape", R"svg(<rect id="s" width="24" height="32" fill="context-fill"/>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"user_space_of_the_use",
+     R"svg(<g id="s"><rect width="12" height="16" transform="translate(4) scale(2)"
+                           fill="context-fill"/></g>)svg",
+     R"svg(<use href="#s" x="4" fill="url(#p)"/>)svg",
+     R"svg(<rect x="4" width="24" height="32" transform="translate(4)" fill="url(#p)"/>)svg"},
+    {"box_of_the_use",
+     R"svg(<g id="s" fill="context-fill"><rect width="16" height="32"/>
+             <rect x="24" width="32" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#b)"/>)svg",
+     R"svg(<path d="M0 0H16V32H0ZM24 0H56V32H24Z" fill="url(#b)"/>)svg"},
+    {"next_to_an_inherited_pattern",
+     R"svg(<g id="s"><rect width="24" height="32" transform="translate(4)"/>
+             <rect x="28" width="24" height="32" transform="translate(4)"
+                   fill="context-fill"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" transform="translate(4)" fill="url(#p)"/>
+             <rect x="32" width="24" height="32" fill="url(#p)"/>)svg"},
+    {"context_fill_as_stroke",
+     R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
+                           stroke="context-fill"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
+    {"context_stroke",
+     R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
+                           stroke="context-stroke"/></g>)svg",
+     R"svg(<use href="#s" stroke="url(#p)"/>)svg",
+     R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
+};
+
 // SVG 2 section 13.2: for `context-fill` and `context-stroke` in the content of a `<use>`, the
 // `<use>` is the context element. Its pattern keeps the user space and the box of the `<use>`,
 // while an inherited pattern has those of each shape.
 TEST_F(RendererRegressionTests, UseContentPaintsWithTheContextPatternOfTheUse) {
-  constexpr UsePatternCase kCases[] = {
-      {"shape", R"svg(<rect id="s" width="24" height="32" fill="context-fill"/>)svg",
-       R"svg(<use href="#s" fill="url(#p)"/>)svg",
-       R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
-      {"user_space_of_the_use",
-       R"svg(<g id="s"><rect width="12" height="16" transform="translate(4) scale(2)"
-                             fill="context-fill"/></g>)svg",
-       R"svg(<use href="#s" x="4" fill="url(#p)"/>)svg",
-       R"svg(<rect x="4" width="24" height="32" transform="translate(4)" fill="url(#p)"/>)svg"},
-      {"box_of_the_use",
-       R"svg(<g id="s" fill="context-fill"><rect width="16" height="32"/>
-               <rect x="24" width="32" height="32"/></g>)svg",
-       R"svg(<use href="#s" fill="url(#b)"/>)svg",
-       R"svg(<path d="M0 0H16V32H0ZM24 0H56V32H24Z" fill="url(#b)"/>)svg"},
-      {"next_to_an_inherited_pattern",
-       R"svg(<g id="s"><rect width="24" height="32" transform="translate(4)"/>
-               <rect x="28" width="24" height="32" transform="translate(4)"
-                     fill="context-fill"/></g>)svg",
-       R"svg(<use href="#s" fill="url(#p)"/>)svg",
-       R"svg(<rect width="24" height="32" transform="translate(4)" fill="url(#p)"/>
-               <rect x="32" width="24" height="32" fill="url(#p)"/>)svg"},
-      {"context_fill_as_stroke",
-       R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
-                             stroke="context-fill"/></g>)svg",
-       R"svg(<use href="#s" fill="url(#p)"/>)svg",
-       R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
-      {"context_stroke",
-       R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
-                             stroke="context-stroke"/></g>)svg",
-       R"svg(<use href="#s" stroke="url(#p)"/>)svg",
-       R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
-  };
-  for (const UsePatternCase& testCase : kCases) {
+  for (const UsePatternCase& testCase : kUseContextPatternCases) {
     const std::string label = "use_context_pattern_" + std::string(testCase.label);
     const RendererBitmap expected = RenderUsePattern(testCase.target, testCase.expected);
     ExpectVisibleBitmap(expected, label);
     editor::tests::CompareBitmapToBitmap(RenderUsePattern(testCase.target, testCase.use), expected,
                                          label, editor::tests::PixelmatchIdentityParams());
   }
+}
+
+/// A resource that draws its content once at its place in the picture, in user space.
+struct UsePatternResource {
+  std::string_view label;
+  std::string_view before;  ///< Markup before the content.
+  std::string_view after;   ///< Markup after the content, with a shape that uses the resource.
+  bool needsFilters = false;
+};
+constexpr UsePatternResource kUsePatternResources[] = {
+    {"mask", R"svg(<mask id="w" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg",
+     R"svg(</mask><rect width="64" height="64" fill="white" mask="url(#w)"/>)svg"},
+    {"pattern", R"svg(<pattern id="w" patternUnits="userSpaceOnUse" width="64" height="64">)svg",
+     R"svg(</pattern><rect width="64" height="64" fill="url(#w)"/>)svg"},
+    {"marker",
+     R"svg(<marker id="w" markerUnits="userSpaceOnUse" markerWidth="64" markerHeight="64">)svg",
+     R"svg(</marker><path d="M0 0H1" fill="none" marker-start="url(#w)"/>)svg"},
+    {"fe_image", R"svg(<defs><g id="w">)svg",
+     R"svg(</g><filter id="wf" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+             <feImage href="#w"/></filter></defs>
+           <rect width="64" height="64" filter="url(#wf)"/>)svg",
+     /*needsFilters=*/true},
+};
+
+/// Compares the `<use>` of each case with its expected picture inside each resource.
+void ExpectUsePatternsInResources(std::span<const UsePatternCase> cases, std::string_view prefix) {
+  for (const UsePatternResource& resource : kUsePatternResources) {
+    if (resource.needsFilters &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
+    for (const UsePatternCase& testCase : cases) {
+      if (testCase.label == "text" && !IsTextBuiltIn()) {
+        continue;
+      }
+      const std::string label = std::string(prefix) + "_" + std::string(resource.label) + "_" +
+                                std::string(testCase.label);
+      SCOPED_TRACE(label);
+      const auto render = [&](std::string_view content) {
+        return RenderUsePattern(
+            testCase.target,
+            std::string(resource.before) + std::string(content) + std::string(resource.after));
+      };
+      const RendererBitmap expected = render(testCase.expected);
+      ExpectVisibleBitmap(expected, label);
+      editor::tests::CompareBitmapToBitmap(render(testCase.use), expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// The content of a resource is copied for each element that uses it. A shape in such a copy has its
+// own tile of a pattern that it inherits, like a shape in the document.
+TEST_F(RendererRegressionTests, UseContentInResourcesInheritsAPatternFromTheUse) {
+  ExpectUsePatternsInResources(kUsePatternCases, "use_pattern_in");
+}
+
+TEST_F(RendererRegressionTests, UseContentInResourcesPaintsWithTheContextPatternOfTheUse) {
+  ExpectUsePatternsInResources(kUseContextPatternCases, "use_context_pattern_in");
+}
+
+// A mask that is black everywhere hides its element, also where the black comes from a pattern that
+// several shapes inherit.
+TEST_F(RendererRegressionTests, MaskWithAnInheritedPatternHidesBehindEachShape) {
+  const RendererBitmap masked = RenderReferenceContract(R"svg(
+    <defs>
+      <pattern id="black" width="8" height="8" patternUnits="userSpaceOnUse">
+        <rect width="8" height="8" fill="black"/>
+      </pattern>
+      <g id="g"><rect width="32" height="64"/><rect x="32" width="32" height="64"/></g>
+      <mask id="m">
+        <rect width="64" height="64" fill="white"/>
+        <use href="#g" fill="url(#black)"/>
+      </mask>
+    </defs>
+    <rect width="64" height="64" fill="red" mask="url(#m)"/>)svg");
+  editor::tests::CompareBitmapToBitmap(masked, RenderReferenceContract(""),
+                                       "mask_with_inherited_pattern",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// The content of a pattern can itself inherit a pattern from a `<use>`. The copies follow such
+// references to any depth, for each element that uses the outer resource, and end at a cycle.
+TEST_F(RendererRegressionTests, UseContentInheritsPatternsThroughOtherPatterns) {
+  constexpr std::string_view kDefinitions = R"svg(<defs>
+    <g id="two"><rect width="16" height="64"/><rect x="24" width="16" height="64"/></g>
+    <pattern id="inner" patternUnits="userSpaceOnUse" width="8" height="8">
+      <rect width="8" height="4" fill="white"/>
+    </pattern>
+    <pattern id="outer" patternUnits="userSpaceOnUse" width="64" height="64">
+      <use href="#two" fill="url(#inner)"/>
+    </pattern>
+    <pattern id="outer-plain" patternUnits="userSpaceOnUse" width="64" height="64">
+      <rect width="16" height="64" fill="url(#inner)"/>
+      <rect x="24" width="16" height="64" fill="url(#inner)"/>
+    </pattern>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <use href="#two" fill="url(#outer)"/>
+    </mask>
+    <mask id="m-plain" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="16" height="64" fill="url(#outer-plain)"/>
+      <rect x="24" width="16" height="64" fill="url(#outer-plain)"/>
+    </mask>
+    <pattern id="cycle" patternUnits="userSpaceOnUse" width="64" height="64">
+      <use href="#two" fill="url(#cycle)"/>
+      <rect y="8" width="64" height="8" fill="white"/>
+    </pattern>
+    <pattern id="cycle-plain" patternUnits="userSpaceOnUse" width="64" height="64">
+      <rect y="8" width="64" height="8" fill="white"/>
+    </pattern>
+  </defs>)svg";
+  const auto render = [&](std::string_view content) {
+    return RenderReferenceContract(std::string(kDefinitions) + std::string(content));
+  };
+  const auto expectSame = [&](std::string_view content, std::string_view expectedContent,
+                              const std::string& label) {
+    const RendererBitmap expected = render(expectedContent);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(render(content), expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+
+  expectSame(R"svg(<rect width="64" height="64" fill="url(#outer)"/>)svg",
+             R"svg(<rect width="64" height="64" fill="url(#outer-plain)"/>)svg",
+             "use_pattern_depth_one");
+  expectSame(R"svg(<rect width="64" height="64" fill="white" mask="url(#m)"/>)svg",
+             R"svg(<rect width="64" height="64" fill="white" mask="url(#m-plain)"/>)svg",
+             "use_pattern_depth_two");
+  expectSame(R"svg(<rect width="20" height="64" fill="white" mask="url(#m)"/>
+                   <rect x="20" width="44" height="64" fill="white" mask="url(#m)"/>)svg",
+             R"svg(<rect width="20" height="64" fill="white" mask="url(#m-plain)"/>
+                   <rect x="20" width="44" height="64" fill="white" mask="url(#m-plain)"/>)svg",
+             "use_pattern_two_elements");
+  expectSame(R"svg(<rect width="64" height="64" fill="url(#cycle)"/>)svg",
+             R"svg(<rect width="64" height="64" fill="url(#cycle-plain)"/>)svg",
+             "use_pattern_cycle");
 }
 
 // The instances of a pattern follow an edit of the `<use>`, of the pattern's content and of the
