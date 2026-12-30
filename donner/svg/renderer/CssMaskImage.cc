@@ -265,13 +265,13 @@ Vector2d FarthestDistance(const Vector2d& point, const Box2d& box) {
 }
 
 /// Largest error of a place in a gradient, in device pixels, that rounding to floats may cause.
-constexpr double kMaxGradientError = 2.0;
+constexpr double kMaxGradientError = 0.5;
 
 /// Whether floats are exact enough for details of a gradient at \p farthest, which holds the
 /// largest distance along each axis from the origin of its coordinates.
 bool IsPlacedInFloat(const Vector2d& farthest, const Vector2d& deviceScale) {
   // INVARIANT: The renderers evaluate gradients with float coordinates. Farther away than this, a
-  // mask could show more than a few pixels of the content that it hides at an edge.
+  // mask could show pixels at an edge that it hides, and the edge of its box could move.
   const Vector2d error = farthest * deviceScale * (std::numeric_limits<float>::epsilon() * 0.5);
   return std::max(error.x, error.y) <= kMaxGradientError;
 }

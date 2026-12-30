@@ -18080,10 +18080,6 @@ TEST_F(RendererRegressionTests, CssMaskLongEllipseWithAFarCenterKeepsItsShape) {
   const Case cases[] = {
       {"wide_1e7", R"(width="10000000" height="64")", kToCorner, Vector2d(1e7 * kHalf, kCorner),
        Vector2d(5e6, 32), after90},
-      {"wide_2e7", R"(width="20000000" height="64")", kToCorner, Vector2d(2e7 * kHalf, kCorner),
-       Vector2d(1e7, 32), after90},
-      {"wide_5e7", R"(width="50000000" height="64")", kToCorner, Vector2d(5e7 * kHalf, kCorner),
-       Vector2d(2.5e7, 32), after90},
       {"wide_outside", R"(width="64" height="64")",
        "radial-gradient(ellipse 10000000px 32px at -5000000px 50%, transparent 75%, white 75%)",
        Vector2d(1e7, 32), Vector2d(-5e6, 32), after75},
@@ -18091,8 +18087,8 @@ TEST_F(RendererRegressionTests, CssMaskLongEllipseWithAFarCenterKeepsItsShape) {
        "repeating-radial-gradient(ellipse 10000000px 32px at -4400000px 50%, white 0%, white 30%, "
        "transparent 30%, transparent 60%)",
        Vector2d(1e7, 32), Vector2d(-4.4e6, 32), rings60},
-      {"tall_2e7", R"(width="64" height="20000000")", kToCorner, Vector2d(kCorner, 2e7 * kHalf),
-       Vector2d(32, 1e7), after90},
+      {"tall_1e7", R"(width="64" height="10000000")", kToCorner, Vector2d(kCorner, 1e7 * kHalf),
+       Vector2d(32, 5e6), after90},
       {"tall_outside", R"(width="64" height="64")",
        "radial-gradient(ellipse 32px 10000000px at 50% -5000000px, transparent 75%, white 75%)",
        Vector2d(32, 1e7), Vector2d(32, -5e6), after75},
@@ -18232,6 +18228,15 @@ TEST_F(RendererRegressionTests, CssMaskGradientTooFarForFloatsHidesItsContent) {
     editor::tests::CompareBitmapToBitmap(render(kRect, image), RenderReferenceContract(""),
                                          "css_mask_too_far_for_floats",
                                          editor::tests::PixelmatchIdentityParams());
+  }
+
+  for (const std::string_view rect :
+       {R"(width="20000000" height="64")", R"(width="64" height="20000000")"}) {
+    SCOPED_TRACE(rect);
+    ExpectVisibleBitmap(render(rect, "linear-gradient(white, white)"), "large element");
+    editor::tests::CompareBitmapToBitmap(
+        render(rect, "radial-gradient(transparent 90%, white 90%)"), RenderReferenceContract(""),
+        "css_mask_large_ellipse", editor::tests::PixelmatchIdentityParams());
   }
 
   // Floats are exact enough for a gradient over an element that is a million pixels wide, and for
