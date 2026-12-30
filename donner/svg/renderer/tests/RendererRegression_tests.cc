@@ -17990,6 +17990,43 @@ TEST_F(RendererRegressionTests, MaskWithAVisibleLossNextToAnInvisibleOneDoesNotS
   }
 }
 
+/// The content of a `<use>` in the document of an image shows the pattern of the `<use>`, so it is
+/// the content that loses the pattern, and only where it shows it.
+TEST_F(RendererRegressionTests, MaskWithAnImageThatLosesThePatternOfAUse) {
+  struct Case {
+    std::string_view label;
+    std::string_view shape;
+    std::string_view pattern;
+    std::array<uint8_t, 4> expected;
+  };
+  constexpr std::string_view kShape = R"svg(<rect width="64" height="64"/>)svg";
+  constexpr Case kCases[] = {
+      {"drawn_pattern", kShape, "url(#black)", {0, 0, 0, 0}},
+      {"lost_pattern", kShape, "url(#tile)", {0, 0, 0, 0}},
+      {"lost_pattern_that_nothing_shows",
+       R"svg(<rect width="64" height="64" fill="white"/>)svg",
+       "url(#tile)",
+       {0, 128, 0, 255}},
+      {"lost_pattern_on_a_transparent_shape",
+       R"svg(<rect width="64" height="64" fill-opacity="0"/>)svg",
+       "url(#tile)",
+       {0, 128, 0, 255}},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    const std::string image =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg" +
+        std::string(kDefinitionsThatCannotBeDrawn) +
+        R"svg(<pattern id="black" width="16" height="16" patternUnits="userSpaceOnUse">
+                <rect width="16" height="16"/></pattern><g id="s">)svg" +
+        std::string(c.shape) + R"svg(</g></defs><use href="#s" fill=")svg" +
+        std::string(c.pattern) + R"svg("/></svg>)svg";
+    ExpectMaskedPixelInEachFrame(
+        R"svg(<image width="64" height="64" href=")svg" + EncodePercentSvgDataUrl(image) + "\"/>",
+        c.expected);
+  }
+}
+
 /// White shapes that a renderer draws as specified show the content, however unusual they are.
 TEST_F(RendererRegressionTests, MaskWithAWhiteShapeThatIsDrawnShowsItsContent) {
   struct WhiteCase {
