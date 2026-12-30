@@ -746,7 +746,7 @@ TEST_P(DonnerControllerEventsTest, FocusEventsBelongToTheInputThatMovesTheFocus)
   for (const std::string_view type : {"mousedown", "blur", "focusout", "focus", "focusin"}) {
     document.addEventListener(type,
                               [&](DomEvent& event) {
-                                EXPECT_THAT(*event.input(), Eq(false));
+                                EXPECT_THAT(event.input()->load(), Eq(false));
                                 inputs.push_back(event.input());
                               },
                               {.capture = true});
@@ -754,7 +754,7 @@ TEST_P(DonnerControllerEventsTest, FocusEventsBelongToTheInputThatMovesTheFocus)
   controller.dispatchPointerEvent(Action::Down, kInB);
   ASSERT_THAT(inputs, testing::SizeIs(5));
   EXPECT_THAT(inputs, testing::Each(inputs.front()));
-  EXPECT_THAT(*inputs.front(), Eq(true));
+  EXPECT_THAT(inputs.front()->load(), Eq(true));
 
   controller.focus(element("c"));
   ASSERT_THAT(inputs, testing::SizeIs(9));
