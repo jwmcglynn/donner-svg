@@ -12,6 +12,13 @@ TEST(SvgFileDialogFilters, ExposesSvgExtension) {
   EXPECT_EQ(filters[0].extensions[0], "svg");
 }
 
+TEST(EditorOpenFileDialogFilters, ExposesSvgAndPsdExtensions) {
+  const std::vector<FileDialogFilter> filters = EditorOpenFileDialogFilters();
+  ASSERT_EQ(filters.size(), 2u);
+  EXPECT_EQ(filters[0].extensions, (std::vector<std::string>{"svg"}));
+  EXPECT_EQ(filters[1].extensions, (std::vector<std::string>{"psd"}));
+}
+
 TEST(FileDialogState, DefaultDirectoryEmptyWithNoContext) {
   const FileDialogState state;
   EXPECT_FALSE(state.defaultDirectory(std::nullopt).has_value());

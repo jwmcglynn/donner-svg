@@ -8,7 +8,8 @@ namespace donner::svg {
 /// Select whether a hit query follows SVG interaction rules or targets editable artwork.
 enum class HitTestMode {
   SvgPointerEvents,  ///< Honor the element's computed pointer-events property.
-  EditorSelection,   ///< Test visible painted geometry regardless of pointer-events.
+  EditorSelection,   ///< Test visible painted geometry regardless of pointer-events, and text in
+                     ///< its whole ink box.
 };
 
 /// Output stream operator for HitTestMode.

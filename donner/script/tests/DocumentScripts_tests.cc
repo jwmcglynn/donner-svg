@@ -34,6 +34,7 @@ using svg::SVGDocument;
 using svg::SVGElement;
 using svg::parser::SVGParser;
 using testing::ElementsAre;
+using testing::Eq;
 using testing::HasSubstr;
 using testing::IsEmpty;
 using testing::Not;
@@ -452,11 +453,15 @@ TEST_F(DocumentScriptsTest, SetTimeRunsTimers) {
     requestAnimationFrame(time => log('frame ' + time));
     setTimeout(() => { throw new Error('late') }, 2000);
   </script>)"));
+  EXPECT_THAT(document.nextScriptTime(), Optional(0.0));
   document.setTime(0.0);
   EXPECT_EQ(Log(document), "frame 0;");
+  EXPECT_THAT(document.nextScriptTime(), Optional(0.5));
   document.setTime(1.0);
   EXPECT_EQ(Log(document), "frame 0;timer;");
+  EXPECT_THAT(document.nextScriptTime(), Optional(2.0));
   document.setTime(2.0);
+  EXPECT_THAT(document.nextScriptTime(), Eq(std::nullopt));
   EXPECT_THAT(Reasons(document.takeScriptDiagnostics()), ElementsAre(HasSubstr("Error: late")));
 }
 
@@ -466,9 +471,11 @@ TEST_F(DocumentScriptsTest, SetTimeWithAccessRunsNoScripts) {
   {
     const svg::DocumentWriteAccess access = document.writeAccess();
     document.setTime(1.0);
+    EXPECT_THAT(document.nextScriptTime(), Eq(std::nullopt));
   }
   EXPECT_EQ(Log(document), "");
-  EXPECT_THAT(Reasons(document.takeScriptDiagnostics()), ElementsAre(HasSubstr("holds access")));
+  EXPECT_THAT(Reasons(document.takeScriptDiagnostics()),
+              ElementsAre(HasSubstr("holds access"), HasSubstr("holds access")));
   document.setTime(1.0);
   EXPECT_EQ(Log(document), "timer;");
 }

@@ -130,6 +130,12 @@ struct TextGlyph {
   double verticalCrossOffset = 0;
   /// Full intrinsic vertical inline offset, including sideways shaping offsets when available.
   std::optional<double> verticalInlineOffset;
+  /// Offset of the glyph from the pen in horizontal text, already included in \ref xPosition and
+  /// \ref yPosition. Marks that attach to a letter have one.
+  Vector2d horizontalPenOffset;
+  /// Distance that `letter-spacing`, `word-spacing` and `textLength` add between the end of the
+  /// glyph's advance and the pen of the next glyph in visual order. It is not part of the advance.
+  double trailingSpacing = 0;
 };
 
 /**

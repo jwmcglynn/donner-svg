@@ -92,9 +92,12 @@ struct FilledArea {
  * @param fillRule Fill rule for \p path.
  * @param targetFromPath Transform into the space of \p rect.
  * @param rect Rectangle to look inside. It needs a width and a height.
+ * @param maxIntersections Maximum intersections of segments. More are too complex. A lower value
+ *   also shortens the search, which is long for two curves that are almost the same.
  */
 FilledArea FindFilledArea(const Path& path, FillRule fillRule, const Transform2d& targetFromPath,
-                          const Box2d& rect);
+                          const Box2d& rect,
+                          std::size_t maxIntersections = PathBooleanOptions().maxIntersections);
 
 /// Which side of the border of a rectangle to look at.
 enum class RectSide : std::uint8_t {

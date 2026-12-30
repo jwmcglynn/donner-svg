@@ -32,6 +32,7 @@ constexpr std::array kReferenceMembers = {
     Property<&GetAnimatedString<StringAttribute::Href>>("href"),
 };
 
+/// Members of `a`. \ref AddLinkFunctions adds those that are not animated.
 constexpr std::array kLinkMembers = {
     Property<&GetAnimatedString<StringAttribute::Href>>("href"),
     Property<&GetAnimatedString<StringAttribute::Target>>("target"),

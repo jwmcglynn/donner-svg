@@ -130,6 +130,13 @@ class ExternalDepManifestTest(unittest.TestCase):
         )
         self.assertIn("SheenBidi", g._KNOWN_EXTERNAL_TARGETS)
 
+    def test_maps_script_engine(self):
+        self.assertEqual(
+            g._resolve_external_dep("@quickjs-ng//:quickjs"),
+            g.ExternalDepResolution("target", "donner_quickjs"),
+        )
+        self.assertIn("donner_quickjs", g._KNOWN_EXTERNAL_TARGETS)
+
     def test_maps_webp_decoder(self):
         self.assertEqual(
             g._resolve_external_dep("@libwebp//:libwebp"),
@@ -436,7 +443,7 @@ class GeneratedRootCmakeTest(unittest.TestCase):
         self.assertIn("PATCH_COMMAND ${CMAKE_COMMAND}", contents)
         self.assertIn("-DSOURCE_DIR=<SOURCE_DIR>", contents)
         self.assertIn("third_party/woff2_bounded_decode.patch", contents)
-        self.assertIn("tools/cmake/apply_woff2_patch.cmake", contents)
+        self.assertIn("tools/cmake/apply_patch.cmake", contents)
 
 
 class GeneratedCompileBudgetTest(unittest.TestCase):
@@ -694,12 +701,24 @@ class ConditionDerivationTest(unittest.TestCase):
     def test_threading_off_is_sampled_and_guarded(self):
         threaded = self._configs_where(lambda c: c.threading)
         compiled_out = self._configs_where(lambda c: not c.threading)
-        self.assertEqual(len(threaded), len(compiled_out))
+        self.assertEqual(len(threaded - {"scripting"}), len(compiled_out))
         for config in g.CMAKE_CONFIGS:
             self.assertEqual("--//donner/base:threading=false" in config.bazel_args,
                              not config.threading, config.name)
         self.assertEqual(g._condition_for_config_names(threaded), "DONNER_THREADING")
         self.assertEqual(g._condition_for_config_names(compiled_out), "NOT DONNER_THREADING")
+
+    def test_scripting_is_sampled_once_and_guarded(self):
+        scripting = self._configs_where(lambda c: c.scripting)
+        self.assertEqual(scripting, {"scripting"})
+        for config in g.CMAKE_CONFIGS:
+            self.assertEqual("--//donner/script:scripting=true" in config.bazel_args,
+                             config.scripting, config.name)
+        self.assertEqual(g._condition_for_config_names(scripting), "DONNER_SCRIPTING")
+        self.assertEqual(
+            g._condition_for_config_names(g._ALL_CONFIG_NAMES - scripting),
+            "NOT DONNER_SCRIPTING",
+        )
 
     def test_thread_library_links_only_with_threading(self):
         out = io.StringIO()
@@ -1179,6 +1198,32 @@ class RustToolchainInEmittedCMakeTest(unittest.TestCase):
             any("invokes a Rust toolchain" in e for e in errors),
             errors,
         )
+
+
+class QuickjsInEmittedCMakeTest(unittest.TestCase):
+    def test_quickjs_is_built_as_bazel_builds_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with (root / "CMakeLists.txt").open("w", encoding="utf-8") as f:
+                g._write_quickjs(f, g._find_module_bazel().read_text(), g.quickjs_build_file())
+            errors = g._validate_generated_output(root, root, {Path("CMakeLists.txt")})
+            contents = (root / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertEqual(errors, [])
+        self.assertTrue(contents.startswith("if(DONNER_SCRIPTING)\n"), contents)
+        for expected in (
+            "URL https://github.com/quickjs-ng/quickjs/archive/refs/tags/",
+            "/third_party/patches/quickjs-check-time-in-built-ins.patch",
+            "tools/cmake/apply_patch.cmake",
+            # Without this, an existing build directory would keep an older patch.
+            '"-DPATCH_SHA256=${donner_patch_sha256}"',
+            "  ${quickjs_ng_SOURCE_DIR}/quickjs.c\n",
+            '"SHELL:-include donner/script/QuickJsSymbols.h" -std=gnu11 -w',
+            "QJS_DISABLE_OS_CLOCK",
+            "QJS_ENABLE_REF_COUNT_SATURATION",
+        ):
+            self.assertIn(expected, contents)
+        # The part of upstream that opens files and starts processes.
+        self.assertNotIn("quickjs-libc", contents)
 
 
 class LibwebpInEmittedCMakeTest(unittest.TestCase):

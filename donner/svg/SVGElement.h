@@ -268,6 +268,7 @@ private:
  * @see \ref SVGDocument
  */
 class SVGElement {
+  friend class AttributeTokenList;
   friend class donner::editor::AsyncSVGDocument;
   friend class donner::editor::CapturedPresentation;
   friend class DocumentFocus;

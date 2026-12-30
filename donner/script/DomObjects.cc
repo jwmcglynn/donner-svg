@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "donner/base/VectorUtils.h"
+#include "donner/script/DomTokenList.h"
 
 namespace donner::script {
 
@@ -61,18 +62,32 @@ bool DomObjects::start(JSContext* context, ScriptEngine& engine) {
       .finalizer = &DomObjects::FinalizeElement,
       .gc_mark = &DomObjects::MarkElement,
   };
-  static constexpr std::array<const char*, kElementViewCount> kViewNames = {
-      "DOMTokenList", "CSSStyleDeclaration", "SVGAnimatedString", "SVGAnimatedLength",
-      "SVGLength",    "SVGAnimatedNumber",   "SVGAnimatedRect",   "SVGRect"};
+  struct ViewClass {
+    const char* name;
+    JSClassExoticMethods* properties = nullptr;
+  };
+  const std::array<ViewClass, kElementViewCount> views = {{
+      {"DOMTokenList", &TokenListIndexes()},
+      {"CSSStyleDeclaration"},
+      {"SVGAnimatedString"},
+      {"SVGAnimatedLength"},
+      {"SVGLength"},
+      {"SVGAnimatedNumber"},
+      {"SVGAnimatedRect"},
+      {"SVGRect"},
+      {"DOMTokenList", &TokenListIndexes()},
+  }};
   JS_NewClassID(runtime, &elementClass_);
-  if (!events_.start(context) || JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
+  if (!events_.start(context) || !urls_.start(context) ||
+      JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
     return false;
   }
   for (std::size_t i = 0; i < kElementViewCount; ++i) {
     const JSClassDef viewClass = {
-        .class_name = kViewNames[i],
+        .class_name = views[i].name,
         .finalizer = &DomObjects::FinalizeView,
         .gc_mark = &DomObjects::MarkView,
+        .exotic = views[i].properties,
     };
     JS_NewClassID(runtime, &viewClasses_[i]);
     if (JS_NewClass(runtime, viewClasses_[i], &viewClass) != 0) {

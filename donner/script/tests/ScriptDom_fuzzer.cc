@@ -27,7 +27,7 @@ constexpr std::string_view kDocument =
 
 /// Statements for the elements in the list `v`. `$a` and `$b` stand for variables of the script,
 /// `$t` for a text.
-constexpr std::array<std::string_view, 52> kStatements = {
+constexpr std::array<std::string_view, 65> kStatements = {
     "$a.appendChild($b)",
     "$a.insertBefore($b, $a.firstElementChild)",
     "$a.replaceChild($b, $a.lastElementChild)",
@@ -80,6 +80,19 @@ constexpr std::array<std::string_view, 52> kStatements = {
     "$a.blur()",
     "$a = document.activeElement",
     "$a.addEventListener('blur', () => { $b.focus(); $a.remove(); }, {once: true})",
+    "$a = document.createElementNS(ns, 'a')",
+    "$a.rel = $t + ' ' + $t",
+    "$a.relList.replace($t, $t)",
+    "$a.data = $b.relList",
+    "$a.textContent = $b.data[1]",
+    "$a.setAttribute('href', 'http://h/' + $t)",
+    "for (const name in $a) $b[name] = $a[name]",
+    "$a.host = $t; $a.pathname = $t; $a.hash = $t",
+    "v.url = new URL($t, v.url ?? 'http://h/a')",
+    "for (const name in v.url) v.url[name] = $t",
+    "if ($a.href) $a.href.baseVal = v.url; $b.textContent = URL.parse($t, v.url)",
+    "$b.data[1] = $t; $b.data[$t] = $t; delete $b.data[0]",
+    "$a.textContent = Object.keys($b.data)",
 };
 
 constexpr std::array<std::string_view, 12> kTexts = {

@@ -15,7 +15,10 @@
 #include "donner/script/DomCall.h"
 #include "donner/script/DomElementClasses.h"
 #include "donner/script/DomEvents.h"
+#include "donner/script/DomLinks.h"
 #include "donner/script/DomStyle.h"
+#include "donner/script/DomTokenList.h"
+#include "donner/script/DomUrl.h"
 #include "donner/script/ScriptTimers.h"
 #include "donner/svg/SVGSVGElement.h"
 
@@ -383,13 +386,6 @@ JSValue RemoveAttribute(DomCall& call) {
   return JS_UNDEFINED;
 }
 
-/// Get the second argument of a function that turns something on or off, if the script gave it.
-std::optional<bool> ForceArgument(const DomCall& call) {
-  const JSValueConst value = call.argument(1);
-  return JS_IsUndefined(value) ? std::nullopt
-                               : std::make_optional(JS_ToBool(call.context(), value) != 0);
-}
-
 std::optional<DomError> ValidateAttributeName(const XMLQualifiedNameRef& name) {
   if (SVGElement::IsValidAttributeName(name)) {
     return std::nullopt;
@@ -408,7 +404,7 @@ JSValue ToggleAttribute(DomCall& call) {
     return call.fail(*error);
   }
   const bool isPresent = element->hasAttribute(qualifiedName);
-  const bool isWanted = ForceArgument(call).value_or(!isPresent);
+  const bool isWanted = call.forceArgument().value_or(!isPresent);
   if (isWanted && !isPresent) {
     const JSValue result = call.writeAttribute(*element, qualifiedName, "");
     if (JS_IsException(result)) {
@@ -700,125 +696,6 @@ JSValue Blur(DomCall& call) {
   return JS_UNDEFINED;
 }
 
-JSValue GetClassList(DomCall& call) {
-  return call.thisElement()
-             ? call.objects().view(call.context(), call.self(), ElementView::ClassList)
-             : JS_EXCEPTION;
-}
-
-JSValue SetClassList(DomCall& call) {
-  // SPEC: DOM: `classList` has `[PutForwards=value]`, so this sets the attribute.
-  std::optional<SVGElement> element = call.thisElement();
-  const std::optional<std::string> value = element ? call.text(0) : std::nullopt;
-  return value ? call.writeAttribute(*element, "class", *value) : JS_EXCEPTION;
-}
-
-std::optional<DomError> ValidateClassName(std::string_view name) {
-  if (name.empty()) {
-    return DomError{DomErrorType::SyntaxError, "The class name is empty"};
-  }
-  if (name.find_first_of(kWhitespace) != std::string_view::npos) {
-    return DomError{DomErrorType::InvalidCharacterError, "The class name contains whitespace"};
-  }
-  return std::nullopt;
-}
-
-/// Add or remove all classes that are arguments.
-JSValue ChangeClasses(DomCall& call,
-                      Expected<void, DomError> (SVGElement::*change)(std::string_view)) {
-  std::optional<SVGElement> element = call.thisView(ElementView::ClassList);
-  if (!element) {
-    return JS_EXCEPTION;
-  }
-  std::vector<std::string> names;
-  std::optional<DomError> error;
-  for (std::size_t i = 0; i < call.argumentCount(); ++i) {
-    std::optional<std::string> name = call.text(i);
-    if (!name) {
-      return JS_EXCEPTION;
-    }
-    if (!error) {
-      error = ValidateClassName(*name);
-    }
-    names.push_back(*std::move(name));
-  }
-  // SPEC: DOM, DOMTokenList `add` and `remove`: a wrong name keeps the others from being used.
-  if (error) {
-    return call.fail(*error);
-  }
-  for (const std::string& name : names) {
-    if (!call.countWritten(element->className().size() + name.size(), /*attributes=*/1)) {
-      return DomCall::limitReached();
-    }
-    const Expected<void, DomError> result = ((*element).*change)(name);
-    if (!result.has_value()) {
-      return call.fail(result.error());
-    }
-  }
-  return JS_UNDEFINED;
-}
-
-JSValue AddClasses(DomCall& call) {
-  return ChangeClasses(call, &SVGElement::addClass);
-}
-
-JSValue RemoveClasses(DomCall& call) {
-  return ChangeClasses(call, &SVGElement::removeClass);
-}
-
-JSValue ToggleClass(DomCall& call) {
-  std::optional<SVGElement> element = call.thisView(ElementView::ClassList);
-  const std::optional<std::string> name = element ? call.text(0) : std::nullopt;
-  if (!name) {
-    return JS_EXCEPTION;
-  }
-  return call.countWritten(element->className().size() + name->size(), /*attributes=*/1)
-             ? call.result(element->toggleClass(*name, ForceArgument(call)))
-             : DomCall::limitReached();
-}
-
-JSValue ContainsClass(DomCall& call) {
-  const std::optional<SVGElement> element = call.thisView(ElementView::ClassList);
-  const std::optional<std::string> name = element ? call.text(0) : std::nullopt;
-  return name ? call.result(element->hasClass(*name)) : JS_EXCEPTION;
-}
-
-JSValue ClassAt(DomCall& call) {
-  const std::optional<SVGElement> element = call.thisView(ElementView::ClassList);
-  std::uint32_t index = 0;
-  if (!element || JS_ToUint32(call.context(), &index, call.argument(0)) < 0) {
-    return JS_EXCEPTION;
-  }
-  const Expected<std::vector<RcString>, DomError> classes = element->classList();
-  if (!classes.has_value()) {
-    return call.fail(classes.error());
-  }
-  return index < classes.value().size() ? call.result(std::string_view(classes.value()[index]))
-                                        : JS_NULL;
-}
-
-JSValue ClassCount(DomCall& call) {
-  const std::optional<SVGElement> element = call.thisView(ElementView::ClassList);
-  if (!element) {
-    return JS_EXCEPTION;
-  }
-  const Expected<std::vector<RcString>, DomError> classes = element->classList();
-  return classes.has_value()
-             ? JS_NewUint32(call.context(), static_cast<std::uint32_t>(classes.value().size()))
-             : call.fail(classes.error());
-}
-
-JSValue GetClassText(DomCall& call) {
-  const std::optional<SVGElement> element = call.thisView(ElementView::ClassList);
-  return element ? call.result(std::string_view(element->className())) : JS_EXCEPTION;
-}
-
-JSValue SetClassText(DomCall& call) {
-  std::optional<SVGElement> element = call.thisView(ElementView::ClassList);
-  const std::optional<std::string> value = element ? call.text(0) : std::nullopt;
-  return value ? call.writeAttribute(*element, "class", *value) : JS_EXCEPTION;
-}
-
 JSValue DocumentElement(DomCall& call) {
   return call.isThisDocument()
              ? call.result(std::make_optional<SVGElement>(call.document().svgElement()))
@@ -885,7 +762,6 @@ constexpr std::array kElementMembers = {
     Property<&NodeType<1>>("nodeType"),
     Property<&OwnerDocument>("ownerDocument"),
     Property<&ParentNode>("parentNode"),
-    WritableProperty<&GetClassList, &SetClassList>("classList"),
     WritableProperty<&GetFromElement<&IdOf>, &SetId>("id"),
     WritableProperty<&GetFromElement<&TextContentOf>, &SetTextContent>("textContent"),
     Method<&AppendChild, 1>("appendChild"),
@@ -918,13 +794,6 @@ constexpr std::array kSvgElementMembers = {
     Method<&Focus, 0>("focus"),
 };
 
-constexpr std::array kClassListMembers = {
-    Property<&ClassCount>("length"),       WritableProperty<&GetClassText, &SetClassText>("value"),
-    Method<&AddClasses, 0>("add"),         Method<&ClassAt, 1>("item"),
-    Method<&ContainsClass, 1>("contains"), Method<&GetClassText, 0>("toString"),
-    Method<&RemoveClasses, 0>("remove"),   Method<&ToggleClass, 1>("toggle"),
-};
-
 constexpr std::array kDocumentMembers = {
     Property<&DocumentElement>("documentElement"),  Property<&DocumentElement>("rootElement"),
     Property<&DocumentNodeName>("nodeName"),        Property<&NodeType<9>>("nodeType"),
@@ -945,18 +814,16 @@ bool AddDomFunctions(JSContext* context) {
   const JSValue element = builder.addClass("Element", node);
   const JSValue svgElement = builder.addClass("SVGElement", element);
   const JSValue document = builder.addClass("Document", node);
-  const JSValue classList = builder.addClass("DOMTokenList", JS_NULL);
+  AddTokenListFunctions(builder, element);
   builder.addMembers(element, kSearchMembers);
   builder.addMembers(element, kElementMembers);
   builder.addMembers(svgElement, kSvgElementMembers);
   builder.addMembers(document, kSearchMembers);
   builder.addMembers(document, kDocumentMembers);
-  builder.addMembers(classList, kClassListMembers);
 
   const JSValue documentObject = JS_NewObjectProto(context, document);
   objects.setDocumentObject(documentObject);
   builder.addGlobal("document", JS_DupValue(context, documentObject));
-  objects.setViewPrototype(context, ElementView::ClassList, classList);
   AddStyleFunctions(builder, element);
   AddEventFunctions(builder, eventTarget);
   const JSValue global = JS_GetGlobalObject(context);
@@ -965,6 +832,8 @@ bool AddDomFunctions(JSContext* context) {
   AddTimerFunctions(builder);
   AddAnimatedValueClasses(builder);
   AddElementClasses(builder, svgElement);
+  AddLinkFunctions(builder);
+  AddUrlFunctions(builder);
   JS_FreeValue(context, svgElement);
   JS_FreeValue(context, document);
   JS_FreeValue(context, element);
