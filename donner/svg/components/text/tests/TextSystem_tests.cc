@@ -1731,6 +1731,28 @@ TEST_F(TextSystemTest, CssWhiteSpaceNormalizesCarriageReturns) {
               testing::ElementsAre(TextSpanTextIs("A\nB\nC")));
 }
 
+// CSS Text 3 section 5.5: U+0085, U+2028 and U+2029 break a line whatever the `white-space` value.
+TEST_F(TextSystemTest, CssWhiteSpaceKeepsUnicodeForcedBreaksInEveryMode) {
+  const std::string collapsed =
+      std::string("A") + kLineBreak + "B" + kParagraphBreak + "C" + kParagraphBreak + "D";
+  const std::string spaced =
+      std::string("A ") + kLineBreak + " B" + kParagraphBreak + "C" + kParagraphBreak + "D";
+  const std::pair<const char*, std::string> cases[] = {
+      {"style='white-space:normal'", collapsed},   {"style='white-space:nowrap'", collapsed},
+      {"style='white-space:pre-line'", collapsed}, {"style='white-space:pre'", spaced},
+      {"style='white-space:pre-wrap'", spaced},    {"xml:space='preserve'", spaced},
+  };
+  for (const auto& [attributes, expected] : cases) {
+    SCOPED_TRACE(attributes);
+    auto document =
+        ParseAndCompute(std::string("<svg xmlns='http://www.w3.org/2000/svg'><text id='t' ") +
+                        attributes + ">A &#x2028; B&#x2029;C&#x85;D</text></svg>");
+    const auto entity = document.querySelector("#t")->unsafeEntityHandle().entity();
+    EXPECT_THAT(document.registry().get<ComputedTextComponent>(entity).spans,
+                testing::ElementsAre(TextSpanTextIs(expected)));
+  }
+}
+
 TEST_F(TextSystemTest, CssWhiteSpacePreservesSupplementaryPositioningIndices) {
   auto document = ParseAndCompute(
       "<svg xmlns=\'http://www.w3.org/2000/svg\'><text id='t' white-space='pre' x='1 2 3 4'>"
@@ -1995,6 +2017,22 @@ TEST_F(TextSystemTest, FirstLetterIncludesPunctuationAndCombiningMarks) {
   }
 }
 
+TEST_F(TextSystemTest, FirstLineEndsAtUnicodeForcedBreak) {
+  for (const char* separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    SCOPED_TRACE(separator);
+    auto document = ParseAndCompute(
+        std::string("<svg xmlns='http://www.w3.org/2000/svg'>"
+                    "<style>text::first-line { fill: green; }</style><text id='t'>AB") +
+        separator + "CD</text></svg>");
+    const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+    const auto& computed = document.registry().get<ComputedTextComponent>(text);
+    ASSERT_THAT(computed.spans, SizeIs(2));
+    EXPECT_THAT(computed.spans[0], TextSpanTextIs("AB"));
+    EXPECT_THAT(computed.spans[0].pseudoStyle, testing::NotNull());
+    EXPECT_THAT(computed.spans[1].pseudoStyle, testing::IsNull());
+  }
+}
+
 TEST_F(TextSystemTest, FirstLineSplitsAtPreservedNewlineAndRespectsTspanPrecedence) {
   auto document = ParseAndCompute(
       "<svg xmlns='http://www.w3.org/2000/svg'>"
@@ -2051,6 +2089,33 @@ TEST_F(TextSystemTest, PreservedLineFeedOnATextPathDoesNotEndTheFirstLine) {
   }
   EXPECT_THAT(spans, testing::ElementsAre(testing::Pair("AB", true), testing::Pair("CD\nEF", true),
                                           testing::Pair("GH", true), testing::Pair("\nIJ", false)));
+}
+
+// SPEC: SVG 2 section 11.8: text on a path is like a single line of pre-formatted text.
+TEST_F(TextSystemTest, UnicodeForcedBreakOnATextPathDoesNotEndTheFirstLine) {
+  for (const char* separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    SCOPED_TRACE(separator);
+    auto document = ParseAndCompute(std::string("<svg xmlns='http://www.w3.org/2000/svg'>"
+                                                "<style>text::first-line { fill: green; }</style>"
+                                                "<defs><path id='p' d='M 0 20 L 200 20'/></defs>"
+                                                "<text id='t'>AB<textPath href='#p'>CD") +
+                                    separator + "EF</textPath>GH" + separator + "IJ</text></svg>");
+
+    const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+    std::vector<std::pair<std::string, bool>> spans;
+    for (const auto& span : document.registry().get<ComputedTextComponent>(text).spans) {
+      if (!span.text.empty()) {
+        spans.emplace_back(span.text.str(), span.hasFirstLinePseudoStyle);
+      }
+    }
+    using testing::EndsWith;
+    using testing::Pair;
+    using testing::StartsWith;
+    EXPECT_THAT(spans,
+                testing::ElementsAre(Pair("AB", true),
+                                     Pair(testing::AllOf(StartsWith("CD"), EndsWith("EF")), true),
+                                     Pair("GH", true), Pair(EndsWith("IJ"), false)));
+  }
 }
 
 TEST_F(TextSystemTest, FirstLetterOnTextPathDoesNotStartNewChunkOnSplitSpan) {
