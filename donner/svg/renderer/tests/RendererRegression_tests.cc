@@ -18183,10 +18183,10 @@ TEST_F(RendererRegressionTests, MaskWithATextOverTheCopyLimitDoesNotShowWhatTheT
   }
 }
 
-/// A document that shows \p content. With \p usesUpCopies, invisible `<use>` elements before and
-/// after it need more copies than one render tree may have, so nothing that \p content refers to is
-/// copied.
-std::string DocumentWithCopies(std::string_view content, bool usesUpCopies) {
+/// A document that shows \p content. With \p refusesCopies, invisible `<use>` elements before and
+/// after it refer to others more deeply than allowed. A render tree makes no copies after that, so
+/// nothing that \p content refers to is copied.
+std::string DocumentWithCopies(std::string_view content, bool refusesCopies) {
   std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
     <defs>
       <pattern id="tile" patternUnits="userSpaceOnUse" width="64" height="64">
@@ -18199,33 +18199,29 @@ std::string DocumentWithCopies(std::string_view content, bool usesUpCopies) {
         <rect width="64" height="64" fill="white"/></mask>
       <rect id="box" x="40" width="24" height="64"/>
       <filter id="image" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
-        <feImage href="#box"/></filter>
-      <g id="large">)svg";
-  constexpr std::size_t kUses = 64;
-  constexpr std::size_t kRects =
-      components::ShadowTreeResourceBudget::kMaximumGeneratedEntities / kUses + 1;
-  for (std::size_t i = 0; usesUpCopies && i < kRects; ++i) {
-    source += "<rect width=\"1\" height=\"1\"/>";
+        <feImage href="#box"/></filter>)svg";
+  constexpr std::size_t kDepth = components::ShadowTreeResourceBudget::kMaximumReferenceDepth + 1;
+  for (std::size_t i = 0; refusesCopies && i < kDepth; ++i) {
+    source +=
+        "<use id=\"chain" + std::to_string(i) + "\" href=\"#chain" + std::to_string(i + 1) + "\"/>";
   }
-  source += "</g></defs>";
-  std::string uses = "<g opacity=\"0\">";
-  for (std::size_t i = 0; usesUpCopies && i < kUses; ++i) {
-    uses += "<use href=\"#large\"/>";
-  }
-  uses += "</g>";
-  return source + uses + std::string(content) + uses + "</svg>";
+  source += "<rect id=\"chain" + std::to_string(kDepth) + "\" width=\"1\" height=\"1\"/></defs>";
+  const std::string_view use =
+      refusesCopies ? R"svg(<g opacity="0"><use href="#chain0"/></g>)svg" : "";
+  return source + std::string(use) + std::string(content) + std::string(use) + "</svg>";
 }
 
 /// Expects that a mask of a white rectangle and an image of \p content, which draws black at the
 /// right, shows the middle, and that it shows nothing if the image has no copies left.
 void ExpectRefusedCopyHidesTheMiddle(std::string_view content) {
-  for (const bool usesUpCopies : {false, true}) {
-    SCOPED_TRACE(testing::Message() << "usesUpCopies=" << usesUpCopies);
-    const std::string svg = DocumentWithCopies(content, usesUpCopies);
+  for (const bool refusesCopies : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "refusesCopies=" << refusesCopies);
+    const std::string svg = DocumentWithCopies(content, refusesCopies);
     ExpectMaskedPixelInEachFrame(
         R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
             EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg",
-        usesUpCopies ? std::array<uint8_t, 4>{0, 0, 0, 0} : std::array<uint8_t, 4>{0, 128, 0, 255});
+        refusesCopies ? std::array<uint8_t, 4>{0, 0, 0, 0}
+                      : std::array<uint8_t, 4>{0, 128, 0, 255});
   }
 }
 
@@ -18325,7 +18321,7 @@ TEST_F(RendererRegressionTests, MaskWithAnInvisibleRefusedCopyShowsItsContent) {
            R"svg(<g opacity="0"><use href="#box"/></g>)svg",
        }) {
     SCOPED_TRACE(content);
-    const std::string svg = DocumentWithCopies(content, /*usesUpCopies=*/true);
+    const std::string svg = DocumentWithCopies(content, /*refusesCopies=*/true);
     ExpectMaskedPixelInEachFrame(
         R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
             EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg",
@@ -18336,12 +18332,12 @@ TEST_F(RendererRegressionTests, MaskWithAnInvisibleRefusedCopyShowsItsContent) {
 /// An element whose mask is not copied is hidden. Without its mask it could show what the mask
 /// hides.
 TEST_F(RendererRegressionTests, ElementWithARefusedMaskIsHidden) {
-  for (const bool usesUpCopies : {false, true}) {
-    SCOPED_TRACE(testing::Message() << "usesUpCopies=" << usesUpCopies);
+  for (const bool refusesCopies : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "refusesCopies=" << refusesCopies);
     SVGDocument document = ParseSvg(DocumentWithCopies(
-        R"svg(<rect width="64" height="64" fill="#008000" mask="url(#all)"/>)svg", usesUpCopies));
-    ExpectMiddlePixelInEachFrame(document, usesUpCopies ? std::array<uint8_t, 4>{0, 0, 0, 0}
-                                                        : std::array<uint8_t, 4>{0, 128, 0, 255});
+        R"svg(<rect width="64" height="64" fill="#008000" mask="url(#all)"/>)svg", refusesCopies));
+    ExpectMiddlePixelInEachFrame(document, refusesCopies ? std::array<uint8_t, 4>{0, 0, 0, 0}
+                                                         : std::array<uint8_t, 4>{0, 128, 0, 255});
   }
 }
 
