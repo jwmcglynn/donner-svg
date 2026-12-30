@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/css/MediaEnvironment.h"
 #include "donner/svg/components/FontResourceGraph.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
@@ -924,10 +925,11 @@ private:
                        const components::RenderingInstanceComponent& instance,
                        const components::ComputedStyleComponent& style, Registry& hostRegistry,
                        Entity hostEntity);
-  /// Draw a whole sub-document into @p viewportBounds. The referencing element's own opacity is
-  /// applied by its caller's layer, not here.
-  void drawSubDocument(SVGDocument& subDocument, const Box2d& viewportBounds,
-                       const PreserveAspectRatio& aspectRatio,
+  /// Draw a whole sub-document into @p viewportBounds, with its media queries evaluated against
+  /// @p mediaSettings. The referencing element's own opacity is applied by its caller's layer, not
+  /// here.
+  void drawSubDocument(SVGDocument& subDocument, const css::MediaSettings& mediaSettings,
+                       const Box2d& viewportBounds, const PreserveAspectRatio& aspectRatio,
                        const Transform2d& parentAbsoluteTransform, Registry& hostRegistry,
                        Entity hostEntity);
   void drawAdmittedSubDocument(SVGDocument& subDocument, const Box2d& viewportBounds,

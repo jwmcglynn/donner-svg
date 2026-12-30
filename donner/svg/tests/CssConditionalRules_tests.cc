@@ -94,6 +94,8 @@ TEST(CssConditionalRulesTests, MatchingRulesTakePartInTheCascadeInDocumentOrder)
            "rect { fill: red } @supports (FILL: red) { rect { fill: green } }",
            "rect { fill: green } @supports (fill: 10invalid) { rect { fill: red } }",
            "rect { fill: green } @supports (unknown: red) { rect { fill: red } }",
+           "rect { fill: red } @supports (color-scheme: light dark) { rect { fill: green } }",
+           "rect { fill: green } @supports (color-scheme: only) { rect { fill: red } }",
            "rect { fill: red } @supports not (unknown syntax) { rect { fill: green } }",
            "rect { fill: red } @supports (--custom: 1) { rect { fill: green } }",
            "rect { fill: red } @supports (fill: var(--x)) { rect { fill: green } }",

@@ -34,9 +34,9 @@ The matrix has 4,141 rows in 17 ledgers:
 
 | Class                 | Rows  | Meaning                                                                |
 | --------------------- | ----- | ---------------------------------------------------------------------- |
-| `conformant`          | 2,206 | The code was read and a named test asserts the behavior.               |
+| `conformant`          | 2,205 | The code was read and a named test asserts the behavior.               |
 | `conformant-untested` | 265   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 506   | Implemented with named missing values, cases or sub-features.          |
+| `partial`             | 507   | Implemented with named missing values, cases or sub-features.          |
 | `divergent`           | 141   | Implemented, and behaves differently from the specification.           |
 | `missing`             | 594   | Not implemented.                                                       |
 | `not-applicable`      | 355   | Outside what a script-free XML renderer must do, with a stated reason. |
@@ -44,8 +44,8 @@ The matrix has 4,141 rows in 17 ledgers:
 | `legacy`              | 30    | Donner implements something the CR or the dependent TR removed.        |
 
 These counts are not a conformance percentage;
-[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,241
-`partial`, `divergent` and `missing` rows, 2 are rated high impact, 106 medium and 1,133 low. The 2
+[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,242
+`partial`, `divergent` and `missing` rows, 2 are rated high impact, 105 medium and 1,135 low. The 2
 high rows are both about fonts.
 
 The findings that matter most, those against the CR's own chapters first:
@@ -58,8 +58,7 @@ The findings that matter most, those against the CR's own chapters first:
   a child transform inside `clipPathUnits="objectBoundingBox"` applies in the wrong order.
 - **Hit testing ignores clips and treats text as one box.** Clipped-away area captures events, and so
   do the gaps inside the box of a text.
-- **Wrapped SVG text is incomplete.** Lines do not break at U+2028, and `text-align`,
-  `text-overflow` and `word-break` have no effect.
+- **Wrapped SVG text is incomplete.** `text-align`, `text-overflow` and `word-break` have no effect.
 - **Fonts are the largest area outside the CR's own chapters.** Generic families such as `monospace`
   draw one fallback face unless the host maps them, and the basic text backend never uses
   `@font-face` fonts.
@@ -415,7 +414,7 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         in [text_layout](../spec_audit/text_layout.md).
   - [x] UAX #14 line breaking in wrapped text. `feat:css-text-3/line-breaking-uax14` in
         [text_font_properties](../spec_audit/text_font_properties.md).
-  - [ ] Wrapped text rules: `line-height` on inline elements, tailored and forced line breaks,
+  - [ ] Wrapped text rules: `line-height` on inline elements, tailored line breaks,
         `text-overflow`, `text-align` (12 to 20 days). `feat:svg2/text-wrap-css-line-breaking`,
         `prop:text-overflow` in [text_layout](../spec_audit/text_layout.md); `prop:line-height`,
         `prop:word-break`, `prop:text-align` in
@@ -533,7 +532,7 @@ Per ledger:
 | ----------------------------------------------------------------------------- | ----- | ------------ | --------------------- | --------- | ----------- | --------- | ---------------- | ---------------- | -------- | -------------------- | ------ | ----- |
 | [structure](../spec_audit/structure.md)                                       | 214   | 103          | 15                    | 35        | 5           | 14        | 38               | 3                | 1        | 0                    | 2      | 52    |
 | [shapes_paths](../spec_audit/shapes_paths.md)                                 | 156   | 123          | 12                    | 13        | 3           | 0         | 2                | 3                | 0        | 0                    | 0      | 16    |
-| [text_layout](../spec_audit/text_layout.md)                                   | 185   | 131          | 7                     | 16        | 6           | 6         | 8                | 3                | 8        | 0                    | 3      | 25    |
+| [text_layout](../spec_audit/text_layout.md)                                   | 185   | 130          | 7                     | 17        | 6           | 6         | 8                | 3                | 8        | 0                    | 2      | 27    |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) | 199   | 144          | 11                    | 25        | 6           | 6         | 4                | 2                | 1        | 0                    | 0      | 37    |
 | [clipping_masking](../spec_audit/clipping_masking.md)                         | 192   | 80           | 2                     | 18        | 7           | 76        | 5                | 4                | 0        | 0                    | 15     | 86    |
 | [filters_core](../spec_audit/filters_core.md)                                 | 212   | 157          | 20                    | 17        | 5           | 4         | 4                | 4                | 1        | 0                    | 2      | 24    |
@@ -548,7 +547,7 @@ Per ledger:
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 191          | 28                    | 14        | 8           | 61        | 43               | 5                | 1        | 0                    | 0      | 83    |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 145          | 25                    | 22        | 4           | 16        | 38               | 4                | 0        | 0                    | 3      | 39    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 66           | 5                     | 31        | 29          | 19        | 10               | 2                | 0        | 0                    | 5      | 74    |
-| **Total**                                                                     | 4,141 | 2,206        | 265                   | 506       | 141         | 594       | 355              | 44               | 30       | 2                    | 106    | 1,133 |
+| **Total**                                                                     | 4,141 | 2,205        | 265                   | 507       | 141         | 594       | 355              | 44               | 30       | 2                    | 105    | 1,135 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -556,15 +555,15 @@ Per ledger:
 | Impact | Rows  | `partial` | `divergent` | `missing` |
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 2     | 2         | 0           | 0         |
-| medium | 106   | 48        | 13          | 45        |
-| low    | 1,133 | 456       | 128         | 549       |
+| medium | 105   | 47        | 13          | 45        |
+| low    | 1,135 | 458       | 128         | 549       |
 
 | Size | S     | M   | L   | XL |
 | ---- | ----- | --- | --- | -- |
-| Rows | 903   | 234 | 98  | 6  |
+| Rows | 904   | 234 | 98  | 6  |
 
-507 of these 1,241 rows have a test that touches the area; 734 have none. Of the 2,471 rows in the
-two conformant classes, 2,206 name an asserting test and 265 do not.
+508 of these 1,242 rows have a test that touches the area; 734 have none. Of the 2,470 rows in the
+two conformant classes, 2,205 name an asserting test and 265 do not.
 
 ## Audit Method
 
@@ -606,7 +605,7 @@ that does not assert the behavior.
   the cited lines.
 - The sample puts the rate of `conformant` rows that are not actually conformant at about 5 percent
   (2 of 42), and the rate of rows whose named test does not assert the behavior at about 5 percent
-  more. The 2,206 `conformant` total should be read with that error rate: outside the sample and the
+  more. The 2,205 `conformant` total should be read with that error rate: outside the sample and the
   rows whose code changed, the class was read once.
 - Test evidence is a named test read far enough to see what it asserts. For resvg cases it is the
   registration in `donner/svg/renderer/tests/resvg_test_suite.cc` (compared, thresholded,
@@ -748,7 +747,7 @@ revision `f75686728`.
 | Markers scale on a non-scaling stroke (fixed)                            | A marker in `strokeWidth` units follows the used stroke width.                                  | Fixed: the marker scale and `getBBox` read `vector-effect` and use the painted stroke width.                                                                                 | `<g transform="scale(4)"><path vector-effect="non-scaling-stroke" marker-end="url(#m)" .../></g>` | `MarkerStrokeWidthScale` in `donner/svg/core/NonScalingStroke.h`                                                                                    | none                                                                                                                             | `feat:svg2/painting-vector-effect-markers` in [painting_properties](../spec_audit/painting_properties.md)                                                                                                                                                                                                                                                                                                                |
 | `transform-box` missing                                                  | `fill-box` selects the object bounding box as the reference box.                                | The property is not registered.                                                                                                                                              | `transform-box: fill-box; transform-origin: center`                                               | no match for `transform-box` in `donner/svg/properties/PropertyRegistry.cc`                                                                         | none                                                                                                                             | `prop:transform-box`, `val:transform-box/fill-box` in [transforms_coordinates](../spec_audit/transforms_coordinates.md)                                                                                                                                                                                                                                                                                                  |
 | Font-relative units use default metrics in some consumers                | `em` and `rem` resolve against the computed font size.                                          | Right for shapes, sized elements, strokes, clip shapes and text. Markers, mask and filter regions, filter primitive subregions, gradients and pattern tiles use a 16px font. | `<marker markerWidth="1em">` under `font-size="32"`                                               | `donner/base/RelativeLengthMetrics.h:128-197`                                                                                                       | none                                                                                                                             | `feat:css-values-4/unit-em`, `feat:css-values-4/unit-rem` in [css_syntax_values](../spec_audit/css_syntax_values.md)                                                                                                                                                                                                                                                                                                     |
-| Wrapped text misses some line breaks                                     | CSS Text forces a break at U+0085, U+2028 and U+2029, whatever the `white-space` value.         | These characters only allow a break.                                                                                                                                         | Text with U+2028 stays on one line unless it reaches the end of the line.                         | `donner/svg/text/SoftWrapOpportunities.cc` (`TailoredOpportunities`), `donner/svg/text/TextEngine.cc` (`IsSoftBreakAfter`)                          | none                                                                                                                             | `feat:svg2/text-wrap-css-line-breaking` in [text_layout](../spec_audit/text_layout.md); `feat:css-text-3/line-breaking-uax14` in [text_font_properties](../spec_audit/text_font_properties.md)                                                                                                                                                                                                                           |
+| Wrapped text misses some line breaks (fixed)                             | CSS Text forces a break at U+000B, U+000C, U+0085, U+2028 and U+2029 for any `white-space`.     | Fixed: each of these characters starts a new line; U+0085 and U+2029 also end a bidi paragraph.                                                                              | None; text with U+2028 continues on the next line.                                                | `donner/svg/core/WhiteSpace.h` (`ForcedBreakControl`), `donner/svg/text/TextEngine.cc` (`FindForcedLineBreak`)                                      | `SVGTextElementPublicApiTests.UnicodeForcedBreaksStartANewLine`, `ControlCharactersSetThroughTheDomStartANewLine`                | `feat:svg2/text-wrap-css-line-breaking` in [text_layout](../spec_audit/text_layout.md); `feat:css-text-3/line-breaking-uax14` in [text_font_properties](../spec_audit/text_font_properties.md)                                                                                                                                                                                                                           |
 | Unprefixed type selectors miss a prefixed document (fixed)               | With no default `@namespace`, `rect` matches `rect` in any namespace.                           | Fixed: `TypeSelector` distinguishes unprefixed `E` from `\|E` and `StylesheetParser` resolves `@namespace` rules to URIs.                                                    | `rect {}` matches `<svg:rect>`.                                                                   | `donner/css/selectors/TypeSelector.h`; `donner/css/parser/StylesheetParser.cc`                                                                      | `StyleSystemTest.UnprefixedTypeSelectorMatchesPrefixedSvgWithoutDefaultNamespace`                                                | `feat:selectors-4/default-namespace-unprefixed-type-selector` in [selectors_cascade](../spec_audit/selectors_cascade.md)                                                                                                                                                                                                                                                                                                 |
 | Filters over a structural limit are not applied                          | The specification sets no limit.                                                                                | Above 32 primitives the filter is not applied and the element is drawn unfiltered. Above 16 merge inputs, 1,024 table values or kernel order 64 the element is not rendered. | A filter with 33 primitives.                                                                      | `RejectFilterOverLimit` in `donner/svg/components/filter/FilterSystem.cc`; `resolveFilterStages` in `donner/svg/renderer/RendererDriver.cc`         | `RendererRegressionTests.FilterPrimitiveLimitRendersElementUnfilteredOverTheLimit`, `RendererRegressionTests.FilterOverPerPrimitiveLimitHidesElementInAnyChainOrder` | `feat:filter-effects-1/implementation-limits` in [filters_core](../spec_audit/filters_core.md); `feat:filter-effects-1/error-resource-limits` in [filters_generators_lighting](../spec_audit/filters_generators_lighting.md)                                                                                                                                                                                             |
 | XLink matched by prefix text (fixed)                                     | The legacy attribute is `href` in the XLink namespace under any prefix.                                         | Fixed: XLink `href` matches by namespace URI (`http://www.w3.org/1999/xlink`); unbound or rebound `xlink:href` is retained without interpretation.                           | `<use xl:href="#a" xmlns:xl="http://www.w3.org/1999/xlink">`                                      | `donner/base/xml/components/XMLNamespaceContext.h`; `donner/svg/parser/SVGParser.cc`                                                                | `SVGParser.XLinkHrefMatchesByNamespaceUri`                                                                                                                           | `feat:xml-names/xlink-namespace-matching` in [xml_data_formats](../spec_audit/xml_data_formats.md)                                                                                                                                                                                                                                                                                                                       |
@@ -802,22 +801,22 @@ non-rendering conditions are conformant with tests.
 
 ### Text layout
 
-Ledger: [text_layout](../spec_audit/text_layout.md). 185 rows: 131 `conformant`, 7
-`conformant-untested`, 16 `partial`, 6 `divergent`, 6 `missing`, 8 `not-applicable`, 3
+Ledger: [text_layout](../spec_audit/text_layout.md). 185 rows: 130 `conformant`, 7
+`conformant-untested`, 17 `partial`, 6 `divergent`, 6 `missing`, 8 `not-applicable`, 3
 `spec-ambiguity`, 8 `legacy`.
 
 Per-character positioning lists, the layout algorithm (23 of 28 rows conformant), `textLength`, text
 on a path with `startOffset`, `side`, `method` and `path`, vertical text, and glyph-cell bounding
-boxes of horizontal text are solid on both text backends, and so is bidi reordering in every layout.
-There is no high row. The main gaps are the rules for wrapped text and the bounding box of vertical
-text.
+boxes are solid on both text backends, and so is bidi reordering in every layout. There is no high
+row. The main gap is the rules for wrapped text.
 
 | Key                                                   | Class     | Impact | Size | Gap                                                                                                               |
 | ----------------------------------------------------- | --------- | ------ | ---- | ----------------------------------------------------------------------------------------------------------------- |
 | `prop:line-height`                                    | partial   | low    | M    | Line advance uses the value of the `text` element; a larger `line-height` on a `tspan` does not grow its line.    |
 | `feat:svg2/text-wrap-css-line-breaking`               | partial   | medium | M    | UAX #14 with CSS tailoring; no `line-break`, `word-break` or `hyphens`.                                           |
 | `feat:svg2/text-font-fallback`                        | partial   | medium | M    | The basic backend replaces document fonts with the built-in face.                                                 |
-| `feat:svg2/text-bbox-glyph-cells`                     | partial   | medium | S    | Glyph cells of vertical and sideways text have no width, so its bounding box is wrong.                            |
+| `feat:svg2/text-bbox-glyph-cells`                     | partial   | low    | S    | The cells of turned glyphs in horizontal text keep their unturned shape.                                          |
+| `feat:svg2/text-dom-positions-extents-rotation`       | partial   | low    | S    | `getExtentOfChar` returns the bounds of the ink of a character, not its glyph cell.                               |
 | `prop:text-overflow`                                  | missing   | low    | M    | Not implemented.                                                                                                  |
 | `feat:svg2/text-algo-textlength-not-with-inline-size` | divergent | low    | S    | `textLength` is still applied with `inline-size` when the text fits on one line.                                  |
 | `el:textPath`                                         | partial   | low    | S    | `text > a > textPath` is hidden although `a` is transparent to the content model.                                 |
@@ -981,7 +980,7 @@ Ledger: [text_font_properties](../spec_audit/text_font_properties.md). 566 rows:
 `spec-ambiguity`, 14 `legacy`.
 
 This ledger audits CSS Fonts 4, CSS Text 3, CSS Text Decoration 3, CSS Writing Modes 4, CSS Inline
-3, UAX #9, the font formats and both WOFF versions, and holds 48 of the 106 medium rows. Font
+3, UAX #9, the font formats and both WOFF versions, and holds 48 of the 105 medium rows. Font
 weight, width and style matching, `font-kerning`, `white-space` processing, text decoration lines,
 styles and colors, `writing-mode` and `text-orientation` for the Level 3 values, the UAX #9 rules
 themselves, and TrueType, CFF and WOFF decoding are conformant. Most `missing` rows are values of
@@ -997,7 +996,7 @@ properties that do not exist: the `font-variant` longhands (60), text alignment 
 | `prop:font-variant`, `prop:font-variant-ligatures`, `prop:font-feature-settings`                                                                                                                    | partial, missing    | medium       | M      | `font-variant` is one enum with the CSS 2.1 values; no OpenType feature control.                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `feat:font-format/colr-v0`, `feat:font-format/colr-v1`, `feat:font-format/cbdt`, `feat:font-format/sbix`, `feat:font-format/svg-table`, `feat:font-format/variable-fonts`, `feat:font-format/woff2` | conformant, partial | medium, low  | S to L | COLR v0 and solid/transformed COLR v1 paint graphs draw on both renderers and text tiers; bounded CBDT/CBLC PNG strikes (formats 17, 18, 19) draw from validated document fonts on both tiers; trusted sbix PNG/dupe strikes and bounded secure-static OpenType SVG glyphs work in both tiers (trusted faces only in the simple tier); COLR v1 gradients/compositing, variable CFF2, and named instances remain unsupported; WOFF2 is full-tier only by design with clean `src` fallback. |
 | `feat:css-fonts-4/default-features`, `feat:font-format/kern-gpos-gsub`, `feat:uax9/shaping-with-reordering`                                                                                         | partial             | medium       | L      | The basic backend has pair kerning, small-caps substitutions and emoji joiner sequences only: no general ligatures, joining or mark positioning, by design. The `text_full` backend has full shaping (HarfBuzz).                                                                                                                                                                                                                                                                          |
-| `feat:css-text-3/line-breaking-uax14`                                                                                                                                                               | partial             | medium       | M      | UAX #14 with CSS tailoring; no forced breaks at U+0085, U+2028 and U+2029.                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `feat:css-text-3/line-breaking-uax14`                                                                                                                                                               | partial             | medium       | M      | UAX #14 with CSS tailoring; no `line-break`, `word-break` or tailoring by language.                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `prop:word-break`, `prop:text-align`                                                                                                                                                                | missing             | medium       | M to L | No control of breaks inside words and no alignment property.                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `prop:line-height`                                                                                                                                                                                  | partial             | low          | M      | Every line uses the value of the `text` element; a larger value on a `tspan` does not grow its line.                                                                                                                                                                                                                                                                                                                                                                                      |
 | `prop:text-transform`, `val:text-transform/uppercase`, `val:text-transform/lowercase`, `val:text-transform/capitalize`                                                                              | partial, missing    | medium       | M      | Two of six keywords; case mapping is missing.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -1408,10 +1407,9 @@ ledger.
   `RendererRegressionTests.RadialCoincidentCirclesCurrentlyPaintNothing`; the text itself stays
   ambiguous (`feat:svg2/radial-coincident-circles`).
 - **RC5 (settled).** Paint server bounding boxes on text use glyph ink extents in the references and
-  glyph cells in Donner for horizontal text, as the CR requires (`feat:svg2/text-bbox-glyph-cells`
-  in [text_layout](../spec_audit/text_layout.md)). The cells of vertical text are wrong
-  ([#3863](https://github.com/jwmcglynn/donner/issues/3863)). The two cases compare against Firefox
-  renderings on the CPU renderer and Donner goldens on Geode.
+  glyph cells in Donner, as the CR requires (`feat:svg2/text-bbox-glyph-cells` in
+  [text_layout](../spec_audit/text_layout.md)). The two cases compare against Firefox renderings on
+  the CPU renderer and Donner goldens on Geode.
 - **RC6 (open).** Four references have an opaque white background where Donner's canvas is
   transparent; those cases compare against Donner goldens. Both renderers return a transparent
   canvas, and the pixel comparison uses straight-alpha output with no flattening, so no test can

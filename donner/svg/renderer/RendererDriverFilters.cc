@@ -2160,8 +2160,8 @@ void RendererDriver::materializeSvgFeImage(SVGDocument& subDocument,
     const Transform2d rasterFromUser =
         Transform2d::Scale(Vector2d(targetSize.x, targetSize.y) / userSize);
     offscreen->setTransform(rasterFromUser);
-    subDriver.drawSubDocument(subDocument, Box2d::WithSize(userSize), image.preserveAspectRatio,
-                              rasterFromUser, hostRegistry, hostEntity);
+    subDriver.drawSubDocument(subDocument, cacheKey.media.settings, Box2d::WithSize(userSize),
+                              image.preserveAspectRatio, rasterFromUser, hostRegistry, hostEntity);
     const auto rendered = cacheKey.source;
     SetFilterImageSourceRevision(cacheKey, subDocument.registry());
     if (!rendered.matches(cacheKey.source)) {

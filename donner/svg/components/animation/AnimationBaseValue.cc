@@ -1013,6 +1013,7 @@ void ConfigureAnimationStyleContext(Registry& registry, Entity target,
       style && style->properties()) {
     context.linearRgb = style->properties()->colorInterpolation.getOr(ColorInterpolation::SRGB) ==
                         ColorInterpolation::LinearRGB;
+    context.colorScheme = StyleSystem::usedColorScheme(registry, *style->properties());
     if (const auto color = style->properties()->color.get()) {
       context.currentColor = color->resolve(context.currentColor, 1);
     }

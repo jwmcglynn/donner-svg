@@ -158,7 +158,9 @@ public:
   float offset() const;
 
   /**
-   * Get the color of the gradient stop on the element.
+   * Get the color of the gradient stop on the element, as specified: a system color such as
+   * `CanvasText` keeps its name in \ref css::Color::systemColor. \ref computedStopColor returns the
+   * color that is used.
    */
   css::Color stopColor() const;
 
