@@ -838,11 +838,11 @@ void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double fr
 
 void CollectShapeItemsInto(RenderContext& ctx, std::span<const ShapeItem> items, double frame,
                            ScopeCollector& outCollector) {
-  const Transform2d identity;
+  const Transform2d enclosingFromLocal;
   for (std::size_t i = 0; i < items.size() && !ctx.limitHit; ++i) {
     outCollector.currentItemIndex = i;
     const ShapeItem& item = items[i];
-    if (TryCollectGeometry(ctx, item, frame, identity, 1.0, 0u, outCollector)) {
+    if (TryCollectGeometry(ctx, item, frame, enclosingFromLocal, 1.0, 0u, outCollector)) {
       continue;
     }
     if (const auto* trim = std::get_if<ShapeTrimPath>(&item)) {
@@ -858,7 +858,7 @@ void CollectShapeItemsInto(RenderContext& ctx, std::span<const ShapeItem> items,
     }
     if (const auto* subGroup = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
         subGroup != nullptr && *subGroup != nullptr) {
-      CollectGroupGeometry(ctx, **subGroup, frame, identity, 1.0, 0u, outCollector);
+      CollectGroupGeometry(ctx, **subGroup, frame, enclosingFromLocal, 1.0, 0u, outCollector);
     }
   }
 }
@@ -1691,11 +1691,11 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
   std::vector<TrimSnapshot> snapshots;
   std::vector<Transform2d> currentFromGroupTransforms(items.size());
   bool hasDeferredEntry = false;
-  const Transform2d identity;
+  const Transform2d enclosingFromLocal;
   for (std::size_t i = 0; i < items.size() && !ctx.limitHit; ++i) {
     collector.currentItemIndex = i;
     const ShapeItem& item = items[i];
-    if (TryCollectGeometry(ctx, item, frame, identity, 1.0, 0u, collector)) {
+    if (TryCollectGeometry(ctx, item, frame, enclosingFromLocal, 1.0, 0u, collector)) {
       continue;
     }
     if (const auto* trim = std::get_if<ShapeTrimPath>(&item)) {

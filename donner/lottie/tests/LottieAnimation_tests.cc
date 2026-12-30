@@ -30,7 +30,9 @@
 namespace donner::lottie {
 namespace {
 
+using ::testing::Field;
 using ::testing::NotNull;
+using ::testing::VariantWith;
 
 Animation RequireAnimation(std::string_view json, const LottieLimits& limits = {}) {
   const auto* data = reinterpret_cast<const std::uint8_t*>(json.data());
@@ -1690,8 +1692,8 @@ TEST(LottieAnimationTest, HandlesRound9AnisotropicTrimMatteChainAndDarkenMode) {
   const auto* darkenData = reinterpret_cast<const std::uint8_t*>(kDarkenMask.data());
   const auto darkenResult =
       Animation::FromJson(std::span<const std::uint8_t>(darkenData, kDarkenMask.size()));
-  ASSERT_TRUE(std::holds_alternative<LottieError>(darkenResult));
-  EXPECT_EQ(std::get<LottieError>(darkenResult).code, LottieError::Code::UnsupportedFeature);
+  ASSERT_THAT(darkenResult, VariantWith<LottieError>(
+                                Field(&LottieError::code, LottieError::Code::UnsupportedFeature)));
 
   constexpr std::string_view kDifferenceMask = R"({
     "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
@@ -2206,8 +2208,8 @@ TEST(LottieAnimationTest, HandlesRound14PrimitiveOriginsOpenWrapColorEaseAndShap
   const auto* limitData = reinterpret_cast<const std::uint8_t*>(kInheritedShapeLimit.data());
   const auto limitResult = Animation::FromJson(
       std::span<const std::uint8_t>(limitData, kInheritedShapeLimit.size()), tightVertLimits);
-  ASSERT_TRUE(std::holds_alternative<LottieError>(limitResult));
-  EXPECT_EQ(std::get<LottieError>(limitResult).code, LottieError::Code::LimitExceeded);
+  ASSERT_THAT(limitResult, VariantWith<LottieError>(
+                               Field(&LottieError::code, LottieError::Code::LimitExceeded)));
 }
 
 TEST(LottieAnimationTest, HandlesRound15SubpathBoundariesAndImplicitMattesWithoutTd) {
@@ -2277,8 +2279,8 @@ TEST(LottieAnimationTest, HandlesRound16LightenMaskRejectionAndSkewAxisSigns) {
   const auto* lightenData = reinterpret_cast<const std::uint8_t*>(kLightenMask.data());
   const auto lightenResult =
       Animation::FromJson(std::span<const std::uint8_t>(lightenData, kLightenMask.size()));
-  ASSERT_TRUE(std::holds_alternative<LottieError>(lightenResult));
-  EXPECT_EQ(std::get<LottieError>(lightenResult).code, LottieError::Code::UnsupportedFeature);
+  ASSERT_THAT(lightenResult, VariantWith<LottieError>(
+                                 Field(&LottieError::code, LottieError::Code::UnsupportedFeature)));
 
   TransformProps skewProps;
   skewProps.skewDeg.staticValue = 45.0;
