@@ -4466,7 +4466,7 @@ TEST_F(RendererDriverTest, MultiMaskUrlFanoutStopsImmediatelyAfterShadowBudgetRe
   EXPECT_GT(budget->generatedEntities(), 0u);
   EXPECT_LE(budget->generatedEntities(),
             components::ShadowTreeResourceBudget::kMaximumGeneratedEntities);
-  // Early exit on rejection prevents emitting one diagnostic per remaining mask URL/host.
+  // Only the first rejection adds a warning, not each remaining mask URL and host.
   EXPECT_LE(warnings.warnings().size(), 2u);
 }
 

@@ -54,6 +54,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowBranch.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
@@ -4462,6 +4463,10 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
     if (textFrameCache_->lostText) {
       recordLostContent();
     }
+  } else if (const auto* trees =
+                 instance.styleHandle(registry).try_get<components::ComputedShadowTreeComponent>();
+             trees && trees->isRefused(components::ShadowBranchType::Main)) {
+    recordLostContent();
   } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
@@ -6963,6 +6968,24 @@ bool RendererDriver::admitPatternTile(const components::ComputedPatternComponent
   return !isEmpty;
 }
 
+void RendererDriver::recordRefusedContent(bool refused) {
+  if (refused) {
+    recordLostContent();
+  }
+}
+
+void RendererDriver::recordRefusedPattern(Registry& registry,
+                                          const components::RenderingInstanceComponent& instance,
+                                          const components::PaintResolvedReference& ref) {
+  // INVARIANT: The referenced document of an external use draws the paint, not the use itself.
+  if (!ref.contentRefused ||
+      instance.dataHandle(registry).all_of<components::ExternalUseComponent>()) {
+    return;
+  }
+  const auto* pattern = ref.reference.handle.try_get<components::ComputedPatternComponent>();
+  recordRefusedContent(pattern != nullptr && admitPatternTile(*pattern));
+}
+
 void RendererDriver::recordLostContent() {
   renderer_.recordLostContent();
   if (cssMaskWorkBudget_ != renderer_.cssMaskWorkBudget()) {
@@ -7053,6 +7076,7 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
                                    const components::PaintResolvedReference& refIn, bool forStroke,
                                    std::optional<std::uint64_t> spanSlot) {
   if (!refIn.subtreeInfo) {
+    recordRefusedPattern(registry, instance, refIn);
     return;
   }
 
@@ -7225,11 +7249,12 @@ bool CanShowPattern(Registry& registry, const components::RenderingInstanceCompo
   return !forStroke || feedsFilter || ResolvedStrokeWidth(registry, instance, properties) > 0.0;
 }
 
-/// The reference of \p paint to a `<pattern>` with content to draw, or null.
+/// The reference of \p paint to a `<pattern>` with content to draw, or with content that a limit
+/// refused, or null.
 const components::PaintResolvedReference* DrawnPattern(
     const components::ResolvedPaintServer& paint UTILS_LIFETIME_BOUND) {
   const auto* ref = PatternReference(paint);
-  return ref != nullptr && ref->subtreeInfo ? ref : nullptr;
+  return ref != nullptr && (ref->subtreeInfo || ref->contentRefused) ? ref : nullptr;
 }
 
 }  // namespace
@@ -7707,6 +7732,8 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
     view.restore(savedPosition);
     maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
     currentEntityMaskSuppressed_ = savedCurrentSuppressed;
+  } else {
+    recordRefusedContent(marker.contentRefused);
   }
 
   if (needsClip) {

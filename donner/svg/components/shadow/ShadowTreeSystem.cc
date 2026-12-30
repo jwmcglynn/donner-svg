@@ -505,10 +505,17 @@ std::optional<size_t> ShadowTreeSystem::populateInstance(EntityHandle entity,
   auto& resourceBudget = registry.ctx().contains<ShadowTreeResourceBudget>()
                              ? registry.ctx().get<ShadowTreeResourceBudget>()
                              : registry.ctx().emplace<ShadowTreeResourceBudget>();
-  if (!AdmitShadowExpansion(registry, lightTarget, shadowHostParents, resourceBudget)) {
-    ParseDiagnostic err;
-    err.reason = "Shadow tree resource budget exceeded for '" + std::string(href) + "'";
-    warningSink.add(std::move(err));
+  const bool wasRejected = resourceBudget.rejected();
+  const bool admitted =
+      AdmitShadowExpansion(registry, lightTarget, shadowHostParents, resourceBudget);
+  shadow.setRefused(branchType, !admitted);
+  if (!admitted) {
+    // INVARIANT: Every later tree of the rebuild is refused too, so warn only about the first one.
+    if (!wasRejected) {
+      ParseDiagnostic err;
+      err.reason = "Shadow tree resource budget exceeded for '" + std::string(href) + "'";
+      warningSink.add(std::move(err));
+    }
     return std::nullopt;
   }
 
@@ -522,10 +529,7 @@ std::optional<size_t> ShadowTreeSystem::populateInstance(EntityHandle entity,
     registry.emplace<ShadowTreeRootComponent>(shadowEntity, entity);
   }
 
-  // Handle sized element inheritance for &lt;use&gt; -> &lt;symbol&gt; shadow trees.
   if (shadowEntity != entt::null && branchType == ShadowBranchType::Main && sizedElementHandler_) {
-    // Use the provided sized element handler callback to process sized elements
-    // This avoids a direct dependency on the LayoutSystem
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     sizedElementHandler_(registry, shadowEntity, entity, lightTarget, branchType, disabledSink);
   }

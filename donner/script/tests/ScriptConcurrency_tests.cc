@@ -5,6 +5,7 @@
 #include <latch>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <thread>
 
@@ -103,6 +104,30 @@ TEST_F(ScriptConcurrencyTest, CppTakesElementsThatTheScriptRemoves) {
 
   bindings.reset();
   EXPECT_THAT(document->elementCount(), Eq(4u));
+}
+
+/// A script reads and writes attribute objects while another thread changes the style.
+TEST_F(ScriptConcurrencyTest, ScriptUsesAttributeObjectsWhileTheStyleChanges) {
+  ASSERT_THAT(bindings->engine().run(
+                  {.code = "const a = document.getElementById('a');"
+                           "const create = (name) =>"
+                           "    a.appendChild(document.createElementNS(a.namespaceURI, name));"
+                           "const [rect, text] = [create('rect'), create('text')];"
+                           "text.textContent = 'x'; text.setAttribute('textLength', '50%');"}),
+              Eq(std::nullopt));
+  svg::SVGElement text = document->getElementById("a")->lastChild().value();
+  bool isVertical = false;
+  runTogether(
+      "{ rect.pathLength.baseVal = rect.pathLength.baseVal + 1;"
+      "  rect.width.baseVal.value = rect.width.baseVal.value + 1;"
+      "  document.documentElement.viewBox.baseVal.width; text.textLength.baseVal.value;"
+      "  text.className.baseVal = 'x'; }",
+      [&] {
+        isVertical = !isVertical;
+        text.setAttribute("writing-mode", isVertical ? "vertical-rl" : "horizontal-tb");
+      });
+  EXPECT_THAT(text.previousSibling()->getAttribute("width"),
+              testing::Optional(Eq(RcString(std::to_string(kRounds)))));
 }
 
 /// Both threads send events to listeners of the script, which change the document.

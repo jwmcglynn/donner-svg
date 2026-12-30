@@ -284,7 +284,10 @@ donner_cc_library(
         "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
         "//conditions:default": [],
     }),
-    visibility = ["//donner/script:__pkg__"],
+    visibility = [
+        "//donner/lottie:__pkg__",
+        "//donner/script:__pkg__",
+    ],
     implementation_deps = [
         "//donner/svg/renderer",
         # The tiny-skia renderer is linked in every build (pure CPU, no wgpu).
@@ -649,6 +652,7 @@ donner_cc_test(
         "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/components",
+        "//donner/svg/components/filter:components",
         "//donner/svg/components/style:style_system",
         "//donner/svg/renderer:pixel_format_utils",
         "//donner/svg/renderer:render_snapshot",

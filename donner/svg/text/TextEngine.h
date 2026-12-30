@@ -423,27 +423,53 @@ public:
     /// Style that a `::first-line` or `::first-letter` rule gives the characters, or null if they
     /// have the style of their element.
     std::shared_ptr<const PropertyRegistry> pseudoStyle;
+    /// Whether the point is only in the spacing after a character, which is not always in the
+    /// object bounding box of \ref source.
+    bool onlyInSpacing = false;
+    std::size_t run = 0;  ///< Layout run of the characters. A later run is painted above it.
+  };
+
+  /// Element that has a point in its object bounding box.
+  struct BoxHit {
+    Entity element = entt::null;  ///< Authored text content element.
+    /// First layout run of the element. Its box is above the characters of the runs before that
+    /// one, and below its own characters.
+    std::size_t firstRun = 0;
+  };
+
+  /// Work that one hit test may do to find character cells, in all texts that it looks at. Pass the
+  /// same budget for each text. A search that needs more than what is left sets both parts to 0.
+  struct CellHitBudget {
+    /// Glyphs that may still be looked at. A layout run costs all of its glyphs if the point is in
+    /// the bounds of its cells, and nothing otherwise.
+    std::size_t glyphs = 65536;
+    /// Path commands of the cells that may still be warped along a path with `method="stretch"`.
+    std::size_t warpCommands = 4096;
   };
 
   /// Return the elements whose own text has a character cell at a point, topmost first. A cell
-  /// spans the character's advance and its font's ascent and descent, so spaces and the areas
-  /// around the ink count, while added `letter-spacing` and `word-spacing` do not. The characters
-  /// of a ligature across the boundary of two elements divide its cell equally.
+  /// spans the character's advance, the `letter-spacing` and `word-spacing` after it, and its
+  /// font's ascent and descent, so spaces and the areas around the ink count. The characters of a
+  /// ligature across the boundary of two elements divide its cell equally.
   ///
-  /// Cells on a path with `method="stretch"` are warped to test them. The search ends when this
-  /// takes more than \p maximumWork. The result then has only the elements found until then,
-  /// because a cell that was not tested may cover the text below it.
+  /// Cells on a path with `method="stretch"` are warped to test them, without the spacing between
+  /// them.
+  ///
+  /// The search ends when it takes more than \p budget. The result then has only the elements found
+  /// until then, because a cell that was not tested may cover the text below it.
   /// @param handle Text content element; its whole text root is searched.
   /// @param point Point in the text root's local coordinates.
   /// @param styleContext Style mapping of a rendered `<use>` instance; null for authored text.
-  /// @param maximumWork Limit on the path commands of the warped cells.
+  /// @param budget Work left for this hit test, which the search reduces. If null, the search has a
+  ///   new budget.
+  /// @param[out] outBoxes If not null, receives the elements of the text, its root included, that
+  ///   have the point in their object bounding box, topmost first. Empty if the search reached its
+  ///   limit.
   /// @return One entry for each text span found at \p point.
-  std::vector<TextHit> textSourcesAtPosition(
-      EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext = nullptr,
-      std::size_t maximumWork = kMaximumCellHitTestWork) const;
-
-  /// Default work limit of \ref textSourcesAtPosition.
-  static constexpr std::size_t kMaximumCellHitTestWork = 4096;
+  std::vector<TextHit> textSourcesAtPosition(EntityHandle handle, const Vector2d& point,
+                                             const TextStyleContext* styleContext = nullptr,
+                                             CellHitBudget* budget = nullptr,
+                                             std::vector<BoxHit>* outBoxes = nullptr) const;
 
   /// Cached per-face relative unit ratios (`ex`, `cap`, `ch`, `ic`, normal `lh`).
   struct CachedFaceUnits {

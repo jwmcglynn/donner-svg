@@ -1592,6 +1592,9 @@ bool RendererDriver::reservePreparedFilterShadowTree(Registry& registry, Entity 
   }
   const bool accepted = filters_->budget->reserveShadowEntities(*entityCount);
   syncFilterPreparationStats();
+  if (!accepted) {
+    cssMaskWorkBudget_->recordRefusal();
+  }
   return accepted;
 }
 
@@ -2405,6 +2408,10 @@ void RendererDriver::renderFeImageFragmentNode(
         return reservePreparedFilterShadowTree(reg, target);
       });
   if (!sliceRange.has_value()) {
+    const auto* trees = registry.try_get<components::ComputedShadowTreeComponent>(hostEntity);
+    if (trees && trees->isRefused(components::ShadowBranchType::OffscreenFeImage)) {
+      cssMaskWorkBudget_->recordRefusal();
+    }
     VectorEraseValue(*filters_->fragmentGuard, entityId);
     imageNode.fragmentId = RcString();
     return;

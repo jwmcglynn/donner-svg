@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <vector>
@@ -83,6 +84,18 @@ struct ComputedShadowTreeComponent {
     return std::nullopt;
   }
 
+  /// Records whether a limit refused the tree of \p branchType, so that nothing was copied.
+  void setRefused(ShadowBranchType branchType, bool refused) {
+    const std::uint32_t bit = std::uint32_t{1} << static_cast<std::uint32_t>(branchType);
+    refusedBranches_ = refused ? refusedBranches_ | bit : refusedBranches_ & ~bit;
+  }
+
+  /// Whether a limit refused the tree of \p branchType. The content of a tree that is missing for
+  /// another reason, such as a reference to itself, is not lost.
+  bool isRefused(ShadowBranchType branchType) const {
+    return ((refusedBranches_ >> static_cast<std::uint32_t>(branchType)) & 1U) != 0;
+  }
+
   /// Storage for a single shadow tree.
   struct BranchStorage {
     /// Which branch this storage belongs to, there may be only one instance of each type.
@@ -109,6 +122,9 @@ struct ComputedShadowTreeComponent {
   /// Storage for additional shadow trees, such as \ref ShadowBranchType::OffscreenFill or
   /// \ref ShadowBranchType::OffscreenStroke.
   std::vector<BranchStorage> branches;
+
+private:
+  std::uint32_t refusedBranches_ = 0;  ///< One bit for each \ref ShadowBranchType.
 };
 
 }  // namespace donner::svg::components
