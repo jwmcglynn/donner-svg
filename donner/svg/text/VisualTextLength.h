@@ -18,6 +18,8 @@ struct VisualLengthCell {
   double length = 0;      ///< Advance of the cell.
   bool absolute = false;  ///< Whether an authored position fixes the start.
   double scale = 1;       ///< Stretch that `lengthAdjust="spacingAndGlyphs"` applied.
+  double gapScale = 1;    ///< Stretch of the distance from the previous cell.
+  double addedGap = 0;    ///< Distance from the previous cell that `lengthAdjust="spacing"` added.
 };
 
 /**

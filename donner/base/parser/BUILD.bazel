@@ -35,6 +35,34 @@ donner_cc_library(
     ],
 )
 
+donner_cc_library(
+    name = "url",
+    srcs = ["Url.cc"],
+    hdrs = ["Url.h"],
+    visibility = ["//donner:__subpackages__"],
+    deps = [
+        "//donner/base",
+        "//donner/base/encoding:url_decode",
+    ],
+)
+
+donner_cc_test(
+    name = "url_tests",
+    srcs = ["tests/Url_tests.cc"],
+    deps = [
+        ":url",
+        "//donner/base:base_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "url_fuzzer",
+    srcs = ["tests/Url_fuzzer.cc"],
+    corpus = "tests/url_corpus",
+    deps = [":url"],
+)
+
 donner_cc_test(
     name = "parser_tests",
     srcs = [

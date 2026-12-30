@@ -149,7 +149,8 @@ void PushElementChildren(const Registry& registry, const ShadowPreflightWorkItem
 }
 
 std::optional<ShadowExpansionCost> PreflightShadowExpansion(
-    Registry& registry, Entity lightTarget, const std::set<Entity>& shadowHostParents) {
+    Registry& registry, Entity lightTarget, const std::set<Entity>& shadowHostParents,
+    std::size_t maxGeneratedEntities) {
   std::vector<ShadowPreflightWorkItem> stack = {
       {.entity = lightTarget, .referenceDepth = 0, .traversalDepth = 1}};
   std::unordered_set<Entity> activeReferences = {lightTarget};
@@ -176,7 +177,7 @@ std::optional<ShadowExpansionCost> PreflightShadowExpansion(
       continue;
     }
 
-    if (cost.generatedEntities >= ShadowTreeResourceBudget::kMaximumGeneratedEntities) {
+    if (cost.generatedEntities >= maxGeneratedEntities) {
       return std::nullopt;
     }
     ++cost.generatedEntities;
@@ -246,7 +247,15 @@ std::set<Entity> CollectShadowHostParents(EntityHandle entity) {
 bool AdmitShadowExpansion(Registry& registry, Entity lightTarget,
                           const std::set<Entity>& shadowHostParents,
                           ShadowTreeResourceBudget& resourceBudget) {
-  const auto cost = PreflightShadowExpansion(registry, lightTarget, shadowHostParents);
+  if (resourceBudget.rejected() ||
+      resourceBudget.instances() >= ShadowTreeResourceBudget::kMaximumInstances) {
+    resourceBudget.reject();
+    return false;
+  }
+  const std::size_t remainingEntities =
+      ShadowTreeResourceBudget::kMaximumGeneratedEntities - resourceBudget.generatedEntities();
+  const auto cost =
+      PreflightShadowExpansion(registry, lightTarget, shadowHostParents, remainingEntities);
   if (!cost) {
     resourceBudget.reject();
     return false;
@@ -257,6 +266,23 @@ bool AdmitShadowExpansion(Registry& registry, Entity lightTarget,
     return false;
   }
   return true;
+}
+
+/// Calls AdmitShadowExpansion() and warns about the first shadow tree that the budget refuses.
+bool AdmitShadowExpansionOrWarn(Registry& registry, Entity lightTarget, const RcString& href,
+                                const std::set<Entity>& shadowHostParents,
+                                ShadowTreeResourceBudget& budget, ParseWarningSink& warningSink) {
+  const bool wasRejected = budget.rejected();
+  if (AdmitShadowExpansion(registry, lightTarget, shadowHostParents, budget)) {
+    return true;
+  }
+  // INVARIANT: Every later tree of the rebuild is refused too, so warn only about the first one.
+  if (!wasRejected) {
+    ParseDiagnostic err;
+    err.reason = "Shadow tree resource budget exceeded for '" + std::string(href) + "'";
+    warningSink.add(std::move(err));
+  }
+  return false;
 }
 
 bool PrepareShadowHostParents(EntityHandle entity, ShadowBranchType branchType, Entity lightTarget,
@@ -496,10 +522,10 @@ std::optional<size_t> ShadowTreeSystem::populateInstance(EntityHandle entity,
   auto& resourceBudget = registry.ctx().contains<ShadowTreeResourceBudget>()
                              ? registry.ctx().get<ShadowTreeResourceBudget>()
                              : registry.ctx().emplace<ShadowTreeResourceBudget>();
-  if (!AdmitShadowExpansion(registry, lightTarget, shadowHostParents, resourceBudget)) {
-    ParseDiagnostic err;
-    err.reason = "Shadow tree resource budget exceeded for '" + std::string(href) + "'";
-    warningSink.add(std::move(err));
+  const bool admitted = AdmitShadowExpansionOrWarn(registry, lightTarget, href, shadowHostParents,
+                                                   resourceBudget, warningSink);
+  shadow.setRefused(branchType, !admitted);
+  if (!admitted) {
     return std::nullopt;
   }
 
@@ -513,10 +539,7 @@ std::optional<size_t> ShadowTreeSystem::populateInstance(EntityHandle entity,
     registry.emplace<ShadowTreeRootComponent>(shadowEntity, entity);
   }
 
-  // Handle sized element inheritance for &lt;use&gt; -> &lt;symbol&gt; shadow trees.
   if (shadowEntity != entt::null && branchType == ShadowBranchType::Main && sizedElementHandler_) {
-    // Use the provided sized element handler callback to process sized elements
-    // This avoids a direct dependency on the LayoutSystem
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     sizedElementHandler_(registry, shadowEntity, entity, lightTarget, branchType, disabledSink);
   }

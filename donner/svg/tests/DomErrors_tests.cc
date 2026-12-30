@@ -27,6 +27,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/svg/AttributeTokenList.h"
 #include "donner/svg/DomEvent.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGAnimateElement.h"
@@ -304,6 +305,42 @@ const ThrowingCall kThrowingCalls[] = {
      [](Fixture& f) { return ErrorOf(f.group().toggleClass("a b")); }},
     {"SVGElement.h", "toggleClass", DomErrorType::OperationError,
      [](Fixture& f) { return ErrorOf(OversizedElement(f).toggleClass("a")); }},
+    {"AttributeTokenList.h", "tokens", DomErrorType::OperationError,
+     [](Fixture& f) { return ErrorOf(AttributeTokenList(OversizedElement(f), "class").tokens()); }},
+    {"AttributeTokenList.h", "CheckToken", DomErrorType::SyntaxError,
+     [](Fixture&) { return ErrorOf(AttributeTokenList::CheckToken("")); }},
+    {"AttributeTokenList.h", "CheckToken", DomErrorType::InvalidCharacterError,
+     [](Fixture&) { return ErrorOf(AttributeTokenList::CheckToken("a b")); }},
+    {"AttributeTokenList.h", "add", DomErrorType::SyntaxError,
+     [](Fixture& f) { return ErrorOf(AttributeTokenList(f.group(), "rel").add("")); }},
+    {"AttributeTokenList.h", "add", DomErrorType::InvalidCharacterError,
+     [](Fixture& f) { return ErrorOf(AttributeTokenList(f.group(), "rel").add("a b")); }},
+    {"AttributeTokenList.h", "add", DomErrorType::OperationError,
+     [](Fixture& f) { return ErrorOf(AttributeTokenList(OversizedElement(f), "class").add("a")); }},
+    {"AttributeTokenList.h", "remove", DomErrorType::SyntaxError,
+     [](Fixture& f) { return ErrorOf(AttributeTokenList(f.group(), "rel").remove("")); }},
+    {"AttributeTokenList.h", "remove", DomErrorType::InvalidCharacterError,
+     [](Fixture& f) { return ErrorOf(AttributeTokenList(f.group(), "rel").remove("a b")); }},
+    {"AttributeTokenList.h", "remove", DomErrorType::OperationError,
+     [](Fixture& f) {
+       return ErrorOf(AttributeTokenList(OversizedElement(f), "class").remove("a"));
+     }},
+    {"AttributeTokenList.h", "toggle", DomErrorType::SyntaxError,
+     [](Fixture& f) { return ErrorOf(AttributeTokenList(f.group(), "rel").toggle("")); }},
+    {"AttributeTokenList.h", "toggle", DomErrorType::InvalidCharacterError,
+     [](Fixture& f) { return ErrorOf(AttributeTokenList(f.group(), "rel").toggle("a b")); }},
+    {"AttributeTokenList.h", "toggle", DomErrorType::OperationError,
+     [](Fixture& f) {
+       return ErrorOf(AttributeTokenList(OversizedElement(f), "class").toggle("a"));
+     }},
+    {"AttributeTokenList.h", "replace", DomErrorType::SyntaxError,
+     [](Fixture& f) { return ErrorOf(AttributeTokenList(f.group(), "rel").replace("", "a")); }},
+    {"AttributeTokenList.h", "replace", DomErrorType::InvalidCharacterError,
+     [](Fixture& f) { return ErrorOf(AttributeTokenList(f.group(), "rel").replace("a b", "a")); }},
+    {"AttributeTokenList.h", "replace", DomErrorType::OperationError,
+     [](Fixture& f) {
+       return ErrorOf(AttributeTokenList(OversizedElement(f), "class").replace("a", "a"));
+     }},
     {"SVGAnimationElement.h", "getStartTime", DomErrorType::InvalidStateError,
      [](Fixture& f) { return ErrorOf(f.animation().getStartTime()); }},
     {"SVGAnimationElement.h", "getSimpleDuration", DomErrorType::NotSupportedError,

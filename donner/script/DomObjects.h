@@ -16,6 +16,7 @@
 #include "donner/script/ScriptEngine.h"
 #include "donner/script/ScriptEvents.h"
 #include "donner/script/ScriptTimers.h"
+#include "donner/script/ScriptUrls.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -35,10 +36,11 @@ enum class ElementView : std::uint8_t {
   AnimatedNumber,  ///< `path.pathLength`.
   AnimatedRect,    ///< `svg.viewBox`.
   Rect,            ///< `svg.viewBox.baseVal`.
+  RelList,         ///< `element.relList` of a link.
 };
 
 /// Number of values of \ref ElementView.
-inline constexpr std::size_t kElementViewCount = 8;
+inline constexpr std::size_t kElementViewCount = 9;
 
 /// A function of a script that waits for an event.
 struct ScriptListener {
@@ -91,6 +93,11 @@ public:
   /// Set the prototype of the objects for elements of a type. Takes ownership of \p prototype.
   void setElementPrototype(svg::ElementType type, JSValue prototype) {
     elementPrototypes_[static_cast<std::size_t>(type)] = prototype;
+  }
+
+  /// Get the prototype of the objects for elements of a type.
+  JSValueConst elementPrototype(svg::ElementType type) const {
+    return elementPrototypes_[static_cast<std::size_t>(type)];
   }
 
   /// Set the prototype of the objects for a view. Takes ownership of \p prototype.
@@ -166,6 +173,9 @@ public:
 
   /// Objects of the events.
   ScriptEvents& events() { return events_; }
+
+  /// Objects of the class `URL`.
+  ScriptUrls& urls() { return urls_; }
 
   /// Functions that wait for a time.
   ScriptTimers& timers() { return timers_; }
@@ -355,6 +365,7 @@ private:
   std::unordered_map<Entity, std::unique_ptr<Node>> nodes_;
   ScriptEvents events_;
   ScriptTimers timers_;
+  ScriptUrls urls_;
   std::vector<ScriptListener> documentListeners_;
   std::size_t listenerCount_ = 0;  ///< Listeners of the document and of all \ref nodes_.
   std::uint64_t lastListenerId_ = 0;

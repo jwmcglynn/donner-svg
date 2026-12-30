@@ -303,20 +303,26 @@ Cursor ResolveCursorUrls(Cursor cursor, const Registry& registry) {
   return cursor;
 }
 
-}  // namespace
-
-std::optional<Cursor> DonnerController::cursorAt(const Vector2d& point) {
-  DocumentWriteAccess access = document_.writeAccess();
-  Registry& registry = access.registry();
-  const Entity entity = components::RenderingContext(registry).findIntersecting(point);
+/// Get the cursor of the topmost element at \p point. Over text, the element that owns the
+/// character there decides.
+std::optional<Cursor> ComputeCursorAt(Registry& registry, const Vector2d& point) {
+  components::RenderingContext context(registry);
+  const Entity entity = context.findIntersecting(point);
   if (entity == entt::null) {
     return std::nullopt;
   }
 
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  const components::ComputedStyleComponent& style =
-      components::StyleSystem().computeStyle(EntityHandle(registry, entity), disabledSink);
+  const components::ComputedStyleComponent& style = components::StyleSystem().computeStyle(
+      EntityHandle(registry, context.textContentAt(entity, point)), disabledSink);
   return ResolveCursorUrls(style.properties()->cursor.get().value(), registry);
+}
+
+}  // namespace
+
+std::optional<Cursor> DonnerController::cursorAt(const Vector2d& point) {
+  DocumentWriteAccess access = document_.writeAccess();
+  return ComputeCursorAt(access.registry(), point);
 }
 
 std::optional<ResolvedCursor> DonnerController::resolveCursorAt(const Vector2d& point,
@@ -326,15 +332,10 @@ std::optional<ResolvedCursor> DonnerController::resolveCursorAt(const Vector2d& 
   {
     DocumentWriteAccess access = document_.writeAccess();
     Registry& registry = access.registry();
-    const Entity entity = components::RenderingContext(registry).findIntersecting(point);
-    if (entity == entt::null) {
+    cursor = ComputeCursorAt(registry, point);
+    if (!cursor) {
       return std::nullopt;
     }
-
-    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-    const components::ComputedStyleComponent& style =
-        components::StyleSystem().computeStyle(EntityHandle(registry, entity), disabledSink);
-    cursor = ResolveCursorUrls(style.properties()->cursor.get().value(), registry);
 
     if (const auto* resources = registry.ctx().find<components::ResourceManagerContext>()) {
       const ProcessingMode mode = resources->processingMode();

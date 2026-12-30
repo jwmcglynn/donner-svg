@@ -493,6 +493,17 @@ public:
   void setTime(double seconds);
 
   /**
+   * Return the document time for which the next timer or animation frame of the document's scripts
+   * waits, so that an application can call \ref setTime then. The current time, or an earlier one,
+   * means that a script wants to run again with the next frame.
+   *
+   * The same rule for access to the document applies as for \ref setTime.
+   *
+   * @return Document time in seconds. Empty if no script waits.
+   */
+  std::optional<double> nextScriptTime();
+
+  /**
    * Return the errors of the document's scripts since the last call, oldest first. Errors during
    * parsing go to the \ref donner::ParseWarningSink instead. At most 100 errors are kept.
    *
@@ -619,6 +630,10 @@ public:
    *   replaced by the default, 1.
    */
   void setMediaSettings(const css::MediaSettings& settings);
+
+  /// Get the URL that the document was loaded from, without a fragment, or an empty string if it
+  /// has none. This is \ref Settings::documentUrl with percent-encoding and without dot segments.
+  RcString documentUrl() const;
 
   /// Get the settings that CSS media queries are evaluated against.
   css::MediaSettings mediaSettings() const;
