@@ -4211,13 +4211,23 @@ TEST_F(CompositorControllerTest, DirectFirstKeepsSimpleVectorSceneDirectWithZero
   EXPECT_EQ(compositor.totalBitmapMemory(), 0u);
   EXPECT_EQ(compositor.peakRetainedMemoryBytes(), 0u);
   EXPECT_TRUE(compositor.composedFrameStandsInForTiles());
+  ::testing::Mock::VerifyAndClearExpectations(&renderer_);
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  EXPECT_EQ(compositor.promoteEntity(target->unsafeEntityHandle().entity()),
-            CompositorController::PromoteResult::OwningTilesRequired);
+  EXPECT_EQ(
+      compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag),
+      CompositorController::PromoteResult::PromotedLayer);
   compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+  EXPECT_FALSE(compositor.isDirectModeActive());
+  EXPECT_EQ(compositor.layerCount(), 1u);
+
+  compositor.demoteEntity(target->unsafeEntityHandle().entity());
+  for (int i = 0; i < 32 && !compositor.isDirectModeActive(); ++i) {
+    compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+  }
   EXPECT_TRUE(compositor.isDirectModeActive());
+  EXPECT_EQ(compositor.layerCount(), 0u);
   EXPECT_EQ(compositor.totalBitmapMemory(), 0u);
 }
 
@@ -4267,7 +4277,7 @@ TEST_F(CompositorControllerTest, DirectFirstEvictsLowPriorityTilesAboveWorkingSe
     </defs>
     <rect x="0" y="0" width="64" height="64" fill="#181c24" />
     <rect id="filtered" x="8" y="8" width="24" height="24" fill="red" filter="url(#blur)" />
-    <rect x="36" y="36" width="24" height="24" fill="blue" />
+    <rect id="plain" x="36" y="36" width="24" height="24" fill="blue" />
   )svg");
 
   configureMockForCaching();
@@ -4279,11 +4289,20 @@ TEST_F(CompositorControllerTest, DirectFirstEvictsLowPriorityTilesAboveWorkingSe
   config.workingSetMemoryBudgetBytes = 1u;
   CompositorController compositor(document, renderer_, config);
 
+  auto plain = document.querySelector("#plain");
+  ASSERT_TRUE(plain.has_value());
+  ASSERT_EQ(
+      compositor.promoteEntity(plain->unsafeEntityHandle().entity(), InteractionHint::Selection),
+      CompositorController::PromoteResult::PromotedLayer);
   compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+  compositor.demoteEntity(plain->unsafeEntityHandle().entity());
+  for (int i = 0; i < 4 && compositor.totalEvictionCount() == 0u; ++i) {
+    compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+  }
   EXPECT_FALSE(compositor.isDirectModeActive());
   EXPECT_GT(compositor.peakRetainedMemoryBytes(), 0u);
   EXPECT_GT(compositor.totalEvictionCount(), 0u);
-  EXPECT_EQ(compositor.lastRenderFrameStats().evictionCount, compositor.totalEvictionCount());
+  EXPECT_LE(compositor.lastRenderFrameStats().evictionCount, compositor.totalEvictionCount());
 }
 
 TEST_F(CompositorControllerTest, DirectFirstDoesNotSkipMainComposeWithPayloadlessImmediateSpan) {
@@ -4304,16 +4323,12 @@ TEST_F(CompositorControllerTest, DirectFirstDoesNotSkipMainComposeWithPayloadles
   CompositorController compositor(document, renderer_, config);
   compositor.setSkipMainComposeDuringSplit(true);
 
-  auto filtered = document.querySelector("#filtered");
-  ASSERT_TRUE(filtered.has_value());
-  ASSERT_EQ(compositor.promoteEntity(filtered->unsafeEntityHandle().entity()),
-            CompositorController::PromoteResult::PromotedLayer);
+  compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
   compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
 
   const auto plans = compositor.snapshotStaticSpanPlansForTesting();
   ASSERT_FALSE(plans.empty());
-  EXPECT_THAT(plans[0],
-              ::testing::Field("mode", &StaticSpanPlan::mode, StaticSpanMode::Immediate));
+  EXPECT_THAT(plans[0], ::testing::Field("mode", &StaticSpanPlan::mode, StaticSpanMode::Immediate));
   EXPECT_GT(compositor.lastRenderFrameStats().mainComposeCount, 0)
       << "A payloadless immediate span must still compose through the main renderer";
   EXPECT_TRUE(compositor.composedFrameStandsInForTiles());
@@ -4325,20 +4340,21 @@ TEST_F(CompositorControllerTest, DirectFirstHandlesTextureCompositionWithoutRead
     <rect id="target" x="16" y="16" width="24" height="24" fill="#00ffaa" />
   )svg");
 
-  ON_CALL(renderer_, supportsTextureSnapshotCompositing()).WillByDefault(Return(true));
-  EXPECT_CALL(renderer_, requiresTextureSnapshotPresentation()).Times(0);
-  EXPECT_CALL(renderer_, takeSnapshot()).Times(0);
-  EXPECT_CALL(renderer_, takePremultipliedSnapshot()).Times(0);
-  EXPECT_CALL(renderer_, createOffscreenInstance()).Times(0);
+  GpuCompositionCpuHandoffRenderer gpuRenderer;
+  EXPECT_CALL(gpuRenderer, requiresTextureSnapshotPresentation()).Times(0);
+  EXPECT_CALL(gpuRenderer, takeSnapshot()).Times(0);
+  EXPECT_CALL(gpuRenderer, takeSnapshotInterruptibly(_)).Times(0);
+  EXPECT_CALL(gpuRenderer, createOffscreenInstance()).Times(0);
 
   CompositorConfig config;
   config.promotionPolicy = PromotionPolicy::DirectFirst;
   config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
-  CompositorController compositor(document, renderer_, config);
+  CompositorController compositor(document, gpuRenderer, config);
   compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
 
   EXPECT_TRUE(compositor.isDirectModeActive());
   EXPECT_EQ(compositor.totalBitmapMemory(), 0u);
+  EXPECT_EQ(gpuRenderer.bitmapUploads, 0);
   EXPECT_TRUE(compositor.composedFrameStandsInForTiles());
 }
 
@@ -4351,30 +4367,30 @@ TEST_F(CompositorControllerTest, DirectFirstUsesZeroReadbacksOnFilteredTextureCo
     <rect id="filtered" x="20" y="20" width="24" height="24" fill="red" filter="url(#blur)" />
   )svg");
 
-  ON_CALL(renderer_, supportsTextureSnapshotCompositing()).WillByDefault(Return(true));
-  ON_CALL(renderer_, drawTextureSnapshot(_, _, _, _)).WillByDefault(Return(true));
-  ON_CALL(renderer_, createOffscreenInstance()).WillByDefault([&]() {
-    auto offscreen = std::make_unique<NiceMock<MockRendererInterface>>();
-    ON_CALL(*offscreen, supportsTextureSnapshotCompositing()).WillByDefault(Return(true));
+  GpuCompositionCpuHandoffRenderer gpuRenderer;
+  ON_CALL(gpuRenderer, drawTextureSnapshot(_, _, _, _)).WillByDefault(::testing::Return(true));
+  ON_CALL(gpuRenderer, createOffscreenInstance()).WillByDefault([&]() {
+    auto offscreen = std::make_unique<GpuCompositionCpuHandoffRenderer>();
     ON_CALL(*offscreen, takeTextureSnapshot()).WillByDefault([]() {
       return std::make_shared<FakeTextureSnapshot>(Vector2i(28, 28));
     });
     EXPECT_CALL(*offscreen, takeSnapshot()).Times(0);
-    EXPECT_CALL(*offscreen, takePremultipliedSnapshot()).Times(0);
+    EXPECT_CALL(*offscreen, takeSnapshotInterruptibly(_)).Times(0);
     return offscreen;
   });
-  EXPECT_CALL(renderer_, requiresTextureSnapshotPresentation()).Times(0);
-  EXPECT_CALL(renderer_, takeSnapshot()).Times(0);
-  EXPECT_CALL(renderer_, takePremultipliedSnapshot()).Times(0);
+  EXPECT_CALL(gpuRenderer, requiresTextureSnapshotPresentation()).Times(0);
+  EXPECT_CALL(gpuRenderer, takeSnapshot()).Times(0);
+  EXPECT_CALL(gpuRenderer, takeSnapshotInterruptibly(_)).Times(0);
 
   CompositorConfig config;
   config.promotionPolicy = PromotionPolicy::DirectFirst;
   config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
-  CompositorController compositor(document, renderer_, config);
+  CompositorController compositor(document, gpuRenderer, config);
   compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
 
   EXPECT_FALSE(compositor.isDirectModeActive());
   EXPECT_EQ(compositor.layerCount(), 1u);
+  EXPECT_EQ(gpuRenderer.bitmapUploads, 0);
 }
 
 }  // namespace donner::svg::compositor

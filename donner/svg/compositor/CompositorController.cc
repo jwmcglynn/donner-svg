@@ -414,14 +414,13 @@ CompositorController::CompositorController(
       // `ComplexityBucketerConfig`'s docstring calls out the drawEntityRange
       // edge case that the `minCostToBucket = 1` default can expose; this
       // production value sidesteps it.
-      complexityBucketer_(
-          config.promotionPolicy == PromotionPolicy::DirectFirst
-              ? ComplexityBucketerConfig{.targetBucketCount = 4,
-                                         .reservedSlots = 1,
-                                         .filterPenalty = 16,
-                                         .maskPenalty = 8,
-                                         .minCostToBucket = 48}
-              : ComplexityBucketerConfig{.minCostToBucket = 5}) {}
+      complexityBucketer_(config.promotionPolicy == PromotionPolicy::DirectFirst
+                              ? ComplexityBucketerConfig{.targetBucketCount = 4,
+                                                         .reservedSlots = 1,
+                                                         .filterPenalty = 16,
+                                                         .maskPenalty = 8,
+                                                         .minCostToBucket = 48}
+                              : ComplexityBucketerConfig{.minCostToBucket = 5}) {}
 
 CompositorController::~CompositorController() = default;
 
@@ -1346,16 +1345,6 @@ CompositorController::PromoteResult CompositorController::promoteEntity(
     failedExclusiveCanvasSize_ = Vector2i::Zero();
   }
 
-  if (config_.promotionPolicy == PromotionPolicy::DirectFirst && directModeActive_ &&
-      documentPrepared_) {
-    const Vector2i canvasSize =
-        hasLastViewport_ ? BitmapDimensionsForViewport(lastViewport_) : Vector2i::Zero();
-    if (shouldUseDirectMode(registry, lastViewport_, lastSurfaceFromCanvas_) ||
-        canvasSize == Vector2i::Zero()) {
-      return refusePromotion(entity, PromoteRefusalReason::None);
-    }
-  }
-
   // Filter-only mode needs resolved ancestor styles even on a cold editor selection.
   prepareColdFilterOnlyPromotion(registry);
   bool suspendBucketAncestors = false;
@@ -1663,6 +1652,11 @@ void CompositorController::warmFirstFrameCaches(const RenderViewport& viewport,
       ZoneScopedN("Compositor::rasterizeDirtyStaticSegments (first)");
       rasterizeDirtyStaticSegments(viewport, surfaceFromCanvas);
     }
+    if (config_.promotionPolicy == PromotionPolicy::DirectFirst) {
+      recordRetainedMemoryHighWater();
+      evictForWorkingSetBudget(document().registry());
+      recordRetainedMemoryHighWater();
+    }
   } else {
     offscreenSupportKnown_ = true;
   }
@@ -1951,7 +1945,8 @@ void CompositorController::renderWithoutPromotedLayers(const RenderViewport& vie
   // segment remains publishable instead of disappearing until another promotion.
   if (config_.deferFirstFrameWarmup && needsLayerPlanning) {
     firstFrameWarmupPending_ = true;
-  } else if (!config_.deferFirstFrameWarmup) {
+  } else if (!config_.deferFirstFrameWarmup &&
+             (config_.promotionPolicy != PromotionPolicy::DirectFirst || !layers_.empty())) {
     const auto firstFrameWarmupStart = std::chrono::steady_clock::now();
     warmFirstFrameCaches(viewport, surfaceFromCanvas);
     lastRenderFrameStats_.firstFrameWarmupMs = elapsedMsSince(firstFrameWarmupStart);
@@ -2444,6 +2439,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   const bool documentNeedsPrepare = !documentPrepared_ || documentDirty || rootDirty_;
   clearCachedRefusalIfDocumentChanged(documentNeedsPrepare);
 
+  bool preparedThisFrame = false;
   if (config_.promotionPolicy == PromotionPolicy::DirectFirst) {
     if (documentPrepared_ && documentNeedsPrepare) {
       ParseWarningSink warningSink;
@@ -2453,6 +2449,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
         registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
       }
       refreshLayerMetadata();
+      preparedThisFrame = true;
     }
     if (documentPrepared_) {
       if (shouldUseDirectMode(registry, viewport, surfaceFromCanvas)) {
@@ -2479,18 +2476,20 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
 
   if (documentNeedsPrepare) {
     ZoneScopedN("Compositor::prepareDocumentPath");
-    ParseWarningSink warningSink;
-    {
-      ZoneScopedN("Compositor::prepareDocumentForRendering");
-      RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink,
-                                                 renderer_.get().preparationScheduler());
-    }
-    documentPrepared_ = true;
-    refreshLayerMetadata();
+    if (!preparedThisFrame) {
+      ParseWarningSink warningSink;
+      {
+        ZoneScopedN("Compositor::prepareDocumentForRendering");
+        RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink,
+                                                   renderer_.get().preparationScheduler());
+      }
+      documentPrepared_ = true;
+      refreshLayerMetadata();
 
-    // INVARIANT: A rebuild request that stays set would rebuild every later frame.
-    if (registry.ctx().contains<components::RenderTreeState>()) {
-      registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
+      // INVARIANT: A rebuild request that stays set would rebuild every later frame.
+      if (registry.ctx().contains<components::RenderTreeState>()) {
+        registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
+      }
     }
 
     if (!hintsScanned_ || deferDetectorsToPostPrepare) {
@@ -2810,6 +2809,9 @@ size_t EffectiveCompositorWorkingSetBudget(bool textureCompositing) {
 bool CompositorController::shouldUseDirectMode(Registry& registry, const RenderViewport& viewport,
                                                const Transform2d& surfaceFromCanvas) const {
   (void)surfaceFromCanvas;
+  if (!activeHints_.empty()) {
+    return false;
+  }
   const Entity rootEntity = document().svgElement().unsafeEntityHandle().entity();
   const Vector2i canvasSize = BitmapDimensionsForViewport(viewport);
   const bool textureCompositing = renderer().supportsTextureSnapshotCompositing();
@@ -2920,8 +2922,7 @@ void CompositorController::evictForWorkingSetBudget(Registry& registry) {
     if (activeHints_.contains(layer.entity())) {
       return false;
     }
-    const auto* instance =
-        registry.try_get<components::RenderingInstanceComponent>(layer.entity());
+    const auto* instance = registry.try_get<components::RenderingInstanceComponent>(layer.entity());
     return instance == nullptr || !instance->resolvedFilter.has_value();
   };
 

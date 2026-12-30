@@ -516,12 +516,12 @@ StaticSpanPresentationCost EstimateStaticSpanPresentationCost(
   if (directFirstPolicy) {
     // INVARIANT: On direct-first policy, plain solid vector spans do not pay linear per-pixel
     // redraw cost above the memory/upload overhead of caching a backing texture.
-    const double drawOpWeight = textureCompositing ? 2.0 : 12.0;
-    const double verbWeight = textureCompositing ? 0.25 : 2.0;
+    const double drawOpWeight = textureCompositing ? 20.0 : 40.0;
+    const double verbWeight = textureCompositing ? 2.5 : 5.0;
     const double areaWeight =
         spanCost.usesAreaCostlyPaint ? (textureCompositing ? 0.01 : 0.08) : 0.0;
     constexpr double kCachedTextureFixedCost = 1024.0;
-    constexpr double kRetainedByteCost = 1.0 / 8.0;
+    constexpr double kRetainedByteCost = 1.0 / 64.0;
     return StaticSpanPresentationCost{
         .retainedBytes = retainedBytes,
         .redrawCost = retainedPixels * areaWeight +
@@ -610,9 +610,8 @@ SceneDirectCostEstimate EstimateSceneDirectCost(Registry& registry, Entity rootE
 
 double EstimateSceneDirectFrameMs(const SceneDirectCostEstimate& cost, const Vector2i& canvasSize,
                                   bool textureCompositing) {
-  const double canvasMegapixels =
-      static_cast<double>(std::max(canvasSize.x, 0)) *
-      static_cast<double>(std::max(canvasSize.y, 0)) / 1'000'000.0;
+  const double canvasMegapixels = static_cast<double>(std::max(canvasSize.x, 0)) *
+                                  static_cast<double>(std::max(canvasSize.y, 0)) / 1'000'000.0;
   if (textureCompositing) {
     // INVARIANT: Calibrated conservatively for GPU-resident path/pipeline replay without using
     // presentation-handoff policy.
@@ -637,8 +636,7 @@ double EstimateSceneDirectFrameMs(const SceneDirectCostEstimate& cost, const Vec
          static_cast<double>(cost.maskCount) * 0.35 +
          static_cast<double>(cost.blendModeCount) * 0.18 +
          static_cast<double>(cost.patternCount) * 0.15 +
-         static_cast<double>(cost.textCount) * 0.08 +
-         static_cast<double>(cost.imageCount) * 0.12 +
+         static_cast<double>(cost.textCount) * 0.08 + static_cast<double>(cost.imageCount) * 0.12 +
          static_cast<double>(cost.filterCount) * 5.0;
 }
 

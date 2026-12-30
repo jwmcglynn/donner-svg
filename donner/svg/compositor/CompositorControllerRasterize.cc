@@ -1424,7 +1424,8 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
         continue;
       }
       if (!offCanvas && config_.promotionPolicy == PromotionPolicy::DirectFirst &&
-          config_.immediateStaticSpans && spanPlan.staticHeuristicImmediate) {
+          activeHints_.empty() && config_.immediateStaticSpans &&
+          spanPlan.staticHeuristicImmediate && !spanPlan.estimatedUsesAreaCostlyPaint) {
         const double estimatedRasterizeMs = EstimateStaticSpanRasterizeMs(
             spanPlan.estimatedDrawOps, spanPlan.estimatedPathVerbs,
             spanPlan.estimatedUsesAreaCostlyPaint,
@@ -1433,8 +1434,7 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
         spanPlan.mode = StaticSpanMode::Immediate;
         spanPlan.estimatedRasterizeMs = estimatedRasterizeMs;
         spanPlan.immediateBudgetMs = ImmediateStaticSpanBudgetMs();
-        spanPlan.immediateBudgetChargeMs =
-            ImmediateStaticSpanBudgetChargeMs(estimatedRasterizeMs);
+        spanPlan.immediateBudgetChargeMs = ImmediateStaticSpanBudgetChargeMs(estimatedRasterizeMs);
         staticSegments_[i] = RendererBitmap{};
         staticSegmentTextures_[i].reset();
         staticSegmentStyleWorkIncomplete_[i] = false;
@@ -1489,12 +1489,12 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
     spanPlan.measuredRasterizeMs = elapsedMs;
     // INVARIANT: Decide from the geometry estimate, never from the measured time, or the
     // presentation depends on the machine's load.
-    const double estimatedRasterizeMs = EstimateStaticSpanRasterizeMs(
-        spanPlan.estimatedDrawOps, spanPlan.estimatedPathVerbs,
-        spanPlan.estimatedUsesAreaCostlyPaint,
-        static_cast<double>(spanPlan.estimatedRetainedBytes) / 4.0,
-        config_.promotionPolicy == PromotionPolicy::DirectFirst,
-        renderer().supportsTextureSnapshotCompositing());
+    const double estimatedRasterizeMs =
+        EstimateStaticSpanRasterizeMs(spanPlan.estimatedDrawOps, spanPlan.estimatedPathVerbs,
+                                      spanPlan.estimatedUsesAreaCostlyPaint,
+                                      static_cast<double>(spanPlan.estimatedRetainedBytes) / 4.0,
+                                      config_.promotionPolicy == PromotionPolicy::DirectFirst,
+                                      renderer().supportsTextureSnapshotCompositing());
     spanPlan.estimatedRasterizeMs = estimatedRasterizeMs;
     spanPlan.immediateBudgetMs = ImmediateStaticSpanBudgetMs();
     if (config_.immediateStaticSpans && IsStaticSpanImmediateSafe(spanPlan)) {
@@ -1896,7 +1896,8 @@ bool CompositorController::composedFrameStandsInForTiles() const {
   }
   const Vector2i canvasSize = BitmapDimensionsForViewport(lastViewport_);
   return (hasBudgetDirectSlot(canvasSize) ||
-          config_.promotionPolicy == PromotionPolicy::DirectFirst) &&
+          (config_.promotionPolicy == PromotionPolicy::DirectFirst &&
+           (directModeActive_ || hasPayloadlessImmediateSlot()))) &&
          layersHavePayloadOrDrawDirectly(canvasSize) && spansHavePayloadOrDrawDirectly(canvasSize);
 }
 

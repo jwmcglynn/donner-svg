@@ -2471,6 +2471,7 @@ void RenderWorker::finalizePresentationOutput(
   (void)request.selection;
   std::shared_ptr<const svg::RendererTextureSnapshot> fullCanvasTexture;
   const bool fullCanvasPresentationAllowed =
+      !withholdCompositorTilesForTesting_.load(std::memory_order_acquire) &&
       FullCanvasPresentationAllowed(compositor_.get(), compositedPreview.has_value(),
                                     request.overviewInfillOnly, geometryDebugOverlay);
   const PresentationSnapshotPlan snapshotPlan = ChoosePresentationSnapshotPlan(

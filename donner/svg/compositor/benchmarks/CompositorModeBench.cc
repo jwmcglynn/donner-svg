@@ -96,8 +96,8 @@ std::string ReadFile(const std::filesystem::path& path) {
 
 std::string MakeSimpleScene(int width, int height) {
   std::ostringstream out;
-  out << R"(<svg xmlns="http://www.w3.org/2000/svg" width=")" << width << R"(" height=")"
-      << height << R"(" viewBox="0 0 1280 720">)";
+  out << R"(<svg xmlns="http://www.w3.org/2000/svg" width=")" << width << R"(" height=")" << height
+      << R"(" viewBox="0 0 1280 720">)";
   out << R"(<g id="panRoot">)";
   out << R"(<rect x="0" y="0" width="1280" height="720" fill="#181c24"/>)";
   for (int i = 0; i < 8; ++i) {
@@ -118,8 +118,8 @@ std::string MakeSimpleScene(int width, int height) {
 
 std::string MakeMediumScene(int width, int height) {
   std::ostringstream out;
-  out << R"(<svg xmlns="http://www.w3.org/2000/svg" width=")" << width << R"(" height=")"
-      << height << R"(" viewBox="0 0 1280 720">)";
+  out << R"(<svg xmlns="http://www.w3.org/2000/svg" width=")" << width << R"(" height=")" << height
+      << R"(" viewBox="0 0 1280 720">)";
   out << R"(<defs>)";
   out << R"(<linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">)"
       << R"(<stop offset="0" stop-color="#141824"/><stop offset="1" stop-color="#28354f"/>)"
@@ -133,8 +133,8 @@ std::string MakeMediumScene(int width, int height) {
   out << R"svg(<rect x="0" y="0" width="1280" height="720" fill="url(#bgGrad)"/>)svg";
   out << R"svg(<g clip-path="url(#cardClip)">)svg";
   for (int g = 0; g < 4; ++g) {
-    out << R"svg(<g id="bucket)svg" << g << R"svg(" opacity=")svg"
-        << (g % 2 == 0 ? "0.85" : "0.7") << R"svg(">)svg";
+    out << R"svg(<g id="bucket)svg" << g << R"svg(" opacity=")svg" << (g % 2 == 0 ? "0.85" : "0.7")
+        << R"svg(">)svg";
     for (int i = 0; i < 44; ++i) {
       const int idx = g * 44 + i;
       const double x = 55.0 + (idx % 22) * 53.0;
@@ -161,8 +161,8 @@ std::string MakeMediumScene(int width, int height) {
 
 std::string MakeHeavyVectorScene(int width, int height) {
   std::ostringstream out;
-  out << R"(<svg xmlns="http://www.w3.org/2000/svg" width=")" << width << R"(" height=")"
-      << height << R"(" viewBox="0 0 1280 720">)";
+  out << R"(<svg xmlns="http://www.w3.org/2000/svg" width=")" << width << R"(" height=")" << height
+      << R"(" viewBox="0 0 1280 720">)";
   out << R"(<g id="panRoot">)";
   out << R"(<rect x="0" y="0" width="1280" height="720" fill="#10131a"/>)";
   constexpr int kGroups = 8;
@@ -191,8 +191,8 @@ std::string MakeHeavyVectorScene(int width, int height) {
 
 std::string MakeHeavyFilterScene(int width, int height) {
   std::ostringstream out;
-  out << R"(<svg xmlns="http://www.w3.org/2000/svg" width=")" << width << R"(" height=")"
-      << height << R"(" viewBox="0 0 1280 720">)";
+  out << R"(<svg xmlns="http://www.w3.org/2000/svg" width=")" << width << R"(" height=")" << height
+      << R"(" viewBox="0 0 1280 720">)";
   out << R"(<defs>)";
   for (int f = 0; f < 4; ++f) {
     out << R"(<filter id="blur)" << f << R"(" x="-30%" y="-30%" width="160%" height="160%">)"
@@ -388,7 +388,8 @@ bool RunCase(const BenchConfig& config, std::string_view backend, std::string_vi
     if (workload == "anim" && animTarget.has_value()) {
       animTarget->cast<SVGGraphicsElement>().setTransform(
           Transform2d::Translate(std::sin(step * 0.4) * 30.0, std::cos(step * 0.4) * 20.0));
-      animTarget->setAttribute("opacity", std::to_string(0.4 + 0.5 * std::abs(std::sin(step * 0.3))));
+      animTarget->setAttribute("opacity",
+                               std::to_string(0.4 + 0.5 * std::abs(std::sin(step * 0.3))));
       return Transform2d();
     }
     return Transform2d();
@@ -419,8 +420,8 @@ bool RunCase(const BenchConfig& config, std::string_view backend, std::string_vi
   const CompositorController::BitmapMemoryBreakdown mem =
       compositor != nullptr ? compositor->bitmapMemoryBreakdown()
                             : CompositorController::BitmapMemoryBreakdown{};
-  const size_t retainedBytes =
-      mem.segmentBitmapBytes + mem.segmentTextureBytes + mem.layerBitmapBytes + mem.layerTextureBytes;
+  const size_t retainedBytes = mem.segmentBitmapBytes + mem.segmentTextureBytes +
+                               mem.layerBitmapBytes + mem.layerTextureBytes;
   const int overBudget = static_cast<int>(
       std::count_if(samplesMs.begin(), samplesMs.end(), [](double ms) { return ms > 8.33; }));
 
@@ -444,7 +445,8 @@ bool RunCase(const BenchConfig& config, std::string_view backend, std::string_vi
       sceneName.data(), size.name, static_cast<int>(mode.size()), mode.data(),
       static_cast<int>(workload.size()), workload.data(), firstMs, Percentile(samplesMs, 0.50),
       Percentile(samplesMs, 0.95), Percentile(samplesMs, 0.99), Percentile(samplesMs, 1.0),
-      overBudget, config.iterations, retainedBytes, mem.segmentBitmapBytes + mem.segmentTextureBytes,
+      overBudget, config.iterations, retainedBytes,
+      mem.segmentBitmapBytes + mem.segmentTextureBytes,
       mem.layerBitmapBytes + mem.layerTextureBytes, peakRetainedBytes,
       mem.segmentCount + mem.layerCount, compositor != nullptr ? compositor->layerCount() : 0u,
       stats.surfaceBytes, peakSurfaceBytes, readbacks.count, readbacks.sharedTextureTailBytes,

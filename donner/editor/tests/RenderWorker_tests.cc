@@ -223,7 +223,9 @@ INSTANTIATE_TEST_SUITE_P(WithoutAndWithCancelledPreview, GeodeSplashReplacementT
 class EmptyFrameWorker {
 public:
   EmptyFrameWorker(std::string_view contents, RenderWorkerOptions options)
-      : document_(svg::instantiateSubtree(contents, {}, Vector2i(64, 64))), worker_(options) {}
+      : document_(svg::instantiateSubtree(contents, {}, Vector2i(64, 64))), worker_(options) {
+    worker_.setCompositedRenderingMode(CompositedRenderingMode::All);
+  }
 
   svg::SVGElement element(std::string_view selector) {
     return document_.querySelector(selector).value();
@@ -1587,6 +1589,7 @@ std::vector<RenderResult> RenderSelectionSequence(std::string_view svgSource, co
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::All);
   std::vector<RenderResult> results;
   for (std::size_t index = 0; index < selectPerRender.size(); ++index) {
     RenderRequest request(renderer, document);
