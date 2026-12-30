@@ -57,29 +57,32 @@ std::string FormatPx(double px) {
 
 void ApplyStyleSubstringEdit(EditorApp& app, std::string_view label, std::string_view from,
                              std::string_view to) {
-  auto& svgDoc = app.document().document();
-  const std::string before(svgDoc.source());
+  auto& view = app.document().sourceView();
+  auto& svgDoc = view.document();
+  const std::string before(view.sourceText());
   const std::size_t pos = before.find(from);
   ASSERT_NE(pos, std::string::npos) << "Substring not found in source: " << from;
 
   std::string after = before;
   after.replace(pos, from.size(), to);
 
-  const auto result = svgDoc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(pos), FileOffset::Offset(pos + from.size())},
+  const auto result = view.applyEdit({
+      .start = pos,
+      .end = pos + from.size(),
       .replacement = std::string(to),
-      .sourceVersion = svgDoc.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  ASSERT_TRUE(result.applied);
+  ASSERT_TRUE(result.accepted);
   ASSERT_FALSE(result.diagnostic.has_value()) << *result.diagnostic;
 
-  app.undoTimeline().record(std::string(label),
-                            UndoSnapshot{.kind = UndoSnapshot::Kind::DocumentSource,
-                                         .element = svgDoc.svgElement(),
-                                         .documentSource = before},
-                            UndoSnapshot{.kind = UndoSnapshot::Kind::DocumentSource,
-                                         .element = svgDoc.svgElement(),
-                                         .documentSource = std::string(svgDoc.source())});
+  if (const std::optional<UndoTextChange> change =
+          computeMinimalUndoTextChange(before, view.sourceText());
+      change.has_value()) {
+    UndoStep step;
+    step.origin = UndoOrigin::Source;
+    step.changes.push_back(*change);
+    app.undoTimeline().record(std::string(label), std::move(step));
+  }
   std::ignore = app.flushFrame();
 }
 
@@ -90,7 +93,7 @@ void RefreshLabelAdvanceFromLiveMetrics(EditorApp& app, std::string_view label) 
   const double measured = textEl->cast<svg::SVGTextElement>().getComputedTextLength();
   ASSERT_GT(measured, 0.0);
 
-  const std::string source(svgDoc.source());
+  const std::string source(app.document().sourceText());
   const std::string_view prefix = "--label-advance: ";
   const std::size_t start = source.find(prefix);
   ASSERT_NE(start, std::string::npos);
@@ -142,7 +145,7 @@ TEST(OpticalPillEditorRoundTripTest, EditUndoRedoSaveAndReopenPreservesCssMathAn
   RefreshLabelAdvanceFromLiveMetrics(app, "Refresh label advance after label edit");
   const Vector2i finalSize = app.document().document().canvasSize();
   EXPECT_GT(finalSize.x, largerFontSize.x);
-  const std::string finalSource(app.document().document().source());
+  const std::string finalSource(app.document().sourceText());
 
   // 5. Walk undo all the way back to initial state, then redo all the way forward.
   int undoSteps = 0;
@@ -152,7 +155,7 @@ TEST(OpticalPillEditorRoundTripTest, EditUndoRedoSaveAndReopenPreservesCssMathAn
     ++undoSteps;
   }
   EXPECT_GE(undoSteps, 8);
-  EXPECT_EQ(app.document().document().source(), initialSource);
+  EXPECT_EQ(app.document().sourceText(), initialSource);
   EXPECT_EQ(app.document().document().canvasSize(), initialSize);
 
   int redoSteps = 0;
@@ -162,7 +165,7 @@ TEST(OpticalPillEditorRoundTripTest, EditUndoRedoSaveAndReopenPreservesCssMathAn
     ++redoSteps;
   }
   EXPECT_EQ(redoSteps, undoSteps);
-  EXPECT_EQ(app.document().document().source(), finalSource);
+  EXPECT_EQ(app.document().sourceText(), finalSource);
   EXPECT_EQ(app.document().document().canvasSize(), finalSize);
 
   // 6. Save to disk and verify authored CSS math & custom properties survive unflattened.

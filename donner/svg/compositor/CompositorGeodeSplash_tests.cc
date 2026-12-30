@@ -2187,6 +2187,61 @@ TEST(CompositorGeodeSplashTest, MaskedChildDragSettlesOnNextFrameWithoutAMove) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(CompositorGeodeSplashTest, MaskedChildDragSettlesWithScaledContentInPlace) {
+  // The settled owner is drawn without a document preparation, so the drag must have moved the
+  // content of the target by the same distance as the target, whatever its own transform is.
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+      <defs>
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
+          <rect width="96" height="96" fill="white"/>
+        </mask>
+      </defs>
+      <g id="owner" mask="url(#m)">
+        <rect x="8" y="8" width="60" height="60" fill="#0a0"/>
+        <g id="target">
+          <g transform="scale(3)"><rect x="8" y="8" width="4" height="4" fill="#c00"/></g>
+        </g>
+      </g>
+    </svg>)svg";
+  const RenderViewport viewport{Vector2d(96, 96)};
+  const Vector2d move(6, 3);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(kSource, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(96, 96);
+  Renderer renderer;
+  CompositorConfig config;
+  config.deferFirstFrameWarmup = false;
+  CompositorController compositor(document, renderer, config);
+  compositor.renderFrame(viewport);
+  const auto owner = document.querySelector("#owner");
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(owner, testing::Ne(std::nullopt));
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  ASSERT_TRUE(
+      compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag)
+          .owningTilesRequired());
+  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(move));
+  compositor.renderFrame(viewport);
+  ASSERT_EQ(compositor.lastRenderFrameStats().maskedChildComposeTileCount, 1);
+  compositor.renderFrame(viewport);
+  ASSERT_EQ(compositor.lastRenderFrameStats().maskedChildComposeTileCount, 0);
+  const CompositorLayer* ownerLayer =
+      compositor.findLayerForTest(owner->unsafeEntityHandle().entity());
+  ASSERT_NE(ownerLayer, nullptr);
+  ASSERT_NE(ownerLayer->textureSnapshot(), nullptr);
+  Vector2d referenceOffset;
+  const RendererBitmap reference =
+      FreshOwnerTexture(kSource, "#owner", "#target", move, viewport, &referenceOffset);
+  ASSERT_FALSE(reference.empty());
+  EXPECT_THAT(ownerLayer->canvasOffset(), testing::Eq(referenceOffset));
+  editor::tests::CompareBitmapToBitmap(ownerLayer->textureSnapshot()->takeSnapshot(), reference,
+                                       "settled_masked_child_scaled_content",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(CompositorGeodeSplashTest, MaskedChildDragFollowsSingleActiveDragAcrossPromoteOrder) {
   constexpr std::string_view kSource = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">

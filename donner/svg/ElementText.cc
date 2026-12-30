@@ -1,5 +1,8 @@
 #include "donner/svg/ElementText.h"
 
+#include <utility>
+#include <vector>
+
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
@@ -65,6 +68,15 @@ void ReplaceXmlTextChildren(EntityHandle element, const RcString& text) {
   components::TreeMutation::AppendChild(element, data.entityHandle());
 }
 
+/// Reserve the bytes for the text of \p element, which becomes one node of \p size bytes.
+void ReserveTextNode(EntityHandle element, std::size_t size) {
+  if (auto* budget = element.registry()->ctx().find<Budget>()) {
+    const std::optional<std::size_t> bytes =
+        size == 0 ? std::optional<std::size_t>(0) : Budget::estimateProjectedContentBytes(size, 1);
+    (void)budget->reserve(element.entity(), bytes.value_or(0), Budget::Category::ProjectedText);
+  }
+}
+
 void ApplyElementContents(EntityHandle element, const RcString& text) {
   switch (StorageOf(element)) {
     case TextStorage::Direct: {
@@ -72,11 +84,13 @@ void ApplyElementContents(EntityHandle element, const RcString& text) {
       component.text = text;
       component.textChunks.clear();
       component.textChunks.emplace_back(text);
+      ReserveTextNode(element, text.size());
       (void)components::InvalidateTextLayout(element);
       break;
     }
     case TextStorage::Descriptive:
       element.get_or_emplace<components::DescriptiveTextComponent>().text = text;
+      ReserveTextNode(element, text.size());
       break;
     case TextStorage::Stylesheet: {
       auto& stylesheetComponent = components::GetOrCreateStylesheet(element);
@@ -164,6 +178,24 @@ void ReplaceContentWithText(EntityHandle element, const RcString& text) {
   if (wasEmpty != components::IsSelectorEmpty(registry, element.entity(), nullptr)) {
     components::TreeMutation::InvalidateTextContentStyles(element);
   }
+}
+
+Expected<void, DomError> ExecuteChangesAndAppendText(
+    EntityHandle element, std::vector<donner::components::TreeChange> changes,
+    const RcString& text) {
+  Registry& registry = *element.registry();
+  if (text.empty()) {
+    return donner::components::ExecuteTreeChanges(registry, changes);
+  }
+  xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
+      registry.ctx().get<components::SVGDocumentContext>().sharedRegistry());
+  const EntityHandle node = xml::XMLNode::CreateDataNode(xmlDoc, text).entityHandle();
+  changes.push_back(donner::components::TreeChange::InsertNode(element, node));
+  Expected<void, DomError> result = donner::components::ExecuteTreeChanges(registry, changes);
+  if (!result) {
+    registry.destroy(node.entity());
+  }
+  return result;
 }
 
 }  // namespace donner::svg::details

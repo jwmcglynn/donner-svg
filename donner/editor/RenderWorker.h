@@ -191,10 +191,6 @@ struct RenderRequest {
   std::optional<LockedRejectionFlashInput> lockedFlash;
   /// Text-editing annotations captured with the pixels, when a text session is open.
   std::optional<CapturedPresentation::TextEditing> textEditing;
-  /// Entity remap for structurally equivalent document replacement. When
-  /// present, the worker remaps compositor state instead of fully resetting
-  /// layer bitmaps and static segments.
-  std::unordered_map<Entity, Entity> structuralRemap;
   /// Snapshot of the selection at request time (used for overlay chrome).
   /// The worker holds this optional by value, so if the UI thread clears
   /// the selection mid-render the worker still draws the pre-render chrome.
@@ -1158,8 +1154,8 @@ public:
   }
 
   /// Number of times the worker has reconstructed `compositor_` from scratch.
-  /// First construction counts as one. Tests use this to verify that structural
-  /// remaps preserve cached layer state across drag-writeback reparses.
+  /// First construction counts as one. Tests use this to verify that edits
+  /// preserve cached layer state.
   ///
   /// Safe to read from the UI thread; incremented under the internal mutex
   /// on the worker.
@@ -1312,7 +1308,7 @@ private:
   /// Complete a cancellation dequeued before rendering and notify its waiting owner.
   bool finishCancelledBeforeRender(std::unique_lock<donner::Mutex>& lock);
 #endif
-  /// Stage a render request under mutex_ with capture ID and structural remap lookup.
+  /// Stage a render request under mutex_ with its capture ID.
   RenderRequest stageRenderRequestLocked(const RenderRequest& request);
   /// Execute a foreground render synchronously on the caller's thread in Inline mode.
   void requestRenderInline(const RenderRequest& request);
@@ -1334,10 +1330,10 @@ private:
                                        svg::SVGDocument& requestDocument,
                                        svg::Renderer& requestRenderer,
                                        CompositedRenderingMode renderMode);
-  /// Remap or reset compositor state when the underlying document handle swaps.
+  /// Reset compositor state when the request has another document.
   void handleDocumentSwapForRequest(const RenderRequest& request,
                                     svg::SVGDocument& requestDocument);
-  /// Sync compositor existence, mode, and document-replacement remap for one render request.
+  /// Make the compositor match the mode and the document of one render request.
   void syncCompositorForRequest(const RenderRequest& request, svg::SVGDocument& requestDocument,
                                 svg::Renderer& requestRenderer);
   /// Apply geometry debug overlay state transitions for one render request.
@@ -1523,12 +1519,6 @@ private:
   /// the caller at the actual guard-release edge.
   bool compositorWarmupReleaseWakePending_ = false;
   svg::compositor::CancellationToken cancelCompositorWarmup_;
-  /// Structural remaps retained by document generation until the worker has
-  /// actually advanced the compositor to that generation. A request can be
-  /// canceled before the worker consumes its remap; without this cache, the
-  /// next request for the same replacement document would see an empty remap
-  /// and fall back to `resetAllLayers(documentReplaced=true)`.
-  std::unordered_map<std::uint64_t, std::unordered_map<Entity, Entity>> retainedStructuralRemaps_;
   /// Optional UI-thread wake-up hook, invoked by the worker when a
   /// render finishes. Set once at editor startup; owned by the
   /// installer. Held under `mutex_` so mutation vs. invocation races
@@ -1599,8 +1589,7 @@ private:
   std::atomic<std::uint64_t> compositorResetCount_{0};
 
   /// Counter of worker-side `compositor_ = make_unique<...>(...)` reconstructs.
-  /// Bumps once per session at first construction. Structural remaps should
-  /// keep it there across drag-release-and-reparse cycles.
+  /// Bumps once per session at first construction. Edits keep it there.
   std::atomic<std::uint64_t> compositorReconstructCount_{0};
 
   /// Cancellation token threaded into
