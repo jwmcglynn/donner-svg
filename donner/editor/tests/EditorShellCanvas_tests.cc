@@ -1680,19 +1680,30 @@ TEST_F(TextToolClickTest, TwoClicksThatArriveTogetherStartTextWhenFramesAreSlow)
       << "click counts: " << testing::PrintToString(clickCounts_);
 }
 
-TEST_F(TextToolClickTest, TwoClicksFarApartInTimeStartNoText) {
+/// The time to wait before each frame.
+class TextToolSeparateClicksTest : public TextToolClickTest,
+                                   public testing::WithParamInterface<std::chrono::milliseconds> {};
+
+TEST_P(TextToolSeparateClicksTest, TwoClicksFarApartInTimeStartNoText) {
   QueueClick();
-  ASSERT_NO_FATAL_FAILURE(runFramesUntilInputIsHandled());
+  ASSERT_NO_FATAL_FAILURE(runFramesUntilInputIsHandled(GetParam()));
   const double secondClick = ImGui::GetTime() + 2.0 * ImGui::GetIO().MouseDoubleClickTime;
   while (ImGui::GetTime() < secondClick) {
     ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell_.renderWorkerForReplay()));
     RunShellFrame(window_, shell_);
   }
   QueueClick();
-  ASSERT_NO_FATAL_FAILURE(runFramesUntilInputIsHandled());
+  ASSERT_NO_FATAL_FAILURE(runFramesUntilInputIsHandled(GetParam()));
   EXPECT_THAT(clickCounts_, testing::ElementsAre(1, 1));
   EXPECT_FALSE(EditorShellTestAccess::TextToolIsEditing(shell_));
 }
+
+INSTANTIATE_TEST_SUITE_P(Frames, TextToolSeparateClicksTest,
+                         testing::Values(std::chrono::milliseconds(0),
+                                         std::chrono::milliseconds(200)),
+                         [](const testing::TestParamInfo<std::chrono::milliseconds>& info) {
+                           return info.param.count() == 0 ? "Fast" : "Slow";
+                         });
 
 TEST(EditorShellTest, RenderPanePenToolClickDragAndCommitOpenPath) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
