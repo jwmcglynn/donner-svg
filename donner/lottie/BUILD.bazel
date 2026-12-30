@@ -105,6 +105,7 @@ donner_cc_library(
     visibility = ["//donner/lottie:__subpackages__"],
     deps = [
         "//donner/base",
+        "//donner/svg/resources:image_resource",
     ],
 )
 

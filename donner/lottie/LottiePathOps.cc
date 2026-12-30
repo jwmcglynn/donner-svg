@@ -19,6 +19,8 @@ struct Segment {
   Vector2d c2;
   Vector2d p1;
   double length = 0.0;
+  std::size_t contourId = 0u;
+  bool closed = false;
 };
 
 Vector2d Lerp(const Vector2d& a, const Vector2d& b, double t) {
@@ -136,29 +138,40 @@ void EmitSegment(PathBuilder& builder, const Segment& seg, bool& needMove) {
 }
 
 void AppendCommandSegments(const Path::Command& cmd, std::span<const Vector2d> pts,
-                           Vector2d& current, Vector2d& subpathStart, std::vector<Segment>& out) {
+                           Vector2d& current, Vector2d& subpathStart, std::size_t& contourId,
+                           std::size_t& contourStartIndex, std::vector<Segment>& out) {
   if (cmd.verb == Path::Verb::MoveTo) {
+    if (out.size() > contourStartIndex) {
+      ++contourId;
+      contourStartIndex = out.size();
+    }
     current = pts[cmd.pointIndex];
     subpathStart = current;
     return;
   }
   if (cmd.verb == Path::Verb::ClosePath) {
     if ((subpathStart - current).lengthSquared() > 1e-12) {
-      Segment seg{Segment::Kind::Line, current, {}, {}, subpathStart, 0.0};
+      Segment seg{Segment::Kind::Line, current, {}, {}, subpathStart, 0.0, contourId, true};
       seg.length = MeasureSegment(seg);
       out.push_back(seg);
       current = subpathStart;
     }
+    for (std::size_t i = contourStartIndex; i < out.size(); ++i) {
+      out[i].closed = true;
+    }
+    ++contourId;
+    contourStartIndex = out.size();
     return;
   }
   Segment seg;
   if (cmd.verb == Path::Verb::LineTo) {
-    seg = {Segment::Kind::Line, current, {}, {}, pts[cmd.pointIndex], 0.0};
+    seg = {Segment::Kind::Line, current, {}, {}, pts[cmd.pointIndex], 0.0, contourId, false};
   } else if (cmd.verb == Path::Verb::QuadTo) {
-    seg = {Segment::Kind::Quad, current, pts[cmd.pointIndex], {}, pts[cmd.pointIndex + 1u], 0.0};
+    seg = {Segment::Kind::Quad,      current, pts[cmd.pointIndex], {},
+           pts[cmd.pointIndex + 1u], 0.0,     contourId,           false};
   } else {
     seg = {Segment::Kind::Cubic,     current, pts[cmd.pointIndex], pts[cmd.pointIndex + 1u],
-           pts[cmd.pointIndex + 2u], 0.0};
+           pts[cmd.pointIndex + 2u], 0.0,     contourId,           false};
   }
   seg.length = MeasureSegment(seg);
   if (seg.length > 1e-9) {
@@ -172,10 +185,34 @@ std::vector<Segment> FlattenPathToSegments(const Path& source) {
   const std::span<const Vector2d> pts = source.points();
   Vector2d current = Vector2d::Zero();
   Vector2d subpathStart = Vector2d::Zero();
+  std::size_t contourId = 0u;
+  std::size_t contourStartIndex = 0u;
   for (const Path::Command& cmd : source.commands()) {
-    AppendCommandSegments(cmd, pts, current, subpathStart, segments);
+    AppendCommandSegments(cmd, pts, current, subpathStart, contourId, contourStartIndex, segments);
   }
   return segments;
+}
+
+bool CanJoinWrappedSeam(const std::vector<Segment>& segments) {
+  return !segments.empty() && segments.back().closed &&
+         segments.front().contourId == segments.back().contourId &&
+         (segments.back().p1 - segments.front().p0).lengthSquared() <= 1e-6;
+}
+
+std::vector<Segment> FlattenPathsWithDistinctContours(std::span<const Path> paths) {
+  std::vector<Segment> combined;
+  std::size_t nextContourId = 0u;
+  for (const Path& p : paths) {
+    std::vector<Segment> part = FlattenPathToSegments(p);
+    for (Segment& seg : part) {
+      seg.contourId += nextContourId;
+    }
+    if (!part.empty()) {
+      nextContourId = part.back().contourId + 1u;
+    }
+    combined.insert(combined.end(), part.begin(), part.end());
+  }
+  return combined;
 }
 
 double TotalSegmentLength(const std::vector<Segment>& segments) {
@@ -293,6 +330,9 @@ Path TrimSegmentsByRange(const std::vector<Segment>& segments, double totalLen,
   Vector2d lastEnd = Vector2d::Zero();
   if (range.wraps) {
     EmitInterval(builder, segments, range.start * totalLen, totalLen, needMove, lastEnd);
+    if (!CanJoinWrappedSeam(segments)) {
+      needMove = true;
+    }
     EmitInterval(builder, segments, 0.0, range.end * totalLen, needMove, lastEnd);
   } else {
     EmitInterval(builder, segments, range.start * totalLen, range.end * totalLen, needMove,
@@ -341,11 +381,7 @@ std::vector<Path> TrimPaths(std::span<const Path> paths, double startPercent, do
     }
     return out;
   }
-  std::vector<Segment> combined;
-  for (const Path& p : paths) {
-    std::vector<Segment> part = FlattenPathToSegments(p);
-    combined.insert(combined.end(), part.begin(), part.end());
-  }
+  const std::vector<Segment> combined = FlattenPathsWithDistinctContours(paths);
   Path trimmed = TrimSegmentsByRange(combined, TotalSegmentLength(combined), range, remaining);
   if (!trimmed.empty()) {
     out.push_back(std::move(trimmed));
@@ -371,8 +407,11 @@ Path TrimSegmentsBySubRanges(const std::vector<Segment>& localSegments,
     }
   };
   if (range.wraps) {
-    // INVARIANT: Emit the tail before the head so wrapped closed contours stay joined at the seam.
+    // INVARIANT: Join across the wrap seam only when the contour itself is closed.
     emitClipped(range.start * totalLen, totalLen);
+    if (!CanJoinWrappedSeam(localSegments)) {
+      needMove = true;
+    }
     emitClipped(0.0, range.end * totalLen);
   } else {
     emitClipped(range.start * totalLen, range.end * totalLen);

@@ -2056,5 +2056,159 @@ TEST(LottieAnimationTest, HandlesRound13AboveOrderRepeaterOpacityProgression) {
       });
 }
 
+TEST(LottieAnimationTest, HandlesRound14PrimitiveOriginsOpenWrapColorEaseAndShapeLimits) {
+  constexpr std::string_view kTrimmedEllipseTopOrigin = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"el","p":{"a":0,"k":[32,32]},"s":{"a":0,"k":[40,40]}},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":25},"o":{"a":0,"k":0},"m":1},
+        {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kTrimmedEllipseTopOrigin)), 64, 64,
+      "lottie_anim_r14_ellipse_top_origin_trim", [](svg::RendererInterface& r, const Box2d& box) {
+        svg::StrokeParams stroke;
+        stroke.strokeWidth = 4.0;
+        stroke.lineCap = svg::StrokeLinecap::Butt;
+        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::None{};
+        paint.stroke = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        r.setPaint(paint);
+        constexpr double k = 0.5522847498307936 * 20.0;
+        const Path arc = PathBuilder()
+                             .moveTo({32.0, 12.0})
+                             .curveTo({32.0 + k, 12.0}, {52.0, 32.0 - k}, {52.0, 32.0})
+                             .build();
+        r.drawPath(svg::PathShape{.path = &arc}, stroke);
+      });
+
+  constexpr std::string_view kTrimmedRectTopRightOrigin = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[32,32]},"s":{"a":0,"k":[40,40]},"r":{"a":0,"k":0}},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":25},"o":{"a":0,"k":0},"m":1},
+        {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kTrimmedRectTopRightOrigin)), 64, 64,
+      "lottie_anim_r14_rect_top_right_origin_trim",
+      [](svg::RendererInterface& r, const Box2d& box) {
+        svg::StrokeParams stroke;
+        stroke.strokeWidth = 4.0;
+        stroke.lineCap = svg::StrokeLinecap::Butt;
+        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::None{};
+        paint.stroke = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        r.setPaint(paint);
+        const Path edge = PathBuilder().moveTo({52.0, 12.0}).lineTo({52.0, 52.0}).build();
+        r.drawPath(svg::PathShape{.path = &edge}, stroke);
+      });
+
+  const Path openCoincident =
+      PathBuilder().moveTo({0.0, 0.0}).lineTo({100.0, 0.0}).lineTo({0.0, 0.0}).build();
+  const Path openWrapped = TrimPath(openCoincident, 0.0, 50.0, 270.0, 1024u);
+  int openMoveCount = 0;
+  for (const Path::Command& cmd : openWrapped.commands()) {
+    if (cmd.verb == Path::Verb::MoveTo) {
+      ++openMoveCount;
+    }
+  }
+  EXPECT_EQ(openMoveCount, 2);
+
+  const std::array<Path, 1> indexedOpen{openCoincident};
+  const std::array<std::size_t, 1> slots{0u};
+  const std::vector<IndexedTrimmedPath> indexedWrapped =
+      TrimIndexedPathsInWindow(indexedOpen, slots, 0.0, 50.0, 270.0, 0.0, 200.0, 1024u);
+  ASSERT_EQ(indexedWrapped.size(), 1u);
+  int indexedMoveCount = 0;
+  for (const Path::Command& cmd : indexedWrapped[0].path.commands()) {
+    if (cmd.verb == Path::Verb::MoveTo) {
+      ++indexedMoveCount;
+    }
+  }
+  EXPECT_EQ(indexedMoveCount, 2);
+
+  Property<Color4d> colorProp;
+  colorProp.animated = true;
+  Keyframe<Color4d> k0;
+  k0.timeFrame = 0.0;
+  k0.startValue = Color4d{0.0, 0.0, 0.0, 1.0};
+  k0.easeOut = Vector2d(0.0, 0.0);
+  k0.easeIn = Vector2d(1.0, 1.0);
+  k0.easeOutY = Vector2d(0.0, 1.0);
+  k0.easeInY = Vector2d(1.0, 1.0);
+  k0.easeOutZ = Vector2d(0.0, 0.0);
+  k0.easeInZ = Vector2d(1.0, 0.0);
+  Keyframe<Color4d> k1;
+  k1.timeFrame = 10.0;
+  k1.startValue = Color4d{1.0, 1.0, 1.0, 1.0};
+  colorProp.keyframes = {k0, k1};
+  const Color4d mid = EvaluateColor(colorProp, 5.0);
+  EXPECT_NEAR(mid.r, 0.5, 1e-6);
+  EXPECT_NEAR(mid.g, 0.875, 1e-6);
+  EXPECT_NEAR(mid.b, 0.125, 1e-6);
+
+  constexpr std::string_view kColorEaseRender = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":10,"w":32,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":10,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[16,16]},"s":{"a":0,"k":[32,32]},"r":{"a":0,"k":0}},
+        {"ty":"fl","o":{"a":0,"k":100},"c":{"a":1,"k":[
+          {"t":0,"s":[0,0,0,1],"o":{"x":[0,0,0],"y":[0,1,0]},"i":{"x":[1,1,1],"y":[1,1,0]}},
+          {"t":10,"s":[1,1,1,1]}
+        ]}}
+      ]
+    }]
+  })";
+  Player colorEasePlayer(RequireAnimation(kColorEaseRender));
+  colorEasePlayer.setFrame(5.0);
+  ExpectMatchesOracle(colorEasePlayer, 32, 32, "lottie_anim_r14_color_channel_ease",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        svg::PaintParams paint;
+                        paint.viewBox = box;
+                        paint.fill =
+                            svg::PaintServer::Solid(css::Color(css::RGBA(128, 223, 32, 255)));
+                        paint.stroke = svg::PaintServer::None{};
+                        r.setPaint(paint);
+                        r.drawRect(box, svg::StrokeParams{});
+                      });
+
+  constexpr std::string_view kInheritedShapeLimit = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[{"ty":"sh","ks":{"a":1,"k":[
+        {"t":0,"s":{"c":true,"v":[[0,0],[10,0],[10,10],[0,10]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}},
+        {"t":10},
+        {"t":20}
+      ]}}]
+    }]
+  })";
+  LottieLimits tightVertLimits;
+  tightVertLimits.maxTotalVertices = 8u;
+  const auto* limitData = reinterpret_cast<const std::uint8_t*>(kInheritedShapeLimit.data());
+  const auto limitResult = Animation::FromJson(
+      std::span<const std::uint8_t>(limitData, kInheritedShapeLimit.size()), tightVertLimits);
+  ASSERT_TRUE(std::holds_alternative<LottieError>(limitResult));
+  EXPECT_EQ(std::get<LottieError>(limitResult).code, LottieError::Code::LimitExceeded);
+}
+
 }  // namespace
 }  // namespace donner::lottie

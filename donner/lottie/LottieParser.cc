@@ -187,33 +187,52 @@ std::optional<double> DecodeScalarAt(const JsonValue& value, std::size_t index) 
   return ReadFiniteNumber(&(*arr)[clamped]);
 }
 
-bool HasSecondEaseComponent(const JsonValue* value) {
+std::size_t EaseComponentCount(const JsonValue* value) {
   if (value == nullptr) {
-    return false;
+    return 0u;
   }
-  const JsonValue* xVal = value->find("x");
-  const JsonValue* yVal = value->find("y");
-  const auto* xArr = xVal != nullptr ? xVal->asArray() : nullptr;
-  const auto* yArr = yVal != nullptr ? yVal->asArray() : nullptr;
-  return (xArr != nullptr && xArr->size() >= 2u) || (yArr != nullptr && yArr->size() >= 2u);
+  const auto arraySize = [](const JsonValue* field) -> std::size_t {
+    const auto* arr = field != nullptr ? field->asArray() : nullptr;
+    return arr != nullptr ? arr->size() : 0u;
+  };
+  return std::max(arraySize(value->find("x")), arraySize(value->find("y")));
 }
 
-std::pair<Vector2d, std::optional<Vector2d>> DecodeEaseHandles(const JsonValue* value,
-                                                               Vector2d fallback) {
+std::optional<Vector2d> DecodeEaseHandleAt(const JsonValue* xVal, const JsonValue* yVal,
+                                           std::size_t index) {
+  const auto x = xVal != nullptr ? DecodeScalarAt(*xVal, index) : std::nullopt;
+  const auto y = yVal != nullptr ? DecodeScalarAt(*yVal, index) : std::nullopt;
+  return (x && y) ? std::optional<Vector2d>(Vector2d(*x, *y)) : std::nullopt;
+}
+
+struct DecodedEaseHandles {
+  Vector2d primary;
+  std::optional<Vector2d> y;
+  std::optional<Vector2d> z;
+  std::optional<Vector2d> w;
+};
+
+DecodedEaseHandles DecodeEaseHandles(const JsonValue* value, Vector2d fallback) {
+  DecodedEaseHandles out{.primary = fallback};
   if (value == nullptr) {
-    return {fallback, std::nullopt};
+    return out;
   }
   const JsonValue* xVal = value->find("x");
   const JsonValue* yVal = value->find("y");
-  const auto x0 = xVal != nullptr ? DecodeScalarAt(*xVal, 0u) : std::nullopt;
-  const auto y0 = yVal != nullptr ? DecodeScalarAt(*yVal, 0u) : std::nullopt;
-  const Vector2d primary = (x0 && y0) ? Vector2d(*x0, *y0) : fallback;
-  if (!HasSecondEaseComponent(value)) {
-    return {primary, std::nullopt};
+  if (const auto h0 = DecodeEaseHandleAt(xVal, yVal, 0u)) {
+    out.primary = *h0;
   }
-  const auto x1 = xVal != nullptr ? DecodeScalarAt(*xVal, 1u) : std::nullopt;
-  const auto y1 = yVal != nullptr ? DecodeScalarAt(*yVal, 1u) : std::nullopt;
-  return {primary, (x1 && y1) ? std::optional<Vector2d>(Vector2d(*x1, *y1)) : std::nullopt};
+  const std::size_t count = EaseComponentCount(value);
+  if (count >= 2u) {
+    out.y = DecodeEaseHandleAt(xVal, yVal, 1u);
+  }
+  if (count >= 3u) {
+    out.z = DecodeEaseHandleAt(xVal, yVal, 2u);
+  }
+  if (count >= 4u) {
+    out.w = DecodeEaseHandleAt(xVal, yVal, 3u);
+  }
+  return out;
 }
 
 std::optional<std::vector<Vector2d>> DecodePointArray(const JsonValue* value,
@@ -291,12 +310,16 @@ ParsedKeyframeEntry<T> ParseKeyframe(const JsonValue& item, const T& defaultValu
   Keyframe<T>& kf = entry.keyframe;
   kf.timeFrame = ReadFiniteNumberOr(item.find("t"), 0.0);
   kf.hold = ReadBoolOr(item.find("h"), false);
-  const auto [easeOutPrimary, easeOutSecondary] = DecodeEaseHandles(item.find("o"), {0.0, 0.0});
-  const auto [easeInPrimary, easeInSecondary] = DecodeEaseHandles(item.find("i"), {1.0, 1.0});
-  kf.easeOut = easeOutPrimary;
-  kf.easeIn = easeInPrimary;
-  kf.easeOutY = easeOutSecondary;
-  kf.easeInY = easeInSecondary;
+  const DecodedEaseHandles easeOut = DecodeEaseHandles(item.find("o"), {0.0, 0.0});
+  const DecodedEaseHandles easeIn = DecodeEaseHandles(item.find("i"), {1.0, 1.0});
+  kf.easeOut = easeOut.primary;
+  kf.easeIn = easeIn.primary;
+  kf.easeOutY = easeOut.y;
+  kf.easeInY = easeIn.y;
+  kf.easeOutZ = easeOut.z;
+  kf.easeInZ = easeIn.z;
+  kf.easeOutW = easeOut.w;
+  kf.easeInW = easeIn.w;
   const JsonValue* startVal = item.find("s");
   entry.hasStartValue = (startVal != nullptr);
   kf.startValue = startVal ? decode(*startVal).value_or(defaultValue) : defaultValue;
@@ -319,7 +342,7 @@ ParsedKeyframeEntry<T> ParseKeyframe(const JsonValue& item, const T& defaultValu
 
 template <typename T>
 void FinalizeKeyframes(std::vector<ParsedKeyframeEntry<T>>& parsed,
-                       std::vector<Keyframe<T>>& outKeyframes) {
+                       std::vector<Keyframe<T>>& outKeyframes, ParseContext& ctx) {
   std::stable_sort(parsed.begin(), parsed.end(), [](const auto& a, const auto& b) {
     return a.keyframe.timeFrame < b.keyframe.timeFrame;
   });
@@ -328,7 +351,17 @@ void FinalizeKeyframes(std::vector<ParsedKeyframeEntry<T>>& parsed,
   for (std::size_t i = 0; i < parsed.size(); ++i) {
     if (!parsed[i].hasStartValue && i > 0) {
       const Keyframe<T>& prev = outKeyframes[i - 1u];
-      parsed[i].keyframe.startValue = prev.endValue.has_value() ? *prev.endValue : prev.startValue;
+      const T& inherited = prev.endValue.has_value() ? *prev.endValue : prev.startValue;
+      if constexpr (std::is_same_v<T, BezierShape>) {
+        if (inherited.vertices.size() > ctx.limits.maxTotalVertices - ctx.totalVertices) {
+          ctx.error = LottieError{LottieError::Code::LimitExceeded,
+                                  "Composition exceeds maximum total vertices"};
+          return;
+        }
+        ctx.totalVertices += inherited.vertices.size();
+        ctx.addBytes(inherited.vertices.size() * sizeof(Vector2d) * 3u);
+      }
+      parsed[i].keyframe.startValue = inherited;
     }
     outKeyframes.push_back(std::move(parsed[i].keyframe));
   }
@@ -367,7 +400,10 @@ std::optional<LottieError> ParseProperty(const JsonValue* json, Property<T>& out
       return ctx.error;
     }
   }
-  FinalizeKeyframes(parsed, out.keyframes);
+  FinalizeKeyframes(parsed, out.keyframes, ctx);
+  if (ctx.error.has_value()) {
+    return ctx.error;
+  }
   ctx.addBytes(out.keyframes.size() * sizeof(Keyframe<T>));
   return std::nullopt;
 }
@@ -1097,6 +1133,10 @@ bool ReserveImageBytes(std::uint32_t width, std::uint32_t height, ParseContext& 
   if (width == 0 || height == 0) {
     return false;
   }
+  if (width == 0 || height == 0 || width > static_cast<std::uint32_t>(svg::kMaxImageDimension) ||
+      height > static_cast<std::uint32_t>(svg::kMaxImageDimension)) {
+    return false;
+  }
   const std::uint64_t pixels =
       static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height);
   if (pixels > ctx.limits.maxImagePixels || pixels > ctx.limits.maxTotalImageBytes / 4u) {
@@ -1112,16 +1152,19 @@ bool ReserveImageBytes(std::uint32_t width, std::uint32_t height, ParseContext& 
   return true;
 }
 
-std::optional<DecodedImage> TryDecodePng(std::span<const std::uint8_t> bytes, ParseContext& ctx) {
+std::optional<svg::ImageResource> TryDecodePng(std::span<const std::uint8_t> bytes,
+                                               ParseContext& ctx) {
   const auto sizeResult = PngDecoder::ReadSize(bytes);
   const auto* size = std::get_if<PngDecoder::Size>(&sizeResult);
   std::size_t outBytes = 0;
   if (size == nullptr || !ReserveImageBytes(size->width, size->height, ctx, outBytes)) {
     return std::nullopt;
   }
-  DecodedImage image{.width = size->width, .height = size->height};
-  image.rgba.resize(outBytes);
-  if (PngDecoder::Decode(bytes, image.rgba).has_value()) {
+  svg::ImageResource image;
+  image.width = static_cast<int>(size->width);
+  image.height = static_cast<int>(size->height);
+  image.data.resize(outBytes);
+  if (PngDecoder::Decode(bytes, image.data).has_value()) {
     ctx.totalImageBytes -= outBytes;
     ctx.retainedBytes = ctx.retainedBytes >= outBytes ? ctx.retainedBytes - outBytes : 0u;
     return std::nullopt;
@@ -1129,7 +1172,8 @@ std::optional<DecodedImage> TryDecodePng(std::span<const std::uint8_t> bytes, Pa
   return image;
 }
 
-std::optional<DecodedImage> TryDecodeJpeg(std::span<const std::uint8_t> bytes, ParseContext& ctx) {
+std::optional<svg::ImageResource> TryDecodeJpeg(std::span<const std::uint8_t> bytes,
+                                                ParseContext& ctx) {
   const auto headerResult = JpegDecoder::ReadHeader(bytes);
   const auto* header = std::get_if<JpegDecoder::Header>(&headerResult);
   std::size_t outBytes = 0;
@@ -1137,9 +1181,11 @@ std::optional<DecodedImage> TryDecodeJpeg(std::span<const std::uint8_t> bytes, P
       !ReserveImageBytes(header->width, header->height, ctx, outBytes)) {
     return std::nullopt;
   }
-  DecodedImage image{.width = header->width, .height = header->height};
-  image.rgba.resize(outBytes);
-  if (JpegDecoder::Decode(bytes, image.rgba, ctx.limits.maxTotalImageBytes).has_value()) {
+  svg::ImageResource image;
+  image.width = static_cast<int>(header->width);
+  image.height = static_cast<int>(header->height);
+  image.data.resize(outBytes);
+  if (JpegDecoder::Decode(bytes, image.data, ctx.limits.maxTotalImageBytes).has_value()) {
     ctx.totalImageBytes -= outBytes;
     ctx.retainedBytes = ctx.retainedBytes >= outBytes ? ctx.retainedBytes - outBytes : 0u;
     return std::nullopt;
@@ -1147,7 +1193,7 @@ std::optional<DecodedImage> TryDecodeJpeg(std::span<const std::uint8_t> bytes, P
   return image;
 }
 
-std::optional<DecodedImage> TryDecodeEmbeddedImage(const JsonValue& item, ParseContext& ctx) {
+std::optional<svg::ImageResource> TryDecodeEmbeddedImage(const JsonValue& item, ParseContext& ctx) {
   if (ReadCheckedIntOr(item.find("e"), 0) != 1) {
     return std::nullopt;
   }

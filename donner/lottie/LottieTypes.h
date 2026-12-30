@@ -14,6 +14,7 @@
 #include "donner/base/RcString.h"
 #include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
+#include "donner/svg/resources/ImageResource.h"
 
 namespace donner::lottie {
 
@@ -40,10 +41,14 @@ struct Keyframe {
   T startValue{};                      //!< Start value (`s`).
   std::optional<T> endValue;           //!< Optional legacy end value (`e`).
   bool hold = false;                   //!< Step interpolation when `h == 1`.
-  Vector2d easeOut{0.0, 0.0};          //!< Cubic easing out handle (`o`), component 0 / X.
-  Vector2d easeIn{1.0, 1.0};           //!< Cubic easing in handle (`i`), component 0 / X.
-  std::optional<Vector2d> easeOutY;    //!< Optional Y-component easing out handle for 2D vectors.
-  std::optional<Vector2d> easeInY;     //!< Optional Y-component easing in handle for 2D vectors.
+  Vector2d easeOut{0.0, 0.0};          //!< Cubic easing out handle (`o`), component 0 / X / R.
+  Vector2d easeIn{1.0, 1.0};           //!< Cubic easing in handle (`i`), component 0 / X / R.
+  std::optional<Vector2d> easeOutY;    //!< Optional component 1 (Y / G) easing out handle.
+  std::optional<Vector2d> easeInY;     //!< Optional component 1 (Y / G) easing in handle.
+  std::optional<Vector2d> easeOutZ;    //!< Optional component 2 (B) easing out handle.
+  std::optional<Vector2d> easeInZ;     //!< Optional component 2 (B) easing in handle.
+  std::optional<Vector2d> easeOutW;    //!< Optional component 3 (A) easing out handle.
+  std::optional<Vector2d> easeInW;     //!< Optional component 3 (A) easing in handle.
   std::optional<Vector2d> spatialOut;  //!< Optional relative outgoing tangent (`to`).
   std::optional<Vector2d> spatialIn;   //!< Optional relative incoming tangent (`ti`).
 };
@@ -317,13 +322,6 @@ struct LottieMask {
   Property<double> opacityPercent{{}, 100.0, {}};
 };
 
-/// Decoded embedded image asset in tightly packed unpremultiplied RGBA8.
-struct DecodedImage {
-  std::uint32_t width = 0;
-  std::uint32_t height = 0;
-  std::vector<std::uint8_t> rgba;
-};
-
 struct ShapeGroup;
 
 using ShapeItem = std::variant<ShapeRect, ShapeEllipse, ShapePolyStar, ShapePath, ShapeFill,
@@ -400,7 +398,7 @@ struct Asset {
   double height = 0.0;
   std::vector<Layer> layers;
   std::unordered_map<int, std::size_t> layerIndexToSlot;
-  std::optional<DecodedImage> image;
+  std::optional<svg::ImageResource> image;
 };
 
 /// Internal immutable parsed Lottie composition.

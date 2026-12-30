@@ -91,20 +91,36 @@ Path ApplyShapeDirection(Path path, int direction) {
   return (direction == 3 && !path.empty()) ? path.reversed() : path;
 }
 
+constexpr double kArcKappa = 0.5522847498307936;
+
 Path BuildRectPath(const ShapeRect& rect, double frame) {
   const std::optional<Box2d> box =
       BuildCenteredBox(EvaluateVector2(rect.position, frame), EvaluateVector2(rect.size, frame));
   if (!box.has_value()) {
     return Path();
   }
+  const double l = box->topLeft.x;
+  const double t = box->topLeft.y;
+  const double r = box->bottomRight.x;
+  const double b = box->bottomRight.y;
   const double radius = std::max(0.0, EvaluateScalar(rect.roundness, frame));
   PathBuilder builder;
+  // SPEC: Lottie rectangles start clockwise from top-right (not top-left) for trim origins.
   if (std::isfinite(radius) && radius > 0.0) {
-    // SPEC: Lottie Animation Format (Shapes): rectangle roundness clamps to half the shorter side.
-    const double clampedRadius = std::min({radius, box->width() * 0.5, box->height() * 0.5});
-    builder.addRoundedRect(*box, clampedRadius, clampedRadius);
+    const double rad = std::min({radius, box->width() * 0.5, box->height() * 0.5});
+    const double c = rad * kArcKappa;
+    builder.moveTo({r, t + rad})
+        .lineTo({r, b - rad})
+        .curveTo({r, b - rad + c}, {r - rad + c, b}, {r - rad, b})
+        .lineTo({l + rad, b})
+        .curveTo({l + rad - c, b}, {l, b - rad + c}, {l, b - rad})
+        .lineTo({l, t + rad})
+        .curveTo({l, t + rad - c}, {l + rad - c, t}, {l + rad, t})
+        .lineTo({r - rad, t})
+        .curveTo({r - rad + c, t}, {r, t + rad - c}, {r, t + rad})
+        .closePath();
   } else {
-    builder.addRect(*box);
+    builder.moveTo({r, t}).lineTo({r, b}).lineTo({l, b}).lineTo({l, t}).closePath();
   }
   return ApplyShapeDirection(builder.build(), rect.direction);
 }
@@ -112,9 +128,24 @@ Path BuildRectPath(const ShapeRect& rect, double frame) {
 Path BuildEllipsePath(const ShapeEllipse& ellipse, double frame) {
   const std::optional<Box2d> box = BuildCenteredBox(EvaluateVector2(ellipse.position, frame),
                                                     EvaluateVector2(ellipse.size, frame));
-  return box.has_value()
-             ? ApplyShapeDirection(PathBuilder().addEllipse(*box).build(), ellipse.direction)
-             : Path();
+  if (!box.has_value()) {
+    return Path();
+  }
+  const double cx = (box->topLeft.x + box->bottomRight.x) * 0.5;
+  const double cy = (box->topLeft.y + box->bottomRight.y) * 0.5;
+  const double rx = box->width() * 0.5;
+  const double ry = box->height() * 0.5;
+  const double kx = rx * kArcKappa;
+  const double ky = ry * kArcKappa;
+  // SPEC: Lottie ellipses start clockwise from the top vertex (not rightmost) for trim origins.
+  PathBuilder builder;
+  builder.moveTo({cx, cy - ry})
+      .curveTo({cx + kx, cy - ry}, {cx + rx, cy - ky}, {cx + rx, cy})
+      .curveTo({cx + rx, cy + ky}, {cx + kx, cy + ry}, {cx, cy + ry})
+      .curveTo({cx - kx, cy + ry}, {cx - rx, cy + ky}, {cx - rx, cy})
+      .curveTo({cx - rx, cy - ky}, {cx - kx, cy - ry}, {cx, cy - ry})
+      .closePath();
+  return ApplyShapeDirection(builder.build(), ellipse.direction);
 }
 
 std::optional<std::size_t> ResolvePolyStarVertices(const ShapePolyStar& star, bool isStar,
@@ -1925,10 +1956,7 @@ void RenderImageLayer(RenderContext& ctx, const Layer& layer) {
   if (!asset.image.has_value() || !ctx.consumeDrawCall()) {
     return;
   }
-  svg::ImageResource image;
-  image.width = static_cast<int>(asset.image->width);
-  image.height = static_cast<int>(asset.image->height);
-  image.data = asset.image->rgba;
+  const svg::ImageResource& image = *asset.image;
   const double drawW = asset.width > 0.0 ? asset.width : static_cast<double>(image.width);
   const double drawH = asset.height > 0.0 ? asset.height : static_cast<double>(image.height);
   svg::ImageParams params;

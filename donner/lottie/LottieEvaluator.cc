@@ -47,15 +47,6 @@ Vector2d LerpVector2(const Vector2d& a, const Vector2d& b, double t) {
   return Vector2d(LerpDouble(a.x, b.x, t), LerpDouble(a.y, b.y, t));
 }
 
-Color4d LerpColor(const Color4d& a, const Color4d& b, double t) {
-  return Color4d{
-      .r = LerpDouble(a.r, b.r, t),
-      .g = LerpDouble(a.g, b.g, t),
-      .b = LerpDouble(a.b, b.b, t),
-      .a = LerpDouble(a.a, b.a, t),
-  };
-}
-
 template <typename T>
 struct SegmentLookup {
   const Keyframe<T>* from = nullptr;
@@ -203,6 +194,16 @@ double EvaluateScalar(const Property<double>& prop, double frame) {
   return std::isfinite(out) ? out : seg.from->startValue;
 }
 
+template <typename T>
+double ResolveChannelEase(const SegmentLookup<T>& seg, const std::optional<Vector2d>& outHandle,
+                          const std::optional<Vector2d>& inHandle) {
+  if (!outHandle.has_value() && !inHandle.has_value()) {
+    return seg.easedT;
+  }
+  return SolveCubicBezierEase(seg.rawT, outHandle.value_or(seg.from->easeOut),
+                              inHandle.value_or(seg.from->easeIn));
+}
+
 Vector2d EvaluateVector2(const Property<Vector2d>& prop, double frame) {
   const SegmentLookup<Vector2d> seg = LookupKeyframeSegment(prop, frame);
   if (seg.value != nullptr) {
@@ -215,11 +216,7 @@ Vector2d EvaluateVector2(const Property<Vector2d>& prop, double frame) {
   if (outTan.lengthSquared() > 1e-12 || inTan.lengthSquared() > 1e-12) {
     return InterpolateSpatial(start, end, outTan, inTan, seg.easedT);
   }
-  double tY = seg.easedT;
-  if (seg.from->easeOutY.has_value() || seg.from->easeInY.has_value()) {
-    tY = SolveCubicBezierEase(seg.rawT, seg.from->easeOutY.value_or(seg.from->easeOut),
-                              seg.from->easeInY.value_or(seg.from->easeIn));
-  }
+  const double tY = ResolveChannelEase(seg, seg.from->easeOutY, seg.from->easeInY);
   return Vector2d(LerpDouble(start.x, end.x, seg.easedT), LerpDouble(start.y, end.y, tY));
 }
 
@@ -228,7 +225,13 @@ Color4d EvaluateColor(const Property<Color4d>& prop, double frame) {
   if (seg.value != nullptr) {
     return *seg.value;
   }
-  return LerpColor(seg.from->startValue, SegmentEndValue(*seg.from, *seg.to), seg.easedT);
+  const Color4d& a = seg.from->startValue;
+  const Color4d& b = SegmentEndValue(*seg.from, *seg.to);
+  const double tG = ResolveChannelEase(seg, seg.from->easeOutY, seg.from->easeInY);
+  const double tB = ResolveChannelEase(seg, seg.from->easeOutZ, seg.from->easeInZ);
+  const double tA = ResolveChannelEase(seg, seg.from->easeOutW, seg.from->easeInW);
+  return Color4d{LerpDouble(a.r, b.r, seg.easedT), LerpDouble(a.g, b.g, tG),
+                 LerpDouble(a.b, b.b, tB), LerpDouble(a.a, b.a, tA)};
 }
 
 BezierShape EvaluateBezier(const Property<BezierShape>& prop, double frame) {
