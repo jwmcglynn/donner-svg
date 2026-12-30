@@ -4,6 +4,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -516,12 +517,6 @@ public:
     return !conditional || EvaluateConditionalProcessing(*conditional, conditionalContext());
   }
 
-  /// Returns the value of \ref RenderingInstanceComponent::contentStagesPaint for a `<use>` in the
-  /// tree being traversed. \p hasFilterEffect is true if the `<use>` has a filter.
-  bool contentStagesPaint(bool hasFilterEffect) const {
-    return !hasFilterEffect && offscreenRoot_ == entt::null && !feImageFragment_;
-  }
-
   std::optional<ResolvedFilterEffect> resolveElementFilter(
       EntityHandle dataHandle, bool hasFilterEffect,
       const std::vector<FilterEffect>& filterEffects) {
@@ -681,7 +676,7 @@ public:
       resolveSpanContextPaints(dataHandle, instance);
 
       if (setsContextColors) {
-        instance.contentStagesPaint = contentStagesPaint(hasFilterEffect);
+        instance.contentStagesPaint = !hasFilterEffect;
         savedContextPaintServers = contextPaintServers_;
         contextPaintServers_.contextFill = instance.resolvedFill;
         contextPaintServers_.contextStroke = instance.resolvedStroke;
@@ -2076,6 +2071,11 @@ public:
 
   std::optional<SubtreeInfo> instantiateOffscreenSubtree(EntityHandle shadowHostHandle,
                                                          ShadowBranchType branchType) {
+    if (const auto* shared = shadowHostHandle.try_get<SharedPatternTreesComponent>()) {
+      if (const Entity host = shared->host(branchType); host != entt::null) {
+        shadowHostHandle = EntityHandle(registry_, host);
+      }
+    }
     const auto* computedShadowTree = shadowHostHandle.try_get<ComputedShadowTreeComponent>();
     if (!computedShadowTree) {
       return std::nullopt;
@@ -2145,7 +2145,8 @@ public:
 
   /// The shadow tree of the pattern \p patternElement for the paint of \p styleHandle. An instance
   /// shares the tree of the element it shows if that element refers to the same pattern. Otherwise,
-  /// for example if it inherits the paint from a `<use>`, it has a tree of its own.
+  /// for example if it inherits the paint from a `<use>`, it has a tree of its own, or in offscreen
+  /// content shares one with other instances of the element.
   std::optional<SubtreeInfo> instantiatePatternSubtree(EntityHandle styleHandle,
                                                        ShadowBranchType branchType,
                                                        Entity patternElement) {
@@ -5300,79 +5301,165 @@ void PopulateOffscreenPaintTrees(Registry& registry, ParseWarningSink& warningSi
   }
 }
 
-void InstantiateNestedMarkerTrees(Registry& registry, ParseWarningSink& warningSink) {
-  {
-    // INVARIANT: Collect the work first. Adding components while iterating over the views would
-    // invalidate them.
-    struct MarkerWork {
-      Entity shadowEntity;
-      ShadowBranchType branchType;
-      Reference reference;
-    };
-    std::vector<MarkerWork> nestedMarkerWork;
+/// Whether an element of \p type has a resolved fill and stroke: a shape, text, or a `<use>`, whose
+/// content can take its paint through `context-fill` and `context-stroke`.
+bool HasResolvedPaint(ElementType type) {
+  switch (type) {
+    case ElementType::A:
+    case ElementType::Circle:
+    case ElementType::Ellipse:
+    case ElementType::Line:
+    case ElementType::Path:
+    case ElementType::Polygon:
+    case ElementType::Polyline:
+    case ElementType::Rect:
+    case ElementType::Text:
+    case ElementType::TextPath:
+    case ElementType::TSpan:
+    case ElementType::Use: return true;
+    default: return false;
+  }
+}
 
-    for (auto view = registry.view<ComputedShadowTreeComponent>(); auto entity : view) {
-      const auto& computedShadow = view.get<ComputedShadowTreeComponent>(entity);
-      const auto* offscreen = registry.try_get<OffscreenShadowTreeComponent>(entity);
-      if (!offscreen) {
-        continue;
-      }
-      for (auto [branchType, ref] : offscreen->branches()) {
-        const std::optional<size_t> instanceIndex = computedShadow.findOffscreenShadow(branchType);
-        if (!instanceIndex) {
-          continue;
-        }
-        for (const Entity shadowEntity : computedShadow.offscreenShadowEntities(*instanceIndex)) {
-          const auto* shadowStyle = registry.try_get<ComputedStyleComponent>(shadowEntity);
-          if (!shadowStyle || !shadowStyle->properties()) {
-            continue;
-          }
-          const auto& props = *shadowStyle->properties();
-          if (auto m = props.markerStart.get()) {
-            nestedMarkerWork.push_back(
-                {shadowEntity, ShadowBranchType::OffscreenMarkerStart, m.value()});
-          }
-          if (auto m = props.markerMid.get()) {
-            nestedMarkerWork.push_back(
-                {shadowEntity, ShadowBranchType::OffscreenMarkerMid, m.value()});
-          }
-          if (auto m = props.markerEnd.get()) {
-            nestedMarkerWork.push_back(
-                {shadowEntity, ShadowBranchType::OffscreenMarkerEnd, m.value()});
-          }
-        }
-      }
-    }
+/// Gives the content of offscreen trees the markers and patterns that it refers to or inherits. The
+/// elements that this content copies have trees only for their own style, which lacks what a
+/// `<use>` in the content passes on.
+class NestedPaintTreeBuilder {
+public:
+  NestedPaintTreeBuilder(Registry& registry, ParseWarningSink& warningSink)
+      : registry_(registry), warningSink_(warningSink) {}
 
-    for (const auto& work : nestedMarkerWork) {
-      InstantiateMarkerShadowTree(registry, work.shadowEntity, work.branchType, work.reference,
-                                  warningSink);
-    }
-
-    for (const auto& work : nestedMarkerWork) {
-      auto* offscreen = registry.try_get<OffscreenShadowTreeComponent>(work.shadowEntity);
-      if (!offscreen) {
-        continue;
-      }
-      auto targetEntity = offscreen->branchTargetEntity(registry, work.branchType);
-      if (!targetEntity) {
-        continue;
-      }
-      auto& computedShadow =
-          registry.get_or_emplace<ComputedShadowTreeComponent>(work.shadowEntity);
-      if (computedShadow.findOffscreenShadow(work.branchType).has_value()) {
-        continue;
-      }
-      const std::optional<size_t> maybeInstanceIndex = createShadowTreeSystem().populateInstance(
-          EntityHandle(registry, work.shadowEntity), computedShadow, work.branchType,
-          targetEntity.value(), work.reference.href, warningSink);
-      if (maybeInstanceIndex) {
-        const std::span<const Entity> shadowEntities =
-            computedShadow.offscreenShadowEntities(maybeInstanceIndex.value());
-        StyleSystem().computeStylesFor(registry, shadowEntities, warningSink);
-      }
+  /// Adds the instances \p entities of an offscreen tree. They get marker trees only if
+  /// \p withMarkers is true.
+  void add(std::span<const Entity> entities, bool withMarkers) {
+    for (const Entity entity : entities) {
+      pending_.push_back({entity, withMarkers});
     }
   }
+
+  /// Builds the trees for the added instances, and for those in the new trees. Returns the
+  /// instances of each new tree.
+  std::vector<std::vector<Entity>> build() {
+    for (std::size_t index = 0; index < pending_.size(); ++index) {
+      const PendingInstance instance = pending_[index];
+      const auto* style = registry_.try_get<ComputedStyleComponent>(instance.entity);
+      if (!style || !style->properties()) {
+        continue;
+      }
+      // INVARIANT: Copy the values out of the style. Each new tree adds computed styles.
+      const PropertyRegistry& properties = *style->properties();
+      const std::array<std::pair<ShadowBranchType, std::optional<Reference>>, 3> markers = {{
+          {ShadowBranchType::OffscreenMarkerStart, properties.markerStart.get()},
+          {ShadowBranchType::OffscreenMarkerMid, properties.markerMid.get()},
+          {ShadowBranchType::OffscreenMarkerEnd, properties.markerEnd.get()},
+      }};
+      const auto fill = StyleSystem::localPaintForInstantiation(*style, false);
+      const auto stroke = StyleSystem::localPaintForInstantiation(*style, true);
+
+      if (instance.withMarkers) {
+        for (const auto& [branchType, reference] : markers) {
+          buildMarker(instance.entity, branchType, reference);
+        }
+      }
+      buildPattern(instance.entity, ShadowBranchType::OffscreenFill, fill);
+      buildPattern(instance.entity, ShadowBranchType::OffscreenStroke, stroke);
+    }
+    return std::move(created_);
+  }
+
+private:
+  struct PendingInstance {
+    Entity entity = entt::null;
+    bool withMarkers = false;
+  };
+
+  void buildMarker(Entity entity, ShadowBranchType branchType,
+                   const std::optional<Reference>& reference) {
+    if (!reference) {
+      return;
+    }
+    InstantiateMarkerShadowTree(registry_, entity, branchType, reference, warningSink_);
+    // INVARIANT: The content of a marker gets no marker trees of its own. Markers that refer to
+    // each other would never end.
+    populate(entity, branchType, reference->href, /*contentWithMarkers=*/false);
+  }
+
+  void buildPattern(Entity entity, ShadowBranchType branchType,
+                    const std::optional<PaintServer>& paint) {
+    const auto* shadow = registry_.try_get<ShadowEntityComponent>(entity);
+    if (!shadow || !paint || !paint->is<PaintServer::ElementReference>()) {
+      return;
+    }
+    const auto* type = registry_.try_get<ElementTypeComponent>(shadow->lightEntity);
+    const Reference& reference = paint->get<PaintServer::ElementReference>().reference;
+    const std::optional<ResolvedReference> pattern = reference.resolve(registry_);
+    if (!type || !HasResolvedPaint(type->type()) || !pattern ||
+        !pattern->handle.all_of<PatternComponent>()) {
+      return;
+    }
+    const Entity patternElement = pattern->handle.entity();
+    if (const auto* offscreen =
+            registry_.try_get<OffscreenShadowTreeComponent>(shadow->lightEntity)) {
+      const auto target = offscreen->branchTargetEntity(registry_, branchType);
+      if (target && target->handle.entity() == patternElement) {
+        return;
+      }
+    }
+
+    // INVARIANT: The instances of one element share the tree of a pattern. The number of trees then
+    // stays below elements times patterns, and patterns that refer to each other come to an end.
+    const auto [it, isFirst] =
+        patternHosts_.try_emplace({shadow->lightEntity, branchType, patternElement}, entity);
+    if (!isFirst) {
+      auto& shared = registry_.get_or_emplace<SharedPatternTreesComponent>(entity);
+      (branchType == ShadowBranchType::OffscreenStroke ? shared.strokeHost : shared.fillHost) =
+          it->second;
+      return;
+    }
+    InstantiatePaintShadowTree(registry_, entity, branchType, paint, warningSink_);
+    populate(entity, branchType, reference.href, /*contentWithMarkers=*/true);
+  }
+
+  void populate(Entity host, ShadowBranchType branchType, const RcString& href,
+                bool contentWithMarkers) {
+    const auto* offscreen = registry_.try_get<OffscreenShadowTreeComponent>(host);
+    const auto target =
+        offscreen ? offscreen->branchTargetEntity(registry_, branchType) : std::nullopt;
+    if (!target) {
+      return;
+    }
+    auto& computedShadow = registry_.get_or_emplace<ComputedShadowTreeComponent>(host);
+    if (computedShadow.findOffscreenShadow(branchType)) {
+      return;
+    }
+    const std::optional<std::size_t> index =
+        createShadowTreeSystem().populateInstance(EntityHandle(registry_, host), computedShadow,
+                                                  branchType, target->handle, href, warningSink_);
+    if (!index) {
+      return;
+    }
+    const std::span<const Entity> content = computedShadow.offscreenShadowEntities(*index);
+    StyleSystem().computeStylesFor(registry_, content, warningSink_);
+    created_.emplace_back(content.begin(), content.end());
+    add(content, contentWithMarkers);
+  }
+
+  Registry& registry_;
+  ParseWarningSink& warningSink_;
+  std::vector<PendingInstance> pending_;      ///< Instances added so far, in the order of the work.
+  std::vector<std::vector<Entity>> created_;  ///< Instances of each tree built so far.
+  /// The instance that has the tree, by the element it copies, the paint and the pattern.
+  std::map<std::tuple<Entity, ShadowBranchType, Entity>, Entity> patternHosts_;
+};
+
+void InstantiateNestedPaintTrees(Registry& registry, ParseWarningSink& warningSink) {
+  NestedPaintTreeBuilder builder(registry, warningSink);
+  for (const auto& [host, shadow] : registry.view<const ComputedShadowTreeComponent>().each()) {
+    for (const auto& branch : shadow.branches) {
+      builder.add(branch.shadowEntities, /*withMarkers=*/true);
+    }
+  }
+  std::ignore = builder.build();
 }
 
 #ifdef DONNER_TEXT_ENABLED
@@ -5577,7 +5664,7 @@ bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSi
   constexpr std::array<PhaseFn, 9> kPhases = {
       &InstantiateStyledPaintTrees,
       &PopulateOffscreenPaintTrees,
-      &InstantiateNestedMarkerTrees,
+      &InstantiateNestedPaintTrees,
       [](Registry& reg, ParseWarningSink& sink) {
         ShapeSystem::ensureTransformReferenceBoxProvider(reg);
         LayoutSystem().instantiateAllComputedComponents(reg, sink);
@@ -5703,11 +5790,18 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
     return std::nullopt;
   }
 
-  const std::span<const Entity> shadowEntities =
+  const std::span<const Entity> fragmentEntities =
       computedShadow.offscreenShadowEntities(maybeIndex.value());
-  StyleSystem().computeStylesFor(registry_, shadowEntities, disabledSink);
-  LayoutSystem().sizeNestedUseInstances(registry_, shadowEntities, disabledSink);
-  ShapeSystem().instantiateShadowComputedPaths(registry_, shadowEntities, disabledSink);
+  StyleSystem().computeStylesFor(registry_, fragmentEntities, disabledSink);
+  // INVARIANT: Share pattern trees only inside the fragment. Each fragment is destroyed alone.
+  NestedPaintTreeBuilder nestedTrees(registry_, disabledSink);
+  nestedTrees.add(fragmentEntities, /*withMarkers=*/false);
+  std::vector<std::vector<Entity>> trees = nestedTrees.build();
+  trees.emplace_back(fragmentEntities.begin(), fragmentEntities.end());
+  for (const std::vector<Entity>& tree : trees) {
+    LayoutSystem().sizeNestedUseInstances(registry_, tree, disabledSink);
+    ShapeSystem().instantiateShadowComputedPaths(registry_, tree, disabledSink);
+  }
 
   const Entity shadowRoot = computedShadow.offscreenShadowRoot(maybeIndex.value());
   if (shadowRoot == entt::null) {
