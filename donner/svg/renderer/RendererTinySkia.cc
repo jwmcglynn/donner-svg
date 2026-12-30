@@ -1798,9 +1798,15 @@ void drawRectIntoMask(tiny_skia::Mask& mask, const Box2d& rect, const Transform2
   const Box2d pixels = MaskPixelsOfRect(mask, rect, deviceFromRect);
   std::optional<tiny_skia::Mask> drawn = tiny_skia::Mask::fromSize(
       static_cast<std::uint32_t>(pixels.width()), static_cast<std::uint32_t>(pixels.height()));
-  const std::optional<tiny_skia::Path> path =
-      tiny_skia::Path::fromRect(*tinyRect).transform(toTinyTransform(deviceFromRect));
-  if (!drawn.has_value() || !path.has_value()) {
+  const tiny_skia::Path localPath = tiny_skia::Path::fromRect(*tinyRect);
+  const std::optional<tiny_skia::Path> path = localPath.transform(toTinyTransform(deviceFromRect));
+  if (!path.has_value()) {
+    // INVARIANT: The corners are not finite, so this draws nothing. It counts the lost path.
+    mask.fillPath(localPath, tiny_skia::FillRule::Winding, antialias,
+                  toTinyTransform(deviceFromRect), &polygonBudget);
+    return;
+  }
+  if (!drawn.has_value()) {
     return;
   }
   drawn->fillPath(*path, tiny_skia::FillRule::Winding, antialias,
