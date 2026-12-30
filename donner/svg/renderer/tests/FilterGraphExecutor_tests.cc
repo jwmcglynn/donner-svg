@@ -2918,6 +2918,41 @@ TEST(FilterInputMarginTest, InputBufferFollowsGraphReach) {
   EXPECT_THAT(layout(SinglePrimitiveGraph(wrap)), FieldsAre(200, 200, 50, 50));
 }
 
+// A convolution that duplicates edges reads as far as its kernel. The capture covers the whole
+// region only when the convolution has its own subregion and an earlier one can bound its input,
+// because the edge pixel to repeat can then lie at any distance.
+TEST(FilterInputMarginTest, DuplicatedEdgesOfASmallerInputReadTheWholeRegion) {
+  using namespace components;
+  using testing::FieldsAre;
+  const std::optional<Box2d> region = Box2d::FromXYWH(-50, -50, 200, 200);
+  const auto layout = [&](bool inputRegion, bool ownRegion,
+                          filter_primitive::ConvolveMatrix::EdgeMode edgeMode) {
+    FilterGraph graph = SinglePrimitiveGraph(filter_primitive::ColorMatrix{});
+    if (inputRegion) {
+      graph.nodes[0].width = Lengthd(10);
+    }
+    FilterNode convolve;
+    convolve.primitive =
+        filter_primitive::ConvolveMatrix{.orderX = 3,
+                                         .orderY = 3,
+                                         .kernelMatrix = std::vector<double>(9, 1.0),
+                                         .edgeMode = edgeMode};
+    if (ownRegion) {
+      convolve.width = Lengthd(100);
+    }
+    graph.nodes.push_back(convolve);
+    return ComputeFilterInputBuffer(graph, region, Transform2d(), 64, 64);
+  };
+  using EdgeMode = filter_primitive::ConvolveMatrix::EdgeMode;
+  // Three taps plus a rounding pixel.
+  const auto kernelReach = FieldsAre(72, 72, 4, 4);
+  EXPECT_THAT(layout(/*inputRegion=*/true, /*ownRegion=*/true, EdgeMode::Duplicate),
+              FieldsAre(200, 200, 50, 50));
+  EXPECT_THAT(layout(/*inputRegion=*/true, /*ownRegion=*/false, EdgeMode::Duplicate), kernelReach);
+  EXPECT_THAT(layout(/*inputRegion=*/false, /*ownRegion=*/true, EdgeMode::Duplicate), kernelReach);
+  EXPECT_THAT(layout(/*inputRegion=*/true, /*ownRegion=*/true, EdgeMode::None), kernelReach);
+}
+
 // Under a skew, a reach along one filter axis lands along a slanted device direction. The reach
 // must cover that footprint: a blur of 3 under matrix(1 0 4 1 0 0) reads 9 user units along the
 // filter Y axis, which is 36 device pixels along X plus 9 along Y.

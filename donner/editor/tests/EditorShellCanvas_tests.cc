@@ -141,6 +141,205 @@ TEST(EditorShellTest, TextFormatBarPrewarmsCatalogFamilyInItsOwnFace) {
   EXPECT_EQ(preview.height, 24.0f);
 }
 
+// Each preview is GPU work and a readback in front of the canvas, so nobody pays for one before the
+// font field is on screen.
+TEST(EditorShellTest, OpeningASampleRequestsNoFontPreviews) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Font previews after opening a sample",
+      .initialWidth = 1600,
+      .initialHeight = 900,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "WGPU hidden editor window is unavailable on this host";
+  }
+  EditorShellOptions options =
+      OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>)");
+  options.showWelcome = true;
+  EditorShell shell(window, options);
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell);
+
+  EditorShellTestAccess::QueueSampleLoad(shell, "basic-shapes");
+  EditorShellTestAccess::ConfirmPendingSampleLoadDiscard(shell);
+  EditorShellTestAccess::ProcessPendingSampleLoad(shell);
+  // The picker's own thumbnails share the counter, so count from the moment they are cancelled.
+  const std::size_t requestedBefore = EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
+  RunIdleFramesToQuiescence(window, shell, 10);
+
+  ASSERT_THAT(EditorShellTestAccess::ShowSamplePicker(shell), testing::IsFalse());
+  EXPECT_THAT(EditorShellTestAccess::PendingFontPreviews(shell), testing::IsEmpty());
+  EXPECT_THAT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell),
+              testing::Eq(requestedBefore));
+}
+
+TEST(EditorShellTest, FontFieldQueuesEveryFamilyBehindTheVisibleRows) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Font previews for the font field",
+      .initialWidth = 1600,
+      .initialHeight = 900,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "WGPU hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(
+      window,
+      OptionsWithSource(
+          R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><text id="label"
+      x="10" y="50" font-size="24">Hello</text></svg>)"));
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell, 10);
+  const auto startedPreviews = [&shell] {
+    return EditorShellTestAccess::PendingFontPreviewCount(shell) +
+           EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
+  };
+  ASSERT_THAT(startedPreviews(), testing::Eq(0u)) << "no text is selected, so no font field shows";
+
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto text = app.document().document().querySelector("#label");
+  ASSERT_THAT(text, testing::Ne(std::nullopt));
+  app.setSelection(*text);
+  const bool queued = tests::WaitUntil([&] {
+    RunShellFrame(window, shell);
+    return startedPreviews() > 0;
+  });
+  ASSERT_THAT(queued, testing::IsTrue()) << "showing the font field must start the previews";
+  EXPECT_THAT(startedPreviews(), testing::Eq(EditorShellTestAccess::CatalogFontFamilyCount(shell)));
+
+  const std::deque<std::string> background = EditorShellTestAccess::PendingFontPreviews(shell);
+  ASSERT_THAT(background, testing::SizeIs(testing::Ge(3u)));
+  const std::vector<std::string> rows(background.end() - 2, background.end());
+  EditorShellTestAccess::RequestFontPreviews(shell, rows);
+  const auto& pending = EditorShellTestAccess::PendingFontPreviews(shell);
+  EXPECT_THAT(pending, testing::SizeIs(background.size())) << "a row must not be drawn twice";
+  EXPECT_THAT(std::vector<std::string>(pending.begin(), pending.begin() + 2),
+              testing::ElementsAreArray(rows));
+}
+
+TEST(EditorShellTest, ANewDocumentDropsFontPreviewsUntilTheFontFieldShowsAgain) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Font previews across documents",
+      .initialWidth = 1600,
+      .initialHeight = 900,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "WGPU hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(
+      window,
+      OptionsWithSource(
+          R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><text id="label"
+      x="10" y="50" font-size="24">Hello</text></svg>)"));
+  ASSERT_TRUE(shell.valid());
+  const auto selectLabel = [&shell] {
+    EditorApp& app = EditorShellTestAccess::App(shell);
+    const auto text = app.document().document().querySelector("text");
+    ASSERT_THAT(text, testing::Ne(std::nullopt));
+    app.setSelection(*text);
+  };
+  const auto previewsQueued = [&] {
+    RunShellFrame(window, shell);
+    return EditorShellTestAccess::PendingFontPreviewCount(shell) > 0;
+  };
+  RunIdleFramesToQuiescence(window, shell);
+  selectLabel();
+  ASSERT_THAT(tests::WaitUntil(previewsQueued), testing::IsTrue());
+
+  EditorShellTestAccess::QueueSampleLoad(shell, "text-style");
+  EditorShellTestAccess::ConfirmPendingSampleLoadDiscard(shell);
+  EditorShellTestAccess::ProcessPendingSampleLoad(shell);
+  const std::size_t requestedBefore = EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
+  RunIdleFramesToQuiescence(window, shell, 10);
+  EXPECT_THAT(EditorShellTestAccess::PendingFontPreviews(shell), testing::IsEmpty());
+  EXPECT_THAT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell),
+              testing::Eq(requestedBefore));
+
+  selectLabel();
+  EXPECT_THAT(tests::WaitUntil(previewsQueued), testing::IsTrue())
+      << "the families without a preview must be queued again for the new document";
+}
+
+TEST(EditorShellTest, CancelledFontPreviewStaysQueued) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorShellTestAccess::RequestFontPreviews(shell, {"Bitter"});
+  ASSERT_THAT(EditorShellTestAccess::PendingFontPreviews(shell), testing::ElementsAre("Bitter"));
+
+  EditorShellTestAccess::HandleFontPreviewResult(shell, "Bebas Neue",
+                                                 SampleThumbnailRenderOutcome::Cancelled);
+  EXPECT_THAT(EditorShellTestAccess::PendingFontPreviews(shell),
+              testing::ElementsAre("Bebas Neue", "Bitter"))
+      << "a canvas render interrupts a preview, and nothing else would ask for it again";
+
+  EditorShellTestAccess::HandleFontPreviewResult(shell, "Inter",
+                                                 SampleThumbnailRenderOutcome::RenderError);
+  EXPECT_THAT(EditorShellTestAccess::PendingFontPreviews(shell),
+              testing::ElementsAre("Bebas Neue", "Bitter"))
+      << "a preview that failed must not be tried forever";
+}
+
+// The press that selects a text also shows the font field, and often goes on as a drag. Between two
+// frames of that drag the canvas is up to date, so only the drag itself can hold the previews back.
+TEST(EditorShellTest, DraggingASelectedTextHoldsFontPreviewsUntilTheRelease) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Font previews during a text drag",
+      .initialWidth = 1600,
+      .initialHeight = 900,
+  }));
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  EditorShell shell(
+      window,
+      OptionsWithSource(
+          R"(<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120"><text id="label"
+      x="10" y="75" font-size="48">Donner</text></svg>)"));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 10);
+  const std::size_t requestedBefore = EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
+  const auto frameWithMouse = [&](const Vector2d& documentPoint, bool mouseDown) {
+    const Vector2d screen = shell.viewportForReadback().documentToScreen(documentPoint);
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(static_cast<float>(screen.x), static_cast<float>(screen.y));
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, mouseDown);
+    EditorShellTestAccess::PumpPickerPreviews(window, shell);
+  };
+
+  const Vector2d start(18.0, 55.0);
+  frameWithMouse(start, false);
+  frameWithMouse(start, true);
+  const bool dragging = tests::WaitUntil([&] {
+    frameWithMouse(start + Vector2d(4.0, 2.0), true);
+    return EditorShellTestAccess::SelectToolIsDragging(shell);
+  });
+  ASSERT_THAT(dragging, testing::IsTrue()) << "the press must select the text and start a drag";
+
+  Vector2d pointer = start;
+  for (const Vector2d& offset : {Vector2d(10.0, 5.0), Vector2d(20.0, 10.0), Vector2d(30.0, 15.0)}) {
+    SCOPED_TRACE(testing::PrintToString(offset));
+    pointer = start + offset;
+    const bool canvasUpToDate = tests::WaitUntil([&] {
+      frameWithMouse(pointer, true);
+      return EditorShellTestAccess::PendingFontPreviewCount(shell) > 0 &&
+             !EditorShellTestAccess::RendererBusy(shell) &&
+             EditorShellTestAccess::ForegroundPresentationAcknowledged(shell);
+    });
+    ASSERT_THAT(canvasUpToDate, testing::IsTrue())
+        << "previews must be queued while the drag waits with a finished canvas";
+    frameWithMouse(pointer, true);
+    ASSERT_THAT(EditorShellTestAccess::SelectToolIsDragging(shell), testing::IsTrue());
+    EXPECT_THAT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell),
+                testing::Eq(requestedBefore))
+        << "a font preview went onto the GPU queue in the middle of the drag";
+  }
+
+  frameWithMouse(pointer, false);
+  const bool resumed = tests::WaitUntil([&] {
+    EditorShellTestAccess::PumpPickerPreviews(window, shell);
+    return EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell) > requestedBefore;
+  });
+  EXPECT_THAT(resumed, testing::IsTrue()) << "the previews must go on after the release";
+}
+
 TEST(EditorShellTest, FontPreviewWarmsFromDiskBeforeWorkerRender) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
@@ -188,6 +387,80 @@ TEST(EditorShellTest, FontPreviewWarmsFromDiskBeforeWorkerRender) {
     EXPECT_TRUE(EditorShellTestAccess::FontPreviewForFamily(shell, "Bebas Neue").available());
   }
   std::filesystem::remove_all(cachePath);
+}
+
+TEST(EditorShellTest, DragHoldsFontPreviewsFromTheDiskCacheUntilTheRelease) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  const auto cachePath =
+      std::filesystem::temp_directory_path() /
+      ("donner-preview-drag-" + std::to_string(reinterpret_cast<std::uintptr_t>(&window)));
+  std::filesystem::create_directories(cachePath);
+  auto options = OptionsWithSource(kInitialSvg);
+  options.editorBuildInfo = "test-build\ntest-commit\n";
+  options.fontPreviewCachePath = cachePath.string();
+  {
+    EditorShell shell(window, options);
+    ASSERT_THAT(shell.valid(), testing::IsTrue());
+    EditorShellTestAccess::RequestFontPreviews(shell, {"Bebas Neue"});
+    const bool stored = tests::WaitUntil([&] {
+      EditorShellTestAccess::AdvanceFontPreviewGeneration(shell);
+      return EditorShellTestAccess::FontPreviewForFamily(shell, "Bebas Neue").available();
+    });
+    ASSERT_THAT(stored, testing::IsTrue()) << "the first session must fill the disk cache";
+  }
+
+  {
+    EditorShell shell(window, options);
+    ASSERT_THAT(shell.valid(), testing::IsTrue());
+    const auto target =
+        EditorShellTestAccess::App(shell).document().document().querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EditorShellTestAccess::App(shell).setSelection(*target);
+    const Vector2d point(20.0, 20.0);
+    ASSERT_THAT(EditorShellTestAccess::BeginSelectedShapeDrag(
+                    shell, point, Box2d::FromXYWH(10.0, 12.0, 40.0, 24.0)),
+                testing::IsTrue());
+    EditorShellTestAccess::RequestFontPreviews(shell, {"Bebas Neue"});
+    EditorShellTestAccess::AdvanceFontPreviewGeneration(shell);
+    EXPECT_THAT(EditorShellTestAccess::CachedFontPreviewCount(shell), testing::Eq(0u))
+        << "the cache was read in the middle of the drag";
+
+    EditorShellTestAccess::EndSelectedShapeDrag(shell, point);
+    const std::size_t requestedBefore =
+        EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
+    EditorShellTestAccess::AdvanceFontPreviewGeneration(shell);
+    EXPECT_THAT(EditorShellTestAccess::CachedFontPreviewCount(shell), testing::Eq(1u));
+    EXPECT_THAT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell),
+                testing::Eq(requestedBefore))
+        << "the picture must come from the disk cache";
+  }
+  std::filesystem::remove_all(cachePath);
+}
+
+TEST(EditorShellTest, MarqueeHoldsFontPreviewsUntilTheRelease) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  EditorShell shell(
+      window,
+      OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>)"));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  ASSERT_THAT(EditorShellTestAccess::ForegroundPresentationAcknowledged(shell), testing::IsTrue());
+  const std::size_t requestedBefore = EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
+  EditorShellTestAccess::RequestFontPreviews(shell, {"Bebas Neue"});
+
+  const Vector2d point(20.0, 20.0);
+  EditorShellTestAccess::BeginMarquee(shell, point);
+  EditorShellTestAccess::AdvanceFontPreviewGeneration(shell);
+  EXPECT_THAT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell),
+              testing::Eq(requestedBefore))
+      << "a font preview went onto the GPU queue while a selection rectangle was drawn";
+
+  EditorShellTestAccess::EndSelectedShapeDrag(shell, point);
+  ASSERT_THAT(EditorShellTestAccess::SelectToolIsMarqueeing(shell), testing::IsFalse());
+  EditorShellTestAccess::AdvanceFontPreviewGeneration(shell);
+  EXPECT_THAT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell),
+              testing::Gt(requestedBefore));
 }
 
 TEST(EditorShellTest, PrivateUiRenderHelpersCoverPaneToolbarAndPanelStates) {
@@ -365,15 +638,19 @@ TEST(EditorShellTest, FilterProgramsArePreparedOnlyWhenAsked) {
     ASSERT_TRUE(shell.valid());
     EXPECT_EQ(window.geodeDevice()->filterEngineIfBuilt(), nullptr)
         << "the worker rendered nothing yet";
-    EXPECT_EQ(window.geodeFramebufferDevice()->filterEngineIfBuilt() != nullptr, prepare);
+    EXPECT_EQ(window.geodeFramebufferDevice()->filterProgramsBuiltForTesting(), prepare);
 
     ASSERT_NO_FATAL_FAILURE(RunIdleFramesToQuiescence(window, shell, 3));
     for (const tests::HangGuard guard;
-         prepare && window.geodeDevice()->filterEngineIfBuilt() == nullptr && guard.active();) {
+         prepare && !window.geodeDevice()->filterProgramsBuiltForTesting() && guard.active();) {
       RunShellFrame(window, shell);
     }
-    EXPECT_EQ(window.geodeDevice()->filterEngineIfBuilt() != nullptr, prepare);
-    EXPECT_EQ(window.geodeFramebufferDevice()->filterEngineIfBuilt() != nullptr, prepare);
+    EXPECT_EQ(window.geodeDevice()->filterProgramsBuiltForTesting(), prepare);
+    EXPECT_EQ(window.geodeFramebufferDevice()->filterProgramsBuiltForTesting(), prepare);
+    if (!prepare) {
+      EXPECT_EQ(window.geodeDevice()->filterEngineIfBuilt(), nullptr);
+      EXPECT_EQ(window.geodeFramebufferDevice()->filterEngineIfBuilt(), nullptr);
+    }
   }
 }
 
@@ -410,8 +687,8 @@ TEST(EditorShellTest, ClosingWhileFilterProgramsAreBuiltIsClean) {
   EXPECT_FALSE(window.geodeDevice()->isDeviceLost());
 
   // The next shell on the window finds the context usable and completes what the first one left.
-  (void)window.geodeDevice()->filterEngine();
-  EXPECT_NE(window.geodeDevice()->filterEngineIfBuilt(), nullptr);
+  while (window.geodeDevice()->buildFilterEngineStep()) {}
+  EXPECT_TRUE(window.geodeDevice()->filterProgramsBuiltForTesting());
   EditorShell next(window, OptionsWithSource(kInitialSvg));
   EXPECT_TRUE(next.valid());
   ASSERT_NO_FATAL_FAILURE(RunIdleFramesToQuiescence(window, next, 1));

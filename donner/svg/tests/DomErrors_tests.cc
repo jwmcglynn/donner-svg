@@ -206,6 +206,13 @@ std::optional<DomError> SendAgainFromListener(TargetT target) {
   return error;
 }
 
+/// Append text that XML does not allow. Only a document with source refuses it, so a document
+/// without source is replaced by one that has it.
+std::optional<DomError> AppendForbiddenText(Fixture& fixture) {
+  Fixture parsed(DocumentKind::Parsed);
+  return ErrorOf((fixture.sourceView ? fixture : parsed).text().appendText("a\vb"));
+}
+
 const ThrowingCall kThrowingCalls[] = {
     {"SVGGraphicsElement.h", "requiredExtensions", DomErrorType::OperationError,
      [](Fixture& f) { return ErrorOf(OversizedElement(f).requiredExtensions()); }},
@@ -229,6 +236,7 @@ const ThrowingCall kThrowingCalls[] = {
      [](Fixture& f) { return ErrorOf(f.text().getExtentOfChar(3)); }},
     {"SVGTextContentElement.h", "getRotationOfChar", DomErrorType::IndexSizeError,
      [](Fixture& f) { return ErrorOf(f.text().getRotationOfChar(3)); }},
+    {"SVGTextContentElement.h", "appendText", DomErrorType::OperationError, &AppendForbiddenText},
     {"SVGTextContentElement.h", "selectSubString", DomErrorType::IndexSizeError,
      [](Fixture& f) { return ErrorOf(f.text().selectSubString(3, 0)); }},
     {"SVGGeometryElement.h", "getPointAtLength", DomErrorType::InvalidStateError,

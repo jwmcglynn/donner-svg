@@ -24,8 +24,8 @@ struct ConvolveMatrixParams {
   uint32_t preserveAlpha;   //!< One retains source alpha and convolves straight RGB.
   int32_t wrapLeft = 0;     //!< First column of the logical input image.
   int32_t wrapTop = 0;      //!< First row of the logical input image.
-  int32_t wrapWidth = -1;   //!< Width of the wrap domain. Negative selects the full texture.
-  int32_t wrapHeight = -1;  //!< Height of the wrap domain. Negative selects the full texture.
+  int32_t wrapWidth = -1;   //!< Width of the logical input image. Negative selects the texture.
+  int32_t wrapHeight = -1;  //!< Height of the logical input image. Negative selects the texture.
   float kernelUnitLengthX = 1.0f;  //!< Horizontal kernel cell spacing in raster pixels.
   float kernelUnitLengthY = 1.0f;  //!< Vertical kernel cell spacing in raster pixels.
   uint32_t pad0 = 0;               //!< Explicit 16-byte tail padding.
