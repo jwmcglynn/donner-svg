@@ -5301,9 +5301,14 @@ void PopulateOffscreenPaintTrees(Registry& registry, ParseWarningSink& warningSi
   }
 }
 
-/// Whether an element of \p type has a resolved fill and stroke: a shape, text, or a `<use>`, whose
-/// content can take its paint through `context-fill` and `context-stroke`.
-bool HasResolvedPaint(ElementType type) {
+/// Whether an element has a resolved fill and stroke: a shape, text, a `<use>`, whose content can
+/// take its paint through `context-fill` and `context-stroke`, or any element with a filter, which
+/// can read `FillPaint` and `StrokePaint`.
+bool HasResolvedPaint(ElementType type, const PropertyRegistry& properties) {
+  if (const std::vector<FilterEffect>* filter = properties.filter.getStoredValue();
+      filter && !filter->empty()) {
+    return true;
+  }
   switch (type) {
     case ElementType::A:
     case ElementType::Circle:
@@ -5355,14 +5360,20 @@ public:
       }};
       const auto fill = StyleSystem::localPaintForInstantiation(*style, false);
       const auto stroke = StyleSystem::localPaintForInstantiation(*style, true);
+      const auto* shadow = registry_.try_get<ShadowEntityComponent>(instance.entity);
+      const Entity element = shadow ? shadow->lightEntity : entt::null;
+      const auto* type = shadow ? registry_.try_get<ElementTypeComponent>(element) : nullptr;
+      const bool hasPaint = type && HasResolvedPaint(type->type(), properties);
 
       if (instance.withMarkers) {
         for (const auto& [branchType, reference] : markers) {
           buildMarker(instance.entity, branchType, reference);
         }
       }
-      buildPattern(instance.entity, ShadowBranchType::OffscreenFill, fill);
-      buildPattern(instance.entity, ShadowBranchType::OffscreenStroke, stroke);
+      if (hasPaint) {
+        buildPattern(instance.entity, element, ShadowBranchType::OffscreenFill, fill);
+        buildPattern(instance.entity, element, ShadowBranchType::OffscreenStroke, stroke);
+      }
     }
     return std::move(created_);
   }
@@ -5384,22 +5395,19 @@ private:
     populate(entity, branchType, reference->href, /*contentWithMarkers=*/false);
   }
 
-  void buildPattern(Entity entity, ShadowBranchType branchType,
+  /// Gives \p entity, an instance of \p element, its tree of a pattern.
+  void buildPattern(Entity entity, Entity element, ShadowBranchType branchType,
                     const std::optional<PaintServer>& paint) {
-    const auto* shadow = registry_.try_get<ShadowEntityComponent>(entity);
-    if (!shadow || !paint || !paint->is<PaintServer::ElementReference>()) {
+    if (!paint || !paint->is<PaintServer::ElementReference>()) {
       return;
     }
-    const auto* type = registry_.try_get<ElementTypeComponent>(shadow->lightEntity);
     const Reference& reference = paint->get<PaintServer::ElementReference>().reference;
     const std::optional<ResolvedReference> pattern = reference.resolve(registry_);
-    if (!type || !HasResolvedPaint(type->type()) || !pattern ||
-        !pattern->handle.all_of<PatternComponent>()) {
+    if (!pattern || !pattern->handle.all_of<PatternComponent>()) {
       return;
     }
     const Entity patternElement = pattern->handle.entity();
-    if (const auto* offscreen =
-            registry_.try_get<OffscreenShadowTreeComponent>(shadow->lightEntity)) {
+    if (const auto* offscreen = registry_.try_get<OffscreenShadowTreeComponent>(element)) {
       const auto target = offscreen->branchTargetEntity(registry_, branchType);
       if (target && target->handle.entity() == patternElement) {
         return;
@@ -5409,7 +5417,7 @@ private:
     // INVARIANT: The instances of one element share the tree of a pattern. The number of trees then
     // stays below elements times patterns, and patterns that refer to each other come to an end.
     const auto [it, isFirst] =
-        patternHosts_.try_emplace({shadow->lightEntity, branchType, patternElement}, entity);
+        patternHosts_.try_emplace({element, branchType, patternElement}, entity);
     if (!isFirst) {
       auto& shared = registry_.get_or_emplace<SharedPatternTreesComponent>(entity);
       (branchType == ShadowBranchType::OffscreenStroke ? shared.strokeHost : shared.fillHost) =
