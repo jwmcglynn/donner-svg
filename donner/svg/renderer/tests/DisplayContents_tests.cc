@@ -184,6 +184,27 @@ INSTANTIATE_TEST_SUITE_P(
         Case{"span_text_length",
              "<text y='40'><tspan style='display: contents' textLength='60'>AB</tspan></text>",
              "<text y='40'><tspan>AB</tspan></text>"},
+        Case{"span_text_length_in_span",
+             "<text y='40'><tspan textLength='60'>A<tspan style='display: contents' "
+             "textLength='40'>BC</tspan></tspan></text>",
+             "<text y='40'><tspan textLength='60'>A<tspan>BC</tspan></tspan></text>"},
+        Case{"span_text_length_right_to_left",
+             "<text x='60' y='40' direction='rtl' unicode-bidi='bidi-override'>A<tspan "
+             "style='display: contents' textLength='40'>BC</tspan></text>",
+             "<text x='60' y='40' direction='rtl' unicode-bidi='bidi-override'>A<tspan>BC</tspan>"
+             "</text>"},
+        Case{"span_text_length_in_span_right_to_left",
+             "<text x='60' y='40' direction='rtl' unicode-bidi='bidi-override'><tspan "
+             "textLength='60'>A<tspan style='display: contents' textLength='40'>BC</tspan></tspan>"
+             "</text>",
+             "<text x='60' y='40' direction='rtl' unicode-bidi='bidi-override'><tspan "
+             "textLength='60'>A<tspan>BC</tspan></tspan></text>"},
+        Case{"span_text_length_around_span_right_to_left",
+             "<text x='60' y='40' direction='rtl' unicode-bidi='bidi-override'><tspan "
+             "style='display: contents' textLength='60'>A<tspan textLength='40'>BC</tspan></tspan>"
+             "</text>",
+             "<text x='60' y='40' direction='rtl' unicode-bidi='bidi-override'><tspan>A<tspan "
+             "textLength='40'>BC</tspan></tspan></text>"},
         Case{"span_baseline_shift",
              "<text y='40'>A<tspan style='display: contents; baseline-shift: 10px'>B</tspan>"
              "</text>",
