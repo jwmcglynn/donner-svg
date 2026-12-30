@@ -114,8 +114,9 @@ public:
     bool disableEntityTranslation = false;
 
     /**
-     * Maximum nesting depth allowed while expanding entities. Defaults to 64. Failing to stay
-     * under this limit will cause parsing to fail with a resource exhaustion error.
+     * Maximum nesting depth allowed while expanding entities. Defaults to 64. A reference at this
+     * depth is not expanded: parsing continues with a warning, and the text of the reference, e.g.
+     * `&name;`, stays in the document.
      */
     int maxEntityDepth = 64;
 

@@ -3365,6 +3365,19 @@ donner_cc_test(
     ],
 )
 
+# The library has its own Bazel workspace, so //... does not contain its tests.
+[
+    donner_cc_test(
+        name = "tiny_skia_painter_%s_tests" % mode,
+        srcs = ["@tiny-skia-cpp//src/tiny_skia/tests:PainterTest.cpp"],
+        deps = [
+            "@com_google_gtest//:gtest_main",
+            "@tiny-skia-cpp//src:tiny_skia_lib_%s" % mode,
+        ],
+    )
+    for mode in ["native", "scalar"]
+]
+
 donner_cc_library(
     name = "test_font_directory",
     testonly = 1,

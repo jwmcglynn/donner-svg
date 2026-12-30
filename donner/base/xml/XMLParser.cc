@@ -1587,17 +1587,43 @@ private:
   }
 
   /**
-   * Quote character still open after \p ch while scanning a DOCTYPE, given \p quote before it.
+   * Find the '[' or '>' after the name and the external identifier of a DOCTYPE. Nothing is
+   * consumed.
    *
-   * @param quote Quote character currently open, or '\\0' outside a literal.
-   * @param ch Character just scanned.
-   * @return The quote character still open after \p ch, or '\\0' outside a literal.
+   * @return Its index in \ref remaining_, or the size of \ref remaining_ if there is none. An error
+   *   if a quoted identifier is not closed, or if other text follows it.
    */
-  static char NextDoctypeLiteralQuote(char quote, char ch) {
-    if (quote != '\0') {
-      return ch == quote ? '\0' : quote;
+  ParseResult<size_t> findDoctypeExternalIdentifierEnd() {
+    const CharScanner chars(remaining_);
+    const size_t size = remaining_.size();
+    const auto errorAt = [this](std::string_view reason, size_t index) {
+      ChunkedString source = remaining_.substr(index);
+      return createParseError(reason, currentOffset(source));
+    };
+
+    bool hasLiteral = false;
+    size_t i = 0;
+    while (i < size && chars[i] != '[' && chars[i] != '>') {
+      const char ch = chars[i];
+      if (ch == '"' || ch == '\'') {
+        // SPEC: XML 1.0, section 2.3 (SystemLiteral, PubidLiteral): only the same quote ends a
+        // quoted identifier, so it can contain '[' and '>'.
+        const size_t openingQuote = i;
+        do {
+          ++i;
+        } while (i < size && chars[i] != ch);
+        if (i == size) {
+          return errorAt("Unterminated quoted identifier in DOCTYPE", openingQuote);
+        }
+        hasLiteral = true;
+      } else if (hasLiteral && !isWhitespace(ch)) {
+        // INVARIANT: Reject this text. If a quote is not closed, a later apostrophe in the document
+        // can close it, and the DOCTYPE would silently take in the elements before it.
+        return errorAt("Expected '[' or '>' after quoted identifier in DOCTYPE", i);
+      }
+      ++i;
     }
-    return (ch == '"' || ch == '\'') ? ch : '\0';
+    return i;
   }
 
   std::optional<ParseDiagnostic> parseDoctypeEntityAt(size_t& i) {
@@ -1618,8 +1644,10 @@ private:
            remaining_.substr(i, 8) == std::string_view("<!ENTITY");
   }
 
-  void recordDoctypeInternalSubsetOpen(bool isFirstDoctype, char literalQuote) {
-    if (isFirstDoctype && literalQuote == '\0') {
+  void recordDoctypeInternalSubsetOpen(bool isFirstDoctype) {
+    // INVARIANT: Record this even when `parseDoctype` is off. Entities are expanded either way, so
+    // code that writes the tree back out needs to know.
+    if (isFirstDoctype) {
       document_.registry()
           .ctx()
           .get<components::XMLDocumentContext>()
@@ -1636,21 +1664,28 @@ private:
   }
 
   ParseResult<size_t> scanDoctypeEnd(bool isFirstDoctype) {
+    // INVARIANT: Quotes count only before the internal subset. A comment in it can have a single
+    // apostrophe, which would hide the end of the DOCTYPE.
+    const ParseResult<size_t> maybeExternalIdentifierEnd = findDoctypeExternalIdentifierEnd();
+    if (maybeExternalIdentifierEnd.hasError()) {
+      return maybeExternalIdentifierEnd.error();
+    }
+
     int bracketLevel = 0;
     bool inInternalSubset = false;
-    char literalQuote = '\0';
     const CharScanner chars(remaining_);
-    for (size_t i = 0; i < remaining_.size(); ++i) {
+    for (size_t i = maybeExternalIdentifierEnd.result(); i < remaining_.size(); ++i) {
       const char c = chars[i];
       if (c == '\0') {
         return createParseError("Unexpected end of data, found embedded null character");
       }
-      literalQuote = NextDoctypeLiteralQuote(literalQuote, c);
       if (c == '[') {
         ++bracketLevel;
         inInternalSubset = true;
-        recordDoctypeInternalSubsetOpen(isFirstDoctype, literalQuote);
+        recordDoctypeInternalSubsetOpen(isFirstDoctype);
       } else if (c == ']') {
+        // INVARIANT: A `]` without a `[` must not leave the level below 0, or the end of the
+        // declaration is never found.
         bracketLevel = std::max(0, bracketLevel - 1);
         inInternalSubset = bracketLevel > 0;
       } else if (c == '>' && bracketLevel == 0) {

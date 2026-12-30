@@ -10,6 +10,7 @@ donner_cc_library(
         ":script_heap",
         "@quickjs-ng//:quickjs",
     ],
+    visibility = ["//donner/script/tests/wpt:__pkg__"],
     deps = ["//donner/base"],
 )
 
@@ -54,6 +55,7 @@ donner_cc_library(
         "//donner/base/xml",
         "@quickjs-ng//:quickjs",
     ],
+    visibility = ["//donner/script/tests/wpt:__pkg__"],
     deps = [
         ":script_engine",
         "//donner/base",
