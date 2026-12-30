@@ -1,0 +1,92 @@
+#pragma once
+/// @file
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "donner/base/Expected.h"
+#include "donner/editor/ai_import/AiImportLimits.h"
+#include "donner/editor/ai_import/PdfDocument.h"
+
+namespace donner::editor::ai_import {
+
+/// Decode a PDF text string (UTF-16BE, UTF-8, or single-byte PDFDocEncoding) to valid XML UTF-8.
+/// @param raw Raw decoded PDF string bytes.
+[[nodiscard]] std::string DecodePdfTextString(std::string_view raw);
+
+/// Build a unique, XML-safe SVG `id` attribute derived from a layer name.
+/// @param name Human-readable layer name.
+/// @param usedIds Set of IDs already emitted in the document; updated with the returned ID.
+[[nodiscard]] std::string SanitizeSvgLayerId(std::string_view name,
+                                             std::unordered_set<std::string>* usedIds);
+
+/// Parsed font metadata used to decode PDF text strings into editable SVG `<text>` content.
+struct PdfFontInfo {
+  std::string familyName;   //!< Sanitized CSS/SVG `font-family` name.
+  bool isMacRoman = false;  //!< True when base encoding is MacRomanEncoding.
+  std::unordered_map<std::uint8_t, std::string>
+      differences;  //!< `/Encoding /Differences` overrides.
+  std::unordered_map<std::uint32_t, std::string> toUnicode;  //!< Bounded `/ToUnicode` CMap lookup.
+  bool toUnicodeTwoByte = false;                             //!< True when CMap uses 2-byte codes.
+};
+
+/// Lazy per-resource cache for PDF `/Font` dictionaries and Optional Content metadata.
+class PdfFontCache {
+public:
+  /// @param doc Owning PDF document (must outlive this cache).
+  /// @param limits Untrusted-input limits (e.g. `maxCmapEntries`).
+  PdfFontCache(const PdfDocument& doc, const AiImportLimits& limits);
+
+  /// Look up or parse font @p resourceName from @p resources.
+  /// @param resourceName PDF resource name (e.g. `"F1"`).
+  /// @param resources Current `/Resources` dictionary.
+  [[nodiscard]] const PdfFontInfo* getFont(const std::string& resourceName,
+                                           const PdfDict& resources);
+
+  /// Decode PDF text operator string bytes using @p font (or PDFDocEncoding if null).
+  /// @param raw Raw bytes from a PDF string operand.
+  /// @param font Active font metadata, if resolved.
+  [[nodiscard]] static std::string decodeString(std::string_view raw, const PdfFontInfo* font);
+
+private:
+  PdfFontInfo parseFontDict(const PdfDict& fontDict);
+  void parseToUnicodeCMap(const PdfValue& cMapRef, PdfFontInfo* info);
+
+  const PdfDocument& doc_;
+  const AiImportLimits& limits_;
+  std::unordered_map<std::uint32_t, PdfFontInfo> byObjNum_;
+  PdfFontInfo inlineFont_;
+};
+
+/// Optional Content Group (`/OC`) visibility metadata extracted from `/OCProperties`.
+class OptionalContentState {
+public:
+  /// Load `/OCProperties` from @p doc's catalog dictionary.
+  /// @param doc Parsed PDF document.
+  explicit OptionalContentState(const PdfDocument& doc);
+
+  /// Resolved layer entry for a `/OC` marked-content `BDC` operator.
+  struct LayerInfo {
+    std::string name;     //!< Decoded layer name.
+    bool visible = true;  //!< False when listed in `/OCProperties /D /OFF`.
+  };
+
+  /// Resolve a `/OC` resource name against @p resources `/Properties`.
+  /// @param doc Parsed PDF document.
+  /// @param propName Property name operand from `BDC`.
+  /// @param resources Current `/Resources` dictionary.
+  [[nodiscard]] std::optional<LayerInfo> resolveLayer(const PdfDocument& doc,
+                                                      std::string_view propName,
+                                                      const PdfDict& resources) const;
+
+private:
+  std::unordered_set<std::uint32_t> hiddenObjNums_;
+};
+
+}  // namespace donner::editor::ai_import

@@ -22,6 +22,8 @@
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLWriter.h"
 #include "donner/editor/ai_import/AiColor.h"
+#include "donner/editor/ai_import/AiImageEncode.h"
+#include "donner/editor/ai_import/AiTextAndLayers.h"
 #include "donner/editor/ai_import/PdfDocument.h"
 
 namespace donner::editor::ai_import {
@@ -32,6 +34,7 @@ using xml::XMLNode;
 
 constexpr double kNearZero = 1e-9;
 constexpr std::size_t kMaxPendingOperands = 256u;
+constexpr double kTjSpaceThreshold = -150.0;
 
 bool IsOneOf(std::string_view value, std::initializer_list<std::string_view> candidates) {
   for (std::string_view item : candidates) {
@@ -75,6 +78,17 @@ bool IsAxisAlignedUniformScale(const Transform2d& t, double* scaleOut) {
   return true;
 }
 
+Transform2d MakeTransform(double a, double b, double c, double d, double e, double f) {
+  Transform2d t;
+  t.data[0] = a;
+  t.data[1] = b;
+  t.data[2] = c;
+  t.data[3] = d;
+  t.data[4] = e;
+  t.data[5] = f;
+  return t;
+}
+
 Transform2d BuildInitialSvgFromUser(const PdfRect& box, int rotateDegrees, double* widthOut,
                                     double* heightOut) {
   const double w = box.width();
@@ -85,45 +99,51 @@ Transform2d BuildInitialSvgFromUser(const PdfRect& box, int rotateDegrees, doubl
     case 90:
       *widthOut = h;
       *heightOut = w;
-      svgFromBoxOrigin.data[0] = 0.0;
-      svgFromBoxOrigin.data[1] = 1.0;
-      svgFromBoxOrigin.data[2] = 1.0;
-      svgFromBoxOrigin.data[3] = 0.0;
-      svgFromBoxOrigin.data[4] = 0.0;
-      svgFromBoxOrigin.data[5] = 0.0;
+      svgFromBoxOrigin = MakeTransform(0.0, 1.0, 1.0, 0.0, 0.0, 0.0);
       break;
     case 180:
       *widthOut = w;
       *heightOut = h;
-      svgFromBoxOrigin.data[0] = -1.0;
-      svgFromBoxOrigin.data[1] = 0.0;
-      svgFromBoxOrigin.data[2] = 0.0;
-      svgFromBoxOrigin.data[3] = 1.0;
-      svgFromBoxOrigin.data[4] = w;
-      svgFromBoxOrigin.data[5] = 0.0;
+      svgFromBoxOrigin = MakeTransform(-1.0, 0.0, 0.0, 1.0, w, 0.0);
       break;
     case 270:
       *widthOut = h;
       *heightOut = w;
-      svgFromBoxOrigin.data[0] = 0.0;
-      svgFromBoxOrigin.data[1] = -1.0;
-      svgFromBoxOrigin.data[2] = -1.0;
-      svgFromBoxOrigin.data[3] = 0.0;
-      svgFromBoxOrigin.data[4] = h;
-      svgFromBoxOrigin.data[5] = w;
+      svgFromBoxOrigin = MakeTransform(0.0, -1.0, -1.0, 0.0, h, w);
       break;
     default:
       *widthOut = w;
       *heightOut = h;
-      svgFromBoxOrigin.data[0] = 1.0;
-      svgFromBoxOrigin.data[1] = 0.0;
-      svgFromBoxOrigin.data[2] = 0.0;
-      svgFromBoxOrigin.data[3] = -1.0;
-      svgFromBoxOrigin.data[4] = 0.0;
-      svgFromBoxOrigin.data[5] = h;
+      svgFromBoxOrigin = MakeTransform(1.0, 0.0, 0.0, -1.0, 0.0, h);
       break;
   }
   return boxOriginFromUser * svgFromBoxOrigin;
+}
+
+std::string_view MapPdfBlendModeToCss(std::string_view pdfMode) {
+  static constexpr std::array<std::pair<std::string_view, std::string_view>, 15> kModes = {{
+      {"Multiply", "multiply"},
+      {"Screen", "screen"},
+      {"Overlay", "overlay"},
+      {"Darken", "darken"},
+      {"Lighten", "lighten"},
+      {"ColorDodge", "color-dodge"},
+      {"ColorBurn", "color-burn"},
+      {"HardLight", "hard-light"},
+      {"SoftLight", "soft-light"},
+      {"Difference", "difference"},
+      {"Exclusion", "exclusion"},
+      {"Hue", "hue"},
+      {"Saturation", "saturation"},
+      {"Color", "color"},
+      {"Luminosity", "luminosity"},
+  }};
+  for (const auto& [pdf, css] : kModes) {
+    if (pdf == pdfMode) {
+      return css;
+    }
+  }
+  return "";
 }
 
 struct PathCmd {
@@ -134,18 +154,33 @@ struct PathCmd {
   Vector2d p3;
 };
 
+enum class ClipRule : std::uint8_t { None, NonZero, EvenOdd };
+
 struct GraphicsState {
   Transform2d svgFromUser;
   AiColorSpace fillColorSpace{.kind = AiColorSpaceKind::DeviceGray, .componentCount = 1u};
   AiColorSpace strokeColorSpace{.kind = AiColorSpaceKind::DeviceGray, .componentCount = 1u};
   RgbColor fillColor{0.0, 0.0, 0.0};
   RgbColor strokeColor{0.0, 0.0, 0.0};
+  double fillOpacity = 1.0;
+  double strokeOpacity = 1.0;
+  std::string blendMode;
   double lineWidth = 1.0;
   int lineCap = 0;   //!< 0=butt, 1=round, 2=square.
   int lineJoin = 0;  //!< 0=miter, 1=round, 2=bevel.
   double miterLimit = 10.0;
   std::vector<double> dashArray;
   double dashPhase = 0.0;
+  std::string fontName;
+  double fontSize = 12.0;
+  double textLeading = 0.0;
+  int textRenderMode = 0;  //!< 0=fill, 1=stroke, 2=fill+stroke, 3=invisible.
+};
+
+struct ArrayElem {
+  bool isString = false;
+  double num = 0.0;
+  std::string text;
 };
 
 struct Operand {
@@ -154,6 +189,7 @@ struct Operand {
   double num = 0.0;
   std::string text;
   std::vector<double> numArray;
+  std::vector<ArrayElem> mixedArray;
 };
 
 struct StreamCursorState {
@@ -166,7 +202,12 @@ struct StreamCursorState {
   Vector2d currentPoint{0.0, 0.0};
   Vector2d subpathStart{0.0, 0.0};
   bool hasCurrentPoint = false;
+  ClipRule pendingClipRule = ClipRule::None;
+  bool inTextBlock = false;
+  Transform2d textMatrix;
+  Transform2d textLineMatrix;
   std::vector<Operand> operands;
+  std::vector<bool> markedContentOpenedLayer;
 };
 
 bool TransformsEqual(const Transform2d& a, const Transform2d& b) {
@@ -271,6 +312,19 @@ struct SvgOutputBudget {
   std::size_t maxAttrs =
       static_cast<std::size_t>(xml::XMLParser::Options::kDefaultMaximumTotalAttributes);
 };
+
+void ApplyBlendModeAndOpacity(XMLNode* node, const GraphicsState& state, bool includeFill,
+                              bool includeStroke) {
+  if (includeFill && state.fillOpacity < 1.0 - kNearZero) {
+    node->setAttribute("fill-opacity", FormatDouble(std::clamp(state.fillOpacity, 0.0, 1.0)));
+  }
+  if (includeStroke && state.strokeOpacity < 1.0 - kNearZero) {
+    node->setAttribute("stroke-opacity", FormatDouble(std::clamp(state.strokeOpacity, 0.0, 1.0)));
+  }
+  if (!state.blendMode.empty()) {
+    node->setAttribute("style", "mix-blend-mode: " + state.blendMode);
+  }
+}
 
 Expected<void, AiImportError> ChargeSvgBytes(std::size_t addBytes, std::size_t offset,
                                              SvgOutputBudget* budget) {
@@ -404,15 +458,18 @@ Expected<void, AiImportError> PushOperand(std::vector<Operand>* operands, Operan
   return {};
 }
 
-void MaybeCollectArrayNumber(const PdfToken& elem, std::size_t depth, const AiImportLimits& limits,
-                             std::vector<double>* nums) {
-  if (depth != 1u || nums->size() >= limits.maxArrayElements) {
+void CollectArrayElement(const PdfToken& elem, std::size_t depth, const AiImportLimits& limits,
+                         Operand* out) {
+  if (depth != 1u || out->mixedArray.size() >= limits.maxArrayElements) {
     return;
   }
-  if (elem.kind == PdfToken::Kind::NumberInt) {
-    nums->push_back(static_cast<double>(elem.intVal));
-  } else if (elem.kind == PdfToken::Kind::NumberReal) {
-    nums->push_back(elem.realVal);
+  if (elem.kind == PdfToken::Kind::NumberInt || elem.kind == PdfToken::Kind::NumberReal) {
+    const double v =
+        elem.kind == PdfToken::Kind::NumberInt ? static_cast<double>(elem.intVal) : elem.realVal;
+    out->numArray.push_back(v);
+    out->mixedArray.push_back(ArrayElem{.isString = false, .num = v});
+  } else if (elem.kind == PdfToken::Kind::String) {
+    out->mixedArray.push_back(ArrayElem{.isString = true, .text = elem.text});
   }
 }
 
@@ -424,7 +481,7 @@ Expected<void, AiImportError> ConsumeArrayOperand(std::span<const uint8_t> bytes
     return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                     "Content stream operator count exceeds limit", *pos});
   }
-  std::vector<double> nums;
+  Operand out{.kind = Operand::Kind::Array};
   std::size_t depth = 1u;
   while (depth > 0u) {
     auto elem = ReadNextPdfToken(bytes, pos, limits);
@@ -441,11 +498,10 @@ Expected<void, AiImportError> ConsumeArrayOperand(std::span<const uint8_t> bytes
     } else if (elem->kind == PdfToken::Kind::ArrayEnd) {
       --depth;
     } else {
-      MaybeCollectArrayNumber(*elem, depth, limits, &nums);
+      CollectArrayElement(*elem, depth, limits, &out);
     }
   }
-  return PushOperand(operands, Operand{.kind = Operand::Kind::Array, .numArray = std::move(nums)},
-                     *pos);
+  return PushOperand(operands, std::move(out), *pos);
 }
 
 Expected<void, AiImportError> ConsumeDictOperand(std::span<const uint8_t> bytes, std::size_t* pos,
@@ -644,23 +700,118 @@ void ApplySpaceOrGenericColorOp(const PdfDocument& doc, const PdfDict& resources
   }
 }
 
+std::optional<double> ResolveFiniteDouble(const PdfDocument& doc, const PdfValue* val) {
+  if (val == nullptr) {
+    return std::nullopt;
+  }
+  auto r = doc.resolve(*val);
+  if (!r || !r->asDouble() || !std::isfinite(*r->asDouble())) {
+    return std::nullopt;
+  }
+  return *r->asDouble();
+}
+
+std::vector<double> ReadPdfDoubleArray(const PdfDocument& doc, const PdfValue* val) {
+  std::vector<double> out;
+  if (val == nullptr) {
+    return out;
+  }
+  auto arr = doc.resolve(*val);
+  if (!arr || arr->asArray() == nullptr) {
+    return out;
+  }
+  for (const PdfValue& item : arr->asArray()->items) {
+    if (auto d = ResolveFiniteDouble(doc, &item); d.has_value()) {
+      out.push_back(*d);
+    } else {
+      return {};
+    }
+  }
+  return out;
+}
+
+void ApplyExtGStateBlendMode(const PdfDocument& doc, const PdfValue* bmVal, GraphicsState* state) {
+  if (bmVal == nullptr) {
+    return;
+  }
+  auto resolved = doc.resolve(*bmVal);
+  if (!resolved) {
+    return;
+  }
+  if (const std::string* name = resolved->asName()) {
+    state->blendMode = std::string(MapPdfBlendModeToCss(*name));
+    return;
+  }
+  if (const PdfArray* arr = resolved->asArray()) {
+    for (const PdfValue& item : arr->items) {
+      if (auto r = doc.resolve(item); r && r->asName() != nullptr) {
+        const std::string_view css = MapPdfBlendModeToCss(*r->asName());
+        if (!css.empty() || *r->asName() == "Normal" || *r->asName() == "Compatible") {
+          state->blendMode = std::string(css);
+          return;
+        }
+      }
+    }
+  }
+}
+
+void ApplyExtGStateStrokeOverrides(const PdfDocument& doc, const PdfDict& gsDict,
+                                   GraphicsState* state) {
+  if (auto v = ResolveFiniteDouble(doc, gsDict.find("LW")); v.has_value()) {
+    ApplyStrokeScalarOp("w", *v, state);
+  }
+  if (auto v = ResolveFiniteDouble(doc, gsDict.find("LC")); v.has_value()) {
+    ApplyStrokeScalarOp("J", *v, state);
+  }
+  if (auto v = ResolveFiniteDouble(doc, gsDict.find("LJ")); v.has_value()) {
+    ApplyStrokeScalarOp("j", *v, state);
+  }
+  if (auto v = ResolveFiniteDouble(doc, gsDict.find("ML")); v.has_value()) {
+    ApplyStrokeScalarOp("M", *v, state);
+  }
+}
+
+void ApplyExtGStateOp(const PdfDocument& doc, const PdfDict& resources,
+                      const std::vector<Operand>& operands, GraphicsState* state) {
+  if (operands.empty() || operands.back().kind != Operand::Kind::Name) {
+    return;
+  }
+  const PdfValue* gsMapVal = resources.find("ExtGState");
+  if (gsMapVal == nullptr) {
+    return;
+  }
+  auto gsMap = doc.resolveDict(*gsMapVal);
+  const PdfValue* entry =
+      (gsMap && *gsMap != nullptr) ? (*gsMap)->find(operands.back().text) : nullptr;
+  if (entry == nullptr) {
+    return;
+  }
+  auto gsDict = doc.resolveDict(*entry);
+  if (!gsDict || *gsDict == nullptr) {
+    return;
+  }
+  if (auto ca = ResolveFiniteDouble(doc, (*gsDict)->find("ca")); ca.has_value()) {
+    state->fillOpacity = std::clamp(*ca, 0.0, 1.0);
+  }
+  if (auto bigCa = ResolveFiniteDouble(doc, (*gsDict)->find("CA")); bigCa.has_value()) {
+    state->strokeOpacity = std::clamp(*bigCa, 0.0, 1.0);
+  }
+  ApplyExtGStateBlendMode(doc, (*gsDict)->find("BM"), state);
+  ApplyExtGStateStrokeOverrides(doc, **gsDict, state);
+}
+
 bool TryApplyFormMatrix(const PdfDocument& doc, const PdfStream& stm, GraphicsState* formState) {
   const PdfValue* matVal = stm.dict.find("Matrix");
   if (matVal == nullptr) {
     return true;
   }
-  auto matResolved = doc.resolve(*matVal);
-  if (!matResolved || matResolved->asArray() == nullptr ||
-      matResolved->asArray()->items.size() != 6u) {
-    return true;
+  const std::vector<double> vals = ReadPdfDoubleArray(doc, matVal);
+  if (vals.size() != 6u) {
+    return vals.empty();
   }
   Transform2d oldUserFromForm;
   for (std::size_t i = 0u; i < 6u; ++i) {
-    auto v = doc.resolve(matResolved->asArray()->items[i]);
-    if (!v || !v->asDouble() || !std::isfinite(*v->asDouble())) {
-      return false;
-    }
-    oldUserFromForm.data[i] = *v->asDouble();
+    oldUserFromForm.data[i] = vals[i];
   }
   const Transform2d candidate = oldUserFromForm * formState->svgFromUser;
   if (IsFiniteTransform(candidate)) {
@@ -669,16 +820,89 @@ bool TryApplyFormMatrix(const PdfDocument& doc, const PdfStream& stm, GraphicsSt
   return true;
 }
 
+void ApplyTextFontOp(const std::vector<Operand>& operands, GraphicsState* state) {
+  if (operands.size() >= 2u && operands[operands.size() - 2u].kind == Operand::Kind::Name &&
+      AllNumbers(operands, operands.size() - 1u, 1u)) {
+    state->fontName = operands[operands.size() - 2u].text;
+    state->fontSize = operands.back().num;
+  }
+}
+
+void ApplyTextStateOp(std::string_view op, const std::vector<Operand>& operands,
+                      GraphicsState* state) {
+  if (op == "Tf") {
+    ApplyTextFontOp(operands, state);
+  } else if (!operands.empty() && AllNumbers(operands, operands.size() - 1u, 1u)) {
+    if (op == "TL") {
+      state->textLeading = operands.back().num;
+    } else if (op == "Tr") {
+      state->textRenderMode = static_cast<int>(std::clamp(operands.back().num, 0.0, 7.0));
+    }
+  }
+}
+
+void ApplyTextPositionOp(std::string_view op, StreamCursorState* cursor) {
+  if (op == "Tm" && cursor->operands.size() >= 6u) {
+    const std::size_t b = cursor->operands.size() - 6u;
+    if (!AllNumbers(cursor->operands, b, 6u)) {
+      return;
+    }
+    Transform2d m;
+    for (std::size_t i = 0u; i < 6u; ++i) {
+      m.data[i] = cursor->operands[b + i].num;
+    }
+    if (IsFiniteTransform(m)) {
+      cursor->textMatrix = m;
+      cursor->textLineMatrix = m;
+    }
+    return;
+  }
+  if (op == "T*") {
+    cursor->textLineMatrix =
+        Transform2d::Translate(0.0, -cursor->state.textLeading) * cursor->textLineMatrix;
+    cursor->textMatrix = cursor->textLineMatrix;
+    return;
+  }
+  double tx = 0.0;
+  double ty = 0.0;
+  if (PopCoords(cursor->operands, &tx, &ty)) {
+    if (op == "TD") {
+      cursor->state.textLeading = -ty;
+    }
+    cursor->textLineMatrix = Transform2d::Translate(tx, ty) * cursor->textLineMatrix;
+    cursor->textMatrix = cursor->textLineMatrix;
+  }
+}
+
+std::string DecodeTjArray(const Operand& arrOp, const PdfFontInfo* font) {
+  std::string combined;
+  for (const ArrayElem& elem : arrOp.mixedArray) {
+    if (elem.isString) {
+      combined.append(PdfFontCache::decodeString(elem.text, font));
+    } else if (elem.num < kTjSpaceThreshold && !combined.empty() && combined.back() != ' ') {
+      combined.push_back(' ');
+    }
+  }
+  return combined;
+}
+
 class Converter {
 public:
   Converter(const PdfDocument& doc, const AiImportLimits& limits, XMLDocument* xmlDoc,
-            XMLNode* svgRoot, std::vector<AiImportWarning>* warnings)
+            XMLNode* svgRoot, double pageWidth, double pageHeight,
+            std::vector<AiImportWarning>* warnings)
       : doc_(doc),
         limits_(limits),
         xmlDoc_(xmlDoc),
-        svgRoot_(svgRoot),
+        pageWidth_(pageWidth),
+        pageHeight_(pageHeight),
         warnings_(warnings),
-        outputBudget_{.maxBytes = limits.maxSvgOutputBytes} {}
+        fontCache_(doc, limits),
+        ocState_(doc),
+        outputBudget_{.maxBytes = limits.maxSvgOutputBytes} {
+    containerStack_.push_back(
+        Container{.kind = ContainerKind::Root, .node = *svgRoot, .saveDepth = 0u});
+  }
 
   Expected<void, AiImportError> executeStream(std::span<const uint8_t> bytes,
                                               const PdfDict& resources,
@@ -688,6 +912,7 @@ public:
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                       "Content stream nesting exceeds limit", 0u});
     }
+    const std::size_t entryContainers = containerStack_.size();
     StreamCursorState cursor{.state = initialState};
     std::size_t pos = 0u;
     while (pos < bytes.size()) {
@@ -702,10 +927,33 @@ public:
         return ok;
       }
     }
+    while (containerStack_.size() > entryContainers) {
+      containerStack_.pop_back();
+    }
     return {};
   }
 
 private:
+  enum class ContainerKind : std::uint8_t { Root, Layer, Clip };
+
+  struct Container {
+    ContainerKind kind = ContainerKind::Root;
+    XMLNode node;
+    std::size_t saveDepth = 0u;
+  };
+
+  XMLNode* currentParent() { return &containerStack_.back().node; }
+
+  XMLNode* ensureDefs() {
+    if (!defsNode_.has_value()) {
+      XMLNode defs = XMLNode::CreateElementNode(*xmlDoc_, "defs");
+      (void)containerStack_.front().node.appendChild(defs);
+      defsNode_.emplace(std::move(defs));
+      ++elementCount_;
+    }
+    return &(*defsNode_);
+  }
+
   Expected<void, AiImportError> consumeToken(std::span<const uint8_t> bytes, std::size_t* pos,
                                              PdfToken* tok, const PdfDict& resources,
                                              StreamCursorState* cursor, std::size_t depth) {
@@ -742,9 +990,12 @@ private:
   Expected<void, AiImportError> dispatchOperator(std::string_view op, std::size_t offset,
                                                  const PdfDict& resources,
                                                  StreamCursorState* cursor, std::size_t depth) {
-    if (IsOneOf(op, {"BT", "ET", "Tc", "Tw", "Tz", "TL", "Tf", "Tr", "Ts", "Td", "TD", "Tm", "T*",
-                     "Tj", "TJ", "'", "\""})) {
-      return {};
+    if (IsOneOf(op,
+                {"BT", "ET", "Tm", "Td", "TD", "T*", "Tf", "TL", "Tr", "Tj", "TJ", "'", "\""})) {
+      return handleTextOp(op, offset, resources, cursor);
+    }
+    if (IsOneOf(op, {"BMC", "BDC", "EMC"})) {
+      return handleMarkedContentOp(op, offset, resources, cursor);
     }
     if (IsOneOf(op, {"q", "Q", "cm"})) {
       return handleGraphicsStateOp(op, offset, cursor);
@@ -752,16 +1003,20 @@ private:
     if (IsOneOf(op, {"m", "l", "c", "v", "y", "h", "re"})) {
       return handlePathOp(op, offset, cursor);
     }
+    if (IsOneOf(op, {"W", "W*"})) {
+      cursor->pendingClipRule = (op == "W*") ? ClipRule::EvenOdd : ClipRule::NonZero;
+      return {};
+    }
     if (IsOneOf(op, {"S", "s", "f", "F", "f*", "B", "B*", "b", "b*", "n"})) {
       return handlePaintOp(op, offset, cursor);
     }
-    return dispatchStyleOrXObjectOp(op, resources, cursor, depth);
+    return dispatchStyleOrResourceOp(op, offset, resources, cursor, depth);
   }
 
-  Expected<void, AiImportError> dispatchStyleOrXObjectOp(std::string_view op,
-                                                         const PdfDict& resources,
-                                                         StreamCursorState* cursor,
-                                                         std::size_t depth) {
+  Expected<void, AiImportError> dispatchStyleOrResourceOp(std::string_view op, std::size_t offset,
+                                                          const PdfDict& resources,
+                                                          StreamCursorState* cursor,
+                                                          std::size_t depth) {
     if (IsOneOf(op, {"w", "J", "j", "M", "d"})) {
       ApplyStrokeOperator(op, cursor->operands, &cursor->state);
     } else if (IsOneOf(op, {"g", "G", "rg", "RG", "k", "K"})) {
@@ -769,11 +1024,92 @@ private:
     } else if (IsOneOf(op, {"cs", "CS", "sc", "SC", "scn", "SCN"})) {
       ApplySpaceOrGenericColorOp(doc_, resources, op, cursor->operands, limits_, &cursor->state,
                                  warnings_);
+    } else if (op == "gs") {
+      ApplyExtGStateOp(doc_, resources, cursor->operands, &cursor->state);
+    } else if (op == "sh" && !cursor->operands.empty() &&
+               cursor->operands.back().kind == Operand::Kind::Name) {
+      return emitShading(cursor->operands.back().text, offset, resources, cursor->state);
     } else if (op == "Do" && !cursor->operands.empty() &&
                cursor->operands.back().kind == Operand::Kind::Name) {
-      return executeXObject(cursor->operands.back().text, resources, cursor->state, depth + 1u);
+      return executeXObject(cursor->operands.back().text, offset, resources, cursor->state,
+                            depth + 1u);
     }
     return {};
+  }
+
+  Expected<void, AiImportError> handleMarkedContentOp(std::string_view op, std::size_t offset,
+                                                      const PdfDict& resources,
+                                                      StreamCursorState* cursor) {
+    if (op == "EMC") {
+      closeMarkedContent(cursor);
+      return {};
+    }
+    if (cursor->markedContentOpenedLayer.size() >= limits_.maxNestingDepth) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Marked content nesting exceeds limit", offset});
+    }
+    if (op == "BDC" && cursor->operands.size() >= 2u &&
+        cursor->operands[cursor->operands.size() - 2u].kind == Operand::Kind::Name &&
+        cursor->operands[cursor->operands.size() - 2u].text == "OC" &&
+        cursor->operands.back().kind == Operand::Kind::Name) {
+      auto layer = ocState_.resolveLayer(doc_, cursor->operands.back().text, resources);
+      if (layer.has_value()) {
+        if (elementCount_ >= limits_.maxElements) {
+          return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                          "Generated SVG element count exceeds limit", offset});
+        }
+        XMLNode g = XMLNode::CreateElementNode(*xmlDoc_, "g");
+        g.setAttribute("id", SanitizeSvgLayerId(layer->name, &usedIds_));
+        if (!layer->visible) {
+          g.setAttribute("display", "none");
+        }
+        (void)currentParent()->appendChild(g);
+        ++elementCount_;
+        containerStack_.push_back(Container{.kind = ContainerKind::Layer,
+                                            .node = std::move(g),
+                                            .saveDepth = cursor->stateStack.size()});
+        cursor->markedContentOpenedLayer.push_back(true);
+        return {};
+      }
+    }
+    cursor->markedContentOpenedLayer.push_back(false);
+    return {};
+  }
+
+  void closeMarkedContent(StreamCursorState* cursor) {
+    if (cursor->markedContentOpenedLayer.empty()) {
+      return;
+    }
+    const bool openedLayer = cursor->markedContentOpenedLayer.back();
+    cursor->markedContentOpenedLayer.pop_back();
+    if (!openedLayer) {
+      return;
+    }
+    while (containerStack_.size() > 1u) {
+      const ContainerKind popped = containerStack_.back().kind;
+      containerStack_.pop_back();
+      if (popped == ContainerKind::Layer) {
+        break;
+      }
+    }
+  }
+
+  std::string allocateUniqueId(std::string_view prefix, std::size_t* counter) {
+    while (true) {
+      std::string id(prefix);
+      id.append(std::to_string(++(*counter)));
+      if (usedIds_.insert(id).second) {
+        return id;
+      }
+    }
+  }
+
+  void unwindClipsAboveSaveDepth(std::size_t restoredSaveDepth) {
+    // INVARIANT: Unwind any container opened inside the exited graphics-state scope so the DOM
+    // clip ancestry cannot leak past its enclosing `Q`, even across mismatched `BDC`/`EMC`.
+    while (containerStack_.size() > 1u && containerStack_.back().saveDepth > restoredSaveDepth) {
+      containerStack_.pop_back();
+    }
   }
 
   Expected<void, AiImportError> handleGraphicsStateOp(std::string_view op, std::size_t offset,
@@ -789,6 +1125,7 @@ private:
         cursor->state = std::move(cursor->stateStack.back());
         cursor->stateStack.pop_back();
       }
+      unwindClipsAboveSaveDepth(cursor->stateStack.size());
     } else {
       ApplyStateConcatMatrix(cursor->operands, &cursor->state);
     }
@@ -933,6 +1270,54 @@ private:
     return {};
   }
 
+  static void PopulateClipPathNode(XMLNode* pathNode, const StreamCursorState& cursor) {
+    const Transform2d pathTransform = cursor.hasPathCtm ? cursor.pathCtm : cursor.state.svgFromUser;
+    double uniformScale = 1.0;
+    const bool foldTransform = IsAxisAlignedUniformScale(pathTransform, &uniformScale);
+    if (cursor.pathHasUniformCtm) {
+      pathNode->setAttribute("d", BuildPathData(cursor.path, pathTransform, foldTransform));
+      if (!foldTransform && !pathTransform.isIdentity()) {
+        pathNode->setAttribute("transform", toSVGTransformString(pathTransform));
+      }
+    } else {
+      pathNode->setAttribute("d", BuildPathData(cursor.path, Transform2d{}, false));
+    }
+    if (cursor.pendingClipRule == ClipRule::EvenOdd) {
+      pathNode->setAttribute("clip-rule", "evenodd");
+    }
+  }
+
+  Expected<void, AiImportError> pushPendingClip(std::size_t offset, StreamCursorState* cursor) {
+    if (cursor->pendingClipRule == ClipRule::None || cursor->path.empty()) {
+      cursor->pendingClipRule = ClipRule::None;
+      return {};
+    }
+    if (containerStack_.size() >= limits_.maxNestingDepth) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Clip/layer container nesting exceeds limit", offset});
+    }
+    if (!reserveElements(defsNode_.has_value() ? 3u : 4u)) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Generated SVG element count exceeds limit", offset});
+    }
+    const std::string clipId = allocateUniqueId("clip", &clipCounter_);
+    XMLNode clipNode = XMLNode::CreateElementNode(*xmlDoc_, "clipPath");
+    clipNode.setAttribute("id", clipId);
+    XMLNode pathNode = XMLNode::CreateElementNode(*xmlDoc_, "path");
+    PopulateClipPathNode(&pathNode, *cursor);
+    (void)clipNode.appendChild(pathNode);
+    (void)ensureDefs()->appendChild(clipNode);
+    XMLNode clipGroup = XMLNode::CreateElementNode(*xmlDoc_, "g");
+    clipGroup.setAttribute("clip-path", "url(#" + clipId + ")");
+    (void)currentParent()->appendChild(clipGroup);
+    containerStack_.push_back(Container{.kind = ContainerKind::Clip,
+                                        .node = std::move(clipGroup),
+                                        .saveDepth = cursor->stateStack.size()});
+    elementCount_ += 3u;
+    cursor->pendingClipRule = ClipRule::None;
+    return {};
+  }
+
   Expected<void, AiImportError> handlePaintOp(std::string_view op, std::size_t offset,
                                               StreamCursorState* cursor) {
     if (IsOneOf(op, {"s", "b", "b*"}) && cursor->hasCurrentPoint && !cursor->path.empty() &&
@@ -942,12 +1327,230 @@ private:
       }
       cursor->path.push_back(PathCmd{.kind = PathCmd::Kind::Close});
     }
-    auto res = emitPaintedPath(op, offset, *cursor);
+    auto res = pushPendingClip(offset, cursor);
+    if (res) {
+      res = emitPaintedPath(op, offset, *cursor);
+    }
     cursor->path.clear();
     cursor->hasCurrentPoint = false;
     cursor->hasPathCtm = false;
     cursor->pathHasUniformCtm = true;
     return res;
+  }
+
+  Expected<void, AiImportError> emitTextString(std::string_view utf8, std::size_t offset,
+                                               const PdfDict& resources,
+                                               StreamCursorState* cursor) {
+    if (utf8.empty() || cursor->state.textRenderMode == 3) {
+      return {};
+    }
+    if (elementCount_ >= limits_.maxElements) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Generated SVG element count exceeds limit", offset});
+    }
+    const PdfFontInfo* font = fontCache_.getFont(cursor->state.fontName, resources);
+    const Transform2d uprightFlip = MakeTransform(1.0, 0.0, 0.0, -1.0, 0.0, 0.0);
+    const Transform2d svgFromText = uprightFlip * cursor->textMatrix * cursor->state.svgFromUser;
+    XMLNode textNode = XMLNode::CreateElementNode(*xmlDoc_, "text");
+    textNode.setAttribute("x", "0");
+    textNode.setAttribute("y", "0");
+    textNode.setAttribute("font-family", font != nullptr ? font->familyName : "sans-serif");
+    textNode.setAttribute("font-size", FormatDouble(std::abs(cursor->state.fontSize)));
+    if (IsFiniteTransform(svgFromText) && !svgFromText.isIdentity()) {
+      textNode.setAttribute("transform", toSVGTransformString(svgFromText));
+    }
+    if (auto ok = applyTextPaint(&textNode, cursor->state, offset); !ok) {
+      return ok;
+    }
+    (void)textNode.appendChild(XMLNode::CreateDataNode(*xmlDoc_, utf8));
+    (void)currentParent()->appendChild(textNode);
+    ++elementCount_;
+    return {};
+  }
+
+  Expected<void, AiImportError> applyTextPaint(XMLNode* textNode, const GraphicsState& state,
+                                               std::size_t offset) {
+    const bool doFill = state.textRenderMode == 0 || state.textRenderMode == 2;
+    const bool doStroke = state.textRenderMode == 1 || state.textRenderMode == 2;
+    textNode->setAttribute("fill", doFill ? state.fillColor.toHexString() : "none");
+    if (doStroke) {
+      if (auto ok = ApplyStrokeStyle(textNode, state, false, 1.0, offset, &outputBudget_); !ok) {
+        return ok;
+      }
+    }
+    ApplyBlendModeAndOpacity(textNode, state, doFill, doStroke);
+    return {};
+  }
+
+  Expected<void, AiImportError> emitTextOperator(std::string_view op, std::size_t offset,
+                                                 const PdfDict& resources,
+                                                 StreamCursorState* cursor) {
+    if (cursor->operands.empty()) {
+      return {};
+    }
+    const PdfFontInfo* font = fontCache_.getFont(cursor->state.fontName, resources);
+    const Operand& back = cursor->operands.back();
+    if (op == "TJ" && back.kind == Operand::Kind::Array) {
+      return emitTextString(DecodeTjArray(back, font), offset, resources, cursor);
+    }
+    if (back.kind != Operand::Kind::String) {
+      return {};
+    }
+    if (IsOneOf(op, {"'", "\""})) {
+      cursor->textLineMatrix =
+          Transform2d::Translate(0.0, -cursor->state.textLeading) * cursor->textLineMatrix;
+      cursor->textMatrix = cursor->textLineMatrix;
+    }
+    return emitTextString(PdfFontCache::decodeString(back.text, font), offset, resources, cursor);
+  }
+
+  Expected<void, AiImportError> handleTextOp(std::string_view op, std::size_t offset,
+                                             const PdfDict& resources, StreamCursorState* cursor) {
+    if (op == "BT") {
+      cursor->inTextBlock = true;
+      cursor->textMatrix = Transform2d{};
+      cursor->textLineMatrix = Transform2d{};
+      return {};
+    }
+    if (op == "ET") {
+      cursor->inTextBlock = false;
+      return {};
+    }
+    if (IsOneOf(op, {"Tf", "TL", "Tr"})) {
+      ApplyTextStateOp(op, cursor->operands, &cursor->state);
+      return {};
+    }
+    if (IsOneOf(op, {"Tm", "Td", "TD", "T*"})) {
+      ApplyTextPositionOp(op, cursor);
+      return {};
+    }
+    return emitTextOperator(op, offset, resources, cursor);
+  }
+
+  Expected<void, AiImportError> emitShadingStops(XMLNode* gradNode, const PdfFunction& fn,
+                                                 const AiColorSpace& cs, double d0, double d1,
+                                                 std::size_t offset) {
+    const std::size_t stopCount = std::clamp<std::size_t>(limits_.maxShadingStops, 2u, 9u);
+    if (elementCount_ > limits_.maxElements || stopCount > limits_.maxElements - elementCount_) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Generated SVG element count exceeds limit", offset});
+    }
+    for (std::size_t i = 0u; i < stopCount; ++i) {
+      const double frac = static_cast<double>(i) / static_cast<double>(stopCount - 1u);
+      const double t = d0 + frac * (d1 - d0);
+      const std::vector<double> comps = fn.evaluate(std::span<const double>(&t, 1u), limits_);
+      const RgbColor color = EvaluateColor(cs, comps, limits_);
+      XMLNode stop = XMLNode::CreateElementNode(*xmlDoc_, "stop");
+      stop.setAttribute("offset", FormatDouble(frac));
+      stop.setAttribute("stop-color", color.toHexString());
+      (void)gradNode->appendChild(stop);
+      ++elementCount_;
+    }
+    return {};
+  }
+
+  const PdfDict* resolveShadingDict(const std::string& name, const PdfDict& resources) const {
+    const PdfValue* shMapVal = resources.find("Shading");
+    if (shMapVal == nullptr) {
+      return nullptr;
+    }
+    auto shMap = doc_.resolveDict(*shMapVal);
+    const PdfValue* entry = (shMap && *shMap != nullptr) ? (*shMap)->find(name) : nullptr;
+    if (entry == nullptr) {
+      return nullptr;
+    }
+    auto shDict = doc_.resolveDict(*entry);
+    return (shDict && *shDict != nullptr) ? *shDict : nullptr;
+  }
+
+  static void PopulateGradientGeometry(XMLNode* gradNode, bool isAxial,
+                                       const std::vector<double>& coords,
+                                       const Transform2d& svgFromUser) {
+    if (IsFiniteTransform(svgFromUser) && !svgFromUser.isIdentity()) {
+      gradNode->setAttribute("gradientTransform", toSVGTransformString(svgFromUser));
+    }
+    if (isAxial) {
+      gradNode->setAttribute("x1", FormatDouble(coords[0]));
+      gradNode->setAttribute("y1", FormatDouble(coords[1]));
+      gradNode->setAttribute("x2", FormatDouble(coords[2]));
+      gradNode->setAttribute("y2", FormatDouble(coords[3]));
+      return;
+    }
+    gradNode->setAttribute("fx", FormatDouble(coords[0]));
+    gradNode->setAttribute("fy", FormatDouble(coords[1]));
+    if (coords[2] > kNearZero) {
+      gradNode->setAttribute("fr", FormatDouble(coords[2]));
+    }
+    gradNode->setAttribute("cx", FormatDouble(coords[3]));
+    gradNode->setAttribute("cy", FormatDouble(coords[4]));
+    gradNode->setAttribute("r", FormatDouble(std::max(0.0, coords[5])));
+  }
+
+  bool reserveElements(std::size_t count) const {
+    return limits_.maxElements >= count && elementCount_ <= limits_.maxElements - count;
+  }
+
+  Expected<void, AiImportError> appendGradientRect(const PdfDict& shDict, bool isAxial,
+                                                   const std::vector<double>& coords,
+                                                   const PdfDict& resources,
+                                                   const GraphicsState& state, std::size_t offset) {
+    const PdfValue* csVal = shDict.find("ColorSpace");
+    const PdfValue* fnVal = shDict.find("Function");
+    if (csVal == nullptr || fnVal == nullptr) {
+      return {};
+    }
+    auto cs = ParseColorSpace(doc_, *csVal, resources);
+    auto fn = PdfFunction::Parse(doc_, *fnVal);
+    if (!cs || !fn) {
+      warnings_->push_back(AiImportWarning{"Skipped invalid PDF shading color or function."});
+      return {};
+    }
+    const std::vector<double> domain = ReadPdfDoubleArray(doc_, shDict.find("Domain"));
+    const double d0 = domain.size() == 2u ? domain[0] : 0.0;
+    const double d1 = domain.size() == 2u ? domain[1] : 1.0;
+    const std::string gradId = allocateUniqueId("grad", &gradCounter_);
+    XMLNode gradNode =
+        XMLNode::CreateElementNode(*xmlDoc_, isAxial ? "linearGradient" : "radialGradient");
+    gradNode.setAttribute("id", gradId);
+    gradNode.setAttribute("gradientUnits", "userSpaceOnUse");
+    PopulateGradientGeometry(&gradNode, isAxial, coords, state.svgFromUser);
+    if (auto ok = emitShadingStops(&gradNode, *fn, *cs, d0, d1, offset); !ok) {
+      return ok;
+    }
+    if (!reserveElements(defsNode_.has_value() ? 2u : 3u)) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Generated SVG element count exceeds limit", offset});
+    }
+    (void)ensureDefs()->appendChild(gradNode);
+    XMLNode rect = XMLNode::CreateElementNode(*xmlDoc_, "rect");
+    rect.setAttribute("x", "0");
+    rect.setAttribute("y", "0");
+    rect.setAttribute("width", FormatDouble(pageWidth_));
+    rect.setAttribute("height", FormatDouble(pageHeight_));
+    rect.setAttribute("fill", "url(#" + gradId + ")");
+    ApplyBlendModeAndOpacity(&rect, state, true, false);
+    (void)currentParent()->appendChild(rect);
+    elementCount_ += 2u;
+    return {};
+  }
+
+  Expected<void, AiImportError> emitShading(const std::string& name, std::size_t offset,
+                                            const PdfDict& resources, const GraphicsState& state) {
+    const PdfDict* shDict = resolveShadingDict(name, resources);
+    if (shDict == nullptr) {
+      return {};
+    }
+    const auto typeOpt = ResolveFiniteDouble(doc_, shDict->find("ShadingType"));
+    if (!typeOpt.has_value() || (*typeOpt != 2.0 && *typeOpt != 3.0)) {
+      warnings_->push_back(AiImportWarning{"Skipped unsupported PDF shading type."});
+      return {};
+    }
+    const std::vector<double> coords = ReadPdfDoubleArray(doc_, shDict->find("Coords"));
+    const bool isAxial = (*typeOpt == 2.0);
+    if (coords.size() != (isAxial ? 4u : 6u)) {
+      return {};
+    }
+    return appendGradientRect(*shDict, isAxial, coords, resources, state, offset);
   }
 
   Expected<void, AiImportError> reserveSegment(std::size_t offset) {
@@ -978,15 +1581,15 @@ private:
     return &lastTransientForm_;
   }
 
-  static bool IsFormStream(const PdfStream& stream) {
+  static std::string_view StreamSubtype(const PdfStream& stream) {
     const PdfValue* subtypeVal = stream.dict.find("Subtype");
-    return subtypeVal != nullptr && subtypeVal->asName() != nullptr &&
-           *subtypeVal->asName() == "Form";
+    return (subtypeVal != nullptr && subtypeVal->asName() != nullptr) ? *subtypeVal->asName()
+                                                                      : std::string_view{};
   }
 
-  Expected<const PdfStream*, AiImportError> resolveFormXObject(const std::string& name,
-                                                               const PdfDict& resources,
-                                                               std::uint32_t* objIdOut) const {
+  Expected<const PdfStream*, AiImportError> resolveXObject(const std::string& name,
+                                                           const PdfDict& resources,
+                                                           std::uint32_t* objIdOut) const {
     const PdfValue* xobjDictVal = resources.find("XObject");
     if (xobjDictVal == nullptr) {
       return nullptr;
@@ -1004,27 +1607,61 @@ private:
       return Unexpected(
           AiImportError{AiImportErrorCode::MalformedPdf, "Recursive Form XObject detected", 0u});
     }
-    auto stmRes = doc_.resolveStream(*targetVal);
+    return doc_.resolveStream(*targetVal);
+  }
+
+  Expected<void, AiImportError> emitImageXObject(const PdfStream& stm, std::size_t offset,
+                                                 const PdfDict& resources,
+                                                 const GraphicsState& state) {
+    auto uri = EncodeImageXObjectDataUri(doc_, stm, resources, limits_, warnings_);
+    if (!uri.has_value()) {
+      return Unexpected(uri.error());
+    }
+    if (!uri->has_value()) {
+      return {};
+    }
+    if (elementCount_ >= limits_.maxElements) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Generated SVG element count exceeds limit", offset});
+    }
+    const Transform2d unitFlip = MakeTransform(1.0, 0.0, 0.0, -1.0, 0.0, 1.0);
+    const Transform2d svgFromImage = unitFlip * state.svgFromUser;
+    XMLNode img = XMLNode::CreateElementNode(*xmlDoc_, "image");
+    img.setAttribute("width", "1");
+    img.setAttribute("height", "1");
+    img.setAttribute("preserveAspectRatio", "none");
+    if (IsFiniteTransform(svgFromImage) && !svgFromImage.isIdentity()) {
+      img.setAttribute("transform", toSVGTransformString(svgFromImage));
+    }
+    img.setAttribute("href", **uri);
+    ApplyBlendModeAndOpacity(&img, state, true, false);
+    (void)currentParent()->appendChild(img);
+    ++elementCount_;
+    return {};
+  }
+
+  Expected<void, AiImportError> executeXObject(const std::string& name, std::size_t offset,
+                                               const PdfDict& resources, const GraphicsState& state,
+                                               std::size_t depth) {
+    std::uint32_t objId = 0u;
+    auto stmRes = resolveXObject(name, resources, &objId);
     if (!stmRes) {
       return Unexpected(stmRes.error());
     }
-    return (*stmRes != nullptr && IsFormStream(**stmRes)) ? *stmRes : nullptr;
-  }
-
-  Expected<void, AiImportError> executeXObject(const std::string& name, const PdfDict& resources,
-                                               const GraphicsState& state, std::size_t depth) {
-    std::uint32_t objId = 0u;
-    auto formRes = resolveFormXObject(name, resources, &objId);
-    if (!formRes) {
-      return Unexpected(formRes.error());
+    if (*stmRes == nullptr) {
+      return {};
     }
-    if (*formRes == nullptr) {
+    const std::string_view subtype = StreamSubtype(**stmRes);
+    if (subtype == "Image") {
+      return emitImageXObject(**stmRes, offset, resources, state);
+    }
+    if (subtype != "Form") {
       return {};
     }
     GraphicsState formState = state;
-    (void)TryApplyFormMatrix(doc_, **formRes, &formState);
+    (void)TryApplyFormMatrix(doc_, **stmRes, &formState);
     PdfDict formResources = resources;
-    if (const PdfValue* formResVal = (*formRes)->dict.find("Resources"); formResVal != nullptr) {
+    if (const PdfValue* formResVal = (*stmRes)->dict.find("Resources"); formResVal != nullptr) {
       auto d = doc_.resolveDict(*formResVal);
       if (!d) {
         return Unexpected(d.error());
@@ -1033,7 +1670,7 @@ private:
         formResources = **d;
       }
     }
-    auto decoded = decodeFormCached(objId, **formRes);
+    auto decoded = decodeFormCached(objId, **stmRes);
     if (!decoded) {
       return Unexpected(decoded.error());
     }
@@ -1152,15 +1789,22 @@ private:
         return ok;
       }
     }
-    (void)svgRoot_->appendChild(node);
+    ApplyBlendModeAndOpacity(&node, state, doFill, doStroke);
+    (void)currentParent()->appendChild(node);
     return {};
   }
 
   const PdfDocument& doc_;
   const AiImportLimits& limits_;
   XMLDocument* xmlDoc_;
-  XMLNode* svgRoot_;
+  double pageWidth_;
+  double pageHeight_;
   std::vector<AiImportWarning>* warnings_;
+  PdfFontCache fontCache_;
+  OptionalContentState ocState_;
+  std::vector<Container> containerStack_;
+  std::optional<XMLNode> defsNode_;
+  std::unordered_set<std::string> usedIds_;
   std::unordered_set<std::uint32_t> activeFormObjects_;
   std::unordered_map<std::uint32_t, std::vector<uint8_t>> decodedFormCache_;
   std::vector<uint8_t> lastTransientForm_;
@@ -1168,6 +1812,8 @@ private:
   std::size_t totalPathSegments_ = 0u;
   std::size_t elementCount_ = 1u;  //!< Starts at 1 for the root `<svg>` element.
   SvgOutputBudget outputBudget_;
+  std::size_t clipCounter_ = 0u;
+  std::size_t gradCounter_ = 0u;
 };
 
 Expected<std::vector<uint8_t>, AiImportError> AppendContentStream(const PdfDocument& doc,
@@ -1297,7 +1943,7 @@ Expected<AiImportResult, AiImportError> ConvertAiToSvg(std::span<const uint8_t> 
     return Unexpected(contentBytes.error());
   }
   GraphicsState initialState{.svgFromUser = svgFromUser};
-  Converter converter(*doc, limits, &xmlDoc, &svgRoot, &result.warnings);
+  Converter converter(*doc, limits, &xmlDoc, &svgRoot, width, height, &result.warnings);
   if (auto ok = converter.executeStream(*contentBytes, page->resources, initialState, 0u); !ok) {
     return Unexpected(ok.error());
   }

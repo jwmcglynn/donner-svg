@@ -13,6 +13,7 @@
 
 #include "donner/base/xml/XMLParser.h"
 #include "donner/editor/ai_import/AiColor.h"
+#include "donner/editor/ai_import/AiTextAndLayers.h"
 #include "donner/editor/ai_import/AiToSvgConverter.h"
 #include "donner/editor/ai_import/PdfDocument.h"
 #include "donner/editor/ai_import/PdfStreamFilters.h"
@@ -1105,6 +1106,182 @@ TEST(AiImportTest, ScalesUserUnitValidatesRefGenRejectsTruncatedLzwCapsAttrsAndK
   auto precRes = ConvertAiToSvg(ToBytes(precPdf));
   ASSERT_TRUE(precRes.has_value()) << precRes.error();
   EXPECT_THAT(precRes->svg, HasSubstr("M1000000 0 L1000001 10"));
+}
+
+TEST(AiImportTest, MapsOptionalContentGroupsAndHiddenLayers) {
+  const std::string content =
+      "/OC /L1 BDC /Artifact BMC 0 0 10 10 re f EMC EMC\n"
+      "/OC /L2 BDC 20 0 10 10 re f EMC\n";
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] "
+      "/D << /OFF [6 0 R] >> >> >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Properties << /L1 5 0 R /L2 6 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", content),
+      "<< /Type /OCG /Name (Background) >>",
+      "<< /Type /OCG /Name (Guide Layer) >>",
+  });
+  auto res = ConvertAiToSvg(ToBytes(pdf));
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<g id=\"Background\">"));
+  EXPECT_THAT(res->svg, HasSubstr("<g display=\"none\" id=\"Guide_Layer\">"));
+  auto parsed = xml::XMLParser::Parse(res->svg);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+}
+
+TEST(AiImportTest, ConvertsAxialAndRadialShadingsAndClipPaths) {
+  const std::string content =
+      "q 0 0 50 50 re W n /Sh1 sh Q\n"
+      "q 10 10 40 40 re W* n /Sh2 sh Q\n";
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Shading << /Sh1 5 0 R /Sh2 6 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", content),
+      "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+      "<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [50 50 0 50 50 40] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [0 1 0] /C1 [1 1 0] /N 1 >> >>",
+  });
+  auto res = ConvertAiToSvg(ToBytes(pdf));
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<clipPath id=\"clip1\">"));
+  EXPECT_THAT(res->svg, HasSubstr("clip-rule=\"evenodd\""));
+  EXPECT_THAT(res->svg, HasSubstr("clip-path=\"url(#clip1)\""));
+  EXPECT_THAT(res->svg, HasSubstr("<linearGradient"));
+  EXPECT_THAT(res->svg, HasSubstr("<radialGradient"));
+  EXPECT_THAT(res->svg, HasSubstr("gradientUnits=\"userSpaceOnUse\""));
+  EXPECT_THAT(res->svg, HasSubstr("stop-color=\"#ff0000\""));
+  EXPECT_THAT(res->svg, HasSubstr("stop-color=\"#0000ff\""));
+  auto parsed = xml::XMLParser::Parse(res->svg);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+
+  const std::string deepClipsPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Properties << /L1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "/OC /L1 BDC 0 0 10 10 re W n 0 0 10 10 re W n 0 0 10 10 re W n EMC\n"),
+      "<< /Type /OCG /Name (clip1) >>",
+  });
+  auto idCollisionRes = ConvertAiToSvg(ToBytes(deepClipsPdf));
+  ASSERT_TRUE(idCollisionRes.has_value()) << idCollisionRes.error();
+  EXPECT_THAT(idCollisionRes->svg, HasSubstr("<g id=\"clip1\">"));
+  EXPECT_THAT(idCollisionRes->svg, HasSubstr("<clipPath id=\"clip2\">"));
+
+  AiImportLimits clipDepthLimit;
+  clipDepthLimit.maxNestingDepth = 3u;
+  auto blockedClip = ConvertAiToSvg(ToBytes(deepClipsPdf), clipDepthLimit);
+  ASSERT_FALSE(blockedClip.has_value());
+  EXPECT_EQ(blockedClip.error().code, AiImportErrorCode::LimitExceeded);
+}
+
+TEST(AiImportTest, AppliesExtGStateOpacityAndBlendModes) {
+  const std::string content =
+      "/GS1 gs 1 0 0 rg 0 0 1 RG 0 0 20 20 re B\n"
+      "/GS2 gs 20 0 20 20 re f\n";
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /ExtGState << /GS1 5 0 R /GS2 6 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", content),
+      "<< /Type /ExtGState /ca 0.5 /CA 0.25 /BM /Multiply /LW 3 >>",
+      "<< /Type /ExtGState /ca 1 /BM /Normal >>",
+  });
+  auto res = ConvertAiToSvg(ToBytes(pdf));
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("fill-opacity=\"0.5\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-opacity=\"0.25\""));
+  EXPECT_THAT(res->svg, HasSubstr("style=\"mix-blend-mode: multiply\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-width=\"3\""));
+  const std::size_t secondPath = res->svg.find("<path", res->svg.find("<path") + 5u);
+  ASSERT_NE(secondPath, std::string::npos);
+  const std::string_view secondElem = std::string_view(res->svg).substr(secondPath);
+  EXPECT_THAT(secondElem, Not(HasSubstr("mix-blend-mode")));
+  EXPECT_THAT(secondElem, Not(HasSubstr("fill-opacity")));
+  auto parsed = xml::XMLParser::Parse(res->svg);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+}
+
+TEST(AiImportTest, ExtractsBasicTextWithEncodingsAndToUnicodeCMap) {
+  EXPECT_EQ(DecodePdfTextString(std::string("\xFE\xFF\x00H\x00\x01\x00i", 8u)), "Hi");
+  EXPECT_EQ(DecodePdfTextString(std::string("\xEF\xBB\xBF\x41\xFF\xEF\xBF\xBE\x42", 9u)), "AB");
+  const std::string cmap =
+      "/CIDInit /ProcSet findresource begin\n"
+      "1 beginbfchar\n<0001> <005A>\nendbfchar\n"
+      "1 beginbfrange\n<0002> <0004> <0041>\nendbfrange\n";
+  const std::string content =
+      "BT /F1 16 Tf 10 20 Td (Hello <World>) Tj\n"
+      "0 -20 Td [(A) -200 (B)] TJ\n"
+      "/F2 12 Tf 0 -20 Td <0001000200030004> Tj ET\n";
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+      "/Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", content),
+      "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Helvetica /Encoding /WinAnsiEncoding >>",
+      "<< /Type /Font /Subtype /Type0 /BaseFont /CustomFont /ToUnicode 7 0 R >>",
+      MakeStreamObj("", cmap),
+  });
+  auto res = ConvertAiToSvg(ToBytes(pdf));
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("font-family=\"Helvetica\""));
+  EXPECT_THAT(res->svg, HasSubstr("Hello &lt;World&gt;"));
+  EXPECT_THAT(res->svg, HasSubstr(">A B</text>"));
+  EXPECT_THAT(res->svg, HasSubstr(">ZABC</text>"));
+  auto parsed = xml::XMLParser::Parse(res->svg);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+}
+
+TEST(AiImportTest, EmbedsJpegAndRawPngImageXObjectsAndEnforcesLimits) {
+  const std::vector<uint8_t> rgbPixels = {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0};
+  const auto flateRgb = ZlibCompress(rgbPixels);
+  const std::string flateRgbStr(flateRgb.begin(), flateRgb.end());
+  const std::string fakeJpeg("\xFF\xD8\xFF\xE0\x00\x10JFIF", 10u);
+  const std::string a85Jpeg = Ascii85Encode(ToBytes(fakeJpeg));
+  const std::string cmykPixel("\x00\xFF\xFF\x00", 4u);
+  const std::string content =
+      "q 20 0 0 20 10 10 cm /ImPng Do Q\n"
+      "q 10 0 0 10 40 10 cm /ImJpg Do Q\n"
+      "q 10 0 0 10 60 10 cm /ImCmyk Do Q\n"
+      "q 10 0 0 10 80 10 cm /ImBad Do Q\n";
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /ImPng 5 0 R /ImJpg 6 0 R /ImCmyk 7 0 R /ImBad 8 0 R >> >> "
+      "/Contents 4 0 R >>",
+      MakeStreamObj("", content),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 "
+                    "/ColorSpace /DeviceRGB /Filter /FlateDecode",
+                    flateRgbStr),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 "
+                    "/ColorSpace /DeviceRGB /Filter [/ASCII85Decode /DCTDecode]",
+                    a85Jpeg),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+                    "/ColorSpace /DeviceCMYK",
+                    cmykPixel),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+                    "/ColorSpace /DeviceRGB /Filter /JPXDecode",
+                    "raw"),
+  });
+  auto res = ConvertAiToSvg(ToBytes(pdf));
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("data:image/png;base64,iVBORw0KGgo"));
+  EXPECT_THAT(res->svg, HasSubstr("data:image/jpeg;base64,/9j/4AAQ"));
+  EXPECT_THAT(res->warnings, Not(IsEmpty()));
+  auto parsed = xml::XMLParser::Parse(res->svg);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+
+  AiImportLimits tinyImg;
+  tinyImg.maxImageDimension = 1u;
+  auto blocked = ConvertAiToSvg(ToBytes(pdf), tinyImg);
+  ASSERT_FALSE(blocked.has_value());
+  EXPECT_EQ(blocked.error().code, AiImportErrorCode::LimitExceeded);
 }
 
 }  // namespace
