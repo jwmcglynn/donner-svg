@@ -86,6 +86,9 @@ public:
    */
   void addProperty(JSValueConst prototype, const char* name, JSValue getter, JSValue setter);
 
+  /// Add a constant to a class, which scripts find on its constructor and on its objects.
+  void addConstant(JSValueConst prototype, const char* name, int value);
+
   /// Add a global variable that scripts cannot replace. Takes ownership of \p value.
   void addGlobal(const char* name, JSValue value);
 

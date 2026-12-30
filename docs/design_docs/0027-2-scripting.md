@@ -273,8 +273,8 @@ one:
 - **A limit counts only what is still in use.** Before a limit on elements, texts or listeners counts as
   reached, the bindings collect garbage. A script that creates and removes elements in one long loop
   therefore stays within the limits.
-- **`classList` and `style` belong to the object of their element.** They keep it alive, and it keeps
-  them, so they stay the same objects as well.
+- **`classList`, `style` and `className` belong to the object of their element.** So do lengths such as
+  `rect.width`. They keep it alive, and it keeps them, so they stay the same objects as well.
 - **Order of destruction.** The document destroys its `DocumentScripts` first, then the `Registry`.
   Sending an event and `setTime` hold a handle to the document, so a script that causes the
   application to release the last one does not destroy the engine that it runs in.
@@ -284,6 +284,18 @@ one:
 Bindings are plain C++ functions listed in one table per interface: name, getter, setter or function,
 and argument count. The table is written by hand. Donner's DOM already has the C++ methods, so most
 entries only convert arguments, and Donner's compilers do not all support C++26 reflection.
+
+The object of an element has the class that the specifications give it, such as `SVGPathElement`,
+with the shared classes above it, such as `SVGGeometryElement`. An element that Donner does not know
+is an `SVGElement`. `DomElementClasses.cc` has the table; it does not compile if an element type has
+no class.
+
+`className`, `href`, `pathLength`, `viewBox` and lengths such as `rect.width` are objects that show
+an attribute. They store the element and the name of the attribute, but no value. Reading parses the
+attribute, and writing sets it, so the objects always match the document. As SVG 2 says, `animVal`
+shows the same value as `baseVal`. It is read-only, except for the rectangle of `viewBox`. A
+percentage in `startOffset` refers to the viewport there, as for all lengths, and not to the path as
+in the layout.
 
 Every change goes through the public DOM (`setAttribute`, `insertBefore` and so on), exactly as if a
 C++ program had made it. Style, layout and source updates follow from that. A `DomError` becomes a
@@ -554,7 +566,7 @@ Turning the setting off is also the way back if scripting causes problems: no ot
 - [ ] Scripts from `href` and `xlink:href`, loaded through the application's resource loader
 - [ ] `<script>` elements that are added after parsing
 - [ ] Pointer capture
-- [ ] Typed attribute objects such as `SVGAnimatedLength`, `SVGTransformList` and `SVGPoint`
+- [ ] More typed attribute objects, such as `SVGAnimatedEnumeration`, `SVGTransformList` and `SVGPoint`
 - [ ] Events for the start, end and repeat of animations
 - [ ] `MutationObserver`
 - [ ] The engine in a separate process
