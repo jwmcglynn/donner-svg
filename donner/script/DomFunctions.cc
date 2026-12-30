@@ -1003,6 +1003,9 @@ bool AddDomFunctions(JSContext* context) {
   objects.setViewPrototype(context, ElementView::ClassList, classList);
   AddStyleFunctions(builder, element);
   AddEventFunctions(builder, eventTarget);
+  const JSValue global = JS_GetGlobalObject(context);
+  objects.setFunctionConstructor(JS_GetPropertyStr(context, global, "Function"));
+  JS_FreeValue(context, global);
   AddTimerFunctions(builder);
   objects.setElementPrototype(context, svgElement);
   JS_FreeValue(context, document);

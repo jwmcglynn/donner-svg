@@ -812,7 +812,7 @@ bool executeFilterGraph(Pixmap& sourceGraphic, const FilterGraph& graph) {
               params.kernelUnitLengthX = primitive.kernelUnitLengthX;
               params.kernelUnitLengthY = primitive.kernelUnitLengthY;
               std::optional<ScreenIntRect> wrapRegion;
-              if (params.edgeMode == ConvolveEdgeMode::Wrap) {
+              if (params.edgeMode != ConvolveEdgeMode::None) {
                 const Box inputRegion = resolveInputSubregion(inputOrDefault(node, 0));
                 wrapRegion = wrapSamplingRect(inputRegion.intersect(filterRegionBox), w, h);
               }

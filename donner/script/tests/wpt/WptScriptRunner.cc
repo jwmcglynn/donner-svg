@@ -481,8 +481,11 @@ WptResult RunWptScriptTest(const std::filesystem::path& root, std::string_view t
   svg::SVGDocument::Settings settings;
   settings.resourceLoader = std::make_unique<WptResourceLoader>(root, file);
   ParseWarningSink warnings;
+  svg::parser::SVGParser::Options options;
+  // INVARIANT: The runner runs the scripts itself. If the parser did so too, each would run twice.
+  options.runScripts = false;
   ParseResult<svg::SVGDocument> maybeDocument =
-      svg::parser::SVGParser::ParseSVG(*source, warnings, {}, std::move(settings));
+      svg::parser::SVGParser::ParseSVG(*source, warnings, options, std::move(settings));
   if (maybeDocument.hasError()) {
     result.message = std::string(std::string_view(maybeDocument.error().reason));
     return result;

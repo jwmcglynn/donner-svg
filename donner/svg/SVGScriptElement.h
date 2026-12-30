@@ -12,8 +12,9 @@ namespace donner::svg {
 /**
  * @page xml_script &lt;script&gt;
  *
- * Holds the text of a script, or refers to one with `href`. Donner keeps the element and its text,
- * but does not run scripts.
+ * Holds the text of a script, or refers to one with `href`. Donner keeps the element and its text
+ * in every build, but runs it only in builds with the scripting setting, see \ref
+ * GettingStartedScripts.
  *
  * - DOM object: SVGScriptElement
  * - SVG2 spec: https://www.w3.org/TR/SVG2/interact.html#ScriptElement
@@ -41,7 +42,8 @@ namespace donner::svg {
  * DOM object for a \ref xml_script element.
  *
  * Read the text of the script with \ref textContent, and replace it with \ref setTextContent.
- * Donner does not run it.
+ * A new text does not run, and neither does the script of an element that is created or inserted
+ * after parsing.
  */
 class SVGScriptElement : public SVGElement {
   friend class details::ElementFactory;
