@@ -401,6 +401,11 @@ bool ExecPsBinaryMath(std::string_view tok, PsMachine* m) {
   return ExecPsIntDivMod(tok, a, b, m);
 }
 
+double PostScriptRound(double a) {
+  const double floored = std::floor(a);
+  return (a - floored) >= 0.5 ? (floored + 1.0) : floored;
+}
+
 bool ExecPsUnaryMath(std::string_view tok, PsMachine* m) {
   double a = 0.0;
   if (!m->popNum(&a)) {
@@ -419,7 +424,8 @@ bool ExecPsUnaryMath(std::string_view tok, PsMachine* m) {
     return m->pushNum(std::floor(a));
   }
   if (tok == "round") {
-    return m->pushNum(std::round(a));
+    // SPEC: PostScript `round` breaks half-integer ties toward positive infinity.
+    return m->pushNum(PostScriptRound(a));
   }
   if (tok == "sqrt") {
     return a >= 0.0 && m->pushNum(std::sqrt(a));
@@ -631,7 +637,7 @@ Expected<void, AiImportError> ParseType0Fields(const PdfDocument& doc, const Pdf
   if (auto ok = ReadOptionalBitsPerSample(doc, dict, bitsPerSample); !ok) {
     return ok;
   }
-  if (sizes->size() != inputCount || outputCount == 0u ||
+  if (sizes->size() != inputCount || inputCount > 8u || outputCount == 0u ||
       !ValidSampleBitsPerSample(*bitsPerSample)) {
     return Unexpected(
         AiImportError{AiImportErrorCode::MalformedPdf, "Invalid Type 0 function parameters", 0u});
@@ -958,38 +964,6 @@ Expected<AiColorSpace, AiImportError> ParseArrayColorSpace(const PdfDocument& do
   return AiColorSpace{.kind = AiColorSpaceKind::DeviceGray, .componentCount = 1u};
 }
 
-std::optional<std::size_t> ComputeFlatSampleIndex(std::span<const double> x,
-                                                  const std::vector<double>& domain,
-                                                  const std::vector<int>& sizes,
-                                                  const std::vector<double>& encode) {
-  std::size_t flatIndex = 0u;
-  std::size_t stride = 1u;
-  for (std::size_t i = 0u; i < sizes.size(); ++i) {
-    const double d0 = domain[2u * i];
-    const double d1 = domain[2u * i + 1u];
-    const double e0 = encode.size() >= 2u * (i + 1u) ? encode[2u * i] : 0.0;
-    const double e1 =
-        encode.size() >= 2u * (i + 1u) ? encode[2u * i + 1u] : static_cast<double>(sizes[i] - 1);
-    const double raw = (d1 == d0) ? e0 : (e0 + (x[i] - d0) * (e1 - e0) / (d1 - d0));
-    const double clamped =
-        std::isfinite(raw) ? std::clamp(raw, 0.0, static_cast<double>(sizes[i] - 1)) : 0.0;
-    const std::size_t coord = static_cast<std::size_t>(std::lround(clamped));
-    if (coord > 0u && stride > std::numeric_limits<std::size_t>::max() / coord) {
-      return std::nullopt;
-    }
-    const std::size_t term = coord * stride;
-    if (flatIndex > std::numeric_limits<std::size_t>::max() - term) {
-      return std::nullopt;
-    }
-    flatIndex += term;
-    const std::size_t dim = static_cast<std::size_t>(sizes[i]);
-    stride = dim > std::numeric_limits<std::size_t>::max() / stride
-                 ? std::numeric_limits<std::size_t>::max()
-                 : stride * dim;
-  }
-  return flatIndex;
-}
-
 RgbColor EvaluateIndexedColor(const AiColorSpace& space, double rawOperand,
                               const AiImportLimits& limits) {
   if (space.alternate.empty() || space.lookup.empty()) {
@@ -1047,6 +1021,75 @@ RgbColor CmykToRgb(double c, double m, double y, double k) {
 
 namespace {
 
+struct SampleGridCoords {
+  std::vector<std::size_t> lo;
+  std::vector<std::size_t> hi;
+  std::vector<double> frac;
+  std::vector<std::size_t> strides;
+};
+
+std::optional<SampleGridCoords> ComputeSampleGridCoords(std::span<const double> x,
+                                                        const std::vector<double>& domain,
+                                                        const std::vector<int>& sizes,
+                                                        const std::vector<double>& encode) {
+  const std::size_t m = sizes.size();
+  SampleGridCoords grid;
+  grid.lo.resize(m);
+  grid.hi.resize(m);
+  grid.frac.resize(m);
+  grid.strides.resize(m);
+  std::size_t stride = 1u;
+  for (std::size_t i = 0u; i < m; ++i) {
+    const double d0 = domain[2u * i];
+    const double d1 = domain[2u * i + 1u];
+    const double e0 = encode.size() >= 2u * (i + 1u) ? encode[2u * i] : 0.0;
+    const double e1 =
+        encode.size() >= 2u * (i + 1u) ? encode[2u * i + 1u] : static_cast<double>(sizes[i] - 1);
+    const double raw = (d1 == d0) ? e0 : (e0 + (x[i] - d0) * (e1 - e0) / (d1 - d0));
+    const double clamped =
+        std::isfinite(raw) ? std::clamp(raw, 0.0, static_cast<double>(sizes[i] - 1)) : 0.0;
+    const double base = std::floor(clamped);
+    grid.lo[i] = static_cast<std::size_t>(base);
+    grid.hi[i] = std::min(grid.lo[i] + 1u, static_cast<std::size_t>(sizes[i] - 1));
+    grid.frac[i] = grid.lo[i] == grid.hi[i] ? 0.0 : (clamped - base);
+    grid.strides[i] = stride;
+    const std::size_t dim = static_cast<std::size_t>(sizes[i]);
+    if (i + 1u < m && dim > std::numeric_limits<std::size_t>::max() / stride) {
+      return std::nullopt;
+    }
+    stride *= dim;
+  }
+  return grid;
+}
+
+double EvalMultilinearSample(const SampleGridCoords& grid, std::size_t outputIdx,
+                             std::size_t outputCount, int bitsPerSample, double maxSample,
+                             const std::vector<uint8_t>& samples) {
+  const std::size_t m = grid.lo.size();
+  const std::size_t cornerCount = std::size_t{1} << m;
+  double sum = 0.0;
+  for (std::size_t mask = 0u; mask < cornerCount; ++mask) {
+    double weight = 1.0;
+    std::size_t flatIndex = 0u;
+    for (std::size_t i = 0u; i < m; ++i) {
+      const bool useHi = ((mask >> i) & 1u) != 0u;
+      weight *= useHi ? grid.frac[i] : (1.0 - grid.frac[i]);
+      flatIndex += (useHi ? grid.hi[i] : grid.lo[i]) * grid.strides[i];
+    }
+    if (weight <= 0.0 ||
+        (outputCount > 0u && flatIndex > std::numeric_limits<std::size_t>::max() / outputCount)) {
+      continue;
+    }
+    const std::size_t baseIdx = flatIndex * outputCount;
+    if (baseIdx > std::numeric_limits<std::size_t>::max() - outputIdx) {
+      continue;
+    }
+    const std::size_t rawSample = ReadSampleBits(samples, baseIdx + outputIdx, bitsPerSample);
+    sum += weight * (static_cast<double>(rawSample) / maxSample);
+  }
+  return sum;
+}
+
 std::vector<double> EvalSampledType0(const std::vector<double>& x,
                                      const std::vector<double>& domain,
                                      const std::vector<double>& range,
@@ -1054,20 +1097,19 @@ std::vector<double> EvalSampledType0(const std::vector<double>& x,
                                      const std::vector<double>& encode,
                                      const std::vector<double>& decode,
                                      const std::vector<uint8_t>& samples, std::size_t outputCount) {
-  // SPEC: Uses nearest-neighbor table lookup across all input dimensions.
-  const std::optional<std::size_t> flatIndex = ComputeFlatSampleIndex(x, domain, sizes, encode);
-  if (!flatIndex.has_value() ||
-      (outputCount > 0u && *flatIndex > std::numeric_limits<std::size_t>::max() / outputCount)) {
+  // SPEC: PDF Type 0 /Order 1 uses multilinear interpolation across all input dimensions.
+  const std::optional<SampleGridCoords> grid = ComputeSampleGridCoords(x, domain, sizes, encode);
+  if (!grid.has_value() || sizes.size() > 8u) {
     return std::vector<double>(outputCount, 0.0);
   }
   const double maxSample = static_cast<double>((std::uint64_t{1} << bitsPerSample) - 1u);
   std::vector<double> result(outputCount, 0.0);
   for (std::size_t j = 0u; j < outputCount; ++j) {
-    const std::size_t rawSample =
-        ReadSampleBits(samples, *flatIndex * outputCount + j, bitsPerSample);
+    const double interp =
+        EvalMultilinearSample(*grid, j, outputCount, bitsPerSample, maxSample, samples);
     const double dec0 = decode.size() >= 2u * (j + 1u) ? decode[2u * j] : range[2u * j];
     const double dec1 = decode.size() >= 2u * (j + 1u) ? decode[2u * j + 1u] : range[2u * j + 1u];
-    result[j] = dec0 + (static_cast<double>(rawSample) / maxSample) * (dec1 - dec0);
+    result[j] = dec0 + interp * (dec1 - dec0);
   }
   return result;
 }

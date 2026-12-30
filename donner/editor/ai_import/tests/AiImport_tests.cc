@@ -634,5 +634,51 @@ TEST(AiImportTest, DefaultsMissingMediaBoxWithWarning) {
   EXPECT_THAT(res->warnings, Not(IsEmpty()));
 }
 
+TEST(AiImportTest, FixesType0InterpolationPsRoundMidPathCtmTextStateCsResetAndHairlines) {
+  const std::string type0Samples("\x00\xff", 2u);
+  const std::string interpPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+      MakeStreamObj("/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 8",
+                    type0Samples),
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1]", "{ pop -0.5 round 1 add }"),
+  });
+  const auto interpBytes = ToBytes(interpPdf);
+  auto interpDoc = PdfDocument::Parse(interpBytes);
+  ASSERT_TRUE(interpDoc.has_value()) << interpDoc.error();
+  auto t0Fn = PdfFunction::Parse(*interpDoc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_TRUE(t0Fn.has_value()) << t0Fn.error();
+  const double qIn[1] = {0.25};
+  EXPECT_NEAR(t0Fn->evaluate(qIn, interpDoc->limits())[0], 0.25, 1e-6);
+
+  auto roundFn = PdfFunction::Parse(*interpDoc, PdfValue{.data = PdfRef{.objNum = 5u, .gen = 0u}});
+  ASSERT_TRUE(roundFn.has_value()) << roundFn.error();
+  EXPECT_DOUBLE_EQ(roundFn->evaluate(qIn, interpDoc->limits())[0], 1.0);
+
+  const std::string content =
+      "0 0 m 10 0 l 1 0 0 1 20 0 cm 10 10 l 0 w S\n"
+      "1 0 0 rg /DeviceGray cs 0 0 10 10 re f\n"
+      "BT 0 1 0 rg ET 10 0 10 10 re f\n";
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", content),
+  });
+  auto res = ConvertAiToSvg(ToBytes(pdf));
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("M0 100 L10 100 L30 90"));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-width=\"0.5\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#000000\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#00ff00\""));
+
+  AiImportLimits segLimits;
+  segLimits.maxPathSegments = 2u;
+  auto segRes = ConvertAiToSvg(ToBytes(pdf), segLimits);
+  ASSERT_FALSE(segRes.has_value());
+  EXPECT_EQ(segRes.error().code, AiImportErrorCode::LimitExceeded);
+}
+
 }  // namespace
 }  // namespace donner::editor::ai_import

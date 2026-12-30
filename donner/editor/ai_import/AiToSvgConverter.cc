@@ -163,12 +163,48 @@ struct StreamCursorState {
   std::vector<GraphicsState> stateStack;
   GraphicsState state;
   std::vector<PathCmd> path;
+  bool hasPathCtm = false;
+  bool pathHasUniformCtm = true;
+  Transform2d pathCtm;
   Vector2d currentPoint{0.0, 0.0};
   Vector2d subpathStart{0.0, 0.0};
   bool hasCurrentPoint = false;
-  bool inTextBlock = false;
   std::vector<Operand> operands;
 };
+
+bool TransformsEqual(const Transform2d& a, const Transform2d& b) {
+  for (std::size_t i = 0u; i < 6u; ++i) {
+    if (std::abs(a.data[i] - b.data[i]) > kNearZero) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void FreezePathToSvgRoot(StreamCursorState* cursor) {
+  for (PathCmd& cmd : cursor->path) {
+    cmd.p1 = cursor->pathCtm.transformPosition(cmd.p1);
+    if (cmd.kind == PathCmd::Kind::CubicTo) {
+      cmd.p2 = cursor->pathCtm.transformPosition(cmd.p2);
+      cmd.p3 = cursor->pathCtm.transformPosition(cmd.p3);
+    }
+  }
+  cursor->currentPoint = cursor->pathCtm.transformPosition(cursor->currentPoint);
+  cursor->subpathStart = cursor->pathCtm.transformPosition(cursor->subpathStart);
+  cursor->pathHasUniformCtm = false;
+}
+
+Vector2d ToPathSpace(Vector2d userPt, StreamCursorState* cursor) {
+  if (!cursor->hasPathCtm) {
+    cursor->hasPathCtm = true;
+    cursor->pathHasUniformCtm = true;
+    cursor->pathCtm = cursor->state.svgFromUser;
+  } else if (cursor->pathHasUniformCtm &&
+             !TransformsEqual(cursor->pathCtm, cursor->state.svgFromUser)) {
+    FreezePathToSvgRoot(cursor);
+  }
+  return cursor->pathHasUniformCtm ? userPt : cursor->state.svgFromUser.transformPosition(userPt);
+}
 
 bool AllNumbers(const std::vector<Operand>& operands, std::size_t start, std::size_t count) {
   if (start > operands.size() || count > operands.size() - start) {
@@ -271,8 +307,11 @@ void ApplyStrokeDashStyle(XMLNode* node, const GraphicsState& state, bool foldTr
 void ApplyStrokeStyle(XMLNode* node, const GraphicsState& state, bool foldTransform,
                       double uniformScale) {
   node->setAttribute("stroke", state.strokeColor.toHexString());
-  node->setAttribute("stroke-width", FormatDouble(foldTransform ? state.lineWidth * uniformScale
-                                                                : state.lineWidth));
+  // SPEC: PDF line width 0 requests a visible device hairline; approximate with 0.5 user units.
+  const double width = state.lineWidth <= 0.0
+                           ? 0.5
+                           : (foldTransform ? state.lineWidth * uniformScale : state.lineWidth);
+  node->setAttribute("stroke-width", FormatDouble(width));
   ApplyLineCapJoinMiter(node, state);
   ApplyStrokeDashStyle(node, state, foldTransform, uniformScale);
 }
@@ -451,8 +490,8 @@ void ApplyDeviceColorOp(std::string_view op, const std::vector<Operand>& operand
 }
 
 void ApplyColorSpaceOp(const PdfDocument& doc, const PdfDict& resources, bool isFill,
-                       const std::vector<Operand>& operands, GraphicsState* state,
-                       std::vector<AiImportWarning>* warnings) {
+                       const std::vector<Operand>& operands, const AiImportLimits& limits,
+                       GraphicsState* state, std::vector<AiImportWarning>* warnings) {
   if (operands.empty() || operands.back().kind != Operand::Kind::Name) {
     return;
   }
@@ -462,8 +501,19 @@ void ApplyColorSpaceOp(const PdfDocument& doc, const PdfDict& resources, bool is
     warnings->push_back(AiImportWarning{cs.error().message});
     return;
   }
-  AiColorSpace& target = isFill ? state->fillColorSpace : state->strokeColorSpace;
-  target = std::move(*cs);
+  // SPEC: `cs`/`CS` reset the current color to the new space's initial value (1 for tint spaces).
+  const double initComp =
+      (cs->kind == AiColorSpaceKind::Separation || cs->kind == AiColorSpaceKind::DeviceN) ? 1.0
+                                                                                          : 0.0;
+  const std::vector<double> defaults(cs->componentCount, initComp);
+  const RgbColor initialColor = EvaluateColor(*cs, defaults, limits);
+  if (isFill) {
+    state->fillColorSpace = std::move(*cs);
+    state->fillColor = initialColor;
+  } else {
+    state->strokeColorSpace = std::move(*cs);
+    state->strokeColor = initialColor;
+  }
 }
 
 void ApplySpaceOrGenericColorOp(const PdfDocument& doc, const PdfDict& resources,
@@ -471,7 +521,7 @@ void ApplySpaceOrGenericColorOp(const PdfDocument& doc, const PdfDict& resources
                                 const AiImportLimits& limits, GraphicsState* state,
                                 std::vector<AiImportWarning>* warnings) {
   if (IsOneOf(op, {"cs", "CS"})) {
-    ApplyColorSpaceOp(doc, resources, op == "cs", operands, state, warnings);
+    ApplyColorSpaceOp(doc, resources, op == "cs", operands, limits, state, warnings);
     return;
   }
   std::vector<double> comps;
@@ -580,16 +630,15 @@ private:
   Expected<void, AiImportError> dispatchOperator(std::string_view op, std::size_t offset,
                                                  const PdfDict& resources,
                                                  StreamCursorState* cursor, std::size_t depth) {
-    if (IsOneOf(op, {"BT", "ET"}) || cursor->inTextBlock) {
-      cursor->inTextBlock = (op != "ET");
+    if (IsOneOf(op, {"BT", "ET", "Tc", "Tw", "Tz", "TL", "Tf", "Tr", "Ts", "Td", "TD", "Tm", "T*",
+                     "Tj", "TJ", "'", "\""})) {
       return {};
     }
     if (IsOneOf(op, {"q", "Q", "cm"})) {
       return handleGraphicsStateOp(op, offset, cursor);
     }
     if (IsOneOf(op, {"m", "l", "c", "v", "y", "h", "re"})) {
-      handlePathOp(op, cursor);
-      return {};
+      return handlePathOp(op, offset, cursor);
     }
     if (IsOneOf(op, {"S", "s", "f", "F", "f*", "B", "B*", "b", "b*", "n"})) {
       return handlePaintOp(op, offset, cursor);
@@ -634,92 +683,125 @@ private:
     return {};
   }
 
-  void appendMoveOrLine(bool isMove, StreamCursorState* cursor) {
+  Expected<void, AiImportError> appendMoveOrLine(bool isMove, std::size_t offset,
+                                                 StreamCursorState* cursor) {
     double x = 0.0;
     double y = 0.0;
-    if ((!isMove && !cursor->hasCurrentPoint) || !PopCoords(cursor->operands, &x, &y) ||
-        !reserveSegment()) {
-      return;
+    if ((!isMove && !cursor->hasCurrentPoint) || !PopCoords(cursor->operands, &x, &y)) {
+      return {};
     }
-    cursor->currentPoint = Vector2d(x, y);
+    if (auto ok = reserveSegment(offset); !ok) {
+      return ok;
+    }
+    cursor->currentPoint = ToPathSpace(Vector2d(x, y), cursor);
     if (isMove) {
       cursor->subpathStart = cursor->currentPoint;
       cursor->hasCurrentPoint = true;
     }
     cursor->path.push_back(PathCmd{.kind = isMove ? PathCmd::Kind::MoveTo : PathCmd::Kind::LineTo,
                                    .p1 = cursor->currentPoint});
+    return {};
   }
 
-  void appendCubic(std::size_t count, bool implicitFirst, StreamCursorState* cursor) {
+  Expected<void, AiImportError> appendCubic(std::size_t count, bool implicitFirst,
+                                            std::size_t offset, StreamCursorState* cursor) {
     if (!cursor->hasCurrentPoint || cursor->operands.size() < count ||
-        !AllNumbers(cursor->operands, cursor->operands.size() - count, count) ||
-        !reserveSegment()) {
-      return;
+        !AllNumbers(cursor->operands, cursor->operands.size() - count, count)) {
+      return {};
+    }
+    if (auto ok = reserveSegment(offset); !ok) {
+      return ok;
     }
     const std::size_t b = cursor->operands.size() - count;
-    const Vector2d p1 = implicitFirst
-                            ? cursor->currentPoint
-                            : Vector2d(cursor->operands[b].num, cursor->operands[b + 1u].num);
+    const Vector2d p1 =
+        implicitFirst
+            ? cursor->currentPoint
+            : ToPathSpace(Vector2d(cursor->operands[b].num, cursor->operands[b + 1u].num), cursor);
     const std::size_t mid = implicitFirst ? b : b + 2u;
     const bool duplicateEnd = (count == 4u && !implicitFirst);
-    const Vector2d p2 = duplicateEnd
-                            ? Vector2d(cursor->operands[b + 2u].num, cursor->operands[b + 3u].num)
-                            : Vector2d(cursor->operands[mid].num, cursor->operands[mid + 1u].num);
-    const Vector2d p3 =
-        duplicateEnd ? p2
+    const Vector2d rawP2 =
+        duplicateEnd ? Vector2d(cursor->operands[b + 2u].num, cursor->operands[b + 3u].num)
+                     : Vector2d(cursor->operands[mid].num, cursor->operands[mid + 1u].num);
+    const Vector2d rawP3 =
+        duplicateEnd ? rawP2
                      : Vector2d(cursor->operands[mid + 2u].num, cursor->operands[mid + 3u].num);
+    const Vector2d p2 = ToPathSpace(rawP2, cursor);
+    const Vector2d p3 = ToPathSpace(rawP3, cursor);
     cursor->path.push_back(PathCmd{.kind = PathCmd::Kind::CubicTo, .p1 = p1, .p2 = p2, .p3 = p3});
     cursor->currentPoint = p3;
+    return {};
   }
 
-  void appendRect(StreamCursorState* cursor) {
+  Expected<void, AiImportError> appendRect(std::size_t offset, StreamCursorState* cursor) {
     if (cursor->operands.size() < 4u) {
-      return;
+      return {};
     }
     const std::size_t b = cursor->operands.size() - 4u;
-    if (!AllNumbers(cursor->operands, b, 4u) || limits_.maxPathSegments < 5u ||
-        totalPathSegments_ > limits_.maxPathSegments - 5u) {
-      return;
+    if (!AllNumbers(cursor->operands, b, 4u)) {
+      return {};
+    }
+    if (limits_.maxPathSegments < 5u || totalPathSegments_ > limits_.maxPathSegments - 5u) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Path segment count exceeds limit", offset});
     }
     const double x = cursor->operands[b].num;
     const double y = cursor->operands[b + 1u].num;
     const double w = cursor->operands[b + 2u].num;
     const double h = cursor->operands[b + 3u].num;
     if (!std::isfinite(x + w) || !std::isfinite(y + h)) {
-      return;
+      return {};
     }
     totalPathSegments_ += 5u;
-    cursor->path.push_back(PathCmd{.kind = PathCmd::Kind::MoveTo, .p1 = Vector2d(x, y)});
-    cursor->path.push_back(PathCmd{.kind = PathCmd::Kind::LineTo, .p1 = Vector2d(x + w, y)});
-    cursor->path.push_back(PathCmd{.kind = PathCmd::Kind::LineTo, .p1 = Vector2d(x + w, y + h)});
-    cursor->path.push_back(PathCmd{.kind = PathCmd::Kind::LineTo, .p1 = Vector2d(x, y + h)});
+    const Vector2d p0 = ToPathSpace(Vector2d(x, y), cursor);
+    cursor->path.push_back(PathCmd{.kind = PathCmd::Kind::MoveTo, .p1 = p0});
+    cursor->path.push_back(
+        PathCmd{.kind = PathCmd::Kind::LineTo, .p1 = ToPathSpace(Vector2d(x + w, y), cursor)});
+    cursor->path.push_back(
+        PathCmd{.kind = PathCmd::Kind::LineTo, .p1 = ToPathSpace(Vector2d(x + w, y + h), cursor)});
+    cursor->path.push_back(
+        PathCmd{.kind = PathCmd::Kind::LineTo, .p1 = ToPathSpace(Vector2d(x, y + h), cursor)});
     cursor->path.push_back(PathCmd{.kind = PathCmd::Kind::Close});
-    cursor->currentPoint = Vector2d(x, y);
-    cursor->subpathStart = cursor->currentPoint;
+    cursor->currentPoint = p0;
+    cursor->subpathStart = p0;
     cursor->hasCurrentPoint = true;
+    return {};
   }
 
-  void handlePathOp(std::string_view op, StreamCursorState* cursor) {
+  Expected<void, AiImportError> handlePathOp(std::string_view op, std::size_t offset,
+                                             StreamCursorState* cursor) {
     if (IsOneOf(op, {"m", "l"})) {
-      appendMoveOrLine(op == "m", cursor);
-    } else if (op == "c") {
-      appendCubic(6u, false, cursor);
-    } else if (op == "v") {
-      appendCubic(4u, true, cursor);
-    } else if (op == "y") {
-      appendCubic(4u, false, cursor);
-    } else if (op == "h" && cursor->hasCurrentPoint && reserveSegment()) {
+      return appendMoveOrLine(op == "m", offset, cursor);
+    }
+    if (op == "c") {
+      return appendCubic(6u, false, offset, cursor);
+    }
+    if (op == "v") {
+      return appendCubic(4u, true, offset, cursor);
+    }
+    if (op == "y") {
+      return appendCubic(4u, false, offset, cursor);
+    }
+    if (op == "h" && cursor->hasCurrentPoint) {
+      if (auto ok = reserveSegment(offset); !ok) {
+        return ok;
+      }
       cursor->path.push_back(PathCmd{.kind = PathCmd::Kind::Close});
       cursor->currentPoint = cursor->subpathStart;
-    } else if (op == "re") {
-      appendRect(cursor);
+      return {};
     }
+    if (op == "re") {
+      return appendRect(offset, cursor);
+    }
+    return {};
   }
 
   Expected<void, AiImportError> handlePaintOp(std::string_view op, std::size_t offset,
                                               StreamCursorState* cursor) {
     if (IsOneOf(op, {"s", "b", "b*"}) && cursor->hasCurrentPoint && !cursor->path.empty() &&
-        cursor->path.back().kind != PathCmd::Kind::Close && reserveSegment()) {
+        cursor->path.back().kind != PathCmd::Kind::Close) {
+      if (auto ok = reserveSegment(offset); !ok) {
+        return ok;
+      }
       cursor->path.push_back(PathCmd{.kind = PathCmd::Kind::Close});
     }
     if (op != "n" && !cursor->path.empty()) {
@@ -727,21 +809,24 @@ private:
         return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                         "Generated SVG element count exceeds limit", offset});
       }
-      emitPath(cursor->path, cursor->state, IsOneOf(op, {"f", "F", "f*", "B", "B*", "b", "b*"}),
+      emitPath(*cursor, IsOneOf(op, {"f", "F", "f*", "B", "B*", "b", "b*"}),
                IsOneOf(op, {"S", "s", "B", "B*", "b", "b*"}), IsOneOf(op, {"f*", "B*", "b*"}));
       ++elementCount_;
     }
     cursor->path.clear();
     cursor->hasCurrentPoint = false;
+    cursor->hasPathCtm = false;
+    cursor->pathHasUniformCtm = true;
     return {};
   }
 
-  bool reserveSegment() {
+  Expected<void, AiImportError> reserveSegment(std::size_t offset) {
     if (totalPathSegments_ >= limits_.maxPathSegments) {
-      return false;
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Path segment count exceeds limit", offset});
     }
     ++totalPathSegments_;
-    return true;
+    return {};
   }
 
   Expected<const std::vector<uint8_t>*, AiImportError> decodeFormCached(std::uint32_t objId,
@@ -823,14 +908,26 @@ private:
     return res;
   }
 
-  void emitPath(const std::vector<PathCmd>& path, const GraphicsState& state, bool doFill,
-                bool doStroke, bool evenOdd) {
+  void emitPath(const StreamCursorState& cursor, bool doFill, bool doStroke, bool evenOdd) {
+    const GraphicsState& state = cursor.state;
+    const Transform2d pathTransform = cursor.pathHasUniformCtm ? cursor.pathCtm : state.svgFromUser;
     double uniformScale = 1.0;
-    const bool foldTransform = IsAxisAlignedUniformScale(state.svgFromUser, &uniformScale);
+    const bool foldTransform = IsAxisAlignedUniformScale(pathTransform, &uniformScale);
     XMLNode node = XMLNode::CreateElementNode(*xmlDoc_, "path");
-    node.setAttribute("d", BuildPathData(path, state.svgFromUser, foldTransform));
-    if (!foldTransform && !state.svgFromUser.isIdentity()) {
-      node.setAttribute("transform", toSVGTransformString(state.svgFromUser));
+    if (cursor.pathHasUniformCtm) {
+      node.setAttribute("d", BuildPathData(cursor.path, pathTransform, foldTransform));
+      if (!foldTransform && !pathTransform.isIdentity()) {
+        node.setAttribute("transform", toSVGTransformString(pathTransform));
+      }
+    } else if (foldTransform) {
+      node.setAttribute("d", BuildPathData(cursor.path, Transform2d{}, false));
+    } else {
+      const Transform2d userFromSvg = state.svgFromUser.inverse();
+      node.setAttribute("d",
+                        BuildPathData(cursor.path, userFromSvg, IsFiniteTransform(userFromSvg)));
+      if (IsFiniteTransform(userFromSvg) && !state.svgFromUser.isIdentity()) {
+        node.setAttribute("transform", toSVGTransformString(state.svgFromUser));
+      }
     }
     if (doFill) {
       node.setAttribute("fill", state.fillColor.toHexString());

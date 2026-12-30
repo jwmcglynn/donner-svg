@@ -59,16 +59,19 @@ gain zero new dependencies or code size.
 
 Tracked by [#4005](https://github.com/jwmcglynn/donner/issues/4005).
 
-- [ ] Milestone 1: Core PDF parser and vector-to-SVG converter
-  - [ ] Bounded resource limits and error model (`AiImportLimits.h`)
-  - [ ] Stream filters (`FlateDecode` with predictors, `ASCII85Decode`, `ASCIIHexDecode`,
+- [x] Milestone 1: Core PDF parser and vector-to-SVG converter ([#4017](https://github.com/jwmcglynn/donner-svg/pull/4017))
+  - [x] Bounded resource limits and error model (`AiImportLimits.h`)
+  - [x] Stream filters (`FlateDecode` with predictors, `ASCII85Decode`, `ASCIIHexDecode`,
         `LZWDecode`)
-  - [ ] PDF tokenizer, classic xref, xref streams, hybrid `/XRefStm`, object streams, legacy
+  - [x] PDF tokenizer, classic xref, xref streams, hybrid `/XRefStm`, object streams, legacy
         PostScript and `/Encrypt` rejection
-  - [ ] Color conversion (`DeviceGray`, `DeviceRGB`, `DeviceCMYK`, `Separation`, `DeviceN`,
+  - [x] Color conversion (`DeviceGray`, `DeviceRGB`, `DeviceCMYK`, `Separation`, `DeviceN`,
         `ICCBased`, `CalGray`, `CalRGB`, `Indexed`) with bounded tint-function evaluation
-  - [ ] Content-stream path, CTM stack, Form XObject, and stroke/fill conversion to `XMLDocument`
-  - [ ] Unit tests with synthetic PDF/.ai fixtures and structured libFuzzer target
+  - [x] Content-stream path, CTM stack, Form XObject, and stroke/fill conversion to `XMLDocument`
+  - [x] Unit tests with synthetic PDF/.ai fixtures and structured libFuzzer target
+        (`//donner/editor/ai_import:ai_import_tests`,
+        `//donner/editor/ai_import:ai_import_structured_fuzzer`, and
+        `//donner/editor/ai_import:ai_import_structured_fuzzer_soak`)
 - [ ] Milestone 2: Rich constructs and editor UI wiring
   - [ ] Optional Content Groups (`/OC`) mapped to named `<g>` layers
   - [ ] Axial and radial shadings (`/Shading` Types 2 and 3) mapped to SVG gradients
