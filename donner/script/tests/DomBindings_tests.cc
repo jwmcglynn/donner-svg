@@ -255,6 +255,13 @@ INSTANTIATE_TEST_SUITE_P(
                        " c.setAttribute('textLength', '50%'); return c.textLength.baseVal.value;"
                        " })()",
                        "50"},
+        ExpressionCase{"PercentageOfSpanFollowsTheText",
+                       "(() => { document.documentElement.setAttribute('viewBox', '0 0 200 100');"
+                       " const span = c.firstElementChild;"
+                       " span.setAttribute('writing-mode', 'vertical-rl');"
+                       " span.setAttribute('textLength', '50%');"
+                       " return span.textLength.baseVal.value; })()",
+                       "100"},
         ExpressionCase{"ConvertToPercentage",
                        "(() => { document.documentElement.setAttribute('viewBox', '0 0 200 100');"
                        " return ['width', 'height'].map((name) => {"
@@ -303,6 +310,12 @@ INSTANTIATE_TEST_SUITE_P(
                        "    return [baseVal.x, baseVal.y, baseVal.width, baseVal.height].join(' ');"
                        " })",
                        "0 0 0 0,0 0 0 0,0 0 0 0,0 0 0 0"},
+        ExpressionCase{"ViewBoxKeepsItsNumbers",
+                       "(() => { const root = document.documentElement;"
+                       " root.setAttribute('viewBox', '0.1 0 0.2 1');"
+                       " const { width } = root.viewBox.baseVal; root.viewBox.baseVal.y = 5;"
+                       " return [width, root.getAttribute('viewBox')]; })()",
+                       "0.2,0.1 5 0.2 1"},
         ExpressionCase{"SameRectangle",
                        "(() => { const { viewBox } = document.documentElement;"
                        " return [viewBox === document.documentElement.viewBox,"

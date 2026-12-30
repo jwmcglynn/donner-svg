@@ -6,7 +6,6 @@
 #include <string>
 #include <string_view>
 
-#include "donner/base/Box.h"
 #include "donner/base/FormatNumber.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/script/DomLengths.h"
@@ -84,16 +83,9 @@ using RectNumbers = std::array<double, 4>;
 
 /// Get the `viewBox` of \p element, or zeros if it is missing or invalid.
 RectNumbers ViewBoxOf(const SVGElement& element) {
-  const std::optional<RcString> text = element.getAttribute("viewBox");
-  if (!text) {
-    return {};
-  }
-  const ParseResult<Box2d> box = svg::parser::ViewBoxParser::Parse(*text);
-  if (!box.hasResult()) {
-    return {};
-  }
-  const Vector2d size = box.result().size();
-  return {box.result().topLeft.x, box.result().topLeft.y, size.x, size.y};
+  const ParseResult<RectNumbers> numbers = svg::parser::ViewBoxParser::ParseNumbers(
+      element.getAttribute("viewBox").value_or(RcString()));
+  return numbers.hasResult() ? numbers.result() : RectNumbers{};
 }
 
 /// Getter of one of the two rectangles of a `viewBox`.

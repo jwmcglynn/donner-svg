@@ -159,11 +159,19 @@ Lengthd ValueOf(const ThisLength& length) {
 }
 
 /// Get what a percentage of \p length refers to.
-Extent ExtentOf(const ThisLength& length) {
+Extent ExtentOf(DomCall& call, const ThisLength& length) {
   if (length.info.attribute != LengthAttribute::TextLength) {
     return length.info.extent;
   }
-  const std::optional<svg::WritingMode> mode = length.element.getComputedStyle().writingMode.get();
+  // INVARIANT: The layout uses the writing mode of the `<text>` for all of its content.
+  std::optional<SVGElement> root = length.element;
+  while (root && root->type() != svg::ElementType::Text) {
+    root = root->parentElement();
+  }
+  // INVARIANT: The style is valid only while this thread has access to the document.
+  const svg::DocumentWriteAccess access = call.document().writeAccess();
+  const std::optional<svg::WritingMode> mode =
+      root.value_or(length.element).getComputedStyle().writingMode.get();
   return svg::isVertical(mode.value_or(svg::WritingMode::HorizontalTb)) ? Extent::Y : Extent::X;
 }
 
@@ -197,7 +205,7 @@ JSValue GetValue(DomCall& call) {
     return JS_EXCEPTION;
   }
   const Expected<double, DomError> value =
-      svg::LengthToUserUnits(length->element, ValueOf(*length), ExtentOf(*length));
+      svg::LengthToUserUnits(length->element, ValueOf(*length), ExtentOf(call, *length));
   return value.has_value() ? JS_NewFloat64(call.context(), value.value())
                            : call.fail(value.error());
 }
@@ -269,7 +277,7 @@ JSValue ConvertToSpecifiedUnits(DomCall& call) {
     return JS_EXCEPTION;
   }
   const Expected<Lengthd, DomError> value =
-      svg::ConvertLengthToUnit(length->element, ValueOf(*length), *unit, ExtentOf(*length));
+      svg::ConvertLengthToUnit(length->element, ValueOf(*length), *unit, ExtentOf(call, *length));
   return value.has_value() ? Write(call, *length, value.value()) : call.fail(value.error());
 }
 
