@@ -2144,6 +2144,127 @@ TEST_F(XMLParserTests, ParseDoctypeMalformed) {
   EXPECT_THAT(XMLParser::Parse(R"(<!DOCTYPE html []]>)"), NoParseError());
 }
 
+/// Matches an optional node that is a DOCTYPE whose text is \p text.
+auto IsDoctype(std::string_view text) {
+  return testing::Optional(
+      AllOf(testing::Property("type", &XMLNode::type, XMLNode::Type::DocType),
+            testing::Property("value", &XMLNode::value, testing::Optional(Eq(text)))));
+}
+
+/// Matches an optional node that is an element with the name \p tagName.
+auto IsElement(std::string_view tagName) {
+  return testing::Optional(AllOf(testing::Property("type", &XMLNode::type, XMLNode::Type::Element),
+                                 testing::Property("tagName", &XMLNode::tagName, Eq(tagName))));
+}
+
+/// @test A bracket or '>' in a quoted external identifier does not change where the DOCTYPE ends.
+TEST_F(XMLParserTests, ParseDoctypeQuotedExternalIdentifier) {
+  const auto expectDoctypeThenRoot = [](std::string_view declaration) {
+    SCOPED_TRACE(declaration);
+    const auto result = XMLParser::Parse("<!DOCTYPE " + std::string(declaration) + "><svg/>");
+    ASSERT_THAT(result, NoParseError());
+
+    const std::optional<XMLNode> doctype = result.result().root().firstChild();
+    ASSERT_THAT(doctype, IsDoctype(declaration));
+    EXPECT_THAT(doctype->nextSibling(), IsElement("svg"));
+    EXPECT_EQ(result.result().declaresDoctypeInternalSubset(), declaration.ends_with("]"));
+  };
+
+  expectDoctypeThenRoot(R"(svg SYSTEM "a[b.dtd")");
+  expectDoctypeThenRoot(R"(svg SYSTEM 'a[b.dtd')");
+  expectDoctypeThenRoot(R"(svg SYSTEM "a]b.dtd")");
+  expectDoctypeThenRoot(R"(svg SYSTEM 'a]b.dtd')");
+  expectDoctypeThenRoot(R"(svg SYSTEM "a[1].dtd")");
+  expectDoctypeThenRoot(R"(svg SYSTEM "a>b.dtd")");
+  expectDoctypeThenRoot(R"(svg SYSTEM 'a>b.dtd')");
+  expectDoctypeThenRoot(R"(svg SYSTEM "it's>[.dtd")");
+  expectDoctypeThenRoot(R"(svg SYSTEM 'a">[.dtd')");
+  expectDoctypeThenRoot(R"(svg PUBLIC "-//A[//EN" "a>b.dtd")");
+  expectDoctypeThenRoot(R"(svg PUBLIC '-//A>//EN' 'a[b.dtd')");
+  expectDoctypeThenRoot(R"(svg SYSTEM "a>[b.dtd" [<!ELEMENT svg ANY>])");
+  expectDoctypeThenRoot(R"(svg SYSTEM 'a>[b.dtd' [<!ELEMENT svg ANY>])");
+}
+
+/// @test A quote that is not closed is an error at that quote, also if the document has more
+/// quotes.
+TEST_F(XMLParserTests, ParseDoctypeUnterminatedExternalIdentifier) {
+  EXPECT_THAT(
+      XMLParser::Parse("<!DOCTYPE svg\n  SYSTEM \"a.dtd><svg/>"),
+      AllOf(ParseErrorIs("Unterminated quoted identifier in DOCTYPE"), ParseErrorPos(2, 9)));
+  EXPECT_THAT(
+      XMLParser::Parse("<!DOCTYPE svg\n  SYSTEM 'a.dtd><svg id=\"a\"/>"),
+      AllOf(ParseErrorIs("Unterminated quoted identifier in DOCTYPE"), ParseErrorPos(2, 9)));
+  EXPECT_THAT(
+      XMLParser::Parse("<!DOCTYPE svg PUBLIC \"a\" \"b.dtd [<!ELEMENT svg ANY>]><svg/>"),
+      AllOf(ParseErrorIs("Unterminated quoted identifier in DOCTYPE"), ParseErrorPos(1, 25)));
+}
+
+/// @test A quote that is not closed is also an error if a later quote in the document closes it.
+/// The DOCTYPE must not take in the elements between the two.
+TEST_F(XMLParserTests, ParseDoctypeUnterminatedExternalIdentifierWithLaterQuote) {
+  const auto isUnexpectedText =
+      ParseErrorIs("Expected '[' or '>' after quoted identifier in DOCTYPE");
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg SYSTEM 'a.dtd><svg>don't</svg>"),
+              AllOf(isUnexpectedText, ParseErrorPos(1, 37)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg SYSTEM \"a.dtd><svg>5\" </svg>"),
+              AllOf(isUnexpectedText, ParseErrorPos(1, 36)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg SYSTEM 'a.dtd><!-- don't --><svg/>"),
+              AllOf(isUnexpectedText, ParseErrorPos(1, 37)));
+}
+
+/// @test Text after a quoted identifier and an apostrophe in the name are errors in a DOCTYPE that
+/// has an end.
+TEST_F(XMLParserTests, ParseDoctypeTextAroundExternalIdentifier) {
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg PUBLIC \"a\" \"b\" junk><svg/>"),
+              AllOf(ParseErrorIs("Expected '[' or '>' after quoted identifier in DOCTYPE"),
+                    ParseErrorPos(1, 29)));
+  EXPECT_THAT(
+      XMLParser::Parse("<!DOCTYPE it's><svg/>"),
+      AllOf(ParseErrorIs("Unterminated quoted identifier in DOCTYPE"), ParseErrorPos(1, 12)));
+}
+
+/// @test Quotes in the internal subset do not have to be paired, since comments and processing
+/// instructions can contain a single apostrophe.
+TEST_F(XMLParserTests, ParseDoctypeInternalSubsetUnpairedQuotes) {
+  for (const std::string_view declaration : {
+           R"(svg [<!-- don't -->])",
+           R"(svg [<!-- 5" wide -->])",
+           R"(svg [<?note don't ?>])",
+           R"(svg [<?note 5" wide ?>])",
+           R"(svg SYSTEM "a.dtd" [<!-- don't --><!ENTITY e "v">])",
+           R"(svg [<!ENTITY e "v"><?note don't ?>])",
+       }) {
+    for (const bool parseCustomEntities : {false, true}) {
+      SCOPED_TRACE(testing::Message() << declaration << " entities=" << parseCustomEntities);
+      XMLParser::Options options;
+      options.parseCustomEntities = parseCustomEntities;
+      const auto result =
+          XMLParser::Parse("<!DOCTYPE " + std::string(declaration) + "><svg/>", options);
+      ASSERT_THAT(result, NoParseError());
+
+      const std::optional<XMLNode> doctype = result.result().root().firstChild();
+      ASSERT_THAT(doctype, IsDoctype(declaration));
+      EXPECT_THAT(doctype->nextSibling(), IsElement("svg"));
+      EXPECT_TRUE(result.result().declaresDoctypeInternalSubset());
+    }
+  }
+}
+
+/// @test The value of an entity in the internal subset can contain ']' and '>'.
+TEST_F(XMLParserTests, ParseDoctypeInternalSubsetQuotedEntityValue) {
+  for (const std::string_view entity : {R"(<!ENTITY e "a]b>c">)", R"(<!ENTITY e 'a]b>c'>)"}) {
+    SCOPED_TRACE(entity);
+    const auto result = XMLParser::Parse(
+        "<!DOCTYPE svg [" + std::string(entity) + "]><svg id=\"&e;\"/>", optionsCustomEntities());
+    ASSERT_THAT(result, NoParseError());
+    const std::optional<XMLNode> doctype = result.result().root().firstChild();
+    ASSERT_THAT(doctype, IsDoctype("svg [" + std::string(entity) + "]"));
+    const std::optional<XMLNode> root = doctype->nextSibling();
+    ASSERT_THAT(root, IsElement("svg"));
+    EXPECT_THAT(root->getAttribute("id"), testing::Optional(Eq("a]b>c")));
+  }
+}
+
 /// @test PUBLIC entity declarations with two quoted strings are parsed correctly.
 TEST_F(XMLParserTests, ParseDoctypePublicEntity) {
   XMLParser::Options options;
