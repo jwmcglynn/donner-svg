@@ -183,26 +183,23 @@ TEST_P(FilterFunctionRegion, MatchesAFilterElementWithALargeRegion) {
 }
 
 /// The GPU renderer runs a filter in tiles of 512 pixels if its picture is larger than that. One
-/// element is outside each edge of the canvas, and one lies across the tiles.
+/// part of the shape is outside each edge of the canvas, and one lies across the tiles.
 TEST(FilterFunctionRegionLarge, BlurFromEverySideMatchesAFilterElement) {
-  const Vector2i kSize(1100, 700);
+  const Vector2i kSize(768, 576);
   constexpr std::string_view kContent =
-      R"svg(<rect x="-20" y="300" width="16" height="40" fill="seagreen" $F/>
-            <rect x="1104" y="400" width="16" height="40" fill="seagreen" $F/>
-            <rect x="300" y="-20" width="40" height="16" fill="seagreen" $F/>
-            <rect x="700" y="704" width="40" height="16" fill="seagreen" $F/>
-            <rect x="400" y="400" width="240" height="200" fill="orange" $F/>)svg";
+      R"svg(<path d="M-20 160h16v40h-16z M200 -20h40v16h-40z M772 480h16v40h-16z
+                     M600 580h40v16h-40z M340 250h220v200h-220z" fill="seagreen" $F/>)svg";
   const std::string definition =
-      R"svg(<filter id="reference" filterUnits="userSpaceOnUse" x="-200" y="-200" width="1500"
-                    height="1100" color-interpolation-filters="sRGB">
+      R"svg(<filter id="reference" filterUnits="userSpaceOnUse" x="-100" y="-100" width="968"
+                    height="776" color-interpolation-filters="sRGB">
               <feGaussianBlur stdDeviation="8"/></filter>)svg";
   const RendererBitmap expected =
       Render(definition + std::string(kContent), "filter=\"url(#reference)\"", {}, kSize);
   const RendererBitmap actual = Render(kContent, "style=\"filter: blur(8px)\"", {}, kSize);
-  EXPECT_THAT(test::PixelAt(expected, 1, 320)[3], testing::Gt(0)) << "left";
-  EXPECT_THAT(test::PixelAt(expected, 1098, 420)[3], testing::Gt(0)) << "right";
-  EXPECT_THAT(test::PixelAt(expected, 320, 1)[3], testing::Gt(0)) << "top";
-  EXPECT_THAT(test::PixelAt(expected, 720, 698)[3], testing::Gt(0)) << "bottom";
+  EXPECT_THAT(test::PixelAt(expected, 1, 180)[3], testing::Gt(0)) << "left";
+  EXPECT_THAT(test::PixelAt(expected, 766, 500)[3], testing::Gt(0)) << "right";
+  EXPECT_THAT(test::PixelAt(expected, 220, 1)[3], testing::Gt(0)) << "top";
+  EXPECT_THAT(test::PixelAt(expected, 620, 574)[3], testing::Gt(0)) << "bottom";
   ExpectBitmapsIdentical(actual, expected, "filter_function_region_large");
 }
 
@@ -230,18 +227,22 @@ RendererBitmap RenderOnLargeCanvas(const std::string& content,
   return RenderDocumentWithActiveBackend(document);
 }
 
-/// A frame has room for 42 unblurred shadows on a canvas of this size. If the content outside the
-/// canvas counted too, 34 of these would use up the frame. The offset is the largest one within the
-/// limit of a filter, and one for which the tiles of the GPU renderer repeat no pixels. Every
-/// shadow is drawn when the frame draws all of them, and also when the last one is drawn alone.
+/// A frame has room for the work of 42 unblurred shadows on a canvas of this size. If the content
+/// outside the canvas counted too, 34 of these would use up the frame. The offset is the largest
+/// one within the limit of a filter, and one for which the tiles of the GPU renderer repeat no
+/// pixels. Every shadow is drawn when the frame draws all of them, and also when the last one is
+/// drawn alone. The next one is past the limit of the frame.
 TEST(FilterFunctionRegionMany, ContentOutsideLeavesRoomForLaterFilters) {
+  if (ActiveRendererBackend() == RendererBackend::TinySkia) {
+    GTEST_SKIP() << "A smaller canvas tests the same limit of the CPU renderer";
+  }
   constexpr int kShadows = 42;
   const auto shadow = [](int index) {
     return "<rect x=\"-256\" y=\"" + std::to_string(index * 16) +
            "\" width=\"16\" height=\"16\" style=\"filter: drop-shadow(256px 0 0 blue)\"/>";
   };
   std::string content;
-  for (int i = 0; i < kShadows; ++i) {
+  for (int i = 0; i <= kShadows; ++i) {
     content += shadow(i);
   }
   const RendererBitmap all = RenderOnLargeCanvas(content);
@@ -250,7 +251,48 @@ TEST(FilterFunctionRegionMany, ContentOutsideLeavesRoomForLaterFilters) {
     EXPECT_THAT(test::PixelAt(all, 8, i * 16 + 8), testing::ElementsAre(0, 0, 255, 255))
         << "shadow " << i;
   }
+  EXPECT_THAT(test::PixelAt(all, 8, kShadows * 16 + 8)[3], testing::Eq(0))
+      << "Premise: the shadows fill the frame";
   EXPECT_THAT(test::PixelAt(alone, 8, kShadows * 16 - 8), testing::ElementsAre(0, 0, 255, 255));
+}
+
+/// Side of a small canvas for the CPU renderer.
+constexpr int kSmallCanvas = 256;
+
+/// A `<filter>` that costs 1047 units of work for each pixel of its region but runs fast, because
+/// morphology counts with its largest radius. A frame may do 512 Mi units.
+std::string CostlyFilter(std::string_view id, int x, int width, int height) {
+  return "<filter id=\"" + std::string(id) + "\" filterUnits=\"userSpaceOnUse\" x=\"" +
+         std::to_string(x) + "\" y=\"0\" width=\"" + std::to_string(width) + "\" height=\"" +
+         std::to_string(height) + "\"><feMorphology operator=\"dilate\" radius=\"1\"/></filter>";
+}
+
+/// Seven costly filters on the whole canvas and one on 185 rows leave 6,971,648 units of the frame.
+/// A shadow on the canvas costs 786,432 units, so there is room for eight. If the 48 columns
+/// outside the canvas counted too, each would cost 933,888 or more, and the eighth would be
+/// missing.
+TEST(FilterFunctionRegionMany, ContentOutsideLeavesRoomForLaterFiltersOnTheCpu) {
+  if (ActiveRendererBackend() != RendererBackend::TinySkia) {
+    GTEST_SKIP() << "The GPU renderer rounds these rasters up to other sizes";
+  }
+  constexpr int kShadows = 8;
+  std::string content = CostlyFilter("full", 0, kSmallCanvas, kSmallCanvas) +
+                        CostlyFilter("part", 0, kSmallCanvas, 185);
+  for (int i = 0; i < 8; ++i) {
+    content += "<rect x=\"200\" width=\"8\" height=\"8\" filter=\"url(#" +
+               std::string(i < 7 ? "full" : "part") + ")\"/>";
+  }
+  for (int i = 0; i <= kShadows; ++i) {
+    content += "<rect x=\"-48\" y=\"" + std::to_string(i * 24) +
+               "\" width=\"16\" height=\"16\" style=\"filter: drop-shadow(48px 0 0 blue)\"/>";
+  }
+  const RendererBitmap bitmap = RenderOnLargeCanvas(content, Vector2i(kSmallCanvas, kSmallCanvas));
+  for (int i = 0; i < kShadows; ++i) {
+    EXPECT_THAT(test::PixelAt(bitmap, 8, i * 24 + 8), testing::ElementsAre(0, 0, 255, 255))
+        << "shadow " << i;
+  }
+  EXPECT_THAT(test::PixelAt(bitmap, 8, kShadows * 24 + 8)[3], testing::Eq(0))
+      << "Premise: the filters fill the frame";
 }
 
 /// A group with \p inside and an element outside the canvas, whose shadow moves by \p offset pixels
@@ -268,15 +310,18 @@ bool HasLimeShadow(const RendererBitmap& bitmap, int x, int y) {
   return pixel[1] > 100 && pixel[3] > 100;
 }
 
-/// A frame of the CPU renderer has room for the work of 42 filters on a canvas of this size: the
-/// group and 41 inside it. In the GPU renderer the memory of the group leaves room for only a few,
-/// so there are five. All of them must be drawn, although the raster of the group is larger than
-/// the canvas.
+/// In the GPU renderer the memory of the group leaves room for a few filters inside it at full
+/// resolution, and later ones run at a lower one. The left edge of each shadow is at an odd column,
+/// so the column before it is empty only at full resolution. The filters at full resolution must be
+/// drawn although the raster of the group is larger than the canvas.
 TEST(FilterFunctionRegionMany, FiltersInAGroupFillTheFrame) {
-  const int kInside = ActiveRendererBackend() == RendererBackend::TinySkia ? 41 : 5;
+  if (ActiveRendererBackend() == RendererBackend::TinySkia) {
+    GTEST_SKIP() << "The CPU renderer has another limit, which has its own test";
+  }
+  constexpr int kInside = 8;
   std::string inside;
   for (int i = 0; i < kInside; ++i) {
-    inside += "<rect x=\"300\" y=\"" + std::to_string(i * 24) +
+    inside += "<rect x=\"301\" y=\"" + std::to_string(i * 24) +
               "\" width=\"64\" height=\"16\" style=\"filter: drop-shadow(200px 0 0 lime)\"/>";
   }
   const RendererBitmap enlarged = RenderOnLargeCanvas(GroupAtTheEdge(120, inside));
@@ -284,6 +329,36 @@ TEST(FilterFunctionRegionMany, FiltersInAGroupFillTheFrame) {
   for (int i = 0; i < kInside; ++i) {
     EXPECT_TRUE(HasLimeShadow(enlarged, 532, i * 24 + 8)) << "shadow " << i;
   }
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_THAT(test::PixelAt(enlarged, 500, i * 24 + 8)[3], testing::Eq(0)) << "shadow " << i;
+  }
+  EXPECT_THAT(test::PixelAt(enlarged, 500, (kInside - 1) * 24 + 8)[3], testing::Gt(0))
+      << "Premise: the filters fill the frame";
+}
+
+/// The work of a frame has room for a group and seven costly filters inside it on the canvas. If
+/// the 40 columns outside the canvas counted too, the seventh would be missing.
+TEST(FilterFunctionRegionMany, FiltersInAGroupFillTheFrameOnTheCpu) {
+  if (ActiveRendererBackend() != RendererBackend::TinySkia) {
+    GTEST_SKIP() << "The GPU renderer has another limit, which has its own test";
+  }
+  constexpr int kInside = 7;
+  std::string content = CostlyFilter("costly", -64, kSmallCanvas + 64, kSmallCanvas) +
+                        R"svg(<g style="filter: drop-shadow(40px 0 0 blue)">
+              <rect x="-40" y="232" width="16" height="16"/>)svg";
+  for (int i = 0; i <= kInside; ++i) {
+    content += "<rect x=\"100\" y=\"" + std::to_string(i * 24) +
+               "\" width=\"16\" height=\"16\" fill=\"lime\" filter=\"url(#costly)\"/>";
+  }
+  const RendererBitmap bitmap =
+      RenderOnLargeCanvas(content + "</g>", Vector2i(kSmallCanvas, kSmallCanvas));
+  EXPECT_THAT(test::PixelAt(bitmap, 8, 240), testing::ElementsAre(0, 0, 255, 255));
+  for (int i = 0; i < kInside; ++i) {
+    EXPECT_THAT(test::PixelAt(bitmap, 108, i * 24 + 8), testing::ElementsAre(0, 255, 0, 255))
+        << "filter " << i;
+  }
+  EXPECT_THAT(test::PixelAt(bitmap, 108, kInside * 24 + 8)[3], testing::Eq(0))
+      << "Premise: the filters fill the frame";
 }
 
 /// One filter may do 256 Mi units of work. 21 shadows on a canvas of this size stay just below
@@ -302,10 +377,11 @@ TEST(FilterFunctionRegionMany, FilterAtItsOwnLimitInAGroupIsDrawn) {
   EXPECT_TRUE(HasLimeShadow(enlarged, 532, 40));
 }
 
-/// A blur with two different deviations in a rotated child cannot run at a lower resolution, and
-/// the GPU renderer cannot split the shadow of a group that swaps the axes into tiles. On the
-/// canvas that group leaves about 60 MiB for the blur, which needs about 50. If the content outside
-/// the canvas counted too, about 41 MiB would be left.
+/// A blur with two different deviations in a rotated child cannot run at a lower resolution, so it
+/// is missing if its memory is refused. The GPU renderer cannot split the shadow of a group that
+/// swaps the axes into tiles. On the canvas that shadow takes 174 of the 256 MiB that the filters
+/// of a frame have, and the blur needs 48. If the content outside the canvas counted too, the
+/// shadow would take 215 MiB.
 TEST(FilterFunctionRegionMany, RotatedBlurInAGroupIsDrawn) {
   const Vector2i kSize(1920, 1080);
   const auto render = [&](int offset) {
