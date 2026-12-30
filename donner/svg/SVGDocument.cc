@@ -2860,26 +2860,12 @@ FontResourcePreflight SVGDocument::preflightFontResourcesForElement(const SVGEle
 
 namespace {
 
-/// The number of ancestors of \p handle up to and including \p ancestor, or `std::nullopt` if
-/// \p handle is not below it.
-std::optional<int> AncestorCount(EntityHandle handle, EntityHandle ancestor) {
-  const Registry& registry = *handle.registry();
-  int count = 0;
-  for (Entity parent = handle.get<donner::components::TreeComponent>().parent();
-       parent != entt::null;
-       parent = registry.get<donner::components::TreeComponent>(parent).parent()) {
-    ++count;
-    if (parent == ancestor.entity()) {
-      return count;
-    }
-  }
-  return std::nullopt;
-}
-
 /// Whether \p element is \p ancestor or inside it.
 bool IsSameOrInside(const SVGElement& element, const SVGElement& ancestor) {
-  return element == ancestor ||
-         AncestorCount(element.unsafeEntityHandle(), ancestor.unsafeEntityHandle());
+  const EntityHandle handle = element.unsafeEntityHandle();
+  return donner::components::StepsUpToAncestor(*handle.registry(), handle.entity(),
+                                               ancestor.unsafeEntityHandle().entity())
+      .has_value();
 }
 
 /// Why \p element cannot become a child of \p parent before \p reference, or null if it can.
@@ -3393,8 +3379,10 @@ void SVGDocument::buildInsertedXMLElements(EntityHandle handle) {
   if (!handle.valid()) {
     return;
   }
-  const std::optional<int> insertedDepth = AncestorCount(handle, rootEntityHandle());
-  if (!insertedDepth) {
+  const int insertedDepth = donner::components::StepsUpToAncestor(
+                                *handle.registry(), handle.entity(), rootEntityHandle().entity())
+                                .value_or(0);
+  if (insertedDepth == 0) {
     return;
   }
   ReconcileSubtreeNamespaceHrefs(handle);
@@ -3404,7 +3392,7 @@ void SVGDocument::buildInsertedXMLElements(EntityHandle handle) {
   }
 
   const std::vector<xml::XMLNode> untypedElements =
-      CollectUntypedElements(handle, *insertedDepth + 1, xmlContext->maximumSourceEditTreeDepth);
+      CollectUntypedElements(handle, insertedDepth + 1, xmlContext->maximumSourceEditTreeDepth);
   if (untypedElements.empty()) {
     return;
   }
