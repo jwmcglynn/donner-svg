@@ -4947,7 +4947,7 @@ TEST(PropertyRegistry, UnderlineOffsetGrammar) {
       Optional(testing::AllOf(
           testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
           testing::Field(&TextUnderlineOffset::value, LengthValueIs(0, Lengthd::Unit::None)))));
-  for (const auto value : {"4", "from-font", "1px 2px", "1ex", "1vw", "bogus"}) {
+  for (const auto value : {"4", "from-font", "1px 2px", "bogus"}) {
     SCOPED_TRACE(value);
     properties.parseStyle("text-underline-offset:" + std::string(value));
     EXPECT_THAT(
@@ -4956,6 +4956,21 @@ TEST(PropertyRegistry, UnderlineOffsetGrammar) {
             testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
             testing::Field(&TextUnderlineOffset::value, LengthValueIs(0, Lengthd::Unit::None)))));
   }
+  for (const auto [value, expectedUnit] :
+       {std::pair{"1ch", Lengthd::Unit::Ch}, std::pair{"1ex", Lengthd::Unit::Ex},
+        std::pair{"1vw", Lengthd::Unit::Vw}}) {
+    SCOPED_TRACE(value);
+    properties.parseStyle("text-underline-offset:" + std::string(value));
+    EXPECT_THAT(properties.textUnderlineOffset.get(),
+                Optional(testing::AllOf(
+                    testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
+                    testing::Field(&TextUnderlineOffset::value, LengthValueIs(1, expectedUnit)))));
+  }
+  properties.parseStyle("text-underline-offset:calc(1ch)");
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length)));
+  EXPECT_TRUE(properties.textUnderlineOffset.get()->value.hasMathExpr());
   properties.parseStyle("text-underline-offset:auto");
   EXPECT_THAT(
       properties.textUnderlineOffset.get(),

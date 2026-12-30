@@ -699,8 +699,7 @@ ParseResult<TextUnderlineOffset> ParseUnderlineOffset(std::span<const css::Compo
   }
   const auto length = parser::ParseLengthPercentage(values.front(), allowUserUnits);
   if (length.hasError() ||
-      (!length.result().hasMathExpr() && !std::isfinite(length.result().value)) ||
-      !IsSupportedDecorationLength(length.result())) {
+      (!length.result().hasMathExpr() && !std::isfinite(length.result().value))) {
     return InvalidUnderlineOffset();
   }
   return TextUnderlineOffset{TextUnderlineOffset::Kind::Length, length.result()};

@@ -467,6 +467,24 @@ TEST(TextUnderlineOffsetAndPosition, InheritedLineHeightUnitUsesDeclaringMetrics
       "underline_offset_inherited_lh", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(TextUnderlineOffsetAndPosition, SupportsViewportAndChUnits) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:10vw'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='50' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_vw_unit", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:1ch'>XX</text>"),
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:calc(1ch)'>XX</text>"),
+      "underline_offset_ch_matches_calc", editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(TextUnderlineOffsetAndPosition, UnderPlacesBandBelowDescenders) {
   // DecorationBackend at font-size 20 has descent -4px, so `under` places the top edge at y=44.
   editor::tests::CompareBitmapToBitmap(
@@ -758,6 +776,17 @@ TEST(TextEmphasis, UnicodeCategoriesAndLigatureUnits) {
   EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(5.0, 0.5));
   EXPECT_THAT(centerX(marks[1]), testing::DoubleNear(15.0, 0.5));
   EXPECT_THAT(centerX(marks[2]), testing::DoubleNear(25.0, 0.5));
+
+  // Emoji modifier sequence (U+1F44D U+1F3FD) shaped as one glyph emits one centered mark.
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 20, .cluster = 0},
+  };
+  EmitTextEmphasisPaths(run, emp, "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(10.0, 0.5));
 }
 
 TEST(TextEmphasis, PaintsBeneathLineThrough) {
