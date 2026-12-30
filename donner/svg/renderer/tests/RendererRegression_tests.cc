@@ -18201,6 +18201,112 @@ TEST_F(RendererRegressionTests, CssMaskLayerFarFromTheOriginIsExactAtHighZoom) {
   }
 }
 
+/// Gradients whose stops or center are too far away or too close together for floats
+/// hide the content. The renderers would draw them at a wrong place, or show only the last color.
+TEST_F(RendererRegressionTests, CssMaskGradientTooFarForFloatsHidesItsContent) {
+  const auto render = [](std::string_view rect, std::string_view image) {
+    return RenderFullSvgDocument64(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect fill="green" )svg" +
+        std::string(rect) + R"svg( style="mask-image: )svg" + std::string(image) +
+        R"svg("/></svg>)svg");
+  };
+  constexpr std::string_view kRect = R"(width="64" height="64")";
+  ExpectVisibleBitmap(render(kRect, "linear-gradient(white, white)"), "uniform mask");
+  for (const std::string_view image : {
+           "linear-gradient(90deg, transparent 1000000000px, white 1000000010px)",
+           "linear-gradient(90deg, transparent 100000000px, white 100000002px)",
+           "linear-gradient(90deg, transparent 10000000px, white 10000000.4px)",
+           "linear-gradient(30deg, transparent 1000000000px, white 1000000010px)",
+           "linear-gradient(90deg, transparent -1000000000px, transparent 10px, white 10px)",
+           "linear-gradient(90deg, transparent 40px, white 40.00001px)",
+           "repeating-linear-gradient(90deg, transparent 1000000000px, transparent 1000000005px, "
+           "white 1000000005px, white 1000000010px)",
+           "repeating-linear-gradient(90deg, transparent 100000000000px, "
+           "transparent 100000000500px, white 100000000500px, white 100000001000px)",
+           "repeating-radial-gradient(circle 100px, transparent 1000000000px, "
+           "transparent 1000000005px, white 1000000005px, white 1000000010px)",
+           "radial-gradient(circle at -400000000px 32px, transparent 400000072px, "
+           "white 400000072px)",
+       }) {
+    SCOPED_TRACE(image);
+    editor::tests::CompareBitmapToBitmap(render(kRect, image), RenderReferenceContract(""),
+                                         "css_mask_too_far_for_floats",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // Floats are exact enough for a gradient over an element that is a million pixels wide, and for
+  // stops that are half a pixel apart in a large element.
+  editor::tests::CompareBitmapToBitmap(
+      render(R"(x="-499968" width="1000000" height="64")",
+             "linear-gradient(90deg, white 50%, transparent 50%)"),
+      RenderReferenceContract(R"svg(<rect width="32" height="64" fill="green"/>)svg"),
+      "css_mask_wide_element", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      render(R"(x="-3968" y="-3968" width="8000" height="8000")",
+             "linear-gradient(90deg, white 3999.75px, transparent 4000.25px)"),
+      RenderReferenceContract(R"svg(<rect width="32" height="64" fill="green"/>)svg"),
+      "css_mask_close_stops", editor::tests::PixelmatchIdentityParams());
+
+  // Stops that are far from a near center leave the picture on the first color.
+  editor::tests::CompareBitmapToBitmap(
+      render(kRect, "radial-gradient(circle, transparent 1000000000px, white 1000000010px)"),
+      RenderReferenceContract(""), "css_mask_far_radial_stops",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+/// A repeating gradient is drawn exactly if its first repetition is far from the picture, or if its
+/// element is large.
+TEST_F(RendererRegressionTests, CssMaskFarRepeatingGradientIsExact) {
+  // The position of a point along a gradient line at 30 degrees, in the 64 by 64 pixel box.
+  const auto alongLine = [](const Vector2d& point) {
+    const Vector2d direction(0.5, -std::sqrt(0.75));
+    const double length = 64.0 * (0.5 + std::sqrt(0.75));
+    return (point - Vector2d(32.0, 32.0)).dot(direction) + length * 0.5;
+  };
+  struct Case {
+    std::string_view label;
+    std::string_view rect;
+    std::string_view image;
+    RendererBitmap expected;
+  };
+  constexpr std::string_view kRect = R"(width="64" height="64")";
+  const Case cases[] = {
+      {"period_16", kRect,
+       "repeating-linear-gradient(90deg, white 16000000px, white 16000008px, "
+       "transparent 16000008px, transparent 16000016px)",
+       RenderGreenPixels([](const Vector2d& point) { return std::fmod(point.x, 16.0) < 8.0; })},
+      {"period_4", kRect,
+       "repeating-linear-gradient(90deg, white 10000000px, white 10000002px, "
+       "transparent 10000002px, transparent 10000004px)",
+       RenderGreenPixels([](const Vector2d& point) { return std::fmod(point.x, 4.0) < 2.0; })},
+      {"angle_period_1000", kRect,
+       "repeating-linear-gradient(30deg, transparent 10000000px, transparent 10000500px, "
+       "white 10000500px, white 10001000px)",
+       RenderReferenceContract("")},
+      {"angle_period_10", kRect,
+       "repeating-linear-gradient(30deg, transparent 100000px, transparent 100005px, "
+       "white 100005px, white 100010px)",
+       RenderGreenPixels([alongLine](const Vector2d& point) {
+         return std::fmod(alongLine(point), 10.0) >= 5.0;
+       })},
+      // The line starts at the bottom of the element, 10000 pixels from the origin of the tile.
+      {"large_element", R"(y="-9936" width="64" height="10000")",
+       "repeating-linear-gradient(0deg, white 0px, white 1px, transparent 1px, transparent 4px)",
+       RenderGreenPixels(
+           [](const Vector2d& point) { return std::fmod(64.0 - point.y, 4.0) < 1.0; })},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    editor::tests::CompareBitmapToBitmap(
+        RenderFullSvgDocument64(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect fill="green" )svg" +
+            std::string(c.rect) + R"svg( style="mask-image: )svg" + std::string(c.image) +
+            R"svg("/></svg>)svg"),
+        c.expected, "css_mask_far_repeating_" + std::string(c.label),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// Paint that fills with \p color and does not stroke.
 PaintParams SolidFillPaint(const css::RGBA& color) {
   PaintParams paint;
