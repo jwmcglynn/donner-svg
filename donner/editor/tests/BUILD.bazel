@@ -1554,6 +1554,7 @@ donner_cc_test(
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer/tests:rgba_test_matchers",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )

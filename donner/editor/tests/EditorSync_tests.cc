@@ -4,6 +4,8 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Transform.h"
@@ -30,6 +32,7 @@
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
+#include "donner/svg/source/SourceView.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
@@ -1878,30 +1881,41 @@ TEST(EditorSyncTest, SelectionRemapsByIdAcrossStructuralSourceEdit) {
   EXPECT_EQ(app.selectedElement()->id(), "c");
 }
 
-/// An edit that is not valid can let the document accept other drafts. If they replace the selected
-/// element, the new one is selected.
-TEST(EditorSyncTest, SelectionFollowsAnAcceptedDraftAlthoughTheEditItselfIsNotValid) {
-  std::string pane =
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="s"><path/></g><rect/></svg>)";
+/// An edit that is not valid can make room for a draft that is. If that draft replaces the selected
+/// element, the selection must not keep the old one.
+TEST(EditorSyncTest, SelectionDropsAnElementThatAnAcceptedDraftReplaced) {
+  // The path keeps the two drafts apart. Drafts that touch each other become one.
+  std::string pane = R"(<svg xmlns="http://www.w3.org/2000/svg"><g/><path/><circle/></svg>)";
+  svg::source::SourceView::Options options;
+  options.maximumSourceSize = pane.size() + 30;
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto opened = svg::source::SourceView::Open(pane, sink, options);
+  ASSERT_THAT(opened, NoParseError());
   EditorApp app;
-  ASSERT_TRUE(app.loadFromString(pane));
-  app.setSelection(GetElementByIdOrDie(app.document().document(), "#s"));
-  std::string previousSourceText = pane;
-  std::optional<std::string> lastWritebackSourceText;
-  const auto type = [&](std::string_view text, std::string_view replacement, bool whileTyping) {
-    pane.replace(pane.find(text), text.size(), replacement);
-    std::ignore = DispatchSourceTextChange(app, pane, &previousSourceText, &lastWritebackSourceText,
-                                           whileTyping);
+  app.document().setDocument(std::move(opened.result()));
+  const svg::SVGElement group = GetElementByIdOrDie(app.document().document(), "g");
+  app.setSelection(group);
+  const auto type = [&](std::string_view text, std::string_view replacement) {
+    std::string previousSourceText = pane;
+    std::optional<std::string> lastWritebackSourceText;
+    const std::vector<SourceEditIntent> intents = {{.offset = pane.find(text),
+                                                    .removedLength = text.size(),
+                                                    .replacement = std::string(replacement)}};
+    pane.replace(intents[0].offset, text.size(), replacement);
+    std::ignore = DispatchSourceEditIntents(app, intents, pane, &previousSourceText,
+                                            &lastWritebackSourceText, /*whileTyping=*/false);
+    ASSERT_THAT(app.document().paneText(), testing::Eq(pane));
   };
-  type("<g id", "<a id", /*whileTyping=*/true);
-  type("</g>", "</a>", /*whileTyping=*/true);
-  type("<rect", "<rect b", /*whileTyping=*/false);
+  const std::string longWord(20, 'b');
+  type("<circle", "<circle " + longWord);
+  type("<g/>", R"(<a k="1234567890"/>)");
+  ASSERT_THAT(app.selectedElement(), testing::Optional(testing::Eq(group)));
 
-  ASSERT_THAT(app.document().paneText(), testing::Eq(pane));
+  type(longWord, "b");
   ASSERT_TRUE(app.document().hasDrafts());
-  const svg::SVGElement link = GetElementByIdOrDie(app.document().document(), "#s");
-  ASSERT_THAT(link.tagName().toString(), testing::Eq("a"));
-  EXPECT_THAT(app.selectedElement(), testing::Optional(testing::Eq(link)));
+  ASSERT_THAT(app.document().document().querySelector("a"), testing::Ne(std::nullopt));
+  ASSERT_THAT(app.document().document().querySelector("g"), testing::Eq(std::nullopt));
+  EXPECT_THAT(app.selectedElements(), testing::Not(testing::Contains(group)));
 }
 
 TEST(EditorSyncTest, SelectionClearsAndDisplayedBoundsClearWhenElementDisappears) {
