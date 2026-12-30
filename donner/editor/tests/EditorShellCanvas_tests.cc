@@ -438,6 +438,31 @@ TEST(EditorShellTest, DragHoldsFontPreviewsFromTheDiskCacheUntilTheRelease) {
   std::filesystem::remove_all(cachePath);
 }
 
+TEST(EditorShellTest, MarqueeHoldsFontPreviewsUntilTheRelease) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  EditorShell shell(
+      window,
+      OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>)"));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  ASSERT_THAT(EditorShellTestAccess::ForegroundPresentationAcknowledged(shell), testing::IsTrue());
+  const std::size_t requestedBefore = EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
+  EditorShellTestAccess::RequestFontPreviews(shell, {"Bebas Neue"});
+
+  const Vector2d point(20.0, 20.0);
+  EditorShellTestAccess::BeginMarquee(shell, point);
+  EditorShellTestAccess::AdvanceFontPreviewGeneration(shell);
+  EXPECT_THAT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell),
+              testing::Eq(requestedBefore))
+      << "a font preview went onto the GPU queue while a selection rectangle was drawn";
+
+  EditorShellTestAccess::EndSelectedShapeDrag(shell, point);
+  ASSERT_THAT(EditorShellTestAccess::SelectToolIsMarqueeing(shell), testing::IsFalse());
+  EditorShellTestAccess::AdvanceFontPreviewGeneration(shell);
+  EXPECT_THAT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell),
+              testing::Gt(requestedBefore));
+}
+
 TEST(EditorShellTest, PrivateUiRenderHelpersCoverPaneToolbarAndPanelStates) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {

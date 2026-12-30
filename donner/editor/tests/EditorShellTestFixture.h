@@ -1360,6 +1360,10 @@ public:
     return shell.selectTool_.isDragging();
   }
 
+  static void BeginMarquee(EditorShell& shell, const Vector2d& documentPoint) {
+    shell.selectTool_.beginMarquee(shell.app_, documentPoint, /*additive=*/false);
+  }
+
   static bool SelectToolIsMarqueeing(const EditorShell& shell) {
     return shell.selectTool_.isMarqueeing();
   }

@@ -2383,7 +2383,7 @@ void EditorShell::requestFontPreviews(const std::vector<std::string>& families) 
 }
 
 bool EditorShell::fontPreviewsHeldByInput() const {
-  return canvasInteractionActive() || textTool_.isSelectingText() ||
+  return canvasInteractionActive() || selectTool_.isMarqueeing() || textTool_.isSelectingText() ||
          fontPreviewTypingPauseEnd_.has_value();
 }
 
