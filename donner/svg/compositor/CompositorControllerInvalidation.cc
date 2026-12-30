@@ -9,7 +9,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -913,21 +912,6 @@ void CompositorController::endOwningTilesDragOf(Entity entity) {
   if (owningTilesDragTarget_ == entity) {
     endMaskedChildDrag();
   }
-}
-
-void CompositorController::remapMaskedChildDrag(const std::unordered_map<Entity, Entity>& remap) {
-  // A masked owner last rebuilt from drag pieces renders from the replaced source; the pieces and
-  // the drag target belong to the old entity space.
-  if (maskedChildDragPieces_.has_value() && maskedChildDragPieces_->composed) {
-    if (const auto it = remap.find(maskedChildDragPieces_->owner); it != remap.end()) {
-      if (CompositorLayer* owner = findLayer(it->second); owner != nullptr) {
-        owner->markDirty();
-      }
-    }
-  }
-  maskedChildDragPieces_.reset();
-  owningTilesDragTarget_ = entt::null;
-  maskedChildDragRefused_ = entt::null;
 }
 
 size_t CompositorController::maskedChildDragPieceBytes() const {

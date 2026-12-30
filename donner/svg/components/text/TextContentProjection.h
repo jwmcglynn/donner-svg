@@ -13,14 +13,14 @@
 namespace donner::svg::components {
 
 /**
- * Replace the direct text of \p text with the text and CDATA children of \p node, split into chunks
- * at its child elements.
+ * Replace the direct text of \p text with the text and CDATA children of \p element, split into
+ * chunks at its child elements.
  *
  * @param text Component to update.
- * @param node XML element whose children are read.
+ * @param element Element whose children are read. It can be one without an XML node.
  * @param contentBytes Total size of the text and CDATA children, reserved up front.
  */
-void ProjectDirectText(TextComponent& text, const xml::XMLNode& node, std::size_t contentBytes);
+void ProjectDirectText(TextComponent& text, EntityHandle element, std::size_t contentBytes);
 
 /**
  * Returns true if \p child separates the direct text around it into two chunks. Elements do,
@@ -29,6 +29,15 @@ void ProjectDirectText(TextComponent& text, const xml::XMLNode& node, std::size_
  * @param child Child of a text content element.
  */
 bool SplitsDirectText(EntityHandle child);
+
+/**
+ * Set the \ref TextPartsOverLimitComponent of \p element if its text has too many parts. This reads
+ * all children, so do it only if the element does not have the component.
+ *
+ * @param element Element with a \ref TextComponent.
+ * @param maximumParts The most parts that the text can have.
+ */
+void CountPartsOverLimit(EntityHandle element, std::size_t maximumParts);
 
 /**
  * Calls \p func for each child of \p element that separates its direct text, in order.
@@ -83,7 +92,7 @@ void PlaceTextBeforeChildren(EntityHandle element);
 /**
  * Set where \p child, which has just been inserted, splits the direct text of its parent. Takes
  * constant time for a child element inserted next to another one or at the end. Does nothing if the
- * parent has no text or \p child does not split it.
+ * parent has no text, has too many parts to use it, or \p child does not split it.
  *
  * Removing a child needs no counterpart: the text on both sides then lies between the same
  * children.

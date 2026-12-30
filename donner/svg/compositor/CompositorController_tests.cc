@@ -28,6 +28,7 @@
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/tests/MockRendererInterface.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
@@ -523,21 +524,27 @@ TEST_F(CompositorControllerTest, PromoteSameEntityWithInteractionGateDisabledSta
 }
 
 TEST_F(CompositorControllerTest, PromoteRootAfterSourceElementBecomesTextUsesCurrentTree) {
-  SVGDocument document = makeDocument(R"svg(
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
   <rect id="first" width="10" height="10"/>
   <ellipse id="last" cx="20" cy="20" rx="5" ry="5"/>
-)svg");
+</svg>)svg",
+      warnings);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+  source::SourceView view = std::move(parsed).result();
+  SVGDocument& document = view.document();
   CompositorController compositor(document, renderer_);
   compositor.renderFrame(RenderViewport{Vector2i(100, 100)});
-  const std::string source(document.source());
+  const std::string source(view.sourceText());
   const std::size_t offset = source.find("  <ellipse");
   ASSERT_THAT(offset, testing::Ne(std::string::npos));
-  const auto edit = document.applySourceEdit(xml::XMLEditIntent{
-      .range =
-          SourceRange{FileOffset::Offset(offset), FileOffset::Offset(source.find("\n", offset))},
-      .replacement = "x",
-      .sourceVersion = document.sourceVersion()});
-  ASSERT_THAT(edit.applied, testing::IsTrue());
+  const source::SourceEditResult edit =
+      view.applyEdit(source::SourceEdit{.start = offset,
+                                        .end = source.find("\n", offset),
+                                        .replacement = "x",
+                                        .expectedVersion = view.sourceVersion()});
+  ASSERT_THAT(edit.accepted, testing::IsTrue());
   ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
   ASSERT_THAT(document.querySelector("#last"), testing::Eq(std::nullopt));
   const Entity root = document.svgElement().unsafeEntityHandle().entity();
@@ -2841,40 +2848,6 @@ TEST_F(CompositorControllerTest, ResetAllLayersAllowsRepromotion) {
   EXPECT_TRUE(compositor.isPromoted(entity));
 }
 
-TEST_F(CompositorControllerTest, BuildStructuralEntityRemapMapsEquivalentTrees) {
-  SVGDocument oldDocument = makeDocument(R"svg(
-    <g id="parent">
-      <rect id="target" x="1" y="2" width="10" height="10" fill="red" />
-      <circle cx="20" cy="20" r="5" />
-    </g>
-  )svg");
-  SVGDocument newDocument = makeDocument(R"svg(
-    <g id="parent">
-      <rect id="target" x="3" y="4" width="20" height="20" fill="blue" />
-      <circle cx="25" cy="25" r="6" />
-    </g>
-  )svg");
-
-  auto oldParent = oldDocument.querySelector("#parent");
-  auto oldTarget = oldDocument.querySelector("#target");
-  auto newParent = newDocument.querySelector("#parent");
-  auto newTarget = newDocument.querySelector("#target");
-  ASSERT_TRUE(oldParent.has_value());
-  ASSERT_TRUE(oldTarget.has_value());
-  ASSERT_TRUE(newParent.has_value());
-  ASSERT_TRUE(newTarget.has_value());
-
-  const auto remap = BuildStructuralEntityRemap(oldDocument, newDocument);
-
-  ASSERT_FALSE(remap.empty());
-  EXPECT_EQ(remap.at(oldDocument.svgElement().unsafeEntityHandle().entity()),
-            newDocument.svgElement().unsafeEntityHandle().entity());
-  EXPECT_EQ(remap.at(oldParent->unsafeEntityHandle().entity()),
-            newParent->unsafeEntityHandle().entity());
-  EXPECT_EQ(remap.at(oldTarget->unsafeEntityHandle().entity()),
-            newTarget->unsafeEntityHandle().entity());
-}
-
 /// A document with \p levels nested `<g>` elements and a `<rect>` in the innermost one.
 SVGDocument CreateNestedGroups(int levels) {
   SVGDocument document;
@@ -2896,7 +2869,6 @@ TEST_F(CompositorControllerTest, StackUseDoesNotGrowWithNestedGroups) {
   const auto measure = [](int levels) {
     return StackBytesUsedBy([levels](MeasuredStack& stack) {
       SVGDocument document = CreateNestedGroups(levels);
-      const SVGDocument sameDocument = CreateNestedGroups(levels);
       NiceMock<MockRendererInterface> renderer;
       CompositorController compositor(document, renderer);
       compositor.renderFrame(RenderViewport{Vector2d(8, 8)});
@@ -2904,109 +2876,10 @@ TEST_F(CompositorControllerTest, StackUseDoesNotGrowWithNestedGroups) {
 
       stack.restart();
       EXPECT_TRUE(compositor.promoteEntity(group));
-      // Each group, the rectangle and the root.
-      EXPECT_THAT(BuildStructuralEntityRemap(document, sameDocument), testing::SizeIs(levels + 2));
     });
   };
   const std::size_t shallowBytes = measure(10);
   EXPECT_THAT(measure(1000), testing::Le(shallowBytes + MeasuredStack::kPageBytes));
-}
-
-TEST_F(CompositorControllerTest, BuildStructuralEntityRemapRejectsStructuralMismatches) {
-  SVGDocument oldDocument = makeDocument(R"svg(
-    <g id="parent">
-      <rect id="target" width="10" height="10" fill="red" />
-    </g>
-  )svg");
-
-  SVGDocument tagMismatch = makeDocument(R"svg(
-    <g id="parent">
-      <circle id="target" cx="5" cy="5" r="5" fill="red" />
-    </g>
-  )svg");
-  SVGDocument idMismatch = makeDocument(R"svg(
-    <g id="parent">
-      <rect id="other" width="10" height="10" fill="red" />
-    </g>
-  )svg");
-  SVGDocument childCountMismatch = makeDocument(R"svg(
-    <g id="parent">
-      <rect id="target" width="10" height="10" fill="red" />
-      <rect id="extra" width="5" height="5" fill="blue" />
-    </g>
-  )svg");
-
-  EXPECT_TRUE(BuildStructuralEntityRemap(oldDocument, tagMismatch).empty());
-  EXPECT_TRUE(BuildStructuralEntityRemap(oldDocument, idMismatch).empty());
-  EXPECT_TRUE(BuildStructuralEntityRemap(oldDocument, childCountMismatch).empty());
-}
-
-TEST_F(CompositorControllerTest, RemapAfterStructuralReplaceFailsWhenActiveHintIsMissing) {
-  SVGDocument document = makeDocument(R"svg(
-    <rect id="target" width="10" height="10" fill="red" />
-  )svg");
-
-  auto target = document.querySelector("#target");
-  ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
-
-  CompositorController compositor(document, renderer_);
-  ASSERT_TRUE(compositor.promoteEntity(entity));
-
-  EXPECT_FALSE(compositor.remapAfterStructuralReplace({}));
-
-  compositor.resetAllLayers();
-}
-
-TEST_F(CompositorControllerTest, RemapAfterStructuralReplaceFailsWhenMandatoryLayerIsMissing) {
-  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
-  SVGDocument document = makeDocument(R"svg(
-    <defs>
-      <filter id="blur"><feGaussianBlur stdDeviation="2" /></filter>
-    </defs>
-    <g id="target" filter="url(#blur)">
-      <rect width="10" height="10" fill="red" />
-    </g>
-  )svg");
-
-  auto target = document.querySelector("#target");
-  ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
-
-  CompositorController compositor(document, renderer_);
-  configureMockForCaching();
-  compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
-  ASSERT_NE(compositor.findLayerForTest(entity), nullptr)
-      << "test setup requires a mandatory filter layer";
-
-  EXPECT_FALSE(compositor.remapAfterStructuralReplace({}));
-
-  compositor.resetAllLayers();
-}
-
-TEST_F(CompositorControllerTest, RemapAfterStructuralReplaceFailsWhenLayerRangeIsPartial) {
-  SVGDocument document = makeDocument(R"svg(
-    <g id="group">
-      <rect id="child" width="10" height="10" fill="red" />
-    </g>
-  )svg");
-
-  ParseWarningSink warningSink;
-  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warningSink);
-
-  auto group = document.querySelector("#group");
-  ASSERT_TRUE(group.has_value());
-  const Entity groupEntity = group->unsafeEntityHandle().entity();
-
-  CompositorController compositor(document, renderer_);
-  ASSERT_TRUE(compositor.promoteEntity(groupEntity));
-  const CompositorLayer* layer = compositor.findLayerForTest(groupEntity);
-  ASSERT_NE(layer, nullptr);
-  ASSERT_NE(layer->lastEntity(), groupEntity) << "test setup needs a widened group paint range";
-
-  EXPECT_FALSE(compositor.remapAfterStructuralReplace({{groupEntity, groupEntity}}));
-
-  compositor.resetAllLayers();
 }
 
 // Tile rasterization pools its offscreen renderer: the first acquisition of a

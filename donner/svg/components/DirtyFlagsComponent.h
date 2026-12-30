@@ -254,8 +254,8 @@ struct RenderTreeState {
     uint64_t contentFrameOnlyPrepares = 0;
     /// Elements visited to find out whether an external symbol keeps its layout in another size.
     uint64_t sizeIndependenceVisits = 0;
-    /// Nodes visited to mark subtrees that XML edits replaced or inserted, and the whole document
-    /// if they removed nodes.
+    /// Nodes visited to mark the subtrees that changes of the tree inserted, removed or replaced,
+    /// and to read the elements that a source edit changed again. Each visit of a node counts.
     uint64_t replacedSubtreeVisits = 0;
     /// Elements visited to measure the bounds of shapes, texts and the elements around them.
     uint64_t boundsVisits = 0;
