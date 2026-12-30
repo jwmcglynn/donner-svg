@@ -177,7 +177,7 @@ TEST(SVGForeignObjectElementTests, ForeignContentOutsideForeignObjectStillWarns)
                                              "namespace")));
 }
 
-TEST(SVGForeignObjectElementTests, WithoutContentOnlyBoundingBoxHitTestingHits) {
+TEST(SVGForeignObjectElementTests, WithoutContentItsRectangleIsHit) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
@@ -190,8 +190,9 @@ TEST(SVGForeignObjectElementTests, WithoutContentOnlyBoundingBoxHitTestingHits) 
   SVGDocument document = std::move(parsed.result());
   auto box = document.querySelector("#box")->cast<SVGForeignObjectElement>();
   DonnerController controller(document);
-  EXPECT_THAT(controller.findIntersecting(Vector2d(15, 15)), Eq(std::nullopt))
-      << "an element that paints nothing is not hit by the default pointer-events";
+  EXPECT_THAT(controller.findIntersecting(Vector2d(15, 15)),
+              Optional(Eq(document.querySelector("#painted")->cast<SVGForeignObjectElement>())))
+      << "an element that paints nothing is hit like a transparent image";
   EXPECT_THAT(controller.findIntersecting(Vector2d(15, 35)), Optional(Eq(box)))
       << "pointer-events: bounding-box hits its rectangle";
   EXPECT_THAT(controller.findIntersecting(Vector2d(35, 35)), Eq(std::nullopt));
@@ -217,7 +218,7 @@ TEST(SVGForeignObjectElementTests, RenderTargetBinding) {
   EXPECT_THAT(element.hasRenderTarget(), Eq(false));
 }
 
-TEST(SVGForeignObjectElementTests, HitTestingUsesRectangleOnceAFrameIsBound) {
+TEST(SVGForeignObjectElementTests, HitTestingUsesRectangleWithAndWithoutAFrame) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
@@ -231,8 +232,7 @@ TEST(SVGForeignObjectElementTests, HitTestingUsesRectangleOnceAFrameIsBound) {
   auto element = document.querySelector("#fo")->cast<SVGForeignObjectElement>();
   auto ignored = document.querySelector("#ignored")->cast<SVGForeignObjectElement>();
   DonnerController controller(document);
-  EXPECT_THAT(controller.findIntersecting(Vector2d(15, 15)), Eq(std::nullopt))
-      << "an element without content is not hit";
+  EXPECT_THAT(controller.findIntersecting(Vector2d(15, 15)), Optional(Eq(element)));
 
   ASSERT_THAT(element.setRenderTarget(WhiteFrame()), Eq(true));
   ASSERT_THAT(ignored.setRenderTarget(WhiteFrame()), Eq(true));
@@ -243,7 +243,32 @@ TEST(SVGForeignObjectElementTests, HitTestingUsesRectangleOnceAFrameIsBound) {
       << "pointer-events: none still opts out";
 
   element.clearRenderTarget();
-  EXPECT_THAT(controller.findIntersecting(Vector2d(15, 15)), Eq(std::nullopt));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(15, 15)), Optional(Eq(element)));
+}
+
+TEST(SVGForeignObjectElementTests, HitTestingUsesTheRotatedRectangleWithoutItsStroke) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+           <g stroke="red" stroke-width="20" pointer-events="all">
+             <foreignObject id="plain" x="50" y="20" width="20" height="20"/>
+             <foreignObject id="rotated" x="-20" y="-20" width="40" height="40"
+                            transform="translate(100 120) rotate(45)"/>
+           </g>
+         </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  DonnerController controller(document);
+  const auto elementAt = [&](double x, double y) {
+    return controller.findIntersecting(Vector2d(x, y));
+  };
+  const auto plain = document.querySelector("#plain")->cast<SVGForeignObjectElement>();
+  const auto rotated = document.querySelector("#rotated")->cast<SVGForeignObjectElement>();
+  EXPECT_THAT(elementAt(51, 30), Optional(Eq(plain)));
+  EXPECT_THAT(elementAt(45, 30), Eq(std::nullopt)) << "a stroke is not painted";
+  EXPECT_THAT(elementAt(100, 95), Optional(Eq(rotated)));
+  EXPECT_THAT(elementAt(78, 98), Eq(std::nullopt)) << "a corner of the box around the rectangle";
 }
 
 }  // namespace

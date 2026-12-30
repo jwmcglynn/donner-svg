@@ -548,6 +548,9 @@ struct Image {
   /// The renderer resolves this to pixel data before filter execution.
   RcString fragmentId;
 
+  /// Whether a limit refused the image of the referenced element, so that no image is prepared.
+  bool contentRefused = false;
+
   /// True when this image was rendered from a same-document element reference. Fragment images
   /// are rendered in the SVG's user-space coordinate system and should be placed at 1:1 in the
   /// filter pixmap without preserveAspectRatio scaling.
