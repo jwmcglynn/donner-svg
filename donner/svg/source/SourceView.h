@@ -178,6 +178,9 @@ public:
   /**
    * Parse \p text into an \ref SVGDocument and attach a \ref SourceView preserving exact bytes,
    * prolog/epilog pieces, comments, processing instructions, and doctype.
+   *
+   * The scripts of the document do not run, whatever \ref parser::SVGParser::Options::runScripts
+   * is, because the document would then not match \p text.
    */
   static ParseResult<SourceView> Open(std::string_view text, ParseWarningSink& warningSink,
                                       const Options& options = {},

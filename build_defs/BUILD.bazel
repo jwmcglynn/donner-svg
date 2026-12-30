@@ -374,17 +374,6 @@ configured_dependency_audit_test(
     target = "//donner/svg/renderer",
 )
 
-# Rendering an SVG needs no JavaScript engine.
-configured_dependency_audit_test(
-    name = "renderer_no_script_dependency_test",
-    forbidden_packages = [
-        "//donner/script",
-        "@quickjs-ng//",
-    ],
-    required = ["//donner/svg:svg"],
-    target = "//donner/svg/renderer",
-)
-
 # The code of features that Donner Tiny leaves out.
 _FILTER_LIBRARIES = [
     "//donner/svg:svg_filter_elements",
@@ -401,10 +390,9 @@ _FILTER_LIBRARIES = [
 configured_dependency_audit_test(
     name = "tiny_dependency_audit_test",
     filters = "false",
-    forbidden = _FILTER_LIBRARIES,
+    forbidden = _FILTER_LIBRARIES + ["//donner/script:document_scripts_impl"],
     forbidden_packages = [
         "//donner/gpu",
-        "//donner/script",
         "//donner/svg/renderer/geode",
         "@freetype//",
         "@harfbuzz//",
@@ -413,10 +401,12 @@ configured_dependency_audit_test(
     ],
     renderer_backend = "tiny_skia",
     required = [
+        "//donner/script:document_scripts_none",
         "//donner/svg:svg_filter_elements_none",
         "//donner/svg/components/animation:animation_filter_values_none",
         "//donner/svg/components/filter:filter_support_none",
     ],
+    scripting = "false",
     target = "//donner/svg/renderer",
     text_configuration = "basic",
 )

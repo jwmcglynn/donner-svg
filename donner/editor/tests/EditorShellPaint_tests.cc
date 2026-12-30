@@ -803,6 +803,89 @@ TEST(EditorShellTest, DrawingToolPressWithNoInsertionTargetFlashesTheLock) {
   }
 }
 
+/// Runs a frame that starts \p deltaSeconds after the last one, with the left button held.
+void RunHeldFrame(gui::EditorWindow& window, EditorShell& shell, const ImVec2& mouse,
+                  double deltaSeconds) {
+  gui::EditorWindowInputOverride input{.deltaSeconds = deltaSeconds,
+                                       .mousePosition = Vector2d(mouse.x, mouse.y)};
+  input.mouseDown[0] = true;
+  ExpectPresentationSlot(window);
+  window.beginFrameWithInput(input);
+  shell.runFrame();
+  window.endFrame();
+}
+
+/// Holds an X-ray press still for \p shortFrames frames of 50 ms, lets one long frame gap follow
+/// and expects that a pointer move after the gap drags the shape.
+void ExpectXrayDragAfterLongFrameGap(int shortFrames) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "X-ray drag after a long frame gap",
+      .initialWidth = 1050,
+      .initialHeight = 740,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  }));
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(
+      window,
+      OptionsWithSource(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="220" viewBox="0 0 300 220">
+    <g><rect id="base" x="30" y="40" width="190" height="150" fill="#455372"/></g></svg>)svg"));
+  for (int i = 0; i < 5; ++i) {
+    RunFrameWithMouse(window, shell, ImVec2(-10, -10), false);
+    ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+  }
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_A, true);
+  RunFrameWithMouse(window, shell, ImVec2(-10, -10), false);
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_A, false);
+  const Vector2d center = shell.viewportForReadback().documentToScreen(Vector2d(125, 115));
+  const ImVec2 press(center.x, center.y);
+  // ImGui delivers a pointer move that follows a key change one frame later, and the hover needs a
+  // document that no render uses. Wait for its result instead of for a number of frames.
+  for (const tests::HangGuard guard;
+       EditorShellTestAccess::XrayCandidateCount(shell) == 0 && guard.active();) {
+    ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+    RunFrameWithMouse(window, shell, press, false);
+  }
+  ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsDirectSelect(shell));
+  ASSERT_EQ(EditorShellTestAccess::XrayCandidateCount(shell), 1u);
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+
+  const auto openPopups = [] { return ImGui::GetCurrentContext()->OpenPopupStack.Size; };
+  constexpr double kFrameSeconds = 1.0 / 60.0;
+  RunHeldFrame(window, shell, press, kFrameSeconds);
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+  for (int i = 0; i < shortFrames; ++i) {
+    RunHeldFrame(window, shell, press, 0.05);
+    ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+  }
+  ASSERT_EQ(openPopups(), 0) << "the press is still too short";
+  ASSERT_TRUE(EditorShellTestAccess::HasPendingClick(shell)) << "the press must wait for a drag";
+  ASSERT_EQ(EditorShellTestAccess::XrayCandidateCount(shell), 1u);
+  // The frame after the gap starts before the pointer moves of that time arrive.
+  RunHeldFrame(window, shell, press, 0.7);
+  EXPECT_EQ(openPopups(), 0) << "one long frame must not count as a held press";
+
+  const ImVec2 moved(press.x + 24.0f, press.y);
+  RunHeldFrame(window, shell, moved, kFrameSeconds);
+  for (const tests::HangGuard guard; openPopups() == 0 &&
+                                     !EditorShellTestAccess::SelectToolIsDragging(shell) &&
+                                     guard.active();) {
+    ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+    RunHeldFrame(window, shell, moved, kFrameSeconds);
+  }
+  EXPECT_EQ(openPopups(), 0);
+  EXPECT_TRUE(EditorShellTestAccess::SelectToolIsDragging(shell));
+}
+
+TEST(EditorShellTest, XrayPressDragsWhenThePointerMovesAfterALongFrameGap) {
+  ExpectXrayDragAfterLongFrameGap(/*shortFrames=*/0);
+}
+
+TEST(EditorShellTest, XrayPressDragsWhenALongFrameGapComesShortlyBeforeTheListOpens) {
+  ExpectXrayDragAfterLongFrameGap(/*shortFrames=*/6);
+}
+
 TEST(EditorShellTest, XrayClickPicksFrontAndHoldCanPickThroughAGroup) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "X-ray Selection",
@@ -841,11 +924,13 @@ TEST(EditorShellTest, XrayClickPicksFrontAndHoldCanPickThroughAGroup) {
   EXPECT_EQ(shell.selectedElementLabelForReadback(), "<circle> #disc");
   const ImVec2 hold = at(178, 117);
   RunFrameWithMouse(window, shell, hold, true);
+  const ImVec2 holdJitter(hold.x + 1.0f, hold.y);
   // INVARIANT: Advance through the press deadline on the test clock without a host timing
   // dependency.
-  ImGui::GetIO().MouseDownDuration[0] = 0.36f;
-  const ImVec2 holdJitter(hold.x + 1.0f, hold.y);
-  RunFrameWithMouse(window, shell, holdJitter, true);
+  for (int frame = 0; frame < 5; ++frame) {
+    ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+    RunHeldFrame(window, shell, holdJitter, 0.1);
+  }
   RunFrameWithMouse(window, shell, holdJitter, false);
   const auto first = CurrentPopupFirstButtonCenter();
   ASSERT_TRUE(first.has_value());

@@ -215,10 +215,21 @@ bool DomEvent::invoke(DocumentState& documentState, const Step& step, bool captu
   init_.relatedTarget = step.relatedTarget;
   currentTarget_ = step.current;
   const Entity entity = EntityOf(step.current);
+  std::optional<RcString> attribute;
   std::vector<std::shared_ptr<const components::EventListener>> listeners;
   {
     const DocumentReadAccess access = documentState.read();
+    if (!capture) {
+      attribute = components::FindEventAttribute(access.registry(), entity, type_);
+    }
     listeners = components::FindEventListeners(access.registry(), entity, type_, capture);
+  }
+
+  if (attribute) {
+    documentState.scriptHost()->runEventAttribute(*this, *attribute);
+    if (immediatePropagationStopped_) {
+      return preventedByCurrent_;
+    }
   }
 
   for (const auto& listener : listeners) {
