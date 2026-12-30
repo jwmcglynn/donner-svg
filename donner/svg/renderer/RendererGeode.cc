@@ -12748,12 +12748,55 @@ struct RunGlyphOccurrence {
 };
 
 #ifdef DONNER_TEXT_ENABLED
-/// Whether a run has no fill, stroke or decoration to paint, leaving only color resources.
+bool IsGeodeRunMaskedOut(std::size_t runIndex, std::span<const bool> mask) {
+  return runIndex < mask.size() && !mask[runIndex];
+}
+
+std::string_view SafeSpanText(const components::ComputedTextComponent::TextSpan& span) {
+  return span.start <= span.end && span.end <= span.text.size()
+             ? std::string_view(span.text.data() + span.start, span.end - span.start)
+             : std::string_view();
+}
+
+bool ShouldSkipGeodeRun(std::size_t runIndex, std::span<const bool> mask, FontHandle font) {
+  return font == FontHandle() || IsGeodeRunMaskedOut(runIndex, mask);
+}
+
+bool SpanHasGeodeEmphasis(const components::ComputedTextComponent& text, std::size_t runIndex) {
+  return runIndex < text.spans.size() && text.spans[runIndex].emphasis.has_value();
+}
+
+void DrawGeodeEmphasis(const TextRun& run, const components::ComputedTextComponent& text,
+                       std::size_t runIndex, float spanFontSizePx, TextEngine& textEngine,
+                       css::RGBA currentColor, std::size_t& decorationWorkRemaining,
+                       TextMaterializationBudget& budget,
+                       const std::function<void(const Path&, css::RGBA)>& emit) {
+  if (!SpanHasGeodeEmphasis(text, runIndex) || run.glyphs.empty()) {
+    return;
+  }
+  const auto& span = text.spans[runIndex];
+  const auto& emphasis = *span.emphasis;
+  const css::RGBA emphasisRgba =
+      css::Color(emphasis.color).resolve(currentColor, NarrowToFloat(span.opacity));
+  if (emphasisRgba.a == 0) {
+    return;
+  }
+  const std::size_t workBefore = decorationWorkRemaining;
+  EmitTextEmphasisPaths(run, emphasis, SafeSpanText(span), spanFontSizePx, textEngine,
+                        decorationWorkRemaining,
+                        [&](const Path& path) { emit(path, emphasisRgba); });
+  budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
+}
+
+/// Whether a run has no fill, stroke, decoration or emphasis to paint, leaving only color
+/// resources.
 /// @param hasFillPaint Whether the run fills with a solid, gradient or pattern.
 /// @param hasStrokePaint Whether the run strokes its glyphs.
 /// @param decoration The run's decoration lines.
-bool RunPaintsOnlyColorGlyphs(bool hasFillPaint, bool hasStrokePaint, TextDecoration decoration) {
-  return !hasFillPaint && !hasStrokePaint && !hasDrawableDecoration(decoration);
+/// @param hasEmphasis Whether the run draws `text-emphasis` marks.
+bool RunPaintsOnlyColorGlyphs(bool hasFillPaint, bool hasStrokePaint, TextDecoration decoration,
+                              bool hasEmphasis) {
+  return !hasFillPaint && !hasStrokePaint && !hasDrawableDecoration(decoration) && !hasEmphasis;
 }
 
 template <typename Fill, typename Stroke>
@@ -12877,7 +12920,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   OpenTypeSvgGlyphTextCache svgGlyphCache(params.svgGlyphSelector);
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
-    if (run.font == FontHandle()) {
+    if (ShouldSkipGeodeRun(runIndex, params.spanDrawMask, run.font)) {
       continue;
     }
 
@@ -13016,7 +13059,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                                         end);
     };
     if (RunPaintsOnlyColorGlyphs(hasFill || usePatternFill || fillIsGradient, hasStrokePaint,
-                                 spanDecoration)) {
+                                 spanDecoration, SpanHasGeodeEmphasis(text, runIndex))) {
       if (!drawColors(0, run.glyphs.size())) {
         return;
       }
@@ -13227,6 +13270,13 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     }
 
     drawDecorations(TextDecoration::LineThrough);
+    DrawGeodeEmphasis(
+        run, text, runIndex, spanFontSizePx, textEngine, currentColor, decorationWorkRemaining,
+        *impl_->textMaterializationBudget, [&](const Path& path, css::RGBA emphasisRgba) {
+          const Impl::TextShape shape = impl_->textShape(textShapes, path);
+          impl_->releaseGradientRamp(shape.gradientSlot);
+          impl_->emitSolidFill(path, emphasisRgba, FillRule::NonZero, shape.encoded, shape.slot);
+        });
   }
   impl_->endTextShapes(textShapes);
 

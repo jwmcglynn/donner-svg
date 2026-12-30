@@ -61,7 +61,10 @@ struct TextDecorationOrigin {
   double strokeWidth = 0.0;                                 ///< Origin's resolved SVG stroke width.
   PaintOrder paintOrder;  ///< Origin's `paint-order`, which orders the decoration's fill/stroke.
   TextDecorationStyle style = TextDecorationStyle::Solid;  ///< Declaring element's line style.
-  TextDecorationThickness thickness;  ///< Explicit dimensions are resolved to pixels.
+  TextDecorationThickness thickness;    ///< Explicit dimensions are resolved to pixels.
+  TextUnderlineOffset underlineOffset;  ///< Explicit underline offsets are resolved to pixels.
+  /// Declaring element's `text-underline-position`.
+  TextUnderlinePosition underlinePosition = TextUnderlinePosition::Auto;
   /// Staged span pattern slot for this origin's fill, or nullopt when it uses the element's own
   /// pattern or has no pattern fill.
   std::optional<std::uint64_t> fillPatternSlot;
@@ -152,6 +155,23 @@ private:
   std::unique_ptr<TextDecorationOrigin[]> origins_;
   std::size_t count_;
   std::size_t bytes_;
+};
+
+/// One resolved CSS `text-shadow` layer ready for rendering.
+struct ResolvedTextShadow {
+  double offsetX = 0.0;       ///< Horizontal offset in local pixels.
+  double offsetY = 0.0;       ///< Vertical offset in local pixels.
+  double blurRadiusPx = 0.0;  ///< Blur radius in local pixels (0 = sharp).
+  css::RGBA color;            ///< Resolved shadow color.
+  bool operator==(const ResolvedTextShadow&) const = default;
+};
+
+/// Resolved CSS emphasis mark configuration for a span.
+struct ResolvedTextEmphasis {
+  TextEmphasisStyle style;        ///< Emphasis mark style (never `None`).
+  css::RGBA color;                ///< Resolved emphasis mark color.
+  TextEmphasisPosition position;  ///< Side on which marks are placed.
+  bool operator==(const ResolvedTextEmphasis&) const = default;
 };
 
 /**
@@ -457,6 +477,10 @@ struct ComputedTextComponent {
     std::shared_ptr<const TextDecorationData> decorations;
     /// Whether \ref decorations lacks some because of a limit.
     bool lostDecorations = false;
+    /// Resolved CSS `text-shadow` list for this span, or null when `none`.
+    std::shared_ptr<const std::vector<ResolvedTextShadow>> textShadows;
+    /// Resolved CSS `text-emphasis` state for this span, or nullopt when `none`.
+    std::optional<ResolvedTextEmphasis> emphasis;
 
     /// Per-span text-anchor value. Used for per-chunk text-anchor adjustment:
     /// each text chunk uses the text-anchor of its first rendered character's element.

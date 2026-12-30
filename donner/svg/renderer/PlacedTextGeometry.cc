@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "donner/base/MathUtils.h"
+#include "donner/base/Utf8.h"
 #include "donner/base/Utils.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/renderer/DecorationWorkBudget.h"
@@ -585,7 +586,46 @@ struct DecorationBand {
   double automatic;
   double underline;
   double offset;
+  WritingMode writingMode = WritingMode::HorizontalTb;
+  double ascent = 0;
+  double descent = 0;
+  TextUnderlineOffset underlineOffset;
+  TextUnderlinePosition underlinePosition = TextUnderlinePosition::Auto;
 };
+
+bool VerticalUnderlineSideLeft(TextUnderlinePosition position, WritingMode mode) {
+  if (hasFlag(position, TextUnderlinePosition::Left)) {
+    return true;
+  }
+  if (hasFlag(position, TextUnderlinePosition::Right)) {
+    return false;
+  }
+  // SPEC: CSS Text Decoration 3 section 2.4 maps vertical `under` to left in `*-rl` and right in
+  // `*-lr`.
+  return mode == WritingMode::VerticalRl || mode == WritingMode::SidewaysRl;
+}
+
+double ResolveUnderlineOffset(const DecorationBand& band, double width) {
+  const double extraOffset = band.underlineOffset.kind == TextUnderlineOffset::Kind::Length &&
+                                     std::isfinite(band.underlineOffset.value.value)
+                                 ? band.underlineOffset.value.value
+                                 : 0.0;
+  if (!isVertical(band.writingMode)) {
+    const double base = hasFlag(band.underlinePosition, TextUnderlinePosition::Under)
+                            ? -band.descent + width / 2.0
+                            : band.offset;
+    return base + extraOffset;
+  }
+  constexpr TextUnderlinePosition kVerticalFlags =
+      TextUnderlinePosition::Left | TextUnderlinePosition::Right | TextUnderlinePosition::Under;
+  if (!hasFlag(band.underlinePosition, kVerticalFlags)) {
+    return band.offset + extraOffset;
+  }
+  const bool sideLeft = VerticalUnderlineSideLeft(band.underlinePosition, band.writingMode);
+  const bool positiveBandSide = band.writingMode == WritingMode::SidewaysLr ? !sideLeft : sideLeft;
+  return positiveBandSide ? -band.descent + width / 2.0 + extraOffset
+                          : -band.ascent - width / 2.0 - extraOffset;
+}
 
 std::pair<double, double> ResolveDecorationBand(const DecorationBand& band,
                                                 const Transform2d& deviceFromSegment) {
@@ -598,7 +638,9 @@ std::pair<double, double> ResolveDecorationBand(const DecorationBand& band,
   }
   const double width =
       ResolveDecorationThickness(band.thickness, band.automatic, band.underline, scale);
-  return {band.offset - width / 2 +
+  const double offset =
+      band.line == TextDecoration::Underline ? ResolveUnderlineOffset(band, width) : band.offset;
+  return {offset - width / 2 +
               MultipleDecorationAdjustment(band.line, band.lines, band.originCount, width),
           width};
 }
@@ -979,9 +1021,19 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
     const double automatic = line == TextDecoration::LineThrough && metrics.strikeWidth > 0
                                  ? metrics.strikeWidth
                                  : metrics.automaticWidth;
-    const DecorationBand band{
-        line,        origin.style, origin.lines,           origin.thickness,
-        originCount, automatic,    metrics.underlineWidth, DecorationOffset(line, metrics)};
+    const DecorationBand band{line,
+                              origin.style,
+                              origin.lines,
+                              origin.thickness,
+                              originCount,
+                              automatic,
+                              metrics.underlineWidth,
+                              DecorationOffset(line, metrics),
+                              run.writingMode,
+                              metrics.ascent,
+                              metrics.descent,
+                              origin.underlineOffset,
+                              origin.underlinePosition};
     if (isVertical(run.writingMode)) {
       if (run.onPath) {
         EmitVerticalPathDecoration(run, band, metrics.central, deviceFromLocal, remainingWork,
@@ -994,6 +1046,279 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
     } else {
       const auto [top, width] = ResolveDecorationBand(band, deviceFromLocal);
       EmitStraightDecoration(run, band, top, width, remainingWork, emit);
+    }
+  }
+}
+
+namespace {
+
+constexpr double kCircleKappa = 0.5522847498307936;
+
+bool ShouldSkipEmphasisCodepoint(char32_t cp) {
+  // SPEC: CSS Text Decoration 3 section 3.1 skips whitespace, control chars, and most punctuation
+  // (keeping `#`, `%`, `&`, `*`, `@`).
+  constexpr std::string_view kKeptAsciiPunct = "#%&*@";
+  if (cp < 0x80 && kKeptAsciiPunct.find(static_cast<char>(cp)) != std::string_view::npos) {
+    return false;
+  }
+  struct CodeRange {
+    char32_t first;
+    char32_t last;
+  };
+  constexpr std::array<CodeRange, 16> kSkippedRanges{{
+      {0x0000, 0x002F},
+      {0x003A, 0x0040},
+      {0x005B, 0x0060},
+      {0x007B, 0x007F},
+      {0x00A0, 0x00A0},
+      {0x1680, 0x1680},
+      {0x2000, 0x200A},
+      {0x2010, 0x2029},
+      {0x202F, 0x202F},
+      {0x205F, 0x205F},
+      {0x3000, 0x3002},
+      {0x3008, 0x301F},
+      {0xFF01, 0xFF0F},
+      {0xFF1A, 0xFF20},
+      {0xFF3B, 0xFF40},
+      {0xFF5B, 0xFF65},
+  }};
+  return std::any_of(kSkippedRanges.begin(), kSkippedRanges.end(),
+                     [cp](const CodeRange& r) { return cp >= r.first && cp <= r.last; });
+}
+
+void AppendCircleContour(PathBuilder& builder, double cx, double cy, double r, bool clockwise) {
+  const double k = r * kCircleKappa;
+  if (clockwise) {
+    builder.moveTo({cx + r, cy})
+        .curveTo({cx + r, cy + k}, {cx + k, cy + r}, {cx, cy + r})
+        .curveTo({cx - k, cy + r}, {cx - r, cy + k}, {cx - r, cy})
+        .curveTo({cx - r, cy - k}, {cx - k, cy - r}, {cx, cy - r})
+        .curveTo({cx + k, cy - r}, {cx + r, cy - k}, {cx + r, cy})
+        .closePath();
+  } else {
+    builder.moveTo({cx + r, cy})
+        .curveTo({cx + r, cy - k}, {cx + k, cy - r}, {cx, cy - r})
+        .curveTo({cx - k, cy - r}, {cx - r, cy - k}, {cx - r, cy})
+        .curveTo({cx - r, cy + k}, {cx - k, cy + r}, {cx, cy + r})
+        .curveTo({cx + k, cy + r}, {cx + r, cy + k}, {cx + r, cy})
+        .closePath();
+  }
+}
+
+void AppendPolygonContour(PathBuilder& builder, std::span<const Vector2d> points, bool reverse) {
+  if (points.empty()) {
+    return;
+  }
+  if (!reverse) {
+    builder.moveTo(points.front());
+    for (std::size_t i = 1; i < points.size(); ++i) {
+      builder.lineTo(points[i]);
+    }
+  } else {
+    builder.moveTo(points.back());
+    for (std::size_t i = points.size() - 1; i > 0; --i) {
+      builder.lineTo(points[i - 1]);
+    }
+  }
+  builder.closePath();
+}
+
+void AppendSesameContour(PathBuilder& builder, double scale, bool reverse) {
+  const std::array<Vector2d, 4> pts = {
+      Vector2d{0.18 * scale, -0.44 * scale},
+      Vector2d{0.34 * scale, -0.10 * scale},
+      Vector2d{-0.18 * scale, 0.44 * scale},
+      Vector2d{-0.34 * scale, 0.10 * scale},
+  };
+  AppendPolygonContour(builder, pts, reverse);
+}
+
+TextEmphasisStyle::Kind ResolveConcreteEmphasisKind(TextEmphasisStyle::Kind kind, bool vertical) {
+  using Kind = TextEmphasisStyle::Kind;
+  if (kind == Kind::FilledAutoShape) {
+    return vertical ? Kind::FilledSesame : Kind::FilledCircle;
+  }
+  if (kind == Kind::OpenAutoShape) {
+    return vertical ? Kind::OpenSesame : Kind::OpenCircle;
+  }
+  return kind;
+}
+
+Path BuildEmphasisStringMark(const RcString& text, double markSize, FontHandle font,
+                             const TextEngine& engine) {
+  if (text.empty() || !font) {
+    return Path();
+  }
+  const auto [codepoint, byteCount] = Utf8::NextCodepoint(text);
+  if (byteCount <= 0 || ShouldSkipEmphasisCodepoint(codepoint)) {
+    return Path();
+  }
+  const std::string_view firstGlyph(text.data(), static_cast<std::size_t>(byteCount));
+  Path outline = engine.firstGlyphOutline(font, static_cast<float>(markSize), firstGlyph);
+  if (outline.empty()) {
+    return Path();
+  }
+  const Vector2d center = outline.bounds().center();
+  return outline.transformed(Transform2d::Translate(-center.x, -center.y));
+}
+
+bool AppendCircleEmphasisMark(PathBuilder& builder, TextEmphasisStyle::Kind kind, double markSize) {
+  using Kind = TextEmphasisStyle::Kind;
+  struct Ring {
+    double radius;
+    bool clockwise;
+  };
+  static constexpr Ring kFilledDot[] = {{0.22, true}};
+  static constexpr Ring kOpenDot[] = {{0.22, true}, {0.13, false}};
+  static constexpr Ring kFilledCircle[] = {{0.36, true}};
+  static constexpr Ring kOpenCircle[] = {{0.36, true}, {0.25, false}};
+  static constexpr Ring kFilledDouble[] = {{0.38, true}, {0.30, false}, {0.20, true}};
+  static constexpr Ring kOpenDouble[] = {{0.38, true}, {0.31, false}, {0.21, true}, {0.14, false}};
+  struct Entry {
+    Kind kind;
+    std::span<const Ring> rings;
+  };
+  static constexpr std::array<Entry, 6> kEntries{{
+      {Kind::FilledDot, kFilledDot},
+      {Kind::OpenDot, kOpenDot},
+      {Kind::FilledCircle, kFilledCircle},
+      {Kind::OpenCircle, kOpenCircle},
+      {Kind::FilledDoubleCircle, kFilledDouble},
+      {Kind::OpenDoubleCircle, kOpenDouble},
+  }};
+  for (const Entry& entry : kEntries) {
+    if (entry.kind == kind) {
+      for (const Ring& ring : entry.rings) {
+        AppendCircleContour(builder, 0, 0, ring.radius * markSize, ring.clockwise);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+void AppendPolygonEmphasisMark(PathBuilder& builder, TextEmphasisStyle::Kind kind,
+                               double markSize) {
+  using Kind = TextEmphasisStyle::Kind;
+  const std::array<Vector2d, 3> outerTriangle = {
+      Vector2d{0.0, -0.36 * markSize},
+      Vector2d{0.36 * markSize, 0.28 * markSize},
+      Vector2d{-0.36 * markSize, 0.28 * markSize},
+  };
+  const std::array<Vector2d, 3> innerTriangle = {
+      Vector2d{0.0, -0.18 * markSize},
+      Vector2d{0.20 * markSize, 0.19 * markSize},
+      Vector2d{-0.20 * markSize, 0.19 * markSize},
+  };
+  if (kind == Kind::FilledTriangle) {
+    AppendPolygonContour(builder, outerTriangle, false);
+  } else if (kind == Kind::OpenTriangle) {
+    AppendPolygonContour(builder, outerTriangle, false);
+    AppendPolygonContour(builder, innerTriangle, true);
+  } else if (kind == Kind::FilledSesame) {
+    AppendSesameContour(builder, markSize, false);
+  } else if (kind == Kind::OpenSesame) {
+    AppendSesameContour(builder, markSize, false);
+    AppendSesameContour(builder, markSize * 0.62, true);
+  }
+}
+
+Path BuildEmphasisMarkPath(const TextEmphasisStyle& style, bool vertical, double markSize,
+                           FontHandle font, const TextEngine& engine) {
+  const TextEmphasisStyle::Kind kind = ResolveConcreteEmphasisKind(style.kind, vertical);
+  if (kind == TextEmphasisStyle::Kind::String) {
+    return BuildEmphasisStringMark(style.text, markSize, font, engine);
+  }
+  if (kind == TextEmphasisStyle::Kind::None) {
+    return Path();
+  }
+  PathBuilder builder;
+  if (!AppendCircleEmphasisMark(builder, kind, markSize)) {
+    AppendPolygonEmphasisMark(builder, kind, markSize);
+  }
+  return builder.build();
+}
+
+bool ShouldEmitEmphasisForGlyph(const TextGlyph& glyph, bool vertical, std::string_view spanText) {
+  const bool visible =
+      vertical ? (glyph.glyphIndex != 0 && glyph.yAdvance != 0.0) : DecorationGlyphVisible(glyph);
+  if (!visible) {
+    return false;
+  }
+  if (!spanText.empty() && glyph.cluster < spanText.size()) {
+    const auto [codepoint, byteCount] = Utf8::NextCodepoint(spanText.substr(glyph.cluster));
+    if (byteCount > 0 && ShouldSkipEmphasisCodepoint(codepoint)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+Vector2d EmphasisMarkCenter(const TextGlyph& glyph, bool vertical, bool over, bool right,
+                            double ascent, double descent, double markSize) {
+  if (!vertical) {
+    return {glyph.xPosition + glyph.xAdvance * 0.5,
+            over ? (glyph.yPosition - ascent - markSize * 0.6)
+                 : (glyph.yPosition - descent + markSize * 0.6)};
+  }
+  const double halfEm = (ascent - descent) * 0.5;
+  const double glyphCenterX = glyph.xPosition - glyph.verticalCrossOffset;
+  return {
+      right ? (glyphCenterX + halfEm + markSize * 0.6) : (glyphCenterX - halfEm - markSize * 0.6),
+      glyph.yPosition + glyph.yAdvance * 0.5};
+}
+
+Transform2d EmphasisMarkTransform(const TextGlyph& glyph, Vector2d center, bool vertical) {
+  Transform2d localFromMark = Transform2d::Translate(center.x, center.y);
+  if (glyph.rotateDegrees != 0.0 && !vertical) {
+    localFromMark = localFromMark * Transform2d::Translate(-glyph.xPosition, -glyph.yPosition) *
+                    Transform2d::Rotate(glyph.rotateDegrees * MathConstants<double>::kDegToRad) *
+                    Transform2d::Translate(glyph.xPosition, glyph.yPosition);
+  }
+  return localFromMark;
+}
+
+bool CanEmitTextEmphasis(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
+                         float fontSize) {
+  return emphasis.style.kind != TextEmphasisStyle::Kind::None && !run.glyphs.empty() && run.font &&
+         fontSize > 0.0f && std::isfinite(fontSize);
+}
+
+}  // namespace
+
+void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
+                           std::string_view spanText, float fontSize, const TextEngine& engine,
+                           std::size_t& remainingWork,
+                           const std::function<void(const Path&)>& emit) {
+  if (!CanEmitTextEmphasis(run, emphasis, fontSize)) {
+    return;
+  }
+  const bool vertical = isVertical(run.writingMode);
+  const double markSize = static_cast<double>(fontSize) * 0.5;
+  const Path mark = BuildEmphasisMarkPath(emphasis.style, vertical, markSize, run.font, engine);
+  if (mark.empty()) {
+    return;
+  }
+  const std::size_t markPoints = std::max<std::size_t>(1, mark.points().size());
+  const double scale = engine.scaleForPixelHeight(run.font, fontSize);
+  const auto vMetrics = engine.fontVMetrics(run.font);
+  const double ascent = static_cast<double>(vMetrics.ascent) * scale;
+  const double descent = static_cast<double>(vMetrics.descent) * scale;
+  const bool over = emphasis.position.horizontal == TextEmphasisPosition::Horizontal::Over;
+  const bool right = emphasis.position.vertical == TextEmphasisPosition::Vertical::Right;
+
+  for (const TextGlyph& glyph : run.glyphs) {
+    if (!ShouldEmitEmphasisForGlyph(glyph, vertical, spanText)) {
+      continue;
+    }
+    if (!ChargeDecorationWork(markPoints, remainingWork)) {
+      return;
+    }
+    const Vector2d center =
+        EmphasisMarkCenter(glyph, vertical, over, right, ascent, descent, markSize);
+    if (ValidDecorationCoordinate(center.x) && ValidDecorationCoordinate(center.y)) {
+      emit(mark.transformed(EmphasisMarkTransform(glyph, center, vertical)));
     }
   }
 }

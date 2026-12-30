@@ -414,5 +414,200 @@ TEST(TextDecorationColor, UnsetKeepsTheSvgFillRule) {
       "decoration_color_unset", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(TextUnderlineOffsetAndPosition, OffsetShiftsUnderlineOutwardAndInward) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:3px'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='44' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_positive", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:-1px'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='40' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_negative", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:10%'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='43' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_percent", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextUnderlineOffsetAndPosition, UnderPlacesBandBelowDescenders) {
+  // DecorationBackend at font-size 20 has descent -4px, so `under` places the top edge at y=44.
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-position:under'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='44' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_position_under", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-position:under;text-underline-offset:2px'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='46' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_position_under_with_offset", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextUnderlineOffsetAndPosition, VerticalLeftAndRightSelectOppositeSides) {
+  // Sideways-rl turns horizontal +y toward -x (left) and -y toward +x (right).
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='50' y='20' font-size='20' fill='red' "
+          "style='writing-mode:sideways-rl;text-decoration:underline;"
+          "text-decoration-thickness:2px;text-underline-position:left'>XX</text>"),
+      RenderDecorationScene("<g transform='matrix(0 1 -1 0 50 20)'>"
+                            "<rect x='0' y='4' width='20' height='2' fill='red'/>"
+                            "<rect x='0' y='-2' width='1' height='2' fill='red'/>"
+                            "<rect x='10' y='-2' width='1' height='2' fill='red'/></g>"),
+      "underline_position_vertical_left", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='50' y='20' font-size='20' fill='red' "
+          "style='writing-mode:sideways-rl;text-decoration:underline;"
+          "text-decoration-thickness:2px;text-underline-position:right'>XX</text>"),
+      RenderDecorationScene("<g transform='matrix(0 1 -1 0 50 20)'>"
+                            "<rect x='0' y='-18' width='20' height='2' fill='red'/>"
+                            "<rect x='0' y='-2' width='1' height='2' fill='red'/>"
+                            "<rect x='10' y='-2' width='1' height='2' fill='red'/></g>"),
+      "underline_position_vertical_right", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, SharpShadowPaintsBehindTextInReverseOrder) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-shadow:5px 6px 0 blue, 5px 6px 0 lime'>XX</text>"),
+      RenderDecorationScene("<rect x='15' y='44' width='1' height='2' fill='lime'/>"
+                            "<rect x='25' y='44' width='1' height='2' fill='lime'/>"
+                            "<rect x='15' y='44' width='1' height='2' fill='blue'/>"
+                            "<rect x='25' y='44' width='1' height='2' fill='blue'/>" +
+                            std::string(kRedGlyphs)),
+      "text_shadow_sharp_reverse_order", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, PerSpanShadowAppliesOnlyToDeclaringSpan) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red'>X"
+                            "<tspan style='text-shadow:4px 5px 0 blue'>X</tspan></text>"),
+      RenderDecorationScene("<rect x='24' y='43' width='1' height='2' fill='blue'/>" +
+                            std::string(kRedGlyphs)),
+      "text_shadow_per_span", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, BlurredShadowMatchesFilterDropShadow) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-shadow:6px 4px 4px blue'>XX</text>"),
+      RenderDecorationScene(
+          "<defs><filter id='s' x='-50%' y='-50%' width='200%' height='200%' "
+          "color-interpolation-filters='sRGB'>"
+          "<feGaussianBlur in='SourceAlpha' stdDeviation='2'/>"
+          "<feOffset dx='6' dy='4' result='a'/>"
+          "<feFlood flood-color='blue'/>"
+          "<feComposite operator='in' in2='a'/>"
+          "<feMerge><feMergeNode/><feMergeNode in='SourceGraphic'/></feMerge>"
+          "</filter></defs>"
+          "<text x='10' y='40' font-size='20' fill='red' filter='url(#s)'>XX</text>"),
+      "text_shadow_blurred_matches_filter", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextEmphasis, GeometrySkipsSpacesAndPunctuationAndResolvesAutoShape) {
+  auto doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& engine = doc.registry().get<TextEngine>();
+  TextRun run;
+  run.font = doc.registry().get<FontManager>().defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0},
+      {.glyphIndex = 3, .xPosition = 10, .yPosition = 40, .xAdvance = 10, .cluster = 1},
+      {.glyphIndex = 3, .xPosition = 20, .yPosition = 40, .xAdvance = 10, .cluster = 2},
+      {.glyphIndex = 3, .xPosition = 30, .yPosition = 40, .xAdvance = 10, .cluster = 3},
+  };
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::FilledAutoShape, {}};
+  emp.color = css::RGBA::RGB(255, 0, 0);
+  EmitTextEmphasisPaths(run, emp, "A ,B", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(2));
+  EXPECT_LT(marks[0].bounds().bottomRight.y, 24.0);
+  EXPECT_LT(marks[1].bounds().bottomRight.y, 24.0);
+  EXPECT_LT(marks[0].bounds().center().x, 10.0);
+  EXPECT_GT(marks[1].bounds().center().x, 30.0);
+
+  marks.clear();
+  emp.style = {TextEmphasisStyle::Kind::OpenCircle, {}};
+  emp.position.horizontal = TextEmphasisPosition::Horizontal::Under;
+  EmitTextEmphasisPaths(run, emp, "A ,B", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(2));
+  EXPECT_GT(marks[0].bounds().topLeft.y, 44.0);
+  const auto closeCount = [](const Path& path) {
+    return std::count_if(
+        path.commands().begin(), path.commands().end(),
+        [](const Path::Command& cmd) { return cmd.type == Path::Verb::ClosePath; });
+  };
+  EXPECT_EQ(closeCount(marks[0]), 2);
+
+  marks.clear();
+  run.writingMode = WritingMode::VerticalRl;
+  run.glyphs = {
+      {.glyphIndex = 3,
+       .xPosition = 50,
+       .yPosition = 20,
+       .xAdvance = 0,
+       .yAdvance = 10,
+       .cluster = 0},
+  };
+  emp.style = {TextEmphasisStyle::Kind::FilledAutoShape, {}};
+  emp.position.vertical = TextEmphasisPosition::Vertical::Right;
+  EmitTextEmphasisPaths(run, emp, "A", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  // Vertical `filled` resolves to sesame (polygon with 4 edges), placed to the right of x=50.
+  EXPECT_EQ(closeCount(marks[0]), 1);
+  EXPECT_GT(marks[0].bounds().center().x, 50.0);
+  EXPECT_THAT(marks[0].commands(), testing::SizeIs(5));
+}
+
+TEST(TextEmphasis, RendersFilledOpenAndCurrentColorMarksExactly) {
+  constexpr std::string_view kOneRedGlyph = "<rect x='10' y='38' width='1' height='2' fill='red'/>";
+  // DecorationBackend at font-size 20: ascent 16, descent -4, markSize 10.
+  // Glyph center x = 15, over center y = 40 - 16 - 6 = 18, under center y = 40 + 4 + 6 = 50.
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' color='lime' "
+                            "style='text-emphasis:filled triangle'>X</text>"),
+      RenderDecorationScene("<polygon points='15,14.4 18.6,20.8 11.4,20.8' fill='lime'/>" +
+                            std::string(kOneRedGlyph)),
+      "emphasis_filled_triangle_currentcolor", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='none' "
+                            "style='text-emphasis:filled triangle blue'>X</text>"),
+      RenderDecorationScene("<polygon points='15,14.4 18.6,20.8 11.4,20.8' fill='blue'/>"),
+      "emphasis_filled_triangle_fill_none", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='10' y='40' font-size='20' fill='red' "
+          "style='text-emphasis:open triangle blue;text-emphasis-position:under'>X</text>"),
+      RenderDecorationScene("<path fill='blue' d='M15,46.4 L18.6,52.8 L11.4,52.8 Z "
+                            "M13,51.9 L17,51.9 L15,48.2 Z'/>" +
+                            std::string(kOneRedGlyph)),
+      "emphasis_open_triangle_under", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-emphasis:filled dot blue'>X</text>"),
+      RenderDecorationScene("<circle cx='15' cy='18' r='2.2' fill='blue'/>" +
+                            std::string(kOneRedGlyph)),
+      "emphasis_filled_dot", editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

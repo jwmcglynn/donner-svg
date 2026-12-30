@@ -4828,6 +4828,165 @@ TEST(PropertyRegistry, DecorationColorLonghandGrammar) {
   EXPECT_THAT(properties.textDecorationColor.get(), testing::Eq(std::nullopt));
 }
 
+TEST(PropertyRegistry, UnderlineOffsetGrammar) {
+  PropertyRegistry properties;
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Auto)));
+  properties.parseStyle("text-underline-offset:3px");
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::AllOf(
+          testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
+          testing::Field(&TextUnderlineOffset::value, LengthValueIs(3, Lengthd::Unit::Px)))));
+  properties.parseStyle("text-underline-offset:-2.5px");
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::AllOf(
+          testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
+          testing::Field(&TextUnderlineOffset::value, LengthValueIs(-2.5, Lengthd::Unit::Px)))));
+  properties.parseStyle("text-underline-offset:25%");
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::AllOf(
+          testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
+          testing::Field(&TextUnderlineOffset::value, LengthValueIs(25, Lengthd::Unit::Percent)))));
+  properties.parseStyle("text-underline-offset:0");
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::AllOf(
+          testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
+          testing::Field(&TextUnderlineOffset::value, LengthValueIs(0, Lengthd::Unit::None)))));
+  for (const auto value : {"4", "from-font", "1px 2px", "1ex", "1vw", "bogus"}) {
+    SCOPED_TRACE(value);
+    properties.parseStyle("text-underline-offset:" + std::string(value));
+    EXPECT_THAT(
+        properties.textUnderlineOffset.get(),
+        Optional(testing::AllOf(
+            testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
+            testing::Field(&TextUnderlineOffset::value, LengthValueIs(0, Lengthd::Unit::None)))));
+  }
+  properties.parseStyle("text-underline-offset:auto");
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Auto)));
+}
+
+TEST(PropertyRegistry, UnderlinePositionGrammar) {
+  PropertyRegistry properties;
+  EXPECT_THAT(properties.textUnderlinePosition.get(), Optional(TextUnderlinePosition::Auto));
+  properties.parseStyle("text-underline-position:under");
+  EXPECT_THAT(properties.textUnderlinePosition.get(), Optional(TextUnderlinePosition::Under));
+  properties.parseStyle("text-underline-position:from-font");
+  EXPECT_THAT(properties.textUnderlinePosition.get(), Optional(TextUnderlinePosition::FromFont));
+  properties.parseStyle("text-underline-position:left under");
+  EXPECT_THAT(properties.textUnderlinePosition.get(),
+              Optional(TextUnderlinePosition::Under | TextUnderlinePosition::Left));
+  properties.parseStyle("text-underline-position:from-font right");
+  EXPECT_THAT(properties.textUnderlinePosition.get(),
+              Optional(TextUnderlinePosition::FromFont | TextUnderlinePosition::Right));
+  for (const auto value : {"auto under", "from-font under", "left right", "under under",
+                           "left left", "1px", "bogus"}) {
+    SCOPED_TRACE(value);
+    properties.parseStyle("text-underline-position:" + std::string(value));
+    EXPECT_THAT(properties.textUnderlinePosition.get(),
+                Optional(TextUnderlinePosition::FromFont | TextUnderlinePosition::Right));
+  }
+}
+
+TEST(PropertyRegistry, TextShadowGrammar) {
+  PropertyRegistry properties;
+  EXPECT_THAT(properties.textShadow.get(), Optional(testing::IsEmpty()));
+  properties.parseStyle("text-shadow:2px -3px 4px red, blue 1px 2px");
+  EXPECT_THAT(properties.textShadow.get(),
+              Optional(testing::ElementsAre(
+                  testing::AllOf(
+                      testing::Field(&TextShadow::offsetX, LengthValueIs(2, Lengthd::Unit::Px)),
+                      testing::Field(&TextShadow::offsetY, LengthValueIs(-3, Lengthd::Unit::Px)),
+                      testing::Field(&TextShadow::blurRadius, LengthValueIs(4, Lengthd::Unit::Px)),
+                      testing::Field(&TextShadow::color, Optional(Color(RGBA(255, 0, 0, 255))))),
+                  testing::AllOf(
+                      testing::Field(&TextShadow::offsetX, LengthValueIs(1, Lengthd::Unit::Px)),
+                      testing::Field(&TextShadow::offsetY, LengthValueIs(2, Lengthd::Unit::Px)),
+                      testing::Field(&TextShadow::blurRadius, LengthValueIs(0, Lengthd::Unit::Px)),
+                      testing::Field(&TextShadow::color, Optional(Color(RGBA(0, 0, 255, 255))))))));
+  const auto valid = properties.textShadow.get();
+  for (const auto value : {"1px", "1px 2px -1px", "1% 2px", "1 2", "red 1px 2px blue",
+                           "1px red 2px", "none, 1px 2px red", "1px 2px, "}) {
+    SCOPED_TRACE(value);
+    properties.parseStyle("text-shadow:" + std::string(value));
+    EXPECT_EQ(properties.textShadow.get(), valid);
+  }
+  properties.parseStyle("text-shadow:none");
+  EXPECT_THAT(properties.textShadow.get(), Optional(testing::IsEmpty()));
+  // More than kMaximumTextShadows entries are rejected.
+  std::string tooMany;
+  for (std::size_t i = 0; i <= kMaximumTextShadows; ++i) {
+    if (i != 0) {
+      tooMany += ",";
+    }
+    tooMany += "1px 2px red";
+  }
+  properties.parseStyle("text-shadow:" + tooMany);
+  EXPECT_THAT(properties.textShadow.get(), Optional(testing::IsEmpty()));
+}
+
+TEST(PropertyRegistry, TextEmphasisLonghandsAndShorthandGrammar) {
+  PropertyRegistry properties;
+  EXPECT_THAT(properties.textEmphasisStyle.get(),
+              Optional(testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::None)));
+  EXPECT_THAT(properties.textEmphasisColor.get(), testing::Eq(std::nullopt));
+  EXPECT_THAT(
+      properties.textEmphasisPosition.get(),
+      Optional(testing::AllOf(
+          testing::Field(&TextEmphasisPosition::horizontal, TextEmphasisPosition::Horizontal::Over),
+          testing::Field(&TextEmphasisPosition::vertical, TextEmphasisPosition::Vertical::Right))));
+
+  properties.parseStyle("text-emphasis-position:left under");
+  EXPECT_THAT(properties.textEmphasisPosition.get(),
+              Optional(testing::AllOf(testing::Field(&TextEmphasisPosition::horizontal,
+                                                     TextEmphasisPosition::Horizontal::Under),
+                                      testing::Field(&TextEmphasisPosition::vertical,
+                                                     TextEmphasisPosition::Vertical::Left))));
+  // Shorthand sets style and color and does not reset position.
+  properties.parseStyle("text-emphasis:open sesame blue");
+  EXPECT_THAT(
+      properties.textEmphasisStyle.get(),
+      Optional(testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::OpenSesame)));
+  EXPECT_THAT(properties.textEmphasisColor.get(), Optional(Color(RGBA(0, 0, 255, 255))));
+  EXPECT_THAT(properties.textEmphasisPosition.get(),
+              Optional(testing::AllOf(testing::Field(&TextEmphasisPosition::horizontal,
+                                                     TextEmphasisPosition::Horizontal::Under),
+                                      testing::Field(&TextEmphasisPosition::vertical,
+                                                     TextEmphasisPosition::Vertical::Left))));
+  properties.parseStyle("text-emphasis-style:\"*\"");
+  EXPECT_THAT(properties.textEmphasisStyle.get(),
+              Optional(testing::AllOf(
+                  testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::String),
+                  testing::Field(&TextEmphasisStyle::text, RcString("*")))));
+  for (const auto value :
+       {"filled open", "dot circle", "none dot", "filled \"*\"", "dot red circle", "red blue"}) {
+    SCOPED_TRACE(value);
+    properties.parseStyle("text-emphasis:" + std::string(value));
+    EXPECT_THAT(
+        properties.textEmphasisStyle.get(),
+        Optional(testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::String)));
+  }
+  for (const auto value : {"left", "right", "over under", "left right", "under under"}) {
+    SCOPED_TRACE(value);
+    properties.parseStyle("text-emphasis-position:" + std::string(value));
+    EXPECT_THAT(properties.textEmphasisPosition.get(),
+                Optional(testing::Field(&TextEmphasisPosition::horizontal,
+                                        TextEmphasisPosition::Horizontal::Under)));
+  }
+  properties.parseStyle("text-emphasis-position:under");
+  EXPECT_THAT(properties.textEmphasisPosition.get(),
+              Optional(testing::AllOf(testing::Field(&TextEmphasisPosition::horizontal,
+                                                     TextEmphasisPosition::Horizontal::Under),
+                                      testing::Field(&TextEmphasisPosition::vertical,
+                                                     TextEmphasisPosition::Vertical::Right))));
+}
+
 TEST(PropertyRegistry, DecorationShorthandSetsAndResetsEveryLonghand) {
   PropertyRegistry properties;
   properties.parseStyle("text-decoration:dashed underline blue 3px");

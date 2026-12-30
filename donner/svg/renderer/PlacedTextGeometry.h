@@ -329,4 +329,17 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
                              std::size_t& remainingWork,
                              const std::function<void(const Path&)>& emit);
 
+/// Emit bounded CSS `text-emphasis` mark paths for one laid-out text run.
+/// @param run Laid-out glyph run.
+/// @param emphasis Resolved emphasis mark style, color, and side.
+/// @param spanText UTF-8 slice for this span, indexed by `glyph.cluster`.
+/// @param fontSize Used run font size in local pixels.
+/// @param engine Font metrics and glyph outline provider (used for string marks).
+/// @param remainingWork Shared per-draw geometry work allowance.
+/// @param emit Paint callback for each generated mark path.
+void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
+                           std::string_view spanText, float fontSize, const TextEngine& engine,
+                           std::size_t& remainingWork,
+                           const std::function<void(const Path&)>& emit);
+
 }  // namespace donner::svg

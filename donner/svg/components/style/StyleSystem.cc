@@ -4313,6 +4313,8 @@ void StyleSystem::finishComputeProperties(const Registry& registry, PendingStyle
   resolveComputedParentFonts(registry, frame.entity, parent, properties, pass.staging);
   const double rootFontSizePx = ComputedRootFontSize(registry, handle.entity(), properties);
   properties.resolveTextDecorationThickness(rootFontSizePx);
+  properties.resolveTextUnderlineOffset(rootFontSizePx);
+  properties.resolveTextShadows(rootFontSizePx);
   properties.resolveInsetClipLengths(rootFontSizePx);
   ResolveAnimatedFontSizeUnits(registry, dataEntity, rootFontSizePx, properties);
   const std::shared_ptr<ComputedStyle> serialRecord = record;
@@ -5834,6 +5836,8 @@ void ResolvePseudoRelativeFontProperties(
                            /*isRootElement=*/false, parentLineHeightPx, rootCtx.rootLineHeightPx,
                            rootCtx.rootVertical, resolvedPtr);
   filtered.resolveTextDecorationThickness(rootCtx.rootFontSizePx);
+  filtered.resolveTextUnderlineOffset(rootCtx.rootFontSizePx);
+  filtered.resolveTextShadows(rootCtx.rootFontSizePx);
   ResolvePseudoFontMetricLengths(registry, entity, base, rootCtx, resolvedPtr, parentFontSizePx,
                                  parentLineHeightPx, filtered, metricsResolver);
   if (!hadFontSize) {
@@ -5933,6 +5937,12 @@ const std::bitset<PropertyRegistry::numProperties()>& AllowedTextPseudoPropertyM
     mark(proto.textDecorationStyle);
     mark(proto.textDecorationColor);
     mark(proto.textDecorationThickness);
+    mark(proto.textUnderlineOffset);
+    mark(proto.textUnderlinePosition);
+    mark(proto.textShadow);
+    mark(proto.textEmphasisStyle);
+    mark(proto.textEmphasisColor);
+    mark(proto.textEmphasisPosition);
     mark(proto.dominantBaseline);
     mark(proto.letterSpacing);
     mark(proto.wordSpacing);

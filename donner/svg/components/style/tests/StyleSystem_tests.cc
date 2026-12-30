@@ -1714,6 +1714,43 @@ TEST_F(StyleSystemTest, DecorationRemUsesComputedRootSizeAndRejectsInvalidSyntax
               LengthIs(testing::DoubleEq(30), Lengthd::Unit::Px));
 }
 
+TEST_F(StyleSystemTest, UnderlineShadowAndEmphasisInheritAndResolveFontUnits) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" font-size="20">
+      <text font-size="10"
+            style="text-underline-offset:0.5em;text-underline-position:under left;text-shadow:1em 0.5rem 2px red;text-emphasis:open dot blue;text-emphasis-position:under left">
+        <tspan id="child" font-size="40">X</tspan>
+      </text>
+    </svg>)svg");
+  const auto child = document.querySelector("#child")->entityHandle();
+  const auto& props = *document.registry().get<ComputedStyleComponent>(child.entity()).properties();
+  EXPECT_THAT(props.textUnderlineOffset.get()->value,
+              LengthIs(testing::DoubleEq(5.0), Lengthd::Unit::Px));
+  EXPECT_THAT(props.textUnderlinePosition.get(),
+              testing::Optional(TextUnderlinePosition::Under | TextUnderlinePosition::Left));
+  EXPECT_THAT(props.textShadow.get(),
+              testing::Optional(testing::ElementsAre(testing::AllOf(
+                  testing::Field(&TextShadow::offsetX,
+                                 LengthIs(testing::DoubleEq(10.0), Lengthd::Unit::Px)),
+                  testing::Field(&TextShadow::offsetY,
+                                 LengthIs(testing::DoubleEq(10.0), Lengthd::Unit::Px)),
+                  testing::Field(&TextShadow::blurRadius,
+                                 LengthIs(testing::DoubleEq(2.0), Lengthd::Unit::Px)),
+                  testing::Field(&TextShadow::color,
+                                 testing::Optional(css::Color(css::RGBA(255, 0, 0, 255))))))));
+  EXPECT_THAT(props.textEmphasisStyle.get(),
+              testing::Optional(
+                  testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::OpenDot)));
+  EXPECT_THAT(props.textEmphasisColor.get(),
+              testing::Optional(css::Color(css::RGBA(0, 0, 255, 255))));
+  EXPECT_THAT(
+      props.textEmphasisPosition.get(),
+      testing::Optional(testing::AllOf(
+          testing::Field(&TextEmphasisPosition::horizontal,
+                         TextEmphasisPosition::Horizontal::Under),
+          testing::Field(&TextEmphasisPosition::vertical, TextEmphasisPosition::Vertical::Left))));
+}
+
 TEST_F(StyleSystemTest, RejectedDecorationValuesPreserveNestedInheritance) {
   for (const auto value : {"1unknown", "calc()", "calc(1px + 2deg)"}) {
     auto document = ParseAndComputeStyles(

@@ -12889,7 +12889,8 @@ private:
                                    const components::TextDecorationOrigin& b) {
     const auto originTuple = [](const components::TextDecorationOrigin& o) {
       return std::tie(o.lines, o.fillOpacity, o.strokeOpacity, o.strokeWidth, o.paintOrder, o.style,
-                      o.thickness, o.fillPatternSlot, o.strokePatternSlot);
+                      o.thickness, o.underlineOffset, o.underlinePosition, o.fillPatternSlot,
+                      o.strokePatternSlot);
     };
     const bool sameFont =
         a.font.has_value() == b.font.has_value() &&
@@ -12912,18 +12913,31 @@ private:
                       sameDecorationOrigin);
   }
 
+  static bool sameTextShadows(
+      const std::shared_ptr<const std::vector<components::ResolvedTextShadow>>& a,
+      const std::shared_ptr<const std::vector<components::ResolvedTextShadow>>& b) {
+    if (a == b) {
+      return true;
+    }
+    if (!a || !b) {
+      return false;
+    }
+    return *a == *b;
+  }
+
   static bool matchesCrossSpanPaintAndSpacing(const TextSpan& span, const TextSpan& nextSpan) {
     const auto paintTuple = [](const TextSpan& s) {
       return std::tie(s.hasComputedPaint, s.fillPatternSlot, s.strokePatternSlot, s.fillOpacity,
                       s.strokeOpacity, s.strokeWidth, s.strokeLinecap, s.strokeLinejoin,
                       s.strokeMiterLimit, s.strokeDashOffset, s.opacity, s.paintOrder,
-                      s.textDecoration, s.letterSpacingPx, s.wordSpacingPx);
+                      s.textDecoration, s.emphasis, s.letterSpacingPx, s.wordSpacingPx);
     };
     const auto dashA = span.strokeDashLengths();
     const auto dashB = nextSpan.strokeDashLengths();
     return sameResolvedPaint(span.resolvedFill, nextSpan.resolvedFill) &&
            sameResolvedPaint(span.resolvedStroke, nextSpan.resolvedStroke) &&
            sameDecorations(span.decorations, nextSpan.decorations) &&
+           sameTextShadows(span.textShadows, nextSpan.textShadows) &&
            paintTuple(span) == paintTuple(nextSpan) &&
            std::equal(dashA.begin(), dashA.end(), dashB.begin(), dashB.end());
   }
@@ -13490,6 +13504,23 @@ Path TextEngine::glyphOutline(FontHandle font, int glyphIndex, float scale,
                               const FontVariationSettings& variations) const {
   return backend_->glyphOutlineWithVariations(font, glyphIndex, scale, allowSyntheticOblique,
                                               variations);
+}
+
+Path TextEngine::firstGlyphOutline(FontHandle font, float pixelHeight,
+                                   std::string_view utf8) const {
+  if (!backend_ || !font || utf8.empty() || !(pixelHeight > 0.0f) || !std::isfinite(pixelHeight)) {
+    return Path();
+  }
+  const auto shaped = backend_->shapeRun(font, pixelHeight, utf8, 0, utf8.size(), false,
+                                         FontVariant::Normal, false);
+  if (shaped.glyphs.empty() || shaped.glyphs.front().glyphIndex == 0) {
+    return Path();
+  }
+  const float scale = backend_->scaleForPixelHeight(font, pixelHeight);
+  if (!(scale > 0.0f) || !std::isfinite(scale)) {
+    return Path();
+  }
+  return backend_->glyphOutline(font, shaped.glyphs.front().glyphIndex, scale);
 }
 
 FontVariationSettings TextEngine::appliedFontVariations(

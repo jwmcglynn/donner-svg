@@ -147,6 +147,10 @@ private:
   void append(const Reference& value) { appendMembers<1>(value); }
   void append(const PaintOrder& value) { appendMembers<1>(value); }
   void append(const TextDecorationThickness& value) { appendMembers<2>(value); }
+  void append(const TextUnderlineOffset& value) { appendMembers<2>(value); }
+  void append(const TextShadow& value) { appendMembers<4>(value); }
+  void append(const TextEmphasisStyle& value) { appendMembers<2>(value); }
+  void append(const TextEmphasisPosition& value) { appendMembers<2>(value); }
   void append(const Cursor& value) { appendMembers<2>(value); }
   void append(const CursorImage& value) { appendMembers<3>(value); }
   void append(const CursorImageSetOption& value) { appendMembers<3>(value); }

@@ -4254,6 +4254,57 @@ std::optional<tiny_skia::Paint> RendererTinySkia::resolveSpanFillPaint(
 
 #endif  // DONNER_TEXT_ENABLED
 
+namespace {
+
+bool IsRunMaskedOut(std::size_t runIndex, std::span<const bool> mask) {
+  return runIndex < mask.size() && !mask[runIndex];
+}
+
+bool ShouldSkipTinyRun(std::size_t runIndex, std::span<const bool> mask, bool isBitmapFont,
+                       float scale) {
+  return IsRunMaskedOut(runIndex, mask) || !CanRenderTextRun(isBitmapFont, scale);
+}
+
+void DrawTinyTextEmphasis(const TextRun& run,
+                          std::span<const components::ComputedTextComponent::TextSpan> spans,
+                          std::size_t runIndex, float spanFontSizePx, TextEngine& textEngine,
+                          const Transform2d& deviceFromLocalTransform, const tiny_skia::Mask* mask,
+                          css::RGBA currentColor,
+                          const std::function<tiny_skia::Paint(const css::RGBA&)>& makeSolidPaint,
+                          const std::function<tiny_skia::Path(const Path&)>& toTinyPath,
+                          tiny_skia::PixmapMut& pixmapView, std::size_t& decorationWorkRemaining,
+                          TextMaterializationBudget& budget) {
+  if (runIndex >= spans.size()) {
+    return;
+  }
+  const auto& span = spans[runIndex];
+  if (!span.emphasis.has_value() || run.glyphs.empty() || !run.font) {
+    return;
+  }
+  const auto& emphasis = *span.emphasis;
+  const css::RGBA emphasisRgba =
+      css::Color(emphasis.color).resolve(currentColor, NarrowToFloat(span.opacity));
+  if (emphasisRgba.a == 0) {
+    return;
+  }
+  const tiny_skia::Paint emphasisPaint = makeSolidPaint(emphasisRgba);
+  const std::string_view spanText =
+      span.start <= span.end && span.end <= span.text.size()
+          ? std::string_view(span.text.data() + span.start, span.end - span.start)
+          : std::string_view();
+  const std::size_t workBefore = decorationWorkRemaining;
+  EmitTextEmphasisPaths(run, emphasis, spanText, spanFontSizePx, textEngine,
+                        decorationWorkRemaining, [&](const Path& path) {
+                          tiny_skia::Painter::fillPath(pixmapView, toTinyPath(path), emphasisPaint,
+                                                       tiny_skia::FillRule::Winding,
+                                                       toTinyTransform(deviceFromLocalTransform),
+                                                       mask);
+                        });
+  budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
+}
+
+}  // namespace
+
 void RendererTinySkia::drawText(Registry& registry, const components::ComputedTextComponent& text,
                                 const TextParams& params) {
 #ifdef DONNER_TEXT_ENABLED
@@ -4320,7 +4371,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     }
 
     const bool isBitmapFont = run.font && textEngine.isBitmapOnly(run.font);
-    if (!CanRenderTextRun(isBitmapFont, scale)) {
+    if (ShouldSkipTinyRun(runIndex, params.spanDrawMask, isBitmapFont, scale)) {
       continue;
     }
 
@@ -4549,6 +4600,11 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     }
 
     drawDecorations(TextDecoration::LineThrough);
+
+    DrawTinyTextEmphasis(
+        run, text.spans, runIndex, spanFontSizePx, textEngine, deviceFromLocalTransform_, mask,
+        paint_.currentColor, makeSolidPaint, [](const Path& p) { return toTinyPath(p); },
+        pixmapView, decorationWorkRemaining, *textMaterializationBudget_);
   }
 
   // INVARIANT: A staged pattern belongs to one draw. One that stays would paint the next shape.

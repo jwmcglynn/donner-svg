@@ -1476,6 +1476,9 @@ struct TextParams {
   /// The element's `color-rendering`. A renderer may convert colors accurately for every value, as
   /// the renderers in this library do.
   ColorRendering colorRendering = ColorRendering::Auto;
+  /// When non-empty, only runs whose index satisfies `spanDrawMask[runIndex]` are painted.
+  /// Layout still uses every run so glyph positions stay unchanged. Borrowed synchronously.
+  std::span<const bool> spanDrawMask;
 };
 
 /**
