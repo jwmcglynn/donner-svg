@@ -35,6 +35,7 @@ donner_cc_library(
         "SourceView.h",
     ],
     copts = _SOURCE_FASTBUILD_COPTS,
+    pch_profile = "o1",
     visibility = ["//visibility:public"],
     deps = [
         "//donner/base",
