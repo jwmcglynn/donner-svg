@@ -4145,6 +4145,33 @@ TEST_F(CompositorControllerTest, SnapshotCompositeTilesPropagatesDeferredLayerOp
   EXPECT_TRUE(sawOpaqueSegment);
 }
 
+TEST_F(CompositorControllerTest, RetainedCssGradientMaskedGroupChildTransformEditDoesNotCrash) {
+  SVGDocument document = makeDocument(R"svg(
+    <g id="masked" style="mask-image: linear-gradient(white, transparent)">
+      <rect id="child" x="10" y="10" width="20" height="20" fill="red" />
+    </g>
+  )svg");
+
+  configureMockForCaching();
+  CompositorConfig config;
+  config.mandatoryHintScope = MandatoryHintScope::All;
+  CompositorController compositor(document, renderer_, config);
+  compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+
+  auto masked = document.querySelector("#masked");
+  auto child = document.querySelector("#child");
+  ASSERT_TRUE(masked.has_value());
+  ASSERT_TRUE(child.has_value());
+  ASSERT_NE(compositor.findLayerForTest(masked->unsafeEntityHandle().entity()), nullptr);
+
+  child->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(5.0, 5.0));
+  compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+
+  const auto* layer = compositor.findLayerForTest(masked->unsafeEntityHandle().entity());
+  ASSERT_NE(layer, nullptr);
+  EXPECT_TRUE(layer->hasValidBitmap());
+}
+
 /// Each frame of a drag computes the transform of the moved element. It does not restyle the
 /// document, so nothing resets the document's budget for pseudo-element styles between the frames.
 TEST_F(CompositorControllerTest, DragTransformsLeaveDocumentStyleBudgetUnchanged) {

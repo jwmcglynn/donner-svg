@@ -42,6 +42,7 @@ constexpr std::array kDonnerItems = {
 constexpr std::array kFileItems = {
     Item("New", "Cmd+N", MenuBarCommand::NewFile),
     Item("Open...", "Cmd+O", MenuBarCommand::OpenFile),
+    Item("Import...", "", MenuBarCommand::ImportFile),
     Item("Open Sample...", "", MenuBarCommand::OpenSamples),
     Item("Save", "Cmd+S", MenuBarCommand::SaveFile),
     Item("Save As...", "Cmd+Shift+S", MenuBarCommand::SaveFileAs),

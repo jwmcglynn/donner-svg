@@ -209,6 +209,15 @@ void ScriptTimers::advance(JSContext* context, DomObjects& objects, ScriptTime t
   }
 }
 
+std::optional<ScriptTime> ScriptTimers::nextTime() const {
+  std::optional<ScriptTime> result;
+  for (const Timer& timer : timers_) {
+    const ScriptTime time = timer.kind == TimerKind::AnimationFrame ? now_ : timer.due;
+    result = std::min(result.value_or(time), time);
+  }
+  return result;
+}
+
 void AddTimerFunctions(ClassBuilder& builder) {
   JSContext* const context = builder.context();
   const JSValue global = JS_GetGlobalObject(context);

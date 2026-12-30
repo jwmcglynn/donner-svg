@@ -188,6 +188,14 @@ std::optional<xml::XMLQualifiedName> DomCall::findAttribute(const svg::SVGElemen
   return std::nullopt;
 }
 
+xml::XMLQualifiedName DomCall::hrefAttribute(const svg::SVGElement& element) const {
+  const xml::XMLQualifiedName href("href");
+  if (element.hasAttribute(href)) {
+    return href;
+  }
+  return findAttribute(element, "http://www.w3.org/1999/xlink", "href").value_or(href);
+}
+
 JSValue DomCall::writeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name,
                                 std::string_view value) {
   if (!countWritten(name.namespacePrefix.size() + name.name.size() + value.size(),

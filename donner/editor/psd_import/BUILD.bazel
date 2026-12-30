@@ -7,6 +7,7 @@ donner_cc_library(
     srcs = [
         "PsdCompression.cc",
         "PsdDescriptor.cc",
+        "PsdEffects.cc",
         "PsdParser.cc",
         "PsdPath.cc",
         "PsdReader.cc",
@@ -15,6 +16,7 @@ donner_cc_library(
     hdrs = [
         "PsdCompression.h",
         "PsdDescriptor.h",
+        "PsdEffects.h",
         "PsdImporter.h",
         "PsdParser.h",
         "PsdPath.h",
