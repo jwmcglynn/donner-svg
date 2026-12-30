@@ -54,6 +54,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowBranch.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
@@ -4375,6 +4376,10 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
     if (textFrameCache_->lostText) {
       recordLostContent();
     }
+  } else if (const auto* trees =
+                 instance.styleHandle(registry).try_get<components::ComputedShadowTreeComponent>();
+             trees && trees->isRefused(components::ShadowBranchType::Main)) {
+    recordLostContent();
   } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
@@ -6251,6 +6256,9 @@ int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
                          instance.worldFromEntityTransform, mc->maskContentUnits);
     }
     PushMaskWithColorSpace(renderer_, maskBounds, maskType, colorInterpolation);
+    if (m->contentRefused) {
+      recordLostContent();
+    }
 
     const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
     surfaceFromCanvasTransform_ = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
@@ -6443,6 +6451,9 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
                                    const components::PaintResolvedReference& refIn, bool forStroke,
                                    std::optional<std::uint64_t> spanSlot) {
   if (!refIn.subtreeInfo) {
+    if (refIn.contentRefused) {
+      recordLostContent();
+    }
     return;
   }
 
@@ -6707,7 +6718,7 @@ std::optional<RendererDriver::ShownTextPatterns> RendererDriver::renderPaintPatt
       shownTextPatterns(registry, instance, drawsElement, shouldCancel);
   for (const bool forStroke : {false, true}) {
     const auto* ref = PatternReference(forStroke ? instance.resolvedStroke : instance.resolvedFill);
-    if (ref == nullptr || !ref->subtreeInfo) {
+    if (ref == nullptr || (!ref->subtreeInfo && !ref->contentRefused)) {
       continue;
     }
     if (shownByText ? shownByText->shown[static_cast<std::size_t>(forStroke)]
@@ -7083,6 +7094,8 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
     traverseRange(view, registry, marker.subtreeInfo->firstRenderedEntity,
                   marker.subtreeInfo->lastRenderedEntity);
     view.restore(savedPosition);
+  } else if (marker.contentRefused) {
+    recordLostContent();
   }
 
   if (needsClip) {

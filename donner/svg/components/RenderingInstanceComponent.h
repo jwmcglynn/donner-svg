@@ -84,6 +84,8 @@ struct PaintResolvedReference {
   /// Set when this paint was inherited through `context-fill` / `context-stroke`; carries how to
   /// evaluate the paint in the context element's space. See \ref PaintContextRemap.
   std::optional<PaintContextRemap> contextRemap;
+  /// Whether a limit refused the copy of the content, so that \ref subtreeInfo is missing.
+  bool contentRefused = false;
 };
 
 /**
@@ -112,6 +114,8 @@ struct ResolvedMask {
   std::optional<SubtreeInfo> subtreeInfo;
   /// The mask content units to use for this mask.
   MaskContentUnits contentUnits;
+  /// Whether a limit refused the copy of the content, so that \ref subtreeInfo is missing.
+  bool contentRefused = false;
 
   /// Returns true if the reference is valid, or false if this the \ref xml_mask did not
   /// properly resolve.
@@ -119,7 +123,7 @@ struct ResolvedMask {
 
   /// Deep copy.
   ResolvedMask deepCopy() const {
-    ResolvedMask copy{reference, subtreeInfo, contentUnits};
+    ResolvedMask copy{reference, subtreeInfo, contentUnits, contentRefused};
     return copy;
   }
 };
@@ -142,6 +146,8 @@ struct ResolvedMarker {
   MarkerUnits markerUnits;
   /// Present only when this reference uses contextual animation.
   std::optional<ResolvedMarkerLengths> animatedLengths = std::nullopt;
+  /// Whether a limit refused the copy of the content, so that \ref subtreeInfo is missing.
+  bool contentRefused = false;
 
   /// Returns true if the reference is valid, or false if this the \ref xml_mask did not
   /// properly resolve.

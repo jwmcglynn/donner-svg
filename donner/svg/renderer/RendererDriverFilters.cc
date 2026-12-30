@@ -1439,6 +1439,12 @@ void RendererDriver::pushFilterStages(Entity entity, std::uint32_t elementLayers
   for (auto it = prepared->second.rbegin(); it != prepared->second.rend(); ++it) {
     it->backdropLayerSkip = backdropLayerSkip++;
     renderer_.pushFilterLayer(*it, it->filterRegion);
+    if (std::ranges::any_of(it->nodes, [](const components::FilterNode& node) {
+          const auto* image = std::get_if<components::filter_primitive::Image>(&node.primitive);
+          return image && image->contentRefused;
+        })) {
+      renderer_.recordLostContent();
+    }
   }
   pushedFilterLayers_ += prepared->second.size();
 }
@@ -2249,6 +2255,7 @@ void RendererDriver::renderFeImageFragmentNode(
                             AffordableFeImageBytes(filterGraph, *filters_->budget)});
   const std::optional<std::uint64_t> imageBytes = reservePreparedFilterImage(window.rasterSize);
   if (!imageBytes.has_value()) {
+    imageNode.contentRefused = true;
     imageNode.fragmentId = RcString();
     return;
   }
@@ -2298,17 +2305,25 @@ void RendererDriver::renderFeImageFragmentNode(
 
   auto offscreen = renderer_.createOffscreenInstance();
   if (!offscreen) {
+    imageNode.contentRefused = true;
     return;
   }
 
   const auto entityId = entt::to_integral(targetEntity);
   VectorInsertUnique(*filters_->fragmentGuard, entityId);
 
-  const auto sliceRange = ResolveFeImageSliceRange(
-      registry, hostEntity, targetEntity, verbose_, [this](Registry& reg, Entity target) {
-        return reservePreparedFilterShadowTree(reg, target);
-      });
+  const auto sliceRange =
+      ResolveFeImageSliceRange(registry, hostEntity, targetEntity, verbose_,
+                               [this, &imageNode](Registry& reg, Entity target) {
+                                 const bool admitted = reservePreparedFilterShadowTree(reg, target);
+                                 imageNode.contentRefused = !admitted;
+                                 return admitted;
+                               });
   if (!sliceRange.has_value()) {
+    const auto* trees = registry.try_get<components::ComputedShadowTreeComponent>(hostEntity);
+    imageNode.contentRefused =
+        imageNode.contentRefused ||
+        (trees && trees->isRefused(components::ShadowBranchType::OffscreenFeImage));
     VectorEraseValue(*filters_->fragmentGuard, entityId);
     imageNode.fragmentId = RcString();
     return;

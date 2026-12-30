@@ -496,7 +496,10 @@ std::optional<size_t> ShadowTreeSystem::populateInstance(EntityHandle entity,
   auto& resourceBudget = registry.ctx().contains<ShadowTreeResourceBudget>()
                              ? registry.ctx().get<ShadowTreeResourceBudget>()
                              : registry.ctx().emplace<ShadowTreeResourceBudget>();
-  if (!AdmitShadowExpansion(registry, lightTarget, shadowHostParents, resourceBudget)) {
+  const bool admitted =
+      AdmitShadowExpansion(registry, lightTarget, shadowHostParents, resourceBudget);
+  shadow.setRefused(branchType, !admitted);
+  if (!admitted) {
     ParseDiagnostic err;
     err.reason = "Shadow tree resource budget exceeded for '" + std::string(href) + "'";
     warningSink.add(std::move(err));
