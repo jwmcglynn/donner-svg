@@ -21617,6 +21617,117 @@ TEST_F(RendererRegressionTests, MaskLayersShowTheSameThroughASnapshotIfTheDriver
   }
 }
 
+/// What a filter loses is no loss for a mask if the clip or the opacity of the filtered element
+/// itself hides it. A clip that shows a part of the element, or an opacity above 0, changes
+/// nothing: the masked element is hidden.
+TEST_F(RendererRegressionTests, MaskCountsTheLossOfAFilterUnderTheClipOfItsElement) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  constexpr std::string_view kAll = R"svg(<rect width="64" height="64" fill="#008000"/>)svg";
+  constexpr std::string_view kRightHalf =
+      R"svg(<rect x="32" width="32" height="64" fill="#008000"/>)svg";
+  struct Case {
+    std::string_view label;
+    std::string_view content;   ///< Content of the mask, in which `{filter}` stands for the filter.
+    std::string_view expected;  ///< Content of a document that looks the same.
+  };
+  constexpr Case kCases[] = {
+      {"empty_clip",
+       R"svg(<rect width="64" height="64" filter="{filter}" clip-path="url(#empty)"/>)svg", kAll},
+      {"empty_clip_of_a_group",
+       R"svg(<g filter="{filter}" clip-path="url(#empty)"><rect width="64" height="64"/></g>)svg",
+       kAll},
+      {"empty_clip_and_opacity",
+       R"svg(<rect width="64" height="64" filter="{filter}" clip-path="url(#empty)"
+                   opacity="0.5"/>)svg",
+       kAll},
+      {"clips_that_do_not_overlap",
+       R"svg(<g clip-path="url(#left)"><rect width="64" height="64" filter="{filter}"
+                clip-path="url(#right)"/></g>)svg",
+       kAll},
+      {"opacity_0", R"svg(<rect width="64" height="64" filter="{filter}" opacity="0"/>)svg", kAll},
+      {"shape_after_an_empty_clip",
+       R"svg(<rect width="64" height="64" filter="{filter}" clip-path="url(#empty)"/>
+             <rect width="32" height="64"/>)svg",
+       kRightHalf},
+      {"no_clip", R"svg(<rect width="64" height="64" filter="{filter}"/>)svg", ""},
+      {"group", R"svg(<g filter="{filter}"><rect width="64" height="64"/></g>)svg", ""},
+      {"clip_that_shows_a_part",
+       R"svg(<rect width="64" height="64" filter="{filter}" clip-path="url(#left)"/>)svg", ""},
+      {"opacity", R"svg(<rect width="64" height="64" filter="{filter}" opacity="0.5"/>)svg", ""},
+      {"clip_that_shows_a_part_and_opacity",
+       R"svg(<rect width="64" height="64" filter="{filter}" clip-path="url(#left)"
+                   opacity="0.5"/>)svg",
+       ""},
+      {"loss_before_an_empty_clip",
+       R"svg(<rect width="64" height="64" filter="{filter}"/>
+             <rect width="64" height="64" filter="{filter}" clip-path="url(#empty)"/>)svg",
+       ""},
+      {"loss_after_an_empty_clip",
+       R"svg(<rect width="64" height="64" filter="{filter}" clip-path="url(#empty)"/>
+             <rect width="64" height="64" filter="{filter}"/>)svg",
+       ""},
+  };
+  const std::string definitions = "<defs>" + FiltersThatLoseContent(GradientsOverTheLayerLimit()) +
+                                  std::string(kEmptyClips) + "</defs>";
+  for (const Case& c : kCases) {
+    const RendererBitmap expected = ImageOf(c.expected);
+    // The first filter cannot be prepared, so its element is not drawn. The second one can be, but
+    // its image has lost content.
+    for (const std::string_view filter : {"url(#merge)", "url(#refused-image)"}) {
+      std::string content(c.content);
+      constexpr std::string_view kPlaceholder = "{filter}";
+      for (std::size_t at = content.find(kPlaceholder); at != std::string::npos;
+           at = content.find(kPlaceholder)) {
+        content.replace(at, kPlaceholder.size(), filter);
+      }
+      for (const char* mask : {"url(#m)", "url(#m) luminance", "url(#m), none"}) {
+        for (const bool throughSnapshot : {false, true}) {
+          SCOPED_TRACE(testing::Message() << c.label << ", " << filter << ", " << mask
+                                          << ", snapshot " << throughSnapshot);
+          SVGDocument document = ParseSvg(
+              R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+              definitions +
+              R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                      <rect width="64" height="64" fill="white"/>)svg" +
+              content +
+              R"svg(</mask><rect width="64" height="64" fill="#008000" style="mask: )svg" + mask +
+              R"svg("/></svg>)svg");
+          editor::tests::CompareBitmapToBitmap(ImageOfDocument(document, throughSnapshot), expected,
+                                               "filter_loss_under_a_clip_" + std::string(c.label),
+                                               editor::tests::PixelmatchIdentityParams());
+        }
+      }
+    }
+  }
+}
+
+/// An element whose filter cannot be prepared is not drawn, and neither is its content, whatever
+/// else the element has that needs a layer.
+TEST_F(RendererRegressionTests, FilterThatCannotBePreparedHidesTheContentUnderEachKindOfLayer) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  const std::string definitions =
+      "<defs>" + FiltersThatLoseContent(GradientsOverTheLayerLimit()) + std::string(kEmptyClips) +
+      R"svg(<mask id="white" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+              <rect width="64" height="64" fill="white"/></mask></defs>)svg" +
+      std::string(kBlueBar);
+  const RendererBitmap expected = ImageOf(kBlueBar);
+  for (const std::string_view style :
+       {"", "opacity: 0.5", "mix-blend-mode: difference", "isolation: isolate",
+        "clip-path: url(#left)", "mask: url(#white)",
+        "opacity: 0.5; clip-path: url(#left); mask: url(#white)"}) {
+    for (const bool throughSnapshot : {false, true}) {
+      SCOPED_TRACE(testing::Message() << style << ", snapshot " << throughSnapshot);
+      SVGDocument document =
+          ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+                   definitions + R"svg(<g filter="url(#merge)" style=")svg" + std::string(style) +
+                   R"svg("><rect width="64" height="64" fill="red"/></g></svg>)svg");
+      editor::tests::CompareBitmapToBitmap(ImageOfDocument(document, throughSnapshot), expected,
+                                           "filter_that_cannot_be_prepared",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// The text of a mask shows its `::first-line` and `::first-letter` styles in each kind of mask.
 /// The same text with a `<tspan>` in place of the pseudo-element is the reference.
 TEST_F(RendererRegressionTests, MaskLayersShowFirstLineAndFirstLetterStyles) {
