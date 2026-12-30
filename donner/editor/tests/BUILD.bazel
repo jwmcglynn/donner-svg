@@ -69,6 +69,7 @@ donner_cc_library(
     visibility = [
         "//donner/base/encoding:__pkg__",
         "//donner/gpu:__subpackages__",
+        "//donner/script:__pkg__",
         "//donner/svg/compositor:__pkg__",
         "//donner/svg/renderer/geode:__pkg__",
         "//donner/svg/renderer/tests:__pkg__",

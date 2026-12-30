@@ -12,8 +12,11 @@ namespace donner::svg {
  * top-level document with \ref donner::svg::SVGDocument::Settings::processingMode when parsing.
  * Unless the host supplies its own \ref donner::svg::SVGDocument::Settings::svgParseCallback,
  * sub-documents referenced by `<image>` are parsed in \ref ProcessingMode::SecureStatic mode, so
- * they neither load external resources nor animate. Donner never executes scripts in any
- * mode.
+ * they neither load external resources nor animate.
+ *
+ * Scripts run only in \ref ProcessingMode::DynamicInteractive, and only if Donner was built with
+ * scripting. \ref donner::svg::parser::SVGParser::Options::runScripts turns them off for a
+ * document.
  */
 enum class ProcessingMode : uint8_t {
   /// Full features enabled (default for top-level documents), including external resources
