@@ -2205,7 +2205,7 @@ ResolvedSpanPaintContext ResolveSpanPaintContext(
 
 void ResolveSpanTextShadows(const PropertyRegistry& properties, const Box2d& viewBox,
                             components::ComputedTextComponent::TextSpan& span) {
-  const auto& declaredShadows = properties.textShadow.get().value();
+  const std::vector<TextShadow> declaredShadows = properties.textShadow.get().value();
   if (declaredShadows.empty()) {
     span.textShadows.reset();
     return;
@@ -2233,7 +2233,7 @@ void ResolveSpanTextShadows(const PropertyRegistry& properties, const Box2d& vie
 
 void ResolveSpanEmphasis(const PropertyRegistry& properties,
                          components::ComputedTextComponent::TextSpan& span) {
-  const TextEmphasisStyle& emphasisStyle = properties.textEmphasisStyle.get().value();
+  const TextEmphasisStyle emphasisStyle = properties.textEmphasisStyle.get().value();
   if (emphasisStyle.kind == TextEmphasisStyle::Kind::None) {
     span.emphasis.reset();
     return;
