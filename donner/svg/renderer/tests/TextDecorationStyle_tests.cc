@@ -1190,6 +1190,24 @@ TEST(TextEmphasis, UnicodeCategoriesAndLigatureUnits) {
   ASSERT_THAT(marks, testing::SizeIs(2));
   EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(5.0, 0.5));
   EXPECT_THAT(centerX(marks[1]), testing::DoubleNear(15.0, 0.5));
+
+  // Sideways-lr multi-glyph cluster with negative advances unions normalized intervals.
+  run.writingMode = WritingMode::SidewaysLr;
+  for (const bool reversed : {false, true}) {
+    marks.clear();
+    work = Path::kMaximumGeometryQueryWork;
+    const TextGlyph first{
+        .glyphIndex = 3, .xPosition = 40, .yPosition = 60, .yAdvance = -10.36, .cluster = 0};
+    const TextGlyph second{
+        .glyphIndex = 3, .xPosition = 40, .yPosition = 49.64, .yAdvance = -10.06, .cluster = 0};
+    run.glyphs =
+        reversed ? std::vector<TextGlyph>{second, first} : std::vector<TextGlyph>{first, second};
+    EmitTextEmphasisPaths(run, emp, "\xE0\xA4\x95\xE0\xA4\xBF", 20.0f, engine, work,
+                          [&](const Path& p) { marks.push_back(p); });
+    ASSERT_THAT(marks, testing::SizeIs(1));
+    const Box2d b = marks[0].bounds();
+    EXPECT_THAT((b.topLeft.y + b.bottomRight.y) * 0.5, testing::DoubleNear(49.79, 0.5));
+  }
 }
 
 TEST(TextEmphasis, PaintsBeneathLineThrough) {

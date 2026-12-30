@@ -1658,6 +1658,32 @@ std::vector<char32_t> SegmentGraphemeStarts(std::string_view slice) {
   return units;
 }
 
+void UnionNormalizedInterval(double a, double b, double& minStart, double& maxEnd) {
+  minStart = std::min(minStart, std::min(a, b));
+  maxEnd = std::max(maxEnd, std::max(a, b));
+}
+
+void ApplyVerticalClusterBounds(ClusterSpanInfo& entry, const TextGlyph& glyph) {
+  const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
+  const double start = glyph.yPosition - inlineOffset;
+  UnionNormalizedInterval(start, start + glyph.yAdvance, entry.minStart, entry.maxEnd);
+  const double baseOffset =
+      entry.combinedGlyph.verticalInlineOffset.value_or(entry.combinedGlyph.verticalOriginOffset);
+  const bool negative = entry.combinedGlyph.yAdvance < 0.0;
+  entry.combinedGlyph.yPosition = (negative ? entry.maxEnd : entry.minStart) + baseOffset;
+  entry.combinedGlyph.yAdvance =
+      negative ? (entry.minStart - entry.maxEnd) : (entry.maxEnd - entry.minStart);
+}
+
+void ApplyHorizontalClusterBounds(ClusterSpanInfo& entry, const TextGlyph& glyph) {
+  UnionNormalizedInterval(glyph.xPosition, glyph.xPosition + glyph.xAdvance, entry.minStart,
+                          entry.maxEnd);
+  const bool negative = entry.combinedGlyph.xAdvance < 0.0;
+  entry.combinedGlyph.xPosition = negative ? entry.maxEnd : entry.minStart;
+  entry.combinedGlyph.xAdvance =
+      negative ? (entry.minStart - entry.maxEnd) : (entry.maxEnd - entry.minStart);
+}
+
 void MergeGlyphIntoCluster(ClusterSpanInfo& entry, const TextGlyph& glyph, bool vertical,
                            bool onPath) {
   if (!entry.hasCombined) {
@@ -1665,30 +1691,21 @@ void MergeGlyphIntoCluster(ClusterSpanInfo& entry, const TextGlyph& glyph, bool 
     entry.combinedGlyph = glyph;
     if (vertical && !onPath) {
       const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
-      entry.minStart = glyph.yPosition - inlineOffset;
-      entry.maxEnd = entry.minStart + glyph.yAdvance;
+      const double start = glyph.yPosition - inlineOffset;
+      entry.minStart = std::min(start, start + glyph.yAdvance);
+      entry.maxEnd = std::max(start, start + glyph.yAdvance);
     } else if (!vertical) {
-      entry.minStart = glyph.xPosition;
-      entry.maxEnd = glyph.xPosition + glyph.xAdvance;
+      entry.minStart = std::min(glyph.xPosition, glyph.xPosition + glyph.xAdvance);
+      entry.maxEnd = std::max(glyph.xPosition, glyph.xPosition + glyph.xAdvance);
     }
     return;
   }
   if (vertical && !onPath) {
-    const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
-    const double start = glyph.yPosition - inlineOffset;
-    entry.minStart = std::min(entry.minStart, start);
-    entry.maxEnd = std::max(entry.maxEnd, start + glyph.yAdvance);
-    const double baseOffset =
-        entry.combinedGlyph.verticalInlineOffset.value_or(entry.combinedGlyph.verticalOriginOffset);
-    entry.combinedGlyph.yPosition = entry.minStart + baseOffset;
-    entry.combinedGlyph.yAdvance = entry.maxEnd - entry.minStart;
+    ApplyVerticalClusterBounds(entry, glyph);
   } else if (vertical) {
     entry.combinedGlyph.xAdvance += glyph.xAdvance;
   } else {
-    entry.minStart = std::min(entry.minStart, glyph.xPosition);
-    entry.maxEnd = std::max(entry.maxEnd, glyph.xPosition + glyph.xAdvance);
-    entry.combinedGlyph.xPosition = entry.minStart;
-    entry.combinedGlyph.xAdvance = entry.maxEnd - entry.minStart;
+    ApplyHorizontalClusterBounds(entry, glyph);
   }
 }
 
