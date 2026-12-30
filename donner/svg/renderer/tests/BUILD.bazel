@@ -1660,6 +1660,9 @@ donner_cc_test(
     }),
     # Compatible only in the full text tier, where it runs both text backends.
     variant_neutral = "text_full",
+    # About 60 s in total: most cases run once with each text backend and lay out several texts. The
+    # variant inherits the shard count.
+    shard_count = 4,
     variants = ["text_full"],
     deps = [
         "//donner/base:base_test_utils",
@@ -3365,6 +3368,19 @@ donner_cc_test(
         "@tiny-skia-cpp//src/tiny_skia/filter",
     ],
 )
+
+# The library has its own Bazel workspace, so //... does not contain its tests.
+[
+    donner_cc_test(
+        name = "tiny_skia_painter_%s_tests" % mode,
+        srcs = ["@tiny-skia-cpp//src/tiny_skia/tests:PainterTest.cpp"],
+        deps = [
+            "@com_google_gtest//:gtest_main",
+            "@tiny-skia-cpp//src:tiny_skia_lib_%s" % mode,
+        ],
+    )
+    for mode in ["native", "scalar"]
+]
 
 donner_cc_library(
     name = "test_font_directory",

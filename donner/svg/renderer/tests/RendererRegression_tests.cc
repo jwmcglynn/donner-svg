@@ -15970,6 +15970,117 @@ TEST_F(RendererRegressionTests, NestedViewportsClipInsideTurnedMarkers) {
   EXPECT_THAT(PixelAt(slanted, 38, 30), test::RgbaEq(0, 0, 0, 0)) << "right of the viewport";
 }
 
+/// One path with 300 vertices, 20 to a row, and a 2x2 marker at each. A blue square follows it.
+/// @param markerAttributes Attributes of the marker besides its size.
+/// @param markerContent Content of the marker, in a viewport of 2x2.
+std::string DocumentWith300Markers(std::string_view markerAttributes,
+                                   std::string_view markerContent) {
+  std::string document =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>"
+      "<marker id='m' markerUnits='userSpaceOnUse' markerWidth='2' markerHeight='2' ";
+  document += std::string(markerAttributes) + ">" + std::string(markerContent) + "</marker>";
+  document +=
+      "<path fill='none' marker-start='url(#m)' marker-mid='url(#m)' "
+      "marker-end='url(#m)' d='";
+  for (int i = 0; i < 300; ++i) {
+    document += (i == 0 ? "M" : "L") + std::to_string(i % 20 * 3 + 2) + " " +
+                std::to_string(i / 20 * 3 + 2);
+  }
+  return document + "'/><rect x='56' y='56' width='8' height='8' fill='blue'/></svg>";
+}
+
+/// Each marker clips its content to its viewport, and a clip that has ended does not count
+/// against the clips after it.
+TEST_F(RendererRegressionTests, EveryClippedMarkerOfALongPathIsDrawn) {
+  // The content fits the viewport, so clipping it changes nothing.
+  constexpr std::string_view kFits = "<rect width='2' height='2' fill='red'/>";
+  const RendererBitmap unclipped =
+      RenderFullSvgDocument64(DocumentWith300Markers("overflow='visible'", kFits));
+  EXPECT_THAT(PixelAt(unclipped, 2, 2), test::RgbaEq(255, 0, 0, 255)) << "first marker";
+  EXPECT_THAT(PixelAt(unclipped, 59, 44), test::RgbaEq(255, 0, 0, 255)) << "last marker";
+  EXPECT_THAT(PixelAt(unclipped, 60, 60), test::RgbaEq(0, 0, 255, 255)) << "after the path";
+
+  editor::tests::CompareBitmapToBitmap(RenderFullSvgDocument64(DocumentWith300Markers("", kFits)),
+                                       unclipped, "clipped_markers_that_fit",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // The content is larger than the viewport, so each clip has to cut it, and only there.
+  constexpr std::string_view kLarger = "<rect x='-8' y='-8' width='32' height='32' fill='red'/>";
+  editor::tests::CompareBitmapToBitmap(RenderFullSvgDocument64(DocumentWith300Markers("", kLarger)),
+                                       unclipped, "clipped_markers_that_are_cut",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// The clip of a turned marker is not aligned with the pixels.
+TEST_F(RendererRegressionTests, EveryClippedMarkerOfALongPathIsDrawnWhenTurned) {
+  const RendererBitmap turned = RenderFullSvgDocument64(DocumentWith300Markers(
+      "orient='30' refX='1' refY='1'", "<rect x='-8' y='-8' width='32' height='32' fill='red'/>"));
+  for (int i = 0; i < 300; ++i) {
+    // The vertex is a pixel corner in the middle of the marker.
+    const int x = i % 20 * 3 + 2;
+    const int y = i / 20 * 3 + 2;
+    EXPECT_THAT(PixelAt(turned, x, y)[3], testing::Gt(128)) << "marker " << i;
+  }
+  EXPECT_THAT(PixelAt(turned, 60, 60), test::RgbaEq(0, 0, 255, 255)) << "after the path";
+}
+
+/// The same holds for the viewports of nested `<svg>` elements.
+TEST_F(RendererRegressionTests, EveryNestedViewportOfManyIsDrawn) {
+  std::string nested = "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>";
+  std::string plain = nested;
+  for (int i = 0; i < 300; ++i) {
+    const std::string place = " x='" + std::to_string(i % 20 * 3) + "' y='" +
+                              std::to_string(i / 20 * 3) + "' width='2' height='2'";
+    nested += "<svg" + place + "><rect width='9' height='9' fill='red'/></svg>";
+    plain += "<rect" + place + " fill='red'/>";
+  }
+  const RendererBitmap expected = RenderFullSvgDocument64(plain + "</svg>");
+  EXPECT_THAT(PixelAt(expected, 57, 42), test::RgbaEq(255, 0, 0, 255)) << "last viewport";
+  editor::tests::CompareBitmapToBitmap(RenderFullSvgDocument64(nested + "</svg>"), expected,
+                                       "many_nested_viewports",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// A small viewport after a large one shows its content only inside itself. The content is a
+/// circle, since a rectangle can be cut without the coverage of the clip.
+TEST_F(RendererRegressionTests, ASmallViewportAfterALargeOneClipsToItself) {
+  constexpr std::string_view kRoot =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>";
+  const RendererBitmap actual = RenderFullSvgDocument64(
+      std::string(kRoot) +
+      "<svg width='40' height='40'><circle r='200' fill='red'/></svg>"
+      "<svg x='48' y='48' width='8' height='8'><circle r='200' fill='blue'/></svg></svg>");
+  EXPECT_THAT(PixelAt(actual, 20, 20), test::RgbaEq(255, 0, 0, 255)) << "large viewport";
+  EXPECT_THAT(PixelAt(actual, 52, 52), test::RgbaEq(0, 0, 255, 255)) << "small viewport";
+  EXPECT_THAT(PixelAt(actual, 44, 44), test::RgbaEq(0, 0, 0, 0)) << "between the viewports";
+
+  const RendererBitmap expected =
+      RenderFullSvgDocument64(std::string(kRoot) +
+                              "<rect width='40' height='40' fill='red'/>"
+                              "<rect x='48' y='48' width='8' height='8' fill='blue'/></svg>");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "small_viewport_after_large_one",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// The same inside a turned viewport, which also cuts both of them.
+TEST_F(RendererRegressionTests, ASmallViewportAfterALargeOneClipsToItselfWhenTurned) {
+  // The outer viewport is a diamond around the center. The large viewport is its upper left part,
+  // the small one a strip near its lower right edge. Both are longer than the outer one.
+  const RendererBitmap turned = RenderFullSvgDocument64(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>"
+      "<g transform='rotate(45 32 32)'><svg x='12' y='12' width='40' height='40'>"
+      "<svg x='-10' y='-10' width='34' height='60'><circle r='200' fill='red'/></svg>"
+      "<svg x='30' y='16' width='20' height='8'><circle r='200' fill='blue'/></svg>"
+      "</svg></g></svg>");
+  EXPECT_THAT(PixelAt(turned, 26, 26), test::RgbaEq(255, 0, 0, 255)) << "large viewport";
+  EXPECT_THAT(PixelAt(turned, 38, 18), test::RgbaEq(255, 0, 0, 255)) << "its upper right part";
+  EXPECT_THAT(PixelAt(turned, 18, 38), test::RgbaEq(255, 0, 0, 255)) << "its lower left part";
+  EXPECT_THAT(PixelAt(turned, 41, 41), test::RgbaEq(0, 0, 255, 255)) << "small viewport";
+  EXPECT_THAT(PixelAt(turned, 36, 36), test::RgbaEq(0, 0, 0, 0)) << "between the viewports";
+  EXPECT_THAT(PixelAt(turned, 14, 14), test::RgbaEq(0, 0, 0, 0)) << "large one, outside the outer";
+  EXPECT_THAT(PixelAt(turned, 49, 49), test::RgbaEq(0, 0, 0, 0)) << "small one, outside the outer";
+}
+
 /// The viewport clips the content and the filter applies to the clipped result, so a blur reaches
 /// outside the viewport. The other effects apply after the filter.
 TEST_F(RendererRegressionTests, FiltersReachOutsideTheirNestedViewport) {
@@ -17554,6 +17665,7 @@ TEST_F(RendererRegressionTests, DynamicNestedViewportEditUpdatesUserSpaceGradien
 }
 
 TEST_F(RendererRegressionTests, FirstLetterColorAppliesToCurrentColorFillStrokeAndDecoration) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap actual = RenderColorDocument(
       "",
       R"svg(<style>text::first-letter { color: red; text-decoration: underline; }</style>
@@ -17666,6 +17778,77 @@ TEST_F(RendererRegressionTests, ClipPathViewBoxOnViewportElementKeepsTheViewport
         RenderFullSvgDocument64(size + R"(viewBox="0 0 64 64">)" +
                                 std::string(testCase.expectedShape) + "</svg>"),
         "clip_path_view_box_on_" + std::string(testCase.name),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// A marker in strokeWidth units follows the painted width of a non-scaling stroke, in any chain of
+// transforms and viewports between the shape and the canvas.
+TEST_F(RendererRegressionTests, NonScalingStrokeKeepsStrokeWidthMarkersUnscaled) {
+  struct MarkerCase {
+    std::string_view name;
+    std::string_view content;
+    std::string_view expectedShape = R"svg(<rect x="8" y="20" width="24" height="24"
+                                             fill="green"/>)svg";
+    std::string_view viewBox = "0 0 64 64";
+  };
+  constexpr std::string_view kMarkers = R"svg(
+      <marker id="m" refY="3" markerWidth="6" markerHeight="6" overflow="visible">
+        <rect width="6" height="6" fill="green"/>
+      </marker>
+      <marker id="userSpace" refY="3" markerWidth="6" markerHeight="6"
+              markerUnits="userSpaceOnUse" overflow="visible">
+        <rect width="6" height="6" fill="green"/>
+      </marker>
+      <marker id="tall" refY="4" markerWidth="2" markerHeight="8" overflow="visible">
+        <rect width="2" height="8" fill="green"/>
+      </marker>
+      <defs>
+        <line id="line" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              stroke="red" stroke-width="4" marker-start="url(#m)"/>
+      </defs>)svg";
+
+  for (const MarkerCase& testCase : {
+           MarkerCase{.name = "scaled_up",
+                      .content = R"svg(<use href="#line" transform="scale(4)"/>)svg"},
+           MarkerCase{.name = "scaled_down",
+                      .content = R"svg(<line x1="32" y1="128" x2="96" y2="128"
+                          vector-effect="non-scaling-stroke" stroke="red" stroke-width="4"
+                          marker-start="url(#m)" transform="scale(0.25)"/>)svg"},
+           MarkerCase{.name = "turned",
+                      .content = R"svg(<use href="#line" transform="matrix(0 4 -4 0 64 0)"/>)svg",
+                      .expectedShape = R"svg(<rect x="20" y="8" width="24" height="24"
+                                               fill="green"/>)svg"},
+           MarkerCase{.name = "root_view_box",
+                      .content = R"svg(<use href="#line"/>)svg",
+                      .viewBox = "0 0 16 16"},
+           MarkerCase{.name = "nested_svg",
+                      .content = R"svg(<svg width="32" height="32" viewBox="0 0 16 16">
+                          <use href="#line"/></svg>)svg",
+                      .viewBox = "0 0 32 32"},
+           // The axis scales 7 and 1 average to their root mean square, 5, so the marker is 4 by 16
+           // user units.
+           MarkerCase{.name = "uneven",
+                      .content = R"svg(<line x1="1" y1="32" x2="4" y2="32"
+                          vector-effect="non-scaling-stroke" stroke="red" stroke-width="10"
+                          marker-start="url(#tall)" transform="scale(7 1)"/>)svg",
+                      .expectedShape = R"svg(<rect x="7" y="24" width="28" height="16"
+                                               fill="green"/>)svg"},
+           // Marker units in user space do not depend on the stroke.
+           MarkerCase{.name = "user_space_on_use",
+                      .content = R"svg(<line x1="2" y1="8" x2="6" y2="8"
+                          vector-effect="non-scaling-stroke" stroke="red" stroke-width="4"
+                          marker-start="url(#userSpace)" transform="scale(4)"/>)svg"},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    const std::string root =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64")svg";
+    editor::tests::CompareBitmapToBitmap(
+        RenderFullSvgDocument64(root + " viewBox=\"" + std::string(testCase.viewBox) + "\">" +
+                                std::string(kMarkers) + std::string(testCase.content) + "</svg>"),
+        RenderFullSvgDocument64(root + " viewBox=\"0 0 64 64\">" +
+                                std::string(testCase.expectedShape) + "</svg>"),
+        "non_scaling_stroke_marker_" + std::string(testCase.name),
         editor::tests::PixelmatchIdentityParams());
   }
 }

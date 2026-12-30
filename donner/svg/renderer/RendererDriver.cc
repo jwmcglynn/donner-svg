@@ -3004,7 +3004,9 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
     params.lineHeightPx = params.fontMetrics.lhPx;
   }
   params.textAnchor = properties.textAnchor.get().value();
-  params.direction = properties.direction.get().value();
+  params.direction =
+      UsedDirection(properties.direction.get().value(), properties.writingMode.get().value(),
+                    properties.textOrientation.get().value());
   params.bidiOverride = OverridesBidi(properties.unicodeBidi.get().value());
   params.bidiPlaintext = properties.unicodeBidi.get().value() == UnicodeBidi::Plaintext;
   params.textDecoration = properties.textDecoration.get().value();
@@ -6766,7 +6768,12 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   double markerScale = 1.0;
   if (markerComponent->markerUnits == MarkerUnits::StrokeWidth) {
     const double strokeWidth = ResolvedStrokeWidth(registry, instance, *style.properties());
-    markerScale = strokeWidth;
+    markerScale = MarkerStrokeWidthScale(strokeWidth,
+                                         style.properties()->vectorEffect.getOr(VectorEffect::None),
+                                         instance.worldFromEntityTransform);
+    if (!(markerScale > 0.0)) {
+      return;
+    }
   }
 
   const Transform2d markerUnitsFromViewBox =

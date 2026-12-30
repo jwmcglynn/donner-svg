@@ -257,6 +257,8 @@ struct RenderTreeState {
     /// Nodes visited to mark subtrees that XML edits replaced or inserted, and the whole document
     /// if they removed nodes.
     uint64_t replacedSubtreeVisits = 0;
+    /// Elements visited to measure the bounds of shapes, texts and the elements around them.
+    uint64_t boundsVisits = 0;
   };
 
   /// Work counters for this document.

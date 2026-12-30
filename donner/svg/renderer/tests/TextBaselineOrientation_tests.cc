@@ -532,6 +532,33 @@ TEST_P(TextBaselineOrientationTest, NormalLineHeightEnclosesFallbackGlyphs) {
                           DoubleNear(-65.6, kTolerance)));
 }
 
+TEST_P(TextBaselineOrientationTest, LineRelativeShiftsAlignEachLineOfReorderedText) {
+  // `ab` and `cd` belong to one element, on lines whose tallest boxes differ: `H` is 102.4 above
+  // the baseline of the first line, and U+3042 of M+ 1p is 53.75 above that of the second.
+  constexpr std::string_view kContent =
+      "<tspan font-size='100'>H</tspan>"
+      "<tspan font-size='20' baseline-shift='top'>ab&#10;cd</tspan>A&#x3042;";
+  for (const std::string_view order : {"", "direction='rtl' unicode-bidi='bidi-override'"}) {
+    SCOPED_TRACE(order);
+    const auto text = layoutWithFont(
+        "<text font-family='Test Face, Fallback Face' font-size='50' style='white-space:pre' " +
+            std::string(order) + ">" + std::string(kContent) + "</text>",
+        ReadFont(kSourceSans), ReadFont(kMplus));
+    // The start of each of the 8 characters, then the end of each.
+    ASSERT_THAT(text.characterEdges, SizeIs(16));
+    const auto y = [&](size_t character) { return text.characterEdges[character].origin.y; };
+    const double secondLine = y(6);
+    EXPECT_THAT(secondLine, testing::Gt(50.0));
+    EXPECT_THAT(y(0), DoubleNear(0.0, kTolerance));
+    EXPECT_THAT(y(7), DoubleNear(secondLine, kTolerance));
+    // The 20px box is 20.48 high above its baseline.
+    EXPECT_THAT(y(1), DoubleNear(-81.92, kTolerance));
+    EXPECT_THAT(y(2), DoubleNear(-81.92, kTolerance));
+    EXPECT_THAT(y(4) - secondLine, DoubleNear(-33.27, kTolerance));
+    EXPECT_THAT(y(5) - secondLine, DoubleNear(-33.27, kTolerance));
+  }
+}
+
 TEST_P(TextBaselineOrientationTest, LineRelativeShiftMovesNestedContentAsOneUnit) {
   EXPECT_THAT(layout("<text font-size='100'>A<tspan font-size='50' baseline-shift='top'>b"
                      "<tspan font-size='20'>c</tspan></tspan></text>")
@@ -737,18 +764,26 @@ TEST_P(TextBaselineOrientationTest, RotatedQuotationMarksBeforeHebrewAreKernedLi
   for (const PairCase& pair :
        {PairCase{"A", "&#x201D;"}, PairCase{"&#x201D;", "A"}, PairCase{"&#x201C;", "&#x201D;"},
         PairCase{"&#x201D;", "&#x201C;"}}) {
-    const auto place = [&](bool split, std::string_view style) {
-      return layoutWithFont(VerticalText(pair.content(split) + "&#x5D0;", style), font);
-    };
-    const LaidOutText expected = place(false, "text-orientation:sideways");
-    const LaidOutText unkerned = place(false, "text-orientation:sideways;font-kerning:none");
-    ASSERT_THAT(expected.yPositions(), SizeIs(3));
-    ASSERT_THAT(unkerned.yPositions(), SizeIs(3));
-    ASSERT_THAT(expected.yPositions()[1], testing::Lt(unkerned.yPositions()[1] - 5.0));
-    for (const bool split : {false, true}) {
-      SCOPED_TRACE(pair.content(split));
-      EXPECT_THAT(place(split, "").placements(),
-                  Pointwise(PlacedNear(kTolerance), expected.placements()));
+    // The first style has no lines. The width of the last one leaves a line of two characters only
+    // if they are kerned, because their advances are 97.1 and their kerning is at least 5.6.
+    for (const std::string_view lines : {"", "inline-size:700px;", "white-space:pre;",
+                                         "inline-size:94px;overflow-wrap:anywhere;"}) {
+      SCOPED_TRACE(lines);
+      const auto place = [&](bool split, std::string_view style) {
+        return layoutWithFont(
+            VerticalText(pair.content(split) + "&#x5D0;", std::string(lines) + std::string(style)),
+            font);
+      };
+      const LaidOutText expected = place(false, "text-orientation:sideways");
+      const LaidOutText unkerned = place(false, "text-orientation:sideways;font-kerning:none");
+      ASSERT_THAT(expected.yPositions(), SizeIs(3));
+      ASSERT_THAT(unkerned.yPositions(), SizeIs(3));
+      ASSERT_THAT(expected.placements(), Not(Pointwise(PlacedNear(5.0), unkerned.placements())));
+      for (const bool split : {false, true}) {
+        SCOPED_TRACE(pair.content(split));
+        EXPECT_THAT(place(split, "").placements(),
+                    Pointwise(PlacedNear(kTolerance), expected.placements()));
+      }
     }
   }
 }
@@ -763,23 +798,28 @@ TEST_P(TextBaselineOrientationTest, QuotationMarksBetweenHebrewLettersAreKernedL
     font = tests::WithSfntTable(font, "GPOS",
                                 RightToLeftKerningTable("hebr", {{2, 1271, -120}, {1271, 2, -80}}));
   }
-  const auto inkCenters = [&](std::string_view content, std::string_view style) {
-    return layoutWithFont(VerticalText(content, style), font).inkCenters();
-  };
   constexpr std::string_view kText = "&#x5D0;&#x201D;&#x5D0;";
-  const std::vector<double> expected = inkCenters(kText, "text-orientation:sideways");
-  const std::vector<double> unkerned =
-      inkCenters(kText, "text-orientation:sideways;font-kerning:none");
-  ASSERT_THAT(expected, SizeIs(3));
-  ASSERT_THAT(unkerned, SizeIs(3));
-  // The last character is on top, and each pair is closer together than without kerning.
-  ASSERT_THAT(expected[1] - expected[2], testing::Lt(unkerned[1] - unkerned[2] - 5.0));
-  ASSERT_THAT(expected[0] - expected[1], testing::Lt(unkerned[0] - unkerned[1] - 5.0));
-  for (const std::string_view content :
-       {kText, std::string_view("&#x5D0;<tspan fill='red'>&#x201D;</tspan>&#x5D0;"),
-        std::string_view("&#x5D0;&#x201D;<tspan fill='red'>&#x5D0;</tspan>")}) {
-    SCOPED_TRACE(content);
-    EXPECT_THAT(inkCenters(content, ""), Pointwise(DoubleNear(kTolerance), expected));
+  // The first style has no lines.
+  for (const std::string_view lines : {"", "inline-size:700px;", "white-space:pre;"}) {
+    SCOPED_TRACE(lines);
+    const auto inkCenters = [&](std::string_view content, std::string_view style) {
+      return layoutWithFont(VerticalText(content, std::string(lines) + std::string(style)), font)
+          .inkCenters();
+    };
+    const std::vector<double> expected = inkCenters(kText, "text-orientation:sideways");
+    const std::vector<double> unkerned =
+        inkCenters(kText, "text-orientation:sideways;font-kerning:none");
+    ASSERT_THAT(expected, SizeIs(3));
+    ASSERT_THAT(unkerned, SizeIs(3));
+    // The last character is on top, and each pair is closer together than without kerning.
+    ASSERT_THAT(expected[1] - expected[2], testing::Lt(unkerned[1] - unkerned[2] - 5.0));
+    ASSERT_THAT(expected[0] - expected[1], testing::Lt(unkerned[0] - unkerned[1] - 5.0));
+    for (const std::string_view content :
+         {kText, std::string_view("&#x5D0;<tspan fill='red'>&#x201D;</tspan>&#x5D0;"),
+          std::string_view("&#x5D0;&#x201D;<tspan fill='red'>&#x5D0;</tspan>")}) {
+      SCOPED_TRACE(content);
+      EXPECT_THAT(inkCenters(content, ""), Pointwise(DoubleNear(kTolerance), expected));
+    }
   }
 }
 
@@ -1060,7 +1100,7 @@ TEST_P(TextBaselineOrientationTest, SidewaysSpansAreHorizontalSpansTurned) {
 
 TEST_P(TextBaselineOrientationTest, SidewaysLinesTurnAuthoredPositionsAndOffsets) {
   // Position attributes keep the document's axes, so each mode needs its own values to reach the
-  // turned position.
+  // turned position. Only text without `inline-size` uses them.
   struct Case {
     std::string_view horizontal;
     std::string_view sidewaysRl;
@@ -1073,9 +1113,9 @@ TEST_P(TextBaselineOrientationTest, SidewaysLinesTurnAuthoredPositionsAndOffsets
       SCOPED_TRACE(std::string(c.horizontal) + " " + std::string(anchor));
       const auto place = [&](std::string_view attributes, std::string_view position) {
         return layout("<text " + std::string(attributes) +
-                      " font-size='100' style='inline-size:250px' text-anchor='" +
+                      " font-size='100' style='white-space:pre' text-anchor='" +
                       std::string(anchor) + "'>AV <tspan " + std::string(position) +
-                      ">AT</tspan> To AV</text>");
+                      ">AT</tspan>&#10;To AV</text>");
       };
       const auto horizontal = place("", c.horizontal);
       ASSERT_THAT(horizontal.yPositions(), testing::Contains(testing::Gt(100.0)));
@@ -1227,22 +1267,28 @@ TEST_P(TextSubstitutionTest, QuotationMarksBetweenArabicWordsAreKernedWithJoined
   // Only the joined forms are kerned with U+201D: the end of the first word and the start of the
   // second one.
   const std::vector<uint8_t> font = ArabicFont({{23, 1271, -120}, {1271, 21, -80}});
-  const auto place = [&](bool split, std::string_view style) {
-    const std::string mark = split ? "<tspan fill='red'>&#x201D;</tspan>" : "&#x201D;";
-    return layoutWithFont(VerticalText("&#x633;&#x645;" + mark + "&#x633;&#x645;", style), font);
-  };
-  const LaidOutText expected = place(false, "text-orientation:sideways");
-  ASSERT_THAT(expected.glyphIndices(), testing::UnorderedElementsAre(21, 23, 1271, 21, 23));
-  const std::vector<double> centers = expected.inkCenters();
-  const std::vector<double> unkerned =
-      place(false, "text-orientation:sideways;font-kerning:none").inkCenters();
-  ASSERT_THAT(centers, SizeIs(5));
-  ASSERT_THAT(unkerned, SizeIs(5));
-  ASSERT_THAT(centers[1] - centers[2], testing::Lt(unkerned[1] - unkerned[2] - 5.0));
-  ASSERT_THAT(centers[2] - centers[3], testing::Lt(unkerned[2] - unkerned[3] - 5.0));
-  for (const bool split : {false, true}) {
-    SCOPED_TRACE(split);
-    EXPECT_THAT(place(split, "").inkCenters(), Pointwise(DoubleNear(kTolerance), centers));
+  // The first style has no lines.
+  for (const std::string_view lines : {"", "inline-size:700px;", "white-space:pre;"}) {
+    SCOPED_TRACE(lines);
+    const auto place = [&](bool split, std::string_view style) {
+      const std::string mark = split ? "<tspan fill='red'>&#x201D;</tspan>" : "&#x201D;";
+      return layoutWithFont(VerticalText("&#x633;&#x645;" + mark + "&#x633;&#x645;",
+                                         std::string(lines) + std::string(style)),
+                            font);
+    };
+    const LaidOutText expected = place(false, "text-orientation:sideways");
+    ASSERT_THAT(expected.glyphIndices(), testing::UnorderedElementsAre(21, 23, 1271, 21, 23));
+    const std::vector<double> centers = expected.inkCenters();
+    const std::vector<double> unkerned =
+        place(false, "text-orientation:sideways;font-kerning:none").inkCenters();
+    ASSERT_THAT(centers, SizeIs(5));
+    ASSERT_THAT(unkerned, SizeIs(5));
+    ASSERT_THAT(centers[1] - centers[2], testing::Lt(unkerned[1] - unkerned[2] - 5.0));
+    ASSERT_THAT(centers[2] - centers[3], testing::Lt(unkerned[2] - unkerned[3] - 5.0));
+    for (const bool split : {false, true}) {
+      SCOPED_TRACE(split);
+      EXPECT_THAT(place(split, "").inkCenters(), Pointwise(DoubleNear(kTolerance), centers));
+    }
   }
 }
 
@@ -1361,6 +1407,19 @@ TEST_P(TextSubstitutionTest, SpacingDisablesLigaturesOnlyBetweenSpacedCharacters
   constexpr std::string_view kArabicText = "&#x633;&#x645;";
   EXPECT_THAT(glyphs("", kArabicText), ElementsAre(kSeenMeem));
   EXPECT_THAT(glyphs("letter-spacing='2'", kArabicText), ElementsAre(kSeenMeem));
+}
+
+TEST_P(TextSubstitutionTest, WrappingBetweenLettersKeepsLigaturesOfSpacedReorderedText) {
+  // Two Arabic letters, then two keycaps, in an area too narrow for any of them.
+  const auto text = layoutWithFont(
+      "<text font-size='20' letter-spacing='2' style='inline-size:1px;overflow-wrap:anywhere'>"
+      "&#x633;&#x645;1&#x20E3;1&#x20E3;</text>",
+      LigatureFont());
+  EXPECT_THAT(text.glyphIndices(), ElementsAre(kSeenMeem, kKeycap, kKeycap));
+  const std::vector<double> y = text.yPositions();
+  ASSERT_THAT(y, SizeIs(3));
+  EXPECT_THAT(y[1], testing::Gt(y[0] + 10.0));
+  EXPECT_THAT(y[2], testing::Gt(y[1] + 10.0));
 }
 
 TEST_P(TextSubstitutionTest, SpacingKeepsEveryEmojiOfLongTextWhole) {
@@ -1617,6 +1676,31 @@ TEST_P(RotatedArabicTest, LettersAfterAnUprightCharacterReadFromRightToLeft) {
     EXPECT_THAT(topToBottom,
                 ElementsAre(Pair(testing::_, "copyright"), Pair(testing::_, "fourth letter"),
                             Pair(testing::_, "third letter"), Pair(testing::_, "second letter"),
+                            Pair(testing::_, "first letter")));
+  }
+}
+
+TEST_P(RotatedArabicTest, WordsAroundAnUprightCharacterReadFromRightToLeft) {
+  // U+00A9 is neutral, so it belongs to the right-to-left text, which starts at the bottom.
+  for (const std::string_view attributes :
+       {"", "textLength='300'", "style='inline-size:700px'", "style='white-space:pre'"}) {
+    SCOPED_TRACE(attributes);
+    const std::string_view end = attributes == "style='white-space:pre'" ? "&#10;" : "";
+    const LaidOutText text =
+        layout("<text font-size='40' writing-mode='vertical-rl' " + std::string(attributes) +
+                   ">&#x633;&#x644;&#xA9;&#x645;&#x646;" + std::string(end) + "</text>",
+               kAmiri);
+    ASSERT_THAT(text.characterInk, SizeIs(testing::Ge(5u)));
+    std::vector<std::pair<double, std::string_view>> topToBottom;
+    for (const std::string_view name :
+         {"first letter", "second letter", "copyright", "third letter", "fourth letter"}) {
+      const Box2d& ink = text.characterInk[topToBottom.size()];
+      topToBottom.emplace_back((ink.topLeft.y + ink.bottomRight.y) / 2, name);
+    }
+    std::sort(topToBottom.begin(), topToBottom.end());
+    EXPECT_THAT(topToBottom,
+                ElementsAre(Pair(testing::_, "fourth letter"), Pair(testing::_, "third letter"),
+                            Pair(testing::_, "copyright"), Pair(testing::_, "second letter"),
                             Pair(testing::_, "first letter")));
   }
 }
