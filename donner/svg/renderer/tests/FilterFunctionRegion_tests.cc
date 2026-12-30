@@ -200,8 +200,9 @@ TEST(FilterFunctionRegionMany, EveryShadowFromOutsideIsDrawn) {
 /// Side of a canvas where the limits of a frame are within reach of a few dozen elements.
 constexpr int kLargeCanvas = 1024;
 
-RendererBitmap RenderOnLargeCanvas(const std::string& content) {
-  SVGDocument document = instantiateSubtree(content, {}, Vector2i(kLargeCanvas, kLargeCanvas));
+RendererBitmap RenderOnLargeCanvas(const std::string& content,
+                                   Vector2i size = Vector2i(kLargeCanvas, kLargeCanvas)) {
+  SVGDocument document = instantiateSubtree(content, {}, size);
   return RenderDocumentWithActiveBackend(document);
 }
 
@@ -228,8 +229,8 @@ TEST(FilterFunctionRegionMany, ContentOutsideLeavesRoomForLaterFilters) {
 }
 
 /// A group with \p inside and an element outside the canvas, whose shadow moves by \p offset pixels
-/// to (8, 1008). With an offset of 120 the group is drawn on a larger raster than the canvas. With
-/// 300 that would cost too much, so it is drawn on the canvas alone.
+/// to (8, 1008). With an offset of up to about a tenth of the canvas the group is drawn on a larger
+/// raster. With more than a quarter that would cost too much, so it is drawn on the canvas alone.
 std::string GroupAtTheEdge(int offset, const std::string& inside) {
   const std::string distance = std::to_string(offset);
   return "<g style=\"filter: drop-shadow(" + distance + "px 0 0 blue)\"><rect x=\"-" + distance +
@@ -281,6 +282,32 @@ TEST(FilterFunctionRegionMany, FilterAtItsOwnLimitInAGroupIsDrawn) {
   EXPECT_THAT(test::PixelAt(enlarged, 8, 1008), testing::ElementsAre(0, 0, 255, 255));
   EXPECT_TRUE(HasLimeShadow(onCanvas, 532, 40));
   EXPECT_TRUE(HasLimeShadow(enlarged, 532, 40));
+}
+
+/// The blur of a `<filter>` in a rotated child cannot run at a lower resolution. On the GPU the
+/// open group leaves about 80 MiB for it on a canvas of this size, and must leave as much when the
+/// group is on a larger raster. The three sizes of the filter region need between about 25 and 80
+/// MiB.
+TEST(FilterFunctionRegionMany, RotatedBlurInAGroupIsDrawn) {
+  const Vector2i kSize(1920, 1080);
+  const auto alphaBesideTheRect = [&](int offset, int region) {
+    const std::string start = std::to_string(-region / 2);
+    const std::string length = std::to_string(region);
+    const std::string inside = "<filter id=\"b\" filterUnits=\"userSpaceOnUse\" x=\"" + start +
+                               "\" y=\"" + start + "\" width=\"" + length + "\" height=\"" +
+                               length +
+                               R"svg("><feGaussianBlur stdDeviation="4"/></filter>
+              <g transform="translate(960 540) rotate(30)">
+                <rect x="-32" y="-32" width="64" height="64" fill="lime" filter="url(#b)"/></g>)svg";
+    const RendererBitmap bitmap = RenderOnLargeCanvas(GroupAtTheEdge(offset, inside), kSize);
+    EXPECT_THAT(test::PixelAt(bitmap, 8, 1008)[3], testing::Eq(offset == 200 ? 255 : 0));
+    return test::PixelAt(bitmap, 990, 557)[3];
+  };
+  for (const int region : {500, 650, 800}) {
+    const int onCanvas = alphaBesideTheRect(600, region);
+    EXPECT_THAT(onCanvas, testing::Gt(10)) << "region " << region;
+    EXPECT_THAT(alphaBesideTheRect(200, region), testing::Gt(10)) << "region " << region;
+  }
 }
 
 /// Layers in a group whose raster holds content outside the canvas are as large as that raster. A

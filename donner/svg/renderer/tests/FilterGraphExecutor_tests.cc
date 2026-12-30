@@ -3504,6 +3504,55 @@ TEST(FilterLayerLayoutTest, SmallSurfacesHaveAFixedMargin) {
               Eq(FilterInputBuffer{64, 64, 0, 0}));
 }
 
+/// A blur of 2.5 units in a group that enlarges it 100 times costs several hundred units for each
+/// pixel on the GPU, because it is not alone and so takes every sample.
+TEST(FilterLayerLayoutTest, GpuCostCountsTheScaleOfTheGroup) {
+  using testing::Eq;
+  const auto raster = [](double columnsOutside) {
+    components::FilterGraph graph =
+        SinglePrimitiveGraph(components::filter_primitive::ColorMatrix{});
+    graph.nodes.push_back(
+        SinglePrimitiveGraph(components::filter_primitive::GaussianBlur{2.5, 2.5}).nodes.front());
+    graph.contentBounds =
+        Box2d::FromXYWH(-columnsOutside / 100, 0, columnsOutside / 100 + 0.1, 0.16);
+    return LayoutFilterLayer(graph, std::nullopt, Transform2d::Scale(100, 100), 16, 16,
+                             std::nullopt, components::FilterMemoryModel::GpuAllNodes,
+                             /*granularity=*/1)
+        .raster;
+  };
+  EXPECT_THAT(raster(4), Eq(FilterInputBuffer{20, 16, 4, 0}));
+  EXPECT_THAT(raster(100), Eq(FilterInputBuffer{16, 16, 0, 0}));
+}
+
+/// A blur that is alone in its filter runs on sums of whole lines on the GPU, which costs much less
+/// than all its samples.
+TEST(FilterLayerLayoutTest, GpuCostCountsTheLinesOfALoneBlur) {
+  components::FilterGraph graph =
+      SinglePrimitiveGraph(components::filter_primitive::GaussianBlur{60.0, 60.0});
+  graph.contentBounds = Box2d::FromXYWH(800, 1000, 200, 400);
+  EXPECT_THAT(LayoutFilterLayer(graph, std::nullopt, Transform2d(), 1920, 1080, std::nullopt,
+                                components::FilterMemoryModel::GpuAllNodes)
+                  .raster,
+              testing::Eq(FilterInputBuffer{1920, 1280, 0, 0}));
+}
+
+/// The larger raster has at most a quarter more pixels, also if its pixels cost less.
+TEST(FilterLayerLayoutTest, GpuMarginMayAddAQuarterOfThePixels) {
+  for (const double sigma : {4.0, 20.0, 60.0, 120.0}) {
+    components::FilterGraph graph =
+        SinglePrimitiveGraph(components::filter_primitive::GaussianBlur{sigma, sigma});
+    graph.contentBounds = Everywhere();
+    for (int side = 256; side <= 2048; side += 128) {
+      const FilterInputBuffer raster =
+          LayoutFilterLayer(graph, std::nullopt, Transform2d(), side, side, std::nullopt,
+                            components::FilterMemoryModel::GpuAllNodes, /*granularity=*/1)
+              .raster;
+      EXPECT_THAT(raster.width * raster.height, testing::Le(side * side * 5 / 4))
+          << "blur " << sigma << " on " << side;
+    }
+  }
+}
+
 TEST(FilterLayerLayoutTest, RoundingUpIsDroppedBeforeTheContentIs) {
   const components::FilterGraph graph = ShadowFunctions({{24, 0}}, Everywhere());
   EXPECT_THAT(LayerOnSquare(graph, 64, /*granularity=*/64).raster,
