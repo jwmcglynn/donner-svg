@@ -13,7 +13,6 @@
 #include <cstdio>
 #include <functional>
 #include <future>
-#include <iostream>
 #include <latch>
 #include <limits>
 #include <memory>
@@ -1938,18 +1937,6 @@ std::optional<SVGDocument> ParseFilterDocument(const std::string& source) {
   return std::move(parsed.result());
 }
 
-/// Prints that \p step of the running case is done, and when. If the watchdog ends the case, the
-/// last of these lines names the step before the one that did not end, and their times tell a case
-/// that is slow throughout from one that stopped.
-/// @param step What was just done.
-void LogStep(std::string_view step) {
-  const testing::TestInfo* info = testing::UnitTest::GetInstance()->current_test_info();
-  const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-      std::chrono::system_clock::now().time_since_epoch());
-  std::cerr << "[step] " << info->name() << ": " << step << " after "
-            << now.count() - info->result()->start_timestamp() << " ms\n";
-}
-
 /// \p source rendered once on a device of its own, whose filter engine starts with nothing cached.
 /// @param source SVG document source.
 /// @param maximumTileExtent When nonzero, the largest tile the filter engine executes, which must
@@ -1970,9 +1957,7 @@ RendererBitmap RenderOnFreshDevice(const std::string& source, uint32_t maximumTi
     EXPECT_THAT(device->filterEngine().lastExecutionMemory().tileExecutions, testing::Gt(1u))
         << "Premise: the filter must execute in tiles";
   }
-  RendererBitmap snapshot = renderer.takeSnapshot();
-  LogStep("rendered on a fresh device");
-  return snapshot;
+  return renderer.takeSnapshot();
 }
 
 // Compiling every filter program is expensive, so a device pays for it only when a filter runs.
@@ -13508,19 +13493,18 @@ TEST_F(RendererGeodeTest, EvictingRightAfterAFrameSplitsKeepsThePixels) {
 
 // Filtered elements of many different sizes need more than the pool's starting budget. Once warm,
 // the pool keeps that whole working set from frame to frame instead of destroying and recreating
-// most of it every frame. This holds while the working set stays under the pool's ceiling.
+// most of it every frame. This holds while the working set stays under the pool's ceiling. No pixel
+// matters here, so the frames go to a recording device, which counts created textures as a GPU
+// does.
 TEST_F(RendererGeodeTest, VariedFilterSizesCreateNoTexturesOnceWarm) {
   SVGDocument document = ParseDocumentOrFail(VariedGlowSource());
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateRecordingGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
-  LogStep("created the device");
   for (int frame = 0; frame < 3; ++frame) {
     renderer.draw(document);
-    LogStep("drew frame " + std::to_string(frame));
   }
   renderer.draw(document);
-  LogStep("drew the measured frame");
   ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
   EXPECT_THAT(renderer.resourceStats().filterExecutions, testing::Gt(0u));
   EXPECT_THAT(renderer.lastFrameTimings().counters.textureCreates, testing::Eq(0u));
@@ -13562,28 +13546,42 @@ TEST_F(RendererGeodeTest, StaleBucketEvictionKeepsThePoolTotalsConsistent) {
 }
 
 // An embedder can give the pool's free textures back: to the floor when rendering goes idle, and
-// all of them when the app is hidden.
+// all of them when the app is hidden. The textures are large and need no filter, so that one quick
+// frame on the GPU returns more than the floor.
 TEST_F(RendererGeodeTest, TrimTexturePoolFreesFreeTextures) {
-  SVGDocument document = ParseDocumentOrFail(VariedGlowSource());
+  constexpr int kLayers = 5;
+  constexpr double kSize = 2048;  // Each layer is a 16 MiB texture.
   std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
-  LogStep("created the device");
-  for (int frame = 0; frame < 3; ++frame) {
-    renderer.draw(document);
-    LogStep("drew frame " + std::to_string(frame));
+  RenderViewport viewport;
+  viewport.size = Vector2d(kSize, kSize);
+  viewport.devicePixelRatio = 1.0;
+  renderer.beginFrame(viewport);
+  for (int layer = 0; layer < kLayers; ++layer) {
+    renderer.pushIsolatedLayer(0.5, MixBlendMode::Normal);
   }
-  ASSERT_THAT(renderer.texturePoolStats().bytes, testing::Gt(kPoolFloorBytes));
+  renderer.setPaint(solidFill(css::RGBA(200, 40, 40, 255)));
+  renderer.drawRect(Box2d({16, 16}, {48, 48}), StrokeParams{});
+  for (int layer = 0; layer < kLayers; ++layer) {
+    renderer.popIsolatedLayer();
+  }
+  renderer.endFrame();
+  const RendererGeodeTexturePoolStats beforeTrim = renderer.texturePoolStats();
+  ASSERT_THAT(beforeTrim.bytes, testing::Gt(kPoolFloorBytes));
+  const std::uint64_t releasesBefore = device->lifetimeTextureReleases();
 
   renderer.trimTexturePool(RendererGeodeTexturePoolTrim::ToFloor);
-  LogStep("trimmed to the floor");
   EXPECT_THAT(renderer.texturePoolStats().bytes, testing::Le(kPoolFloorBytes));
   EXPECT_THAT(renderer.texturePoolStats().budgetBytes, testing::Eq(kPoolFloorBytes));
 
   renderer.trimTexturePool(RendererGeodeTexturePoolTrim::All);
-  LogStep("trimmed everything");
   EXPECT_THAT(renderer.texturePoolStats().bytes, testing::Eq(0u));
   EXPECT_THAT(renderer.texturePoolStats().textureCount, testing::Eq(0u));
+  EXPECT_THAT(device->lifetimeTextureReleases() - releasesBefore,
+              testing::Eq(beforeTrim.textureCount))
+      << "the device must release every texture that the pool dropped";
+  EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
 }
 
 // A trim forgets the heavy frame's working set even when rendering resumes before the idle decay:
