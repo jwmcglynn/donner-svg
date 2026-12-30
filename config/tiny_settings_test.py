@@ -15,7 +15,7 @@ from python.runfiles import runfiles
 # Runfiles paths of config/extensions.bzl, .bazelrc and build_defs/rules.bzl, from the arguments.
 _PATHS = []
 
-_FLAG = re.compile(r"--//donner/svg/renderer:(\w+)=(\w+)")
+_FLAG = re.compile(r"--//donner/(?:svg/renderer|script):(\w+)=(\w+)")
 
 
 def _read(index):
@@ -40,7 +40,7 @@ class TinySettingsTest(unittest.TestCase):
         defaults = {word.arg: ast.literal_eval(word.value) for word in call.keywords}
         self.tiny = {
             name: str(defaults[name]).lower()
-            for name in ("renderer", "filters", "text", "text_full")
+            for name in ("renderer", "filters", "scripting", "text", "text_full")
         }
 
     def test_the_bazel_config_selects_the_same_settings(self):

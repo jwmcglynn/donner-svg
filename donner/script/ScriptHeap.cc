@@ -4,15 +4,31 @@
 #include <cstring>
 #include <limits>
 
+#include "donner/base/Utils.h"
+
 namespace donner::script {
 
-bool ScriptHeap::reserve(std::size_t added) {
-  if (added > limit_ - used_) {
+namespace {
+
+/// Largest size of a block, so that the sizes of a few blocks can be added.
+constexpr std::size_t kMaximumSize = std::numeric_limits<std::size_t>::max() / 16;
+
+}  // namespace
+
+void ScriptHeap::reachLimit() {
+  if (!limitReached_) {
     limitReached_ = true;
-    return false;
+    if (onLimit_) {
+      onLimit_();
+    }
   }
+}
+
+void ScriptHeap::count(std::size_t added) {
   used_ += added;
-  return true;
+  if (used_ > limit_) {
+    reachLimit();
+  }
 }
 
 void* ScriptHeap::link(Header* header, std::size_t size) {
@@ -34,26 +50,21 @@ void ScriptHeap::unlink(Header* header) {
 }
 
 void* ScriptHeap::allocate(std::size_t size) {
-  if (size > std::numeric_limits<std::size_t>::max() - sizeof(Header)) {
-    limitReached_ = true;
+  if (size > limit_ || size > kMaximumSize) {
+    reachLimit();
     return nullptr;
   }
-  const std::size_t total = sizeof(Header) + size;
-  if (!reserve(total)) {
-    return nullptr;
-  }
-  void* memory = std::malloc(total);
-  if (memory == nullptr) {
-    used_ -= total;
-    limitReached_ = true;
-    return nullptr;
-  }
+  void* memory = std::malloc(sizeof(Header) + size);
+  // INVARIANT: The engine does not survive a small request that fails, so end the program, as `new`
+  // does.
+  UTILS_RELEASE_ASSERT_MSG(memory != nullptr, "Out of memory");
+  count(sizeof(Header) + size);
   return link(static_cast<Header*>(memory), size);
 }
 
 void* ScriptHeap::allocateZeroed(std::size_t count, std::size_t size) {
-  if (size != 0 && count > std::numeric_limits<std::size_t>::max() / size) {
-    limitReached_ = true;
+  if (size != 0 && count > kMaximumSize / size) {
+    reachLimit();
     return nullptr;
   }
   void* result = allocate(count * size);
@@ -69,18 +80,17 @@ void* ScriptHeap::reallocate(void* pointer, std::size_t size) {
   }
   Header* header = HeaderOf(pointer);
   const std::size_t oldSize = header->size;
-  if (size > oldSize && !reserve(size - oldSize)) {
+  // INVARIANT: A list that grows by a few elements at a time gets its memory, however large it is,
+  // because the engine does not always check the result.
+  if (size > kMaximumSize || (size > limit_ && size / 2 > oldSize)) {
+    reachLimit();
     return nullptr;
   }
   unlink(header);
   void* memory = std::realloc(header, sizeof(Header) + size);
-  if (memory == nullptr) {
-    used_ -= size > oldSize ? size - oldSize : 0;
-    limitReached_ = true;
-    link(header, oldSize);
-    return nullptr;
-  }
-  used_ -= size < oldSize ? oldSize - size : 0;
+  UTILS_RELEASE_ASSERT_MSG(memory != nullptr, "Out of memory");
+  used_ -= oldSize;
+  count(size);
   return link(static_cast<Header*>(memory), size);
 }
 

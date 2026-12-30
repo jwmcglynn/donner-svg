@@ -331,15 +331,16 @@ public:
     RequestFontPreviews(shell, {std::move(family)});
   }
 
-  /// Drops the startup queue of background font previews, so no preview work shares the render
-  /// worker with a test's foreground renders.
-  static void DropBackgroundFontPreviews(EditorShell& shell) {
-    shell.pendingFontPreviews_.clear();
-    shell.backgroundFontPreviewFamilies_.clear();
-  }
-
   static std::size_t PendingFontPreviewCount(const EditorShell& shell) {
     return shell.pendingFontPreviews_.size();
+  }
+
+  static const std::deque<std::string>& PendingFontPreviews(const EditorShell& shell) {
+    return shell.pendingFontPreviews_;
+  }
+
+  static std::size_t CatalogFontFamilyCount(const EditorShell& shell) {
+    return shell.fontCatalog_.families().size();
   }
 
   static void PumpPickerPreviews(gui::EditorWindow& window, EditorShell& shell) {
@@ -387,6 +388,17 @@ public:
   static void HandleSampleThumbnailResult(EditorShell& shell, SampleThumbnailRenderResult result) {
     result.taskGeneration = shell.previewTaskGeneration_;
     shell.handleAuxiliaryPreviewResult(std::move(result));
+  }
+
+  /// Deliver the result of a font preview as if the render worker had just finished it.
+  static void HandleFontPreviewResult(EditorShell& shell, const std::string& family,
+                                      SampleThumbnailRenderOutcome outcome) {
+    shell.fontPreviewInFlight_ = family;
+    shell.handleAuxiliaryPreviewResult(
+        SampleThumbnailRenderResult{.kind = AuxiliaryPreviewKind::FontFamily,
+                                    .key = internal::FontPreviewKey(family),
+                                    .taskGeneration = shell.previewTaskGeneration_,
+                                    .outcome = outcome});
   }
 
   static bool SampleThumbnailLaneDrained(const EditorShell& shell) {
@@ -1365,6 +1377,10 @@ public:
 
   static bool SelectToolIsDragging(const EditorShell& shell) {
     return shell.selectTool_.isDragging();
+  }
+
+  static void BeginMarquee(EditorShell& shell, const Vector2d& documentPoint) {
+    shell.selectTool_.beginMarquee(shell.app_, documentPoint, /*additive=*/false);
   }
 
   static bool SelectToolIsMarqueeing(const EditorShell& shell) {

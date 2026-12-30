@@ -9,7 +9,7 @@ structure	el:desc	conformant	-	-	yes
 structure	el:title	partial	low	S	yes
 structure	el:metadata	conformant	-	-	yes
 structure	el:style	partial	medium	M	yes
-structure	el:script	not-applicable	-	-	yes
+structure	el:script	partial	low	M	yes
 structure	el:a	partial	low	S	yes
 structure	el:view	partial	low	M	yes
 structure	el:foreignObject	partial	medium	L	yes
@@ -36,7 +36,7 @@ structure	attr:timelinebegin@svg	missing	low	S	no
 structure	attr:title@style	missing	low	S	no
 structure	attr:transform@svg	conformant	-	-	yes
 structure	attr:type@a	not-applicable	-	-	no
-structure	attr:type@script	not-applicable	-	-	no
+structure	attr:type@script	partial	low	M	yes
 structure	attr:type@style	conformant	-	-	yes
 structure	attr:autofocus@a, animate, animateMotion, animateTransform, circle, clipPath, defs, desc, ellipse, feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDistantLight, feDropShadow, feFlood, feFuncA, feFuncB, feFuncG, feFuncR, feGaussianBlur, feImage, feMerge, feMergeNode, feMorphology, feOffset, fePointLight, feSpecularLighting, feSpotLight, feTile, feTurbulence, filter, foreignObject, g, image, line, linearGradient, marker, mask, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	not-applicable	-	-	no
 structure	attr:class@a, animate, animateMotion, animateTransform, circle, clipPath, defs, desc, ellipse, feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDistantLight, feDropShadow, feFlood, feFuncA, feFuncB, feFuncG, feFuncR, feGaussianBlur, feImage, feMerge, feMergeNode, feMorphology, feOffset, fePointLight, feSpecularLighting, feSpotLight, feTile, feTurbulence, filter, foreignObject, g, image, line, linearGradient, marker, mask, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	partial	low	S	yes
@@ -192,7 +192,7 @@ structure	feat:svg2/a-link-activation	not-applicable	-	-	no
 structure	feat:svg2/a-nested-links	conformant-untested	low	S	no
 structure	feat:svg2/link-pseudo-classes-and-ua-cursor	missing	low	S	no
 structure	feat:svg2/fragment-bare-name-view	conformant	-	-	yes
-structure	feat:svg2/fragment-svgview	missing	low	M	no
+structure	feat:svg2/fragment-svgview	partial	low	S	yes
 structure	feat:svg2/fragment-media-spatial	missing	low	S	no
 structure	feat:svg2/fragment-media-temporal	missing	low	S	no
 structure	feat:svg2/view-element-not-rendered	conformant	-	-	yes
@@ -747,7 +747,7 @@ paint_servers_markers_images	feat:svg2/image-broken	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/image-href-resolution	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/image-data-url	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/image-fragment-only-href	divergent	low	M	no
-paint_servers_markers_images	feat:svg2/image-media-fragments	partial	low	L	yes
+paint_servers_markers_images	feat:svg2/image-media-fragments	partial	low	S	yes
 paint_servers_markers_images	feat:svg2/image-external-resource-restrictions	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/image-recursion	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/image-no-inheritance	conformant	-	-	yes
@@ -3373,7 +3373,7 @@ selectors_cascade	feat:css-scoping-1/shadow-inheritance	conformant	-	-	yes
 selectors_cascade	feat:css-scoping-1/scope-at-rule-2014	not-applicable	-	-	no
 selectors_cascade	feat:css-scoping-1/shadow-piercing-selectors	not-applicable	-	-	no
 selectors_cascade	feat:css-scoping-1/region-pseudo-element	not-applicable	-	-	no
-color_compositing	prop:color	partial	low	S	yes
+color_compositing	prop:color	conformant	-	-	yes
 color_compositing	feat:css-color-4/color-property-hsl-storage	conformant	-	-	yes
 color_compositing	feat:css-color-4/non-rgba-storage-paths	partial	low	S	yes
 color_compositing	val:color/initial-value	conformant	-	-	yes
@@ -3387,7 +3387,7 @@ color_compositing	feat:css-color-4/opacity-offscreen-group	conformant	-	-	yes
 color_compositing	feat:css-color-4/opacity-multiply-rounding	divergent	low	S	yes
 color_compositing	feat:css-color-4/tagged-images	missing	low	L	no
 color_compositing	feat:css-color-4/untagged-colors-srgb	conformant-untested	-	-	no
-color_compositing	feat:css-color-4/color-type-grammar	partial	low	S	yes
+color_compositing	feat:css-color-4/color-type-grammar	conformant	-	-	yes
 color_compositing	val:color/hex-3-digit	conformant	-	-	yes
 color_compositing	val:color/hex-4-digit	conformant	-	-	yes
 color_compositing	val:color/hex-6-digit	conformant	-	-	yes
@@ -3396,26 +3396,26 @@ color_compositing	feat:css-color-4/hex-invalid-forms	conformant	-	-	yes
 color_compositing	val:color/named-colors	conformant	-	-	yes
 color_compositing	val:color/transparent	conformant	-	-	yes
 color_compositing	val:color/currentcolor	conformant	-	-	yes
-color_compositing	val:color/AccentColor	missing	low	S	no
-color_compositing	val:color/AccentColorText	missing	low	S	no
-color_compositing	val:color/ActiveText	missing	low	S	no
-color_compositing	val:color/ButtonBorder	missing	low	S	no
-color_compositing	val:color/ButtonFace	missing	low	S	no
-color_compositing	val:color/ButtonText	missing	low	S	no
-color_compositing	val:color/Canvas	missing	low	S	no
-color_compositing	val:color/CanvasText	missing	low	S	no
-color_compositing	val:color/Field	missing	low	S	no
-color_compositing	val:color/FieldText	missing	low	S	no
-color_compositing	val:color/GrayText	missing	low	S	no
-color_compositing	val:color/Highlight	missing	low	S	no
-color_compositing	val:color/HighlightText	missing	low	S	no
-color_compositing	val:color/LinkText	missing	low	S	no
-color_compositing	val:color/Mark	missing	low	S	no
-color_compositing	val:color/MarkText	missing	low	S	no
-color_compositing	val:color/SelectedItem	missing	low	S	no
-color_compositing	val:color/SelectedItemText	missing	low	S	no
-color_compositing	val:color/VisitedText	missing	low	S	no
-color_compositing	val:color/deprecated-system-colors	missing	low	S	no
+color_compositing	val:color/AccentColor	conformant	-	-	yes
+color_compositing	val:color/AccentColorText	conformant	-	-	yes
+color_compositing	val:color/ActiveText	conformant	-	-	yes
+color_compositing	val:color/ButtonBorder	conformant	-	-	yes
+color_compositing	val:color/ButtonFace	conformant	-	-	yes
+color_compositing	val:color/ButtonText	conformant	-	-	yes
+color_compositing	val:color/Canvas	conformant	-	-	yes
+color_compositing	val:color/CanvasText	conformant	-	-	yes
+color_compositing	val:color/Field	conformant	-	-	yes
+color_compositing	val:color/FieldText	conformant	-	-	yes
+color_compositing	val:color/GrayText	conformant	-	-	yes
+color_compositing	val:color/Highlight	conformant	-	-	yes
+color_compositing	val:color/HighlightText	conformant	-	-	yes
+color_compositing	val:color/LinkText	conformant	-	-	yes
+color_compositing	val:color/Mark	conformant	-	-	yes
+color_compositing	val:color/MarkText	conformant	-	-	yes
+color_compositing	val:color/SelectedItem	conformant	-	-	yes
+color_compositing	val:color/SelectedItemText	conformant	-	-	yes
+color_compositing	val:color/VisitedText	conformant	-	-	yes
+color_compositing	val:color/deprecated-system-colors	conformant	-	-	yes
 color_compositing	feat:css-color-4/quirky-hex-colors	not-applicable	-	-	yes
 color_compositing	feat:css-color-4/color-keyword-case-insensitivity	conformant	-	-	yes
 color_compositing	feat:css-color-4/color-parse-error-handling	conformant	-	-	yes
@@ -4119,7 +4119,7 @@ xml_data_formats	feat:svg2-linking/valid-target-properties	conformant	-	-	yes
 xml_data_formats	feat:svg2-linking/circular-references	conformant	-	-	yes
 xml_data_formats	feat:svg2-linking/invalid-reference-error-behavior	conformant	-	-	yes
 xml_data_formats	feat:svg2-linking/cors-fetch	not-applicable	-	-	no
-xml_data_formats	feat:svg2-linking/svg-fragment-identifiers	missing	low	M	no
+xml_data_formats	feat:svg2-linking/svg-fragment-identifiers	partial	low	S	yes
 xml_data_formats	feat:svg2-conform/wellformed-xml-required	conformant	-	-	yes
 xml_data_formats	feat:svg2-conform/error-processing	spec-ambiguity	low	-	yes
 xml_data_formats	feat:svg2-conform/interpreter-xml-constructs	partial	low	M	yes
@@ -4139,4 +4139,4 @@ xml_data_formats	feat:svgz/http-header-mismatch	not-applicable	-	-	no
 xml_data_formats	feat:mime/svg-media-type	partial	low	S	yes
 xml_data_formats	feat:mime/content-sniffing	conformant-untested	-	-	yes
 xml_data_formats	feat:mime/host-loader-has-no-type-channel	partial	low	S	yes
-xml_data_formats	feat:mime/fragment-identifiers	missing	low	M	no
+xml_data_formats	feat:mime/fragment-identifiers	partial	low	S	yes

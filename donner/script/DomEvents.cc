@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -25,18 +28,40 @@ using svg::DomPointerData;
 /// Call the function of a listener. Returns its result, or an exception.
 JSValue CallFunction(JSContext* context, JSValueConst callback, JSValueConst self,
                      JSValueConst event) {
-  JSValueConst arguments[] = {event};
   if (JS_IsFunction(context, callback)) {
-    return JS_Call(context, callback, self, 1, arguments);
+    return JS_Call(context, callback, self, 1, &event);
   }
   const JSValue function = JS_GetPropertyStr(context, callback, "handleEvent");
   if (JS_IsException(function)) {
     return function;
   }
   const JSValue result = JS_IsFunction(context, function)
-                             ? JS_Call(context, function, callback, 1, arguments)
+                             ? JS_Call(context, function, callback, 1, &event)
                              : JS_ThrowTypeError(context, "The listener has no handleEvent");
   JS_FreeValue(context, function);
+  return result;
+}
+
+/**
+ * Call a function while a script can use an event.
+ *
+ * @param context Context of the engine.
+ * @param event The event.
+ * @param function Gets the object that has the listener and the object of the event.
+ * @return Result of \p function, or an exception.
+ */
+JSValue CallWithEvent(JSContext* context, svg::DomEvent& event,
+                      const std::function<JSValue(JSValueConst, JSValueConst)>& function) {
+  DomObjects& objects = DomObjects::Of(context);
+  const JSValue object = objects.events().enter(context, objects, event);
+  if (JS_IsException(object)) {
+    return object;
+  }
+  const JSValue self = JS_DupValue(context, objects.events().find(object)->currentTarget);
+  const JSValue result = function(self, object);
+  objects.events().leave(context, object);
+  JS_FreeValue(context, self);
+  JS_FreeValue(context, object);
   return result;
 }
 
@@ -65,15 +90,9 @@ bool CallListener(JSContext* context, Entity target, std::uint64_t id, svg::DomE
     objects.eraseListener(context, *listeners, listener);
   }
 
-  JSValue result = objects.events().enter(context, objects, event);
-  if (!JS_IsException(result)) {
-    const JSValue object = result;
-    const JSValue self = JS_DupValue(context, objects.events().find(object)->currentTarget);
-    result = CallFunction(context, callback, self, object);
-    objects.events().leave(context, object);
-    JS_FreeValue(context, self);
-    JS_FreeValue(context, object);
-  }
+  const JSValue result = CallWithEvent(context, event, [&](JSValueConst self, JSValueConst object) {
+    return CallFunction(context, callback, self, object);
+  });
   JS_FreeValue(context, callback);
   const bool succeeded = !JS_IsException(result);
   JS_FreeValue(context, result);
@@ -654,6 +673,36 @@ JSValue AddEventClass(ClassBuilder& builder, EventInterface eventInterface, cons
   return prototype;
 }
 
+/**
+ * Compile the text of an event attribute.
+ *
+ * @param context Context of the engine.
+ * @param element Object of the element that has the attribute.
+ * @param code The text.
+ * @return A function with the event as its first and second parameter, or an exception.
+ */
+JSValue CompileEventAttribute(JSContext* context, JSValueConst element, std::string_view code) {
+  // SPEC: HTML, "getting the current value of the event handler": a name stands for a property of
+  // the element, then of the document, and then for a global variable. SVG 2, section 15.8 (Event
+  // attributes), names the event `evt`, and HTML names it `event`.
+  // Text such as `}(f());{` can leave the inner function, but it runs with the same rights and
+  // limits as the rest.
+  const std::string text =
+      "with(arguments[0])with(this){return function(evt,event){" + std::string(code) + "\n}}";
+  const DomObjects& objects = DomObjects::Of(context);
+  JSValue argument = JS_NewStringLen(context, text.data(), text.size());
+  const JSValue outer = JS_CallConstructor(context, objects.functionConstructor(), 1, &argument);
+  JS_FreeValue(context, argument);
+  if (JS_IsException(outer)) {
+    return outer;
+  }
+  JSValue document = objects.documentObject(context);
+  const JSValue function = JS_Call(context, outer, element, 1, &document);
+  JS_FreeValue(context, document);
+  JS_FreeValue(context, outer);
+  return function;
+}
+
 }  // namespace
 
 void AddEventFunctions(ClassBuilder& builder, JSValueConst eventTarget) {
@@ -669,6 +718,26 @@ void AddEventFunctions(ClassBuilder& builder, JSValueConst eventTarget) {
   AddEventClass(builder, EventInterface::PointerEvent, "PointerEvent", mouseEvent, kPointerMembers);
   AddEventClass(builder, EventInterface::WheelEvent, "WheelEvent", mouseEvent, kWheelMembers);
   AddEventClass(builder, EventInterface::FocusEvent, "FocusEvent", uiEvent, kRelatedTargetMembers);
+}
+
+bool RunEventAttribute(JSContext* context, svg::DomEvent& event, std::string_view code) {
+  const JSValue result = CallWithEvent(context, event, [&](JSValueConst self, JSValueConst object) {
+    const JSValue function = CompileEventAttribute(context, self, code);
+    if (JS_IsException(function)) {
+      return function;
+    }
+    JSValueConst arguments[] = {object, object};
+    const JSValue value = JS_Call(context, function, self, std::size(arguments), arguments);
+    JS_FreeValue(context, function);
+    return value;
+  });
+  // SPEC: HTML, "the event handler processing algorithm": false cancels the event.
+  if (JS_IsBool(result) && JS_ToBool(context, result) == 0) {
+    event.preventDefault();
+  }
+  const bool succeeded = !JS_IsException(result);
+  JS_FreeValue(context, result);
+  return succeeded;
 }
 
 }  // namespace donner::script

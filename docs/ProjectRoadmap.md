@@ -224,8 +224,8 @@ The editor's composited canvas shipped in v0.8. Remaining:
 
 ### Interactivity
 
-Donner answers hit-testing queries and accepts host-delivered events; it runs no event loop and
-executes no scripts. Available today:
+Donner answers hit-testing queries and accepts host-delivered events; it runs no event loop.
+Builds with the `scripting` setting run the scripts of a document. Available today:
 
 - `DonnerController::findIntersecting` and `findAllIntersecting` return the topmost or every
   painted element at a document-space point. `HitTestMode::SvgPointerEvents` (the default) honors
@@ -345,8 +345,9 @@ Conformance under v0.5).
 
 Open feature gaps on the v1.0 milestone:
 
-- [ ] `svgView()` and media fragments
+- [x] `<view>` element and `#svgView(...)` fragment navigation
       ([#1236](https://github.com/jwmcglynn/donner/issues/1236)).
+- [ ] Media fragments (`#xywh=`, `#t=`).
 - [ ] `<foreignObject>` ([#1237](https://github.com/jwmcglynn/donner/issues/1237)).
 - [ ] A typed cascade and documented backend policy for the rendering hints
       ([#1235](https://github.com/jwmcglynn/donner/issues/1235)).
