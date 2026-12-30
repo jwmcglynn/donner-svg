@@ -75,27 +75,27 @@ public:
   /// @name Setters
   /// Set one part, as the setter of the same name of the `URL` class does for scripts. A value that
   /// is not valid, that does not fit the scheme, or that makes the URL longer than \ref
-  /// kMaximumSize changes nothing.
+  /// kMaximumSize changes nothing. They return false if the URL cannot have this part at all.
   /// @{
 
   /// Set the scheme. Everything from a colon on is ignored.
-  void setProtocol(std::string_view value);
+  bool setProtocol(std::string_view value);
   /// Set the user name.
-  void setUsername(std::string_view value);
+  bool setUsername(std::string_view value);
   /// Set the password.
-  void setPassword(std::string_view value);
+  bool setPassword(std::string_view value);
   /// Set the host, and the port if \p value has one.
-  void setHost(std::string_view value);
+  bool setHost(std::string_view value);
   /// Set the host without the port.
-  void setHostname(std::string_view value);
+  bool setHostname(std::string_view value);
   /// Set the port, or remove it if \p value is empty. Everything after the digits is ignored.
-  void setPort(std::string_view value);
+  bool setPort(std::string_view value);
   /// Set the path.
-  void setPathname(std::string_view value);
+  bool setPathname(std::string_view value);
   /// Set the query, or remove it if \p value is empty. A `?` at the start is optional.
-  void setSearch(std::string_view value);
+  bool setSearch(std::string_view value);
   /// Set the fragment, or remove it if \p value is empty. A `#` at the start is optional.
-  void setHash(std::string_view value);
+  bool setHash(std::string_view value);
 
   /// @}
 
@@ -138,7 +138,7 @@ private:
   bool setHostAndPort(std::string_view text, HostSource source);
   bool setFileHost(std::string_view text);
   bool setPortFromDigits(std::string_view digits);
-  void setHostFrom(std::string_view value, HostSource source);
+  bool setHostFrom(std::string_view value, HostSource source);
   void setQuery(std::string_view text);
 
   /// Call \p change with this URL, and undo it if the URL gets too long.

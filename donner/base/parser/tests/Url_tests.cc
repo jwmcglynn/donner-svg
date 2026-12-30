@@ -211,7 +211,7 @@ TEST(Url, Origin) {
 
 struct SetterCase {
   std::string_view href;
-  void (Url::*setter)(std::string_view);
+  bool (Url::*setter)(std::string_view);
   std::string_view value;
   std::string_view expected;
 };
@@ -284,6 +284,22 @@ INSTANTIATE_TEST_SUITE_P(
                     SetterCase{"http://h/?q#f", &Url::setHash, "##a b", "http://h/?q##a%20b"},
                     SetterCase{"http://h/?q#f", &Url::setHash, "", "http://h/?q"},
                     SetterCase{"data:a", &Url::setHash, "f", "data:a#f"}));
+
+TEST(Url, SettersTellWhetherTheUrlCanHaveThePart) {
+  Url opaque = Url::Parse("data:a").value();
+  Url file = Url::Parse("file:///a").value();
+  for (const auto setter : {&Url::setUsername, &Url::setPassword, &Url::setPort}) {
+    EXPECT_FALSE((opaque.*setter)("1"));
+    EXPECT_FALSE((file.*setter)("1"));
+  }
+  for (const auto setter : {&Url::setHost, &Url::setHostname, &Url::setPathname}) {
+    EXPECT_FALSE((opaque.*setter)("1"));
+    EXPECT_TRUE((file.*setter)("a b"));
+  }
+  for (const auto setter : {&Url::setProtocol, &Url::setSearch, &Url::setHash}) {
+    EXPECT_TRUE((opaque.*setter)(""));
+  }
+}
 
 TEST(Url, RefusesTextThatIsTooLong) {
   const std::string large(Url::kMaximumSize, 'a');

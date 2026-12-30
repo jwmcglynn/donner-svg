@@ -731,18 +731,18 @@ void Url::changeWithinLimit(const auto& change) {
 }
 
 // SPEC: https://url.spec.whatwg.org/#scheme-state with a state override.
-void Url::setProtocol(std::string_view value) {
+bool Url::setProtocol(std::string_view value) {
   const std::string text = RemoveTabsAndNewlines(value) + ':';
   std::string_view rest = text;
   const std::optional<std::string_view> authored = SplitUrlScheme(rest);
   if (!authored) {
-    return;
+    return true;
   }
   const std::string scheme = StringUtils::ToLowerAscii(*authored);
   const SpecialScheme* special = FindSpecialScheme(scheme);
   if ((special != nullptr) != isSpecial() || (scheme == "file" && (hasCredentials() || port_)) ||
       (isFile() && hostname().empty())) {
-    return;
+    return true;
   }
   changeWithinLimit([&](Url& url) {
     url.scheme_ = scheme;
@@ -750,31 +750,36 @@ void Url::setProtocol(std::string_view value) {
       url.port_ = std::nullopt;
     }
   });
+  return true;
 }
 
-void Url::setUsername(std::string_view value) {
-  if (canHaveCredentialsOrPort()) {
-    changeWithinLimit([value](Url& url) { url.username_ = Encode(value, kUserInfoEncodeSet); });
+bool Url::setUsername(std::string_view value) {
+  if (!canHaveCredentialsOrPort()) {
+    return false;
   }
+  changeWithinLimit([value](Url& url) { url.username_ = Encode(value, kUserInfoEncodeSet); });
+  return true;
 }
 
-void Url::setPassword(std::string_view value) {
-  if (canHaveCredentialsOrPort()) {
-    changeWithinLimit([value](Url& url) { url.password_ = Encode(value, kUserInfoEncodeSet); });
+bool Url::setPassword(std::string_view value) {
+  if (!canHaveCredentialsOrPort()) {
+    return false;
   }
+  changeWithinLimit([value](Url& url) { url.password_ = Encode(value, kUserInfoEncodeSet); });
+  return true;
 }
 
-void Url::setHost(std::string_view value) {
-  setHostFrom(value, HostSource::HostSetter);
+bool Url::setHost(std::string_view value) {
+  return setHostFrom(value, HostSource::HostSetter);
 }
 
-void Url::setHostname(std::string_view value) {
-  setHostFrom(value, HostSource::HostnameSetter);
+bool Url::setHostname(std::string_view value) {
+  return setHostFrom(value, HostSource::HostnameSetter);
 }
 
-void Url::setHostFrom(std::string_view value, HostSource source) {
+bool Url::setHostFrom(std::string_view value, HostSource source) {
   if (hasOpaquePath_) {
-    return;
+    return false;
   }
   const std::string text = RemoveTabsAndNewlines(value);
   std::string_view host = text;
@@ -784,25 +789,27 @@ void Url::setHostFrom(std::string_view value, HostSource source) {
     // SPEC: https://url.spec.whatwg.org/#host-state: the host stays if only the port is not valid.
     (void)(url.isFile() ? url.setFileHost(host) : url.setHostAndPort(host, source));
   });
+  return true;
 }
 
-void Url::setPort(std::string_view value) {
+bool Url::setPort(std::string_view value) {
   if (!canHaveCredentialsOrPort()) {
-    return;
+    return false;
   }
   if (value.empty()) {
     port_ = std::nullopt;
-    return;
+    return true;
   }
   const std::string text = RemoveTabsAndNewlines(value);
   if (const std::string_view digits = LeadingDigits(text); !digits.empty()) {
     (void)setPortFromDigits(digits);
   }
+  return true;
 }
 
-void Url::setPathname(std::string_view value) {
+bool Url::setPathname(std::string_view value) {
   if (hasOpaquePath_) {
-    return;
+    return false;
   }
   changeWithinLimit([value](Url& url) {
     url.path_.clear();
@@ -813,9 +820,10 @@ void Url::setPathname(std::string_view value) {
       url.path_ = '/';
     }
   });
+  return true;
 }
 
-void Url::setSearch(std::string_view value) {
+bool Url::setSearch(std::string_view value) {
   changeWithinLimit([value](Url& url) {
     if (value.empty()) {
       url.query_ = std::nullopt;
@@ -823,9 +831,10 @@ void Url::setSearch(std::string_view value) {
       url.setQuery(RemoveTabsAndNewlines(value.substr(value.starts_with('?') ? 1 : 0)));
     }
   });
+  return true;
 }
 
-void Url::setHash(std::string_view value) {
+bool Url::setHash(std::string_view value) {
   changeWithinLimit([value](Url& url) {
     if (value.empty()) {
       url.fragment_ = std::nullopt;
@@ -834,6 +843,7 @@ void Url::setHash(std::string_view value) {
                              kFragmentEncodeSet);
     }
   });
+  return true;
 }
 
 }  // namespace donner::parser
