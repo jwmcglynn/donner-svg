@@ -158,7 +158,7 @@ Two rules keep dispatch safe:
 
 `DonnerController` turns the actions of a pointer into `pointer*` and `mouse*` events, `wheel`, `click`,
 `dblclick` and the focus events, and passes the same events to declarative animations. It remembers
-the hovered elements, the pressed buttons and the focus, so an application keeps one controller for
+the hovered elements and the pressed buttons, so an application keeps one controller for
 each document.
 
 - **`<use>`.** Listeners of a referenced element run for each instance, as
