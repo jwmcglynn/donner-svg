@@ -140,7 +140,7 @@ private:
   void append(const TransformOrigin& value) { appendMembers<2>(value); }
   void append(const css::RGBA& value) { appendMembers<4>(value); }
   void append(const css::HSLA& value) { appendMembers<4>(value); }
-  void append(const css::Color& value) { appendMembers<1>(value); }
+  void append(const css::Color& value) { appendMembers<2>(value); }
   void append(const PaintServer& value) { appendMembers<1>(value); }
   void append(const PaintServer::Solid& value) { appendMembers<1>(value); }
   void append(const PaintServer::ElementReference& value) { appendMembers<2>(value); }
@@ -152,6 +152,13 @@ private:
   void append(const TextEmphasisStyle& value) { appendMembers<2>(value); }
   void append(const TextEmphasisPosition& value) { appendMembers<2>(value); }
   void append(const Cursor& value) { appendMembers<2>(value); }
+  void append(const SupportedColorSchemes& value) {
+    const auto& [supported, only, names] = value;
+    fields(supported, only, names != nullptr);
+    if (names) {
+      append(*names);
+    }
+  }
   void append(const CursorImage& value) { appendMembers<3>(value); }
   void append(const CursorImageSetOption& value) { appendMembers<3>(value); }
   void append(const FilterEffect& value) { appendMembers<1>(value); }
