@@ -149,6 +149,13 @@ Lengthd ValueOf(const ThisLength& length) {
   if (value) {
     return *value;
   }
+  // SPEC: SVG 2, section 14.2.3: without `fx` or `fy`, the focal point follows `cx` or `cy`.
+  if (length.info.attribute == LengthAttribute::RadialFx) {
+    return ValueOf({length.element, InfoOf(LengthAttribute::RadialCx), length.isReadOnly});
+  }
+  if (length.info.attribute == LengthAttribute::RadialFy) {
+    return ValueOf({length.element, InfoOf(LengthAttribute::RadialCy), length.isReadOnly});
+  }
   // SPEC: SVG 2, section 11.10.1: without the attribute, `textLength` is the computed length.
   if (length.info.attribute == LengthAttribute::TextLength) {
     if (const auto content = length.element.tryCast<svg::SVGTextContentElement>()) {

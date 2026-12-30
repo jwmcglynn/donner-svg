@@ -76,6 +76,14 @@ constexpr std::array kRegionMembers = {
     Property<&GetAnimatedLength<Attribute::RegionHeight>>("height"),
 };
 
+constexpr std::array kFilterMembers = {
+    Property<&GetAnimatedLength<Attribute::RegionX>>("x"),
+    Property<&GetAnimatedLength<Attribute::RegionY>>("y"),
+    Property<&GetAnimatedLength<Attribute::RegionWidth>>("width"),
+    Property<&GetAnimatedLength<Attribute::RegionHeight>>("height"),
+    Property<&GetAnimatedString<StringAttribute::Href>>("href"),
+};
+
 constexpr std::array kPrimitiveMembers = {
     Property<&GetAnimatedLength<Attribute::PrimitiveX>>("x"),
     Property<&GetAnimatedLength<Attribute::PrimitiveY>>("y"),
@@ -162,7 +170,6 @@ constexpr std::array kGeometryMembers = {
 };
 
 // SPEC: The IDL of SVG 2 (appendix IDL), SVG Animations, Filter Effects 1 and CSS Masking 1.
-// `filter` has no `href`, because Donner does not support that attribute on it.
 // INVARIANT: A class is below its parent class.
 constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGGraphicsElement", "SVGElement"},
@@ -210,7 +217,7 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGFESpotLightElement", "SVGElement", ElementType::FeSpotLight},
     {"SVGFETileElement", "SVGElement", ElementType::FeTile, kPrimitiveMembers},
     {"SVGFETurbulenceElement", "SVGElement", ElementType::FeTurbulence, kPrimitiveMembers},
-    {"SVGFilterElement", "SVGElement", ElementType::Filter, kRegionMembers},
+    {"SVGFilterElement", "SVGElement", ElementType::Filter, kFilterMembers},
     {"SVGForeignObjectElement", "SVGGraphicsElement", ElementType::ForeignObject, kBoxMembers},
     {"SVGGElement", "SVGGraphicsElement", ElementType::G},
     {"SVGImageElement", "SVGGraphicsElement", ElementType::Image, kBoxWithReferenceMembers},
