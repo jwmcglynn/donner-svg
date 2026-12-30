@@ -284,6 +284,7 @@ donner_cc_library(
         "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
         "//conditions:default": [],
     }),
+    visibility = ["//donner/svg:__subpackages__"],
     implementation_deps = [
         "//donner/svg/renderer",
         # The tiny-skia renderer is linked in every build (pure CPU, no wgpu).

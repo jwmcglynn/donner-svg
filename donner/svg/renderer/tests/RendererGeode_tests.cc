@@ -16579,6 +16579,75 @@ INSTANTIATE_TEST_SUITE_P(Filters, TiledFilterExactnessTest, testing::ValuesIn(kT
                            return std::string(info.param.name);
                          });
 
+/// A filter function moves content from outside the left and the bottom edge into view, on canvases
+/// where the filter runs in tiles along one axis or both, and on one where only the raster with the
+/// content outside is larger than a tile. The reference has a region past all four edges, so its
+/// tiles meet at other pixels and a line at a tile edge would show as a difference.
+TEST_F(RendererGeodeTest, FilterFunctionsFromOutsideMatchAFilterElementInTiles) {
+  struct Canvas {
+    std::string_view name;
+    Vector2i size;
+    std::uint64_t tiledFilters;
+  };
+  struct Function {
+    std::string_view name;
+    std::string_view function;
+    std::string_view primitive;
+  };
+  constexpr std::array<Function, 2> kFunctions = {{
+      {"shadow", "drop-shadow(24px -24px 0 blue)",
+       "<feDropShadow dx=\"24\" dy=\"-24\" stdDeviation=\"0\" flood-color=\"blue\"/>"},
+      {"blur", "blur(8px)", "<feGaussianBlur stdDeviation=\"8\"/>"},
+  }};
+  for (const Canvas& canvas :
+       {Canvas{"one_axis", {600, 400}, 3}, Canvas{"both_axes", {1024, 768}, 3},
+        Canvas{"margin_only", {500, 300}, 0}}) {
+    for (const Function& function : kFunctions) {
+      const std::string label = std::string(canvas.name) + "_" + std::string(function.name);
+      SCOPED_TRACE(label);
+      const std::string width = std::to_string(canvas.size.x);
+      const std::string height = std::to_string(canvas.size.y);
+      const auto source = [&](const std::string& filter) {
+        return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + width + "\" height=\"" +
+               height +
+               "\"><filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-200\" y=\"-200\" "
+               "color-interpolation-filters=\"sRGB\" width=\"" +
+               std::to_string(canvas.size.x + 400) + "\" height=\"" +
+               std::to_string(canvas.size.y + 400) + "\">" + std::string(function.primitive) +
+               "</filter><rect x=\"-20\" y=\"100\" width=\"16\" height=\"64\" fill=\"seagreen\" " +
+               filter + "/><rect x=\"200\" y=\"" + std::to_string(canvas.size.y + 4) +
+               "\" width=\"64\" height=\"16\" fill=\"seagreen\" " + filter +
+               "/><rect x=\"60\" y=\"30\" width=\"" + std::to_string(canvas.size.x - 100) +
+               "\" height=\"" + std::to_string(canvas.size.y - 80) +
+               "\" rx=\"20\" fill=\"orange\" " + filter + "/></svg>";
+      };
+      RendererResourceStats stats;
+      const RendererBitmap expected = RenderFilterCanvas(
+          sharedDevice(), source("filter=\"url(#f)\""), canvas.size, std::nullopt, stats);
+      const RendererBitmap actual = RenderFilterCanvas(
+          sharedDevice(), source("style=\"filter: " + std::string(function.function) + "\""),
+          canvas.size, std::nullopt, stats);
+      EXPECT_THAT(stats, TiledFilterGraphs(canvas.tiledFilters)) << "Premise: tiles of the canvas";
+      EXPECT_THAT(stats, ReducedFilterRasters(0, 1));
+      components::FilterGraph blur;
+      blur.nodes.push_back({.primitive = components::filter_primitive::GaussianBlur{
+                                .stdDeviationX = 8, .stdDeviationY = 8}});
+      EXPECT_THAT(sharedDevice()
+                      ->filterEngine()
+                      .executionPlan(blur, static_cast<uint32_t>(canvas.size.x) + 25,
+                                     static_cast<uint32_t>(canvas.size.y), Transform2d())
+                      .tiles,
+                  testing::Gt(1u))
+          << "Premise: the raster with the content outside is larger than a tile";
+      EXPECT_THAT(test::PixelAt(expected, 5, 130)[3], testing::Gt(0)) << "left edge";
+      EXPECT_THAT(test::PixelAt(expected, 240, canvas.size.y - 6)[3], testing::Gt(0))
+          << "bottom edge";
+      editor::tests::CompareBitmapToBitmap(actual, expected, "filter_function_in_tiles_" + label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// Tiles leave room for a kernel that `kernelUnitLength` spreads over more pixels than its order.
 /// Each kernel moves the circle by 16 pixels, along x or along y. A 512 x 512 canvas fits in one
 /// pass without a smaller tile extent.
