@@ -19,6 +19,7 @@
 
 namespace donner::css {
 
+using ::testing::AllOf;
 using ::testing::Eq;
 using ::testing::IsEmpty;
 using ::testing::Ne;
@@ -155,9 +156,8 @@ TEST(Color, ByNameDeprecatedSystemColors) {
            {"windowframe", "buttonborder"},
            {"windowtext", "canvastext"},
        })) {
-    const std::optional<Color> color = Color::ByName(name);
-    EXPECT_THAT(color, Ne(std::nullopt)) << name;
-    EXPECT_EQ(color, Color::ByName(replacement)) << name << " and " << replacement;
+    EXPECT_THAT(Color::ByName(name), AllOf(Ne(std::nullopt), Eq(Color::ByName(replacement))))
+        << name << " and " << replacement;
   }
 }
 
