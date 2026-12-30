@@ -168,7 +168,8 @@ bool IsPointInFillArea(const Path& path, FillRule fillRule, const Vector2d& poin
 
 /**
  * Returns true if \p path fills some area at \p point. In contrast to \ref IsPointInFillArea, a
- * point on a line without area is not hit. A point on the edge of an area is.
+ * point on a line without area is not hit. A point on the edge of an area is, and also one on an
+ * edge that is too complex to find out.
  *
  * @param path Geometry in the space where the distance to the edge matters. An uneven scale would
  *   magnify the tolerance of a path before its transform.
