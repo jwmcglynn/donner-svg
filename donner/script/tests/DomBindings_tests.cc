@@ -202,6 +202,10 @@ INSTANTIATE_TEST_SUITE_P(
         ExpressionCase{"NameWithSeveralWords",
                        "(a.style.strokeWidth = 2, [a.style.strokeWidth, a.style['stroke-width']])",
                        "2,2"},
+        ExpressionCase{"ColorScheme",
+                       "(a.style.colorScheme = 'light dark', a.style.colorScheme = 'only',"
+                       " [a.style.colorScheme, a.getAttribute('style')])",
+                       "light dark,color-scheme: light dark;"},
         ExpressionCase{"RemoveWithEmptyText",
                        "(a.style.fill = 'red', a.style.fill = '', a.getAttribute('style'))", ""},
         ExpressionCase{"RemoveWithNull",

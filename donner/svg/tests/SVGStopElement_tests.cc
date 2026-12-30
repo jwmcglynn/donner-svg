@@ -58,6 +58,14 @@ TEST(SVGStopElementTests, SetStopColorProgrammatically) {
   EXPECT_EQ(stop->stopColor(), css::Color(css::RGBA(0, 0xFF, 0, 0xFF)));
 }
 
+TEST(SVGStopElementTests, SetStopColorKeepsASystemColor) {
+  auto stop = instantiateSubtreeElementAs<SVGStopElement>("<stop style='color-scheme: dark'/>");
+  stop->setStopColor(css::Color(css::SystemColor::Canvas));
+  EXPECT_THAT(stop->getAttribute("stop-color"), testing::Optional(Eq("canvas")));
+  EXPECT_EQ(stop->stopColor(), css::Color(css::SystemColor::Canvas));
+  EXPECT_EQ(stop->computedStopColor(), css::Color(css::RGBA::RGB(0x12, 0x12, 0x12)));
+}
+
 TEST(SVGStopElementTests, SetStopOpacityProgrammatically) {
   auto stop = instantiateSubtreeElementAs<SVGStopElement>("<stop />");
   stop->setStopOpacity(0.3);
