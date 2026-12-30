@@ -352,7 +352,7 @@ Open feature gaps on the v1.0 milestone:
       ([#1235](https://github.com/jwmcglynn/donner/issues/1235)).
 - [x] Filters on the root `<svg>` element, and an evaluation of `backdrop-filter`
       ([#1252](https://github.com/jwmcglynn/donner/issues/1252)).
-- [ ] A settled contract for the at-risk SVG 2 `vector-effect` values
+- [x] A settled contract for the at-risk SVG 2 `vector-effect` values
       ([#1232](https://github.com/jwmcglynn/donner/issues/1232)).
 - [x] Clip silhouettes for bitmap-only glyphs
       ([#1231](https://github.com/jwmcglynn/donner/issues/1231)).
