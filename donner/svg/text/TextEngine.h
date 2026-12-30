@@ -422,6 +422,15 @@ public:
     /// Whether the point is only in the spacing after a character, which is not always in the
     /// object bounding box of \ref source. False if \ref source has no box.
     bool onlyInSpacing = false;
+    std::size_t run = 0;  ///< Layout run of the characters. A later run is painted above it.
+  };
+
+  /// Element that has a point in its object bounding box.
+  struct BoxHit {
+    Entity element = entt::null;  ///< Authored text content element.
+    /// First layout run of the element. Its box is above the characters of the runs before that
+    /// one, and below its own characters.
+    std::size_t firstRun = 0;
   };
 
   /// Work that one hit test may do to find character cells, in all texts that it looks at. Pass the
@@ -449,14 +458,14 @@ public:
   /// @param styleContext Style mapping of a rendered `<use>` instance; null for authored text.
   /// @param budget Work left for this hit test, which the search reduces. If null, the search has a
   ///   new budget.
-  /// @param[out] outBoxes If not null, receives the authored elements of the text, its root
-  ///   included, that have the point in their object bounding box, topmost first. Empty if the
-  ///   search reached its limit.
+  /// @param[out] outBoxes If not null, receives the elements of the text, its root included, that
+  ///   have the point in their object bounding box, topmost first. Empty if the search reached its
+  ///   limit.
   /// @return One entry for each text span found at \p point.
   std::vector<TextHit> textSourcesAtPosition(EntityHandle handle, const Vector2d& point,
                                              const TextStyleContext* styleContext = nullptr,
                                              CellHitBudget* budget = nullptr,
-                                             std::vector<Entity>* outBoxes = nullptr) const;
+                                             std::vector<BoxHit>* outBoxes = nullptr) const;
 
   /// Cached per-face relative unit ratios (`ex`, `cap`, `ch`, `ic`, normal `lh`).
   struct CachedFaceUnits {

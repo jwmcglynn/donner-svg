@@ -89,6 +89,9 @@ struct ComputedTextGeometryComponent {
   std::unordered_map<entt::entity, Box2d> objectBoundsByEntity;
   ///< Glyph-cell bounds by text content entity subtree, built once per text root.
 
+  /// Index of the first layout run in the subtree of each text content entity.
+  std::unordered_map<entt::entity, std::size_t> firstRunByEntity;
+
   /// Style of each layout run that a `::first-line` or `::first-letter` rule changed, or null for
   /// a run with the style of its source element. Empty if the text has no such rule.
   std::vector<std::shared_ptr<const PropertyRegistry>> pseudoStyleByRun;

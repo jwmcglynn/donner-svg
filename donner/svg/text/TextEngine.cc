@@ -6135,6 +6135,23 @@ void BuildTextObjectBoundsIndex(Registry& registry, Entity textRootEntity,
   }
 }
 
+/// Fills \ref components::ComputedTextGeometryComponent::firstRunByEntity for all elements of a
+/// text.
+void BuildFirstRunIndex(const Registry& registry, Entity textRootEntity,
+                        components::ComputedTextGeometryComponent& cache) {
+  cache.firstRunByEntity.clear();
+  for (std::size_t run = 0; run < cache.sourceEntityByRun.size(); ++run) {
+    // INVARIANT: If an element has an entry, all elements around it have one too. So this visits
+    // each element once.
+    for (Entity entity = cache.sourceEntityByRun[run];
+         entity != entt::null && cache.firstRunByEntity.try_emplace(entity, run).second &&
+         entity != textRootEntity;) {
+      const auto* tree = registry.try_get<donner::components::TreeComponent>(entity);
+      entity = tree != nullptr ? tree->parent() : Entity(entt::null);
+    }
+  }
+}
+
 std::vector<const components::ComputedTextGeometryComponent::CharacterGeometry*> filteredCharacters(
     Registry& registry, EntityHandle handle,
     const components::ComputedTextGeometryComponent& cache) {
@@ -14947,6 +14964,7 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
   // unseen scalable bitmap strike.
   cache.bitmapGlyphDecodeRevision = bitmapGlyphDecodeRevision();
   BuildTextObjectBoundsIndex(registry_, textRootEntity, cache);
+  BuildFirstRunIndex(registry_, textRootEntity, cache);
 
   cache.runs = runs;
   cache.retryAfterTextPathWorkRejection =
@@ -15394,15 +15412,16 @@ TextEngine::TextHit TextHitOfRun(const TextEngine& engine,
   return {.source = source,
           .pseudoStyle =
               owner < geometry.pseudoStyleByRun.size() ? geometry.pseudoStyleByRun[owner] : nullptr,
-          .onlyInSpacing = hasBox && !IsInCharacterOfRun(engine, run, point)};
+          .onlyInSpacing = hasBox && !IsInCharacterOfRun(engine, run, point),
+          .run = owner};
 }
 
 /// Returns the elements of the text \p textRoot that have \p point in their object bounding box,
 /// topmost first. An element is above its ancestors and the siblings before it.
-std::vector<Entity> ObjectBoundsAt(EntityHandle textRoot,
-                                   const components::ComputedTextGeometryComponent& geometry,
-                                   const Vector2d& point) {
-  std::vector<Entity> result;
+std::vector<TextEngine::BoxHit> ObjectBoundsAt(
+    EntityHandle textRoot, const components::ComputedTextGeometryComponent& geometry,
+    const Vector2d& point) {
+  std::vector<TextEngine::BoxHit> result;
   std::vector<Entity> pending{textRoot.entity()};
   while (!pending.empty()) {
     const Entity entity = pending.back();
@@ -15412,7 +15431,10 @@ std::vector<Entity> ObjectBoundsAt(EntityHandle textRoot,
     if (bounds == geometry.objectBoundsByEntity.end() || !bounds->second.contains(point)) {
       continue;
     }
-    result.push_back(entity);
+    const auto firstRun = geometry.firstRunByEntity.find(entity);
+    result.push_back({.element = entity,
+                      .firstRun = firstRun != geometry.firstRunByEntity.end() ? firstRun->second
+                                                                              : std::size_t(0)});
     const auto& registry = *textRoot.registry();
     for (Entity child = registry.get<donner::components::TreeComponent>(entity).lastChild();
          child != entt::null;
@@ -15491,7 +15513,7 @@ std::vector<TextEngine::TextHit> FindTextHits(
 
 std::vector<TextEngine::TextHit> TextEngine::textSourcesAtPosition(
     EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext,
-    CellHitBudget* budget, std::vector<Entity>* outBoxes) const {
+    CellHitBudget* budget, std::vector<BoxHit>* outBoxes) const {
   if (budget != nullptr && budget->glyphs == 0) {
     if (outBoxes != nullptr) {
       outBoxes->clear();
@@ -15505,6 +15527,7 @@ std::vector<TextEngine::TextHit> TextEngine::textSourcesAtPosition(
     occurrence = occurrenceGeometry(handle, *styleContext, /*retainOutlines=*/false, &runs);
     occurrence.runs = std::move(runs);
     BuildTextObjectBoundsIndex(registry_, textRoot.entity(), occurrence);
+    BuildFirstRunIndex(registry_, textRoot.entity(), occurrence);
   }
   const components::ComputedTextGeometryComponent& geometry =
       styleContext != nullptr ? occurrence : ensureComputedTextGeometryComponent(handle);
@@ -15513,7 +15536,7 @@ std::vector<TextEngine::TextHit> TextEngine::textSourcesAtPosition(
   std::vector<TextHit> result =
       FindTextHits(*this, geometry, point, budget != nullptr ? *budget : ownBudget, complete);
   if (outBoxes != nullptr) {
-    *outBoxes = complete ? ObjectBoundsAt(textRoot, geometry, point) : std::vector<Entity>();
+    *outBoxes = complete ? ObjectBoundsAt(textRoot, geometry, point) : std::vector<BoxHit>();
   }
   return result;
 }

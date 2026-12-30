@@ -4703,37 +4703,48 @@ bool TextBoundingBoxContains(Registry& registry, Entity entity, EntityHandle tex
                                         .transformPosition(point));
 }
 
-/// Get the first element that \p filter accepts, or `entt::null`.
+/// Get the topmost element that \p filter accepts, or `entt::null`.
 /// @param registry Document registry. @param filter Filter for the point.
 /// @param hits Characters at the point, topmost first.
 /// @param boxes Elements whose bounding box has the point, topmost first.
 /// @param instanceStyles Style mapping of a rendered `<use>` instance; null for authored text.
 Entity FirstElementHit(Registry& registry, TextHitFilter& filter,
-                       std::span<const TextEngine::TextHit> hits, std::span<const Entity> boxes,
+                       std::span<const TextEngine::TextHit> hits,
+                       std::span<const TextEngine::BoxHit> boxes,
                        const TextStyleContext* instanceStyles) {
   const auto rendered = [&](Entity source) {
     return instanceStyles != nullptr ? instanceStyles->styleEntityFor(source) : source;
   };
+  // SPEC: SVG 2 section 15.6, The 'pointer-events' property: with `bounding-box`, an element is hit
+  // in its whole bounding box, so also between its characters.
+  const auto acceptedBox = [&](std::span<const TextEngine::BoxHit> candidates) -> Entity {
+    for (const TextEngine::BoxHit& box : candidates) {
+      const Entity element = rendered(box.element);
+      if (filter.accepts(element, nullptr) && UsesBoundingBoxForPointerEvents(registry, element)) {
+        return element;
+      }
+    }
+    return entt::null;
+  };
   for (const TextEngine::TextHit& hit : hits) {
+    const auto above = static_cast<std::size_t>(
+        std::ranges::find_if(boxes, [&](const auto& box) { return box.firstRun <= hit.run; }) -
+        boxes.begin());
+    if (const Entity element = acceptedBox(boxes.first(above)); element != entt::null) {
+      return element;
+    }
+    boxes = boxes.subspan(above);
     const Entity content = rendered(hit.source);
     if (filter.accepts(content, hit.pseudoStyle.get()) &&
         !(hit.onlyInSpacing && UsesBoundingBoxForPointerEvents(registry, content))) {
       return content;
     }
   }
-  // SPEC: SVG 2 section 15.6, The 'pointer-events' property: with `bounding-box`, an element is hit
-  // in its whole bounding box, so also between its characters.
-  for (const Entity source : boxes) {
-    const Entity element = rendered(source);
-    if (filter.accepts(element, nullptr) && UsesBoundingBoxForPointerEvents(registry, element)) {
-      return element;
-    }
-  }
-  return entt::null;
+  return acceptedBox(boxes);
 }
 
 /// Find the topmost element of a text that receives pointer events at a point: an element that owns
-/// a character there, or else one with `pointer-events: bounding-box` whose box has the point.
+/// a character there, or one with `pointer-events: bounding-box` whose box has the point.
 /// @param registry Document registry. @param entity Rendered entity of the text.
 /// @param textRoot The authored `<text>`. @param point Point in document coordinates.
 /// @param budget Work left for the hit test.
@@ -4761,7 +4772,7 @@ Entity FindTextContent(Registry& registry, Entity entity, EntityHandle textRoot,
   const Transform2d entityFromDocumentTransform =
       LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity)).inverse();
   TextHitFilter filter(registry, entity, point);
-  std::vector<Entity> boxes;
+  std::vector<TextEngine::BoxHit> boxes;
   const std::vector<TextEngine::TextHit> hits = textEngine->textSourcesAtPosition(
       textRoot, entityFromDocumentTransform.transformPosition(point),
       instanceStyles ? &*instanceStyles : nullptr, &budget, &boxes);
