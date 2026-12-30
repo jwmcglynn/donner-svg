@@ -181,8 +181,9 @@ struct SystemColorEntry {
  * Chromium and Firefox agree on most of the light values. Where they differ, and for the dark
  * values, this is the value of Chromium, unless only the value of Firefox has a contrast of at
  * least 4.5:1 with the color that it is used with: `AccentColor`, and the light `ActiveText` and
- * `GrayText`. `Highlight` is opaque, as in Firefox, and does not depend on the color scheme, as in
- * Chromium.
+ * `GrayText`. The dark `GrayText` is the value of neither: the `#808080` of Chromium has a contrast
+ * of 2.84:1 with the dark `Field`, and CSS Color 4 expects the color to be readable. `Highlight` is
+ * opaque, as in Firefox, and does not depend on the color scheme, as in Chromium.
  */
 constexpr std::array<SystemColorEntry, 19> kSystemColors = {{
     {"accentcolor"sv, RGBA::RGB(0x00, 0x60, 0xDF), RGBA::RGB(0x00, 0x60, 0xDF)},
@@ -195,7 +196,7 @@ constexpr std::array<SystemColorEntry, 19> kSystemColors = {{
     {"canvastext"sv, RGBA::RGB(0x00, 0x00, 0x00), RGBA::RGB(0xFF, 0xFF, 0xFF)},
     {"field"sv, RGBA::RGB(0xFF, 0xFF, 0xFF), RGBA::RGB(0x3B, 0x3B, 0x3B)},
     {"fieldtext"sv, RGBA::RGB(0x00, 0x00, 0x00), RGBA::RGB(0xFF, 0xFF, 0xFF)},
-    {"graytext"sv, RGBA::RGB(0x6D, 0x6D, 0x6D), RGBA::RGB(0x80, 0x80, 0x80)},
+    {"graytext"sv, RGBA::RGB(0x6D, 0x6D, 0x6D), RGBA::RGB(0xB0, 0xB0, 0xB0)},
     {"highlight"sv, RGBA::RGB(0x19, 0x67, 0xD2), RGBA::RGB(0x19, 0x67, 0xD2)},
     {"highlighttext"sv, RGBA::RGB(0xFF, 0xFF, 0xFF), RGBA::RGB(0xFF, 0xFF, 0xFF)},
     {"linktext"sv, RGBA::RGB(0x00, 0x00, 0xEE), RGBA::RGB(0x9E, 0x9E, 0xFF)},

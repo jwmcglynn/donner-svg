@@ -131,7 +131,7 @@ TEST(Color, ByNameSystemColors) {
            {"canvastext", SystemColor::CanvasText, RgbHex(0x000000), RgbHex(0xFFFFFF)},
            {"field", SystemColor::Field, RgbHex(0xFFFFFF), RgbHex(0x3B3B3B)},
            {"fieldtext", SystemColor::FieldText, RgbHex(0x000000), RgbHex(0xFFFFFF)},
-           {"graytext", SystemColor::GrayText, RgbHex(0x6D6D6D), RgbHex(0x808080)},
+           {"graytext", SystemColor::GrayText, RgbHex(0x6D6D6D), RgbHex(0xB0B0B0)},
            {"highlight", SystemColor::Highlight, RgbHex(0x1967D2), RgbHex(0x1967D2)},
            {"highlighttext", SystemColor::HighlightText, RgbHex(0xFFFFFF), RgbHex(0xFFFFFF)},
            {"linktext", SystemColor::LinkText, RgbHex(0x0000EE), RgbHex(0x9E9EFF)},
@@ -188,7 +188,8 @@ double SystemColorContrast(SystemColor first, SystemColor second, ColorScheme sc
 
 /// @test Text and its background have a contrast of at least 4.5:1 in both color schemes.
 ///
-/// `GrayText` is only checked on `Canvas`. CSS Color 4 allows a lower contrast for it.
+/// `GrayText` on `ButtonFace` is checked separately, since its contrast is lower. CSS Color 4
+/// allows this.
 TEST(Color, ContrastOfSystemColors) {
   struct Case {
     SystemColor background;
@@ -202,9 +203,10 @@ TEST(Color, ContrastOfSystemColors) {
            {SystemColor::Canvas, SystemColor::VisitedText, 11.01, 9.74},
            {SystemColor::Canvas, SystemColor::ActiveText, 4.53, 4.69},
            {SystemColor::Canvas, SystemColor::ButtonBorder, 21.0, 18.73},
-           {SystemColor::Canvas, SystemColor::GrayText, 5.17, 4.74},
+           {SystemColor::Canvas, SystemColor::GrayText, 5.17, 8.64},
            {SystemColor::ButtonFace, SystemColor::ButtonText, 18.26, 5.33},
            {SystemColor::Field, SystemColor::FieldText, 21.0, 11.20},
+           {SystemColor::Field, SystemColor::GrayText, 5.17, 5.17},
            {SystemColor::Mark, SystemColor::MarkText, 19.56, 19.56},
            {SystemColor::Highlight, SystemColor::HighlightText, 5.37, 5.37},
            {SystemColor::SelectedItem, SystemColor::SelectedItemText, 5.37, 6.43},
@@ -216,6 +218,13 @@ TEST(Color, ContrastOfSystemColors) {
     EXPECT_THAT(SystemColorContrast(background, foreground, ColorScheme::Dark),
                 AllOf(DoubleNear(dark, 0.01), Ge(4.5)));
   }
+
+  EXPECT_THAT(
+      SystemColorContrast(SystemColor::ButtonFace, SystemColor::GrayText, ColorScheme::Light),
+      DoubleNear(4.50, 0.01));
+  EXPECT_THAT(
+      SystemColorContrast(SystemColor::ButtonFace, SystemColor::GrayText, ColorScheme::Dark),
+      DoubleNear(2.46, 0.01));
 }
 
 /// @test Each deprecated system color has the value of the system color that replaces it.
