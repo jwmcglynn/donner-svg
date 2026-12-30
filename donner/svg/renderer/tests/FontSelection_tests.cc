@@ -433,7 +433,6 @@ TEST(FontSelectionTest, AdvanceUnitsMatchTheDrawnVariableInstance) {
     EXPECT_THAT(metrics.chUnitInEm * metrics.fontSize, testing::DoubleNear(zero, 1e-3));
     EXPECT_THAT(metrics.icUnitInEm * metrics.fontSize,
                 testing::DoubleNear(DrawnLength(document, "#water" + id), 1e-3));
-    // An upright glyph starts at an offset from the position, which both elements share.
     const auto start = document.querySelector("#zero" + id)
                            ->cast<SVGTextElement>()
                            .getStartPositionOfChar(0)

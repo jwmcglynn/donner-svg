@@ -1055,6 +1055,8 @@ TEST(ExternalUseRetentionTest, UsesInOtherColorsKeepTheLayoutOfTheSymbol) {
     bool keepsLayout = true;  ///< Whether no frame after the first lays out the whole file.
   };
   constexpr std::string_view kHalf = R"svg(<rect width="50%" height="8"/>)svg";
+  constexpr std::string_view kHalfAndCanvas = R"svg(<rect width="50%" height="4"/>
+      <rect y="4" width="50%" height="4" fill="canvas"/>)svg";
   constexpr std::string_view kRedAndBlue = R"svg(<rect width="8" height="8" fill="red"/>
       <rect x="16" width="8" height="8" fill="blue"/>)svg";
   constexpr Case kCases[] = {
@@ -1090,6 +1092,26 @@ TEST(ExternalUseRetentionTest, UsesInOtherColorsKeepTheLayoutOfTheSymbol) {
        kHalf, R"svg(<rect width="8" height="8" fill="red"/>)svg", /*keepsLayout=*/false},
       {"gradient-of-the-host", R"(width="16" fill="red")", R"svg(width="16" fill="url(#host)")svg",
        kHalf, kRedAndBlue, /*keepsLayout=*/false},
+      // A system color in the content follows the color scheme of each use.
+      {"color-scheme", R"(width="16" style="color-scheme: light")",
+       R"(width="16" style="color-scheme: dark")",
+       R"svg(<rect width="50%" height="8" fill="canvas"/>)svg",
+       R"svg(<rect width="8" height="8" fill="#ffffff"/>
+         <rect x="16" width="8" height="8" fill="#121212"/>)svg",
+       /*keepsLayout=*/false},
+      {"color-scheme-and-fill", R"(width="16" fill="red" style="color-scheme: light")",
+       R"(width="16" fill="blue" style="color-scheme: dark")", kHalfAndCanvas,
+       R"svg(<rect width="8" height="4" fill="red"/>
+         <rect y="4" width="8" height="4" fill="#ffffff"/>
+         <rect x="16" width="8" height="4" fill="blue"/>
+         <rect x="16" y="4" width="8" height="4" fill="#121212"/>)svg",
+       /*keepsLayout=*/false},
+      {"fill-in-a-dark-scheme", R"(width="16" fill="red" style="color-scheme: dark")",
+       R"(width="16" fill="blue" style="color-scheme: dark")", kHalfAndCanvas,
+       R"svg(<rect width="8" height="4" fill="red"/>
+         <rect y="4" width="8" height="4" fill="#121212"/>
+         <rect x="16" width="8" height="4" fill="blue"/>
+         <rect x="16" y="4" width="8" height="4" fill="#121212"/>)svg"},
   };
   for (const Case& testCase : kCases) {
     const auto use = [](std::string_view attributes) {

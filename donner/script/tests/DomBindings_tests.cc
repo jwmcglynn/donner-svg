@@ -282,6 +282,10 @@ INSTANTIATE_TEST_SUITE_P(
                        " 'ry', 'stop-opacity', 'stopOpacity', 'transform', 'width', 'x', 'y']"
                        ".filter((name) => !(name in a.style)).join()",
                        ""},
+        ExpressionCase{"ColorScheme",
+                       "(a.style.colorScheme = 'light dark', a.style.colorScheme = 'only',"
+                       " [a.style.colorScheme, a.getAttribute('style')])",
+                       "light dark,color-scheme: light dark;"},
         ExpressionCase{"RemoveWithEmptyText",
                        "(a.style.fill = 'red', a.style.fill = '', a.getAttribute('style'))", ""},
         ExpressionCase{"RemoveWithNull",
