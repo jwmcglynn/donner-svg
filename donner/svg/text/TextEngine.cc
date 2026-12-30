@@ -5355,8 +5355,10 @@ std::vector<double> WrappingAnchorShifts(std::vector<WrappingGlyph>& flat,
 /// Per-line block-axis offsets derived from each line's tallest inline box.
 struct WrappedLineOffsets {
   double baseLineHeightPx = 0.0;         //!< Text root's default line height.
-  std::vector<double> prefixHeights;     //!< Cumulative line heights `[0..lineCount]`.
-  std::vector<size_t> customLineCounts;  //!< Cumulative count of lines != baseLineHeightPx.
+  std::vector<double> lineOffsets;       //!< Local offset from each block's reset line.
+  std::vector<size_t> offsetBlockLines;  //!< Block reset line that `lineOffsets[line]` sums from.
+  std::vector<size_t> customLineCounts;  //!< Custom line count in `[offsetBlockLines[line], line)`.
+  std::vector<double> lineHeights;       //!< Resolved height of each line (fallback summation).
 
   /// Distance from the start of \p item's block to \p item's line.
   double offsetFor(const WrappingGlyph& item) const {
@@ -5364,12 +5366,21 @@ struct WrappedLineOffsets {
       return 0.0;
     }
     const size_t blockLine = item.line - item.lineOffset;
-    if (item.line >= prefixHeights.size() || blockLine >= prefixHeights.size() ||
-        customLineCounts[item.line] == customLineCounts[blockLine]) {
-      // INVARIANT: equal heights give an exact multiple of the line height, as for other blocks.
+    if (item.line >= lineOffsets.size() || blockLine >= lineHeights.size()) {
       return static_cast<double>(item.lineOffset) * baseLineHeightPx;
     }
-    return prefixHeights[item.line] - prefixHeights[blockLine];
+    if (offsetBlockLines[item.line] == blockLine) {
+      if (customLineCounts[item.line] == 0) {
+        // INVARIANT: equal heights give an exact multiple of the line height, as for other blocks.
+        return static_cast<double>(item.lineOffset) * baseLineHeightPx;
+      }
+      return lineOffsets[item.line];
+    }
+    double offset = 0.0;
+    for (size_t line = blockLine; line < item.line; ++line) {
+      offset += lineHeights[line];
+    }
+    return offset;
   }
 };
 
@@ -5416,14 +5427,18 @@ double ResolveLineHeightFromRuns(
 /// Forced line breaks only participate on otherwise empty lines so a break starting a new span or
 /// ending `::first-line` does not inflate the preceding line.
 void CollectLineMetadata(const std::vector<WrappingGlyph>& flat, size_t numLines, size_t runCount,
-                         std::vector<uint8_t>& isFirstLine,
+                         std::vector<uint8_t>& isFirstLine, std::vector<uint8_t>& startsBlock,
                          std::vector<std::vector<size_t>>& lineRuns) {
   isFirstLine.assign(numLines, 0);
+  startsBlock.assign(numLines, 0);
   lineRuns.assign(numLines, {});
   std::vector<std::vector<size_t>> breakLineRuns(numLines);
   for (const auto& item : flat) {
     if (item.line >= numLines) {
       continue;
+    }
+    if (item.lineOffset == 0) {
+      startsBlock[item.line] = 1;
     }
     if (item.blockStartsAtFirstLine && item.lineOffset == 0) {
       isFirstLine[item.line] = 1;
@@ -5466,7 +5481,7 @@ std::vector<size_t> CollectFirstLineRuns(std::span<const uint8_t> isFirstLine,
   return pooled;
 }
 
-/// Accumulate line heights and prefix sums for \p flat across \p numLines lines.
+/// Accumulate block-local line offsets for \p flat across \p numLines lines.
 ///
 /// SPEC: CSS Inline 3 section 5.1 / 5.3: each line starts at the root box height (using the
 /// `::first-line` root box on first lines) and grows to hold the tallest inline box present on it.
@@ -5480,24 +5495,44 @@ WrappedLineOffsets BuildWrappedLineOffsets(
     return result;
   }
   std::vector<uint8_t> isFirstLine;
+  std::vector<uint8_t> startsBlock;
   std::vector<std::vector<size_t>> lineRuns;
-  CollectLineMetadata(flat, numLines, runCount, isFirstLine, lineRuns);
+  CollectLineMetadata(flat, numLines, runCount, isFirstLine, startsBlock, lineRuns);
   std::vector<uint8_t> seen(runCount, 0);
   const std::vector<size_t> firstLineRuns = CollectFirstLineRuns(isFirstLine, lineRuns, seen);
-  result.prefixHeights.assign(numLines + 1, 0.0);
-  result.customLineCounts.assign(numLines + 1, 0);
+  std::optional<double> pooledFirstLineHeight;
+  double runningOffset = 0.0;
+  size_t runningBlockLine = 0;
+  size_t runningCustomCount = 0;
+  result.lineOffsets.assign(numLines, 0.0);
+  result.offsetBlockLines.assign(numLines, 0);
+  result.customLineCounts.assign(numLines, 0);
+  result.lineHeights.assign(numLines, lineHeightPx);
   for (size_t line = 0; line < numLines; ++line) {
-    const bool first = isFirstLine[line] != 0;
-    if (!first) {
-      DeduplicateLineRuns(lineRuns[line], seen);
+    result.lineOffsets[line] = runningOffset;
+    result.offsetBlockLines[line] = runningBlockLine;
+    result.customLineCounts[line] = runningCustomCount;
+    if (startsBlock[line] != 0) {
+      runningOffset = 0.0;
+      runningBlockLine = line;
+      runningCustomCount = 0;
     }
-    const std::span<const size_t> runs =
-        first ? std::span<const size_t>(firstLineRuns) : std::span<const size_t>(lineRuns[line]);
-    const double height = ResolveLineHeightFromRuns(first, runs, lineHeightPx,
-                                                    resolveFirstLineHeight, resolveSpanLineHeight);
-    result.prefixHeights[line + 1] = result.prefixHeights[line] + height;
-    result.customLineCounts[line + 1] =
-        result.customLineCounts[line] + static_cast<size_t>(height != lineHeightPx);
+    const bool first = isFirstLine[line] != 0;
+    double height = lineHeightPx;
+    if (first) {
+      if (!pooledFirstLineHeight.has_value()) {
+        pooledFirstLineHeight = ResolveLineHeightFromRuns(
+            true, firstLineRuns, lineHeightPx, resolveFirstLineHeight, resolveSpanLineHeight);
+      }
+      height = *pooledFirstLineHeight;
+    } else {
+      DeduplicateLineRuns(lineRuns[line], seen);
+      height = ResolveLineHeightFromRuns(false, lineRuns[line], lineHeightPx,
+                                         resolveFirstLineHeight, resolveSpanLineHeight);
+    }
+    result.lineHeights[line] = height;
+    runningOffset += height;
+    runningCustomCount += static_cast<size_t>(height != lineHeightPx);
   }
   return result;
 }

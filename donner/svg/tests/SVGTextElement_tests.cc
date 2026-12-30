@@ -3315,6 +3315,15 @@ TEST(SVGTextElementPublicApiTests, TspanLineHeightEdgeCases) {
     EXPECT_THAT(startY(document, "#c"), testing::DoubleNear(100.0, 1e-4));
     EXPECT_THAT(startY(document, "#d") - startY(document, "#c"), testing::DoubleNear(10.0, 1e-4));
   }
+  {
+    // A huge finite earlier line height must not swallow custom line offsets after a y reset.
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="20" font-size="10" style="white-space:pre;line-height:20px"><tspan
+        style="line-height:1e20px">ab</tspan>&#10;<tspan id="c" y="100"
+        style="line-height:40px">c</tspan>&#10;<tspan id="d">d</tspan></text>)svg");
+    EXPECT_THAT(startY(document, "#c"), testing::DoubleNear(100.0, 1e-4));
+    EXPECT_THAT(startY(document, "#d") - startY(document, "#c"), testing::DoubleNear(40.0, 1e-4));
+  }
 }
 
 TEST(SVGTextElementPublicApiTests, TallContentBeforeTextPathExpandsContinuedFirstLine) {
