@@ -22,10 +22,13 @@ class RemoteCacheConfigTest(unittest.TestCase):
         with open(bazelversion_path, encoding="utf-8") as bazelversion:
             cls.bazel_version = bazelversion.read().strip()
 
-    def test_pinned_bazel_supports_lost_input_rewinding(self):
+    def test_pinned_bazel_keeps_rewound_libraries_for_running_tests(self):
+        # Before 9.4.0, rebuilding a lost library could delete it after Bazel had fetched it for a
+        # local test that uses it through a _solib symlink
+        # (https://github.com/bazelbuild/bazel/pull/32517).
         match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", self.bazel_version)
         self.assertIsNotNone(match, self.bazel_version)
-        self.assertGreaterEqual(tuple(map(int, match.groups())), (8, 7, 0))
+        self.assertGreaterEqual(tuple(map(int, match.groups())), (9, 4, 0))
 
     def test_builds_rewind_evicted_remote_cache_inputs(self):
         self.assertIn("build --rewind_lost_inputs", self.bazelrc_lines)
