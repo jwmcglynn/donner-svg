@@ -1399,10 +1399,6 @@ struct EditorWindow::WgpuState {
   /// Whether finished frames are copied back to the host, remembered so a rebuilt surface asks
   /// for the same thing the first one did.
   bool surfaceReadbackEnabled = false;
-  /// Longest a framebuffer readback waits for its map without the device making progress before
-  /// the device is declared lost; see
-  /// \ref EditorWindow::setFramebufferReadbackBudgetForTesting.
-  std::chrono::milliseconds readbackBudget = geode::kDefaultGpuWaitTimeout;
 
   /// A constructor that gave up before the framebuffer context existed leaves it null with the
   /// rest of the state in place. A visible window may rebuild a missing surface only while its
@@ -2177,15 +2173,6 @@ void EditorWindow::setWgpuDirectRenderCallback(WgpuDirectRenderCallback callback
   wgpuDirectRenderCallback_ = std::move(callback);
 }
 
-void EditorWindow::setFramebufferReadbackBudgetForTesting(std::chrono::milliseconds budget) {
-  if (wgpuState_ == nullptr) {
-    return;
-  }
-  wgpuState_->readbackBudget = budget > std::chrono::milliseconds::zero()
-                                   ? std::min(budget, geode::kDefaultGpuWaitTimeout)
-                                   : geode::kDefaultGpuWaitTimeout;
-}
-
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
 void EditorWindow::forcePresentationSurfaceLossForTesting() {
   if (wgpuState_ != nullptr && wgpuState_->nativeVulkanSurface != 0 &&
@@ -2814,9 +2801,8 @@ void EditorWindow::beginFrameImpl(const EditorWindowInputOverride* inputOverride
   }
 #endif
   if (frameDisplayScaleOverride_ > 0.0) {
-    // The null platform reports a 1:1 framebuffer/window ratio, so ImGui's GLFW
-    // backend just reset DisplayFramebufferScale to 1. Restore the emulated
-    // HiDPI scale and the matching logical DisplaySize for this frame.
+    // INVARIANT: Restore the emulated scale and the matching DisplaySize in every frame. The null
+    // platform reports a ratio of 1, so the GLFW backend of ImGui has just reset them.
     ImGuiIO& io = ImGui::GetIO();
     int framebufferWidth = 0;
     int framebufferHeight = 0;
@@ -2843,11 +2829,11 @@ void EditorWindow::beginFrameImpl(const EditorWindowInputOverride* inputOverride
   previousFrameBeginTime_ = beginFrameStart;
   inputEventsConsumedThisFrame_ = ImGui::GetCurrentContext() != nullptr &&
                                   ImGui::GetCurrentContext()->InputEventsQueue.Size > 0;
-  ImGui::NewFrame();
+  frameStarter_.newFrame();
   ApplyPostNewFrameStallClamp(excessFrameStallSeconds);
 #ifdef __EMSCRIPTEN__
-  // ImGui trickles conflicting transitions such as mouse-down and mouse-up across frames. Preserve
-  // that ordering after the browser coalesces both DOM events into one animation-frame wake.
+  // INVARIANT: Wake again while input waits. ImGui spreads a press and its release over two frames,
+  // also when the browser has delivered both in one wake.
   if (ImGui::GetCurrentContext()->InputEventsQueue.Size > 0) {
     wakeEventLoop();
   }
@@ -3039,8 +3025,8 @@ void EditorWindow::readFrameReadback(const gpu::Buffer& buffer, uint64_t byteSiz
                                      EditorWindowFrameTiming& timing) {
   const geode::GeodeDevice& context = *wgpuState_->framebufferGeodeDevice;
   if (context.isDeviceLost()) {
-    // A lost device never completes the map, so asking would only spend the wait's bound on the
-    // editor thread.
+    // INVARIANT: Do not map on a lost device. The map never completes, so the wait would spend its
+    // whole bound on the editor thread.
     return;
   }
   gpu::Device& device = context.runtimeDevice();
@@ -3049,18 +3035,17 @@ void EditorWindow::readFrameReadback(const gpu::Buffer& buffer, uint64_t byteSiz
   if (mapping.hasError()) {
     return;
   }
-  // The copy completes only after everything queued ahead of it, so the bound is on time without
-  // progress: each wait runs until the device's last progress is a whole bound old, and a device
-  // that has not progressed meanwhile is the one that stopped answering. A device that does not
-  // track progress gives the whole wait the bound. Each look at the map lasts at least one poll
-  // interval, so work that has already completed is never declared lost, and at most
-  // kProgressLookInterval, so progress made meanwhile is read promptly.
+  // INVARIANT: Bound the time without progress, not the whole wait: the copy completes only after
+  // everything queued ahead of it. A device that does not track progress gives the whole wait the
+  // bound. Each look at the map lasts at least one poll interval, so work that has already
+  // completed is never declared lost, and at most kProgressLookInterval, so progress made meanwhile
+  // is read promptly.
   constexpr std::chrono::milliseconds kProgressLookInterval{10};
   const auto waitStart = std::chrono::steady_clock::now();
+  const std::chrono::milliseconds stallBound = context.defaultQueueIdleStallBound();
   const auto untilStalled = [&] {
     return std::max<std::chrono::steady_clock::duration>(
-        device.lastProgress().value_or(waitStart) + wgpuState_->readbackBudget -
-            std::chrono::steady_clock::now(),
+        device.lastProgress().value_or(waitStart) + stallBound - std::chrono::steady_clock::now(),
         std::chrono::steady_clock::duration::zero());
   };
   gpu::MapWaitOutcome outcome = gpu::MapWaitOutcome::TimedOut;
@@ -3083,9 +3068,8 @@ void EditorWindow::readFrameReadback(const gpu::Buffer& buffer, uint64_t byteSiz
     remaining = untilStalled();
   } while (remaining > std::chrono::steady_clock::duration::zero());
   if (outcome == gpu::MapWaitOutcome::TimedOut) {
-    // The runtime leaves a spent budget to its caller. This bound is the editor's, and a map whose
-    // work stopped progressing for it means the device stopped answering, so later frames fail at
-    // once instead.
+    // INVARIANT: The runtime leaves a spent budget to its caller. Declare the loss here, so that
+    // later frames fail at once instead of spending the bound again.
     context.markDeviceLostAfterWaitTimeout(
         geode::GpuWaitSite::ReadbackMap,
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
@@ -3317,8 +3301,9 @@ struct EditorWindow::GpuFrameSubmission {
     if (StartRequestedSmokeReadback(
             requestSmokeReadback, SurfaceUsageSupportsReadback(state.surfaceUsage),
             state.framebufferGeodeDevice, target, static_cast<uint32_t>(size.x),
-            static_cast<uint32_t>(size.y), state.surfaceFormat, state.readbackBudget,
-            smokeRequestId, state.smokeReadbackInFlight, state.smokeReadbackAlive,
+            static_cast<uint32_t>(size.y), state.surfaceFormat,
+            state.framebufferGeodeDevice->defaultQueueIdleStallBound(), smokeRequestId,
+            state.smokeReadbackInFlight, state.smokeReadbackAlive,
             state.smokeReadbackConsecutiveFailures, timing)) {
       smokeHandedOff = true;
     }

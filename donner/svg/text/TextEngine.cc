@@ -69,6 +69,7 @@
 #endif
 #include "donner/svg/text/TextBackendSimple.h"
 #include "donner/svg/text/TextEngineHelpers.h"
+#include "donner/svg/text/TextGlyphCell.h"
 #include "donner/svg/text/TextPathWarp.h"
 #include "donner/svg/text/TextTransform.h"
 #ifdef DONNER_TEXT_FULL
@@ -285,9 +286,18 @@ FontHandle selectBackendSafeFont(const TextBackend& backend, FontManager& fontMa
   return font;
 }
 
-/// Existing shaping treats line feeds and tabs as blanks while retaining source byte offsets.
+/// The characters of computed text that shape as blanks and keep their byte offsets: line feeds,
+/// the forced breaks \ref kParagraphBreak and \ref kLineBreak, and tabs.
+constexpr std::string_view kBlankShapingControls = "\n\v\f\t";
+
 bool IsBlankShapingControl(char32_t cp) {
-  return cp == '\n' || cp == '\t';
+  return cp == U'\n' || cp == U'\v' || cp == U'\f' || cp == U'\t';
+}
+
+/// The first character of \p text at or after \p from that forces a new line under \p mode, or
+/// `npos`.
+size_t FindForcedLineBreak(std::string_view text, WhiteSpace mode, size_t from = 0) {
+  return text.find_first_of(PreservesSegmentBreaks(mode) ? "\n\v\f" : "\v\f", from);
 }
 
 /// Identifies the same typographic interior for shaping and paragraph boundaries.
@@ -3316,16 +3326,21 @@ double InlinePenPosition(const TextGlyph& glyph, bool vertical) {
              : glyph.xPosition;
 }
 
+/// Scales the offset of a vertical glyph's origin from its pen along the inline axis.
+void ScaleVerticalInlineOffset(TextGlyph& glyph, double scale) {
+  glyph.verticalOriginOffset *= scale;
+  if (glyph.verticalInlineOffset) {
+    *glyph.verticalInlineOffset *= scale;
+  }
+}
+
 /**
  * Moves a glyph's pen position to \p pen and scales its inline advance by \p scale. The stretch
  * of an upright vertical glyph along the inline axis also stretches its offset from the pen.
  */
 void PlaceStretchedGlyph(TextGlyph& glyph, double pen, double scale, bool vertical) {
   if (vertical) {
-    glyph.verticalOriginOffset *= scale;
-    if (glyph.verticalInlineOffset) {
-      *glyph.verticalInlineOffset *= scale;
-    }
+    ScaleVerticalInlineOffset(glyph, scale);
     glyph.yPosition = pen + glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
     glyph.yAdvance *= scale;
   } else {
@@ -4201,7 +4216,10 @@ private:
     auto& run = runs_[cluster.runIndex];
     for (size_t index = cluster.glyphStart; index < cluster.glyphEnd; ++index) {
       auto& glyph = run.glyphs[index];
+      // INVARIANT: A staged x position contains the inline offset. Unless both are scaled, the pen
+      // that is found from them is not where the advance starts.
       glyph.xPosition *= scale;
+      ScaleVerticalInlineOffset(glyph, scale);
       glyph.xAdvance *= scale;
       StretchGlyphAlongInlineAxis(glyph, scale, vertical_);
     }
@@ -4553,6 +4571,19 @@ void MarkTextChunkStarts(std::vector<TextRun>& runs, std::span<const ChunkBounda
   }
 }
 
+/// Flags the first glyph that a run has on each line after its first one.
+/// @param runs Runs to change.
+/// @param glyphLines Line of each glyph of each run.
+void MarkLineStarts(std::vector<TextRun>& runs,
+                    const std::vector<std::vector<size_t>>& glyphLines) {
+  for (size_t ri = 0; ri < std::min(runs.size(), glyphLines.size()); ++ri) {
+    const std::vector<size_t>& lines = glyphLines[ri];
+    for (size_t gi = 1; gi < std::min(runs[ri].glyphs.size(), lines.size()); ++gi) {
+      runs[ri].glyphs[gi].startsLine = lines[gi] != lines[gi - 1];
+    }
+  }
+}
+
 void CompactRejectedAnchorGlyphs(std::vector<TextRun>& runs,
                                  const std::vector<std::vector<bool>>& rejected) {
   for (size_t ri = 0; ri < rejected.size(); ++ri) {
@@ -4603,13 +4634,14 @@ double TextAreaIndent(const TextLayoutParams& params) {
   return params.inlineSizePx > 0.0 ? params.textIndentPx : 0.0;
 }
 
-/// Whether text is laid out in lines: it wraps, or it preserves a line feed or a tab.
+/// Whether text is laid out in lines: it wraps, forces a line break, or preserves a tab.
 bool HasLineLayout(const components::ComputedTextComponent& text, const TextLayoutParams& params) {
   return params.inlineSizePx > 0.0 ||
          std::any_of(text.spans.begin(), text.spans.end(), [](const auto& span) {
-           return PreservesSegmentBreaks(span.whiteSpace) &&
-                  std::string_view(span.text.data() + span.start, span.end - span.start)
-                          .find_first_of("\n\t") != std::string_view::npos;
+           const std::string_view value(span.text.data() + span.start, span.end - span.start);
+           return FindForcedLineBreak(value, span.whiteSpace) != std::string_view::npos ||
+                  (PreservesSegmentBreaks(span.whiteSpace) &&
+                   value.find('\t') != std::string_view::npos);
          });
 }
 
@@ -4888,7 +4920,7 @@ struct WrappingGlyph {
   bool backward = false;
 
   bool isSpace() const { return codepoint == ' ' || codepoint == '\t' || codepoint == 0x3000; }
-  bool isBreak() const { return codepoint == '\n' && PreservesSegmentBreaks(mode); }
+  bool isBreak() const { return ForcesLineBreak(codepoint, mode); }
 };
 
 /// The orientation that applies to a line: `text-orientation` only affects vertical text.
@@ -5352,20 +5384,194 @@ std::vector<double> WrappingAnchorShifts(std::vector<WrappingGlyph>& flat,
   return shifts;
 }
 
-double WrappedLineOffset(const WrappingGlyph& item, double lineHeightPx, double firstLineHeightPx) {
-  if (item.lineOffset == 0) {
-    return 0.0;
+/// Per-line block-axis offsets derived from each line's tallest inline box.
+struct WrappedLineOffsets {
+  double baseLineHeightPx = 0.0;         //!< Text root's default line height.
+  std::vector<double> lineOffsets;       //!< Local offset from each block's reset line.
+  std::vector<size_t> offsetBlockLines;  //!< Block reset line that `lineOffsets[line]` sums from.
+  std::vector<size_t> customLineCounts;  //!< Custom line count in `[offsetBlockLines[line], line)`.
+  std::vector<double> lineHeights;       //!< Resolved height of each line (fallback summation).
+
+  /// Distance from the start of \p item's block to \p item's line.
+  double offsetFor(const WrappingGlyph& item) const {
+    if (item.lineOffset == 0) {
+      return 0.0;
+    }
+    const size_t blockLine = item.line - item.lineOffset;
+    if (item.line >= lineOffsets.size() || blockLine >= lineHeights.size()) {
+      return static_cast<double>(item.lineOffset) * baseLineHeightPx;
+    }
+    if (offsetBlockLines[item.line] == blockLine) {
+      if (customLineCounts[item.line] == 0) {
+        // INVARIANT: equal heights give an exact multiple of the line height, as for other blocks.
+        return static_cast<double>(item.lineOffset) * baseLineHeightPx;
+      }
+      return lineOffsets[item.line];
+    }
+    double offset = 0.0;
+    for (size_t line = blockLine; line < item.line; ++line) {
+      offset += lineHeights[line];
+    }
+    return offset;
   }
-  if (item.blockStartsAtFirstLine) {
-    // INVARIANT: equal heights give an exact multiple of the line height, as for the other blocks.
-    return static_cast<double>(item.lineOffset) * lineHeightPx + (firstLineHeightPx - lineHeightPx);
+};
+
+/// Build a \ref WrappedLineOffsets table with no per-line overrides.
+WrappedLineOffsets BuildUniformLineOffsets(double lineHeightPx) {
+  return {.baseLineHeightPx = lineHeightPx};
+}
+
+/// Deduplicate \p runsOnLine in place using \p seen, leaving \p seen cleared on return.
+void DeduplicateLineRuns(std::vector<size_t>& runsOnLine, std::vector<uint8_t>& seen) {
+  size_t uniqueCount = 0;
+  for (const size_t ri : runsOnLine) {
+    if (!seen[ri]) {
+      seen[ri] = 1;
+      runsOnLine[uniqueCount++] = ri;
+    }
   }
-  return static_cast<double>(item.lineOffset) * lineHeightPx;
+  runsOnLine.resize(uniqueCount);
+  for (const size_t ri : runsOnLine) {
+    seen[ri] = 0;
+  }
+}
+
+/// Compute the height of one line from its root box height and participating runs.
+double ResolveLineHeightFromRuns(
+    bool isFirstLine, std::span<const size_t> runsOnLine, double lineHeightPx,
+    const std::function<double(std::span<const size_t>)>& resolveFirstLineHeight,
+    const std::function<double(size_t)>& resolveSpanLineHeight) {
+  double height =
+      isFirstLine && resolveFirstLineHeight ? resolveFirstLineHeight(runsOnLine) : lineHeightPx;
+  if (!resolveSpanLineHeight) {
+    return height;
+  }
+  for (const size_t ri : runsOnLine) {
+    const double spanHeight = resolveSpanLineHeight(ri);
+    if (std::isfinite(spanHeight)) {
+      height = std::max(height, spanHeight);
+    }
+  }
+  return height;
+}
+
+/// Collect per-line first-line flags and participating run indices from \p flat.
+/// Forced line breaks only participate on otherwise empty lines so a break starting a new span or
+/// ending `::first-line` does not inflate the preceding line.
+void CollectLineMetadata(const std::vector<WrappingGlyph>& flat, size_t numLines, size_t runCount,
+                         std::vector<uint8_t>& isFirstLine, std::vector<uint8_t>& startsBlock,
+                         std::vector<std::vector<size_t>>& lineRuns) {
+  isFirstLine.assign(numLines, 0);
+  startsBlock.assign(numLines, 0);
+  lineRuns.assign(numLines, {});
+  std::vector<std::vector<size_t>> breakLineRuns(numLines);
+  for (const auto& item : flat) {
+    if (item.line >= numLines) {
+      continue;
+    }
+    if (item.lineOffset == 0) {
+      startsBlock[item.line] = 1;
+    }
+    if (item.blockStartsAtFirstLine && item.lineOffset == 0) {
+      isFirstLine[item.line] = 1;
+    }
+    if (item.run < runCount) {
+      if (item.isBreak()) {
+        breakLineRuns[item.line].push_back(item.run);
+      } else {
+        lineRuns[item.line].push_back(item.run);
+      }
+    }
+  }
+  for (size_t line = 0; line < numLines; ++line) {
+    if (lineRuns[line].empty()) {
+      lineRuns[line] = std::move(breakLineRuns[line]);
+    }
+  }
+}
+
+/// Pool deduplicated run indices across all lines belonging to the logical first line (including
+/// text before and after a `<textPath>` until the first line break).
+std::vector<size_t> CollectFirstLineRuns(std::span<const uint8_t> isFirstLine,
+                                         const std::vector<std::vector<size_t>>& lineRuns,
+                                         std::vector<uint8_t>& seen) {
+  std::vector<size_t> pooled;
+  for (size_t line = 0; line < lineRuns.size(); ++line) {
+    if (isFirstLine[line] == 0) {
+      continue;
+    }
+    for (const size_t ri : lineRuns[line]) {
+      if (!seen[ri]) {
+        seen[ri] = 1;
+        pooled.push_back(ri);
+      }
+    }
+  }
+  for (const size_t ri : pooled) {
+    seen[ri] = 0;
+  }
+  return pooled;
+}
+
+/// Accumulate block-local line offsets for \p flat across \p numLines lines.
+///
+/// SPEC: CSS Inline 3 section 5.1 / 5.3: each line starts at the root box height (using the
+/// `::first-line` root box on first lines) and grows to hold the tallest inline box present on it.
+WrappedLineOffsets BuildWrappedLineOffsets(
+    const std::vector<WrappingGlyph>& flat, size_t numLines, size_t runCount, double lineHeightPx,
+    const std::function<double(std::span<const size_t>)>& resolveFirstLineHeight,
+    const std::function<double(size_t)>& resolveSpanLineHeight) {
+  WrappedLineOffsets result;
+  result.baseLineHeightPx = lineHeightPx;
+  if (flat.empty() || numLines == 0 || (!resolveFirstLineHeight && !resolveSpanLineHeight)) {
+    return result;
+  }
+  std::vector<uint8_t> isFirstLine;
+  std::vector<uint8_t> startsBlock;
+  std::vector<std::vector<size_t>> lineRuns;
+  CollectLineMetadata(flat, numLines, runCount, isFirstLine, startsBlock, lineRuns);
+  std::vector<uint8_t> seen(runCount, 0);
+  const std::vector<size_t> firstLineRuns = CollectFirstLineRuns(isFirstLine, lineRuns, seen);
+  std::optional<double> pooledFirstLineHeight;
+  double runningOffset = 0.0;
+  size_t runningBlockLine = 0;
+  size_t runningCustomCount = 0;
+  result.lineOffsets.assign(numLines, 0.0);
+  result.offsetBlockLines.assign(numLines, 0);
+  result.customLineCounts.assign(numLines, 0);
+  result.lineHeights.assign(numLines, lineHeightPx);
+  for (size_t line = 0; line < numLines; ++line) {
+    result.lineOffsets[line] = runningOffset;
+    result.offsetBlockLines[line] = runningBlockLine;
+    result.customLineCounts[line] = runningCustomCount;
+    if (startsBlock[line] != 0) {
+      runningOffset = 0.0;
+      runningBlockLine = line;
+      runningCustomCount = 0;
+    }
+    const bool first = isFirstLine[line] != 0;
+    double height = lineHeightPx;
+    if (first) {
+      if (!pooledFirstLineHeight.has_value()) {
+        pooledFirstLineHeight = ResolveLineHeightFromRuns(
+            true, firstLineRuns, lineHeightPx, resolveFirstLineHeight, resolveSpanLineHeight);
+      }
+      height = *pooledFirstLineHeight;
+    } else {
+      DeduplicateLineRuns(lineRuns[line], seen);
+      height = ResolveLineHeightFromRuns(false, lineRuns[line], lineHeightPx,
+                                         resolveFirstLineHeight, resolveSpanLineHeight);
+    }
+    result.lineHeights[line] = height;
+    runningOffset += height;
+    runningCustomCount += static_cast<size_t>(height != lineHeightPx);
+  }
+  return result;
 }
 
 void PlaceWrappedGlyph(TextGlyph& glyph, const WrappingGlyph& item, const TextLayoutParams& params,
-                       double shift, double lineHeightPx, double firstLineHeightPx) {
-  const double lineOffset = WrappedLineOffset(item, lineHeightPx, firstLineHeightPx);
+                       double shift, const WrappedLineOffsets& lineOffsets) {
+  const double lineOffset = lineOffsets.offsetFor(item);
   if (isVertical(params.writingMode)) {
     glyph.yPosition = item.origin + item.x + shift +
                       glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
@@ -5382,13 +5588,12 @@ void PlaceWrappedGlyph(TextGlyph& glyph, const WrappingGlyph& item, const TextLa
 std::vector<bool> FiniteWrappingGroups(const std::vector<TextRun>& runs,
                                        const std::vector<WrappingGlyph>& flat,
                                        const TextLayoutParams& params,
-                                       const std::vector<double>& shifts, double lineHeightPx,
-                                       double firstLineHeightPx) {
+                                       const std::vector<double>& shifts,
+                                       const WrappedLineOffsets& lineOffsets) {
   std::vector<bool> finite(shifts.size(), true);
   for (const auto& item : flat) {
     auto translated = runs[item.run].glyphs[item.glyph];
-    PlaceWrappedGlyph(translated, item, params, shifts[item.anchorGroup], lineHeightPx,
-                      firstLineHeightPx);
+    PlaceWrappedGlyph(translated, item, params, shifts[item.anchorGroup], lineOffsets);
     finite[item.anchorGroup] = finite[item.anchorGroup] && HasFiniteFlatGlyphGeometry(translated);
   }
   return finite;
@@ -5468,15 +5673,14 @@ std::vector<std::vector<size_t>> BuildWrappedGlyphLines(const std::vector<TextRu
 /// Preflights anchored groups before committing positions and compacting rejected geometry.
 void ApplyWrappingPositions(std::vector<TextRun>& runs, const std::vector<WrappingGlyph>& flat,
                             const TextLayoutParams& params, const std::vector<double>& shifts,
-                            double lineHeightPx, double firstLineHeightPx, bool wrapped,
+                            const WrappedLineOffsets& lineOffsets, bool wrapped,
                             std::vector<std::vector<size_t>>* glyphLines) {
-  const auto finite =
-      wrapped ? FiniteWrappingGroups(runs, flat, params, shifts, lineHeightPx, firstLineHeightPx)
-              : std::vector<bool>(shifts.size(), true);
+  const auto finite = wrapped ? FiniteWrappingGroups(runs, flat, params, shifts, lineOffsets)
+                              : std::vector<bool>(shifts.size(), true);
   for (const auto& item : flat) {
     if (finite[item.anchorGroup]) {
       PlaceWrappedGlyph(runs[item.run].glyphs[item.glyph], item, params,
-                        wrapped ? shifts[item.anchorGroup] : 0.0, lineHeightPx, firstLineHeightPx);
+                        wrapped ? shifts[item.anchorGroup] : 0.0, lineOffsets);
     }
   }
   if (wrapped) {
@@ -5528,22 +5732,6 @@ void RecordFirstWrapBreak(const std::vector<TextRun>& runs, const std::vector<Wr
   }
 }
 
-/// The runs that have text on the first line outside a path.
-std::vector<size_t> FirstWrappedLineRuns(const std::vector<WrappingGlyph>& flat, size_t runCount) {
-  std::vector<size_t> result;
-  if (flat.empty() || runCount == 0) {
-    return result;
-  }
-  std::vector<uint8_t> seen(runCount, 0);
-  for (const auto& item : std::span(flat).first(FirstLineEnd(flat))) {
-    if (!item.isBreak() && item.run < runCount && !seen[item.run]) {
-      seen[item.run] = 1;
-      result.push_back(item.run);
-    }
-  }
-  return result;
-}
-
 bool applyInlineSizeWrapWithFirstBreak(
     std::vector<TextRun>& runs, const components::ComputedTextComponent& text,
     const TextLayoutParams& params, double measurePx, double lineHeightPx,
@@ -5551,7 +5739,8 @@ bool applyInlineSizeWrapWithFirstBreak(
     std::span<const ChunkBoundary> chunks, std::span<const InlineDisplacement> displacements,
     AnchorExclusions* exclusions, std::vector<std::vector<size_t>>* glyphLines,
     std::optional<FirstWrapBreak>* firstWrapBreak,
-    const std::function<double(std::span<const size_t>)>& resolveFirstLineHeight = {}) {
+    const std::function<double(std::span<const size_t>)>& resolveFirstLineHeight = {},
+    const std::function<double(size_t)>& resolveSpanLineHeight = {}) {
   const SoftWrapOpportunities softWraps =
       measurePx > 0.0 ? SoftWrapOpportunities(text) : SoftWrapOpportunities();
   auto flat = CollectWrappingGlyphs(runs, text, softWraps, isVertical(params.writingMode), backend,
@@ -5575,11 +5764,11 @@ bool applyInlineSizeWrapWithFirstBreak(
     return false;
   }
   const auto shifts = WrappingAnchorShifts(flat, excluded, indent);
-  const double effectiveFirstLineHeight =
-      resolveFirstLineHeight ? resolveFirstLineHeight(FirstWrappedLineRuns(flat, runs.size()))
-                             : lineHeightPx;
-  ApplyWrappingPositions(runs, flat, params, shifts, lineHeightPx, effectiveFirstLineHeight,
-                         wrapped, glyphLines);
+  const WrappedLineOffsets lineOffsets =
+      wrapped ? BuildWrappedLineOffsets(flat, numLines, runs.size(), lineHeightPx,
+                                        resolveFirstLineHeight, resolveSpanLineHeight)
+              : BuildUniformLineOffsets(lineHeightPx);
+  ApplyWrappingPositions(runs, flat, params, shifts, lineOffsets, wrapped, glyphLines);
   return wrapped;
 }
 
@@ -7347,6 +7536,11 @@ public:
     return true;
   }
 
+  /// Whether \p character is a forced line break that also ends its paragraph.
+  static bool endsParagraph(const Character& character) {
+    return character.control == U'\n' || character.control == U'\v';
+  }
+
   bool reject() {
     budget.rejected = true;
     return false;
@@ -7718,7 +7912,7 @@ private:
 
   bool startsParagraph(const TextSpan& span, size_t byte, size_t position, char32_t cp,
                        bool previousJoiner, bool pathBoundary) const {
-    if (paragraphs.empty() || pathBoundary || characters.back().control == U'\n') {
+    if (paragraphs.empty() || pathBoundary || endsParagraph(characters.back())) {
       return true;
     }
     // INVARIANT: The first addressable character owns the leading controls, including those in
@@ -7766,10 +7960,9 @@ private:
     return path != previous || (path && *path == entt::null);
   }
 
-  /// Marks the last character when it is a preserved tab or line feed of flat text.
+  /// Marks the last character when it is a preserved tab or a forced line break of flat text.
   void recordPreservedControl(const TextSpan& span, char32_t decoded) {
-    const bool preserved =
-        decoded == U'\t' || (decoded == U'\n' && PreservesSegmentBreaks(span.whiteSpace));
+    const bool preserved = decoded == U'\t' || ForcesLineBreak(decoded, span.whiteSpace);
     if (preserved && !span.pathSpline) {
       characters.back().control = decoded;
     }
@@ -8500,7 +8693,7 @@ std::vector<EmergencyAnalysisKey> EmergencyAnalysisKeys(const TextBackend::Shape
 bool EmergencySpace(const EmergencyCluster& cluster, std::string_view text) {
   size_t byte = cluster.start;
   const uint32_t cp = byte < text.size() ? decodeUtf8(text, byte) : 0;
-  return cp == ' ' || cp == '\t' || cp == '\n' || cp == 0x3000;
+  return cp == ' ' || IsBlankShapingControl(cp) || cp == 0x3000;
 }
 
 bool EmergencyWordOverflows(std::span<const EmergencyCluster> clusters, double measure,
@@ -8941,8 +9134,8 @@ private:
       return true;
     }
     const size_t next = node.range.byteEnd;
-    return next < options_.logicalText.size() && options_.logicalText[next] == '\n' &&
-           PreservesSegmentBreaks(options_.whiteSpace);
+    return next < options_.logicalText.size() &&
+           ForcesLineBreak(options_.logicalText[next], options_.whiteSpace);
   }
 
   void trimCollapsedSpaces(Node& node, std::vector<uint32_t> clusters) {
@@ -9166,15 +9359,15 @@ struct PreparedSpanChunk {
 };
 
 /// Keep forced lines in source order while each line shapes into its own visual order.
-std::vector<ChunkRange> SplitShapingRangesAtLineBreaks(std::string_view text,
+std::vector<ChunkRange> SplitShapingRangesAtLineBreaks(std::string_view text, WhiteSpace mode,
                                                        const std::vector<ChunkRange>& ranges) {
   std::vector<ChunkRange> result;
   result.reserve(ranges.size());
   for (const auto& range : ranges) {
     const auto chunk = text.substr(range.byteStart, range.byteEnd - range.byteStart);
     size_t start = 0;
-    for (size_t position = chunk.find('\n'); position != std::string_view::npos;
-         position = chunk.find('\n', position + 1)) {
+    for (size_t position = FindForcedLineBreak(chunk, mode); position != std::string_view::npos;
+         position = FindForcedLineBreak(chunk, mode, position + 1)) {
       if (position != start) {
         result.push_back({range.byteStart + start, range.byteStart + position});
       }
@@ -9193,9 +9386,8 @@ std::vector<ChunkRange> FindSpanShapingRanges(
     const SmallVector<std::optional<Lengthd>, 1>& xList,
     const SmallVector<std::optional<Lengthd>, 1>& yList) {
   auto ranges = findChunkRanges(text, xList, yList);
-  if (!span.pathSpline && PreservesSegmentBreaks(span.whiteSpace) &&
-      text.find('\n') != std::string_view::npos) {
-    return SplitShapingRangesAtLineBreaks(text, ranges);
+  if (!span.pathSpline && FindForcedLineBreak(text, span.whiteSpace) != std::string_view::npos) {
+    return SplitShapingRangesAtLineBreaks(text, span.whiteSpace, ranges);
   }
   return ranges;
 }
@@ -9204,14 +9396,14 @@ std::vector<ChunkRange> FindSpanShapingRanges(
 std::vector<bool> FindForcedShapingSeparators(
     const components::ComputedTextComponent::TextSpan& span, std::string_view text,
     const std::vector<ChunkRange>& ranges) {
-  if (span.pathSpline || !PreservesSegmentBreaks(span.whiteSpace) ||
-      text.find('\n') == std::string_view::npos) {
+  if (span.pathSpline || FindForcedLineBreak(text, span.whiteSpace) == std::string_view::npos) {
     return {};
   }
   std::vector<bool> result;
   result.reserve(ranges.size());
   for (const auto& range : ranges) {
-    result.push_back(range.byteStart < text.size() && text[range.byteStart] == '\n');
+    result.push_back(range.byteStart < text.size() &&
+                     ForcesLineBreak(text[range.byteStart], span.whiteSpace));
   }
   return result;
 }
@@ -10115,6 +10307,8 @@ private:
     bool fontKerning = true;
     double defaultY = 0.0;
     double verticalBaselineOffset = 0.0;
+    /// Index in \ref run of the last glyph of vertical text that advances the pen.
+    std::optional<size_t> lastAdvancingGlyph;
     double penX = 0.0;
     double penY = 0.0;
     double initialInlineDisplacement = 0.0;
@@ -10366,7 +10560,8 @@ private:
     return true;
   }
 
-  bool rejectEmergencySpan() {
+  bool rejectEmergencySpan(SpanState& state) {
+    state.run.refused = true;
     if (resourceRejected_) {
       *resourceRejected_ = true;
     }
@@ -10379,11 +10574,11 @@ private:
     }
     state.emergency.reservation.family = TextPathResourceFamily(registry_);
     if (state.text.size() > (64u * 1024u * 1024u) / 96u) {
-      return rejectEmergencySpan();
+      return rejectEmergencySpan(state);
     }
     state.emergency.baseBytes = state.text.size() * 96u;
     if (!state.emergency.admit(state.emergency.baseBytes)) {
-      return rejectEmergencySpan();
+      return rejectEmergencySpan(state);
     }
     if (state.span->pathSpline) {
       graphemeUnits_ = GraphemeBreaker();
@@ -10398,7 +10593,7 @@ private:
   }
 
   void prepareControlShapingText(SpanState& state) {
-    if (state.text.find_first_of("\n\t") != std::string_view::npos) {
+    if (state.text.find_first_of(kBlankShapingControls) != std::string_view::npos) {
       // INVARIANT: Shape controls as blank glyphs instead of removing them. Line layout and the DOM
       // methods need their byte clusters.
       state.controlShapingText = std::string(state.text);
@@ -10419,7 +10614,7 @@ private:
         continue;
       }
       return next.pathSpline.has_value() ||
-             (PreservesSegmentBreaks(next.whiteSpace) && next.text.data()[next.start] == '\n');
+             ForcesLineBreak(next.text.data()[next.start], next.whiteSpace);
     }
     return true;
   }
@@ -10522,22 +10717,23 @@ private:
     return LastWrappingLine(flat);
   }
 
-  /// The bidi text of a span with its preserved line feeds, which otherwise shape as spaces. Empty
-  /// when the span has none.
-  std::string bidiTextWithLineFeeds(const SpanState& state) const {
+  /// The bidi text of a span with the line breaks that end a paragraph, which otherwise shape as
+  /// spaces. Empty when the span has none. A line break inside a paragraph stays a space, because
+  /// layout breaks the lines of a paragraph after shaping.
+  std::string bidiTextWithParagraphBreaks(const SpanState& state) const {
     std::string result;
     if (!normalBidi_.enabled) {
       return result;
     }
     const auto& range = normalBidi_.spans[state.span - text_.spans.data()];
     for (size_t index = range.first; index < range.end; ++index) {
-      if (normalBidi_.characters[index].control != U'\n') {
+      if (!NormalBidiPlan::endsParagraph(normalBidi_.characters[index])) {
         continue;
       }
       if (result.empty()) {
         result = std::string(state.text);
       }
-      result[normalBidi_.characters[index].byte - range.byte] = '\n';
+      result[normalBidi_.characters[index].byte - range.byte] = kParagraphBreak;
     }
     return result;
   }
@@ -10567,8 +10763,8 @@ private:
   }
 
   void prepareShapingRanges(SpanState& state) const {
-    const std::string lineFeedText = bidiTextWithLineFeeds(state);
-    const std::string_view text = lineFeedText.empty() ? state.text : lineFeedText;
+    const std::string paragraphText = bidiTextWithParagraphBreaks(state);
+    const std::string_view text = paragraphText.empty() ? state.text : paragraphText;
     state.chunkRanges = FindSpanShapingRanges(*state.span, text, state.xList, state.yList);
     state.forcedSeparators = FindForcedShapingSeparators(*state.span, text, state.chunkRanges);
   }
@@ -10618,7 +10814,7 @@ private:
     state.run.joinedRightToLeft = state.run.shapedWithPreviousRun &&
                                   state.shaping.chunks.front().shaped.backward.value_or(false);
     if (state.emergency.rejected || normalBidi_.budget.rejected || normalBidi_.work.rejected) {
-      return rejectEmergencySpan();
+      return rejectEmergencySpan(state);
     }
     donner::CompactSort(state.emergency.visualLineStarts.begin(),
                         state.emergency.visualLineStarts.end());
@@ -10938,15 +11134,36 @@ private:
     glyph.verticalCrossOffset = glyph.xPosition - state.penX;
     glyph.verticalInlineOffset = glyph.yPosition - state.penY;
     glyph.xPosition += state.verticalBaselineOffset;
+    rotateDetachedVerticalMark(state, glyph);
     if (state.span->pathSpline) {
       glyph.xPosition -= state.penX;
       glyph.yPosition -= state.penY;
       glyph.xKern = shapedGlyph.yKern;
     }
     recordBidiPlacement(state, prepared, glyphIndex, codepoint, positioningCluster, glyph);
+    if (glyph.yAdvance != 0.0) {
+      state.lastAdvancingGlyph = state.run.glyphs.size();
+    }
     state.run.glyphs.push_back(glyph);
     state.lastSideways = glyph.sideways;
     advanceVerticalPen(state, prepared, glyphIndex, codepoint, glyph);
+  }
+
+  /// Turns the offset of a combining mark from its base by the authored rotation, so that the mark
+  /// stays on its turned base.
+  void rotateDetachedVerticalMark(const SpanState& state, TextGlyph& glyph) const {
+    // INVARIANT: Bidirectional placement turns the marks itself, after it moved their bases.
+    // Turning them here as well would apply the rotation twice.
+    if (normalBidi_.enabled || state.span->pathSpline || glyph.yAdvance != 0.0 ||
+        glyph.rotateDegrees == (glyph.sideways ? 90.0 : 0.0)) {
+      return;
+    }
+    if (state.lastAdvancingGlyph) {
+      const TextGlyph& base = state.run.glyphs[*state.lastAdvancingGlyph];
+      if (GetPositioningCluster(base) == GetPositioningCluster(glyph)) {
+        rotateVerticalMark(glyph, base);
+      }
+    }
   }
 
   void applyHorizontalKerning(SpanState& state, size_t glyphIndex,
@@ -11522,6 +11739,9 @@ private:
         *resourceRejected_ = true;
       }
       discardTextPathRuns();
+      for (size_t runIndex = *firstPathRun_; runIndex < runs_.size(); ++runIndex) {
+        runs_[runIndex].refused = true;
+      }
     }
   }
 
@@ -11608,13 +11828,14 @@ private:
   /// The height of the box of `::first-letter` in run \p ri.
   double firstLetterLineHeight(size_t ri) const {
     const std::optional<double>& explicitHeight = text_.spans[ri].pseudoLineHeightPx;
-    return explicitHeight ? *explicitHeight
+    return explicitHeight ? std::max(0.0, *explicitHeight)
                           : computeNormalLineHeight(runs_[ri].font ? runs_[ri].font : baseFont_,
                                                     runs_[ri].usedFontSizePx);
   }
 
-  /// The height of the first line, which has the runs \p firstLineRuns. A tspan does not count, as
-  /// on the other lines, but `::first-letter` does if its rule sets the height of its box.
+  /// Minimum height of the first line, combining the text root's first-line box with any
+  /// `::first-letter` run in \p firstLineRuns whose rule sets box height.
+  /// \ref BuildWrappedLineOffsets then takes the maximum with every participating span on the line.
   double resolveFirstLineHeight(double baseLineHeight,
                                 std::span<const size_t> firstLineRuns) const {
     double height = rootBoxFirstLineHeight(baseLineHeight);
@@ -11625,6 +11846,29 @@ private:
       }
     }
     return height;
+  }
+
+  /// Effective line height of run \p ri's inline box, honoring `::first-letter`, `::first-line`,
+  /// explicit `line-height`, and `normal` font metrics.
+  double resolveSpanLineHeight(size_t ri) const {
+    if (ri >= runs_.size() || ri >= text_.spans.size()) {
+      return 0.0;
+    }
+    const TextSpan& span = text_.spans[ri];
+    if (span.firstLetterSetsLineHeight) {
+      return firstLetterLineHeight(ri);
+    }
+    if (span.hasFirstLinePseudoStyle && span.pseudoStyle) {
+      return span.pseudoLineHeightPx
+                 ? std::max(0.0, *span.pseudoLineHeightPx)
+                 : computeNormalLineHeight(runs_[ri].font ? runs_[ri].font : baseFont_,
+                                           runs_[ri].usedFontSizePx);
+    }
+    if (span.lineHeightPx) {
+      return std::max(0.0, *span.lineHeightPx);
+    }
+    return computeNormalLineHeight(runs_[ri].font ? runs_[ri].font : baseFont_,
+                                   runs_[ri].usedFontSizePx);
   }
 
   /// Distance between the lines of wrapped or multi-line text.
@@ -11644,9 +11888,11 @@ private:
     wrapped_ = applyInlineSizeWrapWithFirstBreak(
         runs_, text_, params_, params_.inlineSizePx, lineHeight, variationWork_, &backend_,
         chunkBoundaries_, inlineDisplacements_, &anchorExclusions_, &wrappedGlyphLines_,
-        firstWrapBreak_, [this, lineHeight](std::span<const size_t> firstLineRuns) {
+        firstWrapBreak_,
+        [this, lineHeight](std::span<const size_t> firstLineRuns) {
           return resolveFirstLineHeight(lineHeight, firstLineRuns);
-        });
+        },
+        [this](size_t runIndex) { return resolveSpanLineHeight(runIndex); });
     if (!wrapped_) {
       updateControlOnlyExtents(before);
     }
@@ -11882,6 +12128,9 @@ private:
       return true;
     }
     MarkTextChunkStarts(runs_, chunkBoundaries_);
+    if (wrapped_) {
+      MarkLineStarts(runs_, wrappedGlyphLines_);
+    }
     const bool vertical = isVertical(params_.writingMode);
     const std::optional<bool> ownerHandled =
         wrapped_ ? true
@@ -11995,9 +12244,10 @@ private:
                : std::nullopt;
   }
 
-  bool followsBidiLineFeed(size_t paragraph) const {
+  /// Whether a forced line break ends the paragraph before \p paragraph.
+  bool followsBidiParagraphBreak(size_t paragraph) const {
     const size_t first = normalBidi_.paragraphs[paragraph].first;
-    return first > 0 && normalBidi_.characters[first - 1].control == U'\n';
+    return first > 0 && NormalBidiPlan::endsParagraph(normalBidi_.characters[first - 1]);
   }
 
   void beginBidiParagraph(std::vector<size_t>& order, const NormalBidiPlan::Character& initial,
@@ -12023,7 +12273,7 @@ private:
     if (newLine) {
       startChunkOnBidiLine(chunkBoundaries_.back());
     }
-    chunkBoundaries_.back().startsLine = followsBidiLineFeed(initial.paragraph) && !x && !y &&
+    chunkBoundaries_.back().startsLine = followsBidiParagraphBreak(initial.paragraph) && !x && !y &&
                                          !(initial.sourceByte == 0 && span.startsNewChunk);
   }
 
@@ -12277,20 +12527,23 @@ private:
   }
 
   /// Gives every character the line of the cell it belongs to.
-  void assignBidiCharacterLines(const BidiCells& cells) {
+  void assignBidiCharacterLines(const BidiCells& cells, size_t lineCount) {
     auto& characters = normalBidi_.characters;
     const auto lineBegin = [&](size_t cell) {
       return firstBidiLineCharacter(bidiPlacements_[cells.cell(cell).front()].character);
     };
     const double lineHeight = lineLayoutHeight();
-    const double firstLineHeight =
-        resolveFirstLineHeight(lineHeight, FirstWrappedLineRuns(cells.items, runs_.size()));
+    const WrappedLineOffsets lineOffsets = BuildWrappedLineOffsets(
+        cells.items, lineCount, runs_.size(), lineHeight,
+        [this, lineHeight](std::span<const size_t> lineRuns) {
+          return resolveFirstLineHeight(lineHeight, lineRuns);
+        },
+        [this](size_t runIndex) { return resolveSpanLineHeight(runIndex); });
     for (size_t cell = 0; cell < cells.items.size(); ++cell) {
       const size_t end = cell + 1 < cells.items.size() ? lineBegin(cell + 1) : characters.size();
       for (size_t index = lineBegin(cell); index < end; ++index) {
         characters[index].line = static_cast<uint32_t>(cells.items[cell].line);
-        characters[index].lineDistance =
-            WrappedLineOffset(cells.items[cell], lineHeight, firstLineHeight);
+        characters[index].lineDistance = lineOffsets.offsetFor(cells.items[cell]);
       }
     }
   }
@@ -12337,7 +12590,7 @@ private:
     if (!wrapped_) {
       return true;
     }
-    assignBidiCharacterLines(cells);
+    assignBidiCharacterLines(cells, lineCount);
     if (!normalBidi_.resolveLineOrder()) {
       return false;
     }
@@ -12816,7 +13069,7 @@ private:
     const bool hasBreakingY = (!nextSpan.pathSpline || state.vertical) && nextSpan.hasExplicitY();
     return !nextSpan.hasExplicitX() && !hasBreakingY &&
            nextSpan.textTransform != TextTransform::FullWidth &&
-           nextText.find_first_of("\n\t") == std::string_view::npos;
+           nextText.find_first_of(kBlankShapingControls) == std::string_view::npos;
   }
 
   bool matchesCrossSpanPathScope(const TextSpan& span, const TextSpan& nextSpan) const {
@@ -13414,9 +13667,13 @@ std::optional<FirstWrapBreak> FindFirstWrappedLineBreak(
 }  // namespace
 
 std::vector<TextRun> TextEngine::layout(const components::ComputedTextComponent& text,
-                                        const TextLayoutParams& params) {
+                                        const TextLayoutParams& params, bool* refused) {
   bool resourceRejected = false;
-  return layoutWithResourceStatus(text, params, resourceRejected);
+  std::vector<TextRun> runs = layoutWithResourceStatus(text, params, resourceRejected);
+  if (refused != nullptr) {
+    *refused = resourceRejected && runs.empty();
+  }
+  return runs;
 }
 
 std::vector<TextRun> TextEngine::layoutWithResourceStatus(
@@ -13644,57 +13901,6 @@ std::pair<double, double> RunCellExtent(const TextEngine& engine, const TextRun&
           -static_cast<double>(metrics.descent) * scale};
 }
 
-/// Whether \p glyph stands upright in vertical text, so that its cell is centered on the pen.
-bool IsUprightInVerticalText(const TextRun& run, const TextGlyph& glyph) {
-  return isVertical(run.writingMode) && !glyph.sideways;
-}
-
-/// Returns the character cell of \p glyph in glyph space, before its rotation and placement.
-Box2d GlyphCell(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom) {
-  double advance = isVertical(run.writingMode) && !run.onPath ? glyph.yAdvance : glyph.xAdvance;
-  if (run.writingMode == WritingMode::SidewaysLr && !run.onPath) {
-    // INVARIANT: The advance is negative because the line goes up, but the glyph's own axis goes up
-    // too. Without the change of sign the cell would cover the preceding character.
-    advance = -advance;
-  }
-  if (IsUprightInVerticalText(run, glyph)) {
-    // INVARIANT: An upright glyph's origin is offset from the pen. The cell is centered on the pen,
-    // so without removing the offset the cell would miss half of the glyph.
-    const Vector2d pen(-glyph.verticalCrossOffset,
-                       -glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset));
-    const double halfEm = run.usedFontSizePx * 0.5;
-    return Box2d(pen - Vector2d(halfEm, 0.0), pen + Vector2d(halfEm, advance));
-  }
-  return Box2d(Vector2d(std::min(0.0, advance), -emTop * glyph.stretchScaleY),
-               Vector2d(std::max(0.0, advance), emBottom * glyph.stretchScaleY));
-}
-
-/// Returns the character cell of \p glyph warped along its stretched path. It is empty if the glyph
-/// is not on the path or has no area.
-Path PlaceStretchedCharacterCell(const TextRun& run, const TextGlyph& glyph, double emTop,
-                                 double emBottom) {
-  const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
-  if (cell.isEmpty()) {
-    return Path();
-  }
-  return IsUprightInVerticalText(run, glyph)
-             ? PlaceStretchedTextPathOutline(PathBuilder().addRect(cell).build(), run, glyph)
-             : PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
-}
-
-/// Returns the bounds of the cell that \ref PlaceStretchedCharacterCell places for \p glyph.
-/// \p objectCell is the glyph's cell for the object bounding box, which is the same one unless the
-/// glyph is upright in vertical text.
-std::optional<Box2d> StretchedCharacterCellBounds(const TextRun& run, const TextGlyph& glyph,
-                                                  double emTop, double emBottom,
-                                                  const Path& objectCell) {
-  if (IsUprightInVerticalText(run, glyph)) {
-    const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
-    return cell.empty() ? std::nullopt : std::optional(cell.bounds());
-  }
-  return objectCell.empty() ? std::nullopt : std::optional(objectCell.bounds());
-}
-
 /// Returns the union of the glyph cells of \p run. If the run is on a stretched path, also sets
 /// \p outStretchedCellBounds to the bounds of each glyph's character cell.
 std::optional<Box2d> CachedTextRunCellBounds(
@@ -13705,22 +13911,14 @@ std::optional<Box2d> CachedTextRunCellBounds(
   outStretchedCellBounds.assign(run.stretchedTextPath ? run.glyphs.size() : 0u, std::nullopt);
   for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
     const TextGlyph& glyph = run.glyphs[glyphIndex];
-    Path cell;
+    const std::optional<Box2d> cell = PlacedGlyphCellBounds(run, glyph, emTop, emBottom);
+    if (!cell) {
+      continue;
+    }
     if (run.stretchedTextPath && glyph.textPathOrigin) {
-      cell = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
-      outStretchedCellBounds[glyphIndex] =
-          StretchedCharacterCellBounds(run, glyph, emTop, emBottom, cell);
-    } else {
-      const double geometricScaleY = glyph.stretchScaleY;
-      cell = PathBuilder()
-                 .addRect(Box2d::FromXYWH(0.0, -emTop * geometricScaleY, glyph.xAdvance,
-                                          (emTop + emBottom) * geometricScaleY))
-                 .build();
-      cell = transformPath(cell, Transform2d::Translate(glyph.xPosition, glyph.yPosition));
+      outStretchedCellBounds[glyphIndex] = cell;
     }
-    if (!cell.empty()) {
-      addBox(result, initialized, cell.bounds());
-    }
+    addBox(result, initialized, *cell);
   }
   return initialized ? std::optional(result) : std::nullopt;
 }
@@ -13751,6 +13949,30 @@ Vector2d CachedTextPathAdvance(const TextGlyph& glyph, bool vertical) {
                   glyph.xAdvance * sine + glyph.yAdvance * cosine);
 }
 
+/// Returns the alignment point of \p glyph, where its advance starts. In vertical text the origin
+/// of the outline is offset from that point.
+Vector2d GlyphAlignmentPoint(const TextRun& run, const TextGlyph& glyph) {
+  const Vector2d position(glyph.xPosition, glyph.yPosition);
+  const double across = isVertical(run.writingMode) ? glyph.verticalCrossOffset : 0.0;
+  const double along = isVertical(run.writingMode)
+                           ? glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset)
+                           : 0.0;
+  if (!run.onPath) {
+    return position - Vector2d(across, along);
+  }
+  // INVARIANT: On a path, the offset turns with the glyph. The point must be found in glyph space,
+  // or it would leave the path wherever the path is not vertical.
+  const Vector2d glyphPoint = glyph.sideways ? Vector2d(-along, across) : Vector2d(-across, -along);
+  if (run.stretchedTextPath) {
+    const double rotation = glyph.textPathLocalRotateDegrees.value_or(0.0);
+    return MapTextPathPoint(*run.stretchedTextPath, glyph,
+                            Transform2d::Rotate(rotation * MathConstants<double>::kDegToRad)
+                                .transformPosition(glyphPoint))
+        .value_or(position);
+  }
+  return TextRootFromGlyph(glyph).transformPosition(glyphPoint);
+}
+
 void UpdateRtlCharacterEdges(
     const TextGlyph& glyph, const Vector2d& start,
     components::ComputedTextGeometryComponent::CharacterGeometry& character, bool vertical) {
@@ -13777,10 +13999,7 @@ void UpdateRtlCharacterEdges(
 void UpdateCachedCharacterGeometry(
     const TextRun& run, const TextGlyph& glyph, bool vertical,
     components::ComputedTextGeometryComponent::CharacterGeometry& charGeom) {
-  const auto warpedStart = run.stretchedTextPath
-                               ? MapTextPathPoint(*run.stretchedTextPath, glyph, Vector2d(0.0, 0.0))
-                               : std::nullopt;
-  const Vector2d start = warpedStart.value_or(Vector2d(glyph.xPosition, glyph.yPosition));
+  const Vector2d start = GlyphAlignmentPoint(run, glyph);
   if (!charGeom.rendered) {
     charGeom.startPosition =
         glyph.rightToLeft && !run.onPath ? start + Vector2d(glyph.xAdvance, glyph.yAdvance) : start;
@@ -14285,14 +14504,10 @@ bool ReferenceSpanIsInSubtree(Registry& registry, Entity source, Entity subtree,
   return false;
 }
 
-Transform2d TextRootFromReferenceGlyph(const TextGlyph& glyph) {
-  return Transform2d::Rotate(glyph.rotateDegrees * MathConstants<double>::kPi / 180.0) *
-         Transform2d::Translate(glyph.xPosition, glyph.yPosition);
-}
-
 bool AddReferenceGlyphCell(TextEngine::ReferenceGeometry& result, const TextRun& run,
                            const TextGlyph& glyph, double emTop, double emBottom,
                            TextReferenceWork& work) {
+  const Box2d localCell = GlyphCell(run, glyph, emTop, emBottom);
   Box2d cell;
   if (run.stretchedTextPath && glyph.textPathOrigin) {
     constexpr std::size_t kCellCommandsAndPoints = 5u + 4u;
@@ -14300,16 +14515,14 @@ bool AddReferenceGlyphCell(TextEngine::ReferenceGeometry& result, const TextRun&
         !work.reserve(1u)) {
       return false;
     }
-    Path cellPath = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
+    const Path cellPath =
+        PlaceStretchedTextPathOutline(PathBuilder().addRect(localCell).build(), run, glyph);
     if (cellPath.empty()) {
       return work.reject();
     }
     cell = cellPath.bounds();
   } else {
-    const double geometricScaleY = glyph.stretchScaleY;
-    const Box2d localCell(Vector2d(std::min(0.0, glyph.xAdvance), -emTop * geometricScaleY),
-                          Vector2d(std::max(0.0, glyph.xAdvance), emBottom * geometricScaleY));
-    cell = TextRootFromReferenceGlyph(glyph).transformBox(localCell);
+    cell = TextRootFromGlyph(glyph).transformBox(localCell);
   }
   if (!std::isfinite(cell.topLeft.x) || !std::isfinite(cell.topLeft.y) ||
       !std::isfinite(cell.bottomRight.x) || !std::isfinite(cell.bottomRight.y)) {
@@ -14609,7 +14822,7 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
   std::vector<TextRun> runs;
   {
     const auto capture = fontManager_.captureDependencies(cache.fontDependencies);
-    runs = const_cast<TextEngine*>(this)->layout(styledText, params);
+    runs = const_cast<TextEngine*>(this)->layout(styledText, params, &cache.layoutRefused);
   }
   cache.fontResourceRevision = fontManager_.fontResourceRevision();
   cache.hostFontKey = fontManager_.hostFontKey();
@@ -14909,7 +15122,7 @@ std::optional<Vector2d> PointInGlyphCell(const TextRun& run, const TextGlyph& gl
   if ((run.onPath && glyph.glyphIndex == 0) || cell.isEmpty()) {
     return std::nullopt;
   }
-  const Vector2d glyphPoint = TextRootFromReferenceGlyph(glyph).inverse().transformPosition(point);
+  const Vector2d glyphPoint = TextRootFromGlyph(glyph).inverse().transformPosition(point);
   return cell.contains(glyphPoint) ? std::optional(glyphPoint) : std::nullopt;
 }
 
@@ -15013,7 +15226,7 @@ private:
       exhausted_ = true;
       return false;
     }
-    const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
+    const Path cell = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
     const std::size_t work = cell.commands().size();
     // INVARIANT: The warper emits at most kMaximumTextPathWarpExpansion (256) lines for each of the
     // rectangle's 4 points, plus a move and a close. The one cell that is warped before this check

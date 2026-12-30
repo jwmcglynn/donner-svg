@@ -73,6 +73,7 @@
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/core/Overflow.h"
+#include "donner/svg/core/SupportedColorSchemes.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
@@ -3130,24 +3131,30 @@ using InstanceTextVisitor =
 
 #ifdef DONNER_TEXT_ENABLED
 /// The laid-out runs for @p textRootHandle: its cached geometry when that is current for the fonts
-/// lent now, otherwise a fresh layout.
+/// lent now, otherwise a fresh layout. Sets @p refused to whether a limit removed the whole text.
 std::vector<TextRun> TextRootRuns(Registry& registry, TextEngine& textEngine,
                                   EntityHandle textRootHandle,
                                   const components::ComputedTextComponent& text,
-                                  const TextParams& params) {
+                                  const TextParams& params, bool& refused) {
   const auto* fonts = registry.ctx().find<FontManager>();
   const uint64_t hostFontKey = fonts ? fonts->hostFontKey() : 0;
   const auto* cached =
       registry.try_get<components::ComputedTextGeometryComponent>(textRootHandle.entity());
   if (cached == nullptr) {
-    return textEngine.layout(text, ToTextLayoutParams(params));
+    return textEngine.layout(text, ToTextLayoutParams(params), &refused);
   }
   // INVARIANT: Runs laid out under other lent fonts can name faces that this occurrence does not
   // see, so lay the text out again.
   if (cached->hostFontKey != hostFontKey || cached->retryAfterTextPathWorkRejection) {
-    return textEngine.ensureComputedTextGeometryComponent(textRootHandle).runs;
+    cached = &textEngine.ensureComputedTextGeometryComponent(textRootHandle);
+    refused = cached->layoutRefused;
+    return cached->runs;
   }
-  return cached->runs.empty() ? textEngine.layout(text, ToTextLayoutParams(params)) : cached->runs;
+  if (cached->runs.empty()) {
+    return textEngine.layout(text, ToTextLayoutParams(params), &refused);
+  }
+  refused = cached->layoutRefused;
+  return cached->runs;
 }
 
 /// Whether the renderers try the glyphs of run \p runIndex for SVG artwork: a visible span, no
@@ -3212,8 +3219,14 @@ void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
   }
   TextEngine& textEngine = registry.ctx().get<TextEngine>();
   textEngine.resolvePerSpanLayoutStyles(textRootHandle, *workingText);
-  const std::vector<TextRun> runs =
-      TextRootRuns(registry, textEngine, textRootHandle, *workingText, params);
+  bool layoutRefused = false;
+  std::vector<TextRun> runs =
+      TextRootRuns(registry, textEngine, textRootHandle, *workingText, params, layoutRefused);
+  if (layoutRefused) {
+    // INVARIANT: Keep the spans of a refused text. Their paint tells the masks whether they lose
+    // something.
+    runs.resize(std::max(runs.size(), workingText->spans.size()));
+  }
   preparedRoot.elementBounds = ComputeTextBounds(textEngine, runs);
   preparedRoot.svgGlyphs =
       SelectTextRootSvgGlyphs(registry, textEngine, *workingText, runs, params.shouldCancel);
@@ -3237,6 +3250,7 @@ void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
     if (!group.prepared) {
       group.prepared = std::make_shared<PreparedTextDraw>();
       group.prepared->elementBounds = preparedRoot.elementBounds;
+      group.prepared->layoutRefused = layoutRefused;
       group.text.spanPatternSlotsAssigned = workingText->spanPatternSlotsAssigned;
     }
     if (runIndex < workingText->spans.size()) {
@@ -3710,9 +3724,11 @@ void RendererDriver::resetOwnedSecurityBudgets() {
 
 namespace {
 
-/// Whether \p snapshot has no commands, or not all fonts, because its document is over a limit.
+/// Whether \p snapshot has no commands, or not all fonts or text decorations, because its document
+/// is over a limit.
 bool IsIncomplete(const RenderSnapshot& snapshot) {
-  return snapshot.commandLimitExceeded() || snapshot.fontPayloadLimitExceeded();
+  return snapshot.commandLimitExceeded() || snapshot.fontPayloadLimitExceeded() ||
+         snapshot.decorationPayloadLimitExceeded();
 }
 
 }  // namespace
@@ -3910,7 +3926,9 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
       prepareDocument(document);
 
       snapshot.setSourceRevision(document.handle()->revision());
-      RenderSnapshotRecorder recorder(snapshot, renderer_);
+      RenderSnapshotRecorder recorder(snapshot, renderer_,
+                                      RenderSnapshot::kMaximumCapturedFontBytes,
+                                      maximumSnapshotDecorationBytes_);
       recorder.setMaximumCommandCount(maximumSnapshotCommands_);
       RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_,
                                     warningSink_);
@@ -4016,7 +4034,8 @@ RenderSnapshot RendererDriver::captureRenderSnapshot(SVGDocument& document) {
 
   snapshot.setSourceRevision(document.handle()->revision());
 
-  RenderSnapshotRecorder recorder(snapshot, renderer_);
+  RenderSnapshotRecorder recorder(snapshot, renderer_, RenderSnapshot::kMaximumCapturedFontBytes,
+                                  maximumSnapshotDecorationBytes_);
   recorder.setMaximumCommandCount(maximumSnapshotCommands_);
   RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_, warningSink_);
   shareFilterObservations(snapshotDriver);
@@ -4349,6 +4368,22 @@ PreserveAspectRatio ElementPreserveAspectRatio(const EntityHandle& data) {
   return components::PresentedPreserveAspectRatio(*data.registry(), data.entity());
 }
 
+/// The media settings of an SVG document that the `<image>` element of \p instance draws.
+css::MediaSettings ImageDocumentMediaSettings(
+    Registry& registry, const components::RenderingInstanceComponent& instance) {
+  css::MediaSettings settings = components::DocumentMediaEnvironment(registry).settings;
+  const auto* style = instance.styleHandle(registry).try_get<components::ComputedStyleComponent>();
+  const SupportedColorSchemes* schemes =
+      style && style->properties() ? style->properties()->colorScheme.getStoredValue() : nullptr;
+  if (schemes) {
+    // SPEC: CSS Color Adjustment 1 (editor's draft), section 2.1: an embedded document prefers the
+    // color scheme of the element that embeds it.
+    settings.colorScheme =
+        schemes->supportedScheme(settings.colorScheme).value_or(settings.colorScheme);
+  }
+  return settings;
+}
+
 }  // namespace
 
 void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& registry,
@@ -4407,7 +4442,8 @@ void RendererDriver::drawElementSvgImage(Registry& registry,
   }
   if (sizedElement != nullptr) {
     SVGDocument subDoc = SVGDocument::CreateFromHandle(svgImage.subDocument);
-    drawSubDocument(subDoc, sizedElement->bounds, ElementPreserveAspectRatio(data),
+    drawSubDocument(subDoc, ImageDocumentMediaSettings(registry, instance), sizedElement->bounds,
+                    ElementPreserveAspectRatio(data),
                     instance.worldFromEntityTransform * surfaceFromCanvasTransform_, registry,
                     entity);
   }
@@ -7470,17 +7506,17 @@ void RendererDriver::drawRenderTarget(Registry& registry,
 
 namespace {
 
-/// Evaluate the media queries of a document that \p host draws against the host's settings and
+/// Evaluate the media queries of a document that another one draws against \p settings and
 /// \p viewport. For an SVG embedded through `<image>` or `<feImage>`, \p viewport is the image's
 /// positioning box in user units before `preserveAspectRatio` applies (matching CSS Images 3
 /// concrete object size, Media Queries 4, and Chromium, and avoiding a cycle when `@media` rules
 /// change the root `<svg>` dimensions). Prepared state is kept unless this changes which
 /// stylesheet rules apply.
-void SetSubDocumentMedia(SVGDocument& subDocument, const Registry& host, const Vector2d& viewport) {
+void SetSubDocumentMedia(SVGDocument& subDocument, const css::MediaSettings& settings,
+                         const Vector2d& viewport) {
   Registry& registry = subDocument.registry();
   DocumentMutationBatch mutation(*subDocument.handle(), true);
-  if (!components::RenderingContext(registry).setMedia(
-          components::DocumentMediaEnvironment(host).settings, viewport)) {
+  if (!components::RenderingContext(registry).setMedia(settings, viewport)) {
     mutation.cancel();
     return;
   }
@@ -7505,8 +7541,8 @@ void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view 
   const ActiveFontSubDocument active(*activeFontSubDocuments_, childHandle.get());
   const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
                                                                             child);
-  SetSubDocumentMedia(subDocument, hostRegistry,
-                      components::DocumentMediaEnvironment(hostRegistry).viewportSize);
+  const css::MediaEnvironment media = components::DocumentMediaEnvironment(hostRegistry);
+  SetSubDocumentMedia(subDocument, media.settings, media.viewportSize);
   const Entity root = fragment.empty()
                           ? child.ctx().get<components::SVGDocumentContext>().rootEntity
                           : components::FindAttachedEntityByFragment(child, RcString(fragment));
@@ -7543,7 +7579,9 @@ void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view 
   textFrameCache_->decorationFonts.eraseRegistry(&child);
 }
 
-void RendererDriver::drawSubDocument(SVGDocument& subDocument, const Box2d& viewportBounds,
+void RendererDriver::drawSubDocument(SVGDocument& subDocument,
+                                     const css::MediaSettings& mediaSettings,
+                                     const Box2d& viewportBounds,
                                      const PreserveAspectRatio& aspectRatio,
                                      const Transform2d& parentAbsoluteTransform,
                                      Registry& hostRegistry, Entity hostEntity) {
@@ -7556,7 +7594,7 @@ void RendererDriver::drawSubDocument(SVGDocument& subDocument, const Box2d& view
   const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
                                                                             child->registry());
   const ScopedFlag withCanvas(drawingWithoutCanvas_, false);
-  SetSubDocumentMedia(subDocument, hostRegistry, viewportBounds.size());
+  SetSubDocumentMedia(subDocument, mediaSettings, viewportBounds.size());
   drawAdmittedSubDocument(subDocument, viewportBounds, aspectRatio, parentAbsoluteTransform,
                           hostRegistry, hostEntity);
 }
@@ -7626,7 +7664,8 @@ std::optional<Box2d> RendererDriver::ImagePaintedRect(
     }
     SVGDocument subDocument = SVGDocument::CreateFromHandle(svgImage->subDocument);
     const auto access = subDocument.writeAccess();
-    SetSubDocumentMedia(subDocument, registry, viewport.size());
+    SetSubDocumentMedia(subDocument, ImageDocumentMediaSettings(registry, instance),
+                        viewport.size());
     EnsureSubDocumentOccurrenceViewport(subDocument, viewport);
     imageSize = subDocument.canvasSize();
   } else if (const auto* image = data.try_get<components::LoadedImageComponent>();
@@ -7909,8 +7948,8 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
   const ActiveFontSubDocument active(*activeFontSubDocuments_, subDocument.handle().get());
   const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
                                                                             child);
-  SetSubDocumentMedia(subDocument, hostRegistry,
-                      components::DocumentMediaEnvironment(hostRegistry).viewportSize);
+  const css::MediaEnvironment media = components::DocumentMediaEnvironment(hostRegistry);
+  SetSubDocumentMedia(subDocument, media.settings, media.viewportSize);
   const Entity root = components::FindAttachedEntityByFragment(child, externalUse->fragment);
   if (root == entt::null || !style.properties()) {
     return {};

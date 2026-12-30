@@ -155,8 +155,8 @@ struct EditorShellOptions {
   /// Have the filter programs ready before the first filter needs them. The window's GPU context,
   /// which draws layer thumbnails on the UI thread, builds them while the shell is constructed. The
   /// render worker's context builds them one at a time while the worker is idle after its first
-  /// render. A build without threads has no idle worker and never prepares that context, so its
-  /// first filter waits for the programs. When false, the first filter on each context builds them.
+  /// render. A build without threads has no idle worker and never prepares that context, so a
+  /// filter there waits for the programs it runs. When false, that is so on every context.
   /// Native Geode builds only; the browser editor builds its pipelines at startup.
   bool prepareFilterPrograms = false;
 
@@ -863,6 +863,11 @@ private:
   bool xraySceneMatches() const;
   void refreshXrayCandidates(const Vector2d& point, bool sameScene);
   void updateXrayHover(bool eligible, const Vector2d& point);
+  /// Counts this frame for the left mouse press. More calls in one frame have no effect.
+  void advancePressHold();
+  /// Whether the left mouse press is held long enough to open a list. If not, plans a frame that
+  /// checks again.
+  bool pressHeldOrWake();
   bool handleXrayPress(bool eligible, const Vector2d& currentPoint, double pixelsPerDocUnit);
   void renderXrayMenu();
   [[nodiscard]] bool xrayPresentationMatches(const PresentationIdentity& identity) const;
@@ -1287,6 +1292,10 @@ private:
   void suspendAuxiliaryPreviewGeneration();
   void installCatalogFonts();
   void initializeFontPreviewCache();
+  /// Queue a preview of every catalog family that has none, once per document. Call this while the
+  /// font field is on screen: a preview is GPU work and a readback ahead of the canvas, so nothing
+  /// draws one before the user can open the font list. \ref requestFontPreviews puts the rows of an
+  /// open list first.
   void queueBackgroundFontPreviews();
   void configureSourceAutocomplete();
   void configureEditorFonts();
@@ -1313,6 +1322,11 @@ private:
   void cancelSampleThumbnailGeneration();
   void requestFontPreviews(const std::vector<std::string>& families);
   void advanceFontPreviewGeneration();
+  /// Whether the user is doing something on the canvas that a font preview could delay. Queued
+  /// previews then stay queued.
+  [[nodiscard]] bool fontPreviewsHeldByInput() const;
+  /// Seconds until font previews may go on after typing, or no value if none waits for that.
+  [[nodiscard]] std::optional<float> nextFontPreviewWakeSeconds() const;
   [[nodiscard]] Vector2i sampleThumbnailDimensions(std::size_t index) const;
   [[nodiscard]] SamplePickerThumbnail sampleThumbnailForCard(std::size_t index);
   [[nodiscard]] SamplePickerThumbnail sampleThumbnailForCard(std::size_t index,
@@ -1548,6 +1562,9 @@ private:
   XraySnapshot xray_;
   std::size_t xrayEmphasis_ = 0;
   bool xrayAdditive_ = false;
+  double pressHeldSeconds_ = 0.0;
+  bool pressHeldAtLastFrame_ = false;  //!< Whether the held time was reached at the frame before.
+  int pressHeldFrame_ = -1;            //!< ImGui frame that last changed \ref pressHeldSeconds_.
   ToolId previousEyedropperTool_ = ToolId::Select;
   PaintTarget activePaintTarget_ = PaintTarget::Fill;
   PaintTarget eyedropperTarget_ = PaintTarget::Fill;
@@ -1620,7 +1637,11 @@ private:
 #endif
   std::deque<std::string> fontPreviewOrder_;
   std::deque<std::string> pendingFontPreviews_;
-  std::vector<std::string> backgroundFontPreviewFamilies_;
+  /// Whether the font field already queued every family for this document.
+  bool backgroundFontPreviewsQueued_ = false;
+  /// Font previews wait until this time after a key typed into a text. The first frame after that
+  /// time resets it.
+  std::optional<std::chrono::steady_clock::time_point> fontPreviewTypingPauseEnd_;
   std::optional<std::string> fontPreviewInFlight_;
   /// Pending attempts survive their temporary preview document and FontManager.
   struct PendingPreviewFonts {

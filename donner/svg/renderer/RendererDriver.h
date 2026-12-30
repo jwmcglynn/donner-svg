@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/css/MediaEnvironment.h"
 #include "donner/svg/components/FontResourceGraph.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
@@ -118,6 +119,12 @@ public:
   /// @param maximumCommands Commands accepted before the document is over the limit.
   void setMaximumSnapshotCommandsForTesting(std::size_t maximumCommands) {
     maximumSnapshotCommands_ = maximumCommands;
+  }
+
+  /// Override the bytes of text decorations that a captured snapshot may hold for unit tests.
+  /// @param maximumBytes Bytes accepted before the document is over the limit.
+  void setMaximumSnapshotDecorationBytesForTesting(std::size_t maximumBytes) {
+    maximumSnapshotDecorationBytes_ = maximumBytes;
   }
 
   /**
@@ -844,10 +851,11 @@ private:
                        const components::RenderingInstanceComponent& instance,
                        const components::ComputedStyleComponent& style, Registry& hostRegistry,
                        Entity hostEntity);
-  /// Draw a whole sub-document into @p viewportBounds. The referencing element's own opacity is
-  /// applied by its caller's layer, not here.
-  void drawSubDocument(SVGDocument& subDocument, const Box2d& viewportBounds,
-                       const PreserveAspectRatio& aspectRatio,
+  /// Draw a whole sub-document into @p viewportBounds, with its media queries evaluated against
+  /// @p mediaSettings. The referencing element's own opacity is applied by its caller's layer, not
+  /// here.
+  void drawSubDocument(SVGDocument& subDocument, const css::MediaSettings& mediaSettings,
+                       const Box2d& viewportBounds, const PreserveAspectRatio& aspectRatio,
                        const Transform2d& parentAbsoluteTransform, Registry& hostRegistry,
                        Entity hostEntity);
   void drawAdmittedSubDocument(SVGDocument& subDocument, const Box2d& viewportBounds,
@@ -1094,6 +1102,7 @@ private:
   RendererTextMaterializationBudget ownedClipGeometryCopyBudget_{kClipGeometryCopyLimits};
   RendererTextMaterializationBudget* clipGeometryCopyBudget_ = &ownedClipGeometryCopyBudget_;
   std::size_t maximumSnapshotCommands_ = RenderSnapshot::kMaximumCommandCount;
+  std::size_t maximumSnapshotDecorationBytes_ = RenderSnapshot::kMaximumCapturedDecorationBytes;
   SecurityStats* securityStats_ = nullptr;
   class DeferredWarnings;
   class UsageBeforeCapture;

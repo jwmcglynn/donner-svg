@@ -58,6 +58,17 @@ GeodeRuntimeDevice GeodePhysicalDeviceOwner::createLogicalDevice() const {
 
 namespace {
 
+/// See \ref GeodeDevice::SetWaitLimitForTesting. Null outside tests.
+std::atomic<GeodeDevice::WaitLimitForTesting> gWaitLimitForTesting{nullptr};
+
+/// Limit of a wait that starts now on a device that no test set a limit on.
+/// @param productLimit Limit of that wait outside tests.
+std::chrono::milliseconds ProcessWaitLimit(std::chrono::milliseconds productLimit) {
+  const GeodeDevice::WaitLimitForTesting limit =
+      gWaitLimitForTesting.load(std::memory_order_acquire);
+  return limit != nullptr ? limit(productLimit) : productLimit;
+}
+
 /// Destroys a pooled staging texture's backend object and drops the view naming it.
 ///
 /// Pooled entries are idle by construction - a set is released only after its readback unmapped
@@ -112,9 +123,6 @@ struct GeodeDevice::Impl {
     }
   }
 
-  // Declared ABOVE the pipelines: the pipeline classes hold donner::gpu RAII handles whose
-  // destructors release through the runtime device, so it must destruct after them
-  // (reverse-declaration order).
   /// This context's runtime device, borrowed from the enclosing GeodeDevice so the pooled
   /// resources below can be destroyed through it. Null only before construction finishes.
   gpu::Device* runtimeDevice = nullptr;
@@ -129,10 +137,10 @@ struct GeodeDevice::Impl {
   std::vector<FencedTextureBacking> fencedTextureBackings;
   std::function<void()> textureBackingWake;
 
-  // Shared bind-slot resources used by every encoder's bind groups: 1x1 identity fills for the
-  // pattern and clip-mask slots of draws that do not use them, one identity instance record,
-  // and one zero-filled gradient paint block. Created once with the shared pipelines, so they
-  // never count against per-frame creation ceilings.
+  /// Shared bind-slot resources used by every encoder's bind groups: 1x1 identity fills for the
+  /// pattern and clip-mask slots of draws that do not use them, one identity instance record,
+  /// and one zero-filled gradient paint block. Created once with the shared pipelines, so they
+  /// never count against per-frame creation ceilings.
   gpu::Texture gpuDummyPatternTexture;
   gpu::TextureView gpuDummyPatternTextureView;
   gpu::Sampler gpuDummyPatternSampler;
@@ -146,11 +154,6 @@ struct GeodeDevice::Impl {
   /// Recording context handed to encoders, wired once the resources above exist.
   GeodeGpuContext gpuContext;
 
-  // Shared render / compute pipelines. Constructed once per GeodeDevice
-  // in `initSharedPipelines` - see the public `pipeline()` / ... / `filterEngine()`
-  // accessors on GeodeDevice for the "why" behind sharing. These fields
-  // are at the bottom of Impl so they destruct before the runtime device
-  // they release their handles through (reverse-declaration order).
   std::unique_ptr<GeodePipeline> pipeline;
   /// Startup-only RGBA pipeline seeds when the editor canvas uses a different target format.
   std::unique_ptr<GeodePipeline> headlessFillPipeline;
@@ -164,12 +167,12 @@ struct GeodeDevice::Impl {
   std::unique_ptr<GeodeImagePipeline> imagePipeline;
   /// Built lazily on first `maskPipeline()` access - see the header.
   std::unique_ptr<GeodeMaskPipeline> maskPipeline;
-  /// Built on first `filterEngine()` access, or step by step before it - see the header.
+  /// Built on first `filterEngine()` access - see the header.
   std::unique_ptr<GeodeFilterEngine> filterEngine;
-  /// Guards \ref filterEngine while it is being built.
+  /// Guards the creation of \ref filterEngine.
   std::mutex filterEngineBuildMutex;
-  /// \ref filterEngine once it is complete, null before. Read without the mutex, so a texture
-  /// release never waits for a build.
+  /// \ref filterEngine once it exists, null before. Read without the mutex, so a texture release
+  /// never waits.
   std::atomic<GeodeFilterEngine*> builtFilterEngine{nullptr};
   /// Built lazily on first `snapshotReadbackPipeline()` access - see the header.
   std::unique_ptr<GeodeSnapshotReadbackPipeline> snapshotReadbackPipeline;
@@ -389,6 +392,22 @@ void GeodeDevice::markDeviceLostAfterWaitTimeout(GpuWaitSite site,
   if (DeclareDeviceLostAfterWaitTimeout(*physicalDevice_->lostState(), site, elapsed)) {
     gpu::LogDeclaredDeviceLoss(reason);
   }
+}
+
+void GeodeDevice::SetWaitLimitForTesting(WaitLimitForTesting limit) {
+  gWaitLimitForTesting.store(limit, std::memory_order_release);
+}
+
+std::chrono::milliseconds GeodeDevice::defaultQueueIdleStallBound() const {
+  const int64_t limitMs = defaultQueueIdleStallBoundMs_.load(std::memory_order_relaxed);
+  return limitMs != kNoLimitSet ? std::chrono::milliseconds(limitMs)
+                                : ProcessWaitLimit(kDefaultGpuWaitTimeout);
+}
+
+std::chrono::milliseconds GeodeDevice::snapshotReadbackBudget() const {
+  const int64_t limitMs = snapshotReadbackBudgetMs_.load(std::memory_order_relaxed);
+  return limitMs != kNoLimitSet ? std::chrono::milliseconds(limitMs)
+                                : ProcessWaitLimit(kReadbackMapTimeout);
 }
 
 GpuWaitResult GeodeDevice::waitForQueueIdle() const {
@@ -811,30 +830,25 @@ gpu::Device& GeodeDevice::runtimeDevice() const {
 }
 
 GeodeFilterEngine& GeodeDevice::filterEngine() const {
-  // Lazy: most documents and device-only tests never run SVG filters, so deferring compilation
-  // of the filter compute pipelines avoids paying that startup cost until first filter use.
-  while (buildFilterEngineStep()) {}
-  return *filterEngineIfBuilt();
+  if (GeodeFilterEngine* engine = filterEngineIfBuilt()) {
+    return *engine;
+  }
+  std::lock_guard<std::mutex> lock(impl_->filterEngineBuildMutex);
+  if (!impl_->filterEngine) {
+    UTILS_RELEASE_ASSERT(impl_->gpuContext.geodeDevice != nullptr);
+    impl_->filterEngine = std::make_unique<GeodeFilterEngine>(*impl_->gpuContext.geodeDevice);
+    impl_->builtFilterEngine.store(impl_->filterEngine.get(), std::memory_order_release);
+  }
+  return *impl_->filterEngine;
 }
 
 bool GeodeDevice::buildFilterEngineStep() const {
-  if (filterEngineIfBuilt() != nullptr) {
-    return false;
-  }
-  std::lock_guard<std::mutex> lock(impl_->filterEngineBuildMutex);
-  if (filterEngineIfBuilt() != nullptr) {
-    return false;
-  }
-  if (!impl_->filterEngine) {
-    UTILS_RELEASE_ASSERT(impl_->gpuContext.geodeDevice != nullptr);
-    impl_->filterEngine = std::make_unique<GeodeFilterEngine>(
-        *impl_->gpuContext.geodeDevice, /*verbose=*/false, GeodeFilterEngine::ProgramsBuiltLater{});
-  }
-  if (impl_->filterEngine->buildNextProgram()) {
-    return true;
-  }
-  impl_->builtFilterEngine.store(impl_->filterEngine.get(), std::memory_order_release);
-  return false;
+  return filterEngine().buildNextProgram();
+}
+
+bool GeodeDevice::filterProgramsBuiltForTesting() const {
+  const GeodeFilterEngine* engine = filterEngineIfBuilt();
+  return engine != nullptr && engine->hasAllProgramsForTesting();
 }
 
 GeodeFilterEngine* GeodeDevice::filterEngineIfBuilt() const {
@@ -964,11 +978,11 @@ void GeodeDevice::buildOnDemandPipelinesAheadOfUse() const {
     }
   }
   maskPipeline();
-  (void)filterEngine();
+  filterEngine().buildAllPrograms();
   checkerboardPipeline();
   if (!impl_->snapshotReadbackPipeline) {
-    // Built directly rather than through `snapshotReadbackPipeline()`, which only a readback
-    // context may use: here it only seeds the compile that context later shares.
+    // INVARIANT: Do not call `snapshotReadbackPipeline()` here, because only a readback context may
+    // use it. This pipeline only seeds the compile that such a context later shares.
     impl_->snapshotReadbackPipeline =
         std::make_unique<GeodeSnapshotReadbackPipeline>(runtimeDevice());
   }

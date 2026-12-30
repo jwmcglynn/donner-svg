@@ -1221,6 +1221,9 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
                                  options.parseOptions.maximumTreeDepth);
   parser::SVGParser::Options parseOpts = options.parseOptions;
   parseOpts.maximumInputSize = options.maximumSourceSize;
+  // INVARIANT: Scripts must not run here. The view does not see changes until it is attached below,
+  // so the document would no longer match its text.
+  parseOpts.runScripts = false;
   ParseResult<SVGDocument> parsed = parser::SVGParser::ParseXMLDocument(
       std::move(xmlDoc), warningSink, parseOpts, std::move(settings));
   if (parsed.hasError()) {

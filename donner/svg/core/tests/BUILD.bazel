@@ -40,6 +40,7 @@ donner_cc_test(
         "PointerEvents_tests.cc",
         "PreserveAspectRatio_tests.cc",
         "Stroke_tests.cc",
+        "SupportedColorSchemes_tests.cc",
         "TextAnchor_tests.cc",
         "TextDecoration_tests.cc",
         "TextPath_tests.cc",

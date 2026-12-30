@@ -115,7 +115,6 @@ void ResetReusableHiddenWindow(gui::EditorWindow& window,
   window.setWgpuDirectRenderCallback({});
   window.setPresentationCompletionProbeForTesting({});
   window.forceUiPassFailureForTesting(false);
-  window.setFramebufferReadbackBudgetForTesting({});
   window.clearLastFullyPresentedDocumentFrame();
   if (window.rawHandle() != nullptr) {
     glfwSetWindowShouldClose(window.rawHandle(), GLFW_FALSE);
@@ -569,7 +568,7 @@ std::optional<ImVec2> CurrentPopupFirstButtonCenter() {
 
 void RenderToolPaletteFrame(gui::EditorWindow& window, EditorShell& shell, const ImVec2& paneOrigin,
                             const ImVec2& contentRegion, const ImVec2& mouse, bool mouseDown,
-                            const char* capture) {
+                            const char* capture, std::optional<double> deltaSeconds) {
   if (capture) {
     // INVARIANT: Wait before queuing input so event polling cannot interleave with the test click.
     ExpectPresentationSlot(window);
@@ -579,10 +578,16 @@ void RenderToolPaletteFrame(gui::EditorWindow& window, EditorShell& shell, const
   if (!io.Fonts->IsBuilt()) {
     io.Fonts->Build();
   }
-  io.AddMousePosEvent(mouse.x, mouse.y);
-  io.AddMouseButtonEvent(0, mouseDown);
-
-  window.beginFrame();
+  if (deltaSeconds) {
+    gui::EditorWindowInputOverride input{.deltaSeconds = *deltaSeconds,
+                                         .mousePosition = Vector2d(mouse.x, mouse.y)};
+    input.mouseDown[0] = mouseDown;
+    window.beginFrameWithInput(input);
+  } else {
+    io.AddMousePosEvent(mouse.x, mouse.y);
+    io.AddMouseButtonEvent(0, mouseDown);
+    window.beginFrame();
+  }
   constexpr ImGuiWindowFlags kHostFlags =
       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
   ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);

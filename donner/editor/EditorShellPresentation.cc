@@ -9,8 +9,11 @@
 #include <optional>
 #include <utility>
 
+#include "donner/css/Color.h"
 #include "donner/editor/RenderPanePresenter.h"
 #include "donner/editor/TracyWrapper.h"
+#include "donner/svg/properties/PaintServer.h"
+#include "donner/svg/renderer/StrokeParams.h"
 
 namespace donner::editor {
 
@@ -36,6 +39,12 @@ PresentedFrameTileGeometry PresentedGeometryFromTileView(const GlTextureCache::T
 
 namespace {
 
+/// Whether \p target has a texture with pixels to draw into.
+bool CanDrawInto(const gui::EditorWindowWgpuRenderTarget& target) {
+  return target.texture.isValid() && target.framebufferSizePx.x > 0 &&
+         target.framebufferSizePx.y > 0;
+}
+
 Box2d FramebufferClipFromScreenBox(const Box2d& screenBox,
                                    const Vector2d& framebufferFromLogicalScale) {
   return RoundOutwardToWholePixels(Box2d(screenBox.topLeft * framebufferFromLogicalScale,
@@ -49,6 +58,35 @@ void PushFramebufferClip(svg::RendererGeode& renderer, const Box2d& clipRect) {
   clip.clipRect = clipRect;
   renderer.setTransform(Transform2d());
   renderer.pushClip(clip);
+}
+
+/// Draw one cached tile of the document.
+/// @return Whether the tile has a texture and shows inside \p framebufferClipRect.
+bool DrawTile(svg::RendererGeode& renderer, const GlTextureCache::TileView& tile,
+              const Transform2d& framebufferFromDocument, const Box2d& framebufferClipRect) {
+  if (tile.textureSnapshot == nullptr) {
+    return false;
+  }
+
+  const std::optional<PresentedTileQuad> tileQuad = ComputePresentedTileQuad(
+      PresentedGeometryFromTileView(tile), framebufferFromDocument, std::nullopt);
+  if (!tileQuad.has_value() ||
+      !PresentedTileQuadIntersectsScreenRect(*tileQuad, framebufferClipRect)) {
+    return false;
+  }
+
+  const Vector2i textureSizePx = tile.textureSnapshot->dimensions();
+  const std::optional<Transform2d> framebufferFromTexture =
+      ComputePresentedOutputFromTextureTransform(*tileQuad, textureSizePx);
+  if (!framebufferFromTexture.has_value()) {
+    return false;
+  }
+
+  renderer.setTransform(*framebufferFromTexture);
+  const Box2d targetRect(Vector2d::Zero(), Vector2d(static_cast<double>(textureSizePx.x),
+                                                    static_cast<double>(textureSizePx.y)));
+  renderer.drawTextureSnapshot(*tile.textureSnapshot, targetRect, tile.opacity);
+  return true;
 }
 
 /// Draw the overview tiles of \p frame beside its active raster.
@@ -80,11 +118,46 @@ Box2d DrawOverviewBesideActiveTiles(svg::RendererGeode& renderer, const FramePre
   return split.activeClip;
 }
 
+/// Draw the number of \p frame above its artboard, inside the open frame of \p renderer. The layout
+/// is documented at \ref DrawDocumentPresentationToFramebuffer.
+void DrawFrameNumber(svg::RendererGeode& renderer, const FramePresentation& frame,
+                     const Vector2d& framebufferFromLogicalScale) {
+  constexpr int kColumns = 8;
+  constexpr int kBits = 12;
+  constexpr int kCells = 2 * kBits;
+  const Vector2d cellSize = Vector2d(16.0, 12.0) * framebufferFromLogicalScale;
+  const Vector2d artboardCorner = frame.framebufferFromDocument(framebufferFromLogicalScale)
+                                      .transformPosition(frame.viewport().documentViewBox.topLeft);
+  const Vector2d corner = artboardCorner + Vector2d(148.0, -48.0) * framebufferFromLogicalScale;
+  const Vector2d origin(std::round(corner.x), std::round(corner.y));
+
+  const auto fillCells = [&](int column, int row, const Vector2d& cells, const css::RGBA& color) {
+    svg::PaintParams paint;
+    paint.fill = svg::PaintServer::Solid(css::Color(color));
+    renderer.setPaint(paint);
+    const Vector2d topLeft = origin + Vector2d(column, row) * cellSize;
+    renderer.drawRect(Box2d(topLeft, topLeft + cells * cellSize), svg::StrokeParams{});
+  };
+
+  PushFramebufferClip(
+      renderer, FramebufferClipFromScreenBox(frame.paneClipRect(), framebufferFromLogicalScale));
+  fillCells(0, 0, Vector2d(kColumns, kCells / kColumns), css::RGBA(0, 0, 0, 255));
+  for (int cell = 0; cell < kCells; ++cell) {
+    const bool bit = ((frame.frameId() >> (cell % kBits)) & 1u) != 0;
+    if (bit == (cell < kBits)) {
+      fillCells(cell % kColumns, cell / kColumns, Vector2d(1.0, 1.0),
+                css::RGBA(255, 255, 255, 255));
+    }
+  }
+  renderer.popClip();
+}
+
 }  // namespace
 
 FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
     FramebufferCheckerboardRenderer& checkerboard, svg::RendererGeode& renderer,
-    const gui::EditorWindowWgpuRenderTarget& target, const FramePresentation& frame) {
+    const gui::EditorWindowWgpuRenderTarget& target, const FramePresentation& frame,
+    bool drawFrameNumber) {
   if (!frame.documentClipRect().has_value()) {
     return {};
   }
@@ -92,8 +165,7 @@ FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
 
   FrameCostBreakdown::DirectPresentation cost;
   const auto totalStart = std::chrono::steady_clock::now();
-  if (!target.texture.isValid() || target.framebufferSizePx.x <= 0 ||
-      target.framebufferSizePx.y <= 0) {
+  if (!CanDrawInto(target)) {
     return cost;
   }
 
@@ -116,37 +188,8 @@ FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
   const Box2d framebufferClipRect =
       FramebufferClipFromScreenBox(imageClipRect, target.framebufferFromLogicalScale);
 
-  const auto computeTileQuad = [&](const GlTextureCache::TileView& tile) {
-    if (tile.textureSnapshot == nullptr) {
-      return std::optional<PresentedTileQuad>();
-    }
-
-    const std::optional<PresentedTileQuad> tileQuad = ComputePresentedTileQuad(
-        PresentedGeometryFromTileView(tile), framebufferFromDocument, std::nullopt);
-    if (!tileQuad.has_value() ||
-        !PresentedTileQuadIntersectsScreenRect(*tileQuad, framebufferClipRect)) {
-      return std::optional<PresentedTileQuad>();
-    }
-    return tileQuad;
-  };
   const auto drawTile = [&](const GlTextureCache::TileView& tile) {
-    const std::optional<PresentedTileQuad> tileQuad = computeTileQuad(tile);
-    if (!tileQuad.has_value()) {
-      return false;
-    }
-
-    const Vector2i textureSizePx = tile.textureSnapshot->dimensions();
-    const std::optional<Transform2d> framebufferFromTexture =
-        ComputePresentedOutputFromTextureTransform(*tileQuad, textureSizePx);
-    if (!framebufferFromTexture.has_value()) {
-      return false;
-    }
-
-    renderer.setTransform(*framebufferFromTexture);
-    const Box2d targetRect(Vector2d::Zero(), Vector2d(static_cast<double>(textureSizePx.x),
-                                                      static_cast<double>(textureSizePx.y)));
-    renderer.drawTextureSnapshot(*tile.textureSnapshot, targetRect, tile.opacity);
-    return true;
+    return DrawTile(renderer, tile, framebufferFromDocument, framebufferClipRect);
   };
 
   const Box2d activeClipRect = DrawOverviewBesideActiveTiles(
@@ -172,6 +215,9 @@ FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
   cost.activeTilesMs = ElapsedMs(activeTilesStart);
 
   renderer.popClip();
+  if (drawFrameNumber) {
+    DrawFrameNumber(renderer, frame, target.framebufferFromLogicalScale);
+  }
   const auto rendererEndFrameStart = std::chrono::steady_clock::now();
   renderer.endFrame();
   cost.rendererEndFrameMs = ElapsedMs(rendererEndFrameStart);
@@ -187,8 +233,7 @@ double DrawImmediateChromeToFramebuffer(svg::RendererGeode& renderer,
   const auto& snapshot = frame.chrome();
 
   const auto start = std::chrono::steady_clock::now();
-  if (!target.texture.isValid() || target.framebufferSizePx.x <= 0 ||
-      target.framebufferSizePx.y <= 0) {
+  if (!CanDrawInto(target)) {
     return 0.0;
   }
 

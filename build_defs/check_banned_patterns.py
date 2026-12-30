@@ -187,6 +187,18 @@ _RULES: List[_Rule] = [
         ),
     ),
     _Rule(
+        pattern=re.compile(
+            r"\bSVGParser::Parse(?:SVG|XMLDocument)\s*\((?![^;]*\bEditorParseOptions\(\))"
+        ),
+        description="SVG parsed in the editor without EditorParseOptions()",
+        remediation=(
+            "Pass EditorParseOptions() from donner/editor/EditorParseOptions.h. With the default "
+            "options, the scripts of the user's file run and change it, and undo cannot replay them."
+        ),
+        exempt_path_prefixes=("/tests/",),
+        applicable_path_prefixes=("donner/editor/",),
+    ),
+    _Rule(
         pattern=re.compile(r"\bAddImageQuad\s*\("),
         description="ImGui AddImageQuad texture presentation",
         remediation=(

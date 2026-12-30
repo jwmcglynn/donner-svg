@@ -200,6 +200,40 @@ bazel run -c opt //donner/benchmarks:css_cascade_perf_bench -- --mode=style-edit
 The cascade does not implement `env()`, typed `attr()`, dynamic variable names such as
 `var(var(...))`, SMIL animation of custom properties, or the `revert-layer` keyword.
 
+## Color Schemes
+
+System colors such as `Canvas` and `CanvasText` have a light and a dark value. The inherited
+`color-scheme` property selects between them. It is a CSS property only, not an attribute:
+
+| `color-scheme` | Used color scheme |
+| --- | --- |
+| `normal`, the initial value | Light |
+| `light dark`, in any order | The preferred one |
+| `light` or `dark` alone | That one |
+| Any other name | The name is kept and has no effect. A list without `light` and `dark` is light |
+
+`only` is accepted and has no effect. The preferred color scheme is the one that the
+`prefers-color-scheme` media feature matches, see \ref donner::svg::SVGDocument::setMediaSettings.
+So a document draws dark system colors only if it asks for them:
+
+```css
+:root { color-scheme: light dark; fill: CanvasText; }
+```
+
+A system color becomes a plain color on the element that declares it, and children inherit that
+color, also if their own color scheme is different. A custom property keeps the name of the color,
+so `var()` uses the color scheme of the element that contains it. The initial value of `color` is
+`CanvasText`. The initial value of `fill` is always black.
+
+An SVG document in an `<image>` element prefers the used color scheme of that element, both for
+`color-scheme` and for `prefers-color-scheme`. If the `color-scheme` of the element contains neither
+`light` nor `dark`, the document has the same preference as the document that draws it. As in
+browsers, the `color-scheme` of an `<feImage>` element does not reach its document, which always has
+the preference of the document that draws it. The content of a `<use>` element inherits
+`color-scheme` like any other property.
+
+Donner does not paint a background for a dark color scheme. `light-dark()` is not supported.
+
 ## Conditional Rules
 
 `@media` and `@supports` rules can be nested in each other and in `@layer` blocks. Rules inside a
@@ -224,7 +258,8 @@ The size of the root `<svg>` element is never used, since a stylesheet can chang
 an image, by `<image>` or `<feImage>`, has the size of the image in user units as its viewport,
 whatever the resolution it is drawn at. This is the size of the box before `preserveAspectRatio`
 applies. An external document that a `<use>` element refers to has the viewport of the document that
-refers to it. Both use the media settings of the document that draws them.
+refers to it. Both use the media settings of the document that draws them, except that `color-scheme`
+on the `<image>` element can select the preferred color scheme.
 
 A query with an unknown part does not match, even inside `not`, and is reported with a warning.
 Math functions such as `calc()` are understood in lengths, integers and ratios, but not in
