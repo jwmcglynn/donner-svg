@@ -2090,6 +2090,41 @@ TEST_P(TextToolForcedBreakTest, EditingKeepsTheLines) {
   EXPECT_NEAR(startOfChar(2).y - startOfChar(0).y, 20.0 * TextTool::kLineHeightFactor, 1e-6);
 }
 
+/// The edit replaces the character with a second `<tspan>`. Undo must bring the character back, and
+/// not only the lines.
+TEST_P(TextToolForcedBreakTest, UndoRestoresTheCharacterAndRedoTheEditedLines) {
+  ASSERT_NO_FATAL_FAILURE(openLines("ab", "cd"));
+  const std::string sourceBefore(app.document().sourceText());
+  const std::string textBefore(text().textContent());
+  ASSERT_THAT(sourceBefore, testing::HasSubstr(GetParam()));
+
+  tool.moveCaret(app, TextTool::CaretMove::Down);
+  type("X");
+  ASSERT_TRUE(tool.commit(app));
+  app.flushFrame();
+  const std::string sourceAfter(app.document().sourceText());
+  ASSERT_THAT(sourceAfter, testing::Not(testing::HasSubstr(GetParam())));
+  ASSERT_TRUE(app.canUndo());
+
+  app.undo();
+  app.flushFrame();
+  EXPECT_THAT(app.document().sourceText(), Eq(sourceBefore));
+  EXPECT_THAT(text().textContent(), Eq(textBefore));
+  EXPECT_THAT(tspanCount(), Eq(0));
+  ASSERT_THAT(text().getNumberOfChars(), Eq(5)) << "The character counts as one";
+  EXPECT_THAT(startOfChar(3).y, testing::Gt(startOfChar(0).y)) << "It starts a line again";
+  EXPECT_FALSE(app.canUndo()) << "The session is one undo step";
+
+  app.redo();
+  app.flushFrame();
+  EXPECT_THAT(app.document().sourceText(), Eq(sourceAfter));
+  EXPECT_THAT(text().textContent(), Eq("abXcd"));
+  EXPECT_THAT(tspanCount(), Eq(2));
+  ASSERT_THAT(text().getNumberOfChars(), Eq(5));
+  EXPECT_NEAR(startOfChar(2).x, startOfChar(0).x, 1e-6);
+  EXPECT_NEAR(startOfChar(2).y - startOfChar(0).y, 20.0 * TextTool::kLineHeightFactor, 1e-6);
+}
+
 INSTANTIATE_TEST_SUITE_P(Characters, TextToolForcedBreakTest,
                          testing::Values("&#x85;", "&#x2028;", "&#x2029;"),
                          [](const testing::TestParamInfo<std::string_view>& info) {
