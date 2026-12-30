@@ -17932,6 +17932,66 @@ TEST_F(RendererRegressionTests, CssMaskRadialGradientWithoutWidthKeepsAbsoluteSt
   }
 }
 
+/// Whether an ellipse is too flat or too narrow to draw depends on its shape on the screen. A
+/// `viewBox` can make a circle of an ellipse that is a million times as wide as it is high, and an
+/// ellipse that is flat on the screen can still show its stops.
+TEST_F(RendererRegressionTests, CssMaskRadialGradientShapeIsJudgedOnTheScreen) {
+  struct Case {
+    std::string_view label;
+    std::string_view size;  ///< Width and height of the `viewBox` and of the masked rectangle.
+    std::string_view width;
+    std::string_view height;
+    std::string_view maskImage;
+    std::string_view expected;
+  };
+  constexpr std::string_view kCircle =
+      R"svg(<rect width="64" height="64" fill="green"
+                  style="mask-image: radial-gradient(circle 32px, white 50%, transparent 50%)"/>)svg";
+  constexpr std::string_view kRings =
+      R"svg(<rect width="64" height="64" fill="green"
+                  style="mask-image: repeating-radial-gradient(circle 32px, white 0%, white 25%,
+                                                               transparent 25%, transparent 50%)"/>)svg";
+  constexpr Case kCases[] = {
+      {"wide_ellipse_that_is_a_circle", "4000000 2", "4000000", "2",
+       "radial-gradient(ellipse 2000000px 1px, white 50%, transparent 50%)", kCircle},
+      {"high_ellipse_that_is_a_circle", "2 4000000", "2", "4000000",
+       "radial-gradient(ellipse 1px 2000000px, white 50%, transparent 50%)", kCircle},
+      {"wide_ellipse_that_is_a_circle_and_repeats", "4000000 2", "4000000", "2",
+       "repeating-radial-gradient(ellipse 2000000px 1px, white 0%, white 25%, transparent 25%, "
+       "transparent 50%)",
+       kRings},
+      {"high_ellipse_that_is_a_circle_and_repeats", "2 4000000", "2", "4000000",
+       "repeating-radial-gradient(ellipse 1px 2000000px, white 0%, white 25%, transparent 25%, "
+       "transparent 50%)",
+       kRings},
+      {"wide_ellipse_with_a_visible_height", "64 64", "64", "64",
+       "radial-gradient(ellipse 64000000px 32px, white 50%, transparent 50%)",
+       R"svg(<rect y="16" width="64" height="32" fill="green"/>)svg"},
+      {"wide_ellipse_without_a_height", "4000000 2", "4000000", "2",
+       "radial-gradient(ellipse 2000000px 0px, transparent 50%, white 50%)",
+       R"svg(<rect width="64" height="64" fill="green"/>)svg"},
+      {"wide_ellipse_without_a_visible_height", "4000000 2", "4000000", "2",
+       "radial-gradient(ellipse 2000000px 0.0000001px, transparent 50%, white 50%)",
+       R"svg(<rect width="64" height="64" fill="green"/>)svg"},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    const RendererBitmap expected = RenderFullSvgDocument64(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+        std::string(c.expected) + "</svg>");
+    ExpectVisibleBitmap(expected, c.label);
+    const RendererBitmap actual = RenderFullSvgDocument64(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"
+                   preserveAspectRatio="none" viewBox="0 0 )svg" +
+        std::string(c.size) + R"svg("><rect fill="green" width=")svg" + std::string(c.width) +
+        R"svg(" height=")svg" + std::string(c.height) + R"svg(" style="mask-image: )svg" +
+        std::string(c.maskImage) + R"svg("/></svg>)svg");
+    editor::tests::CompareBitmapToBitmap(actual, expected,
+                                         "css_mask_radial_gradient_" + std::string(c.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// Paint that fills with \p color and does not stroke.
 PaintParams SolidFillPaint(const css::RGBA& color) {
   PaintParams paint;

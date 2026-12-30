@@ -451,6 +451,41 @@ TEST(CssMaskImageGradient, EllipseWithoutHeightIsUniform) {
   EXPECT_THAT(Resolve(gradient), IsUniform(0.95));
 }
 
+// A `viewBox` that is stretched to a square can make a circle of a flat or narrow ellipse.
+TEST(CssMaskImageGradient, EllipseThatIsACircleOnTheDeviceKeepsItsStops) {
+  struct Case {
+    Vector2d radii;
+    Transform2d deviceFromTile;
+  };
+  for (const Case& testCase : {Case{Vector2d(2e6, 1), Transform2d::Scale(1.6e-5, 32)},
+                               Case{Vector2d(1, 2e6), Transform2d::Scale(32, 1.6e-5)}}) {
+    SCOPED_TRACE(testing::Message() << "radii=" << testCase.radii);
+    const CssMaskGradient resolved =
+        Resolve(Ellipse(testCase.radii.x, testCase.radii.y, {Stop(255), Stop(0)}),
+                testCase.radii * 2.0, MaskMode::Alpha, testCase.deviceFromTile);
+    EXPECT_THAT(resolved.stops, ElementsAre(StopIs(0, 1), StopIs(1, 0)));
+
+    const auto* radial = std::get_if<CssMaskGradient::Radial>(&resolved.geometry);
+    ASSERT_NE(radial, nullptr);
+    const Transform2d deviceFromCircle = radial->tileFromCircle * testCase.deviceFromTile;
+    for (const Vector2d& direction : {Vector2d(1, 0), Vector2d(0, 1)}) {
+      EXPECT_THAT(deviceFromCircle.transformVector(direction * radial->outerRadius),
+                  Vector2Eq(Near(direction.x * 32), Near(direction.y * 32)));
+    }
+  }
+}
+
+TEST(CssMaskImageGradient, EllipseWithoutAVisibleHeightIsUniform) {
+  const std::vector<CssGradientStop> stops = {Stop(255), Stop(51)};
+  EXPECT_THAT(Resolve(Ellipse(40, 1e-5, stops)), IsUniform(0.2));
+  EXPECT_THAT(Resolve(Ellipse(1e9, 1e-5, stops)), IsUniform(0.2));
+  // The same height is visible when it covers many device pixels.
+  EXPECT_THAT(Resolve(Ellipse(40, 1e-5, stops), Vector2d(100, 100), MaskMode::Alpha,
+                      Transform2d::Scale(1.0, 1e6))
+                  .stops,
+              ElementsAre(StopIs(0, 1), StopIs(1, 0.2)));
+}
+
 TEST(CssMaskImageGradient, ExtremePositionsStayFinite) {
   const CssMaskGradient resolved =
       Resolve(ToRight({Stop(255, Px(-1e308)), Stop(0, Px(5)), Stop(255, Px(1e308))}));
