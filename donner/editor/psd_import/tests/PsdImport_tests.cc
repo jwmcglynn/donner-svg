@@ -1139,7 +1139,7 @@ TEST(PsdImportTest, HandlesExtremeNumbersRelativeMaskOverflowAndResolutionPxCm) 
   const auto psd = BuildPsdWithLayers(100, 50, 3, 8, 3, {textLayer}, resources.data());
   auto out = ImportPsdToSvg(psd);
   ASSERT_TRUE(out.has_value()) << out.error();
-  EXPECT_THAT(out->svg, HasSubstr("font-size=\"5.6444\""));
+  EXPECT_THAT(out->svg, HasSubstr("font-size=\"16\""));
   VerifySvgRoundTrips(out->svg);
 
   // Relative raster mask near INT32_MAX must not trigger signed overflow.
@@ -1838,6 +1838,146 @@ TEST(PsdImportTest, HandlesTextVectorMaskStrokeFillOpacityAlignedGradBooleanOpsA
   ASSERT_TRUE(zipPredRes.has_value()) << zipPredRes.error();
   EXPECT_THAT(ExtractAndVerifyPngScanline(zipPredRes->svg, 2, 1),
               ElementsAre(0, 255, 0, 0, 255, 0, 255, 0, 255));
+}
+
+std::vector<uint8_t> MakeMidpointGradientBlock(int32_t mdpn) {
+  PsdBuilder grad;
+  grad.u32(16);
+  grad.unicodeString("");
+  grad.keyOrClass("GrFl");
+  grad.u32(3);
+  grad.keyOrClass("Type");
+  grad.raw("enum");
+  grad.keyOrClass("GrdT");
+  grad.keyOrClass("Lnr ");
+  grad.keyOrClass("Angl");
+  grad.unitFloat("#Ang", 0.0);
+  grad.keyOrClass("Grad");
+  grad.raw("Objc");
+  grad.unicodeString("");
+  grad.keyOrClass("Grdn");
+  grad.u32(1);
+  grad.keyOrClass("Clrs");
+  grad.raw("VlLs");
+  grad.u32(2);
+  for (int i = 0; i < 2; ++i) {
+    grad.raw("Objc");
+    grad.unicodeString("");
+    grad.keyOrClass("Clrt");
+    grad.u32(3);
+    grad.keyOrClass("Lctn");
+    grad.raw("long");
+    grad.i32(i == 0 ? 0 : 4096);
+    grad.keyOrClass("Mdpn");
+    grad.raw("long");
+    grad.i32(mdpn);
+    grad.keyOrClass("Clr ");
+    grad.raw("Objc");
+    grad.colorDescriptor(i == 0 ? 0.0 : 255.0, i == 0 ? 0.0 : 255.0, i == 0 ? 0.0 : 255.0);
+  }
+  PsdBuilder block;
+  block.evenBlock("8BIM", "GdFl", grad.data());
+  return block.data();
+}
+
+TEST(PsdImportTest, HandlesPaintedClipAlphaDisabledMaskGlobal4BytePadMidpointsAndPixelFontSize) {
+  // 1. Stroke-only clipping base emits alpha <mask> with stroke instead of opaque <clipPath>.
+  PsdBuilder strokeOnlyInfo;
+  strokeOnlyInfo.rawBytes(MakeVectorMaskRectBlock(0.1, 0.1, 0.9, 0.9));
+  PsdBuilder vstk;
+  vstk.u32(16);
+  vstk.unicodeString("");
+  vstk.keyOrClass("strokeStyle");
+  vstk.u32(3);
+  vstk.keyOrClass("strokeEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("fillEnabled");
+  vstk.raw("bool");
+  vstk.u8(0);
+  vstk.keyOrClass("strokeStyleLineWidth");
+  vstk.unitFloat("#Pxl", 6.0);
+  strokeOnlyInfo.evenBlock("8BIM", "vstk", vstk.data());
+  LayerSpec strokeBase{.name = "StrokeBase", .additionalInfo = strokeOnlyInfo.data()};
+  PsdBuilder clippedInfo;
+  clippedInfo.rawBytes(MakeVectorMaskRectBlock(0.0, 0.0, 1.0, 1.0));
+  clippedInfo.rawBytes(MakeSolidColorBlock(0, 255, 0));
+  LayerSpec clipped{.name = "Clipped", .clipping = 1, .additionalInfo = clippedInfo.data()};
+
+  // 2. Disabled vmsk suppresses valid vogk primitive so canvas fill rect is emitted.
+  PsdBuilder disabledVmsk;
+  disabledVmsk.u32(3);
+  disabledVmsk.u32(0x04U);
+  AppendRectSubpathRecords(&disabledVmsk, 0.2, 0.2, 0.4, 0.4, 1);
+  PsdBuilder disabledInfo;
+  disabledInfo.evenBlock("8BIM", "vmsk", disabledVmsk.data());
+  disabledInfo.rawBytes(MakeSolidColorBlock(255, 0, 0));
+  LayerSpec disabledShape{.name = "DisabledMask", .additionalInfo = disabledInfo.data()};
+
+  // 3. Gradient midpoint Mdpn=25 emits an extra stop at offset 0.25 with #808080.
+  LayerSpec mdpnGrad{.name = "MidpointGrad", .additionalInfo = MakeMidpointGradientBlock(25)};
+
+  // 4. Text size stays in pixels regardless of 300 PPI resolution metadata.
+  PsdBuilder resInfo;
+  resInfo.u32(300U << 16);
+  resInfo.u16(1);
+  resInfo.u16(1);
+  resInfo.u32(300U << 16);
+  resInfo.u16(1);
+  resInfo.u16(1);
+  PsdBuilder resources;
+  resources.raw("8BIM");
+  resources.u16(1005);
+  resources.pascal("", 2);
+  resources.section(resInfo.data());
+  LayerSpec text300{.name = "Text300", .additionalInfo = MakePreservedTextBlock("Hi")};
+
+  // Global additional info block with 10-byte payload (2 mod 4) uses 4-byte padding.
+  PsdBuilder layerInfo;
+  const std::vector<LayerSpec> layers = {strokeBase, clipped, disabledShape, mdpnGrad, text300};
+  layerInfo.i16(static_cast<int16_t>(layers.size()));
+  for (const LayerSpec& layer : layers) {
+    layerInfo.i32(layer.top);
+    layerInfo.i32(layer.left);
+    layerInfo.i32(layer.bottom);
+    layerInfo.i32(layer.right);
+    layerInfo.u16(0);
+    layerInfo.raw("8BIM");
+    layerInfo.raw(layer.blendMode);
+    layerInfo.u8(layer.opacity);
+    layerInfo.u8(layer.clipping);
+    layerInfo.u8(layer.flags);
+    layerInfo.u8(0);
+    layerInfo.section(MakeLayerExtra(layer.name, layer.additionalInfo, layer.maskData));
+  }
+  PsdBuilder lmi;
+  lmi.section(layerInfo.data());
+  lmi.u32(0);
+  lmi.raw("8BIM");
+  lmi.raw("FMsk");
+  lmi.u32(10);
+  for (int i = 0; i < 12; ++i) {  // 10 payload bytes + 2 bytes padding to 4-byte alignment.
+    lmi.u8(0);
+  }
+  lmi.raw("8BIM");
+  lmi.raw("Txt2");
+  lmi.u32(0);
+  PsdBuilder psd;
+  psd.header(1, 3, 100, 100, 8, 3);
+  psd.u32(0);
+  psd.section(resources.data());
+  psd.section(lmi.data());
+
+  auto res = ImportPsdToSvg(psd.data());
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<g mask=\"url(#mask-1)\">"));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-width=\"6\""));
+  EXPECT_THAT(res->svg, HasSubstr("id=\"DisabledMask\""));
+  EXPECT_THAT(res->svg, HasSubstr("<rect id=\"DisabledMask\" data-name=\"DisabledMask\" "
+                                  "fill=\"#ff0000\" x=\"0\" y=\"0\" width=\"100\" height=\"100\""));
+  EXPECT_THAT(res->svg, HasSubstr("<stop offset=\"0.25\" stop-color=\"#808080\"/>"));
+  EXPECT_THAT(res->svg, HasSubstr("font-size=\"16\""));
+  VerifySvgRoundTrips(res->svg);
 }
 
 }  // namespace

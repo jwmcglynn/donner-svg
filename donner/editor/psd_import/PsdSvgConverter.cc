@@ -246,11 +246,14 @@ LayerBounds ComputePathBounds(const PsdPath& path, uint32_t docWidth, uint32_t d
   return LayerBounds{minX * docWidth, minY * docHeight, maxX * docWidth, maxY * docHeight};
 }
 
+bool CanUseOriginShape(const PsdLayer& layer) {
+  const bool maskDisabled = layer.vectorMask && layer.vectorMask->disabled;
+  const bool maskInverted = layer.vectorMask && !maskDisabled && layer.vectorMask->invert;
+  return !maskDisabled && !maskInverted && layer.originShape && !layer.originShape->invalidated;
+}
+
 LayerBounds ComputeLayerBounds(const PsdLayer& layer, uint32_t docWidth, uint32_t docHeight) {
-  const bool maskInverted =
-      layer.vectorMask && !layer.vectorMask->disabled && layer.vectorMask->invert;
-  if (!maskInverted && layer.originShape && !layer.originShape->invalidated &&
-      layer.originShape->right > layer.originShape->left &&
+  if (CanUseOriginShape(layer) && layer.originShape->right > layer.originShape->left &&
       layer.originShape->bottom > layer.originShape->top) {
     return LayerBounds{layer.originShape->left, layer.originShape->top, layer.originShape->right,
                        layer.originShape->bottom};
@@ -631,9 +634,7 @@ private:
 
   std::string buildGeometryElement(const PsdLayer& layer, std::string_view attrs,
                                    bool forClipPath) {
-    const bool maskInverted =
-        layer.vectorMask && !layer.vectorMask->disabled && layer.vectorMask->invert;
-    if (!maskInverted && layer.originShape && !layer.originShape->invalidated) {
+    if (CanUseOriginShape(layer)) {
       std::string prim = FormatOriginShapeElement(*layer.originShape, attrs);
       if (!prim.empty()) {
         return prim;
@@ -804,6 +805,40 @@ private:
                : std::nullopt;
   }
 
+  static bool HasCustomClippingAlpha(const PsdLayer& layer) {
+    const bool strokeOrNoFill = layer.vectorStroke && (layer.vectorStroke->strokeEnabled ||
+                                                       !layer.vectorStroke->fillEnabled);
+    return layer.userMask.has_value() || layer.fillOpacity < 255 ||
+           layer.gradientFill.has_value() ||
+           (layer.solidColorFill && layer.solidColorFill->a < 255) || strokeOrNoFill;
+  }
+
+  std::optional<std::string> emitPaintedShapeBaseMask(const PsdLayer& baseLayer,
+                                                      bool* outIsAlphaMask) {
+    const LayerBounds bounds = ComputeLayerBounds(baseLayer, doc_.width, doc_.height);
+    std::string attrs;
+    if (baseLayer.fillOpacity < 255) {
+      attrs.append(" opacity=\"" +
+                   FormatDouble(static_cast<double>(baseLayer.fillOpacity) / 255.0) + "\"");
+    }
+    if (!appendUserMaskAttr(baseLayer, &attrs) || !emitPaintAttributes(baseLayer, bounds, &attrs)) {
+      return std::nullopt;
+    }
+    const std::string painted = buildGeometryElement(baseLayer, attrs, /*forClipPath=*/false);
+    if (painted.empty()) {
+      return std::nullopt;
+    }
+    const std::string maskId = nextDefId("mask");
+    *outIsAlphaMask = true;
+    return appendDef(
+               "    <mask id=\"" + maskId +
+               "\" mask-type=\"alpha\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"" +
+               std::to_string(doc_.width) + "\" height=\"" + std::to_string(doc_.height) +
+               "\">\n      " + painted + "\n    </mask>\n")
+               ? std::make_optional(maskId)
+               : std::nullopt;
+  }
+
   std::optional<std::string> emitShapeBaseClipOrMask(const PsdLayer& baseLayer,
                                                      bool* outIsAlphaMask) {
     if (baseLayer.vectorMask && !baseLayer.vectorMask->disabled &&
@@ -811,27 +846,12 @@ private:
       *outIsAlphaMask = true;
       return emitBooleanMaskDef(*baseLayer.vectorMask);
     }
+    if (HasCustomClippingAlpha(baseLayer)) {
+      return emitPaintedShapeBaseMask(baseLayer, outIsAlphaMask);
+    }
     const std::string geom = buildGeometryElement(baseLayer, "", /*forClipPath=*/true);
     if (geom.empty()) {
       return std::nullopt;
-    }
-    if (baseLayer.userMask) {
-      const auto userMaskId = emitUserMaskDef(baseLayer);
-      if (outputExceeded_) {
-        return std::nullopt;
-      }
-      if (userMaskId) {
-        const std::string maskId = nextDefId("mask");
-        *outIsAlphaMask = true;
-        return appendDef(
-                   "    <mask id=\"" + maskId +
-                   "\" mask-type=\"alpha\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"" +
-                   std::to_string(doc_.width) + "\" height=\"" + std::to_string(doc_.height) +
-                   "\">\n      <g mask=\"url(#" + *userMaskId + ")\">" + geom +
-                   "</g>\n    </mask>\n")
-                   ? std::make_optional(maskId)
-                   : std::nullopt;
-      }
     }
     const std::string clipId = nextDefId("clip");
     return appendDef("    <clipPath id=\"" + clipId + "\">\n      " + geom + "\n    </clipPath>\n")
@@ -842,8 +862,7 @@ private:
   std::optional<std::string> emitClipOrMaskForBase(const PsdLayer& baseLayer,
                                                    bool* outIsAlphaMask) {
     *outIsAlphaMask = false;
-    const bool isShapeBase = (baseLayer.vectorMask && !baseLayer.vectorMask->disabled) ||
-                             (baseLayer.originShape && !baseLayer.originShape->invalidated);
+    const bool isShapeBase = HasEnabledVector(baseLayer);
     if (baseLayer.rasterImage) {
       return emitRasterBaseMask(baseLayer, isShapeBase, outIsAlphaMask);
     }
@@ -1004,7 +1023,8 @@ private:
                     " " + FormatDouble(text.yx) + " " + FormatDouble(text.yy) + " " +
                     FormatDouble(text.tx) + " " + FormatDouble(text.ty) + ")\"");
     }
-    double fontSizePx = text.fontSizePoints.value_or(16.0) * (doc_.resolutionDpiX / 72.0);
+    // SPEC: Photoshop EngineData /FontSize is already stored in pixels before the text transform.
+    double fontSizePx = text.fontSizePoints.value_or(16.0);
     if (!std::isfinite(fontSizePx) || fontSizePx <= 0.0) {
       fontSizePx = 16.0;
     }
@@ -1266,8 +1286,9 @@ private:
   }
 
   static bool HasEnabledVector(const PsdLayer& layer) {
+    const bool maskDisabled = layer.vectorMask && layer.vectorMask->disabled;
     return (layer.vectorMask && !layer.vectorMask->disabled) ||
-           (layer.originShape && !layer.originShape->invalidated);
+           (!maskDisabled && layer.originShape && !layer.originShape->invalidated);
   }
 
   bool emitNode(const LayerNode& node, size_t indent, bool omitOpacity) {

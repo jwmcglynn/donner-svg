@@ -581,12 +581,27 @@ PsdRgba8 LerpColor(PsdRgba8 a, PsdRgba8 b, double t) {
 struct RawColorStop {
   double offset = 0.0;
   PsdRgba8 color{0, 0, 0, 255};
+  double midpoint = 0.5;
 };
 
 struct RawOpacityStop {
   double offset = 0.0;
   uint8_t alpha = 255;
+  double midpoint = 0.5;
 };
+
+double ReadStopMidpoint(const PsdDescriptor& desc) {
+  return std::clamp(desc.findNumber("Mdpn").value_or(50.0) / 100.0, 0.05, 0.95);
+}
+
+double EvalMidpointWeight(double t, double midpointFrac) {
+  const double u = std::clamp(t, 0.0, 1.0);
+  if (std::abs(midpointFrac - 0.5) < 1e-4) {
+    return u;
+  }
+  const double exponent = std::log(0.5) / std::log(std::clamp(midpointFrac, 0.05, 0.95));
+  return std::pow(u, exponent);
+}
 
 std::vector<RawColorStop> ExtractGradientColorStops(const PsdDescriptor& gradDesc,
                                                     size_t maxStops) {
@@ -608,7 +623,7 @@ std::vector<RawColorStop> ExtractGradientColorStops(const PsdDescriptor& gradDes
     const auto* clrDesc = (*ptr)->findDescriptor("Clr ");
     const PsdRgba8 color = clrDesc ? ParseColorDescriptor(*clrDesc).value_or(PsdRgba8{0, 0, 0, 255})
                                    : PsdRgba8{0, 0, 0, 255};
-    stops.push_back(RawColorStop{loc, color});
+    stops.push_back(RawColorStop{loc, color, ReadStopMidpoint(**ptr)});
   }
   std::sort(stops.begin(), stops.end(),
             [](const RawColorStop& a, const RawColorStop& b) { return a.offset < b.offset; });
@@ -633,7 +648,7 @@ std::vector<RawOpacityStop> ExtractGradientOpacityStops(const PsdDescriptor& gra
     const double loc =
         std::clamp(static_cast<double>((*ptr)->findLong("Lctn").value_or(0)) / 4096.0, 0.0, 1.0);
     const double op = std::clamp((*ptr)->findNumber("Opct").value_or(100.0) / 100.0, 0.0, 1.0);
-    stops.push_back(RawOpacityStop{loc, ClampUnitToU8(op)});
+    stops.push_back(RawOpacityStop{loc, ClampUnitToU8(op), ReadStopMidpoint(**ptr)});
   }
   std::sort(stops.begin(), stops.end(),
             [](const RawOpacityStop& a, const RawOpacityStop& b) { return a.offset < b.offset; });
@@ -653,7 +668,8 @@ uint8_t SampleGradientOpacity(std::span<const RawOpacityStop> opacityStops, doub
       if (span <= 0.0) {
         return opacityStops[i].alpha;
       }
-      const double t = (offset - opacityStops[i - 1].offset) / span;
+      const double t = EvalMidpointWeight((offset - opacityStops[i - 1].offset) / span,
+                                          opacityStops[i - 1].midpoint);
       const double a = opacityStops[i - 1].alpha +
                        t * (static_cast<double>(opacityStops[i].alpha) - opacityStops[i - 1].alpha);
       return static_cast<uint8_t>(std::lround(std::clamp(a, 0.0, 255.0)));
@@ -671,17 +687,48 @@ PsdRgba8 SampleGradientColorStop(std::span<const RawColorStop> colorStops, doubl
       const double span = colorStops[i].offset - colorStops[i - 1].offset;
       return span <= 0.0 ? colorStops[i].color
                          : LerpColor(colorStops[i - 1].color, colorStops[i].color,
-                                     (offset - colorStops[i - 1].offset) / span);
+                                     EvalMidpointWeight((offset - colorStops[i - 1].offset) / span,
+                                                        colorStops[i - 1].midpoint));
     }
   }
   return colorStops.back().color;
+}
+
+void InsertMidpointSamples(std::span<const RawColorStop> colorStops,
+                           std::span<const RawOpacityStop> opacityStops, size_t stopBudget,
+                           std::vector<PsdGradientStop>* merged) {
+  const bool hasColorMdpn =
+      std::any_of(colorStops.begin(), colorStops.end(),
+                  [](const RawColorStop& s) { return std::abs(s.midpoint - 0.5) >= 1e-4; });
+  const bool hasOpacityMdpn =
+      std::any_of(opacityStops.begin(), opacityStops.end(),
+                  [](const RawOpacityStop& s) { return std::abs(s.midpoint - 0.5) >= 1e-4; });
+  if (!hasColorMdpn && !hasOpacityMdpn) {
+    return;
+  }
+  const std::vector<PsdGradientStop> base = *merged;
+  for (size_t i = 1; i < base.size() && merged->size() < stopBudget; ++i) {
+    const double span = base[i].offset - base[i - 1].offset;
+    if (span <= 1e-6) {
+      continue;
+    }
+    for (double frac : {0.25, 0.5, 0.75}) {
+      if (merged->size() >= stopBudget) {
+        break;
+      }
+      const double off = base[i - 1].offset + span * frac;
+      PsdRgba8 color = SampleGradientColorStop(colorStops, off);
+      color.a = SampleGradientOpacity(opacityStops, off);
+      merged->push_back(PsdGradientStop{off, color});
+    }
+  }
 }
 
 std::vector<PsdGradientStop> MergeGradientStops(std::span<const RawColorStop> colorStops,
                                                 std::span<const RawOpacityStop> opacityStops,
                                                 size_t maxStops, bool reverse) {
   std::vector<PsdGradientStop> merged;
-  const size_t stopBudget = std::max<size_t>(maxStops, 1) * 2;
+  const size_t stopBudget = std::min<size_t>(std::max<size_t>(maxStops, 1) * 4, 256);
   for (const auto& cs : colorStops) {
     if (merged.size() >= stopBudget) {
       break;
@@ -703,6 +750,10 @@ std::vector<PsdGradientStop> MergeGradientStops(std::span<const RawColorStop> co
       merged.push_back(PsdGradientStop{os.offset, color});
     }
   }
+  std::stable_sort(
+      merged.begin(), merged.end(),
+      [](const PsdGradientStop& a, const PsdGradientStop& b) { return a.offset < b.offset; });
+  InsertMidpointSamples(colorStops, opacityStops, stopBudget, &merged);
   std::stable_sort(
       merged.begin(), merged.end(),
       [](const PsdGradientStop& a, const PsdGradientStop& b) { return a.offset < b.offset; });

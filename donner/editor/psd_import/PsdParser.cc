@@ -481,7 +481,7 @@ Expected<void, PsdImportError> DispatchAdditionalInfoBlock(
 }
 
 Expected<void, PsdImportError> ParseOneAdditionalInfoBlock(
-    ByteReader* reader, const PsdImportLimits& limits, double dpiX,
+    ByteReader* reader, const PsdImportLimits& limits, size_t alignment, double dpiX,
     PsdDescriptorBudget* descriptorBudget, PsdLayer* layer,
     std::vector<PsdImportWarning>* warnings) {
   const auto sig = reader->readFourCC();
@@ -492,14 +492,17 @@ Expected<void, PsdImportError> ParseOneAdditionalInfoBlock(
                                  reader->absoluteOffset(), "Invalid additional layer info header"));
   }
   const uint64_t dataLen64 = *lengthOpt;
-  if (dataLen64 + (dataLen64 & 1U) > reader->remaining()) {
+  // SPEC: Per-layer tagged blocks are 2-byte aligned; global layer-and-mask blocks are 4-byte
+  // aligned.
+  const uint64_t padding = (alignment - (dataLen64 % alignment)) % alignment;
+  if (dataLen64 + padding > reader->remaining()) {
     return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection,
                                  reader->absoluteOffset(),
                                  "Additional layer info block extends past layer bounds"));
   }
   const size_t blockOffset = reader->absoluteOffset();
   const auto payloadOpt = reader->readBytes(static_cast<size_t>(dataLen64));
-  if (!payloadOpt || ((dataLen64 & 1U) != 0 && !reader->skip(1))) {
+  if (!payloadOpt || (padding > 0 && !reader->skip(static_cast<size_t>(padding)))) {
     return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection, blockOffset,
                                  "Truncated additional layer info payload"));
   }
@@ -507,12 +510,10 @@ Expected<void, PsdImportError> ParseOneAdditionalInfoBlock(
                                      layer, warnings);
 }
 
-Expected<void, PsdImportError> ParseAdditionalLayerInfo(ByteReader* reader,
-                                                        const PsdImportLimits& limits,
-                                                        size_t maxBlocks, double dpiX,
-                                                        PsdDescriptorBudget* descriptorBudget,
-                                                        PsdLayer* layer,
-                                                        std::vector<PsdImportWarning>* warnings) {
+Expected<void, PsdImportError> ParseAdditionalLayerInfo(
+    ByteReader* reader, const PsdImportLimits& limits, size_t maxBlocks, size_t alignment,
+    double dpiX, PsdDescriptorBudget* descriptorBudget, PsdLayer* layer,
+    std::vector<PsdImportWarning>* warnings) {
   size_t blockCount = 0;
   while (reader->remaining() >= 12) {
     if (blockCount >= maxBlocks) {
@@ -520,8 +521,8 @@ Expected<void, PsdImportError> ParseAdditionalLayerInfo(ByteReader* reader,
                                    "Additional layer info block count exceeds limit"));
     }
     ++blockCount;
-    if (auto status =
-            ParseOneAdditionalInfoBlock(reader, limits, dpiX, descriptorBudget, layer, warnings);
+    if (auto status = ParseOneAdditionalInfoBlock(reader, limits, alignment, dpiX, descriptorBudget,
+                                                  layer, warnings);
         !status) {
       return status;
     }
@@ -584,8 +585,8 @@ Expected<void, PsdImportError> ParseLayerExtraData(ByteReader* extra, const PsdI
                                  "Truncated layer Pascal name"));
   }
   record->layer.name = SanitizeForXml(*pascalName);
-  return ParseAdditionalLayerInfo(extra, limits, limits.maxAdditionalLayerInfoBlocks, dpiX, budget,
-                                  &record->layer, warnings);
+  return ParseAdditionalLayerInfo(extra, limits, limits.maxAdditionalLayerInfoBlocks,
+                                  /*alignment=*/2, dpiX, budget, &record->layer, warnings);
 }
 
 Expected<void, PsdImportError> ReadLayerBoundsAndChannels(ByteReader* reader,
@@ -662,8 +663,10 @@ Expected<RawLayerRecord, PsdImportError> ParseLayerRecord(ByteReader* reader,
 }
 
 bool HasEnabledVectorAndStyle(const PsdLayer& layer) {
-  const bool hasEnabledVector = (layer.vectorMask.has_value() && !layer.vectorMask->disabled) ||
-                                (layer.originShape.has_value() && !layer.originShape->invalidated);
+  const bool maskDisabled = layer.vectorMask.has_value() && layer.vectorMask->disabled;
+  const bool hasEnabledVector =
+      (layer.vectorMask.has_value() && !layer.vectorMask->disabled) ||
+      (!maskDisabled && layer.originShape.has_value() && !layer.originShape->invalidated);
   const bool hasStyle = layer.solidColorFill.has_value() || layer.gradientFill.has_value() ||
                         layer.vectorStroke.has_value();
   return hasEnabledVector && hasStyle;
@@ -1300,8 +1303,8 @@ Expected<void, PsdImportError> ParseLayerAndMaskSection(ByteReader* reader,
   if (lmiOpt->remaining() >= 12) {
     PsdLayer globalSink;
     return ParseAdditionalLayerInfo(
-        &*lmiOpt, options.limits, options.limits.maxGlobalAdditionalInfoBlocks, doc->resolutionDpiX,
-        descriptorBudget, &globalSink, &doc->warnings);
+        &*lmiOpt, options.limits, options.limits.maxGlobalAdditionalInfoBlocks, /*alignment=*/4,
+        doc->resolutionDpiX, descriptorBudget, &globalSink, &doc->warnings);
   }
   return {};
 }
