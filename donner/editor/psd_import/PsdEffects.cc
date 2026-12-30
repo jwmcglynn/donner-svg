@@ -503,6 +503,7 @@ struct FilterEmitState {
   PsdEffectBounds layerBounds;
   uint32_t docWidth = 0;
   uint32_t docHeight = 0;
+  double nativeStrokePad = 0.0;
   double fillOpacity = 1.0;
   size_t maxFilterPrimitives = kMaxSupportedFilterGraphNodes;
   const PsdImportLimits& limits;
@@ -651,6 +652,12 @@ std::string EmitStrokeRing(const PsdLayerEffect& fx, FilterEmitState* state) {
   return ring;
 }
 
+EffectRect ExpandEffectRect(const EffectRect& rect, double pad) {
+  const double clampedPad = std::max(0.0, pad);
+  return EffectRect{rect.x - clampedPad, rect.y - clampedPad, rect.width + clampedPad * 2.0,
+                    rect.height + clampedPad * 2.0};
+}
+
 EffectRect StrokeGradientPaintRect(const PsdLayerEffect& fx, const EffectRect& alignRect) {
   const double width = std::max(0.5, fx.blurSize);
   double pad = 0.0;
@@ -659,8 +666,7 @@ EffectRect StrokeGradientPaintRect(const PsdLayerEffect& fx, const EffectRect& a
   } else if (fx.strokeStyle == PsdEffectStrokeStyle::Centered) {
     pad = width * 0.5;
   }
-  return EffectRect{alignRect.x - pad, alignRect.y - pad, alignRect.width + pad * 2.0,
-                    alignRect.height + pad * 2.0};
+  return ExpandEffectRect(alignRect, pad);
 }
 
 std::string EmitStrokePaint(const PsdLayerEffect& fx, const std::optional<std::string>& gradientUri,
@@ -855,18 +861,19 @@ std::optional<std::string> EmitOverlayPaintNode(const PsdLayerEffect& fx, double
   if (!fx.gradient) {
     return std::nullopt;
   }
-  const EffectRect rect = GradientEffectRect(*fx.gradient, *state);
-  const auto uri = RasterizeGradientPngUri(*fx.gradient, paintOpacity, rect, rect, state->limits,
-                                           state->totalRasterBytes, state->rasterBudgetExhausted,
-                                           state->warnings);
+  const EffectRect alignRect = GradientEffectRect(*fx.gradient, *state);
+  const EffectRect paintRect = ExpandEffectRect(alignRect, state->nativeStrokePad);
+  const auto uri = RasterizeGradientPngUri(*fx.gradient, paintOpacity, alignRect, paintRect,
+                                           state->limits, state->totalRasterBytes,
+                                           state->rasterBudgetExhausted, state->warnings);
   if (!uri) {
     return std::nullopt;
   }
   const std::string img = state->nextId("fx_gimg");
-  state->body.append("      <feImage href=\"" + *uri + "\" x=\"" + FormatNum(rect.x) + "\" y=\"" +
-                     FormatNum(rect.y) + "\" width=\"" + FormatNum(rect.width) + "\" height=\"" +
-                     FormatNum(rect.height) + "\" preserveAspectRatio=\"none\" result=\"" + img +
-                     "\"/>\n");
+  state->body.append("      <feImage href=\"" + *uri + "\" x=\"" + FormatNum(paintRect.x) +
+                     "\" y=\"" + FormatNum(paintRect.y) + "\" width=\"" +
+                     FormatNum(paintRect.width) + "\" height=\"" + FormatNum(paintRect.height) +
+                     "\" preserveAspectRatio=\"none\" result=\"" + img + "\"/>\n");
   return img;
 }
 
@@ -1030,6 +1037,7 @@ std::string EmitLayerEffectsFilterDef(std::string_view filterId, const PsdLayerE
   FilterEmitState state{.layerBounds = layerBounds,
                         .docWidth = docWidth,
                         .docHeight = docHeight,
+                        .nativeStrokePad = std::max(0.0, nativeStrokePad),
                         .fillOpacity = clampedFill,
                         .maxFilterPrimitives = maxPrimitives,
                         .limits = limits,

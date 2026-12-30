@@ -4009,5 +4009,80 @@ TEST(PsdImportTest, PreservesIntrinsicAlphaWhenCompositingInnerEffects) {
   VerifySvgRoundTrips(res->svg);
 }
 
+TEST(PsdImportTest, ExtendsGradientOverlayPaintRectOverNativeStroke) {
+  PsdBuilder body;
+  body.u32(1);
+  body.keyOrClass("GrFl");
+  body.raw("Objc");
+  body.unicodeString("");
+  body.keyOrClass("GrFl");
+  body.u32(4);
+  body.keyOrClass("enab");
+  body.raw("bool");
+  body.u8(1);
+  body.keyOrClass("Algn");
+  body.raw("bool");
+  body.u8(1);
+  body.keyOrClass("Type");
+  body.raw("enum");
+  body.keyOrClass("GrdT");
+  body.keyOrClass("Lnr ");
+  body.keyOrClass("Grad");
+  body.raw("Objc");
+  body.unicodeString("");
+  body.keyOrClass("Grdn");
+  body.u32(1);
+  body.keyOrClass("Clrs");
+  body.raw("VlLs");
+  body.u32(2);
+  for (int i = 0; i < 2; ++i) {
+    body.raw("Objc");
+    body.unicodeString("");
+    body.keyOrClass("Clrt");
+    body.u32(2);
+    body.keyOrClass("Lctn");
+    body.raw("long");
+    body.i32(i == 0 ? 0 : 4096);
+    body.keyOrClass("Clr ");
+    body.raw("Objc");
+    body.colorDescriptor(i == 0 ? 255.0 : 0.0, 0.0, i == 0 ? 0.0 : 255.0);
+  }
+  PsdBuilder lfx;
+  lfx.u32(0);
+  lfx.u32(16);
+  lfx.unicodeString("");
+  lfx.keyOrClass("Lefx");
+  lfx.rawBytes(body.data());
+
+  PsdBuilder vstk;
+  vstk.u32(16);
+  vstk.unicodeString("");
+  vstk.keyOrClass("strokeStyle");
+  vstk.u32(3);
+  vstk.keyOrClass("strokeEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("fillEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("strokeStyleLineWidth");
+  vstk.unitFloat("#Pxl", 10.0);
+
+  PsdBuilder info;
+  info.evenBlock("8BIM", "lfx2", lfx.data());
+  info.rawBytes(MakeVectorMaskRectBlock(0.25, 0.25, 0.75, 0.75));
+  info.rawBytes(MakeSolidColorBlock(0, 255, 0));
+  info.evenBlock("8BIM", "vstk", vstk.data());
+
+  const auto psd = BuildPsdWithLayers(
+      200, 200, 3, 8, 3, {LayerSpec{.name = "StrokedGradOverlay", .additionalInfo = info.data()}});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  // Geometry [50,50,150,150] expanded by 5px half-stroke pad => x=45, y=45, width=110, height=110.
+  EXPECT_THAT(res->svg, HasSubstr("x=\"45\" y=\"45\" width=\"110\" height=\"110\" "
+                                  "preserveAspectRatio=\"none\" result=\"fx_gimg_"));
+  VerifySvgRoundTrips(res->svg);
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import
