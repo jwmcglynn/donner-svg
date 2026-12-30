@@ -212,6 +212,39 @@ TEST(FilterReferenceStages, StagesCanMoveOffCanvasInputsIntoView) {
                    "off_canvas_stage_input");
 }
 
+/// The content of a marker or mask can lie outside the canvas, and an open filter can still move it
+/// into view.
+TEST(FilterReferenceStages, FiltersMoveOffCanvasMarkersAndMasksIntoView) {
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+  };
+  constexpr Case kCases[] = {
+      {"marker_of_a_filtered_path",
+       R"svg(<path d="M-30 12 H-29" fill="none" marker-start="url(#marker)"
+                   filter="url(#move)"/>)svg"},
+      {"marker_in_a_filtered_group",
+       R"svg(<g filter="url(#move)">
+               <path d="M-30 12 H-29" fill="none" marker-start="url(#marker)"/></g>)svg"},
+      {"mask_in_a_filtered_group",
+       R"svg(<g filter="url(#move)">
+               <rect x="-30" y="12" width="10" height="20" fill="red" mask="url(#mask)"/></g>)svg"},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    const auto actual = RenderStageScene(R"svg(
+        <filter id="move" filterUnits="userSpaceOnUse" x="-64" y="0" width="192" height="64">
+          <feOffset dx="40"/></filter>
+        <marker id="marker" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="20">
+          <rect width="10" height="20" fill="red"/></marker>
+        <mask id="mask" mask-type="alpha" maskUnits="userSpaceOnUse" x="-64" y="0" width="60"
+              height="64"><rect x="-40" width="36" height="64"/></mask>)svg" +
+                                         std::string(testCase.content));
+    ExpectStageImage(actual, R"svg(<rect x="10" y="12" width="10" height="20" fill="red"/>)svg",
+                     "off_canvas_" + std::string(testCase.label));
+  }
+}
+
 TEST(FilterReferenceStages, OverflowedHueRotateRendersAsZeroRotation) {
   const RendererBitmap expected = RenderStageScene(
       R"svg(<rect x="12" y="12" width="20" height="20" fill="red" filter="hue-rotate(0deg)"/>)svg");

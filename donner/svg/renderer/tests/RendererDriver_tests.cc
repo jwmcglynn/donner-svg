@@ -1886,6 +1886,66 @@ TEST_F(RendererDriverTest, CullsAShapeOnlyIfItsPlaceIsKnown) {
   }
 }
 
+/// Culling skips the content of a marker, mask or pattern outside the picture, unless a filter
+/// around it is open. A filter cannot move the content of a pattern into its tile, and the mask of
+/// an element applies after the filter of the same element.
+TEST_F(RendererDriverTest, CullsMarkerMaskAndPatternContentOnlyOutsideFilters) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+    int draws;
+  };
+  constexpr Case kCases[] = {
+      {"marker", R"svg(<path d="M5 5 H6" marker-start="url(#marker)"/>)svg", 0},
+      {"marker of a filtered path",
+       R"svg(<path d="M5 5 H6" marker-start="url(#marker)" filter="url(#f)"/>)svg", 1},
+      {"marker in a filtered group",
+       R"svg(<g filter="url(#f)"><path d="M5 5 H6" marker-start="url(#marker)"/></g>)svg", 1},
+      {"marker after a filtered group",
+       R"svg(<g filter="url(#f)"><rect width="8" height="8"/></g>
+             <path d="M5 5 H6" marker-start="url(#marker)"/>)svg",
+       0},
+      {"mask", R"svg(<rect width="8" height="8" mask="url(#mask)"/>)svg", 0},
+      {"mask of a filtered shape",
+       R"svg(<rect width="8" height="8" mask="url(#mask)" filter="url(#f)"/>)svg", 0},
+      {"mask in a filtered group",
+       R"svg(<g filter="url(#f)"><rect width="8" height="8" mask="url(#mask)"/></g>)svg", 1},
+      {"pattern", R"svg(<rect width="8" height="8" fill="url(#outside)"/>)svg", 0},
+      {"pattern in a filtered group",
+       R"svg(<g filter="url(#f)"><rect width="8" height="8" fill="url(#outside)"/></g>)svg", 0},
+      {"pattern with content in its tile, in a filtered group",
+       R"svg(<g filter="url(#f)"><rect width="8" height="8" fill="url(#inside)"/></g>)svg", 1},
+  };
+  ON_CALL(renderer, beginPatternTile(_, _)).WillByDefault(::testing::Return(true));
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    SVGDocument document = makeDocument(std::string(R"svg(
+        <filter id="f" filterUnits="userSpaceOnUse" x="-200" y="-200" width="600" height="600">
+          <feOffset dx="-90"/></filter>
+        <marker id="marker" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8"
+                overflow="visible"><rect x="100" width="3" height="5"/></marker>
+        <mask id="mask" maskUnits="userSpaceOnUse" x="-200" y="-200" width="600" height="600">
+          <rect x="100" width="3" height="5" fill="white"/></mask>
+        <pattern id="outside" width="8" height="8" patternUnits="userSpaceOnUse">
+          <rect x="100" width="3" height="5"/></pattern>
+        <pattern id="inside" width="8" height="8" patternUnits="userSpaceOnUse">
+          <rect width="3" height="5"/></pattern>)svg") +
+                                            std::string(testCase.content),
+                                        Vector2i(20, 20));
+    int draws = 0;
+    EXPECT_CALL(renderer, drawPath(_, _))
+        .WillRepeatedly([&](const PathShape& shape, const StrokeParams&) {
+          draws += shape.pathOrEmpty().bounds().size() == Vector2d(3, 5) ? 1 : 0;
+        });
+
+    driver.draw(document);
+
+    EXPECT_THAT(draws, testing::Eq(testCase.draws));
+    testing::Mock::VerifyAndClearExpectations(&renderer);
+  }
+}
+
 TEST_F(RendererDriverTest, CullingUsesNonScalingStrokeAdjustedWidth) {
   // Under `vector-effect: non-scaling-stroke` with a downscaling CTM the
   // effective stroke width is larger than the authored value (the draw path
