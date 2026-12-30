@@ -120,12 +120,6 @@ export interface DrawnDragPosition {
   admissionSequence: number;
 }
 
-/** A second read-back of the canvas in the same task as `samples[sampleIndex]`. */
-export interface SecondRead {
-  sampleIndex: number;
-  sample: CompositedSample;
-}
-
 /** One composited sample, taken inside a single animation frame. */
 export interface CompositedSample {
   /** `performance.now()` at sample time. */
@@ -166,6 +160,11 @@ export interface CompositedSample {
    * before the first one. Diagnostic only: no invariant reads it.
    */
   presentedFrame?: PresentedFrameRecord | null;
+  /**
+   * Low 12 bits of the number of the frame that these pixels show, from the pixels themselves, or
+   * null when they cannot be read. Present only with `frameNumberCss`.
+   */
+  pictureFrame?: number | null;
   /** Mean alpha over the sampled region, 0-255. */
   meanAlpha: number;
   /** Mean luma over the sampled region, 0-255, premultiplied by nothing. */
@@ -227,8 +226,6 @@ export interface CompositedProbeResult {
   rawReadbackBytes: number;
   /** True when exact frame retention exhausted its memory budget. */
   rawReadbackOverflow: boolean;
-  /** Second read-backs, when `secondReadThresholdPx` asked for them. */
-  secondReads: SecondRead[];
   /** The editor's drawn drag positions, or null when the page did not record them. */
   drawnDragPositions: DrawnDragPosition[] | null;
 }
@@ -237,10 +234,10 @@ export interface CompositedProbeOptions {
   /** Retain exact readback bytes for post-sampling diagnostics, capped at 64 MiB. */
   captureReadbacks?: boolean;
   /**
-   * Read the canvas a second time in the same task whenever the centroid moved further than this
-   * since the previous usable sample, read-back px. The sample itself stays the first read.
+   * Where the editor draws the number of its frame, viewport CSS px. It must lie inside the
+   * sampled region. The editor draws it only with `?testControl=drawn-positions`.
    */
-  secondReadThresholdPx?: number;
+  frameNumberCss?: ScreenRect;
   /** Read-back width in pixels. Small on purpose; see the file comment. */
   sampleWidth?: number;
   /** Read-back height in pixels. */
@@ -323,8 +320,48 @@ export function visibleDocumentRegion(stats: ViewportStats): ScreenRect {
   };
 }
 
+/**
+ * Where the editor draws the number of its frame, in CSS px from the artboard's top-left corner.
+ * `DrawDocumentPresentationToFramebuffer` documents the cells inside.
+ */
+export const kFrameNumberRect: ScreenRect = { x: 148, y: -48, width: 128, height: 36 };
+
+/**
+ * Install the page function that reads the frame number from read-back pixels.
+ *
+ * It reads one pixel in the middle of each cell. A cell that is not clearly black or white, or a
+ * bit whose inverted copy does not match, makes the whole number unreadable. Playwright sends this
+ * function to the page as text, so it cannot use anything else in this module.
+ */
+export function installFrameNumberReader(): void {
+  window.__donnerReadFrameNumber = (pixels, rowWidth, rect) => {
+    const white: boolean[] = [];
+    for (let cell = 0; cell < 24; ++cell) {
+      const x = Math.floor(rect.x + (cell % 8 + 0.5) * rect.width / 8);
+      const y = Math.floor(rect.y + (Math.floor(cell / 8) + 0.5) * rect.height / 3);
+      const [r, g, b, a] = pixels.subarray((y * rowWidth + x) * 4);
+      const isWhite = Math.min(r, g, b) > 191;
+      const isBlack = Math.max(r, g, b) < 64;
+      if (x < 0 || x >= rowWidth || a < 192 || isWhite === isBlack) return null;
+      white.push(isWhite);
+    }
+    let frame = 0;
+    for (let bit = 0; bit < 12; ++bit) {
+      if (white[bit] === white[12 + bit]) return null;
+      if (white[bit]) frame += 2 ** bit;
+    }
+    return frame;
+  };
+}
+
 declare global {
   interface Window {
+    /** Reads the frame number inside `rect`, read-back px, or null. */
+    __donnerReadFrameNumber?: (
+      pixels: Uint8ClampedArray,
+      rowWidth: number,
+      rect: { x: number; y: number; width: number; height: number },
+    ) => number | null;
     __donnerCompositedProbe?: {
       running: boolean;
       samples: CompositedSample[];
@@ -357,10 +394,11 @@ export async function installCompositedProbe(
     colorMask: options.colorMask ?? null,
     sampleRegionCss: options.sampleRegionCss ?? null,
     captureReadbacks: options.captureReadbacks ?? false,
-    secondReadThresholdPx: options.secondReadThresholdPx ?? null,
+    frameNumberCss: options.frameNumberCss ?? null,
   };
 
   await page.evaluate(installCompositedPixelClassifier, config);
+  await page.evaluate(installFrameNumberReader);
 
   await page.evaluate((config) => {
     const readback = document.createElement("canvas");
@@ -602,6 +640,17 @@ export async function installCompositedProbe(
         drawOk: true,
         attempts: 1,
       };
+      const number = config.frameNumberCss;
+      if (number !== null) {
+        const perCssX = readback.width / bounds.width;
+        const perCssY = readback.height / bounds.height;
+        sample.pictureFrame = window.__donnerReadFrameNumber?.(pixels, readback.width, {
+          x: (number.x - bounds.x) * perCssX,
+          y: (number.y - bounds.y) * perCssY,
+          width: number.width * perCssX,
+          height: number.height * perCssY,
+        }) ?? null;
+      }
       if (config.captureReadbacks) sample.rawReadback = pixels;
       return sample;
     };
@@ -620,8 +669,6 @@ export async function installCompositedProbe(
       readbackRetries: 0,
       readbackRescues: 0,
       seenContent: false,
-      secondReads: [] as SecondRead[],
-      lastUsable: null as CompositedSample | null,
       cleanupWheelListener: null as (() => void) | null,
       start(): void {
         probe.cleanupWheelListener?.();
@@ -636,8 +683,6 @@ export async function installCompositedProbe(
         probe.readbackRetries = 0;
         probe.readbackRescues = 0;
         probe.seenContent = false;
-        probe.secondReads.length = 0;
-        probe.lastUsable = null;
         probe.running = true;
         if (typeof document.addEventListener === "function") {
           const onWheel = (event: WheelEvent): void => {
@@ -678,21 +723,6 @@ export async function installCompositedProbe(
             }
           }
           sample.attempts = attempts;
-          if (config.secondReadThresholdPx !== null && sample.drawOk && sample.coloredPixels > 0) {
-            const last = probe.lastUsable;
-            if (
-              last !== null
-              && Math.hypot(
-                  sample.coloredCentroidX - last.coloredCentroidX,
-                  sample.coloredCentroidY - last.coloredCentroidY,
-                ) > config.secondReadThresholdPx
-            ) {
-              const second = sampleOnce();
-              delete second.rawReadback;
-              probe.secondReads.push({ sampleIndex: probe.samples.length, sample: second });
-            }
-            probe.lastUsable = sample;
-          }
           if (!sample.drawOk) {
             probe.drawFailures += 1;
           }

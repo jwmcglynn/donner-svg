@@ -480,6 +480,8 @@ TEST_F(RendererGeodeTest, LargeShadowExecutesInOnePass) {
   EXPECT_EQ(stats.filterReducedRasters, 0u);
   EXPECT_EQ(stats.filterTiledGraphs, 0u);
   EXPECT_FALSE(stats.filterBudgetRejected);
+  EXPECT_THAT(device->waitForQueueIdle(), testing::Eq(geode::GpuWaitResult::Complete))
+      << "the GPU did not finish the frame";
 }
 
 // One pass over a large shadow needs less memory than its tiles, so it could fit where the tiles do
@@ -1310,6 +1312,137 @@ INSTANTIATE_TEST_SUITE_P(EveryPopThatRetires, FrameEncoderCloseFailureTest,
                            return std::string(info.param);
                          });
 
+/// A clip of the box from the origin to \p extent.
+ResolvedClip SquareClip(double extent) {
+  ResolvedClip clip;
+  clip.clipRect = Box2d({0.0, 0.0}, {extent, extent});
+  return clip;
+}
+
+/// Pushes a turned clip that is too large for exact edges, which needs the size of the target.
+void PushHugeTurnedClip(RendererGeode& renderer) {
+  renderer.setTransform(Transform2d::Rotate(0.5));
+  renderer.pushClip(SquareClip(1e13));
+  renderer.setTransform(Transform2d());
+}
+
+/// Opens each kind of scope in a frame that draws nothing, and closes it again.
+///
+/// The first parameter is the kind of scope, the second is why the frame draws nothing.
+class ScopeInALostFrameTest
+    : public RendererGeodeTest,
+      public testing::WithParamInterface<std::tuple<const char*, const char*>> {
+protected:
+  /// Opens the scope. Returns whether \ref closeScope must close it.
+  static bool openScope(RendererGeode& renderer, std::string_view kind) {
+    if (kind == "Clip") {
+      renderer.pushClip(SquareClip(48.0));
+    } else if (kind == "HugeTurnedClip") {
+      PushHugeTurnedClip(renderer);
+    } else if (kind == "Layer") {
+      renderer.pushIsolatedLayer(0.8, MixBlendMode::Normal);
+    } else if (kind == "BlendedLayer") {
+      renderer.pushIsolatedLayer(0.8, MixBlendMode::Multiply);
+    } else if (kind == "Filter") {
+      renderer.pushFilterLayer(components::FilterGraph{},
+                               Box2d({0, 0}, {kViewportSize, kViewportSize}));
+    } else if (kind == "PatternTile") {
+      return renderer.beginPatternTile(Box2d({0, 0}, {32, 32}), Transform2d());
+    } else {
+      renderer.pushMask(std::nullopt, MaskType::Luminance);
+      if (kind == "MaskComposite") {
+        renderer.pushMaskCompositeLayer(MaskComposite::Intersect);
+      }
+    }
+    return true;
+  }
+
+  static void closeScope(RendererGeode& renderer, std::string_view kind) {
+    if (kind == "Clip" || kind == "HugeTurnedClip") {
+      renderer.popClip();
+    } else if (kind == "Layer" || kind == "BlendedLayer") {
+      renderer.popIsolatedLayer();
+    } else if (kind == "Filter") {
+      renderer.popFilterLayer();
+    } else if (kind == "PatternTile") {
+      renderer.endPatternTile(/*forStroke=*/false, std::nullopt);
+    } else {
+      if (kind == "MaskComposite") {
+        renderer.popMaskCompositeLayer();
+      }
+      renderer.transitionMaskToContent();
+      renderer.popMask();
+    }
+  }
+};
+
+TEST_P(ScopeInALostFrameTest, ClosesWithoutALiveTarget) {
+  const auto [kind, reason] = GetParam();
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+  const bool abandonedInScope = std::string_view(reason) == "AbandonedInScope";
+  if (std::string_view(reason) == "RefusedTarget") {
+    renderer.replaceSurfaceBudgetLimitsForTesting({.bytes = 1u});
+  } else if (!abandonedInScope) {
+    renderer.injectDeviceLossForTesting();
+  }
+  beginFrame(renderer);
+  ASSERT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::Eq(abandonedInScope));
+
+  renderer.pushClip(SquareClip(60.0));
+  const bool opened = openScope(renderer, kind);
+  renderer.pushClip(SquareClip(40.0));
+  renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+  renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
+  if (abandonedInScope) {
+    renderer.pushIsolatedLayer(0.8, MixBlendMode::Normal);
+    renderer.injectFrameEncoderCloseFailureForTesting();
+    renderer.popIsolatedLayer();
+    ASSERT_THAT(renderer.deviceLost(), testing::IsTrue());
+  }
+  renderer.popClip();
+  if (opened) {
+    closeScope(renderer, kind);
+  }
+  renderer.popClip();
+  EXPECT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::IsFalse());
+  renderer.endFrame();
+  EXPECT_THAT(renderer.takeSnapshot().empty(), testing::IsTrue());
+
+  if (!device->isDeviceLost()) {
+    renderer.replaceSurfaceBudgetLimitsForTesting({});
+    beginFrame(renderer);
+    renderer.setPaint(solidFill(css::RGBA(255, 0, 0, 255)));
+    renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
+    renderer.endFrame();
+    EXPECT_THAT(PixelAt(renderer.takeSnapshot(), 62, 62), RgbaEq(255, 0, 0, 255))
+        << "The next frame must have a target again and no clip of the lost one";
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    EveryScope, ScopeInALostFrameTest,
+    testing::Combine(testing::Values("Clip", "HugeTurnedClip", "Layer", "BlendedLayer", "Filter",
+                                     "PatternTile", "Mask", "MaskComposite"),
+                     testing::Values("RefusedTarget", "LostDevice", "AbandonedInScope")),
+    [](const testing::TestParamInfo<std::tuple<const char*, const char*>>& info) {
+      return std::string(std::get<0>(info.param)) + "_" + std::get<1>(info.param);
+    });
+
+/// A renderer that never began a frame has no target, and may have no device.
+TEST_F(RendererGeodeTest, ClipsOutsideAFrameNeedNoTarget) {
+  for (const bool hasDevice : {true, false}) {
+    SCOPED_TRACE(testing::Message() << "hasDevice=" << hasDevice);
+    RendererGeode renderer(hasDevice ? sharedDevice() : nullptr);
+    renderer.pushClip(SquareClip(48.0));
+    PushHugeTurnedClip(renderer);
+    renderer.popClip();
+    renderer.popClip();
+    EXPECT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::IsFalse());
+  }
+}
+
 /// An encoder that refused its first operation holds no command, like one that was never used, but
 /// everything recorded after the refusal is missing. The layer's pop has to abandon the frame.
 TEST_F(RendererGeodeTest, ARefusedFirstOperationAbandonsTheFrame) {
@@ -1918,26 +2051,24 @@ std::string ManyInputMerges(bool repeated, const std::string& misreadChild = "")
   return primitives + MergeOf(squares);
 }
 
-// A named input reads the latest earlier primitive with that result name, and a name no earlier
-// primitive has reads the previous result, the source graphic for the first primitive. A keyword
-// input reads the standard input even when a primitive's result has the keyword's name. The engine
-// resolves each name to the position of the primitive that produces it once per execution and
-// keeps results by that position, so each graph here must render exactly like the same graph with
-// every result named once, whole and split into tiles, which start their results afresh. The
-// input-derived default subregion follows the same resolution, and a graph with more inputs than
-// the execution keeps inline resolves the same way. Each case also differs from what a wrong
-// resolution would draw, or it could not tell the two apart.
-TEST_F(RendererGeodeTest, NamedInputsReadTheLatestEarlierPrimitiveWithThatName) {
-  struct Case {
-    std::string_view name;
-    std::string_view sharedNames;  //!< Graph whose result names repeat or are missing.
-    std::string_view uniqueNames;  //!< The same graph with every result named once.
-    std::string_view misread;      //!< What a wrong resolution of the names would draw.
-  };
+/// One graph for \ref NamedFilterInputTest.
+struct NamedInputsCase {
+  std::string name;
+  std::string sharedNames;  //!< Graph whose result names repeat or are missing.
+  std::string uniqueNames;  //!< The same graph with every result named once.
+  std::string misread;      //!< What a wrong resolution of the names would draw.
+
+  /// Prints the name of the graph.
+  friend std::ostream& operator<<(std::ostream& os, const NamedInputsCase& value) {
+    return os << value.name;
+  }
+};
+
+std::vector<NamedInputsCase> NamedInputsCases() {
   const std::string manyInputs = ManyInputMerges(/*repeated=*/true);
   const std::string fewInputs = ManyInputMerges(/*repeated=*/false);
   const std::string manyInputsMisread = ManyInputMerges(/*repeated=*/false, "square0");
-  const std::array<Case, 8> cases = {{
+  return {
       {"redefined_name",
        R"(<feOffset in="SourceGraphic" dx="6" dy="2" result="a"/>
           <feGaussianBlur in="SourceGraphic" stdDeviation="1.5" result="a"/>
@@ -2014,38 +2145,55 @@ TEST_F(RendererGeodeTest, NamedInputsReadTheLatestEarlierPrimitiveWithThatName) 
           <feMorphology operator="dilate" radius="1"/>
           <feOffset dx="3" dy="1" result="chain"/>
           <feComposite in="chain" in2="chain" operator="arithmetic" k2="0.5" k3="0.7"/>)"},
-  }};
-  constexpr uint32_t kTileExtent = 32;
-  for (const Case& testCase : cases) {
-    SCOPED_TRACE(testCase.name);
-    const std::string label(testCase.name);
-    const RendererBitmap expected = RenderOnFreshDevice(FilteredShapesSvg(testCase.uniqueNames));
-    editor::tests::BitmapGoldenCompareParams signalParams =
-        editor::tests::PixelmatchIdentityParams();
-    signalParams.maxMismatchedPixels = std::numeric_limits<int>::max();
-    RendererBitmap transparent = expected;
-    std::fill(transparent.pixels.begin(), transparent.pixels.end(), uint8_t{0});
-    int drawnPixels = -1;
-    editor::tests::CompareBitmapToBitmap(expected, transparent, "named_inputs_drawn_" + label,
-                                         signalParams, &drawnPixels);
-    ASSERT_THAT(drawnPixels, testing::Gt(0))
-        << "Premise: the graph with every result named once must draw";
-    int misreadPixels = -1;
-    editor::tests::CompareBitmapToBitmap(RenderOnFreshDevice(FilteredShapesSvg(testCase.misread)),
-                                         expected, "named_inputs_premise_" + label, signalParams,
-                                         &misreadPixels);
-    ASSERT_THAT(misreadPixels, testing::Gt(0))
-        << "Premise: a wrong resolution of the names must change the rendering";
-
-    editor::tests::CompareBitmapToBitmap(
-        RenderOnFreshDevice(FilteredShapesSvg(testCase.sharedNames)), expected,
-        "named_inputs_" + label, editor::tests::PixelmatchIdentityParams());
-    editor::tests::CompareBitmapToBitmap(
-        RenderOnFreshDevice(FilteredShapesSvg(testCase.sharedNames), kTileExtent),
-        RenderOnFreshDevice(FilteredShapesSvg(testCase.uniqueNames), kTileExtent),
-        "named_inputs_tiled_" + label, editor::tests::PixelmatchIdentityParams());
-  }
+  };
 }
+
+class NamedFilterInputTest : public RendererGeodeTest,
+                             public testing::WithParamInterface<NamedInputsCase> {};
+
+// A named input reads the latest earlier primitive with that result name, and a name no earlier
+// primitive has reads the previous result, the source graphic for the first primitive. A keyword
+// input reads the standard input even when a primitive's result has the keyword's name. The engine
+// resolves each name to the position of the primitive that produces it once per execution and
+// keeps results by that position, so each graph here must render exactly like the same graph with
+// every result named once, whole and split into tiles, which start their results afresh. The
+// input-derived default subregion follows the same resolution, and a graph with more inputs than
+// the execution keeps inline resolves the same way. Each case also differs from what a wrong
+// resolution would draw, or it could not tell the two apart.
+TEST_P(NamedFilterInputTest, NamedInputsReadTheLatestEarlierPrimitiveWithThatName) {
+  const NamedInputsCase& testCase = GetParam();
+  const std::string& label = testCase.name;
+  constexpr uint32_t kTileExtent = 32;
+  const RendererBitmap expected = RenderOnFreshDevice(FilteredShapesSvg(testCase.uniqueNames));
+  editor::tests::BitmapGoldenCompareParams signalParams = editor::tests::PixelmatchIdentityParams();
+  signalParams.maxMismatchedPixels = std::numeric_limits<int>::max();
+  RendererBitmap transparent = expected;
+  std::fill(transparent.pixels.begin(), transparent.pixels.end(), uint8_t{0});
+  int drawnPixels = -1;
+  editor::tests::CompareBitmapToBitmap(expected, transparent, "named_inputs_drawn_" + label,
+                                       signalParams, &drawnPixels);
+  ASSERT_THAT(drawnPixels, testing::Gt(0))
+      << "Premise: the graph with every result named once must draw";
+  int misreadPixels = -1;
+  editor::tests::CompareBitmapToBitmap(RenderOnFreshDevice(FilteredShapesSvg(testCase.misread)),
+                                       expected, "named_inputs_premise_" + label, signalParams,
+                                       &misreadPixels);
+  ASSERT_THAT(misreadPixels, testing::Gt(0))
+      << "Premise: a wrong resolution of the names must change the rendering";
+
+  editor::tests::CompareBitmapToBitmap(RenderOnFreshDevice(FilteredShapesSvg(testCase.sharedNames)),
+                                       expected, "named_inputs_" + label,
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderOnFreshDevice(FilteredShapesSvg(testCase.sharedNames), kTileExtent),
+      RenderOnFreshDevice(FilteredShapesSvg(testCase.uniqueNames), kTileExtent),
+      "named_inputs_tiled_" + label, editor::tests::PixelmatchIdentityParams());
+}
+
+INSTANTIATE_TEST_SUITE_P(Graphs, NamedFilterInputTest, testing::ValuesIn(NamedInputsCases()),
+                         [](const testing::TestParamInfo<NamedInputsCase>& info) {
+                           return info.param.name;
+                         });
 
 /// A document whose markers sit inside \p depth nested viewports turned by one rotation, one
 /// marker on each of the \p placements vertices of a polyline. Every viewport and every marker
@@ -3786,6 +3934,8 @@ void PushFrameStack(RendererGeode& renderer, std::string_view kind) {
   } else if (kind == "Filter") {
     renderer.pushFilterLayer(components::FilterGraph{},
                              Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize));
+  } else if (kind == "MaskComposite") {
+    renderer.pushMaskCompositeLayer(MaskComposite::Add);
   } else {
     renderer.pushMask(std::nullopt, MaskType::Alpha);
   }
@@ -3800,6 +3950,7 @@ void ExpectUnclosedStackCount(const geode::GeodeCounters& counters, std::string_
   EXPECT_EQ(counters.unclosedLayerScopes, kind == "Layer" ? expected : 0u);
   EXPECT_EQ(counters.unclosedFilterScopes, kind == "Filter" ? expected : 0u);
   EXPECT_EQ(counters.unclosedMaskScopes, kind == "Mask" ? expected : 0u);
+  EXPECT_EQ(counters.unclosedMaskCompositeScopes, kind == "MaskComposite" ? expected : 0u);
 }
 
 TEST_P(UnclosedFrameStackTest, EndFrameRetiresOpenStackWithoutCompositingIt) {
@@ -3851,8 +4002,8 @@ TEST_P(UnclosedFrameStackTest, BeginFrameRetiresStackFromAbandonedFrame) {
   EXPECT_THAT(PixelAt(renderer.takeSnapshot(), 32, 32), RgbaEq(255, 0, 0, 255));
 }
 
-INSTANTIATE_TEST_SUITE_P(OpenLayerFilterAndMask, UnclosedFrameStackTest,
-                         testing::Values("Layer", "Filter", "Mask"),
+INSTANTIATE_TEST_SUITE_P(OpenScopes, UnclosedFrameStackTest,
+                         testing::Values("Layer", "Filter", "Mask", "MaskComposite"),
                          [](const testing::TestParamInfo<const char*>& info) {
                            return std::string(info.param);
                          });
@@ -3890,6 +4041,7 @@ TEST_F(RendererGeodeTest, NestedUnclosedScopesReturnAllOffscreensWithoutComposit
   renderer.pushFilterLayer(components::FilterGraph{},
                            Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize));
   renderer.pushMask(std::nullopt, MaskType::Alpha);
+  renderer.pushMaskCompositeLayer(MaskComposite::Add);
   renderer.setPaint(solidFill(css::RGBA(0, 0, 255, 255)));
   renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize), StrokeParams{});
   renderer.endFrame();
@@ -3898,7 +4050,8 @@ TEST_F(RendererGeodeTest, NestedUnclosedScopesReturnAllOffscreensWithoutComposit
   EXPECT_EQ(counters.unclosedLayerScopes, 1u);
   EXPECT_EQ(counters.unclosedFilterScopes, 1u);
   EXPECT_EQ(counters.unclosedMaskScopes, 1u);
-  EXPECT_EQ(renderer.texturePoolStats().textureCount, pooledBefore + 4u);
+  EXPECT_EQ(counters.unclosedMaskCompositeScopes, 1u);
+  EXPECT_EQ(renderer.texturePoolStats().textureCount, pooledBefore + 5u);
   EXPECT_THAT(PixelAt(renderer.takeSnapshot(), 32, 32), IsTransparent());
 
   beginFrame(renderer);
@@ -3906,6 +4059,7 @@ TEST_F(RendererGeodeTest, NestedUnclosedScopesReturnAllOffscreensWithoutComposit
   renderer.pushFilterLayer(components::FilterGraph{},
                            Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize));
   renderer.pushMask(std::nullopt, MaskType::Alpha);
+  renderer.pushMaskCompositeLayer(MaskComposite::Add);
   renderer.endFrame();
   EXPECT_EQ(renderer.lastFrameTimings().counters.textureCreates, 0u);
 }
@@ -5100,6 +5254,53 @@ TEST_F(RendererGeodeTest, DegenerateEmptyGeometryDoesNotConsumeFrameBudget) {
   EXPECT_EQ(stats.geometryDraws, 1u);
   EXPECT_FALSE(stats.geometryBudgetRejected);
   renderer.endFrame();
+}
+
+/// A path that is left out because its coordinates do not fit in floats is not encoded, and its
+/// points count for the frame.
+TEST_F(RendererGeodeTest, PathPastFloatConsumesFrameBudgetWithoutAnEncode) {
+  ASSERT_TRUE(sharedDevice() != nullptr);
+
+  const Path path = PathBuilder()
+                        .moveTo(Vector2d(-3e38, 0.0))
+                        .lineTo(Vector2d(3e38, 0.0))
+                        .lineTo(Vector2d(0.0, 8.0))
+                        .closePath()
+                        .build();
+  const std::size_t points = path.points().size();
+  ResolvedClip clip;
+  clip.clipPaths.push_back({.path = path, .layer = 0});
+  const std::pair<std::string_view, std::function<void(RendererGeode&)>> cases[] = {
+      {"fill", [&](RendererGeode& renderer) { renderer.drawPath({.path = &path}, {}); }},
+      {"clip",
+       [&](RendererGeode& renderer) {
+         renderer.pushClip(clip);
+         renderer.popClip();
+       }},
+  };
+  for (const auto& [label, draw] : cases) {
+    SCOPED_TRACE(label);
+    RendererGeode renderer = createRenderer();
+    renderer.setGeometryBudgetForTesting(/*maximumDraws=*/4096u, /*maximumItems=*/2u * points,
+                                         /*maximumFrameBytes=*/64u << 20,
+                                         /*maximumCacheBytes=*/64u << 20,
+                                         /*maximumResidentBytes=*/64u << 20);
+    beginFrame(renderer);
+    renderer.setPaint(solidFill(css::RGBA(255, 0, 0, 255)));
+    draw(renderer);
+    draw(renderer);
+    RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_THAT(stats.geometryItems, testing::Eq(2u * points));
+    EXPECT_THAT(stats.geometryDraws, testing::Eq(0u));
+    EXPECT_THAT(stats.geometryBudgetRejected, testing::IsFalse());
+
+    draw(renderer);
+    stats = renderer.resourceStats();
+    EXPECT_THAT(stats.geometryItems, testing::Eq(2u * points));
+    EXPECT_THAT(stats.geometryBudgetRejected, testing::IsTrue());
+    EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(0u));
+    renderer.endFrame();
+  }
 }
 
 TEST_F(RendererGeodeTest, ClipMaskGeometryUsesTheSharedSubmissionBudget) {
@@ -17943,6 +18144,430 @@ TEST_F(RendererGeodeTest, EmptyFractionalFilterPrimitiveSubregionDrawsZeroPixels
     expected.rowBytes = actual.rowBytes;
     expected.pixels.assign(actual.pixels.size(), 0);
     editor::tests::CompareBitmapToBitmap(actual, expected, testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// Expects \p left and \p right in the halves of a drawing of 64 by 64 pixels. If they are the same
+/// color, the whole image is compared. If not, one pixel of each half is, because the pixels at the
+/// edge between them depend on how the renderer samples an image.
+void expectHalves(const RendererBitmap& actual, const std::array<uint8_t, 4>& left,
+                  const std::array<uint8_t, 4>& right, std::string_view label) {
+  if (left != right) {
+    EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAreArray(left));
+    EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAreArray(right));
+    return;
+  }
+  RendererBitmap expected;
+  expected.dimensions = Vector2i(64, 64);
+  expected.rowBytes = 64 * 4;
+  expected.alphaType = AlphaType::Unpremultiplied;
+  for (int pixel = 0; pixel < 64 * 64; ++pixel) {
+    expected.pixels.insert(expected.pixels.end(), left.begin(), left.end());
+  }
+  editor::tests::CompareBitmapToBitmap(actual, expected, label,
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// A mask that lost a draw to the frame's limits must not show content that the draw would hide. An
+// image is drawn also after the frame refused a gradient, so both the white part of the mask and
+// the masked content are images here, and the black part is a gradient.
+TEST_F(RendererGeodeTest, MaskWithARefusedBlackShapeDoesNotShowWhatItHides) {
+  constexpr std::string_view kWhitePixel =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP4DwQACfsD/"
+      "Wj6HMwAAAAASUVORK5CYII=";
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <defs>
+          <linearGradient id="black"><stop stop-color="black"/><stop offset="1"/></linearGradient>
+          <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <image width="64" height="64" href=")svg" +
+      std::string(kWhitePixel) + R"svg("/>
+            <rect x="32" width="32" height="64" fill="url(#black)"/>
+          </mask>
+        </defs>
+        <image width="64" height="64" mask="url(#m)" href=")svg" +
+      std::string(kWhitePixel) + R"svg("/></svg>)svg";
+
+  SVGDocument document = ParseDocumentOrFail(source);
+  RendererGeode unlimited = createRenderer();
+  unlimited.draw(document);
+  const RendererBitmap masked = unlimited.takeSnapshot();
+  ASSERT_THAT(PixelAt(masked, 16, 32), RgbaEq(255, 255, 255, 255))
+      << "Premise: the mask shows the left half";
+  ASSERT_THAT(PixelAt(masked, 48, 32), IsTransparent()) << "Premise: it hides the right half";
+
+  SVGDocument limitedDocument = ParseDocumentOrFail(source);
+  RendererGeode limited = createRenderer();
+  limited.setGradientStopBudgetForTesting(1);
+  limited.draw(limitedDocument);
+  ASSERT_TRUE(limited.resourceStats().drawBudgetRejected) << "Premise: the gradient was refused";
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  expectHalves(limited.takeSnapshot(), kHidden, kHidden, "mask_with_a_refused_black_shape");
+}
+
+/// Draws a green square through a mask in which \p image covers and hides the right half. With
+/// \p layered, the image is in the bottom layer of the mask and a second layer subtracts it.
+void drawThroughMaskWithImage(RendererInterface& renderer, const ImageResource& image,
+                              const Box2d& imageBox, bool layered) {
+  const Box2d canvas = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  const ImageParams imageParams{.targetRect = imageBox};
+  renderer.beginFrame(RenderViewport{.size = canvas.size(), .devicePixelRatio = 1.0});
+  renderer.pushMask(std::nullopt, layered ? MaskType::Alpha : MaskType::Luminance);
+  renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+  if (layered) {
+    renderer.pushMaskCompositeLayer(MaskComposite::Add);
+    renderer.drawImage(image, imageParams);
+    renderer.popMaskCompositeLayer();
+    renderer.pushMaskCompositeLayer(MaskComposite::Subtract);
+    renderer.drawRect(canvas, StrokeParams{});
+    renderer.popMaskCompositeLayer();
+  } else {
+    renderer.drawRect(canvas, StrokeParams{});
+    renderer.drawImage(image, imageParams);
+  }
+  renderer.transitionMaskToContent();
+  renderer.setPaint(solidFill(css::RGBA(0, 128, 0, 255)));
+  renderer.drawRect(canvas, StrokeParams{});
+  renderer.popMask();
+  renderer.endFrame();
+}
+
+/// An opaque black image that is one pixel tall.
+ImageResource blackImageRow(int width) {
+  ImageResource image;
+  image.width = width;
+  image.height = 1;
+  image.data.resize(static_cast<std::size_t>(width) * 4u);
+  for (std::size_t i = 3; i < image.data.size(); i += 4) {
+    image.data[i] = 255;
+  }
+  return image;
+}
+
+// The device cannot hold an image that is wider than its largest texture. A mask that lost such an
+// image must not show content that the image hides. An image without pixels or without a box to
+// draw in paints nothing, so the mask is complete without it.
+TEST_F(RendererGeodeTest, MaskWithAnImageOverTheTextureLimitDoesNotShowWhatItHides) {
+  ASSERT_LT(sharedDevice()->maxTextureDimension2D(),
+            static_cast<uint32_t>(std::numeric_limits<int>::max()));
+  const int overLimitWidth = static_cast<int>(sharedDevice()->maxTextureDimension2D()) + 1;
+  const Box2d rightHalf = Box2d::FromXYWH(32.0, 0.0, 32.0, 64.0);
+  const Box2d emptyBox = Box2d::FromXYWH(32.0, 0.0, 0.0, 64.0);
+  struct Case {
+    std::string_view label;
+    ImageResource image;
+    Box2d box;
+    std::array<uint8_t, 4> left;
+    std::array<uint8_t, 4> right;
+  };
+  constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  const std::array<Case, 4> cases = {{
+      {"within the limit", blackImageRow(4), rightHalf, kShown, kHidden},
+      {"over the limit", blackImageRow(overLimitWidth), rightHalf, kHidden, kHidden},
+      {"no pixels", ImageResource{}, rightHalf, kShown, kShown},
+      {"over the limit in an empty box", blackImageRow(overLimitWidth), emptyBox, kShown, kShown},
+  }};
+  for (const Case& c : cases) {
+    for (const bool layered : {false, true}) {
+      for (const bool throughSnapshot : {false, true}) {
+        SCOPED_TRACE(testing::Message() << c.label << ", layered=" << layered
+                                        << ", throughSnapshot=" << throughSnapshot);
+        RendererGeode renderer = createRenderer();
+        if (throughSnapshot) {
+          RenderSnapshot snapshot;
+          RenderSnapshotRecorder recorder(snapshot, renderer);
+          drawThroughMaskWithImage(recorder, c.image, c.box, layered);
+          snapshot.replay(renderer);
+        } else {
+          drawThroughMaskWithImage(renderer, c.image, c.box, layered);
+        }
+        expectHalves(renderer.takeSnapshot(), c.left, c.right,
+                     "mask_with_an_image_over_the_texture_limit");
+      }
+    }
+  }
+}
+
+/// A filter that shows only an image of one pixel row, \p width pixels wide, stretched over \p
+/// region. The image is missing when \p width is 0.
+components::FilterGraph imageRowFilter(int width, std::uint8_t red, const Box2d& region) {
+  components::filter_primitive::Image image;
+  if (width > 0) {
+    ImageResource row = blackImageRow(width);
+    for (std::size_t i = 0; i < row.data.size(); i += 4) {
+      row.data[i] = red;
+    }
+    image.imageData = std::make_shared<const std::vector<uint8_t>>(std::move(row.data));
+    image.imageWidth = row.width;
+    image.imageHeight = row.height;
+  }
+  image.preserveAspectRatio = PreserveAspectRatio::None();
+  components::FilterGraph graph;
+  graph.filterRegion = region;
+  components::FilterNode node;
+  node.primitive = std::move(image);
+  graph.nodes.push_back(std::move(node));
+  return graph;
+}
+
+// The device cannot hold an `feImage` that is wider than its largest texture. It stays transparent
+// and counts as one refusal, so that a mask can tell that it lost content. An image as wide as the
+// largest texture is drawn.
+TEST_F(RendererGeodeTest, FilterImageOverTheTextureLimitCountsAsRefused) {
+  ASSERT_LT(sharedDevice()->maxTextureDimension2D(),
+            static_cast<uint32_t>(std::numeric_limits<int>::max()));
+  const int limit = static_cast<int>(sharedDevice()->maxTextureDimension2D());
+  const Box2d canvas = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  const Box2d rightHalf = Box2d::FromXYWH(32.0, 0.0, 32.0, 64.0);
+  struct Case {
+    std::string_view name;
+    int width;
+    std::uint64_t refusals;
+    bool drawn;
+  };
+  for (const Case& c : {
+           Case{"no image", 0, 0u, false},
+           Case{"at the limit", limit, 0u, true},
+           Case{"over the limit", limit + 1, 1u, false},
+       }) {
+    SCOPED_TRACE(c.name);
+    RendererGeode renderer = createRenderer();
+    renderer.beginFrame(RenderViewport{.size = canvas.size(), .devicePixelRatio = 1.0});
+    renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+    renderer.drawRect(canvas, StrokeParams{});
+    renderer.pushFilterLayer(imageRowFilter(c.width, /*red=*/255, rightHalf), rightHalf);
+    renderer.drawRect(rightHalf, StrokeParams{});
+    renderer.popFilterLayer();
+    renderer.endFrame();
+
+    EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Eq(c.refusals));
+    constexpr std::array<uint8_t, 4> kWhite = {255, 255, 255, 255};
+    constexpr std::array<uint8_t, 4> kRed = {255, 0, 0, 255};
+    expectHalves(renderer.takeSnapshot(), kWhite, c.drawn ? kRed : kWhite,
+                 "filter_image_over_the_texture_limit");
+  }
+}
+
+// The black `feImage` hides the right half. A mask that loses it to the texture limit must not show
+// what it hides. A missing image hides nothing, so the mask is complete without it.
+TEST_F(RendererGeodeTest, MaskWithAFilterImageOverTheTextureLimitHidesItsContent) {
+  ASSERT_LT(sharedDevice()->maxTextureDimension2D(),
+            static_cast<uint32_t>(std::numeric_limits<int>::max()));
+  const int limit = static_cast<int>(sharedDevice()->maxTextureDimension2D());
+  const Box2d canvas = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  const Box2d rightHalf = Box2d::FromXYWH(32.0, 0.0, 32.0, 64.0);
+  const std::array<std::uint8_t, 4> kShown{0, 128, 0, 255};
+  const std::array<std::uint8_t, 4> kHidden{0, 0, 0, 0};
+  struct Case {
+    std::string_view name;
+    int width;
+    std::array<std::uint8_t, 4> left;
+    std::array<std::uint8_t, 4> right;
+  };
+  for (const Case& c : {
+           Case{"no image", 0, kShown, kShown},
+           Case{"within the limit", 4, kShown, kHidden},
+           Case{"over the limit", limit + 1, kHidden, kHidden},
+       }) {
+    SCOPED_TRACE(c.name);
+    RendererGeode renderer = createRenderer();
+    renderer.beginFrame(RenderViewport{.size = canvas.size(), .devicePixelRatio = 1.0});
+    renderer.pushMask(std::nullopt, MaskType::Luminance);
+    renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+    renderer.drawRect(canvas, StrokeParams{});
+    renderer.pushFilterLayer(imageRowFilter(c.width, /*red=*/0, rightHalf), rightHalf);
+    renderer.drawRect(rightHalf, StrokeParams{});
+    renderer.popFilterLayer();
+    renderer.transitionMaskToContent();
+    // The filter layer leaves the offset of its capture in the current transform. A document sets
+    // the transform of each element.
+    renderer.setTransform(Transform2d());
+    renderer.setPaint(solidFill(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(canvas, StrokeParams{});
+    renderer.popMask();
+    renderer.endFrame();
+
+    expectHalves(renderer.takeSnapshot(), c.left, c.right,
+                 "mask_with_a_filter_image_over_the_texture_limit");
+  }
+}
+
+/// Draws a green rect of \p size through a mask that \p drawLayers fills with composite layers.
+void drawThroughMaskLayers(RendererGeode& renderer, const Vector2i& size,
+                           const std::function<void(RendererGeode&)>& drawLayers) {
+  const Vector2d viewportSize(size.x, size.y);
+  renderer.beginFrame(RenderViewport{.size = viewportSize, .devicePixelRatio = 1.0});
+  renderer.pushMask(std::nullopt, MaskType::Alpha);
+  renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+  drawLayers(renderer);
+  renderer.transitionMaskToContent();
+  renderer.setPaint(solidFill(css::RGBA(0, 128, 0, 255)));
+  renderer.drawRect(Box2d(Vector2d::Zero(), viewportSize), StrokeParams{});
+  renderer.popMask();
+  renderer.endFrame();
+}
+
+/// Draws \p box in green on a transparent canvas of \p size.
+RendererBitmap drawGreenBox(RendererGeode& renderer, const Vector2i& size, const Box2d& box) {
+  renderer.beginFrame(RenderViewport{.size = Vector2d(size.x, size.y), .devicePixelRatio = 1.0});
+  renderer.setPaint(solidFill(css::RGBA(0, 128, 0, 255)));
+  renderer.drawRect(box, StrokeParams{});
+  renderer.endFrame();
+  return renderer.takeSnapshot();
+}
+
+// A layer with `add` draws its texture onto the mask below it, so it takes no filter memory. Two
+// such layers fit on a large canvas, and many of them fit on a smaller one.
+TEST_F(RendererGeodeTest, AddMaskLayersFitOnALargeCanvas) {
+  struct Case {
+    Vector2i size;
+    int layers;
+  };
+  for (const Case& c : {Case{{2559, 1440}, 2}, Case{{1197, 900}, 6}}) {
+    SCOPED_TRACE(testing::Message() << c.size << " with " << c.layers << " layers");
+    // The canvas has room for one more layer. Whole pixels give the layers no soft edges.
+    ASSERT_THAT(c.size.x % (c.layers + 1), testing::Eq(0));
+    const int layerWidth = c.size.x / (c.layers + 1);
+    RendererGeode renderer = createRenderer();
+    drawThroughMaskLayers(renderer, c.size, [&](RendererGeode& target) {
+      for (int i = 0; i < c.layers; ++i) {
+        target.pushMaskCompositeLayer(MaskComposite::Add);
+        target.drawRect(Box2d::FromXYWH(i * layerWidth, 0.0, layerWidth, c.size.y), StrokeParams{});
+        target.popMaskCompositeLayer();
+      }
+    });
+    RendererGeode expected = createRenderer();
+    editor::tests::CompareBitmapToBitmap(
+        renderer.takeSnapshot(),
+        drawGreenBox(expected, c.size, Box2d::FromXYWH(0.0, 0.0, c.layers * layerWidth, c.size.y)),
+        "add_mask_layers_" + std::to_string(c.layers), editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The other operators run as filters. When their memory reaches the limit of the frame, the
+// renderer submits the work so far and goes on, as it does for the filters of elements.
+TEST_F(RendererGeodeTest, ManyMaskOperatorsOnALargeCanvasContinueInANewSubmission) {
+  const Vector2i kSize(1920, 1080);
+  constexpr int kExcludeLayers = 13;
+  RendererGeode renderer = createRenderer();
+  drawThroughMaskLayers(renderer, kSize, [&](RendererGeode& target) {
+    target.pushMaskCompositeLayer(MaskComposite::Add);
+    target.drawRect(Box2d::FromXYWH(0.0, 0.0, kSize.x, kSize.y), StrokeParams{});
+    target.popMaskCompositeLayer();
+    // An odd number of `exclude` layers hides the left half.
+    for (int i = 0; i < kExcludeLayers; ++i) {
+      target.pushMaskCompositeLayer(MaskComposite::Exclude);
+      target.drawRect(Box2d::FromXYWH(0.0, 0.0, kSize.x / 2, kSize.y), StrokeParams{});
+      target.popMaskCompositeLayer();
+    }
+  });
+  const RendererResourceStats stats = renderer.resourceStats();
+  EXPECT_THAT(renderer.filterBudgetChunksForTesting(), testing::Gt(0u));
+  EXPECT_THAT(stats.filterGraphsRefused, testing::Eq(0u));
+  EXPECT_FALSE(stats.filterBudgetRejected);
+  RendererGeode expected = createRenderer();
+  editor::tests::CompareBitmapToBitmap(
+      renderer.takeSnapshot(),
+      drawGreenBox(expected, kSize, Box2d::FromXYWH(kSize.x / 2, 0.0, kSize.x / 2, kSize.y)),
+      "many_mask_operators", editor::tests::PixelmatchIdentityParams());
+}
+
+// A stroke that does not follow its dash array leaves its mask without coverage, so it is not drawn
+// into the mask. This dash array has too many entries, and the outline is one solid rectangle. An
+// outline with more dashes than it can hold takes the same way, but must not be drawn here: tens of
+// thousands of dashes in a few pixels can hang a GPU.
+TEST_F(RendererGeodeTest, StrokeThatLostDashesIsNotDrawnIntoAMask) {
+  const Path line =
+      PathBuilder().moveTo(Vector2d(0.0, 0.5)).lineTo(Vector2d(kViewportSize, 0.5)).build();
+  StrokeParams stroke{.strokeWidth = 1.0};
+  stroke.dashArray.assign(StrokeStyle::kMaxDashEntries + 2, 1.0);
+  Registry registry;
+  const EntityHandle cached(registry, registry.create());
+  const Box2d viewport = Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize);
+  RendererGeode renderer = createRenderer();
+  const auto drawCalls = [&](bool inMask, std::optional<EntityHandle> stroked) {
+    beginFrame(renderer);
+    if (inMask) {
+      renderer.pushMask(std::nullopt, MaskType::Luminance);
+      renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+      renderer.drawRect(viewport, StrokeParams{});
+    }
+    if (stroked.has_value()) {
+      renderer.setPaint(solidStroke(css::RGBA(0, 0, 0, 255)));
+      renderer.drawPath(PathShape{.path = &line, .sourceEntity = *stroked}, stroke);
+    }
+    if (inMask) {
+      renderer.transitionMaskToContent();
+      renderer.setPaint(solidFill(css::RGBA(0, 128, 0, 255)));
+      renderer.drawRect(viewport, StrokeParams{});
+      renderer.popMask();
+    }
+    renderer.endFrame();
+    return renderer.lastFrameTimings().counters.drawCalls;
+  };
+
+  EXPECT_THAT(drawCalls(/*inMask=*/false, cached), testing::Eq(1u))
+      << "Outside a mask, the solid outline is drawn";
+  const uint64_t withoutStroke = drawCalls(/*inMask=*/true, std::nullopt);
+  for (const EntityHandle source : {EntityHandle(), cached}) {
+    SCOPED_TRACE(testing::Message() << "cached=" << static_cast<bool>(source));
+    EXPECT_THAT(drawCalls(/*inMask=*/true, source), testing::Eq(withoutStroke));
+    EXPECT_THAT(renderer.takeSnapshot().pixels, testing::Each(0u))
+        << "The mask lost a black shape, so it must hide its content";
+  }
+}
+
+// Paths whose size fits in a float, but whose width or height has no reciprocal in floats that is
+// not a denormal number. A GPU can divide by multiplying with the reciprocal, and take it as zero.
+TEST_F(RendererGeodeTest, PathAlmostAsLargeAsTheLargestFloatIsDrawn) {
+  constexpr double kReach = 1.6e38;
+  // Twice the width of the curve does not fit in a float.
+  const Path curve = PathBuilder()
+                         .moveTo(Vector2d(-kReach, kReach))
+                         .quadTo(Vector2d(kReach, kReach), Vector2d(kReach, -kReach))
+                         .lineTo(Vector2d(-kReach, -kReach))
+                         .closePath()
+                         .build();
+  // The viewport is in the last part of the path, which has no edge in common with the first.
+  const auto twoParts = [](bool transpose) {
+    const auto corner = [&](double across, double along) {
+      return transpose ? Vector2d(along, across) : Vector2d(across, along);
+    };
+    return PathBuilder()
+        .addRect(Box2d(corner(-1.0, -3.2e38), corner(kViewportSize + 1.0, -2e38)))
+        .addRect(Box2d(corner(-1.0, -1e38), corner(kViewportSize + 1.0, kViewportSize + 1.0)))
+        .build();
+  };
+  struct Case {
+    std::string_view name;
+    Path path;
+  };
+  const Case cases[] = {
+      {"curve", curve},
+      {"two_parts_in_a_column", twoParts(/*transpose=*/false)},
+      {"two_parts_in_a_row", twoParts(/*transpose=*/true)},
+  };
+  const auto draw = [&](const std::function<void(RendererGeode&)>& drawShape) {
+    RendererGeode renderer = createRenderer();
+    beginFrame(renderer);
+    renderer.setPaint(solidFill(css::RGBA(0, 128, 0, 255)));
+    drawShape(renderer);
+    renderer.endFrame();
+    return renderer.takeSnapshot();
+  };
+  const RendererBitmap expected = draw([](RendererGeode& renderer) {
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize), StrokeParams{});
+  });
+  ASSERT_FALSE(expected.empty());
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    editor::tests::CompareBitmapToBitmap(draw([&](RendererGeode& renderer) {
+                                           renderer.drawPath(PathShape{.path = &c.path},
+                                                             StrokeParams{});
+                                         }),
+                                         expected, "path_almost_as_large_as_the_largest_float",
                                          editor::tests::PixelmatchIdentityParams());
   }
 }

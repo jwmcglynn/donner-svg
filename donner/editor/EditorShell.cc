@@ -1936,13 +1936,17 @@ void EditorShell::installFramePresentation(std::shared_ptr<const FramePresentati
     window_.setWgpuDirectRenderCallback({});
     return;
   }
+  bool drawNumber = false;
+#ifdef __EMSCRIPTEN__
+  drawNumber = BrowserTestControlForTesting() == BrowserTestControl::DrawnPositions;
+#endif
   window_.setWgpuUnderlayRenderCallback(
-      [this, frame](const gui::EditorWindowWgpuRenderTarget& target) {
+      [this, frame, drawNumber](const gui::EditorWindowWgpuRenderTarget& target) {
         if (directCheckerboardRenderer_ == nullptr || directDocumentRenderer_ == nullptr) {
           return;
         }
         lastDirectPresentationCost_ = DrawDocumentPresentationToFramebuffer(
-            *directCheckerboardRenderer_, *directDocumentRenderer_, target, *frame);
+            *directCheckerboardRenderer_, *directDocumentRenderer_, target, *frame, drawNumber);
 #ifdef __EMSCRIPTEN__
         PublishPendingUnderlayDrawStats(lastDirectPresentationCost_.checkerboardDrawCount,
                                         lastDirectPresentationCost_.overviewTileDrawCount,

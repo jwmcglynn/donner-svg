@@ -58,6 +58,17 @@ GeodeRuntimeDevice GeodePhysicalDeviceOwner::createLogicalDevice() const {
 
 namespace {
 
+/// See \ref GeodeDevice::SetWaitLimitForTesting. Null outside tests.
+std::atomic<GeodeDevice::WaitLimitForTesting> gWaitLimitForTesting{nullptr};
+
+/// Limit of a wait that starts now on a device that no test set a limit on.
+/// @param productLimit Limit of that wait outside tests.
+std::chrono::milliseconds ProcessWaitLimit(std::chrono::milliseconds productLimit) {
+  const GeodeDevice::WaitLimitForTesting limit =
+      gWaitLimitForTesting.load(std::memory_order_acquire);
+  return limit != nullptr ? limit(productLimit) : productLimit;
+}
+
 /// Destroys a pooled staging texture's backend object and drops the view naming it.
 ///
 /// Pooled entries are idle by construction - a set is released only after its readback unmapped
@@ -389,6 +400,22 @@ void GeodeDevice::markDeviceLostAfterWaitTimeout(GpuWaitSite site,
   if (DeclareDeviceLostAfterWaitTimeout(*physicalDevice_->lostState(), site, elapsed)) {
     gpu::LogDeclaredDeviceLoss(reason);
   }
+}
+
+void GeodeDevice::SetWaitLimitForTesting(WaitLimitForTesting limit) {
+  gWaitLimitForTesting.store(limit, std::memory_order_release);
+}
+
+std::chrono::milliseconds GeodeDevice::defaultQueueIdleStallBound() const {
+  const int64_t limitMs = defaultQueueIdleStallBoundMs_.load(std::memory_order_relaxed);
+  return limitMs != kNoLimitSet ? std::chrono::milliseconds(limitMs)
+                                : ProcessWaitLimit(kDefaultGpuWaitTimeout);
+}
+
+std::chrono::milliseconds GeodeDevice::snapshotReadbackBudget() const {
+  const int64_t limitMs = snapshotReadbackBudgetMs_.load(std::memory_order_relaxed);
+  return limitMs != kNoLimitSet ? std::chrono::milliseconds(limitMs)
+                                : ProcessWaitLimit(kReadbackMapTimeout);
 }
 
 GpuWaitResult GeodeDevice::waitForQueueIdle() const {

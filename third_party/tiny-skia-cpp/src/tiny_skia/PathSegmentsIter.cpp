@@ -91,6 +91,7 @@ PathBuilder Path::clear() {
   verbs_.clear();
   points_.clear();
   bounds_.reset();
+  pointsAreFinite_ = true;
   PathBuilder builder(verbs_.capacity(), points_.capacity());
   return builder;
 }
