@@ -1574,6 +1574,19 @@ Expected<const PdfObject*, AiImportError> PdfDocument::getObject(std::uint32_t o
   return cached != objectCache_.end() ? &cached->second : nullptr;
 }
 
+Expected<const PdfObject*, AiImportError> PdfDocument::getObjectForRef(const PdfRef& ref) const {
+  auto it = xref_.find(ref.objNum);
+  if (it == xref_.end() || it->second.type == XrefEntry::Type::Free) {
+    return nullptr;
+  }
+  const std::uint32_t expectedGen =
+      it->second.type == XrefEntry::Type::Compressed ? 0u : it->second.field2;
+  if (expectedGen != ref.gen) {
+    return nullptr;
+  }
+  return getObject(ref.objNum);
+}
+
 Expected<PdfValue, AiImportError> PdfDocument::resolve(const PdfValue& value,
                                                        std::size_t depth) const {
   const PdfRef* ref = value.asRef();
@@ -1584,7 +1597,7 @@ Expected<PdfValue, AiImportError> PdfDocument::resolve(const PdfValue& value,
     return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                     "Indirect object reference depth exceeds limit", 0u});
   }
-  auto obj = getObject(ref->objNum);
+  auto obj = getObjectForRef(*ref);
   if (!obj) {
     return Unexpected(obj.error());
   }
@@ -1598,7 +1611,7 @@ Expected<const PdfDict*, AiImportError> PdfDocument::resolveDict(const PdfValue&
     if (ref == nullptr) {
       return cur->asDict();
     }
-    auto obj = getObject(ref->objNum);
+    auto obj = getObjectForRef(*ref);
     if (!obj) {
       return Unexpected(obj.error());
     }
@@ -1618,7 +1631,7 @@ Expected<const PdfStream*, AiImportError> PdfDocument::resolveStream(const PdfVa
     if (ref == nullptr) {
       return nullptr;
     }
-    auto obj = getObject(ref->objNum);
+    auto obj = getObjectForRef(*ref);
     if (!obj) {
       return Unexpected(obj.error());
     }

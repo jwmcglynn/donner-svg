@@ -994,5 +994,118 @@ TEST(AiImportTest, ReplacesInheritedResourcesParsesPsSciNotationAndPropagatesFor
   EXPECT_EQ(formRes.error().code, AiImportErrorCode::LimitExceeded);
 }
 
+TEST(AiImportTest, ScalesUserUnitValidatesRefGenRejectsTruncatedLzwCapsAttrsAndKeepsPrecision) {
+  // 1. /UserUnit scales physical pt dimensions while keeping viewBox in user units.
+  const std::string uuPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /UserUnit 10 /Contents 4 0 R >>",
+      MakeStreamObj("", "0 0 10 10 re f\n"),
+  });
+  auto uuRes = ConvertAiToSvg(ToBytes(uuPdf));
+  ASSERT_TRUE(uuRes.has_value()) << uuRes.error();
+  EXPECT_DOUBLE_EQ(uuRes->width, 720.0);
+  EXPECT_DOUBLE_EQ(uuRes->height, 720.0);
+  EXPECT_THAT(uuRes->svg, HasSubstr("viewBox=\"0 0 72 72\""));
+  EXPECT_THAT(uuRes->svg, HasSubstr("width=\"720pt\""));
+  EXPECT_THAT(uuRes->svg, HasSubstr("height=\"720pt\""));
+
+  // 2. Indirect reference generation must match the active xref entry generation.
+  std::string genPdf = "%PDF-1.6\n";
+  const std::size_t off1 = genPdf.size();
+  genPdf += "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+  const std::size_t off2 = genPdf.size();
+  genPdf += "2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n";
+  const std::size_t off3 = genPdf.size();
+  genPdf += "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n";
+  const std::size_t off4 = genPdf.size();
+  genPdf += "4 1 obj\n42\nendobj\n";
+  const std::size_t off5 = genPdf.size();
+  genPdf += "5 1 obj\n<< /Key 1 >>\nendobj\n";
+  const std::size_t off6 = genPdf.size();
+  genPdf += "6 1 obj\n" + MakeStreamObj("", "0 0 1 1 re f") + "\nendobj\n";
+  const std::size_t xrefPos = genPdf.size();
+  auto fmtLine = [](std::size_t off, std::string_view gen) {
+    std::ostringstream line;
+    line.width(10);
+    line.fill('0');
+    line << off << " " << gen << " n \n";
+    return line.str();
+  };
+  genPdf += "xref\n0 7\n0000000000 65535 f \n";
+  genPdf += fmtLine(off1, "00000");
+  genPdf += fmtLine(off2, "00000");
+  genPdf += fmtLine(off3, "00000");
+  genPdf += fmtLine(off4, "00001");
+  genPdf += fmtLine(off5, "00001");
+  genPdf += fmtLine(off6, "00001");
+  genPdf +=
+      "trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n" + std::to_string(xrefPos) + "\n%%EOF\n";
+  const auto genBytes = ToBytes(genPdf);
+  auto genDoc = PdfDocument::Parse(genBytes);
+  ASSERT_TRUE(genDoc.has_value()) << genDoc.error();
+  auto staleVal = genDoc->resolve(PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_TRUE(staleVal.has_value()) << staleVal.error();
+  EXPECT_TRUE(staleVal->isNull());
+  auto liveVal = genDoc->resolve(PdfValue{.data = PdfRef{.objNum = 4u, .gen = 1u}});
+  ASSERT_TRUE(liveVal.has_value()) << liveVal.error();
+  ASSERT_TRUE(liveVal->asInt().has_value());
+  EXPECT_EQ(*liveVal->asInt(), 42);
+  auto staleDict = genDoc->resolveDict(PdfValue{.data = PdfRef{.objNum = 5u, .gen = 0u}});
+  ASSERT_TRUE(staleDict.has_value()) << staleDict.error();
+  EXPECT_EQ(*staleDict, nullptr);
+  auto liveDict = genDoc->resolveDict(PdfValue{.data = PdfRef{.objNum = 5u, .gen = 1u}});
+  ASSERT_TRUE(liveDict.has_value()) << liveDict.error();
+  EXPECT_NE(*liveDict, nullptr);
+  auto staleStm = genDoc->resolveStream(PdfValue{.data = PdfRef{.objNum = 6u, .gen = 0u}});
+  ASSERT_TRUE(staleStm.has_value()) << staleStm.error();
+  EXPECT_EQ(*staleStm, nullptr);
+  auto liveStm = genDoc->resolveStream(PdfValue{.data = PdfRef{.objNum = 6u, .gen = 1u}});
+  ASSERT_TRUE(liveStm.has_value()) << liveStm.error();
+  EXPECT_NE(*liveStm, nullptr);
+
+  // Compressed object in ObjStm must reject non-zero generation references.
+  const auto objStmBytes = ToBytes(BuildXrefStreamAndObjStmPdf("0 0 1 1 re f\n"));
+  auto objStmDoc = PdfDocument::Parse(objStmBytes);
+  ASSERT_TRUE(objStmDoc.has_value()) << objStmDoc.error();
+  auto badCompressedGen = objStmDoc->resolve(PdfValue{.data = PdfRef{.objNum = 1u, .gen = 1u}});
+  ASSERT_TRUE(badCompressedGen.has_value()) << badCompressedGen.error();
+  EXPECT_TRUE(badCompressedGen->isNull());
+
+  // 3. Truncated LZW stream without EOD code returns DecompressionFailed.
+  auto truncatedLzw = LzwCompress9Bit(ToBytes("ABCD"), true);
+  truncatedLzw.resize(truncatedLzw.size() - 2u);
+  auto lzwRes = DecodeLzw(truncatedLzw, 64u, 1);
+  ASSERT_FALSE(lzwRes.has_value());
+  EXPECT_EQ(lzwRes.error().code, AiImportErrorCode::DecompressionFailed);
+
+  // 4. Attribute count stays bounded to XMLParser::Options::kDefaultMaximumTotalAttributes.
+  std::string attrContent = "1 J 1 j [1 2] 1 d\n";
+  for (int i = 0; i < 11'200; ++i) {
+    attrContent += "0 0 m 1 1 l S\n";
+  }
+  const std::string attrPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", attrContent),
+  });
+  auto attrRes = ConvertAiToSvg(ToBytes(attrPdf));
+  ASSERT_FALSE(attrRes.has_value());
+  EXPECT_EQ(attrRes.error().code, AiImportErrorCode::LimitExceeded);
+  EXPECT_THAT(attrRes.error().message, HasSubstr("attribute"));
+
+  // 5. Large coordinates preserve precision instead of collapsing to 6 significant digits.
+  const std::string precPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", "2 0 0 1 -2000000 0 cm 1000000 0 m 1000001 10 l S\n"),
+  });
+  auto precRes = ConvertAiToSvg(ToBytes(precPdf));
+  ASSERT_TRUE(precRes.has_value()) << precRes.error();
+  EXPECT_THAT(precRes->svg, HasSubstr("M1000000 0 L1000001 10"));
+}
+
 }  // namespace
 }  // namespace donner::editor::ai_import

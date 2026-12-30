@@ -660,7 +660,11 @@ Expected<std::vector<uint8_t>, AiImportError> DecodeLzw(std::span<const uint8_t>
 
   while (true) {
     const int code = reader.readBits(state.codeWidth);
-    if (code < 0 || code == kLzwEodCode) {
+    if (code < 0) {
+      return Unexpected(AiImportError{AiImportErrorCode::DecompressionFailed,
+                                      "Truncated LZWDecode stream before end-of-data code", 0u});
+    }
+    if (code == kLzwEodCode) {
       break;
     }
     if (code == kLzwClearCode) {

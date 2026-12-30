@@ -1,12 +1,11 @@
 #include "donner/editor/ai_import/AiToSvgConverter.h"
 
 #include <algorithm>
-#include <array>
-#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -15,10 +14,12 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/FormatNumber.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLWriter.h"
 #include "donner/editor/ai_import/AiColor.h"
 #include "donner/editor/ai_import/PdfDocument.h"
@@ -45,11 +46,7 @@ std::string FormatDouble(double value) {
   if (!std::isfinite(value) || std::abs(value) < kNearZero) {
     return "0";
   }
-  std::array<char, 64> buf{};
-  const auto [ptr, ec] =
-      std::to_chars(buf.data(), buf.data() + buf.size(), value, std::chars_format::general, 6);
-  return ec == std::errc{} ? std::string(buf.data(), static_cast<std::size_t>(ptr - buf.data()))
-                           : std::string("0");
+  return detail::FormatNumberForSVG(value);
 }
 
 void AppendNumber(std::string* out, double value) {
@@ -267,100 +264,134 @@ std::string BuildPathData(const std::vector<PathCmd>& path, const Transform2d& s
   return d;
 }
 
+struct SvgOutputBudget {
+  std::size_t usedBytes = 128u;  //!< Lower-bound budget including root `<svg>` header.
+  std::size_t maxBytes = 0u;
+  std::size_t usedAttrs = 4u;  //!< Root `<svg>` emits xmlns, viewBox, width, and height.
+  std::size_t maxAttrs =
+      static_cast<std::size_t>(xml::XMLParser::Options::kDefaultMaximumTotalAttributes);
+};
+
 Expected<void, AiImportError> ChargeSvgBytes(std::size_t addBytes, std::size_t offset,
-                                             std::size_t* usedBytes, std::size_t maxBytes) {
-  if (addBytes > maxBytes || *usedBytes > maxBytes - addBytes) {
+                                             SvgOutputBudget* budget) {
+  if (addBytes > budget->maxBytes || budget->usedBytes > budget->maxBytes - addBytes) {
     return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                     "Generated SVG output exceeds maximum size", offset});
   }
-  *usedBytes += addBytes;
+  budget->usedBytes += addBytes;
+  return {};
+}
+
+Expected<void, AiImportError> ChargeSvgAttr(std::size_t offset, SvgOutputBudget* budget) {
+  if (budget->usedAttrs >= budget->maxAttrs) {
+    return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                    "Generated SVG attribute count exceeds limit", offset});
+  }
+  ++budget->usedAttrs;
+  return {};
+}
+
+Expected<void, AiImportError> SetChargedAttr(XMLNode* node, std::string_view name,
+                                             std::string_view value, std::size_t offset,
+                                             SvgOutputBudget* budget) {
+  if (auto ok = ChargeSvgAttr(offset, budget); !ok) {
+    return ok;
+  }
+  if (auto ok = ChargeSvgBytes(name.size() + value.size() + 4u, offset, budget); !ok) {
+    return ok;
+  }
+  node->setAttribute(name, value);
   return {};
 }
 
 Expected<void, AiImportError> ApplyLineCapJoinMiter(XMLNode* node, const GraphicsState& state,
-                                                    std::size_t offset, std::size_t* usedBytes,
-                                                    std::size_t maxBytes) {
+                                                    std::size_t offset, SvgOutputBudget* budget) {
   if (state.lineCap == 1 || state.lineCap == 2) {
     const std::string_view cap = state.lineCap == 1 ? "round" : "square";
-    if (auto ok = ChargeSvgBytes(18u + cap.size(), offset, usedBytes, maxBytes); !ok) {
+    if (auto ok = SetChargedAttr(node, "stroke-linecap", cap, offset, budget); !ok) {
       return ok;
     }
-    node->setAttribute("stroke-linecap", cap);
   }
   if (state.lineJoin == 1 || state.lineJoin == 2) {
     const std::string_view join = state.lineJoin == 1 ? "round" : "bevel";
-    if (auto ok = ChargeSvgBytes(19u + join.size(), offset, usedBytes, maxBytes); !ok) {
+    if (auto ok = SetChargedAttr(node, "stroke-linejoin", join, offset, budget); !ok) {
       return ok;
     }
-    node->setAttribute("stroke-linejoin", join);
   }
   if (std::abs(state.miterLimit - 4.0) > kNearZero) {
     const std::string miter = FormatDouble(std::max(1.0, state.miterLimit));
-    if (auto ok = ChargeSvgBytes(21u + miter.size(), offset, usedBytes, maxBytes); !ok) {
+    if (auto ok = SetChargedAttr(node, "stroke-miterlimit", miter, offset, budget); !ok) {
       return ok;
     }
-    node->setAttribute("stroke-miterlimit", miter);
   }
   return {};
 }
 
-Expected<void, AiImportError> ApplyStrokeDashStyle(XMLNode* node, const GraphicsState& state,
-                                                   bool foldTransform, double uniformScale,
-                                                   std::size_t offset, std::size_t* usedBytes,
-                                                   std::size_t maxBytes) {
-  if (state.dashArray.empty()) {
-    return {};
+Expected<std::string, AiImportError> BuildChargedDashArray(const std::vector<double>& dashArray,
+                                                           bool foldTransform, double uniformScale,
+                                                           std::size_t offset,
+                                                           SvgOutputBudget* budget) {
+  if (auto ok = ChargeSvgAttr(offset, budget); !ok) {
+    return Unexpected(ok.error());
   }
-  if (auto ok = ChargeSvgBytes(20u, offset, usedBytes, maxBytes); !ok) {
-    return ok;
+  if (auto ok = ChargeSvgBytes(20u, offset, budget); !ok) {
+    return Unexpected(ok.error());
   }
   std::string dash;
-  for (std::size_t i = 0u; i < state.dashArray.size(); ++i) {
-    const double v = foldTransform ? state.dashArray[i] * uniformScale : state.dashArray[i];
+  for (std::size_t i = 0u; i < dashArray.size(); ++i) {
+    const double v = foldTransform ? dashArray[i] * uniformScale : dashArray[i];
     const std::string item = FormatDouble(std::max(0.0, v));
     const std::size_t addBytes = (i > 0u ? 1u : 0u) + item.size();
-    if (auto ok = ChargeSvgBytes(addBytes, offset, usedBytes, maxBytes); !ok) {
-      return ok;
+    if (auto ok = ChargeSvgBytes(addBytes, offset, budget); !ok) {
+      return Unexpected(ok.error());
     }
     if (i > 0u) {
       dash.push_back(' ');
     }
     dash.append(item);
   }
-  node->setAttribute("stroke-dasharray", dash);
+  return dash;
+}
+
+Expected<void, AiImportError> ApplyStrokeDashStyle(XMLNode* node, const GraphicsState& state,
+                                                   bool foldTransform, double uniformScale,
+                                                   std::size_t offset, SvgOutputBudget* budget) {
+  if (state.dashArray.empty()) {
+    return {};
+  }
+  auto dash = BuildChargedDashArray(state.dashArray, foldTransform, uniformScale, offset, budget);
+  if (!dash) {
+    return Unexpected(dash.error());
+  }
+  node->setAttribute("stroke-dasharray", *dash);
   if (std::abs(state.dashPhase) > kNearZero) {
     const std::string dashOffset =
         FormatDouble(foldTransform ? state.dashPhase * uniformScale : state.dashPhase);
-    if (auto ok = ChargeSvgBytes(21u + dashOffset.size(), offset, usedBytes, maxBytes); !ok) {
+    if (auto ok = SetChargedAttr(node, "stroke-dashoffset", dashOffset, offset, budget); !ok) {
       return ok;
     }
-    node->setAttribute("stroke-dashoffset", dashOffset);
   }
   return {};
 }
 
 Expected<void, AiImportError> ApplyStrokeStyle(XMLNode* node, const GraphicsState& state,
                                                bool foldTransform, double uniformScale,
-                                               std::size_t offset, std::size_t* usedBytes,
-                                               std::size_t maxBytes) {
+                                               std::size_t offset, SvgOutputBudget* budget) {
   const std::string strokeHex = state.strokeColor.toHexString();
   // SPEC: PDF line width 0 requests a visible device hairline; approximate with 0.5 user units.
   const double width = state.lineWidth <= 0.0
                            ? 0.5
                            : (foldTransform ? state.lineWidth * uniformScale : state.lineWidth);
-  const std::string widthStr = FormatDouble(width);
-  if (auto ok =
-          ChargeSvgBytes(26u + strokeHex.size() + widthStr.size(), offset, usedBytes, maxBytes);
-      !ok) {
+  if (auto ok = SetChargedAttr(node, "stroke", strokeHex, offset, budget); !ok) {
     return ok;
   }
-  node->setAttribute("stroke", strokeHex);
-  node->setAttribute("stroke-width", widthStr);
-  if (auto ok = ApplyLineCapJoinMiter(node, state, offset, usedBytes, maxBytes); !ok) {
+  if (auto ok = SetChargedAttr(node, "stroke-width", FormatDouble(width), offset, budget); !ok) {
     return ok;
   }
-  return ApplyStrokeDashStyle(node, state, foldTransform, uniformScale, offset, usedBytes,
-                              maxBytes);
+  if (auto ok = ApplyLineCapJoinMiter(node, state, offset, budget); !ok) {
+    return ok;
+  }
+  return ApplyStrokeDashStyle(node, state, foldTransform, uniformScale, offset, budget);
 }
 
 Expected<void, AiImportError> PushOperand(std::vector<Operand>* operands, Operand operand,
@@ -642,7 +673,12 @@ class Converter {
 public:
   Converter(const PdfDocument& doc, const AiImportLimits& limits, XMLDocument* xmlDoc,
             XMLNode* svgRoot, std::vector<AiImportWarning>* warnings)
-      : doc_(doc), limits_(limits), xmlDoc_(xmlDoc), svgRoot_(svgRoot), warnings_(warnings) {}
+      : doc_(doc),
+        limits_(limits),
+        xmlDoc_(xmlDoc),
+        svgRoot_(svgRoot),
+        warnings_(warnings),
+        outputBudget_{.maxBytes = limits.maxSvgOutputBytes} {}
 
   Expected<void, AiImportError> executeStream(std::span<const uint8_t> bytes,
                                               const PdfDict& resources,
@@ -1013,13 +1049,7 @@ private:
 
   Expected<void, AiImportError> setChargedAttr(XMLNode* node, std::string_view name,
                                                std::string_view value, std::size_t offset) {
-    if (auto ok = ChargeSvgBytes(name.size() + value.size() + 4u, offset, &estimatedSvgBytes_,
-                                 limits_.maxSvgOutputBytes);
-        !ok) {
-      return ok;
-    }
-    node->setAttribute(name, value);
-    return {};
+    return SetChargedAttr(node, name, value, offset, &outputBudget_);
   }
 
   Expected<void, AiImportError> emitStoredPathInSvgRoot(XMLNode* node,
@@ -1093,7 +1123,7 @@ private:
   Expected<void, AiImportError> emitPath(const StreamCursorState& cursor, bool doFill,
                                          bool doStroke, bool evenOdd, std::size_t offset) {
     const GraphicsState& state = cursor.state;
-    if (auto ok = ChargeSvgBytes(8u, offset, &estimatedSvgBytes_, limits_.maxSvgOutputBytes); !ok) {
+    if (auto ok = ChargeSvgBytes(8u, offset, &outputBudget_); !ok) {
       return ok;
     }
     XMLNode node = XMLNode::CreateElementNode(*xmlDoc_, "path");
@@ -1116,8 +1146,8 @@ private:
       return ok;
     }
     if (doStroke) {
-      if (auto ok = ApplyStrokeStyle(&node, state, foldTransform, uniformScale, offset,
-                                     &estimatedSvgBytes_, limits_.maxSvgOutputBytes);
+      if (auto ok =
+              ApplyStrokeStyle(&node, state, foldTransform, uniformScale, offset, &outputBudget_);
           !ok) {
         return ok;
       }
@@ -1136,8 +1166,8 @@ private:
   std::vector<uint8_t> lastTransientForm_;
   std::size_t operatorCount_ = 0u;
   std::size_t totalPathSegments_ = 0u;
-  std::size_t elementCount_ = 1u;         //!< Starts at 1 for the root `<svg>` element.
-  std::size_t estimatedSvgBytes_ = 128u;  //!< Lower-bound budget including root `<svg>` header.
+  std::size_t elementCount_ = 1u;  //!< Starts at 1 for the root `<svg>` element.
+  SvgOutputBudget outputBudget_;
 };
 
 Expected<std::vector<uint8_t>, AiImportError> AppendContentStream(const PdfDocument& doc,
@@ -1201,6 +1231,30 @@ Expected<std::vector<uint8_t>, AiImportError> LoadPageContents(const PdfDocument
   return combined;
 }
 
+Expected<std::pair<double, double>, AiImportError> ResolvePhysicalPageSize(const PdfDocument& doc,
+                                                                           const PdfDict& pageDict,
+                                                                           double userWidth,
+                                                                           double userHeight) {
+  double userUnit = 1.0;
+  if (const PdfValue* val = pageDict.find("UserUnit"); val != nullptr) {
+    auto resolved = doc.resolve(*val);
+    if (!resolved) {
+      return Unexpected(resolved.error());
+    }
+    const std::optional<double> num = resolved->asDouble();
+    if (num.has_value() && std::isfinite(*num) && *num > 0.0) {
+      userUnit = *num;
+    }
+  }
+  const double physicalWidth = userWidth * userUnit;
+  const double physicalHeight = userHeight * userUnit;
+  if (!std::isfinite(physicalWidth) || !std::isfinite(physicalHeight)) {
+    return Unexpected(AiImportError{AiImportErrorCode::MalformedPdf,
+                                    "Page /UserUnit overflowed page dimensions", 0u});
+  }
+  return std::pair<double, double>{physicalWidth, physicalHeight};
+}
+
 }  // namespace
 
 Expected<AiImportResult, AiImportError> ConvertAiToSvg(std::span<const uint8_t> bytes,
@@ -1222,16 +1276,20 @@ Expected<AiImportResult, AiImportError> ConvertAiToSvg(std::span<const uint8_t> 
   double height = 0.0;
   const Transform2d svgFromUser =
       BuildInitialSvgFromUser(page->cropBox, page->rotateDegrees, &width, &height);
-  result.width = width;
-  result.height = height;
+  auto physicalSize = ResolvePhysicalPageSize(*doc, page->pageDict, width, height);
+  if (!physicalSize) {
+    return Unexpected(physicalSize.error());
+  }
+  result.width = physicalSize->first;
+  result.height = physicalSize->second;
 
   XMLDocument xmlDoc;
   XMLNode svgRoot = XMLNode::CreateElementNode(xmlDoc, "svg");
   svgRoot.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   svgRoot.setAttribute("viewBox", "0 0 " + FormatDouble(width) + " " + FormatDouble(height));
-  // SPEC: PDF default user units are 1/72 inch (pt), whereas unitless SVG lengths are 1/96 inch.
-  svgRoot.setAttribute("width", FormatDouble(width) + "pt");
-  svgRoot.setAttribute("height", FormatDouble(height) + "pt");
+  // SPEC: PDF user units are 1/72 in (pt) scaled by /UserUnit; viewBox stays in user units.
+  svgRoot.setAttribute("width", FormatDouble(result.width) + "pt");
+  svgRoot.setAttribute("height", FormatDouble(result.height) + "pt");
   (void)xmlDoc.root().appendChild(svgRoot);
 
   auto contentBytes = LoadPageContents(*doc, page->pageDict);

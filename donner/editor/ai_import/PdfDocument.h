@@ -262,6 +262,7 @@ private:
   Expected<void, AiImportError> parseTrailerDict(const PdfDict& trailer,
                                                  std::optional<std::size_t>* prevOffset,
                                                  std::optional<std::size_t>* hybridXrefStmOffset);
+  Expected<const PdfObject*, AiImportError> getObjectForRef(const PdfRef& ref) const;
   Expected<const PdfObject*, AiImportError> parseIndirectObjectAt(
       std::size_t offset, std::uint32_t expectedObjNum) const;
   Expected<void, AiImportError> parseObjectStreamPayload(std::size_t* pos, std::uint32_t objNum,
