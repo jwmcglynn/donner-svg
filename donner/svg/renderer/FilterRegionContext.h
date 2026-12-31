@@ -797,6 +797,20 @@ inline Vector2d FinishFilterReach(Vector2d reach) {
   return reach.x > 0.0 || reach.y > 0.0 ? reach + Vector2d(1.0, 1.0) : reach;
 }
 
+/// An empty margin with the units and scales of a filter graph.
+/// @param graph Filter graph. @param deviceFromFilter Filter user space to raster pixels.
+inline FilterInputMarginBuilder MakeFilterInputMarginBuilder(const components::FilterGraph& graph,
+                                                             const Transform2d& deviceFromFilter) {
+  const bool objectBounds = graph.primitiveUnits == PrimitiveUnits::ObjectBoundingBox &&
+                            graph.elementBoundingBox.has_value();
+  const double scaleX = FilterDeviceScaleX(deviceFromFilter);
+  const Vector2d localScale = TransformedPathLocalScale(deviceFromFilter);
+  return FilterInputMarginBuilder{
+      deviceFromFilter, Vector2d(scaleX, FilterDeviceScaleY(deviceFromFilter, scaleX)),
+      localScale,       objectBounds ? graph.elementBoundingBox->size() : Vector2d(1.0, 1.0),
+      objectBounds,     {}};
+}
+
 /// Conservatively measure how far beyond each output pixel a filter graph reads its raster. Every
 /// primitive counts, including those fed only by generators: feFlood, feImage and feTurbulence
 /// produce output only over the raster, so a later blur or tile still needs the raster to extend
@@ -806,14 +820,7 @@ inline Vector2d FinishFilterReach(Vector2d reach) {
 inline FilterInputMargin ComputeFilterSamplingReach(
     const components::FilterGraph& graph, const Transform2d& deviceFromFilter,
     size_t nodeCount = std::numeric_limits<size_t>::max()) {
-  const bool objectBounds = graph.primitiveUnits == PrimitiveUnits::ObjectBoundingBox &&
-                            graph.elementBoundingBox.has_value();
-  const double scaleX = FilterDeviceScaleX(deviceFromFilter);
-  const Vector2d localScale = TransformedPathLocalScale(deviceFromFilter);
-  FilterInputMarginBuilder builder{
-      deviceFromFilter, Vector2d(scaleX, FilterDeviceScaleY(deviceFromFilter, scaleX)),
-      localScale,       objectBounds ? graph.elementBoundingBox->size() : Vector2d(1.0, 1.0),
-      objectBounds,     {}};
+  FilterInputMarginBuilder builder = MakeFilterInputMarginBuilder(graph, deviceFromFilter);
   for (size_t index = 0; index < std::min(graph.nodes.size(), nodeCount); ++index) {
     if (std::holds_alternative<components::filter_primitive::Tile>(graph.nodes[index].primitive)) {
       builder.addTile(FilterFirstInputNode(graph, index));
@@ -1071,6 +1078,22 @@ inline FilterInputBuffer ComputeUnboundedFilterInputBuffer(const components::Fil
     const Vector2d before =
         ComputeFilterSamplingReach(graph, deviceFromFilter, graph.nodes.size() - 1).pixels;
     moved = Box2d(content.topLeft - before, content.bottomRight + before);
+    // INVARIANT: A drop shadow blurs its input before it moves the result, so of a last one the
+    // part of the blur that the offset can move into view must fit as well.
+    if (const auto* shadow =
+            std::get_if<components::filter_primitive::DropShadow>(&graph.nodes.back().primitive)) {
+      const FilterInputMarginBuilder builder =
+          MakeFilterInputMarginBuilder(graph, deviceFromFilter);
+      const Vector2d blur =
+          FinishFilterReach(builder.blurReach(shadow->stdDeviationX, shadow->stdDeviationY));
+      const Vector2d shift = builder.offsetReach(shadow->dx, shadow->dy);
+      const Vector2d room(shift.x > 0.0 ? shift.x + 1.0 : 0.0, shift.y > 0.0 ? shift.y + 1.0 : 0.0);
+      if (const std::optional<Box2d> blurred = IntersectFilterBoxes(
+              Box2d(moved.topLeft - blur, moved.bottomRight + blur),
+              Box2d(Vector2d::Zero() - room, Vector2d(viewportWidth, viewportHeight) + room))) {
+        moved = Box2d::Union(moved, *blurred);
+      }
+    }
   }
   const FilterInputAxis x =
       RoundFilterInputAxis(LayoutFilterInputAxis({moved.topLeft.x, moved.bottomRight.x}, reach.x,
