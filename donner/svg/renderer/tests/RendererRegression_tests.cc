@@ -20220,6 +20220,53 @@ TEST_F(RendererRegressionTests, MaskWithAClipPathWithoutItsPathDoesNotShowWhatIt
   }
 }
 
+/// A clip that is placed by the box of a group lies elsewhere, or is empty, if a path of the group
+/// is refused. The mask must not show what the path would hide.
+TEST_F(RendererRegressionTests, MaskWithAClippedGroupWithoutItsPathDoesNotShowWhatItHides) {
+  const std::string path = PathOverTheLimit("");
+  struct Case {
+    std::string_view label;
+    std::string content;
+  };
+  for (const Case& c : {
+           Case{"circle", R"svg(<g style="clip-path: circle()">)svg" + path + "</g>"},
+           Case{"use", "<defs>" + PathOverTheLimit(R"svg(id="p")svg") +
+                           R"svg(</defs><use href="#p" style="clip-path: inset(0)"/>)svg"},
+           Case{"clip_path_element",
+                R"svg(<g transform="translate(-10)" clip-path="url(#whole)">)svg" + path + "</g>"},
+           Case{"with_another_shape", R"svg(<g style="clip-path: inset(0)">
+                                              <rect x="-20" width="5" height="5"/>)svg" +
+                                          path + "</g>"},
+           Case{"nested_groups", R"svg(<g style="clip-path: inset(0)"><g>
+                                         <g style="clip-path: inset(0)">)svg" +
+                                     path + "</g></g></g>"},
+       }) {
+    SCOPED_TRACE(c.label);
+    ExpectMaskedImageWithFewPathBytes(std::string(kResourcesOfPaths) + c.content,
+                                      /*refused=*/true, /*shown=*/false);
+  }
+}
+
+/// A path over the limit does not change the clip of a group that it is not in, and an empty clip
+/// around a group hides the group whatever its box is.
+TEST_F(RendererRegressionTests, MaskWithAClippedGroupBesideAPathOverTheLimitShowsItsContent) {
+  const std::string invisible = PathOverTheLimit(R"svg(fill="none")svg");
+  const std::string group =
+      R"svg(<g style="clip-path: inset(0)"><rect width="64" height="64" fill="white"/></g>)svg";
+  const std::string clippedPath =
+      R"svg(<g style="clip-path: inset(0)">)svg" + PathOverTheLimit("") + "</g>";
+  for (const std::string& content : {
+           invisible + group,
+           group + invisible,
+           R"svg(<g clip-path="url(#nothing)">)svg" + clippedPath + "</g>",
+           R"svg(<g opacity="0">)svg" + clippedPath + "</g>",
+       }) {
+    SCOPED_TRACE(content.substr(0, 60));
+    ExpectMaskedImageWithFewPathBytes(std::string(kResourcesOfPaths) + content,
+                                      /*refused=*/true, /*shown=*/true);
+  }
+}
+
 /// An element whose mask is not copied is hidden. Without its mask it could show what the mask
 /// hides.
 TEST_F(RendererRegressionTests, ElementWithARefusedMaskIsHidden) {
@@ -20297,6 +20344,8 @@ std::string ElementsWithFiles(std::size_t count, std::string_view element,
 TEST_F(RendererRegressionTests, MaskWithARefusedFileDoesNotShowWhatItHides) {
   for (const std::string_view content : {
            R"svg(<use href="large.svg#b"/>)svg",
+           R"svg(<use href="large.svg#b" style="clip-path: inset(0)"/>)svg",
+           R"svg(<g style="clip-path: circle()"><use href="large.svg#b"/></g>)svg",
            R"svg(<image href="large.svg" width="64" height="64"/>)svg",
            R"svg(<image href="large.png" width="64" height="64"/>)svg",
            R"svg(<image href="large.png"/>)svg",
