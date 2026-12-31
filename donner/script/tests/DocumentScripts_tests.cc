@@ -671,6 +671,37 @@ TEST_F(DocumentScriptsTest, FocusSeesChangesOfDisplayAtOnce) {
             "variable false;other variable true;");
 }
 
+TEST_F(DocumentScriptsTest, DrawAfterAScriptResizesAChildMatchesANewDocument) {
+  // The group turns around a corner of its bounds, which change with the width of the child.
+  const auto source = [](std::string_view width) {
+    return Source(R"(<g style="transform-box: fill-box; transform-origin: 100% 0;
+                               transform: rotate(30deg)" >
+                      <rect x = "10" y = "20" width = "8" height = "8" fill = "orange" /> <
+                      rect id = "child" x = "22" y = "20" height = "8" fill = "teal" width =
+                      ")" + std::string(width) + R"("/></g>
+                     <script>
+                       document.getElementById('root').addEventListener('click', () => {
+                         document.getElementById('child').setAttribute('width', '24');
+                       });
+                     </script>)",
+                  "width=\"64\" height=\"64\"");
+  };
+  const auto draw = [](svg::Renderer& renderer, SVGDocument& document) {
+    renderer.draw(document);
+    return renderer.takeSnapshot().pixels;
+  };
+  svg::Renderer expectedRenderer;
+  SVGDocument expectedDocument = parse(source("24"));
+  const std::vector<uint8_t> expected = draw(expectedRenderer, expectedDocument);
+
+  svg::Renderer renderer;
+  SVGDocument document = parse(source("8"));
+  ASSERT_FALSE(draw(renderer, document) == expected) << "Premise: the width changes the picture";
+  Send(document, "root", "click");
+
+  EXPECT_TRUE(draw(renderer, document) == expected);
+}
+
 TEST_F(DocumentScriptsTest, DrawAfterFocusShowsTheChangedDocument) {
   const auto source = [](std::string_view color, std::string_view display) {
     return Source("<style id=\"style\">rect { fill: " + std::string(color) +

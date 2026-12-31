@@ -9602,6 +9602,84 @@ std::string SixColorImage(std::string_view attributes) {
          R"svg( href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAI0lEQVR42mP438Dwn2HB/wMaJwIaGE5oLPj//z+DAwMDw38Ari8MarxRuBEAAAAASUVORK5CYII="/>)svg";
 }
 
+/// A document in which `#moved` is in a group whose `transform-box` is the box of its content.
+struct BoxTransformLayerCase {
+  const char* name;         ///< Case name.
+  std::string_view source;  ///< Document of 200x100 units.
+  bool dragged;             ///< Whether `#moved` has a layer of its own, as in a drag.
+};
+
+void PrintTo(const BoxTransformLayerCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+class CompositorBoxTransformTest : public testing::TestWithParam<BoxTransformLayerCase> {};
+
+// The transform of the group follows the bounds of its content, so a move of one shape moves all
+// shapes of the group, also those in other layers and segments. All positions are whole pixels, so
+// that a moved layer has the pixels of a fresh render.
+TEST_P(CompositorBoxTransformTest, MovedShapeMovesItsGroupAsInAFreshRender) {
+  const BoxTransformLayerCase& item = GetParam();
+  const RenderViewport viewport{Vector2d(200, 100)};
+  SVGDocument document = parseDocument(item.source);
+  SVGDocument reference = parseDocument(item.source);
+  svg::Renderer renderer;
+  CompositorConfig config;
+  config.deferFirstFrameWarmup = false;
+  CompositorController compositor(document, renderer, config);
+  compositor.renderFrame(viewport);
+  const Entity moved = document.querySelector("#moved")->unsafeEntityHandle().entity();
+  if (item.dragged) {
+    ASSERT_THAT(compositor.promoteEntity(moved, InteractionHint::ActiveDrag),
+                testing::Eq(CompositorController::PromoteResult::PromotedLayer));
+    compositor.renderFrame(viewport);
+  }
+  for (const Vector2d& move : {Vector2d(8, 4), Vector2d(20, -4)}) {
+    const std::string label =
+        std::string("box_transform_") + item.name + "_" + std::to_string(static_cast<int>(move.x));
+    SCOPED_TRACE(label);
+    for (SVGDocument* target : {&document, &reference}) {
+      target->querySelector("#moved")->cast<SVGGraphicsElement>().setTransform(
+          Transform2d::Translate(move));
+    }
+    compositor.renderFrame(viewport);
+    svg::Renderer referenceRenderer;
+    RendererDriver(referenceRenderer).draw(reference, viewport, Transform2d());
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                         label, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Layers, CompositorBoxTransformTest,
+    testing::Values(
+        // `#moved` splits the group into two segments with its layer between them.
+        BoxTransformLayerCase{"dragged_child", R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <rect width="200" height="100" fill="white"/>
+              <g style="transform-box: fill-box; transform: translate(25%, 25%)">
+                <rect x="60" y="20" width="12" height="12" fill="orange"/>
+                <rect id="moved" x="80" y="20" width="20" height="16" fill="teal"/>
+                <rect x="60" y="40" width="12" height="12" fill="purple"/>
+              </g>
+            </svg>)svg",
+                              /*dragged=*/true},
+        // The group has the layer, so its old pixels could move with its new transform.
+        BoxTransformLayerCase{"masked_group", R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="100">
+                <rect width="200" height="100" fill="white"/></mask></defs>
+              <rect width="200" height="100" fill="white"/>
+              <g mask="url(#m)" style="transform-box: fill-box; transform: translate(25%, 25%)">
+                <rect x="60" y="20" width="12" height="12" fill="orange"/>
+                <rect id="moved" x="80" y="20" width="20" height="16" fill="teal"/>
+              </g>
+            </svg>)svg",
+                              /*dragged=*/false}),
+    [](const testing::TestParamInfo<BoxTransformLayerCase>& info) {
+      return std::string(info.param.name);
+    });
+
 /// An element that paints content placed in a viewport of its own.
 struct ElementContentCase {
   const char* name;    ///< Case name.
