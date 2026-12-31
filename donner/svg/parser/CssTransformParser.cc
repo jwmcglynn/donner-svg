@@ -186,8 +186,9 @@ public:
         return std::move(error.value());
       }
 
-      // Token values can be infinite (for example `1e400`), and composing functions can overflow
-      // even when each value is finite, so check the transform after every function.
+      // INVARIANT: Check the transform after every function, or callers get a transform that is not
+      // finite. Token values can be infinite (for example `1e400`), and composing functions can
+      // overflow even when each value is finite.
       if (!transform_.isFinite()) {
         ParseDiagnostic err;
         err.reason = "Transform out of range";
@@ -337,7 +338,6 @@ public:
   }
 
   std::optional<ParseDiagnostic> parseTranslate(ComponentValueParser& subparser) {
-    // Accept either 1 or 2 lengths.
     auto maybeTx = subparser.readLengthPercentage();
     if (maybeTx.hasError()) {
       return std::move(maybeTx.error());
@@ -346,7 +346,6 @@ public:
     subparser.skipWhitespace();
 
     if (subparser.isEOF()) {
-      // Only one parameter provided, use zero for Ty.
       transform_.appendTranslate(maybeTx.result(), Lengthd(0.0, Lengthd::Unit::None));
     } else {
       if (subparser.tryConsumeToken<css::Token::Comma>()) {
@@ -374,7 +373,6 @@ public:
   }
 
   std::optional<ParseDiagnostic> parseScale(ComponentValueParser& subparser) {
-    // Accept either 1 or 2 numbers/percentages.
     auto maybeSx = subparser.readScaleFactor();
     if (maybeSx.hasError()) {
       return std::move(maybeSx.error());
@@ -383,7 +381,6 @@ public:
     subparser.skipWhitespace();
 
     if (subparser.isEOF()) {
-      // Only one parameter provided, use Sx for both x and y.
       const CssMathScalar sx = maybeSx.result();
       transform_.appendScale(sx, sx);
     } else {
@@ -412,7 +409,6 @@ public:
   }
 
   std::optional<ParseDiagnostic> parseSkew(ComponentValueParser& subparser) {
-    // Accept either 1 or 2 angles.
     auto maybeAlpha = subparser.readAngle(AngleParseOptions::AllowBareZero);
     if (maybeAlpha.hasError()) {
       return std::move(maybeAlpha.error());
@@ -421,7 +417,6 @@ public:
     subparser.skipWhitespace();
 
     if (subparser.isEOF()) {
-      // Only one parameter provided, use zero for theta.
       transform_.appendSkew(std::move(maybeAlpha.result()), CssMathScalar(0.0));
     } else {
       if (subparser.tryConsumeToken<css::Token::Comma>()) {

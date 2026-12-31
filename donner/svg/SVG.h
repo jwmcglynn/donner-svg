@@ -64,6 +64,6 @@ namespace donner {
  *
  * For hit-testing and spatial queries, use \ref donner::svg::DonnerController.
  */
-namespace svg {}  // namespace svg
+namespace svg {}
 
 }  // namespace donner

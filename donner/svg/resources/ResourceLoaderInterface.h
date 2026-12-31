@@ -36,7 +36,6 @@ public:
   /// Default constructor.
   ResourceLoaderInterface() = default;
 
-  // No copy or move.
   ResourceLoaderInterface(const ResourceLoaderInterface&) = delete;
   ResourceLoaderInterface& operator=(const ResourceLoaderInterface&) = delete;
   ResourceLoaderInterface(ResourceLoaderInterface&&) = delete;

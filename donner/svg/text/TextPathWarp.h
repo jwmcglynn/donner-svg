@@ -55,14 +55,16 @@ inline Path::PointOnPath SampleClosed(const StretchedTextPath& mapping, double d
 inline Path::PointOnPath SampleOpen(const StretchedTextPath& mapping, double distance,
                                     double length, Path::MeasuredPath::BoundarySide boundarySide) {
   if (distance >= 0.0 && distance <= length) {
-    // An open start has no incoming side; the outgoing side skips leading zero-length segments.
+    // INVARIANT: Use the outgoing side at an open start. It has no incoming side, and the outgoing
+    // side skips leading zero-length segments.
     return mapping.measuredPath.pointAtArcLength(
         distance, distance == 0.0 ? Path::MeasuredPath::BoundarySide::Outgoing : boundarySide);
   }
   const bool beforeStart = distance < 0.0;
   const double endpointDistance = beforeStart ? 0.0 : length;
-  // Sample the side facing the extension: the outgoing side skips a leading zero-length segment,
-  // and the incoming side at the end already resolves to the last nonzero segment.
+  // INVARIANT: Sample the side facing the extension, or its direction is wrong. The outgoing side
+  // skips a leading zero-length segment, and the incoming side at the end already resolves to the
+  // last nonzero segment.
   Path::PointOnPath endpoint = mapping.measuredPath.pointAtArcLength(
       endpointDistance, beforeStart ? Path::MeasuredPath::BoundarySide::Outgoing
                                     : Path::MeasuredPath::BoundarySide::Incoming);
@@ -365,9 +367,9 @@ private:
         return false;
       }
       --remainingWork_;
-      // Zero-length segments repeat their end distance, and on a closed path a leading one ends at
-      // the seam the previous circuit's final entry already crossed. Emit each crossing once: a
-      // repeat would map a zero-length interval between the two one-sided normals.
+      // INVARIANT: Emit each crossing once, or a repeat maps a zero-length interval between the two
+      // one-sided normals. Zero-length segments repeat their end distance, and on a closed path a
+      // leading one ends at the seam that the previous circuit's final entry already crossed.
       const double traversalDistance = *it + shift;
       if ((mapping_.closed && *it == 0.0) ||
           (!result.empty() && traversalDistance <= result.back().traversalDistance)) {

@@ -38,10 +38,8 @@ public:
         return resultAndError(std::move(err));
       }
       if (!points_.empty()) {
-        // Allow commas after the first coordinate.
         skipCommaWhitespace();
 
-        // To provide better error messages, detect an extraneous comma here.
         if (remaining_.starts_with(',')) {
           ParseDiagnostic err;
           err.reason = "Extra ',' before coordinate";

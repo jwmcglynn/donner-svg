@@ -12,9 +12,6 @@
 #include "donner/svg/components/shadow/ShadowBranch.h"
 #include "donner/svg/graph/RecursionGuard.h"
 
-// TODO(jwmcglynn): Automatically delete ComputedShadowTreeComponent when ShadowTreeComponent is
-// removed.
-
 namespace donner::svg::components {
 
 /** Aggregate generated-entity and recursion budget shared by every shadow-tree source. */

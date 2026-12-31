@@ -166,8 +166,9 @@ VisibleFillCount CountVisibleFills(const SVGDocument& document, const SVGElement
     const auto& instance = instances.get<const components::RenderingInstanceComponent>(entity);
     if (instance.dataEntity == source && instance.visible) {
       ++result.instances;
-      // The style of the instance, not of its data element: a `use` can give each copy another
-      // `color`. An edit after the last draw can leave an instance without a computed style.
+      // INVARIANT: Use the style of the instance, not of its data element, since a `use` can give
+      // each copy another `color`. It can be missing: an edit after the last draw can leave an
+      // instance without a computed style.
       const auto* style =
           access.registry().try_get<const components::ComputedStyleComponent>(entity);
       if (style && style->properties() &&

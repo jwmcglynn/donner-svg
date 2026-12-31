@@ -10,15 +10,14 @@ void RadialGradientComponent::inheritAttributes(EntityHandle handle, EntityHandl
 
 void ComputedRadialGradientComponent::inheritAttributes(EntityHandle handle, EntityHandle base) {
   if (base) {
-    // Inherit from a ComputedRadialGradientComponent in the base, if it exists. The base may also
-    // be a radial gradient, and shared properties for that are handled by
-    // ComputedGradientComponent.
+    // INVARIANT: The base may also be a linear gradient, which has no
+    // ComputedRadialGradientComponent. ComputedGradientComponent handles the properties that both
+    // types share.
     if (const auto* computedBase = base.try_get<ComputedRadialGradientComponent>()) {
       *this = *computedBase;
     }
   }
 
-  // Then override with the current entity.
   const auto radialGradient =
       *PresentedRadialGradientComponent(*handle.registry(), handle.entity());
   if (radialGradient.cx) {

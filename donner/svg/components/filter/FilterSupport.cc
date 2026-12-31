@@ -226,6 +226,20 @@ std::optional<ResolvedFilterEffect> ResolveFilterEffects(EntityHandle element,
   return std::vector<FilterEffect>();
 }
 
+bool FilterMakesLayer(const Registry& registry, const ResolvedFilterEffect& filter) {
+  if (const auto* reference = std::get_if<ResolvedReference>(&filter)) {
+    return !registry.all_of<FilterPrimitiveLimitExceededComponent>(reference->handle.entity());
+  }
+  const auto& effects = std::get<std::vector<FilterEffect>>(filter);
+  const auto isReference = [](const FilterEffect& effect) {
+    return effect.is<FilterEffect::ElementReference>();
+  };
+  const auto isNone = [](const FilterEffect& effect) { return effect.is<FilterEffect::None>(); };
+  return effects.size() <= kMaximumFilterGraphNodes &&
+         std::none_of(effects.begin(), effects.end(), isReference) &&
+         !std::all_of(effects.begin(), effects.end(), isNone);
+}
+
 void InstantiateComputedFilters(Registry& registry, ParseWarningSink& warningSink) {
   FilterSystem().instantiateAllComputedComponents(registry, warningSink);
 }

@@ -44,10 +44,10 @@ public:
   /// Byte offset of the current component value, or the length of the attribute at the end.
   size_t offset() const { return offsetOf(index_); }
 
-  /// Error about the current component value, which is quoted after \p reason.
+  /// Error about the current component value, which is quoted after \p reason without the comments
+  /// that follow it.
   ParseDiagnostic invalid(std::string_view reason) const {
     const size_t start = offset();
-    // Leave out the comments between this value and the next one.
     const CssAttributeText attribute(str_);
     const size_t length =
         StringUtils::TrimCssWhitespace(attribute.text().substr(start, offsetOf(index_ + 1) - start))

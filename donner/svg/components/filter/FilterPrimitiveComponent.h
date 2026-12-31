@@ -582,21 +582,18 @@ struct LightSourceComponent {
 
   Type type;  ///< Which kind of light source is represented.
 
-  // feDistantLight attributes.
-  double azimuth = 0.0;    ///< Angle in the XY plane (degrees).
-  double elevation = 0.0;  ///< Angle above the XY plane (degrees).
+  double azimuth = 0.0;    ///< Distant light: angle in the XY plane (degrees).
+  double elevation = 0.0;  ///< Distant light: angle above the XY plane (degrees).
 
-  // fePointLight / feSpotLight attributes.
-  double x = 0.0;  ///< X position.
-  double y = 0.0;  ///< Y position.
-  double z = 0.0;  ///< Z position.
+  double x = 0.0;  ///< Point light and spotlight: X position.
+  double y = 0.0;  ///< Point light and spotlight: Y position.
+  double z = 0.0;  ///< Point light and spotlight: Z position.
 
-  // feSpotLight attributes.
-  double pointsAtX = 0.0;                   ///< X target.
-  double pointsAtY = 0.0;                   ///< Y target.
-  double pointsAtZ = 0.0;                   ///< Z target.
-  double spotExponent = 1.0;                ///< Spotlight exponent (falloff).
-  std::optional<double> limitingConeAngle;  ///< Cone angle limit (degrees).
+  double pointsAtX = 0.0;                   ///< Spotlight: X target.
+  double pointsAtY = 0.0;                   ///< Spotlight: Y target.
+  double pointsAtZ = 0.0;                   ///< Spotlight: Z target.
+  double spotExponent = 1.0;                ///< Spotlight: exponent (falloff).
+  std::optional<double> limitingConeAngle;  ///< Spotlight: cone angle limit (degrees).
 
   /// Construct a \ref LightSourceComponent for the given light type.
   explicit LightSourceComponent(Type t) : type(t) {}
@@ -705,7 +702,6 @@ using AnimatedFilterPrimitiveParameters = entt::type_list<
     AnimatedFEDiffuseLightingComponent, AnimatedFESpecularLightingComponent>;
 
 /// @cond INTERNAL
-// Forward declare for presentation attribute parsing helpers.
 ParseResult<bool> ParseFeFloodPresentationAttribute(EntityHandle handle, std::string_view name,
                                                     const parser::PropertyParseFnParams& params);
 ParseResult<bool> ParseFeDropShadowPresentationAttribute(

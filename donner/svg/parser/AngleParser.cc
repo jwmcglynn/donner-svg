@@ -10,8 +10,9 @@ namespace donner::svg::parser {
 namespace {
 
 double ClampPeriodicAngleRadians(double radians) {
-  // Beyond 2^53 turns, IEEE-754 double spacing exceeds 360deg; clamp out-of-range angles to a
-  // multiple of 360deg (0rad modulo 2*pi) per CSS Values 4 section 5.
+  // SPEC: CSS Values 4, section 5 (Numeric Data Types): an angle outside the supported range is
+  // clamped to a multiple of 360deg, here 0. From 2^53 turns, adjacent doubles are more than a turn
+  // apart.
   constexpr double kMaxPeriodicAngleRadians = 9007199254740992.0 * 2.0 * MathConstants<double>::kPi;
   if (!std::isfinite(radians) || std::abs(radians) >= kMaxPeriodicAngleRadians) {
     return 0.0;

@@ -139,7 +139,8 @@ std::optional<GlyphDataSlice> ResolveFormat1Or3Slice(const Reader& cblc, std::si
 std::optional<GlyphDataSlice> ResolveFormat2Slice(const Reader& cblc, std::size_t subtableOffset,
                                                   std::uint32_t imageDataOffset,
                                                   std::size_t glyphOrdinal) {
-  // IndexSubTableFormat2: header (8) + imageSize (4) + BigGlyphMetrics (8) = 20 bytes.
+  // SPEC: OpenType, EBLC table, IndexSubtableFormat2: header (8) + imageSize (4) + BigGlyphMetrics
+  // (8) = 20 bytes.
   if (subtableOffset > cblc.size() || cblc.size() - subtableOffset < 20u) {
     return std::nullopt;
   }

@@ -22,19 +22,23 @@ struct alignas(std::max_align_t) AllocationHeader {
 std::size_t WebpWorkingMemory::LimitForDimensions(int width, int height) {
   const std::uint64_t w = static_cast<std::uint64_t>(width);
   const std::uint64_t h = static_cast<std::uint64_t>(height);
-  // The smallest block that a lossless file's transforms and code groups can cover is 4x4 pixels.
+  // INVARIANT: The terms below must cover what libwebp allocates for a file that its encoder
+  // writes, or valid images fail to decode. A higher limit gives a hostile file more memory.
+  // - Blocks: the smallest block that a lossless file's transforms and code groups can cover is 4x4
+  //   pixels.
+  // - Pixels: a lossless image is held as ARGB, and a separate alpha plane takes one more byte per
+  //   pixel.
+  // - Per block: two transforms and the code group index each hold one ARGB value.
+  // - Per column: lossless output rows (17 ARGB values) and the lossy decoder's macroblock rows
+  //   (about 100 bytes).
+  // - Fixed: decoder state, color caches and the tables of the nested images.
+  // - Code groups: code tables and their headers, for as many groups as libwebp's encoder writes.
   const std::uint64_t blocks = ((w + 3) / 4) * ((h + 3) / 4);
 
-  // A lossless image is held as ARGB, and a separate alpha plane takes one more byte per pixel.
   constexpr std::uint64_t kBytesPerPixel = 5;
-  // Two transforms and the code group index each hold one ARGB value per block.
   constexpr std::uint64_t kBytesPerBlock = 3 * 4;
-  // Lossless output rows (17 ARGB values) and the lossy decoder's macroblock rows (about 100
-  // bytes).
   constexpr std::uint64_t kBytesPerColumn = 256;
-  // Decoder state, color caches and the tables of the nested images.
   constexpr std::uint64_t kFixedBytes = 128 * 1024;
-  // Code tables and their headers, for as many groups as libwebp's encoder writes.
   constexpr std::uint64_t kMaximumCodeGroups = 2600;
   constexpr std::uint64_t kBytesPerCodeGroup = 5004 * 4 + 592;
 
@@ -103,8 +107,8 @@ void* DonnerWebpMalloc(std::size_t size) {
 
 void* DonnerWebpCalloc(std::size_t count, std::size_t size) {
   constexpr std::size_t kMaximum = std::numeric_limits<std::size_t>::max();
-  // Saturate: no limit admits the largest size, so an overflowing product is refused like any
-  // other.
+  // INVARIANT: Saturate an overflowing product. No limit admits the largest size, so it is refused
+  // like any other.
   const bool overflows = size != 0 && count > kMaximum / size;
   return donner::svg::WebpWorkingMemory::Allocate(overflows ? kMaximum : count * size,
                                                   /*zeroed=*/true);

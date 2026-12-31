@@ -60,7 +60,8 @@ std::optional<double> SVGFilterKernelInput::kernelUnitLengthY() const {
 }
 
 void SVGFilterKernelInput::setKernelUnitLength(double valueX, double valueY) {
-  // No component stores the attribute, since it does not affect rendering.
+  // INVARIANT: The empty callback is intended. No component stores this attribute, since it does
+  // not affect rendering, so there is nothing to update.
   details::WriteFilterNumberPair(
       *this, "kernelUnitLength", valueX, valueY,
       [](const ElementAnchor&, DocumentWriteAccess&, std::string_view, std::string_view) {});

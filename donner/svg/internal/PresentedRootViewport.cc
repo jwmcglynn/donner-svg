@@ -91,7 +91,8 @@ PreserveAspectRatio PresentedRootPreserveAspectRatio(const SVGDocument& document
 
 PresentedRootSizeResult PresentedRootSize(const SVGDocument& document) {
   DocumentReadAccess access = document.readAccess();
-  // Without a computed style, only a mutating resolve sees stylesheet rules.
+  // INVARIANT: Without a computed style, only a mutating resolve sees stylesheet rules, so the size
+  // would be wrong without this upgrade.
   if (!access.registry().all_of<components::ComputedStyleComponent>(
           RootEntity(access.registry()))) {
     if (std::optional<DocumentWriteAccess> writeAccess = access.tryUpgrade()) {

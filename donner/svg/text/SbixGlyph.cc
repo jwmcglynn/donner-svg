@@ -345,9 +345,9 @@ std::optional<GlyphRecord> SelectGlyphRecord(const FontManager& manager, FontHan
     if (!candidate) {
       continue;
     }
-    // Match the established color-bitmap backend: retain the highest-resolution supported
-    // strike and downsample it to the requested size. This avoids magnifying a lower-resolution
-    // strike and matches the reference behavior of CFF+sbix fonts.
+    // INVARIANT: Keep the highest-resolution supported strike and scale it down to the requested
+    // size, or a lower-resolution strike is magnified. This matches the color-bitmap backend and
+    // the reference behavior of CFF+sbix fonts.
     if (!best || strike.ppem > best->strike.ppem) {
       best = candidate;
     }
