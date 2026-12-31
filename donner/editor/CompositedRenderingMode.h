@@ -10,10 +10,14 @@ namespace donner::editor {
 /// pixels; the modes trade retained caching (memory, cache-management cost)
 /// against per-frame re-render cost.
 enum class CompositedRenderingMode : std::uint8_t {
+  /// Balanced direct-first policy (default). Renders simple, medium, and cheap
+  /// vector scenes directly with zero backing-tile allocations while estimated
+  /// cost fits the 120 Hz budget; selectively promotes expensive filters and
+  /// heavy scenes, and enforces working-set memory eviction bounds.
+  Auto,
   /// No `CompositorController` is constructed. Every frame renders the full
-  /// document directly through `RendererDriver::drawInterruptibly`. The
-  /// baseline for measuring what compositing buys on a given document.
-  Off,
+  /// document directly through `RendererDriver::drawInterruptibly`.
+  Direct,
   /// Compositor runs, but only SVG filters (the expensive re-render case) get
   /// cached isolated layers. Opacity groups, blend modes, and masks render
   /// inline. Editor-required selection/drag layers remain active; animation
@@ -21,7 +25,7 @@ enum class CompositedRenderingMode : std::uint8_t {
   FilterOnly,
   /// Full compositing: mandatory hints for all isolation signals plus
   /// selection/drag promotion, animation promotion, and complexity bucketing.
-  On,
+  All,
 };
 
 }  // namespace donner::editor

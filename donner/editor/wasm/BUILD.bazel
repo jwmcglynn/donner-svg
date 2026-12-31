@@ -540,6 +540,23 @@ no_rust_dependency_audit_test(
     target = ":_wasm_web_package_for_serve",
 )
 
+# WebAssembly has no script engine, whatever the setting is.
+configured_dependency_audit_test(
+    name = "wasm_no_script_dependency_audit_test",
+    size = "small",
+    forbidden = [
+        "//donner/script:document_scripts_impl",
+        "//donner/script:script_engine",
+    ],
+    forbidden_packages = ["@quickjs-ng//"],
+    required = [
+        "//donner/editor/wasm:_editor_wasm_binary",
+        "//donner/script:document_scripts_none",
+    ],
+    scripting = "true",
+    target = ":_wasm_web_package_for_serve",
+)
+
 # The shipped package uses the editor-wasm config rather than the serve target's transition.
 # Run this manual audit with --config=editor-wasm so that CI checks that independent root too.
 no_rust_dependency_audit_test(

@@ -39,6 +39,11 @@ struct AiImportLimits {
   std::size_t maxFunctionOps = 1'024u;
   std::size_t maxDeviceNColorants = 32u;
   std::size_t maxPagesVisited = 10'000u;
+  std::size_t maxCmapEntries = 65'536u;
+  std::size_t maxShadingStops = 32u;
+  std::size_t maxImageDimension = 4'096u;
+  std::size_t maxImagePixels = 16'000'000u;
+  std::size_t maxImageBytes = 8u * 1024u * 1024u;
   std::size_t pageIndex = 0u;
 };
 

@@ -63,11 +63,9 @@ in builds that use Geode's browser backend. A downstream module needs:
 
 - An Emscripten toolchain of its own (for example `bazel_dep(name = "emsdk")`),
   with the module built by `wasm_cc_binary`.
-- Geode, through `donner.configure(renderer = "geode")` or both
-  `--@donner//donner/svg/renderer:renderer_backend=geode` and
-  `--@donner//donner/svg/renderer/geode:enable_geode=true`, plus
-  `--@donner//donner/svg/renderer/geode:browser_backend=true` for the Wasm
-  build, which `donner.configure` does not set.
+- Geode with its browser backend, which a module gets by default. A module that
+  selects `renderer = "tiny_skia"` needs neither this backend nor the settings
+  below.
 - The compile and transition settings Donner's own Wasm configuration uses:
   `--cxxopt=-fconstexpr-steps=10000000` and
   `--@donner//build_defs:disable_perf_opt_transition=true`.

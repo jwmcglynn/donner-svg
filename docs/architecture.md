@@ -13,7 +13,9 @@ Donner intends to provide browser-level functionality as a standalone C++ librar
 - Instead of only rendering `.svg` files, Donner constructs a DOM tree that allows inspecting and modifying the file contents in memory.
 - Donner transforms the document tree into an efficient in-memory representation that can be repeatedly rendered.
 
-Donner ships with two rendering backends behind a single `Renderer` facade: **tiny-skia** (the library and CLI default, a compact software rasterizer vendored from Rust's `tiny-skia` library, with no external dependencies) and **Geode** (a GPU backend that renders vector paths with [Slug](https://sluglibrary.com/), a rendering algorithm that computes curve coverage analytically on the GPU; the editor's default renderer, gated behind `--config=geode` for the library, so default builds do not pull in the GPU runtime).
+Donner ships with two rendering backends behind a single `Renderer` facade: **tiny-skia** (a compact software rasterizer vendored from Rust's `tiny-skia` library, with no external dependencies) and **Geode** (a GPU backend that renders vector paths with [Slug](https://sluglibrary.com/), a rendering algorithm that computes curve coverage analytically on the GPU).
+
+Geode is the default for the editor and for projects that use Donner as a Bazel module, where a setting selects tiny-skia instead (see \ref BuildingDonnerBcr). In a checkout of Donner, the library and the CLI use tiny-skia by default, and `--config=geode` selects Geode.
 
 ## System Context
 
@@ -117,7 +119,7 @@ must be scoped through document read/write access in concurrent mode.
 
 ### Rendering Backend
 
-The rendering backend traverses the internal ECS document model and instantiates rendering components such as \ref donner::svg::components::RenderingInstanceComponent "RenderingInstanceComponent", which are then consumed by the selected renderer (tiny-skia by default, or Geode with `--config=geode`).
+The rendering backend traverses the internal ECS document model and instantiates rendering components such as \ref donner::svg::components::RenderingInstanceComponent "RenderingInstanceComponent", which are then consumed by the selected renderer (Geode or tiny-skia, selected by the build; see \ref BuildingDonnerBcr).
 
 Rendering components are attached to the same entities as the document model components, which keeps the document model and the rendering backend in sync. When the document model is modified, the associated rendering components are invalidated.
 

@@ -435,12 +435,12 @@ TEST(MenuBarPresenterActionsTest, ApplyViewMenuToggleActionsHandlesNullAndIndepe
   EXPECT_FALSE(showCompositorDebugPanel);
   EXPECT_EQ(perfOverlayMode, PerfOverlayMode::FullGraph);
 
-  CompositedRenderingMode compositedRenderingMode = CompositedRenderingMode::On;
+  CompositedRenderingMode compositedRenderingMode = CompositedRenderingMode::Auto;
   actions = MenuBarActions{};
   actions.setCompositedRenderingMode = true;
   actions.compositedRenderingMode = CompositedRenderingMode::FilterOnly;
   ApplyViewMenuToggleActions(actions, nullptr, nullptr);
-  EXPECT_EQ(compositedRenderingMode, CompositedRenderingMode::On)
+  EXPECT_EQ(compositedRenderingMode, CompositedRenderingMode::Auto)
       << "null out-param must leave the caller's mode untouched";
   ApplyViewMenuToggleActions(actions, nullptr, nullptr, nullptr, nullptr, &compositedRenderingMode);
   EXPECT_EQ(compositedRenderingMode, CompositedRenderingMode::FilterOnly);
@@ -586,9 +586,14 @@ TEST(MenuBarPresenterActionsTest, ApplyMenuBarCommandMapsSimpleCommandsToActions
   EXPECT_EQ(actions.perfOverlayMode, PerfOverlayMode::FullGraph);
 
   actions = MenuBarActions{};
-  ApplyMenuBarCommand(true, MenuBarCommand::SetCompositedRenderingOff, state, &actions);
+  ApplyMenuBarCommand(true, MenuBarCommand::SetCompositedRenderingAuto, state, &actions);
   EXPECT_TRUE(actions.setCompositedRenderingMode);
-  EXPECT_EQ(actions.compositedRenderingMode, CompositedRenderingMode::Off);
+  EXPECT_EQ(actions.compositedRenderingMode, CompositedRenderingMode::Auto);
+
+  actions = MenuBarActions{};
+  ApplyMenuBarCommand(true, MenuBarCommand::SetCompositedRenderingDirect, state, &actions);
+  EXPECT_TRUE(actions.setCompositedRenderingMode);
+  EXPECT_EQ(actions.compositedRenderingMode, CompositedRenderingMode::Direct);
 
   actions = MenuBarActions{};
   ApplyMenuBarCommand(true, MenuBarCommand::SetCompositedRenderingFilterOnly, state, &actions);
@@ -596,9 +601,9 @@ TEST(MenuBarPresenterActionsTest, ApplyMenuBarCommandMapsSimpleCommandsToActions
   EXPECT_EQ(actions.compositedRenderingMode, CompositedRenderingMode::FilterOnly);
 
   actions = MenuBarActions{};
-  ApplyMenuBarCommand(true, MenuBarCommand::SetCompositedRenderingOn, state, &actions);
+  ApplyMenuBarCommand(true, MenuBarCommand::SetCompositedRenderingAll, state, &actions);
   EXPECT_TRUE(actions.setCompositedRenderingMode);
-  EXPECT_EQ(actions.compositedRenderingMode, CompositedRenderingMode::On);
+  EXPECT_EQ(actions.compositedRenderingMode, CompositedRenderingMode::All);
 }
 
 TEST(MenuBarPresenterActionsTest, ApplyMenuBarCommandRoutesSelectCommandsBySourceFocus) {

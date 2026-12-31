@@ -1581,7 +1581,7 @@ TEST_P(RenderWorkerModeTest, FreshOffModeFullCanvasFramesHaveDistinctTextureIden
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
-  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Direct);
   RenderRequest request(renderer, document);
   request.version = 7;
   request.documentGeneration = 1;

@@ -406,8 +406,8 @@ INSTANTIATE_TEST_SUITE_P(
                                  InSvg("&n;<!DOCTYPE x>" + std::string(kElement) + "<b/>")},
         DoctypeInContentCase{"WithEntities", InSvg("<!DOCTYPE x [<!ENTITY e \"]>\">]>&e;" +
                                                    std::string(kElement) + "<b/>")},
-        // The parser reads entities only in the first declaration, so the second one ends at the
-        // first bracket in the value.
+        // The parser reads entities only in the first declaration, but the bracket in the value
+        // does not end the second one either.
         DoctypeInContentCase{"SecondWithABracketInAValue",
                              "<!DOCTYPE svg>" + InSvg("<!DOCTYPE x [<!ENTITY e \"]>\">]>" +
                                                       std::string(kElement) + "<b/>")},
