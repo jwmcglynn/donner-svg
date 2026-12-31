@@ -100,6 +100,10 @@ struct PsdDocument {
   bool hasMergedAlpha = false;
   std::vector<PsdPathResource> pathResources;
   std::vector<PsdLayer> layers;
+  /// Whether \ref layers come from the global `Lr16` block of a 16-bit file.
+  bool hasDeepLayers = false;
+  /// Why the layers of a 16-bit file could not be read.
+  std::optional<PsdImportError> deepLayerError;
   std::optional<PsdRasterImage> mergedImage;
   std::vector<PsdImportWarning> warnings;
 };
@@ -115,14 +119,24 @@ struct PsdDocument {
 void AddWarning(std::vector<PsdImportWarning>* warnings, const PsdImportLimits& limits,
                 std::string code, std::string message);
 
+/// How to read the layers of a 16-bit file, which are in the global `Lr16` block.
+enum class DeepLayerMode : uint8_t {
+  /// Read the layers. If that fails, read the flat picture and add a warning. Without a flat
+  /// picture, return the error.
+  Read,
+  Skip,  ///< Read only the flat picture.
+};
+
 /**
  * Parse an untrusted `.psd` byte buffer into a \ref PsdDocument.
  *
  * @param bytes Complete `.psd` file bytes.
  * @param options Parsing options and resource limits.
+ * @param deepLayerMode How to read the layers of a 16-bit file.
  * @return Parsed document on success, or a structured error on failure.
  */
 [[nodiscard]] Expected<PsdDocument, PsdImportError> ParsePsdDocument(
-    std::span<const uint8_t> bytes, const PsdImportOptions& options);
+    std::span<const uint8_t> bytes, const PsdImportOptions& options,
+    DeepLayerMode deepLayerMode = DeepLayerMode::Read);
 
 }  // namespace donner::editor::psd_import

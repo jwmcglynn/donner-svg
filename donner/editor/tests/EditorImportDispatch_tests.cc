@@ -160,6 +160,15 @@ TEST(EditorImportDispatchTest, DefaultDispatchRejectsLegacyPsAndEncryptedAiWitho
   EXPECT_THAT(encResult.error().message, HasSubstr("Encrypted"));
 }
 
+TEST(EditorImportDispatchTest, LargeDocumentPsbFilesGetAClearError) {
+  std::vector<uint8_t> psb = MakeMinimalRgbPsd2x2();
+  psb[5] = 2;
+  const auto result = DefaultEditorImportDispatch().importBytes(psb, "art.psb");
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().format, EditorImportFormat::Psd);
+  EXPECT_THAT(result.error().message, testing::HasSubstr("PSB"));
+}
+
 TEST(EditorImportDispatchTest, DefaultDispatchImportsPsdWithoutAdoptingSaveTarget) {
   const std::vector<uint8_t> psd = MakeMinimalRgbPsd2x2();
   const auto result = DefaultEditorImportDispatch().importBytes(psd, "canvas.psd");

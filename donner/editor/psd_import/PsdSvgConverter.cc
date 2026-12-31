@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -420,7 +421,9 @@ private:
 
   PsdImportError outputTooLargeError() const {
     return PsdImportError{PsdImportErrorCode::OutputTooLarge, 0,
-                          "Generated SVG exceeds maximum output size"};
+                          "The SVG of this file would be larger than the limit of " +
+                              std::to_string(options_.limits.maxOutputSvgBytes / 1024) +
+                              " KiB. Merge layers and try again"};
   }
 
   bool appendTo(std::string* target, std::string_view chunk) {
@@ -1975,7 +1978,7 @@ private:
 
 bool IsPsdData(std::span<const uint8_t> bytes) {
   return bytes.size() >= 6 && bytes[0] == '8' && bytes[1] == 'B' && bytes[2] == 'P' &&
-         bytes[3] == 'S' && bytes[4] == 0 && bytes[5] == 1;
+         bytes[3] == 'S' && bytes[4] == 0 && (bytes[5] == 1 || bytes[5] == 2);
 }
 
 Expected<PsdImportResult, PsdImportError> ConvertPsdDocumentToSvg(const PsdDocument& doc,
@@ -1984,13 +1987,39 @@ Expected<PsdImportResult, PsdImportError> ConvertPsdDocumentToSvg(const PsdDocum
   return builder.build();
 }
 
+namespace {
+
+/// Imports the flat picture of a 16-bit file whose layers make too large an SVG. Fails if the file
+/// has none, or if it is too large to embed.
+std::optional<PsdImportResult> ImportFlatPicture(std::span<const uint8_t> bytes,
+                                                 const PsdImportOptions& options) {
+  auto doc = ParsePsdDocument(bytes, options, DeepLayerMode::Skip);
+  if (!doc || !doc->mergedImage) {
+    return std::nullopt;
+  }
+  AddWarning(&doc->warnings, options.limits, "oversized_16_bit_layers",
+             "Imported one flat picture, because the SVG of the 16-bit layers would be too large");
+  auto result = ConvertPsdDocumentToSvg(*doc, options);
+  return result ? std::optional(std::move(*result)) : std::nullopt;
+}
+
+}  // namespace
+
 Expected<PsdImportResult, PsdImportError> ImportPsdToSvg(std::span<const uint8_t> bytes,
                                                          const PsdImportOptions& options) {
   auto doc = ParsePsdDocument(bytes, options);
   if (!doc) {
     return Unexpected(std::move(doc).error());
   }
-  return ConvertPsdDocumentToSvg(*doc, options);
+  auto result = ConvertPsdDocumentToSvg(*doc, options);
+  if (result || result.error().code != PsdImportErrorCode::OutputTooLarge || !doc->hasDeepLayers) {
+    return result;
+  }
+  *doc = PsdDocument{};
+  if (auto flat = ImportFlatPicture(bytes, options)) {
+    return std::move(*flat);
+  }
+  return result;
 }
 
 }  // namespace donner::editor::psd_import

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <utility>
 
@@ -392,7 +393,7 @@ void DispatchUnsupportedInfoBlock(FourCC key, const PsdImportLimits& limits, Psd
                                   std::vector<PsdImportWarning>* warnings) {
   if (key == "Lr16" || key == "Lr32") {
     AddWarning(warnings, limits, "unsupported_lr16_block",
-               "16/32-bit layer container block skipped");
+               "Skipped a 16/32-bit layer block that does not hold the layers of this file");
   } else if (key == "PtFl") {
     layer->hasPatternFill = true;
     AddWarning(warnings, limits, "unsupported_pattern_fill",
@@ -493,10 +494,14 @@ Expected<void, PsdImportError> DispatchAdditionalInfoBlock(
   return DispatchShapeInfoBlock(key, payload, blockOffset, limits, dpiX, budget, layer, warnings);
 }
 
-Expected<void, PsdImportError> ParseOneAdditionalInfoBlock(
-    ByteReader* reader, const PsdImportLimits& limits, size_t alignment, double dpiX,
-    PsdDescriptorBudget* descriptorBudget, PsdLayer* layer,
-    std::vector<PsdImportWarning>* warnings) {
+/// One `8BIM` tagged block of the layer and mask section.
+struct TaggedBlock {
+  FourCC key;                        ///< Block type.
+  size_t offset = 0;                 ///< Absolute offset of \ref payload.
+  std::span<const uint8_t> payload;  ///< Contents without padding.
+};
+
+Expected<TaggedBlock, PsdImportError> ReadTaggedBlock(ByteReader* reader, size_t alignment) {
   const auto sig = reader->readFourCC();
   const auto key = reader->readFourCC();
   const auto lengthOpt = reader->readU32BE();
@@ -519,14 +524,13 @@ Expected<void, PsdImportError> ParseOneAdditionalInfoBlock(
     return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection, blockOffset,
                                  "Truncated additional layer info payload"));
   }
-  return DispatchAdditionalInfoBlock(*key, *payloadOpt, blockOffset, limits, dpiX, descriptorBudget,
-                                     layer, warnings);
+  return TaggedBlock{*key, blockOffset, *payloadOpt};
 }
 
-Expected<void, PsdImportError> ParseAdditionalLayerInfo(
-    ByteReader* reader, const PsdImportLimits& limits, size_t maxBlocks, size_t alignment,
-    double dpiX, PsdDescriptorBudget* descriptorBudget, PsdLayer* layer,
-    std::vector<PsdImportWarning>* warnings) {
+/// Reads every tagged block left in \p reader and passes it to \p handler.
+template <typename Handler>
+Expected<void, PsdImportError> ForEachTaggedBlock(ByteReader* reader, size_t maxBlocks,
+                                                  size_t alignment, const Handler& handler) {
   size_t blockCount = 0;
   while (reader->remaining() >= 12) {
     if (blockCount >= maxBlocks) {
@@ -534,9 +538,11 @@ Expected<void, PsdImportError> ParseAdditionalLayerInfo(
                                    "Additional layer info block count exceeds limit"));
     }
     ++blockCount;
-    if (auto status = ParseOneAdditionalInfoBlock(reader, limits, alignment, dpiX, descriptorBudget,
-                                                  layer, warnings);
-        !status) {
+    const auto block = ReadTaggedBlock(reader, alignment);
+    if (!block) {
+      return Unexpected(block.error());
+    }
+    if (auto status = handler(*block); !status) {
       return status;
     }
   }
@@ -598,8 +604,11 @@ Expected<void, PsdImportError> ParseLayerExtraData(ByteReader* extra, const PsdI
                                  "Truncated layer Pascal name"));
   }
   record->layer.name = SanitizeForXml(*pascalName);
-  return ParseAdditionalLayerInfo(extra, limits, limits.maxAdditionalLayerInfoBlocks,
-                                  /*alignment=*/2, dpiX, budget, &record->layer, warnings);
+  return ForEachTaggedBlock(
+      extra, limits.maxAdditionalLayerInfoBlocks, /*alignment=*/2, [&](const TaggedBlock& block) {
+        return DispatchAdditionalInfoBlock(block.key, block.payload, block.offset, limits, dpiX,
+                                           budget, &record->layer, warnings);
+      });
 }
 
 Expected<void, PsdImportError> ReadLayerBoundsAndChannels(ByteReader* reader,
@@ -1213,6 +1222,15 @@ Expected<void, PsdImportError> SkipBoundedSection(ByteReader* reader, size_t max
   return {};
 }
 
+/// Returns the RGBA bytes that \p layer keeps in memory.
+size_t LayerPixelBytes(const PsdLayer& layer) {
+  size_t bytes = layer.rasterImage ? layer.rasterImage->rgba.size() : 0;
+  if (layer.userMask) {
+    bytes += layer.userMask->image.rgba.size();
+  }
+  return bytes;
+}
+
 Expected<void, PsdImportError> ReadLayerRecordsAndChannels(ByteReader* li, size_t layerCount,
                                                            const PsdImportOptions& options,
                                                            PsdDescriptorBudget* descriptorBudget,
@@ -1228,59 +1246,135 @@ Expected<void, PsdImportError> ReadLayerRecordsAndChannels(ByteReader* li, size_
     }
     rawLayers.push_back(std::move(*rec));
   }
+  size_t layerPixelBytes = 0;
   for (auto& raw : rawLayers) {
     if (auto dec =
             DecodeLayerChannels(li, *doc, options, totalDecompressedBytes, &raw, &doc->warnings);
         !dec) {
       return dec;
     }
+    layerPixelBytes += LayerPixelBytes(raw.layer);
+    if (layerPixelBytes > options.limits.maxTotalLayerPixelBytes) {
+      return Unexpected(LayerError(PsdImportErrorCode::LimitExceeded, li->absoluteOffset(),
+                                   "Layer pixels need more memory than the import may use"));
+    }
     doc->layers.push_back(std::move(raw.layer));
   }
   return {};
 }
 
-Expected<void, PsdImportError> ParseLayerInfoSection(ByteReader* lmi,
-                                                     const PsdImportOptions& options,
-                                                     PsdDescriptorBudget* descriptorBudget,
-                                                     size_t* totalDecompressedBytes,
-                                                     PsdDocument* doc) {
+/// Takes the length-prefixed layer info section from \p lmi. The result is empty without layers.
+Expected<ByteReader, PsdImportError> ReadLayerInfoSection(ByteReader* lmi) {
   const auto layerInfoLen = lmi->readU32BE();
   if (!layerInfoLen) {
     return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection, lmi->absoluteOffset(),
                                  "Truncated layer info length"));
   }
-  if (*layerInfoLen == 0) {
-    return {};
-  }
-  auto liReaderOpt = lmi->readSlice(*layerInfoLen);
-  if (!liReaderOpt) {
+  auto section = lmi->readSlice(*layerInfoLen);
+  if (!section) {
     return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection, lmi->absoluteOffset(),
                                  "Layer info extends past layer and mask section"));
   }
   if ((*layerInfoLen & 1U) != 0 && lmi->remaining() > 0) {
     (void)lmi->skip(1);
   }
-  const auto signedLayerCount = liReaderOpt->readI16BE();
+  return *section;
+}
+
+/// Parses the layer count, records and channel data. Does nothing if \p layerInfo is empty.
+Expected<void, PsdImportError> ParseLayerInfo(ByteReader* layerInfo,
+                                              const PsdImportOptions& options,
+                                              PsdDescriptorBudget* descriptorBudget,
+                                              size_t* totalDecompressedBytes, PsdDocument* doc) {
+  if (layerInfo->remaining() == 0) {
+    return {};
+  }
+  const auto signedLayerCount = layerInfo->readI16BE();
   if (!signedLayerCount) {
     return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection,
-                                 liReaderOpt->absoluteOffset(), "Truncated layer count"));
+                                 layerInfo->absoluteOffset(), "Truncated layer count"));
   }
   doc->hasMergedAlpha = (*signedLayerCount < 0);
   const int32_t absCount =
       *signedLayerCount < 0 ? -static_cast<int32_t>(*signedLayerCount) : *signedLayerCount;
   if (static_cast<size_t>(absCount) > options.limits.maxLayers) {
-    return Unexpected(LayerError(PsdImportErrorCode::LimitExceeded, liReaderOpt->absoluteOffset(),
+    return Unexpected(LayerError(PsdImportErrorCode::LimitExceeded, layerInfo->absoluteOffset(),
                                  "Layer count exceeds configured limit"));
   }
-  return ReadLayerRecordsAndChannels(&*liReaderOpt, static_cast<size_t>(absCount), options,
+  return ReadLayerRecordsAndChannels(layerInfo, static_cast<size_t>(absCount), options,
                                      descriptorBudget, totalDecompressedBytes, doc);
 }
 
-Expected<void, PsdImportError> ParseLayerAndMaskSection(ByteReader* reader,
-                                                        const PsdImportOptions& options,
-                                                        PsdDescriptorBudget* descriptorBudget,
-                                                        size_t* totalDecompressedBytes,
-                                                        PsdDocument* doc) {
+/// Returns whether \p layerInfo starts with a layer count other than zero.
+bool HasLayerCount(std::span<const uint8_t> layerInfo) {
+  return layerInfo.size() >= 2 && (layerInfo[0] != 0 || layerInfo[1] != 0);
+}
+
+/// Reads the blocks after the global mask. Returns the one that holds the layers of a 16-bit file.
+Expected<std::optional<ByteReader>, PsdImportError> ReadGlobalBlocks(
+    ByteReader* lmi, const PsdImportOptions& options, PsdDescriptorBudget* descriptorBudget,
+    PsdDocument* doc) {
+  std::optional<ByteReader> deepLayers;
+  PsdLayer globalSink;
+  auto status =
+      ForEachTaggedBlock(lmi, options.limits.maxGlobalAdditionalInfoBlocks, /*alignment=*/4,
+                         [&](const TaggedBlock& block) -> Expected<void, PsdImportError> {
+                           // SPEC: Adobe Photoshop File Format, "Layer and mask information
+                           // section": the contents of `Lr16` start at the "Layer info" structure,
+                           // after its length field.
+                           if (block.key == "Lr16" && doc->bitDepth == 16) {
+                             if (!deepLayers && HasLayerCount(block.payload)) {
+                               deepLayers = ByteReader(block.payload, block.offset);
+                             }
+                             return {};
+                           }
+                           return DispatchAdditionalInfoBlock(
+                               block.key, block.payload, block.offset, options.limits,
+                               doc->resolutionDpiX, descriptorBudget, &globalSink, &doc->warnings);
+                         });
+  if (!status) {
+    return Unexpected(std::move(status).error());
+  }
+  return deepLayers;
+}
+
+/// Parses the layers of a 16-bit file. On an error, leaves \p doc without layers, so that the
+/// import uses the flat picture.
+void ParseDeepLayers(ByteReader* deepLayers, const PsdImportOptions& options,
+                     PsdDescriptorBudget* descriptorBudget, size_t* totalDecompressedBytes,
+                     PsdDocument* doc) {
+  const auto warningCount = static_cast<std::ptrdiff_t>(doc->warnings.size());
+  const auto status =
+      ParseLayerInfo(deepLayers, options, descriptorBudget, totalDecompressedBytes, doc);
+  if (status) {
+    doc->hasDeepLayers = true;
+    return;
+  }
+  doc->layers.clear();
+  doc->warnings.erase(doc->warnings.begin() + warningCount, doc->warnings.end());
+  *totalDecompressedBytes = 0;
+  AddWarning(&doc->warnings, options.limits, "unreadable_16_bit_layers",
+             "Imported one flat picture, because the 16-bit layers could not be read: " +
+                 status.error().message);
+  doc->deepLayerError = status.error();
+}
+
+/// Skips the global layer mask, if \p lmi still holds one.
+Expected<void, PsdImportError> SkipGlobalMask(ByteReader* lmi) {
+  if (lmi->remaining() < 4) {
+    return {};
+  }
+  const auto length = lmi->readU32BE();
+  if (length && *length > 0 && !lmi->skip(*length)) {
+    return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection, lmi->absoluteOffset(),
+                                 "Global layer mask extends past section bounds"));
+  }
+  return {};
+}
+
+Expected<void, PsdImportError> ParseLayerAndMaskSection(
+    ByteReader* reader, const PsdImportOptions& options, PsdDescriptorBudget* descriptorBudget,
+    size_t* totalDecompressedBytes, DeepLayerMode deepLayerMode, PsdDocument* doc) {
   const auto layerMaskLen = reader->readU32BE();
   if (!layerMaskLen) {
     return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection,
@@ -1300,26 +1394,24 @@ Expected<void, PsdImportError> ParseLayerAndMaskSection(ByteReader* reader,
                                  reader->absoluteOffset(),
                                  "Layer and mask section extends past end of file"));
   }
-  if (auto info =
-          ParseLayerInfoSection(&*lmiOpt, options, descriptorBudget, totalDecompressedBytes, doc);
-      !info) {
-    return info;
+  auto layerInfo = ReadLayerInfoSection(&*lmiOpt);
+  if (!layerInfo) {
+    return Unexpected(std::move(layerInfo).error());
   }
-  if (lmiOpt->remaining() >= 4) {
-    const auto globalMaskLen = lmiOpt->readU32BE();
-    if (globalMaskLen && *globalMaskLen > 0 && !lmiOpt->skip(*globalMaskLen)) {
-      return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection,
-                                   lmiOpt->absoluteOffset(),
-                                   "Global layer mask extends past section bounds"));
+  if (auto status = SkipGlobalMask(&*lmiOpt); !status) {
+    return status;
+  }
+  auto deepLayers = ReadGlobalBlocks(&*lmiOpt, options, descriptorBudget, doc);
+  if (!deepLayers.has_value()) {
+    return Unexpected(std::move(deepLayers).error());
+  }
+  if (*deepLayers) {
+    if (deepLayerMode == DeepLayerMode::Read) {
+      ParseDeepLayers(&**deepLayers, options, descriptorBudget, totalDecompressedBytes, doc);
     }
+    return {};
   }
-  if (lmiOpt->remaining() >= 12) {
-    PsdLayer globalSink;
-    return ParseAdditionalLayerInfo(
-        &*lmiOpt, options.limits, options.limits.maxGlobalAdditionalInfoBlocks, /*alignment=*/4,
-        doc->resolutionDpiX, descriptorBudget, &globalSink, &doc->warnings);
-  }
-  return {};
+  return ParseLayerInfo(&*layerInfo, options, descriptorBudget, totalDecompressedBytes, doc);
 }
 
 Expected<void, PsdImportError> ValidateTopLevelInput(std::span<const uint8_t> bytes,
@@ -1359,6 +1451,13 @@ Expected<void, PsdImportError> ParseImageResourcesSection(ByteReader* reader,
 
 }  // namespace
 
+PsdImportLimits BrowserPsdImportLimits() {
+  PsdImportLimits limits;
+  limits.maxOutputSvgBytes = 8ULL * 1024 * 1024;
+  limits.maxTotalLayerPixelBytes = 64ULL * 1024 * 1024;
+  return limits;
+}
+
 void AddWarning(std::vector<PsdImportWarning>* warnings, const PsdImportLimits& limits,
                 std::string code, std::string message) {
   if (warnings->size() < limits.maxWarnings) {
@@ -1367,7 +1466,8 @@ void AddWarning(std::vector<PsdImportWarning>* warnings, const PsdImportLimits& 
 }
 
 Expected<PsdDocument, PsdImportError> ParsePsdDocument(std::span<const uint8_t> bytes,
-                                                       const PsdImportOptions& options) {
+                                                       const PsdImportOptions& options,
+                                                       DeepLayerMode deepLayerMode) {
   if (auto valid = ValidateTopLevelInput(bytes, options.limits); !valid) {
     return Unexpected(std::move(valid).error());
   }
@@ -1388,7 +1488,7 @@ Expected<PsdDocument, PsdImportError> ParsePsdDocument(std::span<const uint8_t> 
   PsdDescriptorBudget descriptorBudget;
   size_t totalDecompressedBytes = 0;
   if (auto lmiStatus = ParseLayerAndMaskSection(&reader, options, &descriptorBudget,
-                                                &totalDecompressedBytes, &*doc);
+                                                &totalDecompressedBytes, deepLayerMode, &*doc);
       !lmiStatus) {
     return Unexpected(std::move(lmiStatus).error());
   }
@@ -1400,6 +1500,9 @@ Expected<PsdDocument, PsdImportError> ParsePsdDocument(std::span<const uint8_t> 
     if (auto mergedRes = ParseMergedImageData(&reader, options, &totalDecompressedBytes, &*doc);
         !mergedRes) {
       return Unexpected(std::move(mergedRes).error());
+    }
+    if (doc->deepLayerError && !doc->mergedImage) {
+      return Unexpected(*doc->deepLayerError);
     }
   }
   return doc;
