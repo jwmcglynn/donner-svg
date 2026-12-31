@@ -1705,6 +1705,20 @@ public:
     return ShapeSystem().getShapeBounds(entity, &circleClipBudget_).value_or(Box2d());
   }
 
+  /// Adds an empty clip for a `<use>` or a text if a limit refused to measure the box for its clip,
+  /// and marks the clip as refused. Returns false if no limit did.
+  bool appendRefusedNestedClip(ClipPathCollection& collection) {
+    if (!circleClipBudget_.rejected) {
+      return false;
+    }
+    // INVARIANT: Keep the child, or a clip path that lost its only child has no list to hold the
+    // mark.
+    appendClipShapeEntry(emptyClipGeometry_, Transform2d(), ClipRule::NonZero, true,
+                         collection.layer + 1, collection);
+    collection.geometryRefused = true;
+    return collection.valid;
+  }
+
   std::optional<NestedReferenceMapping> resolveTargetNestedMapping(
       EntityHandle entity, const ResolvedClipPath& resolved,
       const ComputedPathComponent* clipPathData, const Transform2d& referenceFromEntity,
@@ -1771,8 +1785,7 @@ public:
     const auto mapping = resolveTargetNestedMapping(
         entity, resolved, clipPathData, referenceFromEntity, collection.rootClipFromReference);
     if (!mapping) {
-      collection.geometryRefused |= circleClipBudget_.rejected;
-      return false;
+      return !clipPathData && appendRefusedNestedClip(collection);
     }
     return collectNestedClipReference(resolved.reference.handle, *mapping, collection);
   }
