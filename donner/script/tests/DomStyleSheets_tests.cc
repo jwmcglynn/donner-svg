@@ -211,6 +211,13 @@ INSTANTIATE_TEST_SUITE_P(
                        "((rule) => { rule.selectorText = 'a, b'; rule.selectorText = '1';"
                        " rule.selectorText = 'c { } d'; return rule.cssText; })(sheet.cssRules[1])",
                        "a, b { fill: red; stroke: blue; }"},
+        ExpressionCase{"ClipAndWhiteSpaceCollapse",
+                       "((rule) => { rule.style = 'clip: RECT(0 1PX auto 2px)';"
+                       " rule.style.whiteSpaceCollapse = 'Preserve-Breaks';"
+                       " return [rule.style.clip, rule.style.whiteSpaceCollapse, rule.cssText]"
+                       "     .join('|'); })(sheet.cssRules[1])",
+                       "rect(0px, 1px, auto, 2px)|preserve-breaks|rect { clip: rect(0px, 1px, auto,"
+                       " 2px); white-space-collapse: preserve-breaks; }"},
         ExpressionCase{"StyleText",
                        "((rule) => { rule.style = 'fill: green; width: 5'; return rule.cssText; })"
                        "(sheet.cssRules[1])",
