@@ -24335,7 +24335,7 @@ std::string DataWithLinesWithoutLength(std::string_view shape, int lines) {
 
 /// A drawing in which each \p element shows another file with a green box, in rows of 8. It uses as
 /// many files as a document can load, so that they fill the 64 by 64 pixels. The box of the last
-/// file is \p lastBox.
+/// file is \p lastBox. The blue path "added" on top draws nothing until a test sets its `d`.
 SVGDocument DocumentWithTheMostFiles(std::string_view element, const std::string& lastBox) {
   const std::size_t limit = components::SubDocumentCache::Limits().maximumDocuments;
   EXPECT_THAT(limit, testing::Eq(64u)) << "The files must fill the image, with 8 in each row.";
@@ -24352,7 +24352,7 @@ SVGDocument DocumentWithTheMostFiles(std::string_view element, const std::string
   }
   return ParseSvgWithFiles(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
-          "</svg>",
+          R"svg(<path id="added" fill="blue"/></svg>)svg",
       files);
 }
 
@@ -24398,63 +24398,98 @@ TEST_F(RendererRegressionTests, CachesOfTheMostFilesLeaveRoomForALargePathInTheL
   }
 }
 
-/// A WebP file of 4000 by 4000 blue pixels.
-std::string LargeBlueWebp() {
+/// Draws \p document, which is green. Then gives the path "added" the data of a blue box at the
+/// right with \p lines more lines, and draws again with the same renderer. Expects that the box is
+/// there, and that the document refuses nothing. After the first frame, Geode must keep \p
+/// keptBytes or more.
+void ExpectPathIsAddedBetweenFrames(SVGDocument& document, int lines, std::size_t keptBytes) {
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  renderer->draw(document);
+  editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), ImageOfTheLeft(64),
+                                       "before_the_added_path",
+                                       editor::tests::PixelmatchIdentityParams());
+  if (ActiveRendererBackend() == RendererBackend::Geode) {
+    EXPECT_THAT(renderer->resourceStats().geometryRetainedBytes, testing::Ge(keptBytes))
+        << "Premise: the caches are nearly full";
+  }
+
+  const auto edit = document.querySelector("#added")->setAttribute(
+      "d", DataWithLinesWithoutLength("M32 0H64V64H32z", lines));
+  EXPECT_THAT(edit.has_value(), testing::IsTrue()) << "the document refused the edit";
+  renderer->draw(document);
+  ExpectImageOf(renderer->takeSnapshot(), R"svg(<rect width="32" height="64" fill="#008000"/>
+                                                <rect x="32" width="32" height="64" fill="blue"/>)svg",
+                "with_the_added_path");
+  EXPECT_THAT(document.registry()
+                  .ctx()
+                  .get<components::DocumentResourceFamilyContext>()
+                  .budget->securityStats()
+                  .rejectedReservations,
+              testing::Eq(0u));
+}
+
+/// A long path that is added after the caches of many files are full is accepted and drawn, with
+/// the default limits.
+TEST_F(RendererRegressionTests, CachesOfTheMostFilesLeaveRoomForAPathThatIsAddedLater) {
+  SVGDocument document = DocumentWithTheMostFiles("image", std::string(kBoxOfAFile));
+  // The path needs at least 1.2 MiB, and the caches leave less than 1 MiB of 64.
+  ExpectPathIsAddedBetweenFrames(document, 45'000, /*keptBytes=*/63 * 1024 * 1024);
+}
+
+/// A WebP file of 1000 by 1000 green pixels.
+std::string LargeGreenWebp() {
   constexpr std::array<std::uint8_t, 34> kFile = {
       'R',  'I',  'F',  'F',  26,   0,    0,    0,    'W',  'E',  'B',  'P',
-      'V',  'P',  '8',  'L',  13,   0,    0,    0,    0x2f, 0x9f, 0xcf, 0xe7,
-      0x13, 0x28, 0x40, 0x01, 0xfa, 0xdf, 0xff, 0x02, 0,    0};
+      'V',  'P',  '8',  'L',  13,   0,    0,    0,    0x2f, 0xe7, 0xc3, 0xf9,
+      0x10, 0x28, 0x60, 0x01, 0x0a, 0xd0, 0xff, 0x02, 0x00, 0x00};
   std::string file(kFile.begin(), kFile.end());
   // The loader refuses a file that decodes to more than 4096 times its size.
-  file.resize(16384);
+  file.resize(1024);
   return file;
 }
 
-/// A long path that is added to a drawing with a large photo is accepted and drawn. What a renderer
-/// keeps of the photo for later frames must not take the bytes that the edit needs.
+/// Adds a path with \p lines lines to a drawing with a large photo. The document has 1/16 of the
+/// default limits. A photo of 1000 by 1000 pixels fills the same part of them as one of 4000 by
+/// 4000 pixels fills of the default limits, but the test takes less time.
+///
+/// The photo has 4,000,000 bytes, and a texture of it as many. Of the 8,388,608 bytes for the
+/// document, 388,608 are then free. The attributes of the path need 64 for each character, and the
+/// path itself 28 or more for each line.
+void ExpectPathIsAddedToALargePhoto(int lines) {
+  const components::DocumentResourceFamilyBudget::Limits defaults;
+  const components::DocumentResourceFamilyBudget::Limits limits{
+      .parsedPayloadBytes = defaults.parsedPayloadBytes / 16,
+      .geometryBytes = defaults.geometryBytes / 16,
+      .computedFilterBytes = defaults.computedFilterBytes / 16,
+      .computedStyleBytes = defaults.computedStyleBytes / 16,
+      .maximumTotalRetainedBytes = defaults.maximumTotalRetainedBytes / 16,
+      .decodedImageBytes = defaults.decodedImageBytes / 16,
+  };
+  ASSERT_THAT(limits.maximumTotalRetainedBytes, testing::Eq(8'388'608u));
+  SVGDocument document = ParseSvgWithFiles(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <image href="photo.webp" x="-8" y="-8" width="80" height="80"/>
+              <path id="added" fill="blue"/></svg>)svg",
+      {{"photo.webp", LargeGreenWebp()}}, limits);
+  ExpectPathIsAddedBetweenFrames(document, lines, /*keptBytes=*/4'000'000);
+}
+
+/// The texture that a renderer keeps of a large photo must not take the bytes of a path that is
+/// added later. Here the attributes of the path would fit next to the texture, but not the path.
 TEST_F(RendererRegressionTests, LargePhotoLeavesRoomForAPathThatIsAddedLater) {
   if (!ImageLoader::IsWebpBuiltIn()) {
     GTEST_SKIP() << "The photo is a WebP file";
   }
-  const RendererBitmap photo = ImageOf(R"svg(<rect width="64" height="64" fill="blue"/>)svg");
-  const RendererBitmap photoAndPath = ImageOf(R"svg(<rect width="64" height="64" fill="blue"/>
-                    <rect x="32" width="32" height="64" fill="#008000"/>)svg");
+  ExpectPathIsAddedToALargePhoto(2'600);
+}
 
-  // The photo has 64,000,000 bytes, and a texture of it as many. Of the 134,217,728 bytes for the
-  // document, 6.2 million are then free. The attributes of the path need 64 for each character, and
-  // the path itself 28 or more for each line.
-  struct Case {
-    std::string_view label;
-    int lines;
-  };
-  for (const Case& testCase : {Case{"room for the attributes, but not for the path", 42'000},
-                               Case{"no room for the attributes", 60'000}}) {
-    SCOPED_TRACE(testCase.label);
-    SVGDocument document = ParseSvgWithFiles(
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
-                <image href="photo.webp" x="-8" y="-8" width="80" height="80"/>
-                <path id="p" fill="#008000"/></svg>)svg",
-        {{"photo.webp", LargeBlueWebp()}});
-    const std::unique_ptr<RendererInterface> renderer =
-        CreateRendererInstance(ActiveRendererBackend());
-    renderer->draw(document);
-    editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), photo, "large_photo",
-                                         editor::tests::PixelmatchIdentityParams());
-
-    const auto edit = document.querySelector("#p")->setAttribute(
-        "d", DataWithLinesWithoutLength("M32 0H64V64H32z", testCase.lines));
-    EXPECT_THAT(edit.has_value(), testing::IsTrue()) << "the document refused the edit";
-    renderer->draw(document);
-    editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), photoAndPath,
-                                         "large_photo_and_added_path",
-                                         editor::tests::PixelmatchIdentityParams());
-    EXPECT_THAT(document.registry()
-                    .ctx()
-                    .get<components::DocumentResourceFamilyContext>()
-                    .budget->securityStats()
-                    .rejectedReservations,
-                testing::Eq(0u));
+/// As above, with a path whose attributes alone would not fit next to the texture.
+TEST_F(RendererRegressionTests, LargePhotoLeavesRoomForTheAttributesOfAPathThatIsAddedLater) {
+  if (!ImageLoader::IsWebpBuiltIn()) {
+    GTEST_SKIP() << "The photo is a WebP file";
   }
+  ExpectPathIsAddedToALargePhoto(4'000);
 }
 
 /// A change of the document builds its instances again. The mask must still not show what the path
