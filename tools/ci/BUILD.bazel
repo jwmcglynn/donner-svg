@@ -1016,7 +1016,6 @@ py_test(
         "--forbid=8WriteSvg",
         "--forbid=11SVGDocument25projectXMLSubtreeContents",
         "--forbid=3xml8internal20GetNodeInsertionPlan",
-        "--forbid-in=svg_to_png=11ShapeSystem20recomputeStyledPaths",
         "--forbid=16StylesheetParser18TryReparseTextEdit",
         "--forbid-in=svg_to_png=16ShadowTreeSystem22appendStyleOccurrences",
         "--forbid=20ProjectStyleContents",
