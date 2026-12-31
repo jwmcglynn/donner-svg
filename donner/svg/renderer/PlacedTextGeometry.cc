@@ -1667,6 +1667,8 @@ struct GraphemeSpan {
   bool emitted = false;
   double minStart = 0.0;
   double maxEnd = 0.0;
+  double originX = 0.0;
+  double originY = 0.0;
   TextGlyph combinedGlyph;
 };
 
@@ -1751,28 +1753,52 @@ void ApplyVerticalClusterBounds(GraphemeSpan& entry, const TextGlyph& glyph) {
       negative ? (entry.minStart - entry.maxEnd) : (entry.maxEnd - entry.minStart);
 }
 
-void ApplyHorizontalClusterBounds(GraphemeSpan& entry, const TextGlyph& glyph) {
-  UnionNormalizedInterval(glyph.xPosition, glyph.xPosition + glyph.xAdvance, entry.minStart,
-                          entry.maxEnd);
+void ApplyHorizontalClusterBounds(GraphemeSpan& entry, const TextGlyph& glyph, bool onPath) {
+  if (!onPath) {
+    UnionNormalizedInterval(glyph.xPosition, glyph.xPosition + glyph.xAdvance, entry.minStart,
+                            entry.maxEnd);
+    const bool negative = entry.combinedGlyph.xAdvance < 0.0;
+    entry.combinedGlyph.xPosition = negative ? entry.maxEnd : entry.minStart;
+    entry.combinedGlyph.xAdvance =
+        negative ? (entry.minStart - entry.maxEnd) : (entry.maxEnd - entry.minStart);
+    return;
+  }
+  const double rad = entry.combinedGlyph.rotateDegrees * MathConstants<double>::kDegToRad;
+  const double ux = std::cos(rad);
+  const double uy = std::sin(rad);
+  const double projStart =
+      (glyph.xPosition - entry.originX) * ux + (glyph.yPosition - entry.originY) * uy;
+  UnionNormalizedInterval(projStart, projStart + glyph.xAdvance, entry.minStart, entry.maxEnd);
   const bool negative = entry.combinedGlyph.xAdvance < 0.0;
-  entry.combinedGlyph.xPosition = negative ? entry.maxEnd : entry.minStart;
+  const double start = negative ? entry.maxEnd : entry.minStart;
+  entry.combinedGlyph.xPosition = entry.originX + start * ux;
+  entry.combinedGlyph.yPosition = entry.originY + start * uy;
   entry.combinedGlyph.xAdvance =
       negative ? (entry.minStart - entry.maxEnd) : (entry.maxEnd - entry.minStart);
 }
 
+void InitClusterBounds(GraphemeSpan& entry, const TextGlyph& glyph, bool vertical, bool onPath) {
+  entry.hasCombined = true;
+  entry.combinedGlyph = glyph;
+  if (vertical && !onPath) {
+    const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
+    const double start = glyph.yPosition - inlineOffset;
+    entry.minStart = std::min(start, start + glyph.yAdvance);
+    entry.maxEnd = std::max(start, start + glyph.yAdvance);
+  } else if (!vertical && onPath) {
+    entry.originX = glyph.xPosition;
+    entry.originY = glyph.yPosition;
+    entry.minStart = std::min(0.0, glyph.xAdvance);
+    entry.maxEnd = std::max(0.0, glyph.xAdvance);
+  } else if (!vertical) {
+    entry.minStart = std::min(glyph.xPosition, glyph.xPosition + glyph.xAdvance);
+    entry.maxEnd = std::max(glyph.xPosition, glyph.xPosition + glyph.xAdvance);
+  }
+}
+
 void MergeGlyphIntoBounds(GraphemeSpan& entry, const TextGlyph& glyph, bool vertical, bool onPath) {
   if (!entry.hasCombined) {
-    entry.hasCombined = true;
-    entry.combinedGlyph = glyph;
-    if (vertical && !onPath) {
-      const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
-      const double start = glyph.yPosition - inlineOffset;
-      entry.minStart = std::min(start, start + glyph.yAdvance);
-      entry.maxEnd = std::max(start, start + glyph.yAdvance);
-    } else if (!vertical) {
-      entry.minStart = std::min(glyph.xPosition, glyph.xPosition + glyph.xAdvance);
-      entry.maxEnd = std::max(glyph.xPosition, glyph.xPosition + glyph.xAdvance);
-    }
+    InitClusterBounds(entry, glyph, vertical, onPath);
     return;
   }
   if (vertical && !onPath) {
@@ -1780,7 +1806,7 @@ void MergeGlyphIntoBounds(GraphemeSpan& entry, const TextGlyph& glyph, bool vert
   } else if (vertical) {
     entry.combinedGlyph.xAdvance += glyph.xAdvance;
   } else {
-    ApplyHorizontalClusterBounds(entry, glyph);
+    ApplyHorizontalClusterBounds(entry, glyph, onPath);
   }
 }
 

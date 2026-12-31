@@ -1125,6 +1125,65 @@ TEST(TextEmphasis, CustomMarkRespectsFontSynthesisPermission) {
   EXPECT_THAT(backendPtr->obliqueFlags, testing::ElementsAre(false, true));
 }
 
+TEST(TextEmphasis, HorizontalVerticalTextPathAggregatesMultiGlyphCluster) {
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  auto& engine = registry.ctx().get<TextEngine>();
+
+  TextRun run;
+  run.font = fonts.defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.onPath = true;
+  run.glyphs = {
+      {.glyphIndex = 10,
+       .xPosition = 100,
+       .yPosition = 10,
+       .xAdvance = 10,
+       .rotateDegrees = 90,
+       .cluster = 0},
+      {.glyphIndex = 11,
+       .xPosition = 100,
+       .yPosition = 20,
+       .xAdvance = 6,
+       .rotateDegrees = 90,
+       .cluster = 0},
+  };
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::FilledDot, RcString()};
+  emp.color = css::RGBA::RGB(0, 0, 255);
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, emp, "\xE0\xA4\x95\xE0\xA4\xBF", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  const Box2d bounds = marks[0].bounds();
+  EXPECT_THAT((bounds.topLeft.y + bounds.bottomRight.y) * 0.5, testing::DoubleNear(18.0, 0.25));
+
+  run.glyphs = {
+      {.glyphIndex = 10,
+       .xPosition = 100,
+       .yPosition = 20,
+       .xAdvance = 10,
+       .rotateDegrees = 90,
+       .cluster = 0},
+      {.glyphIndex = 11,
+       .xPosition = 100,
+       .yPosition = 10,
+       .xAdvance = 6,
+       .rotateDegrees = 90,
+       .cluster = 0},
+  };
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, emp, "\xE0\xA4\x95\xE0\xA4\xBF", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  const Box2d reversedBounds = marks[0].bounds();
+  EXPECT_THAT((reversedBounds.topLeft.y + reversedBounds.bottomRight.y) * 0.5,
+              testing::DoubleNear(20.0, 0.25));
+}
+
 TEST(TextUnderlineOffsetAndPosition, SidewaysLrUnderMapsToRightSide) {
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene(
