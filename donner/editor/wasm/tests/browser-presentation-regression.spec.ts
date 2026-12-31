@@ -1932,32 +1932,34 @@ test("browser overlay control stays disabled after a normal editor frame", async
 test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edges", async ({ browserName, page }) => {
   armFailureCanvasEvidence(page, test.info());
   const failures = await openEditor(page, "overlay");
-  // Wait for the initial startup render before switching to All so the blank startup document
-  // completes in Auto and the subsequent All-mode render advances tile generation identically to
-  // startup All mode (matching the golden's I 0 g4 label on Basic Shapes).
-  await expectWorkerResultsToReach(
-    page,
-    (completedResults) => completedResults >= 1,
-    {
-      message: "Initial startup render must finish before switching to All composited mode",
-      timeout: scaledMs(5_000),
-    },
-  );
-  const beforeModeResults = await page.evaluate(
-    () => window.__donnerWorkerStats?.completedResults || 0,
-  );
-  const modeApplied = await page.evaluate(
-    () => window.Module?._donner_set_composited_rendering_mode?.(3) ?? 0,
-  );
-  expect(modeApplied).toBe(1);
-  await expectWorkerResultsToReach(
-    page,
-    (completedResults) => completedResults > beforeModeResults,
-    {
-      message: "Switching to All composited mode must render the initial document first",
-      timeout: scaledMs(5_000),
-    },
-  );
+  // Switch to All before opening Basic Shapes so the sample renders match startup All mode
+  // (including tile generation metadata). openEditor() leaves the sample picker active with no
+  // worker render yet, so advance two UI frames after queueing the request so
+  // applyBrowserOverlayStateRequest() runs before the sample click triggers rendering.
+  const initialModeResult = await page.evaluate(() => {
+    const beforeFrames = window.__donnerMainLoopRenderedFrames || 0;
+    const applied = window.Module?._donner_set_composited_rendering_mode?.(3) ?? 0;
+    window.__donnerEditorFrameRequested = true;
+    return { applied, beforeFrames };
+  });
+  expect(initialModeResult.applied).toBe(1);
+  let waitedFrames = initialModeResult.beforeFrames;
+  for (let step = 0; step < 2; ++step) {
+    await expect
+      .poll(() => page.evaluate(() => window.__donnerMainLoopRenderedFrames || 0), {
+        message:
+          "Editor must run a UI frame to apply All composited mode before opening Basic Shapes",
+        timeout: scaledMs(5_000),
+      })
+      .toBeGreaterThan(waitedFrames);
+    if (step === 0) {
+      waitedFrames = await page.evaluate(() => {
+        const current = window.__donnerMainLoopRenderedFrames || 0;
+        window.__donnerEditorFrameRequested = true;
+        return current;
+      });
+    }
+  }
   const captureSentinelExpected = browserName === "firefox";
   if (captureSentinelExpected) await installCaptureSentinel(page);
   const {
