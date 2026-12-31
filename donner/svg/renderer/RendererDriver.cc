@@ -2839,6 +2839,46 @@ Transform2d FoldOuterClipShapeTransform(
   return path.parentFromEntity * userFromEntryBase;
 }
 
+/// True when any instance inside \p instance's subtree is a `<use>` whose copy was refused.
+bool SubtreeHasRefusedUse(Registry& registry,
+                          const components::RenderingInstanceComponent& instance) {
+  if (!instance.subtreeInfo.has_value()) {
+    return false;
+  }
+  const auto shadowView = registry.view<const components::ComputedShadowTreeComponent>();
+  if (shadowView.empty()) {
+    return false;
+  }
+  const int firstOrder = instance.drawOrder;
+  const int lastOrder = renderer_detail::SubtreeLastDrawOrder(registry, instance);
+  for (const Entity entity : shadowView) {
+    const auto* current = registry.try_get<const components::RenderingInstanceComponent>(entity);
+    if (!current || current->drawOrder < firstOrder || current->drawOrder > lastOrder) {
+      continue;
+    }
+    if (shadowView.get<const components::ComputedShadowTreeComponent>(entity).isRefused(
+            components::ShadowBranchType::Main)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool ApplyRefusedClipContent(Registry& registry,
+                             const components::RenderingInstanceComponent& instance,
+                             const components::ComputedClipPathsComponent& clipPaths,
+                             bool needsObjectBounds, ResolvedClip& clip) {
+  if (needsObjectBounds && SubtreeHasRefusedUse(registry, instance)) {
+    clip.clipPaths.emplace_back();
+    clip.contentRefused = true;
+    return true;
+  }
+  if (clipPaths.contentRefused()) {
+    clip.contentRefused = true;
+  }
+  return false;
+}
+
 ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instance,
                             const components::ComputedStyleComponent& style, Registry& registry,
                             RendererTextMaterializationBudget& copyBudget,
@@ -2850,6 +2890,9 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
           instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>()) {
     const bool needsObjectBounds =
         instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox;
+    if (ApplyRefusedClipContent(registry, instance, *clipPaths, needsObjectBounds, clip)) {
+      return clip;
+    }
     const OuterClipTransforms outerTransforms = ResolveOuterClipTransforms(
         *clipPaths, instance.clipPath,
         needsObjectBounds ? RenderingObjectBoundingBox(registry, instance.styleHandle(registry))
@@ -5177,6 +5220,9 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
 
     const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
     deferred.hasEntityClip = !entityClip.empty();
+    // INVARIANT: Record clip refusal outside pushClip/popClip so an empty remaining clip does not
+    // discard the refusal via popClip's PaintLossScope.
+    recordRefusedContent(entityClip.contentRefused);
     if (deferred.hasEntityClip) {
       pushElementClip(entityClip);
     }
@@ -5203,6 +5249,8 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, /*cullDraw=*/false);
     if (drawsElement) {
       drawElementContent(view, registry, instance, entity, style, paint, textPatterns, cancelText);
+    } else {
+      recordRefusedHiddenUse(registry, instance, filterHidesElement, /*cullDraw=*/false);
     }
 
     if (HasPendingSubtree(view, registry, instance)) {
@@ -6163,6 +6211,8 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
     if (drawsElement) {
       drawElementContent(view, registry, instance, entity, style, paint, textPatterns);
+    } else {
+      recordRefusedHiddenUse(registry, instance, filterHidesElement, cullDraw);
     }
 
     if (!HasPendingSubtree(view, registry, instance)) {
@@ -6223,6 +6273,9 @@ RendererDriver::DeferredPop RendererDriver::pushElementLayers(
 
   const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
   deferred.hasEntityClip = !entityClip.empty();
+  // INVARIANT: Record clip refusal outside pushClip/popClip so an empty remaining clip does not
+  // discard the refusal via popClip's PaintLossScope.
+  recordRefusedContent(entityClip.contentRefused);
   if (deferred.hasEntityClip) {
     pushElementClip(entityClip);
   }
@@ -6336,6 +6389,8 @@ void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& 
   skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
   if (drawsElement) {
     drawElementContent(view, registry, instance, entity, style, paint, textPatterns);
+  } else {
+    recordRefusedHiddenUse(registry, instance, filterHidesElement, cullDraw);
   }
 
   localDeferred.push_back(deferred);
@@ -6964,11 +7019,12 @@ struct RendererDriver::MaskElementPlacement {
   MaskType type = MaskType::Luminance;    ///< Source of the coverage.
   ColorInterpolation colorInterpolation;  ///< Color space of luminance.
   MaskContentUnits contentUnits;          ///< Units of the mask content.
+  bool boundsIncomplete = false;          ///< Refused `<use>` invalidated object bounds.
 
   /// Whether the content can cover anything. A stroked line has an object bounding box without an
   /// area, which only matters to a region or content that is measured in units of that box.
   [[nodiscard]] bool drawsContent() const {
-    return !(region && region->isEmpty()) &&
+    return !boundsIncomplete && !(region && region->isEmpty()) &&
            !(contentUnits == MaskContentUnits::ObjectBoundingBox && objectBounds.isEmpty());
   }
 };
@@ -6981,6 +7037,10 @@ std::optional<RendererDriver::MaskElementPlacement> RendererDriver::resolveMaskE
   if (!maskComponent) {
     return std::nullopt;
   }
+  const bool needsObjectBounds =
+      maskComponent->maskUnits == MaskUnits::ObjectBoundingBox ||
+      maskComponent->maskContentUnits == MaskContentUnits::ObjectBoundingBox;
+  const bool boundsIncomplete = needsObjectBounds && SubtreeHasRefusedUse(registry, instance);
   const Box2d objectBounds = maskObjectBounds(registry, instance, *maskComponent);
   const auto [maskType, colorInterpolation] = MaskPaintOptions(maskHandle);
   return MaskElementPlacement{
@@ -6989,6 +7049,7 @@ std::optional<RendererDriver::MaskElementPlacement> RendererDriver::resolveMaskE
       .type = ApplyMaskModeOverride(maskType, mode),
       .colorInterpolation = colorInterpolation,
       .contentUnits = maskComponent->maskContentUnits,
+      .boundsIncomplete = boundsIncomplete,
   };
 }
 
@@ -7024,6 +7085,7 @@ int RendererDriver::renderSingleMaskElement(RenderingInstanceView& view, Registr
   const std::uint64_t savedRefusals =
       std::exchange(maskRefusalsBefore_, cssMaskWorkBudget_->refusals);
   const Transform2d savedSurfaceFromCanvas = pushMaskElement(*placement, surfaceFromEntity);
+  recordRefusedContent(placement->boundsIncomplete);
   if (mask.subtreeInfo.has_value()) {
     renderMaskContents(view, registry, instance, mask, placement->drawsContent());
   }
@@ -7084,6 +7146,7 @@ bool RendererDriver::drawMaskElementLayer(RenderingInstanceView& replayView, Reg
 
   renderer_.setTransform(context.surfaceFromEntity);
   const Transform2d savedSurfaceFromCanvas = pushMaskElement(*placement, context.surfaceFromEntity);
+  recordRefusedContent(placement->boundsIncomplete);
   bool replayed = true;
   if (layer.subtreeInfo.has_value() && placement->drawsContent()) {
     replayed = replayMaskSubtree(replayView, registry, *layer.subtreeInfo);
@@ -7494,6 +7557,21 @@ void RendererDriver::recordRefusedPattern(Registry& registry,
   }
   const auto* pattern = ref.reference.handle.try_get<components::ComputedPatternComponent>();
   recordRefusedContent(pattern != nullptr && admitPatternTile(*pattern));
+}
+
+void RendererDriver::recordRefusedHiddenUse(Registry& registry,
+                                            const components::RenderingInstanceComponent& instance,
+                                            bool filterHidesElement, bool cullDraw) {
+  if (instance.visible || filterHidesElement || cullDraw) {
+    return;
+  }
+  const auto* trees =
+      instance.styleHandle(registry).try_get<components::ComputedShadowTreeComponent>();
+  if (trees && trees->isRefused(components::ShadowBranchType::Main) &&
+      components::ShadowTreeSystem::refusedUseHasVisibleTarget(registry,
+                                                               instance.dataHandle(registry))) {
+    recordLostContent();
+  }
 }
 
 void RendererDriver::recordLostContent() {

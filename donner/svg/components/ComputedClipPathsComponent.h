@@ -95,6 +95,8 @@ struct ComputedClipPathsComponent {
     bool hasRootSpaceReset = false;
     /// True when a limit refused geometry of an entry or of a nested list.
     bool geometryRefused = false;
+    /// True when a limit refused a `<use>` copy inside this clip path.
+    bool contentRefused = false;
   };
 
   /// Direct CSS basic-shape clip on the element itself, when set.
@@ -110,11 +112,19 @@ struct ComputedClipPathsComponent {
   uint64_t fontResourceRevision = 0;
   /// \ref FontManager::hostFontKey when this was prepared; a different key makes it stale.
   uint64_t hostFontKey = 0;
+  /// True when a limit refused a `<use>` copy while building this clip, even if \ref sharedList
+  /// is null (for example after hitting clip-path traversal limits).
+  bool hasRefusedContent = false;
 
   /// Returns true when any clip entry resets to root clip space (excluding the outer
   /// `<clipPath>`'s own transform).
   [[nodiscard]] bool hasRootSpaceReset() const {
     return sharedList && sharedList->hasRootSpaceReset;
+  }
+
+  /// Returns true when a limit refused a `<use>` copy inside this clip path.
+  [[nodiscard]] bool contentRefused() const {
+    return hasRefusedContent || (sharedList && sharedList->contentRefused);
   }
 
   /// Returns true when this component expands to zero clip shapes.
@@ -270,6 +280,8 @@ struct SharedClipPathsComponent {
   TransformBounds transformBounds;
   /// True once this `<clipPath>`'s cycle-free record list has been built.
   bool built = false;
+  /// True when a limit refused a `<use>` copy inside this `<clipPath>`.
+  bool contentRefused = false;
 
   /// Top-level (`depth == 0`) cache when this `<clipPath>` reaches a cycle, allowing multiple
   /// elements referencing the same cyclic `<clipPath>` to share one record list without altering
@@ -279,6 +291,8 @@ struct SharedClipPathsComponent {
   std::vector<FontFaceDependency> topLevelCyclicFontDependencies;
   /// True once \ref topLevelCyclicList has been built at `depth == 0`.
   bool topLevelCyclicBuilt = false;
+  /// True when a limit refused a `<use>` copy inside \ref topLevelCyclicList.
+  bool topLevelCyclicContentRefused = false;
 };
 
 inline std::size_t ComputedClipPathsComponent::retainedRecordCount(const Registry& registry) {
