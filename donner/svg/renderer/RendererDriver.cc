@@ -3455,6 +3455,23 @@ bool IsVisibleRefusedImage(const components::LoadedImageComponent& image, Entity
   return !IsZeroSize(size.width.get()) && !IsZeroSize(size.height.get());
 }
 
+/// Whether a limit refused the content of \p instance, and its place is not known: a `<use>`, or an
+/// image that gets its size from the file.
+/// @param data Entity with the attributes of the element.
+bool IsRefusedContentWithoutBounds(const components::RenderingInstanceComponent& instance,
+                                   EntityHandle data) {
+  if (IsRefusedUse(instance.styleHandle(*data.registry()), data)) {
+    return true;
+  }
+  const auto* image = data.try_get<components::LoadedImageComponent>();
+  if (image == nullptr || !IsVisibleRefusedImage(*image, data)) {
+    return false;
+  }
+  const components::SizedElementProperties size =
+      components::PresentedSizedElementProperties(*data.registry(), data.entity());
+  return !size.width.get() || !size.height.get();
+}
+
 std::optional<ImageParams> toImageParams(const components::RenderingInstanceComponent& instance,
                                          Entity entity,
                                          const components::ComputedStyleComponent& style,
@@ -5376,6 +5393,12 @@ private:
       return {.bounds = pathBound.bounds, .unknown = pathBound.unknown};
     }
     if (filterObjectBounds_) {
+      // INVARIANT: Refused content is not empty. If the filter could move it into view, the filter
+      // raster must reach as far, or a clip outside the raster drops the loss.
+      if (IsRefusedContentWithoutBounds(instance, data)) {
+        TraceBoundReason(entity, "refused content");
+        return {.bounds = std::nullopt, .unknown = true};
+      }
       if (const std::optional<ScannedRangeBounds> bound = boundTextOrImage(
               entity, instance, style, data, surfaceFromCanvas, surfaceFromEntity)) {
         return *bound;

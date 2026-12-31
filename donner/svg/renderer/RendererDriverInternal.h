@@ -201,8 +201,9 @@ FilterOutputBounds BoundFilterOutput(Registry& registry, Entity entity,
 /**
  * Bounds of what each instance of \p filtered passes to its own filter: its subtree without its
  * clip path, mask and filter, in the space of the instance. The box is infinite for content that
- * has no known bounds, such as markers or a CSS filter function on a descendant, and once the scan
- * reaches its work limit. It is empty for an instance that draws nothing.
+ * has no known bounds, such as markers, a CSS filter function on a descendant or a `<use>` that a
+ * limit refused, and once the scan reaches its work limit. It is empty for an instance that draws
+ * nothing.
  *
  * @param registry Registry with the prepared render tree.
  * @param entities Instances to draw, in draw order.
