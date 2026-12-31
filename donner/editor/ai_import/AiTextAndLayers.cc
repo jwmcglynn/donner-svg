@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -790,6 +791,9 @@ Expected<void, AiImportError> ParseBfRangeArray(std::span<const uint8_t> data, s
           !ok) {
         return ok;
       }
+      if (code == UINT32_MAX) {
+        return {};
+      }
       ++code;
     }
   }
@@ -1149,15 +1153,52 @@ const PdfValue* LookupResourceEntry(const PdfDocument& doc, const PdfDict& resou
   return (mapDict && *mapDict != nullptr) ? (*mapDict)->find(name) : nullptr;
 }
 
-std::string ReadOptionalPdfNameString(const PdfDocument& doc, const PdfDict& dict,
-                                      std::string_view key) {
+constexpr std::size_t kMaxCachedLayers = 4'096u;
+constexpr std::size_t kMaxTotalLayerNameBytes = 4u * 1024u * 1024u;
+
+bool IsAsciiAlpha(unsigned char ch) {
+  return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+}
+
+bool IsAsciiAlnum(unsigned char ch) {
+  return IsAsciiAlpha(ch) || (ch >= '0' && ch <= '9');
+}
+
+std::string SanitizeSvgLayerIdBase(std::string_view name) {
+  std::string base;
+  base.reserve(std::min<std::size_t>(name.size(), 128u) + 6u);
+  for (unsigned char ch : name) {
+    if (IsAsciiAlnum(ch) || ch == '-' || ch == '_') {
+      base.push_back(static_cast<char>(ch));
+    } else if (ch == ' ') {
+      base.push_back('_');
+    }
+  }
+  if (base.empty() || !(IsAsciiAlpha(static_cast<unsigned char>(base[0])) || base[0] == '_')) {
+    base.insert(0u, "layer_");
+  }
+  return base;
+}
+
+Expected<std::string, AiImportError> ReadOptionalSanitizedLayerName(
+    const PdfDocument& doc, const PdfDict& dict, std::string_view key,
+    std::size_t* remainingNameBytes) {
   const PdfValue* val = dict.find(key);
   if (val == nullptr) {
-    return {};
+    return std::string{};
   }
   auto resolved = doc.resolve(*val);
-  return (resolved && resolved->asString() != nullptr) ? DecodePdfTextString(*resolved->asString())
-                                                       : std::string{};
+  if (!resolved || resolved->asString() == nullptr) {
+    return std::string{};
+  }
+  const std::string& raw = *resolved->asString();
+  if (raw.size() > *remainingNameBytes) {
+    return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                    "Optional-content layer name byte budget exceeded", 0u});
+  }
+  *remainingNameBytes -= raw.size();
+  const std::string decoded = DecodePdfTextString(raw);
+  return decoded.empty() ? std::string{} : SanitizeSvgLayerIdBase(decoded);
 }
 
 Expected<void, AiImportError> DispatchCMapSection(std::string_view keyword,
@@ -1214,6 +1255,82 @@ void ApplyFontSubtypeAndBaseName(const PdfDocument& doc, const PdfDict& fontDict
   }
 }
 
+void ParseFontDescriptorMissingWidth(const PdfDocument& doc, const PdfDict& fontDict,
+                                     PdfFontInfo* info) {
+  const PdfValue* fdVal = fontDict.find("FontDescriptor");
+  if (fdVal == nullptr) {
+    return;
+  }
+  auto fd = doc.resolveDict(*fdVal);
+  if (!fd || *fd == nullptr) {
+    return;
+  }
+  const PdfValue* mwVal = (*fd)->find("MissingWidth");
+  if (mwVal == nullptr) {
+    return;
+  }
+  auto mw = doc.resolve(*mwVal);
+  if (mw && mw->asDouble().has_value() && std::isfinite(*mw->asDouble()) &&
+      *mw->asDouble() >= 0.0) {
+    info->defaultWidth = *mw->asDouble();
+  }
+}
+
+Expected<void, AiImportError> ReadSimpleWidthValues(const PdfDocument& doc, const PdfArray& arr,
+                                                    PdfFontInfo* info, CMapBudgetView* budget) {
+  if (arr.items.size() > 256u) {
+    return {};
+  }
+  std::vector<double> widths;
+  widths.reserve(arr.items.size());
+  for (const PdfValue& item : arr.items) {
+    auto r = doc.resolve(item);
+    if (!r || !r->asDouble().has_value() || !std::isfinite(*r->asDouble()) ||
+        *r->asDouble() < 0.0) {
+      return {};
+    }
+    widths.push_back(*r->asDouble());
+  }
+  if (auto ok =
+          ChargeCmapBytes(widths.size() * sizeof(double), budget->maxBytes, budget->usedBytes);
+      !ok) {
+    return ok;
+  }
+  info->simpleWidths = std::move(widths);
+  return {};
+}
+
+Expected<void, AiImportError> ParseSimpleFontWidths(const PdfDocument& doc, const PdfDict& fontDict,
+                                                    PdfFontInfo* info, CMapBudgetView* budget) {
+  ParseFontDescriptorMissingWidth(doc, fontDict, info);
+  if (const PdfValue* fcVal = fontDict.find("FirstChar"); fcVal != nullptr) {
+    if (auto fc = doc.resolve(*fcVal);
+        fc && fc->asInt().has_value() && *fc->asInt() >= 0 && *fc->asInt() <= 255) {
+      info->firstChar = static_cast<int>(*fc->asInt());
+    }
+  }
+  const PdfValue* wVal = fontDict.find("Widths");
+  if (wVal == nullptr) {
+    return {};
+  }
+  auto wRes = doc.resolve(*wVal);
+  if (!wRes || wRes->asArray() == nullptr) {
+    return {};
+  }
+  return ReadSimpleWidthValues(doc, *wRes->asArray(), info, budget);
+}
+
+double LookupCodeWidth(const PdfFontInfo& font, std::uint32_t code) {
+  if (!font.simpleWidths.empty() && code >= static_cast<std::uint32_t>(font.firstChar)) {
+    const std::size_t idx =
+        static_cast<std::size_t>(code - static_cast<std::uint32_t>(font.firstChar));
+    if (idx < font.simpleWidths.size()) {
+      return font.simpleWidths[idx];
+    }
+  }
+  return font.defaultWidth;
+}
+
 }  // namespace
 
 std::string DecodePdfTextString(std::string_view raw) {
@@ -1243,19 +1360,7 @@ std::string AllocateUniqueLayerId(const std::string& base, std::unordered_set<st
 
 std::string SanitizeSvgLayerId(std::string_view name, std::unordered_set<std::string>* usedIds,
                                std::unordered_map<std::string, std::size_t>* nextSuffixByBase) {
-  std::string base;
-  base.reserve(name.size() + 4u);
-  for (unsigned char ch : name) {
-    if (std::isalnum(ch) || ch == '-' || ch == '_') {
-      base.push_back(static_cast<char>(ch));
-    } else if (ch == ' ') {
-      base.push_back('_');
-    }
-  }
-  if (base.empty() || !(std::isalpha(static_cast<unsigned char>(base[0])) || base[0] == '_')) {
-    base.insert(0u, "layer_");
-  }
-  return AllocateUniqueLayerId(base, usedIds, nextSuffixByBase);
+  return AllocateUniqueLayerId(SanitizeSvgLayerIdBase(name), usedIds, nextSuffixByBase);
 }
 
 PdfFontCache::PdfFontCache(const PdfDocument& doc, const AiImportLimits& limits,
@@ -1287,11 +1392,14 @@ Expected<void, AiImportError> PdfFontCache::parseToUnicodeCMap(const PdfValue& c
 Expected<PdfFontInfo, AiImportError> PdfFontCache::parseFontDict(const PdfDict& fontDict) {
   PdfFontInfo info{.familyName = "sans-serif"};
   ApplyFontSubtypeAndBaseName(doc_, fontDict, &info);
+  CMapBudgetView budget{.maxEntries = cmapBudget_.maxEntries,
+                        .usedEntries = &cmapBudget_.usedEntries,
+                        .maxBytes = cmapBudget_.maxBytes,
+                        .usedBytes = &cmapBudget_.usedBytes};
+  if (auto ok = ParseSimpleFontWidths(doc_, fontDict, &info, &budget); !ok) {
+    return Unexpected(ok.error());
+  }
   if (const PdfValue* encVal = fontDict.find("Encoding"); encVal != nullptr) {
-    CMapBudgetView budget{.maxEntries = cmapBudget_.maxEntries,
-                          .usedEntries = &cmapBudget_.usedEntries,
-                          .maxBytes = cmapBudget_.maxBytes,
-                          .usedBytes = &cmapBudget_.usedBytes};
     if (auto ok = ApplyFontEncoding(doc_, *encVal, &info, warnings_, &budget); !ok) {
       return Unexpected(ok.error());
     }
@@ -1357,7 +1465,38 @@ Expected<std::string, AiImportError> PdfFontCache::decodeString(std::string_view
   return DecodeWithFontEncoding(raw, *font, maxOutputBytes, offset);
 }
 
-OptionalContentState::OptionalContentState(const PdfDocument& doc) {
+double PdfFontCache::measureAdvance(std::string_view raw, const PdfFontInfo* font,
+                                    double fontSize) {
+  if (raw.empty() || !std::isfinite(fontSize)) {
+    return 0.0;
+  }
+  if (font == nullptr) {
+    const std::size_t units = (raw.size() >= 2u && static_cast<unsigned char>(raw[0]) == 0xFEu &&
+                               static_cast<unsigned char>(raw[1]) == 0xFFu)
+                                  ? (raw.size() - 2u) / 2u
+                                  : raw.size();
+    return static_cast<double>(units) * 0.5 * fontSize;
+  }
+  double totalWidth = 0.0;
+  if (!font->toUnicode.empty()) {
+    std::size_t pos = 0u;
+    while (pos < raw.size()) {
+      const CodeMatch match = MatchToUnicodeAt(raw, pos, *font);
+      const std::uint32_t code = ReadBigEndianCode(raw.substr(pos, match.byteLen));
+      totalWidth += LookupCodeWidth(*font, code);
+      pos += match.byteLen;
+    }
+    return (totalWidth / 1000.0) * fontSize;
+  }
+  for (unsigned char ch : raw) {
+    totalWidth += LookupCodeWidth(*font, ch);
+  }
+  return (totalWidth / 1000.0) * fontSize;
+}
+
+OptionalContentState::OptionalContentState(const PdfDocument& doc)
+    : remainingNameBytes_(
+          std::min<std::size_t>(doc.limits().maxSvgOutputBytes, kMaxTotalLayerNameBytes)) {
   auto catalog = doc.catalogDict();
   if (!catalog || *catalog == nullptr) {
     return;
@@ -1372,29 +1511,52 @@ OptionalContentState::OptionalContentState(const PdfDocument& doc) {
   }
 }
 
-std::optional<OptionalContentState::LayerInfo> OptionalContentState::resolveLayer(
-    const PdfDocument& doc, std::string_view propName, const PdfDict& resources) const {
+namespace {
+
+OptionalContentState::LayerInfo FormatLayerInfo(const std::string& cachedName,
+                                                std::string_view propName, bool visible) {
+  return OptionalContentState::LayerInfo{
+      .name = cachedName.empty() ? SanitizeSvgLayerIdBase(propName) : cachedName,
+      .visible = visible};
+}
+
+bool ComputeLayerVisibility(std::uint32_t objNum, bool defaultVisible,
+                            const std::unordered_set<std::uint32_t>& explicitOn,
+                            const std::unordered_set<std::uint32_t>& explicitOff) {
+  if (objNum == 0u) {
+    return defaultVisible;
+  }
+  return explicitOff.count(objNum) == 0u && (defaultVisible || explicitOn.count(objNum) > 0u);
+}
+
+}  // namespace
+
+Expected<std::optional<OptionalContentState::LayerInfo>, AiImportError>
+OptionalContentState::resolveLayer(const PdfDocument& doc, std::string_view propName,
+                                   const PdfDict& resources) {
   const PdfValue* ocEntry = LookupResourceEntry(doc, resources, "Properties", propName);
   if (ocEntry == nullptr) {
-    return std::nullopt;
+    return std::optional<LayerInfo>{std::nullopt};
   }
   const std::uint32_t objNum = ocEntry->asRef() != nullptr ? ocEntry->asRef()->objNum : 0u;
+  if (auto it = objNum != 0u ? layerCacheByObjNum_.find(objNum) : layerCacheByObjNum_.end();
+      it != layerCacheByObjNum_.end()) {
+    return std::optional<LayerInfo>{FormatLayerInfo(it->second.name, propName, it->second.visible)};
+  }
   auto ocDict = doc.resolveDict(*ocEntry);
   if (!ocDict || *ocDict == nullptr) {
-    return std::nullopt;
+    return std::optional<LayerInfo>{std::nullopt};
   }
-  std::string name = ReadOptionalPdfNameString(doc, **ocDict, "Name");
-  bool visible = defaultVisible_;
-  if (objNum != 0u) {
-    if (explicitOnObjNums_.count(objNum) > 0u) {
-      visible = true;
-    }
-    if (explicitOffObjNums_.count(objNum) > 0u) {
-      visible = false;
-    }
+  auto nameRes = ReadOptionalSanitizedLayerName(doc, **ocDict, "Name", &remainingNameBytes_);
+  if (!nameRes.has_value()) {
+    return Unexpected(nameRes.error());
   }
-  return LayerInfo{.name = name.empty() ? std::string(propName) : std::move(name),
-                   .visible = visible};
+  const bool visible =
+      ComputeLayerVisibility(objNum, defaultVisible_, explicitOnObjNums_, explicitOffObjNums_);
+  if (objNum != 0u && layerCacheByObjNum_.size() < kMaxCachedLayers) {
+    layerCacheByObjNum_.emplace(objNum, LayerInfo{.name = *nameRes, .visible = visible});
+  }
+  return std::optional<LayerInfo>{FormatLayerInfo(*nameRes, propName, visible)};
 }
 
 }  // namespace donner::editor::ai_import

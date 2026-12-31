@@ -2080,5 +2080,195 @@ TEST(AiImportTest, CoversCMapEofNoneShadingInheritedFontFacePropsCMapBudgetAndSh
   EXPECT_THAT(indirectCachedRes->svg, HasSubstr("linearGradient"));
 }
 
+TEST(AiImportTest, CoversGlyphWidthAdvanceEmptyClipImageCacheResourceScopeAndExtGStateDash) {
+  // 1. Text advance uses PDF /Widths (and source-code count for multi-char ToUnicode ligatures).
+  const std::string widthsPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("",
+                    "BT /F1 10 Tf (A) Tj (B) Tj "
+                    "0 20 Td /F2 10 Tf (L) Tj (X) Tj ET\n"),
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+      "/FirstChar 65 /LastChar 66 /Widths [1000 300] >>",
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 7 0 R "
+      "/FirstChar 76 /LastChar 88 /Widths [600 0 0 0 0 0 0 0 0 0 0 0 400] >>",
+      MakeStreamObj("",
+                    "/CIDInit /ProcSet findresource begin\n"
+                    "1 beginbfchar\n<4C> <00660069>\n<58> <0058>\nendbfchar\n"),
+  });
+  auto widthsRes = ConvertAiToSvg(ToBytes(widthsPdf));
+  ASSERT_TRUE(widthsRes.has_value()) << widthsRes.error();
+  EXPECT_THAT(widthsRes->svg, HasSubstr(">B</text>"));
+  EXPECT_THAT(widthsRes->svg, HasSubstr("transform=\"translate(10, 100)\""));
+  EXPECT_THAT(widthsRes->svg, HasSubstr(">fi</text>"));
+  EXPECT_THAT(widthsRes->svg, HasSubstr(">X</text>"));
+  EXPECT_THAT(widthsRes->svg, HasSubstr("transform=\"translate(6, 80)\""));
+
+  // 2. W/W* on an empty current path installs an empty clip until the matching Q.
+  const std::string emptyClipPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("",
+                    "q W n 0 0 10 10 re f Q "
+                    "20 20 15 15 re f\n"),
+  });
+  auto emptyClipRes = ConvertAiToSvg(ToBytes(emptyClipPdf));
+  ASSERT_TRUE(emptyClipRes.has_value()) << emptyClipRes.error();
+  EXPECT_THAT(emptyClipRes->svg, Not(HasSubstr("M0 100")));
+  EXPECT_THAT(emptyClipRes->svg, HasSubstr("M20 80"));
+
+  // 3. Same image XObject placed from two forms with different named /ColorSpace palettes must
+  //    produce two distinct encoded PNG payloads rather than reusing the first form's palette.
+  const std::string singlePx(1u, '\x00');
+  const std::string twoPaletteImgPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /Fm1 6 0 R /Fm2 7 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "/Fm1 Do /Fm2 Do\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+                    "/ColorSpace /CS",
+                    singlePx),
+      MakeStreamObj("/Type /XObject /Subtype /Form /BBox [0 0 10 10] "
+                    "/Resources << /ColorSpace << /CS [/Indexed /DeviceRGB 0 <FF0000>] >> "
+                    "/XObject << /Im 5 0 R >> >>",
+                    "q 10 0 0 10 0 0 cm /Im Do Q\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Form /BBox [0 0 10 10] "
+                    "/Resources << /ColorSpace << /CS [/Indexed /DeviceRGB 0 <0000FF>] >> "
+                    "/XObject << /Im 5 0 R >> >>",
+                    "q 10 0 0 10 20 0 cm /Im Do Q\n"),
+  });
+  auto twoPaletteRes = ConvertAiToSvg(ToBytes(twoPaletteImgPdf));
+  ASSERT_TRUE(twoPaletteRes.has_value()) << twoPaletteRes.error();
+  const std::size_t firstHref = twoPaletteRes->svg.find("href=\"data:image/png;base64,");
+  ASSERT_NE(firstHref, std::string::npos);
+  const std::size_t firstEnd = twoPaletteRes->svg.find('"', firstHref + 6u);
+  const std::string firstUri = twoPaletteRes->svg.substr(firstHref, firstEnd - firstHref);
+  const std::size_t secondHref = twoPaletteRes->svg.find("href=\"data:image/png;base64,", firstEnd);
+  ASSERT_NE(secondHref, std::string::npos);
+  const std::size_t secondEnd = twoPaletteRes->svg.find('"', secondHref + 6u);
+  const std::string secondUri = twoPaletteRes->svg.substr(secondHref, secondEnd - secondHref);
+  EXPECT_NE(firstUri, secondUri);
+
+  // 4. ExtGState /D sets and clears stroke dashArray and dashPhase.
+  const std::string extDashPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /ExtGState << /GS1 << /D [[3 2] 1] >> /GS2 << /D [[] 0] >> >> >> "
+      "/Contents 4 0 R >>",
+      MakeStreamObj("",
+                    "/GS1 gs 0 0 10 10 re S "
+                    "/GS2 gs 20 20 10 10 re S\n"),
+  });
+  auto extDashRes = ConvertAiToSvg(ToBytes(extDashPdf));
+  ASSERT_TRUE(extDashRes.has_value()) << extDashRes.error();
+  EXPECT_THAT(extDashRes->svg, HasSubstr("stroke-dasharray=\"3 2\""));
+  EXPECT_THAT(extDashRes->svg, HasSubstr("stroke-dashoffset=\"1\""));
+  const std::size_t secondPath = extDashRes->svg.find("M20 80");
+  ASSERT_NE(secondPath, std::string::npos);
+  const std::size_t secondPathEnd = extDashRes->svg.find("/>", secondPath);
+  ASSERT_NE(secondPathEnd, std::string::npos);
+  EXPECT_THAT(extDashRes->svg.substr(secondPath, secondPathEnd - secondPath),
+              Not(HasSubstr("stroke-dasharray")));
+
+  // 5. Indirect OCG names are cached/sanitized once, and direct OCG names charge a budget.
+  const std::string punctName(256u, '!');
+  std::string repeatedOcg;
+  for (int i = 0; i < 6; ++i) {
+    repeatedOcg.append("/OC /L1 BDC EMC ");
+  }
+  const std::string cachedOcgPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /ON [5 0 R] >> >> >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Properties << /L1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", repeatedOcg),
+      "<< /Type /OCG /Name (" + punctName + ") >>",
+  });
+  AiImportLimits tightOcgLimits;
+  tightOcgLimits.maxSvgOutputBytes = 512u;
+  auto cachedOcgRes = ConvertAiToSvg(ToBytes(cachedOcgPdf), tightOcgLimits);
+  ASSERT_TRUE(cachedOcgRes.has_value()) << cachedOcgRes.error();
+  EXPECT_THAT(cachedOcgRes->svg, HasSubstr("id=\"layer_\""));
+
+  const std::string directOcgPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Properties << /L1 << /Type /OCG /Name (" +
+          punctName + ") >> >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", repeatedOcg),
+  });
+  auto directOcgRes = ConvertAiToSvg(ToBytes(directOcgPdf), tightOcgLimits);
+  ASSERT_FALSE(directOcgRes.has_value());
+  EXPECT_EQ(directOcgRes.error().code, AiImportErrorCode::LimitExceeded);
+}
+
+TEST(AiImportTest, CoversIndexedLutCalBudgetAndBfRangeWraparound) {
+  // 1. /Indexed over a /Separation Type 4 tint transform evaluates via the 256-entry LUT.
+  const std::string indexedPixels(64u, '\x00');
+  const std::string indexedTintPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "q 10 0 0 10 0 0 cm /Im Do Q\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 8 "
+                    "/ColorSpace [/Indexed [/Separation /Spot /DeviceRGB 6 0 R] 1 <00FF>]",
+                    indexedPixels),
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]",
+                    "{ dup 0.5 mul exch 1 exch sub 0.25 }"),
+  });
+  auto indexedTintRes = ConvertAiToSvg(ToBytes(indexedTintPdf));
+  ASSERT_TRUE(indexedTintRes.has_value()) << indexedTintRes.error();
+  EXPECT_THAT(indexedTintRes->svg, HasSubstr("data:image/png;base64,"));
+
+  // 2. Repeated CalRGB /WhitePoint /Matrix /Gamma reads charge remainingFunctionValues_.
+  std::string repeatSh;
+  for (int i = 0; i < 400; ++i) {
+    repeatSh.append("/SC sh ");
+  }
+  const std::string calBudgetPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Shading << /SC << /ShadingType 2 "
+      "/ColorSpace [/CalRGB << /WhitePoint [0.95047 1 1.08883] "
+      "/Matrix [1 0 0 0 1 0 0 0 1] /Gamma [1 1 1] >>] "
+      "/Coords [0 0 10 0] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >> >> >> "
+      "/Contents 4 0 R >>",
+      MakeStreamObj("", repeatSh),
+  });
+  AiImportLimits tightCalLimits;
+  tightCalLimits.maxArrayElements = 8u;
+  auto calBudgetRes = ConvertAiToSvg(ToBytes(calBudgetPdf), tightCalLimits);
+  ASSERT_FALSE(calBudgetRes.has_value());
+  EXPECT_EQ(calBudgetRes.error().code, AiImportErrorCode::LimitExceeded);
+
+  // 3. beginbfrange ending at 0xFFFFFFFF does not wrap uint32_t and overwrite code 0.
+  const std::string wrapCmap =
+      "/CIDInit /ProcSet findresource begin\n"
+      "1 beginbfchar\n<00000000> <005A>\nendbfchar\n"
+      "1 beginbfrange\n<FFFFFFFF> <FFFFFFFF> [<0041> <0042>]\nendbfrange\n";
+  const std::string wrapPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 12 Tf <00000000> Tj ET\n"),
+      "<< /Type /Font /Subtype /Type0 /BaseFont /WrapTest /ToUnicode 6 0 R >>",
+      MakeStreamObj("", wrapCmap),
+  });
+  auto wrapRes = ConvertAiToSvg(ToBytes(wrapPdf));
+  ASSERT_TRUE(wrapRes.has_value()) << wrapRes.error();
+  EXPECT_THAT(wrapRes->svg, HasSubstr(">Z</text>"));
+  EXPECT_THAT(wrapRes->svg, Not(HasSubstr(">B</text>")));
+}
+
 }  // namespace
 }  // namespace donner::editor::ai_import

@@ -87,6 +87,9 @@ struct PdfFontInfo {
   std::array<bool, 256> singleByteInCodeSpace{};  //!< O(1) lookup for 1-byte code-space ranges.
   std::array<bool, 5> hasToUnicodeLength{};       //!< Present source byte lengths (indices 1..4).
   std::size_t codeSpaceCount = 0u;                //!< Total accepted code-space ranges.
+  int firstChar = 0;                              //!< `/FirstChar` base code for \ref simpleWidths.
+  std::vector<double> simpleWidths;  //!< Simple font glyph widths in 1/1000 text space units.
+  double defaultWidth = 500.0;       //!< Fallback width (`/MissingWidth` or 500) in 1/1000 units.
 };
 
 /// Lazy per-resource cache for PDF `/Font` dictionaries and Optional Content metadata.
@@ -117,6 +120,14 @@ public:
       std::size_t maxOutputBytes = std::numeric_limits<std::size_t>::max(),
       std::size_t offset = 0u);
 
+  /// Compute horizontal text-space advance for raw PDF string @p raw using @p font's glyph widths
+  /// (falling back to `/MissingWidth` or 500 units per source character code).
+  /// @param raw Raw bytes from a PDF string operand.
+  /// @param font Active font metadata, if resolved.
+  /// @param fontSize Current PDF text font size (`Tf`).
+  [[nodiscard]] static double measureAdvance(std::string_view raw, const PdfFontInfo* font,
+                                             double fontSize);
+
 private:
   struct CMapBudget {
     std::size_t maxEntries = 0u;
@@ -144,22 +155,24 @@ public:
 
   /// Resolved layer entry for a `/OC` marked-content `BDC` operator.
   struct LayerInfo {
-    std::string name;     //!< Decoded layer name.
+    std::string name;     //!< Sanitized SVG layer ID base name.
     bool visible = true;  //!< False when listed in `/OCProperties /D /OFF`.
   };
 
-  /// Resolve a `/OC` resource name against @p resources `/Properties`.
+  /// Resolve a `/OC` resource name against @p resources `/Properties`, caching decoded/sanitized
+  /// indirect OCG metadata and charging decoded `/Name` bytes against a document-wide budget.
   /// @param doc Parsed PDF document.
   /// @param propName Property name operand from `BDC`.
   /// @param resources Current `/Resources` dictionary.
-  [[nodiscard]] std::optional<LayerInfo> resolveLayer(const PdfDocument& doc,
-                                                      std::string_view propName,
-                                                      const PdfDict& resources) const;
+  [[nodiscard]] Expected<std::optional<LayerInfo>, AiImportError> resolveLayer(
+      const PdfDocument& doc, std::string_view propName, const PdfDict& resources);
 
 private:
   bool defaultVisible_ = true;
   std::unordered_set<std::uint32_t> explicitOnObjNums_;
   std::unordered_set<std::uint32_t> explicitOffObjNums_;
+  std::unordered_map<std::uint32_t, LayerInfo> layerCacheByObjNum_;
+  std::size_t remainingNameBytes_ = 0u;
 };
 
 }  // namespace donner::editor::ai_import

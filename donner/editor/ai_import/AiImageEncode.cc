@@ -246,14 +246,25 @@ std::optional<std::vector<uint8_t>> ExpandIndexedPixels(const AiColorSpace& cs,
   if (raw.size() < pixels || pixels > std::numeric_limits<std::size_t>::max() / 3u) {
     return std::nullopt;
   }
+  const int maxIdx = std::clamp(cs.hival, 0, 255);
+  std::array<std::array<uint8_t, 3>, 256> lut{};
+  for (int idxVal = 0; idxVal <= maxIdx; ++idxVal) {
+    const double idx = static_cast<double>(idxVal);
+    const RgbColor c = EvaluateColor(cs, std::span<const double>(&idx, 1u), limits);
+    lut[static_cast<std::size_t>(idxVal)] = {static_cast<uint8_t>(c.r * 255.0 + 0.5),
+                                             static_cast<uint8_t>(c.g * 255.0 + 0.5),
+                                             static_cast<uint8_t>(c.b * 255.0 + 0.5)};
+  }
+  for (int idxVal = maxIdx + 1; idxVal < 256; ++idxVal) {
+    lut[static_cast<std::size_t>(idxVal)] = lut[static_cast<std::size_t>(maxIdx)];
+  }
   std::vector<uint8_t> rgb;
   rgb.reserve(pixels * 3u);
   for (std::size_t i = 0u; i < pixels; ++i) {
-    const double idx = static_cast<double>(raw[i]);
-    const RgbColor c = EvaluateColor(cs, std::span<const double>(&idx, 1u), limits);
-    rgb.push_back(static_cast<uint8_t>(c.r * 255.0 + 0.5));
-    rgb.push_back(static_cast<uint8_t>(c.g * 255.0 + 0.5));
-    rgb.push_back(static_cast<uint8_t>(c.b * 255.0 + 0.5));
+    const auto& entry = lut[raw[i]];
+    rgb.push_back(entry[0]);
+    rgb.push_back(entry[1]);
+    rgb.push_back(entry[2]);
   }
   return rgb;
 }

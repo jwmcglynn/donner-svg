@@ -960,33 +960,67 @@ Expected<AiColorSpace, AiImportError> ParseIccBasedColorSpace(const PdfDocument&
   return AiColorSpace{.kind = AiColorSpaceKind::DeviceGray, .componentCount = 1u};
 }
 
-void ReadCalWhitePoint(const PdfDocument& doc, const PdfDict& dict, std::array<double, 3>* out) {
+Expected<void, AiImportError> ReadCalWhitePoint(const PdfDocument& doc, const PdfDict& dict,
+                                                std::array<double, 3>* out,
+                                                std::size_t* remainingValues) {
   bool ok = true;
-  const auto wp = ReadNumberArray(doc, dict.find("WhitePoint"), &ok);
+  bool limitExceeded = false;
+  const auto wp =
+      ReadNumberArray(doc, dict.find("WhitePoint"), &ok, remainingValues, &limitExceeded);
+  if (limitExceeded) {
+    return Unexpected(
+        AiImportError{AiImportErrorCode::LimitExceeded, "PDF function value budget exceeded", 0u});
+  }
   if (ok && wp.size() == 3u && std::isfinite(wp[0]) && std::isfinite(wp[1]) &&
       std::isfinite(wp[2]) && wp[0] > 0.0 && wp[1] > 0.0 && wp[2] > 0.0) {
     *out = {wp[0], wp[1], wp[2]};
   }
+  return {};
 }
 
-void ReadCalMatrix(const PdfDocument& doc, const PdfDict& dict, std::array<double, 9>* out) {
+Expected<void, AiImportError> ReadCalMatrix(const PdfDocument& doc, const PdfDict& dict,
+                                            std::array<double, 9>* out,
+                                            std::size_t* remainingValues) {
   bool ok = true;
-  const auto mat = ReadNumberArray(doc, dict.find("Matrix"), &ok);
+  bool limitExceeded = false;
+  const auto mat = ReadNumberArray(doc, dict.find("Matrix"), &ok, remainingValues, &limitExceeded);
+  if (limitExceeded) {
+    return Unexpected(
+        AiImportError{AiImportErrorCode::LimitExceeded, "PDF function value budget exceeded", 0u});
+  }
   if (!ok || mat.size() != 9u) {
-    return;
+    return {};
   }
   for (double entry : mat) {
     if (!std::isfinite(entry)) {
-      return;
+      return {};
     }
   }
   for (std::size_t i = 0u; i < 9u; ++i) {
     (*out)[i] = mat[i];
   }
+  return {};
+}
+
+Expected<void, AiImportError> ReadCalRgbGamma(const PdfDocument& doc, const PdfDict& dict,
+                                              std::vector<double>* out,
+                                              std::size_t* remainingValues) {
+  bool ok = true;
+  bool limitExceeded = false;
+  const auto gamma = ReadNumberArray(doc, dict.find("Gamma"), &ok, remainingValues, &limitExceeded);
+  if (limitExceeded) {
+    return Unexpected(
+        AiImportError{AiImportErrorCode::LimitExceeded, "PDF function value budget exceeded", 0u});
+  }
+  if (ok && gamma.size() == 3u) {
+    *out = {std::max(0.01, gamma[0]), std::max(0.01, gamma[1]), std::max(0.01, gamma[2])};
+  }
+  return {};
 }
 
 Expected<AiColorSpace, AiImportError> ParseCalColorSpace(const PdfDocument& doc,
-                                                         const PdfArray& arr, bool isRgb) {
+                                                         const PdfArray& arr, bool isRgb,
+                                                         std::size_t* remainingValues) {
   AiColorSpace cs{.kind = isRgb ? AiColorSpaceKind::CalRGB : AiColorSpaceKind::CalGray,
                   .componentCount = isRgb ? 3u : 1u};
   if (arr.items.size() < 2u) {
@@ -996,18 +1030,20 @@ Expected<AiColorSpace, AiImportError> ParseCalColorSpace(const PdfDocument& doc,
   if (!dict || *dict == nullptr) {
     return cs;
   }
-  ReadCalWhitePoint(doc, **dict, &cs.whitePoint);
+  if (auto ok = ReadCalWhitePoint(doc, **dict, &cs.whitePoint, remainingValues); !ok) {
+    return Unexpected(ok.error());
+  }
   if (!isRgb) {
     if (auto g = ResolveRequiredFiniteDouble(doc, **dict, "Gamma", "Invalid /Gamma")) {
       cs.gamma[0] = std::max(0.01, *g);
     }
     return cs;
   }
-  ReadCalMatrix(doc, **dict, &cs.calMatrix);
-  bool ok = true;
-  const auto gamma = ReadNumberArray(doc, (*dict)->find("Gamma"), &ok);
-  if (ok && gamma.size() == 3u) {
-    cs.gamma = {std::max(0.01, gamma[0]), std::max(0.01, gamma[1]), std::max(0.01, gamma[2])};
+  if (auto ok = ReadCalMatrix(doc, **dict, &cs.calMatrix, remainingValues); !ok) {
+    return Unexpected(ok.error());
+  }
+  if (auto ok = ReadCalRgbGamma(doc, **dict, &cs.gamma, remainingValues); !ok) {
+    return Unexpected(ok.error());
   }
   return cs;
 }
@@ -1138,7 +1174,7 @@ Expected<AiColorSpace, AiImportError> ParseArrayColorSpace(const PdfDocument& do
                                   depth, allowDefaults, remainingValues);
   }
   if (IsOneOf(kind, {"CalGray", "CalRGB"})) {
-    return ParseCalColorSpace(doc, arr, kind == "CalRGB");
+    return ParseCalColorSpace(doc, arr, kind == "CalRGB", remainingValues);
   }
   if (kind == "ICCBased") {
     return ParseIccBasedColorSpace(doc, arr, resources, depth, remainingValues);

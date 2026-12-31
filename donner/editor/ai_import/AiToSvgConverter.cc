@@ -19,6 +19,7 @@
 
 #include "donner/base/FormatNumber.h"
 #include "donner/base/Transform.h"
+#include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
@@ -159,6 +160,7 @@ struct PathCmd {
 enum class ClipRule : std::uint8_t { None, NonZero, EvenOdd };
 
 constexpr std::size_t kMaxCachedShadings = 16'384u;
+constexpr std::size_t kMaxCachedImages = 16'384u;
 
 struct CachedShading {
   bool skip = false;
@@ -327,16 +329,6 @@ struct SvgOutputBudget {
   std::size_t maxAttrs =
       static_cast<std::size_t>(xml::XMLParser::Options::kDefaultMaximumTotalAttributes);
 };
-
-std::size_t CountUtf8Codepoints(std::string_view utf8) {
-  std::size_t count = 0u;
-  for (unsigned char ch : utf8) {
-    if ((ch & 0xC0u) != 0x80u) {
-      ++count;
-    }
-  }
-  return count;
-}
 
 std::vector<double> NormalizeShadingCoords(bool isAxial, const std::vector<double>& coords,
                                            bool* reverseOut) {
@@ -1117,10 +1109,24 @@ std::vector<double> ReadPdfDoubleArray(const PdfDocument& doc, const PdfValue* v
   return out;
 }
 
-bool IsCacheableShadingColorSpace(const PdfDocument& doc, const PdfValue* spec,
-                                  std::size_t depth = 0u);
+bool HasDefaultColorSpaceOverride(const PdfDocument& doc, const PdfDict& resources) {
+  const PdfValue* csMapVal = resources.find("ColorSpace");
+  if (csMapVal == nullptr) {
+    return false;
+  }
+  auto csMap = doc.resolveDict(*csMapVal);
+  if (!csMap || *csMap == nullptr) {
+    return false;
+  }
+  return (*csMap)->find("DefaultGray") != nullptr || (*csMap)->find("DefaultRGB") != nullptr ||
+         (*csMap)->find("DefaultCMYK") != nullptr;
+}
 
-bool IsCacheableColorSpaceArray(const PdfDocument& doc, const PdfArray& arr, std::size_t depth) {
+bool IsResourceIndependentColorSpace(const PdfDocument& doc, const PdfValue* spec,
+                                     std::size_t depth = 0u);
+
+bool IsResourceIndependentColorSpaceArray(const PdfDocument& doc, const PdfArray& arr,
+                                          std::size_t depth) {
   if (arr.items.empty()) {
     return false;
   }
@@ -1133,13 +1139,14 @@ bool IsCacheableColorSpaceArray(const PdfDocument& doc, const PdfArray& arr, std
     return true;
   }
   if (IsOneOf(kind, {"Separation", "DeviceN"}) && arr.items.size() >= 4u) {
-    return IsCacheableShadingColorSpace(doc, &arr.items[2], depth + 1u);
+    return IsResourceIndependentColorSpace(doc, &arr.items[2], depth + 1u);
   }
   return kind == "Indexed" && arr.items.size() >= 4u &&
-         IsCacheableShadingColorSpace(doc, &arr.items[1], depth + 1u);
+         IsResourceIndependentColorSpace(doc, &arr.items[1], depth + 1u);
 }
 
-bool IsCacheableShadingColorSpace(const PdfDocument& doc, const PdfValue* spec, std::size_t depth) {
+bool IsResourceIndependentColorSpace(const PdfDocument& doc, const PdfValue* spec,
+                                     std::size_t depth) {
   if (spec == nullptr || depth > doc.limits().maxNestingDepth) {
     return false;
   }
@@ -1151,7 +1158,13 @@ bool IsCacheableShadingColorSpace(const PdfDocument& doc, const PdfValue* spec, 
     return IsOneOf(*name, {"DeviceGray", "DeviceRGB", "DeviceCMYK", "G", "RGB", "CMYK"});
   }
   const PdfArray* arr = resolved->asArray();
-  return arr != nullptr && IsCacheableColorSpaceArray(doc, *arr, depth);
+  return arr != nullptr && IsResourceIndependentColorSpaceArray(doc, *arr, depth);
+}
+
+bool CanCacheForResources(const PdfDocument& doc, const PdfValue* csSpec,
+                          const PdfDict& resources) {
+  return !HasDefaultColorSpaceOverride(doc, resources) &&
+         IsResourceIndependentColorSpace(doc, csSpec);
 }
 
 std::optional<std::string> ReadShadingBBoxPath(const PdfDocument& doc, const PdfDict& shDict,
@@ -1206,6 +1219,44 @@ void ApplyExtGStateBlendMode(const PdfDocument& doc, const PdfValue* bmVal, Grap
   }
 }
 
+constexpr std::size_t kMaxExtGStateDashElements = 256u;
+
+bool ReadDashPatternArray(const PdfDocument& doc, const PdfValue& arraySpec,
+                          std::vector<double>* out) {
+  auto arrRes = doc.resolve(arraySpec);
+  if (!arrRes || arrRes->asArray() == nullptr ||
+      arrRes->asArray()->items.size() > kMaxExtGStateDashElements) {
+    return false;
+  }
+  out->clear();
+  out->reserve(arrRes->asArray()->items.size());
+  for (const PdfValue& item : arrRes->asArray()->items) {
+    auto v = ResolveFiniteDouble(doc, &item);
+    if (!v.has_value()) {
+      return false;
+    }
+    out->push_back(*v);
+  }
+  return true;
+}
+
+void ApplyExtGStateDashOverride(const PdfDocument& doc, const PdfValue* dashVal,
+                                GraphicsState* state) {
+  if (dashVal == nullptr) {
+    return;
+  }
+  auto resolved = doc.resolve(*dashVal);
+  if (!resolved || resolved->asArray() == nullptr || resolved->asArray()->items.size() != 2u) {
+    return;
+  }
+  std::vector<double> pattern;
+  auto phaseOpt = ResolveFiniteDouble(doc, &resolved->asArray()->items[1]);
+  if (phaseOpt.has_value() && ReadDashPatternArray(doc, resolved->asArray()->items[0], &pattern)) {
+    state->dashArray = std::move(pattern);
+    state->dashPhase = *phaseOpt;
+  }
+}
+
 void ApplyExtGStateStrokeOverrides(const PdfDocument& doc, const PdfDict& gsDict,
                                    GraphicsState* state) {
   if (auto v = ResolveFiniteDouble(doc, gsDict.find("LW")); v.has_value()) {
@@ -1220,6 +1271,7 @@ void ApplyExtGStateStrokeOverrides(const PdfDocument& doc, const PdfDict& gsDict
   if (auto v = ResolveFiniteDouble(doc, gsDict.find("ML")); v.has_value()) {
     ApplyStrokeScalarOp("M", *v, state);
   }
+  ApplyExtGStateDashOverride(doc, gsDict.find("D"), state);
 }
 
 void ApplyExtGStateOp(const PdfDocument& doc, const PdfDict& resources,
@@ -1403,7 +1455,13 @@ private:
   struct ActiveClip {
     std::string clipId;
     std::size_t saveDepth = 0u;
+    bool isEmpty = false;
   };
+
+  bool hasEmptyClip() const {
+    return std::any_of(clipStack_.begin(), clipStack_.end(),
+                       [](const ActiveClip& clip) { return clip.isEmpty; });
+  }
 
   std::size_t matchingClipPrefix(const LayerFrame& layer) const {
     const std::size_t limit = std::min(layer.openClipChain.size(), clipStack_.size());
@@ -1415,6 +1473,9 @@ private:
   }
 
   Expected<void, AiImportError> appendLeafToActiveParent(XMLNode child, std::size_t offset) {
+    if (hasEmptyClip()) {
+      return {};
+    }
     LayerFrame& layer = layerStack_.back();
     const std::size_t keep = matchingClipPrefix(layer);
     while (layer.openClipChain.size() > keep) {
@@ -1596,9 +1657,12 @@ private:
         cursor->operands[cursor->operands.size() - 2u].kind == Operand::Kind::Name &&
         cursor->operands[cursor->operands.size() - 2u].text == "OC" &&
         cursor->operands.back().kind == Operand::Kind::Name) {
-      auto layer = ocState_.resolveLayer(doc_, cursor->operands.back().text, resources);
-      if (layer.has_value()) {
-        return openOptionalContentLayer(layer->name, layer->visible, offset, cursor);
+      auto layerRes = ocState_.resolveLayer(doc_, cursor->operands.back().text, resources);
+      if (!layerRes.has_value()) {
+        return Unexpected(layerRes.error());
+      }
+      if (layerRes->has_value()) {
+        return openOptionalContentLayer((*layerRes)->name, (*layerRes)->visible, offset, cursor);
       }
     }
     cursor->markedContentOpenedLayer.push_back(false);
@@ -1820,13 +1884,18 @@ private:
   }
 
   Expected<void, AiImportError> pushPendingClip(std::size_t offset, StreamCursorState* cursor) {
-    if (cursor->pendingClipRule == ClipRule::None || cursor->path.empty()) {
-      cursor->pendingClipRule = ClipRule::None;
+    if (cursor->pendingClipRule == ClipRule::None) {
       return {};
     }
     if (!hasNestingCapacity()) {
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                       "Clip/layer container nesting exceeds limit", offset});
+    }
+    if (cursor->path.empty()) {
+      clipStack_.push_back(
+          ActiveClip{.clipId = "", .saveDepth = cursor->stateStack.size(), .isEmpty = true});
+      cursor->pendingClipRule = ClipRule::None;
+      return {};
     }
     if (!reserveElements(defsNode_.has_value() ? 2u : 3u)) {
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
@@ -1946,7 +2015,7 @@ private:
 
   Expected<void, AiImportError> emitTextString(std::string_view utf8, std::size_t offset,
                                                StreamCursorState* cursor) {
-    if (utf8.empty() || !checkTextRenderMode(cursor->state.textRenderMode)) {
+    if (utf8.empty() || !checkTextRenderMode(cursor->state.textRenderMode) || hasEmptyClip()) {
       return {};
     }
     const TextPaintFlags paint = ComputeTextPaintFlags(cursor->state);
@@ -2024,7 +2093,7 @@ private:
           return Unexpected(piece.error());
         }
         const double advanceTx =
-            static_cast<double>(CountUtf8Codepoints(*piece)) * 0.5 * cursor->state.fontSize;
+            PdfFontCache::measureAdvance(elem.text, font, cursor->state.fontSize);
         if (auto ok = showTextWithAdvance(*piece, advanceTx, offset, cursor); !ok) {
           return ok;
         }
@@ -2059,8 +2128,8 @@ private:
     if (!decoded) {
       return Unexpected(decoded.error());
     }
-    const double advanceTx =
-        static_cast<double>(CountUtf8Codepoints(*decoded)) * 0.5 * cursor->state.fontSize;
+    const double advanceTx = PdfFontCache::measureAdvance(back.text, cursor->state.activeFont.get(),
+                                                          cursor->state.fontSize);
     return showTextWithAdvance(*decoded, advanceTx, offset, cursor);
   }
 
@@ -2441,13 +2510,16 @@ private:
 
   Expected<void, AiImportError> emitShading(const std::string& name, std::size_t offset,
                                             const PdfDict& resources, const GraphicsState& state) {
+    if (hasEmptyClip()) {
+      return {};
+    }
     std::uint32_t objId = 0u;
     const PdfDict* shDict = resolveShadingDict(name, resources, &objId);
     if (shDict == nullptr) {
       return {};
     }
     const bool cacheable =
-        objId != 0u && IsCacheableShadingColorSpace(doc_, shDict->find("ColorSpace"));
+        objId != 0u && CanCacheForResources(doc_, shDict->find("ColorSpace"), resources);
     if (cacheable) {
       if (auto it = parsedShadingCache_.find(objId); it != parsedShadingCache_.end()) {
         return emitParsedShading(it->second, state, offset);
@@ -2492,7 +2564,7 @@ private:
     return &lastTransientForm_;
   }
 
-  static std::string_view StreamSubtype(const PdfStream& stream) {
+  static std::string_view StreamSubtype(const PdfStream& stream UTILS_LIFETIME_BOUND) {
     const PdfValue* subtypeVal = stream.dict.find("Subtype");
     return (subtypeVal != nullptr && subtypeVal->asName() != nullptr) ? *subtypeVal->asName()
                                                                       : std::string_view{};
@@ -2524,7 +2596,9 @@ private:
   Expected<const std::optional<std::string>*, AiImportError> resolveEncodedImageUri(
       const PdfStream& stm, std::uint32_t objId, const PdfDict& resources,
       std::optional<std::string>* transientOut) {
-    if (objId != 0u) {
+    const bool cacheable =
+        objId != 0u && CanCacheForResources(doc_, stm.dict.find("ColorSpace"), resources);
+    if (cacheable) {
       if (auto it = encodedImageCache_.find(objId); it != encodedImageCache_.end()) {
         return &it->second;
       }
@@ -2538,7 +2612,7 @@ private:
     const std::size_t cacheRoom = limits_.maxSvgOutputBytes > cachedImageBytes_
                                       ? limits_.maxSvgOutputBytes - cachedImageBytes_
                                       : 0u;
-    if (objId != 0u && uriBytes <= cacheRoom) {
+    if (cacheable && encodedImageCache_.size() < kMaxCachedImages && uriBytes <= cacheRoom) {
       cachedImageBytes_ += uriBytes;
       auto [it, _] = encodedImageCache_.emplace(objId, std::move(*uri));
       return &it->second;
@@ -2547,9 +2621,34 @@ private:
     return transientOut;
   }
 
+  Expected<void, AiImportError> populateImageAttrs(XMLNode* img, const std::string& href,
+                                                   const GraphicsState& state, std::size_t offset) {
+    const Transform2d unitFlip = MakeTransform(1.0, 0.0, 0.0, -1.0, 0.0, 1.0);
+    const Transform2d svgFromImage = unitFlip * state.svgFromUser;
+    if (auto ok =
+            SetChargedAttrs(img, {{"width", "1"}, {"height", "1"}, {"preserveAspectRatio", "none"}},
+                            offset, &outputBudget_);
+        !ok) {
+      return ok;
+    }
+    if (IsFiniteTransform(svgFromImage) && !svgFromImage.isIdentity()) {
+      if (auto ok = setChargedAttr(img, "transform", toSVGTransformString(svgFromImage), offset);
+          !ok) {
+        return ok;
+      }
+    }
+    if (auto ok = setChargedAttr(img, "href", href, offset); !ok) {
+      return ok;
+    }
+    return ApplyImageOpacityAndBlendMode(img, state, offset, &outputBudget_);
+  }
+
   Expected<void, AiImportError> emitImageXObject(const PdfStream& stm, std::uint32_t objId,
                                                  std::size_t offset, const PdfDict& resources,
                                                  const GraphicsState& state) {
+    if (hasEmptyClip()) {
+      return {};
+    }
     std::optional<std::string> transientUri;
     auto uri = resolveEncodedImageUri(stm, objId, resources, &transientUri);
     if (!uri.has_value()) {
@@ -2565,25 +2664,8 @@ private:
     if (auto ok = ChargeSvgBytes(12u, offset, &outputBudget_); !ok) {
       return ok;
     }
-    const Transform2d unitFlip = MakeTransform(1.0, 0.0, 0.0, -1.0, 0.0, 1.0);
-    const Transform2d svgFromImage = unitFlip * state.svgFromUser;
     XMLNode img = XMLNode::CreateElementNode(*xmlDoc_, "image");
-    if (auto ok = SetChargedAttrs(
-            &img, {{"width", "1"}, {"height", "1"}, {"preserveAspectRatio", "none"}}, offset,
-            &outputBudget_);
-        !ok) {
-      return ok;
-    }
-    if (IsFiniteTransform(svgFromImage) && !svgFromImage.isIdentity()) {
-      if (auto ok = setChargedAttr(&img, "transform", toSVGTransformString(svgFromImage), offset);
-          !ok) {
-        return ok;
-      }
-    }
-    if (auto ok = setChargedAttr(&img, "href", ***uri, offset); !ok) {
-      return ok;
-    }
-    if (auto ok = ApplyImageOpacityAndBlendMode(&img, state, offset, &outputBudget_); !ok) {
+    if (auto ok = populateImageAttrs(&img, ***uri, state, offset); !ok) {
       return ok;
     }
     return appendLeafToActiveParent(std::move(img), offset);
@@ -2706,8 +2788,25 @@ private:
                 : emitTransformedStrokePath(node, cursor, offset);
   }
 
+  Expected<void, AiImportError> applyPathFillStyle(XMLNode* node, const GraphicsState& state,
+                                                   bool doFill, bool evenOdd, std::size_t offset) {
+    if (!doFill) {
+      return setChargedAttr(node, "fill", "none", offset);
+    }
+    if (auto ok = setChargedAttr(node, "fill", state.fillColor.toHexString(), offset); !ok) {
+      return ok;
+    }
+    if (evenOdd) {
+      return setChargedAttr(node, "fill-rule", "evenodd", offset);
+    }
+    return {};
+  }
+
   Expected<void, AiImportError> emitPath(const StreamCursorState& cursor, bool doFill,
                                          bool doStroke, bool evenOdd, std::size_t offset) {
+    if (hasEmptyClip()) {
+      return {};
+    }
     const GraphicsState& state = cursor.state;
     if (auto ok = ChargeSvgBytes(8u, offset, &outputBudget_); !ok) {
       return ok;
@@ -2719,16 +2818,7 @@ private:
         !ok) {
       return ok;
     }
-    if (doFill) {
-      if (auto ok = setChargedAttr(&node, "fill", state.fillColor.toHexString(), offset); !ok) {
-        return ok;
-      }
-      if (evenOdd) {
-        if (auto ok = setChargedAttr(&node, "fill-rule", "evenodd", offset); !ok) {
-          return ok;
-        }
-      }
-    } else if (auto ok = setChargedAttr(&node, "fill", "none", offset); !ok) {
+    if (auto ok = applyPathFillStyle(&node, state, doFill, evenOdd, offset); !ok) {
       return ok;
     }
     if (doStroke) {
