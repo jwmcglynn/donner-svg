@@ -20268,6 +20268,11 @@ TEST_F(RendererRegressionTests, MaskWithAClipPathWithoutItsPathDoesNotShowWhatIt
            Case{"without_a_fill", PathOverTheLimit(R"svg(fill="none")svg")},
            Case{"with_another_child", R"svg(<rect width="0.001" height="0.001"/>)svg" + path},
            Case{"use", R"svg(<use href="#p"/></clipPath><defs>)svg" + path + "</defs><clipPath>"},
+           Case{"use_with_a_clip",
+                R"svg(<use href="#p" clip-path="url(#whole)"/></clipPath>
+                      <clipPath id="whole" clipPathUnits="objectBoundingBox">
+                        <rect width="1" height="1"/></clipPath><defs>)svg" +
+                    path + "</defs><clipPath>"},
            Case{"nested", R"svg(<rect width="64" height="64" clip-path="url(#inner)"/></clipPath>
                                 <clipPath id="inner">)svg" +
                               path},
