@@ -1477,6 +1477,15 @@ struct TextParams {
   /// The element's `color-rendering`. A renderer may convert colors accurately for every value, as
   /// the renderers in this library do.
   ColorRendering colorRendering = ColorRendering::Auto;
+  /// When non-empty, only runs whose index satisfies `spanDrawMask[runIndex] != 0` are painted.
+  /// Layout still uses every run so glyph positions stay unchanged. Borrowed synchronously.
+  std::span<const std::uint8_t> spanDrawMask;
+  /// When true, staged element and span pattern paints remain intact after this draw so a later
+  /// draw pass of the same text element (such as a foreground pass after shadows) can reuse them.
+  bool retainStagedPatterns = false;
+  /// When true, paint active fill, stroke, decoration, and emphasis geometry as opaque black
+  /// coverage (preserving span opacity) so `text-shadow` ignores foreground paint alpha.
+  bool drawAsShadowCoverage = false;
 };
 
 /**
@@ -1799,6 +1808,10 @@ public:
 
   /// Shared per-frame CSS mask rasterization work budget for this renderer family, when supported.
   [[nodiscard]] virtual RendererCssMaskWorkBudget* cssMaskWorkBudget() { return nullptr; }
+  /// Shared per-frame text materialization and decoration work budget, when supported.
+  [[nodiscard]] virtual RendererTextMaterializationBudget* textMaterializationBudget() {
+    return nullptr;
+  }
 
   /// Counts content that the caller cannot draw as a refusal of \ref cssMaskWorkBudget, so a mask
   /// that is open now does not show what the content hides. A snapshot counts it in each replay.
@@ -1833,6 +1846,9 @@ public:
       UTILS_LIFETIME_BOUND {
     return nullptr;
   }
+
+  /// Returns true when \ref pushFilterLayer executes filter graphs rather than acting as a no-op.
+  [[nodiscard]] virtual bool supportsFilterLayers() const { return true; }
 
   /// Returns true when offscreen payloads can stay on the GPU for composition on this renderer's
   /// device. This does not imply that a texture can be handed to another thread or device.

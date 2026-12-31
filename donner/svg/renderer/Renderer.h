@@ -279,6 +279,9 @@ public:
   /// Pops the most recent filter layer.
   void popFilterLayer() override;
 
+  /// Returns true when \ref pushFilterLayer executes filter graphs rather than acting as a no-op.
+  [[nodiscard]] bool supportsFilterLayers() const override;
+
   /**
    * Begins mask rendering.
    *
@@ -426,6 +429,7 @@ public:
   [[nodiscard]] RendererSurfaceBudget* surfaceBudget() override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
   [[nodiscard]] RendererCssMaskWorkBudget* cssMaskWorkBudget() override;
+  [[nodiscard]] RendererTextMaterializationBudget* textMaterializationBudget() override;
 
   /// Creates an offscreen renderer of the active backend type.
   [[nodiscard]] std::unique_ptr<RendererInterface> createOffscreenInstance() const override;

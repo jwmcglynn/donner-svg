@@ -1033,6 +1033,31 @@ TEST(TextEngineTest, OnlyAppliedVariationChangesBreakCrossSpanKerning) {
   EXPECT_THAT(secondGlyphPosition("Missing Face", kWeight, 100.0, 700.0), DoubleEq(13.0));
 }
 
+TEST(TextEngineTest, ShapedTextOutlineAppliesFontVariations) {
+  Registry registry;
+  FontManager fontManager(registry);
+  fontManager.addFontFace(LoadResvgFontFace(
+      "case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf", "Variable Face"));
+  TextEngine engine(fontManager, registry,
+                    std::make_unique<TextBackendFull>(fontManager, registry));
+  const std::vector<RcString> families = {RcString("Variable Face")};
+  const FontHandle face = fontManager.findFont("Variable Face", 400, 0, 5);
+  ASSERT_THAT(static_cast<bool>(face), testing::IsTrue());
+  constexpr uint32_t kWeight = 0x77676874u;
+  FontVariationSettings light;
+  FontVariationSettings heavy;
+  ASSERT_THAT(light.set(kWeight, 100.0), testing::IsTrue());
+  ASSERT_THAT(heavy.set(kWeight, 900.0), testing::IsTrue());
+  const auto lightOutline =
+      engine.shapedTextOutlineResultWithFallback(face, 20.0f, "A", families, 400, 0, 5, {}, &light);
+  const auto heavyOutline =
+      engine.shapedTextOutlineResultWithFallback(face, 20.0f, "A", families, 400, 0, 5, {}, &heavy);
+  ASSERT_THAT(lightOutline.outline.empty(), testing::IsFalse());
+  ASSERT_THAT(heavyOutline.outline.empty(), testing::IsFalse());
+  EXPECT_THAT(std::ranges::equal(heavyOutline.outline.points(), lightOutline.outline.points()),
+              testing::IsFalse());
+}
+
 // CSS Fonts 4 limits font-weight and font-stretch to the ranges that the matched rule declares.
 // font-variation-settings is not limited, and an omitted descriptor allows the font's own range.
 TEST(TextEngineTest, DeclaredFaceRangesLimitAutomaticVariations) {
@@ -1827,6 +1852,50 @@ TEST(TextEngineTest, DevanagariConjunctSplitAcrossTspansShapesIdenticallyToUnspl
   }
 }
 
+TEST(TextEngineTest, DevanagariConjunctWithEmphasisShapesIdenticallyAcrossTspans) {
+  Registry registry;
+  FontManager fonts(registry);
+  ASSERT_THAT(
+      static_cast<bool>(LoadResvgFont(fonts, "NotoSansDevanagari-Regular.ttf", "Noto Devanagari")),
+      testing::IsTrue());
+  auto params = MakeTextParams(32.0);
+  params.fontFamilies = {RcString("Noto Devanagari")};
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+  components::ResolvedTextEmphasis emp;
+  emp.style.kind = TextEmphasisStyle::Kind::FilledDot;
+  emp.color = css::RGBA::RGB(0, 0, 0);
+
+  components::ComputedTextComponent unsplit;
+  auto whole = MakeSpan("\u0928\u092E\u0938\u094D\u0924\u0947");
+  whole.emphasis = emp;
+  unsplit.spans.push_back(std::move(whole));
+  const auto expected = engine.layout(unsplit, params);
+
+  components::ComputedTextComponent split;
+  auto head = MakeSpan("\u0928\u092E\u0938");
+  head.emphasis = emp;
+  auto tail = MakeSpan("\u094D\u0924\u0947");
+  tail.startsNewChunk = false;
+  tail.emphasis = emp;
+  split.spans.push_back(std::move(head));
+  split.spans.push_back(std::move(tail));
+  const auto actual = engine.layout(split, params);
+
+  std::vector<int> expectedGlyphs;
+  for (const auto& run : expected) {
+    for (const auto& g : run.glyphs) {
+      expectedGlyphs.push_back(g.glyphIndex);
+    }
+  }
+  std::vector<int> actualGlyphs;
+  for (const auto& run : actual) {
+    for (const auto& g : run.glyphs) {
+      actualGlyphs.push_back(g.glyphIndex);
+    }
+  }
+  EXPECT_THAT(actualGlyphs, testing::ElementsAreArray(expectedGlyphs));
+}
+
 TEST(TextEngineTest, IncompatibleAdjacentTspansDoNotLigateAcrossBoundary) {
   Registry registry;
   FontManager fonts(registry);
@@ -2010,6 +2079,64 @@ TEST(TextEngineTest, IncompatibleAdjacentTspansDoNotLigateAcrossBoundary) {
     EXPECT_THAT(docEngine.getSubStringLength(innerHandle, 0, 1),
                 testing::Optional(testing::Gt(20.0)));
   }
+  for (const std::string_view style : {"text-shadow:4px 0 blue", "text-emphasis:filled dot blue"}) {
+    SCOPED_TRACE(style);
+    ParseWarningSink warnings;
+    const std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text id="t" x="20" y="60" font-family="Amiri" font-size="32">f<tspan style=")svg" +
+        std::string(style) + R"svg(">i</tspan></text></svg>)svg";
+    auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(parsed, NoParseError());
+    auto doc = std::move(parsed).result();
+    Registry& docRegistry = doc.registry();
+    FontManager docFonts(docRegistry);
+    ASSERT_THAT(static_cast<bool>(LoadResvgFont(docFonts, "Amiri-Regular.ttf", "Amiri")),
+                testing::IsTrue());
+    TextEngine docEngine(docFonts, docRegistry,
+                         std::make_unique<TextBackendFull>(docFonts, docRegistry));
+    const auto textEl = doc.querySelector("#t");
+    ASSERT_THAT(textEl, testing::Optional(_));
+    const EntityHandle textHandle = textEl->unsafeEntityHandle();
+    docEngine.prepareForElement(textHandle, warnings);
+    const auto& geom = docEngine.ensureComputedTextGeometryComponent(textHandle);
+    EXPECT_THAT(geom.runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  }
+  {
+    ParseWarningSink warnings;
+    const std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text id="t" x="20" y="60" font-family="Amiri" font-size="32" style="text-emphasis:filled dot blue">f<tspan>i</tspan></text></svg>)svg";
+    auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(parsed, NoParseError());
+    auto doc = std::move(parsed).result();
+    Registry& docRegistry = doc.registry();
+    FontManager docFonts(docRegistry);
+    ASSERT_THAT(static_cast<bool>(LoadResvgFont(docFonts, "Amiri-Regular.ttf", "Amiri")),
+                testing::IsTrue());
+    TextEngine docEngine(docFonts, docRegistry,
+                         std::make_unique<TextBackendFull>(docFonts, docRegistry));
+    const auto textEl = doc.querySelector("#t");
+    ASSERT_THAT(textEl, testing::Optional(_));
+    const EntityHandle textHandle = textEl->unsafeEntityHandle();
+    docEngine.prepareForElement(textHandle, warnings);
+    const auto& geom = docEngine.ensureComputedTextGeometryComponent(textHandle);
+    EXPECT_THAT(geom.runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(IsEmpty())));
+  }
+}
+
+TEST(TextEngineTest, ShapedTextOutlineFallsBackAcrossFontFamilies) {
+  Registry registry;
+  FontManager fonts(registry);
+  const FontHandle primary = LoadResvgFont(fonts, "Amiri-Regular.ttf", "Amiri");
+  ASSERT_TRUE(static_cast<bool>(primary));
+  ASSERT_TRUE(static_cast<bool>(LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus 1p")));
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+  constexpr std::string_view kReferenceMark = "\xE2\x80\xBB";  // U+203B
+  ASSERT_TRUE(engine.shapedTextOutline(primary, 20.0f, kReferenceMark).empty());
+  const std::array<RcString, 2> families{RcString("Amiri"), RcString("Mplus 1p")};
+  const Path outline = engine.shapedTextOutlineWithFallback(
+      primary, 20.0f, kReferenceMark, families, 400, static_cast<int>(FontStyle::Normal),
+      static_cast<int>(FontStretch::Normal));
+  EXPECT_FALSE(outline.empty());
 }
 
 TEST(TextEngineTest, DifferentScriptAdjacentTspansDoNotDegradeTrailingConjunct) {

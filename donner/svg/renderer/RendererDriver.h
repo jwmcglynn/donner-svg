@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -26,11 +27,14 @@
 
 namespace donner::svg {
 
+class PropertyRegistry;
 class SVGDocument;
 namespace components {
 class StyleResourceBudget;
 struct ComputedPatternComponent;
 struct ComputedStyleComponent;
+struct ComputedTextComponent;
+struct ComputedTextGeometryComponent;
 struct LoadedImageComponent;
 struct LoadedSVGImageComponent;
 struct MaskComponent;
@@ -130,6 +134,23 @@ public:
   void setMaximumSnapshotDecorationBytesForTesting(std::size_t maximumBytes) {
     maximumSnapshotDecorationBytes_ = maximumBytes;
   }
+
+  /// Per-element cache and shared work budget for \ref MeasureTextEmphasisPaddingForRun.
+  struct TextEmphasisPaddingSession {
+    TextEmphasisPaddingSession();
+    ~TextEmphasisPaddingSession();
+    TextEmphasisPaddingSession(const TextEmphasisPaddingSession&) = delete;
+    TextEmphasisPaddingSession& operator=(const TextEmphasisPaddingSession&) = delete;
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+  };
+
+  /// Returns the bounds padding needed for a text run's emphasis mark, measuring custom strings
+  /// when text rendering is built in.
+  [[nodiscard]] static double MeasureTextEmphasisPaddingForRun(
+      Registry& registry, const components::ComputedTextGeometryComponent& geometry,
+      const components::ComputedTextComponent* text, const PropertyRegistry& props,
+      std::size_t runIndex, double safeFontPx, TextEmphasisPaddingSession& session);
 
   /**
    * Create a renderer driver that will forward traversal output to the given

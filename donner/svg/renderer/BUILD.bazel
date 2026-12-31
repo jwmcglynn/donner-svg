@@ -355,6 +355,7 @@ donner_perf_sensitive_cc_library(
         ":renderer_interface",
         "//donner/base",
         "//donner/svg/components/text:components",
+        "//donner/svg/text:grapheme_break",
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_types",
     ],
@@ -704,6 +705,9 @@ donner_cc_library(
     ],
     local_defines = select({
         ":text_enabled": ["DONNER_TEXT_ENABLED"],
+        "//conditions:default": [],
+    }) + select({
+        ":filters_enabled": ["DONNER_FILTERS_ENABLED"],
         "//conditions:default": [],
     }),
     # Gate behind the same enable_geode build flag as the Geode device and

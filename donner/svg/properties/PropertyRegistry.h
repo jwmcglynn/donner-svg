@@ -193,6 +193,13 @@ public:
  * | `text-decoration-style` | \ref textDecorationStyle | `solid` |
  * | `text-decoration-color` | \ref textDecorationColor | (declaring element's fill) |
  * | `text-decoration-thickness` | \ref textDecorationThickness | `auto` |
+ * | `text-underline-offset` | \ref textUnderlineOffset | `auto` |
+ * | `text-underline-position` | \ref textUnderlinePosition | `auto` |
+ * | `text-shadow` | \ref textShadow | `none` |
+ * | `text-emphasis` | shorthand for `text-emphasis-style` and `text-emphasis-color` | `none` |
+ * | `text-emphasis-style` | \ref textEmphasisStyle | `none` |
+ * | `text-emphasis-color` | \ref textEmphasisColor | `currentcolor` |
+ * | `text-emphasis-position` | \ref textEmphasisPosition | `over right` |
  * | `dominant-baseline` | \ref dominantBaseline | `auto` |
  * | `vertical-align` | shorthand for the two longhands below | `baseline` |
  * | `alignment-baseline` | \ref alignmentBaseline | `baseline` |
@@ -611,6 +618,31 @@ public:
   Property<TextDecorationThickness> textDecorationThickness{
       "text-decoration-thickness", []() { return std::optional(TextDecorationThickness{}); }};
 
+  /// CSS `text-underline-offset` property. Inherited. Defaults to `auto`.
+  Property<TextUnderlineOffset, PropertyCascade::Inherit> textUnderlineOffset{
+      "text-underline-offset", []() { return std::optional(TextUnderlineOffset{}); }};
+
+  /// CSS `text-underline-position` property. Inherited. Defaults to `auto`.
+  Property<TextUnderlinePosition, PropertyCascade::Inherit> textUnderlinePosition{
+      "text-underline-position", []() { return std::optional(TextUnderlinePosition::Auto); }};
+
+  /// CSS `text-shadow` property. Inherited. Empty vector represents `none`.
+  Property<std::vector<TextShadow>, PropertyCascade::Inherit> textShadow{
+      "text-shadow",
+      []() -> std::optional<std::vector<TextShadow>> { return std::vector<TextShadow>(); }};
+
+  /// CSS `text-emphasis-style` property. Inherited. Defaults to `none`.
+  Property<TextEmphasisStyle, PropertyCascade::Inherit> textEmphasisStyle{
+      "text-emphasis-style", []() { return std::optional(TextEmphasisStyle{}); }};
+
+  /// CSS `text-emphasis-color` property. Inherited. Unset resolves to `currentcolor`.
+  Property<css::Color, PropertyCascade::Inherit> textEmphasisColor{
+      "text-emphasis-color", []() -> std::optional<css::Color> { return std::nullopt; }};
+
+  /// CSS `text-emphasis-position` property. Inherited. Defaults to `over right`.
+  Property<TextEmphasisPosition, PropertyCascade::Inherit> textEmphasisPosition{
+      "text-emphasis-position", []() { return std::optional(TextEmphasisPosition{}); }};
+
   /// `dominant-baseline` property, which determines the baseline alignment for text.
   /// Inherited (CSS Inline Layout 3). Defaults to \ref DominantBaseline::Auto.
   Property<DominantBaseline, PropertyCascade::Inherit> dominantBaseline{
@@ -759,10 +791,11 @@ public:
         fontOpticalSizing, fontVariationSettings, fontVariant, fontSynthesisSmallCaps,
         fontSynthesisStyle, fontKerning, fontSizeAdjust, textTransform, overflowWrap, whiteSpace,
         whiteSpaceCollapse, direction, unicodeBidi, textAnchor, textDecoration, textDecorationStyle,
-        textDecorationColor, textDecorationThickness, dominantBaseline, writingMode,
-        textOrientation, inlineSize, letterSpacing, wordSpacing, baselineShift, alignmentBaseline,
-        mixBlendMode, isolation, imageRendering, colorRendering, shapeRendering, textRendering,
-        paintOrder, textIndent, colorScheme);
+        textDecorationColor, textDecorationThickness, textUnderlineOffset, textUnderlinePosition,
+        textShadow, textEmphasisStyle, textEmphasisColor, textEmphasisPosition, dominantBaseline,
+        writingMode, textOrientation, inlineSize, letterSpacing, wordSpacing, baselineShift,
+        alignmentBaseline, mixBlendMode, isolation, imageRendering, colorRendering, shapeRendering,
+        textRendering, paintOrder, textIndent, colorScheme);
   }
 
   /**
@@ -900,6 +933,19 @@ public:
   /// Compute font-relative decoration lengths before a descendant explicitly inherits them.
   /// @param rootFontSizePx Root computed font size for rem units.
   void resolveTextDecorationThickness(double rootFontSizePx = 16.0);
+
+  /// Compute font-relative `text-underline-offset` lengths before inheritance.
+  /// @param rootFontSizePx Root computed font size for rem units.
+  void resolveTextUnderlineOffset(double rootFontSizePx = 16.0);
+
+  /// Compute omitted `text-emphasis-style` shapes (`filled`/`open`) against writing mode before
+  /// inheritance.
+  /// @param verticalWritingMode Explicit writing-mode override, or nullopt to use this element's.
+  void resolveTextEmphasisStyle(std::optional<bool> verticalWritingMode = std::nullopt);
+
+  /// Compute font-relative `text-shadow` lengths before inheritance.
+  /// @param rootFontSizePx Root computed font size for rem units.
+  void resolveTextShadows(double rootFontSizePx = 16.0);
 
   /// Compute the `em` and `rem` parts of animated stroke and spacing lengths with the font size of
   /// this element, so that a child with another font size inherits the length and not its unit.
