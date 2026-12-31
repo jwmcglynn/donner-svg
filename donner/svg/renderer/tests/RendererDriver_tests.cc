@@ -7037,6 +7037,42 @@ TEST_F(RendererDriverFilterInputTest, MarkersHaveNoBounds) {
               ElementsAre(Optional(IsUnbounded())));
 }
 
+TEST_F(RendererDriverFilterInputTest, TextThatPaintsAwayFromItsGlyphsHasNoBounds) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The first layer is the one of the filter function. A text shadow can open more.
+  const auto textBounds = [this](std::string_view content) {
+    const std::vector<std::optional<Box2d>> bounds = contentBounds(std::string(content));
+    return bounds.empty() ? std::nullopt : bounds.front();
+  };
+  for (const std::string_view text : {
+           R"svg(<text y="20" $F>X</text>)svg",
+           R"svg(<g text-decoration="underline"><text y="20" $F>X</text></g>)svg",
+           R"svg(<g style="text-underline-offset: 90px"><text y="20" $F>X</text></g>)svg",
+       }) {
+    SCOPED_TRACE(text);
+    EXPECT_THAT(textBounds(text), Optional(testing::Not(IsUnbounded())));
+  }
+  for (const std::string_view text : {
+           R"svg(<g $F><text y="20" style="text-shadow: 90px 0 blue">X</text></g>)svg",
+           R"svg(<g $F><text y="20">X
+                   <tspan style="text-shadow: 90px 0 blue">X</tspan></text></g>)svg",
+           R"svg(<style>text::first-line { text-shadow: 90px 0 blue }</style>
+                 <text y="20" $F>X</text>)svg",
+           R"svg(<g $F><text y="20" style="text-emphasis: filled dot">X</text></g>)svg",
+           R"svg(<g style="text-decoration: underline; text-underline-offset: 90px">
+                   <text y="20" $F>X</text></g>)svg",
+           R"svg(<g style="text-decoration: underline; text-underline-offset: 90px">
+                   <g style="text-underline-offset: auto"><text y="20" $F>X</text></g></g>)svg",
+           R"svg(<g style="text-decoration: underline; text-underline-position: under">
+                   <text y="20" $F>X</text></g>)svg",
+           R"svg(<g style="text-decoration: underline 90px"><text y="20" $F>X</text></g>)svg",
+       }) {
+    SCOPED_TRACE(text);
+    EXPECT_THAT(textBounds(text), Optional(IsUnbounded()));
+  }
+}
+
 TEST_F(RendererDriverFilterInputTest, ReferenceBetweenFunctionsBoundsTheLaterOnes) {
   DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   // The layer of the last function opens first.

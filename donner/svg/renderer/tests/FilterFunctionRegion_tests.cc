@@ -147,6 +147,15 @@ constexpr Scene kScenes[] = {
      "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
     {"TextOutside", R"svg(<text x="-22" y="40" font-size="24" fill="seagreen" $F>O</text>)svg",
      "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
+    {"TextShadowNearerThanItsText",
+     R"svg(<g $F><text x="-122" y="40" font-size="24" fill="seagreen"
+                       style="text-shadow: 100px 0 orange">O</text></g>)svg",
+     "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
+    {"UnderlineFarBelowItsText",
+     R"svg(<g $F><text x="-22" y="-60" font-size="24" fill="seagreen"
+                       style="text-decoration: underline; text-underline-offset: 100px">O</text>
+           </g>)svg",
+     "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
     {"MarkerAcrossTheEdge",
      R"svg(<marker id="m" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16">
              <rect width="16" height="16" fill="orange"/></marker>
