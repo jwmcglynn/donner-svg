@@ -4198,6 +4198,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     MixBlendMode blendMode = MixBlendMode::Normal;
     /// Index into \ref layerComposites for this layer's composite.
     size_t compositeIndex = kNoComposite;
+    /// Whether the layer got no texture, so that its content is not drawn.
+    bool allocationRejected = false;
   };
   static_assert(!std::is_copy_constructible_v<LayerStackFrame>,
                 "A copyable layer stack frame would let vector growth copy its texture handles.");
@@ -4920,7 +4922,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                 "A copyable filter stack frame would let vector growth copy its clip entries.");
   std::vector<ClipStackEntry> clipStack;
   std::vector<FilterStackFrame> filterStack;
-  std::size_t rejectedFilterDepth = 0;
+  /// Count of open layers and filter layers whose content is not drawn, because they got no texture
+  /// or show nothing.
+  std::size_t rejectedScopeDepth = 0;
 
   /// The target beneath one open isolated, mask or filter layer, and the filter-stack depth at its
   /// push. A filter stage that reads the backdrop skips the filtered element's own layers through
@@ -5742,9 +5746,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   /// Starts \p entry with the rectangle of \p clip. A turned rectangle that is too large for exact
   /// edges clips everything, as on the CPU renderer, and counts as lost if it can reach the target.
-  /// @return False if the clip was pushed already, because a filter around it was refused.
+  /// @return False if the clip was pushed already, because the content of a layer or a
+  /// filter around it is not drawn.
   bool initializeClipEntry(const ResolvedClip& clip, ClipStackEntry& entry) {
-    if (rejectedFilterDepth != 0) {
+    if (rejectedScopeDepth != 0) {
+      // INVARIANT: The pop of an invisible clip restores this count, so it must be the current one.
+      entry.refusalsBefore = cssMaskWorkBudget->refusals;
       pushClipEntry(std::move(entry));
       return false;
     }
@@ -5798,16 +5805,50 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return device && pipeline && gradientPipeline && imagePipeline && encoder;
   }
 
-  void pushRejectedFilterFrame() {
-    FilterStackFrame frame;
+  /// Starts a layer or a filter layer whose content is not drawn: until \ref endRejectedScope no
+  /// encoder is active.
+  /// @param frame Frame of the layer, which takes the active encoder.
+  template <typename Frame>
+  void beginRejectedScope(Frame& frame) {
     frame.savedEncoder = std::move(encoder);
     frame.savedTarget = aliasOf(target);
     frame.allocationRejected = true;
-    // The pop restores the clip stack from the frame, so the frame must hold it.
+    ++rejectedScopeDepth;
+  }
+
+  /// Ends what \ref beginRejectedScope started, and draws into the target below again.
+  /// @param frame Frame of the layer, already removed from its stack.
+  template <typename Frame>
+  void endRejectedScope(Frame& frame) {
+    if (rejectedScopeDepth != 0) {
+      --rejectedScopeDepth;
+    }
+    if (frame.savedEncoder) {
+      target = aliasOf(frame.savedTarget);
+      replaceActiveEncoder(std::move(frame.savedEncoder));
+      updateEncoderScissor();
+    }
+  }
+
+  /// Keeps the encoder below a layer that is still open until the submission.
+  /// @param frame Frame of the layer, which gives up its encoder.
+  template <typename Frame>
+  void retireSavedEncoder(Frame& frame) {
+    // INVARIANT: Only a rejected layer saves an encoder that is not finished. Without this its
+    // draws would be missing from the submission.
+    if (frame.allocationRejected && frame.savedEncoder) {
+      frame.savedEncoder->finish();
+    }
+    retireFinishedEncoder(std::move(frame.savedEncoder));
+  }
+
+  void pushRejectedFilterFrame() {
+    FilterStackFrame frame;
+    beginRejectedScope(frame);
+    // INVARIANT: The pop restores the clip stack from the frame, so the frame must hold it.
     frame.savedClipStack = std::move(clipStack);
     clipStack.clear();
     filterStack.push_back(std::move(frame));
-    ++rejectedFilterDepth;
   }
 
   /// Returns the referenced pattern entity when \p server points to a valid pattern, else null.
@@ -10735,7 +10776,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   void retireOpenLayerStack(bool submitRecordedWork) {
     for (LayerStackFrame& frame : layerStack) {
       if (submitRecordedWork) {
-        retireFinishedEncoder(std::move(frame.savedEncoder));
+        retireSavedEncoder(frame);
       }
       releaseTextureAtFrameEnd(std::move(frame.layerTexture), frame.layerDesc);
     }
@@ -10744,11 +10785,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   void retireOpenFilterStack(bool submitRecordedWork) {
     for (FilterStackFrame& frame : filterStack) {
-      if (submitRecordedWork && frame.savedEncoder) {
-        if (frame.allocationRejected) {
-          frame.savedEncoder->finish();
-        }
-        retireFinishedEncoder(std::move(frame.savedEncoder));
+      if (submitRecordedWork) {
+        retireSavedEncoder(frame);
       }
       releaseTextureAtFrameEnd(std::move(frame.layerTexture), frame.layerDesc);
       releaseTextureAtFrameEnd(std::move(frame.backdropTexture), frame.backdropDesc);
@@ -10758,7 +10796,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       filterExecutionBudget->release(frame.filterReservation);
     }
     filterStack.clear();
-    rejectedFilterDepth = 0;
+    rejectedScopeDepth = 0;
   }
 
   void retireOpenMaskStack(bool submitRecordedWork) {
@@ -10849,8 +10887,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   void resetForBeginFrame(const RenderViewport& nextViewport) {
-    // A frame that never reached endFrame submits nothing, and what it touched is retained or
-    // returned below; its entries' views go first, with the bind groups naming its clip masks.
+    // INVARIANT: The views of a frame that never reached endFrame go first, with the bind groups
+    // that name its clip masks. The frame submits nothing, and its textures are kept or returned
+    // below.
     if (frameRecordingOpen || frameRecordingAbandoned || frameArenaWriteFailed) {
       releaseAllRetainedViews();
     }
@@ -10870,9 +10909,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     encoder.reset();
     frameFinishedEncoders.clear();
     discardFrameGpuEncoder();
-    // An unfinished frame can leave pattern tiles, clips, open scopes, and pending releases
-    // behind. Retire them before resetting their budget. Unsubmitted work returns to the pool;
-    // resources whose submission is uncertain stay retained until device teardown.
+    // INVARIANT: What an unfinished frame left open is retired before its budget is reset. Textures
+    // of work that was not submitted return to the pool. If the submission is uncertain, they are
+    // kept until the device goes away.
     retireUnconsumedPatternTilesAtFrameEnd(OuterPatternState::kDrop);
     retireOpenFrameStacksAtBoundary(/*submitRecordedWork=*/false);
     if (frameRecordingAbandoned) {
@@ -10881,7 +10920,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       drainPendingReleases();
     }
     geometryDebugEdges.clear();
-    rejectedFilterDepth = 0;
+    rejectedScopeDepth = 0;
     frameRecordingAbandoned = false;
     frameArenaWriteFailed = false;
     if (frameResourceScopeDepth == 0) {
@@ -10903,8 +10942,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     lastDrawSourceEntity = entt::null;
     pendingBatch.reset();
     beginFrameRetainedComposites();
-    // Nothing to give back after an endFrame. A frame that never reached one gives its loans back
-    // here.
+    // INVARIANT: A frame that never reached endFrame gives its loans back here.
     releaseFrameLoans();
     transientTextEncodes.clear();
   }
@@ -11899,9 +11937,17 @@ void RendererGeode::pushIsolatedLayer(double opacity, MixBlendMode blendMode) {
                                   impl_->gpuTextureFormat(),
                                   gpu::TextureUsage::RenderAttachment | gpu::TextureUsage::Sampled |
                                       gpu::TextureUsage::CopySrc};
+  Impl::LayerStackFrame frame;
+  frame.opacity = opacity;
+  // INVARIANT: Read the count before the layer asks for its texture, so that the pop can drop that
+  // refusal if the layer shows nothing.
+  frame.refusalsBefore = impl_->cssMaskWorkBudget->refusals;
   gpu::Texture layerTexture = impl_->acquireTexture(td);
   if (!layerTexture.isValid()) {
-    impl_->layerStack.push_back({});
+    // INVARIANT: The content must not reach the target below, where it would be drawn without the
+    // opacity and the blend mode of the layer.
+    impl_->beginRejectedScope(frame);
+    impl_->layerStack.push_back(std::move(frame));
     return;
   }
   const size_t compositeIndex = impl_->layerComposites.claim();
@@ -11909,13 +11955,10 @@ void RendererGeode::pushIsolatedLayer(double opacity, MixBlendMode blendMode) {
   // INVARIANT: Finish the outer encoder first, so that its draws reach the target before the layer.
   impl_->encoder->finish();
 
-  Impl::LayerStackFrame frame;
   frame.savedEncoder = std::move(impl_->encoder);
   frame.savedTarget = Impl::aliasOf(impl_->target);
   frame.layerTexture = std::move(layerTexture);
   frame.layerDesc = td;
-  frame.opacity = opacity;
-  frame.refusalsBefore = impl_->cssMaskWorkBudget->refusals;
   frame.blendMode = blendMode;
   frame.compositeIndex = compositeIndex;
 
@@ -11940,12 +11983,15 @@ void RendererGeode::popIsolatedLayer() {
   Impl::LayerStackFrame frame = std::move(impl_->layerStack.back());
   impl_->layerStack.pop_back();
 
-  // INVARIANT: The content of a layer that got no texture was drawn into the target below, so its
-  // refusals stay.
+  // INVARIANT: A layer that got no texture has lost all its content. Its refusal stays, unless the
+  // layer would show nothing anyway.
+  const PaintLossScope losses(*impl_->cssMaskWorkBudget, frame.opacity > 0.0, frame.refusalsBefore);
+  if (frame.allocationRejected) {
+    impl_->endRejectedScope(frame);
+  }
   if (!frame.layerTexture.isValid()) {
     return;
   }
-  const PaintLossScope losses(*impl_->cssMaskWorkBudget, frame.opacity > 0.0, frame.refusalsBefore);
   if (!impl_->clipStack.empty()) {
     impl_->clipStack.pop_back();
   }
@@ -12036,7 +12082,7 @@ void RendererGeode::pushFilterLayer(const components::FilterGraph& filterGraph,
                                     const std::optional<Box2d>& filterRegion) {
   impl_->flushPendingBatch();
   impl_->pushLayerBackdropRecord();
-  if (impl_->rejectedFilterDepth != 0) {
+  if (impl_->rejectedScopeDepth != 0) {
     impl_->pushRejectedFilterFrame();
     return;
   }
@@ -12101,14 +12147,7 @@ void RendererGeode::popFilterLayer() {
   impl_->restoreFilterCaptureTransform(frame);
 
   if (frame.allocationRejected) {
-    if (impl_->rejectedFilterDepth != 0) {
-      --impl_->rejectedFilterDepth;
-    }
-    if (frame.savedEncoder) {
-      impl_->target = Impl::aliasOf(frame.savedTarget);
-      impl_->replaceActiveEncoder(std::move(frame.savedEncoder));
-      impl_->updateEncoderScissor();
-    }
+    impl_->endRejectedScope(frame);
     return;
   }
 
@@ -12452,7 +12491,7 @@ bool RendererGeode::beginPatternWindow(const Box2d& windowRect, const Transform2
 bool RendererGeode::beginPatternRaster(const Box2d& tileRect, const Transform2d& targetFromPattern,
                                        const std::optional<Vector2i>& rasterSize) {
   if (impl_->frameRecordingAbandoned || impl_->frameGpuEncoder == nullptr || !impl_->encoder ||
-      impl_->rejectedFilterDepth != 0 || !impl_->device || !impl_->pipeline) {
+      impl_->rejectedScopeDepth != 0 || !impl_->device || !impl_->pipeline) {
     return false;
   }
 
