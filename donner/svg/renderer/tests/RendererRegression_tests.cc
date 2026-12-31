@@ -20267,6 +20267,44 @@ TEST_F(RendererRegressionTests, MaskWithAClippedGroupBesideAPathOverTheLimitShow
   }
 }
 
+/// A text on a shape without its path is not drawn.
+TEST_F(RendererRegressionTests, MaskWithATextOnAPathOverTheLimitDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  std::string line = R"svg(<defs><polyline id="line" points="0,40 64,40)svg";
+  for (int i = 0; i < 4000; ++i) {
+    line += " 63,40 64,40";
+  }
+  line += R"svg("/></defs>)svg";
+  struct Case {
+    std::string_view text;
+    bool shown;  ///< Whether the text would leave no mark in the mask.
+  };
+  for (
+      const Case& c : {
+          Case{R"svg(<text><textPath href="#line">a</textPath></text>)svg", false},
+          Case{
+              R"svg(<text fill="none" stroke="black"><textPath href="#line">a</textPath></text>)svg",
+              false},
+          Case{R"svg(<text fill="none"><textPath href="#line" fill="black">a</textPath></text>)svg",
+               false},
+          Case{
+              R"svg(<text style="clip-path: inset(0)"><textPath href="#line">a</textPath></text>)svg",
+              false},
+          Case{R"svg(<g style="clip-path: inset(0)"><text><textPath href="#line">a</textPath></text>
+                      </g>)svg",
+               false},
+          Case{R"svg(<text fill="none"><textPath href="#line">a</textPath></text>)svg", true},
+          Case{R"svg(<text opacity="0"><textPath href="#line">a</textPath></text>)svg", true},
+          Case{R"svg(<text visibility="hidden"><textPath href="#line">a</textPath></text>)svg",
+               true},
+          Case{R"svg(<text><textPath href="#line"></textPath></text>)svg", true},
+          Case{R"svg(<text><textPath href="#missing">a</textPath></text>)svg", true},
+      }) {
+    SCOPED_TRACE(c.text);
+    ExpectMaskedImageWithFewPathBytes(line + std::string(c.text), /*refused=*/true, c.shown);
+  }
+}
+
 /// An element whose mask is not copied is hidden. Without its mask it could show what the mask
 /// hides.
 TEST_F(RendererRegressionTests, ElementWithARefusedMaskIsHidden) {
