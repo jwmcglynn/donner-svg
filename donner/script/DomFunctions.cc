@@ -15,6 +15,7 @@
 #include "donner/script/DomCall.h"
 #include "donner/script/DomElementClasses.h"
 #include "donner/script/DomEvents.h"
+#include "donner/script/DomGeometry.h"
 #include "donner/script/DomLinks.h"
 #include "donner/script/DomStyle.h"
 #include "donner/script/DomTokenList.h"
@@ -826,6 +827,7 @@ bool AddDomFunctions(JSContext* context) {
   builder.addGlobal("document", JS_DupValue(context, documentObject));
   AddStyleFunctions(builder, element);
   AddEventFunctions(builder, eventTarget);
+  AddGeometryFunctions(builder);
   const JSValue global = JS_GetGlobalObject(context);
   objects.setFunctionConstructor(JS_GetPropertyStr(context, global, "Function"));
   JS_FreeValue(context, global);

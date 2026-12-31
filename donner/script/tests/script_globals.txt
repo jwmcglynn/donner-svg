@@ -7,6 +7,8 @@ global:
   CSSStyleDeclaration
   CustomEvent
   DOMException
+  DOMMatrix
+  DOMPoint
   DOMTokenList
   Date
   DisposableStack
@@ -89,9 +91,11 @@ global:
   SVGMPathElement
   SVGMarkerElement
   SVGMaskElement
+  SVGMatrix
   SVGMetadataElement
   SVGPathElement
   SVGPatternElement
+  SVGPoint
   SVGPolygonElement
   SVGPolylineElement
   SVGRadialGradientElement
@@ -400,6 +404,16 @@ global.DOMException:
   name
   prototype
 global.document:
+global.DOMPoint:
+  fromPoint
+  length
+  name
+  prototype
+global.DOMMatrix:
+  fromMatrix
+  length
+  name
+  prototype
 global.performance:
   now
 global.SVGLength:
@@ -1173,6 +1187,14 @@ global.TimeEvent.prototype:
   constructor
   detail
   view
+global.DOMPoint.prototype:
+  constructor
+  matrixTransform
+global.DOMMatrix.prototype:
+  constructor
+  inverse
+  multiply
+  transformPoint
 global.SVGAnimatedString.prototype:
   animVal
   baseVal
@@ -1216,6 +1238,8 @@ global.SVGLength.prototype:
   valueInSpecifiedUnits
 global.SVGGraphicsElement.prototype:
   constructor
+  getCTM
+  getScreenCTM
 global.SVGGeometryElement.prototype:
   constructor
   pathLength

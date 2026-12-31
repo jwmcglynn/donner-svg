@@ -1,0 +1,62 @@
+#pragma once
+/// @file
+
+#include "donner/base/Transform.h"
+#include "donner/script/ClassBuilder.h"
+#include "donner/script/DomCall.h"
+#include "donner/script/QuickJsSymbols.h"
+#include "quickjs.h"
+
+namespace donner::script {
+
+/**
+ * Add `DOMPoint`, `SVGPoint`, `DOMMatrix`, and `SVGMatrix` to the script environment.
+ *
+ * `SVGPoint` and `SVGMatrix` alias the exact same constructors as `DOMPoint` and `DOMMatrix`.
+ *
+ * @param builder Class builder for the script context.
+ */
+void AddGeometryFunctions(ClassBuilder& builder);
+
+/// Implement `SVGGraphicsElement.prototype.getCTM()`.
+JSValue GetCtm(DomCall& call);
+
+/// Implement `SVGGraphicsElement.prototype.getScreenCTM()`.
+JSValue GetScreenCtm(DomCall& call);
+
+/**
+ * Create a JavaScript `DOMPoint` instance with writable `x`, `y`, `z`, and `w` properties.
+ *
+ * @param context Script context.
+ * @param x X coordinate.
+ * @param y Y coordinate.
+ * @param z Z coordinate.
+ * @param w Homogeneous W coordinate.
+ * @return The new object, owned by the caller, or an exception.
+ */
+JSValue MakeDomPoint(JSContext* context, double x, double y, double z = 0.0, double w = 1.0);
+
+/**
+ * Create a JavaScript `DOMMatrix` instance with writable `a`..`f` properties.
+ *
+ * @param context Script context.
+ * @param matrix Affine 2D transform.
+ * @return The new object, owned by the caller, or an exception.
+ */
+JSValue MakeDomMatrix(JSContext* context, const Transform2d& matrix);
+
+/**
+ * Read a `DOMPointInit` dictionary (`x`, `y`, `z`, `w`, defaulting to `0, 0, 0, 1`).
+ *
+ * @param context Script context.
+ * @param value Value to read. Must be an object (unless `undefined`/`null`).
+ * @param[out] x X coordinate.
+ * @param[out] y Y coordinate.
+ * @param[out] z Z coordinate.
+ * @param[out] w Homogeneous W coordinate.
+ * @return False after throwing an exception on invalid input.
+ */
+bool ReadPointInit(JSContext* context, JSValueConst value, double& x, double& y, double& z,
+                   double& w);
+
+}  // namespace donner::script

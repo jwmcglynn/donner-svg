@@ -42,6 +42,15 @@ enum class ElementView : std::uint8_t {
 /// Number of values of \ref ElementView.
 inline constexpr std::size_t kElementViewCount = 9;
 
+/// Intrinsic geometry interface prototypes retained independently of `globalThis`.
+enum class GeometryInterface : std::uint8_t {
+  DOMPoint,
+  DOMMatrix,
+};
+
+/// Number of values of \ref GeometryInterface.
+inline constexpr std::size_t kGeometryInterfaceCount = 2;
+
 /// A function of a script that waits for an event.
 struct ScriptListener {
   std::uint64_t id;            ///< Never used again for another listener.
@@ -98,6 +107,15 @@ public:
   /// Get the prototype of the objects for elements of a type.
   JSValueConst elementPrototype(svg::ElementType type) const {
     return elementPrototypes_[static_cast<std::size_t>(type)];
+  }
+
+  /// Set an intrinsic geometry interface prototype. Takes ownership of \p prototype.
+  void setGeometryPrototype(JSContext* context, GeometryInterface geometryInterface,
+                            JSValue prototype);
+
+  /// Get a borrowed intrinsic geometry interface prototype.
+  JSValueConst geometryPrototype(GeometryInterface geometryInterface) const {
+    return geometryPrototypes_[static_cast<std::size_t>(geometryInterface)];
   }
 
   /// Set the prototype of the objects for a view. Takes ownership of \p prototype.
@@ -359,6 +377,7 @@ private:
   std::size_t collectAtBytes_ = 0;  ///< Memory use at which \ref wrap calls \ref collect.
   JSClassID elementClass_ = 0;
   std::array<JSValue, svg::kElementTypeCount> elementPrototypes_;  ///< By \ref svg::ElementType.
+  std::array<JSValue, kGeometryInterfaceCount> geometryPrototypes_ = {JS_UNDEFINED, JS_UNDEFINED};
   std::array<JSClassID, kElementViewCount> viewClasses_ = {};
   JSValue documentObject_ = JS_UNDEFINED;
   JSValue functionConstructor_ = JS_UNDEFINED;
