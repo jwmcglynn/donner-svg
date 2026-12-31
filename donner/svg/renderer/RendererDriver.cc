@@ -8958,18 +8958,16 @@ void EnsureSubDocumentOccurrenceViewport(SVGDocument& subDocument, const Box2d& 
   }
 }
 
-}  // namespace
-
-std::optional<Box2d> RendererDriver::ImagePaintedRect(
-    Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance) {
-  const EntityHandle data = instance.dataHandle(registry);
-  const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
-  if (sizedElement == nullptr || sizedElement->bounds.isEmpty()) {
+std::optional<Box2d> PositiveSizeBox(const Vector2d& size) {
+  if (!std::isfinite(size.x) || !std::isfinite(size.y) || size.x <= 0.0 || size.y <= 0.0) {
     return std::nullopt;
   }
-  const Box2d& viewport = sizedElement->bounds;
+  return Box2d::WithSize(size);
+}
 
-  std::optional<Box2d> imageRect;
+std::optional<Box2d> ResolveImageIntrinsicRect(
+    Registry& registry, const components::RenderingInstanceComponent& instance,
+    const EntityHandle& data, const Box2d& viewport) {
   if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     if (!svgImage->subDocument) {
       return std::nullopt;
@@ -8980,26 +8978,34 @@ std::optional<Box2d> RendererDriver::ImagePaintedRect(
                         viewport.size());
     EnsureSubDocumentOccurrenceViewport(subDocument, viewport);
     const Vector2i imageSize = subDocument.canvasSize();
-    if (imageSize.x > 0 && imageSize.y > 0) {
-      imageRect = Box2d::WithSize(Vector2d(imageSize.x, imageSize.y));
-    }
-  } else if (const auto* lottieImage = data.try_get<components::LoadedLottieImageComponent>();
-             lottieImage != nullptr && lottieImage->animation != nullptr) {
-    const Vector2d size = lottieImage->animation->size();
-    if (std::isfinite(size.x) && std::isfinite(size.y) && size.x > 0.0 && size.y > 0.0) {
-      imageRect = Box2d::WithSize(size);
-    }
-  } else if (const auto* image = data.try_get<components::LoadedImageComponent>();
-             image != nullptr && image->image.has_value()) {
-    const Vector2i imageSize(image->image->width, image->image->height);
-    if (imageSize.x > 0 && imageSize.y > 0) {
-      imageRect = Box2d::WithSize(Vector2d(imageSize.x, imageSize.y));
-    }
+    return PositiveSizeBox(Vector2d(imageSize.x, imageSize.y));
   }
+  if (const auto* lottieImage = data.try_get<components::LoadedLottieImageComponent>();
+      lottieImage != nullptr && lottieImage->animation != nullptr) {
+    return PositiveSizeBox(lottieImage->animation->size());
+  }
+  if (const auto* image = data.try_get<components::LoadedImageComponent>();
+      image != nullptr && image->image.has_value()) {
+    return PositiveSizeBox(Vector2d(image->image->width, image->image->height));
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
+std::optional<Box2d> RendererDriver::ImagePaintedRect(
+    Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance) {
+  const EntityHandle data = instance.dataHandle(registry);
+  const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
+  if (sizedElement == nullptr || sizedElement->bounds.isEmpty()) {
+    return std::nullopt;
+  }
+  const Box2d& viewport = sizedElement->bounds;
+  const std::optional<Box2d> imageRect =
+      ResolveImageIntrinsicRect(registry, instance, data, viewport);
   if (!imageRect.has_value()) {
     return std::nullopt;
   }
-
   const Box2d placed = ElementPreserveAspectRatio(data)
                            .elementContentFromViewBoxTransform(viewport, *imageRect)
                            .transformBox(*imageRect);
