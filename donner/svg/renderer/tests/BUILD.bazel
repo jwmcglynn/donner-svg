@@ -746,6 +746,8 @@ donner_cc_test(
         "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
+        "//donner/svg/components:document_resource_family_budget",
+        "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
