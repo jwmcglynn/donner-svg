@@ -13,12 +13,8 @@ namespace donner::svg::compositor {
 
 bool MandatoryHintDetector::qualifies(const components::RenderingInstanceComponent& instance,
                                       MandatoryHintScope scope) {
-  // Three signals force isolated compositing:
-  //   - isolatedLayer: subsumes opacity < 1, mix-blend-mode != normal, isolation: isolate
-  //   - resolvedFilter.has_value(): `filter` applied
-  //   - mask.has_value(): `mask` applied
-  // FilterOnly narrows to the filter signal; the others render through the
-  // driver's inline isolation path instead of a retained layer.
+  // INVARIANT: In FilterOnly the driver draws the other effects inline. A blend mode is drawn right
+  // there only because the compositor gives no layer to content below it.
   if (scope == MandatoryHintScope::FilterOnly) {
     return instance.resolvedFilter.has_value();
   }

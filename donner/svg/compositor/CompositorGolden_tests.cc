@@ -5057,7 +5057,8 @@ TEST_F(CompositorGoldenTest, BlendModeEditAboveAHeldElementInFilterOnlyScope) {
 }
 
 // The held element keeps its own layer where nothing above it blends with it: an isolated group
-// ends the blending, and content below the held element does not read it.
+// ends the blending, content below the held element does not read it, and an opacity is no blend
+// mode. The colors and an opacity of 0.4 are exact in 8 bits.
 TEST_F(CompositorGoldenTest, HeldElementKeepsItsLayerWhereNothingBlendsWithIt) {
   struct Case {
     const char* name;
@@ -5071,6 +5072,8 @@ TEST_F(CompositorGoldenTest, HeldElementKeepsItsLayerWhereNothingBlendsWithIt) {
            std::string(kMultiplyRect) + "</g>",
        "#below"},
       {"held_above", std::string(kMultiplyRect), "#above"},
+      {"opacity_above", R"(<rect x="60" y="10" width="80" height="50" fill="blue" opacity="0.4"/>)",
+       "#below"},
   };
   for (const EditorModeCase& mode : FilterOnlyScopeModes()) {
     for (const Case& item : kCases) {

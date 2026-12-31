@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -209,11 +210,38 @@ TEST(MandatoryHintDetectorTest, FilterOnlyScopeIgnoresIsolationAndMaskSignals) {
 
   EXPECT_EQ(detector.stats().candidatesEvaluated, 2u);
   EXPECT_EQ(detector.stats().hintsPublished, 0u)
-      << "FilterOnly scope must leave opacity/blend isolation and masks to the driver's inline "
-         "isolation path";
+      << "FilterOnly scope must leave opacity, blend modes and masks to the driver's inline "
+         "isolation path; for a blend mode the compositor keeps layers away from what is below it";
   EXPECT_EQ(detector.stats().hintsActive, 0u);
   EXPECT_FALSE(registry.all_of<CompositorHintComponent>(isolated));
   EXPECT_FALSE(registry.all_of<CompositorHintComponent>(masked));
+}
+
+// Without a computed style the blend mode is unknown, and an unknown one counts as blending.
+TEST(MandatoryHintDetectorTest, FilterOnlyScopeFindsTheLastElementThatBlendsWithTheBackdrop) {
+  Registry registry;
+  const auto addIsolated = [&registry](Entity parent, int drawOrder) {
+    const Entity entity = makeTreeEntity(registry, parent);
+    auto& instance = registry.emplace<RenderingInstanceComponent>(entity);
+    instance.isolatedLayer = true;
+    instance.drawOrder = drawOrder;
+    return entity;
+  };
+  addIsolated(entt::null, 3);
+  const Entity group = addIsolated(entt::null, 5);
+  addIsolated(group, 6);
+  registry.emplace<RenderingInstanceComponent>(makeTreeEntity(registry, entt::null)).drawOrder = 9;
+
+  MandatoryHintDetector detector(MandatoryHintScope::FilterOnly);
+  detector.reconcile(registry);
+  EXPECT_THAT(detector.lastBackdropBlendDrawOrder(), testing::Optional(5))
+      << "The group isolates its content, and the last element isolates nothing";
+  detector.clear();
+  EXPECT_THAT(detector.lastBackdropBlendDrawOrder(), testing::Eq(std::nullopt));
+
+  MandatoryHintDetector allScopeDetector;
+  allScopeDetector.reconcile(registry);
+  EXPECT_THAT(allScopeDetector.lastBackdropBlendDrawOrder(), testing::Eq(std::nullopt));
 }
 
 TEST(MandatoryHintDetectorTest, FilterOnlyScopeSkipsFilterUnderInlineIsolationAncestor) {

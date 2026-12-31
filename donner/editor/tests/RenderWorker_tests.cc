@@ -573,12 +573,14 @@ TEST(RenderWorkerGpuWaitFailureTest, RepeatedIdenticalLossBumpsTheGenerationOnce
 TEST_P(RenderWorkerModeTest, CompositedRenderingModesProduceIdenticalPixels) {
   // One entity per isolation signal class: a filter (stays composited in
   // FilterOnly), an opacity group (inline in FilterOnly), and a plain rect.
+  // The blend mode above the filter takes away the filter's layer there.
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <defs>
         <filter id="blur"><feGaussianBlur stdDeviation="1.5"/></filter>
       </defs>
       <rect x="4" y="4" width="20" height="20" fill="red" filter="url(#blur)"/>
+      <rect x="12" y="12" width="14" height="14" fill="skyblue" style="mix-blend-mode: multiply"/>
       <g opacity="0.5">
         <rect x="30" y="8" width="16" height="16" fill="green"/>
         <rect x="34" y="12" width="10" height="10" fill="purple" filter="url(#blur)"/>
