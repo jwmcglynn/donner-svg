@@ -1801,6 +1801,20 @@ public:
                                   style.display.get().value() != Display::None);
   }
 
+#ifdef DONNER_TEXT_ENABLED
+  /// Whether a visible part of \p text is not in a clip because a limit refused the path it is on.
+  static bool clipLacksTextPath(EntityHandle text) {
+    return std::ranges::any_of(
+        text.get<ComputedTextComponent>().spans, [&](const ComputedTextComponent::TextSpan& span) {
+          if (!span.textPathRefused || span.start == span.end) {
+            return false;
+          }
+          const auto* style = text.registry()->try_get<ComputedStyleComponent>(span.sourceEntity);
+          return style == nullptr || clipChildIsVisible(*style->properties(), true);
+        });
+  }
+#endif
+
   void recordClipFontDependencies(EntityHandle dataEntity) {
 #ifdef DONNER_TEXT_ENABLED
     if (const auto* dependencies = dataEntity.try_get<FontMetricDependenciesComponent>()) {
@@ -1872,7 +1886,8 @@ public:
                 geometry.paths.push_back(std::make_shared<const Path>(std::move(glyphPath)));
               }
             }
-            geometry.geometryRefused = budget.refusals != refusalsBefore;
+            geometry.geometryRefused =
+                budget.refusals != refusalsBefore || clipLacksTextPath(textEntity);
             // INVARIANT: every clip child has a record. A nested clip without records clips
             // nothing.
             if (geometry.paths.empty()) {
