@@ -206,6 +206,12 @@ bool HasRenderableType(EntityHandle handle) {
   return type && type->type() != ElementType::Unknown;
 }
 
+/// Bounds of the path of \p shape in its own space. They are empty if a limit refused the path.
+Box2d PreparedPathBounds(EntityHandle shape) {
+  const auto* path = shape.try_get<ComputedPathComponent>();
+  return path != nullptr ? path->localBounds() : Box2d();
+}
+
 struct ClipGeometry {
   EntityHandle dataEntity;
   EntityHandle textEntity;
@@ -545,7 +551,10 @@ public:
     std::optional<ContextPaintServers> savedContextPaintServers;
     const EntityHandle geometryHandle =
         ShapeSystem::geometryHandle(EntityHandle(registry_, styleEntity));
-    const bool isShape = geometryHandle.all_of<ComputedPathComponent>();
+    // INVARIANT: Resolve the paints and markers of a shape without its refused path too. The
+    // renderer needs them to tell whether the shape would be seen.
+    const bool isShape =
+        geometryHandle.any_of<ComputedPathComponent, RefusedComputedPathComponent>();
 
     if (!HasRenderableType(dataHandle)) {
       return std::nullopt;
@@ -657,9 +666,9 @@ public:
     const ShadowTreeComponent* shadowTree = dataHandle.try_get<ShadowTreeComponent>();
     const bool setsContextColors = shadowTree && shadowTree->setsContextColors;
 
-    if (setsContextColors || (instance.visible && (geometryHandle.all_of<ComputedPathComponent>() ||
-                                                   dataHandle.all_of<ComputedTextComponent>() ||
-                                                   instance.textSpanRoot != entt::null))) {
+    if (setsContextColors ||
+        (instance.visible && (isShape || dataHandle.all_of<ComputedTextComponent>() ||
+                              instance.textSpanRoot != entt::null))) {
       const EntityHandle styleHandle(registry_, styleEntity);
       if (auto fill = properties.fill.get()) {
         instance.resolvedFill =
@@ -697,8 +706,7 @@ public:
       contextPaintServers_.contextFill = instance.resolvedFill;
       contextPaintServers_.contextStroke = instance.resolvedStroke;
       contextPaintServers_.worldFromContextTransform = instance.worldFromEntityTransform;
-      contextPaintServers_.contextBounds =
-          geometryHandle.get<ComputedPathComponent>().localBounds();
+      contextPaintServers_.contextBounds = PreparedPathBounds(geometryHandle);
       contextPaintServers_.resolveAtDrawTime = true;
 
       const bool ownsMarkerResolutionSession = activeMarkerStack_.empty();

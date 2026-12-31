@@ -536,7 +536,7 @@ bool ReserveComputedPathPayload(EntityHandle handle, const Path& path) {
 }
 
 void RemoveComputedPath(EntityHandle handle) {
-  handle.remove<ComputedPathComponent>();
+  handle.remove<ComputedPathComponent, RefusedComputedPathComponent>();
   if (auto* budget = handle.registry()->ctx().find<GeometryPreparationResourceBudget>()) {
     budget->release(handle.entity());
   }
@@ -581,8 +581,10 @@ ComputedPathComponent* emplaceComputedPathIfChanged(
     EntityHandle handle, Path newPath, std::optional<RcString> sourcePathData = std::nullopt) {
   if (!ReserveComputedPathPayload(handle, newPath)) {
     RemoveComputedPath(handle);
+    handle.emplace<RefusedComputedPathComponent>();
     return nullptr;
   }
+  handle.remove<RefusedComputedPathComponent>();
   if (auto* existing = handle.try_get<ComputedPathComponent>()) {
     if (existing->spline == newPath) {
       // INVARIANT: Assign in place. Another emplace would fire on_update<ComputedPathComponent>,

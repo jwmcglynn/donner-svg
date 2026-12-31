@@ -3485,6 +3485,38 @@ bool HasMarkers(const components::RenderingInstanceComponent& instance) {
          instance.markerEnd.has_value();
 }
 
+/// Whether a limit refused the path of the shape \p instance, and the fill, stroke or markers of
+/// the shape would leave a mark. Each marker counts, because the vertices are not known.
+bool IsVisibleRefusedShape(Registry& registry,
+                           const components::RenderingInstanceComponent& instance,
+                           const components::ComputedStyleComponent& style) {
+  if (!components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
+           .all_of<components::RefusedComputedPathComponent>()) {
+    return false;
+  }
+  const PaintParams paint = toPaintParams(registry, instance, style);
+  return HasMarkers(instance) || ShapeCanLeaveMark(paint, paint.strokeParams.strokeWidth);
+}
+
+/// Whether a limit refused the content of the `<use>` \p instance, or the path of a shape that
+/// would be seen.
+bool IsRefusedUseOrShape(Registry& registry, const components::RenderingInstanceComponent& instance,
+                         const components::ComputedStyleComponent& style) {
+  return IsRefusedUse(instance.styleHandle(registry), instance.dataHandle(registry)) ||
+         IsVisibleRefusedShape(registry, instance, style);
+}
+
+/// Whether the clip of \p instance is placed by the box of a shape that lost its path to a limit.
+/// Such a clip can be empty, and then no loss inside it counts.
+bool IsClippedByRefusedShape(Registry& registry,
+                             const components::RenderingInstanceComponent& instance,
+                             const components::ComputedStyleComponent& style) {
+  const bool usesBox =
+      instance.basicClipPath || (instance.clipPath.has_value() &&
+                                 instance.clipPath->units == ClipPathUnits::ObjectBoundingBox);
+  return usesBox && instance.visible && IsVisibleRefusedShape(registry, instance, style);
+}
+
 bool IsPlainVisibleLeaf(const components::RenderingInstanceComponent& instance) {
   return instance.visible && !instance.subtreeInfo.has_value() &&
          !instance.resolvedFilter.has_value() && !instance.mask.has_value() &&
@@ -4428,6 +4460,7 @@ ResolvedClip RendererDriver::resolveElementClip(
       (clipGeometryCopyBudget_->rejected() || PreparedClipGeometryWasRefused(instance, registry))) {
     recordLostContent();
   }
+  recordRefusedContent(IsClippedByRefusedShape(registry, instance, style));
   applyExternalUseClipBounds(clip, registry, instance);
   if (!IsDocumentRoot(registry, instance)) {
     clip.clipRect = std::nullopt;
@@ -4549,8 +4582,9 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
     if (textFrameCache_->lostText) {
       recordLostContent();
     }
-  } else if (IsRefusedUse(instance.styleHandle(registry), data)) {
+  } else if (IsRefusedUseOrShape(registry, instance, style)) {
     recordLostContent();
+    skipInlineMarkerContent(view, registry, instance);
   } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
@@ -7320,7 +7354,7 @@ bool CanShowPattern(Registry& registry, const components::RenderingInstanceCompo
   }
   const EntityHandle styleHandle = instance.styleHandle(registry);
   if (!components::ShapeSystem::geometryHandle(styleHandle)
-           .all_of<components::ComputedPathComponent>()) {
+           .any_of<components::ComputedPathComponent, components::RefusedComputedPathComponent>()) {
     return true;
   }
   // INVARIANT: The filter inputs `FillPaint` and `StrokePaint` show the paint of an element that is
