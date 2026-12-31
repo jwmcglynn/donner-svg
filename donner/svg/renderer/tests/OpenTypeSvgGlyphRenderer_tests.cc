@@ -668,7 +668,7 @@ TEST(OpenTypeSvgGlyphRendererTest, PreparesBackendNativePayloadAndDrawsAtBaselin
 /// The bytes that limit the number of kept glyph documents include what Geode keeps to draw them.
 TEST(OpenTypeSvgGlyphRendererTest, RetainedBytesIncludeTheCachesOfTheRenderer) {
   if (ActiveRendererBackend() != RendererBackend::Geode) {
-    GTEST_SKIP() << "Only Geode keeps caches in a document";
+    GTEST_SKIP() << "Only Geode charges its caches to a document";
   }
   SVGDocument document = MakeHostDocument();
   Registry& registry = document.registry();

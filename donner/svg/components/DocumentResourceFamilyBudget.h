@@ -19,11 +19,12 @@ struct SubDocumentAdmissionState;
 /**
  * Shared live-memory envelope for a root SVG document and all cached subdocuments.
  *
- * The limits apply to the content of the documents. What a renderer keeps to draw later frames
- * faster is counted separately, see \ref tryReserveCache. A cache only gets what the content leaves
- * free at that time, but content never has to wait for caches. So with the default limits a family
- * retains at most 192 MiB: 128 MiB of content and 64 MiB of caches. It passes 128 MiB only if
- * content is added after the caches were filled.
+ * The limits apply to the content of the documents. Caches that a renderer charges here are counted
+ * separately, see \ref tryReserveCache. A cache only gets what the content leaves free at that
+ * time, but content never has to wait for caches. So with the default limits at most 192 MiB are
+ * charged to a family: 128 MiB of content, and at most 64 MiB of caches that the Geode renderer
+ * charges to it. The charges pass 128 MiB only if content is added after the caches were filled.
+ * The software renderer does not charge what it keeps.
  */
 class DocumentResourceFamilyBudget {
 public:
