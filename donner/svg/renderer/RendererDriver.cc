@@ -8817,7 +8817,8 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measurePreparedExte
       addObjectStrokeBounds(child, root, useFromRoot * stroke->targetFromUse, stroke->result);
     }
     collectObjectGeometry(child, root, useFromRoot, geometry);
-    // INVARIANT: Never clear this. After a refusal, a later frame can lack the root instance.
+    // INVARIANT: Set this in each frame that measures the content. A change of the host can build
+    // the instance of the `<use>` again, without the mark.
     if (rootInstance->lacksRefusedContent || externalUseLacksContent(child, *rootInstance)) {
       use.lacksRefusedContent = true;
     }

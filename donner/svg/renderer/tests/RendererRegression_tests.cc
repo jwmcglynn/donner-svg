@@ -23861,6 +23861,56 @@ TEST_F(RendererRegressionTests, MaskWithAClipAroundAFileWithoutItsPathDoesNotSho
   }
 }
 
+/// A change of the document builds its instances again. The mask must still not show what the path
+/// that is missing in another file would hide, also if the file was used before with other styles.
+TEST_F(RendererRegressionTests, MaskWithAClipAroundAFileWithoutItsPathStaysHiddenAfterAnEdit) {
+  const SvgFiles files = {
+      {"icons.svg", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+                        PathOverTheLimit(R"svg(id="p" transform="translate(10)")svg") + "</svg>"}};
+  for (const std::string_view useBefore : {"", R"svg(<use href="icons.svg#p" fill="blue"/>)svg"}) {
+    for (const bool refused : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "useBefore=" << useBefore << ", refused=" << refused);
+      SVGDocument::Settings settings =
+          SettingsWithFiles(files, std::make_shared<components::DocumentResourceFamilyBudget>());
+      // Only the file has the limit, so the edited document can prepare everything again.
+      settings.svgParseCallback = [parse = settings.svgParseCallback, refused](
+                                      const std::vector<uint8_t>& bytes,
+                                      ParseWarningSink& warnings) {
+        std::optional<SVGDocumentHandle> handle = parse(bytes, warnings);
+        if (handle && refused) {
+          SVGDocument file = SVGDocument::CreateFromHandle(*handle);
+          LimitPreparedPaths(file, kPreparedPathBytes);
+        }
+        return handle;
+      };
+      ParseWarningSink warnings;
+      auto parsed = parser::SVGParser::ParseSVG(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+              std::string(useBefore) + R"svg(
+            <clipPath id="whole" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/>
+            </clipPath>
+            <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+              <rect width="64" height="64" fill="white"/>
+              <use href="icons.svg#p" transform="translate(-10)" clip-path="url(#whole)"/></mask>
+            <rect width="64" height="64" fill="#008000" mask="url(#m)"/>
+            <rect id="other" width="1" height="1"/></svg>)svg",
+          warnings, parser::SVGParser::Options(), std::move(settings));
+      ASSERT_THAT(parsed, NoParseError());
+      SVGDocument document = std::move(parsed.result());
+      const std::unique_ptr<RendererInterface> renderer =
+          CreateRendererInstance(ActiveRendererBackend());
+      for (const std::string_view width : {"1", "2", "3"}) {
+        SCOPED_TRACE(testing::Message() << "width=" << width);
+        document.querySelector("#other")->setAttribute("width", width);
+        renderer->draw(document);
+        EXPECT_THAT(PixelAt(renderer->takeSnapshot(), 32, 32),
+                    testing::ElementsAreArray(refused ? std::array<uint8_t, 4>{0, 0, 0, 0}
+                                                      : std::array<uint8_t, 4>{0, 128, 0, 255}));
+      }
+    }
+  }
+}
+
 /// A document over the snapshot limit is captured and then drawn directly. Each `<use>` of a text
 /// that wraps is charged for a copy of that text when its first line is measured. What the capture
 /// was charged must leave the direct draw all that a frame allows, or the clip gets the box that
