@@ -9,10 +9,13 @@
 #include <initializer_list>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
@@ -32,6 +35,7 @@
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
 namespace donner::svg::compositor {
@@ -736,6 +740,15 @@ TEST(CompositorGeodeSplashTest, DamagePatchUsesLocalPatternBoundsThenRestoresOwn
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+/// Has no files, except that one whose name starts with "large" is over the size limit.
+class NoFileLoader final : public ResourceLoaderInterface {
+public:
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    return url.starts_with("large") ? ResourceLoaderError::TooLarge : ResourceLoaderError::NotFound;
+  }
+};
+
 TEST(CompositorGeodeSplashTest, DamageMaskProofMatchesFullMaskAndRejectsUnsafeCases) {
   struct Case {
     const char* label;
@@ -744,6 +757,8 @@ TEST(CompositorGeodeSplashTest, DamageMaskProofMatchesFullMaskAndRejectsUnsafeCa
     double left;
     bool elides;
     bool animateOpacity = false;
+    const char* moreContent = "";
+    bool hidesAll = false;
   };
   for (const Case& test : {
            Case{"white", "", "fill='white'", 24, true},
@@ -757,6 +772,9 @@ TEST(CompositorGeodeSplashTest, DamageMaskProofMatchesFullMaskAndRejectsUnsafeCa
            Case{"filter", "", "fill='white' filter='url(#f)'", 24, false},
            Case{"animated opacity", "", "fill='white'", 24, false, true},
            Case{"rotated use", "", "fill='white' transform='rotate(6)'", 24, false},
+           Case{"missing file", "", "fill='white'", 24, true, false, "<use href='none.svg#b'/>"},
+           Case{"refused file", "", "fill='white'", 24, false, false, "<use href='large.svg#b'/>",
+                true},
        }) {
     SCOPED_TRACE(test.label);
     const std::string source =
@@ -767,12 +785,17 @@ TEST(CompositorGeodeSplashTest, DamageMaskProofMatchesFullMaskAndRejectsUnsafeCa
         std::string(test.attributes) + "><use href='#contour' " + test.useAttributes + ">" +
         (test.animateOpacity ? "<animate attributeName='fill-opacity' from='1' to='.5' dur='1s'/>"
                              : "") +
-        "</use></mask></defs><g id='owner' mask='url(#m)'>"
+        "</use>" + test.moreContent +
+        "</mask></defs><g id='owner' mask='url(#m)'>"
         "<rect width='60' height='60' fill='#b09cfe'/>"
         "<path d='M14 20 L50 30 L16 42 Z' fill='#ffd043' fill-opacity='.6'/>"
         "</g></svg>";
     ParseWarningSink warnings = ParseWarningSink::Disabled();
-    auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+    SVGDocument::Settings settings;
+    settings.processingMode = ProcessingMode::DynamicInteractive;
+    settings.resourceLoader = std::make_unique<NoFileLoader>();
+    auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
+                                              std::move(settings));
     ASSERT_FALSE(parsed.hasError());
     SVGDocument document = std::move(parsed.result());
     document.setCanvasSize(128, 128);
@@ -800,8 +823,10 @@ TEST(CompositorGeodeSplashTest, DamageMaskProofMatchesFullMaskAndRejectsUnsafeCa
         proving.drawEntityRangeInterruptibly(registry, first, last, viewport, patchFromCanvas, {}));
     EXPECT_GT(normalRenderer.maskPasses, 0);
     EXPECT_EQ(provingRenderer.maskPasses, test.elides ? 0 : normalRenderer.maskPasses);
-    editor::tests::CompareBitmapToBitmap(provingRenderer.takeSnapshot(),
-                                         normalRenderer.takeSnapshot(), test.label,
+    const RendererBitmap expected = normalRenderer.takeSnapshot();
+    EXPECT_EQ(std::ranges::all_of(expected.pixels, [](uint8_t value) { return value == 0; }),
+              test.hidesAll);
+    editor::tests::CompareBitmapToBitmap(provingRenderer.takeSnapshot(), expected, test.label,
                                          editor::tests::PixelmatchIdentityParams());
   }
 }
