@@ -4806,6 +4806,10 @@ RendererCssMaskWorkBudget* RendererTinySkia::cssMaskWorkBudget() {
   return cssMaskWorkBudget_.get();
 }
 
+RendererTextMaterializationBudget* RendererTinySkia::textMaterializationBudget() {
+  return textMaterializationBudget_.get();
+}
+
 void RendererTinySkia::strokeWithinLimits(const tiny_skia::Path& path,
                                           const tiny_skia::Paint& paint,
                                           const tiny_skia::Stroke& stroke,

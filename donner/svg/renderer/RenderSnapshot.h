@@ -228,6 +228,7 @@ public:
   [[nodiscard]] RendererBitmap takeSnapshot() const override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
   [[nodiscard]] RendererCssMaskWorkBudget* cssMaskWorkBudget() override;
+  [[nodiscard]] RendererTextMaterializationBudget* textMaterializationBudget() override;
   void recordLostContent() override;
   [[nodiscard]] std::unique_ptr<RendererInterface> createOffscreenInstance() const override;
 

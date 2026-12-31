@@ -1299,6 +1299,46 @@ TEST(TextEmphasis, CrossSpanDevanagariGraphemeAggregatesBeforeEmit) {
   EXPECT_THAT((lastMark.topLeft.x + lastMark.bottomRight.x) * 0.5, testing::DoubleNear(32.0, 0.25));
 }
 
+TEST(TextEmphasis, MeasureTextEmphasisPaddingCachesAndSharesWorkBudget) {
+  class CountingBackend final : public tests::DecorationBackend {
+  public:
+    explicit CountingBackend(int& calls) : calls_(calls) {}
+    using tests::DecorationBackend::shapeRun;
+    ShapedRun shapeRun(FontHandle, float, std::string_view, size_t, size_t, bool, FontVariant,
+                       bool) const override {
+      ++calls_;
+      ShapedRun run;
+      run.glyphs.push_back({.glyphIndex = 10, .xAdvance = 80, .cluster = 0});
+      return run;
+    }
+
+  private:
+    int& calls_;
+  };
+  int calls = 0;
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  registry.ctx().erase<TextEngine>();
+  registry.ctx().emplace<TextEngine>(fonts, registry, std::make_unique<CountingBackend>(calls));
+  auto& engine = registry.ctx().get<TextEngine>();
+  const FontHandle font = fonts.defaultFont();
+  EmphasisPaddingCache cache;
+  const TextEmphasisStyle styleA{TextEmphasisStyle::Kind::String, RcString("A")};
+  const TextEmphasisStyle styleB{TextEmphasisStyle::Kind::String, RcString("B")};
+  const double first =
+      MeasureTextEmphasisPadding(styleA, 20.0, font, engine, nullptr, {}, nullptr, {}, &cache);
+  const double second =
+      MeasureTextEmphasisPadding(styleA, 20.0, font, engine, nullptr, {}, nullptr, {}, &cache);
+  EXPECT_EQ(first, second);
+  EXPECT_EQ(calls, 1);
+  cache.remainingWork = 0;
+  const double exhausted =
+      MeasureTextEmphasisPadding(styleB, 20.0, font, engine, nullptr, {}, nullptr, {}, &cache);
+  EXPECT_DOUBLE_EQ(exhausted, 20.0 * 1.4);
+  EXPECT_EQ(calls, 1);
+}
+
 TEST(TextEmphasis, MeasureTextEmphasisPaddingIncludesWideCustomMark) {
   class WideMarkBackend final : public tests::DecorationBackend {
   public:

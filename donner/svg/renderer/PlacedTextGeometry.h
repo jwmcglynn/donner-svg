@@ -408,6 +408,27 @@ void EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
                                  std::span<const RcString> fallbackFamilies = {},
                                  const TextEngine::ShapedTextOutlineBudget& outlineBudget = {});
 
+/// Per-draw or per-element cache and shared work allowance for \ref MeasureTextEmphasisPadding.
+struct EmphasisPaddingCache {
+  static constexpr std::size_t kMaximumEntries = 64;
+  std::size_t remainingWork = Path::kMaximumGeometryQueryWork;
+  struct Entry {
+    RcString text;
+    FontHandle font;
+    double fontSizePx = 0.0;
+    int weight = 400;
+    int style = 0;
+    int stretch = 5;
+    bool allowSyntheticOblique = true;
+    FontVariant fontVariant = FontVariant::Normal;
+    FontSynthesisSmallCaps fontSynthesisSmallCaps = FontSynthesisSmallCaps::Auto;
+    FontVariationSettings variations;
+    std::vector<RcString> families;
+    double padding = 0.0;
+  };
+  std::vector<Entry> entries;
+};
+
 /// Returns conservative symmetric padding covering the shaped emphasis mark outline for \p style
 /// and \p fontSizePx, falling back to `1.4 * fontSizePx` for built-in marks or unavailable marks.
 [[nodiscard]] double MeasureTextEmphasisPadding(
@@ -415,7 +436,8 @@ void EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
     const components::ComputedTextComponent::TextSpan* span = nullptr,
     std::span<const RcString> fallbackFamilies = {},
     const FontVariationSettings* variations = nullptr,
-    const TextEngine::ShapedTextOutlineBudget& outlineBudget = {});
+    const TextEngine::ShapedTextOutlineBudget& outlineBudget = {},
+    EmphasisPaddingCache* cache = nullptr);
 
 /// Emit bounded CSS `text-emphasis` mark paths for one laid-out text run.
 /// @param run Laid-out glyph run.

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 #include <span>
+#include <tuple>
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/Utf8.h"
@@ -1581,6 +1582,109 @@ Path BuildEmphasisStringMark(const RcString& text, double markSize, FontHandle f
   return outline.transformed(Transform2d::Translate(-center.x, -center.y));
 }
 
+bool MatchesEmphasisPaddingVariations(const FontVariationSettings& cached,
+                                      const FontVariationSettings* requested) {
+  return requested == nullptr ? cached.empty() : cached == *requested;
+}
+
+bool MatchesEmphasisPaddingEntry(const EmphasisPaddingCache::Entry& entry, const RcString& text,
+                                 double fontSizePx, const EmphasisOutlineQuery& query,
+                                 const FontVariationSettings* variations) {
+  const auto key = std::tie(entry.fontSizePx, entry.font, entry.weight, entry.style, entry.stretch,
+                            entry.allowSyntheticOblique, entry.fontVariant,
+                            entry.fontSynthesisSmallCaps, entry.text);
+  const auto target =
+      std::tie(fontSizePx, query.font, query.weight, query.style, query.stretch,
+               query.allowSyntheticOblique, query.fontVariant, query.fontSynthesisSmallCaps, text);
+  return key == target && std::ranges::equal(entry.families, query.families) &&
+         MatchesEmphasisPaddingVariations(entry.variations, variations);
+}
+
+double ComputeEmphasisMarkPadding(const Path& mark, double defaultPad) {
+  if (mark.empty()) {
+    return defaultPad;
+  }
+  const Box2d bounds = mark.bounds();
+  const double halfExtent =
+      std::max(std::max(std::abs(bounds.topLeft.x), std::abs(bounds.bottomRight.x)),
+               std::max(std::abs(bounds.topLeft.y), std::abs(bounds.bottomRight.y)));
+  return std::max(defaultPad, defaultPad + halfExtent);
+}
+
+std::optional<double> FindCachedEmphasisPadding(const EmphasisPaddingCache& cache,
+                                                const RcString& text, double fontSizePx,
+                                                const EmphasisOutlineQuery& query,
+                                                const FontVariationSettings* variations) {
+  for (const EmphasisPaddingCache::Entry& entry : cache.entries) {
+    if (MatchesEmphasisPaddingEntry(entry, text, fontSizePx, query, variations)) {
+      return entry.padding;
+    }
+  }
+  return std::nullopt;
+}
+
+void StoreCachedEmphasisPadding(EmphasisPaddingCache& cache, const RcString& text,
+                                double fontSizePx, const EmphasisOutlineQuery& query,
+                                const FontVariationSettings* variations, double padding) {
+  if (cache.entries.size() >= EmphasisPaddingCache::kMaximumEntries) {
+    return;
+  }
+  EmphasisPaddingCache::Entry entry{
+      .text = text,
+      .font = query.font,
+      .fontSizePx = fontSizePx,
+      .weight = query.weight,
+      .style = query.style,
+      .stretch = query.stretch,
+      .allowSyntheticOblique = query.allowSyntheticOblique,
+      .fontVariant = query.fontVariant,
+      .fontSynthesisSmallCaps = query.fontSynthesisSmallCaps,
+      .padding = padding,
+  };
+  if (variations != nullptr) {
+    entry.variations = *variations;
+  }
+  entry.families.assign(query.families.begin(), query.families.end());
+  cache.entries.push_back(std::move(entry));
+}
+
+double MeasureTextEmphasisPaddingImpl(const TextEmphasisStyle& style, double fontSizePx,
+                                      FontHandle font, const TextEngine& engine,
+                                      const components::ComputedTextComponent::TextSpan* span,
+                                      std::span<const RcString> fallbackFamilies,
+                                      const FontVariationSettings* variations,
+                                      const TextEngine::ShapedTextOutlineBudget& outlineBudget,
+                                      EmphasisPaddingCache* cache) {
+  if (style.kind == TextEmphasisStyle::Kind::None || !std::isfinite(fontSizePx) ||
+      fontSizePx <= 0.0) {
+    return 0.0;
+  }
+  const double defaultPad = fontSizePx * 1.4;
+  if (style.kind != TextEmphasisStyle::Kind::String || !font) {
+    return defaultPad;
+  }
+  const EmphasisOutlineQuery query = ResolveEmphasisOutlineQuery(font, span, fallbackFamilies);
+  if (cache != nullptr) {
+    if (const std::optional<double> cached =
+            FindCachedEmphasisPadding(*cache, style.text, fontSizePx, query, variations)) {
+      return *cached;
+    }
+  }
+  std::size_t localWork = Path::kMaximumGeometryQueryWork;
+  TextEngine::ShapedTextOutlineBudget effectiveBudget = outlineBudget;
+  effectiveBudget.remainingWork = cache != nullptr ? &cache->remainingWork : &localWork;
+  if (*effectiveBudget.remainingWork == 0) {
+    return defaultPad;
+  }
+  const Path mark = BuildEmphasisStringMark(style.text, fontSizePx * 0.5, font, engine, span,
+                                            fallbackFamilies, variations, effectiveBudget);
+  const double padding = ComputeEmphasisMarkPadding(mark, defaultPad);
+  if (cache != nullptr) {
+    StoreCachedEmphasisPadding(*cache, style.text, fontSizePx, query, variations, padding);
+  }
+  return padding;
+}
+
 bool AppendCircleEmphasisMark(PathBuilder& builder, TextEmphasisStyle::Kind kind, double markSize) {
   using Kind = TextEmphasisStyle::Kind;
   struct Ring {
@@ -2472,30 +2576,10 @@ double MeasureTextEmphasisPadding(const TextEmphasisStyle& style, double fontSiz
                                   const components::ComputedTextComponent::TextSpan* span,
                                   std::span<const RcString> fallbackFamilies,
                                   const FontVariationSettings* variations,
-                                  const TextEngine::ShapedTextOutlineBudget& outlineBudget) {
-  if (style.kind == TextEmphasisStyle::Kind::None || !std::isfinite(fontSizePx) ||
-      fontSizePx <= 0.0) {
-    return 0.0;
-  }
-  const double defaultPad = fontSizePx * 1.4;
-  if (style.kind != TextEmphasisStyle::Kind::String || !font) {
-    return defaultPad;
-  }
-  std::size_t localWork = Path::kMaximumGeometryQueryWork;
-  TextEngine::ShapedTextOutlineBudget effectiveBudget = outlineBudget;
-  if (effectiveBudget.remainingWork == nullptr) {
-    effectiveBudget.remainingWork = &localWork;
-  }
-  const Path mark = BuildEmphasisStringMark(style.text, fontSizePx * 0.5, font, engine, span,
-                                            fallbackFamilies, variations, effectiveBudget);
-  if (mark.empty()) {
-    return defaultPad;
-  }
-  const Box2d bounds = mark.bounds();
-  const double halfExtent =
-      std::max(std::max(std::abs(bounds.topLeft.x), std::abs(bounds.bottomRight.x)),
-               std::max(std::abs(bounds.topLeft.y), std::abs(bounds.bottomRight.y)));
-  return std::max(defaultPad, defaultPad + halfExtent);
+                                  const TextEngine::ShapedTextOutlineBudget& outlineBudget,
+                                  EmphasisPaddingCache* cache) {
+  return MeasureTextEmphasisPaddingImpl(style, fontSizePx, font, engine, span, fallbackFamilies,
+                                        variations, outlineBudget, cache);
 }
 
 void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,

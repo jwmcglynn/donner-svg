@@ -135,12 +135,22 @@ public:
     maximumSnapshotDecorationBytes_ = maximumBytes;
   }
 
+  /// Per-element cache and shared work budget for \ref MeasureTextEmphasisPaddingForRun.
+  struct TextEmphasisPaddingSession {
+    TextEmphasisPaddingSession();
+    ~TextEmphasisPaddingSession();
+    TextEmphasisPaddingSession(const TextEmphasisPaddingSession&) = delete;
+    TextEmphasisPaddingSession& operator=(const TextEmphasisPaddingSession&) = delete;
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+  };
+
   /// Returns the bounds padding needed for a text run's emphasis mark, measuring custom strings
   /// when text rendering is built in.
   [[nodiscard]] static double MeasureTextEmphasisPaddingForRun(
       Registry& registry, const components::ComputedTextGeometryComponent& geometry,
       const components::ComputedTextComponent* text, const PropertyRegistry& props,
-      std::size_t runIndex, double safeFontPx);
+      std::size_t runIndex, double safeFontPx, TextEmphasisPaddingSession& session);
 
   /**
    * Create a renderer driver that will forward traversal output to the given

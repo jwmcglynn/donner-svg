@@ -1691,6 +1691,10 @@ RendererCssMaskWorkBudget* RenderSnapshotRecorder::cssMaskWorkBudget() {
   return offscreenFactory_.cssMaskWorkBudget();
 }
 
+RendererTextMaterializationBudget* RenderSnapshotRecorder::textMaterializationBudget() {
+  return offscreenFactory_.textMaterializationBudget();
+}
+
 void RenderSnapshotRecorder::recordLostContent() {
   // INVARIANT: Only the replay counts the loss. It knows whether a clip or a paint hides the loss.
   // A driver that saw the count now would clear a mask that is complete.

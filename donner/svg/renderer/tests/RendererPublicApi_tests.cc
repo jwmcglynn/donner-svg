@@ -14092,6 +14092,42 @@ TEST(RendererPublicApiTest, RenderElementBoundsIncludePercentUnderlineOffset) {
   }
 }
 
+TEST(RendererPublicApiTest, RenderElementBoundsIncludeFirstLetterUnderlineOffset) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  static constexpr std::string_view svg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+      <style>
+        text::first-letter { text-decoration: underline; text-underline-offset: 100px; }
+      </style>
+      <text id="target" x="20" y="30" font-family="sans-serif" font-size="20" fill="red"
+            stroke="none" stroke-width="0">X</text>
+    </svg>)svg";
+  const Vector2i kMaxSize(200, 200);
+  SVGDocument document = ParseDocument(svg);
+  const std::optional<SVGElement> target = document.querySelector("#target");
+  ASSERT_THAT(target.has_value(), testing::IsTrue());
+  SVGTextElement typedText = target->cast<SVGTextElement>();
+  ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(1));
+  const Box2d charExtent = ValueOrTestFailure(typedText.getExtentOfChar(0));
+  const double expectedReach = 20.0 + 100.0 + (20.0 * 0.2 * 1.5);
+  const Box2d expectedCrop(Vector2d(std::max(0.0, charExtent.topLeft.x - expectedReach),
+                                    std::max(0.0, charExtent.topLeft.y - expectedReach)),
+                           Vector2d(std::min(200.0, charExtent.bottomRight.x + expectedReach),
+                                    std::min(200.0, charExtent.bottomRight.y + expectedReach)));
+  const Vector2i expectedSize = ComputeExpectedElementImageSize(expectedCrop, kMaxSize);
+
+  Renderer renderer;
+  const RendererBitmap crop = NormalizeSnapshot(renderer.renderElement(*target, kMaxSize).bitmap());
+  ASSERT_THAT(crop.empty(), testing::IsFalse());
+  EXPECT_THAT(crop.dimensions, testing::Eq(expectedSize));
+  ExpectNoFullDocumentInkOutsideCrop(svg, expectedCrop,
+                                     "render_element_first_letter_underline_offset");
+  editor::tests::CompareBitmapToBitmap(
+      crop, RenderFullDocumentRegion(svg, expectedCrop, expectedSize),
+      "render_element_first_letter_underline_offset", editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(RendererPublicApiTest, SupportsFilterLayersMatchesBackendFilterExecution) {
   Renderer renderer;
   const bool expected = renderer.supportsFilterLayers();

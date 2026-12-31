@@ -1808,6 +1808,10 @@ public:
 
   /// Shared per-frame CSS mask rasterization work budget for this renderer family, when supported.
   [[nodiscard]] virtual RendererCssMaskWorkBudget* cssMaskWorkBudget() { return nullptr; }
+  /// Shared per-frame text materialization and decoration work budget, when supported.
+  [[nodiscard]] virtual RendererTextMaterializationBudget* textMaterializationBudget() {
+    return nullptr;
+  }
 
   /// Counts content that the caller cannot draw as a refusal of \ref cssMaskWorkBudget, so a mask
   /// that is open now does not show what the content hides. A snapshot counts it in each replay.

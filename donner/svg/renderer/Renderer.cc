@@ -965,7 +965,41 @@ double ComputeSingleDecorationReach(const PropertyRegistry& props, const Box2d& 
   return safeFontPx + offset + underExtra + styleExtra + strokePad;
 }
 
+double ComputeElementDecorationReach(const PropertyRegistry& wp, const Box2d& viewBox,
+                                     const FontMetrics& fallbackMetrics, double fallbackFontPx) {
+  if (!hasDrawableDecoration(wp.textDecoration.get().value())) {
+    return 0.0;
+  }
+  const double rawSize = wp.fontSize.get().value().toPixels(viewBox, fallbackMetrics);
+  const double fontPx = std::isfinite(rawSize) && rawSize > 0.0 ? rawSize : fallbackFontPx;
+  const FontMetrics metrics = FontMetrics::DefaultsWithFontSize(fontPx);
+  const double rawStroke = wp.strokeWidth.get().value().toPixels(viewBox, metrics);
+  const double strokePad = std::max(0.0, std::isfinite(rawStroke) ? rawStroke : 0.0);
+  return ComputeSingleDecorationReach(wp, viewBox, metrics, fontPx, strokePad);
+}
+
+void AccumulatePseudoDecorationReach(const components::ComputedTextComponent::TextSpan* span,
+                                     const Box2d& viewBox, const FontMetrics& fallbackMetrics,
+                                     double fallbackFontPx, std::size_t& origins,
+                                     double& maxReach) {
+  if (span == nullptr) {
+    return;
+  }
+  for (const auto& pseudo :
+       {span->firstLineDecorationStyle.style, span->firstLetterDecorationStyle.style}) {
+    if (origins >= components::TextDecorationData::kMaximumOrigins) {
+      break;
+    }
+    if (pseudo && hasDrawableDecoration(pseudo->textDecoration.get().value())) {
+      maxReach = std::max(maxReach, ComputeElementDecorationReach(*pseudo, viewBox, fallbackMetrics,
+                                                                  fallbackFontPx));
+      ++origins;
+    }
+  }
+}
+
 double ComputeTextDecorationReachForBounds(Registry& registry, Entity styleEntity,
+                                           const components::ComputedTextComponent::TextSpan* span,
                                            const Box2d& viewBox, const FontMetrics& fallbackMetrics,
                                            double fallbackFontPx) {
   constexpr std::size_t kMaximumAncestorSteps = 64;
@@ -976,21 +1010,17 @@ double ComputeTextDecorationReachForBounds(Registry& registry, Entity styleEntit
     const auto* walkStyle = registry.try_get<components::ComputedStyleComponent>(walk);
     if (walkStyle && walkStyle->properties() &&
         hasDrawableDecoration(walkStyle->properties()->textDecoration.get().value())) {
-      const PropertyRegistry& wp = *walkStyle->properties();
-      const double rawSize = wp.fontSize.get().value().toPixels(viewBox, fallbackMetrics);
-      const double fontPx = std::isfinite(rawSize) && rawSize > 0.0 ? rawSize : fallbackFontPx;
-      const FontMetrics metrics = FontMetrics::DefaultsWithFontSize(fontPx);
-      const double rawStroke = wp.strokeWidth.get().value().toPixels(viewBox, metrics);
-      const double strokePad = std::max(0.0, std::isfinite(rawStroke) ? rawStroke : 0.0);
-      maxReach =
-          std::max(maxReach, ComputeSingleDecorationReach(wp, viewBox, metrics, fontPx, strokePad));
+      maxReach = std::max(maxReach, ComputeElementDecorationReach(*walkStyle->properties(), viewBox,
+                                                                  fallbackMetrics, fallbackFontPx));
       if (++origins >= components::TextDecorationData::kMaximumOrigins) {
-        break;
+        return maxReach;
       }
     }
     const auto* tree = registry.try_get<donner::components::TreeComponent>(walk);
     walk = tree ? tree->parent() : entt::null;
   }
+  AccumulatePseudoDecorationReach(span, viewBox, fallbackMetrics, fallbackFontPx, origins,
+                                  maxReach);
   return maxReach;
 }
 
@@ -1045,6 +1075,7 @@ bool ExpandBoundsForTextRunStyle(Registry& registry,
                                  const components::ComputedTextGeometryComponent& geometry,
                                  const TextBoundsContext& ctx, const Box2d& baseBounds,
                                  Entity sourceEntity, std::size_t runIndex, bool includeShadows,
+                                 RendererDriver::TextEmphasisPaddingSession& emphasisSession,
                                  TextEffectPadding& padding, Box2d& localBounds) {
   const TextRunStyleForBounds runStyle =
       ResolveTextRunStyleForBounds(registry, ctx.styleContext, geometry, sourceEntity, runIndex);
@@ -1061,9 +1092,12 @@ bool ExpandBoundsForTextRunStyle(Registry& registry,
       hasUsedFontSize ? runFontSize : props.fontSize.get().value().toPixels(ctx.viewBox, metrics);
   const double safeFontPx = std::max(0.0, std::isfinite(resolvedFontPx) ? resolvedFontPx : 0.0);
   const double emphasisPad = RendererDriver::MeasureTextEmphasisPaddingForRun(
-      registry, geometry, ctx.text, props, runIndex, safeFontPx);
+      registry, geometry, ctx.text, props, runIndex, safeFontPx, emphasisSession);
+  const components::ComputedTextComponent::TextSpan* span =
+      (ctx.text != nullptr && runIndex < ctx.text->spans.size()) ? &ctx.text->spans[runIndex]
+                                                                 : nullptr;
   const double decorationReach = ComputeTextDecorationReachForBounds(
-      registry, runStyle.styleEntity, ctx.viewBox, metrics, safeFontPx);
+      registry, runStyle.styleEntity, span, ctx.viewBox, metrics, safeFontPx);
   padding.maxEmphasisPad = std::max(padding.maxEmphasisPad, emphasisPad);
   padding.maxDecorationReach = std::max(padding.maxDecorationReach, decorationReach);
   if (!includeShadows) {
@@ -1086,6 +1120,7 @@ bool ExpandBoundsForTextEffects(Registry& registry,
                                 Box2d& localBounds) {
   const Box2d baseBounds = localBounds;
   TextEffectPadding padding;
+  RendererDriver::TextEmphasisPaddingSession emphasisSession;
   std::unordered_set<TextStyleBoundsKey, TextStyleBoundsKeyHash> seenStyles;
   const auto visit = [&](Entity sourceEntity, std::size_t runIndex, double layerOpacity) {
     if (ctx.instanceOpacity * layerOpacity <= 0.0 ||
@@ -1093,7 +1128,7 @@ bool ExpandBoundsForTextEffects(Registry& registry,
       return true;
     }
     return ExpandBoundsForTextRunStyle(registry, geometry, ctx, baseBounds, sourceEntity, runIndex,
-                                       includeShadows, padding, localBounds);
+                                       includeShadows, emphasisSession, padding, localBounds);
   };
   for (const IndexedSpanItemForBounds& item : bucket.glyphs) {
     const auto& glyph = geometry.glyphs[item.index];
@@ -1674,6 +1709,10 @@ RendererFilterPreparationBudget* Renderer::filterPreparationBudget() {
 
 RendererCssMaskWorkBudget* Renderer::cssMaskWorkBudget() {
   return impl_->cssMaskWorkBudget();
+}
+
+RendererTextMaterializationBudget* Renderer::textMaterializationBudget() {
+  return impl_->textMaterializationBudget();
 }
 
 std::unique_ptr<RendererInterface> Renderer::createOffscreenInstance() const {

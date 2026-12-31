@@ -13478,6 +13478,10 @@ RendererCssMaskWorkBudget* RendererGeode::cssMaskWorkBudget() {
   return impl_->cssMaskWorkBudget.get();
 }
 
+RendererTextMaterializationBudget* RendererGeode::textMaterializationBudget() {
+  return impl_->textMaterializationBudget.get();
+}
+
 void RendererGeode::setOffscreenCreationHookForTesting(std::function<void()> hook) {
   impl_->offscreenCreationHookForTesting = std::move(hook);
 }
