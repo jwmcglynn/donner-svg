@@ -9,6 +9,7 @@
 
 #include "donner/css/CSS.h"
 #include "donner/css/Declaration.h"
+#include "donner/css/parser/ValueParser.h"
 #include "donner/css/parser/details/Tokenizer.h"
 
 namespace donner::css {
@@ -43,6 +44,22 @@ TEST(Serialize, IdentifierRoundTripsThroughTheTokenizer) {
     ASSERT_THAT(token.is<Token::Hash>(), testing::IsTrue()) << token;
     EXPECT_THAT(token.get<Token::Hash>().name, testing::Eq(RcString(id)));
   }
+}
+
+TEST(Serialize, BadTokensStayBad) {
+  for (const std::string_view text : {"url(a b)", "url(a'b", "\"a\nb", "'a\"\n"}) {
+    SCOPED_TRACE(text);
+    const std::vector<ComponentValue> values = parser::ValueParser::Parse(text);
+    const std::string serialized = SerializeComponentValues(values);
+    EXPECT_THAT(FirstToken(serialized).is<Token::BadUrl>(),
+                testing::Eq(FirstToken(text).is<Token::BadUrl>()));
+    EXPECT_THAT(FirstToken(serialized).is<Token::BadString>(),
+                testing::Eq(FirstToken(text).is<Token::BadString>()));
+  }
+  EXPECT_THAT(SerializeComponentValues(parser::ValueParser::Parse("/url(a b)*")),
+              testing::Eq("/url(()*"));
+  EXPECT_THAT(SerializeComponentValues(parser::ValueParser::Parse("a/**/url(a b)")),
+              testing::Eq("a/**/url(()"));
 }
 
 TEST(Serialize, IdentifierEdgeCases) {

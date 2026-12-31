@@ -116,7 +116,8 @@ struct StylesheetImportOrigin {
  */
 struct StylesheetComponent {
   css::Stylesheet stylesheet;  ///< The parsed stylesheet from the \ref xml_style element.
-  RcString text;               ///< The raw CSS text the \ref stylesheet was parsed from.
+  RcString text;               ///< The raw CSS text of the \ref xml_style element. The
+                               ///< \ref stylesheet is parsed from it, except with \ref ownRules.
   RcString type;               ///< The type attribute of the \ref xml_style element.
   RcString media;              ///< The media attribute, changed through \ref setMedia.
 
@@ -150,6 +151,21 @@ struct StylesheetComponent {
 
   /// Positions of successful loads in their original import streams.
   std::vector<StylesheetImportOrigin> importOrigins;
+
+  /// The rules that \ref replaceRules set, which are used instead of \ref text, or nullopt.
+  const std::optional<RcString>& ownRules() const UTILS_LIFETIME_BOUND { return ownRules_; }
+
+  /// Identity of the contents: changes when \ref stylesheet is set, but not when an import is
+  /// loaded. 0 if there are no contents.
+  std::uint64_t contentId() const { return contentId_; }
+
+  /**
+   * Use other rules than those in \ref text, which stays the same. The next parse of the text ends
+   * this.
+   *
+   * @param rules CSS text of the rules.
+   */
+  void replaceRules(const RcStringOrRef& rules);
 
   /// Candidate-rule index of \ref stylesheet, rebuilt whenever it or its imports change.
   RuleIndex ruleIndex;
@@ -310,6 +326,8 @@ private:
   bool mediaMatches_ = true;  ///< Whether \ref media matches \ref mediaEnvironment_.
 
   std::uint64_t contentRevision_ = 0;
+  std::uint64_t contentId_ = 0;       ///< See \ref contentId.
+  std::optional<RcString> ownRules_;  ///< See \ref ownRules.
 };
 
 /**

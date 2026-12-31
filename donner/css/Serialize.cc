@@ -63,6 +63,12 @@ std::string SerializeToken(const Token& token) {
       return "\"" + SerializeStringContents(value.value, '"') + "\"";
     } else if constexpr (std::is_same_v<T, Token::Url>) {
       return "url(" + SerializeUrlTokenValue(value.value) + ")";
+    } else if constexpr (std::is_same_v<T, Token::BadUrl>) {
+      // INVARIANT: A bad token makes its declaration or rule invalid. It must stay a bad token, or
+      // the values around it become valid or join.
+      return "url(()";
+    } else if constexpr (std::is_same_v<T, Token::BadString>) {
+      return "\"" + SerializeStringContents(value.value, '"') + "\n";
     } else if constexpr (std::is_same_v<T, Token::Ident>) {
       return SerializeIdentifier(value.value);
     } else if constexpr (std::is_same_v<T, Token::AtKeyword>) {
@@ -93,7 +99,8 @@ bool IsNumeric(const ComponentValue& value) {
 /// Whether \p value can continue a name or a number that ends before it.
 bool ContinuesNameOrNumber(const ComponentValue& value) {
   return value.is<Function>() || IsNumeric(value) || value.isToken<Token::Ident>() ||
-         value.isToken<Token::Url>() || value.isToken<Token::CDC>() || IsDelim(value, "-");
+         value.isToken<Token::Url>() || value.isToken<Token::BadUrl>() ||
+         value.isToken<Token::CDC>() || IsDelim(value, "-");
 }
 
 bool IsParenthesisBlock(const ComponentValue& value) {

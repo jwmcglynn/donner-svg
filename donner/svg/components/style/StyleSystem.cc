@@ -5171,7 +5171,7 @@ std::optional<SourceRange> MapEmbeddedStylesheetRange(Registry& registry, Entity
                                                       const SourceRange& cssRange,
                                                       StylesheetSourceMapMode mode) {
   const auto* sheet = registry.try_get<StylesheetComponent>(stylesheetEntity);
-  if (!sheet || sheet->isUserAgentStylesheet) {
+  if (!sheet || sheet->isUserAgentStylesheet || sheet->ownRules()) {
     return std::nullopt;
   }
   const auto start = cssRange.start.offset;
