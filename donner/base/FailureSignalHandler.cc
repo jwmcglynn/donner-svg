@@ -48,6 +48,12 @@ std::array<struct sigaction, kNumFailureSignals>& previousActions() {
   return actions;
 }
 
+/// Whether local symbols are missing from this program, set when the handlers are installed.
+bool& localSymbolsMissing() {
+  static bool missing = false;
+  return missing;
+}
+
 /// Returns storage for the fixed demangling buffer.
 char& demangleBufferStorage() {
   static char buffer[kDemangleBufferSize];
@@ -129,9 +135,9 @@ const char* tryDemangleIntoFixedBuffer(const char* mangled) {
 
 /// Print a single backtrace frame, attempting to demangle the symbol into the fixed buffer.
 ///
-/// `dladdr` names only exported symbols, so frames in an executable linked without `-rdynamic`
-/// carry no name. The printed offset from the image's load address still resolves offline against
-/// the same binary, for example with `llvm-symbolizer`.
+/// On Linux, `dladdr` names only exported symbols, so frames in an executable linked without
+/// `-rdynamic` carry no name. The printed offset from the image's load address still resolves
+/// offline against the same binary, for example with `llvm-symbolizer`.
 void printBacktraceFrame(void* frame) {
   Dl_info info{};
   if (!dladdr(frame, &info)) {
@@ -270,6 +276,11 @@ void failureSignalHandler(int signo, siginfo_t* info, void* context) {
     for (int i = 2; i < numFrames; ++i) {
       printBacktraceFrame(frames[static_cast<size_t>(i)]);
     }
+    if (localSymbolsMissing()) {
+      writeToStderr(
+          "Note: this program has no local symbols, so a frame above can show the name of another "
+          "function. The offset after the program name is right.\n");
+    }
   }
   printWordAtStackPointer(context);
 
@@ -281,9 +292,25 @@ void failureSignalHandler(int signo, siginfo_t* info, void* context) {
   raise(signo);
 }
 
+/// Whether `dladdr` cannot name a local function of this program.
+///
+/// macOS's `dladdr` also names local and hidden functions, unless the linker (`-x`) or `strip`
+/// removed their symbols. It then returns the nearest symbol before the address, which belongs to
+/// another function. On Linux, `dladdr` gives no name for a local function, so none is wrong.
+bool detectMissingLocalSymbols() {
+#if defined(__APPLE__)
+  const void* localFunction = reinterpret_cast<const void*>(&failureSignalHandler);
+  Dl_info info{};
+  return dladdr(localFunction, &info) == 0 || info.dli_saddr != localFunction;
+#else
+  return false;
+#endif
+}
+
 /// Replace the crash dispositions, recording what was there before.
 void installHandlers() {
   prewarmSymbolization();
+  localSymbolsMissing() = detectMissingLocalSymbols();
 
   for (size_t i = 0; i < kNumFailureSignals; ++i) {
     struct sigaction action = {};

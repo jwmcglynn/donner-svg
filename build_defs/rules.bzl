@@ -1052,6 +1052,24 @@ def identical_code_folding_linkopts():
         "//conditions:default": [],
     })
 
+def _macos_test_symbol_linkopts(remove_unused_functions):
+    """
+    Linker options that remove symbols from a test program for macOS.
+
+    `//build_defs:macos_test_symbols` describes the choices and what each does to stack traces.
+
+    Args:
+      remove_unused_functions: False keeps `-Wl,-dead_strip` out.
+
+    Returns:
+      A select() of linker options.
+    """
+    return select({
+        Label("//build_defs:macos_test_symbols_exported"): ["-Wl,-x"],
+        Label("//build_defs:macos_test_symbols_used"): ["-Wl,-dead_strip"] if remove_unused_functions else [],
+        "//conditions:default": [],
+    })
+
 def donner_cc_binary(name, srcs = [], linkopts = [], deps = [], tags = [], **kwargs):
     """
     Create a cc_binary with donner-specific defaults.
@@ -1153,6 +1171,7 @@ def donner_cc_test(
         remote_parallel_ci = False,
         variant_neutral = None,
         pch = None,
+        macos_remove_unused_functions = True,
         **kwargs):
     """
     Create a cc_test with donner-specific defaults.
@@ -1185,6 +1204,8 @@ def donner_cc_test(
         variant.
       pch: Optional bool overriding precompiled header eligibility for this test
         (set `False` to opt out).
+      macos_remove_unused_functions: Set `False` for a program that finds some of its own functions
+        by name at run time, because the macOS linker counts those as unused.
       **kwargs: Additional arguments, matching the implementation of cc_test.
     """
     ci_darwin_targets()
@@ -1230,7 +1251,7 @@ def donner_cc_test(
     cc_test(
         name = name,
         srcs = test_srcs,
-        linkopts = linkopts,
+        linkopts = linkopts + _macos_test_symbol_linkopts(macos_remove_unused_functions),
         deps = test_deps,
         tags = tags,
         **kwargs
@@ -1689,6 +1710,9 @@ def donner_cc_fuzzer(
         linkopts = fuzzer_runtime_linkopts,
         args = ["$(locations %s)" % corpus_name],
         linkstatic = 1,
+        # On macOS, libFuzzer finds hooks such as LLVMFuzzerInitialize by name. Without them, a
+        # fuzzer runs without its setup and reports nothing.
+        macos_remove_unused_functions = False,
         deps = deps,
         data = data + [corpus_name] + select({
             "@platforms//os:macos": ["@llvm_toolchain//:linker-components-aarch64-darwin"],

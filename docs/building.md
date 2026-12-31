@@ -907,6 +907,41 @@ older base. `UNIFIED_RE_CANARY=false` suspends the mixed invocation. With the mi
 Chromium diagnostic, and `ci:vm-qualification` requests four uncached runs per worker qualification
 test in the mixed graph.
 
+### Names in macOS stack traces {#MacosStackTraceNames}
+
+**Stack traces from macOS tests in pull request and main CI are not accurate.** These lanes link C++
+test programs for macOS with `-Wl,-x`, which removes the names of local and hidden functions and
+halves the size of the programs. A frame inside such a function shows the name of another function
+that is close to it, usually with a large number after the `+`. The crash handler prints a note
+under a stack trace that this affects. The offset after the program name, such as `my_tests+0x315c`,
+is always right.
+
+`--//build_defs:macos_test_symbols` chooses what a test program keeps:
+
+| Value | Linker option | Stack traces |
+| --- | --- | --- |
+| `exported` | `-Wl,-x` | Not accurate. `--config=ci-macos` and `--config=ci-platforms` set it. |
+| `used` | `-Wl,-dead_strip` | Accurate. The default without those configs. Unused functions are removed, except in fuzzer corpus tests. |
+| `all` | none added | Accurate. The code is at the same offsets as with `exported`. |
+
+To turn `-Wl,-x` off, put the flag after the config and run the test again:
+
+```sh
+bazel test --config=ci-local --//build_defs:macos_test_symbols=used //donner/base:ci_darwin_base_tests
+```
+
+If the crash does not happen again, build the same commit with `all` and look up the offsets from
+the CI log on a Mac:
+
+```sh
+bazel build --config=ci-local --//build_defs:macos_test_symbols=all //donner/base:ci_darwin_base_tests
+atos -o bazel-bin/donner/base/base_tests -offset 0x315c
+```
+
+Only test programs change. Libraries, tools and release programs do not read this flag. Release
+programs for macOS are stripped of local names in the same way, so their crash reports print the
+note too.
+
 ### Manual remote macOS diagnostic {#RemoteMacosShadowLane}
 
 For a standalone comparison of a macOS executor, `tools/ci/macos_remote_shadow.py --help`

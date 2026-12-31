@@ -1345,6 +1345,18 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             names = [flag for _, words in flags for flag in words if needles[0] in flag]
             self.assertEqual([], names, name)
 
+    def test_macos_ci_configs_shrink_test_programs(self):
+        # Both ways to build for macOS in CI keep only exported names. If one differed, they would
+        # link every macOS test program twice.
+        for config in ("ci-macos", "ci-platforms", "ci-local", "lane-macos"):
+            with self.subTest(config=config):
+                expanded = bazelrc_configs.expand("build", ["--config=" + config], self.configs)
+                self.assertEqual(
+                    bazelrc_configs.last_value(expanded, "//build_defs:macos_test_symbols"),
+                    "exported")
+        build_defs = _repository_text("build_defs/BUILD.bazel")
+        self.assertIn('build_setting_default = "used"', _rule_text(build_defs, "macos_test_symbols"))
+
     def test_metal_device_tests_default_to_full_shader_validation(self):
         metal = _repository_text("donner/gpu/metal/tests/BUILD.bazel")
         build_defs = _repository_text("build_defs/BUILD.bazel")
