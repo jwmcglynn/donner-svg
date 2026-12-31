@@ -17952,12 +17952,12 @@ TEST_F(RendererRegressionTests, CssMaskTinySkiaSurfaceRejectionStopsRemainingCom
 }
 
 TEST_F(RendererRegressionTests, CssMaskNestedMaskBudgetExhaustionClearsEnclosingExcludeMask) {
-  std::string innerMaskList = "url(#inner)";
-  for (int i = 1; i < 64; ++i) {
-    innerMaskList += ", none";
-  }
+  // The two layers of the element take two passes, and the layers of the first nested shape take
+  // four. The second shape gets only two of its four passes, and the third one none.
+  constexpr std::uint64_t kPasses = 8;
+  const std::string innerMaskList = "url(#inner), none, none, none";
   std::string nestedShapes;
-  for (int i = 0; i < 20; ++i) {
+  for (int i = 0; i < 3; ++i) {
     nestedShapes += R"svg(<rect class="exhaust" width="16" height="16" fill="white"/>)svg";
   }
   const std::string source =
@@ -17978,7 +17978,16 @@ TEST_F(RendererRegressionTests, CssMaskNestedMaskBudgetExhaustionClearsEnclosing
   SVGDocument document = ParseSvg(source);
   document.setCanvasSize(16, 16);
 
-  const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  RendererDriver driver(*renderer);
+  renderer->beginFrameResourceScope();
+  renderer->cssMaskWorkBudget()->remainingMaskCompositePasses = kPasses;
+  driver.draw(document);
+  EXPECT_THAT(renderer->cssMaskWorkBudget()->remainingMaskCompositePasses, testing::Eq(0u));
+  EXPECT_THAT(renderer->cssMaskWorkBudget()->refusals, testing::Gt(0u));
+  renderer->endFrameResourceScope();
+  const RendererBitmap actual = renderer->takeSnapshot();
   SVGDocument emptyDocument =
       ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>)svg");
   emptyDocument.setCanvasSize(16, 16);
