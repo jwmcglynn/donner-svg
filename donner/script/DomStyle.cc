@@ -49,6 +49,8 @@ public:
     if (element_) {
       return InlineStyle(std::string_view(element_->getAttribute("style").value_or(RcString())));
     }
+    // INVARIANT: The text of a rule object can always be parsed, because canBeReadAgain() checks it
+    // before the object gets it. So ReadRule() cannot fail here or in write().
     return ReadRule(call, rule_)->declarations();
   }
 
