@@ -20,6 +20,7 @@
 #include "donner/css/CSS.h"
 #include "donner/css/parser/ColorParser.h"
 #include "donner/css/parser/ValueParser.h"
+#include "donner/svg/core/Display.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 #include "donner/svg/properties/PropertyParsing.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -158,6 +159,19 @@ INSTANTIATE_TEST_SUITE_P(
                     TextCase{"paint-order", "markers stroke", "markers stroke"}));
 
 INSTANTIATE_TEST_SUITE_P(
+    Display, CanonicalTextTest,
+    testing::Values(TextCase{"display", "NONE", "none"}, TextCase{"display", "Flow", "block"},
+                    TextCase{"display", "INLINE Flex", "inline-flex"},
+                    TextCase{"display", "inline/**/flex", "inline-flex"},
+                    TextCase{"display", "List-Item BLOCK flow", "list-item"},
+                    TextCase{"display", "-Webkit-Flex", "flex"},
+                    TextCase{"display", "-webkit-inline-flex", "inline-flex"},
+                    TextCase{"display", "-Webkit-Box", "-webkit-box"},
+                    TextCase{"display", "-webkit-inline-box", "-webkit-inline-box"},
+                    TextCase{"display", "INHERIT", "inherit"},
+                    TextCase{"display", "var(--A) Flex", "var(--A) Flex"}));
+
+INSTANTIATE_TEST_SUITE_P(
     Color, CanonicalTextTest,
     testing::Values(TextCase{"stop-color", "#FFF", "rgb(255, 255, 255)"},
                     TextCase{"flood-color", "#01020380", "rgba(1, 2, 3, 0.5)"},
@@ -294,6 +308,67 @@ TEST(PropertySerializationTest, PaintOrderKeepsItsValueInTheShortestText) {
   } while (std::ranges::next_permutation(names).found);
 }
 
+/// The short text is from the table in CSS Display 3 section 2. The list items that are not in the
+/// table follow CSSOM: keywords without effect are left out, the others have the order of the
+/// grammar.
+TEST(PropertySerializationTest, DisplayHasTheShortestTextInEveryOrder) {
+  struct Case {
+    std::vector<std::string_view> keywords;
+    std::string_view text;
+  };
+  const Case cases[] = {
+      {{"block", "flow"}, "block"},
+      {{"block", "flow-root"}, "flow-root"},
+      {{"block", "table"}, "table"},
+      {{"block", "flex"}, "flex"},
+      {{"block", "grid"}, "grid"},
+      {{"block", "ruby"}, "block ruby"},
+      {{"inline", "flow"}, "inline"},
+      {{"inline", "flow-root"}, "inline-block"},
+      {{"inline", "table"}, "inline-table"},
+      {{"inline", "flex"}, "inline-flex"},
+      {{"inline", "grid"}, "inline-grid"},
+      {{"inline", "ruby"}, "ruby"},
+      {{"run-in", "flow"}, "run-in"},
+      {{"run-in", "flow-root"}, "run-in flow-root"},
+      {{"run-in", "table"}, "run-in table"},
+      {{"run-in", "flex"}, "run-in flex"},
+      {{"run-in", "grid"}, "run-in grid"},
+      {{"run-in", "ruby"}, "run-in ruby"},
+      {{"list-item", "block"}, "list-item"},
+      {{"list-item", "inline"}, "inline list-item"},
+      {{"list-item", "run-in"}, "run-in list-item"},
+      {{"list-item", "flow"}, "list-item"},
+      {{"list-item", "flow-root"}, "flow-root list-item"},
+      {{"list-item", "block", "flow"}, "list-item"},
+      {{"list-item", "block", "flow-root"}, "flow-root list-item"},
+      {{"list-item", "inline", "flow"}, "inline list-item"},
+      {{"list-item", "inline", "flow-root"}, "inline flow-root list-item"},
+      {{"list-item", "run-in", "flow"}, "run-in list-item"},
+      {{"list-item", "run-in", "flow-root"}, "run-in flow-root list-item"},
+  };
+  for (auto [keywords, text] : cases) {
+    std::ranges::sort(keywords);
+    do {
+      std::string value;
+      for (const std::string_view keyword : keywords) {
+        value += (value.empty() ? "" : " ") + std::string(keyword);
+      }
+      EXPECT_THAT(Canonical("display", value), Eq(text)) << value;
+    } while (std::ranges::next_permutation(keywords).found);
+  }
+}
+
+/// The parser and the text of the enum are separate, so each text must parse as its own value.
+TEST(PropertySerializationTest, EveryDisplayValueHasATextThatKeepsIt) {
+  for (int i = 0; i <= static_cast<int>(Display::WebkitInlineBox); ++i) {
+    const auto display = static_cast<Display>(i);
+    const std::string text = testing::PrintToString(display);
+    EXPECT_THAT(Registry("display", text).display.get(), testing::Optional(display)) << text;
+    EXPECT_THAT(Canonical("display", text), Eq(text));
+  }
+}
+
 TEST(PropertySerializationTest, KeywordsKeepTheirValue) {
   for (const std::string_view name : PropertyRegistry::supportedPropertyNames()) {
     for (const std::string_view keyword : PropertyRegistry::keywordValues(name)) {
@@ -303,7 +378,9 @@ TEST(PropertySerializationTest, KeywordsKeepTheirValue) {
       });
       const css::Declaration declaration = Parse(name, upper);
       if (PropertyRegistry::supportsStyleAttributeDeclaration(declaration)) {
-        EXPECT_THAT(SerializePropertyValue(declaration), Eq(keyword)) << name;
+        // Only `flow` of `display` has another keyword for the same value.
+        EXPECT_THAT(SerializePropertyValue(declaration), Eq(keyword == "flow" ? "block" : keyword))
+            << name;
       }
     }
   }
