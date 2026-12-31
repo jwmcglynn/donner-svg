@@ -135,6 +135,7 @@ exports_files(
         ".github/workflows/coverage.yml",
         ".github/workflows/editor_wasm.yml",
         ".github/workflows/fuzz.yml",
+        ".github/workflows/github_hosted_nightly.yml",
         ".github/workflows/lint.yml",
         ".github/workflows/main.yml",
         ".github/workflows/perf.yml",
