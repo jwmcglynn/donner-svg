@@ -20765,6 +20765,31 @@ TEST_F(RendererRegressionTests, MaskWithARefusedCopyThatAShadowMovesIntoViewHide
   }
 }
 
+/// The same for a path over the limit. It is no loss if nobody would see it.
+TEST_F(RendererRegressionTests, MaskWithARefusedPathThatAShadowMovesIntoViewHidesItsContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  struct Case {
+    std::string_view label;
+    int offset = 0;
+    std::string_view attributes;
+    bool shown = false;
+  };
+  for (const Case& c : {
+           Case{"within reach", -64, "", false},
+           Case{"stroke within reach", -64, R"svg(fill="none" stroke="black")svg", false},
+           Case{"unpainted", -64, R"svg(fill="none")svg", true},
+           Case{"too far away", -200, "", true},
+       }) {
+    SCOPED_TRACE(c.label);
+    ExpectMaskedImageWithFewPathBytes(
+        GroupWithAShadow(
+            R"svg(<g transform="translate()svg" + std::to_string(c.offset) + R"svg()">)svg" +
+            PathOverTheLimit(R"svg(clip-path="url(#right)" )svg" + std::string(c.attributes)) +
+            "</g>"),
+        /*refused=*/true, c.shown);
+  }
+}
+
 /// The same for a refused file. An image that gets its size from the file can reach any clip path.
 TEST_F(RendererRegressionTests, MaskWithARefusedFileThatAShadowMovesIntoViewHidesItsContent) {
   DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
