@@ -23891,8 +23891,8 @@ TEST_F(RendererRegressionTests, MaskWithAClipAroundAFileWithoutItsPathDoesNotSho
   }
 }
 
-/// The shape of each file is there, also if a document uses as many files as it can load. What a
-/// renderer keeps for later frames must not take the bytes that the files need.
+/// The shape of each file is there, also if a document uses as many files as it can load. A cache
+/// of one file that does not fit must not refuse the paths of the files after it.
 TEST_F(RendererRegressionTests, DocumentWithTheMostFilesShowsTheShapeOfEachFile) {
   const std::size_t limit = components::SubDocumentCache::Limits().maximumDocuments;
   ASSERT_THAT(limit, testing::Eq(64u)) << "The files must fill the image, with 8 in each row.";
@@ -23913,6 +23913,13 @@ TEST_F(RendererRegressionTests, DocumentWithTheMostFilesShowsTheShapeOfEachFile)
             "</svg>",
         files);
     ExpectImageInEachFrame(document, ImageOfTheLeft(64), "document_with_the_most_files");
+
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    renderer->draw(document);
+    EXPECT_THAT(renderer->resourceStats().geometryBudgetRejected,
+                testing::Eq(ActiveRendererBackend() == RendererBackend::Geode))
+        << "Premise: Geode keeps caches for each file, and not all of them fit";
     EXPECT_THAT(document.registry()
                     .ctx()
                     .get<components::DocumentResourceFamilyContext>()
