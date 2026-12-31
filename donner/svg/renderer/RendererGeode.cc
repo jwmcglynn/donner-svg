@@ -344,6 +344,8 @@ struct PreparedColrLayer {
   Path path;
   std::optional<css::RGBA> color;
   double foregroundAlpha = 1.0;
+  std::optional<InlineGradient> gradient;  ///< Fills the layer instead of \ref color.
+  Transform2d localFromGradient;           ///< Transform of \ref gradient.
 };
 
 using PreparedSvgGlyphRun = std::vector<std::shared_ptr<const PreparedOpenTypeSvgGlyph>>;
@@ -386,6 +388,9 @@ std::optional<RendererTextMaterializationBudget::Cost> GlyphPredecodeCost(
 bool ReserveGeodeColrPredecode(const FontManager& fontManager, const TextEngine& textEngine,
                                const TextRun& run, FontHandle font, const ColrGlyphLayer& layer,
                                RendererTextMaterializationBudget& budget, bool& hasComplexity) {
+  if (layer.gradient && !budget.reserveGradientStops(layer.gradient->stops.size())) {
+    return false;
+  }
   const auto complexity = textEngine.colrLayerComplexity(font, layer, run.fontVariationSettings);
   hasComplexity = complexity.has_value();
   if (hasComplexity) {
@@ -449,7 +454,12 @@ std::optional<std::vector<PreparedColrLayer>> PrepareGeodeColrLayers(
       rejected = true;
       return std::nullopt;
     }
-    built.push_back(PreparedColrLayer{std::move(layerPath), layer.color, layer.foregroundAlpha});
+    const Transform2d localFromGradient =
+        textEngine.colrLayerPixelFromGradient(
+            face.font, layer, glyphScale, glyph.allowSyntheticOblique, run.fontVariationSettings) *
+        localFromGlyph;
+    built.push_back(PreparedColrLayer{std::move(layerPath), layer.color, layer.foregroundAlpha,
+                                      layer.gradient, localFromGradient});
   }
   return built;
 }
@@ -1218,6 +1228,16 @@ bool IsGradientLost(const GradientStopCharge& charge, const ResolvedGradientPain
           !FitsGradientShader(*paint.linearParams(), geometryBounds)) ||
          (paint.radialParams() != nullptr &&
           !FitsGradientShader(*paint.radialParams(), geometryBounds));
+}
+
+/// Sets the transform from the space of the path to the space of the gradient in \p paint.
+void SetGradientFromPath(ResolvedGradientPaint& paint, const Transform2d& gradientFromPath) {
+  if (paint.linear) {
+    paint.linear->gradientFromPath = gradientFromPath;
+  }
+  if (paint.radial && paint.radial->gradient) {
+    paint.radial->gradient->gradientFromPath = gradientFromPath;
+  }
 }
 
 struct RendererGeodeTextureKey {
@@ -8054,6 +8074,36 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return true;
   }
 
+  /// Draw a layer of a color glyph that a gradient fills.
+  /// @param layer Layer with a gradient.
+  /// @param foregroundFill Color of the text, if it is one color.
+  /// @param foregroundHasSpanOpacity Whether \p foregroundFill includes \p opacity.
+  /// @param opacity Opacity of the text, between 0 and 1.
+  void drawColrGradientLayer(const PreparedColrLayer& layer,
+                             std::optional<css::RGBA> foregroundFill, bool foregroundHasSpanOpacity,
+                             double opacity) {
+    if (IsSingular(layer.localFromGradient) ||
+        leaveOutPathPastFloat(layer.path, deviceFromLocalTransform)) {
+      return;
+    }
+    if (foregroundFill && !foregroundHasSpanOpacity) {
+      foregroundFill->a = static_cast<uint8_t>(std::lround(foregroundFill->a * opacity));
+    }
+    ResolvedGradientPaint resolved;
+    GradientStopCharge charge = gradientStopCharge();
+    const InlineGradient gradient =
+        ResolveColrGradientColors(*layer.gradient, foregroundFill, opacity);
+    resolveInlineGradient(gradient, layer.path, 1.0f, gradientStopScratch, charge, resolved);
+    SetGradientFromPath(resolved, layer.localFromGradient.inverse());
+    if (!resolved.refused && IsGradientLost(charge, resolved, layer.path.bounds())) {
+      if (CanLeaveMark(gradient, css::RGBA(), 1.0) && isVisibleOnTarget(&layer.path)) {
+        cssMaskWorkBudget->recordRefusal();
+      }
+      return;
+    }
+    (void)drawResolvedGradient(resolved, layer.path, FillRule::NonZero, nullptr, nullptr, nullptr);
+  }
+
   void drawColrGlyphLayers(std::span<const PreparedColrLayer> layers,
                            const std::optional<css::RGBA>& foregroundFill,
                            bool foregroundHasSpanOpacity, double opacity) {
@@ -8064,6 +8114,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     flushPendingBatch();
     syncTransform();
     for (const PreparedColrLayer& layer : layers) {
+      if (layer.gradient) {
+        drawColrGradientLayer(layer, foregroundFill, foregroundHasSpanOpacity, clampedOpacity);
+        continue;
+      }
       std::optional<css::RGBA> resolved = layer.color;
       if (resolved) {
         resolved->a =
