@@ -217,8 +217,9 @@ public:
   /// (if any) before overwriting it with `display="none"`. Showing restores
   /// that value unless it hides the element, as `contents` does for a shape. It
   /// then removes the attribute, as it does when there was no value. Without an
-  /// earlier Hide, the current value counts. Neither shows an element that
-  /// `style` or a stylesheet rule hides.
+  /// earlier Hide, the current value counts. `style` and stylesheet rules win over
+  /// the attribute: Hide does nothing where they show the element, and Show
+  /// cannot show an element that they hide.
   /// Routes through `applyMutation` so the Layers panel eye button and
   /// context menu share one code path. Visibility toggles are intentionally
   /// NOT lock-gated. Each toggle records one undo entry that restores the

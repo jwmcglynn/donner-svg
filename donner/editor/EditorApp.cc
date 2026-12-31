@@ -2817,6 +2817,16 @@ void EditorApp::setSelection(std::vector<svg::SVGElement> elements) {
 
 namespace {
 
+/// Whether `style` or a stylesheet rule keeps \p element drawn, whatever its `display` attribute
+/// says.
+bool IsDisplayedByCss(const svg::SVGElement& element) {
+  const auto& display = element.getComputedStyle().display;
+  // INVARIANT: Leave out an animation. Its value can end, and then the attribute counts.
+  return display.getOr(svg::Display::Inline) != svg::Display::None &&
+         display.specificity > css::Specificity() &&
+         display.specificity != css::Specificity::Animation();
+}
+
 /// The `display` attribute of \p element that Show can restore, or nullopt if there is none or if
 /// its value hides the element.
 std::optional<std::string> DisplayToRestore(const svg::SVGElement& element) {
@@ -2860,6 +2870,12 @@ void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
                    [&element](const auto& entry) { return entry.first == element; });
 
   if (!visible) {
+    // INVARIANT: Write nothing if the attribute cannot hide the element. Its eye stays open, so
+    // Show is not offered, and only Undo could take the attribute away.
+    if (IsDisplayedByCss(element)) {
+      return;
+    }
+
     // INVARIANT: Capture the `display` value of the author before it is overwritten, so that Show
     // can restore it, and replace the value of an earlier Hide.
     std::optional<std::string> capturedValue = DisplayToRestore(element);
