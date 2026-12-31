@@ -362,6 +362,10 @@ struct RenderingInstanceComponent {
   /// Last rendered descendant, including this instance when it has no rendered children.
   Entity subtreeLastEntity = entt::null;
 
+  /// Whether a limit refused content of this instance or of a rendered descendant, so that its box
+  /// can be too small. Content that would not be seen counts too, because it is a part of the box.
+  bool lacksRefusedContent = false;
+
   /// Whether the element is visible. Note that elements may still influence rendering behavior when
   /// they are hidden, such as \ref xml_pattern elements.
   bool visible = true;

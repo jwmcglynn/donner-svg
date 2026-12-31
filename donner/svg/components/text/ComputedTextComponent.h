@@ -557,6 +557,8 @@ struct ComputedTextComponent {
     /// True when a \ref xml_textPath element's href could not be resolved. Per SVG spec,
     /// a textPath with an invalid or missing href does not render.
     bool textPathFailed = false;
+    /// Whether \ref textPathFailed is set because a limit refused the path of the target shape.
+    bool textPathRefused = false;
     /// Resolved permission to synthesize an oblique face for this span.
     FontSynthesisStyle fontSynthesisStyle = FontSynthesisStyle::Auto;
     /// Emergency breaking policy from this span's computed style.

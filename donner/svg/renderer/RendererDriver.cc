@@ -3537,15 +3537,6 @@ const components::ComputedSizedElementComponent* ResolveInstanceSizedElement(
   return instance.dataHandle(registry).try_get<components::ComputedSizedElementComponent>();
 }
 
-/// Whether a limit refused the content of a `<use>` with the data \p data, a copy or another file.
-/// @param style Entity with the copies of this occurrence of the element.
-/// @param data Entity with the attributes of the element.
-bool IsRefusedUse(EntityHandle style, EntityHandle data) {
-  const auto* trees = style.try_get<components::ComputedShadowTreeComponent>();
-  return (trees != nullptr && trees->isRefused(components::ShadowBranchType::Main)) ||
-         data.all_of<components::RefusedExternalUseComponent>();
-}
-
 /// Whether \p length is a size of zero that the document gives.
 bool IsZeroSize(const std::optional<Lengthd>& length) {
   return length.has_value() && !length->hasMathExpr() && length->value == 0.0;
@@ -3588,6 +3579,53 @@ std::optional<ImageParams> toImageParams(const components::RenderingInstanceComp
 bool HasMarkers(const components::RenderingInstanceComponent& instance) {
   return instance.markerStart.has_value() || instance.markerMid.has_value() ||
          instance.markerEnd.has_value();
+}
+
+/// Whether a limit refused the path of the shape \p instance.
+bool IsRefusedShape(Registry& registry, const components::RenderingInstanceComponent& instance) {
+  return components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
+      .all_of<components::RefusedComputedPathComponent>();
+}
+
+/// Whether a limit refused the path of the shape \p instance, and the fill, stroke or markers of
+/// the shape would leave a mark. Each marker counts, because the vertices are not known.
+bool IsVisibleRefusedShape(Registry& registry,
+                           const components::RenderingInstanceComponent& instance,
+                           const components::ComputedStyleComponent& style) {
+  if (!IsRefusedShape(registry, instance)) {
+    return false;
+  }
+  const PaintParams paint = toPaintParams(registry, instance, style);
+  return HasMarkers(instance) || ShapeCanLeaveMark(paint, paint.strokeParams.strokeWidth);
+}
+
+/// Whether a limit refused the content of the `<use>` \p instance, or the path of a shape that
+/// would be seen.
+bool IsRefusedUseOrShape(Registry& registry, const components::RenderingInstanceComponent& instance,
+                         const components::ComputedStyleComponent& style) {
+  return components::IsRefusedUse(instance.styleHandle(registry), instance.dataHandle(registry)) ||
+         IsVisibleRefusedShape(registry, instance, style);
+}
+
+/// Whether the clip of \p instance is placed by a box that lacks refused content. Such a clip can
+/// be empty or elsewhere, and then no loss inside it counts. In a container, content that would not
+/// be seen counts too, which can hide more than the document asks for. A shape or image that would
+/// not be seen does not count for its own clip.
+bool IsClippedByIncompleteBox(Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              const components::ComputedStyleComponent& style) {
+  const bool usesBox =
+      instance.basicClipPath || (instance.clipPath.has_value() &&
+                                 instance.clipPath->units == ClipPathUnits::ObjectBoundingBox);
+  if (!usesBox || !instance.lacksRefusedContent) {
+    return false;
+  }
+  const EntityHandle data = instance.dataHandle(registry);
+  if (const auto* image = data.try_get<components::LoadedImageComponent>()) {
+    return instance.visible && IsVisibleRefusedImage(*image, data);
+  }
+  return !IsRefusedShape(registry, instance) ||
+         (instance.visible && IsVisibleRefusedShape(registry, instance, style));
 }
 
 bool IsPlainVisibleLeaf(const components::RenderingInstanceComponent& instance) {
@@ -4533,6 +4571,7 @@ ResolvedClip RendererDriver::resolveElementClip(
       (clipGeometryCopyBudget_->rejected() || PreparedClipGeometryWasRefused(instance, registry))) {
     recordLostContent();
   }
+  recordRefusedContent(IsClippedByIncompleteBox(registry, instance, style));
   applyExternalUseClipBounds(clip, registry, instance);
   if (!IsDocumentRoot(registry, instance)) {
     clip.clipRect = std::nullopt;
@@ -5017,8 +5056,9 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
     if (textFrameCache_->lostText) {
       recordLostContent();
     }
-  } else if (IsRefusedUse(instance.styleHandle(registry), data)) {
+  } else if (IsRefusedUseOrShape(registry, instance, style)) {
     recordLostContent();
+    skipInlineMarkerContent(view, registry, instance);
   } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
@@ -6719,8 +6759,11 @@ bool IsMaskProofWrapper(ElementType type) {
   return type == ElementType::Use || type == ElementType::Mask || type == ElementType::G;
 }
 
-const components::ElementTypeComponent* KnownMaskProofType(const EntityHandle& data) {
-  return data.all_of<components::ExternalUseComponent>()
+/// Type of the element with the attributes \p data and the copies \p style, or null if it is a
+/// `<use>` whose content the proof cannot see, because it is in another file or was refused.
+const components::ElementTypeComponent* KnownMaskProofType(const EntityHandle& style,
+                                                           const EntityHandle& data) {
+  return data.all_of<components::ExternalUseComponent>() || components::IsRefusedUse(style, data)
              ? nullptr
              : data.try_get<components::ElementTypeComponent>();
 }
@@ -6734,7 +6777,7 @@ bool MaskSubtreeIsOpaque(RenderingInstanceView& view, Registry& registry,
     const EntityHandle styleHandle = node.styleHandle(registry);
     const auto* style = styleHandle.try_get<components::ComputedStyleComponent>();
     const EntityHandle data = node.dataHandle(registry);
-    const auto* type = KnownMaskProofType(data);
+    const auto* type = KnownMaskProofType(styleHandle, data);
     if (!type || !MaskProofNodeIsNeutral(node, style)) {
       return false;
     }
@@ -7820,7 +7863,7 @@ bool CanShowPattern(Registry& registry, const components::RenderingInstanceCompo
   }
   const EntityHandle styleHandle = instance.styleHandle(registry);
   if (!components::ShapeSystem::geometryHandle(styleHandle)
-           .all_of<components::ComputedPathComponent>()) {
+           .any_of<components::ComputedPathComponent, components::RefusedComputedPathComponent>()) {
     return true;
   }
   // INVARIANT: The filter inputs `FillPaint` and `StrokePaint` show the paint of an element that is
@@ -7844,6 +7887,22 @@ const components::PaintResolvedReference* DrawnPattern(
   const auto* ref = PatternReference(paint);
   return ref != nullptr && (ref->subtreeInfo || ref->contentRefused) ? ref : nullptr;
 }
+
+#ifdef DONNER_TEXT_ENABLED
+/// Whether a draw of \p text with \p params lacks something of its span \p index because of a
+/// limit.
+bool LosesSpan(const PaintParams& paint, const components::ComputedTextComponent& text,
+               const TextParams& params, std::size_t index) {
+  const components::ComputedTextComponent::TextSpan& span = text.spans[index];
+  if (span.opacity <= 0.0 || !DrawsSpan(span, params)) {
+    return false;
+  }
+  return span.lostDecorations ||
+         (span.textPathRefused &&
+          (span.decorations != nullptr || TextRunFillCanLeaveMark(paint, text, index) ||
+           TextRunStrokeCanLeaveMark(paint, text, index)));
+}
+#endif
 
 }  // namespace
 
@@ -7908,9 +7967,10 @@ void RendererDriver::recordLostTextContent(const PaintParams& paint,
                                            const TextParams& params,
                                            const std::optional<ShownTextPatterns>& rendered) {
 #ifdef DONNER_TEXT_ENABLED
-  bool lost = std::ranges::any_of(text.spans, [&](const auto& span) {
-    return span.lostDecorations && span.opacity > 0.0 && DrawsSpan(span, params);
-  });
+  bool lost = false;
+  for (std::size_t i = 0; i < text.spans.size(); ++i) {
+    lost = lost || LosesSpan(paint, text, params, i);
+  }
   ForEachPatternShownByText(
       paint, text, params,
       [&](bool forStroke, const std::optional<std::uint64_t>& slot, bool isOwn) {
@@ -9051,6 +9111,13 @@ std::span<const std::pair<int, Entity>> RendererDriver::externalUsesInSubtree(
   return std::span<const std::pair<int, Entity>>(first, last);
 }
 
+bool RendererDriver::externalUseLacksContent(
+    Registry& registry, const components::RenderingInstanceComponent& instance) {
+  return std::ranges::any_of(externalUsesInSubtree(registry, instance), [&](const auto& use) {
+    return registry.get<components::RenderingInstanceComponent>(use.second).lacksRefusedContent;
+  });
+}
+
 const std::vector<std::pair<int, Entity>>& RendererDriver::externalUseInstances(
     Registry& registry) {
   const auto [entry, inserted] = externalUseInstances_.try_emplace(&registry);
@@ -9110,7 +9177,10 @@ void RendererDriver::applyExternalUseClipBounds(
       externalUses.begin() == externalUses.end()) {
     return;
   }
-  if (const auto bounds = objectBoundingBox(registry, instance.styleHandle(registry).entity())) {
+  const auto bounds = objectBoundingBox(registry, instance.styleHandle(registry).entity());
+  // INVARIANT: Ask after the box is measured, because that finds what the external uses lack.
+  recordRefusedContent(externalUseLacksContent(registry, instance));
+  if (bounds) {
     const auto* clipPaths =
         instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>();
     if (!clipPaths) {
@@ -9187,7 +9257,7 @@ void RendererDriver::addObjectStrokeBounds(Registry& registry, Entity entity,
 
 std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseGeometry(
     Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke) {
-  const auto& instance = hostRegistry.get<components::RenderingInstanceComponent>(hostEntity);
+  auto& instance = hostRegistry.get<components::RenderingInstanceComponent>(hostEntity);
   const auto* externalUse =
       instance.dataHandle(hostRegistry).try_get<components::ExternalUseComponent>();
   if (externalUse == nullptr || !externalUse->subDocument) {
@@ -9235,13 +9305,14 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
   // them before and after.
   forgetEffectBounds(child);
   std::vector<components::BoundsGeometryPiece> geometry =
-      measurePreparedExternalUse(child, root, stroke);
+      measurePreparedExternalUse(child, root, instance, stroke);
   forgetEffectBounds(child);
   return geometry;
 }
 
 std::vector<components::BoundsGeometryPiece> RendererDriver::measurePreparedExternalUse(
-    Registry& child, Entity root, const ExternalStrokeTarget* stroke) {
+    Registry& child, Entity root, components::RenderingInstanceComponent& use,
+    const ExternalStrokeTarget* stroke) {
   const EntityHandle target(child, root);
   std::vector<components::BoundsGeometryPiece> geometry;
   if (const auto* rootInstance = child.try_get<components::RenderingInstanceComponent>(root)) {
@@ -9254,6 +9325,11 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measurePreparedExte
       addObjectStrokeBounds(child, root, useFromRoot * stroke->targetFromUse, stroke->result);
     }
     collectObjectGeometry(child, root, useFromRoot, geometry);
+    // INVARIANT: Set this in each frame that measures the content. A change of the host can build
+    // the instance of the `<use>` again, without the mark.
+    if (rootInstance->lacksRefusedContent || externalUseLacksContent(child, *rootInstance)) {
+      use.lacksRefusedContent = true;
+    }
   } else {
     const Transform2d useFromRoot = components::LayoutSystem().getEntityFromWorldTransform(target);
     if (stroke != nullptr) {
