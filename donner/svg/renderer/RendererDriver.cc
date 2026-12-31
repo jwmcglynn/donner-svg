@@ -6239,8 +6239,11 @@ bool IsMaskProofWrapper(ElementType type) {
   return type == ElementType::Use || type == ElementType::Mask || type == ElementType::G;
 }
 
-const components::ElementTypeComponent* KnownMaskProofType(const EntityHandle& data) {
-  return data.all_of<components::ExternalUseComponent>()
+/// Type of the element with the attributes \p data and the copies \p style, or null if it is a
+/// `<use>` whose content the proof cannot see, because it is in another file or was refused.
+const components::ElementTypeComponent* KnownMaskProofType(const EntityHandle& style,
+                                                           const EntityHandle& data) {
+  return data.all_of<components::ExternalUseComponent>() || IsRefusedUse(style, data)
              ? nullptr
              : data.try_get<components::ElementTypeComponent>();
 }
@@ -6254,7 +6257,7 @@ bool MaskSubtreeIsOpaque(RenderingInstanceView& view, Registry& registry,
     const EntityHandle styleHandle = node.styleHandle(registry);
     const auto* style = styleHandle.try_get<components::ComputedStyleComponent>();
     const EntityHandle data = node.dataHandle(registry);
-    const auto* type = KnownMaskProofType(data);
+    const auto* type = KnownMaskProofType(styleHandle, data);
     if (!type || !MaskProofNodeIsNeutral(node, style)) {
       return false;
     }
