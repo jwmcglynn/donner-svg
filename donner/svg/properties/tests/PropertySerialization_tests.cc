@@ -70,8 +70,10 @@ std::string ParsedClip(std::string_view value) {
 
 /// The value that Donner parses, as text that does not depend on how the value was written.
 std::string ParsedValue(std::string_view name, std::string_view value) {
-  constexpr std::string_view kLengths[] = {
-      "cx", "cy", "height", "inline-size", "path-length", "r", "rx", "ry", "width", "x", "y"};
+  constexpr std::string_view kLengths[] = {"cx",          "cy",          "height",
+                                           "inline-size", "path-length", "r",
+                                           "rx",          "ry",          "text-underline-offset",
+                                           "width",       "x",           "y"};
   const css::Declaration declaration = Parse(name, value);
   if (std::ranges::find(kLengths, name) != std::end(kLengths)) {
     const auto length =
@@ -115,6 +117,7 @@ INSTANTIATE_TEST_SUITE_P(ZeroLength, CanonicalTextTest,
                                          TextCase{"height", "0", "0px"},
                                          TextCase{"path-length", "0", "0px"},
                                          TextCase{"inline-size", "0", "0px"},
+                                         TextCase{"text-underline-offset", "0", "0px"},
                                          TextCase{"cx", "0.0%", "0%"}));
 
 INSTANTIATE_TEST_SUITE_P(SizeWithoutAUnit, CanonicalTextTest,
@@ -163,6 +166,7 @@ INSTANTIATE_TEST_SUITE_P(
                     TextCase{"stroke", "url(#A) #00f", "url(#A) rgb(0, 0, 255)"},
                     TextCase{"fill", "url(\"a b\") #F00", "url(\"a b\") rgb(255, 0, 0)"},
                     TextCase{"fill", "RGB(1 2 3 / 0)", "rgba(1, 2, 3, 0)"},
+                    TextCase{"text-emphasis-color", "#F00", "rgb(255, 0, 0)"},
                     TextCase{"stop-color", "Red", "red"},
                     TextCase{"fill", "currentColor", "currentcolor"},
                     TextCase{"stroke", "Transparent", "transparent"}));
@@ -172,6 +176,7 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values(TextCase{"pointer-events", "visiblePainted", "visiblepainted"},
                     TextCase{"text-rendering", "optimizeSpeed", "optimizespeed"},
                     TextCase{"white-space-collapse", "Preserve-Breaks", "preserve-breaks"},
+                    TextCase{"font-variant-caps", "Small-Caps", "small-caps"},
                     TextCase{"stroke-linecap", "INHERIT", "inherit"}));
 
 INSTANTIATE_TEST_SUITE_P(Dasharray, CanonicalTextTest,
