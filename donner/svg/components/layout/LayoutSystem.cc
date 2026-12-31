@@ -18,6 +18,7 @@
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
+#include "donner/svg/components/ReferenceQueries.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/layout/RootSizeResolution.h"
@@ -1666,6 +1667,28 @@ void LayoutSystem::invalidateAbsoluteTransforms(EntityHandle entity) {
   }
 }
 
+namespace {
+
+/// Drop the cached absolute transforms of the ancestors of \p entity whose own transform depends on
+/// the bounds of their content, and of everything in them.
+void DropTransformsOfBoxDependentAncestors(EntityHandle entity) {
+  Registry& registry = *entity.registry();
+  Entity outermost = entt::null;
+  for (Entity ancestor = ParentOf(registry, entity); ancestor != entt::null;
+       ancestor = ParentOf(registry, ancestor)) {
+    // INVARIANT: An ancestor without a cached transform has no cached transform below it that
+    // depends on it, because a query caches the transforms of the ancestors too.
+    if (registry.all_of<BoxDependentTransformTag, ComputedAbsoluteTransformComponent>(ancestor)) {
+      outermost = ancestor;
+    }
+  }
+  if (outermost != entt::null) {
+    LayoutSystem().invalidateAbsoluteTransforms(EntityHandle(registry, outermost));
+  }
+}
+
+}  // namespace
+
 void LayoutSystem::invalidate(EntityHandle entity, bool viewportChanged) {
   entity.remove<components::ComputedLocalTransformComponent>();
   entity.remove<components::ComputedAbsoluteTransformComponent>();
@@ -1673,20 +1696,9 @@ void LayoutSystem::invalidate(EntityHandle entity, bool viewportChanged) {
   entity.remove<components::ComputedShadowSizedElementComponent>();
   entity.remove<components::ComputedViewBoxComponent>();
 
-  // `ComputedAbsoluteTransformComponent` is a cascaded value - parent
-  // transform × local transform. When this entity's local transform
-  // changes, every descendant's cached absolute is stale. Walk the DOM
-  // subtree and clear them too.
-  //
-  // `getAbsoluteTransformComponent` early-returns any cached value (see
-  // the first branch in that function) before walking up to find a
-  // fresher parent, so a stale descendant cache hides the fresh parent
-  // unless we drop it here. The symptom was: dragging a plain `<g>` by
-  // +Δ moved the group's own RIC transform but left its children
-  // painting at their pre-drag positions on the first post-demote
-  // render. See compositor golden
-  // `TwoPhaseDragOfPlainGroupMovesChildren`.
   Registry& registry = *entity.registry();
+  // INVARIANT: A cached absolute transform includes those of the ancestors, and a query returns it
+  // without a look at them. Drop it in the whole subtree.
   std::vector<Entity> descendantStack;
   if (const auto* tree = entity.try_get<donner::components::TreeComponent>()) {
     for (Entity child = tree->firstChild(); child != entt::null;
@@ -1713,10 +1725,8 @@ void LayoutSystem::invalidate(EntityHandle entity, bool viewportChanged) {
     }
   }
 
-  // Mark the entity as dirty so that the render tree is rebuilt on the next
-  // prepareDocumentForRendering call.  Without this, the render tree fast-path
-  // check in instantiateRenderTree skips recomputation because nothing sets
-  // DirtyFlagsComponent or needsFullRebuild after the compositor clears them.
+  DropTransformsOfBoxDependentAncestors(entity);
+
   entity.get_or_emplace<components::DirtyFlagsComponent>().mark(
       components::DirtyFlagsComponent::Layout | components::DirtyFlagsComponent::Transform |
       components::DirtyFlagsComponent::WorldTransform);
