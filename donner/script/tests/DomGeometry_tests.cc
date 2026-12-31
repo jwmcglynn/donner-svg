@@ -242,5 +242,84 @@ TEST_F(DomGeometryTest, GraphicsElementGetBBoxOptionsAndExclusion) {
               Eq("true"));
 }
 
+TEST_F(DomGeometryTest, GeometryElementMethodsAndSvgCreatePoint) {
+  ParseWarningSink warnings;
+  ParseResult<svg::SVGDocument> parsed = svg::parser::SVGParser::ParseSVG(
+      R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <g id="g"/>
+              <path id="p" d="M 0 0 L 30 40" pathLength="100" fill="none"
+                    stroke="black" stroke-width="10"/>
+              <path id="empty" d=""/>
+              <rect id="r" x="10" y="20" width="30" height="40" stroke="black" stroke-width="4"/>
+            </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  document = std::move(parsed).result();
+  bindings = DomBindings::Create(*document, TestOptions());
+  ASSERT_THAT(bindings, testing::NotNull());
+
+  EXPECT_THAT(run("function errorName(f) { try { f(); return 'ok'; } catch (e) { return e.name; }"
+                  " }"),
+              Eq(std::nullopt));
+  EXPECT_THAT(evaluate("(() => { const g = document.getElementById('g'); "
+                       "const p = document.getElementById('p'); "
+                       "const root = document.getElementById('root'); "
+                       "return [p instanceof SVGGeometryElement, g instanceof SVGGeometryElement, "
+                       "root instanceof SVGSVGElement, typeof g.getTotalLength, "
+                       "typeof g.getPointAtLength, typeof g.isPointInFill, "
+                       "typeof g.isPointInStroke, typeof g.createSVGPoint].join(','); })()"),
+              Eq("true,false,true,undefined,undefined,undefined,undefined,undefined"));
+  EXPECT_THAT(evaluate("document.getElementById('p').getTotalLength()"), Eq("50"));
+  EXPECT_THAT(evaluate("(() => { const pt = document.getElementById('p').getPointAtLength(25); "
+                       "return [pt instanceof DOMPoint, pt.x, pt.y].join(','); })()"),
+              Eq("true,15,20"));
+  EXPECT_THAT(evaluate("(() => { const pt = document.getElementById('p').getPointAtLength(-5); "
+                       "return [pt.x, pt.y].join(','); })()"),
+              Eq("0,0"));
+  EXPECT_THAT(evaluate("(() => { const pt = document.getElementById('p').getPointAtLength(100); "
+                       "return [pt.x, pt.y].join(','); })()"),
+              Eq("30,40"));
+  EXPECT_THAT(evaluate("errorName(() => document.getElementById('p').getPointAtLength())"),
+              Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.getElementById('p').getPointAtLength(NaN))"),
+              Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.getElementById('p').getPointAtLength(Infinity))"),
+              Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.getElementById('empty').getPointAtLength(0))"),
+              Eq("InvalidStateError"));
+  EXPECT_THAT(evaluate("(() => { const r = document.getElementById('r'); "
+                       "return [r.isPointInFill({x: 20, y: 30}), r.isPointInFill({x: 0, y: 0}), "
+                       "r.isPointInFill({x: NaN, y: 30}), r.isPointInFill(), "
+                       "r.isPointInStroke({x: 10, y: 20}), r.isPointInStroke({x: 25, y: 40}), "
+                       "r.isPointInStroke({x: 10, y: Infinity}), r.isPointInStroke()].join(','); "
+                       "})()"),
+              Eq("true,false,false,false,true,false,false,false"));
+  EXPECT_THAT(evaluate("errorName(() => document.getElementById('r').isPointInFill(7))"),
+              Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.getElementById('r').isPointInStroke(7))"),
+              Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.getElementById('r').getTotalLength.call("
+                       "document.getElementById('g')))"),
+              Eq("TypeError"));
+  EXPECT_THAT(evaluate("(() => { const pt = document.getElementById('root').createSVGPoint(); "
+                       "return [pt instanceof DOMPoint, pt.x, pt.y, pt.z, pt.w].join(','); })()"),
+              Eq("true,0,0,0,1"));
+  EXPECT_THAT(evaluate("(() => { const RealPoint = DOMPoint; DOMPoint = null; "
+                       "const p1 = document.getElementById('p').getPointAtLength(0); "
+                       "const p2 = document.getElementById('root').createSVGPoint(); "
+                       "return p1 instanceof RealPoint && p2 instanceof RealPoint; })()"),
+              Eq("true"));
+  EXPECT_THAT(evaluate("[Object.getPrototypeOf(SVGGeometryElement.prototype) === "
+                       "SVGGraphicsElement.prototype, "
+                       "Object.getPrototypeOf(SVGSVGElement.prototype) === "
+                       "SVGGraphicsElement.prototype, "
+                       "typeof document.getElementById('p').createSVGPoint, "
+                       "typeof document.getElementById('root').getTotalLength].join(',')"),
+              Eq("true,true,undefined,undefined"));
+  EXPECT_THAT(evaluate("errorName(() => document.getElementById('root').createSVGPoint.call("
+                       "document.getElementById('g')))"),
+              Eq("TypeError"));
+}
+
 }  // namespace
 }  // namespace donner::script

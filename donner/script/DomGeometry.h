@@ -29,6 +29,21 @@ JSValue GetCtm(DomCall& call);
 /// Implement `SVGGraphicsElement.prototype.getScreenCTM()`.
 JSValue GetScreenCtm(DomCall& call);
 
+/// Implement `SVGGeometryElement.prototype.getTotalLength()`.
+JSValue GetTotalLength(DomCall& call);
+
+/// Implement `SVGGeometryElement.prototype.getPointAtLength()`.
+JSValue GetPointAtLength(DomCall& call);
+
+/// Implement `SVGGeometryElement.prototype.isPointInFill()`.
+JSValue IsPointInFill(DomCall& call);
+
+/// Implement `SVGGeometryElement.prototype.isPointInStroke()`.
+JSValue IsPointInStroke(DomCall& call);
+
+/// Implement `SVGSVGElement.prototype.createSVGPoint()`.
+JSValue CreateSvgPoint(DomCall& call);
+
 /**
  * Create a JavaScript `DOMPoint` instance with writable `x`, `y`, `z`, and `w` properties.
  *
