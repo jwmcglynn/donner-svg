@@ -73,6 +73,8 @@ std::optional<TextRule> RuleOf(std::string_view name) {
           {"stroke-opacity", TextRule::Opacity},
           {"stroke-width", TextRule::LengthOrNumber},
           {"text-decoration-color", TextRule::Color},
+          {"text-emphasis-color", TextRule::Color},
+          {"text-underline-offset", TextRule::Length},
           {"width", TextRule::Size},
           {"x", TextRule::Length},
           {"y", TextRule::Length},
