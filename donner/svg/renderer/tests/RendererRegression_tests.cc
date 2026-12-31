@@ -19970,7 +19970,9 @@ TEST_F(RendererRegressionTests, ElementWithARefusedMaskIsHidden) {
 
 /// Serves a file with a black box at the right under each name that starts with "box". A name that
 /// starts with "large" is over the size limit, and one that starts with "packed" is a compressed
-/// file that does not expand. There are no other files.
+/// file that does not expand. "deep.svg" and "crowded.svg" are over the limits of the SVG parser
+/// for the depth and the number of elements, "broken.svg" has a syntax error, and "lost.svg" has a
+/// black shape that is too large to draw. There are no other files.
 class BoxFileLoader final : public ResourceLoaderInterface {
 public:
   std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
@@ -19981,14 +19983,42 @@ public:
     if (url.starts_with("packed")) {
       return std::vector<uint8_t>{0x1f, 0x8b, 0x08, 0x00};
     }
+    if (url == "deep.svg") {
+      return file(repeated("<g>", parser::SVGParser::kDefaultMaximumTreeDepth) + std::string(kBox) +
+                  repeated("</g>", parser::SVGParser::kDefaultMaximumTreeDepth));
+    }
+    if (url == "crowded.svg") {
+      return file(std::string(kBox) +
+                  repeated("<g/>", parser::SVGParser::kDefaultMaximumTreeNodes));
+    }
+    if (url == "broken.svg") {
+      return file("<g>" + std::string(kBox));
+    }
+    if (url == "lost.svg") {
+      return file(R"svg(<path id="b" d="M-1e39 -1e39H1e39V1e39H-1e39Z"/>)svg");
+    }
     if (!url.starts_with("box")) {
       return ResourceLoaderError::NotFound;
     }
-    constexpr std::string_view kBox =
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
-          <view id="v" viewBox="0 0 64 64"/>
-          <rect id="b" x="40" width="24" height="64"/></svg>)svg";
-    return std::vector<uint8_t>(kBox.begin(), kBox.end());
+    return file(R"svg(<view id="v" viewBox="0 0 64 64"/>)svg" + std::string(kBox));
+  }
+
+private:
+  static constexpr std::string_view kBox = R"svg(<rect id="b" x="40" width="24" height="64"/>)svg";
+
+  static std::string repeated(std::string_view text, std::size_t count) {
+    std::string result;
+    for (std::size_t i = 0; i < count; ++i) {
+      result += text;
+    }
+    return result;
+  }
+
+  static std::vector<uint8_t> file(std::string_view content) {
+    const std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+        std::string(content) + "</svg>";
+    return std::vector<uint8_t>(source.begin(), source.end());
   }
 };
 
@@ -20094,6 +20124,93 @@ TEST_F(RendererRegressionTests, MaskWithACompressedFileThatDoesNotExpandHidesIts
     SCOPED_TRACE(content);
     ExpectPixelBehindMaskWithFiles(content, {0, 0, 0, 0});
   }
+}
+
+/// A file over a limit of the SVG parser is refused, but not broken.
+TEST_F(RendererRegressionTests, MaskWithAFileOverAParserLimitHidesItsContent) {
+  for (const std::string_view file : {"deep.svg", "crowded.svg"}) {
+    SCOPED_TRACE(file);
+    const std::string name(file);
+    ExpectPixelBehindMaskWithFiles("<use href='" + name + "#b'/>", {0, 0, 0, 0});
+    ExpectPixelBehindMaskWithFiles("<image href='" + name + "' width='64' height='64'/>",
+                                   {0, 0, 0, 0});
+  }
+  ExpectPixelBehindMaskWithFiles(R"svg(<use href="broken.svg#b"/>)svg", {0, 128, 0, 255});
+  ExpectPixelBehindMaskWithFiles(R"svg(<image href="broken.svg" width="64" height="64"/>)svg",
+                                 {0, 128, 0, 255});
+}
+
+/// A shape that cannot be drawn can be in a file.
+TEST_F(RendererRegressionTests, MaskWithAFileThatLosesAShapeHidesItsContent) {
+  ExpectPixelBehindMaskWithFiles(R"svg(<use href="lost.svg#b"/>)svg", {0, 0, 0, 0});
+  ExpectPixelBehindMaskWithFiles(R"svg(<image href="lost.svg" width="64" height="64"/>)svg",
+                                 {0, 0, 0, 0});
+}
+
+/// An element that a filter replaces with the image \p href.
+std::string ElementWithFilterImage(std::string_view href, std::string_view attributes = "") {
+  return R"svg(<filter id="f" filterUnits="userSpaceOnUse" width="64" height="64">
+                 <feImage href=")svg" +
+         std::string(href) + R"svg("/></filter>
+               <rect width="64" height="64" filter="url(#f)" )svg" +
+         std::string(attributes) + "/>";
+}
+
+/// The image of an `<feImage>` can be refused like any other.
+TEST_F(RendererRegressionTests, MaskWithARefusedFilterImageHidesItsContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  for (const std::string_view href :
+       {"large.svg", "large.png", "packed.svgz", "deep.svg", "lost.svg"}) {
+    SCOPED_TRACE(href);
+    ExpectPixelBehindMaskWithFiles(ElementWithFilterImage(href), {0, 0, 0, 0});
+  }
+}
+
+TEST_F(RendererRegressionTests, MaskWithAMissingOrInvisibleFilterImageShowsItsContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  for (const std::string_view href : {"box.svg", "missing.svg", "missing.png", "broken.svg"}) {
+    SCOPED_TRACE(href);
+    ExpectPixelBehindMaskWithFiles(ElementWithFilterImage(href), {0, 128, 0, 255});
+  }
+  for (const std::string_view attributes : {R"(opacity="0")", R"(display="none")"}) {
+    SCOPED_TRACE(attributes);
+    ExpectPixelBehindMaskWithFiles(ElementWithFilterImage("large.svg", attributes),
+                                   {0, 128, 0, 255});
+  }
+}
+
+/// A filter with a primitive over a limit draws nothing, so what it would have drawn is lost.
+TEST_F(RendererRegressionTests, MaskWithAFilterPrimitiveOverALimitHidesItsContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  const auto repeated = [](std::string_view text, std::size_t count) {
+    std::string result;
+    for (std::size_t i = 0; i < count; ++i) {
+      result += text;
+    }
+    return result;
+  };
+  const auto merge = [&](std::size_t inputs) {
+    return "<feMerge>" + repeated("<feMergeNode in='SourceGraphic'/>", inputs) + "</feMerge>";
+  };
+  const auto transfer = [&](std::size_t values) {
+    return "<feComponentTransfer><feFuncR type='table' tableValues='" + repeated("0 ", values) +
+           "'/></feComponentTransfer>";
+  };
+  const auto offsets = [&](std::size_t primitives) { return repeated("<feOffset/>", primitives); };
+  const auto element = [](std::string_view primitives) {
+    return "<filter id='f' filterUnits='userSpaceOnUse' width='64' height='64'>" +
+           std::string(primitives) +
+           "</filter><rect x='40' width='24' height='64' filter='url(#f)'/>";
+  };
+  constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  ExpectMaskedPixelInEachFrame(element(merge(components::kMaximumFilterMergeInputs)), kShown);
+  ExpectMaskedPixelInEachFrame(element(merge(components::kMaximumFilterMergeInputs + 1)), kHidden);
+  ExpectMaskedPixelInEachFrame(element(transfer(components::kMaximumFilterTableValues)), kShown);
+  ExpectMaskedPixelInEachFrame(element(transfer(components::kMaximumFilterTableValues + 1)),
+                               kHidden);
+  ExpectMaskedPixelInEachFrame(element(offsets(components::kMaximumFilterGraphNodes)), kShown);
+  ExpectMaskedPixelInEachFrame(element(offsets(components::kMaximumFilterGraphNodes + 1)), kHidden);
 }
 
 /// The number of attempts to load files is limited too, also if all files before are missing.
