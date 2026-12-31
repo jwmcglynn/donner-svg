@@ -1656,7 +1656,7 @@ svg/styling/required-properties.svg: OK
   PASS Property "font-stretch" is supported
   PASS Property "font-style" is supported
   PASS Property "font-variant" is supported
-  FAIL Property "font-variant-caps" is supported
+  PASS Property "font-variant-caps" is supported
   FAIL Property "font-variant-east-asian" is supported
   FAIL Property "font-variant-ligatures" is supported
   FAIL Property "font-variant-numeric" is supported

@@ -5649,6 +5649,51 @@ TEST(PropertyRegistry, ClipDeferredMathBytesAreCharged) {
   }
 }
 
+/// Donner supports only the part of `font-variant` that `font-variant-caps` sets.
+TEST(PropertyRegistry, FontVariantCapsSharesTheValueOfFontVariant) {
+  const std::pair<std::string_view, FontVariant> cases[] = {
+      {"font-variant-caps: small-caps", FontVariant::SmallCaps},
+      {"font-variant-caps: Small-Caps", FontVariant::SmallCaps},
+      {"font-variant: small-caps; font-variant-caps: normal", FontVariant::Normal},
+      {"font-variant-caps: small-caps; font-variant: normal", FontVariant::Normal},
+      {"font-variant-caps: small-caps; font: 10px serif", FontVariant::Normal},
+      {"font-variant-caps: small-caps !important; font-variant: normal", FontVariant::SmallCaps},
+      {"font-variant: small-caps; font-variant-caps: initial", FontVariant::Normal},
+  };
+  for (const auto& [style, expected] : cases) {
+    PropertyRegistry registry;
+    registry.parseStyle(style);
+    EXPECT_THAT(registry.fontVariant.get(), Optional(expected)) << style;
+  }
+
+  PropertyRegistry parent;
+  parent.parseStyle("font-variant-caps: small-caps");
+  EXPECT_THAT(PropertyRegistry().inheritFrom(parent).fontVariant.get(),
+              Optional(FontVariant::SmallCaps));
+}
+
+/// `\@supports` must not promise a capital form that Donner cannot draw.
+TEST(PropertyRegistry, FontVariantCapsRejectsFormsThatAreNotDrawn) {
+  EXPECT_THAT(PropertyRegistry::propertyNames(), Contains(std::string_view("font-variant-caps")));
+  EXPECT_THAT(PropertyRegistry::keywordValues("font-variant-caps"),
+              testing::ElementsAre("normal", "small-caps"));
+  for (const std::string_view value : {"all-small-caps", "petite-caps", "all-petite-caps",
+                                       "unicase", "titling-caps", "none", "small-caps normal"}) {
+    PropertyRegistry registry;
+    registry.parseStyle("font-variant: small-caps; font-variant-caps: " + std::string(value));
+    EXPECT_THAT(registry.fontVariant.get(), Optional(FontVariant::SmallCaps)) << value;
+  }
+}
+
+/// SVG 2 has a presentation attribute only for `font-variant`.
+TEST(PropertyRegistry, FontVariantCapsIsNotAPresentationAttribute) {
+  PropertyRegistry registry;
+  EXPECT_FALSE(PropertyRegistry::isPresentationAttributeName("font-variant-caps"));
+  EXPECT_THAT(registry.parsePresentationAttribute("font-variant-caps", "small-caps"),
+              ParseResultIs(false));
+  EXPECT_FALSE(registry.fontVariant.isSpecified());
+}
+
 TEST(PropertyRegistry, OverflowWrapKeywordsShareTheWordWrapAliasCascadeSlot) {
   PropertyRegistry properties;
   EXPECT_THAT(properties.overflowWrap.get(), Optional(OverflowWrap::Normal));

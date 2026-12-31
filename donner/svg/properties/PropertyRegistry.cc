@@ -3766,6 +3766,18 @@ constexpr std::pair<std::string_view, OverflowWrap> kOverflowWrapKeywords[] = {
     {"anywhere", OverflowWrap::Anywhere},
 };
 
+/// Parses `font-variant` and `font-variant-caps`. Of all the parts of `font-variant`, Donner draws
+/// only the capital forms `normal` and `small-caps`, so both set the same value.
+std::optional<ParseDiagnostic> ApplyFontVariant(PropertyRegistry& registry,
+                                                const parser::PropertyParseFnParams& params) {
+  return Parse(
+      params,
+      [](const parser::PropertyParseFnParams& value) {
+        return ParseFontVariant(value.components());
+      },
+      &registry.fontVariant);
+}
+
 std::optional<ParseDiagnostic> ParseOverflowWrap(PropertyRegistry& registry,
                                                  const parser::PropertyParseFnParams& params) {
   return Parse(
@@ -3886,15 +3898,8 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
                    return Parse(params, ParseFontOpticalSizing, &registry.fontOpticalSizing);
                  }},
-                {"font-variant",
-                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
-                   return Parse(
-                       params,
-                       [](const parser::PropertyParseFnParams& params) {
-                         return ParseFontVariant(params.components());
-                       },
-                       &registry.fontVariant);
-                 }},
+                {"font-variant", ApplyFontVariant},
+                {"font-variant-caps", ApplyFontVariant},
                 {"font-synthesis-small-caps",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
                    return Parse(
@@ -4830,6 +4835,7 @@ std::span<const std::string_view> PropertyRegistry::keywordValues(std::string_vi
           {"font-synthesis-small-caps", KeywordNames<kFontSynthesisSmallCapsKeywords>},
           {"font-synthesis-style", KeywordNames<kFontSynthesisStyleKeywords>},
           {"font-variant", KeywordNames<kFontVariantKeywords>},
+          {"font-variant-caps", KeywordNames<kFontVariantKeywords>},
           {"font-weight", KeywordNames<kFontWeightKeywords>},
           {"image-rendering", KeywordNames<kImageRenderingKeywords>},
           {"isolation", KeywordNames<kIsolationKeywords>},

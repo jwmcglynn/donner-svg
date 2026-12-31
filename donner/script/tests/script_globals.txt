@@ -496,6 +496,7 @@ style.[[Prototype]]:
   font-synthesis-small-caps
   font-synthesis-style
   font-variant
+  font-variant-caps
   font-variation-settings
   font-weight
   fontFamily
@@ -508,6 +509,7 @@ style.[[Prototype]]:
   fontSynthesisSmallCaps
   fontSynthesisStyle
   fontVariant
+  fontVariantCaps
   fontVariationSettings
   fontWeight
   getPropertyPriority
