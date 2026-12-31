@@ -452,8 +452,8 @@ A listener can change the document. \ref donner::svg::SVGElement::dispatchEvent 
 the application's own.
 
 The document has the focus. Links and elements with a `tabindex` can take it, from a press or from
-\ref donner::svg::SVGElement::focus, and \ref donner::svg::SVGDocument::activeElement returns the
-element that has it.
+\ref donner::svg::SVGElement::focus, which also accepts the root element.
+\ref donner::svg::SVGDocument::activeElement returns the element that has the focus.
 
 ### Accessibility
 

@@ -437,7 +437,8 @@ private:
     if (!CanBeRendered(data, conditionalContext())) {
       return false;
     }
-    // A `symbol` renders only as the root of a `use` instance.
+    // INVARIANT: A `symbol` renders only as the root of a `use` instance. Otherwise its content
+    // adds to the boxes of its ancestors.
     if (const auto* behavior = data.try_get<RenderingBehaviorComponent>();
         behavior && behavior->behavior == RenderingBehavior::ShadowOnlyChildren &&
         !isInstanceRoot(child.entity())) {

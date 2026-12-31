@@ -105,7 +105,9 @@ private:
 /**
  * Computes the styles of a path from the root, and puts the earlier ones back at the end of the
  * scope. The next draw then computes missing styles itself, and reports their warnings. The work is
- * charged to budgets of its own, so that repeated queries do not use up those of the document.
+ * charged to budgets of its own, so that repeated queries do not use up those of the document. The
+ * budget of the document family does not count these styles, which are freed at the end of the
+ * scope: a refusal there is permanent, and later draws would replace styles with initial ones.
  */
 class ScopedPathStyles {
 public:
@@ -153,7 +155,7 @@ public:
   ScopedPathStyles(const ScopedPathStyles&) = delete;
   ScopedPathStyles& operator=(const ScopedPathStyles&) = delete;
 
-  /// Whether `display` hides an element. An element whose style was refused counts as hidden.
+  /// Whether `display` hides an element. An element without a style counts as hidden.
   bool hides(Entity element) const {
     const PropertyRegistry* style = registry_.get<ComputedStyleComponent>(element).properties();
     return !style || style->display.get().value() == Display::None;

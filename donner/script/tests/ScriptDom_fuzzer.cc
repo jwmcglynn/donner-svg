@@ -76,10 +76,6 @@ constexpr std::array<std::string_view, 65> kStatements = {
     "requestAnimationFrame(() => { clearInterval(v.timer); $a = $b.cloneNode(true); })",
     "$a.closest($t).append",
     "$a.setAttribute($t, { toString() { $b.remove(); return $t; } })",
-    "$a.setAttribute('tabindex', '0'); $a.focus()",
-    "$a.blur()",
-    "$a = document.activeElement",
-    "$a.addEventListener('blur', () => { $b.focus(); $a.remove(); }, {once: true})",
     "$a = document.createElementNS(ns, 'a')",
     "$a.rel = $t + ' ' + $t",
     "$a.relList.replace($t, $t)",
@@ -93,6 +89,10 @@ constexpr std::array<std::string_view, 65> kStatements = {
     "if ($a.href) $a.href.baseVal = v.url; $b.textContent = URL.parse($t, v.url)",
     "$b.data[1] = $t; $b.data[$t] = $t; delete $b.data[0]",
     "$a.textContent = Object.keys($b.data)",
+    "$a.setAttribute('tabindex', '0'); $a.focus()",
+    "$a.blur()",
+    "$a = document.activeElement",
+    "$a.addEventListener('blur', () => { $b.focus(); $a.remove(); }, {once: true})",
 };
 
 constexpr std::array<std::string_view, 12> kTexts = {

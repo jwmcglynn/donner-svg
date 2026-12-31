@@ -24,7 +24,8 @@ bool CanBeRendered(EntityHandle element, const ConditionalProcessingContext& con
  *
  * Only reads the current attributes and style sheets. It loads and prepares nothing, and leaves the
  * computed styles, their warnings and the changes that wait for the next draw as they are. The time
- * is linear in the number of ancestors, apart from matching the style sheets.
+ * is linear in the number of ancestors and of the children of `<switch>` ancestors, apart from
+ * matching the style sheets.
  *
  * @param element Element that is not part of a shadow tree. The caller has write access.
  * @return The element, or `entt::null` if it is not in the document or nothing is rendered.
