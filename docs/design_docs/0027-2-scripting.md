@@ -530,10 +530,10 @@ Four measures reduce the risk:
 - **Stopping at the first exceeded limit**, as described above.
 - **No engine without a script.** A document that has no `<script>` element and no event attribute
   never creates an engine.
-- **Fast updates.** The engine is pinned to a release, with three patches that each update has to carry
-  over: one for the time limit, one that lets the parser use less stack for nested expressions, and one
-  that helps to count the active calls in WebAssembly. Its release notes and issue tracker are checked
-  for memory errors before each Donner release.
+- **Fast updates.** The engine is pinned to a release, with four patches that each update has to carry
+  over: one for the time limit, one that lets the parser use less stack for nested expressions, one that
+  makes it keep the error of a limit, and one that helps to count the active calls in WebAssembly. Its
+  release notes and issue tracker are checked for memory errors before each Donner release.
 
 A script can set an address, for example of an image. If the application has a resource loader, Donner
 asks it for that address, as for one in the file. The loader decides what may be loaded.
@@ -555,6 +555,7 @@ end the application, which is an accepted risk; `script_engine_fuzzer` looks for
 | Long built-in calls, text searches, sorting and parsing reach the time limit                                                              | `ScriptBuiltInTimeTest` in `script_engine_tests`                                                                               |
 | Each limit of the bindings does so too, and leaves the document usable                                                                    | `script_dom_tests`                                                                                                             |
 | A limit that is reached inside a nested call ends the engine only when the outermost call returns                                         | `script_engine_tests`                                                                                                          |
+| The parser keeps the error of a limit that it reaches while it looks ahead                                                                | `ScriptParserStopTest` in `script_engine_tests`, also with AddressSanitizer                                                    |
 | The patched parser groups operators, evaluates operands and reports errors as before                                                      | `script_expression_tests`                                                                                                      |
 | The document is freed although a script keeps elements and listeners in global variables                                                  | `script_lifetime_tests`                                                                                                        |
 | An event reaches the script listeners of an element that is removed while the event is sent                                               | `script_dom_tests`                                                                                                             |

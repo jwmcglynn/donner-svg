@@ -1216,6 +1216,7 @@ class QuickjsInEmittedCMakeTest(unittest.TestCase):
             # Without these, an existing build directory would keep an older patch.
             '"-DPATCH_SHA256=${donner_patch0_sha256}"',
             '"-DPATCH_SHA256=${donner_patch1_sha256}"',
+            '"-DPATCH_SHA256=${donner_patch2_sha256}"',
             "  ${quickjs_ng_SOURCE_DIR}/quickjs.c\n",
             '"SHELL:-include donner/script/QuickJsSymbols.h" -std=gnu11 -w',
             "QJS_DISABLE_OS_CLOCK",
@@ -1224,11 +1225,13 @@ class QuickjsInEmittedCMakeTest(unittest.TestCase):
         ):
             self.assertIn(expected, contents)
         self.assertNotIn("QuickJsCallStack", contents)
-        # The second patch needs the first one.
+        # Each patch needs the ones before it.
         self.assertRegex(contents, r"(?s)\n  PATCH_COMMAND [^)]*/third_party/patches/"
                          r"quickjs-check-time-in-built-ins\.patch\"[^)]*\n  COMMAND [^)]*"
-                         r"/third_party/patches/quickjs-parse-operators-in-a-loop\.patch\"")
-        self.assertEqual(contents.count("-DPATCH_FILE="), 3)
+                         r"/third_party/patches/quickjs-parse-operators-in-a-loop\.patch\"[^)]*\n"
+                         r"  COMMAND [^)]*/third_party/patches/"
+                         r"quickjs-keep-limit-error-in-parser\.patch\"")
+        self.assertEqual(contents.count("-DPATCH_FILE="), 4)
         # The part of upstream that opens files and starts processes.
         self.assertNotIn("quickjs-libc", contents)
 

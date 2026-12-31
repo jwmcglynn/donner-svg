@@ -203,6 +203,7 @@ http_archive(
     patches = [
         "//third_party/patches:quickjs-check-time-in-built-ins.patch",
         "//third_party/patches:quickjs-parse-operators-in-a-loop.patch",
+        "//third_party/patches:quickjs-keep-limit-error-in-parser.patch",
         "//third_party/patches:quickjs-count-active-calls.patch",
     ],
     sha256 = "99e20b45dc75293abad3a795957de1a5302e16bdbc707c93550aaf20c9891baf",

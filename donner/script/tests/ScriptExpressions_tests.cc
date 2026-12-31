@@ -21,6 +21,10 @@
 #include "donner/script/ScriptEngine.h"
 #include "quickjs.h"
 
+#ifndef __has_feature
+#define __has_feature(feature) 0
+#endif
+
 namespace donner::script {
 namespace {
 
@@ -28,6 +32,7 @@ using testing::AllOf;
 using testing::Eq;
 using testing::Field;
 using testing::HasSubstr;
+using testing::IsEmpty;
 using testing::Ne;
 using testing::NotNull;
 using testing::Optional;
@@ -552,7 +557,13 @@ INSTANTIATE_TEST_SUITE_P(PrivateNames, ScriptExpressionErrorTest,
                                          "class A { #x; f(a) { 1 + #x in a; } }",
                                          "class A { #x; f(a) { a in #x in a; } }",
                                          "class A { #x; f() { #x in #x in this; } }",
+                                         "class A { #x; f(a, b) { a < #x in b; } }",
+                                         "class A { #x; f(a) { for (#x in a; ;) {} } }",
                                          "class A { #x; f() { (#x) in this; } }"));
+
+// JavaScript allows this. The engine is stricter, with and without the patch.
+INSTANTIATE_TEST_SUITE_P(PrivateNameBeforeTwoOperators, ScriptExpressionErrorTest,
+                         testing::Values("class A { #x; f(a, b) { #x in a in b; } }"));
 
 struct ErrorPositionCase {
   std::string_view code;
@@ -581,6 +592,47 @@ INSTANTIATE_TEST_SUITE_P(Operators, ScriptSyntaxErrorPositionTest,
                                          ErrorPositionCase{"1 && 2 | 3\n   ?? 4;", "2:4"},
                                          ErrorPositionCase{"1 || 2 && 3\n  ?? 4;", "2:3"},
                                          ErrorPositionCase{"1 && 2 ||\n    ;", "2:5"}));
+
+/// How deep expressions can be inside each other. Each level of parentheses used to call one
+/// function for each level of binary operators.
+class ScriptExpressionDepthTest : public ScriptExpressionTest {
+protected:
+  void SetUp() override {
+    ScriptExpressionTest::SetUp();
+    // The depth depends on how much stack the compiler gives each function. The numbers here are
+    // known for one platform, and lie between the depths with and without the patch. The patch
+    // changes the same code everywhere, so one platform is enough. Optimized builds compile the
+    // engine with other options, and sanitizers make the functions need more stack.
+#if !defined(__linux__) || !defined(__aarch64__) || defined(NDEBUG) ||     \
+    __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || \
+    __has_feature(memory_sanitizer) || __has_feature(undefined_behavior_sanitizer)
+    GTEST_SKIP() << "The depth is known only for builds for 64-bit ARM Linux without optimization "
+                    "and sanitizers";
+#endif
+  }
+
+  /// Run `1` inside of \p depth pairs of \p open and \p close. Returns the error, if there is one.
+  std::string errorOfNested(std::string_view open, std::string_view close, int depth) {
+    std::string code;
+    for (int i = 0; i < depth; ++i) {
+      code += open;
+    }
+    code += '1';
+    for (int i = 0; i < depth; ++i) {
+      code += close;
+    }
+    const std::optional<ScriptError> error = engine->run({.code = code});
+    return error ? error->message : "";
+  }
+};
+
+TEST_F(ScriptExpressionDepthTest, ParenthesesNestDeep) {
+  EXPECT_THAT(errorOfNested("(", ")", 280), IsEmpty());
+}
+
+TEST_F(ScriptExpressionDepthTest, CalledFunctionExpressionsNestDeep) {
+  EXPECT_THAT(errorOfNested("(function(){return ", "})()", 100), IsEmpty());
+}
 
 }  // namespace
 }  // namespace donner::script
