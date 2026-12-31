@@ -340,8 +340,8 @@ TEST(LottieAnimationTest, RendersLinearAndRadialGradientsWithZeroReadbacks) {
         grad->end = {64, 16};
         grad->stops = {
             {.offset = 0.0f, .color = css::Color(css::RGBA(255, 255, 255, 255)), .opacity = 1.0f},
-            {.offset = 0.5f, .color = css::Color(css::RGBA(255, 255, 255, 0)), .opacity = 1.0f},
-            {.offset = 0.75f, .color = css::Color(css::RGBA(255, 255, 255, 128)), .opacity = 1.0f},
+            {.offset = 0.5f, .color = css::Color(css::RGBA(255, 255, 255, 255)), .opacity = 0.0f},
+            {.offset = 0.75f, .color = css::Color(css::RGBA(255, 255, 255, 255)), .opacity = 0.5f},
             {.offset = 1.0f, .color = css::Color(css::RGBA(255, 255, 255, 255)), .opacity = 1.0f},
         };
         svg::PaintParams paint;

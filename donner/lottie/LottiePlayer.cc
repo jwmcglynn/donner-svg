@@ -1035,18 +1035,6 @@ bool HasSharedTrailingTrim(std::span<const TrailingTrim> trims) {
   return false;
 }
 
-std::vector<TrailingTrim> CollectTrailingTrims(std::span<const ShapeItem> after,
-                                               std::span<const TrailingTrim> outerTrims) {
-  std::vector<TrailingTrim> trims;
-  for (const ShapeItem& item : after) {
-    if (const auto* trim = std::get_if<ShapeTrimPath>(&item); trim != nullptr && !trim->hidden) {
-      trims.push_back(TrailingTrim{.trim = trim});
-    }
-  }
-  trims.insert(trims.end(), outerTrims.begin(), outerTrims.end());
-  return trims;
-}
-
 std::vector<double> ComputePrefixLengths(const ScopeCollector& collector, std::size_t itemCount,
                                          const Transform2d& measureFromLocal) {
   const bool isIdentity = measureFromLocal.isIdentity();
@@ -1144,14 +1132,6 @@ void EmitRenderEntries(RenderContext& ctx, std::span<const ShapeItem> items,
       continue;
     }
     EmitScopesForEntry(ctx, *it, item, scopes, frame, compoundCache);
-  }
-}
-
-void ClearCollectorScopes(ScopeCollector& collector) {
-  for (CollectedScope& scope : collector.scopes) {
-    scope.paths.clear();
-    scope.itemIndices.clear();
-    scope.orderIndices.clear();
   }
 }
 
