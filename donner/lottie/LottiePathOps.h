@@ -26,22 +26,6 @@ namespace donner::lottie {
 [[nodiscard]] Path TrimPath(const Path& source, double startPercent, double endPercent,
                             double offsetDeg, std::size_t maxOutputPoints);
 
-/**
- * Trim a collection of paths either simultaneously (each contour by its own length, Lottie `m: 1`)
- * or individually/sequentially (concatenated shared arc length, Lottie `m: 2`).
- *
- * @param paths Input paths.
- * @param startPercent Start percentage.
- * @param endPercent End percentage.
- * @param offsetDeg Phase offset in degrees.
- * @param useSharedLength True for Lottie `m: 2` (shared total length across all contours).
- * @param maxOutputPoints Safety ceiling on emitted path points across all outputs.
- * @return Trimmed path list.
- */
-[[nodiscard]] std::vector<Path> TrimPaths(std::span<const Path> paths, double startPercent,
-                                          double endPercent, double offsetDeg, bool useSharedLength,
-                                          std::size_t maxOutputPoints);
-
 /// Trimmed path paired with the source shape item index it originated from.
 struct IndexedTrimmedPath {
   Path path;

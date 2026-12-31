@@ -200,22 +200,6 @@ bool CanJoinWrappedSeam(const std::vector<Segment>& segments) {
          (segments.back().p1 - segments.front().p0).lengthSquared() <= 1e-6;
 }
 
-std::vector<Segment> FlattenPathsWithDistinctContours(std::span<const Path> paths) {
-  std::vector<Segment> combined;
-  std::size_t nextContourId = 0u;
-  for (const Path& p : paths) {
-    std::vector<Segment> part = FlattenPathToSegments(p);
-    for (Segment& seg : part) {
-      seg.contourId += nextContourId;
-    }
-    if (!part.empty()) {
-      nextContourId = part.back().contourId + 1u;
-    }
-    combined.insert(combined.end(), part.begin(), part.end());
-  }
-  return combined;
-}
-
 double TotalSegmentLength(const std::vector<Segment>& segments) {
   double total = 0.0;
   for (const Segment& seg : segments) {
@@ -371,39 +355,6 @@ Path TrimPath(const Path& source, double startPercent, double endPercent, double
   }
   const std::vector<Segment> segments = FlattenPathToSegments(source);
   return TrimSegmentsByRange(segments, TotalSegmentLength(segments), range, maxOutputPoints);
-}
-
-std::vector<Path> TrimPaths(std::span<const Path> paths, double startPercent, double endPercent,
-                            double offsetDeg, bool useSharedLength, std::size_t maxOutputPoints) {
-  const NormalizedRange range = NormalizeTrimRange(startPercent, endPercent, offsetDeg);
-  if (range.empty || paths.empty()) {
-    return {};
-  }
-  if (range.full) {
-    return std::vector<Path>(paths.begin(), paths.end());
-  }
-  std::vector<Path> out;
-  std::size_t remaining = maxOutputPoints;
-  if (!useSharedLength) {
-    out.reserve(paths.size());
-    for (const Path& p : paths) {
-      Path trimmed = TrimPath(p, startPercent, endPercent, offsetDeg, remaining);
-      if (trimmed.points().size() > remaining) {
-        return {};
-      }
-      remaining -= trimmed.points().size();
-      if (!trimmed.empty()) {
-        out.push_back(std::move(trimmed));
-      }
-    }
-    return out;
-  }
-  const std::vector<Segment> combined = FlattenPathsWithDistinctContours(paths);
-  Path trimmed = TrimSegmentsByRange(combined, TotalSegmentLength(combined), range, remaining);
-  if (!trimmed.empty()) {
-    out.push_back(std::move(trimmed));
-  }
-  return out;
 }
 
 Path TrimSegmentsBySubRanges(const std::vector<Segment>& localSegments,

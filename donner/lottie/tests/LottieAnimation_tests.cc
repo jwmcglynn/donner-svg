@@ -239,12 +239,16 @@ TEST(LottiePathOpsTest, TrimsPathsSimultaneouslyIndividuallyAndWithWrapOffset) {
 
   const Path line2 = PathBuilder().moveTo({0.0, 10.0}).lineTo({100.0, 10.0}).build();
   const std::array<Path, 2> both = {line, line2};
-  const std::vector<Path> simultaneous = TrimPaths(both, 0.0, 50.0, 0.0, false, 1024u);
+  const std::array<std::size_t, 2> indices = {0u, 1u};
+  const std::vector<IndexedTrimmedPath> simultaneous =
+      TrimIndexedPaths(both, indices, 0.0, 50.0, 0.0, false, 1024u);
   EXPECT_EQ(simultaneous.size(), 2u);
-  const std::vector<Path> individual = TrimPaths(both, 0.0, 50.0, 0.0, true, 1024u);
-  EXPECT_EQ(individual.size(), 1u);
-  EXPECT_NEAR(individual.front().bounds().topLeft.y, 0.0, 1e-2);
-  EXPECT_NEAR(individual.front().bounds().bottomRight.y, 0.0, 1e-2);
+  const std::vector<IndexedTrimmedPath> individual =
+      TrimIndexedPaths(both, indices, 0.0, 50.0, 0.0, true, 1024u);
+  ASSERT_EQ(individual.size(), 1u);
+  EXPECT_EQ(individual.front().itemIndex, 0u);
+  EXPECT_NEAR(individual.front().path.bounds().topLeft.y, 0.0, 1e-2);
+  EXPECT_NEAR(individual.front().path.bounds().bottomRight.y, 0.0, 1e-2);
 }
 
 TEST(LottieAnimationTest, RendersLinearAndRadialGradientsWithZeroReadbacks) {
