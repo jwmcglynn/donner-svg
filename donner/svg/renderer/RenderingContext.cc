@@ -1692,15 +1692,14 @@ public:
                                    collection.depth + 1, mapping.resetsToRootSpace, collection);
   }
 
-  /// The box of \p entity, which has the path \p clipPathData or is a `<use>`. It is empty if the
-  /// `<use>` has no box, and nullopt for a `<clipPath>`.
+  /// The box of \p entity, which has the path \p clipPathData or is a `<use>` or a text. It is
+  /// empty if nothing has a box, and nullopt for a `<clipPath>`.
   std::optional<Box2d> nestedClipObjectBox(EntityHandle entity,
                                            const ComputedPathComponent* clipPathData) {
     if (clipPathData) {
       return clipPathData->localBounds();
     }
-    const auto* type = entity.try_get<ElementTypeComponent>();
-    if (!type || type->type() != ElementType::Use) {
+    if (IsValidClipPath(entity)) {
       return std::nullopt;
     }
     return ShapeSystem().getShapeBounds(entity, &circleClipBudget_).value_or(Box2d());
@@ -1886,24 +1885,30 @@ public:
     if (!geometry) {
       return;
     }
-    const auto& [dataEntity, textEntity, clipPathData, computedStyle, isTextClipChild] = *geometry;
-    const auto& style = *computedStyle->properties();
-    // INVARIANT: Reject text with a clip path of its own. Its glyphs are separate entries, so that
-    // `evenodd` works, and the layers cannot group them under one nested clip.
-    if (isTextClipChild && style.clipPath.getStoredValue()) {
+    if (geometry->isText) {
+      // INVARIANT: Clip a text as a group. Its glyphs are separate entries, so that `evenodd`
+      // works.
+      appendWithOwnClip(entity, collection,
+                        [&] { appendPreparedClipGeometry(entity, *geometry, collection); });
+      return;
+    }
+    if (!collectNestedClipForEntity(entity, geometry->path, collection)) {
       collection.valid = false;
       return;
     }
-    if (!collectNestedClipForEntity(entity, clipPathData, collection)) {
-      collection.valid = false;
-      return;
-    }
+    appendPreparedClipGeometry(entity, *geometry, collection);
+  }
+
+  /// Adds the shape or the glyphs of \p entity, which are in \p geometry.
+  void appendPreparedClipGeometry(EntityHandle entity, const ClipGeometry& geometry,
+                                  ClipPathCollection& collection) {
     collection.hasAnyChildren = true;
     const Transform2d referenceFromEntity =
         clipPathFromEntityTransform(entity, collection.clipPathRoot);
     const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
-    appendClipGeometry(clipPathData, dataEntity, textEntity, entity, rootClipFromEntity,
-                       style.clipRule.get().value_or(ClipRule::NonZero), collection);
+    appendClipGeometry(
+        geometry.path, geometry.dataEntity, geometry.textEntity, entity, rootClipFromEntity,
+        geometry.style->properties()->clipRule.get().value_or(ClipRule::NonZero), collection);
   }
 
   /// Ends a group of records with a marker, so that the clip before the group applies to all of it.
@@ -1922,19 +1927,23 @@ public:
     return true;
   }
 
-  /// Adds \p content, which the `<use>` \p use shows, clipped by the `clip-path` of the `<use>`.
-  void appendClipUseContent(EntityHandle use, EntityHandle content,
-                            ClipPathCollection& collection) {
+  /// Adds what \p appendContent adds, clipped as a group by the `clip-path` of \p owner.
+  /// @param owner A `<use>` or a text.
+  /// @param collection Collection to add to.
+  /// @param appendContent Adds the content of \p owner to \p collection.
+  template <typename AppendContent>
+  void appendWithOwnClip(EntityHandle owner, ClipPathCollection& collection,
+                         const AppendContent& appendContent) {
     const std::size_t entryBegin = collection.entries.size();
     const std::size_t flattenedBegin = collection.flattenedCount;
-    if (!collection.valid || !collectNestedClipForEntity(use, nullptr, collection)) {
+    if (!collection.valid || !collectNestedClipForEntity(owner, nullptr, collection)) {
       collection.valid = false;
       return;
     }
     const int ownClipLayers = collection.entries.size() != entryBegin ? 1 : 0;
     const std::size_t contentBegin = collection.flattenedCount;
     collection.layer += ownClipLayers;
-    appendClipPathFromEntity(content, true, collection);
+    appendContent();
     collection.layer -= ownClipLayers;
     if (!collection.valid || ownClipLayers == 0) {
       return;
@@ -1967,7 +1976,9 @@ public:
     if (shadow && shadow->mainBranch) {
       const Entity shadowRoot = shadow->mainBranch->shadowRoot();
       if (shadowRoot != entt::null && passesConditionalProcessing(shadowRoot)) {
-        appendClipUseContent(child, EntityHandle(registry_, shadowRoot), collection);
+        appendWithOwnClip(child, collection, [&] {
+          appendClipPathFromEntity(EntityHandle(registry_, shadowRoot), true, collection);
+        });
       }
     }
   }
