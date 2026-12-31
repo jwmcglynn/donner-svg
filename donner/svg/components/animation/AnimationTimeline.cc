@@ -87,7 +87,8 @@ std::optional<AnimationTimeSpecifier> ParseTimeSpecifier(std::string_view item,
     return AnimationTimeSpecifier{.offset = clock.result().seconds()};
   }
   AnimationTimeSpecifier result;
-  // Only one clock parse: repeated suffix parsing makes long hostile names quadratic.
+  // INVARIANT: Parse only one suffix as a clock value. Trying one suffix after another takes
+  // quadratic time for a long hostile name.
   const std::size_t sign = TimeOffsetSign(item);
   if (sign != std::string_view::npos) {
     auto offset = parser::ClockValueParser::Parse(item.substr(sign));
@@ -196,8 +197,8 @@ std::optional<double> DependentTime(const TimeDependency& dependency, double sim
                                     const AnimationInterval& interval, double plannedEnd) {
   if (dependency.kind == AnimationTimeSpecifier::Kind::End) {
     const double plannedTime = plannedEnd + dependency.offset;
-    // If a restart cut this interval short at `interval.end`, do not move a dependent time that
-    // was already in the past when the restart occurred.
+    // INVARIANT: If a restart cut this interval short at `interval.end`, keep a dependent time that
+    // was already in the past at the restart, or the restart changes the past.
     const double base =
         (plannedEnd > interval.end && plannedTime <= interval.end) ? plannedEnd : interval.end;
     return base + dependency.offset;
@@ -325,10 +326,11 @@ public:
       : registry_(registry),
         nodes_(nodes),
         until_(until),
-        // Without a cycle, a node changes at most once per animation. In a cycle that repeats, each
-        // lap can withdraw an interval, but at a later time than the lap before, until no more laps
-        // are needed. A node that withdraws intervals more often than that is in a contradictory
-        // cycle, and stops notifying its dependents.
+        // INVARIANT: Stop the notifications of a node that withdraws as many intervals as this, or
+        // a contradictory cycle never ends. A valid timeline stays below the limit: without a
+        // cycle, a node changes at most once per animation. In a cycle that repeats, each lap can
+        // withdraw an interval, but at a later time than the lap before, until no more laps are
+        // needed.
         maximumWithdrawals_(nodes.empty() ? 0 : 2 * nodes.size() - 1) {}
 
   /// @return False if the timeline exceeds a limit.
@@ -450,7 +452,9 @@ private:
                          (!openEnded && intervals[count - 1].begin > node.ends.times.back()))) {
       --count;
     }
-    // A begin can cut the first interval short, but only its end decides whether it is skipped.
+    // INVARIANT: A begin can cut the first interval that is not skipped short, but only its end
+    // decides whether it is skipped. Resolve again from that interval when its end changes, even
+    // though the change is after the cut.
     if (count > node.skipped && node.changedEnd <= 0 &&
         node.changedEnd >= intervals[node.skipped].begin) {
       return node.skipped;
@@ -622,8 +626,8 @@ private:
     if (oldTime == newTime) {
       return true;
     }
-    // A cycle that runs backwards ends when it reaches an animation again. Only a condition
-    // outside the cycle can move the first begin to an earlier time.
+    // INVARIANT: Only a condition outside the cycle can move the first begin to an earlier time. A
+    // cycle that runs backwards ends when it reaches an animation again.
     TimelineNode& dependent = nodes_[dependency.node];
     if (newTime && dependency.begin && !node.inCycle) {
       dependent.earliestBegin = std::min(dependent.earliestBegin, *newTime);

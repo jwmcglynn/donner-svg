@@ -76,7 +76,6 @@ struct MarkerOrient {
     return orient;
   }
 
-  // Copy and moveable.
   /// Copy constructor.
   MarkerOrient(const MarkerOrient&) = default;
   /// Move constructor.

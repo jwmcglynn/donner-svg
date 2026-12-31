@@ -12,11 +12,10 @@ namespace donner::svg {
 
 SVGViewElement SVGViewElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
-  // A view only describes how to display the document: it and its children are never rendered.
   handle.emplace<components::RenderingBehaviorComponent>(
       components::RenderingBehavior::Nonrenderable);
-  // Stores the values in the viewport components; a view does not establish a viewport itself.
-  // It has no `PreserveAspectRatioComponent` until it specifies a value.
+  // INVARIANT: Do not add a PreserveAspectRatioComponent until the view specifies a value, or its
+  // default replaces the value of the root element.
   handle.emplace<components::ViewBoxComponent>();
   return SVGViewElement(handle);
 }

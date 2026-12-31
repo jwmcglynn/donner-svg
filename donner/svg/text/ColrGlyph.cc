@@ -120,7 +120,8 @@ struct CpalPalette {
     if (!byteOffset || *byteOffset > table.size() || table.size() - *byteOffset < 4u) {
       return std::nullopt;
     }
-    // CPAL ColorRecord order is BGRA.
+    // SPEC: OpenType, CPAL table, Palette entries and color records: the order of a color record is
+    // BGRA.
     const std::uint8_t b = table[*byteOffset];
     const std::uint8_t g = table[*byteOffset + 1u];
     const std::uint8_t r = table[*byteOffset + 2u];
@@ -395,8 +396,8 @@ struct ColrV1Context {
 
   std::optional<double> readSkewTangent(std::size_t offset) const {
     const auto raw = colr.i16(offset);
-    // Reject exact odd multiples of 90 degrees (0.5 half-turns in F2DOT14), where tan is
-    // undefined.
+    // INVARIANT: Reject exact odd multiples of 90 degrees (0.5 half-turns in F2DOT14), where tan is
+    // undefined. In floating point it would be a huge finite number.
     if (!raw || (static_cast<std::uint16_t>(*raw) & 0x3FFFu) == 0x2000u) {
       return std::nullopt;
     }
@@ -443,7 +444,8 @@ struct ColrV1Context {
     if (!tanX || !tanY) {
       return std::nullopt;
     }
-    // OpenType COLR v1 PaintSkew maps x' = x - tan(xSkew) * y, y' = tan(ySkew) * x + y.
+    // SPEC: OpenType, COLR table, Formats 28 to 31 (PaintSkew): x' = x - tan(xSkew) * y, y' =
+    // tan(ySkew) * x + y.
     Transform2d paintFromChild;
     paintFromChild.data[1] = *tanY;
     paintFromChild.data[2] = -*tanX;

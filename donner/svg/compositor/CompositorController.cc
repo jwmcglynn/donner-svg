@@ -508,7 +508,8 @@ std::optional<CompositorController::PromoteResult> CompositorController::classif
       std::any_of(activeHints_.begin(), activeHints_.end(), [&](const auto& entry) {
         return entry.first != entity && !pendingDemotions_.contains(entry.first);
       });
-  if (HasCompositingBreakingAncestor(registry, entity) || documentReadsFilterBackdrop(registry) ||
+  if (HasCompositingBreakingAncestor(registry, entity) ||
+      mustStayInBackdropTile(registry, entity) ||
       (hasAssignedAncestor && !*suspendBucketAncestors) ||
       (*suspendBucketAncestors &&
        (otherLiveInteraction ||
@@ -1534,20 +1535,21 @@ void CompositorController::processPendingDemotions(Registry& registry) {
   reconcileLayers(registry);
 }
 
+bool CompositorController::isUnsafeInteractionLayer(Registry& registry, Entity entity) const {
+  if (!registry.valid(entity) || !registry.all_of<components::RenderingInstanceComponent>(entity)) {
+    return true;
+  }
+  return HasCompositingBreakingAncestor(registry, entity) ||
+         HasAssignedAncestor(registry, entity) || HasAssignedDescendant(registry, entity) ||
+         LayerWouldBreakBlending(registry, entity, mandatoryDetector_.lastBackdropBlendDrawOrder());
+}
+
 bool CompositorController::dropUnsafeInteractionHints(Registry& registry) {
   std::vector<Entity> droppedEntities;
   droppedEntities.reserve(activeHints_.size());
   for (const auto& [entity, hint] : activeHints_) {
     (void)hint;
-    const bool hasNoRenderInstance =
-        !registry.valid(entity) || !registry.all_of<components::RenderingInstanceComponent>(entity);
-    const bool hasCompositingAncestor =
-        !hasNoRenderInstance && HasCompositingBreakingAncestor(registry, entity);
-    const bool hasPromotedAncestor = !hasNoRenderInstance && HasAssignedAncestor(registry, entity);
-    const bool hasPromotedDescendant =
-        !hasNoRenderInstance && HasAssignedDescendant(registry, entity);
-    if (hasNoRenderInstance || hasCompositingAncestor || hasPromotedAncestor ||
-        hasPromotedDescendant) {
+    if (isUnsafeInteractionLayer(registry, entity)) {
       droppedEntities.push_back(entity);
     }
   }

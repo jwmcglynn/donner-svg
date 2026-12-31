@@ -134,11 +134,11 @@ std::optional<std::string> interpolateAnimateValue(double progress,
 /// Get the expected number of values per entry for a given transform type.
 int expectedNumberCount(TransformAnimationType type) {
   switch (type) {
-    case TransformAnimationType::Translate: return 2;  // tx [ty]
-    case TransformAnimationType::Scale: return 2;      // sx [sy]
-    case TransformAnimationType::Rotate: return 3;     // angle [cx cy]
-    case TransformAnimationType::SkewX: return 1;      // angle
-    case TransformAnimationType::SkewY: return 1;      // angle
+    case TransformAnimationType::Translate: return 2;
+    case TransformAnimationType::Scale: return 2;
+    case TransformAnimationType::Rotate: return 3;
+    case TransformAnimationType::SkewX: return 1;
+    case TransformAnimationType::SkewY: return 1;
   }
   return 1;
 }
@@ -147,12 +147,12 @@ int expectedNumberCount(TransformAnimationType type) {
 void padToExpected(std::vector<double>& nums, TransformAnimationType type) {
   int expected = expectedNumberCount(type);
   if (type == TransformAnimationType::Translate && nums.size() == 1) {
-    nums.push_back(0.0);  // ty defaults to 0
+    nums.push_back(0.0);
   } else if (type == TransformAnimationType::Scale && nums.size() == 1) {
-    nums.push_back(nums[0]);  // sy defaults to sx
+    nums.push_back(nums[0]);
   } else if (type == TransformAnimationType::Rotate && nums.size() == 1) {
-    nums.push_back(0.0);  // cx defaults to 0
-    nums.push_back(0.0);  // cy defaults to 0
+    nums.push_back(0.0);
+    nums.push_back(0.0);
   }
   while (static_cast<int>(nums.size()) < expected) {
     nums.push_back(0.0);
@@ -307,7 +307,6 @@ std::string interpolateTransformValue(double progress,
   const std::size_t interval = segment->from;
   const double localT = segment->progress;
 
-  // Interpolate the number tuples.
   const std::vector<double>& fromNums = keyframes[interval];
   const std::vector<double>& toNums = keyframes[interval + 1];
 

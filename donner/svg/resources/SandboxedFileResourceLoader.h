@@ -36,7 +36,6 @@ public:
                                        const std::filesystem::path& documentPath,
                                        size_t maximumResourceSize = kDefaultMaximumResourceSize);
 
-  // No copy or move.
   SandboxedFileResourceLoader(const SandboxedFileResourceLoader&) = delete;
   SandboxedFileResourceLoader& operator=(const SandboxedFileResourceLoader&) = delete;
   SandboxedFileResourceLoader(SandboxedFileResourceLoader&&) = delete;

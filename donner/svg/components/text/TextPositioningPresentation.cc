@@ -34,8 +34,8 @@ ParseResult<bool> ParseTextPositioningPresentationAttribute(
     return false;
   }
 
-  // These are attribute-only inputs (not CSS properties), so only the raw
-  // attribute-value form is handled.
+  // INVARIANT: These are attributes, not CSS properties. Ignore parsed component values, or a style
+  // rule could position text.
   const std::string_view* rawValue = std::get_if<std::string_view>(&params.valueOrComponents);
   if (rawValue == nullptr) {
     return false;

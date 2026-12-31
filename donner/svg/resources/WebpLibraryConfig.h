@@ -2,15 +2,17 @@
 /// @file
 /// Force-included into every libwebp source file that Donner builds, in C.
 
-// Guards the choice of pixel functions on first use with a lock. Donner does not ask for worker
-// threads, so none starts.
+// INVARIANT: libwebp chooses its pixel functions on first use, and this guards the choice with a
+// lock. Without it, first decodes on two threads race. Donner does not ask for worker threads, so
+// none starts.
 #define WEBP_USE_THREAD
 
-// Drop the pixel formats and scaling code that the decoder never calls.
+/// Drops the pixel formats and scaling code that the decoder never calls.
 #define WEBP_REDUCE_SIZE
 #define WEBP_REDUCE_CSP
 
-// Only the *_sse41.c files are compiled for SSE4.1. This makes the others select them at run time.
+// INVARIANT: Only the *_sse41.c files are compiled for SSE4.1. The others select those functions at
+// run time, but only with this definition.
 #if defined(__x86_64__) && !defined(DONNER_WEBP_NO_SSE41)
 #define WEBP_HAVE_SSE41
 #endif
@@ -20,8 +22,8 @@
 
 #include "donner/svg/resources/WebpLibrarySymbols.h"
 
-// libwebp defines macros with these two names itself, so they are renamed in the object files
-// instead.
+// INVARIANT: Rename these two in the object files. libwebp defines macros with these names itself,
+// so a macro cannot rename them.
 struct VP8BitReader;
 #define DONNER_WEBP_STRING2(text) #text
 #define DONNER_WEBP_STRING(text) DONNER_WEBP_STRING2(text)

@@ -43,8 +43,8 @@ bool IsValidBitmap(const RendererBitmap& bitmap) {
   }
   const std::size_t tightRowBytes = static_cast<std::size_t>(bitmap.dimensions.x) * 4u;
   const std::size_t rowGaps = static_cast<std::size_t>(bitmap.dimensions.y) - 1u;
-  // The last row needs only its own pixels; every earlier row is a full stride. Dividing instead
-  // of multiplying keeps a huge stride from overflowing.
+  // INVARIANT: Divide instead of multiplying, or a huge stride overflows the size check. The last
+  // row needs only its own pixels; every earlier row is a full stride.
   return bitmap.rowBytes >= tightRowBytes && bitmap.pixels.size() >= tightRowBytes &&
          (rowGaps == 0 || bitmap.rowBytes <= (bitmap.pixels.size() - tightRowBytes) / rowGaps);
 }
@@ -94,9 +94,9 @@ std::shared_ptr<const RenderTargetFrame> MakeFrame(Registry& registry, RendererI
   const std::size_t bytes =
       static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y) * 4u;
   const auto* family = registry.ctx().find<components::DocumentResourceFamilyContext>();
-  // A plain reservation latches the family budget on a refusal, which would refuse every later
-  // image and frame. Documents that share the family can reserve from other threads, so the check
-  // and the charge must be one step.
+  // INVARIANT: Check and charge in one step with TryCreate(), since documents that share the family
+  // can reserve from other threads. A plain reservation latches the family budget on a refusal,
+  // which would refuse every later image and frame.
   frame->reservation = components::DecodedImageReservation::TryCreate(
       family != nullptr ? family->budget : nullptr, bytes);
   if (frame->reservation == nullptr) {
@@ -111,7 +111,6 @@ std::shared_ptr<const RenderTargetFrame> MakeFrame(Registry& registry, RendererI
 
 SVGForeignObjectElement SVGForeignObjectElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
-  // Foreign content is kept in the document tree but never rendered.
   handle.emplace<components::RenderingBehaviorComponent>(
       components::RenderingBehavior::NoTraverseChildren);
   handle.emplace<components::SizedElementComponent>();
@@ -194,7 +193,8 @@ bool SVGForeignObjectElement::setRenderTarget(RendererImage frame) {
 
   DocumentMutationBatch mutation = handle_.mutationBatch();
   EntityHandle handle = handle_;
-  // Emplacing returns the document's counters when they already exist.
+  // INVARIANT: Emplacing in the registry context returns the existing counters and does not reset
+  // them.
   RenderTargetCounters& counters = handle.registry()->ctx().emplace<RenderTargetCounters>();
   std::shared_ptr<const RenderTargetFrame> bound =
       MakeFrame(*handle.registry(), std::move(frame), counters);

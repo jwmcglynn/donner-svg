@@ -124,8 +124,9 @@ std::optional<std::filesystem::path> FinalPathForHandle(HANDLE handle) {
 
 std::variant<FilePtr, ResourceLoaderError> OpenSandboxedBinaryFile(
     HANDLE rootHandle, const std::filesystem::path& path) {
-  // Omitting FILE_SHARE_DELETE pins the opened file and the root directory at their current names
-  // while the handle-based containment decision and read are in progress.
+  // INVARIANT: Do not add FILE_SHARE_DELETE. Leaving it out pins the opened file and the root
+  // directory at their current names while the handle-based containment decision and read are in
+  // progress.
   HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle == INVALID_HANDLE_VALUE) {
@@ -195,8 +196,9 @@ std::variant<FilePtr, ResourceLoaderError> OpenSandboxedBinaryFile(
     if (!isLast) {
       flags |= O_DIRECTORY;
     } else {
-      // Avoid blocking indefinitely if an attacker replaces the final entry with a FIFO or device.
-      // O_NONBLOCK is inert for regular files, which are verified after opening.
+      // INVARIANT: Keep O_NONBLOCK, or opening blocks indefinitely if an attacker replaces the
+      // final entry with a FIFO or device. It has no effect on regular files, which are verified
+      // after opening.
       flags |= O_NONBLOCK;
     }
     const int nextFd = openat(currentFd, components[i].c_str(), flags);

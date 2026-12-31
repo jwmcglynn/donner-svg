@@ -426,7 +426,8 @@ ParseResult<ClipPath> ParsePathFunction(const css::Function& function, RadialCli
     return InvalidShape();
   }
   auto parsed = parser::PathParser::Parse(string->value);
-  // CSS rejects the entire value, unlike SVG's partial-path error recovery.
+  // SPEC: CSS Shapes 1, section 3.1 (Supported Shapes): a path string with an error, or an empty
+  // path, makes the entire path() invalid. SVG path data keeps the part before the error instead.
   if (parsed.hasError() || !parsed.hasResult() || parsed.result().empty()) {
     return InvalidShape();
   }

@@ -127,8 +127,8 @@ private:
 
   std::vector<Instance> instances_;
   std::vector<std::size_t> indices_;
-  // Leaves [N, 2N) are instances; inner nodes represent intervals in draw order. Reference
-  // edges cover a range with O(log N) nodes instead of copying its descendants per consumer.
+  /// Leaves [N, 2N) are instances; inner nodes represent intervals in draw order. Reference edges
+  /// cover a range with O(log N) nodes instead of copying its descendants per consumer.
   std::vector<std::vector<std::size_t>> dependencies_;
   std::vector<std::vector<std::size_t>> consumers_;
   bool resourceLimit_ = false;

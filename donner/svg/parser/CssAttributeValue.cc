@@ -90,7 +90,8 @@ ParseResult<Lengthd> ParseLengthAttributeValue(std::string_view value, double mi
 
   auto result = LengthParser::Parse(source, options);
   if (result.hasError()) {
-    // LengthParser refuses a number out of range, which CSS clamps.
+    // SPEC: CSS Values 4, section 5 (Numeric Data Types): a value outside the supported range is
+    // clamped to it. LengthParser rejects such a number instead, so parse it again.
     auto clamped = ParseCssLength(value, minClamp);
     return clamped.hasResult() ? std::move(clamped) : AtOffset(std::move(result.error()), offset);
   }

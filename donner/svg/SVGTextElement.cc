@@ -17,8 +17,9 @@ SVGTextElement SVGTextElement::CreateOn(EntityHandle handle) {
 }
 
 std::vector<Path> SVGTextElement::convertToPath() const {
-  // Both export APIs must refuse the same incomplete text. The geometry-only path list
-  // remains available to the renderer for clipping individual scalable glyphs.
+  // INVARIANT: Use computedGlyphOutlines(), so that both export APIs refuse the same incomplete
+  // text. The geometry-only path list remains available to the renderer for clipping individual
+  // scalable glyphs.
   auto glyphs = computedGlyphOutlines();
   std::vector<Path> paths;
   paths.reserve(glyphs.size());

@@ -85,7 +85,6 @@ public:
   /// Destructor.
   ~UrlLoader() = default;
 
-  // No copy or move.
   UrlLoader(const UrlLoader&) = delete;
   UrlLoader(UrlLoader&&) = delete;
   UrlLoader& operator=(const UrlLoader&) = delete;

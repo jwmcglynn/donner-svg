@@ -15,8 +15,8 @@ static bool isWhitespace(char ch) {
 ParseResult<Number2dParser::Result> Number2dParser::Parse(std::string_view str) {
   using donner::parser::NumberParser;
 
-  // Out-of-range numbers are rejected rather than returned as infinity, so callers never receive
-  // a non-finite value.
+  // INVARIANT: Keep the default options, which reject an out-of-range number, or callers receive
+  // infinity.
   const NumberParser::Options options;
 
   const auto maybeResultX = NumberParser::Parse(str, options);
@@ -27,7 +27,6 @@ ParseResult<Number2dParser::Result> Number2dParser::Parse(std::string_view str) 
   const double numberX = maybeResultX.result().number;
   std::string_view remainingStr = str.substr(maybeResultX.result().consumedChars);
 
-  // Trim whitespace
   while (!remainingStr.empty() && isWhitespace(remainingStr[0])) {
     remainingStr.remove_prefix(1);
   }

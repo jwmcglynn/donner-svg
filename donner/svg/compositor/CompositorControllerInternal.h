@@ -83,6 +83,30 @@ struct SceneDirectCostEstimate {
 };
 
 bool HasCompositingBreakingAncestor(Registry& registry, Entity entity);
+
+/// True if the computed style of @p instance has a blend mode other than `normal`, or is missing.
+bool HasNonNormalOrUnknownBlendMode(Registry& registry,
+                                    const components::RenderingInstanceComponent& instance);
+
+/**
+ * Draw order of the last element that blends with content outside its parent groups, or
+ * `std::nullopt` if no element does. Counts blending content of masks, patterns and markers too.
+ *
+ * @param registry Registry with prepared rendering instances.
+ */
+std::optional<int> LastBackdropBlendDrawOrder(Registry& registry);
+
+/**
+ * True if a layer for @p entity would hide content from an element that blends with it. A layer and
+ * all content above it are drawn against transparency, and tiles compose source-over.
+ *
+ * @param registry Registry with prepared rendering instances.
+ * @param entity Root of the possible layer.
+ * @param lastBlendDrawOrder Result of \ref LastBackdropBlendDrawOrder.
+ */
+bool LayerWouldBreakBlending(const Registry& registry, Entity entity,
+                             std::optional<int> lastBlendDrawOrder);
+
 bool IsDomDescendantOf(Registry& registry, Entity maybeDescendant, Entity root);
 
 /// True when the document draws @p target or its content a second time, anywhere: inside its

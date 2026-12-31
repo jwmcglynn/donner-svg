@@ -6,9 +6,6 @@
 
 namespace donner::svg::components {
 
-// Resolve unspecified attributes to default values or inherit from the given base gradient element.
-// This method is used to propagate attributes such as `x1`, `y1`, `cx`, `cy`, `r`, etc from the
-// base element to the current element.
 void ComputedGradientComponent::inheritAttributesFrom(EntityHandle handle, EntityHandle base) {
   if (base) {
     if (auto* computedBase = base.try_get<ComputedGradientComponent>()) {
@@ -17,8 +14,9 @@ void ComputedGradientComponent::inheritAttributesFrom(EntityHandle handle, Entit
     }
   }
 
-  // This lets <linearGradient> and <radialGradient> elements inherit shared attributes from each
-  // other
+  // SPEC: SVG 2, section 14.1.1 (Using paint servers as templates): the attributes of the template
+  // apply only where this element does not specify them. These two are shared, so a linear gradient
+  // can take them from a radial gradient and the other way round.
   const GradientComponent gradient =
       PresentedGradientComponent(*handle.registry(), handle.entity());
   if (gradient.gradientUnits) {
@@ -28,7 +26,6 @@ void ComputedGradientComponent::inheritAttributesFrom(EntityHandle handle, Entit
     spreadMethod = gradient.spreadMethod.value();
   }
 
-  // Inherit attributes from matching element types
   if (auto* linearGradient = handle.try_get<LinearGradientComponent>()) {
     linearGradient->inheritAttributes(handle, base);
   }

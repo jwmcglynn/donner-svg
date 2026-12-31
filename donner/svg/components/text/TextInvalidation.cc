@@ -14,7 +14,6 @@ namespace donner::svg::components {
 
 Entity InvalidateTextLayout(EntityHandle handle) {
   Registry& registry = *handle.registry();
-  // Documents without any text at all are the common case; skip the ancestor walk entirely.
   if (registry.storage<TextRootComponent>().empty()) {
     return entt::null;
   }

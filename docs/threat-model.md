@@ -129,7 +129,10 @@ with an acyclic depth or aggregate-work limit. Shadow-tree and external-subdocum
 also bound generated entities, parse attempts, retained documents, and parsed payload.
 
 Nested SVG images use secure-static processing and share the root document's resource family
-budget. They cannot introduce another layer of SVGZ compression or gain external-resource access.
+budget: by default at most 128 MiB of retained content, and at most 64 MiB of caches that the Geode
+renderer charges to it, so 192 MiB of charges together. The copies that the software renderer keeps
+of images and paths are not charged to it. Nested images cannot introduce another layer of SVGZ
+compression or gain external-resource access.
 
 ### External resources {#ThreatModelResources}
 
