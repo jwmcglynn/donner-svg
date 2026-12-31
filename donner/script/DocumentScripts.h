@@ -1,8 +1,8 @@
 #pragma once
 /// @file
 /// The `:document_scripts` target links one of two implementations: DocumentScripts.cc, or, in a
-/// build with `//donner/script:scripting=false` or for WebAssembly, NoDocumentScripts.cc, which
-/// does nothing. It links no part of the script engine.
+/// build with `//donner/script:scripting=false`, NoDocumentScripts.cc, which does nothing. It links
+/// no part of the script engine.
 
 #include <functional>
 
@@ -20,6 +20,10 @@ using AddLineNumbers = std::function<SourceRange(SourceRange)>;
  * Start an engine for a document that was just parsed. Runs its `<script>` elements in the order of
  * the document, and then sends the event `load` to the root element. After that, the document runs
  * its event attributes, listeners and timers.
+ *
+ * In WebAssembly, nothing runs if the thread has too little free stack, and \p warnings says so.
+ * See
+ * \ref ScriptEngine::CheckStack.
  *
  * @param document The document, which must not run scripts yet.
  * @param limits What the scripts can use.

@@ -86,7 +86,9 @@ the memory limit. To move to another release:
    from the system, and `ScriptEngine` replaces it.
 4. Check that `OnlyTheseGlobalsExist` in `donner/script/tests/ScriptEngine_tests.cc` still passes,
    and read the upstream changes for each global that is new.
-5. Update the version and the text of the license in `third_party/licenses`.
+5. Run `//donner/script/tests/wasm:script_call_stack_test`. It finds functions of the engine that need
+   more of the browser's stack for calls than before.
+6. Update the version and the text of the license in `third_party/licenses`.
 
 ## clang-format
 

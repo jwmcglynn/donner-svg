@@ -107,7 +107,8 @@ error inside the engine itself.** See [Security](#security-and-privacy).
   - [x] The setting `DONNER_SCRIPTING` for CMake: `gen_cmakelists_test`
   - [x] Turn the setting on in the desktop editor
   - [x] Scripts in WebAssembly, where a script that calls itself without end gets an error:
-        `script_call_stack_test`
+        `script_call_stack_test`, and where a small stack gives a diagnostic:
+        `script_stack_size_test`
   - [x] Turn the setting on in the web editor: `wasm_script_dependency_audit_test`, and
         "Preview ends scripts that call without end" in `smoke.spec.ts` for the browsers
   - [x] Turn the setting on in the Full configuration: `extensions_tests`
@@ -252,12 +253,18 @@ engine therefore supports calls inside a call, with these rules:
   bindings refuse every call, the engine ends the script at its next check, and every function of the
   engine that is still active returns first.
 - **The stack is measured from the outermost call.** The thread needs at least 512 KiB of stack.
+- **Too little stack in WebAssembly stops the scripts, not the program.** Emscripten gives a module
+  64 KiB, and nothing there detects an overflow. So each outermost call checks the free stack. With less
+  than 256 KiB, no script of the document runs from then on, and one diagnostic names `-sSTACK_SIZE`:
+  `script_stack_size_test`. The minimum is twice the default stack limit, because the engine gets at
+  most half of the free stack and leaves the rest to the functions that scripts call. Of the
+  512 KiB that a thread should have, the application can use the other 256 KiB before it calls Donner.
 - **WebAssembly has a second stack.** The engine measures the stack in linear memory. The browser keeps
   another one for the calls, which nothing in the module can measure, and it stops the module if that
   one overflows. The parser of the engine needs up to 16 times as much of it. So the engine is
   compiled there with a compiler option that reports each function that starts and ends, and each
   active function counts as 128 bytes more stack (`QuickJsCallStack.h`). The default limit is
-  128 KiB, enough for about 280 nested calls of a simple function. `script_call_stack_test` runs
+  128 KiB, enough for a few hundred nested calls of a simple function. `script_call_stack_test` runs
   scripts that call without end in many ways, with less stack than Chrome gives a worker. The
   engine is always compiled with `-Oz` there, because the count depends on which functions are inlined.
   Donner's own functions are not counted, and need more stack in a build without optimization, which
@@ -393,7 +400,7 @@ application can change them.
 | Limit                                        |    Default | Counts                                     | Enforced by              |
 | -------------------------------------------- | ---------: | ------------------------------------------ | ------------------------ |
 | JavaScript memory                            |     16 MiB | Memory in use, engine included             | The allocator we supply  |
-| Native stack                                 |    256 KiB | The outermost call and all calls inside it | The engine               |
+| Native stack, in WebAssembly 128 KiB         |    256 KiB | The outermost call and all calls inside it | The engine               |
 | Time for one script, input or `setTime` call |     100 ms | All its events, timers and nested calls    | A deadline               |
 | Time to load the document's scripts          |        1 s | All `<script>` elements together           | A deadline               |
 | Length of one script                         |      1 MiB | One `<script>` element or event attribute  | Checked before compiling |
@@ -439,9 +446,9 @@ What happens at a limit depends on the kind:
   also ends a listener that sends its own event again without end.
 - **Time to load:** the remaining `<script>` elements do not run. Listeners, event attributes and timers
   still do.
-- **Everything else ends scripting for that document.** The engine is destroyed when the outermost call
-  returns, its listeners are removed and a diagnostic names the limit. The changes already made to the
-  document stay.
+- **Everything else ends scripting for that document**, also too little free stack in WebAssembly. The
+  engine is destroyed when the outermost call returns, its listeners are removed and a diagnostic names
+  the limit. The changes already made to the document stay.
 
 Running out of memory needs care. If a small request for memory fails, many functions of the engine
 read or write outside of a buffer. The allocator therefore grants requests that go past the limit, and
@@ -553,6 +560,7 @@ end the application, which is an accepted risk; `script_engine_fuzzer` looks for
 | The editor never runs scripts of the file that is being edited                                                                            | A rule in `check_banned_patterns.py`, which the lint check runs                                                                |
 | `donner-svg --no-scripts` runs none                                                                                                       | `donner_svg_tool_scripts_tests`                                                                                                |
 | A script that calls itself without end in WebAssembly gets an error, in Node, Chrome, Firefox and WebKit                                  | `script_call_stack_test`, and "Preview ends scripts that call without end" in `smoke.spec.ts`                                  |
+| A WebAssembly thread with too little stack runs no script, says so once, and the next document renders                                    | `script_stack_size_test`                                                                                                       |
 | No engine code without the setting                                                                                                        | `script_dependency_audit_test` and `no_script_dependency_audit_test`                                                           |
 | Core libraries do not depend on scripting                                                                                                 | `svg_systems_facade_boundary_audit_test`, which forbids `//donner/script`                                                       |
 | No crash, leak or hang for any script                                                                                                     | `script_engine_fuzzer` and `script_dom_fuzzer` with AddressSanitizer                                                           |

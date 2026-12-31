@@ -1,6 +1,6 @@
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
-load("@rules_cc//cc:defs.bzl", "cc_binary")
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//build_defs:rules.bzl", "ci_darwin_targets")
 load("//donner/editor/wasm:editor_wasm_transition.bzl", "editor_wasm_geode_transitioned_target")
 load("//donner/script:asyncify.bzl", "SCRIPT_ENGINE_ASYNCIFY_LINKOPTS")
@@ -12,6 +12,21 @@ _COMPATIBLE_WITH = select({
     "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
     "//conditions:default": [],
 })
+
+cc_library(
+    name = "endless_script_limits",
+    testonly = True,
+    hdrs = ["EndlessScriptLimits.h"],
+    deps = ["//donner/script:script_limits"],
+)
+
+py_library(
+    name = "wasm_module",
+    testonly = True,
+    srcs = ["wasm_module.py"],
+    imports = ["."],
+    deps = ["@rules_python//python/runfiles"],
+)
 
 # The parser and the script engine in the editor's configuration. The scripts run on Node's main
 # thread, because Node can limit the stack of that one only.
@@ -36,6 +51,7 @@ cc_binary(
     ],
     target_compatible_with = _COMPATIBLE_WITH,
     deps = [
+        ":endless_script_limits",
         "//donner/base",
         "//donner/svg",
         "//donner/svg/parser",
@@ -75,8 +91,92 @@ py_test(
         "@rules_nodejs//nodejs:current_node_runtime",
     ],
     env = {"DONNER_NODE_PATH": "$(NODE_PATH)"},
+    # Each script runs in one of the shards.
+    shard_count = 4,
     toolchains = ["@rules_nodejs//nodejs:current_node_runtime"],
-    deps = ["@rules_python//python/runfiles"],
+    deps = [":wasm_module"],
+)
+
+# Stack of the modules below, in KiB: Emscripten's default; the free stack that scripts need, which a
+# stack of this size never has, because the program itself uses some; and what the documentation asks
+# for.
+_STACK_SIZES_KIB = [
+    64,
+    256,
+    512,
+]
+
+[
+    cc_binary(
+        name = "script_stack_size_{}_module".format(size),
+        testonly = True,
+        srcs = ["ScriptStackSize.cc"],
+        copts = ["-pthread"],
+        linkopts = [
+            "-pthread",
+            "-sENVIRONMENT=node,worker",
+            "-sEXIT_RUNTIME=1",
+            "-sINITIAL_MEMORY=134217728",
+            "-sPTHREAD_POOL_SIZE=1",
+            "-sSTACK_SIZE={}".format(size * 1024),
+            # An overflow then stops the module instead of changing other data.
+            "-Wl,--stack-first",
+        ],
+        tags = [
+            "manual",
+            "wasm",
+        ],
+        target_compatible_with = _COMPATIBLE_WITH,
+        deps = [
+            ":endless_script_limits",
+            "//donner/base",
+            "//donner/svg",
+            "//donner/svg/parser",
+            "//donner/svg/renderer:renderer_tiny_skia",
+        ],
+    )
+    for size in _STACK_SIZES_KIB
+]
+
+[
+    wasm_cc_binary(
+        name = "_script_stack_size_{}_wasm".format(size),
+        testonly = True,
+        cc_target = ":script_stack_size_{}_module".format(size),
+        outputs = [
+            "script_stack_size_{}_module.js".format(size),
+            "script_stack_size_{}_module.wasm".format(size),
+        ],
+        tags = [
+            "manual",
+            "wasm",
+        ],
+        target_compatible_with = _COMPATIBLE_WITH,
+    )
+    for size in _STACK_SIZES_KIB
+]
+
+[
+    editor_wasm_geode_transitioned_target(
+        name = "_script_stack_size_{}".format(size),
+        testonly = True,
+        dep = ":_script_stack_size_{}_wasm".format(size),
+        visibility = ["//visibility:private"],
+    )
+    for size in _STACK_SIZES_KIB
+]
+
+py_test(
+    name = "script_stack_size_test",
+    size = "small",
+    srcs = ["script_stack_size_test.py"],
+    args = ["$(rlocationpaths :_script_stack_size_{})".format(size) for size in _STACK_SIZES_KIB],
+    data = [":_script_stack_size_{}".format(size) for size in _STACK_SIZES_KIB] + [
+        "@rules_nodejs//nodejs:current_node_runtime",
+    ],
+    env = {"DONNER_NODE_PATH": "$(NODE_PATH)"},
+    toolchains = ["@rules_nodejs//nodejs:current_node_runtime"],
+    deps = [":wasm_module"],
 )
 
 ci_darwin_targets()

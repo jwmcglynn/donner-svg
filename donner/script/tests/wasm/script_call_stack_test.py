@@ -7,12 +7,10 @@ throws a RangeError through the module, and this test names the script.
 
 import os
 import re
-import shlex
-import subprocess
 import sys
 import unittest
 
-from python.runfiles import runfiles
+import wasm_module
 
 # Chrome gives a worker 500 KB, and Node's own functions need some of it. The editor needs a part
 # too before it runs a script, so scripts must get along with much less.
@@ -23,32 +21,25 @@ STACK_ERROR = r"(?i)call stack size exceeded|stack overflow"
 OTHER_ERRORS = {"codeFunctions": "missing formal parameter"}
 
 
-def _node_runfile(node_path):
-    """Maps the toolchain's Node path, which is in an external repository, to its runfiles path."""
-    prefix = "external/"
-    if not node_path.startswith(prefix):
-        raise ValueError("unexpected Node toolchain path: " + node_path)
-    return node_path[len(prefix):]
+def _shard():
+    """Tells Bazel that this test supports shards. Returns the number of this one and of all."""
+    status_file = os.environ.get("TEST_SHARD_STATUS_FILE")
+    if status_file:
+        with open(status_file, "w", encoding="utf-8"):
+            pass
+    return os.environ.get("TEST_SHARD_INDEX", "0"), os.environ.get("TEST_TOTAL_SHARDS", "1")
 
 
 class ScriptCallStackTest(unittest.TestCase):
     def test_every_script_ends_with_an_error_of_the_engine(self):
-        r = runfiles.Create()
         glue = [path for path in sys.argv[1:] if path.endswith(".js")]
         self.assertEqual(len(glue), 1, sys.argv[1:])
-        env = os.environ.copy()
-        env["NODE_OPTIONS"] = shlex.join(
-            option for option in shlex.split(env.get("NODE_OPTIONS", "")) if option != "--jitless")
-        result = subprocess.run(
-            [r.Rlocation(_node_runfile(os.environ["DONNER_NODE_PATH"])),
-             "--stack-size=%d" % STACK_KIB,
-             # The first compiler of V8. Its code needs the most stack for a call.
-             "--liftoff-only",
-             r.Rlocation(glue[0])],
-            capture_output=True, env=env, text=True,
-            timeout=max(10, int(os.environ.get("TEST_TIMEOUT", "300")) - 10))
-        transcript = "exit {}\nSTDOUT:\n{}\nSTDERR:\n{}".format(
-            result.returncode, result.stdout, result.stderr[-4000:])
+        result, transcript = wasm_module.run(
+            glue[0],
+            # The second option selects the first compiler of V8. Its code needs the most stack for
+            # a call.
+            node_options=["--stack-size=%d" % STACK_KIB, "--liftoff-only"],
+            args=_shard())
         cases = re.findall(r"^CASE (\w+) works=(\d) errors=(.*)$", result.stdout, re.MULTILINE)
         self.assertTrue(cases, transcript)
         self.assertRegex(result.stdout, r"(?m)^DONE %d$" % len(cases),

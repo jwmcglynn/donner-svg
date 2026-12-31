@@ -6457,9 +6457,8 @@ test("Preview ends scripts that call without end and keeps running", async ({ pa
           root.dispatchEvent(new Event("again"));
         ]]></script>
         <script><![CDATA[
-          if (globalThis.ended === ${scripts.length}) {
-            document.getElementById("result").setAttribute("fill", "#74dfbb");
-          }
+          document.getElementById("result").setAttribute(
+            "fill", globalThis.ended === ${scripts.length} ? "#74dfbb" : "#ffd700");
         ]]></script>
       </svg>`,
     ),
@@ -6469,7 +6468,7 @@ test("Preview ends scripts that call without end and keeps running", async ({ pa
   const viewport = page.viewportSize();
   if (!viewport) throw new Error("the viewport is unavailable");
   let screenshot = Buffer.alloc(0);
-  const find = async (target: "animation-mint" | "selection-teal", region: {
+  const find = async (target: "animation-mint" | "selection-teal" | "splash-yellow", region: {
     minX: number;
     minY: number;
     maxX: number;
@@ -6494,9 +6493,16 @@ test("Preview ends scripts that call without end and keeps running", async ({ pa
     const { minX, minY, maxX, maxY } = edit!;
     expect(await find("animation-mint", documentRegion), "no script runs in Edit").toBeNull();
     await page.mouse.click((minX + maxX) / 2 + maxX - minX + 1, (minY + maxY) / 2);
-    await expect.poll(async () => (await find("animation-mint", documentRegion))?.pixels ?? 0, {
-      message: "every script of the document ended with a stack error",
-    }).toBeGreaterThan(1000);
+    // Every limit but the one for the stack ends the engine, and then the last script does not run.
+    const allEnded = "every script ended with a stack error";
+    await expect.poll(async () => {
+      const shows = async (target: "animation-mint" | "splash-yellow") =>
+        ((await find(target, documentRegion))?.pixels ?? 0) > 1000;
+      if (await shows("animation-mint")) return allEnded;
+      return await shows("splash-yellow")
+        ? "a script ended without a stack error"
+        : "the last script did not run: Preview did not start, or a limit such as the time ended it";
+    }).toBe(allEnded);
   } finally {
     await test.info().attach("endless-calls", { body: screenshot, contentType: "image/png" });
   }

@@ -120,9 +120,10 @@ These risks remain:
   a link that the user clicks, also in the editor's Preview.
 - In WebAssembly, browsers keep a second stack for calls, and the engine can only estimate its use from
   the number of active calls. If a script overflows it, the browser stops the module. A larger
-  `scriptLimits.stackBytes` makes that possible. A module with less stack than the
-  [getting started page](getting_started.md) asks for can overflow the stack in linear memory, which
-  nothing detects.
+  `scriptLimits.stackBytes` makes that possible. Nothing detects an overflow of the stack in linear
+  memory, so scripts do not run on a thread that has less than 256 KiB of it left. This does not
+  protect Donner's own work, such as parsing. Give a module the stack that the
+  [getting started page](getting_started.md) asks for.
 - A script controls the text of its errors. Escape it like any other text of the document.
 
 ### References and nested documents {#ThreatModelReferences}

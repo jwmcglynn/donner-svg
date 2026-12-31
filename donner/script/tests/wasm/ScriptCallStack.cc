@@ -5,15 +5,19 @@
 /// overflows it, the browser stops the module inside a function of Donner. This program prints one
 /// line for each script with the error that the engine reported, so a missing line shows a script
 /// that did so. `script_call_stack_test.py` runs it with as little stack as browsers have.
+///
+/// Usage: script_call_stack_module [SHARD SHARDS]. Runs every SHARDS-th script from number SHARD.
 
 #include <array>
-#include <chrono>
+#include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <sstream>
 #include <string>
 #include <string_view>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/script/tests/wasm/EndlessScriptLimits.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/parser/SVGParser.h"
 
@@ -150,26 +154,21 @@ constexpr auto kCases = std::to_array<Case>({
      "const o = { get bubbles() { return new Event('a', o).bubbles; } }; new Event('a', o)"},
 });
 
-/// Limits that end a script at the same place on every computer.
-donner::script::ScriptLimits Limits() {
-  donner::script::ScriptLimits limits;
-  limits.runTime = std::chrono::hours(1);
-  limits.loadTime = std::chrono::hours(1);
-  limits.timeChecks = 1'000'000;
-  return limits;
-}
-
 }  // namespace
 
-int main() {
-  for (const Case& test : kCases) {
+int main(int argc, char** argv) {
+  const std::size_t shard = argc == 3 ? std::strtoul(argv[1], nullptr, 10) : 0;
+  const std::size_t shards = argc == 3 ? std::strtoul(argv[2], nullptr, 10) : 1;
+  std::size_t count = 0;
+  for (std::size_t i = shard; i < kCases.size(); i += shards, ++count) {
+    const Case& test = kCases[i];
     // The second script shows that the document still works.
     const std::string source =
         R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/><script><![CDATA[)" +
         std::string(test.script) +
         "]]></script><script>document.documentElement.setAttribute('width', '7')</script></svg>";
     donner::svg::parser::SVGParser::Options options;
-    options.scriptLimits = Limits();
+    options.scriptLimits = donner::script::EndlessScriptLimits();
     donner::ParseWarningSink warnings;
     auto document = donner::svg::parser::SVGParser::ParseSVG(source, warnings, options);
     const bool works =
@@ -182,5 +181,5 @@ int main() {
                 test.name.data(), works, errors.str().c_str());
     std::fflush(stdout);
   }
-  std::printf("DONE %zu\n", kCases.size());
+  std::printf("DONE %zu\n", count);
 }

@@ -324,6 +324,7 @@ test_suite(
         "//donner/editor/wasm:editor_scheduler_probe_test",
         "//donner/editor/wasm:owner_abort_site_probe_test",
         "//donner/script/tests/wasm:script_call_stack_test",
+        "//donner/script/tests/wasm:script_stack_size_test",
     ],
 )
 
