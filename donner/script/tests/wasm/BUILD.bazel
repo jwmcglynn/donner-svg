@@ -52,7 +52,9 @@ cc_binary(
         "-sENVIRONMENT=node,worker",
         "-sEXIT_RUNTIME=1",
         "-sINITIAL_MEMORY=134217728",
-        "-sSTACK_SIZE=1048576",
+        # The engine gets at most half of what is free, and the browser test runs scripts with 16
+        # times the normal limit.
+        "-sSTACK_SIZE=8388608",
         # Puts the stack at the lowest addresses, the strictest case for the check of its limit.
         "-Wl,--stack-first",
     ] + SCRIPT_ENGINE_ASYNCIFY_LINKOPTS,
@@ -66,6 +68,7 @@ cc_binary(
         ":script_call_stack_font",
         "//donner/base",
         "//donner/base:packaged_resource",
+        "//donner/script:quickjs_call_stack",
         "//donner/svg",
         "//donner/svg/parser",
     ],

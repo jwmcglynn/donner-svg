@@ -1228,7 +1228,7 @@ class QuickjsInEmittedCMakeTest(unittest.TestCase):
         self.assertRegex(contents, r"(?s)\n  PATCH_COMMAND [^)]*/third_party/patches/"
                          r"quickjs-check-time-in-built-ins\.patch\"[^)]*\n  COMMAND [^)]*"
                          r"/third_party/patches/quickjs-parse-operators-in-a-loop\.patch\"")
-        self.assertEqual(contents.count("-DPATCH_FILE="), 2)
+        self.assertEqual(contents.count("-DPATCH_FILE="), 3)
         # The part of upstream that opens files and starts processes.
         self.assertNotIn("quickjs-libc", contents)
 

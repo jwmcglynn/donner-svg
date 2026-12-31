@@ -168,7 +168,10 @@ donner_cc_library(
     srcs = ["QuickJsCallStack.cc"],
     hdrs = ["QuickJsCallStack.h"],
     target_compatible_with = ["@platforms//cpu:wasm32"],
-    visibility = ["@quickjs-ng//:__pkg__"],
+    visibility = [
+        "//donner/script/tests/wasm:__pkg__",
+        "@quickjs-ng//:__pkg__",
+    ],
 )
 
 donner_cc_library(

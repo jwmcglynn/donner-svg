@@ -2,23 +2,36 @@
 /// Parses SVG documents with scripts that call without end, in WebAssembly.
 ///
 /// The browser has its own stack for calls, which the script engine cannot measure. If a script
-/// overflows it, the browser stops the module inside a function of Donner. This program prints one
-/// line for each script with the error that the engine reported, so a missing line shows a script
-/// that did so. `script_call_stack_test.py` runs it with as little stack as browsers have.
+/// overflows it, the browser stops the module inside a function of Donner. This program prints the
+/// name of each script before it runs, and then the error that the engine reported. So the last
+/// name shows a script that did so. At the end, it prints how deep scripts can call and nest.
+/// `script_call_stack_test.py` runs it with much less stack than browsers have.
 ///
-/// Usage: script_call_stack_module [SHARD SHARDS]. Runs every SHARDS-th script from number SHARD.
+/// Usage: script_call_stack_module [SHARD SHARDS [FACTOR [NAME...]]]. Runs every SHARDS-th script
+/// from number SHARD, or only those with a NAME, and allows them FACTOR times the normal stack.
+/// Some names mean something else: `depth` prints how deep scripts can go, `deep:SHAPE` goes too
+/// deep in one way, and `warm:RUNS` first lets the browser compile the functions that scripts use.
+/// Browsers run it too, see `donner/editor/wasm/tests/script-call-stack.spec.ts`.
 
+#include <emscripten/emscripten.h>
+#include <emscripten/stack.h>
+
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #include "donner/base/PackagedResource.h"
+#include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/script/QuickJsCallStack.h"
 #include "donner/script/tests/wasm/EndlessScriptLimits.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -164,6 +177,126 @@ constexpr auto kCases = std::to_array<Case>({
      "const o = { get bubbles() { return new Event('a', o).bubbles; } }; new Event('a', o)"},
 });
 
+/// A way to call or nest, whose depth is measured.
+struct Shape {
+  std::string_view name;
+  /// Defines a function `run` that goes as deep as its argument. If `left` exists, it is what is
+  /// missing after a run that did not get that deep.
+  std::string_view script;
+};
+
+constexpr auto kShapes = std::to_array<Shape>({
+    {"function",
+     "let left = 0; function f() { if (left-- > 0) f(); }"
+     "const run = (depth) => { left = depth; f(); };"},
+    {"json", "const run = (depth) => JSON.parse('['.repeat(depth) + ']'.repeat(depth));"},
+    {"parentheses", "const run = (depth) => eval('('.repeat(depth) + '1' + ')'.repeat(depth));"},
+    // Bundled scripts nest function expressions that they call at once.
+    {"functions",
+     "const run = (depth) => eval('(function(){'.repeat(depth) + '})()'.repeat(depth));"},
+    {"attribute",
+     "let left = 0; const o = { toString() {"
+     "  return left-- > 0 ? document.documentElement.getAttribute(o) : 'id'; } };"
+     "const run = (depth) => { left = depth; '' + o; };"},
+    {"events",
+     "let left = 0; const r = document.documentElement;"
+     "r.addEventListener('a', () => { if (left-- > 0) r.dispatchEvent(new Event('a')); });"
+     "const run = (depth) => { left = depth; r.dispatchEvent(new Event('a')); };"},
+});
+
+/// More than any limit here allows.
+constexpr std::string_view kTooDeep = "9999";
+
+/// Finds how deep `run` can go, and stores it in an attribute of the document.
+constexpr std::string_view kFindDepth = R"(
+    const deepest = () => {
+      if (typeof left === 'number') {
+        try { run(9999); } catch (e) {}
+        return 9999 - Math.max(left, 0);
+      }
+      let good = 0, bad = 9999;
+      while (bad - good > 1) {
+        const middle = (good + bad) >> 1;
+        try { run(middle); good = middle; } catch (e) { bad = middle; }
+      }
+      return good;
+    };
+    document.documentElement.setAttribute('class', String(deepest()));)";
+
+/// Parses a document that contains a group and some scripts. Their stack limit is \p factor times
+/// the normal one.
+donner::ParseResult<donner::svg::SVGDocument> ParseWithScripts(std::string_view scripts,
+                                                               std::size_t factor,
+                                                               donner::ParseWarningSink& warnings) {
+  donner::svg::parser::SVGParser::Options options;
+  options.scriptLimits = donner::script::EndlessScriptLimits();
+  options.scriptLimits.stackBytes *= factor;
+  return donner::svg::parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/>)" + std::string(scripts) + "</svg>",
+      warnings, options);
+}
+
+/// Runs the script of \p shape and then \p script, and returns the class of the document.
+std::string RunShape(const Shape& shape, std::string_view script, std::size_t factor) {
+  donner::ParseWarningSink warnings;
+  auto document = ParseWithScripts(
+      "<script><![CDATA[" + std::string(shape.script) + std::string(script) + "]]></script>",
+      factor, warnings);
+  if (!document.hasResult()) {
+    return "";
+  }
+  const auto value = document.result().svgElement().getAttribute("class");
+  return value ? std::string(value->str()) : "";
+}
+
+/// Prints how deep each shape can go, and the limit of the stack in bytes.
+void PrintDepth(std::size_t factor) {
+  std::printf("RUN depth\n");
+  std::fflush(stdout);
+  std::string depths;
+  for (const Shape& shape : kShapes) {
+    depths += " " + std::string(shape.name) + "=" + RunShape(shape, kFindDepth, factor);
+  }
+  std::printf("DEPTH bytes=%zu%s\n", donner::script::ScriptLimits().stackBytes * factor,
+              depths.c_str());
+  std::fflush(stdout);
+}
+
+/// Runs each shape \p runs times without going deep, and then waits for the browser, which compiles
+/// functions that run often on other threads.
+void WarmUp(std::size_t runs) {
+  std::printf("RUN warm\n");
+  std::fflush(stdout);
+  for (const Shape& shape : kShapes) {
+    RunShape(shape, "for (let i = 0; i < " + std::to_string(runs) + "; i++) run(3);", 1);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(runs < 1000 ? 500 : 3000));
+}
+
+/// Runs one script and prints what became of it.
+void RunCase(const Case& test, std::size_t factor) {
+  std::printf("RUN %.*s\n", static_cast<int>(test.name.size()), test.name.data());
+  std::fflush(stdout);
+  // The second script shows that the document still works.
+  const std::string scripts =
+      "<script><![CDATA[" + std::string(test.script) +
+      "]]></script><script>document.documentElement.setAttribute('width', '7')</script>";
+  donner::ParseWarningSink warnings;
+  const auto start = std::chrono::steady_clock::now();
+  auto document = ParseWithScripts(scripts, factor, warnings);
+  const auto time = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - start);
+  const bool works =
+      document.hasResult() && document.result().svgElement().getAttribute("width") == "7";
+  std::ostringstream errors;
+  for (const donner::ParseDiagnostic& warning : warnings.warnings()) {
+    errors << ' ' << warning.reason;
+  }
+  std::printf("CASE %.*s ms=%d works=%d errors=%s\n", static_cast<int>(test.name.size()),
+              test.name.data(), static_cast<int>(time.count()), works, errors.str().c_str());
+  std::fflush(stdout);
+}
+
 /// Give Donner its fallback font. A WebAssembly module does not contain it, and without a font,
 /// text has no size.
 bool InstallFont() {
@@ -176,39 +309,59 @@ bool InstallFont() {
   return false;
 }
 
+/// Runs what an argument names. Returns whether it was a script of \ref kCases.
+bool RunNamed(std::string_view name, std::size_t factor) {
+  constexpr std::string_view kWarm = "warm:";
+  constexpr std::string_view kDeep = "deep:";
+  if (name == "depth") {
+    PrintDepth(factor);
+  } else if (name.starts_with(kWarm)) {
+    WarmUp(std::strtoul(name.data() + kWarm.size(), nullptr, 10));
+  } else if (name.starts_with(kDeep)) {
+    const auto shape = std::ranges::find(kShapes, name.substr(kDeep.size()), &Shape::name);
+    if (shape != kShapes.end()) {
+      RunShape(*shape, "run(" + std::string(kTooDeep) + ");", factor);
+    }
+  } else if (const auto test = std::ranges::find(kCases, name, &Case::name); test != kCases.end()) {
+    RunCase(*test, factor);
+    return true;
+  }
+  return false;
+}
+
+/// Returns the number at \p index of the arguments, or \p fallback if there are fewer.
+std::size_t NumberArgument(std::span<char*> args, std::size_t index, std::size_t fallback) {
+  return index < args.size() ? std::strtoul(args[index], nullptr, 10) : fallback;
+}
+
 }  // namespace
+
+/// What the engine counts as its stack, and what the program used before. After the browser stopped
+/// the module, this is the value at that moment, because no function returned.
+extern "C" EMSCRIPTEN_KEEPALIVE int script_call_stack_used_bytes() {
+  return donner_quickjs_call_bytes +
+         static_cast<int>(emscripten_stack_get_base() - emscripten_stack_get_current());
+}
 
 int main(int argc, char** argv) {
   if (!InstallFont()) {
     std::printf("The font does not fit the one that Donner expects\n");
     return 1;
   }
-  const std::size_t shard = argc == 3 ? std::strtoul(argv[1], nullptr, 10) : 0;
-  const std::size_t shards = argc == 3 ? std::strtoul(argv[2], nullptr, 10) : 1;
+  const std::span<char*> args(argv, static_cast<std::size_t>(argc));
+  const std::size_t shard = NumberArgument(args, 1, 0);
+  const std::size_t shards = NumberArgument(args, 2, 1);
+  const std::size_t factor = NumberArgument(args, 3, 1);
   std::size_t count = 0;
-  for (std::size_t i = shard; i < kCases.size(); i += shards, ++count) {
-    const Case& test = kCases[i];
-    // The second script shows that the document still works.
-    const std::string source =
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/><script><![CDATA[)" +
-        std::string(test.script) +
-        "]]></script><script>document.documentElement.setAttribute('width', '7')</script></svg>";
-    donner::svg::parser::SVGParser::Options options;
-    options.scriptLimits = donner::script::EndlessScriptLimits();
-    donner::ParseWarningSink warnings;
-    const auto start = std::chrono::steady_clock::now();
-    auto document = donner::svg::parser::SVGParser::ParseSVG(source, warnings, options);
-    const auto time = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - start);
-    const bool works =
-        document.hasResult() && document.result().svgElement().getAttribute("width") == "7";
-    std::ostringstream errors;
-    for (const donner::ParseDiagnostic& warning : warnings.warnings()) {
-      errors << ' ' << warning.reason;
+  if (args.size() > 4) {
+    for (const std::string_view name : args.subspan(4)) {
+      count += RunNamed(name, factor);
     }
-    std::printf("CASE %.*s ms=%d works=%d errors=%s\n", static_cast<int>(test.name.size()),
-                test.name.data(), static_cast<int>(time.count()), works, errors.str().c_str());
-    std::fflush(stdout);
+  } else {
+    for (std::size_t i = shard; i < kCases.size(); i += shards, ++count) {
+      RunCase(kCases[i], factor);
+    }
+    PrintDepth(factor);
   }
   std::printf("DONE %zu\n", count);
 }

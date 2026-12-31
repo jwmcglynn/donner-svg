@@ -1,0 +1,23 @@
+Give the address of the function that runs scripts to Donner, in WebAssembly only.
+
+`donner/script/QuickJsCallStack.cc` counts the active functions of the engine by their addresses.
+`JS_CallInternal` counts for more than the others, and is static. Apply this patch after
+quickjs-parse-operators-in-a-loop.patch.
+
+diff --git a/quickjs.c b/quickjs.c
+index 8b9cc7a..0750acc 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -21524,6 +21524,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+     return ret_val;
+ }
+ 
++#if defined(__wasm__)
++/* The function that runs scripts. It needs more of the browser's stack than
++   the others, so Donner's count of active calls has to recognize it. */
++const void *const donner_quickjs_call_internal = (const void *)JS_CallInternal;
++#endif
++
+ JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
+                 int argc, JSValueConst *argv)
+ {

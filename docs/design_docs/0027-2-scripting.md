@@ -263,10 +263,15 @@ engine therefore supports calls inside a call, with these rules:
   another one for the calls, which nothing in the module can measure, and it stops the module if that
   one overflows. The parser of the engine needs up to 16 times as much of it. So the engine is
   compiled there with a compiler option that reports each function that starts and ends, and each
-  active function counts as 128 bytes more stack (`QuickJsCallStack.h`). The default limit is
-  128 KiB, enough for a few hundred nested calls of a simple function. `script_call_stack_test` runs
-  scripts that call without end in many ways, with less stack than Chrome gives a worker. The
-  engine is always compiled with `-Oz` there, because the count depends on which functions are inlined.
+  active function counts as more stack (`QuickJsCallStack.cc`). **These values are provisional.** They
+  are calculated from the compiled module and from the source code of browsers, not measured, so that
+  twice the limit should fit into the smallest stack that a worker gets. Until then, a simple function
+  can call itself about 90 times in the web editor, and function expressions that are called at once
+  can be nested only about 5 times. **Scripts that need more run in a native application, but not in the
+  web editor.** One limit applies to all browsers. `script_call_stack_test` runs scripts that call
+  without end in many ways, and checks how deep scripts can go. `script-call-stack.spec.ts` runs some of
+  them in browsers with twice the limit, and measures where the browser stops the module. The engine is
+  always compiled with `-Oz` there, because the count depends on which functions are inlined.
   Donner's own functions are not counted, and need more stack in a build without optimization, which
   is not tested.
 - **A script cannot suspend its thread.** The web editor's fallback for browsers without JSPI is linked
@@ -346,6 +351,8 @@ Scripts see some differences from a browser:
 - Promise callbacks of a listener run after the listener. `preventDefault` has no effect there on an
   event from the application.
 - Events have no `timeStamp`, `composedPath` or constants such as `Event.AT_TARGET`.
+- After `#x in object`, the engine accepts no other operator of the same level, such as `in` or `<`,
+  without parentheses.
 - `document.activeElement` stays the same when its element is hidden or loses its `tabindex` or `href`.
 - `classList` and `relList` have no `forEach` and no iterator.
 - `Object.preventExtensions()` accepts `classList` and `relList`, and `Object.keys()` lists their indexes
@@ -517,9 +524,10 @@ Four measures reduce the risk:
 - **Stopping at the first exceeded limit**, as described above.
 - **No engine without a script.** A document that has no `<script>` element and no event attribute
   never creates an engine.
-- **Fast updates.** The engine is pinned to a release, with two patches that each update has to carry
-  over: one for the time limit, and one that lets the parser use less stack for nested expressions. Its
-  release notes and issue tracker are checked for memory errors before each Donner release.
+- **Fast updates.** The engine is pinned to a release, with three patches that each update has to carry
+  over: one for the time limit, one that lets the parser use less stack for nested expressions, and one
+  that helps to count the active calls in WebAssembly. Its release notes and issue tracker are checked
+  for memory errors before each Donner release.
 
 A script can set an address, for example of an image. If the application has a resource loader, Donner
 asks it for that address, as for one in the file. The loader decides what may be loaded.
@@ -616,8 +624,9 @@ Turning the setting off is also the way back if scripting causes problems: no ot
 - **Is 512 KiB of stack enough on every platform?** In an optimized build for x86-64 Linux, scripts that
   call themselves without end, also through DOM functions, use at most 295 KiB. Other platforms are not
   measured.
-- **How much of their stack for calls do Safari and Firefox need for a script?** The browser test
-  shows that it is enough. Only for V8, the engine of Chrome and Node, is the use also measured.
+- **How deep can a script go in each browser?** The limit is provisional until
+  `script-call-stack.spec.ts` has measured it. Safari on iPhone and iPad is not tested, and may have less
+  stack.
 
 ## Future Work
 

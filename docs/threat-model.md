@@ -119,7 +119,7 @@ These risks remain:
   one, gets it like an address in the file, so it can carry data of the document. The same is true for
   a link that the user clicks, also in the editor's Preview.
 - In WebAssembly, browsers keep a second stack for calls, and the engine can only estimate its use from
-  the number of active calls. If a script overflows it, the browser stops the module. A larger
+  the active calls. If a script overflows it, the browser stops the module. A larger
   `scriptLimits.stackBytes` makes that possible. Nothing detects an overflow of the stack in linear
   memory, so scripts do not run on a thread that has less than 256 KiB of it left. This does not
   protect Donner's own work, such as parsing. Give a module the stack that the
