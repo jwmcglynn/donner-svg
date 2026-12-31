@@ -23,6 +23,7 @@
 #include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/core/ProcessingMode.h"
 #include "donner/svg/core/SvgViewSpec.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/resources/FontCatalogTypes.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/resources/UrlLoader.h"
@@ -356,6 +357,29 @@ public:
   /// Call this at the start of each full render-tree rebuild.
   void beginExternalSVGAdmissionPass() { admittedExternalSvgs_.clear(); }
 
+  /// Start a new pass for \ref loadPaintServerDocument. Call this at the start of each pass that
+  /// instantiates the render tree.
+  void beginPaintServerPass() { paintServerCachePrepared_ = false; }
+
+  /**
+   * Parse the document in the `data:` URL of \p reference, for a paint server that it defines.
+   * Nothing is requested, so this works in every processing mode and without a resource loader. The
+   * document counts against the same limits as embedded images, and a URL that failed is not tried
+   * again. An `<image>` of the same URL has its own document, since its viewport is another one:
+   * the cache key here is the URL with an empty fragment, which no image or view uses.
+   *
+   * Loading a document again does not repeat its admission while \ref
+   * SubDocumentCache::admissionFingerprint is unchanged. All calls in one pass share one \ref
+   * SubDocumentCache::bindFamily, and a URL that already failed needs none.
+   *
+   * @param reference Reference whose \ref Reference::dataUrl is not empty.
+   * @param warningSink Receives a warning for each URL that cannot be used, and a single one for
+   *   all URLs past the limits.
+   * @return Parsed document handle, or `std::nullopt` on failure.
+   */
+  std::optional<SVGDocumentHandle> loadPaintServerDocument(const Reference& reference,
+                                                           ParseWarningSink& warningSink);
+
   /**
    * Resolve and load the `@import` rules of every author stylesheet in the document, storing the
    * imported stylesheets on each \ref StylesheetComponent in cascade order.
@@ -448,6 +472,21 @@ public:
 
 private:
   friend class ResourceManagerContextTestPeer;
+
+  /// Parse the document in \p url and cache it as \p key, see \ref loadPaintServerDocument.
+  std::optional<SVGDocumentHandle> parsePaintServerDocument(const RcString& url,
+                                                            const RcString& key,
+                                                            ParseWarningSink& warningSink);
+
+  /// Whether the parser belongs to the application, and must wait until the document is not locked.
+  bool isParserBlockedByWriteAccess() const;
+
+  /// Call \ref warnAboutPaintServerLimit if a limit of \p cache or the limit on resource bytes is
+  /// reached. Returns whether one is.
+  bool warnIfPaintServerLimitReached(const SubDocumentCache& cache, ParseWarningSink& warningSink);
+
+  /// Warn, once for this document, that paint servers in `data:` URLs exceed a resource limit.
+  void warnAboutPaintServerLimit(ParseWarningSink& warningSink);
 
   static uint64_t NextCacheGeneration();
   uint64_t cacheGeneration_ = NextCacheGeneration();
@@ -567,8 +606,8 @@ private:
   /// were committed to \ref externalFetchCache_, credited back once on first non-import load.
   mutable VectorMap<std::string, size_t> prechargedExternalBytes_;
 
-  /// An external SVG document admitted in the current admission pass.
-  struct AdmittedExternalSvg {
+  /// An SVG document, with what its admission depended on.
+  struct AdmittedDocument {
     SVGDocumentHandle document;    ///< The admitted document.
     uint64_t cacheGeneration = 0;  ///< \ref cacheGeneration when it was admitted.
     /// \ref SubDocumentCache::admissionFingerprint when it was admitted.
@@ -576,7 +615,28 @@ private:
   };
 
   /// External SVG documents admitted in the current admission pass, keyed by URL.
-  VectorMap<RcString, AdmittedExternalSvg> admittedExternalSvgs_;
+  VectorMap<RcString, AdmittedDocument> admittedExternalSvgs_;
+
+  /// Documents of \ref loadPaintServerDocument, keyed by `data:` URL.
+  VectorMap<RcString, AdmittedDocument> admittedPaintServerDocuments_;
+
+  /// The document of \p url in \p admitted, or `std::nullopt` if it must be admitted again.
+  std::optional<SVGDocumentHandle> reuseAdmission(
+      const VectorMap<RcString, AdmittedDocument>& admitted, std::string_view url) const;
+
+  /// Record in \p admitted that \p document was admitted for \p url, or refused if it is empty.
+  void recordAdmission(VectorMap<RcString, AdmittedDocument>& admitted, std::string_view url,
+                       const std::optional<SVGDocumentHandle>& document) const;
+
+  /// The document cache, bound to the resource family once after \ref beginPaintServerPass. Later
+  /// documents of the pass are charged to that binding when they are admitted.
+  SubDocumentCache& preparePaintServerCache();
+
+  /// Whether \ref preparePaintServerCache has bound the cache in this pass.
+  bool paintServerCachePrepared_ = false;
+
+  /// Whether \ref warnAboutPaintServerLimit has warned.
+  bool paintServerLimitReported_ = false;
 
   /// External fetch resource-limit accounting.
   mutable FetchSecurityStats fetchSecurityStats_;

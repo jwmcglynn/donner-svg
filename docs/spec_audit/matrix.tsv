@@ -181,7 +181,7 @@ structure	feat:svg2/feature-script-execution-disabled	conformant	-	-	yes
 structure	feat:svg2/feature-interaction-disabled	conformant-untested	low	S	yes
 structure	feat:svg2/referencing-mode-image	divergent	low	M	yes
 structure	feat:svg2/referencing-mode-use-and-href	conformant	-	-	yes
-structure	feat:svg2/referencing-mode-graphical-effects	not-applicable	-	-	no
+structure	feat:svg2/referencing-mode-graphical-effects	partial	low	L	yes
 structure	feat:svg2/referencing-mode-inline-and-foreignobject	not-applicable	-	-	no
 structure	feat:svg2/resource-fetch-cors	not-applicable	-	-	no
 structure	feat:svg2/url-same-document-detection	partial	low	S	yes

@@ -12,6 +12,9 @@ Donner supports loading and rendering external `.svg` files referenced by `<imag
 - **`<use href="file.svg#id">`**: Renders only the element with the given ID from the external
   document, positioned at the `<use>` element's location.
 - **`<feImage href="file.svg">`**: Renders the external SVG into the filter primitive subregion.
+- **`fill="url(data:...#id)"`** and **`stroke`**: Paint with a gradient of the SVG document in the
+  `data:` URL. The gradient has the styles of its own document. Gradients in files, and patterns in
+  either, are not supported; these references use the fallback color.
 
 Sub-documents are parsed in `ProcessingMode::SecureStatic` mode (SVG2 §2.7.1), which prevents
 them from loading their own external resources or executing scripts. This enforces a strict
@@ -70,6 +73,16 @@ external resource loading, script execution, and animations.
 
 Detects `image/svg+xml` content during resource loading (by MIME type or `.svg` file extension)
 and routes SVG content to `SubDocumentCache` instead of raster image decoding.
+
+**`ImportedGradients`** (`donner/svg/renderer/ImportedGradients.h`)
+
+Holds a copy of the computed gradient for each `data:` URL and fragment ID that the document paints
+with. Shapes and text resolve their paint to the copy, so the renderers do not know that it comes
+from another document. Each pass that instantiates the render tree updates the copies that it needs
+and removes the others. The copy is used instead of a reference into the other document because
+drawing would otherwise need the access of that document, and another use of it could restyle the
+gradient. The document in the URL is separate from an `<image>` of the same URL, whose viewport
+differs. `userSpaceOnUse` percentages refer to the viewport around the gradient in its own document.
 
 **`RendererDriver`** (`donner/svg/renderer/RendererDriver.cc`)
 
@@ -174,6 +187,8 @@ flowchart TB
 
 - **`SubDocumentCache_tests.cc`** (`donner/svg/components/resources/tests/`): cache hit/miss,
   recursion detection, secure mode enforcement, parse failure handling.
+- **`ExternalPaintServer_tests.cc`** (`donner/svg/renderer/tests/`): gradients in `data:` URLs,
+  their updates, fallbacks and limits.
 - **`Reference_tests.cc`** (`donner/svg/graph/tests/`): URL and fragment parsing for
   same-document, external, and data URL references.
 - **`UrlLoader_tests.cc`** (`donner/svg/resources/tests/`): MIME type detection for SVG and raster
