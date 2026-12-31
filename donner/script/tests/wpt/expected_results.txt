@@ -1631,7 +1631,7 @@ svg/struct/scripted/svg-getIntersectionList-006.svg: OK
 svg/styling/required-properties.svg: OK
   PASS Property "alignment-baseline" is supported
   PASS Property "baseline-shift" is supported
-  FAIL Property "clip" is supported
+  PASS Property "clip" is supported
   PASS Property "clip-path" is supported
   PASS Property "clip-rule" is supported
   PASS Property "color" is supported
@@ -1708,7 +1708,7 @@ svg/styling/required-properties.svg: OK
   PASS Property "vertical-align" is supported
   PASS Property "visibility" is supported
   PASS Property "white-space" is supported
-  FAIL Property "white-space-collapse" is supported
+  PASS Property "white-space-collapse" is supported
   PASS Property "word-spacing" is supported
   PASS Property "writing-mode" is supported
 
@@ -1730,8 +1730,8 @@ svg/text/inheritance.svg: OK
 
 svg/text/parsing/inline-size-invalid.svg: OK
   PASS e.style['inline-size'] = "none" should not set the property value
-  FAIL e.style['inline-size'] = "-10px" should not set the property value
-  FAIL e.style['inline-size'] = "20" should not set the property value
+  PASS e.style['inline-size'] = "-10px" should not set the property value
+  PASS e.style['inline-size'] = "20" should not set the property value
   PASS e.style['inline-size'] = "30deg" should not set the property value
   PASS e.style['inline-size'] = "40px 50%" should not set the property value
 

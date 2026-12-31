@@ -463,6 +463,24 @@ GEODE_EDITOR_LICENSES = [
     if license != ":tiny-skia-cpp"
 ]
 
+# The notice for a program that depends on //:donner, in the configuration of the current build. It
+# lists what that configuration links, so it stays right when a feature is turned on or off.
+donner_notice_file_auto(
+    name = "notice",
+    available_licenses = TEXT_FULL_LICENSES + [
+        ":metal-cpp",
+        ":quickjs-ng",
+        ":vulkan_headers",
+    ],
+    # Emscripten links its runtime into every program.
+    required_licenses = select({
+        "@platforms//os:emscripten": EMSCRIPTEN_RUNTIME_LICENSES,
+        "//conditions:default": [],
+    }),
+    target = "//:donner",
+    variant = "Donner library (auto-detected from current build)",
+)
+
 donner_notice_file(
     name = "notice_default",
     licenses = DEFAULT_LICENSES,

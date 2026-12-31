@@ -545,12 +545,13 @@ TEST(SVGSVGElementTests, RootComputedGeometry) {
   EXPECT_THAT(root.width(), Optional(LengthIs(16.0, Lengthd::Unit::None)));
 }
 
-/// The outermost `svg` ignores a CSS `width` or `height` without a unit, and a nested `svg`
-/// ignores CSS `width` and `height` declarations completely.
+/// The outermost `svg` ignores a `width` or `height` without a unit in a style sheet, and a nested
+/// `svg` ignores CSS `width` and `height` declarations completely.
 TEST(SVGSVGElementTests, RootComputedSizeMatchesDocumentSize) {
   SVGDocument document = parseSvg(R"(
     <svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" x="1"
-         style="width: 20; height: 10; x: 3px">
+         style="x: 3px">
+      <style>:root { width: 20; height: 10 }</style>
       <animate attributeName="height" from="50" to="70" dur="2s" />
       <svg id="n" width="100" height="50" style="width: 20; height: 10" />
     </svg>)");
@@ -570,6 +571,14 @@ TEST(SVGSVGElementTests, RootComputedSizeMatchesDocumentSize) {
   EXPECT_THAT(root.computedHeight(),
               Optional(LengthIs(testing::DoubleNear(60.0, 1e-12), Lengthd::Unit::None)));
   EXPECT_THAT(document.canvasSize(), Vector2Eq(100, 60));
+}
+
+TEST(SVGSVGElementTests, RootSizeWithoutUnitInStyleAttribute) {
+  SVGDocument document = parseSvg(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" style="width: 20; height: 10"/>
+  )");
+  EXPECT_THAT(document.svgElement().computedWidth(), Optional(LengthIs(20.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(document.canvasSize(), Vector2Eq(20, 10));
 }
 
 /// CSS `width: auto` and `height: auto` on the outermost `svg` reset attribute or stylesheet

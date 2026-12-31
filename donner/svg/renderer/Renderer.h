@@ -80,8 +80,8 @@ struct AtlasDocumentPlacement {
     Vector2i atlasSizePx);
 
 /**
- * Backend-agnostic renderer that resolves to the active build backend (tiny-skia by default, or
- * Geode).
+ * Backend-agnostic renderer that resolves to the build's backend, Geode or
+ * tiny-skia.
  *
  * Typical usage:
  * ```cpp

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <thread>
+#include <utility>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -159,7 +160,7 @@ std::optional<SubDocumentCache::ParseReservation> SubDocumentCache::beginParse(
 
   if (!admissionAvailable()) {
     securityStats_.rejected = true;
-    rememberFailure(resolvedUrl);
+    rememberRefusal(resolvedUrl);
     return std::nullopt;
   }
 
@@ -174,7 +175,7 @@ std::optional<SubDocumentCache::ParseReservation> SubDocumentCache::beginParse(
       familyBound_, admission_, admission_ ? admission_->beginParse() : nullptr, {thread}, {}});
   if (!result.state_->allowed()) {
     securityStats_.rejected = true;
-    rememberFailure(resolvedUrl);
+    rememberRefusal(resolvedUrl);
     return std::nullopt;
   }
   reservations_[resolvedUrl] = result.state_;
@@ -185,12 +186,17 @@ std::optional<SubDocumentCache::ParseReservation> SubDocumentCache::beginParse(
 std::optional<SVGDocumentHandle> SubDocumentCache::finishParse(
     ParseReservation reservation, std::optional<SVGDocumentHandle> document) {
   const RcString& url = reservation.url_;
+  const bool isRefused = std::exchange(limitInParse_, false);
   reservations_.erase(url);
   if (contains(url)) {
     return get(url);
   }
   if (!HasDocument(document)) {
-    rememberFailure(url);
+    if (isRefused) {
+      rememberRefusal(url);
+    } else {
+      rememberFailure(url);
+    }
     return std::nullopt;
   }
 
@@ -198,7 +204,7 @@ std::optional<SVGDocumentHandle> SubDocumentCache::finishParse(
   if (!candidateFits(footprint.entities, footprint.payloadBytes) ||
       !reservation.state_->admit(familyBound_, admission_, *document)) {
     securityStats_.rejected = true;
-    rememberFailure(url);
+    rememberRefusal(url);
     return std::nullopt;
   }
 
@@ -229,6 +235,17 @@ void SubDocumentCache::rememberFailure(const RcString& resolvedUrl) {
   rejected_.insert(resolvedUrl);
 }
 
+void SubDocumentCache::rememberRefusal(const RcString& resolvedUrl) {
+  rememberFailure(resolvedUrl);
+  if (rejected_.contains(resolvedUrl)) {
+    refusedByLimit_.insert(resolvedUrl);
+  }
+}
+
+bool SubDocumentCache::isRefusedByLimit(const RcString& resolvedUrl) const {
+  return rejectAll_ || refusedByLimit_.contains(resolvedUrl) || cache_.contains(resolvedUrl);
+}
+
 bool SubDocumentCache::isRejected(const RcString& resolvedUrl) const {
   return rejectAll_ || rejected_.contains(resolvedUrl);
 }
@@ -239,6 +256,7 @@ void SubDocumentCache::endReservationSharing() {
 
 void SubDocumentCache::clearFailures() {
   rejected_.clear();
+  refusedByLimit_.clear();
   rejectAll_ = false;
 }
 

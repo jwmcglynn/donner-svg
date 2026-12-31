@@ -149,6 +149,19 @@ public:
   /// Record a failed fetch or parse so the URL is not retried.
   void rememberFailure(const RcString& resolvedUrl);
 
+  /// The same for a URL that a limit refused.
+  void rememberRefusal(const RcString& resolvedUrl);
+
+  /// Tell the cache that a limit stopped the parse callback that runs now. If it returns no
+  /// document, the URL counts as refused by a limit.
+  void noteLimitInParse() { limitInParse_ = true; }
+
+  /// Whether a limit is the reason that the last request for a URL gave no document. A file that
+  /// does not exist or cannot be parsed is not refused. A cached document is only withheld by a
+  /// limit.
+  /// @param resolvedUrl URL whose last request failed.
+  bool isRefusedByLimit(const RcString& resolvedUrl) const;
+
   /// Return true when the URL has a negative cache entry.
   bool isRejected(const RcString& resolvedUrl) const;
 
@@ -208,6 +221,12 @@ private:
 
   /// URLs whose fetch or parse failed.
   std::unordered_set<RcString> rejected_;
+
+  /// Whether a limit stopped the parse that ends next, see \ref noteLimitInParse.
+  bool limitInParse_ = false;
+
+  /// The \ref rejected_ URLs that a limit refused.
+  std::unordered_set<RcString> refusedByLimit_;
 
   /// True after the bounded negative cache fills, rejecting every uncached URL.
   bool rejectAll_ = false;

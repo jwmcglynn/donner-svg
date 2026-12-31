@@ -2,8 +2,11 @@
 /// @file
 
 #include <cstdint>
+#include <vector>
 
+#include "donner/base/Vector2.h"
 #include "donner/css/Color.h"
+#include "donner/svg/core/ColorInterpolation.h"
 
 namespace donner::svg {
 
@@ -89,6 +92,28 @@ struct GradientStop {
   float offset = 0.0;  ///< Offset of the gradient stop, in the range [0, 1].
   css::Color color{css::RGBA(0, 0, 0, 0xFF)};  ///< Color of the gradient stop.
   float opacity = 1.0f;  ///< Opacity of the gradient stop, in the range [0, 1].
+};
+
+/**
+ * Value-owned user-space gradient paint server (linear or radial), used by callers that supply
+ * resolved gradient parameters directly without an ECS gradient element.
+ */
+struct InlineGradient {
+  /// Gradient geometry kind.
+  enum class Type : uint8_t {
+    Linear,  ///< Linear gradient between \ref start and \ref end.
+    Radial,  ///< Radial gradient centered at \ref start with \ref radius and optional \ref focal.
+  };
+
+  Type type = Type::Linear;           ///< Gradient geometry kind.
+  Vector2d start = Vector2d::Zero();  ///< Start point / circle center.
+  Vector2d end = Vector2d::Zero();    ///< Linear end point.
+  double radius = 0.0;                ///< Radial outer radius.
+  Vector2d focal = Vector2d::Zero();  ///< Radial focal center.
+  double focalRadius = 0.0;           ///< Radial focal radius.
+  GradientSpreadMethod spreadMethod = GradientSpreadMethod::Default;    ///< Edge spread mode.
+  ColorInterpolation colorInterpolation = ColorInterpolation::Default;  ///< Stop interpolation.
+  std::vector<GradientStop> stops;                                      ///< Sorted gradient stops.
 };
 
 }  // namespace donner::svg

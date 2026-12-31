@@ -19,10 +19,9 @@ class SVGDocument;
 
 /**
  * Renders SVG documents with Geode directly into a window surface the host owns, keeping every
- * frame on the GPU from rendering through presentation. Available with Geode enabled
- * (`donner.configure(renderer = "geode")`) on macOS, presenting to a `CAMetalLayer`
- * (\ref CreateForMetalLayer), and in WebAssembly builds with the browser backend
- * (`--@donner//donner/svg/renderer/geode:browser_backend=true`), presenting to a `<canvas>`
+ * frame on the GPU from rendering through presentation. Available with Geode, the default for
+ * modules that depend on Donner, on macOS, presenting to a `CAMetalLayer`
+ * (\ref CreateForMetalLayer), and in WebAssembly builds, presenting to a `<canvas>`
  * (\ref CreateForCanvas).
  *
  * This is the application-embedding entry point: it opens a GPU root, the Geode device and a
