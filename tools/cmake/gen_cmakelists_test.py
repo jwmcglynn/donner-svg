@@ -1223,7 +1223,7 @@ class QuickjsInEmittedCMakeTest(unittest.TestCase):
             "QJS_ENABLE_REF_COUNT_SATURATION",
         ):
             self.assertIn(expected, contents)
-        # Each patch needs the ones before it.
+        # The patches are applied in this order.
         self.assertRegex(contents, r"(?s)\n  PATCH_COMMAND [^)]*/third_party/patches/"
                          r"quickjs-check-time-in-built-ins\.patch\"[^)]*\n  COMMAND [^)]*"
                          r"/third_party/patches/quickjs-parse-operators-in-a-loop\.patch\"[^)]*\n"
