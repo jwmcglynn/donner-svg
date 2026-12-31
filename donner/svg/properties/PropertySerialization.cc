@@ -75,6 +75,8 @@ std::optional<TextRule> RuleOf(std::string_view name) {
           {"stroke-opacity", TextRule::Opacity},
           {"stroke-width", TextRule::LengthOrNumber},
           {"text-decoration-color", TextRule::Color},
+          {"text-emphasis-color", TextRule::Color},
+          {"text-underline-offset", TextRule::Length},
           {"width", TextRule::Size},
           {"x", TextRule::Length},
           {"y", TextRule::Length},
@@ -157,11 +159,23 @@ css::ComponentValue CanonicalDimension(const css::Token::Dimension& dimension) {
   return css::ComponentValue(css::Token(std::move(result), 0));
 }
 
+/// \p value with its number as written. A size without a unit gets the unit `px`.
+css::ComponentValue WithWrittenNumber(TextRule rule, const css::ComponentValue& value) {
+  const auto* number = value.tryGetToken<css::Token::Number>();
+  if (rule != TextRule::Size || number == nullptr) {
+    return value;
+  }
+  return css::ComponentValue(
+      css::Token(css::Token::Dimension(number->value, "px", Lengthd::Unit::Px, number->valueString,
+                                       number->type),
+                 0));
+}
+
 /// The canonical form of \p value, which has the number \p number.
 css::ComponentValue CanonicalNumeric(TextRule rule, const css::ComponentValue& value,
                                      double number) {
   if (IsTooLarge(number)) {
-    return value;
+    return WithWrittenNumber(rule, value);
   }
   if (const auto* dimension = value.tryGetToken<css::Token::Dimension>()) {
     return CanonicalDimension(*dimension);

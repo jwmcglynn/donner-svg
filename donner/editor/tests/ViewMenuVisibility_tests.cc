@@ -19,8 +19,8 @@ TEST(ViewMenuVisibility, MenuBarStateDefaultsMatchVisibilityContract) {
       << "Performance overlay must default to off";
   EXPECT_FALSE(state.geometryDebugOverlay)
       << "Geode geometry debug overlay must default to off (zero impact on normal rendering)";
-  EXPECT_EQ(state.compositedRenderingMode, CompositedRenderingMode::On)
-      << "Composited rendering must default to full compositing (pre-setting behavior)";
+  EXPECT_EQ(state.compositedRenderingMode, CompositedRenderingMode::Auto)
+      << "Composited rendering must default to direct-first Auto mode";
 }
 
 // The toggle actions are edge-triggered requests, so they must default to false

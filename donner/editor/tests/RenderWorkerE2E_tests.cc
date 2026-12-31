@@ -484,6 +484,7 @@ TEST(RenderWorkerTest, MaskedChildHeldDragResultsReportTheirCompositorCounters) 
   const Entity entity = target->entity();
 
   RenderWorker renderWorker;
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::All);
   std::uint64_t version = 0;
   struct Rendered {
     std::optional<RenderResult> result;
@@ -557,7 +558,7 @@ TEST(RenderWorkerTest, MaskedChildHeldDragResultsReportTheirCompositorCounters) 
   ASSERT_THAT(captured.result->bitmap.pixels, ::testing::Not(::testing::IsEmpty()));
   svg::Renderer referenceRenderer;
   RenderWorker referenceRenderWorker;
-  referenceRenderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  referenceRenderWorker.setCompositedRenderingMode(CompositedRenderingMode::Direct);
   RenderRequest referenceRequest(referenceRenderer, document);
   referenceRequest.version = 1;
   referenceRequest.documentGeneration = 1;
@@ -648,6 +649,7 @@ TEST(RenderWorkerTest, TwoRenderIterationReportsBothRenders) {
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::All);
   RenderRequest cold(renderer, document);
   cold.version = 1;
   cold.documentGeneration = 1;

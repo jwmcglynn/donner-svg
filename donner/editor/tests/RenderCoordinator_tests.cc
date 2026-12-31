@@ -1513,7 +1513,7 @@ TEST(RenderCoordinatorTest, TranslationReleaseRendersVisiblePixelsBeforeRefreshi
 
   svg::Renderer freshRenderer;
   RenderWorker freshWorker;
-  freshWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  freshWorker.setCompositedRenderingMode(CompositedRenderingMode::Direct);
   RenderRequest request(freshRenderer, app.document().document());
   request.captureCpuSnapshot = true;
   request.rasterViewport = visible;

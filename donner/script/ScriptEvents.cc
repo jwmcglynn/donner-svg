@@ -29,6 +29,9 @@ bool Replace(JSContext* context, JSValue& slot, JSValue value) {
 EventInterface InterfaceOf(const svg::DomEvent& event) {
   const std::string_view type(event.type());
   if (!event.pointer()) {
+    if (event.timeDetail().has_value()) {
+      return EventInterface::TimeEvent;
+    }
     return type.starts_with("focus") || type == "blur" ? EventInterface::FocusEvent
                                                        : EventInterface::Event;
   }
@@ -39,6 +42,14 @@ EventInterface InterfaceOf(const svg::DomEvent& event) {
   const bool isPointerEvent =
       type.starts_with("pointer") || type == "click" || type == "auxclick" || type == "contextmenu";
   return isPointerEvent ? EventInterface::PointerEvent : EventInterface::MouseEvent;
+}
+
+/// Initial `detail` property for an event dispatched by the application.
+JSValue InitialDetail(JSContext* context, const svg::DomEvent& event) {
+  if (event.timeDetail()) {
+    return JS_NewInt64(context, *event.timeDetail());
+  }
+  return JS_NewInt32(context, event.pointer() ? event.pointer()->detail : 0);
 }
 
 }  // namespace
@@ -94,7 +105,7 @@ JSValue ScriptEvents::enter(JSContext* context, DomObjects& objects, svg::DomEve
     created.bubbles = event.bubbles();
     created.cancelable = event.cancelable();
     created.pointer = event.pointer();
-    created.detail = JS_NewInt32(context, event.pointer() ? event.pointer()->detail : 0);
+    created.detail = InitialDetail(context, event);
   }
 
   ScriptEvent& state = *find(object);

@@ -12,6 +12,7 @@
 #include "donner/base/RcString.h"
 #include "donner/svg/SVGDocumentHandle.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
+#include "donner/svg/components/resources/LottieImage.h"
 #include "donner/svg/resources/ImageResource.h"
 
 namespace donner::svg {
@@ -174,6 +175,9 @@ struct LoadedImageComponent {
 
   std::optional<ImageResource> image;  //!< Loaded image resource.
 
+  /// Whether a limit is the reason that there is no \ref image. A missing or broken file is not.
+  bool refusedByLimit = false;
+
 private:
   static std::uint64_t NextRevision() {
     static std::atomic<std::uint64_t> nextRevision{1};
@@ -195,6 +199,43 @@ struct LoadedSVGImageComponent {
 };
 
 /**
+ * Loaded Lottie animation, created from an \ref ImageComponent when Lottie support is built in and
+ * the href references a `.json` or `.lottie` animation (or matching `data:` URI).
+ */
+struct LoadedLottieImageComponent {
+  LoadedLottieImageComponent();
+  /// Store a parsed Lottie animation with a fresh revision and optional family-budget reservation.
+  explicit LoadedLottieImageComponent(
+      std::shared_ptr<const LottieImageInstance> loadedAnimation,
+      std::shared_ptr<DecodedImageReservation> reservation = nullptr);
+  ~LoadedLottieImageComponent();
+
+  LoadedLottieImageComponent(const LoadedLottieImageComponent& other);
+  LoadedLottieImageComponent& operator=(const LoadedLottieImageComponent& other);
+  LoadedLottieImageComponent(LoadedLottieImageComponent&& other) noexcept;
+  LoadedLottieImageComponent& operator=(LoadedLottieImageComponent&& other) noexcept;
+
+  /// Monotonic identity for the current animation payload or displayed frame state.
+  std::uint64_t revision() const { return revision_; }
+
+  /// Bump revision after updating displayed playback state.
+  void markModified() { revision_ = NextRevision(); }
+
+  std::shared_ptr<const LottieImageInstance> animation;  //!< Immutable parsed Lottie animation.
+  double displayedFrame = 0.0;     //!< Last rendered Lottie composition frame coordinate.
+  double targetTimeSeconds = 0.0;  //!< Document timestamp in seconds for the next draw.
+
+private:
+  static std::uint64_t NextRevision() {
+    static std::atomic<std::uint64_t> nextRevision{1};
+    return nextRevision.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  std::uint64_t revision_ = 0;
+  std::shared_ptr<DecodedImageReservation> reservation_;
+};
+
+/**
  * Loaded external SVG sub-document referenced by a `<use>` element. When a `<use>` element's
  * href points to an external SVG file, the document is loaded via \ref SubDocumentCache and
  * stored here as an \ref SVGDocumentHandle for rendering as a nested sub-document.
@@ -206,5 +247,9 @@ struct ExternalUseComponent {
   /// "file.svg#elementId"). Empty if the whole document is referenced.
   RcString fragment;
 };
+
+/// Marks a `<use>` of an external SVG file that a limit refused, instead of an
+/// \ref ExternalUseComponent.
+struct RefusedExternalUseComponent {};
 
 }  // namespace donner::svg::components

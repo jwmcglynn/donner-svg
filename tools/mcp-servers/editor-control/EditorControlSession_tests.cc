@@ -2321,6 +2321,8 @@ TEST(EditorControlSessionTest, SplashOThenRDragKeepsStableSplitLayerPaintOrder) 
   DONNER_REQUIRE_RUNFILE(splashFile);
 
   EditorControlSession session;
+  EditorControlSessionTestAccess::renderWorker(session).setCompositedRenderingMode(
+      CompositedRenderingMode::All);
   ASSERT_TRUE(session
                   .handleToolCall("load_svg", json{{"svg_source", splashFile.contents},
                                                    {"canvas_width", 892},

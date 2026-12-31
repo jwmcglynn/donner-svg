@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -15,17 +16,22 @@
 #include <vector>
 
 #include "donner/base/StringUtils.h"
+#include "donner/base/Transform.h"
+#include "donner/base/Vector2.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/script/ClassBuilder.h"
 #include "donner/script/DomAnimatedValues.h"
 #include "donner/script/DomCall.h"
 #include "donner/script/DomElementClasses.h"
 #include "donner/script/DomEvents.h"
+#include "donner/script/DomGeometry.h"
 #include "donner/script/DomLinks.h"
 #include "donner/script/DomStyle.h"
 #include "donner/script/DomTokenList.h"
 #include "donner/script/DomUrl.h"
 #include "donner/script/ScriptTimers.h"
+#include "donner/svg/DonnerController.h"
+#include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGSVGElement.h"
 
 namespace donner::script {
@@ -719,10 +725,87 @@ JSValue Remove(DomCall& call) {
   return JS_UNDEFINED;
 }
 
+JSValue Focus(DomCall& call) {
+  const std::optional<SVGElement> element = call.thisElement();
+  if (!element) {
+    return JS_EXCEPTION;
+  }
+  element->focus();
+  return JS_UNDEFINED;
+}
+
+JSValue Blur(DomCall& call) {
+  const std::optional<SVGElement> element = call.thisElement();
+  if (!element) {
+    return JS_EXCEPTION;
+  }
+  element->blur();
+  return JS_UNDEFINED;
+}
+
 JSValue DocumentElement(DomCall& call) {
   return call.isThisDocument()
              ? call.result(std::make_optional<SVGElement>(call.document().svgElement()))
              : JS_EXCEPTION;
+}
+
+JSValue ActiveElement(DomCall& call) {
+  return call.isThisDocument() ? call.result(std::make_optional(call.document().activeElement()))
+                               : JS_EXCEPTION;
+}
+
+bool ReadFiniteNumber(JSContext* context, JSValueConst value, double& out) {
+  if (JS_ToFloat64(context, &out, value) < 0) {
+    return false;
+  }
+  if (!std::isfinite(out)) {
+    JS_ThrowTypeError(context, "Value must be a finite number");
+    return false;
+  }
+  return true;
+}
+
+bool IsInsideViewport(double x, double y, const Vector2i& viewport) {
+  return viewport.x > 0 && viewport.y > 0 && x >= 0.0 && y >= 0.0 &&
+         x <= static_cast<double>(viewport.x) && y <= static_cast<double>(viewport.y);
+}
+
+bool IsInvertibleTransform(const Transform2d& transform) {
+  return std::isnormal(transform.determinant()) &&
+         std::ranges::all_of(transform.data, [](double value) { return std::isfinite(value); });
+}
+
+std::optional<SVGElement> HitElementAtViewportPoint(svg::SVGDocument& document, double x,
+                                                    double y) {
+  // INVARIANT: Keep one write guard across sizing, transform, and hit-test; release before wrap.
+  const svg::DocumentWriteAccess access = document.writeAccess();
+  if (!IsInsideViewport(x, y, document.canvasSize())) {
+    return std::nullopt;
+  }
+  const Transform2d canvasFromDocument = document.canvasFromDocumentTransform();
+  if (IsInvertibleTransform(canvasFromDocument)) {
+    const Vector2d documentPoint = canvasFromDocument.inverse().transformPosition(Vector2d(x, y));
+    if (std::isfinite(documentPoint.x) && std::isfinite(documentPoint.y)) {
+      if (const std::optional<svg::SVGGraphicsElement> hit =
+              svg::DonnerController(document).findIntersecting(documentPoint)) {
+        return *hit;
+      }
+    }
+  }
+  return document.svgElement();
+}
+
+JSValue ElementFromPoint(DomCall& call) {
+  double x = 0.0;
+  double y = 0.0;
+  if (!call.isThisDocument() || !ReadFiniteNumber(call.context(), call.argument(0), x) ||
+      !ReadFiniteNumber(call.context(), call.argument(1), y)) {
+    return JS_EXCEPTION;
+  }
+  if (!call.objects().engine().checkLimits()) {
+    return DomCall::limitReached();
+  }
+  return call.result(HitElementAtViewportPoint(call.document(), x, y));
 }
 
 JSValue GetElementById(DomCall& call) {
@@ -809,12 +892,19 @@ constexpr std::array kSvgElementMembers = {
     Property<&GetFromElement<&ViewportOf>>("viewportElement"),
     Property<&GetAnimatedString<StringAttribute::Class>>("className"),
     WritableProperty<&GetTabIndex, &SetTabIndex>("tabIndex"),
+    Method<&Blur, 0>("blur"),
+    Method<&Focus, 0>("focus"),
 };
 
 constexpr std::array kDocumentMembers = {
-    Property<&DocumentElement>("documentElement"),  Property<&DocumentElement>("rootElement"),
-    Property<&DocumentNodeName>("nodeName"),        Property<&NodeType<9>>("nodeType"),
-    Method<&CreateElementNS, 2>("createElementNS"), Method<&GetElementById, 1>("getElementById"),
+    Property<&DocumentElement>("documentElement"),
+    Property<&DocumentElement>("rootElement"),
+    Property<&DocumentNodeName>("nodeName"),
+    Property<&NodeType<9>>("nodeType"),
+    Method<&CreateElementNS, 2>("createElementNS"),
+    Method<&ElementFromPoint, 2>("elementFromPoint"),
+    Method<&GetElementById, 1>("getElementById"),
+    Property<&ActiveElement>("activeElement"),
 };
 
 }  // namespace
@@ -842,6 +932,7 @@ bool AddDomFunctions(JSContext* context) {
   builder.addGlobal("document", JS_DupValue(context, documentObject));
   AddStyleFunctions(builder, element);
   AddEventFunctions(builder, eventTarget);
+  AddGeometryFunctions(builder);
   const JSValue global = JS_GetGlobalObject(context);
   objects.setFunctionConstructor(JS_GetPropertyStr(context, global, "Function"));
   JS_FreeValue(context, global);

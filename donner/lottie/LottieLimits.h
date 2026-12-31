@@ -30,6 +30,11 @@ struct LottieLimits {
   std::size_t maxGroupNestingDepth = 32u;                  //!< Max nested shape groups.
   std::size_t maxPrecompDepth = 16u;                       //!< Max nested precomp depth.
   std::size_t maxDrawCallsPerFrame = 8192u;                //!< Max draw calls emitted per frame.
+  std::size_t maxRepeaterCopies = 128u;                    //!< Max copies per repeater modifier.
+  std::size_t maxGradientStops = 256u;                     //!< Max color stops per gradient.
+  std::size_t maxMasksPerLayer = 32u;                      //!< Max vector masks on one layer.
+  std::size_t maxImagePixels = 4096u * 4096u;              //!< Max pixels per embedded image.
+  std::size_t maxTotalImageBytes = 64u * 1024u * 1024u;    //!< Max decoded image RGBA bytes.
 };
 
 }  // namespace donner::lottie

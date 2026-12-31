@@ -1,5 +1,7 @@
 #include <iostream>
 #include <sstream>
+#include <utility>
+#include <vector>
 
 #include "donner/base/FileUtils.h"
 #include "donner/base/ParseWarningSink.h"
@@ -9,20 +11,33 @@
 
 namespace donner::svg {
 
-void DumpTree(SVGElement element, int depth) {
-  for (int i = 0; i < depth; ++i) {
-    std::cout << "  ";
-  }
+void DumpTree(SVGElement root, int initialDepth) {
+  struct Frame {
+    SVGElement element;
+    int depth = 0;
+  };
+  std::vector<Frame> stack;
+  stack.push_back(Frame{root, initialDepth});
 
-  std::cout << element.type() << ", id: '" << EscapeTerminalText(element.id()) << "'";
-  if (element.type() == ElementType::SVG) {
-    if (auto viewBox = element.cast<SVGSVGElement>().viewBox()) {
-      std::cout << ", viewBox: " << *viewBox;
+  while (!stack.empty()) {
+    const Frame frame = std::move(stack.back());
+    stack.pop_back();
+    for (int i = 0; i < frame.depth; ++i) {
+      std::cout << "  ";
     }
-  }
-  std::cout << "\n";
-  for (auto elm = element.firstChild(); elm; elm = elm->nextSibling()) {
-    DumpTree(elm.value(), depth + 1);
+
+    std::cout << frame.element.type() << ", id: '" << EscapeTerminalText(frame.element.id()) << "'";
+    if (frame.element.type() == ElementType::SVG) {
+      if (auto viewBox = frame.element.cast<SVGSVGElement>().viewBox()) {
+        std::cout << ", viewBox: " << *viewBox;
+      }
+    }
+    std::cout << "\n";
+
+    // INVARIANT: Push right-to-left so popping preserves pre-order document traversal.
+    for (auto elm = frame.element.lastChild(); elm; elm = elm->previousSibling()) {
+      stack.push_back(Frame{elm.value(), frame.depth + 1});
+    }
   }
 }
 

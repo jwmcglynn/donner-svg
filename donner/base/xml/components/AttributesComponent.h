@@ -4,8 +4,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
-#include <set>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcStringOrRef.h"
@@ -18,6 +22,10 @@ namespace donner::components {
  * Stores XML attribute values.
  */
 struct AttributesComponent {
+  /// Maximum number of attributes held in the sorted contiguous vector before promoting to a map
+  /// to keep worst-case mutation cost O(log N) on elements with many declarations.
+  static constexpr std::size_t kFlatStorageLimit = 64;
+
   /// Constructor.
   AttributesComponent() = default;
 
@@ -54,7 +62,7 @@ struct AttributesComponent {
    * @return true if the attribute exists, false otherwise.
    */
   bool hasAttribute(const xml::XMLQualifiedNameRef& name) const {
-    return attributes_.count(name) > 0;
+    return findData(name) != nullptr;
   }
 
   /**
@@ -64,8 +72,8 @@ struct AttributesComponent {
    * @return The value of the attribute, or std::nullopt if the attribute does not exist.
    */
   std::optional<RcString> getAttribute(const xml::XMLQualifiedNameRef& name) const {
-    const auto it = attributes_.find(name);
-    return (it != attributes_.end()) ? std::make_optional(it->second.value) : std::nullopt;
+    const AttributeData* data = findData(name);
+    return data != nullptr ? std::make_optional(data->value) : std::nullopt;
   }
 
   /**
@@ -76,12 +84,12 @@ struct AttributesComponent {
    */
   std::optional<AttributeSourceAnchors> getAttributeSourceAnchors(
       const xml::XMLQualifiedNameRef& name) const {
-    const auto it = attributes_.find(name);
-    if (it == attributes_.end() || !it->second.sourceAnchors.has_value()) {
+    const AttributeData* data = findData(name);
+    if (data == nullptr || !data->sourceAnchors.has_value()) {
       return std::nullopt;
     }
 
-    return it->second.sourceAnchors;
+    return data->sourceAnchors;
   }
 
   /**
@@ -96,8 +104,8 @@ struct AttributesComponent {
    */
   std::optional<AttributeSourceAnchors>* attributeSourceAnchorsSlot(
       const xml::XMLQualifiedNameRef& name) {
-    const auto it = attributes_.find(name);
-    return it != attributes_.end() ? &it->second.sourceAnchors : nullptr;
+    AttributeData* data = findData(name);
+    return data != nullptr ? &data->sourceAnchors : nullptr;
   }
 
   /**
@@ -106,9 +114,8 @@ struct AttributesComponent {
    * @param name Name of the attribute to clear.
    */
   void clearAttributeSourceAnchors(const xml::XMLQualifiedNameRef& name) {
-    const auto it = attributes_.find(name);
-    if (it != attributes_.end()) {
-      it->second.sourceAnchors = std::nullopt;
+    if (AttributeData* data = findData(name); data != nullptr) {
+      data->sourceAnchors = std::nullopt;
     }
   }
 
@@ -119,9 +126,8 @@ struct AttributesComponent {
    */
   SmallVector<xml::XMLQualifiedNameRef, 10> attributes() const {
     SmallVector<xml::XMLQualifiedNameRef, 10> result;
-    for (const auto& [name, _] : attributes_) {
-      result.push_back(name);
-    }
+    forEachAttributeName(
+        [&result](const xml::XMLQualifiedNameRef& name) { result.push_back(name); });
     return result;
   }
 
@@ -132,13 +138,25 @@ struct AttributesComponent {
    */
   template <typename Visitor>
   void forEachAttributeName(Visitor&& visit) const {
-    for (const auto& [name, _] : attributes_) {
-      visit(name);
+    if (const auto* flat = std::get_if<FlatStorage>(&storage_)) {
+      for (const Entry& entry : *flat) {
+        visit(xml::XMLQualifiedNameRef(entry.name));
+      }
+      return;
+    }
+    const auto& map = *std::get<std::unique_ptr<MapStorage>>(storage_);
+    for (const auto& [name, _] : map) {
+      visit(xml::XMLQualifiedNameRef(name));
     }
   }
 
   /// Number of attributes retained by this component, without allocating a name list.
-  std::size_t attributeCount() const { return attributes_.size(); }
+  std::size_t attributeCount() const {
+    if (const auto* flat = std::get_if<FlatStorage>(&storage_)) {
+      return flat->size();
+    }
+    return std::get<std::unique_ptr<MapStorage>>(storage_)->size();
+  }
 
   /**
    * Find attributes matching the given name matcher.
@@ -182,42 +200,67 @@ struct AttributesComponent {
 
 private:
   /**
-   * Returns true if the given name is a namespace override.
+   * Returns true if the given name is a namespace override without allocating or bumping refcounts.
    *
-   * @param name Name to check.
+   * @param namespacePrefix Prefix part of the qualified name.
+   * @param localName Local name part of the qualified name.
    * @return true if the name is a namespace override, false otherwise.
    */
-  bool isNamespaceOverride(const xml::XMLQualifiedNameRef& name) const {
-    return xml::DeclaredNamespacePrefix(name).has_value();
+  bool isNamespaceOverride(std::string_view namespacePrefix, std::string_view localName) const {
+    return namespacePrefix == "xmlns" ||
+           (namespacePrefix.empty() && (localName == "xmlns" || localName.starts_with("xmlns:")));
   }
 
-  /// Storage for attribute name and value.
-  struct Storage {
-    xml::XMLQualifiedName name;                           ///< Name of the attribute.
+  struct TransparentNameLess {
+    using is_transparent = void;
+
+    template <typename Lhs, typename Rhs>
+    bool operator()(const Lhs& lhs, const Rhs& rhs) const {
+      return lhs < rhs;
+    }
+  };
+
+  /// Value and source metadata stored for one attribute.
+  struct AttributeData {
     RcString value;                                       ///< Value of the attribute.
     std::optional<AttributeSourceAnchors> sourceAnchors;  ///< Source metadata, if parsed.
 
     /// Constructor.
-    Storage(const xml::XMLQualifiedName& name, const RcString& value) : name(name), value(value) {}
+    explicit AttributeData(const RcString& value) : value(value) {}
 
     /// Move operators.
-    Storage(Storage&&) = default;
-    Storage& operator=(Storage&&) = default;
+    AttributeData(AttributeData&&) = default;
+    AttributeData& operator=(AttributeData&&) = default;
 
     /// No copy.
-    Storage(const Storage&) = delete;
-    Storage& operator=(const Storage&) = delete;
+    AttributeData(const AttributeData&) = delete;
+    AttributeData& operator=(const AttributeData&) = delete;
 
     /// Destructor.
-    ~Storage() = default;
+    ~AttributeData() = default;
   };
 
-  /// Map of attribute name to value, note that the key values are references to the value in \ref
-  /// attrNameStorage_.
-  std::map<xml::XMLQualifiedNameRef, Storage> attributes_;
-  std::set<xml::XMLQualifiedName> attrNameStorage_;  ///< Storage for XMLQualifiedName.
-  int numNamespaceOverrides_ = 0;                    ///< Number of namespace overrides.
-  std::uint64_t version_ = 0;                        ///< See \ref version.
+  /// Single owned entry in the sorted contiguous storage.
+  struct Entry {
+    xml::XMLQualifiedName name;  ///< Name of the attribute.
+    AttributeData data;          ///< Value and source metadata.
+
+    /// Constructor.
+    Entry(xml::XMLQualifiedName name, const RcString& value) : name(std::move(name)), data(value) {}
+  };
+
+  using FlatStorage = std::vector<Entry>;
+  using MapStorage = std::map<xml::XMLQualifiedName, AttributeData, TransparentNameLess>;
+
+  AttributeData* findData(const xml::XMLQualifiedNameRef& name);
+  const AttributeData* findData(const xml::XMLQualifiedNameRef& name) const;
+  void promoteToMap();
+  void notifyNamespaceOverrideAdded(Registry& registry, const xml::XMLQualifiedName& name,
+                                    const RcString& value);
+
+  std::variant<FlatStorage, std::unique_ptr<MapStorage>> storage_;  ///< Sorted attribute storage.
+  int numNamespaceOverrides_ = 0;  ///< Number of namespace overrides.
+  std::uint64_t version_ = 0;      ///< See \ref version.
 };
 
 }  // namespace donner::components

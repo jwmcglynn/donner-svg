@@ -92,6 +92,14 @@ public:
   /// Add a global variable that scripts cannot replace. Takes ownership of \p value.
   void addGlobal(const char* name, JSValue value);
 
+  /// Add a global constructor alias pointing to the exact same object as \p sourceName, with
+  /// `{writable: true, enumerable: false, configurable: true}` descriptors matching \ref addClass.
+  void addGlobalAlias(const char* sourceName, const char* aliasName);
+
+  /// Add a static method on the global constructor named \p className.
+  void addStaticMethod(const char* className, const char* methodName, JSCFunction* function,
+                       int length);
+
 private:
   JSValue addClassWithConstructor(const char* name, JSValueConst parent, JSValue constructor);
   void check(int result) { succeeded_ = succeeded_ && result >= 0; }

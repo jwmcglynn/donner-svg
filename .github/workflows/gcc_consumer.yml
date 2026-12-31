@@ -19,6 +19,7 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - ".github/workflows/gcc_consumer.yml"
+      - ".github/actions/cache-bazel-actions/**"
       - "tools/ci/gcc_consumer.sh"
       - "MODULE.bazel"
       - "MODULE.bazel.lock"
@@ -74,8 +75,16 @@ jobs:
       - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
           bazelisk-cache: true
-          disk-cache: gcc-consumer-ubuntu-24.04-8.x
           repository-cache: true
           cache-save: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      - name: Restore Bazel action cache
+        uses: ./.github/actions/cache-bazel-actions
+        with:
+          namespace: gcc-consumer
       - name: Build and test examples/bazel_consumer with GCC
         run: tools/ci/gcc_consumer.sh
+      - name: Save Bazel action cache
+        uses: ./.github/actions/cache-bazel-actions
+        with:
+          namespace: gcc-consumer
+          mode: save

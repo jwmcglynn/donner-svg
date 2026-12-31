@@ -810,6 +810,95 @@ TEST(OpenTypeSvgGlyphRendererTest, GlyphWithoutASurfaceCountsAsARefusal) {
   }
 }
 
+/// Refusals by the selector's distinct-glyph and work-byte limits count as lost content of an open
+/// mask, while glyphs without an SVG document and untrusted fonts do not.
+TEST(OpenTypeSvgGlyphRendererTest, GlyphRefusedBySelectorLimitCountsAsARefusal) {
+  static std::size_t gStubWorkBytes = 0;
+  struct ScopedStubResolver {
+    explicit ScopedStubResolver(std::size_t workBytes)
+        : previous_(SetDefaultOpenTypeSvgGlyphResolver(
+              [](Registry&, const FontManager&, const OpenTypeSvgGlyphMetrics& metrics) {
+                return OpenTypeSvgGlyphResolution{
+                    .eligible = true,
+                    .unitsPerEm = metrics.unitsPerEm,
+                    .workBytes = gStubWorkBytes,
+                };
+              })) {
+      gStubWorkBytes = workBytes;
+    }
+    ~ScopedStubResolver() { SetDefaultOpenTypeSvgGlyphResolver(previous_); }
+    ScopedStubResolver(const ScopedStubResolver&) = delete;
+    ScopedStubResolver& operator=(const ScopedStubResolver&) = delete;
+    ScopedStubResolver(ScopedStubResolver&&) = delete;
+    ScopedStubResolver& operator=(ScopedStubResolver&&) = delete;
+    OpenTypeSvgGlyphResolverFn previous_ = nullptr;
+  };
+
+  constexpr std::string_view kStubSvg = R"svg(<svg xmlns="http://www.w3.org/2000/svg"/>)svg";
+  const auto checkLimit = [&](std::string_view label, int fillCount, std::size_t workBytes) {
+    SCOPED_TRACE(label);
+    const ScopedStubResolver stubResolver(workBytes);
+    SVGDocument document = MakeHostDocument();
+    Registry& registry = document.registry();
+    FontManager& fontManager = HostFontManager(registry);
+    const auto table =
+        tests::SvgGlyphTableWithRecords(1, static_cast<std::uint16_t>(fillCount + 1), kStubSvg);
+    const std::vector<std::uint8_t> fontBytes =
+        tests::WithSfntTable(LoadSvgGlyphRendererFont(), "SVG ", table);
+    const FontHandle font = fontManager.loadFontData(fontBytes, FontDataTrust::Trusted);
+    const FontHandle untrusted = fontManager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+    ASSERT_THAT(font, testing::Ne(FontHandle()));
+    ASSERT_THAT(untrusted, testing::Ne(FontHandle()));
+
+    auto selector = std::make_shared<OpenTypeSvgGlyphSelector>();
+    for (int glyph = 1; glyph <= fillCount; ++glyph) {
+      ASSERT_THAT(selector->select(registry, fontManager, font, glyph), testing::NotNull())
+          << "glyph " << glyph;
+    }
+
+    std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+    ASSERT_THAT(renderer, testing::NotNull());
+    renderer->beginFrame(RenderViewport{.size = Vector2d(96, 96), .devicePixelRatio = 1.0});
+    RendererTextMaterializationBudget budget;
+    OpenTypeSvgGlyphTextCache cache(selector);
+    const OpenTypeSvgGlyphContextPaint context = SolidGlyphContext(css::RGBA(0, 0, 0, 255));
+    const int refusedGlyph = fillCount + 1;
+    const int absentGlyph = fillCount + 2;
+
+    for (int occurrence = 0; occurrence < 2; ++occurrence) {
+      const std::uint64_t before = renderer->cssMaskWorkBudget()->refusals;
+      EXPECT_THAT(cache.prepare(*renderer, registry, fontManager, font, refusedGlyph, 64.0,
+                                Transform2d(), context, budget, {}),
+                  testing::IsNull());
+      EXPECT_THAT(renderer->cssMaskWorkBudget()->refusals, testing::Eq(before + 1));
+
+      EXPECT_THAT(cache.prepare(*renderer, registry, fontManager, font, absentGlyph, 64.0,
+                                Transform2d(), context, budget, {}),
+                  testing::IsNull());
+      EXPECT_THAT(renderer->cssMaskWorkBudget()->refusals, testing::Eq(before + 1));
+
+      EXPECT_THAT(cache.prepare(*renderer, registry, fontManager, untrusted, refusedGlyph, 64.0,
+                                Transform2d(), context, budget, {}),
+                  testing::IsNull());
+      EXPECT_THAT(renderer->cssMaskWorkBudget()->refusals, testing::Eq(before + 1));
+    }
+
+    const std::uint64_t beforeCancelled = renderer->cssMaskWorkBudget()->refusals;
+    EXPECT_THAT(cache.prepare(*renderer, registry, fontManager, font, refusedGlyph, 64.0,
+                              Transform2d(), context, budget, [] { return true; }),
+                testing::IsNull());
+    EXPECT_THAT(renderer->cssMaskWorkBudget()->refusals, testing::Eq(beforeCancelled));
+    renderer->endFrame();
+  };
+
+  checkLimit("distinct glyph limit",
+             static_cast<int>(OpenTypeSvgGlyphSelector::kMaximumDistinctGlyphs), 1);
+  checkLimit("work byte limit",
+             static_cast<int>(OpenTypeSvgGlyphSelector::kMaximumWorkBytes /
+                              kMaximumOpenTypeSvgGlyphDocumentBytes),
+             kMaximumOpenTypeSvgGlyphDocumentBytes);
+}
+
 /// Render a 300 by 300 scene in the suite's 200-unit view box with the unmodified emoji face.
 RendererBitmap RenderSuiteScaleScene(std::string_view body) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
@@ -1000,6 +1089,24 @@ TEST(OpenTypeSvgGlyphRendererTest, ForbiddenOrUnboundableContentMakesTheGlyphIne
         testing::Eq(std::nullopt));
     renderer->endFrame();
   }
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, PaintInADataUrlUsesItsFallback) {
+  // The limits of a glyph document cover its own bytes, so it must not parse another document.
+  constexpr std::string_view kGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect y="-2048" width="1024" height="2048" fill="url(data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3ClinearGradient%20id=%22g%22%3E%3Cstop%20stop-color=%22red%22/%3E%3C/linearGradient%3E%3C/svg%3E#g) lime"/>
+      <rect x="1024" y="-2048" width="1024" height="2048" fill="url(data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3ClinearGradient%20id=%22g%22%3E%3Cstop%20stop-color=%22red%22/%3E%3C/linearGradient%3E%3C/svg%3E#g)"/>
+    </svg>)svg";
+  const RendererBitmap bitmap =
+      RenderGlyphDocument(kGlyph, SolidGlyphContext(css::RGBA(0, 0, 255, 255)));
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(bitmap, Vector2i(30, 40), Vector2i(4, 4)),
+      SolidPatch({0, 255, 0, 255}), "svg_glyph_data_url_fallback",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(bitmap, Vector2i(62, 40), Vector2i(4, 4)), SolidPatch({0, 0, 0, 0}),
+      "svg_glyph_data_url_without_fallback", editor::tests::PixelmatchIdentityParams());
 }
 
 /// A glyph document of exactly \p elements elements: the root, one square and empty groups. The

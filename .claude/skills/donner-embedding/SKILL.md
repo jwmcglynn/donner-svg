@@ -59,8 +59,8 @@ DOM traversal and mutation (`donner/svg/SVGDocument.h`, `donner/svg/SVGElement.h
 - Canvas sizing: `document.setCanvasSize(800, 600)` (like resizing a browser window) or
   `document.useAutomaticCanvasSize()`.
 
-Rendering (`donner/svg/renderer/Renderer.h` — resolves to the build-selected backend,
-tiny-skia by default):
+Rendering (`donner/svg/renderer/Renderer.h`, resolves to the build-selected backend: Geode by
+default in modules that depend on Donner, tiny-skia in this repository):
 
 ```cpp
 donner::svg::Renderer renderer;
@@ -149,16 +149,21 @@ Consumers tune features with the module extension (`config/extensions.bzl`):
 ```py
 donner = use_extension("@donner//config:extensions.bzl", "donner")
 donner.configure(
-    renderer = "tiny_skia",   # "tiny_skia" (default) or "geode"; "skia" is a legacy alias
+    renderer = "tiny_skia",   # "geode" (default) or "tiny_skia"; "skia" is a legacy alias
     filters = True,
+    scripting = False,        # QuickJS-NG; on by default
     text = True,              # stb_truetype tier: TTF/OTF, kern-table kerning
-    text_full = False,        # FreeType + HarfBuzz + WOFF2 tier
+    text_full = False,        # FreeType + HarfBuzz + WOFF2 tier; on by default
 )
 use_repo(donner, "donner_config")
 ```
 
-`donner.tiny()` replaces `donner.configure()` for a smaller library: same options, but filters are
-off unless you set them (`docs/building.md`, "Donner Tiny").
+Without the extension a consumer gets the full library: Geode, full text, filters and scripts. Geode
+draws nothing on a machine without a GPU or a software driver. Parsing runs the scripts of the file,
+with an engine in the same process: for files that are not trusted, use `scripting = False`, or set
+`SVGParser::Options::runScripts` to false for the document. `donner.tiny()` replaces
+`donner.configure()` for a smaller library: tiny-skia, simple text, no filters, no scripts, unless you
+set them (`docs/building.md`, "Donner Tiny").
 
 All options default sensibly; omitting `donner.configure()` entirely is fine. Donner's libraries
 use HarfBuzz, woff2 and brotli only when `text_full` is enabled. Development-only repos
@@ -168,11 +173,8 @@ when donner is the root module, regardless of feature flags); targets needing th
 skipped via `target_compatible_with` guards (see `third_party/bazel/non_bcr_deps.bzl`).
 
 License attribution: Donner bundles permissively-licensed third parties whose notices you must
-redistribute. Build the aggregate NOTICE target matching your configuration —
-`@donner//third_party/licenses:notice_default` (default tiny-skia config), `notice_text_full`
-(tiny-skia + `text_full = True`), `notice_skia_text_full` (stale "skia" backend),
-`notice_editor` (editor binary; auto-derived) — and embed the produced `notice_<variant>.txt`.
-Re-list with `grep 'name = "notice' third_party/licenses/BUILD.bazel`. Full recipe
+redistribute. Build `@donner//third_party/licenses:notice`, which follows the configuration of the
+build, and embed the produced `notice.txt`. Full recipe
 (filegroup + `//tools:embed_resources`) is in `docs/getting_started.md` § Third-Party License
 Attribution.
 

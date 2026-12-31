@@ -12,6 +12,14 @@ local_path_override(
     path = "../..",
 )
 
+donner = use_extension("@donner//config:extensions.bzl", "donner")
+donner.configure(
+    renderer = "tiny_skia",
+    scripting = False,
+    text_full = False,
+)
+use_repo(donner, "donner_config")
+
 # Register the Apple toolchain before rules_cc selects its generic host toolchain.
 bazel_dep(name = "apple_support", version = "2.13.0")
 bazel_dep(name = "rules_cc", version = "0.2.29")

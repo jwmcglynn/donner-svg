@@ -159,6 +159,103 @@ donner_cc_test(
     ],
 )
 
+donner_cc_library(
+    name = "memory_profile_types",
+    testonly = True,
+    srcs = ["MemoryProfileTypes.cc"],
+    hdrs = ["MemoryProfileTypes.h"],
+    deps = [
+        "//donner/svg/renderer/benchmarks:proc_status_parser",
+    ],
+)
+
+# Isolated global operator new/delete profiler with histograms and per-stage attribution.
+# Excluded from sanitizer lanes via //tools/ci:sanitizer_allocator_exclusions.
+donner_cc_library(
+    name = "memory_profile_tracker",
+    testonly = True,
+    srcs = ["MemoryProfileTracker.cc"],
+    hdrs = ["MemoryProfileTracker.h"],
+    visibility = ["//donner/benchmarks:__pkg__"],
+    deps = [
+        ":memory_profile_types",
+    ],
+    alwayslink = 1,
+)
+
+donner_cc_test(
+    name = "memory_profile_tests",
+    srcs = ["MemoryProfile_tests.cc"],
+    data = ["//:donner_splash.svg"],
+    linkstatic = True,
+    deps = [
+        ":memory_profile_tracker",
+        ":memory_profile_types",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/css",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer:renderer_tiny_skia",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_binary(
+    name = "memory_profile_bench",
+    testonly = True,
+    srcs = ["MemoryProfileBench.cc"],
+    data = ["//:donner_splash.svg"],
+    linkstatic = True,
+    deps = [
+        ":memory_profile_tracker",
+        ":memory_profile_types",
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/css",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer:renderer_tiny_skia",
+    ],
+)
+
+donner_cc_library(
+    name = "stack_usage_harness",
+    testonly = True,
+    srcs = ["StackUsageHarness.cc"],
+    hdrs = ["StackUsageHarness.h"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:macos": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//donner/base/tasks:worker_stack",
+    ],
+)
+
+donner_cc_test(
+    name = "stack_recursion_tests",
+    srcs = ["StackRecursion_tests.cc"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:macos": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":stack_usage_harness",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/css",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer:renderer_tiny_skia",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_binary(
     name = "structured_editing_perf_bench",
     srcs = ["StructuredEditingPerfBench.cpp"],

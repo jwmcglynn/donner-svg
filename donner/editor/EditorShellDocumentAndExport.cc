@@ -189,8 +189,12 @@ void EditorShell::openChosenFile(const PendingFileOpen& file) {
   std::string error;
   if (file.browserSource.has_value()) {
     cancelPendingSampleLoad();
-    const bool accepted = tryLoadSource(*file.browserSource, file.name, &error);
-    browserDialogs_.acceptOpen(accepted);
+    const std::span<const uint8_t> rawBytes(
+        reinterpret_cast<const uint8_t*>(file.browserSource->data()), file.browserSource->size());
+    bool adoptedSaveTarget = false;
+    const bool accepted = loadImportedBytes(rawBytes, file.name, std::make_optional(file.name),
+                                            &adoptedSaveTarget, &error);
+    browserDialogs_.acceptOpen(accepted && adoptedSaveTarget);
     if (!accepted) {
       BrowserFileDialog::reportError(error);
     }
@@ -295,6 +299,30 @@ bool EditorShell::renderDiscardChangesPrompt() {
   return true;
 }
 
+bool EditorShell::loadImportedBytes(std::span<const uint8_t> bytes, std::string_view name,
+                                    std::optional<std::string> pathForSave, bool* adoptedSaveTarget,
+                                    std::string* error) {
+  auto imported = DefaultEditorImportDispatch().importBytes(bytes, name);
+  if (!imported.has_value()) {
+    *error = imported.error().message;
+    return false;
+  }
+  const bool adopt = imported->adoptsSaveTarget && pathForSave.has_value();
+  if (!tryLoadSource(imported->svg, adopt ? std::move(pathForSave) : std::nullopt, error)) {
+    return false;
+  }
+  if (!imported->adoptsSaveTarget) {
+    activeSampleId_.clear();
+  }
+  if (!imported->warnings.empty()) {
+    app_.setFileWarning(FormatImportWarningsSummary(imported->warnings));
+  }
+  if (adoptedSaveTarget != nullptr) {
+    *adoptedSaveTarget = adopt;
+  }
+  return true;
+}
+
 bool EditorShell::tryOpenPath(std::string_view path, std::string* error) {
   if (!options_.allowFileSystemActions) {
     *error = "File operations are disabled for this session.";
@@ -308,23 +336,7 @@ bool EditorShell::tryOpenPath(std::string_view path, std::string* error) {
     *error = tooLarge ? "File exceeds the 64 MiB limit." : "Could not open file.";
     return false;
   }
-  auto imported = DefaultEditorImportDispatch().importBytes(*contents, path);
-  if (!imported.has_value()) {
-    *error = imported.error().message;
-    return false;
-  }
-  std::optional<std::string> saveTarget =
-      imported->adoptsSaveTarget ? std::make_optional(std::string(path)) : std::nullopt;
-  if (!tryLoadSource(imported->svg, std::move(saveTarget), error)) {
-    return false;
-  }
-  if (!imported->adoptsSaveTarget) {
-    activeSampleId_.clear();
-  }
-  if (!imported->warnings.empty()) {
-    app_.setFileWarning(FormatImportWarningsSummary(imported->warnings));
-  }
-  return true;
+  return loadImportedBytes(*contents, path, std::make_optional(std::string(path)), nullptr, error);
 }
 
 bool EditorShell::tryLoadSource(std::string_view source, std::optional<std::string> path,

@@ -1,6 +1,19 @@
 load("//build_defs:rules.bzl", "donner_cc_library")
 
 donner_cc_library(
+    name = "lottie_image",
+    hdrs = [
+        "LottieImage.h",
+    ],
+    visibility = [
+        "//donner/svg:__subpackages__",
+    ],
+    deps = [
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
     name = "components",
     srcs = [
         "ImageComponent.cc",
@@ -15,6 +28,7 @@ donner_cc_library(
         "//donner/svg/compositor:__pkg__",
     ],
     deps = [
+        ":lottie_image",
         "//donner/base",
         "//donner/svg:svg_document_handle",
         "//donner/svg/components:document_resource_family_budget",
@@ -66,6 +80,7 @@ donner_cc_library(
     ],
     deps = [
         ":components",
+        ":lottie_image",
         "//donner/base:mutex",
         "//donner/base/encoding:decompress",
         "//donner/base/encoding:url_decode",
