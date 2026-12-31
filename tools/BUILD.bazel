@@ -403,7 +403,8 @@ py_test(
     deps = ["@rules_python//python/runfiles"],
 )
 
-# Only a newer pull request head commit cancels runs, running or queued, of the earlier head.
+# Only a newer pull request head commit, or closing the pull request, cancels its runs, running or
+# queued.
 py_test(
     name = "ci_concurrency_policy_tests",
     size = "small",

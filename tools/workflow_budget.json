@@ -1,7 +1,7 @@
 {
   "tree": {
-    "lines": 5810,
-    "comment_lines": 584,
+    "lines": 5853,
+    "comment_lines": 593,
     "multiline_runs": 70,
     "longest_run": 225,
     "run_expressions": 10,
@@ -127,6 +127,14 @@
       "longest_run": 0,
       "run_expressions": 0,
       "longest_if": 32
+    },
+    ".github/workflows/pr_closed.yml": {
+      "lines": 43,
+      "comment_lines": 9,
+      "multiline_runs": 0,
+      "longest_run": 0,
+      "run_expressions": 0,
+      "longest_if": 0
     },
     ".github/workflows/pr_metadata.yml": {
       "lines": 38,

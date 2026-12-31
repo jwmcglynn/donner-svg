@@ -1,0 +1,43 @@
+name: PR Closed
+
+# Keep third-party Bazel module telemetry off, as the telemetry section of .bazelrc explains.
+env:
+  DO_NOT_TRACK: "1"
+  ASPECT_TOOLS_TELEMETRY: "-all"
+
+# Stops the CI runs a pull request still has when it is merged or closed: their verdict can no
+# longer stop a merge, and a change merged into `main` is tested again by the push.
+#
+# Each job joins the group that one workflow's runs of this pull request share, which cancels the
+# run in progress or queued there. That needs no token permission. A base-change run has a group of
+# its own and goes on. A reopened pull request starts new runs, which a rerun of this workflow
+# would cancel. tools/ci_concurrency_policy_tests.py keeps the list equal to the workflows that use
+# such a group.
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cancel:
+    name: cancel (${{ matrix.workflow }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        workflow:
+          - BCR Preflight
+          - CI
+          - CMake Build
+          - Editor WASM
+          - GCC Consumer
+          - Lint
+          - Sanitizers PR
+    concurrency:
+      group: ci-${{ matrix.workflow }}-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Report
+        run: echo "Runs of this workflow for the closed pull request are cancelled."
