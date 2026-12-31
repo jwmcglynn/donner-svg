@@ -105,7 +105,6 @@ bool SubDocumentCache::candidateFits(size_t entityCount, size_t payloadBytes) co
 std::optional<SVGDocumentHandle> SubDocumentCache::getOrParse(
     const RcString& resolvedUrl, const std::vector<uint8_t>& svgContent,
     const ParseCallback& parseCallback, ParseWarningSink& warningSink) {
-  // Check cache first.
   if (auto it = cache_.find(resolvedUrl); it != cache_.end()) {
     if (!acceptsCachedDocument(it->second)) {
       return std::nullopt;
@@ -119,11 +118,10 @@ std::optional<SVGDocumentHandle> SubDocumentCache::getOrParse(
 
   if (!admissionAvailable()) {
     securityStats_.rejected = true;
-    rememberFailure(resolvedUrl);
+    rememberRefusal(resolvedUrl);
     return std::nullopt;
   }
 
-  // Detect circular references.
   if (loading_.contains(resolvedUrl)) {
     ParseDiagnostic err;
     err.reason = "Circular SVG sub-document reference detected: " + std::string(resolvedUrl);
@@ -134,33 +132,33 @@ std::optional<SVGDocumentHandle> SubDocumentCache::getOrParse(
   auto familyParse = BeginFamilyParse(familyBound_, admission_);
   if (!familyParse.allowed) {
     securityStats_.rejected = true;
-    rememberFailure(resolvedUrl);
+    rememberRefusal(resolvedUrl);
     return std::nullopt;
   }
 
-  // Mark as loading to guard against recursion.
   loading_.insert(resolvedUrl);
 
   ++securityStats_.parseAttempts;
+  limitInParse_ = false;
   auto maybeDocument = parseCallback(svgContent, warningSink);
 
   loading_.erase(resolvedUrl);
 
   if (!HasDocument(maybeDocument)) {
-    rememberFailure(resolvedUrl);
+    rememberFailedParse(resolvedUrl);
     return std::nullopt;
   }
 
   const auto footprint = MeasureDocument(*maybeDocument);
   if (!candidateFits(footprint.entities, footprint.payloadBytes)) {
     securityStats_.rejected = true;
-    rememberFailure(resolvedUrl);
+    rememberRefusal(resolvedUrl);
     return std::nullopt;
   }
 
   if (!FamilyAdmissionMatches(familyParse, familyBound_, admission_, *maybeDocument)) {
     securityStats_.rejected = true;
-    rememberFailure(resolvedUrl);
+    rememberRefusal(resolvedUrl);
     return std::nullopt;
   }
 
@@ -184,12 +182,32 @@ void SubDocumentCache::rememberFailure(const RcString& resolvedUrl) {
   rejected_.insert(resolvedUrl);
 }
 
+void SubDocumentCache::rememberRefusal(const RcString& resolvedUrl) {
+  rememberFailure(resolvedUrl);
+  if (rejected_.contains(resolvedUrl)) {
+    refusedByLimit_.insert(resolvedUrl);
+  }
+}
+
+void SubDocumentCache::rememberFailedParse(const RcString& resolvedUrl) {
+  if (limitInParse_) {
+    rememberRefusal(resolvedUrl);
+  } else {
+    rememberFailure(resolvedUrl);
+  }
+}
+
+bool SubDocumentCache::isRefusedByLimit(const RcString& resolvedUrl) const {
+  return rejectAll_ || refusedByLimit_.contains(resolvedUrl) || cache_.contains(resolvedUrl);
+}
+
 bool SubDocumentCache::isRejected(const RcString& resolvedUrl) const {
   return rejectAll_ || rejected_.contains(resolvedUrl);
 }
 
 void SubDocumentCache::clearFailures() {
   rejected_.clear();
+  refusedByLimit_.clear();
   rejectAll_ = false;
 }
 

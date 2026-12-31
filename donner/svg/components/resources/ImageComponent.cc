@@ -60,10 +60,11 @@ LoadedImageComponent::~LoadedImageComponent() {
 }
 
 LoadedImageComponent::LoadedImageComponent(const LoadedImageComponent& other)
-    : revision_(other.revision_) {
+    : refusedByLimit(other.refusedByLimit), revision_(other.revision_) {
   if (other.reservation_) {
     reservation_ = other.reservation_->duplicate();
     if (!reservation_) {
+      refusedByLimit = true;
       return;
     }
   }
@@ -104,6 +105,7 @@ LoadedImageComponent& LoadedImageComponent::operator=(LoadedImageComponent&& oth
     reservation_ = std::move(other.reservation_);
     animationReservation_ = std::move(other.animationReservation_);
     image = std::move(other.image);
+    refusedByLimit = other.refusedByLimit;
     playback_ = std::move(other.playback_);
   }
   return *this;
