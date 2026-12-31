@@ -13,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include "donner/base/CssMathExpr.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/ThreadingConfig.h"
 #include "donner/base/Utils.h"
@@ -916,19 +917,40 @@ struct TextStyleBoundsKeyHash {
   }
 };
 
+double ResolveDecorationLengthForBounds(const Lengthd& length, double usedSize,
+                                        const Box2d& viewBox, const FontMetrics& metrics) {
+  if (length.hasMathExpr()) {
+    const CssMathExprPtr bound =
+        length.mathExpr->bindDeclaringLengths(metrics.fontSize, metrics.rootFontSize, usedSize);
+    return bound->evaluate(viewBox, metrics, Lengthd::Extent::Mixed);
+  }
+  if (length.unit == Lengthd::Unit::Percent) {
+    return length.value * usedSize / 100.0;
+  }
+  return length.toPixels(viewBox, metrics);
+}
+
+double ResolveDecorationLengthOrFallback(bool isLength, const Lengthd& length, double usedSize,
+                                         const Box2d& viewBox, const FontMetrics& metrics,
+                                         double fallback) {
+  if (!isLength) {
+    return fallback;
+  }
+  const double resolved = ResolveDecorationLengthForBounds(length, usedSize, viewBox, metrics);
+  return std::isfinite(resolved) ? std::abs(resolved) : fallback;
+}
+
 double ComputeSingleDecorationReach(const PropertyRegistry& props, const Box2d& viewBox,
                                     const FontMetrics& metrics, double safeFontPx,
                                     double strokePad) {
   const TextDecorationThickness thicknessProp = props.textDecorationThickness.get().value();
-  const double rawThickness = thicknessProp.kind == TextDecorationThickness::Kind::Length &&
-                                      std::isfinite(thicknessProp.value.value)
-                                  ? std::abs(thicknessProp.value.toPixels(viewBox, metrics))
-                                  : safeFontPx * 0.2;
+  const double rawThickness = ResolveDecorationLengthOrFallback(
+      thicknessProp.kind == TextDecorationThickness::Kind::Length, thicknessProp.value, safeFontPx,
+      viewBox, metrics, safeFontPx * 0.2);
   const TextUnderlineOffset offsetProp = props.textUnderlineOffset.get().value();
   const double offset =
-      offsetProp.kind == TextUnderlineOffset::Kind::Length && std::isfinite(offsetProp.value.value)
-          ? std::abs(offsetProp.value.toPixels(viewBox, metrics))
-          : 0.0;
+      ResolveDecorationLengthOrFallback(offsetProp.kind == TextUnderlineOffset::Kind::Length,
+                                        offsetProp.value, safeFontPx, viewBox, metrics, 0.0);
   const double underExtra =
       hasFlag(props.textUnderlinePosition.get().value(), TextUnderlinePosition::Under)
           ? safeFontPx * 0.3
@@ -980,17 +1002,24 @@ double ComputeTextEffectPaddingForShadow(const PropertyRegistry& props, const Bo
 
 bool ExpandBoundsForShadowList(const Box2d& baseBounds, const PropertyRegistry& props,
                                const std::vector<TextShadow>& shadows, const Box2d& viewBox,
-                               const FontMetrics& metrics, double effectPad, Box2d& localBounds) {
+                               const FontMetrics& metrics, double safeFontPx, double effectPad,
+                               Box2d& localBounds) {
   const css::RGBA currentColor =
       props.color.get().value().resolve(css::RGBA::RGB(0, 0, 0), /*opacity=*/1.0f);
   for (const TextShadow& shadow : shadows) {
     if (shadow.color && shadow.color->resolve(currentColor, /*opacity=*/1.0f).a == 0) {
       continue;
     }
-    const double ox = shadow.offsetX.toPixels(viewBox, metrics, Lengthd::Extent::X);
-    const double oy = shadow.offsetY.toPixels(viewBox, metrics, Lengthd::Extent::Y);
-    const double blurPx =
-        std::max(0.0, shadow.blurRadius.toPixels(viewBox, metrics, Lengthd::Extent::Mixed));
+    const double ox =
+        ResolveDecorationLengthForBounds(shadow.offsetX, safeFontPx, viewBox, metrics);
+    const double oy =
+        ResolveDecorationLengthForBounds(shadow.offsetY, safeFontPx, viewBox, metrics);
+    const double rawBlur =
+        ResolveDecorationLengthForBounds(shadow.blurRadius, safeFontPx, viewBox, metrics);
+    if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(rawBlur)) {
+      continue;
+    }
+    const double blurPx = std::max(0.0, rawBlur);
     const double blurPad = 3.0 * (blurPx * 0.5) + effectPad;
     const double left = baseBounds.topLeft.x + std::min(0.0, ox) - blurPad;
     const double top = baseBounds.topLeft.y + std::min(0.0, oy) - blurPad;
@@ -1045,8 +1074,8 @@ bool ExpandBoundsForTextRunStyle(Registry& registry,
   }
   const double effectPad =
       ComputeTextEffectPaddingForShadow(props, ctx.viewBox, metrics, emphasisPad, decorationReach);
-  return ExpandBoundsForShadowList(baseBounds, props, *shadows, ctx.viewBox, metrics, effectPad,
-                                   localBounds);
+  return ExpandBoundsForShadowList(baseBounds, props, *shadows, ctx.viewBox, metrics, safeFontPx,
+                                   effectPad, localBounds);
 }
 
 bool ExpandBoundsForTextEffects(Registry& registry,
