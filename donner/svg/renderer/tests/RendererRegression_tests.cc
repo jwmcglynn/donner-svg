@@ -20214,6 +20214,75 @@ std::string TextThatIsNotLaidOut() {
   return std::string(1'000'001, 'a');
 }
 
+/// The same as \ref MaskWithARefusedFileThatAShadowMovesIntoViewHidesItsContent for a text. A limit
+/// refuses all of it or only the part on a path. What is left is far from the clip path. A mask
+/// draws a copy of its text, and an image draws the text itself.
+TEST_F(RendererRegressionTests, MaskWithARefusedTextThatAShadowMovesIntoViewHidesItsContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string textOnAPath = R"svg(a<textPath href="#curve" method="stretch">b</textPath>)svg";
+  struct Case {
+    std::string_view label;
+    std::string text;
+    int offset = -64;
+    /// Limit on the work to measure the paths of texts.
+    std::size_t pathWork = FamilyBudget::Limits().textPathMeasurementWorkUnits;
+    bool refusesLayout = false;
+    bool refusesPart = false;
+    std::array<uint8_t, 4> expected;
+  };
+  for (const Case& c : {
+           Case{.label = "short text", .text = "a", .expected = {0, 128, 0, 255}},
+           Case{.label = "refused text",
+                .text = TextThatIsNotLaidOut(),
+                .refusesLayout = true,
+                .expected = {0, 0, 0, 0}},
+           Case{.label = "text on a path", .text = textOnAPath, .expected = {0, 128, 0, 255}},
+           Case{.label = "refused text on a path",
+                .text = textOnAPath,
+                .pathWork = 1,
+                .refusesPart = true,
+                .expected = {0, 0, 0, 0}},
+           Case{.label = "refused text on a path too far away",
+                .text = textOnAPath,
+                .offset = -200,
+                .pathWork = 1,
+                .refusesPart = true,
+                .expected = {0, 128, 0, 255}},
+       }) {
+    SCOPED_TRACE(c.label);
+    const auto prepare = [&](const std::string& svg) {
+      FamilyBudget::Limits limits;
+      limits.textPathMeasurementWorkUnits = c.pathWork;
+      return PrepareInFamily(svg, std::make_shared<FamilyBudget>(limits));
+    };
+    const std::string content = GroupWithAShadow(
+        R"svg(<defs><path id="curve" d="M0 0C0 -20 30 -20 30 0"/></defs>
+              <g transform="translate()svg" +
+        std::to_string(c.offset) +
+        R"svg()"><text id="t" font-size="4" clip-path="url(#right)">)svg" + c.text + "</text></g>");
+
+    SVGDocument textDocument =
+        prepare(R"svg(<svg xmlns="http://www.w3.org/2000/svg">)svg" + content + "</svg>");
+    const std::optional<SVGElement> text = textDocument.querySelector("#t");
+    ASSERT_THAT(text, testing::Optional(testing::_));
+    const components::ComputedTextGeometryComponent& geometry =
+        textDocument.registry().ctx().get<TextEngine>().ensureComputedTextGeometryComponent(
+            text->unsafeEntityHandle());
+    EXPECT_THAT(geometry.layoutRefused, testing::Eq(c.refusesLayout));
+    EXPECT_THAT(std::ranges::any_of(geometry.runs, &TextRun::refused), testing::Eq(c.refusesPart));
+    EXPECT_THAT(geometry.emBoxBounds.bottomRight.x, testing::Lt(20.0));
+
+    for (const bool inImage : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "inImage=" << inImage);
+      SVGDocument document =
+          prepare(SourceWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" +
+                                 (inImage ? ImageElementOf(content) : content)));
+      ExpectMiddlePixelInEachFrame(document, c.expected);
+    }
+  }
+}
+
 /// A text element in the middle of a \ref DocumentWithMask.
 std::string TextElementInAMask(std::string_view attributes, std::string_view content) {
   return "<text transform=\"translate(0 60)\" font-size=\"4\" " + std::string(attributes) + ">" +
