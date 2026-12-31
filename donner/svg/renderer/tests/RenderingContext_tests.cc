@@ -40,6 +40,7 @@
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
@@ -53,9 +54,11 @@
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleCascadeMetrics.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/RenderedElements.h"
 #include "donner/svg/renderer/tests/ComputedStyleSnapshot.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/text/TextEngine.h"
@@ -4136,7 +4139,126 @@ std::size_t PseudoStyleBytesOf(Registry& registry, const std::function<void()>& 
   return budget.declarationByteWork();
 }
 
+/// A document with \p levels nested text elements that each have an underline and a pattern of
+/// their own for \p paints. The innermost has \p spans spans with a clip path, which use none of
+/// the patterns. The first of them is `#s0`.
+std::string NestedPatternLines(int levels, std::string_view paints, int spans) {
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+    <clipPath id="all"><rect width="200" height="200"/></clipPath>)svg";
+  std::string open;
+  for (int i = 0; i < levels; ++i) {
+    const std::string id = "p" + std::to_string(i);
+    svg += "<pattern id='" + id +
+           "' width='4' height='4' patternUnits='userSpaceOnUse'><rect width='2' "
+           "height='2'/></pattern>";
+    open += i == 0 ? "<text y='20'" : "<tspan";
+    open += " text-decoration='underline'";
+    if (paints.find("fill") != std::string_view::npos) {
+      open += " fill='url(#" + id + ")'";
+    }
+    if (paints.find("stroke") != std::string_view::npos) {
+      open += " stroke='url(#" + id + ")'";
+    }
+    open += ">";
+  }
+  svg += open;
+  for (int i = 0; i < spans; ++i) {
+    svg += "<tspan id='s" + std::to_string(i) +
+           "' clip-path='url(#all)' fill='green' stroke='none'>X</tspan>";
+  }
+  for (int i = 1; i < levels; ++i) {
+    svg += "</tspan>";
+  }
+  return svg + "</text></svg>";
+}
+
+/// How many patterns the instance of each span of \ref NestedPatternLines records.
+std::vector<std::size_t> SpanPatternCounts(SVGDocument& document) {
+  std::vector<std::size_t> counts;
+  for (std::optional<SVGElement> span = document.querySelector("#s0"); span;
+       span = span->nextSibling()) {
+    const auto* instance = document.registry().try_get<RenderingInstanceComponent>(
+        span->unsafeEntityHandle().entity());
+    EXPECT_THAT(instance, NotNull()) << "span " << counts.size();
+    counts.push_back(instance != nullptr ? instance->spanPatternPaints.size() : 0);
+  }
+  return counts;
+}
+
 }  // namespace
+
+/// A span shows the lines of at most 64 elements. With more, it shows none and needs no pattern.
+TEST_F(RenderingContextTest, SpanWithAnEffectRecordsThePatternsOfUpTo64Lines) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    int levels;
+    std::string_view paints;
+    std::size_t expected;
+  };
+  for (const Case& c :
+       {Case{1, "fill", 1}, Case{3, "fill stroke", 6}, Case{64, "fill", 64}, Case{65, "fill", 0}}) {
+    SCOPED_TRACE(testing::Message() << c.levels << " levels, " << c.paints);
+    SVGDocument document = ParseSVG(NestedPatternLines(c.levels, c.paints, 2));
+    RenderingContext context(document.registry());
+    context.instantiateRenderTree(false, warningSink_);
+    EXPECT_THAT(SpanPatternCounts(document), ElementsAre(c.expected, c.expected));
+  }
+}
+
+/// The spans of one render tree record at most 65,536 patterns of lines. The first spans get them,
+/// and each build of the tree counts from zero, so a redraw shows the same picture.
+TEST_F(RenderingContextTest, RenderTreeLimitsThePatternsOfLinesAroundSpansWithAnEffect) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr int kSpans = 550;
+  constexpr std::size_t kPatternsOfASpan = 120;
+  SVGDocument document = ParseSVG(NestedPatternLines(60, "fill stroke", kSpans));
+  RenderingContext context(document.registry());
+  std::vector<std::size_t> expected(kSpans, 0);
+  std::fill_n(expected.begin(), 546, kPatternsOfASpan);
+  expected[546] = 65'536 - 546 * kPatternsOfASpan;
+  for (int build = 0; build < 2; ++build) {
+    SCOPED_TRACE(testing::Message() << "build " << build);
+    context.instantiateRenderTree(false, warningSink_);
+    EXPECT_THAT(SpanPatternCounts(document), testing::ElementsAreArray(expected));
+    context.invalidateRenderTree();
+  }
+}
+
+/// The box of a text is measured once per render tree, however many spans have a pattern line that
+/// needs it.
+TEST_F(RenderingContextTest, PatternLinesOfManySpansMeasureTheTextOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto layoutCalls = [&](int spans) {
+    std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <clipPath id="all"><rect width="200" height="200"/></clipPath>
+      <path id="curve" d="M8 40C8 0 120 0 120 40" fill="none"/>
+      <pattern id="box" width="0.5" height="0.5"><rect width="2" height="2"/></pattern>
+      <text id="text" y="80" fill="url(#box)" text-decoration="underline"><textPath
+        href="#curve" method="stretch">A</textPath>)svg";
+    for (int i = 0; i < spans; ++i) {
+      svg += "<tspan clip-path='url(#all)' fill='green'>X</tspan>";
+    }
+    SVGDocument document = ParseSVG(svg + "</text></svg>");
+    Registry& registry = document.registry();
+    // Enough to measure one line segment, but not the curve.
+    DocumentResourceFamilyBudget::Limits limits;
+    limits.textPathMeasurementWorkUnits = 2;
+    registry.ctx().get<DocumentResourceFamilyContext>().budget =
+        std::make_shared<DocumentResourceFamilyBudget>(limits);
+    RenderingContext context(registry);
+    context.instantiateRenderTree(false, warningSink_);
+    const auto* geometry = document.querySelector("#text")
+                               ->unsafeEntityHandle()
+                               .try_get<ComputedTextGeometryComponent>();
+    EXPECT_THAT(geometry, testing::Pointee(testing::Field(
+                              &ComputedTextGeometryComponent::retryAfterTextPathWorkRejection,
+                              testing::IsTrue())));
+    return registry.ctx().get<TextEngine>().layoutCallCountForTesting();
+  };
+  const std::size_t few = layoutCalls(2);
+  EXPECT_THAT(few, Gt(0u));
+  EXPECT_THAT(layoutCalls(20), Eq(few));
+}
 
 /// Every public query that measures reused text has its own allowance for pseudo-element styles.
 /// One that used the budget of the document would stop applying them after enough repeats.
@@ -4432,6 +4554,102 @@ TEST_F(RenderingContextTest, BBoxOverManyUsesHasOnePseudoStyleAllowance) {
   const double limitedWidth = rowWidth();
   EXPECT_THAT(limitedWidth, Lt(fullWidth));
   EXPECT_THAT(rowWidth(), Eq(limitedWidth)) << "The next query starts with a new allowance.";
+}
+
+namespace {
+
+/// The stored computed style of each element that has one.
+std::vector<std::pair<Entity, const ComputedStyle*>> StoredStyles(const Registry& registry) {
+  std::vector<std::pair<Entity, const ComputedStyle*>> result;
+  for (const auto [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
+    result.emplace_back(entity, style.style.get());
+  }
+  return result;
+}
+
+/// A deep element, with a class on its group, next to elements that a query should not visit.
+std::string SourceWithManySiblings() {
+  std::string siblings;
+  for (int i = 0; i < 100; ++i) {
+    siblings += "<rect/>";
+  }
+  return R"(<svg xmlns="http://www.w3.org/2000/svg"><style>.hidden { display: none }</style>
+      <g id="group"><rect id="target"/>)" +
+         siblings + "</g></svg>";
+}
+
+}  // namespace
+
+TEST_F(RenderingContextTest, FindInnermostRenderedLeavesNothingBehind) {
+  SVGDocument document = ParseSVG(SourceWithManySiblings());
+  Registry& registry = document.registry();
+  const EntityHandle target = document.querySelector("#target")->entityHandle();
+  const Entity root = document.svgElement().entityHandle().entity();
+
+  const auto stylesOfParser = StoredStyles(registry);
+  EXPECT_THAT(FindInnermostRendered(target), Eq(target.entity()));
+  EXPECT_THAT(StoredStyles(registry), Eq(stylesOfParser));
+
+  RenderingContext(registry).instantiateRenderTree(false, warningSink_);
+  EXPECT_THAT(target.all_of<RenderingInstanceComponent>(), Eq(true));
+  document.querySelector("#group")->setAttribute("class", "hidden");
+  const auto styles = StoredStyles(registry);
+  const RenderTreeState state = registry.ctx().get<RenderTreeState>();
+  const std::size_t dirtyCount = registry.view<DirtyFlagsComponent>().size();
+  const StyleCascadeCounters before = registry.ctx().get<StyleCascadeMetrics>().counters;
+
+  EXPECT_THAT(FindInnermostRendered(target), Eq(root));
+
+  EXPECT_THAT(StoredStyles(registry), Eq(styles));
+  const RenderTreeState& stateAfter = registry.ctx().get<RenderTreeState>();
+  EXPECT_THAT(stateAfter.needsFullStyleRecompute, Eq(state.needsFullStyleRecompute));
+  EXPECT_THAT(stateAfter.needsFullRebuild, Eq(state.needsFullRebuild));
+  EXPECT_THAT(stateAfter.preRenderStylesCurrent, Eq(state.preRenderStylesCurrent));
+  EXPECT_THAT(registry.view<DirtyFlagsComponent>().size(), Eq(dirtyCount));
+  const StyleCascadeCounters work = registry.ctx().get<StyleCascadeMetrics>().counters - before;
+  EXPECT_THAT(work.elementsCascaded, Eq(3u)) << "The element and its two ancestors.";
+
+  RenderingContext(registry).instantiateRenderTree(false, warningSink_);
+  EXPECT_THAT(target.all_of<RenderingInstanceComponent>(), Eq(false));
+}
+
+/// These flags make the next draw compute all styles again.
+TEST_F(RenderingContextTest, FindInnermostRenderedKeepsTheFlagsOfFontSizes) {
+  SVGDocument document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg">
+      <g style="font-size: 2vw"><rect id="target" style="font-size: 2ex"/></g></svg>)");
+  Registry& registry = document.registry();
+  const auto& viewportFontSizes = registry.ctx().emplace<ViewportFontSizeState>();
+  const auto& metricFontSizes = registry.ctx().emplace<FontMetricFontSizeState>();
+  const EntityHandle target = document.querySelector("#target")->entityHandle();
+  for (const bool value : {false, true}) {
+    SCOPED_TRACE(value);
+    viewportFontSizes.present = value;
+    viewportFontSizes.needsOwnerReplay = value;
+    metricFontSizes.present = value;
+    EXPECT_THAT(FindInnermostRendered(target), Eq(target.entity()));
+    EXPECT_THAT(viewportFontSizes.present.load(), Eq(value));
+    EXPECT_THAT(viewportFontSizes.needsOwnerReplay.load(), Eq(value));
+    EXPECT_THAT(metricFontSizes.present.load(), Eq(value));
+  }
+}
+
+/// A script can ask again and again between two draws.
+TEST_F(RenderingContextTest, FindInnermostRenderedDoesNotUseUpTheStyleBudget) {
+  SVGDocument document = ParseSVG(SourceWithManySiblings());
+  Registry& registry = document.registry();
+  RenderingContext(registry).instantiateRenderTree(false, warningSink_);
+  document.querySelector("#group")->setAttribute("class", "hidden");
+  const EntityHandle target = document.querySelector("#target")->entityHandle();
+  const Entity root = document.svgElement().entityHandle().entity();
+
+  StyleResourceBudget::Limits limits;
+  limits.ruleElementMatches = 100;
+  registry.ctx().erase<StyleResourceBudget>();
+  registry.ctx().emplace<StyleResourceBudget>(limits);
+  for (int i = 0; i < 200; ++i) {
+    ASSERT_THAT(FindInnermostRendered(target), Eq(root)) << i;
+  }
+  EXPECT_THAT(registry.ctx().get<StyleResourceBudget>().rejected(), Eq(false));
 }
 
 TEST_F(RenderingContextTest, PreferredColorSchemeRestylesOnlyDocumentsThatDependOnIt) {

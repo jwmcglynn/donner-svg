@@ -86,6 +86,8 @@ error inside the engine itself.** See [Security](#security-and-privacy).
 - [x] Milestone 5: Events in scripts
   - [x] `addEventListener`, `dispatchEvent` and event objects: `script_dom_tests`
   - [x] Timers and animation frames: `script_dom_tests`
+  - [x] `focus()`, `blur()` and `activeElement`, which share the focus of the document with
+        `DonnerController`: `script_dom_tests`
 - [ ] Milestone 6: Running a document's scripts
   - [x] `DocumentScripts` runs `<script>` elements, and `SVGParser` starts it unless
         `Options::runScripts` is false: `document_scripts_tests`
@@ -157,7 +159,7 @@ Two rules keep dispatch safe:
 
 `DonnerController` turns the actions of a pointer into `pointer*` and `mouse*` events, `wheel`, `click`,
 `dblclick` and the focus events, and passes the same events to declarative animations. It remembers
-the hovered elements, the pressed buttons and the focus, so an application keeps one controller for
+the hovered elements and the pressed buttons, so an application keeps one controller for
 each document.
 
 - **`<use>`.** Listeners of a referenced element run for each instance, as
@@ -165,7 +167,8 @@ each document.
   the target is the `<use>` element, and a move inside the instance is not visible. The same applies to
   each `<use>` element inside the content of another one.
 - **Focus.** The root element, links and elements with a `tabindex` can take the focus if they are
-  rendered.
+  rendered. A call to `focus()` only computes the styles of the element and its ancestors, so a script
+  that calls it while the document loads does not start to load images or fonts.
 - **Not included:** pointer capture, `contextmenu`, and drag and drop.
 
 A C++ function that is added twice is called twice, because two functions cannot be compared. The
@@ -321,6 +324,7 @@ Scripts see some differences from a browser:
 - Promise callbacks of a listener run after the listener. `preventDefault` has no effect there on an
   event from the application.
 - Events have no `timeStamp`, `composedPath` or constants such as `Event.AT_TARGET`.
+- `document.activeElement` stays the same when its element is hidden or loses its `tabindex` or `href`.
 - `classList` and `relList` have no `forEach` and no iterator.
 - `Object.preventExtensions()` accepts `classList` and `relList`, and `Object.keys()` lists their indexes
   after other properties.

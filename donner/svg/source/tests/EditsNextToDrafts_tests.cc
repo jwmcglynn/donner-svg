@@ -69,6 +69,10 @@ const std::vector<DraftCase>& Drafts() {
       {"UnclosedTagInText", {"hi", "one<tspan"}},
       {"BrokenClosingTag", {"</g>", "</h>"}},
       {"ExtraOpeningTag", {"</g>", "<g></g>"}},
+      {"DoctypeWithoutSubsetEnd", {"<svg", "<!DOCTYPE svg [<!ENTITY e \"q\"><svg"}},
+      {"DoctypeWithoutEnd", {"<svg", "<!DOCTYPE svg <svg"}},
+      {"DoctypeWithOpenValue", {"<svg", "<!DOCTYPE svg [<!ENTITY e \"q<svg"}},
+      {"DoctypeWithOpenIdentifier", {"<svg", "<!DOCTYPE svg SYSTEM \"q<svg"}},
   };
   return kDrafts;
 }
@@ -185,6 +189,15 @@ INSTANTIATE_TEST_SUITE_P(All, CanvasEditNextToDraftTest,
                          testing::Combine(testing::ValuesIn(Drafts()),
                                           testing::ValuesIn(CanvasEdits())),
                          &PairName<DraftCanvasEdit>);
+
+/// These drafts take in the elements behind them, so most of the edits are refused.
+INSTANTIATE_TEST_SUITE_P(
+    OpenMarkupInDoctype, CanvasEditNextToDraftTest,
+    testing::Combine(testing::Values(DraftCase{"Comment", {"<svg", "<!DOCTYPE svg [<!--q<svg"}},
+                                     DraftCase{"ProcessingInstruction",
+                                               {"<svg", "<!DOCTYPE svg [<?q <svg"}}),
+                     testing::ValuesIn(CanvasEdits())),
+    &PairName<DraftCanvasEdit>);
 
 class DraftTest : public testing::TestWithParam<DraftCase> {};
 

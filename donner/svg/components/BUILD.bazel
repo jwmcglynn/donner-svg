@@ -149,6 +149,7 @@ donner_cc_library(
         "//donner/svg/core",
         "//donner/base/xml",
         "//donner/base/xml/components",
+        "//donner/svg/components/events:focus_context",
         "//donner/svg/components/filter:components",
         "//donner/svg/components/layout:components",
         "//donner/svg/components/shadow:components",

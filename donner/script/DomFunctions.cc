@@ -678,10 +678,33 @@ JSValue Remove(DomCall& call) {
   return JS_UNDEFINED;
 }
 
+JSValue Focus(DomCall& call) {
+  const std::optional<SVGElement> element = call.thisElement();
+  if (!element) {
+    return JS_EXCEPTION;
+  }
+  element->focus();
+  return JS_UNDEFINED;
+}
+
+JSValue Blur(DomCall& call) {
+  const std::optional<SVGElement> element = call.thisElement();
+  if (!element) {
+    return JS_EXCEPTION;
+  }
+  element->blur();
+  return JS_UNDEFINED;
+}
+
 JSValue DocumentElement(DomCall& call) {
   return call.isThisDocument()
              ? call.result(std::make_optional<SVGElement>(call.document().svgElement()))
              : JS_EXCEPTION;
+}
+
+JSValue ActiveElement(DomCall& call) {
+  return call.isThisDocument() ? call.result(std::make_optional(call.document().activeElement()))
+                               : JS_EXCEPTION;
 }
 
 JSValue GetElementById(DomCall& call) {
@@ -767,12 +790,15 @@ constexpr std::array kSvgElementMembers = {
     Property<&GetFromElement<&OwnerSvgOf>>("ownerSVGElement"),
     Property<&GetFromElement<&ViewportOf>>("viewportElement"),
     Property<&GetAnimatedString<StringAttribute::Class>>("className"),
+    Method<&Blur, 0>("blur"),
+    Method<&Focus, 0>("focus"),
 };
 
 constexpr std::array kDocumentMembers = {
     Property<&DocumentElement>("documentElement"),  Property<&DocumentElement>("rootElement"),
     Property<&DocumentNodeName>("nodeName"),        Property<&NodeType<9>>("nodeType"),
     Method<&CreateElementNS, 2>("createElementNS"), Method<&GetElementById, 1>("getElementById"),
+    Property<&ActiveElement>("activeElement"),
 };
 
 }  // namespace

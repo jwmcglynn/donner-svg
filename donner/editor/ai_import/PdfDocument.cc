@@ -1647,8 +1647,8 @@ Expected<const PdfStream*, AiImportError> PdfDocument::resolveStream(const PdfVa
                                   "Indirect object reference depth exceeds limit", 0u});
 }
 
-Expected<std::vector<uint8_t>, AiImportError> PdfDocument::decodeStream(
-    const PdfStream& stream) const {
+Expected<std::span<const uint8_t>, AiImportError> PdfDocument::extractStreamRawAndFilters(
+    const PdfStream& stream, std::vector<StreamFilterSpec>* filtersOut) const {
   std::span<const uint8_t> raw;
   if (stream.useOwnedData) {
     raw = stream.ownedData;
@@ -1660,19 +1660,52 @@ Expected<std::vector<uint8_t>, AiImportError> PdfDocument::decodeStream(
     }
     raw = bytes_.subspan(stream.dataOffset, stream.dataLength);
   }
-  std::vector<StreamFilterSpec> filters;
   if (const PdfValue* filterVal = stream.dict.find("Filter"); filterVal != nullptr) {
-    if (auto ok = ParseFilterNameList(*this, *filterVal, &filters); !ok) {
+    if (auto ok = ParseFilterNameList(*this, *filterVal, filtersOut); !ok) {
       return Unexpected(ok.error());
     }
   }
   if (const PdfValue* parmsVal = stream.dict.find("DecodeParms");
-      parmsVal != nullptr && !filters.empty()) {
-    if (auto ok = ParseDecodeParms(*this, *parmsVal, &filters); !ok) {
+      parmsVal != nullptr && !filtersOut->empty()) {
+    if (auto ok = ParseDecodeParms(*this, *parmsVal, filtersOut); !ok) {
       return Unexpected(ok.error());
     }
   }
-  return DecodeStreamFilterChain(raw, filters, limits_, &totalDecodedBytes_);
+  return raw;
+}
+
+Expected<std::vector<uint8_t>, AiImportError> PdfDocument::decodeStream(
+    const PdfStream& stream) const {
+  std::vector<StreamFilterSpec> filters;
+  auto raw = extractStreamRawAndFilters(stream, &filters);
+  if (!raw) {
+    return Unexpected(raw.error());
+  }
+  return DecodeStreamFilterChain(*raw, filters, limits_, &totalDecodedBytes_);
+}
+
+Expected<std::vector<uint8_t>, AiImportError> PdfDocument::decodeStreamForImage(
+    const PdfStream& stream, bool* isJpegOut) const {
+  *isJpegOut = false;
+  std::vector<StreamFilterSpec> filters;
+  auto raw = extractStreamRawAndFilters(stream, &filters);
+  if (!raw) {
+    return Unexpected(raw.error());
+  }
+  if (!filters.empty() && (filters.back().name == "DCTDecode" || filters.back().name == "DCT")) {
+    *isJpegOut = true;
+    filters.pop_back();
+  }
+  return DecodeStreamFilterChain(*raw, filters, limits_, &totalDecodedBytes_);
+}
+
+Expected<const PdfDict*, AiImportError> PdfDocument::catalogDict() const {
+  auto catalogRes = resolveDict(rootValue_);
+  if (!catalogRes || *catalogRes == nullptr) {
+    return Unexpected(
+        AiImportError{AiImportErrorCode::MalformedPdf, "Invalid PDF /Root catalog", 0u});
+  }
+  return *catalogRes;
 }
 
 Expected<std::optional<PdfPageInfo>, AiImportError> PdfDocument::findPageInKids(

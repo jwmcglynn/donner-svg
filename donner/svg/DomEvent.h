@@ -162,6 +162,7 @@ public:
   EndFlag input() const { return input_; }
 
 private:
+  friend class DocumentFocus;
   friend class DonnerController;
   friend class SVGDocument;
   friend class SVGElement;

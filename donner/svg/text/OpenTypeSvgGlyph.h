@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iosfwd>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -131,6 +132,31 @@ public:
   /// admitted document can exceed the remainder by at most one document's own bound.
   static constexpr std::size_t kMaximumWorkBytes = 8 * 1024 * 1024;
 
+  /// Outcome of asking this selector for one glyph.
+  enum class SelectionStatus {
+    Unavailable,     ///< No resolver, no SVG document, or an ineligible document.
+    Selected,        ///< Eligible SVG document admitted within this text root's allowance.
+    RefusedByLimit,  ///< Glyph has an SVG document, but this text root's allowance refused it.
+  };
+
+  /// Outcome and optional resolution returned by \ref selectWithStatus.
+  struct SelectionResult {
+    SelectionStatus status = SelectionStatus::Unavailable;  ///< Selection outcome.
+    /// Resolution when \ref status is \ref SelectionStatus::Selected, otherwise null.
+    const OpenTypeSvgGlyphResolution* resolution = nullptr;
+  };
+
+  /**
+   * Return the selection status and, when eligible and admitted, the resolution of an SVG glyph.
+   *
+   * @param registry Document registry that owns the text.
+   * @param fontManager Owner of the validated font tables.
+   * @param font Font the glyph was shaped with.
+   * @param glyphIndex Glyph identifier.
+   */
+  [[nodiscard]] SelectionResult selectWithStatus(Registry& registry, const FontManager& fontManager,
+                                                 FontHandle font, int glyphIndex);
+
   /**
    * Return the resolution of an eligible SVG glyph, or null when the glyph has no document, the
    * document is ineligible, or this text root has spent its allowance.
@@ -158,18 +184,25 @@ private:
   /// Whether \p font is trusted and carries an `SVG ` table, remembered for the last font asked.
   bool fontHasDocuments(const FontManager& fontManager, FontHandle font);
 
+  struct Entry {
+    std::optional<OpenTypeSvgGlyphResolution> resolution;
+    SelectionStatus status = SelectionStatus::Unavailable;
+  };
+
   /// Resolve a glyph not seen before, charging this text root's allowance. Returns the resolution
   /// only when the document is eligible.
-  std::optional<OpenTypeSvgGlyphResolution> resolveWithinAllowance(Registry& registry,
-                                                                   const FontManager& fontManager,
-                                                                   FontHandle font, int glyphIndex);
+  Entry resolveWithinAllowance(Registry& registry, const FontManager& fontManager, FontHandle font,
+                               int glyphIndex);
 
-  std::unordered_map<std::uint64_t, std::optional<OpenTypeSvgGlyphResolution>> seen_;
+  std::unordered_map<std::uint64_t, Entry> seen_;
   std::vector<std::pair<FontHandle, int>> order_;
   std::size_t distinctLeft_ = kMaximumDistinctGlyphs;
   std::size_t workBytesLeft_ = kMaximumWorkBytes;
   FontHandle tableFont_;
   bool tableFontHasDocuments_ = false;
 };
+
+/// Stream formatter for \ref OpenTypeSvgGlyphSelector::SelectionStatus.
+std::ostream& operator<<(std::ostream& os, OpenTypeSvgGlyphSelector::SelectionStatus status);
 
 }  // namespace donner::svg

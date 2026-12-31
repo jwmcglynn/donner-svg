@@ -450,6 +450,26 @@ TEST(SVGTextElementViewportTests, MultipleTSpansComputed) {
   )"));
 }
 
+TEST(SVGTextElementPublicApiTests, FontVariantCapsDrawsSmallCaps) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = instantiateSubtree(R"svg(
+      <style>#cascade { --caps: small-caps; font-variant-caps: var(--caps) }</style>
+      <text id="normal" font-size="200">caps</text>
+      <text id="variant" font-size="200" style="font-variant: small-caps">caps</text>
+      <text id="caps" font-size="200" style="font-variant-caps: small-caps">caps</text>
+      <text id="cascade" font-size="200">caps</text>)svg",
+                                            kExperimentalOptions);
+  const auto length = [&document](std::string_view id) {
+    const auto element = document.querySelector(id);
+    EXPECT_THAT(element, Optional(testing::_)) << id;
+    return element ? element->cast<SVGTextElement>().getComputedTextLength() : 0.0;
+  };
+  const double smallCaps = length("#variant");
+  EXPECT_THAT(smallCaps, testing::Not(testing::DoubleNear(length("#normal"), 1.0)));
+  EXPECT_THAT(length("#caps"), testing::DoubleEq(smallCaps));
+  EXPECT_THAT(length("#cascade"), testing::DoubleEq(smallCaps));
+}
+
 TEST(SVGTextElementPublicApiTests, VerticalTextPathLengthMatchesStraightTextAdvance) {
   for (const std::string_view method : {"align", "stretch"}) {
     for (const bool adjusted : {false, true}) {
