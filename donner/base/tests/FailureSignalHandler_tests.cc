@@ -26,8 +26,9 @@ protected:
   void SetUp() override { GTEST_FLAG_SET(death_test_style, "threadsafe"); }
 };
 
-// A call through a null function pointer stops the unwinder at program counter 0, so the stack
-// trace alone has no frames. The report still states the fault and the interrupted program counter.
+// A call through a null function pointer stops glibc's unwinder at program counter 0, so on Linux
+// the stack trace alone has no frames. The report still states the fault and the interrupted
+// program counter.
 TEST_F(FailureSignalHandlerDeathTest, NullFunctionCallReportsFaultContext) {
   EXPECT_DEATH(
       {
