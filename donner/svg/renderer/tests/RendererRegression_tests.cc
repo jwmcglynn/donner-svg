@@ -20128,6 +20128,86 @@ TEST_F(RendererRegressionTests, MaskWithAMissingOrInvisibleFileShowsItsContent) 
   }
 }
 
+/// A group with \p content whose shadow is black and lies 40 pixels to the right. The content can
+/// use the clip paths `right`, from 40 to 64, and `far`, from 176 to 200.
+std::string GroupWithAShadow(std::string_view content) {
+  return R"svg(<clipPath id="right"><rect x="40" width="24" height="64"/></clipPath>
+               <clipPath id="far"><rect x="176" width="24" height="64"/></clipPath>
+               <g style="filter: drop-shadow(40px 0 0 black)">)svg" +
+         std::string(content) + "</g>";
+}
+
+/// A shadow can move something from outside the picture over the middle. So a refused copy there is
+/// a loss, although its clip path is outside the picture too. It is none if the shadow stays
+/// outside.
+TEST_F(RendererRegressionTests, MaskWithARefusedCopyThatAShadowMovesIntoViewHidesItsContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+    std::array<uint8_t, 4> expected;
+  };
+  for (const Case& c : {
+           Case{"within reach",
+                R"svg(<g transform="translate(-64)">
+                        <use href="#box" clip-path="url(#right)"/></g>)svg",
+                {0, 0, 0, 0}},
+           Case{"too far away",
+                R"svg(<g transform="translate(-200)">
+                        <use href="#box" clip-path="url(#right)"/></g>)svg",
+                {0, 128, 0, 255}},
+       }) {
+    for (const bool refusesCopies : {false, true}) {
+      SCOPED_TRACE(testing::Message() << c.label << ", refusesCopies=" << refusesCopies);
+      const std::string svg = DocumentWithCopies(GroupWithAShadow(c.content), refusesCopies);
+      ExpectMaskedPixelInEachFrame(
+          R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
+              EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg",
+          c.expected);
+    }
+  }
+}
+
+/// The same for a refused file. An image that gets its size from the file can reach any clip path.
+TEST_F(RendererRegressionTests, MaskWithARefusedFileThatAShadowMovesIntoViewHidesItsContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+    std::array<uint8_t, 4> expected;
+  };
+  for (const Case& c : {
+           Case{"loaded use",
+                R"svg(<g transform="translate(-64)">
+                        <use href="box.svg#b" clip-path="url(#right)"/></g>)svg",
+                {0, 0, 0, 0}},
+           Case{"refused use",
+                R"svg(<g transform="translate(-64)">
+                        <use href="large.svg#b" clip-path="url(#right)"/></g>)svg",
+                {0, 0, 0, 0}},
+           Case{"refused use too far away",
+                R"svg(<g transform="translate(-200)">
+                        <use href="large.svg#b" clip-path="url(#right)"/></g>)svg",
+                {0, 128, 0, 255}},
+           Case{"refused image with a size",
+                R"svg(<g transform="translate(-200)">
+                        <image href="large.png" width="200" height="64"
+                               clip-path="url(#far)"/></g>)svg",
+                {0, 0, 0, 0}},
+           Case{"refused image without a size",
+                R"svg(<g transform="translate(-200)">
+                        <image href="large.png" clip-path="url(#far)"/></g>)svg",
+                {0, 0, 0, 0}},
+           Case{"refused image without a width",
+                R"svg(<g transform="translate(-200)">
+                        <image href="large.png" height="64" clip-path="url(#far)"/></g>)svg",
+                {0, 0, 0, 0}},
+       }) {
+    SCOPED_TRACE(c.label);
+    ExpectPixelBehindMaskWithFiles(GroupWithAShadow(c.content), c.expected);
+  }
+}
+
 /// More characters than the layout takes. The text has no `x` or `y` in the tests below, because
 /// the copy of its positions would be refused before the layout.
 std::string TextThatIsNotLaidOut() {
