@@ -631,6 +631,10 @@ public:
    */
   void setMediaSettings(const css::MediaSettings& settings);
 
+  /// Get the URL that the document was loaded from, without a fragment, or an empty string if it
+  /// has none. This is \ref Settings::documentUrl with percent-encoding and without dot segments.
+  RcString documentUrl() const;
+
   /// Get the settings that CSS media queries are evaluated against.
   css::MediaSettings mediaSettings() const;
 

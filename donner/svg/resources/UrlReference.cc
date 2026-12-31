@@ -1,8 +1,6 @@
 #include "donner/svg/resources/UrlReference.h"
 
 #include <algorithm>
-#include <array>
-#include <cctype>
 #include <cstddef>
 #include <span>
 #include <vector>
@@ -24,46 +22,12 @@ struct UrlComponents {
   std::optional<std::string_view> fragment;
 };
 
-bool IsSchemeChar(char ch, bool first) {
-  const auto uch = static_cast<unsigned char>(ch);
-  if (std::isalpha(uch) != 0) {
-    return true;
-  }
-  return !first && (std::isdigit(uch) != 0 || ch == '+' || ch == '-' || ch == '.');
-}
-
-std::optional<std::string_view> SplitScheme(std::string_view& rest) {
-  const std::size_t colon = rest.find(':');
-  if (colon == std::string_view::npos || colon == 0) {
-    return std::nullopt;
-  }
-  for (std::size_t i = 0; i < colon; ++i) {
-    if (!IsSchemeChar(rest[i], i == 0)) {
-      return std::nullopt;
-    }
-  }
-  const std::string_view scheme = rest.substr(0, colon);
-  rest.remove_prefix(colon + 1);
-  return scheme;
-}
-
-/// Remove the text from the first \p delimiter on from \p rest, and return what follows it.
-std::optional<std::string_view> SplitAfter(std::string_view& rest, char delimiter) {
-  const std::size_t position = rest.find(delimiter);
-  if (position == std::string_view::npos) {
-    return std::nullopt;
-  }
-  const std::string_view component = rest.substr(position + 1);
-  rest = rest.substr(0, position);
-  return component;
-}
-
 UrlComponents SplitUrl(std::string_view url) {
   UrlComponents result;
   std::string_view rest = url;
-  result.fragment = SplitAfter(rest, '#');
-  result.query = SplitAfter(rest, '?');
-  result.scheme = SplitScheme(rest);
+  result.fragment = SplitUrlAt(rest, '#');
+  result.query = SplitUrlAt(rest, '?');
+  result.scheme = SplitUrlScheme(rest);
   if (rest.starts_with("//")) {
     const std::size_t end = std::min(rest.find('/', 2), rest.size());
     result.authority = rest.substr(2, end - 2);
@@ -208,36 +172,6 @@ std::string_view WithoutFragment(std::string_view base UTILS_LIFETIME_BOUND,
   return storage;
 }
 
-// SPEC: https://url.spec.whatwg.org/#query-percent-encode-set and #path-percent-encode-set,
-// without the control and non-ASCII characters, which both sets contain.
-constexpr std::string_view kEncodedInQuery = " \"#<>";
-constexpr std::string_view kEncodedInPath = " \"#<>?^`{}";
-
-/// Whether \p c is in \p encoded, a control character, or not ASCII.
-bool IsPercentEncoded(char c, std::string_view encoded) {
-  const auto byte = static_cast<unsigned char>(c);
-  return byte < 0x20 || byte > 0x7E || encoded.find(c) != std::string_view::npos;
-}
-
-std::array<char, 3> PercentEncode(char c) {
-  constexpr std::string_view kHexDigits = "0123456789ABCDEF";
-  const auto byte = static_cast<unsigned char>(c);
-  return {'%', kHexDigits[byte >> 4], kHexDigits[byte & 0xF]};
-}
-
-/// Append \p text to \p result, with each byte percent-encoded for which \ref IsPercentEncoded is
-/// true.
-void AppendPercentEncoded(std::string& result, std::string_view text, std::string_view encoded) {
-  for (const char c : text) {
-    if (IsPercentEncoded(c, encoded)) {
-      const std::array<char, 3> escape = PercentEncode(c);
-      result.append(escape.data(), escape.size());
-    } else {
-      result += c;
-    }
-  }
-}
-
 /// Change the scheme and the host of \p url to lowercase. URLs that differ only there are equal.
 // SPEC: https://www.rfc-editor.org/rfc/rfc3986#section-6.2.2.1. The rest of the URL has case.
 void LowercaseSchemeAndHost(std::string& url) {
@@ -260,7 +194,7 @@ void LowercaseSchemeAndHost(std::string& url) {
 /// Percent-encode the characters of the file path \p path that have a meaning in a URL.
 std::string EncodeFilePath(std::string_view path) {
   std::string result;
-  AppendPercentEncoded(result, path, std::string(kEncodedInPath) + "%\\");
+  AppendPercentEncoded(result, path, std::string(kUrlPathEncodeSet) + "%\\");
   return result;
 }
 
@@ -367,10 +301,10 @@ std::string ResolveDocumentUrl(std::string_view base, std::string_view reference
   const std::size_t queryStart = std::min(url.find('?'), url.size());
   std::string encoded;
   encoded.reserve(url.size());
-  AppendPercentEncoded(encoded, url.substr(0, queryStart), kEncodedInPath);
+  AppendPercentEncoded(encoded, url.substr(0, queryStart), kUrlPathEncodeSet);
   if (queryStart < url.size()) {
     encoded += '?';
-    AppendPercentEncoded(encoded, url.substr(queryStart + 1), kEncodedInQuery);
+    AppendPercentEncoded(encoded, url.substr(queryStart + 1), kUrlQueryEncodeSet);
   }
   LowercaseSchemeAndHost(encoded);
   return ResolveUrlReference(base, encoded).value_or("");
@@ -470,7 +404,7 @@ bool DocumentUrlMatcher::matchesPath(std::string_view path) const {
     return path_.empty();
   }
   if (opaque_) {
-    return EqualsEncoded(path_, path, kEncodedInPath);
+    return EqualsEncoded(path_, path, kUrlPathEncodeSet);
   }
   std::optional<Folder> end;
   if (!path.starts_with('/')) {
@@ -514,7 +448,7 @@ bool DocumentUrlMatcher::leaveFolder(Folder& folder) const {
 /// Apply a segment that is not a dot segment to \p folder. The \p last segment is a file name.
 void DocumentUrlMatcher::enterSegment(Folder& folder, std::string_view segment, bool last) const {
   std::size_t end = folder.offset;
-  if (folder.otherSegments > 0 || !SkipEncoded(path_, end, segment, kEncodedInPath) ||
+  if (folder.otherSegments > 0 || !SkipEncoded(path_, end, segment, kUrlPathEncodeSet) ||
       !(last ? end == path_.size() : path_.substr(end).starts_with('/'))) {
     ++folder.otherSegments;
     return;
@@ -561,8 +495,8 @@ bool DocumentUrlMatcher::matchesAuthority(std::optional<std::string_view> author
   }
   const std::size_t hostStart = authority->rfind('@') + 1;
   std::size_t offset = 0;
-  return SkipEncoded(*authority_, offset, authority->substr(0, hostStart), kEncodedInPath) &&
-         SkipEncoded(*authority_, offset, authority->substr(hostStart), kEncodedInPath,
+  return SkipEncoded(*authority_, offset, authority->substr(0, hostStart), kUrlPathEncodeSet) &&
+         SkipEncoded(*authority_, offset, authority->substr(hostStart), kUrlPathEncodeSet,
                      /*lowercase=*/true) &&
          offset == authority_->size();
 }
@@ -571,7 +505,7 @@ bool DocumentUrlMatcher::matchesQuery(std::optional<std::string_view> query) con
   if (!query.has_value() || !query_.has_value()) {
     return query.has_value() == query_.has_value();
   }
-  return EqualsEncoded(*query_, *query, kEncodedInQuery);
+  return EqualsEncoded(*query_, *query, kUrlQueryEncodeSet);
 }
 
 bool IsSameDocumentUrl(std::string_view documentUrl, std::string_view reference) {
