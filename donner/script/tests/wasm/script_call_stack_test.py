@@ -40,8 +40,13 @@ MAXIMUM_DEPTH = {
 }
 
 STACK_ERROR = r"(?i)call stack size exceeded|stack overflow"
-# The parser reaches the limit while it looks ahead, and then reports the next thing it misses.
-OTHER_ERRORS = {"codeFunctions": "missing formal parameter"}
+# The parser looks ahead at a bracket. If it reaches the limit there, it drops that error, goes on, and
+# can report a syntax error at the bracket instead. The script ends in both cases. Which of the two
+# errors it gets depends on how much of the stack is in use where the parser starts.
+OTHER_ERRORS = {
+    "codeFunctions": "missing formal parameter",
+    "codeObjects": "invalid property name",
+}
 
 
 def _shard():
@@ -116,7 +121,8 @@ class ScriptCallStackTest(unittest.TestCase):
         for name, _, works, errors in cases:
             with self.subTest(script=name):
                 self.assertEqual(works, "1", errors)
-                self.assertRegex(errors, OTHER_ERRORS.get(name, STACK_ERROR))
+                other = "|" + OTHER_ERRORS[name] if name in OTHER_ERRORS else ""
+                self.assertRegex(errors, STACK_ERROR + other)
 
 
 if __name__ == "__main__":
