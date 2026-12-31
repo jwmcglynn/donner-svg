@@ -1333,6 +1333,8 @@ struct ResolvedClip {
   /// cache when the entity's computed clip paths change. A null handle (the default) means
   /// nothing may be cached.
   EntityHandle sourceEntity;
+  /// True when a limit refused content or bounds needed by this clip.
+  bool contentRefused = false;
 
   /// Default constructor.
   ResolvedClip() = default;
@@ -1349,7 +1351,8 @@ struct ResolvedClip {
         mask(other.mask ? std::optional<components::ResolvedMask>(other.mask->deepCopy())
                         : std::nullopt),
         boundsFallbackWhenStacked(other.boundsFallbackWhenStacked),
-        sourceEntity(other.sourceEntity) {}
+        sourceEntity(other.sourceEntity),
+        contentRefused(other.contentRefused) {}
 
   /// Deep-copy assignment operator.
   ResolvedClip& operator=(const ResolvedClip& other) {
@@ -1361,6 +1364,7 @@ struct ResolvedClip {
                         : std::nullopt;
       boundsFallbackWhenStacked = other.boundsFallbackWhenStacked;
       sourceEntity = other.sourceEntity;
+      contentRefused = other.contentRefused;
     }
     return *this;
   }

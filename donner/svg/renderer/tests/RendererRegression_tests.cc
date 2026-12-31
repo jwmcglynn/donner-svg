@@ -20128,6 +20128,114 @@ TEST_F(RendererRegressionTests, MaskWithAMissingOrInvisibleFileShowsItsContent) 
   }
 }
 
+/// A refused `<use>` inside a `<clipPath>` (direct or nested) makes the clip incomplete, so a mask
+/// containing that clipped shape hides its element.
+TEST_F(RendererRegressionTests, MaskWithARefusedUseInClipPathDoesNotShowWhatItHides) {
+  for (const std::string_view content : {
+           R"svg(<defs><clipPath id="c"><use href="#box"/></clipPath></defs>
+                 <rect width="64" height="64" fill="white"/>
+                 <rect width="64" height="64" clip-path="url(#c)"/>)svg",
+           R"svg(<defs><clipPath id="inner"><use href="#box"/></clipPath>
+                       <clipPath id="outer" clip-path="url(#inner)">
+                         <rect width="64" height="64"/></clipPath></defs>
+                 <rect width="64" height="64" fill="white"/>
+                 <rect width="64" height="64" clip-path="url(#outer)"/>)svg",
+       }) {
+    SCOPED_TRACE(content);
+    ExpectRefusedCopyHidesTheMiddle(content);
+  }
+}
+
+/// A group whose `objectBoundingBox` mask or clip depends on a refused `<use>` has incomplete
+/// bounds, so the group is hidden instead of shifting the mask or clip onto the remaining geometry.
+TEST_F(RendererRegressionTests, ElementWithObjectBoundingBoxEffectAndRefusedUseIsHidden) {
+  constexpr std::string_view kDefs =
+      R"svg(<defs>
+              <mask id="mUnits" maskUnits="objectBoundingBox" x="0.6" y="0" width="0.4" height="1">
+                <rect x="0" y="0" width="64" height="64" fill="white"/>
+              </mask>
+              <mask id="mContent" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"
+                    maskContentUnits="objectBoundingBox">
+                <rect x="0.6" y="0" width="0.4" height="1" fill="white"/>
+              </mask>
+              <clipPath id="cObb" clipPathUnits="objectBoundingBox">
+                <rect x="0.6" y="0" width="0.4" height="1"/>
+              </clipPath>
+              <clipPath id="cUser" clipPathUnits="userSpaceOnUse">
+                <rect x="0" y="0" width="64" height="64"/>
+              </clipPath>
+              <rect id="rightEdge" x="50" width="14" height="64"/>
+            </defs>)svg";
+  struct Case {
+    std::string_view label;
+    std::string_view groupAttr;
+  };
+  for (const Case& c : {
+           Case{"maskUnits", R"svg(mask="url(#mUnits)")svg"},
+           Case{"maskContentUnits", R"svg(mask="url(#mContent)")svg"},
+           Case{"clipPathUnits", R"svg(clip-path="url(#cObb)")svg"},
+       }) {
+    SCOPED_TRACE(c.label);
+    for (const bool refusesCopies : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "refusesCopies=" << refusesCopies);
+      const std::string content =
+          std::string(kDefs) + "<g " + std::string(c.groupAttr) +
+          R"svg(><rect width="38" height="64" fill="#008000"/><use href="#rightEdge"/></g>)svg";
+      SVGDocument document = ParseSvg(DocumentWithCopies(content, refusesCopies));
+      ExpectMiddlePixelInEachFrame(document, {0, 0, 0, 0});
+    }
+  }
+  // Control: userSpaceOnUse clip does not depend on the refused `<use>` for its bounds, whereas
+  // objectBoundingBox clip does (even with a hidden `<use>`, which has no visible-child loss).
+  // Use clip-path rather than mask because ShadowTreeResourceBudget latches and refuses mask
+  // copies too once exhausted.
+  SVGDocument obbHiddenDoc =
+      ParseSvg(DocumentWithCopies(std::string(kDefs) + R"svg(<g clip-path="url(#cObb)">
+              <rect width="38" height="64" fill="#008000"/>
+              <use visibility="hidden" href="#rightEdge"/></g>)svg",
+                                  /*refusesCopies=*/true));
+  ExpectMiddlePixelInEachFrame(obbHiddenDoc, {0, 0, 0, 0});
+  SVGDocument userSpaceDoc =
+      ParseSvg(DocumentWithCopies(std::string(kDefs) + R"svg(<g clip-path="url(#cUser)">
+              <rect width="38" height="64" fill="#008000"/>
+              <use visibility="hidden" href="#box"/></g>)svg",
+                                  /*refusesCopies=*/true));
+  ExpectMiddlePixelInEachFrame(userSpaceDoc, {0, 128, 0, 255});
+}
+
+/// A refused `<use visibility="hidden">` still counts as lost content when its target explicitly
+/// overrides `visibility: visible`, and does not count when the target stays hidden.
+TEST_F(RendererRegressionTests, MaskWithAHiddenRefusedUseCountsVisibleTargetsOnly) {
+  for (const std::string_view content : {
+           R"svg(<defs><rect id="visBox" x="40" width="24" height="64" visibility="visible"/>
+                 </defs><use visibility="hidden" href="#visBox"/>)svg",
+           R"svg(<defs><g id="mixedGroup" visibility="hidden">
+                   <rect x="40" width="24" height="64" visibility="visible"/></g>
+                 </defs><use visibility="hidden" href="#mixedGroup"/>)svg",
+           R"svg(<defs><rect id="visLeaf" x="40" width="24" height="64" visibility="visible"/>
+                   <g id="nestedUse" visibility="hidden"><use href="#visLeaf"/></g>
+                 </defs><use visibility="hidden" href="#nestedUse"/>)svg",
+       }) {
+    SCOPED_TRACE(content);
+    ExpectRefusedCopyHidesTheMiddle(content);
+  }
+  for (const std::string_view content : {
+           R"svg(<use visibility="hidden" href="#box"/>)svg",
+           R"svg(<defs><g id="hiddenGroup" visibility="hidden">
+                   <rect x="40" width="24" height="64"/></g>
+                 </defs><use visibility="hidden" href="#hiddenGroup"/>)svg",
+           R"svg(<defs><rect id="noneBox" x="40" width="24" height="64" display="none"
+                   visibility="visible"/></defs><use visibility="hidden" href="#noneBox"/>)svg",
+       }) {
+    SCOPED_TRACE(content);
+    const std::string svg = DocumentWithCopies(content, /*refusesCopies=*/true);
+    ExpectMaskedPixelInEachFrame(
+        R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
+            EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg",
+        {0, 128, 0, 255});
+  }
+}
+
 /// More characters than the layout takes. The text has no `x` or `y` in the tests below, because
 /// the copy of its positions would be refused before the layout.
 std::string TextThatIsNotLaidOut() {

@@ -793,6 +793,10 @@ private:
   void recordRefusedPattern(Registry& registry,
                             const components::RenderingInstanceComponent& instance,
                             const components::PaintResolvedReference& ref);
+  /// Calls \ref recordLostContent for a hidden `<use>` whose refused target could still be visible.
+  void recordRefusedHiddenUse(Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              bool filterHidesElement, bool cullDraw);
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.
   struct PaintBounds {
     Box2d box;      ///< The bounds.

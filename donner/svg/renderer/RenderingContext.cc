@@ -1401,6 +1401,7 @@ public:
     ClipTransformBounds transformBounds;
     int maxRelativeDepth = 0;
     bool cycleDetected = false;
+    bool contentRefused = false;
   };
 
   struct NestedReferenceMapping {
@@ -1425,6 +1426,7 @@ public:
     bool geometryRefused = false;
     bool cycleDetected = false;
     bool hasAnyChildren = false;
+    bool contentRefused = false;
     bool valid = true;
   };
 
@@ -1633,6 +1635,7 @@ public:
     collection.hasRootSpaceReset =
         collection.hasRootSpaceReset || mapping.resetsToRootSpace || child.list->hasRootSpaceReset;
     collection.geometryRefused = collection.geometryRefused || child.list->geometryRefused;
+    collection.contentRefused = collection.contentRefused || child.contentRefused;
     collection.entries.emplace_back(ComputedClipPathsComponent::NestedClipPath{
         .list = child.list,
         .parentFromNested = mapping.parentFromNested,
@@ -1665,6 +1668,7 @@ public:
       parent.transformBounds = unshared.transformBounds;
       parent.hasRootSpaceReset = parent.hasRootSpaceReset || unshared.hasRootSpaceReset;
       parent.geometryRefused = parent.geometryRefused || unshared.geometryRefused;
+      parent.contentRefused = parent.contentRefused || unshared.contentRefused;
     }
     return valid;
   }
@@ -1683,6 +1687,7 @@ public:
     collection.cycleDetected = collection.cycleDetected || child.cycleDetected;
     collection.maxRelativeDepth = std::max(collection.maxRelativeDepth, 1 + child.maxRelativeDepth);
     if (collection.state.budgetExceeded || !child.list) {
+      collection.contentRefused = collection.contentRefused || child.contentRefused;
       return false;
     }
     if (tryAttachSharedNestedClip(child, mapping, collection)) {
@@ -1888,6 +1893,37 @@ public:
                        style.clipRule.get().value_or(ClipRule::NonZero), collection);
   }
 
+  bool recordRefusedClipUse(EntityHandle child, bool useVisible,
+                            const ComputedShadowTreeComponent* shadow,
+                            ClipPathCollection& collection) {
+    if (!shadow || !shadow->isRefused(ShadowBranchType::Main)) {
+      return false;
+    }
+    if (useVisible || ShadowTreeSystem::refusedUseHasVisibleTarget(registry_, child)) {
+      collection.contentRefused = true;
+      collection.hasAnyChildren = true;
+    }
+    return true;
+  }
+
+  void appendClipUseChild(EntityHandle child, ClipPathCollection& collection) {
+    const auto* useStyle = child.try_get<ComputedStyleComponent>();
+    if (!useStyle || !useStyle->properties() ||
+        useStyle->properties()->display.get().value() == Display::None) {
+      return;
+    }
+    const bool useVisible = clipChildIsVisible(*useStyle->properties(), true);
+    const auto* shadow = child.try_get<ComputedShadowTreeComponent>();
+    if (recordRefusedClipUse(child, useVisible, shadow, collection) || !useVisible || !shadow ||
+        !shadow->mainBranch) {
+      return;
+    }
+    const Entity shadowRoot = shadow->mainBranch->shadowRoot();
+    if (shadowRoot != entt::null && passesConditionalProcessing(shadowRoot)) {
+      appendClipPathFromEntity(EntityHandle(registry_, shadowRoot), true, collection);
+    }
+  }
+
   void appendClipChildGeometryAndUse(EntityHandle child, ClipPathCollection& collection) {
     if (!passesConditionalProcessing(child.entity())) {
       return;
@@ -1897,17 +1933,7 @@ public:
     if (!type || type->type() != ElementType::Use) {
       return;
     }
-    const auto* useStyle = child.try_get<ComputedStyleComponent>();
-    if (!useStyle || !clipChildIsVisible(*useStyle->properties(), true)) {
-      return;
-    }
-    const auto* shadow = child.try_get<ComputedShadowTreeComponent>();
-    if (shadow && shadow->mainBranch) {
-      const Entity shadowRoot = shadow->mainBranch->shadowRoot();
-      if (shadowRoot != entt::null && passesConditionalProcessing(shadowRoot)) {
-        appendClipPathFromEntity(EntityHandle(registry_, shadowRoot), true, collection);
-      }
-    }
+    appendClipUseChild(child, collection);
   }
 
   void appendClipChildAndUse(EntityHandle child, ClipPathCollection& collection) {
@@ -1918,6 +1944,7 @@ public:
     const std::size_t savedFlattenedCount = collection.flattenedCount;
     const ClipTransformBounds savedTransformBounds = collection.transformBounds;
     const bool hadChildren = collection.hasAnyChildren;
+    const bool savedContentRefused = collection.contentRefused;
     appendClipChildGeometryAndUse(child, collection);
     if (!collection.valid) {
       collection.entries.erase(collection.entries.begin() + entryCount, collection.entries.end());
@@ -1925,6 +1952,7 @@ public:
       collection.transformBounds = savedTransformBounds;
       collection.hasAnyChildren = hadChildren;
       if (!collection.state.budgetExceeded) {
+        collection.contentRefused = savedContentRefused;
         collection.valid = true;
       }
     }
@@ -1988,6 +2016,7 @@ public:
       shared.maxRelativeDepth = collection.maxRelativeDepth;
       shared.visitCount = collection.state.visitedReferences - visitsBefore;
       shared.transformBounds = collection.transformBounds;
+      shared.contentRefused = collection.contentRefused;
       shared.built = true;
       return;
     }
@@ -1998,10 +2027,12 @@ public:
       shared.list = nullptr;
       shared.maxRelativeDepth = kMaxClipPathDepth;
       shared.visitCount = collection.state.visitedReferences - visitsBefore;
+      shared.contentRefused = collection.contentRefused;
       shared.built = true;
     } else if (!collection.state.budgetExceeded && collection.cycleDetected) {
       shared.topLevelCyclicList = builtList;
       shared.topLevelCyclicFontDependencies = std::move(capturedFonts);
+      shared.topLevelCyclicContentRefused = collection.contentRefused;
       shared.topLevelCyclicBuilt = true;
     }
   }
@@ -2021,12 +2052,15 @@ public:
           .transformBounds = shared.transformBounds,
           .maxRelativeDepth = shared.maxRelativeDepth,
           .cycleDetected = false,
+          .contentRefused = shared.contentRefused,
       };
     }
     if (depth == 0 && state.visitedReferences == 0 && shared.topLevelCyclicBuilt) {
       ++state.visitedReferences;
       recordSharedClipFonts(shared.topLevelCyclicFontDependencies);
-      return BuiltClipPath{.list = shared.topLevelCyclicList, .cycleDetected = true};
+      return BuiltClipPath{.list = shared.topLevelCyclicList,
+                           .cycleDetected = true,
+                           .contentRefused = shared.topLevelCyclicContentRefused};
     }
     return std::nullopt;
   }
@@ -2073,6 +2107,7 @@ public:
       list->flattenedCount = collection.flattenedCount;
       list->hasRootSpaceReset = collection.hasRootSpaceReset;
       list->geometryRefused = collection.geometryRefused;
+      list->contentRefused = collection.contentRefused;
       builtList = std::move(list);
     }
 
@@ -2082,6 +2117,7 @@ public:
         .transformBounds = collection.transformBounds,
         .maxRelativeDepth = collection.maxRelativeDepth,
         .cycleDetected = collection.cycleDetected,
+        .contentRefused = collection.contentRefused,
     };
   }
 
@@ -2494,10 +2530,12 @@ public:
       RecursionGuard guard;
       guard.add(styleEntity);
       ClipPathTraversalState state{guard};
-      paths.sharedList =
-          buildOrReuseSharedClipPath(resolved.reference.handle, state, /*depth=*/0).list;
+      BuiltClipPath built =
+          buildOrReuseSharedClipPath(resolved.reference.handle, state, /*depth=*/0);
+      paths.sharedList = std::move(built.list);
       paths.geometryRefused =
           state.budgetExceeded || (paths.sharedList && paths.sharedList->geometryRefused);
+      paths.hasRefusedContent = built.contentRefused;
     }
 #ifdef DONNER_TEXT_ENABLED
     capture.reset();
