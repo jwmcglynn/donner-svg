@@ -563,16 +563,22 @@ TEST_F(StyleSystemTest, AnimatedTextShadowInterpolatesOffsetsBlurAndColor) {
       <text id="fromNone">a
         <animate attributeName="text-shadow" from="none" to="10px 4px 2px red" dur="10s"/>
       </text>
+      <text id="toOnly" style="text-shadow: 10px 0 red">a
+        <animate attributeName="text-shadow" to="30px 0 red" dur="10s"/>
+      </text>
     </svg>)svg");
   auto& registry = document.registry();
   const auto target = document.querySelector("#t")->entityHandle();
   const auto fromNone = document.querySelector("#fromNone")->entityHandle();
+  const auto toOnly = document.querySelector("#toOnly")->entityHandle();
   ParseWarningSink warnings = ParseWarningSink::Disabled();
+  (void)styleSystem.computeStyle(toOnly, warnings);
   registry.ctx().emplace<AnimationStyleContext>().enabled = true;
 
   AnimationSystem().advance(registry, 5.0, nullptr);
   styleSystem.invalidateComputed(target);
   styleSystem.invalidateComputed(fromNone);
+  styleSystem.invalidateComputed(toOnly);
   const auto& mid = *styleSystem.computeStyle(target, warnings).properties();
   ASSERT_THAT(mid.textShadow.getStoredValue(), testing::NotNull());
   ASSERT_THAT(*mid.textShadow.getStoredValue(), testing::SizeIs(1));
@@ -591,6 +597,15 @@ TEST_F(StyleSystemTest, AnimatedTextShadowInterpolatesOffsetsBlurAndColor) {
   EXPECT_DOUBLE_EQ(noneShadow.offsetY.value, 2.0);
   EXPECT_DOUBLE_EQ(noneShadow.blurRadius.value, 1.0);
   EXPECT_THAT(noneShadow.color, testing::Optional(css::Color(css::RGBA(128, 0, 0, 128))));
+
+  const auto& midToOnly = *styleSystem.computeStyle(toOnly, warnings).properties();
+  ASSERT_THAT(midToOnly.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*midToOnly.textShadow.getStoredValue(), testing::SizeIs(1));
+  const TextShadow& toOnlyShadow = (*midToOnly.textShadow.getStoredValue())[0];
+  EXPECT_DOUBLE_EQ(toOnlyShadow.offsetX.value, 20.0);
+  EXPECT_DOUBLE_EQ(toOnlyShadow.offsetY.value, 0.0);
+  EXPECT_DOUBLE_EQ(toOnlyShadow.blurRadius.value, 0.0);
+  EXPECT_THAT(toOnlyShadow.color, testing::Optional(css::Color(css::RGBA(255, 0, 0, 255))));
 }
 
 TEST_F(StyleSystemTest, AnimatedUnderlineOffsetMixedUnitsUpdatesComputedStyle) {
