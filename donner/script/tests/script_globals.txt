@@ -118,6 +118,7 @@ global:
   Symbol
   Symbol(Symbol.toStringTag)
   SyntaxError
+  TimeEvent
   TypeError
   UIEvent
   URIError
@@ -1168,6 +1169,10 @@ global.WheelEvent.prototype:
 global.FocusEvent.prototype:
   constructor
   relatedTarget
+global.TimeEvent.prototype:
+  constructor
+  detail
+  view
 global.SVGAnimatedString.prototype:
   animVal
   baseVal

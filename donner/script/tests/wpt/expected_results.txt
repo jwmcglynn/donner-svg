@@ -38,11 +38,11 @@ svg/animations/repeat-iteration-event-004.svg: OK
 svg/animations/repeat-iteration-event-005.svg: OK
   FAIL repeat-iteration-event-005
 
-svg/animations/repeat-iteration-event-006.svg: TIMEOUT
-  TIMEOUT repeat-iteration-event-006
+svg/animations/repeat-iteration-event-006.svg: OK
+  FAIL repeat-iteration-event-006
 
-svg/animations/repeatcount-numeric-limit.tentative.svg: TIMEOUT
-  TIMEOUT repeatcount-numeric-limit
+svg/animations/repeatcount-numeric-limit.tentative.svg: OK
+  FAIL repeatcount-numeric-limit
 
 svg/animations/scripted/end-element-on-inactive-element.svg: OK
   FAIL endElement() on an inactive element
