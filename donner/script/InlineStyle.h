@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-#include "donner/base/RcString.h"
+#include "donner/css/Declaration.h"
 
 namespace donner::script {
 
@@ -19,19 +19,16 @@ namespace donner::script {
  */
 class InlineStyle {
 public:
-  /// One declaration, such as `fill: red`.
-  struct Declaration {
-    RcString name;     ///< Name in lowercase, except for custom properties.
-    std::string text;  ///< Value without `!important`.
-    bool isImportant = false;
-  };
-
   /// Read the value of a `style` attribute. If a property occurs more than once, the declaration
   /// that applies stays.
   explicit InlineStyle(std::string_view attribute);
 
   /// Find the declaration of a property, or null if there is none.
-  const Declaration* find(std::string_view name) const;
+  const css::Declaration* find(std::string_view name) const;
+
+  /// Get the text of the value of a property without `!important`, or an empty text if there is no
+  /// declaration.
+  std::string valueOf(std::string_view name) const;
 
   /**
    * Set a property. An empty value removes it.
@@ -52,7 +49,7 @@ public:
   bool remove(std::string_view name);
 
   /// All declarations in their order.
-  const std::vector<Declaration>& declarations() const { return declarations_; }
+  const std::vector<css::Declaration>& declarations() const { return declarations_; }
 
   /// Get the text for the `style` attribute.
   std::string toText() const;
@@ -61,7 +58,7 @@ public:
   static std::uint64_t NameComparisonsForTesting();
 
 private:
-  std::vector<Declaration> declarations_;
+  std::vector<css::Declaration> declarations_;
 };
 
 /// Get the name that a CSS property has in scripts. For example, `stroke-width` becomes

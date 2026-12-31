@@ -23,6 +23,10 @@ std::optional<ResolvedFilterEffect> ResolveFilterEffects(
   return std::nullopt;
 }
 
+bool FilterMakesLayer(const Registry& /*registry*/, const ResolvedFilterEffect& /*filter*/) {
+  return false;
+}
+
 void InstantiateComputedFilters(Registry& /*registry*/, ParseWarningSink& /*warningSink*/) {}
 
 void ReportOmittedFilters(Registry& registry, ParseWarningSink& warningSink) {

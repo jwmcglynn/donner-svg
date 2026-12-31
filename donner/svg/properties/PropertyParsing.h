@@ -129,12 +129,9 @@ std::optional<ParseDiagnostic> Parse(const PropertyParseFnParams& params,
                                      ParseCallbackFn callbackFn,
                                      Property<T, kCascade>* destination) {
   if (destination->isSpecified() && params.specificity < destination->specificity) {
-    // Existing specificity is higher than the new one, so we don't need to parse.
     return std::nullopt;
   }
 
-  // If the property is set to a built-in keyword, such as "inherit", the property has already been
-  // parsed so we can just set based on the value of explicitState.
   if (params.explicitState != PropertyState::NotSet) {
     destination->set(params.explicitState, params.specificity);
     return std::nullopt;
@@ -146,9 +143,8 @@ std::optional<ParseDiagnostic> Parse(const PropertyParseFnParams& params,
       destination->set(PropertyState::ExplicitUnset, params.specificity);
       return std::nullopt;
     }
-    // If there is a parse error, the CSS specification requires user agents to ignore the
-    // declaration, and not modify the existing value.
-    // See https://www.w3.org/TR/CSS2/syndata.html#ignore.
+    // SPEC: CSS Cascade 5, section 5 (Filtering): a declaration applies only if its value matches
+    // the syntax of the property, so keep the existing value.
     return std::move(result.error());
   }
 

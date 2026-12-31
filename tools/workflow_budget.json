@@ -1,10 +1,10 @@
 {
   "tree": {
-    "lines": 5853,
-    "comment_lines": 593,
-    "multiline_runs": 70,
+    "lines": 5849,
+    "comment_lines": 592,
+    "multiline_runs": 69,
     "longest_run": 225,
-    "run_expressions": 10,
+    "run_expressions": 9,
     "longest_if": 369
   },
   "files": {
@@ -89,11 +89,11 @@
       "longest_if": 0
     },
     ".github/workflows/github_hosted_nightly.yml": {
-      "lines": 127,
-      "comment_lines": 18,
-      "multiline_runs": 2,
+      "lines": 123,
+      "comment_lines": 17,
+      "multiline_runs": 1,
       "longest_run": 25,
-      "run_expressions": 2,
+      "run_expressions": 1,
       "longest_if": 70
     },
     ".github/workflows/lint.yml": {

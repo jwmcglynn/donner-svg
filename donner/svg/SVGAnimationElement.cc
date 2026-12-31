@@ -7,7 +7,8 @@
 namespace donner::svg {
 
 std::optional<SVGElement> SVGAnimationElement::targetElement() const {
-  // Resolving the target fills the namespace cache.
+  // INVARIANT: Take write access even for this read. Resolving the target fills the namespace
+  // cache.
   DocumentWriteAccess access = handle_.writeAccess();
   Registry& registry = access.registry();
   const Entity target = components::AnimationSystem().animationTarget(registry, handle_.entity());

@@ -329,7 +329,8 @@ SECRET_NAMES_BUILDBUDDY = ("BUILDBUDDY_API_KEY", "BUILDBUDDY_API_KEY_READONLY")
 # Anything that can start Bazel: the client itself, directly or by path, and the repository's
 # wrappers that run it.
 BAZEL_COMMAND = re.compile(r"(?:^|[\s/\"'(=])bazel(?:isk)?\b(?!-)|\$\{?bazel_bin\b|"
-                           r"ci_bazel_test\.sh|run-browser-ci\.sh|test_with_exclusions\.py")
+                           r"ci_bazel_test\.sh|run-browser-ci\.sh|test_with_exclusions\.py|"
+                           r"hosted_nightly_build\.sh")
 
 
 def _exports_trust(workflow, name):
@@ -3881,7 +3882,8 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 "          trusted-pr: ${{ needs.gatekeeper.outputs.trusted_pr }}\n",
                 "          trusted-pr: 'true'\n", 1), "neither main nor a trusted"),
             "key outside the action": (nightly, files[nightly].replace(
-                "      - name: Build //...\n", "      - name: Build //...\n        env:\n"
+                "      - name: Build this part of //...\n",
+                "      - name: Build this part of //...\n        env:\n"
                 "          KEY: ${{ secrets.BUILDBUDDY_API_KEY }}\n", 1), "outside the action"),
             "pull request lane without Renovate reader": (main, files[main].replace(
                 "      - name: Configure BuildBuddy read-only cache\n" + reader_if +
@@ -3897,6 +3899,11 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 "        run: bazel build //donner/base\n\n"
                 "      - name: Restore Bazel action cache\n", 1),
                 "runs Bazel before configuring BuildBuddy"),
+            "nightly build before the cache": (nightly, files[nightly].replace(
+                "      - name: Configure BuildBuddy remote cache\n", "      - name: Early build\n"
+                "        run: tools/ci/hosted_nightly_build.sh core\n\n"
+                "      - name: Configure BuildBuddy remote cache\n", 1),
+                "runs Bazel before configuring BuildBuddy"),
             "wrapper before the cache": (wasm, files[wasm].replace(
                 "      - name: Restore Bazel action cache\n", "      - name: Early browser run\n"
                 "        run: bash tools/run-browser-ci.sh\n\n"
@@ -3908,8 +3915,8 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "fallback turned off for one step": (main, fallback_off,
                 "overrides the BuildBuddy local fallback"),
             "fallback turned off for the job": (nightly, files[nightly].replace(
-                "        linker: [default, gold]\n    steps:\n",
-                "        linker: [default, gold]\n    env:\n      FLAGS: "
+                "          - core\n    steps:\n",
+                "          - core\n    env:\n      FLAGS: "
                 "--noincompatible_remote_local_fallback_for_remote_cache\n    steps:\n", 1),
                 "overrides the BuildBuddy local fallback"),
             "fallback turned off for the workflow": (nightly, files[nightly].replace(

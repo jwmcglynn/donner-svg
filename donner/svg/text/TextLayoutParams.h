@@ -53,7 +53,8 @@ struct TextLayoutParams {
   /// Does not affect text paths.
   double textIndentPx = 0.0;
 
-  // Later fields go last so positional initializers of the earlier fields stay valid.
+  // INVARIANT: Add new fields after the existing ones, or positional initializers of the earlier
+  // fields break.
 
   /// `direction` of the `<text>` element, the base direction of its bidi paragraphs.
   Direction direction = Direction::Ltr;

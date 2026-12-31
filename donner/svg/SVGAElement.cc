@@ -8,12 +8,9 @@ namespace donner::svg {
 SVGAElement SVGAElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
 
-  // `<a>` is a transparent grouping element: outside of text it groups arbitrary graphics like
-  // `<g>`, so it must traverse its children normally (RenderingBehavior::Default). Inside a text
-  // root the renderer never reaches it - the text layout descends through it via the
-  // TextComponent/TextPositioningComponent inherited from SVGTextPositioningElement - so it acts as
-  // a `<tspan>`-style text-content group without needing NoTraverseChildren.
-
+  // INVARIANT: Do not set NoTraverseChildren here, as `<tspan>` does. Outside of text, `<a>` groups
+  // arbitrary graphics like `<g>`, so its children must be rendered. Inside text, the text layout
+  // handles it and the renderer never reaches it.
   return SVGAElement(handle);
 }
 

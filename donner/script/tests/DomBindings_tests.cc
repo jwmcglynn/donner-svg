@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <set>
@@ -12,6 +13,7 @@
 #include "donner/script/tests/DomBindingsTestUtils.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/properties/PropertySerialization.h"
 
 using testing::Eq;
 using testing::Ge;
@@ -559,8 +561,8 @@ INSTANTIATE_TEST_SUITE_P(
                        "(a.setAttribute('style', 'width: 100; height: 0'),"
                        " [a.style.width, a.style.height, a.getAttribute('style'),"
                        "  (a.style.fill = 'red', a.style.width), a.getAttribute('style')])",
-                       "100px,0,width: 100; height: 0,100px,"
-                       "width: 100px; height: 0; fill: red;"},
+                       "100px,0px,width: 100; height: 0,100px,"
+                       "width: 100px; height: 0px; fill: red;"},
         ExpressionCase{"ImportantSizeWithoutUnitInAttribute",
                        "(a.setAttribute('style', 'width: 100 !important'), a.style.fill = 'red',"
                        " [a.style.getPropertyPriority('width'), a.getAttribute('style')])",
@@ -570,7 +572,18 @@ INSTANTIATE_TEST_SUITE_P(
                        " [a.style['stop-opacity'], a.style.getPropertyValue('stop-opacity')])",
                        "0.5,0.5"},
         ExpressionCase{"FloodOpacity", "(a.style['flood-opacity'] = '20%', a.style.floodOpacity)",
-                       "20%"},
+                       "0.2"},
+        ExpressionCase{
+            "ReadingKeepsTheAttribute",
+            "(a.setAttribute('style', 'fill:#F00;width:5;r:0 ; x:9'),"
+            " [a.style.fill, a.style.width, a.style.getPropertyValue('r'), a.style.cssText,"
+            "  a.style.item(0), a.style.length, a.getAttribute('style')].join('|'))",
+            "rgb(255, 0, 0)|5px|0px|fill: rgb(255, 0, 0); width: 5px; r: 0px;|fill|3|"
+            "fill:#F00;width:5;r:0 ; x:9"},
+        ExpressionCase{"WritingGivesAllValuesTheirCanonicalText",
+                       "(a.setAttribute('style', 'fill:#F00;other:#F00'), a.style.r = 0,"
+                       " a.getAttribute('style'))",
+                       "fill: rgb(255, 0, 0); other: #F00; r: 0px;"},
         ExpressionCase{"Transform",
                        "(a.style.transform = 'scale(2)', a.style.transform = 'none 1',"
                        " a.style.transform)",
@@ -584,6 +597,12 @@ INSTANTIATE_TEST_SUITE_P(
                        "(a.style.colorScheme = 'light dark', a.style.colorScheme = 'only',"
                        " [a.style.colorScheme, a.getAttribute('style')])",
                        "light dark,color-scheme: light dark;"},
+        ExpressionCase{"ClipAndWhiteSpaceCollapse",
+                       "(a.style.clip = 'RECT(0 1PX auto 2px)',"
+                       " a.style.whiteSpaceCollapse = 'Preserve-Breaks',"
+                       " [a.style.clip, a.style.whiteSpaceCollapse, a.style.cssText].join('|'))",
+                       "rect(0px, 1px, auto, 2px)|preserve-breaks|clip: rect(0px, 1px, auto, 2px);"
+                       " white-space-collapse: preserve-breaks;"},
         ExpressionCase{"RemoveWithEmptyText",
                        "(a.style.fill = 'red', a.style.fill = '', a.getAttribute('style'))", ""},
         ExpressionCase{"RemoveWithNull",
@@ -734,6 +753,13 @@ TEST_F(DomBindingsTest, ChangesAreWrittenToTheSource) {
                   "a.parentNode.insertBefore(g, a); g.appendChild(a);"),
               Eq(std::nullopt));
   EXPECT_THAT(view.sourceText(), HasSubstr(R"(<g><rect id="a" fill="red"/></g>)"));
+}
+
+TEST_F(DomBindingsTest, ReadingOneStyleValueMakesNoOtherText) {
+  load(R"(<rect id="a" style="fill: #F00; stroke-dasharray: 1 2 3; r: 5px"/>)");
+  const std::uint64_t before = svg::PropertySerializationReadsForTesting();
+  EXPECT_THAT(evaluate("document.getElementById('a').style.fill"), Eq("rgb(255, 0, 0)"));
+  EXPECT_THAT(svg::PropertySerializationReadsForTesting() - before, Eq(1));
 }
 
 TEST_F(DomBindingsTest, PropertiesOfAScriptStayOnTheElement) {

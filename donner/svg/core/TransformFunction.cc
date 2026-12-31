@@ -106,7 +106,8 @@ Transform2d TransformFunction::parentFromLocal() const {
     case Type::Rotate: {
       const double radians = arguments_[0] * MathConstants<double>::kDegToRad;
       const Vector2d offset = center();
-      // `Vector2d` compares with a tolerance, which would drop a tiny center.
+      // INVARIANT: Compare the coordinates themselves. `Vector2d` compares with a tolerance, which
+      // would drop a tiny center.
       if (offset.x == 0.0 && offset.y == 0.0) {
         return Transform2d::Rotate(radians);
       }
@@ -126,7 +127,8 @@ Transform2d TransformFunction::ConsolidatedParentFromLocal(
     std::span<const TransformFunction> functions) {
   Transform2d parentFromLocal;
   for (const TransformFunction& function : functions) {
-    // Each function applies before the ones to its left.
+    // SPEC: CSS Transforms 1, section 3 (The Transform Rendering Model): functions are multiplied
+    // from left to right, so each function applies before the ones to its left.
     const Transform2d localFromInner = function.parentFromLocal();
     parentFromLocal = localFromInner * parentFromLocal;
   }

@@ -8,7 +8,8 @@ namespace donner::svg {
 
 Transform2d PreserveAspectRatio::elementContentFromViewBoxTransform(
     const Box2d& size, std::optional<Box2d> viewBox) const {
-  // An empty viewBox disables rendering, so there is no content to scale.
+  // SPEC: SVG 2, section 8.6 (The viewBox attribute): a width or height of zero disables rendering,
+  // so there is no content to scale.
   if (!viewBox || viewBox->isEmpty()) {
     return Transform2d::Translate(size.topLeft);
   }

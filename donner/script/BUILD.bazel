@@ -93,10 +93,10 @@ donner_cc_library(
     srcs = ["InlineStyle.cc"],
     hdrs = ["InlineStyle.h"],
     implementation_deps = [
-        "//donner/css",
+        "//donner/base",
         "//donner/svg:svg_core",
     ],
-    deps = ["//donner/base"],
+    deps = ["//donner/css"],
 )
 
 # Gives scripts access to an SVG document.
@@ -192,6 +192,17 @@ donner_cc_test(
     name = "script_engine_tests",
     srcs = ["tests/ScriptEngine_tests.cc"],
     shard_count = 4,
+    deps = [
+        ":quickjs_symbols",
+        ":script_engine",
+        "@com_google_gtest//:gtest_main",
+        "@quickjs-ng//:quickjs",
+    ],
+)
+
+donner_cc_test(
+    name = "script_expression_tests",
+    srcs = ["tests/ScriptExpressions_tests.cc"],
     deps = [
         ":quickjs_symbols",
         ":script_engine",

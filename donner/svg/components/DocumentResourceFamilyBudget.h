@@ -16,10 +16,19 @@ namespace donner::svg::components {
 class SubDocumentAdmission;
 struct SubDocumentAdmissionState;
 
-/** Shared live-memory envelope for a root SVG document and all cached subdocuments. */
+/**
+ * Shared live-memory envelope for a root SVG document and all cached subdocuments.
+ *
+ * The limits apply to the content of the documents. Caches that a renderer charges here are counted
+ * separately, see \ref tryReserveCache. A cache only gets what the content leaves free at that
+ * time, but content never has to wait for caches. So with the default limits at most 192 MiB are
+ * charged to a family: 128 MiB of content, and at most 64 MiB of caches that the Geode renderer
+ * charges to it. The charges pass 128 MiB only if content is added after the caches were filled.
+ * The software renderer does not charge what it keeps.
+ */
 class DocumentResourceFamilyBudget {
 public:
-  /// Default maximum aggregate retained bytes across all resource kinds.
+  /// Default maximum aggregate retained bytes across all resource kinds, without caches.
   static constexpr std::size_t kDefaultMaximumTotalRetainedBytes = 128 * 1024 * 1024;
 
   /// Separate ceiling for provisional style records, diagnostics and worker-front metadata.
@@ -39,13 +48,13 @@ public:
   struct Limits {
     /// Maximum retained parsed payload bytes.
     std::size_t parsedPayloadBytes = 64 * 1024 * 1024;
-    /// Maximum retained geometry bytes.
+    /// Maximum retained geometry bytes. Caches must fit in it together with the geometry.
     std::size_t geometryBytes = 64 * 1024 * 1024;
     /// Maximum retained computed-filter bytes.
     std::size_t computedFilterBytes = 64 * 1024 * 1024;
     /// Maximum retained computed-style bytes.
     std::size_t computedStyleBytes = 64 * 1024 * 1024;
-    /// Maximum bytes retained across every kind combined.
+    /// Maximum bytes retained across every kind combined. Caches must fit in it together with them.
     std::size_t maximumTotalRetainedBytes = kDefaultMaximumTotalRetainedBytes;
     /// Maximum retained decoded raster-image bytes across the document family.
     std::size_t decodedImageBytes = 64 * 1024 * 1024;
@@ -62,8 +71,10 @@ public:
   struct SecurityStats {
     /// Retained bytes indexed by \ref Kind.
     std::array<std::size_t, static_cast<std::size_t>(Kind::Count)> retainedBytes{};
-    /// Retained bytes across all resource kinds.
+    /// Retained bytes across all resource kinds, without \ref cacheBytes.
     std::size_t totalRetainedBytes = 0;
+    /// Bytes of caches, see \ref tryReserveCache.
+    std::size_t cacheBytes = 0;
     /// Number of refused reservation attempts.
     std::size_t rejectedReservations = 0;
     /// Whether any reservation has been refused.
@@ -98,11 +109,7 @@ public:
   /// @param kind Resource category to inspect.
   std::size_t availableBytes(Kind kind) const {
     const LockGuard lock(mutex_);
-    if (!canReserveUnlocked(kind, 0)) {
-      return 0;
-    }
-    return std::min(maximumFor(kind) - retainedBytesUnlocked(kind),
-                    limits_.maximumTotalRetainedBytes - stats_.totalRetainedBytes);
+    return availableBytesUnlocked(kind);
   }
 
   /// Reserve temporary style memory without consuming logical headroom or latching a refusal.
@@ -170,6 +177,36 @@ public:
     stats_.retainedBytes[static_cast<std::size_t>(kind)] += bytes;
     stats_.totalRetainedBytes += bytes;
     return true;
+  }
+
+  /**
+   * Charge bytes that a renderer keeps for later frames and can do without. They are refused if
+   * they do not fit in the geometry limit and the total limit together with the content and the
+   * other caches, or after a refusal of content. The refusal of a cache is not recorded.
+   *
+   * These bytes are not part of \ref retainedBytes and \ref totalRetainedBytes, so they never make
+   * content fail. Give them back with \ref releaseCache.
+   *
+   * @param bytes Additional cache bytes requested.
+   * @return True when the charge was accepted.
+   */
+  [[nodiscard]] bool tryReserveCache(std::size_t bytes) {
+    const LockGuard lock(mutex_);
+    // INVARIANT: Compare before subtracting. Content can grow into the bytes that caches use, so
+    // that the caches are larger than what the content leaves free.
+    const std::size_t available = availableBytesUnlocked(Kind::Geometry);
+    if (stats_.rejected || stats_.cacheBytes > available || bytes > available - stats_.cacheBytes) {
+      return false;
+    }
+    stats_.cacheBytes += bytes;
+    return true;
+  }
+
+  /// Release up to the currently charged cache bytes.
+  /// @param bytes Bytes that were charged with \ref tryReserveCache.
+  void releaseCache(std::size_t bytes) {
+    const LockGuard lock(mutex_);
+    stats_.cacheBytes -= std::min(bytes, stats_.cacheBytes);
   }
 
   /// Charge executed retained geometry without latching a refusal before a full-frame retry.
@@ -299,7 +336,7 @@ public:
     const LockGuard lock(mutex_);
     return retainedBytesUnlocked(kind);
   }
-  /// Return the aggregate retained bytes across all resource kinds.
+  /// Return the aggregate retained bytes across all resource kinds, without caches.
   std::size_t totalRetainedBytes() const {
     const LockGuard lock(mutex_);
     return stats_.totalRetainedBytes;
@@ -339,6 +376,14 @@ private:
            bytes <= maximum - stats_.retainedBytes[index] &&
            stats_.totalRetainedBytes <= limits_.maximumTotalRetainedBytes &&
            bytes <= limits_.maximumTotalRetainedBytes - stats_.totalRetainedBytes;
+  }
+
+  std::size_t availableBytesUnlocked(Kind kind) const DONNER_REQUIRES(mutex_) {
+    if (!canReserveUnlocked(kind, 0)) {
+      return 0;
+    }
+    return std::min(maximumFor(kind) - retainedBytesUnlocked(kind),
+                    limits_.maximumTotalRetainedBytes - stats_.totalRetainedBytes);
   }
 
   std::size_t retainedBytesUnlocked(Kind kind) const DONNER_REQUIRES(mutex_) {

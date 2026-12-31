@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "donner/css/parser/DeclarationListParser.h"
+#include "donner/svg/properties/PropertySerialization.h"
 
 using testing::Eq;
 
@@ -39,7 +40,7 @@ TEST(InlineStyleTest, WorkForManyPropertiesIsNotQuadratic) {
   const std::uint64_t before = InlineStyle::NameComparisonsForTesting();
   const InlineStyle style(text);
   EXPECT_THAT(style.declarations(), testing::SizeIs(kCount / 2));
-  EXPECT_THAT(style.declarations().front().text, Eq("2"));
+  EXPECT_THAT(style.valueOf("--p0"), Eq("2"));
   EXPECT_THAT(InlineStyle::NameComparisonsForTesting() - before, testing::Lt(100 * kCount));
 }
 
@@ -135,7 +136,27 @@ TEST(InlineStyleTest, GivesASizeWithoutAUnitItsUnit) {
   EXPECT_TRUE(style.set("fill", "blue", false));
   EXPECT_THAT(style.toText(), Eq("width: 100px; fill: blue;"));
   EXPECT_THAT(InlineStyle("width: 1.5 !important; height: 0").toText(),
-              Eq("width: 1.5px !important; height: 0;"));
+              Eq("width: 1.5px !important; height: 0px;"));
+}
+
+TEST(InlineStyleTest, HasTheCanonicalTextOfValues) {
+  InlineStyle style("fill: #F00; stroke-dasharray: 1 2; other: #F00 50%; --a: #F00");
+  EXPECT_THAT(style.valueOf("fill"), Eq("rgb(255, 0, 0)"));
+  EXPECT_TRUE(style.set("fill-opacity", "50%", false));
+  EXPECT_THAT(style.toText(), Eq("fill: rgb(255, 0, 0); stroke-dasharray: 1, 2; "
+                                 "other: #F00 50%; --a: #F00; fill-opacity: 0.5;"));
+  EXPECT_THAT(InlineStyle(style.toText()).toText(), Eq(style.toText()));
+}
+
+/// Each access to `element.style` reads the whole attribute, but needs few of its values.
+TEST(InlineStyleTest, ReadingTheAttributeMakesNoText) {
+  const std::uint64_t before = svg::PropertySerializationReadsForTesting();
+  const InlineStyle style("fill: #F00; stroke-dasharray: 1 2 3; r: 5px; width: 100");
+  EXPECT_THAT(style.declarations(), testing::SizeIs(4));
+  EXPECT_THAT(svg::PropertySerializationReadsForTesting() - before, Eq(0));
+  EXPECT_THAT(style.toText(),
+              Eq("fill: rgb(255, 0, 0); stroke-dasharray: 1, 2, 3; r: 5px; width: 100px;"));
+  EXPECT_THAT(svg::PropertySerializationReadsForTesting() - before, Eq(6));
 }
 
 TEST(InlineStyleTest, OnlyTheEmptyStringRemovesAProperty) {

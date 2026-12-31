@@ -387,7 +387,8 @@ const std::vector<std::string>& SystemFontProvider::enumeratedFamilies() const {
     for (CFIndex i = 0; i < count; ++i) {
       const auto name = static_cast<CFStringRef>(CFArrayGetValueAtIndex(names.get(), i));
       std::string utf8 = cfStringToUtf8(name);
-      // Skip hidden/system-only families (their names begin with a dot, e.g. ".SF NS").
+      // INVARIANT: Leave out families whose name begins with a dot, such as `.SF NS`. They are
+      // hidden and only for system use.
       if (utf8.empty() || utf8.front() == '.') {
         continue;
       }
@@ -417,7 +418,8 @@ bool SystemFontProvider::hasFamily(std::string_view family) const {
 
 std::vector<uint8_t> SystemFontProvider::loadFamilyData(std::string_view family,
                                                         const FontFaceRequest& request) const {
-  // Guard against CoreText silently substituting a fallback font for an unknown family name.
+  // INVARIANT: Check the name first, or CoreText silently substitutes a fallback font for an
+  // unknown family.
   if (!hasFamily(family)) {
     return {};
   }
@@ -442,9 +444,9 @@ std::vector<uint8_t> SystemFontProvider::loadFamilyData(std::string_view family,
     return {};
   }
 
-  // Expand the family into its individual faces and pick the one matching `request`. Building a
-  // font straight from the family-only descriptor always yields the family's default (regular
-  // upright) face, which is what makes bold and italic render as regular.
+  // INVARIANT: Select the face that matches `request` from the family. A font built from the
+  // family-only descriptor is always the default (regular upright) face, so bold and italic would
+  // render as regular.
   CFRef<CTFontDescriptorRef> best(BestFaceInFamily(desc.get(), request));
   CFRef<CTFontRef> font(
       CTFontCreateWithFontDescriptor(best ? best.get() : desc.get(), 0.0, nullptr));
@@ -459,8 +461,6 @@ std::vector<uint8_t> SystemFontProvider::loadFamilyData(std::string_view family,
 #else  // !__APPLE__
 
 namespace donner::svg {
-
-// Stub for non-Apple platforms: no system font enumeration.
 
 bool SystemFontProvider::isSupported() {
   return false;

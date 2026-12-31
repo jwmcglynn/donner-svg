@@ -464,8 +464,11 @@ CachedGlyphDocument* FindCachedGlyphDocument(OpenTypeSvgGlyphDocumentCache& cach
   return &*found;
 }
 
+/// The bytes of the content of \p entry, and of what renderers keep to draw it again.
 std::size_t RetainedBytes(const CachedGlyphDocument& entry) {
-  return entry.loaded.budget->securityStats().totalRetainedBytes;
+  const components::DocumentResourceFamilyBudget::SecurityStats stats =
+      entry.loaded.budget->securityStats();
+  return stats.totalRetainedBytes + stats.cacheBytes;
 }
 
 /// Drop least recently used documents until the cache is within its count and byte bounds,

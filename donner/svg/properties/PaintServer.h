@@ -75,7 +75,6 @@ struct PaintServer {
    */
   /* implicit */ PaintServer(Type value) : value(std::move(value)) {}
 
-  // Allow constexpr construction for None and Solid.
   /// Construct a paint server with no value, \ref None.
   /* implicit */ constexpr PaintServer(None) : value(None{}) {}
   /// Construct a paint server for a solid color.

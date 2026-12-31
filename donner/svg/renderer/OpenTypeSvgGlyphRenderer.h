@@ -49,12 +49,14 @@ struct OpenTypeSvgGlyphLimits {
   static constexpr std::size_t kMaximumElementDepth = 64;
   /// Estimated bytes the parser may retain for lists, stylesheets and deferred geometry.
   static constexpr std::size_t kMaximumParsedPayloadBytes = 4 * 1024 * 1024;
-  /// Bytes one parsed glyph document may retain across all resource kinds while cached.
+  /// Bytes one parsed glyph document may retain across all resource kinds while cached. Renderer
+  /// caches for it only get what its content leaves free of them when they are filled.
   static constexpr std::size_t kMaximumRetainedBytes = 16 * 1024 * 1024;
   /// Parsed glyph documents one host document keeps for drawing.
   static constexpr std::size_t kMaximumCachedDocuments = 64;
-  /// Bytes all cached glyph documents of one host document may retain together. The newest
-  /// document is always kept, so the total can exceed this by one document's own bound.
+  /// Bytes all cached glyph documents of one host document may retain together, with the renderer
+  /// caches for them. This is checked when a document is added. The newest document is always kept,
+  /// so the total can exceed this by the bytes of one document.
   static constexpr std::size_t kMaximumCachedRetainedBytes = 64 * 1024 * 1024;
   /// Resolutions one host document remembers. Forgetting one only repeats bounded work.
   static constexpr std::size_t kMaximumCachedResolutions = 4096;

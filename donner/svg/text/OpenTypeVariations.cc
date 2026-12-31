@@ -293,7 +293,8 @@ std::optional<VariationInstance> ReadVariationInstance(const FontManager& manage
 }
 
 double AxisScalar(double coordinate, double start, double peak, double end) {
-  // OpenType ignores an axis whose region is out of order or crosses zero.
+  // SPEC: OpenType Font Variations Overview, Algorithm for Interpolation of Instance Values: an
+  // axis is ignored if its region is out of order, or crosses zero with a peak other than zero.
   const bool invalid = start > peak || peak > end || (start < 0.0 && end > 0.0);
   if (AnyTrue(peak == 0.0, coordinate == peak, invalid)) {
     return 1.0;
@@ -897,8 +898,9 @@ std::optional<GposKernLookups> ReadGposKernLookups(const Reader& gpos) {
       continue;
     }
     auto lookups = ReadFeatureLookups(gpos, featureList + *featureOffset, *lookupCount);
-    // Fonts often repeat one feature for each script. Choosing between features that differ would
-    // need the run's script, so such a font keeps its default pair adjustments.
+    // INVARIANT: Use the kern lookups only if all kern features have the same ones. Fonts often
+    // repeat one feature for each script. Choosing between features that differ would need the
+    // run's script, so such a font keeps its default pair adjustments.
     if (!lookups || (kernLookups && *kernLookups != *lookups)) {
       return std::nullopt;
     }
@@ -917,8 +919,9 @@ std::optional<PairAdvanceMatch> ReadPairPositionLookup(const Reader& gpos, std::
   if (AnyTrue(!type, !flags, !subtableCount, subtableCount.value_or(65) > 64)) {
     return std::nullopt;
   }
-  // IgnoreMarks is irrelevant to a pair of resolved nonzero glyphs. Every other lookup filter
-  // needs glyph-class or mark-set state the basic tier deliberately does not carry.
+  // INVARIANT: Accept only IgnoreMarks (0x0008), which is irrelevant to a pair of resolved nonzero
+  // glyphs. Every other lookup filter needs glyph-class or mark-set state that the basic tier
+  // deliberately does not carry.
   if (AnyTrue(*type != 2, (*flags & ~uint16_t{0x0008}) != 0)) {
     return PairAdvanceMatch{};
   }
@@ -1670,7 +1673,8 @@ bool PlanGvarTuples(const Reader& gvar, std::size_t tupleCount, const VariationI
       return false;
     }
     value->scalar = TupleScalar(instance, value->peak, value->start, value->end);
-    // This decoder rejects a list with more points than the outline, so no list costs more.
+    // INVARIANT: No list costs more than the outline, so the length of the list is not needed here.
+    // This decoder rejects a list with more points than the outline.
     if (value->scalar != 0.0 && !work.addActiveTuple(pointCount, 0)) {
       return false;
     }
@@ -1997,7 +2001,8 @@ private:
     for (std::size_t tuple = 0; tuple < tupleCount; ++tuple) {
       const auto header = ReadTupleHeader(gvar_, cursor, header_.axisCount,
                                           header_.sharedTupleCount, header_.sharedTuplesOffset);
-      // Reading headers is itself bounded over all components that this object visits.
+      // INVARIANT: Also charge `visited_`, which bounds the reading of headers over all components
+      // that this object visits.
       if (!header || cursor > end || !work.addHeader(header_.axisCount) ||
           !visited_.addHeader(header_.axisCount)) {
         return std::nullopt;
@@ -2094,7 +2099,8 @@ FontVariationSettings AppliedFontVariations(const FontManager& manager, FontHand
     }
     const auto value = RequestedFixedCoordinate(requested, declared, axis);
     if (!value || result.value(axis.tag)) {
-      return requested;  // One tag on two axes has no single clamped value.
+      // INVARIANT: Do not clamp when one tag is on two axes. It has no single clamped value.
+      return requested;
     }
     result.set(axis.tag, *value / 65536.0);
   }

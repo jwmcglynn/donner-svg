@@ -71,12 +71,14 @@ from that BUILD file. To move to another release:
 Donner builds the engine of QuickJS-NG, without its library for files and processes, from the
 release tag's source archive with `third_party/BUILD.quickjs`. A patch makes the engine check its
 time limit inside built-in functions, which upstream does not do, and adds `JS_RequestInterrupt` for
-the memory limit. To move to another release:
+the memory limit. A second patch lets the parser handle all levels of binary operators in a loop, so
+nested expressions need less stack. To move to another release:
 
 1. Update the archive in `MODULE.bazel`, and the source list from upstream's `CMakeLists.txt`. Apply
    `third_party/patches/quickjs-check-time-in-built-ins.patch` to the new source. If the release has
    new built-in functions that loop over a length, over text or over large integers, add them to the
-   patch and to `ScriptBuiltInTimeTest`.
+   patch and to `ScriptBuiltInTimeTest`. Then apply `quickjs-parse-operators-in-a-loop.patch`. If the
+   release has a new binary operator, add it to `donner/script/tests/ScriptExpressions_tests.cc`.
 2. Regenerate the names in `donner/script/QuickJsSymbols.h`: compile the listed `.c` files with the
    defines from `third_party/BUILD.quickjs` but without that header, and list their external symbols
    with `llvm-nm --defined-only -g -j`, sorted and without duplicates. With the header, every

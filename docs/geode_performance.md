@@ -193,6 +193,14 @@ flowchart TD
   ramps and kept image textures. Each request is judged on the bytes charged at that moment, so a
   refusal does not refuse later requests.
 
+Both are also charged to the document family's budget (`DocumentResourceFamilyBudget`), which a
+document shares with the files that it loads. They count there as caches, apart from the content
+(attributes, styles, prepared paths, decoded images). A cache is refused if it does not fit together
+with the content and the family's other caches: in 64 MiB with the prepared paths, and in 128 MiB
+with all content. Content is checked against these limits without the caches, so what the renderer
+keeps never takes room from the document. If content is added after the caches were filled, a family
+can therefore reach 192 MiB: 128 MiB of content and 64 MiB of caches.
+
 `GeodeFrameGeometryBudget` separately bounds what one frame encodes (64 Ki draws, 4 Mi items and
 256 MiB of encoded bytes); a frame past it refuses further geometry.
 
@@ -833,7 +841,8 @@ group every frame:
 ## Security and Safety {#GeodePerformanceSecurity}
 
 A document is untrusted input, and everything it can make the renderer retain is bounded:
-per-document cache and resident budgets (64 MiB each), the per-frame geometry budget, per-element
+per-document cache and resident budgets (64 MiB each, and 64 MiB in all for the documents of one
+family), the per-frame geometry budget, per-element
 and per-slot caps (2 fill and 8 stroke variants, 4096 repeat records per slot, 4096 text shapes per
 element, the glyph cache's entry and 8 MiB caps), and per-renderer and per-device caps for the
 uncharged state listed above. A refusal never fails a frame: the draw takes the per-frame path and

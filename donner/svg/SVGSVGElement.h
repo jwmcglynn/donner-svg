@@ -16,14 +16,12 @@ namespace donner::svg {
 
 namespace components {
 
-// Forward declaration
 enum class RectMatch;
 
 }  // namespace components
 
 namespace parser {
 
-// Forward declaration
 class SVGParser;
 
 }  // namespace parser

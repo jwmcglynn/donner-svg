@@ -35,7 +35,6 @@ UrlLoaderError MapError(DataUrlParserError error) {
 
 /// Detect MIME type from a URL's file extension. Returns an empty string for unknown extensions.
 std::string MimeTypeFromUrl(std::string_view url) {
-  // Find the last '.' in the URL, ignoring any query string or fragment.
   const size_t queryPos = url.find_first_of("?#");
   const std::string_view path = url.substr(0, queryPos);
   const size_t dotPos = path.rfind('.');
@@ -140,9 +139,10 @@ std::variant<UrlLoader::Result, UrlLoaderError> UrlLoader::fromUri(std::string_v
     return UrlLoaderError::ResourceTooLarge;
   }
 
-  // Reject attacker-sized external identifiers before DataUrlParser copies them into RcString and
-  // before caching loaders copy/hash them again. Data URLs retain the larger encoded-input limit
-  // because their payload is the resource itself and is bounded again after decoding.
+  // INVARIANT: Reject attacker-sized external identifiers before DataUrlParser copies them into
+  // RcString and before caching loaders copy and hash them again. Data URLs keep the larger limit
+  // on encoded input, because their payload is the resource itself and is bounded again after
+  // decoding.
   if (!uri.starts_with("data:")) {
     if (const auto representationError = validateExternalUriRepresentation(uri)) {
       LatchAggregateRejection(*representationError, remainingResourceBytes_);
