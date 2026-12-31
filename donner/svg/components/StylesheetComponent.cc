@@ -227,8 +227,8 @@ void StylesheetComponent::installParsedStylesheet(const RcStringOrRef& str,
   stylesheet = std::move(parsed);
   resetImports();
 
-  // Every path that loads or mutates a stylesheet ends here, so recomputing the cache alongside
-  // the parse keeps it from going stale.
+  // INVARIANT: Every path that loads or mutates a stylesheet ends here, so recomputing the cache
+  // alongside the parse keeps it from going stale.
   rebuildSelectorCaches();
   contentId_ = contentRevision_;
   ownRules_ = std::nullopt;
