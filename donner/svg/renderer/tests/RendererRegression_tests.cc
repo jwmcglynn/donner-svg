@@ -66,6 +66,7 @@
 #include "donner/svg/renderer/geode/GeodeNearestSampling.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
+#include "donner/svg/resources/ImageLoader.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
@@ -24347,6 +24348,69 @@ TEST_F(RendererRegressionTests, DocumentWithTheMostFilesShowsTheShapeOfEachFile)
     EXPECT_THAT(renderer->resourceStats().geometryBudgetRejected,
                 testing::Eq(ActiveRendererBackend() == RendererBackend::Geode))
         << "Premise: Geode keeps caches for each file, and not all of them fit";
+    EXPECT_THAT(document.registry()
+                    .ctx()
+                    .get<components::DocumentResourceFamilyContext>()
+                    .budget->securityStats()
+                    .rejectedReservations,
+                testing::Eq(0u));
+  }
+}
+
+/// A WebP file of 4000 by 4000 blue pixels.
+std::string LargeBlueWebp() {
+  constexpr std::array<std::uint8_t, 34> kFile = {
+      'R',  'I',  'F',  'F',  26,   0,    0,    0,    'W',  'E',  'B',  'P',
+      'V',  'P',  '8',  'L',  13,   0,    0,    0,    0x2f, 0x9f, 0xcf, 0xe7,
+      0x13, 0x28, 0x40, 0x01, 0xfa, 0xdf, 0xff, 0x02, 0,    0};
+  std::string file(kFile.begin(), kFile.end());
+  // The loader refuses a file that decodes to more than 4096 times its size.
+  file.resize(16384);
+  return file;
+}
+
+/// A long path that is added to a drawing with a large photo is accepted and drawn. What a renderer
+/// keeps of the photo for later frames must not take the bytes that the edit needs.
+TEST_F(RendererRegressionTests, LargePhotoLeavesRoomForAPathThatIsAddedLater) {
+  if (!ImageLoader::IsWebpBuiltIn()) {
+    GTEST_SKIP() << "The photo is a WebP file";
+  }
+  const RendererBitmap photo = ImageOf(R"svg(<rect width="64" height="64" fill="blue"/>)svg");
+  const RendererBitmap photoAndPath = ImageOf(R"svg(<rect width="64" height="64" fill="blue"/>
+                    <rect x="32" width="32" height="64" fill="#008000"/>)svg");
+
+  // The photo has 64,000,000 bytes, and a texture of it as many. Of the 134,217,728 bytes for the
+  // document, 6.2 million are then free. The attributes of the path need 64 for each character, and
+  // the path itself 28 or more for each line.
+  struct Case {
+    std::string_view label;
+    int lines;
+  };
+  for (const Case& testCase : {Case{"room for the attributes, but not for the path", 42'000},
+                               Case{"no room for the attributes", 60'000}}) {
+    SCOPED_TRACE(testCase.label);
+    SVGDocument document = ParseSvgWithFiles(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                <image href="photo.webp" x="-8" y="-8" width="80" height="80"/>
+                <path id="p" fill="#008000"/></svg>)svg",
+        {{"photo.webp", LargeBlueWebp()}});
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    renderer->draw(document);
+    editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), photo, "large_photo",
+                                         editor::tests::PixelmatchIdentityParams());
+
+    // The lines without a length add no ink to the rectangle.
+    std::string path = "M32 0H64V64H32zM32 0";
+    for (int i = 0; i < testCase.lines; ++i) {
+      path += "h0";
+    }
+    const auto edit = document.querySelector("#p")->setAttribute("d", path);
+    EXPECT_THAT(edit.has_value(), testing::IsTrue()) << "the document refused the edit";
+    renderer->draw(document);
+    editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), photoAndPath,
+                                         "large_photo_and_added_path",
+                                         editor::tests::PixelmatchIdentityParams());
     EXPECT_THAT(document.registry()
                     .ctx()
                     .get<components::DocumentResourceFamilyContext>()
