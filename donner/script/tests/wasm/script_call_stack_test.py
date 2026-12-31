@@ -23,16 +23,21 @@ LARGE_STACK_KIB = 900
 # getAttribute() calls, and events that send events. The values are provisional, until the limit is
 # based on measured depths.
 MINIMUM_DEPTH = {
-    "function": 90,
-    "json": 130,
-    "parentheses": 12,
+    "function": 76,
+    "json": 112,
+    "parentheses": 11,
     "functions": 5,
-    "attribute": 12,
-    "events": 35,
+    "attribute": 4,
+    "events": 5,
 }
-# A simple function would get deeper than this if the engine's JS_CallInternal did not count for more
-# than other functions, for example because the compiler put a copy of it into its caller.
-MAXIMUM_FUNCTION_DEPTH = 105
+# Scripts would get deeper than this if something did not count for enough. For a simple function, that
+# is the engine's JS_CallInternal, for example because the compiler put a copy of it into its caller.
+# For the other two, it is the call into Donner.
+MAXIMUM_DEPTH = {
+    "function": 90,
+    "attribute": 9,
+    "events": 12,
+}
 
 STACK_ERROR = r"(?i)call stack size exceeded|stack overflow"
 # The parser reaches the limit while it looks ahead, and then reports the next thing it misses.
@@ -74,8 +79,22 @@ class ScriptCallStackTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, transcript)
         double = _depths(result.stdout)
         print("Depths: %s, with twice the limit: %s" % (normal, double))
-        self.assertLessEqual(normal["function"], MAXIMUM_FUNCTION_DEPTH)
+        for name, maximum in MAXIMUM_DEPTH.items():
+            with self.subTest(depth=name):
+                self.assertLessEqual(normal[name], maximum, normal)
         self.assertAlmostEqual(double["function"] / normal["function"], 2, delta=0.1)
+
+    def test_calls_into_donner_count_only_until_they_end(self):
+        result, transcript = self._run(LARGE_STACK_KIB, ("0", "1", "1", "repeat"))
+        self.assertEqual(result.returncode, 0, transcript)
+        repeats = re.findall(r"^REPEAT counted=(-?\d+) depths=(\S*)$", result.stdout, re.MULTILINE)
+        self.assertEqual([counted for counted, _ in repeats], ["0"] * 4, transcript)
+        first, no_time, no_memory, last = (depths for _, depths in repeats)
+        # The same errors at the same depths each time: for events, and for a name of an attribute.
+        self.assertRegex(first, r"^RangeError:(\d+),RangeError:(\d+)"
+                         r"(,RangeError:\1,RangeError:\2){2}$")
+        self.assertEqual((no_time, no_memory), ("", ""))
+        self.assertEqual(last, first)
 
     def test_every_script_ends_with_an_error_of_the_engine(self):
         result, transcript = self._run(STACK_KIB, _shard())

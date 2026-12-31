@@ -10,7 +10,8 @@
 /// Usage: script_call_stack_module [SHARD SHARDS [FACTOR [NAME...]]]. Runs every SHARDS-th script
 /// from number SHARD, or only those with a NAME, and allows them FACTOR times the normal stack.
 /// Some names mean something else: `depth` prints how deep scripts can go, `deep:SHAPE` goes too
-/// deep in one way, and `warm:RUNS` first lets the browser compile the functions that scripts use.
+/// deep in one way, `warm:RUNS` first lets the browser compile the functions that scripts use, and
+/// `repeat` goes too deep several times in one document.
 /// Browsers run it too, see `donner/editor/wasm/tests/script-call-stack.spec.ts`.
 
 #include <emscripten/emscripten.h>
@@ -27,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 #include "donner/base/PackagedResource.h"
 #include "donner/base/ParseResult.h"
@@ -131,6 +133,19 @@ constexpr auto kCases = std::to_array<Case>({
      "const g = document.getElementById('g');"
      "document.addEventListener('a', () => g.dispatchEvent(new Event('a', { bubbles: true })));"
      "g.dispatchEvent(new Event('a', { bubbles: true }))"},
+    {"focus",
+     "const r = document.documentElement, p = document.createElementNS(r.namespaceURI, 'path');"
+     "p.setAttribute('d', 'M0 0H9V9H0Z'); p.setAttribute('tabindex', '0'); r.appendChild(p);"
+     "r.addEventListener('focus', () => p.focus());"
+     "p.addEventListener('focus', () => r.focus());"
+     "r.focus()"},
+    {"listenerError",
+     "const r = document.documentElement, send = () => r.dispatchEvent(new Event('a'));"
+     "let error;"
+     "r.addEventListener('a', () => {"
+     "  throw { toString() { try { send(); } catch (e) { error ??= e; } return ''; } };"
+     "});"
+     "send(); throw error"},
     {"attributeName",
      "const o = { toString() { return document.documentElement.getAttribute(o); } }; '' + o"},
     {"attributeValue",
@@ -141,6 +156,11 @@ constexpr auto kCases = std::to_array<Case>({
     {"selector", "const o = { toString() { return document.querySelector(o); } }; '' + o"},
     {"className",
      "const o = { toString() { document.documentElement.classList.add(o); } }; '' + o"},
+    {"intersectionList",
+     "const r = document.documentElement;"
+     "const o = { get x() { return r.getIntersectionList(o, null).length; },"
+     "  y: 0, width: 1, height: 1 };"
+     "o.x"},
     // Functions of Donner that need much stack themselves, called when little is left. With `??=`,
     // only the first call that succeeds counts, which has the least stack left: later ones would
     // find the results of the first, or take long.
@@ -223,30 +243,97 @@ constexpr std::string_view kFindDepth = R"(
     };
     document.documentElement.setAttribute('class', String(deepest()));)";
 
-/// Parses a document that contains a group and some scripts. Their stack limit is \p factor times
-/// the normal one.
-donner::ParseResult<donner::svg::SVGDocument> ParseWithScripts(std::string_view scripts,
-                                                               std::size_t factor,
-                                                               donner::ParseWarningSink& warnings) {
+/// Goes too deep in two ways through Donner, each three times, and catches the errors. Stores the
+/// name of each error and how deep the run got in an attribute of the document.
+constexpr std::string_view kRepeat = R"(
+    const r = document.documentElement, found = [];
+    let left, error;
+    r.addEventListener('a', () => {
+      if (left-- > 0) try { r.dispatchEvent(new Event('a')); } catch (e) { error = e; }
+    });
+    const o = { toString() { return left-- > 0 ? r.getAttribute(o) : 'id'; } };
+    const deepest = (run) => {
+      left = 9999; error = undefined;
+      try { run(); } catch (e) { error = e; }
+      found.push(`${error?.name}:${9999 - left}`);
+    };
+    for (let i = 0; i < 3; ++i) {
+      deepest(() => r.dispatchEvent(new Event('a')));
+      deepest(() => '' + o);
+    }
+    r.setAttribute('class', found.join());)";
+
+/// Runs without end inside of a few listeners, so a limit ends the script there.
+constexpr std::string_view kEndlessTime = R"(
+    const r = document.documentElement;
+    let left = 3;
+    r.addEventListener('a', () => {
+      if (--left > 0) r.dispatchEvent(new Event('a'));
+      for (;;) {}
+    });
+    r.dispatchEvent(new Event('a'));)";
+constexpr std::string_view kEndlessMemory = R"(
+    const r = document.documentElement;
+    let left = 3;
+    r.addEventListener('a', () => {
+      if (--left > 0) r.dispatchEvent(new Event('a'));
+      for (const a = [];;) a.push(new Array(1000).fill(0));
+    });
+    r.dispatchEvent(new Event('a'));)";
+
+/// Limits of the module's scripts. Their stack limit is \p factor times the normal one.
+donner::script::ScriptLimits LimitsWithStack(std::size_t factor) {
+  donner::script::ScriptLimits limits = donner::script::EndlessScriptLimits();
+  limits.stackBytes *= factor;
+  return limits;
+}
+
+/// Parses a document that contains a group and some scripts.
+donner::ParseResult<donner::svg::SVGDocument> ParseWithScripts(
+    std::string_view scripts, const donner::script::ScriptLimits& limits,
+    donner::ParseWarningSink& warnings) {
   donner::svg::parser::SVGParser::Options options;
-  options.scriptLimits = donner::script::EndlessScriptLimits();
-  options.scriptLimits.stackBytes *= factor;
+  options.scriptLimits = limits;
   return donner::svg::parser::SVGParser::ParseSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/>)" + std::string(scripts) + "</svg>",
       warnings, options);
 }
 
-/// Runs the script of \p shape and then \p script, and returns the class of the document.
-std::string RunShape(const Shape& shape, std::string_view script, std::size_t factor) {
+/// Runs \p script and returns the class of the document.
+std::string RunScript(std::string_view script, const donner::script::ScriptLimits& limits) {
   donner::ParseWarningSink warnings;
-  auto document = ParseWithScripts(
-      "<script><![CDATA[" + std::string(shape.script) + std::string(script) + "]]></script>",
-      factor, warnings);
+  auto document = ParseWithScripts("<script><![CDATA[" + std::string(script) + "]]></script>",
+                                   limits, warnings);
   if (!document.hasResult()) {
     return "";
   }
   const auto value = document.result().svgElement().getAttribute("class");
   return value ? std::string(value->str()) : "";
+}
+
+/// Runs the script of \p shape and then \p script, and returns the class of the document.
+std::string RunShape(const Shape& shape, std::string_view script, std::size_t factor) {
+  return RunScript(std::string(shape.script) + std::string(script), LimitsWithStack(factor));
+}
+
+/// Prints how deep scripts get when they go too deep again and again, before and after other
+/// scripts that a limit ends inside of listeners. Also prints what the engine still counts after
+/// each.
+void PrintRepeats() {
+  std::printf("RUN repeat\n");
+  std::fflush(stdout);
+  const donner::script::ScriptLimits limits = LimitsWithStack(1);
+  donner::script::ScriptLimits noTime = limits;
+  noTime.timeChecks = 100;
+  donner::script::ScriptLimits noMemory = limits;
+  noMemory.memoryBytes = 4 * 1024 * 1024;
+  for (const auto& [script, scriptLimits] :
+       {std::pair(kRepeat, limits), std::pair(kEndlessTime, noTime),
+        std::pair(kEndlessMemory, noMemory), std::pair(kRepeat, limits)}) {
+    const std::string depths = RunScript(script, scriptLimits);
+    std::printf("REPEAT counted=%d depths=%s\n", donner_quickjs_call_bytes, depths.c_str());
+  }
+  std::fflush(stdout);
 }
 
 /// Prints how deep each shape can go, and the limit of the stack in bytes.
@@ -283,7 +370,7 @@ void RunCase(const Case& test, std::size_t factor) {
       "]]></script><script>document.documentElement.setAttribute('width', '7')</script>";
   donner::ParseWarningSink warnings;
   const auto start = std::chrono::steady_clock::now();
-  auto document = ParseWithScripts(scripts, factor, warnings);
+  auto document = ParseWithScripts(scripts, LimitsWithStack(factor), warnings);
   const auto time = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now() - start);
   const bool works =
@@ -315,6 +402,8 @@ bool RunNamed(std::string_view name, std::size_t factor) {
   constexpr std::string_view kDeep = "deep:";
   if (name == "depth") {
     PrintDepth(factor);
+  } else if (name == "repeat") {
+    PrintRepeats();
   } else if (name.starts_with(kWarm)) {
     WarmUp(std::strtoul(name.data() + kWarm.size(), nullptr, 10));
   } else if (name.starts_with(kDeep)) {

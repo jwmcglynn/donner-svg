@@ -11,11 +11,17 @@ namespace {
 /// What each active function of the engine counts for. A browser reserves room for the registers of
 /// each call, and for each local variable. Most functions here have few variables, so one value
 /// fits them. The parser of nested classes sets it: its functions need the most in proportion.
-constexpr int kBytesPerCall = 872;
+constexpr int kBytesPerCall = 976;
 
 /// What `JS_CallInternal` counts for in addition. It has several times as many local variables as
 /// other functions, and each call of a script function needs it.
-constexpr int kMoreBytesForCallInternal = 300;
+constexpr int kMoreBytesForCallInternal = 400;
+
+/// What a call from the engine into Donner counts for. It has to be enough for all functions of
+/// Donner between a function of the script and the next one. Moving the focus sets it, which sends
+/// an event to a listener. Functions that call no script can need more, but they end before the
+/// next ones start. They use the stack that the limit leaves free.
+constexpr int kBytesPerDonnerCall = 13056;
 
 int BytesOf(const void* function) {
   return function == donner_quickjs_call_internal ? kBytesPerCall + kMoreBytesForCallInternal
@@ -44,3 +50,20 @@ void* emscripten_return_address(int /*level*/) {
 }
 
 }  // extern "C"
+
+namespace donner::script {
+
+ScopedDonnerCall::ScopedDonnerCall(JSContext* context)
+    : isCounted_(donner_quickjs_check_stack(context, kBytesPerDonnerCall) == 0) {
+  if (isCounted_) {
+    donner_quickjs_call_bytes += kBytesPerDonnerCall;
+  }
+}
+
+ScopedDonnerCall::~ScopedDonnerCall() {
+  if (isCounted_) {
+    donner_quickjs_call_bytes -= kBytesPerDonnerCall;
+  }
+}
+
+}  // namespace donner::script

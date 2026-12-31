@@ -16,9 +16,9 @@ struct ScriptLimits {
   std::size_t memoryBytes = 16 * 1024 * 1024;
 
   /// Native stack, for functions that call each other. The thread that enters the engine must have
-  /// more stack than this left. In WebAssembly, each active function of the engine counts for some
-  /// bytes more, because browsers have another stack for calls, which cannot be measured. A larger
-  /// limit there can let a script stop the whole module.
+  /// more stack than this left. In WebAssembly, each active function of the engine and each call
+  /// from it into Donner count for some bytes more, because browsers have another stack for calls,
+  /// which cannot be measured. A larger limit there can let a script stop the whole module.
 #ifdef __EMSCRIPTEN__
   std::size_t stackBytes = 128 * 1024;
 #else

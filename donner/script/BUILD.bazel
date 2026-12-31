@@ -146,7 +146,10 @@ donner_cc_library(
         "//donner/base/xml",
         "//donner/svg/parser:parser_core",
         "@quickjs-ng//:quickjs",
-    ],
+    ] + select({
+        "@platforms//cpu:wasm32": [":quickjs_call_stack"],
+        "//conditions:default": [],
+    }),
     visibility = ["//donner/script/tests/wpt:__pkg__"],
     deps = [
         ":script_engine",
@@ -162,7 +165,7 @@ donner_cc_library(
     visibility = ["@quickjs-ng//:__pkg__"],
 )
 
-# Linked with @quickjs-ng in WebAssembly only.
+# Linked with @quickjs-ng and :dom_bindings in WebAssembly only.
 donner_cc_library(
     name = "quickjs_call_stack",
     srcs = ["QuickJsCallStack.cc"],

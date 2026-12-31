@@ -9,15 +9,14 @@ import { expect, type Page, test } from "@playwright/test";
 // Asyncify, as the editor for browsers without JSPI is.
 //
 // The limit is provisional. The test "measure the depth" goes until the browser stops the module.
-// Then the limit can be based on real depths. It only reports: these runs end their worker on
-// purpose, and no other test sees that.
+// Then the limit can be based on real depths. It only reports, as "report larger limits" does: these
+// runs may end their worker, and no other test sees that.
 const baseUrl = process.env.DONNER_WASM_BASE_URL || "http://127.0.0.1:8000";
 const moduleUrl = `${baseUrl}/script_call_stack_module.js`;
 
-// Names from ScriptCallStack.cc: the scripts of the smoke test, and two that call functions of
-// Donner that need much stack when little is left. The test in Node runs all. Scripts that call
-// themselves through functions of Donner are only measured below, because the engine does not count
-// those functions.
+// Names from ScriptCallStack.cc: the scripts of the smoke test, five that call themselves through
+// functions of Donner, and two that call functions of Donner that need much stack when little is
+// left. The test in Node runs all.
 const kScripts = [
   "function",
   "map",
@@ -26,10 +25,17 @@ const kScripts = [
   "codeClasses",
   "parseArray",
   "regexGroups",
+  "attributeName",
+  "intersectionList",
+  "listener",
+  "listenerError",
+  "focus",
   "deepBox",
   "deepHit",
 ];
 const kRounds = 5;
+// More than scripts must be safe with. The test only reports which of them still end well.
+const kLargerFactors = [3, 4];
 
 // Shapes from ScriptCallStack.cc, and what each worker runs before it measures one.
 const kShapes = ["function", "json", "parentheses", "functions", "attribute", "events"];
@@ -137,6 +143,18 @@ test.describe("script call stack", () => {
       }
     }
     expect(problems).toEqual([]);
+  });
+
+  test("report larger limits", async ({ browserName, page }) => {
+    for (const factor of kLargerFactors) {
+      for (const name of kScripts) {
+        const found = problem(await runModule(page, factor, [name]), 1);
+        console.log(
+          `script-stack-depth: browser=${browserName} script=${name} factor=${factor} ` +
+            `result=${found ?? "safe"}`,
+        );
+      }
+    }
   });
 
   test("measure the depth", async ({ browserName, page }) => {

@@ -263,17 +263,23 @@ engine therefore supports calls inside a call, with these rules:
   another one for the calls, which nothing in the module can measure, and it stops the module if that
   one overflows. The parser of the engine needs up to 16 times as much of it. So the engine is
   compiled there with a compiler option that reports each function that starts and ends, and each
-  active function counts as more stack (`QuickJsCallStack.cc`). **These values are provisional.** They
-  are calculated from the compiled module and from the source code of browsers, not measured, so that
-  twice the limit should fit into the smallest stack that a worker gets. Until then, a simple function
-  can call itself about 90 times in the web editor, and function expressions that are called at once
-  can be nested only about 5 times. **Scripts that need more run in a native application, but not in the
-  web editor.** One limit applies to all browsers. `script_call_stack_test` runs scripts that call
-  without end in many ways, and checks how deep scripts can go. `script-call-stack.spec.ts` runs some of
-  them in browsers with twice the limit, and measures where the browser stops the module. The engine is
-  always compiled with `-Oz` there, because the count depends on which functions are inlined.
-  Donner's own functions are not counted, and need more stack in a build without optimization, which
-  is not tested.
+  active function counts as more stack (`QuickJsCallStack.cc`). A call from the engine into Donner
+  counts as a whole, with enough for the functions of Donner that lead back to a script, such as those
+  that send an event. It does not start if too little stack is left for it: the script gets the same
+  `RangeError` as for its own calls. All functions of Donner that can lead back to a script pass
+  through `DomCall::Run`, which does this in WebAssembly only.
+  **These values are provisional.** They are calculated from the compiled module and from the source
+  code of browsers, not measured, so that twice the limit should fit into the smallest stack that a
+  worker gets. Until then, a simple function can call itself about 80 times in the web editor. Function
+  expressions that are called at once, and calls that go through Donner, such as events that send
+  events, can be nested only about 5 times. **Scripts that need more run in a native application, but
+  not in the web editor.** One limit applies to all browsers. `script_call_stack_test` runs scripts that
+  call without end in many ways, and checks how deep scripts can go. `script-call-stack.spec.ts` runs
+  some of them in browsers with twice the limit, and measures where the browser stops the module. The
+  engine is always compiled with `-Oz` there, because the count depends on which functions are inlined.
+  Functions of Donner that call no script, such as those for the layout, can need more than a call into
+  Donner counts for. They use the stack that the limit leaves free. They need more in a build without
+  optimization, which is not tested.
 - **A script cannot suspend its thread.** The web editor's fallback for browsers without JSPI is linked
   with Asyncify, which makes functions much larger. Most of the engine is left out of that, so a wait
   for the browser inside a script could not continue. `ScopedNoSuspend` ends the program at each
