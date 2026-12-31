@@ -556,12 +556,10 @@ std::optional<ByteRange> ParsedDoctypeRangeInPart(const Registry& registry, std:
   return ByteRange(range->first - base, range->second - base);
 }
 
-/// Call \p sink for each token of \p source between \p start and \p end. A document type
-/// declaration in it is not the first one of the document, so its entities are not read.
+/// Call \p sink for each token of \p source between \p start and \p end.
 template <typename Sink>
 void TokenizePart(std::string_view source, std::size_t start, std::size_t end, const Sink& sink) {
-  xml::detail::XMLTokenizerImpl tokenizer(source.substr(start, end - start),
-                                          /*readEntityDeclarations=*/false);
+  xml::detail::XMLTokenizerImpl tokenizer(source.substr(start, end - start));
   tokenizer.run([&](const XMLToken& token) {
     const SourceRange& range = token.range;
     if (range.start.offset.has_value() && range.end.offset.has_value()) {
