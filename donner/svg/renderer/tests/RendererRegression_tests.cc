@@ -42,6 +42,7 @@
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
+#include "donner/svg/components/GeometryPreparationResourceBudget.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
@@ -19967,6 +19968,223 @@ TEST_F(RendererRegressionTests, MaskWithAnInvisibleRefusedCopyShowsItsContent) {
             EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg",
         {0, 128, 0, 255});
   }
+}
+
+/// Bytes that a document gets for its prepared paths in the tests below. A \ref PathOverTheLimit
+/// needs more, and all other shapes of a test together need less.
+constexpr std::size_t kPreparedPathBytes = 16 * 1024;
+
+/// `d` of a box at the right with a line of 8000 segments, which has no area.
+std::string DataOverThePathLimit() {
+  std::string data = "M40 0H64V64H40ZM0 0";
+  for (int i = 0; i < 4000; ++i) {
+    data += "h1h-1";
+  }
+  return data;
+}
+
+/// A path over the limit of \ref kPreparedPathBytes, with \p attributes.
+std::string PathOverTheLimit(std::string_view attributes) {
+  return R"svg(<path d=")svg" + DataOverThePathLimit() + R"svg(" )svg" + std::string(attributes) +
+         "/>";
+}
+
+/// Lets \p document, which was not drawn yet, prepare paths with up to \p maximumBytes.
+components::GeometryPreparationResourceBudget& LimitPreparedPaths(SVGDocument& document,
+                                                                  std::size_t maximumBytes) {
+  return document.registry().ctx().emplace<components::GeometryPreparationResourceBudget>(
+      nullptr, components::GeometryPreparationResourceBudget::Limits{.maximumBytes = maximumBytes});
+}
+
+/// The green rectangle of \ref DocumentWithMask, as far as \p width.
+RendererBitmap ImageOfTheLeft(int width) {
+  return ImageOf(R"svg(<rect height="64" fill="#008000" width=")svg" + std::to_string(width) +
+                 R"svg("/>)svg");
+}
+
+/// Expects that a mask of a white rectangle and \p maskElement shows all of its content, or, if
+/// not \p shown, none of it. The document prepares at most \ref kPreparedPathBytes of paths, and
+/// \p refused tells whether it needs more.
+void ExpectMaskedImageWithFewPathBytes(std::string_view maskElement, bool refused, bool shown) {
+  SVGDocument document = DocumentWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" +
+                                          std::string(maskElement));
+  const auto& budget = LimitPreparedPaths(document, kPreparedPathBytes);
+  ExpectImageInEachFrame(document, ImageOfTheLeft(shown ? 64 : 0), "mask_with_few_path_bytes");
+  EXPECT_THAT(budget.rejected(), testing::Eq(refused));
+}
+
+/// Paint servers, markers and clip paths for the paths over the limit.
+constexpr std::string_view kResourcesOfPaths =
+    R"svg(<pattern id="tiles" width="8" height="8" patternUnits="userSpaceOnUse">
+        <rect width="8" height="8"/></pattern>
+      <marker id="box" markerUnits="userSpaceOnUse" markerWidth="64" markerHeight="64">
+        <rect width="64" height="64"/></marker>
+      <clipPath id="whole" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/></clipPath>
+      <clipPath id="nothing"/>)svg";
+
+/// A path that does not fit in the bytes for prepared paths is not drawn. The mask must not show
+/// what the path would hide.
+TEST_F(RendererRegressionTests, MaskWithAPathOverTheLimitDoesNotShowWhatItHides) {
+  for (const std::string_view attributes : {
+           "",
+           R"svg(fill="none" stroke="black")svg",
+           R"svg(fill="none" marker-start="url(#box)")svg",
+           R"svg(fill="none" marker-end="url(#box)")svg",
+           R"svg(fill="url(#tiles)")svg",
+           R"svg(fill="none" stroke="url(#tiles)")svg",
+           R"svg(clip-path="url(#whole)")svg",
+           R"svg(style="clip-path: circle()")svg",
+       }) {
+    SCOPED_TRACE(attributes);
+    ExpectMaskedImageWithFewPathBytes(std::string(kResourcesOfPaths) + PathOverTheLimit(attributes),
+                                      /*refused=*/true, /*shown=*/false);
+  }
+  SCOPED_TRACE("use");
+  ExpectMaskedImageWithFewPathBytes(
+      "<defs>" + PathOverTheLimit(R"svg(id="p")svg") + R"svg(</defs><use href="#p"/>)svg",
+      /*refused=*/true, /*shown=*/false);
+}
+
+/// A path over the limit is no loss if nobody would see it.
+TEST_F(RendererRegressionTests, MaskWithAnInvisiblePathOverTheLimitShowsItsContent) {
+  for (const std::string_view attributes : {
+           R"svg(fill="none")svg",
+           R"svg(fill-opacity="0")svg",
+           R"svg(fill="none" stroke="black" stroke-width="0")svg",
+           R"svg(fill="none" stroke="url(#tiles)" stroke-width="0")svg",
+           R"svg(fill="none" clip-path="url(#whole)")svg",
+           R"svg(clip-path="url(#nothing)")svg",
+           R"svg(opacity="0")svg",
+           R"svg(opacity="0" clip-path="url(#whole)")svg",
+           R"svg(visibility="hidden")svg",
+           R"svg(visibility="hidden" clip-path="url(#whole)")svg",
+           R"svg(visibility="hidden" marker-start="url(#box)")svg",
+           R"svg(display="none")svg",
+       }) {
+    SCOPED_TRACE(attributes);
+    ExpectMaskedImageWithFewPathBytes(std::string(kResourcesOfPaths) + PathOverTheLimit(attributes),
+                                      /*refused=*/true, /*shown=*/true);
+  }
+}
+
+/// A shape without a path, because its attributes are invalid or give it no size, is no loss.
+TEST_F(RendererRegressionTests, MaskWithAShapeWithoutAPathShowsItsContent) {
+  for (const std::string_view element : {
+           R"svg(<path/>)svg",
+           R"svg(<path d="none"/>)svg",
+           R"svg(<path d="invalid"/>)svg",
+           R"svg(<path d="" marker-start="url(#box)"/>)svg",
+           R"svg(<polygon points=""/>)svg",
+           R"svg(<rect width="0" height="64"/>)svg",
+           R"svg(<circle r="0"/>)svg",
+       }) {
+    SCOPED_TRACE(element);
+    ExpectMaskedImageWithFewPathBytes(std::string(kResourcesOfPaths) + std::string(element),
+                                      /*refused=*/false, /*shown=*/true);
+  }
+}
+
+/// A copy of a rectangle has a path of its own, because its lengths can differ from those of the
+/// original.
+TEST_F(RendererRegressionTests, MaskWithACopyWithoutItsPathDoesNotShowWhatItHides) {
+  constexpr std::string_view kContent =
+      R"svg(<path d="M0 0H64V64H0Z" fill="white"/><rect x="40" width="24" height="64"/>)svg";
+  SVGDocument withinLimits = DocumentWithMask(kContent);
+  ExpectImageInEachFrame(withinLimits, ImageOfTheLeft(40), "copy_within_the_limits");
+  const std::size_t neededBytes = withinLimits.registry()
+                                      .ctx()
+                                      .get<components::GeometryPreparationResourceBudget>()
+                                      .retainedBytes();
+  ASSERT_THAT(neededBytes, testing::Gt(0u));
+
+  // The copy in the mask gets its path after all other shapes.
+  SVGDocument document = DocumentWithMask(kContent);
+  const auto& budget = LimitPreparedPaths(document, neededBytes - 1);
+  ExpectImageInEachFrame(document, ImageOfTheLeft(0), "copy_over_the_limit");
+  EXPECT_THAT(budget.rejected(), testing::IsTrue());
+}
+
+/// The document of an image shares the limit of the document that shows it.
+TEST_F(RendererRegressionTests, MaskWithAnImageWithoutAPathDoesNotShowWhatItHides) {
+  const std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+      PathOverTheLimit("") + "</svg>";
+  const std::string content =
+      R"svg(<rect width="64" height="64" fill="white"/>
+            <image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
+      EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg";
+  for (const bool refused : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "refused=" << refused);
+    SVGDocument document = DocumentWithMask(content);
+    if (refused) {
+      components::DocumentResourceFamilyBudget::Limits limits;
+      limits.geometryBytes = kPreparedPathBytes;
+      document.registry().ctx().insert_or_assign(components::DocumentResourceFamilyContext{
+          std::make_shared<components::DocumentResourceFamilyBudget>(limits)});
+    }
+    ExpectMiddlePixelInEachFrame(document, refused ? std::array<uint8_t, 4>{0, 0, 0, 0}
+                                                   : std::array<uint8_t, 4>{0, 128, 0, 255});
+  }
+}
+
+/// A mask shows its content again when the shape that had no path gets one, or needs none.
+TEST_F(RendererRegressionTests, MaskShowsItsContentAgainWhenItsShapeFitsInTheLimit) {
+  std::string line = "M0 0";
+  std::string points = "40,0 64,0 64,64 40,64";
+  for (int i = 0; i < 200; ++i) {
+    line += "h1h-1";
+    points += " 40,63 40,64";
+  }
+  // The line gets its path before the polygon. Each of them needs about half of the bytes.
+  const std::string content = R"svg(<defs><path id="line" d=")svg" + line +
+                              R"svg("/></defs><rect width="64" height="64" fill="white"/>
+                              <polygon id="box" points=")svg" +
+                              points + R"svg("/>)svg";
+  SVGDocument withinLimits = DocumentWithMask(content);
+  ExpectImageInEachFrame(withinLimits, ImageOfTheLeft(40), "polygon_within_the_limits");
+  const std::size_t neededBytes = withinLimits.registry()
+                                      .ctx()
+                                      .get<components::GeometryPreparationResourceBudget>()
+                                      .retainedBytes();
+
+  struct Case {
+    std::string_view selector;
+    std::string_view attribute;
+    std::string_view value;
+    int shownWidth;  ///< Width of the content that the mask shows after the change.
+  };
+  for (const Case& c : {
+           Case{"#line", "d", "M0 0H1", 40},
+           Case{"#box", "points", "40,0 64,0 64,64 40,64", 40},
+           Case{"#box", "points", "", 64},
+           Case{"#box", "fill", "none", 64},
+       }) {
+    SCOPED_TRACE(testing::Message() << c.selector << " " << c.attribute << "=" << c.value);
+    SVGDocument document = DocumentWithMask(content);
+    const auto& budget = LimitPreparedPaths(document, neededBytes * 3 / 4);
+    ExpectImageInEachFrame(document, ImageOfTheLeft(0), "polygon_over_the_limit");
+    EXPECT_THAT(budget.rejected(), testing::IsTrue());
+
+    auto element = document.querySelector(c.selector);
+    ASSERT_TRUE(element.has_value());
+    element->setAttribute(c.attribute, c.value);
+    ExpectImageInEachFrame(document, ImageOfTheLeft(c.shownWidth), "polygon_after_the_change");
+  }
+}
+
+/// The same for a path that an animation makes longer and shorter.
+TEST_F(RendererRegressionTests, MaskWithAnAnimatedPathHidesItsContentWhileThePathIsOverTheLimit) {
+  SVGDocument document = DocumentWithMask(
+      R"svg(<rect width="64" height="64" fill="white"/><path d="M40 0H64V64H40Z">
+        <animate attributeName="d" calcMode="discrete" dur="2s" values=")svg" +
+      DataOverThePathLimit() + R"svg(;M40 0H64V64H40Z"/></path>)svg");
+  const auto& budget = LimitPreparedPaths(document, kPreparedPathBytes);
+  for (const double time : {0.5, 1.5, 0.5, 2.5}) {
+    SCOPED_TRACE(testing::Message() << "time=" << time);
+    document.setTime(time);
+    ExpectImageInEachFrame(document, ImageOfTheLeft(time < 1 ? 0 : 40), "animated_path");
+  }
+  EXPECT_THAT(budget.rejected(), testing::IsTrue());
 }
 
 /// An element whose mask is not copied is hidden. Without its mask it could show what the mask
