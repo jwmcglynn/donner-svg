@@ -1047,9 +1047,11 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
       HasTrait(traits, AttributeTrait::MarkerAngle) && registry.all_of<MarkerComponent>(target);
   context.referenceValue = HasTrait(traits, AttributeTrait::Reference);
   const bool isMaskLengthList = attribute == "mask-size" || attribute == "mask-position";
+  const bool isUnderlineOffset = attribute == "text-underline-offset";
   context.preserveCalcPercentage = attribute == "stroke-width" || attribute == "stroke-dasharray" ||
-                                   attribute == "stroke-dashoffset" || isMaskLengthList;
-  context.emitPxForMixedLengths = isMaskLengthList;
+                                   attribute == "stroke-dashoffset" || isMaskLengthList ||
+                                   isUnderlineOffset;
+  context.emitPxForMixedLengths = isMaskLengthList || isUnderlineOffset;
   context.preserveCommaLayers = isMaskLengthList;
   context.numberPair = HasTrait(traits, AttributeTrait::NumberPair);
   context.integerValue = HasTrait(traits, AttributeTrait::Integer);
@@ -1062,8 +1064,9 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
 /// Whether the animated value of \p attribute is read by a parser that takes `calc()`, so that its
 /// font-relative units can be converted there.
 bool ReadsAnimatedMath(Registry& registry, Entity target, std::string_view attribute) {
-  static constexpr std::array<std::string_view, 5> kStyle = {
-      "stroke-width", "stroke-dasharray", "stroke-dashoffset", "letter-spacing", "word-spacing"};
+  static constexpr std::array<std::string_view, 6> kStyle = {
+      "stroke-width",   "stroke-dasharray", "stroke-dashoffset",
+      "letter-spacing", "word-spacing",     "text-underline-offset"};
   static constexpr std::array<std::string_view, 4> kSize = {"x", "y", "width", "height"};
   return std::find(kStyle.begin(), kStyle.end(), attribute) != kStyle.end() ||
          (std::find(kSize.begin(), kSize.end(), attribute) != kSize.end() &&

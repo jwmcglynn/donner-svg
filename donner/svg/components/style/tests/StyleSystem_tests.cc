@@ -554,6 +554,45 @@ TEST_F(StyleSystemTest, AnimatedTextShadowAndUnderlinePositionUpdateComputedStyl
               testing::Optional(TextUnderlinePosition::Under | TextUnderlinePosition::Left));
 }
 
+TEST_F(StyleSystemTest, AnimatedUnderlineOffsetMixedUnitsUpdatesComputedStyle) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <text id="pxIn" font-size="20">a
+        <animate attributeName="text-underline-offset" from="10px" to="1in" dur="10s"/>
+      </text>
+      <text id="pxPct" font-size="20">a
+        <animate attributeName="text-underline-offset" from="10px" to="100%" dur="10s"/>
+      </text>
+    </svg>)svg");
+  auto& registry = document.registry();
+  const auto pxIn = document.querySelector("#pxIn")->entityHandle();
+  const auto pxPct = document.querySelector("#pxPct")->entityHandle();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  registry.ctx().emplace<AnimationStyleContext>().enabled = true;
+
+  AnimationSystem().advance(registry, 5.0, nullptr);
+  styleSystem.invalidateComputed(pxIn);
+  styleSystem.invalidateComputed(pxPct);
+
+  const auto& pxInProps = *styleSystem.computeStyle(pxIn, warnings).properties();
+  ASSERT_THAT(pxInProps.textUnderlineOffset.get().has_value(), testing::IsTrue());
+  EXPECT_THAT(pxInProps.textUnderlineOffset.get()->kind,
+              testing::Eq(TextUnderlineOffset::Kind::Length));
+  EXPECT_THAT(pxInProps.textUnderlineOffset.get()->value,
+              LengthIs(testing::DoubleNear(53.0, 1e-3), Lengthd::Unit::Px));
+
+  const auto& pxPctProps = *styleSystem.computeStyle(pxPct, warnings).properties();
+  ASSERT_THAT(pxPctProps.textUnderlineOffset.get().has_value(), testing::IsTrue());
+  EXPECT_THAT(pxPctProps.textUnderlineOffset.get()->kind,
+              testing::Eq(TextUnderlineOffset::Kind::Length));
+  const Lengthd& pctOffset = pxPctProps.textUnderlineOffset.get()->value;
+  ASSERT_THAT(pctOffset.hasMathExpr(), testing::IsTrue());
+  const auto bound = pctOffset.mathExpr->bindDeclaringLengths(20.0, 16.0, 20.0);
+  EXPECT_THAT(bound->evaluate(Box2d::FromXYWH(0, 0, 100, 100),
+                              FontMetrics::DefaultsWithFontSize(20), Lengthd::Extent::Mixed),
+              testing::DoubleNear(15.0, 1e-3));
+}
+
 namespace {
 
 /// \p text with each `%` replaced by \p color.
