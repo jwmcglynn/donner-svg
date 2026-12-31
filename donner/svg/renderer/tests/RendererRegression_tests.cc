@@ -24560,6 +24560,108 @@ TEST_F(RendererRegressionTests, ClipPathViewBoxInNestedViewports) {
   }
 }
 
+/// Definitions for the tests of a `<use>` with a `clip-path` in a `<clipPath>`. The clips cut to
+/// the left 40 columns, to the top 24 rows, to the left half of a box, and to nothing.
+constexpr std::string_view kUseInClipPathDefs = R"svg(<defs>
+    <clipPath id="left"><rect width="40" height="64"/></clipPath>
+    <clipPath id="top"><rect width="64" height="24"/></clipPath>
+    <clipPath id="half" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath>
+    <clipPath id="empty"/>
+    <rect id="all" width="64" height="64"/>
+    <rect id="square" x="16" y="16" width="32" height="32"/>
+    <rect id="clipped" width="64" height="64" clip-path="url(#top)"/>
+    <path id="ring" d="M0 0H64V64H0ZM16 16H48V48H16Z"/>
+    <g id="group"><rect width="64" height="64"/></g>
+    <use id="nested" href="#all"/>
+    <text id="text" x="4" y="44" font-size="32">HHH</text></defs>)svg";
+
+/// The image of a green canvas with a clip of \p clipContent. \p clipAttributes are for the
+/// `<clipPath>`.
+RendererBitmap ImageClippedBy(std::string_view clipContent, std::string_view clipAttributes = "") {
+  return ImageOf(std::string(kUseInClipPathDefs) + R"svg(<clipPath id="k" )svg" +
+                 std::string(clipAttributes) + ">" + std::string(clipContent) +
+                 R"svg(</clipPath>
+                 <rect width="64" height="64" fill="green" clip-path="url(#k)"/>)svg");
+}
+
+// SPEC: CSS Masking 1, section 6.1: a `<clipPath>` can have a `<use>` as a child, and a child with
+// a `clip-path` of its own is clipped by it before it is added to the others.
+TEST_F(RendererRegressionTests, ClipPathOnAUseInAClipPathClipsItsContent) {
+  struct Case {
+    std::string_view label;
+    std::string_view clipContent;
+    std::string_view expected;             ///< What stays of the green canvas.
+    std::string_view clipAttributes = "";  ///< Attributes of the outer `<clipPath>`.
+  };
+  for (const Case& c : {
+           Case{"user_space", R"svg(<use href="#all" clip-path="url(#left)"/>)svg",
+                R"svg(<rect width="40" height="64" fill="green"/>)svg"},
+           Case{"object_bounding_box", R"svg(<use href="#square" clip-path="url(#half)"/>)svg",
+                R"svg(<rect x="16" y="16" width="16" height="32" fill="green"/>)svg"},
+           Case{"basic_shape", R"svg(<use href="#square" style="clip-path: inset(0 50% 0 0)"/>)svg",
+                R"svg(<rect x="16" y="16" width="16" height="32" fill="green"/>)svg"},
+           // The transform and the position of the `<use>` move its clip too.
+           Case{"transform",
+                R"svg(<use href="#square" transform="translate(8 8)" clip-path="url(#left)"/>)svg",
+                R"svg(<rect x="24" y="24" width="24" height="32" fill="green"/>)svg"},
+           Case{"position", R"svg(<use href="#square" x="8" y="8" clip-path="url(#left)"/>)svg",
+                R"svg(<rect x="24" y="24" width="24" height="32" fill="green"/>)svg"},
+           Case{"object_bounding_box_with_position",
+                R"svg(<use href="#square" x="8" transform="translate(0 8)"
+                           clip-path="url(#half)"/>)svg",
+                R"svg(<rect x="24" y="24" width="16" height="32" fill="green"/>)svg"},
+           Case{"basic_shape_with_position",
+                R"svg(<use href="#square" x="8" transform="translate(0 8)"
+                           style="clip-path: inset(0 50% 0 0)"/>)svg",
+                R"svg(<rect x="24" y="24" width="16" height="32" fill="green"/>)svg"},
+           Case{"on_the_shape", R"svg(<use href="#clipped"/>)svg",
+                R"svg(<rect width="64" height="24" fill="green"/>)svg"},
+           Case{"on_both", R"svg(<use href="#clipped" clip-path="url(#left)"/>)svg",
+                R"svg(<rect width="40" height="24" fill="green"/>)svg"},
+           Case{"on_the_clip_path", R"svg(<use href="#all" clip-path="url(#left)"/>)svg",
+                R"svg(<rect width="40" height="24" fill="green"/>)svg",
+                R"svg(clip-path="url(#top)")svg"},
+           Case{"siblings",
+                R"svg(<rect width="8" height="64"/><use href="#square" clip-path="url(#half)"/>
+                      <rect x="56" width="8" height="64"/>)svg",
+                R"svg(<rect width="8" height="64" fill="green"/>
+                      <rect x="16" y="16" width="16" height="32" fill="green"/>
+                      <rect x="56" width="8" height="64" fill="green"/>)svg"},
+           Case{"inherited_clip_rule",
+                R"svg(<use href="#ring" clip-rule="evenodd" clip-path="url(#left)"/>)svg",
+                R"svg(<path d="M0 0H40V16H16V48H40V64H0Z" fill="green"/>)svg"},
+           Case{"empty_clip",
+                R"svg(<use href="#all" clip-path="url(#empty)"/><rect width="64" height="8"/>)svg",
+                R"svg(<rect width="64" height="8" fill="green"/>)svg"},
+           Case{"missing_clip", R"svg(<use href="#square" clip-path="url(#missing)"/>)svg",
+                R"svg(<rect x="16" y="16" width="32" height="32" fill="green"/>)svg"},
+           // These cannot be in a `<clipPath>`. Their clip must not apply to the next shape.
+           Case{"group", R"svg(<use href="#group" clip-path="url(#left)"/>
+                               <rect width="64" height="8"/>)svg",
+                R"svg(<rect width="64" height="8" fill="green"/>)svg"},
+           Case{"nested_use", R"svg(<use href="#nested" clip-path="url(#left)"/>
+                                    <rect width="64" height="8"/>)svg",
+                R"svg(<rect width="64" height="8" fill="green"/>)svg"},
+       }) {
+    SCOPED_TRACE(c.label);
+    ExpectImageOf(ImageClippedBy(c.clipContent, c.clipAttributes), c.expected, c.label);
+  }
+}
+
+/// A `clip-path` on the `<use>` of a text clips all of its glyphs, as a clip around the clipped
+/// element does.
+TEST_F(RendererRegressionTests, ClipPathOnAUseOfATextInAClipPathClipsItsGlyphs) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const RendererBitmap expected =
+      ImageOf(std::string(kUseInClipPathDefs) +
+              R"svg(<clipPath id="k"><use href="#text"/></clipPath><g clip-path="url(#left)">
+                    <rect width="64" height="64" fill="green" clip-path="url(#k)"/></g>)svg");
+  ExpectVisibleBitmap(expected, "clipped_glyphs_expected");
+  editor::tests::CompareBitmapToBitmap(
+      ImageClippedBy(R"svg(<use href="#text" clip-path="url(#left)"/>)svg"), expected,
+      "clipped_glyphs", editor::tests::PixelmatchIdentityParams());
+}
+
 /// An SVG document in which the class `cut` applies \p style. The view box of the document is the
 /// canvas, unless \p rootAttributes replaces it.
 std::string DocumentWithCutStyle(std::string_view style, std::string_view content,
