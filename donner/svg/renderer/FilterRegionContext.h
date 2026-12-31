@@ -1045,9 +1045,10 @@ inline std::optional<FilterInputBuffer> PixelAlignedFilterRaster(
 /**
  * Lay out the input raster for a filter layer without a filter region, such as a CSS filter
  * function. It is the viewport, and past each edge as much of \ref
- * components::FilterGraph::contentBounds as the graph can move into view. Content that stays inside
- * the viewport, or that cannot reach it, needs nothing more than the viewport. The viewport is also
- * the layout if the larger raster is past the pixel limit.
+ * components::FilterGraph::contentBounds as the graph can move into view, with the blur that a
+ * primitive gives it before the move. If all of that stays inside the viewport, or cannot reach it,
+ * the viewport is enough. The viewport is also the layout if the larger raster is past the pixel
+ * limit.
  *
  * @param graph Filter graph. @param deviceFromFilter Filter user space to surface pixels.
  * @param viewportWidth Surface width. @param viewportHeight Surface height.

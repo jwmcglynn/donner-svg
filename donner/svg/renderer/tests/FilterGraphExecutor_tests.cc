@@ -3449,6 +3449,7 @@ TEST(FilterFunctionLayoutTest, BlurOfAShadowStaysOnTheRaster) {
   // offset moves none of it.
   EXPECT_THAT(layout(4, Box2d::FromXYWH(2, 24, 16, 16)), FieldsAre(69, 64, 5, 0));
   EXPECT_THAT(layout(0, Box2d::FromXYWH(2, 24, 16, 16)), FieldsAre(64, 64, 0, 0));
+  EXPECT_THAT(layout(-4, Box2d::FromXYWH(46, 24, 16, 16)), FieldsAre(69, 64, 0, 0));
 }
 
 TEST(FilterFunctionLayoutTest, ScaleAppliesToContentAndOffset) {
