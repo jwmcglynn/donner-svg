@@ -3341,6 +3341,32 @@ TEST_F(RendererDriverTest, DrawGroupsTheGlyphsOfATextChildWithItsOwnClip) {
   driver.draw(document);
 }
 
+/// The clip of a `<use>` of one shape needs no group, which would cost another mask.
+TEST_F(RendererDriverTest, DrawMakesNoGroupForAUseOfOneShapeWithItsOwnClip) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <clipPath id="inner"><rect x="20" y="20" width="60" height="60" /></clipPath>
+      <rect id="shape" width="50" height="50" />
+      <clipPath id="outer"><use href="#shape" clip-path="url(#inner)" /></clipPath>
+    </defs>
+    <rect width="100" height="100" fill="green" clip-path="url(#outer)" />
+  )svg",
+                                      Vector2i(100, 100));
+
+  EXPECT_CALL(renderer, pushClip(_)).WillOnce([](const ResolvedClip& clip) {
+    const auto shape = [](int layer, const Box2d& bounds) {
+      return AllOf(
+          Field("layer", &ClipPathShape::layer, layer),
+          Field("path", &ClipPathShape::path, ::testing::Property("bounds", &Path::bounds, bounds)),
+          Field("groupPathCount", &ClipPathShape::groupPathCount, 0u));
+    };
+    EXPECT_THAT(clip.clipPaths, ElementsAre(shape(1, Box2d({20, 20}, {80, 80})),
+                                            shape(0, Box2d({0, 0}, {50, 50}))));
+  });
+
+  driver.draw(document);
+}
+
 TEST_F(RendererDriverTest, DrawUsesTextObjectBoundingBoxForClipPathUnits) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(

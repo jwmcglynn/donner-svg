@@ -1955,6 +1955,7 @@ public:
     }
     const int ownClipLayers = collection.entries.size() != entryBegin ? 1 : 0;
     const std::size_t contentBegin = collection.flattenedCount;
+    const std::size_t contentEntryBegin = collection.entries.size();
     collection.layer += ownClipLayers;
     appendContent();
     collection.layer -= ownClipLayers;
@@ -1966,6 +1967,16 @@ public:
     if (collection.flattenedCount == contentBegin) {
       collection.entries.erase(collection.entries.begin() + entryBegin, collection.entries.end());
       collection.flattenedCount = flattenedBegin;
+      return;
+    }
+    // INVARIANT: A single record is a shape without a clip of its own. It needs no group, which
+    // would cost the renderer another mask.
+    auto* onlyShape =
+        collection.entries.size() == contentEntryBegin + 1
+            ? std::get_if<ComputedClipPathsComponent::ClipPath>(&collection.entries.back())
+            : nullptr;
+    if (onlyShape) {
+      onlyShape->layer = collection.layer;
       return;
     }
     // INVARIANT: Make a group, because the content can have a clip of its own or several glyphs.
