@@ -51,6 +51,10 @@ donner_cc_library(
     name = "worker_stack",
     srcs = ["WorkerStack.cc"],
     hdrs = ["WorkerStack.h"],
+    visibility = [
+        "//donner/base/tasks:__subpackages__",
+        "//donner/benchmarks:__pkg__",
+    ],
     deps = [
         "//donner/base",
         "//donner/base:threading_config",

@@ -481,8 +481,9 @@ void AppendImageNode(Registry& registry, Entity current, FilterGraph& graph,
       style && style->properties()) {
     primitive.imageRendering = style->properties()->imageRendering.get().value();
   }
-  if (const auto* loaded = registry.try_get<LoadedImageComponent>(current);
-      loaded && loaded->image.has_value()) {
+  const auto* loaded = registry.try_get<LoadedImageComponent>(current);
+  primitive.refusedByLimit = loaded && loaded->refusedByLimit;
+  if (loaded && loaded->image.has_value()) {
     primitive.imageData = budget.shareImage(current, loaded->revision(), loaded->image->data);
     if (!primitive.imageData) {
       return;

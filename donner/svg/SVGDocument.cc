@@ -21,6 +21,7 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
+#include "donner/svg/DocumentFocus.h"
 #include "donner/svg/DomEvent.h"
 #include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/ElementAttributeEdit.h"
@@ -1177,7 +1178,7 @@ void ReconcileImageComponentHref(EntityHandle handle, const std::optional<RcStri
   if (removeWhenEmpty && nextHref.empty()) {
     if (existing) {
       handle.remove<components::ImageComponent, components::LoadedImageComponent,
-                    components::LoadedSVGImageComponent>();
+                    components::LoadedSVGImageComponent, components::LoadedLottieImageComponent>();
       components::LayoutSystem().invalidate(handle);
     }
     return;
@@ -1187,7 +1188,8 @@ void ReconcileImageComponentHref(EntityHandle handle, const std::optional<RcStri
   }
   if (!existing || prevHref != nextHref) {
     handle.get_or_emplace<components::ImageComponent>().href = nextHref;
-    handle.remove<components::LoadedImageComponent, components::LoadedSVGImageComponent>();
+    handle.remove<components::LoadedImageComponent, components::LoadedSVGImageComponent,
+                  components::LoadedLottieImageComponent>();
     components::LayoutSystem().invalidate(handle);
   }
 }
@@ -1940,6 +1942,11 @@ SVGSVGElement SVGDocument::svgElement() const {
   // registry and another thread can change it.
   DocumentReadAccess access = documentState_->read();
   return SVGSVGElement(rootEntityHandle());
+}
+
+SVGElement SVGDocument::activeElement() const {
+  const DocumentReadAccess access = readAccess();
+  return DocumentFocus(*this).element().value_or(svgElement());
 }
 
 namespace {

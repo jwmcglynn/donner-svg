@@ -909,6 +909,30 @@ TEST_F(DonnerControllerTest, CapturedHitSnapshotRespectsClipPathAndAncestorOverf
   EXPECT_THAT(controller.findIntersecting(Vector2d(20, 20)), Optional(bg));
 }
 
+/// @test The `clip-path` of a `<use>` in a `<clipPath>` also limits where the clipped element is
+/// hit.
+TEST_F(DonnerControllerTest, HitTestRespectsTheClipOfAUseInAClipPath) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <clipPath id="left"><rect width="40" height="100"/></clipPath>
+        <rect id="shape" width="80" height="80"/>
+        <clipPath id="cp"><use href="#shape" clip-path="url(#left)"/></clipPath>
+      </defs>
+      <rect id="bg" width="100" height="100" fill="gray"/>
+      <rect id="target" width="100" height="100" fill="red" clip-path="url(#cp)"/>
+    </svg>
+  )svg");
+  DonnerController controller(document);
+  const SVGElement bg = *document.querySelector("#bg");
+  const SVGElement target = *document.querySelector("#target");
+
+  EXPECT_THAT(controller.findIntersecting(Vector2d(20, 20)), Optional(target));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(60, 20)), Optional(bg))
+      << "Inside the shape, outside the clip of the <use>";
+  EXPECT_THAT(controller.findIntersecting(Vector2d(20, 90)), Optional(bg)) << "Outside the shape";
+}
+
 // --- Links inside text content ---
 
 /// Returns the point halfway along the advance of one character and a quarter em of 20px text above

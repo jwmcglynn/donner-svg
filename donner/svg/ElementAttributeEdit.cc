@@ -395,7 +395,8 @@ std::optional<ParseDiagnostic> ApplyEditedTypedAttribute(const SVGElement& eleme
   ClearRemovedAndReapplyLink(context, mutableElement, name, !editedValue.has_value());
   if (const auto* edited = handle.try_get<components::ImageComponent>();
       (edited ? edited->href : RcString()) != previousImageHref) {
-    handle.remove<components::LoadedImageComponent, components::LoadedSVGImageComponent>();
+    handle.remove<components::LoadedImageComponent, components::LoadedSVGImageComponent,
+                  components::LoadedLottieImageComponent>();
   }
   if (IsFilterElementFamily(type)) {
     DropComputedFilterGraph(*handle.registry(), element);

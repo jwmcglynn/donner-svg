@@ -223,7 +223,9 @@ INSTANTIATE_TEST_SUITE_P(WithoutAndWithCancelledPreview, GeodeSplashReplacementT
 class EmptyFrameWorker {
 public:
   EmptyFrameWorker(std::string_view contents, RenderWorkerOptions options)
-      : document_(svg::instantiateSubtree(contents, {}, Vector2i(64, 64))), worker_(options) {}
+      : document_(svg::instantiateSubtree(contents, {}, Vector2i(64, 64))), worker_(options) {
+    worker_.setCompositedRenderingMode(CompositedRenderingMode::All);
+  }
 
   svg::SVGElement element(std::string_view selector) {
     return document_.querySelector(selector).value();
@@ -589,7 +591,7 @@ TEST_P(RenderWorkerModeTest, CompositedRenderingModesProduceIdenticalPixels) {
   // and after it, is the sharp case: FilterOnly must not extract it (the
   // inline group's isolation would be split - trailing siblings re-enter at
   // full alpha and the tile blit resets paint), so it renders inline and the
-  // pixels stay identical across all three modes.
+  // pixels stay identical across all four modes.
   document.setCanvasSize(64, 64);
 
   svg::Renderer renderer;
@@ -604,6 +606,7 @@ TEST_P(RenderWorkerModeTest, CompositedRenderingModesProduceIdenticalPixels) {
     return WaitForRenderResult(renderWorker);
   };
 
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::All);
   const std::optional<RenderResult> onResult = renderAndCapture();
   ASSERT_TRUE(onResult.has_value());
   ASSERT_TRUE(onResult->compositedPreview.has_value());
@@ -612,6 +615,18 @@ TEST_P(RenderWorkerModeTest, CompositedRenderingModesProduceIdenticalPixels) {
   ASSERT_FALSE(onPixels.empty());
   EXPECT_EQ(renderWorker.compositorReconstructCountForTesting(), 1u);
 
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Auto);
+  const std::optional<RenderResult> autoResult = renderAndCapture();
+  ASSERT_TRUE(autoResult.has_value());
+  ASSERT_TRUE(autoResult->compositedPreview.has_value());
+  const svg::RendererBitmap autoPixels = FullCanvasPixels(*autoResult);
+  ASSERT_FALSE(autoPixels.empty());
+  EXPECT_EQ(renderWorker.compositorReconstructCountForTesting(), 2u)
+      << "A mode change between composited modes must reconstruct the controller";
+  ASSERT_EQ(autoPixels.dimensions, onPixels.dimensions);
+  tests::CompareBitmapToBitmap(autoPixels, onPixels, "composited_mode_auto_matches_all",
+                               tests::PixelmatchIdentityParams());
+
   renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
   const std::optional<RenderResult> filterOnlyResult = renderAndCapture();
   ASSERT_TRUE(filterOnlyResult.has_value());
@@ -619,13 +634,13 @@ TEST_P(RenderWorkerModeTest, CompositedRenderingModesProduceIdenticalPixels) {
   EXPECT_FALSE(ContainsFullCanvasTile(*filterOnlyResult));
   const svg::RendererBitmap filterOnlyPixels = FullCanvasPixels(*filterOnlyResult);
   ASSERT_FALSE(filterOnlyPixels.empty());
-  EXPECT_EQ(renderWorker.compositorReconstructCountForTesting(), 2u)
+  EXPECT_EQ(renderWorker.compositorReconstructCountForTesting(), 3u)
       << "A mode change between composited modes must reconstruct the controller";
   ASSERT_EQ(filterOnlyPixels.dimensions, onPixels.dimensions);
   EXPECT_TRUE(filterOnlyPixels.pixels == onPixels.pixels)
       << "FilterOnly must render pixel-identically to full compositing";
 
-  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Direct);
   const std::optional<RenderResult> offResult = renderAndCapture();
   ASSERT_TRUE(offResult.has_value());
   EXPECT_TRUE(ContainsFullCanvasTile(*offResult));
@@ -638,15 +653,15 @@ TEST_P(RenderWorkerModeTest, CompositedRenderingModesProduceIdenticalPixels) {
   EXPECT_TRUE(offPixels.pixels == onPixels.pixels)
       << "The direct (no compositor) path must render pixel-identically to full compositing";
 
-  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::On);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::All);
   const std::optional<RenderResult> restoredResult = renderAndCapture();
   ASSERT_TRUE(restoredResult.has_value());
   ASSERT_TRUE(restoredResult->compositedPreview.has_value());
   EXPECT_FALSE(ContainsFullCanvasTile(*restoredResult));
   const svg::RendererBitmap restoredPixels = FullCanvasPixels(*restoredResult);
   ASSERT_FALSE(restoredPixels.empty());
-  EXPECT_EQ(renderWorker.compositorReconstructCountForTesting(), 3u)
-      << "Leaving Off must reconstruct the controller";
+  EXPECT_EQ(renderWorker.compositorReconstructCountForTesting(), 4u)
+      << "Leaving Direct must reconstruct the controller";
   ASSERT_EQ(restoredPixels.dimensions, onPixels.dimensions);
   EXPECT_TRUE(restoredPixels.pixels == onPixels.pixels)
       << "Returning to full compositing must restore the original output";
@@ -722,6 +737,7 @@ TEST_P(RenderWorkerModeTest, FilterOnlyRestrictsMandatoryHintsButKeepsSelectionL
 
   // `activeHintsCount` counts editor-explicit `promoteEntity` hints only;
   // mandatory (detector) promotions are observed through `layerCount`.
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::All);
   ASSERT_TRUE(renderSelected().has_value());
   EXPECT_EQ(renderWorker.workerCompositorEntity(), entity);
   const auto onState = renderWorker.compositorState();
@@ -748,7 +764,7 @@ TEST_P(RenderWorkerModeTest, FilterOnlyRestrictsMandatoryHintsButKeepsSelectionL
   EXPECT_NE(FindLayerTile(*filterOnlyResult, entity), nullptr)
       << "FilterOnly must publish the selected entity as its own editor layer";
 
-  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Direct);
   ASSERT_TRUE(renderSelected().has_value());
   EXPECT_TRUE(renderWorker.workerCompositorEntity() == entt::null);
   const auto offState = renderWorker.compositorState();
@@ -868,7 +884,7 @@ TEST_P(RenderWorkerModeTest, FilterOnlyColdSelectionDoesNotSplitInlineOpacityAnc
   const svg::RendererBitmap filterOnlyPixels = FullCanvasPixels(*filterOnly);
   ASSERT_FALSE(filterOnlyPixels.empty());
 
-  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Direct);
   const std::optional<RenderResult> off = renderAndCapture(2);
   ASSERT_TRUE(off.has_value());
   const svg::RendererBitmap offPixels = FullCanvasPixels(*off);
@@ -1438,7 +1454,7 @@ TEST_P(RenderWorkerModeTest, SelectedZoomOnlyComposesRequestedSnapshots) {
 
   svg::Renderer referenceRenderer;
   RenderWorker referenceRenderWorker;
-  referenceRenderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  referenceRenderWorker.setCompositedRenderingMode(CompositedRenderingMode::Direct);
   RenderRequest referenceRequest(referenceRenderer, document);
   referenceRequest.version = 1;
   referenceRequest.documentGeneration = 1;
@@ -1532,7 +1548,7 @@ TEST_P(RenderWorkerModeTest, NestedMultiSelectionNeverPublishesOverlappingLayers
   referenceDocument.setCanvasSize(64, 64);
   svg::Renderer referenceRenderer;
   RenderWorker directRenderer;
-  directRenderer.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  directRenderer.setCompositedRenderingMode(CompositedRenderingMode::Direct);
   RenderRequest referenceRequest(referenceRenderer, referenceDocument);
   referenceRequest.version = 1;
   referenceRequest.documentGeneration = 1;
@@ -1573,6 +1589,7 @@ std::vector<RenderResult> RenderSelectionSequence(std::string_view svgSource, co
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::All);
   std::vector<RenderResult> results;
   for (std::size_t index = 0; index < selectPerRender.size(); ++index) {
     RenderRequest request(renderer, document);
@@ -1776,7 +1793,7 @@ TEST_P(RenderWorkerModeTest, OffModeFullCanvasCarriesBoundedRasterViewportGeomet
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
-  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Direct);
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -1851,6 +1868,7 @@ TEST_P(RenderWorkerModeTest, SimpleIdleSelectionPublishesThreeImmediateLayers) {
         << DescribeCompositeSegments(compositeTiles);
   };
 
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::All);
   expectThreeImmediateLayers(postSelection(1));
   renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
   expectThreeImmediateLayers(postSelection(2));
@@ -2039,7 +2057,7 @@ TEST(RenderWorkerTest, RenderRequestedDuringIdleWarmupRunsBeforeTheNextStep) {
   int steps = 0;  // Worker thread only.
   RenderWorker worker;
   // The deferred compositor warmup would be other work between the two steps.
-  worker.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  worker.setCompositedRenderingMode(CompositedRenderingMode::Direct);
   worker.setWakeCallback([&] { rendersDone.fetch_add(1, std::memory_order_acq_rel); });
   worker.setIdleWarmup([&] {
     if (++steps == 1) {

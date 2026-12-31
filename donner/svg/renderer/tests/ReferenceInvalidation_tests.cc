@@ -1044,5 +1044,28 @@ TEST(ReferenceInvalidationTest, ClipAndMaskInvalidationBudgetExceededFallsBackTo
   EXPECT_TRUE(state->needsFullRebuild);
 }
 
+TEST(ReferenceInvalidationTest, FindFirstAttachedEntityByIdHandlesDeepSubtree) {
+  constexpr int kDepth = 2000;
+  SVGDocument document = instantiateSubtree("", {}, kCanvasSize);
+  SVGElement current = document.svgElement();
+  for (int i = 0; i < kDepth; ++i) {
+    SVGGElement group = SVGGElement::Create(document);
+    current.appendChild(group);
+    current = group;
+  }
+  SVGRectElement first = SVGRectElement::Create(document);
+  first.setId("deep-target");
+  current.appendChild(first);
+
+  SVGRectElement second = SVGRectElement::Create(document);
+  second.setId("deep-target");
+  current.appendChild(second);
+
+  Registry& registry = document.unsafeRegistry();
+  EXPECT_THAT(FindFirstAttachedEntityById(registry, "deep-target"),
+              Eq(first.unsafeEntityHandle().entity()));
+  EXPECT_THAT(FindFirstAttachedEntityById(registry, "missing-target"), Eq(Entity(entt::null)));
+}
+
 }  // namespace
 }  // namespace donner::svg::components

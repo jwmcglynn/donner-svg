@@ -22,6 +22,7 @@
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
 #include "donner/svg/AttributeTokenList.h"
+#include "donner/svg/DocumentFocus.h"
 #include "donner/svg/DomEvent.h"
 #include "donner/svg/ElementClone.h"
 #include "donner/svg/ElementFactory.h"
@@ -71,6 +72,7 @@
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
+#include "donner/svg/renderer/ImportedGradients.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
@@ -2401,6 +2403,15 @@ Expected<bool, DomError> SVGElement::dispatchEvent(DomEvent& event) const {
   return event.dispatch(handle_.documentHandle(), *this);
 }
 
+void SVGElement::focus() const {
+  DocumentFocus(SVGDocument::CreateFromHandle(handle_.documentHandle())).give(SVGElement(*this));
+}
+
+void SVGElement::blur() const {
+  DocumentFocus(SVGDocument::CreateFromHandle(handle_.documentHandle()))
+      .takeFrom(SVGElement(*this));
+}
+
 Expected<void, DomError> SVGElement::removeChild(const SVGElement& child) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   if (std::optional<DomError> error = ValidateChildReference(*this, child)) {
@@ -2678,7 +2689,12 @@ std::optional<PaintServer> SVGElement::resolvedFillPaint() const {
 
   const auto& resolved = std::get<components::PaintResolvedReference>(instance->resolvedFill);
   RcString href;
-  if (resolved.reference.valid()) {
+  if (const auto* imported =
+          resolved.reference.valid()
+              ? resolved.reference.handle.try_get<components::ImportedGradientComponent>()
+              : nullptr) {
+    href = imported->href;
+  } else if (resolved.reference.valid()) {
     const SVGElement target(resolved.reference.handle);
     if (const RcString id = target.id(); !id.empty()) {
       href = Reference::UrlForId(id);

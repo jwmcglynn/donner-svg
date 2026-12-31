@@ -10,6 +10,16 @@ local_path_override(
     path = "..",
 )
 
+# The examples use the same settings as Donner's own builds. Without this block, a module gets the full
+# library with GPU rendering, see examples/bazel_consumer.
+donner = use_extension("@donner//config:extensions.bzl", "donner")
+donner.configure(
+    renderer = "tiny_skia",
+    scripting = False,
+    text_full = False,
+)
+use_repo(donner, "donner_config")
+
 bazel_dep(name = "apple_support", version = "2.13.0", repo_name = "build_bazel_apple_support")  # Must be before rules_cc
 bazel_dep(name = "rules_cc", version = "0.2.29")
 bazel_dep(name = "rules_shell", version = "0.10.0")

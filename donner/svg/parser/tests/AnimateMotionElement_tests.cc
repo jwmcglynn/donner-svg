@@ -378,6 +378,89 @@ TEST(SVGAnimateMotionElement, SharedMotionWorkExhaustionRejectsTheWholeSample) {
   FAIL() << "The growing motion workload never reached its shared work limit";
 }
 
+TEST(SVGAnimateMotionElement, MpathSupportsBasicShapes) {
+  auto circleDoc = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><circle id="c" cx="0" cy="0" r="100"/>
+      <rect id="r"><animateMotion dur="5s" calcMode="linear"><mpath href="#c"/></animateMotion></rect>
+    </svg>)svg");
+  ExpectMotionTransformNear(circleDoc, 1, {0, 100}, {1, 0});
+
+  auto ellipseDoc = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><ellipse id="e" cx="0" cy="0" rx="100" ry="50"/>
+      <rect id="r"><animateMotion dur="5s" calcMode="linear"><mpath href="#e"/></animateMotion></rect>
+    </svg>)svg");
+  ExpectMotionTransformNear(ellipseDoc, 1, {0, 50}, {1, 0});
+
+  auto rectDoc = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="box" x="0" y="0" width="100" height="40"/>
+      <rect id="r"><animateMotion dur="4s" calcMode="linear"><mpath href="#box"/></animateMotion></rect>
+    </svg>)svg");
+  ExpectMotionTransformNear(rectDoc, 1, {100, 0}, {1, 0});
+  ExpectMotionTransformNear(rectDoc, 2, {100, 40}, {1, 0});
+
+  auto roundedRectDoc = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="box" x="0" y="0" width="100" height="100" rx="20" ry="20"/>
+      <rect id="r"><animateMotion dur="9s" calcMode="linear"><mpath href="#box"/></animateMotion></rect>
+    </svg>)svg");
+  ExpectMotionTransformNear(roundedRectDoc, 1, {80, 0}, {1, 0});
+  ExpectMotionTransformNear(roundedRectDoc, 7, {0, 20}, {1, 0});
+
+  auto lineDoc = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><line id="l" x1="10" y1="20" x2="110" y2="20"/>
+      <rect id="r"><animateMotion dur="2s"><mpath href="#l"/></animateMotion></rect>
+    </svg>)svg");
+  EXPECT_THAT(MotionAt(lineDoc, 1), testing::Optional(testing::StrEq("translate(60, 20)")));
+
+  auto polylineDoc = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><polyline id="p" points="0,0 100,0 100,100"/>
+      <rect id="r"><animateMotion dur="2s" calcMode="linear"><mpath href="#p"/></animateMotion></rect>
+    </svg>)svg");
+  ExpectMotionTransformNear(polylineDoc, 1, {100, 0}, {1, 0});
+
+  auto polygonDoc = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><polygon id="p" points="0,0 100,0 100,100"/>
+      <rect id="r"><animateMotion dur="3s" calcMode="linear"><mpath href="#p"/></animateMotion></rect>
+    </svg>)svg");
+  ExpectMotionTransformNear(polygonDoc, 2, {100, 100}, {1, 0});
+
+  auto degenerateDoc = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><circle id="c" cx="0" cy="0" r="0"/>
+      <rect id="r"><animateMotion path="M0 0L100 0" dur="2s"><mpath href="#c"/></animateMotion>
+      </rect>
+    </svg>)svg");
+  EXPECT_THAT(MotionAt(degenerateDoc, 1), testing::Eq(std::nullopt));
+}
+
+TEST(SVGAnimateMotionElement, MpathTracksAnimatedBasicShape) {
+  auto document = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <circle id="c" cx="0" cy="0" r="50">
+        <animate attributeName="r" from="50" to="100" dur="2s" fill="freeze"/>
+      </circle>
+      <rect id="r"><animateMotion dur="5s" calcMode="linear"><mpath href="#c"/></animateMotion></rect>
+    </svg>)svg");
+  ExpectMotionTransformNear(document, 1, {0, 75}, {1, 0});
+}
+
+TEST(SVGAnimateMotionElement, AnimateMotionIgnoresUnsupportedTargetElements) {
+  auto document = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <text><tspan id="ts">hi<animateMotion path="M0 0L100 0" dur="2s"/></tspan></text>
+      <linearGradient><stop id="st" offset="0"><animateMotion path="M0 0L100 0" dur="2s"/>
+      </stop></linearGradient>
+      <rect id="r"><animateMotion path="M0 0L100 0" dur="2s"/></rect>
+    </svg>)svg");
+  EXPECT_THAT(MotionAt(document, 1), testing::Optional(testing::StrEq("translate(50, 0)")));
+  document.setTime(1.0);
+  auto tspanEntity = document.querySelector("#ts")->entityHandle().entity();
+  auto stopEntity = document.querySelector("#st")->entityHandle().entity();
+  EXPECT_THAT(document.registry().try_get<components::AnimatedValuesComponent>(tspanEntity),
+              testing::IsNull());
+  EXPECT_THAT(document.registry().try_get<components::AnimatedValuesComponent>(stopEntity),
+              testing::IsNull());
+}
+
 }  // namespace
 
 // Motion transforms are serialized to text and parsed back, so the C++ global locale must not

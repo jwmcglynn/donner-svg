@@ -20,7 +20,7 @@ namespace {
 
 TEST(InlineStyleTest, KeepsTheDeclarationsInOrder) {
   EXPECT_THAT(InlineStyle("FILL:red ; stroke : url( #a )").toText(),
-              Eq("fill: red; stroke: url(#a);"));
+              Eq(R"(fill: red; stroke: url("#a");)"));
 }
 
 TEST(InlineStyleTest, LastDeclarationOfAPropertyApplies) {
@@ -152,11 +152,12 @@ TEST(InlineStyleTest, HasTheCanonicalTextOfValues) {
 /// Each access to `element.style` reads the whole attribute, but needs few of its values.
 TEST(InlineStyleTest, ReadingTheAttributeMakesNoText) {
   const std::uint64_t before = svg::PropertySerializationReadsForTesting();
-  const InlineStyle style("fill: #F00; stroke-dasharray: 1 2 3; r: 5px");
-  EXPECT_THAT(style.declarations(), testing::SizeIs(3));
+  const InlineStyle style("fill: #F00; stroke-dasharray: 1 2 3; r: 5px; width: 100");
+  EXPECT_THAT(style.declarations(), testing::SizeIs(4));
   EXPECT_THAT(svg::PropertySerializationReadsForTesting() - before, Eq(0));
-  EXPECT_THAT(style.toText(), Eq("fill: rgb(255, 0, 0); stroke-dasharray: 1, 2, 3; r: 5px;"));
-  EXPECT_THAT(svg::PropertySerializationReadsForTesting() - before, Eq(5));
+  EXPECT_THAT(style.toText(),
+              Eq("fill: rgb(255, 0, 0); stroke-dasharray: 1, 2, 3; r: 5px; width: 100px;"));
+  EXPECT_THAT(svg::PropertySerializationReadsForTesting() - before, Eq(6));
 }
 
 /// Writing a property to a style, and the text of the style after it.

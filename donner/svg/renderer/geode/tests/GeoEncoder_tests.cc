@@ -1494,9 +1494,16 @@ TEST_F(GeoEncoderTest, SceneBatchBindGroupCacheDistinguishesRecycledArenaUniform
 
 TEST_F(GeoEncoderTest, ArenaGrowthKeepsEarlierGridBinding) {
   PathBuilder builder;
-  for (int i = 0; i < 8500; ++i) {
-    builder.addRect(Box2d({31, 31}, {33, 33}));
+  // Spread 8,556 rects across a grid so total geometry grows the arena without packing every
+  // edge into a single band.
+  for (int row = 0; row < 92; ++row) {
+    for (int col = 0; col < 93; ++col) {
+      const double x = static_cast<double>(col) * 0.65;
+      const double y = static_cast<double>(row) * 0.65;
+      builder.addRect(Box2d({x, y}, {x + 0.5, y + 0.5}));
+    }
   }
+  builder.addRect(Box2d({31, 31}, {33, 33}));
   const Path path = builder.build();
 
   GeoEncoder encoder(*device_, *pipeline_, *gradientPipeline_, *imagePipeline_, target_,

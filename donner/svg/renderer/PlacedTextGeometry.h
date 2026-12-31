@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -342,5 +343,122 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
                              const TextEngine& engine, const Transform2d& deviceFromLocal,
                              std::size_t& remainingWork,
                              const std::function<void(const Path&)>& emit);
+
+/// Return the first extended grapheme cluster of \p text when it fits within the emphasis-mark
+/// byte and codepoint bounds, or an empty view otherwise.
+std::string_view FirstEmphasisGraphemeSlice(std::string_view text);
+
+/// Build a \ref TextEngine::ShapedTextOutlineBudget wired to \p budget.
+/// @param budget Frame text materialization budget enforcing pre-decode and post-decode limits.
+TextEngine::ShapedTextOutlineBudget MakeTextOutlineBudget(
+    RendererTextMaterializationBudget& budget);
+
+/// Resolves the UTF-8 source slice and external cluster boundaries for `text-emphasis` on run
+/// \p runIndex, extending across subsequent runs shaped jointly with it so ligatures and conjuncts
+/// spanning `<tspan>` boundaries derive emphasis marks from the complete source graphemes.
+/// @param runs All laid-out runs of the text element.
+/// @param spans Corresponding computed spans.
+/// @param runIndex Index of the run currently being emphasized.
+/// @param storage Backing buffer populated only when extending across runs.
+/// @param externalClusterBounds Receives byte offsets of glyphs owned by other runs in the chain.
+/// @param clusterBaseOffset Optional byte offset of \p runIndex within the returned combined slice.
+/// @return UTF-8 slice indexed by `clusterBaseOffset + runs[runIndex].glyphs[i].cluster`.
+std::string_view ResolveCrossSpanEmphasisText(
+    std::span<const TextRun> runs,
+    std::span<const components::ComputedTextComponent::TextSpan> spans, std::size_t runIndex,
+    std::string& storage, std::vector<std::size_t>& externalClusterBounds,
+    std::size_t* clusterBaseOffset = nullptr);
+
+struct EmphasisChainData;
+
+/// Per-draw cache reusing cross-span emphasis chain discovery, source concatenation, and
+/// grapheme segmentation across consecutive runs shaped jointly.
+struct CrossSpanEmphasisCache {
+  CrossSpanEmphasisCache();
+  ~CrossSpanEmphasisCache();
+  CrossSpanEmphasisCache(const CrossSpanEmphasisCache&) = delete;
+  CrossSpanEmphasisCache& operator=(const CrossSpanEmphasisCache&) = delete;
+  CrossSpanEmphasisCache(CrossSpanEmphasisCache&&) noexcept;
+  CrossSpanEmphasisCache& operator=(CrossSpanEmphasisCache&&) noexcept;
+
+  std::unique_ptr<EmphasisChainData> data;
+};
+
+/// Emit bounded CSS `text-emphasis` mark paths for one laid-out text run, reusing chain
+/// discovery, source concatenation, and grapheme segmentation across consecutive jointly-shaped
+/// runs via \p cache.
+/// @param runs All laid-out runs of the text element.
+/// @param spans Corresponding computed spans.
+/// @param runIndex Index of the run currently being emphasized.
+/// @param emphasis Resolved emphasis mark style, color, and side.
+/// @param fontSize Used run font size in local pixels.
+/// @param engine Font metrics and glyph outline provider (used for string marks).
+/// @param remainingWork Shared per-draw geometry work allowance.
+/// @param emit Paint callback for each generated mark path.
+/// @param cache Per-draw cache reused across runs in one `drawText` call.
+/// @param fallbackFamilies Element-level fallback families when the owning span has none.
+/// @param outlineBudget Optional admission callbacks for custom string-mark shaping and decoding.
+void EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
+                                 std::span<const components::ComputedTextComponent::TextSpan> spans,
+                                 std::size_t runIndex,
+                                 const components::ResolvedTextEmphasis& emphasis, float fontSize,
+                                 const TextEngine& engine, std::size_t& remainingWork,
+                                 const std::function<void(const Path&)>& emit,
+                                 CrossSpanEmphasisCache& cache,
+                                 std::span<const RcString> fallbackFamilies = {},
+                                 const TextEngine::ShapedTextOutlineBudget& outlineBudget = {});
+
+/// Per-draw or per-element cache and shared work allowance for \ref MeasureTextEmphasisPadding.
+struct EmphasisPaddingCache {
+  static constexpr std::size_t kMaximumEntries = 64;
+  std::size_t remainingWork = Path::kMaximumGeometryQueryWork;
+  struct Entry {
+    RcString text;
+    FontHandle font;
+    double fontSizePx = 0.0;
+    int weight = 400;
+    int style = 0;
+    int stretch = 5;
+    bool allowSyntheticOblique = true;
+    FontVariant fontVariant = FontVariant::Normal;
+    FontSynthesisSmallCaps fontSynthesisSmallCaps = FontSynthesisSmallCaps::Auto;
+    FontVariationSettings variations;
+    std::vector<RcString> families;
+    double padding = 0.0;
+  };
+  std::vector<Entry> entries;
+};
+
+/// Returns conservative symmetric padding covering the shaped emphasis mark outline for \p style
+/// and \p fontSizePx, falling back to `1.4 * fontSizePx` for built-in marks or unavailable marks.
+[[nodiscard]] double MeasureTextEmphasisPadding(
+    const TextEmphasisStyle& style, double fontSizePx, FontHandle font, const TextEngine& engine,
+    const components::ComputedTextComponent::TextSpan* span = nullptr,
+    std::span<const RcString> fallbackFamilies = {},
+    const FontVariationSettings* variations = nullptr,
+    const TextEngine::ShapedTextOutlineBudget& outlineBudget = {},
+    EmphasisPaddingCache* cache = nullptr);
+
+/// Emit bounded CSS `text-emphasis` mark paths for one laid-out text run.
+/// @param run Laid-out glyph run.
+/// @param emphasis Resolved emphasis mark style, color, and side.
+/// @param spanText UTF-8 slice for this span, indexed by `clusterBaseOffset + glyph.cluster`.
+/// @param fontSize Used run font size in local pixels.
+/// @param engine Font metrics and glyph outline provider (used for string marks).
+/// @param remainingWork Shared per-draw geometry work allowance.
+/// @param emit Paint callback for each generated mark path.
+/// @param span Optional owning span providing font-family fallback metadata for custom marks.
+/// @param fallbackFamilies Element-level fallback families when \p span has none.
+/// @param outlineBudget Optional admission callbacks for custom string-mark shaping and decoding.
+/// @param externalClusterBounds Byte offsets of glyphs in other jointly-shaped runs.
+/// @param clusterBaseOffset Byte offset of \p run within \p spanText when extended across runs.
+void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
+                           std::string_view spanText, float fontSize, const TextEngine& engine,
+                           std::size_t& remainingWork, const std::function<void(const Path&)>& emit,
+                           const components::ComputedTextComponent::TextSpan* span = nullptr,
+                           std::span<const RcString> fallbackFamilies = {},
+                           const TextEngine::ShapedTextOutlineBudget& outlineBudget = {},
+                           std::span<const std::size_t> externalClusterBounds = {},
+                           std::size_t clusterBaseOffset = 0);
 
 }  // namespace donner::svg

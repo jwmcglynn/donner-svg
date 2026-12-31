@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <functional>
@@ -110,6 +111,7 @@ private:
   std::chrono::duration<double> time_{0};  ///< Last time of \ref setTime.
   std::unique_ptr<DomObjects> objects_;
   std::unique_ptr<ScriptEngine> engine_;  // INVARIANT: The engine is deleted before the elements.
+  std::atomic<double> lastAnimationTime_;
 };
 
 }  // namespace donner::script

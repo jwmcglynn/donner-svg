@@ -1,4 +1,9 @@
 #include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+
 #include "ImageComparisonTestFixture.h"
 #include "tiny_skia/Color.h"
 #include "tiny_skia/Geom.h"
@@ -292,6 +297,31 @@ TEST(MaskTest, ApplyMask) {
     }
 
     EXPECT_GOLDEN_MATCH(*pixmap, "mask/apply-mask.png");
+}
+
+TEST(MaskTest, FillPathSmallRegionClearsDirtyMaskOutsidePath) {
+    auto mask = Mask::fromSize(128, 96);
+    ASSERT_TRUE(mask.has_value());
+    std::fill(mask->data().begin(), mask->data().end(), std::uint8_t{255});
+
+    auto smallRect = Rect::fromLTRB(40.5f, 30.25f, 60.75f, 50.5f);
+    ASSERT_TRUE(smallRect.has_value());
+    mask->fillPath(Path::fromRect(*smallRect), FillRule::Winding, true, Transform::identity());
+
+    EXPECT_EQ(mask->data()[0], 0);
+    EXPECT_EQ(mask->data()[static_cast<std::size_t>(30) * 128 + 38], 0);
+    EXPECT_EQ(mask->data()[static_cast<std::size_t>(40) * 128 + 50], 255);
+    EXPECT_EQ(mask->data()[static_cast<std::size_t>(52) * 128 + 62], 0);
+    EXPECT_EQ(mask->data()[static_cast<std::size_t>(95) * 128 + 127], 0);
+
+    // Off-canvas path clears a dirty mask without allocating a temp surface.
+    std::fill(mask->data().begin(), mask->data().end(), std::uint8_t{200});
+    auto offscreen = Rect::fromLTRB(200.0f, 200.0f, 220.0f, 220.0f);
+    ASSERT_TRUE(offscreen.has_value());
+    mask->fillPath(Path::fromRect(*offscreen), FillRule::Winding, true, Transform::identity());
+    for (std::uint8_t value : mask->data()) {
+        EXPECT_EQ(value, 0);
+    }
 }
 
 }  // namespace

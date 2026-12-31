@@ -122,6 +122,13 @@ std::optional<Vector2d> AnimationNumberPair(std::string_view value) {
 
 UTILS_NOINLINE bool ApplyFilterPair(Registry& registry, Entity entity, std::string_view name,
                                     std::string_view value) {
+  if (name == "kernelUnitLength") {
+    if (const std::optional<Vector2d> length = ParseKernelUnitLength(value)) {
+      (void)SetSeparatedField<FEConvolveMatrixComponent>(
+          registry, entity, &AnimatedFEConvolveMatrixComponent::kernelUnitLength, *length);
+    }
+    return true;
+  }
   if (name != "baseFrequency" && name != "radius") {
     return false;
   }

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <variant>
 #include <vector>
 
@@ -398,6 +399,9 @@ bool InstancePaintUsesExpensiveResource(const components::RenderingInstanceCompo
 /// area. Patterns and unresolved references are not counted here:
 /// \ref PaintUsesExpensiveResource already keeps them cached.
 bool PaintIsAreaCostly(const components::ResolvedPaintServer& paint) {
+  if (const auto* inlineGradient = std::get_if<std::shared_ptr<const InlineGradient>>(&paint)) {
+    return *inlineGradient != nullptr;
+  }
   const auto* ref = std::get_if<components::PaintResolvedReference>(&paint);
   if (ref == nullptr || !ref->reference.valid() || ref->subtreeInfo.has_value()) {
     return false;
@@ -422,6 +426,26 @@ bool IsNonDrawingContainer(const EntityHandle& dataHandle) {
   }
 }
 
+bool InstanceHasMarker(const components::RenderingInstanceComponent& instance) {
+  return instance.markerStart.has_value() || instance.markerMid.has_value() ||
+         instance.markerEnd.has_value();
+}
+
+bool InstanceHasExpensiveEffect(const components::RenderingInstanceComponent& instance,
+                                bool ignoreIsolatedLayer) {
+  return (!ignoreIsolatedLayer && instance.isolatedLayer) || instance.resolvedFilter.has_value() ||
+         instance.hasClipPath() || (instance.mask.has_value() && instance.mask->valid()) ||
+         InstanceHasMarker(instance) || InstancePaintUsesExpensiveResource(instance);
+}
+
+bool DataHandleHasEmbeddedOrTextContent(const EntityHandle& dataHandle) {
+  return dataHandle.try_get<components::ComputedTextComponent>() != nullptr ||
+         dataHandle.try_get<components::LoadedImageComponent>() != nullptr ||
+         dataHandle.try_get<components::LoadedSVGImageComponent>() != nullptr ||
+         dataHandle.try_get<components::LoadedLottieImageComponent>() != nullptr ||
+         dataHandle.try_get<components::ExternalUseComponent>() != nullptr;
+}
+
 void AccumulateStaticSpanCost(Registry& registry, Entity entity, StaticSpanCostEstimate* estimate,
                               bool ignoreIsolatedLayer) {
   const auto* instance = registry.try_get<components::RenderingInstanceComponent>(entity);
@@ -429,45 +453,28 @@ void AccumulateStaticSpanCost(Registry& registry, Entity entity, StaticSpanCostE
     estimate->hasExpensiveEffect = true;
     return;
   }
-
   const auto* style = instance->styleHandle(registry).try_get<components::ComputedStyleComponent>();
-  if (style == nullptr || !style->properties()) {
+  if (style == nullptr || !style->properties() || !instance->visible ||
+      style->properties()->display.get().value() == Display::None) {
     return;
   }
-  if (!instance->visible || style->properties()->display.get().value() == Display::None) {
-    return;
-  }
-
-  if ((!ignoreIsolatedLayer && instance->isolatedLayer) || instance->resolvedFilter.has_value() ||
-      instance->hasClipPath() || (instance->mask.has_value() && instance->mask->valid()) ||
-      instance->markerStart.has_value() || instance->markerMid.has_value() ||
-      instance->markerEnd.has_value() || InstancePaintUsesExpensiveResource(*instance)) {
+  if (InstanceHasExpensiveEffect(*instance, ignoreIsolatedLayer)) {
     estimate->hasExpensiveEffect = true;
   }
   if (PaintIsAreaCostly(instance->resolvedFill) || PaintIsAreaCostly(instance->resolvedStroke)) {
     estimate->usesAreaCostlyPaint = true;
   }
-
   EntityHandle dataHandle = instance->dataHandle(registry);
   if (const auto* path = dataHandle.try_get<components::ComputedPathComponent>()) {
     ++estimate->drawOps;
     estimate->pathVerbs += static_cast<int>(path->spline.verbCount());
     return;
   }
-
-  if (dataHandle.try_get<components::ComputedTextComponent>() ||
-      dataHandle.try_get<components::LoadedImageComponent>() ||
-      dataHandle.try_get<components::LoadedSVGImageComponent>() ||
-      dataHandle.try_get<components::ExternalUseComponent>()) {
+  if (DataHandleHasEmbeddedOrTextContent(dataHandle)) {
     estimate->hasExpensiveEffect = true;
     return;
   }
-
-  if (IsNonDrawingContainer(dataHandle)) {
-    return;
-  }
-
-  if (!instance->subtreeInfo.has_value()) {
+  if (!IsNonDrawingContainer(dataHandle) && !instance->subtreeInfo.has_value()) {
     estimate->hasExpensiveEffect = true;
   }
 }
@@ -502,15 +509,45 @@ StaticSpanCostEstimate EstimateEntityRangeCost(Registry& registry, Entity firstE
 }
 
 uint64_t EstimateStaticSpanRetainedBytes(const Box2d& boundsCanvas) {
-  const double width = std::ceil(std::max(0.0, boundsCanvas.width()));
-  const double height = std::ceil(std::max(0.0, boundsCanvas.height()));
+  const double rawWidth = boundsCanvas.width();
+  const double rawHeight = boundsCanvas.height();
+  if (!std::isfinite(rawWidth) || !std::isfinite(rawHeight) || rawWidth <= 0.0 ||
+      rawHeight <= 0.0) {
+    return 0u;
+  }
+  const double width = std::ceil(rawWidth);
+  const double height = std::ceil(rawHeight);
+  constexpr double kMaxPixels = static_cast<double>(uint64_t{1} << 61);
+  if (width >= kMaxPixels || height >= kMaxPixels || width >= kMaxPixels / height) {
+    return std::numeric_limits<uint64_t>::max();
+  }
   return static_cast<uint64_t>(width * height) * 4u;
 }
 
 StaticSpanPresentationCost EstimateStaticSpanPresentationCost(
-    const StaticSpanCostEstimate& spanCost, const Box2d& boundsCanvas) {
+    const StaticSpanCostEstimate& spanCost, const Box2d& boundsCanvas, bool directFirstPolicy,
+    bool textureCompositing) {
   const uint64_t retainedBytes = EstimateStaticSpanRetainedBytes(boundsCanvas);
   const double retainedPixels = static_cast<double>(retainedBytes) / 4.0;
+
+  if (directFirstPolicy) {
+    // INVARIANT: On direct-first policy, plain solid vector spans do not pay linear per-pixel
+    // redraw cost above the memory/upload overhead of caching a backing texture.
+    const double drawOpWeight = textureCompositing ? 20.0 : 40.0;
+    const double verbWeight = textureCompositing ? 2.5 : 5.0;
+    const double areaWeight =
+        spanCost.usesAreaCostlyPaint ? (textureCompositing ? 0.01 : 0.08) : 0.0;
+    constexpr double kCachedTextureFixedCost = 1024.0;
+    constexpr double kRetainedByteCost = 1.0 / 64.0;
+    return StaticSpanPresentationCost{
+        .retainedBytes = retainedBytes,
+        .redrawCost = retainedPixels * areaWeight +
+                      static_cast<double>(spanCost.drawOps) * drawOpWeight +
+                      static_cast<double>(spanCost.pathVerbs) * verbWeight,
+        .cacheOverheadCost =
+            kCachedTextureFixedCost + static_cast<double>(retainedBytes) * kRetainedByteCost,
+    };
+  }
 
   constexpr double kRasterPixelCost = 1.0;
   constexpr double kRasterDrawOpCost = 16.0;
@@ -526,6 +563,134 @@ StaticSpanPresentationCost EstimateStaticSpanPresentationCost(
       .cacheOverheadCost =
           kCachedTextureFixedCost + static_cast<double>(retainedBytes) * kRetainedByteCost,
   };
+}
+
+double DirectFirstFrameBudgetMs() {
+  // INVARIANT: Stay comfortably inside the 8.33 ms (120 Hz) frame budget so UI, layout, and
+  // presentation have headroom without forcing tile allocations.
+  return 4.5;
+}
+
+namespace {
+
+void AccumulateSceneInstanceEffects(const components::RenderingInstanceComponent& instance,
+                                    const components::ComputedStyleComponent& style,
+                                    SceneDirectCostEstimate& estimate) {
+  if (instance.resolvedFilter.has_value()) {
+    ++estimate.filterCount;
+  }
+  if (instance.mask.has_value() && instance.mask->valid()) {
+    ++estimate.maskCount;
+  }
+  if (instance.isolatedLayer) {
+    ++estimate.isolatedGroupCount;
+  }
+  if (style.properties()->mixBlendMode.get().value() != MixBlendMode::Normal) {
+    ++estimate.blendModeCount;
+  }
+  if (PaintIsAreaCostly(instance.resolvedFill) || PaintIsAreaCostly(instance.resolvedStroke)) {
+    ++estimate.gradientOps;
+  }
+  if (InstancePaintUsesExpensiveResource(instance)) {
+    ++estimate.patternCount;
+  }
+}
+
+void AccumulateSceneInstanceGeometry(Registry& registry,
+                                     const components::RenderingInstanceComponent& instance,
+                                     SceneDirectCostEstimate& estimate) {
+  const EntityHandle dataHandle = instance.dataHandle(registry);
+  if (const auto* path = dataHandle.try_get<components::ComputedPathComponent>()) {
+    ++estimate.drawOps;
+    const uint64_t verbs = static_cast<uint64_t>(path->spline.verbCount());
+    estimate.pathVerbs = (std::numeric_limits<uint64_t>::max() - estimate.pathVerbs < verbs)
+                             ? std::numeric_limits<uint64_t>::max()
+                             : estimate.pathVerbs + verbs;
+  } else if (dataHandle.try_get<components::ComputedTextComponent>()) {
+    ++estimate.textCount;
+  } else if (dataHandle.try_get<components::LoadedImageComponent>() ||
+             dataHandle.try_get<components::LoadedSVGImageComponent>()) {
+    ++estimate.imageCount;
+  } else if (dataHandle.try_get<components::ExternalUseComponent>()) {
+    estimate.hasExternalUse = true;
+  }
+}
+
+bool InstanceIsVisibleForDirectCost(const components::RenderingInstanceComponent& instance,
+                                    const components::ComputedStyleComponent* style) {
+  return style != nullptr && style->properties() != nullptr && instance.visible &&
+         style->properties()->display.get().value() != Display::None;
+}
+
+}  // namespace
+
+SceneDirectCostEstimate EstimateSceneDirectCost(Registry& registry, Entity rootEntity,
+                                                const Vector2i& canvasSize,
+                                                bool textureCompositing) {
+  SceneDirectCostEstimate estimate;
+  estimate.hasBackdropFilter = DocumentReadsFilterBackdrop(registry, rootEntity);
+
+  RenderingInstanceView view(registry);
+  while (!view.done()) {
+    const auto& instance = view.get();
+    view.advance();
+    const auto* style =
+        instance.styleHandle(registry).try_get<components::ComputedStyleComponent>();
+    if (!InstanceIsVisibleForDirectCost(instance, style)) {
+      continue;
+    }
+    AccumulateSceneInstanceEffects(instance, *style, estimate);
+    AccumulateSceneInstanceGeometry(registry, instance, estimate);
+  }
+
+  estimate.estimatedDirectFrameMs =
+      EstimateSceneDirectFrameMs(estimate, canvasSize, textureCompositing);
+  return estimate;
+}
+
+double EstimateSceneDirectFrameMs(const SceneDirectCostEstimate& cost, const Vector2i& canvasSize,
+                                  bool textureCompositing) {
+  const double canvasMegapixels = static_cast<double>(std::max(canvasSize.x, 0)) *
+                                  static_cast<double>(std::max(canvasSize.y, 0)) / 1'000'000.0;
+  if (textureCompositing) {
+    // INVARIANT: Calibrated conservatively for GPU-resident path/pipeline replay without using
+    // presentation-handoff policy.
+    const double baseMs = 0.35 + canvasMegapixels * 0.08;
+    return baseMs + static_cast<double>(cost.drawOps) * 0.002 +
+           static_cast<double>(cost.pathVerbs) * 0.0002 +
+           static_cast<double>(cost.gradientOps) * (0.008 + canvasMegapixels * 0.004) +
+           static_cast<double>(cost.isolatedGroupCount) * 0.04 +
+           static_cast<double>(cost.maskCount) * 0.12 +
+           static_cast<double>(cost.blendModeCount) * 0.06 +
+           static_cast<double>(cost.patternCount) * 0.05 +
+           static_cast<double>(cost.textCount) * 0.03 +
+           static_cast<double>(cost.imageCount) * 0.05 +
+           static_cast<double>(cost.filterCount) * 2.5;
+  }
+
+  const double baseMs = 0.25 + canvasMegapixels * 0.15;
+  return baseMs + static_cast<double>(cost.drawOps) * 0.015 +
+         static_cast<double>(cost.pathVerbs) * 0.0015 +
+         static_cast<double>(cost.gradientOps) * (0.03 + canvasMegapixels * 0.02) +
+         static_cast<double>(cost.isolatedGroupCount) * 0.12 +
+         static_cast<double>(cost.maskCount) * 0.35 +
+         static_cast<double>(cost.blendModeCount) * 0.18 +
+         static_cast<double>(cost.patternCount) * 0.15 +
+         static_cast<double>(cost.textCount) * 0.08 + static_cast<double>(cost.imageCount) * 0.12 +
+         static_cast<double>(cost.filterCount) * 5.0;
+}
+
+bool ShouldUseDirectFirstMode(const SceneDirectCostEstimate& cost, const Vector2i& canvasSize,
+                              bool textureCompositing) {
+  (void)canvasSize;
+  (void)textureCompositing;
+  if (cost.hasBackdropFilter) {
+    return true;
+  }
+  if (cost.filterCount > 0 || cost.hasExternalUse) {
+    return false;
+  }
+  return cost.estimatedDirectFrameMs <= DirectFirstFrameBudgetMs();
 }
 
 bool IsImmediateSafe(bool visible, bool hasExpensiveEffect, int estimatedDrawOps) {
@@ -544,7 +709,21 @@ bool IsCheapDirectGeometry(const StaticSpanCostEstimate& cost) {
 /// is the same on every machine. @p coveredAreaPixels counts only when @p usesAreaCostlyPaint is
 /// set, because a solid fill is cheap on both backends.
 double EstimateStaticSpanRasterizeMs(int estimatedDrawOps, int estimatedPathVerbs,
-                                     bool usesAreaCostlyPaint, double coveredAreaPixels) {
+                                     bool usesAreaCostlyPaint, double coveredAreaPixels,
+                                     bool directFirstPolicy, bool textureCompositing) {
+  if (directFirstPolicy && textureCompositing) {
+    constexpr double kGpuBaseDispatchMs = 0.08;
+    constexpr double kGpuMsPerDrawOp = 0.005;
+    constexpr double kGpuMsPerPathVerb = 0.0005;
+    double ms = kGpuBaseDispatchMs +
+                static_cast<double>(std::max(0, estimatedDrawOps)) * kGpuMsPerDrawOp +
+                static_cast<double>(std::max(0, estimatedPathVerbs)) * kGpuMsPerPathVerb;
+    if (usesAreaCostlyPaint) {
+      constexpr double kGpuMsPerAreaCostlyKilopixel = 0.001;
+      ms += std::max(0.0, coveredAreaPixels) / 1000.0 * kGpuMsPerAreaCostlyKilopixel;
+    }
+    return ms;
+  }
   constexpr double kBaseDispatchMs = 0.25;
   constexpr double kMsPerDrawOp = 0.05;
   constexpr double kMsPerPathVerb = 0.004;

@@ -135,9 +135,9 @@ The full coordinate chain, with worked diagrams, is documented in \ref SymbolEle
 ## Why doesn't my filter output match Chrome's exactly? {#faq-filter-chrome}
 
 Donner targets the [Filter Effects](https://drafts.fxtf.org/filter-effects/) specification rather
-than Chrome's output, and validates against the resvg test suite rather than against a browser. The
-default backend is Donner's own CPU pixel executor (tiny-skia), so pixel-exact parity with Chrome's
-GPU rasterizer is not a goal, and small differences in anti-aliasing and blur edges are expected.
+than Chrome's output, and validates against the resvg test suite rather than against a browser.
+Pixel-exact parity with Chrome's GPU rasterizer is not a goal, and small differences in anti-aliasing
+and blur edges are expected.
 
 Donner implements all 17 filter primitives plus the CSS shorthand functions (`blur()`,
 `drop-shadow()`, and friends), with correct `in`/`result` buffer routing, `filterUnits`,

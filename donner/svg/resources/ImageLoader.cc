@@ -484,6 +484,104 @@ bool ImageLoader::IsWebpBuiltIn() {
 #endif
 }
 
+bool ImageLoader::IsLottieBuiltIn() {
+#ifdef DONNER_LOTTIE_ENABLED
+  return true;
+#else
+  return false;
+#endif
+}
+
+namespace {
+
+#ifdef DONNER_LOTTIE_ENABLED
+std::string_view StripQueryAndFragment(std::string_view uri) {
+  const std::size_t cut = uri.find_first_of("?#");
+  return cut == std::string_view::npos ? uri : uri.substr(0, cut);
+}
+
+bool EndsWithIgnoreCase(std::string_view text, std::string_view suffix) {
+  if (text.size() < suffix.size()) {
+    return false;
+  }
+  const std::size_t offset = text.size() - suffix.size();
+  for (std::size_t i = 0; i < suffix.size(); ++i) {
+    unsigned char a = static_cast<unsigned char>(text[offset + i]);
+    unsigned char b = static_cast<unsigned char>(suffix[i]);
+    if (a >= 'A' && a <= 'Z') {
+      a = static_cast<unsigned char>(a - 'A' + 'a');
+    }
+    if (a != b) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool EqualsIgnoreCase(std::string_view text, std::string_view lowercaseExpected) {
+  return text.size() == lowercaseExpected.size() && EndsWithIgnoreCase(text, lowercaseExpected);
+}
+
+bool LooksLikeJsonObject(std::span<const uint8_t> data) {
+  std::size_t i = 0;
+  while (i < data.size() &&
+         (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n')) {
+    ++i;
+  }
+  return i < data.size() && data[i] == '{';
+}
+
+bool LooksLikeZipSignature(std::span<const uint8_t> data) {
+  if (data.size() < 4 || data[0] != 'P' || data[1] != 'K') {
+    return false;
+  }
+  return (data[2] == 0x03 && data[3] == 0x04) || (data[2] == 0x05 && data[3] == 0x06);
+}
+
+bool IsLottieMimeType(std::string_view mimeType, std::span<const uint8_t> data) {
+  if (EqualsIgnoreCase(mimeType, "application/lottie+json") ||
+      EqualsIgnoreCase(mimeType, "application/x-lottie") ||
+      EqualsIgnoreCase(mimeType, "application/json") || EqualsIgnoreCase(mimeType, "text/json")) {
+    return LooksLikeJsonObject(data);
+  }
+  if (EqualsIgnoreCase(mimeType, "application/dotlottie") ||
+      EqualsIgnoreCase(mimeType, "application/zip+dotlottie")) {
+    return LooksLikeZipSignature(data);
+  }
+  return false;
+}
+
+bool IsLottieExtensionMatch(std::string_view uri, std::string_view mimeType,
+                            std::span<const uint8_t> data) {
+  if (uri.starts_with("data:")) {
+    return false;
+  }
+  const std::string_view path = StripQueryAndFragment(uri);
+  const bool genericMime =
+      mimeType.empty() || EqualsIgnoreCase(mimeType, "application/octet-stream");
+  if (genericMime && EndsWithIgnoreCase(path, ".json")) {
+    return LooksLikeJsonObject(data);
+  }
+  if ((genericMime || EqualsIgnoreCase(mimeType, "application/zip")) &&
+      EndsWithIgnoreCase(path, ".lottie")) {
+    return LooksLikeZipSignature(data);
+  }
+  return false;
+}
+
+bool IsLottieResource(std::string_view uri, std::string_view mimeType,
+                      std::span<const uint8_t> data) {
+  return IsLottieMimeType(mimeType, data) || IsLottieExtensionMatch(uri, mimeType, data);
+}
+#endif
+
+}  // namespace
+
+bool IsSvgResult(const UrlLoader::Result& urlResult) {
+  return urlResult.mimeType == "image/svg+xml" ||
+         (urlResult.mimeType.empty() && LooksLikeSvgContent(urlResult.data));
+}
+
 ImageLoader::Result ImageLoader::fromUri(std::string_view uri) {
   decodedImageAdmissionRefused_ = false;
   auto urlResultOrError = urlLoader_.fromUri(uri);
@@ -493,10 +591,14 @@ ImageLoader::Result ImageLoader::fromUri(std::string_view uri) {
 
   UrlLoader::Result& urlResult = std::get<UrlLoader::Result>(urlResultOrError);
 
-  if (urlResult.mimeType == "image/svg+xml" ||
-      (urlResult.mimeType.empty() && LooksLikeSvgContent(urlResult.data))) {
+  if (IsSvgResult(urlResult)) {
     return SvgImageContent{std::move(urlResult.data)};
   }
+#ifdef DONNER_LOTTIE_ENABLED
+  if (IsLottieResource(uri, urlResult.mimeType, urlResult.data)) {
+    return LottieImageContent{std::move(urlResult.data)};
+  }
+#endif
 
   const size_t remainingDecodedBytes =
       remainingResourceBytes_ != nullptr ? *remainingResourceBytes_ : maximumDecodedImageSize_;

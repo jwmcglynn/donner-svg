@@ -463,7 +463,8 @@ ParseResult<PaintOrder> ParsePaintOrder(std::span<const css::ComponentValue> com
 
 bool RequiresCssLengthUnits(std::string_view name) {
   return name == "filter" || name == "clip-path" || name == "text-decoration" ||
-         name == "text-decoration-thickness" || name == "vertical-align" || name == "inline-size";
+         name == "text-decoration-thickness" || name == "text-underline-offset" ||
+         name == "text-shadow" || name == "vertical-align" || name == "inline-size";
 }
 
 /// Returns \p declaration with the unit `px` if it gives `width` or `height` a number other than
@@ -704,6 +705,433 @@ std::optional<ParseDiagnostic> ApplyTextDecoration(PropertyRegistry& registry,
   ApplyShorthandLonghand(registry.textDecorationStyle, params, std::optional(values.style));
   ApplyShorthandLonghand(registry.textDecorationColor, params, values.color);
   ApplyShorthandLonghand(registry.textDecorationThickness, params, std::optional(values.thickness));
+  return std::nullopt;
+}
+
+ParseDiagnostic InvalidUnderlineOffset() {
+  ParseDiagnostic error;
+  error.reason = "Invalid text-underline-offset value";
+  return error;
+}
+
+ParseResult<TextUnderlineOffset> ParseUnderlineOffset(std::span<const css::ComponentValue> values,
+                                                      bool allowUserUnits) {
+  if (values.size() != 1) {
+    return InvalidUnderlineOffset();
+  }
+  if (const auto* ident = values.front().tryGetToken<css::Token::Ident>()) {
+    if (ident->value.equalsLowercase("auto")) {
+      return TextUnderlineOffset{};
+    }
+  }
+  const auto length = parser::ParseLengthPercentage(values.front(), allowUserUnits);
+  if (length.hasError() ||
+      (!length.result().hasMathExpr() && !std::isfinite(length.result().value))) {
+    return InvalidUnderlineOffset();
+  }
+  return TextUnderlineOffset{TextUnderlineOffset::Kind::Length, length.result()};
+}
+
+ParseDiagnostic InvalidUnderlinePosition() {
+  ParseDiagnostic error;
+  error.reason = "Invalid text-underline-position value";
+  return error;
+}
+
+/// Parse `text-underline-position`: `auto | [ from-font | under ] || [ left | right ]`.
+struct UnderlinePositionState {
+  TextUnderlinePosition result = TextUnderlinePosition::Auto;
+  bool any = false;
+  bool sawAuto = false;
+  bool sawVerticalEdge = false;
+  bool sawSide = false;
+};
+
+bool ApplyUnderlinePositionToken(const RcString& token, UnderlinePositionState& state) {
+  if (token.equalsLowercase("auto")) {
+    if (state.any) {
+      return false;
+    }
+    state.sawAuto = true;
+    state.any = true;
+    return true;
+  }
+  struct Entry {
+    std::string_view keyword;
+    TextUnderlinePosition flag;
+    bool isVerticalEdge;
+  };
+  constexpr std::array<Entry, 4> kEntries{{
+      {"from-font", TextUnderlinePosition::FromFont, true},
+      {"under", TextUnderlinePosition::Under, true},
+      {"left", TextUnderlinePosition::Left, false},
+      {"right", TextUnderlinePosition::Right, false},
+  }};
+  for (const Entry& entry : kEntries) {
+    if (!token.equalsLowercase(entry.keyword)) {
+      continue;
+    }
+    bool& seen = entry.isVerticalEdge ? state.sawVerticalEdge : state.sawSide;
+    if (state.sawAuto || std::exchange(seen, true)) {
+      return false;
+    }
+    state.result |= entry.flag;
+    state.any = true;
+    return true;
+  }
+  return false;
+}
+
+ParseResult<TextUnderlinePosition> ParseUnderlinePosition(
+    std::span<const css::ComponentValue> components) {
+  UnderlinePositionState state;
+  for (const auto& component : components) {
+    if (component.isToken<css::Token::Whitespace>()) {
+      continue;
+    }
+    const auto* ident = component.tryGetToken<css::Token::Ident>();
+    if (!ident || !ApplyUnderlinePositionToken(ident->value, state)) {
+      return InvalidUnderlinePosition();
+    }
+  }
+  return state.any ? ParseResult<TextUnderlinePosition>(state.result)
+                   : ParseResult<TextUnderlinePosition>(InvalidUnderlinePosition());
+}
+
+ParseDiagnostic InvalidTextShadow() {
+  ParseDiagnostic error;
+  error.reason = "Invalid text-shadow value";
+  return error;
+}
+
+void SkipLeadingWhitespace(std::span<const css::ComponentValue>& remaining) {
+  while (!remaining.empty() && remaining.front().isToken<css::Token::Whitespace>()) {
+    remaining = remaining.subspan(1);
+  }
+}
+
+std::optional<Lengthd> TryParseShadowMathLength(const css::ComponentValue& arg, bool allowUserUnits,
+                                                bool nonNegative) {
+  const double minClamp = nonNegative ? 0.0 : -std::numeric_limits<double>::infinity();
+  auto parsed =
+      parser::ParseLengthPercentage(arg, allowUserUnits, /*allowPercentage=*/false, minClamp);
+  if (parsed.hasError() ||
+      (!parsed.result().hasMathExpr() && !std::isfinite(parsed.result().value))) {
+    return std::nullopt;
+  }
+  return parsed.result();
+}
+
+std::optional<Lengthd> TryParseShadowDimension(const css::Token::Dimension& dimension,
+                                               bool nonNegative) {
+  if (!dimension.suffixUnit || *dimension.suffixUnit == Lengthd::Unit::Percent ||
+      !std::isfinite(dimension.value) || (nonNegative && dimension.value < 0.0)) {
+    return std::nullopt;
+  }
+  return Lengthd(dimension.value, *dimension.suffixUnit);
+}
+
+std::optional<Lengthd> TryParseShadowNumber(const css::Token::Number& number, bool allowUserUnits,
+                                            bool nonNegative) {
+  if (!std::isfinite(number.value) || (nonNegative && number.value < 0.0) ||
+      (!allowUserUnits && number.value != 0.0)) {
+    return std::nullopt;
+  }
+  return Lengthd(number.value, Lengthd::Unit::None);
+}
+
+std::optional<Lengthd> ConsumeTextShadowLength(std::span<const css::ComponentValue>& remaining,
+                                               bool allowUserUnits, bool nonNegative) {
+  if (remaining.empty()) {
+    return std::nullopt;
+  }
+  const auto& arg = remaining.front();
+  std::optional<Lengthd> result;
+  if (css::parser::IsMathFunction(arg)) {
+    result = TryParseShadowMathLength(arg, allowUserUnits, nonNegative);
+  } else if (const auto* dimension = arg.tryGetToken<css::Token::Dimension>()) {
+    result = TryParseShadowDimension(*dimension, nonNegative);
+  } else if (const auto* number = arg.tryGetToken<css::Token::Number>()) {
+    result = TryParseShadowNumber(*number, allowUserUnits, nonNegative);
+  }
+  if (result.has_value()) {
+    remaining = remaining.subspan(1);
+  }
+  return result;
+}
+
+bool TryConsumeShadowColor(std::span<const css::ComponentValue>& remaining,
+                           std::optional<css::Color>& outColor) {
+  if (remaining.empty()) {
+    return false;
+  }
+  auto parsed = css::parser::ColorParser::Parse(remaining.subspan(0, 1));
+  if (parsed.hasError()) {
+    return false;
+  }
+  outColor = parsed.result();
+  remaining = remaining.subspan(1);
+  SkipLeadingWhitespace(remaining);
+  return true;
+}
+
+std::optional<TextShadow> ParseSingleTextShadow(std::span<const css::ComponentValue>& remaining,
+                                                bool allowUserUnits) {
+  SkipLeadingWhitespace(remaining);
+  TextShadow shadow;
+  const bool hasLeadingColor = TryConsumeShadowColor(remaining, shadow.color);
+  const auto offsetX = ConsumeTextShadowLength(remaining, allowUserUnits, /*nonNegative=*/false);
+  SkipLeadingWhitespace(remaining);
+  const auto offsetY = ConsumeTextShadowLength(remaining, allowUserUnits, /*nonNegative=*/false);
+  if (!offsetX || !offsetY) {
+    return std::nullopt;
+  }
+  SkipLeadingWhitespace(remaining);
+  shadow.offsetX = *offsetX;
+  shadow.offsetY = *offsetY;
+  shadow.blurRadius = ConsumeTextShadowLength(remaining, allowUserUnits, /*nonNegative=*/true)
+                          .value_or(Lengthd(0.0, Lengthd::Unit::Px));
+  SkipLeadingWhitespace(remaining);
+  if (!hasLeadingColor) {
+    (void)TryConsumeShadowColor(remaining, shadow.color);
+  }
+  return shadow;
+}
+
+/// Parse `text-shadow`: `none | [ <color>? && <length>{2,3} ]#`.
+ParseResult<std::vector<TextShadow>> ParseTextShadow(
+    std::span<const css::ComponentValue> components, bool allowUserUnits) {
+  std::span<const css::ComponentValue> remaining = components;
+  SkipLeadingWhitespace(remaining);
+  if (remaining.empty()) {
+    return InvalidTextShadow();
+  }
+  if (const auto* ident = remaining.front().tryGetToken<css::Token::Ident>();
+      ident && ident->value.equalsLowercase("none")) {
+    remaining = remaining.subspan(1);
+    SkipLeadingWhitespace(remaining);
+    return remaining.empty() ? ParseResult<std::vector<TextShadow>>(std::vector<TextShadow>{})
+                             : ParseResult<std::vector<TextShadow>>(InvalidTextShadow());
+  }
+
+  std::vector<TextShadow> shadows;
+  while (true) {
+    if (shadows.size() >= kMaximumTextShadows) {
+      return InvalidTextShadow();
+    }
+    auto shadow = ParseSingleTextShadow(remaining, allowUserUnits);
+    if (!shadow.has_value()) {
+      return InvalidTextShadow();
+    }
+    shadows.push_back(std::move(*shadow));
+    if (remaining.empty()) {
+      return shadows;
+    }
+    if (!remaining.front().isToken<css::Token::Comma>()) {
+      return InvalidTextShadow();
+    }
+    remaining = remaining.subspan(1);
+  }
+}
+
+ParseDiagnostic InvalidTextEmphasis() {
+  ParseDiagnostic error;
+  error.reason = "Invalid text-emphasis value";
+  return error;
+}
+
+TextEmphasisStyle::Kind ResolveEmphasisKind(bool open, std::size_t shape) {
+  using Kind = TextEmphasisStyle::Kind;
+  constexpr std::array<std::pair<Kind, Kind>, 6> kKinds{{
+      {Kind::FilledAutoShape, Kind::OpenAutoShape},
+      {Kind::FilledDot, Kind::OpenDot},
+      {Kind::FilledCircle, Kind::OpenCircle},
+      {Kind::FilledDoubleCircle, Kind::OpenDoubleCircle},
+      {Kind::FilledTriangle, Kind::OpenTriangle},
+      {Kind::FilledSesame, Kind::OpenSesame},
+  }};
+  return open ? kKinds[shape].second : kKinds[shape].first;
+}
+
+bool HasOnlyWhitespace(std::span<const css::ComponentValue> components) {
+  return std::all_of(components.begin(), components.end(), [](const css::ComponentValue& c) {
+    return c.isToken<css::Token::Whitespace>();
+  });
+}
+
+struct EmphasisStyleState {
+  bool any = false;
+  bool sawFill = false;
+  bool open = false;
+  std::size_t shape = 0;
+};
+
+bool ApplyEmphasisStyleIdent(const RcString& token, EmphasisStyleState& state) {
+  if (token.equalsLowercase("filled") || token.equalsLowercase("open")) {
+    if (std::exchange(state.sawFill, true)) {
+      return false;
+    }
+    state.open = token.equalsLowercase("open");
+    state.any = true;
+    return true;
+  }
+  constexpr std::array<std::string_view, 5> kShapes{
+      {"dot", "circle", "double-circle", "triangle", "sesame"}};
+  for (std::size_t i = 0; i < kShapes.size(); ++i) {
+    if (token.equalsLowercase(kShapes[i])) {
+      if (state.shape != 0) {
+        return false;
+      }
+      state.shape = i + 1;
+      state.any = true;
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<ParseResult<TextEmphasisStyle>> TryParseSingleEmphasisToken(
+    std::span<const css::ComponentValue> remaining) {
+  if (const auto* str = remaining.front().tryGetToken<css::Token::String>()) {
+    return HasOnlyWhitespace(remaining.subspan(1))
+               ? ParseResult<TextEmphasisStyle>(
+                     TextEmphasisStyle{TextEmphasisStyle::Kind::String, str->value})
+               : ParseResult<TextEmphasisStyle>(InvalidTextEmphasis());
+  }
+  if (const auto* ident = remaining.front().tryGetToken<css::Token::Ident>();
+      ident && ident->value.equalsLowercase("none")) {
+    return HasOnlyWhitespace(remaining.subspan(1))
+               ? ParseResult<TextEmphasisStyle>(TextEmphasisStyle{})
+               : ParseResult<TextEmphasisStyle>(InvalidTextEmphasis());
+  }
+  return std::nullopt;
+}
+
+/// Parse `text-emphasis-style`: `none | [ [ filled | open ] || <shape> ] | <string>`.
+ParseResult<TextEmphasisStyle> ParseTextEmphasisStyle(
+    std::span<const css::ComponentValue> components) {
+  std::span<const css::ComponentValue> remaining = components;
+  SkipLeadingWhitespace(remaining);
+  if (remaining.empty()) {
+    return InvalidTextEmphasis();
+  }
+  if (auto single = TryParseSingleEmphasisToken(remaining)) {
+    return std::move(*single);
+  }
+  EmphasisStyleState state;
+  for (const auto& component : remaining) {
+    if (component.isToken<css::Token::Whitespace>()) {
+      continue;
+    }
+    const auto* ident = component.tryGetToken<css::Token::Ident>();
+    if (!ident || !ApplyEmphasisStyleIdent(ident->value, state)) {
+      return InvalidTextEmphasis();
+    }
+  }
+  return state.any ? ParseResult<TextEmphasisStyle>(
+                         TextEmphasisStyle{ResolveEmphasisKind(state.open, state.shape), {}})
+                   : ParseResult<TextEmphasisStyle>(InvalidTextEmphasis());
+}
+
+struct EmphasisPositionState {
+  TextEmphasisPosition result;
+  bool sawHorizontal = false;
+  bool sawVertical = false;
+};
+
+bool ApplyEmphasisPositionIdent(const RcString& token, EmphasisPositionState& state) {
+  struct Entry {
+    std::string_view keyword;
+    bool isHorizontal;
+    uint8_t value;
+  };
+  constexpr std::array<Entry, 4> kEntries{{
+      {"over", true, static_cast<uint8_t>(TextEmphasisPosition::Horizontal::Over)},
+      {"under", true, static_cast<uint8_t>(TextEmphasisPosition::Horizontal::Under)},
+      {"right", false, static_cast<uint8_t>(TextEmphasisPosition::Vertical::Right)},
+      {"left", false, static_cast<uint8_t>(TextEmphasisPosition::Vertical::Left)},
+  }};
+  for (const Entry& entry : kEntries) {
+    if (!token.equalsLowercase(entry.keyword)) {
+      continue;
+    }
+    bool& seen = entry.isHorizontal ? state.sawHorizontal : state.sawVertical;
+    if (std::exchange(seen, true)) {
+      return false;
+    }
+    if (entry.isHorizontal) {
+      state.result.horizontal = static_cast<TextEmphasisPosition::Horizontal>(entry.value);
+    } else {
+      state.result.vertical = static_cast<TextEmphasisPosition::Vertical>(entry.value);
+    }
+    return true;
+  }
+  return false;
+}
+
+/// Parse `text-emphasis-position`: `[ over | under ] && [ right | left ]?`.
+ParseResult<TextEmphasisPosition> ParseTextEmphasisPosition(
+    std::span<const css::ComponentValue> components) {
+  EmphasisPositionState state;
+  for (const auto& component : components) {
+    if (component.isToken<css::Token::Whitespace>()) {
+      continue;
+    }
+    const auto* ident = component.tryGetToken<css::Token::Ident>();
+    if (!ident || !ApplyEmphasisPositionIdent(ident->value, state)) {
+      return InvalidTextEmphasis();
+    }
+  }
+  // SPEC: CSS Text Decoration 3 section 3.2 requires `over` or `under`; side defaults to `right`.
+  return state.sawHorizontal ? ParseResult<TextEmphasisPosition>(state.result)
+                             : ParseResult<TextEmphasisPosition>(InvalidTextEmphasis());
+}
+
+bool SplitEmphasisShorthand(std::span<const css::ComponentValue> components,
+                            std::vector<css::ComponentValue>& styleTokens,
+                            std::optional<css::Color>& color) {
+  bool sawColor = false;
+  bool styleClosedByColor = false;
+  for (const auto& component : components) {
+    if (component.isToken<css::Token::Whitespace>()) {
+      continue;
+    }
+    const auto parsedColor = css::parser::ColorParser::Parse(std::span(&component, 1));
+    if (parsedColor.hasResult()) {
+      if (std::exchange(sawColor, true)) {
+        return false;
+      }
+      styleClosedByColor = !styleTokens.empty();
+      color = parsedColor.result();
+      continue;
+    }
+    if (styleClosedByColor) {
+      return false;
+    }
+    styleTokens.push_back(component);
+  }
+  return !styleTokens.empty() || sawColor;
+}
+
+std::optional<ParseDiagnostic> ApplyTextEmphasis(PropertyRegistry& registry,
+                                                 const parser::PropertyParseFnParams& params) {
+  TextEmphasisStyle style;
+  std::optional<css::Color> color;
+  if (params.explicitState == PropertyState::NotSet) {
+    std::vector<css::ComponentValue> styleTokens;
+    if (!SplitEmphasisShorthand(params.components(), styleTokens, color)) {
+      return InvalidTextEmphasis();
+    }
+    if (!styleTokens.empty()) {
+      auto parsedStyle = ParseTextEmphasisStyle(styleTokens);
+      if (parsedStyle.hasError()) {
+        return std::move(parsedStyle.error());
+      }
+      style = std::move(parsedStyle.result());
+    }
+  }
+  ApplyShorthandLonghand(registry.textEmphasisStyle, params, std::optional(std::move(style)));
+  ApplyShorthandLonghand(registry.textEmphasisColor, params, color);
   return std::nullopt;
 }
 
@@ -3338,6 +3766,18 @@ constexpr std::pair<std::string_view, OverflowWrap> kOverflowWrapKeywords[] = {
     {"anywhere", OverflowWrap::Anywhere},
 };
 
+/// Parses `font-variant` and `font-variant-caps`. Of all the parts of `font-variant`, Donner draws
+/// only the capital forms `normal` and `small-caps`, so both set the same value.
+std::optional<ParseDiagnostic> ApplyFontVariant(PropertyRegistry& registry,
+                                                const parser::PropertyParseFnParams& params) {
+  return Parse(
+      params,
+      [](const parser::PropertyParseFnParams& value) {
+        return ParseFontVariant(value.components());
+      },
+      &registry.fontVariant);
+}
+
 std::optional<ParseDiagnostic> ParseOverflowWrap(PropertyRegistry& registry,
                                                  const parser::PropertyParseFnParams& params) {
   return Parse(
@@ -3458,15 +3898,8 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
                    return Parse(params, ParseFontOpticalSizing, &registry.fontOpticalSizing);
                  }},
-                {"font-variant",
-                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
-                   return Parse(
-                       params,
-                       [](const parser::PropertyParseFnParams& params) {
-                         return ParseFontVariant(params.components());
-                       },
-                       &registry.fontVariant);
-                 }},
+                {"font-variant", ApplyFontVariant},
+                {"font-variant-caps", ApplyFontVariant},
                 {"font-synthesis-small-caps",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
                    return Parse(
@@ -3646,6 +4079,61 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                                                          value.allowUserUnits());
                        },
                        &registry.textDecorationThickness);
+                 }},
+                {"text-underline-offset",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& value) {
+                         return ParseUnderlineOffset(value.components(), value.allowUserUnits());
+                       },
+                       &registry.textUnderlineOffset);
+                 }},
+                {"text-underline-position",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& value) {
+                         return ParseUnderlinePosition(value.components());
+                       },
+                       &registry.textUnderlinePosition);
+                 }},
+                {"text-shadow",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& value) {
+                         return ParseTextShadow(value.components(), value.allowUserUnits());
+                       },
+                       &registry.textShadow);
+                 }},
+                {"text-emphasis", ApplyTextEmphasis},
+                {"text-emphasis-style",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& value) {
+                         return ParseTextEmphasisStyle(value.components());
+                       },
+                       &registry.textEmphasisStyle);
+                 }},
+                {"text-emphasis-color",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& value) {
+                         return css::parser::ColorParser::Parse(value.components());
+                       },
+                       &registry.textEmphasisColor);
+                 }},
+                {"text-emphasis-position",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& value) {
+                         return ParseTextEmphasisPosition(value.components());
+                       },
+                       &registry.textEmphasisPosition);
                  }},
                 {"dominant-baseline",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
@@ -4347,6 +4835,7 @@ std::span<const std::string_view> PropertyRegistry::keywordValues(std::string_vi
           {"font-synthesis-small-caps", KeywordNames<kFontSynthesisSmallCapsKeywords>},
           {"font-synthesis-style", KeywordNames<kFontSynthesisStyleKeywords>},
           {"font-variant", KeywordNames<kFontVariantKeywords>},
+          {"font-variant-caps", KeywordNames<kFontVariantKeywords>},
           {"font-weight", KeywordNames<kFontWeightKeywords>},
           {"image-rendering", KeywordNames<kImageRenderingKeywords>},
           {"isolation", KeywordNames<kIsolationKeywords>},
@@ -4542,6 +5031,24 @@ void AddClipPathBytes(std::size_t& result, const ClipPath* clip) {
   }
 }
 
+void AddTextShadowBytes(std::size_t& result, const std::vector<TextShadow>* shadows) {
+  if (!shadows) {
+    return;
+  }
+  SaturatingAddArrayBytes(result, shadows->capacity(), sizeof(TextShadow));
+  for (const TextShadow& shadow : *shadows) {
+    AddLengthMathBytes(result, shadow.offsetX);
+    AddLengthMathBytes(result, shadow.offsetY);
+    AddLengthMathBytes(result, shadow.blurRadius);
+  }
+}
+
+void AddTextEmphasisBytes(std::size_t& result, const TextEmphasisStyle* emphasis) {
+  if (emphasis && emphasis->kind == TextEmphasisStyle::Kind::String) {
+    SaturatingAdd(result, emphasis->text.size());
+  }
+}
+
 void AddFilterEffectsBytes(std::size_t& result, const std::vector<FilterEffect>* effects) {
   if (!effects) {
     return;
@@ -4678,6 +5185,8 @@ std::size_t PropertyRegistry::complexPropertyBytes() const {
   AddDasharrayAndFontBytes(result, strokeDasharray.getStoredValue(), fontFamily.getStoredValue(),
                            fontVariationSettings.getStoredValue());
   AddFilterEffectsBytes(result, filter.getStoredValue());
+  AddTextShadowBytes(result, textShadow.getStoredValue());
+  AddTextEmphasisBytes(result, textEmphasisStyle.getStoredValue());
   AddClipPathBytes(result, clipPath.getStoredValue());
   AddMaskLonghandBytes(result, *this);
   AddCursorBytes(result, cursor.getStoredValue());
@@ -5699,16 +6208,30 @@ ParseResult<bool> PropertyRegistry::parsePresentationAttribute(std::string_view 
 
 namespace {
 
-bool IsAnimatedCssMaskLonghand(std::string_view name) {
-  return name == "mask-image" || name == "mask-mode" || name == "mask-repeat" ||
-         name == "mask-position" || name == "mask-clip" || name == "mask-origin" ||
-         name == "mask-size" || name == "mask-composite";
+bool IsAnimatedCssProperty(std::string_view name) {
+  static constexpr std::array<std::string_view, 14> kAnimatedCssProperties = {
+      "mask-image",
+      "mask-mode",
+      "mask-repeat",
+      "mask-position",
+      "mask-clip",
+      "mask-origin",
+      "mask-size",
+      "mask-composite",
+      "text-shadow",
+      "text-underline-offset",
+      "text-underline-position",
+      "text-emphasis-color",
+      "text-emphasis-style",
+      "text-emphasis-position",
+  };
+  return std::ranges::find(kAnimatedCssProperties, name) != kAnimatedCssProperties.end();
 }
 
 }  // namespace
 
 bool PropertyRegistry::parseAnimatedCssProperty(std::string_view name, std::string_view value) {
-  if (!IsAnimatedCssMaskLonghand(name)) {
+  if (!IsAnimatedCssProperty(name)) {
     return false;
   }
   const PropertyParseFn* parseFn = kProperties.find(name);
@@ -5780,6 +6303,14 @@ private:
     for (FilterEffect& effect : effects) {
       if (effect.is<FilterEffect::DropShadow>()) {
         resolve(effect.get<FilterEffect::DropShadow>().color);
+      }
+    }
+  }
+
+  void resolve(std::vector<TextShadow>& shadows) const {
+    for (TextShadow& shadow : shadows) {
+      if (shadow.color) {
+        resolve(*shadow.color);
       }
     }
   }
@@ -6178,6 +6709,85 @@ void PropertyRegistry::resolveTextDecorationThickness(double rootFontSizePx) {
   TextDecorationThickness resolved = *stored;
   resolved.value = Lengthd(pixels, Lengthd::Unit::Px);
   textDecorationThickness.substitute(resolved);
+}
+
+void PropertyRegistry::resolveTextUnderlineOffset(double rootFontSizePx) {
+  const auto* stored = textUnderlineOffset.getStoredValue();
+  if (!stored || stored->kind != TextUnderlineOffset::Kind::Length) {
+    return;
+  }
+  FontMetrics metrics = FontMetrics::DefaultsWithFontSize(fontSize.get().value().value);
+  metrics.rootFontSize = rootFontSizePx;
+  if (stored->value.hasMathExpr()) {
+    if (NeedsDeferredLayoutResolution(stored->value)) {
+      TextUnderlineOffset resolved = *stored;
+      resolved.value = Lengthd::FromMathExpr(stored->value.mathExpr->bindDeclaringLengths(
+          metrics.fontSize, metrics.rootFontSize, std::nullopt));
+      textUnderlineOffset.substitute(std::move(resolved));
+      return;
+    }
+  } else if (NeedsDeferredLayoutResolution(stored->value)) {
+    return;
+  }
+  const double pixels = stored->value.toPixels(Box2d(), metrics);
+  TextUnderlineOffset resolved = *stored;
+  resolved.value = Lengthd(pixels, Lengthd::Unit::Px);
+  textUnderlineOffset.substitute(resolved);
+}
+
+void PropertyRegistry::resolveTextEmphasisStyle(std::optional<bool> verticalWritingMode) {
+  const auto* stored = textEmphasisStyle.getStoredValue();
+  if (!stored) {
+    return;
+  }
+  const bool vertical = verticalWritingMode.value_or(isVertical(writingMode.get().value()));
+  TextEmphasisStyle resolved = *stored;
+  if (resolved.kind == TextEmphasisStyle::Kind::FilledAutoShape) {
+    resolved.kind =
+        vertical ? TextEmphasisStyle::Kind::FilledSesame : TextEmphasisStyle::Kind::FilledCircle;
+  } else if (resolved.kind == TextEmphasisStyle::Kind::OpenAutoShape) {
+    resolved.kind =
+        vertical ? TextEmphasisStyle::Kind::OpenSesame : TextEmphasisStyle::Kind::OpenCircle;
+  } else {
+    return;
+  }
+  textEmphasisStyle.substitute(std::move(resolved));
+}
+
+void PropertyRegistry::resolveTextShadows(double rootFontSizePx) {
+  const auto* stored = textShadow.getStoredValue();
+  if (!stored || stored->empty()) {
+    return;
+  }
+  FontMetrics metrics = FontMetrics::DefaultsWithFontSize(fontSize.get().value().value);
+  metrics.rootFontSize = rootFontSizePx;
+  auto resolveLength = [&](const Lengthd& len) -> Lengthd {
+    if (len.hasMathExpr()) {
+      if (NeedsDeferredLayoutResolution(len)) {
+        return Lengthd::FromMathExpr(len.mathExpr->bindDeclaringLengths(
+            metrics.fontSize, metrics.rootFontSize, std::nullopt));
+      }
+    } else if (NeedsDeferredLayoutResolution(len)) {
+      return len;
+    }
+    return Lengthd(len.toPixels(Box2d(), metrics), Lengthd::Unit::Px);
+  };
+  bool changed = false;
+  std::vector<TextShadow> resolved = *stored;
+  for (TextShadow& shadow : resolved) {
+    const Lengthd ox = resolveLength(shadow.offsetX);
+    const Lengthd oy = resolveLength(shadow.offsetY);
+    const Lengthd br = resolveLength(shadow.blurRadius);
+    if (ox != shadow.offsetX || oy != shadow.offsetY || br != shadow.blurRadius) {
+      shadow.offsetX = ox;
+      shadow.offsetY = oy;
+      shadow.blurRadius = br;
+      changed = true;
+    }
+  }
+  if (changed) {
+    textShadow.substitute(std::move(resolved));
+  }
 }
 
 void PropertyRegistry::resolveFontWeight(int parentFontWeight) {

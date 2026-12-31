@@ -325,6 +325,83 @@ bool ShadowTreeResourceBudget::reserve(std::size_t generatedEntities, std::size_
   return true;
 }
 
+namespace {
+
+bool HasExplicitVisibleStyle(const PropertyRegistry& properties) {
+  return properties.visibility.isSpecified() && !properties.visibility.inherited &&
+         properties.visibility.get().value() == Visibility::Visible;
+}
+
+constexpr std::size_t kMaxRefusedUseVisited = 256;
+
+bool EnqueueRefusedUseNode(Entity entity, std::unordered_set<Entity>& visited,
+                           std::vector<Entity>& stack) {
+  if (visited.contains(entity)) {
+    return false;
+  }
+  if (visited.size() >= kMaxRefusedUseVisited) {
+    return true;
+  }
+  visited.insert(entity);
+  stack.push_back(entity);
+  return false;
+}
+
+bool EnqueueRefusedUseTarget(Registry& registry, const ShadowTreeComponent& shadow,
+                             std::unordered_set<Entity>& visited, std::vector<Entity>& stack) {
+  const std::optional<ResolvedReference> target = shadow.mainTargetEntity(registry);
+  if (!target.has_value()) {
+    return IsExternalNestedShadow(registry, shadow);
+  }
+  return EnqueueRefusedUseNode(target->handle.entity(), visited, stack);
+}
+
+bool VisitRefusedUseChildren(Registry& registry, Entity current,
+                             std::unordered_set<Entity>& visited, std::vector<Entity>& stack) {
+  if (const auto* nestedShadow = registry.try_get<ShadowTreeComponent>(current);
+      nestedShadow != nullptr && EnqueueRefusedUseTarget(registry, *nestedShadow, visited, stack)) {
+    return true;
+  }
+  const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
+  for (Entity child = tree ? tree->firstChild() : Entity(entt::null); child != entt::null;
+       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+    if (EnqueueRefusedUseNode(child, visited, stack)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+bool ShadowTreeSystem::refusedUseHasVisibleTarget(Registry& registry, EntityHandle useHandle) {
+  const auto* shadow = useHandle.try_get<ShadowTreeComponent>();
+  if (shadow == nullptr) {
+    return false;
+  }
+  std::unordered_set<Entity> visited;
+  std::vector<Entity> stack;
+  if (EnqueueRefusedUseTarget(registry, *shadow, visited, stack)) {
+    return true;
+  }
+  while (!stack.empty()) {
+    const Entity current = stack.back();
+    stack.pop_back();
+    const auto* style = registry.try_get<ComputedStyleComponent>(current);
+    if (!style || !style->properties()) {
+      return true;
+    }
+    if (style->properties()->display.get().value() == Display::None) {
+      continue;
+    }
+    if (HasExplicitVisibleStyle(*style->properties()) ||
+        VisitRefusedUseChildren(registry, current, visited, stack)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void ShadowTreeSystem::beginRebuild(Registry& registry) {
   InvalidateStyleOccurrenceIndex(registry);
   if (registry.ctx().contains<ShadowTreeResourceBudget>()) {

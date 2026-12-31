@@ -14,10 +14,9 @@ $GITHUB_RUN_ATTEMPT. Permissions, attestation and artifact transfer stay in the 
                   Install the upstream BCR validator's hash-locked requirements into a private
                   virtual environment and validate the candidate entry with tools.bcr_admission.
   consumer        Resolve the candidate archive through the disposable registry from the example
-                  consumer module, test it, build the four Donner libraries, test it again with
-                  donner.tiny(), build the libraries and their notice with Geode and full text,
-                  then audit the default configuration's closure with
-                  tools/bcr_dependency_closure.py.
+                  consumer module, and test it with the default settings, on the CPU with basic
+                  text, and with donner.tiny(). Then audit the closure of the four Donner libraries
+                  in the first two configurations with tools/bcr_dependency_closure.py.
   cli --platform PLATFORM
                   Build the release CLI, its NOTICE and the compiler identity probe twice (resolve
                   the lockfile, then prove the build under it), test NOTICE coverage, and package
@@ -66,8 +65,6 @@ def native_release_flags(platform: str) -> tuple[str, ...]:
 # The Donner libraries a consumer builds, whose configured closure the consumer audit checks.
 CONSUMER_LIBRARIES = ("@donner//donner/base:base", "@donner//donner/css:css",
                       "@donner//donner/svg:svg", "@donner//donner/svg/renderer:renderer")
-# The notice for a consumer that selects full text.
-FULL_TEXT_NOTICE = "@donner//third_party/licenses:notice_text_full"
 PUBLIC_REGISTRY = "https://bcr.bazel.build"
 # Release platform to the short name of its CLI directories.
 PLATFORMS = {"linux-x86-64": "linux", "darwin-arm64": "macos"}
@@ -118,9 +115,8 @@ class Layout:
     def consumer_test(self) -> str:
         return f"{self.bcr}/consumer-test"
 
-    @property
-    def closure_labels(self) -> str:
-        return f"{self.bcr}/consumer-closure.labels"
+    def closure_labels(self, configuration: str) -> str:
+        return f"{self.bcr}/consumer-closure-{configuration}.labels"
 
     @property
     def source(self) -> str:
@@ -171,15 +167,32 @@ def consumer_registry_flags(layout: Layout) -> tuple[str, ...]:
             f"--registry={PUBLIC_REGISTRY}")
 
 
+def closure_audit(layout: Layout, workspace: str, configuration: str,
+                  consumer: str) -> list[Command]:
+    """Query the configured closure of the libraries in a consumer workspace, and audit it."""
+    labels = layout.closure_labels(configuration)
+    return [
+        Command(f"Query the libraries' closure ({configuration})",
+                ("bazelisk", "cquery", *consumer_registry_flags(layout),
+                 "deps(%s)" % " + ".join(CONSUMER_LIBRARIES), "--output=label_kind"),
+                cwd=consumer, stdout=labels),
+        Command(f"Audit the libraries' closure ({configuration})",
+                ("python3", "-B", f"{workspace}/tools/bcr_dependency_closure.py",
+                 "--module", f"{workspace}/MODULE.bazel", "--labels", labels,
+                 "--configuration", configuration), cwd=consumer),
+    ]
+
+
 def consumer_plan(layout: Layout, workspace: str, commit: str) -> list[Command]:
     """Exercise the archive through registry resolution, then audit the libraries' closure.
 
-    The audit reads the configured closure of the Donner libraries built here, not the consumer
+    Each audit reads the configured closure of the Donner libraries built here, not the consumer
     test, whose GoogleTest/pixelmatch dev deps must not mask Donner's production dependency
-    boundary. It rejects development-only, Geode, WebGPU and test targets and any Rust rule,
-    source, toolchain or crate, requires a cc_toolchain rule and a C++ exec tool outside the
-    libraries' configuration, then requires Rust rows appended to the query output to be
-    rejected. It is the last command, so its status is the step's.
+    boundary. It rejects development-only, WebGPU and test targets, those of features that the
+    configuration leaves out, and any Rust rule, source, toolchain or crate. It requires a
+    cc_toolchain rule and a C++ exec tool outside the libraries' configuration, then requires Rust
+    rows appended to the query output to be rejected. An audit is the last command, so its status is
+    the step's, and the lane stops at the first command that fails.
     """
     consumer = f"{layout.consumer_test}/consumer"
     flags = consumer_registry_flags(layout)
@@ -188,25 +201,22 @@ def consumer_plan(layout: Layout, workspace: str, commit: str) -> list[Command]:
                 ("python3", "-B", "-m", "tools.bcr_source", "consumer",
                  "--artifacts", layout.artifacts, "--registry", layout.entry_registry,
                  "--output", layout.consumer_test, "--commit", commit)),
+        # The default settings draw on the GPU, or on Linux with the software driver that the
+        # workflow installs.
         Command("Test the consumer", ("bazelisk", "test", *flags, "//:all"), cwd=consumer),
         Command("Build the Donner libraries",
                 ("bazelisk", "build", *flags, *CONSUMER_LIBRARIES), cwd=consumer),
+        Command("Test the consumer on the CPU with basic text",
+                ("bazelisk", "test", *flags, "//:all"), cwd=f"{consumer}-cpu"),
+        Command("Build the Donner libraries for the CPU with basic text",
+                ("bazelisk", "build", *flags, *CONSUMER_LIBRARIES), cwd=f"{consumer}-cpu"),
         Command("Test the consumer with donner.tiny()",
                 ("bazelisk", "test", *flags, "//:all"), cwd=f"{consumer}-tiny"),
-        # The machines that run this may have no GPU, so nothing is drawn here.
-        Command("Build the Donner libraries with Geode and full text",
-                ("bazelisk", "build", *flags, *CONSUMER_LIBRARIES, FULL_TEXT_NOTICE),
-                cwd=f"{consumer}-full"),
         Command("Confirm the audit tools come from the source commit",
                 ("git", "-C", workspace, "rev-parse", "HEAD"), cwd=consumer,
                 expect_stdout=commit),
-        Command("Query the libraries' configured closure",
-                ("bazelisk", "cquery", *flags, "deps(%s)" % " + ".join(CONSUMER_LIBRARIES),
-                 "--output=label_kind"), cwd=consumer, stdout=layout.closure_labels),
-        Command("Audit the configured closure",
-                ("python3", "-B", f"{workspace}/tools/bcr_dependency_closure.py",
-                 "--module", f"{workspace}/MODULE.bazel", "--labels", layout.closure_labels),
-                cwd=consumer),
+        *closure_audit(layout, workspace, "default", consumer),
+        *closure_audit(layout, workspace, "cpu", f"{consumer}-cpu"),
     ]
 
 

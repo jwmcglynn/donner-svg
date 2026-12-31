@@ -1,5 +1,8 @@
 #include <iostream>
+#include <optional>
 #include <sstream>
+#include <utility>
+#include <vector>
 
 #include "donner/base/FileUtils.h"
 #include "donner/base/TerminalEscape.h"
@@ -8,17 +11,32 @@
 
 namespace donner::xml {
 
-void DumpTree(const XMLNode& element, std::ostream& output, int depth) {
-  for (int i = 0; i < depth; ++i) {
-    output << "  ";
-  }
-
+void DumpTree(const XMLNode& root, std::ostream& output, int initialDepth) {
+  struct Frame {
+    XMLNode node;
+    int depth = 0;
+  };
+  std::vector<Frame> stack;
+  stack.push_back(Frame{root, initialDepth});
   std::ostringstream tagName;
-  tagName << element.tagName();
-  output << element.type() << ": " << EscapeTerminalText(tagName.str()) << '\n';
-  for (std::optional<XMLNode> child = element.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    DumpTree(*child, output, depth + 1);
+
+  while (!stack.empty()) {
+    const Frame frame = std::move(stack.back());
+    stack.pop_back();
+    for (int i = 0; i < frame.depth; ++i) {
+      output << "  ";
+    }
+
+    tagName.str("");
+    tagName.clear();
+    tagName << frame.node.tagName();
+    output << frame.node.type() << ": " << EscapeTerminalText(tagName.str()) << '\n';
+
+    // INVARIANT: Push right-to-left so popping preserves pre-order document traversal.
+    for (std::optional<XMLNode> child = frame.node.lastChild(); child.has_value();
+         child = child->previousSibling()) {
+      stack.push_back(Frame{*child, frame.depth + 1});
+    }
   }
 }
 

@@ -115,9 +115,11 @@ not cancel or restart it. A base-branch change (retarget) runs the same jobs thr
 every run's checks on its head, so the base-change results stay visible until the next push.
 
 A new head commit (PR opened, pushed or reopened) cancels the queued and in-progress runs of the
-PR's earlier head in `main.yml`, `cmake.yml`, `lint.yml`, `bcr_preflight.yml`, `editor_wasm.yml`
-and `sanitizers-pr.yml`: each groups those runs per workflow and PR number. A cancelled run for a
-superseded commit is expected, not a failure, and needs no rerun. Nothing else cancels: pushes
+PR's earlier head in `main.yml`, `cmake.yml`, `gcc_consumer.yml`, `lint.yml`, `bcr_preflight.yml`,
+`editor_wasm.yml` and `sanitizers-pr.yml`: each groups those runs per workflow and PR number. A
+cancelled run for a superseded commit is expected, not a failure, and needs no rerun. Merging or
+closing a PR cancels its remaining runs in the same workflows (`pr_closed.yml`; never rerun that
+workflow for a PR that was reopened). Nothing else cancels: pushes
 (including `main`), schedules, dispatches, releases, label and edit events, base-change runs and
 `pr_metadata.yml` each run in a group of their own. `tools/ci_concurrency_policy_tests.py` pins
 the setting. Reopening a PR restarts its head's runs in place. Never rerun a run for a commit that
@@ -167,6 +169,7 @@ Workflow map (all in `.github/workflows/`):
 | `main.yml`           | push + PR (opened/synchronize/reopened) + `workflow_call`                                                                    | Required gate: Bazel build/test on Linux + macOS                                                               |
 | `pr_base_change.yml` | PR edited                                                                                                                    | Calls `main.yml` only when the edit changed the base branch; a title or description edit skips                 |
 | `pr_metadata.yml`    | PR opened/synchronize/reopened/edited                                                                                        | PR text checks (`tools/check_pr_body.py`); its own concurrency group, never touches CI                         |
+| `pr_closed.yml`      | PR merged or closed                                                                                                          | Cancels the PR's remaining runs of the workflows that group runs by PR                                         |
 | `cmake.yml`          | push to main + dispatch + PR touching CMake inputs (see its `paths`); branch push: Linux consumer only                       | macOS CMake build/ctest; branch-push Linux consumer with `--check`                                             |
 | `lint.yml`           | push + PR                                                                                                                    | Whole-tree lint (`tools/ci/lint_lane.sh`)                                                                      |
 | `sanitizers-pr.yml`  | PR touching Geode renderer paths                                                                                             | ASan+Geode suite                                                                                               |

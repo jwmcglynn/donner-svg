@@ -13,9 +13,9 @@ def _no_tag_test_impl(ctx):
     env = unittest.begin(ctx)
     for modules in ([], [_module()]):
         config = resolve_config(modules).config
-        asserts.equals(env, "tiny_skia", config["renderer"])
-        asserts.true(env, config["filters"])
-        asserts.true(env, config["text"])
+        asserts.equals(env, "geode", config["renderer"])
+        for feature in ("filters", "scripting", "text", "text_full", "threading", "webp"):
+            asserts.true(env, config[feature], feature)
     return unittest.end(env)
 
 def _tiny_defaults_test_impl(ctx):

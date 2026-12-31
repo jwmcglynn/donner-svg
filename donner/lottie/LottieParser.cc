@@ -7,10 +7,14 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "donner/base/encoding/Base64.h"
+#include "donner/base/encoding/JpegDecoder.h"
+#include "donner/base/encoding/PngDecoder.h"
 #include "donner/lottie/JsonParser.h"
 
 namespace donner::lottie {
@@ -31,6 +35,7 @@ struct ParseContext {
   std::size_t totalLayers = 0;
   std::size_t totalShapes = 0;
   std::size_t totalVertices = 0;
+  std::size_t totalImageBytes = 0;
   std::size_t retainedBytes = 0;
   std::optional<LottieError> error;
 
@@ -170,15 +175,64 @@ std::optional<Color4d> DecodeColor(const JsonValue& value) {
   return Color4d{*r, *g, *b, *a};
 }
 
-Vector2d DecodeEaseHandle(const JsonValue* value, Vector2d fallback) {
+std::optional<double> DecodeScalarAt(const JsonValue& value, std::size_t index) {
+  if (const double* num = value.asNumber()) {
+    return std::isfinite(*num) ? std::optional(*num) : std::nullopt;
+  }
+  const JsonValue::Array* arr = value.asArray();
+  if (arr == nullptr || arr->empty()) {
+    return std::nullopt;
+  }
+  const std::size_t clamped = index < arr->size() ? index : 0u;
+  return ReadFiniteNumber(&(*arr)[clamped]);
+}
+
+std::size_t EaseComponentCount(const JsonValue* value) {
   if (value == nullptr) {
-    return fallback;
+    return 0u;
+  }
+  const auto arraySize = [](const JsonValue* field) -> std::size_t {
+    const auto* arr = field != nullptr ? field->asArray() : nullptr;
+    return arr != nullptr ? arr->size() : 0u;
+  };
+  return std::max(arraySize(value->find("x")), arraySize(value->find("y")));
+}
+
+std::optional<Vector2d> DecodeEaseHandleAt(const JsonValue* xVal, const JsonValue* yVal,
+                                           std::size_t index) {
+  const auto x = xVal != nullptr ? DecodeScalarAt(*xVal, index) : std::nullopt;
+  const auto y = yVal != nullptr ? DecodeScalarAt(*yVal, index) : std::nullopt;
+  return (x && y) ? std::optional<Vector2d>(Vector2d(*x, *y)) : std::nullopt;
+}
+
+struct DecodedEaseHandles {
+  Vector2d primary;
+  std::optional<Vector2d> y;
+  std::optional<Vector2d> z;
+  std::optional<Vector2d> w;
+};
+
+DecodedEaseHandles DecodeEaseHandles(const JsonValue* value, Vector2d fallback) {
+  DecodedEaseHandles out{.primary = fallback};
+  if (value == nullptr) {
+    return out;
   }
   const JsonValue* xVal = value->find("x");
   const JsonValue* yVal = value->find("y");
-  const auto x = xVal != nullptr ? DecodeScalar(*xVal) : std::nullopt;
-  const auto y = yVal != nullptr ? DecodeScalar(*yVal) : std::nullopt;
-  return (x && y) ? Vector2d(*x, *y) : fallback;
+  if (const auto h0 = DecodeEaseHandleAt(xVal, yVal, 0u)) {
+    out.primary = *h0;
+  }
+  const std::size_t count = EaseComponentCount(value);
+  if (count >= 2u) {
+    out.y = DecodeEaseHandleAt(xVal, yVal, 1u);
+  }
+  if (count >= 3u) {
+    out.z = DecodeEaseHandleAt(xVal, yVal, 2u);
+  }
+  if (count >= 4u) {
+    out.w = DecodeEaseHandleAt(xVal, yVal, 3u);
+  }
+  return out;
 }
 
 std::optional<std::vector<Vector2d>> DecodePointArray(const JsonValue* value,
@@ -243,23 +297,74 @@ std::optional<BezierShape> DecodeBezierShape(const JsonValue& value, ParseContex
   };
 }
 
+template <typename T>
+struct ParsedKeyframeEntry {
+  Keyframe<T> keyframe;
+  bool hasStartValue = false;
+};
+
 template <typename T, typename DecodeFn>
-Keyframe<T> ParseKeyframe(const JsonValue& item, const T& defaultValue, ParseContext& ctx,
-                          DecodeFn&& decode) {
-  Keyframe<T> kf;
+ParsedKeyframeEntry<T> ParseKeyframe(const JsonValue& item, const T& defaultValue,
+                                     ParseContext& ctx, DecodeFn&& decode) {
+  ParsedKeyframeEntry<T> entry;
+  Keyframe<T>& kf = entry.keyframe;
   kf.timeFrame = ReadFiniteNumberOr(item.find("t"), 0.0);
   kf.hold = ReadBoolOr(item.find("h"), false);
-  kf.easeOut = DecodeEaseHandle(item.find("o"), {0.0, 0.0});
-  kf.easeIn = DecodeEaseHandle(item.find("i"), {1.0, 1.0});
+  const DecodedEaseHandles easeOut = DecodeEaseHandles(item.find("o"), {0.0, 0.0});
+  const DecodedEaseHandles easeIn = DecodeEaseHandles(item.find("i"), {1.0, 1.0});
+  kf.easeOut = easeOut.primary;
+  kf.easeIn = easeIn.primary;
+  kf.easeOutY = easeOut.y;
+  kf.easeInY = easeIn.y;
+  kf.easeOutZ = easeOut.z;
+  kf.easeInZ = easeIn.z;
+  kf.easeOutW = easeOut.w;
+  kf.easeInW = easeIn.w;
   const JsonValue* startVal = item.find("s");
+  entry.hasStartValue = (startVal != nullptr);
   kf.startValue = startVal ? decode(*startVal).value_or(defaultValue) : defaultValue;
   if (ctx.error.has_value()) {
-    return kf;
+    return entry;
   }
   if (const JsonValue* endVal = item.find("e")) {
     kf.endValue = decode(*endVal);
   }
-  return kf;
+  if constexpr (std::is_same_v<T, Vector2d>) {
+    if (const JsonValue* toVal = item.find("to")) {
+      kf.spatialOut = DecodeVector2(*toVal);
+    }
+    if (const JsonValue* tiVal = item.find("ti")) {
+      kf.spatialIn = DecodeVector2(*tiVal);
+    }
+  }
+  return entry;
+}
+
+template <typename T>
+void FinalizeKeyframes(std::vector<ParsedKeyframeEntry<T>>& parsed,
+                       std::vector<Keyframe<T>>& outKeyframes, ParseContext& ctx) {
+  std::stable_sort(parsed.begin(), parsed.end(), [](const auto& a, const auto& b) {
+    return a.keyframe.timeFrame < b.keyframe.timeFrame;
+  });
+  outKeyframes.reserve(parsed.size());
+  // SPEC: Lottie keyframes may omit `s` on a terminal keyframe, reusing the prior endpoint.
+  for (std::size_t i = 0; i < parsed.size(); ++i) {
+    if (!parsed[i].hasStartValue && i > 0) {
+      const Keyframe<T>& prev = outKeyframes[i - 1u];
+      const T& inherited = prev.endValue.has_value() ? *prev.endValue : prev.startValue;
+      if constexpr (std::is_same_v<T, BezierShape>) {
+        if (inherited.vertices.size() > ctx.limits.maxTotalVertices - ctx.totalVertices) {
+          ctx.error = LottieError{LottieError::Code::LimitExceeded,
+                                  "Composition exceeds maximum total vertices"};
+          return;
+        }
+        ctx.totalVertices += inherited.vertices.size();
+        ctx.addBytes(inherited.vertices.size() * sizeof(Vector2d) * 3u);
+      }
+      parsed[i].keyframe.startValue = inherited;
+    }
+    outKeyframes.push_back(std::move(parsed[i].keyframe));
+  }
 }
 
 template <typename T, typename DecodeFn>
@@ -285,14 +390,19 @@ std::optional<LottieError> ParseProperty(const JsonValue* json, Property<T>& out
     return LottieError{LottieError::Code::LimitExceeded, "Property exceeds maximum keyframe count"};
   }
   out.animated = true;
-  out.keyframes.reserve(list->size());
+  std::vector<ParsedKeyframeEntry<T>> parsed;
+  parsed.reserve(list->size());
   for (const JsonValue& item : *list) {
     if (item.isObject()) {
-      out.keyframes.push_back(ParseKeyframe(item, defaultValue, ctx, decode));
+      parsed.push_back(ParseKeyframe(item, defaultValue, ctx, decode));
     }
     if (ctx.error.has_value()) {
       return ctx.error;
     }
+  }
+  FinalizeKeyframes(parsed, out.keyframes, ctx);
+  if (ctx.error.has_value()) {
+    return ctx.error;
   }
   ctx.addBytes(out.keyframes.size() * sizeof(Keyframe<T>));
   return std::nullopt;
@@ -360,6 +470,7 @@ std::optional<LottieError> ParseGroupItem(const JsonValue& item, std::vector<Sha
   auto group = std::make_unique<ShapeGroup>();
   group->name = ReadStringOr(item.find("nm"));
   group->hidden = ReadBoolOr(item.find("hd"), false);
+  group->blendMode = ReadCheckedIntOr(item.find("bm"), 0);
   ctx.addBytes(sizeof(ShapeGroup) + group->name.size());
   const JsonValue* children = item.find("it");
   if (const JsonValue::Array* childArr = children != nullptr ? children->asArray() : nullptr) {
@@ -455,6 +566,7 @@ std::optional<LottieError> ParseFillItem(const JsonValue& item, std::vector<Shap
                                          ParseContext& ctx) {
   ShapeFill fill;
   fill.hidden = ReadBoolOr(item.find("hd"), false);
+  fill.blendMode = ReadCheckedIntOr(item.find("bm"), 0);
   const int rule = ReadCheckedIntOr(item.find("r"), 1);
   fill.fillRule = rule == 2 ? LottieFillRule::EvenOdd : LottieFillRule::NonZero;
   if (auto err = ParseProperty(item.find("c"), fill.color, Color4d{}, ctx, DecodeColor)) {
@@ -496,6 +608,7 @@ std::optional<LottieError> ParseStrokeItem(const JsonValue& item, std::vector<Sh
                                            ParseContext& ctx) {
   ShapeStroke stroke;
   stroke.hidden = ReadBoolOr(item.find("hd"), false);
+  stroke.blendMode = ReadCheckedIntOr(item.find("bm"), 0);
   const int lc = ReadCheckedIntOr(item.find("lc"), 2);
   const int lj = ReadCheckedIntOr(item.find("lj"), 2);
   stroke.lineCap =
@@ -516,6 +629,227 @@ std::optional<LottieError> ParseStrokeItem(const JsonValue& item, std::vector<Sh
     return err;
   }
   outItems.emplace_back(std::move(stroke));
+  return std::nullopt;
+}
+
+std::optional<std::vector<double>> DecodeDoubleArray(const JsonValue& value,
+                                                     std::size_t maxElements,
+                                                     std::optional<LottieError>& limitError) {
+  const JsonValue::Array* arr = value.asArray();
+  if (arr == nullptr) {
+    return std::nullopt;
+  }
+  if (arr->size() > maxElements) {
+    limitError = LottieError{LottieError::Code::LimitExceeded,
+                             "Gradient stop count exceeds configured limit"};
+    return std::nullopt;
+  }
+  std::vector<double> values;
+  values.reserve(arr->size());
+  for (const JsonValue& elem : *arr) {
+    const std::optional<double> num = ReadFiniteNumber(&elem);
+    if (!num.has_value()) {
+      return std::nullopt;
+    }
+    values.push_back(*num);
+  }
+  return values;
+}
+
+std::optional<LottieError> ParseGradientStops(const JsonValue* gJson, GradientStops& out,
+                                              ParseContext& ctx) {
+  if (gJson == nullptr || !gJson->isObject()) {
+    return std::nullopt;
+  }
+  const int rawCount = ReadCheckedIntOr(gJson->find("p"), 0);
+  const std::size_t maxStops = ctx.limits.maxGradientStops;
+  if (rawCount < 0 || static_cast<std::size_t>(rawCount) > maxStops) {
+    return LottieError{LottieError::Code::LimitExceeded,
+                       "Gradient stop count exceeds configured limit"};
+  }
+  out.colorCount = static_cast<std::size_t>(rawCount);
+  if (out.colorCount > std::numeric_limits<std::size_t>::max() / 4u ||
+      maxStops > (std::numeric_limits<std::size_t>::max() - out.colorCount * 4u) / 2u) {
+    return LottieError{LottieError::Code::LimitExceeded,
+                       "Gradient stop count overflows maximum buffer size"};
+  }
+  // SPEC: `g.p` counts RGB stops only; opacity stops form a separate track bounded by the limit.
+  const std::size_t maxStopDoubles = out.colorCount * 4u + maxStops * 2u;
+  std::optional<LottieError> limitError;
+  auto decodeStops = [maxStopDoubles, &limitError](const JsonValue& v) {
+    return DecodeDoubleArray(v, maxStopDoubles, limitError);
+  };
+  auto err = ParseProperty(gJson->find("k"), out.data, std::vector<double>{}, ctx, decodeStops);
+  if (limitError.has_value()) {
+    return limitError;
+  }
+  if (!err.has_value()) {
+    std::size_t totalDoubles = out.data.staticValue.size();
+    for (const auto& kf : out.data.keyframes) {
+      totalDoubles += kf.startValue.size() + (kf.endValue ? kf.endValue->size() : 0u);
+    }
+    ctx.addBytes(totalDoubles * sizeof(double));
+  }
+  return err;
+}
+
+std::optional<LottieError> ParseGradientFillItem(const JsonValue& item,
+                                                 std::vector<ShapeItem>& outItems,
+                                                 ParseContext& ctx) {
+  ShapeGradientFill fill;
+  fill.hidden = ReadBoolOr(item.find("hd"), false);
+  fill.blendMode = ReadCheckedIntOr(item.find("bm"), 0);
+  fill.type = ReadCheckedIntOr(item.find("t"), 1) == 2 ? LottieGradientType::Radial
+                                                       : LottieGradientType::Linear;
+  fill.fillRule =
+      ReadCheckedIntOr(item.find("r"), 1) == 2 ? LottieFillRule::EvenOdd : LottieFillRule::NonZero;
+  if (auto err = ParseProperty(item.find("o"), fill.opacityPercent, 100.0, ctx, DecodeScalar)) {
+    return err;
+  }
+  if (auto err =
+          ParseProperty(item.find("s"), fill.startPoint, Vector2d::Zero(), ctx, DecodeVector2)) {
+    return err;
+  }
+  if (auto err =
+          ParseProperty(item.find("e"), fill.endPoint, Vector2d::Zero(), ctx, DecodeVector2)) {
+    return err;
+  }
+  if (auto err = ParseProperty(item.find("h"), fill.highlightLength, 0.0, ctx, DecodeScalar)) {
+    return err;
+  }
+  if (auto err = ParseProperty(item.find("a"), fill.highlightAngleDeg, 0.0, ctx, DecodeScalar)) {
+    return err;
+  }
+  if (auto err = ParseGradientStops(item.find("g"), fill.stops, ctx)) {
+    return err;
+  }
+  outItems.emplace_back(std::move(fill));
+  return std::nullopt;
+}
+
+void ApplyStrokeLineStyle(const JsonValue& item, LottieLineCap& cap, LottieLineJoin& join,
+                          double& miterLimit) {
+  const int lc = ReadCheckedIntOr(item.find("lc"), 2);
+  const int lj = ReadCheckedIntOr(item.find("lj"), 2);
+  cap = lc == 1 ? LottieLineCap::Butt : (lc == 3 ? LottieLineCap::Square : LottieLineCap::Round);
+  join =
+      lj == 1 ? LottieLineJoin::Miter : (lj == 3 ? LottieLineJoin::Bevel : LottieLineJoin::Round);
+  miterLimit = std::max(1.0, ReadFiniteNumberOr(item.find("ml"), 4.0));
+}
+
+std::optional<LottieError> ParseGradientStrokeGeometry(const JsonValue& item,
+                                                       ShapeGradientStroke& stroke,
+                                                       ParseContext& ctx) {
+  if (auto err =
+          ParseProperty(item.find("s"), stroke.startPoint, Vector2d::Zero(), ctx, DecodeVector2)) {
+    return err;
+  }
+  if (auto err =
+          ParseProperty(item.find("e"), stroke.endPoint, Vector2d::Zero(), ctx, DecodeVector2)) {
+    return err;
+  }
+  if (auto err = ParseProperty(item.find("h"), stroke.highlightLength, 0.0, ctx, DecodeScalar)) {
+    return err;
+  }
+  return ParseProperty(item.find("a"), stroke.highlightAngleDeg, 0.0, ctx, DecodeScalar);
+}
+
+std::optional<LottieError> ParseGradientStrokeItem(const JsonValue& item,
+                                                   std::vector<ShapeItem>& outItems,
+                                                   ParseContext& ctx) {
+  ShapeGradientStroke stroke;
+  stroke.hidden = ReadBoolOr(item.find("hd"), false);
+  stroke.blendMode = ReadCheckedIntOr(item.find("bm"), 0);
+  stroke.type = ReadCheckedIntOr(item.find("t"), 1) == 2 ? LottieGradientType::Radial
+                                                         : LottieGradientType::Linear;
+  ApplyStrokeLineStyle(item, stroke.lineCap, stroke.lineJoin, stroke.miterLimit);
+  if (auto err = ParseProperty(item.find("o"), stroke.opacityPercent, 100.0, ctx, DecodeScalar)) {
+    return err;
+  }
+  if (auto err = ParseProperty(item.find("w"), stroke.width, 1.0, ctx, DecodeScalar)) {
+    return err;
+  }
+  if (auto err = ParseGradientStrokeGeometry(item, stroke, ctx)) {
+    return err;
+  }
+  if (auto err = ParseGradientStops(item.find("g"), stroke.stops, ctx)) {
+    return err;
+  }
+  if (auto err = ParseStrokeDashes(item.find("d"), stroke.dashes, ctx)) {
+    return err;
+  }
+  outItems.emplace_back(std::move(stroke));
+  return std::nullopt;
+}
+
+std::optional<LottieError> ParseTrimPathItem(const JsonValue& item,
+                                             std::vector<ShapeItem>& outItems, ParseContext& ctx) {
+  ShapeTrimPath trim;
+  trim.hidden = ReadBoolOr(item.find("hd"), false);
+  trim.mode = ReadCheckedIntOr(item.find("m"), 1) == 2 ? LottieTrimMode::Individually
+                                                       : LottieTrimMode::Simultaneously;
+  if (auto err = ParseProperty(item.find("s"), trim.startPercent, 0.0, ctx, DecodeScalar)) {
+    return err;
+  }
+  if (auto err = ParseProperty(item.find("e"), trim.endPercent, 100.0, ctx, DecodeScalar)) {
+    return err;
+  }
+  if (auto err = ParseProperty(item.find("o"), trim.offsetDeg, 0.0, ctx, DecodeScalar)) {
+    return err;
+  }
+  outItems.emplace_back(std::move(trim));
+  return std::nullopt;
+}
+
+std::optional<LottieError> ParseRepeaterItem(const JsonValue& item,
+                                             std::vector<ShapeItem>& outItems, ParseContext& ctx) {
+  ShapeRepeater rep;
+  rep.hidden = ReadBoolOr(item.find("hd"), false);
+  rep.order = ReadCheckedIntOr(item.find("m"), 1) == 2 ? LottieRepeaterOrder::Above
+                                                       : LottieRepeaterOrder::Below;
+  if (auto err = ParseProperty(item.find("c"), rep.copies, 1.0, ctx, DecodeScalar)) {
+    return err;
+  }
+  if (auto err = ParseProperty(item.find("o"), rep.offset, 0.0, ctx, DecodeScalar)) {
+    return err;
+  }
+  if (const JsonValue* tr = item.find("tr")) {
+    if (auto err = ParseTransform(tr, rep.transform, ctx)) {
+      return err;
+    }
+    if (auto err =
+            ParseProperty(tr->find("so"), rep.startOpacityPercent, 100.0, ctx, DecodeScalar)) {
+      return err;
+    }
+    if (auto err = ParseProperty(tr->find("eo"), rep.endOpacityPercent, 100.0, ctx, DecodeScalar)) {
+      return err;
+    }
+  }
+  outItems.emplace_back(std::move(rep));
+  return std::nullopt;
+}
+
+std::optional<LottieError> ParsePaintOrModifierItem(std::string_view type, const JsonValue& item,
+                                                    std::vector<ShapeItem>& outItems,
+                                                    ParseContext& ctx) {
+  if (type == "fl") {
+    return ParseFillItem(item, outItems, ctx);
+  }
+  if (type == "st") {
+    return ParseStrokeItem(item, outItems, ctx);
+  }
+  if (type == "gf") {
+    return ParseGradientFillItem(item, outItems, ctx);
+  }
+  if (type == "gs") {
+    return ParseGradientStrokeItem(item, outItems, ctx);
+  }
+  if (type == "tm") {
+    return ParseTrimPathItem(item, outItems, ctx);
+  }
+  if (type == "rp") {
+    return ParseRepeaterItem(item, outItems, ctx);
+  }
   return std::nullopt;
 }
 
@@ -547,13 +881,7 @@ std::optional<LottieError> ParseSingleShapeItem(const JsonValue& item,
   if (type == "sh") {
     return ParsePathItem(item, outItems, ctx);
   }
-  if (type == "fl") {
-    return ParseFillItem(item, outItems, ctx);
-  }
-  if (type == "st") {
-    return ParseStrokeItem(item, outItems, ctx);
-  }
-  return std::nullopt;
+  return ParsePaintOrModifierItem(type, item, outItems, ctx);
 }
 
 std::optional<LottieError> ParseShapeItems(const JsonValue* arrayJson,
@@ -614,6 +942,79 @@ std::optional<LottieError> ReadLayerIds(const JsonValue& item, Layer& layer) {
   return std::nullopt;
 }
 
+LottieMaskMode DecodeMaskMode(std::string_view mode) {
+  if (mode == "a") {
+    return LottieMaskMode::Add;
+  }
+  if (mode == "s") {
+    return LottieMaskMode::Subtract;
+  }
+  if (mode == "i") {
+    return LottieMaskMode::Intersect;
+  }
+  if (mode == "f") {
+    return LottieMaskMode::Difference;
+  }
+  if (mode == "d") {
+    return LottieMaskMode::Darken;
+  }
+  if (mode == "l") {
+    return LottieMaskMode::Lighten;
+  }
+  return LottieMaskMode::None;
+}
+
+LottieMatteType DecodeMatteType(int tt) {
+  switch (tt) {
+    case 1: return LottieMatteType::Alpha;
+    case 2: return LottieMatteType::AlphaInverted;
+    case 3: return LottieMatteType::Luma;
+    case 4: return LottieMatteType::LumaInverted;
+    default: return LottieMatteType::None;
+  }
+}
+
+std::optional<LottieError> ParseMasks(const JsonValue* masksJson, std::vector<LottieMask>& out,
+                                      ParseContext& ctx) {
+  if (masksJson == nullptr) {
+    return std::nullopt;
+  }
+  const JsonValue::Array* list = masksJson->asArray();
+  if (list == nullptr) {
+    return std::nullopt;
+  }
+  if (list->size() > ctx.limits.maxMasksPerLayer) {
+    return LottieError{LottieError::Code::LimitExceeded, "Layer exceeds maximum mask count"};
+  }
+  out.reserve(list->size());
+  auto bezier = [&](const JsonValue& v) { return DecodeBezierShape(v, ctx); };
+  for (const JsonValue& item : *list) {
+    if (!item.isObject()) {
+      continue;
+    }
+    LottieMask mask;
+    mask.mode = DecodeMaskMode(ReadStringOr(item.find("mode"), "a"));
+    if (mask.mode == LottieMaskMode::Darken) {
+      return LottieError{LottieError::Code::UnsupportedFeature,
+                         "Darken mask mode ('d') is not supported"};
+    }
+    if (mask.mode == LottieMaskMode::Lighten) {
+      return LottieError{LottieError::Code::UnsupportedFeature,
+                         "Lighten mask mode ('l') is not supported"};
+    }
+    mask.inverted = ReadBoolOr(item.find("inv"), false);
+    if (auto err = ParseProperty(item.find("pt"), mask.path, BezierShape{}, ctx, bezier)) {
+      return err;
+    }
+    if (auto err = ParseProperty(item.find("o"), mask.opacityPercent, 100.0, ctx, DecodeScalar)) {
+      return err;
+    }
+    ctx.addBytes(sizeof(LottieMask));
+    out.push_back(std::move(mask));
+  }
+  return std::nullopt;
+}
+
 std::optional<LottieError> ParseSingleLayer(const JsonValue& item, Layer& layer,
                                             ParseContext& ctx) {
   if (auto err = ReadLayerIds(item, layer)) {
@@ -622,6 +1023,17 @@ std::optional<LottieError> ParseSingleLayer(const JsonValue& item, Layer& layer,
   layer.type = DecodeLayerType(ReadCheckedIntOr(item.find("ty"), 255));
   layer.name = ReadStringOr(item.find("nm"));
   layer.hidden = ReadBoolOr(item.find("hd"), false);
+  layer.blendMode = ReadCheckedIntOr(item.find("bm"), 0);
+  layer.matteType = DecodeMatteType(ReadCheckedIntOr(item.find("tt"), 0));
+  layer.isMatteSource = ReadCheckedIntOr(item.find("td"), 0) == 1;
+  if (const JsonValue* tpVal = item.find("tp")) {
+    const std::optional<int> tp = ReadCheckedInt(tpVal);
+    if (!tp.has_value()) {
+      return LottieError{LottieError::Code::InvalidSchema,
+                         "Layer 'tp' must be a finite 32-bit integer"};
+    }
+    layer.matteTargetIndex = *tp;
+  }
   layer.inPoint = ReadFiniteNumberOr(item.find("ip"), 0.0);
   layer.outPoint = ReadFiniteNumberOr(item.find("op"), 0.0);
   layer.startTime = ReadFiniteNumberOr(item.find("st"), 0.0);
@@ -631,12 +1043,24 @@ std::optional<LottieError> ParseSingleLayer(const JsonValue& item, Layer& layer,
   if (auto err = ParseTransform(item.find("ks"), layer.transform, ctx)) {
     return err;
   }
+  if (auto err = ParseMasks(item.find("masksProperties"), layer.masks, ctx)) {
+    return err;
+  }
   if (layer.type == LayerType::Solid) {
     layer.solidWidth =
         std::clamp(ReadFiniteNumberOr(item.find("sw"), 0.0), 0.0, ctx.limits.maxDimension);
     layer.solidHeight =
         std::clamp(ReadFiniteNumberOr(item.find("sh"), 0.0), 0.0, ctx.limits.maxDimension);
     layer.solidColor = ParseHexColor(ReadStringOr(item.find("sc"))).value_or(Color4d{});
+  } else if (layer.type == LayerType::Precomp) {
+    layer.precompWidth =
+        std::clamp(ReadFiniteNumberOr(item.find("w"), 0.0), 0.0, ctx.limits.maxDimension);
+    layer.precompHeight =
+        std::clamp(ReadFiniteNumberOr(item.find("h"), 0.0), 0.0, ctx.limits.maxDimension);
+    if (const JsonValue* tm = item.find("tm")) {
+      layer.hasTimeRemap = true;
+      return ParseProperty(tm, layer.timeRemap, 0.0, ctx, DecodeScalar);
+    }
   } else if (layer.type == LayerType::Shape) {
     std::size_t layerShapeCount = 0;
     return ParseShapeItems(item.find("shapes"), layer.shapes, 0u, layerShapeCount, ctx);
@@ -721,7 +1145,98 @@ std::optional<LottieError> ParseLayers(const JsonValue* layersJson, std::vector<
   return std::nullopt;
 }
 
+bool ReserveImageBytes(std::uint32_t width, std::uint32_t height, ParseContext& ctx,
+                       std::size_t& outBytes) {
+  if (width == 0 || height == 0) {
+    return false;
+  }
+  if (width == 0 || height == 0 || width > static_cast<std::uint32_t>(svg::kMaxImageDimension) ||
+      height > static_cast<std::uint32_t>(svg::kMaxImageDimension)) {
+    return false;
+  }
+  const std::uint64_t pixels =
+      static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height);
+  if (pixels > ctx.limits.maxImagePixels || pixels > ctx.limits.maxTotalImageBytes / 4u) {
+    return false;
+  }
+  const std::size_t bytes = static_cast<std::size_t>(pixels * 4u);
+  if (bytes > ctx.limits.maxTotalImageBytes - ctx.totalImageBytes) {
+    return false;
+  }
+  ctx.totalImageBytes += bytes;
+  ctx.addBytes(bytes);
+  outBytes = bytes;
+  return true;
+}
+
+std::optional<svg::ImageResource> TryDecodePng(std::span<const std::uint8_t> bytes,
+                                               ParseContext& ctx) {
+  const auto sizeResult = PngDecoder::ReadSize(bytes);
+  const auto* size = std::get_if<PngDecoder::Size>(&sizeResult);
+  std::size_t outBytes = 0;
+  if (size == nullptr || !ReserveImageBytes(size->width, size->height, ctx, outBytes)) {
+    return std::nullopt;
+  }
+  svg::ImageResource image;
+  image.width = static_cast<int>(size->width);
+  image.height = static_cast<int>(size->height);
+  image.data.resize(outBytes);
+  if (PngDecoder::Decode(bytes, image.data).has_value()) {
+    ctx.totalImageBytes -= outBytes;
+    ctx.retainedBytes = ctx.retainedBytes >= outBytes ? ctx.retainedBytes - outBytes : 0u;
+    return std::nullopt;
+  }
+  return image;
+}
+
+std::optional<svg::ImageResource> TryDecodeJpeg(std::span<const std::uint8_t> bytes,
+                                                ParseContext& ctx) {
+  const auto headerResult = JpegDecoder::ReadHeader(bytes);
+  const auto* header = std::get_if<JpegDecoder::Header>(&headerResult);
+  std::size_t outBytes = 0;
+  if (header == nullptr || header->workingBytes > ctx.limits.maxTotalImageBytes ||
+      !ReserveImageBytes(header->width, header->height, ctx, outBytes)) {
+    return std::nullopt;
+  }
+  svg::ImageResource image;
+  image.width = static_cast<int>(header->width);
+  image.height = static_cast<int>(header->height);
+  image.data.resize(outBytes);
+  if (JpegDecoder::Decode(bytes, image.data, ctx.limits.maxTotalImageBytes).has_value()) {
+    ctx.totalImageBytes -= outBytes;
+    ctx.retainedBytes = ctx.retainedBytes >= outBytes ? ctx.retainedBytes - outBytes : 0u;
+    return std::nullopt;
+  }
+  return image;
+}
+
+std::optional<svg::ImageResource> TryDecodeEmbeddedImage(const JsonValue& item, ParseContext& ctx) {
+  if (ReadCheckedIntOr(item.find("e"), 0) != 1) {
+    return std::nullopt;
+  }
+  const std::string p = ReadStringOr(item.find("p"));
+  constexpr std::string_view kPngPrefix = "data:image/png;base64,";
+  constexpr std::string_view kJpegPrefix = "data:image/jpeg;base64,";
+  bool isPng = false;
+  std::string_view b64;
+  if (p.starts_with(kPngPrefix)) {
+    isPng = true;
+    b64 = std::string_view(p).substr(kPngPrefix.size());
+  } else if (p.starts_with(kJpegPrefix)) {
+    b64 = std::string_view(p).substr(kJpegPrefix.size());
+  } else {
+    return std::nullopt;
+  }
+  auto decoded = DecodeBase64Data(b64);
+  if (decoded.hasError()) {
+    return std::nullopt;
+  }
+  const std::span<const std::uint8_t> raw(decoded.result());
+  return isPng ? TryDecodePng(raw, ctx) : TryDecodeJpeg(raw, ctx);
+}
+
 std::optional<LottieError> ParseAssets(const JsonValue* assetsJson, std::vector<Asset>& outAssets,
+                                       std::unordered_map<std::string, std::size_t>& assetIdToSlot,
                                        ParseContext& ctx) {
   if (assetsJson == nullptr) {
     return std::nullopt;
@@ -745,9 +1260,14 @@ std::optional<LottieError> ParseAssets(const JsonValue* assetsJson, std::vector<
         std::clamp(ReadFiniteNumberOr(item.find("h"), 0.0), 0.0, ctx.limits.maxDimension);
     if (const JsonValue* layers = item.find("layers")) {
       asset.isPrecomp = true;
-      if (auto err = ParseLayers(layers, asset.layers, nullptr, ctx)) {
+      if (auto err = ParseLayers(layers, asset.layers, &asset.layerIndexToSlot, ctx)) {
         return err;
       }
+    } else {
+      asset.image = TryDecodeEmbeddedImage(item, ctx);
+    }
+    if (!asset.id.empty()) {
+      assetIdToSlot.try_emplace(asset.id, outAssets.size());
     }
     ctx.addBytes(sizeof(Asset) + asset.id.size());
     outAssets.push_back(std::move(asset));
@@ -851,9 +1371,12 @@ std::variant<AnimationData, LottieError> ParseLottieJson(std::span<const std::ui
   data.name = RcString(ReadStringOr(root.find("nm")));
   data.maxVerticesPerShape = limits.maxVerticesPerShape;
   data.maxDrawCallsPerFrame = limits.maxDrawCallsPerFrame;
+  data.maxPrecompDepth = limits.maxPrecompDepth;
+  data.maxRepeaterCopies = limits.maxRepeaterCopies;
+  data.maxGradientStops = limits.maxGradientStops;
   ParseContext ctx{.limits = limits};
   ctx.addBytes(sizeof(AnimationData) + data.version.size() + data.name.size());
-  if (auto err = ParseAssets(root.find("assets"), data.assets, ctx)) {
+  if (auto err = ParseAssets(root.find("assets"), data.assets, data.assetIdToSlot, ctx)) {
     return *err;
   }
   if (auto err = ParseLayers(root.find("layers"), data.layers, &data.layerIndexToSlot, ctx)) {

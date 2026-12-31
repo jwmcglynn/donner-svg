@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <filter id="f"><feImage href="#r"/></filter>
+  <rect id="r" width="50" height="50" fill="url(data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3ClinearGradient%20id=%22a%22%3E%3Cstop%20stop-color=%22red%22/%3E%3Cstop%20offset=%221%22%20stop-color=%22blue%22/%3E%3C/linearGradient%3E%3CradialGradient%20id=%22b%22%20href=%22%23a%22/%3E%3C/svg%3E#a) lime"/>
+  <text y="80" fill="url(data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3ClinearGradient%20id=%22a%22%3E%3Cstop%20stop-color=%22red%22/%3E%3Cstop%20offset=%221%22%20stop-color=%22blue%22/%3E%3C/linearGradient%3E%3CradialGradient%20id=%22b%22%20href=%22%23a%22/%3E%3C/svg%3E#b)">Text</text>
+  <circle cx="75" cy="25" r="20" filter="url(#f)" stroke="url(data:image/svg+xml;base64,!!!!#c) blue"/>
+</svg>

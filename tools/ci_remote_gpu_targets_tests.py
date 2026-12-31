@@ -41,7 +41,7 @@ class CiRemoteGpuTargetsTest(unittest.TestCase):
         self.assertEqual(linux_native_patterns(affected, hardware_gpu=True),
                          ["//pkg:ci_linux_gpu_device", "//pkg:device", "//pkg:ordinary"])
 
-    def test_threading_disabled_variants_omitted_on_incremental_prs_only(self):
+    def test_full_run_only_variants_omitted_on_incremental_prs_only(self):
         def rule(label, *tags):
             return json.dumps({"rule": {"name": label, "attribute": [
                 {"name": "tags", "stringListValue": tags}]}})
@@ -49,34 +49,37 @@ class CiRemoteGpuTargetsTest(unittest.TestCase):
         no_threads = rule("//pkg:ci_no_threads_worker_tests", "threading_disabled")
         no_threads_gpu = rule("//pkg:ci_no_threads_gpu_tests", "threading_disabled",
                               "local-gpu-isolated")
+        asan = rule("//pkg:ci_asan_worker_tests", "sanitizer_asan", "ci-linux-only")
+        # TSan variants stay on pull requests.
+        tsan = rule("//pkg:ci_tsan_worker_tests", "sanitizer_tsan", "ci-linux-only")
         ordinary = rule("//pkg:worker_tests")
-        rules = [no_threads, no_threads_gpu, ordinary]
+        rules = [no_threads, no_threads_gpu, asan, tsan, ordinary]
+        full = ["//pkg:ci_asan_worker_tests", "//pkg:ci_linux_build_ci_no_threads_gpu_tests",
+                "//pkg:ci_no_threads_worker_tests", "//pkg:ci_tsan_worker_tests",
+                "//pkg:worker_tests"]
+        incremental = ["//pkg:ci_tsan_worker_tests", "//pkg:worker_tests"]
         self.assertEqual(
             linux_native_patterns(rules),
-            ["//pkg:ci_linux_build_ci_no_threads_gpu_tests",
-             "//pkg:ci_no_threads_worker_tests", "//pkg:worker_tests"],
+            full,
         )
         self.assertEqual(
-            linux_native_patterns(rules, include_threading_disabled=False),
-            ["//pkg:worker_tests"],
+            linux_native_patterns(rules, full_run=False),
+            incremental,
         )
         # A test that skips macOS on such a pull request must still run here.
         self.assertEqual(
             linux_native_patterns([rule("//pkg:check", "ci-darwin-full-run-only")],
-                                  include_threading_disabled=False),
+                                  full_run=False),
             ["//pkg:check"],
         )
 
         resolver = runfiles.Create()
         payload = "\n".join(rules) + "\n"
         for event, fallback, affected, expected in (
-            ("pull_request", "false", "//pkg:worker_tests", "//pkg:worker_tests\n"),
-            ("pull_request", "true", "",
-             "//pkg:ci_linux_build_ci_no_threads_gpu_tests\n//pkg:ci_no_threads_worker_tests\n//pkg:worker_tests\n"),
-            ("pull_request", "false", "//...",
-             "//pkg:ci_linux_build_ci_no_threads_gpu_tests\n//pkg:ci_no_threads_worker_tests\n//pkg:worker_tests\n"),
-            ("push", "false", "//pkg:worker_tests",
-             "//pkg:ci_linux_build_ci_no_threads_gpu_tests\n//pkg:ci_no_threads_worker_tests\n//pkg:worker_tests\n"),
+            ("pull_request", "false", "//pkg:worker_tests", incremental),
+            ("pull_request", "true", "", full),
+            ("pull_request", "false", "//...", full),
+            ("push", "false", "//pkg:worker_tests", full),
         ):
             with self.subTest(event=event, fallback=fallback, affected=affected):
                 result = subprocess.run(
@@ -93,7 +96,7 @@ class CiRemoteGpuTargetsTest(unittest.TestCase):
                     timeout=test_timing.STALL_GUARD_SECONDS,
                 )
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(expected, result.stdout)
+                self.assertEqual(expected, result.stdout.splitlines())
 
     def test_mapping_is_limited_to_measured_sharded_suites(self):
         self.assertEqual(

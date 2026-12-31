@@ -57,9 +57,22 @@ TEST(BcrConsumer, RendersOpaqueSwatchPixels) {
                                                donner::editor::tests::PixelmatchIdentityParams());
 }
 
-TEST(BcrConsumer, EmbedsDefaultNotice) {
+TEST(BcrConsumer, EmbedsNotice) {
   const std::span<const unsigned char> notice = donner::embedded::kDonnerNotice;
   const std::string_view text(reinterpret_cast<const char*>(notice.data()), notice.size());
-  ASSERT_FALSE(text.empty());
-  EXPECT_NE(text.find("tiny-skia-cpp"), std::string_view::npos) << text;
+  const auto lists = [&text](std::string_view name) {
+    return text.find(name) != std::string_view::npos;
+  };
+  EXPECT_TRUE(lists("EnTT")) << text;
+  // INVARIANT: the notice lists a library exactly if the selected features link it.
+  EXPECT_EQ(lists("tiny-skia-cpp"), CONSUMER_DRAWS_ON_CPU != 0);
+#ifdef __APPLE__
+  EXPECT_EQ(lists("metal-cpp"), CONSUMER_DRAWS_ON_CPU == 0);
+#else
+  EXPECT_EQ(lists("Vulkan-Headers"), CONSUMER_DRAWS_ON_CPU == 0);
+#endif
+  for (const std::string_view name : {"woff2", "FreeType"}) {
+    EXPECT_EQ(lists(name), CONSUMER_HAS_FULL_TEXT != 0) << name;
+  }
+  EXPECT_EQ(lists("QuickJS-NG"), CONSUMER_HAS_SCRIPTS != 0);
 }

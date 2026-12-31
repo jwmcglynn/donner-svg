@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -12,6 +13,7 @@
 namespace donner::xml {
 
 using testing::ElementsAre;
+using testing::ElementsAreArray;
 using testing::IsEmpty;
 
 // Helper to collect all tokens from a source string.
@@ -52,6 +54,29 @@ MATCHER_P2(Tok, type, text, "") {
 }
 
 using T = XMLTokenType;
+
+/// Matches a source text whose tokens start at its first byte, end at its last byte, and each start
+/// where the previous one ends.
+MATCHER(IsCoveredByTokens, "is covered by its tokens without gaps or overlaps") {
+  const std::string_view source = arg;
+  std::optional<std::size_t> end = 0;
+  bool contiguous = true;
+  Tokenize(source, [&](XMLToken token) {
+    const std::optional<std::size_t> tokenStart = token.range.start.offset;
+    const std::optional<std::size_t> tokenEnd = token.range.end.offset;
+    if (contiguous && (!tokenStart || !tokenEnd || tokenStart != end || *tokenEnd < *tokenStart)) {
+      *result_listener << token.type << " has the range [" << testing::PrintToString(tokenStart)
+                       << ", " << testing::PrintToString(tokenEnd) << "), but must start at offset "
+                       << testing::PrintToString(end);
+      contiguous = false;
+    }
+    end = tokenEnd;
+  });
+  if (end != source.size()) {
+    *result_listener << " the tokens end at offset " << testing::PrintToString(end);
+  }
+  return contiguous && end == source.size();
+}
 
 struct NoTokenSink {
   void operator()(XMLToken) const noexcept {}
@@ -246,7 +271,7 @@ TEST(XMLTokenizer, DoctypeWithAWrongIdentifierEndsAtItsBracket) {
     for (const std::string_view text : {"text", "it\"s text"}) {
       SCOPED_TRACE(std::string(doctype) + std::string(text));
       EXPECT_THAT(TokenizeWithText(std::string(doctype) + std::string(text)),
-                  ElementsAre(Tok(T::Doctype, doctype), Tok(T::TextContent, text)));
+                  ElementsAre(Tok(T::ErrorRecovery, doctype), Tok(T::TextContent, text)));
     }
   }
 }
@@ -259,10 +284,10 @@ TEST(XMLTokenizer, DoctypeWithTooManyClosingBrackets) {
 }
 
 // While the user types the value of an entity, the markup behind the declaration keeps its tokens.
-TEST(XMLTokenizer, DoctypeWithUnterminatedEntityValueEndsAtItsBracket) {
-  constexpr std::string_view kDoctype = "<!DOCTYPE svg [<!ENTITY a \"b>]>";
-  EXPECT_THAT(TokenizeWithText(std::string(kDoctype) + "<svg/>"),
-              ElementsAre(Tok(T::Doctype, kDoctype), Tok(T::TagOpen, "<"), Tok(T::TagName, "svg"),
+TEST(XMLTokenizer, DoctypeWithUnterminatedEntityValueEndsAtThatDeclaration) {
+  EXPECT_THAT(TokenizeWithText("<!DOCTYPE svg [<!ENTITY a \"b>]><svg/>"),
+              ElementsAre(Tok(T::ErrorRecovery, "<!DOCTYPE svg [<!ENTITY a \"b>"),
+                          Tok(T::TextContent, "]>"), Tok(T::TagOpen, "<"), Tok(T::TagName, "svg"),
                           Tok(T::TagSelfClose, "/>")));
 }
 
@@ -281,6 +306,126 @@ TEST(XMLTokenizer, ProcessingInstruction) {
               ElementsAre(Tok(T::ProcessingInstruction, R"(<?xml-stylesheet href="style.css"?>)")));
   EXPECT_THAT(TokenizeWithText("<?xmlfoo bar?>"),
               ElementsAre(Tok(T::ProcessingInstruction, "<?xmlfoo bar?>")));
+}
+
+/// @test Brackets, quotes and '>' in quoted text, comments and processing instructions do not end a
+/// DOCTYPE.
+TEST(XMLTokenizer, DoctypeSkipsText) {
+  for (const std::string_view doctype : {
+           R"(<!DOCTYPE svg SYSTEM "a>b[c">)",
+           R"(<!DOCTYPE svg PUBLIC 'a>"' "b'>">)",
+           R"(<!DOCTYPE svg [<!-- ] --><!ENTITY a 'b'>]>)",
+           R"(<!DOCTYPE svg [<!-- [ don't -->]>)",
+           R"(<!DOCTYPE svg [<?note ]> ?>]>)",
+           R"(<!DOCTYPE svg [<!ENTITY a "]>[">%b;] >)",
+       }) {
+    EXPECT_THAT(TokenizeWithText(std::string(doctype) + "<svg/>"),
+                ElementsAre(Tok(T::Doctype, doctype), Tok(T::TagOpen, "<"), Tok(T::TagName, "svg"),
+                            Tok(T::TagSelfClose, "/>")));
+  }
+}
+
+/// Expect an \ref XMLTokenType::ErrorRecovery token for \p doctype, a text token if \p text is not
+/// empty, and all tokens of the root element after it.
+void ExpectDoctypeRecovery(std::string_view doctype, std::string_view text = "") {
+  SCOPED_TRACE(testing::Message() << "DOCTYPE: " << doctype << " text: " << text);
+  std::vector<TokenWithText> expected = {{T::ErrorRecovery, std::string(doctype)}};
+  if (!text.empty()) {
+    expected.push_back({T::TextContent, std::string(text)});
+  }
+  const std::string root = "<svg>don't</svg>";
+  const std::vector<TokenWithText> rootTokens = TokenizeWithText(root);
+  expected.insert(expected.end(), rootTokens.begin(), rootTokens.end());
+  EXPECT_THAT(TokenizeWithText(std::string(doctype) + std::string(text) + root),
+              ElementsAreArray(expected));
+}
+
+/// @test If a quote in a DOCTYPE is not closed, the root element keeps its tokens, also if an
+/// apostrophe in it closes the quote.
+TEST(XMLTokenizer, DoctypeWithUnclosedQuoteKeepsRoot) {
+  ExpectDoctypeRecovery("<!DOCTYPE svg SYSTEM \"a>");
+  ExpectDoctypeRecovery("<!DOCTYPE svg SYSTEM 'a>");
+  ExpectDoctypeRecovery("<!DOCTYPE svg [<!ENTITY a \"b>", "]>");
+  ExpectDoctypeRecovery("<!DOCTYPE svg [<!ENTITY a 'b>", "]>");
+  ExpectDoctypeRecovery("<!DOCTYPE svg PUBLIC \"a\" \"b\" junk>");
+}
+
+/// @test If neither the quote nor the '>' of a DOCTYPE is there yet, the root element keeps its
+/// tokens, also if a quote in its start tag closes the open one.
+TEST(XMLTokenizer, DoctypeWithUnclosedQuoteAndNoEndKeepsRoot) {
+  for (const std::string_view doctype : {
+           "<!DOCTYPE svg SYSTEM \"a\n",
+           "<!DOCTYPE svg PUBLIC \"-//W3C\n",
+           "<!DOCTYPE svg PUBLIC \"a\" \"b\n",
+           "<!DOCTYPE svg [<!ENTITY a \"b\n",
+           "<!DOCTYPE svg [<!ATTLIST g a CDATA \"b\" c CDATA \"d\n",
+       }) {
+    for (const std::string_view root : {
+             "<svg>text</svg>",
+             "<svg xmlns=\"http://www.w3.org/2000/svg\">text</svg>",
+             "<svg id=\"\"/>",
+             "<svg id=\"\" class=\"a\"><g id=\"b\"/></svg>",
+         }) {
+      SCOPED_TRACE(testing::Message() << "DOCTYPE: " << doctype << " root: " << root);
+      std::vector<TokenWithText> expected = TokenizeWithText(root);
+      expected.insert(expected.begin(), {T::ErrorRecovery, std::string(doctype)});
+      EXPECT_THAT(TokenizeWithText(std::string(doctype) + std::string(root)),
+                  ElementsAreArray(expected));
+    }
+  }
+}
+
+/// @test If the '>' or the "]>" of a DOCTYPE is missing, the root element keeps its tokens.
+TEST(XMLTokenizer, DoctypeWithoutEndKeepsRoot) {
+  ExpectDoctypeRecovery("<!DOCTYPE svg\n");
+  ExpectDoctypeRecovery("<!DOCTYPE svg SYSTEM \"a\"\n");
+  ExpectDoctypeRecovery("<!DOCTYPE svg [\n");
+  ExpectDoctypeRecovery("<!DOCTYPE svg []");
+  ExpectDoctypeRecovery("<!DOCTYPE svg [<!-- > --><!ENTITY a \"b\">\n");
+  ExpectDoctypeRecovery("<!DOCTYPE svg [<!ENTITY a \"b\"");
+}
+
+/// @test "<!" that starts no declaration ends the DOCTYPE, and the root element keeps its tokens.
+TEST(XMLTokenizer, DoctypeWithUnknownMarkupKeepsRoot) {
+  EXPECT_THAT(TokenizeWithText("<!DOCTYPE svg [<!-]><svg/>"),
+              ElementsAre(Tok(T::ErrorRecovery, "<!DOCTYPE svg ["), Tok(T::TagOpen, "<"),
+                          Tok(T::ErrorRecovery, "!-]>"), Tok(T::TagOpen, "<"),
+                          Tok(T::TagName, "svg"), Tok(T::TagSelfClose, "/>")));
+}
+
+/// @test A comment, a processing instruction or a DOCTYPE without an end takes the rest of the
+/// text.
+TEST(XMLTokenizer, UnterminatedDoctypeTakesRest) {
+  for (const std::string_view source : {
+           "<!DOCTYPE svg [<!-- a ]><svg/>",
+           "<!DOCTYPE svg [<?a ]><svg/>",
+           "<!DOCTYPE svg",
+           "<!DOCTYPE svg [<!ENTITY a \"b\"",
+           "<!DOCTYPE svg SYSTEM \"a",
+       }) {
+    EXPECT_THAT(TokenizeWithText(source), ElementsAre(Tok(T::ErrorRecovery, source)));
+  }
+}
+
+/// @test The tokens cover the whole text, without gaps or overlaps, for each prefix of a valid
+/// document and for the document with any one character removed. This is the text while a user
+/// types.
+TEST(XMLTokenizer, TokensCoverIncompleteDocuments) {
+  for (
+      const std::string_view document : {
+          R"(<!DOCTYPE svg SYSTEM "a>b[c"><svg a="b">don't</svg>)",
+          R"(<!DOCTYPE svg PUBLIC '-//a>"' "b'>" [<!ENTITY a "]>">]><svg>&a;</svg>)",
+          R"(<!DOCTYPE svg [<!-- ]> don't --><?note ]> " ?><!ATTLIST g a CDATA ']>'>%b; ] ><svg/>)",
+          R"(<?xml version="1.0"?><!-- a --><!DOCTYPE svg><svg><![CDATA[ ]> ]]><?b c?><g a='>'/></svg>)",
+      }) {
+    for (std::size_t i = 0; i <= document.size(); ++i) {
+      EXPECT_THAT(document.substr(0, i), IsCoveredByTokens());
+      if (i < document.size()) {
+        EXPECT_THAT(std::string(document.substr(0, i)) + std::string(document.substr(i + 1)),
+                    IsCoveredByTokens());
+      }
+    }
+  }
 }
 
 TEST(XMLTokenizer, UnterminatedSpecialMarkupUsesErrorRecovery) {

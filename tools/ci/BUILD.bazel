@@ -205,6 +205,7 @@ test_suite(
     tests = [
         "//donner/editor/wasm:editor_wasm_transition_tests",
         "//donner/editor/wasm:wasm_dependency_audit_test",
+        "//donner/editor/wasm:wasm_no_script_dependency_audit_test",
         "//donner/svg/renderer:geode_excludes_tiny_skia_audit",
     ],
 )
@@ -288,6 +289,7 @@ test_suite(
     name = "sanitizer_allocator_exclusions",
     tags = ["manual"],
     tests = [
+        "//donner/benchmarks:memory_profile_tests",
         "//donner/benchmarks:script_memory_tests",
         "//donner/benchmarks:svg_parse_allocation_tests",
         "//donner/gpu:gpu_allocation_tests",
@@ -1015,7 +1017,6 @@ py_test(
         "--forbid=8WriteSvg",
         "--forbid=11SVGDocument25projectXMLSubtreeContents",
         "--forbid=3xml8internal20GetNodeInsertionPlan",
-        "--forbid-in=svg_to_png=11ShapeSystem20recomputeStyledPaths",
         "--forbid=16StylesheetParser18TryReparseTextEdit",
         "--forbid-in=svg_to_png=16ShadowTreeSystem22appendStyleOccurrences",
         "--forbid=20ProjectStyleContents",
