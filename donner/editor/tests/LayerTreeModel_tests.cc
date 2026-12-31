@@ -99,10 +99,9 @@ constexpr std::string_view kAncestorEyeStateSvg =
 </svg>)";
 
 // Eye-state contract coverage. Each row pairs a `display` source (local
-// attribute, stylesheet rule, or neither) with a `visibility` source, so the
-// two axes can be asserted independently. The uppercase and padded rows pin
-// that the local attribute is resolved the way the style system resolves it
-// rather than compared against the literal "none".
+// attribute, `style`, stylesheet rule, or none of them) with a `visibility`
+// source, so the two axes can be asserted independently. `contents` hides a
+// shape, but not a group.
 constexpr std::string_view kEyeStateSvg =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
   <style>
@@ -124,6 +123,12 @@ constexpr std::string_view kEyeStateSvg =
         x="100" y="0" width="10" height="10"/>
   <rect id="cssDisplayInlineLocalNone" class="cssDisplayInline" display="none"
         x="120" y="0" width="10" height="10"/>
+  <rect id="styleNoneLocalInline" style="display: none" display="inline"
+        x="200" y="0" width="10" height="10"/>
+  <rect id="styleInlineLocalNone" style="display: inline" display="none"
+        x="220" y="0" width="10" height="10"/>
+  <rect id="attrContentsShape" display="contents" x="240" y="0" width="10" height="10"/>
+  <g id="attrContentsGroup" display="contents"/>
   <rect id="plain" x="140" y="0" width="10" height="10"/>
 </svg>)";
 
@@ -446,16 +451,9 @@ TEST(LayerTreeModelTest, VisibilityFlagsReflectDisplayAndVisibilityProperties) {
   EXPECT_TRUE(visible->isVisible);
 }
 
-// The Layers panel eye toggle (`EditorApp::setElementVisible`) reads and
-// writes the `display` presentation attribute directly, not the cascaded
-// computed style. This covers both ends of that pairing:
-//  - An element hidden purely via a stylesheet rule (no local `display`
-//    attribute at all) still shows a closed eye through the computed-style
-//    fallback.
-//  - After the eye toggles Show (writing a local `display="inline"`
-//    override), the eye reflects that local override rather than lagging
-//    behind whatever the stylesheet rule would otherwise compute.
-TEST(LayerTreeModelTest, EyeStateMatchesToggleForCssHiddenElement) {
+// Show writes the `display` attribute, which cannot win over a stylesheet rule. The eye must say
+// that the element is still not drawn.
+TEST(LayerTreeModelTest, EyeStaysClosedWhileAStylesheetHidesTheElement) {
   constexpr std::string_view kCssHiddenSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
   <style>.cssHidden { display: none; }</style>
@@ -481,17 +479,12 @@ TEST(LayerTreeModelTest, EyeStateMatchesToggleForCssHiddenElement) {
   model.refresh(app);
   target = FindRow(model, "target");
   ASSERT_NE(target, nullptr);
-  EXPECT_TRUE(target->isVisible)
-      << "eye state must match what the toggle just wrote (a local display override), not "
-         "whatever the stylesheet rule would otherwise compute";
+  EXPECT_FALSE(target->isVisible) << "the stylesheet rule still hides the element";
 }
 
-// The eye combines two axes. The `display` axis reads the element's own
-// `display` attribute when it has one (that is what the eye toggle writes) and
-// the cascaded computed `display` otherwise; the `visibility` axis always reads
-// computed style, since the toggle never writes `visibility`. Hidden on either
-// axis closes the eye.
-TEST(LayerTreeModelTest, EyeStateCombinesLocalDisplayWithComputedVisibility) {
+// The eye combines two axes, and both read the computed style of the element itself. Hidden on
+// either axis closes the eye.
+TEST(LayerTreeModelTest, EyeStateCombinesComputedDisplayAndVisibility) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kEyeStateSvg));
 
@@ -503,8 +496,10 @@ TEST(LayerTreeModelTest, EyeStateCombinesLocalDisplayWithComputedVisibility) {
       testing::ElementsAre("attrVisibilityHidden: hidden", "cssVisibilityHiddenWithDisplay: hidden",
                            "cssVisibilityHidden: hidden", "attrDisplayNone: hidden",
                            "attrDisplayNoneUppercase: hidden", "attrDisplayNonePadded: hidden",
-                           "cssDisplayNone: hidden", "cssDisplayNoneLocalInline: visible",
-                           "cssDisplayInlineLocalNone: hidden", "plain: visible"));
+                           "cssDisplayNone: hidden", "cssDisplayNoneLocalInline: hidden",
+                           "cssDisplayInlineLocalNone: visible", "styleNoneLocalInline: hidden",
+                           "styleInlineLocalNone: visible", "attrContentsShape: hidden",
+                           "attrContentsGroup: visible", "plain: visible"));
 }
 
 // The two axes are asymmetric about ancestors because CSS inheritance is.
@@ -512,8 +507,8 @@ TEST(LayerTreeModelTest, EyeStateCombinesLocalDisplayWithComputedVisibility) {
 // sets `visibility="visible"` itself. `display` does not inherit, so a row
 // inside a `display="none"` group keeps an open eye even though nothing in that
 // group is painted - the eye is element-local on that axis, which is also what
-// the toggle can act on. A local `display="inherit"` names no value of its own,
-// so it falls through to computed display and does read as hidden there.
+// the toggle can act on. With `display="inherit"`, the element itself is not
+// displayed there, so it does read as hidden.
 TEST(LayerTreeModelTest, EyeStateAncestorAsymmetryFollowsCssInheritance) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kAncestorEyeStateSvg));
@@ -590,14 +585,12 @@ TEST(LayerTreeModelTest, HideShowRoundTripLeavesVisibilityHiddenElementClosed) {
   model.refresh(app);
   EXPECT_EQ(EyeStateOf(model, "target"), "target: hidden")
       << "Show writes `display`; it cannot clear a `visibility` hide";
-  EXPECT_EQ(target->getAttribute("display"), "inline");
+  EXPECT_THAT(target->getAttribute("display"), testing::Eq(std::nullopt));
 }
 
-// When a stylesheet `display` rule outranks the local `display` attribute, the
-// eye reports the local attribute, because that is the value the toggle owns.
-// Hide and Show therefore still round trip even though the stylesheet, not the
-// eye, decides whether the element is painted.
-TEST(LayerTreeModelTest, EyeToggleRoundTripsWhenStylesheetDisplayOutranksLocalAttribute) {
+// When a stylesheet `display` rule outranks the local `display` attribute, Hide and Show still
+// change only the attribute, and the eye stays closed because the element is never drawn.
+TEST(LayerTreeModelTest, EyeStaysClosedWhenStylesheetDisplayOutranksLocalAttribute) {
   constexpr std::string_view kCssOutranksSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
   <style>.cssDisplayNone { display: none; }</style>
@@ -609,7 +602,7 @@ TEST(LayerTreeModelTest, EyeToggleRoundTripsWhenStylesheetDisplayOutranksLocalAt
 
   LayerTreeModel model;
   model.refresh(app);
-  EXPECT_EQ(EyeStateOf(model, "target"), "target: visible");
+  EXPECT_EQ(EyeStateOf(model, "target"), "target: hidden");
 
   std::optional<svg::SVGElement> target = FindElement(app, "target");
   ASSERT_TRUE(target.has_value());
@@ -623,8 +616,25 @@ TEST(LayerTreeModelTest, EyeToggleRoundTripsWhenStylesheetDisplayOutranksLocalAt
   app.setElementVisible(*target, /*visible=*/true);
   ASSERT_TRUE(app.flushFrame());
   model.refresh(app);
-  EXPECT_EQ(EyeStateOf(model, "target"), "target: visible");
+  EXPECT_EQ(EyeStateOf(model, "target"), "target: hidden");
   EXPECT_EQ(target->getAttribute("display"), "inline");
+}
+
+// A shape with `display="contents"` is not drawn, so its eye is closed and the first click shows
+// it.
+TEST(LayerTreeModelTest, ShowOpensTheEyeOfAShapeWithDisplayContents) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg">
+  <rect id="target" display="contents" width="10" height="10"/>
+</svg>)"));
+  LayerTreeModel model;
+  model.refresh(app);
+  EXPECT_EQ(EyeStateOf(model, "target"), "target: hidden");
+
+  app.setElementVisible(FindElement(app, "target").value(), /*visible=*/true);
+  ASSERT_TRUE(app.flushFrame());
+  model.refresh(app);
+  EXPECT_EQ(EyeStateOf(model, "target"), "target: visible");
 }
 
 TEST(LayerTreeModelTest, LockedRowsReflectAncestorLockState) {
