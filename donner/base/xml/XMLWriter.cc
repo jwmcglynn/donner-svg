@@ -8,6 +8,7 @@
 #include <tuple>
 #include <utility>
 
+#include "donner/base/SmallString.h"
 #include "donner/base/Utils.h"
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
@@ -406,9 +407,10 @@ bool DeclaresPrefix(const Registry& registry, Entity entity, const RcString& pre
   if (prefix.empty()) {
     return attrs->hasAttribute("xmlns");
   }
-  const std::string lexicalName = "xmlns:" + prefix.str();
+  SmallString<64> lexicalName("xmlns:");
+  lexicalName.append(prefix);
   return attrs->hasAttribute(XMLQualifiedNameRef("xmlns", prefix)) ||
-         attrs->hasAttribute(XMLQualifiedNameRef(std::string_view(lexicalName)));
+         attrs->hasAttribute(XMLQualifiedNameRef(lexicalName.view()));
 }
 
 /// Look up \p prefix from \p root upwards, then from the scope in \p options.

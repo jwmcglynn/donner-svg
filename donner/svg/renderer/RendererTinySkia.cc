@@ -714,17 +714,6 @@ void StrokeTinyTextRun(tiny_skia::MutablePixmapView& pixmap,
   }
 }
 
-/// The paint a span keeps for its own paint server reference when no gradient, staged tile or
-/// fallback color paints it: nothing for a pattern, whose tile was not staged, otherwise
-/// \p inherited, the text element's paint.
-std::optional<tiny_skia::Paint> UnstagedReferencePaint(
-    const components::PaintResolvedReference& ref, std::optional<tiny_skia::Paint> inherited) {
-  if (ref.reference.handle.all_of<components::ComputedPatternComponent>()) {
-    return std::nullopt;
-  }
-  return inherited;
-}
-
 /// \p paint, or nothing if it cannot leave a mark, see \ref CanLeaveMark. Text that is drawn with
 /// it then loses nothing.
 std::optional<tiny_skia::Paint> PaintIfVisible(std::optional<tiny_skia::Paint> paint,
@@ -4436,7 +4425,7 @@ std::optional<tiny_skia::Paint> RendererTinySkia::resolveSpanFillPaint(
     if (ref->fallback.has_value()) {
       return solidPaint(ref->fallback->resolve(currentColor, opacity));
     }
-    return UnstagedReferencePaint(*ref, textFillPaint);
+    return std::nullopt;
   }
   if (span.ownsFill()) {
     return std::nullopt;
@@ -4692,7 +4681,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
             spanStrokePaint =
                 makeSolidPaint(ref->fallback->resolve(spanCurrentColor, spanStrokeOpacity));
           } else {
-            spanStrokePaint = UnstagedReferencePaint(*ref, spanStrokePaint);
+            spanStrokePaint.reset();
           }
         } else {
           spanStrokePaint.reset();

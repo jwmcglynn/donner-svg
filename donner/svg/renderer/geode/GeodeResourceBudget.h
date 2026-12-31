@@ -115,7 +115,12 @@ private:
   bool rejected_ = false;
 };
 
-/** Live document geometry retained outside the frame-local arena. */
+/**
+ * Live document geometry retained outside the frame-local arena.
+ *
+ * All of it is charged to the document family as caches, so it never takes bytes that the content
+ * of the documents needs. The documents of a family share what the family has for caches.
+ */
 class GeodeDocumentGeometryBudget {
 public:
   /// Maximum geometry cache bytes retained by one document.
@@ -137,8 +142,7 @@ public:
 
   ~GeodeDocumentGeometryBudget() {
     if (family_) {
-      family_->release(svg::components::DocumentResourceFamilyBudget::Kind::Geometry,
-                       cacheBytes_ + residentBytes_);
+      family_->releaseCache(cacheBytes_ + residentBytes_);
     }
   }
 
@@ -275,22 +279,18 @@ public:
 private:
   /// Charge the family for \p bytes if they fit.
   ///
-  /// INVARIANT: Do not let the family remember a refusal. A draw can do without what is charged
-  /// here, but the family would then also refuse all later styles, paths and files, which it cannot
-  /// do without.
+  /// INVARIANT: Charge and release these bytes only as caches of the family. A draw can do without
+  /// them, but not without the styles, paths and files that all other kinds are for.
   [[nodiscard]] bool reserveFamily(std::uint64_t bytes) {
     if (bytes > std::numeric_limits<std::size_t>::max()) {
       return false;
     }
-    return !family_ ||
-           family_->tryReserve(svg::components::DocumentResourceFamilyBudget::Kind::Geometry,
-                               static_cast<std::size_t>(bytes));
+    return !family_ || family_->tryReserveCache(static_cast<std::size_t>(bytes));
   }
 
   void releaseFamily(std::uint64_t bytes) {
     if (family_) {
-      family_->release(svg::components::DocumentResourceFamilyBudget::Kind::Geometry,
-                       static_cast<std::size_t>(bytes));
+      family_->releaseCache(static_cast<std::size_t>(bytes));
     }
   }
 
