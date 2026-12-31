@@ -1511,5 +1511,157 @@ TEST(AiImportTest, PreservesClipAcrossEmcLayerAcrossQTextSpacesAndSkipsSMask) {
   EXPECT_THAT(smaskNoneRes->warnings, IsEmpty());
 }
 
+TEST(AiImportTest, BoundsCMapExpansionHandlesMixedWidthsBaseStateOffCalRgbImagesAndShadingArrays) {
+  // 1. ToUnicode CMap expansion is bounded before appending (Tj and TJ paths).
+  std::string longUtf16Hex;
+  for (int i = 0; i < 64; ++i) {
+    longUtf16Hex += "0041";
+  }
+  const std::string expandCmap = "/CIDInit /ProcSet findresource begin\n1 beginbfchar\n<01> <" +
+                                 longUtf16Hex + ">\nendbfchar\n";
+  const std::string expandTjPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 12 Tf 0 0 Td <0101010101010101> Tj ET\n"),
+      "<< /Type /Font /Subtype /Type0 /BaseFont /Exp /ToUnicode 6 0 R >>",
+      MakeStreamObj("", expandCmap),
+  });
+  AiImportLimits tightOut;
+  tightOut.maxSvgOutputBytes = 400u;
+  auto expandTjRes = ConvertAiToSvg(ToBytes(expandTjPdf), tightOut);
+  ASSERT_FALSE(expandTjRes.has_value());
+  EXPECT_EQ(expandTjRes.error().code, AiImportErrorCode::LimitExceeded);
+
+  const std::string expandArrayPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 12 Tf 0 0 Td [<01010101> -200 <01010101>] TJ ET\n"),
+      "<< /Type /Font /Subtype /Type0 /BaseFont /Exp /ToUnicode 6 0 R >>",
+      MakeStreamObj("", expandCmap),
+  });
+  auto expandArrayRes = ConvertAiToSvg(ToBytes(expandArrayPdf), tightOut);
+  ASSERT_FALSE(expandArrayRes.has_value());
+  EXPECT_EQ(expandArrayRes.error().code, AiImportErrorCode::LimitExceeded);
+
+  // 2. Variable-width CMap codespace ranges decode mixed 1-, 2-, and 3-byte codes.
+  const std::string mixedCmap =
+      "/CIDInit /ProcSet findresource begin\n"
+      "3 begincodespacerange\n<00> <7F>\n<8100> <9FFF>\n<E00000> <E0FFFF>\nendcodespacerange\n"
+      "3 beginbfchar\n<41> <0041>\n<8101> <0042>\n<E00102> <0043>\nendbfchar\n";
+  const std::string mixedPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 12 Tf 0 0 Td <418101E00102> Tj ET\n"),
+      "<< /Type /Font /Subtype /Type0 /BaseFont /Mixed /ToUnicode 6 0 R >>",
+      MakeStreamObj("", mixedCmap),
+  });
+  auto mixedRes = ConvertAiToSvg(ToBytes(mixedPdf));
+  ASSERT_TRUE(mixedRes.has_value()) << mixedRes.error();
+  EXPECT_THAT(mixedRes->svg, HasSubstr(">ABC</text>"));
+
+  const std::string noRangeMixedCmap =
+      "/CIDInit /ProcSet findresource begin\n"
+      "2 beginbfchar\n<41> <0041>\n<8101> <0042>\nendbfchar\n";
+  const std::string noRangeMixedPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 12 Tf 0 0 Td <418101> Tj ET\n"),
+      "<< /Type /Font /Subtype /Type0 /BaseFont /MixedNoCs /ToUnicode 6 0 R >>",
+      MakeStreamObj("", noRangeMixedCmap),
+  });
+  auto noRangeMixedRes = ConvertAiToSvg(ToBytes(noRangeMixedPdf));
+  ASSERT_TRUE(noRangeMixedRes.has_value()) << noRangeMixedRes.error();
+  EXPECT_THAT(noRangeMixedRes->svg, HasSubstr(">AB</text>"));
+
+  // 3. Optional-content /BaseState /OFF hides unlisted layers while /ON re-enables overrides.
+  const std::string baseOffPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R /OCProperties << /D << /BaseState /OFF /ON [6 0 R] >> >> >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Properties << /Hidden 5 0 R /Shown 6 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "/OC /Hidden BDC 0 0 10 10 re f EMC /OC /Shown BDC 20 0 10 10 re f EMC\n"),
+      "<< /Type /OCG /Name (Hidden) >>",
+      "<< /Type /OCG /Name (Shown) >>",
+  });
+  auto baseOffRes = ConvertAiToSvg(ToBytes(baseOffPdf));
+  ASSERT_TRUE(baseOffRes.has_value()) << baseOffRes.error();
+  EXPECT_THAT(baseOffRes->svg, HasSubstr("<g display=\"none\" id=\"Hidden\">"));
+  EXPECT_THAT(baseOffRes->svg, HasSubstr("<g id=\"Shown\">"));
+  EXPECT_THAT(baseOffRes->svg, Not(HasSubstr("<g display=\"none\" id=\"Shown\">")));
+
+  // 4. CalRGB raster images convert through EvaluateColor instead of copying raw RGB bytes.
+  const std::string redPixel("\xFF\x00\x00", 3u);
+  const std::string greenPixel("\x00\xFF\x00", 3u);
+  const std::string calRgbImgPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /ColorSpace << /CS1 [/CalRGB << /WhitePoint [0.95047 1.0 1.08883] "
+      "/Gamma [2.2 2.2 2.2] "
+      "/Matrix [0.35758 0.71516 0.11919 0.41246 0.21267 0.01933 0.18048 0.07217 0.95030] >>] >> "
+      "/XObject << /Im 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "q 10 0 0 10 0 0 cm /Im Do Q\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+                    "/ColorSpace /CS1",
+                    redPixel),
+  });
+  const std::string refGreenImgPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "q 10 0 0 10 0 0 cm /Im Do Q\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+                    "/ColorSpace /DeviceRGB",
+                    greenPixel),
+  });
+  auto calRgbImgRes = ConvertAiToSvg(ToBytes(calRgbImgPdf));
+  auto refGreenImgRes = ConvertAiToSvg(ToBytes(refGreenImgPdf));
+  ASSERT_TRUE(calRgbImgRes.has_value()) << calRgbImgRes.error();
+  ASSERT_TRUE(refGreenImgRes.has_value()) << refGreenImgRes.error();
+  const auto extractHref = [](std::string_view svg) {
+    const std::size_t start = svg.find("data:image/png;base64,");
+    if (start == std::string_view::npos) {
+      return std::string();
+    }
+    const std::size_t end = svg.find('"', start);
+    return std::string(svg.substr(start, end - start));
+  };
+  EXPECT_EQ(extractHref(calRgbImgRes->svg), extractHref(refGreenImgRes->svg));
+
+  // 5. Shading /Function array of scalar functions evaluates each color component.
+  const std::string fnArrShadingPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Shading << /S1 5 0 R /SBad 6 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "/S1 sh /SBad sh\n"),
+      "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true] "
+      "/Function ["
+      "<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >> "
+      "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [0] /N 1 >> "
+      "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>"
+      "] >>",
+      "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true] "
+      "/Function [<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>] >>",
+  });
+  auto fnArrRes = ConvertAiToSvg(ToBytes(fnArrShadingPdf));
+  ASSERT_TRUE(fnArrRes.has_value()) << fnArrRes.error();
+  EXPECT_THAT(fnArrRes->svg, HasSubstr("<linearGradient"));
+  EXPECT_THAT(fnArrRes->svg, HasSubstr("stop-color=\"#ff0000\""));
+  EXPECT_THAT(fnArrRes->svg, HasSubstr("stop-color=\"#0000ff\""));
+  EXPECT_THAT(fnArrRes->warnings, Not(IsEmpty()));
+  auto fnArrParsed = xml::XMLParser::Parse(fnArrRes->svg);
+  ASSERT_FALSE(fnArrParsed.hasError()) << fnArrParsed.error().reason;
+}
+
 }  // namespace
 }  // namespace donner::editor::ai_import

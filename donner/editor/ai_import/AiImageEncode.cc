@@ -308,6 +308,44 @@ std::size_t ImageChannelCount(AiColorSpaceKind kind) {
   return kind == AiColorSpaceKind::DeviceCMYK ? 4u : 0u;
 }
 
+std::optional<std::vector<uint8_t>> ConvertCalibratedToRgbPixels(const AiColorSpace& cs,
+                                                                 std::span<const uint8_t> raw,
+                                                                 std::size_t pixels,
+                                                                 std::size_t channels,
+                                                                 const AiImportLimits& limits) {
+  if (pixels > raw.size() / channels || pixels > std::numeric_limits<std::size_t>::max() / 3u) {
+    return std::nullopt;
+  }
+  std::vector<uint8_t> rgb;
+  rgb.reserve(pixels * 3u);
+  std::array<double, 3> comps{};
+  for (std::size_t i = 0u; i < pixels; ++i) {
+    const std::size_t o = i * channels;
+    for (std::size_t c = 0u; c < channels; ++c) {
+      comps[c] = raw[o + c] / 255.0;
+    }
+    const RgbColor color =
+        EvaluateColor(cs, std::span<const double>(comps.data(), channels), limits);
+    rgb.push_back(static_cast<uint8_t>(color.r * 255.0 + 0.5));
+    rgb.push_back(static_cast<uint8_t>(color.g * 255.0 + 0.5));
+    rgb.push_back(static_cast<uint8_t>(color.b * 255.0 + 0.5));
+  }
+  return rgb;
+}
+
+std::optional<std::vector<uint8_t>> ConvertRasterToRgbPixels(const AiColorSpace& cs,
+                                                             std::span<const uint8_t> effective,
+                                                             std::size_t pixels,
+                                                             const AiImportLimits& limits) {
+  if (cs.kind == AiColorSpaceKind::Indexed) {
+    return ExpandIndexedPixels(cs, effective, pixels, limits);
+  }
+  if (cs.kind == AiColorSpaceKind::DeviceCMYK) {
+    return ConvertCmykToRgbPixels(effective, pixels);
+  }
+  return ConvertCalibratedToRgbPixels(cs, effective, pixels, ImageChannelCount(cs.kind), limits);
+}
+
 Expected<std::optional<std::string>, AiImportError> EncodeConvertedRasterAsPng(
     std::size_t width, std::size_t height, const AiColorSpace& cs, std::size_t channels,
     std::span<const uint8_t> raw, const std::optional<std::vector<double>>& decode,
@@ -324,9 +362,7 @@ Expected<std::optional<std::string>, AiImportError> EncodeConvertedRasterAsPng(
     mappedStorage = ApplyDecodeToBytes(raw, pixels, channels, *decode, !isIndexed);
     effective = mappedStorage;
   }
-  std::optional<std::vector<uint8_t>> rgb = isIndexed
-                                                ? ExpandIndexedPixels(cs, effective, pixels, limits)
-                                                : ConvertCmykToRgbPixels(effective, pixels);
+  std::optional<std::vector<uint8_t>> rgb = ConvertRasterToRgbPixels(cs, effective, pixels, limits);
   if (!rgb.has_value()) {
     warnings->push_back(AiImportWarning{"Skipped image XObject with unsupported color space."});
     return std::optional<std::string>{std::nullopt};
@@ -350,11 +386,11 @@ Expected<std::optional<std::string>, AiImportError> EncodeRawRasterAsPng(
     warnings->push_back(AiImportWarning{"Skipped image XObject with invalid /Decode array."});
     return std::optional<std::string>{std::nullopt};
   }
-  if (cs.kind == AiColorSpaceKind::DeviceGray || cs.kind == AiColorSpaceKind::CalGray) {
+  if (cs.kind == AiColorSpaceKind::DeviceGray) {
     return EncodeDirectRasterAsPng(width, height, 0u, 1u, raw, decode, limits.maxImageBytes,
                                    warnings);
   }
-  if (cs.kind == AiColorSpaceKind::DeviceRGB || cs.kind == AiColorSpaceKind::CalRGB) {
+  if (cs.kind == AiColorSpaceKind::DeviceRGB) {
     return EncodeDirectRasterAsPng(width, height, 2u, 3u, raw, decode, limits.maxImageBytes,
                                    warnings);
   }

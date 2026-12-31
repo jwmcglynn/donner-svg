@@ -64,50 +64,68 @@ void AppendUtf8Codepoint(std::uint32_t cp, std::string* out) {
   }
 }
 
-std::string DecodeUtf16Be(std::string_view raw) {
+Expected<void, AiImportError> AppendBounded(std::string* out, std::string_view piece,
+                                            std::size_t maxBytes, std::size_t offset) {
+  if (piece.size() > maxBytes || out->size() > maxBytes - piece.size()) {
+    return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                    "Decoded PDF text exceeds SVG output limit", offset});
+  }
+  out->append(piece);
+  return {};
+}
+
+Expected<void, AiImportError> AppendUtf8CodepointBounded(std::uint32_t cp, std::string* out,
+                                                         std::size_t maxBytes, std::size_t offset) {
+  std::string tmp;
+  AppendUtf8Codepoint(cp, &tmp);
+  return AppendBounded(out, tmp, maxBytes, offset);
+}
+
+Expected<std::string, AiImportError> DecodeUtf16BeBounded(std::string_view raw,
+                                                          std::size_t maxBytes,
+                                                          std::size_t offset) {
   std::string out;
   for (std::size_t i = 2u; i + 1u < raw.size(); i += 2u) {
     const std::uint16_t hi = static_cast<std::uint16_t>((static_cast<std::uint8_t>(raw[i]) << 8u) |
                                                         static_cast<std::uint8_t>(raw[i + 1u]));
+    std::uint32_t cp = hi;
     if (hi >= 0xD800u && hi <= 0xDBFFu && i + 3u < raw.size()) {
       const std::uint16_t lo = static_cast<std::uint16_t>(
           (static_cast<std::uint8_t>(raw[i + 2u]) << 8u) | static_cast<std::uint8_t>(raw[i + 3u]));
       if (lo >= 0xDC00u && lo <= 0xDFFFu) {
-        const std::uint32_t cp =
-            0x10000u + ((static_cast<std::uint32_t>(hi - 0xD800u) << 10u) | (lo - 0xDC00u));
-        AppendUtf8Codepoint(cp, &out);
+        cp = 0x10000u + ((static_cast<std::uint32_t>(hi - 0xD800u) << 10u) | (lo - 0xDC00u));
         i += 2u;
-        continue;
       }
     }
-    AppendUtf8Codepoint(hi, &out);
+    if (auto ok = AppendUtf8CodepointBounded(cp, &out, maxBytes, offset); !ok) {
+      return Unexpected(ok.error());
+    }
   }
   return out;
 }
 
-std::string DecodeSingleByteString(std::string_view raw, bool isMacRoman) {
+std::uint32_t MapSingleByteCodepoint(unsigned char ch, bool isMacRoman) {
+  if (isMacRoman && ch >= 0x80u) {
+    return kMacRomanHigh[ch - 0x80u];
+  }
+  if (!isMacRoman && ch >= 0x80u && ch <= 0x9Fu) {
+    return kWinAnsi80To9F[ch - 0x80u];
+  }
+  return ch;
+}
+
+Expected<std::string, AiImportError> DecodeSingleByteStringBounded(std::string_view raw,
+                                                                   bool isMacRoman,
+                                                                   std::size_t maxBytes,
+                                                                   std::size_t offset) {
   std::string out;
-  out.reserve(raw.size());
+  out.reserve(std::min(raw.size(), maxBytes));
   for (unsigned char ch : raw) {
-    std::uint32_t cp = ch;
-    if (isMacRoman && ch >= 0x80u) {
-      cp = kMacRomanHigh[ch - 0x80u];
-    } else if (!isMacRoman && ch >= 0x80u && ch <= 0x9Fu) {
-      cp = kWinAnsi80To9F[ch - 0x80u];
-    }
+    const std::uint32_t cp = MapSingleByteCodepoint(ch, isMacRoman);
     if (cp != 0u) {
-      AppendUtf8Codepoint(cp, &out);
-    }
-  }
-  return out;
-}
-
-std::string StripXmlControlChars(std::string_view utf8) {
-  std::string out;
-  out.reserve(utf8.size());
-  for (unsigned char ch : utf8) {
-    if (ch >= 0x20u || ch == 0x09u || ch == 0x0Au || ch == 0x0Du) {
-      out.push_back(static_cast<char>(ch));
+      if (auto ok = AppendUtf8CodepointBounded(cp, &out, maxBytes, offset); !ok) {
+        return Unexpected(ok.error());
+      }
     }
   }
   return out;
@@ -192,18 +210,46 @@ std::size_t DecodeUtf8Scalar(std::string_view s, std::size_t pos, std::uint32_t*
   return 1u;
 }
 
-std::string SanitizeUtf8ForXml(std::string_view utf8) {
+Expected<std::string, AiImportError> SanitizeUtf8ForXmlBounded(std::string_view utf8,
+                                                               std::size_t maxBytes,
+                                                               std::size_t offset) {
   std::string out;
-  out.reserve(utf8.size());
+  out.reserve(std::min(utf8.size(), maxBytes));
   std::size_t pos = 0u;
   while (pos < utf8.size()) {
     std::uint32_t cp = 0u;
     pos += DecodeUtf8Scalar(utf8, pos, &cp);
     if (cp != 0u) {
-      AppendUtf8Codepoint(cp, &out);
+      if (auto ok = AppendUtf8CodepointBounded(cp, &out, maxBytes, offset); !ok) {
+        return Unexpected(ok.error());
+      }
     }
   }
   return out;
+}
+
+Expected<std::string, AiImportError> DecodePdfTextStringBounded(std::string_view raw,
+                                                                std::size_t maxBytes,
+                                                                std::size_t offset) {
+  if (raw.size() >= 2u && static_cast<unsigned char>(raw[0]) == 0xFEu &&
+      static_cast<unsigned char>(raw[1]) == 0xFFu) {
+    return DecodeUtf16BeBounded(raw, maxBytes, offset);
+  }
+  if (raw.size() >= 3u && static_cast<unsigned char>(raw[0]) == 0xEFu &&
+      static_cast<unsigned char>(raw[1]) == 0xBBu && static_cast<unsigned char>(raw[2]) == 0xBFu) {
+    return SanitizeUtf8ForXmlBounded(raw.substr(3u), maxBytes, offset);
+  }
+  return DecodeSingleByteStringBounded(raw, false, maxBytes, offset);
+}
+
+std::uint64_t PackToUnicodeKey(std::size_t byteLen, std::uint32_t code) {
+  return (static_cast<std::uint64_t>(byteLen) << 32u) | code;
+}
+
+void InsertToUnicodeMapping(std::size_t byteLen, std::uint32_t code, std::string value,
+                            PdfFontInfo* info) {
+  info->hasToUnicodeLength[byteLen] = true;
+  info->toUnicode.insert_or_assign(PackToUnicodeKey(byteLen, code), std::move(value));
 }
 
 std::uint32_t ReadBigEndianCode(std::string_view bytes) {
@@ -235,6 +281,44 @@ std::string DecodeCMapTargetUtf16(std::string_view bytes) {
   return out;
 }
 
+constexpr std::size_t kMaxCodeSpaceRanges = 256u;
+
+bool ApplyCodeSpaceRangeEntry(const PdfToken& lowTok, const PdfToken& highTok,
+                              const AiImportLimits& limits, std::size_t* entriesProcessed,
+                              PdfFontInfo* info) {
+  if (lowTok.kind != PdfToken::Kind::String || highTok.kind != PdfToken::Kind::String ||
+      ++(*entriesProcessed) > limits.maxCmapEntries) {
+    return false;
+  }
+  const std::size_t len = lowTok.text.size();
+  if (info->codeSpaceRanges.size() < kMaxCodeSpaceRanges && len >= 1u && len <= 4u &&
+      len == highTok.text.size()) {
+    const std::uint32_t low = ReadBigEndianCode(lowTok.text);
+    const std::uint32_t high = ReadBigEndianCode(highTok.text);
+    if (low <= high) {
+      info->codeSpaceRanges.push_back(
+          PdfFontInfo::CodeSpaceRange{.byteLen = len, .low = low, .high = high});
+    }
+  }
+  return true;
+}
+
+void ParseCodeSpaceRangeSection(std::span<const uint8_t> data, std::size_t* pos,
+                                const AiImportLimits& limits, std::size_t* entriesProcessed,
+                                PdfFontInfo* info) {
+  while (*pos < data.size()) {
+    auto lowTok = ReadNextPdfToken(data, pos, limits);
+    if (!lowTok || lowTok->kind == PdfToken::Kind::Eof ||
+        (lowTok->kind == PdfToken::Kind::Keyword && lowTok->text == "endcodespacerange")) {
+      return;
+    }
+    auto highTok = ReadNextPdfToken(data, pos, limits);
+    if (!highTok || !ApplyCodeSpaceRangeEntry(*lowTok, *highTok, limits, entriesProcessed, info)) {
+      return;
+    }
+  }
+}
+
 bool ApplyBfCharEntry(const PdfToken& key, const PdfToken& val, const AiImportLimits& limits,
                       std::size_t* entriesProcessed, PdfFontInfo* info) {
   if (key.kind != PdfToken::Kind::String || val.kind != PdfToken::Kind::String ||
@@ -242,10 +326,8 @@ bool ApplyBfCharEntry(const PdfToken& key, const PdfToken& val, const AiImportLi
     return false;
   }
   if (!key.text.empty() && key.text.size() <= 4u) {
-    if (key.text.size() == 2u) {
-      info->toUnicodeTwoByte = true;
-    }
-    info->toUnicode.insert_or_assign(ReadBigEndianCode(key.text), DecodeCMapTargetUtf16(val.text));
+    InsertToUnicodeMapping(key.text.size(), ReadBigEndianCode(key.text),
+                           DecodeCMapTargetUtf16(val.text), info);
   }
   return true;
 }
@@ -278,9 +360,9 @@ bool IncrementBigEndianBytes(std::string* bytes) {
   return false;
 }
 
-void AddBfRangeScalar(std::uint32_t startCode, std::uint32_t endCode, std::string_view destBytes,
-                      const AiImportLimits& limits, std::size_t* entriesProcessed,
-                      PdfFontInfo* info) {
+void AddBfRangeScalar(std::size_t byteLen, std::uint32_t startCode, std::uint32_t endCode,
+                      std::string_view destBytes, const AiImportLimits& limits,
+                      std::size_t* entriesProcessed, PdfFontInfo* info) {
   if (destBytes.empty() || destBytes.size() > 64u || (destBytes.size() % 2u) != 0u) {
     ++(*entriesProcessed);
     return;
@@ -290,15 +372,15 @@ void AddBfRangeScalar(std::uint32_t startCode, std::uint32_t endCode, std::strin
     if (++(*entriesProcessed) > limits.maxCmapEntries) {
       return;
     }
-    info->toUnicode.insert_or_assign(code, DecodeCMapTargetUtf16(currentDest));
+    InsertToUnicodeMapping(byteLen, code, DecodeCMapTargetUtf16(currentDest), info);
     if (code == UINT32_MAX || !IncrementBigEndianBytes(&currentDest)) {
       return;
     }
   }
 }
 
-void ParseBfRangeArray(std::span<const uint8_t> data, std::size_t* pos, std::uint32_t startCode,
-                       std::uint32_t endCode, const AiImportLimits& limits,
+void ParseBfRangeArray(std::span<const uint8_t> data, std::size_t* pos, std::size_t byteLen,
+                       std::uint32_t startCode, std::uint32_t endCode, const AiImportLimits& limits,
                        std::size_t* entriesProcessed, PdfFontInfo* info) {
   std::uint32_t code = startCode;
   while (*pos < data.size()) {
@@ -310,7 +392,7 @@ void ParseBfRangeArray(std::span<const uint8_t> data, std::size_t* pos, std::uin
       return;
     }
     if (elem->kind == PdfToken::Kind::String && code <= endCode) {
-      info->toUnicode.insert_or_assign(code, DecodeCMapTargetUtf16(elem->text));
+      InsertToUnicodeMapping(byteLen, code, DecodeCMapTargetUtf16(elem->text), info);
       ++code;
     }
   }
@@ -323,20 +405,17 @@ bool ApplyBfRangeEntry(std::span<const uint8_t> data, std::size_t* pos, const Pd
   if (startTok.kind != PdfToken::Kind::String || endTok.kind != PdfToken::Kind::String) {
     return false;
   }
-  if (startTok.text.empty() || startTok.text.size() > 4u || endTok.text.empty() ||
-      endTok.text.size() > 4u) {
+  const std::size_t byteLen = startTok.text.size();
+  if (byteLen == 0u || byteLen > 4u || endTok.text.size() != byteLen) {
     ++(*entriesProcessed);
     return true;
-  }
-  if (startTok.text.size() == 2u) {
-    info->toUnicodeTwoByte = true;
   }
   const std::uint32_t startCode = ReadBigEndianCode(startTok.text);
   const std::uint32_t endCode = ReadBigEndianCode(endTok.text);
   if (destTok.kind == PdfToken::Kind::String) {
-    AddBfRangeScalar(startCode, endCode, destTok.text, limits, entriesProcessed, info);
+    AddBfRangeScalar(byteLen, startCode, endCode, destTok.text, limits, entriesProcessed, info);
   } else if (destTok.kind == PdfToken::Kind::ArrayStart) {
-    ParseBfRangeArray(data, pos, startCode, endCode, limits, entriesProcessed, info);
+    ParseBfRangeArray(data, pos, byteLen, startCode, endCode, limits, entriesProcessed, info);
   } else {
     ++(*entriesProcessed);
   }
@@ -406,36 +485,105 @@ void ApplyFontEncoding(const PdfDocument& doc, const PdfValue& encVal, PdfFontIn
   }
 }
 
-std::string DecodeWithToUnicode(std::string_view raw, const PdfFontInfo& font) {
-  std::string out;
-  const std::size_t step = font.toUnicodeTwoByte ? 2u : 1u;
-  for (std::size_t i = 0u; i + step <= raw.size(); i += step) {
-    const std::uint32_t code = ReadBigEndianCode(raw.substr(i, step));
-    if (auto it = font.toUnicode.find(code); it != font.toUnicode.end()) {
-      out.append(it->second);
-    } else if (step == 1u) {
-      out.append(DecodeSingleByteString(raw.substr(i, 1u), font.isMacRoman));
+struct CodeMatch {
+  std::size_t byteLen = 1u;
+  const std::string* replacement = nullptr;
+  bool inCodeSpace = false;
+};
+
+CodeMatch MatchToUnicodeAt(std::string_view raw, std::size_t pos, const PdfFontInfo& font) {
+  for (const PdfFontInfo::CodeSpaceRange& range : font.codeSpaceRanges) {
+    if (pos + range.byteLen <= raw.size()) {
+      const std::uint32_t code = ReadBigEndianCode(raw.substr(pos, range.byteLen));
+      if (code >= range.low && code <= range.high) {
+        auto it = font.toUnicode.find(PackToUnicodeKey(range.byteLen, code));
+        return CodeMatch{.byteLen = range.byteLen,
+                         .replacement = it != font.toUnicode.end() ? &it->second : nullptr,
+                         .inCodeSpace = true};
+      }
     }
   }
-  return StripXmlControlChars(out);
+  for (std::size_t len = 1u; len <= 4u && pos + len <= raw.size(); ++len) {
+    if (!font.hasToUnicodeLength[len]) {
+      continue;
+    }
+    const std::uint32_t code = ReadBigEndianCode(raw.substr(pos, len));
+    if (auto it = font.toUnicode.find(PackToUnicodeKey(len, code)); it != font.toUnicode.end()) {
+      return CodeMatch{.byteLen = len, .replacement = &it->second, .inCodeSpace = true};
+    }
+  }
+  return CodeMatch{};
 }
 
-std::string DecodeWithFontEncoding(std::string_view raw, const PdfFontInfo& font) {
+Expected<std::string, AiImportError> DecodeWithToUnicode(std::string_view raw,
+                                                         const PdfFontInfo& font,
+                                                         std::size_t maxOutputBytes,
+                                                         std::size_t offset) {
   std::string out;
-  out.reserve(raw.size());
+  std::size_t pos = 0u;
+  while (pos < raw.size()) {
+    const CodeMatch match = MatchToUnicodeAt(raw, pos, font);
+    if (match.replacement != nullptr) {
+      if (auto ok = AppendBounded(&out, *match.replacement, maxOutputBytes, offset); !ok) {
+        return Unexpected(ok.error());
+      }
+    } else if (match.byteLen == 1u && !match.inCodeSpace) {
+      const std::uint32_t cp =
+          MapSingleByteCodepoint(static_cast<unsigned char>(raw[pos]), font.isMacRoman);
+      if (cp != 0u) {
+        if (auto ok = AppendUtf8CodepointBounded(cp, &out, maxOutputBytes, offset); !ok) {
+          return Unexpected(ok.error());
+        }
+      }
+    }
+    pos += match.byteLen;
+  }
+  return out;
+}
+
+Expected<std::string, AiImportError> DecodeWithFontEncoding(std::string_view raw,
+                                                            const PdfFontInfo& font,
+                                                            std::size_t maxOutputBytes,
+                                                            std::size_t offset) {
+  std::string out;
+  out.reserve(std::min(raw.size(), maxOutputBytes));
   for (unsigned char ch : raw) {
     if (auto it = font.differences.find(ch); it != font.differences.end()) {
-      out.append(it->second);
+      if (auto ok = AppendBounded(&out, it->second, maxOutputBytes, offset); !ok) {
+        return Unexpected(ok.error());
+      }
     } else {
-      out.append(DecodeSingleByteString(std::string_view(reinterpret_cast<const char*>(&ch), 1u),
-                                        font.isMacRoman));
+      const std::uint32_t cp = MapSingleByteCodepoint(ch, font.isMacRoman);
+      if (cp != 0u) {
+        if (auto ok = AppendUtf8CodepointBounded(cp, &out, maxOutputBytes, offset); !ok) {
+          return Unexpected(ok.error());
+        }
+      }
     }
   }
   return out;
 }
 
-void RecordHiddenOcgRefs(const PdfDocument& doc, const PdfDict& ocProps,
-                         std::unordered_set<std::uint32_t>* hidden) {
+void RecordOcgRefArray(const PdfDocument& doc, const PdfDict& dDict, std::string_view key,
+                       std::unordered_set<std::uint32_t>* out) {
+  const PdfValue* val = dDict.find(key);
+  if (val == nullptr) {
+    return;
+  }
+  auto arr = doc.resolve(*val);
+  if (!arr || arr->asArray() == nullptr) {
+    return;
+  }
+  for (const PdfValue& item : arr->asArray()->items) {
+    if (const PdfRef* ref = item.asRef()) {
+      out->insert(ref->objNum);
+    }
+  }
+}
+
+void RecordOcgConfig(const PdfDocument& doc, const PdfDict& ocProps, bool* defaultVisible,
+                     std::unordered_set<std::uint32_t>* explicitOn,
+                     std::unordered_set<std::uint32_t>* explicitOff) {
   const PdfValue* dVal = ocProps.find("D");
   if (dVal == nullptr) {
     return;
@@ -444,19 +592,13 @@ void RecordHiddenOcgRefs(const PdfDocument& doc, const PdfDict& ocProps,
   if (!dDict || *dDict == nullptr) {
     return;
   }
-  const PdfValue* offVal = (*dDict)->find("OFF");
-  if (offVal == nullptr) {
-    return;
-  }
-  auto offArr = doc.resolve(*offVal);
-  if (!offArr || offArr->asArray() == nullptr) {
-    return;
-  }
-  for (const PdfValue& item : offArr->asArray()->items) {
-    if (const PdfRef* ref = item.asRef()) {
-      hidden->insert(ref->objNum);
+  if (const PdfValue* baseVal = (*dDict)->find("BaseState"); baseVal != nullptr) {
+    if (auto base = doc.resolve(*baseVal); base && base->asName() != nullptr) {
+      *defaultVisible = (*base->asName() != "OFF");
     }
   }
+  RecordOcgRefArray(doc, **dDict, "ON", explicitOn);
+  RecordOcgRefArray(doc, **dDict, "OFF", explicitOff);
 }
 
 const PdfValue* LookupResourceEntry(const PdfDocument& doc, const PdfDict& resources,
@@ -489,7 +631,9 @@ void ParseCMapTokens(std::span<const uint8_t> decoded, const AiImportLimits& lim
     if (!tok || tok->kind == PdfToken::Kind::Eof) {
       return;
     }
-    if (tok->kind == PdfToken::Kind::Keyword && tok->text == "beginbfchar") {
+    if (tok->kind == PdfToken::Kind::Keyword && tok->text == "begincodespacerange") {
+      ParseCodeSpaceRangeSection(decoded, &pos, limits, &entriesProcessed, info);
+    } else if (tok->kind == PdfToken::Kind::Keyword && tok->text == "beginbfchar") {
       ParseBfCharSection(decoded, &pos, limits, &entriesProcessed, info);
     } else if (tok->kind == PdfToken::Kind::Keyword && tok->text == "beginbfrange") {
       ParseBfRangeSection(decoded, &pos, limits, &entriesProcessed, info);
@@ -500,15 +644,8 @@ void ParseCMapTokens(std::span<const uint8_t> decoded, const AiImportLimits& lim
 }  // namespace
 
 std::string DecodePdfTextString(std::string_view raw) {
-  if (raw.size() >= 2u && static_cast<unsigned char>(raw[0]) == 0xFEu &&
-      static_cast<unsigned char>(raw[1]) == 0xFFu) {
-    return DecodeUtf16Be(raw);
-  }
-  if (raw.size() >= 3u && static_cast<unsigned char>(raw[0]) == 0xEFu &&
-      static_cast<unsigned char>(raw[1]) == 0xBBu && static_cast<unsigned char>(raw[2]) == 0xBFu) {
-    return SanitizeUtf8ForXml(raw.substr(3u));
-  }
-  return DecodeSingleByteString(raw, false);
+  auto res = DecodePdfTextStringBounded(raw, std::numeric_limits<std::size_t>::max(), 0u);
+  return res ? std::move(*res) : std::string{};
 }
 
 std::string SanitizeSvgLayerId(std::string_view name, std::unordered_set<std::string>* usedIds) {
@@ -590,14 +727,17 @@ const PdfFontInfo* PdfFontCache::getFont(const std::string& resourceName,
   return &inlineFont_;
 }
 
-std::string PdfFontCache::decodeString(std::string_view raw, const PdfFontInfo* font) {
+Expected<std::string, AiImportError> PdfFontCache::decodeString(std::string_view raw,
+                                                                const PdfFontInfo* font,
+                                                                std::size_t maxOutputBytes,
+                                                                std::size_t offset) {
   if (font == nullptr) {
-    return DecodePdfTextString(raw);
+    return DecodePdfTextStringBounded(raw, maxOutputBytes, offset);
   }
   if (!font->toUnicode.empty()) {
-    return DecodeWithToUnicode(raw, *font);
+    return DecodeWithToUnicode(raw, *font, maxOutputBytes, offset);
   }
-  return DecodeWithFontEncoding(raw, *font);
+  return DecodeWithFontEncoding(raw, *font, maxOutputBytes, offset);
 }
 
 OptionalContentState::OptionalContentState(const PdfDocument& doc) {
@@ -611,7 +751,7 @@ OptionalContentState::OptionalContentState(const PdfDocument& doc) {
   }
   auto ocProps = doc.resolveDict(*ocPropsVal);
   if (ocProps && *ocProps != nullptr) {
-    RecordHiddenOcgRefs(doc, **ocProps, &hiddenObjNums_);
+    RecordOcgConfig(doc, **ocProps, &defaultVisible_, &explicitOnObjNums_, &explicitOffObjNums_);
   }
 }
 
@@ -627,8 +767,17 @@ std::optional<OptionalContentState::LayerInfo> OptionalContentState::resolveLaye
     return std::nullopt;
   }
   std::string name = ReadOptionalPdfNameString(doc, **ocDict, "Name");
+  bool visible = defaultVisible_;
+  if (objNum != 0u) {
+    if (explicitOnObjNums_.count(objNum) > 0u) {
+      visible = true;
+    }
+    if (explicitOffObjNums_.count(objNum) > 0u) {
+      visible = false;
+    }
+  }
   return LayerInfo{.name = name.empty() ? std::string(propName) : std::move(name),
-                   .visible = objNum == 0u || hiddenObjNums_.count(objNum) == 0u};
+                   .visible = visible};
 }
 
 }  // namespace donner::editor::ai_import

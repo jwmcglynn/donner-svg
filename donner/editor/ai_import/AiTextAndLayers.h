@@ -1,8 +1,10 @@
 #pragma once
 /// @file
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,12 +30,21 @@ namespace donner::editor::ai_import {
 
 /// Parsed font metadata used to decode PDF text strings into editable SVG `<text>` content.
 struct PdfFontInfo {
+  /// Declared CMap code-space range (`begincodespacerange` .. `endcodespacerange`).
+  struct CodeSpaceRange {
+    std::size_t byteLen = 1u;  //!< Byte width of codes in this range (1..4).
+    std::uint32_t low = 0u;    //!< Inclusive lower code bound.
+    std::uint32_t high = 0u;   //!< Inclusive upper code bound.
+  };
+
   std::string familyName;   //!< Sanitized CSS/SVG `font-family` name.
   bool isMacRoman = false;  //!< True when base encoding is MacRomanEncoding.
   std::unordered_map<std::uint8_t, std::string>
       differences;  //!< `/Encoding /Differences` overrides.
-  std::unordered_map<std::uint32_t, std::string> toUnicode;  //!< Bounded `/ToUnicode` CMap lookup.
-  bool toUnicodeTwoByte = false;                             //!< True when CMap uses 2-byte codes.
+  std::unordered_map<std::uint64_t, std::string>
+      toUnicode;  //!< Bounded `/ToUnicode` lookup keyed by `(byteLen << 32) | code`.
+  std::vector<CodeSpaceRange> codeSpaceRanges;  //!< Declared source code-space ranges.
+  std::array<bool, 5> hasToUnicodeLength{};     //!< Present source byte lengths (indices 1..4).
 };
 
 /// Lazy per-resource cache for PDF `/Font` dictionaries and Optional Content metadata.
@@ -49,10 +60,16 @@ public:
   [[nodiscard]] const PdfFontInfo* getFont(const std::string& resourceName,
                                            const PdfDict& resources);
 
-  /// Decode PDF text operator string bytes using @p font (or PDFDocEncoding if null).
+  /// Decode PDF text operator string bytes using @p font (or PDFDocEncoding if null), failing
+  /// with `LimitExceeded` before decoded UTF-8 output exceeds @p maxOutputBytes.
   /// @param raw Raw bytes from a PDF string operand.
   /// @param font Active font metadata, if resolved.
-  [[nodiscard]] static std::string decodeString(std::string_view raw, const PdfFontInfo* font);
+  /// @param maxOutputBytes Maximum UTF-8 bytes allowed for the decoded string.
+  /// @param offset Content-stream byte offset for error reporting.
+  [[nodiscard]] static Expected<std::string, AiImportError> decodeString(
+      std::string_view raw, const PdfFontInfo* font,
+      std::size_t maxOutputBytes = std::numeric_limits<std::size_t>::max(),
+      std::size_t offset = 0u);
 
 private:
   PdfFontInfo parseFontDict(const PdfDict& fontDict);
@@ -86,7 +103,9 @@ public:
                                                       const PdfDict& resources) const;
 
 private:
-  std::unordered_set<std::uint32_t> hiddenObjNums_;
+  bool defaultVisible_ = true;
+  std::unordered_set<std::uint32_t> explicitOnObjNums_;
+  std::unordered_set<std::uint32_t> explicitOffObjNums_;
 };
 
 }  // namespace donner::editor::ai_import
