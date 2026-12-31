@@ -501,7 +501,7 @@ void PublishCompositedRenderingMode(int mode) {
 void ApplyBrowserCompositedRenderingModeRequest(
     int modeRequest, CompositedRenderingMode* compositedRenderingMode, bool showSamplePicker,
     bool samplePresentationPending, RenderCoordinator& renderCoordinator, GlTextureCache& textures,
-    bool* requestRenderAtEndOfFrame, EditorWindow& window) {
+    bool* requestRenderAtEndOfFrame, gui::EditorWindow& window) {
   if (modeRequest < 1 || modeRequest > 4) {
     return;
   }
