@@ -365,8 +365,9 @@ def copy_previous_versions(old: Path, target: Path, version: str) -> None:
 
 # The other consumer workspaces, by the settings their MODULE.bazel selects.
 CONSUMER_SETTINGS = {
+    "consumer-cpu": ('donner.configure(renderer = "tiny_skia", scripting = False, '
+                     'text_full = False)'),
     "consumer-tiny": "donner.tiny()",
-    "consumer-full": 'donner.configure(renderer = "geode", text_full = True)',
 }
 
 

@@ -10,7 +10,7 @@ load("//build_defs:visibility.bzl", "donner_internal_visibility")
 # Whether Donner is built with threading. False compiles threading out of the task scheduler:
 # every task runs inline on its calling thread and no thread is started. Override with
 # --//donner/base:threading=false, or in a consuming module with
-# donner.configure(threading = False).
+# donner.configure(renderer = "tiny_skia", threading = False), because Geode needs threads.
 bool_flag(
     name = "threading",
     build_setting_default = DONNER_CONFIG.get("threading", True),

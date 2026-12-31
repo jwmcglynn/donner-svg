@@ -11132,6 +11132,12 @@ TEST_F(RendererGeodeTest, NullDeviceEntersNoOpModeWithoutCrashing) {
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warningSink);
   renderer.draw(document);  // Must not crash.
   EXPECT_TRUE(renderer.takeSnapshot().empty());
+
+  ParseWarningSink drawWarnings;
+  renderer.draw(document, drawWarnings);
+  EXPECT_THAT(drawWarnings.warnings(),
+              testing::ElementsAre(testing::Field(&ParseDiagnostic::reason,
+                                                  testing::HasSubstr("no usable GPU device"))));
 }
 
 /// A fill whose subpaths are all vertical segments produces horizontal band
