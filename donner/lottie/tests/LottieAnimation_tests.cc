@@ -2017,7 +2017,7 @@ TEST(LottieAnimationTest, HandlesRound13AboveOrderRepeaterOpacityProgression) {
         {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
         {"ty":"rp","c":{"a":0,"k":2},"o":{"a":0,"k":0},"m":2,
          "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,12]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":0}}},
-        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":50},"o":{"a":0,"k":0},"m":2}
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":75},"o":{"a":0,"k":0},"m":2}
       ]
     }]
   })";
@@ -2416,6 +2416,39 @@ TEST(LottieAnimationTest, RejectsGradientOpacityStopsExceedingLimit) {
   const auto result = Animation::FromJson(kTooManyOpacityStops, limits);
   ASSERT_THAT(result, VariantWith<LottieError>(
                           Field(&LottieError::code, LottieError::Code::LimitExceeded)));
+}
+
+TEST(LottieAnimationTest, MeasuresZeroOpacityRepeaterCopiesInSharedTrimDomain) {
+  constexpr std::string_view kZeroOpacityRepeaterTrim = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":120,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[10,10],[110,10]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+        {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+        {"ty":"rp","c":{"a":0,"k":2},"o":{"a":0,"k":0},"m":1,
+         "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,12]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":0}}},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":75},"o":{"a":0,"k":0},"m":2}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kZeroOpacityRepeaterTrim)), 120, 32,
+                      "lottie_anim_r26_zero_opacity_repeater_shared_trim",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        svg::StrokeParams stroke;
+                        stroke.strokeWidth = 4.0;
+                        stroke.lineCap = svg::StrokeLinecap::Butt;
+                        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+                        svg::PaintParams paint;
+                        paint.viewBox = box;
+                        paint.fill = svg::PaintServer::None{};
+                        paint.stroke =
+                            svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+                        r.setPaint(paint);
+                        const Path first = PathBuilder().moveTo({10, 10}).lineTo({110, 10}).build();
+                        r.drawPath(svg::PathShape{.path = &first}, stroke);
+                      });
 }
 
 }  // namespace

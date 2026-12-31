@@ -801,7 +801,7 @@ void RenderShapeGroup(RenderContext& ctx, const ShapeGroup& group, double frame,
 
 void AppendCollectedPath(RenderContext& ctx, Path built, const Transform2d& enclosingFromLocal,
                          double opacity, std::size_t scopeId, ScopeCollector& collector) {
-  if (built.empty() || opacity <= 0.0) {
+  if (built.empty()) {
     return;
   }
   Path transformed = built.transformed(enclosingFromLocal);
@@ -892,7 +892,7 @@ void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double fr
                           std::size_t enclosingScopeId, ScopeCollector& collector) {
   const double localOpacity = EvaluateOpacity(group.transform, frame);
   const double groupOpacity = enclosingOpacity * localOpacity;
-  if (group.hidden || groupOpacity <= 0.0 || ctx.limitHit) {
+  if (group.hidden || ctx.limitHit) {
     return;
   }
   const Transform2d enclosingFromGroup =
@@ -1015,6 +1015,9 @@ void EmitScopesForEntry(RenderContext& ctx, const RenderEntry& entry, const Shap
                         std::unordered_map<std::uint64_t, Path>& compoundCache) {
   for (std::size_t s = entry.scopeCount; s-- > 0 && !ctx.limitHit;) {
     const CollectedScope& scope = scopes[s];
+    if (scope.opacity <= 0.0) {
+      continue;
+    }
     const auto endIt =
         std::lower_bound(scope.itemIndices.begin(), scope.itemIndices.end(), entry.itemIndex);
     const std::size_t count = static_cast<std::size_t>(endIt - scope.itemIndices.begin());
@@ -1294,9 +1297,6 @@ bool PrefixHasPaintOrGroup(std::span<const ShapeItem> prefix) {
 void AppendRepeatedScopeCopies(RenderContext& ctx, const std::vector<CollectedScope>& baseScopes,
                                const Transform2d& parentFromCopy, double copyOpacity,
                                ScopeCollector& outCollector) {
-  if (copyOpacity <= 0.0) {
-    return;
-  }
   ScopeCollector temp;
   temp.scopes = baseScopes;
   std::unordered_map<std::size_t, std::size_t> copyScopeIds;
@@ -1352,53 +1352,6 @@ void CollectRepeatedPrefixGeometry(RenderContext& ctx,
   }
 }
 
-struct TrimRangeFractions {
-  double start = 0.0;
-  double end = 0.0;
-  double span = 0.0;
-  bool empty = true;
-  bool full = false;
-  bool wraps = false;
-};
-
-TrimRangeFractions NormalizeTrimFractions(double startPct, double endPct, double offsetDeg) {
-  if (!std::isfinite(startPct) || !std::isfinite(endPct) || !std::isfinite(offsetDeg)) {
-    return {};
-  }
-  double s = std::clamp(startPct, 0.0, 100.0) / 100.0;
-  double e = std::clamp(endPct, 0.0, 100.0) / 100.0;
-  if (s > e) {
-    std::swap(s, e);
-  }
-  const double span = e - s;
-  if (span <= 1e-6) {
-    return {};
-  }
-  if (span >= 1.0 - 1e-6) {
-    return {.start = 0.0, .end = 1.0, .span = 1.0, .empty = false, .full = true, .wraps = false};
-  }
-  double offset = std::fmod(offsetDeg / 360.0, 1.0);
-  if (offset < 0.0) {
-    offset += 1.0;
-  }
-  const double shiftedStart = std::fmod(s + offset, 1.0);
-  const double shiftedEnd = shiftedStart + span;
-  if (shiftedEnd > 1.0) {
-    return {.start = shiftedStart,
-            .end = shiftedEnd - 1.0,
-            .span = span,
-            .empty = false,
-            .full = false,
-            .wraps = true};
-  }
-  return {.start = shiftedStart,
-          .end = shiftedEnd,
-          .span = span,
-          .empty = false,
-          .full = false,
-          .wraps = false};
-}
-
 struct RepeaterTrimState {
   LottieRepeaterOrder order = LottieRepeaterOrder::Below;
   std::vector<std::vector<Path>> copyPaths;
@@ -1421,14 +1374,14 @@ double MeasurePathsLength(RenderContext& ctx, std::span<const Path> paths,
   return scaledLen;
 }
 
-void TrimPathsForStep(RenderContext& ctx, std::vector<Path>& paths, const TrimRangeFractions& range,
+void TrimPathsForStep(RenderContext& ctx, std::vector<Path>& paths, TrimRangeStatus rangeStatus,
                       double startPct, double endPct, double offsetDeg, double partOffset,
                       double total, const Transform2d& measureFromCopy, bool useWindow) {
-  if (range.empty || paths.empty() || (useWindow && total <= 1e-9)) {
+  if (rangeStatus == TrimRangeStatus::Empty || paths.empty() || (useWindow && total <= 1e-9)) {
     paths.clear();
     return;
   }
-  if (range.full) {
+  if (rangeStatus == TrimRangeStatus::Full) {
     return;
   }
   std::vector<std::size_t> slots(paths.size());
@@ -1456,7 +1409,7 @@ void TrimPathsForStep(RenderContext& ctx, std::vector<Path>& paths, const TrimRa
 RepeaterTrimState InitRepeaterTrimState(RenderContext& ctx, std::span<const ShapeItem> prefix,
                                         const ShapeRepeater& rep,
                                         const std::vector<Transform2d>& parentFromCopyTransforms,
-                                        double startOp, double endOp, double frame) {
+                                        double frame) {
   const std::size_t copyCount = parentFromCopyTransforms.size();
   RepeaterTrimState state;
   state.order = rep.order;
@@ -1482,9 +1435,6 @@ RepeaterTrimState InitRepeaterTrimState(RenderContext& ctx, std::span<const Shap
     }
     const std::size_t copyIdx =
         rep.order == LottieRepeaterOrder::Below ? (copyCount - 1u - stepIdx) : stepIdx;
-    if (RepeaterCopyOpacity(startOp, endOp, stepIdx, copyCount) <= 0.0) {
-      continue;
-    }
     ++ctx.repeaterIterations;
     if (!ctx.consumeCollectedPoints(basePoints)) {
       return state;
@@ -1497,7 +1447,7 @@ RepeaterTrimState InitRepeaterTrimState(RenderContext& ctx, std::span<const Shap
 }
 
 void ApplyUniformRepeaterTrimStep(RenderContext& ctx, const TrailingTrim& spec,
-                                  const TrimRangeFractions& range, double startPct, double endPct,
+                                  TrimRangeStatus rangeStatus, double startPct, double endPct,
                                   double offsetDeg, bool hasNext, RepeaterTrimState& state) {
   for (std::size_t i = 0; i < state.copyPaths.size() && !ctx.limitHit; ++i) {
     if (!state.active[i]) {
@@ -1505,7 +1455,7 @@ void ApplyUniformRepeaterTrimStep(RenderContext& ctx, const TrailingTrim& spec,
     }
     state.perCopy[i].push_back(TrailingTrim{.trim = spec.trim});
     if (hasNext) {
-      TrimPathsForStep(ctx, state.copyPaths[i], range, startPct, endPct, offsetDeg, 0.0, 0.0,
+      TrimPathsForStep(ctx, state.copyPaths[i], rangeStatus, startPct, endPct, offsetDeg, 0.0, 0.0,
                        Transform2d(), false);
     }
   }
@@ -1528,7 +1478,7 @@ std::vector<double> ComputeCopyStepLengths(RenderContext& ctx, const RepeaterTri
 }
 
 void ApplyWindowedRepeaterTrimStep(RenderContext& ctx, const TrailingTrim& spec,
-                                   const TrimRangeFractions& range, double startPct, double endPct,
+                                   TrimRangeStatus rangeStatus, double startPct, double endPct,
                                    double offsetDeg, bool hasNext, RepeaterTrimState& state) {
   const std::size_t copyCount = state.copyPaths.size();
   std::vector<Transform2d> measureFromCopies;
@@ -1561,7 +1511,7 @@ void ApplyWindowedRepeaterTrimStep(RenderContext& ctx, const TrailingTrim& spec,
         .hasGlobalWindow = true,
     });
     if (hasNext) {
-      TrimPathsForStep(ctx, state.copyPaths[stepIdx], range, startPct, endPct, offsetDeg,
+      TrimPathsForStep(ctx, state.copyPaths[stepIdx], rangeStatus, startPct, endPct, offsetDeg,
                        base + prefix[copyIdx], total, measureFromCopies[stepIdx], true);
     }
   }
@@ -1569,10 +1519,10 @@ void ApplyWindowedRepeaterTrimStep(RenderContext& ctx, const TrailingTrim& spec,
 
 std::vector<std::vector<TrailingTrim>> BuildRepeaterCopyTrims(
     RenderContext& ctx, std::span<const ShapeItem> prefix, const ShapeRepeater& rep,
-    const std::vector<Transform2d>& parentFromCopyTransforms, double startOp, double endOp,
+    const std::vector<Transform2d>& parentFromCopyTransforms,
     std::span<const TrailingTrim> trailingTrims, double frame) {
   RepeaterTrimState state =
-      InitRepeaterTrimState(ctx, prefix, rep, parentFromCopyTransforms, startOp, endOp, frame);
+      InitRepeaterTrimState(ctx, prefix, rep, parentFromCopyTransforms, frame);
   std::vector<const TrailingTrim*> activeSpecs;
   for (const TrailingTrim& spec : trailingTrims) {
     if (spec.trim != nullptr && !spec.trim->hidden) {
@@ -1584,13 +1534,15 @@ std::vector<std::vector<TrailingTrim>> BuildRepeaterCopyTrims(
     const double startPct = EvaluateScalar(spec.trim->startPercent, frame);
     const double endPct = EvaluateScalar(spec.trim->endPercent, frame);
     const double offsetDeg = EvaluateScalar(spec.trim->offsetDeg, frame);
-    const TrimRangeFractions range = NormalizeTrimFractions(startPct, endPct, offsetDeg);
+    const TrimRangeStatus rangeStatus = ClassifyTrimRange(startPct, endPct, offsetDeg);
     const bool useWindow = spec.hasGlobalWindow || spec.trim->mode == LottieTrimMode::Individually;
     const bool hasNext = (k + 1u) < activeSpecs.size();
     if (useWindow) {
-      ApplyWindowedRepeaterTrimStep(ctx, spec, range, startPct, endPct, offsetDeg, hasNext, state);
+      ApplyWindowedRepeaterTrimStep(ctx, spec, rangeStatus, startPct, endPct, offsetDeg, hasNext,
+                                    state);
     } else {
-      ApplyUniformRepeaterTrimStep(ctx, spec, range, startPct, endPct, offsetDeg, hasNext, state);
+      ApplyUniformRepeaterTrimStep(ctx, spec, rangeStatus, startPct, endPct, offsetDeg, hasNext,
+                                   state);
     }
   }
   return std::move(state.perCopy);
@@ -1616,8 +1568,8 @@ void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
   const bool needWindows = HasSharedTrailingTrim(trailingTrims);
   std::vector<std::vector<TrailingTrim>> copyTrims;
   if (needWindows) {
-    copyTrims = BuildRepeaterCopyTrims(ctx, prefix, rep, parentFromCopyTransforms, startOp, endOp,
-                                       trailingTrims, frame);
+    copyTrims =
+        BuildRepeaterCopyTrims(ctx, prefix, rep, parentFromCopyTransforms, trailingTrims, frame);
   }
   for (std::size_t stepIdx = 0; stepIdx < copyCount && !ctx.limitHit; ++stepIdx) {
     if (ctx.repeaterIterations >= ctx.maxRepeaterIterations) {

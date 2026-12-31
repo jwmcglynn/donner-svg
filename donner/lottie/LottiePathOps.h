@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -9,6 +10,17 @@
 #include "donner/base/Transform.h"
 
 namespace donner::lottie {
+
+/// Classification of a normalized trim percentage/offset range.
+enum class TrimRangeStatus : std::uint8_t {
+  Empty,
+  Partial,
+  Full,
+};
+
+/// Classify a trim range using the canonical path-trimming normalizer.
+[[nodiscard]] TrimRangeStatus ClassifyTrimRange(double startPercent, double endPercent,
+                                                double offsetDeg);
 
 /**
  * Trim a single \ref Path by normalized start/end percentages and degree offset.

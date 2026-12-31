@@ -344,6 +344,14 @@ Path TrimSegmentsByRange(const std::vector<Segment>& segments, double totalLen,
 
 }  // namespace
 
+TrimRangeStatus ClassifyTrimRange(double startPercent, double endPercent, double offsetDeg) {
+  const NormalizedRange range = NormalizeTrimRange(startPercent, endPercent, offsetDeg);
+  if (range.empty) {
+    return TrimRangeStatus::Empty;
+  }
+  return range.full ? TrimRangeStatus::Full : TrimRangeStatus::Partial;
+}
+
 Path TrimPath(const Path& source, double startPercent, double endPercent, double offsetDeg,
               std::size_t maxOutputPoints) {
   const NormalizedRange range = NormalizeTrimRange(startPercent, endPercent, offsetDeg);
