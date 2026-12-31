@@ -521,6 +521,39 @@ TEST_F(StyleSystemTest, AnimatedEmphasisLonghandsUpdateComputedStyle) {
           testing::Field(&TextEmphasisPosition::vertical, TextEmphasisPosition::Vertical::Left))));
 }
 
+TEST_F(StyleSystemTest, AnimatedTextShadowAndUnderlinePositionUpdateComputedStyle) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <text id="t">a
+        <set attributeName="text-shadow" to="4px 0 blue" begin="5s"/>
+        <set attributeName="text-underline-position" to="under left" begin="5s"/>
+      </text>
+    </svg>)svg");
+  auto& registry = document.registry();
+  const auto target = document.querySelector("#t")->entityHandle();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  registry.ctx().emplace<AnimationStyleContext>().enabled = true;
+
+  AnimationSystem().advance(registry, 0.0, nullptr);
+  styleSystem.invalidateComputed(target);
+  const auto& atStart = *styleSystem.computeStyle(target, warnings).properties();
+  EXPECT_THAT(atStart.textShadow.getStoredValue(), testing::IsNull());
+  EXPECT_THAT(atStart.textUnderlinePosition.get(), testing::Optional(TextUnderlinePosition::Auto));
+
+  AnimationSystem().advance(registry, 10.0, nullptr);
+  styleSystem.invalidateComputed(target);
+  const auto& atEnd = *styleSystem.computeStyle(target, warnings).properties();
+  ASSERT_THAT(atEnd.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*atEnd.textShadow.getStoredValue(), testing::SizeIs(1));
+  const TextShadow& shadow = (*atEnd.textShadow.getStoredValue())[0];
+  EXPECT_DOUBLE_EQ(shadow.offsetX.value, 4.0);
+  EXPECT_EQ(shadow.offsetX.unit, Lengthd::Unit::Px);
+  EXPECT_DOUBLE_EQ(shadow.offsetY.value, 0.0);
+  EXPECT_THAT(shadow.color, testing::Optional(css::Color(css::RGBA(0, 0, 255, 255))));
+  EXPECT_THAT(atEnd.textUnderlinePosition.get(),
+              testing::Optional(TextUnderlinePosition::Under | TextUnderlinePosition::Left));
+}
+
 namespace {
 
 /// \p text with each `%` replaced by \p color.

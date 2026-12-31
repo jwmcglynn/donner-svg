@@ -13946,6 +13946,40 @@ TEST(RendererPublicApiTest, RenderElementBoundsIncludePropagatedDecorationShadow
       "render_element_propagated_deco_shadow", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererPublicApiTest, RenderElementBoundsIncludeOffsetUnderlineWithoutShadow) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  static constexpr std::string_view kOffsetUnderlineSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="220" viewBox="0 0 200 220">
+      <text id="target" x="90" y="60" font-family="sans-serif" font-size="24" fill="red"
+            stroke="none" stroke-width="0"
+            style="text-decoration:underline;text-underline-offset:100px">X</text>
+    </svg>)svg";
+  const Vector2i kMaxSize(200, 220);
+  SVGDocument document = ParseDocument(kOffsetUnderlineSvg);
+  const std::optional<SVGElement> target = document.querySelector("#target");
+  ASSERT_THAT(target.has_value(), testing::IsTrue());
+  SVGTextElement typedText = target->cast<SVGTextElement>();
+  ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(1));
+  const Box2d charExtent = ValueOrTestFailure(typedText.getExtentOfChar(0));
+  const double expectedReach = 24.0 + 100.0 + (24.0 * 0.2 * 1.5);
+  const Box2d expectedCrop(Vector2d(std::max(0.0, charExtent.topLeft.x - expectedReach),
+                                    std::max(0.0, charExtent.topLeft.y - expectedReach)),
+                           Vector2d(std::min(200.0, charExtent.bottomRight.x + expectedReach),
+                                    std::min(220.0, charExtent.bottomRight.y + expectedReach)));
+  const Vector2i expectedSize = ComputeExpectedElementImageSize(expectedCrop, kMaxSize);
+
+  Renderer renderer;
+  const RendererBitmap crop = NormalizeSnapshot(renderer.renderElement(*target, kMaxSize).bitmap());
+  ASSERT_THAT(crop.empty(), testing::IsFalse());
+  EXPECT_THAT(crop.dimensions, testing::Eq(expectedSize));
+  ExpectNoFullDocumentInkOutsideCrop(kOffsetUnderlineSvg, expectedCrop,
+                                     "render_element_offset_underline_no_shadow");
+  editor::tests::CompareBitmapToBitmap(
+      crop, RenderFullDocumentRegion(kOffsetUnderlineSvg, expectedCrop, expectedSize),
+      "render_element_offset_underline_no_shadow", editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(RendererPublicApiTest, SupportsFilterLayersMatchesBackendFilterExecution) {
   Renderer renderer;
   const bool expected = renderer.supportsFilterLayers();

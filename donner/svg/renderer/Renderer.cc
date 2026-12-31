@@ -970,14 +970,11 @@ double ComputeTextDecorationReachForBounds(Registry& registry, Entity styleEntit
   return maxReach;
 }
 
-double ComputeTextEffectPaddingForShadow(Registry& registry, Entity styleEntity,
-                                         const PropertyRegistry& props, const Box2d& viewBox,
-                                         const FontMetrics& metrics, double safeFontPx,
-                                         double emphasisPad) {
+double ComputeTextEffectPaddingForShadow(const PropertyRegistry& props, const Box2d& viewBox,
+                                         const FontMetrics& metrics, double emphasisPad,
+                                         double decorationReach) {
   const double rawStrokeWidth = props.strokeWidth.get().value().toPixels(viewBox, metrics);
   const double strokePad = std::max(0.0, std::isfinite(rawStrokeWidth) ? rawStrokeWidth : 0.0);
-  const double decorationReach =
-      ComputeTextDecorationReachForBounds(registry, styleEntity, viewBox, metrics, safeFontPx);
   return emphasisPad + (decorationReach > 0.0 ? decorationReach : strokePad);
 }
 
@@ -1008,11 +1005,16 @@ bool ExpandBoundsForShadowList(const Box2d& baseBounds, const PropertyRegistry& 
   return true;
 }
 
+struct TextEffectPadding {
+  double maxEmphasisPad = 0.0;
+  double maxDecorationReach = 0.0;
+};
+
 bool ExpandBoundsForTextRunStyle(Registry& registry,
                                  const components::ComputedTextGeometryComponent& geometry,
                                  const TextBoundsContext& ctx, const Box2d& baseBounds,
                                  Entity sourceEntity, std::size_t runIndex, bool includeShadows,
-                                 double& maxEmphasisPad, Box2d& localBounds) {
+                                 TextEffectPadding& padding, Box2d& localBounds) {
   const TextRunStyleForBounds runStyle =
       ResolveTextRunStyleForBounds(registry, ctx.styleContext, geometry, sourceEntity, runIndex);
   if (runStyle.properties == nullptr) {
@@ -1030,7 +1032,10 @@ bool ExpandBoundsForTextRunStyle(Registry& registry,
   const double emphasisPad =
       props.textEmphasisStyle.get().value().kind != TextEmphasisStyle::Kind::None ? safeFontPx * 1.4
                                                                                   : 0.0;
-  maxEmphasisPad = std::max(maxEmphasisPad, emphasisPad);
+  const double decorationReach = ComputeTextDecorationReachForBounds(
+      registry, runStyle.styleEntity, ctx.viewBox, metrics, safeFontPx);
+  padding.maxEmphasisPad = std::max(padding.maxEmphasisPad, emphasisPad);
+  padding.maxDecorationReach = std::max(padding.maxDecorationReach, decorationReach);
   if (!includeShadows) {
     return true;
   }
@@ -1038,8 +1043,8 @@ bool ExpandBoundsForTextRunStyle(Registry& registry,
   if (!shadows || shadows->empty()) {
     return true;
   }
-  const double effectPad = ComputeTextEffectPaddingForShadow(
-      registry, runStyle.styleEntity, props, ctx.viewBox, metrics, safeFontPx, emphasisPad);
+  const double effectPad =
+      ComputeTextEffectPaddingForShadow(props, ctx.viewBox, metrics, emphasisPad, decorationReach);
   return ExpandBoundsForShadowList(baseBounds, props, *shadows, ctx.viewBox, metrics, effectPad,
                                    localBounds);
 }
@@ -1050,7 +1055,7 @@ bool ExpandBoundsForTextEffects(Registry& registry,
                                 const TextBoundsContext& ctx, bool includeShadows,
                                 Box2d& localBounds) {
   const Box2d baseBounds = localBounds;
-  double maxEmphasisPad = 0.0;
+  TextEffectPadding padding;
   std::unordered_set<TextStyleBoundsKey, TextStyleBoundsKeyHash> seenStyles;
   const auto visit = [&](Entity sourceEntity, std::size_t runIndex, double layerOpacity) {
     if (ctx.instanceOpacity * layerOpacity <= 0.0 ||
@@ -1058,7 +1063,7 @@ bool ExpandBoundsForTextEffects(Registry& registry,
       return true;
     }
     return ExpandBoundsForTextRunStyle(registry, geometry, ctx, baseBounds, sourceEntity, runIndex,
-                                       includeShadows, maxEmphasisPad, localBounds);
+                                       includeShadows, padding, localBounds);
   };
   for (const IndexedSpanItemForBounds& item : bucket.glyphs) {
     const auto& glyph = geometry.glyphs[item.index];
@@ -1072,8 +1077,9 @@ bool ExpandBoundsForTextEffects(Registry& registry,
       return false;
     }
   }
-  if (maxEmphasisPad > 0.0) {
-    localBounds.addBox(baseBounds.inflatedBy(maxEmphasisPad));
+  const double effectInflate = std::max(padding.maxEmphasisPad, padding.maxDecorationReach);
+  if (effectInflate > 0.0) {
+    localBounds.addBox(baseBounds.inflatedBy(effectInflate));
   }
   return true;
 }
