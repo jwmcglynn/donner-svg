@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/script/DomBindings.h"
 #include "donner/svg/DomEvent.h"
@@ -89,7 +90,7 @@ TEST_F(ScriptConcurrencyTest, BothThreadsChangeTheTree) {
 /// One thread gives the element new text while the script changes the rules of its sheet.
 TEST_F(ScriptConcurrencyTest, BothThreadsChangeAStyleSheet) {
   svg::SVGStyleElement style = svg::SVGStyleElement::Create(*document);
-  ASSERT_TRUE(document->svgElement().appendChild(style).has_value());
+  ASSERT_THAT(document->svgElement().appendChild(style), Succeeds());
   runTogether(
       "{ const sheet = document.styleSheets[0];"
       "  sheet.insertRule('b { fill: blue }', sheet.cssRules.length);"
