@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <vector>
 
 #include "donner/base/Box.h"
 #include "donner/base/DomError.h"
@@ -525,14 +526,90 @@ JSValue IsPointInStroke(DomCall& call) {
   return IsPointInGeometry<true>(call);
 }
 
-JSValue CreateSvgPoint(DomCall& call) {
+namespace {
+
+std::optional<svg::SVGSVGElement> ThisSvgElement(DomCall& call) {
   const std::optional<svg::SVGElement> element = call.thisElement();
   const std::optional<svg::SVGSVGElement> svg =
       element ? element->tryCast<svg::SVGSVGElement>() : std::nullopt;
-  if (!svg) {
-    return element ? JS_ThrowTypeError(call.context(), "Illegal invocation") : JS_EXCEPTION;
+  if (!svg && element) {
+    JS_ThrowTypeError(call.context(), "Illegal invocation");
   }
-  return MakeDomPoint(call.context(), 0.0, 0.0);
+  return svg;
+}
+
+bool ReadRequiredRect(JSContext* context, JSValueConst value, Box2d& outRect) {
+  if (!JS_IsObject(value)) {
+    JS_ThrowTypeError(context, "Argument is not a DOMRectInit object");
+    return false;
+  }
+  double x = 0.0;
+  double y = 0.0;
+  double width = 0.0;
+  double height = 0.0;
+  if (!ReadRectInit(context, value, x, y, width, height)) {
+    return false;
+  }
+  outRect = Box2d::FromXYWH(x, y, width, height);
+  return true;
+}
+
+template <bool kEnclosure>
+JSValue ListMatchingRect(DomCall& call) {
+  const std::optional<svg::SVGSVGElement> svg = ThisSvgElement(call);
+  Box2d rect;
+  std::optional<svg::SVGElement> reference;
+  if (!svg || !ReadRequiredRect(call.context(), call.argument(0), rect) ||
+      !call.optionalElement(1, reference)) {
+    return JS_EXCEPTION;
+  }
+  const std::vector<svg::SVGGraphicsElement> matches =
+      kEnclosure ? svg->getEnclosureList(rect, reference)
+                 : svg->getIntersectionList(rect, reference);
+  std::vector<svg::SVGElement> elements;
+  elements.reserve(matches.size());
+  for (const svg::SVGGraphicsElement& match : matches) {
+    elements.push_back(match);
+  }
+  return call.result(elements);
+}
+
+template <bool kEnclosure>
+JSValue CheckMatchingRect(DomCall& call) {
+  const std::optional<svg::SVGSVGElement> svg = ThisSvgElement(call);
+  const std::optional<svg::SVGElement> target = svg ? call.element(0) : std::nullopt;
+  Box2d rect;
+  if (!target || !ReadRequiredRect(call.context(), call.argument(1), rect)) {
+    return JS_EXCEPTION;
+  }
+  return call.result(kEnclosure ? svg->checkEnclosure(*target, rect)
+                                : svg->checkIntersection(*target, rect));
+}
+
+}  // namespace
+
+JSValue CreateSvgPoint(DomCall& call) {
+  return ThisSvgElement(call) ? MakeDomPoint(call.context(), 0.0, 0.0) : JS_EXCEPTION;
+}
+
+JSValue CreateSvgRect(DomCall& call) {
+  return ThisSvgElement(call) ? MakeDomRect(call.context(), 0.0, 0.0, 0.0, 0.0) : JS_EXCEPTION;
+}
+
+JSValue GetIntersectionList(DomCall& call) {
+  return ListMatchingRect<false>(call);
+}
+
+JSValue GetEnclosureList(DomCall& call) {
+  return ListMatchingRect<true>(call);
+}
+
+JSValue CheckIntersection(DomCall& call) {
+  return CheckMatchingRect<false>(call);
+}
+
+JSValue CheckEnclosure(DomCall& call) {
+  return CheckMatchingRect<true>(call);
 }
 
 void AddGeometryFunctions(ClassBuilder& builder) {

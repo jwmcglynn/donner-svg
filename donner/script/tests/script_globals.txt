@@ -1510,8 +1510,13 @@ global.SVGRectElement.prototype:
   x
   y
 global.SVGSVGElement.prototype:
+  checkEnclosure
+  checkIntersection
   constructor
   createSVGPoint
+  createSVGRect
+  getEnclosureList
+  getIntersectionList
   height
   viewBox
   width

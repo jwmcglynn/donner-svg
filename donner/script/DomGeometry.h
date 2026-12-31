@@ -44,6 +44,21 @@ JSValue IsPointInStroke(DomCall& call);
 /// Implement `SVGSVGElement.prototype.createSVGPoint()`.
 JSValue CreateSvgPoint(DomCall& call);
 
+/// Implement `SVGSVGElement.prototype.createSVGRect()`.
+JSValue CreateSvgRect(DomCall& call);
+
+/// Implement `SVGSVGElement.prototype.getIntersectionList()`.
+JSValue GetIntersectionList(DomCall& call);
+
+/// Implement `SVGSVGElement.prototype.getEnclosureList()`.
+JSValue GetEnclosureList(DomCall& call);
+
+/// Implement `SVGSVGElement.prototype.checkIntersection()`.
+JSValue CheckIntersection(DomCall& call);
+
+/// Implement `SVGSVGElement.prototype.checkEnclosure()`.
+JSValue CheckEnclosure(DomCall& call);
+
 /**
  * Create a JavaScript `DOMPoint` instance with writable `x`, `y`, `z`, and `w` properties.
  *

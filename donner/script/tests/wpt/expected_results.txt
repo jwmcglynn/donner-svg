@@ -1608,10 +1608,10 @@ svg/struct/scripted/svg-checkIntersection-001.svg: OK
   PASS checkIntersection() / checkEnclosure() with null ref. element
 
 svg/struct/scripted/svg-checkIntersection-002.svg: OK
-  FAIL svg-checkIntersection-002
+  PASS svg-checkIntersection-002
 
 svg/struct/scripted/svg-getIntersectionList-001.svg: OK
-  FAIL SVGSVGElement.getIntersectionList()
+  PASS SVGSVGElement.getIntersectionList()
 
 svg/struct/scripted/svg-getIntersectionList-002.svg: OK
   FAIL getIntersectionList() on clipped element
@@ -1620,13 +1620,13 @@ svg/struct/scripted/svg-getIntersectionList-003.svg: OK
   FAIL getIntersectionList() crash test
 
 svg/struct/scripted/svg-getIntersectionList-004.svg: OK
-  FAIL getIntersectionList() with nested <svg>
+  PASS getIntersectionList() with nested <svg>
 
 svg/struct/scripted/svg-getIntersectionList-005.svg: OK
-  FAIL svg-getIntersectionList-005
+  PASS svg-getIntersectionList-005
 
 svg/struct/scripted/svg-getIntersectionList-006.svg: OK
-  FAIL svg-getIntersectionList-006
+  PASS svg-getIntersectionList-006
 
 svg/styling/required-properties.svg: OK
   PASS Property "alignment-baseline" is supported
