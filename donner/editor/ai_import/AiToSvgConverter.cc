@@ -535,16 +535,48 @@ bool AppendPageQuadInUserSpace(std::string* d, const Transform2d& svgFromUser, d
   return true;
 }
 
+void AppendNonNestedRadialHull(std::string* d, const RadialExtendBounds& b, double dist) {
+  const double ux = (b.outerX - b.innerX) / dist;
+  const double uy = (b.outerY - b.innerY) / dist;
+  const double nx = -uy;
+  const double ny = ux;
+  const double cosA = (b.innerR - b.outerR) / dist;
+  const double sinA = std::sqrt(std::max(0.0, 1.0 - cosA * cosA));
+  const Vector2d n1(ux * cosA + nx * sinA, uy * cosA + ny * sinA);
+  const Vector2d n2(ux * cosA - nx * sinA, uy * cosA - ny * sinA);
+  const Vector2d p0a(b.innerX + b.innerR * n1.x, b.innerY + b.innerR * n1.y);
+  const Vector2d p0b(b.innerX + b.innerR * n2.x, b.innerY + b.innerR * n2.y);
+  const Vector2d p1a(b.outerX + b.outerR * n1.x, b.outerY + b.outerR * n1.y);
+  const Vector2d p1b(b.outerX + b.outerR * n2.x, b.outerY + b.outerR * n2.y);
+  AppendQuadSubpath(d, {p0a, p1a, p1b, p0b});
+  if (b.innerR > kNearZero) {
+    AppendCircleSubpath(d, b.innerX, b.innerY, b.innerR);
+  }
+  AppendCircleSubpath(d, b.outerX, b.outerY, b.outerR);
+}
+
 std::optional<std::string> BuildRadialExtendPath(const std::vector<double>& coords,
                                                  bool extendStart, bool extendEnd,
                                                  const Transform2d& svgFromUser, double pageWidth,
-                                                 double pageHeight, bool* evenOddOut) {
+                                                 double pageHeight, bool* evenOddOut,
+                                                 bool* unsupportedNonNestedOut) {
   *evenOddOut = false;
+  *unsupportedNonNestedOut = false;
   const RadialExtendBounds b = ComputeRadialExtendBounds(coords, extendStart, extendEnd);
+  const double dist = std::hypot(b.outerX - b.innerX, b.outerY - b.innerY);
+  const bool nested = std::isfinite(dist) && dist + b.innerR <= b.outerR + 1e-6;
   std::string d;
   if (b.clampOuter) {
     if (b.outerR <= kNearZero) {
       return std::nullopt;
+    }
+    if (!nested && b.cutInner) {
+      *unsupportedNonNestedOut = true;
+      return std::nullopt;
+    }
+    if (!nested) {
+      AppendNonNestedRadialHull(&d, b, dist);
+      return d;
     }
     AppendCircleSubpath(&d, b.outerX, b.outerY, b.outerR);
   } else if (!AppendPageQuadInUserSpace(&d, svgFromUser, pageWidth, pageHeight)) {
@@ -561,12 +593,14 @@ std::optional<std::string> ComputeShadingExtendPath(bool isAxial, const std::vec
                                                     bool extendStart, bool extendEnd,
                                                     const Transform2d& svgFromUser,
                                                     double pageWidth, double pageHeight,
-                                                    bool* evenOddOut) {
+                                                    bool* evenOddOut,
+                                                    bool* unsupportedNonNestedOut) {
   *evenOddOut = false;
+  *unsupportedNonNestedOut = false;
   return isAxial ? BuildAxialExtendPath(coords, extendStart, extendEnd, svgFromUser, pageWidth,
                                         pageHeight)
                  : BuildRadialExtendPath(coords, extendStart, extendEnd, svgFromUser, pageWidth,
-                                         pageHeight, evenOddOut);
+                                         pageHeight, evenOddOut, unsupportedNonNestedOut);
 }
 
 Expected<void, AiImportError> ChargeSvgBytes(std::size_t addBytes, std::size_t offset,
@@ -1213,6 +1247,28 @@ void ApplyTextPositionOp(std::string_view op, StreamCursorState* cursor) {
   }
 }
 
+struct TextPaintFlags {
+  bool doFill = false;
+  bool doStroke = false;
+};
+
+TextPaintFlags ComputeTextPaintFlags(const GraphicsState& state) {
+  const int mode = state.textRenderMode;
+  return TextPaintFlags{
+      .doFill = (mode == 0 || mode == 2 || mode == 4 || mode == 6) &&
+                !state.fillColorSpace.isNoneSeparation,
+      .doStroke = (mode == 1 || mode == 2 || mode == 5 || mode == 6) &&
+                  !state.strokeColorSpace.isNoneSeparation,
+  };
+}
+
+double TextStrokeInverseScale(const Transform2d& textMatrix) {
+  const double det =
+      std::abs(textMatrix.data[0] * textMatrix.data[3] - textMatrix.data[1] * textMatrix.data[2]);
+  const double scale = std::sqrt(det);
+  return (std::isfinite(scale) && scale > kNearZero) ? (1.0 / scale) : 1.0;
+}
+
 class Converter {
 public:
   Converter(const PdfDocument& doc, const AiImportLimits& limits, XMLDocument* xmlDoc,
@@ -1226,7 +1282,11 @@ public:
         warnings_(warnings),
         fontCache_(doc, limits, warnings),
         ocState_(doc),
-        outputBudget_{.maxBytes = limits.maxSvgOutputBytes} {
+        outputBudget_{.maxBytes = limits.maxSvgOutputBytes},
+        remainingTextInputBytes_(
+            limits.maxSvgOutputBytes > std::numeric_limits<std::size_t>::max() / 2u
+                ? limits.maxSvgOutputBytes
+                : std::max<std::size_t>(limits.maxSvgOutputBytes * 2u, 1024u)) {
     layerStack_.push_back(LayerFrame{.node = *svgRoot});
   }
 
@@ -1759,27 +1819,16 @@ private:
     return mode != 3 && mode != 7;
   }
 
-  Expected<void, AiImportError> emitTextString(std::string_view utf8, std::size_t offset,
-                                               const PdfDict& resources,
-                                               StreamCursorState* cursor) {
-    if (utf8.empty() || !checkTextRenderMode(cursor->state.textRenderMode)) {
-      return {};
-    }
-    if (elementCount_ >= limits_.maxElements) {
-      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
-                                      "Generated SVG element count exceeds limit", offset});
-    }
-    if (auto ok = ChargeSvgBytes(16u + EstimatedXmlEscapedBytes(utf8), offset, &outputBudget_);
-        !ok) {
-      return ok;
-    }
+  Expected<void, AiImportError> populateTextNodeAttrs(XMLNode* textNode, std::string_view utf8,
+                                                      const PdfDict& resources,
+                                                      StreamCursorState* cursor,
+                                                      TextPaintFlags paint, std::size_t offset) {
     const PdfFontInfo* font = fontCache_.getFont(cursor->state.fontName, resources);
     const Transform2d uprightFlip = MakeTransform(1.0, 0.0, 0.0, -1.0, 0.0, 0.0);
     const Transform2d svgFromText = uprightFlip * cursor->textMatrix * cursor->state.svgFromUser;
     const std::string fontSize = FormatDouble(std::abs(cursor->state.fontSize));
-    XMLNode textNode = XMLNode::CreateElementNode(*xmlDoc_, "text");
     if (auto ok =
-            SetChargedAttrs(&textNode,
+            SetChargedAttrs(textNode,
                             {{"x", "0"},
                              {"y", "0"},
                              {"xml:space", "preserve"},
@@ -1791,34 +1840,81 @@ private:
     }
     if (IsFiniteTransform(svgFromText) && !svgFromText.isIdentity()) {
       if (auto ok =
-              setChargedAttr(&textNode, "transform", toSVGTransformString(svgFromText), offset);
+              setChargedAttr(textNode, "transform", toSVGTransformString(svgFromText), offset);
           !ok) {
         return ok;
       }
     }
-    if (auto ok = applyTextPaint(&textNode, cursor->state, offset); !ok) {
+    if (auto ok = applyTextPaint(textNode, cursor->state, cursor->textMatrix, paint, offset); !ok) {
       return ok;
     }
-    (void)textNode.appendChild(XMLNode::CreateDataNode(*xmlDoc_, utf8));
-    return appendLeafToActiveParent(std::move(textNode), offset);
+    (void)textNode->appendChild(XMLNode::CreateDataNode(*xmlDoc_, utf8));
+    return {};
   }
 
-  Expected<void, AiImportError> applyTextPaint(XMLNode* textNode, const GraphicsState& state,
-                                               std::size_t offset) {
-    const int mode = state.textRenderMode;
-    const bool doFill = mode == 0 || mode == 2 || mode == 4 || mode == 6;
-    const bool doStroke = mode == 1 || mode == 2 || mode == 5 || mode == 6;
-    if (auto ok = setChargedAttr(textNode, "fill", doFill ? state.fillColor.toHexString() : "none",
-                                 offset);
+  Expected<void, AiImportError> emitTextString(std::string_view utf8, std::size_t offset,
+                                               const PdfDict& resources,
+                                               StreamCursorState* cursor) {
+    if (utf8.empty() || !checkTextRenderMode(cursor->state.textRenderMode)) {
+      return {};
+    }
+    const TextPaintFlags paint = ComputeTextPaintFlags(cursor->state);
+    if (!paint.doFill && !paint.doStroke) {
+      return {};
+    }
+    if (!reserveElements(2u)) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Generated SVG element count exceeds limit", offset});
+    }
+    if (auto ok = ChargeSvgBytes(16u + EstimatedXmlEscapedBytes(utf8), offset, &outputBudget_);
         !ok) {
       return ok;
     }
-    if (doStroke) {
-      if (auto ok = ApplyStrokeStyle(textNode, state, false, 1.0, offset, &outputBudget_); !ok) {
+    XMLNode textNode = XMLNode::CreateElementNode(*xmlDoc_, "text");
+    if (auto ok = populateTextNodeAttrs(&textNode, utf8, resources, cursor, paint, offset); !ok) {
+      return ok;
+    }
+    if (auto ok = appendLeafToActiveParent(std::move(textNode), offset); !ok) {
+      return ok;
+    }
+    if (elementCount_ >= limits_.maxElements) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Generated SVG element count exceeds limit", offset});
+    }
+    ++elementCount_;
+    return {};
+  }
+
+  Expected<void, AiImportError> applyTextPaint(XMLNode* textNode, const GraphicsState& state,
+                                               const Transform2d& textMatrix, TextPaintFlags paint,
+                                               std::size_t offset) {
+    if (auto ok = setChargedAttr(textNode, "fill",
+                                 paint.doFill ? state.fillColor.toHexString() : "none", offset);
+        !ok) {
+      return ok;
+    }
+    if (paint.doStroke) {
+      // SPEC: ISO 32000-1 §9.3.6 applies text stroke metrics in user space, not text space.
+      const double invScale = TextStrokeInverseScale(textMatrix);
+      const bool rescale = std::abs(invScale - 1.0) > kNearZero;
+      if (auto ok = ApplyStrokeStyle(textNode, state, rescale, invScale, offset, &outputBudget_);
+          !ok) {
         return ok;
       }
     }
-    return ApplyBlendModeAndOpacity(textNode, state, doFill, doStroke, offset, &outputBudget_);
+    return ApplyBlendModeAndOpacity(textNode, state, paint.doFill, paint.doStroke, offset,
+                                    &outputBudget_);
+  }
+
+  Expected<std::string, AiImportError> decodeTextBounded(std::string_view raw,
+                                                         const PdfFontInfo* font,
+                                                         std::size_t offset) {
+    if (raw.size() > remainingTextInputBytes_) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Decoded PDF text exceeds SVG output limit", offset});
+    }
+    remainingTextInputBytes_ -= raw.size();
+    return PdfFontCache::decodeString(raw, font, remainingOutputBytes(), offset);
   }
 
   std::size_t remainingOutputBytes() const {
@@ -1833,7 +1929,7 @@ private:
     const PdfFontInfo* font = fontCache_.getFont(cursor->state.fontName, resources);
     for (const ArrayElem& elem : arrOp.mixedArray) {
       if (elem.isString) {
-        auto piece = PdfFontCache::decodeString(elem.text, font, remainingOutputBytes(), offset);
+        auto piece = decodeTextBounded(elem.text, font, offset);
         if (!piece) {
           return Unexpected(piece.error());
         }
@@ -1871,7 +1967,7 @@ private:
       cursor->textMatrix = cursor->textLineMatrix;
     }
     const PdfFontInfo* font = fontCache_.getFont(cursor->state.fontName, resources);
-    auto decoded = PdfFontCache::decodeString(back.text, font, remainingOutputBytes(), offset);
+    auto decoded = decodeTextBounded(back.text, font, offset);
     if (!decoded) {
       return Unexpected(decoded.error());
     }
@@ -2114,10 +2210,14 @@ private:
     if (!*boundedOut) {
       return true;
     }
+    bool unsupportedNonNested = false;
     auto maybePath =
         ComputeShadingExtendPath(isAxial, coords, extendStart, extendEnd, state.svgFromUser,
-                                 pageWidth_, pageHeight_, evenOddOut);
+                                 pageWidth_, pageHeight_, evenOddOut, &unsupportedNonNested);
     if (!maybePath.has_value()) {
+      if (unsupportedNonNested) {
+        warnings_->push_back(AiImportWarning{"Skipped unsupported non-nested radial shading."});
+      }
       return false;
     }
     *pathOut = std::move(*maybePath);
@@ -2524,6 +2624,7 @@ private:
   std::size_t totalPathSegments_ = 0u;
   std::size_t elementCount_ = 1u;  //!< Starts at 1 for the root `<svg>` element.
   SvgOutputBudget outputBudget_;
+  std::size_t remainingTextInputBytes_ = 0u;
   std::size_t clipCounter_ = 0u;
   std::size_t gradCounter_ = 0u;
   bool warnedTextClip_ = false;

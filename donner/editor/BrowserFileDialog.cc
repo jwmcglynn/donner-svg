@@ -39,11 +39,11 @@ void DispatchBrowserRequest(unsigned int id, unsigned int generation, int operat
       const pointers = [];
       try {
         const encoder = new TextEncoder();
-        const payloads = [
+        const payloads = ([
           encoder.encode(result.name ?? ""),
           result.sourceBytes ?? encoder.encode(result.source ?? ""),
-          encoder.encode(result.error ?? ""),
-        ];
+          encoder.encode(result.error ?? "")
+        ]);
         for (const bytes of payloads) {
           const pointer = _malloc(bytes.length + 1);
           if (!pointer) throw new Error('Not enough memory for this file.');

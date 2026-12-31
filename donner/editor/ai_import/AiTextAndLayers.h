@@ -52,9 +52,8 @@ struct PdfFontInfo {
 
   /// Declared CMap code-space range (`begincodespacerange` .. `endcodespacerange`).
   struct CodeSpaceRange {
-    std::size_t byteLen = 1u;  //!< Byte width of codes in this range (1..4).
-    std::uint32_t low = 0u;    //!< Inclusive lower code bound.
-    std::uint32_t high = 0u;   //!< Inclusive upper code bound.
+    std::uint32_t low = 0u;   //!< Inclusive lower code bound.
+    std::uint32_t high = 0u;  //!< Inclusive upper code bound.
   };
 
   std::string familyName;                              //!< Sanitized CSS/SVG `font-family` name.
@@ -63,8 +62,11 @@ struct PdfFontInfo {
       differences;  //!< `/Encoding /Differences` overrides.
   std::unordered_map<std::uint64_t, std::string>
       toUnicode;  //!< Bounded `/ToUnicode` lookup keyed by `(byteLen << 32) | code`.
-  std::vector<CodeSpaceRange> codeSpaceRanges;  //!< Declared source code-space ranges.
-  std::array<bool, 5> hasToUnicodeLength{};     //!< Present source byte lengths (indices 1..4).
+  std::array<std::vector<CodeSpaceRange>, 5>
+      codeSpaceByLen;                             //!< Sorted disjoint ranges per byte width.
+  std::array<bool, 256> singleByteInCodeSpace{};  //!< O(1) lookup for 1-byte code-space ranges.
+  std::array<bool, 5> hasToUnicodeLength{};       //!< Present source byte lengths (indices 1..4).
+  std::size_t codeSpaceCount = 0u;                //!< Total accepted code-space ranges.
 };
 
 /// Lazy per-resource cache for PDF `/Font` dictionaries and Optional Content metadata.

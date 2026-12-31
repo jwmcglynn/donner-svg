@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <span>
 #include <sstream>
 #include <string>
@@ -1834,6 +1835,93 @@ TEST(AiImportTest,
     searchPos += 7u;
   }
   EXPECT_EQ(imgCount, 5u);
+}
+
+TEST(AiImportTest,
+     CoversNonNestedRadialNoneTextSeparationDataNodeBudgetTextStrokeScaleAndCMapIndex) {
+  // 1. Non-nested radial shading preserves the swept hull (not just endpoint circle).
+  const std::string nonNestedPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+      "/Resources << /Shading << /SR 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "/SR sh\n"),
+      "<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [0 50 0 100 50 20] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+  });
+  auto nonNestedRes = ConvertAiToSvg(ToBytes(nonNestedPdf));
+  ASSERT_TRUE(nonNestedRes.has_value()) << nonNestedRes.error();
+  EXPECT_THAT(nonNestedRes->svg, HasSubstr("M0 50 L"));
+  EXPECT_THAT(nonNestedRes->svg, HasSubstr("M80 50 A20 20"));
+
+  // 2. /Separation /None suppresses text fill/stroke while advancing textMatrix.
+  const std::string noneTextPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+      "/Resources << /ColorSpace << /NoInk [/Separation /None /DeviceRGB "
+      "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >>] >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 10 Tf /NoInk cs 1 scn (Hide) Tj 0 g (Show) Tj ET\n"),
+  });
+  auto noneTextRes = ConvertAiToSvg(ToBytes(noneTextPdf));
+  ASSERT_TRUE(noneTextRes.has_value()) << noneTextRes.error();
+  EXPECT_THAT(noneTextRes->svg, Not(HasSubstr("Hide")));
+  EXPECT_THAT(noneTextRes->svg, HasSubstr(">Show</text>"));
+  EXPECT_THAT(noneTextRes->svg, HasSubstr("transform=\"translate(20, 100)\""));
+
+  // 3. Text data nodes count against maxElements (element + data node = 2).
+  const std::string textCapPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 10 Tf (A) Tj ET\n"),
+  });
+  AiImportLimits exactTextCap;
+  exactTextCap.maxElements = 2u;
+  auto blockedTextCap = ConvertAiToSvg(ToBytes(textCapPdf), exactTextCap);
+  ASSERT_FALSE(blockedTextCap.has_value());
+  EXPECT_EQ(blockedTextCap.error().code, AiImportErrorCode::LimitExceeded);
+
+  // 4. Stroked text keeps stroke-width and dash metrics independent of textMatrix scale.
+  const std::string strokeTextPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", "1 w [4 2] 0 d BT /F1 12 Tf 2 0 0 2 10 20 Tm 1 Tr (A) Tj ET\n"),
+  });
+  auto strokeTextRes = ConvertAiToSvg(ToBytes(strokeTextPdf));
+  ASSERT_TRUE(strokeTextRes.has_value()) << strokeTextRes.error();
+  EXPECT_THAT(strokeTextRes->svg, HasSubstr("stroke-width=\"0.5\""));
+  EXPECT_THAT(strokeTextRes->svg, HasSubstr("stroke-dasharray=\"2 1\""));
+
+  // 5. Indexed CMap ranges + text input budget block repeated unmapped 1-byte Form Tj DoS.
+  std::string manyRanges = "/CIDInit /ProcSet findresource begin\n256 begincodespacerange\n";
+  for (int i = 0; i < 256; ++i) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "<%02X> <%02X>\n", i, i);
+    manyRanges.append(buf);
+  }
+  manyRanges.append("endcodespacerange\n1 beginbfchar\n<41> <0041>\nendbfchar\n");
+  const std::string repeatedTj =
+      "/Fm Do /Fm Do /Fm Do /Fm Do /Fm Do /Fm Do /Fm Do /Fm Do /Fm Do /Fm Do\n";
+  const std::string formBody = "BT /F1 12 Tf (" + std::string(300u, 'z') + ") Tj ET\n";
+  const std::string dosPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /Fm 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", repeatedTj),
+      MakeStreamObj("/Type /XObject /Subtype /Form /BBox [0 0 100 100] "
+                    "/Resources << /Font << /F1 6 0 R >> >>",
+                    formBody),
+      "<< /Type /Font /Subtype /Type0 /BaseFont /Idx /ToUnicode 7 0 R >>",
+      MakeStreamObj("", manyRanges),
+  });
+  AiImportLimits tightTextInput;
+  tightTextInput.maxSvgOutputBytes = 512u;
+  auto dosRes = ConvertAiToSvg(ToBytes(dosPdf), tightTextInput);
+  ASSERT_FALSE(dosRes.has_value());
+  EXPECT_EQ(dosRes.error().code, AiImportErrorCode::LimitExceeded);
 }
 
 }  // namespace

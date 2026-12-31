@@ -530,13 +530,13 @@ bool ApplyCodeSpaceRangeEntry(const PdfToken& lowTok, const PdfToken& highTok,
     return false;
   }
   const std::size_t len = lowTok.text.size();
-  if (info->codeSpaceRanges.size() < kMaxCodeSpaceRanges && len >= 1u && len <= 4u &&
+  if (info->codeSpaceCount < kMaxCodeSpaceRanges && len >= 1u && len <= 4u &&
       len == highTok.text.size()) {
     const std::uint32_t low = ReadBigEndianCode(lowTok.text);
     const std::uint32_t high = ReadBigEndianCode(highTok.text);
     if (low <= high) {
-      info->codeSpaceRanges.push_back(
-          PdfFontInfo::CodeSpaceRange{.byteLen = len, .low = low, .high = high});
+      ++info->codeSpaceCount;
+      info->codeSpaceByLen[len].push_back(PdfFontInfo::CodeSpaceRange{.low = low, .high = high});
     }
   }
   return true;
@@ -739,6 +739,70 @@ void ApplyFontEncoding(const PdfDocument& doc, const PdfValue& encVal, PdfFontIn
   }
 }
 
+void MergeSortedRanges(std::vector<PdfFontInfo::CodeSpaceRange>* ranges) {
+  std::sort(ranges->begin(), ranges->end(),
+            [](const auto& a, const auto& b) { return a.low < b.low; });
+  std::size_t write = 0u;
+  for (std::size_t i = 1u; i < ranges->size(); ++i) {
+    auto& prev = (*ranges)[write];
+    const auto& cur = (*ranges)[i];
+    if (cur.low <= prev.high || (prev.high < UINT32_MAX && cur.low == prev.high + 1u)) {
+      prev.high = std::max(prev.high, cur.high);
+    } else {
+      (*ranges)[++write] = cur;
+    }
+  }
+  ranges->resize(write + 1u);
+}
+
+void FinalizeCodeSpaceIndex(PdfFontInfo* info) {
+  info->singleByteInCodeSpace.fill(false);
+  for (std::size_t len = 1u; len <= 4u; ++len) {
+    auto& ranges = info->codeSpaceByLen[len];
+    if (!ranges.empty()) {
+      MergeSortedRanges(&ranges);
+    }
+  }
+  for (const auto& r : info->codeSpaceByLen[1]) {
+    for (std::uint32_t c = r.low; c <= r.high && c < 256u; ++c) {
+      info->singleByteInCodeSpace[c] = true;
+    }
+  }
+}
+
+bool ContainsCodeInSortedRanges(const std::vector<PdfFontInfo::CodeSpaceRange>& ranges,
+                                std::uint32_t code) {
+  if (ranges.empty()) {
+    return false;
+  }
+  auto it = std::upper_bound(
+      ranges.begin(), ranges.end(), code,
+      [](std::uint32_t value, const PdfFontInfo::CodeSpaceRange& r) { return value < r.low; });
+  if (it == ranges.begin()) {
+    return false;
+  }
+  --it;
+  return code <= it->high;
+}
+
+bool MatchDeclaredCodeSpace(std::string_view raw, std::size_t pos, const PdfFontInfo& font,
+                            std::size_t* lenOut, std::uint32_t* codeOut) {
+  if (font.singleByteInCodeSpace[static_cast<unsigned char>(raw[pos])]) {
+    *lenOut = 1u;
+    *codeOut = static_cast<unsigned char>(raw[pos]);
+    return true;
+  }
+  for (std::size_t len = 2u; len <= 4u && pos + len <= raw.size(); ++len) {
+    const std::uint32_t code = ReadBigEndianCode(raw.substr(pos, len));
+    if (ContainsCodeInSortedRanges(font.codeSpaceByLen[len], code)) {
+      *lenOut = len;
+      *codeOut = code;
+      return true;
+    }
+  }
+  return false;
+}
+
 struct CodeMatch {
   std::size_t byteLen = 1u;
   const std::string* replacement = nullptr;
@@ -746,16 +810,13 @@ struct CodeMatch {
 };
 
 CodeMatch MatchToUnicodeAt(std::string_view raw, std::size_t pos, const PdfFontInfo& font) {
-  for (const PdfFontInfo::CodeSpaceRange& range : font.codeSpaceRanges) {
-    if (pos + range.byteLen <= raw.size()) {
-      const std::uint32_t code = ReadBigEndianCode(raw.substr(pos, range.byteLen));
-      if (code >= range.low && code <= range.high) {
-        auto it = font.toUnicode.find(PackToUnicodeKey(range.byteLen, code));
-        return CodeMatch{.byteLen = range.byteLen,
-                         .replacement = it != font.toUnicode.end() ? &it->second : nullptr,
-                         .inCodeSpace = true};
-      }
-    }
+  std::size_t csLen = 0u;
+  std::uint32_t csCode = 0u;
+  if (MatchDeclaredCodeSpace(raw, pos, font, &csLen, &csCode)) {
+    auto it = font.toUnicode.find(PackToUnicodeKey(csLen, csCode));
+    return CodeMatch{.byteLen = csLen,
+                     .replacement = it != font.toUnicode.end() ? &it->second : nullptr,
+                     .inCodeSpace = true};
   }
   for (std::size_t len = 1u; len <= 4u && pos + len <= raw.size(); ++len) {
     if (!font.hasToUnicodeLength[len]) {
@@ -893,6 +954,7 @@ void ParseCMapTokens(std::span<const uint8_t> decoded, const AiImportLimits& lim
       ParseBfRangeSection(decoded, &pos, limits, &entriesProcessed, info);
     }
   }
+  FinalizeCodeSpaceIndex(info);
 }
 
 }  // namespace
