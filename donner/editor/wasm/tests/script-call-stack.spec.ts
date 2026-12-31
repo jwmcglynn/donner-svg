@@ -9,9 +9,9 @@ import { expect, type Page, test } from "@playwright/test";
 // Asyncify, as the editor for browsers without JSPI is.
 //
 // The limit is provisional. The test "measure the depth" goes until the browser stops the module.
-// Then the limit can be based on real depths. It always fails, so that CI prints what it measured. It
-// is the last test, after the one with the requirements. "report larger limits" only reports. The runs
-// of both may end their worker, and no other test sees that.
+// Then the limit can be based on real depths. It and "report larger limits" always fail, so that CI
+// prints what they found. The requirements are in the first test. The runs of the other two may end
+// their worker, and no other test sees that.
 const baseUrl = process.env.DONNER_WASM_BASE_URL || "http://127.0.0.1:8000";
 const moduleUrl = `${baseUrl}/script_call_stack_module.js`;
 
@@ -119,6 +119,13 @@ async function measureDepth(
   return String(Math.round(normal[shape] + (stopped.usedBytes - normal.bytes) / bytesPerLevel));
 }
 
+/** Makes CI print the log, which it does for failed tests only. */
+function failOnPurpose(): never {
+  throw new Error(
+    "This version only measures the depth of scripts. Remove this check before the merge.",
+  );
+}
+
 test.describe("script call stack", () => {
   test.describe.configure({ timeout: 300_000 });
 
@@ -149,13 +156,14 @@ test.describe("script call stack", () => {
   test("report larger limits", async ({ browserName, page }) => {
     for (const factor of kLargerFactors) {
       for (const name of kScripts) {
-        const found = problem(await runModule(page, factor, [name]), 1);
+        const found = problem(await runModule(page, factor, [name]), 1)?.slice(0, 300);
         console.log(
           `script-stack-depth: browser=${browserName} script=${name} factor=${factor} ` +
             `result=${found ?? "safe"}`,
         );
       }
     }
+    failOnPurpose();
   });
 
   test("measure the depth", async ({ browserName, page }) => {
@@ -171,9 +179,6 @@ test.describe("script call stack", () => {
         report(state, shape, await measureDepth(page, before, shape, normal, double));
       }
     }
-    // A failed test makes CI print the lines above.
-    throw new Error(
-      "This version only measures the depth of scripts. Remove this test before the merge.",
-    );
+    failOnPurpose();
   });
 });
