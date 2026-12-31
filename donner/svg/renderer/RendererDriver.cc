@@ -3652,7 +3652,7 @@ bool IsTextBoxIncomplete(const Registry& registry, Entity textRoot,
 /// @param data Entity with the attributes of the element.
 bool IsRefusedContentWithoutBounds(const components::RenderingInstanceComponent& instance,
                                    EntityHandle data) {
-  if (IsRefusedUse(instance.styleHandle(*data.registry()), data)) {
+  if (components::IsRefusedUse(instance.styleHandle(*data.registry()), data)) {
     return true;
   }
   const auto* image = data.try_get<components::LoadedImageComponent>();
