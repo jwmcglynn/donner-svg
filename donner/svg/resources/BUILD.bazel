@@ -45,6 +45,7 @@ donner_cc_library(
     hdrs = ["ImageResource.h"],
     visibility = [
         "//donner/editor:__subpackages__",
+        "//donner/lottie:__subpackages__",
         "//donner/svg:__subpackages__",
     ],
 )

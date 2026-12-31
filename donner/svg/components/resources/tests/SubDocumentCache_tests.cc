@@ -23,6 +23,7 @@
 #include "donner/css/CSS.h"
 #include "donner/css/parser/StylesheetParser.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
@@ -1807,6 +1808,40 @@ TEST_F(ResourceManagerContextTest, LoadResourcesLoadsRasterImage) {
   EXPECT_GT(size->x, 0);
   EXPECT_GT(size->y, 0);
   EXPECT_FALSE(warnings.hasWarnings());
+}
+
+/// An image that has to wait for memory counts as refused by a limit, also if its href changes and
+/// changes back. It loads once there is room.
+TEST_F(ResourceManagerContextTest, ImageThatWaitsForMemoryIsRefusedUntilItLoads) {
+  constexpr std::size_t kImageBytes = 2 * 2 * 4;
+  DocumentResourceFamilyBudget::Limits limits;
+  limits.decodedImageBytes = kImageBytes;
+  const auto budget = std::make_shared<DocumentResourceFamilyBudget>(limits);
+  registry_.ctx().emplace<DocumentResourceFamilyContext>(DocumentResourceFamilyContext{budget});
+  ASSERT_THAT(budget->reserve(DocumentResourceFamilyBudget::Kind::DecodedImage, kImageBytes),
+              testing::IsTrue());
+  const Entity imageEntity = addImage(kTinyPngDataUrl);
+
+  setResourceLoader(std::make_unique<TestResourceLoader>());
+
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(testing::Message() << "load " << i);
+    registry_.remove<LoadedImageComponent>(imageEntity);  // As a change of the href does.
+    ParseWarningSink warnings;
+    resourceManager_->loadResources(warnings, AcceptAnyFont);
+    EXPECT_THAT(registry_.try_get<LoadedImageComponent>(imageEntity),
+                testing::Pointee(testing::AllOf(
+                    testing::Field(&LoadedImageComponent::image, testing::Eq(std::nullopt)),
+                    testing::Field(&LoadedImageComponent::refusedByLimit, testing::IsTrue()))));
+  }
+
+  budget->release(DocumentResourceFamilyBudget::Kind::DecodedImage, kImageBytes);
+  ParseWarningSink warnings;
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
+  EXPECT_THAT(registry_.try_get<LoadedImageComponent>(imageEntity),
+              testing::Pointee(testing::AllOf(
+                  testing::Field(&LoadedImageComponent::image, testing::Ne(std::nullopt)),
+                  testing::Field(&LoadedImageComponent::refusedByLimit, testing::IsFalse()))));
 }
 
 TEST_F(ResourceManagerContextTest, GetImageSizeReturnsNulloptWithoutLoadedImage) {
