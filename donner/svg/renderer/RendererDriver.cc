@@ -3432,15 +3432,6 @@ const components::ComputedSizedElementComponent* ResolveInstanceSizedElement(
   return instance.dataHandle(registry).try_get<components::ComputedSizedElementComponent>();
 }
 
-/// Whether a limit refused the content of a `<use>` with the data \p data, a copy or another file.
-/// @param style Entity with the copies of this occurrence of the element.
-/// @param data Entity with the attributes of the element.
-bool IsRefusedUse(EntityHandle style, EntityHandle data) {
-  const auto* trees = style.try_get<components::ComputedShadowTreeComponent>();
-  return (trees != nullptr && trees->isRefused(components::ShadowBranchType::Main)) ||
-         data.all_of<components::RefusedExternalUseComponent>();
-}
-
 /// Whether \p length is a size of zero that the document gives.
 bool IsZeroSize(const std::optional<Lengthd>& length) {
   return length.has_value() && !length->hasMathExpr() && length->value == 0.0;
@@ -3485,13 +3476,18 @@ bool HasMarkers(const components::RenderingInstanceComponent& instance) {
          instance.markerEnd.has_value();
 }
 
+/// Whether a limit refused the path of the shape \p instance.
+bool IsRefusedShape(Registry& registry, const components::RenderingInstanceComponent& instance) {
+  return components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
+      .all_of<components::RefusedComputedPathComponent>();
+}
+
 /// Whether a limit refused the path of the shape \p instance, and the fill, stroke or markers of
 /// the shape would leave a mark. Each marker counts, because the vertices are not known.
 bool IsVisibleRefusedShape(Registry& registry,
                            const components::RenderingInstanceComponent& instance,
                            const components::ComputedStyleComponent& style) {
-  if (!components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
-           .all_of<components::RefusedComputedPathComponent>()) {
+  if (!IsRefusedShape(registry, instance)) {
     return false;
   }
   const PaintParams paint = toPaintParams(registry, instance, style);
@@ -3502,19 +3498,24 @@ bool IsVisibleRefusedShape(Registry& registry,
 /// would be seen.
 bool IsRefusedUseOrShape(Registry& registry, const components::RenderingInstanceComponent& instance,
                          const components::ComputedStyleComponent& style) {
-  return IsRefusedUse(instance.styleHandle(registry), instance.dataHandle(registry)) ||
+  return components::IsRefusedUse(instance.styleHandle(registry), instance.dataHandle(registry)) ||
          IsVisibleRefusedShape(registry, instance, style);
 }
 
-/// Whether the clip of \p instance is placed by the box of a shape that lost its path to a limit.
-/// Such a clip can be empty, and then no loss inside it counts.
-bool IsClippedByRefusedShape(Registry& registry,
-                             const components::RenderingInstanceComponent& instance,
-                             const components::ComputedStyleComponent& style) {
+/// Whether the clip of \p instance is placed by a box that lacks refused content. Such a clip can
+/// be empty or elsewhere, and then no loss inside it counts. In a container, content that would not
+/// be seen counts too, which can hide more than the document asks for.
+bool IsClippedByIncompleteBox(Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              const components::ComputedStyleComponent& style) {
   const bool usesBox =
       instance.basicClipPath || (instance.clipPath.has_value() &&
                                  instance.clipPath->units == ClipPathUnits::ObjectBoundingBox);
-  return usesBox && instance.visible && IsVisibleRefusedShape(registry, instance, style);
+  if (!usesBox || !instance.lacksRefusedContent) {
+    return false;
+  }
+  return !IsRefusedShape(registry, instance) ||
+         (instance.visible && IsVisibleRefusedShape(registry, instance, style));
 }
 
 bool IsPlainVisibleLeaf(const components::RenderingInstanceComponent& instance) {
@@ -4460,7 +4461,7 @@ ResolvedClip RendererDriver::resolveElementClip(
       (clipGeometryCopyBudget_->rejected() || PreparedClipGeometryWasRefused(instance, registry))) {
     recordLostContent();
   }
-  recordRefusedContent(IsClippedByRefusedShape(registry, instance, style));
+  recordRefusedContent(IsClippedByIncompleteBox(registry, instance, style));
   applyExternalUseClipBounds(clip, registry, instance);
   if (!IsDocumentRoot(registry, instance)) {
     clip.clipRect = std::nullopt;
@@ -6277,7 +6278,7 @@ bool IsMaskProofWrapper(ElementType type) {
 /// `<use>` whose content the proof cannot see, because it is in another file or was refused.
 const components::ElementTypeComponent* KnownMaskProofType(const EntityHandle& style,
                                                            const EntityHandle& data) {
-  return data.all_of<components::ExternalUseComponent>() || IsRefusedUse(style, data)
+  return data.all_of<components::ExternalUseComponent>() || components::IsRefusedUse(style, data)
              ? nullptr
              : data.try_get<components::ElementTypeComponent>();
 }

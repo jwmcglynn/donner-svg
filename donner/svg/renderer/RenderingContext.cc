@@ -449,8 +449,20 @@ public:
     bool traverseChildren = false;
     bool selectSwitchChild = false;
     int layerDepth = 0;
+    std::size_t refusedContentsBefore = 0;  ///< Value of \ref refusedContents_ before this node.
     std::optional<ContextPaintServers> savedContextPaintServers;
   };
+
+  /// Counts \p instance if a limit refused its content. Its descendants count on their own.
+  /// @param geometry Entity with the path of the instance.
+  /// @return The count before that.
+  std::size_t countRefusedContent(const RenderingInstanceComponent& instance,
+                                  EntityHandle geometry) {
+    const bool isRefused =
+        geometry.all_of<RefusedComputedPathComponent>() ||
+        IsRefusedUse(instance.styleHandle(registry_), instance.dataHandle(registry_));
+    return std::exchange(refusedContents_, refusedContents_ + static_cast<std::size_t>(isRefused));
+  }
 
   Box2d localViewportClip(Entity treeEntity, const Box2d& bounds) const {
     // INVARIANT: Layout reports viewport bounds before the viewBox mapping. Store them in the
@@ -620,6 +632,7 @@ public:
     instance.clipRect = clipRect;
     instance.dataEntity = dataHandle.entity();
     instance.textSpanRoot = textSpanRoot;
+    const std::size_t refusedContentsBefore = countRefusedContent(instance, geometryHandle);
 
     if (verbose_) {
       std::cout << "Instantiating " << dataHandle.get<ElementTypeComponent>().type() << " ";
@@ -781,6 +794,7 @@ public:
         .traverseChildren = traverseChildren,
         .selectSwitchChild = dataHandle.get<ElementTypeComponent>().type() == ElementType::Switch,
         .layerDepth = layerDepth,
+        .refusedContentsBefore = refusedContentsBefore,
         .savedContextPaintServers = std::move(savedContextPaintServers),
     };
   }
@@ -1331,11 +1345,12 @@ public:
   }
 
   void finishTraversalNode(PreparedTraversalNode& prepared, Entity* lastRenderedEntityIfSubtree) {
-    registry_.get<RenderingInstanceComponent>(prepared.styleEntity).subtreeLastEntity =
-        lastRenderedEntity_;
+    auto& instance = registry_.get<RenderingInstanceComponent>(prepared.styleEntity);
+    instance.subtreeLastEntity = lastRenderedEntity_;
+    instance.lacksRefusedContent = refusedContents_ != prepared.refusedContentsBefore;
 
     if (prepared.layerDepth > 0) {
-      registry_.get<RenderingInstanceComponent>(prepared.styleEntity).subtreeInfo =
+      instance.subtreeInfo =
           SubtreeInfo{prepared.styleEntity, lastRenderedEntity_, prepared.layerDepth};
     }
 
@@ -2156,8 +2171,12 @@ public:
     const Entity savedOffscreenRoot = std::exchange(offscreenRoot_, firstEntity);
     const bool savedOnIsolatedSpine = std::exchange(onIsolatedSpine_, false);
     const Entity savedLastRenderedEntity = lastRenderedEntity_;
+    // INVARIANT: Restore the count. This content is not a part of the box of the element that uses
+    // it.
+    const std::size_t savedRefusedContents = refusedContents_;
     Entity lastEntity = entt::null;
     traverseTree(firstEntity, &lastEntity);
+    refusedContents_ = savedRefusedContents;
     onIsolatedSpine_ = savedOnIsolatedSpine;
     offscreenRoot_ = savedOffscreenRoot;
     // INVARIANT: Restore the last rendered entity. Only the element that uses this content draws
@@ -2902,6 +2921,8 @@ private:
   Entity lastRenderedEntity_ = entt::null;
   /// Cached participating `::first-letter` source entities per text root for this pass.
   std::unordered_map<Entity, std::unordered_set<Entity>> firstLetterSourceCache_;
+  /// Number of instances so far that lack content because a limit refused it.
+  std::size_t refusedContents_ = 0;
   /// Root of the offscreen subtree, such as pattern or marker content, being instantiated.
   Entity offscreenRoot_ = entt::null;
   /// Holds the current paint servers for resolving the `context-fill` and `context-stroke` paint
@@ -3220,6 +3241,12 @@ void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSin
 }
 
 }  // namespace
+
+bool IsRefusedUse(EntityHandle style, EntityHandle data) {
+  const auto* trees = style.try_get<ComputedShadowTreeComponent>();
+  return (trees != nullptr && trees->isRefused(ShadowBranchType::Main)) ||
+         data.all_of<RefusedExternalUseComponent>();
+}
 
 bool IsDormantDefinitionUse(Registry& registry, Entity entity,
                             const ShadowTreeComponent& shadowTree) {
