@@ -141,6 +141,9 @@ TEST(PropertyRegistryTest, KeywordValuesExposeSupportedSpellings) {
   EXPECT_THAT(PropertyRegistry::keywordValues("font-size"), testing::Contains("larger"));
   EXPECT_THAT(PropertyRegistry::keywordValues("font-weight"), testing::Contains("bolder"));
   EXPECT_THAT(PropertyRegistry::keywordValues("cursor"), testing::Contains("crosshair"));
+  EXPECT_THAT(PropertyRegistry::keywordValues("display"),
+              testing::AllOf(testing::Contains("flow-root"), testing::Contains("inline-flex"),
+                             testing::Not(testing::Contains("-webkit-box"))));
   EXPECT_THAT(PropertyRegistry::keywordValues("fill"),
               testing::ElementsAre("none", "context-fill", "context-stroke"));
   EXPECT_THAT(PropertyRegistry::keywordValues("stroke"),
@@ -2487,6 +2490,132 @@ TEST(PropertyRegistry, InvalidStrokeLinejoinPreservesEarlierDeclaration) {
     PropertyRegistry registry;
     registry.parseStyle(std::string("stroke-linejoin: round; stroke-linejoin: ") + invalid);
     EXPECT_THAT(registry.strokeLinejoin.get(), Optional(StrokeLinejoin::Round));
+  }
+}
+
+TEST(PropertyRegistry, DisplayAcceptsEveryValueOfCssDisplay) {
+  struct Case {
+    std::string_view value;
+    std::string_view computed;
+  };
+  // The shortest form of each value is from the table in CSS Display 3 section 2.
+  constexpr Case kCases[] = {
+      {"block", "block"},
+      {"inline", "inline"},
+      {"run-in", "run-in"},
+      {"flow", "block"},
+      {"flow-root", "flow-root"},
+      {"table", "table"},
+      {"flex", "flex"},
+      {"grid", "grid"},
+      {"ruby", "ruby"},
+      {"list-item", "list-item"},
+      {"none", "none"},
+      {"contents", "contents"},
+      {"table-row-group", "table-row-group"},
+      {"table-header-group", "table-header-group"},
+      {"table-footer-group", "table-footer-group"},
+      {"table-row", "table-row"},
+      {"table-cell", "table-cell"},
+      {"table-column-group", "table-column-group"},
+      {"table-column", "table-column"},
+      {"table-caption", "table-caption"},
+      {"ruby-base", "ruby-base"},
+      {"ruby-text", "ruby-text"},
+      {"ruby-base-container", "ruby-base-container"},
+      {"ruby-text-container", "ruby-text-container"},
+      {"inline-block", "inline-block"},
+      {"inline-table", "inline-table"},
+      {"inline-flex", "inline-flex"},
+      {"inline-grid", "inline-grid"},
+
+      {"block flow", "block"},
+      {"block flow-root", "flow-root"},
+      {"block table", "table"},
+      {"block flex", "flex"},
+      {"block grid", "grid"},
+      {"block ruby", "block ruby"},
+      {"inline flow", "inline"},
+      {"inline flow-root", "inline-block"},
+      {"inline table", "inline-table"},
+      {"inline flex", "inline-flex"},
+      {"inline grid", "inline-grid"},
+      {"inline ruby", "ruby"},
+      {"run-in flow", "run-in"},
+      {"run-in flow-root", "run-in flow-root"},
+      {"run-in table", "run-in table"},
+      {"run-in flex", "run-in flex"},
+      {"run-in grid", "run-in grid"},
+      {"run-in ruby", "run-in ruby"},
+
+      {"block list-item", "list-item"},
+      {"flow list-item", "list-item"},
+      {"block flow list-item", "list-item"},
+      {"flow-root list-item", "flow-root list-item"},
+      {"block flow-root list-item", "flow-root list-item"},
+      {"inline list-item", "inline list-item"},
+      {"inline flow list-item", "inline list-item"},
+      {"inline flow-root list-item", "inline flow-root list-item"},
+      {"run-in list-item", "run-in list-item"},
+      {"run-in flow list-item", "run-in list-item"},
+      {"run-in flow-root list-item", "run-in flow-root list-item"},
+
+      // The keywords can be in any order, and their case does not matter.
+      {"flex block", "flex"},
+      {"flow-root inline", "inline-block"},
+      {"ruby  block", "block ruby"},
+      {"list-item inline flow-root", "inline flow-root list-item"},
+      {"flow-root list-item inline", "inline flow-root list-item"},
+      {"list-item flow block", "list-item"},
+      {"Inline-FLEX", "inline-flex"},
+      {"BLOCK Grid", "grid"},
+      {"inline/**/flex", "inline-flex"},
+
+      // Browsers also accept these names from before the flexbox standard.
+      {"-webkit-box", "-webkit-box"},
+      {"-webkit-inline-box", "-webkit-inline-box"},
+      {"-webkit-flex", "flex"},
+      {"-webkit-inline-flex", "inline-flex"},
+  };
+
+  for (const auto& [value, computed] : kCases) {
+    SCOPED_TRACE(value);
+    const auto declarations = css::CSS::ParseStyleAttribute("display: " + std::string(value));
+    ASSERT_THAT(declarations, testing::SizeIs(1));
+    PropertyRegistry registry;
+    EXPECT_THAT(registry.parseProperty(declarations.front(), Specificity()), Eq(std::nullopt));
+    ASSERT_TRUE(registry.display.isSpecified());
+    std::ostringstream text;
+    text << registry.display.get().value();
+    EXPECT_THAT(text.str(), Eq(computed));
+  }
+}
+
+TEST(PropertyRegistry, DisplayDropsOtherValues) {
+  constexpr std::string_view kValues[] = {
+      "invalid", "flexbox", "-moz-box", "-webkit-grid", "1", "'block'", "block, flex", "flex()",
+
+      // Values with one keyword only.
+      "none flow", "none list-item", "table-row flow", "block table-cell", "inline-block flow",
+      "inline inline-flex", "grid inline-grid", "block -webkit-box", "contents list-item",
+      "block contents",
+
+      // Two keywords of the same kind.
+      "block block", "block inline", "inline run-in", "flow flow", "flow flow-root", "flex grid",
+      "table ruby", "list-item list-item", "list-item block block", "block list-item block",
+      "flow list-item flow", "block flow list-item flow",
+
+      // A list item has no other inner layout.
+      "flex list-item", "list-item grid", "table list-item", "inline ruby list-item"};
+
+  for (const std::string_view value : kValues) {
+    SCOPED_TRACE(value);
+    const auto declarations = css::CSS::ParseStyleAttribute("display: " + std::string(value));
+    ASSERT_THAT(declarations, testing::SizeIs(1));
+    PropertyRegistry registry;
+    EXPECT_THAT(registry.parseProperty(declarations.front(), Specificity()),
+                ParseErrorIs("Invalid display value"));
+    EXPECT_FALSE(registry.display.isSpecified());
   }
 }
 

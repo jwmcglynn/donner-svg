@@ -33,32 +33,56 @@ bool IsLonghandOf(std::string_view name, std::string_view shorthand) {
   return std::ranges::find(longhands, name) != longhands.end();
 }
 
+/// Whether \p value cannot be in a declaration of any property, not even inside a function or
+/// block.
+bool IsInvalidEverywhere(const css::ComponentValue& value) {
+  using css::Token;
+  if (value.is<css::Function>()) {
+    return std::ranges::any_of(value.get<css::Function>().values, IsInvalidEverywhere);
+  }
+  if (value.is<css::SimpleBlock>()) {
+    return std::ranges::any_of(value.get<css::SimpleBlock>().values, IsInvalidEverywhere);
+  }
+  // SPEC: CSS Syntax 3, section 8.2, `<declaration-value>`.
+  return value.isToken<Token::BadString>() || value.isToken<Token::BadUrl>() ||
+         value.isToken<Token::CloseParenthesis>() || value.isToken<Token::CloseSquareBracket>() ||
+         value.isToken<Token::CloseCurlyBracket>();
+}
+
 /// Whether Donner accepts the declaration. Some of its parsers accept an empty list, which is not a
 /// value of the property.
 bool IsSupported(const css::Declaration& declaration) {
   // SPEC: CSS Custom Properties, section 2.2: a custom property can have an empty value.
   const bool canBeEmpty = std::string_view(declaration.name).starts_with("--");
   return (canBeEmpty || !declaration.values.empty()) &&
+         std::ranges::none_of(declaration.values, IsInvalidEverywhere) &&
          svg::PropertyRegistry::supportsDeclaration(declaration);
 }
 
-/// Whether a declaration of the attribute counts. A property that Donner does not know stays,
-/// because it can matter to other programs that read the document.
-bool IsKept(const css::Declaration& declaration) {
-  return !svg::PropertyRegistry::isSupportedPropertyName(declaration.name) ||
-         (!declaration.values.empty() &&
-          svg::PropertyRegistry::supportsStyleAttributeDeclaration(declaration));
+/// Whether a declaration counts. A property that Donner does not know stays, because it can matter
+/// to other programs that read the document.
+bool IsKept(const css::Declaration& declaration, InlineStyle::Origin origin) {
+  if (std::ranges::any_of(declaration.values, IsInvalidEverywhere)) {
+    return false;
+  }
+  if (!svg::PropertyRegistry::isSupportedPropertyName(declaration.name)) {
+    return true;
+  }
+  return origin == InlineStyle::Origin::StyleSheet
+             ? IsSupported(declaration)
+             : !declaration.values.empty() &&
+                   svg::PropertyRegistry::supportsStyleAttributeDeclaration(declaration);
 }
 
 }  // namespace
 
-InlineStyle::InlineStyle(std::string_view attribute) {
-  std::vector<css::Declaration> parsed = css::CSS::ParseStyleAttribute(attribute);
+InlineStyle::InlineStyle(std::string_view text, Origin origin) {
+  std::vector<css::Declaration> parsed = css::CSS::ParseStyleAttribute(text);
   // INVARIANT: The time limit of a script cannot interrupt this function. A script chooses the
   // names, so a hash table could still need quadratic time.
   std::map<RcString, const css::Declaration*, NameOrder> applying;
   for (const css::Declaration& declaration : parsed) {
-    if (!IsKept(declaration)) {
+    if (!IsKept(declaration, origin)) {
       continue;
     }
     const auto [it, isNew] = applying.try_emplace(declaration.name, &declaration);

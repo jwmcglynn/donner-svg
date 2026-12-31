@@ -15,6 +15,7 @@
 #include "donner/script/QuickJsSymbols.h"
 #include "donner/script/ScriptEngine.h"
 #include "donner/script/ScriptEvents.h"
+#include "donner/script/ScriptStyleSheets.h"
 #include "donner/script/ScriptTimers.h"
 #include "donner/script/ScriptUrls.h"
 #include "donner/svg/ElementType.h"
@@ -204,6 +205,22 @@ public:
   /// Objects of the class `URL`.
   ScriptUrls& urls() { return urls_; }
 
+  /// Objects of the style sheets.
+  ScriptStyleSheets& styleSheets() { return styleSheets_; }
+
+  /// Get the result of \ref setStyleSheetOf, or `undefined`. \p elementObject must be the object of
+  /// an element.
+  JSValueConst styleSheetOf(JSValueConst elementObject) const {
+    return static_cast<const Node*>(JS_GetOpaque(elementObject, elementClass_))->styleSheet;
+  }
+
+  /// Keep the object of a style sheet as long as the object of its element. Takes ownership of
+  /// \p sheet.
+  void setStyleSheetOf(JSContext* context, JSValueConst elementObject, JSValue sheet) const {
+    auto* node = static_cast<Node*>(JS_GetOpaque(elementObject, elementClass_));
+    JS_FreeValue(context, std::exchange(node->styleSheet, sheet));
+  }
+
   /// Functions that wait for a time.
   ScriptTimers& timers() { return timers_; }
 
@@ -329,6 +346,7 @@ private:
                                     ///< \ref collect runs.
     /// The views that a script used. Each has its own allocation, because objects point to it.
     std::vector<std::unique_ptr<View>> views;
+    JSValue styleSheet = JS_UNDEFINED;      ///< See \ref setStyleSheetOf. Owned.
     JSValue next = JS_UNDEFINED;            ///< Next object in a removed tree. Owned. Only for
                                             ///< \ref collect.
     std::vector<ScriptListener> listeners;  ///< In the order in which they were added.
@@ -394,6 +412,7 @@ private:
   JSValue functionConstructor_ = JS_UNDEFINED;
   std::unordered_map<Entity, std::unique_ptr<Node>> nodes_;
   ScriptEvents events_;
+  ScriptStyleSheets styleSheets_;
   ScriptTimers timers_;
   ScriptUrls urls_;
   std::vector<ScriptListener> documentListeners_;

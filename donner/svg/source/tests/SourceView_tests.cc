@@ -216,6 +216,12 @@ TEST(SourceViewTests, MapStylesheetRangeTranslatesLocalOffsetsToFileBytes) {
   const std::size_t start = *mapped->start.offset;
   const std::size_t end = *mapped->end.offset;
   EXPECT_THAT(view.sourceText().substr(start, end - start), Eq("fill"));
+
+  // These rules are not in the source.
+  ASSERT_THAT(style.setRules("a { } rect { fill: red }"), testing::Ne(std::nullopt));
+  EXPECT_THAT(
+      view.mapStylesheetRange(style, SourceRange{FileOffset::Offset(7), FileOffset::Offset(11)}),
+      Eq(std::nullopt));
 }
 
 TEST(SourceViewTests, MovingElementPreservesChildReplacedAfterXmlNodeAppend) {

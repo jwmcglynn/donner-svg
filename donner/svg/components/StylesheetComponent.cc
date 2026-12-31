@@ -175,7 +175,8 @@ StylesheetSourceMap FindStylesheetPositions(Registry& registry, Entity entity,
   if (mutations == nullptr || !mutations->hasObserver()) {
     return stylesheet.sourceMap;
   }
-  if (stylesheet.isUserAgentStylesheet || stylesheet.isDocumentLinkedStylesheet) {
+  if (stylesheet.isUserAgentStylesheet || stylesheet.isDocumentLinkedStylesheet ||
+      stylesheet.ownRules()) {
     return {};
   }
   const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
@@ -226,9 +227,17 @@ void StylesheetComponent::installParsedStylesheet(const RcStringOrRef& str,
   stylesheet = std::move(parsed);
   resetImports();
 
-  // Every path that loads or mutates a stylesheet ends here, so recomputing the cache alongside
-  // the parse keeps it from going stale.
+  // INVARIANT: Every path that loads or mutates a stylesheet ends here, so recomputing the cache
+  // alongside the parse keeps it from going stale.
   rebuildSelectorCaches();
+  contentId_ = contentRevision_;
+  ownRules_ = std::nullopt;
+}
+
+void StylesheetComponent::replaceRules(const RcStringOrRef& rules) {
+  const RcString elementText = std::move(text);
+  parseStylesheet(rules);
+  ownRules_ = std::exchange(text, elementText);
 }
 
 void StylesheetComponent::resetImports() {
