@@ -50,6 +50,7 @@ struct DomEventInit {
   std::optional<DomPointerData> pointer;  ///< State of the pointer, if it caused the event.
   std::optional<SVGElement> relatedTarget;  ///< The element that the pointer or the focus came
                                             ///< from or goes to.
+  std::optional<std::int64_t> timeDetail;   ///< Repeat index or zero for animation timing events.
 };
 
 /**
@@ -122,6 +123,9 @@ public:
   const std::optional<DomPointerData>& pointer() const UTILS_LIFETIME_BOUND {
     return init_.pointer;
   }
+
+  /// Detail for an animation timing event (`TimeEvent`), if this event is one.
+  std::optional<std::int64_t> timeDetail() const { return init_.timeDetail; }
 
   /// Part of the dispatch that is running.
   Phase eventPhase() const { return phase_; }

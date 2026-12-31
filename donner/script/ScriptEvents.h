@@ -26,10 +26,11 @@ enum class EventInterface : std::uint8_t {
   PointerEvent,
   WheelEvent,
   FocusEvent,
+  TimeEvent,
 };
 
 /// Number of values of \ref EventInterface.
-inline constexpr std::size_t kEventInterfaceCount = 7;
+inline constexpr std::size_t kEventInterfaceCount = 8;
 
 /// What the object of an event shows. It never owns the document, unlike a \ref svg::DomEvent.
 struct ScriptEvent {

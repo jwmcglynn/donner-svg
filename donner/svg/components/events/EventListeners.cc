@@ -48,6 +48,31 @@ bool HasEventAttribute(std::string_view type) {
   return std::ranges::binary_search(kTypes, type);
 }
 
+/// Event attribute name for an animation timing event, or empty for other event types.
+std::string_view AnimationEventAttribute(std::string_view type) {
+  if (type == "beginEvent") {
+    return "onbegin";
+  }
+  if (type == "endEvent") {
+    return "onend";
+  }
+  if (type == "repeatEvent") {
+    return "onrepeat";
+  }
+  return {};
+}
+
+/// Whether \p target is a declarative SVG animation element.
+bool IsAnimationElement(const Registry& registry, Entity target) {
+  const auto* elementType = registry.try_get<ElementTypeComponent>(target);
+  if (elementType == nullptr) {
+    return false;
+  }
+  const ElementType type = elementType->type();
+  return type == ElementType::Animate || type == ElementType::AnimateMotion ||
+         type == ElementType::AnimateTransform || type == ElementType::Set;
+}
+
 }  // namespace
 
 ListenerHandle AddEventListener(Registry& registry, Entity target, std::string_view type,
@@ -104,12 +129,24 @@ bool HasEventListener(const Registry& registry, Entity target, std::string_view 
 
 std::optional<RcString> FindEventAttribute(const Registry& registry, Entity target,
                                            std::string_view type) {
-  if (!registry.valid(target) || !HasScripts(registry) || !HasEventAttribute(type)) {
+  if (!registry.valid(target) || !HasScripts(registry)) {
     return std::nullopt;
   }
   const auto* attributes = registry.try_get<donner::components::AttributesComponent>(target);
+  if (attributes == nullptr) {
+    return std::nullopt;
+  }
+  // SPEC: SVG 2, section 15.8: `onbegin`, `onend`, and `onrepeat` apply only to animation elements.
+  if (const std::string_view animationAttribute = AnimationEventAttribute(type);
+      !animationAttribute.empty()) {
+    return IsAnimationElement(registry, target) ? attributes->getAttribute(animationAttribute)
+                                                : std::nullopt;
+  }
+  if (!HasEventAttribute(type)) {
+    return std::nullopt;
+  }
   const std::string name = "on" + std::string(type);
-  return attributes != nullptr ? attributes->getAttribute(std::string_view(name)) : std::nullopt;
+  return attributes->getAttribute(std::string_view(name));
 }
 
 std::vector<std::shared_ptr<const EventListener>> FindEventListeners(const Registry& registry,

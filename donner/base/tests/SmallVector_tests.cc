@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <memory>
 
 namespace donner {
@@ -323,11 +324,25 @@ TEST(SmallVector, NonTrivialTypeUsage) {
  * Validates that a SmallVector can push back elements using move semantics.
  */
 TEST(SmallVector, PushBackMove) {
-  SmallVector<std::string, 4> vec;
-  std::string hello = "hello";
+  struct MoveTracked {
+    std::string value;
+    bool movedFrom = false;
+
+    explicit MoveTracked(std::string v) : value(std::move(v)) {}
+    MoveTracked(const MoveTracked& other) : value(other.value) {}
+    MoveTracked(MoveTracked&& other) noexcept : value(std::move(other.value)) {
+      other.movedFrom = true;
+    }
+    MoveTracked& operator=(const MoveTracked&) = default;
+    MoveTracked& operator=(MoveTracked&&) noexcept = default;
+  };
+
+  SmallVector<MoveTracked, 4> vec;
+  MoveTracked hello("hello");
   vec.push_back(std::move(hello));  // NOLINT
-  EXPECT_THAT(vec, ElementsAre("hello"));
-  EXPECT_FALSE(hello.empty());
+  ASSERT_EQ(vec.size(), 1u);
+  EXPECT_EQ(vec[0].value, "hello");
+  EXPECT_TRUE(hello.movedFrom);
 }
 
 /**
@@ -816,6 +831,26 @@ TEST(SmallVector, AssignEmptyRange) {
   std::vector<int> empty;
   vec.assign(empty.begin(), empty.end());
   EXPECT_TRUE(vec.empty());
+}
+
+TEST(SmallVector, MovePushBackReserveAndOverAlignedTypes) {
+  SmallVector<std::unique_ptr<int>, 2> moveOnly;
+  moveOnly.push_back(std::make_unique<int>(10));
+  moveOnly.push_back(std::make_unique<int>(20));
+  moveOnly.push_back(std::make_unique<int>(30));
+  EXPECT_THAT(moveOnly,
+              ElementsAre(testing::Pointee(10), testing::Pointee(20), testing::Pointee(30)));
+  moveOnly.reserve(8);
+  EXPECT_GE(moveOnly.capacity(), 8u);
+
+  struct alignas(64) OverAligned {
+    std::uint64_t value = 0;
+  };
+  SmallVector<OverAligned, 2> aligned;
+  for (std::uint64_t i = 0; i < 6; ++i) {
+    aligned.push_back(OverAligned{i});
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(&aligned[static_cast<std::size_t>(i)]) % 64u, 0u);
+  }
 }
 
 }  // namespace donner
