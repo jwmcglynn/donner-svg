@@ -1281,6 +1281,8 @@ bool radialCirclesCoincide(const Vector2d& center, double radius, const Vector2d
           NearEquals(radius, focalRadius, kConcentricRadiusTolerance));
 }
 
+/// Resolves the `gradientTransform` of a gradient, or the identity if it has none.
+/// @return The transform, all zero if it is singular, or nullopt if it is not finite.
 std::optional<Transform2d> resolveGradientTransform(
     const components::ComputedLocalTransformComponent* maybeTransformComponent,
     const Box2d& viewBox, const FontMetrics& fontMetrics) {
@@ -1294,18 +1296,17 @@ std::optional<Transform2d> resolveGradientTransform(
   if (!maybeParentFromEntity.has_value()) {
     return std::nullopt;
   }
-  // Apply the `transform-origin` pivot in the same `Translate(-origin)*M*Translate(origin)` order
-  // used for shapes (LayoutSystem::getEntityFromParentTransform, #609). Donner's `operator*` is
-  // left-first (`A * B` applies A, then B), so the pivot-out `Translate(-origin)` must come first
-  // and the pivot-back `Translate(origin)` last. The reversed order pushes the gradient center off
-  // the shape, collapsing scaled radial gradients to a single stop color (#621).
+  // INVARIANT: Translate by `-origin` first, as LayoutSystem::getEntityFromParentTransform does for
+  // shapes. The other order moves the center of a scaled gradient off the shape (#621).
   const Transform2d pivotedParentFromEntity =
       Transform2d::Translate(-origin) * *maybeParentFromEntity * Transform2d::Translate(origin);
   if (!std::all_of(std::begin(pivotedParentFromEntity.data), std::end(pivotedParentFromEntity.data),
                    [](double value) { return std::isfinite(value); })) {
     return std::nullopt;
   }
-  return pivotedParentFromEntity;
+  // INVARIANT: Test the gradient's own transform. A transform after it can magnify the rounding
+  // error, and the product would then not count as singular.
+  return IsSingular(pivotedParentFromEntity) ? Transform2d::Scale(0.0) : pivotedParentFromEntity;
 }
 
 /// Whether \p bounds has no size on an axis, so that objectBoundingBox units do not exist in it.
@@ -1464,18 +1465,17 @@ bool GradientPaintsNothing(EntityHandle handle,
   return radial != nullptr && (radial->r.value < 0.0 || radial->fr.value < 0.0);
 }
 
-/// Makes the shader of the linear or radial gradient \p handle from its converted \p stops. One
-/// stop with a singular transform gives none.
+/// Makes the shader of the linear or radial gradient \p handle from its converted \p stops. A
+/// singular transform gives none.
 ///
 /// @param userSpaceViewBox View box that the lengths of a `userSpaceOnUse` gradient refer to.
 /// @param[out] lost Set if the shader cannot be made although \p pathFromGradientUnits is not
-///   singular.
+///   singular. The caller clears it.
 std::optional<tiny_skia::Shader> MakeLinearOrRadialShader(
     EntityHandle handle, const components::ComputedGradientComponent& gradient,
     const Box2d& userSpaceViewBox, const Transform2d& pathFromGradientUnits,
     std::vector<tiny_skia::GradientStop> stops, bool& lost) {
-  const bool singular = IsSingular(pathFromGradientUnits);
-  if (singular && stops.size() == 1) {
+  if (IsSingular(pathFromGradientUnits)) {
     return std::nullopt;
   }
   const bool objectBoundingBox = gradient.gradientUnits == GradientUnits::ObjectBoundingBox;
@@ -1490,7 +1490,6 @@ std::optional<tiny_skia::Shader> MakeLinearOrRadialShader(
     shader = instantiateRadialGradientShader(*radial, gradient, bounds, objectBoundingBox,
                                              std::move(stops), shaderTransform, lost);
   }
-  lost = lost && !singular;
   return shader;
 }
 

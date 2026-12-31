@@ -2462,6 +2462,11 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
     }
     contextFromPattern =
         Transform2d::Translate(-origin) * *maybeParentFromEntity * Transform2d::Translate(origin);
+    // INVARIANT: Test the pattern's own transform. A transform after it can magnify the rounding
+    // error, and the product would then not count as singular.
+    if (IsSingular(contextFromPattern)) {
+      return std::nullopt;
+    }
   }
 
   const Transform2d entityFromContextTransform =

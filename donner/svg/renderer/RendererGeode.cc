@@ -686,7 +686,8 @@ bool IsFiniteGradientTransform(const Transform2d& destFromSource) {
 
 /// Resolve the `gradientTransform` attribute of a gradient into a concrete
 /// Transform2d. If the referenced entity has no transform component, returns
-/// identity. Returns `std::nullopt` if resolving or pivoting the transform overflows.
+/// identity. A singular transform gives one that is all zero. Returns
+/// `std::nullopt` if resolving or pivoting the transform overflows.
 /// Mirrors the logic in the software renderer.
 std::optional<Transform2d> resolveGradientTransform(
     const components::ComputedLocalTransformComponent* maybeTransformComponent,
@@ -700,15 +701,16 @@ std::optional<Transform2d> resolveGradientTransform(
   if (!maybeParentFromEntity.has_value()) {
     return std::nullopt;
   }
-  // Pivot order matches shapes (LayoutSystem::getEntityFromParentTransform, #609) and the software
-  // renderer: `Translate(-origin)*M*Translate(origin)` (left-first `operator*`). The reversed order
-  // pushes a scaled gradient's center off the shape, collapsing it to one stop color (#621).
+  // INVARIANT: Translate by `-origin` first, as LayoutSystem::getEntityFromParentTransform does for
+  // shapes. The other order moves the center of a scaled gradient off the shape (#621).
   const Transform2d pivotedParentFromEntity =
       Transform2d::Translate(-origin) * *maybeParentFromEntity * Transform2d::Translate(origin);
   if (!IsFiniteGradientTransform(pivotedParentFromEntity)) {
     return std::nullopt;
   }
-  return pivotedParentFromEntity;
+  // INVARIANT: Test the gradient's own transform. A transform after it can magnify the rounding
+  // error, and the product would then not count as singular.
+  return IsSingular(pivotedParentFromEntity) ? Transform2d::Scale(0.0) : pivotedParentFromEntity;
 }
 
 /// Resolved frame for either kind of gradient: the bounds against which
