@@ -906,6 +906,22 @@ std::string LongClipPathData(std::size_t segments) {
   return data;
 }
 
+/// Groups whose basic shapes use up the work that one document may spend on them.
+std::string SpendBasicShapeWork() {
+  constexpr std::size_t kSegments = 60000;
+  constexpr std::size_t kGroups = CircleClipGeometryBudget::kMaximumWork / (2 * kSegments) + 1;
+  // Each group measures the path for its basic shape.
+  std::string result;
+  for (std::size_t i = 0; i < kGroups; ++i) {
+    result += R"svg(<g style="clip-path: circle(1px)">)svg";
+  }
+  result += "<path d=\"" + LongClipPathData(kSegments) + "\"/>";
+  for (std::size_t i = 0; i < kGroups; ++i) {
+    result += "</g>";
+  }
+  return result;
+}
+
 TEST_F(RenderingContextTest, SharedLargeClipPathRetentionIsBoundedAcrossClippedElements) {
   std::string svg =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
@@ -1128,18 +1144,7 @@ TEST_F(RenderingContextTest, NestedClipPathDagRetainsRecordsWithoutMultiplyingAc
 /// The transforms of `#inner` could overflow together, so its records are copied into `#outer`
 /// instead of shared. The copy still tells that a limit refused the basic shape in it.
 TEST_F(RenderingContextTest, CopiedNestedClipRecordsKeepARefusalOfTheirGeometry) {
-  constexpr std::size_t kSegments = 60000;
-  constexpr std::size_t kGroups = CircleClipGeometryBudget::kMaximumWork / (2 * kSegments) + 1;
-  // Each group measures the path for its basic shape.
-  std::string spendBasicShapeWork;
-  for (std::size_t i = 0; i < kGroups; ++i) {
-    spendBasicShapeWork += R"svg(<g style="clip-path: circle(1px)">)svg";
-  }
-  spendBasicShapeWork += "<path d=\"" + LongClipPathData(kSegments) + "\"/>";
-  for (std::size_t i = 0; i < kGroups; ++i) {
-    spendBasicShapeWork += "</g>";
-  }
-
+  const std::string spendBasicShapeWork = SpendBasicShapeWork();
   for (const bool refused : {false, true}) {
     SCOPED_TRACE(testing::Message() << "refused=" << refused);
     auto document = ParseSVG(R"svg(
@@ -1168,6 +1173,53 @@ TEST_F(RenderingContextTest, CopiedNestedClipRecordsKeepARefusalOfTheirGeometry)
         testing::Each(testing::VariantWith<ComputedClipPathsComponent::ClipPath>(testing::_)));
     EXPECT_THAT(clip->geometryRefused, testing::Eq(refused));
   }
+}
+
+/// Expects that a clip path keeps the mark of a refused limit when its only child is \p child. The
+/// clip of the child, `#half`, needs the box of the child, which a limit can refuse to measure.
+void ExpectOnlyClipChildKeepsARefusalOfItsBox(std::string_view child) {
+  const std::string spendBasicShapeWork = SpendBasicShapeWork();
+  for (const bool refused : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "refused=" << refused);
+    ParseWarningSink sink = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+          <clipPath id="half" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/>
+          </clipPath>
+          <rect id="r" width="32" height="32"/>
+          <clipPath id="direct">)svg" +
+            std::string(child) + R"svg(</clipPath>
+          <clipPath id="nested"><rect width="64" height="64" clip-path="url(#direct)"/></clipPath>
+          </defs>)svg" +
+            (refused ? spendBasicShapeWork : std::string()) + R"svg(
+          <rect id="directTarget" width="64" height="64" clip-path="url(#direct)"/>
+          <rect id="nestedTarget" width="64" height="64" clip-path="url(#nested)"/></svg>)svg",
+        sink);
+    ASSERT_THAT(parsed, NoParseError());
+    SVGDocument document = std::move(parsed).result();
+    RenderingContext context(document.registry());
+    context.instantiateRenderTree(false, sink);
+
+    for (const std::string_view id : {"#directTarget", "#nestedTarget"}) {
+      SCOPED_TRACE(id);
+      const auto target = document.querySelector(id);
+      ASSERT_TRUE(target.has_value());
+      const auto* clip = target->entityHandle().try_get<ComputedClipPathsComponent>();
+      ASSERT_THAT(clip, NotNull());
+      EXPECT_THAT(clip->sharedList, NotNull());
+      EXPECT_THAT(clip->geometryRefused, testing::Eq(refused));
+    }
+  }
+}
+
+TEST_F(RenderingContextTest, ClipPathWithOnlyAUseKeepsARefusalOfItsBox) {
+  ExpectOnlyClipChildKeepsARefusalOfItsBox(R"svg(<use href="#r" clip-path="url(#half)"/>)svg");
+}
+
+TEST_F(RenderingContextTest, ClipPathWithOnlyATextKeepsARefusalOfItsBox) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectOnlyClipChildKeepsARefusalOfItsBox(
+      R"svg(<text x="4" y="32" font-size="32" clip-path="url(#half)">H</text>)svg");
 }
 
 TEST_F(RenderingContextTest, SharedClipPathPreservesDepthBoundsRegardlessOfElementOrder) {

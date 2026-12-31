@@ -21987,7 +21987,11 @@ std::string ClipPathsWithManyReferences() {
       <clipPath id="cyclic">
         <rect width="64" height="64" style="clip-path: circle(1000px)"/>
         <rect width="1" height="1" clip-path="url(#cyclic)"/>
-      </clipPath>)svg";
+      </clipPath>
+      <clipPath id="half" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath>
+      <rect id="wide" width="128" height="64"/>
+      <clipPath id="use"><use href="#wide" clip-path="url(#half)"/></clipPath>
+      <clipPath id="outerUse"><rect width="64" height="64" clip-path="url(#use)"/></clipPath>)svg";
 }
 
 /// Groups without ink whose basic shapes use up the work that one document may spend on them. Each
@@ -22033,6 +22037,8 @@ TEST_F(RendererRegressionTests, MaskWithAShapeWhoseClipWasRefusedInPreparationHi
        spent + R"svg(<rect width="1" height="1" clip-path="url(#shape)"/>)svg"},
       {"basic_shape_in_a_nested_clip_path", "url(#outer)", "url(#outer)", spent},
       {"basic_shape_in_a_clip_path_that_refers_to_itself", "url(#cyclic)", "url(#cyclic)", spent},
+      {"box_of_the_only_use_in_a_clip_path", "url(#use)", "url(#use)", spent},
+      {"box_of_the_only_use_in_a_nested_clip_path", "url(#outerUse)", "url(#outerUse)", spent},
   };
   const RendererBitmap shown = ImageOf(R"svg(<rect width="64" height="64" fill="#008000"/>)svg");
   const RendererBitmap hidden = ImageOf("");
