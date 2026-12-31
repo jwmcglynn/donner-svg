@@ -123,7 +123,8 @@ INSTANTIATE_TEST_SUITE_P(ZeroLength, CanonicalTextTest,
 INSTANTIATE_TEST_SUITE_P(SizeWithoutAUnit, CanonicalTextTest,
                          testing::Values(TextCase{"width", "100", "100px"},
                                          TextCase{"height", "1.5", "1.5px"},
-                                         TextCase{"width", "1e2", "100px"}));
+                                         TextCase{"width", "1e2", "100px"},
+                                         TextCase{"width", "1e308", "1e308px"}));
 
 INSTANTIATE_TEST_SUITE_P(
     Unit, CanonicalTextTest,
