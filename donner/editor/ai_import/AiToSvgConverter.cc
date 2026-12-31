@@ -1558,9 +1558,11 @@ private:
     return status;
   }
 
-  Expected<void, AiImportError> dispatchOperator(std::string_view op, std::size_t offset,
-                                                 const PdfDict& resources,
-                                                 StreamCursorState* cursor, std::size_t depth) {
+  UTILS_NOINLINE Expected<void, AiImportError> dispatchOperator(std::string_view op,
+                                                                std::size_t offset,
+                                                                const PdfDict& resources,
+                                                                StreamCursorState* cursor,
+                                                                std::size_t depth) {
     if (IsOneOf(op,
                 {"BT", "ET", "Tm", "Td", "TD", "T*", "Tf", "TL", "Tr", "Tj", "TJ", "'", "\""})) {
       return handleTextOp(op, offset, resources, cursor);
@@ -1584,10 +1586,11 @@ private:
     return dispatchStyleOrResourceOp(op, offset, resources, cursor, depth);
   }
 
-  Expected<void, AiImportError> dispatchStyleOrResourceOp(std::string_view op, std::size_t offset,
-                                                          const PdfDict& resources,
-                                                          StreamCursorState* cursor,
-                                                          std::size_t depth) {
+  UTILS_NOINLINE Expected<void, AiImportError> dispatchStyleOrResourceOp(std::string_view op,
+                                                                         std::size_t offset,
+                                                                         const PdfDict& resources,
+                                                                         StreamCursorState* cursor,
+                                                                         std::size_t depth) {
     if (IsOneOf(op, {"w", "J", "j", "M", "d"})) {
       ApplyStrokeOperator(op, cursor->operands, &cursor->state);
     } else if (IsOneOf(op, {"g", "G", "rg", "RG", "k", "K"})) {
@@ -1609,9 +1612,10 @@ private:
     return {};
   }
 
-  Expected<void, AiImportError> openOptionalContentLayer(std::string_view name, bool visible,
-                                                         std::size_t offset,
-                                                         StreamCursorState* cursor) {
+  UTILS_NOINLINE Expected<void, AiImportError> openOptionalContentLayer(std::string_view name,
+                                                                        bool visible,
+                                                                        std::size_t offset,
+                                                                        StreamCursorState* cursor) {
     if (!hasNestingCapacity()) {
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                       "Clip/layer container nesting exceeds limit", offset});
@@ -1642,9 +1646,10 @@ private:
     return {};
   }
 
-  Expected<void, AiImportError> handleMarkedContentOp(std::string_view op, std::size_t offset,
-                                                      const PdfDict& resources,
-                                                      StreamCursorState* cursor) {
+  UTILS_NOINLINE Expected<void, AiImportError> handleMarkedContentOp(std::string_view op,
+                                                                     std::size_t offset,
+                                                                     const PdfDict& resources,
+                                                                     StreamCursorState* cursor) {
     if (op == "EMC") {
       closeMarkedContent(cursor);
       return {};
@@ -1698,8 +1703,9 @@ private:
     }
   }
 
-  Expected<void, AiImportError> handleGraphicsStateOp(std::string_view op, std::size_t offset,
-                                                      StreamCursorState* cursor) {
+  UTILS_NOINLINE Expected<void, AiImportError> handleGraphicsStateOp(std::string_view op,
+                                                                     std::size_t offset,
+                                                                     StreamCursorState* cursor) {
     if (op == "q") {
       if (cursor->stateStack.size() >= limits_.maxNestingDepth) {
         return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
@@ -1804,8 +1810,8 @@ private:
     return {};
   }
 
-  Expected<void, AiImportError> handlePathOp(std::string_view op, std::size_t offset,
-                                             StreamCursorState* cursor) {
+  UTILS_NOINLINE Expected<void, AiImportError> handlePathOp(std::string_view op, std::size_t offset,
+                                                            StreamCursorState* cursor) {
     if (IsOneOf(op, {"m", "l"})) {
       return appendMoveOrLine(op == "m", offset, cursor);
     }
@@ -1883,7 +1889,8 @@ private:
     return {};
   }
 
-  Expected<void, AiImportError> pushPendingClip(std::size_t offset, StreamCursorState* cursor) {
+  UTILS_NOINLINE Expected<void, AiImportError> pushPendingClip(std::size_t offset,
+                                                               StreamCursorState* cursor) {
     if (cursor->pendingClipRule == ClipRule::None) {
       return {};
     }
@@ -1921,8 +1928,9 @@ private:
     return {};
   }
 
-  Expected<void, AiImportError> handlePaintOp(std::string_view op, std::size_t offset,
-                                              StreamCursorState* cursor) {
+  UTILS_NOINLINE Expected<void, AiImportError> handlePaintOp(std::string_view op,
+                                                             std::size_t offset,
+                                                             StreamCursorState* cursor) {
     if (IsOneOf(op, {"s", "b", "b*"}) && cursor->hasCurrentPoint && !cursor->path.empty() &&
         cursor->path.back().kind != PathCmd::Kind::Close) {
       if (auto ok = reserveSegment(offset); !ok) {
@@ -2013,8 +2021,9 @@ private:
     return {};
   }
 
-  Expected<void, AiImportError> emitTextString(std::string_view utf8, std::size_t offset,
-                                               StreamCursorState* cursor) {
+  UTILS_NOINLINE Expected<void, AiImportError> emitTextString(std::string_view utf8,
+                                                              std::size_t offset,
+                                                              StreamCursorState* cursor) {
     if (utf8.empty() || !checkTextRenderMode(cursor->state.textRenderMode) || hasEmptyClip()) {
       return {};
     }
@@ -2149,8 +2158,9 @@ private:
     return {};
   }
 
-  Expected<void, AiImportError> handleTextOp(std::string_view op, std::size_t offset,
-                                             const PdfDict& resources, StreamCursorState* cursor) {
+  UTILS_NOINLINE Expected<void, AiImportError> handleTextOp(std::string_view op, std::size_t offset,
+                                                            const PdfDict& resources,
+                                                            StreamCursorState* cursor) {
     if (op == "BT") {
       cursor->textMatrix = Transform2d{};
       cursor->textLineMatrix = Transform2d{};
@@ -2408,8 +2418,9 @@ private:
     return true;
   }
 
-  Expected<void, AiImportError> emitParsedShading(const CachedShading& shading,
-                                                  const GraphicsState& state, std::size_t offset) {
+  UTILS_NOINLINE Expected<void, AiImportError> emitParsedShading(const CachedShading& shading,
+                                                                 const GraphicsState& state,
+                                                                 std::size_t offset) {
     if (shading.skip) {
       return {};
     }
@@ -2483,8 +2494,8 @@ private:
                          .stops = evaluateShadingStopList(*fns, *cs, d0, d1)};
   }
 
-  Expected<CachedShading, AiImportError> parseShadingDict(const PdfDict& shDict,
-                                                          const PdfDict& resources) {
+  UTILS_NOINLINE Expected<CachedShading, AiImportError> parseShadingDict(const PdfDict& shDict,
+                                                                         const PdfDict& resources) {
     const auto typeOpt = ResolveFiniteDouble(doc_, shDict.find("ShadingType"));
     if (!typeOpt.has_value() || (*typeOpt != 2.0 && *typeOpt != 3.0)) {
       warnings_->push_back(AiImportWarning{"Skipped unsupported PDF shading type."});
@@ -2508,8 +2519,10 @@ private:
     return parseShadingFields(shDict, isAxial, coords, resources, std::move(bboxPath));
   }
 
-  Expected<void, AiImportError> emitShading(const std::string& name, std::size_t offset,
-                                            const PdfDict& resources, const GraphicsState& state) {
+  UTILS_NOINLINE Expected<void, AiImportError> emitShading(const std::string& name,
+                                                           std::size_t offset,
+                                                           const PdfDict& resources,
+                                                           const GraphicsState& state) {
     if (hasEmptyClip()) {
       return {};
     }
@@ -2643,9 +2656,11 @@ private:
     return ApplyImageOpacityAndBlendMode(img, state, offset, &outputBudget_);
   }
 
-  Expected<void, AiImportError> emitImageXObject(const PdfStream& stm, std::uint32_t objId,
-                                                 std::size_t offset, const PdfDict& resources,
-                                                 const GraphicsState& state) {
+  UTILS_NOINLINE Expected<void, AiImportError> emitImageXObject(const PdfStream& stm,
+                                                                std::uint32_t objId,
+                                                                std::size_t offset,
+                                                                const PdfDict& resources,
+                                                                const GraphicsState& state) {
     if (hasEmptyClip()) {
       return {};
     }
@@ -2671,9 +2686,11 @@ private:
     return appendLeafToActiveParent(std::move(img), offset);
   }
 
-  Expected<void, AiImportError> executeXObject(const std::string& name, std::size_t offset,
-                                               const PdfDict& resources, const GraphicsState& state,
-                                               std::size_t depth) {
+  UTILS_NOINLINE Expected<void, AiImportError> executeXObject(const std::string& name,
+                                                              std::size_t offset,
+                                                              const PdfDict& resources,
+                                                              const GraphicsState& state,
+                                                              std::size_t depth) {
     std::uint32_t objId = 0u;
     auto stmRes = resolveXObject(name, resources, &objId);
     if (!stmRes) {
@@ -2802,8 +2819,9 @@ private:
     return {};
   }
 
-  Expected<void, AiImportError> emitPath(const StreamCursorState& cursor, bool doFill,
-                                         bool doStroke, bool evenOdd, std::size_t offset) {
+  UTILS_NOINLINE Expected<void, AiImportError> emitPath(const StreamCursorState& cursor,
+                                                        bool doFill, bool doStroke, bool evenOdd,
+                                                        std::size_t offset) {
     if (hasEmptyClip()) {
       return {};
     }
