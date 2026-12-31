@@ -7428,8 +7428,9 @@ std::string EmbeddedFaceRule(std::string_view family, std::string_view file,
          "; src: url(data:font/ttf;base64," + EncodeBase64Data(bytes) + "); }";
 }
 
-TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontPropertiesSelect) {
-  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+/// Expects that a `normal` line height comes from the face that \p property, a declaration of a
+/// font property, selects.
+void ExpectNormalLineHeightOfTheFaceSelectedBy(std::string_view property) {
   // The `normal` line height is 1.171875em in the short face and 1.249em in the tall one.
   constexpr double kShort = 46.875;
   constexpr double kTall = 49.96;
@@ -7481,43 +7482,54 @@ TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontProperties
 
   const std::string referenceFaces =
       EmbeddedFaceRule("Short", kShortFile) + EmbeddedFaceRule("Tall", kTallFile);
-  for (const std::string_view property :
-       {"font-weight:700", "font-style:italic", "font-stretch:condensed"}) {
-    const std::string faces =
-        EmbeddedFaceRule("Pair", kShortFile) + EmbeddedFaceRule("Pair", kTallFile, property);
-    for (const Case& testCase : cases) {
-      SCOPED_TRACE(std::string(property) + ", " + std::string(testCase.name));
-      SVGDocument document = parse(faces, "Pair", testCase, property, kNormal);
+  const std::string faces =
+      EmbeddedFaceRule("Pair", kShortFile) + EmbeddedFaceRule("Pair", kTallFile, property);
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(std::string(property) + ", " + std::string(testCase.name));
+    SVGDocument document = parse(faces, "Pair", testCase, property, kNormal);
 
-      const SVGTextElement text = document.querySelector("text")->cast<SVGTextElement>();
-      std::vector<double> baselines;
-      for (std::size_t i = 0; i < static_cast<std::size_t>(text.getNumberOfChars()); ++i) {
-        const auto position = text.getStartPositionOfChar(i);
-        ASSERT_THAT(position.has_value(), testing::IsTrue()) << i;
-        if (baselines.empty() || std::abs(position->y - baselines.back()) > 1.0) {
-          baselines.push_back(position->y);
-        }
+    const SVGTextElement text = document.querySelector("text")->cast<SVGTextElement>();
+    std::vector<double> baselines;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(text.getNumberOfChars()); ++i) {
+      const auto position = text.getStartPositionOfChar(i);
+      ASSERT_THAT(position.has_value(), testing::IsTrue()) << i;
+      if (baselines.empty() || std::abs(position->y - baselines.back()) > 1.0) {
+        baselines.push_back(position->y);
       }
-      ASSERT_THAT(baselines, testing::SizeIs(3));
-      EXPECT_THAT(baselines[1] - baselines[0], testing::DoubleNear(testCase.firstLineHeight, 1e-2));
-      EXPECT_THAT(baselines[2] - baselines[1],
-                  testing::DoubleNear(testCase.secondLineHeight, 1e-2));
-
-      // The drawn text has the same lines as text that selects each face by its own family.
-      SVGDocument reference =
-          parse(referenceFaces, "Short", testCase, "font-family:Tall", "font-family:Short");
-      const RendererBitmap expected = RenderDocumentWithBackend(reference, ActiveRendererBackend());
-      AssertVisibleFixture(expected, "face_lines_visible");
-      editor::tests::CompareBitmapToBitmap(
-          RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, "face_lines",
-          editor::tests::PixelmatchIdentityParams());
-
-      SVGDocument copy = parse(faces, "Pair", testCase, property, kNormal, /*copied=*/true);
-      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(copy, ActiveRendererBackend()),
-                                           expected, "face_lines_use_copy",
-                                           editor::tests::PixelmatchIdentityParams());
     }
+    ASSERT_THAT(baselines, testing::SizeIs(3));
+    EXPECT_THAT(baselines[1] - baselines[0], testing::DoubleNear(testCase.firstLineHeight, 1e-2));
+    EXPECT_THAT(baselines[2] - baselines[1], testing::DoubleNear(testCase.secondLineHeight, 1e-2));
+
+    // The drawn text has the same lines as text that selects each face by its own family.
+    SVGDocument reference =
+        parse(referenceFaces, "Short", testCase, "font-family:Tall", "font-family:Short");
+    const RendererBitmap expected = RenderDocumentWithBackend(reference, ActiveRendererBackend());
+    AssertVisibleFixture(expected, "face_lines_visible");
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, "face_lines",
+        editor::tests::PixelmatchIdentityParams());
+
+    SVGDocument copy = parse(faces, "Pair", testCase, property, kNormal, /*copied=*/true);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(copy, ActiveRendererBackend()),
+                                         expected, "face_lines_use_copy",
+                                         editor::tests::PixelmatchIdentityParams());
   }
+}
+
+TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontWeightSelects) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectNormalLineHeightOfTheFaceSelectedBy("font-weight:700");
+}
+
+TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontStyleSelects) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectNormalLineHeightOfTheFaceSelectedBy("font-style:italic");
+}
+
+TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontStretchSelects) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectNormalLineHeightOfTheFaceSelectedBy("font-stretch:condensed");
 }
 
 TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFallbackThatDrawsADocumentFont) {
@@ -20158,10 +20170,6 @@ void ExpectMaskedPixelForEachText(std::initializer_list<MaskedTextCase> cases,
 TEST_F(RendererRegressionTests, MaskWithATextThatIsNotLaidOutDoesNotShowWhatTheTextHides) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const std::string tooLong = TextThatIsNotLaidOut();
-  std::string tooManyWords;
-  while (tooManyWords.size() < tooLong.size()) {
-    tooManyWords += "aaa ";
-  }
   ExpectMaskedPixelForEachText(
       {
           {"long text", TextElementInAMask("", tooLong)},
@@ -20170,6 +20178,21 @@ TEST_F(RendererRegressionTests, MaskWithATextThatIsNotLaidOutDoesNotShowWhatTheT
           {"long text with a painted span",
            TextElementInAMask("fill=\"none\"", "<tspan fill=\"black\">" + tooLong + "</tspan>")},
           {"long text without fill", TextElementInAMask("fill=\"none\"", tooLong)},
+      },
+      {0, 0, 0, 0});
+}
+
+/// The same as \ref MaskWithATextThatIsNotLaidOutDoesNotShowWhatTheTextHides, for texts in which
+/// only a part has a size, and for a text in an image.
+TEST_F(RendererRegressionTests, MaskWithAPartlySizedTextThatIsNotLaidOutDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string tooLong = TextThatIsNotLaidOut();
+  std::string tooManyWords;
+  while (tooManyWords.size() < tooLong.size()) {
+    tooManyWords += "aaa ";
+  }
+  ExpectMaskedPixelForEachText(
+      {
           {"long text without a size that contains a letter with one",
            TextElementInAMask("style=\"font-size: 0\"",
                               tooLong + "<tspan font-size=\"4\">a</tspan>")},
@@ -20204,22 +20227,27 @@ TEST_F(RendererRegressionTests, MaskWithAnInvisibleTextThatIsNotLaidOutShowsItsC
       {0, 128, 0, 255});
 }
 
-/// The span has more bytes than the layout can break into lines at any place, but not too many
+/// A span with more bytes than the layout can break into lines at any place, but not too many
 /// characters for the text. Only the span is not laid out.
-TEST_F(RendererRegressionTests, MaskWithASpanThatIsNotLaidOutHidesItsContentIfTheSpanIsVisible) {
-  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+std::string TextWithASpanThatIsNotLaidOut(std::string_view spanAttributes) {
   constexpr std::string_view kFourByteLetter = "\U00010400";
   std::string longSpan;
   while (longSpan.size() < 700'000) {
     longSpan += kFourByteLetter;
   }
-  const auto text = [&](std::string_view spanAttributes) {
-    return TextElementInAMask(
-        "style=\"inline-size: 60px; overflow-wrap: anywhere\"",
-        "a<tspan " + std::string(spanAttributes) + ">" + longSpan + "</tspan>");
-  };
-  ExpectMaskedPixelForEachText({{"hidden span", text("visibility=\"hidden\"")}}, {0, 128, 0, 255});
-  ExpectMaskedPixelForEachText({{"visible span", text("")}}, {0, 0, 0, 0});
+  return TextElementInAMask("style=\"inline-size: 60px; overflow-wrap: anywhere\"",
+                            "a<tspan " + std::string(spanAttributes) + ">" + longSpan + "</tspan>");
+}
+
+TEST_F(RendererRegressionTests, MaskWithASpanThatIsNotLaidOutDoesNotShowWhatTheSpanHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectMaskedPixelForEachText({{"visible span", TextWithASpanThatIsNotLaidOut("")}}, {0, 0, 0, 0});
+}
+
+TEST_F(RendererRegressionTests, MaskWithAHiddenSpanThatIsNotLaidOutShowsItsContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectMaskedPixelForEachText(
+      {{"hidden span", TextWithASpanThatIsNotLaidOut("visibility=\"hidden\"")}}, {0, 128, 0, 255});
 }
 
 /// The same for the paint input of a filter.
@@ -21293,8 +21321,11 @@ TEST_F(RendererRegressionTests, RotatedShapePastDoubleDoesNotChangeOtherShapes) 
   }
 }
 
-/// The same boxes lose nothing without a paint that leaves a mark.
-TEST_F(RendererRegressionTests, MaskWithAnInvisibleBoxThatCannotBeDrawnShowsItsContent) {
+/// Expects that the shape of \p label, which \p draw draws, loses nothing without a paint that
+/// leaves a mark.
+void ExpectNoLossOfAHugeBoxWithoutAPaint(
+    std::string_view label,
+    const std::function<void(RendererInterface&, const Box2d&, const StrokeParams&)>& draw) {
   const auto withPaint = [](components::ResolvedPaintServer fill,
                             components::ResolvedPaintServer stroke) {
     PaintParams paint;
@@ -21314,23 +21345,34 @@ TEST_F(RendererRegressionTests, MaskWithAnInvisibleBoxThatCannotBeDrawnShowsItsC
   };
   StrokeParams stroke;
   stroke.strokeWidth = 1.0;
-  for (const auto& [label, paint] : paints) {
-    SCOPED_TRACE(label);
+  for (const auto& [paintLabel, paint] : paints) {
+    SCOPED_TRACE(paintLabel);
     ExpectPixelBehindMaskWithHugeBox(
-        {"rect",
+        {label,
          [&, &paint = paint](RendererInterface& renderer, const Box2d& box) {
            renderer.setPaint(paint);
-           renderer.drawRect(box, stroke);
-         }},
-        {0, 128, 0, 255});
-    ExpectPixelBehindMaskWithHugeBox(
-        {"ellipse",
-         [&, &paint = paint](RendererInterface& renderer, const Box2d& box) {
-           renderer.setPaint(paint);
-           renderer.drawEllipse(box, stroke);
+           draw(renderer, box, stroke);
          }},
         {0, 128, 0, 255});
   }
+}
+
+/// The same boxes lose nothing without a paint that leaves a mark.
+TEST_F(RendererRegressionTests, MaskWithAnInvisibleRectThatCannotBeDrawnShowsItsContent) {
+  ExpectNoLossOfAHugeBoxWithoutAPaint(
+      "rect", [](RendererInterface& renderer, const Box2d& box, const StrokeParams& stroke) {
+        renderer.drawRect(box, stroke);
+      });
+}
+
+TEST_F(RendererRegressionTests, MaskWithAnInvisibleEllipseThatCannotBeDrawnShowsItsContent) {
+  ExpectNoLossOfAHugeBoxWithoutAPaint(
+      "ellipse", [](RendererInterface& renderer, const Box2d& box, const StrokeParams& stroke) {
+        renderer.drawEllipse(box, stroke);
+      });
+}
+
+TEST_F(RendererRegressionTests, MaskWithAnInvisibleImageThatCannotBeDrawnShowsItsContent) {
   ExpectPixelBehindMaskWithHugeBox({"image",
                                     [](RendererInterface& renderer, const Box2d& box) {
                                       const ImageResource black{{0, 0, 0, 255}, 1, 1};
@@ -21814,49 +21856,78 @@ std::string GradientsOverTheLayerLimit() {
 }
 
 /// Filters over the limits of one primitive or of one filter, and filters whose `feImage` draws
-/// content that is over a limit. \p tooManyLayers is the `mask-image` of that content.
-std::string FiltersThatLoseContent(const std::string& tooManyLayers) {
-  std::string mergeNodes;
-  for (std::size_t i = 0; i <= components::kMaximumFilterMergeInputs; ++i) {
-    mergeNodes += R"svg(<feMergeNode in="SourceGraphic"/>)svg";
+/// content that is over a limit. Only the filters that \p users refers to are returned, because
+/// most of them are large, and each one makes a document slower to parse and draw.
+std::string FiltersThatLoseContent(std::string_view users) {
+  const auto uses = [&](std::string_view id) {
+    return users.find("url(#" + std::string(id) + ")") != std::string_view::npos;
+  };
+  const auto repeated = [](std::string_view text, std::size_t count) {
+    std::string result;
+    for (std::size_t i = 0; i < count; ++i) {
+      result += text;
+    }
+    return result;
+  };
+  const auto refusedShape = [] {
+    return BlackRightHalf("refused",
+                          R"svg(style="mask-image: )svg" + GradientsOverTheLayerLimit() + '"');
+  };
+
+  std::string result;
+  if (uses("merge")) {
+    result += UserSpaceFilter("merge", "<feMerge>" +
+                                           repeated(R"svg(<feMergeNode in="SourceGraphic"/>)svg",
+                                                    components::kMaximumFilterMergeInputs + 1) +
+                                           "</feMerge>");
   }
-  std::string tableValues = "0";
-  for (std::size_t i = 0; i < components::kMaximumFilterTableValues; ++i) {
-    tableValues += " 0";
+  if (uses("table")) {
+    result += UserSpaceFilter("table",
+                              R"svg(<feComponentTransfer><feFuncR type="table" tableValues="0)svg" +
+                                  repeated(" 0", components::kMaximumFilterTableValues) +
+                                  R"svg("/></feComponentTransfer>)svg");
   }
-  std::string offsets;
-  for (std::size_t i = 0; i <= components::kMaximumFilterGraphNodes; ++i) {
-    offsets += "<feOffset/>";
+  if (uses("convolve")) {
+    result += UserSpaceFilter("convolve",
+                              R"svg(<feConvolveMatrix order=")svg" +
+                                  std::to_string(components::kMaximumFilterConvolveOrder + 1) +
+                                  R"svg(" kernelMatrix="1"/>)svg");
   }
-  const std::string order = std::to_string(components::kMaximumFilterConvolveOrder + 1);
-  const std::string refusedMask = R"svg(style="mask-image: )svg" + tooManyLayers + R"svg(")svg";
-  const std::string refusedSvg =
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">)svg" +
-      BlackRightHalf("g", refusedMask) + "</svg>";
-  const std::vector<uint8_t> refusedSvgBytes(refusedSvg.begin(), refusedSvg.end());
-  std::string result =
-      UserSpaceFilter("merge", "<feMerge>" + mergeNodes + "</feMerge>") +
-      UserSpaceFilter("table", R"svg(<feComponentTransfer><feFuncR type="table" tableValues=")svg" +
-                                   tableValues + R"svg("/></feComponentTransfer>)svg") +
-      UserSpaceFilter("convolve", R"svg(<feConvolveMatrix order=")svg" + order +
-                                      R"svg(" kernelMatrix="1"/>)svg") +
-      UserSpaceFilter("primitives", offsets) + BlackRightHalf("shape", "") +
-      UserSpaceFilter("shape-image", R"svg(<feImage href="#shape"/>)svg") +
-      BlackRightHalf("refused", refusedMask) +
-      UserSpaceFilter("refused-image", R"svg(<feImage href="#refused"/>)svg") +
-      UserSpaceFilter("refused-document", R"svg(<feImage href="data:image/svg+xml;base64,)svg" +
-                                              EncodeBase64Data(refusedSvgBytes) + R"svg("/>)svg") +
-      BlackRightHalf("link0", "");
-  // An feImage inside an feImage, and so on, further than the renderer follows.
-  constexpr int kLinks = 40;
-  for (int i = 1; i <= kLinks; ++i) {
-    const std::string filterId = "chain" + std::to_string(i);
-    result += UserSpaceFilter(filterId, R"svg(<feImage href="#link)svg" + std::to_string(i - 1) +
-                                            R"svg("/>)svg") +
-              BlackRightHalf("link" + std::to_string(i), "filter=\"url(#" + filterId + ")\"");
+  if (uses("primitives")) {
+    result += UserSpaceFilter("primitives",
+                              repeated("<feOffset/>", components::kMaximumFilterGraphNodes + 1));
   }
-  return result + UserSpaceFilter("deep-image", R"svg(<feImage href="#link)svg" +
-                                                    std::to_string(kLinks) + R"svg("/>)svg");
+  if (uses("shape-image")) {
+    result += BlackRightHalf("shape", "") +
+              UserSpaceFilter("shape-image", R"svg(<feImage href="#shape"/>)svg");
+  }
+  if (uses("refused-image")) {
+    result +=
+        refusedShape() + UserSpaceFilter("refused-image", R"svg(<feImage href="#refused"/>)svg");
+  }
+  if (uses("refused-document")) {
+    const std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">)svg" + refusedShape() +
+        "</svg>";
+    const std::vector<uint8_t> bytes(source.begin(), source.end());
+    result +=
+        UserSpaceFilter("refused-document", R"svg(<feImage href="data:image/svg+xml;base64,)svg" +
+                                                EncodeBase64Data(bytes) + R"svg("/>)svg");
+  }
+  if (uses("deep-image")) {
+    // An feImage inside an feImage, and so on, further than the renderer follows.
+    constexpr int kLinks = 40;
+    result += BlackRightHalf("link0", "");
+    for (int i = 1; i <= kLinks; ++i) {
+      const std::string filterId = "chain" + std::to_string(i);
+      result += UserSpaceFilter(filterId, R"svg(<feImage href="#link)svg" + std::to_string(i - 1) +
+                                              R"svg("/>)svg") +
+                BlackRightHalf("link" + std::to_string(i), "filter=\"url(#" + filterId + ")\"");
+    }
+    result += UserSpaceFilter(
+        "deep-image", R"svg(<feImage href="#link)svg" + std::to_string(kLinks) + R"svg("/>)svg");
+  }
+  return result;
 }
 
 /// A group whose mask lost a shape to a limit of this frame, or of any frame, is hidden: showing
@@ -21879,7 +21950,6 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
     const char* completeStyle = "";
   };
   const auto noLimit = [](RendererInterface&) {};
-  const std::string filters = FiltersThatLoseContent(tooManyLayers);
   for (const Case& c : {
            Case{"layers over the limit of one mask", "mask-image: " + tooManyLayers, noLimit},
            Case{"gradient stops of the frame",
@@ -21916,15 +21986,18 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
         SCOPED_TRACE(testing::Message() << c.name << ", " << hostMask << ", snapshot "
                                         << (mode == ThreadingMode::ConcurrentDom));
         const auto drawTwoFrames = [&](bool limited) {
+          const std::string style = limited ? c.shapeStyle : std::string(c.completeStyle);
+          const bool usesClip = style.find("url(#over)") != std::string::npos;
           SVGDocument document = ParseSvg(
               R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg" +
-              filters + R"svg(<mask id="full"><rect width="64" height="64" fill="white"/></mask>
+              FiltersThatLoseContent(style) +
+              R"svg(<mask id="full"><rect width="64" height="64" fill="white"/></mask>
                 <filter id="offset"><feOffset/></filter><clipPath id="over">)svg" +
-              (limited ? clipPaths : std::string()) + R"svg(</clipPath>
+              (usesClip ? clipPaths : std::string()) + R"svg(</clipPath>
                 <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
                   <rect width="64" height="64" fill="white"/>
                   <rect x="32" width="32" height="64" fill="black" style=")svg" +
-              (limited ? c.shapeStyle : std::string(c.completeStyle)) +
+              style +
               R"svg("/></mask></defs><rect width="64" height="48" fill="green"
                     style="mask-image: )svg" +
               hostMask + R"svg("/><rect y="48" width="64" height="16" fill="green"/></svg>)svg");
@@ -22169,8 +22242,6 @@ TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsAnInvisibleLoss) {
   const RendererBitmap leftHalf =
       RenderReferenceContract(R"svg(<rect width="32" height="64" fill="green"/>)svg");
   const std::string tooManyLayers = GradientsOverTheLayerLimit();
-  const std::string definitions =
-      FiltersThatLoseContent(tooManyLayers) + std::string(kDefinitionsThatCannotBeDrawn);
   const std::string blackRightHalf = R"svg(<rect x="32" width="32" height="64"/>)svg";
   const std::string_view documentWithALoss =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
@@ -22214,7 +22285,8 @@ TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsAnInvisibleLoss) {
                                         << (mode == ThreadingMode::ConcurrentDom));
         SVGDocument document = ParseSvg(
             R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg" +
-            definitions + R"svg(<mask id="full"><rect width="64" height="64" fill="white"/></mask>
+            FiltersThatLoseContent(c.element) + std::string(kDefinitionsThatCannotBeDrawn) +
+            R"svg(<mask id="full"><rect width="64" height="64" fill="white"/></mask>
               <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
                 <rect width="64" height="64" fill="white"/>)svg" +
             c.element + blackRightHalf +
@@ -22437,13 +22509,14 @@ TEST_F(RendererRegressionTests, MaskLayersShowTheSameThroughASnapshotIfTheDriver
     std::string attributes;  ///< Attributes of a shape that is lost.
   };
   const std::string tooManyLayers = GradientsOverTheLayerLimit();
-  const std::string filters = FiltersThatLoseContent(tooManyLayers);
+  const std::string merge = R"svg(filter="url(#merge)")svg";
+  const std::string refusedImage = R"svg(filter="url(#refused-image)")svg";
   const Loss losses[] = {
       {"pattern", std::string(kDefinitionsThatCannotBeDrawn), R"svg(fill="url(#tile)")svg"},
       {"clip", ClipPathsWithManyReferences(), R"svg(clip-path="url(#nested64)")svg"},
       {"mask", "", R"svg(style="mask-image: )svg" + tooManyLayers + R"svg(")svg"},
-      {"filter", filters, R"svg(filter="url(#merge)")svg"},
-      {"filter_image", filters, R"svg(filter="url(#refused-image)")svg"},
+      {"filter", FiltersThatLoseContent(merge), merge},
+      {"filter_image", FiltersThatLoseContent(refusedImage), refusedImage},
   };
   struct Group {
     std::string_view label;
@@ -22552,13 +22625,13 @@ TEST_F(RendererRegressionTests, MaskCountsTheLossOfAFilterUnderTheClipOfItsEleme
              <rect width="64" height="64" filter="{filter}"/>)svg",
        ""},
   };
-  const std::string definitions = "<defs>" + FiltersThatLoseContent(GradientsOverTheLayerLimit()) +
-                                  std::string(kEmptyClips) + "</defs>";
   for (const Case& c : kCases) {
     const RendererBitmap expected = ImageOf(c.expected);
     // The first filter cannot be prepared, so its element is not drawn. The second one can be, but
     // its image has lost content.
     for (const std::string_view filter : {"url(#merge)", "url(#refused-image)"}) {
+      const std::string definitions =
+          "<defs>" + FiltersThatLoseContent(filter) + std::string(kEmptyClips) + "</defs>";
       std::string content(c.content);
       constexpr std::string_view kPlaceholder = "{filter}";
       for (std::size_t at = content.find(kPlaceholder); at != std::string::npos;
@@ -22591,7 +22664,7 @@ TEST_F(RendererRegressionTests, MaskCountsTheLossOfAFilterUnderTheClipOfItsEleme
 TEST_F(RendererRegressionTests, FilterThatCannotBePreparedHidesTheContentUnderEachKindOfLayer) {
   DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const std::string definitions =
-      "<defs>" + FiltersThatLoseContent(GradientsOverTheLayerLimit()) + std::string(kEmptyClips) +
+      "<defs>" + FiltersThatLoseContent("url(#merge)") + std::string(kEmptyClips) +
       R"svg(<mask id="white" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
               <rect width="64" height="64" fill="white"/></mask></defs>)svg" +
       std::string(kBlueBar);
