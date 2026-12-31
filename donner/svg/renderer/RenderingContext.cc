@@ -1862,6 +1862,22 @@ public:
 #endif
   }
 
+  /// Marks the clip as refused if a limit refused the path of its child \p entity.
+  void appendRefusedClipChild(EntityHandle entity, bool enforceVisibility,
+                              ClipPathCollection& collection) {
+    const auto* style = entity.try_get<ComputedStyleComponent>();
+    if (!ShapeSystem::geometryHandle(entity).all_of<RefusedComputedPathComponent>() || !style ||
+        !clipChildIsVisible(*style->properties(), enforceVisibility)) {
+      return;
+    }
+    // INVARIANT: Every clip child has a record, or a clip path that lost its only child has no list
+    // to hold the mark.
+    appendClipShapeEntry(emptyClipGeometry_, Transform2d(), ClipRule::NonZero, false,
+                         collection.layer, collection);
+    collection.hasAnyChildren = true;
+    collection.geometryRefused = true;
+  }
+
   void appendClipPathFromEntity(EntityHandle entity, bool enforceVisibility,
                                 ClipPathCollection& collection) {
     if (!collection.valid) {
@@ -1874,6 +1890,7 @@ public:
     }
     const auto geometry = PrepareClipGeometry(entity, enforceVisibility);
     if (!geometry) {
+      appendRefusedClipChild(entity, enforceVisibility, collection);
       return;
     }
     const auto& [dataEntity, textEntity, clipPathData, computedStyle, isTextClipChild] = *geometry;
