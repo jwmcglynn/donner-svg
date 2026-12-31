@@ -74,15 +74,18 @@ time limit inside built-in functions, which upstream does not do, and adds `JS_R
 the memory limit. A second patch lets the parser handle all levels of binary operators in a loop, so
 nested expressions need less stack. A third one makes the parser keep the error of a limit that it
 reaches while it looks ahead. A fourth one gives Donner the address of `JS_CallInternal` and a check of
-the stack limit in WebAssembly. To move to another release:
+the stack limit in WebAssembly. A fifth one lets the compiler put small functions of the parser into
+their callers there, and parses the first operand of `&&`, `||` and `??` with fewer calls. To move to
+another release:
 
 1. Update the archive in `MODULE.bazel`, and the source list from upstream's `CMakeLists.txt`. Apply
    `third_party/patches/quickjs-check-time-in-built-ins.patch` to the new source. If the release has
    new built-in functions that loop over a length, over text or over large integers, add them to the
    patch and to `ScriptBuiltInTimeTest`. Then apply `quickjs-parse-operators-in-a-loop.patch`,
-   `quickjs-keep-limit-error-in-parser.patch`, and `quickjs-count-active-calls.patch`. If the release has
-   a new binary operator, add it to `donner/script/tests/ScriptExpressions_tests.cc`. If the parser looks
-   ahead in a new place, add code for it to `ScriptParserStopTest`.
+   `quickjs-keep-limit-error-in-parser.patch`, `quickjs-count-active-calls.patch`, and
+   `quickjs-inline-small-parser-functions.patch`. If the release has a new binary operator, add it to
+   `donner/script/tests/ScriptExpressions_tests.cc`. If the parser looks ahead in a new place, add code
+   for it to `ScriptParserStopTest`.
 2. Regenerate the names in `donner/script/QuickJsSymbols.h`: compile the listed `.c` files with the
    defines from `third_party/BUILD.quickjs` but without that header, and list their external symbols
    with `llvm-nm --defined-only -g -j`, sorted and without duplicates. With the header, every

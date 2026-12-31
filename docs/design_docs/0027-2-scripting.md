@@ -271,15 +271,15 @@ engine therefore supports calls inside a call, with these rules:
   **These values are provisional.** They are calculated from the compiled module and from the source
   code of browsers, not measured, so that twice the limit should fit into the smallest stack that a
   worker gets. Until then, a simple function can call itself about 80 times in the web editor. Function
-  expressions that are called at once, and calls that go through Donner, such as events that send
-  events, can be nested only about 5 times. **Scripts that need more run in a native application, but
-  not in the web editor.** One limit applies to all browsers. `script_call_stack_test` runs scripts that
-  call without end in many ways, and checks how deep scripts can go. `script-call-stack.spec.ts` runs
-  some of them in browsers with twice the limit, and measures where the browser stops the module. The
-  engine is always compiled with `-Oz` there, because the count depends on which functions are inlined.
-  Functions of Donner that call no script, such as those for the layout, can need more than a call into
-  Donner counts for. They use the stack that the limit leaves free. They need more in a build without
-  optimization, which is not tested.
+  expressions that are called at once can be nested about 15 times, and calls that go through Donner,
+  such as events that send events, only about 5 times. **Scripts that need more run in a native
+  application, but not in the web editor.** One limit applies to all browsers. `script_call_stack_test`
+  runs scripts that call without end in many ways, and checks how deep scripts can go.
+  `script-call-stack.spec.ts` runs some of them in browsers with twice the limit, and measures where
+  the browser stops the module. The engine is always compiled with `-Oz` there, because the count
+  depends on which functions are inlined. Functions of Donner that call no script, such as those for
+  the layout, can need more than a call into Donner counts for. They use the stack that the limit
+  leaves free. They need more in a build without optimization, which is not tested.
 - **A script cannot suspend its thread.** The web editor's fallback for browsers without JSPI is linked
   with Asyncify, which makes functions much larger. Most of the engine is left out of that, so a wait
   for the browser inside a script could not continue. `ScopedNoSuspend` ends the program at each
@@ -530,7 +530,7 @@ Four measures reduce the risk:
 - **Stopping at the first exceeded limit**, as described above.
 - **No engine without a script.** A document that has no `<script>` element and no event attribute
   never creates an engine.
-- **Fast updates.** The engine is pinned to a release, with four patches that each update has to carry
+- **Fast updates.** The engine is pinned to a release, with five patches that each update has to carry
   over: one for the time limit, one that lets the parser use less stack for nested expressions, one that
   makes it keep the error of a limit, and one that helps to count the active calls in WebAssembly. Its
   release notes and issue tracker are checked for memory errors before each Donner release.

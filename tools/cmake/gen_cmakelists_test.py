@@ -1231,7 +1231,7 @@ class QuickjsInEmittedCMakeTest(unittest.TestCase):
                          r"/third_party/patches/quickjs-parse-operators-in-a-loop\.patch\"[^)]*\n"
                          r"  COMMAND [^)]*/third_party/patches/"
                          r"quickjs-keep-limit-error-in-parser\.patch\"")
-        self.assertEqual(contents.count("-DPATCH_FILE="), 4)
+        self.assertEqual(contents.count("-DPATCH_FILE="), 5)
         # The part of upstream that opens files and starts processes.
         self.assertNotIn("quickjs-libc", contents)
 
