@@ -1097,36 +1097,18 @@ bool AnyDocumentCallerLocked(std::span<SVGDocument* const> documents) {
   });
 }
 
-std::pair<SVGDocument*, components::ResourceManagerContext::PendingExternalFetches>
-FindPendingAtlasDocument(std::span<SVGDocument* const> documents) {
+std::optional<RendererDriver::PendingExternalResources> CollectPendingAtlasResources(
+    std::span<SVGDocument* const> documents) {
   for (SVGDocument* document : documents) {
     if (document->threadingMode() != ThreadingMode::ConcurrentDom) {
       continue;
     }
     auto pending = RendererDriver::collectPendingExternalResources(*document);
-    if (!pending.urls.empty()) {
-      return {document, std::move(pending)};
+    if (!pending.empty()) {
+      return pending;
     }
   }
-  return {nullptr, {}};
-}
-
-void FetchAndCommitAtlasDocument(
-    SVGDocument& document,
-    const components::ResourceManagerContext::PendingExternalFetches& pending) {
-  size_t attemptedCount = 0;
-  auto fetched = components::ResourceManagerContext::fetchPendingExternalResources(pending, {},
-                                                                                   &attemptedCount);
-  DocumentWriteAccess commitAccess = document.writeAccess();
-  if (auto* resourceManager =
-          document.registry().ctx().find<components::ResourceManagerContext>()) {
-    if (pending.attemptsReserved) {
-      resourceManager->releaseUnusedFetchAttempts(
-          pending.cacheGeneration, pending.urls.size() - attemptedCount, attemptedCount);
-    }
-    resourceManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
-                                                    std::move(fetched), pending.attemptsReserved);
-  }
+  return std::nullopt;
 }
 
 std::vector<SVGDocument*> CollectAtlasLockOrder(std::span<SVGDocument* const> tileDocuments) {
@@ -1155,16 +1137,16 @@ void AcquireAtlasWriteLocksWithPrefetch(
     if (anyCallerLocked) {
       break;
     }
-    auto [pendingDoc, pending] = FindPendingAtlasDocument(lockOrder);
-    if (pendingDoc == nullptr) {
+    auto pending = CollectPendingAtlasResources(lockOrder);
+    if (!pending) {
       // INVARIANT: Return with every lock held. A release before the render lets another thread add
       // a resource that this loop did not fetch.
       break;
     }
-    // INVARIANT: Release every document before the fetch. The resource loader is client code and
-    // can wait for one of these locks.
+    // INVARIANT: Release every document before loading. The resource loader and the SVG parser are
+    // client code and can wait for one of these locks.
     accessGuards.reset();
-    FetchAndCommitAtlasDocument(*pendingDoc, pending);
+    RendererDriver::loadPendingExternalResources(std::move(*pending));
   }
 }
 

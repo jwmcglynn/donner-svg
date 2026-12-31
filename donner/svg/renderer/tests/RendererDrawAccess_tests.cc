@@ -32,7 +32,9 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
@@ -873,6 +875,461 @@ TEST(RendererDrawAccessConcurrentTest, AtlasRenderReleasesMultipleDocumentWriteL
     EXPECT_FALSE(docs[i].handle()->currentThreadHasWriteAccess());
     EXPECT_FALSE(docs[i].handle()->accessDiagnostics().writeLockHeld);
   }
+}
+
+namespace {
+
+/// A document that uses other SVG files, and those files.
+struct SvgFilesCase {
+  std::string_view name;
+  std::string_view fragment;
+};
+
+constexpr SvgFilesCase kSvgFilesCases[] = {
+    {"Use", R"(<use href="icons.svg#icon"/>)"},
+    {"TwoUsesOfOneFile", R"(<use href="icons.svg#icon"/><use href="icons.svg#other" x="20"/>)"},
+    {"Image", R"(<image href="icons.svg" width="20" height="20"/>)"},
+    {"ImageWithView", R"(<image href="icons.svg#half" width="20" height="20"/>)"},
+    {"ImagesWithSeveralViews",
+     R"svg(<image href="icons.svg#half" width="20" height="20"/>
+        <image href="icons.svg#svgView(viewBox(0,0,5,5))" x="20" width="20" height="20"/>
+        <image href="icons.svg" x="40" width="20" height="20"/>)svg"},
+    {"ImageAndUse",
+     R"(<image href="icons.svg" width="20" height="20"/><use href="icons.svg#icon" x="20"/>)"},
+    {"DataUrl",
+     R"svg(<image width="20" height="20" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='6' height='10' fill='blue'/></svg>"/>)svg"},
+    {"CompressedDataUrl",
+     R"(<image width="20" height="20" href="data:image/svg+xml;base64,)"
+     "H4sIAAAAAAAC/7MpLktXqMjNySu2Vc8oKSmw0tcvLy/XKzfWyy9K1zcyMDDQB6pQVyjPTCnJsFU3NFBX"
+     "yEjNTM8oAbPtbIpSk0tgkmYocgppmTk5tupJOaWp6vp2NiBj7ABWJNtSbgAAAA=="
+     R"("/>)"},
+    {"FilterImage",
+     R"svg(<filter id="f" x="0" y="0" width="1" height="1"><feImage href="icons.svg"/></filter>
+        <rect width="20" height="20" filter="url(#f)"/>)svg"},
+    {"NotSvg", R"(<image href="broken.svg" width="20" height="20"/><use href="broken.svg#a"/>)"},
+    {"Missing", R"(<image href="none.svg" width="20" height="20"/><use href="none.svg#a"/>)"},
+};
+
+/// How a document was drawn, and what its parse callback saw.
+struct SvgFilesResult {
+  RendererBitmap bitmap;
+  int parses = 0;
+  bool parsedUnderWriteAccess = false;
+};
+
+std::vector<uint8_t> ToBytes(std::string_view text) {
+  return {text.begin(), text.end()};
+}
+
+/// Parse \p fragment in a document whose application parses the SVG files itself.
+SVGDocument ParseWithOwnSvgParser(std::string_view fragment, ThreadingMode mode,
+                                  std::function<void()> onParse) {
+  const std::vector<std::pair<std::string, std::vector<uint8_t>>> files = {
+      {"icons.svg", ToBytes(R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+           <view id="half" viewBox="0 0 5 10"/>
+           <rect id="icon" width="10" height="10" fill="green"/>
+           <rect id="other" x="2" width="5" height="5" fill="red"/>
+         </svg>)")},
+      {"broken.svg", ToBytes("<svg xmlns='http://www.w3.org/2000/svg'><rect</svg>")},
+  };
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<MapResourceLoader>(files, [](std::string_view) {});
+  settings.svgParseCallback = [mode, onParse = std::move(onParse)](
+                                  const std::vector<uint8_t>& bytes,
+                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+    onParse();
+    auto parsed = parser::SVGParser::ParseSVG(
+        std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), warnings);
+    if (parsed.hasError()) {
+      warnings.add(std::move(parsed.error()));
+      return std::nullopt;
+    }
+    parsed.result().setThreadingMode(mode);
+    return parsed.result().handle();
+  };
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      std::string(R"(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20">)") +
+          std::string(fragment) + "</svg>",
+      warnings, parser::SVGParser::Options(), std::move(settings));
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  document.setThreadingMode(mode);
+  return document;
+}
+
+SvgFilesResult DrawSvgFilesCase(const SvgFilesCase& testCase, ThreadingMode mode,
+                                const std::function<RendererBitmap(SVGDocument&)>& draw) {
+  SvgFilesResult result;
+  SVGDocument document;
+  document = ParseWithOwnSvgParser(testCase.fragment, mode, [&] {
+    ++result.parses;
+    result.parsedUnderWriteAccess |= document.handle()->currentThreadHasWriteAccess();
+  });
+  result.bitmap = draw(document);
+  EXPECT_FALSE(document.handle()->currentThreadHasAccess());
+  return result;
+}
+
+bool DrawsAnything(const RendererBitmap& bitmap) {
+  return std::any_of(bitmap.pixels.begin(), bitmap.pixels.end(),
+                     [](uint8_t value) { return value != 0; });
+}
+
+class RendererOwnSvgParserTest : public testing::TestWithParam<SvgFilesCase> {
+protected:
+  /// Expect that \p draw shows the same in both threading modes, with the same number of parsed
+  /// files, and that no file is parsed under write access.
+  static void ExpectSameInBothModes(const std::function<RendererBitmap(SVGDocument&)>& draw) {
+    const SvgFilesResult expected =
+        DrawSvgFilesCase(GetParam(), ThreadingMode::SingleThreaded, draw);
+    const SvgFilesResult actual = DrawSvgFilesCase(GetParam(), ThreadingMode::ConcurrentDom, draw);
+    const bool hasFile =
+        GetParam().name != "Missing" && (GetParam().name != "FilterImage" || BuildHasFilters());
+    EXPECT_EQ(expected.parses != 0, hasFile);
+    if (hasFile) {
+      EXPECT_EQ(DrawsAnything(expected.bitmap), GetParam().name != "NotSvg");
+    }
+    EXPECT_EQ(actual.parses, expected.parses);
+    EXPECT_FALSE(actual.parsedUnderWriteAccess);
+    editor::tests::CompareBitmapToBitmap(actual.bitmap, expected.bitmap,
+                                         "own_svg_parser_" + std::string(GetParam().name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+};
+
+TEST_P(RendererOwnSvgParserTest, Draw) {
+  ExpectSameInBothModes([](SVGDocument& document) {
+    Renderer renderer;
+    renderer.draw(document);
+    return renderer.takeSnapshot();
+  });
+}
+
+TEST_P(RendererOwnSvgParserTest, SecondDrawParsesNothing) {
+  int parses = 0;
+  SVGDocument document =
+      ParseWithOwnSvgParser(GetParam().fragment, ThreadingMode::ConcurrentDom, [&] { ++parses; });
+  Renderer renderer;
+  renderer.draw(document);
+  const int parsesOfFirstDraw = parses;
+  renderer.draw(document);
+  EXPECT_EQ(parses, parsesOfFirstDraw);
+}
+
+TEST_P(RendererOwnSvgParserTest, DrawInterruptibly) {
+  ExpectSameInBothModes([](SVGDocument& document) {
+    RendererTinySkia backend;
+    RendererDriver driver(backend);
+    EXPECT_TRUE(driver.drawInterruptibly(document, RenderViewport{.size = Vector2d(60, 20)},
+                                         Transform2d(), [] { return false; }));
+    return backend.takeSnapshot();
+  });
+}
+
+TEST_P(RendererOwnSvgParserTest, DrawWithViewport) {
+  ExpectSameInBothModes([](SVGDocument& document) {
+    RendererTinySkia backend;
+    RendererDriver driver(backend);
+    driver.draw(document, RenderViewport{.size = Vector2d(60, 20)}, Transform2d());
+    return backend.takeSnapshot();
+  });
+}
+
+TEST_P(RendererOwnSvgParserTest, Atlas) {
+  ExpectSameInBothModes([](SVGDocument& document) {
+    Renderer renderer;
+    SVGDocument other = instantiateSubtree("", {}, Vector2i(20, 20));
+    other.setThreadingMode(document.threadingMode());
+    const AtlasDocumentPlacement placements[] = {{&other, Vector2i(0, 0)},
+                                                 {&document, Vector2i(20, 0)}};
+    return RenderDocumentsToAtlasBitmap(renderer, placements, Vector2i(80, 20));
+  });
+}
+
+TEST_P(RendererOwnSvgParserTest, Warnings) {
+  const auto drawWarnings = [](ThreadingMode mode) {
+    SVGDocument document = ParseWithOwnSvgParser(GetParam().fragment, mode, [] {});
+    Renderer renderer;
+    ParseWarningSink warnings;
+    renderer.draw(document, warnings);
+    std::vector<std::string> reasons;
+    for (const ParseDiagnostic& warning : warnings.warnings()) {
+      reasons.emplace_back(std::string_view(warning.reason));
+    }
+    return reasons;
+  };
+  EXPECT_THAT(drawWarnings(ThreadingMode::ConcurrentDom),
+              testing::UnorderedElementsAreArray(drawWarnings(ThreadingMode::SingleThreaded)));
+}
+
+INSTANTIATE_TEST_SUITE_P(Files, RendererOwnSvgParserTest, testing::ValuesIn(kSvgFilesCases),
+                         [](const testing::TestParamInfo<SvgFilesCase>& info) {
+                           return std::string(info.param.name);
+                         });
+
+}  // namespace
+
+TEST(RendererDrawAccessConcurrentTest, RenderElementWithOwnSvgParser) {
+  const SvgFilesCase testCase = {
+      "Element",
+      R"(<rect width="5" height="20"/><image href="icons.svg" x="5" width="20" height="20"/>)"};
+  const auto draw = [](SVGDocument& document) {
+    Renderer renderer;
+    return renderer.renderElement(document.svgElement(), Vector2i(60, 20)).bitmap();
+  };
+  const SvgFilesResult expected = DrawSvgFilesCase(testCase, ThreadingMode::SingleThreaded, draw);
+  const SvgFilesResult actual = DrawSvgFilesCase(testCase, ThreadingMode::ConcurrentDom, draw);
+  EXPECT_EQ(expected.parses, 1);
+  EXPECT_EQ(actual.parses, 1);
+  EXPECT_FALSE(actual.parsedUnderWriteAccess);
+  editor::tests::CompareBitmapToBitmap(actual.bitmap, expected.bitmap, "own_svg_parser_element",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererDrawAccessConcurrentTest, OwnSvgParserRunsAsOftenAsTheLimitsAllow) {
+  for (const std::string_view view : {"", "#view"}) {
+    SCOPED_TRACE(view);
+    std::string fragment;
+    for (int i = 0; i < 100; ++i) {
+      fragment +=
+          "<image width='1' height='1' href=\"data:image/svg+xml,<svg xmlns='http://"
+          "www.w3.org/2000/svg' width='1' height='1' id='image" +
+          std::to_string(i) + "'><view id='view'/></svg>" + std::string(view) + "\"/>";
+    }
+    const auto countParses = [&](ThreadingMode mode) {
+      int parses = 0;
+      SVGDocument document = ParseWithOwnSvgParser(fragment, mode, [&] { ++parses; });
+      Renderer renderer;
+      renderer.draw(document);
+      return parses;
+    };
+    const int expected = countParses(ThreadingMode::SingleThreaded);
+    EXPECT_GT(expected, 1);
+    EXPECT_LT(expected, 100);
+    EXPECT_EQ(countParses(ThreadingMode::ConcurrentDom), expected);
+  }
+}
+
+TEST(RendererDrawAccessConcurrentTest, DrawEndsWhenEachParsedFileIsReplaced) {
+  SVGDocument document;
+  int parses = 0;
+  document = ParseWithOwnSvgParser(
+      R"(<image id="image" width="20" height="20" href="icons.svg"/>)",
+      ThreadingMode::ConcurrentDom, [&] {
+        ++parses;
+        document.querySelector("#image")->setAttribute(
+            "href", "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' id='version" +
+                        std::to_string(parses) + "'/>");
+      });
+  Renderer renderer;
+  renderer.draw(document);
+  EXPECT_GT(parses, 1);
+  EXPECT_LT(parses, 1000);
+}
+
+TEST(RendererDrawAccessConcurrentTest, DrawEndsWhenEachParsedFileReplacesTheParser) {
+  SVGDocument document;
+  int parses = 0;
+  std::function<std::optional<SVGDocumentHandle>(const std::vector<uint8_t>&, ParseWarningSink&)>
+      parse = [&](const std::vector<uint8_t>&, ParseWarningSink&) {
+        ++parses;
+        const DocumentWriteAccess access = document.writeAccess();
+        document.registry().ctx().get<components::ResourceManagerContext>().setSvgParseCallback(
+            parse);
+        return std::optional<SVGDocumentHandle>();
+      };
+  document = ParseWithOwnSvgParser(R"(<image width="20" height="20" href="icons.svg"/>)",
+                                   ThreadingMode::ConcurrentDom, [] {});
+  {
+    const DocumentWriteAccess access = document.writeAccess();
+    document.registry().ctx().get<components::ResourceManagerContext>().setSvgParseCallback(parse);
+  }
+  Renderer renderer;
+  renderer.draw(document);
+  EXPECT_GT(parses, 1);
+  EXPECT_LT(parses, 1000);
+}
+
+namespace {
+
+/// Parses SVG files that use other files with the same loader and parser, in the mode of the first
+/// document.
+class NestedSvgFiles {
+public:
+  NestedSvgFiles(ThreadingMode mode, std::vector<std::pair<std::string, std::string>> files)
+      : mode_(mode) {
+    for (const auto& [name, content] : files) {
+      files_.emplace_back(name, ToBytes(content));
+    }
+  }
+
+  SVGDocument parse(std::string_view source) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    SVGDocument::Settings settings;
+    settings.resourceFamilyBudget = family_;
+    settings.resourceLoader = std::make_unique<MapResourceLoader>(
+        files_, [this](std::string_view) { checkAccess("loader"); });
+    settings.svgParseCallback = [this](const std::vector<uint8_t>& bytes, ParseWarningSink&) {
+      checkAccess("parser");
+      ++parses_;
+      return std::optional(
+          parse(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()))
+              .handle());
+    };
+    auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
+                                              std::move(settings));
+    EXPECT_THAT(parsed, NoParseError());
+    SVGDocument document = std::move(parsed.result());
+    document.setThreadingMode(mode_);
+    documents_.push_back(document);
+    return document;
+  }
+
+  int parses() const { return parses_; }
+
+private:
+  void checkAccess(std::string_view caller) {
+    for (const SVGDocument& document : documents_) {
+      EXPECT_FALSE(document.handle()->currentThreadHasAccess()) << caller;
+    }
+  }
+
+  ThreadingMode mode_;
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> files_;
+  std::shared_ptr<components::DocumentResourceFamilyBudget> family_ =
+      std::make_shared<components::DocumentResourceFamilyBudget>();
+  std::vector<SVGDocument> documents_;
+  int parses_ = 0;
+};
+
+}  // namespace
+
+TEST(RendererDrawAccessConcurrentTest, FilesOfParsedFilesAreLoadedWithoutAnyAccess) {
+  const std::vector<std::pair<std::string, std::string>> files = {
+      {"a.svg", R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+          <image href="b.svg" width="10" height="20"/><use id="x" href="b.svg#y" x="10"/></svg>)"},
+      {"b.svg", R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20">
+          <image id="y" href="c.svg" width="10" height="20"/></svg>)"},
+      {"c.svg", R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20">
+          <rect width="8" height="20" fill="green"/></svg>)"},
+  };
+  constexpr std::string_view kSource = R"(<svg xmlns="http://www.w3.org/2000/svg" width="40"
+      height="20"><image href="a.svg" width="20" height="20"/><use href="a.svg#x" x="20"/></svg>)";
+  const auto draw = [&](ThreadingMode mode) {
+    NestedSvgFiles nested(mode, files);
+    SVGDocument document = nested.parse(kSource);
+    Renderer renderer;
+    renderer.draw(document);
+    EXPECT_EQ(nested.parses(), 3);
+    return renderer.takeSnapshot();
+  };
+  const RendererBitmap expected = draw(ThreadingMode::SingleThreaded);
+  EXPECT_TRUE(DrawsAnything(expected));
+  editor::tests::CompareBitmapToBitmap(draw(ThreadingMode::ConcurrentDom), expected,
+                                       "own_svg_parser_nested",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererDrawAccessConcurrentTest, FileThatUsesItselfStopsAtTheLimits) {
+  NestedSvgFiles nested(
+      ThreadingMode::ConcurrentDom,
+      {{"a.svg", R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+                             <image href="a.svg" width="10" height="10"/></svg>)"}});
+  SVGDocument document = nested.parse(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20"
+      height="20"><image href="a.svg" width="20" height="20"/></svg>)");
+  Renderer renderer;
+  renderer.draw(document);
+  EXPECT_GT(nested.parses(), 1);
+  EXPECT_LT(nested.parses(), 1000);
+}
+
+TEST(RendererDrawAccessConcurrentTest, SeveralThreadsDrawWithOwnSvgParser) {
+  // Four threads that each spend a parse attempt on each file would go over the limit of 128.
+  constexpr int kThreads = 4;
+  std::string fragment;
+  for (int i = 0; i < 60; ++i) {
+    fragment += "<image x='" + std::to_string(i) +
+                "' width='1' height='20' href=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/"
+                "2000/svg' width='1' height='20'><rect width='1' height='20' fill='rgb(" +
+                std::to_string(i) + ",128,0)'/></svg>\"/>";
+  }
+  const auto draw = [](SVGDocument& document) {
+    Renderer renderer;
+    renderer.draw(document);
+    return renderer.takeSnapshot();
+  };
+  SVGDocument expectedDocument =
+      ParseWithOwnSvgParser(fragment, ThreadingMode::SingleThreaded, [] {});
+  const RendererBitmap expected = draw(expectedDocument);
+  EXPECT_TRUE(DrawsAnything(expected));
+
+  // Let the threads parse each file together as far as possible.
+  std::atomic<int> parses = 0;
+  SVGDocument document = ParseWithOwnSvgParser(fragment, ThreadingMode::ConcurrentDom, [&] {
+    ++parses;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  });
+  std::latch started(kThreads);
+  std::array<RendererBitmap, kThreads> bitmaps;
+  std::vector<std::thread> threads;
+  for (RendererBitmap& bitmap : bitmaps) {
+    threads.emplace_back([&] {
+      started.arrive_and_wait();
+      bitmap = draw(document);
+    });
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  EXPECT_GE(parses, 60);
+  for (const RendererBitmap& bitmap : bitmaps) {
+    editor::tests::CompareBitmapToBitmap(bitmap, expected, "own_svg_parser_threads",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(RendererDrawAccessConcurrentTest, DrawInterruptiblyCancelsBetweenParsedSvgFiles) {
+  std::atomic<int> parses = 0;
+  SVGDocument document = ParseWithOwnSvgParser(
+      R"(<image href="icons.svg" width="20" height="20"/>
+         <image href="broken.svg" width="20" height="20"/>)",
+      ThreadingMode::ConcurrentDom, [&] { parses.fetch_add(1, std::memory_order_relaxed); });
+  RendererTinySkia backend;
+  RendererDriver driver(backend);
+  EXPECT_FALSE(
+      driver.drawInterruptibly(document, RenderViewport{.size = Vector2d(60, 20)}, Transform2d(),
+                               [&] { return parses.load(std::memory_order_relaxed) != 0; }));
+  EXPECT_EQ(parses.load(std::memory_order_relaxed), 1);
+  EXPECT_FALSE(document.handle()->currentThreadHasAccess());
+
+  EXPECT_TRUE(driver.drawInterruptibly(document, RenderViewport{.size = Vector2d(60, 20)},
+                                       Transform2d(), [] { return false; }));
+}
+
+TEST(RendererDrawAccessConcurrentTest, SvgParseCallbackMayWaitForAnotherWriter) {
+  SVGDocument document;
+  document =
+      ParseWithOwnSvgParser(R"(<use href="icons.svg#icon"/>)", ThreadingMode::ConcurrentDom, [&] {
+        std::thread writer([&] {
+          const DocumentWriteAccess access = document.writeAccess();
+          document.svgElement().setAttribute("class", "changed");
+        });
+        writer.join();
+      });
+  Renderer renderer;
+  renderer.draw(document);
+  EXPECT_THAT(document.svgElement().getAttribute("class"), testing::Optional(RcString("changed")));
+  editor::tests::CompareBitmapToBitmap(
+      renderer.takeSnapshot(),
+      DrawSvgFilesCase(kSvgFilesCases[0], ThreadingMode::SingleThreaded,
+                       [](SVGDocument& reference) {
+                         Renderer referenceRenderer;
+                         referenceRenderer.draw(reference);
+                         return referenceRenderer.takeSnapshot();
+                       })
+          .bitmap,
+      "own_svg_parser_waits_for_writer", editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

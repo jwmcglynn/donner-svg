@@ -166,7 +166,7 @@ donner_cc_binary(
 # [embed_notice]
 filegroup(
     name = "notice_txt",
-    srcs = ["@donner//third_party/licenses:notice_default"],
+    srcs = ["@donner//third_party/licenses:notice"],
     output_group = "notice",
 )
 
@@ -175,7 +175,7 @@ genrule(
     srcs = [":notice_txt"],
     outs = [
         "embedded/notice_embedded.h",
-        "embedded/notice_default_txt.cpp",
+        "embedded/notice_txt.cpp",
     ],
     cmd = """
         mkdir -p $(@D)/embedded
@@ -189,7 +189,7 @@ genrule(
 
 cc_library(
     name = "embedded_notice",
-    srcs = ["embedded/notice_default_txt.cpp"],
+    srcs = ["embedded/notice_txt.cpp"],
     hdrs = ["embedded/notice_embedded.h"],
     includes = ["."],
 )

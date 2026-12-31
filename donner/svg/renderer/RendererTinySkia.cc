@@ -1544,6 +1544,97 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
                                   lost);
 }
 
+std::optional<tiny_skia::Shader> instantiateInlineLinearGradient(
+    const InlineGradient& gradient, std::vector<tiny_skia::GradientStop> stops,
+    tiny_skia::SpreadMode spread, bool& lost) {
+  const tiny_skia::Point tinyStart = toTinyPoint(gradient.start);
+  const tiny_skia::Point tinyEnd = toTinyPoint(gradient.end);
+  const float length = (tinyEnd - tinyStart).length();
+  if (!std::isfinite(length)) {
+    lost = true;
+    return std::nullopt;
+  }
+  if (length <= tiny_skia::kDegenerateThreshold) {
+    return tiny_skia::Shader(stops.back().color);
+  }
+  auto shader = tiny_skia::LinearGradient::create(tinyStart, tinyEnd, std::move(stops), spread,
+                                                  tiny_skia::Transform::identity());
+  if (!shader.has_value()) {
+    lost = true;
+    return std::nullopt;
+  }
+  return finishGradientShader(std::move(*shader), gradient.colorInterpolation);
+}
+
+std::optional<tiny_skia::Shader> instantiateInlineRadialGradient(
+    const InlineGradient& gradient, std::vector<tiny_skia::GradientStop> stops,
+    tiny_skia::SpreadMode spread, bool& lost) {
+  if (!std::isfinite(gradient.radius) || !std::isfinite(gradient.focalRadius) ||
+      gradient.radius < 0.0 || gradient.focalRadius < 0.0) {
+    return std::nullopt;
+  }
+  if (NearZero(gradient.radius)) {
+    return tiny_skia::Shader(stops.back().color);
+  }
+  if (radialCirclesCoincide(gradient.start, gradient.radius, gradient.focal,
+                            gradient.focalRadius)) {
+    return std::nullopt;
+  }
+  auto shader = tiny_skia::RadialGradient::create(
+      toTinyPoint(gradient.focal), NarrowToFloat(gradient.focalRadius), toTinyPoint(gradient.start),
+      NarrowToFloat(gradient.radius), std::move(stops), spread, tiny_skia::Transform::identity());
+  if (!shader.has_value()) {
+    lost = true;
+    return std::nullopt;
+  }
+  return finishGradientShader(std::move(*shader), gradient.colorInterpolation);
+}
+
+std::optional<tiny_skia::Shader> instantiateInlineGradientShader(RendererDrawBudget& drawBudget,
+                                                                 const InlineGradient& gradient,
+                                                                 const css::RGBA& currentColor,
+                                                                 float opacity, bool& lost) {
+  lost = false;
+  if (gradient.stops.empty() || !drawBudget.reserve({.gradientStops = gradient.stops.size()})) {
+    return std::nullopt;
+  }
+  std::vector<tiny_skia::GradientStop> stops;
+  stops.reserve(gradient.stops.size());
+  float minOffset = 0.0f;
+  for (const GradientStop& stop : gradient.stops) {
+    minOffset = std::max(std::clamp(stop.offset, 0.0f, 1.0f), minOffset);
+    stops.push_back(tiny_skia::GradientStop::create(
+        minOffset, toTinyColor(stop.color.resolve(currentColor, stop.opacity * opacity))));
+  }
+  if (stops.size() == 1) {
+    return tiny_skia::Shader(stops.front().color);
+  }
+  const tiny_skia::SpreadMode spread = toTinySpreadMode(gradient.spreadMethod);
+  return gradient.type == InlineGradient::Type::Linear
+             ? instantiateInlineLinearGradient(gradient, std::move(stops), spread, lost)
+             : instantiateInlineRadialGradient(gradient, std::move(stops), spread, lost);
+}
+
+std::optional<tiny_skia::Paint> tryMakeInlineGradientPaint(
+    tiny_skia::Paint paint, RendererDrawBudget& drawBudget,
+    RendererCssMaskWorkBudget& cssMaskWorkBudget, const components::ResolvedPaintServer& server,
+    const css::RGBA& currentColor, float opacity) {
+  const auto* inlineGradient = std::get_if<std::shared_ptr<const InlineGradient>>(&server);
+  if (inlineGradient == nullptr || *inlineGradient == nullptr) {
+    return std::nullopt;
+  }
+  bool lost = false;
+  if (std::optional<tiny_skia::Shader> shader = instantiateInlineGradientShader(
+          drawBudget, **inlineGradient, currentColor, opacity, lost)) {
+    paint.shader = std::move(*shader);
+    return paint;
+  }
+  if (lost && CanLeaveMark(server, currentColor, opacity)) {
+    cssMaskWorkBudget.recordRefusal();
+  }
+  return std::nullopt;
+}
+
 /// Bounds of \p path, or an empty box if \p paint has no reference to a paint server, which is all
 /// that needs them. A path does not cache its bounds.
 Box2d PaintServerBounds(const Path& path, const PaintParams& paint) {
@@ -4937,6 +5028,11 @@ std::optional<tiny_skia::Paint> RendererTinySkia::makeFillPaint(
     return paint;
   }
 
+  if (std::holds_alternative<std::shared_ptr<const InlineGradient>>(paint_.fill)) {
+    return tryMakeInlineGradientPaint(paint, *drawBudget_, *cssMaskWorkBudget_, paint_.fill,
+                                      currentColor, fillOpacity);
+  }
+
   if (const auto* ref = std::get_if<components::PaintResolvedReference>(&paint_.fill)) {
     if (std::optional<tiny_skia::Shader> shader =
             makeGradientShader(*ref, bounds, fillOpacity, paintedBounds)) {
@@ -4975,6 +5071,11 @@ std::optional<tiny_skia::Paint> RendererTinySkia::makeStrokePaint(
   if (const auto* solid = std::get_if<PaintServer::Solid>(&paint_.stroke)) {
     paint.shader = toTinyColor(solid->color.resolve(currentColor, strokeOpacity));
     return paint;
+  }
+
+  if (std::holds_alternative<std::shared_ptr<const InlineGradient>>(paint_.stroke)) {
+    return tryMakeInlineGradientPaint(paint, *drawBudget_, *cssMaskWorkBudget_, paint_.stroke,
+                                      currentColor, strokeOpacity);
   }
 
   if (const auto* ref = std::get_if<components::PaintResolvedReference>(&paint_.stroke)) {

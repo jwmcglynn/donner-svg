@@ -51,6 +51,24 @@ BASE_ROWS = (
     "alias rule @bazel_tools//tools/cpp:link_dynamic_library (e062f01)",
 )
 BASE = "\n".join(BASE_ROWS) + "\n"
+CPU = closure.CONFIGURATIONS["cpu"]
+
+# The same for the settings that a consumer gets without choosing any.
+DEFAULT_ROWS = tuple(row for row in BASE_ROWS if "iny" not in row) + (
+    "cc_library rule @donner//donner/script:script_engine (5a7f3c1)",
+    "source file @donner//donner/script:ScriptEngine.cc (null)",
+    "cc_library rule @donner//donner/svg/renderer:renderer_geode (5a7f3c1)",
+    "source file @donner//donner/svg/renderer:RendererGeode.cc (null)",
+    "source file @donner//donner/svg/renderer:RendererGeodeBackend.cc (null)",
+    "cc_library rule @donner//donner/svg/text:text_backend_full (5a7f3c1)",
+    "source file @donner//donner/svg/text:TextBackendFull.cc (null)",
+    "cc_library rule @@brotli+//:brotlidec (5a7f3c1)",
+    "cc_library rule @@freetype+//:freetype (5a7f3c1)",
+    "cc_library rule @@donner-svg++_repo_rules+harfbuzz//:harfbuzz (5a7f3c1)",
+    "cc_library rule @@donner-svg++_repo_rules+quickjs-ng//:quickjs (5a7f3c1)",
+    "cc_library rule @@donner-svg++_repo_rules+woff2//:woff2_decode (5a7f3c1)",
+)
+DEFAULT = closure.CONFIGURATIONS["default"]
 
 
 # Every repository that MODULE.bazel gives to projects that depend on Donner, with a target of
@@ -114,23 +132,24 @@ class DependencyClosureTest(unittest.TestCase):
         self.assertFalse({"entt", "stb", "rules_cc", "sheenbidi"} & self.dev)
 
     def test_accepts_tiny_skia_with_base_text_and_production_vendor_repos(self) -> None:
-        closure.check_closure(parse(BASE), self.dev)
+        closure.check_closure(parse(BASE), self.dev, CPU)
 
     def test_accepts_bazel_7_and_8_canonical_repository_names(self) -> None:
         for separator in ("+", "~"):
             with self.subTest(separator=separator):
-                closure.check_closure(parse(BASE.replace("@donner//", "@donner-svg//")), self.dev)
+                closure.check_closure(parse(BASE.replace("@donner//", "@donner-svg//")),
+                                      self.dev, CPU)
                 text = BASE.replace("@donner//", f"@@donner-svg{separator}//")
                 text += f"toolchain_type rule @@rules_cc{separator}//cc:toolchain_type (5a7f3c1)\n"
                 text += f"cc_library rule @@trustfall{separator}//:trust (5a7f3c1)\n"
-                closure.check_closure(parse(text), self.dev)
+                closure.check_closure(parse(text), self.dev, CPU)
 
     def test_requires_runtime_bidi_adapter_and_external_c_implementation(self) -> None:
         for fragment in ("text:bidi_paragraph", "text:BidiParagraph.cc", ":sheenbidi (",
                          ":Source/SheenBidi.c"):
             with self.subTest(fragment=fragment), self.assertRaisesRegex(
-                    ValueError, "base-text|SheenBidi"):
-                closure.check_closure(without(fragment), self.dev)
+                    ValueError, "closure is missing"):
+                closure.check_closure(without(fragment), self.dev, CPU)
 
     def test_rejects_dev_repos_even_when_root_consumer_has_them(self) -> None:
         for label in (
@@ -143,7 +162,7 @@ class DependencyClosureTest(unittest.TestCase):
             named = "rust" in label or "wgpu" in label
             expected = "Rust or WebGPU" if named else "development-only"
             with self.subTest(label=label), self.assertRaisesRegex(ValueError, expected):
-                closure.check_closure(with_rows(f"alias rule {label} (5a7f3c1)"), self.dev)
+                closure.check_closure(with_rows(f"alias rule {label} (5a7f3c1)"), self.dev, CPU)
 
     def test_rejects_geode_webgpu_and_full_text(self) -> None:
         for label in (
@@ -155,8 +174,9 @@ class DependencyClosureTest(unittest.TestCase):
             "@donner//donner/svg/text:text_backend_full",
         ):
             with self.subTest(label=label), \
-                    self.assertRaisesRegex(ValueError, "Geode|WebGPU|full-text"):
-                closure.check_closure(with_rows(f"cc_library rule {label} (5a7f3c1)"), self.dev)
+                    self.assertRaisesRegex(ValueError, "must not reach"):
+                closure.check_closure(with_rows(f"cc_library rule {label} (5a7f3c1)"),
+                                      self.dev, CPU)
 
     def test_rejects_full_text_dependencies_in_the_basic_consumer(self) -> None:
         for label, name in (
@@ -166,13 +186,14 @@ class DependencyClosureTest(unittest.TestCase):
             ("@@donner-svg~~_repo_rules~woff2//:woff2_decode", "woff2"),
         ):
             with self.subTest(label=label), \
-                    self.assertRaisesRegex(ValueError, f"full-text dependencies: {name}$"):
-                closure.check_closure(with_rows(f"cc_library rule {label} (5a7f3c1)"), self.dev)
+                    self.assertRaisesRegex(ValueError, f"repositories of other features: {name}$"):
+                closure.check_closure(with_rows(f"cc_library rule {label} (5a7f3c1)"),
+                                      self.dev, CPU)
 
     def test_the_basic_consumer_accepts_the_language_data_from_harfbuzz(self) -> None:
         closure.check_closure(
             with_rows("cc_library rule @donner//third_party/harfbuzz-language-data:"
-                      "harfbuzz-language-data (5a7f3c1)"), self.dev)
+                      "harfbuzz-language-data (5a7f3c1)"), self.dev, CPU)
 
     def test_rejects_rust_namespaces_outside_declared_dev_repos(self) -> None:
         for label in (
@@ -186,62 +207,60 @@ class DependencyClosureTest(unittest.TestCase):
             "@@rules_rust++crate+crate_index//:serde",
         ):
             with self.subTest(label=label), self.assertRaisesRegex(ValueError, "Rust"):
-                closure.check_closure(with_rows(f"filegroup rule {label} (5a7f3c1)"), self.dev)
+                closure.check_closure(with_rows(f"filegroup rule {label} (5a7f3c1)"), self.dev, CPU)
 
     def test_rejects_rust_rules_by_kind_whatever_their_label(self) -> None:
         for kind in ("rust_library rule", "rust_static_library rule", "rust_proc_macro rule",
                      "rust_toolchain rule", "cargo_build_script rule", "crate_universe rule"):
             with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "Rust rule"):
                 closure.check_closure(with_rows(f"{kind} @donner//donner/svg:plain (5a7f3c1)"),
-                                      self.dev)
+                                      self.dev, CPU)
 
     def test_rejects_rust_sources_and_cargo_manifests(self) -> None:
         for name in ("lib.rs", "build.RS", "Cargo.toml", "Cargo.lock", "CARGO.LOCK"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Rust source"):
                 closure.check_closure(with_rows(f"source file @donner//donner/svg:{name} (null)"),
-                                      self.dev)
+                                      self.dev, CPU)
 
     def test_accepts_names_that_only_contain_the_letters(self) -> None:
         closure.check_closure(
             with_rows("trusted_cc_library rule @donner//donner/svg:plain (5a7f3c1)",
                       "untrusted_filegroup rule @donner//donner/svg:other (5a7f3c1)",
                       "source file @donner//donner/svg:trust.rst (null)",
-                      "source file @donner//donner/svg:MyCargo.toml.in (null)"),
-            self.dev,
-        )
+                      "source file @donner//donner/svg:MyCargo.toml.in (null)"), self.dev, CPU)
 
     def test_rejects_a_closure_queried_without_implicit_or_tool_dependencies(self) -> None:
         with self.assertRaisesRegex(ValueError, "no cc_toolchain rule"):
-            closure.check_closure(without("cc_toolchain rule"), self.dev)
+            closure.check_closure(without("cc_toolchain rule"), self.dev, CPU)
         with self.assertRaisesRegex(ValueError, "no C\\+\\+ exec tool"):
-            closure.check_closure(without("def_parser", "link_dynamic_library"), self.dev)
+            closure.check_closure(without("def_parser", "link_dynamic_library"), self.dev, CPU)
         tools_in_library_configuration = parse(BASE.replace("(e062f01)", "(5a7f3c1)"))
         with self.assertRaisesRegex(ValueError, "no C\\+\\+ exec tool"):
-            closure.check_closure(tools_in_library_configuration, self.dev)
+            closure.check_closure(tools_in_library_configuration, self.dev, CPU)
 
     def test_either_cpp_exec_tool_shows_tool_dependencies_were_followed(self) -> None:
         for kept in ("def_parser", "link_dynamic_library"):
             with self.subTest(kept=kept):
                 dropped = "link_dynamic_library" if kept == "def_parser" else "def_parser"
-                closure.check_closure(without(dropped), self.dev)
+                closure.check_closure(without(dropped), self.dev, CPU)
 
     def test_injected_rust_edges_are_all_rejected_from_a_passing_closure(self) -> None:
-        self.assertEqual(closure.check_injected_rust_edges(BASE, self.dev),
+        self.assertEqual(closure.check_injected_rust_edges(BASE, self.dev, CPU),
                          len(closure.INJECTED_RUST_EDGES))
 
     def test_injected_edge_check_fails_when_the_check_cannot_detect_rust(self) -> None:
         original = closure.check_external_repositories
         try:
-            closure.check_external_repositories = lambda labels, dev: None
+            closure.check_external_repositories = lambda labels, dev, configuration: None
             with self.assertRaisesRegex(ValueError, "accepted an injected Rust edge"):
-                closure.check_injected_rust_edges(BASE, self.dev)
+                closure.check_injected_rust_edges(BASE, self.dev, CPU)
         finally:
             closure.check_external_repositories = original
 
     def test_injected_edge_check_requires_the_rust_rejection(self) -> None:
         text = "".join(row + "\n" for row in BASE_ROWS if "donner/base:base" not in row)
         with self.assertRaisesRegex(ValueError, "failed for another reason"):
-            closure.check_injected_rust_edges(text, self.dev)
+            closure.check_injected_rust_edges(text, self.dev, CPU)
 
     def test_rejects_missing_backend_or_base_text(self) -> None:
         for fragment in (
@@ -253,7 +272,7 @@ class DependencyClosureTest(unittest.TestCase):
             "src:tiny_skia_lib",
         ):
             with self.subTest(fragment=fragment), self.assertRaises(ValueError):
-                closure.check_closure(without(fragment), self.dev)
+                closure.check_closure(without(fragment), self.dev, CPU)
 
     def test_reads_label_kind_query_output_with_configurations(self) -> None:
         self.assertEqual(
@@ -282,6 +301,41 @@ class DependencyClosureTest(unittest.TestCase):
                 closure.configured_targets(contents)
 
 
+class DefaultConfigurationTest(unittest.TestCase):
+    """The closure of a consumer that chooses no settings."""
+
+    def setUp(self) -> None:
+        self.dev = closure.dev_repository_names(MODULE)
+
+    def _check(self, rows: tuple[str, ...]) -> None:
+        closure.check_closure(parse("\n".join(rows)), self.dev, DEFAULT)
+
+    def test_accepts_the_full_library_and_requires_each_part(self) -> None:
+        self._check(DEFAULT_ROWS)
+        for removed in DEFAULT_ROWS[-12:]:
+            with self.subTest(removed=removed), \
+                    self.assertRaisesRegex(ValueError, "closure is missing"):
+                self._check(tuple(row for row in DEFAULT_ROWS if row != removed))
+
+    def test_rejects_what_a_consumer_must_not_get(self) -> None:
+        for label, message in (
+            ("@donner//donner/svg/renderer:renderer_tiny_skia", "must not reach"),
+            ("@donner//third_party/webgpu-cpp:webgpu_cpp", "must not reach"),
+            ("@donner//donner/svg/tests:helpers", "must not reach"),
+            ("@@donner-svg++_repo_rules+tiny-skia-cpp//src:tiny_skia_lib", "other features"),
+            ("@@donner-svg++private+wgpu_native//:library", "Rust or WebGPU"),
+            ("@com_google_gtest//:gtest", "development-only"),
+        ):
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, message):
+                self._check(DEFAULT_ROWS + (f"cc_library rule {label} (5a7f3c1)",))
+
+    def test_each_configuration_rejects_the_closure_of_the_other(self) -> None:
+        with self.assertRaisesRegex(ValueError, "closure is missing"):
+            self._check(BASE_ROWS)
+        with self.assertRaisesRegex(ValueError, "closure is missing"):
+            closure.check_closure(parse("\n".join(DEFAULT_ROWS)), self.dev, CPU)
+
+
 class CommandLineTest(unittest.TestCase):
     """Runs the checker as the consumer job does, on files."""
 
@@ -292,7 +346,7 @@ class CommandLineTest(unittest.TestCase):
             (root / "closure.labels").write_text(labels_text, encoding="utf-8")
             return subprocess.run(
                 [sys.executable, closure.__file__, "--module", str(root / "MODULE.bazel"),
-                 "--labels", str(root / "closure.labels")],
+                 "--labels", str(root / "closure.labels"), "--configuration", "cpu"],
                 capture_output=True, text=True, check=False,
             )
 

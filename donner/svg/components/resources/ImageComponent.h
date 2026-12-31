@@ -174,6 +174,9 @@ struct LoadedImageComponent {
 
   std::optional<ImageResource> image;  //!< Loaded image resource.
 
+  /// Whether a limit is the reason that there is no \ref image. A missing or broken file is not.
+  bool refusedByLimit = false;
+
 private:
   static std::uint64_t NextRevision() {
     static std::atomic<std::uint64_t> nextRevision{1};
@@ -206,5 +209,9 @@ struct ExternalUseComponent {
   /// "file.svg#elementId"). Empty if the whole document is referenced.
   RcString fragment;
 };
+
+/// Marks a `<use>` of an external SVG file that a limit refused, instead of an
+/// \ref ExternalUseComponent.
+struct RefusedExternalUseComponent {};
 
 }  // namespace donner::svg::components

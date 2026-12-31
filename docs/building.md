@@ -315,9 +315,11 @@ several threads, including through `DefaultTaskScheduler()`, must serialize thos
 is set:
 
 - inside this repository, with `--//donner/base:threading=false`;
-- in a consumer module, on the command line with `--@donner//donner/base:threading=false`, or in
-  its `MODULE.bazel` with `donner.configure(threading = False)` (only the root module's
-  `configure` tag applies, as for the other attributes);
+- in a consumer module, in its `MODULE.bazel` with
+  `donner.configure(renderer = "tiny_skia", threading = False)` or
+  `donner.tiny(threading = False)` (only the root module's tag applies, as for the other
+  attributes). The default renderer, Geode, needs threads. On the command line, add
+  `--@donner//donner/base:threading=false` to a build that uses tiny-skia;
 - in the CMake build, with `-DDONNER_THREADING=OFF`, which also stops linking the platform's
   thread library.
 
@@ -362,13 +364,12 @@ copy of libwebp next to Donner's. On x86-64 the SSE4.1 code is used only on proc
 A separate Bazel module depends on Donner with `bazel_dep(name = "donner-svg", version = ...,
 repo_name = "donner")`, either from the Bazel Central Registry once a version is published there or
 from a source checkout with `--override_module`. `repo_name` keeps the labels at `@donner//...`;
-without it they start with `@donner-svg//`. Its root `@donner` library renders with tiny-skia by
-default, with base text and filters enabled, and none of Donner's development-only dependencies are
-fetched. Donner's BCR preflight checks each release candidate on Linux and macOS, with Bazel 7, 8
-and 9. It builds `@donner//donner/base`, `@donner//donner/css`, `@donner//donner/svg` and
-`@donner//donner/svg/renderer` from the candidate's source archive, both in that default
-configuration and with Geode and full text. It builds and runs the checked-in consumer module in the
-default configuration and with `donner.tiny()`. See \ref GettingStarted for the
+without it they start with `@donner-svg//`. By default its root `@donner` library is the full one: it
+draws on the GPU with Geode, and has full text, filters and scripts. None of Donner's
+development-only dependencies are fetched. Donner's BCR preflight checks each release candidate on
+Linux and macOS, with Bazel 7, 8 and 9. From the candidate's source archive, it builds and runs the
+checked-in consumer module in the default configuration, on the CPU with basic text, and with
+`donner.tiny()`. See \ref GettingStarted for the
 `MODULE.bazel`, `BUILD.bazel` and `.bazelrc` a consumer needs.
 
 Depending on `@donner` links code only; it does not install Donner's packaged resources, and no
@@ -382,37 +383,44 @@ lists. Call `donner::PreparePackagedResources()` at startup to report a missing 
 Rendering a document that contains text without the fallback font adds one warning per document
 to the rendering warnings; the font manager itself does not print.
 
-A consumer module can build the same `Renderer` API on Geode by selecting it in its
-`MODULE.bazel`, which sets both the backend and the Geode build flag:
+Geode uses Metal on macOS, Vulkan on Linux and WebGPU in WebAssembly builds. On a machine without a
+GPU or a software driver, such as Mesa's lavapipe on Linux (the packages `mesa-vulkan-drivers` and
+`libvulkan1` on Ubuntu), it draws nothing: `Renderer::takeSnapshot()` returns an empty bitmap, and
+the draw call that takes a `ParseWarningSink` adds a warning. A WebAssembly build needs
+\ref EmbeddingGeodeWebAssembly "more settings". To draw on the CPU with the same `Renderer` API,
+or to leave out a feature, set the options in `MODULE.bazel`:
 
 ```py
 donner = use_extension("@donner//config:extensions.bzl", "donner")
-donner.configure(renderer = "geode")
+donner.configure(
+    renderer = "tiny_skia",
+    scripting = False,
+    text_full = False,
+)
 use_repo(donner, "donner_config")
 ```
 
-Setting the two flags that `--config=geode` sets inside this repository is equivalent:
+An option that is not set keeps its default. `config/extensions.bzl` lists all options. The command
+line can also change the renderer of one build:
 
 ```sh
-bazel build --@donner//donner/svg/renderer:renderer_backend=geode \
-  --@donner//donner/svg/renderer/geode:enable_geode=true //:my_app
+bazel build --@donner//donner/svg/renderer:renderer_backend=tiny_skia //:my_app
 ```
+
+These defaults apply only to modules that depend on Donner. Inside this repository, builds use
+tiny-skia, basic text and no scripts, unless a `--config` selects something else.
 
 On macOS, to present frames to an application window rather than read pixels back, depend on
 `@donner//donner/svg/renderer:geode_surface_renderer` and use `donner::svg::GeodeSurfaceRenderer`,
 which draws each frame into a host-owned `CAMetalLayer` and presents it without leaving the GPU.
-In a WebAssembly build with the browser backend, `GeodeSurfaceRenderer::CreateForCanvas` presents
+In a WebAssembly build, `GeodeSurfaceRenderer::CreateForCanvas` presents
 to a `<canvas>` through WebGPU; see \ref EmbeddingGeodeWebAssembly for the build settings. Linux
 window presentation has no public entry point yet.
-
-Donner's build checks that the packages Geode adds load without Donner's development-only
-dependencies, but CI does not build Geode from an external module; BCR preflight builds only with
-tiny-skia.
 
 ### Donner Tiny {#BuildingDonnerTiny}
 
 Donner Tiny is a smaller build of the same library, for programs that show simple SVG files. It
-draws with tiny-skia, keeps basic text, and leaves out filters. A document keeps its `<filter>`
+draws with tiny-skia, keeps basic text, and leaves out filters and scripts. A document keeps its `<filter>`
 elements when it is read, edited and saved, but they are of type \ref donner::svg::SVGUnknownElement,
 and an element with a filter is drawn as if it had none. The first draw of such a document adds a
 warning to its `ParseWarningSink`. A program that uses \ref donner::svg::SVGFilterElement or one of
@@ -906,6 +914,41 @@ older base. `UNIFIED_RE_CANARY=false` suspends the mixed invocation. With the mi
 `ci:hosted-macos` label, the independent hosted macOS job supplies Mac coverage. The existing `ci:browser-context-probe` label selects the
 Chromium diagnostic, and `ci:vm-qualification` requests four uncached runs per worker qualification
 test in the mixed graph.
+
+### Names in macOS stack traces {#MacosStackTraceNames}
+
+**Stack traces from macOS tests in pull request and main CI are not accurate.** These lanes link C++
+test programs for macOS with `-Wl,-x`, which removes the names of local and hidden functions and
+halves the size of the programs. A frame inside such a function shows the name of another function
+that is close to it, usually with a large number after the `+`. The crash handler prints a note
+under a stack trace that this affects. The offset after the program name, such as `my_tests+0x315c`,
+is always right.
+
+`--//build_defs:macos_test_symbols` chooses what a test program keeps:
+
+| Value | Linker option | Stack traces |
+| --- | --- | --- |
+| `exported` | `-Wl,-x` | Not accurate. `--config=ci-macos` and `--config=ci-platforms` set it. |
+| `used` | `-Wl,-dead_strip` | Accurate. The default without those configs. Unused functions are removed, except in fuzzer corpus tests. |
+| `all` | none added | Accurate. The code is at the same offsets as with `exported`. |
+
+To turn `-Wl,-x` off, put the flag after the config and run the test again:
+
+```sh
+bazel test --config=ci-local --//build_defs:macos_test_symbols=used //donner/base:ci_darwin_base_tests
+```
+
+If the crash does not happen again, build the same commit with `all` and look up the offsets from
+the CI log on a Mac:
+
+```sh
+bazel build --config=ci-local --//build_defs:macos_test_symbols=all //donner/base:ci_darwin_base_tests
+atos -o bazel-bin/donner/base/base_tests -offset 0x315c
+```
+
+Only test programs change. Libraries, tools and release programs do not read this flag. Release
+programs for macOS are stripped of local names in the same way, so their crash reports print the
+note too.
 
 ### Manual remote macOS diagnostic {#RemoteMacosShadowLane}
 

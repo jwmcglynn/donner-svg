@@ -23,7 +23,6 @@ TARGETS = ["//tools/ci:release_svg", "//tools/ci:release_svg_notice",
            "//tools/ci:release_compiler_identity", "//tools/ci:release_cli_resources"]
 LIBRARIES = ["@donner//donner/base:base", "@donner//donner/css:css",
              "@donner//donner/svg:svg", "@donner//donner/svg/renderer:renderer"]
-FULL_TEXT_NOTICE = "@donner//third_party/licenses:notice_text_full"
 
 # Each stand-in records its name, arguments and working directory, then exits with the status
 # named for it in FAIL (`tool=status`, `tool:first-argument=status`, or
@@ -133,18 +132,22 @@ class BcrPreflightTest(unittest.TestCase):
              "--output", f"{temp}/donner-bcr/consumer-test", "--commit", COMMIT, workspace],
             ["bazelisk", "test", *flags, "//:all", consumer],
             ["bazelisk", "build", *flags, *LIBRARIES, consumer],
+            ["bazelisk", "test", *flags, "//:all", f"{consumer}-cpu"],
+            ["bazelisk", "build", *flags, *LIBRARIES, f"{consumer}-cpu"],
             ["bazelisk", "test", *flags, "//:all", f"{consumer}-tiny"],
-            ["bazelisk", "build", *flags, *LIBRARIES, FULL_TEXT_NOTICE, f"{consumer}-full"],
             ["git", "-C", workspace, "rev-parse", "HEAD", consumer],
-            ["bazelisk", "cquery", *flags, "deps(%s)" % " + ".join(LIBRARIES),
-             "--output=label_kind", consumer],
-            ["python3", "-B", f"{workspace}/tools/bcr_dependency_closure.py",
-             "--module", f"{workspace}/MODULE.bazel",
-             "--labels", f"{temp}/donner-bcr/consumer-closure.labels", consumer],
+            *[command for name, directory in (("default", consumer), ("cpu", f"{consumer}-cpu"))
+              for command in (
+                  ["bazelisk", "cquery", *flags, "deps(%s)" % " + ".join(LIBRARIES),
+                   "--output=label_kind", directory],
+                  ["python3", "-B", f"{workspace}/tools/bcr_dependency_closure.py",
+                   "--module", f"{workspace}/MODULE.bazel",
+                   "--labels", f"{temp}/donner-bcr/consumer-closure-{name}.labels",
+                   "--configuration", name, directory])],
         ]
 
     def _make_consumer_directory(self):
-        for name in ("consumer", "consumer-tiny", "consumer-full"):
+        for name in ("consumer", "consumer-cpu", "consumer-tiny"):
             (self.temp / "donner-bcr/consumer-test" / name).mkdir(parents=True)
 
     def test_consumer_runs_the_workflow_commands_in_order(self):
@@ -152,29 +155,31 @@ class BcrPreflightTest(unittest.TestCase):
         result, calls = self._run("consumer")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, self._consumer_commands())
-        # The audit reads the query's output, written where the workflow wrote it.
-        self.assertEqual((self.temp / "donner-bcr/consumer-closure.labels").read_text(),
-                         "cc_library rule @donner//donner/base:base (abc)\n")
-        self.assertEqual(result.stdout.count("::group::"), 8)
-        self.assertEqual(result.stdout.count("::endgroup::"), 8)
+        # Each audit reads its query's output, written where the workflow wrote it.
+        for name in ("default", "cpu"):
+            labels = self.temp / f"donner-bcr/consumer-closure-{name}.labels"
+            self.assertEqual(labels.read_text(),
+                             "cc_library rule @donner//donner/base:base (abc)\n")
+        self.assertEqual(result.stdout.count("::group::"), len(calls))
+        self.assertEqual(result.stdout.count("::endgroup::"), len(calls))
         summary = self.summary.read_text(encoding="utf-8")
         self.assertIn("### BCR consumer", summary)
-        self.assertIn("| Audit the configured closure | passed |", summary)
+        for name in ("default", "cpu"):
+            self.assertIn(f"| Audit the libraries' closure ({name}) | passed |", summary)
         self.assertNotIn("failed", summary)
 
     def test_consumer_requires_the_checkout_at_the_source_commit(self):
         self._make_consumer_directory()
         result, calls = self._run("consumer", head="f" * 40)
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(calls, self._consumer_commands()[:6])
+        self.assertEqual(calls, self._consumer_commands()[:7])
         self.assertIn("failed (exit 1)", self.summary.read_text())
 
     def test_a_failing_command_stops_the_lane_with_its_status(self):
         commands = self._consumer_commands()
         for fail, count in (("python3:-B=3", 1), ("bazelisk:test=4", 2),
-                            ("bazelisk:build=5", 3),
-                            ("bazelisk~notice_text_full=8", 5), ("git=6", 6),
-                            ("bazelisk:cquery=7", 7)):
+                            ("bazelisk:build=5", 3), ("git=6", 7),
+                            ("bazelisk:cquery=7", 8)):
             with self.subTest(fail=fail):
                 shutil.rmtree(self.temp)
                 self.temp.mkdir()
@@ -193,8 +198,9 @@ class BcrPreflightTest(unittest.TestCase):
         self._make_consumer_directory()
         result, calls = self._run("consumer", fail="python3~bcr_dependency_closure.py=8")
         self.assertEqual(result.returncode, 8, result.stderr)
-        self.assertEqual(calls, self._consumer_commands())
-        self.assertIn("| Audit the configured closure | failed (exit 8) |",
+        # The first audit already ends the lane.
+        self.assertEqual(calls, self._consumer_commands()[:9])
+        self.assertIn("| Audit the libraries' closure (default) | failed (exit 8) |",
                       self.summary.read_text())
 
     def test_consumer_without_its_workspace_fails_like_cd(self):

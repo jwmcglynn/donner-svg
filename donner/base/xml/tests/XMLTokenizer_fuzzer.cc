@@ -72,7 +72,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
     const std::size_t start = token.range.start.offset.value();
     const std::size_t end = token.range.end.offset.value();
-    if (start > end || start < previousEnd || end > source.size()) {
+    if (start > end || start != previousEnd || end > source.size()) {
       FuzzInvariantFailed();
     }
     previousEnd = end;
@@ -96,6 +96,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       (void)XMLParser::GetAttributeLocation(source, elementStartOffsets[index], attrName);
     }
   });
+  if (previousEnd != source.size()) {
+    FuzzInvariantFailed();
+  }
 
   (void)recordedTokens;
   return 0;

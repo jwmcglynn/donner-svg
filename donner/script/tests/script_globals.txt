@@ -456,6 +456,7 @@ style.[[Prototype]]:
   backgroundColor
   baseline-shift
   baselineShift
+  clip
   clip-path
   clip-rule
   clipPath
@@ -617,7 +618,9 @@ style.[[Prototype]]:
   verticalAlign
   visibility
   white-space
+  white-space-collapse
   whiteSpace
+  whiteSpaceCollapse
   word-spacing
   word-wrap
   wordSpacing

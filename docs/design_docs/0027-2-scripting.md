@@ -1,7 +1,7 @@
 # Design: Scripting
 
 **Status:** Draft. In builds with the `scripting` setting, documents run their scripts. The setting is
-off by default.\
+on by default in modules that depend on Donner, and in the editor.\
 **Author:** Claude Opus 5.6\
 **Requested by:** Jeff McGlynn\
 **Created:** 2026-04-12\
@@ -90,13 +90,13 @@ error inside the engine itself.** See [Security](#security-and-privacy).
   - [x] `DocumentScripts` runs `<script>` elements, and `SVGParser` starts it unless
         `Options::runScripts` is false: `document_scripts_tests`
   - [x] Event attributes such as `onclick`: `document_scripts_tests`
-  - [x] The `scripting` setting and the `//donner/script:scripting` flag, off by default:
-        `script_dependency_audit_test` and `no_script_dependency_audit_test`
+  - [x] The `scripting` setting and the `//donner/script:scripting` flag, off inside
+        this repository: `script_dependency_audit_test` and `no_script_dependency_audit_test`
   - [x] `--no-scripts` for the `donner-svg` tool: `donner_svg_tool_scripts_tests`
   - [x] Interactive documents look like documents without scripts that show the expected result, on
         tiny-skia and Geode: `interactive_documents_tests_tiny_skia` and `_geode`
   - [ ] Default limits confirmed with measurements of those documents
-- [ ] Milestone 7: On by default in the Full configuration
+- [x] Milestone 7: On by default in the Full configuration
   - [x] The [threat model](../threat-model.md) and the [getting started page](../getting_started.md)
         describe scripts, their risk and both ways to turn them off
   - [x] Every place in the editor that parses a file turns scripts off: a rule in
@@ -104,9 +104,10 @@ error inside the engine itself.** See [Security](#security-and-privacy).
   - [x] Preview in the editor, with `async_svg_document_tests` and `editor_shell_tests`
   - [x] The setting `DONNER_SCRIPTING` for CMake: `gen_cmakelists_test`
   - [x] Turn the setting on in the desktop editor
-  - [ ] Turn the setting on in the web editor, with a test that a script which calls itself without
-        end gets an error in a browser
-  - [ ] Turn the setting on in the Full configuration
+  - [x] The setting has no effect in WebAssembly: `wasm_no_script_dependency_audit_test`
+  - [ ] Scripts in WebAssembly and in the web editor, with a test that a script which calls itself
+        without end gets an error in a browser
+  - [x] Turn the setting on in the Full configuration: `extensions_tests`
 
 ## Proposed Architecture
 
@@ -476,11 +477,10 @@ are in the core of `Array`, which cannot be left out. The project no longer acce
 a new problem can be public before a fix exists.
 
 Because scripts run by default, every application that uses the Full configuration and opens files
-from strangers takes this risk. The getting started page and the [threat model](../threat-model.md) have
-to say so before the default changes (Milestone 7), and name both ways out: `scripting = False` removes
-the engine, and `runScripts = false` keeps it from starting for a document. Running the
-engine in a separate process, as planned for the [editor](0079-editor_sandbox_ipc.md), is the stronger
-protection.
+from strangers takes this risk. The getting started page and the [threat model](../threat-model.md)
+say so, and name both ways out: `scripting = False` removes the engine, and `runScripts = false` keeps
+it from starting for a document. Running the engine in a separate process, as planned for the
+[editor](0079-editor_sandbox_ipc.md), is the stronger protection.
 
 Four measures reduce the risk:
 
@@ -552,10 +552,10 @@ depends on Donner does not fetch the archive if scripting is off.
 
 | Configuration                                | Scripting                        |
 | -------------------------------------------- | -------------------------------- |
-| `donner.configure()`, the Full configuration | On, once Milestone 7 is complete |
+| `donner.configure()`, the Full configuration | On                               |
 | `donner.tiny()`                              | Off                              |
 | Desktop editor                               | On, but only the preview runs it |
-| Web editor                                   | Off                              |
+| WebAssembly, and the web editor              | Off, whatever the setting is     |
 
 [Issue #3855](https://github.com/jwmcglynn/donner-svg/issues/3855) tracks these settings.
 `scripting = False` in `MODULE.bazel` or `--@donner//donner/script:scripting=false` turns it off. The

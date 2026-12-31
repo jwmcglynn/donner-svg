@@ -924,9 +924,16 @@ std::shared_ptr<const PreparedOpenTypeSvgGlyph> OpenTypeSvgGlyphTextCache::prepa
     FontHandle font, int glyphIndex, double pixelEmSize, const Transform2d& deviceFromGlyph,
     const OpenTypeSvgGlyphContextPaint& contextPaint, RendererTextMaterializationBudget& textBudget,
     const std::function<bool()>& shouldCancel) {
-  if (Cancelled(shouldCancel) ||
+  if (Cancelled(shouldCancel)) {
+    return nullptr;
+  }
+  const OpenTypeSvgGlyphSelector::SelectionResult selection =
       (sharedSelector_ ? *sharedSelector_ : ownSelector_)
-              .select(hostRegistry, fontManager, font, glyphIndex) == nullptr) {
+          .selectWithStatus(hostRegistry, fontManager, font, glyphIndex);
+  if (selection.resolution == nullptr) {
+    if (selection.status == OpenTypeSvgGlyphSelector::SelectionStatus::RefusedByLimit) {
+      renderer.recordLostContent();
+    }
     return nullptr;
   }
   const std::uint32_t fontId = static_cast<std::uint32_t>(font.entity());

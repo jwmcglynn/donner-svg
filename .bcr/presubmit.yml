@@ -11,7 +11,7 @@ matrix:
 
 tasks:
   verify_targets:
-    name: "Build Donner with tiny-skia and base text support"
+    name: "Build Donner with its default settings"
     platform: ${{ platform }}
     bazel: ${{ bazel }}
     build_flags:
@@ -38,5 +38,9 @@ bcr_test_module:
       name: "Parse and render from a downstream module"
       platform: ${{ platform }}
       bazel: ${{ bazel }}
+      # The machines that run this may have no GPU. Donner's own CI draws with the default, Geode.
+      test_flags:
+        - "--@donner//donner/svg/renderer:renderer_backend=tiny_skia"
+        - "--@donner//donner/svg/renderer/geode:enable_geode=false"
       test_targets:
         - "//:render_svg"

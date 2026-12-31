@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -21,6 +22,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/core/ProcessingMode.h"
+#include "donner/svg/core/SvgViewSpec.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/resources/FontCatalogTypes.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
@@ -195,6 +197,57 @@ public:
       std::vector<std::pair<std::string, FetchedExternalResource>> fetched,
       bool attemptsReserved = false);
 
+  /// An SVG file that the application parses while no document access is held.
+  struct PendingSvgFile {
+    /// Parser of the application, shared so that a concurrent \ref setSvgParseCallback cannot free
+    /// it.
+    std::shared_ptr<const SubDocumentCache::ParseCallback> parse;
+    uint64_t cacheGeneration = 0;                    ///< \ref cacheGeneration when collected.
+    SubDocumentCache::ParseReservation reservation;  ///< Content, and its place in the cache.
+    /// ID of the view that the document displays, or empty.
+    RcString viewId;
+    std::optional<SvgViewSpec> viewSpec;  ///< View that the document displays instead.
+    std::string externalUseUrl;           ///< URL of a file for a `<use>` element, otherwise empty.
+
+    std::optional<SVGDocumentHandle> document;  ///< Result of \ref parseSvgFile.
+    ParseWarningSink warnings;                  ///< Warnings of \ref parseSvgFile.
+  };
+
+  /**
+   * Load the images, and the external documents of `<use>` elements, whose content is available
+   * without the application, up to the first SVG file that the application has to parse. Does
+   * nothing if the library parses SVG files, because its parser may run under write access.
+   *
+   * The result is charged to the limits of the document. Pass it to \ref parseSvgFile and
+   * \ref commitSvgFile, and repeat this until it returns no file.
+   *
+   * Caller must hold document write access (or be single-threaded).
+   *
+   * @param externalUseUrls URLs of the external documents that `<use>` elements refer to.
+   * @param warningSink Sink to collect warnings.
+   * @return The file to parse next, or `std::nullopt` if there is none.
+   */
+  std::optional<PendingSvgFile> collectPendingSvgFile(
+      std::span<const std::string_view> externalUseUrls, ParseWarningSink& warningSink);
+
+  /**
+   * Parse \p file with the parser of the application. Call with no document access held.
+   *
+   * @param file Result of \ref collectPendingSvgFile, which receives the document.
+   */
+  static void parseSvgFile(PendingSvgFile& file);
+
+  /**
+   * Make the document of \p file available to all references to it. Does nothing if the loader, the
+   * parser or the processing mode changed since the file was collected.
+   *
+   * Caller must hold document write access (or be single-threaded).
+   *
+   * @param file File after \ref parseSvgFile.
+   * @param warningSink Sink for the warnings of the parser.
+   */
+  void commitSvgFile(PendingSvgFile file, ParseWarningSink& warningSink);
+
   /**
    * Set the user-supplied \ref ResourceLoaderInterface which handles loading URLs and returning
    * their contents.
@@ -220,7 +273,7 @@ public:
   void setProcessingMode(ProcessingMode mode) {
     if (processingMode_ != mode) {
       processingMode_ = mode;
-      cacheGeneration_ = NextCacheGeneration();
+      startCacheGeneration();
     }
   }
 
@@ -242,9 +295,10 @@ public:
    * @param callback Callback that parses SVG bytes into an \ref SVGDocumentHandle.
    */
   void setSvgParseCallback(SubDocumentCache::ParseCallback callback) {
-    svgParseCallback_ = std::move(callback);
+    svgParseCallback_ =
+        std::make_shared<const SubDocumentCache::ParseCallback>(std::move(callback));
     svgParseCallbackIsBuiltIn_ = false;
-    cacheGeneration_ = NextCacheGeneration();
+    startCacheGeneration();
   }
 
   /**
@@ -287,6 +341,12 @@ public:
    */
   std::optional<SVGDocumentHandle> loadAdmittedExternalSVG(std::string_view url,
                                                            ParseWarningSink& warningSink);
+
+  /// Whether a limit is the reason that \ref loadExternalSVG gave no document for \p url. A missing
+  /// file, a parse error and a processing mode without external files are not limits. Ask directly
+  /// after the request.
+  /// @param url URL whose last request failed.
+  bool isExternalSVGRefused(std::string_view url) const;
 
   /// Start a new admission pass for \ref loadAdmittedExternalSVG: every URL is admitted again.
   /// Call this at the start of each full render-tree rebuild.
@@ -426,6 +486,9 @@ private:
   static uint64_t NextCacheGeneration();
   uint64_t cacheGeneration_ = NextCacheGeneration();
 
+  /// Change \ref cacheGeneration, and let no new parse share the content of one in progress.
+  void startCacheGeneration();
+
   void onStylesheetDestroy(Registry& registry, Entity entity);
 
   /// Author stylesheets that apply and have imports, in the order their imports are loaded.
@@ -434,6 +497,12 @@ private:
   /// True when unreserved attempts hit 0 solely because other prefetch batches are in flight and
   /// \p url still needs the external loader.
   bool hasDeferredInFlightFetch(std::string_view url) const;
+
+  /// \ref loadExternalSVG, which stops at a file that the application has to parse if \p pending is
+  /// not null, and stores the file there.
+  std::optional<SVGDocumentHandle> loadExternalSVG(std::string_view url,
+                                                   std::optional<PendingSvgFile>* pending,
+                                                   ParseWarningSink& warningSink);
 
   /// Fetch one resolved stylesheet import through the guarded, budgeted, caching loader.
   std::variant<UrlLoader::Result, RcString> fetchStylesheetImport(std::string_view url,
@@ -497,7 +566,9 @@ private:
   ProcessingMode processingMode_ = ProcessingMode::DynamicInteractive;
 
   /// Callback to parse SVG content into sub-documents (injected to avoid circular deps).
-  SubDocumentCache::ParseCallback svgParseCallback_;
+  /// Never null, but the function can be empty.
+  std::shared_ptr<const SubDocumentCache::ParseCallback> svgParseCallback_ =
+      std::make_shared<const SubDocumentCache::ParseCallback>();
 
   /// Whether \ref svgParseCallback_ is the library's own parser. An application's callback must not
   /// run while the document is locked.
@@ -508,6 +579,9 @@ private:
 
   /// Bounded negative cache for image fetch, parse, and decode failures.
   mutable VectorSet<RcString> failedImageUrls_;
+
+  /// The \ref failedImageUrls_ that a limit refused.
+  mutable VectorSet<RcString> refusedImageUrls_;
 
   /// Configured per-document cap on external fetch calls (upper bound for unused refunds).
   size_t maximumResourceFetchAttempts_;

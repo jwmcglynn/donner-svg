@@ -31,6 +31,7 @@
 #include "donner/base/xml/components/EntityDeclarationsContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
+#include "donner/base/xml/internal/DoctypeScanner.h"
 
 namespace donner::xml {
 
@@ -61,39 +62,6 @@ constexpr std::array<unsigned char, 256> BuildLookupTable(Lambda lambda) {
 std::uint64_t AttributeCountOf(const XMLNode& node) {
   const auto* attributes = node.entityHandle().try_get<donner::components::AttributesComponent>();
   return attributes != nullptr ? attributes->attributeCount() : 0;
-}
-
-/// Finds the '>' that ends an entity declaration, skipping any '>' inside quoted text.
-/// @param start Offset just after "<!ENTITY".
-/// @return Offset of the '>', or std::string_view::npos if none found.
-static size_t FindEntityDeclEnd(const ChunkedString& text, size_t start) {
-  bool inSingleQuote = false;
-  bool inDoubleQuote = false;
-
-  for (size_t pos = start; pos < text.size(); ++pos) {
-    const char c = text[pos];
-    if (c == '\0') {
-      break;
-    }
-    if (!inSingleQuote && !inDoubleQuote) {
-      if (c == '\'') {
-        inSingleQuote = true;
-      } else if (c == '"') {
-        inDoubleQuote = true;
-      } else if (c == '>') {
-        return pos;
-      }
-    } else if (inSingleQuote) {
-      if (c == '\'') {
-        inSingleQuote = false;
-      }
-    } else {
-      if (c == '"') {
-        inDoubleQuote = false;
-      }
-    }
-  }
-  return std::string_view::npos;
 }
 
 struct ParsedAttribute {
@@ -1586,116 +1554,83 @@ private:
     return std::make_optional(commentNode);
   }
 
+  /// Return the message for a \ref internal::DoctypeToken that is an error.
+  static std::string_view doctypeErrorReason(internal::DoctypeTokenType type,
+                                             bool isEntityDeclaration) {
+    using Type = internal::DoctypeTokenType;
+    switch (type) {
+      case Type::UnterminatedIdentifier: return "Unterminated quoted identifier in DOCTYPE";
+      case Type::TextAfterIdentifier:
+        return "Expected '[' or '>' after quoted identifier in DOCTYPE";
+      case Type::UnterminatedComment: return "Unterminated comment in DOCTYPE";
+      case Type::UnterminatedProcessingInstruction:
+        return "Unterminated processing instruction in DOCTYPE";
+      case Type::UnterminatedDeclaration:
+        return isEntityDeclaration ? "Unterminated <!ENTITY declaration in DOCTYPE"
+                                   : "Unterminated declaration in DOCTYPE";
+      case Type::UnexpectedMarkup: return "Unexpected '<' in DOCTYPE";
+      case Type::MissingSubsetEnd: return "Doctype node missing closing ']'";
+      default: return "Doctype node missing closing '>'";
+    }
+  }
+
   /**
-   * Find the '[' or '>' after the name and the external identifier of a DOCTYPE. Nothing is
+   * Record what a part of the DOCTYPE at the start of \ref remaining_ declares. Nothing is
    * consumed.
    *
-   * @return Its index in \ref remaining_, or the size of \ref remaining_ if there is none. An error
-   *   if a quoted identifier is not closed, or if other text follows it.
+   * @param token Any token except the end of the DOCTYPE.
+   * @param isFirstDoctype Whether this is the first DOCTYPE of the document. Others declare
+   * nothing, but their errors count.
+   * @return An error if \p token is one, or if it is a malformed entity declaration.
    */
-  ParseResult<size_t> findDoctypeExternalIdentifierEnd() {
-    const CharScanner chars(remaining_);
-    const size_t size = remaining_.size();
-    const auto errorAt = [this](std::string_view reason, size_t index) {
-      ChunkedString source = remaining_.substr(index);
-      return createParseError(reason, currentOffset(source));
-    };
-
-    bool hasLiteral = false;
-    size_t i = 0;
-    while (i < size && chars[i] != '[' && chars[i] != '>') {
-      const char ch = chars[i];
-      if (ch == '"' || ch == '\'') {
-        // SPEC: XML 1.0, section 2.3 (SystemLiteral, PubidLiteral): only the same quote ends a
-        // quoted identifier, so it can contain '[' and '>'.
-        const size_t openingQuote = i;
-        do {
-          ++i;
-        } while (i < size && chars[i] != ch);
-        if (i == size) {
-          return errorAt("Unterminated quoted identifier in DOCTYPE", openingQuote);
-        }
-        hasLiteral = true;
-      } else if (hasLiteral && !isWhitespace(ch)) {
-        // INVARIANT: Reject this text. If a quote is not closed, a later apostrophe in the document
-        // can close it, and the DOCTYPE would silently take in the elements before it.
-        return errorAt("Expected '[' or '>' after quoted identifier in DOCTYPE", i);
+  std::optional<ParseDiagnostic> handleDoctypeToken(const internal::DoctypeToken& token,
+                                                    bool isFirstDoctype) {
+    if (token.type == internal::DoctypeTokenType::SubsetStart) {
+      // INVARIANT: Record this even when `parseDoctype` is off. Entities are expanded either way,
+      // so code that writes the tree back out needs to know.
+      if (isFirstDoctype) {
+        document_.registry()
+            .ctx()
+            .get<components::XMLDocumentContext>()
+            .declaredDoctypeInternalSubset = true;
       }
-      ++i;
-    }
-    return i;
-  }
-
-  std::optional<ParseDiagnostic> parseDoctypeEntityAt(size_t& i) {
-    const size_t closePos = FindEntityDeclEnd(remaining_, i + 8);
-    if (closePos == std::string_view::npos) {
-      return createParseError("Unterminated <!ENTITY declaration in DOCTYPE");
-    }
-    ChunkedString entityDecl = remaining_.substr(i, closePos - i + 1);
-    if (auto maybeErr = parseEntityDeclInDoctype(entityDecl)) {
-      return maybeErr;
-    }
-    i = closePos;
-    return std::nullopt;
-  }
-
-  bool startsEntityDeclAt(size_t i, bool inInternalSubset) const {
-    return options_.parseCustomEntities && inInternalSubset && i + 8 < remaining_.size() &&
-           remaining_.substr(i, 8) == std::string_view("<!ENTITY");
-  }
-
-  void recordDoctypeInternalSubsetOpen(bool isFirstDoctype) {
-    // INVARIANT: Record this even when `parseDoctype` is off. Entities are expanded either way, so
-    // code that writes the tree back out needs to know.
-    if (isFirstDoctype) {
-      document_.registry()
-          .ctx()
-          .get<components::XMLDocumentContext>()
-          .declaredDoctypeInternalSubset = true;
-    }
-  }
-
-  std::optional<ParseDiagnostic> maybeParseDoctypeEntity(bool isFirstDoctype, size_t& i,
-                                                         bool inInternalSubset) {
-    if (!isFirstDoctype || !startsEntityDeclAt(i, inInternalSubset)) {
       return std::nullopt;
     }
-    return parseDoctypeEntityAt(i);
+
+    ChunkedString markup = remaining_.substr(token.start);
+    const bool isEntityDeclaration = markup.starts_with("<!ENTITY");
+    if (token.type == internal::DoctypeTokenType::Declaration) {
+      if (!isFirstDoctype || !options_.parseCustomEntities || !isEntityDeclaration) {
+        return std::nullopt;
+      }
+      ChunkedString declaration = markup.substr(0, token.end - token.start);
+      return parseEntityDeclInDoctype(declaration);
+    }
+
+    ChunkedString errorText = remaining_.substr(token.end);
+    return createParseError(doctypeErrorReason(token.type, isEntityDeclaration),
+                            currentOffset(errorText));
   }
 
-  ParseResult<size_t> scanDoctypeEnd(bool isFirstDoctype) {
-    // INVARIANT: Quotes count only before the internal subset. A comment in it can have a single
-    // apostrophe, which would hide the end of the DOCTYPE.
-    const ParseResult<size_t> maybeExternalIdentifierEnd = findDoctypeExternalIdentifierEnd();
-    if (maybeExternalIdentifierEnd.hasError()) {
-      return maybeExternalIdentifierEnd.error();
-    }
-
-    int bracketLevel = 0;
-    bool inInternalSubset = false;
+  /**
+   * Find the end of the DOCTYPE at the start of \ref remaining_ and record what it declares.
+   * Nothing is consumed.
+   *
+   * @param isFirstDoctype Whether this is the first DOCTYPE of the document.
+   * @return The token of the `>` that ends the DOCTYPE, or an error.
+   */
+  ParseResult<internal::DoctypeToken> scanDoctype(bool isFirstDoctype) {
+    // INVARIANT: Do not modify remaining_ in this function, which would invalidate `chars`.
     const CharScanner chars(remaining_);
-    for (size_t i = maybeExternalIdentifierEnd.result(); i < remaining_.size(); ++i) {
-      const char c = chars[i];
-      if (c == '\0') {
-        return createParseError("Unexpected end of data, found embedded null character");
+    internal::DoctypeScanner scanner(chars, remaining_.size());
+    internal::DoctypeToken token = scanner.next();
+    while (token.type != internal::DoctypeTokenType::End) {
+      if (auto maybeError = handleDoctypeToken(token, isFirstDoctype)) {
+        return std::move(maybeError.value());
       }
-      if (c == '[') {
-        ++bracketLevel;
-        inInternalSubset = true;
-        recordDoctypeInternalSubsetOpen(isFirstDoctype);
-      } else if (c == ']') {
-        // INVARIANT: A `]` without a `[` must not leave the level below 0, or the end of the
-        // declaration is never found.
-        bracketLevel = std::max(0, bracketLevel - 1);
-        inInternalSubset = bracketLevel > 0;
-      } else if (c == '>' && bracketLevel == 0) {
-        return i;
-      } else if (auto maybeErr = maybeParseDoctypeEntity(isFirstDoctype, i, inInternalSubset)) {
-        return std::move(*maybeErr);
-      }
+      token = scanner.next();
     }
-    return createParseError(inInternalSubset ? "Doctype node missing closing ']'"
-                                             : "Doctype node missing closing '>'");
+    return token;
   }
 
   /**
@@ -1706,14 +1641,14 @@ private:
    */
   ParseResult<std::optional<XMLNode>> parseDoctype(FileOffset startOffset, bool isFirstDoctype) {
     const FileOffset valueStartOffset = currentOffset(remaining_);
-    auto maybeEndIndex = scanDoctypeEnd(isFirstDoctype);
-    if (maybeEndIndex.hasError()) {
-      return std::move(maybeEndIndex.error());
+    auto maybeEnd = scanDoctype(isFirstDoctype);
+    if (maybeEnd.hasError()) {
+      return std::move(maybeEnd.error());
     }
-    const size_t i = maybeEndIndex.result();
+    const internal::DoctypeToken end = maybeEnd.result();
 
-    ChunkedString doctypeStr = remaining_.substr(0, i);
-    remaining_.remove_prefix(i + 1);
+    ChunkedString doctypeStr = remaining_.substr(0, end.start);
+    remaining_.remove_prefix(end.end);
     const FileOffset endOffset = currentOffset(remaining_);
     if (isFirstDoctype) {
       document_.registry().ctx().get<components::XMLDocumentContext>().doctypeRanges.push_back(
