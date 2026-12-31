@@ -22,8 +22,8 @@ VERY_LARGE_STACK_KIB = 1800
 
 # How deep scripts can go with the normal limit, a little less than calculated: calls of a simple
 # function, nested JSON, parentheses and function expressions that are called at once, a function that
-# getAttribute() calls, and events that send events. The values are provisional, until the limit is
-# based on measured depths.
+# getAttribute() calls, events that send events, and listeners that move the focus when it is taken
+# away. The values are provisional, until the limit is based on measured depths.
 MINIMUM_DEPTH = {
     "function": 76,
     "json": 112,
@@ -31,18 +31,20 @@ MINIMUM_DEPTH = {
     "functions": 14,
     "attribute": 4,
     "events": 5,
+    "blur": 5,
 }
 # Scripts would get deeper than this if something did not count for enough. For a simple function, that
 # is the engine's JS_CallInternal, for example because the compiler put a copy of it into its caller.
-# For the attribute and the events, it is the call into Donner. For nested code, it is a compiler that
-# puts more functions of the parser into their callers. Those then need more stack for each call, so
-# calculate the values in QuickJsCallStack.cc again.
+# For the attribute, the events and blur, it is the call into Donner. For nested code, it is a compiler
+# that puts more functions of the parser into their callers. Those then need more stack for each call,
+# so calculate the values in QuickJsCallStack.cc again.
 MAXIMUM_DEPTH = {
     "function": 90,
     "parentheses": 58,
     "functions": 17,
     "attribute": 9,
     "events": 12,
+    "blur": 12,
 }
 
 # The most functions of the engine that are active for each level of nested code, without those that

@@ -139,6 +139,15 @@ constexpr auto kCases = std::to_array<Case>({
      "r.addEventListener('focus', () => p.focus());"
      "p.addEventListener('focus', () => r.focus());"
      "r.focus()"},
+    // Donner sends this event only when it takes the focus from an element, which needs more of its
+    // functions than giving it. No element has the focus then, so each listener first gives it to
+    // the other element.
+    {"blur",
+     "const r = document.documentElement, p = document.createElementNS(r.namespaceURI, 'path');"
+     "p.setAttribute('d', 'M0 0H9V9H0Z'); p.setAttribute('tabindex', '0'); r.appendChild(p);"
+     "r.addEventListener('blur', () => { p.focus(); r.focus(); });"
+     "p.addEventListener('blur', () => { r.focus(); p.focus(); });"
+     "r.focus(); p.focus()"},
     {"listenerError",
      "const r = document.documentElement, send = () => r.dispatchEvent(new Event('a'));"
      "let error;"
@@ -222,6 +231,16 @@ constexpr auto kShapes = std::to_array<Shape>({
      "let left = 0; const r = document.documentElement;"
      "r.addEventListener('a', () => { if (left-- > 0) r.dispatchEvent(new Event('a')); });"
      "const run = (depth) => { left = depth; r.dispatchEvent(new Event('a')); };"},
+    // As the script of this name above. Each level is a listener for `blur`.
+    {"blur",
+     "const r = document.documentElement, p = document.createElementNS(r.namespaceURI, 'path');"
+     "p.setAttribute('d', 'M0 0H9V9H0Z'); p.setAttribute('tabindex', '0'); r.appendChild(p);"
+     "let left = 0;"
+     "const add = (from, to) => from.addEventListener('blur', () => {"
+     "  if (left-- > 0) { to.focus(); from.focus(); }"
+     "});"
+     "add(r, p); add(p, r);"
+     "const run = (depth) => { left = 0; r.focus(); left = depth; p.focus(); };"},
 });
 
 /// More than any limit here allows.

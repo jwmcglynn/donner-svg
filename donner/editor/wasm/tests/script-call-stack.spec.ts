@@ -15,7 +15,7 @@ import { expect, type Page, test } from "@playwright/test";
 const baseUrl = process.env.DONNER_WASM_BASE_URL || "http://127.0.0.1:8000";
 const moduleUrl = `${baseUrl}/script_call_stack_module.js`;
 
-// Names from ScriptCallStack.cc: the scripts of the smoke test, five that call themselves through
+// Names from ScriptCallStack.cc: the scripts of the smoke test, six that call themselves through
 // functions of Donner, and two that call functions of Donner that need much stack when little is
 // left. The test in Node runs all.
 const kScripts = [
@@ -31,6 +31,7 @@ const kScripts = [
   "listener",
   "listenerError",
   "focus",
+  "blur",
   "deepBox",
   "deepHit",
 ];
@@ -39,7 +40,7 @@ const kRounds = 5;
 const kLargerFactors = [3, 4];
 
 // Shapes from ScriptCallStack.cc, and what each worker runs before it measures one.
-const kShapes = ["function", "json", "parentheses", "functions", "attribute", "events"];
+const kShapes = ["function", "json", "parentheses", "functions", "attribute", "events", "blur"];
 const kStates = { fresh: [], warm: ["warm:50"], hot: ["warm:5000"] };
 
 type Run = {
