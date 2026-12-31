@@ -3310,7 +3310,7 @@ TEST_F(RendererDriverTest, DrawConvertsTextClipChildrenToPlacedGlyphOutlines) {
   driver.draw(document);
 }
 
-TEST_F(RendererDriverTest, DrawRejectsNestedClipOnTextChildWithoutLeakingLayerRecords) {
+TEST_F(RendererDriverTest, DrawGroupsTheGlyphsOfATextChildWithItsOwnClip) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
@@ -3327,8 +3327,15 @@ TEST_F(RendererDriverTest, DrawRejectsNestedClipOnTextChildWithoutLeakingLayerRe
                                       Vector2i(100, 100));
 
   EXPECT_CALL(renderer, pushClip(_)).WillOnce([](const ResolvedClip& clip) {
-    ASSERT_THAT(clip.clipPaths, SizeIs(1));
-    EXPECT_TRUE(clip.clipPaths.front().path.empty());
+    // The clip of the text, its two glyphs, and the marker that makes them a group.
+    const auto shape = [](int layer, bool isEmpty, std::size_t groupPathCount) {
+      return AllOf(
+          Field("layer", &ClipPathShape::layer, layer),
+          Field("path", &ClipPathShape::path, ::testing::Property("empty", &Path::empty, isEmpty)),
+          Field("groupPathCount", &ClipPathShape::groupPathCount, groupPathCount));
+    };
+    EXPECT_THAT(clip.clipPaths, ElementsAre(shape(1, false, 0), shape(1, false, 0),
+                                            shape(1, false, 0), shape(0, true, 2)));
   });
 
   driver.draw(document);

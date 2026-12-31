@@ -24560,7 +24560,7 @@ TEST_F(RendererRegressionTests, ClipPathViewBoxInNestedViewports) {
   }
 }
 
-/// Definitions for the tests of a `<use>` with a `clip-path` in a `<clipPath>`. The clips cut to
+/// Definitions for the tests of a child with a `clip-path` in a `<clipPath>`. The clips cut to
 /// the left 40 columns, to the top 24 rows, to the left half of a box, and to nothing.
 constexpr std::string_view kUseInClipPathDefs = R"svg(<defs>
     <clipPath id="left"><rect width="40" height="64"/></clipPath>
@@ -24576,11 +24576,12 @@ constexpr std::string_view kUseInClipPathDefs = R"svg(<defs>
     <text id="text" x="4" y="44" font-size="32">HHH</text></defs>)svg";
 
 /// The image of a green canvas with a clip of \p clipContent. \p clipAttributes are for the
-/// `<clipPath>`.
-RendererBitmap ImageClippedBy(std::string_view clipContent, std::string_view clipAttributes = "") {
-  return ImageOf(std::string(kUseInClipPathDefs) + R"svg(<clipPath id="k" )svg" +
-                 std::string(clipAttributes) + ">" + std::string(clipContent) +
-                 R"svg(</clipPath>
+/// `<clipPath>`, and \p moreDefs come before it.
+RendererBitmap ImageClippedBy(std::string_view clipContent, std::string_view clipAttributes = "",
+                              std::string_view moreDefs = "") {
+  return ImageOf(std::string(kUseInClipPathDefs) + std::string(moreDefs) +
+                 R"svg(<clipPath id="k" )svg" + std::string(clipAttributes) + ">" +
+                 std::string(clipContent) + R"svg(</clipPath>
                  <rect width="64" height="64" fill="green" clip-path="url(#k)"/>)svg");
 }
 
@@ -24660,6 +24661,75 @@ TEST_F(RendererRegressionTests, ClipPathOnAUseOfATextInAClipPathClipsItsGlyphs) 
   editor::tests::CompareBitmapToBitmap(
       ImageClippedBy(R"svg(<use href="#text" clip-path="url(#left)"/>)svg"), expected,
       "clipped_glyphs", editor::tests::PixelmatchIdentityParams());
+}
+
+// SPEC: CSS Masking 1, section 6.1: a `<text>` child of a `<clipPath>` can have a `clip-path` of
+// its own, like a shape.
+TEST_F(RendererRegressionTests, ClipPathOnATextInAClipPathClipsItsGlyphs) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto text = [](std::string_view attributes) {
+    return R"svg(<text x="4" y="32" font-size="32" )svg" + std::string(attributes) + ">HHH</text>";
+  };
+  // The glyphs as a clip of the canvas, in a group with \p clip.
+  const auto glyphs = [&](std::string_view clip) {
+    return std::string(kUseInClipPathDefs) + R"svg(<clipPath id="glyphs">)svg" + text("") +
+           "</clipPath><g " + std::string(clip) +
+           R"svg(><rect width="64" height="64" fill="green" clip-path="url(#glyphs)"/></g>)svg";
+  };
+  const std::string cutText =
+      "<defs>" + text(R"svg(id="cut" clip-path="url(#left)")svg") + "</defs>";
+  const std::string left = glyphs(R"svg(clip-path="url(#left)")svg");
+  struct Case {
+    std::string_view label;
+    std::string clipContent;
+    std::string expected;
+    std::string_view defs = "";
+  };
+  for (const Case& c : {
+           Case{"direct", text(R"svg(clip-path="url(#left)")svg"), left},
+           Case{"basic_shape", text(R"svg(style="clip-path: inset(0 24px 0 0) view-box")svg"),
+                left},
+           Case{"used", R"svg(<use href="#cut"/>)svg", left, cutText},
+           Case{"used_with_a_clip", R"svg(<use href="#cut" clip-path="url(#top)"/>)svg",
+                R"svg(<g clip-path="url(#top)">)svg" + left + "</g>", cutText},
+           // The clip of the text must not apply to the next shape.
+           Case{"sibling",
+                text(R"svg(clip-path="url(#left)")svg") +
+                    R"svg(<rect y="48" width="64" height="8"/>)svg",
+                left + R"svg(<rect y="48" width="64" height="8" fill="green"/>)svg"},
+           Case{"missing_clip", text(R"svg(clip-path="url(#missing)")svg"), glyphs("")},
+       }) {
+    SCOPED_TRACE(c.label);
+    const RendererBitmap expected = ImageOf(c.expected);
+    ExpectVisibleBitmap(expected, "clipped_text_expected");
+    editor::tests::CompareBitmapToBitmap(ImageClippedBy(c.clipContent, "", c.defs), expected,
+                                         c.label, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// The clip of a text can use the box of the text. The box is 48 wide here, and half of it ends
+/// between the two letters, so the result does not depend on the shapes of the font.
+TEST_F(RendererRegressionTests, ClipPathOnATextInAClipPathUsesTheBoxOfTheText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto text = [](std::string_view attributes) {
+    return R"svg(<text x="8" y="40" font-size="16" textLength="48" )svg" + std::string(attributes) +
+           ">HH</text>";
+  };
+  const RendererBitmap expected = ImageOf(R"svg(<clipPath id="glyphs">)svg" + text("") +
+                                          R"svg(</clipPath><rect width="32" height="64" fill="green"
+                                     clip-path="url(#glyphs)"/>)svg");
+  ExpectVisibleBitmap(expected, "first_letter_expected");
+  const std::string used = R"svg(<use href="#t" clip-path="url(#half)"/>)svg";
+  const std::string usedText = "<defs>" + text(R"svg(id="t")svg") + "</defs>";
+  editor::tests::CompareBitmapToBitmap(ImageClippedBy(text(R"svg(clip-path="url(#half)")svg")),
+                                       expected, "object_bounding_box",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      ImageClippedBy(text(R"svg(style="clip-path: inset(0 50% 0 0)")svg")), expected, "basic_shape",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(ImageClippedBy(used, "", usedText), expected,
+                                       "object_bounding_box_of_a_use",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 /// An SVG document in which the class `cut` applies \p style. The view box of the document is the
