@@ -2268,6 +2268,8 @@ public:
     updates_.push_back(path ? std::optional(std::move(*path)) : std::nullopt);
   }
 
+  /// INVARIANT: Only call this while the budget has not refused anything. Then no shape has a
+  /// \ref RefusedComputedPathComponent, which this does not remove.
   bool commit(GeometryPreparationResourceBudget& budget) {
     if (declined_) {
       return false;
