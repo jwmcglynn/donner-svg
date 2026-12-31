@@ -1235,6 +1235,8 @@ TEST(ImageLoaderTest, RecognizesLottieOnlyWhenBuiltIn) {
   ImageLoader dataImageLoader(dataLoader);
   const ImageLoader::Result dataResult =
       dataImageLoader.fromUri("data:application/lottie+json;base64," + EncodeBase64Data(jsonBytes));
+  const ImageLoader::Result upperMimeResult =
+      dataImageLoader.fromUri("data:APPLICATION/LOTTIE+JSON;base64," + EncodeBase64Data(jsonBytes));
 
   if (ImageLoader::IsLottieBuiltIn()) {
     const auto* extJson = std::get_if<LottieImageContent>(&jsonResult);
@@ -1248,10 +1250,15 @@ TEST(ImageLoaderTest, RecognizesLottieOnlyWhenBuiltIn) {
     const auto* inlineJson = std::get_if<LottieImageContent>(&dataResult);
     ASSERT_THAT(inlineJson, testing::NotNull());
     EXPECT_THAT(inlineJson->data, testing::ElementsAreArray(jsonBytes));
+
+    const auto* upperMimeJson = std::get_if<LottieImageContent>(&upperMimeResult);
+    ASSERT_THAT(upperMimeJson, testing::NotNull());
+    EXPECT_THAT(upperMimeJson->data, testing::ElementsAreArray(jsonBytes));
   } else {
     EXPECT_FALSE(std::holds_alternative<LottieImageContent>(jsonResult));
     EXPECT_FALSE(std::holds_alternative<LottieImageContent>(zipResult));
     EXPECT_FALSE(std::holds_alternative<LottieImageContent>(dataResult));
+    EXPECT_FALSE(std::holds_alternative<LottieImageContent>(upperMimeResult));
   }
 }
 

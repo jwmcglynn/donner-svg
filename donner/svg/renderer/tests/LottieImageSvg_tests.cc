@@ -15,9 +15,11 @@
 #include "donner/base/encoding/Base64.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/resources/GifPlayback.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/RendererInterface.h"
@@ -324,6 +326,30 @@ TEST(LottieImageSvgTest, ClearsLoadedLottieComponentOnHrefEdit) {
   EXPECT_TRUE(image->entityHandle().all_of<components::LoadedLottieImageComponent>());
   image->setAttribute("href", "");
   EXPECT_FALSE(image->entityHandle().all_of<components::LoadedLottieImageComponent>());
+}
+
+TEST(LottieImageSvgTest, BudgetRefusalDoesNotLatchFamilyBudget) {
+  const std::string dataUri =
+      "data:application/lottie+json;base64," + EncodeBase64Data(ToBytes(kSlidingSquareLottie));
+  SVGDocument doc =
+      ParseSvgOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">)"
+                     R"(<image id="anim" width="64" height="32"/></svg>)");
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.decodedImageBytes = 64u;
+  auto family = std::make_shared<components::DocumentResourceFamilyBudget>(limits);
+  doc.registry().ctx().get<components::DocumentResourceFamilyContext>().budget = family;
+
+  auto image = doc.querySelector("#anim");
+  ASSERT_TRUE(image.has_value());
+  image->setAttribute("href", dataUri);
+  static_cast<void>(RenderDocumentWithZeroReadbacks(doc));
+
+  EXPECT_FALSE(image->entityHandle().all_of<components::LoadedLottieImageComponent>());
+  EXPECT_FALSE(family->securityStats().rejected);
+  EXPECT_TRUE(
+      family->canReserve(components::DocumentResourceFamilyBudget::Kind::DecodedImage, 64u));
+  EXPECT_EQ(family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::DecodedImage),
+            0u);
 }
 
 }  // namespace

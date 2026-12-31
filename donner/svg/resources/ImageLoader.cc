@@ -518,6 +518,10 @@ bool EndsWithIgnoreCase(std::string_view text, std::string_view suffix) {
   return true;
 }
 
+bool EqualsIgnoreCase(std::string_view text, std::string_view lowercaseExpected) {
+  return text.size() == lowercaseExpected.size() && EndsWithIgnoreCase(text, lowercaseExpected);
+}
+
 bool LooksLikeJsonObject(std::span<const uint8_t> data) {
   std::size_t i = 0;
   while (i < data.size() &&
@@ -535,11 +539,13 @@ bool LooksLikeZipSignature(std::span<const uint8_t> data) {
 }
 
 bool IsLottieMimeType(std::string_view mimeType, std::span<const uint8_t> data) {
-  if (mimeType == "application/lottie+json" || mimeType == "application/x-lottie" ||
-      mimeType == "application/json" || mimeType == "text/json") {
+  if (EqualsIgnoreCase(mimeType, "application/lottie+json") ||
+      EqualsIgnoreCase(mimeType, "application/x-lottie") ||
+      EqualsIgnoreCase(mimeType, "application/json") || EqualsIgnoreCase(mimeType, "text/json")) {
     return LooksLikeJsonObject(data);
   }
-  if (mimeType == "application/dotlottie" || mimeType == "application/zip+dotlottie") {
+  if (EqualsIgnoreCase(mimeType, "application/dotlottie") ||
+      EqualsIgnoreCase(mimeType, "application/zip+dotlottie")) {
     return LooksLikeZipSignature(data);
   }
   return false;
@@ -551,11 +557,13 @@ bool IsLottieExtensionMatch(std::string_view uri, std::string_view mimeType,
     return false;
   }
   const std::string_view path = StripQueryAndFragment(uri);
-  const bool genericMime = mimeType.empty() || mimeType == "application/octet-stream";
+  const bool genericMime =
+      mimeType.empty() || EqualsIgnoreCase(mimeType, "application/octet-stream");
   if (genericMime && EndsWithIgnoreCase(path, ".json")) {
     return LooksLikeJsonObject(data);
   }
-  if ((genericMime || mimeType == "application/zip") && EndsWithIgnoreCase(path, ".lottie")) {
+  if ((genericMime || EqualsIgnoreCase(mimeType, "application/zip")) &&
+      EndsWithIgnoreCase(path, ".lottie")) {
     return LooksLikeZipSignature(data);
   }
   return false;

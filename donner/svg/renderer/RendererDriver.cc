@@ -5059,7 +5059,15 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
   } else if (IsRefusedUseOrShape(registry, instance, style)) {
     recordLostContent();
     skipInlineMarkerContent(view, registry, instance);
-  } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
+  } else {
+    drawElementEmbeddedContent(registry, instance, entity, style, data);
+  }
+}
+
+void RendererDriver::drawElementEmbeddedContent(
+    Registry& registry, const components::RenderingInstanceComponent& instance, Entity entity,
+    const components::ComputedStyleComponent& style, const EntityHandle& data) {
+  if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
     if (externalUse->subDocument) {

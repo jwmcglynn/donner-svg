@@ -970,6 +970,11 @@ private:
                           const components::ComputedStyleComponent& style, const PaintParams& paint,
                           const std::optional<ShownTextPatterns>& textPatterns,
                           const std::function<bool()>& shouldCancel = {});
+  /// Draw embedded image, external `<use>`, Lottie, or host render-target content for \p entity.
+  void drawElementEmbeddedContent(Registry& registry,
+                                  const components::RenderingInstanceComponent& instance,
+                                  Entity entity, const components::ComputedStyleComponent& style,
+                                  const EntityHandle& data);
   /// Draw the SVG document an `<image>` references into its viewport.
   void drawElementSvgImage(Registry& registry,
                            const components::RenderingInstanceComponent& instance, Entity entity,

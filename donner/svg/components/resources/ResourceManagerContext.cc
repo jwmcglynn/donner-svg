@@ -774,6 +774,24 @@ bool ShouldDeferUncachedExternal(const ExternalFetchCache* fetchedOnlyCache, std
          fetchedOnlyCache->find(url) == fetchedOnlyCache->end();
 }
 
+bool ReserveLottieImageBudget(Registry& registry,
+                              const std::shared_ptr<DocumentResourceFamilyBudget>& familyBudget,
+                              size_t retainedBytes,
+                              std::shared_ptr<DecodedImageReservation>& reservation) {
+  if (!familyBudget) {
+    return true;
+  }
+  if (const auto* reclaimer = registry.ctx().find<DecodedImageCacheReclaimer>();
+      reclaimer && reclaimer->callback) {
+    reclaimer->callback(registry, retainedBytes);
+  }
+  if (!familyBudget->canReserve(DocumentResourceFamilyBudget::Kind::DecodedImage, retainedBytes)) {
+    return false;
+  }
+  reservation = DecodedImageReservation::TryCreate(familyBudget, retainedBytes);
+  return reservation != nullptr;
+}
+
 void LoadLottieImage(Registry& registry, Entity entity, const ImageTarget& target,
                      LottieImageContent& lottieContent,
                      const LottieParseCallback& lottieParseCallback, size_t& remainingResourceBytes,
@@ -789,7 +807,9 @@ void LoadLottieImage(Registry& registry, Entity entity, const ImageTarget& targe
 
   size_t maxRetainedBytes = remainingResourceBytes;
   if (familyBudget) {
-    maxRetainedBytes = std::min(maxRetainedBytes, familyBudget->limits().decodedImageBytes);
+    maxRetainedBytes =
+        std::min(maxRetainedBytes,
+                 familyBudget->availableBytes(DocumentResourceFamilyBudget::Kind::DecodedImage));
   }
   std::shared_ptr<const LottieImageInstance> instance =
       lottieParseCallback(lottieContent.data, maxRetainedBytes, warningSink);
@@ -809,15 +829,12 @@ void LoadLottieImage(Registry& registry, Entity entity, const ImageTarget& targe
     AttachNoImage(registry, entity, /*isRefused=*/true);
     return;
   }
-  if (familyBudget) {
-    reservation = DecodedImageReservation::Create(familyBudget, retainedBytes);
-    if (!reservation) {
-      warningSink.add(ParseDiagnostic::Error("Lottie animation exceeds decoded image budget",
-                                             FileOffset::Offset(0)));
-      failures.remember(target.url, /*isRefused=*/true);
-      AttachNoImage(registry, entity, /*isRefused=*/true);
-      return;
-    }
+  if (!ReserveLottieImageBudget(registry, familyBudget, retainedBytes, reservation)) {
+    warningSink.add(ParseDiagnostic::Error("Lottie animation exceeds decoded image budget",
+                                           FileOffset::Offset(0)));
+    failures.remember(target.url, /*isRefused=*/true);
+    AttachNoImage(registry, entity, /*isRefused=*/true);
+    return;
   }
   remainingResourceBytes -= retainedBytes;
   registry.remove<DeferredDecodedImageComponent>(entity);
