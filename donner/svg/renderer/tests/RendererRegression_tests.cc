@@ -20441,9 +20441,9 @@ TEST_F(RendererRegressionTests, PaintServerWithASingularTransformPaintsNothing) 
   constexpr std::string_view kShapeWithFallback =
       R"svg(<rect x="8" y="8" width="48" height="48" fill="url(#g) yellow"/>)svg";
   const RendererBitmap background = ImageOf(kGreen);
+  const RendererBitmap fallback =
+      ImageOf(R"svg(<rect x="8" y="8" width="48" height="48" fill="yellow"/>)svg");
   for (const PaintServerMarkup& server : kPaintServers) {
-    const RendererBitmap fallback =
-        ImageOf(server.element("scale(0)") + std::string(kShapeWithFallback));
     for (const std::string_view transform : kSingularTransforms) {
       SCOPED_TRACE(testing::Message() << server.label << " " << transform);
       const std::string element = server.element(transform);
