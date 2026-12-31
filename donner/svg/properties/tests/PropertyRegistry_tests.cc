@@ -18,6 +18,7 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/css/CSS.h"
+#include "donner/css/Serialize.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/components/layout/TransformComponent.h"
@@ -1858,6 +1859,113 @@ TEST(PropertyRegistry, InlineSize) {
     PropertyRegistry registry;
     EXPECT_THAT(registry.parsePresentationAttribute("inline-size", "-40"), ParseResultIs(true));
     EXPECT_THAT(registry.inlineSize.get()->value, testing::DoubleEq(0.0));
+  }
+}
+
+/// A CSS declaration of a geometry property.
+struct GeometryDeclaration {
+  std::string_view name;   ///< Property name.
+  std::string_view value;  ///< Property value.
+};
+
+void PrintTo(const GeometryDeclaration& item, std::ostream* os) {
+  *os << item.name << ": " << item.value;
+}
+
+/// The value of the geometry declaration that applies in \p style, as it was written, or "none".
+std::string GeometryValueOf(std::string_view style) {
+  PropertyRegistry registry;
+  registry.parseStyle(style);
+  if (registry.unparsedProperties.empty()) {
+    return "none";
+  }
+  return css::SerializeComponentValues(
+      registry.unparsedProperties.begin()->second.declaration.values);
+}
+
+class InvalidGeometryDeclarationTest : public testing::TestWithParam<GeometryDeclaration> {};
+
+TEST_P(InvalidGeometryDeclarationTest, IsIgnored) {
+  const std::string name(GetParam().name);
+  const std::string declaration = name + ": " + std::string(GetParam().value);
+  EXPECT_THAT(GeometryValueOf(declaration), Eq("none"));
+  EXPECT_THAT(GeometryValueOf(name + ": 5px; " + declaration), Eq("5px"));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    WithoutUnit, InvalidGeometryDeclarationTest,
+    testing::Values(GeometryDeclaration{"cx", "10"}, GeometryDeclaration{"cy", "10"},
+                    GeometryDeclaration{"r", "10"}, GeometryDeclaration{"rx", "10"},
+                    GeometryDeclaration{"ry", "10"}, GeometryDeclaration{"x", "10"},
+                    GeometryDeclaration{"y", "10"}, GeometryDeclaration{"x", "-1.5"},
+                    GeometryDeclaration{"cx", "calc(10)"}, GeometryDeclaration{"r", "calc(1 + 2)"},
+                    GeometryDeclaration{"width", "calc(10)"},
+                    GeometryDeclaration{"width", "calc(2px + 3)"},
+                    GeometryDeclaration{"width", "10 20"}));
+
+INSTANTIATE_TEST_SUITE_P(
+    Negative, InvalidGeometryDeclarationTest,
+    testing::Values(GeometryDeclaration{"r", "-1px"}, GeometryDeclaration{"r", "-10%"},
+                    GeometryDeclaration{"rx", "-1px"}, GeometryDeclaration{"rx", "-10%"},
+                    GeometryDeclaration{"ry", "-1px"}, GeometryDeclaration{"ry", "-10%"},
+                    GeometryDeclaration{"width", "-1px"}, GeometryDeclaration{"width", "-10%"},
+                    GeometryDeclaration{"height", "-1px"}, GeometryDeclaration{"height", "-10%"},
+                    GeometryDeclaration{"width", "-10"}, GeometryDeclaration{"height", "-1.5"}));
+
+class ValidGeometryDeclarationTest : public testing::TestWithParam<GeometryDeclaration> {};
+
+TEST_P(ValidGeometryDeclarationTest, IsKept) {
+  const std::string name(GetParam().name);
+  const std::string value(GetParam().value);
+  EXPECT_THAT(GeometryValueOf(name + ": 5px; " + name + ": " + value), Eq(value));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, ValidGeometryDeclarationTest,
+    testing::Values(GeometryDeclaration{"cx", "0"}, GeometryDeclaration{"cx", "-1px"},
+                    GeometryDeclaration{"cy", "-4%"}, GeometryDeclaration{"x", "-1px"},
+                    GeometryDeclaration{"y", "-4%"}, GeometryDeclaration{"r", "0"},
+                    GeometryDeclaration{"r", "4%"}, GeometryDeclaration{"r", "calc(-5px)"},
+                    GeometryDeclaration{"r", "calc(2em + 3ex)"}, GeometryDeclaration{"rx", "auto"},
+                    GeometryDeclaration{"rx", "0"}, GeometryDeclaration{"ry", "calc(1px - 2px)"},
+                    GeometryDeclaration{"width", "auto"}, GeometryDeclaration{"width", "0"},
+                    GeometryDeclaration{"height", "calc(-5px)"},
+                    GeometryDeclaration{"height", "50%"}));
+
+// In a `style` attribute, a size without a unit is in pixels, as in Chrome and Safari.
+TEST(PropertyRegistry, StyleAttributeTakesASizeWithoutAUnit) {
+  for (const std::string name : {"width", "height"}) {
+    SCOPED_TRACE(name);
+    EXPECT_THAT(GeometryValueOf(name + ": 5px; " + name + ": 10"), Eq("10px"));
+    EXPECT_THAT(GeometryValueOf(name + ": 1.5 !important; " + name + ": 5px"), Eq("1.5px"));
+  }
+}
+
+TEST(PropertyRegistry, OtherCssNeedsAUnitForASize) {
+  for (const std::string name : {"width", "height"}) {
+    SCOPED_TRACE(name);
+    const auto declarations = css::CSS::ParseStyleAttribute(name + ": 10");
+    ASSERT_THAT(declarations, testing::SizeIs(1));
+    PropertyRegistry registry;
+    EXPECT_THAT(registry.parseProperty(declarations.front(), Specificity::FromABC(1, 0, 0)),
+                Optional(testing::_));
+    EXPECT_THAT(registry.unparsedProperties, testing::IsEmpty());
+    EXPECT_FALSE(PropertyRegistry::supportsDeclaration(declarations.front()));
+  }
+}
+
+TEST(PropertyRegistry, InlineSizeRejectsInvalidCssValues) {
+  for (const std::string_view value : {"20", "-10px", "-5%", "calc(20)", "none"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("inline-size: 150px; inline-size: " + std::string(value));
+    EXPECT_THAT(registry.inlineSize.get(), Optional(LengthValueIs(150.0, Lengthd::Unit::Px)));
+  }
+  for (const std::string_view value : {"0", "calc(-10px)"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("inline-size: 150px; inline-size: " + std::string(value));
+    EXPECT_THAT(registry.inlineSize.get(), Optional(LengthIs(testing::DoubleEq(0.0), testing::_)));
   }
 }
 

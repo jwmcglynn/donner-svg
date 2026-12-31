@@ -463,7 +463,33 @@ ParseResult<PaintOrder> ParsePaintOrder(std::span<const css::ComponentValue> com
 
 bool RequiresCssLengthUnits(std::string_view name) {
   return name == "filter" || name == "clip-path" || name == "text-decoration" ||
-         name == "text-decoration-thickness" || name == "vertical-align";
+         name == "text-decoration-thickness" || name == "vertical-align" || name == "inline-size";
+}
+
+/// Returns \p declaration with the unit `px` if it gives `width` or `height` a number other than
+/// zero, or `std::nullopt` if there is no unit to add.
+///
+/// This is for the `style` attribute only. Chrome and Safari read that attribute of an SVG element
+/// in quirks mode, and files rely on it. Style sheets need the unit.
+/// @see https://quirks.spec.whatwg.org/#the-unitless-length-quirk
+std::optional<css::Declaration> WithSizeUnit(const css::Declaration& declaration) {
+  if ((declaration.name != "width" && declaration.name != "height") ||
+      declaration.values.size() != 1) {
+    return std::nullopt;
+  }
+  const auto* token = std::get_if<css::Token>(&declaration.values.front().value);
+  if (token == nullptr || !token->is<css::Token::Number>()) {
+    return std::nullopt;
+  }
+  const auto& number = token->get<css::Token::Number>();
+  if (number.value == 0.0) {
+    return std::nullopt;
+  }
+  css::Declaration result = declaration;
+  result.values.front() = css::ComponentValue(css::Token(
+      css::Token::Dimension(number.value, "px", Lengthd::Unit::Px, number.valueString, number.type),
+      token->offset().offset.value_or(0), token->sourceByteLength()));
+  return result;
 }
 
 ParseDiagnostic InvalidDecoration() {
@@ -1008,9 +1034,21 @@ ParseResult<Lengthd> ParseSpacingValue(std::span<const css::ComponentValue> comp
   return parser::ParseLengthPercentage(components, allowUserUnits);
 }
 
-/// Parse the SVG2 `inline-size` value: a `<length-percentage>`. The `auto` keyword is treated as
-/// `0` (no wrapping area), matching the property's initial value. Negative lengths are clamped to
-/// `0` per the spec's non-negative requirement.
+/// Returns an error if \p length is negative. The result of a math function is clamped instead.
+std::optional<ParseDiagnostic> NegativeLengthError(
+    const Lengthd& length, std::span<const css::ComponentValue> components) {
+  if (length.hasMathExpr() || length.value >= 0.0) {
+    return std::nullopt;
+  }
+  ParseDiagnostic err;
+  err.reason = "Length must not be negative";
+  err.range.start = !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
+  return err;
+}
+
+/// Parse the SVG2 `inline-size` value: a non-negative `<length-percentage>`. The `auto` keyword is
+/// treated as `0` (no wrapping area), matching the property's initial value. A negative length is
+/// an error in CSS, and `0` in the presentation attribute.
 ParseResult<Lengthd> ParseInlineSize(std::span<const css::ComponentValue> components,
                                      bool allowUserUnits) {
   if (components.size() == 1) {
@@ -1021,11 +1059,16 @@ ParseResult<Lengthd> ParseInlineSize(std::span<const css::ComponentValue> compon
     }
   }
 
-  auto result = parser::ParseLengthPercentage(components, allowUserUnits);
-  if (result.hasResult() && result.result().value < 0.0) {
+  auto result = parser::ParseLengthPercentage(components, allowUserUnits, /*allowPercentage=*/true,
+                                              /*minClamp=*/0.0);
+  if (result.hasError()) {
+    return result;
+  }
+  auto negative = NegativeLengthError(result.result(), components);
+  if (negative && allowUserUnits) {
     return Lengthd(0, result.result().unit);
   }
-  return result;
+  return negative ? ParseResult<Lengthd>(std::move(*negative)) : result;
 }
 
 /// Parse text-indent `<length-percentage>` (including CSS Values 4 units and math expressions).
@@ -4932,7 +4975,8 @@ bool ParseExpandedVariable(PropertyRegistry& properties, const css::Declaration&
              });
     }
   }
-  return !properties.parseProperty(declaration, winner.specificity);
+  // INVARIANT: A size from a variable needs its unit in a `style` attribute too.
+  return !WithSizeUnit(declaration) && !properties.parseProperty(declaration, winner.specificity);
 }
 
 using DeferredPropertyValidateFn =
@@ -4943,14 +4987,27 @@ std::optional<ParseDiagnostic> DiagnosticIfError(ParseResult<ResultT>&& result) 
   return result.hasError() ? std::optional(std::move(result.error())) : std::nullopt;
 }
 
-std::optional<ParseDiagnostic> ValidateDeferredUserUnitLength(
-    const parser::PropertyParseFnParams& params) {
-  return DiagnosticIfError(parser::ParseLengthPercentage(params.components(), true));
+std::optional<ParseDiagnostic> ValidateDeferredLength(const parser::PropertyParseFnParams& params) {
+  return DiagnosticIfError(
+      parser::ParseLengthPercentage(params.components(), params.allowUserUnits()));
 }
 
-std::optional<ParseDiagnostic> ValidateDeferredUserUnitLengthOrAuto(
+std::optional<ParseDiagnostic> ValidateDeferredNonNegativeLengthOrAuto(
     const parser::PropertyParseFnParams& params) {
-  return DiagnosticIfError(parser::ParseLengthPercentageOrAuto(params.components(), true));
+  auto result = parser::ParseNonNegativeLengthOrAuto(params);
+  if (result.hasError()) {
+    return std::move(result.error());
+  }
+  const std::optional<Lengthd>& length = result.result();
+  return length ? NegativeLengthError(*length, params.components()) : std::nullopt;
+}
+
+std::optional<ParseDiagnostic> ValidateDeferredNonNegativeLength(
+    const parser::PropertyParseFnParams& params) {
+  auto result = parser::ParseLengthPercentage(params.components(), params.allowUserUnits(),
+                                              /*allowPercentage=*/true, /*minClamp=*/0.0);
+  return result.hasError() ? std::optional(std::move(result.error()))
+                           : NegativeLengthError(result.result(), params.components());
 }
 
 std::optional<ParseDiagnostic> ValidateDeferredAlpha(const parser::PropertyParseFnParams& params) {
@@ -4988,15 +5045,15 @@ constexpr std::array<std::pair<std::string_view, DeferredPropertyValidateFn>, 13
          }},
         {"flood-opacity", ValidateDeferredAlpha},
         {"stop-opacity", ValidateDeferredAlpha},
-        {"x", ValidateDeferredUserUnitLength},
-        {"y", ValidateDeferredUserUnitLength},
-        {"width", ValidateDeferredUserUnitLengthOrAuto},
-        {"height", ValidateDeferredUserUnitLengthOrAuto},
-        {"cx", ValidateDeferredUserUnitLength},
-        {"cy", ValidateDeferredUserUnitLength},
-        {"r", ValidateDeferredUserUnitLength},
-        {"rx", ValidateDeferredUserUnitLengthOrAuto},
-        {"ry", ValidateDeferredUserUnitLengthOrAuto},
+        {"x", ValidateDeferredLength},
+        {"y", ValidateDeferredLength},
+        {"width", ValidateDeferredNonNegativeLengthOrAuto},
+        {"height", ValidateDeferredNonNegativeLengthOrAuto},
+        {"cx", ValidateDeferredLength},
+        {"cy", ValidateDeferredLength},
+        {"r", ValidateDeferredNonNegativeLength},
+        {"rx", ValidateDeferredNonNegativeLengthOrAuto},
+        {"ry", ValidateDeferredNonNegativeLengthOrAuto},
     }};
 
 DONNER_CONSTEXPR_MAP auto kDeferredValidators = makeCompileTimeMap(kDeferredPropertyValidators);
@@ -5126,7 +5183,9 @@ void PropertyRegistry::applyResolvedVariableGroup(const parser::UnparsedProperty
 #endif
 
 std::optional<ParseDiagnostic> PropertyRegistry::storeDeferredProperty(
-    const css::Declaration& declaration, css::Specificity specificity) {
+    const css::Declaration& written, css::Specificity specificity) {
+  const auto withUnit = specificity.isStyleAttribute() ? WithSizeUnit(written) : std::nullopt;
+  const css::Declaration& declaration = withUnit ? *withUnit : written;
   if (auto error = ValidateDeferredProperty(declaration)) {
     return error;
   }
