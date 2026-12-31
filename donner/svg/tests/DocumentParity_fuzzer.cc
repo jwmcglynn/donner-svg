@@ -154,6 +154,15 @@ StepOutcome FuzzSetText(FuzzedDataProvider& fdp, SVGElement target) {
                      .expectRevisionBump = res.has_value() && changed};
 }
 
+/// Whether \p doc has the content of a new parse of \p text, at any positions in the text.
+bool HasContentOf(SVGDocument& doc, std::string_view text) {
+  DocumentParityOptions options;
+  options.checkNodePositions = false;
+  options.checkPreparedRenderState = false;
+  options.checkRevision = false;
+  return CompareEditedDocumentToFreshParse(doc, /*beforeRevision=*/0, text, options).ok();
+}
+
 StepOutcome FuzzArbitrarySourceEdit(FuzzedDataProvider& fdp, source::SourceView& view,
                                     bool& hadArbitrarySourceEdit) {
   if (!kEnableArbitrarySourceEdits || view.sourceText().empty()) {
@@ -174,8 +183,10 @@ StepOutcome FuzzArbitrarySourceEdit(FuzzedDataProvider& fdp, source::SourceView&
   });
   hadArbitrarySourceEdit = true;
   const bool ok = res.accepted && !res.diagnostic.has_value() && view.hasCleanSourceProjection();
+  // Text that means the same, such as one more space in a tag, may keep the revision.
   return StepOutcome{.appliedWithoutDiagnostic = ok,
-                     .expectRevisionBump = ok && view.sourceText() != sourceBefore};
+                     .expectRevisionBump = ok && view.sourceText() != sourceBefore &&
+                                           !HasContentOf(view.document(), sourceBefore)};
 }
 
 bool ApplyFuzzTypedGeometrySetter(FuzzedDataProvider& fdp, SVGElement target, uint8_t choice) {
