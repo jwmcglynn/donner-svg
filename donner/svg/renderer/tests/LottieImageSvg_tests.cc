@@ -270,7 +270,7 @@ TEST(LottieImageSvgTest, AppliesTransformsClipPathOpacityAndMask) {
   ExpectSvgMatchesOracle(
       doc,
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)"
-      R"(<rect x="24" y="16" width="16" height="16" fill="#0000ff" fill-opacity="0.5"/></svg>)",
+      R"(<rect x="24" y="16" width="16" height="16" fill="#0000ff" opacity="0.5"/></svg>)",
       "lottie_image_svg_transform_clip_opacity_mask");
 }
 
