@@ -19,6 +19,8 @@
 
 #include "donner/base/PathOps.h"
 #include "donner/base/RcString.h"
+#include "donner/base/SmallFlatSet.h"
+#include "donner/base/SmallVector.h"
 #include "donner/base/Utf8.h"
 #include "donner/base/Utils.h"
 #include "donner/base/parser/LengthParser.h"
@@ -2389,7 +2391,7 @@ public:
                                               const PaintServer::ElementReference& ref,
                                               const ResolvedReference& resolvedRef) {
     const Entity patternElement = resolvedRef.handle.entity();
-    if (activePatternElements_.count(patternElement) ||
+    if (activePatternElements_.contains(patternElement) ||
         activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth) {
       return ref.fallback ? ResolvedPaintServer(PaintServer::Solid(ref.fallback.value()))
                           : ResolvedPaintServer(PaintServer::None());
@@ -2722,7 +2724,7 @@ public:
   /// property is active, or because the reference depth limit is reached.
   bool maskHasDirectCycle(EntityHandle maskHandle) const {
     const Entity maskElement = maskHandle.entity();
-    if (activeMaskElements_.count(maskElement) ||
+    if (activeMaskElements_.contains(maskElement) ||
         activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth) {
       return true;
     }
@@ -2739,7 +2741,7 @@ public:
     for (const MaskImageSource& src : *nestedMasks) {
       if (const auto* nestedMask = std::get_if<Reference>(&src.value)) {
         const auto nestedRef = nestedMask->resolve(*maskHandle.registry());
-        if (nestedRef && activeMaskElements_.count(nestedRef->handle.entity()) != 0) {
+        if (nestedRef && activeMaskElements_.contains(nestedRef->handle.entity())) {
           return true;
         }
       }
@@ -3004,7 +3006,7 @@ public:
         cyclicMarkerReferences_.count({activeMarkerStack_.back(), markerElement})) {
       return true;
     }
-    if (activeMarkerElements_.count(markerElement)) {
+    if (activeMarkerElements_.contains(markerElement)) {
       if (!activeMarkerStack_.empty()) {
         cyclicMarkerReferences_.insert({activeMarkerStack_.back(), markerElement});
       }
@@ -3140,18 +3142,18 @@ private:
   /// Tracks mask elements currently being rendered to detect mutual recursion
   /// (e.g., mask1→mask2→mask1). When a mask reference resolves to an element already in this
   /// set, the cycle is broken by treating the mask attribute as "none".
-  std::set<Entity> activeMaskElements_;
+  SmallFlatSet<Entity, 8> activeMaskElements_;
 
   /// Tracks pattern elements currently being instantiated so recursive pattern fill/stroke
   /// references drop only the cycle-closing paint layer while keeping the element's other layers.
-  std::set<Entity> activePatternElements_;
+  SmallFlatSet<Entity, 8> activePatternElements_;
 
   /// Tracks marker elements currently being instantiated so recursive marker references stop
   /// after the first level instead of repeatedly expanding the same cycle.
-  std::set<Entity> activeMarkerElements_;
+  SmallFlatSet<Entity, 8> activeMarkerElements_;
 
   /// Marker expansion order, used to identify the exact reference edge that closes a cycle.
-  std::vector<Entity> activeMarkerStack_;
+  SmallVector<Entity, 8> activeMarkerStack_;
 
   /// Cycle-closing marker reference edges, keyed by source and target marker. Decisions remain
   /// active while all markers on one host shape are resolved, so a reciprocal marker does not
