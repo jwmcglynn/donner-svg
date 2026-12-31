@@ -433,7 +433,7 @@ std::optional<SVGDocumentHandle> ParseImageDocument(
   if (!document || !HasViewOverride(*document, target)) {
     return document;
   }
-  // The plain document already reported the file's warnings.
+  // INVARIANT: Collect no warnings, because the plain document already reported them.
   ParseWarningSink repeatedWarnings = ParseWarningSink::Disabled();
   auto viewDocument = cache.getOrParse(target.viewKey(), content, parseCallback, repeatedWarnings);
   if (viewDocument) {
@@ -755,10 +755,10 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
   if (ShouldDeferUncachedExternal(fetchedOnlyCache, target.url)) {
     return;
   }
-  // Documents that are already loaded stay usable when another view of the file fails.
   if (DeferredImageStillBlocked(registry, entity, image.href)) {
     return;
   }
+  // INVARIANT: Documents that are already loaded stay usable when another view of the file fails.
   if (AttachCachedSubDocument(registry, entity, target)) {
     ErasePrechargedCredit(prechargedBytes, target.url);
     return;
@@ -812,7 +812,7 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
                 const ExternalFetchCache* fetchedOnlyCache = nullptr,
                 std::optional<ResourceManagerContext::PendingSvgFile>* pending = nullptr) {
   for (auto view = registry.view<ImageComponent>(); auto entity : view) {
-    // Secure-mode external references must not consult either the loader or a warmed cache.
+    // INVARIANT: Secure-mode external references must not consult the loader or a warmed cache.
     if (IsBlockedImageReference(&view.get<ImageComponent>(entity), allowExternalResources)) {
       continue;
     }
