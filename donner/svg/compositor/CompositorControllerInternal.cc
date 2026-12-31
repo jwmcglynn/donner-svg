@@ -398,6 +398,9 @@ bool InstancePaintUsesExpensiveResource(const components::RenderingInstanceCompo
 /// area. Patterns and unresolved references are not counted here:
 /// \ref PaintUsesExpensiveResource already keeps them cached.
 bool PaintIsAreaCostly(const components::ResolvedPaintServer& paint) {
+  if (const auto* inlineGradient = std::get_if<std::shared_ptr<const InlineGradient>>(&paint)) {
+    return *inlineGradient != nullptr;
+  }
   const auto* ref = std::get_if<components::PaintResolvedReference>(&paint);
   if (ref == nullptr || !ref->reference.valid() || ref->subtreeInfo.has_value()) {
     return false;
