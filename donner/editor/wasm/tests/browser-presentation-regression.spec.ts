@@ -230,6 +230,7 @@ declare global {
     };
     __donnerViewportStats?: ViewportStats;
     __donnerEditorFrameRequested?: boolean;
+    __donnerCompositedRenderingMode?: number;
     __donnerPresentationQueueStats?: {
       completedSerial: number;
       submittedSerial: number;
@@ -1933,33 +1934,20 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
   armFailureCanvasEvidence(page, test.info());
   const failures = await openEditor(page, "overlay");
   // Switch to All before opening Basic Shapes so the sample renders match startup All mode
-  // (including tile generation metadata). openEditor() leaves the sample picker active with no
-  // worker render yet, so advance two UI frames after queueing the request so
-  // applyBrowserOverlayStateRequest() runs before the sample click triggers rendering.
-  const initialModeResult = await page.evaluate(() => {
-    const beforeFrames = window.__donnerMainLoopRenderedFrames || 0;
-    const applied = window.Module?._donner_set_composited_rendering_mode?.(3) ?? 0;
+  // (including tile generation metadata). Wait for the gated test acknowledgment rather than a
+  // frame-count advance so queued startup async samples cannot satisfy the wait early.
+  const modeApplied = await page.evaluate(
+    () => window.Module?._donner_set_composited_rendering_mode?.(3) ?? 0,
+  );
+  expect(modeApplied).toBe(1);
+  await page.evaluate(() => {
     window.__donnerEditorFrameRequested = true;
-    return { applied, beforeFrames };
   });
-  expect(initialModeResult.applied).toBe(1);
-  let waitedFrames = initialModeResult.beforeFrames;
-  for (let step = 0; step < 2; ++step) {
-    await expect
-      .poll(() => page.evaluate(() => window.__donnerMainLoopRenderedFrames || 0), {
-        message:
-          "Editor must run a UI frame to apply All composited mode before opening Basic Shapes",
-        timeout: scaledMs(5_000),
-      })
-      .toBeGreaterThan(waitedFrames);
-    if (step === 0) {
-      waitedFrames = await page.evaluate(() => {
-        const current = window.__donnerMainLoopRenderedFrames || 0;
-        window.__donnerEditorFrameRequested = true;
-        return current;
-      });
-    }
-  }
+  await page.waitForFunction(
+    () => window.__donnerCompositedRenderingMode === 3,
+    undefined,
+    { timeout: scaledMs(5_000) },
+  );
   const captureSentinelExpected = browserName === "firefox";
   if (captureSentinelExpected) await installCaptureSentinel(page);
   const {
