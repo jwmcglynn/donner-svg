@@ -79,9 +79,8 @@ ParseResult<bool> ParseCirclePresentationAttribute(EntityHandle handle, std::str
     if (maybeError) {
       return std::move(maybeError).value();
     } else {
-      // Property found and parsed successfully. Drop stale computed geometry so
-      // on-demand readers (computedSpline, worldBounds, editor overlay chrome)
-      // see the new values - matching SVGCircleElement::invalidate().
+      // INVARIANT: Drop the computed geometry, as SVGCircleElement::invalidate() does, or on-demand
+      // readers (computedSpline, worldBounds, the editor overlay) see the old values.
       handle.remove<ComputedCircleComponent>();
       handle.remove<ComputedPathComponent>();
       return true;

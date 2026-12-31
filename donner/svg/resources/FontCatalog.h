@@ -52,8 +52,6 @@ public:
   FontCatalog(const FontCatalog&) = delete;
   FontCatalog& operator=(const FontCatalog&) = delete;
 
-  // FontFamilyProvider:
-
   /**
    * All available families, Bundled group first then System group, each group sorted by name. If
    * the same family name appears in both groups the Bundled one wins and the System duplicate is
@@ -81,8 +79,6 @@ public:
                                     const FontFaceRequest& request) const override;
   FontFaceAdmission tryAcquireFace(std::string_view family,
                                    const FontFaceRequest& request) const override;
-
-  // Picker conveniences:
 
   /// Families from a single source (Bundled or System), sorted by name.
   std::vector<FontFamilyInfo> familiesBySource(FontSource source) const;

@@ -229,7 +229,8 @@ std::optional<OpenTypeSvgGlyphDocument> DecodeOpenTypeSvgGlyph(
 
 namespace {
 
-// Written during static initialization and by tests; read afterwards.
+/// The process-wide resolver. It has no lock, so it is written only during static initialization
+/// and by tests, and only read afterwards.
 OpenTypeSvgGlyphResolverFn gResolver = nullptr;
 
 }  // namespace

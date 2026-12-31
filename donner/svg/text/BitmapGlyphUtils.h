@@ -93,9 +93,10 @@ inline std::optional<BgraBitmapLayout> ValidateBgraBitmapLayout(unsigned int wid
 inline std::vector<uint8_t> ConvertValidatedBgraToRgba(const uint8_t* buffer,
                                                        const BgraBitmapLayout& layout) {
   std::vector<uint8_t> rgba(layout.rgbaBytes);
-  // FreeType stores the first bytes of a negative-pitch buffer in the lower row. Rebase to the
-  // logical upper row, then the signed pitch advances toward each following lower scanline.
-  // https://freetype.org/freetype2/docs/glyphs/glyphs-7.html
+  // INVARIANT: Start at the logical upper row, or a bitmap with a negative pitch is read out of
+  // bounds. FreeType stores the first bytes of such a buffer in the lower row. From the upper row,
+  // the signed pitch advances toward each following lower scanline. See
+  // https://freetype.org/freetype2/docs/glyphs/glyphs-7.html.
   const uint8_t* logicalFirstRow =
       layout.pitch < 0 ? buffer + (layout.sourceSpanBytes - layout.rowBytes) : buffer;
   for (int row = 0; row < layout.height; ++row) {

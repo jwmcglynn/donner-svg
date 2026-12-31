@@ -99,7 +99,8 @@ FontFaceAvailability CatalogEncodedFontStore::availability(std::string_view cont
   return {.state = it->state,
           .format = FontFileFormat::Woff2,
           .contentId = it->asset.contentId,
-          // Immutable hashes keep the same identity across eviction and refill.
+          // INVARIANT: The generation stays constant. The content ID is a hash of immutable data,
+          // so the identity is the same after an eviction and a refill.
           .contentGeneration = 1,
           .encodedBytes = it->asset.encodedBytes,
           .decodedBytes = it->asset.decodedBytes};
