@@ -1995,6 +1995,7 @@ TEST(StylesheetParser, NamespaceOrderingAndForgivingSelectorFiltering) {
   // @namespace after a style rule or nested in block at-rules is rejected and warns.
   for (const std::string_view source : {
            "rect { fill: red; } @namespace p url(urn:a); p|rect { fill: blue; }",
+           "@keyframes k { } @namespace p url(urn:a); p|rect { fill: blue; }",
            "@media all { @namespace p url(urn:a); p|rect { fill: blue; } }",
            "@supports (fill: red) { @namespace p url(urn:a); p|rect { fill: blue; } }",
            "@layer base { @namespace p url(urn:a); p|rect { fill: blue; } }",
