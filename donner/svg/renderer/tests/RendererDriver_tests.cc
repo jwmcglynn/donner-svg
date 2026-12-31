@@ -1397,6 +1397,52 @@ TEST_F(RendererDriverTest, EmitsIsolatedLayerForMixBlendMode) {
   EXPECT_EQ(pushLayerCount, popLayerCount) << "push/pop should be paired";
 }
 
+// The content of a pattern comes after the shape that it paints. If that shape is left out, its
+// content must be left out too, and must not be drawn as a part of the document. Each pattern has
+// content of another size, and the fill of the first one is a pattern itself.
+TEST_F(RendererDriverTest, DamageCullingSkipsThePatternContentOfAShapeOutside) {
+  SVGDocument document = makeDocument(R"svg(
+    <pattern id="nested" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="3" height="3" fill="blue"/>
+    </pattern>
+    <pattern id="in_fill" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="6" height="6" fill="url(#nested)"/>
+    </pattern>
+    <pattern id="in_stroke" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="5" height="5" fill="blue"/>
+    </pattern>
+    <pattern id="in_mask" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="4" height="4" fill="blue"/>
+    </pattern>
+    <mask id="mask">
+      <rect x="40" y="40" width="9" height="9" fill="url(#in_mask)"/>
+      <rect width="30" height="30" fill="white"/>
+    </mask>
+    <rect id="first" x="40" y="40" width="9" height="9" fill="url(#in_fill)"/>
+    <rect x="40" y="50" width="9" height="9" fill="red" stroke="url(#in_stroke)"/>
+    <rect id="last" x="2" y="2" width="10" height="10" fill="red" mask="url(#mask)"/>
+  )svg",
+                                      Vector2i(64, 64));
+  ParseWarningSink warningSink;
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warningSink);
+  RenderViewport viewport;
+  viewport.size = Vector2d(64, 64);
+
+  std::vector<Vector2d> drawnSizes;
+  ON_CALL(renderer, drawPath(_, _)).WillByDefault([&](const PathShape& path, const StrokeParams&) {
+    drawnSizes.push_back(path.pathOrEmpty().bounds().size());
+  });
+
+  driver.setConservativeEarlyLeafCulling(true);
+  EXPECT_THAT(
+      driver.drawEntityRangeIntoCurrentFrameInterruptibly(
+          document.registry(), document.querySelector("#first")->unsafeEntityHandle().entity(),
+          document.querySelector("#last")->unsafeEntityHandle().entity(), viewport, Transform2d(),
+          Box2d(Vector2d(0, 0), Vector2d(20, 20)), {}),
+      testing::IsTrue());
+  EXPECT_THAT(drawnSizes, ElementsAre(Vector2dEq(Vector2d(30, 30)), Vector2dEq(Vector2d(10, 10))));
+}
+
 TEST_F(RendererDriverTest, EmitsPatternTileForPatternFill) {
   SVGDocument document = makeDocument(R"svg(
     <defs>

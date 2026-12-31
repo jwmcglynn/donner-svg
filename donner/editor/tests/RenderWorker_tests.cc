@@ -702,17 +702,18 @@ TEST_P(RenderWorkerModeTest, PresentedFramePlacesAnImageAsADirectRender) {
                                tests::PixelmatchIdentityParams());
 }
 
-// A large group with a clip path has a layer. While a shape in it is dragged, the GPU renderer
-// draws only the changed part of that layer again. A shape outside that part is left out, and then
-// the content of its pattern must not show up in the picture either.
-TEST_P(RenderWorkerModeTest, DragInAClippedGroupDrawsNoPatternContentOfAnotherShape) {
+/// Drags a shape in a large group with the attributes \p groupAttributes, beside a shape that is
+/// filled with a pattern, and compares each step with a full render.
+void DragBesideAPattern(RenderWorkerOptions options, std::string_view groupAttributes) {
   std::string source = R"svg(
     <pattern id="wide" patternUnits="userSpaceOnUse" width="80" height="80">
       <rect width="70" height="70" fill="blue"/>
     </pattern>
     <clipPath id="clip"><rect x="10" y="10" width="160" height="150"/></clipPath>
     <rect width="200" height="200" fill="white"/>
-    <g clip-path="url(#clip)">
+    <g )svg";
+  source += groupAttributes;
+  source += R"svg(>
       <rect x="10" y="10" width="160" height="150" fill="yellow"/>
       <rect id="target" x="24" y="24" width="20" height="16" fill="red"/>
       <rect x="120" y="20" width="40" height="40" fill="url(#wide)"/>)svg";
@@ -727,7 +728,7 @@ TEST_P(RenderWorkerModeTest, DragInAClippedGroupDrawsNoPatternContentOfAnotherSh
   svg::SVGElement target = document.querySelector("#target").value();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker(workerOptions());
+  RenderWorker renderWorker(options);
   renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Auto);
   for (int step = 0; step < 4; ++step) {
     SCOPED_TRACE(testing::Message() << "step " << step);
@@ -760,6 +761,18 @@ TEST_P(RenderWorkerModeTest, DragInAClippedGroupDrawsNoPatternContentOfAnotherSh
                                  "drag_beside_a_pattern_" + std::to_string(step),
                                  tests::PixelmatchIdentityParams());
   }
+}
+
+// A large group with a clip path has a layer. While a shape in it is dragged, the GPU renderer
+// draws only the changed part of that layer again. A shape outside that part is left out, and then
+// the content of its pattern must not show up in the picture either.
+TEST_P(RenderWorkerModeTest, DragInAClippedGroupDrawsNoPatternContentOfAnotherShape) {
+  DragBesideAPattern(workerOptions(), R"svg(clip-path="url(#clip)")svg");
+}
+
+// With this opacity, every color of the picture is a whole number on a white background.
+TEST_P(RenderWorkerModeTest, DragInATranslucentGroupDrawsNoPatternContentOfAnotherShape) {
+  DragBesideAPattern(workerOptions(), R"(opacity="0.6")");
 }
 
 TEST_P(RenderWorkerModeTest, FilterOnlyRestrictsMandatoryHintsButKeepsSelectionLayer) {
