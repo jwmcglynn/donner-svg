@@ -20267,14 +20267,19 @@ TEST_F(RendererRegressionTests, MaskWithAClippedGroupBesideAPathOverTheLimitShow
   }
 }
 
-/// A text on a shape without its path is not drawn.
-TEST_F(RendererRegressionTests, MaskWithATextOnAPathOverTheLimitDoesNotShowWhatItHides) {
-  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+/// A shape for text, with the id `line` and a path over the limit of \ref kPreparedPathBytes.
+std::string LineOverTheLimit() {
   std::string line = R"svg(<defs><polyline id="line" points="0,40 64,40)svg";
   for (int i = 0; i < 4000; ++i) {
     line += " 63,40 64,40";
   }
-  line += R"svg("/></defs>)svg";
+  return line + R"svg("/></defs>)svg";
+}
+
+/// A text on a shape without its path is not drawn.
+TEST_F(RendererRegressionTests, MaskWithATextOnAPathOverTheLimitDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string line = LineOverTheLimit();
   struct Case {
     std::string_view text;
     bool shown;  ///< Whether the text would leave no mark in the mask.
@@ -20302,6 +20307,33 @@ TEST_F(RendererRegressionTests, MaskWithATextOnAPathOverTheLimitDoesNotShowWhatI
       }) {
     SCOPED_TRACE(c.text);
     ExpectMaskedImageWithFewPathBytes(line + std::string(c.text), /*refused=*/true, c.shown);
+  }
+}
+
+/// A clip path with a text on a shape without its path clips too much. The mask must not show what
+/// the clipped rectangle would hide. A text that would not be seen clips the same without its path.
+TEST_F(RendererRegressionTests, MaskWithAClipTextOnAPathOverTheLimitDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    std::string_view text;
+    bool shown;  ///< Whether the text would leave no hole in the clip.
+  };
+  for (const Case& c : {
+           Case{R"svg(<textPath href="#line">MMM</textPath>)svg", false},
+           Case{R"svg(<textPath href="#line" fill="none">MMM</textPath>)svg", false},
+           Case{R"svg(<textPath href="#line" visibility="hidden">M<tspan visibility="visible"
+                        >M</tspan></textPath>)svg",
+                false},
+           Case{R"svg(<textPath href="#line" visibility="hidden">MMM</textPath>)svg", true},
+           Case{R"svg(<textPath href="#line"></textPath>)svg", true},
+           Case{R"svg(<textPath href="#missing">MMM</textPath>)svg", true},
+       }) {
+    SCOPED_TRACE(c.text);
+    ExpectMaskedImageWithFewPathBytes(
+        LineOverTheLimit() + R"svg(<clipPath id="c"><text font-size="60">)svg" +
+            std::string(c.text) +
+            R"svg(</text></clipPath><rect width="64" height="64" clip-path="url(#c)"/>)svg",
+        /*refused=*/true, c.shown);
   }
 }
 
@@ -20391,9 +20423,26 @@ TEST_F(RendererRegressionTests, MaskWithARefusedFileDoesNotShowWhatItHides) {
                  <image href="large.png" width="64" height="64"/>)svg",
            R"svg(<image href="large.png" width="64" height="64"/>
                  <image href="large.png" width="0" height="64"/>)svg",
+           R"svg(<g style="clip-path: inset(0)"><image href="large.png" x="-70"/></g>)svg",
+           R"svg(<g style="clip-path: inset(0)"><image href="large.png" y="-70" width="64"/>
+                 </g>)svg",
+           R"svg(<image href="large.png" x="-70" height="64" style="clip-path: inset(0)"/>)svg",
        }) {
     SCOPED_TRACE(content);
     ExpectPixelBehindMaskWithFiles(content, {0, 0, 0, 0});
+  }
+}
+
+/// A clip that is placed by the box of a refused image is right if the document gives the size of
+/// the image. A missing image has no size that could be lost.
+TEST_F(RendererRegressionTests, MaskWithAClipAroundAnImageOfKnownSizeShowsItsContent) {
+  for (const std::string_view image : {
+           R"svg(<image href="large.png" x="-70" width="64" height="64"/>)svg",
+           R"svg(<image href="missing.png" x="-70"/>)svg",
+       }) {
+    SCOPED_TRACE(image);
+    ExpectPixelBehindMaskWithFiles(
+        R"svg(<g style="clip-path: inset(0)">)svg" + std::string(image) + "</g>", {0, 128, 0, 255});
   }
 }
 
@@ -23765,17 +23814,51 @@ SVGDocument::Settings SettingsWithFiles(
   return settings;
 }
 
-/// Parses \p source, which can use \p files.
-SVGDocument ParseSvgWithFiles(std::string_view source, const SvgFiles& files) {
+/// Parses \p source, which can use \p files. All of them share \p limits.
+SVGDocument ParseSvgWithFiles(std::string_view source, const SvgFiles& files,
+                              const components::DocumentResourceFamilyBudget::Limits& limits = {}) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
       source, warnings, parser::SVGParser::Options(),
-      SettingsWithFiles(files, std::make_shared<components::DocumentResourceFamilyBudget>()));
+      SettingsWithFiles(files, std::make_shared<components::DocumentResourceFamilyBudget>(limits)));
   if (parsed.hasError()) {
     ADD_FAILURE() << parsed.error();
     return SVGDocument();
   }
   return std::move(parsed.result());
+}
+
+/// A clip that is placed by the box of the content of another file is empty when a limit refuses
+/// the path in that file. The mask must not show what the path would hide.
+TEST_F(RendererRegressionTests, MaskWithAClipAroundAFileWithoutItsPathDoesNotShowWhatItHides) {
+  const auto file = [](const std::string& content) {
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+           "</svg>";
+  };
+  const SvgFiles files = {
+      {"icons.svg", file(PathOverTheLimit(R"svg(id="p" transform="translate(10)")svg"))},
+      {"nested.svg", file(R"svg(<g id="n"><use href="icons.svg#p"/></g>)svg")}};
+  for (const std::string_view content : {
+           R"svg(<use href="icons.svg#p" transform="translate(-10)" clip-path="url(#whole)"/>)svg",
+           R"svg(<use href="nested.svg#n" transform="translate(-10)" clip-path="url(#whole)"/>)svg",
+           R"svg(<g transform="translate(-10)" clip-path="url(#whole)"><use href="icons.svg#p"/>
+                 </g>)svg",
+       }) {
+    for (const bool refused : {false, true}) {
+      SCOPED_TRACE(testing::Message() << content << ", refused=" << refused);
+      components::DocumentResourceFamilyBudget::Limits limits;
+      if (refused) {
+        limits.geometryBytes = kPreparedPathBytes;
+      }
+      SVGDocument document =
+          ParseSvgWithFiles(SourceWithMask(std::string(kResourcesOfPaths) +
+                                           R"svg(<rect width="64" height="64" fill="white"/>)svg" +
+                                           std::string(content)),
+                            files, limits);
+      ExpectMiddlePixelInEachFrame(document, refused ? std::array<uint8_t, 4>{0, 0, 0, 0}
+                                                     : std::array<uint8_t, 4>{0, 128, 0, 255});
+    }
+  }
 }
 
 /// A document over the snapshot limit is captured and then drawn directly. Each `<use>` of a text
