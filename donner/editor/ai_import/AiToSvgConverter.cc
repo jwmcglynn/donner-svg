@@ -1042,6 +1042,33 @@ std::vector<double> ReadPdfDoubleArray(const PdfDocument& doc, const PdfValue* v
   return out;
 }
 
+std::optional<std::string> ReadShadingBBoxPath(const PdfDocument& doc, const PdfDict& shDict,
+                                               bool* validOut, bool* emptyOut) {
+  *validOut = true;
+  *emptyOut = false;
+  const PdfValue* bboxVal = shDict.find("BBox");
+  if (bboxVal == nullptr) {
+    return std::nullopt;
+  }
+  const std::vector<double> vals = ReadPdfDoubleArray(doc, bboxVal);
+  if (vals.size() != 4u) {
+    *validOut = false;
+    return std::nullopt;
+  }
+  const double minX = std::min(vals[0], vals[2]);
+  const double maxX = std::max(vals[0], vals[2]);
+  const double minY = std::min(vals[1], vals[3]);
+  const double maxY = std::max(vals[1], vals[3]);
+  if (maxX <= minX || maxY <= minY) {
+    *emptyOut = true;
+    return std::nullopt;
+  }
+  std::string d;
+  AppendQuadSubpath(
+      &d, {Vector2d(minX, minY), Vector2d(maxX, minY), Vector2d(maxX, maxY), Vector2d(minX, maxY)});
+  return d;
+}
+
 void ApplyExtGStateBlendMode(const PdfDocument& doc, const PdfValue* bmVal, GraphicsState* state) {
   if (bmVal == nullptr) {
     return;
@@ -1197,7 +1224,7 @@ public:
         pageWidth_(pageWidth),
         pageHeight_(pageHeight),
         warnings_(warnings),
-        fontCache_(doc, limits),
+        fontCache_(doc, limits, warnings),
         ocState_(doc),
         outputBudget_{.maxBytes = limits.maxSvgOutputBytes} {
     layerStack_.push_back(LayerFrame{.node = *svgRoot});
@@ -1403,7 +1430,9 @@ private:
       return ok;
     }
     XMLNode g = XMLNode::CreateElementNode(*xmlDoc_, "g");
-    if (auto ok = setChargedAttr(&g, "id", SanitizeSvgLayerId(name, &usedIds_), offset); !ok) {
+    if (auto ok = setChargedAttr(&g, "id", SanitizeSvgLayerId(name, &usedIds_, &layerIdNextSuffix_),
+                                 offset);
+        !ok) {
       return ok;
     }
     if (!visible) {
@@ -1955,40 +1984,93 @@ private:
     return limits_.maxElements >= count && elementCount_ <= limits_.maxElements - count;
   }
 
+  Expected<void, AiImportError> appendShadingShapeWithBBox(XMLNode shape,
+                                                           const std::string& bboxClipPath,
+                                                           const GraphicsState& state,
+                                                           std::size_t offset) {
+    if (bboxClipPath.empty()) {
+      return appendLeafToActiveParent(std::move(shape), offset);
+    }
+    if (!reserveElements(defsNode_.has_value() ? 4u : 5u)) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Generated SVG element count exceeds limit", offset});
+    }
+    if (auto ok = ChargeSvgBytes(32u, offset, &outputBudget_); !ok) {
+      return ok;
+    }
+    const std::string clipId = allocateUniqueId("clip", &clipCounter_);
+    XMLNode clipNode = XMLNode::CreateElementNode(*xmlDoc_, "clipPath");
+    if (auto ok = setChargedAttr(&clipNode, "id", clipId, offset); !ok) {
+      return ok;
+    }
+    XMLNode pathNode = XMLNode::CreateElementNode(*xmlDoc_, "path");
+    if (auto ok = setChargedAttr(&pathNode, "d", bboxClipPath, offset); !ok) {
+      return ok;
+    }
+    if (IsFiniteTransform(state.svgFromUser) && !state.svgFromUser.isIdentity()) {
+      if (auto ok = setChargedAttr(&pathNode, "transform", toSVGTransformString(state.svgFromUser),
+                                   offset);
+          !ok) {
+        return ok;
+      }
+    }
+    (void)clipNode.appendChild(pathNode);
+    (void)ensureDefs()->appendChild(clipNode);
+    elementCount_ += 2u;
+    XMLNode clipGroup = XMLNode::CreateElementNode(*xmlDoc_, "g");
+    if (auto ok = setChargedAttr(&clipGroup, "clip-path", "url(#" + clipId + ")", offset); !ok) {
+      return ok;
+    }
+    (void)clipGroup.appendChild(shape);
+    return appendLeafToActiveParent(std::move(clipGroup), offset);
+  }
+
+  Expected<void, AiImportError> populateGradientShapeAttrs(
+      XMLNode* shape, const std::string& gradId, const GraphicsState& state, bool boundedShading,
+      const std::string& boundedPath, bool evenOdd, std::size_t offset) {
+    if (!boundedShading) {
+      return SetChargedAttrs(shape,
+                             {{"x", "0"},
+                              {"y", "0"},
+                              {"width", FormatDouble(pageWidth_)},
+                              {"height", FormatDouble(pageHeight_)},
+                              {"fill", "url(#" + gradId + ")"}},
+                             offset, &outputBudget_);
+    }
+    Expected<void, AiImportError> attrRes = SetChargedAttrs(
+        shape, {{"d", boundedPath}, {"fill", "url(#" + gradId + ")"}}, offset, &outputBudget_);
+    if (attrRes && evenOdd) {
+      attrRes = setChargedAttr(shape, "fill-rule", "evenodd", offset);
+    }
+    if (attrRes && IsFiniteTransform(state.svgFromUser) && !state.svgFromUser.isIdentity()) {
+      attrRes = setChargedAttr(shape, "transform", toSVGTransformString(state.svgFromUser), offset);
+    }
+    return attrRes;
+  }
+
   Expected<void, AiImportError> emitGradientShapeNode(const std::string& gradId,
                                                       const GraphicsState& state,
                                                       bool boundedShading,
                                                       const std::string& boundedPath, bool evenOdd,
+                                                      const std::string& bboxClipPath,
                                                       std::size_t offset) {
     XMLNode shape = XMLNode::CreateElementNode(*xmlDoc_, boundedShading ? "path" : "rect");
-    Expected<void, AiImportError> attrRes;
-    if (boundedShading) {
-      attrRes = SetChargedAttrs(&shape, {{"d", boundedPath}, {"fill", "url(#" + gradId + ")"}},
-                                offset, &outputBudget_);
-      if (attrRes && evenOdd) {
-        attrRes = setChargedAttr(&shape, "fill-rule", "evenodd", offset);
-      }
-      if (attrRes && IsFiniteTransform(state.svgFromUser) && !state.svgFromUser.isIdentity()) {
-        attrRes =
-            setChargedAttr(&shape, "transform", toSVGTransformString(state.svgFromUser), offset);
-      }
-    } else {
-      attrRes = SetChargedAttrs(&shape,
-                                {{"x", "0"},
-                                 {"y", "0"},
-                                 {"width", FormatDouble(pageWidth_)},
-                                 {"height", FormatDouble(pageHeight_)},
-                                 {"fill", "url(#" + gradId + ")"}},
-                                offset, &outputBudget_);
-    }
-    if (!attrRes) {
-      return attrRes;
+    if (auto ok = populateGradientShapeAttrs(&shape, gradId, state, boundedShading, boundedPath,
+                                             evenOdd, offset);
+        !ok) {
+      return ok;
     }
     if (auto ok = ApplyBlendModeAndOpacity(&shape, state, true, false, offset, &outputBudget_);
         !ok) {
       return ok;
     }
-    return appendLeafToActiveParent(std::move(shape), offset);
+    if (auto ok = appendShadingShapeWithBBox(std::move(shape), bboxClipPath, state, offset); !ok) {
+      return ok;
+    }
+    if (!bboxClipPath.empty()) {
+      ++elementCount_;
+    }
+    return {};
   }
 
   Expected<void, AiImportError> buildGradientNode(XMLNode* gradNode, const PdfDict& shDict,
@@ -2042,6 +2124,37 @@ private:
     return true;
   }
 
+  bool resolveShadingGeometry(const PdfDict& shDict, bool isAxial,
+                              const std::vector<double>& coords, bool reverseShading,
+                              const GraphicsState& state, bool* boundedOut, std::string* pathOut,
+                              bool* evenOddOut, std::string* bboxClipOut) {
+    bool bboxValid = true;
+    bool bboxEmpty = false;
+    auto bboxPath = ReadShadingBBoxPath(doc_, shDict, &bboxValid, &bboxEmpty);
+    if (!bboxValid) {
+      warnings_->push_back(AiImportWarning{"Skipped PDF shading with invalid /BBox."});
+      return false;
+    }
+    if (bboxEmpty) {
+      return false;
+    }
+    if (!resolveShadingExtendShape(shDict, isAxial, coords, reverseShading, state, boundedOut,
+                                   pathOut, evenOddOut)) {
+      return false;
+    }
+    if (!bboxPath.has_value()) {
+      return true;
+    }
+    if (*boundedOut) {
+      *bboxClipOut = std::move(*bboxPath);
+    } else {
+      *boundedOut = true;
+      *pathOut = std::move(*bboxPath);
+      *evenOddOut = false;
+    }
+    return true;
+  }
+
   Expected<void, AiImportError> appendGradientRect(const PdfDict& shDict, bool isAxial,
                                                    const std::vector<double>& coords,
                                                    const PdfDict& resources,
@@ -2067,8 +2180,9 @@ private:
     bool bounded = false;
     std::string boundedPath;
     bool evenOdd = false;
-    if (!resolveShadingExtendShape(shDict, isAxial, effectiveCoords, reverseShading, state,
-                                   &bounded, &boundedPath, &evenOdd)) {
+    std::string bboxClipPath;
+    if (!resolveShadingGeometry(shDict, isAxial, effectiveCoords, reverseShading, state, &bounded,
+                                &boundedPath, &evenOdd, &bboxClipPath)) {
       return {};
     }
     const std::string gradId = allocateUniqueId("grad", &gradCounter_);
@@ -2085,7 +2199,8 @@ private:
     }
     (void)ensureDefs()->appendChild(gradNode);
     ++elementCount_;
-    return emitGradientShapeNode(gradId, state, bounded, boundedPath, evenOdd, offset);
+    return emitGradientShapeNode(gradId, state, bounded, boundedPath, evenOdd, bboxClipPath,
+                                 offset);
   }
 
   Expected<void, AiImportError> emitShading(const std::string& name, std::size_t offset,
@@ -2164,14 +2279,40 @@ private:
     return doc_.resolveStream(*targetVal);
   }
 
-  Expected<void, AiImportError> emitImageXObject(const PdfStream& stm, std::size_t offset,
-                                                 const PdfDict& resources,
-                                                 const GraphicsState& state) {
+  Expected<const std::optional<std::string>*, AiImportError> resolveEncodedImageUri(
+      const PdfStream& stm, std::uint32_t objId, const PdfDict& resources,
+      std::optional<std::string>* transientOut) {
+    if (objId != 0u) {
+      if (auto it = encodedImageCache_.find(objId); it != encodedImageCache_.end()) {
+        return &it->second;
+      }
+    }
     auto uri = EncodeImageXObjectDataUri(doc_, stm, resources, limits_, warnings_);
     if (!uri.has_value()) {
       return Unexpected(uri.error());
     }
-    if (!uri->has_value()) {
+    const std::size_t uriBytes = uri->has_value() ? (*uri)->size() : 0u;
+    const std::size_t cacheRoom = limits_.maxSvgOutputBytes > cachedImageBytes_
+                                      ? limits_.maxSvgOutputBytes - cachedImageBytes_
+                                      : 0u;
+    if (objId != 0u && uriBytes <= cacheRoom) {
+      cachedImageBytes_ += uriBytes;
+      auto [it, _] = encodedImageCache_.emplace(objId, std::move(*uri));
+      return &it->second;
+    }
+    *transientOut = std::move(*uri);
+    return transientOut;
+  }
+
+  Expected<void, AiImportError> emitImageXObject(const PdfStream& stm, std::uint32_t objId,
+                                                 std::size_t offset, const PdfDict& resources,
+                                                 const GraphicsState& state) {
+    std::optional<std::string> transientUri;
+    auto uri = resolveEncodedImageUri(stm, objId, resources, &transientUri);
+    if (!uri.has_value()) {
+      return Unexpected(uri.error());
+    }
+    if (!(*uri)->has_value()) {
       return {};
     }
     if (elementCount_ >= limits_.maxElements) {
@@ -2196,7 +2337,7 @@ private:
         return ok;
       }
     }
-    if (auto ok = setChargedAttr(&img, "href", **uri, offset); !ok) {
+    if (auto ok = setChargedAttr(&img, "href", ***uri, offset); !ok) {
       return ok;
     }
     if (auto ok = ApplyImageOpacityAndBlendMode(&img, state, offset, &outputBudget_); !ok) {
@@ -2218,7 +2359,7 @@ private:
     }
     const std::string_view subtype = StreamSubtype(**stmRes);
     if (subtype == "Image") {
-      return emitImageXObject(**stmRes, offset, resources, state);
+      return emitImageXObject(**stmRes, objId, offset, resources, state);
     }
     if (subtype != "Form") {
       return {};
@@ -2373,8 +2514,11 @@ private:
   std::vector<ActiveClip> clipStack_;
   std::optional<XMLNode> defsNode_;
   std::unordered_set<std::string> usedIds_;
+  std::unordered_map<std::string, std::size_t> layerIdNextSuffix_;
   std::unordered_set<std::uint32_t> activeFormObjects_;
   std::unordered_map<std::uint32_t, std::vector<uint8_t>> decodedFormCache_;
+  std::unordered_map<std::uint32_t, std::optional<std::string>> encodedImageCache_;
+  std::size_t cachedImageBytes_ = 0u;
   std::vector<uint8_t> lastTransientForm_;
   std::size_t operatorCount_ = 0u;
   std::size_t totalPathSegments_ = 0u;

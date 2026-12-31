@@ -104,24 +104,40 @@ Expected<std::string, AiImportError> DecodeUtf16BeBounded(std::string_view raw,
   return out;
 }
 
-std::uint32_t MapSingleByteCodepoint(unsigned char ch, bool isMacRoman) {
-  if (isMacRoman && ch >= 0x80u) {
-    return kMacRomanHigh[ch - 0x80u];
+constexpr std::array<std::uint16_t, 95> kStandardHigh = {
+    0x00A1, 0x00A2, 0x00A3, 0x2044, 0x00A5, 0x0192, 0x00A7, 0x00A4, 0x0027, 0x201C, 0x00AB, 0x2039,
+    0x203A, 0xFB01, 0xFB02, 0x0000, 0x2013, 0x2020, 0x2021, 0x00B7, 0x0000, 0x00B6, 0x2022, 0x201A,
+    0x201E, 0x201D, 0x00BB, 0x2026, 0x2030, 0x0000, 0x00BF, 0x0000, 0x0060, 0x00B4, 0x02C6, 0x02DC,
+    0x00AF, 0x02D8, 0x02D9, 0x00A8, 0x0000, 0x02DA, 0x00B8, 0x0000, 0x02DD, 0x02DB, 0x02C7, 0x2014,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x00C6, 0x0000, 0x00AA, 0x0000, 0x0000, 0x0000, 0x0000, 0x0141,
+    0x00D8, 0x0152, 0x00BA, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x00E6, 0x0000, 0x0000, 0x0000,
+    0x0131, 0x0000, 0x0000, 0x0142, 0x00F8, 0x0153, 0x00DF, 0x0000, 0x0000, 0x0000, 0x0000,
+};
+
+std::uint32_t MapSingleByteCodepoint(unsigned char ch, PdfFontInfo::BaseEncoding encoding) {
+  if (encoding == PdfFontInfo::BaseEncoding::MacRoman) {
+    return ch >= 0x80u ? kMacRomanHigh[ch - 0x80u] : ch;
   }
-  if (!isMacRoman && ch >= 0x80u && ch <= 0x9Fu) {
-    return kWinAnsi80To9F[ch - 0x80u];
+  if (encoding == PdfFontInfo::BaseEncoding::WinAnsi) {
+    return (ch >= 0x80u && ch <= 0x9Fu) ? kWinAnsi80To9F[ch - 0x80u] : ch;
   }
-  return ch;
+  if (ch == 0x27u) {
+    return 0x2019u;
+  }
+  if (ch == 0x60u) {
+    return 0x2018u;
+  }
+  return ch >= 0xA1u ? kStandardHigh[ch - 0xA1u] : (ch >= 0x80u ? 0u : ch);
 }
 
-Expected<std::string, AiImportError> DecodeSingleByteStringBounded(std::string_view raw,
-                                                                   bool isMacRoman,
-                                                                   std::size_t maxBytes,
-                                                                   std::size_t offset) {
+Expected<std::string, AiImportError> DecodeSingleByteStringBounded(
+    std::string_view raw, PdfFontInfo::BaseEncoding encoding, std::size_t maxBytes,
+    std::size_t offset) {
   std::string out;
   out.reserve(std::min(raw.size(), maxBytes));
   for (unsigned char ch : raw) {
-    const std::uint32_t cp = MapSingleByteCodepoint(ch, isMacRoman);
+    const std::uint32_t cp = MapSingleByteCodepoint(ch, encoding);
     if (cp != 0u) {
       if (auto ok = AppendUtf8CodepointBounded(cp, &out, maxBytes, offset); !ok) {
         return Unexpected(ok.error());
@@ -151,25 +167,248 @@ std::string StripFontSubsetPrefix(std::string_view baseFont) {
   return clean.empty() ? "sans-serif" : clean;
 }
 
+int UpperHexDigit(char c) {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'A' && c <= 'F') {
+    return 10 + (c - 'A');
+  }
+  return -1;
+}
+
+bool ParseHexCodepoint(std::string_view hex, std::uint32_t* out) {
+  std::uint32_t value = 0u;
+  for (char c : hex) {
+    const int d = UpperHexDigit(c);
+    if (d < 0) {
+      return false;
+    }
+    value = (value << 4u) | static_cast<std::uint32_t>(d);
+  }
+  *out = value;
+  return true;
+}
+
+std::string DecodePrefixedUniGlyphs(std::string_view hex) {
+  std::string out;
+  for (std::size_t i = 0u; i < hex.size(); i += 4u) {
+    std::uint32_t cp = 0u;
+    if (!ParseHexCodepoint(hex.substr(i, 4u), &cp) || !IsValidXmlCodepoint(cp)) {
+      return {};
+    }
+    AppendUtf8Codepoint(cp, &out);
+  }
+  return out;
+}
+
+std::string DecodeUniGlyphName(std::string_view glyphName) {
+  if (glyphName.size() >= 7u && glyphName.starts_with("uni") &&
+      ((glyphName.size() - 3u) % 4u) == 0u) {
+    return DecodePrefixedUniGlyphs(glyphName.substr(3u));
+  }
+  if (glyphName.size() >= 5u && glyphName.size() <= 7u && glyphName[0] == 'u') {
+    std::uint32_t cp = 0u;
+    if (ParseHexCodepoint(glyphName.substr(1u), &cp) && IsValidXmlCodepoint(cp)) {
+      std::string out;
+      AppendUtf8Codepoint(cp, &out);
+      return out;
+    }
+  }
+  return {};
+}
+
 std::string GlyphNameToUtf8(std::string_view glyphName) {
-  static constexpr std::array<std::pair<std::string_view, std::string_view>, 10> kNamedGlyphs = {{
+  static constexpr std::array<std::pair<std::string_view, std::string_view>, 179> kNamedGlyphs = {{
       {"space", " "},
       {"nbspace", " "},
+      {"exclam", "!"},
+      {"quotedbl", "\""},
+      {"numbersign", "#"},
+      {"dollar", "$"},
+      {"percent", "%"},
+      {"ampersand", "&"},
+      {"quotesingle", "'"},
+      {"parenleft", "("},
+      {"parenright", ")"},
+      {"asterisk", "*"},
+      {"plus", "+"},
+      {"comma", ","},
+      {"hyphen", "-"},
+      {"minus", "\xE2\x88\x92"},
+      {"period", "."},
+      {"slash", "/"},
+      {"zero", "0"},
+      {"one", "1"},
+      {"two", "2"},
+      {"three", "3"},
+      {"four", "4"},
+      {"five", "5"},
+      {"six", "6"},
+      {"seven", "7"},
+      {"eight", "8"},
+      {"nine", "9"},
+      {"colon", ":"},
+      {"semicolon", ";"},
+      {"less", "<"},
+      {"equal", "="},
+      {"greater", ">"},
+      {"question", "?"},
+      {"at", "@"},
+      {"bracketleft", "["},
+      {"backslash", "\\"},
+      {"bracketright", "]"},
+      {"asciicircum", "^"},
+      {"underscore", "_"},
+      {"grave", "`"},
+      {"braceleft", "{"},
+      {"bar", "|"},
+      {"braceright", "}"},
+      {"asciitilde", "~"},
+      {"exclamdown", "\xC2\xA1"},
+      {"cent", "\xC2\xA2"},
+      {"sterling", "\xC2\xA3"},
+      {"currency", "\xC2\xA4"},
+      {"yen", "\xC2\xA5"},
+      {"brokenbar", "\xC2\xA6"},
+      {"section", "\xC2\xA7"},
+      {"dieresis", "\xC2\xA8"},
+      {"copyright", "\xC2\xA9"},
+      {"ordfeminine", "\xC2\xAA"},
+      {"guillemotleft", "\xC2\xAB"},
+      {"logicalnot", "\xC2\xAC"},
+      {"softhyphen", "\xC2\xAD"},
+      {"registered", "\xC2\xAE"},
+      {"macron", "\xC2\xAF"},
+      {"degree", "\xC2\xB0"},
+      {"plusminus", "\xC2\xB1"},
+      {"twosuperior", "\xC2\xB2"},
+      {"threesuperior", "\xC2\xB3"},
+      {"acute", "\xC2\xB4"},
+      {"mu", "\xC2\xB5"},
+      {"paragraph", "\xC2\xB6"},
+      {"periodcentered", "\xC2\xB7"},
+      {"cedilla", "\xC2\xB8"},
+      {"onesuperior", "\xC2\xB9"},
+      {"ordmasculine", "\xC2\xBA"},
+      {"guillemotright", "\xC2\xBB"},
+      {"onequarter", "\xC2\xBC"},
+      {"onehalf", "\xC2\xBD"},
+      {"threequarters", "\xC2\xBE"},
+      {"questiondown", "\xC2\xBF"},
+      {"Agrave", "\xC3\x80"},
+      {"Aacute", "\xC3\x81"},
+      {"Acircumflex", "\xC3\x82"},
+      {"Atilde", "\xC3\x83"},
+      {"Adieresis", "\xC3\x84"},
+      {"Aring", "\xC3\x85"},
+      {"AE", "\xC3\x86"},
+      {"Ccedilla", "\xC3\x87"},
+      {"Egrave", "\xC3\x88"},
+      {"Eacute", "\xC3\x89"},
+      {"Ecircumflex", "\xC3\x8A"},
+      {"Edieresis", "\xC3\x8B"},
+      {"Igrave", "\xC3\x8C"},
+      {"Iacute", "\xC3\x8D"},
+      {"Icircumflex", "\xC3\x8E"},
+      {"Idieresis", "\xC3\x8F"},
+      {"Eth", "\xC3\x90"},
+      {"Ntilde", "\xC3\x91"},
+      {"Ograve", "\xC3\x92"},
+      {"Oacute", "\xC3\x93"},
+      {"Ocircumflex", "\xC3\x94"},
+      {"Otilde", "\xC3\x95"},
+      {"Odieresis", "\xC3\x96"},
+      {"multiply", "\xC3\x97"},
+      {"Oslash", "\xC3\x98"},
+      {"Ugrave", "\xC3\x99"},
+      {"Uacute", "\xC3\x9A"},
+      {"Ucircumflex", "\xC3\x9B"},
+      {"Udieresis", "\xC3\x9C"},
+      {"Yacute", "\xC3\x9D"},
+      {"Thorn", "\xC3\x9E"},
+      {"germandbls", "\xC3\x9F"},
+      {"agrave", "\xC3\xA0"},
+      {"aacute", "\xC3\xA1"},
+      {"acircumflex", "\xC3\xA2"},
+      {"atilde", "\xC3\xA3"},
+      {"adieresis", "\xC3\xA4"},
+      {"aring", "\xC3\xA5"},
+      {"ae", "\xC3\xA6"},
+      {"ccedilla", "\xC3\xA7"},
+      {"egrave", "\xC3\xA8"},
+      {"eacute", "\xC3\xA9"},
+      {"ecircumflex", "\xC3\xAA"},
+      {"edieresis", "\xC3\xAB"},
+      {"igrave", "\xC3\xAC"},
+      {"iacute", "\xC3\xAD"},
+      {"icircumflex", "\xC3\xAE"},
+      {"idieresis", "\xC3\xAF"},
+      {"eth", "\xC3\xB0"},
+      {"ntilde", "\xC3\xB1"},
+      {"ograve", "\xC3\xB2"},
+      {"oacute", "\xC3\xB3"},
+      {"ocircumflex", "\xC3\xB4"},
+      {"otilde", "\xC3\xB5"},
+      {"odieresis", "\xC3\xB6"},
+      {"divide", "\xC3\xB7"},
+      {"oslash", "\xC3\xB8"},
+      {"ugrave", "\xC3\xB9"},
+      {"uacute", "\xC3\xBA"},
+      {"ucircumflex", "\xC3\xBB"},
+      {"udieresis", "\xC3\xBC"},
+      {"yacute", "\xC3\xBD"},
+      {"thorn", "\xC3\xBE"},
+      {"ydieresis", "\xC3\xBF"},
+      {"dotlessi", "\xC4\xB1"},
+      {"Lslash", "\xC5\x81"},
+      {"lslash", "\xC5\x82"},
+      {"OE", "\xC5\x92"},
+      {"oe", "\xC5\x93"},
+      {"Scaron", "\xC5\xA0"},
+      {"scaron", "\xC5\xA1"},
+      {"Ydieresis", "\xC5\xB8"},
+      {"Zcaron", "\xC5\xBD"},
+      {"zcaron", "\xC5\xBE"},
+      {"florin", "\xC6\x92"},
+      {"circumflex", "\xCB\x86"},
+      {"caron", "\xCB\x87"},
+      {"breve", "\xCB\x98"},
+      {"dotaccent", "\xCB\x99"},
+      {"ring", "\xCB\x9A"},
+      {"ogonek", "\xCB\x9B"},
+      {"tilde", "\xCB\x9C"},
+      {"hungarumlaut", "\xCB\x9D"},
       {"endash", "\xE2\x80\x93"},
       {"emdash", "\xE2\x80\x94"},
+      {"quoteleft", "\xE2\x80\x98"},
+      {"quoteright", "\xE2\x80\x99"},
+      {"quotesinglbase", "\xE2\x80\x9A"},
       {"quotedblleft", "\xE2\x80\x9C"},
       {"quotedblright", "\xE2\x80\x9D"},
-      {"quoteright", "\xE2\x80\x99"},
-      {"quoteleft", "\xE2\x80\x98"},
+      {"quotedblbase", "\xE2\x80\x9E"},
+      {"dagger", "\xE2\x80\xA0"},
+      {"daggerdbl", "\xE2\x80\xA1"},
       {"bullet", "\xE2\x80\xA2"},
+      {"ellipsis", "\xE2\x80\xA6"},
+      {"perthousand", "\xE2\x80\xB0"},
+      {"guilsinglleft", "\xE2\x80\xB9"},
+      {"guilsinglright", "\xE2\x80\xBA"},
+      {"fraction", "\xE2\x81\x84"},
       {"Euro", "\xE2\x82\xAC"},
+      {"trademark", "\xE2\x84\xA2"},
+      {"fi", "\xEF\xAC\x81"},
+      {"fl", "\xEF\xAC\x82"},
   }};
   for (const auto& [name, utf8] : kNamedGlyphs) {
     if (name == glyphName) {
       return std::string(utf8);
     }
   }
-  return glyphName.size() == 1u ? std::string(glyphName) : std::string{};
+  if (glyphName.size() == 1u) {
+    return std::string(glyphName);
+  }
+  return DecodeUniGlyphName(glyphName);
 }
 
 std::size_t DecodeUtf8Sequence(std::string_view s, std::size_t pos, std::size_t length,
@@ -239,7 +478,7 @@ Expected<std::string, AiImportError> DecodePdfTextStringBounded(std::string_view
       static_cast<unsigned char>(raw[1]) == 0xBBu && static_cast<unsigned char>(raw[2]) == 0xBFu) {
     return SanitizeUtf8ForXmlBounded(raw.substr(3u), maxBytes, offset);
   }
-  return DecodeSingleByteStringBounded(raw, false, maxBytes, offset);
+  return DecodeSingleByteStringBounded(raw, PdfFontInfo::BaseEncoding::WinAnsi, maxBytes, offset);
 }
 
 std::uint64_t PackToUnicodeKey(std::size_t byteLen, std::uint32_t code) {
@@ -441,8 +680,10 @@ void ParseBfRangeSection(std::span<const uint8_t> data, std::size_t* pos,
   }
 }
 
-void ParseEncodingDifferences(const PdfDocument& doc, const PdfArray& arr, PdfFontInfo* info) {
+void ParseEncodingDifferences(const PdfDocument& doc, const PdfArray& arr, PdfFontInfo* info,
+                              std::vector<AiImportWarning>* warnings) {
   std::uint32_t code = 0u;
+  bool warnedUnsupported = false;
   for (const PdfValue& item : arr.items) {
     auto resolved = doc.resolve(item);
     if (!resolved) {
@@ -452,21 +693,34 @@ void ParseEncodingDifferences(const PdfDocument& doc, const PdfArray& arr, PdfFo
       code = static_cast<std::uint32_t>(*resolved->asInt());
     } else if (resolved->asName() != nullptr && code <= 255u) {
       std::string mapped = GlyphNameToUtf8(*resolved->asName());
-      if (!mapped.empty()) {
-        info->differences[static_cast<std::uint8_t>(code)] = std::move(mapped);
+      if (mapped.empty() && warnings != nullptr && !warnedUnsupported) {
+        warnedUnsupported = true;
+        warnings->push_back(AiImportWarning{"Skipped unsupported glyph name in /Differences."});
       }
+      info->differences[static_cast<std::uint8_t>(code)] = std::move(mapped);
       ++code;
     }
   }
 }
 
-void ApplyFontEncoding(const PdfDocument& doc, const PdfValue& encVal, PdfFontInfo* info) {
+void ApplyNamedEncoding(std::string_view name, PdfFontInfo* info) {
+  if (name == "MacRomanEncoding") {
+    info->baseEncoding = PdfFontInfo::BaseEncoding::MacRoman;
+  } else if (name == "WinAnsiEncoding") {
+    info->baseEncoding = PdfFontInfo::BaseEncoding::WinAnsi;
+  } else if (name == "StandardEncoding") {
+    info->baseEncoding = PdfFontInfo::BaseEncoding::Standard;
+  }
+}
+
+void ApplyFontEncoding(const PdfDocument& doc, const PdfValue& encVal, PdfFontInfo* info,
+                       std::vector<AiImportWarning>* warnings) {
   auto resolved = doc.resolve(encVal);
   if (!resolved) {
     return;
   }
   if (const std::string* name = resolved->asName()) {
-    info->isMacRoman = (*name == "MacRomanEncoding");
+    ApplyNamedEncoding(*name, info);
     return;
   }
   const PdfDict* dict = resolved->asDict();
@@ -475,12 +729,12 @@ void ApplyFontEncoding(const PdfDocument& doc, const PdfValue& encVal, PdfFontIn
   }
   if (const PdfValue* baseVal = dict->find("BaseEncoding"); baseVal != nullptr) {
     if (auto base = doc.resolve(*baseVal); base && base->asName() != nullptr) {
-      info->isMacRoman = (*base->asName() == "MacRomanEncoding");
+      ApplyNamedEncoding(*base->asName(), info);
     }
   }
   if (const PdfValue* diffVal = dict->find("Differences"); diffVal != nullptr) {
     if (auto diff = doc.resolve(*diffVal); diff && diff->asArray() != nullptr) {
-      ParseEncodingDifferences(doc, *diff->asArray(), info);
+      ParseEncodingDifferences(doc, *diff->asArray(), info, warnings);
     }
   }
 }
@@ -529,7 +783,7 @@ Expected<std::string, AiImportError> DecodeWithToUnicode(std::string_view raw,
       }
     } else if (match.byteLen == 1u && !match.inCodeSpace) {
       const std::uint32_t cp =
-          MapSingleByteCodepoint(static_cast<unsigned char>(raw[pos]), font.isMacRoman);
+          MapSingleByteCodepoint(static_cast<unsigned char>(raw[pos]), font.baseEncoding);
       if (cp != 0u) {
         if (auto ok = AppendUtf8CodepointBounded(cp, &out, maxOutputBytes, offset); !ok) {
           return Unexpected(ok.error());
@@ -553,7 +807,7 @@ Expected<std::string, AiImportError> DecodeWithFontEncoding(std::string_view raw
         return Unexpected(ok.error());
       }
     } else {
-      const std::uint32_t cp = MapSingleByteCodepoint(ch, font.isMacRoman);
+      const std::uint32_t cp = MapSingleByteCodepoint(ch, font.baseEncoding);
       if (cp != 0u) {
         if (auto ok = AppendUtf8CodepointBounded(cp, &out, maxOutputBytes, offset); !ok) {
           return Unexpected(ok.error());
@@ -648,7 +902,28 @@ std::string DecodePdfTextString(std::string_view raw) {
   return res ? std::move(*res) : std::string{};
 }
 
-std::string SanitizeSvgLayerId(std::string_view name, std::unordered_set<std::string>* usedIds) {
+std::string AllocateUniqueLayerId(const std::string& base, std::unordered_set<std::string>* usedIds,
+                                  std::unordered_map<std::string, std::size_t>* nextSuffixByBase) {
+  if (usedIds->insert(base).second) {
+    return base;
+  }
+  std::size_t suffix = 2u;
+  if (nextSuffixByBase != nullptr) {
+    auto [it, _] = nextSuffixByBase->emplace(base, 2u);
+    suffix = it->second;
+  }
+  std::string candidate;
+  do {
+    candidate = base + "_" + std::to_string(suffix++);
+  } while (!usedIds->insert(candidate).second);
+  if (nextSuffixByBase != nullptr) {
+    (*nextSuffixByBase)[base] = suffix;
+  }
+  return candidate;
+}
+
+std::string SanitizeSvgLayerId(std::string_view name, std::unordered_set<std::string>* usedIds,
+                               std::unordered_map<std::string, std::size_t>* nextSuffixByBase) {
   std::string base;
   base.reserve(name.size() + 4u);
   for (unsigned char ch : name) {
@@ -661,16 +936,12 @@ std::string SanitizeSvgLayerId(std::string_view name, std::unordered_set<std::st
   if (base.empty() || !(std::isalpha(static_cast<unsigned char>(base[0])) || base[0] == '_')) {
     base.insert(0u, "layer_");
   }
-  std::string candidate = base;
-  std::size_t suffix = 2u;
-  while (!usedIds->insert(candidate).second) {
-    candidate = base + "_" + std::to_string(suffix++);
-  }
-  return candidate;
+  return AllocateUniqueLayerId(base, usedIds, nextSuffixByBase);
 }
 
-PdfFontCache::PdfFontCache(const PdfDocument& doc, const AiImportLimits& limits)
-    : doc_(doc), limits_(limits) {}
+PdfFontCache::PdfFontCache(const PdfDocument& doc, const AiImportLimits& limits,
+                           std::vector<AiImportWarning>* warnings)
+    : doc_(doc), limits_(limits), warnings_(warnings) {}
 
 void PdfFontCache::parseToUnicodeCMap(const PdfValue& cMapRef, PdfFontInfo* info) {
   auto stm = doc_.resolveStream(cMapRef);
@@ -686,13 +957,19 @@ void PdfFontCache::parseToUnicodeCMap(const PdfValue& cMapRef, PdfFontInfo* info
 
 PdfFontInfo PdfFontCache::parseFontDict(const PdfDict& fontDict) {
   PdfFontInfo info{.familyName = "sans-serif"};
+  if (const PdfValue* subVal = fontDict.find("Subtype"); subVal != nullptr) {
+    if (auto resolved = doc_.resolve(*subVal);
+        resolved && resolved->asName() != nullptr && *resolved->asName() == "TrueType") {
+      info.baseEncoding = PdfFontInfo::BaseEncoding::WinAnsi;
+    }
+  }
   if (const PdfValue* baseFont = fontDict.find("BaseFont"); baseFont != nullptr) {
     if (auto resolved = doc_.resolve(*baseFont); resolved && resolved->asName() != nullptr) {
       info.familyName = StripFontSubsetPrefix(*resolved->asName());
     }
   }
   if (const PdfValue* encVal = fontDict.find("Encoding"); encVal != nullptr) {
-    ApplyFontEncoding(doc_, *encVal, &info);
+    ApplyFontEncoding(doc_, *encVal, &info, warnings_);
   }
   if (const PdfValue* tuVal = fontDict.find("ToUnicode"); tuVal != nullptr) {
     parseToUnicodeCMap(*tuVal, &info);

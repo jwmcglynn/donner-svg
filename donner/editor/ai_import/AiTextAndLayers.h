@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -25,11 +26,30 @@ namespace donner::editor::ai_import {
 /// Build a unique, XML-safe SVG `id` attribute derived from a layer name.
 /// @param name Human-readable layer name.
 /// @param usedIds Set of IDs already emitted in the document; updated with the returned ID.
-[[nodiscard]] std::string SanitizeSvgLayerId(std::string_view name,
-                                             std::unordered_set<std::string>* usedIds);
+/// @param nextSuffixByBase Optional per-base next suffix cache to keep repeated names O(1).
+[[nodiscard]] std::string SanitizeSvgLayerId(
+    std::string_view name, std::unordered_set<std::string>* usedIds,
+    std::unordered_map<std::string, std::size_t>* nextSuffixByBase = nullptr);
 
 /// Parsed font metadata used to decode PDF text strings into editable SVG `<text>` content.
 struct PdfFontInfo {
+  /// Single-byte base encoding for fonts without `/ToUnicode`.
+  enum class BaseEncoding : std::uint8_t {
+    Standard,  //!< Adobe StandardEncoding (default for Type 1 / MMType 1 fonts).
+    WinAnsi,   //!< Windows ANSI (CP1252-compatible).
+    MacRoman,  //!< Macintosh Roman encoding.
+  };
+
+  /// Stream output operator for \ref BaseEncoding.
+  friend std::ostream& operator<<(std::ostream& os, BaseEncoding encoding) {
+    switch (encoding) {
+      case BaseEncoding::Standard: return os << "Standard";
+      case BaseEncoding::WinAnsi: return os << "WinAnsi";
+      case BaseEncoding::MacRoman: return os << "MacRoman";
+    }
+    return os << "Unknown";
+  }
+
   /// Declared CMap code-space range (`begincodespacerange` .. `endcodespacerange`).
   struct CodeSpaceRange {
     std::size_t byteLen = 1u;  //!< Byte width of codes in this range (1..4).
@@ -37,8 +57,8 @@ struct PdfFontInfo {
     std::uint32_t high = 0u;   //!< Inclusive upper code bound.
   };
 
-  std::string familyName;   //!< Sanitized CSS/SVG `font-family` name.
-  bool isMacRoman = false;  //!< True when base encoding is MacRomanEncoding.
+  std::string familyName;                              //!< Sanitized CSS/SVG `font-family` name.
+  BaseEncoding baseEncoding = BaseEncoding::Standard;  //!< Base single-byte encoding.
   std::unordered_map<std::uint8_t, std::string>
       differences;  //!< `/Encoding /Differences` overrides.
   std::unordered_map<std::uint64_t, std::string>
@@ -52,7 +72,9 @@ class PdfFontCache {
 public:
   /// @param doc Owning PDF document (must outlive this cache).
   /// @param limits Untrusted-input limits (e.g. `maxCmapEntries`).
-  PdfFontCache(const PdfDocument& doc, const AiImportLimits& limits);
+  /// @param warnings Optional output vector receiving non-fatal skip warnings.
+  PdfFontCache(const PdfDocument& doc, const AiImportLimits& limits,
+               std::vector<AiImportWarning>* warnings = nullptr);
 
   /// Look up or parse font @p resourceName from @p resources.
   /// @param resourceName PDF resource name (e.g. `"F1"`).
@@ -77,6 +99,7 @@ private:
 
   const PdfDocument& doc_;
   const AiImportLimits& limits_;
+  std::vector<AiImportWarning>* warnings_ = nullptr;
   std::unordered_map<std::uint64_t, PdfFontInfo> byRefKey_;
   PdfFontInfo inlineFont_;
 };

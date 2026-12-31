@@ -187,8 +187,9 @@ std::vector<uint8_t> ApplyDecodeToBytes(std::span<const uint8_t> raw, std::size_
   return out;
 }
 
-bool HasSoftMask(const PdfDocument& doc, const PdfDict& dict) {
-  const PdfValue* val = dict.find("SMask");
+bool HasDictMaskEntry(const PdfDocument& doc, const PdfDict& dict, std::string_view key,
+                      bool allowNoneName) {
+  const PdfValue* val = dict.find(key);
   if (val == nullptr) {
     return false;
   }
@@ -199,7 +200,7 @@ bool HasSoftMask(const PdfDocument& doc, const PdfDict& dict) {
   if (resolved->isNull() && val->asRef() == nullptr) {
     return false;
   }
-  return !(resolved->asName() != nullptr && *resolved->asName() == "None");
+  return !(allowNoneName && resolved->asName() != nullptr && *resolved->asName() == "None");
 }
 
 bool HasUnsupportedJpegDecode(const PdfDocument& doc, const PdfDict& dict) {
@@ -425,8 +426,12 @@ Expected<std::optional<std::string>, AiImportError> EncodeImageXObjectDataUri(
   if (!dims) {
     return Unexpected(dims.error());
   }
-  if (HasSoftMask(doc, stream.dict)) {
+  if (HasDictMaskEntry(doc, stream.dict, "SMask", true)) {
     warnings->push_back(AiImportWarning{"Skipped image XObject with unsupported /SMask."});
+    return std::optional<std::string>{std::nullopt};
+  }
+  if (HasDictMaskEntry(doc, stream.dict, "Mask", false)) {
+    warnings->push_back(AiImportWarning{"Skipped image XObject with unsupported /Mask."});
     return std::optional<std::string>{std::nullopt};
   }
   bool isJpeg = false;

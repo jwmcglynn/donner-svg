@@ -1724,5 +1724,117 @@ TEST(AiImportTest, AppliesTjShiftsNormalizesShrinkingRadialAndPaintsTextClipMode
   EXPECT_THAT(trRes->warnings[0].message, HasSubstr("Text clipping mode"));
 }
 
+TEST(AiImportTest,
+     SkipsImageMaskHonorsShadingBBoxDecodesGlyphsStandardEncodingSuffixCacheAndImageCache) {
+  // 1. Explicit color-key /Mask is skipped with a warning rather than emitted opaque.
+  const std::string maskPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "q 10 0 0 10 0 0 cm /Im Do Q\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+                    "/ColorSpace /DeviceGray /Mask [0 0]",
+                    std::string("\x00", 1u)),
+  });
+  auto maskRes = ConvertAiToSvg(ToBytes(maskPdf));
+  ASSERT_TRUE(maskRes.has_value()) << maskRes.error();
+  EXPECT_THAT(maskRes->svg, Not(HasSubstr("<image")));
+  ASSERT_EQ(maskRes->warnings.size(), 1u);
+  EXPECT_THAT(maskRes->warnings[0].message, HasSubstr("/Mask"));
+
+  // 2. Shading /BBox restricts both fully-extended and bounded shadings.
+  const std::string bboxPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Shading << /SExt 5 0 R /SBnd 6 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "/SExt sh /SBnd sh\n"),
+      "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true] "
+      "/BBox [10 20 60 80] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+      "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [20 0 80 0] /Extend [false false] "
+      "/BBox [10 20 60 80] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+  });
+  auto bboxRes = ConvertAiToSvg(ToBytes(bboxPdf));
+  ASSERT_TRUE(bboxRes.has_value()) << bboxRes.error();
+  EXPECT_THAT(bboxRes->svg,
+              HasSubstr("<path d=\"M10 20 L60 20 L60 80 L10 80 Z\" fill=\"url(#grad1)\""));
+  EXPECT_THAT(bboxRes->svg, HasSubstr("<clipPath id=\"clip1\">"));
+  EXPECT_THAT(bboxRes->svg, HasSubstr("<g clip-path=\"url(#clip1)\"><path d=\"M20 0 L80 0"));
+  auto bboxParsed = xml::XMLParser::Parse(bboxRes->svg);
+  ASSERT_FALSE(bboxParsed.hasError()) << bboxParsed.error().reason;
+
+  // 3. /Encoding /Differences resolves Adobe glyph names, uniXXXX/uXXXXX, and warns on unknown.
+  const std::string diffPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 12 Tf 0 0 Td (ABCD) Tj ET\n"),
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding "
+      "/BaseEncoding /WinAnsiEncoding "
+      "/Differences [65 /Aacute /uni00E9 /u1F600 /NoSuchGlyphName] >> >>",
+  });
+  auto diffRes = ConvertAiToSvg(ToBytes(diffPdf));
+  ASSERT_TRUE(diffRes.has_value()) << diffRes.error();
+  EXPECT_THAT(diffRes->svg, HasSubstr(">\xC3\x81\xC3\xA9\xF0\x9F\x98\x80</text>"));
+  EXPECT_THAT(diffRes->svg, Not(HasSubstr("D</text>")));
+  ASSERT_EQ(diffRes->warnings.size(), 1u);
+  EXPECT_THAT(diffRes->warnings[0].message, HasSubstr("unsupported glyph name"));
+
+  // 4. Type 1 font omitting /Encoding defaults to StandardEncoding.
+  const std::string stdEncPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 12 Tf 0 0 Td <27AE> Tj ET\n"),
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  });
+  auto stdEncRes = ConvertAiToSvg(ToBytes(stdEncPdf));
+  ASSERT_TRUE(stdEncRes.has_value()) << stdEncRes.error();
+  EXPECT_THAT(stdEncRes->svg, HasSubstr(">\xE2\x80\x99\xEF\xAC\x81</text>"));
+
+  // 5. Layer ID next-suffix cache avoids restarting from 2 on repeated layer names.
+  std::unordered_set<std::string> usedIds{"Layer_3"};
+  std::unordered_map<std::string, std::size_t> nextSuffix;
+  EXPECT_EQ(SanitizeSvgLayerId("Layer", &usedIds, &nextSuffix), "Layer");
+  EXPECT_EQ(SanitizeSvgLayerId("Layer", &usedIds, &nextSuffix), "Layer_2");
+  EXPECT_EQ(SanitizeSvgLayerId("Layer", &usedIds, &nextSuffix), "Layer_4");
+  EXPECT_EQ(nextSuffix["Layer"], 5u);
+
+  // 6. Repeated image XObject placements reuse cached data URIs without draining decode budget.
+  const std::string gray16x16(256u, '\x80');
+  const std::string repeatImgPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("",
+                    "q 10 0 0 10 0 0 cm /Im Do Q "
+                    "q 10 0 0 10 15 0 cm /Im Do Q "
+                    "q 10 0 0 10 30 0 cm /Im Do Q "
+                    "q 10 0 0 10 45 0 cm /Im Do Q "
+                    "q 10 0 0 10 60 0 cm /Im Do Q\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 "
+                    "/ColorSpace /DeviceGray",
+                    gray16x16),
+  });
+  AiImportLimits tightDecode;
+  tightDecode.maxTotalDecodedBytes = 1024u;
+  auto repeatImgRes = ConvertAiToSvg(ToBytes(repeatImgPdf), tightDecode);
+  ASSERT_TRUE(repeatImgRes.has_value()) << repeatImgRes.error();
+  EXPECT_THAT(repeatImgRes->warnings, IsEmpty());
+  std::size_t imgCount = 0u;
+  std::size_t searchPos = 0u;
+  while ((searchPos = repeatImgRes->svg.find("<image ", searchPos)) != std::string::npos) {
+    ++imgCount;
+    searchPos += 7u;
+  }
+  EXPECT_EQ(imgCount, 5u);
+}
+
 }  // namespace
 }  // namespace donner::editor::ai_import
