@@ -36,7 +36,6 @@ using xml::XMLNode;
 
 constexpr double kNearZero = 1e-9;
 constexpr std::size_t kMaxPendingOperands = 256u;
-constexpr double kTjSpaceThreshold = -150.0;
 
 bool IsOneOf(std::string_view value, std::initializer_list<std::string_view> candidates) {
   for (std::string_view item : candidates) {
@@ -326,42 +325,14 @@ std::size_t CountUtf8Codepoints(std::string_view utf8) {
   return count;
 }
 
-struct DecodedTjResult {
-  std::string text;
-  double advanceTx = 0.0;
-};
-
-Expected<DecodedTjResult, AiImportError> DecodeTjArrayWithAdvance(const Operand& arrOp,
-                                                                  const PdfFontInfo* font,
-                                                                  double fontSize,
-                                                                  std::size_t maxOutputBytes,
-                                                                  std::size_t offset) {
-  DecodedTjResult result;
-  std::size_t remaining = maxOutputBytes;
-  for (const ArrayElem& elem : arrOp.mixedArray) {
-    if (elem.isString) {
-      auto piece = PdfFontCache::decodeString(elem.text, font, remaining, offset);
-      if (!piece) {
-        return Unexpected(piece.error());
-      }
-      result.advanceTx += static_cast<double>(CountUtf8Codepoints(*piece)) * 0.5 * fontSize;
-      remaining -= piece->size();
-      result.text.append(*piece);
-    } else {
-      if (std::isfinite(elem.num)) {
-        result.advanceTx -= (elem.num / 1000.0) * fontSize;
-      }
-      if (elem.num < kTjSpaceThreshold && !result.text.empty() && result.text.back() != ' ') {
-        if (remaining == 0u) {
-          return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
-                                          "Decoded PDF text exceeds SVG output limit", offset});
-        }
-        --remaining;
-        result.text.push_back(' ');
-      }
-    }
+std::vector<double> NormalizeShadingCoords(bool isAxial, const std::vector<double>& coords,
+                                           bool* reverseOut) {
+  *reverseOut = false;
+  if (!isAxial && coords[5] <= kNearZero && coords[2] > kNearZero) {
+    *reverseOut = true;
+    return {coords[3], coords[4], std::max(0.0, coords[5]), coords[0], coords[1], coords[2]};
   }
-  return result;
+  return coords;
 }
 
 Expected<std::vector<PdfFunction>, AiImportError> ParseShadingFunctions(const PdfDocument& doc,
@@ -1750,10 +1721,19 @@ private:
     return res;
   }
 
+  bool checkTextRenderMode(int mode) {
+    if (mode >= 4 && !warnedTextClip_) {
+      warnedTextClip_ = true;
+      warnings_->push_back(
+          AiImportWarning{"Text clipping mode (Tr 4-7) is not supported; clipping skipped."});
+    }
+    return mode != 3 && mode != 7;
+  }
+
   Expected<void, AiImportError> emitTextString(std::string_view utf8, std::size_t offset,
                                                const PdfDict& resources,
                                                StreamCursorState* cursor) {
-    if (utf8.empty() || cursor->state.textRenderMode == 3) {
+    if (utf8.empty() || !checkTextRenderMode(cursor->state.textRenderMode)) {
       return {};
     }
     if (elementCount_ >= limits_.maxElements) {
@@ -1796,8 +1776,9 @@ private:
 
   Expected<void, AiImportError> applyTextPaint(XMLNode* textNode, const GraphicsState& state,
                                                std::size_t offset) {
-    const bool doFill = state.textRenderMode == 0 || state.textRenderMode == 2;
-    const bool doStroke = state.textRenderMode == 1 || state.textRenderMode == 2;
+    const int mode = state.textRenderMode;
+    const bool doFill = mode == 0 || mode == 2 || mode == 4 || mode == 6;
+    const bool doStroke = mode == 1 || mode == 2 || mode == 5 || mode == 6;
     if (auto ok = setChargedAttr(textNode, "fill", doFill ? state.fillColor.toHexString() : "none",
                                  offset);
         !ok) {
@@ -1817,22 +1798,40 @@ private:
                : 0u;
   }
 
+  Expected<void, AiImportError> emitTjOperator(const Operand& arrOp, std::size_t offset,
+                                               const PdfDict& resources,
+                                               StreamCursorState* cursor) {
+    const PdfFontInfo* font = fontCache_.getFont(cursor->state.fontName, resources);
+    for (const ArrayElem& elem : arrOp.mixedArray) {
+      if (elem.isString) {
+        auto piece = PdfFontCache::decodeString(elem.text, font, remainingOutputBytes(), offset);
+        if (!piece) {
+          return Unexpected(piece.error());
+        }
+        const double advanceTx =
+            static_cast<double>(CountUtf8Codepoints(*piece)) * 0.5 * cursor->state.fontSize;
+        if (auto ok = showTextWithAdvance(*piece, advanceTx, offset, resources, cursor); !ok) {
+          return ok;
+        }
+      } else if (std::isfinite(elem.num) && std::abs(elem.num) > kNearZero) {
+        const double shiftTx = -(elem.num / 1000.0) * cursor->state.fontSize;
+        if (std::isfinite(shiftTx)) {
+          cursor->textMatrix = Transform2d::Translate(shiftTx, 0.0) * cursor->textMatrix;
+        }
+      }
+    }
+    return {};
+  }
+
   Expected<void, AiImportError> emitTextOperator(std::string_view op, std::size_t offset,
                                                  const PdfDict& resources,
                                                  StreamCursorState* cursor) {
     if (cursor->operands.empty()) {
       return {};
     }
-    const PdfFontInfo* font = fontCache_.getFont(cursor->state.fontName, resources);
     const Operand& back = cursor->operands.back();
-    const std::size_t remaining = remainingOutputBytes();
     if (op == "TJ" && back.kind == Operand::Kind::Array) {
-      auto decodedTj =
-          DecodeTjArrayWithAdvance(back, font, cursor->state.fontSize, remaining, offset);
-      if (!decodedTj) {
-        return Unexpected(decodedTj.error());
-      }
-      return showTextWithAdvance(decodedTj->text, decodedTj->advanceTx, offset, resources, cursor);
+      return emitTjOperator(back, offset, resources, cursor);
     }
     if (back.kind != Operand::Kind::String) {
       return {};
@@ -1842,7 +1841,8 @@ private:
           Transform2d::Translate(0.0, -cursor->state.textLeading) * cursor->textLineMatrix;
       cursor->textMatrix = cursor->textLineMatrix;
     }
-    auto decoded = PdfFontCache::decodeString(back.text, font, remaining, offset);
+    const PdfFontInfo* font = fontCache_.getFont(cursor->state.fontName, resources);
+    auto decoded = PdfFontCache::decodeString(back.text, font, remainingOutputBytes(), offset);
     if (!decoded) {
       return Unexpected(decoded.error());
     }
@@ -1996,10 +1996,14 @@ private:
                                                   const std::string& gradId, const AiColorSpace& cs,
                                                   const std::vector<PdfFunction>& fns,
                                                   const GraphicsState& state,
-                                                  bool applyGradientTransform, std::size_t offset) {
+                                                  bool applyGradientTransform, bool reverseShading,
+                                                  std::size_t offset) {
     const std::vector<double> domain = ReadPdfDoubleArray(doc_, shDict.find("Domain"));
-    const double d0 = domain.size() == 2u ? domain[0] : 0.0;
-    const double d1 = domain.size() == 2u ? domain[1] : 1.0;
+    double d0 = domain.size() == 2u ? domain[0] : 0.0;
+    double d1 = domain.size() == 2u ? domain[1] : 1.0;
+    if (reverseShading) {
+      std::swap(d0, d1);
+    }
     if (auto ok = ChargeSvgBytes(48u, offset, &outputBudget_); !ok) {
       return ok;
     }
@@ -2017,9 +2021,13 @@ private:
   }
 
   bool resolveShadingExtendShape(const PdfDict& shDict, bool isAxial,
-                                 const std::vector<double>& coords, const GraphicsState& state,
-                                 bool* boundedOut, std::string* pathOut, bool* evenOddOut) const {
-    const auto [extendStart, extendEnd] = ReadShadingExtend(doc_, shDict);
+                                 const std::vector<double>& coords, bool reverseShading,
+                                 const GraphicsState& state, bool* boundedOut, std::string* pathOut,
+                                 bool* evenOddOut) const {
+    auto [extendStart, extendEnd] = ReadShadingExtend(doc_, shDict);
+    if (reverseShading) {
+      std::swap(extendStart, extendEnd);
+    }
     *boundedOut = !(extendStart && extendEnd);
     if (!*boundedOut) {
       return true;
@@ -2053,18 +2061,21 @@ private:
       warnings_->push_back(AiImportWarning{"Skipped invalid PDF shading color or function."});
       return {};
     }
+    bool reverseShading = false;
+    const std::vector<double> effectiveCoords =
+        NormalizeShadingCoords(isAxial, coords, &reverseShading);
     bool bounded = false;
     std::string boundedPath;
     bool evenOdd = false;
-    if (!resolveShadingExtendShape(shDict, isAxial, coords, state, &bounded, &boundedPath,
-                                   &evenOdd)) {
+    if (!resolveShadingExtendShape(shDict, isAxial, effectiveCoords, reverseShading, state,
+                                   &bounded, &boundedPath, &evenOdd)) {
       return {};
     }
     const std::string gradId = allocateUniqueId("grad", &gradCounter_);
     XMLNode gradNode =
         XMLNode::CreateElementNode(*xmlDoc_, isAxial ? "linearGradient" : "radialGradient");
-    if (auto ok = buildGradientNode(&gradNode, shDict, isAxial, coords, gradId, *cs, *fns, state,
-                                    !bounded, offset);
+    if (auto ok = buildGradientNode(&gradNode, shDict, isAxial, effectiveCoords, gradId, *cs, *fns,
+                                    state, !bounded, reverseShading, offset);
         !ok) {
       return ok;
     }
@@ -2371,6 +2382,7 @@ private:
   SvgOutputBudget outputBudget_;
   std::size_t clipCounter_ = 0u;
   std::size_t gradCounter_ = 0u;
+  bool warnedTextClip_ = false;
 };
 
 Expected<std::vector<uint8_t>, AiImportError> AppendContentStream(const PdfDocument& doc,

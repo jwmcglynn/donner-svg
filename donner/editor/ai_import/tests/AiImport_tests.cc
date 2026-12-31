@@ -1231,7 +1231,9 @@ TEST(AiImportTest, ExtractsBasicTextWithEncodingsAndToUnicodeCMap) {
   ASSERT_TRUE(res.has_value()) << res.error();
   EXPECT_THAT(res->svg, HasSubstr("font-family=\"Helvetica\""));
   EXPECT_THAT(res->svg, HasSubstr("Hello &lt;World&gt;"));
-  EXPECT_THAT(res->svg, HasSubstr(">A B</text>"));
+  EXPECT_THAT(res->svg, HasSubstr(">A</text>"));
+  EXPECT_THAT(res->svg, HasSubstr(">B</text>"));
+  EXPECT_THAT(res->svg, HasSubstr("transform=\"translate(21.2, 100)\""));
   EXPECT_THAT(res->svg, HasSubstr(">ZABC</text>"));
   auto parsed = xml::XMLParser::Parse(res->svg);
   ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
@@ -1661,6 +1663,65 @@ TEST(AiImportTest, BoundsCMapExpansionHandlesMixedWidthsBaseStateOffCalRgbImages
   EXPECT_THAT(fnArrRes->warnings, Not(IsEmpty()));
   auto fnArrParsed = xml::XMLParser::Parse(fnArrRes->svg);
   ASSERT_FALSE(fnArrParsed.hasError()) << fnArrParsed.error().reason;
+}
+
+TEST(AiImportTest, AppliesTjShiftsNormalizesShrinkingRadialAndPaintsTextClipModes) {
+  // 1. TJ numeric adjustment shifts the following run before emitting it.
+  const std::string tjPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 12 Tf 20 20 Td [1000 (A)] TJ ET\n"),
+  });
+  auto tjRes = ConvertAiToSvg(ToBytes(tjPdf));
+  ASSERT_TRUE(tjRes.has_value()) << tjRes.error();
+  EXPECT_THAT(tjRes->svg, HasSubstr("transform=\"translate(8, 80)\""));
+  EXPECT_THAT(tjRes->svg, HasSubstr(">A</text>"));
+
+  // 2. Shrinking radial shading swaps circles, reverses stops, and swaps /Extend flags.
+  const std::string shrinkPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Shading << /SR 5 0 R /SRClamp 6 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "/SR sh /SRClamp sh\n"),
+      "<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [50 50 40 50 50 0] "
+      "/Extend [true false] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+      "<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [50 50 40 50 50 0] "
+      "/Extend [false true] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+  });
+  auto shrinkRes = ConvertAiToSvg(ToBytes(shrinkPdf));
+  ASSERT_TRUE(shrinkRes.has_value()) << shrinkRes.error();
+  EXPECT_THAT(shrinkRes->svg, HasSubstr("r=\"40\""));
+  EXPECT_THAT(shrinkRes->svg, Not(HasSubstr("fr=")));
+  EXPECT_THAT(shrinkRes->svg, HasSubstr("offset=\"0\" stop-color=\"#0000ff\""));
+  EXPECT_THAT(shrinkRes->svg, HasSubstr("offset=\"1\" stop-color=\"#ff0000\""));
+  EXPECT_THAT(shrinkRes->svg,
+              HasSubstr("<path d=\"M0 100 L100 100 L100 0 L0 0 Z\" fill=\"url(#grad1)\""));
+  EXPECT_THAT(shrinkRes->svg, HasSubstr("M10 50 A40 40 0 1 0 90 50"));
+  EXPECT_THAT(shrinkRes->svg, HasSubstr("fill=\"url(#grad2)\""));
+
+  // 3. Text render modes 4-6 preserve fill/stroke paint and warn once about skipped clipping.
+  const std::string trPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>",
+      MakeStreamObj("",
+                    "BT /F1 12 Tf 1 0 0 rg 0 0 1 RG "
+                    "4 Tr (Fill) Tj 5 Tr (Stroke) Tj 6 Tr (Both) Tj 7 Tr (ClipOnly) Tj ET\n"),
+  });
+  auto trRes = ConvertAiToSvg(ToBytes(trPdf));
+  ASSERT_TRUE(trRes.has_value()) << trRes.error();
+  EXPECT_THAT(trRes->svg, HasSubstr("fill=\"#ff0000\""));
+  EXPECT_THAT(trRes->svg, HasSubstr("stroke=\"#0000ff\""));
+  EXPECT_THAT(trRes->svg, HasSubstr(">Fill</text>"));
+  EXPECT_THAT(trRes->svg, HasSubstr(">Stroke</text>"));
+  EXPECT_THAT(trRes->svg, HasSubstr(">Both</text>"));
+  EXPECT_THAT(trRes->svg, Not(HasSubstr(">ClipOnly</text>")));
+  ASSERT_EQ(trRes->warnings.size(), 1u);
+  EXPECT_THAT(trRes->warnings[0].message, HasSubstr("Text clipping mode"));
 }
 
 }  // namespace
