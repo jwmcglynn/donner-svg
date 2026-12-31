@@ -1436,10 +1436,10 @@ public:
     Entity current = entity.entity();
     LayoutSystem layout;
     while (current != entt::null && current != clipPathRoot) {
-      const EntityHandle handle(registry_, current);
+      // INVARIANT: Use the content transform for the entity too. The `x` and `y` of a `<use>` also
+      // move its own clip.
       const Transform2d parentFromCurrent =
-          current == entity.entity() ? layout.getEntityFromParentTransform(handle)
-                                     : layout.getEntityContentFromParentTransform(handle);
+          layout.getEntityContentFromParentTransform(EntityHandle(registry_, current));
       clipPathFromEntity = clipPathFromEntity * parentFromCurrent;
       const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
       if (!tree) {
@@ -1523,7 +1523,7 @@ public:
   }
 
   static std::optional<NestedReferenceMapping> resolveNestedReferenceMapping(
-      ClipPathUnits units, const ComputedPathComponent* clipPathData,
+      ClipPathUnits units, const std::optional<Box2d>& objectBox,
       const Transform2d& referenceFromEntity, const Transform2d& rootClipFromReference,
       const Transform2d& userFromTargetClipPath) {
     const Transform2d rootClipFromEntity = referenceFromEntity * rootClipFromReference;
@@ -1539,9 +1539,9 @@ public:
       };
     }
 
-    // INVARIANT: An element without a path, such as a container, has no box here. Keep the
-    // definition space for its nested clip, or the whole clip would be rejected.
-    if (!clipPathData) {
+    // INVARIANT: A `<clipPath>` has no box here. Keep the definition space for its nested clip, or
+    // the whole clip would be rejected.
+    if (!objectBox) {
       if (!isFiniteClipTransform(userFromTargetClipPath)) {
         return std::nullopt;
       }
@@ -1554,12 +1554,11 @@ public:
     if (!isFiniteClipTransform(rootClipFromEntity)) {
       return std::nullopt;
     }
-    const Box2d box = clipPathData->localBounds();
-    if (!isFiniteNonemptyClipBox(box)) {
+    if (!isFiniteNonemptyClipBox(*objectBox)) {
       return std::nullopt;
     }
     const Transform2d entityFromNormalized =
-        Transform2d::Scale(box.size()) * Transform2d::Translate(box.topLeft);
+        Transform2d::Scale(objectBox->size()) * Transform2d::Translate(objectBox->topLeft);
     const Transform2d rootClipFromNormalized =
         entityFromNormalized * userFromTargetClipPath * rootClipFromEntity;
     if (!isFiniteClipTransform(rootClipFromNormalized)) {
@@ -1693,15 +1692,33 @@ public:
                                    collection.depth + 1, mapping.resetsToRootSpace, collection);
   }
 
+  /// The box of \p entity, which has the path \p clipPathData or is a `<use>`. It is empty if the
+  /// `<use>` has no box, and nullopt for a `<clipPath>`.
+  std::optional<Box2d> nestedClipObjectBox(EntityHandle entity,
+                                           const ComputedPathComponent* clipPathData) {
+    if (clipPathData) {
+      return clipPathData->localBounds();
+    }
+    const auto* type = entity.try_get<ElementTypeComponent>();
+    if (!type || type->type() != ElementType::Use) {
+      return std::nullopt;
+    }
+    return ShapeSystem().getShapeBounds(entity, &circleClipBudget_).value_or(Box2d());
+  }
+
   std::optional<NestedReferenceMapping> resolveTargetNestedMapping(
-      const ResolvedClipPath& resolved, const ComputedPathComponent* clipPathData,
-      const Transform2d& referenceFromEntity, const Transform2d& rootClipFromReference) {
+      EntityHandle entity, const ResolvedClipPath& resolved,
+      const ComputedPathComponent* clipPathData, const Transform2d& referenceFromEntity,
+      const Transform2d& rootClipFromReference) {
     const auto& targetClipAbsTransform =
         LayoutSystem().getAbsoluteTransformComponent(resolved.reference.handle);
     if (!targetClipAbsTransform.valid) {
       return std::nullopt;
     }
-    return resolveNestedReferenceMapping(resolved.units, clipPathData, referenceFromEntity,
+    const std::optional<Box2d> objectBox = resolved.units == ClipPathUnits::ObjectBoundingBox
+                                               ? nestedClipObjectBox(entity, clipPathData)
+                                               : std::nullopt;
+    return resolveNestedReferenceMapping(resolved.units, objectBox, referenceFromEntity,
                                          rootClipFromReference,
                                          targetClipAbsTransform.worldFromEntity);
   }
@@ -1752,9 +1769,10 @@ public:
       return false;
     }
 
-    const auto mapping = resolveTargetNestedMapping(resolved, clipPathData, referenceFromEntity,
-                                                    collection.rootClipFromReference);
+    const auto mapping = resolveTargetNestedMapping(
+        entity, resolved, clipPathData, referenceFromEntity, collection.rootClipFromReference);
     if (!mapping) {
+      collection.geometryRefused |= circleClipBudget_.rejected;
       return false;
     }
     return collectNestedClipReference(resolved.reference.handle, *mapping, collection);
@@ -1888,6 +1906,50 @@ public:
                        style.clipRule.get().value_or(ClipRule::NonZero), collection);
   }
 
+  /// Ends a group of records with a marker, so that the clip before the group applies to all of it.
+  /// @param flattenedBegin Number of records before the group, with those of its clip.
+  /// @param layer Layer of the marker. The records of the group and of its clip have greater ones.
+  /// @param collection Collection to add the marker to.
+  /// @return False if there are too many records to count.
+  bool appendClipGroup(std::size_t flattenedBegin, int layer, ClipPathCollection& collection) {
+    if (collection.flattenedCount == std::numeric_limits<std::size_t>::max()) {
+      return false;
+    }
+    collection.entries.emplace_back(ComputedClipPathsComponent::ClipPath{
+        emptyClipGeometry_, Transform2d{}, ClipRule::NonZero, false, layer,
+        collection.flattenedCount - flattenedBegin});
+    ++collection.flattenedCount;
+    return true;
+  }
+
+  /// Adds \p content, which the `<use>` \p use shows, clipped by the `clip-path` of the `<use>`.
+  void appendClipUseContent(EntityHandle use, EntityHandle content,
+                            ClipPathCollection& collection) {
+    const std::size_t entryBegin = collection.entries.size();
+    const std::size_t flattenedBegin = collection.flattenedCount;
+    if (!collection.valid || !collectNestedClipForEntity(use, nullptr, collection)) {
+      collection.valid = false;
+      return;
+    }
+    const int ownClipLayers = collection.entries.size() != entryBegin ? 1 : 0;
+    const std::size_t contentBegin = collection.flattenedCount;
+    collection.layer += ownClipLayers;
+    appendClipPathFromEntity(content, true, collection);
+    collection.layer -= ownClipLayers;
+    if (!collection.valid || ownClipLayers == 0) {
+      return;
+    }
+    // INVARIANT: Remove the clip of a `<use>` that shows no shape or text. It would clip the next
+    // child.
+    if (collection.flattenedCount == contentBegin) {
+      collection.entries.erase(collection.entries.begin() + entryBegin, collection.entries.end());
+      collection.flattenedCount = flattenedBegin;
+      return;
+    }
+    // INVARIANT: Make a group, because the content can have a clip of its own or several glyphs.
+    collection.valid = appendClipGroup(contentBegin, collection.layer, collection);
+  }
+
   void appendClipChildGeometryAndUse(EntityHandle child, ClipPathCollection& collection) {
     if (!passesConditionalProcessing(child.entity())) {
       return;
@@ -1905,7 +1967,7 @@ public:
     if (shadow && shadow->mainBranch) {
       const Entity shadowRoot = shadow->mainBranch->shadowRoot();
       if (shadowRoot != entt::null && passesConditionalProcessing(shadowRoot)) {
-        appendClipPathFromEntity(EntityHandle(registry_, shadowRoot), true, collection);
+        appendClipUseContent(child, EntityHandle(registry_, shadowRoot), collection);
       }
     }
   }
@@ -1947,24 +2009,13 @@ public:
         clipPathHandle, [&](EntityHandle child) { appendClipChildAndUse(child, collection); });
     collection.clipPathRoot = savedClipPathRoot;
     const bool valid =
-        collection.valid && !collection.state.budgetExceeded && collection.hasAnyChildren;
+        collection.valid && !collection.state.budgetExceeded && collection.hasAnyChildren &&
+        (!hasGroupClip || appendClipGroup(childFlattenedBegin, baseLayer, collection));
     if (!valid) {
       collection.entries.erase(collection.entries.begin() + entryBegin, collection.entries.end());
       collection.flattenedCount = flattenedBegin;
-      return false;
     }
-    if (hasGroupClip) {
-      if (collection.flattenedCount == std::numeric_limits<std::size_t>::max()) {
-        collection.entries.erase(collection.entries.begin() + entryBegin, collection.entries.end());
-        collection.flattenedCount = flattenedBegin;
-        return false;
-      }
-      collection.entries.emplace_back(ComputedClipPathsComponent::ClipPath{
-          emptyClipGeometry_, Transform2d{}, ClipRule::NonZero, false, baseLayer,
-          collection.flattenedCount - childFlattenedBegin});
-      ++collection.flattenedCount;
-    }
-    return true;
+    return valid;
   }
 
   void recordSharedClipFonts(std::span<const FontFaceDependency> dependencies) {
