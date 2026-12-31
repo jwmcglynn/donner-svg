@@ -20550,6 +20550,114 @@ TEST_F(RendererRegressionTests, GradientWithOneStopThatPaintsNothingLeavesTheBac
   }
 }
 
+/// A gradient or pattern with the id `g`, without its transform.
+struct PaintServerMarkup {
+  std::string_view label;
+  std::string_view type;
+  std::string_view attributes;
+  std::string_view content;
+
+  bool isPattern() const { return type == "pattern"; }
+
+  /// The element with \p transform.
+  std::string element(std::string_view transform) const {
+    std::ostringstream svg;
+    svg << "<" << type << " id='g' " << attributes << " "
+        << (isPattern() ? "patternTransform" : "gradientTransform") << "='" << transform << "'>"
+        << content << "</" << type << ">";
+    return svg.str();
+  }
+};
+
+constexpr std::string_view kBlackToBlueStops = "<stop/><stop offset='1' stop-color='#000001'/>";
+
+constexpr PaintServerMarkup kPaintServers[] = {
+    {"linear", "linearGradient", "gradientUnits='userSpaceOnUse' x1='10' x2='50'",
+     kBlackToBlueStops},
+    {"linear_in_bounding_box_units", "linearGradient", "", kBlackToBlueStops},
+    {"linear_with_a_vector_without_length", "linearGradient",
+     "gradientUnits='userSpaceOnUse' x1='10' x2='10'", kBlackToBlueStops},
+    {"radial", "radialGradient", "gradientUnits='userSpaceOnUse' cx='32' cy='32' r='20'",
+     kBlackToBlueStops},
+    {"radial_without_a_radius", "radialGradient",
+     "gradientUnits='userSpaceOnUse' cx='32' cy='32' r='0'", kBlackToBlueStops},
+    {"pattern", "pattern", "patternUnits='userSpaceOnUse' width='10' height='10'",
+     "<rect width='10' height='10'/>"},
+};
+
+/// Transforms that map the plane to a line or a point. In doubles, the determinant of some of them
+/// is not zero.
+constexpr std::string_view kSingularTransforms[] = {
+    "scale(0)",
+    "scale(1 0)",
+    "matrix(1 2 2 4 0 0)",
+    "matrix(1.3 1.3 1.3 1.3 0 0)",
+    "matrix(0.1 0.3 0.7 2.1 0 0)",
+    "rotate(30) scale(1 0) rotate(-50)",
+    "matrix(1000.1 3000.3 7000.7 21002.1 0 0)",
+};
+
+/// A gradient or pattern with a singular transform paints nothing, also if rounding hides that its
+/// determinant is zero.
+TEST_F(RendererRegressionTests, PaintServerWithASingularTransformPaintsNothing) {
+  constexpr std::string_view kGreen = R"svg(<rect width="64" height="64" fill="#008000"/>)svg";
+  constexpr std::string_view kShape =
+      R"svg(<path d="M12 12H52V52H12Z" fill="url(#g)" stroke="url(#g)" stroke-width="8"/>)svg";
+  constexpr std::string_view kShapeWithFallback =
+      R"svg(<rect x="8" y="8" width="48" height="48" fill="url(#g) yellow"/>)svg";
+  const RendererBitmap background = ImageOf(kGreen);
+  const RendererBitmap fallback =
+      ImageOf(R"svg(<rect x="8" y="8" width="48" height="48" fill="yellow"/>)svg");
+  for (const PaintServerMarkup& server : kPaintServers) {
+    for (const std::string_view transform : kSingularTransforms) {
+      SCOPED_TRACE(testing::Message() << server.label << " " << transform);
+      const std::string element = server.element(transform);
+      editor::tests::CompareBitmapToBitmap(
+          ImageOf(std::string(kGreen) + element + std::string(kShape)), background,
+          "singular_" + std::string(server.label), editor::tests::PixelmatchIdentityParams());
+      editor::tests::CompareBitmapToBitmap(ImageOf(element + std::string(kShapeWithFallback)),
+                                           fallback,
+                                           "singular_fallback_" + std::string(server.label),
+                                           editor::tests::PixelmatchIdentityParams());
+      ExpectWholeMaskedImageInEachFrame(element + std::string(kShape), /*shown=*/true,
+                                        "mask_singular_" + std::string(server.label));
+    }
+  }
+}
+
+/// The transform of the shape can magnify the rounding error of a singular paint server transform.
+TEST_F(RendererRegressionTests, PaintServerWithASingularTransformPaintsNothingOnAFlattenedShape) {
+  constexpr std::string_view kGreen = R"svg(<rect width="64" height="64" fill="#008000"/>)svg";
+  // The shape transform shrinks the direction of the line that the paint server transform leaves.
+  constexpr std::string_view kShape =
+      R"svg(<path d="M-30.36 10.12L20208 60726" transform="scale(0.001 1) rotate(-71.565)"
+                  vector-effect="non-scaling-stroke" stroke="url(#g)" stroke-width="40"/>
+            <path d="M-1e5 -1e5H1e5V1e5H-1e5Z" transform="scale(0.001 1) rotate(-71.565)"
+                  fill="url(#g)"/>)svg";
+  const RendererBitmap background = ImageOf(kGreen);
+  for (const PaintServerMarkup& server : kPaintServers) {
+    SCOPED_TRACE(server.label);
+    const std::string shape = server.element("matrix(0.1 0.3 0.7 2.1 0 0)") + std::string(kShape);
+    editor::tests::CompareBitmapToBitmap(ImageOf(std::string(kGreen) + shape), background,
+                                         "singular_flattened_" + std::string(server.label),
+                                         editor::tests::PixelmatchIdentityParams());
+    ExpectWholeMaskedImageInEachFrame(shape, /*shown=*/true,
+                                      "mask_singular_flattened_" + std::string(server.label));
+  }
+}
+
+/// A transform that is only close to a singular one still paints.
+TEST_F(RendererRegressionTests, PaintServerWithANearlySingularTransformPaints) {
+  constexpr std::string_view kShape =
+      R"svg(<rect x="8" y="8" width="48" height="48" fill="url(#g)"/>)svg";
+  for (const PaintServerMarkup& server : kPaintServers) {
+    SCOPED_TRACE(server.label);
+    const RendererBitmap image =
+        ImageOf(server.element("rotate(30) scale(1 1e-4) rotate(-50)") + std::string(kShape));
+    EXPECT_THAT(PixelAt(image, 32, 32), testing::ElementsAre(0, 0, testing::Le(1), 255));
+  }
+}
+
 /// Clips that leave nothing visible. `left` and `right` do that only together.
 constexpr std::string_view kEmptyClips = R"svg(
     <clipPath id="empty"/>
