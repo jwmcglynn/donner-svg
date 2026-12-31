@@ -34,18 +34,18 @@ The matrix has 4,141 rows in 17 ledgers:
 
 | Class                 | Rows  | Meaning                                                                |
 | --------------------- | ----- | ---------------------------------------------------------------------- |
-| `conformant`          | 2,204 | The code was read and a named test asserts the behavior.               |
+| `conformant`          | 2,234 | The code was read and a named test asserts the behavior.               |
 | `conformant-untested` | 265   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 508   | Implemented with named missing values, cases or sub-features.          |
-| `divergent`           | 141   | Implemented, and behaves differently from the specification.           |
-| `missing`             | 594   | Not implemented.                                                       |
+| `partial`             | 509   | Implemented with named missing values, cases or sub-features.          |
+| `divergent`           | 139   | Implemented, and behaves differently from the specification.           |
+| `missing`             | 565   | Not implemented.                                                       |
 | `not-applicable`      | 355   | Outside what a script-free XML renderer must do, with a stated reason. |
 | `spec-ambiguity`      | 44    | The text is unclear, or two normative texts conflict.                  |
 | `legacy`              | 30    | Donner implements something the CR or the dependent TR removed.        |
 
 These counts are not a conformance percentage;
-[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,243
-`partial`, `divergent` and `missing` rows, 2 are rated high impact, 105 medium and 1,136 low. The 2
+[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,213
+`partial`, `divergent` and `missing` rows, 2 are rated high impact, 101 medium and 1,110 low. The 2
 high rows are both about fonts.
 
 The findings that matter most, those against the CR's own chapters first:
@@ -503,7 +503,7 @@ Row counts are an itemization, not a score. Three distortions are known.
   `partial` and 1 `divergent`. Without these rows the matrix has 3,981 rows, of which 187 are
   `conformant-untested`.
 - **One row per value.** A property that is wholly absent contributes its property row and one row
-  per keyword or grammar alternative. 317 of the 594 `missing` rows are value rows and 62 are
+  per keyword or grammar alternative. 302 of the 565 `missing` rows are value rows and 62 are
   property rows. In [text_font_properties](../spec_audit/text_font_properties.md), 176 of the 237
   `missing` rows are value rows spread over 41 properties: 156 belong to the 34 properties that are
   missing outright, and 20 are missing values of 7 `partial` properties. The same holds for the mask
@@ -542,13 +542,13 @@ Per ledger:
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 58           | 6                     | 69        | 9           | 22        | 68               | 1                | 0        | 0                    | 5      | 95    |
 | [painting_properties](../spec_audit/painting_properties.md)                   | 191   | 144          | 12                    | 17        | 2           | 9         | 4                | 3                | 0        | 0                    | 1      | 27    |
 | [text_font_properties](../spec_audit/text_font_properties.md)                 | 566   | 178          | 5                     | 103       | 5           | 237       | 23               | 1                | 14       | 2                    | 48     | 295   |
-| [styling_properties](../spec_audit/styling_properties.md)                     | 375   | 174          | 92                    | 18        | 9           | 58        | 20               | 2                | 2        | 0                    | 6      | 79    |
+| [styling_properties](../spec_audit/styling_properties.md)                     | 375   | 204          | 92                    | 19        | 7           | 29        | 20               | 2                | 2        | 0                    | 2      | 53    |
 | [css_syntax_values](../spec_audit/css_syntax_values.md)                       | 355   | 212          | 14                    | 59        | 14          | 26        | 30               | 0                | 0        | 0                    | 6      | 93    |
 | [selectors_cascade](../spec_audit/selectors_cascade.md)                       | 200   | 99           | 4                     | 10        | 12          | 25        | 50               | 0                | 0        | 0                    | 5      | 42    |
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 191          | 28                    | 14        | 8           | 61        | 43               | 5                | 1        | 0                    | 0      | 83    |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 145          | 25                    | 22        | 4           | 16        | 38               | 4                | 0        | 0                    | 3      | 39    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 66           | 5                     | 31        | 29          | 19        | 10               | 2                | 0        | 0                    | 5      | 74    |
-| **Total**                                                                     | 4,141 | 2,204        | 265                   | 508       | 141         | 594       | 355              | 44               | 30       | 2                    | 105    | 1,136 |
+| **Total**                                                                     | 4,141 | 2,234        | 265                   | 509       | 139         | 565       | 355              | 44               | 30       | 2                    | 101    | 1,110 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -556,15 +556,15 @@ Per ledger:
 | Impact | Rows  | `partial` | `divergent` | `missing` |
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 2     | 2         | 0           | 0         |
-| medium | 105   | 47        | 13          | 45        |
-| low    | 1,136 | 459       | 128         | 549       |
+| medium | 101   | 46        | 13          | 42        |
+| low    | 1,110 | 461       | 126         | 523       |
 
 | Size | S     | M   | L   | XL |
 | ---- | ----- | --- | --- | -- |
-| Rows | 905   | 234 | 98  | 6  |
+| Rows | 886   | 225 | 96  | 6  |
 
-509 of these 1,243 rows have a test that touches the area; 734 have none. Of the 2,469 rows in the
-two conformant classes, 2,204 name an asserting test and 265 do not.
+501 of these 1,213 rows have a test that touches the area; 712 have none. Of the 2,499 rows in the
+two conformant classes, 2,234 name an asserting test and 265 do not.
 
 ## Audit Method
 
@@ -606,7 +606,7 @@ that does not assert the behavior.
   the cited lines.
 - The sample puts the rate of `conformant` rows that are not actually conformant at about 5 percent
   (2 of 42), and the rate of rows whose named test does not assert the behavior at about 5 percent
-  more. The 2,204 `conformant` total should be read with that error rate: outside the sample and the
+  more. The 2,234 `conformant` total should be read with that error rate: outside the sample and the
   rows whose code changed, the class was read once.
 - Test evidence is a named test read far enough to see what it asserts. For resvg cases it is the
   registration in `donner/svg/renderer/tests/resvg_test_suite.cc` (compared, thresholded,
@@ -981,7 +981,7 @@ Ledger: [text_font_properties](../spec_audit/text_font_properties.md). 566 rows:
 `spec-ambiguity`, 14 `legacy`.
 
 This ledger audits CSS Fonts 4, CSS Text 3, CSS Text Decoration 3, CSS Writing Modes 4, CSS Inline
-3, UAX #9, the font formats and both WOFF versions, and holds 48 of the 105 medium rows. Font
+3, UAX #9, the font formats and both WOFF versions, and holds 48 of the 101 medium rows. Font
 weight, width and style matching, `font-kerning`, `white-space` processing, text decoration lines,
 styles and colors, `writing-mode` and `text-orientation` for the Level 3 values, the UAX #9 rules
 themselves, and TrueType, CFF and WOFF decoding are conformant. Most `missing` rows are values of
@@ -1011,12 +1011,12 @@ properties that do not exist: the `font-variant` longhands (60), text alignment 
 
 ### Styling chapter and its properties
 
-Ledger: [styling_properties](../spec_audit/styling_properties.md). 375 rows: 174 `conformant`, 92
-`conformant-untested`, 18 `partial`, 9 `divergent`, 58 `missing`, 20 `not-applicable`, 2
+Ledger: [styling_properties](../spec_audit/styling_properties.md). 375 rows: 204 `conformant`, 92
+`conformant-untested`, 19 `partial`, 7 `divergent`, 29 `missing`, 20 `not-applicable`, 2
 `spec-ambiguity`, 2 `legacy`.
 
 160 of the rows are registration cross-checks, and 78 of the 92 `conformant-untested` rows are among
-them. The rows this ledger owns in full are solid: `display` (21 conformant), `visibility`,
+them. The rows this ledger owns in full are solid: `display` (35 conformant), `visibility`,
 `opacity`, `overflow` on viewport elements, `isolation`, all `mix-blend-mode` values, inheritance,
 several `style` elements, presentation attribute specificity, `!important`, and the CSS-wide
 keywords `initial`, `inherit` and `unset`. 13 of the 88 required properties are `missing`, among
@@ -1357,7 +1357,7 @@ pairs with independently reasoned references is the cheapest coverage gain.
 ### Tests named by the ledgers
 
 Each implementation ledger ends with a "Tests to create" list: one item per finding that has no
-test, with the row key, the anchor, the minimal content and the expected result. There are 663 items
+test, with the row key, the anchor, the minimal content and the expected result. There are 661 items
 in all. The `conformant-untested` column counts rows where the code matches the specification and
 nothing asserts it; in [styling_properties](../spec_audit/styling_properties.md) 78 of those are
 registration cross-check rows whose tests belong to the owning ledger.
@@ -1375,13 +1375,13 @@ registration cross-check rows whose tests belong to the owning ledger.
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md#tests-to-create)   | 26              | 6                          |
 | [painting_properties](../spec_audit/painting_properties.md#tests-to-create)                   | 17              | 12                         |
 | [text_font_properties](../spec_audit/text_font_properties.md#tests-to-create)                 | 270             | 5                          |
-| [styling_properties](../spec_audit/styling_properties.md#tests-to-create)                     | 33              | 92                         |
+| [styling_properties](../spec_audit/styling_properties.md#tests-to-create)                     | 31              | 92                         |
 | [css_syntax_values](../spec_audit/css_syntax_values.md#tests-to-create)                       | 26              | 14                         |
 | [selectors_cascade](../spec_audit/selectors_cascade.md#tests-to-create)                       | 21              | 4                          |
 | [color_compositing](../spec_audit/color_compositing.md#tests-to-create)                       | 31              | 28                         |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md#tests-to-create)             | 21              | 25                         |
 | [xml_data_formats](../spec_audit/xml_data_formats.md#tests-to-create)                         | 56              | 5                          |
-| **Total**                                                                                     | 663             | 265                        |
+| **Total**                                                                                     | 661             | 265                        |
 
 ### Reference conflicts
 

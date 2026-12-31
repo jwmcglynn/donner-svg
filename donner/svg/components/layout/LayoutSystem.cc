@@ -387,6 +387,9 @@ Box2d GetViewBoxInternal(Registry& registry, Entity rootEntity, std::optional<Bo
   if (const auto* viewBoxComponent = registry.try_get<ComputedViewBoxComponent>(currentEntity)) {
     return viewBoxComponent->viewBox;
   }
+  if (parentViewBox && HasDisplayContents(registry, currentEntity)) {
+    return *parentViewBox;
+  }
 
   const auto* shadow = registry.try_get<ShadowEntityComponent>(currentEntity);
   const Entity lightEntity = shadow ? shadow->lightEntity : currentEntity;
@@ -418,7 +421,6 @@ Box2d GetViewBoxInternal(Registry& registry, Entity rootEntity, std::optional<Bo
     return parentViewBox.value();
   }
 
-  // No viewBox found, use the document size.
   const Vector2i documentSize = LayoutSystem().calculateCanvasScaledDocumentSize(
       registry, LayoutSystem::InvalidSizeBehavior::ZeroSize);
   return Box2d(Vector2d::Zero(), documentSize);
@@ -1196,6 +1198,9 @@ std::optional<Transform2d> LayoutSystem::tryGetEntityFromParentTransform(EntityH
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   const ComputedStyleComponent& style =
       components::StyleSystem().computeStyle(entity, disabledSink);
+  if (HasDisplayContents(*entity.registry(), entity.entity())) {
+    return Transform2d();
+  }
 
   const FontMetrics fontMetrics =
       resolveFontMetrics(*entity.registry(), entity.entity(), getViewBox(entity));
@@ -1205,10 +1210,8 @@ std::optional<Transform2d> LayoutSystem::tryGetEntityFromParentTransform(EntityH
     return std::nullopt;
   }
 
-  // Apply the transform-origin pivot: translate the origin to (0,0), apply the element transform,
-  // then translate back. Donner's `operator*` is left-first (`A * B` applies A, then B), so the
-  // pivot-out translation `Translate(-origin)` must come first in the product and the pivot-back
-  // `Translate(origin)` last - equivalent to the column-matrix product T(origin)*M*T(-origin).
+  // INVARIANT: `A * B` applies A first, so the translation of the origin to (0, 0) is the first
+  // factor. In the other order, the element turns around the wrong point.
   const Transform2d parentFromEntity = Transform2d::Translate(-computedTransform.transformOrigin) *
                                        computedTransform.parentFromEntity *
                                        Transform2d::Translate(computedTransform.transformOrigin);
@@ -1339,9 +1342,12 @@ Transform2d ComputeShadowSizedInstanceTransform(
 }  // namespace
 
 Transform2d LayoutSystem::getEntityContentFromEntityTransform(EntityHandle entity) {
-  // A `<use>` instance root may carry a ComputedShadowSizedElementComponent, the viewport the use
-  // establishes for a referenced <symbol> or <svg>. Same-document instances are shadow tree roots;
-  // an external instance root is the referenced element itself.
+  if (HasDisplayContents(*entity.registry(), entity.entity())) {
+    return Transform2d();
+  }
+
+  // INVARIANT: Look at the size of the instance first. It is the viewport that a `<use>` gives to a
+  // `<symbol>` or `<svg>`, and an external instance root has it although it is no shadow entity.
   if (const auto* computedShadowSizedElement =
           entity.try_get<ComputedShadowSizedElementComponent>();
       UTILS_PREDICT_FALSE(computedShadowSizedElement != nullptr)) {
@@ -1353,8 +1359,8 @@ Transform2d LayoutSystem::getEntityContentFromEntityTransform(EntityHandle entit
     const SizedElementComponent& sizedElement = entity.get<SizedElementComponent>();
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     if (sizedElement.applyTranslationForUseElement) {
-      // A layout invalidation drops the computed size of a <use>; a query before the next render
-      // recomputes it, as the branch below does for other sized elements.
+      // INVARIANT: A query can come before the next render, when the layout has no size for the
+      // `<use>` any more. Compute it then, or the content loses its position.
       if (const auto* computed = entity.try_get<ComputedSizedElementComponent>()) {
         return Transform2d::Translate(computed->bounds.topLeft);
       }

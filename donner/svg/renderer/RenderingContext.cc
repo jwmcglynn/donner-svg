@@ -149,6 +149,10 @@ bool IsInstanceRoot(const Registry& registry, Entity entity) {
 
 /// Whether a sized element has a zero size, or a `viewBox` with one, which disables its rendering.
 bool IsSizedElementEmpty(const Registry& registry, Entity treeEntity, EntityHandle dataHandle) {
+  if (HasDisplayContents(registry, treeEntity)) {
+    return false;
+  }
+
   // INVARIANT: Leave out patterns. A pattern can take its viewBox from a template, so the resolved
   // value decides when it is drawn.
   if (const auto* type = dataHandle.try_get<ElementTypeComponent>();

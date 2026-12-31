@@ -10,6 +10,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/Utils.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -252,6 +253,14 @@ struct ComputedStyleComponent {
   bool externalFill = false;    ///< Ordinary fill inherited from the scoped external-use host.
   bool externalStroke = false;  ///< Ordinary stroke inherited from the scoped external-use host.
 };
+
+/// Whether `display: contents` takes the box of \p entity away. Its content is still shown, but its
+/// transform, position, size and viewport have no effect. False while its style is not computed.
+[[nodiscard]] inline bool HasDisplayContents(const Registry& registry, Entity entity) {
+  const auto* style = registry.try_get<ComputedStyleComponent>(entity);
+  return style && style->properties() &&
+         style->properties()->display.get().value() == Display::Contents;
+}
 
 class DocumentLayerOrder;
 
