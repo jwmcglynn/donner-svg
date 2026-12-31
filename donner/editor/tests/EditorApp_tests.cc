@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <format>
 #include <future>
 #include <optional>
 #include <ostream>
@@ -34,6 +35,7 @@
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGTitleElement.h"
+#include "donner/svg/core/Display.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/source/SourceView.h"
@@ -3210,6 +3212,71 @@ TEST(EditorAppLayerToggleUndoTest, ShowAfterUndoneShowRestoresAuthoredDisplayVal
   EXPECT_THAT(AttributeOf(app, "r1", "display"),
               ::testing::Optional(::testing::Eq(std::string("block"))));
 }
+
+struct ShowAfterHideCase {
+  std::string_view element;
+  std::string_view display;
+  std::string_view shown;  ///< The attribute after Hide and Show.
+};
+
+void PrintTo(const ShowAfterHideCase& value, std::ostream* os) {
+  *os << value.element << " with display=\"" << value.display << "\"";
+}
+
+class ShowAfterHideTest : public ::testing::TestWithParam<ShowAfterHideCase> {
+protected:
+  void SetUp() override {
+    const auto& [element, display, shown] = GetParam();
+    ASSERT_TRUE(app_.loadFromString(
+        std::format(R"(<svg xmlns="http://www.w3.org/2000/svg"><{} id="r1" display="{}"/></svg>)",
+                    element, display)));
+  }
+
+  void setVisible(bool visible) {
+    app_.setElementVisible(app_.document().document().querySelector("#r1").value(), visible);
+    ASSERT_TRUE(app_.flushFrame());
+  }
+
+  void undo() {
+    app_.undo();
+    ASSERT_TRUE(app_.flushFrame());
+  }
+
+  svg::Display computedDisplay() {
+    return app_.document().document().querySelector("#r1")->getComputedStyle().display.getOr(
+        svg::Display::Inline);
+  }
+
+  EditorApp app_;
+};
+
+// Show restores the old `display` value unless the element is hidden with it, also after an undone
+// Show. Undo gives back the exact text in both cases.
+TEST_P(ShowAfterHideTest, DrawsTheElement) {
+  const std::string source(app_.document().sourceText());
+  setVisible(false);
+  const std::string hidden(app_.document().sourceText());
+  EXPECT_EQ(computedDisplay(), svg::Display::None);
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    setVisible(true);
+    EXPECT_EQ(AttributeOf(app_, "r1", "display"), std::string(GetParam().shown));
+    EXPECT_NE(computedDisplay(), svg::Display::None);
+    undo();
+    EXPECT_EQ(app_.document().sourceText(), hidden);
+  }
+  undo();
+  EXPECT_EQ(app_.document().sourceText(), source);
+}
+
+INSTANTIATE_TEST_SUITE_P(Hides, ShowAfterHideTest,
+                         ::testing::Values(ShowAfterHideCase{"rect", "contents", "inline"},
+                                           ShowAfterHideCase{"rect", "NONE", "inline"},
+                                           ShowAfterHideCase{"rect", " none ", "inline"}));
+
+INSTANTIATE_TEST_SUITE_P(Draws, ShowAfterHideTest,
+                         ::testing::Values(ShowAfterHideCase{"g", "contents", "contents"},
+                                           ShowAfterHideCase{"rect", "block flex", "block flex"}));
 
 // Redoing a lock deselects the layer, as locking it did, so a locked element is never left
 // selected.
