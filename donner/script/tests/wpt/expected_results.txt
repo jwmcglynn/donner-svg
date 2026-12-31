@@ -515,13 +515,13 @@ svg/interact/script-content.svg: OK
 svg/interact/scripted/async-01.svg: OK
   FAIL An async script does not block the parser while downloading
 
-svg/interact/scripted/composed.window.svg: OK
-  FAIL Focus events are composed
+svg/interact/scripted/composed.window.svg: TIMEOUT
+  TIMEOUT Focus events are composed
 
 svg/interact/scripted/defer-01.svg: OK
   FAIL defer script runs later
 
-svg/interact/scripted/focus-events.svg: ERROR
+svg/interact/scripted/focus-events.svg: TIMEOUT
   NOTRUN focusing on a focusable element fires a focus event at the element
   NOTRUN focusing on a focusable element fires a blur event at the previous focussed element
 
@@ -584,44 +584,44 @@ svg/interact/scripted/module-01.svg: OK
 
 svg/interact/scripted/tabindex-focus-flag.svg: OK
   FAIL The document root element should be focusable.
-  FAIL rect should not be focusable.
-  FAIL svg should not be focusable.
-  FAIL a should not be focusable.
+  PASS rect should not be focusable.
+  PASS svg should not be focusable.
+  PASS a should not be focusable.
   FAIL a[href] should be focusable.
   FAIL iframe should be focusable.
   FAIL audio[controls] should be focusable.
   FAIL video[controls] should be focusable.
   FAIL canvas[tabindex] should be focusable.
-  FAIL circle[tabindex] should be focusable.
-  FAIL ellipse[tabindex] should be focusable.
-  FAIL foreignObject[tabindex] should be focusable.
-  FAIL g[tabindex] should be focusable.
-  FAIL image[tabindex] should be focusable.
-  FAIL line[tabindex] should be focusable.
+  PASS circle[tabindex] should be focusable.
+  PASS ellipse[tabindex] should be focusable.
+  PASS foreignObject[tabindex] should be focusable.
+  PASS g[tabindex] should be focusable.
+  PASS image[tabindex] should be focusable.
+  PASS line[tabindex] should be focusable.
   FAIL mesh[tabindex] should be focusable.
-  FAIL path[tabindex] should be focusable.
-  FAIL polygon[tabindex] should be focusable.
-  FAIL rect[tabindex] should be focusable.
-  FAIL svg[tabindex] should be focusable.
-  FAIL switch[tabindex] should be focusable.
-  FAIL text[tabindex] should be focusable.
-  FAIL textPath[tabindex] should be focusable.
-  FAIL tspan[tabindex] should be focusable.
+  PASS path[tabindex] should be focusable.
+  PASS polygon[tabindex] should be focusable.
+  PASS rect[tabindex] should be focusable.
+  PASS svg[tabindex] should be focusable.
+  PASS switch[tabindex] should be focusable.
+  PASS text[tabindex] should be focusable.
+  PASS textPath[tabindex] should be focusable.
+  PASS tspan[tabindex] should be focusable.
   FAIL unknown[tabindex] should be focusable.
-  FAIL use[tabindex] should be focusable.
-  FAIL clipPath[tabindex] should not be focusable.
-  FAIL defs[tabindex] should not be focusable.
-  FAIL desc[tabindex] should not be focusable.
-  FAIL linearGradient[tabindex] should not be focusable.
-  FAIL marker[tabindex] should not be focusable.
-  FAIL mask[tabindex] should not be focusable.
-  FAIL metadata[tabindex] should not be focusable.
-  FAIL pattern[tabindex] should not be focusable.
-  FAIL radialGradient[tabindex] should not be focusable.
-  FAIL script[tabindex] should not be focusable.
-  FAIL style[tabindex] should not be focusable.
-  FAIL title[tabindex] should not be focusable.
-  FAIL symbol[tabindex] should not be focusable.
+  PASS use[tabindex] should be focusable.
+  PASS clipPath[tabindex] should not be focusable.
+  PASS defs[tabindex] should not be focusable.
+  PASS desc[tabindex] should not be focusable.
+  PASS linearGradient[tabindex] should not be focusable.
+  PASS marker[tabindex] should not be focusable.
+  PASS mask[tabindex] should not be focusable.
+  PASS metadata[tabindex] should not be focusable.
+  PASS pattern[tabindex] should not be focusable.
+  PASS radialGradient[tabindex] should not be focusable.
+  PASS script[tabindex] should not be focusable.
+  PASS style[tabindex] should not be focusable.
+  PASS title[tabindex] should not be focusable.
+  PASS symbol[tabindex] should not be focusable.
 
 svg/linking/scripted/a-download-click.svg: OK
   FAIL Clicking on an <a> element with a download attribute must not throw an exception
