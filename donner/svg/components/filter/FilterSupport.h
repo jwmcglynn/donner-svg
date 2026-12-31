@@ -44,6 +44,16 @@ std::optional<ResolvedFilterEffect> ResolveFilterEffects(EntityHandle element,
                                                          const std::vector<FilterEffect>& effects);
 
 /**
+ * Whether an element with \p filter is surely drawn into a layer of its own, or hidden. A filter
+ * that names a missing element, or that has too many primitives, leaves the element as if it had
+ * none. False also for a list of several effects with a reference in it, which can be either.
+ *
+ * @param registry Registry with the computed filters.
+ * @param filter Result of \ref ResolveFilterEffects.
+ */
+bool FilterMakesLayer(const Registry& registry, const ResolvedFilterEffect& filter);
+
+/**
  * Compute every \ref xml_filter element of the document.
  *
  * @param registry Registry to operate on.

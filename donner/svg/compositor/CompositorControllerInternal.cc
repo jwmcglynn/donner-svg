@@ -129,14 +129,34 @@ bool HasNonNormalOrUnknownBlendMode(Registry& registry,
 
 namespace {
 
-/// True if a parent group ends the blending of @p entity. A `clip-path` also sets `isolatedLayer`,
-/// but content under it still blends with what is outside.
+/// True if the content of @p instance is drawn into a layer of its own, so that it cannot blend
+/// with what is outside. `isolatedLayer` alone does not say so: a `clip-path`, and a filter that is
+/// not applied, set it too.
+bool IsolatesBlending(Registry& registry, const components::RenderingInstanceComponent& instance) {
+  if (!instance.isolatedLayer) {
+    return false;
+  }
+  if (instance.mask.has_value() ||
+      (instance.resolvedFilter.has_value() &&
+       components::FilterMakesLayer(registry, *instance.resolvedFilter))) {
+    return true;
+  }
+  const auto* style = instance.styleHandle(registry).try_get<components::ComputedStyleComponent>();
+  if (style == nullptr || !style->properties()) {
+    return false;
+  }
+  return style->properties()->opacity.get().value() < 1.0 ||
+         style->properties()->isolation.get().value() == Isolation::Isolate ||
+         HasNonNormalOrUnknownBlendMode(registry, instance);
+}
+
+/// True if a parent group ends the blending of @p entity.
 bool HasBlendIsolatingAncestor(Registry& registry, Entity entity) {
   using TreeComponent = donner::components::TreeComponent;
   const auto* tree = registry.try_get<TreeComponent>(entity);
   while (tree != nullptr && registry.valid(tree->parent())) {
     const auto* instance = registry.try_get<components::RenderingInstanceComponent>(tree->parent());
-    if (instance != nullptr && instance->isolatedLayer && !instance->hasClipPath()) {
+    if (instance != nullptr && IsolatesBlending(registry, *instance)) {
       return true;
     }
     tree = registry.try_get<TreeComponent>(tree->parent());
