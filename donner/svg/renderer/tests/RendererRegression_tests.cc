@@ -20294,10 +20294,9 @@ TEST_F(RendererRegressionTests, CopyOfAVerticalTextThatAShadowMovesIntoViewIsDra
   ExpectImageOf(ImageOf(copy), "", "vertical_text_outside_the_picture");
   const RendererBitmap expected = ImageOf("<g transform=\"translate(40)\">" + copy + "</g>");
   AssertVisibleFixture(expected, "vertical_text_moved_into_view");
-  editor::tests::CompareBitmapToBitmap(
-      ImageOf(GroupWithAShadow(copy)), expected, "shadow_of_a_vertical_text",
-      editor::tests::ApprovedPixelToleranceParams(/*threshold=*/0.1f, /*maxMismatchedPixels=*/20,
-                                                  /*includeAntiAliasing=*/true));
+  editor::tests::CompareBitmapToBitmap(ImageOf(GroupWithAShadow(copy)), expected,
+                                       "shadow_of_a_vertical_text",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 /// A text element in the middle of a \ref DocumentWithMask.
