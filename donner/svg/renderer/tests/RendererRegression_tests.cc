@@ -23872,6 +23872,37 @@ TEST_F(RendererRegressionTests, MaskWithAClipAroundAFileWithoutItsPathDoesNotSho
   }
 }
 
+/// The shape of each file is there, also if a document uses as many files as it can load. What a
+/// renderer keeps for later frames must not take the bytes that the files need.
+TEST_F(RendererRegressionTests, DocumentWithTheMostFilesShowsTheShapeOfEachFile) {
+  const std::size_t limit = components::SubDocumentCache::Limits().maximumDocuments;
+  ASSERT_THAT(limit, testing::Eq(64u)) << "The files must fill the image, with 8 in each row.";
+  for (const std::string_view element : {"use", "image"}) {
+    SCOPED_TRACE(element);
+    SvgFiles files;
+    std::string content;
+    for (std::size_t i = 0; i < limit; ++i) {
+      const std::string name = "cell-" + std::to_string(i) + ".svg";
+      files.emplace_back(name, R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+                                   <rect id="b" width="8" height="8" fill="#008000"/></svg>)svg");
+      content += "<" + std::string(element) + " href=\"" + name + (element == "use" ? "#b" : "") +
+                 "\" x=\"" + std::to_string(i % 8 * 8) + "\" y=\"" + std::to_string(i / 8 * 8) +
+                 "\" width=\"8\" height=\"8\"/>";
+    }
+    SVGDocument document = ParseSvgWithFiles(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+            "</svg>",
+        files);
+    ExpectImageInEachFrame(document, ImageOfTheLeft(64), "document_with_the_most_files");
+    EXPECT_THAT(document.registry()
+                    .ctx()
+                    .get<components::DocumentResourceFamilyContext>()
+                    .budget->securityStats()
+                    .rejectedReservations,
+                testing::Eq(0u));
+  }
+}
+
 /// A change of the document builds its instances again. The mask must still not show what the path
 /// that is missing in another file would hide, also if the file was used before with other styles.
 TEST_F(RendererRegressionTests, MaskWithAClipAroundAFileWithoutItsPathStaysHiddenAfterAnEdit) {
