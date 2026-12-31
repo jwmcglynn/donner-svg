@@ -174,7 +174,7 @@ bool VisitAuthoredStylesheetDeclarations(
     const std::function<void(std::string_view, std::span<const css::Declaration>)>& visit) {
   return stylesheet.withReadAccess([&](DocumentReadAccess&, EntityHandle handle) {
     const auto* sheet = handle.try_get<StylesheetComponent>();
-    if (!sheet || sheet->isUserAgentStylesheet || !sheet->isCssType()) {
+    if (!sheet || sheet->isUserAgentStylesheet || !sheet->isCssType() || sheet->ownRules()) {
       return false;
     }
     const std::span<const css::SelectorRule> rules = sheet->stylesheet.rulesInAnyMedia();
