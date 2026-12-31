@@ -1,0 +1,51 @@
+load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
+load("//tools/rust_boundary:dependency_audit.bzl", "no_rust_dependency_audit_test")
+
+# Standalone bounded RFC 8259 JSON parser, value model, and serializer.
+# Kept separate from //donner/base:base so Donner Tiny pays zero binary-size cost.
+donner_cc_library(
+    name = "json",
+    srcs = [
+        "JsonParser.cc",
+        "JsonSerializer.cc",
+    ],
+    hdrs = [
+        "JsonParser.h",
+        "JsonSerializer.h",
+        "JsonValue.h",
+    ],
+    implementation_deps = [
+        "//donner/base/parser",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//donner/base",
+    ],
+)
+
+donner_cc_test(
+    name = "json_tests",
+    srcs = ["tests/Json_tests.cc"],
+    deps = [
+        ":json",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "json_structured_fuzzer",
+    srcs = ["tests/Json_structured_fuzzer.cc"],
+    corpus = "tests/json_structured_corpus",
+    deps = [
+        ":json",
+    ],
+)
+
+no_rust_dependency_audit_test(
+    name = "json_no_rust_dependency_audit_test",
+    size = "small",
+    required = [
+        "//donner/base",
+    ],
+    target = ":json",
+)

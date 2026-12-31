@@ -3696,6 +3696,23 @@ bool HasFontMetricMaskLengths(const PropertyRegistry& properties) {
   return false;
 }
 
+bool HasFontMetricTextShadows(const PropertyRegistry& properties) {
+  const auto* shadows = properties.textShadow.getStoredValue();
+  if (!shadows) {
+    return false;
+  }
+  return std::any_of(shadows->begin(), shadows->end(), [](const TextShadow& shadow) {
+    return shadow.offsetX.usesFontMetricUnit() || shadow.offsetY.usesFontMetricUnit() ||
+           shadow.blurRadius.usesFontMetricUnit();
+  });
+}
+
+bool HasFontMetricUnderlineOffset(const PropertyRegistry& properties) {
+  const auto* offset = properties.textUnderlineOffset.getStoredValue();
+  return offset && offset->kind == TextUnderlineOffset::Kind::Length &&
+         offset->value.usesFontMetricUnit();
+}
+
 bool HasFontMetricInheritedLengths(const PropertyRegistry& properties) {
   const auto hasMetric = [](const auto& prop) {
     const Lengthd* stored = prop.getStoredValue();
@@ -3712,7 +3729,8 @@ bool HasFontMetricInheritedLengths(const PropertyRegistry& properties) {
       return true;
     }
   }
-  return HasFontMetricMaskLengths(properties);
+  return HasFontMetricMaskLengths(properties) || HasFontMetricTextShadows(properties) ||
+         HasFontMetricUnderlineOffset(properties);
 }
 
 Lengthd ResolveFontMetricLength(const Lengthd& length, const FontMetrics& metrics) {
@@ -3780,6 +3798,25 @@ void ResolveFontMetricMaskLengths(PropertyRegistry& properties, const FontMetric
   }
 }
 
+void ResolveFontMetricTextShadows(PropertyRegistry& properties, const FontMetrics& metrics) {
+  if (!properties.textShadow.value.has_value()) {
+    return;
+  }
+  for (TextShadow& shadow : *properties.textShadow.value) {
+    shadow.offsetX = ResolveFontMetricLength(shadow.offsetX, metrics);
+    shadow.offsetY = ResolveFontMetricLength(shadow.offsetY, metrics);
+    shadow.blurRadius = ResolveFontMetricLength(shadow.blurRadius, metrics);
+  }
+}
+
+void ResolveFontMetricUnderlineOffset(PropertyRegistry& properties, const FontMetrics& metrics) {
+  if (!HasFontMetricUnderlineOffset(properties)) {
+    return;
+  }
+  properties.textUnderlineOffset.value->value =
+      ResolveFontMetricLength(properties.textUnderlineOffset.value->value, metrics);
+}
+
 void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontMetrics& metrics) {
   const auto resolveProp = [&](auto& prop) {
     if (const Lengthd* stored = prop.getStoredValue(); stored && stored->usesFontMetricUnit()) {
@@ -3797,6 +3834,8 @@ void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontM
     }
   }
   ResolveFontMetricMaskLengths(properties, metrics);
+  ResolveFontMetricTextShadows(properties, metrics);
+  ResolveFontMetricUnderlineOffset(properties, metrics);
 }
 
 bool HasFontRelativeOrMathUnit(const Lengthd& length) {
@@ -4351,6 +4390,9 @@ void StyleSystem::finishComputeProperties(const Registry& registry, PendingStyle
   resolveComputedParentFonts(registry, frame.entity, parent, properties, pass.staging);
   const double rootFontSizePx = ComputedRootFontSize(registry, handle.entity(), properties);
   properties.resolveTextDecorationThickness(rootFontSizePx);
+  properties.resolveTextUnderlineOffset(rootFontSizePx);
+  properties.resolveTextEmphasisStyle();
+  properties.resolveTextShadows(rootFontSizePx);
   properties.resolveInsetClipLengths(rootFontSizePx);
   ResolveAnimatedFontSizeUnits(registry, dataEntity, rootFontSizePx, properties);
   const std::shared_ptr<ComputedStyle> serialRecord = record;
@@ -5885,6 +5927,11 @@ void ResolvePseudoRelativeFontProperties(
                            /*isRootElement=*/false, parentLineHeightPx, rootCtx.rootLineHeightPx,
                            rootCtx.rootVertical, resolvedPtr);
   filtered.resolveTextDecorationThickness(rootCtx.rootFontSizePx);
+  filtered.resolveTextUnderlineOffset(rootCtx.rootFontSizePx);
+  filtered.resolveTextEmphasisStyle(isVertical(filtered.writingMode.state == PropertyState::Set
+                                                   ? filtered.writingMode.get().value()
+                                                   : base.writingMode.get().value()));
+  filtered.resolveTextShadows(rootCtx.rootFontSizePx);
   ResolvePseudoFontMetricLengths(registry, entity, base, rootCtx, resolvedPtr, parentFontSizePx,
                                  parentLineHeightPx, filtered, metricsResolver);
   if (!hadFontSize) {
@@ -5984,6 +6031,12 @@ const std::bitset<PropertyRegistry::numProperties()>& AllowedTextPseudoPropertyM
     mark(proto.textDecorationStyle);
     mark(proto.textDecorationColor);
     mark(proto.textDecorationThickness);
+    mark(proto.textUnderlineOffset);
+    mark(proto.textUnderlinePosition);
+    mark(proto.textShadow);
+    mark(proto.textEmphasisStyle);
+    mark(proto.textEmphasisColor);
+    mark(proto.textEmphasisPosition);
     mark(proto.dominantBaseline);
     mark(proto.letterSpacing);
     mark(proto.wordSpacing);

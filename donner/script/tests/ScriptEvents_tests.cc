@@ -1,6 +1,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <optional>
 #include <string>
 #include <utility>
@@ -487,6 +488,211 @@ TEST_F(ScriptEventsTest, EndlessEventsEndAsAStackOverflow) {
   run("rect.addEventListener('x', () => rect.dispatchEvent(new Event('x')));");
   send("x");
   EXPECT_THAT(errors, testing::Contains(HasSubstr("Maximum call stack size exceeded")));
+}
+
+/// Scripts that take the focus. `rect` and `group` can have it, and `log` gets the events for it.
+class ScriptFocusTest : public ScriptEventsTest {
+protected:
+  void SetUp() override { loadFocusable(TestOptions()); }
+
+  void loadFocusable(ScriptOptions options) {
+    load(std::move(options));
+    ASSERT_THAT(run("for (const e of [rect, group]) e.setAttribute('tabindex', '0');"
+                    "const kTypes = ['blur', 'focusout', 'focus', 'focusin'];"
+                    "const name = e => e ? e.id || e.tagName : 'none';"),
+                Eq(std::nullopt));
+  }
+
+  /// Write the events for the focus to \ref log.
+  void recordFocus() {
+    ASSERT_THAT(run("for (const type of kTypes) document.addEventListener(type,"
+                    "  e => log(type, name(e.target)), true);"),
+                Eq(std::nullopt));
+  }
+
+  std::string activeElement() { return evaluate("name(document.activeElement)"); }
+};
+
+TEST_F(ScriptFocusTest, FocusAndBlurMoveTheActiveElement) {
+  EXPECT_THAT(evaluate("document.activeElement === document.documentElement"), Eq("true"));
+  recordFocus();
+  EXPECT_THAT(evaluate("[rect.focus(), document.activeElement === rect]"), Eq(",true"));
+  EXPECT_THAT(evaluate("[group.focus(), document.activeElement === group]"), Eq(",true"));
+  EXPECT_THAT(log(), Eq("focus rect, focusin rect, blur rect, focusout rect, focus group, "
+                        "focusin group"));
+
+  run("entries.length = 0; group.focus(); rect.blur();");
+  EXPECT_THAT(log(), Eq(""));
+  EXPECT_THAT(evaluate("[group.blur(), name(document.activeElement)]"), Eq(",svg"));
+  EXPECT_THAT(log(), Eq("blur group, focusout group"));
+}
+
+TEST_F(ScriptFocusTest, EventsHaveTheValuesOfTheStandard) {
+  run("for (const type of kTypes) group.addEventListener(type, e => log(e.type, name(e.target),"
+      "  name(e.relatedTarget), e instanceof FocusEvent, e.isTrusted, e.bubbles, e.cancelable));"
+      "document.documentElement.focus(); group.focus(); rect.focus();");
+  EXPECT_THAT(errors, IsEmpty());
+  // The events that do not bubble for the rect do not reach the group.
+  EXPECT_THAT(log(), Eq("focus group svg true true false false, "
+                        "focusin group svg true true true false, "
+                        "blur group rect true true false false, "
+                        "focusout group rect true true true false, "
+                        "focusin rect group true true true false"));
+}
+
+TEST_F(ScriptFocusTest, ElementThatCannotTakeTheFocusLeavesItWhereItIs) {
+  run("group.focus();");
+  recordFocus();
+  for (const char* code :
+       {"rect.removeAttribute('tabindex'); rect.focus()",
+        "rect.setAttribute('tabindex', '0'); rect.setAttribute('display', 'none'); rect.focus()",
+        "rect.removeAttribute('display'); rect.remove(); rect.focus()",
+        "document.createElementNS('http://www.w3.org/2000/svg', 'a').focus()"}) {
+    SCOPED_TRACE(code);
+    EXPECT_THAT(run(code), Eq(std::nullopt));
+    EXPECT_THAT(activeElement(), Eq("group"));
+  }
+  EXPECT_THAT(log(), Eq(""));
+}
+
+TEST_F(ScriptFocusTest, WrongReceivers) {
+  for (const char* code :
+       {"SVGElement.prototype.focus.call({})", "SVGElement.prototype.focus.call(document)",
+        "SVGElement.prototype.blur.call(undefined)",
+        "Object.getOwnPropertyDescriptor(Document.prototype, 'activeElement').get.call(rect)"}) {
+    SCOPED_TRACE(code);
+    EXPECT_THAT(evaluate(code), HasSubstr("TypeError"));
+  }
+}
+
+TEST_F(ScriptFocusTest, ScriptAndControllerShareTheFocus) {
+  svg::DonnerController controller(*document);
+  run("rect.focus();");
+  EXPECT_THAT(controller.focusedElement(), testing::Optional(rect()));
+  controller.blur();
+  EXPECT_THAT(activeElement(), Eq("svg"));
+}
+
+TEST_F(ScriptFocusTest, ListenerOfAPressCanMoveTheFocus) {
+  run("rect.setAttribute('width', 10); rect.setAttribute('height', 10);"
+      "rect.addEventListener('mousedown', e => { e.preventDefault(); group.focus(); });"
+      "rect.addEventListener('click', () => rect.focus());");
+  recordFocus();
+  svg::DonnerController controller(*document);
+  using PointerAction = svg::DonnerController::PointerAction;
+  controller.dispatchPointerEvent(PointerAction::Down, Vector2d(5, 5));
+  EXPECT_THAT(activeElement(), Eq("group"));
+  controller.dispatchPointerEvent(PointerAction::Up, Vector2d(5, 5));
+  EXPECT_THAT(controller.focusedElement(), testing::Optional(rect()));
+  EXPECT_THAT(log(), Eq("focus group, focusin group, blur group, focusout group, focus rect, "
+                        "focusin rect"));
+  EXPECT_THAT(errors, IsEmpty());
+}
+
+TEST_F(ScriptFocusTest, RemovedElementLosesTheFocusWithoutEvents) {
+  run("rect.focus();");
+  recordFocus();
+  run("group.remove();");
+  EXPECT_THAT(activeElement(), Eq("svg"));
+  run("document.documentElement.appendChild(group);");
+  EXPECT_THAT(activeElement(), Eq("svg"));
+  EXPECT_THAT(log(), Eq(""));
+}
+
+TEST_F(ScriptFocusTest, ElementThatHadTheFocusIsFreed) {
+  const std::size_t before = document->elementCount();
+  run("(() => { const e = document.createElementNS('http://www.w3.org/2000/svg', 'g');"
+      "  e.setAttribute('tabindex', '0'); group.appendChild(e); e.focus();"
+      "  log(document.activeElement === e); e.remove(); })();");
+  bindings->collectRemovedElements();
+  EXPECT_THAT(log(), Eq("true"));
+  EXPECT_THAT(document->elementCount(), Eq(before));
+}
+
+/// Each listener runs while the focus moves from the rect to the group.
+TEST_F(ScriptFocusTest, ListenerCanChangeTheElementsOfTheMove) {
+  struct Case {
+    const char* target;    ///< Element that has the listener.
+    const char* type;      ///< Event to listen for.
+    const char* change;    ///< What the listener does.
+    const char* expected;  ///< Events after that.
+    const char* active;    ///< Element that has the focus at the end.
+  };
+  constexpr auto kCases = std::to_array<Case>({
+      {"rect", "blur", "circle.remove()", "blur rect, focusout rect", "svg"},
+      {"rect", "blur", "circle.setAttribute('display', 'none')", "blur rect, focusout rect", "svg"},
+      {"rect", "focusout", "circle.removeAttribute('tabindex')", "blur rect, focusout rect", "svg"},
+      // The focusout event does not reach the document.
+      {"rect", "blur", "rect.remove()", "blur rect, focus circle, focusin circle", "circle"},
+      {"rect", "blur", "circle.remove(); group.appendChild(circle)",
+       "blur rect, focusout rect, focus circle, focusin circle", "circle"},
+      {"rect", "blur", "group.focus()", "blur rect, focus group, focusin group, focusout rect",
+       "group"},
+      {"circle", "focus", "circle.remove()", "blur rect, focusout rect, focus circle", "svg"},
+      {"circle", "focus", "circle.blur()",
+       "blur rect, focusout rect, focus circle, blur circle, focusout circle", "svg"},
+      {"circle", "focusin", "document.documentElement.replaceChild(rect, group)",
+       "blur rect, focusout rect, focus circle, focusin circle", "svg"},
+  });
+  for (const Case& test : kCases) {
+    SCOPED_TRACE(std::string(test.target) + " " + test.type + ": " + test.change);
+    loadFocusable(TestOptions());
+    run("const circle = document.createElementNS(rect.namespaceURI, 'circle');"
+        "circle.id = 'circle'; circle.setAttribute('tabindex', '0'); group.appendChild(circle);"
+        "rect.focus();");
+    recordFocus();
+    run(std::string(test.target) + ".addEventListener('" + test.type + "', () => { " + test.change +
+        "; }, {once: true}); circle.focus();");
+    EXPECT_THAT(errors, IsEmpty());
+    EXPECT_THAT(log(), Eq(test.expected));
+    EXPECT_THAT(activeElement(), Eq(test.active));
+  }
+}
+
+TEST_F(ScriptFocusTest, EndlessFocusEndsAsAStackOverflow) {
+  // Each call computes the styles again, because the listener changes the document.
+  run("let count = 0;"
+      "rect.addEventListener('focus', () => { rect.setAttribute('x', ++count); group.focus(); });"
+      "group.addEventListener('focus', () => { rect.setAttribute('x', ++count); rect.focus(); });");
+  EXPECT_THAT(run("rect.focus();"), Eq(std::nullopt));
+  EXPECT_THAT(errors, testing::Contains(HasSubstr("Maximum call stack size exceeded")));
+  EXPECT_THAT(bindings->engine().stopped(), Eq(false));
+  EXPECT_THAT(evaluate("count > 1"), Eq("true"));
+}
+
+/// Each event sends more events, so the stack alone does not bound their number.
+TEST_F(ScriptFocusTest, FocusInEveryListenerEndsAtTheTimeLimit) {
+  run("for (const type of kTypes) for (const [target, other] of [[rect, group], [group, rect]])"
+      "  target.addEventListener(type, e => {"
+      "    if (e.target === target) { other.focus(); target.focus(); } });");
+  EXPECT_THAT(run("rect.focus();"), IsError(ScriptErrorType::TimeLimit));
+  EXPECT_THAT(bindings->engine().stopped(), Eq(true));
+
+  // The document stays usable.
+  bindings.reset();
+  document->svgElement().focus();
+  EXPECT_THAT(document->activeElement(), Eq(document->svgElement()));
+}
+
+TEST_F(ScriptFocusTest, EventsOfOneCallShareTheLimits) {
+  ScriptOptions options = TestOptions();
+  options.limits.timeChecks = 2000;
+  loadFocusable(std::move(options));
+  // Each listener uses about 600 checks.
+  run("const work = () => { for (let j = 0; j < 300; ++j) rect.id; };"
+      "rect.addEventListener('blur', work); group.addEventListener('focus', work);");
+  for (int i = 0; i < 3; ++i) {
+    rect().focus();
+    document->querySelector("#group")->focus();
+  }
+  EXPECT_THAT(errors, IsEmpty());
+
+  run("rect.addEventListener('focusout', work); document.addEventListener('focusin', work);");
+  EXPECT_THAT(errors, IsEmpty());
+  rect().focus();
+  document->querySelector("#group")->focus();
+  EXPECT_THAT(errors, testing::SizeIs(1));
+  EXPECT_THAT(run("1"), IsError(ScriptErrorType::Stopped));
 }
 
 TEST_F(ScriptEventsTest, DocumentCanBeDeletedFirst) {

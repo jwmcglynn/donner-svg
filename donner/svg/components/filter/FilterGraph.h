@@ -548,6 +548,10 @@ struct Image {
   /// device. Its texels are premultiplied and \ref imageWidth by \ref imageHeight in size.
   std::shared_ptr<const RendererTextureSnapshot> imageTexture;
 
+  /// Whether a limit refused the file of \ref href, so that there is no image. A missing or broken
+  /// file is not refused.
+  bool refusedByLimit = false;
+
   /// Whether a nonempty decoded raster payload is available.
   [[nodiscard]] bool hasImageData() const { return imageData && !imageData->empty(); }
   /// Size of the decoded raster payload, or zero when no payload is loaded.

@@ -117,12 +117,29 @@ void SetIsolatedReplayClipboard(ImGuiContext*, const char* text) {
   gIsolatedReplayClipboard = text != nullptr ? text : "";
 }
 
+void ApplyCompositedRenderingModeChange(CompositedRenderingMode mode, bool showSamplePicker,
+                                        bool samplePresentationPending,
+                                        RenderCoordinator& renderCoordinator,
+                                        GlTextureCache& textures, bool* requestRenderAtEndOfFrame) {
+  renderCoordinator.renderWorker().setCompositedRenderingMode(mode);
+  // INVARIANT: Reconstruction can reuse a tile id and generation with different pixels. Drop
+  // the previous uploads so the texture cache cannot present the stale tile.
+  textures.resetComposited();
+  // INVARIANT: Do not render the hidden welcome placeholder while the sample picker is active,
+  // or the next opened sample starts with a higher tile generation.
+  if (!showSamplePicker || samplePresentationPending) {
+    renderCoordinator.requestPresentationRefresh();
+    *requestRenderAtEndOfFrame = true;
+  }
+}
+
 }  // namespace
 
 #ifdef __EMSCRIPTEN__
 namespace {
 
 std::atomic<int> gBrowserOverlayStateRequest{0};
+std::atomic<int> gBrowserCompositedRenderingModeRequest{0};
 std::atomic<bool> gBrowserOverlayControlEnabled{false};
 constexpr std::size_t kEyedropperTestFieldMaxBytes = 512u;
 
@@ -136,6 +153,14 @@ extern "C" EMSCRIPTEN_KEEPALIVE int donner_set_overlay_state(int key, int enable
 
   const int request = 1 + key * 2 + enabled;
   gBrowserOverlayStateRequest.store(request, std::memory_order_release);
+  return 1;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int donner_set_composited_rendering_mode(int mode) {
+  if (!gBrowserOverlayControlEnabled.load(std::memory_order_acquire) || mode < 0 || mode > 3) {
+    return 0;
+  }
+  gBrowserCompositedRenderingModeRequest.store(mode + 1, std::memory_order_release);
   return 1;
 }
 
@@ -465,6 +490,30 @@ void PublishInteractionStats(int selectedCount, int pendingClick, int workerBusy
       eyedropperArmed, eyedropperReady, eyedropperUnavailable, renderRequestPending, viewportSettlePending,
       popupOpen);
   // clang-format on
+}
+
+void PublishCompositedRenderingMode(int mode) {
+  // clang-format off
+  MAIN_THREAD_ASYNC_EM_ASM({ window['__donnerCompositedRenderingMode'] = $0; }, mode);
+  // clang-format on
+}
+
+void ApplyBrowserCompositedRenderingModeRequest(
+    int modeRequest, CompositedRenderingMode* compositedRenderingMode, bool showSamplePicker,
+    bool samplePresentationPending, RenderCoordinator& renderCoordinator, GlTextureCache& textures,
+    bool* requestRenderAtEndOfFrame, gui::EditorWindow& window) {
+  if (modeRequest < 1 || modeRequest > 4) {
+    return;
+  }
+  const CompositedRenderingMode requestedMode =
+      static_cast<CompositedRenderingMode>(modeRequest - 1);
+  if (requestedMode != *compositedRenderingMode) {
+    *compositedRenderingMode = requestedMode;
+    ApplyCompositedRenderingModeChange(requestedMode, showSamplePicker, samplePresentationPending,
+                                       renderCoordinator, textures, requestRenderAtEndOfFrame);
+    window.wakeEventLoop();
+  }
+  PublishCompositedRenderingMode(static_cast<int>(*compositedRenderingMode));
 }
 
 /// Publish bounded provenance for the immutable frame selected by the UI.
@@ -1799,8 +1848,14 @@ void EditorShell::maybeLogFrameMissTelemetry(const FrameCostBreakdown& frameCost
 void EditorShell::applyBrowserOverlayStateRequest() {
   if (!gBrowserOverlayControlEnabled.load(std::memory_order_acquire)) {
     gBrowserOverlayStateRequest.store(0, std::memory_order_release);
+    gBrowserCompositedRenderingModeRequest.store(0, std::memory_order_release);
     return;
   }
+  const int modeRequest =
+      gBrowserCompositedRenderingModeRequest.exchange(0, std::memory_order_acq_rel);
+  ApplyBrowserCompositedRenderingModeRequest(
+      modeRequest, &compositedRenderingMode_, showSamplePicker_, samplePresentationPending_,
+      renderCoordinator_, textures_, &requestRenderAtEndOfFrame_, window_);
   const int request = gBrowserOverlayStateRequest.exchange(0, std::memory_order_acq_rel);
   if (request == 0) {
     return;
@@ -2750,12 +2805,9 @@ void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
                              &geometryDebugOverlay_, &compositorTileOverlay_,
                              &compositedRenderingMode_);
   if (compositedRenderingMode_ != compositedRenderingModeBeforeMenu) {
-    renderCoordinator_.renderWorker().setCompositedRenderingMode(compositedRenderingMode_);
-    // INVARIANT: Reconstruction can reuse a tile id and generation with different pixels. Drop
-    // the previous uploads so the texture cache cannot present the stale tile.
-    textures_.resetComposited();
-    renderCoordinator_.requestPresentationRefresh();
-    requestRenderAtEndOfFrame_ = true;
+    ApplyCompositedRenderingModeChange(compositedRenderingMode_, showSamplePicker_,
+                                       samplePresentationPending_, renderCoordinator_, textures_,
+                                       &requestRenderAtEndOfFrame_);
   }
   applyOverlayStateChanges(compositorTileOverlayBeforeMenu, geometryDebugOverlayBeforeMenu);
   if (menuActions.toggleLayoutLock) {

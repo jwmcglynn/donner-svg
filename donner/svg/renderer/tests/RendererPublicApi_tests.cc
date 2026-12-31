@@ -7419,6 +7419,21 @@ TEST(RendererPublicApiTest, GlyphCapIsConfigurableAndSharedWithOffscreenInstance
   EXPECT_THAT(CoveredPixels(renderer.takeSnapshot(), 60, 0, 90, 30), Gt(0u));
 }
 
+TEST(RendererPublicApiTest, TextShadowMaskCountsOnlyDrawnGlyphsAgainstBudget) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  SVGDocument document = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="90" height="40">
+              <text x="10" y="30" font-size="24" fill="black"><tspan style="text-shadow:20px 0 blue">X</tspan><tspan>Y</tspan></text>
+            </svg>)svg");
+  Renderer renderer;
+  renderer.setMaximumGlyphs(3);
+  renderer.draw(document);
+  const RendererResourceStats stats = renderer.resourceStats();
+  EXPECT_EQ(stats.textGlyphOccurrences, 3u);
+  EXPECT_FALSE(stats.textMaterializationBudgetRejected);
+}
+
 /// A stroked "O" at font size 80, under \p transform, as many times as \p count.
 std::string StrokedGlyphs(std::string_view transform, int count = 1) {
   return R"svg(<text )svg" + std::string(transform) +
@@ -13927,6 +13942,244 @@ TEST(RendererSurfaceBudgetTest, EstimateInAFrameWithMarginsHasRoomForThem) {
   EXPECT_TRUE(larger.canReserveBytes(112 * kMebibyte, kSurfaces));
   EXPECT_FALSE(larger.canReserveBytes(200 * kMebibyte, kSurfaces))
       << "250 MiB with a quarter more, and about 219 MiB are left";
+}
+
+TEST(RendererPublicApiTest, RenderElementBoundsIncludeTextShadow) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+
+  static constexpr std::string_view kShadowSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="160" height="80">
+      <text id="target" x="20" y="50" font-family="sans-serif" font-size="24" fill="red"
+            stroke="none" stroke-width="0" style="text-shadow: 40px 0 0 blue">X</text>
+    </svg>)svg";
+  const Vector2i kMaxSize(160, 80);
+  SVGDocument document = ParseDocument(kShadowSvg);
+  const std::optional<SVGElement> target = document.querySelector("#target");
+  ASSERT_THAT(target.has_value(), testing::IsTrue());
+  SVGTextElement typedText = target->cast<SVGTextElement>();
+  ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(1));
+  const Box2d charExtent = ValueOrTestFailure(typedText.getExtentOfChar(0));
+  const Box2d expectedCrop(
+      Vector2d(std::max(0.0, charExtent.topLeft.x), std::max(0.0, charExtent.topLeft.y)),
+      Vector2d(std::min(160.0, charExtent.bottomRight.x + 40.0),
+               std::min(80.0, charExtent.bottomRight.y)));
+  const Vector2i expectedSize = ComputeExpectedElementImageSize(expectedCrop, kMaxSize);
+
+  Renderer renderer;
+  const RendererBitmap crop = NormalizeSnapshot(renderer.renderElement(*target, kMaxSize).bitmap());
+  ASSERT_THAT(crop.empty(), testing::IsFalse());
+  EXPECT_THAT(crop.dimensions, testing::Eq(expectedSize));
+  ExpectNoFullDocumentInkOutsideCrop(kShadowSvg, expectedCrop, "render_element_text_shadow");
+  editor::tests::CompareBitmapToBitmap(
+      crop, RenderFullDocumentRegion(kShadowSvg, expectedCrop, expectedSize),
+      "render_element_text_shadow", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, RenderElementBoundsIncludeTextEmphasis) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  static constexpr std::string_view kEmphasisSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
+      <text id="target" x="20" y="50" font-family="sans-serif" font-size="24" fill="red"
+            style="text-emphasis: filled dot blue">X</text>
+    </svg>)svg";
+  const Vector2i kMaxSize(120, 80);
+  SVGDocument document = ParseDocument(kEmphasisSvg);
+  const std::optional<SVGElement> target = document.querySelector("#target");
+  ASSERT_THAT(target.has_value(), testing::IsTrue());
+  SVGTextElement typedText = target->cast<SVGTextElement>();
+  ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(1));
+  const Box2d charExtent = ValueOrTestFailure(typedText.getExtentOfChar(0));
+  const Box2d padded = charExtent.inflatedBy(24.0 * 1.4);
+  const Box2d expectedCrop(
+      Vector2d(std::max(0.0, padded.topLeft.x), std::max(0.0, padded.topLeft.y)),
+      Vector2d(std::min(120.0, padded.bottomRight.x), std::min(80.0, padded.bottomRight.y)));
+  const Vector2i expectedSize = ComputeExpectedElementImageSize(expectedCrop, kMaxSize);
+
+  Renderer renderer;
+  const RendererBitmap crop = NormalizeSnapshot(renderer.renderElement(*target, kMaxSize).bitmap());
+  ASSERT_THAT(crop.empty(), testing::IsFalse());
+  EXPECT_THAT(crop.dimensions, testing::Eq(expectedSize));
+  ExpectNoFullDocumentInkOutsideCrop(kEmphasisSvg, expectedCrop, "render_element_text_emphasis");
+  editor::tests::CompareBitmapToBitmap(
+      crop, RenderFullDocumentRegion(kEmphasisSvg, expectedCrop, expectedSize),
+      "render_element_text_emphasis", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, RenderElementBoundsIncludePropagatedDecorationShadow) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+
+  static constexpr std::string_view kPropagatedSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+      <defs><clipPath id="full"><rect width="200" height="200"/></clipPath></defs>
+      <text id="parentText" x="90" y="90" font-family="sans-serif" font-size="24" fill="red"
+            stroke="none" stroke-width="0"
+            style="text-decoration:underline;text-underline-offset:40px"><tspan
+            id="target" clip-path="url(#full)" style="text-shadow:4px 0 0 blue">X</tspan></text>
+    </svg>)svg";
+  const Vector2i kMaxSize(200, 200);
+  SVGDocument document = ParseDocument(kPropagatedSvg);
+  const std::optional<SVGElement> parentText = document.querySelector("#parentText");
+  const std::optional<SVGElement> target = document.querySelector("#target");
+  ASSERT_THAT(parentText.has_value(), testing::IsTrue());
+  ASSERT_THAT(target.has_value(), testing::IsTrue());
+  SVGTextElement typedText = parentText->cast<SVGTextElement>();
+  ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(1));
+  const Box2d charExtent = ValueOrTestFailure(typedText.getExtentOfChar(0));
+  const double expectedReach = 24.0 + 40.0 + (24.0 * 0.2 * 1.5);
+  const Box2d expectedCrop(Vector2d(std::max(0.0, charExtent.topLeft.x - expectedReach),
+                                    std::max(0.0, charExtent.topLeft.y - expectedReach)),
+                           Vector2d(std::min(200.0, charExtent.bottomRight.x + 4.0 + expectedReach),
+                                    std::min(200.0, charExtent.bottomRight.y + expectedReach)));
+  const Vector2i expectedSize = ComputeExpectedElementImageSize(expectedCrop, kMaxSize);
+
+  Renderer renderer;
+  const RendererBitmap crop = NormalizeSnapshot(renderer.renderElement(*target, kMaxSize).bitmap());
+  ASSERT_THAT(crop.empty(), testing::IsFalse());
+  EXPECT_THAT(crop.dimensions, testing::Eq(expectedSize));
+  ExpectNoFullDocumentInkOutsideCrop(kPropagatedSvg, expectedCrop,
+                                     "render_element_propagated_deco_shadow");
+  editor::tests::CompareBitmapToBitmap(
+      crop, RenderFullDocumentRegion(kPropagatedSvg, expectedCrop, expectedSize),
+      "render_element_propagated_deco_shadow", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, RenderElementBoundsIncludeOffsetUnderlineWithoutShadow) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  static constexpr std::string_view kOffsetUnderlineSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="220" viewBox="0 0 200 220">
+      <text id="target" x="90" y="60" font-family="sans-serif" font-size="24" fill="red"
+            stroke="none" stroke-width="0"
+            style="text-decoration:underline;text-underline-offset:100px">X</text>
+    </svg>)svg";
+  const Vector2i kMaxSize(200, 220);
+  SVGDocument document = ParseDocument(kOffsetUnderlineSvg);
+  const std::optional<SVGElement> target = document.querySelector("#target");
+  ASSERT_THAT(target.has_value(), testing::IsTrue());
+  SVGTextElement typedText = target->cast<SVGTextElement>();
+  ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(1));
+  const Box2d charExtent = ValueOrTestFailure(typedText.getExtentOfChar(0));
+  const double expectedReach = 24.0 + 100.0 + (24.0 * 0.2 * 1.5);
+  const Box2d expectedCrop(Vector2d(std::max(0.0, charExtent.topLeft.x - expectedReach),
+                                    std::max(0.0, charExtent.topLeft.y - expectedReach)),
+                           Vector2d(std::min(200.0, charExtent.bottomRight.x + expectedReach),
+                                    std::min(220.0, charExtent.bottomRight.y + expectedReach)));
+  const Vector2i expectedSize = ComputeExpectedElementImageSize(expectedCrop, kMaxSize);
+
+  Renderer renderer;
+  const RendererBitmap crop = NormalizeSnapshot(renderer.renderElement(*target, kMaxSize).bitmap());
+  ASSERT_THAT(crop.empty(), testing::IsFalse());
+  EXPECT_THAT(crop.dimensions, testing::Eq(expectedSize));
+  ExpectNoFullDocumentInkOutsideCrop(kOffsetUnderlineSvg, expectedCrop,
+                                     "render_element_offset_underline_no_shadow");
+  editor::tests::CompareBitmapToBitmap(
+      crop, RenderFullDocumentRegion(kOffsetUnderlineSvg, expectedCrop, expectedSize),
+      "render_element_offset_underline_no_shadow", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, RenderElementBoundsIncludePercentUnderlineOffset) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  for (const std::string_view offsetValue :
+       {std::string_view("1000%"), std::string_view("calc(500% + 500%)")}) {
+    SCOPED_TRACE(offsetValue);
+    std::string svg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <g id="target" transform="scale(0.04)">
+          <text x="600" y="200" font-family="sans-serif" font-size="200" fill="red"
+                stroke="none" stroke-width="0"
+                style="text-decoration:underline;text-underline-offset:)svg";
+    svg.append(offsetValue);
+    svg.append(R"svg(">X</text>
+        </g>
+      </svg>)svg");
+
+    const Vector2i kMaxSize(100, 100);
+    SVGDocument document = ParseDocument(svg);
+    const std::optional<SVGElement> target = document.querySelector("#target");
+    ASSERT_THAT(target.has_value(), testing::IsTrue());
+    const std::optional<SVGElement> textEl = document.querySelector("text");
+    ASSERT_THAT(textEl.has_value(), testing::IsTrue());
+    SVGTextElement typedText = textEl->cast<SVGTextElement>();
+    ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(1));
+    const Box2d localExtent = ValueOrTestFailure(typedText.getExtentOfChar(0));
+    const double expectedLocalReach = 200.0 + 2000.0 + (200.0 * 0.2 * 1.5);
+    const Box2d expectedCrop(
+        Vector2d(std::max(0.0, (localExtent.topLeft.x - expectedLocalReach) * 0.04),
+                 std::max(0.0, (localExtent.topLeft.y - expectedLocalReach) * 0.04)),
+        Vector2d(std::min(100.0, (localExtent.bottomRight.x + expectedLocalReach) * 0.04),
+                 std::min(100.0, (localExtent.bottomRight.y + expectedLocalReach) * 0.04)));
+    const Vector2i expectedSize = ComputeExpectedElementImageSize(expectedCrop, kMaxSize);
+
+    Renderer renderer;
+    const RendererBitmap crop =
+        NormalizeSnapshot(renderer.renderElement(*target, kMaxSize).bitmap());
+    ASSERT_THAT(crop.empty(), testing::IsFalse());
+    EXPECT_THAT(crop.dimensions, testing::Eq(expectedSize));
+    ExpectNoFullDocumentInkOutsideCrop(svg, expectedCrop,
+                                       "render_element_percent_underline_offset");
+    editor::tests::CompareBitmapToBitmap(
+        crop, RenderFullDocumentRegion(svg, expectedCrop, expectedSize),
+        "render_element_percent_underline_offset", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(RendererPublicApiTest, RenderElementBoundsIncludeFirstLetterUnderlineOffset) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  static constexpr std::string_view svg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+      <style>
+        text::first-letter { text-decoration: underline; text-underline-offset: 100px; }
+      </style>
+      <text id="target" x="20" y="30" font-family="sans-serif" font-size="20" fill="red"
+            stroke="none" stroke-width="0">X</text>
+    </svg>)svg";
+  const Vector2i kMaxSize(200, 200);
+  SVGDocument document = ParseDocument(svg);
+  const std::optional<SVGElement> target = document.querySelector("#target");
+  ASSERT_THAT(target.has_value(), testing::IsTrue());
+  SVGTextElement typedText = target->cast<SVGTextElement>();
+  ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(1));
+  const Box2d charExtent = ValueOrTestFailure(typedText.getExtentOfChar(0));
+  const double expectedReach = 20.0 + 100.0 + (20.0 * 0.2 * 1.5);
+  const Box2d expectedCrop(Vector2d(std::max(0.0, charExtent.topLeft.x - expectedReach),
+                                    std::max(0.0, charExtent.topLeft.y - expectedReach)),
+                           Vector2d(std::min(200.0, charExtent.bottomRight.x + expectedReach),
+                                    std::min(200.0, charExtent.bottomRight.y + expectedReach)));
+  const Vector2i expectedSize = ComputeExpectedElementImageSize(expectedCrop, kMaxSize);
+
+  Renderer renderer;
+  const RendererBitmap crop = NormalizeSnapshot(renderer.renderElement(*target, kMaxSize).bitmap());
+  ASSERT_THAT(crop.empty(), testing::IsFalse());
+  EXPECT_THAT(crop.dimensions, testing::Eq(expectedSize));
+  ExpectNoFullDocumentInkOutsideCrop(svg, expectedCrop,
+                                     "render_element_first_letter_underline_offset");
+  editor::tests::CompareBitmapToBitmap(
+      crop, RenderFullDocumentRegion(svg, expectedCrop, expectedSize),
+      "render_element_first_letter_underline_offset", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, SupportsFilterLayersMatchesBackendFilterExecution) {
+  Renderer renderer;
+  const bool expected = renderer.supportsFilterLayers();
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+      <defs><filter id="f"><feFlood flood-color="red"/></filter></defs>
+      <rect width="4" height="4" fill="transparent" filter="url(#f)"/>
+    </svg>)svg");
+  renderer.draw(document);
+  const std::string_view expectedSvg =
+      expected ? R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">)svg"
+                 R"svg(<rect width="4" height="4" fill="red"/></svg>)svg"
+               : R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"></svg>)svg";
+  SVGDocument expectedDocument = ParseDocument(expectedSvg);
+  editor::tests::CompareBitmapToBitmap(
+      NormalizeSnapshot(renderer.takeSnapshot()), RenderPublicDocument(expectedDocument),
+      "supports_filter_layers_capability", editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

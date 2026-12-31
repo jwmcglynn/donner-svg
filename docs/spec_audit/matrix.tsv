@@ -1997,9 +1997,9 @@ text_font_properties	prop:font-variant-position	missing	low	S	no
 text_font_properties	val:font-variant-position/normal	missing	low	S	no
 text_font_properties	val:font-variant-position/sub	missing	low	S	no
 text_font_properties	val:font-variant-position/super	missing	low	S	no
-text_font_properties	prop:font-variant-caps	missing	low	S	no
-text_font_properties	val:font-variant-caps/normal	missing	low	S	no
-text_font_properties	val:font-variant-caps/small-caps	missing	low	S	no
+text_font_properties	prop:font-variant-caps	partial	low	S	yes
+text_font_properties	val:font-variant-caps/normal	conformant	low	-	yes
+text_font_properties	val:font-variant-caps/small-caps	partial	low	S	yes
 text_font_properties	val:font-variant-caps/all-small-caps	missing	low	S	no
 text_font_properties	val:font-variant-caps/petite-caps	missing	low	S	no
 text_font_properties	val:font-variant-caps/all-petite-caps	missing	low	S	no
@@ -2603,7 +2603,7 @@ styling_properties	feat:svg2/styling-required/text-align-last	missing	low	M	no
 styling_properties	feat:svg2/styling-required/vertical-align	conformant	-	-	yes
 styling_properties	feat:svg2/styling-required/font-feature-settings	missing	low	M	no
 styling_properties	feat:svg2/styling-required/font-variant-ligatures	missing	low	M	no
-styling_properties	feat:svg2/styling-required/font-variant-caps	missing	low	M	no
+styling_properties	feat:svg2/styling-required/font-variant-caps	partial	low	M	yes
 styling_properties	feat:svg2/styling-required/font-variant-numeric	missing	low	M	no
 styling_properties	feat:svg2/styling-required/font-variant-east-asian	missing	low	M	no
 styling_properties	feat:svg2/styling-required/font-variant-position	missing	low	M	no

@@ -2244,6 +2244,9 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
                                           Entity hostEntity) {
   for (auto& node : filterGraph.nodes) {
     auto* imageNode = std::get_if<components::filter_primitive::Image>(&node.primitive);
+    if (imageNode && imageNode->refusedByLimit) {
+      cssMaskWorkBudget_->recordRefusal();
+    }
     if (!imageNode || !imageNode->svgSubDocument || imageNode->hasPreparedImage()) {
       continue;
     }
@@ -2268,6 +2271,7 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
       syncFilterPreparationStats();
     }
     if (!imageBytes.has_value()) {
+      cssMaskWorkBudget_->recordRefusal();
       auto& paint = registry.get_or_emplace<components::FontPaintDependenciesComponent>(hostEntity);
       paint.resourceLimit = true;
       imageNode->svgSubDocument.reset();
