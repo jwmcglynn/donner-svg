@@ -747,7 +747,7 @@ bool ProjectIncrementalStyleEdit(components::StylesheetComponent& projected,
                                  const xml::XMLNode& node, std::string_view combined,
                                  std::span<const xml::XMLSourceDelta> deltas,
                                  css::EditedRuleWindow* changed) {
-  if (deltas.size() != 1) {
+  if (deltas.size() != 1 || previous.ownRules()) {
     return false;
   }
   const auto& delta = deltas.front();
@@ -1065,6 +1065,11 @@ std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const x
   if (contents.hasError()) {
     ResetOverLimitStyleComponent(handle, *stylesheet);
     return contents.error();
+  }
+
+  // INVARIANT: Keep rules that were set apart from the text if the text is the same.
+  if (stylesheet->ownRules() && std::string_view(contents.result().text) == stylesheet->text) {
+    return std::nullopt;
   }
 
   const std::size_t sourceBytes = contents.result().sourceBytes;

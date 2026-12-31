@@ -27,7 +27,7 @@ constexpr std::string_view kDocument =
 
 /// Statements for the elements in the list `v`. `$a` and `$b` stand for variables of the script,
 /// `$t` for a text.
-constexpr std::array<std::string_view, 65> kStatements = {
+constexpr std::array<std::string_view, 75> kStatements = {
     "$a.appendChild($b)",
     "$a.insertBefore($b, $a.firstElementChild)",
     "$a.replaceChild($b, $a.lastElementChild)",
@@ -93,6 +93,16 @@ constexpr std::array<std::string_view, 65> kStatements = {
     "$a.blur()",
     "$a = document.activeElement",
     "$a.addEventListener('blur', () => { $b.focus(); $a.remove(); }, {once: true})",
+    "$a = document.querySelector('style')",
+    "$a.data = ($b.sheet ?? document.styleSheets[0]).cssRules[0]",
+    "$a.sheet.insertRule($t + ' { ' + $t + ': ' + $t + ' }', $a.sheet.cssRules.length)",
+    "document.styleSheets[0].insertRule('@import ' + $t, 0)",
+    "document.styleSheets[0].deleteRule(0)",
+    "$a.data.style.setProperty($t, $t); $a.textContent = $a.data.cssText",
+    "$a.data.selectorText = $t",
+    "$a.data = $b.data.parentStyleSheet; $a.data.data = $a",
+    "$a.data = $b.data.styleSheet; $a.setAttribute('href', $a.data.href)",
+    "$a.sheet.disabled = !$a.sheet.disabled; $a.data = $a.sheet.cssRules",
 };
 
 constexpr std::array<std::string_view, 12> kTexts = {

@@ -10,6 +10,7 @@
 #include "donner/script/DomGeometry.h"
 #include "donner/script/DomLengths.h"
 #include "donner/script/DomObjects.h"
+#include "donner/script/DomStyleSheets.h"
 #include "donner/svg/ElementType.h"
 
 namespace donner::script {
@@ -169,6 +170,10 @@ constexpr std::array kPatternMembers = {
     Property<&GetViewBox>("viewBox"),
 };
 
+constexpr std::array kStyleElementMembers = {
+    Property<&GetSheet>("sheet"),
+};
+
 constexpr std::array kViewBoxMembers = {
     Property<&GetViewBox>("viewBox"),
 };
@@ -257,7 +262,7 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGScriptElement", "SVGElement", ElementType::Script, kReferenceMembers},
     {"SVGSetElement", "SVGAnimationElement", ElementType::Set},
     {"SVGStopElement", "SVGElement", ElementType::Stop},
-    {"SVGStyleElement", "SVGElement", ElementType::Style},
+    {"SVGStyleElement", "SVGElement", ElementType::Style, kStyleElementMembers},
     {"SVGSwitchElement", "SVGGraphicsElement", ElementType::Switch},
     {"SVGSymbolElement", "SVGGraphicsElement", ElementType::Symbol, kViewBoxMembers},
     {"SVGTSpanElement", "SVGTextPositioningElement", ElementType::TSpan},

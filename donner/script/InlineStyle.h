@@ -19,9 +19,15 @@ namespace donner::script {
  */
 class InlineStyle {
 public:
-  /// Read the value of a `style` attribute. If a property occurs more than once, the declaration
-  /// that applies stays.
-  explicit InlineStyle(std::string_view attribute);
+  /// Where declarations come from.
+  enum class Origin : std::uint8_t {
+    Attribute,   ///< A `style` attribute, where a length does not need a unit.
+    StyleSheet,  ///< A rule of a style sheet.
+  };
+
+  /// Read a list of declarations. If a property occurs more than once, the declaration that applies
+  /// stays.
+  explicit InlineStyle(std::string_view text, Origin origin = Origin::Attribute);
 
   /// Find the declaration of a property, or null if there is none.
   const css::Declaration* find(std::string_view name) const;

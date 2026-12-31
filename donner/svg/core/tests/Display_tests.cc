@@ -27,6 +27,31 @@ TEST(DisplayTest, OstreamOutput) {
   EXPECT_THAT(Display::TableCell, ToStringIs("table-cell"));
   EXPECT_THAT(Display::TableCaption, ToStringIs("table-caption"));
   EXPECT_THAT(Display::None, ToStringIs("none"));
+  EXPECT_THAT(Display::Contents, ToStringIs("contents"));
+  EXPECT_THAT(Display::FlowRoot, ToStringIs("flow-root"));
+  EXPECT_THAT(Display::Flex, ToStringIs("flex"));
+  EXPECT_THAT(Display::InlineFlex, ToStringIs("inline-flex"));
+  EXPECT_THAT(Display::Grid, ToStringIs("grid"));
+  EXPECT_THAT(Display::InlineGrid, ToStringIs("inline-grid"));
+  EXPECT_THAT(Display::Ruby, ToStringIs("ruby"));
+  EXPECT_THAT(Display::BlockRuby, ToStringIs("block ruby"));
+  EXPECT_THAT(Display::RubyBase, ToStringIs("ruby-base"));
+  EXPECT_THAT(Display::RubyText, ToStringIs("ruby-text"));
+  EXPECT_THAT(Display::RubyBaseContainer, ToStringIs("ruby-base-container"));
+  EXPECT_THAT(Display::RubyTextContainer, ToStringIs("ruby-text-container"));
+  EXPECT_THAT(Display::FlowRootListItem, ToStringIs("flow-root list-item"));
+  EXPECT_THAT(Display::InlineListItem, ToStringIs("inline list-item"));
+  EXPECT_THAT(Display::InlineFlowRootListItem, ToStringIs("inline flow-root list-item"));
+  EXPECT_THAT(Display::RunIn, ToStringIs("run-in"));
+  EXPECT_THAT(Display::RunInFlowRoot, ToStringIs("run-in flow-root"));
+  EXPECT_THAT(Display::RunInTable, ToStringIs("run-in table"));
+  EXPECT_THAT(Display::RunInFlex, ToStringIs("run-in flex"));
+  EXPECT_THAT(Display::RunInGrid, ToStringIs("run-in grid"));
+  EXPECT_THAT(Display::RunInRuby, ToStringIs("run-in ruby"));
+  EXPECT_THAT(Display::RunInListItem, ToStringIs("run-in list-item"));
+  EXPECT_THAT(Display::RunInFlowRootListItem, ToStringIs("run-in flow-root list-item"));
+  EXPECT_THAT(Display::WebkitBox, ToStringIs("-webkit-box"));
+  EXPECT_THAT(Display::WebkitInlineBox, ToStringIs("-webkit-inline-box"));
 }
 
 }  // namespace donner::svg

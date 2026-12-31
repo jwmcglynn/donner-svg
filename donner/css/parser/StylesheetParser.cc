@@ -1730,6 +1730,7 @@ void HandleAtRule(std::string_view source, AtRule& atRule, StylesheetParseState&
   } else {
     if (AtRuleEndsImportSection(atRule.name, atRule.block.has_value())) {
       state.importsAllowed = false;
+      state.namespacesAllowed = false;
     }
     HandleFontFaceRule(atRule, state, context);
   }
