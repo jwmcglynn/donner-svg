@@ -5024,6 +5024,43 @@ TEST_F(CompositorGoldenTest, BlendModeReadsAFilterOrBucketBelowInFilterOnlyScope
   }
 }
 
+// More blending elements than a compositor can have layers, above a filter and a held element: they
+// need no layers, so none of them is over the limit, and the selection is answered.
+TEST_F(CompositorGoldenTest, MoreBlendModesThanLayersAboveAFilterAndAHeldElement) {
+#ifndef DONNER_FILTERS_ENABLED
+  GTEST_SKIP() << "This build has no filters";
+#endif
+  const std::string body =
+      R"svg(<rect x="70" y="30" width="40" height="30" fill="gold" filter="url(#filter)"/>)svg" +
+      ManyMultiplyRects(kMaxCompositorLayers + 8);
+  for (const EditorModeCase& mode : FilterOnlyScopeModes()) {
+    const std::string label = std::string("blend_limit_") + mode.name;
+    SCOPED_TRACE(label);
+    SVGDocument document = parseDocument(BlendDocument(body));
+    SVGElement below = document.querySelector("#below").value();
+    svg::Renderer renderer;
+    CompositorController compositor(document, renderer, mode.config);
+    ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                         label + "_open");
+    ASSERT_THAT(compositor.isDirectModeActive(), testing::IsFalse())
+        << "Premise: the compositor can use layers";
+    int step = 0;
+    for (const InteractionHint hint :
+         {InteractionHint::Selection, InteractionHint::ActiveDrag, InteractionHint::ActiveDrag}) {
+      EXPECT_THAT(compositor.promoteEntity(below.unsafeEntityHandle().entity(), hint),
+                  testing::Eq(CompositorController::PromoteResult::OwningTilesRequired));
+      if (hint == InteractionHint::ActiveDrag) {
+        ASSERT_THAT(
+            below.setAttribute("transform", "translate(" + std::to_string(step * 6) + " 4)"),
+            Succeeds());
+      }
+      ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                           label + "_held_" + std::to_string(++step));
+      EXPECT_THAT(compositor.layerCount(), testing::Eq(0u));
+    }
+  }
+}
+
 // An edit can add a blend mode above the held element, and remove it again.
 TEST_F(CompositorGoldenTest, BlendModeEditAboveAHeldElementInFilterOnlyScope) {
   for (const EditorModeCase& mode : FilterOnlyScopeModes()) {

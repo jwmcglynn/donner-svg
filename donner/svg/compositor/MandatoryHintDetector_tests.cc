@@ -211,7 +211,8 @@ TEST(MandatoryHintDetectorTest, FilterOnlyScopeIgnoresIsolationAndMaskSignals) {
   EXPECT_EQ(detector.stats().candidatesEvaluated, 2u);
   EXPECT_EQ(detector.stats().hintsPublished, 0u)
       << "FilterOnly scope must leave opacity, blend modes and masks to the driver's inline "
-         "isolation path; for a blend mode the compositor keeps layers away from what is below it";
+         "isolation path; a blend mode is no layer signal, but lastBackdropBlendDrawOrder() finds "
+         "it";
   EXPECT_EQ(detector.stats().hintsActive, 0u);
   EXPECT_FALSE(registry.all_of<CompositorHintComponent>(isolated));
   EXPECT_FALSE(registry.all_of<CompositorHintComponent>(masked));
