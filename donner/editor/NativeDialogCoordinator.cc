@@ -13,9 +13,9 @@ bool NativeDialogCoordinator::available() const {
 std::optional<std::string> NativeDialogCoordinator::openFile(
     GLFWwindow* window, const std::optional<std::string>& currentFilePath) {
   NativeOpenDialogRequest request;
-  request.title = "Open SVG";
+  request.title = "Open / Import File";
   request.defaultDirectory = state_.defaultDirectory(currentFilePath);
-  request.filters = SvgFileDialogFilters();
+  request.filters = EditorOpenFileDialogFilters();
 
   std::optional<std::string> chosen = ShowNativeOpenFileDialog(window, request);
   if (chosen.has_value()) {

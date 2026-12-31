@@ -1,6 +1,6 @@
 /// @file
-/// When the filter engine builds its programs, what happens when the runtime refuses them, and an
-/// image whose texture the runtime refuses.
+/// When the filter engine builds its programs, what happens when the runtime refuses them, also
+/// when they combine mask layers, and an image whose texture the runtime refuses.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -16,11 +16,15 @@
 #include <vector>
 
 #include "donner/base/Box.h"
+#include "donner/base/ParseResult.h"
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/Vector2.h"
 #include "donner/css/Color.h"
 #include "donner/gpu/Device.h"
 #include "donner/gpu/DeviceLost.h"
+#include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/filter/FilterGraph.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/RendererInterface.h"
@@ -320,6 +324,42 @@ TEST(GeodeFilterEngineFailure, RefusedImageUploadCountsAsRefusedWork) {
     EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Eq(c.refusals));
     renderer.endFrame();
   }
+}
+
+/// A mask operator that fails without a budget refusal stops the layers above it. They would
+/// otherwise draw onto the mask that the failure cleared, and reveal content the stack hides.
+TEST(GeodeFilterEngineFailure, FailedMaskCompositeStopsTheRemainingLayers) {
+  constexpr std::uint64_t kExcludeLayers = 8;
+  std::string images = "linear-gradient(white, white)";
+  for (std::uint64_t i = 0; i < kExcludeLayers; ++i) {
+    images += ", linear-gradient(white, white)";
+  }
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+      R"svg(<rect width="64" height="64" fill="green" style="mask-composite: exclude; mask-image: )svg" +
+      images + R"svg("/></svg>)svg";
+  ParseWarningSink warnings;
+  ParseResult<svg::SVGDocument> parsed = svg::parser::SVGParser::ParseSVG(source, warnings);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  svg::SVGDocument document = std::move(parsed.result());
+
+  const auto log = std::make_shared<DeviceLog>();
+  const std::shared_ptr<GeodeDevice> device =
+      CreateFakeComputeContext(log, ComputePipelines::Refused);
+  ASSERT_THAT(device, testing::NotNull());
+  svg::RendererGeode renderer(device);
+  renderer.draw(document);
+
+  ASSERT_THAT(log->refusedComputePipelines, testing::Gt(0u))
+      << "Premise: the operator must need a program that the runtime refuses";
+  ASSERT_FALSE(renderer.deviceLost()) << "Premise: the frame must go on after the failure";
+  const svg::RendererResourceStats stats = renderer.resourceStats();
+  ASSERT_FALSE(stats.filterBudgetRejected) << "Premise: no budget may stop the layers";
+  ASSERT_THAT(stats.filterExecutions, testing::Ge(1u));
+
+  ASSERT_THAT(renderer.cssMaskWorkBudget(), testing::NotNull());
+  EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Gt(0u));
+  EXPECT_THAT(stats.filterExecutions, testing::Lt(kExcludeLayers));
 }
 
 }  // namespace

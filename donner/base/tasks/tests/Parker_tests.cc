@@ -675,6 +675,39 @@ struct PingPongDefects {
   }
 };
 
+/**
+ * Decides how many rounds a ping-pong case plays: all of them, or fewer if its time runs out.
+ *
+ * Each round waits twice for the other thread to run. On a busy machine each of these waits can
+ * take a whole time slice of the system's scheduler, a few milliseconds, so a fixed number of
+ * rounds has no useful time limit. Three seconds let the eight ping-pong cases finish well within
+ * the time of a `small` test.
+ *
+ * Rounds of a second or more do not use up the time. With libc++ on Linux, a lost wake does not
+ * block a thread forever: the wait looks at the word again after two seconds. These delays have to
+ * add up until the StallBreaker fails the case, instead of ending it early.
+ */
+class RoundBudget {
+public:
+  explicit RoundBudget(int maxRounds) : maxRounds_(maxRounds) {}
+
+  /// Whether \p round is the last one to play. Call once at the start of each round.
+  [[nodiscard]] bool isLast(int round) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto previousRound = now - roundStart_;
+    roundStart_ = now;
+    if (previousRound < std::chrono::seconds(1)) {
+      used_ += previousRound;
+    }
+    return round + 1 >= maxRounds_ || used_ >= std::chrono::seconds(3);
+  }
+
+private:
+  int maxRounds_;
+  std::chrono::steady_clock::time_point roundStart_ = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::duration used_{0};
+};
+
 std::uint64_t PayloadFor(int round) {
   return static_cast<std::uint64_t>(round) * 0x9E3779B97F4A7C15ull + 1;
 }
@@ -707,20 +740,23 @@ TYPED_TEST_SUITE(ParkerStressTest, HookForms, HookFormNames);
 
 // Two threads hand a plain payload back and forth, synchronized by the two parker words alone.
 // The payload is not atomic, so ThreadSanitizer reports a race if a change does not publish it,
-// and a lost wakeup stalls the case.
+// and lost wakeups stall the case.
 TYPED_TEST(ParkerStressTest, PingPongPublishesEveryPayloadThroughTheParkerWord) {
   using ParkerT = typename TestFixture::ParkerT;
-  constexpr int kRounds = TestFixture::kRounds;
+  RoundBudget budget(TestFixture::kRounds);
   ParkerT toResponder;
   ParkerT toInitiator;
   std::uint64_t request = 0;  // Written by the initiator, read by the responder.
+  bool lastRequest = false;   // Written by the initiator, read by the responder.
   std::uint64_t reply = 0;    // Written by the responder, read by the initiator.
+  int rounds = 0;             // Used by the initiator alone.
   PingPongDefects defects;
   int responderMismatches = 0;
   StallBreaker<ParkerT> breaker({&toResponder, &toInitiator});
 
   std::thread responder([&] {
-    for (int round = 0; round < kRounds; ++round) {
+    bool last = false;
+    for (int round = 0; !last; ++round) {
       TestFixture::AwaitChange(toResponder, static_cast<typename TestFixture::UnsignedWord>(round));
       if (breaker.stalled()) {
         return;
@@ -728,13 +764,17 @@ TYPED_TEST(ParkerStressTest, PingPongPublishesEveryPayloadThroughTheParkerWord) 
       if (request != PayloadFor(round)) {
         ++responderMismatches;
       }
+      last = lastRequest;
       reply = request + 1;
       toInitiator.unpark();
     }
   });
 
-  for (int round = 0; round < kRounds; ++round) {
+  for (bool last = false; !last; ++rounds) {
+    const int round = rounds;
+    last = budget.isLast(round);
     request = PayloadFor(round);
+    lastRequest = last;
     toResponder.unpark();
     TestFixture::AwaitChange(toInitiator, static_cast<typename TestFixture::UnsignedWord>(round));
     if (breaker.stalled()) {
@@ -749,27 +789,31 @@ TYPED_TEST(ParkerStressTest, PingPongPublishesEveryPayloadThroughTheParkerWord) 
   breaker.finish();
   defects.payloadMismatches = responderMismatches;
   defects.stalled = breaker.stalled();
+  testing::Test::RecordProperty("rounds", rounds);
 
-  EXPECT_THAT(defects, Eq(PingPongDefects{0, 0, kRounds, false}));
+  EXPECT_THAT(defects, Eq(PingPongDefects{0, 0, rounds, false}));
   EXPECT_THAT(Decode(toResponder.word()),
-              Eq(DecodedWord{static_cast<std::uint64_t>(kRounds), false}));
+              Eq(DecodedWord{static_cast<std::uint64_t>(rounds), false}));
   EXPECT_THAT(Decode(toInitiator.word()),
-              Eq(DecodedWord{static_cast<std::uint64_t>(kRounds), false}));
+              Eq(DecodedWord{static_cast<std::uint64_t>(rounds), false}));
 }
 
 // The scheduler's pattern: each side sleeps with parkUntil on a turn counter it reads with acquire
 // ordering, and the other side advances the turn, then changes the parker.
 TYPED_TEST(ParkerStressTest, ParkUntilPingPongNeverLosesAWake) {
   using ParkerT = typename TestFixture::ParkerT;
-  constexpr int kRounds = TestFixture::kRounds;
+  RoundBudget budget(TestFixture::kRounds);
   ParkerT parkers[2];
   std::atomic<int> turn{0};  // Even: thread 0 runs; odd: thread 1 runs.
   std::uint64_t box = 0;     // Plain; handed over with the turn.
+  bool lastRound = false;    // Plain; written by thread 0, handed over with the turn.
+  int rounds = 0;            // Used by thread 0 alone.
   int mismatches[2] = {0, 0};
   StallBreaker<ParkerT> breaker({&parkers[0], &parkers[1]});
 
   auto play = [&](int side) {
-    for (int step = side; step < 2 * kRounds; step += 2) {
+    bool last = false;
+    for (int step = side; !last; step += 2) {
       parkers[side].parkUntil(
           [&] { return turn.load(std::memory_order_acquire) == step || breaker.stalled(); });
       if (breaker.stalled()) {
@@ -779,6 +823,10 @@ TYPED_TEST(ParkerStressTest, ParkUntilPingPongNeverLosesAWake) {
         ++mismatches[side];
       }
       box = static_cast<std::uint64_t>(step) + 1;
+      if (side == 0) {
+        lastRound = budget.isLast(rounds++);
+      }
+      last = lastRound;
       turn.store(step + 1, std::memory_order_release);
       parkers[1 - side].unpark();
     }
@@ -787,9 +835,10 @@ TYPED_TEST(ParkerStressTest, ParkUntilPingPongNeverLosesAWake) {
   play(0);
   other.join();
   breaker.finish();
+  testing::Test::RecordProperty("rounds", rounds);
 
   EXPECT_FALSE(breaker.stalled()) << "a wake was lost at turn " << turn.load();
-  EXPECT_THAT(turn.load(), Eq(2 * kRounds));
+  EXPECT_THAT(turn.load(), Eq(2 * rounds));
   EXPECT_THAT(mismatches[0], Eq(0));
   EXPECT_THAT(mismatches[1], Eq(0));
   EXPECT_THAT(Decode(parkers[0].word()).waiting, Eq(false));

@@ -20,6 +20,7 @@
 #include "donner/css/Declaration.h"
 #include "donner/svg/components/filter/FilterEffect.h"
 #include "donner/svg/core/BaselineShift.h"
+#include "donner/svg/core/ClipRect.h"
 #include "donner/svg/core/ClipRule.h"
 #include "donner/svg/core/ColorInterpolation.h"
 #include "donner/svg/core/ColorInterpolationFilters.h"
@@ -166,6 +167,7 @@ public:
  * | `stroke-dasharray` | \ref strokeDasharray | `none` |
  * | `stroke-dashoffset` | \ref strokeDashoffset | `0` |
  * | `path-length` | \ref pathLength | `none` |
+ * | `clip` | \ref clip | `auto` |
  * | `clip-path` | \ref clipPath | `none` |
  * | `clip-rule` | \ref clipRule | `nonzero` |
  * | `mask` | \ref mask | `none` |
@@ -181,7 +183,8 @@ public:
  * | `overflow-wrap` (`word-wrap` alias) | \ref overflowWrap | `normal` |
  * | `font-synthesis-small-caps` | \ref fontSynthesisSmallCaps | `auto` |
  * | `font-synthesis-style` | \ref fontSynthesisStyle | `auto` |
- * | `white-space` | \ref whiteSpace | `normal` |
+ * | `white-space` | \ref whiteSpace (also sets \ref whiteSpaceCollapse) | `normal` |
+ * | `white-space-collapse` | \ref whiteSpaceCollapse | `collapse` |
  * | `direction` | \ref direction | `ltr` |
  * | `unicode-bidi` | \ref unicodeBidi | `normal` |
  * | `text-anchor` | \ref textAnchor | `start` |
@@ -350,6 +353,10 @@ public:
   // Clipping and masking
   //
 
+  /// Deprecated CSS `clip` property (`auto | rect(...)`). Not inherited. Defaults to `auto`.
+  Property<ClipRect, PropertyCascade::None> clip{
+      "clip", []() -> std::optional<ClipRect> { return ClipRect{}; }};
+
   /// `clip-path` property, which determines the shape of the element's clipping region. Defaults to
   /// none.
   Property<ClipPath, PropertyCascade::None> clipPath{
@@ -420,20 +427,6 @@ public:
       }
     }
     return false;
-  }
-
-  /// First URL `<mask>` reference in `mask-image`, or `std::nullopt` when none is specified.
-  [[nodiscard]] std::optional<Reference> firstMaskUrlReference() const {
-    const auto* images = maskImage.getStoredValue();
-    if (!images) {
-      return std::nullopt;
-    }
-    for (const MaskImageSource& src : *images) {
-      if (const auto* ref = std::get_if<Reference>(&src.value)) {
-        return *ref;
-      }
-    }
-    return std::nullopt;
   }
 
   /// `mask-type` property, which selects how rendered `<mask>` content becomes coverage.
@@ -581,6 +574,11 @@ public:
   /// CSS white-space collapsing and wrapping policy, inherited by text descendants.
   Property<WhiteSpace, PropertyCascade::Inherit> whiteSpace{
       "white-space", []() -> std::optional<WhiteSpace> { return WhiteSpace::Normal; }};
+
+  /// CSS Text 4 `white-space-collapse` longhand property. Inherited. Defaults to `collapse`.
+  Property<WhiteSpaceCollapse, PropertyCascade::Inherit> whiteSpaceCollapse{
+      "white-space-collapse",
+      []() -> std::optional<WhiteSpaceCollapse> { return WhiteSpaceCollapse::Collapse; }};
 
   /// `direction` property, the base direction of text paragraphs and the edge `text-anchor`
   /// measures from. Inherited. Defaults to \ref Direction::Ltr.
@@ -786,13 +784,13 @@ public:
         color, floodColor, stopColor, lightingColor, backgroundColor, display, opacity, visibility,
         overflow, transformBox, transformOrigin, fill, fillRule, fillOpacity, stroke, strokeOpacity,
         strokeWidth, strokeLinecap, strokeLinejoin, strokeMiterlimit, strokeDasharray,
-        strokeDashoffset, pathLength, vectorEffect, clipPath, clipRule, maskImage, maskMode,
+        strokeDashoffset, pathLength, vectorEffect, clip, clipPath, clipRule, maskImage, maskMode,
         maskRepeat, maskPosition, maskClip, maskOrigin, maskSize, maskComposite, maskType,
         colorInterpolation, filter, colorInterpolationFilters, pointerEvents, cursor, markerStart,
         markerMid, markerEnd, fontFamily, fontSize, lineHeight, fontWeight, fontStyle, fontStretch,
         fontOpticalSizing, fontVariationSettings, fontVariant, fontSynthesisSmallCaps,
         fontSynthesisStyle, fontKerning, fontSizeAdjust, textTransform, overflowWrap, whiteSpace,
-        direction, unicodeBidi, textAnchor, textDecoration, textDecorationStyle,
+        whiteSpaceCollapse, direction, unicodeBidi, textAnchor, textDecoration, textDecorationStyle,
         textDecorationColor, textDecorationThickness, textUnderlineOffset, textUnderlinePosition,
         textShadow, textEmphasisStyle, textEmphasisColor, textEmphasisPosition, dominantBaseline,
         writingMode, textOrientation, inlineSize, letterSpacing, wordSpacing, baselineShift,

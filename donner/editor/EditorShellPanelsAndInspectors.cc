@@ -385,7 +385,7 @@ void EditorShell::renderLayerPanelContents() {
   // Reading canvasSize() during that rebuild can crash in the registry's sparse set.
   const bool workerBusy = renderCoordinator_.renderWorker().isBusy();
   const Vector2i documentCanvas = (!workerBusy && app_.hasDocument())
-                                      ? app_.document().document().canvasSize()
+                                      ? app_.document().presentedDocument().canvasSize()
                                       : renderCoordinator_.renderWorker().lastDocumentCanvasSize();
   const auto fastPath = renderCoordinator_.renderWorker().compositorFastPathCountersForTesting();
   const auto renderStats = renderCoordinator_.renderWorker().compositorRenderFrameStats();

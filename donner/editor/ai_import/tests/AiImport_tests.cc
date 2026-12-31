@@ -1,0 +1,1111 @@
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+#include <zlib.h>
+
+#include <cmath>
+#include <cstdint>
+#include <span>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "donner/base/xml/XMLParser.h"
+#include "donner/editor/ai_import/AiColor.h"
+#include "donner/editor/ai_import/AiToSvgConverter.h"
+#include "donner/editor/ai_import/PdfDocument.h"
+#include "donner/editor/ai_import/PdfStreamFilters.h"
+
+namespace donner::editor::ai_import {
+namespace {
+
+using ::testing::ElementsAre;
+using ::testing::ElementsAreArray;
+using ::testing::HasSubstr;
+using ::testing::IsEmpty;
+using ::testing::Not;
+
+std::vector<uint8_t> ToBytes(std::string_view s) {
+  return std::vector<uint8_t>(s.begin(), s.end());
+}
+
+std::vector<uint8_t> ZlibCompress(std::span<const uint8_t> input) {
+  uLongf bound = compressBound(static_cast<uLong>(input.size()));
+  std::vector<uint8_t> out(bound);
+  const int rc = compress2(out.data(), &bound, input.data(), static_cast<uLong>(input.size()),
+                           Z_DEFAULT_COMPRESSION);
+  EXPECT_EQ(rc, Z_OK);
+  out.resize(bound);
+  return out;
+}
+
+std::string Ascii85Encode(std::span<const uint8_t> input) {
+  std::string out;
+  std::size_t i = 0u;
+  while (i < input.size()) {
+    const std::size_t chunk = std::min<std::size_t>(4u, input.size() - i);
+    uint32_t word = 0u;
+    for (std::size_t j = 0u; j < 4u; ++j) {
+      word = (word << 8u) | (j < chunk ? input[i + j] : 0u);
+    }
+    if (chunk == 4u && word == 0u) {
+      out.push_back('z');
+    } else {
+      char encoded[5]{};
+      for (int k = 4; k >= 0; --k) {
+        encoded[k] = static_cast<char>('!' + (word % 85u));
+        word /= 85u;
+      }
+      out.append(encoded, chunk + 1u);
+    }
+    i += chunk;
+  }
+  out.append("~>");
+  return out;
+}
+
+std::vector<uint8_t> LzwCompress9Bit(std::span<const uint8_t> input, bool earlyChange) {
+  std::vector<uint8_t> out;
+  uint32_t bitBuf = 0u;
+  int bitCount = 0;
+  auto writeBits = [&](int code, int width) {
+    bitBuf = (bitBuf << static_cast<unsigned>(width)) | static_cast<uint32_t>(code);
+    bitCount += width;
+    while (bitCount >= 8) {
+      bitCount -= 8;
+      out.push_back(static_cast<uint8_t>((bitBuf >> static_cast<unsigned>(bitCount)) & 0xFFu));
+    }
+  };
+  writeBits(256, 9);
+  int nextCode = 258;
+  int width = 9;
+  bool first = true;
+  for (uint8_t b : input) {
+    writeBits(b, width);
+    if (!first) {
+      ++nextCode;
+      const int threshold = (1 << width) - (earlyChange ? 1 : 0);
+      if (nextCode >= threshold && width < 12) {
+        ++width;
+      }
+    }
+    first = false;
+  }
+  writeBits(257, width);
+  if (bitCount > 0) {
+    out.push_back(static_cast<uint8_t>((bitBuf << static_cast<unsigned>(8 - bitCount)) & 0xFFu));
+  }
+  return out;
+}
+
+std::vector<uint8_t> LzwZeroBomb(int steps) {
+  std::vector<uint8_t> out;
+  uint32_t bitBuf = 0u;
+  int bitCount = 0;
+  auto writeBits = [&](int code, int width) {
+    bitBuf = (bitBuf << static_cast<unsigned>(width)) | static_cast<uint32_t>(code);
+    bitCount += width;
+    while (bitCount >= 8) {
+      bitCount -= 8;
+      out.push_back(static_cast<uint8_t>((bitBuf >> static_cast<unsigned>(bitCount)) & 0xFFu));
+    }
+  };
+  writeBits(256, 9);
+  writeBits(0, 9);
+  int nextCode = 258;
+  int width = 9;
+  for (int i = 0; i < steps && nextCode < 4095; ++i) {
+    writeBits(nextCode, width);
+    ++nextCode;
+    if (nextCode >= (1 << width) - 1 && width < 12) {
+      ++width;
+    }
+  }
+  writeBits(257, width);
+  if (bitCount > 0) {
+    out.push_back(static_cast<uint8_t>((bitBuf << static_cast<unsigned>(8 - bitCount)) & 0xFFu));
+  }
+  return out;
+}
+
+std::string BuildClassicPdf(const std::vector<std::string>& objects,
+                            std::string_view extraTrailer = "") {
+  std::string pdf = "%PDF-1.6\n";
+  std::vector<std::size_t> offsets;
+  offsets.push_back(0u);
+  for (std::size_t i = 0u; i < objects.size(); ++i) {
+    offsets.push_back(pdf.size());
+    pdf += std::to_string(i + 1u) + " 0 obj\n" + objects[i] + "\nendobj\n";
+  }
+  const std::size_t xrefOffset = pdf.size();
+  pdf += "xref\n0 " + std::to_string(objects.size() + 1u) + "\n";
+  pdf += "0000000000 65535 f \n";
+  for (std::size_t i = 1u; i < offsets.size(); ++i) {
+    std::ostringstream line;
+    line.width(10);
+    line.fill('0');
+    line << offsets[i] << " 00000 n \n";
+    pdf += line.str();
+  }
+  pdf += "trailer\n<< /Size " + std::to_string(objects.size() + 1u) + " /Root 1 0 R";
+  if (!extraTrailer.empty()) {
+    pdf += " ";
+    pdf += extraTrailer;
+  }
+  pdf += " >>\nstartxref\n" + std::to_string(xrefOffset) + "\n%%EOF\n";
+  return pdf;
+}
+
+std::string MakeStreamObj(std::string_view dictExtra, std::string_view payload) {
+  std::string obj = "<< /Length " + std::to_string(payload.size());
+  if (!dictExtra.empty()) {
+    obj += " ";
+    obj += dictExtra;
+  }
+  obj += " >>\nstream\n";
+  obj.append(payload.data(), payload.size());
+  obj += "\nendstream";
+  return obj;
+}
+
+void AppendBigEndian(std::string* out, std::uint64_t val, std::size_t width) {
+  for (std::size_t i = width; i > 0u; --i) {
+    out->push_back(static_cast<char>((val >> ((i - 1u) * 8u)) & 0xFFu));
+  }
+}
+
+std::string BuildXrefStreamAndObjStmPdf(std::string_view contentStream) {
+  const std::string obj1 = "<< /Type /Catalog /Pages 2 0 R >>";
+  const std::string obj2 = "<< /Type /Pages /Count 1 /Kids [3 0 R] >>";
+  const std::string objStmHeader = "1 0 2 " + std::to_string(obj1.size() + 1u) + "\n";
+  const std::string objStmBody = objStmHeader + obj1 + "\n" + obj2;
+
+  std::string pdf = "%PDF-1.7\n";
+  const std::size_t off3 = pdf.size();
+  pdf +=
+      "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>\nendobj\n";
+  const std::size_t off4 = pdf.size();
+  pdf += "4 0 obj\n" + MakeStreamObj("", contentStream) + "\nendobj\n";
+  const std::size_t off5 = pdf.size();
+  pdf += "5 0 obj\n" +
+         MakeStreamObj("/Type /ObjStm /N 2 /First " + std::to_string(objStmHeader.size()),
+                       objStmBody) +
+         "\nendobj\n";
+
+  const std::size_t off6 = pdf.size();
+  std::string xrefData;
+  AppendBigEndian(&xrefData, 0, 1);
+  AppendBigEndian(&xrefData, 0, 4);
+  AppendBigEndian(&xrefData, 65535, 2);
+  AppendBigEndian(&xrefData, 2, 1);
+  AppendBigEndian(&xrefData, 5, 4);
+  AppendBigEndian(&xrefData, 0, 2);
+  AppendBigEndian(&xrefData, 2, 1);
+  AppendBigEndian(&xrefData, 5, 4);
+  AppendBigEndian(&xrefData, 1, 2);
+  AppendBigEndian(&xrefData, 1, 1);
+  AppendBigEndian(&xrefData, off3, 4);
+  AppendBigEndian(&xrefData, 0, 2);
+  AppendBigEndian(&xrefData, 1, 1);
+  AppendBigEndian(&xrefData, off4, 4);
+  AppendBigEndian(&xrefData, 0, 2);
+  AppendBigEndian(&xrefData, 1, 1);
+  AppendBigEndian(&xrefData, off5, 4);
+  AppendBigEndian(&xrefData, 0, 2);
+  AppendBigEndian(&xrefData, 1, 1);
+  AppendBigEndian(&xrefData, off6, 4);
+  AppendBigEndian(&xrefData, 0, 2);
+
+  pdf += "6 0 obj\n" + MakeStreamObj("/Type /XRef /Size 7 /Root 1 0 R /W [1 4 2]", xrefData) +
+         "\nendobj\nstartxref\n" + std::to_string(off6) + "\n%%EOF\n";
+  return pdf;
+}
+
+std::string BuildHybridXrefPdf(std::string_view contentStream) {
+  // Classic table marks compressed object 2 as free (f, 65535); /XRefStm overrides it with type 2.
+  const std::string obj2 = "<< /Type /Pages /Count 1 /Kids [3 0 R] >>";
+  const std::string objStmHeader = "2 0\n";
+  const std::string objStmBody = objStmHeader + obj2;
+
+  std::string pdf = "%PDF-1.6\n";
+  const std::size_t off1 = pdf.size();
+  pdf += "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+  const std::size_t off3 = pdf.size();
+  pdf +=
+      "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 60] /Contents 4 0 R >>\nendobj\n";
+  const std::size_t off4 = pdf.size();
+  pdf += "4 0 obj\n" + MakeStreamObj("", contentStream) + "\nendobj\n";
+  const std::size_t off5 = pdf.size();
+  pdf += "5 0 obj\n" +
+         MakeStreamObj("/Type /ObjStm /N 1 /First " + std::to_string(objStmHeader.size()),
+                       objStmBody) +
+         "\nendobj\n";
+
+  const std::size_t off6 = pdf.size();
+  std::string xrefData;
+  AppendBigEndian(&xrefData, 2, 1);
+  AppendBigEndian(&xrefData, 5, 4);
+  AppendBigEndian(&xrefData, 0, 2);
+  pdf += "6 0 obj\n" + MakeStreamObj("/Type /XRef /Size 7 /Index [2 1] /W [1 4 2]", xrefData) +
+         "\nendobj\n";
+
+  const std::size_t xrefOffset = pdf.size();
+  auto fmtOff = [](std::size_t off) {
+    std::ostringstream line;
+    line.width(10);
+    line.fill('0');
+    line << off << " 00000 n \n";
+    return line.str();
+  };
+  pdf += "xref\n0 7\n0000000000 65535 f \n";
+  pdf += fmtOff(off1);
+  pdf += "0000000000 65535 f \n";
+  pdf += fmtOff(off3);
+  pdf += fmtOff(off4);
+  pdf += fmtOff(off5);
+  pdf += fmtOff(off6);
+  pdf += "trailer\n<< /Size 7 /Root 1 0 R /XRefStm " + std::to_string(off6) + " >>\nstartxref\n" +
+         std::to_string(xrefOffset) + "\n%%EOF\n";
+  return pdf;
+}
+
+TEST(AiImportTest, RejectsEmptyNonPdfLegacyPsAndEncryptedInputs) {
+  auto emptyRes = ConvertAiToSvg({});
+  ASSERT_FALSE(emptyRes.has_value());
+  EXPECT_EQ(emptyRes.error().code, AiImportErrorCode::EmptyInput);
+
+  const auto psBytes = ToBytes("%!PS-Adobe-3.0\n%%Creator: Adobe Illustrator(R) 8.0\n%PDF-1.4\n");
+  auto psRes = ConvertAiToSvg(psBytes);
+  ASSERT_FALSE(psRes.has_value());
+  EXPECT_EQ(psRes.error().code, AiImportErrorCode::LegacyPostScriptUnsupported);
+  EXPECT_THAT(psRes.error().message, HasSubstr("PDF compatibility"));
+
+  const auto junk = ToBytes("not a pdf or postscript file");
+  auto junkRes = ConvertAiToSvg(junk);
+  ASSERT_FALSE(junkRes.has_value());
+  EXPECT_EQ(junkRes.error().code, AiImportErrorCode::NotPdfCompatible);
+
+  const std::string encPdf = BuildClassicPdf(
+      {
+          "<< /Type /Catalog /Pages 2 0 R >>",
+          "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+          "<< /Filter /Standard /V 2 /R 3 >>",
+      },
+      "/Encrypt 4 0 R");
+  const auto encBytes = ToBytes(encPdf);
+  auto encRes = ConvertAiToSvg(encBytes);
+  ASSERT_FALSE(encRes.has_value());
+  EXPECT_EQ(encRes.error().code, AiImportErrorCode::EncryptedPdfUnsupported);
+}
+
+TEST(AiImportTest, DoesNotEchoUntrustedFilterOrKeywordBytesInErrors) {
+  const std::vector<StreamFilterSpec> badFilter = {StreamFilterSpec{.name = "\x1b[31mSECRET"}};
+  std::size_t budget = 0u;
+  auto filterRes = DecodeStreamFilterChain(ToBytes("x"), badFilter, AiImportLimits{}, &budget);
+  ASSERT_FALSE(filterRes.has_value());
+  EXPECT_EQ(filterRes.error().code, AiImportErrorCode::UnsupportedFilter);
+  EXPECT_THAT(filterRes.error().message, Not(HasSubstr("SECRET")));
+
+  std::size_t pos = 0u;
+  auto kwRes = ParsePdfValueAt(ToBytes("BAD_SECRET_KEYWORD"), &pos, AiImportLimits{});
+  ASSERT_FALSE(kwRes.has_value());
+  EXPECT_THAT(kwRes.error().message, Not(HasSubstr("BAD_SECRET_KEYWORD")));
+}
+
+TEST(AiImportTest, DecodesStreamFiltersChainsAndPredictors) {
+  const auto hex = DecodeAsciiHex(ToBytes("48 65 6c 6c 6f 2>"), 64u);
+  ASSERT_TRUE(hex.has_value()) << hex.error();
+  EXPECT_EQ(std::string(hex->begin(), hex->end()), "Hello ");
+
+  const auto a85 = DecodeAscii85(ToBytes("87cURD]j7BEbo80~>"), 64u);
+  ASSERT_TRUE(a85.has_value()) << a85.error();
+  EXPECT_EQ(std::string(a85->begin(), a85->end()), "Hello world!");
+
+  const auto a85Zero = DecodeAscii85(ToBytes("z~>"), 64u);
+  ASSERT_TRUE(a85Zero.has_value()) << a85Zero.error();
+  EXPECT_THAT(*a85Zero, ElementsAre(0, 0, 0, 0));
+
+  const auto sample = ToBytes("ABCDABCDABCDABCD");
+  const auto lzwEarly = DecodeLzw(LzwCompress9Bit(sample, true), 64u, 1);
+  ASSERT_TRUE(lzwEarly.has_value()) << lzwEarly.error();
+  EXPECT_THAT(*lzwEarly, ElementsAreArray(sample));
+
+  const auto lzwLate = DecodeLzw(LzwCompress9Bit(sample, false), 64u, 0);
+  ASSERT_TRUE(lzwLate.has_value()) << lzwLate.error();
+  EXPECT_THAT(*lzwLate, ElementsAreArray(sample));
+
+  const auto compressed = ZlibCompress(sample);
+  const auto flated = DecodeFlate(compressed, 64u, 100u);
+  ASSERT_TRUE(flated.has_value()) << flated.error();
+  EXPECT_THAT(*flated, ElementsAreArray(sample));
+
+  const std::string chainedStr = Ascii85Encode(compressed);
+  std::size_t budget = 0u;
+  const StreamFilterSpec chain[2] = {
+      StreamFilterSpec{.name = "ASCII85Decode"},
+      StreamFilterSpec{.name = "FlateDecode"},
+  };
+  const auto chained =
+      DecodeStreamFilterChain(ToBytes(chainedStr), chain, AiImportLimits{}, &budget);
+  ASSERT_TRUE(chained.has_value()) << chained.error();
+  EXPECT_THAT(*chained, ElementsAreArray(sample));
+  EXPECT_EQ(budget, compressed.size() + sample.size());
+
+  const std::vector<uint8_t> subRows = {1, 10, 5, 5, 2, 1, 2, 3, 3, 1, 1, 1, 4, 2, 2, 2};
+  PredictorParams pngParams{.predictor = 15, .colors = 1, .bitsPerComponent = 8, .columns = 3};
+  const auto pngOut = ApplyPdfPredictor(subRows, pngParams, 64u);
+  ASSERT_TRUE(pngOut.has_value()) << pngOut.error();
+  EXPECT_THAT(*pngOut, ElementsAre(10, 15, 20, 11, 17, 23, 6, 12, 18, 8, 14, 20));
+
+  PredictorParams tiff16{.predictor = 2, .colors = 1, .bitsPerComponent = 16, .columns = 2};
+  const auto tiff16Out =
+      ApplyPdfPredictor(std::vector<uint8_t>{0x01, 0x00, 0x00, 0x05}, tiff16, 64u);
+  ASSERT_TRUE(tiff16Out.has_value()) << tiff16Out.error();
+  EXPECT_THAT(*tiff16Out, ElementsAre(0x01, 0x00, 0x01, 0x05));
+}
+
+TEST(AiImportTest, EnforcesDecompressionAndExpansionLimits) {
+  std::vector<uint8_t> zeros(256u * 1024u, 0u);
+  const auto compressed = ZlibCompress(zeros);
+  const auto flateBomb = DecodeFlate(compressed, 1024u * 1024u, 10u);
+  ASSERT_FALSE(flateBomb.has_value());
+  EXPECT_EQ(flateBomb.error().code, AiImportErrorCode::LimitExceeded);
+
+  const auto lzwBomb = DecodeLzw(LzwZeroBomb(800), 1024u * 1024u, 1, 10u);
+  ASSERT_FALSE(lzwBomb.has_value());
+  EXPECT_EQ(lzwBomb.error().code, AiImportErrorCode::LimitExceeded);
+
+  AiImportLimits smallChain;
+  smallChain.maxExpansionRatio = 10u;
+  std::size_t budget = 0u;
+  const auto stage1 = ZlibCompress(zeros);
+  const auto stage2 = ZlibCompress(stage1);
+  const StreamFilterSpec twoFlates[2] = {
+      StreamFilterSpec{.name = "FlateDecode"},
+      StreamFilterSpec{.name = "FlateDecode"},
+  };
+  const auto chainBomb = DecodeStreamFilterChain(stage2, twoFlates, smallChain, &budget);
+  ASSERT_FALSE(chainBomb.has_value());
+  EXPECT_EQ(chainBomb.error().code, AiImportErrorCode::LimitExceeded);
+
+  AiImportLimits inputLimit;
+  inputLimit.maxInputBytes = 16u;
+  auto res = ConvertAiToSvg(ToBytes("%PDF-1.6\n12345678901234567890"), inputLimit);
+  ASSERT_FALSE(res.has_value());
+  EXPECT_EQ(res.error().code, AiImportErrorCode::InputTooLarge);
+}
+
+TEST(AiImportTest, ConvertsVectorPathsStylesDistinctColorsAndCropBoxIntersection) {
+  const std::string content =
+      "q\n"
+      "1 0 0 rg 0 0 1 RG 2 w 1 J 2 j 8 M [4 2] 1 d\n"
+      "10 20 50 30 re B*\n"
+      "Q\n"
+      "q\n"
+      "0.2 0.4 0.6 0.1 k\n"
+      "10 10 m 30 10 l 40 20 50 20 v 60 10 70 10 y 70 30 60 40 50 40 c h f\n"
+      "Q\n"
+      "q\n"
+      "0.5 G 3 w\n"
+      "0 0 m 20 0 l S\n"
+      "Q\n";
+  // Intersect MediaBox [0 0 200 150] with CropBox [10 20 110 100] -> 100x80.
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] /CropBox [10 20 110 100] /Contents 4 0 "
+      "R >>",
+      MakeStreamObj("", content),
+  });
+  const auto bytes = ToBytes(pdf);
+  auto res = ConvertAiToSvg(bytes);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_DOUBLE_EQ(res->width, 100.0);
+  EXPECT_DOUBLE_EQ(res->height, 80.0);
+  EXPECT_THAT(res->svg, HasSubstr("viewBox=\"0 0 100 80\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#ff0000\""));
+  // CMYK (0.2, 0.4, 0.6, 0.1) -> RGB (0.72, 0.54, 0.36) -> #b88a5c.
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#b88a5c\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke=\"#0000ff\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill-rule=\"evenodd\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-linecap=\"round\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-linejoin=\"bevel\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-miterlimit=\"8\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-dasharray=\"4 2\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-dashoffset=\"1\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke=\"#808080\""));
+  EXPECT_THAT(res->svg, Not(HasSubstr("transform=\"matrix(")));
+  auto parsed = xml::XMLParser::Parse(res->svg);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+}
+
+TEST(AiImportTest, SupportsXrefStreamsObjectStreamsAndHybridXrefStm) {
+  const std::string content = "0.2 0.4 0.6 rg 10 20 30 40 re f\n";
+  const auto bytes = ToBytes(BuildXrefStreamAndObjStmPdf(content));
+  auto res = ConvertAiToSvg(bytes);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_DOUBLE_EQ(res->width, 200.0);
+  EXPECT_DOUBLE_EQ(res->height, 100.0);
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#336699\""));
+
+  const auto hybridBytes = ToBytes(BuildHybridXrefPdf("0.1 0.8 0.2 rg 0 0 10 10 re f\n"));
+  auto hybridRes = ConvertAiToSvg(hybridBytes);
+  ASSERT_TRUE(hybridRes.has_value()) << hybridRes.error();
+  EXPECT_DOUBLE_EQ(hybridRes->width, 120.0);
+  EXPECT_DOUBLE_EQ(hybridRes->height, 60.0);
+  EXPECT_THAT(hybridRes->svg, HasSubstr("fill=\"#1acc33\""));
+}
+
+TEST(AiImportTest, SupportsAllColorSpacesAndFunctionTypes) {
+  const std::string content =
+      "/SpotA cs 1 scn 0 0 10 10 re f\n"
+      "/SpotB cs 0.5 scn 10 0 10 10 re f\n"
+      "/CG cs 0.25 sc 20 0 10 10 re f\n"
+      "/CR cs 0.5 0.5 0.5 sc 30 0 10 10 re f\n"
+      "/ICC cs 0 0 1 sc 40 0 10 10 re f\n"
+      "/Idx cs 1 sc 50 0 10 10 re f\n"
+      "/DevN cs 0.5 1 scn 60 0 10 10 re f\n"
+      "/SpotC cs 0.25 scn 70 0 10 10 re f\n"
+      "/SpotC cs 0.75 scn 80 0 10 10 re f\n";
+  const auto compressed = ZlibCompress(ToBytes(content));
+  const std::string compressedStr(compressed.begin(), compressed.end());
+
+  const std::string type0Samples("\xff\x00\x00\x80\x80\x00\x00\xff\x00", 9u);
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /ColorSpace << /SpotA 5 0 R /SpotB 6 0 R /CG 8 0 R /CR 9 0 R "
+      "/ICC 10 0 R /Idx 11 0 R /DevN 12 0 R /SpotC 16 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("/Filter /FlateDecode", compressedStr),
+      "[/Separation /BrandRed /DeviceCMYK << /FunctionType 2 /Domain [0 1] "
+      "/C0 [0 0 0 0] /C1 [0 1 1 0] /N 1 >>]",
+      "[/Separation /BrandTint /DeviceCMYK 7 0 R]",
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]", "{ dup 0 exch 0 }"),
+      "[/CalGray << /WhitePoint [1 1 1] /Gamma 2 >>]",
+      "[/CalRGB << /WhitePoint [1 1 1] /Gamma [2 2 2] >>]",
+      "[/ICCBased << /N 3 >>]",
+      "[/Indexed /DeviceRGB 1 <000000ff8800>]",
+      "[/DeviceN [/C1 /C2] /DeviceRGB 15 0 R]",
+      "<< /FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 0 1] "
+      "/Functions [14 0 R << /FunctionType 2 /Domain [0 1] /C0 [0 1 0] /C1 [0 0 1] /N 1 >>] >>",
+      MakeStreamObj("/FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1] /Size [3] "
+                    "/BitsPerSample 8",
+                    type0Samples),
+      MakeStreamObj("/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]", "{ 0 }"),
+      "[/Separation /Ramp /DeviceRGB 13 0 R]",
+  });
+  const auto bytes = ToBytes(pdf);
+  auto res = ConvertAiToSvg(bytes);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#ff0000\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#80ff80\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#474747\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#898989\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#0000ff\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#ff8800\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#80ff00\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#808000\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#008080\""));
+}
+
+TEST(AiImportTest, RejectsUnsafeType4OperandsWithoutUB) {
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1]",
+                    "{ 1000000000000000000000000000000 2 roll }"),
+  });
+  const auto bytes = ToBytes(pdf);
+  auto doc = PdfDocument::Parse(bytes);
+  ASSERT_TRUE(doc.has_value()) << doc.error();
+  auto fn = PdfFunction::Parse(*doc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_TRUE(fn.has_value()) << fn.error();
+  const double input[1] = {0.5};
+  EXPECT_THAT(fn->evaluate(input, doc->limits()), ElementsAre(0.0));
+
+  const std::string sciPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1]",
+                    "{ pop 0.00000001 100000000 mul }"),
+  });
+  const auto sciBytes = ToBytes(sciPdf);
+  auto sciDoc = PdfDocument::Parse(sciBytes);
+  ASSERT_TRUE(sciDoc.has_value()) << sciDoc.error();
+  auto sciFn = PdfFunction::Parse(*sciDoc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_TRUE(sciFn.has_value()) << sciFn.error();
+  EXPECT_THAT(sciFn->evaluate(input, sciDoc->limits()), ElementsAre(1.0));
+}
+
+TEST(AiImportTest, PreservesTransformCompositionOrderFormCacheAndRotations) {
+  const std::string content = "q 1 0 0 1 10 20 cm 2 0 0 3 0 0 cm 5 0 m 10 0 l 1 w S Q\n";
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", content),
+  });
+  auto res = ConvertAiToSvg(ToBytes(pdf));
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("transform=\"matrix(2, 0, 0, -3, 10, 80)\""));
+
+  const std::string rotPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] /Rotate 90 /Contents 4 0 R >>",
+      MakeStreamObj("", "0 0 m 10 20 l S\n"),
+  });
+  auto rotRes = ConvertAiToSvg(ToBytes(rotPdf));
+  ASSERT_TRUE(rotRes.has_value()) << rotRes.error();
+  EXPECT_DOUBLE_EQ(rotRes->width, 50.0);
+  EXPECT_DOUBLE_EQ(rotRes->height, 100.0);
+  EXPECT_THAT(rotRes->svg, HasSubstr("M0 0 L10 20"));
+  EXPECT_THAT(rotRes->svg, HasSubstr("transform=\"matrix(0, 1, 1, 0, 0, 0)\""));
+
+  const std::string multiPagePdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 2 /MediaBox [0 0 100 100] /Kids [3 0 R 4 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+      "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+      MakeStreamObj("", "1 0 0 rg 0 0 5 5 re f\n"),
+      MakeStreamObj("", "0 1 0 rg 0 0 5 5 re f\n"),
+  });
+  AiImportLimits page1Limits;
+  page1Limits.pageIndex = 1u;
+  auto page1Res = ConvertAiToSvg(ToBytes(multiPagePdf), page1Limits);
+  ASSERT_TRUE(page1Res.has_value()) << page1Res.error();
+  EXPECT_THAT(page1Res->svg, HasSubstr("fill=\"#00ff00\""));
+}
+
+TEST(AiImportTest, DetectsFormCyclesXrefCyclesAndRuntimeLimits) {
+  const std::string cyclicPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "/Fm1 Do\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Form /Resources << /XObject << /Fm1 5 0 R >> >>",
+                    "/Fm1 Do\n"),
+  });
+  auto cyclicRes = ConvertAiToSvg(ToBytes(cyclicPdf));
+  ASSERT_FALSE(cyclicRes.has_value());
+  EXPECT_EQ(cyclicRes.error().code, AiImportErrorCode::MalformedPdf);
+
+  std::string cycle = "%PDF-1.6\n";
+  const std::size_t xrefPos = cycle.size();
+  cycle += "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 1 /Prev " + std::to_string(xrefPos) +
+           " >>\nstartxref\n" + std::to_string(xrefPos) + "\n%%EOF\n";
+  auto xrefCycleRes = ConvertAiToSvg(ToBytes(cycle));
+  ASSERT_FALSE(xrefCycleRes.has_value());
+  EXPECT_EQ(xrefCycleRes.error().code, AiImportErrorCode::MalformedPdf);
+
+  const std::string manyOpsPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", "0 0 m 1 1 l S 0 0 m 1 1 l S 0 0 m 1 1 l S\n"),
+  });
+  AiImportLimits opLimits;
+  opLimits.maxOperators = 4u;
+  auto opRes = ConvertAiToSvg(ToBytes(manyOpsPdf), opLimits);
+  ASSERT_FALSE(opRes.has_value());
+  EXPECT_EQ(opRes.error().code, AiImportErrorCode::LimitExceeded);
+
+  AiImportLimits elemLimits;
+  elemLimits.maxElements = 2u;
+  auto elemRes = ConvertAiToSvg(ToBytes(manyOpsPdf), elemLimits);
+  ASSERT_FALSE(elemRes.has_value());
+  EXPECT_EQ(elemRes.error().code, AiImportErrorCode::LimitExceeded);
+}
+
+TEST(AiImportTest, DefaultsMissingMediaBoxWithWarning) {
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+      MakeStreamObj("", "0 0 m 10 10 l S\n"),
+  });
+  auto res = ConvertAiToSvg(ToBytes(pdf));
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_DOUBLE_EQ(res->width, 612.0);
+  EXPECT_DOUBLE_EQ(res->height, 792.0);
+  EXPECT_THAT(res->warnings, Not(IsEmpty()));
+}
+
+TEST(AiImportTest, FixesType0InterpolationPsRoundMidPathCtmTextStateCsResetAndHairlines) {
+  const std::string type0Samples("\x00\xff", 2u);
+  const std::string interpPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+      MakeStreamObj("/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 8",
+                    type0Samples),
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1]", "{ pop -0.5 round 1 add }"),
+  });
+  const auto interpBytes = ToBytes(interpPdf);
+  auto interpDoc = PdfDocument::Parse(interpBytes);
+  ASSERT_TRUE(interpDoc.has_value()) << interpDoc.error();
+  auto t0Fn = PdfFunction::Parse(*interpDoc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_TRUE(t0Fn.has_value()) << t0Fn.error();
+  const double qIn[1] = {0.25};
+  EXPECT_NEAR(t0Fn->evaluate(qIn, interpDoc->limits())[0], 0.25, 1e-6);
+
+  auto roundFn = PdfFunction::Parse(*interpDoc, PdfValue{.data = PdfRef{.objNum = 5u, .gen = 0u}});
+  ASSERT_TRUE(roundFn.has_value()) << roundFn.error();
+  EXPECT_DOUBLE_EQ(roundFn->evaluate(qIn, interpDoc->limits())[0], 1.0);
+
+  const std::string content =
+      "q 0 0 m 10 0 l 1 0 0 1 20 0 cm 10 10 l 0 w S Q\n"
+      "q 0 0 m 10 0 l 1 0 0 1 20 0 cm 5 5 10 10 v S Q\n"
+      "1 0 0 rg /DeviceGray cs 0 0 10 10 re f\n"
+      "BT 0 1 0 rg ET 10 0 10 10 re f\n";
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", content),
+  });
+  auto res = ConvertAiToSvg(ToBytes(pdf));
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("M0 100 L10 100 L30 90"));
+  EXPECT_THAT(res->svg, HasSubstr("C10 100 25 95 30 90"));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-width=\"0.5\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#000000\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#00ff00\""));
+
+  AiImportLimits segLimits;
+  segLimits.maxPathSegments = 2u;
+  auto segRes = ConvertAiToSvg(ToBytes(pdf), segLimits);
+  ASSERT_FALSE(segRes.has_value());
+  EXPECT_EQ(segRes.error().code, AiImportErrorCode::LimitExceeded);
+}
+
+TEST(AiImportTest, UsesPaintTimeCtmForStrokeConvertsCalRgbAndResolvesIndirectPredictor) {
+  const std::string strokeContent =
+      "q 1 w 0 0 m 10 0 l 2 0 0 2 0 0 cm S Q\n"
+      "q 1 w 0 0 m 10 0 l 2 0 0 1 0 0 cm S Q\n"
+      "/CR cs 1 0 0 sc 0 0 10 10 re f\n"
+      "/CR cs 0 1 0 sc 10 0 10 10 re f\n";
+  const std::string plainStream = "0 0 5 5 re f";
+  std::vector<uint8_t> predicted;
+  const std::size_t cols = 4u;
+  for (std::size_t row = 0u; row < plainStream.size() / cols; ++row) {
+    predicted.push_back(2u);
+    for (std::size_t col = 0u; col < cols; ++col) {
+      const uint8_t cur = static_cast<uint8_t>(plainStream[row * cols + col]);
+      const uint8_t prev =
+          row == 0u ? 0u : static_cast<uint8_t>(plainStream[(row - 1u) * cols + col]);
+      predicted.push_back(static_cast<uint8_t>(cur - prev));
+    }
+  }
+  const auto compressed = ZlibCompress(predicted);
+  const std::string compressedStr(compressed.begin(), compressed.end());
+
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /ColorSpace << /CR 5 0 R >> >> /Contents [4 0 R 8 0 R] >>",
+      MakeStreamObj("", strokeContent),
+      "[/CalRGB << /WhitePoint [0.95047 1.0 1.08883] /Gamma [2.2 2.2 2.2] "
+      "/Matrix [0.35758 0.71516 0.11919 0.41246 0.21267 0.01933 0.18048 0.07217 0.95030] >>]",
+      "12",
+      "4",
+      MakeStreamObj("/Filter /FlateDecode /DecodeParms << /Predictor 6 0 R /Columns 7 0 R "
+                    "/Colors 1 /BitsPerComponent 8 >>",
+                    compressedStr),
+  });
+  auto res = ConvertAiToSvg(ToBytes(pdf));
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("d=\"M0 100 L10 100\" fill=\"none\" stroke=\"#000000\" "
+                                  "stroke-miterlimit=\"10\" stroke-width=\"2\""));
+  EXPECT_THAT(res->svg, HasSubstr("d=\"M0 0 L5 0\" fill=\"none\" stroke=\"#000000\" "
+                                  "stroke-miterlimit=\"10\" stroke-width=\"1\" "
+                                  "transform=\"matrix(2, 0, 0, -1, 0, 100)\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#00ff00\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#ff0000\""));
+  EXPECT_THAT(res->svg, HasSubstr("M0 100 L5 100 L5 95 L0 95 Z"));
+}
+
+TEST(AiImportTest, GuardsLengthCyclesNegType2DashBudgetNoneSeparationAndNullContents) {
+  // Cyclic indirect /Length across two objects must fail cleanly instead of recursing forever.
+  const std::string cyclicPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      "<< /Length 5 0 R >>\nstream\n0 0 1 1 re f\nendstream",
+      "<< /Length 4 0 R >>\nstream\n0 0 1 1 re f\nendstream",
+  });
+  auto cyclicRes = ConvertAiToSvg(ToBytes(cyclicPdf));
+  ASSERT_FALSE(cyclicRes.has_value());
+
+  // Type 2 function allows negative domain inputs for integer exponents without clamping to 0.
+  const std::string type2Pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+      "<< /FunctionType 2 /Domain [-1 1] /C0 [0] /C1 [1] /N 2 >>",
+      "<< /FunctionType 2 /Domain [-1 1] /C0 [0] /C1 [1] /N 0.5 >>",
+  });
+  const auto type2Bytes = ToBytes(type2Pdf);
+  auto type2Doc = PdfDocument::Parse(type2Bytes);
+  ASSERT_TRUE(type2Doc.has_value()) << type2Doc.error();
+  auto sqFn = PdfFunction::Parse(*type2Doc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_TRUE(sqFn.has_value()) << sqFn.error();
+  const double negIn[1] = {-0.5};
+  EXPECT_DOUBLE_EQ(sqFn->evaluate(negIn, type2Doc->limits())[0], 0.25);
+  auto rootFn = PdfFunction::Parse(*type2Doc, PdfValue{.data = PdfRef{.objNum = 5u, .gen = 0u}});
+  ASSERT_TRUE(rootFn.has_value()) << rootFn.error();
+  EXPECT_TRUE(std::isfinite(rootFn->evaluate(negIn, type2Doc->limits())[0]));
+
+  // /Separation /None suppresses fill and stroke regardless of alternate/tint transform.
+  const std::string noneContent =
+      "/NoInk cs 1 scn 0 0 10 10 re f\n"
+      "/NoInk CS 1 SCN 0 0 10 10 re S\n";
+  const std::string nonePdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /ColorSpace << /NoInk 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", noneContent),
+      "[/Separation /None /DeviceRGB << /FunctionType 2 /Domain [0 1] "
+      "/C0 [1 0 0] /C1 [1 0 0] /N 1 >>]",
+  });
+  auto noneRes = ConvertAiToSvg(ToBytes(nonePdf));
+  ASSERT_TRUE(noneRes.has_value()) << noneRes.error();
+  EXPECT_THAT(noneRes->svg, Not(HasSubstr("#ff0000")));
+  EXPECT_THAT(noneRes->svg, Not(HasSubstr("<path")));
+
+  // Explicit /Contents null (direct and indirect) represents an empty blank page.
+  const std::string nullDirect = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 50 50] /Contents null >>",
+  });
+  auto nullDirectRes = ConvertAiToSvg(ToBytes(nullDirect));
+  ASSERT_TRUE(nullDirectRes.has_value()) << nullDirectRes.error();
+  EXPECT_THAT(nullDirectRes->svg, Not(HasSubstr("<path")));
+
+  const std::string nullIndirect = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 50 50] /Contents 4 0 R >>",
+      "null",
+  });
+  auto nullIndirectRes = ConvertAiToSvg(ToBytes(nullIndirect));
+  ASSERT_TRUE(nullIndirectRes.has_value()) << nullIndirectRes.error();
+  EXPECT_THAT(nullIndirectRes->svg, Not(HasSubstr("<path")));
+
+  // Repeated dash array enforces maxSvgOutputBytes during emission.
+  std::string dashContent = "[1 2 3 4 5 6 7 8 9 10] 0 d\n";
+  for (int i = 0; i < 20; ++i) {
+    dashContent += "0 0 m 10 10 l S\n";
+  }
+  const std::string dashPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", dashContent),
+  });
+  AiImportLimits tightSvg;
+  tightSvg.maxSvgOutputBytes = 400u;
+  auto dashRes = ConvertAiToSvg(ToBytes(dashPdf), tightSvg);
+  ASSERT_FALSE(dashRes.has_value());
+  EXPECT_EQ(dashRes.error().code, AiImportErrorCode::LimitExceeded);
+}
+
+TEST(AiImportTest, ResetsDeviceCmykToBlackAcceptsNullFilterAndUsesSignedPsBitwise) {
+  // /DeviceCMYK cs resets fill to [0 0 0 1] (black).
+  const std::string cmykPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("/Filter null", "1 0 0 rg /DeviceCMYK cs 0 0 10 10 re f\n"),
+  });
+  auto cmykRes = ConvertAiToSvg(ToBytes(cmykPdf));
+  ASSERT_TRUE(cmykRes.has_value()) << cmykRes.error();
+  EXPECT_THAT(cmykRes->svg, HasSubstr("fill=\"#000000\""));
+  EXPECT_THAT(cmykRes->svg, Not(HasSubstr("fill=\"#ffffff\"")));
+
+  // Indirect /Filter resolving to null also decodes as unfiltered.
+  const std::string nullFilterPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("/Filter 5 0 R", "0 0 10 10 re f\n"),
+      "null",
+  });
+  auto nullFilterRes = ConvertAiToSvg(ToBytes(nullFilterPdf));
+  ASSERT_TRUE(nullFilterRes.has_value()) << nullFilterRes.error();
+  EXPECT_THAT(nullFilterRes->svg, HasSubstr("M0 100 L10 100 L10 90 L0 90 Z"));
+
+  // Type 4 bitwise operators preserve signed 32-bit two's-complement semantics.
+  const std::string bitPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1]", "{ pop 0 not neg }"),
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1]", "{ pop -1 1 and }"),
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [-1 1]", "{ pop -1 0 xor }"),
+  });
+  const auto bitBytes = ToBytes(bitPdf);
+  auto bitDoc = PdfDocument::Parse(bitBytes);
+  ASSERT_TRUE(bitDoc.has_value()) << bitDoc.error();
+  const double in[1] = {0.5};
+  auto notFn = PdfFunction::Parse(*bitDoc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_TRUE(notFn.has_value()) << notFn.error();
+  EXPECT_DOUBLE_EQ(notFn->evaluate(in, bitDoc->limits())[0], 1.0);
+  auto andFn = PdfFunction::Parse(*bitDoc, PdfValue{.data = PdfRef{.objNum = 5u, .gen = 0u}});
+  ASSERT_TRUE(andFn.has_value()) << andFn.error();
+  EXPECT_DOUBLE_EQ(andFn->evaluate(in, bitDoc->limits())[0], 1.0);
+  auto xorFn = PdfFunction::Parse(*bitDoc, PdfValue{.data = PdfRef{.objNum = 6u, .gen = 0u}});
+  ASSERT_TRUE(xorFn.has_value()) << xorFn.error();
+  EXPECT_DOUBLE_EQ(xorFn->evaluate(in, bitDoc->limits())[0], -1.0);
+}
+
+TEST(AiImportTest, Supports12And24And32BitSampledFunctionsAndPreservesPointUnits) {
+  const std::string s12("\x00\x0f\xff", 3u);
+  const std::string s24("\x00\x00\x00\xff\xff\xff", 6u);
+  const std::string s32("\x00\x00\x00\x00\xff\xff\xff\xff", 8u);
+  const std::string pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>",
+      MakeStreamObj("/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 12", s12),
+      MakeStreamObj("/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 24", s24),
+      MakeStreamObj("/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 32", s32),
+  });
+  const auto bytes = ToBytes(pdf);
+  auto doc = PdfDocument::Parse(bytes);
+  ASSERT_TRUE(doc.has_value()) << doc.error();
+  const double mid[1] = {0.5};
+  for (std::uint32_t objNum = 4u; objNum <= 6u; ++objNum) {
+    auto fn = PdfFunction::Parse(*doc, PdfValue{.data = PdfRef{.objNum = objNum, .gen = 0u}});
+    ASSERT_TRUE(fn.has_value()) << fn.error();
+    EXPECT_NEAR(fn->evaluate(mid, doc->limits())[0], 0.5, 1e-6);
+  }
+
+  auto svgRes = ConvertAiToSvg(bytes);
+  ASSERT_TRUE(svgRes.has_value()) << svgRes.error();
+  EXPECT_THAT(svgRes->svg, HasSubstr("width=\"72pt\""));
+  EXPECT_THAT(svgRes->svg, HasSubstr("height=\"72pt\""));
+  EXPECT_THAT(svgRes->svg, HasSubstr("viewBox=\"0 0 72 72\""));
+}
+
+TEST(AiImportTest, HonorsDefaultColorSpacesRejectsUnsupportedType4AndDecodesPackedTiff) {
+  // /DefaultRGB CalRGB with swapped red/green columns substitutes both /DeviceRGB cs and rg.
+  const std::string defPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /ColorSpace << /DefaultRGB 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("",
+                    "/DeviceRGB cs 1 0 0 sc 0 0 10 10 re f\n"
+                    "1 0 0 rg 10 0 10 10 re f\n"),
+      "[/CalRGB << /WhitePoint [0.95047 1.0 1.08883] /Gamma [2.2 2.2 2.2] "
+      "/Matrix [0.35758 0.71516 0.11919 0.41246 0.21267 0.01933 0.18048 0.07217 0.95030] >>]",
+  });
+  auto defRes = ConvertAiToSvg(ToBytes(defPdf));
+  ASSERT_TRUE(defRes.has_value()) << defRes.error();
+  EXPECT_THAT(defRes->svg, HasSubstr("fill=\"#00ff00\""));
+  EXPECT_THAT(defRes->svg, Not(HasSubstr("fill=\"#ff0000\"")));
+
+  // Unsupported Type 4 keyword (`exp`) fails parsing instead of silently evaluating to zeros.
+  const std::string badType4Pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1]", "{ 2 exp }"),
+  });
+  const auto badBytes = ToBytes(badType4Pdf);
+  auto badDoc = PdfDocument::Parse(badBytes);
+  ASSERT_TRUE(badDoc.has_value()) << badDoc.error();
+  auto badFn = PdfFunction::Parse(*badDoc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_FALSE(badFn.has_value());
+  EXPECT_EQ(badFn.error().code, AiImportErrorCode::MalformedPdf);
+
+  // Packed 1-, 2-, and 4-bit TIFF Predictor 2 decoding.
+  PredictorParams tiff1{.predictor = 2, .colors = 1, .bitsPerComponent = 1, .columns = 4};
+  const auto out1 = ApplyPdfPredictor(std::vector<uint8_t>{0xE0}, tiff1, 64u);
+  ASSERT_TRUE(out1.has_value()) << out1.error();
+  EXPECT_THAT(*out1, ElementsAre(0xB0));
+
+  PredictorParams tiff2{.predictor = 2, .colors = 1, .bitsPerComponent = 2, .columns = 4};
+  const auto out2 = ApplyPdfPredictor(std::vector<uint8_t>{0x66}, tiff2, 64u);
+  ASSERT_TRUE(out2.has_value()) << out2.error();
+  EXPECT_THAT(*out2, ElementsAre(0x72));
+
+  PredictorParams tiff4{.predictor = 2, .colors = 1, .bitsPerComponent = 4, .columns = 4};
+  const auto out4 = ApplyPdfPredictor(std::vector<uint8_t>{0x23, 0xFB}, tiff4, 64u);
+  ASSERT_TRUE(out4.has_value()) << out4.error();
+  EXPECT_THAT(*out4, ElementsAre(0x25, 0x4F));
+}
+
+TEST(AiImportTest, ReplacesInheritedResourcesParsesPsSciNotationAndPropagatesFormErrors) {
+  // Explicit page /Resources << >> replaces ancestor /DefaultRGB rather than merging it.
+  const std::string inheritPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] "
+      "/Resources << /ColorSpace << /DefaultRGB 5 0 R >> >> >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents 4 0 R >>",
+      MakeStreamObj("", "1 0 0 rg 0 0 10 10 re f\n"),
+      "[/CalRGB << /WhitePoint [0.95047 1.0 1.08883] /Gamma [2.2 2.2 2.2] "
+      "/Matrix [0.35758 0.71516 0.11919 0.41246 0.21267 0.01933 0.18048 0.07217 0.95030] >>]",
+  });
+  auto inheritRes = ConvertAiToSvg(ToBytes(inheritPdf));
+  ASSERT_TRUE(inheritRes.has_value()) << inheritRes.error();
+  EXPECT_THAT(inheritRes->svg, HasSubstr("fill=\"#ff0000\""));
+  EXPECT_THAT(inheritRes->svg, Not(HasSubstr("fill=\"#00ff00\"")));
+
+  // Type 4 scientific-notation literal `{ pop 1e-3 }` parses and evaluates cleanly.
+  const std::string sciPsPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1]", "{ pop 1e-3 }"),
+  });
+  const auto sciPsBytes = ToBytes(sciPsPdf);
+  auto sciPsDoc = PdfDocument::Parse(sciPsBytes);
+  ASSERT_TRUE(sciPsDoc.has_value()) << sciPsDoc.error();
+  auto sciPsFn = PdfFunction::Parse(*sciPsDoc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_TRUE(sciPsFn.has_value()) << sciPsFn.error();
+  const double in[1] = {0.5};
+  EXPECT_NEAR(sciPsFn->evaluate(in, sciPsDoc->limits())[0], 0.001, 1e-9);
+
+  // Oversized referenced Form XObject propagates LimitExceeded instead of silently disappearing.
+  const std::string longForm(96u, ' ');
+  const std::string formPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /F1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "/F1 Do\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", longForm),
+  });
+  AiImportLimits smallStream;
+  smallStream.maxStreamCompressedBytes = 64u;
+  auto formRes = ConvertAiToSvg(ToBytes(formPdf), smallStream);
+  ASSERT_FALSE(formRes.has_value());
+  EXPECT_EQ(formRes.error().code, AiImportErrorCode::LimitExceeded);
+}
+
+TEST(AiImportTest, ScalesUserUnitValidatesRefGenRejectsTruncatedLzwCapsAttrsAndKeepsPrecision) {
+  // 1. /UserUnit scales physical pt dimensions while keeping viewBox in user units.
+  const std::string uuPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /UserUnit 10 /Contents 4 0 R >>",
+      MakeStreamObj("", "0 0 10 10 re f\n"),
+  });
+  auto uuRes = ConvertAiToSvg(ToBytes(uuPdf));
+  ASSERT_TRUE(uuRes.has_value()) << uuRes.error();
+  EXPECT_DOUBLE_EQ(uuRes->width, 720.0);
+  EXPECT_DOUBLE_EQ(uuRes->height, 720.0);
+  EXPECT_THAT(uuRes->svg, HasSubstr("viewBox=\"0 0 72 72\""));
+  EXPECT_THAT(uuRes->svg, HasSubstr("width=\"720pt\""));
+  EXPECT_THAT(uuRes->svg, HasSubstr("height=\"720pt\""));
+
+  // 2. Indirect reference generation must match the active xref entry generation.
+  std::string genPdf = "%PDF-1.6\n";
+  const std::size_t off1 = genPdf.size();
+  genPdf += "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+  const std::size_t off2 = genPdf.size();
+  genPdf += "2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n";
+  const std::size_t off3 = genPdf.size();
+  genPdf += "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n";
+  const std::size_t off4 = genPdf.size();
+  genPdf += "4 1 obj\n42\nendobj\n";
+  const std::size_t off5 = genPdf.size();
+  genPdf += "5 1 obj\n<< /Key 1 >>\nendobj\n";
+  const std::size_t off6 = genPdf.size();
+  genPdf += "6 1 obj\n" + MakeStreamObj("", "0 0 1 1 re f") + "\nendobj\n";
+  const std::size_t xrefPos = genPdf.size();
+  auto fmtLine = [](std::size_t off, std::string_view gen) {
+    std::ostringstream line;
+    line.width(10);
+    line.fill('0');
+    line << off << " " << gen << " n \n";
+    return line.str();
+  };
+  genPdf += "xref\n0 7\n0000000000 65535 f \n";
+  genPdf += fmtLine(off1, "00000");
+  genPdf += fmtLine(off2, "00000");
+  genPdf += fmtLine(off3, "00000");
+  genPdf += fmtLine(off4, "00001");
+  genPdf += fmtLine(off5, "00001");
+  genPdf += fmtLine(off6, "00001");
+  genPdf +=
+      "trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n" + std::to_string(xrefPos) + "\n%%EOF\n";
+  const auto genBytes = ToBytes(genPdf);
+  auto genDoc = PdfDocument::Parse(genBytes);
+  ASSERT_TRUE(genDoc.has_value()) << genDoc.error();
+  auto staleVal = genDoc->resolve(PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_TRUE(staleVal.has_value()) << staleVal.error();
+  EXPECT_TRUE(staleVal->isNull());
+  auto liveVal = genDoc->resolve(PdfValue{.data = PdfRef{.objNum = 4u, .gen = 1u}});
+  ASSERT_TRUE(liveVal.has_value()) << liveVal.error();
+  ASSERT_TRUE(liveVal->asInt().has_value());
+  EXPECT_EQ(*liveVal->asInt(), 42);
+  auto staleDict = genDoc->resolveDict(PdfValue{.data = PdfRef{.objNum = 5u, .gen = 0u}});
+  ASSERT_TRUE(staleDict.has_value()) << staleDict.error();
+  EXPECT_EQ(*staleDict, nullptr);
+  auto liveDict = genDoc->resolveDict(PdfValue{.data = PdfRef{.objNum = 5u, .gen = 1u}});
+  ASSERT_TRUE(liveDict.has_value()) << liveDict.error();
+  EXPECT_NE(*liveDict, nullptr);
+  auto staleStm = genDoc->resolveStream(PdfValue{.data = PdfRef{.objNum = 6u, .gen = 0u}});
+  ASSERT_TRUE(staleStm.has_value()) << staleStm.error();
+  EXPECT_EQ(*staleStm, nullptr);
+  auto liveStm = genDoc->resolveStream(PdfValue{.data = PdfRef{.objNum = 6u, .gen = 1u}});
+  ASSERT_TRUE(liveStm.has_value()) << liveStm.error();
+  EXPECT_NE(*liveStm, nullptr);
+
+  // Compressed object in ObjStm must reject non-zero generation references.
+  const auto objStmBytes = ToBytes(BuildXrefStreamAndObjStmPdf("0 0 1 1 re f\n"));
+  auto objStmDoc = PdfDocument::Parse(objStmBytes);
+  ASSERT_TRUE(objStmDoc.has_value()) << objStmDoc.error();
+  auto badCompressedGen = objStmDoc->resolve(PdfValue{.data = PdfRef{.objNum = 1u, .gen = 1u}});
+  ASSERT_TRUE(badCompressedGen.has_value()) << badCompressedGen.error();
+  EXPECT_TRUE(badCompressedGen->isNull());
+
+  // 3. Truncated LZW stream without EOD code returns DecompressionFailed.
+  auto truncatedLzw = LzwCompress9Bit(ToBytes("ABCD"), true);
+  truncatedLzw.resize(truncatedLzw.size() - 2u);
+  auto lzwRes = DecodeLzw(truncatedLzw, 64u, 1);
+  ASSERT_FALSE(lzwRes.has_value());
+  EXPECT_EQ(lzwRes.error().code, AiImportErrorCode::DecompressionFailed);
+
+  // 4. Attribute count stays bounded to XMLParser::Options::kDefaultMaximumTotalAttributes.
+  std::string attrContent = "1 J 1 j [1 2] 1 d\n";
+  for (int i = 0; i < 11'200; ++i) {
+    attrContent += "0 0 m 1 1 l S\n";
+  }
+  const std::string attrPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", attrContent),
+  });
+  auto attrRes = ConvertAiToSvg(ToBytes(attrPdf));
+  ASSERT_FALSE(attrRes.has_value());
+  EXPECT_EQ(attrRes.error().code, AiImportErrorCode::LimitExceeded);
+  EXPECT_THAT(attrRes.error().message, HasSubstr("attribute"));
+
+  // 5. Large coordinates preserve precision instead of collapsing to 6 significant digits.
+  const std::string precPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", "2 0 0 1 -2000000 0 cm 1000000 0 m 1000001 10 l S\n"),
+  });
+  auto precRes = ConvertAiToSvg(ToBytes(precPdf));
+  ASSERT_TRUE(precRes.has_value()) << precRes.error();
+  EXPECT_THAT(precRes->svg, HasSubstr("M1000000 0 L1000001 10"));
+}
+
+}  // namespace
+}  // namespace donner::editor::ai_import

@@ -233,6 +233,7 @@ donner_perf_sensitive_cc_library(
         "RendererDriverInternal.h",
     ],
     implementation_deps = [
+        ":css_mask_image",
         ":image_sampling",
         ":paint_loss",
         ":pattern_tile",
@@ -441,6 +442,26 @@ donner_cc_library(
     name = "headless_device_pool",
     hdrs = ["HeadlessDevicePool.h"],
     visibility = ["//donner/svg:__subpackages__"],
+)
+
+donner_cc_library(
+    name = "css_mask_image",
+    srcs = ["CssMaskImage.cc"],
+    hdrs = ["CssMaskImage.h"],
+    implementation_deps = [
+        ":paint_loss",
+        "//donner/svg/components",
+        "//donner/svg/properties:property_parsing",
+    ],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = [
+        ":pattern_tile",
+        ":renderer_interface",
+        "//donner/base",
+        "//donner/css:core",
+        "//donner/svg/components:components_core",
+        "//donner/svg/core",
+    ],
 )
 
 donner_cc_library(

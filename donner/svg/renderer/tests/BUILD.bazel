@@ -284,7 +284,10 @@ donner_cc_library(
         "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
         "//conditions:default": [],
     }),
-    visibility = ["//donner/script:__pkg__"],
+    visibility = [
+        "//donner/lottie:__pkg__",
+        "//donner/script:__pkg__",
+    ],
     implementation_deps = [
         "//donner/svg/renderer",
         # The tiny-skia renderer is linked in every build (pure CPU, no wgpu).
@@ -487,6 +490,17 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "css_mask_image_tests",
+    srcs = ["CssMaskImage_tests.cc"],
+    deps = [
+        "//donner/base:base_test_utils",
+        "//donner/svg/properties:property_parsing",
+        "//donner/svg/renderer:css_mask_image",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "dash_work_tests",
     srcs = ["DashWork_tests.cc"],
     deps = [
@@ -622,10 +636,11 @@ donner_cc_test(
     # `size = "small"` limit, so the target is sharded. Shards are uneven: under ASan the geode
     # variant's slowest shard measured 20 to 26 s on most nights and 47.7 s on 2026-11-22, close to
     # the gtest_timeout_main deadline of 55 s that a 60 s timeout gives. Raise only the time limit,
-    # keeping the resource class; the variants inherit size, timeout and shard count.
+    # keeping the resource class; the variants inherit size, timeout and shard count. With four
+    # shards, the slowest geode shard took 115 s without a sanitizer, so there are eight.
     size = "small",
     timeout = "moderate",
-    shard_count = 4,
+    shard_count = 8,
     variants = [
         "text_full",
         "geode",
@@ -637,6 +652,7 @@ donner_cc_test(
         "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/components",
+        "//donner/svg/components/filter:components",
         "//donner/svg/components/style:style_system",
         "//donner/svg/renderer:pixel_format_utils",
         "//donner/svg/renderer:render_snapshot",
@@ -2430,6 +2446,7 @@ donner_cc_test(
         "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "//donner/svg/resources:image_resource",
+        "//donner/svg/tests:parser_test_utils",
         "@tiny-skia-cpp//src:tiny_skia_lib",
         "@tiny-skia-cpp//src/tiny_skia/filter",
     ] + select({

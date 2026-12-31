@@ -1,5 +1,7 @@
 #include "donner/script/DomCall.h"
 
+#include <cmath>
+#include <limits>
 #include <utility>
 
 namespace donner::script {
@@ -33,6 +35,10 @@ JSValue MakeArray(JSContext* context, const std::vector<T>& items, const auto& c
 }
 
 }  // namespace
+
+std::string NamespaceOf(const svg::SVGElement& element, std::string_view prefix) {
+  return std::string(std::string_view(element.lookupNamespaceUri(prefix).value_or(RcString())));
+}
 
 void ReplaceLoneSurrogates(std::string& text) {
   // SPEC: The Unicode Standard, table 3-7: valid UTF-8 never has a byte from A0 to BF after ED.
@@ -127,6 +133,19 @@ std::optional<std::string> DomCall::textOrEmptyForNull(std::size_t index) {
   return JS_IsNull(argument(index)) ? std::string() : text(index);
 }
 
+std::optional<double> DomCall::number(std::size_t index) {
+  double result = 0.0;
+  if (JS_ToFloat64(context_, &result, argument(index)) != 0) {
+    return std::nullopt;
+  }
+  // SPEC: Web IDL, section 3.2.7, float: a number that is not finite as a `float` is an error.
+  if (!(std::abs(result) <= std::numeric_limits<float>::max())) {
+    JS_ThrowTypeError(context_, "Argument %d is not a finite number", static_cast<int>(index + 1));
+    return std::nullopt;
+  }
+  return result;
+}
+
 std::optional<svg::SVGElement> DomCall::element(std::size_t index) {
   std::optional<svg::SVGElement> element = objects_.element(document_, argument(index));
   if (!element) {
@@ -143,6 +162,38 @@ bool DomCall::optionalElement(std::size_t index, std::optional<svg::SVGElement>&
   }
   result = element(index);
   return result.has_value();
+}
+
+std::optional<xml::XMLQualifiedName> DomCall::findAttribute(const svg::SVGElement& element,
+                                                            std::string_view uri,
+                                                            std::string_view localName) const {
+  for (const xml::XMLQualifiedNameRef& name : element.attributes()) {
+    if (std::string_view(name.name) != localName) {
+      continue;
+    }
+    // INVARIANT: The time to look up a prefix grows with the number of declarations.
+    if (!objects_.engine().checkLimits()) {
+      break;
+    }
+    const std::string_view prefix(name.namespacePrefix);
+    // SPEC: Namespaces in XML 1.0, section 6.2: the default namespace does not apply to attributes.
+    // Section 3: `xmlns` itself is in the namespace of the declarations.
+    const std::string attributeUri = !prefix.empty()        ? NamespaceOf(element, prefix)
+                                     : localName == "xmlns" ? std::string(kXmlnsNamespaceUri)
+                                                            : std::string();
+    if (attributeUri == uri) {
+      return xml::XMLQualifiedName(name);
+    }
+  }
+  return std::nullopt;
+}
+
+xml::XMLQualifiedName DomCall::hrefAttribute(const svg::SVGElement& element) const {
+  const xml::XMLQualifiedName href("href");
+  if (element.hasAttribute(href)) {
+    return href;
+  }
+  return findAttribute(element, "http://www.w3.org/1999/xlink", "href").value_or(href);
 }
 
 JSValue DomCall::writeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name,

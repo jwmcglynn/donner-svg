@@ -742,8 +742,15 @@ bool RasterViewportCanPresentCurrentViewport(const EditorRasterViewport& rendere
           DocumentRectContains(rendered.documentRect, current.documentRect));
 }
 
+/// The selected elements in the document that the canvas shows. The copy that Preview plays has
+/// none.
+const std::vector<svg::SVGElement>& PresentedSelection(const EditorApp& app) {
+  static const std::vector<svg::SVGElement> kNone;
+  return app.document().isPreviewCopyPresented() ? kNone : app.selectedElements();
+}
+
 std::optional<svg::SVGElement> SelectedGraphicsElement(EditorApp& app) {
-  if (!app.selectedElement().has_value()) {
+  if (app.document().isPreviewCopyPresented() || !app.selectedElement().has_value()) {
     return std::nullopt;
   }
 
@@ -1025,6 +1032,21 @@ void NothingToPresentRetry::reset() {
   failures_ = 0;
 }
 
+void RenderCoordinator::forgetElements(bool presentsPreviewCopy) {
+  presentsPreviewCopy_ = presentsPreviewCopy;
+  livePathCapture_.reset();
+  selectedSceneCapture_.reset();
+  selectionBoundsCache_ = SelectionBoundsCache{};
+  sourceHoverElements_.clear();
+  lockedRejectionFlash_.reset();
+  penLivePreviewElement_.reset();
+  textEditing_.reset();
+  measuredTextEditing_.clear();
+  displayNoneSuppressedSelectionEntity_ = entt::null;
+  displayNoneSuppressedLayerEntity_ = entt::null;
+  pendingSelectedLayerRasterizationEntity_ = entt::null;
+}
+
 void RenderCoordinator::resetForLoadedDocument(std::uint64_t documentGeneration) {
   framePresentation_.reset();
   reusableFrameInput_.reset();
@@ -1036,25 +1058,15 @@ void RenderCoordinator::resetForLoadedDocument(std::uint64_t documentGeneration)
   pendingRepair_.reset();
   acceptedRepairAttempt_.reset();
   lastRejectedRepairCapture_ = 0;
-  selectedSceneCapture_.reset();
-  livePathCapture_.reset();
   (void)documentGeneration;
+  forgetElements(/*presentsPreviewCopy=*/false);
   compositedPresentation_ = CompositedPresentation{};
-  selectionBoundsCache_ = SelectionBoundsCache{};
   displayedDocVersion_ = 0;
-  sourceHoverElements_.clear();
-  lockedRejectionFlash_.reset();
   immediateOverlaySnapshot_.reset();
-  penLivePreviewElement_.reset();
   penHoverPreviewSegmentDoc_.reset();
   penHoverCloseAffordanceDoc_.reset();
-  textEditing_.reset();
-  measuredTextEditing_.clear();
   textBoxDragPreviewDoc_.reset();
   renderScheduler_.reset();
-  displayNoneSuppressedSelectionEntity_ = entt::null;
-  displayNoneSuppressedLayerEntity_ = entt::null;
-  pendingSelectedLayerRasterizationEntity_ = entt::null;
   pendingSelectedLayerRasterizationVersion_ = 0;
   pendingCanvasSize_ = Vector2i::Zero();
   pendingCanvasSizeSince_ = std::chrono::steady_clock::time_point{};
@@ -1394,6 +1406,9 @@ void RenderCoordinator::noteCanvasSizeCommit(const EditorApp& app, const Viewpor
 }
 
 bool RenderCoordinator::setSourceHoverElements(std::vector<svg::SVGElement> elements) {
+  if (presentsPreviewCopy_) {
+    elements.clear();
+  }
   if (sourceHoverElements_ == elements) {
     return false;
   }
@@ -1421,7 +1436,7 @@ void RenderCoordinator::refreshSelectionBoundsCache(EditorApp& app) {
   }
 
   RefreshSelectionBoundsCache(selectionBoundsCache_,
-                              std::span<const svg::SVGElement>(app.selectedElements()),
+                              std::span<const svg::SVGElement>(PresentedSelection(app)),
                               app.document().currentFrameVersion(), displayedDocVersion_);
 }
 
@@ -1431,7 +1446,7 @@ void RenderCoordinator::promoteSelectionBoundsIfReady() {
 
 std::vector<Entity> RenderCoordinator::selectedPresentationEntities(const EditorApp& app) const {
   std::vector<Entity> selected;
-  for (const auto& element : app.selectedElements()) {
+  for (const auto& element : PresentedSelection(app)) {
     selected.push_back(element.entity());
   }
   return selected;
@@ -1464,11 +1479,13 @@ void RenderCoordinator::refreshFrameSelectionCapture(
       captured->identity().documentGeneration == app.document().documentGeneration() &&
       captured->identity().version == app.document().currentFrameVersion() &&
       captured->identity().fontResourceRevision == app.document().fontResourceRevision()) {
-    const auto access = app.document().document().tryWriteAccess();
-    if (access.has_value() && app.document().document().canvasSize() == captured->canvasSize() &&
-        app.document().document().handle()->revision() == captured->identity().documentRevision) {
+    const auto access = app.document().presentedDocument().tryWriteAccess();
+    if (access.has_value() &&
+        app.document().presentedDocument().canvasSize() == captured->canvasSize() &&
+        app.document().presentedDocument().handle()->revision() ==
+            captured->identity().documentRevision) {
       selectedSceneCapture_ = CapturedPresentation::Capture(
-          app.document().document(), captured->identity(), app.selectedElements(), {},
+          app.document().presentedDocument(), captured->identity(), PresentedSelection(app), {},
           captured->independentlyMovable(), sourceHoverElements_, lockedFlashForCapture(),
           std::nullopt, captured->textEditing());
       selectionGeometryRefreshRequested_ = false;
@@ -1499,7 +1516,7 @@ void RenderCoordinator::retainMeasuredTextEditing(const CapturedPresentation::Te
 
 PresentationIdentity RenderCoordinator::currentPresentationIdentity(const EditorApp& app) const {
   return {.documentGeneration = app.document().documentGeneration(),
-          .documentRevision = app.document().document().handle()->revision(),
+          .documentRevision = app.document().presentedDocument().handle()->revision(),
           .version = app.document().currentFrameVersion(),
           .geometryRevision = app.document().nonTransformRevision(),
           .fontResourceRevision = app.document().fontResourceRevision(),
@@ -1557,15 +1574,16 @@ FramePresentationInput RenderCoordinator::makeFrameInput(
 void RenderCoordinator::refreshLivePathCapture(EditorApp& app, FramePresentationInput& input) {
   if (!penLivePreviewElement_.has_value()) {
     livePathCapture_.reset();
-  } else if (const auto access = app.document().document().tryWriteAccess(); access.has_value()) {
+  } else if (const auto access = app.document().presentedDocument().tryWriteAccess();
+             access.has_value()) {
     const std::array selected{*penLivePreviewElement_};
     const std::array independent{penLivePreviewElement_->entity()};
     if (livePathCapture_ == nullptr || livePathCapture_->selection() != input.selection ||
         livePathCapture_->identity().documentRevision !=
-            app.document().document().handle()->revision()) {
-      livePathCapture_ =
-          CapturedPresentation::Capture(app.document().document(), input.documentIdentity, selected,
-                                        {}, independent, {}, std::nullopt, penLivePreviewElement_);
+            app.document().presentedDocument().handle()->revision()) {
+      livePathCapture_ = CapturedPresentation::Capture(
+          app.document().presentedDocument(), input.documentIdentity, selected, {}, independent, {},
+          std::nullopt, penLivePreviewElement_);
     }
   }
   input.livePathReplacement = livePathCapture_;
@@ -2185,7 +2203,7 @@ void RenderCoordinator::capturePresentationRequest(RenderRequest& request,
   request.fontResourceRevision = app.document().fontResourceRevision();
   request.geometryRevision = app.document().nonTransformRevision();
   request.presentationEpoch = presentationEpoch_;
-  request.selectedElements = app.selectedElements();
+  request.selectedElements = PresentedSelection(app);
   request.sourceHoverElements = sourceHoverElements_;
   request.textEditing = textEditing_;
   if (lockedRejectionFlash_.has_value()) {
@@ -2341,7 +2359,7 @@ void RenderCoordinator::commitCanvasForRender(EditorApp& app, const ViewportStat
   if (!plan.willCommit) {
     return;
   }
-  svg::SVGDocument& document = app.document().document();
+  svg::SVGDocument& document = app.document().presentedDocument();
   const std::uint64_t revisionBefore = document.handle()->revision();
   document.setCanvasSize(pendingCanvasSize_.x, pendingCanvasSize_.y);
   if (!documentPixelCaptureEnabled_ && document.handle()->revision() != revisionBefore) {
@@ -2372,7 +2390,8 @@ void RenderCoordinator::prepareRenderPresentation(EditorApp& app, const Viewport
   input.requiresRenderedActiveDragPresentation = activeDragNeedsRenderedPresentation(
       app, input.activeDragPreview, textures, suppressedLayerEntity);
 
-  const bool selectionBoundsChanged = app.selectedElements() != selectionBoundsCache_.lastSelection;
+  const bool selectionBoundsChanged =
+      PresentedSelection(app) != selectionBoundsCache_.lastSelection;
   if (!compositedPresentation_.isWaitingForFullRender() || input.activeDragPreview.has_value()) {
     if (selectionBoundsChanged ||
         input.currentVersion != selectionBoundsCache_.lastRefreshVersion) {
@@ -2389,7 +2408,7 @@ void RenderCoordinator::postScheduledRender(EditorApp& app, const ViewportState&
                                             bool requestOverviewInfill,
                                             const RenderAttemptIdentity& attempt,
                                             const DocumentPixelCaptureIdentity& desiredCapture) {
-  RenderRequest req(renderWorker_.renderer, app.document().document());
+  RenderRequest req(renderWorker_.renderer, app.document().presentedDocument());
   capturePresentationRequest(req, app);
   req.rasterViewport = input.currentRasterViewport;
   // The presenter places the accepted surface with this transform, so it must be
@@ -2428,7 +2447,7 @@ bool RenderCoordinator::maybeRequestRender(EditorApp& app, SelectTool& selectToo
   }
 
   const EditorRasterViewport rasterViewport = viewport.rasterViewport();
-  const Vector2i actualDocumentCanvas = app.document().document().canvasSize();
+  const Vector2i actualDocumentCanvas = app.document().presentedDocument().canvasSize();
   const auto dragPreview = previewWithPresentationEpoch(selectTool.activeDragPreview());
   const CanvasCommitPlan canvas = prepareCanvasCommit(
       rasterViewport, actualDocumentCanvas, dragPreview.has_value(), pendingCanvasSelectionPress);
@@ -2528,7 +2547,7 @@ bool RenderCoordinator::activeDragNeedsRenderedPresentation(
 }
 
 Entity RenderCoordinator::selectedCompositedEntityForDiagnostics(EditorApp& app) const {
-  if (!app.hasDocument() || !app.selectedElement().has_value()) {
+  if (!app.hasDocument() || PresentedSelection(app).empty()) {
     return entt::null;
   }
 
@@ -2549,7 +2568,7 @@ std::vector<Entity> RenderCoordinator::selectedCompositedExtraEntities(EditorApp
     return extras;
   }
 
-  for (const svg::SVGElement& selected : app.selectedElements()) {
+  for (const svg::SVGElement& selected : PresentedSelection(app)) {
     if (!selected.isa<svg::SVGGraphicsElement>() || IsDisplayNone(selected)) {
       continue;
     }
@@ -2566,7 +2585,7 @@ std::vector<Entity> RenderCoordinator::selectedCompositedExtraEntities(EditorApp
 
 Entity RenderCoordinator::suppressedCompositedLayerEntity(EditorApp& app) {
   std::optional<svg::DocumentReadAccess> documentAccess =
-      app.hasDocument() ? app.document().document().tryReadAccess() : std::nullopt;
+      app.hasDocument() ? app.document().presentedDocument().tryReadAccess() : std::nullopt;
   if (app.hasDocument() && !documentAccess.has_value()) {
     return displayNoneSuppressedLayerEntity_;
   }
@@ -2598,7 +2617,7 @@ Entity RenderCoordinator::suppressedLayerWithoutSelection(EditorApp& app) {
   const CompositedPresentation::DiagnosticsSnapshot diagnostics =
       compositedPresentation_.diagnostics();
   if (diagnostics.hasCachedTextures && diagnostics.cachedEntity != entt::null &&
-      !DocumentContainsEntity(app.document().document(), diagnostics.cachedEntity)) {
+      !DocumentContainsEntity(app.document().presentedDocument(), diagnostics.cachedEntity)) {
     displayNoneSuppressedSelectionEntity_ = entt::null;
     displayNoneSuppressedLayerEntity_ = diagnostics.cachedEntity;
     return diagnostics.cachedEntity;
@@ -2628,10 +2647,10 @@ Entity RenderCoordinator::suppressedLayerForHiddenSelection(const svg::SVGElemen
 }
 
 bool RenderCoordinator::selectedElementIsDisplayNone(EditorApp& app) const {
-  if (!app.hasDocument() || !app.selectedElement().has_value()) {
+  if (!app.hasDocument() || PresentedSelection(app).empty()) {
     return false;
   }
-  const auto documentAccess = app.document().document().tryReadAccess();
+  const auto documentAccess = app.document().presentedDocument().tryReadAccess();
   if (!documentAccess.has_value()) {
     return displayNoneSuppressedSelectionEntity_ != entt::null &&
            app.selectedElement()->entity() == displayNoneSuppressedSelectionEntity_;

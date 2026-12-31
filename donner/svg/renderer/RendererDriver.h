@@ -81,6 +81,10 @@ public:
   struct SecurityStats {
     std::size_t clipGeometryPathsPreflighted = 0;
     bool clipGeometryCopyRejected = false;
+    /// Whether a mask layer was not drawn because a frame limit was reached.
+    bool cssMaskWorkRejected = false;
+    /// Instances listed and searched to find the content of masks, with repeats.
+    std::size_t maskContentInstancesVisited = 0;
     /// Instances scanned or skipped while measuring scale-invariant range bounds, with repeats.
     std::size_t boundsInstancesReached = 0;
     /// Clip records expanded while measuring scale-invariant range bounds.
@@ -537,8 +541,9 @@ private:
                              const std::optional<Box2d>& elementBounds);
   bool materializeFilterStages(std::vector<components::FilterGraph>& stages, Registry& registry,
                                Entity entity);
-  const components::RenderingInstanceComponent* beginPreparingFilterEntity(Registry& registry,
-                                                                           Entity entity);
+  /// Resolves the filter of \p entity and stores its stages for drawing.
+  /// @return False when a limit refused the filter.
+  [[nodiscard]] bool prepareFilterGraph(Registry& registry, Entity entity);
   bool reservePreparedFilterGraph(const components::FilterGraph& filterGraph);
   bool reservePreparedFilterMaterialization(const components::FilterGraph& filterGraph);
   std::optional<std::uint64_t> reservePreparedFilterImage(Vector2i size);
@@ -589,14 +594,20 @@ private:
   /// value means that it has no filter, or that preparing its filter failed and it must not be
   /// drawn.
   std::optional<std::size_t> preparedFilterStageCount(Entity entity) const;
+  /// Whether a limit removed content from the filter of \p entity, or the whole filter.
+  bool preparedFilterLostContent(Entity entity) const;
+  /// Work units of the filters prepared for \p entity when a mask draws it again.
+  std::uint64_t preparedFilterReplayWork(Entity entity) const;
   /// Extend \p bounds by the regions that the filters prepared for \p entity can fill with its
   /// paint.
   void addPreparedFilterRegions(Entity entity, const Transform2d& surfaceFromEntity,
                                 Box2d& bounds) const;
-  /// Pushes \p entity's prepared filter stages, outermost first. \p elementLayers counts the
-  /// isolated and mask layers \p entity pushed before them, which a stage reading the backdrop
-  /// skips together with the stages that wrap it.
-  void pushFilterStages(Entity entity, std::uint32_t elementLayers);
+  /// Pushes \p entity's prepared filter stages, outermost first. \p surfaceFromEntity is the
+  /// current transform of the renderer. \p elementLayers counts the isolated and mask layers \p
+  /// entity pushed before them, which a stage reading the backdrop skips together with the stages
+  /// that wrap it.
+  void pushFilterStages(Entity entity, const Transform2d& surfaceFromEntity,
+                        std::uint32_t elementLayers);
   void popFilterStages(std::size_t count);
   /// Forget the filters prepared for this frame.
   void clearPreparedFilters();
@@ -673,13 +684,72 @@ private:
                   const components::ResolvedMarker& marker, const Vector2d& vertexPosition,
                   const Vector2d& direction, MarkerOrient::MarkerType markerOrientType,
                   const components::ComputedStyleComponent& style);
-  /// Render one mask occurrence while preserving the caller's cursor for shared content.
+  /// Render one mask occurrence while preserving the caller's cursor for shared content. Skips the
+  /// content when \p drawsContent is false.
   void renderMaskContents(RenderingInstanceView& view, Registry& registry,
                           const components::RenderingInstanceComponent& instance,
-                          const components::ResolvedMask& mask, const Box2d& shapeLocalBounds);
+                          const components::ResolvedMask& mask, bool drawsContent);
   int renderMask(RenderingInstanceView& view, Registry& registry,
                  const components::RenderingInstanceComponent& instance,
                  const components::ResolvedMask& mask);
+  int renderSingleMaskElement(RenderingInstanceView& view, Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              const components::ResolvedMask& mask);
+  /// Values that all layers of one element's mask share.
+  struct MaskLayerContext;
+  /// Region and coverage source of a `<mask>` element for one masked element.
+  struct MaskElementPlacement;
+  /// Resolves the `<mask>` element \p maskHandle for \p instance, with `mask-mode` \p mode.
+  std::optional<MaskElementPlacement> resolveMaskElement(
+      Registry& registry, const components::RenderingInstanceComponent& instance,
+      EntityHandle maskHandle, MaskMode mode);
+  /// Begins a mask and maps the canvas to its content.
+  /// @return The previous \ref surfaceFromCanvasTransform_, for the caller to restore.
+  Transform2d pushMaskElement(const MaskElementPlacement& placement,
+                              const Transform2d& surfaceFromEntity);
+  /// Draws the content of a mask layer without moving \p replayView.
+  /// @return False when \p replayView does not contain the content.
+  bool replayMaskSubtree(RenderingInstanceView& replayView, Registry& registry,
+                         const components::SubtreeInfo& subtree);
+  /// Draws the coverage of a `<mask>` layer into the active target. Returns false when incomplete.
+  bool drawMaskElementLayer(RenderingInstanceView& replayView, Registry& registry,
+                            const components::RenderingInstanceComponent& instance,
+                            const components::ResolvedMaskLayer& layer,
+                            const MaskLayerContext& context);
+  /// Draws the coverage of a CSS image layer into the active target. Returns false when incomplete.
+  bool drawCssImageLayer(Registry& registry, const components::RenderingInstanceComponent& instance,
+                         const components::ResolvedMaskLayer& layer,
+                         const MaskLayerContext& context);
+  /// Combines one layer with the coverage below it. Returns false when the result is incomplete.
+  bool drawMaskLayer(RenderingInstanceView& replayView, Registry& registry,
+                     const components::RenderingInstanceComponent& instance,
+                     const components::ResolvedMaskLayer& layer, MaskComposite op,
+                     const MaskLayerContext& context);
+  /// Draws the coverage of all \p layers into the active target, or none when one is incomplete.
+  void drawMaskLayers(RenderingInstanceView& replayView, Registry& registry,
+                      const components::RenderingInstanceComponent& instance,
+                      std::span<const components::ResolvedMaskLayer> layers,
+                      const MaskLayerContext& context);
+  /// Measures \p instance for its mask \p layers. If one of them is a CSS image, which these boxes
+  /// place and size, they include the content of external `<use>` elements.
+  /// @return No value if the frame may not measure all of that content. The element must be hidden
+  ///   then.
+  std::optional<MaskLayerContext> resolveMaskLayerContext(
+      Registry& registry, const components::RenderingInstanceComponent& instance,
+      std::span<const components::ResolvedMaskLayer> layers);
+  /// Draws a mask that is not a single `<mask>` element.
+  /// @return Number of masks pushed onto the renderer.
+  int renderMaskLayers(RenderingInstanceView& view, Registry& registry,
+                       const components::RenderingInstanceComponent& instance,
+                       const components::ResolvedMask& mask);
+  /// Counter for the lookups of mask content, or null without diagnostics.
+  [[nodiscard]] std::size_t* maskContentWorkCounter() const {
+    return securityStats_ != nullptr ? &securityStats_->maskContentInstancesVisited : nullptr;
+  }
+  /// Moves \p view past the content of the mask layers that comes next in draw order.
+  void skipAheadMaskSubtrees(RenderingInstanceView& view, Registry& registry,
+                             const components::RenderingInstanceComponent& instance,
+                             const components::ResolvedMask& mask);
   /// The surface that the content of a pattern tile is drawn into, in tile units.
   struct PatternTileSurface {
     Box2d visibleBounds;              ///< Bounds outside which content is not drawn.
@@ -715,6 +785,14 @@ private:
   /// Tells the renderer that a pattern cannot be placed, or that a text is not drawn, so a mask
   /// that lost it hides its content.
   void recordLostContent();
+
+  /// Calls \ref recordLostContent if a limit refused the content of a pattern or marker.
+  /// @param refused Whether a limit refused it.
+  void recordRefusedContent(bool refused);
+  /// \ref recordRefusedContent for the pattern \p ref of \p instance, if the element would show it.
+  void recordRefusedPattern(Registry& registry,
+                            const components::RenderingInstanceComponent& instance,
+                            const components::PaintResolvedReference& ref);
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.
   struct PaintBounds {
     Box2d box;      ///< The bounds.
@@ -769,6 +847,10 @@ private:
    * stroke, unless its content stages them, and those of its text spans' own patterns. A pattern
    * that nothing in a shape or a text shows is skipped instead, so the view stays in step with the
    * instances and no tile is left staged for a later draw.
+   *
+   * Call this and set the paint before pushing the filter stages of \p instance. The `FillPaint`
+   * and `StrokePaint` inputs of a filter then rasterize the resolved paint across the filter
+   * region.
    *
    * @param shouldCancel Polled while a text is prepared.
    * @return The patterns that the text of \p instance shows, for \ref drawElementContent.
@@ -918,7 +1000,8 @@ private:
   void forgetEffectBounds(const Registry& registry);
   /// Forget bounds and instance lists measured in every registry.
   void forgetAllEffectBounds();
-  /// Reset prepared filters, measured bounds and the pushed filter layer count for a new frame.
+  /// Reset prepared filters, measured bounds, the pushed filter layers and what masks hide. Called
+  /// at the end of each draw, also if the next one draws into the same frame.
   void resetFrameEffectState();
   /// Resolve objectBoundingBox clip units of @p instance over the content external `<use>`
   /// elements in its subtree draw, which @p clip's own resolution cannot see.
@@ -930,23 +1013,53 @@ private:
   [[nodiscard]] ResolvedClip resolveElementClip(
       const components::RenderingInstanceComponent& instance,
       const components::ComputedStyleComponent& style, Registry& registry);
+  /// Stroke bounds of an element with the content of external `<use>` elements.
+  struct ObjectStrokeBounds {
+    std::optional<Box2d> bounds;  ///< Bounds in one target space, if there is any geometry.
+    bool isIncomplete = false;    ///< Whether the frame may not measure all external content.
+
+    /// Extends the bounds by \p box, if it has a value.
+    void add(const std::optional<Box2d>& box) {
+      if (box.has_value()) {
+        bounds = bounds.has_value() ? Box2d::Union(*bounds, *box) : *box;
+      }
+    }
+  };
+  /// Where \ref externalUseGeometry adds the stroke bounds of the content that it measures.
+  struct ExternalStrokeTarget {
+    Transform2d targetFromUse;   ///< From the user space of the `<use>` to the space of the bounds.
+    ObjectStrokeBounds& result;  ///< Receives the bounds.
+  };
   /**
-   * Geometry of the fragment an external `<use>` draws, in the `<use>` element's user space, or
-   * none when @p hostEntity is not an external fragment reference. Measured once per frame; its
-   * bounds in any effect owner's space follow from \ref components::BoundGeometryPieces, which
-   * keeps them tight when the fragment's own transforms and the owner's combine.
+   * Geometry of the fragment or the whole file an external `<use>` draws, in the `<use>` element's
+   * user space, or none when @p hostEntity is not an external `<use>`. Measured once per frame, and
+   * again for each @p stroke; its bounds in any effect owner's space follow from
+   * \ref components::BoundGeometryPieces, which keeps them tight when the fragment's own transforms
+   * and the owner's combine.
    *
    * @param hostRegistry Registry holding the `<use>`.
    * @param hostEntity The `<use>` element's rendering instance.
+   * @param stroke If set, receives the stroke bounds of the same content.
    */
-  const std::vector<components::BoundsGeometryPiece>& externalUseGeometry(Registry& hostRegistry,
-                                                                          Entity hostEntity);
+  const std::vector<components::BoundsGeometryPiece>& externalUseGeometry(
+      Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke = nullptr);
   /// A collector of external `<use>` geometry into @p pieces, sharing this frame's path copies.
   components::BoundsGeometryCollector geometryCollector(
       std::vector<components::BoundsGeometryPiece>& pieces);
   /// Measure \ref externalUseGeometry without the frame cache.
-  std::vector<components::BoundsGeometryPiece> measureExternalUseGeometry(Registry& hostRegistry,
-                                                                          Entity hostEntity);
+  std::vector<components::BoundsGeometryPiece> measureExternalUseGeometry(
+      Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke);
+  /// Measure the content of the external `<use>` that is prepared in \p child for one occurrence.
+  /// \p root is the element that the `<use>` references.
+  std::vector<components::BoundsGeometryPiece> measurePreparedExternalUse(
+      Registry& child, Entity root, const ExternalStrokeTarget* stroke);
+  /// Stroke bounds of @p entity in its user space, with the content of external `<use>` elements,
+  /// measured once per frame.
+  const ObjectStrokeBounds& objectStrokeBounds(Registry& registry, Entity entity);
+  /// Adds the stroke bounds of @p entity and of the external `<use>` elements in it to @p result,
+  /// whose space is given by @p targetFromEntity.
+  void addObjectStrokeBounds(Registry& registry, Entity entity, const Transform2d& targetFromEntity,
+                             ObjectStrokeBounds& result);
   bool beginSubDocumentFontTraversal(const SVGDocumentHandle& child, Registry& hostRegistry,
                                      Entity hostEntity);
   void materializeSvgFeImage(SVGDocument& subDocument, components::filter_primitive::Image& image,
@@ -973,8 +1086,22 @@ private:
     std::size_t filterLayerCount = 0;
     bool hasEntityClip = false;
     int maskDepth = 0;
+    /// Refusals of the frame before the content of an isolated layer with opacity 0.
+    std::optional<std::uint64_t> refusalsBeforeInvisibleLayer;
+    /// The same for the layer that hides the element because its filter could not be prepared. That
+    /// layer is in the place of the filter layers.
+    std::optional<std::uint64_t> refusalsBeforeHiddenFilterResult;
   };
+  /// Pushes the clip or the viewport clip of an element. A renderer drops the losses under it when
+  /// it closes, if it leaves nothing visible, so a mask replay goes on until then. The clips that
+  /// only surround an image, a marker or a tile do not need this, because their content ends before
+  /// they close.
+  void pushElementClip(const ResolvedClip& clip);
+  /// Pops a clip of \ref pushElementClip.
+  void popElementClip();
   void popEndedSubtrees(std::vector<DeferredPop>& markers, Entity entity);
+  /// Closes the layers and clips that \p deferred counts, from the inner to the outer.
+  void popElementLayers(const DeferredPop& deferred);
   /// True when one of @p markers, or a host of the document being drawn, has a filter layer open.
   /// Surface culling is unsafe then: a filter can move content from outside the surface into view.
   bool hasOpenFilterLayer(const std::vector<DeferredPop>& markers) const;
@@ -982,6 +1109,35 @@ private:
                                          const components::RenderingInstanceComponent& instance,
                                          const components::ComputedStyleComponent& style,
                                          const std::vector<DeferredPop>& markers) const;
+  void traverseRangeEntity(RenderingInstanceView& view, Registry& registry,
+                           std::vector<DeferredPop>& localDeferred);
+  /// Opens the isolated layer, the mask and the clip of \p instance, which its filter stages
+  /// follow, and counts what its filter lost.
+  [[nodiscard]] DeferredPop pushElementLayers(
+      RenderingInstanceView& view, Registry& registry, Entity entity,
+      const components::RenderingInstanceComponent& instance,
+      const components::ComputedStyleComponent& style, bool filterHidesElement,
+      std::size_t filterLayerCount);
+  /// Counts what the filter of \p entity lost, and opens a layer with opacity 0 if that filter
+  /// hides the element. Call it when the isolated layer, the mask and the clip of the element are
+  /// open, so that an empty clip or an opacity of 0 drops the loss.
+  void pushFilterLoss(DeferredPop& deferred, Entity entity, bool filterHidesElement);
+  /// Call it after a layer with opacity 0 was pushed. The layer itself can be refused, and that
+  /// counts.
+  /// @return Refusals to pass to \ref leaveInvisibleLayer.
+  std::uint64_t enterInvisibleLayer();
+  /// Call it after a layer with opacity 0 was popped. Drops the refusals inside it.
+  void leaveInvisibleLayer(std::uint64_t refusalsBefore);
+  /// Opens the isolated layer that an element with \p style and \p opacity needs, if any.
+  void pushElementIsolatedLayer(DeferredPop& deferred,
+                                const components::ComputedStyleComponent& style, double opacity);
+  /// Closes the layer of \ref pushElementIsolatedLayer. If it has opacity 0, what the frame refused
+  /// inside it is no loss for a mask.
+  void popElementIsolatedLayer(const DeferredPop& deferred);
+  [[nodiscard]] bool shouldCullRangeDraw(Registry& registry,
+                                         const components::RenderingInstanceComponent& instance,
+                                         const components::ComputedStyleComponent& style,
+                                         bool filterHidesElement, bool insideFilterLayer) const;
 
   /**
    * Draw-time context-paint state for a marker subtree: maps the coordinate spaces in which the
@@ -1057,6 +1213,9 @@ private:
     const Vector2i size = cullingSurfaceSize();
     return fullSurfaceBounds_.value_or(Box2d(Vector2d::Zero(), Vector2d(size.x, size.y)));
   }
+  /// Surface-space bounds of everything that can be drawn into the current target, which is the
+  /// innermost open filter layer, or the frame.
+  [[nodiscard]] Box2d targetSurfaceBounds() const;
   /// Whether a draw with these surface-space bounds cannot change a pixel.
   [[nodiscard]] bool cullsSurfaceBox(const Box2d& surfaceBox) const;
   std::optional<Box2d> cullingBounds_;
@@ -1073,6 +1232,11 @@ private:
 
   /// Filter layers currently pushed on the renderer by this driver.
   std::size_t pushedFilterLayers_ = 0;
+
+  /// For each of these layers, the part of the surface that can be drawn into it. It can be larger
+  /// than the surface, because the filter can move content into view. Empty at the start of a
+  /// pattern tile, which has its own surface.
+  std::vector<Box2d> filterCaptureBounds_;
 
   /// True while drawing a sub-document under a filter layer its host opened. Culling against the
   /// surface is unsafe there, as it is under the sub-document's own filter layers.
@@ -1101,8 +1265,25 @@ private:
   /// Charges each clip shape as one outline within \ref kClipGeometryCopyLimits.
   RendererTextMaterializationBudget ownedClipGeometryCopyBudget_{kClipGeometryCopyLimits};
   RendererTextMaterializationBudget* clipGeometryCopyBudget_ = &ownedClipGeometryCopyBudget_;
+  RendererCssMaskWorkBudget ownedCssMaskWorkBudget_;
+  RendererCssMaskWorkBudget* cssMaskWorkBudget_ = &ownedCssMaskWorkBudget_;
   std::size_t maximumSnapshotCommands_ = RenderSnapshot::kMaximumCommandCount;
   std::size_t maximumSnapshotDecorationBytes_ = RenderSnapshot::kMaximumCapturedDecorationBytes;
+  /// Paint servers of the CSS gradient mask layers drawn in the current frame.
+  Registry cssMaskGradients_;
+  /// Number of mask layers whose `<mask>` content is being drawn, one inside the other.
+  int maskReplayDepth_ = 0;
+  /// Element clips and isolated layers with opacity 0 that are open in the innermost mask layer
+  /// that is being drawn. A loss inside them does not end the mask, because it may not count when
+  /// they close, and what follows them can still show or hide something.
+  int openLossScopes_ = 0;
+  /// Refusals of the frame when the innermost mask opened that is now being drawn.
+  std::uint64_t maskRefusalsBefore_ = 0;
+  /// Instances up to this draw order are hidden because their mask has no coverage.
+  int maskSuppressedUntilDrawOrder_ = -1;
+  bool currentEntityMaskSuppressed_ = false;
+  std::vector<bool> pushedFilterStageLive_;
+  const std::function<bool()>* activeCancelPoll_ = nullptr;
   SecurityStats* securityStats_ = nullptr;
   class DeferredWarnings;
   class UsageBeforeCapture;
@@ -1112,8 +1293,21 @@ private:
   StylePassScheduler scheduler_ = {};
 
   void syncFilterPreparationStats();
-  bool pushRangeEntityIsolatedLayer(Entity entity, const components::ComputedStyleComponent& style,
-                                    bool filterHidesElement);
+  bool shouldStopTraversal() const;
+  /// Whether the frame refused work after the innermost mask opened that is now being drawn. The
+  /// missing work could have hidden something, so that mask must not show anything.
+  [[nodiscard]] bool lostMaskCoverage() const;
+  /// Records that the frame refused work that a mask needs.
+  void recordRefusedMaskWork();
+  /// Removes the coverage that was drawn into the open mask. A renderer that has a
+  /// \ref RendererCssMaskWorkBudget also does this for each loss that it counts.
+  void clearMaskCoverage();
+  static bool ShouldStopTraversalThunk(const void* driver);
+  void popRemainingSubtrees(std::vector<DeferredPop>& stack);
+  bool isMaskedInstanceSuppressed(const components::RenderingInstanceComponent& instance) const;
+  void suppressMaskedInstance(Registry& registry,
+                              const components::RenderingInstanceComponent& instance);
+  bool pushRangeEntityIsolatedLayer(Entity entity, const components::ComputedStyleComponent& style);
   /// Paints the canvas background as the first draw of the root element group when @p entity is
   /// the root, inside its pushed opacity, mask, clip-path and filter layers, then restores the
   /// entity's transform and @p paint. Paints nothing when @p filterHidesElement is set. Called once
@@ -1131,6 +1325,9 @@ private:
   /// Per-registry object bounding boxes measured this frame; see \ref objectBoundingBox.
   std::unordered_map<const Registry*, std::unordered_map<Entity, std::optional<Box2d>>>
       objectBoundsCache_;
+  /// Per-registry stroke bounds measured this frame; see \ref objectStrokeBounds.
+  std::unordered_map<const Registry*, std::unordered_map<Entity, ObjectStrokeBounds>>
+      objectStrokeBoundsCache_;
   /// Per-registry external `<use>` content geometry measured this frame; see
   /// \ref externalUseGeometry.
   std::unordered_map<const Registry*,
