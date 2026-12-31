@@ -177,8 +177,8 @@ public:
   friend bool operator==(const JsonValue& lhs, const JsonValue& rhs);
 
 private:
-  // Destruction, copy, and equality recurse over container depth; callers parsing untrusted input
-  // should bound nesting via JsonLimits::maxDepth.
+  // INVARIANT: Destruction, copy, and equality recurse over container depth; callers parsing
+  // untrusted input must bound nesting via JsonLimits::maxDepth to avoid stack overflow.
   std::variant<std::monostate, bool, std::int64_t, std::uint64_t, double, std::string, Array,
                Object>
       storage_;
