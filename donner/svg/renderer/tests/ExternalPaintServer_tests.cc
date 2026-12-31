@@ -653,6 +653,81 @@ TEST(ExternalPaintServerTests, UrlsPastTheDocumentLimitUseTheFallback) {
   EXPECT_THAT(warnings.warnings(), SizeIs(1));
 }
 
+/// Shapes outside the canvas with gradients of so many documents that every further one is refused.
+std::string DocumentsPastTheLimit() {
+  constexpr int kCount = 70;
+  std::string content;
+  for (int i = 0; i < kCount; ++i) {
+    content += "<rect x=\"-9\" width=\"3\" height=\"3\" fill=\"" +
+               PaintUrl("<desc>" + std::to_string(i) + "</desc>" + Linear("red", "red")) + "\"/>";
+  }
+  return content;
+}
+
+/// A lime square behind a white mask that \p maskContent changes.
+std::string MaskedSquare(std::string_view maskContent) {
+  return "<mask id=\"hide\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"32\" "
+         "height=\"32\">"
+         "<rect width=\"32\" height=\"32\" fill=\"white\"/>" +
+         std::string(maskContent) +
+         "</mask><rect width=\"32\" height=\"32\" fill=\"lime\" mask=\"url(#hide)\"/>";
+}
+
+TEST(ExternalPaintServerTests, MaskShowsNothingIfALimitRefusedItsGradient) {
+  const std::string black = Linear("black", "black");
+  for (const PaintUse& use : PaintUses()) {
+    SCOPED_TRACE(use.label);
+    const std::string expected = black + MaskedSquare(use.content("url(#g)"));
+    EXPECT_THAT(DrawHost(expected).pixels, Ne(DrawHost("").pixels))
+        << "The mask must show something for the comparison to mean anything";
+    ExpectSameDrawing(MaskedSquare(use.content(PaintUrl(black))), expected,
+                      "mask_" + std::string(use.label));
+
+    ExpectSameDrawing(DocumentsPastTheLimit() + MaskedSquare(use.content(PaintUrl(black))), "",
+                      "mask_refused_" + std::string(use.label));
+  }
+}
+
+TEST(ExternalPaintServerTests, MaskDoesNotUseTheFallbackOfARefusedGradient) {
+  const std::string paint = PaintUrl(Linear("black", "black")) + " white";
+  ExpectSameDrawing(DocumentsPastTheLimit() +
+                        MaskedSquare("<rect width=\"9\" height=\"32\" fill=\"" + paint + "\"/>"),
+                    "", "mask_refused_with_fallback");
+}
+
+TEST(ExternalPaintServerTests, MaskLosesNothingToARefusedGradientThatNoOneSees) {
+  const std::string paint = PaintUrl(Linear("black", "black"));
+  for (const std::string_view attributes :
+       {"fill-opacity=\"0\"", "opacity=\"0\"", "visibility=\"hidden\"", "x=\"40\""}) {
+    SCOPED_TRACE(attributes);
+    ExpectSameDrawing(
+        DocumentsPastTheLimit() + MaskedSquare("<rect width=\"9\" height=\"9\" fill=\"" + paint +
+                                               "\" " + std::string(attributes) + "/>"),
+        "<rect width=\"32\" height=\"32\" fill=\"lime\"/>", "mask_refused_unseen");
+  }
+}
+
+TEST(ExternalPaintServerTests, MaskUsesTheFallbackOfABrokenUrl) {
+  const std::string broken = "url(data:image/svg+xml;base64,!!!!#g)";
+  for (const std::string_view fallback : {"none", "black"}) {
+    SCOPED_TRACE(fallback);
+    const auto content = [](std::string_view paint) {
+      return MaskedSquare("<rect width=\"9\" height=\"32\" fill=\"" + std::string(paint) + "\"/>");
+    };
+    ExpectSameDrawing(content(broken + " " + std::string(fallback)), content(fallback),
+                      "mask_broken_url");
+  }
+}
+
+TEST(ExternalPaintServerTests, MaskRecoversWhenTheRefusedGradientIsReplaced) {
+  const std::string mask = MaskedSquare("<rect width=\"9\" height=\"32\" fill=\"" +
+                                        PaintUrl(Linear("black", "black")) + "\"/>");
+  SVGDocument document = Parse(Host("<g>" + DocumentsPastTheLimit() + "</g>" + mask));
+  ExpectDraws(document, "", "mask_before_the_change");
+  Get(document, "mask > rect + rect").setAttribute("fill", "black");
+  ExpectDraws(document, MaskedSquare("<rect width=\"9\" height=\"32\"/>"), "mask_after_the_change");
+}
+
 TEST(ExternalPaintServerTests, WarnsOnceAboutABrokenUrl) {
   const std::string rect =
       "<rect width=\"9\" height=\"9\" fill=\"url(data:image/svg+xml;base64,!!!!#g)\"/>";

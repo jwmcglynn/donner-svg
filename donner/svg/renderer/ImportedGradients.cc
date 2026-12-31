@@ -42,6 +42,7 @@ struct ImportedGradient {
 /// A document in a `data:` URL, and the gradients that are copied from it.
 struct ImportedDocument {
   std::optional<SVGDocumentHandle> document;  //!< Empty if the URL cannot be used.
+  bool refused = false;                       //!< Whether a limit is the reason for that.
   std::uint64_t pass = 0;                     //!< Pass that last acquired it.
   std::uint64_t version = 0;                  //!< Rises when a gradient in it may have changed.
   std::uint64_t preparations = 0;             //!< See \ref PreparationCount, for \ref version.
@@ -135,8 +136,12 @@ void UpdateDocument(Registry& registry, const Reference& reference, ImportedDocu
     PrepareDocument(registry, access.registry());
     preparations = PreparationCount(access.registry());
   }
-  if (document != imported.document || preparations != imported.preparations) {
+  const bool refused =
+      !document && resources != nullptr && resources->isPaintServerDocumentRefused(reference);
+  if (document != imported.document || preparations != imported.preparations ||
+      refused != imported.refused) {
     ++imported.version;
+    imported.refused = refused;
     imported.document = std::move(document);
     imported.preparations = preparations;
   }
@@ -148,6 +153,26 @@ void DestroyCopy(Registry& registry, ImportedGradient& gradient) {
     gradient.copy = entt::null;
   }
   gradient.transform.reset();
+}
+
+/// The entity of \p gradient, created if there is none.
+EntityHandle EnsureCopy(Registry& registry, const RcString& href, ImportedGradient& gradient) {
+  if (gradient.copy == entt::null) {
+    gradient.copy = registry.create();
+    // INVARIANT: The copy counts as attached, so a lease on it never collects it as a detached
+    // element and never adds this component without write access.
+    registry.emplace<NodeLifetimeComponent>(gradient.copy).markAttached();
+    registry.emplace<ImportedGradientComponent>(gradient.copy, href);
+  }
+  return EntityHandle(registry, gradient.copy);
+}
+
+/// Make \p gradient the stand-in for a gradient of a document that a limit refused.
+void SetRefused(Registry& registry, const RcString& href, ImportedGradient& gradient) {
+  DestroyCopy(registry, gradient);
+  auto& computed = EnsureCopy(registry, href, gradient).emplace<ComputedGradientComponent>();
+  computed.initialized = true;
+  computed.contentRefused = true;
 }
 
 /// Copy the gradient \p id of \p document to the entity of \p gradient, creating that entity if
@@ -164,14 +189,7 @@ void CopyGradient(Registry& registry, const std::optional<SVGDocumentHandle>& do
     DestroyCopy(registry, gradient);
     return;
   }
-  if (gradient.copy == entt::null) {
-    gradient.copy = registry.create();
-    // INVARIANT: The copy counts as attached, so a lease on it never collects it as a detached
-    // element and never adds this component without write access.
-    registry.emplace<NodeLifetimeComponent>(gradient.copy).markAttached();
-    registry.emplace<ImportedGradientComponent>(gradient.copy, href);
-  }
-  const EntityHandle target(registry, gradient.copy);
+  const EntityHandle target = EnsureCopy(registry, href, gradient);
   CopyComponent<ComputedGradientComponent>(source, target);
   CopyComponent<ComputedLinearGradientComponent>(source, target);
   CopyComponent<ComputedRadialGradientComponent>(source, target);
@@ -183,7 +201,11 @@ void CopyGradient(Registry& registry, const std::optional<SVGDocumentHandle>& do
 void UpdateGradient(Registry& registry, const ImportedDocument& document, const RcString& id,
                     const RcString& href, ImportedGradient& gradient) {
   if (gradient.version != document.version) {
-    CopyGradient(registry, document.document, id, href, gradient);
+    if (document.refused) {
+      SetRefused(registry, href, gradient);
+    } else {
+      CopyGradient(registry, document.document, id, href, gradient);
+    }
     gradient.version = document.version;
   }
   if (gradient.copy == entt::null) {

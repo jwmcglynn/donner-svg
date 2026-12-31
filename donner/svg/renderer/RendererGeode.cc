@@ -10372,8 +10372,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// Resolves \p ref against \p geometryBounds into \p out, converting its stops into \p stops
   /// once \p charge admits them. Once the frame's stop budget or geometry budget has refused a
   /// draw, the frame draws nothing more, as on the CPU renderer, so nothing is resolved or
-  /// converted and \p out is marked refused. A gradient whose numbers cannot be evaluated counts as
-  /// a refusal for the masks if it can be seen.
+  /// converted and \p out is marked refused. A gradient whose numbers cannot be evaluated, or whose
+  /// document a limit refused, counts as a refusal for the masks if it can be seen.
   /// @param paintedPath Path that is painted, or null if it is not known.
   void resolveGradient(const components::PaintResolvedReference& ref, const Box2d& geometryBounds,
                        const Path* paintedPath, float opacity,
@@ -10392,7 +10392,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                                paint.currentColor, opacity, stops, charge);
     }
     out.refused = charge.refused;
-    if (IsGradientLost(charge, out, geometryBounds) &&
+    if ((IsContentRefused(ref) || IsGradientLost(charge, out, geometryBounds)) &&
         CanLeaveMark(ref, paint.currentColor, opacity) && isVisibleOnTarget(paintedPath)) {
       cssMaskWorkBudget->recordRefusal();
     }
