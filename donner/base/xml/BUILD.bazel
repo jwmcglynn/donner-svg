@@ -85,6 +85,7 @@ donner_cc_library(
         "XMLParser.h",
         "XMLTokenType.h",
         "XMLTokenizer.h",
+        "internal/DoctypeScanner.h",
         "internal/XMLDocumentRegistry.h",
     ],
     copts = _XML_EDIT_COPTS,
@@ -126,6 +127,7 @@ sh_test(
 donner_cc_test(
     name = "xml_tests",
     srcs = [
+        "tests/DoctypeScanner_tests.cc",
         "tests/XMLEscape_tests.cc",
         "tests/XMLNode_tests.cc",
         "tests/XMLParser_tests.cc",

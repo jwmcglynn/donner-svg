@@ -139,6 +139,12 @@ void AddViewClass(ClassBuilder& builder, ElementView view, const char* name,
   DomObjects::Of(builder.context()).setViewPrototype(builder.context(), view, prototype);
 }
 
+bool InitRectView(JSContext* context, JSValueConst object) {
+  ClassBuilder builder(context);
+  builder.addMembers(object, kRectMembers);
+  return builder.succeeded();
+}
+
 constexpr std::array kAnimatedStringMembers = {
     // SPEC: SVG 2, section 4.6.7: `animVal` shows the same value as `baseVal`.
     Property<&GetString>("animVal"),
@@ -181,7 +187,11 @@ void AddAnimatedValueClasses(ClassBuilder& builder) {
   AddViewClass(builder, ElementView::AnimatedString, "SVGAnimatedString", kAnimatedStringMembers);
   AddViewClass(builder, ElementView::AnimatedNumber, "SVGAnimatedNumber", kAnimatedNumberMembers);
   AddViewClass(builder, ElementView::AnimatedRect, "SVGAnimatedRect", kAnimatedRectMembers);
-  AddViewClass(builder, ElementView::Rect, "SVGRect", kRectMembers);
+  DomObjects& objects = DomObjects::Of(builder.context());
+  objects.setViewPrototype(
+      builder.context(), ElementView::Rect,
+      JS_DupValue(builder.context(), objects.geometryPrototype(GeometryInterface::DOMRect)));
+  objects.setViewInitializer(ElementView::Rect, &InitRectView);
   AddLengthClasses(builder);
 }
 

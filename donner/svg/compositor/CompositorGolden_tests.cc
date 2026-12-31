@@ -42,6 +42,7 @@
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/common/RenderingInstanceView.h"
+#include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/source/SourceView.h"
 
@@ -613,6 +614,74 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorMatchesFullRender) {
   ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
                                     "compositor_root_background_promoted_matches_full");
 }
+
+// A filter function reads content from outside the canvas up to a limit that depends on that filter
+// alone. The shadow of one element is within the limit and the shadow of the other is past it. Both
+// must look the same in a cached layer, in a layer drawn again on its own, and in the full render.
+class CompositorFilterFromOutsideTest : public CompositorGoldenTest,
+                                        public testing::WithParamInterface<Vector2i> {};
+
+TEST_P(CompositorFilterFromOutsideTest, FilterFunctionsMatchFullRender) {
+#ifndef DONNER_FILTERS_ENABLED
+  GTEST_SKIP() << "Draws CSS filter functions";
+#endif
+  const Vector2i size = GetParam();
+  viewport_.size = Vector2d(size.x, size.y);
+  const std::string width = std::to_string(size.x);
+  const std::string height = std::to_string(size.y);
+  const int pastOffset = size.x * 4 / 5;
+  SVGDocument document = parseDocument(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + width + "\" height=\"" + height +
+      "\"><rect width=\"" + width + "\" height=\"" + height + R"svg(" fill="white"/>
+      <rect id="within" x="-60" y="10" width="20" height="20"
+            style="filter: drop-shadow(80px 0 0 red)"/>
+      <rect id="past" y="60" width="20" height="20" x=")svg" +
+      std::to_string(20 - pastOffset) + "\" style=\"filter: drop-shadow(" +
+      std::to_string(pastOffset) + R"svg(px 0 0 red)"/>
+      <rect id="other" x="100" y="10" width="20" height="20" fill="green"/>
+    </svg>
+  )svg");
+  auto within = document.querySelector("#within");
+  auto past = document.querySelector("#past");
+  auto other = document.querySelector("#other");
+  ASSERT_THAT(within, testing::Optional(testing::_));
+  ASSERT_THAT(past, testing::Optional(testing::_));
+  ASSERT_THAT(other, testing::Optional(testing::_));
+
+  CompositorConfig config;
+  config.complexityBucketing = false;
+  config.immediateStaticSpans = false;
+  config.dynamicImmediateStaticSpans = false;
+  CompositorController compositor(document, renderer_, config);
+  const auto expectSamePicture = [&](std::string_view step) {
+    ExpectCompositorMatchesFullRender(
+        compositor, renderer_, viewport_,
+        "compositor_filter_from_outside_" + width + "_" + std::string(step));
+    const bool tiled = svg::ActiveRendererBackend() == RendererBackend::Geode && size.x > 512;
+    EXPECT_THAT(renderer_.resourceStats().filterTiledGraphs, testing::Eq(tiled ? 2u : 0u))
+        << "Premise: both filters run in tiles on the larger canvas of the GPU renderer";
+    const RendererBitmap full = renderer_.takeSnapshot();
+    EXPECT_THAT(getPixel(full, 30, 22), IsRed()) << step;
+    EXPECT_THAT(getPixel(full, 30, 72), IsWhite()) << step;
+  };
+  compositor.renderFrame(viewport_);
+  expectSamePicture("cached");
+  EXPECT_THAT(compositor.findLayerForTest(within->unsafeEntityHandle().entity()),
+              testing::NotNull());
+
+  other->setAttribute("x", "120");
+  expectSamePicture("other_moved");
+  within->setAttribute("y", "14");
+  expectSamePicture("within_drawn_again");
+  past->setAttribute("y", "64");
+  expectSamePicture("past_drawn_again");
+}
+
+INSTANTIATE_TEST_SUITE_P(CanvasSizes, CompositorFilterFromOutsideTest,
+                         testing::Values(Vector2i(200, 100), Vector2i(1200, 700)),
+                         [](const testing::TestParamInfo<Vector2i>& info) {
+                           return std::to_string(info.param.x) + "x" + std::to_string(info.param.y);
+                         });
 
 // The span that begins at the root carries the canvas background, so its cached tile covers the
 // canvas even when the span's own content is a small box (which would otherwise crop the tile)

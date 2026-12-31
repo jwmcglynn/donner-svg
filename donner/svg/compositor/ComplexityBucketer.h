@@ -131,6 +131,18 @@ public:
   /// assignments don't linger into the rebuilt document.
   void clear() { bucketHints_.clear(); }
 
+  /// Drop the bucket hint held for @p entity, if any.
+  /// @param entity Subtree root whose complexity-bucket hint should be released.
+  /// @return True when an active hint was removed.
+  bool dropHint(Entity entity) {
+    if (bucketHints_.erase(entity) == 0) {
+      return false;
+    }
+    ++stats_.bucketsDropped;
+    stats_.bucketsActive = static_cast<uint32_t>(bucketHints_.size());
+    return true;
+  }
+
   /// Like `clear()`, but releases each hint's registry pointer first so
   /// the dtor becomes a no-op. Used from `CompositorController::resetAll
   /// Layers` after `setDocument` has replaced the entity space - the old

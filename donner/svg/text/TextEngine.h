@@ -242,6 +242,41 @@ public:
   /// Extract an outline at the effective OpenType variation coordinates.
   Path glyphOutline(FontHandle font, int glyphIndex, float scale, bool allowSyntheticOblique,
                     const FontVariationSettings& variations) const;
+  /// Result of shaping a short UTF-8 string into an outline with optional family fallback.
+  struct ShapedTextOutlineResult {
+    Path outline;     ///< Combined glyph outlines, or empty when unavailable or rejected.
+    FontHandle font;  ///< Selected font face that produced \ref outline.
+  };
+
+  /// Optional per-request work limits and admission callbacks for
+  /// \ref shapedTextOutlineWithFallback and \ref shapedTextOutlineResultWithFallback.
+  struct ShapedTextOutlineBudget {
+    std::size_t* remainingWork = nullptr;  ///< Shared geometry and shaping work allowance.
+    /// Pre-decode admission callback invoked before decoding each glyph outline.
+    std::function<bool(FontHandle, int, const std::optional<FontManager::GlyphOutlineComplexity>&,
+                       bool isTrustedFont)>
+        admitGlyph;
+    /// Post-decode admission callback used when pre-decode complexity was unavailable.
+    std::function<bool(const Path&)> admitOutline;
+  };
+
+  /// Shape a short UTF-8 string (such as a `text-emphasis-style` grapheme mark) and return the
+  /// combined outline of its shaped glyphs at \p pixelHeight pixels, or an empty path when
+  /// unavailable.
+  Path shapedTextOutline(FontHandle font, float pixelHeight, std::string_view utf8) const;
+  /// Shape a short UTF-8 string using \p primaryFont first and falling back through \p families
+  /// (at \p weight, \p style, and \p stretch) when \p primaryFont lacks glyphs for it.
+  Path shapedTextOutlineWithFallback(FontHandle primaryFont, float pixelHeight,
+                                     std::string_view utf8, std::span<const RcString> families,
+                                     int weight, int style, int stretch) const;
+  /// Shape a short UTF-8 string with family fallback, returning both the outline and the winning
+  /// face while enforcing \p budget before shaping and before decoding each glyph outline.
+  ShapedTextOutlineResult shapedTextOutlineResultWithFallback(
+      FontHandle primaryFont, float pixelHeight, std::string_view utf8,
+      std::span<const RcString> families, int weight, int style, int stretch,
+      const ShapedTextOutlineBudget& budget, const FontVariationSettings* variations = nullptr,
+      bool allowSyntheticOblique = true, FontVariant fontVariant = FontVariant::Normal,
+      FontSynthesisSmallCaps fontSynthesisSmallCaps = FontSynthesisSmallCaps::Auto) const;
   /// Return the requested coordinates that \p font can apply, clamped to its axis ranges. Static
   /// faces return an empty list, so caches can share their glyphs between requests.
   FontVariationSettings appliedFontVariations(FontHandle font,

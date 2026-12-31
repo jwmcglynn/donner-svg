@@ -11,6 +11,8 @@
 
 #if defined(__linux__)
 #include <ucontext.h>
+#elif defined(__APPLE__)
+#include <sys/ucontext.h>
 #endif
 
 #include <array>
@@ -210,8 +212,10 @@ void prewarmSymbolization() {
 /// interrupted code, and it cannot always continue from there: a call through a null function
 /// pointer stops at program counter 0, which glibc drops, leaving the trace empty, and a jump to
 /// any other unmapped address faults again inside the unwinder, which ends the process before the
-/// trace prints. The registers still name the faulting call site: on AArch64, a call leaves the
-/// caller's return address in the link register until the callee saves it.
+/// trace prints. On macOS, `backtrace` follows saved frame pointers only, so the trace starts at
+/// the caller of the interrupted function. The registers still name the faulting call site: on
+/// AArch64, a call leaves the caller's return address in the link register until the callee saves
+/// it.
 void printFaultRegisters(const siginfo_t* info, const void* context) {
   if (info != nullptr && (info->si_signo == SIGSEGV || info->si_signo == SIGBUS)) {
     writeToStderr("Fault address: ");
@@ -230,6 +234,16 @@ void printFaultRegisters(const siginfo_t* info, const void* context) {
   const auto* ucontext = static_cast<const ucontext_t*>(context);
   printLabelledAddress("Interrupted PC:", static_cast<uintptr_t>(ucontext->uc_mcontext.pc));
   printLabelledAddress("Link register: ", static_cast<uintptr_t>(ucontext->uc_mcontext.regs[30]));
+#elif defined(__APPLE__) && defined(__x86_64__)
+  const auto* ucontext = static_cast<const ucontext_t*>(context);
+  printLabelledAddress("Interrupted PC:",
+                       static_cast<uintptr_t>(ucontext->uc_mcontext->__ss.__rip));
+#elif defined(__APPLE__) && defined(__aarch64__)
+  const auto* ucontext = static_cast<const ucontext_t*>(context);
+  printLabelledAddress("Interrupted PC:",
+                       __darwin_arm_thread_state64_get_pc(ucontext->uc_mcontext->__ss));
+  printLabelledAddress("Link register: ",
+                       __darwin_arm_thread_state64_get_lr(ucontext->uc_mcontext->__ss));
 #endif
 }
 

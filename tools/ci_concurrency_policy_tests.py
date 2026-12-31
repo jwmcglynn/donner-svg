@@ -1,15 +1,21 @@
-"""Workflow runs are cancelled only when a newer commit supersedes their pull request head.
+"""Workflow runs are cancelled only for a superseded pull request head or a closed pull request.
 
 A cancelled run leaves no verdict for the commit it was testing, so a failure it would have found
-surfaces later, somewhere else. That loss is acceptable for exactly one kind of run: a
-pull_request run for a commit that is no longer its pull request's head, because the new head's
-run replaces it and the old commit can no longer merge. Two GitHub settings cancel runs:
+surfaces later, somewhere else. That loss is acceptable for exactly two kinds of run:
+
+- A pull_request run for a commit that is no longer its pull request's head, because the new
+  head's run replaces it and the old commit can no longer merge.
+- A pull_request run of a merged or closed pull request, because its verdict can no longer stop a
+  merge, and a change merged into main is tested again by the push.
+
+Two GitHub settings cancel runs:
 
 - `cancel-in-progress: true` (or an expression) cancels the running run of the same group.
 - Any concurrency group shared between runs also cancels a run that is still queued in that group
   when a newer one arrives, even with `cancel-in-progress: false`.
 
-So every `cancel-in-progress` is either the literal `false` or the head-commit setting below, and
+So every `cancel-in-progress` is the literal `false`, the head-commit setting below, or the setting
+of pr_closed.yml, whose jobs join the head-commit groups of the pull request that closed, and
 every concurrency group is unique per run, the head-commit group, or listed below with the reason
 a shared group is wanted.
 
@@ -55,11 +61,18 @@ SUPERSEDED_HEAD_WORKFLOWS = {
     "sanitizers-pr.yml",
 }
 
+# The workflow that cancels the runs of a closed pull request, and its exact job-level setting. Each
+# job stands in for one superseded-head workflow, by name.
+CLOSED_WORKFLOW = "pr_closed.yml"
+CLOSED_GROUP = "ci-${{ matrix.workflow }}-pr-${{ github.event.pull_request.number }}"
+
 # Triggers whose runs must never share the head-commit group: publication and privileged runs.
 _FORBIDDEN_TRIGGERS = ("release", "pull_request_target", "workflow_run")
 
 # Concurrency groups shared between runs, keyed by (file name, group expression).
 SHARED_GROUPS = {
+    (CLOSED_WORKFLOW, CLOSED_GROUP):
+        "Joins the head-commit groups of a pull request that was merged or closed.",
     ("deploy_docs.yaml", "pages-publish"):
         "Serializes manual and automatic publication of the one complete Pages site; the latest "
         "request supersedes a queued older one while the active transaction remains uncancelled.",
@@ -151,7 +164,28 @@ class ConcurrencyPolicyTest(unittest.TestCase):
             for _, cancel in _settings(workflow):
                 if cancel not in (None, "false"):
                     cancelling.add(name)
-        self.assertEqual(cancelling, SUPERSEDED_HEAD_WORKFLOWS)
+        self.assertEqual(cancelling, SUPERSEDED_HEAD_WORKFLOWS | {CLOSED_WORKFLOW})
+
+    def test_a_closed_pull_request_cancels_exactly_the_superseded_head_workflows(self):
+        workflow = self.workflows[CLOSED_WORKFLOW]
+        self.assertEqual(list(_settings(workflow)), [(CLOSED_GROUP, "true")])
+        # No other event may reach the cancelling jobs, and they need no token.
+        self.assertEqual(re.findall(r"(?m)^  (\w+):", _triggers(workflow)), ["pull_request"])
+        self.assertEqual(_pull_request_types(_triggers(workflow)), ["closed"])
+        self.assertIn("\npermissions: {}\n", workflow)
+
+        matrix = re.search(r"(?m)^        workflow:\n((?:          - .+\n)+)", workflow)
+        self.assertIsNotNone(matrix, "the matrix lists the workflow names")
+        listed = re.findall(r"- (.+)", matrix.group(1))
+        names = [re.match(r"name: (.+)\n", self.workflows[name]).group(1)
+                 for name in SUPERSEDED_HEAD_WORKFLOWS]
+        self.assertEqual(sorted(listed), sorted(names))
+
+        # The group a job joins is the one the workflow's own pull request runs use.
+        head_group = re.search(r"format\('(ci-[^']+-pr-[^']+)'", HEAD_COMMIT_GROUP).group(1)
+        self.assertEqual(
+            head_group.replace("{0}", "${{ matrix.workflow }}")
+            .replace("{1}", "${{ github.event.pull_request.number }}"), CLOSED_GROUP)
 
     def test_superseded_head_workflows_use_exactly_the_head_commit_setting(self):
         for name in sorted(SUPERSEDED_HEAD_WORKFLOWS):

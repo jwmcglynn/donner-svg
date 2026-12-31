@@ -18,6 +18,7 @@
 #include "donner/base/Utils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGTextElement.h"
@@ -1910,6 +1911,26 @@ TEST(SVGBoundingBoxTests, PseudoElementStrokeFontIsResolvedOncePerStyle) {
                                          /*includeStroke=*/true),
               testing::Optional(MatchesBox(bounds)));
   EXPECT_THAT(resolutions, testing::Eq(1)) << "getShapeWorldBounds";
+}
+
+TEST(SVGBoundingBoxTests, DeepNestedGroupsComputeBBoxIteratively) {
+  constexpr int kDepth = 2000;
+  SVGDocument document =
+      ParseDocument(R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"></svg>)svg");
+  SVGElement current = document.svgElement();
+  for (int i = 0; i < kDepth; ++i) {
+    SVGGElement group = SVGGElement::Create(document);
+    current.appendChild(group);
+    current = group;
+  }
+  SVGRectElement rect = SVGRectElement::Create(document);
+  rect.setAttribute("x", "3");
+  rect.setAttribute("y", "4");
+  rect.setAttribute("width", "5");
+  rect.setAttribute("height", "6");
+  current.appendChild(rect);
+
+  EXPECT_THAT(document.svgElement().getBBox(), IsBox(3, 4, 5, 6));
 }
 
 }  // namespace

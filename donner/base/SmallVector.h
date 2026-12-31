@@ -4,8 +4,10 @@
 #include <cassert>
 #include <cstddef>
 #include <initializer_list>
+#include <limits>
 #include <new>
 #include <ostream>
+#include <type_traits>
 #include <utility>
 
 #include "donner/base/Utils.h"
@@ -56,7 +58,7 @@ public:
   ~SmallVector() {
     clear();
     if (isLong_) {
-      ::operator delete(data_.longData);
+      deallocateHeap(data_.longData);
     }
   }
 
@@ -122,7 +124,7 @@ public:
     if (this != &other) {
       clear();
       if (isLong_) {
-        ::operator delete(data_.longData);
+        deallocateHeap(data_.longData);
       }
 
       size_ = other.size_;
@@ -147,7 +149,7 @@ public:
   }
 
   /**
-   * Adds an element to the end of the vector.
+   * Adds an element to the end of the vector by copy.
    *
    * @param value The value to add.
    */
@@ -157,6 +159,25 @@ public:
     new (data() + size_) T(value);
     ++size_;
   }
+
+  /**
+   * Adds an element to the end of the vector by move.
+   *
+   * @param value The value to move-add.
+   */
+  void push_back(T&& value) {
+    ensureCapacity(size_ + 1);
+
+    new (data() + size_) T(std::move(value));
+    ++size_;
+  }
+
+  /**
+   * Ensures capacity for at least \p minCapacity elements without changing \ref size().
+   *
+   * @param minCapacity Minimum element capacity required.
+   */
+  void reserve(std::size_t minCapacity) { ensureCapacity(minCapacity); }
 
   /**
    * Constructs an element in-place at the end of the vector.
@@ -415,6 +436,24 @@ private:
     return reinterpret_cast<const T*>(data_.shortData.data + (index * sizeof(T)));
   }
 
+  static T* allocateHeap(std::size_t count) {
+    UTILS_RELEASE_ASSERT(count <= std::numeric_limits<std::size_t>::max() / sizeof(T));
+    const std::size_t bytes = count * sizeof(T);
+    if constexpr (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
+      return static_cast<T*>(::operator new(bytes, std::align_val_t{alignof(T)}));
+    } else {
+      return static_cast<T*>(::operator new(bytes));
+    }
+  }
+
+  static void deallocateHeap(T* ptr) noexcept {
+    if constexpr (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
+      ::operator delete(ptr, std::align_val_t{alignof(T)});
+    } else {
+      ::operator delete(ptr);
+    }
+  }
+
   /**
    * Ensures that the vector has enough capacity to store the specified number of elements.
    *
@@ -425,8 +464,10 @@ private:
       return;
     }
 
-    std::size_t newCapacityAdjusted = std::max(capacity_ * 2, newCapacity);
-    T* newData = reinterpret_cast<T*>(::operator new(newCapacityAdjusted * sizeof(T)));
+    const std::size_t doubled =
+        capacity_ <= std::numeric_limits<std::size_t>::max() / 2 ? capacity_ * 2 : newCapacity;
+    const std::size_t newCapacityAdjusted = std::max(doubled, newCapacity);
+    T* newData = allocateHeap(newCapacityAdjusted);
 
     T* oldData = isLong_ ? data_.longData : shortDataPtr(0);
     for (std::size_t i = 0; i < size_; ++i) {
@@ -438,7 +479,7 @@ private:
     }
 
     if (isLong_) {
-      ::operator delete(data_.longData);
+      deallocateHeap(data_.longData);
     }
 
     data_.longData = newData;

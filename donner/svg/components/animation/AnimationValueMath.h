@@ -61,6 +61,8 @@ struct AnimationValueContext {
   /// Preserve top-level comma layer separators and require matching per-layer structure for CSS
   /// comma-separated layer lists (such as `mask-size` and `mask-position`).
   bool preserveCommaLayers = false;
+  /// Interpolate `text-shadow` lists across offsets, blur radius, and color.
+  bool textShadowValue = false;
   bool lengthValuesAreOffsets = false;  ///< Sample operands are displacements, not positions.
   double unitlessScale = 1;             ///< User units represented by one unitless coordinate.
   double unitlessOrigin = 0;            ///< Origin added only to unitless positions.

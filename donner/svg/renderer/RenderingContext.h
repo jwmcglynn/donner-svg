@@ -62,6 +62,11 @@ void ForgetMissingFallbackFontReport(Registry& registry);
 bool IsDormantDefinitionUse(Registry& registry, Entity entity,
                             const ShadowTreeComponent& shadowTree);
 
+/// Whether a limit refused the content of a `<use>` with the data \p data, a copy or another file.
+/// @param style Entity with the copies of this occurrence of the element.
+/// @param data Entity with the attributes of the element.
+bool IsRefusedUse(EntityHandle style, EntityHandle data);
+
 /// Limits the work that one hit test or rectangle query does to build stroke outlines. A stroke
 /// whose path has more commands than there is budget left is tested by its distance to the path,
 /// which ignores caps and joins, or in a rectangle query by the bounds of its path segments.
@@ -288,18 +293,6 @@ public:
   Entity textContentAt(Entity hit, const Vector2d& point);
 
   /**
-   * Return whether an element of the document tree is rendered, visible or not.
-   *
-   * It is not if `display`, conditional processing or a `<switch>` hides it or an ancestor, or if
-   * it is in or is an element such as `<defs>` or `<symbol>`, even if an instance of it is
-   * rendered.
-   *
-   * @param element Entity that is not part of a shadow tree.
-   * @see https://www.w3.org/TR/SVG2/render.html#Rendered-vs-NonRendered
-   */
-  bool isRendered(Entity element);
-
-  /**
    * Map a rendered entity to the document-tree element that receives its pointer events.
    *
    * Content instantiated by `<use>` lives in a shadow tree that is rebuilt with the render tree.
@@ -375,7 +368,8 @@ public:
 
   /**
    * Set what the document's CSS media queries are evaluated against, and invalidate the rendering
-   * tree if that changes which stylesheet rules apply or the used color scheme of an element.
+   * tree if that changes which stylesheet rules apply or the used color scheme of an element, here
+   * or in a document whose gradients this one paints with.
    *
    * @param settings Host settings.
    * @param viewport Viewport of a document drawn inside another one, or std::nullopt to use the
@@ -489,11 +483,12 @@ private:
    * Creates all rendering instances for the document, the final step before it can be rendered.
    *
    * @param verbose If true, enable verbose logging.
+   * @param warningSink Receives warnings about paint servers in other documents.
    * @param shouldCancel Optional cancellation callback polled during tree traversal.
    * @return True when traversal completed, false when cancellation stopped it early.
    */
   [[nodiscard]] bool instantiateRenderTreeWithPrecomputedTree(
-      bool verbose, const std::function<bool()>& shouldCancel = {});
+      bool verbose, ParseWarningSink& warningSink, const std::function<bool()>& shouldCancel = {});
 
 private:
   /// Reference to the registry containing the render tree.

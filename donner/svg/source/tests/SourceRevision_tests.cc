@@ -80,6 +80,8 @@ INSTANTIATE_TEST_SUITE_P(
                          0, "old"},
             RevisionCase{"SpaceInTagInSource",
                          [](SourceView& view) { Accept(view, {"\"to\"/", "\"to\" /"}); }, 0, "old"},
+            RevisionCase{"SpaceInRootTagInSource",
+                         [](SourceView& view) { Accept(view, {"<svg ", "<svg  "}); }, 0, "old"},
             RevisionCase{"BrokenSource",
                          [](SourceView& view) {
                            EXPECT_THAT(ApplyToPane(view, {"old", "one<tspan"}), IsSyntaxDraft());

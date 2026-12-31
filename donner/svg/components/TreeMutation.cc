@@ -24,6 +24,7 @@
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/events/FocusContext.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/MatchedPropertiesCache.h"
@@ -149,7 +150,13 @@ void UpdateCurrentViewInSubtree(EntityHandle root) {
 
 void MarkAttachedSubtree(EntityHandle root) {
   DetachedNodeState* detachedNodeState = FindDetachedNodeState(*root.registry());
-  ForSubtreeInclusive(root, [detachedNodeState](EntityHandle node) {
+  const Entity focused = FocusedElement(*root.registry());
+  ForSubtreeInclusive(root, [detachedNodeState, focused](EntityHandle node) {
+    // SPEC: DOM, section 4.2.3 (Mutation algorithms): inserting a node that has a parent removes it
+    // first, and an element that is removed loses the focus.
+    if (node.entity() == focused) {
+      ClearFocus(*node.registry());
+    }
     auto& lifetime = node.get_or_emplace<components::NodeLifetimeComponent>();
     if (detachedNodeState != nullptr && !lifetime.isAttached()) {
       const Entity detachedRoot =
@@ -169,7 +176,11 @@ void MarkAttachedSubtree(EntityHandle root) {
 
 void MarkDetachedSubtree(EntityHandle root, Entity detachedRoot) {
   DetachedNodeState* detachedNodeState = FindDetachedNodeState(*root.registry());
-  ForSubtreeInclusive(root, [detachedNodeState, detachedRoot](EntityHandle node) {
+  const Entity focused = FocusedElement(*root.registry());
+  ForSubtreeInclusive(root, [detachedNodeState, detachedRoot, focused](EntityHandle node) {
+    if (node.entity() == focused) {
+      ClearFocus(*node.registry());
+    }
     auto& lifetime = node.get_or_emplace<components::NodeLifetimeComponent>();
     if (detachedNodeState != nullptr && !lifetime.isAttached()) {
       const Entity oldDetachedRoot =

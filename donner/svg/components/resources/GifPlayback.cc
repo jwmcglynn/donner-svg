@@ -310,6 +310,19 @@ void MarkAnimatedImagesAtTime(Registry& registry, double seconds) {
       registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(DirtyFlagsComponent::ContentFrame);
     }
   }
+  for (auto view = registry.view<LoadedLottieImageComponent>(); auto entity : view) {
+    if (!IsAttachedImageEntity(registry, entity)) {
+      continue;
+    }
+    const auto& loaded = view.get<LoadedLottieImageComponent>(entity);
+    if (!loaded.animation) {
+      continue;
+    }
+    const double targetFrame = loaded.animation->frameAtTime(seconds);
+    if (targetFrame != loaded.displayedFrame) {
+      registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(DirtyFlagsComponent::ContentFrame);
+    }
+  }
 }
 
 void RestartAnimatedImages(Registry& registry) {
@@ -331,6 +344,16 @@ void RestartAnimatedImages(Registry& registry) {
       loaded.gifPlayback().caughtUp = true;
     }
   }
+  for (auto view = registry.view<LoadedLottieImageComponent>(); auto entity : view) {
+    if (!IsAttachedImageEntity(registry, entity)) {
+      continue;
+    }
+    const auto& loaded = view.get<LoadedLottieImageComponent>(entity);
+    if (loaded.animation &&
+        (loaded.displayedFrame != loaded.animation->inPoint() || loaded.targetTimeSeconds != 0.0)) {
+      registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(DirtyFlagsComponent::ContentFrame);
+    }
+  }
 }
 
 bool AdvanceAnimatedImagesForDraw(Registry& registry, double seconds,
@@ -346,6 +369,28 @@ bool AdvanceAnimatedImagesForDraw(Registry& registry, double seconds,
     }
     if (AdvanceSingleImage(registry, entity, seconds, maxDecodeBytesPerDraw,
                            markContentFrameDirty)) {
+      anyChanged = true;
+    }
+  }
+  for (auto view = registry.view<LoadedLottieImageComponent>(); auto entity : view) {
+    if (!IsAttachedImageEntity(registry, entity)) {
+      continue;
+    }
+    const auto& loaded = view.get<LoadedLottieImageComponent>(entity);
+    if (!loaded.animation) {
+      continue;
+    }
+    const double targetFrame = loaded.animation->frameAtTime(seconds);
+    if (targetFrame != loaded.displayedFrame || seconds != loaded.targetTimeSeconds) {
+      registry.patch<LoadedLottieImageComponent>(entity, [&](LoadedLottieImageComponent& comp) {
+        comp.displayedFrame = targetFrame;
+        comp.targetTimeSeconds = seconds;
+        comp.markModified();
+      });
+      if (markContentFrameDirty) {
+        registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(
+            DirtyFlagsComponent::ContentFrame);
+      }
       anyChanged = true;
     }
   }
@@ -368,6 +413,26 @@ void ReMarkUncaughtAnimatedImages(Registry& registry) {
   }
 }
 
+void UpdateEarliestTime(std::optional<double>& earliest, const std::optional<double>& candidate) {
+  if (candidate.has_value() && (!earliest.has_value() || *candidate < *earliest)) {
+    earliest = *candidate;
+  }
+}
+
+std::optional<double> NextLottieImageFrameTime(const Registry& registry, double seconds) {
+  std::optional<double> earliest;
+  for (auto view = registry.view<const LoadedLottieImageComponent>(); auto entity : view) {
+    if (!IsAttachedImageEntity(registry, entity)) {
+      continue;
+    }
+    const auto& loaded = view.get<const LoadedLottieImageComponent>(entity);
+    if (loaded.animation) {
+      UpdateEarliestTime(earliest, loaded.animation->nextFrameTime(seconds));
+    }
+  }
+  return earliest;
+}
+
 std::optional<double> NextAnimatedImageFrameTime(const Registry& registry, double seconds) {
   if (IsSecureStaticMode(registry)) {
     return std::nullopt;
@@ -385,12 +450,11 @@ std::optional<double> NextAnimatedImageFrameTime(const Registry& registry, doubl
     if (!loaded.gifPlayback().caughtUp) {
       return seconds;
     }
-    const std::optional<double> candidate = NextGifFrameTime(
-        *loaded.image->animation, loaded.gifPlayback().playableFrameCount, seconds);
-    if (candidate.has_value() && (!earliest.has_value() || *candidate < *earliest)) {
-      earliest = *candidate;
-    }
+    UpdateEarliestTime(earliest,
+                       NextGifFrameTime(*loaded.image->animation,
+                                        loaded.gifPlayback().playableFrameCount, seconds));
   }
+  UpdateEarliestTime(earliest, NextLottieImageFrameTime(registry, seconds));
   return earliest;
 }
 

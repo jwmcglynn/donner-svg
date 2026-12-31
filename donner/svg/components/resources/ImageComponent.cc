@@ -60,10 +60,11 @@ LoadedImageComponent::~LoadedImageComponent() {
 }
 
 LoadedImageComponent::LoadedImageComponent(const LoadedImageComponent& other)
-    : revision_(other.revision_) {
+    : refusedByLimit(other.refusedByLimit), revision_(other.revision_) {
   if (other.reservation_) {
     reservation_ = other.reservation_->duplicate();
     if (!reservation_) {
+      refusedByLimit = true;
       return;
     }
   }
@@ -104,7 +105,62 @@ LoadedImageComponent& LoadedImageComponent::operator=(LoadedImageComponent&& oth
     reservation_ = std::move(other.reservation_);
     animationReservation_ = std::move(other.animationReservation_);
     image = std::move(other.image);
+    refusedByLimit = other.refusedByLimit;
     playback_ = std::move(other.playback_);
+  }
+  return *this;
+}
+
+LoadedLottieImageComponent::LoadedLottieImageComponent() : revision_(NextRevision()) {}
+
+LoadedLottieImageComponent::LoadedLottieImageComponent(
+    std::shared_ptr<const LottieImageInstance> loadedAnimation,
+    std::shared_ptr<DecodedImageReservation> reservation)
+    : animation(std::move(loadedAnimation)),
+      displayedFrame(animation ? animation->inPoint() : 0.0),
+      revision_(NextRevision()),
+      reservation_(std::move(reservation)) {}
+
+LoadedLottieImageComponent::~LoadedLottieImageComponent() {
+  animation.reset();
+  reservation_.reset();
+}
+
+LoadedLottieImageComponent::LoadedLottieImageComponent(const LoadedLottieImageComponent& other)
+    : displayedFrame(other.displayedFrame),
+      targetTimeSeconds(other.targetTimeSeconds),
+      revision_(other.revision_) {
+  if (other.reservation_) {
+    reservation_ = other.reservation_->duplicate();
+    if (!reservation_) {
+      return;
+    }
+  }
+  animation = other.animation;
+}
+
+LoadedLottieImageComponent& LoadedLottieImageComponent::operator=(
+    const LoadedLottieImageComponent& other) {
+  if (this != &other) {
+    LoadedLottieImageComponent copy(other);
+    *this = std::move(copy);
+  }
+  return *this;
+}
+
+LoadedLottieImageComponent::LoadedLottieImageComponent(
+    LoadedLottieImageComponent&& other) noexcept = default;
+
+LoadedLottieImageComponent& LoadedLottieImageComponent::operator=(
+    LoadedLottieImageComponent&& other) noexcept {
+  if (this != &other) {
+    animation.reset();
+    reservation_.reset();
+    animation = std::move(other.animation);
+    displayedFrame = other.displayedFrame;
+    targetTimeSeconds = other.targetTimeSeconds;
+    revision_ = other.revision_;
+    reservation_ = std::move(other.reservation_);
   }
   return *this;
 }

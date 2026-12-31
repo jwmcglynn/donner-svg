@@ -155,6 +155,26 @@ public:
     surfaces_ = 0;
     rejected_ = false;
     refusedRequestBytes_ = 0;
+    filterMarginBytes_ = 0;
+    smallSurfaceMarginBytes_ = 0;
+  }
+
+  /// Raises the byte limit until the next \ref reset, because a filter layer of this frame captures
+  /// content outside the surface. The surfaces on such a layer are larger than without that
+  /// content, by a quarter (\ref components::kFilterMarginWorkDivisor) or, if small, by the pixels
+  /// of \ref components::kSmallFilterMarginPixels. They must not make the frame refuse a surface
+  /// that it would accept otherwise.
+  /// @param bytesPerPixel Bytes per pixel of the largest format that such a surface has.
+  void allowFilterMargins(std::uint64_t bytesPerPixel) {
+    smallSurfaceMarginBytes_ = components::kSmallFilterMarginPixels * bytesPerPixel;
+    filterMarginBytes_ = marginBytes(limits_.bytes, limits_.surfaces);
+  }
+
+  /// The most bytes that textures can have which a filter estimates as \p bytes in \p surfaces
+  /// surfaces. The estimate leaves out content outside the surface, so this is more after
+  /// \ref allowFilterMargins.
+  [[nodiscard]] std::uint64_t estimateWithMargins(std::uint64_t bytes, std::size_t surfaces) const {
+    return filterMarginBytes_ == 0 ? bytes : bytes + marginBytes(bytes, surfaces);
   }
 
   /// Reserves matching surfaces; invalid dimensions or exhausted capacity latch rejection.
@@ -174,15 +194,15 @@ public:
 
     const std::uint64_t pixelWidth = static_cast<std::uint64_t>(width);
     const std::uint64_t pixelHeight = static_cast<std::uint64_t>(height);
-    if (pixelWidth > limits_.bytes / pixelHeight ||
-        pixelWidth * pixelHeight > limits_.bytes / bytesPerPixel ||
-        pixelWidth * pixelHeight * bytesPerPixel > limits_.bytes / surfaceCount) {
+    if (pixelWidth > limitBytes() / pixelHeight ||
+        pixelWidth * pixelHeight > limitBytes() / bytesPerPixel ||
+        pixelWidth * pixelHeight * bytesPerPixel > limitBytes() / surfaceCount) {
       rejected_ = true;
       refusedRequestBytes_ = std::numeric_limits<std::uint64_t>::max();
       return false;
     }
     const std::uint64_t byteCount = pixelWidth * pixelHeight * bytesPerPixel * surfaceCount;
-    if (bytes_ > limits_.bytes || byteCount > limits_.bytes - bytes_) {
+    if (bytes_ > limitBytes() || byteCount > limitBytes() - bytes_) {
       rejected_ = true;
       refusedRequestBytes_ = byteCount;
       return false;
@@ -194,10 +214,11 @@ public:
     return true;
   }
 
-  /// Tests additional capacity without changing counters or latching a rejection.
-  /// @param bytes Additional allocation bytes. @param surfaces Additional texture count.
+  /// Tests capacity for the estimate of a filter without changing counters or latching a rejection.
+  /// @param bytes Estimated bytes. @param surfaces Estimated texture count.
   [[nodiscard]] bool canReserveBytes(std::uint64_t bytes, std::size_t surfaces) const {
-    return !rejected_ && bytes_ <= limits_.bytes && bytes <= limits_.bytes - bytes_ &&
+    return !rejected_ && bytes_ <= limitBytes() &&
+           estimateWithMargins(bytes, surfaces) <= limitBytes() - bytes_ &&
            surfaces_ <= limits_.surfaces && surfaces <= limits_.surfaces - surfaces_;
   }
 
@@ -214,9 +235,9 @@ public:
 
     const std::uint64_t pixelWidth = static_cast<std::uint64_t>(width);
     const std::uint64_t pixelHeight = static_cast<std::uint64_t>(height);
-    if (pixelWidth > limits_.bytes / pixelHeight ||
-        pixelWidth * pixelHeight > limits_.bytes / bytesPerPixel ||
-        pixelWidth * pixelHeight * bytesPerPixel > limits_.bytes / surfaceCount) {
+    if (pixelWidth > limitBytes() / pixelHeight ||
+        pixelWidth * pixelHeight > limitBytes() / bytesPerPixel ||
+        pixelWidth * pixelHeight * bytesPerPixel > limitBytes() / surfaceCount) {
       rejected_ = true;
       return false;
     }
@@ -245,7 +266,9 @@ public:
   /// Bytes currently reserved by active surfaces.
   [[nodiscard]] std::uint64_t bytes() const { return bytes_; }
   /// The frame's limits, including any tighter limits a test installed.
-  [[nodiscard]] Limits limits() const { return limits_; }
+  [[nodiscard]] Limits limits() const {
+    return {.bytes = limitBytes(), .surfaces = limits_.surfaces};
+  }
   /// Most bytes reserved at once since the last \ref reset.
   [[nodiscard]] std::uint64_t peakBytes() const { return peakBytes_; }
   /// Number of active reserved surfaces.
@@ -256,7 +279,7 @@ public:
   /// alone overflows the limit), or zero when no byte limit refused it.
   [[nodiscard]] std::uint64_t refusedRequestBytes() const { return refusedRequestBytes_; }
   /// The aggregate byte limit.
-  [[nodiscard]] std::uint64_t limitBytes() const { return limits_.bytes; }
+  [[nodiscard]] std::uint64_t limitBytes() const { return limits_.bytes + filterMarginBytes_; }
 
   /// Tightens limits for a test without raising an existing limit.
   void setLimitsForTesting(Limits limits) {
@@ -273,7 +296,14 @@ public:
   }
 
 private:
+  /// Bytes that content outside the surface can add to \p bytes in \p surfaces surfaces.
+  std::uint64_t marginBytes(std::uint64_t bytes, std::size_t surfaces) const {
+    return bytes / components::kFilterMarginWorkDivisor + surfaces * smallSurfaceMarginBytes_;
+  }
+
   Limits limits_;
+  std::uint64_t filterMarginBytes_ = 0;
+  std::uint64_t smallSurfaceMarginBytes_ = 0;
   std::uint64_t refusedRequestBytes_ = 0;
   std::uint64_t bytes_ = 0;
   std::uint64_t peakBytes_ = 0;
@@ -1333,6 +1363,8 @@ struct ResolvedClip {
   /// cache when the entity's computed clip paths change. A null handle (the default) means
   /// nothing may be cached.
   EntityHandle sourceEntity;
+  /// True when a limit refused content or bounds needed by this clip.
+  bool contentRefused = false;
 
   /// Default constructor.
   ResolvedClip() = default;
@@ -1349,7 +1381,8 @@ struct ResolvedClip {
         mask(other.mask ? std::optional<components::ResolvedMask>(other.mask->deepCopy())
                         : std::nullopt),
         boundsFallbackWhenStacked(other.boundsFallbackWhenStacked),
-        sourceEntity(other.sourceEntity) {}
+        sourceEntity(other.sourceEntity),
+        contentRefused(other.contentRefused) {}
 
   /// Deep-copy assignment operator.
   ResolvedClip& operator=(const ResolvedClip& other) {
@@ -1361,6 +1394,7 @@ struct ResolvedClip {
                         : std::nullopt;
       boundsFallbackWhenStacked = other.boundsFallbackWhenStacked;
       sourceEntity = other.sourceEntity;
+      contentRefused = other.contentRefused;
     }
     return *this;
   }
@@ -1477,6 +1511,15 @@ struct TextParams {
   /// The element's `color-rendering`. A renderer may convert colors accurately for every value, as
   /// the renderers in this library do.
   ColorRendering colorRendering = ColorRendering::Auto;
+  /// When non-empty, only runs whose index satisfies `spanDrawMask[runIndex] != 0` are painted.
+  /// Layout still uses every run so glyph positions stay unchanged. Borrowed synchronously.
+  std::span<const std::uint8_t> spanDrawMask;
+  /// When true, staged element and span pattern paints remain intact after this draw so a later
+  /// draw pass of the same text element (such as a foreground pass after shadows) can reuse them.
+  bool retainStagedPatterns = false;
+  /// When true, paint active fill, stroke, decoration, and emphasis geometry as opaque black
+  /// coverage (preserving span opacity) so `text-shadow` ignores foreground paint alpha.
+  bool drawAsShadowCoverage = false;
 };
 
 /**
@@ -1799,6 +1842,10 @@ public:
 
   /// Shared per-frame CSS mask rasterization work budget for this renderer family, when supported.
   [[nodiscard]] virtual RendererCssMaskWorkBudget* cssMaskWorkBudget() { return nullptr; }
+  /// Shared per-frame text materialization and decoration work budget, when supported.
+  [[nodiscard]] virtual RendererTextMaterializationBudget* textMaterializationBudget() {
+    return nullptr;
+  }
 
   /// Counts content that the caller cannot draw as a refusal of \ref cssMaskWorkBudget, so a mask
   /// that is open now does not show what the content hides. A snapshot counts it in each replay.
@@ -1833,6 +1880,9 @@ public:
       UTILS_LIFETIME_BOUND {
     return nullptr;
   }
+
+  /// Returns true when \ref pushFilterLayer executes filter graphs rather than acting as a no-op.
+  [[nodiscard]] virtual bool supportsFilterLayers() const { return true; }
 
   /// Returns true when offscreen payloads can stay on the GPU for composition on this renderer's
   /// device. This does not imply that a texture can be handed to another thread or device.

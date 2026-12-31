@@ -4,7 +4,9 @@
 
 ## Adding to Your Bazel Project
 
-Donner's root `@donner` library uses the tiny-skia renderer by default. A separate Bazel module
+Donner's root `@donner` library draws on the GPU by default, and has full text, filters and scripts.
+See [Choosing Features](#GettingStartedFeatures) for a smaller library or one that draws on the CPU.
+v0.8.1 has other defaults: tiny-skia, simple text and filters. A separate Bazel module
 can use a version from the Bazel Central Registry once that version is published, or build
 against a checked-out source tree. The checked-in
 [consumer example](https://github.com/jwmcglynn/donner-svg/blob/main/examples/bazel_consumer/README.md)
@@ -45,21 +47,6 @@ cc_binary(
 )
 ```
 
-Donner shapes simple text by default. For ligatures, complex scripts, vertical text and WOFF2 fonts,
-select full text in `MODULE.bazel`, which adds FreeType, HarfBuzz, woff2 and brotli to the build:
-
-```py
-donner = use_extension("@donner//config:extensions.bzl", "donner")
-donner.configure(text_full = True)
-use_repo(donner, "donner_config")
-```
-
-The current source tree supports this in modules that depend on Donner; v0.8.1 does not. Donner's
-patches to FreeType do not apply in a module that depends on it, so its FreeType cannot decode PNG
-images inside a font. Donner reads the common color emoji formats (`sbix`, and `CBDT` with index
-formats 1 to 3) without FreeType. If your program also links its own copy of HarfBuzz or woff2, the
-two copies can conflict.
-
 Set C++20 in your `.bazelrc`, as the checked-in consumer does:
 
 ```text
@@ -77,6 +64,38 @@ bazel build --override_module=donner-svg=/path/to/donner //:my_app
 Once a BCR version is published, set the dependency to the version listed in the registry and
 run `bazel build //:my_app` without the override. Donner is built and tested against the Bazel
 version pinned in its `.bazelversion`.
+
+### Choosing Features {#GettingStartedFeatures}
+
+The default library needs a GPU or a software driver, such as the packages `mesa-vulkan-drivers` and
+`libvulkan1` on Ubuntu. Without one it draws nothing. Select the CPU renderer in `MODULE.bazel` for
+such machines. The other options leave out scripts and full text:
+
+```py
+donner = use_extension("@donner//config:extensions.bzl", "donner")
+donner.configure(
+    renderer = "tiny_skia",
+    scripting = False,
+    text_full = False,
+)
+use_repo(donner, "donner_config")
+```
+
+The default library also runs the scripts of each SVG file that it parses. The script engine is part
+of your program's process, so an error in it can give a file control of the program. If you open
+files that you do not trust, build with `scripting = False`, or set
+`SVGParser::Options::runScripts` to false for those files. See
+[Running the Scripts of an SVG](#GettingStartedScripts).
+
+For the smallest library, call `donner.tiny()` instead of `donner.configure()`; see
+\ref BuildingDonnerTiny.
+
+Full text gives ligatures, complex scripts, vertical text and WOFF2 fonts, and adds FreeType,
+HarfBuzz, woff2 and brotli to the build. Donner's
+patches to FreeType do not apply in a module that depends on it, so its FreeType cannot decode PNG
+images inside a font. Donner reads the common color emoji formats (`sbix`, and `CBDT` with index
+formats 1 to 3) without FreeType. If your program also links its own copy of HarfBuzz or woff2, the
+two copies can conflict.
 
 ## Adding to Your CMake Project {#GettingStartedCMake}
 
@@ -259,18 +278,12 @@ and `donner-cli --gif` exports an animation as an animated GIF (see \ref DonnerS
 ## Running the Scripts of an SVG {#GettingStartedScripts}
 
 Donner can run the JavaScript in an SVG file: `<script>` elements, event attributes such as
-`onclick`, listeners, and timers. This is not part of the default build. Select it in
-`MODULE.bazel`, which adds the QuickJS-NG engine:
+`onclick`, listeners, and timers. The default library does so, with the QuickJS-NG engine. The
+option `scripting` in `MODULE.bazel` turns it off; see [Choosing Features](#GettingStartedFeatures).
+WebAssembly builds do not run scripts.
 
-```py
-donner = use_extension("@donner//config:extensions.bzl", "donner")
-donner.configure(scripting = True)
-use_repo(donner, "donner_config")
-```
-
-In the CMake build, the option is `-DDONNER_SCRIPTING=ON`.
-
-Ship the license of the engine, `third_party/licenses/quickjs-ng.LICENSE.txt`, with your program.
+The CMake build leaves scripts out unless you set `-DDONNER_SCRIPTING=ON`. Then ship the license of
+the engine, `third_party/licenses/quickjs-ng.LICENSE.txt`, with your program.
 
 `SVGParser` then runs the scripts of each document that it parses. A script can read and change its
 document, but it has no access to files, the network, the clock or other documents. It has limits for
@@ -295,7 +308,8 @@ There are two ways to keep scripts from running:
 
 Scripts never run in SVG files that an `<image>` element shows, or in documents with the processing
 mode `SecureAnimated` or `SecureStatic`. The Donner editor runs them only in Preview, in a copy of the
-document, and the web editor does not run them. `donner-cli --no-scripts` turns them off for the command-line tool. See \ref ThreatModelScripts for the risk.
+document, and the web editor does not run them. `donner-cli --no-scripts` turns them off for the
+command-line tool. See \ref ThreatModelScripts for the risk.
 
 ## Showing Host Content in a foreignObject {#GettingStartedForeignObject}
 
@@ -331,50 +345,42 @@ the attribution the example carries for it.
 
 ## Third-Party License Attribution
 
-Donner bundles several third-party libraries (EnTT, stb, tiny-skia-cpp, zlib, libpng, libwebp,
-FreeType, HarfBuzz, woff2, brotli). Most are under permissive licenses that require you to reproduce
-their copyright notice and license text when redistributing binaries built from Donner. Donner
-ships a `donner_notice_file` rule that aggregates every required license into a single
-`NOTICE.txt` that you can embed in your application.
+Donner bundles several third-party libraries, such as EnTT, zlib, FreeType and QuickJS-NG. Most are
+under permissive licenses that require you to reproduce their copyright notice and license text when
+redistributing binaries built from Donner. The target `@donner//third_party/licenses:notice` collects
+the licenses of the libraries that your configuration links into a single file that you can embed in
+your application. It follows the options in your `MODULE.bazel`.
 
-Pick the variant that matches your build configuration:
-
-| Variant                           | Bazel target                                     |
-| --------------------------------- | ------------------------------------------------ |
-| Default (tiny-skia)               | `@donner//third_party/licenses:notice_default`   |
-| tiny-skia with `text_full = True` | `@donner//third_party/licenses:notice_text_full` |
-
-In a module that depends on Donner, `notice_text_full` does not build with v0.8.1.
+v0.8.1 has no such target. Use `notice_default` there.
 
 ### Previewing the aggregated notice
 
-To see the exact text your users will receive, build the variant target and print its output.
-When Donner is a dependency of your project the files land under
+To see the exact text your users will receive, build the target and print its output. When Donner is
+a dependency of your project the files land under
 `bazel-bin/external/donner-svg+/third_party/licenses/` (`donner-svg~` with Bazel 7):
 
 ```sh
-# Default (tiny-skia) variant:
-bazel build @donner//third_party/licenses:notice_default
-cat bazel-bin/external/donner-svg+/third_party/licenses/notice_default.txt
+bazel build @donner//third_party/licenses:notice
+cat bazel-bin/external/donner-svg+/third_party/licenses/notice.txt
 ```
 
 Inside the Donner repository itself, drop the `external/donner-svg+` prefix:
 
 ```sh
-bazel build //third_party/licenses:notice_default
-cat bazel-bin/third_party/licenses/notice_default.txt
+bazel build //third_party/licenses:notice
+cat bazel-bin/third_party/licenses/notice.txt
 ```
 
-Each variant produces two files next to each other:
+The target produces two files next to each other:
 
-- `notice_<variant>.txt`: the concatenated NOTICE to embed in your application.
-- `notice_<variant>.json`: a machine-readable manifest (package name, version, SPDX
-  identifier, upstream URL, license text path) for producing your own formatting.
+- `notice.txt`: the concatenated NOTICE to embed in your application.
+- `notice.json`: a machine-readable manifest (package name, version, SPDX identifier, upstream URL,
+  license text path) for producing your own formatting.
 
 ### Embedding the NOTICE into your application
 
-The `donner_notice_file` rule exposes its text file (`notice_default.txt` for
-`notice_default`) under `output_group = "notice"`; the `.json` manifest is not needed at runtime.
+The notice target exposes its text file (`notice.txt` for
+`notice`) under `output_group = "notice"`; the `.json` manifest is not needed at runtime.
 Select the text with a `filegroup` and pass it through Donner's `//tools:embed_resources` helper to
 produce a linkable C++ symbol. With `donner_cc_binary` loaded from `@donner//build_defs:rules.bzl`
 (and `cc_library` from `@rules_cc//cc:defs.bzl`), the recipe is:
@@ -384,7 +390,7 @@ produce a linkable C++ symbol. With `donner_cc_binary` loaded from `@donner//bui
 ```py
 filegroup(
     name = "notice_txt",
-    srcs = ["@donner//third_party/licenses:notice_default"],
+    srcs = ["@donner//third_party/licenses:notice"],
     output_group = "notice",
 )
 
@@ -393,7 +399,7 @@ genrule(
     srcs = [":notice_txt"],
     outs = [
         "embedded/notice_embedded.h",
-        "embedded/notice_default_txt.cpp",
+        "embedded/notice_txt.cpp",
     ],
     cmd = """
         mkdir -p $(@D)/embedded
@@ -407,7 +413,7 @@ genrule(
 
 cc_library(
     name = "embedded_notice",
-    srcs = ["embedded/notice_default_txt.cpp"],
+    srcs = ["embedded/notice_txt.cpp"],
     hdrs = ["embedded/notice_embedded.h"],
     includes = ["."],
 )
@@ -431,7 +437,7 @@ any package. Omit `includes = ["."]` when placing these targets in your reposito
 recipe as `//examples:third_party_notice`.
 
 The generated `.cpp` filename is the input filename with non-alphanumeric characters replaced by
-underscores, so `notice_default.txt` becomes `notice_default_txt.cpp`.
+underscores, so `notice.txt` becomes `notice_txt.cpp`.
 
 `embed_resources` generates a header that exposes each resource as a
 `std::span<const unsigned char>` in the `donner::embedded` namespace. After
@@ -445,13 +451,10 @@ at runtime through Bazel runfiles.
 
 ### Keeping the attribution in sync
 
-The variant lists live in
-[`third_party/licenses/BUILD.bazel`](https://github.com/jwmcglynn/donner-svg/blob/main/third_party/licenses/BUILD.bazel)
-and are kept in sync with Donner's `//examples:svg_to_png` dependency graph. When you change
-build configuration (for example, enabling `--config=text-full`), update your consumer BUILD
-files to reference the matching `notice_*` target. The
-[build report](build_report.md#external-dependencies) enumerates every third-party dep per
-variant alongside its SPDX identifier and upstream link.
+The notice target reads the dependencies of `@donner` in the configuration of the build, so it needs
+no change when you turn a feature on or off. The
+[build report](build_report.md#external-dependencies) lists the third-party dependencies of several
+configurations of Donner with their SPDX identifiers and upstream links.
 
 <div class="section_buttons">
 

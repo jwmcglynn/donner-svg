@@ -31,15 +31,23 @@ def select_remote_targets(labels):
     return result
 
 
-def linux_native_patterns(lines, hardware_gpu=False, *, include_threading_disabled=True):
-    """Build the selected Linux rules, running only the tests selected on the trusted lane."""
+# Rules with these tags compile Donner once more, in another configuration. `main` pushes and pull
+# requests with the full selection build and run them; affected-target pull requests skip them.
+FULL_RUN_ONLY_TAGS = frozenset(("sanitizer_asan", "threading_disabled"))
+
+
+def linux_native_patterns(lines, hardware_gpu=False, *, full_run=True):
+    """Build the selected Linux rules, running only the tests selected on the trusted lane.
+
+    Rules with one of `FULL_RUN_ONLY_TAGS` are left out unless `full_run` is set.
+    """
     labels = set()
     for line in lines:
         rule = json.loads(line)["rule"]
         label = rule["name"]
         tags = next((item.get("stringListValue", []) for item in rule.get("attribute", [])
                      if item["name"] == "tags"), [])
-        if not include_threading_disabled and "threading_disabled" in tags:
+        if not full_run and FULL_RUN_ONLY_TAGS.intersection(tags):
             continue
         if hardware_gpu and "ci-linux-hardware-gpu-source" in tags:
             package, name = label.split(":", 1)
@@ -170,11 +178,10 @@ def main():
     mode.add_argument("--check-reference-results", metavar="BEP")
     args = parser.parse_args()
     if args.native_linux_patterns:
-        incremental_pr = _is_incremental_pr(os.environ)
         for label in linux_native_patterns(
             sys.stdin,
             os.environ.get("DONNER_CI_LINUX_HARDWARE_GPU") == "true",
-            include_threading_disabled=not incremental_pr,
+            full_run=not _is_incremental_pr(os.environ),
         ):
             print(label)
         return
