@@ -91,7 +91,7 @@ class RepositoryTest(unittest.TestCase):
         # The consumer gives the module another name, and only that one resolves in its tasks.
         for tasks, expected in ((own, bcr_source.MODULE_NAME), (consumer, repo_name)):
             with self.subTest(expected=expected):
-                self.assertEqual(set(re.findall(r"@+([^/\s\"']*)//", tasks)), {expected})
+                self.assertEqual(set(re.findall(r"@([^/\s\"']*)//", tasks)), {expected})
 
 
 class AttestationTest(unittest.TestCase):
