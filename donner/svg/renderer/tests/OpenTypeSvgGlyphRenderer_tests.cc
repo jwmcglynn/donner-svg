@@ -665,6 +665,33 @@ TEST(OpenTypeSvgGlyphRendererTest, PreparesBackendNativePayloadAndDrawsAtBaselin
       editor::tests::PixelmatchIdentityParams());
 }
 
+/// The bytes that limit the number of kept glyph documents include what Geode keeps to draw them.
+TEST(OpenTypeSvgGlyphRendererTest, RetainedBytesIncludeTheCachesOfTheRenderer) {
+  if (ActiveRendererBackend() != RendererBackend::Geode) {
+    GTEST_SKIP() << "Only Geode keeps caches in a document";
+  }
+  SVGDocument document = MakeHostDocument();
+  Registry& registry = document.registry();
+  FontManager& fontManager = HostFontManager(registry);
+  const FontHandle font =
+      fontManager.loadFontData(LoadSvgGlyphRendererFont(), FontDataTrust::Trusted);
+  ASSERT_THAT(ResolveOpenTypeSvgGlyphDocument(registry, fontManager, font, 5).eligible,
+              testing::IsTrue());
+  const std::size_t beforeDraw = OpenTypeSvgGlyphCacheUsageForTesting(registry).retainedBytes;
+
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  ASSERT_THAT(renderer, testing::NotNull());
+  RendererTextMaterializationBudget budget;
+  ASSERT_THAT(
+      PrepareOpenTypeSvgGlyph(*renderer, registry, fontManager, font, 5, 64.0, Transform2d(),
+                              SolidGlyphContext(css::RGBA(0, 0, 0, 255)), budget),
+      testing::Optional(testing::_));
+
+  // The first buffer for kept geometry has 1 MiB. The rest of the glyph document needs far less.
+  EXPECT_THAT(OpenTypeSvgGlyphCacheUsageForTesting(registry).retainedBytes,
+              testing::Ge(beforeDraw + 1024 * 1024));
+}
+
 TEST(OpenTypeSvgGlyphRendererTest, RasterExtentTracksNontrivialDeviceScaleAndPhase) {
   SVGDocument document = MakeHostDocument();
   Registry& registry = document.registry();
