@@ -1,10 +1,14 @@
 """Check the configured downstream BCR dependency closure of Donner's consumer libraries.
 
 The input is `bazel cquery --output=label_kind` over the libraries a downstream consumer builds.
-The closure must contain the default tiny-skia renderer and basic text, and no development-only,
-Geode, WebGPU or test target. It must contain no Rust rule or Rust source, and no repository of a
-Rust rule set, toolchain or crate. It must also contain a cc_toolchain rule, which a query
-without implicit dependencies lacks, and an exec tool of the C++ rules (`link_dynamic_library` or
+`--configuration=default` checks the settings that a consumer gets without choosing any: the closure
+must contain Geode, full text and scripts, and not tiny-skia. `--configuration=cpu` checks
+tiny-skia with basic text: the closure must contain those, and no Geode, full-text or script
+target.
+
+Neither closure may contain a development-only, WebGPU or test target, a Rust rule or Rust source, or
+a repository of a Rust rule set, toolchain or crate. It must also contain a cc_toolchain rule, which
+a query without implicit dependencies lacks, and an exec tool of the C++ rules (`link_dynamic_library` or
 `def_parser` from bazel_tools) in a configuration other than the libraries' own, which a query
 without tool dependencies lacks. After the real closure passes, the check appends Rust edges to the
 same query output and requires each to be rejected, which proves the parser and classifier still
@@ -15,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -40,33 +45,74 @@ LIBRARY_ANCHOR = "//donner/base:base"
 RUST_SOURCE = re.compile(r"(?:\.rs|[:/](?:Cargo\.toml|Cargo\.lock))\Z", re.IGNORECASE)
 RUST_NAME = re.compile(r"(?:^|[+~_./:-])(?:rust|cargo|crate)")
 RUST_RULE = re.compile(r"(?:^|_)(?:rust|cargo|crate)")
-REQUIRED_TARGETS = frozenset({
+# Every configuration contains these.
+COMMON_TARGETS = frozenset({
     "//donner/base:base",
     "//donner/css:css",
     "//donner/svg:svg",
     "//donner/svg/renderer:renderer",
-    "//donner/svg/renderer:renderer_tiny_skia",
-    "//donner/svg/renderer:RendererTinySkiaBackend.cc",
     "//donner/svg/text:bidi_paragraph",
     "//donner/svg/text:BidiParagraph.cc",
+    # Full text also measures with this backend.
     "//donner/svg/text:text_backend_simple",
     "//donner/svg/text:TextBackendSimple.cc",
 })
-FORBIDDEN_TARGETS = frozenset({
+CPU_TARGETS = frozenset({
+    "//donner/svg/renderer:renderer_tiny_skia",
+    "//donner/svg/renderer:RendererTinySkiaBackend.cc",
+})
+FULL_TARGETS = frozenset({
+    "//donner/script:script_engine",
+    "//donner/script:ScriptEngine.cc",
     "//donner/svg/renderer:renderer_geode",
     "//donner/svg/renderer:RendererGeodeBackend.cc",
     "//donner/svg/renderer:RendererGeode.cc",
     "//donner/svg/text:text_backend_full",
     "//donner/svg/text:TextBackendFull.cc",
 })
-FORBIDDEN_PACKAGES = (
-    "//donner/gpu",
-    "//donner/svg/renderer/geode",
-    "//third_party/webgpu-cpp",
-)
-# Repositories that only full text uses. Every module that depends on Donner can select full text, so
-# these are not development-only, and the default configuration must not reach them.
-FULL_TEXT_REPOSITORIES = frozenset({"brotli", "freetype", "harfbuzz", "woff2"})
+# The library that each repository of a renderer or feature provides. These repositories are not
+# development-only, because every module that depends on Donner can select them.
+CPU_LIBRARIES = {"tiny-skia-cpp": "//src:tiny_skia_lib"}
+FULL_LIBRARIES = {
+    "brotli": "//:brotlidec",
+    "freetype": "//:freetype",
+    "harfbuzz": "//:harfbuzz",
+    "quickjs-ng": "//:quickjs",
+    "woff2": "//:woff2_decode",
+}
+
+
+@dataclass(frozen=True)
+class Configuration:
+    """What the closure of one configuration must and must not contain."""
+
+    summary: str
+    required_targets: frozenset[str]
+    forbidden_targets: frozenset[str]
+    forbidden_packages: tuple[str, ...]
+    required_libraries: Mapping[str, str]
+    forbidden_repositories: frozenset[str]
+
+
+CONFIGURATIONS = {
+    "default": Configuration(
+        summary="Geode, full text and scripts; no dev, tiny-skia, WebGPU or test targets",
+        required_targets=COMMON_TARGETS | FULL_TARGETS,
+        forbidden_targets=CPU_TARGETS,
+        forbidden_packages=("//third_party/webgpu-cpp",),
+        required_libraries=FULL_LIBRARIES,
+        forbidden_repositories=frozenset(CPU_LIBRARIES),
+    ),
+    "cpu": Configuration(
+        summary="tiny-skia and base text; no dev, Geode, WebGPU or test targets",
+        required_targets=COMMON_TARGETS | CPU_TARGETS,
+        forbidden_targets=FULL_TARGETS,
+        forbidden_packages=("//donner/gpu", "//donner/svg/renderer/geode",
+                            "//third_party/webgpu-cpp"),
+        required_libraries=CPU_LIBRARIES,
+        forbidden_repositories=frozenset(FULL_LIBRARIES),
+    ),
+}
 # `cquery --output=label_kind` lines the check must reject once appended to a passing closure: an
 # in-tree Rust rule and Rust sources, and the rule set, toolchain and crate repositories under Bazel
 # 8 (`+`) and Bazel 7 (`~`) names.
@@ -217,9 +263,10 @@ def local_target(label: str) -> str:
     return "//" + label.split("//", 1)[1]
 
 
-def forbidden_package(target: str) -> bool:
-    return any(target.startswith(package + separator)
-               for package in FORBIDDEN_PACKAGES for separator in (":", "/"))
+def forbidden_target(target: str, configuration: Configuration) -> bool:
+    return target in configuration.forbidden_targets or any(
+        target.startswith(package + separator)
+        for package in configuration.forbidden_packages for separator in (":", "/"))
 
 
 def test_target(target: str) -> bool:
@@ -229,28 +276,27 @@ def test_target(target: str) -> bool:
 
 
 def check_sheenbidi_runtime(labels: set[str]) -> None:
-    """Require both the public runtime target and its compiled C source in basic text."""
+    """Require both the public runtime target and its compiled C source."""
     for target in ("//:sheenbidi", "//:Source/SheenBidi.c"):
         if not any("sheenbidi" in repository_parts(label) and local_target(label) == target
                    for label in labels):
-            raise ValueError("default renderer is missing the SheenBidi runtime dependency")
+            raise ValueError("closure is missing the SheenBidi runtime dependency")
 
 
-def check_backend(labels: set[str]) -> None:
+def check_backend(labels: set[str], configuration: Configuration) -> None:
     donner_labels = {label for label in labels if DONNER_REPOSITORIES & repository_parts(label)}
     targets = {local_target(label) for label in donner_labels}
-    if not REQUIRED_TARGETS.issubset(targets):
-        raise ValueError("default renderer is missing tiny-skia or base-text targets")
-    if not any("tiny-skia-cpp" in repository_parts(label)
-               and local_target(label) == "//src:tiny_skia_lib" for label in labels):
-        raise ValueError("default renderer has no tiny-skia library")
+    missing = configuration.required_targets - targets
+    if missing:
+        raise ValueError(f"closure is missing {', '.join(sorted(missing))}")
     check_sheenbidi_runtime(labels)
-    if targets & FORBIDDEN_TARGETS or any(
-        forbidden_package(target) or test_target(target) for target in targets
-    ):
-        raise ValueError("default renderer includes Geode, WebGPU, full-text, or test targets")
+    forbidden = sorted(target for target in targets
+                       if forbidden_target(target, configuration) or test_target(target))
+    if forbidden:
+        raise ValueError(f"closure includes {', '.join(forbidden[:5])}, "
+                         "which this configuration must not reach")
     if any(RUST_NAME.search(target) for target in targets):
-        raise ValueError("default renderer includes an in-tree Rust target")
+        raise ValueError("closure includes an in-tree Rust target")
 
 
 def check_coverage(targets: tuple[ConfiguredTarget, ...]) -> None:
@@ -287,30 +333,41 @@ def check_rules(targets: tuple[ConfiguredTarget, ...]) -> None:
             raise ValueError("closure includes a Rust source file")
 
 
-def check_external_repositories(labels: set[str], dev_repositories: set[str]) -> None:
+def check_feature_repositories(labels: set[str], configuration: Configuration) -> None:
+    repositories = {part for label in labels for part in repository_parts(label)}
+    forbidden = sorted(repositories & configuration.forbidden_repositories)
+    if forbidden:
+        raise ValueError(f"closure includes repositories of other features: {', '.join(forbidden)}")
+    for repository, library in configuration.required_libraries.items():
+        if not any(repository in repository_parts(label) and local_target(label) == library
+                   for label in labels):
+            raise ValueError(f"closure is missing the library of {repository}")
+
+
+def check_external_repositories(labels: set[str], dev_repositories: set[str],
+                                configuration: Configuration) -> None:
     # Rust is reported first, so a Rust repository that is also development-only names Rust.
     if any(
         RUST_NAME.search(part) or "webgpu" in part or "wgpu" in part
         for label in labels for part in repository_parts(label)
     ):
         raise ValueError("closure includes Rust or WebGPU repositories")
-    full_text = sorted({part for label in labels for part in repository_parts(label)}
-                       & FULL_TEXT_REPOSITORIES)
-    if full_text:
-        raise ValueError(f"base text includes full-text dependencies: {', '.join(full_text)}")
+    check_feature_repositories(labels, configuration)
     if any(repository_parts(label) & dev_repositories for label in labels):
         raise ValueError("closure includes development-only repositories")
 
 
-def check_closure(targets: tuple[ConfiguredTarget, ...], dev_repositories: set[str]) -> None:
+def check_closure(targets: tuple[ConfiguredTarget, ...], dev_repositories: set[str],
+                  configuration: Configuration) -> None:
     labels = {target.label for target in targets}
-    check_backend(labels)
+    check_backend(labels, configuration)
     check_coverage(targets)
     check_rules(targets)
-    check_external_repositories(labels, dev_repositories)
+    check_external_repositories(labels, dev_repositories, configuration)
 
 
-def check_injected_rust_edges(contents: str, dev_repositories: set[str]) -> int:
+def check_injected_rust_edges(contents: str, dev_repositories: set[str],
+                              configuration: Configuration) -> int:
     """Append each Rust edge to the passing query output and require it to be rejected.
 
     Returns the number of rejected edges, which equals the number injected.
@@ -319,7 +376,7 @@ def check_injected_rust_edges(contents: str, dev_repositories: set[str]) -> int:
     for line in INJECTED_RUST_EDGES:
         try:
             check_closure(configured_targets(contents.rstrip("\n") + "\n" + line + "\n"),
-                          dev_repositories)
+                          dev_repositories, configuration)
         except ValueError as error:
             if "Rust" not in str(error):
                 raise ValueError(f"injected `{line}` failed for another reason: {error}")
@@ -333,7 +390,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--module", required=True, type=Path)
     parser.add_argument("--labels", required=True, type=Path)
+    parser.add_argument("--configuration", required=True, choices=sorted(CONFIGURATIONS))
     args = parser.parse_args()
+    configuration = CONFIGURATIONS[args.configuration]
     too_large = (args.module.stat().st_size > MAX_MODULE_BYTES
                  or args.labels.stat().st_size > MAX_LABEL_BYTES)
     if too_large:
@@ -341,12 +400,12 @@ def main() -> None:
     names = dev_repository_names(args.module.read_text(encoding="utf-8"))
     contents = args.labels.read_text(encoding="utf-8")
     targets = configured_targets(contents)
-    check_closure(targets, names)
-    rejected = check_injected_rust_edges(contents, names)
+    check_closure(targets, names, configuration)
+    rejected = check_injected_rust_edges(contents, names, configuration)
     configurations = len({target.configuration for target in targets
                           if target.configuration not in ("", "null")})
     print(f"BCR consumer closure: {len(targets)} configured targets in {configurations} "
-          "configurations; tiny-skia and base text; no dev, Geode, WebGPU or test targets; "
+          f"configurations; {configuration.summary}; "
           f"no Rust rule, source, toolchain or crate; {rejected} of {len(INJECTED_RUST_EDGES)} "
           "injected Rust edges rejected")
 

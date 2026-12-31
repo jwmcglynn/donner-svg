@@ -2216,6 +2216,34 @@ FilterTilePlan ChooseFilterTiles(const svg::components::FilterGraph& graph, Filt
                   : full;
 }
 
+/// Tile and core extent on one axis.
+struct FilterTileAxis {
+  uint32_t tile = 0;  //!< Extent including halos.
+  uint32_t core = 0;  //!< Extent without halos.
+};
+
+/// Stretches the tiles of an axis of \p size pixels to \p newSize pixels without adding any.
+FilterTileAxis GrowFilterTileAxis(uint32_t size, FilterTileAxis axis, uint32_t newSize) {
+  const uint32_t tiles = (size + axis.core - 1) / axis.core;
+  const uint32_t core = (newSize + tiles - 1) / tiles;
+  const uint32_t tile = core + (axis.tile - axis.core);
+  return tiles == 1 || tile >= newSize ? FilterTileAxis{newSize, newSize}
+                                       : FilterTileAxis{tile, core};
+}
+
+/// Work of \p graph under \p plan, or nothing when one execution is past its limits.
+std::optional<uint64_t> FilterPlanWork(const svg::components::FilterGraph& graph,
+                                       const FilterTilePlan& plan, Vector2d pixelScale) {
+  uint64_t work = 0;
+  uint64_t bytes = 0;
+  return svg::components::FilterGraphExecutionCost(
+             graph, plan.workPixels(), svg::components::FilterMemoryModel::GpuAllNodes, work, bytes,
+             plan.pixels(), plan.tiles, pixelScale,
+             Vector2i(static_cast<int>(plan.tileWidth), static_cast<int>(plan.tileHeight)))
+             ? std::optional(work)
+             : std::nullopt;
+}
+
 bool ValidFilterPlanAxis(uint32_t size, uint32_t tile, uint32_t core) {
   return size > 0 && tile > 0 && core > 0 && tile <= size && core <= tile;
 }
@@ -2285,6 +2313,29 @@ FilterTilePlan GeodeFilterEngine::preferOnePass(const svg::components::FilterGra
   const bool fits = FilterPlanFits(graph, plan, retainedBufferBytes(), pixelScale, planBytes) &&
                     FilterPlanFits(graph, onePass, retainedBufferBytes(), pixelScale, onePassBytes);
   return fits && onePassBytes <= planBytes ? onePass : plan;
+}
+
+std::optional<FilterTilePlan> GeodeFilterEngine::growPlan(
+    const svg::components::FilterGraph& graph, const FilterTilePlan& plan, uint32_t width,
+    uint32_t height, const Transform2d& deviceFromFilter) const {
+  const FilterTileAxis x = GrowFilterTileAxis(plan.width, {plan.tileWidth, plan.coreWidth}, width);
+  const FilterTileAxis y =
+      GrowFilterTileAxis(plan.height, {plan.tileHeight, plan.coreHeight}, height);
+  const uint64_t columns = (width + x.core - 1) / x.core;
+  const uint64_t rows = (height + y.core - 1) / y.core;
+  const FilterTilePlan grown{width, height, x.tile, y.tile, x.core, y.core, columns * rows};
+  const Vector2d pixelScale = svg::FilterDeviceScale(deviceFromFilter);
+  uint64_t bytes = 0;
+  if (std::max(width, height) > device_.maxTextureDimension2D() ||
+      !FilterPlanFits(graph, grown, retainedBufferBytes(), pixelScale, bytes)) {
+    return std::nullopt;
+  }
+  const std::optional<uint64_t> work = FilterPlanWork(graph, plan, pixelScale);
+  const std::optional<uint64_t> grownWork = FilterPlanWork(graph, grown, pixelScale);
+  const bool allowed = work && grownWork &&
+                       svg::components::IsWithinFilterMargin(
+                           *grownWork, *work, svg::components::kSmallFilterMarginWorkUnits);
+  return allowed ? std::optional(grown) : std::nullopt;
 }
 
 void GeodeFilterEngine::setMaximumTileExtentForTesting(uint32_t extent) {

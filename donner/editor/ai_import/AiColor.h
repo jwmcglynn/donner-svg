@@ -54,9 +54,10 @@ public:
   /// @param spec Function dictionary, stream reference, or indirect reference.
   /// @param depth Current recursion depth.
   /// @param parsedNodes Optional running node counter bounding Type 3 DAG expansion.
+  /// @param remainingValues Optional document-wide budget of parsed numeric array values.
   [[nodiscard]] static Expected<PdfFunction, AiImportError> Parse(
       const PdfDocument& doc, const PdfValue& spec, std::size_t depth = 0u,
-      std::size_t* parsedNodes = nullptr);
+      std::size_t* parsedNodes = nullptr, std::size_t* remainingValues = nullptr);
 
   /// Evaluate the function on @p inputs, clamping to domain/range bounds.
   /// @param inputs Input operand values.
@@ -134,10 +135,10 @@ struct AiColorSpace {
 /// @param spec Color-space object specification.
 /// @param resources Active page/form `/Resources` dictionary.
 /// @param depth Current recursion depth.
-[[nodiscard]] Expected<AiColorSpace, AiImportError> ParseColorSpace(const PdfDocument& doc,
-                                                                    const PdfValue& spec,
-                                                                    const PdfDict& resources,
-                                                                    std::size_t depth = 0u);
+/// @param remainingFunctionValues Optional document-wide budget for tint-function array values.
+[[nodiscard]] Expected<AiColorSpace, AiImportError> ParseColorSpace(
+    const PdfDocument& doc, const PdfValue& spec, const PdfDict& resources, std::size_t depth = 0u,
+    std::size_t* remainingFunctionValues = nullptr);
 
 /// Convert color-space operands in @p components into an `RgbColor`.
 /// @param space Parsed color space.

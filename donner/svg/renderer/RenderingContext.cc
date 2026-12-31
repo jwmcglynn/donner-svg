@@ -91,10 +91,12 @@
 #include "donner/svg/core/CssTransform.h"
 #include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/core/SupportedColorSchemes.h"
+#include "donner/svg/core/TextDecoration.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
+#include "donner/svg/renderer/ImportedGradients.h"
 #include "donner/svg/renderer/RetainedRenderTreeUpdate.h"
 #include "donner/svg/text/BitmapGlyphSilhouette.h"
 #include "donner/svg/text/GraphemeBreak.h"
@@ -210,6 +212,12 @@ bool HasRenderableType(EntityHandle handle) {
   return type && type->type() != ElementType::Unknown;
 }
 
+/// Bounds of the path of \p shape in its own space. They are empty if a limit refused the path.
+Box2d PreparedPathBounds(EntityHandle shape) {
+  const auto* path = shape.try_get<ComputedPathComponent>();
+  return path != nullptr ? path->localBounds() : Box2d();
+}
+
 struct ClipGeometry {
   EntityHandle dataEntity;
   EntityHandle textEntity;
@@ -296,13 +304,14 @@ const ComputedTextComponent::TextSpan::PseudoPropertyMask& PseudoPaintOnlyMask()
 
 class RenderingContextImpl {
 public:
-  explicit RenderingContextImpl(Registry& registry, bool verbose,
+  explicit RenderingContextImpl(Registry& registry, bool verbose, ParseWarningSink& warningSink,
                                 const ContextPaintServers& initialContext = {},
                                 bool ignoreNonrenderable = false,
                                 const std::function<bool()>* shouldCancel = nullptr,
                                 std::span<const Entity> isolatedSpine = {})
       : registry_(registry),
         verbose_(verbose),
+        warningSink_(warningSink),
         ignoreNonrenderable_(ignoreNonrenderable),
         contextPaintServers_(initialContext),
         shouldCancel_(shouldCancel),
@@ -447,8 +456,44 @@ public:
     bool traverseChildren = false;
     bool selectSwitchChild = false;
     int layerDepth = 0;
+    std::size_t refusedContentsBefore = 0;  ///< Value of \ref refusedContents_ before this node.
     std::optional<ContextPaintServers> savedContextPaintServers;
   };
+
+  /// Whether \p instance is a text, or a part of one, that has content on a refused path.
+  bool lacksTextPath(const RenderingInstanceComponent& instance) const {
+    if (instance.textSpanRoot != entt::null) {
+      const auto* text = registry_.try_get<RenderingInstanceComponent>(instance.textSpanRoot);
+      return text != nullptr && text->lacksRefusedContent;
+    }
+    const auto* text = registry_.try_get<ComputedTextComponent>(instance.dataEntity);
+    return text != nullptr &&
+           std::ranges::any_of(text->spans, &ComputedTextComponent::TextSpan::textPathRefused);
+  }
+
+  /// Whether a limit refused the image of \p data, and the size of its box is that of the image.
+  bool lacksImageSize(EntityHandle data) const {
+    const auto* image = data.try_get<LoadedImageComponent>();
+    if (image == nullptr || !image->refusedByLimit) {
+      return false;
+    }
+    const SizedElementProperties size = PresentedSizedElementProperties(registry_, data.entity());
+    return !size.width.get() || !size.height.get();
+  }
+
+  /// Counts \p instance if a limit refused its content. Its descendants count on their own.
+  /// @param geometry Entity with the path of the instance.
+  /// @return The count before that.
+  std::size_t countRefusedContent(RenderingInstanceComponent& instance, EntityHandle geometry) {
+    const bool isRefused =
+        geometry.all_of<RefusedComputedPathComponent>() || lacksTextPath(instance) ||
+        lacksImageSize(instance.dataHandle(registry_)) ||
+        IsRefusedUse(instance.styleHandle(registry_), instance.dataHandle(registry_));
+    // INVARIANT: Set this before the spans of a text are entered, because they read it. The value
+    // for the descendants is added in `finishTraversalNode`.
+    instance.lacksRefusedContent = isRefused;
+    return std::exchange(refusedContents_, refusedContents_ + static_cast<std::size_t>(isRefused));
+  }
 
   Box2d localViewportClip(Entity treeEntity, const Box2d& bounds) const {
     // INVARIANT: Layout reports viewport bounds before the viewBox mapping. Store them in the
@@ -549,7 +594,10 @@ public:
     std::optional<ContextPaintServers> savedContextPaintServers;
     const EntityHandle geometryHandle =
         ShapeSystem::geometryHandle(EntityHandle(registry_, styleEntity));
-    const bool isShape = geometryHandle.all_of<ComputedPathComponent>();
+    // INVARIANT: Resolve the paints and markers of a shape without its refused path too. The
+    // renderer needs them to tell whether the shape would be seen.
+    const bool isShape =
+        geometryHandle.any_of<ComputedPathComponent, RefusedComputedPathComponent>();
 
     if (!HasRenderableType(dataHandle)) {
       return std::nullopt;
@@ -615,6 +663,7 @@ public:
     instance.clipRect = clipRect;
     instance.dataEntity = dataHandle.entity();
     instance.textSpanRoot = textSpanRoot;
+    const std::size_t refusedContentsBefore = countRefusedContent(instance, geometryHandle);
 
     if (verbose_) {
       std::cout << "Instantiating " << dataHandle.get<ElementTypeComponent>().type() << " ";
@@ -661,9 +710,9 @@ public:
     const ShadowTreeComponent* shadowTree = dataHandle.try_get<ShadowTreeComponent>();
     const bool setsContextColors = shadowTree && shadowTree->setsContextColors;
 
-    if (setsContextColors || (instance.visible && (geometryHandle.all_of<ComputedPathComponent>() ||
-                                                   dataHandle.all_of<ComputedTextComponent>() ||
-                                                   instance.textSpanRoot != entt::null))) {
+    if (setsContextColors ||
+        (instance.visible && (isShape || dataHandle.all_of<ComputedTextComponent>() ||
+                              instance.textSpanRoot != entt::null))) {
       const EntityHandle styleHandle(registry_, styleEntity);
       if (auto fill = properties.fill.get()) {
         instance.resolvedFill =
@@ -701,8 +750,7 @@ public:
       contextPaintServers_.contextFill = instance.resolvedFill;
       contextPaintServers_.contextStroke = instance.resolvedStroke;
       contextPaintServers_.worldFromContextTransform = instance.worldFromEntityTransform;
-      contextPaintServers_.contextBounds =
-          geometryHandle.get<ComputedPathComponent>().localBounds();
+      contextPaintServers_.contextBounds = PreparedPathBounds(geometryHandle);
       contextPaintServers_.resolveAtDrawTime = true;
 
       const bool ownsMarkerResolutionSession = activeMarkerStack_.empty();
@@ -777,8 +825,18 @@ public:
         .traverseChildren = traverseChildren,
         .selectSwitchChild = dataHandle.get<ElementTypeComponent>().type() == ElementType::Switch,
         .layerDepth = layerDepth,
+        .refusedContentsBefore = refusedContentsBefore,
         .savedContextPaintServers = std::move(savedContextPaintServers),
     };
+  }
+
+  /// Resolves the reference of a `fill` or `stroke` to an element of this document, or to the copy
+  /// of a gradient in a `data:` URL.
+  std::optional<ResolvedReference> resolvePaintServerReference(const Reference& reference) {
+    if (auto resolved = reference.resolve(registry_)) {
+      return resolved;
+    }
+    return ImportedGradients::Acquire(registry_, reference, warningSink_);
   }
 
 #ifdef DONNER_TEXT_ENABLED
@@ -863,12 +921,13 @@ public:
     return std::nullopt;
   }
 
-  /// Records a direct `url(#...)` pattern reference on a text span.
+  /// Records a direct `url(#...)` pattern reference on a text span. A gradient in a `data:` URL is
+  /// imported here, because spans resolve their paint again while they are drawn.
   void collectDirectSpanPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
                                 ShadowBranchType branch,
                                 const PaintServer::ElementReference& elementRef,
                                 TextSpanWalk& walk) {
-    const auto resolved = elementRef.reference.resolve(registry_);
+    const auto resolved = resolvePaintServerReference(elementRef.reference);
     if (!resolved || !IsValidPaintServer(resolved->handle) ||
         !resolved->handle.all_of<ComputedPatternComponent>()) {
       return;
@@ -1108,6 +1167,74 @@ public:
     collectSpanPaintPattern(styleEntity, dataEntity, forStroke, branch, *paint, walk);
   }
 
+  /// The elements whose paint is the paint of the lines at \p span, from \p span outwards: each
+  /// element with a decoration, or the text element for one above it. Empty if there are more than
+  /// a span can show, because the span then shows none of them.
+  std::vector<Entity> decorationPaintElements(Entity span) const {
+    std::vector<Entity> elements;
+    Entity nearestText = span;
+    for (Entity cur = span; cur != entt::null;
+         cur = registry_.get<donner::components::TreeComponent>(cur).parent()) {
+      if (registry_.all_of<TextComponent>(cur)) {
+        nearestText = cur;
+      }
+      const auto* style = registry_.try_get<ComputedStyleComponent>(cur);
+      if (style == nullptr || !style->properties() ||
+          !hasDrawableDecoration(style->properties()->textDecoration.get().value())) {
+        continue;
+      }
+      if (elements.size() == TextDecorationData::kMaximumOrigins) {
+        return {};
+      }
+      elements.push_back(nearestText);
+    }
+    return elements;
+  }
+
+  /// The box of the text \p textRoot, or an empty box if it has none. The box of a text is measured
+  /// once per render tree, because the spans of one text follow each other.
+  const Box2d& decoratedTextBox(Entity textRoot) UTILS_LIFETIME_BOUND {
+    if (!decoratedTextBox_ || decoratedTextBox_->first != textRoot) {
+      decoratedTextBox_.emplace(
+          textRoot, textObjectBoundsInLocalSpace(textRoot, EntityHandle(registry_, textRoot))
+                        .value_or(Box2d()));
+    }
+    return decoratedTextBox_->second;
+  }
+
+  /// Makes the box of the text \p textRoot the object bounding box of the pattern in \p paint, in
+  /// place of the box of the span that the instance draws.
+  void resolvePatternInTextBox(SpanPatternPaint& paint, Entity textRoot) {
+    PaintResolvedReference& reference = paint.reference;
+    const auto& pattern = reference.reference.handle.get<ComputedPatternComponent>();
+    if (reference.contextRemap.has_value() ||
+        (pattern.patternUnits != PatternUnits::ObjectBoundingBox &&
+         pattern.patternContentUnits != PatternContentUnits::ObjectBoundingBox)) {
+      return;
+    }
+    // SPEC: SVG 2, section 11.2: objectBoundingBox units are relative to the entire text element,
+    // even for a paint that only a part of the text shows.
+    reference.contextRemap = PaintContextRemap{decoratedTextBox(textRoot), Transform2d()};
+  }
+
+  /// Records in \p walk the patterns of the lines at \p span, a span of the text \p textRoot. It
+  /// has an instance of its own and so cannot use the tiles of the elements around it.
+  void collectDecorationPatterns(Entity span, Entity textRoot, TextSpanWalk& walk) {
+    for (const Entity element : decorationPaintElements(span)) {
+      for (const bool forStroke : {false, true}) {
+        if (decorationPatternCount_ >= kMaxDecorationPatternPaints) {
+          return;
+        }
+        const std::size_t before = walk.patterns.size();
+        collectSpanPattern(element, element, forStroke, walk);
+        if (walk.patterns.size() > before) {
+          ++decorationPatternCount_;
+          resolvePatternInTextBox(walk.patterns.back(), textRoot);
+        }
+      }
+    }
+  }
+
   bool isSpanOccurrenceHidden(Entity cur, Entity dataCur, bool parentHidden) const {
     if (cur != dataCur) {
       if (const auto* style = registry_.try_get<ComputedStyleComponent>(cur);
@@ -1168,7 +1295,8 @@ public:
    *
    * When the instance's paint is resolved, the walk also instantiates the tile content of each
    * distinct pattern that a span's own fill or stroke references other than the instance's own,
-   * recorded in \ref RenderingInstanceComponent::spanPatternPaints. That content is instantiated
+   * recorded in \ref RenderingInstanceComponent::spanPatternPaints. For an effect span it adds the
+   * patterns of the decorations that elements around the span declare. That content is instantiated
    * before the effect span instances, right after the instance's own paint content, which is the
    * order in which the driver renders the tiles. Text whose spans reference no other pattern
    * records nothing.
@@ -1188,6 +1316,7 @@ public:
       return {};
     }
     walk.collectsPatterns = instance->visible;
+    const Entity textSpanRoot = instance->textSpanRoot;
     walk.ownFill = instance->resolvedFill;
     walk.ownStroke = instance->resolvedStroke;
     walk.spanContextFill = instance->spanContextFill;
@@ -1195,9 +1324,12 @@ public:
     const Entity walkRoot =
         registry_.all_of<ShadowEntityComponent>(treeEntity) ? treeEntity : dataHandle.entity();
     if (walk.collectsPatterns) {
-      collectPseudoSpanPatterns(walkRoot, instance->textSpanRoot, walk);
+      collectPseudoSpanPatterns(walkRoot, textSpanRoot, walk);
     }
     walkTextSpans(walkRoot, walk);
+    if (walk.collectsPatterns && textSpanRoot != entt::null) {
+      collectDecorationPatterns(walkRoot, textSpanRoot, walk);
+    }
 
     if (!walk.patterns.empty()) {
       registry_.get<RenderingInstanceComponent>(treeEntity).spanPatternPaints =
@@ -1327,11 +1459,12 @@ public:
   }
 
   void finishTraversalNode(PreparedTraversalNode& prepared, Entity* lastRenderedEntityIfSubtree) {
-    registry_.get<RenderingInstanceComponent>(prepared.styleEntity).subtreeLastEntity =
-        lastRenderedEntity_;
+    auto& instance = registry_.get<RenderingInstanceComponent>(prepared.styleEntity);
+    instance.subtreeLastEntity = lastRenderedEntity_;
+    instance.lacksRefusedContent = refusedContents_ != prepared.refusedContentsBefore;
 
     if (prepared.layerDepth > 0) {
-      registry_.get<RenderingInstanceComponent>(prepared.styleEntity).subtreeInfo =
+      instance.subtreeInfo =
           SubtreeInfo{prepared.styleEntity, lastRenderedEntity_, prepared.layerDepth};
     }
 
@@ -1405,6 +1538,7 @@ public:
     ClipTransformBounds transformBounds;
     int maxRelativeDepth = 0;
     bool cycleDetected = false;
+    bool contentRefused = false;
   };
 
   struct NestedReferenceMapping {
@@ -1429,6 +1563,7 @@ public:
     bool geometryRefused = false;
     bool cycleDetected = false;
     bool hasAnyChildren = false;
+    bool contentRefused = false;
     bool valid = true;
   };
 
@@ -1440,10 +1575,10 @@ public:
     Entity current = entity.entity();
     LayoutSystem layout;
     while (current != entt::null && current != clipPathRoot) {
-      const EntityHandle handle(registry_, current);
+      // INVARIANT: Use the content transform for the entity too. The `x` and `y` of a `<use>` also
+      // move its own clip.
       const Transform2d parentFromCurrent =
-          current == entity.entity() ? layout.getEntityFromParentTransform(handle)
-                                     : layout.getEntityContentFromParentTransform(handle);
+          layout.getEntityContentFromParentTransform(EntityHandle(registry_, current));
       clipPathFromEntity = clipPathFromEntity * parentFromCurrent;
       const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
       if (!tree) {
@@ -1527,7 +1662,7 @@ public:
   }
 
   static std::optional<NestedReferenceMapping> resolveNestedReferenceMapping(
-      ClipPathUnits units, const ComputedPathComponent* clipPathData,
+      ClipPathUnits units, const std::optional<Box2d>& objectBox,
       const Transform2d& referenceFromEntity, const Transform2d& rootClipFromReference,
       const Transform2d& userFromTargetClipPath) {
     const Transform2d rootClipFromEntity = referenceFromEntity * rootClipFromReference;
@@ -1543,9 +1678,9 @@ public:
       };
     }
 
-    // INVARIANT: An element without a path, such as a container, has no box here. Keep the
-    // definition space for its nested clip, or the whole clip would be rejected.
-    if (!clipPathData) {
+    // INVARIANT: A `<clipPath>` has no box here. Keep the definition space for its nested clip, or
+    // the whole clip would be rejected.
+    if (!objectBox) {
       if (!isFiniteClipTransform(userFromTargetClipPath)) {
         return std::nullopt;
       }
@@ -1558,12 +1693,11 @@ public:
     if (!isFiniteClipTransform(rootClipFromEntity)) {
       return std::nullopt;
     }
-    const Box2d box = clipPathData->localBounds();
-    if (!isFiniteNonemptyClipBox(box)) {
+    if (!isFiniteNonemptyClipBox(*objectBox)) {
       return std::nullopt;
     }
     const Transform2d entityFromNormalized =
-        Transform2d::Scale(box.size()) * Transform2d::Translate(box.topLeft);
+        Transform2d::Scale(objectBox->size()) * Transform2d::Translate(objectBox->topLeft);
     const Transform2d rootClipFromNormalized =
         entityFromNormalized * userFromTargetClipPath * rootClipFromEntity;
     if (!isFiniteClipTransform(rootClipFromNormalized)) {
@@ -1637,6 +1771,7 @@ public:
     collection.hasRootSpaceReset =
         collection.hasRootSpaceReset || mapping.resetsToRootSpace || child.list->hasRootSpaceReset;
     collection.geometryRefused = collection.geometryRefused || child.list->geometryRefused;
+    collection.contentRefused = collection.contentRefused || child.contentRefused;
     collection.entries.emplace_back(ComputedClipPathsComponent::NestedClipPath{
         .list = child.list,
         .parentFromNested = mapping.parentFromNested,
@@ -1669,6 +1804,7 @@ public:
       parent.transformBounds = unshared.transformBounds;
       parent.hasRootSpaceReset = parent.hasRootSpaceReset || unshared.hasRootSpaceReset;
       parent.geometryRefused = parent.geometryRefused || unshared.geometryRefused;
+      parent.contentRefused = parent.contentRefused || unshared.contentRefused;
     }
     return valid;
   }
@@ -1687,6 +1823,7 @@ public:
     collection.cycleDetected = collection.cycleDetected || child.cycleDetected;
     collection.maxRelativeDepth = std::max(collection.maxRelativeDepth, 1 + child.maxRelativeDepth);
     if (collection.state.budgetExceeded || !child.list) {
+      collection.contentRefused = collection.contentRefused || child.contentRefused;
       return false;
     }
     if (tryAttachSharedNestedClip(child, mapping, collection)) {
@@ -1697,15 +1834,43 @@ public:
                                    collection.depth + 1, mapping.resetsToRootSpace, collection);
   }
 
+  /// The box of \p entity, which has the path \p clipPathData or is a `<use>` or a text. It is
+  /// empty if nothing has a box, and nullopt for a `<clipPath>`.
+  std::optional<Box2d> nestedClipObjectBox(EntityHandle entity,
+                                           const ComputedPathComponent* clipPathData) {
+    if (clipPathData) {
+      return clipPathData->localBounds();
+    }
+    if (IsValidClipPath(entity)) {
+      return std::nullopt;
+    }
+    return ShapeSystem().getShapeBounds(entity, &circleClipBudget_).value_or(Box2d());
+  }
+
+  /// Adds an empty clip for a `<use>` or a text without a box for its clip, and marks the clip as
+  /// refused if a limit refused to measure the box.
+  bool appendEmptyNestedClip(ClipPathCollection& collection) {
+    // INVARIANT: Keep the child, also if no limit refused the box. A refused path in its content is
+    // a reason to have no box, and the mark for it comes with the content.
+    appendClipShapeEntry(emptyClipGeometry_, Transform2d(), ClipRule::NonZero, true,
+                         collection.layer + 1, collection);
+    collection.geometryRefused = collection.geometryRefused || circleClipBudget_.rejected;
+    return collection.valid;
+  }
+
   std::optional<NestedReferenceMapping> resolveTargetNestedMapping(
-      const ResolvedClipPath& resolved, const ComputedPathComponent* clipPathData,
-      const Transform2d& referenceFromEntity, const Transform2d& rootClipFromReference) {
+      EntityHandle entity, const ResolvedClipPath& resolved,
+      const ComputedPathComponent* clipPathData, const Transform2d& referenceFromEntity,
+      const Transform2d& rootClipFromReference) {
     const auto& targetClipAbsTransform =
         LayoutSystem().getAbsoluteTransformComponent(resolved.reference.handle);
     if (!targetClipAbsTransform.valid) {
       return std::nullopt;
     }
-    return resolveNestedReferenceMapping(resolved.units, clipPathData, referenceFromEntity,
+    const std::optional<Box2d> objectBox = resolved.units == ClipPathUnits::ObjectBoundingBox
+                                               ? nestedClipObjectBox(entity, clipPathData)
+                                               : std::nullopt;
+    return resolveNestedReferenceMapping(resolved.units, objectBox, referenceFromEntity,
                                          rootClipFromReference,
                                          targetClipAbsTransform.worldFromEntity);
   }
@@ -1756,10 +1921,10 @@ public:
       return false;
     }
 
-    const auto mapping = resolveTargetNestedMapping(resolved, clipPathData, referenceFromEntity,
-                                                    collection.rootClipFromReference);
+    const auto mapping = resolveTargetNestedMapping(
+        entity, resolved, clipPathData, referenceFromEntity, collection.rootClipFromReference);
     if (!mapping) {
-      return false;
+      return !clipPathData && appendEmptyNestedClip(collection);
     }
     return collectNestedClipReference(resolved.reference.handle, *mapping, collection);
   }
@@ -1768,6 +1933,20 @@ public:
     return !enforceVisibility || (style.visibility.get().value() == Visibility::Visible &&
                                   style.display.get().value() != Display::None);
   }
+
+#ifdef DONNER_TEXT_ENABLED
+  /// Whether a visible part of \p text is not in a clip because a limit refused the path it is on.
+  static bool clipLacksTextPath(EntityHandle text) {
+    return std::ranges::any_of(
+        text.get<ComputedTextComponent>().spans, [&](const ComputedTextComponent::TextSpan& span) {
+          if (!span.textPathRefused || span.start == span.end) {
+            return false;
+          }
+          const auto* style = text.registry()->try_get<ComputedStyleComponent>(span.sourceEntity);
+          return style == nullptr || clipChildIsVisible(*style->properties(), true);
+        });
+  }
+#endif
 
   void recordClipFontDependencies(EntityHandle dataEntity) {
 #ifdef DONNER_TEXT_ENABLED
@@ -1840,7 +2019,8 @@ public:
                 geometry.paths.push_back(std::make_shared<const Path>(std::move(glyphPath)));
               }
             }
-            geometry.geometryRefused = budget.refusals != refusalsBefore;
+            geometry.geometryRefused =
+                budget.refusals != refusalsBefore || clipLacksTextPath(textEntity);
             // INVARIANT: every clip child has a record. A nested clip without records clips
             // nothing.
             if (geometry.paths.empty()) {
@@ -1858,6 +2038,22 @@ public:
 #endif
   }
 
+  /// Marks the clip as refused if a limit refused the path of its child \p entity.
+  void appendRefusedClipChild(EntityHandle entity, bool enforceVisibility,
+                              ClipPathCollection& collection) {
+    const auto* style = entity.try_get<ComputedStyleComponent>();
+    if (!ShapeSystem::geometryHandle(entity).all_of<RefusedComputedPathComponent>() || !style ||
+        !clipChildIsVisible(*style->properties(), enforceVisibility)) {
+      return;
+    }
+    // INVARIANT: Every clip child has a record, or a clip path that lost its only child has no list
+    // to hold the mark.
+    appendClipShapeEntry(emptyClipGeometry_, Transform2d(), ClipRule::NonZero, false,
+                         collection.layer, collection);
+    collection.hasAnyChildren = true;
+    collection.geometryRefused = true;
+  }
+
   void appendClipPathFromEntity(EntityHandle entity, bool enforceVisibility,
                                 ClipPathCollection& collection) {
     if (!collection.valid) {
@@ -1870,26 +2066,132 @@ public:
     }
     const auto geometry = PrepareClipGeometry(entity, enforceVisibility);
     if (!geometry) {
+      appendRefusedClipChild(entity, enforceVisibility, collection);
       return;
     }
-    const auto& [dataEntity, textEntity, clipPathData, computedStyle, isTextClipChild] = *geometry;
-    const auto& style = *computedStyle->properties();
-    // INVARIANT: Reject text with a clip path of its own. Its glyphs are separate entries, so that
-    // `evenodd` works, and the layers cannot group them under one nested clip.
-    if (isTextClipChild && style.clipPath.getStoredValue()) {
+    if (geometry->isText) {
+      // INVARIANT: Clip a text as a group. Its glyphs are separate entries, so that `evenodd`
+      // works.
+      appendWithOwnClip(entity, collection,
+                        [&] { appendPreparedClipGeometry(entity, *geometry, collection); });
+      return;
+    }
+    if (!collectNestedClipForEntity(entity, geometry->path, collection)) {
       collection.valid = false;
       return;
     }
-    if (!collectNestedClipForEntity(entity, clipPathData, collection)) {
-      collection.valid = false;
-      return;
-    }
+    appendPreparedClipGeometry(entity, *geometry, collection);
+  }
+
+  /// Adds the shape or the glyphs of \p entity, which are in \p geometry.
+  void appendPreparedClipGeometry(EntityHandle entity, const ClipGeometry& geometry,
+                                  ClipPathCollection& collection) {
     collection.hasAnyChildren = true;
     const Transform2d referenceFromEntity =
         clipPathFromEntityTransform(entity, collection.clipPathRoot);
     const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
-    appendClipGeometry(clipPathData, dataEntity, textEntity, entity, rootClipFromEntity,
-                       style.clipRule.get().value_or(ClipRule::NonZero), collection);
+    appendClipGeometry(
+        geometry.path, geometry.dataEntity, geometry.textEntity, entity, rootClipFromEntity,
+        geometry.style->properties()->clipRule.get().value_or(ClipRule::NonZero), collection);
+  }
+
+  /// Ends a group of records with a marker, so that the clip before the group applies to all of it.
+  /// @param flattenedBegin Number of records before the group, with those of its clip.
+  /// @param layer Layer of the marker. The records of the group and of its clip have greater ones.
+  /// @param collection Collection to add the marker to.
+  /// @return False if there are too many records to count.
+  bool appendClipGroup(std::size_t flattenedBegin, int layer, ClipPathCollection& collection) {
+    if (collection.flattenedCount == std::numeric_limits<std::size_t>::max()) {
+      return false;
+    }
+    collection.entries.emplace_back(ComputedClipPathsComponent::ClipPath{
+        emptyClipGeometry_, Transform2d{}, ClipRule::NonZero, false, layer,
+        collection.flattenedCount - flattenedBegin});
+    ++collection.flattenedCount;
+    return true;
+  }
+
+  /// Adds what \p appendContent adds, clipped as a group by the `clip-path` of \p owner.
+  /// @param owner A `<use>` or a text.
+  /// @param collection Collection to add to.
+  /// @param appendContent Adds the content of \p owner to \p collection.
+  template <typename AppendContent>
+  void appendWithOwnClip(EntityHandle owner, ClipPathCollection& collection,
+                         const AppendContent& appendContent) {
+    const std::size_t entryBegin = collection.entries.size();
+    const std::size_t flattenedBegin = collection.flattenedCount;
+    if (!collection.valid || !collectNestedClipForEntity(owner, nullptr, collection)) {
+      collection.valid = false;
+      return;
+    }
+    const int ownClipLayers = collection.entries.size() != entryBegin ? 1 : 0;
+    const std::size_t contentBegin = collection.flattenedCount;
+    const std::size_t contentEntryBegin = collection.entries.size();
+    collection.layer += ownClipLayers;
+    appendContent();
+    collection.layer -= ownClipLayers;
+    if (!collection.valid || ownClipLayers == 0) {
+      return;
+    }
+    // INVARIANT: Remove the clip of a `<use>` that shows no shape or text. It would clip the next
+    // child.
+    if (collection.flattenedCount == contentBegin) {
+      collection.entries.erase(collection.entries.begin() + entryBegin, collection.entries.end());
+      collection.flattenedCount = flattenedBegin;
+      return;
+    }
+    // INVARIANT: A single record is a shape without a clip of its own. It needs no group, which
+    // would cost the renderer another mask.
+    auto* onlyShape =
+        collection.entries.size() == contentEntryBegin + 1
+            ? std::get_if<ComputedClipPathsComponent::ClipPath>(&collection.entries.back())
+            : nullptr;
+    if (onlyShape) {
+      onlyShape->layer = collection.layer;
+      return;
+    }
+    // INVARIANT: Make a group, because the content can have a clip of its own or several glyphs.
+    collection.valid = appendClipGroup(contentBegin, collection.layer, collection);
+  }
+
+  /// Marks the clip as refused if a limit refused the copy of the `<use>` \p child. The copy shows
+  /// nothing, so its own `clip-path` is not needed. That clip can need the box of the missing copy,
+  /// and the child would then be dropped with the mark.
+  /// @return Whether the copy was refused.
+  bool recordRefusedClipUse(EntityHandle child, bool useVisible,
+                            const ComputedShadowTreeComponent* shadow,
+                            ClipPathCollection& collection) {
+    if (!shadow || !shadow->isRefused(ShadowBranchType::Main)) {
+      return false;
+    }
+    if (useVisible || ShadowTreeSystem::refusedUseHasVisibleTarget(registry_, child)) {
+      // INVARIANT: Add an empty record. A nested clip without records clips nothing.
+      appendClipShapeEntry(emptyClipGeometry_, Transform2d(), ClipRule::NonZero, false,
+                           collection.layer, collection);
+      collection.contentRefused = true;
+      collection.hasAnyChildren = true;
+    }
+    return true;
+  }
+
+  void appendClipUseChild(EntityHandle child, ClipPathCollection& collection) {
+    const auto* useStyle = child.try_get<ComputedStyleComponent>();
+    if (!useStyle || !useStyle->properties() ||
+        useStyle->properties()->display.get().value() == Display::None) {
+      return;
+    }
+    const bool useVisible = clipChildIsVisible(*useStyle->properties(), true);
+    const auto* shadow = child.try_get<ComputedShadowTreeComponent>();
+    if (recordRefusedClipUse(child, useVisible, shadow, collection) || !useVisible || !shadow ||
+        !shadow->mainBranch) {
+      return;
+    }
+    const Entity shadowRoot = shadow->mainBranch->shadowRoot();
+    if (shadowRoot != entt::null && passesConditionalProcessing(shadowRoot)) {
+      appendWithOwnClip(child, collection, [&] {
+        appendClipPathFromEntity(EntityHandle(registry_, shadowRoot), true, collection);
+      });
+    }
   }
 
   void appendClipChildGeometryAndUse(EntityHandle child, ClipPathCollection& collection) {
@@ -1901,17 +2203,7 @@ public:
     if (!type || type->type() != ElementType::Use) {
       return;
     }
-    const auto* useStyle = child.try_get<ComputedStyleComponent>();
-    if (!useStyle || !clipChildIsVisible(*useStyle->properties(), true)) {
-      return;
-    }
-    const auto* shadow = child.try_get<ComputedShadowTreeComponent>();
-    if (shadow && shadow->mainBranch) {
-      const Entity shadowRoot = shadow->mainBranch->shadowRoot();
-      if (shadowRoot != entt::null && passesConditionalProcessing(shadowRoot)) {
-        appendClipPathFromEntity(EntityHandle(registry_, shadowRoot), true, collection);
-      }
-    }
+    appendClipUseChild(child, collection);
   }
 
   void appendClipChildAndUse(EntityHandle child, ClipPathCollection& collection) {
@@ -1922,6 +2214,7 @@ public:
     const std::size_t savedFlattenedCount = collection.flattenedCount;
     const ClipTransformBounds savedTransformBounds = collection.transformBounds;
     const bool hadChildren = collection.hasAnyChildren;
+    const bool savedContentRefused = collection.contentRefused;
     appendClipChildGeometryAndUse(child, collection);
     if (!collection.valid) {
       collection.entries.erase(collection.entries.begin() + entryCount, collection.entries.end());
@@ -1929,6 +2222,7 @@ public:
       collection.transformBounds = savedTransformBounds;
       collection.hasAnyChildren = hadChildren;
       if (!collection.state.budgetExceeded) {
+        collection.contentRefused = savedContentRefused;
         collection.valid = true;
       }
     }
@@ -1951,24 +2245,13 @@ public:
         clipPathHandle, [&](EntityHandle child) { appendClipChildAndUse(child, collection); });
     collection.clipPathRoot = savedClipPathRoot;
     const bool valid =
-        collection.valid && !collection.state.budgetExceeded && collection.hasAnyChildren;
+        collection.valid && !collection.state.budgetExceeded && collection.hasAnyChildren &&
+        (!hasGroupClip || appendClipGroup(childFlattenedBegin, baseLayer, collection));
     if (!valid) {
       collection.entries.erase(collection.entries.begin() + entryBegin, collection.entries.end());
       collection.flattenedCount = flattenedBegin;
-      return false;
     }
-    if (hasGroupClip) {
-      if (collection.flattenedCount == std::numeric_limits<std::size_t>::max()) {
-        collection.entries.erase(collection.entries.begin() + entryBegin, collection.entries.end());
-        collection.flattenedCount = flattenedBegin;
-        return false;
-      }
-      collection.entries.emplace_back(ComputedClipPathsComponent::ClipPath{
-          emptyClipGeometry_, Transform2d{}, ClipRule::NonZero, false, baseLayer,
-          collection.flattenedCount - childFlattenedBegin});
-      ++collection.flattenedCount;
-    }
-    return true;
+    return valid;
   }
 
   void recordSharedClipFonts(std::span<const FontFaceDependency> dependencies) {
@@ -1992,6 +2275,7 @@ public:
       shared.maxRelativeDepth = collection.maxRelativeDepth;
       shared.visitCount = collection.state.visitedReferences - visitsBefore;
       shared.transformBounds = collection.transformBounds;
+      shared.contentRefused = collection.contentRefused;
       shared.built = true;
       return;
     }
@@ -2002,10 +2286,12 @@ public:
       shared.list = nullptr;
       shared.maxRelativeDepth = kMaxClipPathDepth;
       shared.visitCount = collection.state.visitedReferences - visitsBefore;
+      shared.contentRefused = collection.contentRefused;
       shared.built = true;
     } else if (!collection.state.budgetExceeded && collection.cycleDetected) {
       shared.topLevelCyclicList = builtList;
       shared.topLevelCyclicFontDependencies = std::move(capturedFonts);
+      shared.topLevelCyclicContentRefused = collection.contentRefused;
       shared.topLevelCyclicBuilt = true;
     }
   }
@@ -2025,12 +2311,15 @@ public:
           .transformBounds = shared.transformBounds,
           .maxRelativeDepth = shared.maxRelativeDepth,
           .cycleDetected = false,
+          .contentRefused = shared.contentRefused,
       };
     }
     if (depth == 0 && state.visitedReferences == 0 && shared.topLevelCyclicBuilt) {
       ++state.visitedReferences;
       recordSharedClipFonts(shared.topLevelCyclicFontDependencies);
-      return BuiltClipPath{.list = shared.topLevelCyclicList, .cycleDetected = true};
+      return BuiltClipPath{.list = shared.topLevelCyclicList,
+                           .cycleDetected = true,
+                           .contentRefused = shared.topLevelCyclicContentRefused};
     }
     return std::nullopt;
   }
@@ -2077,6 +2366,7 @@ public:
       list->flattenedCount = collection.flattenedCount;
       list->hasRootSpaceReset = collection.hasRootSpaceReset;
       list->geometryRefused = collection.geometryRefused;
+      list->contentRefused = collection.contentRefused;
       builtList = std::move(list);
     }
 
@@ -2086,6 +2376,7 @@ public:
         .transformBounds = collection.transformBounds,
         .maxRelativeDepth = collection.maxRelativeDepth,
         .cycleDetected = collection.cycleDetected,
+        .contentRefused = collection.contentRefused,
     };
   }
 
@@ -2135,8 +2426,12 @@ public:
     const Entity savedOffscreenRoot = std::exchange(offscreenRoot_, firstEntity);
     const bool savedOnIsolatedSpine = std::exchange(onIsolatedSpine_, false);
     const Entity savedLastRenderedEntity = lastRenderedEntity_;
+    // INVARIANT: Restore the count. This content is not a part of the box of the element that uses
+    // it.
+    const std::size_t savedRefusedContents = refusedContents_;
     Entity lastEntity = entt::null;
     traverseTree(firstEntity, &lastEntity);
+    refusedContents_ = savedRefusedContents;
     onIsolatedSpine_ = savedOnIsolatedSpine;
     offscreenRoot_ = savedOffscreenRoot;
     // INVARIANT: Restore the last rendered entity. Only the element that uses this content draws
@@ -2224,7 +2519,7 @@ public:
     }
     if (paint.is<PaintServer::ElementReference>()) {
       const PaintServer::ElementReference& ref = paint.get<PaintServer::ElementReference>();
-      if (auto resolvedRef = ref.reference.resolve(*styleHandle.registry());
+      if (auto resolvedRef = resolvePaintServerReference(ref.reference);
           resolvedRef && IsValidPaintServer(resolvedRef->handle)) {
         if (resolvedRef->handle.all_of<ComputedPatternComponent>()) {
           return resolvePatternReference(branchType, styleHandle, ref, resolvedRef.value());
@@ -2498,10 +2793,12 @@ public:
       RecursionGuard guard;
       guard.add(styleEntity);
       ClipPathTraversalState state{guard};
-      paths.sharedList =
-          buildOrReuseSharedClipPath(resolved.reference.handle, state, /*depth=*/0).list;
+      BuiltClipPath built =
+          buildOrReuseSharedClipPath(resolved.reference.handle, state, /*depth=*/0);
+      paths.sharedList = std::move(built.list);
       paths.geometryRefused =
           state.budgetExceeded || (paths.sharedList && paths.sharedList->geometryRefused);
+      paths.hasRefusedContent = built.contentRefused;
     }
 #ifdef DONNER_TEXT_ENABLED
     capture.reset();
@@ -2870,9 +3167,16 @@ private:
   const std::shared_ptr<const Path> emptyClipGeometry_ = std::make_shared<const Path>();
   CircleClipGeometryBudget circleClipBudget_;  //!< Shared by all basic-shape clips in this pass.
   bool verbose_;                               //!< If true, enable verbose logging.
+  ParseWarningSink& warningSink_;              //!< Receives warnings about external paint.
   bool ignoreNonrenderable_;                   //!< If true, skip the Nonrenderable behavior check.
 
-  int drawOrder_ = 0;             //!< The current draw order index.
+  int drawOrder_ = 0;  //!< The current draw order index.
+#ifdef DONNER_TEXT_ENABLED
+  /// Decoration patterns recorded so far, at most \ref kMaxDecorationPatternPaints.
+  std::size_t decorationPatternCount_ = 0;
+  /// The last text whose box a decoration pattern needed, and that box.
+  std::optional<std::pair<Entity, Box2d>> decoratedTextBox_;
+#endif
   bool feImageFragment_ = false;  //!< Whether this traversal instantiates an feImage fragment.
   /// Root \ref xml_text entity for the one effect-carrying span about to be instantiated. Cleared
   /// by \ref prepareTraversalNode as soon as that span consumes it.
@@ -2881,6 +3185,8 @@ private:
   Entity lastRenderedEntity_ = entt::null;
   /// Cached participating `::first-letter` source entities per text root for this pass.
   std::unordered_map<Entity, std::unordered_set<Entity>> firstLetterSourceCache_;
+  /// Number of instances so far that lack content because a limit refused it.
+  std::size_t refusedContents_ = 0;
   /// Root of the offscreen subtree, such as pattern or marker content, being instantiated.
   Entity offscreenRoot_ = entt::null;
   /// Holds the current paint servers for resolving the `context-fill` and `context-stroke` paint
@@ -3200,6 +3506,12 @@ void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSin
 
 }  // namespace
 
+bool IsRefusedUse(EntityHandle style, EntityHandle data) {
+  const auto* trees = style.try_get<ComputedShadowTreeComponent>();
+  return (trees != nullptr && trees->isRefused(ShadowBranchType::Main)) ||
+         data.all_of<RefusedExternalUseComponent>();
+}
+
 bool IsDormantDefinitionUse(Registry& registry, Entity entity,
                             const ShadowTreeComponent& shadowTree) {
   const auto* hostType = registry.try_get<ElementTypeComponent>(entity);
@@ -3403,7 +3715,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
 
   ++renderState.counters.instanceRebuilds;
   if (IsPreparationCancelled(shouldCancel) ||
-      !instantiateRenderTreeWithPrecomputedTree(verbose, shouldCancel)) {
+      !instantiateRenderTreeWithPrecomputedTree(verbose, warningSink, shouldCancel)) {
     StyleSystem::discardComputedStylesForFullRestyle(registry_);
     renderState.needsFullRebuild = true;
     renderState.requestFullStyleRecompute();
@@ -4073,6 +4385,10 @@ std::optional<Box2d> TextHitBounds([[maybe_unused]] Registry& registry,
 bool HasLoadedImageContent(EntityHandle dataHandle) {
   if (const auto* loadedRaster = dataHandle.try_get<LoadedImageComponent>();
       loadedRaster != nullptr && loadedRaster->image.has_value()) {
+    return true;
+  }
+  if (const auto* loadedLottie = dataHandle.try_get<LoadedLottieImageComponent>();
+      loadedLottie != nullptr && loadedLottie->animation != nullptr) {
     return true;
   }
   const auto* loadedSvg = dataHandle.try_get<LoadedSVGImageComponent>();
@@ -5223,68 +5539,6 @@ Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector
 #endif
 }
 
-namespace {
-
-/// Get the `<text>` that a `<tspan>`, `<textPath>` or `<a>` is content of, or `entt::null`. Most
-/// content of a text has no rendering instance of its own.
-Entity TextWithContent(const Registry& registry, Entity element) {
-  for (Entity current = element; current != entt::null;
-       current = registry.get<donner::components::TreeComponent>(current).parent()) {
-    const auto* component = registry.try_get<ElementTypeComponent>(current);
-    const ElementType type = component ? component->type() : ElementType::Unknown;
-    if (type == ElementType::Text) {
-      return current != element ? current : Entity(entt::null);
-    }
-    if (type != ElementType::TSpan && type != ElementType::TextPath && type != ElementType::A) {
-      break;
-    }
-  }
-  return entt::null;
-}
-
-/// Whether the reference of a `<textPath>` in \p text is in error, so that its content is not
-/// drawn.
-bool IsTextPathFailed(const Registry& registry, Entity text, Entity textPath) {
-  const auto textPathOf = [&](Entity element) {
-    while (element != entt::null && !registry.all_of<TextPathComponent>(element)) {
-      element = registry.get<donner::components::TreeComponent>(element).parent();
-    }
-    return element;
-  };
-  const auto* computed = registry.try_get<ComputedTextComponent>(text);
-  return computed != nullptr && std::ranges::any_of(computed->spans, [&](const auto& span) {
-           return span.textPathFailed && textPathOf(span.sourceEntity) == textPath;
-         });
-}
-
-}  // namespace
-
-bool RenderingContext::isRendered(Entity element) {
-  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  instantiateRenderTree(false, disabledSink);
-
-  if (const Entity text = TextWithContent(registry_, element); text != entt::null) {
-    const auto& documentContext = registry_.ctx().get<SVGDocumentContext>();
-    const ConditionalProcessingContext conditionalContext{
-        .userLanguages = documentContext.userLanguages,
-        .supportedExtensions = documentContext.supportedExtensions};
-    bool isHidden = !registry_.all_of<RenderingInstanceComponent>(text);
-    for (Entity current = element; current != text;
-         current = registry_.get<donner::components::TreeComponent>(current).parent()) {
-      isHidden = IsTextHidden(EntityHandle(registry_, current), isHidden, conditionalContext) ||
-                 (registry_.all_of<TextPathComponent>(current) &&
-                  IsTextPathFailed(registry_, text, current));
-    }
-    return !isHidden;
-  }
-
-  const ElementType type = registry_.get<ElementTypeComponent>(element).type();
-  const auto* behavior = registry_.try_get<RenderingBehaviorComponent>(element);
-  return registry_.all_of<RenderingInstanceComponent>(element) && type != ElementType::TSpan &&
-         type != ElementType::TextPath &&
-         (behavior == nullptr || behavior->behavior != RenderingBehavior::ShadowOnlyChildren);
-}
-
 std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captureHitGeometry(
     std::size_t maximumRecords, std::size_t maximumPathBytes) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
@@ -5478,13 +5732,23 @@ bool AnyColorSchemeDependsOnPreference(const Registry& registry) {
 bool RenderingContext::setMedia(const css::MediaSettings& settings,
                                 std::optional<Vector2d> viewport) {
   auto& documentContext = registry_.ctx().get<SVGDocumentContext>();
+  const css::MediaEnvironment previous = DocumentMediaEnvironment(registry_);
   // INVARIANT: System colors depend on the color scheme without a rule that queries it.
   const bool colorSchemeChanged = documentContext.mediaSettings.colorScheme != settings.colorScheme;
   documentContext.mediaSettings = settings;
   documentContext.mediaViewport = viewport;
+  const bool importsMayChange =
+      ImportedGradients::HasAny(registry_) && previous != DocumentMediaEnvironment(registry_);
   const bool rulesChanged = UpdateStylesheetMedia(registry_);
-  if (!rulesChanged && !(colorSchemeChanged && AnyColorSchemeDependsOnPreference(registry_))) {
+  const bool stylesChanged =
+      rulesChanged || (colorSchemeChanged && AnyColorSchemeDependsOnPreference(registry_));
+  if (!stylesChanged && !importsMayChange) {
     return false;
+  }
+  if (stylesChanged && !getRenderTreeState(registry_).hasBeenBuilt) {
+    // INVARIANT: The next pass keeps the styles of a document that was never drawn, so discard them
+    // here. A query may have computed them, or a document that paints with a gradient of this one.
+    StyleSystem::discardComputedStyles(registry_);
   }
   invalidateRenderTree();
   return true;
@@ -6412,7 +6676,7 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
     return std::nullopt;
   }
 
-  RenderingContextImpl impl(registry_, verbose);
+  RenderingContextImpl impl(registry_, verbose, disabledSink);
   impl.beginFeImageFragment();
   Entity lastEntity = entt::null;
   impl.traverseTree(shadowRoot, &lastEntity);
@@ -6464,8 +6728,9 @@ std::vector<Entity> BuildIsolatedTargetSpine(const Registry& registry, Entity ro
 }  // namespace
 
 bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
-    bool verbose, const std::function<bool()>& shouldCancel) {
+    bool verbose, ParseWarningSink& warningSink, const std::function<bool()>& shouldCancel) {
   invalidateRenderTree();
+  ImportedGradients::BeginPass(registry_);
   // INVARIANT: The budget counts the layers of one instance tree. Retained updates rebuild that
   // tree without new computed components, and a sum over updates would come to hide every mask.
   if (auto* maskLayerBudget = registry_.ctx().find<ResolvedMaskLayerResourceBudget>()) {
@@ -6494,14 +6759,16 @@ bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
     return true;
   }
 
-  RenderingContextImpl impl(registry_, verbose, initialContext, /*ignoreNonrenderable=*/false,
-                            shouldCancel ? &shouldCancel : nullptr, isolatedSpine);
+  RenderingContextImpl impl(registry_, verbose, warningSink, initialContext,
+                            /*ignoreNonrenderable=*/false, shouldCancel ? &shouldCancel : nullptr,
+                            isolatedSpine);
   impl.traverseTree(rootEntity);
   if (impl.wasCancelled()) {
     invalidateRenderTree();
     StyleSystem::discardComputedStylesForFullRestyle(registry_);
     return false;
   }
+  ImportedGradients::EndPass(registry_);
 
   registry_.sort<RenderingInstanceComponent>(
       [](const RenderingInstanceComponent& lhs, const RenderingInstanceComponent& rhs) {

@@ -58,7 +58,7 @@ jobs:
       deployment: false
     # Budget: as one job, the nightly runs from 5 to 23 December took 66 to 135 minutes, and those
     # that rebuilt most of the tree reached this limit. If a part approaches it, move work between
-    # parts or restore caching; do not raise it.
+    # parts or improve the remote cache hit rate; do not raise the limit.
     timeout-minutes: 135
     steps:
       - name: Checkout
@@ -66,7 +66,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # The build and its restored disk cache do not fit beside the runner's preinstalled tools.
+      # Leaves room for the instrumented build.
       - name: Free hosted runner disk
         run: tools/ci/free_runner_disk.sh
 
@@ -81,10 +81,9 @@ jobs:
       - name: Setup Bazel
         uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
+          # No disk cache: nothing evicts its entries, so its snapshot grows with every run until it
+          # fills the runner. The remote cache serves the same outputs.
           bazelisk-cache: true
-          # v2: older snapshots may hold remote cache hits from the partition that trusted pull
-          # requests also wrote, before main got a partition of its own.
-          disk-cache: ${{ github.workflow }}-${{ runner.os }}-asan-v2-${{ matrix.part }}
           repository-cache: true
           external-cache: true
           cache-save: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}

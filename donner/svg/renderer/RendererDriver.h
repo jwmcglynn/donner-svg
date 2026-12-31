@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -26,12 +27,16 @@
 
 namespace donner::svg {
 
+class PropertyRegistry;
 class SVGDocument;
 namespace components {
 class StyleResourceBudget;
 struct ComputedPatternComponent;
 struct ComputedStyleComponent;
+struct ComputedTextComponent;
+struct ComputedTextGeometryComponent;
 struct LoadedImageComponent;
+struct LoadedLottieImageComponent;
 struct LoadedSVGImageComponent;
 struct MaskComponent;
 }  // namespace components
@@ -131,6 +136,23 @@ public:
     maximumSnapshotDecorationBytes_ = maximumBytes;
   }
 
+  /// Per-element cache and shared work budget for \ref MeasureTextEmphasisPaddingForRun.
+  struct TextEmphasisPaddingSession {
+    TextEmphasisPaddingSession();
+    ~TextEmphasisPaddingSession();
+    TextEmphasisPaddingSession(const TextEmphasisPaddingSession&) = delete;
+    TextEmphasisPaddingSession& operator=(const TextEmphasisPaddingSession&) = delete;
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+  };
+
+  /// Returns the bounds padding needed for a text run's emphasis mark, measuring custom strings
+  /// when text rendering is built in.
+  [[nodiscard]] static double MeasureTextEmphasisPaddingForRun(
+      Registry& registry, const components::ComputedTextGeometryComponent& geometry,
+      const components::ComputedTextComponent* text, const PropertyRegistry& props,
+      std::size_t runIndex, double safeFontPx, TextEmphasisPaddingSession& session);
+
   /**
    * Create a renderer driver that will forward traversal output to the given
    * backend implementation.
@@ -162,12 +184,26 @@ public:
    */
   void draw(SVGDocument& document);
 
+  /// What the application has to load before a document can be drawn.
+  struct PendingExternalResources {
+    /// Document that refers to the resources: the one to draw, or an SVG file that it uses.
+    SVGDocumentHandle document;
+    components::ResourceManagerContext::PendingExternalFetches fetches;  ///< URLs to fetch.
+    /// SVG file to parse, if there is nothing to fetch.
+    std::optional<components::ResourceManagerContext::PendingSvgFile> svgFile;
+
+    /// Whether the document is ready to be drawn.
+    bool empty() const { return fetches.urls.empty() && !svgFile; }
+  };
+
   /**
    * Acquire write access to \p document after prefetching any pending external resources outside
    * document write access when \p document uses \ref ThreadingMode::ConcurrentDom and this thread
    * does not already hold access.
    *
-   * When the check finds no uncached external URLs, the returned write guard remains held with no
+   * SVG files that the application parses itself are parsed outside document write access too.
+   *
+   * When the check finds nothing to load, the returned write guard remains held with no
    * lock gap before preparation.
    *
    * @param document Document to lock and prefetch for.
@@ -185,6 +221,10 @@ public:
    * holds document write access. Used by multi-document renderers (such as atlas rendering) to
    * avoid releasing locks out of order or introducing a check-then-render gap.
    *
+   * If the application parses SVG files itself, this includes the resources of the files that
+   * \p document uses, directly or through others, and that are in \ref
+   * ThreadingMode::ConcurrentDom.
+   *
    * When all imports are cached, cached `@import`s are installed before inspecting fonts so
    * imported `@font-face` rules are discovered.
    *
@@ -192,11 +232,25 @@ public:
    * @param warningSink Optional buffered warning sink.
    * @param fontWarnings Optional sink accumulating font warnings to merge only once no fetches
    *   remain.
-   * @return Pending batch to fetch outside document locks, or an empty batch when ready to render.
+   * @return What to load with \ref loadPendingExternalResources outside document locks. It is empty
+   *   when ready to render.
    */
-  [[nodiscard]] static components::ResourceManagerContext::PendingExternalFetches
-  collectPendingExternalResources(SVGDocument& document, ParseWarningSink* warningSink = nullptr,
-                                  ParseWarningSink* fontWarnings = nullptr);
+  [[nodiscard]] static PendingExternalResources collectPendingExternalResources(
+      SVGDocument& document, ParseWarningSink* warningSink = nullptr,
+      ParseWarningSink* fontWarnings = nullptr);
+
+  /**
+   * Let the application load \p pending, then add the result to its document under write access.
+   * Call with no document access held, because the code of the application can wait for it.
+   *
+   * @param pending Result of \ref collectPendingExternalResources.
+   * @param shouldCancel Optional cancellation callback polled between fetches.
+   * @param warningSink Optional buffered warning sink.
+   * @return False if cancelled.
+   */
+  static bool loadPendingExternalResources(PendingExternalResources pending,
+                                           const std::function<bool()>& shouldCancel = {},
+                                           ParseWarningSink* warningSink = nullptr);
 
   /**
    * Render the given \ref SVGDocument into @p viewport after applying
@@ -793,6 +847,10 @@ private:
   void recordRefusedPattern(Registry& registry,
                             const components::RenderingInstanceComponent& instance,
                             const components::PaintResolvedReference& ref);
+  /// Calls \ref recordLostContent for a hidden `<use>` whose refused target could still be visible.
+  void recordRefusedHiddenUse(Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              bool filterHidesElement, bool cullDraw);
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.
   struct PaintBounds {
     Box2d box;      ///< The bounds.
@@ -912,6 +970,11 @@ private:
                           const components::ComputedStyleComponent& style, const PaintParams& paint,
                           const std::optional<ShownTextPatterns>& textPatterns,
                           const std::function<bool()>& shouldCancel = {});
+  /// Draw embedded image, external `<use>`, Lottie, or host render-target content for \p entity.
+  void drawElementEmbeddedContent(Registry& registry,
+                                  const components::RenderingInstanceComponent& instance,
+                                  Entity entity, const components::ComputedStyleComponent& style,
+                                  const EntityHandle& data);
   /// Draw the SVG document an `<image>` references into its viewport.
   void drawElementSvgImage(Registry& registry,
                            const components::RenderingInstanceComponent& instance, Entity entity,
@@ -920,6 +983,10 @@ private:
   void drawElementImage(Registry& registry, const components::RenderingInstanceComponent& instance,
                         Entity entity, const components::ComputedStyleComponent& style,
                         const components::LoadedImageComponent& image);
+  /// Draw a Lottie `<image>` placed in, and clipped to, its viewport.
+  void drawElementLottieImage(Registry& registry,
+                              const components::RenderingInstanceComponent& instance, Entity entity,
+                              const components::LoadedLottieImageComponent& lottieImage);
 
   /**
    * Draw the frame a host bound to the `foreignObject` element @p instance draws, stretched over
@@ -996,6 +1063,9 @@ private:
   /// The \ref externalUseInstances entries inside @p instance's subtree.
   std::span<const std::pair<int, Entity>> externalUsesInSubtree(
       Registry& registry, const components::RenderingInstanceComponent& instance);
+  /// Whether \ref objectBoundingBox found refused content in an external `<use>` of @p instance.
+  bool externalUseLacksContent(Registry& registry,
+                               const components::RenderingInstanceComponent& instance);
   /// Forget bounds and instance lists measured in @p registry.
   void forgetEffectBounds(const Registry& registry);
   /// Forget bounds and instance lists measured in every registry.
@@ -1050,9 +1120,10 @@ private:
   std::vector<components::BoundsGeometryPiece> measureExternalUseGeometry(
       Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke);
   /// Measure the content of the external `<use>` that is prepared in \p child for one occurrence.
-  /// \p root is the element that the `<use>` references.
+  /// \p root is the element that the `<use>` references. Marks \p use if a limit refused content.
   std::vector<components::BoundsGeometryPiece> measurePreparedExternalUse(
-      Registry& child, Entity root, const ExternalStrokeTarget* stroke);
+      Registry& child, Entity root, components::RenderingInstanceComponent& use,
+      const ExternalStrokeTarget* stroke);
   /// Stroke bounds of @p entity in its user space, with the content of external `<use>` elements,
   /// measured once per frame.
   const ObjectStrokeBounds& objectStrokeBounds(Registry& registry, Entity entity);

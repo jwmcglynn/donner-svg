@@ -23,9 +23,10 @@ constexpr EditorMenuNode Submenu(std::string_view label, std::span<const EditorM
 }
 
 constexpr std::array kCompositedItems = {
-    Item("On", "", MenuBarCommand::SetCompositedRenderingOn),
+    Item("Auto", "", MenuBarCommand::SetCompositedRenderingAuto),
+    Item("Direct", "", MenuBarCommand::SetCompositedRenderingDirect),
     Item("Filters Only", "", MenuBarCommand::SetCompositedRenderingFilterOnly),
-    Item("Off", "", MenuBarCommand::SetCompositedRenderingOff),
+    Item("All", "", MenuBarCommand::SetCompositedRenderingAll),
 };
 
 constexpr std::array kPerformanceItems = {
@@ -201,12 +202,14 @@ std::optional<bool> RenderCommandChecked(MenuBarCommand command, const MenuBarSt
       return state.perfOverlayMode == PerfOverlayMode::FpsPill;
     case MenuBarCommand::SetPerfOverlayFullGraph:
       return state.perfOverlayMode == PerfOverlayMode::FullGraph;
-    case MenuBarCommand::SetCompositedRenderingOff:
-      return state.compositedRenderingMode == CompositedRenderingMode::Off;
+    case MenuBarCommand::SetCompositedRenderingAuto:
+      return state.compositedRenderingMode == CompositedRenderingMode::Auto;
+    case MenuBarCommand::SetCompositedRenderingDirect:
+      return state.compositedRenderingMode == CompositedRenderingMode::Direct;
     case MenuBarCommand::SetCompositedRenderingFilterOnly:
       return state.compositedRenderingMode == CompositedRenderingMode::FilterOnly;
-    case MenuBarCommand::SetCompositedRenderingOn:
-      return state.compositedRenderingMode == CompositedRenderingMode::On;
+    case MenuBarCommand::SetCompositedRenderingAll:
+      return state.compositedRenderingMode == CompositedRenderingMode::All;
     default: return std::nullopt;
   }
 }

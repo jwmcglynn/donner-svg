@@ -147,6 +147,10 @@ private:
   void append(const Reference& value) { appendMembers<1>(value); }
   void append(const PaintOrder& value) { appendMembers<1>(value); }
   void append(const TextDecorationThickness& value) { appendMembers<2>(value); }
+  void append(const TextUnderlineOffset& value) { appendMembers<2>(value); }
+  void append(const TextShadow& value) { appendMembers<4>(value); }
+  void append(const TextEmphasisStyle& value) { appendMembers<2>(value); }
+  void append(const TextEmphasisPosition& value) { appendMembers<2>(value); }
   void append(const Cursor& value) { appendMembers<2>(value); }
   void append(const SupportedColorSchemes& value) {
     const auto& [supported, only, names] = value;
@@ -171,6 +175,7 @@ private:
   void append(const FilterEffect::DropShadow& value) { appendMembers<4>(value); }
   void append(const BaselineShift& value) { fields(value.keyword, value.length); }
   void append(const ClipPath& value) { appendMembers<1>(value); }
+  void append(const ClipRect& value) { appendMembers<5>(value); }
   void append(const RadialClipPath::Position& value) { appendMembers<2>(value); }
 
   void append(const PolygonClipPath& value) { appendMembers<3>(value); }

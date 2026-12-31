@@ -445,6 +445,12 @@ void ReadSettings(DomCall& call, InitReader& reader, EventInterface eventInterfa
     event.detail = JS_IsUndefined(detail) ? JS_NULL : detail;
     return;
   }
+  if (eventInterface == EventInterface::TimeEvent) {
+    int detail = 0;
+    reader.read("detail", detail);
+    event.detail = JS_NewInt32(call.context(), detail);
+    return;
+  }
   int clickCount = 0;
   reader.read("detail", clickCount);
   event.detail = JS_NewInt32(call.context(), clickCount);
@@ -605,6 +611,11 @@ JSValue GetDeltaMode(DomCall& call) {
   return ThisPointer(call) != nullptr ? JS_NewInt32(call.context(), 0) : JS_EXCEPTION;
 }
 
+/// `TimeEvent.view`: documents have no `WindowProxy`.
+JSValue GetNullView(DomCall& call) {
+  return ThisEvent(call) != nullptr ? JS_NULL : JS_EXCEPTION;
+}
+
 constexpr auto kGetX = &GetPointerCoordinate<&DomPointerData::clientPosition, &Vector2d::x>;
 constexpr auto kGetY = &GetPointerCoordinate<&DomPointerData::clientPosition, &Vector2d::y>;
 
@@ -630,6 +641,11 @@ constexpr Member kEventMembers[] = {
 
 constexpr Member kDetailMembers[] = {
     Property<&GetValue<&ScriptEvent::detail>>("detail"),
+};
+
+constexpr Member kTimeEventMembers[] = {
+    Property<&GetValue<&ScriptEvent::detail>>("detail"),
+    Property<&GetNullView>("view"),
 };
 
 constexpr Member kRelatedTargetMembers[] = {
@@ -718,6 +734,7 @@ void AddEventFunctions(ClassBuilder& builder, JSValueConst eventTarget) {
   AddEventClass(builder, EventInterface::PointerEvent, "PointerEvent", mouseEvent, kPointerMembers);
   AddEventClass(builder, EventInterface::WheelEvent, "WheelEvent", mouseEvent, kWheelMembers);
   AddEventClass(builder, EventInterface::FocusEvent, "FocusEvent", uiEvent, kRelatedTargetMembers);
+  AddEventClass(builder, EventInterface::TimeEvent, "TimeEvent", event, kTimeEventMembers);
 }
 
 bool RunEventAttribute(JSContext* context, svg::DomEvent& event, std::string_view code) {

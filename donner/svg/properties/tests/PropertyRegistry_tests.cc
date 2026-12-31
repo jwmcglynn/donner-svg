@@ -18,6 +18,7 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/css/CSS.h"
+#include "donner/css/Serialize.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/components/layout/TransformComponent.h"
@@ -281,6 +282,40 @@ TEST(PropertyRegistry, PropertyNamesExposeCssRegistryKeys) {
   EXPECT_TRUE(PropertyRegistry::isPresentationAttributeName("transform-origin"));
   EXPECT_FALSE(PropertyRegistry::isPresentationAttributeName("mix-blend-mode"));
   EXPECT_FALSE(PropertyRegistry::isPresentationAttributeName("marker"));
+}
+
+TEST(PropertyRegistry, SupportedPropertyNamesAddTheNamesOfOtherSystems) {
+  const auto stored = PropertyRegistry::propertyNames();
+  std::vector<std::string_view> expected(stored.begin(), stored.end());
+  expected.insert(expected.end(), {"cx", "cy", "d", "flood-opacity", "height", "r", "rx", "ry",
+                                   "stop-opacity", "transform", "width", "x", "y"});
+  std::ranges::sort(expected);
+  EXPECT_THAT(PropertyRegistry::supportedPropertyNames(), testing::ElementsAreArray(expected));
+}
+
+/// Scripts get one accessor for each name, so a name must not be in two of the lists.
+TEST(PropertyRegistry, SupportedPropertyNamesAreUnique) {
+  const auto names = PropertyRegistry::supportedPropertyNames();
+  const auto duplicate = std::ranges::adjacent_find(names);
+  EXPECT_THAT(duplicate, Eq(names.end())) << *duplicate << " is there twice";
+}
+
+TEST(PropertyRegistry, IsSupportedPropertyName) {
+  for (const std::string_view name : PropertyRegistry::supportedPropertyNames()) {
+    EXPECT_TRUE(PropertyRegistry::isSupportedPropertyName(name)) << name;
+  }
+  for (const std::string_view name : {"", "a", "c", "cxx", "strok", "zz", "--cx", "CX"}) {
+    EXPECT_FALSE(PropertyRegistry::isSupportedPropertyName(name)) << name;
+  }
+}
+
+TEST(PropertyRegistry, EverySupportedPropertyNameHasASupportedDeclaration) {
+  for (const std::string_view name : PropertyRegistry::supportedPropertyNames()) {
+    SCOPED_TRACE(name);
+    const auto declarations = css::CSS::ParseStyleAttribute(std::string(name) + ": inherit");
+    ASSERT_THAT(declarations, testing::SizeIs(1));
+    EXPECT_TRUE(PropertyRegistry::supportsDeclaration(declarations.front()));
+  }
 }
 
 TEST(Property, GetStoredValueOnlyReturnsExplicitConcreteValue) {
@@ -1861,6 +1896,114 @@ TEST(PropertyRegistry, InlineSize) {
     PropertyRegistry registry;
     EXPECT_THAT(registry.parsePresentationAttribute("inline-size", "-40"), ParseResultIs(true));
     EXPECT_THAT(registry.inlineSize.get()->value, testing::DoubleEq(0.0));
+  }
+}
+
+/// A CSS declaration of a geometry property.
+struct GeometryDeclaration {
+  std::string_view name;   ///< Property name.
+  std::string_view value;  ///< Property value.
+};
+
+void PrintTo(const GeometryDeclaration& item, std::ostream* os) {
+  *os << item.name << ": " << item.value;
+}
+
+/// The value of the geometry declaration that applies in \p style, as it was written, or "none".
+std::string GeometryValueOf(std::string_view style) {
+  PropertyRegistry registry;
+  registry.parseStyle(style);
+  if (registry.unparsedProperties.empty()) {
+    return "none";
+  }
+  return css::SerializeComponentValues(
+      registry.unparsedProperties.begin()->second.declaration.values);
+}
+
+class InvalidGeometryDeclarationTest : public testing::TestWithParam<GeometryDeclaration> {};
+
+TEST_P(InvalidGeometryDeclarationTest, IsIgnored) {
+  const std::string name(GetParam().name);
+  const std::string declaration = name + ": " + std::string(GetParam().value);
+  EXPECT_THAT(GeometryValueOf(declaration), Eq("none"));
+  EXPECT_THAT(GeometryValueOf(name + ": 5px; " + declaration), Eq("5px"));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    WithoutUnit, InvalidGeometryDeclarationTest,
+    testing::Values(GeometryDeclaration{"cx", "10"}, GeometryDeclaration{"cy", "10"},
+                    GeometryDeclaration{"r", "10"}, GeometryDeclaration{"rx", "10"},
+                    GeometryDeclaration{"ry", "10"}, GeometryDeclaration{"x", "10"},
+                    GeometryDeclaration{"y", "10"}, GeometryDeclaration{"x", "-1.5"},
+                    GeometryDeclaration{"cx", "calc(10)"}, GeometryDeclaration{"r", "calc(1 + 2)"},
+                    GeometryDeclaration{"width", "calc(10)"},
+                    GeometryDeclaration{"width", "calc(2px + 3)"},
+                    GeometryDeclaration{"width", "10 20"}));
+
+INSTANTIATE_TEST_SUITE_P(
+    Negative, InvalidGeometryDeclarationTest,
+    testing::Values(GeometryDeclaration{"r", "-1px"}, GeometryDeclaration{"r", "-10%"},
+                    GeometryDeclaration{"rx", "-1px"}, GeometryDeclaration{"rx", "-10%"},
+                    GeometryDeclaration{"ry", "-1px"}, GeometryDeclaration{"ry", "-10%"},
+                    GeometryDeclaration{"width", "-1px"}, GeometryDeclaration{"width", "-10%"},
+                    GeometryDeclaration{"height", "-1px"}, GeometryDeclaration{"height", "-10%"},
+                    GeometryDeclaration{"width", "-10"}, GeometryDeclaration{"height", "-1.5"}));
+
+class ValidGeometryDeclarationTest : public testing::TestWithParam<GeometryDeclaration> {};
+
+TEST_P(ValidGeometryDeclarationTest, IsKept) {
+  const std::string name(GetParam().name);
+  const std::string value(GetParam().value);
+  EXPECT_THAT(GeometryValueOf(name + ": 5px; " + name + ": " + value), Eq(value));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, ValidGeometryDeclarationTest,
+    testing::Values(GeometryDeclaration{"cx", "0"}, GeometryDeclaration{"cx", "-1px"},
+                    GeometryDeclaration{"cy", "-4%"}, GeometryDeclaration{"x", "-1px"},
+                    GeometryDeclaration{"y", "-4%"}, GeometryDeclaration{"r", "0"},
+                    GeometryDeclaration{"r", "4%"}, GeometryDeclaration{"r", "calc(-5px)"},
+                    GeometryDeclaration{"r", "calc(2em + 3ex)"}, GeometryDeclaration{"rx", "auto"},
+                    GeometryDeclaration{"rx", "0"}, GeometryDeclaration{"ry", "calc(1px - 2px)"},
+                    GeometryDeclaration{"width", "auto"}, GeometryDeclaration{"width", "0"},
+                    GeometryDeclaration{"height", "calc(-5px)"},
+                    GeometryDeclaration{"height", "50%"}));
+
+// In a `style` attribute, a size without a unit is in pixels, as in Chrome and Safari.
+TEST(PropertyRegistry, StyleAttributeTakesASizeWithoutAUnit) {
+  for (const std::string name : {"width", "height"}) {
+    SCOPED_TRACE(name);
+    EXPECT_THAT(GeometryValueOf(name + ": 5px; " + name + ": 10"), Eq("10px"));
+    EXPECT_THAT(GeometryValueOf(name + ": 1.5 !important; " + name + ": 5px"), Eq("1.5px"));
+  }
+}
+
+TEST(PropertyRegistry, OtherCssNeedsAUnitForASize) {
+  for (const std::string name : {"width", "height"}) {
+    SCOPED_TRACE(name);
+    const auto declarations = css::CSS::ParseStyleAttribute(name + ": 10");
+    ASSERT_THAT(declarations, testing::SizeIs(1));
+    PropertyRegistry registry;
+    EXPECT_THAT(registry.parseProperty(declarations.front(), Specificity::FromABC(1, 0, 0)),
+                Optional(testing::_));
+    EXPECT_THAT(registry.unparsedProperties, testing::IsEmpty());
+    EXPECT_FALSE(PropertyRegistry::supportsDeclaration(declarations.front()));
+    EXPECT_TRUE(PropertyRegistry::supportsStyleAttributeDeclaration(declarations.front()));
+  }
+}
+
+TEST(PropertyRegistry, InlineSizeRejectsInvalidCssValues) {
+  for (const std::string_view value : {"20", "-10px", "-5%", "calc(20)", "none"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("inline-size: 150px; inline-size: " + std::string(value));
+    EXPECT_THAT(registry.inlineSize.get(), Optional(LengthValueIs(150.0, Lengthd::Unit::Px)));
+  }
+  for (const std::string_view value : {"0", "calc(-10px)"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("inline-size: 150px; inline-size: " + std::string(value));
+    EXPECT_THAT(registry.inlineSize.get(), Optional(LengthIs(testing::DoubleEq(0.0), testing::_)));
   }
 }
 
@@ -5223,6 +5366,193 @@ TEST(PropertyRegistry, DecorationColorLonghandGrammar) {
   EXPECT_THAT(properties.textDecorationColor.get(), testing::Eq(std::nullopt));
 }
 
+TEST(PropertyRegistry, UnderlineOffsetGrammar) {
+  PropertyRegistry properties;
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Auto)));
+  properties.parseStyle("text-underline-offset:3px");
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::AllOf(
+          testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
+          testing::Field(&TextUnderlineOffset::value, LengthValueIs(3, Lengthd::Unit::Px)))));
+  properties.parseStyle("text-underline-offset:-2.5px");
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::AllOf(
+          testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
+          testing::Field(&TextUnderlineOffset::value, LengthValueIs(-2.5, Lengthd::Unit::Px)))));
+  properties.parseStyle("text-underline-offset:25%");
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::AllOf(
+          testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
+          testing::Field(&TextUnderlineOffset::value, LengthValueIs(25, Lengthd::Unit::Percent)))));
+  properties.parseStyle("text-underline-offset:0");
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::AllOf(
+          testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
+          testing::Field(&TextUnderlineOffset::value, LengthValueIs(0, Lengthd::Unit::None)))));
+  for (const auto value : {"4", "from-font", "1px 2px", "bogus"}) {
+    SCOPED_TRACE(value);
+    properties.parseStyle("text-underline-offset:" + std::string(value));
+    EXPECT_THAT(
+        properties.textUnderlineOffset.get(),
+        Optional(testing::AllOf(
+            testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
+            testing::Field(&TextUnderlineOffset::value, LengthValueIs(0, Lengthd::Unit::None)))));
+  }
+  for (const auto [value, expectedUnit] :
+       {std::pair{"1ch", Lengthd::Unit::Ch}, std::pair{"1ex", Lengthd::Unit::Ex},
+        std::pair{"1vw", Lengthd::Unit::Vw}}) {
+    SCOPED_TRACE(value);
+    properties.parseStyle("text-underline-offset:" + std::string(value));
+    EXPECT_THAT(properties.textUnderlineOffset.get(),
+                Optional(testing::AllOf(
+                    testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length),
+                    testing::Field(&TextUnderlineOffset::value, LengthValueIs(1, expectedUnit)))));
+  }
+  properties.parseStyle("text-underline-offset:calc(1ch)");
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Length)));
+  EXPECT_TRUE(properties.textUnderlineOffset.get()->value.hasMathExpr());
+  properties.parseStyle("text-underline-offset:auto");
+  EXPECT_THAT(
+      properties.textUnderlineOffset.get(),
+      Optional(testing::Field(&TextUnderlineOffset::kind, TextUnderlineOffset::Kind::Auto)));
+}
+
+TEST(PropertyRegistry, UnderlinePositionGrammar) {
+  PropertyRegistry properties;
+  EXPECT_THAT(properties.textUnderlinePosition.get(), Optional(TextUnderlinePosition::Auto));
+  properties.parseStyle("text-underline-position:under");
+  EXPECT_THAT(properties.textUnderlinePosition.get(), Optional(TextUnderlinePosition::Under));
+  properties.parseStyle("text-underline-position:from-font");
+  EXPECT_THAT(properties.textUnderlinePosition.get(), Optional(TextUnderlinePosition::FromFont));
+  properties.parseStyle("text-underline-position:left under");
+  EXPECT_THAT(properties.textUnderlinePosition.get(),
+              Optional(TextUnderlinePosition::Under | TextUnderlinePosition::Left));
+  properties.parseStyle("text-underline-position:from-font right");
+  EXPECT_THAT(properties.textUnderlinePosition.get(),
+              Optional(TextUnderlinePosition::FromFont | TextUnderlinePosition::Right));
+  for (const auto value : {"auto under", "from-font under", "left right", "under under",
+                           "left left", "1px", "bogus"}) {
+    SCOPED_TRACE(value);
+    properties.parseStyle("text-underline-position:" + std::string(value));
+    EXPECT_THAT(properties.textUnderlinePosition.get(),
+                Optional(TextUnderlinePosition::FromFont | TextUnderlinePosition::Right));
+  }
+}
+
+TEST(PropertyRegistry, TextShadowGrammar) {
+  PropertyRegistry properties;
+  EXPECT_THAT(properties.textShadow.get(), Optional(testing::IsEmpty()));
+  properties.parseStyle("text-shadow:2px -3px 4px red, blue 1px 2px");
+  EXPECT_THAT(properties.textShadow.get(),
+              Optional(testing::ElementsAre(
+                  testing::AllOf(
+                      testing::Field(&TextShadow::offsetX, LengthValueIs(2, Lengthd::Unit::Px)),
+                      testing::Field(&TextShadow::offsetY, LengthValueIs(-3, Lengthd::Unit::Px)),
+                      testing::Field(&TextShadow::blurRadius, LengthValueIs(4, Lengthd::Unit::Px)),
+                      testing::Field(&TextShadow::color, Optional(Color(RGBA(255, 0, 0, 255))))),
+                  testing::AllOf(
+                      testing::Field(&TextShadow::offsetX, LengthValueIs(1, Lengthd::Unit::Px)),
+                      testing::Field(&TextShadow::offsetY, LengthValueIs(2, Lengthd::Unit::Px)),
+                      testing::Field(&TextShadow::blurRadius, LengthValueIs(0, Lengthd::Unit::Px)),
+                      testing::Field(&TextShadow::color, Optional(Color(RGBA(0, 0, 255, 255))))))));
+  const auto valid = properties.textShadow.get();
+  for (const auto value : {"1px", "1px 2px -1px", "1% 2px", "1 2", "red 1px 2px blue",
+                           "1px red 2px", "none, 1px 2px red", "1px 2px, "}) {
+    SCOPED_TRACE(value);
+    properties.parseStyle("text-shadow:" + std::string(value));
+    EXPECT_EQ(properties.textShadow.get(), valid);
+  }
+  properties.parseStyle("text-shadow:1ch 2vw 0 blue, calc(1ch) 1vh 1ex red");
+  EXPECT_THAT(
+      properties.textShadow.get(),
+      Optional(testing::ElementsAre(
+          testing::AllOf(
+              testing::Field(&TextShadow::offsetX, LengthValueIs(1, Lengthd::Unit::Ch)),
+              testing::Field(&TextShadow::offsetY, LengthValueIs(2, Lengthd::Unit::Vw)),
+              testing::Field(&TextShadow::blurRadius, LengthValueIs(0, Lengthd::Unit::None)),
+              testing::Field(&TextShadow::color, Optional(Color(RGBA(0, 0, 255, 255))))),
+          testing::AllOf(
+              testing::Field(&TextShadow::offsetY, LengthValueIs(1, Lengthd::Unit::Vh)),
+              testing::Field(&TextShadow::blurRadius, LengthValueIs(1, Lengthd::Unit::Ex)),
+              testing::Field(&TextShadow::color, Optional(Color(RGBA(255, 0, 0, 255))))))));
+  properties.parseStyle("text-shadow:none");
+  EXPECT_THAT(properties.textShadow.get(), Optional(testing::IsEmpty()));
+  // More than kMaximumTextShadows entries are rejected.
+  std::string tooMany;
+  for (std::size_t i = 0; i <= kMaximumTextShadows; ++i) {
+    if (i != 0) {
+      tooMany += ",";
+    }
+    tooMany += "1px 2px red";
+  }
+  properties.parseStyle("text-shadow:" + tooMany);
+  EXPECT_THAT(properties.textShadow.get(), Optional(testing::IsEmpty()));
+}
+
+TEST(PropertyRegistry, TextEmphasisLonghandsAndShorthandGrammar) {
+  PropertyRegistry properties;
+  EXPECT_THAT(properties.textEmphasisStyle.get(),
+              Optional(testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::None)));
+  EXPECT_THAT(properties.textEmphasisColor.get(), testing::Eq(std::nullopt));
+  EXPECT_THAT(
+      properties.textEmphasisPosition.get(),
+      Optional(testing::AllOf(
+          testing::Field(&TextEmphasisPosition::horizontal, TextEmphasisPosition::Horizontal::Over),
+          testing::Field(&TextEmphasisPosition::vertical, TextEmphasisPosition::Vertical::Right))));
+
+  properties.parseStyle("text-emphasis-position:left under");
+  EXPECT_THAT(properties.textEmphasisPosition.get(),
+              Optional(testing::AllOf(testing::Field(&TextEmphasisPosition::horizontal,
+                                                     TextEmphasisPosition::Horizontal::Under),
+                                      testing::Field(&TextEmphasisPosition::vertical,
+                                                     TextEmphasisPosition::Vertical::Left))));
+  // Shorthand sets style and color and does not reset position.
+  properties.parseStyle("text-emphasis:open sesame blue");
+  EXPECT_THAT(
+      properties.textEmphasisStyle.get(),
+      Optional(testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::OpenSesame)));
+  EXPECT_THAT(properties.textEmphasisColor.get(), Optional(Color(RGBA(0, 0, 255, 255))));
+  EXPECT_THAT(properties.textEmphasisPosition.get(),
+              Optional(testing::AllOf(testing::Field(&TextEmphasisPosition::horizontal,
+                                                     TextEmphasisPosition::Horizontal::Under),
+                                      testing::Field(&TextEmphasisPosition::vertical,
+                                                     TextEmphasisPosition::Vertical::Left))));
+  properties.parseStyle("text-emphasis-style:\"*\"");
+  EXPECT_THAT(properties.textEmphasisStyle.get(),
+              Optional(testing::AllOf(
+                  testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::String),
+                  testing::Field(&TextEmphasisStyle::text, RcString("*")))));
+  for (const auto value :
+       {"filled open", "dot circle", "none dot", "filled \"*\"", "dot red circle", "red blue"}) {
+    SCOPED_TRACE(value);
+    properties.parseStyle("text-emphasis:" + std::string(value));
+    EXPECT_THAT(
+        properties.textEmphasisStyle.get(),
+        Optional(testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::String)));
+  }
+  for (const auto value : {"left", "right", "over under", "left right", "under under"}) {
+    SCOPED_TRACE(value);
+    properties.parseStyle("text-emphasis-position:" + std::string(value));
+    EXPECT_THAT(properties.textEmphasisPosition.get(),
+                Optional(testing::Field(&TextEmphasisPosition::horizontal,
+                                        TextEmphasisPosition::Horizontal::Under)));
+  }
+  properties.parseStyle("text-emphasis-position:under");
+  EXPECT_THAT(properties.textEmphasisPosition.get(),
+              Optional(testing::AllOf(testing::Field(&TextEmphasisPosition::horizontal,
+                                                     TextEmphasisPosition::Horizontal::Under),
+                                      testing::Field(&TextEmphasisPosition::vertical,
+                                                     TextEmphasisPosition::Vertical::Right))));
+}
+
 TEST(PropertyRegistry, DecorationShorthandSetsAndResetsEveryLonghand) {
   PropertyRegistry properties;
   properties.parseStyle("text-decoration:dashed underline blue 3px");
@@ -5364,10 +5694,168 @@ TEST(PropertyRegistry, WhiteSpaceKeywordsAndInvalidDeclarations) {
   PropertyRegistry properties;
   properties.parseStyle("white-space: PrE-WrAp");
   EXPECT_THAT(properties.whiteSpace.get(), Optional(WhiteSpace::PreWrap));
+  EXPECT_THAT(properties.whiteSpaceCollapse.get(), Optional(WhiteSpaceCollapse::Preserve));
   for (const char* invalid : {"preserve", "normal pre", "1", "pre-wrap extra"}) {
     properties.parseStyle(std::string("white-space:") + invalid);
     EXPECT_THAT(properties.whiteSpace.get(), Optional(WhiteSpace::PreWrap));
+    EXPECT_THAT(properties.whiteSpaceCollapse.get(), Optional(WhiteSpaceCollapse::Preserve));
   }
+}
+
+TEST(PropertyRegistry, WhiteSpaceCollapseKeywordsAndShorthandInteraction) {
+  EXPECT_THAT(PropertyRegistry::keywordValues("white-space-collapse"),
+              testing::Contains("preserve-breaks"));
+  EXPECT_EQ(PropertyRegistry::isPresentationAttributeName("white-space-collapse"), false);
+  const std::pair<const char*, WhiteSpaceCollapse> cases[] = {
+      {"collapse", WhiteSpaceCollapse::Collapse},
+      {"discard", WhiteSpaceCollapse::Discard},
+      {"preserve", WhiteSpaceCollapse::Preserve},
+      {"preserve-breaks", WhiteSpaceCollapse::PreserveBreaks},
+      {"preserve-spaces", WhiteSpaceCollapse::PreserveSpaces},
+      {"break-spaces", WhiteSpaceCollapse::BreakSpaces},
+  };
+  for (const auto& [keyword, expected] : cases) {
+    SCOPED_TRACE(keyword);
+    PropertyRegistry properties;
+    properties.parseStyle(std::string("white-space-collapse: ") + keyword);
+    EXPECT_THAT(properties.whiteSpaceCollapse.get(), Optional(expected));
+  }
+
+  PropertyRegistry properties;
+  properties.parseStyle("white-space: pre-line");
+  EXPECT_THAT(properties.whiteSpace.get(), Optional(WhiteSpace::PreLine));
+  EXPECT_THAT(properties.whiteSpaceCollapse.get(), Optional(WhiteSpaceCollapse::PreserveBreaks));
+  properties.parseStyle("white-space-collapse: discard");
+  EXPECT_THAT(properties.whiteSpace.get(), Optional(WhiteSpace::PreLine));
+  EXPECT_THAT(properties.whiteSpaceCollapse.get(), Optional(WhiteSpaceCollapse::Discard));
+  for (const char* invalid : {"normal", "preserve wrap", "1"}) {
+    SCOPED_TRACE(invalid);
+    properties.parseStyle(std::string("white-space-collapse: ") + invalid);
+    EXPECT_THAT(properties.whiteSpaceCollapse.get(), Optional(WhiteSpaceCollapse::Discard));
+  }
+  properties.parseStyle("white-space: initial !important");
+  EXPECT_EQ(properties.whiteSpace.state, PropertyState::ExplicitInitial);
+  EXPECT_EQ(properties.whiteSpaceCollapse.state, PropertyState::ExplicitInitial);
+  properties.parseStyle("white-space: inherit !important");
+  EXPECT_EQ(properties.whiteSpace.state, PropertyState::Inherit);
+  EXPECT_EQ(properties.whiteSpaceCollapse.state, PropertyState::Inherit);
+  properties.parseStyle("white-space: unset !important");
+  EXPECT_EQ(properties.whiteSpace.state, PropertyState::ExplicitUnset);
+  EXPECT_EQ(properties.whiteSpaceCollapse.state, PropertyState::ExplicitUnset);
+
+  properties.parseStyle("white-space-collapse: preserve-spaces !important");
+  const PropertyRegistry child = PropertyRegistry().inheritFrom(properties);
+  EXPECT_THAT(child.whiteSpaceCollapse.get(), Optional(WhiteSpaceCollapse::PreserveSpaces));
+}
+
+TEST(PropertyRegistry, ClipPropertyGrammar) {
+  EXPECT_THAT(PropertyRegistry::keywordValues("clip"), testing::ElementsAre("auto"));
+  EXPECT_EQ(PropertyRegistry::isPresentationAttributeName("clip"), false);
+  PropertyRegistry properties;
+  EXPECT_THAT(properties.clip.get(), Optional(ClipRect{}));
+
+  properties.parseStyle("clip: rect(1px, auto, -2.5em, 0)");
+  const auto rect = properties.clip.get();
+  ASSERT_TRUE(rect.has_value());
+  EXPECT_FALSE(rect->isAuto);
+  EXPECT_THAT(rect->top, Optional(LengthValueIs(1, Lengthd::Unit::Px)));
+  EXPECT_THAT(rect->right, Eq(std::nullopt));
+  EXPECT_THAT(rect->bottom, Optional(LengthValueIs(-2.5, Lengthd::Unit::Em)));
+  EXPECT_THAT(rect->left, Optional(LengthValueIs(0, Lengthd::Unit::None)));
+
+  properties.parseStyle("clip: rect(2px 4px 6px 8px)");
+  ASSERT_TRUE(properties.clip.get().has_value());
+  EXPECT_FALSE(properties.clip.get()->isAuto);
+  EXPECT_THAT(properties.clip.get()->left, Optional(LengthValueIs(8, Lengthd::Unit::Px)));
+
+  const auto valid = properties.clip.get();
+  for (const char* invalid :
+       {"none", "rect(1px, 2px, 3px)", "rect(1px, 2px, 3px, 4px, 5px)", "rect(1px, 2px 3px, 4px)",
+        "rect(1px 2px, 3px, 4px)", "rect(1%, 2px, 3px, 4px)", "rect(1, 2px, 3px, 4px)",
+        "rect(calc(1px + 2deg), 2px, 3px, 4px)", "inset(1px)", "auto extra",
+        "rect(1px, 2px, 3px, 4px,)"}) {
+    SCOPED_TRACE(invalid);
+    properties.parseStyle(std::string("clip: ") + invalid);
+    EXPECT_THAT(properties.clip.get(), Eq(valid));
+  }
+  const PropertyRegistry child = PropertyRegistry().inheritFrom(properties);
+  EXPECT_THAT(child.clip.get(), Optional(ClipRect{}));
+  properties.parseStyle("clip: AUTO");
+  EXPECT_THAT(properties.clip.get(), Optional(ClipRect{}));
+}
+
+TEST(PropertyRegistry, ClipDeferredMathBytesAreCharged) {
+  PropertyRegistry plain;
+  plain.parseStyle("clip: rect(1px, 2px, 3px, 4px)");
+  EXPECT_THAT(plain.complexPropertyBytes(), Eq(0u));
+
+  const char* sideValues[] = {
+      "rect(calc(1px + 1em), 2px, 3px, 4px)",
+      "rect(1px, calc(2px + 1em), 3px, 4px)",
+      "rect(1px, 2px, calc(3px + 1em), 4px)",
+      "rect(1px, 2px, 3px, calc(4px + 1em))",
+  };
+  for (const char* value : sideValues) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle(std::string("clip: ") + value);
+    const std::optional<ClipRect> rect = registry.clip.get();
+    ASSERT_TRUE(rect.has_value());
+    std::size_t expected = 0;
+    for (const std::optional<Lengthd>* side :
+         {&rect->top, &rect->right, &rect->bottom, &rect->left}) {
+      if (side->has_value() && (*side)->mathExpr) {
+        expected += (*side)->mathExpr->allocatedBytes();
+      }
+    }
+    EXPECT_THAT(expected, testing::Gt(0u));
+    EXPECT_THAT(registry.complexPropertyBytes(), Eq(expected));
+  }
+}
+
+/// Donner supports only the part of `font-variant` that `font-variant-caps` sets.
+TEST(PropertyRegistry, FontVariantCapsSharesTheValueOfFontVariant) {
+  const std::pair<std::string_view, FontVariant> cases[] = {
+      {"font-variant-caps: small-caps", FontVariant::SmallCaps},
+      {"font-variant-caps: Small-Caps", FontVariant::SmallCaps},
+      {"font-variant: small-caps; font-variant-caps: normal", FontVariant::Normal},
+      {"font-variant-caps: small-caps; font-variant: normal", FontVariant::Normal},
+      {"font-variant-caps: small-caps; font: 10px serif", FontVariant::Normal},
+      {"font-variant-caps: small-caps !important; font-variant: normal", FontVariant::SmallCaps},
+      {"font-variant: small-caps; font-variant-caps: initial", FontVariant::Normal},
+  };
+  for (const auto& [style, expected] : cases) {
+    PropertyRegistry registry;
+    registry.parseStyle(style);
+    EXPECT_THAT(registry.fontVariant.get(), Optional(expected)) << style;
+  }
+
+  PropertyRegistry parent;
+  parent.parseStyle("font-variant-caps: small-caps");
+  EXPECT_THAT(PropertyRegistry().inheritFrom(parent).fontVariant.get(),
+              Optional(FontVariant::SmallCaps));
+}
+
+/// `\@supports` must not promise a capital form that Donner cannot draw.
+TEST(PropertyRegistry, FontVariantCapsRejectsFormsThatAreNotDrawn) {
+  EXPECT_THAT(PropertyRegistry::propertyNames(), Contains(std::string_view("font-variant-caps")));
+  EXPECT_THAT(PropertyRegistry::keywordValues("font-variant-caps"),
+              testing::ElementsAre("normal", "small-caps"));
+  for (const std::string_view value : {"all-small-caps", "petite-caps", "all-petite-caps",
+                                       "unicase", "titling-caps", "none", "small-caps normal"}) {
+    PropertyRegistry registry;
+    registry.parseStyle("font-variant: small-caps; font-variant-caps: " + std::string(value));
+    EXPECT_THAT(registry.fontVariant.get(), Optional(FontVariant::SmallCaps)) << value;
+  }
+}
+
+/// SVG 2 has a presentation attribute only for `font-variant`.
+TEST(PropertyRegistry, FontVariantCapsIsNotAPresentationAttribute) {
+  PropertyRegistry registry;
+  EXPECT_FALSE(PropertyRegistry::isPresentationAttributeName("font-variant-caps"));
+  EXPECT_THAT(registry.parsePresentationAttribute("font-variant-caps", "small-caps"),
+              ParseResultIs(false));
+  EXPECT_FALSE(registry.fontVariant.isSpecified());
 }
 
 TEST(PropertyRegistry, OverflowWrapKeywordsShareTheWordWrapAliasCascadeSlot) {

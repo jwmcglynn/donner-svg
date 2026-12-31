@@ -1,8 +1,8 @@
 #pragma once
 /// @file
 /// The `:document_scripts` target links one of two implementations: DocumentScripts.cc, or, in a
-/// build with `//donner/script:scripting=false`, NoDocumentScripts.cc, which does nothing. Without
-/// scripting, no part of the script engine is linked.
+/// build with `//donner/script:scripting=false` or for WebAssembly, NoDocumentScripts.cc, which
+/// does nothing. It links no part of the script engine.
 
 #include <functional>
 

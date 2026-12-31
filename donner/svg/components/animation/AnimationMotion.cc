@@ -1,15 +1,19 @@
 #include "donner/svg/components/animation/AnimationMotion.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <initializer_list>
 #include <limits>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "donner/base/FormatNumber.h"
 #include "donner/base/MathUtils.h"
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/Path.h"
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
@@ -21,7 +25,14 @@
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationReference.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
+#include "donner/svg/components/animation/AnimationValueSampler.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
+#include "donner/svg/components/shape/CircleComponent.h"
+#include "donner/svg/components/shape/EllipseComponent.h"
+#include "donner/svg/components/shape/LineComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
+#include "donner/svg/components/shape/PolyComponent.h"
+#include "donner/svg/components/shape/RectComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/PathParser.h"
@@ -53,6 +64,401 @@ bool HasAnimatedPathData(Registry& registry, Entity target) {
   return animated && animated->overrides.contains("d");
 }
 
+bool IsMPathBasicShape(ElementType type) {
+  constexpr std::array kBasicShapes = {
+      ElementType::Rect, ElementType::Circle,   ElementType::Ellipse,
+      ElementType::Line, ElementType::Polyline, ElementType::Polygon,
+  };
+  return std::ranges::find(kBasicShapes, type) != kBasicShapes.end();
+}
+
+Lengthd::Extent MotionLengthExtent(std::string_view name) {
+  constexpr std::array<std::string_view, 6> kHorizontal = {"x", "width", "cx", "rx", "x1", "x2"};
+  constexpr std::array<std::string_view, 6> kVertical = {"y", "height", "cy", "ry", "y1", "y2"};
+  if (std::ranges::find(kHorizontal, name) != kHorizontal.end()) {
+    return Lengthd::Extent::X;
+  }
+  if (std::ranges::find(kVertical, name) != kVertical.end()) {
+    return Lengthd::Extent::Y;
+  }
+  return Lengthd::Extent::Mixed;
+}
+
+FontMetrics ResolveMotionFontMetrics(Registry& registry, Entity target, const Box2d& viewport) {
+  FontMetrics metrics = LayoutSystem::resolveFontMetrics(registry, target, viewport);
+  const auto* ctx = registry.ctx().find<SVGDocumentContext>();
+  if (!ctx) {
+    return metrics;
+  }
+  if (ctx->canvasSize) {
+    metrics.viewportSize =
+        Vector2d(static_cast<double>(ctx->canvasSize->x), static_cast<double>(ctx->canvasSize->y));
+  }
+  if (ctx->rootEntity != entt::null) {
+    const auto* rootStyle = registry.try_get<ComputedStyleComponent>(ctx->rootEntity);
+    if (rootStyle && rootStyle->properties()) {
+      metrics.rootFontSize = rootStyle->properties()->fontSize.get().value().toPixels(
+          Box2d(), FontMetrics(), Lengthd::Extent::Mixed);
+      metrics.rootVerticalWritingMode =
+          isVertical(rootStyle->properties()->writingMode.get().value());
+    }
+  }
+  return metrics;
+}
+
+void ApplyMotionLengthProperty(Registry& registry, Entity target, std::string_view name,
+                               Property<Lengthd>& property, AnimationValueContext context) {
+  context.extent = MotionLengthExtent(name);
+  if (const auto value =
+          ResolveContextualLength(registry, target, name, property.getOr(Lengthd()), context)) {
+    property.substitute(*value);
+    property.specificity = css::Specificity::Animation();
+  }
+}
+
+template <typename Properties>
+Lengthd MotionAutoLength(const Properties& bases, std::string_view name,
+                         const AnimationValueContext& context) {
+  if constexpr (std::is_same_v<Properties, RectProperties> ||
+                std::is_same_v<Properties, EllipseProperties>) {
+    Properties copy = bases;
+    if (name == "rx") {
+      copy.rx.clear();
+      return std::get<0>(copy.calculateRx(context.viewBox, context.fontMetrics));
+    }
+    if (name == "ry") {
+      copy.ry.clear();
+      return std::get<0>(copy.calculateRy(context.viewBox, context.fontMetrics));
+    }
+  }
+  return Lengthd();
+}
+
+template <typename Properties>
+void ApplyMotionAutoLengthProperty(Registry& registry, Entity target, const Properties& bases,
+                                   std::string_view name, Property<Lengthd>& property,
+                                   AnimationValueContext context, AnimationResourceBudget& budget) {
+  const auto recipe = ContextualLengthFor(registry, target, name);
+  if (!recipe || !budget.reserveContextualWork(recipe->evaluationWork)) {
+    return;
+  }
+  context.extent = MotionLengthExtent(name);
+  const Lengthd autoLength = MotionAutoLength(bases, name, context);
+  const bool baseIsAuto = property.getStoredValue() == nullptr;
+  const auto sampled = SampleContextualLengthOrAutoRecipe(*recipe, property.getOr(autoLength),
+                                                          autoLength, context, baseIsAuto);
+  if (!sampled) {
+    return;
+  }
+  property.substitute(sampled->isAuto ? property.getInitialFn() : sampled->length);
+  property.specificity = css::Specificity::Animation();
+}
+
+template <typename Properties, typename Computed>
+Properties EffectiveMotionShapeProperties(Registry& registry, Entity target,
+                                          const Properties& authored,
+                                          AnimationResourceBudget& budget) {
+  Properties properties = authored;
+  const auto* style = registry.try_get<ComputedStyleComponent>(target);
+  if (!style || !style->properties()) {
+    return properties;
+  }
+  const std::size_t bytes = style->properties()->complexPropertyBytes();
+  if (bytes <= AnimationResourceBudget::kMaximumContextualWork / 6 &&
+      budget.reserveContextualWork(bytes * 6)) {
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    Computed computed(properties, style->properties()->unparsedProperties, disabledSink);
+    properties = computed.properties;
+  }
+  return properties;
+}
+
+bool AreFinite(std::initializer_list<double> values) {
+  return std::ranges::all_of(values, [](double value) { return std::isfinite(value); });
+}
+
+std::optional<Path> BuildCircleMotionPath(Registry& registry, Entity target,
+                                          const AnimationValueContext& context,
+                                          AnimationResourceBudget& budget) {
+  const auto* circle = registry.try_get<CircleComponent>(target);
+  if (!circle) {
+    return std::nullopt;
+  }
+  CircleProperties properties =
+      EffectiveMotionShapeProperties<CircleProperties, ComputedCircleComponent>(
+          registry, target, circle->properties, budget);
+  ApplyMotionLengthProperty(registry, target, "cx", properties.cx, context);
+  ApplyMotionLengthProperty(registry, target, "cy", properties.cy, context);
+  ApplyMotionLengthProperty(registry, target, "r", properties.r, context);
+  const double cx = properties.cx.get().value().toPixels(context.viewBox, context.fontMetrics,
+                                                         Lengthd::Extent::X);
+  const double cy = properties.cy.get().value().toPixels(context.viewBox, context.fontMetrics,
+                                                         Lengthd::Extent::Y);
+  const double r = properties.r.get().value().toPixels(context.viewBox, context.fontMetrics);
+  if (!AreFinite({cx, cy, r, cx - r, cx + r, cy - r, cy + r}) || !(r > 0.0)) {
+    return std::nullopt;
+  }
+  return CopyMotionSpline(PathBuilder().addCircle(Vector2d(cx, cy), r).build(), budget);
+}
+
+std::optional<Path> BuildEllipseMotionPath(Registry& registry, Entity target,
+                                           const AnimationValueContext& context,
+                                           AnimationResourceBudget& budget) {
+  const auto* ellipse = registry.try_get<EllipseComponent>(target);
+  if (!ellipse) {
+    return std::nullopt;
+  }
+  const EllipseProperties bases =
+      EffectiveMotionShapeProperties<EllipseProperties, ComputedEllipseComponent>(
+          registry, target, ellipse->properties, budget);
+  EllipseProperties properties = bases;
+  ApplyMotionLengthProperty(registry, target, "cx", properties.cx, context);
+  ApplyMotionLengthProperty(registry, target, "cy", properties.cy, context);
+  ApplyMotionAutoLengthProperty(registry, target, bases, "rx", properties.rx, context, budget);
+  ApplyMotionAutoLengthProperty(registry, target, bases, "ry", properties.ry, context, budget);
+  const double cx = properties.cx.get().value().toPixels(context.viewBox, context.fontMetrics,
+                                                         Lengthd::Extent::X);
+  const double cy = properties.cy.get().value().toPixels(context.viewBox, context.fontMetrics,
+                                                         Lengthd::Extent::Y);
+  const double rx = std::get<1>(properties.calculateRx(context.viewBox, context.fontMetrics));
+  const double ry = std::get<1>(properties.calculateRy(context.viewBox, context.fontMetrics));
+  if (!AreFinite({cx, cy, rx, ry, cx - rx, cx + rx, cy - ry, cy + ry, cx * 2.0, cy * 2.0, rx * 2.0,
+                  ry * 2.0}) ||
+      !(rx > 0.0 && ry > 0.0)) {
+    return std::nullopt;
+  }
+  const Vector2d center(cx, cy);
+  const Vector2d radius(rx, ry);
+  return CopyMotionSpline(PathBuilder().addEllipse(Box2d(center - radius, center + radius)).build(),
+                          budget);
+}
+
+std::optional<Path> BuildRectMotionPath(Registry& registry, Entity target,
+                                        const AnimationValueContext& context,
+                                        AnimationResourceBudget& budget) {
+  const auto* rect = registry.try_get<RectComponent>(target);
+  if (!rect) {
+    return std::nullopt;
+  }
+  const RectProperties bases =
+      EffectiveMotionShapeProperties<RectProperties, ComputedRectComponent>(
+          registry, target, rect->properties, budget);
+  RectProperties properties = bases;
+  ApplyMotionLengthProperty(registry, target, "x", properties.x, context);
+  ApplyMotionLengthProperty(registry, target, "y", properties.y, context);
+  ApplyMotionAutoLengthProperty(registry, target, bases, "width", properties.width, context,
+                                budget);
+  ApplyMotionAutoLengthProperty(registry, target, bases, "height", properties.height, context,
+                                budget);
+  ApplyMotionAutoLengthProperty(registry, target, bases, "rx", properties.rx, context, budget);
+  ApplyMotionAutoLengthProperty(registry, target, bases, "ry", properties.ry, context, budget);
+  const double x =
+      properties.x.get().value().toPixels(context.viewBox, context.fontMetrics, Lengthd::Extent::X);
+  const double y =
+      properties.y.get().value().toPixels(context.viewBox, context.fontMetrics, Lengthd::Extent::Y);
+  const double w = properties.width.get().value().toPixels(context.viewBox, context.fontMetrics,
+                                                           Lengthd::Extent::X);
+  const double h = properties.height.get().value().toPixels(context.viewBox, context.fontMetrics,
+                                                            Lengthd::Extent::Y);
+  if (!AreFinite({x, y, w, h, x + w, y + h}) || !(w > 0.0 && h > 0.0)) {
+    return std::nullopt;
+  }
+  const Box2d box(Vector2d(x, y), Vector2d(x + w, y + h));
+  if (!properties.rx.isSpecified() && !properties.ry.isSpecified()) {
+    return CopyMotionSpline(PathBuilder().addRect(box).build(), budget);
+  }
+  const double rx = std::clamp(
+      std::get<1>(properties.calculateRx(context.viewBox, context.fontMetrics)), 0.0, w * 0.5);
+  const double ry = std::clamp(
+      std::get<1>(properties.calculateRy(context.viewBox, context.fontMetrics)), 0.0, h * 0.5);
+  if (!AreFinite({rx, ry})) {
+    return std::nullopt;
+  }
+  return CopyMotionSpline(PathBuilder().addRoundedRect(box, rx, ry).build(), budget);
+}
+
+void ApplyLineLengthOverride(Registry& registry, Entity target, std::string_view name,
+                             Lengthd& field, AnimationValueContext context) {
+  context.extent = MotionLengthExtent(name);
+  if (const auto value = ResolveContextualLength(registry, target, name, field, context)) {
+    field = *value;
+  }
+}
+
+std::optional<Path> BuildLineMotionPath(Registry& registry, Entity target,
+                                        const AnimationValueContext& context,
+                                        AnimationResourceBudget& budget) {
+  const auto* line = registry.try_get<LineComponent>(target);
+  if (!line) {
+    return std::nullopt;
+  }
+  LineComponent effective = *line;
+  ApplyLineLengthOverride(registry, target, "x1", effective.x1, context);
+  ApplyLineLengthOverride(registry, target, "y1", effective.y1, context);
+  ApplyLineLengthOverride(registry, target, "x2", effective.x2, context);
+  ApplyLineLengthOverride(registry, target, "y2", effective.y2, context);
+  const Vector2d start(
+      effective.x1.toPixels(context.viewBox, context.fontMetrics, Lengthd::Extent::X),
+      effective.y1.toPixels(context.viewBox, context.fontMetrics, Lengthd::Extent::Y));
+  const Vector2d end(
+      effective.x2.toPixels(context.viewBox, context.fontMetrics, Lengthd::Extent::X),
+      effective.y2.toPixels(context.viewBox, context.fontMetrics, Lengthd::Extent::Y));
+  if (!AreFinite({start.x, start.y, end.x, end.y})) {
+    return std::nullopt;
+  }
+  return CopyMotionSpline(PathBuilder().moveTo(start).lineTo(end).build(), budget);
+}
+
+std::optional<std::vector<Vector2d>> ParseAnimatedPolyPoints(Registry& registry, Entity target,
+                                                             AnimationResourceBudget& budget,
+                                                             bool& hasOverride) {
+  const auto* animated = registry.try_get<AnimatedValuesComponent>(target);
+  const auto it =
+      animated ? animated->overrides.find("points") : decltype(animated->overrides.end()){};
+  if (!animated || it == animated->overrides.end()) {
+    return std::nullopt;
+  }
+  hasOverride = true;
+  if (it->second.size() > AnimationResourceBudget::kMaximumPathValueBytes ||
+      !budget.reserveSourceBytes(it->second.size())) {
+    return std::nullopt;
+  }
+  const auto parsed = parser::PointsListParser::Parse(it->second);
+  return parsed.hasError() ? std::nullopt : std::optional(parsed.result());
+}
+
+std::optional<Path> BuildPolyMotionPath(Registry& registry, Entity target,
+                                        AnimationResourceBudget& budget) {
+  const auto* poly = registry.try_get<PolyComponent>(target);
+  if (!poly) {
+    return std::nullopt;
+  }
+  bool hasOverride = false;
+  const std::optional<std::vector<Vector2d>> overridePoints =
+      ParseAnimatedPolyPoints(registry, target, budget, hasOverride);
+  if (hasOverride && !overridePoints) {
+    return std::nullopt;
+  }
+  const std::vector<Vector2d>* points = overridePoints ? &*overridePoints : &poly->points;
+  if (points->empty() || !budget.reserveGeometryWork(points->size()) ||
+      !std::ranges::all_of(*points, [](const Vector2d& point) {
+        return std::isfinite(point.x) && std::isfinite(point.y);
+      })) {
+    return std::nullopt;
+  }
+  PathBuilder builder;
+  builder.moveTo(points->front());
+  for (std::size_t i = 1; i < points->size(); ++i) {
+    builder.lineTo((*points)[i]);
+  }
+  if (poly->type == PolyComponent::Type::Polygon) {
+    builder.closePath();
+  }
+  return CopyMotionSpline(builder.build(), budget);
+}
+
+std::optional<Path> BasicShapeMotionPath(Registry& registry, Entity target, ElementType elementType,
+                                         AnimationResourceBudget& budget) {
+  const EntityHandle handle(registry, target);
+  AnimationValueContext context;
+  context.viewBox = LayoutSystem().getViewBox(handle);
+  context.fontMetrics = ResolveMotionFontMetrics(registry, target, context.viewBox);
+  switch (elementType) {
+    case ElementType::Circle: return BuildCircleMotionPath(registry, target, context, budget);
+    case ElementType::Ellipse: return BuildEllipseMotionPath(registry, target, context, budget);
+    case ElementType::Rect: return BuildRectMotionPath(registry, target, context, budget);
+    case ElementType::Line: return BuildLineMotionPath(registry, target, context, budget);
+    case ElementType::Polyline:
+    case ElementType::Polygon: return BuildPolyMotionPath(registry, target, budget);
+    default: return std::nullopt;
+  }
+}
+
+std::optional<RcString> ResolveAnimatedMPathHref(Registry& registry, Entity child,
+                                                 bool hasAuthoredHref,
+                                                 AnimationResourceBudget& budget, bool& rejected) {
+  const auto* values = registry.try_get<AnimatedValuesComponent>(child);
+  if (!values) {
+    return std::nullopt;
+  }
+  auto it = values->overrides.find("href");
+  if (it == values->overrides.end() && !hasAuthoredHref) {
+    it = values->overrides.find("xlink:href");
+  }
+  if (it == values->overrides.end()) {
+    return std::nullopt;
+  }
+  if (it->second.size() > Reference::kMaximumHrefBytes ||
+      !budget.reserveSourceBytes(it->second.size())) {
+    rejected = true;
+    return std::nullopt;
+  }
+  return RcString(it->second);
+}
+
+std::optional<RcString> ResolveMPathHref(Registry& registry, Entity child,
+                                         const MPathComponent& reference,
+                                         AnimationResourceBudget& budget, bool& rejected) {
+  const auto* attributes = registry.try_get<donner::components::AttributesComponent>(child);
+  std::optional<RcString> authoredHref =
+      attributes ? attributes->getAttribute("href") : std::nullopt;
+  if (const auto animatedHref =
+          ResolveAnimatedMPathHref(registry, child, authoredHref.has_value(), budget, rejected)) {
+    authoredHref = animatedHref;
+  }
+  if (rejected) {
+    return std::nullopt;
+  }
+  if (!authoredHref && attributes) {
+    authoredHref = xml::components::FindXLinkAttribute(registry, child, *attributes, "href");
+  }
+  if (authoredHref) {
+    return authoredHref;
+  }
+  return attributes ? std::nullopt : std::optional<RcString>(RcString(reference.href));
+}
+
+std::optional<std::string> ResolvePathElementSource(Registry& registry, Entity target,
+                                                    AnimationResourceBudget& budget,
+                                                    std::optional<Path>& suppliedPath) {
+  const auto data = CascadedAnimationPathData(registry, target, budget);
+  if (!data) {
+    return std::string{};
+  }
+  if (const auto* path = registry.try_get<PathComponent>(target);
+      path && path->splineOverride && !HasAnimatedPathData(registry, target)) {
+    suppliedPath = CopyMotionSpline(*path->splineOverride, budget);
+    return suppliedPath ? std::nullopt : std::optional(std::string{});
+  }
+  return CopyMotionSource(std::string_view(*data), budget);
+}
+
+std::optional<std::string> ResolveMPathTargetSource(Registry& registry, Entity child,
+                                                    const MPathComponent& reference,
+                                                    AnimationResourceBudget& budget,
+                                                    std::optional<Path>& suppliedPath) {
+  bool rejected = false;
+  const std::optional<RcString> authoredHref =
+      ResolveMPathHref(registry, child, reference, budget, rejected);
+  const std::string_view href = authoredHref ? std::string_view(*authoredHref) : std::string_view{};
+  if (rejected || !budget.reserveGeometryWork(href.size())) {
+    return std::string{};
+  }
+  const auto target = FindAnimationReferenceByUrl(registry, href, budget);
+  const auto* type = registry.try_get<ElementTypeComponent>(target);
+  if (!type || !IsAnimationInSvgNamespace(registry, target)) {
+    return std::string{};
+  }
+  if (IsMPathBasicShape(type->type())) {
+    suppliedPath = BasicShapeMotionPath(registry, target, type->type(), budget);
+    return suppliedPath ? std::nullopt : std::optional(std::string{});
+  }
+  if (type->type() != ElementType::Path) {
+    return std::string{};
+  }
+  return ResolvePathElementSource(registry, target, budget, suppliedPath);
+}
+
 std::optional<std::string> MotionPathSource(Registry& registry, Entity entity,
                                             const AnimateMotionComponent& motion,
                                             AnimationResourceBudget& budget,
@@ -68,51 +474,7 @@ std::optional<std::string> MotionPathSource(Registry& registry, Entity entity,
     if (!reference || !IsAnimationInSvgNamespace(registry, child)) {
       continue;
     }
-    const auto* attributes = registry.try_get<donner::components::AttributesComponent>(child);
-    std::optional<RcString> authoredHref =
-        attributes ? attributes->getAttribute("href") : std::nullopt;
-    if (const auto* values = registry.try_get<AnimatedValuesComponent>(child)) {
-      auto it = values->overrides.find("href");
-      if (it == values->overrides.end() && !authoredHref) {
-        it = values->overrides.find("xlink:href");
-      }
-      if (it != values->overrides.end()) {
-        if (it->second.size() > Reference::kMaximumHrefBytes ||
-            !budget.reserveSourceBytes(it->second.size())) {
-          return std::string{};
-        }
-        authoredHref = RcString(it->second);
-      }
-    }
-    if (!authoredHref && attributes) {
-      authoredHref = xml::components::FindXLinkAttribute(registry, child, *attributes, "href");
-    }
-    const std::string_view href =
-        authoredHref ? std::string_view(*authoredHref)
-                     : (attributes ? std::string_view{} : std::string_view(reference->href));
-    if (!budget.reserveGeometryWork(href.size())) {
-      return std::string{};
-    }
-    const auto target = FindAnimationReferenceByUrl(registry, href, budget);
-    const auto* type = registry.try_get<ElementTypeComponent>(target);
-    if (!type || type->type() != ElementType::Path ||
-        !IsAnimationInSvgNamespace(registry, target)) {
-      return std::string{};
-    }
-
-    const auto data = CascadedAnimationPathData(registry, target, budget);
-    if (!data) {
-      return std::string{};
-    }
-    if (const auto* path = registry.try_get<PathComponent>(target);
-        path && path->splineOverride && !HasAnimatedPathData(registry, target)) {
-      suppliedPath = CopyMotionSpline(*path->splineOverride, budget);
-      return suppliedPath ? std::nullopt : std::optional(std::string{});
-    }
-    if (data) {
-      return CopyMotionSource(std::string_view(*data), budget);
-    }
-    return std::string{};
+    return ResolveMPathTargetSource(registry, child, *reference, budget, suppliedPath);
   }
   return motion.path ? std::optional(CopyMotionSource(*motion.path, budget)) : std::nullopt;
 }

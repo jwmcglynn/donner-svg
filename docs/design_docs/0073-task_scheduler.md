@@ -219,10 +219,10 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
     failure ordering weakened to relaxed.
 - [x] Milestone S4: ThreadSanitizer target and fuzzer (3.25 days). After S1.
   - [x] ThreadSanitizer and AddressSanitizer variants of the scheduler package's tests, reachable
-        from `//...` through a configuration transition, so the native CI invocation and its
-        affected-target selection run them on Linux (0.75 day): `SANITIZER_VARIANT_PACKAGES` in
-        `build_defs/sanitizer_variants.bzl` requests both variants for every eligible scheduler
-        test.
+        from `//...` through a configuration transition, so the native CI invocation runs them on
+        Linux, and its affected-target selection the ThreadSanitizer ones (0.75 day):
+        `SANITIZER_VARIANT_PACKAGES` in `build_defs/sanitizer_variants.bzl` requests both variants
+        for every eligible scheduler test.
   - [x] Register each client's parallel tests as it lands (0.75 day). Both landed clients use the
         per-test policy: the style pass runs
         `//donner/svg/components/style:ci_tsan_style_parallel_tests`, and the renderer's scheduler
@@ -449,7 +449,8 @@ with workers on needs the release gate.
   (`ParseResult`, diagnostics).
 - **Sanitizers.** `.bazelrc` defines `--config=tsan`. The scheduler package's `ci_tsan_` and
   `ci_asan_` variants and the parallel style pass's `ci_tsan_style_parallel_tests` run in the
-  native CI invocation on Linux, built through configuration transitions (the AddressSanitizer variants with
+  native CI invocation on Linux, built through configuration transitions (the AddressSanitizer
+  variants not on pull requests with an affected-target selection, and with
   leak detection off on both Linux lanes: the self-hosted lane's remote test sandbox blocks the
   ptrace that LeakSanitizer needs, and the hosted lane shares the same variant definition; an
   invocation that sets a sanitizer config of its own skips the variants and runs the plain tests
@@ -947,8 +948,8 @@ each collected object's undefined symbols, and the functions it defines that cre
 the C++ toolchain's `nm`, attributes each forbidden one to the function that references it with the
 toolchain's `objdump`, and fails with the library, object, function and symbol of each reference
 outside the allow list. `//donner:threading_symbol_check_test` runs it on `@donner//:donner` in its
-default configuration (tiny-skia, base text, filters) on Linux and macOS (a trusted pull request
-with an affected-target selection runs it on Linux only), and
+default configuration (tiny-skia, base text, filters) on Linux and macOS (but not on a trusted pull
+request with an affected-target selection), and
 `//donner/svg/renderer/wasm:threading_symbol_check_test` on the shipped plain Wasm module in the
 Wasm CI job. No collected object may reference `pthread_create`, `pthread_once`, `pthread_cond_*`,
 `pthread_mutex_*`, `std::thread`, `std::jthread`, `std::async` and its shared states,
@@ -2114,8 +2115,9 @@ clients that size work from documents.
   published through the flag today. The release and acquire in the table are kept by choice, at no
   measurable cost on a path taken once per registration; relaxing them requires re-checking that no
   reader of the flag depends on the workers' last writes. Natively on Linux ARMv8 every ordering
-  mutant survives. Linux pull-request CI selects the package's `ci_tsan_` and `ci_asan_`
-  variants through the same affected-target graph as the native tests.
+  mutant survives. Linux pull-request CI selects the package's `ci_tsan_` variants through the
+  same affected-target graph as the native tests. The `ci_asan_` variants run on `main` pushes and
+  on pull requests with the full selection.
 - **Scopes on workers** (`//donner/base/tasks:worker_scope_tests`): nested scopes and joins at
   1, 2 and 4 workers, the saved deque bottom, stealing and helping, cooperative stop, and
   destruction of a skipped closure before completion. Tests that require a thief keep idle
@@ -2254,7 +2256,8 @@ clients that size work from documents.
   only `//donner/benchmarks:ci_tsan_css_cascade_renderer_options_tests`, and the editor tests
   package only `//donner/editor/tests:ci_tsan_render_worker_tests`. The variants use the
   matching sanitizer flags through a configuration transition and enter the native CI invocation
-  through ordinary Linux affected-target selection. `//build_defs:sanitizer_variants_tests` checks
+  through ordinary Linux target selection, which leaves the `ci_asan_` variants out on pull requests
+  that select only affected targets. `//build_defs:sanitizer_variants_tests` checks
   the configuration flags against `.bazelrc` and verifies each client's selection policy.
 - **Both modes.** The default build runs threaded. The compiled-out variant
   ([Configuration](#configuration)) runs the scheduler tests, the renderer's tests and every

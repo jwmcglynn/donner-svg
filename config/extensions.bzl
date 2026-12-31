@@ -5,30 +5,29 @@ Usage in a downstream project's MODULE.bazel:
     donner = use_extension("@donner//config:extensions.bzl", "donner")
     donner.configure(
         renderer = "tiny_skia",
-        text = True,
-        text_full = True,
+        scripting = False,
     )
     use_repo(donner, "donner_config")
 
-All options have built-in defaults, so calling donner.configure() with no
-arguments (or not calling it at all) produces the same result as the
-hardcoded defaults.
+Without options, donner.configure() selects the full library: it draws on the
+GPU, and has full text, filters and scripts. A module that does not use this
+extension gets the same.
 
 For a smaller library, use donner.tiny() instead. It has the same options with
-other defaults: text stays, and filters are left out. Set an option to add a
-feature back:
+other defaults: tiny-skia, simple text, no filters and no scripts. Set an option
+to add a feature back:
 
     donner.tiny(filters = True)
 
 Only the tags of the root module apply. A module uses one of the two tags.
 
 Renderers:
-  - renderer="tiny_skia": Software rasterizer (default).
-  - renderer="geode":     GPU renderer (native Metal on macOS, Vulkan on Linux). Also enables
-                          the Geode build targets, including
+  - renderer="geode":     GPU renderer (default): Metal on macOS, Vulkan on Linux, WebGPU in
+                          WebAssembly builds. It draws nothing on a machine without a GPU or a
+                          software driver. Also enables the Geode build targets, including
                           //donner/svg/renderer:geode_surface_renderer for presenting to an
-                          application's Metal layer on macOS, or to a canvas in WebAssembly
-                          builds with the browser backend.
+                          application's Metal layer on macOS, or to a canvas in WebAssembly builds.
+  - renderer="tiny_skia": Software rasterizer, for machines without a GPU.
   - renderer="skia":      Legacy value kept for compatibility; selects tiny_skia.
 
 Filters:
@@ -39,7 +38,8 @@ Filters:
 Text rendering tiers:
   - text=False:              No text rendering, whatever text_full says.
   - text=True:               Simple text (stb_truetype only - TTF/OTF, kern-table kerning).
-  - text=True, text_full=True: Full text (FreeType hinted outlines, HarfBuzz GSUB/GPOS, WOFF2).
+  - text=True, text_full=True: Full text (FreeType hinted outlines, HarfBuzz GSUB/GPOS, WOFF2)
+                               (default).
 
 Threading:
   - threading=True:  The task scheduler runs work on worker threads (default).
@@ -49,9 +49,10 @@ Threading:
 
 Scripts:
   - scripting=True:  Documents run their scripts when they are parsed, without access to files or the
-                     network. An application can turn this off for each document with
-                     SVGParser::Options::runScripts.
-  - scripting=False: Scripts do not run, and the script engine is not linked (default). Same as
+                     network (default). An application can turn this off for each document with
+                     SVGParser::Options::runScripts. WebAssembly builds never link the script
+                     engine, so this has no effect there.
+  - scripting=False: Scripts do not run, and the script engine is not linked. Same as
                      --@donner//donner/script:scripting=false.
 
 Images:
@@ -60,12 +61,13 @@ Images:
                 --@donner//donner/svg/resources:webp=false.
 """
 
+# The full library. Donner's own MODULE.bazel selects other values for its builds and tests.
 _DEFAULTS = dict(
-    renderer = "tiny_skia",
+    renderer = "geode",
     filters = True,
-    scripting = False,
+    scripting = True,
     text = True,
-    text_full = False,
+    text_full = True,
     threading = True,
     webp = True,
 )
@@ -160,7 +162,8 @@ def resolve_config(modules):
     if config["renderer"] == "geode" and not config["threading"]:
         return struct(
             config = None,
-            error = 'renderer="geode" requires threading = True (Geode always builds with threads)',
+            error = 'renderer="geode" (the default) requires threading = True. To build without ' +
+                    'threads, set renderer = "tiny_skia".',
         )
     return struct(config = config, error = None)
 

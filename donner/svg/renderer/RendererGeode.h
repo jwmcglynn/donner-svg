@@ -410,6 +410,7 @@ public:
   void pushIsolatedLayer(double opacity, MixBlendMode blendMode) override;
   void popIsolatedLayer() override;
 
+  [[nodiscard]] bool supportsFilterLayers() const override;
   void pushFilterLayer(const components::FilterGraph& filterGraph,
                        const std::optional<Box2d>& filterRegion) override;
   void popFilterLayer() override;
@@ -453,6 +454,7 @@ public:
   [[nodiscard]] RendererSurfaceBudget* surfaceBudget() override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
   [[nodiscard]] RendererCssMaskWorkBudget* cssMaskWorkBudget() override;
+  [[nodiscard]] RendererTextMaterializationBudget* textMaterializationBudget() override;
   [[nodiscard]] std::unique_ptr<RendererInterface> createOffscreenInstance() const override;
 
   /// Install a zero-default hook entered after the new renderer owns its device.

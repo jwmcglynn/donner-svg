@@ -265,10 +265,12 @@ bool DrawPreviousOutsideDamage(RendererInterface& offscreen,
 }
 
 void ConfigureImmediatePresentation(ImmediateLayerPlan& plan, bool wasDynamicImmediate,
-                                    bool directInteractionLayer) {
+                                    bool directInteractionLayer, bool directFirstPolicy,
+                                    bool textureCompositing) {
   const double estimatedRasterizeMs = EstimateStaticSpanRasterizeMs(
       plan.estimatedDrawOps, plan.estimatedPathVerbs, plan.estimatedUsesAreaCostlyPaint,
-      static_cast<double>(plan.estimatedRetainedBytes) / 4.0);
+      static_cast<double>(plan.estimatedRetainedBytes) / 4.0, directFirstPolicy,
+      textureCompositing);
   plan.estimatedRasterizeMs = estimatedRasterizeMs;
   plan.immediateBudgetMs = ImmediateStaticSpanBudgetMs();
   if ((directInteractionLayer || plan.staticHeuristicImmediate) &&
@@ -865,8 +867,10 @@ void CompositorController::rasterizeLayer(CompositorLayer& layer, const RenderVi
   immediatePlan.hasExpensiveEffect =
       cost.hasExpensiveEffect || immediateBlockingFallbacks != FallbackReason::None;
   if (immediatePlan.visible) {
-    const StaticSpanPresentationCost presentationCost =
-        EstimateStaticSpanPresentationCost(cost, immediatePlan.boundsCanvas);
+    const bool directFirstPolicy = config_.promotionPolicy == PromotionPolicy::DirectFirst;
+    const bool textureCompositing = renderer().supportsTextureSnapshotCompositing();
+    const StaticSpanPresentationCost presentationCost = EstimateStaticSpanPresentationCost(
+        cost, immediatePlan.boundsCanvas, directFirstPolicy, textureCompositing);
     immediatePlan.estimatedRetainedBytes = presentationCost.retainedBytes;
     immediatePlan.estimatedRedrawCost = presentationCost.redrawCost;
     immediatePlan.estimatedCacheOverheadCost = presentationCost.cacheOverheadCost;
@@ -928,7 +932,9 @@ void CompositorController::rasterizeLayer(CompositorLayer& layer, const RenderVi
   // INVARIANT: Decide from the geometry estimate, never from the measured time, or the presentation
   // depends on the machine's load.
   ConfigureImmediatePresentation(immediatePlan, wasDynamicImmediate,
-                                 interactionLayer || layer.entity() == splitStaticLayersEntity_);
+                                 interactionLayer || layer.entity() == splitStaticLayersEntity_,
+                                 config_.promotionPolicy == PromotionPolicy::DirectFirst,
+                                 renderer().supportsTextureSnapshotCompositing());
   layer.setImmediatePlan(immediatePlan);
   yieldBetweenTiles();
 }
@@ -1283,6 +1289,21 @@ std::vector<std::pair<size_t, size_t>> ComputeStaticSegmentPaintRanges(
   return ranges;
 }
 
+void PopulateSpanPresentationCost(CompositorController::StaticSpanPlan& spanPlan,
+                                  const StaticSpanCostEstimate& cost,
+                                  const Box2d& tightBoundsSnapped, bool immediateStaticSpans,
+                                  bool directFirstPolicy, bool textureCompositing) {
+  spanPlan.boundsCanvas = tightBoundsSnapped;
+  const StaticSpanPresentationCost presentationCost = EstimateStaticSpanPresentationCost(
+      cost, tightBoundsSnapped, directFirstPolicy, textureCompositing);
+  spanPlan.estimatedRetainedBytes = presentationCost.retainedBytes;
+  spanPlan.estimatedRedrawCost = presentationCost.redrawCost;
+  spanPlan.estimatedCacheOverheadCost = presentationCost.cacheOverheadCost;
+  spanPlan.staticHeuristicImmediate =
+      immediateStaticSpans && IsStaticSpanImmediateSafe(spanPlan) &&
+      presentationCost.redrawCost <= presentationCost.cacheOverheadCost;
+}
+
 }  // namespace
 
 void CompositorController::holdEmptySegment(size_t slotIndex) {
@@ -1401,19 +1422,17 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
       spanPlan.hasExpensiveEffect = cost.hasExpensiveEffect;
       spanPlan.visible = visibleInViewport;
       if (visibleInViewport) {
-        spanPlan.boundsCanvas = tightBoundsSnapped;
-        const StaticSpanPresentationCost presentationCost =
-            EstimateStaticSpanPresentationCost(cost, tightBoundsSnapped);
-        spanPlan.estimatedRetainedBytes = presentationCost.retainedBytes;
-        spanPlan.estimatedRedrawCost = presentationCost.redrawCost;
-        spanPlan.estimatedCacheOverheadCost = presentationCost.cacheOverheadCost;
-        spanPlan.staticHeuristicImmediate =
-            config_.immediateStaticSpans && IsStaticSpanImmediateSafe(spanPlan) &&
-            presentationCost.redrawCost <= presentationCost.cacheOverheadCost;
+        PopulateSpanPresentationCost(spanPlan, cost, tightBoundsSnapped,
+                                     config_.immediateStaticSpans,
+                                     config_.promotionPolicy == PromotionPolicy::DirectFirst,
+                                     renderer().supportsTextureSnapshotCompositing());
       }
 
       const Vector2i canvasSize = BitmapDimensionsForViewport(viewport);
       if (!offCanvas && adoptBudgetImmediateSpan(i, previousSpanPlan, spanPlan, canvasSize)) {
+        continue;
+      }
+      if (tryApplyDirectFirstImmediateSpan(i, spanPlan, offCanvas)) {
         continue;
       }
       if (offCanvas) {
@@ -1464,7 +1483,9 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
     const double estimatedRasterizeMs =
         EstimateStaticSpanRasterizeMs(spanPlan.estimatedDrawOps, spanPlan.estimatedPathVerbs,
                                       spanPlan.estimatedUsesAreaCostlyPaint,
-                                      static_cast<double>(spanPlan.estimatedRetainedBytes) / 4.0);
+                                      static_cast<double>(spanPlan.estimatedRetainedBytes) / 4.0,
+                                      config_.promotionPolicy == PromotionPolicy::DirectFirst,
+                                      renderer().supportsTextureSnapshotCompositing());
     spanPlan.estimatedRasterizeMs = estimatedRasterizeMs;
     spanPlan.immediateBudgetMs = ImmediateStaticSpanBudgetMs();
     if (config_.immediateStaticSpans && IsStaticSpanImmediateSafe(spanPlan)) {
@@ -1851,6 +1872,40 @@ void CompositorController::noteFlatFrameDrawn() {
   flatFrameDrawnThisFrame_ = !targetRefused;
 }
 
+bool CompositorController::tryApplyDirectFirstImmediateSpan(size_t index, StaticSpanPlan& spanPlan,
+                                                            bool offCanvas) {
+  if (offCanvas || config_.promotionPolicy != PromotionPolicy::DirectFirst ||
+      config_.preserveCompleteTileSet || !activeHints_.empty() ||
+      owningTilesDragTarget_ != entt::null) {
+    return false;
+  }
+  if (!config_.immediateStaticSpans || !spanPlan.staticHeuristicImmediate ||
+      spanPlan.estimatedUsesAreaCostlyPaint) {
+    return false;
+  }
+  const double estimatedRasterizeMs = EstimateStaticSpanRasterizeMs(
+      spanPlan.estimatedDrawOps, spanPlan.estimatedPathVerbs, spanPlan.estimatedUsesAreaCostlyPaint,
+      static_cast<double>(spanPlan.estimatedRetainedBytes) / 4.0, /*directFirstPolicy=*/true,
+      renderer().supportsTextureSnapshotCompositing());
+  spanPlan.mode = StaticSpanMode::Immediate;
+  spanPlan.estimatedRasterizeMs = estimatedRasterizeMs;
+  spanPlan.immediateBudgetMs = ImmediateStaticSpanBudgetMs();
+  spanPlan.immediateBudgetChargeMs = ImmediateStaticSpanBudgetChargeMs(estimatedRasterizeMs);
+  staticSegments_[index] = RendererBitmap{};
+  staticSegmentTextures_[index].reset();
+  staticSegmentStyleWorkIncomplete_[index] = false;
+  staticSegmentOffsets_[index] = Vector2d::Zero();
+  staticSpanPlans_[index] = spanPlan;
+  staticSegmentDirty_[index] = false;
+  ++lastRenderFrameStats_.immediateTileCount;
+  return true;
+}
+
+bool CompositorController::directFirstFrameStandsInForTiles() const {
+  return config_.promotionPolicy == PromotionPolicy::DirectFirst &&
+         (directModeActive_ || hasPayloadlessImmediateSlot());
+}
+
 bool CompositorController::composedFrameStandsInForTiles() const {
   if (hasCompleteTileSetForPresentation()) {
     return false;
@@ -1865,8 +1920,8 @@ bool CompositorController::composedFrameStandsInForTiles() const {
     return false;
   }
   const Vector2i canvasSize = BitmapDimensionsForViewport(lastViewport_);
-  return hasBudgetDirectSlot(canvasSize) && layersHavePayloadOrDrawDirectly(canvasSize) &&
-         spansHavePayloadOrDrawDirectly(canvasSize);
+  return (hasBudgetDirectSlot(canvasSize) || directFirstFrameStandsInForTiles()) &&
+         layersHavePayloadOrDrawDirectly(canvasSize) && spansHavePayloadOrDrawDirectly(canvasSize);
 }
 
 bool CompositorController::beginMainCompose(const RenderViewport& viewport) {
@@ -1901,7 +1956,8 @@ bool CompositorController::canSkipMainCompose(const RenderViewport& viewport) co
   // frame shows it.
   return skipMainComposeDuringSplit_ && tilesPresentFrame && mainRendererHasCachedFrame_ &&
          !config_.verifyPixelIdentity &&
-         !hasBudgetDirectSlot(BitmapDimensionsForViewport(viewport));
+         !hasBudgetDirectSlot(BitmapDimensionsForViewport(viewport)) &&
+         !hasPayloadlessImmediateSlot();
 }
 
 void CompositorController::recordComposePayloadRefusal() {

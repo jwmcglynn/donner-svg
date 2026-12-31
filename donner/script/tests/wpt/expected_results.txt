@@ -24,7 +24,7 @@ svg/animations/repeat-event.svg: OK
   FAIL repeat-event
 
 svg/animations/repeat-iteration-event-001.svg: OK
-  FAIL repeat-iteration-event-001
+  PASS repeat-iteration-event-001
 
 svg/animations/repeat-iteration-event-002.svg: OK
   FAIL repeat-iteration-event-002
@@ -38,11 +38,11 @@ svg/animations/repeat-iteration-event-004.svg: OK
 svg/animations/repeat-iteration-event-005.svg: OK
   FAIL repeat-iteration-event-005
 
-svg/animations/repeat-iteration-event-006.svg: TIMEOUT
-  TIMEOUT repeat-iteration-event-006
+svg/animations/repeat-iteration-event-006.svg: OK
+  FAIL repeat-iteration-event-006
 
-svg/animations/repeatcount-numeric-limit.tentative.svg: TIMEOUT
-  TIMEOUT repeatcount-numeric-limit
+svg/animations/repeatcount-numeric-limit.tentative.svg: OK
+  FAIL repeatcount-numeric-limit
 
 svg/animations/scripted/end-element-on-inactive-element.svg: OK
   FAIL endElement() on an inactive element
@@ -101,10 +101,10 @@ svg/geometry/parsing/cx-invalid.svg: OK
 
 svg/geometry/parsing/cx-valid.svg: OK
   FAIL e.style['cx'] = "0" should set the property value
-  FAIL e.style['cx'] = "-1px" should set the property value
-  FAIL e.style['cx'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['cx'] = "4%" should set the property value
-  FAIL e.style['cx'] = "5ch" should set the property value
+  PASS e.style['cx'] = "-1px" should set the property value
+  PASS e.style['cx'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['cx'] = "4%" should set the property value
+  PASS e.style['cx'] = "5ch" should set the property value
 
 svg/geometry/parsing/cy-attribute-invalid.svg: OK
   FAIL cy="auto" should be an invalid attribute value (ignored)
@@ -135,10 +135,10 @@ svg/geometry/parsing/cy-invalid.svg: OK
 
 svg/geometry/parsing/cy-valid.svg: OK
   FAIL e.style['cy'] = "0" should set the property value
-  FAIL e.style['cy'] = "-1px" should set the property value
-  FAIL e.style['cy'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['cy'] = "4%" should set the property value
-  FAIL e.style['cy'] = "5rem" should set the property value
+  PASS e.style['cy'] = "-1px" should set the property value
+  PASS e.style['cy'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['cy'] = "4%" should set the property value
+  PASS e.style['cy'] = "5rem" should set the property value
 
 svg/geometry/parsing/ellipse-rx-attribute-invalid.svg: OK
   FAIL rx="-10" should be an invalid attribute value (ignored)
@@ -258,10 +258,10 @@ svg/geometry/parsing/r-invalid.svg: OK
 
 svg/geometry/parsing/r-valid.svg: OK
   FAIL e.style['r'] = "0" should set the property value
-  FAIL e.style['r'] = "1px" should set the property value
-  FAIL e.style['r'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['r'] = "4%" should set the property value
-  FAIL e.style['r'] = "5vmin" should set the property value
+  PASS e.style['r'] = "1px" should set the property value
+  PASS e.style['r'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['r'] = "4%" should set the property value
+  PASS e.style['r'] = "5vmin" should set the property value
 
 svg/geometry/parsing/rx-attribute-invalid.svg: OK
   FAIL rx="-10" should be an invalid attribute value (ignored)
@@ -294,12 +294,12 @@ svg/geometry/parsing/rx-invalid.svg: OK
   PASS e.style['rx'] = "-1px" should not set the property value
 
 svg/geometry/parsing/rx-valid.svg: OK
-  FAIL e.style['rx'] = "auto" should set the property value
+  PASS e.style['rx'] = "auto" should set the property value
   FAIL e.style['rx'] = "0" should set the property value
-  FAIL e.style['rx'] = "1px" should set the property value
-  FAIL e.style['rx'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['rx'] = "4%" should set the property value
-  FAIL e.style['rx'] = "5vw" should set the property value
+  PASS e.style['rx'] = "1px" should set the property value
+  PASS e.style['rx'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['rx'] = "4%" should set the property value
+  PASS e.style['rx'] = "5vw" should set the property value
 
 svg/geometry/parsing/ry-attribute-invalid.svg: OK
   FAIL ry="-10" should be an invalid attribute value (ignored)
@@ -332,12 +332,12 @@ svg/geometry/parsing/ry-invalid.svg: OK
   PASS e.style['ry'] = "-1px" should not set the property value
 
 svg/geometry/parsing/ry-valid.svg: OK
-  FAIL e.style['ry'] = "auto" should set the property value
+  PASS e.style['ry'] = "auto" should set the property value
   FAIL e.style['ry'] = "0" should set the property value
-  FAIL e.style['ry'] = "1px" should set the property value
-  FAIL e.style['ry'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['ry'] = "4%" should set the property value
-  FAIL e.style['ry'] = "5vh" should set the property value
+  PASS e.style['ry'] = "1px" should set the property value
+  PASS e.style['ry'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['ry'] = "4%" should set the property value
+  PASS e.style['ry'] = "5vh" should set the property value
 
 svg/geometry/parsing/sizing-properties-computed.svg: OK
   FAIL Property width value '10px'
@@ -435,10 +435,10 @@ svg/geometry/parsing/x-invalid.svg: OK
 
 svg/geometry/parsing/x-valid.svg: OK
   FAIL e.style['x'] = "0" should set the property value
-  FAIL e.style['x'] = "-1px" should set the property value
-  FAIL e.style['x'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['x'] = "4%" should set the property value
-  FAIL e.style['x'] = "5cm" should set the property value
+  PASS e.style['x'] = "-1px" should set the property value
+  PASS e.style['x'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['x'] = "4%" should set the property value
+  PASS e.style['x'] = "5cm" should set the property value
 
 svg/geometry/parsing/y-attribute-invalid.svg: OK
   FAIL y="auto" should be an invalid attribute value (ignored)
@@ -469,10 +469,10 @@ svg/geometry/parsing/y-invalid.svg: OK
 
 svg/geometry/parsing/y-valid.svg: OK
   FAIL e.style['y'] = "0" should set the property value
-  FAIL e.style['y'] = "-1px" should set the property value
-  FAIL e.style['y'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['y'] = "4%" should set the property value
-  FAIL e.style['y'] = "5mm" should set the property value
+  PASS e.style['y'] = "-1px" should set the property value
+  PASS e.style['y'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['y'] = "4%" should set the property value
+  PASS e.style['y'] = "5mm" should set the property value
 
 svg/interact/inheritance.svg: OK
   FAIL Property pointer-events has initial value auto
@@ -515,113 +515,113 @@ svg/interact/script-content.svg: OK
 svg/interact/scripted/async-01.svg: OK
   FAIL An async script does not block the parser while downloading
 
-svg/interact/scripted/composed.window.svg: OK
-  FAIL Focus events are composed
+svg/interact/scripted/composed.window.svg: TIMEOUT
+  TIMEOUT Focus events are composed
 
 svg/interact/scripted/defer-01.svg: OK
   FAIL defer script runs later
 
-svg/interact/scripted/focus-events.svg: ERROR
+svg/interact/scripted/focus-events.svg: TIMEOUT
   NOTRUN focusing on a focusable element fires a focus event at the element
   NOTRUN focusing on a focusable element fires a blur event at the previous focussed element
 
 svg/interact/scripted/focus-tabindex-default-value.svg: OK
-  FAIL The default value of tabIndex attribute must be 0 for elements that are focusable
-  FAIL The default value of tabIndex attribute must be -1 for elements that are not focusable
+  PASS The default value of tabIndex attribute must be 0 for elements that are focusable
+  PASS The default value of tabIndex attribute must be -1 for elements that are not focusable
 
 svg/interact/scripted/focus-tabindex-invalid-value.svg: OK
-  FAIL default value of anchor.tabIndex
-  FAIL changing tabindex from "3" to "" resets anchor.tabIndex
-  FAIL changing tabindex from "3" to "invalid" resets anchor.tabIndex
-  FAIL changing tabindex from "3" to " " resets anchor.tabIndex
-  FAIL changing tabindex from "3" to "9999999999" resets anchor.tabIndex
-  FAIL changing tabindex from "3" to "-9999999999" resets anchor.tabIndex
-  FAIL trailing garbage after the digits of anchor's tabindex is ignored
-  FAIL removing tabindex resets anchor.tabIndex
-  FAIL default value of rect.tabIndex
-  FAIL changing tabindex from "3" to "" resets rect.tabIndex
-  FAIL changing tabindex from "3" to "invalid" resets rect.tabIndex
-  FAIL changing tabindex from "3" to " " resets rect.tabIndex
-  FAIL changing tabindex from "3" to "9999999999" resets rect.tabIndex
-  FAIL changing tabindex from "3" to "-9999999999" resets rect.tabIndex
-  FAIL trailing garbage after the digits of rect's tabindex is ignored
-  FAIL removing tabindex resets rect.tabIndex
-  FAIL default value of g.tabIndex
-  FAIL changing tabindex from "3" to "" resets g.tabIndex
-  FAIL changing tabindex from "3" to "invalid" resets g.tabIndex
-  FAIL changing tabindex from "3" to " " resets g.tabIndex
-  FAIL changing tabindex from "3" to "9999999999" resets g.tabIndex
-  FAIL changing tabindex from "3" to "-9999999999" resets g.tabIndex
-  FAIL trailing garbage after the digits of g's tabindex is ignored
-  FAIL removing tabindex resets g.tabIndex
-  FAIL default value of circle.tabIndex
-  FAIL changing tabindex from "3" to "" resets circle.tabIndex
-  FAIL changing tabindex from "3" to "invalid" resets circle.tabIndex
-  FAIL changing tabindex from "3" to " " resets circle.tabIndex
-  FAIL changing tabindex from "3" to "9999999999" resets circle.tabIndex
-  FAIL changing tabindex from "3" to "-9999999999" resets circle.tabIndex
-  FAIL trailing garbage after the digits of circle's tabindex is ignored
-  FAIL removing tabindex resets circle.tabIndex
-  FAIL default value of text.tabIndex
-  FAIL changing tabindex from "3" to "" resets text.tabIndex
-  FAIL changing tabindex from "3" to "invalid" resets text.tabIndex
-  FAIL changing tabindex from "3" to " " resets text.tabIndex
-  FAIL changing tabindex from "3" to "9999999999" resets text.tabIndex
-  FAIL changing tabindex from "3" to "-9999999999" resets text.tabIndex
-  FAIL trailing garbage after the digits of text's tabindex is ignored
-  FAIL removing tabindex resets text.tabIndex
-  FAIL default value of nested.tabIndex
-  FAIL changing tabindex from "3" to "" resets nested.tabIndex
-  FAIL changing tabindex from "3" to "invalid" resets nested.tabIndex
-  FAIL changing tabindex from "3" to " " resets nested.tabIndex
-  FAIL changing tabindex from "3" to "9999999999" resets nested.tabIndex
-  FAIL changing tabindex from "3" to "-9999999999" resets nested.tabIndex
-  FAIL trailing garbage after the digits of nested's tabindex is ignored
-  FAIL removing tabindex resets nested.tabIndex
+  PASS default value of anchor.tabIndex
+  PASS changing tabindex from "3" to "" resets anchor.tabIndex
+  PASS changing tabindex from "3" to "invalid" resets anchor.tabIndex
+  PASS changing tabindex from "3" to " " resets anchor.tabIndex
+  PASS changing tabindex from "3" to "9999999999" resets anchor.tabIndex
+  PASS changing tabindex from "3" to "-9999999999" resets anchor.tabIndex
+  PASS trailing garbage after the digits of anchor's tabindex is ignored
+  PASS removing tabindex resets anchor.tabIndex
+  PASS default value of rect.tabIndex
+  PASS changing tabindex from "3" to "" resets rect.tabIndex
+  PASS changing tabindex from "3" to "invalid" resets rect.tabIndex
+  PASS changing tabindex from "3" to " " resets rect.tabIndex
+  PASS changing tabindex from "3" to "9999999999" resets rect.tabIndex
+  PASS changing tabindex from "3" to "-9999999999" resets rect.tabIndex
+  PASS trailing garbage after the digits of rect's tabindex is ignored
+  PASS removing tabindex resets rect.tabIndex
+  PASS default value of g.tabIndex
+  PASS changing tabindex from "3" to "" resets g.tabIndex
+  PASS changing tabindex from "3" to "invalid" resets g.tabIndex
+  PASS changing tabindex from "3" to " " resets g.tabIndex
+  PASS changing tabindex from "3" to "9999999999" resets g.tabIndex
+  PASS changing tabindex from "3" to "-9999999999" resets g.tabIndex
+  PASS trailing garbage after the digits of g's tabindex is ignored
+  PASS removing tabindex resets g.tabIndex
+  PASS default value of circle.tabIndex
+  PASS changing tabindex from "3" to "" resets circle.tabIndex
+  PASS changing tabindex from "3" to "invalid" resets circle.tabIndex
+  PASS changing tabindex from "3" to " " resets circle.tabIndex
+  PASS changing tabindex from "3" to "9999999999" resets circle.tabIndex
+  PASS changing tabindex from "3" to "-9999999999" resets circle.tabIndex
+  PASS trailing garbage after the digits of circle's tabindex is ignored
+  PASS removing tabindex resets circle.tabIndex
+  PASS default value of text.tabIndex
+  PASS changing tabindex from "3" to "" resets text.tabIndex
+  PASS changing tabindex from "3" to "invalid" resets text.tabIndex
+  PASS changing tabindex from "3" to " " resets text.tabIndex
+  PASS changing tabindex from "3" to "9999999999" resets text.tabIndex
+  PASS changing tabindex from "3" to "-9999999999" resets text.tabIndex
+  PASS trailing garbage after the digits of text's tabindex is ignored
+  PASS removing tabindex resets text.tabIndex
+  PASS default value of nested.tabIndex
+  PASS changing tabindex from "3" to "" resets nested.tabIndex
+  PASS changing tabindex from "3" to "invalid" resets nested.tabIndex
+  PASS changing tabindex from "3" to " " resets nested.tabIndex
+  PASS changing tabindex from "3" to "9999999999" resets nested.tabIndex
+  PASS changing tabindex from "3" to "-9999999999" resets nested.tabIndex
+  PASS trailing garbage after the digits of nested's tabindex is ignored
+  PASS removing tabindex resets nested.tabIndex
 
 svg/interact/scripted/module-01.svg: OK
   FAIL module script in SVG documents should be evaluated.
 
 svg/interact/scripted/tabindex-focus-flag.svg: OK
   FAIL The document root element should be focusable.
-  FAIL rect should not be focusable.
-  FAIL svg should not be focusable.
-  FAIL a should not be focusable.
+  PASS rect should not be focusable.
+  PASS svg should not be focusable.
+  PASS a should not be focusable.
   FAIL a[href] should be focusable.
   FAIL iframe should be focusable.
   FAIL audio[controls] should be focusable.
   FAIL video[controls] should be focusable.
   FAIL canvas[tabindex] should be focusable.
-  FAIL circle[tabindex] should be focusable.
-  FAIL ellipse[tabindex] should be focusable.
-  FAIL foreignObject[tabindex] should be focusable.
-  FAIL g[tabindex] should be focusable.
-  FAIL image[tabindex] should be focusable.
-  FAIL line[tabindex] should be focusable.
+  PASS circle[tabindex] should be focusable.
+  PASS ellipse[tabindex] should be focusable.
+  PASS foreignObject[tabindex] should be focusable.
+  PASS g[tabindex] should be focusable.
+  PASS image[tabindex] should be focusable.
+  PASS line[tabindex] should be focusable.
   FAIL mesh[tabindex] should be focusable.
-  FAIL path[tabindex] should be focusable.
-  FAIL polygon[tabindex] should be focusable.
-  FAIL rect[tabindex] should be focusable.
-  FAIL svg[tabindex] should be focusable.
-  FAIL switch[tabindex] should be focusable.
-  FAIL text[tabindex] should be focusable.
-  FAIL textPath[tabindex] should be focusable.
-  FAIL tspan[tabindex] should be focusable.
+  PASS path[tabindex] should be focusable.
+  PASS polygon[tabindex] should be focusable.
+  PASS rect[tabindex] should be focusable.
+  PASS svg[tabindex] should be focusable.
+  PASS switch[tabindex] should be focusable.
+  PASS text[tabindex] should be focusable.
+  PASS textPath[tabindex] should be focusable.
+  PASS tspan[tabindex] should be focusable.
   FAIL unknown[tabindex] should be focusable.
-  FAIL use[tabindex] should be focusable.
-  FAIL clipPath[tabindex] should not be focusable.
-  FAIL defs[tabindex] should not be focusable.
-  FAIL desc[tabindex] should not be focusable.
-  FAIL linearGradient[tabindex] should not be focusable.
-  FAIL marker[tabindex] should not be focusable.
-  FAIL mask[tabindex] should not be focusable.
-  FAIL metadata[tabindex] should not be focusable.
-  FAIL pattern[tabindex] should not be focusable.
-  FAIL radialGradient[tabindex] should not be focusable.
-  FAIL script[tabindex] should not be focusable.
-  FAIL style[tabindex] should not be focusable.
-  FAIL title[tabindex] should not be focusable.
-  FAIL symbol[tabindex] should not be focusable.
+  PASS use[tabindex] should be focusable.
+  PASS clipPath[tabindex] should not be focusable.
+  PASS defs[tabindex] should not be focusable.
+  PASS desc[tabindex] should not be focusable.
+  PASS linearGradient[tabindex] should not be focusable.
+  PASS marker[tabindex] should not be focusable.
+  PASS mask[tabindex] should not be focusable.
+  PASS metadata[tabindex] should not be focusable.
+  PASS pattern[tabindex] should not be focusable.
+  PASS radialGradient[tabindex] should not be focusable.
+  PASS script[tabindex] should not be focusable.
+  PASS style[tabindex] should not be focusable.
+  PASS title[tabindex] should not be focusable.
+  PASS symbol[tabindex] should not be focusable.
 
 svg/linking/scripted/a-download-click.svg: OK
   FAIL Clicking on an <a> element with a download attribute must not throw an exception
@@ -1170,7 +1170,7 @@ svg/painting/scripted/paint-order-computed-value-01.svg: OK
   FAIL undefined, "fill markers stroke foo" => "normal" (presentation attribute)
 
 svg/path/error-handling/bounding.svg: OK
-  FAIL bounding
+  PASS bounding
 
 svg/path/interfaces/SVGAnimatedPathData-removed.svg: OK
   PASS SVGAnimatedPathData-removed
@@ -1467,9 +1467,9 @@ svg/path/property/inheritance.tentative.svg: OK
   FAIL Property path-length does not inherit
 
 svg/path/property/serialization.svg: OK
-  FAIL e.style['d'] = "path(\\"m 10 20 q 30 60 40 50 q 100 70 90 80\\")" should set the property value
+  PASS e.style['d'] = "path(\\"m 10 20 q 30 60 40 50 q 100 70 90 80\\")" should set the property value
   FAIL Property d value 'path("m 10 20 q 30 60 40 50 q 100 70 90 80")'
-  FAIL e.style['d'] = "path(\\"M 0 0 L 100 100 m 0 100 l 100 0 Z l 160 20 Z\\")" should set the property value
+  PASS e.style['d'] = "path(\\"M 0 0 L 100 100 m 0 100 l 100 0 Z l 160 20 Z\\")" should set the property value
   FAIL Property d value 'path("M 0 0 L 100 100 m 0 100 l 100 0 Z l 160 20 Z")'
   FAIL e.style['d'] = "path(\\"m 10 20   l 20 30   Z   l 50 60   Z   m 70 80   l 90 60   Z   t 70 120\\")" should set the property value
   FAIL Property d value 'path("m 10 20   l 20 30   Z   l 50 60   Z   m 70 80   l 90 60   Z   t 70 120")'
@@ -1477,11 +1477,11 @@ svg/path/property/serialization.svg: OK
   FAIL Property d value 'path("m 10.0 170.0 h 90.00 v 30.00 m 0 0 s 1 2 3 4 z c 9 8 7 6 5 4")'
   FAIL e.style['d'] = "  path(  \\"m 10 20 a 10 20 30 1 0 40 50 a 110 120 30 1 1 140 50\\"  )" should set the property value
   FAIL Property d value '  path(  "m 10 20 a 10 20 30 1 0 40 50 a 110 120 30 1 1 140 50"  )'
-  FAIL e.style['d'] = "path(\\"m 10 20 a 0 20 30 1 0 40 50 l 10 10\\")" should set the property value
+  PASS e.style['d'] = "path(\\"m 10 20 a 0 20 30 1 0 40 50 l 10 10\\")" should set the property value
   FAIL Property d value 'path("m 10 20 a 0 20 30 1 0 40 50 l 10 10")'
-  FAIL e.style['d'] = "path(\\"m 10 20 l 10 10 a 10 0 0 0 1 40 50\\")" should set the property value
+  PASS e.style['d'] = "path(\\"m 10 20 l 10 10 a 10 0 0 0 1 40 50\\")" should set the property value
   FAIL Property d value 'path("m 10 20 l 10 10 a 10 0 0 0 1 40 50")'
-  FAIL e.style['d'] = "path(\\"m 10 20 a 0 0 0 0 1 40 50\\")" should set the property value
+  PASS e.style['d'] = "path(\\"m 10 20 a 0 0 0 0 1 40 50\\")" should set the property value
   FAIL Property d value 'path("m 10 20 a 0 0 0 0 1 40 50")'
 
 svg/pservers/inheritance.svg: OK
@@ -1539,9 +1539,9 @@ svg/pservers/parsing/stop-opacity-invalid.svg: OK
   PASS e.style['stop-opacity'] = "2 3" should not set the property value
 
 svg/pservers/parsing/stop-opacity-valid.svg: OK
-  FAIL e.style['stop-opacity'] = "-1" should set the property value
-  FAIL e.style['stop-opacity'] = "0.5" should set the property value
-  FAIL e.style['stop-opacity'] = "3" should set the property value
+  PASS e.style['stop-opacity'] = "-1" should set the property value
+  PASS e.style['stop-opacity'] = "0.5" should set the property value
+  PASS e.style['stop-opacity'] = "3" should set the property value
   FAIL e.style['stop-opacity'] = "-100%" should set the property value
   FAIL e.style['stop-opacity'] = "50%" should set the property value
   FAIL e.style['stop-opacity'] = "300%" should set the property value
@@ -1568,8 +1568,8 @@ svg/scripted/tspan-attrs-xyrotate-have-length.svg: OK
   FAIL tspan-attrs-xyrotate-have-length
 
 svg/shapes/line-getPointAtLength.svg: OK
-  FAIL line supports getPointAtLength
-  FAIL line getPointAtLength ignores pathLength
+  PASS line supports getPointAtLength
+  PASS line getPointAtLength ignores pathLength
 
 svg/shapes/line-pathLength.svg: OK
   PASS line supports pathLength attribute
@@ -1578,23 +1578,23 @@ svg/shapes/rx-ry-not-inherited.svg: OK
   FAIL rx-ry-not-inherited
 
 svg/shapes/scripted/disabled-shapes-not-hit.svg: OK
-  FAIL undefined: <rect>
-  FAIL undefined: <circle>
-  FAIL undefined: <ellipse>
+  PASS undefined: <rect>
+  PASS undefined: <circle>
+  PASS undefined: <ellipse>
 
 svg/shapes/scripted/ellipse-auto-radii.svg: OK
-  FAIL undefined, getTotalLength resolves auto rx/ry.
-  FAIL undefined, getTotalLength returns 0 when both rx and ry are auto.
-  FAIL undefined, getPointAtLength(0) at the 3 o'clock starting point.
-  FAIL undefined, isPointInFill resolves auto rx/ry.
-  FAIL undefined, isPointInStroke with dasharray resolves auto rx/ry.
-  FAIL undefined, getTotalLength resolves auto rx/ry against percentage values on the correct axis.
-  FAIL undefined, getPointAtLength(0) with percentage ry uses height-axis resolution.
+  PASS undefined, getTotalLength resolves auto rx/ry.
+  PASS undefined, getTotalLength returns 0 when both rx and ry are auto.
+  PASS undefined, getPointAtLength(0) at the 3 o'clock starting point.
+  PASS undefined, isPointInFill resolves auto rx/ry.
+  PASS undefined, isPointInStroke with dasharray resolves auto rx/ry.
+  PASS undefined, getTotalLength resolves auto rx/ry against percentage values on the correct axis.
+  PASS undefined, getPointAtLength(0) with percentage ry uses height-axis resolution.
 
 svg/shapes/scripted/shapes-clip-path.svg: OK
-  FAIL undefined: circle
-  FAIL undefined: ellipse
-  FAIL undefined: rect
+  PASS undefined: circle
+  PASS undefined: ellipse
+  PASS undefined: rect
 
 svg/shapes/scripted/stroke-dashes-hit-at-high-scale.svg: OK
   FAIL stroke-dashes-hit-at-high-scale
@@ -1608,10 +1608,10 @@ svg/struct/scripted/svg-checkIntersection-001.svg: OK
   PASS checkIntersection() / checkEnclosure() with null ref. element
 
 svg/struct/scripted/svg-checkIntersection-002.svg: OK
-  FAIL svg-checkIntersection-002
+  PASS svg-checkIntersection-002
 
 svg/struct/scripted/svg-getIntersectionList-001.svg: OK
-  FAIL SVGSVGElement.getIntersectionList()
+  PASS SVGSVGElement.getIntersectionList()
 
 svg/struct/scripted/svg-getIntersectionList-002.svg: OK
   FAIL getIntersectionList() on clipped element
@@ -1620,18 +1620,18 @@ svg/struct/scripted/svg-getIntersectionList-003.svg: OK
   FAIL getIntersectionList() crash test
 
 svg/struct/scripted/svg-getIntersectionList-004.svg: OK
-  FAIL getIntersectionList() with nested <svg>
+  PASS getIntersectionList() with nested <svg>
 
 svg/struct/scripted/svg-getIntersectionList-005.svg: OK
-  FAIL svg-getIntersectionList-005
+  PASS svg-getIntersectionList-005
 
 svg/struct/scripted/svg-getIntersectionList-006.svg: OK
-  FAIL svg-getIntersectionList-006
+  PASS svg-getIntersectionList-006
 
 svg/styling/required-properties.svg: OK
   PASS Property "alignment-baseline" is supported
   PASS Property "baseline-shift" is supported
-  FAIL Property "clip" is supported
+  PASS Property "clip" is supported
   PASS Property "clip-path" is supported
   PASS Property "clip-rule" is supported
   PASS Property "color" is supported
@@ -1646,7 +1646,7 @@ svg/styling/required-properties.svg: OK
   PASS Property "fill-rule" is supported
   PASS Property "filter" is supported
   PASS Property "flood-color" is supported
-  FAIL Property "flood-opacity" is supported
+  PASS Property "flood-opacity" is supported
   PASS Property "font" is supported
   PASS Property "font-family" is supported
   FAIL Property "font-feature-settings" is supported
@@ -1656,7 +1656,7 @@ svg/styling/required-properties.svg: OK
   PASS Property "font-stretch" is supported
   PASS Property "font-style" is supported
   PASS Property "font-variant" is supported
-  FAIL Property "font-variant-caps" is supported
+  PASS Property "font-variant-caps" is supported
   FAIL Property "font-variant-east-asian" is supported
   FAIL Property "font-variant-ligatures" is supported
   FAIL Property "font-variant-numeric" is supported
@@ -1679,7 +1679,7 @@ svg/styling/required-properties.svg: OK
   PASS Property "pointer-events" is supported
   PASS Property "shape-rendering" is supported
   PASS Property "stop-color" is supported
-  FAIL Property "stop-opacity" is supported
+  PASS Property "stop-opacity" is supported
   PASS Property "stroke" is supported
   PASS Property "stroke-dasharray" is supported
   PASS Property "stroke-dashoffset" is supported
@@ -1700,7 +1700,7 @@ svg/styling/required-properties.svg: OK
   PASS Property "text-orientation" is supported
   FAIL Property "text-overflow" is supported
   PASS Property "text-rendering" is supported
-  FAIL Property "transform" is supported
+  PASS Property "transform" is supported
   PASS Property "transform-box" is supported
   PASS Property "transform-origin" is supported
   PASS Property "unicode-bidi" is supported
@@ -1708,7 +1708,7 @@ svg/styling/required-properties.svg: OK
   PASS Property "vertical-align" is supported
   PASS Property "visibility" is supported
   PASS Property "white-space" is supported
-  FAIL Property "white-space-collapse" is supported
+  PASS Property "white-space-collapse" is supported
   PASS Property "word-spacing" is supported
   PASS Property "writing-mode" is supported
 
@@ -1730,8 +1730,8 @@ svg/text/inheritance.svg: OK
 
 svg/text/parsing/inline-size-invalid.svg: OK
   PASS e.style['inline-size'] = "none" should not set the property value
-  FAIL e.style['inline-size'] = "-10px" should not set the property value
-  FAIL e.style['inline-size'] = "20" should not set the property value
+  PASS e.style['inline-size'] = "-10px" should not set the property value
+  PASS e.style['inline-size'] = "20" should not set the property value
   PASS e.style['inline-size'] = "30deg" should not set the property value
   PASS e.style['inline-size'] = "40px 50%" should not set the property value
 
@@ -1805,101 +1805,101 @@ svg/text/scripted/textlength-inconsistent.svg: OK
   FAIL The first characters should be on the left of the second character.
 
 svg/text/scripted/textpath-textlength-text-anchor-001.tentative.svg: OK
-  FAIL textpath-textlength-text-anchor-001
+  PASS textpath-textlength-text-anchor-001
 
 svg/text/scripted/textpath-textlength-text-anchor-002.tentative.svg: OK
-  FAIL textpath-textlength-text-anchor-002
+  PASS textpath-textlength-text-anchor-002
 
 svg/text/scripted/textpath-textlength-text-anchor-003.tentative.svg: OK
   FAIL textpath-textlength-text-anchor-003
 
 svg/types/elements/SVGGeometryElement-rect.svg: OK
-  FAIL getTotalLength and getPointAtLength do not take pathLength into account
-  FAIL getPointAtLength() returns instance of SVGPoint
-  FAIL getTotalLength and getPointAtLength are not affected by zoom
+  PASS getTotalLength and getPointAtLength do not take pathLength into account
+  PASS getPointAtLength() returns instance of SVGPoint
+  PASS getTotalLength and getPointAtLength are not affected by zoom
 
 svg/types/scripted/SVGElement.className-01.svg: OK
   PASS SVGElement
 
 svg/types/scripted/SVGGeometryElement.getPointAtLength-01.svg: OK
-  FAIL undefined, less than zero (SVGLineElement).
-  FAIL undefined, less than zero (SVGPathElement).
-  FAIL undefined, greater than 'length' (SVGLineElement).
-  FAIL undefined, greater than 'length' (SVGPathElement).
+  PASS undefined, less than zero (SVGLineElement).
+  PASS undefined, less than zero (SVGPathElement).
+  PASS undefined, greater than 'length' (SVGLineElement).
+  PASS undefined, greater than 'length' (SVGPathElement).
 
 svg/types/scripted/SVGGeometryElement.getPointAtLength-02.svg: OK
-  FAIL SVGGeometryElement
+  PASS SVGGeometryElement
 
 svg/types/scripted/SVGGeometryElement.getPointAtLength-03.svg: OK
-  FAIL undefined with SVGPathElement
-  FAIL undefined with SVGRectElement
-  FAIL undefined with SVGCircleElement
+  PASS undefined with SVGPathElement
+  PASS undefined with SVGRectElement
+  PASS undefined with SVGCircleElement
 
 svg/types/scripted/SVGGeometryElement.getPointAtLength-04.svg: OK
-  FAIL undefined, path with display: default
-  FAIL undefined, path with display: none
-  FAIL undefined, path with display: none and inline style
-  FAIL undefined, rect with display: default
-  FAIL undefined, rect with display: none
-  FAIL undefined, circle with display: default
-  FAIL undefined, circle with display: none
-  FAIL undefined, polygon with display: default
-  FAIL undefined, polygon with display: none
-  FAIL undefined, polyline with display: default
-  FAIL undefined, polyline with display: none
-  FAIL undefined, ellipse with display: default
-  FAIL undefined, ellipse with display: none
+  PASS undefined, path with display: default
+  PASS undefined, path with display: none
+  PASS undefined, path with display: none and inline style
+  PASS undefined, rect with display: default
+  PASS undefined, rect with display: none
+  PASS undefined, circle with display: default
+  PASS undefined, circle with display: none
+  PASS undefined, polygon with display: default
+  PASS undefined, polygon with display: none
+  PASS undefined, polyline with display: default
+  PASS undefined, polyline with display: none
+  PASS undefined, ellipse with display: default
+  PASS undefined, ellipse with display: none
 
 svg/types/scripted/SVGGeometryElement.getPointAtLength-05.svg: OK
-  FAIL undefined, path with display: default and an empty path
-  FAIL undefined, path with display: none and an empty path
-  FAIL undefined, rect with display: default and an empty path
-  FAIL undefined, rect with display: none and an empty path
-  FAIL undefined, circle with display: default and an empty path
-  FAIL undefined, circle with display: none and an empty path
-  FAIL undefined, polygon with display: default and an empty path
-  FAIL undefined, polygon with display: none and an empty path
-  FAIL undefined, polyline with display: default and an empty path
-  FAIL undefined, polyline with display: none and an empty path
-  FAIL undefined, ellipse with display: default and an empty path
-  FAIL undefined, ellipse with display: none and an empty path
+  PASS undefined, path with display: default and an empty path
+  PASS undefined, path with display: none and an empty path
+  PASS undefined, rect with display: default and an empty path
+  PASS undefined, rect with display: none and an empty path
+  PASS undefined, circle with display: default and an empty path
+  PASS undefined, circle with display: none and an empty path
+  PASS undefined, polygon with display: default and an empty path
+  PASS undefined, polygon with display: none and an empty path
+  PASS undefined, polyline with display: default and an empty path
+  PASS undefined, polyline with display: none and an empty path
+  PASS undefined, ellipse with display: default and an empty path
+  PASS undefined, ellipse with display: none and an empty path
 
 svg/types/scripted/SVGGeometryElement.getTotalLength-01.svg: OK
-  FAIL undefined, getTotalLength - path with pathLength
-  FAIL undefined, getTotalLength - rect
-  FAIL undefined, getTotalLength - rect in document
-  FAIL undefined, getTotalLength - rect in document with percent units
-  FAIL undefined, getTotalLength - rect in document with display none
+  PASS undefined, getTotalLength - path with pathLength
+  PASS undefined, getTotalLength - rect
+  PASS undefined, getTotalLength - rect in document
+  PASS undefined, getTotalLength - rect in document with percent units
+  PASS undefined, getTotalLength - rect in document with display none
   FAIL undefined, getTotalLength - path modified with setPathData
 
 svg/types/scripted/SVGGeometryElement.isPointInFill-01.svg: OK
-  FAIL undefined, no arguments.
-  FAIL undefined, null/undefined.
-  FAIL undefined, non-finite argument.
-  FAIL undefined, functional test.
-  FAIL undefined, functional test with zoom.
-  FAIL undefined, points on the shape boundary are inside.
-  FAIL undefined, 'fill-rule'.
-  FAIL undefined, 'visibility' and 'pointer-events' have no effect.
-  FAIL undefined, 'clip-rule' never overrides 'fill-rule'.
+  PASS undefined, no arguments.
+  PASS undefined, null/undefined.
+  PASS undefined, non-finite argument.
+  PASS undefined, functional test.
+  PASS undefined, functional test with zoom.
+  PASS undefined, points on the shape boundary are inside.
+  PASS undefined, 'fill-rule'.
+  PASS undefined, 'visibility' and 'pointer-events' have no effect.
+  PASS undefined, 'clip-rule' never overrides 'fill-rule'.
 
 svg/types/scripted/SVGGeometryElement.isPointInStroke-01.svg: OK
-  FAIL undefined, no arguments.
-  FAIL undefined, null/undefined.
-  FAIL undefined, non-finite argument.
-  FAIL undefined, functional test.
-  FAIL undefined, functional test with zoom.
-  FAIL undefined, 'stroke-dasharray'.
-  FAIL undefined, 'stroke-dashoffset'.
-  FAIL undefined, 'stroke-miterlimit'.
-  FAIL undefined, 'stroke-linejoin'.
-  FAIL undefined, 'stroke-linecap'.
-  FAIL undefined, 'pathLength'.
-  FAIL undefined, 'vector-effect'.
-  FAIL undefined, 'visibility' and 'pointer-events' have no effect.
+  PASS undefined, no arguments.
+  PASS undefined, null/undefined.
+  PASS undefined, non-finite argument.
+  PASS undefined, functional test.
+  PASS undefined, functional test with zoom.
+  PASS undefined, 'stroke-dasharray'.
+  PASS undefined, 'stroke-dashoffset'.
+  PASS undefined, 'stroke-miterlimit'.
+  PASS undefined, 'stroke-linejoin'.
+  PASS undefined, 'stroke-linecap'.
+  PASS undefined, 'pathLength'.
+  PASS undefined, 'vector-effect'.
+  PASS undefined, 'visibility' and 'pointer-events' have no effect.
 
 svg/types/scripted/SVGGeometryElement.isPointInStroke-02.svg: OK
-  FAIL SVGGeometryElement
+  PASS SVGGeometryElement
 
 svg/types/scripted/SVGGraphicsElement-clone.svg: OK
   PASS check animVal equals baseVal by default
@@ -1915,7 +1915,7 @@ svg/types/scripted/SVGGraphicsElement-padding.svg: OK
   FAIL getScreenCTM with border-width and rotation
 
 svg/types/scripted/SVGGraphicsElement.svg: OK
-  FAIL getBBox() returns instance of SVGRect
+  PASS getBBox() returns instance of SVGRect
   FAIL getCTM() returns instance of SVGMatrix
   FAIL getScreenCTM() returns instance of SVGMatrix
 

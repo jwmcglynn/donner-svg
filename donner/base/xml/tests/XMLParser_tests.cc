@@ -749,6 +749,150 @@ TEST_F(XMLParserTests, ParseDoctypeInternalSubsetQuotedEntityValue) {
   }
 }
 
+/// @test Brackets, '>' and quotes in comments, processing instructions and quoted values of the
+/// internal subset do not change where the DOCTYPE ends.
+TEST_F(XMLParserTests, ParseDoctypeInternalSubsetSkipsText) {
+  const auto expectDoctypeThenRoot = [](std::string_view declaration, bool parseCustomEntities) {
+    SCOPED_TRACE(testing::Message() << declaration << " entities=" << parseCustomEntities);
+    XMLParser::Options options;
+    options.parseCustomEntities = parseCustomEntities;
+    const auto result =
+        XMLParser::Parse("<!DOCTYPE " + std::string(declaration) + "><svg/>", options);
+    ASSERT_THAT(result, NoParseError());
+
+    const std::optional<XMLNode> doctype = result.result().root().firstChild();
+    ASSERT_THAT(doctype, IsDoctype(declaration));
+    EXPECT_THAT(doctype->nextSibling(), IsElement("svg"));
+    EXPECT_TRUE(result.result().declaresDoctypeInternalSubset());
+  };
+
+  for (const std::string_view declaration : {
+           R"(svg [<!-- ] -->])",
+           R"(svg [<!-- [ -->])",
+           R"(svg [<!-- ]> -->])",
+           R"(svg [<!-- don't ] --><!-- " ]> -->])",
+           R"(svg [<?note ] ?>])",
+           R"(svg [<?note [ ?>])",
+           R"(svg [<?note ]> ' ?>])",
+           R"(svg [<!ENTITY e "a]b">])",
+           R"(svg [<!ENTITY e 'a[b'>])",
+           R"(svg [<!ENTITY e "it's ]>">])",
+           R"(svg [<!ENTITY e PUBLIC "a]" "b>[">])",
+           R"(svg [<!ATTLIST svg a CDATA "]">])",
+           R"(svg [<!ATTLIST svg a CDATA ']>' b CDATA '['>])",
+           R"(svg [<!NOTATION n SYSTEM "a]>b">])",
+           R"(svg [<!-- ' --><!ELEMENT svg ANY><!-- ' -->])",
+           R"(svg SYSTEM "a]>b" [<!-- ]> --> ] )",
+       }) {
+    expectDoctypeThenRoot(declaration, /*parseCustomEntities=*/false);
+    expectDoctypeThenRoot(declaration, /*parseCustomEntities=*/true);
+  }
+}
+
+/// @test An entity declaration in a comment or a processing instruction declares nothing, and its
+/// text does not have to be well formed.
+TEST_F(XMLParserTests, ParseDoctypeInternalSubsetIgnoresHiddenDeclarations) {
+  constexpr std::string_view kDeclaration =
+      R"(svg [<!-- <!ENTITY a "x"> --><?note <!ENTITY b "y"> ?><!ENTITY c "z">])";
+  const auto result =
+      XMLParser::Parse("<!DOCTYPE " + std::string(kDeclaration) + R"(><svg id="&a;&b;&c;"/>)",
+                       optionsCustomEntities());
+  ASSERT_THAT(result, NoParseError());
+  const std::optional<XMLNode> doctype = result.result().root().firstChild();
+  ASSERT_THAT(doctype, IsDoctype(kDeclaration));
+  const std::optional<XMLNode> root = doctype->nextSibling();
+  ASSERT_THAT(root, IsElement("svg"));
+  EXPECT_THAT(root->getAttribute("id"), testing::Optional(Eq("&a;&b;z")));
+
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [<!-- <!ENTITY isn't here -->]><svg/>",
+                               optionsCustomEntities()),
+              NoParseError());
+}
+
+/// @test A comment, processing instruction, quoted value or declaration that is not closed is an
+/// error where it starts.
+TEST_F(XMLParserTests, ParseDoctypeInternalSubsetUnterminated) {
+  for (const bool parseCustomEntities : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "entities=" << parseCustomEntities);
+    XMLParser::Options options;
+    options.parseCustomEntities = parseCustomEntities;
+
+    EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [\n  <!-- a ]><svg/>", options),
+                AllOf(ParseErrorIs("Unterminated comment in DOCTYPE"), ParseErrorPos(2, 2)));
+    EXPECT_THAT(
+        XMLParser::Parse("<!DOCTYPE svg [\n  <?note a ]><svg/>", options),
+        AllOf(ParseErrorIs("Unterminated processing instruction in DOCTYPE"), ParseErrorPos(2, 2)));
+    EXPECT_THAT(
+        XMLParser::Parse("<!DOCTYPE svg [\n  <!ENTITY e \"a>]><svg/>", options),
+        AllOf(ParseErrorIs("Unterminated <!ENTITY declaration in DOCTYPE"), ParseErrorPos(2, 13)));
+    EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [\n  <!ATTLIST svg a CDATA 'b>]><svg/>", options),
+                AllOf(ParseErrorIs("Unterminated declaration in DOCTYPE"), ParseErrorPos(2, 24)));
+    EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [\n  <!ELEMENT svg ANY ]", options),
+                AllOf(ParseErrorIs("Unterminated declaration in DOCTYPE"), ParseErrorPos(2, 2)));
+  }
+}
+
+/// @test If a later part of the document closes what the internal subset left open, the DOCTYPE
+/// does not take in the elements between the two.
+TEST_F(XMLParserTests, ParseDoctypeInternalSubsetUnterminatedWithLaterEnd) {
+  const auto isUnexpectedMarkup = ParseErrorIs("Unexpected '<' in DOCTYPE");
+  EXPECT_THAT(
+      XMLParser::Parse("<!DOCTYPE svg [<!ATTLIST g a CDATA 'b>]><svg>don't</svg><!-- ]> -->"),
+      AllOf(isUnexpectedMarkup, ParseErrorPos(1, 50)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [<!-- a ]><svg><!-- b --></svg><!-- ]> -->"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(1, 39)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [<!ELEMENT svg ANY><svg>a ]> b</svg>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(1, 33)));
+}
+
+/// @test A '<' outside the internal subset is an error if the '>' of the DOCTYPE is missing. The
+/// DOCTYPE must not take in the root element, and a later element must not become the root.
+TEST_F(XMLParserTests, ParseDoctypeMissingEndBeforeElement) {
+  const auto isUnexpectedMarkup = ParseErrorIs("Unexpected '<' in DOCTYPE");
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg<svg/>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(1, 13)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg <svg/><g/>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(1, 14)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg SYSTEM\n<svg/>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(2, 0)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg []<svg/>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(1, 16)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [] <svg/><g/>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(1, 17)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [<!ELEMENT svg ANY>]\n<!-- a --><svg/>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(2, 0)));
+}
+
+/// @test In the internal subset, "<!" is an error if it starts no declaration and no comment.
+/// Conditional sections are allowed only in the external subset.
+TEST_F(XMLParserTests, ParseDoctypeInternalSubsetUnknownMarkup) {
+  for (const std::string_view markup : {"<![INCLUDE[<!ELEMENT svg ANY>]]>", "<![CDATA[a]]>",
+                                        "<!- a -->", "<!>", "<! ELEMENT a ANY>", "<!"}) {
+    SCOPED_TRACE(testing::Message() << "markup: " << markup);
+    EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [" + std::string(markup) + "]><svg/>"),
+                AllOf(ParseErrorIs("Unexpected '<' in DOCTYPE"), ParseErrorPos(1, 15)));
+  }
+}
+
+/// @test A parameter entity reference between declarations is skipped without a warning, so the
+/// declarations in its replacement text do not apply. In an entity value, it is expanded.
+TEST_F(XMLParserTests, ParseDoctypeParameterEntityReferenceBetweenDeclarations) {
+  ParseWarningSink warnings;
+  constexpr std::string_view kDeclaration =
+      R"(svg [<!ENTITY % decls "<!ENTITY a 'x'>">%decls; %undeclared;)"
+      R"(<!ENTITY % part "y"><!ENTITY b "%part;">])";
+  const auto result =
+      XMLParser::Parse("<!DOCTYPE " + std::string(kDeclaration) + R"(><svg id="&a;&b;"/>)",
+                       warnings, optionsCustomEntities());
+  ASSERT_THAT(result, NoParseError());
+  const std::optional<XMLNode> doctype = result.result().root().firstChild();
+  ASSERT_THAT(doctype, IsDoctype(kDeclaration));
+  const std::optional<XMLNode> root = doctype->nextSibling();
+  ASSERT_THAT(root, IsElement("svg"));
+  EXPECT_THAT(root->getAttribute("id"), testing::Optional(Eq("&a;y")));
+  EXPECT_THAT(warnings.warnings(), ElementsAre(ParseErrorIs("Undeclared entity reference '&a;'")));
+}
+
 /// @test PUBLIC entity declarations with two quoted strings are parsed correctly.
 TEST_F(XMLParserTests, ParseDoctypePublicEntity) {
   XMLParser::Options options;

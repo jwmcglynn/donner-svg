@@ -3,7 +3,7 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 
 filegroup(
     name = "notice_txt",
-    srcs = ["@donner//third_party/licenses:notice_default"],
+    srcs = ["@donner//third_party/licenses:notice"],
     output_group = "notice",
 )
 
@@ -12,7 +12,7 @@ genrule(
     srcs = [":notice_txt"],
     outs = [
         "embedded/notice_embedded.h",
-        "embedded/notice_default_txt.cpp",
+        "embedded/notice_txt.cpp",
     ],
     cmd = """
         mkdir -p $(@D)/embedded
@@ -26,7 +26,7 @@ genrule(
 
 cc_library(
     name = "embedded_notice",
-    srcs = ["embedded/notice_default_txt.cpp"],
+    srcs = ["embedded/notice_txt.cpp"],
     hdrs = ["embedded/notice_embedded.h"],
 )
 
@@ -56,6 +56,18 @@ cc_binary(
     ],
 )
 
+# main.cc checks that the notice agrees with these features.
+FEATURE_DEFINES = select({
+    "@donner//donner/svg/renderer:renderer_backend_tiny_skia": ["CONSUMER_DRAWS_ON_CPU=1"],
+    "//conditions:default": ["CONSUMER_DRAWS_ON_CPU=0"],
+}) + select({
+    "@donner//donner/svg/renderer:text_full_enabled": ["CONSUMER_HAS_FULL_TEXT=1"],
+    "//conditions:default": ["CONSUMER_HAS_FULL_TEXT=0"],
+}) + select({
+    "@donner//donner/script:scripting_enabled": ["CONSUMER_HAS_SCRIPTS=1"],
+    "//conditions:default": ["CONSUMER_HAS_SCRIPTS=0"],
+})
+
 # Plain "main.cc" ensures _source_format_check emits donner_cc_binary_notice_check_format,
 # exercising clang_format_check_compatible_with() from an external Bazel module.
 donner_cc_binary(
@@ -70,6 +82,7 @@ donner_cc_binary(
         "@donner//tools/svg_suite:ImageCompare.cc",
         "@donner//tools/svg_suite:ImageCompare.h",
     ],
+    local_defines = FEATURE_DEFINES,
     deps = [
         ":embedded_notice",
         "@com_google_gtest//:gtest_main",
@@ -92,6 +105,7 @@ cc_test(
         "@donner//tools/svg_suite:ImageCompare.cc",
         "@donner//tools/svg_suite:ImageCompare.h",
     ],
+    local_defines = FEATURE_DEFINES,
     deps = [
         ":embedded_notice",
         "@com_google_gtest//:gtest_main",

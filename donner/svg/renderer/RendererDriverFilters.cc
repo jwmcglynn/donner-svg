@@ -1213,7 +1213,8 @@ FilterStageResult resolveFilterStages(Registry& registry,
 }
 
 /// The part of the surface that can be drawn into a filter layer: what the filter reads for the
-/// pixels of the target, inside its region.
+/// pixels of the target, inside its region. A CSS filter function has no region, but its input has
+/// bounds if the filter can move it into view.
 ///
 /// @param target The part of the surface that can be drawn into what is below the filter layer.
 /// @param stage The filter.
@@ -1222,17 +1223,19 @@ FilterStageResult resolveFilterStages(Registry& registry,
 Box2d FilterCaptureBounds(const Box2d& target, const components::FilterGraph& stage,
                           const Transform2d& surfaceFromFilter,
                           const Vector2d& rasterFromSurfaceScale) {
-  if (!stage.filterRegion) {
+  const std::optional<Box2d>& inputBounds =
+      stage.filterRegion ? stage.filterRegion : stage.contentBounds;
+  if (!inputBounds) {
     return target;
   }
   const Transform2d rasterFromSurface = Transform2d::Scale(rasterFromSurfaceScale);
   const Transform2d rasterFromFilter = surfaceFromFilter * rasterFromSurface;
   const Box2d targetRaster = rasterFromSurface.transformBox(target);
-  // INVARIANT: The bounds are finite for a filter region of any size. A filter raster that holds a
+  // INVARIANT: The bounds are finite for input bounds of any size. A filter raster that holds a
   // mask is upright and overlaps the target, so it cannot reach farther than its longest side.
   const Box2d reachable =
       targetRaster.inflatedBy(static_cast<double>(components::kMaximumFilterSurfaceDimension));
-  const Box2d region = rasterFromFilter.transformBox(*stage.filterRegion);
+  const Box2d region = rasterFromFilter.transformBox(*inputBounds);
   const std::optional<Box2d> reachableRegion =
       HasKnownPlace(region) ? IntersectFilterBoxes(region, reachable) : reachable;
   if (!reachableRegion) {
@@ -1244,7 +1247,8 @@ Box2d FilterCaptureBounds(const Box2d& target, const components::FilterGraph& st
   if (!captured) {
     return target;
   }
-  // INVARIANT: The renderers keep every pixel that the filter region touches.
+  // INVARIANT: The renderers keep every pixel that the filter region touches, and round the raster
+  // of a filter without a region outward.
   const Box2d wholePixels(
       Vector2d(std::floor(captured->topLeft.x), std::floor(captured->topLeft.y)),
       Vector2d(std::ceil(captured->bottomRight.x), std::ceil(captured->bottomRight.y)));
@@ -2023,6 +2027,56 @@ void MarkViewportAlignedFilterCaptures(
   }
 }
 
+/// Whether \p stages has a CSS filter function that can move content from outside the surface into
+/// view.
+bool ReadsPastSurface(std::span<const components::FilterGraph> stages,
+                      const Transform2d& deviceFromFilter) {
+  return std::ranges::any_of(stages, [&](const components::FilterGraph& stage) {
+    if (stage.filterRegion) {
+      return false;
+    }
+    const Vector2d reach = ComputeFilterInputMargin(stage, deviceFromFilter).pixels;
+    return reach.x > 0.0 || reach.y > 0.0;
+  });
+}
+
+/// Set the content bounds of every stage without a region. The first stage filters \p input, and
+/// each later one filters the output of the stage before it.
+void AssignStageContentBounds(std::span<components::FilterGraph> stages, Box2d input) {
+  for (components::FilterGraph& stage : stages) {
+    if (stage.filterRegion) {
+      input = *stage.filterRegion;
+      continue;
+    }
+    // INVARIANT: Neighboring functions are one stage, so the stage before this one, if any, has a
+    // region that holds all of its output.
+    stage.contentBounds = input;
+  }
+}
+
+/// Measure what the CSS filter functions of \p filtered read past the surface, so that a renderer
+/// can enlarge their rasters. Costs nothing for filters that read only their own pixel.
+void MeasureFunctionContent(
+    Registry& registry, std::span<const Entity> entities, std::span<const Entity> filtered,
+    const Transform2d& surfaceFromCanvas,
+    const renderer_detail::FilterObjectBoundsSource& objectBounds,
+    std::unordered_map<Entity, std::vector<components::FilterGraph>>& preparedGraphs) {
+  const auto deviceFromFilter = [&](Entity entity) {
+    return registry.get<components::RenderingInstanceComponent>(entity).worldFromEntityTransform *
+           surfaceFromCanvas;
+  };
+  std::vector<Entity> measured;
+  std::ranges::copy_if(filtered, std::back_inserter(measured), [&](Entity entity) {
+    const auto it = preparedGraphs.find(entity);
+    return it != preparedGraphs.end() && ReadsPastSurface(it->second, deviceFromFilter(entity));
+  });
+  const std::vector<Box2d> inputs =
+      renderer_detail::MeasureFilterInputs(registry, entities, measured, objectBounds);
+  for (std::size_t i = 0; i < measured.size(); ++i) {
+    AssignStageContentBounds(preparedGraphs[measured[i]], inputs[i]);
+  }
+}
+
 }  // namespace
 
 void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Entity> entities) {
@@ -2030,7 +2084,8 @@ void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Ent
   // (from `createFeImageShadowTree` inside `preRenderFeImageFragments`) cannot invalidate the
   // iteration. Each iteration re-reads the component from storage via `storage.get(entity)`, so
   // references are re-bound after any previous iteration's mutation.
-  for (const Entity entity : VisibleFilteredEntities(registry, entities)) {
+  const auto filtered = VisibleFilteredEntities(registry, entities);
+  for (const Entity entity : filtered) {
     const std::uint64_t refusalsBefore = cssMaskWorkBudget_->refusals;
     const bool prepared = prepareFilterGraph(registry, entity);
     if (!prepared || cssMaskWorkBudget_->refusals != refusalsBefore) {
@@ -2044,6 +2099,12 @@ void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Ent
   }
   MarkViewportAlignedFilterCaptures(registry, filters_->graphs);
   MarkFilterSpaceVectorCaptures(registry, surfaceFromCanvasTransform_, filters_->graphs);
+  MeasureFunctionContent(
+      registry, entities, filtered, surfaceFromCanvasTransform_,
+      [&](Entity entity, const components::RenderingInstanceComponent& instance) {
+        return filterObjectBounds(registry, entity, instance);
+      },
+      filters_->graphs);
 }
 
 bool RendererDriver::prepareFilterGraph(Registry& registry, Entity entity) {
@@ -2183,6 +2244,9 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
                                           Entity hostEntity) {
   for (auto& node : filterGraph.nodes) {
     auto* imageNode = std::get_if<components::filter_primitive::Image>(&node.primitive);
+    if (imageNode && imageNode->refusedByLimit) {
+      cssMaskWorkBudget_->recordRefusal();
+    }
     if (!imageNode || !imageNode->svgSubDocument || imageNode->hasPreparedImage()) {
       continue;
     }
@@ -2207,6 +2271,7 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
       syncFilterPreparationStats();
     }
     if (!imageBytes.has_value()) {
+      cssMaskWorkBudget_->recordRefusal();
       auto& paint = registry.get_or_emplace<components::FontPaintDependenciesComponent>(hostEntity);
       paint.resourceLimit = true;
       imageNode->svgSubDocument.reset();

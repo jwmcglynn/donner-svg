@@ -5,6 +5,7 @@
 #include <functional>
 #include <optional>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "donner/base/FileOffset.h"
@@ -95,28 +96,12 @@ struct ComponentValueParsingContext {
 
   static constexpr std::size_t kMaximumComponentValues = 16 * 1024;
 
-  struct RecursionGuard {
-    explicit RecursionGuard(ComponentValueParsingContext& context) : context_(context) {
-      ++context_.depth_;
-    }
-    ~RecursionGuard() { --context_.depth_; }
-
-    RecursionGuard(const RecursionGuard&) = delete;
-    RecursionGuard& operator=(const RecursionGuard&) = delete;
-    RecursionGuard(RecursionGuard&&) = delete;
-    RecursionGuard& operator=(RecursionGuard&&) = delete;
-
-  private:
-    ComponentValueParsingContext& context_;
-  };
-
-  [[nodiscard]] RecursionGuard addLevel() { return RecursionGuard(*this); }
-
-  /// The parser recurses once for each level, so without this limit deeply nested input overflows
-  /// the call stack.
+  /// The parser caps block/function nesting at this depth.
   static constexpr int kMaximumNestingDepth = 64;
 
-  [[nodiscard]] bool hitLimit() const { return depth_ > kMaximumNestingDepth; }
+  [[nodiscard]] bool hitLimitAtExtraDepth(int extraDepth) const {
+    return depth_ + extraDepth > kMaximumNestingDepth;
+  }
 
   /// Whether this context is from \ref ForRule, so going over a limit drops only its rule.
   [[nodiscard]] bool isRule() const { return ruleStart_.has_value(); }
@@ -304,62 +289,148 @@ void recordAuthoredExtent(Construct& construct, const Token& closer) {
   }
 }
 
-/// Consume the values of \p construct, a \ref Function or \ref SimpleBlock, and the token of type
-/// \p closer that ends it. A value that is nested too deeply drops the whole rule in a rule's
-/// context, and ends the construct early in any other context.
-template <TokenizerLike<Token> T, typename Construct>
-void consumeValuesUntil(T& tokenizer, TokenIndex closer, Construct& construct, ParseMode mode,
-                        ComponentValueParsingContext& parsingContext) {
-  while (!tokenizer.isEOF()) {
+using NestedConstruct = std::variant<SimpleBlock, Function>;
+
+struct ComponentValueFrame {
+  NestedConstruct construct;
+  TokenIndex closer;
+};
+
+inline std::vector<ComponentValue>& nestedValues(NestedConstruct& construct) {
+  return std::visit([](auto& value) -> std::vector<ComponentValue>& { return value.values; },
+                    construct);
+}
+
+inline void setNestedClosedAtEof(NestedConstruct& construct) {
+  std::visit([](auto& value) { value.closedAtEof = true; }, construct);
+}
+
+inline void recordNestedAuthoredExtent(NestedConstruct& construct, const Token& closer) {
+  std::visit([&closer](auto& value) { recordAuthoredExtent(value, closer); }, construct);
+}
+
+inline ComponentValue nestedToComponentValue(NestedConstruct&& construct) {
+  return std::visit([](auto&& value) { return ComponentValue(std::move(value)); },
+                    std::move(construct));
+}
+
+inline void finishNestedFrame(std::vector<ComponentValueFrame>& childFrames,
+                              NestedConstruct& rootConstruct, bool& done, ParseMode mode,
+                              const ComponentValueParsingContext& parsingContext) {
+  if (childFrames.empty()) {
+    done = true;
+    return;
+  }
+  NestedConstruct finished = std::move(childFrames.back().construct);
+  childFrames.pop_back();
+  if (mode == ParseMode::Keep && !parsingContext.resourceLimitExceeded()) {
+    NestedConstruct& parent = childFrames.empty() ? rootConstruct : childFrames.back().construct;
+    nestedValues(parent).emplace_back(nestedToComponentValue(std::move(finished)));
+  }
+}
+
+inline bool tryPushChildFrame(std::vector<ComponentValueFrame>& childFrames, Token&& token) {
+  const std::optional<TokenIndex> closer = matchingCloser(token);
+  if (!closer.has_value()) {
+    return false;
+  }
+  if (token.is<Token::Function>()) {
+    childFrames.push_back(ComponentValueFrame{
+        Function(std::move(token.get<Token::Function>().name), token.offset()), *closer});
+  } else {
+    childFrames.push_back(
+        ComponentValueFrame{SimpleBlock(token.tokenIndex(), token.offset()), *closer});
+  }
+  return true;
+}
+
+template <TokenizerLike<Token> T>
+void consumeNestedChildToken(T& tokenizer, Token&& token,
+                             std::vector<ComponentValueFrame>& childFrames,
+                             NestedConstruct& rootConstruct, bool& done, ParseMode mode,
+                             ComponentValueParsingContext& parsingContext) {
+  const int extraDepth = static_cast<int>(childFrames.size()) + 1;
+  if (parsingContext.hitLimitAtExtraDepth(extraDepth)) {
+    if (!parsingContext.isRule()) {
+      finishNestedFrame(childFrames, rootConstruct, done, mode, parsingContext);
+      return;
+    }
+    parsingContext.exceedLimit();
+    skipComponentValue(tokenizer, std::move(token), parsingContext);
+    return;
+  }
+
+  if (!parsingContext.reserveValue()) {
+    return;
+  }
+  if (!tryPushChildFrame(childFrames, std::move(token)) && mode == ParseMode::Keep &&
+      !parsingContext.resourceLimitExceeded()) {
+    NestedConstruct& active = childFrames.empty() ? rootConstruct : childFrames.back().construct;
+    nestedValues(active).emplace_back(std::move(token));
+  }
+}
+
+/// Consume a \ref SimpleBlock or \ref Function iteratively using a heap-backed stack for nested
+/// children (zero frame-vector allocation for flat constructs) and O(1) call-stack frames.
+template <TokenizerLike<Token> T>
+NestedConstruct consumeNestedComponentValue(T& tokenizer, NestedConstruct rootConstruct,
+                                            TokenIndex rootCloser, ParseMode mode,
+                                            ComponentValueParsingContext& parsingContext) {
+  std::vector<ComponentValueFrame> childFrames;
+  bool done = false;
+  bool sawEndOfInput = false;
+
+  while (!done) {
+    NestedConstruct& active = childFrames.empty() ? rootConstruct : childFrames.back().construct;
+    const TokenIndex activeCloser = childFrames.empty() ? rootCloser : childFrames.back().closer;
+
+    if (sawEndOfInput || tokenizer.isEOF()) {
+      setNestedClosedAtEof(active);
+      finishNestedFrame(childFrames, rootConstruct, done, mode, parsingContext);
+      continue;
+    }
     if (parsingContext.listBudgetExhausted()) {
-      return;
-    }
-    Token token = tokenizer.next();
-    if (isEndOfInput(token)) {
-      break;
-    }
-    if (token.tokenIndex() == closer) {
-      recordAuthoredExtent(construct, token);
-      return;
+      return rootConstruct;
     }
 
-    auto recursionGuard = parsingContext.addLevel();
-    if (parsingContext.hitLimit()) {
-      if (!parsingContext.isRule()) {
-        return;
-      }
-      parsingContext.exceedLimit();
-      skipComponentValue(tokenizer, std::move(token), parsingContext);
+    Token token = tokenizer.next();
+    if (isEndOfInput(token)) {
+      sawEndOfInput = true;
+      setNestedClosedAtEof(active);
+      finishNestedFrame(childFrames, rootConstruct, done, mode, parsingContext);
+      continue;
+    }
+    if (token.tokenIndex() == activeCloser) {
+      recordNestedAuthoredExtent(active, token);
+      finishNestedFrame(childFrames, rootConstruct, done, mode, parsingContext);
       continue;
     }
 
-    auto component = consumeComponentValue(tokenizer, std::move(token), mode, parsingContext);
-    if (mode == ParseMode::Keep && !parsingContext.resourceLimitExceeded()) {
-      construct.values.emplace_back(std::move(component));
-    }
+    consumeNestedChildToken(tokenizer, std::move(token), childFrames, rootConstruct, done, mode,
+                            parsingContext);
   }
 
-  construct.closedAtEof = true;
+  return rootConstruct;
 }
 
 /// Consume a simple block, per https://www.w3.org/TR/css-syntax-3/#consume-simple-block
 template <TokenizerLike<Token> T>
 SimpleBlock consumeSimpleBlock(T& tokenizer, Token&& firstToken, ParseMode mode,
                                ComponentValueParsingContext& parsingContext) {
-  SimpleBlock result(firstToken.tokenIndex(), firstToken.offset());
-  consumeValuesUntil(tokenizer, simpleBlockEnding(firstToken.tokenIndex()), result, mode,
-                     parsingContext);
-  return result;
+  SimpleBlock initial(firstToken.tokenIndex(), firstToken.offset());
+  const TokenIndex closer = simpleBlockEnding(firstToken.tokenIndex());
+  return std::get<SimpleBlock>(
+      consumeNestedComponentValue(tokenizer, std::move(initial), closer, mode, parsingContext));
 }
 
 /// Consume a function, per https://www.w3.org/TR/css-syntax-3/#consume-function
 template <TokenizerLike<Token> T>
 Function consumeFunction(T& tokenizer, Token::Function&& functionToken, const FileOffset& offset,
                          ParseMode mode, ComponentValueParsingContext& parsingContext) {
-  Function result(std::move(functionToken.name), offset);
-  consumeValuesUntil(tokenizer, Token::indexOf<Token::CloseParenthesis>(), result, mode,
-                     parsingContext);
-  return result;
+  Function initial(std::move(functionToken.name), offset);
+  return std::get<Function>(consumeNestedComponentValue(tokenizer, std::move(initial),
+                                                        Token::indexOf<Token::CloseParenthesis>(),
+                                                        mode, parsingContext));
 }
 
 /// Whether the block of the at-rule \p name holds rules, each with a limit of its own.

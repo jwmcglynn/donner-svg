@@ -345,6 +345,11 @@ build:ci-macos --local_resources=local_gpu=4
 # different execution platform. Plain developer tests do not use --config=ci-macos. Declared on
 # `build` for the same reason as HOME.
 build:ci-macos --test_env=DONNER_CI_MACOS_LANE=macos-ci
+# Test programs for macOS keep only their exported function names, which halves their size. Their
+# stack traces are not accurate: a local or hidden function shows the name of another function.
+# Put `--//build_defs:macos_test_symbols=used` after the config for right names. `ci-platforms` sets
+# the same value. See "Names in macOS stack traces" in docs/building.md.
+build:ci-macos --//build_defs:macos_test_symbols=exported
 
 # apple_support's clang wrapper expects DEVELOPER_DIR. The local Darwin
 # sandbox sets it implicitly; remote execution does not. SDKROOT must NOT be
@@ -924,6 +929,8 @@ test:ci-platforms --test_tag_filters=
 build:ci-platforms --xcode_version_config=//tools/ci:remote_macos_xcodes
 build:ci-platforms --xcode_version=27.1
 build:ci-platforms --macos_minimum_os=13.3
+# As in `ci-macos`: smaller macOS test programs, whose stack traces are not accurate.
+build:ci-platforms --//build_defs:macos_test_symbols=exported
 # Bazel hashes these variables into the key of every action. A host may set them in its own rc file
 # for tools it runs itself, but remote actions read the worker's files, so a host's paths must not
 # reach them: with them, no two hosts share a cache entry. `=NAME` unsets a variable that an

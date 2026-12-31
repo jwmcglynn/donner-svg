@@ -44,9 +44,9 @@ The checklist (`docs/release_checklists/release_checklist.md`) enforces real inv
 2. **Doxygen warning-free** — run `tools/doxygen.sh` with output captured to a log, verify its exit
    status, then verify `grep -Ei '(^|: )warning:' <log>` produces no matches.
 3. **Tests pass in the release-gated configurations**: default (tiny-skia) and
-   `--config=text-full`. Geode is a supported backend (the editor's default) and runs as the
-   `*_geode` variants under `bazel test //...`, but it is not one of the BCR-published release
-   configs (its wgpu-native/WebGPU deps are pulled via non-BCR `dev_dependency` overrides).
+   `--config=text-full`. Geode runs as the `*_geode` variants under `bazel test //...`. Modules that
+   depend on Donner get Geode, full text and scripts by default, and `BCR Preflight` builds and
+   draws with that configuration.
 4. **Fuzzers run** for a reasonable duration; triage any new crashes.
 5. **CMake build verified** — build and test with the CMake path.
 6. **Showcase demo gate** (v0.8+) — the automated fixture must generate on demand from the canonical

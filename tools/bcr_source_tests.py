@@ -378,8 +378,9 @@ class SourceFixtureTest(unittest.TestCase):
         default_module = (output / "consumer/MODULE.bazel").read_text()
         self.assertNotIn("donner_config", default_module)
         for name, settings in {
+                "consumer-cpu": ('donner.configure(renderer = "tiny_skia", scripting = False, '
+                                 'text_full = False)'),
                 "consumer-tiny": "donner.tiny()",
-                "consumer-full": 'donner.configure(renderer = "geode", text_full = True)',
         }.items():
             with self.subTest(name=name):
                 self.assertEqual((output / name / "main.cc").read_text(), "fixture\n")

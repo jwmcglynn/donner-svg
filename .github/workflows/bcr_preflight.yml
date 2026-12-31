@@ -162,6 +162,11 @@ jobs:
         with:
           name: ${{ needs.prepare.outputs.entry_artifact }}
           path: ${{ runner.temp }}/donner-bcr/entry
+      # The consumer draws with Geode, and these machines have no GPU. macOS runners have a
+      # virtual one.
+      - name: Install the software Vulkan driver
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
       # Test and build from a consumer module, then audit the configured
       # closure of the Donner libraries it built (tools/bcr_preflight.py).
       - name: Exercise the archive through registry resolution

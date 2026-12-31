@@ -27,6 +27,7 @@
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/resources/GifAnimation.h"
@@ -396,6 +397,71 @@ TEST(GifPlaybackTest, NonLatchingFamilyBudgetReservationsAndFullRelease) {
     EXPECT_THAT(budget->securityStats().rejected, IsFalse());
     EXPECT_THAT(AnimationSystem().nextAnimationFrameTime(document.registry()), Eq(std::nullopt));
   }
+}
+
+class FakeLottieImageInstance final : public LottieImageInstance {
+public:
+  Vector2d size() const override { return Vector2d(64.0, 48.0); }
+  double durationSeconds() const override { return 1.0; }
+  double frameRate() const override { return 10.0; }
+  double inPoint() const override { return 0.0; }
+  double outPoint() const override { return 10.0; }
+  double frameAtTime(double seconds) const override { return seconds * 10.0; }
+  std::optional<double> nextFrameTime(double seconds) const override {
+    if (seconds >= 1.0) {
+      return std::nullopt;
+    }
+    return seconds + 0.1;
+  }
+  std::size_t retainedBytes() const override { return 256u; }
+  bool render(RendererInterface&, const Box2d&, double) const override { return true; }
+};
+
+TEST(GifPlaybackTest, SyncsLottieImageClockRespectsSecureStaticAndReleasesBudget) {
+  auto budget = std::make_shared<DocumentResourceFamilyBudget>();
+  SVGDocument::Settings settings;
+  settings.resourceFamilyBudget = budget;
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='48'>"
+      "<image id='l' width='64' height='48' href='data:application/lottie+json;base64,e30='/>"
+      "</svg>",
+      warnings, {}, std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  const Entity imgEntity = document.querySelector("#l")->entityHandle().entity();
+  auto reservation = DecodedImageReservation::Create(budget, 256u);
+  ASSERT_THAT(reservation, testing::NotNull());
+  document.registry().emplace<LoadedLottieImageComponent>(
+      imgEntity, std::make_shared<FakeLottieImageInstance>(), std::move(reservation));
+  EXPECT_THAT(budget->retainedBytes(DocumentResourceFamilyBudget::Kind::DecodedImage), Eq(256u));
+
+  const auto& initial = document.registry().get<LoadedLottieImageComponent>(imgEntity);
+  const std::uint64_t initialRev = initial.revision();
+  EXPECT_THAT(NextAnimatedImageFrameTime(document.registry(), 0.2), Optional(DoubleEq(0.3)));
+
+  MarkAnimatedImagesAtTime(document.registry(), 0.2);
+  EXPECT_TRUE(document.registry().all_of<DirtyFlagsComponent>(imgEntity));
+  EXPECT_TRUE(AdvanceAnimatedImagesForDraw(document.registry(), 0.2));
+  const auto& advanced = document.registry().get<LoadedLottieImageComponent>(imgEntity);
+  EXPECT_THAT(advanced.displayedFrame, DoubleEq(2.0));
+  EXPECT_THAT(advanced.targetTimeSeconds, DoubleEq(0.2));
+  EXPECT_NE(advanced.revision(), initialRev);
+
+  document.registry().remove<DirtyFlagsComponent>(imgEntity);
+  RestartAnimatedImages(document.registry());
+  EXPECT_TRUE(document.registry().all_of<DirtyFlagsComponent>(imgEntity));
+
+  document.registry().ctx().get<ResourceManagerContext>().setProcessingMode(
+      ProcessingMode::SecureStatic);
+  document.registry().remove<DirtyFlagsComponent>(imgEntity);
+  MarkAnimatedImagesAtTime(document.registry(), 0.5);
+  EXPECT_FALSE(document.registry().all_of<DirtyFlagsComponent>(imgEntity));
+  EXPECT_FALSE(AdvanceAnimatedImagesForDraw(document.registry(), 0.5));
+  EXPECT_THAT(NextAnimatedImageFrameTime(document.registry(), 0.2), Eq(std::nullopt));
+
+  document.querySelector("#l")->cast<SVGImageElement>().setHref("");
+  EXPECT_THAT(budget->retainedBytes(DocumentResourceFamilyBudget::Kind::DecodedImage), Eq(0u));
 }
 
 }  // namespace

@@ -613,6 +613,17 @@ std::optional<IntrinsicImageDimensions> GetIntrinsicImageDimensions(EntityHandle
       svgImage && svgImage->subDocument) {
     return GetIntrinsicSvgImageDimensions(svgImage->subDocument);
   }
+  if (const auto* lottieImage = entity.try_get<LoadedLottieImageComponent>();
+      lottieImage && lottieImage->animation) {
+    const Vector2d size = lottieImage->animation->size();
+    if (size.x > 0.0 && size.y > 0.0) {
+      IntrinsicImageDimensions intrinsic;
+      intrinsic.width = size.x;
+      intrinsic.height = size.y;
+      intrinsic.aspectRatio = size.x / size.y;
+      return intrinsic;
+    }
+  }
   return std::nullopt;
 }
 

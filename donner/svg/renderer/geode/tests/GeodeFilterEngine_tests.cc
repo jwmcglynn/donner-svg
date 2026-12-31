@@ -1402,6 +1402,77 @@ TEST_F(GeodeFilterEngineTest, LargeShadowTilesOnBothSidesOfTheMemoryLimit) {
   }
 }
 
+// Content outside the surface makes the tiles larger and adds none.
+TEST_F(GeodeFilterEngineTest, GrownPlanKeepsTheTilesAndTheirHalo) {
+  using testing::FieldsAre;
+  using testing::Optional;
+  auto graph = MakeShadowGraph(0);
+  std::get<svg::components::filter_primitive::DropShadow>(graph.nodes[0].primitive).dx = 120;
+  const auto plan = engine_->executionPlan(graph, 1024, 1024, Transform2d());
+  ASSERT_THAT(plan, FieldsAre(1024u, 1024u, 512u, 512u, 272u, 512u, 8u));
+  EXPECT_THAT(engine_->growPlan(graph, plan, 1266, 1026, Transform2d()),
+              Optional(FieldsAre(1266u, 1026u, 557u, 513u, 317u, 513u, 8u)));
+  EXPECT_THAT(engine_->growPlan(graph, plan, 3000, 1026, Transform2d()), testing::Eq(std::nullopt))
+      << "more than a quarter of the work";
+}
+
+// The frame counts the work of the plan for the surface alone, so a grown plan may do only a
+// quarter more. With 980 pixels two tiles of the blur of 4 are full, and a new plan would need a
+// third one.
+TEST_F(GeodeFilterEngineTest, GrownPlanDoesAtMostAQuarterMoreWork) {
+  using testing::AllOf;
+  using testing::Field;
+  using testing::Le;
+  using testing::Optional;
+  for (const double sigma : {0.0, 4.0, 20.0, 60.0}) {
+    const auto graph = MakeShadowGraph(sigma);
+    for (const uint32_t size : {400u, 520u, 980u, 1024u, 1500u}) {
+      SCOPED_TRACE(testing::Message() << "sigma " << sigma << " on " << size);
+      const auto plan = engine_->executionPlan(graph, size, size, Transform2d());
+      const uint32_t larger = size + size / 10;
+      const auto grown = engine_->growPlan(graph, plan, larger, larger, Transform2d());
+      EXPECT_THAT(grown, Optional(AllOf(Field(&FilterTilePlan::width, larger),
+                                        Field(&FilterTilePlan::tiles, Le(plan.tiles)))));
+      if (grown) {
+        EXPECT_THAT(grown->workPixels(), Le(plan.workPixels() * 5 / 4));
+      }
+    }
+  }
+}
+
+// The run reserves the memory of the grown plan again and draws nothing if that fails. A rotated
+// shadow cannot run in tiles, so its larger raster passes the limit while the canvas still fits.
+TEST_F(GeodeFilterEngineTest, GrownPlanPassesTheReservationOfItsRun) {
+  using svg::components::FilterMemoryModel;
+  using svg::components::kMaximumFilterFrameBytes;
+  const auto graph = MakeShadowGraph(0);
+  const Transform2d rotated = Transform2d::Rotate(0.5);
+  size_t grownPlans = 0;
+  size_t onlyTheCanvasFits = 0;
+  for (uint32_t height = 600; height <= 1900; height += 20) {
+    SCOPED_TRACE(testing::Message() << "height " << height);
+    const auto plan = engine_->executionPlan(graph, 1600, height, rotated);
+    ASSERT_THAT(plan.tiles, testing::Eq(1u)) << "Premise: a rotated shadow has no tiles";
+    const auto grown = engine_->growPlan(graph, plan, 1792, height, rotated);
+    if (!grown) {
+      const auto cost = CostOf(graph, plan);
+      onlyTheCanvasFits +=
+          cost && cost->bytes + engine_->retainedBufferBytes() <= kMaximumFilterFrameBytes;
+      continue;
+    }
+    ++grownPlans;
+    svg::components::FilterExecutionBudget budget;
+    EXPECT_THAT(budget.reserve(graph, grown->workPixels(), FilterMemoryModel::GpuAllNodes,
+                               grown->additionalTextureBytes(), engine_->retainedBufferBytes(),
+                               grown->pixels(), grown->tiles, /*gpuSurfaces=*/0, Vector2d(1.0, 1.0),
+                               Vector2i(static_cast<int>(grown->tileWidth),
+                                        static_cast<int>(grown->tileHeight))),
+                testing::Optional(testing::_));
+  }
+  EXPECT_THAT(grownPlans, testing::Gt(0u));
+  EXPECT_THAT(onlyTheCanvasFits, testing::Gt(0u)) << "Premise: the heights cross the limit";
+}
+
 // The frame reserves memory and work for the tiles, so one pass in their place must need no more of
 // either.
 TEST_F(GeodeFilterEngineTest, OnePassNeverCostsMoreThanTheTilesItReplaces) {
