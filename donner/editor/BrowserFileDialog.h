@@ -20,7 +20,7 @@ public:
     Operation operation;  //!< Completed operation.
     Status status;        //!< Success, cancellation or failure.
     std::string name;     //!< Selected filename, without a host path.
-    std::string source;   //!< SVG text returned by Open.
+    std::string source;   //!< SVG text or raw imported file bytes returned by Open.
     std::string error;    //!< User-facing failure message.
   };
 
@@ -35,7 +35,7 @@ public:
   [[nodiscard]] static bool available();
   /// Whether a picker/write is running or its completion still awaits consumption.
   [[nodiscard]] bool pending() const;
-  /// Request one SVG through the browser's native picker.
+  /// Request one SVG or PDF-compatible `.ai` file through the browser's native picker.
   bool open();
   /// Adopt the selected open handle only after the editor accepts its SVG contents.
   /// @param accepted Whether parsing and loading succeeded.

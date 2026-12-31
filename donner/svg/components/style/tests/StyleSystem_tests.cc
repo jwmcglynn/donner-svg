@@ -477,6 +477,223 @@ TEST_F(StyleSystemTest, AnimatedFontStyleStartsFromTheObliqueAngle) {
   }
 }
 
+TEST_F(StyleSystemTest, AnimatedEmphasisLonghandsUpdateComputedStyle) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <text id="t" style="text-emphasis: filled dot red">a
+        <animate attributeName="text-emphasis-color" from="red" to="blue" dur="10s" fill="freeze"/>
+        <set attributeName="text-emphasis-style" to="none" begin="5s"/>
+        <set attributeName="text-emphasis-position" to="under left" begin="5s"/>
+      </text>
+    </svg>)svg");
+  auto& registry = document.registry();
+  const auto target = document.querySelector("#t")->entityHandle();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  registry.ctx().emplace<AnimationStyleContext>().enabled = true;
+
+  AnimationSystem().advance(registry, 0.0, nullptr);
+  styleSystem.invalidateComputed(target);
+  const auto& atStart = *styleSystem.computeStyle(target, warnings).properties();
+  EXPECT_THAT(atStart.textEmphasisColor.get(),
+              testing::Optional(css::Color(css::RGBA(255, 0, 0, 255))));
+  EXPECT_THAT(atStart.textEmphasisStyle.get(),
+              testing::Optional(
+                  testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::FilledDot)));
+  EXPECT_THAT(
+      atStart.textEmphasisPosition.get(),
+      testing::Optional(testing::AllOf(
+          testing::Field(&TextEmphasisPosition::horizontal, TextEmphasisPosition::Horizontal::Over),
+          testing::Field(&TextEmphasisPosition::vertical, TextEmphasisPosition::Vertical::Right))));
+
+  AnimationSystem().advance(registry, 10.0, nullptr);
+  styleSystem.invalidateComputed(target);
+  const auto& atEnd = *styleSystem.computeStyle(target, warnings).properties();
+  EXPECT_THAT(atEnd.textEmphasisColor.get(),
+              testing::Optional(css::Color(css::RGBA(0, 0, 255, 255))));
+  EXPECT_THAT(
+      atEnd.textEmphasisStyle.get(),
+      testing::Optional(testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::None)));
+  EXPECT_THAT(
+      atEnd.textEmphasisPosition.get(),
+      testing::Optional(testing::AllOf(
+          testing::Field(&TextEmphasisPosition::horizontal,
+                         TextEmphasisPosition::Horizontal::Under),
+          testing::Field(&TextEmphasisPosition::vertical, TextEmphasisPosition::Vertical::Left))));
+}
+
+TEST_F(StyleSystemTest, AnimatedTextShadowAndUnderlinePositionUpdateComputedStyle) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <text id="t">a
+        <set attributeName="text-shadow" to="4px 0 blue" begin="5s"/>
+        <set attributeName="text-underline-position" to="under left" begin="5s"/>
+      </text>
+    </svg>)svg");
+  auto& registry = document.registry();
+  const auto target = document.querySelector("#t")->entityHandle();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  registry.ctx().emplace<AnimationStyleContext>().enabled = true;
+
+  AnimationSystem().advance(registry, 0.0, nullptr);
+  styleSystem.invalidateComputed(target);
+  const auto& atStart = *styleSystem.computeStyle(target, warnings).properties();
+  EXPECT_THAT(atStart.textShadow.getStoredValue(), testing::IsNull());
+  EXPECT_THAT(atStart.textUnderlinePosition.get(), testing::Optional(TextUnderlinePosition::Auto));
+
+  AnimationSystem().advance(registry, 10.0, nullptr);
+  styleSystem.invalidateComputed(target);
+  const auto& atEnd = *styleSystem.computeStyle(target, warnings).properties();
+  ASSERT_THAT(atEnd.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*atEnd.textShadow.getStoredValue(), testing::SizeIs(1));
+  const TextShadow& shadow = (*atEnd.textShadow.getStoredValue())[0];
+  EXPECT_DOUBLE_EQ(shadow.offsetX.value, 4.0);
+  EXPECT_EQ(shadow.offsetX.unit, Lengthd::Unit::Px);
+  EXPECT_DOUBLE_EQ(shadow.offsetY.value, 0.0);
+  EXPECT_THAT(shadow.color, testing::Optional(css::Color(css::RGBA(0, 0, 255, 255))));
+  EXPECT_THAT(atEnd.textUnderlinePosition.get(),
+              testing::Optional(TextUnderlinePosition::Under | TextUnderlinePosition::Left));
+}
+
+TEST_F(StyleSystemTest, AnimatedTextShadowInterpolatesOffsetsBlurAndColor) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <text id="t">a
+        <animate attributeName="text-shadow" from="0px 0px red" to="20px 0px 4px blue" dur="10s"/>
+      </text>
+      <text id="fromNone">a
+        <animate attributeName="text-shadow" from="none" to="10px 4px 2px red" dur="10s"/>
+      </text>
+      <text id="toOnly" style="text-shadow: 10px 0 red">a
+        <animate attributeName="text-shadow" to="30px 0 red" dur="10s"/>
+      </text>
+    </svg>)svg");
+  auto& registry = document.registry();
+  const auto target = document.querySelector("#t")->entityHandle();
+  const auto fromNone = document.querySelector("#fromNone")->entityHandle();
+  const auto toOnly = document.querySelector("#toOnly")->entityHandle();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  (void)styleSystem.computeStyle(toOnly, warnings);
+  registry.ctx().emplace<AnimationStyleContext>().enabled = true;
+
+  AnimationSystem().advance(registry, 5.0, nullptr);
+  styleSystem.invalidateComputed(target);
+  styleSystem.invalidateComputed(fromNone);
+  styleSystem.invalidateComputed(toOnly);
+  const auto& mid = *styleSystem.computeStyle(target, warnings).properties();
+  ASSERT_THAT(mid.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*mid.textShadow.getStoredValue(), testing::SizeIs(1));
+  const TextShadow& shadow = (*mid.textShadow.getStoredValue())[0];
+  EXPECT_DOUBLE_EQ(shadow.offsetX.value, 10.0);
+  EXPECT_EQ(shadow.offsetX.unit, Lengthd::Unit::Px);
+  EXPECT_DOUBLE_EQ(shadow.offsetY.value, 0.0);
+  EXPECT_DOUBLE_EQ(shadow.blurRadius.value, 2.0);
+  EXPECT_THAT(shadow.color, testing::Optional(css::Color(css::RGBA(128, 0, 128, 255))));
+
+  const auto& midNone = *styleSystem.computeStyle(fromNone, warnings).properties();
+  ASSERT_THAT(midNone.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*midNone.textShadow.getStoredValue(), testing::SizeIs(1));
+  const TextShadow& noneShadow = (*midNone.textShadow.getStoredValue())[0];
+  EXPECT_DOUBLE_EQ(noneShadow.offsetX.value, 5.0);
+  EXPECT_DOUBLE_EQ(noneShadow.offsetY.value, 2.0);
+  EXPECT_DOUBLE_EQ(noneShadow.blurRadius.value, 1.0);
+  EXPECT_THAT(noneShadow.color, testing::Optional(css::Color(css::RGBA(128, 0, 0, 128))));
+
+  const auto& midToOnly = *styleSystem.computeStyle(toOnly, warnings).properties();
+  ASSERT_THAT(midToOnly.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*midToOnly.textShadow.getStoredValue(), testing::SizeIs(1));
+  const TextShadow& toOnlyShadow = (*midToOnly.textShadow.getStoredValue())[0];
+  EXPECT_DOUBLE_EQ(toOnlyShadow.offsetX.value, 20.0);
+  EXPECT_DOUBLE_EQ(toOnlyShadow.offsetY.value, 0.0);
+  EXPECT_DOUBLE_EQ(toOnlyShadow.blurRadius.value, 0.0);
+  EXPECT_THAT(toOnlyShadow.color, testing::Optional(css::Color(css::RGBA(255, 0, 0, 255))));
+}
+
+TEST_F(StyleSystemTest, AnimatedTextShadowPacedUsesColorAndAlphaDistance) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <text id="colorOnly">a
+        <animate attributeName="text-shadow" calcMode="paced"
+                 from="4px 0 red" to="4px 0 blue" dur="10s"/>
+      </text>
+      <text id="weighted">a
+        <animate attributeName="text-shadow" calcMode="paced"
+                 values="4px 0 #ff0000; 4px 0 #c00000; 4px 0 #000000" dur="10s"/>
+      </text>
+      <text id="alphaOnly">a
+        <animate attributeName="text-shadow" calcMode="paced"
+                 from="4px 0 #ff000000" to="4px 0 #ff0000ff" dur="10s"/>
+      </text>
+    </svg>)svg");
+  auto& registry = document.registry();
+  const auto colorOnly = document.querySelector("#colorOnly")->entityHandle();
+  const auto weighted = document.querySelector("#weighted")->entityHandle();
+  const auto alphaOnly = document.querySelector("#alphaOnly")->entityHandle();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  registry.ctx().emplace<AnimationStyleContext>().enabled = true;
+
+  AnimationSystem().advance(registry, 5.0, nullptr);
+  styleSystem.invalidateComputed(colorOnly);
+  styleSystem.invalidateComputed(weighted);
+  styleSystem.invalidateComputed(alphaOnly);
+
+  const auto& colorProps = *styleSystem.computeStyle(colorOnly, warnings).properties();
+  ASSERT_THAT(colorProps.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*colorProps.textShadow.getStoredValue(), testing::SizeIs(1));
+  EXPECT_THAT((*colorProps.textShadow.getStoredValue())[0].color,
+              testing::Optional(css::Color(css::RGBA(128, 0, 128, 255))));
+
+  const auto& weightedProps = *styleSystem.computeStyle(weighted, warnings).properties();
+  ASSERT_THAT(weightedProps.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*weightedProps.textShadow.getStoredValue(), testing::SizeIs(1));
+  EXPECT_THAT((*weightedProps.textShadow.getStoredValue())[0].color,
+              testing::Optional(css::Color(css::RGBA(128, 0, 0, 255))));
+
+  const auto& alphaProps = *styleSystem.computeStyle(alphaOnly, warnings).properties();
+  ASSERT_THAT(alphaProps.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*alphaProps.textShadow.getStoredValue(), testing::SizeIs(1));
+  EXPECT_THAT((*alphaProps.textShadow.getStoredValue())[0].color,
+              testing::Optional(css::Color(css::RGBA(255, 0, 0, 128))));
+}
+
+TEST_F(StyleSystemTest, AnimatedUnderlineOffsetMixedUnitsUpdatesComputedStyle) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <text id="pxIn" font-size="20">a
+        <animate attributeName="text-underline-offset" from="10px" to="1in" dur="10s"/>
+      </text>
+      <text id="pxPct" font-size="20">a
+        <animate attributeName="text-underline-offset" from="10px" to="100%" dur="10s"/>
+      </text>
+    </svg>)svg");
+  auto& registry = document.registry();
+  const auto pxIn = document.querySelector("#pxIn")->entityHandle();
+  const auto pxPct = document.querySelector("#pxPct")->entityHandle();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  registry.ctx().emplace<AnimationStyleContext>().enabled = true;
+
+  AnimationSystem().advance(registry, 5.0, nullptr);
+  styleSystem.invalidateComputed(pxIn);
+  styleSystem.invalidateComputed(pxPct);
+
+  const auto& pxInProps = *styleSystem.computeStyle(pxIn, warnings).properties();
+  ASSERT_THAT(pxInProps.textUnderlineOffset.get().has_value(), testing::IsTrue());
+  EXPECT_THAT(pxInProps.textUnderlineOffset.get()->kind,
+              testing::Eq(TextUnderlineOffset::Kind::Length));
+  EXPECT_THAT(pxInProps.textUnderlineOffset.get()->value,
+              LengthIs(testing::DoubleNear(53.0, 1e-3), Lengthd::Unit::Px));
+
+  const auto& pxPctProps = *styleSystem.computeStyle(pxPct, warnings).properties();
+  ASSERT_THAT(pxPctProps.textUnderlineOffset.get().has_value(), testing::IsTrue());
+  EXPECT_THAT(pxPctProps.textUnderlineOffset.get()->kind,
+              testing::Eq(TextUnderlineOffset::Kind::Length));
+  const Lengthd& pctOffset = pxPctProps.textUnderlineOffset.get()->value;
+  ASSERT_THAT(pctOffset.hasMathExpr(), testing::IsTrue());
+  const auto bound = pctOffset.mathExpr->bindDeclaringLengths(20.0, 16.0, 20.0);
+  EXPECT_THAT(bound->evaluate(Box2d::FromXYWH(0, 0, 100, 100),
+                              FontMetrics::DefaultsWithFontSize(20), Lengthd::Extent::Mixed),
+              testing::DoubleNear(15.0, 1e-3));
+}
+
 namespace {
 
 /// \p text with each `%` replaced by \p color.
@@ -1858,6 +2075,66 @@ TEST_F(StyleSystemTest, DecorationRemUsesComputedRootSizeAndRejectsInvalidSyntax
                   ->textDecorationThickness.get()
                   ->value,
               LengthIs(testing::DoubleEq(30), Lengthd::Unit::Px));
+}
+
+TEST_F(StyleSystemTest, UnderlineShadowAndEmphasisInheritAndResolveFontUnits) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" font-size="20">
+      <text font-size="10"
+            style="text-underline-offset:0.5em;text-underline-position:under left;text-shadow:1em 0.5rem 2px red;text-emphasis:open dot blue;text-emphasis-position:under left">
+        <tspan id="child" font-size="40">X</tspan>
+      </text>
+    </svg>)svg");
+  const auto child = document.querySelector("#child")->entityHandle();
+  const auto& props = *document.registry().get<ComputedStyleComponent>(child.entity()).properties();
+  EXPECT_THAT(props.textUnderlineOffset.get()->value,
+              LengthIs(testing::DoubleEq(5.0), Lengthd::Unit::Px));
+  EXPECT_THAT(props.textUnderlinePosition.get(),
+              testing::Optional(TextUnderlinePosition::Under | TextUnderlinePosition::Left));
+  EXPECT_THAT(props.textShadow.get(),
+              testing::Optional(testing::ElementsAre(testing::AllOf(
+                  testing::Field(&TextShadow::offsetX,
+                                 LengthIs(testing::DoubleEq(10.0), Lengthd::Unit::Px)),
+                  testing::Field(&TextShadow::offsetY,
+                                 LengthIs(testing::DoubleEq(10.0), Lengthd::Unit::Px)),
+                  testing::Field(&TextShadow::blurRadius,
+                                 LengthIs(testing::DoubleEq(2.0), Lengthd::Unit::Px)),
+                  testing::Field(&TextShadow::color,
+                                 testing::Optional(css::Color(css::RGBA(255, 0, 0, 255))))))));
+  EXPECT_THAT(props.textEmphasisStyle.get(),
+              testing::Optional(
+                  testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::OpenDot)));
+  EXPECT_THAT(props.textEmphasisColor.get(),
+              testing::Optional(css::Color(css::RGBA(0, 0, 255, 255))));
+  EXPECT_THAT(
+      props.textEmphasisPosition.get(),
+      testing::Optional(testing::AllOf(
+          testing::Field(&TextEmphasisPosition::horizontal,
+                         TextEmphasisPosition::Horizontal::Under),
+          testing::Field(&TextEmphasisPosition::vertical, TextEmphasisPosition::Vertical::Left))));
+}
+
+TEST_F(StyleSystemTest, EmphasisAutoShapeResolvesBeforeInheritance) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <g style="text-emphasis-style: filled">
+        <text id="fromHoriz" style="writing-mode: vertical-rl">A</text>
+      </g>
+      <g style="writing-mode: vertical-rl; text-emphasis-style: open">
+        <text id="fromVert" style="writing-mode: horizontal-tb">B</text>
+      </g>
+    </svg>
+  )svg");
+  const auto fromHoriz = document.querySelector("#fromHoriz")->entityHandle();
+  const auto fromVert = document.querySelector("#fromVert")->entityHandle();
+  const auto& horizProps = *fromHoriz.get<ComputedStyleComponent>().properties();
+  const auto& vertProps = *fromVert.get<ComputedStyleComponent>().properties();
+  EXPECT_THAT(horizProps.textEmphasisStyle.get(),
+              testing::Optional(
+                  testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::FilledCircle)));
+  EXPECT_THAT(vertProps.textEmphasisStyle.get(),
+              testing::Optional(
+                  testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::OpenSesame)));
 }
 
 TEST_F(StyleSystemTest, RejectedDecorationValuesPreserveNestedInheritance) {

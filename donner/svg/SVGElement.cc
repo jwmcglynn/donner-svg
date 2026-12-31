@@ -22,6 +22,7 @@
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
 #include "donner/svg/AttributeTokenList.h"
+#include "donner/svg/DocumentFocus.h"
 #include "donner/svg/DomEvent.h"
 #include "donner/svg/ElementClone.h"
 #include "donner/svg/ElementFactory.h"
@@ -2400,6 +2401,15 @@ bool SVGElement::removeEventListener(ListenerHandle listener) {
 
 Expected<bool, DomError> SVGElement::dispatchEvent(DomEvent& event) const {
   return event.dispatch(handle_.documentHandle(), *this);
+}
+
+void SVGElement::focus() const {
+  DocumentFocus(SVGDocument::CreateFromHandle(handle_.documentHandle())).give(SVGElement(*this));
+}
+
+void SVGElement::blur() const {
+  DocumentFocus(SVGDocument::CreateFromHandle(handle_.documentHandle()))
+      .takeFrom(SVGElement(*this));
 }
 
 Expected<void, DomError> SVGElement::removeChild(const SVGElement& child) {

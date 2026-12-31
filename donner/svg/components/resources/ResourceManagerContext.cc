@@ -168,20 +168,40 @@ void KeepChargeWhilePending(VectorMap<std::string, size_t>* prechargedBytes, std
   }
 }
 
-/// Whether this thread runs a callback that parses an SVG image.
-thread_local bool isInSvgParseCallback = false;
+/// Tell the cache of \p registry that a limit stopped the parse that ends next.
+void NoteLimitInParse(Registry& registry) {
+  if (auto* cache = registry.ctx().find<SubDocumentCache>()) {
+    cache->noteLimitInParse();
+  }
+}
 
-/// Sets \ref isInSvgParseCallback while it exists.
+class SvgParseCallbackScope;
+
+/// Scope of the innermost SVG parse callback that this thread runs, or null.
+thread_local SvgParseCallbackScope* currentSvgParseCallback = nullptr;
+
+/// Is \ref currentSvgParseCallback while it exists.
 class SvgParseCallbackScope {
 public:
-  SvgParseCallbackScope() : previous_(std::exchange(isInSvgParseCallback, true)) {}
-  ~SvgParseCallbackScope() { isInSvgParseCallback = previous_; }
+  /// @param registry Registry of the document that loads the image, or null if the callback runs
+  ///   without access to that document.
+  explicit SvgParseCallbackScope(Registry* registry)
+      : registry_(registry), previous_(std::exchange(currentSvgParseCallback, this)) {}
+  ~SvgParseCallbackScope() { currentSvgParseCallback = previous_; }
+
+  /// Note that a limit stops the parse.
+  void noteLimit() {
+    if (registry_ != nullptr) {
+      NoteLimitInParse(*registry_);
+    }
+  }
 
   SvgParseCallbackScope(const SvgParseCallbackScope&) = delete;
   SvgParseCallbackScope& operator=(const SvgParseCallbackScope&) = delete;
 
 private:
-  bool previous_;
+  Registry* registry_;
+  SvgParseCallbackScope* previous_;
 };
 
 /// URL of the document of \p registry, or an empty string if it has none.
@@ -201,13 +221,6 @@ void SetSubDocumentUrl(const Registry& parent, const RcString& url,
   const DocumentWriteAccess access = (*document)->write();
   (*document)->registry().ctx().get<SVGDocumentContext>().documentUrl =
       RcString(ResolveDocumentUrl(parentUrl, url));
-}
-
-/// Tell the cache of \p registry that a limit stopped the parse that ends next.
-void NoteLimitInParse(Registry& registry) {
-  if (auto* cache = registry.ctx().find<SubDocumentCache>()) {
-    cache->noteLimitInParse();
-  }
 }
 
 bool IsGzip(const std::vector<uint8_t>& content) {
@@ -270,7 +283,7 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
             ? std::optional<DetachedNodeCollectionDeferral>()
             : PrepareForUserCallback(
                   registry, "SVG parse callback must not run while document write access is held");
-    const SvgParseCallbackScope scope;
+    const SvgParseCallbackScope scope(&registry);
 
     // INVARIANT: Only a document from the built-in callback changes here. One from the host's
     // callback has the settings that the host chose, and other documents may already use it.
@@ -1068,7 +1081,13 @@ void MapImportWarnings(ParseWarningSink& warnings, Registry& registry, Entity en
 }  // namespace
 
 bool ResourceManagerContext::IsInSvgParseCallback() {
-  return isInSvgParseCallback;
+  return currentSvgParseCallback != nullptr;
+}
+
+void ResourceManagerContext::NoteLimitInSvgParseCallback() {
+  if (currentSvgParseCallback != nullptr) {
+    currentSvgParseCallback->noteLimit();
+  }
 }
 
 ResourceManagerContext::ResourceManagerContext(Registry& registry,
@@ -1629,7 +1648,7 @@ std::optional<ResourceManagerContext::PendingSvgFile> ResourceManagerContext::co
 }
 
 void ResourceManagerContext::parseSvgFile(PendingSvgFile& file) {
-  const SvgParseCallbackScope scope;
+  const SvgParseCallbackScope scope(/*registry=*/nullptr);
   file.document = (*file.parse)(*file.reservation.content(), file.warnings);
 }
 

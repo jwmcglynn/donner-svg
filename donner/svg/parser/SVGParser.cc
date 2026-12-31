@@ -769,9 +769,11 @@ public:
     return false;
   }
 
-  ParseDiagnostic makeNodeError(std::string reason, const XMLNode& node) const {
+  ParseDiagnostic makeNodeError(std::string reason, const XMLNode& node,
+                                DiagnosticKind kind = DiagnosticKind::General) const {
     ParseDiagnostic err;
     err.reason = std::move(reason);
+    err.kind = kind;
     if (auto sourceOffset = node.sourceStartOffset()) {
       err.range = context_.documentSourceRange(SourceRange{*sourceOffset, *sourceOffset});
     }
@@ -932,7 +934,8 @@ public:
     }
     if (!IsWhitespaceDataNode(node)) {
       if (visitedTreeNodes_ >= context_.options().maximumTreeNodes) {
-        return makeNodeError("Maximum SVG conversion tree-node count exceeded", node);
+        return makeNodeError("Maximum SVG conversion tree-node count exceeded", node,
+                             DiagnosticKind::NodeLimit);
       }
       ++visitedTreeNodes_;
     }
@@ -942,13 +945,15 @@ public:
   /// Convert \p child, an element, and open it to convert its children.
   std::optional<ParseDiagnostic> openElement(XMLNode& child) {
     if (visitedTreeNodes_ >= context_.options().maximumTreeNodes) {
-      return makeNodeError("Maximum SVG conversion tree-node count exceeded", child);
+      return makeNodeError("Maximum SVG conversion tree-node count exceeded", child,
+                           DiagnosticKind::NodeLimit);
     }
     ++visitedTreeNodes_;
 
     const std::size_t childDepth = openElements_.size();
     if (childDepth > context_.options().maximumTreeDepth) {
-      return makeNodeError("Maximum SVG conversion element depth exceeded", child);
+      return makeNodeError("Maximum SVG conversion element depth exceeded", child,
+                           DiagnosticKind::DepthLimit);
     }
 
     const XMLQualifiedNameRef name = child.tagName();
@@ -974,7 +979,8 @@ public:
 
       XMLNode child = *current.child;
       if (totalVisitedNodes_ >= maxTotalVisitedNodes) {
-        return makeNodeError("Maximum SVG conversion tree-node count exceeded", child);
+        return makeNodeError("Maximum SVG conversion tree-node count exceeded", child,
+                             DiagnosticKind::NodeLimit);
       }
       ++totalVisitedNodes_;
 
@@ -1025,6 +1031,9 @@ SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
                                      svgContent.size());
     auto result = SVGParser::ParseSVG(subSource, warnings, subOptions, std::move(subSettings));
     if (result.hasError()) {
+      if (IsLimit(result.error().kind)) {
+        components::ResourceManagerContext::NoteLimitInSvgParseCallback();
+      }
       warnings.add(ParseDiagnostic(result.error()));
       return std::nullopt;
     }
@@ -1124,7 +1133,8 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
                                              SVGParser::Options options,
                                              SVGDocument::Settings settings) noexcept {
   if (source.size() > options.maximumInputSize) {
-    return ParseDiagnostic::Error("SVG source exceeds maximum input size", FileOffset::Offset(0));
+    return ParseDiagnostic::Error("SVG source exceeds maximum input size", FileOffset::Offset(0),
+                                  DiagnosticKind::SourceSizeLimit);
   }
 
   const bool usesBuiltInImageParser = !settings.svgParseCallback;

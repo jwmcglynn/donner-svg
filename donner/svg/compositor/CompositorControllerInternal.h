@@ -65,6 +65,23 @@ struct StaticSpanPresentationCost {
   double cacheOverheadCost = 0.0;
 };
 
+/// Deterministic whole-scene direct-render cost estimate for `PromotionPolicy::DirectFirst`.
+struct SceneDirectCostEstimate {
+  int drawOps = 0;
+  uint64_t pathVerbs = 0;
+  int filterCount = 0;
+  int maskCount = 0;
+  int isolatedGroupCount = 0;
+  int gradientOps = 0;
+  int patternCount = 0;
+  int textCount = 0;
+  int imageCount = 0;
+  int blendModeCount = 0;
+  bool hasExternalUse = false;
+  bool hasBackdropFilter = false;
+  double estimatedDirectFrameMs = 0.0;
+};
+
 bool HasCompositingBreakingAncestor(Registry& registry, Entity entity);
 bool IsDomDescendantOf(Registry& registry, Entity maybeDescendant, Entity root);
 
@@ -93,11 +110,22 @@ StaticSpanCostEstimate EstimateStaticSpanCost(Registry& registry,
 StaticSpanCostEstimate EstimateEntityRangeCost(Registry& registry, Entity firstEntity,
                                                Entity lastEntity);
 StaticSpanPresentationCost EstimateStaticSpanPresentationCost(
-    const StaticSpanCostEstimate& spanCost, const Box2d& boundsCanvas);
+    const StaticSpanCostEstimate& spanCost, const Box2d& boundsCanvas,
+    bool directFirstPolicy = false, bool textureCompositing = false);
+SceneDirectCostEstimate EstimateSceneDirectCost(Registry& registry, Entity rootEntity,
+                                                const Vector2i& canvasSize,
+                                                bool textureCompositing);
+double EstimateSceneDirectFrameMs(const SceneDirectCostEstimate& cost, const Vector2i& canvasSize,
+                                  bool textureCompositing);
+double DirectFirstFrameBudgetMs();
+bool ShouldUseDirectFirstMode(const SceneDirectCostEstimate& cost, const Vector2i& canvasSize,
+                              bool textureCompositing);
 bool IsImmediateSafe(bool visible, bool hasExpensiveEffect, int estimatedDrawOps);
 bool IsCheapDirectGeometry(const StaticSpanCostEstimate& cost);
 double EstimateStaticSpanRasterizeMs(int estimatedDrawOps, int estimatedPathVerbs,
-                                     bool usesAreaCostlyPaint, double coveredAreaPixels);
+                                     bool usesAreaCostlyPaint, double coveredAreaPixels,
+                                     bool directFirstPolicy = false,
+                                     bool textureCompositing = false);
 bool ShouldDirectComposeLayer(const CompositorLayer& layer);
 
 /// True when some computed `<filter>` under @p rootEntity reads `BackgroundImage` or

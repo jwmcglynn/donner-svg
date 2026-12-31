@@ -550,11 +550,13 @@ void resolveTextPath(Registry& registry, Entity textPathEntity, const TextPathCo
   }
   std::optional<Path> geometry = resolveTextPathGeometry(registry, textPath, inlinePath);
   if (!geometry) {
+    span.textPathRefused = targetHandle && targetHandle.all_of<RefusedComputedPathComponent>();
     return;
   }
 
-  // `side="right"` puts glyphs on the other side of the path, which is the same as travelling the
-  // path backwards: glyphs face the opposite way and `startOffset` counts from what was the end.
+  // SPEC: SVG 2, section 11.8.2: `side="right"` puts the glyphs on the other side of the path,
+  // which reverses the path. The glyphs face the opposite way, and `startOffset` counts from the
+  // old end.
   const TextPathSide side = PresentedTextPathSide(registry, textPathEntity, textPath);
   span.pathSpline = side == TextPathSide::Right ? geometry->reversed() : std::move(*geometry);
   span.textPathMethod = PresentedTextPathMethod(registry, textPathEntity, textPath);

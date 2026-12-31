@@ -43,6 +43,7 @@
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
@@ -1421,25 +1422,34 @@ double ResolveDecorationStrokeWidth(Registry& registry, Entity provider, const B
   return StrokeLengthResolver(EntityHandle(registry, provider), viewBox, strokeScale)(strokeWidth);
 }
 
+double ResolveDecorationLengthValue(const Lengthd& length, double usedSize, const Box2d& viewBox,
+                                    const FontMetrics& decMetrics) {
+  if (length.hasMathExpr()) {
+    const CssMathExprPtr bound = length.mathExpr->bindDeclaringLengths(
+        decMetrics.fontSize, decMetrics.rootFontSize, usedSize);
+    return bound->evaluate(viewBox, decMetrics, LengthExtent::Mixed);
+  }
+  if (length.unit == Lengthd::Unit::Percent) {
+    return length.value * usedSize / 100.0;
+  }
+  return length.toPixels(viewBox, decMetrics);
+}
+
 void ResolveDecorationThicknessLength(components::TextDecorationOrigin& origin,
                                       const PropertyRegistry& props, const Box2d& viewBox,
                                       const FontMetrics& decMetrics) {
-  if (origin.thickness.kind != TextDecorationThickness::Kind::Length) {
-    return;
-  }
   const double usedSize =
       origin.font ? origin.font->usedSizePx : props.fontSize.get().value().value;
-  double value = 0.0;
-  if (origin.thickness.value.hasMathExpr()) {
-    const CssMathExprPtr bound = origin.thickness.value.mathExpr->bindDeclaringLengths(
-        decMetrics.fontSize, decMetrics.rootFontSize, usedSize);
-    value = bound->evaluate(viewBox, decMetrics, LengthExtent::Mixed);
-  } else if (origin.thickness.value.unit == Lengthd::Unit::Percent) {
-    value = origin.thickness.value.value * usedSize / 100.0;
-  } else {
-    value = origin.thickness.value.toPixels(viewBox, decMetrics);
+  if (origin.thickness.kind == TextDecorationThickness::Kind::Length) {
+    origin.thickness.value =
+        Lengthd(ResolveDecorationLengthValue(origin.thickness.value, usedSize, viewBox, decMetrics),
+                Lengthd::Unit::Px);
   }
-  origin.thickness.value = Lengthd(value, Lengthd::Unit::Px);
+  if (origin.underlineOffset.kind == TextUnderlineOffset::Kind::Length) {
+    origin.underlineOffset.value = Lengthd(
+        ResolveDecorationLengthValue(origin.underlineOffset.value, usedSize, viewBox, decMetrics),
+        Lengthd::Unit::Px);
+  }
 }
 
 components::ResolvedPaintServer ResolveCurrentColorInPaint(components::ResolvedPaintServer paint,
@@ -1509,6 +1519,8 @@ std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
     origin.font = ResolveCachedDecorationFont(registry, provider, paintAndFontOverride, viewBox,
                                               baseFm, cacheEntry, sharedFamilies);
     origin.thickness = declaringProperties.textDecorationThickness.get().value();
+    origin.underlineOffset = declaringProperties.textUnderlineOffset.get().value();
+    origin.underlinePosition = declaringProperties.textUnderlinePosition.get().value();
     ResolveDecorationThicknessLength(origin, props, viewBox, decMetrics);
     return origin;
   }
@@ -2199,6 +2211,49 @@ ResolvedSpanPaintContext ResolveSpanPaintContext(
   return result;
 }
 
+void ResolveSpanTextShadows(const PropertyRegistry& properties, const Box2d& viewBox,
+                            components::ComputedTextComponent::TextSpan& span) {
+  const std::vector<TextShadow> declaredShadows = properties.textShadow.get().value();
+  if (declaredShadows.empty()) {
+    span.textShadows.reset();
+    return;
+  }
+  const double usedFontSize = properties.fontSize.get().value().value;
+  const FontMetrics shadowMetrics =
+      span.fontMetrics ? *span.fontMetrics : FontMetrics::DefaultsWithFontSize(usedFontSize);
+  auto resolvedShadows = std::make_shared<std::vector<components::ResolvedTextShadow>>();
+  resolvedShadows->reserve(declaredShadows.size());
+  for (const TextShadow& shadow : declaredShadows) {
+    const double ox =
+        ResolveDecorationLengthValue(shadow.offsetX, usedFontSize, viewBox, shadowMetrics);
+    const double oy =
+        ResolveDecorationLengthValue(shadow.offsetY, usedFontSize, viewBox, shadowMetrics);
+    const double br =
+        ResolveDecorationLengthValue(shadow.blurRadius, usedFontSize, viewBox, shadowMetrics);
+    if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(br)) {
+      continue;
+    }
+    const css::RGBA color = shadow.color.value_or(css::Color(css::Color::CurrentColor{}))
+                                .resolve(span.currentColor, 1.0f);
+    resolvedShadows->push_back(components::ResolvedTextShadow{ox, oy, std::max(0.0, br), color});
+  }
+  span.textShadows = resolvedShadows->empty() ? nullptr : std::move(resolvedShadows);
+}
+
+void ResolveSpanEmphasis(const PropertyRegistry& properties,
+                         components::ComputedTextComponent::TextSpan& span) {
+  const TextEmphasisStyle emphasisStyle = properties.textEmphasisStyle.get().value();
+  if (emphasisStyle.kind == TextEmphasisStyle::Kind::None) {
+    span.emphasis.reset();
+    return;
+  }
+  const css::RGBA emphasisColor = properties.textEmphasisColor.get()
+                                      .value_or(css::Color(css::Color::CurrentColor{}))
+                                      .resolve(span.currentColor, 1.0f);
+  span.emphasis = components::ResolvedTextEmphasis{emphasisStyle, emphasisColor,
+                                                   properties.textEmphasisPosition.get().value()};
+}
+
 /// Applies computed paint, stroke, and span pattern slots from \p style onto \p span.
 template <typename ResolvePaintFn>
 std::optional<double> ApplySpanComputedStyle(
@@ -2233,6 +2288,8 @@ std::optional<double> ApplySpanComputedStyle(
   ResolveSpanStroke(properties, hasPseudoStyle, textRootEntity, styleEntity, viewBox, strokeScale,
                     strokeLengths, decorationCache, span);
   span.paintOrder = properties.paintOrder.get().value();
+  ResolveSpanTextShadows(properties, viewBox, span);
+  ResolveSpanEmphasis(properties, span);
   if (updatePatternSlots) {
     AssignSpanPatternSlotPair(span, paintContext.externalFill, paintContext.externalStroke,
                               fillPaint, strokePaint, patternSlots);
@@ -2467,6 +2524,11 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
     }
     contextFromPattern =
         Transform2d::Translate(-origin) * *maybeParentFromEntity * Transform2d::Translate(origin);
+    // INVARIANT: Test the pattern's own transform. A transform after it can magnify the rounding
+    // error, and the product would then not count as singular.
+    if (IsSingular(contextFromPattern)) {
+      return std::nullopt;
+    }
   }
 
   const Transform2d entityFromContextTransform =
@@ -2781,6 +2843,46 @@ Transform2d FoldOuterClipShapeTransform(
   return path.parentFromEntity * userFromEntryBase;
 }
 
+/// True when any instance inside \p instance's subtree is a `<use>` whose copy was refused.
+bool SubtreeHasRefusedUse(Registry& registry,
+                          const components::RenderingInstanceComponent& instance) {
+  if (!instance.subtreeInfo.has_value()) {
+    return false;
+  }
+  const auto shadowView = registry.view<const components::ComputedShadowTreeComponent>();
+  if (shadowView.empty()) {
+    return false;
+  }
+  const int firstOrder = instance.drawOrder;
+  const int lastOrder = renderer_detail::SubtreeLastDrawOrder(registry, instance);
+  for (const Entity entity : shadowView) {
+    const auto* current = registry.try_get<const components::RenderingInstanceComponent>(entity);
+    if (!current || current->drawOrder < firstOrder || current->drawOrder > lastOrder) {
+      continue;
+    }
+    if (shadowView.get<const components::ComputedShadowTreeComponent>(entity).isRefused(
+            components::ShadowBranchType::Main)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool ApplyRefusedClipContent(Registry& registry,
+                             const components::RenderingInstanceComponent& instance,
+                             const components::ComputedClipPathsComponent& clipPaths,
+                             bool needsObjectBounds, ResolvedClip& clip) {
+  if (needsObjectBounds && SubtreeHasRefusedUse(registry, instance)) {
+    clip.clipPaths.emplace_back();
+    clip.contentRefused = true;
+    return true;
+  }
+  if (clipPaths.contentRefused()) {
+    clip.contentRefused = true;
+  }
+  return false;
+}
+
 ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instance,
                             const components::ComputedStyleComponent& style, Registry& registry,
                             RendererTextMaterializationBudget& copyBudget,
@@ -2792,6 +2894,9 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
           instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>()) {
     const bool needsObjectBounds =
         instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox;
+    if (ApplyRefusedClipContent(registry, instance, *clipPaths, needsObjectBounds, clip)) {
+      return clip;
+    }
     const OuterClipTransforms outerTransforms = ResolveOuterClipTransforms(
         *clipPaths, instance.clipPath,
         needsObjectBounds ? RenderingObjectBoundingBox(registry, instance.styleHandle(registry))
@@ -3436,15 +3541,6 @@ const components::ComputedSizedElementComponent* ResolveInstanceSizedElement(
   return instance.dataHandle(registry).try_get<components::ComputedSizedElementComponent>();
 }
 
-/// Whether a limit refused the content of a `<use>` with the data \p data, a copy or another file.
-/// @param style Entity with the copies of this occurrence of the element.
-/// @param data Entity with the attributes of the element.
-bool IsRefusedUse(EntityHandle style, EntityHandle data) {
-  const auto* trees = style.try_get<components::ComputedShadowTreeComponent>();
-  return (trees != nullptr && trees->isRefused(components::ShadowBranchType::Main)) ||
-         data.all_of<components::RefusedExternalUseComponent>();
-}
-
 /// Whether \p length is a size of zero that the document gives.
 bool IsZeroSize(const std::optional<Lengthd>& length) {
   return length.has_value() && !length->hasMathExpr() && length->value == 0.0;
@@ -3487,6 +3583,53 @@ std::optional<ImageParams> toImageParams(const components::RenderingInstanceComp
 bool HasMarkers(const components::RenderingInstanceComponent& instance) {
   return instance.markerStart.has_value() || instance.markerMid.has_value() ||
          instance.markerEnd.has_value();
+}
+
+/// Whether a limit refused the path of the shape \p instance.
+bool IsRefusedShape(Registry& registry, const components::RenderingInstanceComponent& instance) {
+  return components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
+      .all_of<components::RefusedComputedPathComponent>();
+}
+
+/// Whether a limit refused the path of the shape \p instance, and the fill, stroke or markers of
+/// the shape would leave a mark. Each marker counts, because the vertices are not known.
+bool IsVisibleRefusedShape(Registry& registry,
+                           const components::RenderingInstanceComponent& instance,
+                           const components::ComputedStyleComponent& style) {
+  if (!IsRefusedShape(registry, instance)) {
+    return false;
+  }
+  const PaintParams paint = toPaintParams(registry, instance, style);
+  return HasMarkers(instance) || ShapeCanLeaveMark(paint, paint.strokeParams.strokeWidth);
+}
+
+/// Whether a limit refused the content of the `<use>` \p instance, or the path of a shape that
+/// would be seen.
+bool IsRefusedUseOrShape(Registry& registry, const components::RenderingInstanceComponent& instance,
+                         const components::ComputedStyleComponent& style) {
+  return components::IsRefusedUse(instance.styleHandle(registry), instance.dataHandle(registry)) ||
+         IsVisibleRefusedShape(registry, instance, style);
+}
+
+/// Whether the clip of \p instance is placed by a box that lacks refused content. Such a clip can
+/// be empty or elsewhere, and then no loss inside it counts. In a container, content that would not
+/// be seen counts too, which can hide more than the document asks for. A shape or image that would
+/// not be seen does not count for its own clip.
+bool IsClippedByIncompleteBox(Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              const components::ComputedStyleComponent& style) {
+  const bool usesBox =
+      instance.basicClipPath || (instance.clipPath.has_value() &&
+                                 instance.clipPath->units == ClipPathUnits::ObjectBoundingBox);
+  if (!usesBox || !instance.lacksRefusedContent) {
+    return false;
+  }
+  const EntityHandle data = instance.dataHandle(registry);
+  if (const auto* image = data.try_get<components::LoadedImageComponent>()) {
+    return instance.visible && IsVisibleRefusedImage(*image, data);
+  }
+  return !IsRefusedShape(registry, instance) ||
+         (instance.visible && IsVisibleRefusedShape(registry, instance, style));
 }
 
 bool IsPlainVisibleLeaf(const components::RenderingInstanceComponent& instance) {
@@ -4432,6 +4575,7 @@ ResolvedClip RendererDriver::resolveElementClip(
       (clipGeometryCopyBudget_->rejected() || PreparedClipGeometryWasRefused(instance, registry))) {
     recordLostContent();
   }
+  recordRefusedContent(IsClippedByIncompleteBox(registry, instance, style));
   applyExternalUseClipBounds(clip, registry, instance);
   if (!IsDocumentRoot(registry, instance)) {
     clip.clipRect = std::nullopt;
@@ -4526,6 +4670,369 @@ css::MediaSettings ImageDocumentMediaSettings(
 
 }  // namespace
 
+namespace {
+
+#ifdef DONNER_TEXT_ENABLED
+
+struct ShadowGroup {
+  const std::vector<components::ResolvedTextShadow>* shadows = nullptr;
+  std::vector<std::size_t> spanIndices;
+};
+
+constexpr std::size_t kMaximumTextShadowGroups = 64;
+constexpr std::size_t kMaximumTextShadowPasses = 64;
+constexpr std::size_t kMaximumTextShadowRunCopies = 16384;
+
+bool SpanHasActiveShadow(const components::ComputedTextComponent::TextSpan& span,
+                         Entity spanEffectOwner) {
+  if (span.effectOwner != spanEffectOwner || span.hidden ||
+      span.visibility != Visibility::Visible || span.end <= span.start || !span.textShadows) {
+    return false;
+  }
+  return std::ranges::any_of(*span.textShadows,
+                             [](const components::ResolvedTextShadow& s) { return s.color.a > 0; });
+}
+
+struct ShadowPadding {
+  double maxFontSize = 0.0;
+  double maxStrokeWidth = 0.0;
+  double maxDecorationReach = 0.0;
+  double maxEmphasisPad = 0.0;
+};
+
+double DecorationOriginReach(const components::TextDecorationOrigin& origin, double spanFontSize) {
+  const double originFontSize =
+      origin.font ? std::max(0.0, static_cast<double>(origin.font->usedSizePx)) : spanFontSize;
+  const double strokeExtra =
+      std::max(0.0, std::isfinite(origin.strokeWidth) ? origin.strokeWidth : 0.0);
+  const double thickness = origin.thickness.kind == TextDecorationThickness::Kind::Length &&
+                                   std::isfinite(origin.thickness.value.value)
+                               ? std::abs(origin.thickness.value.value)
+                               : originFontSize * 0.2;
+  const double offset = origin.underlineOffset.kind == TextUnderlineOffset::Kind::Length &&
+                                std::isfinite(origin.underlineOffset.value.value)
+                            ? std::abs(origin.underlineOffset.value.value)
+                            : 0.0;
+  const double underExtra =
+      hasFlag(origin.underlinePosition, TextUnderlinePosition::Under) ? originFontSize * 0.3 : 0.0;
+  const double styleExtra =
+      origin.style == TextDecorationStyle::Double || origin.style == TextDecorationStyle::Wavy
+          ? thickness * 3.0
+          : thickness * 1.5;
+  return originFontSize + offset + underExtra + styleExtra + strokeExtra;
+}
+
+void AccumulateDecorationReach(const components::ComputedTextComponent::TextSpan& span,
+                               double spanFontSize, ShadowPadding& pad) {
+  if (!span.decorations) {
+    return;
+  }
+  for (const components::TextDecorationOrigin& origin : span.decorations->origins()) {
+    pad.maxDecorationReach =
+        std::max(pad.maxDecorationReach, DecorationOriginReach(origin, spanFontSize));
+  }
+}
+
+const FontVariationSettings* ResolveRunVariationsForEmphasis(
+    const TextRun& run, const components::ComputedTextComponent::TextSpan* span) {
+  if (!run.fontVariationSettings.empty()) {
+    return &run.fontVariationSettings;
+  }
+  return (span != nullptr && !span->fontVariationSettings.empty()) ? &span->fontVariationSettings
+                                                                   : nullptr;
+}
+
+double SpanEmphasisPadding(Registry& registry,
+                           const components::ComputedTextComponent::TextSpan& span,
+                           std::size_t index, const TextParams& params, double spanFontSize,
+                           const TextEngine::ShapedTextOutlineBudget& outlineBudget,
+                           EmphasisPaddingCache& cache) {
+  if (!span.emphasis.has_value()) {
+    return 0.0;
+  }
+  const TextEngine* textEngine = registry.ctx().find<TextEngine>();
+  const TextRun* run =
+      (params.preparedTextDraw != nullptr && index < params.preparedTextDraw->runs.size())
+          ? &params.preparedTextDraw->runs[index]
+          : nullptr;
+  if (textEngine == nullptr || run == nullptr || !run->font) {
+    return spanFontSize * 1.4;
+  }
+  return MeasureTextEmphasisPadding(
+      span.emphasis->style, spanFontSize, run->font, *textEngine, &span, params.fontFamilies,
+      ResolveRunVariationsForEmphasis(*run, &span), outlineBudget, &cache);
+}
+
+void AccumulateSpanPadding(Registry& registry,
+                           const components::ComputedTextComponent::TextSpan& span,
+                           std::size_t index, const TextParams& params,
+                           const TextEngine::ShapedTextOutlineBudget& outlineBudget,
+                           EmphasisPaddingCache& cache, ShadowPadding& pad) {
+  double spanFontSize = pad.maxFontSize;
+  if (params.preparedTextDraw != nullptr && index < params.preparedTextDraw->runs.size()) {
+    spanFontSize =
+        std::max(0.0, static_cast<double>(params.preparedTextDraw->runs[index].usedFontSizePx));
+  }
+  pad.maxFontSize = std::max(pad.maxFontSize, spanFontSize);
+  pad.maxStrokeWidth = std::max(pad.maxStrokeWidth, std::max(0.0, span.strokeWidth));
+  pad.maxEmphasisPad = std::max(
+      pad.maxEmphasisPad,
+      SpanEmphasisPadding(registry, span, index, params, spanFontSize, outlineBudget, cache));
+  AccumulateDecorationReach(span, spanFontSize, pad);
+}
+
+std::vector<ShadowGroup> GroupSpansByShadow(
+    Registry& registry, const components::ComputedTextComponent& text, const TextParams& params,
+    bool measurePadding, const TextEngine::ShapedTextOutlineBudget& outlineBudget,
+    EmphasisPaddingCache& cache, ShadowPadding& pad, bool& lostShadows) {
+  std::vector<ShadowGroup> groups;
+  for (std::size_t i = 0; i < text.spans.size(); ++i) {
+    const auto& span = text.spans[i];
+    if (!SpanHasActiveShadow(span, params.spanEffectOwner)) {
+      continue;
+    }
+    const auto found = std::find_if(groups.begin(), groups.end(), [&](const ShadowGroup& group) {
+      return *group.shadows == *span.textShadows;
+    });
+    if (found != groups.end()) {
+      if (measurePadding) {
+        AccumulateSpanPadding(registry, span, i, params, outlineBudget, cache, pad);
+      }
+      found->spanIndices.push_back(i);
+    } else if (groups.size() < kMaximumTextShadowGroups) {
+      if (measurePadding) {
+        AccumulateSpanPadding(registry, span, i, params, outlineBudget, cache, pad);
+      }
+      groups.push_back(ShadowGroup{span.textShadows.get(), {i}});
+    } else {
+      lostShadows = true;
+    }
+  }
+  return groups;
+}
+
+components::FilterGraph BuildTextShadowFilterGraph(const components::ResolvedTextShadow& shadow) {
+  const double stdDev = shadow.blurRadiusPx * 0.5;
+  components::FilterGraph graph;
+  graph.colorInterpolationFilters = ColorInterpolationFilters::SRGB;
+  const RcString alphaName("shadow-alpha");
+  components::FilterInput offsetInput(components::FilterStandardInput::SourceAlpha);
+  if (stdDev > 0.0) {
+    components::FilterNode blur;
+    blur.primitive = components::filter_primitive::GaussianBlur{stdDev, stdDev};
+    blur.inputs.push_back(offsetInput);
+    graph.nodes.push_back(std::move(blur));
+    offsetInput = components::FilterInput{};
+  }
+  components::FilterNode offset;
+  offset.primitive = components::filter_primitive::Offset{shadow.offsetX, shadow.offsetY};
+  offset.inputs.push_back(std::move(offsetInput));
+  offset.result = alphaName;
+  graph.nodes.push_back(std::move(offset));
+  components::FilterNode flood;
+  flood.primitive = components::filter_primitive::Flood{css::Color(shadow.color), 1.0};
+  graph.nodes.push_back(std::move(flood));
+  components::FilterNode composite;
+  composite.primitive = components::filter_primitive::Composite{
+      components::filter_primitive::Composite::Operator::In};
+  composite.inputs.push_back(components::FilterInput{});
+  composite.inputs.push_back(components::FilterInput(components::FilterInput::Named{alphaName}));
+  graph.nodes.push_back(std::move(composite));
+  return graph;
+}
+
+std::optional<Box2d> ShadowFilterRegion(const std::optional<Box2d>& baseBounds,
+                                        const components::ResolvedTextShadow& shadow,
+                                        double basePad) {
+  if (!baseBounds.has_value()) {
+    return std::nullopt;
+  }
+  const double stdDev = shadow.blurRadiusPx * 0.5;
+  const double blurPad = 3.0 * stdDev + basePad;
+  const double left = baseBounds->topLeft.x - (std::max(0.0, -shadow.offsetX) + blurPad);
+  const double top = baseBounds->topLeft.y - (std::max(0.0, -shadow.offsetY) + blurPad);
+  const double right = baseBounds->bottomRight.x + (std::max(0.0, shadow.offsetX) + blurPad);
+  const double bottom = baseBounds->bottomRight.y + (std::max(0.0, shadow.offsetY) + blurPad);
+  if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(right) ||
+      !std::isfinite(bottom)) {
+    return std::nullopt;
+  }
+  return Box2d(Vector2d(left, top), Vector2d(right, bottom));
+}
+
+std::size_t ComputeShadowGroupCopyCost(const TextParams& params,
+                                       std::span<const std::size_t> spanIndices) {
+  if (params.preparedTextDraw == nullptr || params.preparedTextDraw->runs.empty()) {
+    return std::max<std::size_t>(1, spanIndices.size());
+  }
+  const auto& runs = params.preparedTextDraw->runs;
+  std::size_t copied = 0;
+  std::size_t lastEnd = 0;
+  for (const std::size_t index : spanIndices) {
+    if (index >= runs.size() || index < lastEnd) {
+      continue;
+    }
+    std::size_t start = index;
+    while (start > lastEnd && runs[start].shapedWithPreviousRun) {
+      --start;
+    }
+    std::size_t end = index + 1;
+    while (end < runs.size() && runs[end].shapedWithPreviousRun) {
+      ++end;
+    }
+    copied += (end - start);
+    lastEnd = end;
+  }
+  return std::max<std::size_t>(1, copied);
+}
+
+void EmitShadowGroup(RendererInterface& renderer, Registry& registry,
+                     const components::ComputedTextComponent& text, const TextParams& params,
+                     const ShadowGroup& group, const std::optional<Box2d>& baseBounds,
+                     double basePad, std::size_t& remainingPasses, std::size_t& remainingRunCopies,
+                     bool& lostShadows) {
+  std::vector<std::uint8_t> mask;
+  TextParams shadowParams = params;
+  // INVARIANT: Shadow passes must not claim or trim the foreground text root's persistent cache.
+  shadowParams.textRootEntity = entt::null;
+  shadowParams.retainStagedPatterns = true;
+  shadowParams.drawAsShadowCoverage = true;
+  if (group.spanIndices.size() != text.spans.size()) {
+    mask.assign(text.spans.size(), 0);
+    for (const std::size_t index : group.spanIndices) {
+      mask[index] = 1;
+    }
+    shadowParams.spanDrawMask = mask;
+  }
+  const std::size_t passCost = ComputeShadowGroupCopyCost(params, group.spanIndices);
+  const auto& shadows = *group.shadows;
+  for (std::size_t s = shadows.size(); s > 0; --s) {
+    const components::ResolvedTextShadow& shadow = shadows[s - 1];
+    if (shadow.color.a == 0) {
+      continue;
+    }
+    if (remainingPasses == 0 || passCost > remainingRunCopies) {
+      lostShadows = true;
+      return;
+    }
+    --remainingPasses;
+    remainingRunCopies -= passCost;
+    renderer.pushFilterLayer(BuildTextShadowFilterGraph(shadow),
+                             ShadowFilterRegion(baseBounds, shadow, basePad));
+    renderer.drawText(registry, text, shadowParams);
+    renderer.popFilterLayer();
+  }
+}
+
+std::optional<Box2d> PreparedTextBounds(const TextParams& params) {
+  if (params.preparedTextDraw == nullptr) {
+    return std::nullopt;
+  }
+  const Box2d& bounds = params.preparedTextDraw->elementBounds;
+  return (bounds.width() > 0.0 && bounds.height() > 0.0) ? std::optional<Box2d>(bounds)
+                                                         : std::nullopt;
+}
+
+void DrawTextWithShadows(RendererInterface& renderer, Registry& registry,
+                         const components::ComputedTextComponent& text, const TextParams& params) {
+  const double fontPx = params.fontSize.toPixels(params.viewBox, params.fontMetrics);
+  ShadowPadding pad;
+  pad.maxFontSize = std::max(0.0, std::isfinite(fontPx) ? fontPx : 0.0);
+  pad.maxStrokeWidth = std::max(0.0, params.strokeParams.strokeWidth);
+  const bool supportsFilters = renderer.supportsFilterLayers();
+  RendererTextMaterializationBudget* textBudget =
+      supportsFilters ? renderer.textMaterializationBudget() : nullptr;
+  EmphasisPaddingCache emphasisCache;
+  TextEngine::ShapedTextOutlineBudget outlineBudget;
+  if (textBudget != nullptr) {
+    emphasisCache.remainingWork =
+        std::min(Path::kMaximumGeometryQueryWork, textBudget->remainingDecorationWork());
+    outlineBudget = MakeTextOutlineBudget(*textBudget);
+  }
+  const std::size_t emphasisWorkBefore = emphasisCache.remainingWork;
+  bool lostShadows = false;
+  const std::vector<ShadowGroup> groups = GroupSpansByShadow(
+      registry, text, params, supportsFilters, outlineBudget, emphasisCache, pad, lostShadows);
+  if (textBudget != nullptr) {
+    textBudget->consumeDecorationWork(emphasisWorkBefore - emphasisCache.remainingWork);
+  }
+  if (supportsFilters && !groups.empty()) {
+    const double basePad =
+        (pad.maxEmphasisPad > 0.0 ? pad.maxEmphasisPad : pad.maxFontSize * 0.75) +
+        pad.maxStrokeWidth + pad.maxDecorationReach;
+    const std::optional<Box2d> baseBounds = PreparedTextBounds(params);
+    std::size_t remainingPasses = kMaximumTextShadowPasses;
+    std::size_t remainingRunCopies = kMaximumTextShadowRunCopies;
+    for (const ShadowGroup& group : groups) {
+      if (remainingPasses == 0) {
+        lostShadows = true;
+        break;
+      }
+      EmitShadowGroup(renderer, registry, text, params, group, baseBounds, basePad, remainingPasses,
+                      remainingRunCopies, lostShadows);
+    }
+  }
+  if (lostShadows) {
+    renderer.recordLostContent();
+  }
+  renderer.drawText(registry, text, params);
+}
+
+#else
+
+void DrawTextWithShadows(RendererInterface& renderer, Registry& registry,
+                         const components::ComputedTextComponent& text, const TextParams& params) {
+  renderer.drawText(registry, text, params);
+}
+
+#endif  // DONNER_TEXT_ENABLED
+
+}  // namespace
+
+struct RendererDriver::TextEmphasisPaddingSession::Impl {
+#ifdef DONNER_TEXT_ENABLED
+  EmphasisPaddingCache cache;
+#endif
+};
+
+RendererDriver::TextEmphasisPaddingSession::TextEmphasisPaddingSession()
+    : impl(std::make_unique<Impl>()) {}
+
+RendererDriver::TextEmphasisPaddingSession::~TextEmphasisPaddingSession() = default;
+
+double RendererDriver::MeasureTextEmphasisPaddingForRun(
+    Registry& registry, const components::ComputedTextGeometryComponent& geometry,
+    const components::ComputedTextComponent* text, const PropertyRegistry& props,
+    std::size_t runIndex, double safeFontPx, TextEmphasisPaddingSession& session) {
+  const TextEmphasisStyle emphasisStyle = props.textEmphasisStyle.get().value();
+  if (emphasisStyle.kind == TextEmphasisStyle::Kind::None) {
+    return 0.0;
+  }
+#ifdef DONNER_TEXT_ENABLED
+  const TextEngine* textEngine = registry.ctx().find<TextEngine>();
+  const TextRun* run = runIndex < geometry.runs.size() ? &geometry.runs[runIndex] : nullptr;
+  if (textEngine == nullptr || run == nullptr || !run->font) {
+    return safeFontPx * 1.4;
+  }
+  const components::ComputedTextComponent::TextSpan* span =
+      (text != nullptr && runIndex < text->spans.size()) ? &text->spans[runIndex] : nullptr;
+  const auto* fontFamilies = props.fontFamily.getStoredValue();
+  const std::span<const RcString> fallbackFamilies = fontFamilies != nullptr
+                                                         ? std::span<const RcString>(*fontFamilies)
+                                                         : std::span<const RcString>{};
+  return MeasureTextEmphasisPadding(emphasisStyle, safeFontPx, run->font, *textEngine, span,
+                                    fallbackFamilies, ResolveRunVariationsForEmphasis(*run, span),
+                                    {}, &session.impl->cache);
+#else
+  (void)registry;
+  (void)geometry;
+  (void)text;
+  (void)runIndex;
+  (void)session;
+  return safeFontPx * 1.4;
+#endif
+}
+
 void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& registry,
                                         const components::RenderingInstanceComponent& instance,
                                         Entity entity,
@@ -4546,15 +5053,16 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
     textFrameCache_->lostText = false;
     const auto draw = [&](const components::ComputedTextComponent& text, const TextParams& params) {
       recordLostTextContent(paint, text, params, textPatterns);
-      renderer_.drawText(registry, text, params);
+      DrawTextWithShadows(renderer_, registry, text, params);
     };
     VisitInstanceText(draw, registry, instance, entity, textRootEntity, style, paint,
                       *textFrameCache_, textPreparationStats_, shouldCancel);
     if (textFrameCache_->lostText) {
       recordLostContent();
     }
-  } else if (IsRefusedUse(instance.styleHandle(registry), data)) {
+  } else if (IsRefusedUseOrShape(registry, instance, style)) {
     recordLostContent();
+    skipInlineMarkerContent(view, registry, instance);
   } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
@@ -4756,6 +5264,9 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
 
     const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
     deferred.hasEntityClip = !entityClip.empty();
+    // INVARIANT: Record clip refusal outside pushClip/popClip so an empty remaining clip does not
+    // discard the refusal via popClip's PaintLossScope.
+    recordRefusedContent(entityClip.contentRefused);
     if (deferred.hasEntityClip) {
       pushElementClip(entityClip);
     }
@@ -4782,6 +5293,8 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, /*cullDraw=*/false);
     if (drawsElement) {
       drawElementContent(view, registry, instance, entity, style, paint, textPatterns, cancelText);
+    } else {
+      recordRefusedHiddenUse(registry, instance, filterHidesElement, /*cullDraw=*/false);
     }
 
     if (HasPendingSubtree(view, registry, instance)) {
@@ -5742,6 +6255,8 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
     if (drawsElement) {
       drawElementContent(view, registry, instance, entity, style, paint, textPatterns);
+    } else {
+      recordRefusedHiddenUse(registry, instance, filterHidesElement, cullDraw);
     }
 
     if (!HasPendingSubtree(view, registry, instance)) {
@@ -5802,6 +6317,9 @@ RendererDriver::DeferredPop RendererDriver::pushElementLayers(
 
   const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
   deferred.hasEntityClip = !entityClip.empty();
+  // INVARIANT: Record clip refusal outside pushClip/popClip so an empty remaining clip does not
+  // discard the refusal via popClip's PaintLossScope.
+  recordRefusedContent(entityClip.contentRefused);
   if (deferred.hasEntityClip) {
     pushElementClip(entityClip);
   }
@@ -5915,6 +6433,8 @@ void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& 
   skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
   if (drawsElement) {
     drawElementContent(view, registry, instance, entity, style, paint, textPatterns);
+  } else {
+    recordRefusedHiddenUse(registry, instance, filterHidesElement, cullDraw);
   }
 
   localDeferred.push_back(deferred);
@@ -6243,8 +6763,11 @@ bool IsMaskProofWrapper(ElementType type) {
   return type == ElementType::Use || type == ElementType::Mask || type == ElementType::G;
 }
 
-const components::ElementTypeComponent* KnownMaskProofType(const EntityHandle& data) {
-  return data.all_of<components::ExternalUseComponent>()
+/// Type of the element with the attributes \p data and the copies \p style, or null if it is a
+/// `<use>` whose content the proof cannot see, because it is in another file or was refused.
+const components::ElementTypeComponent* KnownMaskProofType(const EntityHandle& style,
+                                                           const EntityHandle& data) {
+  return data.all_of<components::ExternalUseComponent>() || components::IsRefusedUse(style, data)
              ? nullptr
              : data.try_get<components::ElementTypeComponent>();
 }
@@ -6258,7 +6781,7 @@ bool MaskSubtreeIsOpaque(RenderingInstanceView& view, Registry& registry,
     const EntityHandle styleHandle = node.styleHandle(registry);
     const auto* style = styleHandle.try_get<components::ComputedStyleComponent>();
     const EntityHandle data = node.dataHandle(registry);
-    const auto* type = KnownMaskProofType(data);
+    const auto* type = KnownMaskProofType(styleHandle, data);
     if (!type || !MaskProofNodeIsNeutral(node, style)) {
       return false;
     }
@@ -6543,11 +7066,12 @@ struct RendererDriver::MaskElementPlacement {
   MaskType type = MaskType::Luminance;    ///< Source of the coverage.
   ColorInterpolation colorInterpolation;  ///< Color space of luminance.
   MaskContentUnits contentUnits;          ///< Units of the mask content.
+  bool boundsIncomplete = false;          ///< Refused `<use>` invalidated object bounds.
 
   /// Whether the content can cover anything. A stroked line has an object bounding box without an
   /// area, which only matters to a region or content that is measured in units of that box.
   [[nodiscard]] bool drawsContent() const {
-    return !(region && region->isEmpty()) &&
+    return !boundsIncomplete && !(region && region->isEmpty()) &&
            !(contentUnits == MaskContentUnits::ObjectBoundingBox && objectBounds.isEmpty());
   }
 };
@@ -6560,6 +7084,10 @@ std::optional<RendererDriver::MaskElementPlacement> RendererDriver::resolveMaskE
   if (!maskComponent) {
     return std::nullopt;
   }
+  const bool needsObjectBounds =
+      maskComponent->maskUnits == MaskUnits::ObjectBoundingBox ||
+      maskComponent->maskContentUnits == MaskContentUnits::ObjectBoundingBox;
+  const bool boundsIncomplete = needsObjectBounds && SubtreeHasRefusedUse(registry, instance);
   const Box2d objectBounds = maskObjectBounds(registry, instance, *maskComponent);
   const auto [maskType, colorInterpolation] = MaskPaintOptions(maskHandle);
   return MaskElementPlacement{
@@ -6568,6 +7096,7 @@ std::optional<RendererDriver::MaskElementPlacement> RendererDriver::resolveMaskE
       .type = ApplyMaskModeOverride(maskType, mode),
       .colorInterpolation = colorInterpolation,
       .contentUnits = maskComponent->maskContentUnits,
+      .boundsIncomplete = boundsIncomplete,
   };
 }
 
@@ -6603,6 +7132,7 @@ int RendererDriver::renderSingleMaskElement(RenderingInstanceView& view, Registr
   const std::uint64_t savedRefusals =
       std::exchange(maskRefusalsBefore_, cssMaskWorkBudget_->refusals);
   const Transform2d savedSurfaceFromCanvas = pushMaskElement(*placement, surfaceFromEntity);
+  recordRefusedContent(placement->boundsIncomplete);
   if (mask.subtreeInfo.has_value()) {
     renderMaskContents(view, registry, instance, mask, placement->drawsContent());
   }
@@ -6663,6 +7193,7 @@ bool RendererDriver::drawMaskElementLayer(RenderingInstanceView& replayView, Reg
 
   renderer_.setTransform(context.surfaceFromEntity);
   const Transform2d savedSurfaceFromCanvas = pushMaskElement(*placement, context.surfaceFromEntity);
+  recordRefusedContent(placement->boundsIncomplete);
   bool replayed = true;
   if (layer.subtreeInfo.has_value() && placement->drawsContent()) {
     replayed = replayMaskSubtree(replayView, registry, *layer.subtreeInfo);
@@ -7075,6 +7606,21 @@ void RendererDriver::recordRefusedPattern(Registry& registry,
   recordRefusedContent(pattern != nullptr && admitPatternTile(*pattern));
 }
 
+void RendererDriver::recordRefusedHiddenUse(Registry& registry,
+                                            const components::RenderingInstanceComponent& instance,
+                                            bool filterHidesElement, bool cullDraw) {
+  if (instance.visible || filterHidesElement || cullDraw) {
+    return;
+  }
+  const auto* trees =
+      instance.styleHandle(registry).try_get<components::ComputedShadowTreeComponent>();
+  if (trees && trees->isRefused(components::ShadowBranchType::Main) &&
+      components::ShadowTreeSystem::refusedUseHasVisibleTarget(registry,
+                                                               instance.dataHandle(registry))) {
+    recordLostContent();
+  }
+}
+
 void RendererDriver::recordLostContent() {
   renderer_.recordLostContent();
   if (cssMaskWorkBudget_ != renderer_.cssMaskWorkBudget()) {
@@ -7321,7 +7867,7 @@ bool CanShowPattern(Registry& registry, const components::RenderingInstanceCompo
   }
   const EntityHandle styleHandle = instance.styleHandle(registry);
   if (!components::ShapeSystem::geometryHandle(styleHandle)
-           .all_of<components::ComputedPathComponent>()) {
+           .any_of<components::ComputedPathComponent, components::RefusedComputedPathComponent>()) {
     return true;
   }
   // INVARIANT: The filter inputs `FillPaint` and `StrokePaint` show the paint of an element that is
@@ -7345,6 +7891,22 @@ const components::PaintResolvedReference* DrawnPattern(
   const auto* ref = PatternReference(paint);
   return ref != nullptr && (ref->subtreeInfo || ref->contentRefused) ? ref : nullptr;
 }
+
+#ifdef DONNER_TEXT_ENABLED
+/// Whether a draw of \p text with \p params lacks something of its span \p index because of a
+/// limit.
+bool LosesSpan(const PaintParams& paint, const components::ComputedTextComponent& text,
+               const TextParams& params, std::size_t index) {
+  const components::ComputedTextComponent::TextSpan& span = text.spans[index];
+  if (span.opacity <= 0.0 || !DrawsSpan(span, params)) {
+    return false;
+  }
+  return span.lostDecorations ||
+         (span.textPathRefused &&
+          (span.decorations != nullptr || TextRunFillCanLeaveMark(paint, text, index) ||
+           TextRunStrokeCanLeaveMark(paint, text, index)));
+}
+#endif
 
 }  // namespace
 
@@ -7409,9 +7971,10 @@ void RendererDriver::recordLostTextContent(const PaintParams& paint,
                                            const TextParams& params,
                                            const std::optional<ShownTextPatterns>& rendered) {
 #ifdef DONNER_TEXT_ENABLED
-  bool lost = std::ranges::any_of(text.spans, [&](const auto& span) {
-    return span.lostDecorations && span.opacity > 0.0 && DrawsSpan(span, params);
-  });
+  bool lost = false;
+  for (std::size_t i = 0; i < text.spans.size(); ++i) {
+    lost = lost || LosesSpan(paint, text, params, i);
+  }
   ForEachPatternShownByText(
       paint, text, params,
       [&](bool forStroke, const std::optional<std::uint64_t>& slot, bool isOwn) {
@@ -8552,6 +9115,13 @@ std::span<const std::pair<int, Entity>> RendererDriver::externalUsesInSubtree(
   return std::span<const std::pair<int, Entity>>(first, last);
 }
 
+bool RendererDriver::externalUseLacksContent(
+    Registry& registry, const components::RenderingInstanceComponent& instance) {
+  return std::ranges::any_of(externalUsesInSubtree(registry, instance), [&](const auto& use) {
+    return registry.get<components::RenderingInstanceComponent>(use.second).lacksRefusedContent;
+  });
+}
+
 const std::vector<std::pair<int, Entity>>& RendererDriver::externalUseInstances(
     Registry& registry) {
   const auto [entry, inserted] = externalUseInstances_.try_emplace(&registry);
@@ -8611,7 +9181,10 @@ void RendererDriver::applyExternalUseClipBounds(
       externalUses.begin() == externalUses.end()) {
     return;
   }
-  if (const auto bounds = objectBoundingBox(registry, instance.styleHandle(registry).entity())) {
+  const auto bounds = objectBoundingBox(registry, instance.styleHandle(registry).entity());
+  // INVARIANT: Ask after the box is measured, because that finds what the external uses lack.
+  recordRefusedContent(externalUseLacksContent(registry, instance));
+  if (bounds) {
     const auto* clipPaths =
         instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>();
     if (!clipPaths) {
@@ -8688,7 +9261,7 @@ void RendererDriver::addObjectStrokeBounds(Registry& registry, Entity entity,
 
 std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseGeometry(
     Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke) {
-  const auto& instance = hostRegistry.get<components::RenderingInstanceComponent>(hostEntity);
+  auto& instance = hostRegistry.get<components::RenderingInstanceComponent>(hostEntity);
   const auto* externalUse =
       instance.dataHandle(hostRegistry).try_get<components::ExternalUseComponent>();
   if (externalUse == nullptr || !externalUse->subDocument) {
@@ -8736,13 +9309,14 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
   // them before and after.
   forgetEffectBounds(child);
   std::vector<components::BoundsGeometryPiece> geometry =
-      measurePreparedExternalUse(child, root, stroke);
+      measurePreparedExternalUse(child, root, instance, stroke);
   forgetEffectBounds(child);
   return geometry;
 }
 
 std::vector<components::BoundsGeometryPiece> RendererDriver::measurePreparedExternalUse(
-    Registry& child, Entity root, const ExternalStrokeTarget* stroke) {
+    Registry& child, Entity root, components::RenderingInstanceComponent& use,
+    const ExternalStrokeTarget* stroke) {
   const EntityHandle target(child, root);
   std::vector<components::BoundsGeometryPiece> geometry;
   if (const auto* rootInstance = child.try_get<components::RenderingInstanceComponent>(root)) {
@@ -8755,6 +9329,11 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measurePreparedExte
       addObjectStrokeBounds(child, root, useFromRoot * stroke->targetFromUse, stroke->result);
     }
     collectObjectGeometry(child, root, useFromRoot, geometry);
+    // INVARIANT: Set this in each frame that measures the content. A change of the host can build
+    // the instance of the `<use>` again, without the mark.
+    if (rootInstance->lacksRefusedContent || externalUseLacksContent(child, *rootInstance)) {
+      use.lacksRefusedContent = true;
+    }
   } else {
     const Transform2d useFromRoot = components::LayoutSystem().getEntityFromWorldTransform(target);
     if (stroke != nullptr) {

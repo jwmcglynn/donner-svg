@@ -311,6 +311,11 @@ public:
   /// Whether this thread runs the SVG parse callback of any document, which parses an image.
   static bool IsInSvgParseCallback();
 
+  /// Tell the document whose SVG parse callback this thread runs that a limit stops the parse. If
+  /// the callback gives no document, the image then counts as refused and not as broken. Does
+  /// nothing outside such a callback.
+  static void NoteLimitInSvgParseCallback();
+
   /// Whether the SVG parse callback is the library's own parser.
   bool svgParseCallbackIsBuiltIn() const { return svgParseCallbackIsBuiltIn_; }
 

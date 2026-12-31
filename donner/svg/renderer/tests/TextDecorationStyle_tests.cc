@@ -6,16 +6,21 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "donner/base/Utf8.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #include "donner/svg/renderer/tests/DecorationTestScene.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
+#include "donner/svg/resources/FontManager.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
@@ -598,6 +603,1139 @@ TEST(TextDecorationColor, UnsetKeepsTheSvgFillRule) {
       RenderDecorationScene("<rect x='10' y='41' width='20' height='2' fill='green'/>" +
                             std::string(kRedGlyphs)),
       "decoration_color_unset", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextUnderlineOffsetAndPosition, OffsetShiftsUnderlineOutwardAndInward) {
+  // SPEC: CSS Text Decoration 4 section 2.8.1 measures explicit offsets from the alphabetic
+  // baseline (y=40) with line thickness extending outward when text-underline-position is auto.
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:0px'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='40' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_zero", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:3px'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='43' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_positive", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:-1px'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='39' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_negative", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:10%'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='42' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_percent", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-position:from-font;"
+                            "text-underline-offset:3px'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='44' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_from_font", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextUnderlineOffsetAndPosition, InheritedLineHeightUnitUsesDeclaringMetrics) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<g style='line-height:10px;text-underline-offset:1lh'>"
+                            "<text x='10' y='40' font-size='20' fill='red' "
+                            "style='line-height:50px;text-decoration:underline;"
+                            "text-decoration-thickness:2px'>XX</text></g>"),
+      RenderDecorationScene("<rect x='10' y='50' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_inherited_lh", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextUnderlineOffsetAndPosition, SupportsViewportAndChUnits) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:10vw'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='50' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_offset_vw_unit", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:1ch'>XX</text>"),
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-offset:calc(1ch)'>XX</text>"),
+      "underline_offset_ch_matches_calc", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextUnderlineOffsetAndPosition, UnderPlacesBandBelowDescenders) {
+  // DecorationBackend at font-size 20 has descent -4px, so `under` places the top edge at y=44.
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-position:under'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='44' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_position_under", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-decoration:underline;text-decoration-thickness:2px;"
+                            "text-underline-position:under;text-underline-offset:2px'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='46' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "underline_position_under_with_offset", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextUnderlineOffsetAndPosition, VerticalLeftAndRightSelectOppositeSides) {
+  // Sideways-rl turns horizontal +y toward -x (left) and -y toward +x (right).
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='50' y='20' font-size='20' fill='red' "
+          "style='writing-mode:sideways-rl;text-decoration:underline;"
+          "text-decoration-thickness:2px;text-underline-position:left'>XX</text>"),
+      RenderDecorationScene("<g transform='matrix(0 1 -1 0 50 20)'>"
+                            "<rect x='0' y='4' width='20' height='2' fill='red'/>"
+                            "<rect x='0' y='-2' width='1' height='2' fill='red'/>"
+                            "<rect x='10' y='-2' width='1' height='2' fill='red'/></g>"),
+      "underline_position_vertical_left", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='50' y='20' font-size='20' fill='red' "
+          "style='writing-mode:sideways-rl;text-decoration:underline;"
+          "text-decoration-thickness:2px;text-underline-position:right'>XX</text>"),
+      RenderDecorationScene("<g transform='matrix(0 1 -1 0 50 20)'>"
+                            "<rect x='0' y='-18' width='20' height='2' fill='red'/>"
+                            "<rect x='0' y='-2' width='1' height='2' fill='red'/>"
+                            "<rect x='10' y='-2' width='1' height='2' fill='red'/></g>"),
+      "underline_position_vertical_right", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, SharpShadowPaintsBehindTextInReverseOrder) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-shadow:5px 6px 0 blue, 5px 6px 0 lime'>XX</text>"),
+      RenderDecorationScene("<rect x='15' y='44' width='1' height='2' fill='lime'/>"
+                            "<rect x='25' y='44' width='1' height='2' fill='lime'/>"
+                            "<rect x='15' y='44' width='1' height='2' fill='blue'/>"
+                            "<rect x='25' y='44' width='1' height='2' fill='blue'/>" +
+                            std::string(kRedGlyphs)),
+      "text_shadow_sharp_reverse_order", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, PerSpanShadowAppliesOnlyToDeclaringSpan) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red'>X"
+                            "<tspan style='text-shadow:4px 5px 0 blue'>X</tspan></text>"),
+      RenderDecorationScene("<rect x='24' y='43' width='1' height='2' fill='blue'/>" +
+                            std::string(kRedGlyphs)),
+      "text_shadow_per_span", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, BlurredShadowMatchesFilterDropShadow) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-shadow:6px 4px 4px blue'>XX</text>"),
+      RenderDecorationScene(
+          "<defs><filter id='s' x='-50%' y='-50%' width='200%' height='200%' "
+          "color-interpolation-filters='sRGB'>"
+          "<feGaussianBlur in='SourceAlpha' stdDeviation='2'/>"
+          "<feOffset dx='6' dy='4' result='a'/>"
+          "<feFlood flood-color='blue'/>"
+          "<feComposite operator='in' in2='a'/>"
+          "<feMerge><feMergeNode/><feMergeNode in='SourceGraphic'/></feMerge>"
+          "</filter></defs>"
+          "<text x='10' y='40' font-size='20' fill='red' filter='url(#s)'>XX</text>"),
+      "text_shadow_blurred_matches_filter", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextEmphasis, GeometrySkipsSpacesAndPunctuationAndResolvesAutoShape) {
+  auto doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& engine = doc.registry().ctx().get<TextEngine>();
+  TextRun run;
+  run.font = doc.registry().ctx().get<FontManager>().defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0},
+      {.glyphIndex = 3, .xPosition = 10, .yPosition = 40, .xAdvance = 10, .cluster = 1},
+      {.glyphIndex = 3, .xPosition = 20, .yPosition = 40, .xAdvance = 10, .cluster = 2},
+      {.glyphIndex = 3, .xPosition = 30, .yPosition = 40, .xAdvance = 10, .cluster = 3},
+  };
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::FilledAutoShape, {}};
+  emp.color = css::RGBA::RGB(255, 0, 0);
+  EmitTextEmphasisPaths(run, emp, "A ,B", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(2));
+  EXPECT_LT(marks[0].bounds().bottomRight.y, 24.0);
+  EXPECT_LT(marks[1].bounds().bottomRight.y, 24.0);
+  EXPECT_LT((marks[0].bounds().topLeft.x + marks[0].bounds().bottomRight.x) * 0.5, 10.0);
+  EXPECT_GT((marks[1].bounds().topLeft.x + marks[1].bounds().bottomRight.x) * 0.5, 30.0);
+
+  marks.clear();
+  emp.style = {TextEmphasisStyle::Kind::OpenCircle, {}};
+  emp.position.horizontal = TextEmphasisPosition::Horizontal::Under;
+  EmitTextEmphasisPaths(run, emp, "A ,B", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(2));
+  EXPECT_GT(marks[0].bounds().topLeft.y, 44.0);
+  const auto closeCount = [](const Path& path) {
+    return std::count_if(
+        path.commands().begin(), path.commands().end(),
+        [](const Path::Command& cmd) { return cmd.verb == Path::Verb::ClosePath; });
+  };
+  EXPECT_EQ(closeCount(marks[0]), 2);
+
+  marks.clear();
+  run.writingMode = WritingMode::VerticalRl;
+  run.glyphs = {
+      {.glyphIndex = 3,
+       .xPosition = 50,
+       .yPosition = 20,
+       .xAdvance = 0,
+       .yAdvance = 10,
+       .cluster = 0},
+  };
+  emp.style = {TextEmphasisStyle::Kind::FilledAutoShape, {}};
+  emp.position.vertical = TextEmphasisPosition::Vertical::Right;
+  EmitTextEmphasisPaths(run, emp, "A", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  // Vertical `filled` resolves to sesame (polygon with 4 edges), placed to the right of x=50.
+  EXPECT_EQ(closeCount(marks[0]), 1);
+  EXPECT_GT((marks[0].bounds().topLeft.x + marks[0].bounds().bottomRight.x) * 0.5, 50.0);
+  EXPECT_THAT(marks[0].commands(), testing::SizeIs(5));
+}
+
+TEST(TextEmphasis, RetainsMarkOnSpaceWithCombiningCharacter) {
+  auto doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& engine = doc.registry().ctx().get<TextEngine>();
+  TextRun run;
+  run.font = doc.registry().ctx().get<FontManager>().defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0},
+      {.glyphIndex = 3, .xPosition = 10, .yPosition = 40, .xAdvance = 10, .cluster = 1},
+  };
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::FilledDot, {}};
+  emp.color = css::RGBA::RGB(255, 0, 0);
+  EmitTextEmphasisPaths(run, emp, " \x20\xCC\x81", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  EXPECT_THAT((marks[0].bounds().topLeft.x + marks[0].bounds().bottomRight.x) * 0.5,
+              testing::DoubleNear(15.0, 0.25));
+}
+
+TEST(TextEmphasis, CustomMarkPreservesFontVariantAndSmallCapsSynthesis) {
+  class VariantRecordingBackend final : public tests::DecorationBackend {
+  public:
+    explicit VariantRecordingBackend(std::vector<FontVariant>& seen) : seen_(seen) {}
+    using tests::DecorationBackend::shapeRun;
+    ShapedRun shapeRun(FontHandle font, float size, std::string_view text, size_t begin,
+                       size_t length, bool vertical, FontVariant variant,
+                       bool forceLogicalOrder) const override {
+      seen_.push_back(variant);
+      return tests::DecorationBackend::shapeRun(font, size, text, begin, length, vertical, variant,
+                                                forceLogicalOrder);
+    }
+
+  private:
+    std::vector<FontVariant>& seen_;
+  };
+  std::vector<FontVariant> seen;
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  registry.ctx().erase<TextEngine>();
+  registry.ctx().emplace<TextEngine>(fonts, registry,
+                                     std::make_unique<VariantRecordingBackend>(seen));
+  auto& engine = registry.ctx().get<TextEngine>();
+  TextRun run;
+  run.font = fonts.defaultFont();
+  run.glyphs = {{.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0}};
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::String, RcString("a")};
+  emp.color = css::RGBA::RGB(255, 0, 0);
+  components::ComputedTextComponent::TextSpan span;
+  span.fontVariant = FontVariant::SmallCaps;
+  span.fontSynthesisSmallCaps = FontSynthesisSmallCaps::Auto;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  std::vector<Path> marks;
+  EmitTextEmphasisPaths(
+      run, emp, "X", 20.0f, engine, work, [&](const Path& p) { marks.push_back(p); }, &span);
+  span.fontSynthesisSmallCaps = FontSynthesisSmallCaps::None;
+  EmitTextEmphasisPaths(
+      run, emp, "X", 20.0f, engine, work, [&](const Path& p) { marks.push_back(p); }, &span);
+  EXPECT_THAT(seen, testing::ElementsAre(FontVariant::SmallCaps, FontVariant::Normal));
+}
+
+TEST(TextEmphasis, RendersFilledOpenAndCurrentColorMarksExactly) {
+  constexpr std::string_view kOneRedGlyph = "<rect x='10' y='38' width='1' height='2' fill='red'/>";
+  // DecorationBackend at font-size 20: ascent 16, descent -4, markSize 10.
+  // Glyph center x = 15, over center y = 40 - 16 - 6 = 18, under center y = 40 + 4 + 6 = 50.
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' color='lime' "
+                            "style='text-emphasis:filled triangle'>X</text>"),
+      RenderDecorationScene("<polygon points='15,14.4 18.6,20.8 11.4,20.8' fill='lime'/>" +
+                            std::string(kOneRedGlyph)),
+      "emphasis_filled_triangle_currentcolor", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='none' "
+                            "style='text-emphasis:filled triangle blue'>X</text>"),
+      RenderDecorationScene("<polygon points='15,14.4 18.6,20.8 11.4,20.8' fill='blue'/>"),
+      "emphasis_filled_triangle_fill_none", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='10' y='40' font-size='20' fill='red' "
+          "style='text-emphasis:open triangle blue;text-emphasis-position:under'>X</text>"),
+      RenderDecorationScene("<path fill='blue' d='M15,46.4 L18.6,52.8 L11.4,52.8 Z "
+                            "M13,51.9 L17,51.9 L15,48.2 Z'/>" +
+                            std::string(kOneRedGlyph)),
+      "emphasis_open_triangle_under", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='red' "
+                            "style='text-emphasis:filled dot blue'>X</text>"),
+      RenderDecorationScene("<circle cx='15' cy='18' r='2.2' fill='blue'/>" +
+                            std::string(kOneRedGlyph)),
+      "emphasis_filled_dot", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, PreservesPatternPaintAcrossShadowAndForeground) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<defs><pattern id='p' width='10' height='10' patternUnits='userSpaceOnUse'>"
+          "<rect width='10' height='10' fill='red'/></pattern></defs>"
+          "<text x='10' y='40' font-size='20' fill='url(#p)' "
+          "style='text-shadow:5px 6px 0 blue'>XX</text>"),
+      RenderDecorationScene("<rect x='15' y='44' width='1' height='2' fill='blue'/>"
+                            "<rect x='25' y='44' width='1' height='2' fill='blue'/>" +
+                            std::string(kRedGlyphs)),
+      "text_shadow_pattern_preserved", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, IncludesLargeSpanAndUnderlineOffsetWithoutClipping) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='10' fill='red'>"
+                            "<tspan font-size='20' style='text-decoration:underline;"
+                            "text-decoration-thickness:2px;text-underline-offset:12px;"
+                            "text-shadow:4px 5px 0 blue'>XX</tspan></text>"),
+      RenderDecorationScene("<rect x='14' y='57' width='20' height='2' fill='blue'/>"
+                            "<rect x='14' y='43' width='1' height='2' fill='blue'/>"
+                            "<rect x='24' y='43' width='1' height='2' fill='blue'/>"
+                            "<rect x='10' y='52' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "text_shadow_large_span_and_underline_offset", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextEmphasis, KeepsSymbolsAndAuthorPunctuationMarkString) {
+  auto doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& engine = doc.registry().ctx().get<TextEngine>();
+  TextRun run;
+  run.font = doc.registry().ctx().get<FontManager>().defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0},
+      {.glyphIndex = 3, .xPosition = 10, .yPosition = 40, .xAdvance = 10, .cluster = 1},
+      {.glyphIndex = 3, .xPosition = 20, .yPosition = 40, .xAdvance = 10, .cluster = 2},
+      {.glyphIndex = 3, .xPosition = 30, .yPosition = 40, .xAdvance = 10, .cluster = 3},
+      {.glyphIndex = 3, .xPosition = 40, .yPosition = 40, .xAdvance = 10, .cluster = 4},
+  };
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::String, RcString("!")};
+  emp.color = css::RGBA::RGB(0, 0, 255);
+  EmitTextEmphasisPaths(run, emp, "A$+!B", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  // Content skips `!` (punctuation) while keeping `$` and `+` (symbols); author mark `!` renders.
+  EXPECT_THAT(marks, testing::SizeIs(4));
+}
+
+TEST(TextEmphasis, CustomMarkPreservesCompleteFirstGrapheme) {
+  class CombiningMarkBackend final : public tests::DecorationBackend {
+  public:
+    mutable std::string lastShapedUtf8;
+
+    Path glyphOutline(FontHandle, int glyphIndex, float) const override {
+      if (glyphIndex == 10) {
+        return PathBuilder().addRect(Box2d::FromXYWH(0, -6, 6, 6)).build();
+      }
+      if (glyphIndex == 11) {
+        return PathBuilder().addRect(Box2d::FromXYWH(0, -3, 4, 3)).build();
+      }
+      if (glyphIndex == 12) {
+        return PathBuilder().addRect(Box2d::FromXYWH(0, -100, 100, 100)).build();
+      }
+      return Path();
+    }
+
+    ShapedRun shapeRun(FontHandle, float, std::string_view text, size_t begin, size_t length, bool,
+                       FontVariant, bool) const override {
+      const std::string_view slice = text.substr(begin, std::min(length, text.size() - begin));
+      lastShapedUtf8.assign(slice.data(), slice.size());
+      ShapedRun run;
+      for (size_t offset = 0; offset < slice.size();) {
+        const auto [cp, bytes] = Utf8::NextCodepoint(slice.substr(offset));
+        if (bytes <= 0) {
+          break;
+        }
+        if (cp == U'e') {
+          run.glyphs.push_back(
+              {.glyphIndex = 10, .xAdvance = 8, .cluster = static_cast<uint32_t>(offset)});
+        } else if (cp == 0x0301) {
+          run.glyphs.push_back({.glyphIndex = 11,
+                                .xAdvance = 0,
+                                .xKern = 1,
+                                .xOffset = -5,
+                                .yOffset = -9,
+                                .cluster = static_cast<uint32_t>(offset)});
+        } else {
+          run.glyphs.push_back(
+              {.glyphIndex = 12, .xAdvance = 12, .cluster = static_cast<uint32_t>(offset)});
+        }
+        offset += static_cast<size_t>(bytes);
+      }
+      return run;
+    }
+  };
+
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  auto backend = std::make_unique<CombiningMarkBackend>();
+  const CombiningMarkBackend* backendPtr = backend.get();
+  registry.ctx().erase<TextEngine>();
+  registry.ctx().emplace<TextEngine>(fonts, registry, std::move(backend));
+  auto& engine = registry.ctx().get<TextEngine>();
+
+  TextRun run;
+  run.font = fonts.defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.glyphs = {{.glyphIndex = 10, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0}};
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::String, RcString("e\xCC\x81x")};
+  emp.color = css::RGBA::RGB(0, 0, 255);
+  EmitTextEmphasisPaths(run, emp, "A", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+
+  EXPECT_EQ(backendPtr->lastShapedUtf8, "e\xCC\x81");
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  const Box2d bounds = marks.front().bounds();
+  EXPECT_THAT(bounds.bottomRight.x - bounds.topLeft.x, testing::DoubleNear(8.0, 0.01));
+  EXPECT_THAT(bounds.bottomRight.y - bounds.topLeft.y, testing::DoubleNear(12.0, 0.01));
+  int moveCount = 0;
+  for (const Path::Command& cmd : marks.front().commands()) {
+    if (cmd.verb == Path::Verb::MoveTo) {
+      ++moveCount;
+    }
+  }
+  EXPECT_EQ(moveCount, 2);
+}
+
+TEST(TextEmphasis, CustomMarkBudgetPreventsShapingAndDecodeWhenExhausted) {
+  class CountingDecorationBackend final : public tests::DecorationBackend {
+  public:
+    mutable int shapeCalls = 0;
+    mutable int outlineCalls = 0;
+    mutable bool manyGlyphs = false;
+
+    Path glyphOutline(FontHandle, int, float) const override {
+      ++outlineCalls;
+      return PathBuilder().addRect(Box2d::FromXYWH(0, -6, 6, 6)).build();
+    }
+
+    ShapedRun shapeRun(FontHandle, float, std::string_view, size_t, size_t, bool, FontVariant,
+                       bool) const override {
+      ++shapeCalls;
+      ShapedRun run;
+      const int count = manyGlyphs ? 17 : 2;
+      for (int i = 0; i < count; ++i) {
+        run.glyphs.push_back(
+            {.glyphIndex = 10, .xAdvance = 8, .cluster = static_cast<uint32_t>(i)});
+      }
+      return run;
+    }
+  };
+
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  auto backend = std::make_unique<CountingDecorationBackend>();
+  const CountingDecorationBackend* backendPtr = backend.get();
+  registry.ctx().erase<TextEngine>();
+  registry.ctx().emplace<TextEngine>(fonts, registry, std::move(backend));
+  auto& engine = registry.ctx().get<TextEngine>();
+
+  TextRun run;
+  run.font = fonts.defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.glyphs = {{.glyphIndex = 10, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0}};
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::String, RcString("e\xCC\x81")};
+  emp.color = css::RGBA::RGB(0, 0, 255);
+  std::vector<Path> marks;
+
+  // Already exhausted work skips shaping and outline decoding entirely.
+  std::size_t work = 0;
+  EmitTextEmphasisPaths(run, emp, "A", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  EXPECT_EQ(backendPtr->shapeCalls, 0);
+  EXPECT_EQ(backendPtr->outlineCalls, 0);
+  EXPECT_THAT(marks, testing::IsEmpty());
+
+  // Oversized combining sequence fails closed before shaping.
+  std::string longGrapheme = "e";
+  for (int i = 0; i < 20; ++i) {
+    longGrapheme += "\xCC\x81";
+  }
+  components::ResolvedTextEmphasis longEmp = emp;
+  longEmp.style.text = RcString(longGrapheme);
+  work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, longEmp, "A", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  EXPECT_EQ(backendPtr->shapeCalls, 0);
+  EXPECT_EQ(backendPtr->outlineCalls, 0);
+  EXPECT_THAT(marks, testing::IsEmpty());
+
+  // Work smaller than the shaping input byte count rejects before shaping.
+  work = 1;
+  EmitTextEmphasisPaths(run, emp, "A", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  EXPECT_EQ(work, 0u);
+  EXPECT_EQ(backendPtr->shapeCalls, 0);
+  EXPECT_EQ(backendPtr->outlineCalls, 0);
+  EXPECT_THAT(marks, testing::IsEmpty());
+
+  // Shaping expanding past the glyph cap stops before decoding any glyph outline.
+  backendPtr->manyGlyphs = true;
+  work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, emp, "A", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  EXPECT_EQ(backendPtr->shapeCalls, 1);
+  EXPECT_EQ(backendPtr->outlineCalls, 0);
+  EXPECT_THAT(marks, testing::IsEmpty());
+}
+
+TEST(TextEmphasis, CustomMarkRespectsFontSynthesisPermission) {
+  class SynthesisRecordingBackend final : public tests::DecorationBackend {
+  public:
+    mutable std::vector<bool> obliqueFlags;
+
+    Path glyphOutline(FontHandle, int, float) const override {
+      ADD_FAILURE() << "Expected explicit allowSyntheticOblique overload";
+      return Path();
+    }
+
+    Path glyphOutline(FontHandle, int, float, bool allowSyntheticOblique) const override {
+      obliqueFlags.push_back(allowSyntheticOblique);
+      return PathBuilder().addRect(Box2d::FromXYWH(0, -6, 6, 6)).build();
+    }
+
+    Path glyphOutlineWithVariations(FontHandle, int, float, bool allowSyntheticOblique,
+                                    const FontVariationSettings&) const override {
+      obliqueFlags.push_back(allowSyntheticOblique);
+      return PathBuilder().addRect(Box2d::FromXYWH(0, -6, 6, 6)).build();
+    }
+
+    ShapedRun shapeRun(FontHandle, float, std::string_view, size_t, size_t, bool, FontVariant,
+                       bool) const override {
+      ShapedRun run;
+      run.glyphs.push_back({.glyphIndex = 10, .xAdvance = 8, .cluster = 0});
+      return run;
+    }
+  };
+
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  auto backend = std::make_unique<SynthesisRecordingBackend>();
+  const SynthesisRecordingBackend* backendPtr = backend.get();
+  registry.ctx().erase<TextEngine>();
+  registry.ctx().emplace<TextEngine>(fonts, registry, std::move(backend));
+  auto& engine = registry.ctx().get<TextEngine>();
+
+  TextRun run;
+  run.font = fonts.defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.glyphs = {{.glyphIndex = 10, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0}};
+  components::ComputedTextComponent::TextSpan span;
+  span.fontStyle.style = FontStyle::Italic;
+  span.fontSynthesisStyle = FontSynthesisStyle::None;
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::String, RcString("A")};
+  emp.color = css::RGBA::RGB(0, 0, 255);
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, emp, "X", 20.0f, engine, work, [](const Path&) {}, &span);
+  span.fontSynthesisStyle = FontSynthesisStyle::Auto;
+  work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, emp, "X", 20.0f, engine, work, [](const Path&) {}, &span);
+  EXPECT_THAT(backendPtr->obliqueFlags, testing::ElementsAre(false, true));
+}
+
+TEST(TextEmphasis, HorizontalVerticalTextPathAggregatesMultiGlyphCluster) {
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  auto& engine = registry.ctx().get<TextEngine>();
+
+  TextRun run;
+  run.font = fonts.defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.onPath = true;
+  run.glyphs = {
+      {.glyphIndex = 10,
+       .xPosition = 100,
+       .yPosition = 10,
+       .xAdvance = 10,
+       .rotateDegrees = 90,
+       .cluster = 0},
+      {.glyphIndex = 11,
+       .xPosition = 100,
+       .yPosition = 20,
+       .xAdvance = 6,
+       .rotateDegrees = 90,
+       .cluster = 0},
+  };
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::FilledDot, RcString()};
+  emp.color = css::RGBA::RGB(0, 0, 255);
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, emp, "\xE0\xA4\x95\xE0\xA4\xBF", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  const Box2d bounds = marks[0].bounds();
+  EXPECT_THAT((bounds.topLeft.y + bounds.bottomRight.y) * 0.5, testing::DoubleNear(18.0, 0.25));
+
+  run.glyphs = {
+      {.glyphIndex = 10,
+       .xPosition = 100,
+       .yPosition = 20,
+       .xAdvance = 10,
+       .rotateDegrees = 90,
+       .cluster = 0},
+      {.glyphIndex = 11,
+       .xPosition = 100,
+       .yPosition = 10,
+       .xAdvance = 6,
+       .rotateDegrees = 90,
+       .cluster = 0},
+  };
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, emp, "\xE0\xA4\x95\xE0\xA4\xBF", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  const Box2d reversedBounds = marks[0].bounds();
+  EXPECT_THAT((reversedBounds.topLeft.y + reversedBounds.bottomRight.y) * 0.5,
+              testing::DoubleNear(20.0, 0.25));
+}
+
+TEST(TextEmphasis, CrossSpanDevanagariGraphemeAggregatesBeforeEmit) {
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  auto& engine = registry.ctx().get<TextEngine>();
+
+  components::ComputedTextComponent::TextSpan s0;
+  s0.text = RcString("\xE0\xA4\xA8\xE0\xA4\xAE\xE0\xA4\xB8");  // नमस (9 bytes)
+  s0.start = 0;
+  s0.end = 9;
+  s0.emphasis = components::ResolvedTextEmphasis{{TextEmphasisStyle::Kind::FilledDot, RcString()},
+                                                 css::RGBA::RGB(0, 0, 255),
+                                                 TextEmphasisPosition{}};
+  components::ComputedTextComponent::TextSpan s1;
+  s1.text = RcString("\xE0\xA5\x8D\xE0\xA4\xA4\xE0\xA5\x87");  // ्ते (9 bytes)
+  s1.start = 0;
+  s1.end = 9;
+  s1.emphasis = s0.emphasis;
+  const std::array<components::ComputedTextComponent::TextSpan, 2> spans{s0, s1};
+
+  TextRun r0;
+  r0.font = fonts.defaultFont();
+  r0.writingMode = WritingMode::HorizontalTb;
+  r0.glyphs = {
+      {.glyphIndex = 10, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0},
+      {.glyphIndex = 11, .xPosition = 10, .yPosition = 40, .xAdvance = 10, .cluster = 3},
+      {.glyphIndex = 12, .xPosition = 20, .yPosition = 40, .xAdvance = 10, .cluster = 6},
+  };
+  TextRun r1;
+  r1.font = fonts.defaultFont();
+  r1.writingMode = WritingMode::HorizontalTb;
+  r1.shapedWithPreviousRun = true;
+  r1.glyphs = {
+      {.glyphIndex = 13, .xPosition = 30, .yPosition = 40, .xAdvance = 14, .cluster = 3},
+  };
+  const std::array<TextRun, 2> runs{r0, r1};
+
+  CrossSpanEmphasisCache cache;
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  for (std::size_t i = 0; i < runs.size(); ++i) {
+    EmitCachedTextEmphasisPaths(
+        runs, spans, i, *spans[i].emphasis, 20.0f, engine, work,
+        [&](const Path& p) { marks.push_back(p); }, cache);
+  }
+  ASSERT_THAT(marks, testing::SizeIs(3));
+  const Box2d lastMark = marks[2].bounds();
+  EXPECT_THAT((lastMark.topLeft.x + lastMark.bottomRight.x) * 0.5, testing::DoubleNear(32.0, 0.25));
+}
+
+TEST(TextEmphasis, MeasureTextEmphasisPaddingCachesAndSharesWorkBudget) {
+  class CountingBackend final : public tests::DecorationBackend {
+  public:
+    explicit CountingBackend(int& calls) : calls_(calls) {}
+    using tests::DecorationBackend::shapeRun;
+    ShapedRun shapeRun(FontHandle, float, std::string_view, size_t, size_t, bool, FontVariant,
+                       bool) const override {
+      ++calls_;
+      ShapedRun run;
+      run.glyphs.push_back({.glyphIndex = 10, .xAdvance = 80, .cluster = 0});
+      return run;
+    }
+
+  private:
+    int& calls_;
+  };
+  int calls = 0;
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  registry.ctx().erase<TextEngine>();
+  registry.ctx().emplace<TextEngine>(fonts, registry, std::make_unique<CountingBackend>(calls));
+  auto& engine = registry.ctx().get<TextEngine>();
+  const FontHandle font = fonts.defaultFont();
+  EmphasisPaddingCache cache;
+  const TextEmphasisStyle styleA{TextEmphasisStyle::Kind::String, RcString("A")};
+  const TextEmphasisStyle styleB{TextEmphasisStyle::Kind::String, RcString("B")};
+  const double first =
+      MeasureTextEmphasisPadding(styleA, 20.0, font, engine, nullptr, {}, nullptr, {}, &cache);
+  const double second =
+      MeasureTextEmphasisPadding(styleA, 20.0, font, engine, nullptr, {}, nullptr, {}, &cache);
+  EXPECT_EQ(first, second);
+  EXPECT_EQ(calls, 1);
+  cache.remainingWork = 0;
+  const double exhausted =
+      MeasureTextEmphasisPadding(styleB, 20.0, font, engine, nullptr, {}, nullptr, {}, &cache);
+  EXPECT_DOUBLE_EQ(exhausted, 20.0 * 1.4);
+  EXPECT_EQ(calls, 1);
+}
+
+TEST(TextEmphasis, MeasureTextEmphasisPaddingIncludesWideCustomMark) {
+  class WideMarkBackend final : public tests::DecorationBackend {
+  public:
+    using tests::DecorationBackend::glyphOutline;
+    Path glyphOutline(FontHandle, int, float, bool) const override {
+      return PathBuilder().addRect(Box2d::FromXYWH(0, -10, 120, 10)).build();
+    }
+    ShapedRun shapeRun(FontHandle, float, std::string_view, size_t, size_t, bool, FontVariant,
+                       bool) const override {
+      ShapedRun run;
+      run.glyphs.push_back({.glyphIndex = 10, .xAdvance = 120, .cluster = 0});
+      return run;
+    }
+  };
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  registry.ctx().erase<TextEngine>();
+  registry.ctx().emplace<TextEngine>(fonts, registry, std::make_unique<WideMarkBackend>());
+  auto& engine = registry.ctx().get<TextEngine>();
+
+  const TextEmphasisStyle custom{TextEmphasisStyle::Kind::String, RcString("W")};
+  const double pad = MeasureTextEmphasisPadding(custom, 20.0, fonts.defaultFont(), engine);
+  EXPECT_THAT(pad, testing::Ge(20.0 * 1.4 + 60.0));
+}
+
+TEST(TextUnderlineOffsetAndPosition, SidewaysLrUnderMapsToRightSide) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='50' y='20' font-size='20' fill='red' text-anchor='end' "
+          "style='writing-mode:sideways-lr;text-decoration:underline;"
+          "text-decoration-thickness:2px;text-underline-position:under'>XX</text>"),
+      RenderDecorationScene("<g transform='matrix(0 -1 1 0 50 20)'>"
+                            "<rect x='-20' y='4' width='20' height='2' fill='red'/>"
+                            "<rect x='-20' y='-2' width='1' height='2' fill='red'/>"
+                            "<rect x='-10' y='-2' width='1' height='2' fill='red'/></g>"),
+      "underline_position_sideways_lr_under", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextUnderlineOffsetAndPosition, VerticalRightSwapsOverlineToOppositeSide) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='50' y='20' font-size='20' fill='red' "
+          "style='writing-mode:sideways-rl;text-decoration:underline overline;"
+          "text-decoration-thickness:2px;text-underline-position:right'>XX</text>"),
+      RenderDecorationScene("<g transform='matrix(0 1 -1 0 50 20)'>"
+                            "<rect x='0' y='-18' width='20' height='2' fill='red'/>"
+                            "<rect x='0' y='7' width='20' height='2' fill='red'/>"
+                            "<rect x='0' y='-2' width='1' height='2' fill='red'/>"
+                            "<rect x='10' y='-2' width='1' height='2' fill='red'/></g>"),
+      "vertical_right_swaps_overline", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextUnderlineOffsetAndPosition, VerticalRightDoubleUnderlineExpandsOutward) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='50' y='20' font-size='20' fill='red' "
+          "style='writing-mode:sideways-rl;text-decoration:underline double;"
+          "text-decoration-thickness:2px;text-underline-position:right'>XX</text>"),
+      RenderDecorationScene("<g transform='matrix(0 1 -1 0 50 20)'>"
+                            "<rect x='0' y='-18' width='20' height='2' fill='red'/>"
+                            "<rect x='0' y='-22' width='20' height='2' fill='red'/>"
+                            "<rect x='0' y='-2' width='1' height='2' fill='red'/>"
+                            "<rect x='10' y='-2' width='1' height='2' fill='red'/></g>"),
+      "vertical_right_double_underline", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextEmphasis, UnicodeCategoriesAndLigatureUnits) {
+  auto doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& engine = doc.registry().ctx().get<TextEngine>();
+  TextRun run;
+  run.font = doc.registry().ctx().get<FontManager>().defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::FilledDot, {}};
+  emp.color = css::RGBA::RGB(0, 0, 255);
+
+  // `・` (U+30FB) and `؟` (U+061F) are skipped; `＋` (U+FF0B), `％` (U+FF05), `＃` (U+FF03) kept.
+  const std::string_view unicodeText = "\xE3\x83\xBB\xD8\x9F\xEF\xBC\x8B\xEF\xBC\x85\xEF\xBC\x83";
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0},
+      {.glyphIndex = 3, .xPosition = 10, .yPosition = 40, .xAdvance = 10, .cluster = 3},
+      {.glyphIndex = 3, .xPosition = 20, .yPosition = 40, .xAdvance = 10, .cluster = 5},
+      {.glyphIndex = 3, .xPosition = 30, .yPosition = 40, .xAdvance = 10, .cluster = 8},
+      {.glyphIndex = 3, .xPosition = 40, .yPosition = 40, .xAdvance = 10, .cluster = 11},
+  };
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, emp, unicodeText, 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  EXPECT_THAT(marks, testing::SizeIs(3));
+
+  // One ligature glyph covering "fi" emits two marks (25% and 75% advance); "e\u0301" emits one.
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 20, .cluster = 0},
+      {.glyphIndex = 3, .xPosition = 20, .yPosition = 40, .xAdvance = 10, .cluster = 2},
+  };
+  EmitTextEmphasisPaths(run, emp, "fie\xCC\x81", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(3));
+  const auto centerX = [](const Path& mark) {
+    const Box2d b = mark.bounds();
+    return (b.topLeft.x + b.bottomRight.x) * 0.5;
+  };
+  EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(5.0, 0.5));
+  EXPECT_THAT(centerX(marks[1]), testing::DoubleNear(15.0, 0.5));
+  EXPECT_THAT(centerX(marks[2]), testing::DoubleNear(25.0, 0.5));
+
+  // Emoji modifier sequence (U+1F44D U+1F3FD) shaped as one glyph emits one centered mark.
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 20, .cluster = 0},
+  };
+  EmitTextEmphasisPaths(run, emp, "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(10.0, 0.5));
+
+  // Multi-glyph single grapheme (Devanagari U+0915 U+093F) emits one centered mark in either order.
+  for (const bool reversed : {false, true}) {
+    marks.clear();
+    work = Path::kMaximumGeometryQueryWork;
+    const TextGlyph first{
+        .glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 6, .cluster = 0};
+    const TextGlyph second{
+        .glyphIndex = 3, .xPosition = 6, .yPosition = 40, .xAdvance = 8, .cluster = 0};
+    run.glyphs =
+        reversed ? std::vector<TextGlyph>{second, first} : std::vector<TextGlyph>{first, second};
+    EmitTextEmphasisPaths(run, emp, "\xE0\xA4\x95\xE0\xA4\xBF", 20.0f, engine, work,
+                          [&](const Path& p) { marks.push_back(p); });
+    ASSERT_THAT(marks, testing::SizeIs(1));
+    EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(7.0, 0.5));
+  }
+
+  // Split-cluster single grapheme (basic backend byte-offset clusters 0 and 3 for U+0915 U+093F)
+  // emits one centered mark across both glyphs in either order.
+  for (const bool reversed : {false, true}) {
+    marks.clear();
+    work = Path::kMaximumGeometryQueryWork;
+    const TextGlyph first{
+        .glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 7.62, .cluster = 0};
+    const TextGlyph second{
+        .glyphIndex = 4, .xPosition = 7.62, .yPosition = 40, .xAdvance = 2.59, .cluster = 3};
+    run.glyphs =
+        reversed ? std::vector<TextGlyph>{second, first} : std::vector<TextGlyph>{first, second};
+    EmitTextEmphasisPaths(run, emp, "\xE0\xA4\x95\xE0\xA4\xBF", 20.0f, engine, work,
+                          [&](const Path& p) { marks.push_back(p); });
+    ASSERT_THAT(marks, testing::SizeIs(1));
+    EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(5.105, 0.5));
+  }
+
+  // Ligature glyph plus zero-advance combining glyph at cluster 0 ("fi\u0305") emits two marks.
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 20, .cluster = 0},
+      {.glyphIndex = 4, .xPosition = 10, .yPosition = 40, .xAdvance = 0, .cluster = 0},
+  };
+  EmitTextEmphasisPaths(run, emp, "fi\xCC\x85", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(2));
+  EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(5.0, 0.5));
+  EXPECT_THAT(centerX(marks[1]), testing::DoubleNear(15.0, 0.5));
+
+  // Sideways-lr multi-glyph cluster with negative advances unions normalized intervals.
+  run.writingMode = WritingMode::SidewaysLr;
+  for (const bool reversed : {false, true}) {
+    marks.clear();
+    work = Path::kMaximumGeometryQueryWork;
+    const TextGlyph first{
+        .glyphIndex = 3, .xPosition = 40, .yPosition = 60, .yAdvance = -10.36, .cluster = 0};
+    const TextGlyph second{
+        .glyphIndex = 3, .xPosition = 40, .yPosition = 49.64, .yAdvance = -10.06, .cluster = 0};
+    run.glyphs =
+        reversed ? std::vector<TextGlyph>{second, first} : std::vector<TextGlyph>{first, second};
+    EmitTextEmphasisPaths(run, emp, "\xE0\xA4\x95\xE0\xA4\xBF", 20.0f, engine, work,
+                          [&](const Path& p) { marks.push_back(p); });
+    ASSERT_THAT(marks, testing::SizeIs(1));
+    const Box2d b = marks[0].bounds();
+    EXPECT_THAT((b.topLeft.y + b.bottomRight.y) * 0.5, testing::DoubleNear(49.79, 0.5));
+  }
+}
+
+TEST(TextEmphasis, CrossSpanEmphasisTextUsesCombinedSourceAndExternalBoundaries) {
+  auto doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& engine = doc.registry().ctx().get<TextEngine>();
+  const FontHandle font = doc.registry().ctx().get<FontManager>().defaultFont();
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  components::ResolvedTextEmphasis emp;
+  emp.style.kind = TextEmphasisStyle::Kind::FilledDot;
+  emp.color = css::RGBA::RGB(0, 0, 255);
+  auto makeSpan = [](const char* text) {
+    components::ComputedTextComponent::TextSpan span;
+    span.text = RcString(text);
+    span.start = 0;
+    span.end = std::string_view(text).size();
+    span.emphasis = components::ResolvedTextEmphasis{};
+    return span;
+  };
+  const auto centerX = [](const Path& p) {
+    const Box2d b = p.bounds();
+    return (b.topLeft.x + b.bottomRight.x) * 0.5;
+  };
+
+  // Ligated cross-span pair ("f" + "i") merged into run 0 emits two marks from combined "fi".
+  std::vector<TextRun> ligatedRuns(2);
+  ligatedRuns[0].font = font;
+  ligatedRuns[0].glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 20, .cluster = 0}};
+  ligatedRuns[1].font = font;
+  ligatedRuns[1].shapedWithPreviousRun = true;
+  const std::vector<components::ComputedTextComponent::TextSpan> ligatedSpans = {makeSpan("f"),
+                                                                                 makeSpan("i")};
+  std::string buffer;
+  std::vector<std::size_t> external;
+  const std::string_view combinedFi =
+      ResolveCrossSpanEmphasisText(ligatedRuns, ligatedSpans, 0, buffer, external);
+  EXPECT_THAT(combinedFi, testing::Eq("fi"));
+  EXPECT_THAT(external, testing::IsEmpty());
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(
+      ligatedRuns[0], emp, combinedFi, 20.0f, engine, work,
+      [&](const Path& p) { marks.push_back(p); }, nullptr, {}, {}, external);
+  ASSERT_THAT(marks, testing::SizeIs(2));
+  EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(5.0, 0.5));
+  EXPECT_THAT(centerX(marks[1]), testing::DoubleNear(15.0, 0.5));
+
+  // Unligated cross-span pair ("a" + "b") bounds run 0 via externalClusterBounds={1} (1 mark each).
+  std::vector<TextRun> splitRuns(2);
+  splitRuns[0].font = font;
+  splitRuns[0].glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0}};
+  splitRuns[1].font = font;
+  splitRuns[1].shapedWithPreviousRun = true;
+  splitRuns[1].glyphs = {
+      {.glyphIndex = 4, .xPosition = 10, .yPosition = 40, .xAdvance = 10, .cluster = 0}};
+  const std::vector<components::ComputedTextComponent::TextSpan> splitSpans = {makeSpan("a"),
+                                                                               makeSpan("b")};
+  const std::string_view combinedAb =
+      ResolveCrossSpanEmphasisText(splitRuns, splitSpans, 0, buffer, external);
+  EXPECT_THAT(combinedAb, testing::Eq("ab"));
+  EXPECT_THAT(external, testing::ElementsAre(1u));
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(
+      splitRuns[0], emp, combinedAb, 20.0f, engine, work,
+      [&](const Path& p) { marks.push_back(p); }, nullptr, {}, {}, external);
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(5.0, 0.5));
+
+  // Unligated combining mark split across spans ("a" + U+0301) emits zero duplicate marks on run 1.
+  const std::vector<components::ComputedTextComponent::TextSpan> combiningSpans = {
+      makeSpan("a"), makeSpan("\u0301")};
+  std::size_t baseOffset = 0;
+  const std::string_view combinedMark =
+      ResolveCrossSpanEmphasisText(splitRuns, combiningSpans, 1, buffer, external, &baseOffset);
+  EXPECT_THAT(combinedMark, testing::Eq("a\u0301"));
+  EXPECT_THAT(baseOffset, testing::Eq(1u));
+  EXPECT_THAT(external, testing::ElementsAre(0u));
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(
+      splitRuns[1], emp, combinedMark, 20.0f, engine, work,
+      [&](const Path& p) { marks.push_back(p); }, nullptr, {}, {}, external, baseOffset);
+  EXPECT_THAT(marks, testing::IsEmpty());
+
+  // Reusing CrossSpanEmphasisCache across both runs of a chain emits 1 mark on run 0 and 0 on 1.
+  CrossSpanEmphasisCache cache;
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  EmitCachedTextEmphasisPaths(
+      splitRuns, combiningSpans, 0, emp, 20.0f, engine, work,
+      [&](const Path& p) { marks.push_back(p); }, cache);
+  EXPECT_THAT(marks, testing::SizeIs(1));
+  const auto* cachedPtr = cache.data.get();
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  EmitCachedTextEmphasisPaths(
+      splitRuns, combiningSpans, 1, emp, 20.0f, engine, work,
+      [&](const Path& p) { marks.push_back(p); }, cache);
+  EXPECT_THAT(cache.data.get(), testing::Eq(cachedPtr));
+  EXPECT_THAT(marks, testing::IsEmpty());
+}
+
+TEST(TextShadow, MaskedPrepareTextDrawGeometrySkipsUnlinkedRuns) {
+  auto doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& engine = doc.registry().ctx().get<TextEngine>();
+  const FontHandle font = doc.registry().ctx().get<FontManager>().defaultFont();
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  components::ComputedTextComponent text;
+  auto makeSpan = [](const char* value) {
+    components::ComputedTextComponent::TextSpan span;
+    span.text = RcString(value);
+    span.start = 0;
+    span.end = std::string_view(value).size();
+    return span;
+  };
+  text.spans = {makeSpan("a"), makeSpan("b"), makeSpan("c")};
+  auto prepared = std::make_shared<PreparedTextDraw>();
+  prepared->runs.resize(3);
+  prepared->runs[0].font = font;
+  prepared->runs[0].glyphs = {{.glyphIndex = 3, .xAdvance = 10, .cluster = 0}};
+  prepared->runs[1].font = font;
+  prepared->runs[1].shapedWithPreviousRun = true;
+  prepared->runs[1].glyphs = {{.glyphIndex = 4, .xAdvance = 10, .cluster = 0}};
+  prepared->runs[2].font = font;
+  prepared->runs[2].glyphs = {{.glyphIndex = 5, .xAdvance = 10, .cluster = 0}};
+  const std::array<std::uint8_t, 3> mask = {1, 0, 0};
+  TextParams params;
+  params.preparedTextDraw = prepared;
+  params.spanDrawMask = mask;
+  const TextDrawGeometry geom = PrepareTextDrawGeometry(doc.registry(), text, params, engine);
+  ASSERT_THAT(geom.runs, testing::SizeIs(3));
+  EXPECT_THAT(geom.runs[0].glyphs, testing::SizeIs(1));
+  EXPECT_THAT(geom.runs[1].glyphs, testing::SizeIs(1));
+  EXPECT_THAT(geom.runs[2].glyphs, testing::IsEmpty());
+
+  const std::array<std::uint8_t, 3> middleMask = {0, 1, 0};
+  params.spanDrawMask = middleMask;
+  const TextDrawGeometry middleGeom = PrepareTextDrawGeometry(doc.registry(), text, params, engine);
+  ASSERT_THAT(middleGeom.runs, testing::SizeIs(3));
+  EXPECT_THAT(middleGeom.runs[0].glyphs, testing::SizeIs(1));
+  EXPECT_THAT(middleGeom.runs[1].glyphs, testing::SizeIs(1));
+  EXPECT_THAT(middleGeom.runs[2].glyphs, testing::IsEmpty());
+}
+
+TEST(TextEmphasis, PaintsBeneathLineThrough) {
+  const RendererBitmap bitmap = RenderDecorationScene(
+      "<text x='10' y='40' font-size='20' fill='red' style='text-decoration:line-through;"
+      "text-decoration-thickness:80px;text-emphasis:filled dot blue'>XX</text>");
+  // At the center of the over-positioned emphasis dot, red line-through must cover blue emphasis.
+  const RendererBitmap strikeOnly = RenderDecorationScene(
+      "<text x='10' y='40' font-size='20' fill='red' style='text-decoration:line-through;"
+      "text-decoration-thickness:80px'>XX</text>");
+  editor::tests::CompareBitmapToBitmap(bitmap, strikeOnly, "emphasis_beneath_line_through",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, TransparentFillStillCastsOpaqueShadow) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='40' font-size='20' fill='rgba(255,0,0,0)' "
+                            "style='text-shadow:4px 5px 0 blue'>XX</text>"),
+      RenderDecorationScene("<rect x='14' y='43' width='1' height='2' fill='blue'/>"
+                            "<rect x='24' y='43' width='1' height='2' fill='blue'/>"),
+      "text_shadow_transparent_fill", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, ResolvesLineHeightUnitAgainstElementMetrics) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='20' font-size='20' fill='red' "
+                            "style='line-height:50px;text-shadow:1lh 0 0 blue'>X"
+                            "<tspan style='line-height:100px'>X</tspan></text>"),
+      RenderDecorationScene("<rect x='60' y='18' width='1' height='2' fill='blue'/>"
+                            "<rect x='70' y='18' width='1' height='2' fill='blue'/>"
+                            "<rect x='10' y='18' width='1' height='2' fill='red'/>"
+                            "<rect x='20' y='18' width='1' height='2' fill='red'/>"),
+      "text_shadow_lh_unit", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, SupportsViewportAndChUnits) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='20' font-size='20' fill='red' "
+                            "style='text-shadow:10vw 0 0 blue'>XX</text>"),
+      RenderDecorationScene("<rect x='20' y='18' width='1' height='2' fill='blue'/>"
+                            "<rect x='30' y='18' width='1' height='2' fill='blue'/>"
+                            "<rect x='10' y='18' width='1' height='2' fill='red'/>"
+                            "<rect x='20' y='18' width='1' height='2' fill='red'/>"),
+      "text_shadow_vw_unit", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene("<text x='10' y='20' font-size='20' fill='red' "
+                            "style='text-shadow:1ch 0 0 blue'>XX</text>"),
+      RenderDecorationScene("<text x='10' y='20' font-size='20' fill='red' "
+                            "style='text-shadow:calc(1ch) 0 0 blue'>XX</text>"),
+      "text_shadow_ch_matches_calc", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, AncestorLargeDecorationDoesNotClipShadow) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='10' y='20' font-size='10' fill='red'>"
+          "<tspan font-size='200' style='text-decoration:underline;text-decoration-thickness:2px'>"
+          "<tspan font-size='10' style='text-shadow:4px 5px 0 blue'>XX</tspan></tspan></text>"),
+      RenderDecorationScene("<rect x='14' y='44' width='20' height='2' fill='blue'/>"
+                            "<rect x='14' y='23' width='1' height='2' fill='blue'/>"
+                            "<rect x='24' y='23' width='1' height='2' fill='blue'/>"
+                            "<rect x='10' y='39' width='20' height='2' fill='red'/>"
+                            "<rect x='10' y='18' width='1' height='2' fill='red'/>"
+                            "<rect x='20' y='18' width='1' height='2' fill='red'/>"),
+      "text_shadow_large_ancestor_decoration", editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

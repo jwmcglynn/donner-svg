@@ -20,6 +20,8 @@
 
 namespace donner::editor::ai_import {
 
+struct StreamFilterSpec;
+
 /// PDF `null` literal.
 struct PdfNull {};
 
@@ -219,6 +221,15 @@ public:
   [[nodiscard]] Expected<std::vector<uint8_t>, AiImportError> decodeStream(
       const PdfStream& stream) const;
 
+  /// Decode a raster image stream, preserving a terminal `/DCTDecode` JPEG payload intact.
+  /// @param stream Image XObject stream.
+  /// @param isJpegOut Set true when the returned bytes are raw JPEG data.
+  [[nodiscard]] Expected<std::vector<uint8_t>, AiImportError> decodeStreamForImage(
+      const PdfStream& stream, bool* isJpegOut) const;
+
+  /// Resolve and return the document `/Root` catalog dictionary, if valid.
+  [[nodiscard]] Expected<const PdfDict*, AiImportError> catalogDict() const;
+
   /// Return the resolved page metadata for @p pageIndex.
   /// @param pageIndex Zero-based page index.
   [[nodiscard]] Expected<PdfPageInfo, AiImportError> getPage(std::size_t pageIndex) const;
@@ -237,6 +248,8 @@ private:
   PdfDocument(std::span<const uint8_t> bytes, AiImportLimits limits);
 
   Expected<void, AiImportError> loadXrefChain(std::size_t startOffset);
+  Expected<std::span<const uint8_t>, AiImportError> extractStreamRawAndFilters(
+      const PdfStream& stream, std::vector<StreamFilterSpec>* filtersOut) const;
   Expected<void, AiImportError> parseClassicXref(
       std::size_t offset, std::optional<std::size_t>* prevOffset,
       std::optional<std::size_t>* hybridXrefStmOffset,

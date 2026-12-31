@@ -83,6 +83,16 @@ public:
   static void beginRebuild(Registry& registry);
 
   /**
+   * Returns true when a refused `<use>` element could still render visible content if its target
+   * subtree explicitly overrides `visibility: visible` (or cannot be proven invisible within a
+   * bounded walk).
+   *
+   * @param registry Document registry.
+   * @param useHandle Light entity of the refused `<use>` element.
+   */
+  [[nodiscard]] static bool refusedUseHasVisibleTarget(Registry& registry, EntityHandle useHandle);
+
+  /**
    * Include the live in-document copies of affected sources and their shadow descendants. The
    * caller validates the selector dependency and old computed style of every returned entity before
    * it removes any computed styles.

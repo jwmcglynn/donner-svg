@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -96,6 +97,67 @@ TEST(EditorImportDispatchTest, UnregisteredNonSvgFormatsFailClosedWithoutSvgFall
     EXPECT_EQ(result.error().format, expectedFormat);
     EXPECT_THAT(result.error().message, HasSubstr("not enabled"));
   }
+}
+
+std::vector<uint8_t> MakeMinimalAiPdf(std::string_view extraTrailer = "") {
+  const std::string content = "/OC /L1 BDC /Sh1 sh 0 0 10 10 re f EMC\n";
+  const std::vector<std::string> objects = {
+      "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] >> >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Properties << /L1 5 0 R >> /Shading << /Sh1 6 0 R >> >> /Contents 4 0 R >>",
+      "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "\nendstream",
+      "<< /Type /OCG /Name (Artwork) >>",
+      "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+  };
+  std::string pdf = "%PDF-1.6\n";
+  std::vector<std::size_t> offsets = {0u};
+  for (std::size_t i = 0u; i < objects.size(); ++i) {
+    offsets.push_back(pdf.size());
+    pdf += std::to_string(i + 1u) + " 0 obj\n" + objects[i] + "\nendobj\n";
+  }
+  const std::size_t xrefOffset = pdf.size();
+  pdf += "xref\n0 " + std::to_string(objects.size() + 1u) + "\n0000000000 65535 f \n";
+  for (std::size_t i = 1u; i < offsets.size(); ++i) {
+    std::ostringstream line;
+    line.width(10);
+    line.fill('0');
+    line << offsets[i] << " 00000 n \n";
+    pdf += line.str();
+  }
+  pdf += "trailer\n<< /Size " + std::to_string(objects.size() + 1u) + " /Root 1 0 R";
+  if (!extraTrailer.empty()) {
+    pdf += " ";
+    pdf += extraTrailer;
+  }
+  pdf += " >>\nstartxref\n" + std::to_string(xrefOffset) + "\n%%EOF\n";
+  return ToBytes(pdf);
+}
+
+TEST(EditorImportDispatchTest, DefaultDispatchImportsAiWithoutAdoptingSaveTarget) {
+  const std::vector<uint8_t> ai = MakeMinimalAiPdf();
+  const auto result = DefaultEditorImportDispatch().importBytes(ai, "logo.ai");
+  ASSERT_TRUE(result.has_value()) << result.error().message;
+  EXPECT_EQ(result->format, EditorImportFormat::Ai);
+  EXPECT_FALSE(result->adoptsSaveTarget);
+  EXPECT_THAT(result->svg, HasSubstr("<svg "));
+  EXPECT_THAT(result->svg, HasSubstr("id=\"Artwork\""));
+  EXPECT_THAT(result->svg, HasSubstr("<linearGradient"));
+}
+
+TEST(EditorImportDispatchTest, DefaultDispatchRejectsLegacyPsAndEncryptedAiWithoutSvgFallback) {
+  const std::vector<uint8_t> ps = ToBytes("%!PS-Adobe-3.0\n%%Creator: Adobe Illustrator(R) 8.0\n");
+  const auto psResult = DefaultEditorImportDispatch().importBytes(ps, "legacy.ai");
+  ASSERT_FALSE(psResult.has_value());
+  EXPECT_EQ(psResult.error().format, EditorImportFormat::Ai);
+  EXPECT_THAT(psResult.error().message, HasSubstr("PDF compatibility"));
+
+  const std::vector<uint8_t> encrypted = MakeMinimalAiPdf("/Encrypt 1 0 R");
+  const auto encResult = DefaultEditorImportDispatch().importBytes(encrypted, "locked.ai");
+  ASSERT_FALSE(encResult.has_value());
+  EXPECT_EQ(encResult.error().format, EditorImportFormat::Ai);
+  EXPECT_THAT(encResult.error().message, HasSubstr("Encrypted"));
 }
 
 TEST(EditorImportDispatchTest, DefaultDispatchImportsPsdWithoutAdoptingSaveTarget) {
