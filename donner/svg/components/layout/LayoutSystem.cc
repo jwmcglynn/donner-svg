@@ -2068,30 +2068,31 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
   const Property<CssTransform> effectiveTransform =
       resolveCssTransform(lightEntity, style, warningSink);
 
+  bool dependsOnBounds = false;
   auto& computedTransform = handle.get_or_emplace<ComputedLocalTransformComponent>();
   if (const auto* raw = effectiveTransform.getStoredValue()) {
     computedTransform.rawCssTransform = *raw;
     const TransformOrigin originValue = style.properties()->transformOrigin.get().value();
     const TransformBox transformBox = style.properties()->transformBox.get().value();
 
-    // Resolve the reference box per CSS Transforms 1 section 4.
     Box2d bounds;
     if (UsesCssLayoutBoxForTransform(handle)) {
-      // The outermost <svg> has a CSS layout box; compute its bounds.
+      // SPEC: CSS Transforms 1, section 6: an element with a CSS layout box uses that box. Only the
+      // outermost `<svg>` has one.
       const ComputedSizedElementComponent& sizedElement =
           createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
       bounds = sizedElement.bounds;
     } else if (transformBox == TransformBox::ViewBox) {
-      // For non-root SVG elements (including <use> and nested <svg>), the view-box reference box
-      // sits at user-space (0, 0) with the size of the nearest SVG viewport (or the host `<use>`
-      // viewport for an externally instanced root).
+      // SPEC: CSS Transforms 1, section 6: `view-box` starts at the origin of the user space and
+      // has the size of the nearest SVG viewport. For the root of an external `<use>` instance,
+      // that is the viewport of the `<use>`.
       bounds = Box2d::WithSize(TransformViewBoxSize(*this, handle));
     } else {
+      dependsOnBounds = true;
       bounds =
           ResolveProviderTransformReferenceBox(*handle.registry(), handle.entity(), transformBox);
     }
 
-    // Percentages are resolved against the size of the bounding box.
     const Box2d percentageBox = Box2d::WithSize(bounds.size());
 
     Vector2d originOffset(ClampLayoutScalarToFinite(originValue.x.toPixels(
@@ -2099,14 +2100,12 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
                           ClampLayoutScalarToFinite(originValue.y.toPixels(
                               percentageBox, fontMetrics, Lengthd::Extent::Y)));
 
-    // The final origin is the top-left of the bounds plus the computed offset.
     const Vector2d absoluteOrigin(ClampLayoutScalarToFinite(bounds.topLeft.x + originOffset.x),
                                   ClampLayoutScalarToFinite(bounds.topLeft.y + originOffset.y));
     computedTransform.transformOrigin = absoluteOrigin;
     computedTransform.usesViewBox =
         transformBox == TransformBox::ViewBox && TransformUsesViewBox(*raw, originValue);
 
-    // The transform itself is also computed relative to the element's bounding box.
     if (const std::optional<Transform2d> maybeParentFromEntity =
             raw->tryCompute(percentageBox, fontMetrics)) {
       computedTransform.parentFromEntity = *maybeParentFromEntity;
@@ -2119,6 +2118,11 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
     computedTransform = {};
   }
 
+  if (dependsOnBounds) {
+    handle.emplace_or_replace<BoxDependentTransformTag>();
+  } else {
+    handle.remove<BoxDependentTransformTag>();
+  }
   return computedTransform;
 }
 
