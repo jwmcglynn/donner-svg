@@ -88,5 +88,49 @@ TEST(RendererTinySkiaPerfTests, MutatedPathReconvertsOnceThenSettlesAgain) {
       << "the frame after a mutation should settle back to zero conversions";
 }
 
+TEST(RendererTinySkiaPerfTests, ReusedScratchPixmapsDoNotLeakPixelsAcrossLayersAndMasks) {
+  SVGDocument first = instantiateSubtree(R"svg(
+    <defs>
+      <mask id="lm" mask-type="luminance" style="color-interpolation: linearRGB">
+        <rect x="0" y="0" width="16" height="16" fill="white"/>
+      </mask>
+      <mask id="am" mask-type="alpha">
+        <rect x="0" y="0" width="16" height="16" fill="white"/>
+      </mask>
+    </defs>
+    <g opacity="0.5"><rect x="0" y="0" width="16" height="16" fill="red"/></g>
+    <rect x="0" y="0" width="16" height="16" fill="blue" mask="url(#lm)"/>
+    <rect x="0" y="0" width="16" height="16" fill="lime" mask="url(#am)"/>
+  )svg",
+                                         {}, Vector2i(16, 16));
+  SVGDocument second = instantiateSubtree(R"svg(
+    <defs>
+      <mask id="lm" mask-type="luminance" style="color-interpolation: linearRGB">
+        <rect x="0" y="0" width="8" height="8" fill="white"/>
+      </mask>
+      <mask id="am" mask-type="alpha">
+        <rect x="8" y="8" width="4" height="4" fill="white"/>
+      </mask>
+    </defs>
+    <g opacity="0.5"><rect x="0" y="0" width="4" height="4" fill="red"/></g>
+    <rect x="0" y="0" width="16" height="16" fill="blue" mask="url(#lm)"/>
+    <rect x="0" y="0" width="16" height="16" fill="lime" mask="url(#am)"/>
+  )svg",
+                                          {}, Vector2i(16, 16));
+
+  RendererTinySkia renderer;
+  renderer.draw(first);
+  renderer.draw(second);
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  ASSERT_EQ(bitmap.dimensions.x, 16);
+  ASSERT_EQ(bitmap.dimensions.y, 16);
+  // Bottom-left quadrant (2, 14) must remain completely transparent across reused surfaces.
+  const std::size_t idx = (14u * static_cast<std::size_t>(bitmap.rowBytes)) + (2u * 4u);
+  EXPECT_EQ(bitmap.pixels[idx + 0], 0u);
+  EXPECT_EQ(bitmap.pixels[idx + 1], 0u);
+  EXPECT_EQ(bitmap.pixels[idx + 2], 0u);
+  EXPECT_EQ(bitmap.pixels[idx + 3], 0u);
+}
+
 }  // namespace
 }  // namespace donner::svg
