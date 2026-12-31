@@ -21,11 +21,6 @@ InlineStyle StyleOf(const SVGElement& element) {
   return InlineStyle(std::string_view(element.getAttribute("style").value_or(RcString())));
 }
 
-std::string_view ValueOf(const InlineStyle& style, std::string_view name) {
-  const InlineStyle::Declaration* declaration = style.find(name);
-  return declaration != nullptr ? std::string_view(declaration->text) : std::string_view();
-}
-
 JSValue GetStyle(DomCall& call) {
   return call.thisElement() ? call.objects().view(call.context(), call.self(), ElementView::Style)
                             : JS_EXCEPTION;
@@ -73,7 +68,7 @@ JSValue DeclarationAt(DomCall& call) {
 JSValue GetPropertyValue(DomCall& call) {
   const std::optional<SVGElement> element = call.thisView(ElementView::Style);
   const std::optional<std::string> name = element ? call.text(0) : std::nullopt;
-  return name ? call.result(ValueOf(StyleOf(*element), *name)) : JS_EXCEPTION;
+  return name ? call.result(std::string_view(StyleOf(*element).valueOf(*name))) : JS_EXCEPTION;
 }
 
 JSValue GetPropertyPriority(DomCall& call) {
@@ -83,8 +78,8 @@ JSValue GetPropertyPriority(DomCall& call) {
     return JS_EXCEPTION;
   }
   const InlineStyle style = StyleOf(*element);
-  const InlineStyle::Declaration* declaration = style.find(*name);
-  const bool isImportant = declaration != nullptr && declaration->isImportant;
+  const css::Declaration* declaration = style.find(*name);
+  const bool isImportant = declaration != nullptr && declaration->important;
   return call.result(std::string_view(isImportant ? "important" : ""));
 }
 
@@ -120,7 +115,7 @@ JSValue RemoveProperty(DomCall& call) {
     return JS_EXCEPTION;
   }
   InlineStyle style = StyleOf(*element);
-  const std::string value(ValueOf(style, *name));
+  const std::string value = style.valueOf(*name);
   if (style.remove(*name)) {
     const JSValue result = call.writeAttribute(*element, "style", style.toText());
     if (JS_IsException(result)) {
@@ -138,7 +133,8 @@ std::string_view NameOfProperty(const DomCall& call) {
 /// Getter of a property such as `strokeWidth`.
 JSValue GetNamedProperty(DomCall& call) {
   const std::optional<SVGElement> element = call.thisView(ElementView::Style);
-  return element ? call.result(ValueOf(StyleOf(*element), NameOfProperty(call))) : JS_EXCEPTION;
+  return element ? call.result(std::string_view(StyleOf(*element).valueOf(NameOfProperty(call))))
+                 : JS_EXCEPTION;
 }
 
 /// Setter of a property such as `strokeWidth`.

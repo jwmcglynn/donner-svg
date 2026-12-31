@@ -101,10 +101,10 @@ donner_cc_library(
     srcs = ["InlineStyle.cc"],
     hdrs = ["InlineStyle.h"],
     implementation_deps = [
-        "//donner/css",
+        "//donner/base",
         "//donner/svg:svg_core",
     ],
-    deps = ["//donner/base"],
+    deps = ["//donner/css"],
 )
 
 # Gives scripts access to an SVG document.

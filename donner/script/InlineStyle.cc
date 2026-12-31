@@ -4,10 +4,11 @@
 #include <map>
 #include <utility>
 
+#include "donner/base/RcString.h"
 #include "donner/css/CSS.h"
-#include "donner/css/Declaration.h"
 #include "donner/css/Serialize.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/properties/PropertySerialization.h"
 
 namespace donner::script {
 
@@ -25,11 +26,6 @@ struct NameOrder {
     return a < b;
   }
 };
-
-InlineStyle::Declaration FromCss(const css::Declaration& declaration) {
-  return {declaration.name, css::SerializeComponentValues(declaration.values),
-          declaration.important};
-}
 
 /// Whether Donner accepts the declaration. Some of its parsers accept an empty list, which is not a
 /// value of the property.
@@ -51,10 +47,10 @@ bool IsKept(const css::Declaration& declaration) {
 }  // namespace
 
 InlineStyle::InlineStyle(std::string_view attribute) {
-  const std::vector<css::Declaration> parsed = css::CSS::ParseStyleAttribute(attribute);
+  std::vector<css::Declaration> parsed = css::CSS::ParseStyleAttribute(attribute);
   // INVARIANT: The time limit of a script cannot interrupt this function. A script chooses the
   // names, so a hash table could still need quadratic time.
-  std::map<std::string_view, const css::Declaration*, NameOrder> applying;
+  std::map<RcString, const css::Declaration*, NameOrder> applying;
   for (const css::Declaration& declaration : parsed) {
     if (!IsKept(declaration)) {
       continue;
@@ -64,19 +60,23 @@ InlineStyle::InlineStyle(std::string_view attribute) {
       it->second = &declaration;
     }
   }
-  for (const css::Declaration& declaration : parsed) {
+  for (css::Declaration& declaration : parsed) {
     const auto it = applying.find(declaration.name);
     if (it != applying.end() && it->second == &declaration) {
-      const auto withUnit = svg::PropertyRegistry::withStyleAttributeUnit(declaration);
-      declarations_.push_back(FromCss(withUnit ? *withUnit : declaration));
+      declarations_.push_back(std::move(declaration));
     }
   }
 }
 
-const InlineStyle::Declaration* InlineStyle::find(std::string_view name) const {
+const css::Declaration* InlineStyle::find(std::string_view name) const {
   const RcString normalized = css::NormalizePropertyName(RcString(name));
-  const auto it = std::ranges::find(declarations_, normalized, &Declaration::name);
+  const auto it = std::ranges::find(declarations_, normalized, &css::Declaration::name);
   return it != declarations_.end() ? &*it : nullptr;
+}
+
+std::string InlineStyle::valueOf(std::string_view name) const {
+  const css::Declaration* declaration = find(name);
+  return declaration != nullptr ? svg::SerializePropertyValue(*declaration) : std::string();
 }
 
 bool InlineStyle::set(std::string_view name, std::string_view value, bool isImportant) {
@@ -90,14 +90,14 @@ bool InlineStyle::set(std::string_view name, std::string_view value, bool isImpo
   // priority that is added here does not belong to it.
   const std::string text =
       std::string(std::string_view(normalized)) + ":" + std::string(value) + " !important";
-  const std::vector<css::Declaration> parsed = css::CSS::ParseStyleAttribute(text);
+  std::vector<css::Declaration> parsed = css::CSS::ParseStyleAttribute(text);
   if (parsed.size() != 1 || parsed.front().name != normalized || !parsed.front().important ||
       !IsSupported(parsed.front())) {
     return false;
   }
-  Declaration declaration = FromCss(parsed.front());
-  declaration.isImportant = isImportant;
-  const auto it = std::ranges::find(declarations_, normalized, &Declaration::name);
+  css::Declaration declaration = std::move(parsed.front());
+  declaration.important = isImportant;
+  const auto it = std::ranges::find(declarations_, normalized, &css::Declaration::name);
   if (it != declarations_.end()) {
     *it = std::move(declaration);
   } else {
@@ -108,7 +108,7 @@ bool InlineStyle::set(std::string_view name, std::string_view value, bool isImpo
 
 bool InlineStyle::remove(std::string_view name) {
   const RcString normalized = css::NormalizePropertyName(RcString(name));
-  return std::erase_if(declarations_, [&normalized](const Declaration& declaration) {
+  return std::erase_if(declarations_, [&normalized](const css::Declaration& declaration) {
            return declaration.name == normalized;
          }) != 0;
 }
@@ -119,12 +119,13 @@ std::uint64_t InlineStyle::NameComparisonsForTesting() {
 
 std::string InlineStyle::toText() const {
   std::string result;
-  for (const Declaration& declaration : declarations_) {
+  for (const css::Declaration& declaration : declarations_) {
     if (!result.empty()) {
       result += ' ';
     }
     result += css::SerializeIdentifier(declaration.name);
-    result += ": " + declaration.text + (declaration.isImportant ? " !important;" : ";");
+    result += ": " + svg::SerializePropertyValue(declaration);
+    result += declaration.important ? " !important;" : ";";
   }
   return result;
 }

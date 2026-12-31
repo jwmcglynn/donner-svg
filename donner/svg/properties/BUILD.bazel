@@ -22,6 +22,7 @@ donner_cc_library(
         "PaintServer.cc",
         "PropertyParsing.cc",
         "PropertyRegistry.cc",
+        "PropertySerialization.cc",
         "RxRyProperties.cc",
     ],
     hdrs = [
@@ -30,6 +31,7 @@ donner_cc_library(
         "PaintServer.h",
         "PropertyParsing.h",
         "PropertyRegistry.h",
+        "PropertySerialization.h",
         "RxRyProperties.h",
     ],
     copts = _PROPERTIES_FASTBUILD_COPTS,
