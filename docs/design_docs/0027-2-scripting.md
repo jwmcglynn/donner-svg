@@ -326,8 +326,8 @@ Scripts see some differences from a browser:
 - `createElementNS` creates only elements in the SVG namespace, and there is no `createElement`. An
   attribute in a namespace needs a name with a prefix.
 - `style` keeps shorthand properties such as `font` as one declaration, and shows the names of the
-  CSS properties that Donner supports. A value stays as the script wrote it. Properties that Donner
-  does not know are kept.
+  CSS properties that Donner supports. Most values have the same text as in browsers; the others
+  stay as the script wrote them. Properties that Donner does not know are kept.
 - `cssRules`, `media` and `document.styleSheets` are arrays. Only `cssRules` changes with the sheet,
   and a script that changes the array itself does not change the sheet. `media` cannot be changed.
 - Rules inside a rule, such as those of `@media`, are only in its `cssText`. So are declarations of a
