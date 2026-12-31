@@ -9,6 +9,7 @@
 #include <string_view>
 #include <utility>
 
+#include "donner/css/Serialize.h"
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/svg/properties/PropertySerialization.h"
 
@@ -137,6 +138,14 @@ TEST(InlineStyleTest, GivesASizeWithoutAUnitItsUnit) {
   EXPECT_THAT(style.toText(), Eq("width: 100px; fill: blue;"));
   EXPECT_THAT(InlineStyle("width: 1.5 !important; height: 0").toText(),
               Eq("width: 1.5px !important; height: 0px;"));
+}
+
+TEST(InlineStyleTest, StoresASizeWithItsUnit) {
+  const InlineStyle style("width: 100");
+  const auto text = [](const css::Declaration& declaration) {
+    return css::SerializeComponentValues(declaration.values);
+  };
+  EXPECT_THAT(style.find("width"), testing::Pointee(testing::ResultOf(text, Eq("100px"))));
 }
 
 TEST(InlineStyleTest, HasTheCanonicalTextOfValues) {
