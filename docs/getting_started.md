@@ -293,10 +293,12 @@ Every thread that runs scripts needs at least 512 KiB of stack. Emscripten gives
 only 64 KiB, so link it with `-sSTACK_SIZE=524288` or more. Its threads get the same size, unless
 `-sDEFAULT_PTHREAD_STACK_SIZE` or the attributes of a thread say otherwise. If a thread there has less
 than 256 KiB left when scripts would start, the document's scripts do not run, and one warning names
-the setting. Do not raise `scriptLimits.stackBytes` there: browsers have a second stack for calls,
-whose size the program cannot find out. To count these calls, `donner/script/QuickJsCallStack.cc`
-defines `__cyg_profile_func_enter` and `__cyg_profile_func_exit` for the whole program, so a
-WebAssembly program with scripts cannot define them itself.
+the setting. The same check comes before each later call, also `SVGDocument::nextTime()`, so one call
+from a thread with a small stack ends the scripts of the document for all threads. Do not raise
+`scriptLimits.stackBytes` there: browsers have a second stack for calls, whose size the program cannot
+find out. To count these calls, `donner/script/QuickJsCallStack.cc` defines `__cyg_profile_func_enter`
+and `__cyg_profile_func_exit` for the whole program, so a WebAssembly program with scripts cannot
+define them itself.
 
 After parsing, scripts run when the application sends something to the document:
 

@@ -40,12 +40,15 @@ class ScriptCallStackTest(unittest.TestCase):
             # a call.
             node_options=["--stack-size=%d" % STACK_KIB, "--liftoff-only"],
             args=_shard())
-        cases = re.findall(r"^CASE (\w+) works=(\d) errors=(.*)$", result.stdout, re.MULTILINE)
+        cases = re.findall(r"^CASE (\w+) ms=(\d+) works=(\d) errors=(.*)$", result.stdout,
+                           re.MULTILINE)
         self.assertTrue(cases, transcript)
+        slowest = sorted(cases, key=lambda case: int(case[1]), reverse=True)[:3]
+        print("Slowest scripts: " + ", ".join("%s %s ms" % case[:2] for case in slowest))
         self.assertRegex(result.stdout, r"(?m)^DONE %d$" % len(cases),
                          "The browser's stack overflowed after " + cases[-1][0] + "\n" + transcript)
         self.assertEqual(result.returncode, 0, transcript)
-        for name, works, errors in cases:
+        for name, _, works, errors in cases:
             with self.subTest(script=name):
                 self.assertEqual(works, "1", errors)
                 self.assertRegex(errors, OTHER_ERRORS.get(name, STACK_ERROR))

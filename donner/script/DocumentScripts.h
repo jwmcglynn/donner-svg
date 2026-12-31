@@ -21,9 +21,8 @@ using AddLineNumbers = std::function<SourceRange(SourceRange)>;
  * the document, and then sends the event `load` to the root element. After that, the document runs
  * its event attributes, listeners and timers.
  *
- * In WebAssembly, nothing runs if the thread has too little free stack, and \p warnings says so.
- * See
- * \ref ScriptEngine::CheckStack.
+ * In WebAssembly, nothing runs if the thread has too little free stack. Then \p warnings gets the
+ * error of \ref ScriptEngine::CheckStack.
  *
  * @param document The document, which must not run scripts yet.
  * @param limits What the scripts can use.

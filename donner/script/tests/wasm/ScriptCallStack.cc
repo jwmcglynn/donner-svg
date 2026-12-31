@@ -9,6 +9,7 @@
 /// Usage: script_call_stack_module [SHARD SHARDS]. Runs every SHARDS-th script from number SHARD.
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -16,10 +17,12 @@
 #include <string>
 #include <string_view>
 
+#include "donner/base/PackagedResource.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/script/tests/wasm/EndlessScriptLimits.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "embed_resources/ScriptCallStackFont.h"
 
 namespace {
 
@@ -125,10 +128,14 @@ constexpr auto kCases = std::to_array<Case>({
     {"selector", "const o = { toString() { return document.querySelector(o); } }; '' + o"},
     {"className",
      "const o = { toString() { document.documentElement.classList.add(o); } }; '' + o"},
-    // Functions of Donner that need much stack themselves, called when little is left.
+    // Functions of Donner that need much stack themselves, called when little is left. With `??=`,
+    // only the first call that succeeds counts, which has the least stack left: later ones would
+    // find the results of the first, or take long.
     {"deepSelector",
      "const s = ':is('.repeat(60) + '*' + ')'.repeat(60);"
-     "function f() { try { f(); } catch (e) { document.querySelector(s); throw e; } } f()"},
+     "let found;"
+     "function f() { try { f(); } catch (e) { found ??= document.querySelector(s); throw e; } }"
+     "f()"},
     {"deepStyle",
      "const s = 'width:' + 'calc('.repeat(60) + '1px' + ')'.repeat(60), r = "
      "document.documentElement;"
@@ -139,8 +146,9 @@ constexpr auto kCases = std::to_array<Case>({
         for (let i = 0; i < 240; i++) p = add('g');
         add('text').textContent = 'a';
         const g = document.getElementById('g');
-        if (!(g.getBBox().height > 0)) throw 'no box';
-        function f() { try { f(); } catch (e) { g.getBBox({ clipped: true }); throw e; } } f())"},
+        let box;
+        function f() { try { f(); } catch (e) { box ??= g.getBBox({ clipped: true }); throw e; } }
+        try { f(); } catch (e) { if (!(box?.height > 0)) throw 'no box'; throw e; })"},
     {"deepHit", R"(
         let p = document.getElementById('g');
         const add = (name) => p.appendChild(document.createElementNS(p.namespaceURI, name));
@@ -154,9 +162,25 @@ constexpr auto kCases = std::to_array<Case>({
      "const o = { get bubbles() { return new Event('a', o).bubbles; } }; new Event('a', o)"},
 });
 
+/// Give Donner its fallback font. A WebAssembly module does not contain it, and without a font,
+/// text has no size.
+bool InstallFont() {
+  for (const donner::PackagedResource* resource : donner::PackagedResources()) {
+    if (std::string_view(resource->group) == "fallback-font") {
+      return donner::GetPackagedResourceSession()->install(*resource,
+                                                           donner::embedded::kScriptCallStackFont);
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (!InstallFont()) {
+    std::printf("The font does not fit the one that Donner expects\n");
+    return 1;
+  }
   const std::size_t shard = argc == 3 ? std::strtoul(argv[1], nullptr, 10) : 0;
   const std::size_t shards = argc == 3 ? std::strtoul(argv[2], nullptr, 10) : 1;
   std::size_t count = 0;
@@ -170,15 +194,18 @@ int main(int argc, char** argv) {
     donner::svg::parser::SVGParser::Options options;
     options.scriptLimits = donner::script::EndlessScriptLimits();
     donner::ParseWarningSink warnings;
+    const auto start = std::chrono::steady_clock::now();
     auto document = donner::svg::parser::SVGParser::ParseSVG(source, warnings, options);
+    const auto time = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
     const bool works =
         document.hasResult() && document.result().svgElement().getAttribute("width") == "7";
     std::ostringstream errors;
     for (const donner::ParseDiagnostic& warning : warnings.warnings()) {
       errors << ' ' << warning.reason;
     }
-    std::printf("CASE %.*s works=%d errors=%s\n", static_cast<int>(test.name.size()),
-                test.name.data(), works, errors.str().c_str());
+    std::printf("CASE %.*s ms=%d works=%d errors=%s\n", static_cast<int>(test.name.size()),
+                test.name.data(), static_cast<int>(time.count()), works, errors.str().c_str());
     std::fflush(stdout);
   }
   std::printf("DONE %zu\n", count);

@@ -1,6 +1,7 @@
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//build_defs:embed_resources.bzl", "embed_resources")
 load("//build_defs:rules.bzl", "ci_darwin_targets")
 load("//donner/editor/wasm:editor_wasm_transition.bzl", "editor_wasm_geode_transitioned_target")
 load("//donner/script:asyncify.bzl", "SCRIPT_ENGINE_ASYNCIFY_LINKOPTS")
@@ -18,6 +19,16 @@ cc_library(
     testonly = True,
     hdrs = ["EndlessScriptLimits.h"],
     deps = ["//donner/script:script_limits"],
+)
+
+# The font that Donner uses if a document names none. Pages load it beside the module.
+embed_resources(
+    name = "script_call_stack_font",
+    testonly = True,
+    header_output = "embed_resources/ScriptCallStackFont.h",
+    resources = {"kScriptCallStackFont": "//third_party/public-sans:PublicSans-Medium.otf"},
+    target_compatible_with = _COMPATIBLE_WITH,
+    visibility = ["//visibility:private"],
 )
 
 py_library(
@@ -52,7 +63,9 @@ cc_binary(
     target_compatible_with = _COMPATIBLE_WITH,
     deps = [
         ":endless_script_limits",
+        ":script_call_stack_font",
         "//donner/base",
+        "//donner/base:packaged_resource",
         "//donner/svg",
         "//donner/svg/parser",
     ],
