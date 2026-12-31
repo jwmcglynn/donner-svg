@@ -108,6 +108,7 @@ constexpr std::string_view kEyeStateSvg =
     .cssVisibilityHidden { visibility: hidden; }
     .cssDisplayNone { display: none; }
     .cssDisplayInline { display: inline; }
+    .cssDisplayContents { display: contents; }
   </style>
   <rect id="attrVisibilityHidden" display="inline" visibility="hidden"
         x="0" y="0" width="10" height="10"/>
@@ -129,6 +130,10 @@ constexpr std::string_view kEyeStateSvg =
         x="220" y="0" width="10" height="10"/>
   <rect id="attrContentsShape" display="contents" x="240" y="0" width="10" height="10"/>
   <g id="attrContentsGroup" display="contents"/>
+  <rect id="styleContentsShape" style="display: contents" x="260" y="0" width="10" height="10"/>
+  <g id="styleContentsGroup" style="display: contents"/>
+  <rect id="cssContentsShape" class="cssDisplayContents" x="280" y="0" width="10" height="10"/>
+  <g id="cssContentsGroup" class="cssDisplayContents"/>
   <rect id="plain" x="140" y="0" width="10" height="10"/>
 </svg>)";
 
@@ -499,7 +504,9 @@ TEST(LayerTreeModelTest, EyeStateCombinesComputedDisplayAndVisibility) {
                            "cssDisplayNone: hidden", "cssDisplayNoneLocalInline: hidden",
                            "cssDisplayInlineLocalNone: visible", "styleNoneLocalInline: hidden",
                            "styleInlineLocalNone: visible", "attrContentsShape: hidden",
-                           "attrContentsGroup: visible", "plain: visible"));
+                           "attrContentsGroup: visible", "styleContentsShape: hidden",
+                           "styleContentsGroup: visible", "cssContentsShape: hidden",
+                           "cssContentsGroup: visible", "plain: visible"));
 }
 
 // The two axes are asymmetric about ancestors because CSS inheritance is.

@@ -3266,22 +3266,59 @@ INSTANTIATE_TEST_SUITE_P(Draws, ShowAfterHideTest,
                          ::testing::Values(ShowAfterHideCase{"g", "contents", "contents"},
                                            ShowAfterHideCase{"rect", "block flex", "block flex"}));
 
-// While `style` keeps the element drawn, a second Hide finds the `none` of the first one. That is
-// not a value of the author.
-TEST(EditorAppLayerToggleUndoTest, ShowAfterTwoHidesDoesNotRestoreNone) {
-  EditorApp app;
-  ASSERT_TRUE(app.loadFromString(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r1" style="display: inline"/></svg>)"));
-  const svg::SVGElement r1 = app.document().document().querySelector("#r1").value();
-  app.setElementVisible(r1, false);
-  ASSERT_TRUE(app.flushFrame());
-  app.setElementVisible(r1, false);
-  app.applyMutation(EditorCommand::RemoveAttributeCommand(r1, "style"));
-  ASSERT_TRUE(app.flushFrame());
+// Hide and Show leave the text of the file as it was, and so does Undo.
+TEST(EditorAppLayerToggleUndoTest, ShowAndUndoGiveBackTheText) {
+  for (const std::string_view element :
+       {R"(<rect id="r1"/>)", R"(<rect id="r1" display="block" x="1"/>)",
+        R"(<rect id="r1" display='block'/>)", R"(<g id="r1" display="contents"><rect/></g>)",
+        R"(<g id="r1" style="fill: red" display="inherit"/>)"}) {
+    SCOPED_TRACE(element);
+    const std::string source =
+        std::format(R"(<svg xmlns="http://www.w3.org/2000/svg">{}</svg>)", element);
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(source));
+    app.setElementVisible(app.document().document().querySelector("#r1").value(), false);
+    ASSERT_TRUE(app.flushFrame());
+    const std::string hidden(app.document().sourceText());
+    EXPECT_THAT(hidden, ::testing::ContainsRegex("display=[\"']none[\"']"));
 
-  app.setElementVisible(r1, true);
-  ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(AttributeOf(app, "r1", "display"), ::testing::Eq(std::nullopt));
+    app.setElementVisible(app.document().document().querySelector("#r1").value(), true);
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(app.document().sourceText(), source) << "after Show";
+    app.undo();
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(app.document().sourceText(), hidden) << "after Undo of Show";
+    app.undo();
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(app.document().sourceText(), source) << "after Undo of Hide";
+    EXPECT_FALSE(app.canUndo());
+  }
+}
+
+// The `display` attribute loses to `style` and to every rule. Where those keep the element drawn,
+// Hide must not leave a `display="none"` that has no effect and that Show is never offered for.
+TEST(EditorAppLayerToggleUndoTest, HideWritesNothingWhileCssShowsTheElement) {
+  for (const std::string_view content :
+       {R"(<rect id="r1" style="display: block"/>)",
+        R"(<g id="r1" style="display: contents"><rect/></g>)",
+        R"(<style>#r1 { display: flex }</style><rect id="r1"/>)",
+        R"(<style>rect { display: inline !important }</style><rect id="r1" display="block"/>)"}) {
+    SCOPED_TRACE(content);
+    const std::string source =
+        std::format(R"(<svg xmlns="http://www.w3.org/2000/svg">{}</svg>)", content);
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(source));
+    app.setElementVisible(app.document().document().querySelector("#r1").value(), false);
+    app.flushFrame();
+    EXPECT_EQ(app.document().sourceText(), source);
+    EXPECT_FALSE(app.canUndo());
+    EXPECT_NE(app.document().document().querySelector("#r1")->getComputedStyle().display.get(),
+              svg::Display::None);
+
+    app.setElementVisible(app.document().document().querySelector("#r1").value(), true);
+    app.flushFrame();
+    EXPECT_EQ(app.document().sourceText(), source) << "after Show";
+  }
 }
 
 // A rule hides the element, not its own value, so Show keeps the value.
