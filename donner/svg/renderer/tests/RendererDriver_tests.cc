@@ -1535,6 +1535,46 @@ TEST_F(RendererDriverTest, TextStagesATileOnlyForASpansOwnPattern) {
   }
 }
 
+/// A mock renderer that reports each call of \ref RendererInterface::recordLostContent.
+class LostContentRenderer : public MockRendererInterface {
+public:
+  MOCK_METHOD(void, recordLostContent, (), (override));
+};
+
+TEST_F(RendererDriverTest, PatternLineWithoutASlotCountsAsLostContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // A line over the limit of the recorded patterns has no slot. The second case removes the entry
+  // of the line, which gives the same instance.
+  for (const bool hasSlot : {true, false}) {
+    SCOPED_TRACE(testing::Message() << "hasSlot=" << hasSlot);
+    SVGDocument document = makeDocument(R"svg(
+        <clipPath id="all"><rect width="64" height="32"/></clipPath>
+        <pattern id="pat" width="4" height="4" patternUnits="userSpaceOnUse">
+          <rect width="2" height="2" fill="red"/></pattern>
+        <text x="2" y="20" font-size="16" fill="url(#pat)" text-decoration="underline"><tspan
+          id="span" clip-path="url(#all)" fill="green">Text</tspan></text>)svg",
+                                        Vector2i(64, 32));
+    ParseWarningSink warnings;
+    RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+    const Entity span = document.querySelector("#span")->unsafeEntityHandle().entity();
+    auto& instance = document.registry().get<components::RenderingInstanceComponent>(span);
+    EXPECT_THAT(instance.spanPatternPaints, SizeIs(1));
+    if (!hasSlot) {
+      instance.spanPatternPaints.clear();
+    }
+
+    ::testing::NiceMock<LostContentRenderer> lostContentRenderer;
+    ON_CALL(lostContentRenderer, beginPatternTile(_, _)).WillByDefault(::testing::Return(true));
+    EXPECT_CALL(lostContentRenderer, drawText(_, _, _)).Times(1);
+    EXPECT_CALL(lostContentRenderer, recordLostContent())
+        .Times(hasSlot ? ::testing::Exactly(0) : AtLeast(1));
+    RenderViewport viewport;
+    viewport.size = Vector2d(64, 32);
+    RendererDriver(lostContentRenderer)
+        .drawEntityRange(document.registry(), span, span, viewport, Transform2d());
+  }
+}
+
 TEST_F(RendererDriverTest, UseContentStagesOneTileForEachShape) {
   // A `<use>` paints nothing itself, so each shape in it stages the inherited pattern once. Only a
   // filter on the `<use>` can read its paint.

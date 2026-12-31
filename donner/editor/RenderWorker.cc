@@ -2078,7 +2078,13 @@ void RenderWorker::reconstructCompositorForRequest(const RenderRequest& request,
                                                    svg::Renderer& requestRenderer,
                                                    CompositedRenderingMode renderMode) {
   svg::compositor::CompositorConfig compositorConfig;
-  if (renderMode == CompositedRenderingMode::FilterOnly) {
+  if (renderMode == CompositedRenderingMode::Auto) {
+    compositorConfig.promotionPolicy = svg::compositor::PromotionPolicy::DirectFirst;
+    compositorConfig.mandatoryHintScope = svg::compositor::MandatoryHintScope::FilterOnly;
+    compositorConfig.autoPromoteAnimations = false;
+    compositorConfig.complexityBucketing = true;
+    compositorConfig.preserveCompleteTileSet = true;
+  } else if (renderMode == CompositedRenderingMode::FilterOnly) {
     compositorConfig.mandatoryHintScope = svg::compositor::MandatoryHintScope::FilterOnly;
     compositorConfig.autoPromoteAnimations = false;
     compositorConfig.complexityBucketing = false;
@@ -2127,10 +2133,10 @@ void RenderWorker::syncCompositorForRequest(const RenderRequest& request,
       compositedRenderingMode_.load(std::memory_order_acquire);
   const bool renderModeChanged = renderMode != appliedCompositedRenderingMode_;
   appliedCompositedRenderingMode_ = renderMode;
-  if (renderMode == CompositedRenderingMode::Off && compositor_ != nullptr) {
+  if (renderMode == CompositedRenderingMode::Direct && compositor_ != nullptr) {
     resetCompositorForOffMode();
   }
-  if (renderMode != CompositedRenderingMode::Off &&
+  if (renderMode != CompositedRenderingMode::Direct &&
       (!compositor_ || compositorRenderer_ != &requestRenderer || renderModeChanged)) {
     reconstructCompositorForRequest(request, requestDocument, requestRenderer, renderMode);
     return;
@@ -2230,6 +2236,42 @@ void RenderWorker::syncPromotionsForRequest(const RenderRequest& request,
       !desiredEntities.empty(), request.captureCpuSnapshot, request.overviewInfillOnly));
 }
 
+namespace {
+struct PostPreparePromotionResult {
+  bool addedLayer = false;
+  bool rerenderForOwningTiles = false;
+};
+
+PostPreparePromotionResult PromoteDesiredEntitiesAfterPrepare(
+    svg::compositor::CompositorController& compositor, const std::vector<Entity>& desiredEntities,
+    svg::compositor::InteractionHint desiredKind, std::vector<Entity>& compositorEntities,
+    InteractionPromotionOutcome& interactionPromotion) {
+  PostPreparePromotionResult result;
+  for (Entity entity : desiredEntities) {
+    if (compositor.isPromoted(entity)) {
+      continue;
+    }
+    interactionPromotion = InteractionPromotionOutcome{
+        .requested = true,
+        .entity = entity,
+        .retainedBitmapBytes = compositor.totalBitmapMemory(),
+        .memoryBudgetBytes = compositor.retainedMemoryBudgetBytes(),
+    };
+    const auto promoteResult = compositor.promoteEntity(entity, desiredKind);
+    interactionPromotion.result = promoteResult.code;
+    if (promoteResult.promotedLayer()) {
+      AppendUniqueEntity(&compositorEntities, entity);
+      result.addedLayer = true;
+    } else if (compositor.isDirectModeActive() &&
+               promoteResult.code ==
+                   svg::compositor::CompositorController::PromoteResult::OwningTilesRequired) {
+      result.rerenderForOwningTiles = true;
+    }
+  }
+  return result;
+}
+}  // namespace
+
 bool RenderWorker::executeRenderPass(
     const svg::RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
     svg::Renderer& requestRenderer, svg::SVGDocument& requestDocument,
@@ -2258,27 +2300,13 @@ bool RenderWorker::executeRenderPass(
   }
 
   syncWorkerPromotions();
-  bool promotionAddedAfterPrepare = false;
-  for (Entity entity : desiredEntities) {
-    if (compositor_->isPromoted(entity)) {
-      continue;
-    }
-    interactionPromotion = InteractionPromotionOutcome{
-        .requested = true,
-        .entity = entity,
-        .retainedBitmapBytes = compositor_->totalBitmapMemory(),
-        .memoryBudgetBytes = compositor_->retainedMemoryBudgetBytes(),
-    };
-    const auto promoteResult = compositor_->promoteEntity(entity, desiredKind);
-    interactionPromotion.result = promoteResult.code;
-    if (promoteResult.promotedLayer()) {
-      AppendUniqueEntity(&compositorEntities_, entity);
-      promotionAddedAfterPrepare = true;
-    }
-  }
-  if (promotionAddedAfterPrepare) {
+  const PostPreparePromotionResult postPromote = PromoteDesiredEntitiesAfterPrepare(
+      *compositor_, desiredEntities, desiredKind, compositorEntities_, interactionPromotion);
+  if (postPromote.addedLayer) {
     compositorEntity_ = compositorEntities_.front();
     compositorInteractionKind_ = desiredKind;
+  }
+  if (postPromote.addedLayer || postPromote.rerenderForOwningTiles) {
     earlierRenderStats = compositor_->lastRenderFrameStats();
     ++compositorRenderCount;
     renderCompleted = compositor_->renderFrame(viewport, cancelRender_, surfaceFromCanvas);
@@ -2407,13 +2435,39 @@ std::optional<RenderResult::CompositedTile> RenderWorker::buildCompositedPreview
   return tile;
 }
 
+namespace {
+bool TryResolveEarlyCompositedPreview(const svg::compositor::CompositorController* compositor,
+                                      const RenderRequest& request,
+                                      std::optional<RenderResult::CompositedPreview>* outPreview) {
+  if (!CanPublishCompositorTiles(compositor)) {
+    *outPreview = std::nullopt;
+    return true;
+  }
+  if (compositor->isDirectModeEmpty()) {
+    *outPreview = RenderResult::CompositedPreview{
+        .tiles = {},
+        .entity = entt::null,
+        .interactionKind = InteractionKindForRequest(request),
+        .representedDragPreview = request.dragPreview,
+        .completeWithoutTiles = true,
+    };
+    return true;
+  }
+  if (!compositor->hasCompleteTileSetForPresentation()) {
+    *outPreview = std::nullopt;
+    return true;
+  }
+  return false;
+}
+}  // namespace
+
 std::optional<RenderResult::CompositedPreview> RenderWorker::buildCompositedPreviewForRequest(
     const RenderRequest& request, const EditorRasterViewport& rasterViewport,
     const Box2d& documentViewBox, const Vector2i& outputCanvasSize, bool activeDragRequest,
     bool desiredPromotionCoverageComplete, svg::Renderer& requestRenderer) {
-  if (!CanPublishCompositorTiles(compositor_.get()) ||
-      !compositor_->hasCompleteTileSetForPresentation()) {
-    return std::nullopt;
+  std::optional<RenderResult::CompositedPreview> earlyPreview;
+  if (TryResolveEarlyCompositedPreview(compositor_.get(), request, &earlyPreview)) {
+    return earlyPreview;
   }
   const std::vector<Entity> dragPreviewEntities = request.dragPreview.has_value()
                                                       ? DragPreviewEntities(*request.dragPreview)
@@ -2466,6 +2520,7 @@ void RenderWorker::finalizePresentationOutput(
   (void)request.selection;
   std::shared_ptr<const svg::RendererTextureSnapshot> fullCanvasTexture;
   const bool fullCanvasPresentationAllowed =
+      !withholdCompositorTilesForTesting_.load(std::memory_order_acquire) &&
       FullCanvasPresentationAllowed(compositor_.get(), compositedPreview.has_value(),
                                     request.overviewInfillOnly, geometryDebugOverlay);
   const PresentationSnapshotPlan snapshotPlan = ChoosePresentationSnapshotPlan(
@@ -2489,7 +2544,7 @@ void RenderWorker::finalizePresentationOutput(
   if (!compositedPreview.has_value() && hasFullCanvasPresentation) {
     UTILS_RELEASE_ASSERT_MSG(
         fullCanvasPresentationAllowed,
-        "A non-Off editor render produced no compositor tiles. Refusing monolithic full-canvas "
+        "A non-Direct editor render produced no compositor tiles. Refusing monolithic full-canvas "
         "presentation.");
     const Entity previewEntity = compositor_ != nullptr ? compositorEntity_ : entt::null;
     const svg::compositor::InteractionHint interactionKind = InteractionKindForRequest(request);

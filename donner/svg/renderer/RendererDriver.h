@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -26,11 +27,14 @@
 
 namespace donner::svg {
 
+class PropertyRegistry;
 class SVGDocument;
 namespace components {
 class StyleResourceBudget;
 struct ComputedPatternComponent;
 struct ComputedStyleComponent;
+struct ComputedTextComponent;
+struct ComputedTextGeometryComponent;
 struct LoadedImageComponent;
 struct LoadedSVGImageComponent;
 struct MaskComponent;
@@ -130,6 +134,23 @@ public:
   void setMaximumSnapshotDecorationBytesForTesting(std::size_t maximumBytes) {
     maximumSnapshotDecorationBytes_ = maximumBytes;
   }
+
+  /// Per-element cache and shared work budget for \ref MeasureTextEmphasisPaddingForRun.
+  struct TextEmphasisPaddingSession {
+    TextEmphasisPaddingSession();
+    ~TextEmphasisPaddingSession();
+    TextEmphasisPaddingSession(const TextEmphasisPaddingSession&) = delete;
+    TextEmphasisPaddingSession& operator=(const TextEmphasisPaddingSession&) = delete;
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+  };
+
+  /// Returns the bounds padding needed for a text run's emphasis mark, measuring custom strings
+  /// when text rendering is built in.
+  [[nodiscard]] static double MeasureTextEmphasisPaddingForRun(
+      Registry& registry, const components::ComputedTextGeometryComponent& geometry,
+      const components::ComputedTextComponent* text, const PropertyRegistry& props,
+      std::size_t runIndex, double safeFontPx, TextEmphasisPaddingSession& session);
 
   /**
    * Create a renderer driver that will forward traversal output to the given
@@ -825,6 +846,10 @@ private:
   void recordRefusedPattern(Registry& registry,
                             const components::RenderingInstanceComponent& instance,
                             const components::PaintResolvedReference& ref);
+  /// Calls \ref recordLostContent for a hidden `<use>` whose refused target could still be visible.
+  void recordRefusedHiddenUse(Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              bool filterHidesElement, bool cullDraw);
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.
   struct PaintBounds {
     Box2d box;      ///< The bounds.
@@ -1028,6 +1053,9 @@ private:
   /// The \ref externalUseInstances entries inside @p instance's subtree.
   std::span<const std::pair<int, Entity>> externalUsesInSubtree(
       Registry& registry, const components::RenderingInstanceComponent& instance);
+  /// Whether \ref objectBoundingBox found refused content in an external `<use>` of @p instance.
+  bool externalUseLacksContent(Registry& registry,
+                               const components::RenderingInstanceComponent& instance);
   /// Forget bounds and instance lists measured in @p registry.
   void forgetEffectBounds(const Registry& registry);
   /// Forget bounds and instance lists measured in every registry.
@@ -1082,9 +1110,10 @@ private:
   std::vector<components::BoundsGeometryPiece> measureExternalUseGeometry(
       Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke);
   /// Measure the content of the external `<use>` that is prepared in \p child for one occurrence.
-  /// \p root is the element that the `<use>` references.
+  /// \p root is the element that the `<use>` references. Marks \p use if a limit refused content.
   std::vector<components::BoundsGeometryPiece> measurePreparedExternalUse(
-      Registry& child, Entity root, const ExternalStrokeTarget* stroke);
+      Registry& child, Entity root, components::RenderingInstanceComponent& use,
+      const ExternalStrokeTarget* stroke);
   /// Stroke bounds of @p entity in its user space, with the content of external `<use>` elements,
   /// measured once per frame.
   const ObjectStrokeBounds& objectStrokeBounds(Registry& registry, Entity entity);

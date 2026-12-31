@@ -10,9 +10,12 @@
 #include <cstdint>
 #include <limits>
 #include <ostream>
+#include <vector>
 
 #include "donner/base/Length.h"
+#include "donner/base/RcString.h"
 #include "donner/base/Utils.h"
+#include "donner/css/Color.h"
 
 namespace donner::svg {
 
@@ -159,6 +162,172 @@ inline std::ostream& operator<<(std::ostream& os, TextDecoration value) {
   emit(TextDecoration::Overline, "overline");
   emit(TextDecoration::LineThrough, "line-through");
   emit(TextDecoration::Blink, "blink");
+  return os;
+}
+
+/// CSS `text-underline-offset`: `auto | <length> | <percentage>`.
+struct TextUnderlineOffset {
+  /// Select automatic placement or an explicit offset from it.
+  enum class Kind : uint8_t { Auto, Length };
+  Kind kind = Kind::Auto;  ///< Offset interpretation.
+  Lengthd value;           ///< Length or percentage when kind is Length.
+  bool operator==(const TextUnderlineOffset&) const = default;
+};
+
+/// Print a CSS `text-underline-offset` value.
+inline std::ostream& operator<<(std::ostream& os, const TextUnderlineOffset& offset) {
+  switch (offset.kind) {
+    case TextUnderlineOffset::Kind::Auto: return os << "auto";
+    case TextUnderlineOffset::Kind::Length: return os << offset.value;
+  }
+  UTILS_UNREACHABLE();
+}
+
+/// Bitmask for CSS `text-underline-position`: `auto | [ from-font | under ] || [ left | right ]`.
+enum class TextUnderlinePosition : uint8_t {
+  Auto = 0,           ///< [DEFAULT] Automatic placement.
+  FromFont = 1 << 0,  ///< Use the font's preferred underline position.
+  Under = 1 << 1,     ///< Place below the text content box (descenders).
+  Left = 1 << 2,      ///< In vertical writing modes, place on the left side.
+  Right = 1 << 3,     ///< In vertical writing modes, place on the right side.
+};
+
+/// Bitwise OR for combining \ref TextUnderlinePosition values.
+constexpr TextUnderlinePosition operator|(TextUnderlinePosition a, TextUnderlinePosition b) {
+  return static_cast<TextUnderlinePosition>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
+}
+
+/// Bitwise AND for testing \ref TextUnderlinePosition flags.
+constexpr TextUnderlinePosition operator&(TextUnderlinePosition a, TextUnderlinePosition b) {
+  return static_cast<TextUnderlinePosition>(static_cast<uint8_t>(a) & static_cast<uint8_t>(b));
+}
+
+/// Bitwise OR assignment for \ref TextUnderlinePosition.
+constexpr TextUnderlinePosition& operator|=(TextUnderlinePosition& a, TextUnderlinePosition b) {
+  a = a | b;
+  return a;
+}
+
+/// Returns true if any flag in \p flags is set in \p value.
+constexpr bool hasFlag(TextUnderlinePosition value, TextUnderlinePosition flags) {
+  return (static_cast<uint8_t>(value) & static_cast<uint8_t>(flags)) != 0;
+}
+
+/// Print a CSS `text-underline-position` value.
+inline std::ostream& operator<<(std::ostream& os, TextUnderlinePosition value) {
+  if (value == TextUnderlinePosition::Auto) {
+    return os << "auto";
+  }
+  bool first = true;
+  auto emit = [&](TextUnderlinePosition flag, const char* name) {
+    if (hasFlag(value, flag)) {
+      if (!first) {
+        os << ' ';
+      }
+      os << name;
+      first = false;
+    }
+  };
+  emit(TextUnderlinePosition::FromFont, "from-font");
+  emit(TextUnderlinePosition::Under, "under");
+  emit(TextUnderlinePosition::Left, "left");
+  emit(TextUnderlinePosition::Right, "right");
+  return os;
+}
+
+/// Upper bound on comma-separated entries accepted in a `text-shadow` declaration.
+inline constexpr std::size_t kMaximumTextShadows = 64;
+
+/// One CSS `text-shadow` entry: `[ <color>? && <length>{2,3} ]`.
+struct TextShadow {
+  Lengthd offsetX;                  ///< Horizontal shadow offset.
+  Lengthd offsetY;                  ///< Vertical shadow offset.
+  Lengthd blurRadius;               ///< Non-negative blur radius (0 produces a sharp shadow).
+  std::optional<css::Color> color;  ///< Shadow color, or nullopt for `currentcolor`.
+  bool operator==(const TextShadow&) const = default;
+};
+
+/// Print a CSS `text-shadow` entry.
+inline std::ostream& operator<<(std::ostream& os, const TextShadow& shadow) {
+  os << shadow.offsetX << ' ' << shadow.offsetY << ' ' << shadow.blurRadius;
+  if (shadow.color.has_value()) {
+    os << ' ' << *shadow.color;
+  }
+  return os;
+}
+
+/// Print a list of CSS `text-shadow` entries.
+inline std::ostream& operator<<(std::ostream& os, const std::vector<TextShadow>& shadows) {
+  os << '[';
+  for (std::size_t i = 0; i < shadows.size(); ++i) {
+    if (i > 0) {
+      os << ", ";
+    }
+    os << shadows[i];
+  }
+  return os << ']';
+}
+
+/// CSS `text-emphasis-style`: `none | [ [ filled | open ] || <shape> ] | <string>`.
+struct TextEmphasisStyle {
+  /// Selected emphasis mark mode.
+  enum class Kind : uint8_t {
+    None,                ///< [DEFAULT] No emphasis marks.
+    FilledDot,           ///< `filled dot`.
+    OpenDot,             ///< `open dot`.
+    FilledCircle,        ///< `filled circle`.
+    OpenCircle,          ///< `open circle`.
+    FilledDoubleCircle,  ///< `filled double-circle`.
+    OpenDoubleCircle,    ///< `open double-circle`.
+    FilledTriangle,      ///< `filled triangle`.
+    OpenTriangle,        ///< `open triangle`.
+    FilledSesame,        ///< `filled sesame`.
+    OpenSesame,          ///< `open sesame`.
+    FilledAutoShape,     ///< `filled` alone (`circle` horizontally, `sesame` vertically).
+    OpenAutoShape,       ///< `open` alone (`circle` horizontally, `sesame` vertically).
+    String,              ///< Author-supplied `<string>` mark.
+  };
+  Kind kind = Kind::None;  ///< Mark kind.
+  RcString text;           ///< Mark text when kind is String.
+  bool operator==(const TextEmphasisStyle&) const = default;
+};
+
+/// Print a CSS `text-emphasis-style` value.
+inline std::ostream& operator<<(std::ostream& os, const TextEmphasisStyle& style) {
+  switch (style.kind) {
+    case TextEmphasisStyle::Kind::None: return os << "none";
+    case TextEmphasisStyle::Kind::FilledDot: return os << "filled dot";
+    case TextEmphasisStyle::Kind::OpenDot: return os << "open dot";
+    case TextEmphasisStyle::Kind::FilledCircle: return os << "filled circle";
+    case TextEmphasisStyle::Kind::OpenCircle: return os << "open circle";
+    case TextEmphasisStyle::Kind::FilledDoubleCircle: return os << "filled double-circle";
+    case TextEmphasisStyle::Kind::OpenDoubleCircle: return os << "open double-circle";
+    case TextEmphasisStyle::Kind::FilledTriangle: return os << "filled triangle";
+    case TextEmphasisStyle::Kind::OpenTriangle: return os << "open triangle";
+    case TextEmphasisStyle::Kind::FilledSesame: return os << "filled sesame";
+    case TextEmphasisStyle::Kind::OpenSesame: return os << "open sesame";
+    case TextEmphasisStyle::Kind::FilledAutoShape: return os << "filled";
+    case TextEmphasisStyle::Kind::OpenAutoShape: return os << "open";
+    case TextEmphasisStyle::Kind::String: return os << '"' << style.text << '"';
+  }
+  UTILS_UNREACHABLE();
+}
+
+/// CSS `text-emphasis-position`: `[ over | under ] && [ right | left ]?`.
+struct TextEmphasisPosition {
+  /// Side in horizontal writing modes.
+  enum class Horizontal : uint8_t { Over, Under };
+  /// Side in vertical writing modes.
+  enum class Vertical : uint8_t { Right, Left };
+  Horizontal horizontal = Horizontal::Over;  ///< [DEFAULT] `over`.
+  Vertical vertical = Vertical::Right;       ///< [DEFAULT] `right`.
+  bool operator==(const TextEmphasisPosition&) const = default;
+};
+
+/// Print a CSS `text-emphasis-position` value.
+inline std::ostream& operator<<(std::ostream& os, const TextEmphasisPosition& position) {
+  os << (position.horizontal == TextEmphasisPosition::Horizontal::Over ? "over" : "under") << ' '
+     << (position.vertical == TextEmphasisPosition::Vertical::Right ? "right" : "left");
   return os;
 }
 

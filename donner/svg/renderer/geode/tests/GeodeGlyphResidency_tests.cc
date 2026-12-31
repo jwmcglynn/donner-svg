@@ -272,6 +272,24 @@ TEST(GeodeGlyphCacheTest, SharedDocumentFamilyRejectsSecondSubdocumentAtCapPlusO
       << "Destroying every subdocument cache must release the exact family reservation.";
 }
 
+/// A renderer can draw without its caches, but not without the styles and paths of a document. So
+/// caches that do not fit must not refuse what the family reserves later.
+TEST(GeodeDocumentGeometryBudgetTest, RefusedCachesLeaveTheFamilyOpen) {
+  using Family = svg::components::DocumentResourceFamilyBudget;
+  constexpr std::size_t kLimit = 1024;
+  Family::Limits familyLimits;
+  familyLimits.geometryBytes = kLimit;
+  auto family = std::make_shared<Family>(familyLimits);
+  GeodeDocumentGeometryBudget document(family);
+
+  EXPECT_FALSE(document.reserveResidentBytes(kLimit + 1));
+  EXPECT_TRUE(family->canReserve(Family::Kind::Geometry, kLimit)) << "after resident bytes";
+  EXPECT_FALSE(document.replaceCacheBytes(/*previous=*/0, kLimit + 1));
+  EXPECT_TRUE(family->canReserve(Family::Kind::Geometry, kLimit)) << "after cache bytes";
+  EXPECT_THAT(family->securityStats().rejectedReservations, testing::Eq(0u));
+  EXPECT_TRUE(document.rejected());
+}
+
 TEST(GeodeGlyphCacheTest, FamilyReservationTracksDuplicateAndEvictionExactly) {
   svg::components::DocumentResourceFamilyBudget::Limits familyLimits;
   familyLimits.geometryBytes = 1u << 20;

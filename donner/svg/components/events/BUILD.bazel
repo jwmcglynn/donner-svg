@@ -13,3 +13,10 @@ donner_cc_library(
         "//donner/svg/core",
     ],
 )
+
+donner_cc_library(
+    name = "focus_context",
+    hdrs = ["FocusContext.h"],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = ["//donner/base"],
+)

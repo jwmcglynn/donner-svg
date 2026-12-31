@@ -176,6 +176,7 @@ public:
    */
   void pushFilterLayer(const components::FilterGraph& filterGraph,
                        const std::optional<Box2d>& filterRegion) override;
+  [[nodiscard]] bool supportsFilterLayers() const override;
 
   /// Pops the most recent filter layer.
   void popFilterLayer() override;
@@ -307,6 +308,7 @@ public:
   [[nodiscard]] RendererSurfaceBudget* surfaceBudget() override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
   [[nodiscard]] RendererCssMaskWorkBudget* cssMaskWorkBudget() override;
+  [[nodiscard]] RendererTextMaterializationBudget* textMaterializationBudget() override;
   void setMaximumGlyphs(std::size_t maximumGlyphs) override;
   [[nodiscard]] std::size_t maximumGlyphs() const override;
 
@@ -638,7 +640,8 @@ private:
   bool compositeTransformedFilter(SurfaceFrame& frame);
   void compositeDeviceFilter(SurfaceFrame& frame);
   tiny_skia::Pixmap extractFilterViewport(const SurfaceFrame& frame, int width, int height);
-  bool admitTextGlyphBatch(const std::vector<TextRun>& runs, bool stroked);
+  bool admitTextGlyphBatch(const std::vector<TextRun>& runs,
+                           std::span<const std::uint8_t> spanDrawMask, bool stroked);
   bool admitGlyphPredecode(const TextEngine& textEngine, const FontManager& fontManager,
                            FontHandle font, int glyphIndex, const FontVariationSettings& variations,
                            bool warped, bool& hasComplexity);
@@ -707,6 +710,14 @@ private:
   /// Reserves surfaces of the frame's budget, and records a refusal for the open masks.
   [[nodiscard]] bool reserveSurfaces(int width, int height, std::size_t surfaceCount = 1);
   [[nodiscard]] tiny_skia::Pixmap createTransparentPixmap(int width, int height) const;
+  /// Acquires a zeroed pixmap of exact size `(width, height)`, reusing a pooled scratch surface
+  /// when available.
+  [[nodiscard]] tiny_skia::Pixmap acquireScratchPixmap(int width, int height);
+  /// Returns \p pixmap to the bounded scratch pool, or destroys it immediately when empty or past
+  /// the pool byte cap.
+  void releaseScratchPixmap(tiny_skia::Pixmap pixmap);
+  /// Returns any live pixmaps owned by \p frame to the bounded scratch pool.
+  void releaseFramePixmaps(SurfaceFrame& frame);
   /**
    * Builds the base paint for a pixmap composite into \p destination.
    *
@@ -766,6 +777,11 @@ private:
   std::vector<bool> clipRestoreStack_;
   // INVARIANT: Each mask here is zero everywhere and holds one surface charged in the open frame.
   std::vector<tiny_skia::Mask> reusableClipMasks_;
+  static constexpr std::size_t kMaxScratchPixmaps = 4;
+  static constexpr std::size_t kMaxScratchPixmapPoolBytes = 16u * 1024u * 1024u;
+  // INVARIANT: Bounded across frames so steady-state re-renders reuse isolated/mask/filter surfaces
+  // without unbounded retention; cleared when the frame size changes.
+  std::vector<tiny_skia::Pixmap> scratchPixmapPool_;
   bool clipMaskAllocationRejected_ = false;
   tiny_skia::Pixmap rejectedPixmap_;
   std::vector<SurfaceFrame> surfaceStack_;

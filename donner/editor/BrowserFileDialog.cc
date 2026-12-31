@@ -5,6 +5,7 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -37,17 +38,23 @@ void DispatchBrowserRequest(unsigned int id, unsigned int generation, int operat
     const complete = (result) => {
       const pointers = [];
       try {
-        for (const text of ([result.name || "", result.source || "", result.error || ""])) {
-          const bytes = new TextEncoder().encode(text);
+        const encoder = new TextEncoder();
+        const payloads = ([
+          encoder.encode(result.name ?? ""),
+          result.sourceBytes ?? encoder.encode(result.source ?? ""),
+          encoder.encode(result.error ?? "")
+        ]);
+        for (const bytes of payloads) {
           const pointer = _malloc(bytes.length + 1);
           if (!pointer) throw new Error('Not enough memory for this file.');
           pointers.push(pointer);
-          HEAPU8.set(bytes, pointer); HEAPU8[pointer + bytes.length] = 0;
+          HEAPU8.set(bytes, pointer);
+          HEAPU8[pointer + bytes.length] = 0;
         }
-        _donner_browser_file_result(id, generation, result.status || 0,
-                                   pointers[0], pointers[1], pointers[2]);
+        _donner_browser_file_result(id, generation, result.status ?? 2, pointers[0],
+                                   pointers[1], payloads[1].length, pointers[2]);
       } catch (_) {
-        _donner_browser_file_result(id, generation, 2, 0, 0, 0);
+        _donner_browser_file_result(id, generation, 2, 0, 0, 0, 0);
       } finally { for (const pointer of pointers) _free(pointer); }
     };
     const api = globalThis['__donnerFileDialogs'];
@@ -58,19 +65,20 @@ void DispatchBrowserRequest(unsigned int id, unsigned int generation, int operat
 }
 }  // namespace
 
-extern "C" EMSCRIPTEN_KEEPALIVE void donner_browser_file_result(unsigned int id,
-                                                                unsigned int generation, int status,
-                                                                const char* name,
-                                                                const char* source,
-                                                                const char* error) {
+extern "C" EMSCRIPTEN_KEEPALIVE void donner_browser_file_result(
+    unsigned int id, unsigned int generation, int status, const char* name, const char* source,
+    std::size_t sourceLength, const char* error) {
+  const bool sourceTooLarge = sourceLength > kMaximumSourceBytes;
   BrowserFileDialog::Result result{
       .operation = BrowserFileDialog::Operation::Open,
-      .status = status >= 0 && status <= 3 ? static_cast<BrowserFileDialog::Status>(status)
-                                           : BrowserFileDialog::Status::Failed,
+      .status = sourceTooLarge                 ? BrowserFileDialog::Status::Failed
+                : (status >= 0 && status <= 3) ? static_cast<BrowserFileDialog::Status>(status)
+                                               : BrowserFileDialog::Status::Failed,
       .name = name ? std::string(name, strnlen(name, 1024)) : std::string(),
-      .source = source ? std::string(source, strnlen(source, kMaximumSourceBytes)) : std::string(),
-      .error =
-          error ? std::string(error, strnlen(error, 2048)) : "Not enough memory for this file.",
+      .source = (!sourceTooLarge && source) ? std::string(source, sourceLength) : std::string(),
+      .error = sourceTooLarge ? "This browser can open or save files up to 8 MiB."
+                              : (error ? std::string(error, strnlen(error, 2048))
+                                       : "Not enough memory for this file."),
   };
   const std::lock_guard lock(dialogsMutex);
   const auto found = dialogs.find(id);
@@ -135,7 +143,7 @@ bool BrowserFileDialog::request(Operation operation, std::string_view name, std:
   if (copiedName == nullptr || copiedSource == nullptr) {
     free(copiedName);
     free(copiedSource);
-    donner_browser_file_result(id_, generation, 2, "", "", "Not enough memory for this file.");
+    donner_browser_file_result(id_, generation, 2, "", "", 0u, "Not enough memory for this file.");
     return false;
   }
   DispatchBrowserRequest(id_, generation, static_cast<int>(operation), copiedName, copiedSource,

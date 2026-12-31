@@ -1,0 +1,28 @@
+load("//build_defs:rules.bzl", "donner_cc_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+donner_cc_binary(
+    name = "compositor_mode_bench",
+    testonly = 1,
+    srcs = ["CompositorModeBench.cc"],
+    data = ["//:donner_splash.svg"],
+    tags = [
+        "manual",
+        "perf",
+    ],
+    target_compatible_with = select({
+        "//donner/svg/renderer/geode:geode_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/compositor",
+        "//donner/svg/parser",
+        "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/renderer:renderer_geode",
+        "//donner/svg/renderer:renderer_tiny_skia",
+        "//donner/svg/renderer/geode:geode_device",
+    ],
+)

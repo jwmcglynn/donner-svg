@@ -4,6 +4,7 @@
 #include <cstring>
 #include <utility>
 
+#include "donner/editor/ai_import/AiToSvgConverter.h"
 #include "donner/editor/psd_import/PsdImporter.h"
 #include "donner/svg/parser/SVGParser.h"
 
@@ -63,6 +64,29 @@ Expected<EditorImportedDocument, EditorImportError> ImportPsdBytes(std::span<con
   doc.adoptsSaveTarget = false;
   doc.warnings.reserve(result->warnings.size());
   for (const psd_import::PsdImportWarning& warning : result->warnings) {
+    doc.warnings.push_back(warning.message);
+  }
+  return doc;
+}
+
+Expected<EditorImportedDocument, EditorImportError> ImportAiBytes(std::span<const uint8_t> bytes,
+                                                                  std::string_view /*filename*/) {
+  ai_import::AiImportLimits limits;
+  limits.maxSvgOutputBytes =
+      std::min(limits.maxSvgOutputBytes, svg::parser::SVGParser::kDefaultMaximumInputSize);
+  auto result = ai_import::ConvertAiToSvg(bytes, limits);
+  if (!result) {
+    return Unexpected(EditorImportError{
+        .format = EditorImportFormat::Ai,
+        .message = "Failed to import Adobe Illustrator file: " + result.error().message,
+    });
+  }
+  EditorImportedDocument doc;
+  doc.format = EditorImportFormat::Ai;
+  doc.svg = std::move(result->svg);
+  doc.adoptsSaveTarget = false;
+  doc.warnings.reserve(result->warnings.size());
+  for (const ai_import::AiImportWarning& warning : result->warnings) {
     doc.warnings.push_back(warning.message);
   }
   return doc;
@@ -159,8 +183,10 @@ Expected<EditorImportedDocument, EditorImportError> EditorImportDispatch::import
 EditorImportDispatch& DefaultEditorImportDispatch() {
   static EditorImportDispatch dispatch;
   static OnceFlag initialized;
-  CallOnce(initialized,
-           []() { dispatch.registerHandler(EditorImportFormat::Psd, &ImportPsdBytes); });
+  CallOnce(initialized, []() {
+    dispatch.registerHandler(EditorImportFormat::Psd, &ImportPsdBytes);
+    dispatch.registerHandler(EditorImportFormat::Ai, &ImportAiBytes);
+  });
   return dispatch;
 }
 

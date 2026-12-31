@@ -713,6 +713,139 @@ void storeBoundingPolygon(EncodedPath& result, const std::vector<CurveWithRange>
   result.stats.boundingGeometryVertexCount = result.boundingVertexCount;
 }
 
+/// Verify per-band curve limits and total encoded item bounds before allocating band storage.
+bool PreflightBandsFit(std::span<const uint32_t> bandCounts, std::size_t afterCanonical,
+                       std::size_t maximumItems, std::size_t maximumCurvesPerBand) {
+  std::uint64_t totalReferences = 0;
+  std::size_t nonemptyBands = 0;
+  for (const uint32_t count : bandCounts) {
+    if (count > maximumCurvesPerBand) {
+      return false;
+    }
+    totalReferences += count;
+    nonemptyBands += count != 0u;
+  }
+  return nonemptyBands <= maximumItems - afterCanonical &&
+         totalReferences <= maximumItems - afterCanonical - nonemptyBands;
+}
+
+std::optional<std::size_t> ComputeAfterCanonicalItems(
+    const std::vector<EncodedPath::Band>& outBands,
+    const std::vector<EncodedPath::Curve>& outCurves, const std::vector<uint32_t>& outCurveIndices,
+    const std::vector<uint32_t>& outGrid, std::size_t extraCurves, std::size_t maximumItems) {
+  std::size_t retainedItems = 0;
+  for (const std::size_t count :
+       {outBands.size(), outCurves.size(), outCurveIndices.size(), outGrid.size()}) {
+    if (retainedItems > maximumItems || count > maximumItems - retainedItems) {
+      return std::nullopt;
+    }
+    retainedItems += count;
+  }
+  if (extraCurves > maximumItems - retainedItems) {
+    return std::nullopt;
+  }
+  return retainedItems + extraCurves;
+}
+
+void CountCurvesPerBand(const std::vector<CurveWithRange>& allCurves, const Box2d& bounds,
+                        BandAxis axis, uint16_t bandCount,
+                        std::array<uint32_t, kMaxBands>& bandCounts) {
+  std::fill_n(bandCounts.begin(), bandCount, 0u);
+  for (const CurveWithRange& curve : allCurves) {
+    const std::optional<BandSpan> curveSpan = curveBandSpan(curve.range, bounds, axis, bandCount);
+    if (!curveSpan) {
+      continue;
+    }
+    for (uint16_t band = curveSpan->first; band <= curveSpan->last; ++band) {
+      ++bandCounts[band];
+    }
+  }
+}
+
+std::vector<size_t> SortCurveIndicesByCrossAxisMax(const std::vector<CurveWithRange>& allCurves,
+                                                   bool byY) {
+  // Sort the canonical curve indexes once. Appending them to every overlapping
+  // band in this order preserves descending cross-axis maxima without an O(B)
+  // family of per-band sorts.
+  std::vector<size_t> sortedCurveIndices(allCurves.size());
+  std::iota(sortedCurveIndices.begin(), sortedCurveIndices.end(), 0u);
+  std::sort(sortedCurveIndices.begin(), sortedCurveIndices.end(), [&](size_t lhs, size_t rhs) {
+    const CurveRange& lhsRange = allCurves[lhs].range;
+    const CurveRange& rhsRange = allCurves[rhs].range;
+    const float lhsMax = byY ? lhsRange.xMax : lhsRange.yMax;
+    const float rhsMax = byY ? rhsRange.xMax : rhsRange.yMax;
+    return lhsMax != rhsMax ? lhsMax > rhsMax : lhs < rhs;
+  });
+  return sortedCurveIndices;
+}
+
+void BuildCompactBands(const std::array<uint32_t, kMaxBands>& bandCounts, uint16_t bandCount,
+                       size_t referenceBase, std::vector<uint32_t>& outGrid,
+                       std::vector<EncodedPath::Band>& outBands,
+                       std::array<uint32_t, kMaxBands>& nonemptyCounts, size_t& nonemptyCount,
+                       uint64_t& totalReferences) {
+  outBands.reserve(outBands.size() + bandCount);
+  totalReferences = 0u;
+  nonemptyCount = 0u;
+  for (uint16_t b = 0; b < bandCount; ++b) {
+    const uint32_t count = bandCounts[b];
+    if (count == 0u) {
+      continue;
+    }
+    outGrid[b] = static_cast<uint32_t>(outBands.size());
+    UTILS_RELEASE_ASSERT_MSG(
+        referenceBase + totalReferences <= std::numeric_limits<uint32_t>::max() &&
+            count <= std::numeric_limits<uint32_t>::max() - referenceBase - totalReferences,
+        "Geode path band references overflow 32-bit storage");
+    outBands.push_back(
+        {static_cast<uint32_t>(referenceBase + totalReferences), static_cast<uint32_t>(count)});
+    totalReferences += count;
+    nonemptyCounts[nonemptyCount++] = count;
+  }
+}
+
+void ScatterBandCurveIndices(const std::vector<CurveWithRange>& allCurves,
+                             std::span<const size_t> sortedCurveIndices, const Box2d& bounds,
+                             BandAxis axis, uint16_t bandCount, uint32_t canonicalBase,
+                             std::span<const uint32_t> outGrid,
+                             std::span<const EncodedPath::Band> outBands,
+                             std::array<uint32_t, kMaxBands>& writeCursors,
+                             std::vector<uint32_t>& outCurveIndices) {
+  for (uint16_t b = 0; b < bandCount; ++b) {
+    const uint32_t slot = outGrid[b];
+    if (slot != EncodedPath::kNoBand) {
+      writeCursors[b] = outBands[slot].curveStart;
+    }
+  }
+  for (const size_t ci : sortedCurveIndices) {
+    const std::optional<BandSpan> curveSpan =
+        curveBandSpan(allCurves[ci].range, bounds, axis, bandCount);
+    if (!curveSpan) {
+      continue;
+    }
+    for (uint16_t band = curveSpan->first; band <= curveSpan->last; ++band) {
+      outCurveIndices[writeCursors[band]++] = canonicalBase + static_cast<uint32_t>(ci);
+    }
+  }
+}
+
+void PopulateAxisStats(size_t canonicalCount, uint64_t totalReferences, uint16_t bandCount,
+                       size_t nonemptyBandCount, std::array<uint32_t, kMaxBands>& nonemptyCounts,
+                       size_t nonemptyCount, EncodedPath::AxisStats& outStats) {
+  std::sort(nonemptyCounts.begin(), nonemptyCounts.begin() + nonemptyCount);
+  outStats.canonicalCurveCount = static_cast<uint32_t>(canonicalCount);
+  outStats.curveReferenceCount = static_cast<uint32_t>(totalReferences);
+  outStats.gridBandCount = bandCount;
+  outStats.nonemptyBandCount = static_cast<uint32_t>(nonemptyBandCount);
+  if (nonemptyCount != 0u) {
+    outStats.maxCurvesPerBand = nonemptyCounts[nonemptyCount - 1u];
+    const size_t p95Index = (nonemptyCount * 95u + 99u) / 100u - 1u;
+    outStats.p95CurvesPerBand = nonemptyCounts[p95Index];
+    outStats.meanCurvesPerBand =
+        static_cast<double>(totalReferences) / static_cast<double>(nonemptyCount);
+  }
+}
+
 /// Bin curves into bands along `axis` and flatten into the band/curve output vectors.
 /// For `BandAxis::Y` (horizontal bands, horizontal ray) the band's `yMin`/`yMax` are
 /// its strip boundaries and `xMin`/`xMax` are the curves' X-extent. For `BandAxis::X`
@@ -722,48 +855,24 @@ bool bandCurves(const std::vector<CurveWithRange>& allCurves, const Box2d& bound
                 std::vector<EncodedPath::Band>& outBands,
                 std::vector<EncodedPath::Curve>& outCurves, std::vector<uint32_t>& outCurveIndices,
                 uint16_t bandCount, std::vector<uint32_t>& outGrid,
-                EncodedPath::AxisStats& outStats, std::size_t maximumItems) {
-  // The fixed-size count/scratch arrays below index up to bandCount.
+                EncodedPath::AxisStats& outStats, std::size_t maximumItems,
+                std::size_t maximumCurvesPerBand) {
   UTILS_RELEASE_ASSERT(bandCount <= kMaxBands);
-  // Dense cell → band-slot map (kNoBand for empty cells). Sized to the full grid even when
-  // some cells are empty, so the fragment shader can index it directly by position.
   outGrid.assign(bandCount, EncodedPath::kNoBand);
   if (bandCount == 0 || allCurves.empty()) {
     return true;
   }
 
-  std::size_t retainedItems = 0;
-  for (const std::size_t count :
-       {outBands.size(), outCurves.size(), outCurveIndices.size(), outGrid.size()}) {
-    if (retainedItems > maximumItems || count > maximumItems - retainedItems) {
-      return false;
-    }
-    retainedItems += count;
-  }
-  if (allCurves.size() > maximumItems - retainedItems) {
+  const std::optional<std::size_t> afterCanonical = ComputeAfterCanonicalItems(
+      outBands, outCurves, outCurveIndices, outGrid, allCurves.size(), maximumItems);
+  if (!afterCanonical) {
     return false;
   }
 
-  std::array<uint32_t, kMaxBands> preflightBandCounts;
-  std::fill_n(preflightBandCounts.begin(), bandCount, 0u);
-  for (const CurveWithRange& curve : allCurves) {
-    const std::optional<BandSpan> curveSpan = curveBandSpan(curve.range, bounds, axis, bandCount);
-    if (!curveSpan) {
-      continue;
-    }
-    for (uint16_t band = curveSpan->first; band <= curveSpan->last; ++band) {
-      ++preflightBandCounts[band];
-    }
-  }
-  std::uint64_t totalReferencesPreflight = 0;
-  std::size_t nonemptyBands = 0;
-  for (uint16_t band = 0; band < bandCount; ++band) {
-    totalReferencesPreflight += preflightBandCounts[band];
-    nonemptyBands += preflightBandCounts[band] != 0u;
-  }
-  const std::size_t afterCanonical = retainedItems + allCurves.size();
-  if (nonemptyBands > maximumItems - afterCanonical ||
-      totalReferencesPreflight > maximumItems - afterCanonical - nonemptyBands) {
+  std::array<uint32_t, kMaxBands> bandCounts;
+  CountCurvesPerBand(allCurves, bounds, axis, bandCount, bandCounts);
+  if (!PreflightBandsFit(std::span<const uint32_t>(bandCounts.data(), bandCount), *afterCanonical,
+                         maximumItems, maximumCurvesPerBand)) {
     return false;
   }
 
@@ -777,92 +886,23 @@ bool bandCurves(const std::vector<CurveWithRange>& allCurves, const Box2d& bound
     outCurves.push_back(curve.curve);
   }
 
-  const bool byY = (axis == BandAxis::Y);
-
-  // Sort the canonical curve indexes once. Appending them to every overlapping
-  // band in this order preserves descending cross-axis maxima without an O(B)
-  // family of per-band sorts.
-  std::vector<size_t> sortedCurveIndices(allCurves.size());
-  std::iota(sortedCurveIndices.begin(), sortedCurveIndices.end(), 0u);
-  std::sort(sortedCurveIndices.begin(), sortedCurveIndices.end(), [&](size_t lhs, size_t rhs) {
-    const CurveRange& lhsRange = allCurves[lhs].range;
-    const CurveRange& rhsRange = allCurves[rhs].range;
-    const float lhsMax = byY ? lhsRange.xMax : lhsRange.yMax;
-    const float rhsMax = byY ? rhsRange.xMax : rhsRange.yMax;
-    return lhsMax != rhsMax ? lhsMax > rhsMax : lhs < rhs;
-  });
-
-  // Build the compact row offsets directly. This avoids one heap allocation per band while
-  // preserving the globally sorted reference order inside every row.
-  std::array<uint32_t, kMaxBands> bandCounts;
-  std::fill_n(bandCounts.begin(), bandCount, 0u);
-  for (const CurveWithRange& curve : allCurves) {
-    const std::optional<BandSpan> curveSpan = curveBandSpan(curve.range, bounds, axis, bandCount);
-    if (!curveSpan) {
-      continue;
-    }
-    for (uint16_t band = curveSpan->first; band <= curveSpan->last; ++band) {
-      ++bandCounts[band];
-    }
-  }
-
+  const std::vector<size_t> sortedCurveIndices =
+      SortCurveIndicesByCrossAxisMax(allCurves, axis == BandAxis::Y);
   const size_t bandBase = outBands.size();
-  outBands.reserve(outBands.size() + bandCount);
   const size_t referenceBase = outCurveIndices.size();
-  uint64_t totalReferences = 0u;
   std::array<uint32_t, kMaxBands> nonemptyCounts;
   size_t nonemptyCount = 0u;
-
-  for (uint16_t b = 0; b < bandCount; ++b) {
-    const uint32_t count = bandCounts[b];
-    if (count == 0u) {
-      continue;  // Skip empty bands entirely.
-    }
-
-    // Record the dense-grid cell → packed-band-slot mapping for O(1) shader lookup.
-    outGrid[b] = static_cast<uint32_t>(outBands.size());
-    UTILS_RELEASE_ASSERT_MSG(
-        referenceBase + totalReferences <= std::numeric_limits<uint32_t>::max() &&
-            count <= std::numeric_limits<uint32_t>::max() - referenceBase - totalReferences,
-        "Geode path band references overflow 32-bit storage");
-    outBands.push_back(
-        {static_cast<uint32_t>(referenceBase + totalReferences), static_cast<uint32_t>(count)});
-    totalReferences += count;
-    nonemptyCounts[nonemptyCount++] = count;
-  }
+  uint64_t totalReferences = 0u;
+  BuildCompactBands(bandCounts, bandCount, referenceBase, outGrid, outBands, nonemptyCounts,
+                    nonemptyCount, totalReferences);
 
   UTILS_RELEASE_ASSERT_MSG(totalReferences <= std::numeric_limits<size_t>::max() - referenceBase,
                            "Geode path band references overflow addressable storage");
   outCurveIndices.resize(referenceBase + static_cast<size_t>(totalReferences));
-  for (uint16_t b = 0; b < bandCount; ++b) {
-    const uint32_t slot = outGrid[b];
-    if (slot != EncodedPath::kNoBand) {
-      bandCounts[b] = outBands[slot].curveStart;
-    }
-  }
-  for (size_t ci : sortedCurveIndices) {
-    const std::optional<BandSpan> curveSpan =
-        curveBandSpan(allCurves[ci].range, bounds, axis, bandCount);
-    if (!curveSpan) {
-      continue;
-    }
-    for (uint16_t band = curveSpan->first; band <= curveSpan->last; ++band) {
-      outCurveIndices[bandCounts[band]++] = canonicalBase + static_cast<uint32_t>(ci);
-    }
-  }
-
-  std::sort(nonemptyCounts.begin(), nonemptyCounts.begin() + nonemptyCount);
-  outStats.canonicalCurveCount = static_cast<uint32_t>(allCurves.size());
-  outStats.curveReferenceCount = static_cast<uint32_t>(totalReferences);
-  outStats.gridBandCount = bandCount;
-  outStats.nonemptyBandCount = static_cast<uint32_t>(outBands.size() - bandBase);
-  if (nonemptyCount != 0u) {
-    outStats.maxCurvesPerBand = nonemptyCounts[nonemptyCount - 1u];
-    const size_t p95Index = (nonemptyCount * 95u + 99u) / 100u - 1u;
-    outStats.p95CurvesPerBand = nonemptyCounts[p95Index];
-    outStats.meanCurvesPerBand =
-        static_cast<double>(totalReferences) / static_cast<double>(nonemptyCount);
-  }
+  ScatterBandCurveIndices(allCurves, sortedCurveIndices, bounds, axis, bandCount, canonicalBase,
+                          outGrid, outBands, bandCounts, outCurveIndices);
+  PopulateAxisStats(allCurves.size(), totalReferences, bandCount, outBands.size() - bandBase,
+                    nonemptyCounts, nonemptyCount, outStats);
   return true;
 }
 
@@ -1069,7 +1109,7 @@ EncodedPath EncodeBoundedPath(const Path& path, double tolerance, GeodePathEncod
   const uint16_t hBandCount = chooseBandCount(hCurves, bounds, BandAxis::Y);
   if (!bandCurves(hCurves, bounds, BandAxis::Y, result.bands, result.curves, result.curveIndices,
                   hBandCount, result.hBandGrid, result.stats.horizontal,
-                  limits.maximumEncodedGeometryItems)) {
+                  limits.maximumEncodedGeometryItems, limits.maximumCurvesPerBand)) {
     return RejectedEncode();
   }
   if (result.bands.empty()) {
@@ -1099,7 +1139,7 @@ EncodedPath EncodeBoundedPath(const Path& path, double tolerance, GeodePathEncod
       const uint16_t vBandCount = chooseBandCount(vAll, bounds, BandAxis::X);
       if (!bandCurves(vAll, bounds, BandAxis::X, result.vBands, result.vCurves,
                       result.vCurveIndices, vBandCount, result.vBandGrid, result.stats.vertical,
-                      limits.maximumEncodedGeometryItems)) {
+                      limits.maximumEncodedGeometryItems, limits.maximumCurvesPerBand)) {
         return RejectedEncode();
       }
       result.xBase = static_cast<float>(bounds.topLeft.x);
