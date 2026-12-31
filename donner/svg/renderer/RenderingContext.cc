@@ -464,12 +464,23 @@ public:
            std::ranges::any_of(text->spans, &ComputedTextComponent::TextSpan::textPathRefused);
   }
 
+  /// Whether a limit refused the image of \p data, and the size of its box is that of the image.
+  bool lacksImageSize(EntityHandle data) const {
+    const auto* image = data.try_get<LoadedImageComponent>();
+    if (image == nullptr || !image->refusedByLimit) {
+      return false;
+    }
+    const SizedElementProperties size = PresentedSizedElementProperties(registry_, data.entity());
+    return !size.width.get() || !size.height.get();
+  }
+
   /// Counts \p instance if a limit refused its content. Its descendants count on their own.
   /// @param geometry Entity with the path of the instance.
   /// @return The count before that.
   std::size_t countRefusedContent(RenderingInstanceComponent& instance, EntityHandle geometry) {
     const bool isRefused =
         geometry.all_of<RefusedComputedPathComponent>() || lacksTextPath(instance) ||
+        lacksImageSize(instance.dataHandle(registry_)) ||
         IsRefusedUse(instance.styleHandle(registry_), instance.dataHandle(registry_));
     // INVARIANT: Set this before the spans of a text are entered, because they read it. The value
     // for the descendants is added in `finishTraversalNode`.
