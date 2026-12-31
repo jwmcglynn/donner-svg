@@ -187,6 +187,21 @@ std::vector<uint8_t> ApplyDecodeToBytes(std::span<const uint8_t> raw, std::size_
   return out;
 }
 
+bool HasSoftMask(const PdfDocument& doc, const PdfDict& dict) {
+  const PdfValue* val = dict.find("SMask");
+  if (val == nullptr) {
+    return false;
+  }
+  auto resolved = doc.resolve(*val);
+  if (!resolved) {
+    return true;
+  }
+  if (resolved->isNull() && val->asRef() == nullptr) {
+    return false;
+  }
+  return !(resolved->asName() != nullptr && *resolved->asName() == "None");
+}
+
 bool HasUnsupportedJpegDecode(const PdfDocument& doc, const PdfDict& dict) {
   const PdfValue* val = dict.find("Decode");
   if (val == nullptr) {
@@ -373,6 +388,10 @@ Expected<std::optional<std::string>, AiImportError> EncodeImageXObjectDataUri(
   auto dims = ReadImageDimensions(doc, stream.dict, limits);
   if (!dims) {
     return Unexpected(dims.error());
+  }
+  if (HasSoftMask(doc, stream.dict)) {
+    warnings->push_back(AiImportWarning{"Skipped image XObject with unsupported /SMask."});
+    return std::optional<std::string>{std::nullopt};
   }
   bool isJpeg = false;
   auto bytes = doc.decodeStreamForImage(stream, &isJpeg);

@@ -1168,7 +1168,7 @@ TEST(AiImportTest, ConvertsAxialAndRadialShadingsAndClipPaths) {
   });
   auto idCollisionRes = ConvertAiToSvg(ToBytes(deepClipsPdf));
   ASSERT_TRUE(idCollisionRes.has_value()) << idCollisionRes.error();
-  EXPECT_THAT(idCollisionRes->svg, HasSubstr("<g id=\"clip1\">"));
+  EXPECT_THAT(idCollisionRes->svg, HasSubstr("<g id=\"clip1\"/>"));
   EXPECT_THAT(idCollisionRes->svg, HasSubstr("<clipPath id=\"clip2\">"));
 
   AiImportLimits clipDepthLimit;
@@ -1399,6 +1399,116 @@ TEST(AiImportTest,
   auto surrRes = ConvertAiToSvg(ToBytes(surrPdf));
   ASSERT_TRUE(surrRes.has_value()) << surrRes.error();
   EXPECT_THAT(surrRes->svg, HasSubstr("\xF0\x9F\x98\x80\xF0\x9F\x98\x81"));
+}
+
+TEST(AiImportTest, PreservesClipAcrossEmcLayerAcrossQTextSpacesAndSkipsSMask) {
+  // 1. Clip established inside a layer stays active after EMC closes the layer.
+  const std::string clipAfterEmcPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Properties << /L1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "q /OC /L1 BDC 0 0 20 20 re W n EMC 0 0 100 100 re f Q\n"),
+      "<< /Type /OCG /Name (Layer1) >>",
+  });
+  auto clipAfterEmcRes = ConvertAiToSvg(ToBytes(clipAfterEmcPdf));
+  ASSERT_TRUE(clipAfterEmcRes.has_value()) << clipAfterEmcRes.error();
+  const std::size_t layerClosePos = clipAfterEmcRes->svg.find("<g id=\"Layer1\"/>");
+  const std::size_t clipGroupPos = clipAfterEmcRes->svg.find("<g clip-path=\"url(#clip1)\">");
+  const std::size_t outerRectPos = clipAfterEmcRes->svg.find("M0 100 L100 100");
+  const std::size_t clipClosePos = clipAfterEmcRes->svg.find("</g>", clipGroupPos);
+  ASSERT_NE(layerClosePos, std::string::npos);
+  ASSERT_NE(clipGroupPos, std::string::npos);
+  ASSERT_NE(outerRectPos, std::string::npos);
+  ASSERT_NE(clipClosePos, std::string::npos);
+  EXPECT_LT(layerClosePos, clipGroupPos);
+  EXPECT_LT(clipGroupPos, outerRectPos);
+  EXPECT_LT(outerRectPos, clipClosePos);
+  auto clipAfterEmcParsed = xml::XMLParser::Parse(clipAfterEmcRes->svg);
+  ASSERT_FALSE(clipAfterEmcParsed.hasError()) << clipAfterEmcParsed.error().reason;
+
+  // 2. Optional-content layer opened inside q stays open across Q until EMC, while clip unwinds.
+  const std::string layerAcrossQPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R /OCProperties << /D << /OFF [5 0 R] >> >> >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Properties << /Hidden 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("",
+                    "q /OC /Hidden BDC 0 0 20 20 re W n 5 5 10 10 re f Q 20 0 10 10 re f EMC\n"),
+      "<< /Type /OCG /Name (Hidden) >>",
+  });
+  auto layerAcrossQRes = ConvertAiToSvg(ToBytes(layerAcrossQPdf));
+  ASSERT_TRUE(layerAcrossQRes.has_value()) << layerAcrossQRes.error();
+  const std::size_t hiddenOpenPos = layerAcrossQRes->svg.find("<g display=\"none\" id=\"Hidden\">");
+  const std::size_t innerClipPos =
+      layerAcrossQRes->svg.find("<g clip-path=\"url(#clip1)\">", hiddenOpenPos);
+  const std::size_t clippedRectPos = layerAcrossQRes->svg.find("M5 95 L15 95");
+  const std::size_t innerClipClosePos = layerAcrossQRes->svg.find("</g>", innerClipPos);
+  const std::size_t unclippedRectPos = layerAcrossQRes->svg.find("M20 100 L30 100");
+  const std::size_t hiddenClosePos = layerAcrossQRes->svg.find("</g>", unclippedRectPos);
+  ASSERT_NE(hiddenOpenPos, std::string::npos);
+  ASSERT_NE(innerClipPos, std::string::npos);
+  ASSERT_NE(clippedRectPos, std::string::npos);
+  ASSERT_NE(innerClipClosePos, std::string::npos);
+  ASSERT_NE(unclippedRectPos, std::string::npos);
+  ASSERT_NE(hiddenClosePos, std::string::npos);
+  EXPECT_LT(hiddenOpenPos, innerClipPos);
+  EXPECT_LT(innerClipPos, clippedRectPos);
+  EXPECT_LT(clippedRectPos, innerClipClosePos);
+  EXPECT_LT(innerClipClosePos, unclippedRectPos);
+  EXPECT_LT(unclippedRectPos, hiddenClosePos);
+  auto layerAcrossQParsed = xml::XMLParser::Parse(layerAcrossQRes->svg);
+  ASSERT_FALSE(layerAcrossQParsed.hasError()) << layerAcrossQParsed.error().reason;
+
+  // 3. Imported text preserves leading and repeated spaces via xml:space="preserve".
+  const std::string spacePdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 12 Tf 0 0 Td (  A  B) Tj ET\n"),
+  });
+  auto spaceRes = ConvertAiToSvg(ToBytes(spacePdf));
+  ASSERT_TRUE(spaceRes.has_value()) << spaceRes.error();
+  EXPECT_THAT(spaceRes->svg, HasSubstr("xml:space=\"preserve\""));
+  EXPECT_THAT(spaceRes->svg, HasSubstr(">  A  B</text>"));
+  auto spaceParsed = xml::XMLParser::Parse(spaceRes->svg);
+  ASSERT_FALSE(spaceParsed.hasError()) << spaceParsed.error().reason;
+
+  // 4. Image XObjects with /SMask are skipped with a warning; /SMask /None still imports.
+  const std::string grayPixel("\x80", 1u);
+  const std::string smaskPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /ImMasked 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "q 10 0 0 10 0 0 cm /ImMasked Do Q\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+                    "/ColorSpace /DeviceGray /SMask 6 0 R",
+                    grayPixel),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+                    "/ColorSpace /DeviceGray",
+                    std::string("\x00", 1u)),
+  });
+  auto smaskRes = ConvertAiToSvg(ToBytes(smaskPdf));
+  ASSERT_TRUE(smaskRes.has_value()) << smaskRes.error();
+  EXPECT_THAT(smaskRes->svg, Not(HasSubstr("<image")));
+  ASSERT_EQ(smaskRes->warnings.size(), 1u);
+  EXPECT_THAT(smaskRes->warnings[0].message, HasSubstr("/SMask"));
+
+  const std::string smaskNonePdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /ImNone 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "q 10 0 0 10 0 0 cm /ImNone Do Q\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+                    "/ColorSpace /DeviceGray /SMask /None",
+                    grayPixel),
+  });
+  auto smaskNoneRes = ConvertAiToSvg(ToBytes(smaskNonePdf));
+  ASSERT_TRUE(smaskNoneRes.has_value()) << smaskNoneRes.error();
+  EXPECT_THAT(smaskNoneRes->svg, HasSubstr("<image"));
+  EXPECT_THAT(smaskNoneRes->warnings, IsEmpty());
 }
 
 }  // namespace

@@ -208,12 +208,9 @@ struct StreamCursorState {
   Transform2d textMatrix;
   Transform2d textLineMatrix;
   std::vector<Operand> operands;
-  struct MarkedContentEntry {
-    bool openedLayer = false;
-    std::size_t layerSaveDepth = 0u;
-  };
-  std::vector<MarkedContentEntry> markedContentOpenedLayer;
-  std::size_t entryContainers = 1u;
+  std::vector<bool> markedContentOpenedLayer;
+  std::size_t entryLayers = 1u;
+  std::size_t entryClips = 0u;
 };
 
 bool TransformsEqual(const Transform2d& a, const Transform2d& b) {
@@ -318,23 +315,6 @@ struct SvgOutputBudget {
   std::size_t maxAttrs =
       static_cast<std::size_t>(xml::XMLParser::Options::kDefaultMaximumTotalAttributes);
 };
-
-Expected<void, AiImportError> ApplyImageOpacityAndBlendMode(XMLNode* node,
-                                                            const GraphicsState& state,
-                                                            std::size_t offset,
-                                                            SvgOutputBudget* budget) {
-  if (state.fillOpacity < 1.0 - kNearZero) {
-    if (auto ok = SetChargedAttr(
-            node, "opacity", FormatDouble(std::clamp(state.fillOpacity, 0.0, 1.0)), offset, budget);
-        !ok) {
-      return ok;
-    }
-  }
-  if (!state.blendMode.empty()) {
-    return SetChargedAttr(node, "style", "mix-blend-mode: " + state.blendMode, offset, budget);
-  }
-  return {};
-}
 
 std::size_t CountUtf8Codepoints(std::string_view utf8) {
   std::size_t count = 0u;
@@ -619,6 +599,23 @@ Expected<void, AiImportError> ApplyBlendModeAndOpacity(XMLNode* node, const Grap
     if (auto ok =
             SetChargedAttr(node, "stroke-opacity",
                            FormatDouble(std::clamp(state.strokeOpacity, 0.0, 1.0)), offset, budget);
+        !ok) {
+      return ok;
+    }
+  }
+  if (!state.blendMode.empty()) {
+    return SetChargedAttr(node, "style", "mix-blend-mode: " + state.blendMode, offset, budget);
+  }
+  return {};
+}
+
+Expected<void, AiImportError> ApplyImageOpacityAndBlendMode(XMLNode* node,
+                                                            const GraphicsState& state,
+                                                            std::size_t offset,
+                                                            SvgOutputBudget* budget) {
+  if (state.fillOpacity < 1.0 - kNearZero) {
+    if (auto ok = SetChargedAttr(
+            node, "opacity", FormatDouble(std::clamp(state.fillOpacity, 0.0, 1.0)), offset, budget);
         !ok) {
       return ok;
     }
@@ -1171,8 +1168,7 @@ public:
         fontCache_(doc, limits),
         ocState_(doc),
         outputBudget_{.maxBytes = limits.maxSvgOutputBytes} {
-    containerStack_.push_back(
-        Container{.kind = ContainerKind::Root, .node = *svgRoot, .saveDepth = 0u});
+    layerStack_.push_back(LayerFrame{.node = *svgRoot});
   }
 
   Expected<void, AiImportError> executeStream(std::span<const uint8_t> bytes,
@@ -1183,7 +1179,8 @@ public:
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                       "Content stream nesting exceeds limit", 0u});
     }
-    StreamCursorState cursor{.state = initialState, .entryContainers = containerStack_.size()};
+    StreamCursorState cursor{
+        .state = initialState, .entryLayers = layerStack_.size(), .entryClips = clipStack_.size()};
     std::size_t pos = 0u;
     while (pos < bytes.size()) {
       auto tok = ReadNextPdfToken(bytes, &pos, limits_);
@@ -1197,27 +1194,79 @@ public:
         return ok;
       }
     }
-    while (containerStack_.size() > cursor.entryContainers) {
-      containerStack_.pop_back();
+    while (layerStack_.size() > cursor.entryLayers) {
+      layerStack_.pop_back();
+    }
+    while (clipStack_.size() > cursor.entryClips) {
+      clipStack_.pop_back();
     }
     return {};
   }
 
 private:
-  enum class ContainerKind : std::uint8_t { Root, Layer, Clip };
-
-  struct Container {
-    ContainerKind kind = ContainerKind::Root;
+  struct LayerFrame {
     XMLNode node;
+    std::vector<std::pair<std::string, XMLNode>> openClipChain;
+  };
+
+  struct ActiveClip {
+    std::string clipId;
     std::size_t saveDepth = 0u;
   };
 
-  XMLNode* currentParent() { return &containerStack_.back().node; }
+  std::size_t matchingClipPrefix(const LayerFrame& layer) const {
+    const std::size_t limit = std::min(layer.openClipChain.size(), clipStack_.size());
+    std::size_t match = 0u;
+    while (match < limit && layer.openClipChain[match].first == clipStack_[match].clipId) {
+      ++match;
+    }
+    return match;
+  }
+
+  Expected<void, AiImportError> appendLeafToActiveParent(XMLNode child, std::size_t offset) {
+    LayerFrame& layer = layerStack_.back();
+    const std::size_t keep = matchingClipPrefix(layer);
+    while (layer.openClipChain.size() > keep) {
+      layer.openClipChain.pop_back();
+    }
+    for (std::size_t i = layer.openClipChain.size(); i < clipStack_.size(); ++i) {
+      if (elementCount_ >= limits_.maxElements) {
+        return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                        "Generated SVG element count exceeds limit", offset});
+      }
+      if (auto ok = ChargeSvgBytes(24u, offset, &outputBudget_); !ok) {
+        return ok;
+      }
+      XMLNode clipGroup = XMLNode::CreateElementNode(*xmlDoc_, "g");
+      const std::string& clipId = clipStack_[i].clipId;
+      if (auto ok = setChargedAttr(&clipGroup, "clip-path", "url(#" + clipId + ")", offset); !ok) {
+        return ok;
+      }
+      XMLNode& parent =
+          layer.openClipChain.empty() ? layer.node : layer.openClipChain.back().second;
+      (void)parent.appendChild(clipGroup);
+      ++elementCount_;
+      layer.openClipChain.emplace_back(clipId, std::move(clipGroup));
+    }
+    if (elementCount_ >= limits_.maxElements) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Generated SVG element count exceeds limit", offset});
+    }
+    XMLNode& parent = layer.openClipChain.empty() ? layer.node : layer.openClipChain.back().second;
+    (void)parent.appendChild(child);
+    ++elementCount_;
+    return {};
+  }
+
+  bool hasNestingCapacity() const {
+    return clipStack_.size() < limits_.maxNestingDepth &&
+           layerStack_.size() < limits_.maxNestingDepth - clipStack_.size();
+  }
 
   XMLNode* ensureDefs() {
     if (!defsNode_.has_value()) {
       XMLNode defs = XMLNode::CreateElementNode(*xmlDoc_, "defs");
-      (void)containerStack_.front().node.appendChild(defs);
+      (void)layerStack_.front().node.appendChild(defs);
       defsNode_.emplace(std::move(defs));
       ++elementCount_;
     }
@@ -1310,6 +1359,10 @@ private:
   Expected<void, AiImportError> openOptionalContentLayer(std::string_view name, bool visible,
                                                          std::size_t offset,
                                                          StreamCursorState* cursor) {
+    if (!hasNestingCapacity()) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Clip/layer container nesting exceeds limit", offset});
+    }
     if (elementCount_ >= limits_.maxElements) {
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                       "Generated SVG element count exceeds limit", offset});
@@ -1326,13 +1379,11 @@ private:
         return ok;
       }
     }
-    (void)currentParent()->appendChild(g);
+    layerStack_.back().openClipChain.clear();
+    (void)layerStack_.back().node.appendChild(g);
     ++elementCount_;
-    containerStack_.push_back(Container{.kind = ContainerKind::Layer,
-                                        .node = std::move(g),
-                                        .saveDepth = cursor->stateStack.size()});
-    cursor->markedContentOpenedLayer.push_back(StreamCursorState::MarkedContentEntry{
-        .openedLayer = true, .layerSaveDepth = cursor->stateStack.size()});
+    layerStack_.push_back(LayerFrame{.node = std::move(g)});
+    cursor->markedContentOpenedLayer.push_back(true);
     return {};
   }
 
@@ -1356,7 +1407,7 @@ private:
         return openOptionalContentLayer(layer->name, layer->visible, offset, cursor);
       }
     }
-    cursor->markedContentOpenedLayer.push_back(StreamCursorState::MarkedContentEntry{});
+    cursor->markedContentOpenedLayer.push_back(false);
     return {};
   }
 
@@ -1364,18 +1415,10 @@ private:
     if (cursor->markedContentOpenedLayer.empty()) {
       return;
     }
-    const StreamCursorState::MarkedContentEntry entry = cursor->markedContentOpenedLayer.back();
+    const bool openedLayer = cursor->markedContentOpenedLayer.back();
     cursor->markedContentOpenedLayer.pop_back();
-    if (!entry.openedLayer) {
-      return;
-    }
-    while (containerStack_.size() > cursor->entryContainers &&
-           containerStack_.back().saveDepth >= entry.layerSaveDepth) {
-      const ContainerKind popped = containerStack_.back().kind;
-      containerStack_.pop_back();
-      if (popped == ContainerKind::Layer) {
-        break;
-      }
+    if (openedLayer && layerStack_.size() > cursor->entryLayers) {
+      layerStack_.pop_back();
     }
   }
 
@@ -1389,12 +1432,11 @@ private:
     }
   }
 
-  void unwindClipsAboveSaveDepth(std::size_t restoredSaveDepth, std::size_t entryContainers) {
-    // INVARIANT: Never unwind past the current stream's entry containers so a Form XObject's
-    // balanced `q`/`Q` cannot pop the caller's clip or layer scope.
-    while (containerStack_.size() > entryContainers &&
-           containerStack_.back().saveDepth > restoredSaveDepth) {
-      containerStack_.pop_back();
+  void unwindClipsAboveSaveDepth(std::size_t restoredSaveDepth, std::size_t entryClips) {
+    // INVARIANT: Never unwind past the current stream's entry clips so a Form XObject's
+    // balanced `q`/`Q` cannot pop the caller's active clipping path.
+    while (clipStack_.size() > entryClips && clipStack_.back().saveDepth > restoredSaveDepth) {
+      clipStack_.pop_back();
     }
   }
 
@@ -1411,7 +1453,7 @@ private:
         cursor->state = std::move(cursor->stateStack.back());
         cursor->stateStack.pop_back();
       }
-      unwindClipsAboveSaveDepth(cursor->stateStack.size(), cursor->entryContainers);
+      unwindClipsAboveSaveDepth(cursor->stateStack.size(), cursor->entryClips);
     } else {
       ApplyStateConcatMatrix(cursor->operands, &cursor->state);
     }
@@ -1548,12 +1590,7 @@ private:
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                       "Generated SVG element count exceeds limit", offset});
     }
-    if (auto ok = emitPath(cursor, wantFill, wantStroke, IsOneOf(op, {"f*", "B*", "b*"}), offset);
-        !ok) {
-      return ok;
-    }
-    ++elementCount_;
-    return {};
+    return emitPath(cursor, wantFill, wantStroke, IsOneOf(op, {"f*", "B*", "b*"}), offset);
   }
 
   static Expected<void, AiImportError> PopulateClipPathNode(XMLNode* pathNode,
@@ -1593,15 +1630,15 @@ private:
       cursor->pendingClipRule = ClipRule::None;
       return {};
     }
-    if (containerStack_.size() >= limits_.maxNestingDepth) {
+    if (!hasNestingCapacity()) {
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                       "Clip/layer container nesting exceeds limit", offset});
     }
-    if (!reserveElements(defsNode_.has_value() ? 3u : 4u)) {
+    if (!reserveElements(defsNode_.has_value() ? 2u : 3u)) {
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                       "Generated SVG element count exceeds limit", offset});
     }
-    if (auto ok = ChargeSvgBytes(32u, offset, &outputBudget_); !ok) {
+    if (auto ok = ChargeSvgBytes(8u, offset, &outputBudget_); !ok) {
       return ok;
     }
     const std::string clipId = allocateUniqueId("clip", &clipCounter_);
@@ -1615,15 +1652,8 @@ private:
     }
     (void)clipNode.appendChild(pathNode);
     (void)ensureDefs()->appendChild(clipNode);
-    XMLNode clipGroup = XMLNode::CreateElementNode(*xmlDoc_, "g");
-    if (auto ok = setChargedAttr(&clipGroup, "clip-path", "url(#" + clipId + ")", offset); !ok) {
-      return ok;
-    }
-    (void)currentParent()->appendChild(clipGroup);
-    containerStack_.push_back(Container{.kind = ContainerKind::Clip,
-                                        .node = std::move(clipGroup),
-                                        .saveDepth = cursor->stateStack.size()});
-    elementCount_ += 3u;
+    elementCount_ += 2u;
+    clipStack_.push_back(ActiveClip{.clipId = clipId, .saveDepth = cursor->stateStack.size()});
     cursor->pendingClipRule = ClipRule::None;
     return {};
   }
@@ -1682,6 +1712,7 @@ private:
             SetChargedAttrs(&textNode,
                             {{"x", "0"},
                              {"y", "0"},
+                             {"xml:space", "preserve"},
                              {"font-family", font != nullptr ? font->familyName : "sans-serif"},
                              {"font-size", fontSize}},
                             offset, &outputBudget_);
@@ -1699,9 +1730,7 @@ private:
       return ok;
     }
     (void)textNode.appendChild(XMLNode::CreateDataNode(*xmlDoc_, utf8));
-    (void)currentParent()->appendChild(textNode);
-    ++elementCount_;
-    return {};
+    return appendLeafToActiveParent(std::move(textNode), offset);
   }
 
   Expected<void, AiImportError> applyTextPaint(XMLNode* textNode, const GraphicsState& state,
@@ -1883,9 +1912,7 @@ private:
         !ok) {
       return ok;
     }
-    (void)currentParent()->appendChild(shape);
-    elementCount_ += 2u;
-    return {};
+    return appendLeafToActiveParent(std::move(shape), offset);
   }
 
   Expected<void, AiImportError> buildGradientNode(XMLNode* gradNode, const PdfDict& shDict,
@@ -1965,6 +1992,7 @@ private:
                                       "Generated SVG element count exceeds limit", offset});
     }
     (void)ensureDefs()->appendChild(gradNode);
+    ++elementCount_;
     return emitGradientShapeNode(gradId, state, bounded, boundedPath, evenOdd, offset);
   }
 
@@ -2082,9 +2110,7 @@ private:
     if (auto ok = ApplyImageOpacityAndBlendMode(&img, state, offset, &outputBudget_); !ok) {
       return ok;
     }
-    (void)currentParent()->appendChild(img);
-    ++elementCount_;
-    return {};
+    return appendLeafToActiveParent(std::move(img), offset);
   }
 
   Expected<void, AiImportError> executeXObject(const std::string& name, std::size_t offset,
@@ -2240,8 +2266,7 @@ private:
         !ok) {
       return ok;
     }
-    (void)currentParent()->appendChild(node);
-    return {};
+    return appendLeafToActiveParent(std::move(node), offset);
   }
 
   const PdfDocument& doc_;
@@ -2252,7 +2277,8 @@ private:
   std::vector<AiImportWarning>* warnings_;
   PdfFontCache fontCache_;
   OptionalContentState ocState_;
-  std::vector<Container> containerStack_;
+  std::vector<LayerFrame> layerStack_;
+  std::vector<ActiveClip> clipStack_;
   std::optional<XMLNode> defsNode_;
   std::unordered_set<std::string> usedIds_;
   std::unordered_set<std::uint32_t> activeFormObjects_;
