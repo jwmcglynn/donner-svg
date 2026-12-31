@@ -1312,7 +1312,7 @@ animation	el:animate	conformant	-	-	yes
 animation	el:set	conformant	-	-	yes
 animation	el:animateMotion	conformant	-	-	yes
 animation	el:animateTransform	conformant	-	-	yes
-animation	el:mpath	partial	low	S	yes
+animation	el:mpath	conformant	-	-	yes
 animation	attr:accumulate@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	attr:additive@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	attr:attributeName@animate, animateTransform, set	partial	medium	M	yes
@@ -1405,7 +1405,7 @@ animation	val:origin/default	conformant-untested	-	-	no
 animation	val:path/svg-path	conformant	-	-	yes
 animation	val:values/motion-coordinate-pairs	partial	low	S	yes
 animation	val:href/mpath-path-element	conformant	-	-	yes
-animation	val:href/mpath-shape-element	missing	low	S	no
+animation	val:href/mpath-shape-element	conformant	-	-	yes
 animation	val:href/absent-parent-target	conformant	-	-	yes
 animation	val:href/same-document-fragment	conformant	-	-	yes
 animation	val:href/invalid-or-external	conformant	-	-	yes
@@ -1435,7 +1435,7 @@ animation	feat:svg-animations/animateTransform-to-animation	spec-ambiguity	low	-
 animation	feat:svg-animations/motion-supplemental-transform	conformant	-	-	yes
 animation	feat:svg-animations/motion-path-precedence	conformant	-	-	yes
 animation	feat:svg-animations/motion-keytimes-points	conformant	-	-	yes
-animation	feat:svg-animations/animateMotion-target-elements	divergent	low	S	no
+animation	feat:svg-animations/animateMotion-target-elements	conformant	-	-	yes
 animation	feat:svg-animations/to-animation-behavior	conformant	-	-	yes
 animation	feat:svg-animations/error-handling-invalid-values	partial	low	M	yes
 animation	feat:svg-animations/target-element-rules	conformant	-	-	yes
@@ -1448,7 +1448,7 @@ animation	feat:svg-animations/timeline-pause	not-applicable	-	-	no
 animation	feat:svg-animations/host-begin-end-control	partial	low	S	yes
 animation	feat:svg-animations/use-shadow-trees	conformant	-	-	yes
 animation	feat:svg-animations/static-rendering-mode	conformant	-	-	yes
-animation	feat:svg-animations/conditional-processing	missing	low	S	no
+animation	feat:svg-animations/conditional-processing	conformant	-	-	yes
 animation	feat:svg-animations/svg-playbackorder-timelinebegin	missing	low	S	no
 animation	feat:svg-animations/inheritance-of-animated-values	conformant	-	-	yes
 animation	feat:svg-animations/dom-idl	not-applicable	-	-	no
