@@ -133,6 +133,49 @@ class FloatPixmap {
   Pixmap toPixmap() const {
     const std::size_t count = data_.size();
     std::vector<std::uint8_t> bytes(count);
+    writeBytes(bytes);
+    return *Pixmap::fromVec(std::move(bytes), IntSize::fromWH(width_, height_).value());
+  }
+
+  /// Converts into an existing uint8 Pixmap of matching dimensions without allocating.
+  /// Returns false and leaves @p destination untouched if dimensions or byte size do not match.
+  [[nodiscard]] bool toPixmapInto(Pixmap& destination) const {
+    if (width_ == 0 || height_ == 0 || destination.width() != width_ ||
+        destination.height() != height_ || destination.data().size() != data_.size()) {
+      return false;
+    }
+    writeBytes(destination.data());
+    return true;
+  }
+
+  [[nodiscard]] std::uint32_t width() const { return width_; }
+  [[nodiscard]] std::uint32_t height() const { return height_; }
+
+  /// Raw float data (premultiplied RGBA, values in [0,1]).
+  [[nodiscard]] std::span<const float> data() const {
+    return std::span<const float>(data_.data(), data_.size());
+  }
+
+  /// Mutable float data.
+  [[nodiscard]] std::span<float> data() { return std::span<float>(data_.data(), data_.size()); }
+
+  /// Fill with a color (values already in [0,1] premultiplied).
+  void fill(float r, float g, float b, float a) {
+    const std::size_t pixelCount = static_cast<std::size_t>(width_) * height_;
+    for (std::size_t i = 0; i < pixelCount; ++i) {
+      data_[i * 4 + 0] = r;
+      data_[i * 4 + 1] = g;
+      data_[i * 4 + 2] = b;
+      data_[i * 4 + 3] = a;
+    }
+  }
+
+  /// Fill with transparent black.
+  void clear() { std::fill(data_.begin(), data_.end(), 0.0f); }
+
+ private:
+  void writeBytes(std::span<std::uint8_t> bytes) const {
+    const std::size_t count = data_.size();
     std::size_t i = 0;
 #if defined(TINY_SKIA_SIMD_NEON)
     const float32x4_t scale = vdupq_n_f32(255.0f);
@@ -241,35 +284,8 @@ class FloatPixmap {
       bytes[i] =
           std::isfinite(scaled) ? static_cast<std::uint8_t>(std::clamp(scaled, 0.0f, 255.0f)) : 0;
     }
-    return *Pixmap::fromVec(std::move(bytes), IntSize::fromWH(width_, height_).value());
   }
 
-  [[nodiscard]] std::uint32_t width() const { return width_; }
-  [[nodiscard]] std::uint32_t height() const { return height_; }
-
-  /// Raw float data (premultiplied RGBA, values in [0,1]).
-  [[nodiscard]] std::span<const float> data() const {
-    return std::span<const float>(data_.data(), data_.size());
-  }
-
-  /// Mutable float data.
-  [[nodiscard]] std::span<float> data() { return std::span<float>(data_.data(), data_.size()); }
-
-  /// Fill with a color (values already in [0,1] premultiplied).
-  void fill(float r, float g, float b, float a) {
-    const std::size_t pixelCount = static_cast<std::size_t>(width_) * height_;
-    for (std::size_t i = 0; i < pixelCount; ++i) {
-      data_[i * 4 + 0] = r;
-      data_[i * 4 + 1] = g;
-      data_[i * 4 + 2] = b;
-      data_[i * 4 + 3] = a;
-    }
-  }
-
-  /// Fill with transparent black.
-  void clear() { std::fill(data_.begin(), data_.end(), 0.0f); }
-
- private:
   explicit FloatPixmap(std::vector<float> data, std::uint32_t width, std::uint32_t height)
       : data_(std::move(data)), width_(width), height_(height) {}
 

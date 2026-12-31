@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "tiny_skia/filter/Blend.h"
@@ -429,9 +430,14 @@ bool executeFilterGraph(Pixmap& sourceGraphic, const FilterGraph& graph) {
   // A node's result is one buffer even when it is reachable under two names, as `result="x"` is
   // also the implicit input of the next primitive. Sharing the object rather than copying it
   // keeps a converted twin shared too, so a result consumed in both spaces converts once no
-  // matter which reference asks first.
-  std::shared_ptr<SpacedPixmap> previousOutput;
+  // matter which reference asks first. Unnamed results stay inline to avoid a shared_ptr control
+  // block allocation per primitive.
+  std::optional<SpacedPixmap> previousUnnamed;
+  std::shared_ptr<SpacedPixmap> previousNamed;
   std::map<std::string, std::shared_ptr<SpacedPixmap>> namedBuffers;
+  auto currentPreviousOutput = [&]() -> SpacedPixmap* {
+    return previousUnnamed.has_value() ? &*previousUnnamed : previousNamed.get();
+  };
 
   // Subregion tracking.
   const Box fullRegion = Box::fromWH(w, h);
@@ -498,7 +504,8 @@ bool executeFilterGraph(Pixmap& sourceGraphic, const FilterGraph& graph) {
         [&](const auto& v) -> SpacedPixmap* {
           using V = std::decay_t<decltype(v)>;
           if constexpr (std::is_same_v<V, NodeInput::Previous>) {
-            return previousOutput ? previousOutput.get() : source;
+            SpacedPixmap* previous = currentPreviousOutput();
+            return previous != nullptr ? previous : source;
           } else if constexpr (std::is_same_v<V, StandardInput>) {
             if (v == StandardInput::SourceGraphic) {
               return source;
@@ -524,7 +531,8 @@ bool executeFilterGraph(Pixmap& sourceGraphic, const FilterGraph& graph) {
             if (it != namedBuffers.end()) {
               return it->second.get();
             }
-            return previousOutput ? previousOutput.get() : source;
+            SpacedPixmap* previous = currentPreviousOutput();
+            return previous != nullptr ? previous : source;
           } else {
             return source;
           }
@@ -1173,17 +1181,21 @@ bool executeFilterGraph(Pixmap& sourceGraphic, const FilterGraph& graph) {
       // published and no conversion is involved.
       applySubregionClipping(output->pixmap, clipRect, w, h, xform, usrSub);
 
-      auto produced = std::make_shared<SpacedPixmap>(std::move(*output));
       const std::optional<Box> nodeUserSubregion =
           graph.filterFromDevice.has_value() ? defaultNodeUserSubregion(node) : std::nullopt;
       if (node.result.has_value()) {
+        auto produced = std::make_shared<SpacedPixmap>(std::move(*output));
         namedBuffers[*node.result] = produced;
         namedSubregions[*node.result] = nodeSubregion;
         if (nodeUserSubregion.has_value()) {
           namedUserSubregions[*node.result] = *nodeUserSubregion;
         }
+        previousUnnamed.reset();
+        previousNamed = std::move(produced);
+      } else {
+        previousNamed.reset();
+        previousUnnamed.emplace(std::move(*output));
       }
-      previousOutput = std::move(produced);
       previousOutputSubregion = nodeSubregion;
       previousOutputUserSubregion = nodeUserSubregion;
     }
@@ -1191,14 +1203,10 @@ bool executeFilterGraph(Pixmap& sourceGraphic, const FilterGraph& graph) {
 
   // The graph's result leaves in sRGB: this is the single exit conversion, and it is skipped
   // entirely when the last node already worked in sRGB.
-  if (previousOutput) {
+  if (SpacedPixmap* finalOutput = currentPreviousOutput()) {
     // Nothing reads the graph's buffers after this point, so the last result can be converted in
     // place and handed over even though other names may still refer to it.
-    Pixmap result = previousOutput->release(/*linear=*/false).toPixmap();
-    auto srcData = result.data();
-    auto dstData = sourceGraphic.data();
-    std::copy(srcData.begin(), srcData.end(), dstData.begin());
-    return true;
+    return finalOutput->release(/*linear=*/false).toPixmapInto(sourceGraphic);
   }
   return false;
 }
