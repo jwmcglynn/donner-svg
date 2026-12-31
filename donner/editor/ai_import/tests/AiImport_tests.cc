@@ -1924,5 +1924,161 @@ TEST(AiImportTest,
   EXPECT_EQ(dosRes.error().code, AiImportErrorCode::LimitExceeded);
 }
 
+TEST(AiImportTest, CoversCMapEofNoneShadingInheritedFontFacePropsCMapBudgetAndShadingBudget) {
+  // 1. CMap ending with a trailing comment (tokenizer hits Eof) still finalizes code-space index.
+  const std::string cmapNoNewline =
+      "/CIDInit /ProcSet findresource begin\n"
+      "1 begincodespacerange\n<00> <7F>\nendcodespacerange\n"
+      "1 beginbfchar\n<41> <0041>\nendbfchar\n% trailing comment";
+  const std::string cmapEofPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 12 Tf (AB) Tj ET\n"),
+      "<< /Type /Font /Subtype /Type1 /BaseFont /TestFont /ToUnicode 6 0 R >>",
+      MakeStreamObj("", cmapNoNewline),
+  });
+  auto cmapEofRes = ConvertAiToSvg(ToBytes(cmapEofPdf));
+  ASSERT_TRUE(cmapEofRes.has_value()) << cmapEofRes.error();
+  EXPECT_THAT(cmapEofRes->svg, HasSubstr(">A</text>"));
+  EXPECT_THAT(cmapEofRes->svg, Not(HasSubstr(">AB</text>")));
+
+  // 2. Shading using /Separation /None paints nothing (no gradient or shape emitted).
+  const std::string noneShadingPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Shading << /SN 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "/SN sh\n"),
+      "<< /ShadingType 2 /ColorSpace [/Separation /None /DeviceRGB "
+      "<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>] "
+      "/Coords [0 0 100 0] /Extend [true true] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>",
+  });
+  auto noneShadingRes = ConvertAiToSvg(ToBytes(noneShadingPdf));
+  ASSERT_TRUE(noneShadingRes.has_value()) << noneShadingRes.error();
+  EXPECT_THAT(noneShadingRes->svg, Not(HasSubstr("linearGradient")));
+  EXPECT_THAT(noneShadingRes->svg, Not(HasSubstr("<rect")));
+
+  // 3. Form XObject inherits the active font resolved at Tf even when Form rebinds /F1.
+  const std::string inheritFontPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Font << /F1 5 0 R >> /XObject << /Fm 7 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 12 Tf ET /Fm Do\n"),
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+      "/Encoding << /Type /Encoding /Differences [65 /B] >> >>",
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Courier "
+      "/Encoding << /Type /Encoding /Differences [65 /C] >> >>",
+      MakeStreamObj("/Type /XObject /Subtype /Form /BBox [0 0 100 100] "
+                    "/Resources << /Font << /F1 6 0 R >> >>",
+                    "BT (A) Tj ET\n"),
+  });
+  auto inheritFontRes = ConvertAiToSvg(ToBytes(inheritFontPdf));
+  ASSERT_TRUE(inheritFontRes.has_value()) << inheritFontRes.error();
+  EXPECT_THAT(inheritFontRes->svg, HasSubstr(">B</text>"));
+  EXPECT_THAT(inheritFontRes->svg, HasSubstr("font-family=\"Helvetica\""));
+  EXPECT_THAT(inheritFontRes->svg, Not(HasSubstr(">C</text>")));
+
+  // 4. Standard PDF face names map to CSS families, font-weight, and font-style.
+  const std::string facePropsPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+      "/Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 8 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("",
+                    "BT /F1 12 Tf (B) Tj /F2 12 Tf (I) Tj /F3 12 Tf (R) Tj /F4 12 Tf (O) Tj ET\n"),
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >>",
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>",
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Oblique >>",
+  });
+  auto facePropsRes = ConvertAiToSvg(ToBytes(facePropsPdf));
+  ASSERT_TRUE(facePropsRes.has_value()) << facePropsRes.error();
+  EXPECT_THAT(facePropsRes->svg, HasSubstr("font-family=\"Helvetica\""));
+  EXPECT_THAT(facePropsRes->svg, HasSubstr("font-weight=\"bold\""));
+  EXPECT_THAT(facePropsRes->svg, HasSubstr("font-family=\"Times\""));
+  EXPECT_THAT(facePropsRes->svg, HasSubstr("font-style=\"italic\""));
+  EXPECT_THAT(facePropsRes->svg, HasSubstr("font-family=\"Courier\""));
+  EXPECT_THAT(facePropsRes->svg, HasSubstr("font-style=\"oblique\""));
+  EXPECT_THAT(facePropsRes->svg, Not(HasSubstr("Helvetica-Bold")));
+  EXPECT_THAT(facePropsRes->svg, Not(HasSubstr("Times-Roman")));
+
+  // 5. Document-wide CMap budget rejects multi-font cache exhaustion even on empty Tj.
+  const std::string cmap4Entries =
+      "/CIDInit /ProcSet findresource begin\n"
+      "1 beginbfrange\n<0001> <0004> <0041>\nendbfrange\n";
+  const std::string cmapBudgetPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 12 Tf () Tj /F2 12 Tf () Tj ET\n"),
+      "<< /Type /Font /Subtype /Type0 /BaseFont /A /ToUnicode 7 0 R >>",
+      "<< /Type /Font /Subtype /Type0 /BaseFont /B /ToUnicode 7 0 R >>",
+      MakeStreamObj("", cmap4Entries),
+  });
+  AiImportLimits tightCmapLimits;
+  tightCmapLimits.maxCmapEntries = 6u;
+  auto cmapBudgetRes = ConvertAiToSvg(ToBytes(cmapBudgetPdf), tightCmapLimits);
+  ASSERT_FALSE(cmapBudgetRes.has_value());
+  EXPECT_EQ(cmapBudgetRes.error().code, AiImportErrorCode::LimitExceeded);
+
+  // 6. Shading /BBox [0 0 0 0] skips before parsing functions, and direct shading function parsing
+  //    is capped by the document-wide budget while indirect shadings are cached across repeats.
+  auto repeatOp = [](const char* op, int count) {
+    std::string out;
+    for (int i = 0; i < count; ++i) {
+      out.append(op);
+      out.push_back(' ');
+    }
+    return out;
+  };
+  AiImportLimits tightFnLimits;
+  tightFnLimits.maxArrayElements = 8u;
+  const std::string emptyBboxDirectPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Shading << /SE << /ShadingType 2 /ColorSpace /DeviceRGB "
+      "/Coords [0 0 10 0] /BBox [0 0 0 0] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >> >> >> "
+      "/Contents 4 0 R >>",
+      MakeStreamObj("", repeatOp("/SE sh", 400)),
+  });
+  auto emptyBboxDirectRes = ConvertAiToSvg(ToBytes(emptyBboxDirectPdf), tightFnLimits);
+  ASSERT_TRUE(emptyBboxDirectRes.has_value()) << emptyBboxDirectRes.error();
+  EXPECT_THAT(emptyBboxDirectRes->svg, Not(HasSubstr("linearGradient")));
+
+  const std::string directShadingDosPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Shading << /SD << /ShadingType 2 /ColorSpace /DeviceRGB "
+      "/Coords [0 0 10 0] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >> >> >> "
+      "/Contents 4 0 R >>",
+      MakeStreamObj("", repeatOp("/SD sh", 400)),
+  });
+  auto directShadingDosRes = ConvertAiToSvg(ToBytes(directShadingDosPdf), tightFnLimits);
+  ASSERT_FALSE(directShadingDosRes.has_value());
+  EXPECT_EQ(directShadingDosRes.error().code, AiImportErrorCode::LimitExceeded);
+
+  const std::string indirectCachedShadingPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Shading << /SI 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", repeatOp("/SI sh", 400)),
+      "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 10 0] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >>",
+  });
+  auto indirectCachedRes = ConvertAiToSvg(ToBytes(indirectCachedShadingPdf), tightFnLimits);
+  ASSERT_TRUE(indirectCachedRes.has_value()) << indirectCachedRes.error();
+  EXPECT_THAT(indirectCachedRes->svg, HasSubstr("linearGradient"));
+}
+
 }  // namespace
 }  // namespace donner::editor::ai_import

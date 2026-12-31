@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -50,6 +51,23 @@ struct PdfFontInfo {
     return os << "Unknown";
   }
 
+  /// CSS/SVG `font-style` extracted from standard PDF face names.
+  enum class FontStyle : std::uint8_t {
+    Normal,   //!< Upright face.
+    Italic,   //!< True italic face.
+    Oblique,  //!< Oblique/slanted face.
+  };
+
+  /// Stream output operator for \ref FontStyle.
+  friend std::ostream& operator<<(std::ostream& os, FontStyle style) {
+    switch (style) {
+      case FontStyle::Normal: return os << "Normal";
+      case FontStyle::Italic: return os << "Italic";
+      case FontStyle::Oblique: return os << "Oblique";
+    }
+    return os << "Unknown";
+  }
+
   /// Declared CMap code-space range (`begincodespacerange` .. `endcodespacerange`).
   struct CodeSpaceRange {
     std::uint32_t low = 0u;   //!< Inclusive lower code bound.
@@ -57,6 +75,8 @@ struct PdfFontInfo {
   };
 
   std::string familyName;                              //!< Sanitized CSS/SVG `font-family` name.
+  int fontWeight = 400;                                //!< CSS numeric `font-weight` (400 or 700).
+  FontStyle fontStyle = FontStyle::Normal;             //!< CSS `font-style` face property.
   BaseEncoding baseEncoding = BaseEncoding::Standard;  //!< Base single-byte encoding.
   std::unordered_map<std::uint8_t, std::string>
       differences;  //!< `/Encoding /Differences` overrides.
@@ -81,8 +101,10 @@ public:
   /// Look up or parse font @p resourceName from @p resources.
   /// @param resourceName PDF resource name (e.g. `"F1"`).
   /// @param resources Current `/Resources` dictionary.
-  [[nodiscard]] const PdfFontInfo* getFont(const std::string& resourceName,
-                                           const PdfDict& resources);
+  /// @return Shared font metadata (or `nullptr` if absent), or `LimitExceeded` when the
+  ///         document-wide CMap cache budget is exhausted.
+  [[nodiscard]] Expected<std::shared_ptr<const PdfFontInfo>, AiImportError> getFont(
+      const std::string& resourceName, const PdfDict& resources);
 
   /// Decode PDF text operator string bytes using @p font (or PDFDocEncoding if null), failing
   /// with `LimitExceeded` before decoded UTF-8 output exceeds @p maxOutputBytes.
@@ -96,14 +118,21 @@ public:
       std::size_t offset = 0u);
 
 private:
-  PdfFontInfo parseFontDict(const PdfDict& fontDict);
-  void parseToUnicodeCMap(const PdfValue& cMapRef, PdfFontInfo* info);
+  struct CMapBudget {
+    std::size_t maxEntries = 0u;
+    std::size_t usedEntries = 0u;
+    std::size_t maxBytes = 0u;
+    std::size_t usedBytes = 0u;
+  };
+
+  Expected<PdfFontInfo, AiImportError> parseFontDict(const PdfDict& fontDict);
+  Expected<void, AiImportError> parseToUnicodeCMap(const PdfValue& cMapRef, PdfFontInfo* info);
 
   const PdfDocument& doc_;
   const AiImportLimits& limits_;
   std::vector<AiImportWarning>* warnings_ = nullptr;
-  std::unordered_map<std::uint64_t, PdfFontInfo> byRefKey_;
-  PdfFontInfo inlineFont_;
+  CMapBudget cmapBudget_;
+  std::unordered_map<std::uint64_t, std::shared_ptr<const PdfFontInfo>> byRefKey_;
 };
 
 /// Optional Content Group (`/OC`) visibility metadata extracted from `/OCProperties`.

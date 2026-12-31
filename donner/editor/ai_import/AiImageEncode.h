@@ -22,8 +22,10 @@ namespace donner::editor::ai_import {
 /// @param resources Active `/Resources` dictionary (used for `/ColorSpace` lookup).
 /// @param limits Untrusted-input resource limits.
 /// @param warnings Output vector receiving non-fatal skip warnings.
+/// @param remainingFunctionValues Optional document-wide budget for tint-function array values.
 [[nodiscard]] Expected<std::optional<std::string>, AiImportError> EncodeImageXObjectDataUri(
     const PdfDocument& doc, const PdfStream& stream, const PdfDict& resources,
-    const AiImportLimits& limits, std::vector<AiImportWarning>* warnings);
+    const AiImportLimits& limits, std::vector<AiImportWarning>* warnings,
+    std::size_t* remainingFunctionValues = nullptr);
 
 }  // namespace donner::editor::ai_import

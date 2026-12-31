@@ -152,7 +152,73 @@ bool IsAllowedFontFamilyChar(char c) {
   return uc >= 0x20u && uc < 0x7Fu && c != '"' && c != '\'' && c != ';';
 }
 
-std::string StripFontSubsetPrefix(std::string_view baseFont) {
+constexpr std::size_t kMaxTotalCmapBytes = 8u * 1024u * 1024u;
+constexpr std::size_t kCmapEntryOverheadBytes = 64u;
+constexpr std::size_t kCachedFontOverheadBytes = 64u;
+
+struct CMapBudgetView {
+  std::size_t maxEntries = 0u;
+  std::size_t* usedEntries = nullptr;
+  std::size_t maxBytes = 0u;
+  std::size_t* usedBytes = nullptr;
+};
+
+struct FontFaceSpec {
+  std::string_view pdfName;
+  std::string_view family;
+  int weight = 400;
+  PdfFontInfo::FontStyle style = PdfFontInfo::FontStyle::Normal;
+};
+
+bool MatchStandardFontFace(std::string_view clean, PdfFontInfo* info) {
+  static constexpr std::array<FontFaceSpec, 14> kStandard14 = {{
+      {"Times-Roman", "Times", 400, PdfFontInfo::FontStyle::Normal},
+      {"Times-Bold", "Times", 700, PdfFontInfo::FontStyle::Normal},
+      {"Times-Italic", "Times", 400, PdfFontInfo::FontStyle::Italic},
+      {"Times-BoldItalic", "Times", 700, PdfFontInfo::FontStyle::Italic},
+      {"Helvetica", "Helvetica", 400, PdfFontInfo::FontStyle::Normal},
+      {"Helvetica-Bold", "Helvetica", 700, PdfFontInfo::FontStyle::Normal},
+      {"Helvetica-Oblique", "Helvetica", 400, PdfFontInfo::FontStyle::Oblique},
+      {"Helvetica-BoldOblique", "Helvetica", 700, PdfFontInfo::FontStyle::Oblique},
+      {"Courier", "Courier", 400, PdfFontInfo::FontStyle::Normal},
+      {"Courier-Bold", "Courier", 700, PdfFontInfo::FontStyle::Normal},
+      {"Courier-Oblique", "Courier", 400, PdfFontInfo::FontStyle::Oblique},
+      {"Courier-BoldOblique", "Courier", 700, PdfFontInfo::FontStyle::Oblique},
+      {"Symbol", "Symbol", 400, PdfFontInfo::FontStyle::Normal},
+      {"ZapfDingbats", "ZapfDingbats", 400, PdfFontInfo::FontStyle::Normal},
+  }};
+  for (const FontFaceSpec& entry : kStandard14) {
+    if (clean == entry.pdfName) {
+      info->familyName = std::string(entry.family);
+      info->fontWeight = entry.weight;
+      info->fontStyle = entry.style;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MatchFaceSuffix(const std::string& clean, PdfFontInfo* info) {
+  static constexpr std::array<FontFaceSpec, 6> kFaceSuffixes = {{
+      {"-BoldItalic", "", 700, PdfFontInfo::FontStyle::Italic},
+      {"-BoldOblique", "", 700, PdfFontInfo::FontStyle::Oblique},
+      {"-Bold", "", 700, PdfFontInfo::FontStyle::Normal},
+      {"-Italic", "", 400, PdfFontInfo::FontStyle::Italic},
+      {"-Oblique", "", 400, PdfFontInfo::FontStyle::Oblique},
+      {"-Regular", "", 400, PdfFontInfo::FontStyle::Normal},
+  }};
+  for (const FontFaceSpec& suffix : kFaceSuffixes) {
+    if (clean.size() > suffix.pdfName.size() && std::string_view(clean).ends_with(suffix.pdfName)) {
+      info->familyName = clean.substr(0u, clean.size() - suffix.pdfName.size());
+      info->fontWeight = suffix.weight;
+      info->fontStyle = suffix.style;
+      return true;
+    }
+  }
+  return false;
+}
+
+void ApplyFontFaceName(std::string_view baseFont, PdfFontInfo* info) {
   if (baseFont.size() > 7u && baseFont[6] == '+' &&
       std::all_of(baseFont.begin(), baseFont.begin() + 6,
                   [](char c) { return c >= 'A' && c <= 'Z'; })) {
@@ -164,7 +230,14 @@ std::string StripFontSubsetPrefix(std::string_view baseFont) {
       clean.push_back(c);
     }
   }
-  return clean.empty() ? "sans-serif" : clean;
+  if (clean.empty()) {
+    info->familyName = "sans-serif";
+    return;
+  }
+  if (MatchStandardFontFace(clean, info) || MatchFaceSuffix(clean, info)) {
+    return;
+  }
+  info->familyName = std::move(clean);
 }
 
 int UpperHexDigit(char c) {
@@ -485,10 +558,51 @@ std::uint64_t PackToUnicodeKey(std::size_t byteLen, std::uint32_t code) {
   return (static_cast<std::uint64_t>(byteLen) << 32u) | code;
 }
 
-void InsertToUnicodeMapping(std::size_t byteLen, std::uint32_t code, std::string value,
-                            PdfFontInfo* info) {
+Expected<void, AiImportError> ChargeCmapBytes(std::size_t bytes, std::size_t maxBytes,
+                                              std::size_t* usedBytes) {
+  if (bytes > maxBytes || *usedBytes > maxBytes - bytes) {
+    return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                    "Document-wide CMap cache budget exceeded", 0u});
+  }
+  *usedBytes += bytes;
+  return {};
+}
+
+Expected<void, AiImportError> InsertToUnicodeMapping(std::size_t byteLen, std::uint32_t code,
+                                                     std::string value, PdfFontInfo* info,
+                                                     CMapBudgetView* budget) {
+  const std::uint64_t key = PackToUnicodeKey(byteLen, code);
+  if (auto it = info->toUnicode.find(key); it != info->toUnicode.end()) {
+    if (value.size() > it->second.size()) {
+      if (auto ok = ChargeCmapBytes(value.size() - it->second.size(), budget->maxBytes,
+                                    budget->usedBytes);
+          !ok) {
+        return ok;
+      }
+    } else {
+      *budget->usedBytes -= (it->second.size() - value.size());
+    }
+    it->second = std::move(value);
+    return {};
+  }
+  if (*budget->usedEntries >= budget->maxEntries) {
+    return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                    "Document-wide CMap cache budget exceeded", 0u});
+  }
+  if (kCmapEntryOverheadBytes > budget->maxBytes ||
+      value.size() > budget->maxBytes - kCmapEntryOverheadBytes) {
+    return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                    "Document-wide CMap cache budget exceeded", 0u});
+  }
+  if (auto ok = ChargeCmapBytes(kCmapEntryOverheadBytes + value.size(), budget->maxBytes,
+                                budget->usedBytes);
+      !ok) {
+    return ok;
+  }
+  ++(*budget->usedEntries);
   info->hasToUnicodeLength[byteLen] = true;
-  info->toUnicode.insert_or_assign(PackToUnicodeKey(byteLen, code), std::move(value));
+  info->toUnicode.emplace(key, std::move(value));
+  return {};
 }
 
 std::uint32_t ReadBigEndianCode(std::string_view bytes) {
@@ -521,10 +635,14 @@ std::string DecodeCMapTargetUtf16(std::string_view bytes) {
 }
 
 constexpr std::size_t kMaxCodeSpaceRanges = 256u;
+constexpr std::size_t kCodeSpaceRangeOverheadBytes = 16u;
+constexpr std::size_t kDifferenceOverheadBytes = 64u;
 
-bool ApplyCodeSpaceRangeEntry(const PdfToken& lowTok, const PdfToken& highTok,
-                              const AiImportLimits& limits, std::size_t* entriesProcessed,
-                              PdfFontInfo* info) {
+Expected<bool, AiImportError> ApplyCodeSpaceRangeEntry(const PdfToken& lowTok,
+                                                       const PdfToken& highTok,
+                                                       const AiImportLimits& limits,
+                                                       std::size_t* entriesProcessed,
+                                                       PdfFontInfo* info, CMapBudgetView* budget) {
   if (lowTok.kind != PdfToken::Kind::String || highTok.kind != PdfToken::Kind::String ||
       ++(*entriesProcessed) > limits.maxCmapEntries) {
     return false;
@@ -535,6 +653,11 @@ bool ApplyCodeSpaceRangeEntry(const PdfToken& lowTok, const PdfToken& highTok,
     const std::uint32_t low = ReadBigEndianCode(lowTok.text);
     const std::uint32_t high = ReadBigEndianCode(highTok.text);
     if (low <= high) {
+      if (auto ok =
+              ChargeCmapBytes(kCodeSpaceRangeOverheadBytes, budget->maxBytes, budget->usedBytes);
+          !ok) {
+        return Unexpected(ok.error());
+      }
       ++info->codeSpaceCount;
       info->codeSpaceByLen[len].push_back(PdfFontInfo::CodeSpaceRange{.low = low, .high = high});
     }
@@ -542,49 +665,71 @@ bool ApplyCodeSpaceRangeEntry(const PdfToken& lowTok, const PdfToken& highTok,
   return true;
 }
 
-void ParseCodeSpaceRangeSection(std::span<const uint8_t> data, std::size_t* pos,
-                                const AiImportLimits& limits, std::size_t* entriesProcessed,
-                                PdfFontInfo* info) {
+Expected<void, AiImportError> ParseCodeSpaceRangeSection(
+    std::span<const uint8_t> data, std::size_t* pos, const AiImportLimits& limits,
+    std::size_t* entriesProcessed, PdfFontInfo* info, CMapBudgetView* budget) {
   while (*pos < data.size()) {
     auto lowTok = ReadNextPdfToken(data, pos, limits);
     if (!lowTok || lowTok->kind == PdfToken::Kind::Eof ||
         (lowTok->kind == PdfToken::Kind::Keyword && lowTok->text == "endcodespacerange")) {
-      return;
+      return {};
     }
     auto highTok = ReadNextPdfToken(data, pos, limits);
-    if (!highTok || !ApplyCodeSpaceRangeEntry(*lowTok, *highTok, limits, entriesProcessed, info)) {
-      return;
+    if (!highTok) {
+      return {};
+    }
+    auto cont = ApplyCodeSpaceRangeEntry(*lowTok, *highTok, limits, entriesProcessed, info, budget);
+    if (!cont.has_value()) {
+      return Unexpected(cont.error());
+    }
+    if (!*cont) {
+      return {};
     }
   }
+  return {};
 }
 
-bool ApplyBfCharEntry(const PdfToken& key, const PdfToken& val, const AiImportLimits& limits,
-                      std::size_t* entriesProcessed, PdfFontInfo* info) {
+Expected<bool, AiImportError> ApplyBfCharEntry(const PdfToken& key, const PdfToken& val,
+                                               const AiImportLimits& limits,
+                                               std::size_t* entriesProcessed, PdfFontInfo* info,
+                                               CMapBudgetView* budget) {
   if (key.kind != PdfToken::Kind::String || val.kind != PdfToken::Kind::String ||
       ++(*entriesProcessed) > limits.maxCmapEntries) {
     return false;
   }
   if (!key.text.empty() && key.text.size() <= 4u) {
-    InsertToUnicodeMapping(key.text.size(), ReadBigEndianCode(key.text),
-                           DecodeCMapTargetUtf16(val.text), info);
+    if (auto ok = InsertToUnicodeMapping(key.text.size(), ReadBigEndianCode(key.text),
+                                         DecodeCMapTargetUtf16(val.text), info, budget);
+        !ok) {
+      return Unexpected(ok.error());
+    }
   }
   return true;
 }
 
-void ParseBfCharSection(std::span<const uint8_t> data, std::size_t* pos,
-                        const AiImportLimits& limits, std::size_t* entriesProcessed,
-                        PdfFontInfo* info) {
+Expected<void, AiImportError> ParseBfCharSection(std::span<const uint8_t> data, std::size_t* pos,
+                                                 const AiImportLimits& limits,
+                                                 std::size_t* entriesProcessed, PdfFontInfo* info,
+                                                 CMapBudgetView* budget) {
   while (*pos < data.size()) {
     auto key = ReadNextPdfToken(data, pos, limits);
     if (!key || key->kind == PdfToken::Kind::Eof ||
         (key->kind == PdfToken::Kind::Keyword && key->text == "endbfchar")) {
-      return;
+      return {};
     }
     auto val = ReadNextPdfToken(data, pos, limits);
-    if (!val || !ApplyBfCharEntry(*key, *val, limits, entriesProcessed, info)) {
-      return;
+    if (!val) {
+      return {};
+    }
+    auto cont = ApplyBfCharEntry(*key, *val, limits, entriesProcessed, info, budget);
+    if (!cont.has_value()) {
+      return Unexpected(cont.error());
+    }
+    if (!*cont) {
+      return {};
     }
   }
+  return {};
 }
 
 bool IncrementBigEndianBytes(std::string* bytes) {
@@ -599,48 +744,64 @@ bool IncrementBigEndianBytes(std::string* bytes) {
   return false;
 }
 
-void AddBfRangeScalar(std::size_t byteLen, std::uint32_t startCode, std::uint32_t endCode,
-                      std::string_view destBytes, const AiImportLimits& limits,
-                      std::size_t* entriesProcessed, PdfFontInfo* info) {
+Expected<void, AiImportError> AddBfRangeScalar(std::size_t byteLen, std::uint32_t startCode,
+                                               std::uint32_t endCode, std::string_view destBytes,
+                                               const AiImportLimits& limits,
+                                               std::size_t* entriesProcessed, PdfFontInfo* info,
+                                               CMapBudgetView* budget) {
   if (destBytes.empty() || destBytes.size() > 64u || (destBytes.size() % 2u) != 0u) {
     ++(*entriesProcessed);
-    return;
+    return {};
   }
   std::string currentDest(destBytes);
   for (std::uint32_t code = startCode; code <= endCode; ++code) {
     if (++(*entriesProcessed) > limits.maxCmapEntries) {
-      return;
+      return {};
     }
-    InsertToUnicodeMapping(byteLen, code, DecodeCMapTargetUtf16(currentDest), info);
+    if (auto ok =
+            InsertToUnicodeMapping(byteLen, code, DecodeCMapTargetUtf16(currentDest), info, budget);
+        !ok) {
+      return ok;
+    }
     if (code == UINT32_MAX || !IncrementBigEndianBytes(&currentDest)) {
-      return;
+      return {};
     }
   }
+  return {};
 }
 
-void ParseBfRangeArray(std::span<const uint8_t> data, std::size_t* pos, std::size_t byteLen,
-                       std::uint32_t startCode, std::uint32_t endCode, const AiImportLimits& limits,
-                       std::size_t* entriesProcessed, PdfFontInfo* info) {
+Expected<void, AiImportError> ParseBfRangeArray(std::span<const uint8_t> data, std::size_t* pos,
+                                                std::size_t byteLen, std::uint32_t startCode,
+                                                std::uint32_t endCode, const AiImportLimits& limits,
+                                                std::size_t* entriesProcessed, PdfFontInfo* info,
+                                                CMapBudgetView* budget) {
   std::uint32_t code = startCode;
   while (*pos < data.size()) {
     auto elem = ReadNextPdfToken(data, pos, limits);
     if (!elem || elem->kind == PdfToken::Kind::Eof || elem->kind == PdfToken::Kind::ArrayEnd) {
-      return;
+      return {};
     }
     if (++(*entriesProcessed) > limits.maxCmapEntries) {
-      return;
+      return {};
     }
     if (elem->kind == PdfToken::Kind::String && code <= endCode) {
-      InsertToUnicodeMapping(byteLen, code, DecodeCMapTargetUtf16(elem->text), info);
+      if (auto ok = InsertToUnicodeMapping(byteLen, code, DecodeCMapTargetUtf16(elem->text), info,
+                                           budget);
+          !ok) {
+        return ok;
+      }
       ++code;
     }
   }
+  return {};
 }
 
-bool ApplyBfRangeEntry(std::span<const uint8_t> data, std::size_t* pos, const PdfToken& startTok,
-                       const PdfToken& endTok, const PdfToken& destTok,
-                       const AiImportLimits& limits, std::size_t* entriesProcessed,
-                       PdfFontInfo* info) {
+Expected<bool, AiImportError> ApplyBfRangeEntry(std::span<const uint8_t> data, std::size_t* pos,
+                                                const PdfToken& startTok, const PdfToken& endTok,
+                                                const PdfToken& destTok,
+                                                const AiImportLimits& limits,
+                                                std::size_t* entriesProcessed, PdfFontInfo* info,
+                                                CMapBudgetView* budget) {
   if (startTok.kind != PdfToken::Kind::String || endTok.kind != PdfToken::Kind::String) {
     return false;
   }
@@ -652,55 +813,114 @@ bool ApplyBfRangeEntry(std::span<const uint8_t> data, std::size_t* pos, const Pd
   const std::uint32_t startCode = ReadBigEndianCode(startTok.text);
   const std::uint32_t endCode = ReadBigEndianCode(endTok.text);
   if (destTok.kind == PdfToken::Kind::String) {
-    AddBfRangeScalar(byteLen, startCode, endCode, destTok.text, limits, entriesProcessed, info);
+    if (auto ok = AddBfRangeScalar(byteLen, startCode, endCode, destTok.text, limits,
+                                   entriesProcessed, info, budget);
+        !ok) {
+      return Unexpected(ok.error());
+    }
   } else if (destTok.kind == PdfToken::Kind::ArrayStart) {
-    ParseBfRangeArray(data, pos, byteLen, startCode, endCode, limits, entriesProcessed, info);
+    if (auto ok = ParseBfRangeArray(data, pos, byteLen, startCode, endCode, limits,
+                                    entriesProcessed, info, budget);
+        !ok) {
+      return Unexpected(ok.error());
+    }
   } else {
     ++(*entriesProcessed);
   }
   return true;
 }
 
-void ParseBfRangeSection(std::span<const uint8_t> data, std::size_t* pos,
-                         const AiImportLimits& limits, std::size_t* entriesProcessed,
-                         PdfFontInfo* info) {
+Expected<void, AiImportError> ParseBfRangeSection(std::span<const uint8_t> data, std::size_t* pos,
+                                                  const AiImportLimits& limits,
+                                                  std::size_t* entriesProcessed, PdfFontInfo* info,
+                                                  CMapBudgetView* budget) {
   while (*pos < data.size()) {
     auto startTok = ReadNextPdfToken(data, pos, limits);
     if (!startTok || startTok->kind == PdfToken::Kind::Eof ||
         (startTok->kind == PdfToken::Kind::Keyword && startTok->text == "endbfrange")) {
-      return;
+      return {};
     }
     auto endTok = ReadNextPdfToken(data, pos, limits);
     auto destTok = ReadNextPdfToken(data, pos, limits);
-    if (!endTok || !destTok ||
-        !ApplyBfRangeEntry(data, pos, *startTok, *endTok, *destTok, limits, entriesProcessed,
-                           info)) {
-      return;
+    if (!endTok || !destTok) {
+      return {};
+    }
+    auto cont = ApplyBfRangeEntry(data, pos, *startTok, *endTok, *destTok, limits, entriesProcessed,
+                                  info, budget);
+    if (!cont.has_value()) {
+      return Unexpected(cont.error());
+    }
+    if (!*cont) {
+      return {};
     }
   }
+  return {};
 }
 
-void ParseEncodingDifferences(const PdfDocument& doc, const PdfArray& arr, PdfFontInfo* info,
-                              std::vector<AiImportWarning>* warnings) {
+Expected<void, AiImportError> InsertDifferenceEntry(std::uint8_t code, std::string mapped,
+                                                    PdfFontInfo* info, CMapBudgetView* budget) {
+  if (auto it = info->differences.find(code); it != info->differences.end()) {
+    if (mapped.size() > it->second.size()) {
+      if (auto ok = ChargeCmapBytes(mapped.size() - it->second.size(), budget->maxBytes,
+                                    budget->usedBytes);
+          !ok) {
+        return ok;
+      }
+    } else {
+      *budget->usedBytes -= (it->second.size() - mapped.size());
+    }
+    it->second = std::move(mapped);
+    return {};
+  }
+  if (kDifferenceOverheadBytes > budget->maxBytes ||
+      mapped.size() > budget->maxBytes - kDifferenceOverheadBytes) {
+    return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                    "Document-wide CMap cache budget exceeded", 0u});
+  }
+  if (auto ok = ChargeCmapBytes(kDifferenceOverheadBytes + mapped.size(), budget->maxBytes,
+                                budget->usedBytes);
+      !ok) {
+    return ok;
+  }
+  info->differences.emplace(code, std::move(mapped));
+  return {};
+}
+
+Expected<void, AiImportError> ApplyDifferenceName(std::string_view glyphName, std::uint8_t code,
+                                                  PdfFontInfo* info,
+                                                  std::vector<AiImportWarning>* warnings,
+                                                  bool* warnedUnsupported, CMapBudgetView* budget) {
+  std::string mapped = GlyphNameToUtf8(glyphName);
+  if (mapped.empty() && warnings != nullptr && !*warnedUnsupported) {
+    *warnedUnsupported = true;
+    warnings->push_back(AiImportWarning{"Skipped unsupported glyph name in /Differences."});
+  }
+  return InsertDifferenceEntry(code, std::move(mapped), info, budget);
+}
+
+Expected<void, AiImportError> ParseEncodingDifferences(const PdfDocument& doc, const PdfArray& arr,
+                                                       PdfFontInfo* info,
+                                                       std::vector<AiImportWarning>* warnings,
+                                                       CMapBudgetView* budget) {
   std::uint32_t code = 0u;
   bool warnedUnsupported = false;
   for (const PdfValue& item : arr.items) {
     auto resolved = doc.resolve(item);
     if (!resolved) {
-      return;
+      return {};
     }
     if (resolved->asInt() && *resolved->asInt() >= 0 && *resolved->asInt() <= 255) {
       code = static_cast<std::uint32_t>(*resolved->asInt());
     } else if (resolved->asName() != nullptr && code <= 255u) {
-      std::string mapped = GlyphNameToUtf8(*resolved->asName());
-      if (mapped.empty() && warnings != nullptr && !warnedUnsupported) {
-        warnedUnsupported = true;
-        warnings->push_back(AiImportWarning{"Skipped unsupported glyph name in /Differences."});
+      if (auto ok = ApplyDifferenceName(*resolved->asName(), static_cast<std::uint8_t>(code), info,
+                                        warnings, &warnedUnsupported, budget);
+          !ok) {
+        return ok;
       }
-      info->differences[static_cast<std::uint8_t>(code)] = std::move(mapped);
       ++code;
     }
   }
+  return {};
 }
 
 void ApplyNamedEncoding(std::string_view name, PdfFontInfo* info) {
@@ -713,19 +933,21 @@ void ApplyNamedEncoding(std::string_view name, PdfFontInfo* info) {
   }
 }
 
-void ApplyFontEncoding(const PdfDocument& doc, const PdfValue& encVal, PdfFontInfo* info,
-                       std::vector<AiImportWarning>* warnings) {
+Expected<void, AiImportError> ApplyFontEncoding(const PdfDocument& doc, const PdfValue& encVal,
+                                                PdfFontInfo* info,
+                                                std::vector<AiImportWarning>* warnings,
+                                                CMapBudgetView* budget) {
   auto resolved = doc.resolve(encVal);
   if (!resolved) {
-    return;
+    return {};
   }
   if (const std::string* name = resolved->asName()) {
     ApplyNamedEncoding(*name, info);
-    return;
+    return {};
   }
   const PdfDict* dict = resolved->asDict();
   if (dict == nullptr) {
-    return;
+    return {};
   }
   if (const PdfValue* baseVal = dict->find("BaseEncoding"); baseVal != nullptr) {
     if (auto base = doc.resolve(*baseVal); base && base->asName() != nullptr) {
@@ -734,9 +956,10 @@ void ApplyFontEncoding(const PdfDocument& doc, const PdfValue& encVal, PdfFontIn
   }
   if (const PdfValue* diffVal = dict->find("Differences"); diffVal != nullptr) {
     if (auto diff = doc.resolve(*diffVal); diff && diff->asArray() != nullptr) {
-      ParseEncodingDifferences(doc, *diff->asArray(), info, warnings);
+      return ParseEncodingDifferences(doc, *diff->asArray(), info, warnings, budget);
     }
   }
+  return {};
 }
 
 void MergeSortedRanges(std::vector<PdfFontInfo::CodeSpaceRange>* ranges) {
@@ -937,24 +1160,58 @@ std::string ReadOptionalPdfNameString(const PdfDocument& doc, const PdfDict& dic
                                                        : std::string{};
 }
 
-void ParseCMapTokens(std::span<const uint8_t> decoded, const AiImportLimits& limits,
-                     PdfFontInfo* info) {
+Expected<void, AiImportError> DispatchCMapSection(std::string_view keyword,
+                                                  std::span<const uint8_t> decoded,
+                                                  std::size_t* pos, const AiImportLimits& limits,
+                                                  std::size_t* entriesProcessed, PdfFontInfo* info,
+                                                  CMapBudgetView* budget) {
+  if (keyword == "begincodespacerange") {
+    return ParseCodeSpaceRangeSection(decoded, pos, limits, entriesProcessed, info, budget);
+  }
+  if (keyword == "beginbfchar") {
+    return ParseBfCharSection(decoded, pos, limits, entriesProcessed, info, budget);
+  }
+  if (keyword == "beginbfrange") {
+    return ParseBfRangeSection(decoded, pos, limits, entriesProcessed, info, budget);
+  }
+  return {};
+}
+
+Expected<void, AiImportError> ParseCMapTokens(std::span<const uint8_t> decoded,
+                                              const AiImportLimits& limits, PdfFontInfo* info,
+                                              CMapBudgetView* budget) {
   std::size_t pos = 0u;
   std::size_t entriesProcessed = 0u;
   while (pos < decoded.size() && entriesProcessed <= limits.maxCmapEntries) {
     auto tok = ReadNextPdfToken(decoded, &pos, limits);
     if (!tok || tok->kind == PdfToken::Kind::Eof) {
-      return;
+      break;
     }
-    if (tok->kind == PdfToken::Kind::Keyword && tok->text == "begincodespacerange") {
-      ParseCodeSpaceRangeSection(decoded, &pos, limits, &entriesProcessed, info);
-    } else if (tok->kind == PdfToken::Kind::Keyword && tok->text == "beginbfchar") {
-      ParseBfCharSection(decoded, &pos, limits, &entriesProcessed, info);
-    } else if (tok->kind == PdfToken::Kind::Keyword && tok->text == "beginbfrange") {
-      ParseBfRangeSection(decoded, &pos, limits, &entriesProcessed, info);
+    if (tok->kind == PdfToken::Kind::Keyword) {
+      if (auto ok = DispatchCMapSection(tok->text, decoded, &pos, limits, &entriesProcessed, info,
+                                        budget);
+          !ok) {
+        return ok;
+      }
     }
   }
   FinalizeCodeSpaceIndex(info);
+  return {};
+}
+
+void ApplyFontSubtypeAndBaseName(const PdfDocument& doc, const PdfDict& fontDict,
+                                 PdfFontInfo* info) {
+  if (const PdfValue* subVal = fontDict.find("Subtype"); subVal != nullptr) {
+    if (auto resolved = doc.resolve(*subVal);
+        resolved && resolved->asName() != nullptr && *resolved->asName() == "TrueType") {
+      info->baseEncoding = PdfFontInfo::BaseEncoding::WinAnsi;
+    }
+  }
+  if (const PdfValue* baseFont = fontDict.find("BaseFont"); baseFont != nullptr) {
+    if (auto resolved = doc.resolve(*baseFont); resolved && resolved->asName() != nullptr) {
+      ApplyFontFaceName(*resolved->asName(), info);
+    }
+  }
 }
 
 }  // namespace
@@ -1003,67 +1260,88 @@ std::string SanitizeSvgLayerId(std::string_view name, std::unordered_set<std::st
 
 PdfFontCache::PdfFontCache(const PdfDocument& doc, const AiImportLimits& limits,
                            std::vector<AiImportWarning>* warnings)
-    : doc_(doc), limits_(limits), warnings_(warnings) {}
+    : doc_(doc),
+      limits_(limits),
+      warnings_(warnings),
+      cmapBudget_{.maxEntries = limits.maxCmapEntries, .maxBytes = kMaxTotalCmapBytes} {}
 
-void PdfFontCache::parseToUnicodeCMap(const PdfValue& cMapRef, PdfFontInfo* info) {
+Expected<void, AiImportError> PdfFontCache::parseToUnicodeCMap(const PdfValue& cMapRef,
+                                                               PdfFontInfo* info) {
   auto stm = doc_.resolveStream(cMapRef);
   if (!stm || *stm == nullptr) {
-    return;
+    return {};
   }
   auto decoded = doc_.decodeStream(**stm);
   if (!decoded) {
-    return;
+    return decoded.error().code == AiImportErrorCode::LimitExceeded
+               ? Expected<void, AiImportError>(Unexpected(decoded.error()))
+               : Expected<void, AiImportError>{};
   }
-  ParseCMapTokens(*decoded, limits_, info);
+  CMapBudgetView budget{.maxEntries = cmapBudget_.maxEntries,
+                        .usedEntries = &cmapBudget_.usedEntries,
+                        .maxBytes = cmapBudget_.maxBytes,
+                        .usedBytes = &cmapBudget_.usedBytes};
+  return ParseCMapTokens(*decoded, limits_, info, &budget);
 }
 
-PdfFontInfo PdfFontCache::parseFontDict(const PdfDict& fontDict) {
+Expected<PdfFontInfo, AiImportError> PdfFontCache::parseFontDict(const PdfDict& fontDict) {
   PdfFontInfo info{.familyName = "sans-serif"};
-  if (const PdfValue* subVal = fontDict.find("Subtype"); subVal != nullptr) {
-    if (auto resolved = doc_.resolve(*subVal);
-        resolved && resolved->asName() != nullptr && *resolved->asName() == "TrueType") {
-      info.baseEncoding = PdfFontInfo::BaseEncoding::WinAnsi;
-    }
-  }
-  if (const PdfValue* baseFont = fontDict.find("BaseFont"); baseFont != nullptr) {
-    if (auto resolved = doc_.resolve(*baseFont); resolved && resolved->asName() != nullptr) {
-      info.familyName = StripFontSubsetPrefix(*resolved->asName());
-    }
-  }
+  ApplyFontSubtypeAndBaseName(doc_, fontDict, &info);
   if (const PdfValue* encVal = fontDict.find("Encoding"); encVal != nullptr) {
-    ApplyFontEncoding(doc_, *encVal, &info, warnings_);
+    CMapBudgetView budget{.maxEntries = cmapBudget_.maxEntries,
+                          .usedEntries = &cmapBudget_.usedEntries,
+                          .maxBytes = cmapBudget_.maxBytes,
+                          .usedBytes = &cmapBudget_.usedBytes};
+    if (auto ok = ApplyFontEncoding(doc_, *encVal, &info, warnings_, &budget); !ok) {
+      return Unexpected(ok.error());
+    }
   }
   if (const PdfValue* tuVal = fontDict.find("ToUnicode"); tuVal != nullptr) {
-    parseToUnicodeCMap(*tuVal, &info);
+    if (auto ok = parseToUnicodeCMap(*tuVal, &info); !ok) {
+      return Unexpected(ok.error());
+    }
   }
   return info;
 }
 
-const PdfFontInfo* PdfFontCache::getFont(const std::string& resourceName,
-                                         const PdfDict& resources) {
+Expected<std::shared_ptr<const PdfFontInfo>, AiImportError> PdfFontCache::getFont(
+    const std::string& resourceName, const PdfDict& resources) {
   const PdfValue* fontEntry = LookupResourceEntry(doc_, resources, "Font", resourceName);
   if (fontEntry == nullptr) {
-    return nullptr;
+    return std::shared_ptr<const PdfFontInfo>{};
   }
   if (const PdfRef* ref = fontEntry->asRef()) {
     const std::uint64_t key =
         (static_cast<std::uint64_t>(ref->objNum) << 16u) | static_cast<std::uint64_t>(ref->gen);
     if (auto it = byRefKey_.find(key); it != byRefKey_.end()) {
-      return &it->second;
+      return it->second;
     }
     auto resolved = doc_.resolveDict(*fontEntry);
     if (!resolved || *resolved == nullptr) {
-      return nullptr;
+      return std::shared_ptr<const PdfFontInfo>{};
     }
-    auto [it, _] = byRefKey_.emplace(key, parseFontDict(**resolved));
-    return &it->second;
+    if (auto ok =
+            ChargeCmapBytes(kCachedFontOverheadBytes, cmapBudget_.maxBytes, &cmapBudget_.usedBytes);
+        !ok) {
+      return Unexpected(ok.error());
+    }
+    auto parsed = parseFontDict(**resolved);
+    if (!parsed) {
+      return Unexpected(parsed.error());
+    }
+    auto shared = std::make_shared<const PdfFontInfo>(std::move(*parsed));
+    byRefKey_.emplace(key, shared);
+    return shared;
   }
   auto resolved = doc_.resolveDict(*fontEntry);
   if (!resolved || *resolved == nullptr) {
-    return nullptr;
+    return std::shared_ptr<const PdfFontInfo>{};
   }
-  inlineFont_ = parseFontDict(**resolved);
-  return &inlineFont_;
+  auto parsed = parseFontDict(**resolved);
+  if (!parsed) {
+    return Unexpected(parsed.error());
+  }
+  return std::make_shared<const PdfFontInfo>(std::move(*parsed));
 }
 
 Expected<std::string, AiImportError> PdfFontCache::decodeString(std::string_view raw,

@@ -421,7 +421,8 @@ Expected<std::optional<std::string>, AiImportError> WrapJpegDataUri(
 
 Expected<std::optional<std::string>, AiImportError> EncodeImageXObjectDataUri(
     const PdfDocument& doc, const PdfStream& stream, const PdfDict& resources,
-    const AiImportLimits& limits, std::vector<AiImportWarning>* warnings) {
+    const AiImportLimits& limits, std::vector<AiImportWarning>* warnings,
+    std::size_t* remainingFunctionValues) {
   auto dims = ReadImageDimensions(doc, stream.dict, limits);
   if (!dims) {
     return Unexpected(dims.error());
@@ -456,8 +457,11 @@ Expected<std::optional<std::string>, AiImportError> EncodeImageXObjectDataUri(
     warnings->push_back(AiImportWarning{"Skipped image XObject missing /ColorSpace."});
     return std::optional<std::string>{std::nullopt};
   }
-  auto cs = ParseColorSpace(doc, *csVal, resources);
+  auto cs = ParseColorSpace(doc, *csVal, resources, 0u, remainingFunctionValues);
   if (!cs) {
+    if (cs.error().code == AiImportErrorCode::LimitExceeded) {
+      return Unexpected(cs.error());
+    }
     warnings->push_back(AiImportWarning{"Skipped image XObject: " + cs.error().message});
     return std::optional<std::string>{std::nullopt};
   }

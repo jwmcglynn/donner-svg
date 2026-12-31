@@ -66,7 +66,21 @@ std::string FormatExactDouble(double value) {
                            : std::string("0");
 }
 
-std::vector<double> ReadNumberArray(const PdfDocument& doc, const PdfValue* value, bool* validOut) {
+Expected<void, AiImportError> ChargeFunctionValues(std::size_t* remainingValues,
+                                                   std::size_t count) {
+  if (remainingValues != nullptr) {
+    if (count > *remainingValues) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "PDF function value budget exceeded", 0u});
+    }
+    *remainingValues -= count;
+  }
+  return {};
+}
+
+std::vector<double> ReadNumberArray(const PdfDocument& doc, const PdfValue* value, bool* validOut,
+                                    std::size_t* remainingValues = nullptr,
+                                    bool* limitExceededOut = nullptr) {
   std::vector<double> out;
   if (value == nullptr) {
     return out;
@@ -76,6 +90,14 @@ std::vector<double> ReadNumberArray(const PdfDocument& doc, const PdfValue* valu
     *validOut = false;
     return out;
   }
+  if (!ChargeFunctionValues(remainingValues, resolved->asArray()->items.size())) {
+    *validOut = false;
+    if (limitExceededOut != nullptr) {
+      *limitExceededOut = true;
+    }
+    return {};
+  }
+  out.reserve(resolved->asArray()->items.size());
   for (const PdfValue& item : resolved->asArray()->items) {
     auto r = doc.resolve(item);
     if (!r || !r->asDouble() || !std::isfinite(*r->asDouble())) {
@@ -87,7 +109,9 @@ std::vector<double> ReadNumberArray(const PdfDocument& doc, const PdfValue* valu
   return out;
 }
 
-std::vector<int> ReadPositiveIntArray(const PdfDocument& doc, const PdfValue* value) {
+std::vector<int> ReadPositiveIntArray(const PdfDocument& doc, const PdfValue* value,
+                                      std::size_t* remainingValues = nullptr,
+                                      bool* limitExceededOut = nullptr) {
   std::vector<int> out;
   if (value == nullptr) {
     return out;
@@ -96,6 +120,13 @@ std::vector<int> ReadPositiveIntArray(const PdfDocument& doc, const PdfValue* va
   if (!resolved || resolved->asArray() == nullptr) {
     return out;
   }
+  if (!ChargeFunctionValues(remainingValues, resolved->asArray()->items.size())) {
+    if (limitExceededOut != nullptr) {
+      *limitExceededOut = true;
+    }
+    return {};
+  }
+  out.reserve(resolved->asArray()->items.size());
   for (const PdfValue& item : resolved->asArray()->items) {
     auto r = doc.resolve(item);
     if (!r || !r->asInt() || *r->asInt() <= 0 || *r->asInt() > std::numeric_limits<int>::max()) {
@@ -649,18 +680,49 @@ Expected<void, AiImportError> ReadOptionalBitsPerSample(const PdfDocument& doc, 
   return {};
 }
 
+Expected<void, AiImportError> ReadType0EncodeDecode(const PdfDocument& doc, const PdfDict& dict,
+                                                    std::vector<double>* encode,
+                                                    std::vector<double>* decode,
+                                                    std::size_t* remainingValues) {
+  bool ok = true;
+  bool limitExceeded = false;
+  *encode = ReadNumberArray(doc, dict.find("Encode"), &ok, remainingValues, &limitExceeded);
+  if (limitExceeded) {
+    return Unexpected(
+        AiImportError{AiImportErrorCode::LimitExceeded, "PDF function value budget exceeded", 0u});
+  }
+  if (ok) {
+    *decode = ReadNumberArray(doc, dict.find("Decode"), &ok, remainingValues, &limitExceeded);
+  }
+  if (limitExceeded) {
+    return Unexpected(
+        AiImportError{AiImportErrorCode::LimitExceeded, "PDF function value budget exceeded", 0u});
+  }
+  if (!ok) {
+    return Unexpected(
+        AiImportError{AiImportErrorCode::MalformedPdf, "Invalid Type 0 /Encode or /Decode", 0u});
+  }
+  return {};
+}
+
 Expected<void, AiImportError> ParseType0Fields(const PdfDocument& doc, const PdfValue& spec,
                                                const PdfDict& dict, std::vector<int>* sizes,
                                                int* bitsPerSample, std::vector<double>* encode,
                                                std::vector<double>* decode,
                                                std::vector<uint8_t>* samples,
-                                               std::size_t inputCount, std::size_t outputCount) {
+                                               std::size_t inputCount, std::size_t outputCount,
+                                               std::size_t* remainingValues) {
   auto streamRes = doc.resolveStream(spec);
   if (!streamRes || *streamRes == nullptr) {
     return Unexpected(
         AiImportError{AiImportErrorCode::MalformedPdf, "Type 0 function missing stream", 0u});
   }
-  *sizes = ReadPositiveIntArray(doc, dict.find("Size"));
+  bool limitExceeded = false;
+  *sizes = ReadPositiveIntArray(doc, dict.find("Size"), remainingValues, &limitExceeded);
+  if (limitExceeded) {
+    return Unexpected(
+        AiImportError{AiImportErrorCode::LimitExceeded, "PDF function value budget exceeded", 0u});
+  }
   if (auto ok = ReadOptionalBitsPerSample(doc, dict, bitsPerSample); !ok) {
     return ok;
   }
@@ -669,12 +731,8 @@ Expected<void, AiImportError> ParseType0Fields(const PdfDocument& doc, const Pdf
     return Unexpected(
         AiImportError{AiImportErrorCode::MalformedPdf, "Invalid Type 0 function parameters", 0u});
   }
-  bool ok = true;
-  *encode = ReadNumberArray(doc, dict.find("Encode"), &ok);
-  *decode = ReadNumberArray(doc, dict.find("Decode"), &ok);
-  if (!ok) {
-    return Unexpected(
-        AiImportError{AiImportErrorCode::MalformedPdf, "Invalid Type 0 /Encode or /Decode", 0u});
+  if (auto ok = ReadType0EncodeDecode(doc, dict, encode, decode, remainingValues); !ok) {
+    return ok;
   }
   auto decoded = doc.decodeStream(**streamRes);
   if (!decoded) {
@@ -687,14 +745,20 @@ Expected<void, AiImportError> ParseType0Fields(const PdfDocument& doc, const Pdf
 Expected<void, AiImportError> ParseType2Fields(const PdfDocument& doc, const PdfDict& dict,
                                                std::size_t inputCount, std::vector<double>* c0,
                                                std::vector<double>* c1, double* exponent,
-                                               std::size_t* outputCount) {
+                                               std::size_t* outputCount,
+                                               std::size_t* remainingValues) {
   if (inputCount != 1u) {
     return Unexpected(
         AiImportError{AiImportErrorCode::MalformedPdf, "Type 2 function requires 1D /Domain", 0u});
   }
   bool ok = true;
-  *c0 = ReadNumberArray(doc, dict.find("C0"), &ok);
-  *c1 = ReadNumberArray(doc, dict.find("C1"), &ok);
+  bool limitExceeded = false;
+  *c0 = ReadNumberArray(doc, dict.find("C0"), &ok, remainingValues, &limitExceeded);
+  *c1 = ReadNumberArray(doc, dict.find("C1"), &ok, remainingValues, &limitExceeded);
+  if (limitExceeded) {
+    return Unexpected(
+        AiImportError{AiImportErrorCode::LimitExceeded, "PDF function value budget exceeded", 0u});
+  }
   if (!ok) {
     return Unexpected(
         AiImportError{AiImportErrorCode::MalformedPdf, "Invalid Type 2 /C0 or /C1", 0u});
@@ -727,9 +791,10 @@ bool AreBoundsMonotonic(const std::vector<double>& bounds) {
 Expected<void, AiImportError> ParseType3SubFunctions(const PdfDocument& doc, const PdfArray& arr,
                                                      std::vector<PdfFunction>* subFunctions,
                                                      std::size_t* outputCount, std::size_t depth,
-                                                     std::size_t* parsedNodes) {
+                                                     std::size_t* parsedNodes,
+                                                     std::size_t* remainingValues) {
   for (const PdfValue& subVal : arr.items) {
-    auto sub = PdfFunction::Parse(doc, subVal, depth + 1u, parsedNodes);
+    auto sub = PdfFunction::Parse(doc, subVal, depth + 1u, parsedNodes, remainingValues);
     if (!sub) {
       return Unexpected(sub.error());
     }
@@ -744,13 +809,32 @@ Expected<void, AiImportError> ParseType3SubFunctions(const PdfDocument& doc, con
   return {};
 }
 
-Expected<void, AiImportError> ParseType3Fields(const PdfDocument& doc, const PdfDict& dict,
-                                               std::size_t inputCount,
-                                               std::vector<PdfFunction>* subFunctions,
-                                               std::vector<double>* bounds,
-                                               std::vector<double>* stitchEncode,
-                                               std::size_t* outputCount, std::size_t depth,
-                                               std::size_t* parsedNodes) {
+Expected<void, AiImportError> ReadType3BoundsAndEncode(const PdfDocument& doc, const PdfDict& dict,
+                                                       std::size_t subCount,
+                                                       std::vector<double>* bounds,
+                                                       std::vector<double>* stitchEncode,
+                                                       std::size_t* remainingValues) {
+  bool ok = true;
+  bool limitExceeded = false;
+  *bounds = ReadNumberArray(doc, dict.find("Bounds"), &ok, remainingValues, &limitExceeded);
+  *stitchEncode = ReadNumberArray(doc, dict.find("Encode"), &ok, remainingValues, &limitExceeded);
+  if (limitExceeded) {
+    return Unexpected(
+        AiImportError{AiImportErrorCode::LimitExceeded, "PDF function value budget exceeded", 0u});
+  }
+  if (!ok || subCount == 0u || bounds->size() + 1u != subCount || !AreBoundsMonotonic(*bounds) ||
+      stitchEncode->size() != subCount * 2u) {
+    return Unexpected(AiImportError{AiImportErrorCode::MalformedPdf,
+                                    "Invalid Type 3 function bounds/encode", 0u});
+  }
+  return {};
+}
+
+Expected<void, AiImportError> ParseType3Fields(
+    const PdfDocument& doc, const PdfDict& dict, std::size_t inputCount,
+    std::vector<PdfFunction>* subFunctions, std::vector<double>* bounds,
+    std::vector<double>* stitchEncode, std::size_t* outputCount, std::size_t depth,
+    std::size_t* parsedNodes, std::size_t* remainingValues) {
   const PdfValue* funcsVal = dict.find("Functions");
   if (inputCount != 1u || funcsVal == nullptr) {
     return Unexpected(AiImportError{AiImportErrorCode::MalformedPdf,
@@ -762,19 +846,12 @@ Expected<void, AiImportError> ParseType3Fields(const PdfDocument& doc, const Pdf
         AiImportError{AiImportErrorCode::MalformedPdf, "Type 3 function missing /Functions", 0u});
   }
   if (auto ok = ParseType3SubFunctions(doc, *resolvedFuncs->asArray(), subFunctions, outputCount,
-                                       depth, parsedNodes);
+                                       depth, parsedNodes, remainingValues);
       !ok) {
     return ok;
   }
-  bool ok = true;
-  *bounds = ReadNumberArray(doc, dict.find("Bounds"), &ok);
-  *stitchEncode = ReadNumberArray(doc, dict.find("Encode"), &ok);
-  if (!ok || subFunctions->empty() || bounds->size() + 1u != subFunctions->size() ||
-      !AreBoundsMonotonic(*bounds) || stitchEncode->size() != subFunctions->size() * 2u) {
-    return Unexpected(AiImportError{AiImportErrorCode::MalformedPdf,
-                                    "Invalid Type 3 function bounds/encode", 0u});
-  }
-  return {};
+  return ReadType3BoundsAndEncode(doc, dict, subFunctions->size(), bounds, stitchEncode,
+                                  remainingValues);
 }
 
 Expected<void, AiImportError> ParseType4Body(const PdfDocument& doc, const PdfValue& spec,
@@ -803,8 +880,8 @@ Expected<void, AiImportError> ParseType4Body(const PdfDocument& doc, const PdfVa
 Expected<AiColorSpace, AiImportError> ParseColorSpaceInternal(const PdfDocument& doc,
                                                               const PdfValue& spec,
                                                               const PdfDict& resources,
-                                                              std::size_t depth,
-                                                              bool allowDefaults);
+                                                              std::size_t depth, bool allowDefaults,
+                                                              std::size_t* remainingValues);
 
 const PdfValue* FindColorSpaceResource(const PdfDocument& doc, const PdfDict& resources,
                                        std::string_view name) {
@@ -818,13 +895,17 @@ const PdfValue* FindColorSpaceResource(const PdfDocument& doc, const PdfDict& re
 
 Expected<AiColorSpace, AiImportError> ResolveDeviceOrDefault(
     const PdfDocument& doc, std::string_view defaultName, AiColorSpaceKind fallbackKind,
-    std::size_t expectedComponents, const PdfDict& resources, std::size_t depth,
-    bool allowDefaults) {
+    std::size_t expectedComponents, const PdfDict& resources, std::size_t depth, bool allowDefaults,
+    std::size_t* remainingValues) {
   if (allowDefaults) {
     if (const PdfValue* defSpec = FindColorSpaceResource(doc, resources, defaultName);
         defSpec != nullptr) {
-      auto resolved = ParseColorSpaceInternal(doc, *defSpec, resources, depth + 1u, false);
+      auto resolved =
+          ParseColorSpaceInternal(doc, *defSpec, resources, depth + 1u, false, remainingValues);
       if (resolved && resolved->componentCount == expectedComponents) {
+        return resolved;
+      }
+      if (!resolved && resolved.error().code == AiImportErrorCode::LimitExceeded) {
         return resolved;
       }
     }
@@ -835,21 +916,23 @@ Expected<AiColorSpace, AiImportError> ResolveDeviceOrDefault(
 Expected<AiColorSpace, AiImportError> ParseNamedColorSpace(const PdfDocument& doc,
                                                            std::string_view name,
                                                            const PdfDict& resources,
-                                                           std::size_t depth, bool allowDefaults) {
+                                                           std::size_t depth, bool allowDefaults,
+                                                           std::size_t* remainingValues) {
   if (name == "DeviceGray" || name == "G") {
     return ResolveDeviceOrDefault(doc, "DefaultGray", AiColorSpaceKind::DeviceGray, 1u, resources,
-                                  depth, allowDefaults);
+                                  depth, allowDefaults, remainingValues);
   }
   if (name == "DeviceRGB" || name == "RGB") {
     return ResolveDeviceOrDefault(doc, "DefaultRGB", AiColorSpaceKind::DeviceRGB, 3u, resources,
-                                  depth, allowDefaults);
+                                  depth, allowDefaults, remainingValues);
   }
   if (name == "DeviceCMYK" || name == "CMYK") {
     return ResolveDeviceOrDefault(doc, "DefaultCMYK", AiColorSpaceKind::DeviceCMYK, 4u, resources,
-                                  depth, allowDefaults);
+                                  depth, allowDefaults, remainingValues);
   }
   if (const PdfValue* named = FindColorSpaceResource(doc, resources, name); named != nullptr) {
-    return ParseColorSpaceInternal(doc, *named, resources, depth + 1u, allowDefaults);
+    return ParseColorSpaceInternal(doc, *named, resources, depth + 1u, allowDefaults,
+                                   remainingValues);
   }
   return AiColorSpace{.kind = AiColorSpaceKind::DeviceGray, .componentCount = 1u};
 }
@@ -857,11 +940,12 @@ Expected<AiColorSpace, AiImportError> ParseNamedColorSpace(const PdfDocument& do
 Expected<AiColorSpace, AiImportError> ParseIccBasedColorSpace(const PdfDocument& doc,
                                                               const PdfArray& arr,
                                                               const PdfDict& resources,
-                                                              std::size_t depth) {
+                                                              std::size_t depth,
+                                                              std::size_t* remainingValues) {
   if (arr.items.size() >= 2u) {
     if (auto dictRes = doc.resolveDict(arr.items[1]); dictRes && *dictRes != nullptr) {
       if (const PdfValue* alt = (*dictRes)->find("Alternate"); alt != nullptr) {
-        return ParseColorSpaceInternal(doc, *alt, resources, depth + 1u, false);
+        return ParseColorSpaceInternal(doc, *alt, resources, depth + 1u, false, remainingValues);
       }
       if (auto nRes = ResolveRequiredInt(doc, **dictRes, "N", "Invalid ICC /N")) {
         if (*nRes == 3) {
@@ -936,7 +1020,8 @@ bool IsNoneSeparationName(const PdfDocument& doc, const PdfValue& spec) {
 Expected<AiColorSpace, AiImportError> ParseTintColorSpace(const PdfDocument& doc,
                                                           const PdfArray& arr,
                                                           const PdfDict& resources, bool isDeviceN,
-                                                          std::size_t depth) {
+                                                          std::size_t depth,
+                                                          std::size_t* remainingValues) {
   if (arr.items.size() < 4u) {
     return Unexpected(
         AiImportError{AiImportErrorCode::MalformedPdf, "Incomplete tint color space array", 0u});
@@ -957,20 +1042,23 @@ Expected<AiColorSpace, AiImportError> ParseTintColorSpace(const PdfDocument& doc
   } else {
     isNoneSeparation = IsNoneSeparationName(doc, arr.items[1]);
   }
-  auto alt = ParseColorSpaceInternal(doc, arr.items[2], resources, depth + 1u, false);
+  auto alt =
+      ParseColorSpaceInternal(doc, arr.items[2], resources, depth + 1u, false, remainingValues);
   if (!alt) {
     return alt;
-  }
-  auto tintFn = PdfFunction::Parse(doc, arr.items[3], depth + 1u);
-  if (!tintFn) {
-    return Unexpected(tintFn.error());
   }
   AiColorSpace cs;
   cs.kind = isDeviceN ? AiColorSpaceKind::DeviceN : AiColorSpaceKind::Separation;
   cs.componentCount = componentCount;
   cs.alternate.push_back(std::move(*alt));
-  cs.tintTransform.push_back(std::move(*tintFn));
   cs.isNoneSeparation = isNoneSeparation;
+  if (!isNoneSeparation) {
+    auto tintFn = PdfFunction::Parse(doc, arr.items[3], depth + 1u, nullptr, remainingValues);
+    if (!tintFn) {
+      return Unexpected(tintFn.error());
+    }
+    cs.tintTransform.push_back(std::move(*tintFn));
+  }
   return cs;
 }
 
@@ -994,12 +1082,14 @@ Expected<std::vector<uint8_t>, AiImportError> LoadIndexedLookup(const PdfDocumen
 Expected<AiColorSpace, AiImportError> ParseIndexedColorSpace(const PdfDocument& doc,
                                                              const PdfArray& arr,
                                                              const PdfDict& resources,
-                                                             std::size_t depth) {
+                                                             std::size_t depth,
+                                                             std::size_t* remainingValues) {
   if (arr.items.size() < 4u) {
     return Unexpected(
         AiImportError{AiImportErrorCode::MalformedPdf, "Incomplete /Indexed color space", 0u});
   }
-  auto base = ParseColorSpaceInternal(doc, arr.items[1], resources, depth + 1u, false);
+  auto base =
+      ParseColorSpaceInternal(doc, arr.items[1], resources, depth + 1u, false, remainingValues);
   if (!base) {
     return base;
   }
@@ -1027,7 +1117,8 @@ Expected<AiColorSpace, AiImportError> ParseIndexedColorSpace(const PdfDocument& 
 Expected<AiColorSpace, AiImportError> ParseArrayColorSpace(const PdfDocument& doc,
                                                            const PdfArray& arr,
                                                            const PdfDict& resources,
-                                                           std::size_t depth, bool allowDefaults) {
+                                                           std::size_t depth, bool allowDefaults,
+                                                           std::size_t* remainingValues) {
   auto kindVal = doc.resolve(arr.items[0]);
   if (!kindVal || kindVal->asName() == nullptr) {
     return Unexpected(
@@ -1036,27 +1127,27 @@ Expected<AiColorSpace, AiImportError> ParseArrayColorSpace(const PdfDocument& do
   const std::string& kind = *kindVal->asName();
   if (kind == "DeviceGray") {
     return ResolveDeviceOrDefault(doc, "DefaultGray", AiColorSpaceKind::DeviceGray, 1u, resources,
-                                  depth, allowDefaults);
+                                  depth, allowDefaults, remainingValues);
   }
   if (kind == "DeviceRGB") {
     return ResolveDeviceOrDefault(doc, "DefaultRGB", AiColorSpaceKind::DeviceRGB, 3u, resources,
-                                  depth, allowDefaults);
+                                  depth, allowDefaults, remainingValues);
   }
   if (kind == "DeviceCMYK") {
     return ResolveDeviceOrDefault(doc, "DefaultCMYK", AiColorSpaceKind::DeviceCMYK, 4u, resources,
-                                  depth, allowDefaults);
+                                  depth, allowDefaults, remainingValues);
   }
   if (IsOneOf(kind, {"CalGray", "CalRGB"})) {
     return ParseCalColorSpace(doc, arr, kind == "CalRGB");
   }
   if (kind == "ICCBased") {
-    return ParseIccBasedColorSpace(doc, arr, resources, depth);
+    return ParseIccBasedColorSpace(doc, arr, resources, depth, remainingValues);
   }
   if (IsOneOf(kind, {"Separation", "DeviceN"})) {
-    return ParseTintColorSpace(doc, arr, resources, kind == "DeviceN", depth);
+    return ParseTintColorSpace(doc, arr, resources, kind == "DeviceN", depth, remainingValues);
   }
   if (kind == "Indexed") {
-    return ParseIndexedColorSpace(doc, arr, resources, depth);
+    return ParseIndexedColorSpace(doc, arr, resources, depth, remainingValues);
   }
   return AiColorSpace{.kind = AiColorSpaceKind::DeviceGray, .componentCount = 1u};
 }
@@ -1251,14 +1342,17 @@ std::vector<double> EvalStitchingType3(double tInput, const std::vector<double>&
   return subFunctions[idx].evaluate(subIn, limits);
 }
 
-Expected<void, AiImportError> ParseFunctionDomainAndRange(const PdfDocument& doc,
-                                                          const PdfDict& dict,
-                                                          std::vector<double>* domain,
-                                                          std::vector<double>* range,
-                                                          std::size_t* outputCount) {
+Expected<void, AiImportError> ParseFunctionDomainAndRange(
+    const PdfDocument& doc, const PdfDict& dict, std::vector<double>* domain,
+    std::vector<double>* range, std::size_t* outputCount, std::size_t* remainingValues) {
   bool ok = true;
-  *domain = ReadNumberArray(doc, dict.find("Domain"), &ok);
-  *range = ReadNumberArray(doc, dict.find("Range"), &ok);
+  bool limitExceeded = false;
+  *domain = ReadNumberArray(doc, dict.find("Domain"), &ok, remainingValues, &limitExceeded);
+  *range = ReadNumberArray(doc, dict.find("Range"), &ok, remainingValues, &limitExceeded);
+  if (limitExceeded) {
+    return Unexpected(
+        AiImportError{AiImportErrorCode::LimitExceeded, "PDF function value budget exceeded", 0u});
+  }
   if (!ok || domain->empty() || domain->size() % 2u != 0u || range->size() % 2u != 0u) {
     return Unexpected(AiImportError{AiImportErrorCode::MalformedPdf,
                                     "PDF function missing valid /Domain or /Range", 0u});
@@ -1274,17 +1368,17 @@ Expected<void, AiImportError> ParseFunctionByType(
     std::vector<double>* c1, double* exponent, std::vector<PdfFunction>* subFunctions,
     std::vector<double>* bounds, std::vector<double>* stitchEncode,
     std::vector<std::string>* psTokens, std::size_t inputCount, std::size_t* outputCount,
-    std::size_t depth, std::size_t* nodeCounter) {
+    std::size_t depth, std::size_t* nodeCounter, std::size_t* remainingValues) {
   if (type == 0) {
     return ParseType0Fields(doc, spec, dict, sizes, bitsPerSample, encode, decode, samples,
-                            inputCount, *outputCount);
+                            inputCount, *outputCount, remainingValues);
   }
   if (type == 2) {
-    return ParseType2Fields(doc, dict, inputCount, c0, c1, exponent, outputCount);
+    return ParseType2Fields(doc, dict, inputCount, c0, c1, exponent, outputCount, remainingValues);
   }
   if (type == 3) {
     return ParseType3Fields(doc, dict, inputCount, subFunctions, bounds, stitchEncode, outputCount,
-                            depth, nodeCounter);
+                            depth, nodeCounter, remainingValues);
   }
   if (type == 4) {
     return ParseType4Body(doc, spec, *outputCount, psTokens);
@@ -1375,8 +1469,8 @@ RgbColor EvaluateCalRgb(const AiColorSpace& space, double a, double b, double c)
 Expected<AiColorSpace, AiImportError> ParseColorSpaceInternal(const PdfDocument& doc,
                                                               const PdfValue& spec,
                                                               const PdfDict& resources,
-                                                              std::size_t depth,
-                                                              bool allowDefaults) {
+                                                              std::size_t depth, bool allowDefaults,
+                                                              std::size_t* remainingValues) {
   if (depth > doc.limits().maxNestingDepth) {
     return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                     "PDF color space nesting exceeds limit", 0u});
@@ -1386,25 +1480,29 @@ Expected<AiColorSpace, AiImportError> ParseColorSpaceInternal(const PdfDocument&
     return Unexpected(resolved.error());
   }
   if (const std::string* name = resolved->asName()) {
-    return ParseNamedColorSpace(doc, *name, resources, depth, allowDefaults);
+    return ParseNamedColorSpace(doc, *name, resources, depth, allowDefaults, remainingValues);
   }
   const PdfArray* arr = resolved->asArray();
   if (arr == nullptr || arr->items.empty()) {
     return AiColorSpace{.kind = AiColorSpaceKind::DeviceGray, .componentCount = 1u};
   }
-  return ParseArrayColorSpace(doc, *arr, resources, depth, allowDefaults);
+  return ParseArrayColorSpace(doc, *arr, resources, depth, allowDefaults, remainingValues);
 }
 
 }  // namespace
 
 Expected<PdfFunction, AiImportError> PdfFunction::Parse(const PdfDocument& doc,
                                                         const PdfValue& spec, std::size_t depth,
-                                                        std::size_t* parsedNodes) {
+                                                        std::size_t* parsedNodes,
+                                                        std::size_t* remainingValues) {
   std::size_t localNodes = 0u;
   std::size_t* nodeCounter = parsedNodes != nullptr ? parsedNodes : &localNodes;
   if (depth > doc.limits().maxNestingDepth || ++(*nodeCounter) > doc.limits().maxFunctionNodes) {
     return Unexpected(
         AiImportError{AiImportErrorCode::LimitExceeded, "PDF function tree exceeds limit", 0u});
+  }
+  if (auto ok = ChargeFunctionValues(remainingValues, 16u); !ok) {
+    return Unexpected(ok.error());
   }
   auto dictRes = doc.resolveDict(spec);
   if (!dictRes || *dictRes == nullptr) {
@@ -1417,16 +1515,16 @@ Expected<PdfFunction, AiImportError> PdfFunction::Parse(const PdfDocument& doc,
   }
   PdfFunction fn;
   fn.type_ = *typeInt;
-  if (auto ok =
-          ParseFunctionDomainAndRange(doc, **dictRes, &fn.domain_, &fn.range_, &fn.outputCount_);
+  if (auto ok = ParseFunctionDomainAndRange(doc, **dictRes, &fn.domain_, &fn.range_,
+                                            &fn.outputCount_, remainingValues);
       !ok) {
     return Unexpected(ok.error());
   }
-  auto status =
-      ParseFunctionByType(doc, spec, **dictRes, fn.type_, &fn.sizes_, &fn.bitsPerSample_,
-                          &fn.encode_, &fn.decode_, &fn.samples_, &fn.c0_, &fn.c1_, &fn.exponent_,
-                          &fn.subFunctions_, &fn.bounds_, &fn.stitchEncode_, &fn.psTokens_,
-                          fn.domain_.size() / 2u, &fn.outputCount_, depth, nodeCounter);
+  auto status = ParseFunctionByType(doc, spec, **dictRes, fn.type_, &fn.sizes_, &fn.bitsPerSample_,
+                                    &fn.encode_, &fn.decode_, &fn.samples_, &fn.c0_, &fn.c1_,
+                                    &fn.exponent_, &fn.subFunctions_, &fn.bounds_,
+                                    &fn.stitchEncode_, &fn.psTokens_, fn.domain_.size() / 2u,
+                                    &fn.outputCount_, depth, nodeCounter, remainingValues);
   return status ? Expected<PdfFunction, AiImportError>(std::move(fn)) : Unexpected(status.error());
 }
 
@@ -1459,8 +1557,9 @@ std::vector<double> PdfFunction::evaluate(std::span<const double> inputs,
 }
 
 Expected<AiColorSpace, AiImportError> ParseColorSpace(const PdfDocument& doc, const PdfValue& spec,
-                                                      const PdfDict& resources, std::size_t depth) {
-  return ParseColorSpaceInternal(doc, spec, resources, depth, true);
+                                                      const PdfDict& resources, std::size_t depth,
+                                                      std::size_t* remainingFunctionValues) {
+  return ParseColorSpaceInternal(doc, spec, resources, depth, true, remainingFunctionValues);
 }
 
 RgbColor EvaluateColor(const AiColorSpace& space, std::span<const double> components,
