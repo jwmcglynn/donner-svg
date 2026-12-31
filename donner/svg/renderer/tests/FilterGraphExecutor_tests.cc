@@ -3433,6 +3433,24 @@ TEST(FilterFunctionLayoutTest, ResultThatLeavesAndComesBackStaysOnTheRaster) {
               testing::FieldsAre(98, 64, 31, 0));
 }
 
+TEST(FilterFunctionLayoutTest, BlurOfAShadowStaysOnTheRaster) {
+  using testing::FieldsAre;
+  // A shadow is blurred before it moves. The blur begins 9 pixels before the content, and one more
+  // pixel is for rounding.
+  const auto layout = [](double offset, const Box2d& content) {
+    components::FilterGraph graph = ShadowFunctions({{offset, 0}}, content);
+    auto& shadow = std::get<components::filter_primitive::DropShadow>(graph.nodes[0].primitive);
+    shadow.stdDeviationX = 3.0;
+    shadow.stdDeviationY = 3.0;
+    return FunctionLayout(graph);
+  };
+  EXPECT_THAT(layout(80, Box2d::FromXYWH(-60, 24, 16, 16)), FieldsAre(134, 64, 70, 0));
+  // Of the blur outside the surface, a small offset moves only the nearest part into view, and no
+  // offset moves none of it.
+  EXPECT_THAT(layout(4, Box2d::FromXYWH(2, 24, 16, 16)), FieldsAre(69, 64, 5, 0));
+  EXPECT_THAT(layout(0, Box2d::FromXYWH(2, 24, 16, 16)), FieldsAre(64, 64, 0, 0));
+}
+
 TEST(FilterFunctionLayoutTest, ScaleAppliesToContentAndOffset) {
   EXPECT_THAT(FunctionLayout(ShadowFunctions({{48, 0}}, Box2d::FromXYWH(-40, 48, 32, 32)),
                              Transform2d::Scale(0.5)),

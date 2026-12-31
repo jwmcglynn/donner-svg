@@ -98,6 +98,10 @@ constexpr Scene kScenes[] = {
      R"svg(<rect x="-60" y="24" width="16" height="16" fill="seagreen" $F/>)svg",
      "drop-shadow(80px 0 3px blue)",
      R"svg(<feDropShadow dx="80" dy="0" stdDeviation="3" flood-color="blue"/>)svg"},
+    {"BlurredShadowBesideTheEdge",
+     R"svg(<rect x="2" y="24" width="16" height="16" fill="seagreen" $F/>)svg",
+     "drop-shadow(6px 0 3px blue)",
+     R"svg(<feDropShadow dx="6" dy="0" stdDeviation="3" flood-color="blue"/>)svg"},
     {"ShadowOfAShadow", R"svg(<rect x="-36" y="24" width="16" height="16" fill="seagreen" $F/>)svg",
      "drop-shadow(20px 0 0 blue) drop-shadow(20px 0 0 red)",
      R"svg(<feDropShadow dx="20" dy="0" stdDeviation="0" flood-color="blue"/>
