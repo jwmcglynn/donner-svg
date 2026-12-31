@@ -290,6 +290,11 @@ TEST(SVGColorSchemeTests, EveryPlaceThatTakesAColorDrawsTheDarkValue) {
        "<rect width='8' height='8'><set attributeName='fill' to='%'/></rect>"},
       {"color_scheme_animate_current_color",
        "<rect width='8' height='8' fill='currentColor'><set attributeName='color' to='%'/></rect>"},
+      {"color_scheme_mask_linear_gradient",
+       "<rect width='8' height='8' style='mask: linear-gradient(%, %) luminance'/>"},
+      {"color_scheme_mask_current_color",
+       "<rect width='8' height='8' style='color: %;"
+       " mask: radial-gradient(currentcolor, currentcolor) luminance'/>"},
       {"color_scheme_flood_attribute",
        "<filter id='f' x='0' y='0' width='1' height='1'><feFlood flood-color='%'/></filter>"
        "<rect width='8' height='8' filter='url(#f)'/>",
@@ -364,6 +369,22 @@ TEST(SVGColorSchemeTests, PreferenceAndStyleChangesRestyle) {
   expectDrawn(kWhite, "#ffffff");
   document.querySelector("g").value().removeAttribute("style");
   expectDrawn(kDarkCanvas, "#121212");
+}
+
+/// The preference also reaches styles that were queried before the document is drawn for the first
+/// time.
+TEST(SVGColorSchemeTests, PreferenceChangesStylesBeforeTheFirstDrawing) {
+  SVGDocument document =
+      Parse(Svg("color-scheme: light dark", "<rect id='r' width='8' height='8' fill='canvas'/>"));
+  ASSERT_THAT(Style(document), FillIs(kWhite));
+  document.setMediaSettings({.colorScheme = ColorScheme::Dark});
+
+  // No query here, because it would compute the styles again and hide a stale one from the drawing.
+  SVGDocument plain = Parse(Svg("", "<rect width='8' height='8' fill='#121212'/>"));
+  editor::tests::CompareBitmapToBitmap(Render(document), Render(plain),
+                                       "color_scheme_before_the_first_drawing",
+                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(Style(document), FillIs(kDarkCanvas));
 }
 
 TEST(SVGColorSchemeTests, PreferenceReachesAnImageWithoutAStylesheet) {

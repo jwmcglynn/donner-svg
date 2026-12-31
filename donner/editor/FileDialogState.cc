@@ -9,6 +9,14 @@ std::vector<FileDialogFilter> SvgFileDialogFilters() {
   return {FileDialogFilter{.description = "SVG Image", .extensions = {"svg"}}};
 }
 
+std::vector<FileDialogFilter> EditorOpenFileDialogFilters() {
+  return {
+      FileDialogFilter{.description = "SVG Image", .extensions = {"svg"}},
+      FileDialogFilter{.description = "Adobe Photoshop Document", .extensions = {"psd"}},
+      FileDialogFilter{.description = "Adobe Illustrator", .extensions = {"ai"}},
+  };
+}
+
 FileDialogState::FileDialogState(std::size_t maxRecents) : maxRecents_(maxRecents) {}
 
 std::optional<std::string> FileDialogState::defaultDirectory(

@@ -16,6 +16,7 @@
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
+#include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -288,6 +289,35 @@ Entity ResolveAuthoredAnimationTarget(Registry& registry, Entity entity,
 bool AcceptsEmptyValue(std::string_view attribute) {
   return attribute == "href" || attribute == "xlink:href" || attribute == "result" ||
          attribute == "d" || attribute == "gradientTransform" || attribute == "patternTransform";
+}
+
+bool IsValidAnimateMotionTarget(const Registry& registry, Entity target) {
+  constexpr std::array kAllowedTargets = {
+      ElementType::SVG,     ElementType::G,     ElementType::Defs,
+      ElementType::Use,     ElementType::Image, ElementType::Switch,
+      ElementType::Path,    ElementType::Rect,  ElementType::Circle,
+      ElementType::Ellipse, ElementType::Line,  ElementType::Polyline,
+      ElementType::Polygon, ElementType::Text,  ElementType::ClipPath,
+      ElementType::Mask,    ElementType::A,     ElementType::ForeignObject,
+  };
+  const auto* type = registry.try_get<ElementTypeComponent>(target);
+  return type && std::ranges::find(kAllowedTargets, type->type()) != kAllowedTargets.end();
+}
+
+bool AnimationConditionalProcessingPasses(const Registry& registry, Entity entity) {
+  const auto* conditional = registry.try_get<ConditionalProcessingComponent>(entity);
+  if (!conditional) {
+    return true;
+  }
+  const auto* documentContext = registry.ctx().find<const SVGDocumentContext>();
+  if (!documentContext) {
+    return EvaluateConditionalProcessing(*conditional);
+  }
+  return EvaluateConditionalProcessing(
+      *conditional, ConditionalProcessingContext{
+                        .userLanguages = documentContext->userLanguages,
+                        .supportedExtensions = documentContext->supportedExtensions,
+                    });
 }
 
 bool ValidTransformAttribute(Registry& registry, Entity target, std::string_view name) {
@@ -672,6 +702,19 @@ bool StoreAnimationOverride(Registry& registry, Entity target,
   return true;
 }
 
+bool IsEligibleAnimationTarget(Registry& registry, Entity target,
+                               const AnimateTransformComponent* transformComp,
+                               const AnimateMotionComponent* motionComp) {
+  if (!registry.valid(target) || !IsAnimationInSvgNamespace(registry, target)) {
+    return false;
+  }
+  if (transformComp && !ValidTransformAttribute(registry, target, transformComp->attributeName)) {
+    return false;
+  }
+  // SPEC: SVG Animations Level 2, animateMotion target elements: ignore unsupported targets.
+  return !motionComp || IsValidAnimateMotionTarget(registry, target);
+}
+
 bool ProcessAnimation(Registry& registry, Entity entity, double documentTime,
                       AnimationResourceBudget& resourceBudget,
                       VectorMap<Entity, std::string>& motionBases, ContextualRecipes& recipes,
@@ -692,15 +735,7 @@ bool ProcessAnimation(Registry& registry, Entity entity, double documentTime,
   if (resourceBudget.rejected()) {
     return false;
   }
-  if (!registry.valid(state.targetEntity)) {
-    return true;
-  }
-  if (!IsAnimationInSvgNamespace(registry, state.targetEntity)) {
-    return true;
-  }
-
-  if (transformComp &&
-      !ValidTransformAttribute(registry, state.targetEntity, transformComp->attributeName)) {
+  if (!IsEligibleAnimationTarget(registry, state.targetEntity, transformComp, motionComp)) {
     return true;
   }
 
@@ -964,7 +999,9 @@ bool CollectAnimationEntity(Registry& registry, Entity current, AnimationCollect
     result.resize(AnimationResourceBudget::kMaximumAnimations + 1, entt::null);
     return false;
   }
-  if (HasSvgNamespace(registry, current) && IsAnimationInSvgNamespace(registry, current)) {
+  // SPEC: SVG Animations Level 2, conditional processing: failed tests never trigger.
+  if (HasSvgNamespace(registry, current) && IsAnimationInSvgNamespace(registry, current) &&
+      AnimationConditionalProcessingPasses(registry, current)) {
     result.push_back(current);
   } else if (mode == AnimationCollectionMode::DiscardExcludedState) {
     registry.remove<AnimationStateComponent>(current);
@@ -1196,16 +1233,27 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
   });
   VectorMap<Entity, std::string> motionBases;
   ContextualRecipes recipes;
+  bool publishedRecipes = false;
   for (std::size_t index = 0; index < animations.size(); ++index) {
+    // INVARIANT: Publish contextual length recipes before motion runs so basic-shape <mpath>
+    // targets see animated geometry.
+    if (!publishedRecipes && registry.all_of<AnimateMotionComponent>(animations[index])) {
+      PublishContextualRecipes(registry, recipes, resourceBudget, invalidatedText);
+      recipes.clear();
+      publishedRecipes = true;
+    }
     if (!ProcessAnimation(registry, animations[index], documentTime, resourceBudget, motionBases,
                           recipes, documentAnimations)) {
       ClearSampledAnimationValues(registry, &invalidatedText);
       recipes.clear();
+      publishedRecipes = true;
       break;
     }
   }
 
-  PublishContextualRecipes(registry, recipes, resourceBudget, invalidatedText);
+  if (!publishedRecipes) {
+    PublishContextualRecipes(registry, recipes, resourceBudget, invalidatedText);
+  }
   ClampCombinedOverrides(registry);
   RemoveEmptyAnimationValues(registry);
 }

@@ -247,6 +247,7 @@ class SanitizerAllocatorIsolationTest(SanitizerWorkflowFixture):
 
     def test_replacement_allocator_binaries_are_excluded(self):
         targets = (
+            "//donner/benchmarks:memory_profile_tests",
             "//donner/benchmarks:script_memory_tests",
             "//donner/benchmarks:svg_parse_allocation_tests",
             "//donner/gpu:gpu_allocation_tests",

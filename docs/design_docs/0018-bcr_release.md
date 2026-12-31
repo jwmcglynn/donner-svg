@@ -9,22 +9,24 @@ This doc is the single source of truth for cutting a new Donner release on the [
 
 ## What's on BCR (and what isn't)
 
-The initial BCR module is `donner-svg`, with **tiny-skia + text-base** as its default. A separate
-`tiny-skia-cpp` module is outside this initial v0.8 scope. Consumers need a C++20 compiler and standard
+The BCR module is `donner-svg`, with the **full library** as its default: Geode, full text, filters
+and scripts. v0.8.1 has another default: tiny-skia, simple text and filters. A separate
+`tiny-skia-cpp` module is outside the scope. Consumers need a C++20 compiler and standard
 library, including `std::format`; the validation matrix uses Ubuntu 24.04 and macOS with Bazel 7, 8 and 9.
 The intended published surface is:
 
-| Feature                                       | On BCR? | How BCR consumers get it                                                                                                                                                                  |
-| --------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SVG parser, CSS, DOM, computed style          | ✅      | default, no flags needed                                                                                                                                                                  |
-| Tiny-skia software renderer                   | ✅      | default backend                                                                                                                                                                           |
-| Text rendering via `stb_truetype` (text-base) | ✅      | default text tier                                                                                                                                                                         |
-| Filter effects (all 17 primitives)            | ✅      | built-in                                                                                                                                                                                  |
-| Removed full-Skia backend (legacy)            | ❌      | Historical note only; power users previously needed `git_override`                                                                                                                        |
-| text-full (HarfBuzz + WOFF2)                  | ✅      | `donner.configure(text_full = True)`; BCR Preflight builds its libraries from an external module                                                                                                     |
-| Geode (WebGPU + Slug) backend                 | ❌      | Not BCR-published: its `wgpu-native` / WebGPU deps are non-BCR (`dev_dependency` overrides). Geode itself is a supported backend (the editor's default), just not a BCR-consumable config |
+| Feature                                       | On BCR? | How BCR consumers get it                                                                                      |
+| --------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------- |
+| SVG parser, CSS, DOM, computed style          | ✅      | always included                                                                                               |
+| Tiny-skia software renderer                   | ✅      | `donner.configure(renderer = "tiny_skia")` or `donner.tiny()`                                                 |
+| Text rendering via `stb_truetype` (text-base) | ✅      | `donner.configure(text_full = False)` or `donner.tiny()`                                                      |
+| Filter effects (all 17 primitives)            | ✅      | default; `donner.tiny()` leaves them out                                                                      |
+| Removed full-Skia backend (legacy)            | ❌      | Historical note only; power users previously needed `git_override`                                            |
+| text-full (HarfBuzz + WOFF2)                  | ✅      | default; `text_full = False` leaves it out                                                                    |
+| Geode GPU backend                             | ✅      | default. Metal on macOS, Vulkan on Linux and WebGPU in WebAssembly, with no development-only repository      |
+| Scripts (QuickJS-NG)                          | ✅      | default; `scripting = False` or `donner.tiny()` leaves them out                                               |
 
-The mechanism that keeps the non-BCR features invisible to BCR consumers is the `dev_dependency = True` module extension at `third_party/bazel/non_bcr_deps.bzl`. BCR strips dev-only extensions when Donner is consumed as a `bazel_dep`, so downstream users simply never see `@wgpu_native_*` or the other development-only repos. HarfBuzz, woff2 and brotli are ordinary dependencies in `MODULE.bazel`; Donner's libraries use them only with full text, which BCR Preflight checks for the default configuration. The full-text license notice, and the font catalog tools where they are enabled, use them regardless of that setting.
+The mechanism that keeps the non-BCR features invisible to BCR consumers is the `dev_dependency = True` module extension at `third_party/bazel/non_bcr_deps.bzl`. BCR strips dev-only extensions when Donner is consumed as a `bazel_dep`, so downstream users simply never see `@wgpu_native_*` or the other development-only repos. HarfBuzz, woff2 and brotli are ordinary dependencies in `MODULE.bazel`; Donner's libraries use them only with full text, which BCR Preflight checks for the configurations without it. The license notices, and the font catalog tools where they are enabled, use them regardless of that setting.
 
 Every Donner target that references one of those hidden repos must be guarded by `target_compatible_with` on the relevant config_setting (e.g. `//donner/svg/renderer:text_full_enabled`, `//donner/svg/renderer:renderer_backend_skia`, `//donner/svg/renderer/geode:geode_enabled`). If a BCR consumer's `bazel build @donner//...` ever tries to resolve one of those repos, the gating is broken — see the release protocol below.
 
@@ -85,10 +87,11 @@ excludes the checkout-only `external` symlink through `.gitattributes`. Verifica
 file, executable mode, source tree and digest with the committed Git archive. A checksum and JSON
 provenance accompany the archive. The consumer matrix resolves this archive through a disposable
 registry from a separate module; no Donner checkout override participates. Each consumer job then
-audits the configured closure of the four Donner libraries it built with
-`tools/bcr_dependency_closure.py`: the default tiny-skia renderer and basic text are present, and no
-development-only, Geode, WebGPU or test target, Rust rule or source, or Rust rule set, toolchain or
-crate repository is. The closure must contain a `cc_toolchain` rule and an exec tool of the C++
+draws with the default settings, with `renderer = "tiny_skia"` and basic text, and with
+`donner.tiny()`. It audits the configured closure of the four Donner libraries in the first two
+configurations with `tools/bcr_dependency_closure.py`: the features of the configuration are present,
+those that it leaves out are not, and no development-only, WebGPU or test target, Rust rule or
+source, or Rust rule set, toolchain or crate repository is. The closure must contain a `cc_toolchain` rule and an exec tool of the C++
 rules (`link_dynamic_library` or `def_parser`) outside the libraries' configuration, so a query
 without implicit or tool dependencies fails. The audit then appends Rust edges to the same query
 output and requires each to be rejected. This shows no Rust dependency visible in Bazel's configured
@@ -97,9 +100,9 @@ genrule or repository rule that ran a host `rustc` or `cargo` would not appear i
 lexical no-Rust verifier covers such in-tree references.
 
 Source archives require root `LICENSE` and `NOTICE`. The committed `NOTICE` matches
-`//third_party/licenses:notice_default` byte-for-byte and describes the default tiny-skia
-variant; other build variants use their own generated notices. The release dependency/license
-review checks the final shipped closure.
+`//third_party/licenses:notice_default` byte-for-byte and describes the tiny-skia variant with basic
+text; `//third_party/licenses:notice` describes the configuration of a build. The release
+dependency/license review checks the final shipped closure.
 
 Each retained `donner-svg` artifact includes `donner-svg_<platform>.NOTICE.txt`, built as
 `//third_party/licenses:notice_cli` in the same invocation and configuration as the binary. That

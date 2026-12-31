@@ -60,6 +60,23 @@ TEST_F(VisualTextLengthTest, ScalingStretchesCharactersAndTheGapsBetweenThem) {
   EXPECT_THAT(cells, testing::Each(Field("scale", &VisualLengthCell::scale, DoubleNear(2, 1e-9))));
 }
 
+/// Hit tests extend a character over the distance after it, and need to know where it comes from.
+TEST_F(VisualTextLengthTest, CellsReportHowTheDistanceBeforeThemChanged) {
+  const auto gap = [](double scale, double added) {
+    return AllOf(Field("gapScale", &VisualLengthCell::gapScale, DoubleNear(scale, kTolerance)),
+                 Field("addedGap", &VisualLengthCell::addedGap, DoubleNear(added, kTolerance)));
+  };
+  const std::vector<VisualLengthCell> cells = {
+      {.start = 0, .length = 10}, {.start = 12, .length = 10}, {.start = 24, .length = 10}};
+  VisualTextLength spaced = lengths(cells);
+  ASSERT_TRUE(spaced.adjust(std::vector<size_t>{0, 1}, 40, LengthAdjust::Spacing));
+  EXPECT_THAT(spaced.place(), ElementsAre(gap(1, 0), gap(1, 18), gap(1, 18)));
+
+  VisualTextLength scaled = lengths(cells);
+  ASSERT_TRUE(scaled.adjust(std::vector<size_t>{0, 1}, 44, LengthAdjust::SpacingAndGlyphs));
+  EXPECT_THAT(scaled.place(), ElementsAre(gap(1, 0), gap(2, 0), gap(1, 0)));
+}
+
 TEST_F(VisualTextLengthTest, OneCharacterHasNoSpacing) {
   VisualTextLength text = lengths(AdjacentCells(2));
   ASSERT_TRUE(text.adjust(std::vector<size_t>{0}, 30, LengthAdjust::Spacing));

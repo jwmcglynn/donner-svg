@@ -11,9 +11,11 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/renderer/tests/DecorationTestScene.h"
+#include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 namespace donner::svg {
@@ -607,6 +609,171 @@ TEST(TextDecorationPaintServer, ContextPaintThroughUsePaintsDecorationAndGlyphs)
       std::string(kObjectBoundingBoxPatterns) +
           Band(10, kUnderlineTop, 20, "fill='url(#userPat)'") + Glyphs(10, 2, "fill='black'"),
       "use_context_fill_obb_pattern_underline");
+}
+
+/// A clip path, a mask and a filter that change nothing in a 100x100 document.
+constexpr std::string_view kEffectsWithoutAnEffect =
+    "<defs>"
+    "<clipPath id='clip'><rect width='100' height='100'/></clipPath>"
+    "<mask id='mask' maskUnits='userSpaceOnUse' x='0' y='0' width='100' height='100'>"
+    "<rect width='100' height='100' fill='white'/></mask>"
+    "<filter id='filter' filterUnits='userSpaceOnUse' x='0' y='0' width='100' height='100' "
+    "color-interpolation-filters='sRGB'><feOffset/></filter>"
+    "</defs>";
+
+/// The attributes that give a span each effect of \ref kEffectsWithoutAnEffect that the active
+/// renderer supports.
+std::vector<std::string_view> SpanEffects() {
+  std::vector<std::string_view> effects = {"clip-path='url(#clip)'", "mask='url(#mask)'"};
+  if (ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    effects.push_back("filter='url(#filter)'");
+  }
+  return effects;
+}
+
+TEST(TextDecorationPaintServer, PatternPaintsTheLineOfASpanWithAnEffect) {
+  // `@` stands for the effect of the span that draws the glyphs. Its own paint is never the paint
+  // of the line, so the line needs a tile of its own.
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+    std::string_view linePaint;
+    std::string_view glyphPaint = "fill='#101010'";
+  };
+  constexpr Case kCases[] = {
+      {"fill",
+       "<text x='10' y='40' fill='url(#patA)' font-size='20' style='text-decoration:underline;"
+       "text-decoration-thickness:8px'><tspan @ fill='#101010'>XX</tspan></text>",
+       "fill='url(#patA)'"},
+      {"stroke",
+       "<text x='10' y='40' fill='none' stroke='url(#patB)' stroke-width='2' font-size='20' "
+       "style='text-decoration:underline;text-decoration-thickness:8px'>"
+       "<tspan @ fill='#101010' stroke='none'>XX</tspan></text>",
+       "fill='none' stroke='url(#patB)' stroke-width='2'"},
+      {"fill_and_stroke",
+       "<text x='10' y='40' fill='url(#patA)' stroke='url(#patB)' stroke-width='2' font-size='20' "
+       "style='text-decoration:underline;text-decoration-thickness:8px'>"
+       "<tspan @ fill='#101010' stroke='none'>XX</tspan></text>",
+       "fill='url(#patA)' stroke='url(#patB)' stroke-width='2'"},
+      {"span_with_another_pattern",
+       "<text x='10' y='40' fill='url(#patA)' font-size='20' style='text-decoration:underline;"
+       "text-decoration-thickness:8px'><tspan @ fill='url(#patB)'>XX</tspan></text>",
+       "fill='url(#patA)'", "fill='url(#patB)'"},
+      {"line_of_a_span_in_between",
+       "<text x='10' y='40' fill='#2040d0' font-size='20'><tspan fill='url(#patA)' "
+       "style='text-decoration:underline;text-decoration-thickness:8px'>"
+       "<tspan @ fill='#101010'>XX</tspan></tspan></text>",
+       "fill='url(#patA)'"},
+      {"line_of_a_span_that_inherits_the_pattern",
+       "<text x='10' y='40' fill='url(#patA)' font-size='20'><tspan "
+       "style='text-decoration:underline;text-decoration-thickness:8px'>"
+       "<tspan @ fill='#101010'>XX</tspan></tspan></text>",
+       "fill='url(#patA)'"},
+      {"line_of_a_group",
+       "<g fill='#2040d0' style='text-decoration:underline;text-decoration-thickness:8px'>"
+       "<text x='10' y='40' fill='url(#patA)' font-size='20'>"
+       "<tspan @ fill='#101010'>XX</tspan></text></g>",
+       "fill='url(#patA)'"},
+      {"hidden_text",
+       "<text x='10' y='40' fill='url(#patA)' visibility='hidden' font-size='20' "
+       "style='text-decoration:underline;text-decoration-thickness:8px'>"
+       "<tspan @ visibility='visible' fill='#101010'>XX</tspan></text>",
+       "fill='url(#patA)'"},
+      {"hidden_text_that_inherits_the_pattern",
+       "<g fill='url(#patA)'><text x='10' y='40' visibility='hidden' font-size='20' "
+       "style='text-decoration:underline;text-decoration-thickness:8px'>"
+       "<tspan @ visibility='visible' fill='#101010'>XX</tspan></text></g>",
+       "fill='url(#patA)'"},
+  };
+  for (const std::string_view effect : SpanEffects()) {
+    SCOPED_TRACE(effect);
+    for (const Case& testCase : kCases) {
+      SCOPED_TRACE(testCase.label);
+      std::string content(testCase.content);
+      content.replace(content.find('@'), 1, effect);
+      const std::string definitions = std::string(kPatterns) + std::string(kEffectsWithoutAnEffect);
+      ExpectSceneMatches(definitions + content,
+                         definitions + Band(10, kUnderlineTop, 20, testCase.linePaint) +
+                             Glyphs(10, 2, testCase.glyphPaint),
+                         "effect_span_" + std::string(testCase.label));
+    }
+  }
+}
+
+/// A text with a pattern underline, inside it \p overlines nested spans with a solid overline, and
+/// in the last of them a span with a clip path.
+std::string TextWithNestedLines(int overlines) {
+  std::string svg = std::string(kPatterns) + std::string(kEffectsWithoutAnEffect) +
+                    "<text x='10' y='40' fill='url(#patA)' " + std::string(kDecorated) +
+                    ";text-decoration-line:underline'>";
+  for (int i = 0; i < overlines; ++i) {
+    svg += "<tspan fill='#101010' style='text-decoration:overline;text-decoration-thickness:8px'>";
+  }
+  svg += "<tspan clip-path='url(#clip)'>XX</tspan>";
+  for (int i = 0; i < overlines; ++i) {
+    svg += "</tspan>";
+  }
+  return svg + "</text>";
+}
+
+TEST(TextDecorationPaintServer, PatternPaintsTheLineOfASpanWithAnEffectUpToTheLineLimit) {
+  // A span shows the lines of at most 64 elements. With more, it shows none.
+  constexpr std::string_view kSolid = "fill='#101010'";
+  const std::string glyphs = Glyphs(10, 2, kSolid);
+  ExpectSceneMatches(TextWithNestedLines(63),
+                     std::string(kPatterns) + Band(10, kUnderlineTop, 20, "fill='url(#patA)'") +
+                         Band(10, kOverlineTop, 20, kSolid) + glyphs,
+                     "64_elements_with_lines");
+  ExpectSceneMatches(TextWithNestedLines(64), glyphs, "65_elements_with_lines");
+}
+
+TEST(TextDecorationPaintServer, ObjectBoundingBoxPatternAroundASpanWithAnEffectHasTheTextBox) {
+  // The text box is 40x20 at (10, 24), and the span with the effect covers its right half. Both
+  // patterns with objectBoundingBox units have the 10x10 tile of `#user` in the text box, and a
+  // tile of half the width in the box of the span.
+  const std::string definitions =
+      std::string(kEffectsWithoutAnEffect) +
+      "<defs>"
+      "<pattern id='tile' width='0.25' height='0.5'>"
+      "<rect width='10' height='10' fill='#d02020'/><rect width='5' height='5' fill='#ffe040'/>"
+      "</pattern>"
+      "<pattern id='content' x='10' y='24' width='10' height='10' patternUnits='userSpaceOnUse' "
+      "patternContentUnits='objectBoundingBox'>"
+      "<rect width='0.25' height='0.5' fill='#d02020'/>"
+      "<rect width='0.125' height='0.25' fill='#ffe040'/>"
+      "</pattern>"
+      "<pattern id='user' x='10' y='24' width='10' height='10' patternUnits='userSpaceOnUse'>"
+      "<rect width='10' height='10' fill='#d02020'/><rect width='5' height='5' fill='#ffe040'/>"
+      "</pattern>"
+      "</defs>";
+  struct Case {
+    std::string_view label;
+    std::string_view textPaint;
+    std::string_view linePaint;
+  };
+  constexpr Case kCases[] = {
+      {"tile_fill", "fill='url(#tile)'", "fill='url(#user)'"},
+      {"content_fill", "fill='url(#content)'", "fill='url(#user)'"},
+      {"tile_stroke", "fill='none' stroke='url(#tile)' stroke-width='2'",
+       "fill='none' stroke='url(#user)' stroke-width='2'"},
+      {"content_stroke", "fill='none' stroke='url(#content)' stroke-width='2'",
+       "fill='none' stroke='url(#user)' stroke-width='2'"},
+  };
+  constexpr std::string_view kSpanPaint = "fill='#101010' stroke='none'";
+  for (const std::string_view effect : SpanEffects()) {
+    SCOPED_TRACE(effect);
+    for (const Case& testCase : kCases) {
+      SCOPED_TRACE(testCase.label);
+      ExpectSceneMatches(
+          definitions + "<text x='10' y='40' " + std::string(testCase.textPaint) + " " +
+              std::string(kDecorated) + ";text-decoration-line:underline'>XX<tspan " +
+              std::string(effect) + " " + std::string(kSpanPaint) + ">XX</tspan></text>",
+          definitions + Band(10, kUnderlineTop, 20, testCase.linePaint) +
+              Glyphs(10, 2, testCase.linePaint) + Band(30, kUnderlineTop, 20, testCase.linePaint) +
+              Glyphs(30, 2, kSpanPaint),
+          "effect_span_box_" + std::string(testCase.label));
+    }
+  }
 }
 
 }  // namespace

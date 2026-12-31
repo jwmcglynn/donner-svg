@@ -127,6 +127,21 @@ public:
   bool overridesViewBox(EntityHandle entity) const;
 
   /**
+   * Get the `view-box` reference box of `clip-path`, `mask-clip` and `mask-origin`. It has the size
+   * of the nearest `viewBox`, or of the nearest viewport if that has no `viewBox`, and starts at
+   * the origin. The clip and the mask of an element that has a `viewBox` apply inside it, so the
+   * box of such an element is its `viewBox` rectangle.
+   *
+   * Do not use it for `transform-box: view-box`: a transform applies outside the `viewBox` of its
+   * element.
+   *
+   * @param entity Element or instance in a shadow tree. An instance can have another size than the
+   *   element that it copies.
+   * @return Box in the user space of \p entity.
+   */
+  Box2d getViewBoxReferenceBox(EntityHandle entity);
+
+  /**
    * Get the document size scaled to fit the canvas.
    *
    * @param registry ECS registry

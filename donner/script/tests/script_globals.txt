@@ -7,6 +7,9 @@ global:
   CSSStyleDeclaration
   CustomEvent
   DOMException
+  DOMMatrix
+  DOMPoint
+  DOMRect
   DOMTokenList
   Date
   DisposableStack
@@ -89,9 +92,11 @@ global:
   SVGMPathElement
   SVGMarkerElement
   SVGMaskElement
+  SVGMatrix
   SVGMetadataElement
   SVGPathElement
   SVGPatternElement
+  SVGPoint
   SVGPolygonElement
   SVGPolylineElement
   SVGRadialGradientElement
@@ -118,9 +123,11 @@ global:
   Symbol
   Symbol(Symbol.toStringTag)
   SyntaxError
+  TimeEvent
   TypeError
   UIEvent
   URIError
+  URL
   WeakMap
   WeakSet
   WheelEvent
@@ -148,6 +155,7 @@ global:
   unescape
 element:
 classList:
+  0
 style:
 event:
 arrayIterator:
@@ -397,6 +405,21 @@ global.DOMException:
   name
   prototype
 global.document:
+global.DOMPoint:
+  fromPoint
+  length
+  name
+  prototype
+global.DOMMatrix:
+  fromMatrix
+  length
+  name
+  prototype
+global.DOMRect:
+  fromRect
+  length
+  name
+  prototype
 global.performance:
   now
 global.SVGLength:
@@ -413,6 +436,12 @@ global.SVGLength:
   SVG_LENGTHTYPE_UNKNOWN
   length
   name
+  prototype
+global.URL:
+  canParse
+  length
+  name
+  parse
   prototype
 global.[[Prototype]]:
   __defineGetter__
@@ -436,6 +465,8 @@ classList.[[Prototype]]:
   item
   length
   remove
+  replace
+  supports
   toString
   toggle
   value
@@ -446,6 +477,7 @@ style.[[Prototype]]:
   backgroundColor
   baseline-shift
   baselineShift
+  clip
   clip-path
   clip-rule
   clipPath
@@ -462,6 +494,9 @@ style.[[Prototype]]:
   constructor
   cssText
   cursor
+  cx
+  cy
+  d
   direction
   display
   dominant-baseline
@@ -473,7 +508,9 @@ style.[[Prototype]]:
   fillRule
   filter
   flood-color
+  flood-opacity
   floodColor
+  floodOpacity
   font
   font-family
   font-kerning
@@ -485,6 +522,7 @@ style.[[Prototype]]:
   font-synthesis-small-caps
   font-synthesis-style
   font-variant
+  font-variant-caps
   font-variation-settings
   font-weight
   fontFamily
@@ -497,12 +535,14 @@ style.[[Prototype]]:
   fontSynthesisSmallCaps
   fontSynthesisStyle
   fontVariant
+  fontVariantCaps
   fontVariationSettings
   fontWeight
   getPropertyPriority
   getPropertyValue
   glyph-orientation-vertical
   glyphOrientationVertical
+  height
   image-rendering
   imageRendering
   inline-size
@@ -554,12 +594,17 @@ style.[[Prototype]]:
   pathLength
   pointer-events
   pointerEvents
+  r
   removeProperty
+  rx
+  ry
   setProperty
   shape-rendering
   shapeRendering
   stop-color
+  stop-opacity
   stopColor
+  stopOpacity
   stroke
   stroke-dasharray
   stroke-dashoffset
@@ -581,20 +626,35 @@ style.[[Prototype]]:
   text-decoration-line
   text-decoration-style
   text-decoration-thickness
+  text-emphasis
+  text-emphasis-color
+  text-emphasis-position
+  text-emphasis-style
   text-indent
   text-orientation
   text-rendering
+  text-shadow
   text-transform
+  text-underline-offset
+  text-underline-position
   textAnchor
   textDecoration
   textDecorationColor
   textDecorationLine
   textDecorationStyle
   textDecorationThickness
+  textEmphasis
+  textEmphasisColor
+  textEmphasisPosition
+  textEmphasisStyle
   textIndent
   textOrientation
   textRendering
+  textShadow
   textTransform
+  textUnderlineOffset
+  textUnderlinePosition
+  transform
   transform-box
   transform-origin
   transformBox
@@ -607,13 +667,18 @@ style.[[Prototype]]:
   verticalAlign
   visibility
   white-space
+  white-space-collapse
   whiteSpace
+  whiteSpaceCollapse
+  width
   word-spacing
   word-wrap
   wordSpacing
   wordWrap
   writing-mode
   writingMode
+  x
+  y
 event.[[Prototype]]:
   bubbles
   cancelable
@@ -1085,14 +1150,19 @@ global.Element.prototype:
   textContent
   toggleAttribute
 global.SVGElement.prototype:
+  blur
   className
   constructor
+  focus
   ownerSVGElement
+  tabIndex
   viewportElement
 global.Document.prototype:
+  activeElement
   constructor
   createElementNS
   documentElement
+  elementFromPoint
   getElementById
   getElementsByClassName
   getElementsByTagName
@@ -1136,6 +1206,24 @@ global.WheelEvent.prototype:
 global.FocusEvent.prototype:
   constructor
   relatedTarget
+global.TimeEvent.prototype:
+  constructor
+  detail
+  view
+global.DOMPoint.prototype:
+  constructor
+  matrixTransform
+global.DOMMatrix.prototype:
+  constructor
+  inverse
+  multiply
+  transformPoint
+global.DOMRect.prototype:
+  bottom
+  constructor
+  left
+  right
+  top
 global.SVGAnimatedString.prototype:
   animVal
   baseVal
@@ -1148,12 +1236,6 @@ global.SVGAnimatedRect.prototype:
   animVal
   baseVal
   constructor
-global.SVGRect.prototype:
-  constructor
-  height
-  width
-  x
-  y
 global.SVGAnimatedLength.prototype:
   animVal
   baseVal
@@ -1179,8 +1261,15 @@ global.SVGLength.prototype:
   valueInSpecifiedUnits
 global.SVGGraphicsElement.prototype:
   constructor
+  getBBox
+  getCTM
+  getScreenCTM
 global.SVGGeometryElement.prototype:
   constructor
+  getPointAtLength
+  getTotalLength
+  isPointInFill
+  isPointInStroke
   pathLength
 global.SVGTextContentElement.prototype:
   constructor
@@ -1196,8 +1285,22 @@ global.SVGComponentTransferFunctionElement.prototype:
   constructor
 global.SVGAElement.prototype:
   constructor
+  hash
+  host
+  hostname
   href
+  hreflang
+  origin
+  password
+  pathname
+  port
+  protocol
+  rel
+  relList
+  search
   target
+  type
+  username
 global.SVGAnimateElement.prototype:
   constructor
 global.SVGAnimateMotionElement.prototype:
@@ -1423,7 +1526,13 @@ global.SVGRectElement.prototype:
   x
   y
 global.SVGSVGElement.prototype:
+  checkEnclosure
+  checkIntersection
   constructor
+  createSVGPoint
+  createSVGRect
+  getEnclosureList
+  getIntersectionList
   height
   viewBox
   width
@@ -1461,6 +1570,21 @@ global.SVGUseElement.prototype:
 global.SVGViewElement.prototype:
   constructor
   viewBox
+global.URL.prototype:
+  constructor
+  hash
+  host
+  hostname
+  href
+  origin
+  password
+  pathname
+  port
+  protocol
+  search
+  toJSON
+  toString
+  username
 generator.[[Prototype]].[[Prototype]]:
   Symbol(Symbol.toStringTag)
   constructor

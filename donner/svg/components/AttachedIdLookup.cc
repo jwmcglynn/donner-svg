@@ -17,22 +17,30 @@ Entity FindAttachedEntityByIdInSubtree(Registry& registry, Entity root, const Rc
     return entt::null;
   }
 
-  if (const auto* idComponent = registry.try_get<IdComponent>(root);
-      idComponent != nullptr && idComponent->id() == id &&
-      IsEntityAttachedToDocument(registry, root)) {
-    return root;
-  }
+  std::vector<Entity> stack;
+  stack.push_back(root);
+  while (!stack.empty()) {
+    const Entity current = stack.back();
+    stack.pop_back();
+    if (current == entt::null || !registry.valid(current)) {
+      continue;
+    }
 
-  const auto* tree = registry.try_get<donner::components::TreeComponent>(root);
-  if (tree == nullptr) {
-    return entt::null;
-  }
+    if (const auto* idComponent = registry.try_get<IdComponent>(current);
+        idComponent != nullptr && idComponent->id() == id &&
+        IsEntityAttachedToDocument(registry, current)) {
+      return current;
+    }
 
-  for (Entity child = tree->firstChild(); child != entt::null;
-       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
-    const Entity match = FindAttachedEntityByIdInSubtree(registry, child, id);
-    if (match != entt::null) {
-      return match;
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
+    if (tree == nullptr) {
+      continue;
+    }
+
+    // INVARIANT: Push right-to-left so popping preserves pre-order document traversal.
+    for (Entity child = tree->lastChild(); child != entt::null;
+         child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
+      stack.push_back(child);
     }
   }
 

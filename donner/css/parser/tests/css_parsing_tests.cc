@@ -408,4 +408,52 @@ TEST(CssParsingTests, Stylesheet) {
   }
 }
 
+TEST(CssParsingTests, NonRuleNestingLimitClosesInnerFrameEarlyAndEofInCommentUnwinds) {
+  constexpr std::size_t kMaxDepth =
+      static_cast<std::size_t>(details::ComponentValueParsingContext::kMaximumNestingDepth);
+
+  // INVARIANT: Depth 64 (65 nested parens: root + 64 children) accepts an empty innermost block.
+  std::string exact(kMaxDepth + 1, '(');
+  exact.append(kMaxDepth + 1, ')');
+  const std::vector<ComponentValue> exactValues = consumeComponentValueList(exact);
+  ASSERT_EQ(exactValues.size(), 1u);
+  const auto* cursor = std::get_if<SimpleBlock>(&exactValues[0].value);
+  for (std::size_t depth = 0; depth < kMaxDepth; ++depth) {
+    ASSERT_NE(cursor, nullptr);
+    ASSERT_FALSE(cursor->closedAtEof);
+    ASSERT_EQ(cursor->values.size(), 1u);
+    cursor = std::get_if<SimpleBlock>(&cursor->values[0].value);
+  }
+  ASSERT_NE(cursor, nullptr);
+  EXPECT_FALSE(cursor->closedAtEof);
+  EXPECT_TRUE(cursor->values.empty());
+
+  // INVARIANT: Depth 65 drops '1', closes frame 64 without closedAtEof, and resumes at frame 63.
+  std::string over(kMaxDepth + 1, '(');
+  over.append("1)");
+  over.append(kMaxDepth - 1, ')');
+  const std::vector<ComponentValue> overValues = consumeComponentValueList(over);
+  ASSERT_EQ(overValues.size(), 1u);
+  cursor = std::get_if<SimpleBlock>(&overValues[0].value);
+  for (std::size_t depth = 0; depth < kMaxDepth; ++depth) {
+    ASSERT_NE(cursor, nullptr);
+    ASSERT_EQ(cursor->values.size(), 1u);
+    cursor = std::get_if<SimpleBlock>(&cursor->values[0].value);
+  }
+  ASSERT_NE(cursor, nullptr);
+  EXPECT_FALSE(cursor->closedAtEof);
+  EXPECT_TRUE(cursor->values.empty());
+
+  // INVARIANT: An unclosed comment closes every open nested frame with closedAtEof set.
+  const std::vector<ComponentValue> commentValues = consumeComponentValueList("((/*unclosed");
+  ASSERT_EQ(commentValues.size(), 1u);
+  const auto* outer = std::get_if<SimpleBlock>(&commentValues[0].value);
+  ASSERT_NE(outer, nullptr);
+  EXPECT_TRUE(outer->closedAtEof);
+  ASSERT_EQ(outer->values.size(), 1u);
+  const auto* inner = std::get_if<SimpleBlock>(&outer->values[0].value);
+  ASSERT_NE(inner, nullptr);
+  EXPECT_TRUE(inner->closedAtEof);
+}
+
 }  // namespace donner::css::parser

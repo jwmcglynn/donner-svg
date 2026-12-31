@@ -16,6 +16,7 @@
 #include "donner/script/ScriptEngine.h"
 #include "donner/script/ScriptEvents.h"
 #include "donner/script/ScriptTimers.h"
+#include "donner/script/ScriptUrls.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -35,10 +36,21 @@ enum class ElementView : std::uint8_t {
   AnimatedNumber,  ///< `path.pathLength`.
   AnimatedRect,    ///< `svg.viewBox`.
   Rect,            ///< `svg.viewBox.baseVal`.
+  RelList,         ///< `element.relList` of a link.
 };
 
 /// Number of values of \ref ElementView.
-inline constexpr std::size_t kElementViewCount = 8;
+inline constexpr std::size_t kElementViewCount = 9;
+
+/// Intrinsic geometry interface prototypes retained independently of `globalThis`.
+enum class GeometryInterface : std::uint8_t {
+  DOMPoint,
+  DOMMatrix,
+  DOMRect,
+};
+
+/// Number of values of \ref GeometryInterface.
+inline constexpr std::size_t kGeometryInterfaceCount = 3;
 
 /// A function of a script that waits for an event.
 struct ScriptListener {
@@ -93,8 +105,30 @@ public:
     elementPrototypes_[static_cast<std::size_t>(type)] = prototype;
   }
 
+  /// Get the prototype of the objects for elements of a type.
+  JSValueConst elementPrototype(svg::ElementType type) const {
+    return elementPrototypes_[static_cast<std::size_t>(type)];
+  }
+
+  /// Set an intrinsic geometry interface prototype. Takes ownership of \p prototype.
+  void setGeometryPrototype(JSContext* context, GeometryInterface geometryInterface,
+                            JSValue prototype);
+
+  /// Get a borrowed intrinsic geometry interface prototype.
+  JSValueConst geometryPrototype(GeometryInterface geometryInterface) const {
+    return geometryPrototypes_[static_cast<std::size_t>(geometryInterface)];
+  }
+
   /// Set the prototype of the objects for a view. Takes ownership of \p prototype.
   void setViewPrototype(JSContext* context, ElementView view, JSValue prototype);
+
+  /// Function run once on each newly created view object; returns false on failure.
+  using ViewInitializer = bool (*)(JSContext* context, JSValueConst object);
+
+  /// Register a per-instance initializer for views of kind \p view.
+  void setViewInitializer(ElementView view, ViewInitializer initializer) {
+    viewInitializers_[static_cast<std::size_t>(view)] = initializer;
+  }
 
   /**
    * Set the object of the document. Takes ownership of \p object.
@@ -166,6 +200,9 @@ public:
 
   /// Objects of the events.
   ScriptEvents& events() { return events_; }
+
+  /// Objects of the class `URL`.
+  ScriptUrls& urls() { return urls_; }
 
   /// Functions that wait for a time.
   ScriptTimers& timers() { return timers_; }
@@ -349,12 +386,16 @@ private:
   std::size_t collectAtBytes_ = 0;  ///< Memory use at which \ref wrap calls \ref collect.
   JSClassID elementClass_ = 0;
   std::array<JSValue, svg::kElementTypeCount> elementPrototypes_;  ///< By \ref svg::ElementType.
+  std::array<JSValue, kGeometryInterfaceCount> geometryPrototypes_ = {JS_UNDEFINED, JS_UNDEFINED,
+                                                                      JS_UNDEFINED};
+  std::array<ViewInitializer, kElementViewCount> viewInitializers_ = {};
   std::array<JSClassID, kElementViewCount> viewClasses_ = {};
   JSValue documentObject_ = JS_UNDEFINED;
   JSValue functionConstructor_ = JS_UNDEFINED;
   std::unordered_map<Entity, std::unique_ptr<Node>> nodes_;
   ScriptEvents events_;
   ScriptTimers timers_;
+  ScriptUrls urls_;
   std::vector<ScriptListener> documentListeners_;
   std::size_t listenerCount_ = 0;  ///< Listeners of the document and of all \ref nodes_.
   std::uint64_t lastListenerId_ = 0;

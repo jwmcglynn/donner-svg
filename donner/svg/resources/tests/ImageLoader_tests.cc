@@ -1218,5 +1218,49 @@ TEST(RasterImageDecoder, DecodesTheFirstGifFrameWithoutTheAnimation) {
   EXPECT_FALSE(details::DecodeRasterImage(headerOnly, *info, kMaximumBytes).has_value());
 }
 
+TEST(ImageLoaderTest, RecognizesLottieOnlyWhenBuiltIn) {
+  const std::string json = R"({"v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,"layers":[]})";
+  const std::vector<uint8_t> jsonBytes(json.begin(), json.end());
+  const std::vector<uint8_t> zipBytes{'P', 'K', 0x03, 0x04, 0, 0, 0, 0};
+
+  StaticResourceLoader jsonLoader(jsonBytes);
+  ImageLoader jsonImageLoader(jsonLoader);
+  const ImageLoader::Result jsonResult = jsonImageLoader.fromUri("anim.json?v=1#top");
+
+  StaticResourceLoader zipLoader(zipBytes);
+  ImageLoader zipImageLoader(zipLoader);
+  const ImageLoader::Result zipResult = zipImageLoader.fromUri("anim.lottie");
+
+  StaticResourceLoader dataLoader({});
+  ImageLoader dataImageLoader(dataLoader);
+  const ImageLoader::Result dataResult =
+      dataImageLoader.fromUri("data:application/lottie+json;base64," + EncodeBase64Data(jsonBytes));
+  const ImageLoader::Result upperMimeResult =
+      dataImageLoader.fromUri("data:APPLICATION/LOTTIE+JSON;base64," + EncodeBase64Data(jsonBytes));
+
+  if (ImageLoader::IsLottieBuiltIn()) {
+    const auto* extJson = std::get_if<LottieImageContent>(&jsonResult);
+    ASSERT_THAT(extJson, testing::NotNull());
+    EXPECT_THAT(extJson->data, testing::ElementsAreArray(jsonBytes));
+
+    const auto* extZip = std::get_if<LottieImageContent>(&zipResult);
+    ASSERT_THAT(extZip, testing::NotNull());
+    EXPECT_THAT(extZip->data, testing::ElementsAreArray(zipBytes));
+
+    const auto* inlineJson = std::get_if<LottieImageContent>(&dataResult);
+    ASSERT_THAT(inlineJson, testing::NotNull());
+    EXPECT_THAT(inlineJson->data, testing::ElementsAreArray(jsonBytes));
+
+    const auto* upperMimeJson = std::get_if<LottieImageContent>(&upperMimeResult);
+    ASSERT_THAT(upperMimeJson, testing::NotNull());
+    EXPECT_THAT(upperMimeJson->data, testing::ElementsAreArray(jsonBytes));
+  } else {
+    EXPECT_FALSE(std::holds_alternative<LottieImageContent>(jsonResult));
+    EXPECT_FALSE(std::holds_alternative<LottieImageContent>(zipResult));
+    EXPECT_FALSE(std::holds_alternative<LottieImageContent>(dataResult));
+    EXPECT_FALSE(std::holds_alternative<LottieImageContent>(upperMimeResult));
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

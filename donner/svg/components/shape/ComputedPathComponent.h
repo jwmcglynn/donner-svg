@@ -14,6 +14,10 @@ struct ComputedInstanceGeometryComponent {
   bool prepared = false;  ///< Cleared at the next global shape preparation pass.
 };
 
+/// Marks a shape that has no \ref ComputedPathComponent because a limit refused its path. A shape
+/// whose attributes give it no path does not have this mark.
+struct RefusedComputedPathComponent {};
+
 /**
  * Stores a Path used for rendering a shape, which may be generated from the parameters of
  * shapes such as circle, rect, line, poly, and path.

@@ -188,7 +188,7 @@ _RULES: List[_Rule] = [
     ),
     _Rule(
         pattern=re.compile(
-            r"\bSVGParser::Parse(?:SVG|XMLDocument)\s*\((?![^;]*\bEditorParseOptions\(\))"
+            r"\bSVGParser::Parse(?:SVG|XMLDocument)\s*\((?![^;]*\b(?:Editor|PreviewCopy)ParseOptions\(\))"
         ),
         description="SVG parsed in the editor without EditorParseOptions()",
         remediation=(
@@ -1143,7 +1143,6 @@ _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/svg/SVGTextContentElement.cc": 1,
     "donner/svg/components/layout/LayoutSystem.cc": 4,
     "donner/svg/components/paint/StopComponent.cc": 1,
-    "donner/svg/components/resources/ResourceManagerContext.cc": 1,
     "donner/svg/components/shadow/ComputedShadowTreeComponent.h": 1,
     "donner/svg/components/shadow/ShadowTreeSystem.cc": 1,
     "donner/svg/components/shadow/ShadowTreeSystem.h": 1,

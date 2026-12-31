@@ -18,6 +18,14 @@ donner_cc_library(
     name = "parser",
     srcs = ["SVGParser.cc"],
     copts = _PARSER_FASTBUILD_COPTS,
+    implementation_deps = select({
+        "//donner/lottie:lottie_enabled": ["//donner/lottie:lottie_core"],
+        "//conditions:default": [],
+    }),
+    local_defines = select({
+        "//donner/lottie:lottie_enabled": ["DONNER_LOTTIE_ENABLED"],
+        "//conditions:default": [],
+    }),
     pch_profile = "o1",
     visibility = ["//visibility:public"],
     deps = [
@@ -31,6 +39,8 @@ donner_cc_library(
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/components/text:text_content_projection",
     ],
+    # Compiles with DONNER_LOTTIE_ENABLED when //donner/lottie:lottie is enabled.
+    variant_neutral = False,
 )
 
 donner_cc_binary(

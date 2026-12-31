@@ -47,6 +47,7 @@
 #include "donner/editor/DragCoalesce.h"
 #include "donner/editor/EditorDockLayout.h"
 #include "donner/editor/EditorFrameScheduling.h"
+#include "donner/editor/EditorImportDispatch.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/EditorSampleCatalog.h"
 #include "donner/editor/EditorShellInternal.h"
@@ -116,12 +117,29 @@ void SetIsolatedReplayClipboard(ImGuiContext*, const char* text) {
   gIsolatedReplayClipboard = text != nullptr ? text : "";
 }
 
+void ApplyCompositedRenderingModeChange(CompositedRenderingMode mode, bool showSamplePicker,
+                                        bool samplePresentationPending,
+                                        RenderCoordinator& renderCoordinator,
+                                        GlTextureCache& textures, bool* requestRenderAtEndOfFrame) {
+  renderCoordinator.renderWorker().setCompositedRenderingMode(mode);
+  // INVARIANT: Reconstruction can reuse a tile id and generation with different pixels. Drop
+  // the previous uploads so the texture cache cannot present the stale tile.
+  textures.resetComposited();
+  // INVARIANT: Do not render the hidden welcome placeholder while the sample picker is active,
+  // or the next opened sample starts with a higher tile generation.
+  if (!showSamplePicker || samplePresentationPending) {
+    renderCoordinator.requestPresentationRefresh();
+    *requestRenderAtEndOfFrame = true;
+  }
+}
+
 }  // namespace
 
 #ifdef __EMSCRIPTEN__
 namespace {
 
 std::atomic<int> gBrowserOverlayStateRequest{0};
+std::atomic<int> gBrowserCompositedRenderingModeRequest{0};
 std::atomic<bool> gBrowserOverlayControlEnabled{false};
 constexpr std::size_t kEyedropperTestFieldMaxBytes = 512u;
 
@@ -135,6 +153,14 @@ extern "C" EMSCRIPTEN_KEEPALIVE int donner_set_overlay_state(int key, int enable
 
   const int request = 1 + key * 2 + enabled;
   gBrowserOverlayStateRequest.store(request, std::memory_order_release);
+  return 1;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int donner_set_composited_rendering_mode(int mode) {
+  if (!gBrowserOverlayControlEnabled.load(std::memory_order_acquire) || mode < 0 || mode > 3) {
+    return 0;
+  }
+  gBrowserCompositedRenderingModeRequest.store(mode + 1, std::memory_order_release);
   return 1;
 }
 
@@ -464,6 +490,30 @@ void PublishInteractionStats(int selectedCount, int pendingClick, int workerBusy
       eyedropperArmed, eyedropperReady, eyedropperUnavailable, renderRequestPending, viewportSettlePending,
       popupOpen);
   // clang-format on
+}
+
+void PublishCompositedRenderingMode(int mode) {
+  // clang-format off
+  MAIN_THREAD_ASYNC_EM_ASM({ window['__donnerCompositedRenderingMode'] = $0; }, mode);
+  // clang-format on
+}
+
+void ApplyBrowserCompositedRenderingModeRequest(
+    int modeRequest, CompositedRenderingMode* compositedRenderingMode, bool showSamplePicker,
+    bool samplePresentationPending, RenderCoordinator& renderCoordinator, GlTextureCache& textures,
+    bool* requestRenderAtEndOfFrame, gui::EditorWindow& window) {
+  if (modeRequest < 1 || modeRequest > 4) {
+    return;
+  }
+  const CompositedRenderingMode requestedMode =
+      static_cast<CompositedRenderingMode>(modeRequest - 1);
+  if (requestedMode != *compositedRenderingMode) {
+    *compositedRenderingMode = requestedMode;
+    ApplyCompositedRenderingModeChange(requestedMode, showSamplePicker, samplePresentationPending,
+                                       renderCoordinator, textures, requestRenderAtEndOfFrame);
+    window.wakeEventLoop();
+  }
+  PublishCompositedRenderingMode(static_cast<int>(*compositedRenderingMode));
 }
 
 /// Publish bounded provenance for the immutable frame selected by the UI.
@@ -983,8 +1033,16 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   installCatalogFonts();
   initializeFontPreviewCache();
   std::optional<std::string> initialSource = options_.initialSource;
+  bool initialAdoptsSaveTarget = true;
+  std::vector<std::string> initialImportWarnings;
   if (!initialSource.has_value() && !options_.svgPath.empty()) {
-    initialSource = LoadFile(options_.svgPath);
+    if (auto bytes = LoadBinaryFile(options_.svgPath, EditorImportDispatch::kMaxImportInputBytes)) {
+      if (auto imported = DefaultEditorImportDispatch().importBytes(*bytes, options_.svgPath)) {
+        initialSource = std::move(imported->svg);
+        initialAdoptsSaveTarget = imported->adoptsSaveTarget;
+        initialImportWarnings = std::move(imported->warnings);
+      }
+    }
   }
   if (!initialSource.has_value()) {
     return;
@@ -1007,7 +1065,12 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   shapeClipboard_ = std::make_unique<ImGuiClipboard>();
   configureSourceAutocomplete();
   configureEditorFonts();
-  assignInitialFilePathIfAllowed();
+  if (initialAdoptsSaveTarget) {
+    assignInitialFilePathIfAllowed();
+  }
+  if (!initialImportWarnings.empty()) {
+    app_.setFileWarning(FormatImportWarningsSummary(initialImportWarnings));
+  }
   app_.setCleanSourceText(textEditor_.getText());
   renderCoordinator_.refreshSelectionBoundsCache(app_);
   if (app_.hasDocument()) {
@@ -1362,7 +1425,7 @@ LayerInspectorStatusReadback EditorShell::layerInspectorStatusForReadback() cons
   const Vector2i viewportDesiredCanvas = viewport.desiredCanvasSize();
   const bool workerBusy = renderCoordinator_.renderWorker().isBusy();
   const Vector2i documentCanvas = (!workerBusy && app_.hasDocument())
-                                      ? app_.document().document().canvasSize()
+                                      ? app_.document().presentedDocument().canvasSize()
                                       : renderCoordinator_.renderWorker().lastDocumentCanvasSize();
   const Vector2i compositorCanvas = renderCoordinator_.renderWorker().compositorState().canvasSize;
   const CanvasFreshness freshness =
@@ -1785,8 +1848,14 @@ void EditorShell::maybeLogFrameMissTelemetry(const FrameCostBreakdown& frameCost
 void EditorShell::applyBrowserOverlayStateRequest() {
   if (!gBrowserOverlayControlEnabled.load(std::memory_order_acquire)) {
     gBrowserOverlayStateRequest.store(0, std::memory_order_release);
+    gBrowserCompositedRenderingModeRequest.store(0, std::memory_order_release);
     return;
   }
+  const int modeRequest =
+      gBrowserCompositedRenderingModeRequest.exchange(0, std::memory_order_acq_rel);
+  ApplyBrowserCompositedRenderingModeRequest(
+      modeRequest, &compositedRenderingMode_, showSamplePicker_, samplePresentationPending_,
+      renderCoordinator_, textures_, &requestRenderAtEndOfFrame_, window_);
   const int request = gBrowserOverlayStateRequest.exchange(0, std::memory_order_acq_rel);
   if (request == 0) {
     return;
@@ -2260,7 +2329,7 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
   const ImVec2 paneOriginImGui = ImGui::GetCursorScreenPos();
   const std::optional<Box2d> documentViewBox =
       app_.hasDocument()
-          ? ResolveDocumentViewBoxForFrame(app_.document().document(),
+          ? ResolveDocumentViewBoxForFrame(app_.document().presentedDocument(),
                                            renderCoordinator_.renderWorker().isBusy())
           : std::nullopt;
   interactionController_.updatePaneLayout(Vector2d(paneOriginImGui.x, paneOriginImGui.y),
@@ -2631,6 +2700,14 @@ void EditorShell::renderSamplePicker(const ImVec2& paneOrigin, const ImVec2& con
   }
 }
 
+namespace {
+
+bool RequestedOpenOrImport(const MenuBarActions& actions) {
+  return actions.openFile || actions.importFile;
+}
+
+}  // namespace
+
 void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
   const bool sourcePaneFocused =
       !adaptiveUiLayout_.compactTouch() && sourcePaneVisible_ && textEditor_.isFocused();
@@ -2642,7 +2719,8 @@ void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
     cancelPendingSampleLoad();
     requestNewDocument();
   }
-  if (ShouldRequestFileAction(options_.allowFileSystemActions, menuActions.openFile)) {
+  if (ShouldRequestFileAction(options_.allowFileSystemActions,
+                              RequestedOpenOrImport(menuActions))) {
     cancelSampleThumbnailGeneration();
     cancelPendingSampleLoad();
     dialogPresenter_.requestOpenFile(app_.currentFilePath());
@@ -2727,12 +2805,9 @@ void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
                              &geometryDebugOverlay_, &compositorTileOverlay_,
                              &compositedRenderingMode_);
   if (compositedRenderingMode_ != compositedRenderingModeBeforeMenu) {
-    renderCoordinator_.renderWorker().setCompositedRenderingMode(compositedRenderingMode_);
-    // INVARIANT: Reconstruction can reuse a tile id and generation with different pixels. Drop
-    // the previous uploads so the texture cache cannot present the stale tile.
-    textures_.resetComposited();
-    renderCoordinator_.requestPresentationRefresh();
-    requestRenderAtEndOfFrame_ = true;
+    ApplyCompositedRenderingModeChange(compositedRenderingMode_, showSamplePicker_,
+                                       samplePresentationPending_, renderCoordinator_, textures_,
+                                       &requestRenderAtEndOfFrame_);
   }
   applyOverlayStateChanges(compositorTileOverlayBeforeMenu, geometryDebugOverlayBeforeMenu);
   if (menuActions.toggleLayoutLock) {
@@ -3041,6 +3116,12 @@ void EditorShell::renderCompactTopBar() {
   ImGui::End();
 }
 
+EditorApp* EditorShell::liveAppForLayers(bool rendererBusy) {
+  // INVARIANT: The Layers panel must not edit during Preview. ImGui does not disable its keys, and
+  // the canvas may show a copy, which hides the change.
+  return rendererBusy || animationPreview_ ? nullptr : &app_;
+}
+
 void EditorShell::renderSidebars() {
   const bool compactSheet = adaptiveUiLayout_.compactTouch() && compactPanelVisible_;
   if (adaptiveUiLayout_.compactTouch() && !compactSheet) {
@@ -3215,7 +3296,7 @@ void EditorShell::renderSidebars() {
   }
   layersPanel_.setToolSessionOwnsKeyboard(toolSessionOwnedKeyboardThisFrame());
   layersPanel_.render(
-      liveAppForClicks,
+      liveAppForLayers(rendererBusy),
       compactSheet ? LayersPanel::ThumbnailTextureProvider{} : thumbnailTextureProvider,
       layerIconTextureProvider, compactSheet ? 44.0f : 0.0f,
       compactSheet ? LayersPanel::ThumbnailTextureSnapshotProvider{}
@@ -3827,6 +3908,11 @@ void EditorShell::renderMenuBarAndDialogs(bool compactUi) {
   }
   applyMenuActions(menuActions);
 
+  if (std::vector<std::string> droppedPaths = inputBridge_.takeDroppedPaths();
+      options_.allowFileSystemActions && !droppedPaths.empty()) {
+    openChosenFileUnlessUnsaved(
+        {.name = std::move(droppedPaths.front()), .browserSource = std::nullopt});
+  }
   serviceNativeDialogs();
   dialogPresenter_.render(
       [this](std::string_view path, std::string* error) {
@@ -4183,7 +4269,7 @@ void EditorShell::refreshDocumentViewBoxCache() {
     documentViewBoxCacheDocument_.reset();
     documentViewBoxCache_.reset();
   } else {
-    svg::SVGDocument& document = app_.document().document();
+    svg::SVGDocument& document = app_.document().presentedDocument();
     const svg::SVGDocumentHandle documentHandle = document.handle();
     if (documentViewBoxCacheDocument_ != documentHandle) {
       documentViewBoxCacheDocument_ = documentHandle;
@@ -4278,7 +4364,7 @@ void EditorShell::layoutDockViewport(const FramePaneLayout& layout, const Vector
   }
   const std::optional<Box2d> documentViewBox =
       app_.hasDocument()
-          ? ResolveDocumentViewBoxForFrame(app_.document().document(),
+          ? ResolveDocumentViewBoxForFrame(app_.document().presentedDocument(),
                                            renderCoordinator_.renderWorker().isBusy())
           : std::nullopt;
   interactionController_.updatePaneLayout(renderPaneOrigin, renderPaneSize, documentViewBox,

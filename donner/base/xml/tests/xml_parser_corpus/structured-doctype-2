@@ -1,0 +1,1 @@
+﻿<!DOCTYPE Ca [<!ENTITY % [&' SYSTEM "http://example.com/ext"><!ENTITY % a[ '&[&';&[&';&[&';&[&';&[&';'><!ENTITY & '&[&';&[&';&[&';&[&';'><!ENTITY a '&[&';&[&';&[&';&[&';&[&';'><!ENTITY a ''><!ENTITY a ''><!ENTITY a ''>]><a></a>

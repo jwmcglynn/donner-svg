@@ -88,6 +88,22 @@ std::optional<std::string> FilterReferenceBaseValue(Registry& registry, Entity t
   return std::nullopt;
 }
 
+std::optional<std::string> ConvolvePairBaseValue(Registry& registry, Entity target,
+                                                 std::string_view name) {
+  const auto* convolution = registry.try_get<FEConvolveMatrixComponent>(target);
+  if (!convolution) {
+    return std::nullopt;
+  }
+  if (name == "order") {
+    return NumberPair(convolution->orderX, convolution->orderY);
+  }
+  if (name == "kernelUnitLength") {
+    const Vector2d length = convolution->kernelUnitLength.value_or(Vector2d(1.0, 1.0));
+    return NumberPair(length.x, length.y);
+  }
+  return std::nullopt;
+}
+
 std::optional<std::string> FilterPairBaseValue(Registry& registry, Entity target,
                                                std::string_view name) {
   if (name == "stdDeviation") {
@@ -108,12 +124,7 @@ std::optional<std::string> FilterPairBaseValue(Registry& registry, Entity target
       return NumberPair(noise->baseFrequencyX, noise->baseFrequencyY);
     }
   }
-  if (name == "order") {
-    if (const auto* convolution = registry.try_get<FEConvolveMatrixComponent>(target)) {
-      return NumberPair(convolution->orderX, convolution->orderY);
-    }
-  }
-  return std::nullopt;
+  return ConvolvePairBaseValue(registry, target, name);
 }
 
 std::optional<std::string> FilterIntegerBaseValue(Registry& registry, Entity target,

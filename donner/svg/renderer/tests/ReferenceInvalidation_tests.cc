@@ -976,5 +976,96 @@ TEST(ReferenceInvalidationTest, UseTargetEditRedrawsMarkerHosts) {
   EXPECT_THAT(DirtyFlagsOf(document, "#unrelated"), Eq(std::nullopt));
 }
 
+TEST(ReferenceInvalidationTest, RepeatedMaskUrlLayersDeduplicateResolutionsAndHostRecords) {
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m)";
+  }
+  std::string body = R"svg(
+    <defs>
+      <mask id="m"><rect id="mask_rect" width="16" height="16" fill="white"/></mask>
+    </defs>
+    <style>rect.masked { mask-image: )svg" +
+                     maskList + R"svg(; }</style>
+    <rect id="unrelated" width="8" height="8" fill="gray"/>)svg";
+  for (int i = 0; i < 16; ++i) {
+    body += "<rect id=\"host" + std::to_string(i) +
+            R"svg(" class="masked" width="16" height="16" fill="green"/>)svg";
+  }
+
+  SVGDocument document = DrawnDocument(body);
+  auto& budget = document.unsafeRegistry().ctx().emplace<ReferenceInvalidationBudget>();
+
+  document.querySelector("#mask_rect")->setAttribute("fill", "gray");
+  InvalidateReferenceDependents(document.unsafeRegistry());
+
+  EXPECT_FALSE(budget.lastFallbackTriggered);
+  // All 16 hosts share one computed style with 64 repeated `url(#m)` layers: only 1 resolution
+  // and 16 deduplicated host records (not 16 * 64 = 1024).
+  EXPECT_EQ(budget.lastResolutions, 1u);
+  EXPECT_EQ(budget.lastHostRecords, 16u);
+  for (int i = 0; i < 16; ++i) {
+    const std::string selector = "#host" + std::to_string(i);
+    EXPECT_THAT(DirtyFlagsOf(document, selector.c_str()),
+                Optional(HasDirtyFlags(DirtyFlagsComponent::ReferencedContent)));
+  }
+  EXPECT_THAT(DirtyFlagsOf(document, "#unrelated"), Eq(std::nullopt));
+}
+
+TEST(ReferenceInvalidationTest, ClipAndMaskInvalidationBudgetExceededFallsBackToBroadInvalidation) {
+  std::string body = "<defs>";
+  for (int i = 0; i < 16; ++i) {
+    body += "<mask id=\"m" + std::to_string(i) + "\"><rect id=\"mr" + std::to_string(i) +
+            R"svg(" width="8" height="8" fill="white"/></mask>)svg";
+  }
+  body += R"svg(</defs><rect id="unrelated" width="8" height="8" fill="gray"/>)svg";
+  for (int i = 0; i < 16; ++i) {
+    body += "<rect id=\"host" + std::to_string(i) +
+            R"svg(" width="8" height="8" fill="green" style="mask-image: url(#m)svg" +
+            std::to_string(i) + ")\"/>";
+  }
+
+  SVGDocument document = DrawnDocument(body);
+  auto& budget = document.unsafeRegistry().ctx().emplace<ReferenceInvalidationBudget>();
+  budget.maximumClipAndMaskWork = 8u;
+
+  document.querySelector("#mr0")->setAttribute("fill", "gray");
+  InvalidateReferenceDependents(document.unsafeRegistry());
+
+  EXPECT_TRUE(budget.lastFallbackTriggered);
+  EXPECT_THAT(DirtyFlagsOf(document, "#host0"),
+              Optional(HasDirtyFlags(DirtyFlagsComponent::ReferencedContent)));
+  EXPECT_THAT(DirtyFlagsOf(document, "#unrelated"), Eq(std::nullopt));
+  const auto* state = document.unsafeRegistry().ctx().find<RenderTreeState>();
+  ASSERT_NE(state, nullptr);
+  EXPECT_TRUE(state->needsFullRebuild);
+}
+
+TEST(ReferenceInvalidationTest, FindFirstAttachedEntityByIdHandlesDeepSubtree) {
+  constexpr int kDepth = 2000;
+  SVGDocument document = instantiateSubtree("", {}, kCanvasSize);
+  SVGElement current = document.svgElement();
+  for (int i = 0; i < kDepth; ++i) {
+    SVGGElement group = SVGGElement::Create(document);
+    current.appendChild(group);
+    current = group;
+  }
+  SVGRectElement first = SVGRectElement::Create(document);
+  first.setId("deep-target");
+  current.appendChild(first);
+
+  SVGRectElement second = SVGRectElement::Create(document);
+  second.setId("deep-target");
+  current.appendChild(second);
+
+  Registry& registry = document.unsafeRegistry();
+  EXPECT_THAT(FindFirstAttachedEntityById(registry, "deep-target"),
+              Eq(first.unsafeEntityHandle().entity()));
+  EXPECT_THAT(FindFirstAttachedEntityById(registry, "missing-target"), Eq(Entity(entt::null)));
+}
+
 }  // namespace
 }  // namespace donner::svg::components

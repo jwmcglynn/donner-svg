@@ -43,6 +43,7 @@
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
@@ -54,6 +55,8 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/resources/SubDocumentCache.h"
+#include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowBranch.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
@@ -76,8 +79,10 @@
 #include "donner/svg/core/SupportedColorSchemes.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PaintServer.h"
+#include "donner/svg/renderer/CssMaskImage.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/ImageSampling.h"
+#include "donner/svg/renderer/ImportedGradients.h"
 #include "donner/svg/renderer/PaintLoss.h"
 #include "donner/svg/renderer/PatternTile.h"
 #ifdef DONNER_TEXT_ENABLED
@@ -759,6 +764,9 @@ components::ResolvedPaintServer resolvePaintServer(Registry& registry, const Pai
     // INVARIANT: Only a gradient or pattern paints. A reference to any other element takes the
     // fallback or paints nothing, as it does for a shape.
     auto resolvedRef = ref.reference.resolve(registry);
+    if (!resolvedRef) {
+      resolvedRef = components::ImportedGradients::Find(registry, ref.reference);
+    }
     if (resolvedRef && resolvedRef->handle &&
         resolvedRef->handle.any_of<components::ComputedGradientComponent,
                                    components::ComputedPatternComponent>()) {
@@ -1414,25 +1422,34 @@ double ResolveDecorationStrokeWidth(Registry& registry, Entity provider, const B
   return StrokeLengthResolver(EntityHandle(registry, provider), viewBox, strokeScale)(strokeWidth);
 }
 
+double ResolveDecorationLengthValue(const Lengthd& length, double usedSize, const Box2d& viewBox,
+                                    const FontMetrics& decMetrics) {
+  if (length.hasMathExpr()) {
+    const CssMathExprPtr bound = length.mathExpr->bindDeclaringLengths(
+        decMetrics.fontSize, decMetrics.rootFontSize, usedSize);
+    return bound->evaluate(viewBox, decMetrics, LengthExtent::Mixed);
+  }
+  if (length.unit == Lengthd::Unit::Percent) {
+    return length.value * usedSize / 100.0;
+  }
+  return length.toPixels(viewBox, decMetrics);
+}
+
 void ResolveDecorationThicknessLength(components::TextDecorationOrigin& origin,
                                       const PropertyRegistry& props, const Box2d& viewBox,
                                       const FontMetrics& decMetrics) {
-  if (origin.thickness.kind != TextDecorationThickness::Kind::Length) {
-    return;
-  }
   const double usedSize =
       origin.font ? origin.font->usedSizePx : props.fontSize.get().value().value;
-  double value = 0.0;
-  if (origin.thickness.value.hasMathExpr()) {
-    const CssMathExprPtr bound = origin.thickness.value.mathExpr->bindDeclaringLengths(
-        decMetrics.fontSize, decMetrics.rootFontSize, usedSize);
-    value = bound->evaluate(viewBox, decMetrics, LengthExtent::Mixed);
-  } else if (origin.thickness.value.unit == Lengthd::Unit::Percent) {
-    value = origin.thickness.value.value * usedSize / 100.0;
-  } else {
-    value = origin.thickness.value.toPixels(viewBox, decMetrics);
+  if (origin.thickness.kind == TextDecorationThickness::Kind::Length) {
+    origin.thickness.value =
+        Lengthd(ResolveDecorationLengthValue(origin.thickness.value, usedSize, viewBox, decMetrics),
+                Lengthd::Unit::Px);
   }
-  origin.thickness.value = Lengthd(value, Lengthd::Unit::Px);
+  if (origin.underlineOffset.kind == TextUnderlineOffset::Kind::Length) {
+    origin.underlineOffset.value = Lengthd(
+        ResolveDecorationLengthValue(origin.underlineOffset.value, usedSize, viewBox, decMetrics),
+        Lengthd::Unit::Px);
+  }
 }
 
 components::ResolvedPaintServer ResolveCurrentColorInPaint(components::ResolvedPaintServer paint,
@@ -1502,6 +1519,8 @@ std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
     origin.font = ResolveCachedDecorationFont(registry, provider, paintAndFontOverride, viewBox,
                                               baseFm, cacheEntry, sharedFamilies);
     origin.thickness = declaringProperties.textDecorationThickness.get().value();
+    origin.underlineOffset = declaringProperties.textUnderlineOffset.get().value();
+    origin.underlinePosition = declaringProperties.textUnderlinePosition.get().value();
     ResolveDecorationThicknessLength(origin, props, viewBox, decMetrics);
     return origin;
   }
@@ -2192,6 +2211,49 @@ ResolvedSpanPaintContext ResolveSpanPaintContext(
   return result;
 }
 
+void ResolveSpanTextShadows(const PropertyRegistry& properties, const Box2d& viewBox,
+                            components::ComputedTextComponent::TextSpan& span) {
+  const std::vector<TextShadow> declaredShadows = properties.textShadow.get().value();
+  if (declaredShadows.empty()) {
+    span.textShadows.reset();
+    return;
+  }
+  const double usedFontSize = properties.fontSize.get().value().value;
+  const FontMetrics shadowMetrics =
+      span.fontMetrics ? *span.fontMetrics : FontMetrics::DefaultsWithFontSize(usedFontSize);
+  auto resolvedShadows = std::make_shared<std::vector<components::ResolvedTextShadow>>();
+  resolvedShadows->reserve(declaredShadows.size());
+  for (const TextShadow& shadow : declaredShadows) {
+    const double ox =
+        ResolveDecorationLengthValue(shadow.offsetX, usedFontSize, viewBox, shadowMetrics);
+    const double oy =
+        ResolveDecorationLengthValue(shadow.offsetY, usedFontSize, viewBox, shadowMetrics);
+    const double br =
+        ResolveDecorationLengthValue(shadow.blurRadius, usedFontSize, viewBox, shadowMetrics);
+    if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(br)) {
+      continue;
+    }
+    const css::RGBA color = shadow.color.value_or(css::Color(css::Color::CurrentColor{}))
+                                .resolve(span.currentColor, 1.0f);
+    resolvedShadows->push_back(components::ResolvedTextShadow{ox, oy, std::max(0.0, br), color});
+  }
+  span.textShadows = resolvedShadows->empty() ? nullptr : std::move(resolvedShadows);
+}
+
+void ResolveSpanEmphasis(const PropertyRegistry& properties,
+                         components::ComputedTextComponent::TextSpan& span) {
+  const TextEmphasisStyle emphasisStyle = properties.textEmphasisStyle.get().value();
+  if (emphasisStyle.kind == TextEmphasisStyle::Kind::None) {
+    span.emphasis.reset();
+    return;
+  }
+  const css::RGBA emphasisColor = properties.textEmphasisColor.get()
+                                      .value_or(css::Color(css::Color::CurrentColor{}))
+                                      .resolve(span.currentColor, 1.0f);
+  span.emphasis = components::ResolvedTextEmphasis{emphasisStyle, emphasisColor,
+                                                   properties.textEmphasisPosition.get().value()};
+}
+
 /// Applies computed paint, stroke, and span pattern slots from \p style onto \p span.
 template <typename ResolvePaintFn>
 std::optional<double> ApplySpanComputedStyle(
@@ -2226,6 +2288,8 @@ std::optional<double> ApplySpanComputedStyle(
   ResolveSpanStroke(properties, hasPseudoStyle, textRootEntity, styleEntity, viewBox, strokeScale,
                     strokeLengths, decorationCache, span);
   span.paintOrder = properties.paintOrder.get().value();
+  ResolveSpanTextShadows(properties, viewBox, span);
+  ResolveSpanEmphasis(properties, span);
   if (updatePatternSlots) {
     AssignSpanPatternSlotPair(span, paintContext.externalFill, paintContext.externalStroke,
                               fillPaint, strokePaint, patternSlots);
@@ -2353,6 +2417,87 @@ double TextStrokeReach(Registry& registry, const components::RenderingInstanceCo
   return reach;
 }
 
+/// Whether a text with \p style, or a decoration that starts there, can paint outside the glyphs
+/// and their strokes, by a distance that the author sets. False without a style.
+bool PaintsAwayFromGlyphs(const PropertyRegistry* style) {
+  if (style == nullptr) {
+    return false;
+  }
+  if (!style->textShadow.get().value().empty() ||
+      style->textEmphasisStyle.get().value().kind != TextEmphasisStyle::Kind::None) {
+    return true;
+  }
+  return hasDrawableDecoration(style->textDecoration.get().value()) &&
+         (style->textUnderlineOffset.get().value().kind == TextUnderlineOffset::Kind::Length ||
+          style->textUnderlinePosition.get().value() != TextUnderlinePosition::Auto ||
+          style->textDecorationThickness.get().value().kind ==
+              TextDecorationThickness::Kind::Length);
+}
+
+/// \ref PaintsAwayFromGlyphs for the computed style of \p element.
+bool ElementPaintsAwayFromGlyphs(const Registry& registry, Entity element) {
+  const auto* style = registry.try_get<components::ComputedStyleComponent>(element);
+  return style != nullptr && style->properties() && PaintsAwayFromGlyphs(&*style->properties());
+}
+
+/// \ref PaintsAwayFromGlyphs for an ancestor of \p text. True if there are too many to look at.
+bool AncestorPaintsAwayFromGlyphs(const Registry& registry, Entity text) {
+  // SPEC: CSS Text Decoration 3, 2: a decoration of an ancestor is drawn on the text with the
+  // values of the ancestor.
+  constexpr int kMaximumAncestors = 64;
+  Entity element = text;
+  for (int i = 0; i < kMaximumAncestors; ++i) {
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(element);
+    if (tree == nullptr || tree->parent() == entt::null) {
+      return false;
+    }
+    element = tree->parent();
+    if (ElementPaintsAwayFromGlyphs(registry, element)) {
+      return true;
+    }
+  }
+  return true;
+}
+
+/// Whether a part of the text that \p instance draws can paint outside its glyphs and their
+/// strokes.
+/// @param textRoot Entity with the spans of the text.
+bool TextPaintsAwayFromGlyphs(Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              Entity textRoot) {
+  const EntityHandle text = instance.styleHandle(registry);
+  bool paintsAway = AncestorPaintsAwayFromGlyphs(registry, text.entity());
+  donner::components::ForAllChildrenRecursive(text, [&](EntityHandle element) {
+    paintsAway = paintsAway || ElementPaintsAwayFromGlyphs(registry, element.entity());
+  });
+  const auto* computed = registry.try_get<components::ComputedTextComponent>(textRoot);
+  if (paintsAway || computed == nullptr) {
+    return paintsAway;
+  }
+  return std::ranges::any_of(computed->spans, [](const auto& span) {
+    return PaintsAwayFromGlyphs(span.pseudoStyle.get()) ||
+           PaintsAwayFromGlyphs(span.firstLineDecorationStyle.style.get()) ||
+           PaintsAwayFromGlyphs(span.firstLetterDecorationStyle.style.get());
+  });
+}
+
+/// Surface bounds of the fill and stroke of a text with the object bounding box \p box, or nullopt
+/// when its stroke has no finite reach.
+std::optional<Box2d> TextFillAndStrokeBounds(Registry& registry,
+                                             const components::RenderingInstanceComponent& instance,
+                                             const Box2d& box, NonScalingStrokeMode strokeMode,
+                                             const Transform2d& surfaceFromCanvas) {
+  // INVARIANT: Glyphs can reach outside the object bounding box, so the box alone would cut their
+  // paint.
+  const double reach =
+      std::min(box.width(), box.height()) + TextStrokeReach(registry, instance, strokeMode);
+  if (!std::isfinite(reach)) {
+    return std::nullopt;
+  }
+  return (instance.worldFromEntityTransform * surfaceFromCanvas)
+      .transformBox(box.inflatedBy(reach));
+}
+
 /// Surface bounds of the fill and stroke of a shape or text, or nullopt when its stroke has no
 /// finite reach. Markers are painted on their own and do not count.
 std::optional<Box2d> FillAndStrokeBounds(Registry& registry,
@@ -2369,16 +2514,9 @@ std::optional<Box2d> FillAndStrokeBounds(Registry& registry,
                             strokeMode, instance.worldFromEntityTransform, surfaceFromCanvas);
   }
 
-  const Box2d box = RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d());
-  // INVARIANT: Glyphs can reach outside the object bounding box, so the box alone would cut their
-  // paint.
-  const double reach =
-      std::min(box.width(), box.height()) + TextStrokeReach(registry, instance, strokeMode);
-  if (!std::isfinite(reach)) {
-    return std::nullopt;
-  }
-  return (instance.worldFromEntityTransform * surfaceFromCanvas)
-      .transformBox(box.inflatedBy(reach));
+  return TextFillAndStrokeBounds(
+      registry, instance, RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d()),
+      strokeMode, surfaceFromCanvas);
 }
 
 /// Raster limit for a pattern under a filter, whose reach the surface of \p surfaceSize pixels does
@@ -2460,6 +2598,11 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
     }
     contextFromPattern =
         Transform2d::Translate(-origin) * *maybeParentFromEntity * Transform2d::Translate(origin);
+    // INVARIANT: Test the pattern's own transform. A transform after it can magnify the rounding
+    // error, and the product would then not count as singular.
+    if (IsSingular(contextFromPattern)) {
+      return std::nullopt;
+    }
   }
 
   const Transform2d entityFromContextTransform =
@@ -2774,6 +2917,46 @@ Transform2d FoldOuterClipShapeTransform(
   return path.parentFromEntity * userFromEntryBase;
 }
 
+/// True when any instance inside \p instance's subtree is a `<use>` whose copy was refused.
+bool SubtreeHasRefusedUse(Registry& registry,
+                          const components::RenderingInstanceComponent& instance) {
+  if (!instance.subtreeInfo.has_value()) {
+    return false;
+  }
+  const auto shadowView = registry.view<const components::ComputedShadowTreeComponent>();
+  if (shadowView.empty()) {
+    return false;
+  }
+  const int firstOrder = instance.drawOrder;
+  const int lastOrder = renderer_detail::SubtreeLastDrawOrder(registry, instance);
+  for (const Entity entity : shadowView) {
+    const auto* current = registry.try_get<const components::RenderingInstanceComponent>(entity);
+    if (!current || current->drawOrder < firstOrder || current->drawOrder > lastOrder) {
+      continue;
+    }
+    if (shadowView.get<const components::ComputedShadowTreeComponent>(entity).isRefused(
+            components::ShadowBranchType::Main)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool ApplyRefusedClipContent(Registry& registry,
+                             const components::RenderingInstanceComponent& instance,
+                             const components::ComputedClipPathsComponent& clipPaths,
+                             bool needsObjectBounds, ResolvedClip& clip) {
+  if (needsObjectBounds && SubtreeHasRefusedUse(registry, instance)) {
+    clip.clipPaths.emplace_back();
+    clip.contentRefused = true;
+    return true;
+  }
+  if (clipPaths.contentRefused()) {
+    clip.contentRefused = true;
+  }
+  return false;
+}
+
 ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instance,
                             const components::ComputedStyleComponent& style, Registry& registry,
                             RendererTextMaterializationBudget& copyBudget,
@@ -2785,6 +2968,9 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
           instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>()) {
     const bool needsObjectBounds =
         instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox;
+    if (ApplyRefusedClipContent(registry, instance, *clipPaths, needsObjectBounds, clip)) {
+      return clip;
+    }
     const OuterClipTransforms outerTransforms = ResolveOuterClipTransforms(
         *clipPaths, instance.clipPath,
         needsObjectBounds ? RenderingObjectBoundingBox(registry, instance.styleHandle(registry))
@@ -3429,6 +3615,42 @@ const components::ComputedSizedElementComponent* ResolveInstanceSizedElement(
   return instance.dataHandle(registry).try_get<components::ComputedSizedElementComponent>();
 }
 
+/// Whether \p length is a size of zero that the document gives.
+bool IsZeroSize(const std::optional<Lengthd>& length) {
+  return length.has_value() && !length->hasMathExpr() && length->value == 0.0;
+}
+
+/// Whether a limit refused \p image of the element \p data, and the element has a size to show it.
+bool IsVisibleRefusedImage(const components::LoadedImageComponent& image, EntityHandle data) {
+  if (!image.refusedByLimit) {
+    return false;
+  }
+  const components::SizedElementProperties size =
+      components::PresentedSizedElementProperties(*data.registry(), data.entity());
+  return !IsZeroSize(size.width.get()) && !IsZeroSize(size.height.get());
+}
+
+/// Whether \p box leaves out content of the text \p textRoot, because a limit refused a part of the
+/// text or because the text has characters but no box.
+bool IsTextBoxIncomplete(const Registry& registry, Entity textRoot,
+                         const std::optional<Box2d>& box) {
+#ifdef DONNER_TEXT_ENABLED
+  if (!box) {
+    const auto* text = registry.try_get<components::ComputedTextComponent>(textRoot);
+    return text != nullptr &&
+           std::ranges::any_of(text->spans, [](const auto& span) { return span.end > span.start; });
+  }
+  const auto* geometry = registry.try_get<components::ComputedTextGeometryComponent>(textRoot);
+  return geometry != nullptr &&
+         (geometry->layoutRefused || std::ranges::any_of(geometry->runs, &TextRun::refused));
+#else
+  (void)registry;
+  (void)textRoot;
+  (void)box;
+  return false;
+#endif
+}
+
 std::optional<ImageParams> toImageParams(const components::RenderingInstanceComponent& instance,
                                          Entity entity,
                                          const components::ComputedStyleComponent& style,
@@ -3456,6 +3678,72 @@ std::optional<ImageParams> toImageParams(const components::RenderingInstanceComp
 bool HasMarkers(const components::RenderingInstanceComponent& instance) {
   return instance.markerStart.has_value() || instance.markerMid.has_value() ||
          instance.markerEnd.has_value();
+}
+
+/// Whether a limit refused the path of the shape \p instance.
+bool IsRefusedShape(Registry& registry, const components::RenderingInstanceComponent& instance) {
+  return components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
+      .all_of<components::RefusedComputedPathComponent>();
+}
+
+/// Whether a limit refused the path of the shape \p instance, and the fill, stroke or markers of
+/// the shape would leave a mark. Each marker counts, because the vertices are not known.
+bool IsVisibleRefusedShape(Registry& registry,
+                           const components::RenderingInstanceComponent& instance,
+                           const components::ComputedStyleComponent& style) {
+  if (!IsRefusedShape(registry, instance)) {
+    return false;
+  }
+  const PaintParams paint = toPaintParams(registry, instance, style);
+  return HasMarkers(instance) || ShapeCanLeaveMark(paint, paint.strokeParams.strokeWidth);
+}
+
+/// Whether a limit refused the content of the `<use>` \p instance, or the path of a shape that
+/// would be seen.
+bool IsRefusedUseOrShape(Registry& registry, const components::RenderingInstanceComponent& instance,
+                         const components::ComputedStyleComponent& style) {
+  return components::IsRefusedUse(instance.styleHandle(registry), instance.dataHandle(registry)) ||
+         IsVisibleRefusedShape(registry, instance, style);
+}
+
+/// Whether a limit refused the content of \p instance, and its place is not known: a `<use>`, a
+/// shape that would be seen, or an image that gets its size from the file.
+/// @param data Entity with the attributes of the element.
+bool IsRefusedContentWithoutBounds(Registry& registry,
+                                   const components::RenderingInstanceComponent& instance,
+                                   const components::ComputedStyleComponent& style,
+                                   EntityHandle data) {
+  if (IsRefusedUseOrShape(registry, instance, style)) {
+    return true;
+  }
+  const auto* image = data.try_get<components::LoadedImageComponent>();
+  if (image == nullptr || !IsVisibleRefusedImage(*image, data)) {
+    return false;
+  }
+  const components::SizedElementProperties size =
+      components::PresentedSizedElementProperties(registry, data.entity());
+  return !size.width.get() || !size.height.get();
+}
+
+/// Whether the clip of \p instance is placed by a box that lacks refused content. Such a clip can
+/// be empty or elsewhere, and then no loss inside it counts. In a container, content that would not
+/// be seen counts too, which can hide more than the document asks for. A shape or image that would
+/// not be seen does not count for its own clip.
+bool IsClippedByIncompleteBox(Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              const components::ComputedStyleComponent& style) {
+  const bool usesBox =
+      instance.basicClipPath || (instance.clipPath.has_value() &&
+                                 instance.clipPath->units == ClipPathUnits::ObjectBoundingBox);
+  if (!usesBox || !instance.lacksRefusedContent) {
+    return false;
+  }
+  const EntityHandle data = instance.dataHandle(registry);
+  if (const auto* image = data.try_get<components::LoadedImageComponent>()) {
+    return instance.visible && IsVisibleRefusedImage(*image, data);
+  }
+  return !IsRefusedShape(registry, instance) ||
+         (instance.visible && IsVisibleRefusedShape(registry, instance, style));
 }
 
 bool IsPlainVisibleLeaf(const components::RenderingInstanceComponent& instance) {
@@ -3646,7 +3934,11 @@ RendererDriver::RendererDriver(
       filters_(CreateFilterState(renderer)),
       securityStats_(securityStats),
       warningSink_(warningSink),
-      scheduler_(scheduler ? scheduler : renderer.preparationScheduler()) {}
+      scheduler_(scheduler ? scheduler : renderer.preparationScheduler()) {
+  if (RendererCssMaskWorkBudget* shared = renderer_.cssMaskWorkBudget()) {
+    cssMaskWorkBudget_ = shared;
+  }
+}
 
 RendererDriver::~RendererDriver() = default;
 
@@ -3690,6 +3982,7 @@ public:
         filters_(filterBudget_ != nullptr ? filterBudget_->frameUsage()
                                           : RendererFilterPreparationBudget::FrameUsage{}),
         styles_(driver.externalUseStyleWork_->frameUsage()),
+        maskWork_(*driver.cssMaskWorkBudget_),
         restoreRenderer_(driver.renderer_.frameUsageRestorer()) {}
 
   /// Gives back what was used since construction. Call it only when the captured snapshot is gone.
@@ -3698,6 +3991,7 @@ public:
       filterBudget_->restoreFrameUsage(filters_);
     }
     driver_.externalUseStyleWork_->restoreFrameUsage(styles_);
+    *driver_.cssMaskWorkBudget_ = maskWork_;
     restoreRenderer_();
   }
 
@@ -3706,6 +4000,7 @@ private:
   RendererFilterPreparationBudget* filterBudget_;
   RendererFilterPreparationBudget::FrameUsage filters_;
   components::StyleResourceBudget::FrameUsage styles_;
+  RendererCssMaskWorkBudget maskWork_;
   std::function<void()> restoreRenderer_;
 };
 
@@ -3718,6 +4013,13 @@ void RendererDriver::resetOwnedSecurityBudgets() {
     if (securityStats_) {
       securityStats_->clipGeometryPathsPreflighted = 0;
       securityStats_->clipGeometryCopyRejected = false;
+    }
+  }
+  if (cssMaskWorkBudget_ == &ownedCssMaskWorkBudget_) {
+    ownedCssMaskWorkBudget_.reset();
+    if (securityStats_) {
+      securityStats_->cssMaskWorkRejected = false;
+      securityStats_->maskContentInstancesVisited = 0;
     }
   }
 }
@@ -3805,38 +4107,93 @@ bool ReloadCachedStylesheetImports(Registry& registry,
   return importsReloaded;
 }
 
-components::ResourceManagerContext::PendingExternalFetches CollectReadyExternalBatch(
+RendererDriver::PendingExternalResources CollectReadyExternalBatch(
     Registry& registry, components::ResourceManagerContext& resourceManager,
-    ParseWarningSink* fontWarnings) {
+    ParseWarningSink* warningSink, ParseWarningSink* fontWarnings) {
   components::StyleSystem::synchronizeDocumentFontFaces(registry);
-  ParseWarningSink disabledFontSink = ParseWarningSink::Disabled();
-  ParseWarningSink& targetFontSink = fontWarnings != nullptr ? *fontWarnings : disabledFontSink;
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   const bool fontsReady = resourceManager.loadResourcesForFontQuery(
-      targetFontSink, TextEngine::fontSourceCheck(registry));
+      fontWarnings != nullptr ? *fontWarnings : disabledSink,
+      TextEngine::fontSourceCheck(registry));
 
-  const std::vector<std::string> extraExternalUseUrls = CollectPendingExternalUseUrls(registry);
-  std::vector<std::string_view> extraExternalUseViews;
-  extraExternalUseViews.reserve(extraExternalUseUrls.size());
-  for (const std::string& url : extraExternalUseUrls) {
-    extraExternalUseViews.push_back(url);
-  }
-  return resourceManager.collectPendingExternalFetches(
+  const std::vector<std::string> useUrls = CollectPendingExternalUseUrls(registry);
+  const std::vector<std::string_view> useUrlViews(useUrls.begin(), useUrls.end());
+  RendererDriver::PendingExternalResources pending;
+  pending.fetches = resourceManager.collectPendingExternalFetches(
       /*includeImages=*/true, /*includeStylesheetImports=*/false, /*includeFonts=*/!fontsReady,
-      extraExternalUseViews);
+      useUrlViews);
+  if (pending.fetches.urls.empty()) {
+    pending.svgFile = resourceManager.collectPendingSvgFile(
+        useUrlViews, warningSink != nullptr ? *warningSink : disabledSink);
+  }
+  return pending;
+}
+
+/// Collect the next resources of \p document alone, without the SVG files that it uses.
+RendererDriver::PendingExternalResources CollectOwnExternalResources(
+    const SVGDocumentHandle& document, ParseWarningSink* warningSink,
+    ParseWarningSink* fontWarnings) {
+  Registry& registry = document->registry();
+  auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>();
+  if (resourceManager == nullptr) {
+    return {};
+  }
+
+  RendererDriver::PendingExternalResources pending;
+  do {
+    // INVARIANT: Install stylesheet imports before looking for font sources, or the `@font-face`
+    // rules inside imported sheets are missed.
+    pending.fetches = resourceManager->collectPendingExternalFetches(
+        /*includeImages=*/false, /*includeStylesheetImports=*/true, /*includeFonts=*/false);
+  } while (pending.fetches.urls.empty() &&
+           ReloadCachedStylesheetImports(registry, *resourceManager, warningSink));
+  if (pending.fetches.urls.empty()) {
+    pending = CollectReadyExternalBatch(registry, *resourceManager, warningSink, fontWarnings);
+  }
+  pending.document = document;
+  return pending;
+}
+
+/// The SVG files that \p document uses itself and whose resources the application can have to load.
+std::vector<SVGDocumentHandle> FilesParsedByApplication(const SVGDocumentHandle& document) {
+  const auto& context = document->registry().ctx();
+  const auto* resourceManager = context.find<components::ResourceManagerContext>();
+  const auto* cache = context.find<components::SubDocumentCache>();
+  if (resourceManager == nullptr || cache == nullptr ||
+      resourceManager->svgParseCallbackIsBuiltIn()) {
+    return {};
+  }
+  std::vector<SVGDocumentHandle> files = cache->documents();
+  std::erase_if(files, [](const SVGDocumentHandle& file) {
+    return file->threadingMode() != ThreadingMode::ConcurrentDom;
+  });
+  return files;
+}
+
+void ParseAndCommitSvgFile(const SVGDocumentHandle& document,
+                           components::ResourceManagerContext::PendingSvgFile file,
+                           ParseWarningSink* warningSink) {
+  components::ResourceManagerContext::parseSvgFile(file);
+  const DocumentWriteAccess access = document->write();
+  if (auto* resourceManager =
+          document->registry().ctx().find<components::ResourceManagerContext>()) {
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    resourceManager->commitSvgFile(std::move(file),
+                                   warningSink != nullptr ? *warningSink : disabledSink);
+  }
 }
 
 bool FetchAndCommitExternalBatch(
-    SVGDocument& document, std::optional<DocumentWriteAccess>& access,
+    const SVGDocumentHandle& document,
     const components::ResourceManagerContext::PendingExternalFetches& pending,
     const std::function<bool()>& shouldCancel) {
-  access.reset();
   size_t attemptedCount = 0;
   auto fetched = components::ResourceManagerContext::fetchPendingExternalResources(
       pending, shouldCancel, &attemptedCount);
   const bool cancelled = shouldCancel && shouldCancel();
-  access.emplace(document.writeAccess());
+  const DocumentWriteAccess access = document->write();
   if (auto* resourceManager =
-          document.registry().ctx().find<components::ResourceManagerContext>()) {
+          document->registry().ctx().find<components::ResourceManagerContext>()) {
     if (pending.attemptsReserved) {
       resourceManager->releaseUnusedFetchAttempts(
           pending.cacheGeneration, pending.urls.size() - attemptedCount, attemptedCount);
@@ -3851,29 +4208,35 @@ bool FetchAndCommitExternalBatch(
 
 }  // namespace
 
-components::ResourceManagerContext::PendingExternalFetches
-RendererDriver::collectPendingExternalResources(SVGDocument& document,
-                                                ParseWarningSink* warningSink,
-                                                ParseWarningSink* fontWarnings) {
-  Registry& registry = document.registry();
-  auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>();
-  if (resourceManager == nullptr) {
-    return {};
+bool RendererDriver::loadPendingExternalResources(PendingExternalResources pending,
+                                                  const std::function<bool()>& shouldCancel,
+                                                  ParseWarningSink* warningSink) {
+  if (pending.svgFile) {
+    ParseAndCommitSvgFile(pending.document, std::move(*pending.svgFile), warningSink);
+    return true;
   }
+  return FetchAndCommitExternalBatch(pending.document, pending.fetches, shouldCancel);
+}
 
-  for (;;) {
-    // INVARIANT: Install stylesheet imports before looking for font sources, or the `@font-face`
-    // rules inside imported sheets are missed.
-    auto pendingImports = resourceManager->collectPendingExternalFetches(
-        /*includeImages=*/false, /*includeStylesheetImports=*/true, /*includeFonts=*/false);
-    if (!pendingImports.urls.empty()) {
-      return pendingImports;
+RendererDriver::PendingExternalResources RendererDriver::collectPendingExternalResources(
+    SVGDocument& document, ParseWarningSink* warningSink, ParseWarningSink* fontWarnings) {
+  PendingExternalResources pending =
+      CollectOwnExternalResources(document.handle(), warningSink, fontWarnings);
+  std::vector<SVGDocumentHandle> files = FilesParsedByApplication(document.handle());
+  for (std::size_t i = 0; i < files.size() && pending.empty(); ++i) {
+    // INVARIANT: Hold the access of one file at a time. Another walk can enter the same files in
+    // the opposite order, and both would wait forever.
+    const SVGDocumentHandle file = files[i];
+    const DocumentWriteAccess access = file->write();
+    pending = CollectOwnExternalResources(file, warningSink, fontWarnings);
+    for (const SVGDocumentHandle& nested : FilesParsedByApplication(file)) {
+      if (nested != document.handle() &&
+          std::find(files.begin(), files.end(), nested) == files.end()) {
+        files.push_back(nested);
+      }
     }
-    if (ReloadCachedStylesheetImports(registry, *resourceManager, warningSink)) {
-      continue;
-    }
-    return CollectReadyExternalBatch(registry, *resourceManager, fontWarnings);
   }
+  return pending;
 }
 
 std::optional<DocumentWriteAccess> RendererDriver::acquireWriteAccessWithPrefetchedResources(
@@ -3891,15 +4254,15 @@ std::optional<DocumentWriteAccess> RendererDriver::acquireWriteAccessWithPrefetc
       return std::nullopt;
     }
     std::optional<DocumentWriteAccess> access(document.writeAccess());
-    const auto pending =
-        collectPendingExternalResources(document, warningSink, &pendingFontWarnings);
-    if (pending.urls.empty()) {
+    auto pending = collectPendingExternalResources(document, warningSink, &pendingFontWarnings);
+    if (pending.empty()) {
       if (warningSink != nullptr) {
         warningSink->merge(std::move(pendingFontWarnings));
       }
       return access;
     }
-    if (!FetchAndCommitExternalBatch(document, access, pending, shouldCancel)) {
+    access.reset();
+    if (!loadPendingExternalResources(std::move(pending), shouldCancel, warningSink)) {
       return std::nullopt;
     }
   }
@@ -4288,25 +4651,45 @@ bool IsDocumentRoot(Registry& registry, const components::RenderingInstanceCompo
          registry.ctx().get<components::SVGDocumentContext>().rootEntity;
 }
 
+/// Whether a limit refused geometry of the clip of \p instance before this frame was drawn.
+bool PreparedClipGeometryWasRefused(const components::RenderingInstanceComponent& instance,
+                                    Registry& registry) {
+  const auto* clipPaths =
+      instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>();
+  return clipPaths != nullptr && clipPaths->geometryRefused;
+}
+
 }  // namespace
 
 bool RendererDriver::pushViewportClip(Registry& registry,
                                       const components::RenderingInstanceComponent& instance) {
-  if (!instance.clipRect.has_value() || IsDocumentRoot(registry, instance)) {
+  if (isMaskedInstanceSuppressed(instance) || !instance.clipRect.has_value() ||
+      IsDocumentRoot(registry, instance)) {
     return false;
   }
   ResolvedClip viewportClip;
   viewportClip.clipRect = instance.clipRect;
   renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
-  renderer_.pushClip(viewportClip);
+  pushElementClip(viewportClip);
   return true;
 }
 
 ResolvedClip RendererDriver::resolveElementClip(
     const components::RenderingInstanceComponent& instance,
     const components::ComputedStyleComponent& style, Registry& registry) {
+  currentEntityMaskSuppressed_ = isMaskedInstanceSuppressed(instance);
+  if (currentEntityMaskSuppressed_) {
+    return {};
+  }
   ResolvedClip clip =
       toResolvedClip(instance, style, registry, *clipGeometryCopyBudget_, securityStats_);
+  // INVARIANT: Count both kinds of refusal. A clip that lost geometry hides too much, and in a mask
+  // that would show what the hidden shape covers.
+  if (instance.hasClipPath() &&
+      (clipGeometryCopyBudget_->rejected() || PreparedClipGeometryWasRefused(instance, registry))) {
+    recordLostContent();
+  }
+  recordRefusedContent(IsClippedByIncompleteBox(registry, instance, style));
   applyExternalUseClipBounds(clip, registry, instance);
   if (!IsDocumentRoot(registry, instance)) {
     clip.clipRect = std::nullopt;
@@ -4314,24 +4697,39 @@ ResolvedClip RendererDriver::resolveElementClip(
   return clip;
 }
 
+void RendererDriver::pushElementClip(const ResolvedClip& clip) {
+  renderer_.pushClip(clip);
+  ++openLossScopes_;
+}
+
+void RendererDriver::popElementClip() {
+  renderer_.popClip();
+  --openLossScopes_;
+}
+
 void RendererDriver::popEndedSubtrees(std::vector<DeferredPop>& markers, Entity entity) {
   while (!markers.empty() && markers.back().lastEntity == entity) {
-    const DeferredPop& deferred = markers.back();
-    if (deferred.hasViewportClip) {
-      renderer_.popClip();
-    }
-    popFilterStages(deferred.filterLayerCount);
-    if (deferred.hasEntityClip) {
-      renderer_.popClip();
-    }
-    for (int mi = 0; mi < deferred.maskDepth; ++mi) {
-      renderer_.popMask();
-    }
-    if (deferred.hasIsolatedLayer) {
-      renderer_.popIsolatedLayer();
-    }
+    popElementLayers(markers.back());
     markers.pop_back();
   }
+}
+
+void RendererDriver::popElementLayers(const DeferredPop& deferred) {
+  if (deferred.hasViewportClip) {
+    popElementClip();
+  }
+  popFilterStages(deferred.filterLayerCount);
+  if (deferred.refusalsBeforeHiddenFilterResult.has_value()) {
+    renderer_.popIsolatedLayer();
+    leaveInvisibleLayer(*deferred.refusalsBeforeHiddenFilterResult);
+  }
+  if (deferred.hasEntityClip) {
+    popElementClip();
+  }
+  for (int mi = 0; mi < deferred.maskDepth; ++mi) {
+    renderer_.popMask();
+  }
+  popElementIsolatedLayer(deferred);
 }
 
 bool RendererDriver::hasOpenFilterLayer(const std::vector<DeferredPop>& markers) const {
@@ -4386,6 +4784,369 @@ css::MediaSettings ImageDocumentMediaSettings(
 
 }  // namespace
 
+namespace {
+
+#ifdef DONNER_TEXT_ENABLED
+
+struct ShadowGroup {
+  const std::vector<components::ResolvedTextShadow>* shadows = nullptr;
+  std::vector<std::size_t> spanIndices;
+};
+
+constexpr std::size_t kMaximumTextShadowGroups = 64;
+constexpr std::size_t kMaximumTextShadowPasses = 64;
+constexpr std::size_t kMaximumTextShadowRunCopies = 16384;
+
+bool SpanHasActiveShadow(const components::ComputedTextComponent::TextSpan& span,
+                         Entity spanEffectOwner) {
+  if (span.effectOwner != spanEffectOwner || span.hidden ||
+      span.visibility != Visibility::Visible || span.end <= span.start || !span.textShadows) {
+    return false;
+  }
+  return std::ranges::any_of(*span.textShadows,
+                             [](const components::ResolvedTextShadow& s) { return s.color.a > 0; });
+}
+
+struct ShadowPadding {
+  double maxFontSize = 0.0;
+  double maxStrokeWidth = 0.0;
+  double maxDecorationReach = 0.0;
+  double maxEmphasisPad = 0.0;
+};
+
+double DecorationOriginReach(const components::TextDecorationOrigin& origin, double spanFontSize) {
+  const double originFontSize =
+      origin.font ? std::max(0.0, static_cast<double>(origin.font->usedSizePx)) : spanFontSize;
+  const double strokeExtra =
+      std::max(0.0, std::isfinite(origin.strokeWidth) ? origin.strokeWidth : 0.0);
+  const double thickness = origin.thickness.kind == TextDecorationThickness::Kind::Length &&
+                                   std::isfinite(origin.thickness.value.value)
+                               ? std::abs(origin.thickness.value.value)
+                               : originFontSize * 0.2;
+  const double offset = origin.underlineOffset.kind == TextUnderlineOffset::Kind::Length &&
+                                std::isfinite(origin.underlineOffset.value.value)
+                            ? std::abs(origin.underlineOffset.value.value)
+                            : 0.0;
+  const double underExtra =
+      hasFlag(origin.underlinePosition, TextUnderlinePosition::Under) ? originFontSize * 0.3 : 0.0;
+  const double styleExtra =
+      origin.style == TextDecorationStyle::Double || origin.style == TextDecorationStyle::Wavy
+          ? thickness * 3.0
+          : thickness * 1.5;
+  return originFontSize + offset + underExtra + styleExtra + strokeExtra;
+}
+
+void AccumulateDecorationReach(const components::ComputedTextComponent::TextSpan& span,
+                               double spanFontSize, ShadowPadding& pad) {
+  if (!span.decorations) {
+    return;
+  }
+  for (const components::TextDecorationOrigin& origin : span.decorations->origins()) {
+    pad.maxDecorationReach =
+        std::max(pad.maxDecorationReach, DecorationOriginReach(origin, spanFontSize));
+  }
+}
+
+const FontVariationSettings* ResolveRunVariationsForEmphasis(
+    const TextRun& run, const components::ComputedTextComponent::TextSpan* span) {
+  if (!run.fontVariationSettings.empty()) {
+    return &run.fontVariationSettings;
+  }
+  return (span != nullptr && !span->fontVariationSettings.empty()) ? &span->fontVariationSettings
+                                                                   : nullptr;
+}
+
+double SpanEmphasisPadding(Registry& registry,
+                           const components::ComputedTextComponent::TextSpan& span,
+                           std::size_t index, const TextParams& params, double spanFontSize,
+                           const TextEngine::ShapedTextOutlineBudget& outlineBudget,
+                           EmphasisPaddingCache& cache) {
+  if (!span.emphasis.has_value()) {
+    return 0.0;
+  }
+  const TextEngine* textEngine = registry.ctx().find<TextEngine>();
+  const TextRun* run =
+      (params.preparedTextDraw != nullptr && index < params.preparedTextDraw->runs.size())
+          ? &params.preparedTextDraw->runs[index]
+          : nullptr;
+  if (textEngine == nullptr || run == nullptr || !run->font) {
+    return spanFontSize * 1.4;
+  }
+  return MeasureTextEmphasisPadding(
+      span.emphasis->style, spanFontSize, run->font, *textEngine, &span, params.fontFamilies,
+      ResolveRunVariationsForEmphasis(*run, &span), outlineBudget, &cache);
+}
+
+void AccumulateSpanPadding(Registry& registry,
+                           const components::ComputedTextComponent::TextSpan& span,
+                           std::size_t index, const TextParams& params,
+                           const TextEngine::ShapedTextOutlineBudget& outlineBudget,
+                           EmphasisPaddingCache& cache, ShadowPadding& pad) {
+  double spanFontSize = pad.maxFontSize;
+  if (params.preparedTextDraw != nullptr && index < params.preparedTextDraw->runs.size()) {
+    spanFontSize =
+        std::max(0.0, static_cast<double>(params.preparedTextDraw->runs[index].usedFontSizePx));
+  }
+  pad.maxFontSize = std::max(pad.maxFontSize, spanFontSize);
+  pad.maxStrokeWidth = std::max(pad.maxStrokeWidth, std::max(0.0, span.strokeWidth));
+  pad.maxEmphasisPad = std::max(
+      pad.maxEmphasisPad,
+      SpanEmphasisPadding(registry, span, index, params, spanFontSize, outlineBudget, cache));
+  AccumulateDecorationReach(span, spanFontSize, pad);
+}
+
+std::vector<ShadowGroup> GroupSpansByShadow(
+    Registry& registry, const components::ComputedTextComponent& text, const TextParams& params,
+    bool measurePadding, const TextEngine::ShapedTextOutlineBudget& outlineBudget,
+    EmphasisPaddingCache& cache, ShadowPadding& pad, bool& lostShadows) {
+  std::vector<ShadowGroup> groups;
+  for (std::size_t i = 0; i < text.spans.size(); ++i) {
+    const auto& span = text.spans[i];
+    if (!SpanHasActiveShadow(span, params.spanEffectOwner)) {
+      continue;
+    }
+    const auto found = std::find_if(groups.begin(), groups.end(), [&](const ShadowGroup& group) {
+      return *group.shadows == *span.textShadows;
+    });
+    if (found != groups.end()) {
+      if (measurePadding) {
+        AccumulateSpanPadding(registry, span, i, params, outlineBudget, cache, pad);
+      }
+      found->spanIndices.push_back(i);
+    } else if (groups.size() < kMaximumTextShadowGroups) {
+      if (measurePadding) {
+        AccumulateSpanPadding(registry, span, i, params, outlineBudget, cache, pad);
+      }
+      groups.push_back(ShadowGroup{span.textShadows.get(), {i}});
+    } else {
+      lostShadows = true;
+    }
+  }
+  return groups;
+}
+
+components::FilterGraph BuildTextShadowFilterGraph(const components::ResolvedTextShadow& shadow) {
+  const double stdDev = shadow.blurRadiusPx * 0.5;
+  components::FilterGraph graph;
+  graph.colorInterpolationFilters = ColorInterpolationFilters::SRGB;
+  const RcString alphaName("shadow-alpha");
+  components::FilterInput offsetInput(components::FilterStandardInput::SourceAlpha);
+  if (stdDev > 0.0) {
+    components::FilterNode blur;
+    blur.primitive = components::filter_primitive::GaussianBlur{stdDev, stdDev};
+    blur.inputs.push_back(offsetInput);
+    graph.nodes.push_back(std::move(blur));
+    offsetInput = components::FilterInput{};
+  }
+  components::FilterNode offset;
+  offset.primitive = components::filter_primitive::Offset{shadow.offsetX, shadow.offsetY};
+  offset.inputs.push_back(std::move(offsetInput));
+  offset.result = alphaName;
+  graph.nodes.push_back(std::move(offset));
+  components::FilterNode flood;
+  flood.primitive = components::filter_primitive::Flood{css::Color(shadow.color), 1.0};
+  graph.nodes.push_back(std::move(flood));
+  components::FilterNode composite;
+  composite.primitive = components::filter_primitive::Composite{
+      components::filter_primitive::Composite::Operator::In};
+  composite.inputs.push_back(components::FilterInput{});
+  composite.inputs.push_back(components::FilterInput(components::FilterInput::Named{alphaName}));
+  graph.nodes.push_back(std::move(composite));
+  return graph;
+}
+
+std::optional<Box2d> ShadowFilterRegion(const std::optional<Box2d>& baseBounds,
+                                        const components::ResolvedTextShadow& shadow,
+                                        double basePad) {
+  if (!baseBounds.has_value()) {
+    return std::nullopt;
+  }
+  const double stdDev = shadow.blurRadiusPx * 0.5;
+  const double blurPad = 3.0 * stdDev + basePad;
+  const double left = baseBounds->topLeft.x - (std::max(0.0, -shadow.offsetX) + blurPad);
+  const double top = baseBounds->topLeft.y - (std::max(0.0, -shadow.offsetY) + blurPad);
+  const double right = baseBounds->bottomRight.x + (std::max(0.0, shadow.offsetX) + blurPad);
+  const double bottom = baseBounds->bottomRight.y + (std::max(0.0, shadow.offsetY) + blurPad);
+  if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(right) ||
+      !std::isfinite(bottom)) {
+    return std::nullopt;
+  }
+  return Box2d(Vector2d(left, top), Vector2d(right, bottom));
+}
+
+std::size_t ComputeShadowGroupCopyCost(const TextParams& params,
+                                       std::span<const std::size_t> spanIndices) {
+  if (params.preparedTextDraw == nullptr || params.preparedTextDraw->runs.empty()) {
+    return std::max<std::size_t>(1, spanIndices.size());
+  }
+  const auto& runs = params.preparedTextDraw->runs;
+  std::size_t copied = 0;
+  std::size_t lastEnd = 0;
+  for (const std::size_t index : spanIndices) {
+    if (index >= runs.size() || index < lastEnd) {
+      continue;
+    }
+    std::size_t start = index;
+    while (start > lastEnd && runs[start].shapedWithPreviousRun) {
+      --start;
+    }
+    std::size_t end = index + 1;
+    while (end < runs.size() && runs[end].shapedWithPreviousRun) {
+      ++end;
+    }
+    copied += (end - start);
+    lastEnd = end;
+  }
+  return std::max<std::size_t>(1, copied);
+}
+
+void EmitShadowGroup(RendererInterface& renderer, Registry& registry,
+                     const components::ComputedTextComponent& text, const TextParams& params,
+                     const ShadowGroup& group, const std::optional<Box2d>& baseBounds,
+                     double basePad, std::size_t& remainingPasses, std::size_t& remainingRunCopies,
+                     bool& lostShadows) {
+  std::vector<std::uint8_t> mask;
+  TextParams shadowParams = params;
+  // INVARIANT: Shadow passes must not claim or trim the foreground text root's persistent cache.
+  shadowParams.textRootEntity = entt::null;
+  shadowParams.retainStagedPatterns = true;
+  shadowParams.drawAsShadowCoverage = true;
+  if (group.spanIndices.size() != text.spans.size()) {
+    mask.assign(text.spans.size(), 0);
+    for (const std::size_t index : group.spanIndices) {
+      mask[index] = 1;
+    }
+    shadowParams.spanDrawMask = mask;
+  }
+  const std::size_t passCost = ComputeShadowGroupCopyCost(params, group.spanIndices);
+  const auto& shadows = *group.shadows;
+  for (std::size_t s = shadows.size(); s > 0; --s) {
+    const components::ResolvedTextShadow& shadow = shadows[s - 1];
+    if (shadow.color.a == 0) {
+      continue;
+    }
+    if (remainingPasses == 0 || passCost > remainingRunCopies) {
+      lostShadows = true;
+      return;
+    }
+    --remainingPasses;
+    remainingRunCopies -= passCost;
+    renderer.pushFilterLayer(BuildTextShadowFilterGraph(shadow),
+                             ShadowFilterRegion(baseBounds, shadow, basePad));
+    renderer.drawText(registry, text, shadowParams);
+    renderer.popFilterLayer();
+  }
+}
+
+std::optional<Box2d> PreparedTextBounds(const TextParams& params) {
+  if (params.preparedTextDraw == nullptr) {
+    return std::nullopt;
+  }
+  const Box2d& bounds = params.preparedTextDraw->elementBounds;
+  return (bounds.width() > 0.0 && bounds.height() > 0.0) ? std::optional<Box2d>(bounds)
+                                                         : std::nullopt;
+}
+
+void DrawTextWithShadows(RendererInterface& renderer, Registry& registry,
+                         const components::ComputedTextComponent& text, const TextParams& params) {
+  const double fontPx = params.fontSize.toPixels(params.viewBox, params.fontMetrics);
+  ShadowPadding pad;
+  pad.maxFontSize = std::max(0.0, std::isfinite(fontPx) ? fontPx : 0.0);
+  pad.maxStrokeWidth = std::max(0.0, params.strokeParams.strokeWidth);
+  const bool supportsFilters = renderer.supportsFilterLayers();
+  RendererTextMaterializationBudget* textBudget =
+      supportsFilters ? renderer.textMaterializationBudget() : nullptr;
+  EmphasisPaddingCache emphasisCache;
+  TextEngine::ShapedTextOutlineBudget outlineBudget;
+  if (textBudget != nullptr) {
+    emphasisCache.remainingWork =
+        std::min(Path::kMaximumGeometryQueryWork, textBudget->remainingDecorationWork());
+    outlineBudget = MakeTextOutlineBudget(*textBudget);
+  }
+  const std::size_t emphasisWorkBefore = emphasisCache.remainingWork;
+  bool lostShadows = false;
+  const std::vector<ShadowGroup> groups = GroupSpansByShadow(
+      registry, text, params, supportsFilters, outlineBudget, emphasisCache, pad, lostShadows);
+  if (textBudget != nullptr) {
+    textBudget->consumeDecorationWork(emphasisWorkBefore - emphasisCache.remainingWork);
+  }
+  if (supportsFilters && !groups.empty()) {
+    const double basePad =
+        (pad.maxEmphasisPad > 0.0 ? pad.maxEmphasisPad : pad.maxFontSize * 0.75) +
+        pad.maxStrokeWidth + pad.maxDecorationReach;
+    const std::optional<Box2d> baseBounds = PreparedTextBounds(params);
+    std::size_t remainingPasses = kMaximumTextShadowPasses;
+    std::size_t remainingRunCopies = kMaximumTextShadowRunCopies;
+    for (const ShadowGroup& group : groups) {
+      if (remainingPasses == 0) {
+        lostShadows = true;
+        break;
+      }
+      EmitShadowGroup(renderer, registry, text, params, group, baseBounds, basePad, remainingPasses,
+                      remainingRunCopies, lostShadows);
+    }
+  }
+  if (lostShadows) {
+    renderer.recordLostContent();
+  }
+  renderer.drawText(registry, text, params);
+}
+
+#else
+
+void DrawTextWithShadows(RendererInterface& renderer, Registry& registry,
+                         const components::ComputedTextComponent& text, const TextParams& params) {
+  renderer.drawText(registry, text, params);
+}
+
+#endif  // DONNER_TEXT_ENABLED
+
+}  // namespace
+
+struct RendererDriver::TextEmphasisPaddingSession::Impl {
+#ifdef DONNER_TEXT_ENABLED
+  EmphasisPaddingCache cache;
+#endif
+};
+
+RendererDriver::TextEmphasisPaddingSession::TextEmphasisPaddingSession()
+    : impl(std::make_unique<Impl>()) {}
+
+RendererDriver::TextEmphasisPaddingSession::~TextEmphasisPaddingSession() = default;
+
+double RendererDriver::MeasureTextEmphasisPaddingForRun(
+    Registry& registry, const components::ComputedTextGeometryComponent& geometry,
+    const components::ComputedTextComponent* text, const PropertyRegistry& props,
+    std::size_t runIndex, double safeFontPx, TextEmphasisPaddingSession& session) {
+  const TextEmphasisStyle emphasisStyle = props.textEmphasisStyle.get().value();
+  if (emphasisStyle.kind == TextEmphasisStyle::Kind::None) {
+    return 0.0;
+  }
+#ifdef DONNER_TEXT_ENABLED
+  const TextEngine* textEngine = registry.ctx().find<TextEngine>();
+  const TextRun* run = runIndex < geometry.runs.size() ? &geometry.runs[runIndex] : nullptr;
+  if (textEngine == nullptr || run == nullptr || !run->font) {
+    return safeFontPx * 1.4;
+  }
+  const components::ComputedTextComponent::TextSpan* span =
+      (text != nullptr && runIndex < text->spans.size()) ? &text->spans[runIndex] : nullptr;
+  const auto* fontFamilies = props.fontFamily.getStoredValue();
+  const std::span<const RcString> fallbackFamilies = fontFamilies != nullptr
+                                                         ? std::span<const RcString>(*fontFamilies)
+                                                         : std::span<const RcString>{};
+  return MeasureTextEmphasisPadding(emphasisStyle, safeFontPx, run->font, *textEngine, span,
+                                    fallbackFamilies, ResolveRunVariationsForEmphasis(*run, span),
+                                    {}, &session.impl->cache);
+#else
+  (void)registry;
+  (void)geometry;
+  (void)text;
+  (void)runIndex;
+  (void)session;
+  return safeFontPx * 1.4;
+#endif
+}
+
 void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& registry,
                                         const components::RenderingInstanceComponent& instance,
                                         Entity entity,
@@ -4393,6 +5154,9 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
                                         const PaintParams& paint,
                                         const std::optional<ShownTextPatterns>& textPatterns,
                                         const std::function<bool()>& shouldCancel) {
+  if (isMaskedInstanceSuppressed(instance)) {
+    return;
+  }
   const EntityHandle data = instance.dataHandle(registry);
   if (const auto* path = components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
                              .try_get<components::ComputedPathComponent>()) {
@@ -4403,20 +5167,33 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
     textFrameCache_->lostText = false;
     const auto draw = [&](const components::ComputedTextComponent& text, const TextParams& params) {
       recordLostTextContent(paint, text, params, textPatterns);
-      renderer_.drawText(registry, text, params);
+      DrawTextWithShadows(renderer_, registry, text, params);
     };
     VisitInstanceText(draw, registry, instance, entity, textRootEntity, style, paint,
                       *textFrameCache_, textPreparationStats_, shouldCancel);
     if (textFrameCache_->lostText) {
       recordLostContent();
     }
-  } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
+  } else if (IsRefusedUseOrShape(registry, instance, style)) {
+    recordLostContent();
+    skipInlineMarkerContent(view, registry, instance);
+  } else {
+    drawElementEmbeddedContent(registry, instance, entity, style, data);
+  }
+}
+
+void RendererDriver::drawElementEmbeddedContent(
+    Registry& registry, const components::RenderingInstanceComponent& instance, Entity entity,
+    const components::ComputedStyleComponent& style, const EntityHandle& data) {
+  if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
     if (externalUse->subDocument) {
       SVGDocument subDoc = SVGDocument::CreateFromHandle(externalUse->subDocument);
       drawExternalUse(subDoc, externalUse->fragment, instance, style, registry, entity);
     }
+  } else if (const auto* lottieImage = data.try_get<components::LoadedLottieImageComponent>()) {
+    drawElementLottieImage(registry, instance, entity, *lottieImage);
   } else if (const auto* image = data.try_get<components::LoadedImageComponent>()) {
     drawElementImage(registry, instance, entity, style, *image);
   } else {
@@ -4454,12 +5231,13 @@ void RendererDriver::drawElementImage(Registry& registry,
                                       Entity entity,
                                       const components::ComputedStyleComponent& style,
                                       const components::LoadedImageComponent& image) {
+  const EntityHandle data = instance.dataHandle(registry);
   const std::optional<ImageParams> imageParams =
       toImageParams(instance, entity, style, image, registry);
   if (!imageParams.has_value()) {
+    recordRefusedContent(IsVisibleRefusedImage(image, data));
     return;
   }
-  const EntityHandle data = instance.dataHandle(registry);
   const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
   if (sizedElement == nullptr) {
     renderer_.drawImage(*image.image, *imageParams);
@@ -4475,14 +5253,44 @@ void RendererDriver::drawElementImage(Registry& registry,
   renderer_.popClip();
 }
 
+void RendererDriver::drawElementLottieImage(
+    Registry& registry, const components::RenderingInstanceComponent& instance, Entity entity,
+    const components::LoadedLottieImageComponent& lottieImage) {
+  if (!lottieImage.animation) {
+    return;
+  }
+  const Vector2d size = lottieImage.animation->size();
+  if (!std::isfinite(size.x) || !std::isfinite(size.y) || size.x <= 0.0 || size.y <= 0.0) {
+    return;
+  }
+  const Box2d viewBox = Box2d::WithSize(size);
+  const EntityHandle data = instance.dataHandle(registry);
+  const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
+  if (sizedElement == nullptr) {
+    if (!lottieImage.animation->render(renderer_, viewBox, lottieImage.targetTimeSeconds)) {
+      recordLostContent();
+    }
+    return;
+  }
+  ResolvedClip imageClip;
+  imageClip.clipRect = sizedElement->bounds;
+  renderer_.pushClip(imageClip);
+  renderer_.pushTransform(ElementPreserveAspectRatio(data).elementContentFromViewBoxTransform(
+      sizedElement->bounds, viewBox));
+  if (!lottieImage.animation->render(renderer_, viewBox, lottieImage.targetTimeSeconds)) {
+    recordLostContent();
+  }
+  renderer_.popTransform();
+  renderer_.popClip();
+}
+
 bool RendererDriver::pushRangeEntityIsolatedLayer(Entity entity,
-                                                  const components::ComputedStyleComponent& style,
-                                                  bool filterHidesElement) {
-  const double opacity = filterHidesElement ? 0.0 : style.properties()->opacity.get().value();
+                                                  const components::ComputedStyleComponent& style) {
+  const double opacity = style.properties()->opacity.get().value();
   const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
   const Isolation isolation = style.properties()->isolation.get().value();
-  if (entity == deferredRootOpacityEntity_ && !filterHidesElement &&
-      blendMode == MixBlendMode::Normal && opacity > 0.0 && opacity < 1.0) {
+  if (entity == deferredRootOpacityEntity_ && blendMode == MixBlendMode::Normal && opacity > 0.0 &&
+      opacity < 1.0) {
     deferredRootOpacity_ = opacity;
     return false;
   }
@@ -4564,6 +5372,13 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
   // INVARIANT: The callback can report a cancellation only once, even from a nested glyph of the
   // last entity. Keep its result, and let this iteration close its layers before the loop ends.
   std::function<bool()> cancelText = cancellation.nestedPredicate();
+  const std::function<bool()>* const savedCancelPoll = activeCancelPoll_;
+  activeCancelPoll_ = &cancelText;
+  struct ScopedRestoreCancelPoll {
+    const std::function<bool()>*& slot;
+    const std::function<bool()>* previous;
+    ~ScopedRestoreCancelPoll() { slot = previous; }
+  } restoreCancelPoll{activeCancelPoll_, savedCancelPoll};
   while (completed && RangeDrawContinues(view, reachedLast, lastDrawOrder)) {
     if (cancelled()) {
       break;
@@ -4592,21 +5407,25 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
     const std::optional<std::size_t> filterStages = preparedFilterStageCount(entity);
-    const std::size_t filterLayerCount = filterStages.value_or(0);
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
-    const bool hasIsolatedLayer = pushRangeEntityIsolatedLayer(entity, style, filterHidesElement);
-
-    int maskDepth = 0;
+    DeferredPop deferred;
+    deferred.filterLayerCount = filterStages.value_or(0);
+    deferred.hasIsolatedLayer = pushRangeEntityIsolatedLayer(entity, style);
 
     if (instance.mask.has_value() && instance.mask->valid()) {
-      maskDepth = renderRangeMask(view, registry, instance, style, entity, firstEntity, lastEntity);
+      deferred.maskDepth =
+          renderRangeMask(view, registry, instance, style, entity, firstEntity, lastEntity);
     }
 
     const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
-    const bool hasEntityClip = !entityClip.empty();
-    if (hasEntityClip) {
-      renderer_.pushClip(entityClip);
+    deferred.hasEntityClip = !entityClip.empty();
+    // INVARIANT: Record clip refusal outside pushClip/popClip so an empty remaining clip does not
+    // discard the refusal via popClip's PaintLossScope.
+    recordRefusedContent(entityClip.contentRefused);
+    if (deferred.hasEntityClip) {
+      pushElementClip(entityClip);
     }
+    pushFilterLoss(deferred, entity, filterHidesElement);
 
     const bool drawsElement = instance.visible && !filterHidesElement;
     const std::optional<ShownTextPatterns> textPatterns =
@@ -4619,40 +5438,25 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
 
     paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
                              /*belowFilter=*/true);
-    pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
-                                 static_cast<std::uint32_t>(maskDepth));
+    pushFilterStages(entity, instance.worldFromEntityTransform * surfaceFromCanvasTransform_,
+                     static_cast<std::uint32_t>(deferred.hasIsolatedLayer) +
+                         static_cast<std::uint32_t>(deferred.maskDepth));
     paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
                              /*belowFilter=*/false);
-    const bool hasViewportClip = pushViewportClip(registry, instance);
+    deferred.hasViewportClip = pushViewportClip(registry, instance);
 
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, /*cullDraw=*/false);
     if (drawsElement) {
       drawElementContent(view, registry, instance, entity, style, paint, textPatterns, cancelText);
+    } else {
+      recordRefusedHiddenUse(registry, instance, filterHidesElement, /*cullDraw=*/false);
     }
 
     if (HasPendingSubtree(view, registry, instance)) {
-      DeferredPop deferred;
       deferred.lastEntity = instance.subtreeInfo->lastRenderedEntity;
-      deferred.hasViewportClip = hasViewportClip;
-      deferred.hasIsolatedLayer = hasIsolatedLayer;
-      deferred.filterLayerCount = filterLayerCount;
-      deferred.hasEntityClip = hasEntityClip;
-      deferred.maskDepth = maskDepth;
       subtreeMarkers_.push_back(deferred);
     } else {
-      if (hasViewportClip) {
-        renderer_.popClip();
-      }
-      popFilterStages(filterLayerCount);
-      if (hasEntityClip) {
-        renderer_.popClip();
-      }
-      for (int mi = 0; mi < maskDepth; ++mi) {
-        renderer_.popMask();
-      }
-      if (hasIsolatedLayer) {
-        renderer_.popIsolatedLayer();
-      }
+      popElementLayers(deferred);
     }
 
     popEndedSubtrees(subtreeMarkers_, entity);
@@ -4661,20 +5465,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
   // INVARIANT: The range can end at a subtree root whose layers are still open. Close them, or the
   // layer stack of the renderer stays unbalanced.
   while (!subtreeMarkers_.empty()) {
-    const DeferredPop& deferred = subtreeMarkers_.back();
-    if (deferred.hasViewportClip) {
-      renderer_.popClip();
-    }
-    popFilterStages(deferred.filterLayerCount);
-    if (deferred.hasEntityClip) {
-      renderer_.popClip();
-    }
-    for (int mi = 0; mi < deferred.maskDepth; ++mi) {
-      renderer_.popMask();
-    }
-    if (deferred.hasIsolatedLayer) {
-      renderer_.popIsolatedLayer();
-    }
+    popElementLayers(subtreeMarkers_.back());
     subtreeMarkers_.pop_back();
   }
   finishPreparedFilterImageCacheWrites(completed, ownsCacheWrites);
@@ -4832,6 +5623,9 @@ const char* UnmodeledContentKind(Registry& registry,
   }
   if (data.try_get<components::LoadedSVGImageComponent>()) {
     return "svg image";
+  }
+  if (data.try_get<components::LoadedLottieImageComponent>()) {
+    return "lottie image";
   }
   if (data.try_get<components::LoadedImageComponent>()) {
     return "image";
@@ -5107,9 +5901,17 @@ private:
 
 class ScaleInvariantBoundsScanner {
 public:
+  /// @param registry Registry with the prepared render tree. @param entities Instances to draw.
+  /// @param securityStats Optional diagnostics destination.
+  /// @param filterObjectBounds Object bounding boxes for filter regions. With it, the scan also
+  /// bounds filters that have a region, text and images.
   ScaleInvariantBoundsScanner(Registry& registry, std::span<const Entity> entities,
-                              RendererDriver::SecurityStats* securityStats)
-      : registry_(registry), entities_(entities), budget_(securityStats) {
+                              RendererDriver::SecurityStats* securityStats,
+                              renderer_detail::FilterObjectBoundsSource filterObjectBounds = {})
+      : registry_(registry),
+        entities_(entities),
+        budget_(securityStats),
+        filterObjectBounds_(std::move(filterObjectBounds)) {
     indexByEntity_.reserve(entities.size());
     for (std::size_t i = 0; i < entities.size(); ++i) {
       indexByEntity_.emplace(entities[i], i);
@@ -5128,6 +5930,37 @@ public:
       return {.bounds = std::nullopt, .unknown = true};
     }
     return scanned;
+  }
+
+  /// Bound what \p entity passes to its own filter, in the space of the entity.
+  ScannedRangeBounds scanFilterInput(Entity entity) {
+    const auto found = indexByEntity_.find(entity);
+    if (found == indexByEntity_.end() || !budget_.reserveInstance()) {
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    const auto& instance = registry_.get<components::RenderingInstanceComponent>(entity);
+    const auto& style = instance.styleHandle(registry_).get<components::ComputedStyleComponent>();
+    const Transform2d entityFromCanvas = instance.worldFromEntityTransform.inverse();
+    ScannedRangeBounds result =
+        boundOwnVisibleContent(entity, instance, style, entityFromCanvas, Transform2d());
+    if (const Entity last = SubtreeLastOrSelf(entity, instance);
+        !result.unknown && last != entity) {
+      std::size_t cursor = found->second + 1;
+      skipOwnOffscreenContent(cursor, instance);
+      const ScannedRangeBounds children =
+          scanSubtreeRange(cursor, last, entityFromCanvas, /*depth=*/1);
+      MergeOptionalRangeBound(result.bounds, children.bounds);
+      result.unknown = children.unknown;
+    }
+    if (result.unknown || budget_.rejected()) {
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    if (instance.clipRect.has_value()) {
+      result.bounds = IntersectRangeBoxes(result.bounds, instance.clipRect);
+    }
+    result.bounds = WithRootBackgroundBounds(registry_, entity, entityFromCanvas, result.bounds,
+                                             /*unknown=*/false);
+    return result;
   }
 
 private:
@@ -5205,8 +6038,51 @@ private:
         .unknown = false};
   }
 
+  static bool IsSingleMaskElement(const components::ResolvedMask& mask) {
+    const auto layers = mask.layers();
+    return (layers.empty() && mask.reference.valid()) ||
+           (layers.size() == 1 && layers[0].isMaskElement());
+  }
+
+  ScannedRangeBounds evaluateSingleMaskElementBounds(
+      const components::RenderingInstanceComponent& instance,
+      const components::MaskComponent& maskComponent, const Transform2d& surfaceFromEntity,
+      std::size_t maskFirstIndex, int depth) {
+    std::optional<Box2d> measuredBox;
+    Transform2d surfaceFromMaskContent = surfaceFromEntity;
+    if (maskComponent.maskContentUnits == MaskContentUnits::ObjectBoundingBox) {
+      measuredBox = objectBounds(instance).value_or(Box2d());
+      const Transform2d entityFromMaskContent =
+          Transform2d::Scale(measuredBox->size()) * Transform2d::Translate(measuredBox->topLeft);
+      surfaceFromMaskContent = entityFromMaskContent * surfaceFromEntity;
+    }
+    std::size_t maskCursor = maskFirstIndex;
+    const ScannedRangeBounds maskContent =
+        scanSubtreeRange(maskCursor, instance.mask->subtreeInfo->lastRenderedEntity,
+                         surfaceFromMaskContent, depth + 1);
+    if (maskContent.unknown) {
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    const Box2d shapeLocalBounds =
+        measuredBox ? *measuredBox : objectBounds(instance).value_or(Box2d());
+    if (measuredBox && measuredBox->isEmpty()) {
+      return {};
+    }
+    const std::optional<Box2d> localMaskRegion =
+        MaskRegionBounds(instance.mask->reference.handle, maskComponent, shapeLocalBounds);
+    const std::optional<Box2d> surfaceMaskRegion =
+        localMaskRegion ? TransformPositiveBox(surfaceFromEntity, *localMaskRegion) : std::nullopt;
+    return {.bounds = IntersectRangeBoxes(surfaceMaskRegion, maskContent.bounds), .unknown = false};
+  }
+
   ScannedRangeBounds evaluateMaskBounds(const components::RenderingInstanceComponent& instance,
                                         const Transform2d& surfaceFromEntity, int depth) {
+    if (!IsSingleMaskElement(*instance.mask)) {
+      if (instance.mask->isRejected()) {
+        return {};
+      }
+      return {.bounds = std::nullopt, .unknown = true};
+    }
     const EntityHandle maskHandle = instance.mask->reference.handle;
     const auto* maskComponent =
         maskHandle.valid() ? maskHandle.try_get<components::MaskComponent>() : nullptr;
@@ -5217,31 +6093,8 @@ private:
     if (maskFirst == indexByEntity_.end()) {
       return {};
     }
-    std::optional<Box2d> measuredBox;
-    Transform2d surfaceFromMaskContent = surfaceFromEntity;
-    if (maskComponent->maskContentUnits == MaskContentUnits::ObjectBoundingBox) {
-      measuredBox = objectBounds(instance).value_or(Box2d());
-      const Transform2d entityFromMaskContent =
-          Transform2d::Scale(measuredBox->size()) * Transform2d::Translate(measuredBox->topLeft);
-      surfaceFromMaskContent = entityFromMaskContent * surfaceFromEntity;
-    }
-    std::size_t maskCursor = maskFirst->second;
-    const ScannedRangeBounds maskContent =
-        scanSubtreeRange(maskCursor, instance.mask->subtreeInfo->lastRenderedEntity,
-                         surfaceFromMaskContent, depth + 1);
-    if (maskContent.unknown) {
-      return {.bounds = std::nullopt, .unknown = true};
-    }
-    const Box2d shapeLocalBounds =
-        measuredBox ? *measuredBox : objectBounds(instance).value_or(Box2d());
-    if (shapeLocalBounds.isEmpty()) {
-      return {};
-    }
-    const std::optional<Box2d> localMaskRegion =
-        MaskRegionBounds(instance.mask->reference.handle, *maskComponent, shapeLocalBounds);
-    const std::optional<Box2d> surfaceMaskRegion =
-        localMaskRegion ? TransformPositiveBox(surfaceFromEntity, *localMaskRegion) : std::nullopt;
-    return {.bounds = IntersectRangeBoxes(surfaceMaskRegion, maskContent.bounds), .unknown = false};
+    return evaluateSingleMaskElementBounds(instance, *maskComponent, surfaceFromEntity,
+                                           maskFirst->second, depth);
   }
 
   ScannedRangeBounds boundOwnVisibleContent(Entity entity,
@@ -5259,6 +6112,18 @@ private:
           registry_, entity, instance, style, surfaceFromCanvas, *path, /*scaleInvariant=*/true);
       return {.bounds = pathBound.bounds, .unknown = pathBound.unknown};
     }
+    if (filterObjectBounds_) {
+      // INVARIANT: Refused content is not empty. If the filter could move it into view, the filter
+      // raster must reach as far, or a clip outside the raster drops the loss.
+      if (IsRefusedContentWithoutBounds(registry_, instance, style, data)) {
+        TraceBoundReason(entity, "refused content");
+        return {.bounds = std::nullopt, .unknown = true};
+      }
+      if (const std::optional<ScannedRangeBounds> bound = boundTextOrImage(
+              entity, instance, style, data, surfaceFromCanvas, surfaceFromEntity)) {
+        return *bound;
+      }
+    }
     if (const char* reason = UnmodeledContentKind(registry_, instance, data)) {
       TraceBoundReason(entity, reason);
       return {.bounds = std::nullopt, .unknown = true};
@@ -5268,6 +6133,71 @@ private:
       return {.bounds = targetBound.bounds, .unknown = targetBound.unknown};
     }
     return {};
+  }
+
+  /// Bound text by its box and glyph reach, and an image by the viewport that clips it. Returns
+  /// nothing for other content.
+  std::optional<ScannedRangeBounds> boundTextOrImage(
+      Entity entity, const components::RenderingInstanceComponent& instance,
+      const components::ComputedStyleComponent& style, const EntityHandle& data,
+      const Transform2d& surfaceFromCanvas, const Transform2d& surfaceFromEntity) const {
+    if (const Entity textRoot = InstanceTextRootEntity(registry_, instance);
+        textRoot != entt::null) {
+      const std::optional<Box2d> box =
+          boundText(entity, instance, style, textRoot, surfaceFromCanvas);
+      return ScannedRangeBounds{.bounds = box, .unknown = !box.has_value()};
+    }
+    if (data.any_of<components::LoadedSVGImageComponent, components::LoadedImageComponent>()) {
+      const RangeBoundContribution image = BoundRenderTarget(entity, data, surfaceFromEntity);
+      return ScannedRangeBounds{.bounds = image.bounds, .unknown = image.unknown};
+    }
+    return std::nullopt;
+  }
+
+  /// Bound a text or a part of it. Returns nothing if the bounds are not known.
+  std::optional<Box2d> boundText(Entity entity,
+                                 const components::RenderingInstanceComponent& instance,
+                                 const components::ComputedStyleComponent& style, Entity textRoot,
+                                 const Transform2d& surfaceFromCanvas) const {
+    const NonScalingStrokeMode strokeMode = ShapeNonScalingStrokeMode(instance, style);
+    if (strokeMode != NonScalingStrokeMode::Scaling) {
+      return std::nullopt;
+    }
+    // INVARIANT: Do not use the box of a refused text. The filter could move the refused part into
+    // view, and a clip outside the filter raster drops the loss. A refused copy has no box.
+    const std::optional<Box2d> box =
+        RenderingObjectBoundingBox(registry_, instance.styleHandle(registry_));
+    if (IsTextBoxIncomplete(registry_, textRoot, box)) {
+      TraceBoundReason(entity, "text without a complete box");
+      return std::nullopt;
+    }
+    if (TextPaintsAwayFromGlyphs(registry_, instance, textRoot)) {
+      TraceBoundReason(entity, "text that paints away from its glyphs");
+      return std::nullopt;
+    }
+    return TextFillAndStrokeBounds(registry_, instance, box.value_or(Box2d()), strokeMode,
+                                   surfaceFromCanvas);
+  }
+
+  /// Bound a filtered instance by its filter region. The result is unknown without one, or without
+  /// a source of object bounding boxes.
+  ScannedRangeBounds boundFilterOutput(Entity entity,
+                                       const components::RenderingInstanceComponent& instance,
+                                       const Transform2d& surfaceFromEntity) const {
+    if (!filterObjectBounds_) {
+      TraceBoundReason(entity, "filter (no object bounds source)");
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    const renderer_detail::FilterOutputBounds output =
+        renderer_detail::BoundFilterOutput(registry_, entity, instance, filterObjectBounds_);
+    if (output.unknownReason != nullptr) {
+      TraceBoundReason(entity, output.unknownReason);
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    if (!output.region.has_value()) {
+      return {};
+    }
+    return {.bounds = surfaceFromEntity.transformBox(*output.region), .unknown = false};
   }
 
   ScannedRangeBounds applyInstanceClipsAndMask(
@@ -5342,12 +6272,15 @@ private:
       }
       return {};
     }
+    const Transform2d surfaceFromEntity = instance.worldFromEntityTransform * surfaceFromCanvas;
     if (instance.resolvedFilter) {
-      TraceBoundReason(entity, "filter (no object bounds source)");
-      return {.bounds = std::nullopt, .unknown = true};
+      const ScannedRangeBounds output = boundFilterOutput(entity, instance, surfaceFromEntity);
+      if (!output.unknown && descendantLast != entt::null) {
+        skipSubtreeThroughEntity(cursor, descendantLast);
+      }
+      return output;
     }
 
-    const Transform2d surfaceFromEntity = instance.worldFromEntityTransform * surfaceFromCanvas;
     ScannedRangeBounds result =
         boundOwnVisibleContent(entity, instance, style, surfaceFromCanvas, surfaceFromEntity);
     if (result.unknown) {
@@ -5401,10 +6334,29 @@ private:
   Registry& registry_;
   std::span<const Entity> entities_;
   RangeBoundsScanBudget budget_;
+  renderer_detail::FilterObjectBoundsSource filterObjectBounds_;
   std::unordered_map<Entity, std::size_t> indexByEntity_;
 };
 
 }  // namespace
+
+std::vector<Box2d> renderer_detail::MeasureFilterInputs(
+    Registry& registry, std::span<const Entity> entities, std::span<const Entity> filtered,
+    const FilterObjectBoundsSource& objectBounds) {
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  const Box2d everywhere(Vector2d(-kInfinity, -kInfinity), Vector2d(kInfinity, kInfinity));
+  std::vector<Box2d> result;
+  if (filtered.empty()) {
+    return result;
+  }
+  ScaleInvariantBoundsScanner scanner(registry, entities, /*securityStats=*/nullptr, objectBounds);
+  result.reserve(filtered.size());
+  for (const Entity entity : filtered) {
+    const ScannedRangeBounds input = scanner.scanFilterInput(entity);
+    result.push_back(input.unknown ? everywhere : input.bounds.value_or(Box2d()));
+  }
+  return result;
+}
 
 std::optional<Box2d> RendererDriver::computeEntityRangeBounds(
     Registry& registry, Entity firstEntity, Entity lastEntity, const RenderViewport& viewport,
@@ -5479,20 +6431,59 @@ RendererBitmap RendererDriver::takeSnapshot() const {
   return renderer_.takeSnapshot();
 }
 
+Box2d RendererDriver::targetSurfaceBounds() const {
+  return filterCaptureBounds_.empty() ? fullSurfaceBounds() : filterCaptureBounds_.back();
+}
+
 namespace {
 
-double EffectiveEntityOpacity(Registry& registry,
-                              const components::RenderingInstanceComponent& instance,
-                              const components::ComputedStyleComponent& style,
-                              bool filterHidesElement) {
-  if (instance.dataHandle(registry).get<components::ElementTypeComponent>().type() ==
-      ElementType::Mask) {
-    return 1.0;
-  }
-  return filterHidesElement ? 0.0 : style.properties()->opacity.get().value();
+bool IsMaskElementInstance(Registry& registry,
+                           const components::RenderingInstanceComponent& instance) {
+  return instance.dataHandle(registry).get<components::ElementTypeComponent>().type() ==
+         ElementType::Mask;
 }
 
 }  // namespace
+
+/// Whether \p mask is one `<mask>` element whose coverage comes from its own `mask-type`.
+bool IsSingleDefaultMaskLayer(const components::ResolvedMask& mask) {
+  const auto layers = mask.layers();
+  if (layers.size() > 1) {
+    return false;
+  }
+  return layers.empty() || (!layers[0].isCssImage() && layers[0].mode == MaskMode::MatchSource);
+}
+
+bool RendererDriver::shouldStopTraversal() const {
+  return (activeCancelPoll_ != nullptr && *activeCancelPoll_ && (*activeCancelPoll_)()) ||
+         (maskReplayDepth_ > 0 && openLossScopes_ == 0 && lostMaskCoverage());
+}
+
+bool RendererDriver::lostMaskCoverage() const {
+  return cssMaskWorkBudget_->refusals != maskRefusalsBefore_;
+}
+
+void RendererDriver::recordRefusedMaskWork() {
+  recordLostContent();
+  if (securityStats_ != nullptr) {
+    securityStats_->cssMaskWorkRejected = true;
+  }
+}
+
+void RendererDriver::clearMaskCoverage() {
+  renderer_.pushMaskCompositeLayer(MaskComposite::Intersect);
+  renderer_.popMaskCompositeLayer();
+}
+
+bool RendererDriver::ShouldStopTraversalThunk(const void* driver) {
+  return static_cast<const RendererDriver*>(driver)->shouldStopTraversal();
+}
+
+void RendererDriver::popRemainingSubtrees(std::vector<DeferredPop>& stack) {
+  while (!stack.empty()) {
+    popEndedSubtrees(stack, stack.back().lastEntity);
+  }
+}
 
 void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
   while (!view.done()) {
@@ -5518,28 +6509,8 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     const std::size_t filterLayerCount = filterStages.value_or(0);
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
-    const double opacity = EffectiveEntityOpacity(registry, instance, style, filterHidesElement);
-    const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
-    const Isolation isolation = style.properties()->isolation.get().value();
-    const bool hasIsolatedLayer =
-        opacity < 1.0 || blendMode != MixBlendMode::Normal || isolation == Isolation::Isolate;
-    if (hasIsolatedLayer) {
-      renderer_.pushIsolatedLayer(opacity, blendMode);
-    }
-
-    int maskDepth = 0;
-
-    if (instance.mask.has_value() && instance.mask->valid()) {
-      maskDepth = renderMask(view, registry, instance, *instance.mask);
-    }
-
-    // INVARIANT: Push the layers in reverse of the SVG effect order: isolated layer, mask, clip
-    // path, then filter. The pops then apply filter, clip-path, mask and opacity in that order.
-    const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
-    const bool hasEntityClip = !entityClip.empty();
-    if (hasEntityClip) {
-      renderer_.pushClip(entityClip);
-    }
+    DeferredPop deferred = pushElementLayers(view, registry, entity, instance, style,
+                                             filterHidesElement, filterLayerCount);
 
     // INVARIANT: Do not cull inside a filter layer. A blur or displacement can move pixels from
     // outside the surface into view.
@@ -5558,8 +6529,6 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       }
     }
 
-    // INVARIANT: Set the paint before pushing the filter stages, whose `FillPaint` and
-    // `StrokePaint` inputs read it.
     const bool drawsElement = instance.visible && !filterHidesElement && !cullDraw;
     const std::optional<ShownTextPatterns> textPatterns =
         renderPaintPatterns(view, registry, instance, drawsElement);
@@ -5571,60 +6540,26 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
 
     paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
                              /*belowFilter=*/true);
-    pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
-                                 static_cast<std::uint32_t>(maskDepth));
+    pushFilterStages(entity, instance.worldFromEntityTransform * surfaceFromCanvasTransform_,
+                     static_cast<std::uint32_t>(deferred.hasIsolatedLayer) +
+                         static_cast<std::uint32_t>(deferred.maskDepth));
     paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
                              /*belowFilter=*/false);
-    const bool hasViewportClip = pushViewportClip(registry, instance);
+    deferred.hasViewportClip = pushViewportClip(registry, instance);
 
     components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
     if (drawsElement) {
       drawElementContent(view, registry, instance, entity, style, paint, textPatterns);
-    }
-
-    if (HasPendingSubtree(view, registry, instance)) {
-      DeferredPop deferred;
-      deferred.lastEntity = instance.subtreeInfo->lastRenderedEntity;
-      deferred.hasViewportClip = hasViewportClip;
-      deferred.hasIsolatedLayer = hasIsolatedLayer;
-      deferred.filterLayerCount = filterLayerCount;
-      deferred.hasEntityClip = hasEntityClip;
-      deferred.maskDepth = maskDepth;
-      subtreeMarkers_.push_back(deferred);
     } else {
-      if (hasViewportClip) {
-        renderer_.popClip();
-      }
-      popFilterStages(filterLayerCount);
-      if (hasEntityClip) {
-        renderer_.popClip();
-      }
-      for (int mi = 0; mi < maskDepth; ++mi) {
-        renderer_.popMask();
-      }
-      if (hasIsolatedLayer) {
-        renderer_.popIsolatedLayer();
-      }
+      recordRefusedHiddenUse(registry, instance, filterHidesElement, cullDraw);
     }
 
-    while (!subtreeMarkers_.empty() && subtreeMarkers_.back().lastEntity == entity) {
-      const DeferredPop& deferred = subtreeMarkers_.back();
-      if (deferred.hasViewportClip) {
-        renderer_.popClip();
-      }
-      popFilterStages(deferred.filterLayerCount);
-      if (deferred.hasEntityClip) {
-        renderer_.popClip();
-      }
-      for (int mi = 0; mi < deferred.maskDepth; ++mi) {
-        renderer_.popMask();
-      }
-      if (deferred.hasIsolatedLayer) {
-        renderer_.popIsolatedLayer();
-      }
-      subtreeMarkers_.pop_back();
+    if (!HasPendingSubtree(view, registry, instance)) {
+      deferred.lastEntity = entity;
     }
+    subtreeMarkers_.push_back(deferred);
+    popEndedSubtrees(subtreeMarkers_, entity);
   }
 }
 
@@ -5637,116 +6572,176 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
   std::vector<DeferredPop> localDeferred;
 
   bool foundEnd = false;
-  while (!view.done() && !foundEnd) {
+  while (!view.done() && !foundEnd && !shouldStopTraversal()) {
     foundEnd = view.currentEntity() == endEntity;
-
-    const components::RenderingInstanceComponent& instance = view.get();
-    const Entity entity = view.currentEntity();
-    view.advance();
-
-    const auto& style = instance.styleHandle(registry).get<components::ComputedStyleComponent>();
-    if (!style.properties()) {
-      popEndedSubtrees(localDeferred, entity);
-      continue;
-    }
-
-    if (shouldCullEarlyLeaf(registry, instance, style, localDeferred)) {
-      components::ScopedFontResourceRender::recordDraw(registry, entity, /*culled=*/true);
-      popEndedSubtrees(localDeferred, entity);
-      continue;
-    }
-
-    if (verbose_) {
-      const Transform2d combined = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
-      std::cout << "[traverseRange] entity=" << entt::to_integral(entity)
-                << " visible=" << instance.visible
-                << "\n  surfaceFromCanvas=" << surfaceFromCanvasTransform_
-                << "\n  worldFromEntity=" << instance.worldFromEntityTransform
-                << "\n  combined=" << combined << "\n";
-    }
-    renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
-
-    const std::optional<std::size_t> filterStages = preparedFilterStageCount(entity);
-    const std::size_t filterLayerCount = filterStages.value_or(0);
-    const bool hasFilterLayer = filterLayerCount != 0;
-    const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
-    const double opacity = EffectiveEntityOpacity(registry, instance, style, filterHidesElement);
-    const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
-    const Isolation isolation = style.properties()->isolation.get().value();
-    const bool hasIsolatedLayer =
-        opacity < 1.0 || blendMode != MixBlendMode::Normal || isolation == Isolation::Isolate;
-    if (hasIsolatedLayer) {
-      renderer_.pushIsolatedLayer(opacity, blendMode);
-    }
-
-    int maskDepth = 0;
-    if (instance.mask.has_value() && instance.mask->valid()) {
-      maskDepth = renderMask(view, registry, instance, *instance.mask);
-    }
-
-    // INVARIANT: Push the layers in the same order as `traverse`, so that the pops apply filter,
-    // clip-path, mask and opacity in that order.
-    const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
-    const bool hasEntityClip = !entityClip.empty();
-    if (hasEntityClip) {
-      renderer_.pushClip(entityClip);
-    }
-
-    // INVARIANT: Do not cull inside a filter layer. A blur or displacement can move pixels from
-    // outside the surface into view.
-    bool cullDraw = false;
-    if (instance.visible && !filterHidesElement) {
-      const bool insideFilterLayer = hasFilterLayer || hasOpenFilterLayer(localDeferred);
-      if (!insideFilterLayer) {
-        if (const auto deviceBounds = CullableDeviceBounds(
-                registry, instance,
-                components::ShapeSystem::geometryHandle(instance.styleHandle(registry)), style,
-                ShapeNonScalingStrokeMode(instance, style), instance.worldFromEntityTransform,
-                surfaceFromCanvasTransform_);
-            deviceBounds.has_value()) {
-          cullDraw = cullsSurfaceBox(*deviceBounds);
-        }
-      }
-    }
-
-    // INVARIANT: Set the paint before pushing the filter stages, whose `FillPaint` and
-    // `StrokePaint` inputs read it.
-    const bool drawsElement = instance.visible && !filterHidesElement && !cullDraw;
-    const std::optional<ShownTextPatterns> textPatterns =
-        renderPaintPatterns(view, registry, instance, drawsElement);
-
-    PaintParams paint = toPaintParams(registry, instance, style);
-    applyDrawTimeContextRemaps(paint, instance);
-    renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
-    renderer_.setPaint(paint);
-
-    pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
-                                 static_cast<std::uint32_t>(maskDepth));
-    const bool hasViewportClip = pushViewportClip(registry, instance);
-
-    components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
-    skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
-    if (drawsElement) {
-      drawElementContent(view, registry, instance, entity, style, paint, textPatterns);
-    }
-
-    DeferredPop deferred;
-    deferred.lastEntity = instance.subtreeInfo ? instance.subtreeInfo->lastRenderedEntity : entity;
-    deferred.hasViewportClip = hasViewportClip;
-    deferred.hasIsolatedLayer = hasIsolatedLayer;
-    deferred.filterLayerCount = filterLayerCount;
-    deferred.hasEntityClip = hasEntityClip;
-    deferred.maskDepth = maskDepth;
-    localDeferred.push_back(deferred);
-
-    popEndedSubtrees(localDeferred, entity);
+    traverseRangeEntity(view, registry, localDeferred);
   }
+  popRemainingSubtrees(localDeferred);
+}
+
+bool RendererDriver::shouldCullRangeDraw(Registry& registry,
+                                         const components::RenderingInstanceComponent& instance,
+                                         const components::ComputedStyleComponent& style,
+                                         bool filterHidesElement, bool insideFilterLayer) const {
+  if (!instance.visible || filterHidesElement || insideFilterLayer) {
+    return false;
+  }
+  const auto deviceBounds = CullableDeviceBounds(
+      registry, instance, components::ShapeSystem::geometryHandle(instance.styleHandle(registry)),
+      style, ShapeNonScalingStrokeMode(instance, style), instance.worldFromEntityTransform,
+      surfaceFromCanvasTransform_);
+  return deviceBounds.has_value() && cullsSurfaceBox(*deviceBounds);
+}
+
+RendererDriver::DeferredPop RendererDriver::pushElementLayers(
+    RenderingInstanceView& view, Registry& registry, Entity entity,
+    const components::RenderingInstanceComponent& instance,
+    const components::ComputedStyleComponent& style, bool filterHidesElement,
+    std::size_t filterLayerCount) {
+  DeferredPop deferred;
+  deferred.lastEntity = instance.subtreeInfo ? instance.subtreeInfo->lastRenderedEntity : entity;
+  deferred.filterLayerCount = filterLayerCount;
+  // INVARIANT: Push the layers in reverse of the SVG effect order: isolated layer, mask, clip
+  // path, then filter. The pops then apply filter, clip-path, mask and opacity in that order.
+  const bool isMaskElement = IsMaskElementInstance(registry, instance);
+  pushElementIsolatedLayer(deferred, style,
+                           isMaskElement ? 1.0 : style.properties()->opacity.get().value());
+
+  if (instance.mask.has_value() && instance.mask->valid()) {
+    deferred.maskDepth = renderMask(view, registry, instance, *instance.mask);
+  }
+
+  const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
+  deferred.hasEntityClip = !entityClip.empty();
+  // INVARIANT: Record clip refusal outside pushClip/popClip so an empty remaining clip does not
+  // discard the refusal via popClip's PaintLossScope.
+  recordRefusedContent(entityClip.contentRefused);
+  if (deferred.hasEntityClip) {
+    pushElementClip(entityClip);
+  }
+  pushFilterLoss(deferred, entity, filterHidesElement && !isMaskElement);
+  return deferred;
+}
+
+void RendererDriver::pushFilterLoss(DeferredPop& deferred, Entity entity, bool filterHidesElement) {
+  if (preparedFilterLostContent(entity)) {
+    recordLostContent();
+  }
+  if (filterHidesElement) {
+    // INVARIANT: This layer drops what is refused inside it, so count the loss of the filter first.
+    renderer_.pushIsolatedLayer(0.0, MixBlendMode::Normal);
+    deferred.refusalsBeforeHiddenFilterResult = enterInvisibleLayer();
+  }
+}
+
+std::uint64_t RendererDriver::enterInvisibleLayer() {
+  ++openLossScopes_;
+  return cssMaskWorkBudget_->refusals;
+}
+
+void RendererDriver::leaveInvisibleLayer(std::uint64_t refusalsBefore) {
+  // INVARIANT: A renderer also does this, and drops the refusal of the layer itself if that hides
+  // the content. A snapshot recorder does not.
+  cssMaskWorkBudget_->refusals = std::min(cssMaskWorkBudget_->refusals, refusalsBefore);
+  --openLossScopes_;
+}
+
+void RendererDriver::pushElementIsolatedLayer(DeferredPop& deferred,
+                                              const components::ComputedStyleComponent& style,
+                                              double opacity) {
+  const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
+  const Isolation isolation = style.properties()->isolation.get().value();
+  deferred.hasIsolatedLayer =
+      opacity < 1.0 || blendMode != MixBlendMode::Normal || isolation == Isolation::Isolate;
+  if (!deferred.hasIsolatedLayer) {
+    return;
+  }
+  renderer_.pushIsolatedLayer(opacity, blendMode);
+  if (opacity <= 0.0) {
+    deferred.refusalsBeforeInvisibleLayer = enterInvisibleLayer();
+  }
+}
+
+void RendererDriver::popElementIsolatedLayer(const DeferredPop& deferred) {
+  if (!deferred.hasIsolatedLayer) {
+    return;
+  }
+  renderer_.popIsolatedLayer();
+  if (deferred.refusalsBeforeInvisibleLayer.has_value()) {
+    leaveInvisibleLayer(*deferred.refusalsBeforeInvisibleLayer);
+  }
+}
+
+void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& registry,
+                                         std::vector<DeferredPop>& localDeferred) {
+  const components::RenderingInstanceComponent& instance = view.get();
+  const Entity entity = view.currentEntity();
+  view.advance();
+
+  const auto& style = instance.styleHandle(registry).get<components::ComputedStyleComponent>();
+  if (!style.properties()) {
+    popEndedSubtrees(localDeferred, entity);
+    return;
+  }
+
+  if (shouldCullEarlyLeaf(registry, instance, style, localDeferred)) {
+    components::ScopedFontResourceRender::recordDraw(registry, entity, /*culled=*/true);
+    popEndedSubtrees(localDeferred, entity);
+    return;
+  }
+
+  const Transform2d surfaceFromEntity =
+      instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
+  if (verbose_) {
+    std::cout << "[traverseRange] entity=" << entt::to_integral(entity)
+              << " visible=" << instance.visible
+              << "\n  surfaceFromCanvas=" << surfaceFromCanvasTransform_
+              << "\n  worldFromEntity=" << instance.worldFromEntityTransform
+              << "\n  combined=" << surfaceFromEntity << "\n";
+  }
+  renderer_.setTransform(surfaceFromEntity);
+
+  const std::optional<std::size_t> filterStages = preparedFilterStageCount(entity);
+  const std::size_t filterLayerCount = filterStages.value_or(0);
+  const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
+  DeferredPop deferred = pushElementLayers(view, registry, entity, instance, style,
+                                           filterHidesElement, filterLayerCount);
+
+  const bool insideFilterLayer = filterLayerCount != 0 || hasOpenFilterLayer(localDeferred);
+  const bool cullDraw =
+      shouldCullRangeDraw(registry, instance, style, filterHidesElement, insideFilterLayer);
+
+  const bool drawsElement = instance.visible && !filterHidesElement && !cullDraw;
+  const std::optional<ShownTextPatterns> textPatterns =
+      renderPaintPatterns(view, registry, instance, drawsElement);
+
+  PaintParams paint = toPaintParams(registry, instance, style);
+  applyDrawTimeContextRemaps(paint, instance);
+  renderer_.setTransform(surfaceFromEntity);
+  renderer_.setPaint(paint);
+
+  pushFilterStages(entity, surfaceFromEntity,
+                   static_cast<std::uint32_t>(deferred.hasIsolatedLayer) +
+                       static_cast<std::uint32_t>(deferred.maskDepth));
+  deferred.hasViewportClip = pushViewportClip(registry, instance);
+
+  components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
+  skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
+  if (drawsElement) {
+    drawElementContent(view, registry, instance, entity, style, paint, textPatterns);
+  } else {
+    recordRefusedHiddenUse(registry, instance, filterHidesElement, cullDraw);
+  }
+
+  localDeferred.push_back(deferred);
+  popEndedSubtrees(localDeferred, entity);
 }
 
 void RendererDriver::paintRootGroupBackground(
     Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance,
     const PaintParams& paint, bool filterHidesElement, bool belowFilter) {
-  if (entity != registry.ctx().get<components::SVGDocumentContext>().rootEntity ||
+  if (isMaskedInstanceSuppressed(instance) ||
+      entity != registry.ctx().get<components::SVGDocumentContext>().rootEntity ||
       filterHidesElement || drawingWithoutCanvas_ ||
       belowFilter != RootBackgroundIsBelowFilter(registry, instance) ||
       PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, entity) == entt::null) {
@@ -6064,8 +7059,11 @@ bool IsMaskProofWrapper(ElementType type) {
   return type == ElementType::Use || type == ElementType::Mask || type == ElementType::G;
 }
 
-const components::ElementTypeComponent* KnownMaskProofType(const EntityHandle& data) {
-  return data.all_of<components::ExternalUseComponent>()
+/// Type of the element with the attributes \p data and the copies \p style, or null if it is a
+/// `<use>` whose content the proof cannot see, because it is in another file or was refused.
+const components::ElementTypeComponent* KnownMaskProofType(const EntityHandle& style,
+                                                           const EntityHandle& data) {
+  return data.all_of<components::ExternalUseComponent>() || components::IsRefusedUse(style, data)
              ? nullptr
              : data.try_get<components::ElementTypeComponent>();
 }
@@ -6079,7 +7077,7 @@ bool MaskSubtreeIsOpaque(RenderingInstanceView& view, Registry& registry,
     const EntityHandle styleHandle = node.styleHandle(registry);
     const auto* style = styleHandle.try_get<components::ComputedStyleComponent>();
     const EntityHandle data = node.dataHandle(registry);
-    const auto* type = KnownMaskProofType(data);
+    const auto* type = KnownMaskProofType(styleHandle, data);
     if (!type || !MaskProofNodeIsNeutral(node, style)) {
       return false;
     }
@@ -6183,7 +7181,7 @@ int RendererDriver::renderRangeMask(RenderingInstanceView& view, Registry& regis
 bool RendererDriver::skipOpaqueDamageMask(RenderingInstanceView& view, Registry& registry,
                                           const components::RenderingInstanceComponent& instance) {
   const auto& mask = *instance.mask;
-  if (!mask.subtreeInfo || view.done() ||
+  if (!IsSingleDefaultMaskLayer(mask) || !mask.subtreeInfo || view.done() ||
       view.currentEntity() != mask.subtreeInfo->firstRenderedEntity ||
       externalUseStyleWork_->rejected()) {
     return false;
@@ -6218,95 +7216,583 @@ bool RendererDriver::skipOpaqueDamageMask(RenderingInstanceView& view, Registry&
 
 void RendererDriver::renderMaskContents(RenderingInstanceView& view, Registry& registry,
                                         const components::RenderingInstanceComponent& instance,
-                                        const components::ResolvedMask& mask,
-                                        const Box2d& shapeLocalBounds) {
+                                        const components::ResolvedMask& mask, bool drawsContent) {
   const bool subtreeAhead =
       registry.get<components::RenderingInstanceComponent>(mask.subtreeInfo->firstRenderedEntity)
           .drawOrder > instance.drawOrder;
-  if (!shapeLocalBounds.isEmpty()) {
+  if (drawsContent) {
+    const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
+    const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
     RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_,
                                                                           registry);
     if (subtreeAhead) {
       traverseRange(view, registry, mask.subtreeInfo->firstRenderedEntity,
                     mask.subtreeInfo->lastRenderedEntity);
     } else {
-      // INVARIANT: The forward-only cursor has already passed shared mask content, so find it again
-      // and then restore the position of the caller.
-      const RenderingInstanceView::SavedState savedPosition = view.save();
-      if (view.isFullSnapshot() && view.seek(mask.subtreeInfo->firstRenderedEntity)) {
-        traverseRange(view, registry, mask.subtreeInfo->firstRenderedEntity,
+      // INVARIANT: Shared mask content is behind the cursor of the caller, which only moves
+      // forward.
+      RenderingInstanceView& replayView = view.fullSnapshot(registry, maskContentWorkCounter());
+      const RenderingInstanceView::SavedState savedPosition = replayView.save();
+      if (replayView.seek(mask.subtreeInfo->firstRenderedEntity)) {
+        traverseRange(replayView, registry, mask.subtreeInfo->firstRenderedEntity,
                       mask.subtreeInfo->lastRenderedEntity);
-        view.restore(savedPosition);
       } else {
-        RenderingInstanceView replay(registry);
-        traverseRange(replay, registry, mask.subtreeInfo->firstRenderedEntity,
-                      mask.subtreeInfo->lastRenderedEntity);
+        // INVARIANT: A mask without its content must hide the element. Inside another mask, content
+        // that is only left out could reveal something.
+        recordRefusedMaskWork();
       }
+      replayView.restore(savedPosition);
     }
+    maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
+    currentEntityMaskSuppressed_ = savedCurrentSuppressed;
   } else if (subtreeAhead) {
     skipDrawnContent(view, registry, *mask.subtreeInfo);
+  }
+}
+
+namespace {
+
+/// Resolves the positioning area of a mask layer from `mask-origin`.
+Box2d ResolveMaskOriginBox(MaskGeometryBox box, const Box2d& fillBox, const Box2d& strokeBox,
+                           const Box2d& viewBox) {
+  // SPEC: CSS Masking 1, section 7.6: for an SVG element without a CSS layout box, `content-box`,
+  // `padding-box` and `border-box` are the fill box and `margin-box` is the stroke box.
+  switch (box) {
+    case MaskGeometryBox::FillBox:
+    case MaskGeometryBox::PaddingBox:
+    case MaskGeometryBox::ContentBox:
+    case MaskGeometryBox::BorderBox: return fillBox;
+    case MaskGeometryBox::StrokeBox:
+    case MaskGeometryBox::MarginBox:
+    case MaskGeometryBox::NoClip: return strokeBox.isEmpty() ? fillBox : strokeBox;
+    case MaskGeometryBox::ViewBox: return viewBox;
+  }
+  return fillBox;
+}
+
+/// Resolves the painting area of a mask layer from `mask-clip`.
+Box2d ResolveMaskClipBox(MaskGeometryBox box, const Box2d& fillBox, const Box2d& strokeBox,
+                         const Box2d& viewBox) {
+  // SPEC: CSS Masking 1, section 7.5: unlike for `mask-origin`, `border-box` is the stroke box.
+  return ResolveMaskOriginBox(box == MaskGeometryBox::BorderBox ? MaskGeometryBox::StrokeBox : box,
+                              fillBox, strokeBox, viewBox);
+}
+
+void ExpandOptionalBox(std::optional<Box2d>& target, const Box2d& box) {
+  if (box.isEmpty()) {
+    return;
+  }
+  if (target) {
+    target->addBox(box);
+  } else {
+    target = box;
+  }
+}
+
+bool IsFiniteNonEmptyBox(const Box2d& box) {
+  return !box.isEmpty() && std::isfinite(box.topLeft.x) && std::isfinite(box.topLeft.y) &&
+         std::isfinite(box.bottomRight.x) && std::isfinite(box.bottomRight.y);
+}
+
+std::optional<Box2d> ComputeLocalSurfaceBounds(const Box2d& surfaceBounds,
+                                               const Transform2d& surfaceFromEntity) {
+  if (!IsFiniteNonEmptyBox(surfaceBounds)) {
+    return std::nullopt;
+  }
+  const double det = surfaceFromEntity.determinant();
+  if (!std::isfinite(det) || std::abs(det) <= 1e-12) {
+    return std::nullopt;
+  }
+  const Transform2d entityFromSurface = surfaceFromEntity.inverse();
+  const Box2d localBounds = entityFromSurface.transformBox(surfaceBounds);
+  return IsFiniteNonEmptyBox(localBounds) ? std::optional<Box2d>(localBounds) : std::nullopt;
+}
+
+bool IsCancelRequested(const std::function<bool()>* shouldCancel) {
+  return shouldCancel != nullptr && *shouldCancel && (*shouldCancel)();
+}
+
+css::RGBA MaskElementCurrentColor(Registry& registry,
+                                  const components::RenderingInstanceComponent& instance) {
+  const auto* style = instance.styleHandle(registry).try_get<components::ComputedStyleComponent>();
+  return (style && style->properties()) ? ResolvedCurrentColor(*style->properties())
+                                        : css::RGBA::RGB(0, 0, 0);
+}
+
+MaskType ApplyMaskModeOverride(MaskType baseType, MaskMode mode) {
+  if (mode == MaskMode::Alpha) {
+    return MaskType::Alpha;
+  }
+  if (mode == MaskMode::Luminance) {
+    return MaskType::Luminance;
+  }
+  return baseType;
+}
+
+/// The box that a layer may paint where nothing clips it, in user space.
+Box2d MaskCoverBox(const Box2d& viewBox, const Box2d& strokeBox,
+                   const std::optional<Box2d>& localSurfaceBounds) {
+  std::optional<Box2d> coverBox;
+  ExpandOptionalBox(coverBox, viewBox);
+  ExpandOptionalBox(coverBox, strokeBox);
+  if (localSurfaceBounds.has_value()) {
+    ExpandOptionalBox(coverBox, *localSurfaceBounds);
+  }
+  return coverBox.value_or(Box2d());
+}
+
+/// Whether \p layer leaves the accumulated coverage unchanged when \p op combines them.
+bool IsIdentityNoneMaskLayer(const components::ResolvedMaskLayer& layer, MaskComposite op) {
+  return layer.isNone && (op == MaskComposite::Add || op == MaskComposite::Exclude);
+}
+
+}  // namespace
+
+struct RendererDriver::MaskLayerContext {
+  Box2d fillBox;                  ///< Object bounding box of the masked element.
+  Box2d strokeBox;                ///< Stroke bounding box of the masked element.
+  Box2d viewBox;                  ///< The `view-box` reference box of the masked element.
+  Box2d coverBox;                 ///< Covers all that can be drawn into the current target.
+  Transform2d surfaceFromEntity;  ///< Placement of the masked element.
+};
+
+struct RendererDriver::MaskElementPlacement {
+  Box2d objectBounds;                     ///< Object bounding box of the masked element.
+  std::optional<Box2d> region;            ///< Mask region in user space.
+  MaskType type = MaskType::Luminance;    ///< Source of the coverage.
+  ColorInterpolation colorInterpolation;  ///< Color space of luminance.
+  MaskContentUnits contentUnits;          ///< Units of the mask content.
+  bool boundsIncomplete = false;          ///< Refused `<use>` invalidated object bounds.
+
+  /// Whether the content can cover anything. A stroked line has an object bounding box without an
+  /// area, which only matters to a region or content that is measured in units of that box.
+  [[nodiscard]] bool drawsContent() const {
+    return !boundsIncomplete && !(region && region->isEmpty()) &&
+           !(contentUnits == MaskContentUnits::ObjectBoundingBox && objectBounds.isEmpty());
+  }
+};
+
+std::optional<RendererDriver::MaskElementPlacement> RendererDriver::resolveMaskElement(
+    Registry& registry, const components::RenderingInstanceComponent& instance,
+    EntityHandle maskHandle, MaskMode mode) {
+  const auto maskComponent =
+      components::PresentedMaskComponent(*maskHandle.registry(), maskHandle.entity());
+  if (!maskComponent) {
+    return std::nullopt;
+  }
+  const bool needsObjectBounds =
+      maskComponent->maskUnits == MaskUnits::ObjectBoundingBox ||
+      maskComponent->maskContentUnits == MaskContentUnits::ObjectBoundingBox;
+  const bool boundsIncomplete = needsObjectBounds && SubtreeHasRefusedUse(registry, instance);
+  const Box2d objectBounds = maskObjectBounds(registry, instance, *maskComponent);
+  const auto [maskType, colorInterpolation] = MaskPaintOptions(maskHandle);
+  return MaskElementPlacement{
+      .objectBounds = objectBounds,
+      .region = MaskRegionBounds(maskHandle, *maskComponent, objectBounds),
+      .type = ApplyMaskModeOverride(maskType, mode),
+      .colorInterpolation = colorInterpolation,
+      .contentUnits = maskComponent->maskContentUnits,
+      .boundsIncomplete = boundsIncomplete,
+  };
+}
+
+Transform2d RendererDriver::pushMaskElement(const MaskElementPlacement& placement,
+                                            const Transform2d& surfaceFromEntity) {
+  PushMaskWithColorSpace(renderer_, placement.region, placement.type, placement.colorInterpolation);
+  if (placement.contentUnits != MaskContentUnits::ObjectBoundingBox) {
+    return std::exchange(surfaceFromCanvasTransform_, surfaceFromEntity);
+  }
+  const Transform2d entityFromMaskContent = Transform2d::Scale(placement.objectBounds.size()) *
+                                            Transform2d::Translate(placement.objectBounds.topLeft);
+  return std::exchange(surfaceFromCanvasTransform_, entityFromMaskContent * surfaceFromEntity);
+}
+
+int RendererDriver::renderSingleMaskElement(RenderingInstanceView& view, Registry& registry,
+                                            const components::RenderingInstanceComponent& instance,
+                                            const components::ResolvedMask& mask) {
+  const auto layers = mask.layers();
+  const EntityHandle maskHandle =
+      layers.empty() ? mask.reference.handle : layers[0].reference.handle;
+  const auto placement = resolveMaskElement(
+      registry, instance, maskHandle, layers.empty() ? MaskMode::MatchSource : layers[0].mode);
+  if (!placement) {
+    return 0;
+  }
+
+  if (verbose_) {
+    LogVerboseMaskStep(1, placement->region, surfaceFromCanvasTransform_,
+                       instance.worldFromEntityTransform, placement->contentUnits);
+  }
+  const Transform2d surfaceFromEntity =
+      instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
+  const std::uint64_t savedRefusals =
+      std::exchange(maskRefusalsBefore_, cssMaskWorkBudget_->refusals);
+  const Transform2d savedSurfaceFromCanvas = pushMaskElement(*placement, surfaceFromEntity);
+  recordRefusedContent(placement->boundsIncomplete);
+  if (mask.subtreeInfo.has_value()) {
+    renderMaskContents(view, registry, instance, mask, placement->drawsContent());
+  }
+
+  surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
+  if (lostMaskCoverage()) {
+    clearMaskCoverage();
+  }
+  maskRefusalsBefore_ = savedRefusals;
+  renderer_.transitionMaskToContent();
+  renderer_.setTransform(surfaceFromEntity);
+  return 1;
+}
+
+bool RendererDriver::isMaskedInstanceSuppressed(
+    const components::RenderingInstanceComponent& instance) const {
+  return instance.drawOrder <= maskSuppressedUntilDrawOrder_;
+}
+
+void RendererDriver::suppressMaskedInstance(
+    Registry& registry, const components::RenderingInstanceComponent& instance) {
+  maskSuppressedUntilDrawOrder_ =
+      std::max(maskSuppressedUntilDrawOrder_, ContentLastDrawOrder(registry, instance));
+}
+
+bool RendererDriver::replayMaskSubtree(RenderingInstanceView& replayView, Registry& registry,
+                                       const components::SubtreeInfo& subtree) {
+  ++maskReplayDepth_;
+  const int savedLossScopes = std::exchange(openLossScopes_, 0);
+  const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
+  const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
+  bool found = false;
+  {
+    RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_,
+                                                                          registry);
+    const RenderingInstanceView::SavedState savedPosition = replayView.save();
+    found = replayView.seek(subtree.firstRenderedEntity);
+    if (found) {
+      traverseRange(replayView, registry, subtree.firstRenderedEntity, subtree.lastRenderedEntity);
+    }
+    replayView.restore(savedPosition);
+  }
+  currentEntityMaskSuppressed_ = savedCurrentSuppressed;
+  maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
+  openLossScopes_ = savedLossScopes;
+  --maskReplayDepth_;
+  return found;
+}
+
+bool RendererDriver::drawMaskElementLayer(RenderingInstanceView& replayView, Registry& registry,
+                                          const components::RenderingInstanceComponent& instance,
+                                          const components::ResolvedMaskLayer& layer,
+                                          const MaskLayerContext& context) {
+  const auto placement = resolveMaskElement(registry, instance, layer.reference.handle, layer.mode);
+  if (!placement) {
+    return true;
+  }
+
+  renderer_.setTransform(context.surfaceFromEntity);
+  const Transform2d savedSurfaceFromCanvas = pushMaskElement(*placement, context.surfaceFromEntity);
+  recordRefusedContent(placement->boundsIncomplete);
+  bool replayed = true;
+  if (layer.subtreeInfo.has_value() && placement->drawsContent()) {
+    replayed = replayMaskSubtree(replayView, registry, *layer.subtreeInfo);
+  }
+  surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
+
+  replayed = replayed && !IsCancelRequested(activeCancelPoll_) && !lostMaskCoverage();
+  renderer_.transitionMaskToContent();
+  if (replayed) {
+    PaintParams whitePaint;
+    whitePaint.fill = PaintServer::Solid(css::Color(css::RGBA(255, 255, 255, 255)));
+    renderer_.setTransform(context.surfaceFromEntity);
+    renderer_.setPaint(whitePaint);
+    renderer_.drawRect(context.coverBox, StrokeParams{});
+  }
+  renderer_.popMask();
+  return replayed;
+}
+
+bool RendererDriver::drawCssImageLayer(Registry& registry,
+                                       const components::RenderingInstanceComponent& instance,
+                                       const components::ResolvedMaskLayer& layer,
+                                       const MaskLayerContext& context) {
+  const bool filtered = pushedFilterLayers_ > 0 || insideEnclosingFilterLayer_;
+  const Box2d surfaceBounds = fullSurfaceBounds();
+  const Vector2d rasterSize = surfaceBounds.size() * rasterFromSurfaceScale_;
+  const CssMaskLayerPlacement placement{
+      .originBox =
+          ResolveMaskOriginBox(layer.origin, context.fillBox, context.strokeBox, context.viewBox),
+      .paintBox =
+          layer.clip == MaskGeometryBox::NoClip
+              ? context.coverBox
+              : ResolveMaskClipBox(layer.clip, context.fillBox, context.strokeBox, context.viewBox),
+      .surfaceFromEntity = context.surfaceFromEntity,
+      .rasterFromSurfaceScale = rasterFromSurfaceScale_,
+      .visibleSurfaceBounds = filtered ? std::nullopt : std::optional(surfaceBounds),
+      .maxWindowRasterSize =
+          filtered ? FilteredPatternRasterLimit(rasterSize) : kMaxPatternTileRasterDimension,
+      .fontMetrics = components::LayoutSystem::resolveFontMetrics(
+          registry, instance.styleHandle(registry).entity(), context.viewBox),
+      .currentColor = MaskElementCurrentColor(registry, instance),
+  };
+  return DrawCssMaskLayer(renderer_, cssMaskGradients_, layer, placement);
+}
+
+void RendererDriver::skipAheadMaskSubtrees(RenderingInstanceView& view, Registry& registry,
+                                           const components::RenderingInstanceComponent& instance,
+                                           const components::ResolvedMask& mask) {
+  std::vector<components::SubtreeInfo> aheadSubtrees;
+  const auto drawOrder = [&](const components::SubtreeInfo& subtree) {
+    return registry.get<components::RenderingInstanceComponent>(subtree.firstRenderedEntity)
+        .drawOrder;
+  };
+  for (const auto& layer : mask.layers()) {
+    if (layer.subtreeInfo.has_value() && drawOrder(*layer.subtreeInfo) > instance.drawOrder) {
+      aheadSubtrees.push_back(*layer.subtreeInfo);
+    }
+  }
+  std::sort(aheadSubtrees.begin(), aheadSubtrees.end(),
+            [&](const components::SubtreeInfo& a, const components::SubtreeInfo& b) {
+              return drawOrder(a) < drawOrder(b);
+            });
+  for (const auto& subtree : aheadSubtrees) {
+    if (!view.done() && view.currentEntity() == subtree.firstRenderedEntity) {
+      skipDrawnContent(view, registry, subtree);
+    }
+  }
+}
+
+namespace {
+
+std::uint64_t MaskSubtreeInstanceCount(const Registry& registry,
+                                       const components::SubtreeInfo& subtree) {
+  const auto& first =
+      registry.get<components::RenderingInstanceComponent>(subtree.firstRenderedEntity);
+  const auto& last =
+      registry.get<components::RenderingInstanceComponent>(subtree.lastRenderedEntity);
+  return last.drawOrder >= first.drawOrder
+             ? static_cast<std::uint64_t>(last.drawOrder - first.drawOrder) + 1u
+             : 1u;
+}
+
+std::uint64_t TextInstanceReplayWorkUnits(const Registry& registry, Entity textRootEntity) {
+  std::uint64_t units = 0;
+  if (const auto* text = registry.try_get<components::ComputedTextComponent>(textRootEntity)) {
+    units += static_cast<std::uint64_t>(text->spans.size());
+    for (const auto& span : text->spans) {
+      if (span.end > span.start) {
+        units += static_cast<std::uint64_t>(span.end - span.start);
+      }
+    }
+  }
+  if (const auto* geom =
+          registry.try_get<components::ComputedTextGeometryComponent>(textRootEntity)) {
+    std::uint64_t glyphCount = 0;
+    for (const TextRun& run : geom->runs) {
+      glyphCount += static_cast<std::uint64_t>(run.glyphs.size());
+    }
+    units = std::max(units, glyphCount);
+  }
+  return units;
+}
+
+/// Returns the replay work of the filters of one instance.
+using FilterReplayWork = std::function<std::uint64_t(Entity)>;
+
+/// Replay work of the text and filters in \p subtree, besides one unit for each instance.
+std::uint64_t MaskSubtreeExtraWorkUnits(RenderingInstanceView& replayView, Registry& registry,
+                                        const FilterReplayWork& filterReplayWork,
+                                        const components::SubtreeInfo& subtree) {
+  const RenderingInstanceView::SavedState savedPosition = replayView.save();
+  std::uint64_t extraUnits = 0;
+  bool inSubtree = replayView.seek(subtree.firstRenderedEntity);
+  while (inSubtree && !replayView.done()) {
+    const Entity current = replayView.currentEntity();
+    if (const Entity textRootEntity = InstanceTextRootEntity(registry, replayView.get());
+        textRootEntity != entt::null) {
+      extraUnits += TextInstanceReplayWorkUnits(registry, textRootEntity);
+    }
+    extraUnits += filterReplayWork(current);
+    inSubtree = current != subtree.lastRenderedEntity;
+    replayView.advance();
+  }
+  replayView.restore(savedPosition);
+  return extraUnits;
+}
+
+/// Charges the gradients of \p layers to the frame, before any of them opens a surface.
+bool ReserveMaskGradientStops(std::span<const components::ResolvedMaskLayer> layers,
+                              RendererCssMaskWorkBudget& workBudget) {
+  std::uint64_t stopCount = 0;
+  for (const components::ResolvedMaskLayer& layer : layers) {
+    stopCount += layer.isCssImage() ? CssMaskLayerStopCost(layer) : 0;
+  }
+  return stopCount == 0 || workBudget.reserveGradientStops(stopCount);
+}
+
+/// Charges the replay of the `<mask>` content of \p layer to the frame.
+bool ReserveMaskReplayWork(RenderingInstanceView& replayView, Registry& registry,
+                           const FilterReplayWork& filterReplayWork,
+                           const components::ResolvedMaskLayer& layer,
+                           RendererCssMaskWorkBudget& workBudget) {
+  if (!layer.subtreeInfo.has_value()) {
+    return workBudget.reserveMaskReplay(1);
+  }
+  return workBudget.reserveMaskReplay(MaskSubtreeInstanceCount(registry, *layer.subtreeInfo)) &&
+         workBudget.reserveMaskReplay(
+             MaskSubtreeExtraWorkUnits(replayView, registry, filterReplayWork, *layer.subtreeInfo));
+}
+
+}  // namespace
+
+bool RendererDriver::drawMaskLayer(RenderingInstanceView& replayView, Registry& registry,
+                                   const components::RenderingInstanceComponent& instance,
+                                   const components::ResolvedMaskLayer& layer, MaskComposite op,
+                                   const MaskLayerContext& context) {
+  if (layer.isCssImage() && op == MaskComposite::Add) {
+    // SPEC: CSS Masking 1, section 7.8: `add` is Porter-Duff source over, which is how the gradient
+    // draws, so it needs no separate surface.
+    return drawCssImageLayer(registry, instance, layer, context);
+  }
+  const auto filterReplayWork = [this](Entity entity) { return preparedFilterReplayWork(entity); };
+  if (layer.isMaskElement() &&
+      !ReserveMaskReplayWork(replayView, registry, filterReplayWork, layer, *cssMaskWorkBudget_)) {
+    return false;
+  }
+  if (!cssMaskWorkBudget_->reserveMaskCompositePass()) {
+    return false;
+  }
+
+  bool drawn = true;
+  renderer_.pushMaskCompositeLayer(op);
+  if (layer.isCssImage()) {
+    drawn = drawCssImageLayer(registry, instance, layer, context);
+  } else if (layer.isMaskElement()) {
+    drawn = drawMaskElementLayer(replayView, registry, instance, layer, context);
+  }
+  renderer_.popMaskCompositeLayer();
+  return drawn;
+}
+
+std::optional<RendererDriver::MaskLayerContext> RendererDriver::resolveMaskLayerContext(
+    Registry& registry, const components::RenderingInstanceComponent& instance,
+    std::span<const components::ResolvedMaskLayer> layers) {
+  const EntityHandle styleHandle = instance.styleHandle(registry);
+  MaskLayerContext context;
+  if (std::any_of(layers.begin(), layers.end(),
+                  [](const components::ResolvedMaskLayer& layer) { return layer.isCssImage(); })) {
+    // INVARIANT: Measure the stroke first. That also measures the fill of the external content, for
+    // the object bounding box.
+    const ObjectStrokeBounds& stroke = objectStrokeBounds(registry, styleHandle.entity());
+    if (stroke.isIncomplete) {
+      return std::nullopt;
+    }
+    const std::optional<Box2d> fill = objectBoundingBox(registry, styleHandle.entity());
+    context.fillBox = fill.value_or(Box2d());
+    context.strokeBox = stroke.bounds.value_or(context.fillBox);
+    if (fill) {
+      // INVARIANT: The stroke box contains the fill box, also if the stroke of a part has no box
+      // because its outline is over a limit.
+      context.strokeBox = Box2d::Union(context.strokeBox, *fill);
+    }
+  } else {
+    context.fillBox = RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d());
+    context.strokeBox =
+        components::ShapeSystem().getStrokeBounds(styleHandle).value_or(context.fillBox);
+  }
+  context.viewBox = components::LayoutSystem().getViewBoxReferenceBox(styleHandle);
+  context.surfaceFromEntity = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
+  context.coverBox =
+      MaskCoverBox(context.viewBox, context.strokeBox,
+                   ComputeLocalSurfaceBounds(targetSurfaceBounds(), context.surfaceFromEntity));
+  return context;
+}
+
+int RendererDriver::renderMaskLayers(RenderingInstanceView& view, Registry& registry,
+                                     const components::RenderingInstanceComponent& instance,
+                                     const components::ResolvedMask& mask) {
+  const auto layers = mask.layers();
+  const bool paintsNothing =
+      std::all_of(layers.begin(), layers.end(),
+                  [](const components::ResolvedMaskLayer& layer) { return layer.isNone; });
+  // INVARIANT: Once the frame has used up its mask work, later elements with mask layers are hidden
+  // without a surface or a pass. An attempt for each of them would be work without a limit.
+  std::optional<MaskLayerContext> context;
+  if (!paintsNothing && !mask.isRejected() && !cssMaskWorkBudget_->anyRejected() &&
+      ReserveMaskGradientStops(layers, *cssMaskWorkBudget_)) {
+    context = resolveMaskLayerContext(registry, instance, layers);
+  }
+  if (!context) {
+    if (!paintsNothing || mask.isRejected()) {
+      recordRefusedMaskWork();
+    }
+    skipAheadMaskSubtrees(view, registry, instance, mask);
+    suppressMaskedInstance(registry, instance);
+    return 0;
+  }
+
+  // INVARIANT: Layers replay from a view of every instance. Mask content that an earlier element
+  // shares is not in the view of a range, and the layer would lose its coverage.
+  const bool hasMaskElement =
+      std::any_of(layers.begin(), layers.end(),
+                  [](const components::ResolvedMaskLayer& layer) { return layer.isMaskElement(); });
+  RenderingInstanceView& replayView =
+      hasMaskElement ? view.fullSnapshot(registry, maskContentWorkCounter()) : view;
+
+  const std::uint64_t savedRefusals =
+      std::exchange(maskRefusalsBefore_, cssMaskWorkBudget_->refusals);
+  PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
+  drawMaskLayers(replayView, registry, instance, layers, *context);
+  maskRefusalsBefore_ = savedRefusals;
+  renderer_.transitionMaskToContent();
+  skipAheadMaskSubtrees(view, registry, instance, mask);
+  renderer_.setTransform(context->surfaceFromEntity);
+  return 1;
+}
+
+void RendererDriver::drawMaskLayers(RenderingInstanceView& replayView, Registry& registry,
+                                    const components::RenderingInstanceComponent& instance,
+                                    std::span<const components::ResolvedMaskLayer> layers,
+                                    const MaskLayerContext& context) {
+  bool triedAnyLayer = false;
+  // SPEC: CSS Masking 1, section 7.8: layers combine from the last to the first, and the operator
+  // of the last layer has nothing below it to combine with.
+  for (std::size_t idx = layers.size(); idx-- > 0;) {
+    const auto& layer = layers[idx];
+    const MaskComposite op = idx + 1 == layers.size() ? MaskComposite::Add : layer.composite;
+    if (IsIdentityNoneMaskLayer(layer, op)) {
+      continue;
+    }
+    const bool cancelled = IsCancelRequested(activeCancelPoll_);
+    const bool drawn =
+        !cancelled && drawMaskLayer(replayView, registry, instance, layer, op, context);
+    triedAnyLayer = triedAnyLayer || !cancelled;
+    if (!drawn || lostMaskCoverage()) {
+      if (!cancelled) {
+        recordRefusedMaskWork();
+      }
+      // INVARIANT: An incomplete stack leaves no coverage, or it reveals content that a missing
+      // layer would hide. A layer that failed can have drawn a part of itself. Intersecting with an
+      // empty layer clears what is there.
+      if (triedAnyLayer) {
+        clearMaskCoverage();
+      }
+      return;
+    }
   }
 }
 
 int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
                                const components::RenderingInstanceComponent& instance,
                                const components::ResolvedMask& mask) {
-  const EntityHandle maskHandle = mask.reference.handle;
-  if (!maskHandle.valid()) {
+  if (isMaskedInstanceSuppressed(instance)) {
+    skipAheadMaskSubtrees(view, registry, instance, mask);
     return 0;
   }
-
-  const auto maskComponent =
-      components::PresentedMaskComponent(*maskHandle.registry(), maskHandle.entity());
-  if (!maskComponent) {
-    return 0;
+  const auto layers = mask.layers();
+  const bool isSingleMaskElement = (layers.empty() && mask.reference.valid()) ||
+                                   (layers.size() == 1 && layers[0].isMaskElement());
+  if (isSingleMaskElement) {
+    return renderSingleMaskElement(view, registry, instance, mask);
   }
-
-  SmallVector<const components::ResolvedMask*, 3> chain;
-  chain.push_back(&mask);
-
-  // INVARIANT: Use the object bounding box. Text has no computed path, so its shape bounds would be
-  // empty.
-  const Box2d shapeLocalBounds = maskObjectBounds(registry, instance, *maskComponent);
-
-  for (const auto* m : chain) {
-    const auto mc = m->reference.handle.valid()
-                        ? components::PresentedMaskComponent(*m->reference.handle.registry(),
-                                                             m->reference.handle.entity())
-                        : std::nullopt;
-    if (!mc) {
-      continue;
-    }
-
-    const std::optional<Box2d> maskBounds =
-        MaskRegionBounds(m->reference.handle, *mc, shapeLocalBounds);
-    const auto [maskType, colorInterpolation] = MaskPaintOptions(m->reference.handle);
-
-    if (verbose_) {
-      LogVerboseMaskStep(chain.size(), maskBounds, surfaceFromCanvasTransform_,
-                         instance.worldFromEntityTransform, mc->maskContentUnits);
-    }
-    PushMaskWithColorSpace(renderer_, maskBounds, maskType, colorInterpolation);
-
-    const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
-    surfaceFromCanvasTransform_ = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
-
-    if (mc->maskContentUnits == MaskContentUnits::ObjectBoundingBox) {
-      const Transform2d userSpaceFromMaskContent = Transform2d::Scale(shapeLocalBounds.size()) *
-                                                   Transform2d::Translate(shapeLocalBounds.topLeft);
-      surfaceFromCanvasTransform_ = userSpaceFromMaskContent * surfaceFromCanvasTransform_;
-    }
-
-    if (m->subtreeInfo.has_value()) {
-      renderMaskContents(view, registry, instance, *m, shapeLocalBounds);
-    }
-
-    surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
-    renderer_.transitionMaskToContent();
-  }
-
-  renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
-  return static_cast<int>(chain.size());
+  return layers.empty() ? 0 : renderMaskLayers(view, registry, instance, mask);
 }
 
 void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Registry& registry,
@@ -6329,10 +7815,13 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
       std::exchange(rasterFromSurfaceScale_, surface.rasterFromSurfaceScale);
   const std::optional<Vector2i> savedDrawSurfaceSize =
       std::exchange(drawSurfaceSize_, std::nullopt);
+  const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
+  const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
   const std::optional<Box2d> savedCullingBounds =
       std::exchange(cullingBounds_, surface.visibleBounds);
   const std::optional<Box2d> savedFullSurfaceBounds =
       std::exchange(fullSurfaceBounds_, surface.visibleBounds);
+  std::vector<Box2d> savedFilterCaptureBounds = std::exchange(filterCaptureBounds_, {});
 
   RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_, registry);
   if (subtreeAhead) {
@@ -6348,9 +7837,12 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
 
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
   rasterFromSurfaceScale_ = savedRasterFromSurfaceScale;
+  maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
+  currentEntityMaskSuppressed_ = savedCurrentSuppressed;
   drawSurfaceSize_ = savedDrawSurfaceSize;
   cullingBounds_ = savedCullingBounds;
   fullSurfaceBounds_ = savedFullSurfaceBounds;
+  filterCaptureBounds_ = std::move(savedFilterCaptureBounds);
 }
 
 bool RendererDriver::isActivePatternTile(const Registry& registry, Entity pattern) const {
@@ -6392,8 +7884,44 @@ bool RendererDriver::admitPatternTile(const components::ComputedPatternComponent
   return !isEmpty;
 }
 
+void RendererDriver::recordRefusedContent(bool refused) {
+  if (refused) {
+    recordLostContent();
+  }
+}
+
+void RendererDriver::recordRefusedPattern(Registry& registry,
+                                          const components::RenderingInstanceComponent& instance,
+                                          const components::PaintResolvedReference& ref) {
+  // INVARIANT: The referenced document of an external use draws the paint, not the use itself.
+  if (!ref.contentRefused ||
+      instance.dataHandle(registry).all_of<components::ExternalUseComponent>()) {
+    return;
+  }
+  const auto* pattern = ref.reference.handle.try_get<components::ComputedPatternComponent>();
+  recordRefusedContent(pattern != nullptr && admitPatternTile(*pattern));
+}
+
+void RendererDriver::recordRefusedHiddenUse(Registry& registry,
+                                            const components::RenderingInstanceComponent& instance,
+                                            bool filterHidesElement, bool cullDraw) {
+  if (instance.visible || filterHidesElement || cullDraw) {
+    return;
+  }
+  const auto* trees =
+      instance.styleHandle(registry).try_get<components::ComputedShadowTreeComponent>();
+  if (trees && trees->isRefused(components::ShadowBranchType::Main) &&
+      components::ShadowTreeSystem::refusedUseHasVisibleTarget(registry,
+                                                               instance.dataHandle(registry))) {
+    recordLostContent();
+  }
+}
+
 void RendererDriver::recordLostContent() {
   renderer_.recordLostContent();
+  if (cssMaskWorkBudget_ != renderer_.cssMaskWorkBudget()) {
+    cssMaskWorkBudget_->recordRefusal();
+  }
 }
 
 bool RendererDriver::drawPatternWindow(RenderingInstanceView& view, Registry& registry,
@@ -6479,6 +8007,7 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
                                    const components::PaintResolvedReference& refIn, bool forStroke,
                                    std::optional<std::uint64_t> spanSlot) {
   if (!refIn.subtreeInfo) {
+    recordRefusedPattern(registry, instance, refIn);
     return;
   }
 
@@ -6634,7 +8163,7 @@ bool CanShowPattern(Registry& registry, const components::RenderingInstanceCompo
   }
   const EntityHandle styleHandle = instance.styleHandle(registry);
   if (!components::ShapeSystem::geometryHandle(styleHandle)
-           .all_of<components::ComputedPathComponent>()) {
+           .any_of<components::ComputedPathComponent, components::RefusedComputedPathComponent>()) {
     return true;
   }
   // INVARIANT: The filter inputs `FillPaint` and `StrokePaint` show the paint of an element that is
@@ -6650,6 +8179,30 @@ bool CanShowPattern(Registry& registry, const components::RenderingInstanceCompo
   }
   return !forStroke || feedsFilter || ResolvedStrokeWidth(registry, instance, properties) > 0.0;
 }
+
+/// The reference of \p paint to a `<pattern>` with content to draw, or with content that a limit
+/// refused, or null.
+const components::PaintResolvedReference* DrawnPattern(
+    const components::ResolvedPaintServer& paint UTILS_LIFETIME_BOUND) {
+  const auto* ref = PatternReference(paint);
+  return ref != nullptr && (ref->subtreeInfo || ref->contentRefused) ? ref : nullptr;
+}
+
+#ifdef DONNER_TEXT_ENABLED
+/// Whether a draw of \p text with \p params lacks something of its span \p index because of a
+/// limit.
+bool LosesSpan(const PaintParams& paint, const components::ComputedTextComponent& text,
+               const TextParams& params, std::size_t index) {
+  const components::ComputedTextComponent::TextSpan& span = text.spans[index];
+  if (span.opacity <= 0.0 || !DrawsSpan(span, params)) {
+    return false;
+  }
+  return span.lostDecorations ||
+         (span.textPathRefused &&
+          (span.decorations != nullptr || TextRunFillCanLeaveMark(paint, text, index) ||
+           TextRunStrokeCanLeaveMark(paint, text, index)));
+}
+#endif
 
 }  // namespace
 
@@ -6714,9 +8267,10 @@ void RendererDriver::recordLostTextContent(const PaintParams& paint,
                                            const TextParams& params,
                                            const std::optional<ShownTextPatterns>& rendered) {
 #ifdef DONNER_TEXT_ENABLED
-  bool lost = std::ranges::any_of(text.spans, [&](const auto& span) {
-    return span.lostDecorations && span.opacity > 0.0 && DrawsSpan(span, params);
-  });
+  bool lost = false;
+  for (std::size_t i = 0; i < text.spans.size(); ++i) {
+    lost = lost || LosesSpan(paint, text, params, i);
+  }
   ForEachPatternShownByText(
       paint, text, params,
       [&](bool forStroke, const std::optional<std::uint64_t>& slot, bool isOwn) {
@@ -6739,15 +8293,17 @@ std::optional<RendererDriver::ShownTextPatterns> RendererDriver::renderPaintPatt
     RenderingInstanceView& view, Registry& registry,
     const components::RenderingInstanceComponent& instance, bool drawsElement,
     const std::function<bool()>& shouldCancel) {
+  const bool suppressed = isMaskedInstanceSuppressed(instance);
   std::optional<ShownTextPatterns> shownByText =
-      shownTextPatterns(registry, instance, drawsElement, shouldCancel);
+      shownTextPatterns(registry, instance, drawsElement && !suppressed, shouldCancel);
   for (const bool forStroke : {false, true}) {
-    const auto* ref = PatternReference(forStroke ? instance.resolvedStroke : instance.resolvedFill);
-    if (ref == nullptr || !ref->subtreeInfo) {
+    const auto* ref = DrawnPattern(forStroke ? instance.resolvedStroke : instance.resolvedFill);
+    if (ref == nullptr) {
       continue;
     }
-    if (shownByText ? shownByText->shown[static_cast<std::size_t>(forStroke)]
-                    : CanShowPattern(registry, instance, drawsElement, forStroke)) {
+    if (!suppressed &&
+        (shownByText ? shownByText->shown[static_cast<std::size_t>(forStroke)]
+                     : CanShowPattern(registry, instance, drawsElement, forStroke))) {
       renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
     } else {
       skipPatternContent(view, registry, instance, *ref);
@@ -6861,7 +8417,8 @@ void RendererDriver::skipUndrawnMarkerContent(
     RenderingInstanceView& view, Registry& registry,
     const components::RenderingInstanceComponent& instance, bool filterHidesElement,
     bool cullDraw) {
-  if (instance.visible && !filterHidesElement && !cullDraw) {
+  if (instance.visible && !filterHidesElement && !cullDraw &&
+      !isMaskedInstanceSuppressed(instance)) {
     return;
   }
   skipInlineMarkerContent(view, registry, instance);
@@ -7110,6 +8667,8 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   }
 
   if (marker.subtreeInfo) {
+    const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
+    const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
     RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_,
                                                                           registry);
     // INVARIANT: A shared marker subtree can lie behind the cursor of the caller. Rewind to find
@@ -7119,6 +8678,10 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
     traverseRange(view, registry, marker.subtreeInfo->firstRenderedEntity,
                   marker.subtreeInfo->lastRenderedEntity);
     view.restore(savedPosition);
+    maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
+    currentEntityMaskSuppressed_ = savedCurrentSuppressed;
+  } else {
+    recordRefusedContent(marker.contentRefused);
   }
 
   if (needsClip) {
@@ -7526,6 +9089,13 @@ void SetSubDocumentMedia(SVGDocument& subDocument, const css::MediaSettings& set
   registry.clear<components::ComputedSizedElementComponent>();
 }
 
+/// The element of \p document that a `<use>` with \p fragment shows, or `entt::null`. Without a
+/// fragment, that is the root of the document.
+Entity ExternalUseRoot(Registry& document, std::string_view fragment) {
+  return fragment.empty() ? document.ctx().get<components::SVGDocumentContext>().rootEntity
+                          : components::FindAttachedEntityByFragment(document, RcString(fragment));
+}
+
 }  // namespace
 
 void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view fragment,
@@ -7543,9 +9113,7 @@ void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view 
                                                                             child);
   const css::MediaEnvironment media = components::DocumentMediaEnvironment(hostRegistry);
   SetSubDocumentMedia(subDocument, media.settings, media.viewportSize);
-  const Entity root = fragment.empty()
-                          ? child.ctx().get<components::SVGDocumentContext>().rootEntity
-                          : components::FindAttachedEntityByFragment(child, RcString(fragment));
+  const Entity root = ExternalUseRoot(child, fragment);
   if (root == entt::null || !style.properties()) {
     return;
   }
@@ -7646,6 +9214,39 @@ void EnsureSubDocumentOccurrenceViewport(SVGDocument& subDocument, const Box2d& 
   }
 }
 
+std::optional<Box2d> PositiveSizeBox(const Vector2d& size) {
+  if (!std::isfinite(size.x) || !std::isfinite(size.y) || size.x <= 0.0 || size.y <= 0.0) {
+    return std::nullopt;
+  }
+  return Box2d::WithSize(size);
+}
+
+std::optional<Box2d> ResolveImageIntrinsicRect(
+    Registry& registry, const components::RenderingInstanceComponent& instance,
+    const EntityHandle& data, const Box2d& viewport) {
+  if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
+    if (!svgImage->subDocument) {
+      return std::nullopt;
+    }
+    SVGDocument subDocument = SVGDocument::CreateFromHandle(svgImage->subDocument);
+    const auto access = subDocument.writeAccess();
+    SetSubDocumentMedia(subDocument, ImageDocumentMediaSettings(registry, instance),
+                        viewport.size());
+    EnsureSubDocumentOccurrenceViewport(subDocument, viewport);
+    const Vector2i imageSize = subDocument.canvasSize();
+    return PositiveSizeBox(Vector2d(imageSize.x, imageSize.y));
+  }
+  if (const auto* lottieImage = data.try_get<components::LoadedLottieImageComponent>();
+      lottieImage != nullptr && lottieImage->animation != nullptr) {
+    return PositiveSizeBox(lottieImage->animation->size());
+  }
+  if (const auto* image = data.try_get<components::LoadedImageComponent>();
+      image != nullptr && image->image.has_value()) {
+    return PositiveSizeBox(Vector2d(image->image->width, image->image->height));
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 std::optional<Box2d> RendererDriver::ImagePaintedRect(
@@ -7656,30 +9257,14 @@ std::optional<Box2d> RendererDriver::ImagePaintedRect(
     return std::nullopt;
   }
   const Box2d& viewport = sizedElement->bounds;
-
-  Vector2i imageSize;
-  if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
-    if (!svgImage->subDocument) {
-      return std::nullopt;
-    }
-    SVGDocument subDocument = SVGDocument::CreateFromHandle(svgImage->subDocument);
-    const auto access = subDocument.writeAccess();
-    SetSubDocumentMedia(subDocument, ImageDocumentMediaSettings(registry, instance),
-                        viewport.size());
-    EnsureSubDocumentOccurrenceViewport(subDocument, viewport);
-    imageSize = subDocument.canvasSize();
-  } else if (const auto* image = data.try_get<components::LoadedImageComponent>();
-             image != nullptr && image->image.has_value()) {
-    imageSize = Vector2i(image->image->width, image->image->height);
-  }
-  if (imageSize.x <= 0 || imageSize.y <= 0) {
+  const std::optional<Box2d> imageRect =
+      ResolveImageIntrinsicRect(registry, instance, data, viewport);
+  if (!imageRect.has_value()) {
     return std::nullopt;
   }
-
-  const Box2d imageRect = Box2d::WithSize(Vector2d(imageSize.x, imageSize.y));
   const Box2d placed = ElementPreserveAspectRatio(data)
-                           .elementContentFromViewBoxTransform(viewport, imageRect)
-                           .transformBox(imageRect);
+                           .elementContentFromViewBoxTransform(viewport, *imageRect)
+                           .transformBox(*imageRect);
   const Vector2d topLeft(std::max(placed.topLeft.x, viewport.topLeft.x),
                          std::max(placed.topLeft.y, viewport.topLeft.y));
   const Vector2d bottomRight(std::min(placed.bottomRight.x, viewport.bottomRight.x),
@@ -7694,8 +9279,9 @@ void RendererDriver::drawAdmittedSubDocument(SVGDocument& subDocument, const Box
                                              const PreserveAspectRatio& aspectRatio,
                                              const Transform2d& parentAbsoluteTransform,
                                              Registry& hostRegistry, Entity hostEntity) {
-  if (!std::isfinite(viewportBounds.width()) || !std::isfinite(viewportBounds.height()) ||
-      viewportBounds.width() <= 0.0 || viewportBounds.height() <= 0.0) {
+  if (shouldStopTraversal() || !std::isfinite(viewportBounds.width()) ||
+      !std::isfinite(viewportBounds.height()) || viewportBounds.width() <= 0.0 ||
+      viewportBounds.height() <= 0.0) {
     return;
   }
   EnsureSubDocumentOccurrenceViewport(subDocument, viewportBounds);
@@ -7732,6 +9318,9 @@ void RendererDriver::drawAdmittedSubDocument(SVGDocument& subDocument, const Box
 void RendererDriver::drawExternalUseInstance(SVGDocument& subDocument, std::string_view fragmentId,
                                              const Transform2d& parentAbsoluteTransform,
                                              Registry& hostRegistry, Entity hostEntity) {
+  if (shouldStopTraversal()) {
+    return;
+  }
   hostRegistry.get_or_emplace<components::FontPaintDependenciesComponent>(hostEntity).prepared =
       true;
   prepareSubDocument(subDocument);
@@ -7839,6 +9428,13 @@ std::span<const std::pair<int, Entity>> RendererDriver::externalUsesInSubtree(
   return std::span<const std::pair<int, Entity>>(first, last);
 }
 
+bool RendererDriver::externalUseLacksContent(
+    Registry& registry, const components::RenderingInstanceComponent& instance) {
+  return std::ranges::any_of(externalUsesInSubtree(registry, instance), [&](const auto& use) {
+    return registry.get<components::RenderingInstanceComponent>(use.second).lacksRefusedContent;
+  });
+}
+
 const std::vector<std::pair<int, Entity>>& RendererDriver::externalUseInstances(
     Registry& registry) {
   const auto [entry, inserted] = externalUseInstances_.try_emplace(&registry);
@@ -7863,21 +9459,31 @@ const std::vector<std::pair<int, Entity>>& RendererDriver::externalUseInstances(
 
 void RendererDriver::forgetEffectBounds(const Registry& registry) {
   objectBoundsCache_.erase(&registry);
+  objectStrokeBoundsCache_.erase(&registry);
   externalUseGeometryCache_.erase(&registry);
   externalUseInstances_.erase(&registry);
 }
 
 void RendererDriver::forgetAllEffectBounds() {
   objectBoundsCache_.clear();
+  objectStrokeBoundsCache_.clear();
   externalUseGeometryCache_.clear();
   externalUseGeometryPaths_.clear();
   externalUseInstances_.clear();
 }
 
 void RendererDriver::resetFrameEffectState() {
+  // INVARIANT: Forget which draw orders a mask hides. The next draw into this frame can be of
+  // another document or of an earlier range, whose draw orders are lower.
+  maskSuppressedUntilDrawOrder_ = -1;
+  currentEntityMaskSuppressed_ = false;
+  pushedFilterStageLive_.clear();
   clearPreparedFilters();
+  cssMaskGradients_.clear();
   forgetAllEffectBounds();
   pushedFilterLayers_ = 0;
+  filterCaptureBounds_.clear();
+  openLossScopes_ = 0;
 }
 
 void RendererDriver::applyExternalUseClipBounds(
@@ -7888,7 +9494,10 @@ void RendererDriver::applyExternalUseClipBounds(
       externalUses.begin() == externalUses.end()) {
     return;
   }
-  if (const auto bounds = objectBoundingBox(registry, instance.styleHandle(registry).entity())) {
+  const auto bounds = objectBoundingBox(registry, instance.styleHandle(registry).entity());
+  // INVARIANT: Ask after the box is measured, because that finds what the external uses lack.
+  recordRefusedContent(externalUseLacksContent(registry, instance));
+  if (bounds) {
     const auto* clipPaths =
         instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>();
     if (!clipPaths) {
@@ -7919,23 +9528,56 @@ components::BoundsGeometryCollector RendererDriver::geometryCollector(
 }
 
 const std::vector<components::BoundsGeometryPiece>& RendererDriver::externalUseGeometry(
-    Registry& hostRegistry, Entity hostEntity) {
+    Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke) {
   if (const auto cached = externalUseGeometryCache_[&hostRegistry].find(hostEntity);
-      cached != externalUseGeometryCache_[&hostRegistry].end()) {
+      stroke == nullptr && cached != externalUseGeometryCache_[&hostRegistry].end()) {
     return cached->second;
   }
   std::vector<components::BoundsGeometryPiece> geometry =
-      measureExternalUseGeometry(hostRegistry, hostEntity);
+      measureExternalUseGeometry(hostRegistry, hostEntity, stroke);
   // INVARIANT: Measuring can add entries for other registries, so do not reuse an earlier lookup.
-  return externalUseGeometryCache_[&hostRegistry][hostEntity] = std::move(geometry);
+  // Keep geometry from an earlier measurement, because this one can be over the allowance.
+  return externalUseGeometryCache_[&hostRegistry]
+      .try_emplace(hostEntity, std::move(geometry))
+      .first->second;
+}
+
+const RendererDriver::ObjectStrokeBounds& RendererDriver::objectStrokeBounds(Registry& registry,
+                                                                             Entity entity) {
+  if (const auto cached = objectStrokeBoundsCache_[&registry].find(entity);
+      cached != objectStrokeBoundsCache_[&registry].end()) {
+    return cached->second;
+  }
+  ObjectStrokeBounds result;
+  addObjectStrokeBounds(registry, entity, Transform2d(), result);
+  return objectStrokeBoundsCache_[&registry][entity] = result;
+}
+
+void RendererDriver::addObjectStrokeBounds(Registry& registry, Entity entity,
+                                           const Transform2d& targetFromEntity,
+                                           ObjectStrokeBounds& result) {
+  const auto& instance = registry.get<components::RenderingInstanceComponent>(entity);
+  result.add(
+      components::ShapeSystem().getStrokeBounds(instance.styleHandle(registry), targetFromEntity));
+  const Transform2d targetFromWorld =
+      instance.worldFromEntityTransform.inverse() * targetFromEntity;
+  for (const auto& [drawOrder, use] : externalUsesInSubtree(registry, instance)) {
+    if (result.isIncomplete) {
+      return;
+    }
+    const auto& useInstance = registry.get<components::RenderingInstanceComponent>(use);
+    const ExternalStrokeTarget stroke{useInstance.worldFromEntityTransform * targetFromWorld,
+                                      result};
+    (void)externalUseGeometry(registry, use, &stroke);
+  }
 }
 
 std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseGeometry(
-    Registry& hostRegistry, Entity hostEntity) {
-  const auto& instance = hostRegistry.get<components::RenderingInstanceComponent>(hostEntity);
+    Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke) {
+  auto& instance = hostRegistry.get<components::RenderingInstanceComponent>(hostEntity);
   const auto* externalUse =
       instance.dataHandle(hostRegistry).try_get<components::ExternalUseComponent>();
-  if (externalUse == nullptr || !externalUse->subDocument || externalUse->fragment.empty()) {
+  if (externalUse == nullptr || !externalUse->subDocument) {
     return {};
   }
   const auto& style = instance.styleHandle(hostRegistry).get<components::ComputedStyleComponent>();
@@ -7950,7 +9592,7 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
                                                                             child);
   const css::MediaEnvironment media = components::DocumentMediaEnvironment(hostRegistry);
   SetSubDocumentMedia(subDocument, media.settings, media.viewportSize);
-  const Entity root = components::FindAttachedEntityByFragment(child, externalUse->fragment);
+  const Entity root = ExternalUseRoot(child, externalUse->fragment);
   if (root == entt::null || !style.properties()) {
     return {};
   }
@@ -7962,9 +9604,16 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
       externalUseStyleWork_, warningSink_, verbose_,
       [&] { return hostFontOverlay(hostRegistry, child); }, ExternalWorkCharge::Measure);
   if (!scope.installed()) {
+    if (stroke != nullptr) {
+      stroke->result.isIncomplete = true;
+    }
     return {};
   }
-  const ExternalUseInstanceScope instanceScope(child, root, EntityHandle(hostRegistry, hostEntity));
+  // INVARIANT: A document that is used as a whole keeps its own size, as it does when it is drawn.
+  std::optional<ExternalUseInstanceScope> instanceScope;
+  if (!externalUse->fragment.empty()) {
+    instanceScope.emplace(child, root, EntityHandle(hostRegistry, hostEntity));
+  }
   // INVARIANT: The render tree can hold the instance of another occurrence, so prepare it for this
   // one.
   components::ExternalUseStyleRetention::PrepareInstance(child);
@@ -7972,25 +9621,58 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
   // INVARIANT: Bounds measured in this registry belong to the layout of one occurrence, so forget
   // them before and after.
   forgetEffectBounds(child);
+  std::vector<components::BoundsGeometryPiece> geometry =
+      measurePreparedExternalUse(child, root, instance, stroke);
+  forgetEffectBounds(child);
+  return geometry;
+}
+
+std::vector<components::BoundsGeometryPiece> RendererDriver::measurePreparedExternalUse(
+    Registry& child, Entity root, components::RenderingInstanceComponent& use,
+    const ExternalStrokeTarget* stroke) {
   const EntityHandle target(child, root);
   std::vector<components::BoundsGeometryPiece> geometry;
   if (const auto* rootInstance = child.try_get<components::RenderingInstanceComponent>(root)) {
     // INVARIANT: Use the instance transform, which includes the viewBox transform of a document
     // root. The layout helper leaves that out.
     const Transform2d useFromRoot = rootInstance->worldFromEntityTransform;
+    // INVARIANT: Measure the stroke first. That also measures the geometry of nested external uses,
+    // which the geometry of the root then takes from the cache.
+    if (stroke != nullptr) {
+      addObjectStrokeBounds(child, root, useFromRoot * stroke->targetFromUse, stroke->result);
+    }
     collectObjectGeometry(child, root, useFromRoot, geometry);
+    // INVARIANT: Set this in each frame that measures the content. A change of the host can build
+    // the instance of the `<use>` again, without the mark.
+    if (rootInstance->lacksRefusedContent || externalUseLacksContent(child, *rootInstance)) {
+      use.lacksRefusedContent = true;
+    }
   } else {
     const Transform2d useFromRoot = components::LayoutSystem().getEntityFromWorldTransform(target);
+    if (stroke != nullptr) {
+      stroke->result.add(
+          components::ShapeSystem().getStrokeBounds(target, useFromRoot * stroke->targetFromUse));
+    }
     (void)components::ShapeSystem().collectShapeGeometry(target, useFromRoot,
                                                          geometryCollector(geometry));
   }
-  forgetEffectBounds(child);
   return geometry;
 }
 
 void RendererDriver::traverseSubDocument(Registry& registry) {
+  if (shouldStopTraversal()) {
+    return;
+  }
   // INVARIANT: Copy the entities before preparing filters, which can reorder instance storage.
   const std::vector<Entity> entities = CollectMainEntities(registry);
+  if (maskReplayDepth_ > 0) {
+    const std::uint64_t subEntities =
+        std::max<std::uint64_t>(1u, static_cast<std::uint64_t>(entities.size()));
+    if (!cssMaskWorkBudget_->reserveMaskReplay(subEntities)) {
+      recordRefusedMaskWork();
+      return;
+    }
+  }
   // INVARIANT: Cached bounds of this registry can belong to the layout of another occurrence, so
   // forget them.
   forgetEffectBounds(registry);
@@ -8000,8 +9682,11 @@ void RendererDriver::traverseSubDocument(Registry& registry) {
   // sub-document must not cull against the surface while it is open.
   const bool hostInsideFilterLayer =
       std::exchange(insideEnclosingFilterLayer_, pushedFilterLayers_ != 0);
+  const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
+  const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
   prepareFilterGraphs(registry, entities);
   RenderingInstanceView view(registry, entities);
+  view.setStopPredicate(&ShouldStopTraversalThunk, this);
   traverse(view, registry);
   // INVARIANT: A subtree whose last entity was not visited leaves its layers open. Close them, or
   // the layer stack of the host becomes unbalanced.
@@ -8009,6 +9694,8 @@ void RendererDriver::traverseSubDocument(Registry& registry) {
     popEndedSubtrees(subtreeMarkers_, subtreeMarkers_.back().lastEntity);
   }
   forgetEffectBounds(registry);
+  maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
+  currentEntityMaskSuppressed_ = savedCurrentSuppressed;
   insideEnclosingFilterLayer_ = hostInsideFilterLayer;
   subtreeMarkers_ = std::move(hostSubtreeMarkers);
   hostFilters.reset();

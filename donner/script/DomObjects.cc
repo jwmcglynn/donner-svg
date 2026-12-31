@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "donner/base/VectorUtils.h"
+#include "donner/script/DomTokenList.h"
 
 namespace donner::script {
 
@@ -61,18 +62,32 @@ bool DomObjects::start(JSContext* context, ScriptEngine& engine) {
       .finalizer = &DomObjects::FinalizeElement,
       .gc_mark = &DomObjects::MarkElement,
   };
-  static constexpr std::array<const char*, kElementViewCount> kViewNames = {
-      "DOMTokenList", "CSSStyleDeclaration", "SVGAnimatedString", "SVGAnimatedLength",
-      "SVGLength",    "SVGAnimatedNumber",   "SVGAnimatedRect",   "SVGRect"};
+  struct ViewClass {
+    const char* name;
+    JSClassExoticMethods* properties = nullptr;
+  };
+  const std::array<ViewClass, kElementViewCount> views = {{
+      {"DOMTokenList", &TokenListIndexes()},
+      {"CSSStyleDeclaration"},
+      {"SVGAnimatedString"},
+      {"SVGAnimatedLength"},
+      {"SVGLength"},
+      {"SVGAnimatedNumber"},
+      {"SVGAnimatedRect"},
+      {"SVGRect"},
+      {"DOMTokenList", &TokenListIndexes()},
+  }};
   JS_NewClassID(runtime, &elementClass_);
-  if (!events_.start(context) || JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
+  if (!events_.start(context) || !urls_.start(context) ||
+      JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
     return false;
   }
   for (std::size_t i = 0; i < kElementViewCount; ++i) {
     const JSClassDef viewClass = {
-        .class_name = kViewNames[i],
+        .class_name = views[i].name,
         .finalizer = &DomObjects::FinalizeView,
         .gc_mark = &DomObjects::MarkView,
+        .exotic = views[i].properties,
     };
     JS_NewClassID(runtime, &viewClasses_[i]);
     if (JS_NewClass(runtime, viewClasses_[i], &viewClass) != 0) {
@@ -88,6 +103,12 @@ std::optional<svg::SVGDocument> DomObjects::document() const {
     return std::nullopt;
   }
   return svg::SVGDocument::CreateFromHandle(std::move(handle));
+}
+
+void DomObjects::setGeometryPrototype(JSContext* context, GeometryInterface geometryInterface,
+                                      JSValue prototype) {
+  JSValue& slot = geometryPrototypes_[static_cast<std::size_t>(geometryInterface)];
+  JS_FreeValue(context, std::exchange(slot, prototype));
 }
 
 void DomObjects::setViewPrototype(JSContext* context, ElementView view, JSValue prototype) {
@@ -137,6 +158,14 @@ JSValue DomObjects::view(JSContext* context, JSValueConst elementObject, Element
   JS_DupValue(context, node.object);
   node.views.push_back(std::make_unique<View>(View{&node, view, attribute, object}));
   JS_SetOpaque(object, node.views.back().get());
+  if (const ViewInitializer init = viewInitializers_[static_cast<std::size_t>(view)];
+      init && !init(context, object)) {
+    JS_SetOpaque(object, nullptr);
+    node.views.pop_back();
+    JS_FreeValue(context, node.object);
+    JS_FreeValue(context, object);
+    return JS_EXCEPTION;
+  }
   return JS_DupValue(context, object);
 }
 

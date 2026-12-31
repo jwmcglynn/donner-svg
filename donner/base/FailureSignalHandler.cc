@@ -11,6 +11,8 @@
 
 #if defined(__linux__)
 #include <ucontext.h>
+#elif defined(__APPLE__)
+#include <sys/ucontext.h>
 #endif
 
 #include <array>
@@ -46,6 +48,12 @@ constexpr size_t kNumFailureSignals = sizeof(kFailureSignals) / sizeof(kFailureS
 std::array<struct sigaction, kNumFailureSignals>& previousActions() {
   static std::array<struct sigaction, kNumFailureSignals> actions = {};
   return actions;
+}
+
+/// Whether local symbols are missing from this program, set when the handlers are installed.
+bool& localSymbolsMissing() {
+  static bool missing = false;
+  return missing;
 }
 
 /// Returns storage for the fixed demangling buffer.
@@ -129,9 +137,9 @@ const char* tryDemangleIntoFixedBuffer(const char* mangled) {
 
 /// Print a single backtrace frame, attempting to demangle the symbol into the fixed buffer.
 ///
-/// `dladdr` names only exported symbols, so frames in an executable linked without `-rdynamic`
-/// carry no name. The printed offset from the image's load address still resolves offline against
-/// the same binary, for example with `llvm-symbolizer`.
+/// On Linux, `dladdr` names only exported symbols, so frames in an executable linked without
+/// `-rdynamic` carry no name. The printed offset from the image's load address still resolves
+/// offline against the same binary, for example with `llvm-symbolizer`.
 void printBacktraceFrame(void* frame) {
   Dl_info info{};
   if (!dladdr(frame, &info)) {
@@ -204,8 +212,10 @@ void prewarmSymbolization() {
 /// interrupted code, and it cannot always continue from there: a call through a null function
 /// pointer stops at program counter 0, which glibc drops, leaving the trace empty, and a jump to
 /// any other unmapped address faults again inside the unwinder, which ends the process before the
-/// trace prints. The registers still name the faulting call site: on AArch64, a call leaves the
-/// caller's return address in the link register until the callee saves it.
+/// trace prints. On macOS, `backtrace` follows saved frame pointers only, so the trace starts at
+/// the caller of the interrupted function. The registers still name the faulting call site: on
+/// AArch64, a call leaves the caller's return address in the link register until the callee saves
+/// it.
 void printFaultRegisters(const siginfo_t* info, const void* context) {
   if (info != nullptr && (info->si_signo == SIGSEGV || info->si_signo == SIGBUS)) {
     writeToStderr("Fault address: ");
@@ -224,6 +234,16 @@ void printFaultRegisters(const siginfo_t* info, const void* context) {
   const auto* ucontext = static_cast<const ucontext_t*>(context);
   printLabelledAddress("Interrupted PC:", static_cast<uintptr_t>(ucontext->uc_mcontext.pc));
   printLabelledAddress("Link register: ", static_cast<uintptr_t>(ucontext->uc_mcontext.regs[30]));
+#elif defined(__APPLE__) && defined(__x86_64__)
+  const auto* ucontext = static_cast<const ucontext_t*>(context);
+  printLabelledAddress("Interrupted PC:",
+                       static_cast<uintptr_t>(ucontext->uc_mcontext->__ss.__rip));
+#elif defined(__APPLE__) && defined(__aarch64__)
+  const auto* ucontext = static_cast<const ucontext_t*>(context);
+  printLabelledAddress("Interrupted PC:",
+                       __darwin_arm_thread_state64_get_pc(ucontext->uc_mcontext->__ss));
+  printLabelledAddress("Link register: ",
+                       __darwin_arm_thread_state64_get_lr(ucontext->uc_mcontext->__ss));
 #endif
 }
 
@@ -270,6 +290,11 @@ void failureSignalHandler(int signo, siginfo_t* info, void* context) {
     for (int i = 2; i < numFrames; ++i) {
       printBacktraceFrame(frames[static_cast<size_t>(i)]);
     }
+    if (localSymbolsMissing()) {
+      writeToStderr(
+          "Note: this program has no local symbols, so a frame above can show the name of another "
+          "function. The offset after the program name is right.\n");
+    }
   }
   printWordAtStackPointer(context);
 
@@ -281,9 +306,25 @@ void failureSignalHandler(int signo, siginfo_t* info, void* context) {
   raise(signo);
 }
 
+/// Whether `dladdr` cannot name a local function of this program.
+///
+/// macOS's `dladdr` also names local and hidden functions, unless the linker (`-x`) or `strip`
+/// removed their symbols. It then returns the nearest symbol before the address, which belongs to
+/// another function. On Linux, `dladdr` gives no name for a local function, so none is wrong.
+bool detectMissingLocalSymbols() {
+#if defined(__APPLE__)
+  const void* localFunction = reinterpret_cast<const void*>(&failureSignalHandler);
+  Dl_info info{};
+  return dladdr(localFunction, &info) == 0 || info.dli_saddr != localFunction;
+#else
+  return false;
+#endif
+}
+
 /// Replace the crash dispositions, recording what was there before.
 void installHandlers() {
   prewarmSymbolization();
+  localSymbolsMissing() = detectMissingLocalSymbols();
 
   for (size_t i = 0; i < kNumFailureSignals; ++i) {
     struct sigaction action = {};

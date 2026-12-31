@@ -126,7 +126,8 @@ public:
 
   /// Capture current hit geometry and targets for interaction with the corresponding rendered
   /// frame. Targets resolve as for \ref findIntersecting, so they remain valid document elements
-  /// after later render-tree rebuilds.
+  /// after later render-tree rebuilds. Unlike \ref findIntersecting, a snapshot hits a `<text>` in
+  /// the whole box around its glyphs, by the properties of the `<text>` itself.
   /// @return A snapshot; check \ref HitTestSnapshot::complete for budget exhaustion.
   std::shared_ptr<const HitTestSnapshot> captureHitTest();
 
@@ -176,6 +177,11 @@ public:
    * mask and marker content is painted as part of the element that references it and is never
    * returned.
    *
+   * A `<text>` is hit where one of its characters is, spaces and the spacing after a character
+   * included. The `pointer-events`, `visibility` and paint of the element that owns the character
+   * decide, so a `<tspan>` can receive events in a `<text>` that does not. EditorSelection hits a
+   * visible text in the whole box around its glyphs.
+   *
    * @param point Position in document coordinates.
    * @param mode SVG event targeting by default; EditorSelection ignores pointer-events while
    * retaining visible painted geometry. Neither mode changes the document's properties.
@@ -207,10 +213,11 @@ public:
       double strokeTolerance = 0.0);
 
   /**
-   * Returns the inherited CSS cursor value for the topmost interactive element at a point.
-   * Relative cursor URLs (in `url()` and `image-set()`) are resolved against the declaring
-   * imported stylesheet URL and, when \ref SVGDocument::Settings::documentUrl is set, against the
-   * document base URL. An `image-set()` is returned with all its options, without choosing one.
+   * Returns the inherited CSS cursor value for the topmost interactive element at a point. Over
+   * text, this is the element that owns the character there, such as a `<tspan>`. Relative cursor
+   * URLs (in `url()` and `image-set()`) are resolved against the declaring imported stylesheet URL
+   * and, when \ref SVGDocument::Settings::documentUrl is set, against the document base URL. An
+   * `image-set()` is returned with all its options, without choosing one.
    *
    * @param point Position in document coordinates, as for \ref findIntersecting.
    * @return Ordered image candidates and keyword fallback, or `std::nullopt` when no element is
@@ -261,13 +268,13 @@ public:
    * Resolution follows the document-tree ancestor chain. Inside a hit `<text>` it starts at the
    * element that owns the character whose cell is under the point, so an inline `<a>` resolves over
    * its own text, spaces included, and wins over a link around the `<text>`. The cell spans the
-   * character's advance and the font's ascent and descent. A character whose element has
-   * `pointer-events="none"`, or whose value requires it to be visible or painted when it is not, is
-   * skipped, and so is one that a `clip-path` hides at the point. Points of the `<text>` that are
-   * on no such character, such as a gap made by `dx`, resolve to a link around the whole `<text>`,
-   * if any. The work per query for text on a path with `method="stretch"` is limited. If the search
-   * reaches the limit before it finds such a character, it ends, and the point resolves the same
-   * way. Whether the `<text>` is hit at all is decided as for \ref findIntersecting. For a `<use>`
+   * character's advance, the spacing after it, and the font's ascent and descent. A character whose
+   * element has `pointer-events="none"`, or whose value requires it to be visible or painted when
+   * it is not, is skipped, and so is one that a `clip-path` hides at the point. A point on no such
+   * character, such as in a gap made by `dx`, does not hit the `<text>`, except with
+   * `pointer-events="bounding-box"`, where it resolves to a link around the whole `<text>`, if any.
+   * The work per query for text on a path with `method="stretch"` is limited. If the search reaches
+   * the limit before it finds such a character, the `<text>` is not hit either. For a `<use>`
    * hit, the nearest link in the instantiated branch takes precedence over links wrapping the
    * `<use>`.
    *
@@ -380,6 +387,25 @@ public:
   PointerEventResult dispatchPointerEvent(PointerAction action, const Vector2d& point,
                                           const PointerInput& input);
 
+  /**
+   * \overload
+   *
+   * For an application that shows frames later than it changes the document. The events go to what
+   * was at the position in the frame that the user saw, not to what is there now. The frame has a
+   * `<text>` in the whole box around its glyphs, by the properties of the `<text>` itself. If one
+   * of its characters is there now, the events go to the element that owns it, such as a `<tspan>`,
+   * and otherwise to the `<text>`.
+   *
+   * @param action What the pointer did.
+   * @param point Position in document coordinates.
+   * @param input The pointer and the keys that are held.
+   * @param target Result of \ref HitTestSnapshot::pointerTargetAt for the frame. If it is empty or
+   *   was removed from the document, the events go to the root element.
+   */
+  PointerEventResult dispatchPointerEvent(PointerAction action, const Vector2d& point,
+                                          const PointerInput& input,
+                                          const std::optional<PointerTarget>& target);
+
   /// \overload For a mouse, without any key.
   PointerEventResult dispatchPointerEvent(PointerAction action, const Vector2d& point) {
     return dispatchPointerEvent(action, point, PointerInput());
@@ -400,8 +426,10 @@ public:
    * Move the focus to an element, and send `blur` and `focusout` to the element that had it and
    * `focus` and `focusin` to the new one. Does nothing if the element already has the focus.
    *
-   * An element that is hidden while it has the focus keeps it until a press or a call moves the
-   * focus.
+   * The document has the focus, not the controller: all controllers of a document share it, also
+   * with \ref donner::svg::SVGElement::focus and with scripts. An element that is hidden while it
+   * has the focus keeps it until a press or a call moves the focus. An element that is removed or
+   * moved loses it without events, and does not get it back.
    *
    * @param element Element of the document that is the root element, a link, or has a `tabindex`.
    *   It has to be rendered, but not to be visible.
@@ -412,7 +440,8 @@ public:
   /// Take the focus from the element that has it, if any, and send `blur` and `focusout` to it.
   void blur();
 
-  /// Element that has the focus. Empty if there is none, or while it is not in the document.
+  /// Element of the document that has the focus, if any. Another controller or a script can have
+  /// moved it there.
   std::optional<SVGElement> focusedElement() const;
 
   /// Find the shadow hit path for one particular instance, ignoring other canvas objects.
@@ -526,6 +555,10 @@ private:
   /// Get what is at a position: the frontmost element, or the root element if there is none.
   PointerPath pathAt(const Vector2d& point);
 
+  /// Get what is at a position if \p target, a target in an earlier frame, is a `<text>` that is
+  /// still there. The result then starts with the element that owns the character.
+  std::optional<PointerPath> pathInText(const Vector2d& point, const PointerTarget& target);
+
   /**
    * Send one event to listeners and to the declarative animations that wait for it.
    *
@@ -569,9 +602,17 @@ private:
   void sendMoveToEach(std::string_view type, const std::vector<EventTarget>& targets,
                       const EventTarget& related, const DomEventInit& init);
 
+  /// Send the events for an action of a pointer.
+  /// @param action What the pointer did.
+  /// @param point Position in document coordinates.
+  /// @param input The pointer and the keys that are held.
+  /// @param path What is at the position. Empty if the pointer left.
+  PointerEventResult dispatchToPath(PointerAction action, const Vector2d& point,
+                                    const PointerInput& input, PointerPath path);
+
   /// Update the state of a pointer for an action, without sending events.
   PointerChange updatePointer(PointerAction action, const Vector2d& point,
-                              const PointerInput& input);
+                              const PointerInput& input, PointerPath path);
 
   /// Send the pointer event and the mouse event of an action, and move the focus after a press.
   /// @return False if a listener prevented a default action.
@@ -594,20 +635,10 @@ private:
   /// Read again where a link goes. Empty if it is no longer a link.
   std::optional<LinkHit> updateLink(std::optional<LinkHit> link) const;
 
-  /// Move the focus to \p next, or take it away if empty, and send the events for it.
-  void moveFocus(const std::optional<SVGElement>& next);
-
-  /// Return whether the document takes input, which depends on its \ref ProcessingMode.
-  bool acceptsInput() const;
-
-  /// Return whether \ref focus can give the focus to an element now.
-  bool canFocus(const SVGElement& element) const;
-
   class InputScope;
 
   SVGDocument document_;
   std::map<int, PointerState> pointers_;  ///< By \ref PointerInput::pointerId.
-  std::optional<SVGElement> focused_;     ///< Can be an element that is no longer in the document.
   DomEvent::EndFlag input_;               ///< Exists while events for one input are sent.
 };
 

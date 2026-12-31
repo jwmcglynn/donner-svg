@@ -27,8 +27,12 @@ if [[ "$cxx_version" != *"g++"* && "$cxx_version" != *"GCC"* && "$cxx_version" !
   exit 1
 fi
 
+# The machines that run this have no GPU, so the consumer draws on the CPU.
 cd "$CONSUMER_DIR"
-bazelisk test --override_module=donner-svg=../.. "$@" \
+bazelisk test --override_module=donner-svg=../.. \
+  --@donner//donner/svg/renderer:renderer_backend=tiny_skia \
+  --@donner//donner/svg/renderer/geode:enable_geode=false \
+  "$@" \
   //:all \
   @donner//donner/base:base \
   @donner//donner/css:css \

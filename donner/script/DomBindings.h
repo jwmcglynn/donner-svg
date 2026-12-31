@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <functional>
@@ -77,6 +78,15 @@ public:
   std::optional<ScriptError> setTime(std::chrono::duration<double> time);
 
   /**
+   * Get the time for which the next timer waits, so that an application can call \ref setTime then.
+   * This is the current time if a script wants to run again as soon as possible, such as for an
+   * animation frame.
+   *
+   * @return Time since the start of the document. Empty if no timer or animation frame waits.
+   */
+  std::optional<std::chrono::duration<double>> nextTime();
+
+  /**
    * Run the text of an event attribute, such as `onclick`, for an event that is being sent. The
    * script can use the event as `evt` or `event`, and `this` is the element with the attribute. If
    * it returns false, the default action of the event is prevented.
@@ -98,8 +108,10 @@ public:
 private:
   explicit DomBindings(std::unique_ptr<DomObjects> objects);
 
+  std::chrono::duration<double> time_{0};  ///< Last time of \ref setTime.
   std::unique_ptr<DomObjects> objects_;
   std::unique_ptr<ScriptEngine> engine_;  // INVARIANT: The engine is deleted before the elements.
+  std::atomic<double> lastAnimationTime_;
 };
 
 }  // namespace donner::script

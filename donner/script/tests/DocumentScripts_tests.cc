@@ -2,11 +2,14 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
@@ -20,6 +23,7 @@
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/source/SourceView.h"
 
 namespace donner::script {
@@ -30,6 +34,7 @@ using svg::SVGDocument;
 using svg::SVGElement;
 using svg::parser::SVGParser;
 using testing::ElementsAre;
+using testing::Eq;
 using testing::HasSubstr;
 using testing::IsEmpty;
 using testing::Not;
@@ -333,6 +338,16 @@ TEST_F(DocumentScriptsTest, EventAttributesRunBeforeOtherListeners) {
   EXPECT_THAT(document.takeScriptDiagnostics(), IsEmpty());
 }
 
+TEST_F(DocumentScriptsTest, ScriptOfTheDocumentMovesTheFocusToElementsWithEventAttributes) {
+  SVGDocument document = parse(WithLog(R"svg(
+    <rect id="a" tabindex="0" onfocus="log('focus a')" onblur="log('blur a')"/>
+    <a id="b" href="#a" onfocus="log('focus ' + document.activeElement.id)"/>
+    <script>document.getElementById('a').focus(); document.getElementById('b').focus();</script>)svg"));
+  EXPECT_THAT(warnings, IsEmpty());
+  EXPECT_THAT(Log(document), testing::Eq("focus a;blur a;focus b;"));
+  EXPECT_THAT(document.getElementById("b"), Optional(document.activeElement()));
+}
+
 TEST_F(DocumentScriptsTest, EventAttributesFollowChangesAndCopies) {
   SVGDocument document = parse(WithLog(R"svg(
     <rect id="a" onclick="log('old')"/>
@@ -438,11 +453,15 @@ TEST_F(DocumentScriptsTest, SetTimeRunsTimers) {
     requestAnimationFrame(time => log('frame ' + time));
     setTimeout(() => { throw new Error('late') }, 2000);
   </script>)"));
+  EXPECT_THAT(document.nextScriptTime(), Optional(0.0));
   document.setTime(0.0);
   EXPECT_EQ(Log(document), "frame 0;");
+  EXPECT_THAT(document.nextScriptTime(), Optional(0.5));
   document.setTime(1.0);
   EXPECT_EQ(Log(document), "frame 0;timer;");
+  EXPECT_THAT(document.nextScriptTime(), Optional(2.0));
   document.setTime(2.0);
+  EXPECT_THAT(document.nextScriptTime(), Eq(std::nullopt));
   EXPECT_THAT(Reasons(document.takeScriptDiagnostics()), ElementsAre(HasSubstr("Error: late")));
 }
 
@@ -452,9 +471,11 @@ TEST_F(DocumentScriptsTest, SetTimeWithAccessRunsNoScripts) {
   {
     const svg::DocumentWriteAccess access = document.writeAccess();
     document.setTime(1.0);
+    EXPECT_THAT(document.nextScriptTime(), Eq(std::nullopt));
   }
   EXPECT_EQ(Log(document), "");
-  EXPECT_THAT(Reasons(document.takeScriptDiagnostics()), ElementsAre(HasSubstr("holds access")));
+  EXPECT_THAT(Reasons(document.takeScriptDiagnostics()),
+              ElementsAre(HasSubstr("holds access"), HasSubstr("holds access")));
   document.setTime(1.0);
   EXPECT_EQ(Log(document), "timer;");
 }
@@ -466,6 +487,53 @@ TEST_F(DocumentScriptsTest, TheSameScriptGivesTheSameDocument) {
   const SVGDocument first = parse(source);
   EXPECT_THAT(Log(first), Not(IsEmpty()));
   EXPECT_EQ(Log(first), Log(parse(source)));
+}
+
+TEST_F(DocumentScriptsTest, AnimationEventsFireListenersAndAttributes) {
+  SVGDocument document = parse(WithLog(R"svg(
+    <rect id="box" x="0" width="10" height="10" onbegin="log('rect-onbegin')">
+      <animate id="anim" attributeName="x" from="0" to="10" begin="0s" dur="1s" repeatCount="3"
+        onbegin="log('attr-begin ' + (evt instanceof TimeEvent) + ' ' + evt.detail + ' ' + (evt.view === null) + ' ' + evt.bubbles + ' ' + evt.cancelable + ' ' + evt.isTrusted)"
+        onrepeat="log('attr-repeat ' + evt.detail)"
+        onend="log('attr-end ' + evt.detail)"/>
+    </rect>
+    <script>
+      const anim = document.getElementById('anim');
+      for (const name of ['beginEvent', 'repeatEvent', 'endEvent']) {
+        anim.addEventListener(name, e => log(name + ' ' + e.detail));
+      }
+      document.getElementById('box').addEventListener('beginEvent', e => log('box ' + e.type));
+    </script>)svg"));
+  document.setTime(0.0);
+  document.setTime(0.0);
+  document.setTime(1.5);
+  document.setTime(3.0);
+  document.setTime(0.5);
+  document.setTime(2.5);
+  Send(document, "box", "beginEvent");
+  EXPECT_THAT(document.takeScriptDiagnostics(), IsEmpty());
+  EXPECT_EQ(Log(document),
+            "attr-begin true 0 true false false true;beginEvent 0;"
+            "attr-repeat 1;repeatEvent 1;"
+            "attr-repeat 2;repeatEvent 2;"
+            "attr-end 0;endEvent 0;"
+            "box beginEvent;");
+}
+
+TEST_F(DocumentScriptsTest, AnimationEventsSkipWhenThreadHoldsAccess) {
+  SVGDocument document = parse(WithLog(R"svg(
+    <rect width="10" height="10">
+      <animate attributeName="x" from="0" to="10" begin="0s" dur="1s" onbegin="log('begin')"/>
+    </rect>)svg"));
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  {
+    const svg::DocumentWriteAccess access = document.writeAccess();
+    document.setTime(0.0);
+  }
+  EXPECT_EQ(Log(document), "");
+  EXPECT_THAT(Reasons(document.takeScriptDiagnostics()), ElementsAre(HasSubstr("holds access")));
+  document.setTime(0.0);
+  EXPECT_EQ(Log(document), "begin;");
 }
 
 TEST_F(DocumentScriptsTest, ReleasingTheLastHandleInACallbackIsSafe) {
@@ -504,6 +572,132 @@ TEST_F(DocumentScriptsTest, ImagesFromTheCallbackOfAnApplicationRunNoScripts) {
             TestOptions(), std::move(settings));
   svg::Renderer().draw(document);
   EXPECT_THAT(hasHost, ElementsAre(false, false));
+}
+
+/// Has no files, and writes down which ones it was asked for.
+class EmptyLoader final : public svg::ResourceLoaderInterface {
+public:
+  explicit EmptyLoader(std::vector<std::string>& urls) : urls_(urls) {}
+
+  std::variant<std::vector<uint8_t>, svg::ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    urls_.emplace_back(url);
+    return svg::ResourceLoaderError::NotFound;
+  }
+
+private:
+  std::vector<std::string>& urls_;
+};
+
+/// What the application sees of a document with missing files and other errors.
+struct LoadedAndDrawn {
+  std::vector<std::string> urlsOfLoad;  ///< Files that were requested before the first draw.
+  std::vector<std::string> urls;        ///< Files that were requested until after the first draw.
+  std::vector<std::string> warnings;    ///< Warnings of the parser and of the first draw.
+};
+
+constexpr std::string_view kWithErrors = R"(
+  <style>
+    @font-face { font-family: Missing; src: url(missing.woff); }
+    g { stroke-width: wide; }
+    #target { fill: 1 2 3; }
+  </style>
+  <image width="10" height="10" href="missing.png"/>
+  <use id="loop" href="#loop"/>
+  <use href="missing.svg#a"/>
+  <text font-family="Missing" y="10">a</text>
+  <g style="opacity: high"><rect id="target" tabindex="0" width="9" height="9"/></g>)";
+
+LoadedAndDrawn LoadAndDraw(const std::string& script) {
+  LoadedAndDrawn result;
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<EmptyLoader>(result.urls);
+  const std::string source = Source(std::string(kWithErrors) + "<script>" + script + "</script>");
+  ParseWarningSink sink;
+  ParseResult<SVGDocument> document =
+      SVGParser::ParseSVG(source, sink, TestOptions(), std::move(settings));
+  EXPECT_THAT(document, NoParseError());
+  result.urlsOfLoad = result.urls;
+  svg::Renderer().draw(document.result(), sink);
+  result.warnings = Reasons(sink.warnings());
+  return result;
+}
+
+TEST_F(DocumentScriptsTest, FocusWhileLoadingKeepsTheWarningsAndLoadsNothing) {
+  const LoadedAndDrawn expected = LoadAndDraw("document.getElementById('target').id;");
+  EXPECT_THAT(expected.urlsOfLoad, IsEmpty());
+  EXPECT_THAT(expected.urls, testing::Contains("missing.png"));
+  EXPECT_THAT(expected.warnings, testing::Contains(HasSubstr("not found")));
+  EXPECT_THAT(expected.warnings, testing::Contains(HasSubstr("paint server")));
+
+  const LoadedAndDrawn actual = LoadAndDraw(
+      "const target = document.getElementById('target');"
+      "target.focus();"
+      "if (document.activeElement !== target) throw new Error('no focus');");
+  EXPECT_THAT(actual.urlsOfLoad, IsEmpty());
+  EXPECT_THAT(actual.urls, testing::ElementsAreArray(expected.urls));
+  EXPECT_THAT(actual.warnings, testing::ElementsAreArray(expected.warnings));
+}
+
+TEST_F(DocumentScriptsTest, FocusSeesChangesOfDisplayAtOnce) {
+  const SVGDocument document = parse(WithLog(R"(
+    <style id="style"/>
+    <g id="group"><rect id="target" class="a" tabindex="0"/></g>
+    <script>
+      const [style, group, target] = ['style', 'group', 'target'].map(
+          id => document.getElementById(id));
+      function check(name) {
+        target.focus();
+        log(name + ' ' + (document.activeElement === target));
+        target.blur();
+      }
+      check('start');
+      group.setAttribute('display', 'none');
+      check('attribute');
+      group.removeAttribute('display');
+      check('without attribute');
+      style.textContent = '.a { display: none }';
+      check('rule');
+      target.setAttribute('class', 'b');
+      check('other class');
+      style.textContent = 'g { display: var(--d) } svg { --d: none }';
+      check('variable');
+      group.setAttribute('style', '--d: inline');
+      check('other variable');
+    </script>)"));
+  EXPECT_THAT(warnings, IsEmpty());
+  EXPECT_EQ(Log(document),
+            "start true;attribute false;without attribute true;rule false;other class true;"
+            "variable false;other variable true;");
+}
+
+TEST_F(DocumentScriptsTest, DrawAfterFocusShowsTheChangedDocument) {
+  const auto source = [](std::string_view color, std::string_view display) {
+    return Source("<style id=\"style\">rect { fill: " + std::string(color) +
+                      " }</style><rect id=\"target\" tabindex=\"0\" width=\"8\" height=\"8\"/>"
+                      "<circle id=\"circle\" r=\"3\" display=\"" +
+                      std::string(display) + "\"/>",
+                  "width=\"8\" height=\"8\"");
+  };
+  const auto draw = [](svg::Renderer& renderer, SVGDocument& document) {
+    renderer.draw(document);
+    return renderer.takeSnapshot().pixels;
+  };
+  svg::Renderer expectedRenderer;
+  SVGDocument expectedDocument = parse(source("lime", "inline"));
+  const std::vector<uint8_t> expected = draw(expectedRenderer, expectedDocument);
+
+  svg::Renderer renderer;
+  SVGDocument document = parse(source("red", "none"));
+  ASSERT_FALSE(draw(renderer, document) == expected);
+  ASSERT_TRUE(document.getElementById("style")->setTextContent("rect { fill: lime }").has_value());
+  document.getElementById("target")->focus();
+  document.getElementById("circle")->setAttribute("display", "inline");
+  document.getElementById("target")->blur();
+  document.getElementById("target")->focus();
+  EXPECT_THAT(document.getElementById("target"), Optional(document.activeElement()));
+
+  EXPECT_TRUE(draw(renderer, document) == expected);
 }
 
 #endif

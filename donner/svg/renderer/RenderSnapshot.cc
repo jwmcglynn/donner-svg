@@ -177,6 +177,7 @@ struct DrawTextCommand {
   components::ComputedTextComponent text;
   TextParams params;
   std::vector<css::FontFace> fontFaces;
+  std::vector<std::uint8_t> spanDrawMask;
   std::optional<size_t> fontDomain;
 #ifdef DONNER_TEXT_ENABLED
   std::vector<SnapshotFont> preparedFonts;
@@ -317,6 +318,19 @@ public:
     return paint;
   }
 
+  void clearSpanEmphasisFontState(components::ComputedTextComponent::TextSpan& span) {
+#ifdef DONNER_TEXT_ENABLED
+    if (span.emphasis) {
+      // INVARIANT: Drop live registry handles and stale payloads; drawText() captures the
+      // winning fallback face for the current font domain when prepared runs exist.
+      span.emphasis->customMarkFont = FontHandle();
+      span.emphasis->snapshotCustomMarkFont.reset();
+    }
+#else
+    (void)span;
+#endif
+  }
+
   /// Decoration faces are copied only when the draw's font domain was admitted; a refused
   /// domain replays in isolation and must not retain or borrow any face.
   components::ComputedTextComponent mapComputedText(Registry& sourceRegistry,
@@ -341,6 +355,7 @@ public:
       span.firstLetterDecorationStyle = {};
       span.resolvedFill = mapPaint(std::move(span.resolvedFill));
       span.resolvedStroke = mapPaint(std::move(span.resolvedStroke));
+      clearSpanEmphasisFontState(span);
       if (span.decorations) {
         const auto previous = span.decorations;
         std::array<components::TextDecorationOrigin,
@@ -507,6 +522,20 @@ private:
   components::ResolvedMask mapMask(components::ResolvedMask mask) {
     mask.reference = mapReference(mask.reference);
     mask.subtreeInfo.reset();
+    const auto layers = mask.layers();
+    const bool needsLayerRemap =
+        std::any_of(layers.begin(), layers.end(), [](const components::ResolvedMaskLayer& layer) {
+          return layer.reference.valid() || layer.subtreeInfo.has_value();
+        });
+    if (needsLayerRemap) {
+      std::vector<components::ResolvedMaskLayer> mapped(layers.begin(), layers.end());
+      for (auto& layer : mapped) {
+        layer.reference = mapReference(layer.reference);
+        layer.subtreeInfo.reset();
+      }
+      mask.sharedLayers =
+          std::make_shared<const std::vector<components::ResolvedMaskLayer>>(std::move(mapped));
+    }
     return mask;
   }
 
@@ -551,7 +580,11 @@ std::size_t CountReferenceToRegistry(const PaintParams& paint, const Registry& r
 
 std::size_t CountReferenceToRegistry(const components::ResolvedMask& mask,
                                      const Registry& registry) {
-  return CountReferenceToRegistry(mask.reference, registry);
+  std::size_t count = CountReferenceToRegistry(mask.reference, registry);
+  for (const auto& layer : mask.layers()) {
+    count += CountReferenceToRegistry(layer.reference, registry);
+  }
+  return count;
 }
 
 /// Counts the source entity and the mask of \p clip. Its clip path shapes hold no handles.
@@ -685,6 +718,90 @@ void LoadDecorationFonts(components::ComputedTextComponent& text, FontManager& m
     }
   }
 }
+
+/// Loads replay-captured fallback faces for custom `text-emphasis` string marks.
+void LoadEmphasisFonts(components::ComputedTextComponent& text, FontManager& manager,
+                       SnapshotReplayFontState::Domain& domain) {
+  for (auto& span : text.spans) {
+    if (span.emphasis && span.emphasis->snapshotCustomMarkFont) {
+      span.emphasis->customMarkFont =
+          LoadSnapshotFont(manager, span.emphasis->snapshotCustomMarkFont, domain);
+    }
+  }
+}
+
+/// Resolves the emphasis-mark pixel height for \p run using `params.fontSize` as a unit-aware
+/// fallback when `usedFontSizePx` is unset.
+float ResolveEmphasisMarkSize(const TextRun& run, const TextParams& params) {
+  const double runSizePx = run.usedFontSizePx > 0.0f
+                               ? static_cast<double>(run.usedFontSizePx)
+                               : params.fontSize.toPixels(params.viewBox, params.fontMetrics);
+  return static_cast<float>(runSizePx * 0.5);
+}
+
+/// Returns the run's variation settings, falling back to the span's when the run carries none.
+const FontVariationSettings* ResolveEmphasisVariations(
+    const TextRun& run, const components::ComputedTextComponent::TextSpan& span) {
+  if (!run.fontVariationSettings.empty()) {
+    return &run.fontVariationSettings;
+  }
+  return span.fontVariationSettings.empty() ? nullptr : &span.fontVariationSettings;
+}
+
+bool AllowsSyntheticOblique(const components::ComputedTextComponent::TextSpan& span) {
+  return span.fontSynthesisStyle == FontSynthesisStyle::Auto ||
+         (span.fontSynthesisStyle == FontSynthesisStyle::ObliqueOnly &&
+          span.fontStyle.style == FontStyle::Oblique);
+}
+
+/// Resolves and captures the winning fallback face for one span's custom `text-emphasis` mark.
+void CaptureSpanCustomEmphasisFont(const TextEngine& textEngine, const TextRun& run,
+                                   const TextParams& params,
+                                   components::ComputedTextComponent::TextSpan& span,
+                                   std::size_t& emphasisWorkRemaining,
+                                   const std::function<SnapshotFont(FontHandle)>& captureFont) {
+  if (!span.emphasis || span.emphasis->style.kind != TextEmphasisStyle::Kind::String || !run.font ||
+      emphasisWorkRemaining == 0) {
+    return;
+  }
+  const std::string_view firstGrapheme = FirstEmphasisGraphemeSlice(span.emphasis->style.text);
+  const float markSize = ResolveEmphasisMarkSize(run, params);
+  if (firstGrapheme.empty() || !(markSize > 0.0f) || !std::isfinite(markSize)) {
+    return;
+  }
+  const std::span<const RcString> elementFamilies(params.fontFamilies.data(),
+                                                  params.fontFamilies.size());
+  const std::span<const RcString> families =
+      span.fontFamilyList().empty() ? elementFamilies : span.fontFamilyList();
+  const TextEngine::ShapedTextOutlineBudget outlineBudget{
+      .remainingWork = &emphasisWorkRemaining,
+  };
+  const TextEngine::ShapedTextOutlineResult selected =
+      textEngine.shapedTextOutlineResultWithFallback(
+          run.font, markSize, firstGrapheme, families, span.fontWeight,
+          static_cast<int>(span.fontStyle.faceStyle()), static_cast<int>(span.fontStretch),
+          outlineBudget, ResolveEmphasisVariations(run, span), AllowsSyntheticOblique(span),
+          span.fontVariant, span.fontSynthesisSmallCaps);
+  if (selected.font) {
+    span.emphasis->snapshotCustomMarkFont = captureFont(selected.font);
+  }
+}
+
+/// Resolves and captures the winning fallback face for each custom `text-emphasis` string mark.
+void CaptureCustomEmphasisFonts(Registry& sourceRegistry, bool hasFontDomain,
+                                const PreparedTextDraw& prepared, const TextParams& params,
+                                std::span<components::ComputedTextComponent::TextSpan> spans,
+                                const std::function<SnapshotFont(FontHandle)>& captureFont) {
+  const TextEngine* textEngine = hasFontDomain ? sourceRegistry.ctx().find<TextEngine>() : nullptr;
+  if (textEngine == nullptr) {
+    return;
+  }
+  std::size_t emphasisWorkRemaining = Path::kMaximumGeometryQueryWork;
+  for (size_t i = 0; i < spans.size() && i < prepared.runs.size(); ++i) {
+    CaptureSpanCustomEmphasisFont(*textEngine, prepared.runs[i], params, spans[i],
+                                  emphasisWorkRemaining, captureFont);
+  }
+}
 #endif
 
 void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
@@ -759,6 +876,7 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
             TextParams params = value.params;
             params.fontFaces =
                 std::span<const css::FontFace>(value.fontFaces.data(), value.fontFaces.size());
+            params.spanDrawMask = value.spanDrawMask;
             params.textRootEntity = entt::null;
 #ifdef DONNER_TEXT_ENABLED
             if (params.preparedTextDraw) {
@@ -772,6 +890,7 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
             }
             components::ComputedTextComponent text = value.text;
             LoadDecorationFonts(text, fontManager, domain);
+            LoadEmphasisFonts(text, fontManager, domain);
             renderer.drawText(textRegistry, text, params);
 #else
             renderer.drawText(textRegistry, value.text, params);
@@ -1197,10 +1316,17 @@ std::size_t EstimateTextParamsBytes(const TextParams& params) {
 /// own.
 std::size_t EstimateCapturedTextPayloadBytes(const components::ComputedTextComponent& text,
                                              const TextParams& params) {
-  std::size_t bytes = AddSaturating(components::EstimateComputedTextCopyBytes(text),
-                                    EstimateTextParamsBytes(params));
+  std::size_t bytes = SumSaturating({components::EstimateComputedTextCopyBytes(text),
+                                     EstimateTextParamsBytes(params), params.spanDrawMask.size()});
   for (const components::ComputedTextComponent::TextSpan& span : text.spans) {
     bytes = AddSaturating(bytes, span.end > span.start ? span.end - span.start : 0);
+    if (span.textShadows) {
+      bytes =
+          AddSaturating(bytes, span.textShadows->size() * sizeof(components::ResolvedTextShadow));
+    }
+    if (span.emphasis && span.emphasis->style.kind == TextEmphasisStyle::Kind::String) {
+      bytes = AddSaturating(bytes, span.emphasis->style.text.size());
+    }
   }
   const SmallVector<RcString, 1>* previous = nullptr;
   const auto addList = [&](const components::ComputedTextComponent::TextSpan& span) {
@@ -1307,6 +1433,10 @@ bool RenderSnapshotRecorder::reserveCapturedFilterPayload(
   }
   snapshot_.impl_->capturedFilterBytes += payloadBytes;
   return true;
+}
+
+bool RenderSnapshotRecorder::supportsFilterLayers() const {
+  return renderer_detail::SnapshotsRecordFilters();
 }
 
 void RenderSnapshotRecorder::pushFilterLayer(const components::FilterGraph& filterGraph,
@@ -1499,9 +1629,11 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
                                                                  command.fontDomain.has_value());
   command.params = params;
   command.params.fontFaces = {};
+  command.params.spanDrawMask = {};
   command.params.shouldCancel = {};
   command.params.textRootEntity = entt::null;
   command.fontFaces.assign(params.fontFaces.begin(), params.fontFaces.end());
+  command.spanDrawMask.assign(params.spanDrawMask.begin(), params.spanDrawMask.end());
 #ifdef DONNER_TEXT_ENABLED
   const auto captureFont = [&](FontHandle font) {
     return command.fontDomain ? snapshot_.impl_->resourceMapper.captureFont(sourceRegistry, font)
@@ -1510,6 +1642,8 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
   if (params.preparedTextDraw) {
     // INVARIANT: Replace every font handle of the source registry, which can be gone at replay.
     auto prepared = std::make_shared<PreparedTextDraw>(*params.preparedTextDraw);
+    CaptureCustomEmphasisFonts(sourceRegistry, command.fontDomain.has_value(), *prepared, params,
+                               command.text.spans, captureFont);
     command.preparedFonts.reserve(prepared->runs.size());
     size_t glyphOrdinal = 0;
     for (TextRun& run : prepared->runs) {
@@ -1557,8 +1691,13 @@ RendererCssMaskWorkBudget* RenderSnapshotRecorder::cssMaskWorkBudget() {
   return offscreenFactory_.cssMaskWorkBudget();
 }
 
+RendererTextMaterializationBudget* RenderSnapshotRecorder::textMaterializationBudget() {
+  return offscreenFactory_.textMaterializationBudget();
+}
+
 void RenderSnapshotRecorder::recordLostContent() {
-  RendererInterface::recordLostContent();
+  // INVARIANT: Only the replay counts the loss. It knows whether a clip or a paint hides the loss.
+  // A driver that saw the count now would clear a mask that is complete.
   AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
                         snapshot_.impl_->commandLimitExceeded, RecordLostContentCommand{});
 }

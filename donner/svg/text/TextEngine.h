@@ -242,6 +242,41 @@ public:
   /// Extract an outline at the effective OpenType variation coordinates.
   Path glyphOutline(FontHandle font, int glyphIndex, float scale, bool allowSyntheticOblique,
                     const FontVariationSettings& variations) const;
+  /// Result of shaping a short UTF-8 string into an outline with optional family fallback.
+  struct ShapedTextOutlineResult {
+    Path outline;     ///< Combined glyph outlines, or empty when unavailable or rejected.
+    FontHandle font;  ///< Selected font face that produced \ref outline.
+  };
+
+  /// Optional per-request work limits and admission callbacks for
+  /// \ref shapedTextOutlineWithFallback and \ref shapedTextOutlineResultWithFallback.
+  struct ShapedTextOutlineBudget {
+    std::size_t* remainingWork = nullptr;  ///< Shared geometry and shaping work allowance.
+    /// Pre-decode admission callback invoked before decoding each glyph outline.
+    std::function<bool(FontHandle, int, const std::optional<FontManager::GlyphOutlineComplexity>&,
+                       bool isTrustedFont)>
+        admitGlyph;
+    /// Post-decode admission callback used when pre-decode complexity was unavailable.
+    std::function<bool(const Path&)> admitOutline;
+  };
+
+  /// Shape a short UTF-8 string (such as a `text-emphasis-style` grapheme mark) and return the
+  /// combined outline of its shaped glyphs at \p pixelHeight pixels, or an empty path when
+  /// unavailable.
+  Path shapedTextOutline(FontHandle font, float pixelHeight, std::string_view utf8) const;
+  /// Shape a short UTF-8 string using \p primaryFont first and falling back through \p families
+  /// (at \p weight, \p style, and \p stretch) when \p primaryFont lacks glyphs for it.
+  Path shapedTextOutlineWithFallback(FontHandle primaryFont, float pixelHeight,
+                                     std::string_view utf8, std::span<const RcString> families,
+                                     int weight, int style, int stretch) const;
+  /// Shape a short UTF-8 string with family fallback, returning both the outline and the winning
+  /// face while enforcing \p budget before shaping and before decoding each glyph outline.
+  ShapedTextOutlineResult shapedTextOutlineResultWithFallback(
+      FontHandle primaryFont, float pixelHeight, std::string_view utf8,
+      std::span<const RcString> families, int weight, int style, int stretch,
+      const ShapedTextOutlineBudget& budget, const FontVariationSettings* variations = nullptr,
+      bool allowSyntheticOblique = true, FontVariant fontVariant = FontVariant::Normal,
+      FontSynthesisSmallCaps fontSynthesisSmallCaps = FontSynthesisSmallCaps::Auto) const;
   /// Return the requested coordinates that \p font can apply, clamped to its axis ranges. Static
   /// faces return an empty list, so caches can share their glyphs between requests.
   FontVariationSettings appliedFontVariations(FontHandle font,
@@ -343,7 +378,7 @@ public:
   /// glyph paints an intrinsic image, or the silhouette of its bitmap when it has no contour.
   /// @param handle Text subtree whose glyphs define the clip.
   /// @param budget Limits shared by the bitmap silhouettes of one render tree. A bitmap glyph that
-  ///   does not fit is left out.
+  ///   does not fit is left out and counted in its `refusals`.
   /// @return Placed paths in text-local coordinates, one per contributing glyph.
   std::vector<Path> computedClipGlyphPaths(EntityHandle handle,
                                            BitmapSilhouetteBudget& budget) const;
@@ -423,27 +458,53 @@ public:
     /// Style that a `::first-line` or `::first-letter` rule gives the characters, or null if they
     /// have the style of their element.
     std::shared_ptr<const PropertyRegistry> pseudoStyle;
+    /// Whether the point is only in the spacing after a character, which is not always in the
+    /// object bounding box of \ref source.
+    bool onlyInSpacing = false;
+    std::size_t run = 0;  ///< Layout run of the characters. A later run is painted above it.
+  };
+
+  /// Element that has a point in its object bounding box.
+  struct BoxHit {
+    Entity element = entt::null;  ///< Authored text content element.
+    /// First layout run of the element. Its box is above the characters of the runs before that
+    /// one, and below its own characters.
+    std::size_t firstRun = 0;
+  };
+
+  /// Work that one hit test may do to find character cells, in all texts that it looks at. Pass the
+  /// same budget for each text. A search that needs more than what is left sets both parts to 0.
+  struct CellHitBudget {
+    /// Glyphs that may still be looked at. A layout run costs all of its glyphs if the point is in
+    /// the bounds of its cells, and nothing otherwise.
+    std::size_t glyphs = 65536;
+    /// Path commands of the cells that may still be warped along a path with `method="stretch"`.
+    std::size_t warpCommands = 4096;
   };
 
   /// Return the elements whose own text has a character cell at a point, topmost first. A cell
-  /// spans the character's advance and its font's ascent and descent, so spaces and the areas
-  /// around the ink count, while added `letter-spacing` and `word-spacing` do not. The characters
-  /// of a ligature across the boundary of two elements divide its cell equally.
+  /// spans the character's advance, the `letter-spacing` and `word-spacing` after it, and its
+  /// font's ascent and descent, so spaces and the areas around the ink count. The characters of a
+  /// ligature across the boundary of two elements divide its cell equally.
   ///
-  /// Cells on a path with `method="stretch"` are warped to test them. The search ends when this
-  /// takes more than \p maximumWork. The result then has only the elements found until then,
-  /// because a cell that was not tested may cover the text below it.
+  /// Cells on a path with `method="stretch"` are warped to test them, without the spacing between
+  /// them.
+  ///
+  /// The search ends when it takes more than \p budget. The result then has only the elements found
+  /// until then, because a cell that was not tested may cover the text below it.
   /// @param handle Text content element; its whole text root is searched.
   /// @param point Point in the text root's local coordinates.
   /// @param styleContext Style mapping of a rendered `<use>` instance; null for authored text.
-  /// @param maximumWork Limit on the path commands of the warped cells.
+  /// @param budget Work left for this hit test, which the search reduces. If null, the search has a
+  ///   new budget.
+  /// @param[out] outBoxes If not null, receives the elements of the text, its root included, that
+  ///   have the point in their object bounding box, topmost first. Empty if the search reached its
+  ///   limit.
   /// @return One entry for each text span found at \p point.
-  std::vector<TextHit> textSourcesAtPosition(
-      EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext = nullptr,
-      std::size_t maximumWork = kMaximumCellHitTestWork) const;
-
-  /// Default work limit of \ref textSourcesAtPosition.
-  static constexpr std::size_t kMaximumCellHitTestWork = 4096;
+  std::vector<TextHit> textSourcesAtPosition(EntityHandle handle, const Vector2d& point,
+                                             const TextStyleContext* styleContext = nullptr,
+                                             CellHitBudget* budget = nullptr,
+                                             std::vector<BoxHit>* outBoxes = nullptr) const;
 
   /// Cached per-face relative unit ratios (`ex`, `cap`, `ch`, `ic`, normal `lh`).
   struct CachedFaceUnits {

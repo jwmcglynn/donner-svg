@@ -20,7 +20,8 @@ namespace donner::svg {
 void InvalidateUseInstance(EntityHandle handle) {
   components::LayoutSystem().invalidate(handle);
   components::ShadowTreeSystem().teardownInstances(handle);
-  handle.remove<components::ComputedShadowTreeComponent, components::ExternalUseComponent>();
+  handle.remove<components::ComputedShadowTreeComponent, components::ExternalUseComponent,
+                components::RefusedExternalUseComponent>();
   components::RenderingContext(*handle.registry()).invalidateRenderTree();
 }
 
@@ -93,9 +94,8 @@ void RetargetUseFromAttributes(EntityHandle handle) {
     return;
   }
 
-  // The next render attaches the new external instance to this use alone.
   components::LayoutSystem().invalidate(handle);
-  handle.remove<components::ExternalUseComponent>();
+  handle.remove<components::ExternalUseComponent, components::RefusedExternalUseComponent>();
   handle.get_or_emplace<components::DirtyFlagsComponent>().mark(
       components::DirtyFlagsComponent::ShadowTree |
       components::DirtyFlagsComponent::RenderInstance);

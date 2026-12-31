@@ -1,8 +1,8 @@
 # Bazel consumer smoke test
 
-This separate module parses and renders an SVG through Donner's public API using the default
-tiny-skia backend. Its own `.bazelrc` selects C++20. Donner's root configuration and development-only
-module dependencies do not apply.
+This separate module parses and renders an SVG through Donner's public API, with the settings that a
+module gets by default: Geode, full text, filters and scripts. Its own `.bazelrc` selects C++20.
+Donner's root configuration and development-only module dependencies do not apply.
 
 `BCR Preflight` resolves the pinned Donner version from a disposable registry backed by the exact
 candidate source archive. The version in this fixture must match the root `MODULE.bazel`.
@@ -12,6 +12,9 @@ For an adjacent checkout during development, run from this directory:
 ```sh
 bazel test --override_module=donner-svg=../.. //:render_svg
 ```
+
+On a machine without a GPU, add
+`--@donner//donner/svg/renderer:renderer_backend=tiny_skia` to draw on the CPU.
 
 For an already-published version, set the `bazel_dep` version and run `bazel test //:render_svg`
 without the override. The BCR test-module mechanism supplies its own candidate module override.

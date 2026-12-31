@@ -20,6 +20,7 @@
 #include "donner/css/Declaration.h"
 #include "donner/svg/components/filter/FilterEffect.h"
 #include "donner/svg/core/BaselineShift.h"
+#include "donner/svg/core/ClipRect.h"
 #include "donner/svg/core/ClipRule.h"
 #include "donner/svg/core/ColorInterpolation.h"
 #include "donner/svg/core/ColorInterpolationFilters.h"
@@ -166,6 +167,7 @@ public:
  * | `stroke-dasharray` | \ref strokeDasharray | `none` |
  * | `stroke-dashoffset` | \ref strokeDashoffset | `0` |
  * | `path-length` | \ref pathLength | `none` |
+ * | `clip` | \ref clip | `auto` |
  * | `clip-path` | \ref clipPath | `none` |
  * | `clip-rule` | \ref clipRule | `nonzero` |
  * | `mask` | \ref mask | `none` |
@@ -181,7 +183,8 @@ public:
  * | `overflow-wrap` (`word-wrap` alias) | \ref overflowWrap | `normal` |
  * | `font-synthesis-small-caps` | \ref fontSynthesisSmallCaps | `auto` |
  * | `font-synthesis-style` | \ref fontSynthesisStyle | `auto` |
- * | `white-space` | \ref whiteSpace | `normal` |
+ * | `white-space` | \ref whiteSpace (also sets \ref whiteSpaceCollapse) | `normal` |
+ * | `white-space-collapse` | \ref whiteSpaceCollapse | `collapse` |
  * | `direction` | \ref direction | `ltr` |
  * | `unicode-bidi` | \ref unicodeBidi | `normal` |
  * | `text-anchor` | \ref textAnchor | `start` |
@@ -190,6 +193,13 @@ public:
  * | `text-decoration-style` | \ref textDecorationStyle | `solid` |
  * | `text-decoration-color` | \ref textDecorationColor | (declaring element's fill) |
  * | `text-decoration-thickness` | \ref textDecorationThickness | `auto` |
+ * | `text-underline-offset` | \ref textUnderlineOffset | `auto` |
+ * | `text-underline-position` | \ref textUnderlinePosition | `auto` |
+ * | `text-shadow` | \ref textShadow | `none` |
+ * | `text-emphasis` | shorthand for `text-emphasis-style` and `text-emphasis-color` | `none` |
+ * | `text-emphasis-style` | \ref textEmphasisStyle | `none` |
+ * | `text-emphasis-color` | \ref textEmphasisColor | `currentcolor` |
+ * | `text-emphasis-position` | \ref textEmphasisPosition | `over right` |
  * | `dominant-baseline` | \ref dominantBaseline | `auto` |
  * | `vertical-align` | shorthand for the two longhands below | `baseline` |
  * | `alignment-baseline` | \ref alignmentBaseline | `baseline` |
@@ -343,6 +353,10 @@ public:
   // Clipping and masking
   //
 
+  /// Deprecated CSS `clip` property (`auto | rect(...)`). Not inherited. Defaults to `auto`.
+  Property<ClipRect, PropertyCascade::None> clip{
+      "clip", []() -> std::optional<ClipRect> { return ClipRect{}; }};
+
   /// `clip-path` property, which determines the shape of the element's clipping region. Defaults to
   /// none.
   Property<ClipPath, PropertyCascade::None> clipPath{
@@ -413,20 +427,6 @@ public:
       }
     }
     return false;
-  }
-
-  /// First URL `<mask>` reference in `mask-image`, or `std::nullopt` when none is specified.
-  [[nodiscard]] std::optional<Reference> firstMaskUrlReference() const {
-    const auto* images = maskImage.getStoredValue();
-    if (!images) {
-      return std::nullopt;
-    }
-    for (const MaskImageSource& src : *images) {
-      if (const auto* ref = std::get_if<Reference>(&src.value)) {
-        return *ref;
-      }
-    }
-    return std::nullopt;
   }
 
   /// `mask-type` property, which selects how rendered `<mask>` content becomes coverage.
@@ -539,7 +539,8 @@ public:
       "font-variation-settings",
       []() -> std::optional<FontVariationSettings> { return FontVariationSettings{}; }};
 
-  /// `font-variant` shorthand property (SVG 1.1 subset: normal | small-caps).
+  /// `font-variant` shorthand property (SVG 1.1 subset: normal | small-caps). `font-variant-caps`
+  /// sets it too, because it is the only part of the shorthand that Donner supports.
   /// Inherited. Defaults to \ref FontVariant::Normal.
   Property<FontVariant, PropertyCascade::Inherit> fontVariant{
       "font-variant", []() -> std::optional<FontVariant> { return FontVariant::Normal; }};
@@ -574,6 +575,11 @@ public:
   /// CSS white-space collapsing and wrapping policy, inherited by text descendants.
   Property<WhiteSpace, PropertyCascade::Inherit> whiteSpace{
       "white-space", []() -> std::optional<WhiteSpace> { return WhiteSpace::Normal; }};
+
+  /// CSS Text 4 `white-space-collapse` longhand property. Inherited. Defaults to `collapse`.
+  Property<WhiteSpaceCollapse, PropertyCascade::Inherit> whiteSpaceCollapse{
+      "white-space-collapse",
+      []() -> std::optional<WhiteSpaceCollapse> { return WhiteSpaceCollapse::Collapse; }};
 
   /// `direction` property, the base direction of text paragraphs and the edge `text-anchor`
   /// measures from. Inherited. Defaults to \ref Direction::Ltr.
@@ -612,6 +618,31 @@ public:
   /// CSS thickness of decorations originating on this element; not inherited.
   Property<TextDecorationThickness> textDecorationThickness{
       "text-decoration-thickness", []() { return std::optional(TextDecorationThickness{}); }};
+
+  /// CSS `text-underline-offset` property. Inherited. Defaults to `auto`.
+  Property<TextUnderlineOffset, PropertyCascade::Inherit> textUnderlineOffset{
+      "text-underline-offset", []() { return std::optional(TextUnderlineOffset{}); }};
+
+  /// CSS `text-underline-position` property. Inherited. Defaults to `auto`.
+  Property<TextUnderlinePosition, PropertyCascade::Inherit> textUnderlinePosition{
+      "text-underline-position", []() { return std::optional(TextUnderlinePosition::Auto); }};
+
+  /// CSS `text-shadow` property. Inherited. Empty vector represents `none`.
+  Property<std::vector<TextShadow>, PropertyCascade::Inherit> textShadow{
+      "text-shadow",
+      []() -> std::optional<std::vector<TextShadow>> { return std::vector<TextShadow>(); }};
+
+  /// CSS `text-emphasis-style` property. Inherited. Defaults to `none`.
+  Property<TextEmphasisStyle, PropertyCascade::Inherit> textEmphasisStyle{
+      "text-emphasis-style", []() { return std::optional(TextEmphasisStyle{}); }};
+
+  /// CSS `text-emphasis-color` property. Inherited. Unset resolves to `currentcolor`.
+  Property<css::Color, PropertyCascade::Inherit> textEmphasisColor{
+      "text-emphasis-color", []() -> std::optional<css::Color> { return std::nullopt; }};
+
+  /// CSS `text-emphasis-position` property. Inherited. Defaults to `over right`.
+  Property<TextEmphasisPosition, PropertyCascade::Inherit> textEmphasisPosition{
+      "text-emphasis-position", []() { return std::optional(TextEmphasisPosition{}); }};
 
   /// `dominant-baseline` property, which determines the baseline alignment for text.
   /// Inherited (CSS Inline Layout 3). Defaults to \ref DominantBaseline::Auto.
@@ -754,17 +785,18 @@ public:
         color, floodColor, stopColor, lightingColor, backgroundColor, display, opacity, visibility,
         overflow, transformBox, transformOrigin, fill, fillRule, fillOpacity, stroke, strokeOpacity,
         strokeWidth, strokeLinecap, strokeLinejoin, strokeMiterlimit, strokeDasharray,
-        strokeDashoffset, pathLength, vectorEffect, clipPath, clipRule, maskImage, maskMode,
+        strokeDashoffset, pathLength, vectorEffect, clip, clipPath, clipRule, maskImage, maskMode,
         maskRepeat, maskPosition, maskClip, maskOrigin, maskSize, maskComposite, maskType,
         colorInterpolation, filter, colorInterpolationFilters, pointerEvents, cursor, markerStart,
         markerMid, markerEnd, fontFamily, fontSize, lineHeight, fontWeight, fontStyle, fontStretch,
         fontOpticalSizing, fontVariationSettings, fontVariant, fontSynthesisSmallCaps,
         fontSynthesisStyle, fontKerning, fontSizeAdjust, textTransform, overflowWrap, whiteSpace,
-        direction, unicodeBidi, textAnchor, textDecoration, textDecorationStyle,
-        textDecorationColor, textDecorationThickness, dominantBaseline, writingMode,
-        textOrientation, inlineSize, letterSpacing, wordSpacing, baselineShift, alignmentBaseline,
-        mixBlendMode, isolation, imageRendering, colorRendering, shapeRendering, textRendering,
-        paintOrder, textIndent, colorScheme);
+        whiteSpaceCollapse, direction, unicodeBidi, textAnchor, textDecoration, textDecorationStyle,
+        textDecorationColor, textDecorationThickness, textUnderlineOffset, textUnderlinePosition,
+        textShadow, textEmphasisStyle, textEmphasisColor, textEmphasisPosition, dominantBaseline,
+        writingMode, textOrientation, inlineSize, letterSpacing, wordSpacing, baselineShift,
+        alignmentBaseline, mixBlendMode, isolation, imageRendering, colorRendering, shapeRendering,
+        textRendering, paintOrder, textIndent, colorScheme);
   }
 
   /**
@@ -903,6 +935,19 @@ public:
   /// @param rootFontSizePx Root computed font size for rem units.
   void resolveTextDecorationThickness(double rootFontSizePx = 16.0);
 
+  /// Compute font-relative `text-underline-offset` lengths before inheritance.
+  /// @param rootFontSizePx Root computed font size for rem units.
+  void resolveTextUnderlineOffset(double rootFontSizePx = 16.0);
+
+  /// Compute omitted `text-emphasis-style` shapes (`filled`/`open`) against writing mode before
+  /// inheritance.
+  /// @param verticalWritingMode Explicit writing-mode override, or nullopt to use this element's.
+  void resolveTextEmphasisStyle(std::optional<bool> verticalWritingMode = std::nullopt);
+
+  /// Compute font-relative `text-shadow` lengths before inheritance.
+  /// @param rootFontSizePx Root computed font size for rem units.
+  void resolveTextShadows(double rootFontSizePx = 16.0);
+
   /// Compute the `em` and `rem` parts of animated stroke and spacing lengths with the font size of
   /// this element, so that a child with another font size inherits the length and not its unit.
   /// Units that need the font itself, such as `ch`, are kept.
@@ -935,6 +980,9 @@ public:
 
   /**
    * Parse a single declaration, adding it to the property registry.
+   *
+   * A `width` or `height` without a unit is in pixels if \p specificity is that of a `style`
+   * attribute. This is what Chrome and Safari do. In other CSS it is an error.
    *
    * @param declaration Declaration to parse.
    * @param specificity Specificity of the declaration.
@@ -1055,14 +1103,32 @@ public:
   bool parseAnimatedCssProperty(std::string_view name, std::string_view value);
 
   /**
-   * Returns all CSS property names understood by this registry.
+   * Returns the names of the CSS properties whose parsed values this registry stores. This leaves
+   * out properties such as `cx` and `transform`, see \ref supportedPropertyNames.
    *
    * The names preserve registry insertion order and are suitable for editor tooling such as
    * autocomplete.
    *
-   * @return Known CSS property names.
+   * @return Names of the stored CSS properties.
    */
   static std::span<const std::string_view> propertyNames();
+
+  /**
+   * Returns the names of all CSS properties that \ref supportsDeclaration can accept: those of
+   * \ref propertyNames, and the properties that this registry checks but that other systems parse,
+   * such as `cx`, `transform` and `stop-opacity`.
+   *
+   * @return Names of the supported CSS properties in alphabetical order, each of them once.
+   */
+  static std::span<const std::string_view> supportedPropertyNames();
+
+  /**
+   * Returns true if \p name is one of \ref supportedPropertyNames. The work does not depend on the
+   * length of \p name, which can come from a script.
+   *
+   * @param name Property name in lower case.
+   */
+  static bool isSupportedPropertyName(std::string_view name);
 
   /**
    * Returns true if a declaration has a known property and a value that parses, which is what the
@@ -1072,6 +1138,23 @@ public:
    * @param declaration Declaration to test.
    */
   static bool supportsDeclaration(const css::Declaration& declaration);
+
+  /**
+   * Like \ref supportsDeclaration, for a declaration of a `style` attribute. This also accepts a
+   * `width` or `height` without a unit, see \ref parseProperty.
+   *
+   * @param declaration Declaration to test.
+   */
+  static bool supportsStyleAttributeDeclaration(const css::Declaration& declaration);
+
+  /**
+   * Returns a declaration of a `style` attribute with the unit `px` if it is a `width` or `height`
+   * other than zero without a unit, or `std::nullopt` if there is no unit to add.
+   *
+   * @param declaration Declaration of a `style` attribute.
+   */
+  static std::optional<css::Declaration> withStyleAttributeUnit(
+      const css::Declaration& declaration);
 
   /**
    * Returns the stable keyword spellings for a named CSS property with a keyword table.
@@ -1129,7 +1212,7 @@ public:
   friend std::ostream& operator<<(std::ostream& os, const PropertyRegistry& registry);
 
 private:
-  std::optional<ParseDiagnostic> storeDeferredProperty(const css::Declaration& declaration,
+  std::optional<ParseDiagnostic> storeDeferredProperty(const css::Declaration& written,
                                                        css::Specificity specificity);
   void discardSupersededVariableDeclarations();
   void applyResolvedVariableGroup(const parser::UnparsedProperty& original,

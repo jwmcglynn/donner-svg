@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <optional>
+#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -11,11 +13,49 @@
 #include "donner/script/DomFunctions.h"
 #include "donner/script/DomObjects.h"
 #include "donner/script/QuickJsSymbols.h"
+#include "donner/svg/SVGElement.h"
 #include "quickjs.h"
 
 namespace donner::script {
 
-DomBindings::DomBindings(std::unique_ptr<DomObjects> objects) : objects_(std::move(objects)) {}
+namespace {
+
+std::string_view AnimationEventName(svg::SVGAnimationEvent::Type type) {
+  switch (type) {
+    case svg::SVGAnimationEvent::Type::Begin: return "beginEvent";
+    case svg::SVGAnimationEvent::Type::Repeat: return "repeatEvent";
+    case svg::SVGAnimationEvent::Type::End: return "endEvent";
+  }
+  return {};
+}
+
+void DispatchAnimationEvents(svg::SVGDocument& document, ScriptEngine& engine, double from,
+                             double to) {
+  const svg::SVGAnimationEventBatch batch = document.animationEvents(from, to);
+  if (!batch.complete) {
+    // INVARIANT: Advancing past an incomplete batch drops it instead of retrying every frame.
+    return;
+  }
+  for (const svg::SVGAnimationEvent& item : batch.events) {
+    if (engine.stopped()) {
+      break;
+    }
+    const std::string_view name = AnimationEventName(item.type);
+    if (name.empty()) {
+      continue;
+    }
+    svg::DomEvent event(name, {.bubbles = false,
+                               .cancelable = false,
+                               .timeDetail = static_cast<std::int64_t>(item.repeatIndex)});
+    svg::SVGElement target = item.animation;
+    std::ignore = target.dispatchEvent(event);
+  }
+}
+
+}  // namespace
+
+DomBindings::DomBindings(std::unique_ptr<DomObjects> objects)
+    : objects_(std::move(objects)), lastAnimationTime_(std::nextafter(0.0, -1.0)) {}
 
 DomBindings::~DomBindings() = default;
 
@@ -54,11 +94,22 @@ std::optional<ScriptError> DomBindings::setTime(std::chrono::duration<double> ti
   }
   // INVARIANT: `Date` counts this time in nanoseconds with 64 bits.
   constexpr std::chrono::duration<double> kMaximum(9e9);
+  const std::chrono::duration<double> clamped = std::clamp(time, -kMaximum, kMaximum);
+  const double seconds = clamped.count();
+  // INVARIANT: Check document access before advancing so skipped calls do not drop events.
+  if (std::optional<svg::SVGDocument> document = objects_->document();
+      document && !document->handle()->currentThreadHasAccess()) {
+    double from = lastAnimationTime_.load(std::memory_order_relaxed);
+    while (seconds > from &&
+           !lastAnimationTime_.compare_exchange_weak(from, seconds, std::memory_order_relaxed)) {}
+    if (seconds > from) {
+      DispatchAnimationEvents(*document, *engine_, from, seconds);
+    }
+  }
   const std::optional<ScriptError> error = engine_->call([&](JSContext* context) {
     if (const std::optional<svg::SVGDocument> document = objects_->document()) {
-      objects_->timers().advance(
-          context, *objects_,
-          std::chrono::round<ScriptTime>(std::clamp(time, -kMaximum, kMaximum)));
+      time_ = clamped;
+      objects_->timers().advance(context, *objects_, std::chrono::round<ScriptTime>(clamped));
     }
     return true;
   });
@@ -68,6 +119,20 @@ std::optional<ScriptError> DomBindings::setTime(std::chrono::duration<double> ti
     return std::nullopt;
   }
   return error;
+}
+
+std::optional<std::chrono::duration<double>> DomBindings::nextTime() {
+  std::optional<std::chrono::duration<double>> result;
+  objects_->report(engine_->call([&](JSContext*) {
+    const ScriptTimers& timers = objects_->timers();
+    if (const std::optional<ScriptTime> next = timers.nextTime()) {
+      // INVARIANT: The time of the timers is rounded, and must not be just after the exact time.
+      // Compare whole numbers, because the conversion to seconds rounds too.
+      result = *next <= timers.now() ? time_ : std::chrono::duration<double>(*next);
+    }
+    return true;
+  }));
+  return result;
 }
 
 void DomBindings::runEventAttribute(svg::DomEvent& event, std::string_view code) {

@@ -13,6 +13,7 @@
 #include "donner/base/parser/LengthParser.h"
 #include "donner/base/parser/NumberParser.h"
 #include "donner/css/parser/ColorParser.h"
+#include "donner/css/parser/CssMathParser.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/parser/AngleParser.h"
@@ -37,7 +38,7 @@ bool IsContextualPaintAttribute(std::string_view attribute) {
 
 bool IsColorAttribute(std::string_view attribute) {
   return IsContextualPaintAttribute(attribute) || attribute == "background-color" ||
-         attribute == "text-decoration-color";
+         attribute == "text-decoration-color" || attribute == "text-emphasis-color";
 }
 
 std::optional<std::string> SerializeAnimationUrl(std::string_view href) {
@@ -954,6 +955,223 @@ std::string ClampCombinedAnimationValue(std::string_view attribute, std::string 
   return output;
 }
 
+namespace {
+
+constexpr std::size_t kMaximumAnimTextShadows = 64;
+
+struct AnimTextShadow {
+  double offsetX = 0.0;
+  double offsetY = 0.0;
+  double blurRadius = 0.0;
+  css::RGBA color{0, 0, 0, 0};
+};
+
+void SkipAnimShadowWhitespace(std::span<const css::ComponentValue>& remaining) {
+  while (!remaining.empty() && remaining.front().isToken<css::Token::Whitespace>()) {
+    remaining = remaining.subspan(1);
+  }
+}
+
+std::optional<double> ResolveAnimShadowDimension(const css::Token::Dimension& dim,
+                                                 const AnimationValueContext& context,
+                                                 bool nonNegative) {
+  if (!dim.suffixUnit || *dim.suffixUnit == Lengthd::Unit::Percent || !std::isfinite(dim.value)) {
+    return std::nullopt;
+  }
+  if (nonNegative && dim.value < 0.0) {
+    return std::nullopt;
+  }
+  const double px = ResolveAnimationLength(Lengthd(dim.value, *dim.suffixUnit), context, false);
+  return std::isfinite(px) ? std::optional<double>(px) : std::nullopt;
+}
+
+std::optional<double> ResolveAnimShadowMath(const css::ComponentValue& arg,
+                                            const AnimationValueContext& context,
+                                            bool nonNegative) {
+  const double minClamp = nonNegative ? 0.0 : -std::numeric_limits<double>::infinity();
+  auto parsed = parser::ParseLengthPercentage(arg, false, false, minClamp);
+  if (parsed.hasError()) {
+    return std::nullopt;
+  }
+  const double px = ResolveAnimationLength(parsed.result(), context, false);
+  return (std::isfinite(px) && (!nonNegative || px >= 0.0)) ? std::optional<double>(px)
+                                                            : std::nullopt;
+}
+
+std::optional<double> ConsumeAnimShadowLength(std::span<const css::ComponentValue>& remaining,
+                                              const AnimationValueContext& context,
+                                              bool nonNegative) {
+  if (remaining.empty()) {
+    return std::nullopt;
+  }
+  const css::ComponentValue& arg = remaining.front();
+  std::optional<double> result;
+  if (css::parser::IsMathFunction(arg)) {
+    result = ResolveAnimShadowMath(arg, context, nonNegative);
+  } else if (const auto* dim = arg.tryGetToken<css::Token::Dimension>()) {
+    result = ResolveAnimShadowDimension(*dim, context, nonNegative);
+  } else if (const auto* num = arg.tryGetToken<css::Token::Number>()) {
+    if (std::isfinite(num->value) && num->value == 0.0) {
+      result = 0.0;
+    }
+  }
+  if (result.has_value()) {
+    remaining = remaining.subspan(1);
+  }
+  return result;
+}
+
+bool TryConsumeAnimShadowColor(std::span<const css::ComponentValue>& remaining,
+                               const AnimationValueContext& context,
+                               std::optional<css::RGBA>& outColor) {
+  if (remaining.empty()) {
+    return false;
+  }
+  auto parsed = css::parser::ColorParser::Parse(remaining.subspan(0, 1));
+  if (parsed.hasError()) {
+    return false;
+  }
+  const css::Color color = parsed.result().resolveSystemColor(context.colorScheme);
+  outColor = color.isCurrentColor() ? context.currentColor : color.asRGBA();
+  remaining = remaining.subspan(1);
+  SkipAnimShadowWhitespace(remaining);
+  return true;
+}
+
+std::optional<AnimTextShadow> ParseSingleAnimTextShadow(
+    std::span<const css::ComponentValue>& remaining, const AnimationValueContext& context) {
+  SkipAnimShadowWhitespace(remaining);
+  std::optional<css::RGBA> color;
+  const bool hasLeadingColor = TryConsumeAnimShadowColor(remaining, context, color);
+  const std::optional<double> offsetX = ConsumeAnimShadowLength(remaining, context, false);
+  SkipAnimShadowWhitespace(remaining);
+  const std::optional<double> offsetY = ConsumeAnimShadowLength(remaining, context, false);
+  if (!offsetX || !offsetY) {
+    return std::nullopt;
+  }
+  SkipAnimShadowWhitespace(remaining);
+  const double blur = ConsumeAnimShadowLength(remaining, context, true).value_or(0.0);
+  SkipAnimShadowWhitespace(remaining);
+  if (!hasLeadingColor) {
+    (void)TryConsumeAnimShadowColor(remaining, context, color);
+  }
+  return AnimTextShadow{*offsetX, *offsetY, blur, color.value_or(context.currentColor)};
+}
+
+std::optional<std::vector<AnimTextShadow>> ParseAnimTextShadowList(
+    std::string_view input, const AnimationValueContext& context) {
+  if (input.size() > AnimationResourceBudget::kMaximumPathValueBytes) {
+    return std::nullopt;
+  }
+  const std::vector<css::ComponentValue> components = css::parser::ValueParser::Parse(input);
+  std::span<const css::ComponentValue> remaining = components;
+  SkipAnimShadowWhitespace(remaining);
+  if (remaining.empty()) {
+    return std::nullopt;
+  }
+  if (const auto* ident = remaining.front().tryGetToken<css::Token::Ident>();
+      ident && ident->value.equalsLowercase("none")) {
+    remaining = remaining.subspan(1);
+    SkipAnimShadowWhitespace(remaining);
+    return remaining.empty() ? std::optional(std::vector<AnimTextShadow>{}) : std::nullopt;
+  }
+  std::vector<AnimTextShadow> result;
+  while (!remaining.empty()) {
+    if (result.size() >= kMaximumAnimTextShadows) {
+      return std::nullopt;
+    }
+    const auto shadow = ParseSingleAnimTextShadow(remaining, context);
+    if (!shadow) {
+      return std::nullopt;
+    }
+    result.push_back(*shadow);
+    if (remaining.empty()) {
+      return result;
+    }
+    if (!remaining.front().isToken<css::Token::Comma>()) {
+      return std::nullopt;
+    }
+    remaining = remaining.subspan(1);
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> CombineSingleAnimTextShadow(const AnimTextShadow& a,
+                                                       const AnimTextShadow& b, double firstWeight,
+                                                       double secondWeight, bool linearRgb) {
+  const double ox = a.offsetX * firstWeight + b.offsetX * secondWeight;
+  const double oy = a.offsetY * firstWeight + b.offsetY * secondWeight;
+  const double blur = std::max(0.0, a.blurRadius * firstWeight + b.blurRadius * secondWeight);
+  const auto color = CombineColors(a.color, b.color, firstWeight, secondWeight, linearRgb);
+  if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(blur) || !color) {
+    return std::nullopt;
+  }
+  return donner::detail::FormatNumberForSVG(ox) + "px " + donner::detail::FormatNumberForSVG(oy) +
+         "px " + donner::detail::FormatNumberForSVG(blur) + "px " + *color;
+}
+
+std::optional<std::string> CombineAnimTextShadows(std::string_view first, std::string_view second,
+                                                  double firstWeight, double secondWeight,
+                                                  const AnimationValueContext& context) {
+  const auto a = ParseAnimTextShadowList(first, context);
+  const auto b = ParseAnimTextShadowList(second, context);
+  if (!a || !b) {
+    return std::nullopt;
+  }
+  const std::size_t count = std::max(a->size(), b->size());
+  if (count == 0) {
+    return std::string("none");
+  }
+  std::string output;
+  const AnimTextShadow emptyShadow;
+  for (std::size_t i = 0; i < count; ++i) {
+    const AnimTextShadow& sa = i < a->size() ? (*a)[i] : emptyShadow;
+    const AnimTextShadow& sb = i < b->size() ? (*b)[i] : emptyShadow;
+    const auto combined =
+        CombineSingleAnimTextShadow(sa, sb, firstWeight, secondWeight, context.linearRgb);
+    if (!combined) {
+      return std::nullopt;
+    }
+    if (i > 0) {
+      output += ", ";
+    }
+    output += *combined;
+  }
+  return output;
+}
+
+std::optional<double> AnimTextShadowDistance(std::string_view first, std::string_view second,
+                                             const AnimationValueContext& context) {
+  const auto a = ParseAnimTextShadowList(first, context);
+  const auto b = ParseAnimTextShadowList(second, context);
+  if (!a || !b) {
+    return std::nullopt;
+  }
+  const std::size_t count = std::max(a->size(), b->size());
+  const AnimTextShadow emptyShadow;
+  const auto colorChannel = [&](uint8_t value) {
+    return context.linearRgb ? LinearColorChannel(value) : static_cast<double>(value);
+  };
+  const auto alphaChannel = [&](uint8_t value) {
+    return context.linearRgb ? static_cast<double>(value) / 255.0 : static_cast<double>(value);
+  };
+  double distance = 0.0;
+  for (std::size_t i = 0; i < count; ++i) {
+    const AnimTextShadow& sa = i < a->size() ? (*a)[i] : emptyShadow;
+    const AnimTextShadow& sb = i < b->size() ? (*b)[i] : emptyShadow;
+    distance = std::hypot(distance, sa.offsetX - sb.offsetX);
+    distance = std::hypot(distance, sa.offsetY - sb.offsetY);
+    distance = std::hypot(distance, sa.blurRadius - sb.blurRadius);
+    distance = std::hypot(distance, colorChannel(sa.color.r) - colorChannel(sb.color.r));
+    distance = std::hypot(distance, colorChannel(sa.color.g) - colorChannel(sb.color.g));
+    distance = std::hypot(distance, colorChannel(sa.color.b) - colorChannel(sb.color.b));
+    distance = std::hypot(distance, alphaChannel(sa.color.a) - alphaChannel(sb.color.a));
+  }
+  return distance;
+}
+
+}  // namespace
+
 std::optional<std::string> CombineAnimationValues(std::string_view first, std::string_view second,
                                                   double firstWeight, double secondWeight,
                                                   const AnimationValueContext& context,
@@ -963,6 +1181,9 @@ std::optional<std::string> CombineAnimationValues(std::string_view first, std::s
   }
   if (context.angleValue) {
     return CombineAngles(first, second, firstWeight, secondWeight);
+  }
+  if (context.textShadowValue) {
+    return CombineAnimTextShadows(first, second, firstWeight, secondWeight, context);
   }
   if (context.preserveCommaLayers) {
     return TryCombineCommaLayerCalcValues(first, second, firstWeight, secondWeight, context,
@@ -998,6 +1219,9 @@ std::optional<double> AnimationValueDistance(std::string_view first, std::string
                                              const AnimationValueContext& context) {
   if (context.angleValue) {
     return AngleValueDistance(first, second);
+  }
+  if (context.textShadowValue) {
+    return AnimTextShadowDistance(first, second, context);
   }
   if (context.preserveCommaLayers) {
     return TryCommaLayerCalcValueDistance(first, second, context);

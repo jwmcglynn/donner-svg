@@ -12,8 +12,9 @@ code, but it must run in full against a new base. The workflows therefore split 
 - pr_metadata.yml checks the pull request's text on every event that can change it.
 
 A new head commit (opened, synchronize, reopened) cancels the earlier head's CI runs of the same
-pull request; no other event cancels or joins them. ci_concurrency_policy_tests.py requires every
-cancelling workflow to carry main.yml's exact setting, so the scenarios below cover them all.
+pull request. So does closing the pull request, through pr_closed.yml; no other event cancels or
+joins them. ci_concurrency_policy_tests.py pins pr_closed.yml's setting and requires every other
+cancelling workflow to carry main.yml's exact one, so the scenarios below cover them all.
 """
 
 from pathlib import Path

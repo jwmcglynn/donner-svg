@@ -1,7 +1,7 @@
 # Design: Scripting
 
 **Status:** Draft. In builds with the `scripting` setting, documents run their scripts. The setting is
-off by default.\
+on by default in modules that depend on Donner, and in the editor.\
 **Author:** Claude Opus 5.6\
 **Requested by:** Jeff McGlynn\
 **Created:** 2026-04-12\
@@ -86,25 +86,30 @@ error inside the engine itself.** See [Security](#security-and-privacy).
 - [x] Milestone 5: Events in scripts
   - [x] `addEventListener`, `dispatchEvent` and event objects: `script_dom_tests`
   - [x] Timers and animation frames: `script_dom_tests`
+  - [x] `focus()`, `blur()` and `activeElement`, which share the focus of the document with
+        `DonnerController`: `script_dom_tests`
 - [ ] Milestone 6: Running a document's scripts
   - [x] `DocumentScripts` runs `<script>` elements, and `SVGParser` starts it unless
         `Options::runScripts` is false: `document_scripts_tests`
   - [x] Event attributes such as `onclick`: `document_scripts_tests`
-  - [x] The `scripting` setting and the `//donner/script:scripting` flag, off by default:
-        `script_dependency_audit_test` and `no_script_dependency_audit_test`
+  - [x] The `scripting` setting and the `//donner/script:scripting` flag, off inside
+        this repository: `script_dependency_audit_test` and `no_script_dependency_audit_test`
   - [x] `--no-scripts` for the `donner-svg` tool: `donner_svg_tool_scripts_tests`
   - [x] Interactive documents look like documents without scripts that show the expected result, on
         tiny-skia and Geode: `interactive_documents_tests_tiny_skia` and `_geode`
   - [ ] Default limits confirmed with measurements of those documents
-- [ ] Milestone 7: On by default in the Full configuration
+- [x] Milestone 7: On by default in the Full configuration
   - [x] The [threat model](../threat-model.md) and the [getting started page](../getting_started.md)
         describe scripts, their risk and both ways to turn them off
   - [x] Every place in the editor that parses a file turns scripts off: a rule in
         `check_banned_patterns.py`, with `check_banned_patterns_tests`
-  - [ ] Preview in the editor. `AsyncSVGDocument::setAnimationTime` has to call `setTime` without holding
-        access to the document
-  - [ ] The setting `DONNER_SCRIPTING` for CMake
-  - [ ] Turn the setting on in the Full configuration and the editor
+  - [x] Preview in the editor, with `async_svg_document_tests` and `editor_shell_tests`
+  - [x] The setting `DONNER_SCRIPTING` for CMake: `gen_cmakelists_test`
+  - [x] Turn the setting on in the desktop editor
+  - [x] The setting has no effect in WebAssembly: `wasm_no_script_dependency_audit_test`
+  - [ ] Scripts in WebAssembly and in the web editor, with a test that a script which calls itself
+        without end gets an error in a browser
+  - [x] Turn the setting on in the Full configuration: `extensions_tests`
 
 ## Proposed Architecture
 
@@ -154,7 +159,7 @@ Two rules keep dispatch safe:
 
 `DonnerController` turns the actions of a pointer into `pointer*` and `mouse*` events, `wheel`, `click`,
 `dblclick` and the focus events, and passes the same events to declarative animations. It remembers
-the hovered elements, the pressed buttons and the focus, so an application keeps one controller for
+the hovered elements and the pressed buttons, so an application keeps one controller for
 each document.
 
 - **`<use>`.** Listeners of a referenced element run for each instance, as
@@ -162,7 +167,8 @@ each document.
   the target is the `<use>` element, and a move inside the instance is not visible. The same applies to
   each `<use>` element inside the content of another one.
 - **Focus.** The root element, links and elements with a `tabindex` can take the focus if they are
-  rendered.
+  rendered. A call to `focus()` only computes the styles of the element and its ancestors, so a script
+  that calls it while the document loads does not start to load images or fonts.
 - **Not included:** pointer capture, `contextmenu`, and drag and drop.
 
 A C++ function that is added twice is called twice, because two functions cannot be compared. The
@@ -273,8 +279,9 @@ one:
 - **A limit counts only what is still in use.** Before a limit on elements, texts or listeners counts as
   reached, the bindings collect garbage. A script that creates and removes elements in one long loop
   therefore stays within the limits.
-- **`classList`, `style` and `className` belong to the object of their element.** So do lengths such as
-  `rect.width`. They keep it alive, and it keeps them, so they stay the same objects as well.
+- **`classList`, `relList`, `style` and `className` belong to the object of their element.** So do
+  lengths such as `rect.width`. They keep it alive, and it keeps them, so they stay the same objects
+  as well.
 - **Order of destruction.** The document destroys its `DocumentScripts` first, then the `Registry`.
   Sending an event and `setTime` hold a handle to the document, so a script that causes the
   application to release the last one does not destroy the engine that it runs in.
@@ -317,7 +324,16 @@ Scripts see some differences from a browser:
 - Promise callbacks of a listener run after the listener. `preventDefault` has no effect there on an
   event from the application.
 - Events have no `timeStamp`, `composedPath` or constants such as `Event.AT_TARGET`.
-- `classList` has no `replace`, `forEach`, index or iterator.
+- `document.activeElement` stays the same when its element is hidden or loses its `tabindex` or `href`.
+- `classList` and `relList` have no `forEach` and no iterator.
+- `Object.preventExtensions()` accepts `classList` and `relList`, and `Object.keys()` lists their indexes
+  after other properties.
+- `URL` has no `searchParams` and no object URLs. A URL whose host name is not ASCII is not valid,
+  because Donner has no tables for IDNA. The same applies to the links in `a` elements.
+- A relative link in a document without a URL, or with a relative one, is not valid. Its
+  `protocol` is `:` and its other parts are empty, also the `hash` of `#name`.
+- After a script sets `protocol` to `file` on a URL or link with the host `localhost`, `host` is
+  empty. Donner keeps only the text of the URL, and the parser removes this host from `file:` URLs.
 - An element that was removed or copied uses the namespace prefixes of the root element, if it does not
   declare its own. `setAttributeNS` can add an `xmlns:` attribute, and refuses a prefix that already
   stands for another namespace.
@@ -329,16 +345,30 @@ the user's file has to parse it with `runScripts = false`, or it saves what the 
 
 Scripting is built into the editor, but the editor parses the document that the user is editing with
 `runScripts = false`. Otherwise a script would change the user's file, and undo would have to replay
-it. A preview runs the scripts on a copy of the document that is thrown away afterwards.
+it.
+
+Preview runs the scripts in a copy of the document that is thrown away afterwards.
+`AsyncSVGDocument::startPreview` parses the source again with `PreviewCopyParseOptions()`, and keeps the
+copy only if it has scripts. `AsyncSVGDocument::presentedDocument` is then the copy, and only the
+canvas uses it: saving, undo, the source and the panels stay with the user's document. Starting and
+ending the copy change the document generation, so that results for the other document are
+dropped. Pointer events go through `DonnerController`, to the element that was at the position in the
+frame that the user saw. The frame has a text in the whole box around its glyphs, by the properties of
+the `<text>` itself. If one of its characters is there now, the events go to the element of that
+character, and otherwise to the `<text>`. So a gap between two lines of text covers what is below it,
+in contrast to other events, and a `<tspan>` that turns `pointer-events` on in a text without them
+gets no events. Preview sends the left mouse button and the keys that are held with it, but no other
+button, no wheel and no keyboard events. Seeking back in Preview does not undo what
+scripts did, and runs only their animation frames. Starting Preview again starts the scripts again.
 
 The editor calls the parser in several places. All of them use the options from
-`EditorParseOptions()`, which turns scripts off. The lint check fails if a source file in
-`donner/editor` calls `ParseSVG` or `ParseXMLDocument` without them.
+`EditorParseOptions()`, which turns scripts off, or those for the copy. The lint check fails if a
+source file in `donner/editor` calls `ParseSVG` or `ParseXMLDocument` without them.
 
 The command-line tool `donner-svg` runs scripts if it is built with scripting, because its image should
 look like a browser's. `--no-scripts` turns them off. A PNG shows the document after its `load` event.
-Timers and animation frames run for `--gif`, which sets a time for each frame. `--preview` sets one only
-while a declarative animation plays.
+Timers and animation frames run for `--gif`, which sets a time for each frame, and for `--preview`
+in a terminal or with `--end`, which draws a frame when a timer is due.
 
 ## Limits
 
@@ -451,11 +481,10 @@ are in the core of `Array`, which cannot be left out. The project no longer acce
 a new problem can be public before a fix exists.
 
 Because scripts run by default, every application that uses the Full configuration and opens files
-from strangers takes this risk. The getting started page and the [threat model](../threat-model.md) have
-to say so before the default changes (Milestone 7), and name both ways out: `scripting = False` removes
-the engine, and `runScripts = false` keeps it from starting for a document. Running the
-engine in a separate process, as planned for the [editor](0079-editor_sandbox_ipc.md), is the stronger
-protection.
+from strangers takes this risk. The getting started page and the [threat model](../threat-model.md)
+say so, and name both ways out: `scripting = False` removes the engine, and `runScripts = false` keeps
+it from starting for a document. Running the engine in a separate process, as planned for the
+[editor](0079-editor_sandbox_ipc.md), is the stronger protection.
 
 Four measures reduce the risk:
 
@@ -527,15 +556,15 @@ depends on Donner does not fetch the archive if scripting is off.
 
 | Configuration                                | Scripting                        |
 | -------------------------------------------- | -------------------------------- |
-| `donner.configure()`, the Full configuration | On, once Milestone 7 is complete |
+| `donner.configure()`, the Full configuration | On                               |
 | `donner.tiny()`                              | Off                              |
-| Editor                                       | On, but only the preview runs it |
+| Desktop editor                               | On, but only the preview runs it |
+| WebAssembly, and the web editor              | Off, whatever the setting is     |
 
 [Issue #3855](https://github.com/jwmcglynn/donner-svg/issues/3855) tracks these settings.
 `scripting = False` in `MODULE.bazel` or `--@donner//donner/script:scripting=false` turns it off. The
 event system and `Options::runScripts` are always present; without the engine, the option has no
-effect. The setting `DONNER_SCRIPTING` for CMake
-is part of Milestone 7.
+effect. In the CMake build, `DONNER_SCRIPTING` is the setting, and `OFF` is its default.
 
 Turning the setting off is also the way back if scripting causes problems: no other library changes.
 
@@ -559,7 +588,12 @@ Turning the setting off is also the way back if scripting causes problems: no ot
 
 ## Open Questions
 
-- **Is 512 KiB of stack enough on every platform?** Milestone 6 measures the deepest nested call.
+- **Is 512 KiB of stack enough on every platform?** In an optimized build for x86-64 Linux, scripts that
+  call themselves without end, also through DOM functions, use at most 295 KiB. Other platforms are not
+  measured.
+- **How deep can a script call in WebAssembly?** The engine measures the stack in linear memory. The
+  browser keeps a second one for the calls themselves, which the engine cannot see. If that one
+  overflows first, the whole module ends.
 
 ## Future Work
 

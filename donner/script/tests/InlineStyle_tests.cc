@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "donner/css/parser/DeclarationListParser.h"
 
@@ -100,6 +101,42 @@ TEST_P(InlineStyleInvalidTest, DoesNotChangeTheStyle) {
 INSTANTIATE_TEST_SUITE_P(Values, InlineStyleInvalidTest,
                          testing::Values("blue; stroke: red", "blue;", "blue !important",
                                          "not a color", "url(", "blue}", " ", "\t\n", "/**/"));
+
+/// CSS needs a unit for a length, and a radius or a size cannot be negative.
+class InlineStyleGeometryTest
+    : public testing::TestWithParam<std::pair<std::string_view, std::string_view>> {};
+
+TEST_P(InlineStyleGeometryTest, DoesNotTakeAnInvalidValue) {
+  const auto& [name, value] = GetParam();
+  InlineStyle style("");
+  EXPECT_FALSE(style.set(name, value, false));
+  EXPECT_THAT(style.toText(), Eq(""));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, InlineStyleGeometryTest,
+    testing::Values(std::pair("cx", "10"), std::pair("cy", "10"), std::pair("r", "10"),
+                    std::pair("rx", "10"), std::pair("ry", "10"), std::pair("x", "10"),
+                    std::pair("y", "10"), std::pair("width", "10"), std::pair("height", "10"),
+                    std::pair("r", "-1px"), std::pair("rx", "-1px"), std::pair("ry", "-10%"),
+                    std::pair("width", "-1px"), std::pair("height", "-1px"),
+                    std::pair("inline-size", "20"), std::pair("inline-size", "-10px")));
+
+TEST(InlineStyleTest, InvalidGeometryDeclarationsDoNotCount) {
+  InlineStyle style("r: 5px; r: -5px; cx: 10; rx: -1%; fill: red");
+  EXPECT_THAT(style.toText(), Eq("r: 5px; fill: red;"));
+  EXPECT_TRUE(style.set("fill", "blue", false));
+  EXPECT_THAT(style.toText(), Eq("r: 5px; fill: blue;"));
+}
+
+// The attribute may give a size without a unit, which counts as pixels.
+TEST(InlineStyleTest, GivesASizeWithoutAUnitItsUnit) {
+  InlineStyle style("width: 100; height: -5; fill: red");
+  EXPECT_TRUE(style.set("fill", "blue", false));
+  EXPECT_THAT(style.toText(), Eq("width: 100px; fill: blue;"));
+  EXPECT_THAT(InlineStyle("width: 1.5 !important; height: 0").toText(),
+              Eq("width: 1.5px !important; height: 0;"));
+}
 
 TEST(InlineStyleTest, OnlyTheEmptyStringRemovesAProperty) {
   InlineStyle style("fill: red; --a: 1; font-family: a; stroke-dasharray: 1");

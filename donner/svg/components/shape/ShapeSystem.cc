@@ -536,7 +536,7 @@ bool ReserveComputedPathPayload(EntityHandle handle, const Path& path) {
 }
 
 void RemoveComputedPath(EntityHandle handle) {
-  handle.remove<ComputedPathComponent>();
+  handle.remove<ComputedPathComponent, RefusedComputedPathComponent>();
   if (auto* budget = handle.registry()->ctx().find<GeometryPreparationResourceBudget>()) {
     budget->release(handle.entity());
   }
@@ -581,8 +581,10 @@ ComputedPathComponent* emplaceComputedPathIfChanged(
     EntityHandle handle, Path newPath, std::optional<RcString> sourcePathData = std::nullopt) {
   if (!ReserveComputedPathPayload(handle, newPath)) {
     RemoveComputedPath(handle);
+    handle.emplace<RefusedComputedPathComponent>();
     return nullptr;
   }
+  handle.remove<RefusedComputedPathComponent>();
   if (auto* existing = handle.try_get<ComputedPathComponent>()) {
     if (existing->spline == newPath) {
       // INVARIANT: Assign in place. Another emplace would fire on_update<ComputedPathComponent>,
@@ -1693,13 +1695,15 @@ Path ShapeSystem::strokeOutlineInWorld(EntityHandle handle, const Path& path,
   return outline ? outline->path.transformed(outline->worldFromOutline) : Path();
 }
 
-std::optional<Box2d> ShapeSystem::getStrokeBounds(EntityHandle handle) {
+std::optional<Box2d> ShapeSystem::getStrokeBounds(EntityHandle handle,
+                                                  const Transform2d& targetFromEntity) {
   const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(handle);
   if (!absoluteTransform.valid) {
     return std::nullopt;
   }
-  const Transform2d outerEntityFromWorld = absoluteTransform.worldFromEntity.inverse();
-  return getTransformedShapeBounds(handle, outerEntityFromWorld, true);
+  const Transform2d targetFromWorld =
+      absoluteTransform.worldFromEntity.inverse() * targetFromEntity;
+  return getTransformedShapeBounds(handle, targetFromWorld, /*includeStroke=*/true);
 }
 
 Path ShapeSystem::circleClipPath(EntityHandle handle, const CircleClipPath& circle,
@@ -1864,14 +1868,7 @@ std::optional<Box2d> ShapeSystem::getCircleReferenceBox(EntityHandle handle,
       return getTransformedShapeBounds(handle, localFromWorld, false, &budget);
     case CircleClipPath::Box::Stroke:
       return getTransformedShapeBounds(handle, localFromWorld, true, &budget);
-    case CircleClipPath::Box::View: {
-      const Box2d viewBox = LayoutSystem().getViewBox(handle);
-      // SPEC: CSS Masking 1, section 5.1 (the clip-path property): `view-box` is positioned at the
-      // origin of the coordinate system that the `viewBox` establishes, not at its min-x and min-y.
-      return LayoutSystem().overridesViewBox(geometryHandle(handle))
-                 ? viewBox
-                 : Box2d::WithSize(viewBox.size());
-    }
+    case CircleClipPath::Box::View: return LayoutSystem().getViewBoxReferenceBox(handle);
   }
   return std::nullopt;
 }
@@ -2271,6 +2268,8 @@ public:
     updates_.push_back(path ? std::optional(std::move(*path)) : std::nullopt);
   }
 
+  /// INVARIANT: Only call this while the budget has not refused anything. Then no shape has a
+  /// \ref RefusedComputedPathComponent, which this does not remove.
   bool commit(GeometryPreparationResourceBudget& budget) {
     if (declined_) {
       return false;

@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "donner/script/tests/DomBindingsTestUtils.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
 
 using testing::Eq;
@@ -20,17 +21,6 @@ using testing::Ne;
 
 namespace donner::script {
 namespace {
-
-/// An expression, and its value as text.
-struct ExpressionCase {
-  std::string_view name;
-  std::string_view expression;
-  std::string_view expected;
-};
-
-std::string CaseName(const testing::TestParamInfo<ExpressionCase>& info) {
-  return std::string(info.param.name);
-}
 
 /// Expressions with this document. The variables a, b and c are the elements with these ids.
 class DomExpressionTest : public DomBindingsTest,
@@ -424,6 +414,36 @@ INSTANTIATE_TEST_SUITE_P(
     CaseName);
 
 INSTANTIATE_TEST_SUITE_P(
+    TabIndex, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"Default", "[b.tabIndex, b.hasAttribute('tabindex')]", "-1,false"},
+        ExpressionCase{"DefaultOfLink",
+                       "(() => { const link = document.createElementNS(svg, 'a');"
+                       " const before = link.tabIndex; link.setAttribute('href', '#b');"
+                       " return [before, link.tabIndex]; })()",
+                       "0,0"},
+        ExpressionCase{"InvalidValueOnLink",
+                       "(() => { const link = document.createElementNS(svg, 'a');"
+                       " link.setAttribute('tabindex', 'x'); return link.tabIndex; })()",
+                       "0"},
+        ExpressionCase{"Set", "(b.tabIndex = 3, [b.tabIndex, b.getAttribute('tabindex')])", "3,3"},
+        ExpressionCase{"SetNegative", "(b.tabIndex = -2, [b.tabIndex, b.getAttribute('tabindex')])",
+                       "-2,-2"},
+        ExpressionCase{"SetConvertsToInteger",
+                       "[1.9, '7', undefined, 'x', 2 ** 32 + 5].map("
+                       "(value) => (b.tabIndex = value, b.getAttribute('tabindex')))",
+                       "1,7,0,0,5"},
+        ExpressionCase{"SetThrows",
+                       "nameOfError(() => { b.tabIndex = Symbol(); }) + b.hasAttribute('tabindex')",
+                       "TypeErrorfalse"},
+        ExpressionCase{"SetWithAValueThatRemovesTheElement",
+                       "(b.tabIndex = {valueOf: () => (b.parentNode.removeChild(b), 4)},"
+                       " [b.tabIndex, b.parentNode === null])",
+                       "4,true"},
+        ExpressionCase{"OnlyForElements", "'tabIndex' in document", "false"}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
     ClassList, DomExpressionTest,
     testing::Values(
         ExpressionCase{"SameObject", "a.classList === a.classList", "true"},
@@ -443,7 +463,74 @@ INSTANTIATE_TEST_SUITE_P(
                        "InvalidCharacterErrorx y"},
         ExpressionCase{"ItemWithoutIndex", "nameOfError(() => a.classList.item())", "TypeError"},
         ExpressionCase{"Assign", "(a.classList = 'q', a.classList.value + String(a.classList))",
-                       "qq"}),
+                       "qq"},
+        ExpressionCase{
+            "Replace",
+            "[a.classList.replace('x', 'z'), a.classList.replace('x', 'w'), a.classList]",
+            "true,false,z y"},
+        ExpressionCase{"ReplaceErrors",
+                       "[['p q', ''], ['p q', 'x'], ['x']].map("
+                       "    (names) => nameOfError(() => a.classList.replace(...names)))",
+                       "SyntaxError,InvalidCharacterError,TypeError"},
+        ExpressionCase{"NoSupportedNames", "nameOfError(() => a.classList.supports('x'))",
+                       "TypeError"},
+        ExpressionCase{"Index", "[a.classList[0], a.classList['1'], a.classList[2]]", "x,y,"},
+        ExpressionCase{
+            "NamesThatAreNoIndex",
+            "[a.classList['01'], a.classList[-1], a.classList['1.0'],"
+            " a.classList[4294967295], a.classList[4294967296], a.classList[Symbol('0')],"
+            " a.classList['']]",
+            ",,,,,,"},
+        ExpressionCase{"IndexExists",
+                       "[1 in a.classList, 2 in a.classList, a.classList.hasOwnProperty(0)]",
+                       "true,false,true"},
+        ExpressionCase{"IndexCannotBeWritten", "(a.classList[0] = 'z', a.classList[0])", "x"},
+        ExpressionCase{"IndexOfInheritingObject", "Object.create(a.classList)[1]", "y"},
+        ExpressionCase{"MissingIndexCannotBeWritten",
+                       "((list) => { list[2] = 'z'; const exists = 2 in list; list.add('w');"
+                       "  return [exists, list[2]]; })(a.classList)",
+                       "false,w"},
+        ExpressionCase{
+            "WritingAnIndexInStrictMode",
+            "[0, 2].map((i) => nameOfError("
+            "    () => { 'use strict'; a.classList[i] = 'z'; })).concat(a.classList.value)",
+            "TypeError,TypeError,x y"},
+        ExpressionCase{"IndexCannotBeDefined",
+                       "[0, 2].map((i) => ["
+                       "    nameOfError(() => Object.defineProperty(a.classList, i, {value: 'z'})),"
+                       "    Reflect.defineProperty(a.classList, i, {get() { return 'z'; }}),"
+                       "    a.classList[i]])",
+                       "TypeError,false,x,TypeError,false,"},
+        ExpressionCase{"OtherNamesCanBeDefined",
+                       "(() => { 'use strict'; const list = a.classList;"
+                       "  list.p = 1; list.p = 2; list['01'] = 3; list[4294967295] = 4;"
+                       "  Object.defineProperty(list, 'q', {get() { return 5; }});"
+                       "  return [list.p, list['01'], list[4294967295], list.q, delete list.p,"
+                       "          'p' in list]; })()",
+                       "2,3,4,5,true,false"},
+        ExpressionCase{"PreventExtensions",
+                       "((list) => { Object.preventExtensions(list);"
+                       "  return [Reflect.defineProperty(list, 'p', {value: 1}), 'p' in list]; })"
+                       "(a.classList)",
+                       "false,false"},
+        ExpressionCase{"DeleteIndex",
+                       "[delete a.classList[0], delete a.classList[2], a.classList[0],"
+                       " nameOfError(() => { 'use strict'; delete a.classList[0]; }),"
+                       " nameOfError(() => { 'use strict'; delete a.classList[2]; })]",
+                       "false,true,x,TypeError,none"},
+        ExpressionCase{"ListIndexes",
+                       "[Object.keys(a.classList), Object.getOwnPropertyNames(a.classList),"
+                       " Object.entries(a.classList), Object.assign([], a.classList)].join('|')",
+                       "0,1|0,1|0,x,1,y|x,y"},
+        ExpressionCase{"ForInIndexes",
+                       "(() => { const names = [];"
+                       "  for (const name in a.classList) {"
+                       "    if (Object.hasOwn(a.classList, name)) names.push(name);"
+                       "  }"
+                       "  return names; })()",
+                       "0,1"},
+        ExpressionCase{"ListIndexesOfEmptyList",
+                       "(a.removeAttribute('class'), Reflect.ownKeys(a.classList).length)", "0"}),
     CaseName);
 
 INSTANTIATE_TEST_SUITE_P(
@@ -457,6 +544,42 @@ INSTANTIATE_TEST_SUITE_P(
         ExpressionCase{"NameWithSeveralWords",
                        "(a.style.strokeWidth = 2, [a.style.strokeWidth, a.style['stroke-width']])",
                        "2,2"},
+        ExpressionCase{"GeometryProperty",
+                       "(a.style.cx = '4px', a.style.rx = 'auto', a.style.width = '5%',"
+                       " [a.style.cx, a.style.getPropertyValue('rx'), a.getAttribute('style')])",
+                       "4px,auto,cx: 4px; rx: auto; width: 5%;"},
+        ExpressionCase{"InvalidGeometryValue",
+                       "(a.style.r = '5px', a.style.r = '-5px', a.style.r = 7, a.style.r)", "5px"},
+        ExpressionCase{"InvalidGeometryInAttribute",
+                       "(a.setAttribute('style', 'r: -5px; fill: red'),"
+                       " [a.style.r, a.getAttribute('style'),"
+                       "  (a.style.fill = 'blue', a.getAttribute('style'))])",
+                       ",r: -5px; fill: red,fill: blue;"},
+        ExpressionCase{"SizeWithoutUnitInAttribute",
+                       "(a.setAttribute('style', 'width: 100; height: 0'),"
+                       " [a.style.width, a.style.height, a.getAttribute('style'),"
+                       "  (a.style.fill = 'red', a.style.width), a.getAttribute('style')])",
+                       "100px,0,width: 100; height: 0,100px,"
+                       "width: 100px; height: 0; fill: red;"},
+        ExpressionCase{"ImportantSizeWithoutUnitInAttribute",
+                       "(a.setAttribute('style', 'width: 100 !important'), a.style.fill = 'red',"
+                       " [a.style.getPropertyPriority('width'), a.getAttribute('style')])",
+                       "important,width: 100px !important; fill: red;"},
+        ExpressionCase{"StopOpacity",
+                       "(a.style.stopOpacity = 0.5,"
+                       " [a.style['stop-opacity'], a.style.getPropertyValue('stop-opacity')])",
+                       "0.5,0.5"},
+        ExpressionCase{"FloodOpacity", "(a.style['flood-opacity'] = '20%', a.style.floodOpacity)",
+                       "20%"},
+        ExpressionCase{"Transform",
+                       "(a.style.transform = 'scale(2)', a.style.transform = 'none 1',"
+                       " a.style.transform)",
+                       "scale(2)"},
+        ExpressionCase{"PropertiesWithoutAccessor",
+                       "['cx', 'cy', 'd', 'flood-opacity', 'floodOpacity', 'height', 'r', 'rx',"
+                       " 'ry', 'stop-opacity', 'stopOpacity', 'transform', 'width', 'x', 'y']"
+                       ".filter((name) => !(name in a.style)).join()",
+                       ""},
         ExpressionCase{"ColorScheme",
                        "(a.style.colorScheme = 'light dark', a.style.colorScheme = 'only',"
                        " [a.style.colorScheme, a.getAttribute('style')])",
@@ -493,8 +616,8 @@ INSTANTIATE_TEST_SUITE_P(
         ExpressionCase{"CustomProperty",
                        "(a.style.setProperty('--My-x', ' 1 '), a.style.getPropertyValue('--My-x'))",
                        "1"},
-        ExpressionCase{"CssText", "(a.style.cssText = 'fill:red;x:y', a.getAttribute('style'))",
-                       "fill: red; x: y;"},
+        ExpressionCase{"CssText", "(a.style.cssText = 'fill:red;other:y', a.getAttribute('style'))",
+                       "fill: red; other: y;"},
         ExpressionCase{"CssTextWithInvalidValue",
                        "(a.style.cssText = 'fill: notacolor; stroke: red', a.style.cssText)",
                        "stroke: red;"},
@@ -561,6 +684,45 @@ INSTANTIATE_TEST_SUITE_P(
                        " [b.isConnected, b.getAttribute('width')])",
                        "false,9"}),
     CaseName);
+
+/// A `tabindex` attribute, the number that a script reads, and if the element can take the focus.
+struct TabIndexCase {
+  std::string_view name;
+  std::string_view attribute;
+  std::string_view expected;
+  bool canTakeFocus;
+};
+
+class DomTabIndexTest : public DomBindingsTest, public testing::WithParamInterface<TabIndexCase> {};
+
+/// Scripts and the focus agree on which values are valid.
+/// https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-integers
+TEST_P(DomTabIndexTest, FollowsTheRulesForIntegers) {
+  load(R"(<rect id="a" width="5" height="5" tabindex=")" + std::string(GetParam().attribute) +
+       R"("/>)");
+  EXPECT_THAT(evaluate("document.getElementById('a').tabIndex"), Eq(GetParam().expected));
+
+  svg::DonnerController controller(*document);
+  EXPECT_THAT(controller.focus(document->querySelector("#a").value()), Eq(GetParam().canTakeFocus));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, DomTabIndexTest,
+    testing::Values(
+        TabIndexCase{"Number", "12", "12", true}, TabIndexCase{"Negative", "-2", "-2", true},
+        TabIndexCase{"NegativeZero", "-0", "0", true}, TabIndexCase{"PlusSign", "+3", "3", true},
+        TabIndexCase{"Spaces", " 4 ", "4", true}, TabIndexCase{"Fraction", "1.5", "1", true},
+        TabIndexCase{"TextAfterNumber", "4abc", "4", true},
+        TabIndexCase{"Largest", "2147483647", "2147483647", true},
+        TabIndexCase{"Smallest", "-2147483648", "-2147483648", true},
+        // HTML limits the number only for scripts.
+        TabIndexCase{"TooLarge", "2147483648", "-1", true},
+        TabIndexCase{"TooSmall", "-2147483649", "-1", true}, TabIndexCase{"Empty", "", "-1", false},
+        TabIndexCase{"OnlySpace", " ", "-1", false}, TabIndexCase{"Text", "abc", "-1", false},
+        TabIndexCase{"OnlySign", "-", "-1", false}, TabIndexCase{"TwoSigns", "+-5", "-1", false},
+        TabIndexCase{"SpaceAfterSign", "- 5", "-1", false},
+        TabIndexCase{"NoDigitBeforePoint", ".5", "-1", false}),
+    [](const testing::TestParamInfo<TabIndexCase>& info) { return std::string(info.param.name); });
 
 /// Changes by scripts are in the text of a view, as those by C++ code.
 TEST_F(DomBindingsTest, ChangesAreWrittenToTheSource) {
@@ -657,7 +819,8 @@ INSTANTIATE_TEST_SUITE_P(Functions, DomWriteLimitTest,
                          testing::Values("a.id = text", "a.setAttribute('x', text)",
                                          "a.textContent = text", "a.cloneNode(true)",
                                          "a.classList = text", "a.style = '--a:' + text",
-                                         "a.style.setProperty('--a', text)"));
+                                         "a.style.setProperty('--a', text)",
+                                         "a.classList.replace('b', text)"));
 
 TEST_F(DomBindingsTest, ElementsCannotBeNestedTooDeeply) {
   load("");
@@ -863,7 +1026,8 @@ INSTANTIATE_TEST_SUITE_P(
     Functions, DomArgumentMemoryTest,
     testing::Values("a.setAttribute(text, nested)", "a.setAttributeNS(text, nested, '')",
                     "a.getAttributeNS(text, nested)", "a.classList.add(text, nested)",
-                    "a.style.setProperty(text, nested)", "document.createElementNS(text, nested)",
+                    "a.classList.replace(text, nested)", "a.style.setProperty(text, nested)",
+                    "document.createElementNS(text, nested)",
                     "a.addEventListener(text, () => {}, {get once() { nested.toString(); }})",
                     "a.removeEventListener(text, null, {get capture() { nested.toString(); }})"));
 
@@ -923,6 +1087,52 @@ TEST_F(DomBindingsTest, MemoryLimitWithElements) {
   EXPECT_THAT(run("const all = document.querySelectorAll('*'); for (const g of all) g.x = 'y' + g"),
               IsError(ScriptErrorType::MemoryLimit));
   EXPECT_THAT(document->elementCount(), Eq(2001u));
+}
+
+TEST_F(DomBindingsTest, ElementFromPointUsesViewportCoordinatesAndHitRules) {
+  ParseWarningSink warnings;
+  ParseResult<svg::SVGDocument> parsed = svg::parser::SVGParser::ParseSVG(
+      R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg"
+                 width="200" height="100" viewBox="0 0 100 50">
+              <defs><rect id="defRect" x="0" y="0" width="10" height="10" fill="green"/></defs>
+              <clipPath id="clip"><rect x="60" y="0" width="20" height="50"/></clipPath>
+              <rect id="back" x="10" y="10" width="20" height="20" fill="red"/>
+              <rect id="hidden" x="10" y="10" width="20" height="20" fill="blue"
+                    pointer-events="none"/>
+              <rect id="clipped" x="60" y="10" width="40" height="20" fill="purple"
+                    clip-path="url(#clip)"/>
+              <use id="u" href="#defRect" x="40" y="10"/>
+            </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  document = std::move(parsed).result();
+  bindings = DomBindings::Create(*document, TestOptions());
+  ASSERT_THAT(bindings, testing::NotNull());
+
+  // Canvas is 200x100 over viewBox 100x50 (2x scale).
+  EXPECT_THAT(evaluate("document.elementFromPoint(40, 40).id"), Eq("back"));
+  EXPECT_THAT(evaluate("document.elementFromPoint('40', '40').id"), Eq("back"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(90, 30).id"), Eq("u"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(140, 40).id"), Eq("clipped"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(180, 40).id"), Eq("root"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(0, 0).id"), Eq("root"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(200, 100).id"), Eq("root"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(-1, 10)"), Eq("null"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(10, -1)"), Eq("null"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(201, 10)"), Eq("null"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(10, 101)"), Eq("null"));
+  EXPECT_THAT(run("function errorName(f) { try { f(); return 'ok'; } catch (e) { return e.name; }"
+                  " }"),
+              Eq(std::nullopt));
+  EXPECT_THAT(evaluate("errorName(() => document.elementFromPoint(NaN, 10))"), Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.elementFromPoint(10, NaN))"), Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.elementFromPoint(Infinity, 10))"),
+              Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.elementFromPoint(10, -Infinity))"),
+              Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.elementFromPoint(10))"), Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.elementFromPoint.call({}, 1, 1))"),
+              Eq("TypeError"));
 }
 
 }  // namespace

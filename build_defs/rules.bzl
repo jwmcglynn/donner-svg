@@ -495,6 +495,9 @@ def _multi_transition_impl(settings, attr):
     scripting = settings["//donner/script:scripting"]
     if attr.scripting != "inherit" and not disabled:
         scripting = attr.scripting == "true"
+    lottie = settings["//donner/lottie:lottie"]
+    if attr.lottie != "inherit" and not disabled:
+        lottie = attr.lottie == "true"
     text = settings["//donner/svg/renderer:text"]
     text_full = settings["//donner/svg/renderer:text_full"]
     if attr.full_text_only:
@@ -504,6 +507,7 @@ def _multi_transition_impl(settings, attr):
         text = attr.text == "true" or attr.text_full == "true"
         text_full = attr.text_full == "true"
     return {
+        "//donner/lottie:lottie": lottie,
         "//donner/script:scripting": scripting,
         "//donner/svg/renderer:filters": filters,
         "//donner/svg/renderer:renderer_backend": backend,
@@ -516,6 +520,7 @@ _multi_transition = variant_transition(
     implementation = _multi_transition_impl,
     inputs = [
         "//build_defs:disable_backend_test_transition",
+        "//donner/lottie:lottie",
         "//donner/script:scripting",
         "//donner/svg/renderer:filters",
         "//donner/svg/renderer:renderer_backend",
@@ -524,6 +529,7 @@ _multi_transition = variant_transition(
         "//donner/svg/renderer/geode:enable_geode",
     ],
     outputs = [
+        "//donner/lottie:lottie",
         "//donner/script:scripting",
         "//donner/svg/renderer:filters",
         "//donner/svg/renderer:renderer_backend",
@@ -549,6 +555,7 @@ _donner_multi_transitioned_test = rule(
             cfg = _multi_transition,
         ),
         "filters": _FEATURE_ATTR,
+        "lottie": _FEATURE_ATTR,
         "scripting": _FEATURE_ATTR,
         "renderer_backend": attr.string(
             mandatory = True,
@@ -579,6 +586,7 @@ variant_analysis_test = rule(
     attrs = {
         "dep": attr.label(mandatory = True, cfg = _multi_transition),
         "filters": _FEATURE_ATTR,
+        "lottie": _FEATURE_ATTR,
         "scripting": _FEATURE_ATTR,
         "full_text_only": attr.bool(default = False),
         "renderer_backend": attr.string(default = "inherit", values = ["geode", "inherit"]),
@@ -923,6 +931,7 @@ _donner_multi_transitioned_binary = rule(
             cfg = _multi_transition,
         ),
         "filters": _FEATURE_ATTR,
+        "lottie": _FEATURE_ATTR,
         "scripting": _FEATURE_ATTR,
         "renderer_backend": attr.string(
             mandatory = True,
@@ -1052,6 +1061,24 @@ def identical_code_folding_linkopts():
         "//conditions:default": [],
     })
 
+def _macos_test_symbol_linkopts(remove_unused_functions):
+    """
+    Linker options that remove symbols from a test program for macOS.
+
+    `//build_defs:macos_test_symbols` describes the choices and what each does to stack traces.
+
+    Args:
+      remove_unused_functions: False keeps `-Wl,-dead_strip` out.
+
+    Returns:
+      A select() of linker options.
+    """
+    return select({
+        Label("//build_defs:macos_test_symbols_exported"): ["-Wl,-x"],
+        Label("//build_defs:macos_test_symbols_used"): ["-Wl,-dead_strip"] if remove_unused_functions else [],
+        "//conditions:default": [],
+    })
+
 def donner_cc_binary(name, srcs = [], linkopts = [], deps = [], tags = [], **kwargs):
     """
     Create a cc_binary with donner-specific defaults.
@@ -1153,6 +1180,7 @@ def donner_cc_test(
         remote_parallel_ci = False,
         variant_neutral = None,
         pch = None,
+        macos_remove_unused_functions = True,
         **kwargs):
     """
     Create a cc_test with donner-specific defaults.
@@ -1185,6 +1213,8 @@ def donner_cc_test(
         variant.
       pch: Optional bool overriding precompiled header eligibility for this test
         (set `False` to opt out).
+      macos_remove_unused_functions: Set `False` for a program that finds some of its own functions
+        by name at run time, because the macOS linker counts those as unused.
       **kwargs: Additional arguments, matching the implementation of cc_test.
     """
     ci_darwin_targets()
@@ -1230,7 +1260,7 @@ def donner_cc_test(
     cc_test(
         name = name,
         srcs = test_srcs,
-        linkopts = linkopts,
+        linkopts = linkopts + _macos_test_symbol_linkopts(macos_remove_unused_functions),
         deps = test_deps,
         tags = tags,
         **kwargs
@@ -1689,6 +1719,9 @@ def donner_cc_fuzzer(
         linkopts = fuzzer_runtime_linkopts,
         args = ["$(locations %s)" % corpus_name],
         linkstatic = 1,
+        # On macOS, libFuzzer finds hooks such as LLVMFuzzerInitialize by name. Without them, a
+        # fuzzer runs without its setup and reports nothing.
+        macos_remove_unused_functions = False,
         deps = deps,
         data = data + [corpus_name] + select({
             "@platforms//os:macos": ["@llvm_toolchain//:linker-components-aarch64-darwin"],

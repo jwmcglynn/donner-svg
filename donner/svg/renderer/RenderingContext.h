@@ -62,6 +62,11 @@ void ForgetMissingFallbackFontReport(Registry& registry);
 bool IsDormantDefinitionUse(Registry& registry, Entity entity,
                             const ShadowTreeComponent& shadowTree);
 
+/// Whether a limit refused the content of a `<use>` with the data \p data, a copy or another file.
+/// @param style Entity with the copies of this occurrence of the element.
+/// @param data Entity with the attributes of the element.
+bool IsRefusedUse(EntityHandle style, EntityHandle data);
+
 /// Limits the work that one hit test or rectangle query does to build stroke outlines. A stroke
 /// whose path has more commands than there is budget left is tested by its distance to the path,
 /// which ignores caps and joins, or in a rectangle query by the bounds of its path segments.
@@ -152,8 +157,11 @@ public:
   };
   /// Evaluated pointer-event geometry shared by live queries and immutable frame captures.
   struct HitGeometry {
-    Box2d documentBounds;  ///< Shape bounds in document space, inflated by the stroke width.
-    std::optional<Box2d> textBounds;  ///< Entity-space hit box for text roots and image instances.
+    /// Bounds in document space. Those of a shape are inflated by the stroke width.
+    Box2d documentBounds;
+    /// Entity-space hit box for text roots, images and `foreignObject`. The box of a text is its
+    /// ink box; \ref RenderingContext::findIntersecting tests its character cells instead.
+    std::optional<Box2d> textBounds;
     std::optional<Box2d> pathBounds;  ///< Entity-space bounds of the path without its stroke. If
                                       ///< not set, every stroke test looks at the whole path.
     Transform2d entityFromDocumentTransform;  ///< Maps document-space points to entity space.
@@ -245,6 +253,11 @@ public:
    * when the document has enough elements. Offscreen content is never hit; a hit on `<use>`
    * content returns its shadow entity, see \ref EventTargetEntity.
    *
+   * With \ref HitTestMode::SvgPointerEvents, a `<text>` is hit where one of its character cells is,
+   * if the element that owns the character receives pointer events. The spacing after a character
+   * belongs to its cell. \ref HitTestMode::EditorSelection hits a visible text in its whole ink
+   * box.
+   *
    * @param point Point to find the intersecting entity for
    * @param mode Hit eligibility policy.
    * @param strokeTolerance Document-space distance outside a stroke that still hits it. Must be
@@ -268,9 +281,8 @@ public:
   /**
    * Find the text content element whose own text is under a point inside a hit `<text>`.
    *
-   * \ref findIntersecting tests text on one box for the whole `<text>`. This narrows such a hit to
-   * the topmost character cell at the point whose element receives pointer events and is not
-   * clipped away there.
+   * \ref findIntersecting returns the `<text>`. This narrows such a hit to the topmost character
+   * cell at the point whose element receives pointer events and is not clipped away there.
    *
    * @param hit Rendered entity returned by \ref findIntersecting for \p point.
    * @param point Point that was hit-tested, in document coordinates.
@@ -279,18 +291,6 @@ public:
    *   character is at the point.
    */
   Entity textContentAt(Entity hit, const Vector2d& point);
-
-  /**
-   * Return whether an element of the document tree is rendered, visible or not.
-   *
-   * It is not if `display`, conditional processing or a `<switch>` hides it or an ancestor, or if
-   * it is in or is an element such as `<defs>` or `<symbol>`, even if an instance of it is
-   * rendered.
-   *
-   * @param element Entity that is not part of a shadow tree.
-   * @see https://www.w3.org/TR/SVG2/render.html#Rendered-vs-NonRendered
-   */
-  bool isRendered(Entity element);
 
   /**
    * Map a rendered entity to the document-tree element that receives its pointer events.
@@ -368,7 +368,8 @@ public:
 
   /**
    * Set what the document's CSS media queries are evaluated against, and invalidate the rendering
-   * tree if that changes which stylesheet rules apply or the used color scheme of an element.
+   * tree if that changes which stylesheet rules apply or the used color scheme of an element, here
+   * or in a document whose gradients this one paints with.
    *
    * @param settings Host settings.
    * @param viewport Viewport of a document drawn inside another one, or std::nullopt to use the
@@ -482,11 +483,12 @@ private:
    * Creates all rendering instances for the document, the final step before it can be rendered.
    *
    * @param verbose If true, enable verbose logging.
+   * @param warningSink Receives warnings about paint servers in other documents.
    * @param shouldCancel Optional cancellation callback polled during tree traversal.
    * @return True when traversal completed, false when cancellation stopped it early.
    */
   [[nodiscard]] bool instantiateRenderTreeWithPrecomputedTree(
-      bool verbose, const std::function<bool()>& shouldCancel = {});
+      bool verbose, ParseWarningSink& warningSink, const std::function<bool()>& shouldCancel = {});
 
 private:
   /// Reference to the registry containing the render tree.

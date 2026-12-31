@@ -3,18 +3,23 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <entt/entity/helper.hpp>  // entt::to_entity (2-arg overload)
+#include <entt/entity/helper.hpp>
+#include <memory>
 #include <optional>
+#include <span>
 #include <variant>
 #include <vector>
 
 #include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Transform.h"
+#include "donner/base/Utils.h"
 #include "donner/svg/components/filter/FilterEffect.h"
 #include "donner/svg/core/ClipPathUnits.h"
+#include "donner/svg/core/Gradient.h"
 #include "donner/svg/core/MarkerUnits.h"
 #include "donner/svg/core/MaskUnits.h"
+#include "donner/svg/properties/MaskLayers.h"
 #include "donner/svg/properties/PaintServer.h"
 
 namespace donner::svg::components {
@@ -47,7 +52,8 @@ struct SubtreeInfo {
  */
 struct PaintContextRemap {
   /// Bounding box of the context element in its own user space, used to resolve
-  /// `objectBoundingBox` paint units. May be empty (e.g. for a zero-size shape), in which case
+  /// `objectBoundingBox` paint units. For a decoration of a span with an instance of its own, the
+  /// box of the whole text. May be empty (e.g. for a zero-size shape), in which case
   /// `objectBoundingBox` context paints fail to instantiate and render nothing.
   Box2d contextBounds;
 
@@ -84,6 +90,8 @@ struct PaintResolvedReference {
   /// Set when this paint was inherited through `context-fill` / `context-stroke`; carries how to
   /// evaluate the paint in the context element's space. See \ref PaintContextRemap.
   std::optional<PaintContextRemap> contextRemap;
+  /// Whether a limit refused the copy of the content, so that \ref subtreeInfo is missing.
+  bool contentRefused = false;
 };
 
 /**
@@ -101,27 +109,122 @@ struct ResolvedClipPath {
   bool valid() const { return reference.valid(); }
 };
 
+/// A single resolved CSS mask layer (`<mask>` reference, CSS gradient `<image>`, or `none`).
+struct ResolvedMaskLayer {
+  /// Reference to a \ref xml_mask element when this layer is a `<mask-source>`.
+  ResolvedReference reference;
+  /// Offscreen subtree info for the \ref xml_mask element.
+  std::optional<SubtreeInfo> subtreeInfo;
+  /// The mask content units for a \ref xml_mask element.
+  MaskContentUnits contentUnits = MaskContentUnits::Default;
+  /// Non-owning pointer to a CSS gradient image owned by `ResolvedMask::computedStyleOwner`.
+  std::variant<std::monostate, const CssLinearGradient*, const CssRadialGradient*> cssImage;
+  /// True when this layer represents `none` (transparent black) inside a multi-layer stack.
+  bool isNone = false;
+  /// Resolved per-layer `mask-mode`.
+  MaskMode mode = MaskMode::MatchSource;
+  /// Resolved per-layer `mask-repeat`.
+  MaskRepeat repeat;
+  /// Resolved per-layer `mask-position`.
+  MaskPosition position;
+  /// Resolved per-layer `mask-clip`.
+  MaskGeometryBox clip = MaskGeometryBox::BorderBox;
+  /// Resolved per-layer `mask-origin`.
+  MaskGeometryBox origin = MaskGeometryBox::BorderBox;
+  /// Resolved per-layer `mask-size`.
+  MaskSize size;
+  /// Resolved per-layer `mask-composite`.
+  MaskComposite composite = MaskComposite::Add;
+
+  /// True when this layer references a valid `<mask>` element.
+  bool isMaskElement() const { return reference.valid(); }
+  /// True when this layer is a CSS gradient image.
+  bool isCssImage() const { return !std::holds_alternative<std::monostate>(cssImage); }
+};
+
 /**
- * Contains resolved information about the `mask` property, such as which element it is
- * pointing to.
+ * Bounds the \ref ResolvedMaskLayer records of one rendering instance tree, so that unique inline
+ * styles or mask-element stacks cannot retain unbounded memory.
+ */
+class ResolvedMaskLayerResourceBudget {
+public:
+  /// Maximum newly allocated \ref ResolvedMaskLayer entries per instance tree.
+  static constexpr std::size_t kMaximumLayers = 16 * 1024;
+
+  /// Reset counters before a new instance tree while preserving any test-configured limit.
+  void reset() {
+    allocatedLayers_ = 0;
+    rejected_ = false;
+  }
+
+  /// Reserve \p layerCount newly allocated \ref ResolvedMaskLayer entries.
+  [[nodiscard]] bool reserve(std::size_t layerCount) {
+    if (rejected_ || layerCount > limit_ - allocatedLayers_) {
+      rejected_ = true;
+      return false;
+    }
+    allocatedLayers_ += layerCount;
+    return true;
+  }
+
+  /// Newly allocated layers admitted in the current instance tree (shared cache hits do not
+  /// charge).
+  [[nodiscard]] std::size_t allocatedLayers() const { return allocatedLayers_; }
+  /// Whether any allocation exceeded the layer limit.
+  [[nodiscard]] bool rejected() const { return rejected_; }
+  /// Override the layer limit for unit tests.
+  void setLimitForTesting(std::size_t limit) { limit_ = limit; }
+
+private:
+  std::size_t limit_ = kMaximumLayers;
+  std::size_t allocatedLayers_ = 0;
+  bool rejected_ = false;
+};
+
+/**
+ * Contains resolved information about the `mask` / `mask-image` properties, including single-mask
+ * fast-path fields and the full ordered CSS mask layer stack.
  */
 struct ResolvedMask {
-  /// Reference to a \ref xml_mask element.
+  /// Reference to a \ref xml_mask element (populated for single-`<mask>` fast path).
   ResolvedReference reference;
   /// Contains subtree info to inform the renderer how to render the mask.
   std::optional<SubtreeInfo> subtreeInfo;
   /// The mask content units to use for this mask.
-  MaskContentUnits contentUnits;
+  MaskContentUnits contentUnits = MaskContentUnits::Default;
+  /// Shared immutable ordered CSS mask layers (front-to-back, matching CSS Masking 1).
+  std::shared_ptr<const std::vector<ResolvedMaskLayer>> sharedLayers;
+  /// Shared immutable computed-style record owning any CSS gradient payloads referenced by
+  /// \ref sharedLayers.
+  std::shared_ptr<const void> computedStyleOwner;
 
-  /// Returns true if the reference is valid, or false if this the \ref xml_mask did not
-  /// properly resolve.
-  bool valid() const { return reference.valid(); }
-
-  /// Deep copy.
-  ResolvedMask deepCopy() const {
-    ResolvedMask copy{reference, subtreeInfo, contentUnits};
-    return copy;
+  /// Read-only view of the ordered CSS mask layers.
+  [[nodiscard]] std::span<const ResolvedMaskLayer> layers() const UTILS_LIFETIME_BOUND {
+    return sharedLayers ? std::span<const ResolvedMaskLayer>(*sharedLayers)
+                        : std::span<const ResolvedMaskLayer>{};
   }
+
+  /// Shared singleton representing a fail-closed empty (`none`) mask used when the resolved
+  /// mask-layer budget is exceeded, requiring zero per-instance allocation.
+  static std::shared_ptr<const std::vector<ResolvedMaskLayer>> RejectedEmptyMaskLayers() {
+    static const auto kRejected = [] {
+      ResolvedMaskLayer layer;
+      layer.isNone = true;
+      return std::make_shared<const std::vector<ResolvedMaskLayer>>(1, layer);
+    }();
+    return kRejected;
+  }
+
+  /// Whether the mask is valid but over a limit, so that the element is hidden.
+  [[nodiscard]] bool isRejected() const { return sharedLayers == RejectedEmptyMaskLayers(); }
+
+  /// Returns true if a single `<mask>` reference or any mask layer is present.
+  bool valid() const {
+    return reference.valid() || (sharedLayers != nullptr && !sharedLayers->empty());
+  }
+
+  /// Deep copy (shares immutable layer payloads and style owner).
+  ResolvedMask deepCopy() const { return *this; }
 };
 
 /// Animated marker lengths resolved once against the referencing rendering instance.
@@ -142,6 +245,8 @@ struct ResolvedMarker {
   MarkerUnits markerUnits;
   /// Present only when this reference uses contextual animation.
   std::optional<ResolvedMarkerLengths> animatedLengths = std::nullopt;
+  /// Whether a limit refused the copy of the content, so that \ref subtreeInfo is missing.
+  bool contentRefused = false;
 
   /// Returns true if the reference is valid, or false if this the \ref xml_mask did not
   /// properly resolve.
@@ -150,7 +255,8 @@ struct ResolvedMarker {
 
 /// The resolved paint server for a fill or stroke.
 using ResolvedPaintServer =
-    std::variant<PaintServer::None, PaintServer::Solid, PaintResolvedReference>;
+    std::variant<PaintServer::None, PaintServer::Solid, PaintResolvedReference,
+                 std::shared_ptr<const InlineGradient>>;
 
 /// The resolved filter effect for a filter.
 using ResolvedFilterEffect = std::variant<std::vector<FilterEffect>, ResolvedReference>;
@@ -174,7 +280,9 @@ inline bool HasPaint(const ResolvedPaintServer& paint) {
  * @param rhs Second paint.
  */
 inline bool IsProvablySamePaint(const ResolvedPaintServer& lhs, const ResolvedPaintServer& rhs) {
-  if (std::holds_alternative<PaintResolvedReference>(lhs) || lhs.index() != rhs.index()) {
+  if (std::holds_alternative<PaintResolvedReference>(lhs) ||
+      std::holds_alternative<std::shared_ptr<const InlineGradient>>(lhs) ||
+      lhs.index() != rhs.index()) {
     return false;
   }
   const auto* lhsSolid = std::get_if<PaintServer::Solid>(&lhs);
@@ -201,13 +309,14 @@ inline std::uint64_t SpanPatternKey(Entity pattern, bool forStroke, SpanPatternS
 
 /**
  * A pattern that a text span's own fill or stroke references (directly or through
- * `context-fill` / `context-stroke`), other than the pattern of the instance's own fill or
- * stroke. Before the instance draws its text, the driver renders the pattern's tile into the
- * span pattern slot named by its index in \ref RenderingInstanceComponent::spanPatternPaints.
+ * `context-fill` / `context-stroke`), or that paints a decoration declared around a span with an
+ * instance of its own, other than the pattern of the instance's own fill or stroke. Before the
+ * instance draws its text, the driver renders the pattern's tile into the span pattern slot named
+ * by its index in \ref RenderingInstanceComponent::spanPatternPaints.
  */
 struct SpanPatternPaint {
   PaintResolvedReference reference;  //!< The pattern, with the tile content it renders.
-  bool forStroke = false;            //!< True for a span's stroke, false for its fill.
+  bool forStroke = false;            //!< True for a stroke, false for a fill.
   SpanPatternSource source = SpanPatternSource::OwnReference;  //!< Origin of the span's paint.
 };
 
@@ -216,6 +325,11 @@ struct SpanPatternPaint {
 /// staged tile when the text has one, and otherwise paints nothing for that pattern, as for a
 /// pattern with no staged tile.
 inline constexpr std::size_t kMaxSpanPatternPaints = std::size_t{1} << 16;
+
+/// Most decoration patterns that the instances of one render tree record together for spans with an
+/// instance of their own. Each build of the tree counts from zero in draw order. A decoration
+/// beyond the limit gets no tile, and a mask counts it as lost.
+inline constexpr std::size_t kMaxDecorationPatternPaints = std::size_t{1} << 16;
 
 /**
  * The span pattern slot of entry \p index of \ref RenderingInstanceComponent::spanPatternPaints
@@ -247,6 +361,10 @@ struct RenderingInstanceComponent {
 
   /// Last rendered descendant, including this instance when it has no rendered children.
   Entity subtreeLastEntity = entt::null;
+
+  /// Whether a limit refused content of this instance or of a rendered descendant, so that its box
+  /// can be too small. Content that would not be seen counts too, because it is a part of the box.
+  bool lacksRefusedContent = false;
 
   /// Whether the element is visible. Note that elements may still influence rendering behavior when
   /// they are hidden, such as \ref xml_pattern elements.
@@ -335,10 +453,32 @@ struct RenderingInstanceComponent {
   /**
    * The distinct patterns that the text spans this instance paints reference from their own fill
    * or stroke (directly or via `context-fill` / `context-stroke`), other than the instance's own
-   * fill or stroke pattern. Empty for an instance that does not paint text, and for text whose
-   * spans paint only the text element's own paint.
+   * fill or stroke pattern. For a span with an instance of its own, the patterns of the
+   * decorations that elements around it declare follow. Empty for an instance that does not paint
+   * text, and for text whose spans paint only the text element's own paint.
    */
   std::vector<SpanPatternPaint> spanPatternPaints;
+
+  /**
+   * Calls \p visit with the content of each `<mask>` element that masks this instance.
+   *
+   * @param visit Called with the \ref SubtreeInfo of each content subtree.
+   */
+  template <typename Visit>
+  void forEachMaskDrawnContent(Visit&& visit) const {
+    if (!mask.has_value()) {
+      return;
+    }
+    if (mask->subtreeInfo.has_value()) {
+      visit(*mask->subtreeInfo);
+      return;
+    }
+    for (const ResolvedMaskLayer& layer : mask->layers()) {
+      if (layer.subtreeInfo.has_value()) {
+        visit(*layer.subtreeInfo);
+      }
+    }
+  }
 
   /**
    * Calls \p visit with the mask, marker and pattern content drawn for this instance, including the
@@ -351,9 +491,7 @@ struct RenderingInstanceComponent {
    */
   template <typename Visit>
   void forEachDrawnContent(Visit&& visit) const {
-    if (mask.has_value() && mask->subtreeInfo.has_value()) {
-      visit(*mask->subtreeInfo);
-    }
+    forEachMaskDrawnContent(visit);
     for (const auto* marker : {&markerStart, &markerMid, &markerEnd}) {
       if (marker->has_value() && (*marker)->subtreeInfo.has_value()) {
         visit(*(*marker)->subtreeInfo);

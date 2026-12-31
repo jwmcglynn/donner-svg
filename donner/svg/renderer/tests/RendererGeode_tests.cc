@@ -74,6 +74,7 @@
 #include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/resources/ImageResource.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 #include "tiny_skia/Pixmap.h"
 #include "tiny_skia/filter/Lighting.h"
 
@@ -4009,6 +4010,212 @@ INSTANTIATE_TEST_SUITE_P(OpenScopes, UnclosedFrameStackTest,
                          [](const testing::TestParamInfo<const char*>& info) {
                            return std::string(info.param);
                          });
+
+void PopFrameStack(RendererGeode& renderer, std::string_view kind) {
+  if (kind == "Layer") {
+    renderer.popIsolatedLayer();
+  } else if (kind == "Filter") {
+    renderer.popFilterLayer();
+  } else {
+    renderer.popMask();
+  }
+}
+
+/// Fills \p rect with \p color on \p renderer.
+void FillRect(RendererGeode& renderer, const Box2d& rect, const css::RGBA& color) {
+  renderer.setPaint(solidFill(color));
+  renderer.drawRect(rect, StrokeParams{});
+}
+
+/// Covers a layer, a filter layer and a mask that get no surface. Each test draws the refused
+/// group's content in red over the whole target, so any red pixel is content that got out.
+class RefusedFrameStackTest : public RendererGeodeTest,
+                              public testing::WithParamInterface<const char*> {
+protected:
+  static constexpr css::RGBA kGreen{0, 255, 0, 255};
+  static constexpr css::RGBA kBlue{0, 0, 255, 255};
+  static constexpr css::RGBA kRed{255, 0, 0, 255};
+
+  static Box2d wholeTarget() { return Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize); }
+  static Box2d topLeft() { return Box2d::FromXYWH(0.0, 0.0, 16.0, 16.0); }
+  static Box2d bottomRight() { return Box2d::FromXYWH(48.0, 48.0, 16.0, 16.0); }
+
+  /// Opens the group under test, which must get no surface, and draws its content.
+  void openRefusedGroup(RendererGeode& renderer) {
+    PushFrameStack(renderer, GetParam());
+    const RendererResourceStats stats = renderer.resourceStats();
+    // A filter layer can find out from its estimate, before it asks for a surface.
+    EXPECT_THAT(stats.surfaceBudgetRejected || stats.filterBudgetRejected, testing::IsTrue());
+    FillRect(renderer, wholeTarget(), kRed);
+    if (std::string_view(GetParam()) == "Mask") {
+      renderer.transitionMaskToContent();
+      FillRect(renderer, wholeTarget(), kRed);
+    }
+  }
+};
+
+TEST_P(RefusedFrameStackTest, ContentStaysOffThePictureBelow) {
+  RendererGeode renderer = createRenderer();
+  // The frame's own target takes the only surface.
+  renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/1u, /*maximumBytes=*/1u << 20);
+  beginFrame(renderer);
+  FillRect(renderer, topLeft(), kGreen);
+  openRefusedGroup(renderer);
+  PopFrameStack(renderer, GetParam());
+  FillRect(renderer, bottomRight(), kBlue);
+  renderer.endFrame();
+
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(bitmap, 8, 8), RgbaEq(0, 255, 0, 255));
+  EXPECT_THAT(PixelAt(bitmap, 32, 32), IsTransparent());
+  EXPECT_THAT(PixelAt(bitmap, 56, 56), RgbaEq(0, 0, 255, 255));
+  ExpectUnclosedStackCount(renderer.lastFrameTimings().counters, GetParam(), 0u);
+}
+
+TEST_P(RefusedFrameStackTest, GroupsInsideARefusedGroupStayHiddenAndBalanced) {
+  RendererGeode renderer = createRenderer();
+  renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/1u, /*maximumBytes=*/1u << 20);
+  beginFrame(renderer);
+  FillRect(renderer, topLeft(), kGreen);
+  openRefusedGroup(renderer);
+
+  for (const char* inner : {"Layer", "Filter", "Mask"}) {
+    SCOPED_TRACE(inner);
+    PushFrameStack(renderer, inner);
+    FillRect(renderer, wholeTarget(), kRed);
+    PopFrameStack(renderer, inner);
+    FillRect(renderer, wholeTarget(), kRed);
+  }
+  ResolvedClip clip;
+  clip.clipPaths.push_back({.path = PathBuilder().addEllipse(wholeTarget()).build()});
+  renderer.pushClip(clip);
+  FillRect(renderer, wholeTarget(), kRed);
+  renderer.popClip();
+  EXPECT_THAT(renderer.beginPatternTile(Box2d::FromXYWH(0.0, 0.0, 8.0, 8.0), Transform2d()),
+              testing::IsFalse());
+  FillRect(renderer, wholeTarget(), kRed);
+
+  PopFrameStack(renderer, GetParam());
+  FillRect(renderer, bottomRight(), kBlue);
+  renderer.endFrame();
+
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(bitmap, 8, 8), RgbaEq(0, 255, 0, 255));
+  EXPECT_THAT(PixelAt(bitmap, 32, 32), IsTransparent());
+  EXPECT_THAT(PixelAt(bitmap, 56, 56), RgbaEq(0, 0, 255, 255));
+  const geode::GeodeCounters counters = renderer.lastFrameTimings().counters;
+  EXPECT_THAT(counters.unclosedLayerScopes, testing::Eq(0u));
+  EXPECT_THAT(counters.unclosedFilterScopes, testing::Eq(0u));
+  EXPECT_THAT(counters.unclosedMaskScopes, testing::Eq(0u));
+}
+
+TEST_P(RefusedFrameStackTest, LaterGroupsWithRoomAndTheNextFrameDraw) {
+  RendererGeode renderer = createRenderer();
+  // Room for the frame's own target and one open layer.
+  renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/2u, /*maximumBytes=*/1u << 20);
+  for (int frame = 0; frame < 2; ++frame) {
+    SCOPED_TRACE(frame);
+    beginFrame(renderer);
+    EXPECT_THAT(renderer.resourceStats().surfaceBudgetRejected, testing::IsFalse());
+    renderer.pushIsolatedLayer(1.0, MixBlendMode::Normal);
+    FillRect(renderer, topLeft(), kGreen);
+    openRefusedGroup(renderer);
+    PopFrameStack(renderer, GetParam());
+    renderer.popIsolatedLayer();
+
+    // The first layer has closed, so this one takes its surface.
+    renderer.pushIsolatedLayer(1.0, MixBlendMode::Normal);
+    FillRect(renderer, bottomRight(), kBlue);
+    renderer.popIsolatedLayer();
+    renderer.endFrame();
+
+    const RendererBitmap bitmap = renderer.takeSnapshot();
+    EXPECT_THAT(PixelAt(bitmap, 8, 8), RgbaEq(0, 255, 0, 255));
+    EXPECT_THAT(PixelAt(bitmap, 32, 32), IsTransparent());
+    EXPECT_THAT(PixelAt(bitmap, 56, 56), RgbaEq(0, 0, 255, 255));
+  }
+}
+
+TEST_P(RefusedFrameStackTest, EndFrameKeepsThePictureBelowAnUnclosedRefusedGroup) {
+  RendererGeode renderer = createRenderer();
+  renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/1u, /*maximumBytes=*/1u << 20);
+  beginFrame(renderer);
+  FillRect(renderer, topLeft(), kGreen);
+  openRefusedGroup(renderer);
+  renderer.endFrame();
+
+  ExpectUnclosedStackCount(renderer.lastFrameTimings().counters, GetParam());
+  const RendererBitmap unclosed = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(unclosed, 8, 8), RgbaEq(0, 255, 0, 255));
+  EXPECT_THAT(PixelAt(unclosed, 32, 32), IsTransparent());
+
+  beginFrame(renderer);
+  FillRect(renderer, wholeTarget(), kBlue);
+  renderer.endFrame();
+  EXPECT_THAT(PixelAt(renderer.takeSnapshot(), 32, 32), RgbaEq(0, 0, 255, 255));
+}
+
+INSTANTIATE_TEST_SUITE_P(LayerFilterAndMask, RefusedFrameStackTest,
+                         testing::Values("Layer", "Filter", "Mask"),
+                         [](const testing::TestParamInfo<const char*>& info) {
+                           return std::string(info.param);
+                         });
+
+/// A mask that lost a layer hides its element, because the layer could have hidden a part of it. A
+/// layer at opacity 0 shows nothing, so the mask loses nothing with it.
+TEST_F(RendererGeodeTest, ARefusedLayerCountsAsLostInAMaskOnlyIfItWouldShow) {
+  for (const double opacity : {0.0, 0.5}) {
+    SCOPED_TRACE(opacity);
+    RendererGeode renderer = createRenderer();
+    // The frame's own target and the mask take every surface.
+    renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/3u, /*maximumBytes=*/1u << 20);
+    beginFrame(renderer);
+    const Box2d whole = Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize);
+    renderer.pushMask(std::nullopt, MaskType::Luminance);
+    FillRect(renderer, whole, css::RGBA(255, 255, 255, 255));
+    EXPECT_THAT(renderer.resourceStats().surfaceBudgetRejected, testing::IsFalse());
+    renderer.pushIsolatedLayer(opacity, MixBlendMode::Normal);
+    EXPECT_THAT(renderer.resourceStats().surfaceBudgetRejected, testing::IsTrue());
+    FillRect(renderer, whole, css::RGBA(0, 0, 0, 255));
+    renderer.popIsolatedLayer();
+    renderer.transitionMaskToContent();
+    FillRect(renderer, whole, css::RGBA(0, 255, 0, 255));
+    renderer.popMask();
+    renderer.endFrame();
+
+    const RendererBitmap bitmap = renderer.takeSnapshot();
+    if (opacity > 0.0) {
+      EXPECT_THAT(PixelAt(bitmap, 32, 32), IsTransparent());
+    } else {
+      EXPECT_THAT(PixelAt(bitmap, 32, 32), RgbaEq(0, 255, 0, 255));
+    }
+  }
+}
+
+/// A mask needs two surfaces. When only the first is available the mask is refused, and a later
+/// group of the same frame can take that surface.
+TEST_F(RendererGeodeTest, AMaskWithRoomForOneSurfaceIsRefusedAndReturnsIt) {
+  RendererGeode renderer = createRenderer();
+  renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/2u, /*maximumBytes=*/1u << 20);
+  beginFrame(renderer);
+  const Box2d whole = Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize);
+  renderer.pushMask(std::nullopt, MaskType::Alpha);
+  EXPECT_THAT(renderer.resourceStats().surfaceBudgetRejected, testing::IsTrue());
+  FillRect(renderer, whole, css::RGBA(255, 0, 0, 255));
+  renderer.transitionMaskToContent();
+  FillRect(renderer, whole, css::RGBA(255, 0, 0, 255));
+  renderer.popMask();
+
+  renderer.pushIsolatedLayer(1.0, MixBlendMode::Normal);
+  FillRect(renderer, Box2d::FromXYWH(48.0, 48.0, 16.0, 16.0), css::RGBA(0, 0, 255, 255));
+  renderer.popIsolatedLayer();
+  EXPECT_THAT(renderer.resourceStats().surfaceCount, testing::Eq(2u));
+  renderer.endFrame();
+
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(bitmap, 32, 32), IsTransparent());
+  EXPECT_THAT(PixelAt(bitmap, 56, 56), RgbaEq(0, 0, 255, 255));
+}
 
 TEST_F(RendererGeodeTest, AnUnclosedFilterDropsActiveAndSavedClipsAtFrameEnd) {
   RendererGeode renderer = createRenderer();
@@ -11131,6 +11338,12 @@ TEST_F(RendererGeodeTest, NullDeviceEntersNoOpModeWithoutCrashing) {
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warningSink);
   renderer.draw(document);  // Must not crash.
   EXPECT_TRUE(renderer.takeSnapshot().empty());
+
+  ParseWarningSink drawWarnings;
+  renderer.draw(document, drawWarnings);
+  EXPECT_THAT(drawWarnings.warnings(),
+              testing::ElementsAre(testing::Field(&ParseDiagnostic::reason,
+                                                  testing::HasSubstr("no usable GPU device"))));
 }
 
 /// A fill whose subpaths are all vertical segments produces horizontal band
@@ -14752,6 +14965,136 @@ TEST_F(RendererGeodeTest, UseRepeatsMatchPlainGeometryAndFollowEdits) {
   }
 }
 
+/// A document of 64 green columns, each one pixel wide and masked by \p layers opaque layers that
+/// \p composite combines.
+std::string maskedColumns(int layers, std::string_view composite) {
+  std::string images = "url(#m)";
+  for (int i = 1; i < layers; ++i) {
+    images += ", url(#m)";
+  }
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>
+      <style>rect.masked { mask-image: )svg" +
+                    images + "; mask-composite: " + std::string(composite) + "; }</style>";
+  for (int i = 0; i < 64; ++i) {
+    svg += R"svg(<rect class="masked" width="1" height="64" fill="green" x=")svg" +
+           std::to_string(i) + R"svg("/>)svg";
+  }
+  return svg + "</svg>";
+}
+
+/// The image of maskedColumns() if only the first \p visible columns are shown.
+RendererBitmap visibleColumnsImage(std::uint64_t visible) {
+  RendererBitmap image;
+  image.dimensions = Vector2i(64, 64);
+  image.rowBytes = 64 * 4;
+  image.alphaType = AlphaType::Unpremultiplied;
+  constexpr std::array<uint8_t, 4> kGreen = {0, 128, 0, 255};
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  for (std::uint64_t pixel = 0; pixel < 64 * 64; ++pixel) {
+    const std::array<uint8_t, 4>& color = pixel % 64 < visible ? kGreen : kHidden;
+    image.pixels.insert(image.pixels.end(), color.begin(), color.end());
+  }
+  return image;
+}
+
+TEST_F(RendererGeodeTest, MultiLayerMaskExcludeChargesFilterBudgetAndStopsAtThePassLimit) {
+  // Single multi-layer `exclude` mask charges the frame filter execution budget.
+  {
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs>
+            <mask id="a"><rect width="40" height="64" fill="white"/></mask>
+            <mask id="b"><rect x="20" width="44" height="64" fill="white"/></mask>
+          </defs>
+          <rect width="64" height="64" fill="green" style="mask: url(#a) exclude, url(#b)"/>
+        </svg>)svg",
+        warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_GE(stats.filterExecutions, 1u);
+    EXPECT_GT(stats.filterWorkUnits, 0u);
+    EXPECT_FALSE(stats.filterBudgetRejected);
+  }
+
+  // Many elements with `exclude` layers use up the composite passes of the frame. An odd number of
+  // layers shows an element, so the elements that get a pass for each layer are visible. The one
+  // that runs out of passes and those after it must be hidden. Each element takes one filter
+  // execution less than passes, so the passes run out first.
+  {
+    constexpr int kLayers = 21;
+    static_assert(RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame <=
+                  components::FilterExecutionBudget::kMaximumExecutions);
+    // The filter engine of a device keeps its parameter buffers. As many as this frame needs would
+    // leave the later tests on the shared device less room in a small surface budget.
+    const std::shared_ptr<geode::GeodeDevice> ownDevice = geode::GeodeDevice::CreateHeadless();
+    ASSERT_THAT(ownDevice, testing::NotNull());
+    RendererGeode renderer(ownDevice);
+    SVGDocument document = ParseDocumentOrFail(maskedColumns(kLayers, "exclude"));
+    renderer.draw(document);
+    EXPECT_TRUE(renderer.cssMaskWorkBudget()->maskCompositeExhausted);
+    EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Gt(0u));
+    EXPECT_LE(renderer.resourceStats().filterExecutions,
+              components::FilterExecutionBudget::kMaximumExecutions);
+    editor::tests::CompareBitmapToBitmap(
+        renderer.takeSnapshot(),
+        visibleColumnsImage(RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame / kLayers),
+        "mask_exclude_layers_past_the_pass_limit", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererGeodeTest, MultiLayerMaskNoneSkippedAndAddModeTakesCompositePasses) {
+  // 1 valid `url(#m)` + 63 `none` layers with `add` must skip the 63 identity `none` layers and
+  // take only 1 composite pass. `add` is a plain draw and takes nothing from the filter budget.
+  {
+    std::string images = "url(#m)";
+    for (int i = 1; i < 64; ++i) {
+      images += ", none";
+    }
+    const std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>
+          <rect width="64" height="64" fill="green" style="mask-image: )svg" +
+        images + R"svg(; mask-composite: add"/></svg>)svg";
+
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_EQ(stats.filterExecutions, 0u);
+    EXPECT_EQ(renderer.cssMaskWorkBudget()->remainingMaskCompositePasses,
+              RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame - 1);
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), visibleColumnsImage(64),
+                                         "mask_add_with_none_layers",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // Many elements with `add` layers use up the composite passes of the frame. The element that runs
+  // out of passes and those after it must be hidden.
+  {
+    constexpr int kLayers = 20;
+    RendererGeode renderer = createRenderer();
+    SVGDocument document = ParseDocumentOrFail(maskedColumns(kLayers, "add"));
+    renderer.draw(document);
+    EXPECT_TRUE(renderer.cssMaskWorkBudget()->maskCompositeExhausted);
+    editor::tests::CompareBitmapToBitmap(
+        renderer.takeSnapshot(),
+        visibleColumnsImage(RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame / kLayers),
+        "mask_add_layers_past_the_pass_limit", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
 
@@ -15586,6 +15929,41 @@ TEST_F(RendererGeodeTest, LayerCompositeRetainedStateFollowsTheSurfaceBudget) {
   renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/4u, /*maximumBytes=*/1u << 20);
   renderer.draw(*document);
   EXPECT_THAT(renderer.layerCompositeTexturesForTesting(), testing::SizeIs(3u));
+}
+
+/// Nested masks hold their surfaces together. The innermost mask hides its element; when that mask
+/// gets no surface, the element and the mask's own content both stay hidden.
+TEST_F(RendererGeodeTest, AnElementWhoseNestedMaskGetsNoSurfaceStaysHidden) {
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <mask id="show" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="white"/>
+        </mask>
+        <mask id="hide" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="black"/>
+        </mask>
+        <g mask="url(#show)">
+          <rect width="16" height="16" fill="#00ff00"/>
+          <rect width="64" height="64" fill="red" mask="url(#hide)"/>
+        </g>
+        <rect x="48" y="48" width="16" height="16" fill="blue"/>
+      </svg>)svg",
+      document));
+
+  // Five surfaces hold the frame's target and both masks; three hold only the outer mask.
+  for (const std::size_t maximumSurfaces : {5u, 3u}) {
+    SCOPED_TRACE(maximumSurfaces);
+    RendererGeode renderer = createRenderer();
+    renderer.setSurfaceBudgetForTesting(maximumSurfaces, /*maximumBytes=*/1u << 20);
+    renderer.draw(*document);
+    EXPECT_THAT(renderer.resourceStats().surfaceBudgetRejected, testing::Eq(maximumSurfaces == 3u));
+
+    const RendererBitmap bitmap = renderer.takeSnapshot();
+    EXPECT_THAT(PixelAt(bitmap, 8, 8), RgbaEq(0, 255, 0, 255));
+    EXPECT_THAT(PixelAt(bitmap, 32, 32), IsTransparent());
+    EXPECT_THAT(PixelAt(bitmap, 56, 56), RgbaEq(0, 0, 255, 255));
+  }
 }
 
 /// Sibling layers take turns with one surface, so the surface budget admits every one of them,
@@ -16605,6 +16983,75 @@ INSTANTIATE_TEST_SUITE_P(Filters, TiledFilterExactnessTest, testing::ValuesIn(kT
                          [](const testing::TestParamInfo<ReducedFilterCase>& info) {
                            return std::string(info.param.name);
                          });
+
+/// A filter function moves content from outside the left and the bottom edge into view, on canvases
+/// where the filter runs in tiles along one axis or both, and on one where only the raster with the
+/// content outside is larger than a tile. The reference has a region past all four edges, so its
+/// tiles meet at other pixels and a line at a tile edge would show as a difference.
+TEST_F(RendererGeodeTest, FilterFunctionsFromOutsideMatchAFilterElementInTiles) {
+  struct Canvas {
+    std::string_view name;
+    Vector2i size;
+    std::uint64_t tiledFilters;
+  };
+  struct Function {
+    std::string_view name;
+    std::string_view function;
+    std::string_view primitive;
+  };
+  constexpr std::array<Function, 2> kFunctions = {{
+      {"shadow", "drop-shadow(24px -24px 0 blue)",
+       "<feDropShadow dx=\"24\" dy=\"-24\" stdDeviation=\"0\" flood-color=\"blue\"/>"},
+      {"blur", "blur(8px)", "<feGaussianBlur stdDeviation=\"8\"/>"},
+  }};
+  for (const Canvas& canvas :
+       {Canvas{"one_axis", {600, 400}, 3}, Canvas{"both_axes", {1024, 768}, 3},
+        Canvas{"margin_only", {500, 300}, 0}}) {
+    for (const Function& function : kFunctions) {
+      const std::string label = std::string(canvas.name) + "_" + std::string(function.name);
+      SCOPED_TRACE(label);
+      const std::string width = std::to_string(canvas.size.x);
+      const std::string height = std::to_string(canvas.size.y);
+      const auto source = [&](const std::string& filter) {
+        return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + width + "\" height=\"" +
+               height +
+               "\"><filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-200\" y=\"-200\" "
+               "color-interpolation-filters=\"sRGB\" width=\"" +
+               std::to_string(canvas.size.x + 400) + "\" height=\"" +
+               std::to_string(canvas.size.y + 400) + "\">" + std::string(function.primitive) +
+               "</filter><rect x=\"-20\" y=\"100\" width=\"16\" height=\"64\" fill=\"seagreen\" " +
+               filter + "/><rect x=\"200\" y=\"" + std::to_string(canvas.size.y + 4) +
+               "\" width=\"64\" height=\"16\" fill=\"seagreen\" " + filter +
+               "/><rect x=\"60\" y=\"30\" width=\"" + std::to_string(canvas.size.x - 100) +
+               "\" height=\"" + std::to_string(canvas.size.y - 80) +
+               "\" rx=\"20\" fill=\"orange\" " + filter + "/></svg>";
+      };
+      RendererResourceStats stats;
+      const RendererBitmap expected = RenderFilterCanvas(
+          sharedDevice(), source("filter=\"url(#f)\""), canvas.size, std::nullopt, stats);
+      const RendererBitmap actual = RenderFilterCanvas(
+          sharedDevice(), source("style=\"filter: " + std::string(function.function) + "\""),
+          canvas.size, std::nullopt, stats);
+      EXPECT_THAT(stats, TiledFilterGraphs(canvas.tiledFilters)) << "Premise: tiles of the canvas";
+      EXPECT_THAT(stats, ReducedFilterRasters(0, 1));
+      components::FilterGraph blur;
+      blur.nodes.push_back({.primitive = components::filter_primitive::GaussianBlur{
+                                .stdDeviationX = 8, .stdDeviationY = 8}});
+      EXPECT_THAT(sharedDevice()
+                      ->filterEngine()
+                      .executionPlan(blur, static_cast<uint32_t>(canvas.size.x) + 25,
+                                     static_cast<uint32_t>(canvas.size.y), Transform2d())
+                      .tiles,
+                  testing::Gt(1u))
+          << "Premise: the raster with the content outside is larger than a tile";
+      EXPECT_THAT(test::PixelAt(expected, 5, 130)[3], testing::Gt(0)) << "left edge";
+      EXPECT_THAT(test::PixelAt(expected, 240, canvas.size.y - 6)[3], testing::Gt(0))
+          << "bottom edge";
+      editor::tests::CompareBitmapToBitmap(actual, expected, "filter_function_in_tiles_" + label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
 
 /// Tiles leave room for a kernel that `kernelUnitLength` spreads over more pixels than its order.
 /// Each kernel moves the circle by 16 pixels, along x or along y. A 512 x 512 canvas fits in one
@@ -18363,24 +18810,44 @@ TEST_F(RendererGeodeTest, EmptyFractionalFilterPrimitiveSubregionDrawsZeroPixels
   }
 }
 
-/// Expects \p left and \p right in the halves of a drawing of 64 by 64 pixels. If they are the same
-/// color, the whole image is compared. If not, one pixel of each half is, because the pixels at the
-/// edge between them depend on how the renderer samples an image.
-void expectHalves(const RendererBitmap& actual, const std::array<uint8_t, 4>& left,
-                  const std::array<uint8_t, 4>& right, std::string_view label) {
-  if (left != right) {
-    EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAreArray(left));
-    EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAreArray(right));
-    return;
-  }
-  RendererBitmap expected;
-  expected.dimensions = Vector2i(64, 64);
-  expected.rowBytes = 64 * 4;
-  expected.alphaType = AlphaType::Unpremultiplied;
+/// An image of 64 by 64 pixels that all have \p color.
+RendererBitmap solidImage(const std::array<uint8_t, 4>& color) {
+  RendererBitmap image;
+  image.dimensions = Vector2i(64, 64);
+  image.rowBytes = 64 * 4;
+  image.alphaType = AlphaType::Unpremultiplied;
   for (int pixel = 0; pixel < 64 * 64; ++pixel) {
-    expected.pixels.insert(expected.pixels.end(), left.begin(), left.end());
+    image.pixels.insert(image.pixels.end(), color.begin(), color.end());
   }
-  editor::tests::CompareBitmapToBitmap(actual, expected, label,
+  return image;
+}
+
+/// A mask hides an image when the frame's gradient limit refuses an `exclude` layer. Images still
+/// draw after the refusal, so the full coverage below that layer would reveal the whole image.
+TEST_F(RendererGeodeTest, MaskWithARefusedGradientLayerHidesAnImage) {
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <image width="64" height="64" preserveAspectRatio="none" style="mask-composite: exclude;
+               mask-image: linear-gradient(to right, transparent 50%, white 50%),
+                           linear-gradient(white, white)" href=")svg" +
+      std::string(kImagePngDataUrls[0]) + R"svg("/></svg>)svg";
+
+  SVGDocument document = ParseDocumentOrFail(source);
+  RendererGeode unlimited = createRenderer();
+  unlimited.draw(document);
+  const RendererBitmap masked = unlimited.takeSnapshot();
+  ASSERT_THAT(PixelAt(masked, 16, 16), testing::Not(IsTransparent()))
+      << "Premise: the mask shows the left half";
+  ASSERT_THAT(PixelAt(masked, 48, 16), IsTransparent()) << "Premise: it hides the right half";
+
+  SVGDocument limitedDocument = ParseDocumentOrFail(source);
+  RendererGeode limited = createRenderer();
+  limited.setGradientStopBudgetForTesting(1);
+  limited.draw(limitedDocument);
+  ASSERT_TRUE(limited.resourceStats().drawBudgetRejected);
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  editor::tests::CompareBitmapToBitmap(limited.takeSnapshot(), solidImage(kHidden),
+                                       "mask_with_a_refused_gradient_layer",
                                        editor::tests::PixelmatchIdentityParams());
 }
 
@@ -18418,7 +18885,47 @@ TEST_F(RendererGeodeTest, MaskWithARefusedBlackShapeDoesNotShowWhatItHides) {
   limited.draw(limitedDocument);
   ASSERT_TRUE(limited.resourceStats().drawBudgetRejected) << "Premise: the gradient was refused";
   constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
-  expectHalves(limited.takeSnapshot(), kHidden, kHidden, "mask_with_a_refused_black_shape");
+  editor::tests::CompareBitmapToBitmap(limited.takeSnapshot(), solidImage(kHidden),
+                                       "mask_with_a_refused_black_shape",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// An feImage lost a gradient to the frame's draw limits. The image must not be kept: in the next
+// frame nothing is refused, and the mask would show what the gradient hides.
+TEST_F(RendererGeodeTest, MaskWithAnIncompleteFilterImageStaysHidden) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+        <linearGradient id="black"><stop stop-color="black"/><stop offset="1"/></linearGradient>
+        <g id="shape"><rect x="32" width="32" height="64" fill="url(#black)"/></g>
+        <filter id="image" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <feImage href="#shape"/>
+        </filter>
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="white"/>
+          <rect width="64" height="64" filter="url(#image)"/>
+        </mask>
+      </defs><rect width="64" height="64" fill="green" mask="url(#m)"/></svg>)svg";
+  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    SCOPED_TRACE(testing::Message() << "snapshot " << (mode == ThreadingMode::ConcurrentDom));
+    SVGDocument document = ParseDocumentOrFail(std::string(kSource));
+    document.setThreadingMode(mode);
+    RendererGeode complete = createRenderer();
+    complete.draw(document);
+    ASSERT_THAT(PixelAt(complete.takeSnapshot(), 16, 32), RgbaEq(0, 128, 0, 255));
+    ASSERT_THAT(PixelAt(complete.takeSnapshot(), 48, 32), IsTransparent());
+
+    RendererGeode limited = createRenderer();
+    limited.setGradientStopBudgetForTesting(1);
+    for (int frame = 1; frame <= 2; ++frame) {
+      SCOPED_TRACE(testing::Message() << "frame " << frame);
+      limited.draw(document);
+      constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+      editor::tests::CompareBitmapToBitmap(limited.takeSnapshot(), solidImage(kHidden),
+                                           "mask_with_an_incomplete_image",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
 }
 
 /// Draws a green square through a mask in which \p image covers and hides the right half. With
@@ -18498,8 +19005,15 @@ TEST_F(RendererGeodeTest, MaskWithAnImageOverTheTextureLimitDoesNotShowWhatItHid
         } else {
           drawThroughMaskWithImage(renderer, c.image, c.box, layered);
         }
-        expectHalves(renderer.takeSnapshot(), c.left, c.right,
-                     "mask_with_an_image_over_the_texture_limit");
+        const RendererBitmap actual = renderer.takeSnapshot();
+        EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAreArray(c.left));
+        EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAreArray(c.right));
+        // The pixels at an edge between two colors depend on how the renderer samples the image.
+        if (c.left == c.right) {
+          editor::tests::CompareBitmapToBitmap(actual, solidImage(c.left),
+                                               "mask_with_an_image_over_the_texture_limit",
+                                               editor::tests::PixelmatchIdentityParams());
+        }
       }
     }
   }
@@ -18560,8 +19074,16 @@ TEST_F(RendererGeodeTest, FilterImageOverTheTextureLimitCountsAsRefused) {
     EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Eq(c.refusals));
     constexpr std::array<uint8_t, 4> kWhite = {255, 255, 255, 255};
     constexpr std::array<uint8_t, 4> kRed = {255, 0, 0, 255};
-    expectHalves(renderer.takeSnapshot(), kWhite, c.drawn ? kRed : kWhite,
-                 "filter_image_over_the_texture_limit");
+    const RendererBitmap actual = renderer.takeSnapshot();
+    const std::array<uint8_t, 4>& right = c.drawn ? kRed : kWhite;
+    EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAreArray(kWhite));
+    EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAreArray(right));
+    // The pixels at an edge between two colors depend on how the renderer samples the image.
+    if (kWhite == right) {
+      editor::tests::CompareBitmapToBitmap(actual, solidImage(kWhite),
+                                           "filter_image_over_the_texture_limit",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -18604,8 +19126,15 @@ TEST_F(RendererGeodeTest, MaskWithAFilterImageOverTheTextureLimitHidesItsContent
     renderer.popMask();
     renderer.endFrame();
 
-    expectHalves(renderer.takeSnapshot(), c.left, c.right,
-                 "mask_with_a_filter_image_over_the_texture_limit");
+    const RendererBitmap actual = renderer.takeSnapshot();
+    EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAreArray(c.left));
+    EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAreArray(c.right));
+    // The pixels at an edge between two colors depend on how the renderer samples the image.
+    if (c.left == c.right) {
+      editor::tests::CompareBitmapToBitmap(actual, solidImage(c.left),
+                                           "mask_with_a_filter_image_over_the_texture_limit",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 

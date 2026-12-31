@@ -131,7 +131,8 @@ JSValue RemoveProperty(DomCall& call) {
 }
 
 std::string_view NameOfProperty(const DomCall& call) {
-  return svg::PropertyRegistry::propertyNames()[static_cast<std::size_t>(call.functionIndex())];
+  return svg::PropertyRegistry::supportedPropertyNames()[static_cast<std::size_t>(
+      call.functionIndex())];
 }
 
 /// Getter of a property such as `strokeWidth`.
@@ -179,7 +180,7 @@ void AddStyleFunctions(ClassBuilder& builder, JSValueConst element) {
   builder.addMembers(style, kStyleMembers);
 
   int index = 0;
-  for (const std::string_view name : svg::PropertyRegistry::propertyNames()) {
+  for (const std::string_view name : svg::PropertyRegistry::supportedPropertyNames()) {
     const std::string scriptName = ScriptNameOfProperty(name);
     AddNamedProperty(builder, style, scriptName, index);
     if (scriptName != name) {
