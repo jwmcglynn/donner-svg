@@ -63,6 +63,7 @@ donner_cc_test(
         "//donner/svg/components/animation:animation_system",
         "//donner/svg/components/resources:components",
         "//donner/svg/components/resources:gif_playback",
+        "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/renderer",
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/resources:gif_animation",

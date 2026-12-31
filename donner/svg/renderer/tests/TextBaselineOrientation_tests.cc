@@ -10,14 +10,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <initializer_list>
-#include <iterator>
+#include <ios>
 #include <map>
 #include <memory>
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -135,10 +137,19 @@ struct LaidOutText {
 std::vector<uint8_t> ReadFont(std::string_view fontFile) {
   const std::string path =
       Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts/" + std::string(fontFile));
+  // One read of the whole file: every layout reads its font again, and a sanitizer makes a read
+  // byte by byte slower than the layout.
+  std::error_code error;
+  const std::uintmax_t size = std::filesystem::file_size(path, error);
+  if (error) {
+    ADD_FAILURE() << path << ": " << error.message();
+    return {};
+  }
+  std::vector<uint8_t> bytes(size);
   std::ifstream input(path, std::ios::binary);
-  std::vector<uint8_t> bytes(std::istreambuf_iterator<char>(input),
-                             std::istreambuf_iterator<char>{});
+  input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
   EXPECT_THAT(bytes, testing::Not(testing::IsEmpty())) << path;
+  EXPECT_THAT(input.gcount(), testing::Eq(static_cast<std::streamsize>(size))) << path;
   return bytes;
 }
 

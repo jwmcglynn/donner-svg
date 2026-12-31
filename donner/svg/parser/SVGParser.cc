@@ -1,5 +1,6 @@
 #include "donner/svg/parser/SVGParser.h"
 
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <memory>
@@ -33,6 +34,11 @@
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#ifdef DONNER_LOTTIE_ENABLED
+#include "donner/lottie/LottieAnimation.h"
+#include "donner/lottie/LottiePlayer.h"
+#include "donner/svg/components/resources/LottieImage.h"
+#endif
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
@@ -769,9 +775,11 @@ public:
     return false;
   }
 
-  ParseDiagnostic makeNodeError(std::string reason, const XMLNode& node) const {
+  ParseDiagnostic makeNodeError(std::string reason, const XMLNode& node,
+                                DiagnosticKind kind = DiagnosticKind::General) const {
     ParseDiagnostic err;
     err.reason = std::move(reason);
+    err.kind = kind;
     if (auto sourceOffset = node.sourceStartOffset()) {
       err.range = context_.documentSourceRange(SourceRange{*sourceOffset, *sourceOffset});
     }
@@ -932,7 +940,8 @@ public:
     }
     if (!IsWhitespaceDataNode(node)) {
       if (visitedTreeNodes_ >= context_.options().maximumTreeNodes) {
-        return makeNodeError("Maximum SVG conversion tree-node count exceeded", node);
+        return makeNodeError("Maximum SVG conversion tree-node count exceeded", node,
+                             DiagnosticKind::NodeLimit);
       }
       ++visitedTreeNodes_;
     }
@@ -942,13 +951,15 @@ public:
   /// Convert \p child, an element, and open it to convert its children.
   std::optional<ParseDiagnostic> openElement(XMLNode& child) {
     if (visitedTreeNodes_ >= context_.options().maximumTreeNodes) {
-      return makeNodeError("Maximum SVG conversion tree-node count exceeded", child);
+      return makeNodeError("Maximum SVG conversion tree-node count exceeded", child,
+                           DiagnosticKind::NodeLimit);
     }
     ++visitedTreeNodes_;
 
     const std::size_t childDepth = openElements_.size();
     if (childDepth > context_.options().maximumTreeDepth) {
-      return makeNodeError("Maximum SVG conversion element depth exceeded", child);
+      return makeNodeError("Maximum SVG conversion element depth exceeded", child,
+                           DiagnosticKind::DepthLimit);
     }
 
     const XMLQualifiedNameRef name = child.tagName();
@@ -974,7 +985,8 @@ public:
 
       XMLNode child = *current.child;
       if (totalVisitedNodes_ >= maxTotalVisitedNodes) {
-        return makeNodeError("Maximum SVG conversion tree-node count exceeded", child);
+        return makeNodeError("Maximum SVG conversion tree-node count exceeded", child,
+                             DiagnosticKind::NodeLimit);
       }
       ++totalVisitedNodes_;
 
@@ -995,6 +1007,61 @@ public:
 };
 
 namespace {
+
+#ifdef DONNER_LOTTIE_ENABLED
+class BuiltInLottieImageInstance final : public components::LottieImageInstance {
+public:
+  explicit BuiltInLottieImageInstance(lottie::Animation animation)
+      : animation_(std::move(animation)) {}
+
+  Vector2d size() const override { return animation_.size(); }
+  double durationSeconds() const override { return animation_.durationSeconds(); }
+  double frameRate() const override { return animation_.frameRate(); }
+  double inPoint() const override { return animation_.inPoint(); }
+  double outPoint() const override { return animation_.outPoint(); }
+
+  double frameAtTime(double seconds) const override {
+    lottie::Player player(animation_);
+    return player.frameAtTime(seconds);
+  }
+
+  std::optional<double> nextFrameTime(double seconds) const override {
+    lottie::Player player(animation_);
+    return player.nextFrameTime(seconds);
+  }
+
+  std::size_t retainedBytes() const override { return animation_.retainedBytes(); }
+
+  bool render(RendererInterface& renderer, const Box2d& targetRect, double seconds) const override {
+    lottie::Player player(animation_);
+    player.setTimeSeconds(seconds);
+    return player.render(renderer, targetRect);
+  }
+
+private:
+  lottie::Animation animation_;
+};
+
+void InstallBuiltInLottieParser(Registry& registry) {
+  auto& resources = registry.ctx().get<components::ResourceManagerContext>();
+  resources.setLottieParseCallback(
+      [](std::span<const std::uint8_t> bytes, std::size_t maxRetainedBytes,
+         ParseWarningSink& warnings) -> std::shared_ptr<const components::LottieImageInstance> {
+        lottie::LottieLimits limits;
+        limits.maxInputBytes = std::min(limits.maxInputBytes, maxRetainedBytes);
+        limits.maxUncompressedBytes = std::min(limits.maxUncompressedBytes, maxRetainedBytes);
+        limits.maxTotalImageBytes = std::min(limits.maxTotalImageBytes, maxRetainedBytes);
+        auto parsed = lottie::Animation::FromBytes(bytes, limits);
+        if (const auto* err = std::get_if<lottie::LottieError>(&parsed)) {
+          warnings.add(ParseDiagnostic::Error(RcString(err->message), FileOffset::Offset(0)));
+          return nullptr;
+        }
+        return std::make_shared<BuiltInLottieImageInstance>(
+            std::get<lottie::Animation>(std::move(parsed)));
+      });
+  resources.markLottieParseCallbackBuiltIn();
+}
+#endif
 
 SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
                                               SVGDocument::Settings settings) {
@@ -1025,6 +1092,9 @@ SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
                                      svgContent.size());
     auto result = SVGParser::ParseSVG(subSource, warnings, subOptions, std::move(subSettings));
     if (result.hasError()) {
+      if (IsLimit(result.error().kind)) {
+        components::ResourceManagerContext::NoteLimitInSvgParseCallback();
+      }
       warnings.add(ParseDiagnostic(result.error()));
       return std::nullopt;
     }
@@ -1124,7 +1194,8 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
                                              SVGParser::Options options,
                                              SVGDocument::Settings settings) noexcept {
   if (source.size() > options.maximumInputSize) {
-    return ParseDiagnostic::Error("SVG source exceeds maximum input size", FileOffset::Offset(0));
+    return ParseDiagnostic::Error("SVG source exceeds maximum input size", FileOffset::Offset(0),
+                                  DiagnosticKind::SourceSizeLimit);
   }
 
   const bool usesBuiltInImageParser = !settings.svgParseCallback;
@@ -1151,6 +1222,9 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
     if (usesBuiltInImageParser) {
       registry.ctx().get<components::ResourceManagerContext>().markSvgParseCallbackBuiltIn();
     }
+#ifdef DONNER_LOTTIE_ENABLED
+    InstallBuiltInLottieParser(registry);
+#endif
     RunScripts(*maybeDocument, context, processingMode, warningSink);
     return std::move(maybeDocument.value());
   } else {
@@ -1182,6 +1256,9 @@ ParseResult<SVGDocument> SVGParser::ParseXMLDocument(xml::XMLDocument&& xmlDocum
     if (usesBuiltInImageParser) {
       registry.ctx().get<components::ResourceManagerContext>().markSvgParseCallbackBuiltIn();
     }
+#ifdef DONNER_LOTTIE_ENABLED
+    InstallBuiltInLottieParser(registry);
+#endif
     RunScripts(*maybeDocument, context, processingMode, warningSink);
     return std::move(maybeDocument.value());
   } else {

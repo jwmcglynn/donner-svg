@@ -508,6 +508,7 @@ donner_cc_library(
         "AnimationPresentation.h",
         "BoundingBoxQuery.h",
         "ExternalUseStyleRetention.h",
+        "ImportedGradients.h",
         "RenderedElements.h",
         "RenderingContext.h",
     ],
@@ -520,6 +521,7 @@ donner_cc_library(
         "//donner/svg/components:components_core",
         "//donner/svg/components/style:style_pass_scheduler",
         "//donner/svg/core",
+        "//donner/svg/graph",
     ],
 )
 
@@ -531,6 +533,7 @@ donner_perf_sensitive_cc_library(
         "AnimationReferences.cc",
         "BoundingBoxQuery.cc",
         "ExternalUseStyleRetention.cc",
+        "ImportedGradients.cc",
         "RenderedElements.cc",
         "RenderingContext.cc",
         "RetainedRenderTreeUpdate.cc",
@@ -856,6 +859,7 @@ donner_cc_library(
     implementation_deps = [
         ":renderer_driver",
         ":renderer_utils",
+        ":rendering_context",
         "//donner/base/tasks:task_scheduler",
         "//donner/svg/core",
         "//donner/svg/resources:font_manager",

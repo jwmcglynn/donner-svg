@@ -2296,4 +2296,37 @@ TEST(SVGAnimateElement, TextUnderlineOffsetToOnlyUsesStyleBase) {
   EXPECT_DOUBLE_EQ(offset->value.value, 20.0);
 }
 
+TEST(SVGAnimateElement, ConditionalProcessingDisablesFailedSystemLanguageAndRequiredExtensions) {
+  auto document = parseSVGWithExperimental(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect id="lang" width="10" height="10">
+        <animate systemLanguage="fr" attributeName="width" from="10" to="90" dur="2s"/>
+      </rect>
+      <rect id="ext" width="10" height="10">
+        <set requiredExtensions="https://example.test/ext" attributeName="width" to="90" dur="2s"/>
+      </rect>
+      <rect id="emptyExt" width="10" height="10">
+        <set requiredExtensions="" attributeName="width" to="90" dur="2s"/>
+      </rect>
+      <rect id="ok" width="10" height="10">
+        <set systemLanguage="en" attributeName="width" to="50" dur="2s"/>
+      </rect>
+    </svg>)svg");
+
+  EXPECT_THAT(getAnimatedValue(document, "#lang", "width", 1.0), testing::Eq(std::nullopt));
+  EXPECT_THAT(getAnimatedValue(document, "#ext", "width", 1.0), testing::Eq(std::nullopt));
+  EXPECT_THAT(getAnimatedValue(document, "#emptyExt", "width", 1.0), testing::Eq(std::nullopt));
+  EXPECT_THAT(getAnimatedValue(document, "#ok", "width", 1.0),
+              testing::Optional(std::string("50")));
+
+  document.setUserLanguages({RcString("fr")});
+  document.setSupportedExtensions({RcString("https://example.test/ext")});
+  EXPECT_THAT(getAnimatedValue(document, "#lang", "width", 1.0),
+              testing::Optional(std::string("50")));
+  EXPECT_THAT(getAnimatedValue(document, "#ext", "width", 1.0),
+              testing::Optional(std::string("90")));
+  EXPECT_THAT(getAnimatedValue(document, "#emptyExt", "width", 1.0), testing::Eq(std::nullopt));
+  EXPECT_THAT(getAnimatedValue(document, "#ok", "width", 1.0), testing::Eq(std::nullopt));
+}
+
 }  // namespace donner::svg

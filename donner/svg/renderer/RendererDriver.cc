@@ -82,6 +82,7 @@
 #include "donner/svg/renderer/CssMaskImage.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/ImageSampling.h"
+#include "donner/svg/renderer/ImportedGradients.h"
 #include "donner/svg/renderer/PaintLoss.h"
 #include "donner/svg/renderer/PatternTile.h"
 #ifdef DONNER_TEXT_ENABLED
@@ -763,6 +764,9 @@ components::ResolvedPaintServer resolvePaintServer(Registry& registry, const Pai
     // INVARIANT: Only a gradient or pattern paints. A reference to any other element takes the
     // fallback or paints nothing, as it does for a shape.
     auto resolvedRef = ref.reference.resolve(registry);
+    if (!resolvedRef) {
+      resolvedRef = components::ImportedGradients::Find(registry, ref.reference);
+    }
     if (resolvedRef && resolvedRef->handle &&
         resolvedRef->handle.any_of<components::ComputedGradientComponent,
                                    components::ComputedPatternComponent>()) {
@@ -5059,13 +5063,23 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
   } else if (IsRefusedUseOrShape(registry, instance, style)) {
     recordLostContent();
     skipInlineMarkerContent(view, registry, instance);
-  } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
+  } else {
+    drawElementEmbeddedContent(registry, instance, entity, style, data);
+  }
+}
+
+void RendererDriver::drawElementEmbeddedContent(
+    Registry& registry, const components::RenderingInstanceComponent& instance, Entity entity,
+    const components::ComputedStyleComponent& style, const EntityHandle& data) {
+  if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
     if (externalUse->subDocument) {
       SVGDocument subDoc = SVGDocument::CreateFromHandle(externalUse->subDocument);
       drawExternalUse(subDoc, externalUse->fragment, instance, style, registry, entity);
     }
+  } else if (const auto* lottieImage = data.try_get<components::LoadedLottieImageComponent>()) {
+    drawElementLottieImage(registry, instance, entity, *lottieImage);
   } else if (const auto* image = data.try_get<components::LoadedImageComponent>()) {
     drawElementImage(registry, instance, entity, style, *image);
   } else {
@@ -5121,6 +5135,37 @@ void RendererDriver::drawElementImage(Registry& registry,
   renderer_.pushTransform(ElementPreserveAspectRatio(data).elementContentFromViewBoxTransform(
       sizedElement->bounds, imageParams->targetRect));
   renderer_.drawImage(*image.image, *imageParams);
+  renderer_.popTransform();
+  renderer_.popClip();
+}
+
+void RendererDriver::drawElementLottieImage(
+    Registry& registry, const components::RenderingInstanceComponent& instance, Entity entity,
+    const components::LoadedLottieImageComponent& lottieImage) {
+  if (!lottieImage.animation) {
+    return;
+  }
+  const Vector2d size = lottieImage.animation->size();
+  if (!std::isfinite(size.x) || !std::isfinite(size.y) || size.x <= 0.0 || size.y <= 0.0) {
+    return;
+  }
+  const Box2d viewBox = Box2d::WithSize(size);
+  const EntityHandle data = instance.dataHandle(registry);
+  const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
+  if (sizedElement == nullptr) {
+    if (!lottieImage.animation->render(renderer_, viewBox, lottieImage.targetTimeSeconds)) {
+      recordLostContent();
+    }
+    return;
+  }
+  ResolvedClip imageClip;
+  imageClip.clipRect = sizedElement->bounds;
+  renderer_.pushClip(imageClip);
+  renderer_.pushTransform(ElementPreserveAspectRatio(data).elementContentFromViewBoxTransform(
+      sizedElement->bounds, viewBox));
+  if (!lottieImage.animation->render(renderer_, viewBox, lottieImage.targetTimeSeconds)) {
+    recordLostContent();
+  }
   renderer_.popTransform();
   renderer_.popClip();
 }
@@ -5464,6 +5509,9 @@ const char* UnmodeledContentKind(Registry& registry,
   }
   if (data.try_get<components::LoadedSVGImageComponent>()) {
     return "svg image";
+  }
+  if (data.try_get<components::LoadedLottieImageComponent>()) {
+    return "lottie image";
   }
   if (data.try_get<components::LoadedImageComponent>()) {
     return "image";
@@ -8914,6 +8962,39 @@ void EnsureSubDocumentOccurrenceViewport(SVGDocument& subDocument, const Box2d& 
   }
 }
 
+std::optional<Box2d> PositiveSizeBox(const Vector2d& size) {
+  if (!std::isfinite(size.x) || !std::isfinite(size.y) || size.x <= 0.0 || size.y <= 0.0) {
+    return std::nullopt;
+  }
+  return Box2d::WithSize(size);
+}
+
+std::optional<Box2d> ResolveImageIntrinsicRect(
+    Registry& registry, const components::RenderingInstanceComponent& instance,
+    const EntityHandle& data, const Box2d& viewport) {
+  if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
+    if (!svgImage->subDocument) {
+      return std::nullopt;
+    }
+    SVGDocument subDocument = SVGDocument::CreateFromHandle(svgImage->subDocument);
+    const auto access = subDocument.writeAccess();
+    SetSubDocumentMedia(subDocument, ImageDocumentMediaSettings(registry, instance),
+                        viewport.size());
+    EnsureSubDocumentOccurrenceViewport(subDocument, viewport);
+    const Vector2i imageSize = subDocument.canvasSize();
+    return PositiveSizeBox(Vector2d(imageSize.x, imageSize.y));
+  }
+  if (const auto* lottieImage = data.try_get<components::LoadedLottieImageComponent>();
+      lottieImage != nullptr && lottieImage->animation != nullptr) {
+    return PositiveSizeBox(lottieImage->animation->size());
+  }
+  if (const auto* image = data.try_get<components::LoadedImageComponent>();
+      image != nullptr && image->image.has_value()) {
+    return PositiveSizeBox(Vector2d(image->image->width, image->image->height));
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 std::optional<Box2d> RendererDriver::ImagePaintedRect(
@@ -8924,30 +9005,14 @@ std::optional<Box2d> RendererDriver::ImagePaintedRect(
     return std::nullopt;
   }
   const Box2d& viewport = sizedElement->bounds;
-
-  Vector2i imageSize;
-  if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
-    if (!svgImage->subDocument) {
-      return std::nullopt;
-    }
-    SVGDocument subDocument = SVGDocument::CreateFromHandle(svgImage->subDocument);
-    const auto access = subDocument.writeAccess();
-    SetSubDocumentMedia(subDocument, ImageDocumentMediaSettings(registry, instance),
-                        viewport.size());
-    EnsureSubDocumentOccurrenceViewport(subDocument, viewport);
-    imageSize = subDocument.canvasSize();
-  } else if (const auto* image = data.try_get<components::LoadedImageComponent>();
-             image != nullptr && image->image.has_value()) {
-    imageSize = Vector2i(image->image->width, image->image->height);
-  }
-  if (imageSize.x <= 0 || imageSize.y <= 0) {
+  const std::optional<Box2d> imageRect =
+      ResolveImageIntrinsicRect(registry, instance, data, viewport);
+  if (!imageRect.has_value()) {
     return std::nullopt;
   }
-
-  const Box2d imageRect = Box2d::WithSize(Vector2d(imageSize.x, imageSize.y));
   const Box2d placed = ElementPreserveAspectRatio(data)
-                           .elementContentFromViewBoxTransform(viewport, imageRect)
-                           .transformBox(imageRect);
+                           .elementContentFromViewBoxTransform(viewport, *imageRect)
+                           .transformBox(*imageRect);
   const Vector2d topLeft(std::max(placed.topLeft.x, viewport.topLeft.x),
                          std::max(placed.topLeft.y, viewport.topLeft.y));
   const Vector2d bottomRight(std::min(placed.bottomRight.x, viewport.bottomRight.x),

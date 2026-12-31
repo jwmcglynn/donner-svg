@@ -426,6 +426,26 @@ bool IsNonDrawingContainer(const EntityHandle& dataHandle) {
   }
 }
 
+bool InstanceHasMarker(const components::RenderingInstanceComponent& instance) {
+  return instance.markerStart.has_value() || instance.markerMid.has_value() ||
+         instance.markerEnd.has_value();
+}
+
+bool InstanceHasExpensiveEffect(const components::RenderingInstanceComponent& instance,
+                                bool ignoreIsolatedLayer) {
+  return (!ignoreIsolatedLayer && instance.isolatedLayer) || instance.resolvedFilter.has_value() ||
+         instance.hasClipPath() || (instance.mask.has_value() && instance.mask->valid()) ||
+         InstanceHasMarker(instance) || InstancePaintUsesExpensiveResource(instance);
+}
+
+bool DataHandleHasEmbeddedOrTextContent(const EntityHandle& dataHandle) {
+  return dataHandle.try_get<components::ComputedTextComponent>() != nullptr ||
+         dataHandle.try_get<components::LoadedImageComponent>() != nullptr ||
+         dataHandle.try_get<components::LoadedSVGImageComponent>() != nullptr ||
+         dataHandle.try_get<components::LoadedLottieImageComponent>() != nullptr ||
+         dataHandle.try_get<components::ExternalUseComponent>() != nullptr;
+}
+
 void AccumulateStaticSpanCost(Registry& registry, Entity entity, StaticSpanCostEstimate* estimate,
                               bool ignoreIsolatedLayer) {
   const auto* instance = registry.try_get<components::RenderingInstanceComponent>(entity);
@@ -433,45 +453,28 @@ void AccumulateStaticSpanCost(Registry& registry, Entity entity, StaticSpanCostE
     estimate->hasExpensiveEffect = true;
     return;
   }
-
   const auto* style = instance->styleHandle(registry).try_get<components::ComputedStyleComponent>();
-  if (style == nullptr || !style->properties()) {
+  if (style == nullptr || !style->properties() || !instance->visible ||
+      style->properties()->display.get().value() == Display::None) {
     return;
   }
-  if (!instance->visible || style->properties()->display.get().value() == Display::None) {
-    return;
-  }
-
-  if ((!ignoreIsolatedLayer && instance->isolatedLayer) || instance->resolvedFilter.has_value() ||
-      instance->hasClipPath() || (instance->mask.has_value() && instance->mask->valid()) ||
-      instance->markerStart.has_value() || instance->markerMid.has_value() ||
-      instance->markerEnd.has_value() || InstancePaintUsesExpensiveResource(*instance)) {
+  if (InstanceHasExpensiveEffect(*instance, ignoreIsolatedLayer)) {
     estimate->hasExpensiveEffect = true;
   }
   if (PaintIsAreaCostly(instance->resolvedFill) || PaintIsAreaCostly(instance->resolvedStroke)) {
     estimate->usesAreaCostlyPaint = true;
   }
-
   EntityHandle dataHandle = instance->dataHandle(registry);
   if (const auto* path = dataHandle.try_get<components::ComputedPathComponent>()) {
     ++estimate->drawOps;
     estimate->pathVerbs += static_cast<int>(path->spline.verbCount());
     return;
   }
-
-  if (dataHandle.try_get<components::ComputedTextComponent>() ||
-      dataHandle.try_get<components::LoadedImageComponent>() ||
-      dataHandle.try_get<components::LoadedSVGImageComponent>() ||
-      dataHandle.try_get<components::ExternalUseComponent>()) {
+  if (DataHandleHasEmbeddedOrTextContent(dataHandle)) {
     estimate->hasExpensiveEffect = true;
     return;
   }
-
-  if (IsNonDrawingContainer(dataHandle)) {
-    return;
-  }
-
-  if (!instance->subtreeInfo.has_value()) {
+  if (!IsNonDrawingContainer(dataHandle) && !instance->subtreeInfo.has_value()) {
     estimate->hasExpensiveEffect = true;
   }
 }

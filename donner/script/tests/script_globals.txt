@@ -7,6 +7,8 @@ global:
   CSSStyleDeclaration
   CustomEvent
   DOMException
+  DOMMatrix
+  DOMPoint
   DOMTokenList
   Date
   DisposableStack
@@ -89,9 +91,11 @@ global:
   SVGMPathElement
   SVGMarkerElement
   SVGMaskElement
+  SVGMatrix
   SVGMetadataElement
   SVGPathElement
   SVGPatternElement
+  SVGPoint
   SVGPolygonElement
   SVGPolylineElement
   SVGRadialGradientElement
@@ -118,6 +122,7 @@ global:
   Symbol
   Symbol(Symbol.toStringTag)
   SyntaxError
+  TimeEvent
   TypeError
   UIEvent
   URIError
@@ -399,6 +404,16 @@ global.DOMException:
   name
   prototype
 global.document:
+global.DOMPoint:
+  fromPoint
+  length
+  name
+  prototype
+global.DOMMatrix:
+  fromMatrix
+  length
+  name
+  prototype
 global.performance:
   now
 global.SVGLength:
@@ -1141,6 +1156,7 @@ global.Document.prototype:
   constructor
   createElementNS
   documentElement
+  elementFromPoint
   getElementById
   getElementsByClassName
   getElementsByTagName
@@ -1184,6 +1200,18 @@ global.WheelEvent.prototype:
 global.FocusEvent.prototype:
   constructor
   relatedTarget
+global.TimeEvent.prototype:
+  constructor
+  detail
+  view
+global.DOMPoint.prototype:
+  constructor
+  matrixTransform
+global.DOMMatrix.prototype:
+  constructor
+  inverse
+  multiply
+  transformPoint
 global.SVGAnimatedString.prototype:
   animVal
   baseVal
@@ -1227,6 +1255,8 @@ global.SVGLength.prototype:
   valueInSpecifiedUnits
 global.SVGGraphicsElement.prototype:
   constructor
+  getCTM
+  getScreenCTM
 global.SVGGeometryElement.prototype:
   constructor
   pathLength

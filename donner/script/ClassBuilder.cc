@@ -91,4 +91,33 @@ void ClassBuilder::addGlobal(const char* name, JSValue value) {
   check(JS_DefinePropertyValueStr(context_, global_, name, value, JS_PROP_ENUMERABLE));
 }
 
+void ClassBuilder::addGlobalAlias(const char* sourceName, const char* aliasName) {
+  if (!succeeded_) {
+    return;
+  }
+  const JSValue ctor = JS_GetPropertyStr(context_, global_, sourceName);
+  if (JS_IsException(ctor)) {
+    succeeded_ = false;
+    return;
+  }
+  check(JS_DefinePropertyValueStr(context_, global_, aliasName, ctor,
+                                  JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE));
+}
+
+void ClassBuilder::addStaticMethod(const char* className, const char* methodName,
+                                   JSCFunction* function, int length) {
+  if (!succeeded_) {
+    return;
+  }
+  const JSValue ctor = JS_GetPropertyStr(context_, global_, className);
+  if (JS_IsException(ctor)) {
+    succeeded_ = false;
+    return;
+  }
+  check(JS_DefinePropertyValueStr(context_, ctor, methodName,
+                                  JS_NewCFunction(context_, function, methodName, length),
+                                  JS_PROP_C_W_E));
+  JS_FreeValue(context_, ctor);
+}
+
 }  // namespace donner::script

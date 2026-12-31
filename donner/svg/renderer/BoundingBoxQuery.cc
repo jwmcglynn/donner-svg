@@ -256,39 +256,147 @@ public:
   /**
    * The bounding box algorithm for one element.
    *
-   * @param element Element or shadow instance to measure.
-   * @param targetFromElement Maps \p element's content coordinates into the target space.
+   * @param root Element or shadow instance to measure.
+   * @param targetFromRoot Maps \p root's content coordinates into the target space.
    * @param options Parts to include.
    *
    * The element itself is measured as if it were rendered; callers skip descendants that are
    * not rendered before measuring them.
    */
-  OptionalBox measure(EntityHandle element, const Transform2d& targetFromElement,
+  OptionalBox measure(EntityHandle root, const Transform2d& targetFromRoot,
                       const BoundingBoxOptions& options) {
+    std::vector<MeasureFrame> frames;
+    OptionalBox rootResult;
+    if (auto immediate = enterElement(root, targetFromRoot, options, frames)) {
+      return *immediate;
+    }
+    while (!frames.empty()) {
+      if (advanceContainerFrame(frames, options, rootResult)) {
+        break;
+      }
+    }
+    return rootResult;
+  }
+
+private:
+  /// Active container state for iterative DOM-depth traversal in \ref measure.
+  struct MeasureFrame {
+    EntityHandle element;
+    EntityHandle data;
+    ElementType type = ElementType::Unknown;
+    Transform2d targetFromElement;
+    bool isSwitch = false;
+    Entity selectedSwitchChild = entt::null;
+    Entity nextChild = entt::null;
+    OptionalBox box;
+  };
+
+  /// Measure a leaf or push a container frame. Returns a finalized box for leaves (or early stop)
+  /// when nothing was pushed, or \c std::nullopt when \p frames now holds a container to descend.
+  std::optional<OptionalBox> enterElement(EntityHandle element,
+                                          const Transform2d& targetFromElement,
+                                          const BoundingBoxOptions& options,
+                                          std::vector<MeasureFrame>& frames) {
     if (activeResources_.size() >= 2 && ++nestedReferenceWork_ > kMaximumNestedReferenceWork) {
-      return std::nullopt;
+      return OptionalBox();
     }
     const EntityHandle data = LightElement(element);
     const ElementType type = TypeOf(data);
 
-    OptionalBox box;
     if (std::optional<OptionalBox> text = measureText(element, data, targetFromElement, options)) {
       return clip(element, *text, targetFromElement, options);
     }
     if (type == ElementType::Image || type == ElementType::ForeignObject) {
+      OptionalBox box;
       // The positioning rectangle; fill, stroke and markers do not affect it.
       if (const OptionalBox position = sizedBounds(element, data)) {
         box = targetFromElement.transformBox(*position);
       }
-    } else if (IsShapeType(type)) {
-      box = measureShape(element, data, targetFromElement, options);
-    } else {
-      box = measureContainer(element, data, type, targetFromElement, options);
+      return clip(element, box, targetFromElement, options);
+    }
+    if (IsShapeType(type)) {
+      return clip(element, measureShape(element, data, targetFromElement, options),
+                  targetFromElement, options);
+    }
+    return beginContainer(element, data, type, targetFromElement, options, frames);
+  }
+
+  /// Initialize a container frame, finalizing immediately when it has no rendered children.
+  std::optional<OptionalBox> beginContainer(EntityHandle element, EntityHandle data,
+                                            ElementType type, const Transform2d& targetFromElement,
+                                            const BoundingBoxOptions& options,
+                                            std::vector<MeasureFrame>& frames) {
+    OptionalBox box;
+    if (type == ElementType::Use && !hasInstance(element)) {
+      box = measureUninstancedUse(element, data, targetFromElement);
+    }
+    if (!RendersChildren(data)) {
+      return finishContainerBox(element, data, type, box, targetFromElement, options);
+    }
+    const bool isSwitch = type == ElementType::Switch;
+    const Entity selected =
+        isSwitch ? SelectSwitchChild(registry_, element.entity(), conditionalContext())
+                 : entt::null;
+    const Entity firstChild = element.get<TreeComponent>().firstChild();
+    if (firstChild == entt::null) {
+      return finishContainerBox(element, data, type, box, targetFromElement, options);
+    }
+    frames.push_back(MeasureFrame{
+        .element = element,
+        .data = data,
+        .type = type,
+        .targetFromElement = targetFromElement,
+        .isSwitch = isSwitch,
+        .selectedSwitchChild = selected,
+        .nextChild = firstChild,
+        .box = box,
+    });
+    return std::nullopt;
+  }
+
+  /// Step the top container frame to its next rendered child or pop and finalize it.
+  bool advanceContainerFrame(std::vector<MeasureFrame>& frames, const BoundingBoxOptions& options,
+                             OptionalBox& rootResult) {
+    MeasureFrame& frame = frames.back();
+    while (frame.nextChild != entt::null) {
+      const Entity child = frame.nextChild;
+      frame.nextChild = registry_.get<TreeComponent>(child).nextSibling();
+      const EntityHandle childHandle(registry_, child);
+      if ((frame.isSwitch && child != frame.selectedSwitchChild) || !isRendered(childHandle)) {
+        continue;
+      }
+      const Transform2d childTarget = childTransform(childHandle, frame.targetFromElement);
+      if (auto leafBox = enterElement(childHandle, childTarget, options, frames)) {
+        Unite(frame.box, *leafBox);
+      }
+      return false;
+    }
+
+    const OptionalBox finished = finishContainerBox(frame.element, frame.data, frame.type,
+                                                    frame.box, frame.targetFromElement, options);
+    frames.pop_back();
+    if (frames.empty()) {
+      rootResult = finished;
+      return true;
+    }
+    Unite(frames.back().box, finished);
+    return false;
+  }
+
+  /// Apply viewport overflow clipping and element `clip-path` after a container's children finish.
+  OptionalBox finishContainerBox(EntityHandle element, EntityHandle data, ElementType type,
+                                 OptionalBox box, const Transform2d& targetFromElement,
+                                 const BoundingBoxOptions& options) {
+    const bool establishesViewport = type == ElementType::SVG || type == ElementType::Symbol;
+    if (options.clipped && establishesViewport) {
+      if (const std::optional<OptionalBox> viewport =
+              overflowClip(element, data, targetFromElement)) {
+        box = Intersect(box, *viewport);
+      }
     }
     return clip(element, box, targetFromElement, options);
   }
 
-private:
   /// Fill, stroke and marker geometry of a basic shape or path.
   OptionalBox measureShape(EntityHandle element, EntityHandle data,
                            const Transform2d& targetFromElement,
@@ -343,46 +451,6 @@ private:
     const auto* behavior = data.try_get<RenderingBehaviorComponent>();
     return !behavior || (behavior->behavior != RenderingBehavior::Nonrenderable &&
                          behavior->behavior != RenderingBehavior::NoTraverseChildren);
-  }
-
-  /// The union of a container's or `use` instance's rendered children.
-  OptionalBox measureContainer(EntityHandle element, EntityHandle data, ElementType type,
-                               const Transform2d& targetFromElement,
-                               const BoundingBoxOptions& options) {
-    OptionalBox box;
-    if (type == ElementType::Use && !hasInstance(element)) {
-      box = measureUninstancedUse(element, data, targetFromElement);
-    }
-    if (RendersChildren(data)) {
-      Unite(box, measureChildren(element, type, targetFromElement, options));
-    }
-    const bool establishesViewport = type == ElementType::SVG || type == ElementType::Symbol;
-    if (options.clipped && establishesViewport) {
-      if (const std::optional<OptionalBox> viewport =
-              overflowClip(element, data, targetFromElement)) {
-        box = Intersect(box, *viewport);
-      }
-    }
-    return box;
-  }
-
-  OptionalBox measureChildren(EntityHandle element, ElementType type,
-                              const Transform2d& targetFromElement,
-                              const BoundingBoxOptions& options) {
-    const bool isSwitch = type == ElementType::Switch;
-    const Entity selected =
-        isSwitch ? SelectSwitchChild(registry_, element.entity(), conditionalContext())
-                 : entt::null;
-    OptionalBox box;
-    for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;
-         child = registry_.get<TreeComponent>(child).nextSibling()) {
-      const EntityHandle childHandle(registry_, child);
-      if ((isSwitch && child != selected) || !isRendered(childHandle)) {
-        continue;
-      }
-      Unite(box, measure(childHandle, childTransform(childHandle, targetFromElement), options));
-    }
-    return box;
   }
 
   ConditionalProcessingContext conditionalContext() const {

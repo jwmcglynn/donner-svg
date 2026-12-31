@@ -2415,6 +2415,31 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertIn("steps.bound.outputs.save == 'true'", _step_key(savers[0], "if", 6))
         self.assertIn("key: bazel-actions-v3-", savers[0])
 
+    def test_only_nightly_workflows_use_setup_bazels_disk_cache(self):
+        # Its key hashes the build files, so a workflow that runs on every push to main can save a
+        # new copy for each. That filled the repository's Actions cache storage in less than a day
+        # and evicted the nightly jobs' caches before their next run. Other jobs use
+        # cache-bazel-actions, which saves at most once per period.
+        nightly = {".github/workflows/%s.yml" % name
+                   for name in ("bcr_preflight", "fuzz", "github_hosted_nightly")}
+
+        def users(files):
+            return {path for path, text in files.items()
+                    if path.startswith(".github/") and re.search(r"\bdisk-cache\b[\"']?\s*:", text)}
+
+        files = self.supply_chain_files
+        self.assertEqual(nightly, users(files))
+        for path in sorted(nightly):
+            triggers = files[path].split("\non:", 1)[1].split("\njobs:", 1)[0]
+            self.assertIn("schedule:", triggers, path)
+            self.assertNotRegex(triggers, r"\b(push|workflow_run)\b", path)
+        for path in (".github/workflows/gcc_consumer.yml",
+                     ".github/actions/prepare-bazel-diff/action.yml"):
+            text = re.sub(r"^( +)repository-cache:", r"\1disk-cache: extra\n\g<0>", files[path],
+                          count=1, flags=re.MULTILINE)
+            self.assertNotEqual(files[path], text, path)
+            self.assertEqual(nightly | {path}, users({**files, path: text}))
+
     def test_action_cache_save_is_the_last_step_of_every_restoring_job(self):
         # Eviction must see every Bazel command's cache use, and a job that restores without
         # saving would freeze its namespace's snapshot on main. The Perf job saves earlier, as
@@ -2444,7 +2469,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 self.assertEqual(save, _steps(job)[-1], where)
                 # tools/ci_runner_loss_rerun.py treats a step of this name as post-job cleanup.
                 self.assertEqual("Save Bazel action cache", _step_key(save, "name", 8), where)
-        self.assertEqual(4, restoring)
+        self.assertEqual(5, restoring)
 
     def test_perf_saves_its_build_before_the_uncached_tests(self):
         # The uncached tests take as long as the build. Saving between the two keeps the build
@@ -4589,15 +4614,17 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertIn(runner, HOSTED_IMAGES)
         self.assertTrue(runner.startswith("ubuntu-"), runner)
 
-    def test_asan_frees_hosted_disk_before_restoring_its_disk_cache(self):
-        # The ASan build and its restored disk cache filled the hosted runner on four nights.
+    def test_asan_reserves_hosted_disk_without_a_disk_cache(self):
+        # Nothing evicts the entries of a disk cache here, so it would fill the hosted runner.
         asan = _jobs(self.sanitizers)["asan"]
         cleanup = _step_body(asan, "Free hosted runner disk")
         self.assertIn("run: tools/ci/free_runner_disk.sh\n", cleanup)
         for later in ("Install system dependencies", "Setup Bazel"):
             self.assertLess(asan.index("- name: Free hosted runner disk"),
                             asan.index("- name: %s" % later), later)
-        self.assertIn("disk-cache: ", _step_body(asan, "Setup Bazel"))
+        setup = _step_body(asan, "Setup Bazel")
+        self.assertNotIn("disk-cache:", setup)
+        self.assertIn("repository-cache: true", setup)
         # Both phases leave their free space in the log, also when one ran out.
         test = _step_body(asan, "Test //donner/... with ASan")
         self.assertIn('          df -h /\n          exit "$failed"\n', test)

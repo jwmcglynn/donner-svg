@@ -1089,5 +1089,51 @@ TEST_F(DomBindingsTest, MemoryLimitWithElements) {
   EXPECT_THAT(document->elementCount(), Eq(2001u));
 }
 
+TEST_F(DomBindingsTest, ElementFromPointUsesViewportCoordinatesAndHitRules) {
+  ParseWarningSink warnings;
+  ParseResult<svg::SVGDocument> parsed = svg::parser::SVGParser::ParseSVG(
+      R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg"
+                 width="200" height="100" viewBox="0 0 100 50">
+              <defs><rect id="defRect" x="0" y="0" width="10" height="10" fill="green"/></defs>
+              <clipPath id="clip"><rect x="60" y="0" width="20" height="50"/></clipPath>
+              <rect id="back" x="10" y="10" width="20" height="20" fill="red"/>
+              <rect id="hidden" x="10" y="10" width="20" height="20" fill="blue"
+                    pointer-events="none"/>
+              <rect id="clipped" x="60" y="10" width="40" height="20" fill="purple"
+                    clip-path="url(#clip)"/>
+              <use id="u" href="#defRect" x="40" y="10"/>
+            </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  document = std::move(parsed).result();
+  bindings = DomBindings::Create(*document, TestOptions());
+  ASSERT_THAT(bindings, testing::NotNull());
+
+  // Canvas is 200x100 over viewBox 100x50 (2x scale).
+  EXPECT_THAT(evaluate("document.elementFromPoint(40, 40).id"), Eq("back"));
+  EXPECT_THAT(evaluate("document.elementFromPoint('40', '40').id"), Eq("back"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(90, 30).id"), Eq("u"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(140, 40).id"), Eq("clipped"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(180, 40).id"), Eq("root"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(0, 0).id"), Eq("root"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(200, 100).id"), Eq("root"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(-1, 10)"), Eq("null"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(10, -1)"), Eq("null"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(201, 10)"), Eq("null"));
+  EXPECT_THAT(evaluate("document.elementFromPoint(10, 101)"), Eq("null"));
+  EXPECT_THAT(run("function errorName(f) { try { f(); return 'ok'; } catch (e) { return e.name; }"
+                  " }"),
+              Eq(std::nullopt));
+  EXPECT_THAT(evaluate("errorName(() => document.elementFromPoint(NaN, 10))"), Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.elementFromPoint(10, NaN))"), Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.elementFromPoint(Infinity, 10))"),
+              Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.elementFromPoint(10, -Infinity))"),
+              Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.elementFromPoint(10))"), Eq("TypeError"));
+  EXPECT_THAT(evaluate("errorName(() => document.elementFromPoint.call({}, 1, 1))"),
+              Eq("TypeError"));
+}
+
 }  // namespace
 }  // namespace donner::script

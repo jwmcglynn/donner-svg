@@ -105,6 +105,12 @@ std::optional<svg::SVGDocument> DomObjects::document() const {
   return svg::SVGDocument::CreateFromHandle(std::move(handle));
 }
 
+void DomObjects::setGeometryPrototype(JSContext* context, GeometryInterface geometryInterface,
+                                      JSValue prototype) {
+  JSValue& slot = geometryPrototypes_[static_cast<std::size_t>(geometryInterface)];
+  JS_FreeValue(context, std::exchange(slot, prototype));
+}
+
 void DomObjects::setViewPrototype(JSContext* context, ElementView view, JSValue prototype) {
   JS_SetClassProto(context, viewClasses_[static_cast<std::size_t>(view)], prototype);
 }

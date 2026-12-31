@@ -90,9 +90,10 @@ class DocsLaneTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         directory = self.workspace / "doxygen"
         archive = directory / "doxygen.tar.gz"
-        # The commands of the previous inline workflow step, in its order.
+        # A server error during the download is retried, and the digest check comes after it.
         self.assertEqual(calls, [
-            ["curl", "-fL", _DOXYGEN_URL, "-o", str(archive), ""],
+            ["curl", "-fL", _DOXYGEN_URL, "-o", str(archive), "--retry", "4", "--retry-delay", "2",
+             "--retry-all-errors", "--connect-timeout", "15", "--max-time", "300", ""],
             ["sha256sum", "--check", "--strict", "%s  %s\n" % (_DOXYGEN_SHA256, archive)],
             ["tar", "xzf", str(archive), "-C", str(directory), ""],
         ])

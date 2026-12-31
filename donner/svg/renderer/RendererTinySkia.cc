@@ -2067,7 +2067,6 @@ private:
       allocationFailed_ = true;
       return std::nullopt;
     }
-    std::fill(mask->data().begin(), mask->data().end(), 0);
     return mask;
   }
 
@@ -2427,6 +2426,7 @@ void RendererTinySkia::beginFrame(const RenderViewport& viewport) {
     // after a change of size. If they stayed, a viewport that changes its size would hold masks of
     // every size.
     clipEpochSlots_.clear();
+    scratchPixmapPool_.clear();
     previousFrameSize_ = frame_.size();
   }
 }
@@ -2688,7 +2688,7 @@ void RendererTinySkia::pushIsolatedLayer(double opacity, MixBlendMode blendMode)
     surfaceStack_.push_back(std::move(frame));
     return;
   }
-  frame.pixmap = createTransparentPixmap(width, height);
+  frame.pixmap = acquireScratchPixmap(width, height);
   surfaceStack_.push_back(std::move(frame));
 }
 
@@ -2707,6 +2707,7 @@ void RendererTinySkia::popIsolatedLayer() {
     return;
   }
   compositePixmap(frame.pixmap, frame.opacity, frame.blendMode);
+  releaseScratchPixmap(std::move(frame.pixmap));
 }
 
 #ifdef DONNER_FILTERS_ENABLED
@@ -2818,12 +2819,12 @@ std::optional<RendererTinySkia::FilterAdmission> RendererTinySkia::admitFilterLa
 
 bool RendererTinySkia::initializeFilterSurface(SurfaceFrame& frame,
                                                const FilterAdmission& admission) {
-  frame.pixmap = createTransparentPixmap(admission.width, admission.height);
+  frame.pixmap = acquireScratchPixmap(admission.width, admission.height);
   if (admission.usesFillPaint) {
-    frame.fillPaintPixmap = createTransparentPixmap(admission.width, admission.height);
+    frame.fillPaintPixmap = acquireScratchPixmap(admission.width, admission.height);
   }
   if (admission.usesStrokePaint) {
-    frame.strokePaintPixmap = createTransparentPixmap(admission.width, admission.height);
+    frame.strokePaintPixmap = acquireScratchPixmap(admission.width, admission.height);
   }
   const bool allocationFailed = frame.pixmap.width() == 0 || frame.pixmap.height() == 0 ||
                                 (admission.usesFillPaint && !frame.fillPaintPixmap.has_value()) ||
@@ -3326,15 +3327,18 @@ void RendererTinySkia::popFilterLayer() {
   }
 
   if (compositeTransformedFilter(frame)) {
+    releaseFramePixmaps(frame);
     filterExecutionBudget_->release(frame.filterReservation);
     return;
   }
   if (RejectFilterLayerIfLocalRasterRequired(frame.localRasterRequiredForBudget,
                                              frame.capturedLocally, frame.filterReservation,
                                              *filterExecutionBudget_, *cssMaskWorkBudget_)) {
+    releaseFramePixmaps(frame);
     return;
   }
   compositeDeviceFilter(frame);
+  releaseFramePixmaps(frame);
   filterExecutionBudget_->release(frame.filterReservation);
 #endif  // DONNER_FILTERS_ENABLED
 }
@@ -3366,7 +3370,7 @@ void RendererTinySkia::pushMask(const std::optional<Box2d>& maskBounds, MaskType
     surfaceStack_.push_back(std::move(frame));
     return;
   }
-  frame.pixmap = createTransparentPixmap(width, height);
+  frame.pixmap = acquireScratchPixmap(width, height);
   // INVARIANT: The clip of the parent applies to the masked result, not to the mask and the
   // content.
   frame.savedClipMask = std::move(currentClipMask_);
@@ -3394,13 +3398,14 @@ void RendererTinySkia::transitionMaskToContent() {
   }
   if (lostMaskCoverage(frame.refusalsBefore)) {
     frame.pixmap.fill(tiny_skia::Color::transparent);
+    frame.maskAlpha = MakeMaskCoverage(frame.pixmap, frame.maskType, frame.maskColorInterpolation);
+  } else {
+    frame.maskAlpha = MakeMaskCoverage(frame.pixmap, frame.maskType, frame.maskColorInterpolation);
+    // INVARIANT: Reuse the mask surface in place for content rendering after extracting coverage.
+    frame.pixmap.fill(tiny_skia::Color::transparent);
   }
-  frame.maskAlpha = MakeMaskCoverage(frame.pixmap, frame.maskType, frame.maskColorInterpolation);
 
   frame.kind = SurfaceKind::MaskContent;
-  const int width = static_cast<int>(frame.pixmap.width());
-  const int height = static_cast<int>(frame.pixmap.height());
-  frame.pixmap = createTransparentPixmap(width, height);
 }
 
 void RendererTinySkia::restoreMaskClipAndApplyCoverage(SurfaceFrame& frame) {
@@ -3448,6 +3453,7 @@ void RendererTinySkia::popMask() {
   }
   restoreMaskClipAndApplyCoverage(frame);
   compositePixmap(frame.pixmap, 1.0);
+  releaseScratchPixmap(std::move(frame.pixmap));
 }
 
 bool RendererTinySkia::skipsLaterDraws() const {
@@ -3495,7 +3501,7 @@ void RendererTinySkia::pushMaskCompositeLayer(MaskComposite mode) {
     // clip around it could leave coverage that reveals content the operator hides.
     cssMaskWorkBudget_->recordRefusal();
   } else if (rejectedFilterDepth_ == 0 && reserveSurfaces(width, height)) {
-    frame.pixmap = createTransparentPixmap(width, height);
+    frame.pixmap = acquireScratchPixmap(width, height);
   }
   surfaceStack_.push_back(std::move(frame));
 }
@@ -3515,11 +3521,13 @@ void RendererTinySkia::popMaskCompositeLayer() {
   if (lostMaskCoverage(frame.refusalsBefore)) {
     // INVARIANT: A layer that lost coverage clears the mask. Keeping the coverage below it reveals
     // content that `subtract`, `intersect` or `exclude` hides.
+    releaseScratchPixmap(std::move(frame.pixmap));
     currentPixmap().fill(tiny_skia::Color::transparent);
     return;
   }
   if (frame.maskCompositeMode == MaskComposite::Add) {
     compositePixmap(frame.pixmap, 1.0);
+    releaseScratchPixmap(std::move(frame.pixmap));
     return;
   }
   tiny_skia::Pixmap& dst = currentPixmap();
@@ -3536,6 +3544,7 @@ void RendererTinySkia::popMaskCompositeLayer() {
     dstData[i * 4 + 2] = out;
     dstData[i * 4 + 3] = out;
   }
+  releaseScratchPixmap(std::move(frame.pixmap));
 }
 
 bool RendererTinySkia::beginPatternTile(const Box2d& tileRect,
@@ -5271,6 +5280,56 @@ tiny_skia::Pixmap RendererTinySkia::createTransparentPixmap(int width, int heigh
   }
 
   return std::move(*maybePixmap);
+}
+
+tiny_skia::Pixmap RendererTinySkia::acquireScratchPixmap(int width, int height) {
+  if (width <= 0 || height <= 0) {
+    return tiny_skia::Pixmap();
+  }
+  const auto targetWidth = static_cast<std::uint32_t>(width);
+  const auto targetHeight = static_cast<std::uint32_t>(height);
+  for (std::size_t i = 0; i < scratchPixmapPool_.size(); ++i) {
+    tiny_skia::Pixmap& candidate = scratchPixmapPool_[i];
+    if (candidate.width() == targetWidth && candidate.height() == targetHeight) {
+      tiny_skia::Pixmap reused = std::move(candidate);
+      if (i + 1 < scratchPixmapPool_.size()) {
+        scratchPixmapPool_[i] = std::move(scratchPixmapPool_.back());
+      }
+      scratchPixmapPool_.pop_back();
+      reused.fill(tiny_skia::Color::transparent);
+      return reused;
+    }
+  }
+  return createTransparentPixmap(width, height);
+}
+
+void RendererTinySkia::releaseScratchPixmap(tiny_skia::Pixmap pixmap) {
+  const std::size_t bytes = pixmap.data().size();
+  if (bytes == 0 || bytes > kMaxScratchPixmapPoolBytes) {
+    return;
+  }
+  std::size_t poolBytes = 0;
+  for (const tiny_skia::Pixmap& entry : scratchPixmapPool_) {
+    poolBytes += entry.data().size();
+  }
+  while (!scratchPixmapPool_.empty() && (scratchPixmapPool_.size() >= kMaxScratchPixmaps ||
+                                         bytes > kMaxScratchPixmapPoolBytes - poolBytes)) {
+    poolBytes -= scratchPixmapPool_.front().data().size();
+    scratchPixmapPool_.erase(scratchPixmapPool_.begin());
+  }
+  scratchPixmapPool_.push_back(std::move(pixmap));
+}
+
+void RendererTinySkia::releaseFramePixmaps(SurfaceFrame& frame) {
+  releaseScratchPixmap(std::move(frame.pixmap));
+  if (frame.fillPaintPixmap.has_value()) {
+    releaseScratchPixmap(std::move(*frame.fillPaintPixmap));
+    frame.fillPaintPixmap.reset();
+  }
+  if (frame.strokePaintPixmap.has_value()) {
+    releaseScratchPixmap(std::move(*frame.strokePaintPixmap));
+    frame.strokePaintPixmap.reset();
+  }
 }
 
 void RendererTinySkia::compositePixmap(const tiny_skia::Pixmap& pixmap, double opacity,

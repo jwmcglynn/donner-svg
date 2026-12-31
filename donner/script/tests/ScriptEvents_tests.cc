@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <chrono>
 #include <optional>
 #include <string>
 #include <utility>
@@ -339,6 +340,47 @@ TEST_F(ScriptEventsTest, Constructors) {
                        "(new WheelEvent('w', {deltaX: -1, deltaY: 2}))"),
               Eq("-1,2,0"));
   EXPECT_THAT(evaluate("new CustomEvent('c').detail"), Eq("null"));
+  EXPECT_THAT(evaluate("(e => [e instanceof TimeEvent, e instanceof Event, e.detail,"
+                       " e.view === null, e.bubbles, e.cancelable])"
+                       "(new TimeEvent('beginEvent', {detail: 2}))"),
+              Eq("true,true,2,true,false,false"));
+  EXPECT_THAT(evaluate("new TimeEvent('endEvent').detail"), Eq("0"));
+}
+
+TEST_F(ScriptEventsTest, TimeEventFromApplicationAndWrongReceiver) {
+  run("for (const type of ['beginEvent', 'repeatEvent', 'custom'])"
+      "  rect.addEventListener(type, e => log(e.constructor.name,"
+      "    e.detail === undefined ? 'undef' : e.detail, e.view === null, e.isTrusted));");
+  send("beginEvent", {.timeDetail = 0});
+  send("repeatEvent", {.timeDetail = 4});
+  send("custom");
+  EXPECT_THAT(log(), Eq("TimeEvent 0 true true, TimeEvent 4 true true, Event undef false true"));
+  EXPECT_THAT(
+      evaluate("Object.getOwnPropertyDescriptor(TimeEvent.prototype, 'view').get.call(rect)"),
+      HasSubstr("TypeError"));
+}
+
+TEST_F(ScriptEventsTest, SetTimeDoesNotDropAnimationEventsWhileHoldingAccess) {
+  document = Parse(R"(<rect width="10" height="10">)"
+                   R"(<animate id="anim" attributeName="x" from="0" to="10" begin="0s" dur="1s"/>)"
+                   R"(</rect>)");
+  document->setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  bindings = DomBindings::Create(*document, TestOptions(), [this](const ScriptError& error) {
+    errors.push_back(error.message);
+  });
+  ASSERT_THAT(bindings, testing::NotNull());
+  ASSERT_THAT(run("const entries = [];"
+                  "document.getElementById('anim').addEventListener('beginEvent',"
+                  "  e => entries.push(e.type + ' ' + e.detail));"),
+              Eq(std::nullopt));
+  {
+    const svg::DocumentWriteAccess access = document->writeAccess();
+    EXPECT_THAT(bindings->setTime(std::chrono::seconds(0)), Eq(std::nullopt));
+  }
+  EXPECT_THAT(log(), Eq(""));
+  EXPECT_THAT(bindings->setTime(std::chrono::seconds(0)), Eq(std::nullopt));
+  EXPECT_THAT(log(), Eq("beginEvent 0"));
+  EXPECT_THAT(errors, IsEmpty());
 }
 
 TEST_F(ScriptEventsTest, DerivedClass) {

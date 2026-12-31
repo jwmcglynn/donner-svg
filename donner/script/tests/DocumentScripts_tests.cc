@@ -489,6 +489,53 @@ TEST_F(DocumentScriptsTest, TheSameScriptGivesTheSameDocument) {
   EXPECT_EQ(Log(first), Log(parse(source)));
 }
 
+TEST_F(DocumentScriptsTest, AnimationEventsFireListenersAndAttributes) {
+  SVGDocument document = parse(WithLog(R"svg(
+    <rect id="box" x="0" width="10" height="10" onbegin="log('rect-onbegin')">
+      <animate id="anim" attributeName="x" from="0" to="10" begin="0s" dur="1s" repeatCount="3"
+        onbegin="log('attr-begin ' + (evt instanceof TimeEvent) + ' ' + evt.detail + ' ' + (evt.view === null) + ' ' + evt.bubbles + ' ' + evt.cancelable + ' ' + evt.isTrusted)"
+        onrepeat="log('attr-repeat ' + evt.detail)"
+        onend="log('attr-end ' + evt.detail)"/>
+    </rect>
+    <script>
+      const anim = document.getElementById('anim');
+      for (const name of ['beginEvent', 'repeatEvent', 'endEvent']) {
+        anim.addEventListener(name, e => log(name + ' ' + e.detail));
+      }
+      document.getElementById('box').addEventListener('beginEvent', e => log('box ' + e.type));
+    </script>)svg"));
+  document.setTime(0.0);
+  document.setTime(0.0);
+  document.setTime(1.5);
+  document.setTime(3.0);
+  document.setTime(0.5);
+  document.setTime(2.5);
+  Send(document, "box", "beginEvent");
+  EXPECT_THAT(document.takeScriptDiagnostics(), IsEmpty());
+  EXPECT_EQ(Log(document),
+            "attr-begin true 0 true false false true;beginEvent 0;"
+            "attr-repeat 1;repeatEvent 1;"
+            "attr-repeat 2;repeatEvent 2;"
+            "attr-end 0;endEvent 0;"
+            "box beginEvent;");
+}
+
+TEST_F(DocumentScriptsTest, AnimationEventsSkipWhenThreadHoldsAccess) {
+  SVGDocument document = parse(WithLog(R"svg(
+    <rect width="10" height="10">
+      <animate attributeName="x" from="0" to="10" begin="0s" dur="1s" onbegin="log('begin')"/>
+    </rect>)svg"));
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  {
+    const svg::DocumentWriteAccess access = document.writeAccess();
+    document.setTime(0.0);
+  }
+  EXPECT_EQ(Log(document), "");
+  EXPECT_THAT(Reasons(document.takeScriptDiagnostics()), ElementsAre(HasSubstr("holds access")));
+  document.setTime(0.0);
+  EXPECT_EQ(Log(document), "begin;");
+}
+
 TEST_F(DocumentScriptsTest, ReleasingTheLastHandleInACallbackIsSafe) {
   std::optional<SVGDocument> document =
       parse(WithLog("<script>setTimeout(() => root.dispatchEvent(new Event('release')))</script>"));

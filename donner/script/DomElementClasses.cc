@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "donner/script/DomAnimatedValues.h"
+#include "donner/script/DomGeometry.h"
 #include "donner/script/DomLengths.h"
 #include "donner/script/DomObjects.h"
 #include "donner/svg/ElementType.h"
@@ -170,10 +171,15 @@ constexpr std::array kGeometryMembers = {
     Property<&GetPathLength>("pathLength"),
 };
 
+constexpr std::array kGraphicsMembers = {
+    Method<&GetCtm, 0>("getCTM"),
+    Method<&GetScreenCtm, 0>("getScreenCTM"),
+};
+
 // SPEC: The IDL of SVG 2 (appendix IDL), SVG Animations, Filter Effects 1 and CSS Masking 1.
 // INVARIANT: A class is below its parent class.
 constexpr std::array kElementClasses = std::to_array<ElementClass>({
-    {"SVGGraphicsElement", "SVGElement"},
+    {"SVGGraphicsElement", "SVGElement", ElementType::Unknown, kGraphicsMembers},
     {"SVGGeometryElement", "SVGGraphicsElement", ElementType::Unknown, kGeometryMembers},
     {"SVGTextContentElement", "SVGGraphicsElement", ElementType::Unknown, kTextMembers},
     {"SVGTextPositioningElement", "SVGTextContentElement"},
