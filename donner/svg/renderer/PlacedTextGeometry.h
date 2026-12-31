@@ -408,6 +408,15 @@ void EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
                                  std::span<const RcString> fallbackFamilies = {},
                                  const TextEngine::ShapedTextOutlineBudget& outlineBudget = {});
 
+/// Returns conservative symmetric padding covering the shaped emphasis mark outline for \p style
+/// and \p fontSizePx, falling back to `1.4 * fontSizePx` for built-in marks or unavailable marks.
+[[nodiscard]] double MeasureTextEmphasisPadding(
+    const TextEmphasisStyle& style, double fontSizePx, FontHandle font, const TextEngine& engine,
+    const components::ComputedTextComponent::TextSpan* span = nullptr,
+    std::span<const RcString> fallbackFamilies = {},
+    const FontVariationSettings* variations = nullptr,
+    const TextEngine::ShapedTextOutlineBudget& outlineBudget = {});
+
 /// Emit bounded CSS `text-emphasis` mark paths for one laid-out text run.
 /// @param run Laid-out glyph run.
 /// @param emphasis Resolved emphasis mark style, color, and side.

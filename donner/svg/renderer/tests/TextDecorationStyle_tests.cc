@@ -1184,6 +1184,82 @@ TEST(TextEmphasis, HorizontalVerticalTextPathAggregatesMultiGlyphCluster) {
               testing::DoubleNear(20.0, 0.25));
 }
 
+TEST(TextEmphasis, CrossSpanDevanagariGraphemeAggregatesBeforeEmit) {
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  auto& engine = registry.ctx().get<TextEngine>();
+
+  components::ComputedTextComponent::TextSpan s0;
+  s0.text = RcString("\xE0\xA4\xA8\xE0\xA4\xAE\xE0\xA4\xB8");  // नमस (9 bytes)
+  s0.start = 0;
+  s0.end = 9;
+  s0.emphasis = components::ResolvedTextEmphasis{{TextEmphasisStyle::Kind::FilledDot, RcString()},
+                                                 css::RGBA::RGB(0, 0, 255),
+                                                 TextEmphasisPosition{}};
+  components::ComputedTextComponent::TextSpan s1;
+  s1.text = RcString("\xE0\xA5\x8D\xE0\xA4\xA4\xE0\xA5\x87");  // ्ते (9 bytes)
+  s1.start = 0;
+  s1.end = 9;
+  s1.emphasis = s0.emphasis;
+  const std::array<components::ComputedTextComponent::TextSpan, 2> spans{s0, s1};
+
+  TextRun r0;
+  r0.font = fonts.defaultFont();
+  r0.writingMode = WritingMode::HorizontalTb;
+  r0.glyphs = {
+      {.glyphIndex = 10, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0},
+      {.glyphIndex = 11, .xPosition = 10, .yPosition = 40, .xAdvance = 10, .cluster = 3},
+      {.glyphIndex = 12, .xPosition = 20, .yPosition = 40, .xAdvance = 10, .cluster = 6},
+  };
+  TextRun r1;
+  r1.font = fonts.defaultFont();
+  r1.writingMode = WritingMode::HorizontalTb;
+  r1.shapedWithPreviousRun = true;
+  r1.glyphs = {
+      {.glyphIndex = 13, .xPosition = 30, .yPosition = 40, .xAdvance = 14, .cluster = 3},
+  };
+  const std::array<TextRun, 2> runs{r0, r1};
+
+  CrossSpanEmphasisCache cache;
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  for (std::size_t i = 0; i < runs.size(); ++i) {
+    EmitCachedTextEmphasisPaths(
+        runs, spans, i, *spans[i].emphasis, 20.0f, engine, work,
+        [&](const Path& p) { marks.push_back(p); }, cache);
+  }
+  ASSERT_THAT(marks, testing::SizeIs(3));
+  const Box2d lastMark = marks[2].bounds();
+  EXPECT_THAT((lastMark.topLeft.x + lastMark.bottomRight.x) * 0.5, testing::DoubleNear(32.0, 0.25));
+}
+
+TEST(TextEmphasis, MeasureTextEmphasisPaddingIncludesWideCustomMark) {
+  class WideMarkBackend final : public tests::DecorationBackend {
+  public:
+    using tests::DecorationBackend::glyphOutline;
+    Path glyphOutline(FontHandle, int, float, bool) const override {
+      return PathBuilder().addRect(Box2d::FromXYWH(0, -10, 120, 10)).build();
+    }
+    ShapedRun shapeRun(FontHandle, float, std::string_view, size_t, size_t, bool, FontVariant,
+                       bool) const override {
+      ShapedRun run;
+      run.glyphs.push_back({.glyphIndex = 10, .xAdvance = 120, .cluster = 0});
+      return run;
+    }
+  };
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  registry.ctx().erase<TextEngine>();
+  registry.ctx().emplace<TextEngine>(fonts, registry, std::make_unique<WideMarkBackend>());
+  auto& engine = registry.ctx().get<TextEngine>();
+
+  const TextEmphasisStyle custom{TextEmphasisStyle::Kind::String, RcString("W")};
+  const double pad = MeasureTextEmphasisPadding(custom, 20.0, fonts.defaultFont(), engine);
+  EXPECT_THAT(pad, testing::Ge(20.0 * 1.4 + 60.0));
+}
+
 TEST(TextUnderlineOffsetAndPosition, SidewaysLrUnderMapsToRightSide) {
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene(

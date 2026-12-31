@@ -14101,8 +14101,14 @@ TEST(RendererPublicApiTest, SupportsFilterLayersMatchesBackendFilterExecution) {
       <rect width="4" height="4" fill="transparent" filter="url(#f)"/>
     </svg>)svg");
   renderer.draw(document);
-  const std::array<uint8_t, 4> pixel = PixelAt(NormalizeSnapshot(renderer.takeSnapshot()), 2, 2);
-  EXPECT_EQ(pixel == (std::array<uint8_t, 4>{255, 0, 0, 255}), expected);
+  const std::string_view expectedSvg =
+      expected ? R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">)svg"
+                 R"svg(<rect width="4" height="4" fill="red"/></svg>)svg"
+               : R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"></svg>)svg";
+  SVGDocument expectedDocument = ParseDocument(expectedSvg);
+  editor::tests::CompareBitmapToBitmap(
+      NormalizeSnapshot(renderer.takeSnapshot()), RenderPublicDocument(expectedDocument),
+      "supports_filter_layers_capability", editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

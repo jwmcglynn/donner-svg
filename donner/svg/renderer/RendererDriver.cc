@@ -4520,7 +4520,7 @@ struct ShadowPadding {
   double maxFontSize = 0.0;
   double maxStrokeWidth = 0.0;
   double maxDecorationReach = 0.0;
-  bool hasEmphasis = false;
+  double maxEmphasisPad = 0.0;
 };
 
 double DecorationOriginReach(const components::TextDecorationOrigin& origin, double spanFontSize) {
@@ -4556,7 +4556,30 @@ void AccumulateDecorationReach(const components::ComputedTextComponent::TextSpan
   }
 }
 
-void AccumulateSpanPadding(const components::ComputedTextComponent::TextSpan& span,
+double SpanEmphasisPadding(Registry& registry,
+                           const components::ComputedTextComponent::TextSpan& span,
+                           std::size_t index, const TextParams& params, double spanFontSize) {
+  if (!span.emphasis.has_value()) {
+    return 0.0;
+  }
+  const TextEngine* textEngine = registry.ctx().find<TextEngine>();
+  const TextRun* run =
+      (params.preparedTextDraw != nullptr && index < params.preparedTextDraw->runs.size())
+          ? &params.preparedTextDraw->runs[index]
+          : nullptr;
+  if (textEngine == nullptr || run == nullptr || !run->font) {
+    return spanFontSize * 1.4;
+  }
+  const FontVariationSettings* variations =
+      !run->fontVariationSettings.empty()   ? &run->fontVariationSettings
+      : !span.fontVariationSettings.empty() ? &span.fontVariationSettings
+                                            : nullptr;
+  return MeasureTextEmphasisPadding(span.emphasis->style, spanFontSize, run->font, *textEngine,
+                                    &span, params.fontFamilies, variations);
+}
+
+void AccumulateSpanPadding(Registry& registry,
+                           const components::ComputedTextComponent::TextSpan& span,
                            std::size_t index, const TextParams& params, ShadowPadding& pad) {
   double spanFontSize = pad.maxFontSize;
   if (params.preparedTextDraw != nullptr && index < params.preparedTextDraw->runs.size()) {
@@ -4565,11 +4588,13 @@ void AccumulateSpanPadding(const components::ComputedTextComponent::TextSpan& sp
   }
   pad.maxFontSize = std::max(pad.maxFontSize, spanFontSize);
   pad.maxStrokeWidth = std::max(pad.maxStrokeWidth, std::max(0.0, span.strokeWidth));
-  pad.hasEmphasis = pad.hasEmphasis || span.emphasis.has_value();
+  pad.maxEmphasisPad = std::max(pad.maxEmphasisPad,
+                                SpanEmphasisPadding(registry, span, index, params, spanFontSize));
   AccumulateDecorationReach(span, spanFontSize, pad);
 }
 
-std::vector<ShadowGroup> GroupSpansByShadow(const components::ComputedTextComponent& text,
+std::vector<ShadowGroup> GroupSpansByShadow(Registry& registry,
+                                            const components::ComputedTextComponent& text,
                                             const TextParams& params, ShadowPadding& pad,
                                             bool& lostShadows) {
   std::vector<ShadowGroup> groups;
@@ -4582,10 +4607,10 @@ std::vector<ShadowGroup> GroupSpansByShadow(const components::ComputedTextCompon
       return *group.shadows == *span.textShadows;
     });
     if (found != groups.end()) {
-      AccumulateSpanPadding(span, i, params, pad);
+      AccumulateSpanPadding(registry, span, i, params, pad);
       found->spanIndices.push_back(i);
     } else if (groups.size() < kMaximumTextShadowGroups) {
-      AccumulateSpanPadding(span, i, params, pad);
+      AccumulateSpanPadding(registry, span, i, params, pad);
       groups.push_back(ShadowGroup{span.textShadows.get(), {i}});
     } else {
       lostShadows = true;
@@ -4723,10 +4748,12 @@ void DrawTextWithShadows(RendererInterface& renderer, Registry& registry,
   pad.maxFontSize = std::max(0.0, std::isfinite(fontPx) ? fontPx : 0.0);
   pad.maxStrokeWidth = std::max(0.0, params.strokeParams.strokeWidth);
   bool lostShadows = false;
-  const std::vector<ShadowGroup> groups = GroupSpansByShadow(text, params, pad, lostShadows);
+  const std::vector<ShadowGroup> groups =
+      GroupSpansByShadow(registry, text, params, pad, lostShadows);
   if (renderer.supportsFilterLayers() && !groups.empty()) {
-    const double basePad = pad.maxFontSize * (pad.hasEmphasis ? 1.4 : 0.75) + pad.maxStrokeWidth +
-                           pad.maxDecorationReach;
+    const double basePad =
+        (pad.maxEmphasisPad > 0.0 ? pad.maxEmphasisPad : pad.maxFontSize * 0.75) +
+        pad.maxStrokeWidth + pad.maxDecorationReach;
     const std::optional<Box2d> baseBounds = PreparedTextBounds(params);
     std::size_t remainingPasses = kMaximumTextShadowPasses;
     std::size_t remainingRunCopies = kMaximumTextShadowRunCopies;

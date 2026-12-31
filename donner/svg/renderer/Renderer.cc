@@ -41,6 +41,9 @@
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/RendererInternal.h"
 #include "donner/svg/renderer/RendererUtils.h"
+#ifdef DONNER_TEXT_ENABLED
+#include "donner/svg/renderer/PlacedTextGeometry.h"
+#endif
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/text/TextEngine.h"
 
@@ -632,6 +635,7 @@ struct TextBoundsContext {
   double strokeLengthScale = 1.0;
   Box2d viewBox;
   const TextStyleContext* styleContext = nullptr;
+  const components::ComputedTextComponent* text = nullptr;
 };
 
 /// Resolves the stroke widths of a text's glyphs, once for each style. The styles must outlive it.
@@ -900,6 +904,7 @@ bool PrepareTextBoundsInput(Registry& registry, Entity storageEntity,
   out.context.strokeLengthScale = TextStrokeLengthScaleForBounds(instance, *textRootStyle);
   out.context.viewBox = root.viewBox;
   out.context.styleContext = root.styleContext();
+  out.context.text = computedText;
   return true;
 }
 
@@ -1039,6 +1044,49 @@ struct TextEffectPadding {
   double maxDecorationReach = 0.0;
 };
 
+#ifdef DONNER_TEXT_ENABLED
+const FontVariationSettings* ResolveRunVariationsForEmphasis(
+    const TextRun& run, const components::ComputedTextComponent::TextSpan* span) {
+  if (!run.fontVariationSettings.empty()) {
+    return &run.fontVariationSettings;
+  }
+  return (span != nullptr && !span->fontVariationSettings.empty()) ? &span->fontVariationSettings
+                                                                   : nullptr;
+}
+#endif
+
+double ComputeTextEmphasisPadForRun(Registry& registry,
+                                    const components::ComputedTextGeometryComponent& geometry,
+                                    const TextBoundsContext& ctx, const PropertyRegistry& props,
+                                    std::size_t runIndex, double safeFontPx) {
+  const TextEmphasisStyle emphasisStyle = props.textEmphasisStyle.get().value();
+  if (emphasisStyle.kind == TextEmphasisStyle::Kind::None) {
+    return 0.0;
+  }
+#ifdef DONNER_TEXT_ENABLED
+  const TextEngine* textEngine = registry.ctx().find<TextEngine>();
+  const TextRun* run = runIndex < geometry.runs.size() ? &geometry.runs[runIndex] : nullptr;
+  if (textEngine == nullptr || run == nullptr || !run->font) {
+    return safeFontPx * 1.4;
+  }
+  const components::ComputedTextComponent::TextSpan* span =
+      (ctx.text != nullptr && runIndex < ctx.text->spans.size()) ? &ctx.text->spans[runIndex]
+                                                                 : nullptr;
+  const auto* fontFamilies = props.fontFamily.getStoredValue();
+  const std::span<const RcString> fallbackFamilies = fontFamilies != nullptr
+                                                         ? std::span<const RcString>(*fontFamilies)
+                                                         : std::span<const RcString>{};
+  return MeasureTextEmphasisPadding(emphasisStyle, safeFontPx, run->font, *textEngine, span,
+                                    fallbackFamilies, ResolveRunVariationsForEmphasis(*run, span));
+#else
+  (void)registry;
+  (void)geometry;
+  (void)ctx;
+  (void)runIndex;
+  return safeFontPx * 1.4;
+#endif
+}
+
 bool ExpandBoundsForTextRunStyle(Registry& registry,
                                  const components::ComputedTextGeometryComponent& geometry,
                                  const TextBoundsContext& ctx, const Box2d& baseBounds,
@@ -1059,8 +1107,7 @@ bool ExpandBoundsForTextRunStyle(Registry& registry,
       hasUsedFontSize ? runFontSize : props.fontSize.get().value().toPixels(ctx.viewBox, metrics);
   const double safeFontPx = std::max(0.0, std::isfinite(resolvedFontPx) ? resolvedFontPx : 0.0);
   const double emphasisPad =
-      props.textEmphasisStyle.get().value().kind != TextEmphasisStyle::Kind::None ? safeFontPx * 1.4
-                                                                                  : 0.0;
+      ComputeTextEmphasisPadForRun(registry, geometry, ctx, props, runIndex, safeFontPx);
   const double decorationReach = ComputeTextDecorationReachForBounds(
       registry, runStyle.styleEntity, ctx.viewBox, metrics, safeFontPx);
   padding.maxEmphasisPad = std::max(padding.maxEmphasisPad, emphasisPad);

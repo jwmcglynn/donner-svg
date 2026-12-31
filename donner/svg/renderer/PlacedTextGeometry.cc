@@ -2207,6 +2207,9 @@ struct EmphasisChainData {
   std::size_t chainStart = 0;
   std::size_t chainEnd = 0;
   bool exceededLimit = false;
+  const TextRun* cachedRunsData = nullptr;
+  std::size_t cachedRunsSize = 0;
+  std::size_t lastRunIndex = 0;
   std::string combinedText;
   std::vector<std::size_t> baseOffsets;
   EmphasisClusterData clusterData;
@@ -2283,12 +2286,30 @@ bool PopulateChainTextAndOffsets(std::span<const components::ComputedTextCompone
   return true;
 }
 
+void ResetChainEmittedFlags(EmphasisChainData& chain) {
+  for (const std::size_t graphemeIdx : chain.touchedGraphemes) {
+    chain.clusterData.graphemes[graphemeIdx].emitted = false;
+  }
+}
+
+void PopulateChainRunAggregates(const TextRun& run, std::size_t baseOffset,
+                                EmphasisChainData& chain);
+
+bool MatchesCachedChain(const CrossSpanEmphasisCache& cache, std::span<const TextRun> runs,
+                        std::size_t runIndex) {
+  return cache.data && runIndex >= cache.data->chainStart && runIndex < cache.data->chainEnd &&
+         cache.data->cachedRunsData == runs.data() && cache.data->cachedRunsSize == runs.size();
+}
+
 EmphasisChainData& EnsureEmphasisChainData(
     std::span<const TextRun> runs,
     std::span<const components::ComputedTextComponent::TextSpan> spans, std::size_t runIndex,
     CrossSpanEmphasisCache& cache) {
-  if (cache.data && runIndex >= cache.data->chainStart && runIndex < cache.data->chainEnd) {
-    ResetTouchedChainAggregates(*cache.data);
+  if (MatchesCachedChain(cache, runs, runIndex)) {
+    if (runIndex <= cache.data->lastRunIndex) {
+      ResetChainEmittedFlags(*cache.data);
+    }
+    cache.data->lastRunIndex = runIndex;
     return *cache.data;
   }
   if (!cache.data) {
@@ -2300,6 +2321,9 @@ EmphasisChainData& EnsureEmphasisChainData(
   chain.chainStart = chainStart;
   chain.chainEnd = chainEnd;
   chain.exceededLimit = false;
+  chain.cachedRunsData = runs.data();
+  chain.cachedRunsSize = runs.size();
+  chain.lastRunIndex = runIndex;
   chain.clusterData.graphemes.clear();
   chain.clusterData.clusters.clear();
   if (chainEnd == chainStart + 1) {
@@ -2311,6 +2335,9 @@ EmphasisChainData& EnsureEmphasisChainData(
     return chain;
   }
   BuildChainClusterTable(runs, chain);
+  for (std::size_t idx = chain.chainStart; idx < chain.chainEnd; ++idx) {
+    PopulateChainRunAggregates(runs[idx], chain.baseOffsets[idx - chain.chainStart], chain);
+  }
   return chain;
 }
 
@@ -2414,10 +2441,40 @@ void EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
     return;
   }
   const std::size_t baseOffset = chain.baseOffsets[runIndex - chain.chainStart];
-  PopulateChainRunAggregates(runs[runIndex], baseOffset, chain);
   EmitEmphasisRunWithContext(runs[runIndex], emphasis, fontSize, engine, remainingWork, emit,
                              &spans[runIndex], fallbackFamilies, outlineBudget, chain.combinedText,
                              &chain.clusterData, baseOffset);
+}
+
+double MeasureTextEmphasisPadding(const TextEmphasisStyle& style, double fontSizePx,
+                                  FontHandle font, const TextEngine& engine,
+                                  const components::ComputedTextComponent::TextSpan* span,
+                                  std::span<const RcString> fallbackFamilies,
+                                  const FontVariationSettings* variations,
+                                  const TextEngine::ShapedTextOutlineBudget& outlineBudget) {
+  if (style.kind == TextEmphasisStyle::Kind::None || !std::isfinite(fontSizePx) ||
+      fontSizePx <= 0.0) {
+    return 0.0;
+  }
+  const double defaultPad = fontSizePx * 1.4;
+  if (style.kind != TextEmphasisStyle::Kind::String || !font) {
+    return defaultPad;
+  }
+  std::size_t localWork = Path::kMaximumGeometryQueryWork;
+  TextEngine::ShapedTextOutlineBudget effectiveBudget = outlineBudget;
+  if (effectiveBudget.remainingWork == nullptr) {
+    effectiveBudget.remainingWork = &localWork;
+  }
+  const Path mark = BuildEmphasisStringMark(style.text, fontSizePx * 0.5, font, engine, span,
+                                            fallbackFamilies, variations, effectiveBudget);
+  if (mark.empty()) {
+    return defaultPad;
+  }
+  const Box2d bounds = mark.bounds();
+  const double halfExtent =
+      std::max(std::max(std::abs(bounds.topLeft.x), std::abs(bounds.bottomRight.x)),
+               std::max(std::abs(bounds.topLeft.y), std::abs(bounds.bottomRight.y)));
+  return std::max(defaultPad, defaultPad + halfExtent);
 }
 
 void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
