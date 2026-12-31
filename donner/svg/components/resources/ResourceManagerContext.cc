@@ -203,7 +203,7 @@ void SetSubDocumentUrl(const Registry& parent, const RcString& url,
       RcString(ResolveDocumentUrl(parentUrl, url));
 }
 
-/// Tell the cache of \p registry that a limit stopped the parse that runs now.
+/// Tell the cache of \p registry that a limit stopped the parse that ends next.
 void NoteLimitInParse(Registry& registry) {
   if (auto* cache = registry.ctx().find<SubDocumentCache>()) {
     cache->noteLimitInParse();

@@ -152,8 +152,8 @@ public:
   /// The same for a URL that a limit refused.
   void rememberRefusal(const RcString& resolvedUrl);
 
-  /// Tell the cache that a limit stopped the parse callback that runs now. If it returns no
-  /// document, the URL counts as refused by a limit.
+  /// Tell the cache that a limit stopped the parse that ends next. If that gives no document, the
+  /// URL counts as refused by a limit.
   void noteLimitInParse() { limitInParse_ = true; }
 
   /// Whether a limit is the reason that the last request for a URL gave no document. A file that
