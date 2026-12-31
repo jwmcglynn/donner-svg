@@ -2769,7 +2769,7 @@ struct TinySkiaFilterCandidate {
 /// Prefers a raster over the part of the filter region the viewport can show, with the graph's
 /// input margin, but never lets the margin turn an admissible filter into a frame-wide rejection:
 /// falls back to the viewport layout when that raster is larger than the viewport and would not
-/// fit. TinySkia allocates a fresh CPU pixmap per filter layer (no GPU texture pool), so it keeps
+/// fit. A CPU pixmap costs its pixels and is reused only at its exact size, so the layout keeps
 /// tight 1-pixel granularity rather than padding small regions up to 64x64. Returns nothing when no
 /// layout can execute. \p fits tells whether the frame has room for a plan.
 template <typename Fits>
