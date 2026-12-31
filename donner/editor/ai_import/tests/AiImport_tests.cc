@@ -1284,5 +1284,122 @@ TEST(AiImportTest, EmbedsJpegAndRawPngImageXObjectsAndEnforcesLimits) {
   EXPECT_EQ(blocked.error().code, AiImportErrorCode::LimitExceeded);
 }
 
+TEST(AiImportTest,
+     FixesFormClipScopeClipOrderTextAdvanceImageOpacityShadingExtendSurrogateAndDecode) {
+  // 1 & 2. Form XObject balanced q/Q preserves caller clip; W S paints before clipping.
+  const std::string clipFormPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /Fm 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "q 0 0 20 20 re W S /Fm Do 30 30 10 10 re f Q\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "q 0 0 5 5 re f Q\n"),
+  });
+  auto clipFormRes = ConvertAiToSvg(ToBytes(clipFormPdf));
+  ASSERT_TRUE(clipFormRes.has_value()) << clipFormRes.error();
+  const std::size_t strokePathPos = clipFormRes->svg.find("<path");
+  const std::size_t clipGroupPos = clipFormRes->svg.find("<g clip-path=\"url(#clip1)\">");
+  const std::size_t clipGroupClosePos = clipFormRes->svg.find("</g>", clipGroupPos);
+  const std::size_t formRectPos = clipFormRes->svg.find("M0 100 L5 100");
+  const std::size_t afterFormRectPos = clipFormRes->svg.find("M30 70 L40 70");
+  ASSERT_NE(strokePathPos, std::string::npos);
+  ASSERT_NE(clipGroupPos, std::string::npos);
+  ASSERT_NE(clipGroupClosePos, std::string::npos);
+  ASSERT_NE(formRectPos, std::string::npos);
+  ASSERT_NE(afterFormRectPos, std::string::npos);
+  EXPECT_LT(strokePathPos, clipGroupPos);
+  EXPECT_LT(clipGroupPos, formRectPos);
+  EXPECT_LT(formRectPos, afterFormRectPos);
+  EXPECT_LT(afterFormRectPos, clipGroupClosePos);
+
+  // 3. Consecutive text-showing operators advance textMatrix instead of overlapping.
+  const std::string advPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 10 Tf 10 20 Td (Hello) Tj (World) Tj ET\n"),
+  });
+  auto advRes = ConvertAiToSvg(ToBytes(advPdf));
+  ASSERT_TRUE(advRes.has_value()) << advRes.error();
+  EXPECT_THAT(advRes->svg, HasSubstr("transform=\"translate(10, 80)\""));
+  EXPECT_THAT(advRes->svg, HasSubstr("transform=\"translate(35, 80)\""));
+
+  // 4. Image /ca maps to SVG opacity (not fill-opacity).
+  const std::string grayZero("\x00", 1u);
+  const std::string imgOpPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /ExtGState << /G1 5 0 R >> /XObject << /Im 6 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "q /G1 gs 10 0 0 10 0 0 cm /Im Do Q\n"),
+      "<< /Type /ExtGState /ca 0.25 >>",
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+                    "/ColorSpace /DeviceGray /Decode [1 0]",
+                    grayZero),
+  });
+  auto imgOpRes = ConvertAiToSvg(ToBytes(imgOpPdf));
+  ASSERT_TRUE(imgOpRes.has_value()) << imgOpRes.error();
+  EXPECT_THAT(imgOpRes->svg, HasSubstr("opacity=\"0.25\""));
+  EXPECT_THAT(imgOpRes->svg, Not(HasSubstr("fill-opacity")));
+  // 7. Gray sample 0 with /Decode [1 0] encodes white (0xFF) instead of black (0x00).
+  const std::string whiteGray("\xFF", 1u);
+  const std::string whiteRefPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "q 10 0 0 10 0 0 cm /Im Do Q\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+                    "/ColorSpace /DeviceGray",
+                    whiteGray),
+  });
+  auto whiteRefRes = ConvertAiToSvg(ToBytes(whiteRefPdf));
+  ASSERT_TRUE(whiteRefRes.has_value()) << whiteRefRes.error();
+  const auto extractHref = [](std::string_view svg) {
+    const std::size_t start = svg.find("data:image/png;base64,");
+    if (start == std::string_view::npos) {
+      return std::string();
+    }
+    const std::size_t end = svg.find('"', start);
+    return std::string(svg.substr(start, end - start));
+  };
+  EXPECT_EQ(extractHref(imgOpRes->svg), extractHref(whiteRefRes->svg));
+
+  // 5. Shading without /Extend [true true] bounds painting instead of filling the page rect.
+  const std::string shPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Shading << /S1 5 0 R /S2 6 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "/S1 sh /S2 sh\n"),
+      "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [20 0 80 0] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+      "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [20 0 80 0] /Extend [true true] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+  });
+  auto shRes = ConvertAiToSvg(ToBytes(shPdf));
+  ASSERT_TRUE(shRes.has_value()) << shRes.error();
+  EXPECT_THAT(shRes->svg,
+              HasSubstr("<path d=\"M20 0 L80 0 L80 100 L20 100 Z\" fill=\"url(#grad1)\""));
+  EXPECT_THAT(shRes->svg, HasSubstr("<rect fill=\"url(#grad2)\""));
+
+  // 6. Scalar beginbfrange destination decodes UTF-16BE surrogate pairs cleanly.
+  const std::string surrCmap =
+      "/CIDInit /ProcSet findresource begin\n"
+      "1 beginbfrange\n<0001> <0002> <D83DDE00>\nendbfrange\n";
+  const std::string surrPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "BT /F1 12 Tf 0 0 Td <00010002> Tj ET\n"),
+      "<< /Type /Font /Subtype /Type0 /BaseFont /EmojiFont /ToUnicode 6 0 R >>",
+      MakeStreamObj("", surrCmap),
+  });
+  auto surrRes = ConvertAiToSvg(ToBytes(surrPdf));
+  ASSERT_TRUE(surrRes.has_value()) << surrRes.error();
+  EXPECT_THAT(surrRes->svg, HasSubstr("\xF0\x9F\x98\x80\xF0\x9F\x98\x81"));
+}
+
 }  // namespace
 }  // namespace donner::editor::ai_import

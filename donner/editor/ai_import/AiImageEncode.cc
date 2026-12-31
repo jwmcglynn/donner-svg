@@ -2,7 +2,9 @@
 
 #include <zlib.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -131,6 +133,78 @@ bool HasSupportedBitsPerComponent(const PdfDocument& doc, const PdfDict& dict, b
   return resolved && resolved->asInt() && *resolved->asInt() == 8;
 }
 
+std::optional<std::vector<double>> ReadImageDecodeArray(const PdfDocument& doc, const PdfDict& dict,
+                                                        std::size_t components, bool* validOut) {
+  *validOut = true;
+  const PdfValue* val = dict.find("Decode");
+  if (val == nullptr) {
+    return std::nullopt;
+  }
+  auto resolved = doc.resolve(*val);
+  if (!resolved || resolved->asArray() == nullptr ||
+      resolved->asArray()->items.size() != components * 2u) {
+    *validOut = false;
+    return std::nullopt;
+  }
+  std::vector<double> out;
+  out.reserve(components * 2u);
+  for (const PdfValue& item : resolved->asArray()->items) {
+    auto r = doc.resolve(item);
+    if (!r || !r->asDouble().has_value() || !std::isfinite(*r->asDouble())) {
+      *validOut = false;
+      return std::nullopt;
+    }
+    out.push_back(*r->asDouble());
+  }
+  return out;
+}
+
+bool IsDefaultDecodeArray(const std::vector<double>& decode, double defaultMax) {
+  for (std::size_t i = 0u; i + 1u < decode.size(); i += 2u) {
+    if (decode[i] != 0.0 || decode[i + 1u] != defaultMax) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::vector<uint8_t> ApplyDecodeToBytes(std::span<const uint8_t> raw, std::size_t pixels,
+                                        std::size_t channels, const std::vector<double>& decode,
+                                        bool clampUnitToByte) {
+  std::vector<uint8_t> out(pixels * channels);
+  for (std::size_t i = 0u; i < pixels; ++i) {
+    for (std::size_t c = 0u; c < channels; ++c) {
+      const double dMin = decode[c * 2u];
+      const double dMax = decode[c * 2u + 1u];
+      const double t = raw[i * channels + c] / 255.0;
+      const double rawMapped = dMin * (1.0 - t) + dMax * t;
+      const double mapped = std::isfinite(rawMapped) ? rawMapped : 0.0;
+      const double scaled =
+          clampUnitToByte ? std::clamp(mapped, 0.0, 1.0) * 255.0 : std::clamp(mapped, 0.0, 255.0);
+      out[i * channels + c] = static_cast<uint8_t>(scaled + 0.5);
+    }
+  }
+  return out;
+}
+
+bool HasUnsupportedJpegDecode(const PdfDocument& doc, const PdfDict& dict) {
+  const PdfValue* val = dict.find("Decode");
+  if (val == nullptr) {
+    return false;
+  }
+  auto resolved = doc.resolve(*val);
+  if (!resolved || resolved->asArray() == nullptr) {
+    return true;
+  }
+  const std::size_t len = resolved->asArray()->items.size();
+  if (len != 2u && len != 6u && len != 8u) {
+    return true;
+  }
+  bool valid = false;
+  auto decode = ReadImageDecodeArray(doc, dict, len / 2u, &valid);
+  return !valid || !decode.has_value() || !IsDefaultDecodeArray(*decode, 1.0);
+}
+
 std::optional<std::vector<uint8_t>> ConvertCmykToRgbPixels(std::span<const uint8_t> raw,
                                                            std::size_t pixels) {
   if (pixels > raw.size() / 4u || pixels > std::numeric_limits<std::size_t>::max() / 3u) {
@@ -191,39 +265,85 @@ Expected<std::optional<std::string>, AiImportError> WrapPngDataUri(
 
 Expected<std::optional<std::string>, AiImportError> EncodeDirectRasterAsPng(
     std::size_t width, std::size_t height, uint8_t colorType, std::size_t channels,
-    std::span<const uint8_t> raw, std::size_t maxBytes, std::vector<AiImportWarning>* warnings) {
+    std::span<const uint8_t> raw, const std::optional<std::vector<double>>& decode,
+    std::size_t maxBytes, std::vector<AiImportWarning>* warnings) {
   const std::size_t pixels = width * height;
   if (pixels > raw.size() / channels) {
     warnings->push_back(AiImportWarning{"Skipped truncated image XObject."});
     return std::optional<std::string>{std::nullopt};
   }
-  return WrapPngDataUri(BuildMinimalPng(width, height, colorType,
-                                        raw.subspan(0u, pixels * channels), channels, maxBytes),
+  const std::span<const uint8_t> used = raw.subspan(0u, pixels * channels);
+  if (decode.has_value() && !IsDefaultDecodeArray(*decode, 1.0)) {
+    const std::vector<uint8_t> mapped = ApplyDecodeToBytes(used, pixels, channels, *decode, true);
+    return WrapPngDataUri(BuildMinimalPng(width, height, colorType, mapped, channels, maxBytes),
+                          maxBytes);
+  }
+  return WrapPngDataUri(BuildMinimalPng(width, height, colorType, used, channels, maxBytes),
                         maxBytes);
 }
 
-Expected<std::optional<std::string>, AiImportError> EncodeRawRasterAsPng(
-    std::size_t width, std::size_t height, const AiColorSpace& cs, std::span<const uint8_t> raw,
+std::size_t ImageChannelCount(AiColorSpaceKind kind) {
+  if (kind == AiColorSpaceKind::DeviceGray || kind == AiColorSpaceKind::CalGray ||
+      kind == AiColorSpaceKind::Indexed) {
+    return 1u;
+  }
+  if (kind == AiColorSpaceKind::DeviceRGB || kind == AiColorSpaceKind::CalRGB) {
+    return 3u;
+  }
+  return kind == AiColorSpaceKind::DeviceCMYK ? 4u : 0u;
+}
+
+Expected<std::optional<std::string>, AiImportError> EncodeConvertedRasterAsPng(
+    std::size_t width, std::size_t height, const AiColorSpace& cs, std::size_t channels,
+    std::span<const uint8_t> raw, const std::optional<std::vector<double>>& decode,
     const AiImportLimits& limits, std::vector<AiImportWarning>* warnings) {
-  if (cs.kind == AiColorSpaceKind::DeviceGray || cs.kind == AiColorSpaceKind::CalGray) {
-    return EncodeDirectRasterAsPng(width, height, 0u, 1u, raw, limits.maxImageBytes, warnings);
-  }
-  if (cs.kind == AiColorSpaceKind::DeviceRGB || cs.kind == AiColorSpaceKind::CalRGB) {
-    return EncodeDirectRasterAsPng(width, height, 2u, 3u, raw, limits.maxImageBytes, warnings);
-  }
   const std::size_t pixels = width * height;
-  std::optional<std::vector<uint8_t>> rgb;
-  if (cs.kind == AiColorSpaceKind::DeviceCMYK) {
-    rgb = ConvertCmykToRgbPixels(raw, pixels);
-  } else if (cs.kind == AiColorSpaceKind::Indexed) {
-    rgb = ExpandIndexedPixels(cs, raw, pixels, limits);
+  if (pixels > raw.size() / channels) {
+    warnings->push_back(AiImportWarning{"Skipped truncated image XObject."});
+    return std::optional<std::string>{std::nullopt};
   }
+  const bool isIndexed = cs.kind == AiColorSpaceKind::Indexed;
+  std::vector<uint8_t> mappedStorage;
+  std::span<const uint8_t> effective = raw;
+  if (decode.has_value() && !IsDefaultDecodeArray(*decode, isIndexed ? 255.0 : 1.0)) {
+    mappedStorage = ApplyDecodeToBytes(raw, pixels, channels, *decode, !isIndexed);
+    effective = mappedStorage;
+  }
+  std::optional<std::vector<uint8_t>> rgb = isIndexed
+                                                ? ExpandIndexedPixels(cs, effective, pixels, limits)
+                                                : ConvertCmykToRgbPixels(effective, pixels);
   if (!rgb.has_value()) {
     warnings->push_back(AiImportWarning{"Skipped image XObject with unsupported color space."});
     return std::optional<std::string>{std::nullopt};
   }
   return WrapPngDataUri(BuildMinimalPng(width, height, 2u, *rgb, 3u, limits.maxImageBytes),
                         limits.maxImageBytes);
+}
+
+Expected<std::optional<std::string>, AiImportError> EncodeRawRasterAsPng(
+    std::size_t width, std::size_t height, const AiColorSpace& cs, const PdfDocument& doc,
+    const PdfDict& dict, std::span<const uint8_t> raw, const AiImportLimits& limits,
+    std::vector<AiImportWarning>* warnings) {
+  const std::size_t channels = ImageChannelCount(cs.kind);
+  if (channels == 0u) {
+    warnings->push_back(AiImportWarning{"Skipped image XObject with unsupported color space."});
+    return std::optional<std::string>{std::nullopt};
+  }
+  bool decodeValid = false;
+  auto decode = ReadImageDecodeArray(doc, dict, channels, &decodeValid);
+  if (!decodeValid) {
+    warnings->push_back(AiImportWarning{"Skipped image XObject with invalid /Decode array."});
+    return std::optional<std::string>{std::nullopt};
+  }
+  if (cs.kind == AiColorSpaceKind::DeviceGray || cs.kind == AiColorSpaceKind::CalGray) {
+    return EncodeDirectRasterAsPng(width, height, 0u, 1u, raw, decode, limits.maxImageBytes,
+                                   warnings);
+  }
+  if (cs.kind == AiColorSpaceKind::DeviceRGB || cs.kind == AiColorSpaceKind::CalRGB) {
+    return EncodeDirectRasterAsPng(width, height, 2u, 3u, raw, decode, limits.maxImageBytes,
+                                   warnings);
+  }
+  return EncodeConvertedRasterAsPng(width, height, cs, channels, raw, decode, limits, warnings);
 }
 
 Expected<std::optional<std::string>, AiImportError> WrapJpegDataUri(
@@ -265,6 +385,10 @@ Expected<std::optional<std::string>, AiImportError> EncodeImageXObjectDataUri(
     return std::optional<std::string>{std::nullopt};
   }
   if (isJpeg) {
+    if (HasUnsupportedJpegDecode(doc, stream.dict)) {
+      warnings->push_back(AiImportWarning{"Skipped JPEG image XObject with unsupported /Decode."});
+      return std::optional<std::string>{std::nullopt};
+    }
     return WrapJpegDataUri(*bytes, limits.maxImageBytes, warnings);
   }
   const PdfValue* csVal = stream.dict.find("ColorSpace");
@@ -277,7 +401,8 @@ Expected<std::optional<std::string>, AiImportError> EncodeImageXObjectDataUri(
     warnings->push_back(AiImportWarning{"Skipped image XObject: " + cs.error().message});
     return std::optional<std::string>{std::nullopt};
   }
-  return EncodeRawRasterAsPng(dims->first, dims->second, *cs, *bytes, limits, warnings);
+  return EncodeRawRasterAsPng(dims->first, dims->second, *cs, doc, stream.dict, *bytes, limits,
+                              warnings);
 }
 
 }  // namespace donner::editor::ai_import

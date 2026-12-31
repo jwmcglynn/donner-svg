@@ -266,23 +266,32 @@ void ParseBfCharSection(std::span<const uint8_t> data, std::size_t* pos,
   }
 }
 
+bool IncrementBigEndianBytes(std::string* bytes) {
+  for (std::size_t i = bytes->size(); i > 0u; --i) {
+    const unsigned char cur = static_cast<unsigned char>((*bytes)[i - 1u]);
+    if (cur < 0xFFu) {
+      (*bytes)[i - 1u] = static_cast<char>(cur + 1u);
+      return true;
+    }
+    (*bytes)[i - 1u] = '\0';
+  }
+  return false;
+}
+
 void AddBfRangeScalar(std::uint32_t startCode, std::uint32_t endCode, std::string_view destBytes,
                       const AiImportLimits& limits, std::size_t* entriesProcessed,
                       PdfFontInfo* info) {
-  if (destBytes.empty() || destBytes.size() > 4u) {
+  if (destBytes.empty() || destBytes.size() > 64u || (destBytes.size() % 2u) != 0u) {
     ++(*entriesProcessed);
     return;
   }
-  std::uint32_t baseCp = ReadBigEndianCode(destBytes);
+  std::string currentDest(destBytes);
   for (std::uint32_t code = startCode; code <= endCode; ++code) {
     if (++(*entriesProcessed) > limits.maxCmapEntries) {
       return;
     }
-    std::string utf8;
-    AppendUtf8Codepoint(baseCp, &utf8);
-    info->toUnicode.insert_or_assign(code, std::move(utf8));
-    ++baseCp;
-    if (code == UINT32_MAX) {
+    info->toUnicode.insert_or_assign(code, DecodeCMapTargetUtf16(currentDest));
+    if (code == UINT32_MAX || !IncrementBigEndianBytes(&currentDest)) {
       return;
     }
   }

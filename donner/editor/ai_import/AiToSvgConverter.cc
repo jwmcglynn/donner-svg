@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -212,6 +213,7 @@ struct StreamCursorState {
     std::size_t layerSaveDepth = 0u;
   };
   std::vector<MarkedContentEntry> markedContentOpenedLayer;
+  std::size_t entryContainers = 1u;
 };
 
 bool TransformsEqual(const Transform2d& a, const Transform2d& b) {
@@ -316,6 +318,232 @@ struct SvgOutputBudget {
   std::size_t maxAttrs =
       static_cast<std::size_t>(xml::XMLParser::Options::kDefaultMaximumTotalAttributes);
 };
+
+Expected<void, AiImportError> ApplyImageOpacityAndBlendMode(XMLNode* node,
+                                                            const GraphicsState& state,
+                                                            std::size_t offset,
+                                                            SvgOutputBudget* budget) {
+  if (state.fillOpacity < 1.0 - kNearZero) {
+    if (auto ok = SetChargedAttr(
+            node, "opacity", FormatDouble(std::clamp(state.fillOpacity, 0.0, 1.0)), offset, budget);
+        !ok) {
+      return ok;
+    }
+  }
+  if (!state.blendMode.empty()) {
+    return SetChargedAttr(node, "style", "mix-blend-mode: " + state.blendMode, offset, budget);
+  }
+  return {};
+}
+
+std::size_t CountUtf8Codepoints(std::string_view utf8) {
+  std::size_t count = 0u;
+  for (unsigned char ch : utf8) {
+    if ((ch & 0xC0u) != 0x80u) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+double ComputeTjAdvance(const Operand& arrOp, const PdfFontInfo* font, double fontSize) {
+  double total = 0.0;
+  for (const ArrayElem& elem : arrOp.mixedArray) {
+    if (elem.isString) {
+      total +=
+          static_cast<double>(CountUtf8Codepoints(PdfFontCache::decodeString(elem.text, font))) *
+          0.5 * fontSize;
+    } else if (std::isfinite(elem.num)) {
+      total -= (elem.num / 1000.0) * fontSize;
+    }
+  }
+  return total;
+}
+
+std::pair<bool, bool> ReadShadingExtend(const PdfDocument& doc, const PdfDict& shDict) {
+  const PdfValue* val = shDict.find("Extend");
+  if (val == nullptr) {
+    return {false, false};
+  }
+  auto resolved = doc.resolve(*val);
+  if (!resolved || resolved->asArray() == nullptr || resolved->asArray()->items.size() != 2u) {
+    return {false, false};
+  }
+  auto readBool = [&](const PdfValue& item) -> bool {
+    auto r = doc.resolve(item);
+    return r && r->asBool().has_value() && *r->asBool();
+  };
+  return {readBool(resolved->asArray()->items[0]), readBool(resolved->asArray()->items[1])};
+}
+
+void AppendCircleSubpath(std::string* d, double cx, double cy, double r) {
+  if (!d->empty()) {
+    d->push_back(' ');
+  }
+  d->push_back('M');
+  AppendNumber(d, cx - r);
+  d->push_back(' ');
+  AppendNumber(d, cy);
+  d->append(" A");
+  AppendNumber(d, r);
+  d->push_back(' ');
+  AppendNumber(d, r);
+  d->append(" 0 1 0 ");
+  AppendNumber(d, cx + r);
+  d->push_back(' ');
+  AppendNumber(d, cy);
+  d->append(" A");
+  AppendNumber(d, r);
+  d->push_back(' ');
+  AppendNumber(d, r);
+  d->append(" 0 1 0 ");
+  AppendNumber(d, cx - r);
+  d->push_back(' ');
+  AppendNumber(d, cy);
+  d->append(" Z");
+}
+
+void AppendQuadSubpath(std::string* d, const std::array<Vector2d, 4>& pts) {
+  d->push_back('M');
+  AppendNumber(d, pts[0].x);
+  d->push_back(' ');
+  AppendNumber(d, pts[0].y);
+  for (std::size_t i = 1u; i < 4u; ++i) {
+    d->append(" L");
+    AppendNumber(d, pts[i].x);
+    d->push_back(' ');
+    AppendNumber(d, pts[i].y);
+  }
+  d->append(" Z");
+}
+
+std::optional<std::string> BuildAxialExtendPath(const std::vector<double>& coords, bool extendStart,
+                                                bool extendEnd, const Transform2d& svgFromUser,
+                                                double pageWidth, double pageHeight) {
+  const double dx = coords[2] - coords[0];
+  const double dy = coords[3] - coords[1];
+  const double len = std::hypot(dx, dy);
+  if (!std::isfinite(len) || len <= kNearZero) {
+    return std::nullopt;
+  }
+  const Transform2d userFromSvg = svgFromUser.inverse();
+  if (!IsFiniteTransform(userFromSvg)) {
+    return std::nullopt;
+  }
+  const double ux = dx / len;
+  const double uy = dy / len;
+  const double nx = -uy;
+  const double ny = ux;
+  double minU = std::numeric_limits<double>::infinity();
+  double maxU = -std::numeric_limits<double>::infinity();
+  double minV = std::numeric_limits<double>::infinity();
+  double maxV = -std::numeric_limits<double>::infinity();
+  for (const Vector2d corner : {Vector2d(0.0, 0.0), Vector2d(pageWidth, 0.0),
+                                Vector2d(pageWidth, pageHeight), Vector2d(0.0, pageHeight)}) {
+    const Vector2d pt = userFromSvg.transformPosition(corner);
+    const double rx = pt.x - coords[0];
+    const double ry = pt.y - coords[1];
+    const double pu = rx * ux + ry * uy;
+    const double pv = rx * nx + ry * ny;
+    minU = std::min(minU, pu);
+    maxU = std::max(maxU, pu);
+    minV = std::min(minV, pv);
+    maxV = std::max(maxV, pv);
+  }
+  const double u0 = extendStart ? minU : 0.0;
+  const double u1 = extendEnd ? maxU : len;
+  if (u1 <= u0 || maxV <= minV) {
+    return std::nullopt;
+  }
+  const auto toPt = [&](double u, double v) {
+    return Vector2d(coords[0] + u * ux + v * nx, coords[1] + u * uy + v * ny);
+  };
+  std::string d;
+  AppendQuadSubpath(&d, {toPt(u0, minV), toPt(u1, minV), toPt(u1, maxV), toPt(u0, maxV)});
+  return d;
+}
+
+struct RadialExtendBounds {
+  double outerX = 0.0;
+  double outerY = 0.0;
+  double outerR = 0.0;
+  double innerX = 0.0;
+  double innerY = 0.0;
+  double innerR = 0.0;
+  bool clampOuter = false;
+  bool cutInner = false;
+};
+
+RadialExtendBounds ComputeRadialExtendBounds(const std::vector<double>& coords, bool extendStart,
+                                             bool extendEnd) {
+  const double r0 = std::max(0.0, coords[2]);
+  const double r1 = std::max(0.0, coords[5]);
+  if (r0 > r1) {
+    return RadialExtendBounds{.outerX = coords[0],
+                              .outerY = coords[1],
+                              .outerR = r0,
+                              .innerX = coords[3],
+                              .innerY = coords[4],
+                              .innerR = r1,
+                              .clampOuter = !extendStart,
+                              .cutInner = !extendEnd && r1 > kNearZero};
+  }
+  return RadialExtendBounds{.outerX = coords[3],
+                            .outerY = coords[4],
+                            .outerR = r1,
+                            .innerX = coords[0],
+                            .innerY = coords[1],
+                            .innerR = r0,
+                            .clampOuter = !extendEnd,
+                            .cutInner = !extendStart && r0 > kNearZero};
+}
+
+bool AppendPageQuadInUserSpace(std::string* d, const Transform2d& svgFromUser, double pageWidth,
+                               double pageHeight) {
+  const Transform2d userFromSvg = svgFromUser.inverse();
+  if (!IsFiniteTransform(userFromSvg)) {
+    return false;
+  }
+  AppendQuadSubpath(d, {userFromSvg.transformPosition(Vector2d(0.0, 0.0)),
+                        userFromSvg.transformPosition(Vector2d(pageWidth, 0.0)),
+                        userFromSvg.transformPosition(Vector2d(pageWidth, pageHeight)),
+                        userFromSvg.transformPosition(Vector2d(0.0, pageHeight))});
+  return true;
+}
+
+std::optional<std::string> BuildRadialExtendPath(const std::vector<double>& coords,
+                                                 bool extendStart, bool extendEnd,
+                                                 const Transform2d& svgFromUser, double pageWidth,
+                                                 double pageHeight, bool* evenOddOut) {
+  *evenOddOut = false;
+  const RadialExtendBounds b = ComputeRadialExtendBounds(coords, extendStart, extendEnd);
+  std::string d;
+  if (b.clampOuter) {
+    if (b.outerR <= kNearZero) {
+      return std::nullopt;
+    }
+    AppendCircleSubpath(&d, b.outerX, b.outerY, b.outerR);
+  } else if (!AppendPageQuadInUserSpace(&d, svgFromUser, pageWidth, pageHeight)) {
+    return std::nullopt;
+  }
+  if (b.cutInner) {
+    AppendCircleSubpath(&d, b.innerX, b.innerY, b.innerR);
+    *evenOddOut = true;
+  }
+  return d;
+}
+
+std::optional<std::string> ComputeShadingExtendPath(bool isAxial, const std::vector<double>& coords,
+                                                    bool extendStart, bool extendEnd,
+                                                    const Transform2d& svgFromUser,
+                                                    double pageWidth, double pageHeight,
+                                                    bool* evenOddOut) {
+  *evenOddOut = false;
+  return isAxial ? BuildAxialExtendPath(coords, extendStart, extendEnd, svgFromUser, pageWidth,
+                                        pageHeight)
+                 : BuildRadialExtendPath(coords, extendStart, extendEnd, svgFromUser, pageWidth,
+                                         pageHeight, evenOddOut);
+}
 
 Expected<void, AiImportError> ChargeSvgBytes(std::size_t addBytes, std::size_t offset,
                                              SvgOutputBudget* budget) {
@@ -955,8 +1183,7 @@ public:
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                       "Content stream nesting exceeds limit", 0u});
     }
-    const std::size_t entryContainers = containerStack_.size();
-    StreamCursorState cursor{.state = initialState};
+    StreamCursorState cursor{.state = initialState, .entryContainers = containerStack_.size()};
     std::size_t pos = 0u;
     while (pos < bytes.size()) {
       auto tok = ReadNextPdfToken(bytes, &pos, limits_);
@@ -970,7 +1197,7 @@ public:
         return ok;
       }
     }
-    while (containerStack_.size() > entryContainers) {
+    while (containerStack_.size() > cursor.entryContainers) {
       containerStack_.pop_back();
     }
     return {};
@@ -1142,7 +1369,7 @@ private:
     if (!entry.openedLayer) {
       return;
     }
-    while (containerStack_.size() > 1u &&
+    while (containerStack_.size() > cursor->entryContainers &&
            containerStack_.back().saveDepth >= entry.layerSaveDepth) {
       const ContainerKind popped = containerStack_.back().kind;
       containerStack_.pop_back();
@@ -1162,10 +1389,11 @@ private:
     }
   }
 
-  void unwindClipsAboveSaveDepth(std::size_t restoredSaveDepth) {
-    // INVARIANT: Unwind any container opened inside the exited graphics-state scope so the DOM
-    // clip ancestry cannot leak past its enclosing `Q`, even across mismatched `BDC`/`EMC`.
-    while (containerStack_.size() > 1u && containerStack_.back().saveDepth > restoredSaveDepth) {
+  void unwindClipsAboveSaveDepth(std::size_t restoredSaveDepth, std::size_t entryContainers) {
+    // INVARIANT: Never unwind past the current stream's entry containers so a Form XObject's
+    // balanced `q`/`Q` cannot pop the caller's clip or layer scope.
+    while (containerStack_.size() > entryContainers &&
+           containerStack_.back().saveDepth > restoredSaveDepth) {
       containerStack_.pop_back();
     }
   }
@@ -1183,7 +1411,7 @@ private:
         cursor->state = std::move(cursor->stateStack.back());
         cursor->stateStack.pop_back();
       }
-      unwindClipsAboveSaveDepth(cursor->stateStack.size());
+      unwindClipsAboveSaveDepth(cursor->stateStack.size(), cursor->entryContainers);
     } else {
       ApplyStateConcatMatrix(cursor->operands, &cursor->state);
     }
@@ -1409,14 +1637,25 @@ private:
       }
       cursor->path.push_back(PathCmd{.kind = PathCmd::Kind::Close});
     }
-    auto res = pushPendingClip(offset, cursor);
+    // SPEC: PDF installs `W`/`W*` clipping after painting the current path.
+    auto res = emitPaintedPath(op, offset, *cursor);
     if (res) {
-      res = emitPaintedPath(op, offset, *cursor);
+      res = pushPendingClip(offset, cursor);
     }
     cursor->path.clear();
     cursor->hasCurrentPoint = false;
     cursor->hasPathCtm = false;
     cursor->pathHasUniformCtm = true;
+    return res;
+  }
+
+  Expected<void, AiImportError> showTextWithAdvance(std::string_view utf8, double advanceTx,
+                                                    std::size_t offset, const PdfDict& resources,
+                                                    StreamCursorState* cursor) {
+    auto res = emitTextString(utf8, offset, resources, cursor);
+    if (std::isfinite(advanceTx) && std::abs(advanceTx) > kNearZero) {
+      cursor->textMatrix = Transform2d::Translate(advanceTx, 0.0) * cursor->textMatrix;
+    }
     return res;
   }
 
@@ -1491,7 +1730,8 @@ private:
     const PdfFontInfo* font = fontCache_.getFont(cursor->state.fontName, resources);
     const Operand& back = cursor->operands.back();
     if (op == "TJ" && back.kind == Operand::Kind::Array) {
-      return emitTextString(DecodeTjArray(back, font), offset, resources, cursor);
+      const double advanceTx = ComputeTjAdvance(back, font, cursor->state.fontSize);
+      return showTextWithAdvance(DecodeTjArray(back, font), advanceTx, offset, resources, cursor);
     }
     if (back.kind != Operand::Kind::String) {
       return {};
@@ -1501,7 +1741,10 @@ private:
           Transform2d::Translate(0.0, -cursor->state.textLeading) * cursor->textLineMatrix;
       cursor->textMatrix = cursor->textLineMatrix;
     }
-    return emitTextString(PdfFontCache::decodeString(back.text, font), offset, resources, cursor);
+    const std::string decoded = PdfFontCache::decodeString(back.text, font);
+    const double advanceTx =
+        static_cast<double>(CountUtf8Codepoints(decoded)) * 0.5 * cursor->state.fontSize;
+    return showTextWithAdvance(decoded, advanceTx, offset, resources, cursor);
   }
 
   Expected<void, AiImportError> handleTextOp(std::string_view op, std::size_t offset,
@@ -1571,9 +1814,10 @@ private:
   static Expected<void, AiImportError> PopulateGradientGeometry(XMLNode* gradNode, bool isAxial,
                                                                 const std::vector<double>& coords,
                                                                 const Transform2d& svgFromUser,
+                                                                bool applyGradientTransform,
                                                                 std::size_t offset,
                                                                 SvgOutputBudget* budget) {
-    if (IsFiniteTransform(svgFromUser) && !svgFromUser.isIdentity()) {
+    if (applyGradientTransform && IsFiniteTransform(svgFromUser) && !svgFromUser.isIdentity()) {
       if (auto ok = SetChargedAttr(gradNode, "gradientTransform", toSVGTransformString(svgFromUser),
                                    offset, budget);
           !ok) {
@@ -1606,25 +1850,40 @@ private:
     return limits_.maxElements >= count && elementCount_ <= limits_.maxElements - count;
   }
 
-  Expected<void, AiImportError> emitGradientRectNode(const std::string& gradId,
-                                                     const GraphicsState& state,
-                                                     std::size_t offset) {
-    XMLNode rect = XMLNode::CreateElementNode(*xmlDoc_, "rect");
-    if (auto ok = SetChargedAttrs(&rect,
-                                  {{"x", "0"},
-                                   {"y", "0"},
-                                   {"width", FormatDouble(pageWidth_)},
-                                   {"height", FormatDouble(pageHeight_)},
-                                   {"fill", "url(#" + gradId + ")"}},
-                                  offset, &outputBudget_);
+  Expected<void, AiImportError> emitGradientShapeNode(const std::string& gradId,
+                                                      const GraphicsState& state,
+                                                      bool boundedShading,
+                                                      const std::string& boundedPath, bool evenOdd,
+                                                      std::size_t offset) {
+    XMLNode shape = XMLNode::CreateElementNode(*xmlDoc_, boundedShading ? "path" : "rect");
+    Expected<void, AiImportError> attrRes;
+    if (boundedShading) {
+      attrRes = SetChargedAttrs(&shape, {{"d", boundedPath}, {"fill", "url(#" + gradId + ")"}},
+                                offset, &outputBudget_);
+      if (attrRes && evenOdd) {
+        attrRes = setChargedAttr(&shape, "fill-rule", "evenodd", offset);
+      }
+      if (attrRes && IsFiniteTransform(state.svgFromUser) && !state.svgFromUser.isIdentity()) {
+        attrRes =
+            setChargedAttr(&shape, "transform", toSVGTransformString(state.svgFromUser), offset);
+      }
+    } else {
+      attrRes = SetChargedAttrs(&shape,
+                                {{"x", "0"},
+                                 {"y", "0"},
+                                 {"width", FormatDouble(pageWidth_)},
+                                 {"height", FormatDouble(pageHeight_)},
+                                 {"fill", "url(#" + gradId + ")"}},
+                                offset, &outputBudget_);
+    }
+    if (!attrRes) {
+      return attrRes;
+    }
+    if (auto ok = ApplyBlendModeAndOpacity(&shape, state, true, false, offset, &outputBudget_);
         !ok) {
       return ok;
     }
-    if (auto ok = ApplyBlendModeAndOpacity(&rect, state, true, false, offset, &outputBudget_);
-        !ok) {
-      return ok;
-    }
-    (void)currentParent()->appendChild(rect);
+    (void)currentParent()->appendChild(shape);
     elementCount_ += 2u;
     return {};
   }
@@ -1633,7 +1892,7 @@ private:
                                                   bool isAxial, const std::vector<double>& coords,
                                                   const std::string& gradId, const AiColorSpace& cs,
                                                   const PdfFunction& fn, const GraphicsState& state,
-                                                  std::size_t offset) {
+                                                  bool applyGradientTransform, std::size_t offset) {
     const std::vector<double> domain = ReadPdfDoubleArray(doc_, shDict.find("Domain"));
     const double d0 = domain.size() == 2u ? domain[0] : 0.0;
     const double d1 = domain.size() == 2u ? domain[1] : 1.0;
@@ -1645,12 +1904,30 @@ private:
         !ok) {
       return ok;
     }
-    if (auto ok = PopulateGradientGeometry(gradNode, isAxial, coords, state.svgFromUser, offset,
-                                           &outputBudget_);
+    if (auto ok = PopulateGradientGeometry(gradNode, isAxial, coords, state.svgFromUser,
+                                           applyGradientTransform, offset, &outputBudget_);
         !ok) {
       return ok;
     }
     return emitShadingStops(gradNode, fn, cs, d0, d1, offset);
+  }
+
+  bool resolveShadingExtendShape(const PdfDict& shDict, bool isAxial,
+                                 const std::vector<double>& coords, const GraphicsState& state,
+                                 bool* boundedOut, std::string* pathOut, bool* evenOddOut) const {
+    const auto [extendStart, extendEnd] = ReadShadingExtend(doc_, shDict);
+    *boundedOut = !(extendStart && extendEnd);
+    if (!*boundedOut) {
+      return true;
+    }
+    auto maybePath =
+        ComputeShadingExtendPath(isAxial, coords, extendStart, extendEnd, state.svgFromUser,
+                                 pageWidth_, pageHeight_, evenOddOut);
+    if (!maybePath.has_value()) {
+      return false;
+    }
+    *pathOut = std::move(*maybePath);
+    return true;
   }
 
   Expected<void, AiImportError> appendGradientRect(const PdfDict& shDict, bool isAxial,
@@ -1668,11 +1945,18 @@ private:
       warnings_->push_back(AiImportWarning{"Skipped invalid PDF shading color or function."});
       return {};
     }
+    bool bounded = false;
+    std::string boundedPath;
+    bool evenOdd = false;
+    if (!resolveShadingExtendShape(shDict, isAxial, coords, state, &bounded, &boundedPath,
+                                   &evenOdd)) {
+      return {};
+    }
     const std::string gradId = allocateUniqueId("grad", &gradCounter_);
     XMLNode gradNode =
         XMLNode::CreateElementNode(*xmlDoc_, isAxial ? "linearGradient" : "radialGradient");
-    if (auto ok =
-            buildGradientNode(&gradNode, shDict, isAxial, coords, gradId, *cs, *fn, state, offset);
+    if (auto ok = buildGradientNode(&gradNode, shDict, isAxial, coords, gradId, *cs, *fn, state,
+                                    !bounded, offset);
         !ok) {
       return ok;
     }
@@ -1681,7 +1965,7 @@ private:
                                       "Generated SVG element count exceeds limit", offset});
     }
     (void)ensureDefs()->appendChild(gradNode);
-    return emitGradientRectNode(gradId, state, offset);
+    return emitGradientShapeNode(gradId, state, bounded, boundedPath, evenOdd, offset);
   }
 
   Expected<void, AiImportError> emitShading(const std::string& name, std::size_t offset,
@@ -1795,7 +2079,7 @@ private:
     if (auto ok = setChargedAttr(&img, "href", **uri, offset); !ok) {
       return ok;
     }
-    if (auto ok = ApplyBlendModeAndOpacity(&img, state, true, false, offset, &outputBudget_); !ok) {
+    if (auto ok = ApplyImageOpacityAndBlendMode(&img, state, offset, &outputBudget_); !ok) {
       return ok;
     }
     (void)currentParent()->appendChild(img);
