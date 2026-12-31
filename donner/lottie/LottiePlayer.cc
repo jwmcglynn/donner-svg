@@ -495,36 +495,47 @@ double NextMergedOffset(const std::vector<ColorStopEntry>& colors, std::size_t c
   return std::min(colors[ci].offset, alphas[ai].offset);
 }
 
+svg::GradientStop MakeGradientStop(double offset, const Color4d& color, double clampedOpacity) {
+  const double safeAlpha = std::isfinite(color.a) ? std::clamp(color.a, 0.0, 1.0) : 1.0;
+  return svg::GradientStop{
+      .offset = static_cast<float>(offset),
+      .color = css::Color(ToRgba(Color4d{color.r, color.g, color.b, 1.0}, 1.0)),
+      .opacity = static_cast<float>(safeAlpha * clampedOpacity),
+  };
+}
+
+void AppendMergedGradientStopCluster(const std::vector<ColorStopEntry>& colors,
+                                     const std::vector<AlphaStopEntry>& alphas, double offset,
+                                     double clampedOpacity, std::size_t maxTotalStops,
+                                     std::size_t& ci, std::size_t& ai,
+                                     std::vector<svg::GradientStop>& merged) {
+  const auto [c0, c1] = AdvanceStopCluster(colors, ci, offset);
+  const auto [a0, a1] = AdvanceStopCluster(alphas, ai, offset);
+  Color4d firstColor = (c0 < c1) ? colors[c0].color : InterpolateColorStops(colors, offset);
+  firstColor.a = (a0 < a1) ? alphas[a0].alpha : InterpolateAlphaStops(alphas, offset);
+  merged.push_back(MakeGradientStop(offset, firstColor, clampedOpacity));
+  if (((c1 - c0) > 1u || (a1 - a0) > 1u) && merged.size() < maxTotalStops) {
+    Color4d lastColor = (c0 < c1) ? colors[c1 - 1u].color : firstColor;
+    lastColor.a = (a0 < a1) ? alphas[a1 - 1u].alpha : firstColor.a;
+    merged.push_back(MakeGradientStop(offset, lastColor, clampedOpacity));
+  }
+}
+
 std::vector<svg::GradientStop> BuildMergedGradientStops(const std::vector<double>& raw,
                                                         std::size_t colorCount,
                                                         std::size_t alphaStart, double opacity,
                                                         std::size_t maxTotalStops) {
   const std::vector<ColorStopEntry> colors = ExtractColorStops(raw, colorCount);
   const std::vector<AlphaStopEntry> alphas = ExtractAlphaStops(raw, alphaStart);
+  const double clampedOpacity = std::isfinite(opacity) ? std::clamp(opacity, 0.0, 1.0) : 0.0;
   std::vector<svg::GradientStop> merged;
   merged.reserve(std::min(colors.size() + alphas.size(), maxTotalStops));
   std::size_t ci = 0;
   std::size_t ai = 0;
   while ((ci < colors.size() || ai < alphas.size()) && merged.size() < maxTotalStops) {
     const double off = NextMergedOffset(colors, ci, alphas, ai);
-    const auto [c0, c1] = AdvanceStopCluster(colors, ci, off);
-    const auto [a0, a1] = AdvanceStopCluster(alphas, ai, off);
-    Color4d firstColor = (c0 < c1) ? colors[c0].color : InterpolateColorStops(colors, off);
-    firstColor.a = (a0 < a1) ? alphas[a0].alpha : InterpolateAlphaStops(alphas, off);
-    merged.push_back(svg::GradientStop{
-        .offset = static_cast<float>(off),
-        .color = css::Color(ToRgba(firstColor, opacity)),
-        .opacity = 1.0f,
-    });
-    if (((c1 - c0) > 1u || (a1 - a0) > 1u) && merged.size() < maxTotalStops) {
-      Color4d lastColor = (c0 < c1) ? colors[c1 - 1u].color : firstColor;
-      lastColor.a = (a0 < a1) ? alphas[a1 - 1u].alpha : firstColor.a;
-      merged.push_back(svg::GradientStop{
-          .offset = static_cast<float>(off),
-          .color = css::Color(ToRgba(lastColor, opacity)),
-          .opacity = 1.0f,
-      });
-    }
+    AppendMergedGradientStopCluster(colors, alphas, off, clampedOpacity, maxTotalStops, ci, ai,
+                                    merged);
   }
   return merged;
 }
@@ -1409,6 +1420,7 @@ TrimRangeFractions NormalizeTrimFractions(double startPct, double endPct, double
 }
 
 struct RepeaterTrimState {
+  LottieRepeaterOrder order = LottieRepeaterOrder::Below;
   std::vector<std::vector<Path>> copyPaths;
   std::vector<Transform2d> parentFromStep;
   std::vector<bool> active;
@@ -1467,6 +1479,7 @@ RepeaterTrimState InitRepeaterTrimState(RenderContext& ctx, std::span<const Shap
                                         double startOp, double endOp, double frame) {
   const std::size_t copyCount = parentFromCopyTransforms.size();
   RepeaterTrimState state;
+  state.order = rep.order;
   state.copyPaths.resize(copyCount);
   state.parentFromStep.resize(copyCount);
   state.active.assign(copyCount, false);
@@ -1544,26 +1557,32 @@ void ApplyWindowedRepeaterTrimStep(RenderContext& ctx, const TrailingTrim& spec,
   if (ctx.limitHit) {
     return;
   }
+  const auto stepForCopy = [copyCount, order = state.order](std::size_t copyIdx) {
+    return order == LottieRepeaterOrder::Below ? (copyCount - 1u - copyIdx) : copyIdx;
+  };
+  // SPEC: Lottie `m: 2` shared trim allocates arc length in logical copy order (0..N-1),
+  // independent of back-to-front `Below` composite draw order.
   std::vector<double> prefix(copyCount + 1u, 0.0);
-  for (std::size_t i = 0; i < copyCount; ++i) {
-    prefix[i + 1u] = prefix[i] + copyLengths[i];
+  for (std::size_t copyIdx = 0; copyIdx < copyCount; ++copyIdx) {
+    prefix[copyIdx + 1u] = prefix[copyIdx] + copyLengths[stepForCopy(copyIdx)];
   }
   const double total = spec.hasGlobalWindow ? spec.totalLength : prefix[copyCount];
   const double base = spec.hasGlobalWindow ? spec.partOffset : 0.0;
-  for (std::size_t i = 0; i < copyCount && !ctx.limitHit; ++i) {
-    if (!state.active[i]) {
+  for (std::size_t copyIdx = 0; copyIdx < copyCount && !ctx.limitHit; ++copyIdx) {
+    const std::size_t stepIdx = stepForCopy(copyIdx);
+    if (!state.active[stepIdx]) {
       continue;
     }
-    state.perCopy[i].push_back(TrailingTrim{
+    state.perCopy[stepIdx].push_back(TrailingTrim{
         .trim = spec.trim,
-        .partOffset = base + prefix[i],
+        .partOffset = base + prefix[copyIdx],
         .totalLength = total,
-        .measureFromLocal = measureFromCopies[i],
+        .measureFromLocal = measureFromCopies[stepIdx],
         .hasGlobalWindow = true,
     });
     if (hasNext) {
-      TrimPathsForStep(ctx, state.copyPaths[i], range, startPct, endPct, offsetDeg,
-                       base + prefix[i], total, measureFromCopies[i], true);
+      TrimPathsForStep(ctx, state.copyPaths[stepIdx], range, startPct, endPct, offsetDeg,
+                       base + prefix[copyIdx], total, measureFromCopies[stepIdx], true);
     }
   }
 }
