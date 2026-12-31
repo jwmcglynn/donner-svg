@@ -702,6 +702,66 @@ TEST_P(RenderWorkerModeTest, PresentedFramePlacesAnImageAsADirectRender) {
                                tests::PixelmatchIdentityParams());
 }
 
+// A large group with a clip path has a layer. While a shape in it is dragged, the GPU renderer
+// draws only the changed part of that layer again. A shape outside that part is left out, and then
+// the content of its pattern must not show up in the picture either.
+TEST_P(RenderWorkerModeTest, DragInAClippedGroupDrawsNoPatternContentOfAnotherShape) {
+  std::string source = R"svg(
+    <pattern id="wide" patternUnits="userSpaceOnUse" width="80" height="80">
+      <rect width="70" height="70" fill="blue"/>
+    </pattern>
+    <clipPath id="clip"><rect x="10" y="10" width="160" height="150"/></clipPath>
+    <rect width="200" height="200" fill="white"/>
+    <g clip-path="url(#clip)">
+      <rect x="10" y="10" width="160" height="150" fill="yellow"/>
+      <rect id="target" x="24" y="24" width="20" height="16" fill="red"/>
+      <rect x="120" y="20" width="40" height="40" fill="url(#wide)"/>)svg";
+  // The editor gives a group a layer from about 50 elements on.
+  for (int i = 0; i < 60; ++i) {
+    source += std::format(R"(<rect x="{}" y="{}" width="8" height="8" fill="lime"/>)",
+                          20 + (i % 12) * 12, 90 + (i / 12) * 12);
+  }
+  source += "</g>";
+  const Vector2i canvasSize(200, 200);
+  svg::SVGDocument document = svg::instantiateSubtree(source, {}, canvasSize);
+  svg::SVGElement target = document.querySelector("#target").value();
+
+  svg::Renderer renderer;
+  RenderWorker renderWorker(workerOptions());
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Auto);
+  for (int step = 0; step < 4; ++step) {
+    SCOPED_TRACE(testing::Message() << "step " << step);
+    const Vector2d translation(5.0 * step, 3.0 * step);
+    SetGraphicsElementTranslation(target, translation);
+    RenderRequest request(renderer, document);
+    request.version = static_cast<std::uint64_t>(step) + 1u;
+    request.documentGeneration = 1;
+    request.selectedEntity = target.entity();
+    request.dragPreview = RenderRequest::DragPreview{
+        .entity = target.entity(),
+        .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
+        .translation = translation,
+        .dragGeneration = 1u,
+    };
+    request.captureCpuSnapshot = true;
+    renderWorker.requestRender(request);
+    const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
+    ASSERT_THAT(result, testing::Ne(std::nullopt));
+    if (step > 0 && renderer.supportsTextureSnapshotCompositing()) {
+      EXPECT_THAT(renderWorker.compositorRenderFrameStats().damagePatchTileCount, testing::Eq(1))
+          << "Premise: the step draws only a part of the layer";
+    }
+
+    svg::SVGDocument fresh = svg::instantiateSubtree(source, {}, canvasSize);
+    SetGraphicsElementTranslation(fresh.querySelector("#target").value(), translation);
+    svg::Renderer referenceRenderer;
+    referenceRenderer.draw(fresh);
+    tests::CompareBitmapToBitmap(result->bitmap, referenceRenderer.takeSnapshot(),
+                                 "drag_beside_a_pattern_" + std::to_string(step),
+                                 tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_P(RenderWorkerModeTest, FilterOnlyRestrictsMandatoryHintsButKeepsSelectionLayer) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
