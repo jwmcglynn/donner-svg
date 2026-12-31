@@ -79,6 +79,10 @@ std::string WithOperator(std::string_view pattern, std::string_view text) {
   return result;
 }
 
+/// Defines `operand(name, value)`, which adds the name to `log` and returns the value.
+constexpr std::string_view kLoggedOperand =
+    "var log = ''; const operand = (name, value) => { log += name; return value; };";
+
 class ScriptExpressionTest : public testing::Test {
 protected:
   void SetUp() override { ASSERT_THAT(engine, NotNull()); }
@@ -88,6 +92,12 @@ protected:
     const std::optional<ScriptError> error =
         engine->run({.code = "throw String((" + std::string(expression) + "));"});
     return error ? error->message : "no value";
+  }
+
+  /// Evaluate an expression with the function of \ref kLoggedOperand. Get the names of the operands
+  /// that it evaluated, and its value.
+  std::string valueAndLog(const std::string& expression) {
+    return evaluate("(log = '', ((value) => log + ' ' + value)(" + expression + "))");
   }
 
   /// Compile \p code without running it. The result has no positions in the source.
@@ -256,19 +266,18 @@ TEST_F(ScriptExpressionTest, AndBindsBeforeOr) {
   }
 }
 
-/// @test Chains of `&&` and `||` evaluate only the operands that they need, for all operands that
-/// are true or false. The expected result does not come from the engine.
+/// @test Chains of `&&` and `||` evaluate only the operands that they need, in order, and have the
+/// value of the last one. The expected result does not come from the engine.
 TEST_F(ScriptExpressionTest, AndAndOrStopAtTheRightOperand) {
   constexpr std::size_t kCount = 4;
-  ASSERT_THAT(engine->run({.code = R"(
-    var log = '';
-    const operand = (name, value) => { log += name; return value; };
-  )"}),
-              Eq(std::nullopt));
+  constexpr std::array<std::string_view, kCount> kTrue = {"1", "2", "3", "4"};
+  constexpr std::array<std::string_view, kCount> kFalse = {"0", "null", "NaN", "undefined"};
+  ASSERT_THAT(engine->run({.code = std::string(kLoggedOperand)}), Eq(std::nullopt));
   for (unsigned ands = 0; ands < 1u << (kCount - 1); ++ands) {
     for (unsigned values = 0; values < 1u << kCount; ++values) {
       std::string expression;
       std::string log;
+      std::string_view text;
       bool result = false;
       bool ended = false;
       for (std::size_t i = 0; i < kCount; ++i) {
@@ -276,19 +285,40 @@ TEST_F(ScriptExpressionTest, AndAndOrStopAtTheRightOperand) {
         const bool value = (values >> i & 1) != 0;
         const std::string name(1, static_cast<char>('a' + i));
         expression += i == 0 ? "" : isAnd ? " && " : " || ";
-        expression += "operand('" + name + "', " + (value ? "true" : "false") + ")";
+        const std::string_view operand = value ? kTrue[i] : kFalse[i];
+        expression += "operand('" + name + "', " + std::string(operand) + ")";
         // After a true operand of `||`, nothing is evaluated.
         ended = ended || (i > 0 && !isAnd && result);
         if (!ended && (!isAnd || result)) {
           log += name;
+          text = operand;
           result = value;
         }
       }
-      EXPECT_THAT(
-          engine->run({.code = "log = ''; var result = " + expression + "; log += ' ' + result;"}),
-          Eq(std::nullopt));
-      EXPECT_THAT(evaluate("log"), Eq(log + (result ? " true" : " false"))) << expression;
+      EXPECT_THAT(valueAndLog(expression), Eq(log + " " + std::string(text))) << expression;
     }
+  }
+}
+
+/// @test A chain of `??` ends at the first operand that is neither null nor undefined.
+TEST_F(ScriptExpressionTest, NullishCoalescingStopsAtTheRightOperand) {
+  constexpr std::array<std::string_view, 4> kValues = {"null", "undefined", "0", "false"};
+  ASSERT_THAT(engine->run({.code = std::string(kLoggedOperand)}), Eq(std::nullopt));
+  for (std::size_t i = 0; i < 64; ++i) {
+    const std::array operands = {kValues[i / 16], kValues[i / 4 % 4], kValues[i % 4]};
+    std::string expression;
+    std::string log;
+    std::string_view text = "null";
+    for (std::size_t j = 0; j < operands.size(); ++j) {
+      const std::string name(1, static_cast<char>('a' + j));
+      expression += std::string(j == 0 ? "" : " ?? ") + "operand('" + name + "', " +
+                    std::string(operands[j]) + ")";
+      if (text == "null" || text == "undefined") {
+        log += name;
+        text = operands[j];
+      }
+    }
+    EXPECT_THAT(valueAndLog(expression), Eq(log + " " + std::string(text))) << expression;
   }
 }
 
@@ -388,6 +418,41 @@ INSTANTIATE_TEST_SUITE_P(
         ExpressionCase{"(() => { let a, b; a = b = 1 + 2 * 3; return [a, b]; })()", "7,7"},
         ExpressionCase{"(() => { let a = 2; a *= 3 + 4; a -= 1 << 2; return a; })()", "10"}));
 
+INSTANTIATE_TEST_SUITE_P(
+    LogicalWithAssignment, ScriptExpressionValueTest,
+    testing::Values(
+        ExpressionCase{"(() => { let a = 5; a = 0 || 2 && 3; return a; })()", "3"},
+        ExpressionCase{"(() => { let a = 5; 1 && (a = 6) || (a = 7); return a; })()", "6"},
+        ExpressionCase{"(() => { let a = 5; 0 && (a = 6) || (a = 7); return a; })()", "7"},
+        ExpressionCase{"(() => { let a = 1; a &&= 0 || 2; return a; })()", "2"},
+        ExpressionCase{"(() => { let a = 0; a ||= 1 && 3; return a; })()", "3"},
+        ExpressionCase{"(() => { let a = null; a ??= 0 && 4; return a; })()", "0"},
+        ExpressionCase{"(() => { let a = 0, b = 1; a &&= b = 2; return [a, b]; })()", "0,1"},
+        ExpressionCase{"(() => { let a = 1, b = 1; a ||= b = 2; return [a, b]; })()", "1,1"},
+        ExpressionCase{"(() => { let a = 1, b = 1; a ??= b = 2; return [a, b]; })()", "1,1"}));
+
+INSTANTIATE_TEST_SUITE_P(LogicalWithOptionalChain, ScriptExpressionValueTest,
+                         testing::Values(ExpressionCase{"null?.a && 1 || 2", "2"},
+                                         ExpressionCase{"({a: 3})?.a && 1 || 2", "1"},
+                                         ExpressionCase{"1 && ({a: 3})?.a", "3"},
+                                         ExpressionCase{"0 || [4]?.[0]", "4"},
+                                         ExpressionCase{"null?.a.b.c ?? 5", "5"},
+                                         ExpressionCase{"null?.[x()] || 6", "6"},
+                                         ExpressionCase{"1 && (() => 7)?.()", "7"},
+                                         ExpressionCase{"(null?.a || {b: 8})?.b", "8"},
+                                         ExpressionCase{"1 ? null?.a || 9 : 0", "9"}));
+
+INSTANTIATE_TEST_SUITE_P(
+    LogicalInOtherExpressions, ScriptExpressionValueTest,
+    testing::Values(ExpressionCase{"0 || 1 ? 2 && 3 : 4 || 5", "3"},
+                    ExpressionCase{"[0 || 1, 2 && 3, null ?? 4]", "1,3,4"},
+                    ExpressionCase{"(0 || 1, 2 && 0)", "0"},
+                    ExpressionCase{"!0 && !(1 && 0)", "true"},
+                    ExpressionCase{"((a = 0 || 2, b = a && 3) => [a, b])()", "2,3"},
+                    ExpressionCase{"((a) => a && a + 1)(1)", "2"},
+                    ExpressionCase{"`${0 || 1}${1 && 2}`", "12"},
+                    ExpressionCase{"1 && function () { return 3; }() || 4", "3"}));
+
 INSTANTIATE_TEST_SUITE_P(RegularExpressionsAndTemplates, ScriptExpressionValueTest,
                          testing::Values(ExpressionCase{"6 / /2/.source / 3", "1"},
                                          ExpressionCase{"1 < /2/.source", "true"},
@@ -404,6 +469,13 @@ INSTANTIATE_TEST_SUITE_P(
         ExpressionCase{"(() => { for (var i = [0 in [5]][0]; ;) { return i; } })()", "true"},
         ExpressionCase{"(() => { for (var i = 1 ? 0 in [5] : 2; ;) { return i; } })()", "true"},
         ExpressionCase{"(() => { for (var i = 1 + 2 * 3 < 8 | 4; ;) { return i; } })()", "5"},
+        ExpressionCase{"(() => { for (var i = 0 || 1 && 2; ;) { return i; } })()", "2"},
+        ExpressionCase{"(() => { for (var i = 1 && (0 in [5]); ;) { return i; } })()", "true"},
+        ExpressionCase{"(() => { for (var i = null ?? (0 in [5]); ;) { return i; } })()", "true"},
+        ExpressionCase{"(() => { for (var i = 3; 0 || 1 && 0 in [5];) { return i; } })()", "3"},
+        ExpressionCase{"(() => { for (var key in null || {x: 1} && {y: 1}) { return key; } })()",
+                       "y"},
+        ExpressionCase{"(() => { for (const value of null ?? [6]) { return value; } })()", "6"},
         ExpressionCase{"(() => { for (var i = 0; 0 in [5];) { return i; } })()", "0"},
         ExpressionCase{"(() => { for (var key in 0 in [5] ? {x: 1} : {y: 1}) { return key; } })()",
                        "x"}));
@@ -461,7 +533,9 @@ INSTANTIATE_TEST_SUITE_P(MixedWithNullishCoalescing, ScriptExpressionErrorTest,
                                          "a ?? b ?? c && d;"));
 INSTANTIATE_TEST_SUITE_P(LogicalWithoutOperand, ScriptExpressionErrorTest,
                          testing::Values("a &&;", "a ||;", "&& a;", "|| a;", "a && || b;",
-                                         "a || && b;", "a || b &&;", "a && b ||;"));
+                                         "a || && b;", "a || b &&;", "a && b ||;", "a ??;", "?? a;",
+                                         "a && b = 1;", "a || b = 1;", "a ?? b = 1;",
+                                         "a || b => 1;", "a && b?.c = 1;"));
 
 INSTANTIATE_TEST_SUITE_P(
     InOfAForLoop, ScriptExpressionErrorTest,
