@@ -2067,7 +2067,6 @@ private:
       allocationFailed_ = true;
       return std::nullopt;
     }
-    std::fill(mask->data().begin(), mask->data().end(), 0);
     return mask;
   }
 
