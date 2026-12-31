@@ -1144,6 +1144,12 @@ std::optional<double> AnimTextShadowDistance(std::string_view first, std::string
   }
   const std::size_t count = std::max(a->size(), b->size());
   const AnimTextShadow emptyShadow;
+  const auto colorChannel = [&](uint8_t value) {
+    return context.linearRgb ? LinearColorChannel(value) : static_cast<double>(value);
+  };
+  const auto alphaChannel = [&](uint8_t value) {
+    return context.linearRgb ? static_cast<double>(value) / 255.0 : static_cast<double>(value);
+  };
   double distance = 0.0;
   for (std::size_t i = 0; i < count; ++i) {
     const AnimTextShadow& sa = i < a->size() ? (*a)[i] : emptyShadow;
@@ -1151,6 +1157,10 @@ std::optional<double> AnimTextShadowDistance(std::string_view first, std::string
     distance = std::hypot(distance, sa.offsetX - sb.offsetX);
     distance = std::hypot(distance, sa.offsetY - sb.offsetY);
     distance = std::hypot(distance, sa.blurRadius - sb.blurRadius);
+    distance = std::hypot(distance, colorChannel(sa.color.r) - colorChannel(sb.color.r));
+    distance = std::hypot(distance, colorChannel(sa.color.g) - colorChannel(sb.color.g));
+    distance = std::hypot(distance, colorChannel(sa.color.b) - colorChannel(sb.color.b));
+    distance = std::hypot(distance, alphaChannel(sa.color.a) - alphaChannel(sb.color.a));
   }
   return distance;
 }

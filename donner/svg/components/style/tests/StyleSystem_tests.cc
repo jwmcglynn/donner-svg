@@ -608,6 +608,53 @@ TEST_F(StyleSystemTest, AnimatedTextShadowInterpolatesOffsetsBlurAndColor) {
   EXPECT_THAT(toOnlyShadow.color, testing::Optional(css::Color(css::RGBA(255, 0, 0, 255))));
 }
 
+TEST_F(StyleSystemTest, AnimatedTextShadowPacedUsesColorAndAlphaDistance) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <text id="colorOnly">a
+        <animate attributeName="text-shadow" calcMode="paced"
+                 from="4px 0 red" to="4px 0 blue" dur="10s"/>
+      </text>
+      <text id="weighted">a
+        <animate attributeName="text-shadow" calcMode="paced"
+                 values="4px 0 #ff0000; 4px 0 #c00000; 4px 0 #000000" dur="10s"/>
+      </text>
+      <text id="alphaOnly">a
+        <animate attributeName="text-shadow" calcMode="paced"
+                 from="4px 0 #ff000000" to="4px 0 #ff0000ff" dur="10s"/>
+      </text>
+    </svg>)svg");
+  auto& registry = document.registry();
+  const auto colorOnly = document.querySelector("#colorOnly")->entityHandle();
+  const auto weighted = document.querySelector("#weighted")->entityHandle();
+  const auto alphaOnly = document.querySelector("#alphaOnly")->entityHandle();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  registry.ctx().emplace<AnimationStyleContext>().enabled = true;
+
+  AnimationSystem().advance(registry, 5.0, nullptr);
+  styleSystem.invalidateComputed(colorOnly);
+  styleSystem.invalidateComputed(weighted);
+  styleSystem.invalidateComputed(alphaOnly);
+
+  const auto& colorProps = *styleSystem.computeStyle(colorOnly, warnings).properties();
+  ASSERT_THAT(colorProps.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*colorProps.textShadow.getStoredValue(), testing::SizeIs(1));
+  EXPECT_THAT((*colorProps.textShadow.getStoredValue())[0].color,
+              testing::Optional(css::Color(css::RGBA(128, 0, 128, 255))));
+
+  const auto& weightedProps = *styleSystem.computeStyle(weighted, warnings).properties();
+  ASSERT_THAT(weightedProps.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*weightedProps.textShadow.getStoredValue(), testing::SizeIs(1));
+  EXPECT_THAT((*weightedProps.textShadow.getStoredValue())[0].color,
+              testing::Optional(css::Color(css::RGBA(128, 0, 0, 255))));
+
+  const auto& alphaProps = *styleSystem.computeStyle(alphaOnly, warnings).properties();
+  ASSERT_THAT(alphaProps.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*alphaProps.textShadow.getStoredValue(), testing::SizeIs(1));
+  EXPECT_THAT((*alphaProps.textShadow.getStoredValue())[0].color,
+              testing::Optional(css::Color(css::RGBA(255, 0, 0, 128))));
+}
+
 TEST_F(StyleSystemTest, AnimatedUnderlineOffsetMixedUnitsUpdatesComputedStyle) {
   auto document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
