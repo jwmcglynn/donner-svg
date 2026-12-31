@@ -20446,6 +20446,17 @@ TEST_F(RendererRegressionTests, MaskWithAClipAroundAnImageOfKnownSizeShowsItsCon
   }
 }
 
+/// A refused image that would not be seen hides nothing, also if its own clip has the wrong box.
+TEST_F(RendererRegressionTests, MaskWithAClipOnAnUnseenRefusedImageShowsItsContent) {
+  for (const std::string_view attributes : {R"(visibility="hidden")", R"(width="0")"}) {
+    SCOPED_TRACE(attributes);
+    ExpectPixelBehindMaskWithFiles(
+        R"svg(<image href="large.png" x="-70" style="clip-path: inset(0)" )svg" +
+            std::string(attributes) + "/>",
+        {0, 128, 0, 255});
+  }
+}
+
 /// A document loads a limited number of files. Each file here is visible, so it does not matter
 /// which one is refused.
 TEST_F(RendererRegressionTests, MaskWithMoreFilesThanADocumentLoadsDoesNotShowWhatTheyHide) {

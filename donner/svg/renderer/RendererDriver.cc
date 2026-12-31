@@ -3504,7 +3504,8 @@ bool IsRefusedUseOrShape(Registry& registry, const components::RenderingInstance
 
 /// Whether the clip of \p instance is placed by a box that lacks refused content. Such a clip can
 /// be empty or elsewhere, and then no loss inside it counts. In a container, content that would not
-/// be seen counts too, which can hide more than the document asks for.
+/// be seen counts too, which can hide more than the document asks for. A shape or image that would
+/// not be seen does not count for its own clip.
 bool IsClippedByIncompleteBox(Registry& registry,
                               const components::RenderingInstanceComponent& instance,
                               const components::ComputedStyleComponent& style) {
@@ -3513,6 +3514,10 @@ bool IsClippedByIncompleteBox(Registry& registry,
                                  instance.clipPath->units == ClipPathUnits::ObjectBoundingBox);
   if (!usesBox || !instance.lacksRefusedContent) {
     return false;
+  }
+  const EntityHandle data = instance.dataHandle(registry);
+  if (const auto* image = data.try_get<components::LoadedImageComponent>()) {
+    return instance.visible && IsVisibleRefusedImage(*image, data);
   }
   return !IsRefusedShape(registry, instance) ||
          (instance.visible && IsVisibleRefusedShape(registry, instance, style));
