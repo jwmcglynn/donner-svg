@@ -1932,6 +1932,32 @@ test("browser overlay control stays disabled after a normal editor frame", async
 test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edges", async ({ browserName, page }) => {
   armFailureCanvasEvidence(page, test.info());
   const failures = await openEditor(page, "overlay");
+  // Wait for the initial startup render before switching to All so the blank startup document
+  // completes in Auto and the subsequent All-mode render advances tile generation identically to
+  // startup All mode (matching the golden's I 0 g4 label on Basic Shapes).
+  await expectWorkerResultsToReach(
+    page,
+    (completedResults) => completedResults >= 1,
+    {
+      message: "Initial startup render must finish before switching to All composited mode",
+      timeout: scaledMs(5_000),
+    },
+  );
+  const beforeModeResults = await page.evaluate(
+    () => window.__donnerWorkerStats?.completedResults || 0,
+  );
+  const modeApplied = await page.evaluate(
+    () => window.Module?._donner_set_composited_rendering_mode?.(3) ?? 0,
+  );
+  expect(modeApplied).toBe(1);
+  await expectWorkerResultsToReach(
+    page,
+    (completedResults) => completedResults > beforeModeResults,
+    {
+      message: "Switching to All composited mode must render the initial document first",
+      timeout: scaledMs(5_000),
+    },
+  );
   const captureSentinelExpected = browserName === "firefox";
   if (captureSentinelExpected) await installCaptureSentinel(page);
   const {
@@ -1994,11 +2020,6 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
   const beforeCompositorResults = await page.evaluate(
     () => window.__donnerWorkerStats?.completedResults || 0,
   );
-  // The tile-overlay golden reflects explicit All-mode segment metadata on Basic Shapes.
-  const modeApplied = await page.evaluate(
-    () => window.Module?._donner_set_composited_rendering_mode?.(3) ?? 0,
-  );
-  expect(modeApplied).toBe(1);
   await setViewOverlayState(page, "compositorTileOverlay", true);
   await expectWorkerResultsToReach(
     page,
