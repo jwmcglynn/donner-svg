@@ -40,6 +40,7 @@
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
@@ -53,6 +54,7 @@
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleCascadeMetrics.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -4137,7 +4139,126 @@ std::size_t PseudoStyleBytesOf(Registry& registry, const std::function<void()>& 
   return budget.declarationByteWork();
 }
 
+/// A document with \p levels nested text elements that each have an underline and a pattern of
+/// their own for \p paints. The innermost has \p spans spans with a clip path, which use none of
+/// the patterns. The first of them is `#s0`.
+std::string NestedPatternLines(int levels, std::string_view paints, int spans) {
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+    <clipPath id="all"><rect width="200" height="200"/></clipPath>)svg";
+  std::string open;
+  for (int i = 0; i < levels; ++i) {
+    const std::string id = "p" + std::to_string(i);
+    svg += "<pattern id='" + id +
+           "' width='4' height='4' patternUnits='userSpaceOnUse'><rect width='2' "
+           "height='2'/></pattern>";
+    open += i == 0 ? "<text y='20'" : "<tspan";
+    open += " text-decoration='underline'";
+    if (paints.find("fill") != std::string_view::npos) {
+      open += " fill='url(#" + id + ")'";
+    }
+    if (paints.find("stroke") != std::string_view::npos) {
+      open += " stroke='url(#" + id + ")'";
+    }
+    open += ">";
+  }
+  svg += open;
+  for (int i = 0; i < spans; ++i) {
+    svg += "<tspan id='s" + std::to_string(i) +
+           "' clip-path='url(#all)' fill='green' stroke='none'>X</tspan>";
+  }
+  for (int i = 1; i < levels; ++i) {
+    svg += "</tspan>";
+  }
+  return svg + "</text></svg>";
+}
+
+/// How many patterns the instance of each span of \ref NestedPatternLines records.
+std::vector<std::size_t> SpanPatternCounts(SVGDocument& document) {
+  std::vector<std::size_t> counts;
+  for (std::optional<SVGElement> span = document.querySelector("#s0"); span;
+       span = span->nextSibling()) {
+    const auto* instance = document.registry().try_get<RenderingInstanceComponent>(
+        span->unsafeEntityHandle().entity());
+    EXPECT_THAT(instance, NotNull()) << "span " << counts.size();
+    counts.push_back(instance != nullptr ? instance->spanPatternPaints.size() : 0);
+  }
+  return counts;
+}
+
 }  // namespace
+
+/// A span shows the lines of at most 64 elements. With more, it shows none and needs no pattern.
+TEST_F(RenderingContextTest, SpanWithAnEffectRecordsThePatternsOfUpTo64Lines) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    int levels;
+    std::string_view paints;
+    std::size_t expected;
+  };
+  for (const Case& c :
+       {Case{1, "fill", 1}, Case{3, "fill stroke", 6}, Case{64, "fill", 64}, Case{65, "fill", 0}}) {
+    SCOPED_TRACE(testing::Message() << c.levels << " levels, " << c.paints);
+    SVGDocument document = ParseSVG(NestedPatternLines(c.levels, c.paints, 2));
+    RenderingContext context(document.registry());
+    context.instantiateRenderTree(false, warningSink_);
+    EXPECT_THAT(SpanPatternCounts(document), ElementsAre(c.expected, c.expected));
+  }
+}
+
+/// The spans of one render tree record at most 65,536 patterns of lines. The first spans get them,
+/// and each build of the tree counts from zero, so a redraw shows the same picture.
+TEST_F(RenderingContextTest, RenderTreeLimitsThePatternsOfLinesAroundSpansWithAnEffect) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr int kSpans = 550;
+  constexpr std::size_t kPatternsOfASpan = 120;
+  SVGDocument document = ParseSVG(NestedPatternLines(60, "fill stroke", kSpans));
+  RenderingContext context(document.registry());
+  std::vector<std::size_t> expected(kSpans, 0);
+  std::fill_n(expected.begin(), 546, kPatternsOfASpan);
+  expected[546] = 65'536 - 546 * kPatternsOfASpan;
+  for (int build = 0; build < 2; ++build) {
+    SCOPED_TRACE(testing::Message() << "build " << build);
+    context.instantiateRenderTree(false, warningSink_);
+    EXPECT_THAT(SpanPatternCounts(document), testing::ElementsAreArray(expected));
+    context.invalidateRenderTree();
+  }
+}
+
+/// The box of a text is measured once per render tree, however many spans have a pattern line that
+/// needs it.
+TEST_F(RenderingContextTest, PatternLinesOfManySpansMeasureTheTextOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto layoutCalls = [&](int spans) {
+    std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <clipPath id="all"><rect width="200" height="200"/></clipPath>
+      <path id="curve" d="M8 40C8 0 120 0 120 40" fill="none"/>
+      <pattern id="box" width="0.5" height="0.5"><rect width="2" height="2"/></pattern>
+      <text id="text" y="80" fill="url(#box)" text-decoration="underline"><textPath
+        href="#curve" method="stretch">A</textPath>)svg";
+    for (int i = 0; i < spans; ++i) {
+      svg += "<tspan clip-path='url(#all)' fill='green'>X</tspan>";
+    }
+    SVGDocument document = ParseSVG(svg + "</text></svg>");
+    Registry& registry = document.registry();
+    // Enough to measure one line segment, but not the curve.
+    DocumentResourceFamilyBudget::Limits limits;
+    limits.textPathMeasurementWorkUnits = 2;
+    registry.ctx().get<DocumentResourceFamilyContext>().budget =
+        std::make_shared<DocumentResourceFamilyBudget>(limits);
+    RenderingContext context(registry);
+    context.instantiateRenderTree(false, warningSink_);
+    const auto* geometry = document.querySelector("#text")
+                               ->unsafeEntityHandle()
+                               .try_get<ComputedTextGeometryComponent>();
+    EXPECT_THAT(geometry, testing::Pointee(testing::Field(
+                              &ComputedTextGeometryComponent::retryAfterTextPathWorkRejection,
+                              testing::IsTrue())));
+    return registry.ctx().get<TextEngine>().layoutCallCountForTesting();
+  };
+  const std::size_t few = layoutCalls(2);
+  EXPECT_THAT(few, Gt(0u));
+  EXPECT_THAT(layoutCalls(20), Eq(few));
+}
 
 /// Every public query that measures reused text has its own allowance for pseudo-element styles.
 /// One that used the budget of the document would stop applying them after enough repeats.

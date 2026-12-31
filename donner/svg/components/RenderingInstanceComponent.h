@@ -52,7 +52,8 @@ struct SubtreeInfo {
  */
 struct PaintContextRemap {
   /// Bounding box of the context element in its own user space, used to resolve
-  /// `objectBoundingBox` paint units. May be empty (e.g. for a zero-size shape), in which case
+  /// `objectBoundingBox` paint units. For a decoration of a span with an instance of its own, the
+  /// box of the whole text. May be empty (e.g. for a zero-size shape), in which case
   /// `objectBoundingBox` context paints fail to instantiate and render nothing.
   Box2d contextBounds;
 
@@ -308,13 +309,14 @@ inline std::uint64_t SpanPatternKey(Entity pattern, bool forStroke, SpanPatternS
 
 /**
  * A pattern that a text span's own fill or stroke references (directly or through
- * `context-fill` / `context-stroke`), other than the pattern of the instance's own fill or
- * stroke. Before the instance draws its text, the driver renders the pattern's tile into the
- * span pattern slot named by its index in \ref RenderingInstanceComponent::spanPatternPaints.
+ * `context-fill` / `context-stroke`), or that paints a decoration declared around a span with an
+ * instance of its own, other than the pattern of the instance's own fill or stroke. Before the
+ * instance draws its text, the driver renders the pattern's tile into the span pattern slot named
+ * by its index in \ref RenderingInstanceComponent::spanPatternPaints.
  */
 struct SpanPatternPaint {
   PaintResolvedReference reference;  //!< The pattern, with the tile content it renders.
-  bool forStroke = false;            //!< True for a span's stroke, false for its fill.
+  bool forStroke = false;            //!< True for a stroke, false for a fill.
   SpanPatternSource source = SpanPatternSource::OwnReference;  //!< Origin of the span's paint.
 };
 
@@ -323,6 +325,11 @@ struct SpanPatternPaint {
 /// staged tile when the text has one, and otherwise paints nothing for that pattern, as for a
 /// pattern with no staged tile.
 inline constexpr std::size_t kMaxSpanPatternPaints = std::size_t{1} << 16;
+
+/// Most decoration patterns that the instances of one render tree record together for spans with an
+/// instance of their own. Each build of the tree counts from zero in draw order. A decoration
+/// beyond the limit gets no tile, and a mask counts it as lost.
+inline constexpr std::size_t kMaxDecorationPatternPaints = std::size_t{1} << 16;
 
 /**
  * The span pattern slot of entry \p index of \ref RenderingInstanceComponent::spanPatternPaints
@@ -442,8 +449,9 @@ struct RenderingInstanceComponent {
   /**
    * The distinct patterns that the text spans this instance paints reference from their own fill
    * or stroke (directly or via `context-fill` / `context-stroke`), other than the instance's own
-   * fill or stroke pattern. Empty for an instance that does not paint text, and for text whose
-   * spans paint only the text element's own paint.
+   * fill or stroke pattern. For a span with an instance of its own, the patterns of the
+   * decorations that elements around it declare follow. Empty for an instance that does not paint
+   * text, and for text whose spans paint only the text element's own paint.
    */
   std::vector<SpanPatternPaint> spanPatternPaints;
 

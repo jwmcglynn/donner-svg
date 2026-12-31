@@ -91,6 +91,7 @@
 #include "donner/svg/core/CssTransform.h"
 #include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/core/SupportedColorSchemes.h"
+#include "donner/svg/core/TextDecoration.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/TransformParser.h"
@@ -1104,6 +1105,74 @@ public:
     collectSpanPaintPattern(styleEntity, dataEntity, forStroke, branch, *paint, walk);
   }
 
+  /// The elements whose paint is the paint of the lines at \p span, from \p span outwards: each
+  /// element with a decoration, or the text element for one above it. Empty if there are more than
+  /// a span can show, because the span then shows none of them.
+  std::vector<Entity> decorationPaintElements(Entity span) const {
+    std::vector<Entity> elements;
+    Entity nearestText = span;
+    for (Entity cur = span; cur != entt::null;
+         cur = registry_.get<donner::components::TreeComponent>(cur).parent()) {
+      if (registry_.all_of<TextComponent>(cur)) {
+        nearestText = cur;
+      }
+      const auto* style = registry_.try_get<ComputedStyleComponent>(cur);
+      if (style == nullptr || !style->properties() ||
+          !hasDrawableDecoration(style->properties()->textDecoration.get().value())) {
+        continue;
+      }
+      if (elements.size() == TextDecorationData::kMaximumOrigins) {
+        return {};
+      }
+      elements.push_back(nearestText);
+    }
+    return elements;
+  }
+
+  /// The box of the text \p textRoot, or an empty box if it has none. The box of a text is measured
+  /// once per render tree, because the spans of one text follow each other.
+  const Box2d& decoratedTextBox(Entity textRoot) UTILS_LIFETIME_BOUND {
+    if (!decoratedTextBox_ || decoratedTextBox_->first != textRoot) {
+      decoratedTextBox_.emplace(
+          textRoot, textObjectBoundsInLocalSpace(textRoot, EntityHandle(registry_, textRoot))
+                        .value_or(Box2d()));
+    }
+    return decoratedTextBox_->second;
+  }
+
+  /// Makes the box of the text \p textRoot the object bounding box of the pattern in \p paint, in
+  /// place of the box of the span that the instance draws.
+  void resolvePatternInTextBox(SpanPatternPaint& paint, Entity textRoot) {
+    PaintResolvedReference& reference = paint.reference;
+    const auto& pattern = reference.reference.handle.get<ComputedPatternComponent>();
+    if (reference.contextRemap.has_value() ||
+        (pattern.patternUnits != PatternUnits::ObjectBoundingBox &&
+         pattern.patternContentUnits != PatternContentUnits::ObjectBoundingBox)) {
+      return;
+    }
+    // SPEC: SVG 2, section 11.2: objectBoundingBox units are relative to the entire text element,
+    // even for a paint that only a part of the text shows.
+    reference.contextRemap = PaintContextRemap{decoratedTextBox(textRoot), Transform2d()};
+  }
+
+  /// Records in \p walk the patterns of the lines at \p span, a span of the text \p textRoot. It
+  /// has an instance of its own and so cannot use the tiles of the elements around it.
+  void collectDecorationPatterns(Entity span, Entity textRoot, TextSpanWalk& walk) {
+    for (const Entity element : decorationPaintElements(span)) {
+      for (const bool forStroke : {false, true}) {
+        if (decorationPatternCount_ >= kMaxDecorationPatternPaints) {
+          return;
+        }
+        const std::size_t before = walk.patterns.size();
+        collectSpanPattern(element, element, forStroke, walk);
+        if (walk.patterns.size() > before) {
+          ++decorationPatternCount_;
+          resolvePatternInTextBox(walk.patterns.back(), textRoot);
+        }
+      }
+    }
+  }
+
   bool isSpanOccurrenceHidden(Entity cur, Entity dataCur, bool parentHidden) const {
     if (cur != dataCur) {
       if (const auto* style = registry_.try_get<ComputedStyleComponent>(cur);
@@ -1164,7 +1233,8 @@ public:
    *
    * When the instance's paint is resolved, the walk also instantiates the tile content of each
    * distinct pattern that a span's own fill or stroke references other than the instance's own,
-   * recorded in \ref RenderingInstanceComponent::spanPatternPaints. That content is instantiated
+   * recorded in \ref RenderingInstanceComponent::spanPatternPaints. For an effect span it adds the
+   * patterns of the decorations that elements around the span declare. That content is instantiated
    * before the effect span instances, right after the instance's own paint content, which is the
    * order in which the driver renders the tiles. Text whose spans reference no other pattern
    * records nothing.
@@ -1184,6 +1254,7 @@ public:
       return {};
     }
     walk.collectsPatterns = instance->visible;
+    const Entity textSpanRoot = instance->textSpanRoot;
     walk.ownFill = instance->resolvedFill;
     walk.ownStroke = instance->resolvedStroke;
     walk.spanContextFill = instance->spanContextFill;
@@ -1191,9 +1262,12 @@ public:
     const Entity walkRoot =
         registry_.all_of<ShadowEntityComponent>(treeEntity) ? treeEntity : dataHandle.entity();
     if (walk.collectsPatterns) {
-      collectPseudoSpanPatterns(walkRoot, instance->textSpanRoot, walk);
+      collectPseudoSpanPatterns(walkRoot, textSpanRoot, walk);
     }
     walkTextSpans(walkRoot, walk);
+    if (walk.collectsPatterns && textSpanRoot != entt::null) {
+      collectDecorationPatterns(walkRoot, textSpanRoot, walk);
+    }
 
     if (!walk.patterns.empty()) {
       registry_.get<RenderingInstanceComponent>(treeEntity).spanPatternPaints =
@@ -2868,7 +2942,13 @@ private:
   bool verbose_;                               //!< If true, enable verbose logging.
   bool ignoreNonrenderable_;                   //!< If true, skip the Nonrenderable behavior check.
 
-  int drawOrder_ = 0;             //!< The current draw order index.
+  int drawOrder_ = 0;  //!< The current draw order index.
+#ifdef DONNER_TEXT_ENABLED
+  /// Decoration patterns recorded so far, at most \ref kMaxDecorationPatternPaints.
+  std::size_t decorationPatternCount_ = 0;
+  /// The last text whose box a decoration pattern needed, and that box.
+  std::optional<std::pair<Entity, Box2d>> decoratedTextBox_;
+#endif
   bool feImageFragment_ = false;  //!< Whether this traversal instantiates an feImage fragment.
   /// Root \ref xml_text entity for the one effect-carrying span about to be instantiated. Cleared
   /// by \ref prepareTraversalNode as soon as that span consumes it.
