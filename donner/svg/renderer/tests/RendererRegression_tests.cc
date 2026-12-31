@@ -20283,6 +20283,23 @@ TEST_F(RendererRegressionTests, MaskWithARefusedTextThatAShadowMovesIntoViewHide
   }
 }
 
+/// The same without a limit. A copy of a vertical text is left of the picture. Its shadow must look
+/// like the text drawn 40 pixels further to the right.
+TEST_F(RendererRegressionTests, CopyOfAVerticalTextThatAShadowMovesIntoViewIsDrawn) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string copy = R"svg(
+      <defs><text id="t" x="-20" y="8" font-size="16" writing-mode="vertical-rl">MMM</text></defs>
+      <use href="#t"/>)svg";
+  ExpectImageOf(ImageOf(copy), "", "vertical_text_outside_the_picture");
+  const RendererBitmap expected = ImageOf("<g transform=\"translate(40)\">" + copy + "</g>");
+  AssertVisibleFixture(expected, "vertical_text_moved_into_view");
+  editor::tests::CompareBitmapToBitmap(
+      ImageOf(GroupWithAShadow(copy)), expected, "shadow_of_a_vertical_text",
+      editor::tests::ApprovedPixelToleranceParams(/*threshold=*/0.1f, /*maxMismatchedPixels=*/20,
+                                                  /*includeAntiAliasing=*/true));
+}
+
 /// A text element in the middle of a \ref DocumentWithMask.
 std::string TextElementInAMask(std::string_view attributes, std::string_view content) {
   return "<text transform=\"translate(0 60)\" font-size=\"4\" " + std::string(attributes) + ">" +
