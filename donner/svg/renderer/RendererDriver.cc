@@ -2355,6 +2355,23 @@ double TextStrokeReach(Registry& registry, const components::RenderingInstanceCo
   return reach;
 }
 
+/// Surface bounds of the fill and stroke of a text with the object bounding box \p box, or nullopt
+/// when its stroke has no finite reach.
+std::optional<Box2d> TextFillAndStrokeBounds(Registry& registry,
+                                             const components::RenderingInstanceComponent& instance,
+                                             const Box2d& box, NonScalingStrokeMode strokeMode,
+                                             const Transform2d& surfaceFromCanvas) {
+  // INVARIANT: Glyphs can reach outside the object bounding box, so the box alone would cut their
+  // paint.
+  const double reach =
+      std::min(box.width(), box.height()) + TextStrokeReach(registry, instance, strokeMode);
+  if (!std::isfinite(reach)) {
+    return std::nullopt;
+  }
+  return (instance.worldFromEntityTransform * surfaceFromCanvas)
+      .transformBox(box.inflatedBy(reach));
+}
+
 /// Surface bounds of the fill and stroke of a shape or text, or nullopt when its stroke has no
 /// finite reach. Markers are painted on their own and do not count.
 std::optional<Box2d> FillAndStrokeBounds(Registry& registry,
@@ -2371,16 +2388,9 @@ std::optional<Box2d> FillAndStrokeBounds(Registry& registry,
                             strokeMode, instance.worldFromEntityTransform, surfaceFromCanvas);
   }
 
-  const Box2d box = RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d());
-  // INVARIANT: Glyphs can reach outside the object bounding box, so the box alone would cut their
-  // paint.
-  const double reach =
-      std::min(box.width(), box.height()) + TextStrokeReach(registry, instance, strokeMode);
-  if (!std::isfinite(reach)) {
-    return std::nullopt;
-  }
-  return (instance.worldFromEntityTransform * surfaceFromCanvas)
-      .transformBox(box.inflatedBy(reach));
+  return TextFillAndStrokeBounds(
+      registry, instance, RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d()),
+      strokeMode, surfaceFromCanvas);
 }
 
 /// Raster limit for a pattern under a filter, whose reach the surface of \p surfaceSize pixels does
@@ -3453,6 +3463,27 @@ bool IsVisibleRefusedImage(const components::LoadedImageComponent& image, Entity
   const components::SizedElementProperties size =
       components::PresentedSizedElementProperties(*data.registry(), data.entity());
   return !IsZeroSize(size.width.get()) && !IsZeroSize(size.height.get());
+}
+
+/// Whether \p box leaves out content of the text \p textRoot, because a limit refused a part of the
+/// text or because the text has characters but no box.
+bool IsTextBoxIncomplete(const Registry& registry, Entity textRoot,
+                         const std::optional<Box2d>& box) {
+#ifdef DONNER_TEXT_ENABLED
+  if (!box) {
+    const auto* text = registry.try_get<components::ComputedTextComponent>(textRoot);
+    return text != nullptr &&
+           std::ranges::any_of(text->spans, [](const auto& span) { return span.end > span.start; });
+  }
+  const auto* geometry = registry.try_get<components::ComputedTextGeometryComponent>(textRoot);
+  return geometry != nullptr &&
+         (geometry->layoutRefused || std::ranges::any_of(geometry->runs, &TextRun::refused));
+#else
+  (void)registry;
+  (void)textRoot;
+  (void)box;
+  return false;
+#endif
 }
 
 /// Whether a limit refused the content of \p instance, and its place is not known: a `<use>`, or an
@@ -5421,12 +5452,10 @@ private:
       Entity entity, const components::RenderingInstanceComponent& instance,
       const components::ComputedStyleComponent& style, const EntityHandle& data,
       const Transform2d& surfaceFromCanvas, const Transform2d& surfaceFromEntity) const {
-    if (InstanceTextRootEntity(registry_, instance) != entt::null) {
-      const NonScalingStrokeMode strokeMode = ShapeNonScalingStrokeMode(instance, style);
+    if (const Entity textRoot = InstanceTextRootEntity(registry_, instance);
+        textRoot != entt::null) {
       const std::optional<Box2d> box =
-          strokeMode == NonScalingStrokeMode::Scaling
-              ? FillAndStrokeBounds(registry_, instance, style, strokeMode, surfaceFromCanvas)
-              : std::nullopt;
+          boundText(entity, instance, style, textRoot, surfaceFromCanvas);
       return ScannedRangeBounds{.bounds = box, .unknown = !box.has_value()};
     }
     if (data.any_of<components::LoadedSVGImageComponent, components::LoadedImageComponent>()) {
@@ -5434,6 +5463,27 @@ private:
       return ScannedRangeBounds{.bounds = image.bounds, .unknown = image.unknown};
     }
     return std::nullopt;
+  }
+
+  /// Bound a text or a part of it. Returns nothing if the bounds are not known.
+  std::optional<Box2d> boundText(Entity entity,
+                                 const components::RenderingInstanceComponent& instance,
+                                 const components::ComputedStyleComponent& style, Entity textRoot,
+                                 const Transform2d& surfaceFromCanvas) const {
+    const NonScalingStrokeMode strokeMode = ShapeNonScalingStrokeMode(instance, style);
+    if (strokeMode != NonScalingStrokeMode::Scaling) {
+      return std::nullopt;
+    }
+    // INVARIANT: Do not use the box of a refused text. The filter could move the refused part into
+    // view, and a clip outside the filter raster drops the loss. A refused copy has no box.
+    const std::optional<Box2d> box =
+        RenderingObjectBoundingBox(registry_, instance.styleHandle(registry_));
+    if (IsTextBoxIncomplete(registry_, textRoot, box)) {
+      TraceBoundReason(entity, "text without a complete box");
+      return std::nullopt;
+    }
+    return TextFillAndStrokeBounds(registry_, instance, box.value_or(Box2d()), strokeMode,
+                                   surfaceFromCanvas);
   }
 
   /// Bound a filtered instance by its filter region. The result is unknown without one, or without
