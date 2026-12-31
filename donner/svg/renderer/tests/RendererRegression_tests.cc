@@ -20625,6 +20625,42 @@ TEST_F(RendererRegressionTests, PaintServerWithASingularTransformPaintsNothing) 
   }
 }
 
+/// A text span with its own gradient or pattern never takes the paint of the text, also if that
+/// gradient or pattern paints nothing.
+TEST_F(RendererRegressionTests,
+       TextSpanWithAPaintServerThatPaintsNothingIsNotPaintedWithTheTextPaint) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto document = [](const std::string& server, std::string_view property,
+                           std::string_view paint) {
+    return server + "<text x='0' y='40' font-family='Noto Sans' font-size='40' fill='blue' " +
+           "stroke='green'>A<tspan " + std::string(property) + "='" + std::string(paint) +
+           "'>B</tspan></text>";
+  };
+  std::vector<std::pair<std::string, std::string>> servers = {
+      {"without_stops", "<linearGradient id='g'/>"},
+      {"negative_radius", "<radialGradient id='g' r='-1'><stop/></radialGradient>"},
+      {"pattern_without_size", "<pattern id='g' width='0' height='0'><rect/></pattern>"},
+  };
+  for (const PaintServerMarkup& server : kPaintServers) {
+    servers.emplace_back("singular_" + std::string(server.label), server.element("scale(1 0)"));
+  }
+  for (const std::string_view property : {"fill", "stroke"}) {
+    const RendererBitmap none = RenderSpanPatternDocument(document("", property, "none"));
+    const RendererBitmap red = RenderSpanPatternDocument(document("", property, "red"));
+    AssertVisibleFixture(none, "span_without_paint_" + std::string(property));
+    for (const auto& [label, server] : servers) {
+      SCOPED_TRACE(testing::Message() << property << " " << label);
+      const std::string name = "span_" + std::string(property) + "_" + label;
+      editor::tests::CompareBitmapToBitmap(
+          RenderSpanPatternDocument(document(server, property, "url(#g)")), none, name,
+          editor::tests::PixelmatchIdentityParams());
+      editor::tests::CompareBitmapToBitmap(
+          RenderSpanPatternDocument(document(server, property, "url(#g) red")), red,
+          name + "_fallback", editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// The transform of the shape can magnify the rounding error of a singular paint server transform.
 TEST_F(RendererRegressionTests, PaintServerWithASingularTransformPaintsNothingOnAFlattenedShape) {
   constexpr std::string_view kGreen = R"svg(<rect width="64" height="64" fill="#008000"/>)svg";
