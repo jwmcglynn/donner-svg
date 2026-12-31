@@ -20187,6 +20187,39 @@ TEST_F(RendererRegressionTests, MaskWithAnAnimatedPathHidesItsContentWhileThePat
   EXPECT_THAT(budget.rejected(), testing::IsTrue());
 }
 
+/// A path over the limit is missing from a clip path too. The clip then hides too much of a black
+/// shape in the mask, and the mask must not show what the shape would hide.
+TEST_F(RendererRegressionTests, MaskWithAClipPathWithoutItsPathDoesNotShowWhatItHides) {
+  const std::string path = PathOverTheLimit(R"svg(id="p")svg");
+  const auto expectImage = [](const std::string& clipContent, bool shown) {
+    ExpectMaskedImageWithFewPathBytes(
+        R"svg(<clipPath id="c">)svg" + clipContent +
+            R"svg(</clipPath><rect width="64" height="64" clip-path="url(#c)"/>)svg",
+        /*refused=*/true, shown);
+  };
+  struct Case {
+    std::string_view label;
+    std::string clipContent;
+  };
+  for (const Case& c : {
+           Case{"alone", path},
+           Case{"without_a_fill", PathOverTheLimit(R"svg(fill="none")svg")},
+           Case{"with_another_child", R"svg(<rect width="0.001" height="0.001"/>)svg" + path},
+           Case{"use", R"svg(<use href="#p"/></clipPath><defs>)svg" + path + "</defs><clipPath>"},
+           Case{"nested", R"svg(<rect width="64" height="64" clip-path="url(#inner)"/></clipPath>
+                                <clipPath id="inner">)svg" +
+                              path},
+       }) {
+    SCOPED_TRACE(c.label);
+    expectImage(c.clipContent, /*shown=*/false);
+  }
+  for (const std::string_view attributes :
+       {R"svg(visibility="hidden")svg", R"svg(display="none")svg"}) {
+    SCOPED_TRACE(attributes);
+    expectImage(PathOverTheLimit(attributes), /*shown=*/true);
+  }
+}
+
 /// An element whose mask is not copied is hidden. Without its mask it could show what the mask
 /// hides.
 TEST_F(RendererRegressionTests, ElementWithARefusedMaskIsHidden) {
