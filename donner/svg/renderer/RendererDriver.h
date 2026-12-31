@@ -1028,6 +1028,9 @@ private:
   /// The \ref externalUseInstances entries inside @p instance's subtree.
   std::span<const std::pair<int, Entity>> externalUsesInSubtree(
       Registry& registry, const components::RenderingInstanceComponent& instance);
+  /// Whether \ref objectBoundingBox found refused content in an external `<use>` of @p instance.
+  bool externalUseLacksContent(Registry& registry,
+                               const components::RenderingInstanceComponent& instance);
   /// Forget bounds and instance lists measured in @p registry.
   void forgetEffectBounds(const Registry& registry);
   /// Forget bounds and instance lists measured in every registry.
@@ -1082,9 +1085,10 @@ private:
   std::vector<components::BoundsGeometryPiece> measureExternalUseGeometry(
       Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke);
   /// Measure the content of the external `<use>` that is prepared in \p child for one occurrence.
-  /// \p root is the element that the `<use>` references.
+  /// \p root is the element that the `<use>` references. Marks \p use if a limit refused content.
   std::vector<components::BoundsGeometryPiece> measurePreparedExternalUse(
-      Registry& child, Entity root, const ExternalStrokeTarget* stroke);
+      Registry& child, Entity root, components::RenderingInstanceComponent& use,
+      const ExternalStrokeTarget* stroke);
   /// Stroke bounds of @p entity in its user space, with the content of external `<use>` elements,
   /// measured once per frame.
   const ObjectStrokeBounds& objectStrokeBounds(Registry& registry, Entity entity);

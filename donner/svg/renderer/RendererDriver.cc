@@ -8603,6 +8603,13 @@ std::span<const std::pair<int, Entity>> RendererDriver::externalUsesInSubtree(
   return std::span<const std::pair<int, Entity>>(first, last);
 }
 
+bool RendererDriver::externalUseLacksContent(
+    Registry& registry, const components::RenderingInstanceComponent& instance) {
+  return std::ranges::any_of(externalUsesInSubtree(registry, instance), [&](const auto& use) {
+    return registry.get<components::RenderingInstanceComponent>(use.second).lacksRefusedContent;
+  });
+}
+
 const std::vector<std::pair<int, Entity>>& RendererDriver::externalUseInstances(
     Registry& registry) {
   const auto [entry, inserted] = externalUseInstances_.try_emplace(&registry);
@@ -8662,7 +8669,10 @@ void RendererDriver::applyExternalUseClipBounds(
       externalUses.begin() == externalUses.end()) {
     return;
   }
-  if (const auto bounds = objectBoundingBox(registry, instance.styleHandle(registry).entity())) {
+  const auto bounds = objectBoundingBox(registry, instance.styleHandle(registry).entity());
+  // INVARIANT: Ask after the box is measured, because that finds what the external uses lack.
+  recordRefusedContent(externalUseLacksContent(registry, instance));
+  if (bounds) {
     const auto* clipPaths =
         instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>();
     if (!clipPaths) {
@@ -8739,7 +8749,7 @@ void RendererDriver::addObjectStrokeBounds(Registry& registry, Entity entity,
 
 std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseGeometry(
     Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke) {
-  const auto& instance = hostRegistry.get<components::RenderingInstanceComponent>(hostEntity);
+  auto& instance = hostRegistry.get<components::RenderingInstanceComponent>(hostEntity);
   const auto* externalUse =
       instance.dataHandle(hostRegistry).try_get<components::ExternalUseComponent>();
   if (externalUse == nullptr || !externalUse->subDocument) {
@@ -8787,13 +8797,14 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
   // them before and after.
   forgetEffectBounds(child);
   std::vector<components::BoundsGeometryPiece> geometry =
-      measurePreparedExternalUse(child, root, stroke);
+      measurePreparedExternalUse(child, root, instance, stroke);
   forgetEffectBounds(child);
   return geometry;
 }
 
 std::vector<components::BoundsGeometryPiece> RendererDriver::measurePreparedExternalUse(
-    Registry& child, Entity root, const ExternalStrokeTarget* stroke) {
+    Registry& child, Entity root, components::RenderingInstanceComponent& use,
+    const ExternalStrokeTarget* stroke) {
   const EntityHandle target(child, root);
   std::vector<components::BoundsGeometryPiece> geometry;
   if (const auto* rootInstance = child.try_get<components::RenderingInstanceComponent>(root)) {
@@ -8806,6 +8817,10 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measurePreparedExte
       addObjectStrokeBounds(child, root, useFromRoot * stroke->targetFromUse, stroke->result);
     }
     collectObjectGeometry(child, root, useFromRoot, geometry);
+    // INVARIANT: Never clear this. After a refusal, a later frame can lack the root instance.
+    if (rootInstance->lacksRefusedContent || externalUseLacksContent(child, *rootInstance)) {
+      use.lacksRefusedContent = true;
+    }
   } else {
     const Transform2d useFromRoot = components::LayoutSystem().getEntityFromWorldTransform(target);
     if (stroke != nullptr) {
