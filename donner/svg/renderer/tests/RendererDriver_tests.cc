@@ -1399,7 +1399,8 @@ TEST_F(RendererDriverTest, EmitsIsolatedLayerForMixBlendMode) {
 
 // The content of a pattern comes after the shape that it paints. If that shape is left out, its
 // content must be left out too, and must not be drawn as a part of the document. Each pattern has
-// content of another size, and the fill of the first one is a pattern itself.
+// content of another size. The fill of the 6x6 content is a pattern itself, and its 3x3 content
+// comes after the last element of the outer pattern, so the skip must not end there.
 TEST_F(RendererDriverTest, DamageCullingSkipsThePatternContentOfAShapeOutside) {
   SVGDocument document = makeDocument(R"svg(
     <pattern id="nested" width="8" height="8" patternUnits="userSpaceOnUse">
