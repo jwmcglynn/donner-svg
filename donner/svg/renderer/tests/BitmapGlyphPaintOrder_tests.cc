@@ -9,6 +9,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <string>
@@ -134,6 +135,7 @@ struct SceneRender {
   std::vector<Box2d> finalOutlineConversionBounds;
   std::vector<Box2d> preAdmissionGlyphPathBounds;
   Box2d inkBounds;
+  std::vector<std::optional<Box2d>> characterInk;  ///< Extents of the characters.
   std::vector<Box2d> glyphPathBounds;
   bool bitmapMetricsAvailable = false;
   bool bitmapDecoded = false;
@@ -154,7 +156,8 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
                         std::string_view selector = {}, bool corruptSbixPng = false,
                         std::string_view svgGlyph = {}, bool trustedFont = true,
                         bool captureConversions = false,
-                        const std::vector<ExtraTable>& extraTables = {}) {
+                        const std::vector<ExtraTable>& extraTables = {},
+                        std::optional<std::size_t> maximumDecodeWork = std::nullopt) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   const std::string source =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96")svg"
@@ -211,6 +214,9 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
     ADD_FAILURE() << "Active renderer is unavailable";
     return {};
   }
+  if (maximumDecodeWork) {
+    LimitGlyphDecodeWork(*renderer, *maximumDecodeWork);
+  }
   RendererDriver(*renderer).draw(document);
   result.stats = renderer->resourceStats();
   result.bitmap = SnapshotActiveFrame(*renderer);
@@ -227,6 +233,10 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
   TextEngine& engine = registry.ctx().get<TextEngine>();
   const auto& geometry = engine.ensureComputedTextGeometryComponent(selected->entityHandle());
   result.inkBounds = engine.computedInkBounds(selected->entityHandle());
+  for (const auto& character : geometry.characters) {
+    result.characterInk.push_back(character.hasExtent ? std::optional(character.extent)
+                                                      : std::nullopt);
+  }
   for (const Path& path : engine.computedGlyphPaths(selected->entityHandle())) {
     result.glyphPathBounds.push_back(path.bounds());
   }
@@ -311,6 +321,186 @@ TEST(BitmapGlyphPaintOrderTest, ColrLayerIsDrawnInItsPaletteColor) {
   const SceneRender reference =
       RenderScene(R"(<text x="16" y="80" fill="red">A</text>)", /*includeSbix=*/false);
   editor::tests::CompareBitmapToBitmap(colored.bitmap, reference.bitmap, "colr_layer_color",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// Draw a scene with a version 1 color glyph for "A": its own outline in red, with a clip box. The
+/// box is 320 font units high, and one user unit of the scene is 16 font units.
+/// @param body Content of the SVG document.
+/// @param right256 High byte of the right side of the box. The low byte is 0x40.
+/// @param left256 High byte of the left side of the box. The low byte is zero.
+/// @param nested Whether the box belongs to another color glyph, which is all that "A" draws.
+SceneRender RenderClippedColorGlyph(std::string_view body, std::uint8_t right256,
+                                    std::uint8_t left256 = 0, bool nested = false) {
+  const std::vector<std::uint8_t> cpal = {0, 0, 0,  1, 0, 1, 0, 1,    0,
+                                          0, 0, 14, 0, 0, 0, 0, 0xff, 0xff};
+  std::vector<std::uint8_t> colr = {
+      0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,                      // Version 1, no records of
+                                                                     // version 0.
+      0, 0, 0, 34, 0, 0, 0, 0, 0, 0, 0, 55, 0, 0, 0, 0, 0, 0, 0, 0,  // Offsets of the lists.
+      0, 0, 0, 1, 0, 2, 0, 0, 0, 10,                  // Base glyph list: glyph 2 is painted
+                                                      // by the next.
+      10, 0, 0, 6, 0, 2,                              // PaintGlyph: outline of glyph 2.
+      2, 0, 0, 0x40, 0,                               // PaintSolid: color 0.
+      1, 0, 0, 0, 1, 0, 2, 0, 2, 0, 0, 12,            // Clip list: one box for
+                                                      // glyph 2.
+      1, left256, 0, 0, 0, right256, 0x40, 1, 0x40};  // Box: left, bottom, right and top side.
+  if (nested) {
+    // Glyph 1 gets the paint and the box, and glyph 2 is a PaintColrGlyph of glyph 1.
+    colr = {0,  1,       0, 0,    0, 0,        0,    0, 0,   0,  0, 0,  0, 0,                     //
+            0,  0,       0, 34,   0, 0,        0,    0, 0,   0,  0, 64, 0, 0, 0, 0,  0, 0, 0, 0,  //
+            0,  0,       0, 2,    0, 1,        0,    0, 0,   16, 0, 2,  0, 0, 0, 27,              //
+            10, 0,       0, 6,    0, 2,                                                           //
+            2,  0,       0, 0x40, 0,                                                              //
+            11, 0,       1,                                                                       //
+            1,  0,       0, 0,    1, 0,        1,    0, 1,   0,  0, 12,                           //
+            1,  left256, 0, 0,    0, right256, 0x40, 1, 0x40};
+  }
+  return RenderScene(body, /*includeSbix=*/false, "#probe", /*corruptSbixPng=*/false,
+                     /*svgGlyph=*/{}, /*trustedFont=*/true, /*captureConversions=*/false,
+                     {{"CPAL", cpal}, {"COLR", colr}});
+}
+
+TEST(BitmapGlyphPaintOrderTest, ColorGlyphIsClippedToItsClipBox) {
+  const SceneRender clipped =
+      RenderClippedColorGlyph(R"(<text id="probe" x="16" y="80">A</text>)", /*right256=*/1);
+  // The box is 0x140 = 320 units wide and high, so it is a square of 20 user units above (16, 80).
+  // An edge that starts at the box is rounded a little differently than one that starts outside, so
+  // the pixels along the slanted edges can differ slightly.
+  const SceneRender reference = RenderScene(
+      R"svg(<clipPath id="box"><rect x="16" y="60" width="20" height="20"/></clipPath>
+         <g clip-path="url(#box)"><text x="16" y="80" fill="red">A</text></g>)svg",
+      /*includeSbix=*/false);
+  editor::tests::CompareBitmapToBitmap(
+      clipped.bitmap, reference.bitmap, "colr_clip_box",
+      {.threshold = 0.02f, .maxMismatchedPixels = 25, .includeAntiAliasing = true});
+  EXPECT_THAT(clipped.inkBounds.topLeft.y, testing::DoubleNear(60.0, 1e-3));
+  EXPECT_THAT(clipped.inkBounds.bottomRight.x, testing::DoubleNear(36.0, 1e-3));
+}
+
+TEST(BitmapGlyphPaintOrderTest, NestedColorGlyphIsClippedToItsOwnClipBox) {
+  constexpr std::string_view kText = R"(<text id="probe" x="16" y="80">A</text>)";
+  const SceneRender direct = RenderClippedColorGlyph(kText, /*right256=*/1);
+  const SceneRender nested =
+      RenderClippedColorGlyph(kText, /*right256=*/1, /*left256=*/0, /*nested=*/true);
+  editor::tests::CompareBitmapToBitmap(nested.bitmap, direct.bitmap, "colr_nested_clip_box",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(BitmapGlyphPaintOrderTest, ClippedLayerIsChargedToTheTextBudget) {
+  // Clipping can make a path larger than its outline in the font, so the charge for reading the
+  // outline does not cover it.
+  constexpr std::string_view kText = R"(<text id="probe" x="16" y="80">A</text>)";
+  const SceneRender clipped = RenderClippedColorGlyph(kText, /*right256=*/1);
+  const SceneRender hidden = RenderClippedColorGlyph(kText, /*right256=*/0x41, /*left256=*/0x40);
+  EXPECT_THAT(clipped.stats.textMaterializationPoints,
+              testing::Gt(hidden.stats.textMaterializationPoints));
+}
+
+/// Clip box in font units: left, bottom, right and top side.
+using TestClipBox = std::array<std::int16_t, 4>;
+
+/// Draw \p text, where "A" is a version 1 color glyph with \p layers equal layers and a clip box.
+/// All glyphs are at (16, 80), except the last one, which is 40 user units further right.
+SceneRender RenderLayeredColorGlyphs(const std::string& text, std::uint8_t layers,
+                                     const TestClipBox& box,
+                                     std::optional<std::size_t> maximumDecodeWork = std::nullopt) {
+  const std::vector<std::uint8_t> cpal = {0, 0, 0,  1, 0, 1, 0, 1,    0,
+                                          0, 0, 14, 0, 0, 0, 0, 0xff, 0xff};
+  // Behind the layer list: PaintColrLayers, PaintGlyph and PaintSolid.
+  const std::size_t paints = 48u + layers * 4u;
+  std::vector<std::uint8_t> colr = {0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  tests::AppendBe32(colr, 34);                                       // Base glyph list.
+  tests::AppendBe32(colr, 44);                                       // Layer list.
+  tests::AppendBe32(colr, static_cast<std::uint32_t>(paints + 17));  // Clip list.
+  tests::AppendBe32(colr, 0);
+  tests::AppendBe32(colr, 0);
+  colr.insert(colr.end(), {0, 0, 0, 1, 0, 2});  // Glyph 2 is painted by all layers.
+  tests::AppendBe32(colr, static_cast<std::uint32_t>(paints - 34));
+  tests::AppendBe32(colr, layers);
+  for (std::size_t i = 0; i < layers; ++i) {
+    tests::AppendBe32(colr, static_cast<std::uint32_t>(paints - 44 + 6));
+  }
+  colr.insert(colr.end(), {1, layers, 0, 0, 0, 0});
+  colr.insert(colr.end(), {10, 0, 0, 6, 0, 2, 2, 0, 0, 0x40, 0});
+  colr.insert(colr.end(), {1, 0, 0, 0, 1, 0, 2, 0, 2, 0, 0, 12, 1});
+  for (const std::int16_t side : box) {
+    tests::AppendBe16(colr, static_cast<std::uint16_t>(side));
+  }
+  std::string positions;
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    positions += i + 1 == text.size() ? "56" : "16 ";
+  }
+  return RenderScene("<text id=\"probe\" y=\"80\" x=\"" + positions + "\">" + text + "</text>",
+                     /*includeSbix=*/false, "#probe", /*corruptSbixPng=*/false, /*svgGlyph=*/{},
+                     /*trustedFont=*/true, /*captureConversions=*/false,
+                     {{"CPAL", cpal}, {"COLR", colr}}, maximumDecodeWork);
+}
+
+/// A box around the whole glyph.
+constexpr TestClipBox kBoxAroundGlyph = {-0x4000, -0x4000, 0x4000, 0x4000};
+/// A square of 80 user units above the baseline. It cuts off the part of the glyph below that.
+constexpr TestClipBox kBoxAboveBaseline = {0, 0, 1280, 1280};
+
+TEST(BitmapGlyphPaintOrderTest, ManyColorGlyphsInsideTheirClipBoxHaveExactBounds) {
+  const SceneRender few = RenderLayeredColorGlyphs("AA", 15, kBoxAroundGlyph);
+  const SceneRender many = RenderLayeredColorGlyphs(std::string(40, 'A'), 15, kBoxAroundGlyph);
+  // Layout may spend 2^20 units of work on the bounds, and the renderer counts the same work. If
+  // every box counted like a clipped one, with ten times the work of the outline instead of one and
+  // a half times, the text would be past the limit.
+  constexpr std::size_t kLayoutLimit = std::size_t{1} << 20u;
+  EXPECT_THAT(many.stats.textGlyphDecodeWork,
+              testing::AllOf(testing::Gt(kLayoutLimit * 3 / 20), testing::Lt(kLayoutLimit)));
+
+  ASSERT_THAT(few.characterInk, testing::SizeIs(2));
+  ASSERT_THAT(many.characterInk, testing::SizeIs(40));
+  EXPECT_THAT(few.characterInk.back(), testing::Ne(std::nullopt));
+  EXPECT_THAT(many.characterInk.back(), testing::Eq(few.characterInk.back()));
+  EXPECT_THAT(many.inkBounds, testing::Eq(few.inkBounds));
+}
+
+TEST(BitmapGlyphPaintOrderTest, ClipBoxesBoundColorGlyphsPastTheWorkLimit) {
+  const SceneRender many = RenderLayeredColorGlyphs(std::string(80, 'A'), 30, kBoxAboveBaseline);
+  ASSERT_THAT(many.characterInk, testing::SizeIs(80));
+  EXPECT_THAT(many.characterInk, testing::Not(testing::Contains(std::nullopt)));
+  // The first glyph is measured. The last one is past the limit, and its extent is the box.
+  EXPECT_THAT(many.characterInk.front(), testing::Not(testing::Optional(Box2d({16, 0}, {96, 80}))));
+  EXPECT_THAT(many.characterInk.back(), testing::Optional(Box2d({56, 0}, {136, 80})));
+  EXPECT_THAT(many.inkBounds, testing::Eq(Box2d({16, 0}, {136, 80})));
+}
+
+TEST(BitmapGlyphPaintOrderTest, PlainGlyphKeepsItsBoundsPastTheWorkLimitOfColorGlyphs) {
+  const SceneRender few = RenderLayeredColorGlyphs("AB", 1, kBoxAboveBaseline);
+  const SceneRender many =
+      RenderLayeredColorGlyphs(std::string(80, 'A') + "B", 30, kBoxAboveBaseline);
+  ASSERT_THAT(few.characterInk, testing::SizeIs(2));
+  ASSERT_THAT(many.characterInk, testing::SizeIs(81));
+  EXPECT_THAT(few.characterInk.back(), testing::Ne(std::nullopt));
+  EXPECT_THAT(many.characterInk.back(), testing::Eq(few.characterInk.back()));
+}
+
+TEST(BitmapGlyphPaintOrderTest, TooMuchClippingRefusesTheText) {
+  const SceneRender whole = RenderLayeredColorGlyphs("A", 4, kBoxAroundGlyph);
+  const std::size_t plainWork = whole.stats.textGlyphDecodeWork;
+  ASSERT_THAT(plainWork, testing::Gt(0u));
+  EXPECT_THAT(RenderLayeredColorGlyphs("A", 4, kBoxAroundGlyph, plainWork)
+                  .stats.textMaterializationBudgetRejected,
+              testing::IsFalse());
+
+  // The limit is enough to read the outlines, but not to clip them as well.
+  const SceneRender refused = RenderLayeredColorGlyphs("A", 4, kBoxAboveBaseline, plainWork);
+  EXPECT_THAT(refused.stats.textMaterializationBudgetRejected, testing::IsTrue());
+  const SceneRender blank = RenderScene(R"(<text x="16" y="80"></text>)", /*includeSbix=*/false);
+  editor::tests::CompareBitmapToBitmap(refused.bitmap, blank.bitmap, "colr_clip_refused",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(BitmapGlyphPaintOrderTest, ColorGlyphOutsideItsClipBoxDrawsNothing) {
+  // The box starts at 0x4000 units, far to the right of the glyph.
+  const SceneRender hidden = RenderClippedColorGlyph(R"(<text id="probe" x="16" y="80">A</text>)",
+                                                     /*right256=*/0x41, /*left256=*/0x40);
+  const SceneRender blank = RenderScene(R"(<text x="16" y="80"></text>)", /*includeSbix=*/false);
+  editor::tests::CompareBitmapToBitmap(hidden.bitmap, blank.bitmap, "colr_clip_box_empty",
                                        editor::tests::PixelmatchIdentityParams());
 }
 

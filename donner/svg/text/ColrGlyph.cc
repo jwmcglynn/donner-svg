@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "donner/base/MathUtils.h"
+#include "donner/base/PathClip.h"
 
 namespace donner::svg {
 namespace {
@@ -257,13 +258,76 @@ std::optional<std::vector<ColrGlyphLayer>> QueryColrV0(const Reader& colr, const
   return ReadColrV0Layers(colr, cpal, hdr->layerOff, *firstLayer, *numLayers, numGlyphs);
 }
 
+/// Reads the clip boxes of a COLR v1 table.
+class ClipListReader {
+public:
+  /// @param colr Whole `COLR` table.
+  /// @param offset Offset of its `ClipList`, or zero if it has none.
+  ClipListReader(const Reader& colr, std::size_t offset) : colr_(colr), offset_(offset) {}
+
+  /// Find the clip box of a glyph.
+  /// @param glyphId Glyph to look for.
+  /// @param[out] box Box of the glyph, or `std::nullopt` if it has none.
+  /// @return False if the list is malformed, or if the box varies with the font's axes.
+  bool find(std::uint16_t glyphId, std::optional<Box2d>& box) const {
+    box.reset();
+    if (offset_ == 0u) {
+      return true;
+    }
+    const auto format = colr_.u8(offset_);
+    const auto count = colr_.u32(offset_ + 1u);
+    if (format != 1u || !count || *count > (colr_.size() - offset_ - kHeaderSize) / kRecordSize) {
+      return false;
+    }
+
+    // SPEC: The records are sorted by their first glyph, and their ranges do not overlap.
+    std::size_t begin = 0;
+    std::size_t end = *count;
+    while (begin < end) {
+      const std::size_t middle = begin + (end - begin) / 2u;
+      const std::size_t record = offset_ + kHeaderSize + middle * kRecordSize;
+      if (glyphId < *colr_.u16(record)) {
+        end = middle;
+      } else if (glyphId > *colr_.u16(record + 2u)) {
+        begin = middle + 1u;
+      } else {
+        box = readBox(offset_ + *colr_.u24(record + 4u));
+        return box.has_value();
+      }
+    }
+    return true;
+  }
+
+private:
+  static constexpr std::size_t kHeaderSize = 5;  ///< Format and number of records.
+  static constexpr std::size_t kRecordSize = 7;  ///< First glyph, last glyph and offset of the box.
+
+  /// Read a `ClipBox` of format 1. Format 2 needs the variation data, which is not read.
+  std::optional<Box2d> readBox(std::size_t box) const {
+    const auto format = colr_.u8(box);
+    const auto xMin = colr_.i16(box + 1u);
+    const auto yMin = colr_.i16(box + 3u);
+    const auto xMax = colr_.i16(box + 5u);
+    const auto yMax = colr_.i16(box + 7u);
+    if (format != 1u || !xMin || !yMin || !xMax || !yMax || *xMin > *xMax || *yMin > *yMax) {
+      return std::nullopt;
+    }
+    return Box2d(Vector2d(*xMin, *yMin), Vector2d(*xMax, *yMax));
+  }
+
+  const Reader& colr_;
+  std::size_t offset_;
+};
+
 struct ColrV1Context {
   const Reader& colr;
   const CpalPalette& cpal;
   std::uint32_t baseGlyphListOffset = 0;
   std::uint32_t layerListOffset = 0;
   std::uint16_t numGlyphs = 0;
+  ClipListReader clipList;
   std::vector<ColrGlyphLayer> layers;
+  std::vector<ColrClipBox> clipBoxes;  ///< Boxes of the glyphs that are being evaluated.
   std::unordered_set<std::size_t> activeOffsets;
   std::size_t visitedPaints = 0;
 
@@ -350,8 +414,8 @@ struct ColrV1Context {
     } else {
       foregroundAlpha = std::clamp(*alpha, 0.0, 1.0);
     }
-    layers.push_back(
-        ColrGlyphLayer{static_cast<int>(*pendingGlyph), color, foregroundAlpha, glyphFromPaint});
+    layers.push_back(ColrGlyphLayer{static_cast<int>(*pendingGlyph), color, foregroundAlpha,
+                                    glyphFromPaint, clipBoxes});
     return true;
   }
 
@@ -495,8 +559,28 @@ struct ColrV1Context {
       return evaluatePaint(paintOffset + *rel, glyphFromPaint, *glyphId, depth + 1u);
     }
     const auto glyphId = colr.u16(paintOffset + 1u);
-    const auto sub = glyphId && *glyphId < numGlyphs ? findBasePaintOffset(*glyphId) : std::nullopt;
-    return sub && evaluatePaint(*sub, glyphFromPaint, std::nullopt, depth + 1u);
+    return glyphId && *glyphId < numGlyphs && evalBaseGlyph(*glyphId, glyphFromPaint, depth + 1u);
+  }
+
+  /// Evaluate the paint graph of a color glyph inside its clip box.
+  /// @param glyphId Glyph with a paint graph.
+  /// @param drawnGlyphFromGlyph Transform to the color glyph that is drawn.
+  /// @param depth Depth of the root of the graph.
+  bool evalBaseGlyph(std::uint16_t glyphId, const Transform2d& drawnGlyphFromGlyph,
+                     std::size_t depth) {
+    const auto paintOffset = findBasePaintOffset(glyphId);
+    std::optional<Box2d> box;
+    if (!paintOffset || !clipList.find(glyphId, box)) {
+      return false;
+    }
+    if (box) {
+      clipBoxes.push_back(ColrClipBox{*box, drawnGlyphFromGlyph});
+    }
+    const bool result = evaluatePaint(*paintOffset, drawnGlyphFromGlyph, std::nullopt, depth);
+    if (box) {
+      clipBoxes.pop_back();
+    }
+    return result;
   }
 
   bool dispatchTransform(std::uint8_t format, std::size_t paintOffset,
@@ -552,14 +636,20 @@ std::optional<std::vector<ColrGlyphLayer>> QueryColrV1(const Reader& colr, const
   const auto baseGlyphListOffset = colr.u32(14);
   const auto layerListOffset = colr.u32(18);
   const auto clipListOffset = colr.u32(22);
-  if (!baseGlyphListOffset || !layerListOffset || !clipListOffset || *baseGlyphListOffset == 0u ||
-      *clipListOffset != 0u) {
+  if (!baseGlyphListOffset || !layerListOffset || !clipListOffset || *baseGlyphListOffset == 0u) {
     return std::nullopt;
   }
-  ColrV1Context ctx{colr, cpal, *baseGlyphListOffset, *layerListOffset, numGlyphs, {}, {}, 0};
-  const auto paintOffset = ctx.findBasePaintOffset(glyphId);
-  if (!paintOffset || !ctx.evaluatePaint(*paintOffset, Transform2d(), std::nullopt, 0) ||
-      ctx.layers.empty()) {
+  ColrV1Context ctx{colr,
+                    cpal,
+                    *baseGlyphListOffset,
+                    *layerListOffset,
+                    numGlyphs,
+                    ClipListReader(colr, *clipListOffset),
+                    {},
+                    {},
+                    {},
+                    0};
+  if (!ctx.evalBaseGlyph(glyphId, Transform2d(), 0) || ctx.layers.empty()) {
     return std::nullopt;
   }
   return ctx.layers;
@@ -594,6 +684,48 @@ std::optional<ColrFontTables> ReadColrFontTables(const FontManager& manager, Fon
              : std::nullopt;
 }
 
+/// Convert a transform in design units with y pointing up to pixels with y pointing down.
+Transform2d PixelsFromDesignTransform(const Transform2d& design, double pixelsPerDesignUnit) {
+  Transform2d pixels;
+  pixels.data[0] = design.data[0];
+  pixels.data[1] = -design.data[1];
+  pixels.data[2] = -design.data[2];
+  pixels.data[3] = design.data[3];
+  pixels.data[4] = design.data[4] * pixelsPerDesignUnit;
+  pixels.data[5] = -design.data[5] * pixelsPerDesignUnit;
+  return pixels;
+}
+
+/// Clipping work for one point of a path and one box, in the unit of
+/// \ref FontManager::GlyphOutlineComplexity::work.
+constexpr std::size_t kClipWorkPerPoint = 40;
+
+/// Cut a path in the pixels of the drawn color glyph at a clip box.
+Path ClipToColrBox(const Path& path, const ColrClipBox& clip, double pixelsPerDesignUnit,
+                   const std::function<bool(std::size_t)>& admitClip) {
+  const Box2d box(Vector2d(clip.box.topLeft.x, -clip.box.bottomRight.y) * pixelsPerDesignUnit,
+                  Vector2d(clip.box.bottomRight.x, -clip.box.topLeft.y) * pixelsPerDesignUnit);
+  const Transform2d glyphFromBox =
+      PixelsFromDesignTransform(clip.glyphFromBox, pixelsPerDesignUnit);
+  const Transform2d boxFromGlyph = glyphFromBox.inverse();
+  // INVARIANT: A box without an area has no inverse transform, and nothing is inside it.
+  if (!IsFiniteTransform(boxFromGlyph)) {
+    return Path();
+  }
+  const bool turned = !clip.glyphFromBox.isIdentity();
+  const Path inBox = turned ? path.transformed(boxFromGlyph) : path;
+  if (RectContainsPath(box, inBox)) {
+    return path;
+  }
+  // INVARIANT: Each box can make the path longer, so the charge depends on its size here and not on
+  // that of the outline in the font.
+  if (admitClip && !admitClip(inBox.points().size() * kClipWorkPerPoint)) {
+    return Path();
+  }
+  const Path clipped = ClipPathToRect(inBox, box);
+  return turned ? clipped.transformed(glyphFromBox) : clipped;
+}
+
 }  // namespace
 
 std::optional<std::vector<ColrGlyphLayer>> QueryColrGlyphLayers(const FontManager& manager,
@@ -611,6 +743,37 @@ std::optional<std::vector<ColrGlyphLayer>> QueryColrGlyphLayers(const FontManage
     }
   }
   return version <= 1u ? QueryColrV0(colr, tables->cpal, glyphId, tables->numGlyphs) : std::nullopt;
+}
+
+Path PlaceColrLayerOutline(const Path& outline, const ColrGlyphLayer& layer,
+                           double pixelsPerDesignUnit,
+                           const std::function<bool(std::size_t)>& admitClip) {
+  Path placed = outline;
+  if (!layer.glyphFromLayer.isIdentity()) {
+    placed =
+        placed.transformed(PixelsFromDesignTransform(layer.glyphFromLayer, pixelsPerDesignUnit));
+  }
+  for (const ColrClipBox& clip : layer.clipBoxes) {
+    placed = ClipToColrBox(placed, clip, pixelsPerDesignUnit, admitClip);
+  }
+  return placed;
+}
+
+std::optional<Box2d> ColrLayersClipBounds(std::span<const ColrGlyphLayer> layers) {
+  std::optional<Box2d> bounds;
+  for (const ColrGlyphLayer& layer : layers) {
+    if (layer.clipBoxes.empty() || !IsFiniteTransform(layer.clipBoxes.front().glyphFromBox)) {
+      continue;
+    }
+    const ColrClipBox& outermost = layer.clipBoxes.front();
+    const Box2d box = outermost.glyphFromBox.transformBox(outermost.box);
+    if (bounds) {
+      bounds->addBox(box);
+    } else {
+      bounds = box;
+    }
+  }
+  return bounds;
 }
 
 }  // namespace donner::svg

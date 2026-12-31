@@ -1,15 +1,28 @@
 #pragma once
 /// @file
-/// Bounded OpenType `COLR` (v0 and solid/transformed v1 subset) + `CPAL` glyph inspection.
+/// Bounded OpenType `COLR` (v0 and solid/transformed/clipped v1 subset) + `CPAL` glyph inspection.
 
+#include <cstddef>
+#include <functional>
 #include <optional>
+#include <span>
 #include <vector>
 
+#include "donner/base/Box.h"
+#include "donner/base/Path.h"
 #include "donner/base/Transform.h"
 #include "donner/css/Color.h"
 #include "donner/svg/resources/FontManager.h"
 
 namespace donner::svg {
+
+/// Clip box of a COLR v1 glyph.
+struct ColrClipBox {
+  Box2d box;                 ///< Box in the design units of its glyph, with y pointing up.
+  Transform2d glyphFromBox;  ///< Transform to the design units of the color glyph that is drawn.
+
+  bool operator==(const ColrClipBox&) const = default;
+};
 
 /// One vector outline layer resolved from an OpenType `COLR` + `CPAL` color glyph.
 struct ColrGlyphLayer {
@@ -26,6 +39,10 @@ struct ColrGlyphLayer {
   /// Optional transform mapping layer-glyph design units to base-glyph design units (identity for
   /// COLR v0).
   Transform2d glyphFromLayer;
+
+  /// Clip boxes of the color glyph and of the color glyphs nested in it that contain the layer,
+  /// from the outside in. Only what is inside all of them is drawn.
+  std::vector<ColrClipBox> clipBoxes;
 };
 
 /// Resolve the paint layers for one glyph from a validated font's `COLR` and `CPAL` tables.
@@ -34,5 +51,26 @@ struct ColrGlyphLayer {
 /// entry, or the color record exceeds safety bounds or uses an unsupported COLR v1 paint format.
 [[nodiscard]] std::optional<std::vector<ColrGlyphLayer>> QueryColrGlyphLayers(
     const FontManager& manager, FontHandle font, int glyphIndex);
+
+/**
+ * Place the outline of a layer in its color glyph and apply the clip boxes.
+ *
+ * @param outline Upright outline of the layer's glyph, scaled to pixels, with y pointing down.
+ * @param layer Layer that the outline belongs to.
+ * @param pixelsPerDesignUnit Scale of \p outline.
+ * @param admitClip Called before each box that cuts the path, with the work in the unit of \ref
+ * FontManager::GlyphOutlineComplexity::work. If it returns false, the result is empty. A null
+ * function admits everything.
+ * @return The outline in the pixels of the color glyph. It is empty if the clip boxes leave
+ * nothing.
+ */
+[[nodiscard]] Path PlaceColrLayerOutline(const Path& outline, const ColrGlyphLayer& layer,
+                                         double pixelsPerDesignUnit,
+                                         const std::function<bool(std::size_t)>& admitClip = {});
+
+/// Returns the bounds of the outermost clip boxes of \p layers in the design units of the color
+/// glyph, with y pointing up, or `std::nullopt` if no layer has a box. Layers without a box are not
+/// part of the bounds.
+[[nodiscard]] std::optional<Box2d> ColrLayersClipBounds(std::span<const ColrGlyphLayer> layers);
 
 }  // namespace donner::svg
