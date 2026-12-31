@@ -24319,27 +24319,49 @@ TEST_F(RendererRegressionTests, MaskWithAClipAroundAFileWithoutItsPathDoesNotSho
   }
 }
 
+/// The box in a file of \ref DocumentWithTheMostFiles.
+constexpr std::string_view kBoxOfAFile =
+    R"svg(<rect id="b" width="8" height="8" fill="#008000"/>)svg";
+
+/// `d` of \p shape and \p lines more lines, which have no length and add no ink.
+std::string DataWithLinesWithoutLength(std::string_view shape, int lines) {
+  std::string data(shape);
+  data += "M0 0";
+  for (int i = 0; i < lines; ++i) {
+    data += "h0";
+  }
+  return data;
+}
+
+/// A drawing in which each \p element shows another file with a green box, in rows of 8. It uses as
+/// many files as a document can load, so that they fill the 64 by 64 pixels. The box of the last
+/// file is \p lastBox.
+SVGDocument DocumentWithTheMostFiles(std::string_view element, const std::string& lastBox) {
+  const std::size_t limit = components::SubDocumentCache::Limits().maximumDocuments;
+  EXPECT_THAT(limit, testing::Eq(64u)) << "The files must fill the image, with 8 in each row.";
+  SvgFiles files;
+  std::string content;
+  for (std::size_t i = 0; i < limit; ++i) {
+    const std::string name = "cell-" + std::to_string(i) + ".svg";
+    files.emplace_back(name,
+                       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">)svg" +
+                           (i + 1 == limit ? lastBox : std::string(kBoxOfAFile)) + "</svg>");
+    content += "<" + std::string(element) + " href=\"" + name + (element == "use" ? "#b" : "") +
+               "\" x=\"" + std::to_string(i % 8 * 8) + "\" y=\"" + std::to_string(i / 8 * 8) +
+               "\" width=\"8\" height=\"8\"/>";
+  }
+  return ParseSvgWithFiles(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+          "</svg>",
+      files);
+}
+
 /// The shape of each file is there, also if a document uses as many files as it can load. A cache
 /// of one file that does not fit must not refuse the paths of the files after it.
 TEST_F(RendererRegressionTests, DocumentWithTheMostFilesShowsTheShapeOfEachFile) {
-  const std::size_t limit = components::SubDocumentCache::Limits().maximumDocuments;
-  ASSERT_THAT(limit, testing::Eq(64u)) << "The files must fill the image, with 8 in each row.";
   for (const std::string_view element : {"use", "image"}) {
     SCOPED_TRACE(element);
-    SvgFiles files;
-    std::string content;
-    for (std::size_t i = 0; i < limit; ++i) {
-      const std::string name = "cell-" + std::to_string(i) + ".svg";
-      files.emplace_back(name, R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
-                                   <rect id="b" width="8" height="8" fill="#008000"/></svg>)svg");
-      content += "<" + std::string(element) + " href=\"" + name + (element == "use" ? "#b" : "") +
-                 "\" x=\"" + std::to_string(i % 8 * 8) + "\" y=\"" + std::to_string(i / 8 * 8) +
-                 "\" width=\"8\" height=\"8\"/>";
-    }
-    SVGDocument document = ParseSvgWithFiles(
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
-            "</svg>",
-        files);
+    SVGDocument document = DocumentWithTheMostFiles(element, std::string(kBoxOfAFile));
     ExpectImageInEachFrame(document, ImageOfTheLeft(64), "document_with_the_most_files");
 
     const std::unique_ptr<RendererInterface> renderer =
@@ -24348,6 +24370,25 @@ TEST_F(RendererRegressionTests, DocumentWithTheMostFilesShowsTheShapeOfEachFile)
     EXPECT_THAT(renderer->resourceStats().geometryBudgetRejected,
                 testing::Eq(ActiveRendererBackend() == RendererBackend::Geode))
         << "Premise: Geode keeps caches for each file, and not all of them fit";
+    EXPECT_THAT(document.registry()
+                    .ctx()
+                    .get<components::DocumentResourceFamilyContext>()
+                    .budget->securityStats()
+                    .rejectedReservations,
+                testing::Eq(0u));
+  }
+}
+
+/// The shape of the last file is there, also if its path is larger than what the caches of the
+/// files before it leave free.
+TEST_F(RendererRegressionTests, CachesOfTheMostFilesLeaveRoomForALargePathInTheLastFile) {
+  // The path needs at least 1.2 MiB, and the caches of the other files leave less than 1 MiB.
+  const std::string lastBox = R"svg(<path id="b" fill="#008000" d=")svg" +
+                              DataWithLinesWithoutLength("M0 0H8V8H0z", 45'000) + "\"/>";
+  for (const std::string_view element : {"use", "image"}) {
+    SCOPED_TRACE(element);
+    SVGDocument document = DocumentWithTheMostFiles(element, lastBox);
+    ExpectImageInEachFrame(document, ImageOfTheLeft(64), "large_path_in_the_last_file");
     EXPECT_THAT(document.registry()
                     .ctx()
                     .get<components::DocumentResourceFamilyContext>()
@@ -24400,12 +24441,8 @@ TEST_F(RendererRegressionTests, LargePhotoLeavesRoomForAPathThatIsAddedLater) {
     editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), photo, "large_photo",
                                          editor::tests::PixelmatchIdentityParams());
 
-    // The lines without a length add no ink to the rectangle.
-    std::string path = "M32 0H64V64H32zM32 0";
-    for (int i = 0; i < testCase.lines; ++i) {
-      path += "h0";
-    }
-    const auto edit = document.querySelector("#p")->setAttribute("d", path);
+    const auto edit = document.querySelector("#p")->setAttribute(
+        "d", DataWithLinesWithoutLength("M32 0H64V64H32z", testCase.lines));
     EXPECT_THAT(edit.has_value(), testing::IsTrue()) << "the document refused the edit";
     renderer->draw(document);
     editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), photoAndPath,
