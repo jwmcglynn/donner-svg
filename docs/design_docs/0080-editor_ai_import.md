@@ -1,10 +1,10 @@
 # Design: Editor-Only Adobe Illustrator (.ai) Import
 
 **Status:** In Progress. Tracking issue [#4005](https://github.com/jwmcglynn/donner/issues/4005)
-covers editor-only import of PDF-compatible `.ai` files into editable SVG documents. Core PDF
-parsing, stream filters, vector-to-SVG conversion, fuzzing, and tests live under
-`donner/editor/ai_import`; layers, shadings, clipping, blend modes, text, embedded rasters, and
-editor UI wiring follow next.
+covers editor-only import of PDF-compatible `.ai` files into editable SVG documents. Milestone 1
+([#4017](https://github.com/jwmcglynn/donner-svg/pull/4017)) is merged; Milestone 2 (layers,
+shadings, clipping, blend modes, text, embedded rasters, and native/browser editor UI wiring) is
+implemented under `donner/editor/` and awaiting review and CI completion.
 **Author:** Donner Contributors
 **Model:** Not recorded
 **Created:** 2026-12-30
@@ -49,11 +49,11 @@ gain zero new dependencies or code size.
 
 ## Next Steps
 
-- Complete the core bounded PDF container, stream filter pipeline, vector-to-SVG converter, unit
-  tests, and structured fuzzer under `//donner/editor/ai_import`.
-- Extend the converter with layers (`/OC`), axial/radial gradients, clipping paths, opacity/blend
-  modes, basic text, and embedded rasters, then wire `File -> Open / Import .ai` and drag-and-drop
-  in the native and browser editor shells.
+- Complete final review, CI verification, and merge of Milestone 2 under `//donner/editor/...`
+  (layers, axial/radial gradients, clipping paths, opacity/blend modes, basic text, embedded
+  rasters, and native/browser editor UI wiring).
+- Consider follow-up fidelity improvements beyond Milestone 2 (for example `/SMask`/`/Mask`
+  compositing, Type 3/text-clipping modes, and richer PDF font metrics).
 
 ## Implementation Plan
 
@@ -72,14 +72,14 @@ Tracked by [#4005](https://github.com/jwmcglynn/donner/issues/4005).
         (`//donner/editor/ai_import:ai_import_tests`,
         `//donner/editor/ai_import:ai_import_structured_fuzzer`, and
         `//donner/editor/ai_import:ai_import_structured_fuzzer_soak`)
-- [ ] Milestone 2: Rich constructs and editor UI wiring
-  - [ ] Optional Content Groups (`/OC`) mapped to named `<g>` layers
-  - [ ] Axial and radial shadings (`/Shading` Types 2 and 3) mapped to SVG gradients
-  - [ ] Clipping paths (`W`, `W*`) mapped to `<clipPath>`
-  - [ ] Opacity and blend modes (`/ExtGState` `/ca`, `/CA`, `/BM`)
-  - [ ] Basic text extraction with standard encodings and `ToUnicode` CMap decoding
-  - [ ] Embedded raster XObjects (`/Subtype /Image`) as bounded data URIs
-  - [ ] Editor UI wiring (`File -> Open / Import .ai`, browser picker, and drag-and-drop)
+- [x] Milestone 2: Rich constructs and editor UI wiring
+  - [x] Optional Content Groups (`/OC`) mapped to named `<g>` layers
+  - [x] Axial and radial shadings (`/Shading` Types 2 and 3) mapped to SVG gradients
+  - [x] Clipping paths (`W`, `W*`) mapped to `<clipPath>`
+  - [x] Opacity and blend modes (`/ExtGState` `/ca`, `/CA`, `/BM`)
+  - [x] Basic text extraction with standard encodings and `ToUnicode` CMap decoding
+  - [x] Embedded raster XObjects (`/Subtype /Image`) as bounded data URIs
+  - [x] Editor UI wiring (`File -> Open / Import .ai`, browser picker, and drag-and-drop)
 
 ## Proposed Architecture
 
@@ -117,7 +117,15 @@ paths emit an explicit `transform="matrix(...)"` attribute so stroke geometry st
   original compressed input bytes), filter chain length (8), content-stream operators (500,000),
   total path segments (60,000), emitted SVG elements (60,000), indirect reference resolution depth
   (16), tint-function nodes (256), tint-function stack/op count (64 / 1,024), `DeviceN` colorants
-  (32), visited `/Pages` nodes (10,000), and output SVG bytes (15 MiB, fitting within
+  (32), visited `/Pages` nodes (10,000), CMap entries (`maxCmapEntries`: 65,536, shared with a
+  document-wide 8 MiB CMap/font-cache byte budget covering `toUnicode`, code-space ranges,
+  `/Differences`, `/Widths`, and cached indirect fonts), shading stops (`maxShadingStops`: 32,
+  clamped to 2..9 emitted SVG stops), image dimensions (`maxImageDimension`: 4,096), image pixels
+  (`maxImagePixels`: 16,000,000), encoded image bytes (`maxImageBytes`: 8 MiB), document-wide
+  decoded text-input bytes (`max(maxSvgOutputBytes * 2, 1024)`), optional-content layer name bytes
+  (`min(maxSvgOutputBytes, 4 MiB)` with up to 4,096 cached indirect layers), parsed PDF function
+  array values (`max(maxArrayElements * 4, 4,096)` across shadings, color spaces, and images, with
+  up to 16,384 cached indirect shadings), and output SVG bytes (15 MiB, fitting within
   `XMLParser::Options` defaults of 65,536 elements and 16 MiB).
 - **No dynamic code execution:** No PostScript interpreter for arbitrary programs; only a bounded
   flat stack-machine subset (no nested blocks, loops, strings, or file access) evaluates

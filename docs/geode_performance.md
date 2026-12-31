@@ -526,9 +526,8 @@ image, a composite past the cap) allocates its uniform and bind group for that f
 - **Surface budget.** `RendererSurfaceBudget` admits at most 256 surfaces and 256 MiB of them at
   once in a frame. Because siblings take turns, it bounds the surfaces live at the same time, not
   the layers, masks and clips a frame draws. A reservation it refuses latches for the rest of the
-  frame: every later isolated layer draws its content without its opacity or blend, every later
-  `<mask>` draws the mask's own shapes and then its content, unmasked, into the target below it,
-  and every later path clip draws nothing. At 2048x2048 the
+  frame, and a later layer can then only take a surface that this frame gave back. An isolated
+  layer, a `<mask>` or a path clip that gets no surface does not draw its content. At 2048x2048 the
   byte limit holds 16 canvas-sized surfaces, so only surfaces held at once, such as layers nested
   that deep, reach it.
 - **Filters past the frame's limits run in tiles at full resolution.** A filter graph normally

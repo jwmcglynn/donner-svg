@@ -1281,6 +1281,8 @@ bool radialCirclesCoincide(const Vector2d& center, double radius, const Vector2d
           NearEquals(radius, focalRadius, kConcentricRadiusTolerance));
 }
 
+/// Resolves the `gradientTransform` of a gradient, or the identity if it has none.
+/// @return The transform, all zero if it is singular, or nullopt if it is not finite.
 std::optional<Transform2d> resolveGradientTransform(
     const components::ComputedLocalTransformComponent* maybeTransformComponent,
     const Box2d& viewBox, const FontMetrics& fontMetrics) {
@@ -1294,18 +1296,17 @@ std::optional<Transform2d> resolveGradientTransform(
   if (!maybeParentFromEntity.has_value()) {
     return std::nullopt;
   }
-  // Apply the `transform-origin` pivot in the same `Translate(-origin)*M*Translate(origin)` order
-  // used for shapes (LayoutSystem::getEntityFromParentTransform, #609). Donner's `operator*` is
-  // left-first (`A * B` applies A, then B), so the pivot-out `Translate(-origin)` must come first
-  // and the pivot-back `Translate(origin)` last. The reversed order pushes the gradient center off
-  // the shape, collapsing scaled radial gradients to a single stop color (#621).
+  // INVARIANT: Translate by `-origin` first, as LayoutSystem::getEntityFromParentTransform does for
+  // shapes. The other order moves the center of a scaled gradient off the shape (#621).
   const Transform2d pivotedParentFromEntity =
       Transform2d::Translate(-origin) * *maybeParentFromEntity * Transform2d::Translate(origin);
   if (!std::all_of(std::begin(pivotedParentFromEntity.data), std::end(pivotedParentFromEntity.data),
                    [](double value) { return std::isfinite(value); })) {
     return std::nullopt;
   }
-  return pivotedParentFromEntity;
+  // INVARIANT: Test the gradient's own transform. A transform after it can magnify the rounding
+  // error, and the product would then not count as singular.
+  return IsSingular(pivotedParentFromEntity) ? Transform2d::Scale(0.0) : pivotedParentFromEntity;
 }
 
 /// Whether \p bounds has no size on an axis, so that objectBoundingBox units do not exist in it.
@@ -1464,18 +1465,17 @@ bool GradientPaintsNothing(EntityHandle handle,
   return radial != nullptr && (radial->r.value < 0.0 || radial->fr.value < 0.0);
 }
 
-/// Makes the shader of the linear or radial gradient \p handle from its converted \p stops. One
-/// stop with a singular transform gives none.
+/// Makes the shader of the linear or radial gradient \p handle from its converted \p stops. A
+/// singular transform gives none.
 ///
 /// @param userSpaceViewBox View box that the lengths of a `userSpaceOnUse` gradient refer to.
 /// @param[out] lost Set if the shader cannot be made although \p pathFromGradientUnits is not
-///   singular.
+///   singular. The caller clears it.
 std::optional<tiny_skia::Shader> MakeLinearOrRadialShader(
     EntityHandle handle, const components::ComputedGradientComponent& gradient,
     const Box2d& userSpaceViewBox, const Transform2d& pathFromGradientUnits,
     std::vector<tiny_skia::GradientStop> stops, bool& lost) {
-  const bool singular = IsSingular(pathFromGradientUnits);
-  if (singular && stops.size() == 1) {
+  if (IsSingular(pathFromGradientUnits)) {
     return std::nullopt;
   }
   const bool objectBoundingBox = gradient.gradientUnits == GradientUnits::ObjectBoundingBox;
@@ -1490,7 +1490,6 @@ std::optional<tiny_skia::Shader> MakeLinearOrRadialShader(
     shader = instantiateRadialGradientShader(*radial, gradient, bounds, objectBoundingBox,
                                              std::move(stops), shaderTransform, lost);
   }
-  lost = lost && !singular;
   return shader;
 }
 
@@ -1542,6 +1541,97 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
   return MakeLinearOrRadialShader(handle, *computedGradient, userSpaceViewBox,
                                   pathFromGradientUnits.value_or(Transform2d()), std::move(stops),
                                   lost);
+}
+
+std::optional<tiny_skia::Shader> instantiateInlineLinearGradient(
+    const InlineGradient& gradient, std::vector<tiny_skia::GradientStop> stops,
+    tiny_skia::SpreadMode spread, bool& lost) {
+  const tiny_skia::Point tinyStart = toTinyPoint(gradient.start);
+  const tiny_skia::Point tinyEnd = toTinyPoint(gradient.end);
+  const float length = (tinyEnd - tinyStart).length();
+  if (!std::isfinite(length)) {
+    lost = true;
+    return std::nullopt;
+  }
+  if (length <= tiny_skia::kDegenerateThreshold) {
+    return tiny_skia::Shader(stops.back().color);
+  }
+  auto shader = tiny_skia::LinearGradient::create(tinyStart, tinyEnd, std::move(stops), spread,
+                                                  tiny_skia::Transform::identity());
+  if (!shader.has_value()) {
+    lost = true;
+    return std::nullopt;
+  }
+  return finishGradientShader(std::move(*shader), gradient.colorInterpolation);
+}
+
+std::optional<tiny_skia::Shader> instantiateInlineRadialGradient(
+    const InlineGradient& gradient, std::vector<tiny_skia::GradientStop> stops,
+    tiny_skia::SpreadMode spread, bool& lost) {
+  if (!std::isfinite(gradient.radius) || !std::isfinite(gradient.focalRadius) ||
+      gradient.radius < 0.0 || gradient.focalRadius < 0.0) {
+    return std::nullopt;
+  }
+  if (NearZero(gradient.radius)) {
+    return tiny_skia::Shader(stops.back().color);
+  }
+  if (radialCirclesCoincide(gradient.start, gradient.radius, gradient.focal,
+                            gradient.focalRadius)) {
+    return std::nullopt;
+  }
+  auto shader = tiny_skia::RadialGradient::create(
+      toTinyPoint(gradient.focal), NarrowToFloat(gradient.focalRadius), toTinyPoint(gradient.start),
+      NarrowToFloat(gradient.radius), std::move(stops), spread, tiny_skia::Transform::identity());
+  if (!shader.has_value()) {
+    lost = true;
+    return std::nullopt;
+  }
+  return finishGradientShader(std::move(*shader), gradient.colorInterpolation);
+}
+
+std::optional<tiny_skia::Shader> instantiateInlineGradientShader(RendererDrawBudget& drawBudget,
+                                                                 const InlineGradient& gradient,
+                                                                 const css::RGBA& currentColor,
+                                                                 float opacity, bool& lost) {
+  lost = false;
+  if (gradient.stops.empty() || !drawBudget.reserve({.gradientStops = gradient.stops.size()})) {
+    return std::nullopt;
+  }
+  std::vector<tiny_skia::GradientStop> stops;
+  stops.reserve(gradient.stops.size());
+  float minOffset = 0.0f;
+  for (const GradientStop& stop : gradient.stops) {
+    minOffset = std::max(std::clamp(stop.offset, 0.0f, 1.0f), minOffset);
+    stops.push_back(tiny_skia::GradientStop::create(
+        minOffset, toTinyColor(stop.color.resolve(currentColor, stop.opacity * opacity))));
+  }
+  if (stops.size() == 1) {
+    return tiny_skia::Shader(stops.front().color);
+  }
+  const tiny_skia::SpreadMode spread = toTinySpreadMode(gradient.spreadMethod);
+  return gradient.type == InlineGradient::Type::Linear
+             ? instantiateInlineLinearGradient(gradient, std::move(stops), spread, lost)
+             : instantiateInlineRadialGradient(gradient, std::move(stops), spread, lost);
+}
+
+std::optional<tiny_skia::Paint> tryMakeInlineGradientPaint(
+    tiny_skia::Paint paint, RendererDrawBudget& drawBudget,
+    RendererCssMaskWorkBudget& cssMaskWorkBudget, const components::ResolvedPaintServer& server,
+    const css::RGBA& currentColor, float opacity) {
+  const auto* inlineGradient = std::get_if<std::shared_ptr<const InlineGradient>>(&server);
+  if (inlineGradient == nullptr || *inlineGradient == nullptr) {
+    return std::nullopt;
+  }
+  bool lost = false;
+  if (std::optional<tiny_skia::Shader> shader = instantiateInlineGradientShader(
+          drawBudget, **inlineGradient, currentColor, opacity, lost)) {
+    paint.shader = std::move(*shader);
+    return paint;
+  }
+  if (lost && CanLeaveMark(server, currentColor, opacity)) {
+    cssMaskWorkBudget.recordRefusal();
+  }
+  return std::nullopt;
 }
 
 /// Bounds of \p path, or an empty box if \p paint has no reference to a paint server, which is all
@@ -1977,7 +2067,6 @@ private:
       allocationFailed_ = true;
       return std::nullopt;
     }
-    std::fill(mask->data().begin(), mask->data().end(), 0);
     return mask;
   }
 
@@ -2337,6 +2426,7 @@ void RendererTinySkia::beginFrame(const RenderViewport& viewport) {
     // after a change of size. If they stayed, a viewport that changes its size would hold masks of
     // every size.
     clipEpochSlots_.clear();
+    scratchPixmapPool_.clear();
     previousFrameSize_ = frame_.size();
   }
 }
@@ -2598,7 +2688,7 @@ void RendererTinySkia::pushIsolatedLayer(double opacity, MixBlendMode blendMode)
     surfaceStack_.push_back(std::move(frame));
     return;
   }
-  frame.pixmap = createTransparentPixmap(width, height);
+  frame.pixmap = acquireScratchPixmap(width, height);
   surfaceStack_.push_back(std::move(frame));
 }
 
@@ -2617,6 +2707,7 @@ void RendererTinySkia::popIsolatedLayer() {
     return;
   }
   compositePixmap(frame.pixmap, frame.opacity, frame.blendMode);
+  releaseScratchPixmap(std::move(frame.pixmap));
 }
 
 #ifdef DONNER_FILTERS_ENABLED
@@ -2728,12 +2819,12 @@ std::optional<RendererTinySkia::FilterAdmission> RendererTinySkia::admitFilterLa
 
 bool RendererTinySkia::initializeFilterSurface(SurfaceFrame& frame,
                                                const FilterAdmission& admission) {
-  frame.pixmap = createTransparentPixmap(admission.width, admission.height);
+  frame.pixmap = acquireScratchPixmap(admission.width, admission.height);
   if (admission.usesFillPaint) {
-    frame.fillPaintPixmap = createTransparentPixmap(admission.width, admission.height);
+    frame.fillPaintPixmap = acquireScratchPixmap(admission.width, admission.height);
   }
   if (admission.usesStrokePaint) {
-    frame.strokePaintPixmap = createTransparentPixmap(admission.width, admission.height);
+    frame.strokePaintPixmap = acquireScratchPixmap(admission.width, admission.height);
   }
   const bool allocationFailed = frame.pixmap.width() == 0 || frame.pixmap.height() == 0 ||
                                 (admission.usesFillPaint && !frame.fillPaintPixmap.has_value()) ||
@@ -2884,6 +2975,14 @@ void RendererTinySkia::pushFilterLayer(const components::FilterGraph& filterGrap
 #else
   (void)filterGraph;
   (void)filterRegion;
+#endif
+}
+
+bool RendererTinySkia::supportsFilterLayers() const {
+#ifdef DONNER_FILTERS_ENABLED
+  return true;
+#else
+  return false;
 #endif
 }
 
@@ -3168,6 +3267,31 @@ void RendererTinySkia::populateFilterPaintInputs(SurfaceFrame& frame,
 
 #endif  // DONNER_FILTERS_ENABLED
 
+#ifdef DONNER_FILTERS_ENABLED
+namespace {
+
+bool RejectFilterLayerIfLocalRasterRequired(
+    bool localRasterRequiredForBudget, bool capturedLocally,
+    components::FilterExecutionBudget::Reservation& reservation,
+    components::FilterExecutionBudget& filterBudget, RendererCssMaskWorkBudget& maskBudget) {
+  if (!localRasterRequiredForBudget && !capturedLocally) {
+    return false;
+  }
+  // INVARIANT: There is no device capture to fall back to if the filter needed or captured a
+  // local raster.
+  filterBudget.reject();
+  maskBudget.recordRefusal();
+  filterBudget.release(reservation);
+  return true;
+}
+
+bool ShouldRestoreFilterCaptureTransform(bool capturedLocally, int offsetX, int offsetY) {
+  return capturedLocally || offsetX != 0 || offsetY != 0;
+}
+
+}  // namespace
+#endif  // DONNER_FILTERS_ENABLED
+
 void RendererTinySkia::popFilterLayer() {
 #ifdef DONNER_FILTERS_ENABLED
   if (!layerBackdropDepths_.empty()) {
@@ -3179,9 +3303,7 @@ void RendererTinySkia::popFilterLayer() {
   const bool layerAccepted = filterLayerStack_.back();
   filterLayerStack_.pop_back();
   if (!layerAccepted) {
-    if (rejectedFilterDepth_ != 0) {
-      --rejectedFilterDepth_;
-    }
+    rejectedFilterDepth_ -= static_cast<std::size_t>(rejectedFilterDepth_ != 0);
     return;
   }
   if (surfaceStack_.empty() || surfaceStack_.back().kind != SurfaceKind::FilterLayer) {
@@ -3199,23 +3321,24 @@ void RendererTinySkia::popFilterLayer() {
   clipEpoch_ = frame.savedClipEpoch;
   clipEpochStack_ = std::move(frame.savedClipEpochStack);
 
-  if (frame.capturedLocally) {
+  if (ShouldRestoreFilterCaptureTransform(frame.capturedLocally, frame.filterBufferOffsetX,
+                                          frame.filterBufferOffsetY)) {
     deviceFromLocalTransform_ = deviceFromLocalTransform_ * frame.captureFromParent.inverse();
   }
 
   if (compositeTransformedFilter(frame)) {
+    releaseFramePixmaps(frame);
     filterExecutionBudget_->release(frame.filterReservation);
     return;
   }
-  if (frame.localRasterRequiredForBudget || frame.capturedLocally) {
-    // INVARIANT: There is no device capture to fall back to if the filter needed or captured a
-    // local raster.
-    filterExecutionBudget_->reject();
-    cssMaskWorkBudget_->recordRefusal();
-    filterExecutionBudget_->release(frame.filterReservation);
+  if (RejectFilterLayerIfLocalRasterRequired(frame.localRasterRequiredForBudget,
+                                             frame.capturedLocally, frame.filterReservation,
+                                             *filterExecutionBudget_, *cssMaskWorkBudget_)) {
+    releaseFramePixmaps(frame);
     return;
   }
   compositeDeviceFilter(frame);
+  releaseFramePixmaps(frame);
   filterExecutionBudget_->release(frame.filterReservation);
 #endif  // DONNER_FILTERS_ENABLED
 }
@@ -3247,7 +3370,7 @@ void RendererTinySkia::pushMask(const std::optional<Box2d>& maskBounds, MaskType
     surfaceStack_.push_back(std::move(frame));
     return;
   }
-  frame.pixmap = createTransparentPixmap(width, height);
+  frame.pixmap = acquireScratchPixmap(width, height);
   // INVARIANT: The clip of the parent applies to the masked result, not to the mask and the
   // content.
   frame.savedClipMask = std::move(currentClipMask_);
@@ -3275,13 +3398,14 @@ void RendererTinySkia::transitionMaskToContent() {
   }
   if (lostMaskCoverage(frame.refusalsBefore)) {
     frame.pixmap.fill(tiny_skia::Color::transparent);
+    frame.maskAlpha = MakeMaskCoverage(frame.pixmap, frame.maskType, frame.maskColorInterpolation);
+  } else {
+    frame.maskAlpha = MakeMaskCoverage(frame.pixmap, frame.maskType, frame.maskColorInterpolation);
+    // INVARIANT: Reuse the mask surface in place for content rendering after extracting coverage.
+    frame.pixmap.fill(tiny_skia::Color::transparent);
   }
-  frame.maskAlpha = MakeMaskCoverage(frame.pixmap, frame.maskType, frame.maskColorInterpolation);
 
   frame.kind = SurfaceKind::MaskContent;
-  const int width = static_cast<int>(frame.pixmap.width());
-  const int height = static_cast<int>(frame.pixmap.height());
-  frame.pixmap = createTransparentPixmap(width, height);
 }
 
 void RendererTinySkia::restoreMaskClipAndApplyCoverage(SurfaceFrame& frame) {
@@ -3329,6 +3453,7 @@ void RendererTinySkia::popMask() {
   }
   restoreMaskClipAndApplyCoverage(frame);
   compositePixmap(frame.pixmap, 1.0);
+  releaseScratchPixmap(std::move(frame.pixmap));
 }
 
 bool RendererTinySkia::skipsLaterDraws() const {
@@ -3376,7 +3501,7 @@ void RendererTinySkia::pushMaskCompositeLayer(MaskComposite mode) {
     // clip around it could leave coverage that reveals content the operator hides.
     cssMaskWorkBudget_->recordRefusal();
   } else if (rejectedFilterDepth_ == 0 && reserveSurfaces(width, height)) {
-    frame.pixmap = createTransparentPixmap(width, height);
+    frame.pixmap = acquireScratchPixmap(width, height);
   }
   surfaceStack_.push_back(std::move(frame));
 }
@@ -3396,11 +3521,13 @@ void RendererTinySkia::popMaskCompositeLayer() {
   if (lostMaskCoverage(frame.refusalsBefore)) {
     // INVARIANT: A layer that lost coverage clears the mask. Keeping the coverage below it reveals
     // content that `subtract`, `intersect` or `exclude` hides.
+    releaseScratchPixmap(std::move(frame.pixmap));
     currentPixmap().fill(tiny_skia::Color::transparent);
     return;
   }
   if (frame.maskCompositeMode == MaskComposite::Add) {
     compositePixmap(frame.pixmap, 1.0);
+    releaseScratchPixmap(std::move(frame.pixmap));
     return;
   }
   tiny_skia::Pixmap& dst = currentPixmap();
@@ -3417,6 +3544,7 @@ void RendererTinySkia::popMaskCompositeLayer() {
     dstData[i * 4 + 2] = out;
     dstData[i * 4 + 3] = out;
   }
+  releaseScratchPixmap(std::move(frame.pixmap));
 }
 
 bool RendererTinySkia::beginPatternTile(const Box2d& tileRect,
@@ -4079,12 +4207,18 @@ void RendererTinySkia::drawBitmap(const RendererBitmap& bitmap, const ImageParam
 }
 
 #ifdef DONNER_TEXT_ENABLED
-bool RendererTinySkia::admitTextGlyphBatch(const std::vector<TextRun>& runs, bool stroked) {
+bool RendererTinySkia::admitTextGlyphBatch(const std::vector<TextRun>& runs,
+                                           std::span<const std::uint8_t> spanDrawMask,
+                                           bool stroked) {
   // Each glyph reserves a fill draw call, and a stroke draw call when the text can be stroked.
   const std::size_t drawCallsPerGlyph = stroked ? 2u : 1u;
   constexpr std::size_t kMaximumCountableGlyphs = std::numeric_limits<std::size_t>::max() / 2;
   std::size_t glyphCount = 0;
-  for (const TextRun& run : runs) {
+  for (std::size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
+    if (!spanDrawMask.empty() && (runIndex >= spanDrawMask.size() || spanDrawMask[runIndex] == 0)) {
+      continue;
+    }
+    const TextRun& run = runs[runIndex];
     if (run.glyphs.size() > kMaximumCountableGlyphs - glyphCount) {
       textMaterializationBudget_->reject();
       drawBudget_->reject();
@@ -4261,6 +4395,124 @@ std::optional<tiny_skia::Paint> RendererTinySkia::resolveSpanFillPaint(
   return textFillPaint;
 }
 
+namespace {
+
+bool IsRunMaskedOut(std::size_t runIndex, std::span<const std::uint8_t> mask) {
+  return !mask.empty() && (runIndex >= mask.size() || mask[runIndex] == 0);
+}
+
+bool ShouldSkipTinyRun(std::size_t runIndex, std::span<const std::uint8_t> mask, bool isBitmapFont,
+                       float scale) {
+  return IsRunMaskedOut(runIndex, mask) || !CanRenderTextRun(isBitmapFont, scale);
+}
+
+void ResetTinyStagedPatterns(bool retain, auto& fillPaint, auto& strokePaint, auto& spanTiles) {
+  if (!retain) {
+    fillPaint.reset();
+    strokePaint.reset();
+    spanTiles = {};
+  }
+}
+
+void ApplyTinyShadowCoveragePaints(
+    bool drawAsShadowCoverage, const PaintParams& paintState,
+    const components::ComputedTextComponent& text, std::size_t runIndex, double elementStrokeWidth,
+    double spanOpacity, const std::function<tiny_skia::Paint(const css::RGBA&)>& makeSolidPaint,
+    std::optional<tiny_skia::Paint>& spanFillPaint,
+    std::optional<tiny_skia::Paint>& spanStrokePaint) {
+  if (!drawAsShadowCoverage) {
+    spanFillPaint = PaintIfVisible(std::move(spanFillPaint),
+                                   TextRunFillCanLeaveMark(paintState, text, runIndex));
+    spanStrokePaint = PaintIfVisible(std::move(spanStrokePaint),
+                                     TextRunStrokeCanLeaveMark(paintState, text, runIndex));
+    return;
+  }
+  const tiny_skia::Paint coverage =
+      makeSolidPaint(css::Color(css::RGBA::RGB(0, 0, 0))
+                         .resolve(paintState.currentColor, NarrowToFloat(spanOpacity)));
+  const bool hasSpan = runIndex < text.spans.size();
+  const components::ResolvedPaintServer& fillServer = hasSpan && text.spans[runIndex].ownsFill()
+                                                          ? text.spans[runIndex].resolvedFill
+                                                          : paintState.fill;
+  spanFillPaint = std::holds_alternative<PaintServer::None>(fillServer)
+                      ? std::nullopt
+                      : std::optional<tiny_skia::Paint>(coverage);
+  const components::ResolvedPaintServer& strokeServer =
+      hasSpan ? text.spans[runIndex].resolvedStroke : paintState.stroke;
+  const double strokeWidth = hasSpan ? text.spans[runIndex].strokeWidth : elementStrokeWidth;
+  spanStrokePaint = strokeWidth > 0.0 && !std::holds_alternative<PaintServer::None>(strokeServer)
+                        ? std::optional<tiny_skia::Paint>(coverage)
+                        : std::nullopt;
+}
+
+void ApplyTinyShadowCoverageToDecoration(
+    bool drawAsShadowCoverage, bool hasSpanDecorations,
+    const components::TextDecorationOrigin& decoration, double spanOpacity, css::RGBA currentColor,
+    const std::function<tiny_skia::Paint(const css::RGBA&)>& makeSolidPaint,
+    std::optional<tiny_skia::Paint>& decoFillPaint,
+    std::optional<tiny_skia::Paint>& decoStrokePaint) {
+  if (!drawAsShadowCoverage) {
+    return;
+  }
+  const tiny_skia::Paint coverage = makeSolidPaint(
+      css::Color(css::RGBA::RGB(0, 0, 0)).resolve(currentColor, NarrowToFloat(spanOpacity)));
+  if (hasSpanDecorations) {
+    decoFillPaint = std::holds_alternative<PaintServer::None>(decoration.fill)
+                        ? std::nullopt
+                        : std::optional<tiny_skia::Paint>(coverage);
+  }
+  decoStrokePaint =
+      decoration.strokeWidth > 0.0 && !std::holds_alternative<PaintServer::None>(decoration.stroke)
+          ? std::optional<tiny_skia::Paint>(coverage)
+          : std::nullopt;
+}
+
+void DrawTinyTextEmphasis(std::span<const TextRun> runs,
+                          std::span<const components::ComputedTextComponent::TextSpan> spans,
+                          std::size_t runIndex, float spanFontSizePx, TextEngine& textEngine,
+                          std::span<const RcString> fallbackFamilies,
+                          const Transform2d& deviceFromLocalTransform, const tiny_skia::Mask* mask,
+                          css::RGBA currentColor, bool drawAsShadowCoverage,
+                          const std::function<tiny_skia::Paint(const css::RGBA&)>& makeSolidPaint,
+                          const std::function<tiny_skia::Path(const Path&)>& toTinyPath,
+                          tiny_skia::MutablePixmapView& pixmapView,
+                          std::size_t& decorationWorkRemaining,
+                          RendererTextMaterializationBudget& budget,
+                          CrossSpanEmphasisCache& emphasisCache) {
+  if (runIndex >= runs.size() || runIndex >= spans.size()) {
+    return;
+  }
+  const TextRun& run = runs[runIndex];
+  const auto& span = spans[runIndex];
+  if (!span.emphasis.has_value() || run.glyphs.empty() || !run.font) {
+    return;
+  }
+  const auto& emphasis = *span.emphasis;
+  if (budget.rejected() && emphasis.style.kind == TextEmphasisStyle::Kind::String) {
+    return;
+  }
+  const css::RGBA emphasisRgba =
+      drawAsShadowCoverage
+          ? css::Color(css::RGBA::RGB(0, 0, 0)).resolve(currentColor, NarrowToFloat(span.opacity))
+          : css::Color(emphasis.color).resolve(currentColor, NarrowToFloat(span.opacity));
+  if (emphasisRgba.a == 0) {
+    return;
+  }
+  const tiny_skia::Paint emphasisPaint = makeSolidPaint(emphasisRgba);
+  const std::size_t workBefore = decorationWorkRemaining;
+  EmitCachedTextEmphasisPaths(
+      runs, spans, runIndex, emphasis, spanFontSizePx, textEngine, decorationWorkRemaining,
+      [&](const Path& path) {
+        tiny_skia::Painter::fillPath(pixmapView, toTinyPath(path), emphasisPaint,
+                                     tiny_skia::FillRule::Winding,
+                                     toTinyTransform(deviceFromLocalTransform), mask);
+      },
+      emphasisCache, fallbackFamilies, MakeTextOutlineBudget(budget));
+  budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
+}
+
+}  // namespace
+
 #endif  // DONNER_TEXT_ENABLED
 
 void RendererTinySkia::drawText(Registry& registry, const components::ComputedTextComponent& text,
@@ -4279,7 +4531,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   const Box2d& textBounds = drawGeometry.elementBounds;
   RecordRefusedText(*this, drawGeometry, text, params.spanEffectOwner);
 
-  (void)admitTextGlyphBatch(runs, TextMayStroke(text, paint_.stroke));
+  (void)admitTextGlyphBatch(runs, params.spanDrawMask, TextMayStroke(text, paint_.stroke));
   if (currentPixmap().width() == 0 || currentPixmap().height() == 0) {
     return;
   }
@@ -4320,6 +4572,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, textMaterializationBudget_->remainingDecorationWork());
   OpenTypeSvgGlyphTextCache svgGlyphs(params.svgGlyphSelector);
+  CrossSpanEmphasisCache emphasisCache;
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
 
@@ -4330,7 +4583,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     }
 
     const bool isBitmapFont = run.font && textEngine.isBitmapOnly(run.font);
-    if (!CanRenderTextRun(isBitmapFont, scale)) {
+    if (ShouldSkipTinyRun(runIndex, params.spanDrawMask, isBitmapFont, scale)) {
       continue;
     }
 
@@ -4396,10 +4649,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
         spanStrokePaint.reset();
       }
     }
-    spanFillPaint =
-        PaintIfVisible(std::move(spanFillPaint), TextRunFillCanLeaveMark(paint_, text, runIndex));
-    spanStrokePaint = PaintIfVisible(std::move(spanStrokePaint),
-                                     TextRunStrokeCanLeaveMark(paint_, text, runIndex));
+    ApplyTinyShadowCoveragePaints(params.drawAsShadowCoverage, paint_, text, runIndex,
+                                  params.strokeParams.strokeWidth, spanOpacity, makeSolidPaint,
+                                  spanFillPaint, spanStrokePaint);
     runPaintLosses.end();
 
     // SPEC: CSS Text Decoration 3 sections 2 and 5.1 (Painting Order of Text Decorations), adopted
@@ -4421,12 +4673,15 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
                                : std::span<const components::TextDecorationOrigin>(&fallback, 1);
       ForEachEmittingOrigin(
           origins, emittedLines, [&](const components::TextDecorationOrigin& decoration) {
-            const std::optional<tiny_skia::Paint> decoFillPaint =
+            std::optional<tiny_skia::Paint> decoFillPaint =
                 span.decorations ? resolveTextDecorationPaint(decoration, /*forStroke=*/false,
                                                               span.opacity, textBounds)
                                  : spanFillPaint;
-            const std::optional<tiny_skia::Paint> decoStrokePaint = resolveTextDecorationPaint(
+            std::optional<tiny_skia::Paint> decoStrokePaint = resolveTextDecorationPaint(
                 decoration, /*forStroke=*/true, span.opacity, textBounds);
+            ApplyTinyShadowCoverageToDecoration(
+                params.drawAsShadowCoverage, static_cast<bool>(span.decorations), decoration,
+                span.opacity, paint_.currentColor, makeSolidPaint, decoFillPaint, decoStrokePaint);
 
             auto drawDecoPath = [&](const Path& path) {
               const tiny_skia::Path tinyPath = toTinyPath(path);
@@ -4560,17 +4815,20 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       }
     }
 
+    // SPEC: CSS Text Decoration 3 section 5.1 paints emphasis marks beneath line-throughs.
+    DrawTinyTextEmphasis(
+        runs, text.spans, runIndex, spanFontSizePx, textEngine,
+        std::span<const RcString>(params.fontFamilies.data(), params.fontFamilies.size()),
+        deviceFromLocalTransform_, mask, paint_.currentColor, params.drawAsShadowCoverage,
+        makeSolidPaint, [](const Path& p) { return toTinyPath(p); }, pixmapView,
+        decorationWorkRemaining, *textMaterializationBudget_, emphasisCache);
     drawDecorations(TextDecoration::LineThrough);
   }
 
-  // INVARIANT: A staged pattern belongs to one draw. One that stays would paint the next shape.
-  if (patternFillPaint_.has_value()) {
-    patternFillPaint_.reset();
-  }
-  if (patternStrokePaint_.has_value()) {
-    patternStrokePaint_.reset();
-  }
-  spanPatternTiles_ = SpanPatternTiles();
+  // INVARIANT: A staged pattern belongs to one draw unless a shadow pass keeps it for the
+  // foreground pass. One that stays past that would paint the next shape.
+  ResetTinyStagedPatterns(params.retainStagedPatterns, patternFillPaint_, patternStrokePaint_,
+                          spanPatternTiles_);
 #else
   (void)text;
   (void)params;
@@ -4645,6 +4903,10 @@ RendererFilterPreparationBudget* RendererTinySkia::filterPreparationBudget() {
 
 RendererCssMaskWorkBudget* RendererTinySkia::cssMaskWorkBudget() {
   return cssMaskWorkBudget_.get();
+}
+
+RendererTextMaterializationBudget* RendererTinySkia::textMaterializationBudget() {
+  return textMaterializationBudget_.get();
 }
 
 void RendererTinySkia::strokeWithinLimits(const tiny_skia::Path& path,
@@ -4937,6 +5199,11 @@ std::optional<tiny_skia::Paint> RendererTinySkia::makeFillPaint(
     return paint;
   }
 
+  if (std::holds_alternative<std::shared_ptr<const InlineGradient>>(paint_.fill)) {
+    return tryMakeInlineGradientPaint(paint, *drawBudget_, *cssMaskWorkBudget_, paint_.fill,
+                                      currentColor, fillOpacity);
+  }
+
   if (const auto* ref = std::get_if<components::PaintResolvedReference>(&paint_.fill)) {
     if (std::optional<tiny_skia::Shader> shader =
             makeGradientShader(*ref, bounds, fillOpacity, paintedBounds)) {
@@ -4977,6 +5244,11 @@ std::optional<tiny_skia::Paint> RendererTinySkia::makeStrokePaint(
     return paint;
   }
 
+  if (std::holds_alternative<std::shared_ptr<const InlineGradient>>(paint_.stroke)) {
+    return tryMakeInlineGradientPaint(paint, *drawBudget_, *cssMaskWorkBudget_, paint_.stroke,
+                                      currentColor, strokeOpacity);
+  }
+
   if (const auto* ref = std::get_if<components::PaintResolvedReference>(&paint_.stroke)) {
     if (std::optional<tiny_skia::Shader> shader =
             makeGradientShader(*ref, bounds, strokeOpacity, paintedBounds)) {
@@ -5008,6 +5280,56 @@ tiny_skia::Pixmap RendererTinySkia::createTransparentPixmap(int width, int heigh
   }
 
   return std::move(*maybePixmap);
+}
+
+tiny_skia::Pixmap RendererTinySkia::acquireScratchPixmap(int width, int height) {
+  if (width <= 0 || height <= 0) {
+    return tiny_skia::Pixmap();
+  }
+  const auto targetWidth = static_cast<std::uint32_t>(width);
+  const auto targetHeight = static_cast<std::uint32_t>(height);
+  for (std::size_t i = 0; i < scratchPixmapPool_.size(); ++i) {
+    tiny_skia::Pixmap& candidate = scratchPixmapPool_[i];
+    if (candidate.width() == targetWidth && candidate.height() == targetHeight) {
+      tiny_skia::Pixmap reused = std::move(candidate);
+      if (i + 1 < scratchPixmapPool_.size()) {
+        scratchPixmapPool_[i] = std::move(scratchPixmapPool_.back());
+      }
+      scratchPixmapPool_.pop_back();
+      reused.fill(tiny_skia::Color::transparent);
+      return reused;
+    }
+  }
+  return createTransparentPixmap(width, height);
+}
+
+void RendererTinySkia::releaseScratchPixmap(tiny_skia::Pixmap pixmap) {
+  const std::size_t bytes = pixmap.data().size();
+  if (bytes == 0 || bytes > kMaxScratchPixmapPoolBytes) {
+    return;
+  }
+  std::size_t poolBytes = 0;
+  for (const tiny_skia::Pixmap& entry : scratchPixmapPool_) {
+    poolBytes += entry.data().size();
+  }
+  while (!scratchPixmapPool_.empty() && (scratchPixmapPool_.size() >= kMaxScratchPixmaps ||
+                                         bytes > kMaxScratchPixmapPoolBytes - poolBytes)) {
+    poolBytes -= scratchPixmapPool_.front().data().size();
+    scratchPixmapPool_.erase(scratchPixmapPool_.begin());
+  }
+  scratchPixmapPool_.push_back(std::move(pixmap));
+}
+
+void RendererTinySkia::releaseFramePixmaps(SurfaceFrame& frame) {
+  releaseScratchPixmap(std::move(frame.pixmap));
+  if (frame.fillPaintPixmap.has_value()) {
+    releaseScratchPixmap(std::move(*frame.fillPaintPixmap));
+    frame.fillPaintPixmap.reset();
+  }
+  if (frame.strokePaintPixmap.has_value()) {
+    releaseScratchPixmap(std::move(*frame.strokePaintPixmap));
+    frame.strokePaintPixmap.reset();
+  }
 }
 
 void RendererTinySkia::compositePixmap(const tiny_skia::Pixmap& pixmap, double opacity,

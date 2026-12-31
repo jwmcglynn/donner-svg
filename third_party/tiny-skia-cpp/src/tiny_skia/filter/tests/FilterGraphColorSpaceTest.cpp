@@ -616,5 +616,85 @@ TEST(FilterGraphColorSpace, DropShadowInLinearMatchesTheDecomposedSchedule) {
   EXPECT_TRUE(PixmapsEqual(actual, merged.toPixmap()));
 }
 
+TEST(FloatPixmapTest, ToPixmapIntoMatchesToPixmapAndRejectsMismatchedDimensions) {
+  const Pixmap source = makeSourceGraphic();
+  const FloatPixmap fp = FloatPixmap::fromPixmap(source);
+  const Pixmap expected = fp.toPixmap();
+
+  auto maybeDest = Pixmap::fromSize(kWidth, kHeight);
+  ASSERT_TRUE(maybeDest.has_value());
+  Pixmap dest = std::move(*maybeDest);
+  ASSERT_TRUE(fp.toPixmapInto(dest));
+  EXPECT_TRUE(PixmapsEqual(dest, expected));
+
+  auto maybeWrongWidth = Pixmap::fromSize(kWidth - 1, kHeight);
+  ASSERT_TRUE(maybeWrongWidth.has_value());
+  Pixmap wrongWidth = std::move(*maybeWrongWidth);
+  std::fill(wrongWidth.data().begin(), wrongWidth.data().end(), std::uint8_t{0x5A});
+  EXPECT_FALSE(fp.toPixmapInto(wrongWidth));
+  EXPECT_TRUE(std::all_of(wrongWidth.data().begin(), wrongWidth.data().end(),
+                          [](std::uint8_t byte) { return byte == 0x5A; }));
+
+  auto maybeWrongHeight = Pixmap::fromSize(kWidth, kHeight - 1);
+  ASSERT_TRUE(maybeWrongHeight.has_value());
+  Pixmap wrongHeight = std::move(*maybeWrongHeight);
+  std::fill(wrongHeight.data().begin(), wrongHeight.data().end(), std::uint8_t{0xA5});
+  EXPECT_FALSE(fp.toPixmapInto(wrongHeight));
+  EXPECT_TRUE(std::all_of(wrongHeight.data().begin(), wrongHeight.data().end(),
+                          [](std::uint8_t byte) { return byte == 0xA5; }));
+
+  FloatPixmap empty;
+  EXPECT_FALSE(empty.toPixmapInto(dest));
+  EXPECT_TRUE(PixmapsEqual(dest, expected));
+}
+
+TEST(FilterGraphExecutorTest, UnnamedAndNamedResultsPreserveChainedOutput) {
+  const Pixmap source = makeSourceGraphic();
+
+  GraphNode first = blurNode(/*linearRGB=*/true);
+  first.result = "blurred";
+
+  GraphNode second = colorMatrixNode(/*linearRGB=*/true);
+  // Unnamed intermediate node stored inline rather than in a shared_ptr.
+  GraphNode third;
+  third.primitive = graph_primitive::Offset{2.0, -1.0};
+  third.inputs = {NodeInput()};
+  third.useLinearRGB = true;
+
+  GraphNode fourth;
+  fourth.primitive = graph_primitive::Composite{CompositeOp::Over, 0.0, 0.0, 0.0, 0.0};
+  fourth.inputs = {NodeInput(), NodeInput::Named{"blurred"}};
+  fourth.useLinearRGB = true;
+
+  FilterGraph graph;
+  graph.useLinearRGB = true;
+  graph.nodes = {std::move(first), std::move(second), std::move(third), std::move(fourth)};
+
+  Pixmap actual = source;
+  ASSERT_TRUE(executeFilterGraph(actual, graph));
+
+  FloatPixmap blurred = FloatPixmap::fromPixmap(source);
+  srgbToLinear(blurred);
+  gaussianBlur(blurred, kSigma, kSigma, BlurEdgeMode::None);
+
+  FloatPixmap matrixed(blurred);
+  colorMatrix(matrixed, saturateMatrix());
+
+  FloatPixmap shifted = blankFloat();
+  filter::offset(matrixed, shifted, 2.0, -1.0);
+
+  FloatPixmap composited = blankFloat();
+  composite(shifted, blurred, composited, CompositeOp::Over);
+  linearToSrgb(composited);
+
+  EXPECT_TRUE(PixmapsEqual(actual, composited.toPixmap()));
+
+  // Also cover ending on a named node (unnamed -> named -> exit via previousNamed).
+  graph.nodes.back().result = "final";
+  Pixmap actualNamed = source;
+  ASSERT_TRUE(executeFilterGraph(actualNamed, graph));
+  EXPECT_TRUE(PixmapsEqual(actualNamed, composited.toPixmap()));
+}
+
 }  // namespace
 }  // namespace tiny_skia::filter

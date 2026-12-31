@@ -1,5 +1,6 @@
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@donner_config//:config.bzl", "DONNER_CONFIG")
+load("@rules_cc//cc:defs.bzl", "cc_test")
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//build_defs:rules.bzl", "ci_platform_test")
@@ -9,7 +10,7 @@ load("//build_defs:visibility.bzl", "donner_internal_visibility")
 # Whether Donner is built with threading. False compiles threading out of the task scheduler:
 # every task runs inline on its calling thread and no thread is started. Override with
 # --//donner/base:threading=false, or in a consuming module with
-# donner.configure(threading = False).
+# donner.configure(renderer = "tiny_skia", threading = False), because Geode needs threads.
 bool_flag(
     name = "threading",
     build_setting_default = DONNER_CONFIG.get("threading", True),
@@ -103,6 +104,9 @@ donner_cc_library(
         "RcString.h",
         "RcStringOrRef.h",
         "RelativeLengthMetrics.h",
+        "SmallFlatMap.h",
+        "SmallFlatSet.h",
+        "SmallString.h",
         "SmallVector.h",
         "StringUtils.h",
         "TerminalEscape.h",
@@ -441,6 +445,9 @@ donner_cc_test(
         "tests/RcString_tests.cc",
         "tests/RunfileGate_tests.cc",
         "tests/Runfiles_tests.cc",
+        "tests/SmallFlatMap_tests.cc",
+        "tests/SmallFlatSet_tests.cc",
+        "tests/SmallString_tests.cc",
         "tests/SmallVector_tests.cc",
         "tests/StallGuard_tests.cc",
         "tests/StringUtils_tests.cc",
@@ -498,6 +505,50 @@ donner_cc_test(
     # The handler reads the interrupted registers only on Linux, where glibc's `backtrace` drops
     # a frame at program counter 0 and leaves the stack trace of a null function call empty.
     target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":failure_signal_handler",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# INVARIANT: A stack trace says when its names can be wrong, and only then. These are plain cc_test
+# rules with fixed linker options.
+[
+    cc_test(
+        name = "failure_signal_handler_%s_symbols_tests" % symbols,
+        size = "small",
+        srcs = ["tests/FailureSignalHandlerSymbols_tests.cc"],
+        linkopts = linkopts,
+        # The handler must be in the program itself, not in a shared library.
+        linkstatic = True,
+        local_defines = ["DONNER_TEST_HAS_LOCAL_SYMBOLS=%d" % has_local_symbols],
+        target_compatible_with = ["@platforms//os:macos"],
+        deps = [
+            ":failure_signal_handler",
+            "@com_google_gtest//:gtest_main",
+        ],
+    )
+    for symbols, linkopts, has_local_symbols in [
+        ("all", [], 1),
+        ("exported", ["-Wl,-x"], 0),
+    ]
+]
+
+# The same check with the options of donner_cc_test. It fails in macOS CI if donner_cc_test stops
+# passing them.
+donner_cc_test(
+    name = "failure_signal_handler_default_symbols_tests",
+    srcs = ["tests/FailureSignalHandlerSymbols_tests.cc"],
+    linkstatic = True,
+    local_defines = select({
+        "//build_defs:macos_test_symbols_exported": ["DONNER_TEST_HAS_LOCAL_SYMBOLS=0"],
+        "//conditions:default": ["DONNER_TEST_HAS_LOCAL_SYMBOLS=1"],
+    }),
+    # The precompiled header rules cannot read a select() in local_defines.
+    pch = False,
+    target_compatible_with = ["@platforms//os:macos"],
+    # The defines depend on //build_defs:macos_test_symbols, so this target compiles its own source.
+    variant_neutral = False,
     deps = [
         ":failure_signal_handler",
         "@com_google_gtest//:gtest_main",

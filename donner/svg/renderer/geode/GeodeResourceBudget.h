@@ -273,13 +273,18 @@ public:
   [[nodiscard]] bool rejected() const { return cacheRejected_ || residentRejected_; }
 
 private:
+  /// Charge the family for \p bytes if they fit.
+  ///
+  /// INVARIANT: Do not let the family remember a refusal. A draw can do without what is charged
+  /// here, but the family would then also refuse all later styles, paths and files, which it cannot
+  /// do without.
   [[nodiscard]] bool reserveFamily(std::uint64_t bytes) {
     if (bytes > std::numeric_limits<std::size_t>::max()) {
       return false;
     }
     return !family_ ||
-           family_->reserve(svg::components::DocumentResourceFamilyBudget::Kind::Geometry,
-                            static_cast<std::size_t>(bytes));
+           family_->tryReserve(svg::components::DocumentResourceFamilyBudget::Kind::Geometry,
+                               static_cast<std::size_t>(bytes));
   }
 
   void releaseFamily(std::uint64_t bytes) {

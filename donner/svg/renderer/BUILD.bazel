@@ -16,7 +16,7 @@ exports_files(
 # or via donner.configure(renderer = "...") in MODULE.bazel.
 string_flag(
     name = "renderer_backend",
-    build_setting_default = DONNER_CONFIG.get("renderer", "tiny_skia"),
+    build_setting_default = DONNER_CONFIG["renderer"],
     visibility = ["//visibility:public"],
 )
 
@@ -42,7 +42,7 @@ bool_flag(
 # Override with --//donner/svg/renderer:text_full=true or via donner.configure(text_full = True).
 bool_flag(
     name = "text_full",
-    build_setting_default = DONNER_CONFIG.get("text_full", False),
+    build_setting_default = DONNER_CONFIG["text_full"],
     visibility = ["//visibility:public"],
 )
 
@@ -355,6 +355,7 @@ donner_perf_sensitive_cc_library(
         ":renderer_interface",
         "//donner/base",
         "//donner/svg/components/text:components",
+        "//donner/svg/text:grapheme_break",
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_types",
     ],
@@ -507,6 +508,7 @@ donner_cc_library(
         "AnimationPresentation.h",
         "BoundingBoxQuery.h",
         "ExternalUseStyleRetention.h",
+        "RenderedElements.h",
         "RenderingContext.h",
     ],
     visibility = [
@@ -529,6 +531,7 @@ donner_perf_sensitive_cc_library(
         "AnimationReferences.cc",
         "BoundingBoxQuery.cc",
         "ExternalUseStyleRetention.cc",
+        "RenderedElements.cc",
         "RenderingContext.cc",
         "RetainedRenderTreeUpdate.cc",
     ] + select({
@@ -541,6 +544,7 @@ donner_perf_sensitive_cc_library(
         "AnimationReferences.h",
         "AnimationSeparatedFields.h",
         "RetainedRenderTreeUpdate.h",
+        "ScopedContextSwap.h",
     ],
     implementation_deps = select({
         ":filters_enabled": [
@@ -704,6 +708,9 @@ donner_cc_library(
     ],
     local_defines = select({
         ":text_enabled": ["DONNER_TEXT_ENABLED"],
+        "//conditions:default": [],
+    }) + select({
+        ":filters_enabled": ["DONNER_FILTERS_ENABLED"],
         "//conditions:default": [],
     }),
     # Gate behind the same enable_geode build flag as the Geode device and

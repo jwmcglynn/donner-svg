@@ -26,7 +26,7 @@ bool SetDocumentUrl(SVGDocument& document, std::string_view documentUrl) {
 
   // INVARIANT: A rebuild adds external instances but does not remove them. One that stays on a
   // `use` that now names this document would be drawn together with its shadow tree.
-  registry.clear<components::ExternalUseComponent>();
+  registry.clear<components::ExternalUseComponent, components::RefusedExternalUseComponent>();
   for (const Entity entity : registry.view<components::ShadowTreeComponent>()) {
     components::LayoutSystem().invalidate(EntityHandle(registry, entity));
   }

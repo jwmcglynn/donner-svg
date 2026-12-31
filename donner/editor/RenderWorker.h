@@ -1099,13 +1099,13 @@ public:
     return tightBoundedSegments_.load(std::memory_order_acquire);
   }
 
-  /// Select how the worker uses the compositor: full compositing, cached
-  /// layers for filters only, or no compositor at all (direct full-document
-  /// renders). See \ref CompositedRenderingMode. The change applies at the
-  /// start of the next worker iteration: entering `Off` destroys the live
-  /// `CompositorController`; leaving `Off` or changing between the other
-  /// modes reconstructs it with the matching `CompositorConfig`. Every mode
-  /// produces identical pixels.
+  /// Select how the worker uses the compositor: direct-first Auto policy,
+  /// direct full-document renders (no compositor), cached layers for filters
+  /// only, or full compositing (`All`). See \ref CompositedRenderingMode. The
+  /// change applies at the start of the next worker iteration: entering `Direct`
+  /// destroys the live `CompositorController`; leaving `Direct` or changing
+  /// between the other modes reconstructs it with the matching
+  /// `CompositorConfig`. All modes target identical rendered output.
   ///
   /// Same threading contract as
   /// \ref donner::editor::RenderWorker::setTightBoundedSegmentsEnabled
@@ -1323,7 +1323,7 @@ private:
   /// Run one foreground render iteration shared by Dedicated and Inline modes.
   void runForegroundIteration(RenderRequest& request, svg::Renderer& requestRenderer,
                               RenderResult::WorkerTimingBreakdown& workerTiming);
-  /// Clear compositor state when entering CompositedRenderingMode::Off.
+  /// Clear compositor state when entering CompositedRenderingMode::Direct.
   void resetCompositorForOffMode();
   /// Reconstruct compositor controller for a new renderer or composited mode.
   void reconstructCompositorForRequest(const RenderRequest& request,
@@ -1654,14 +1654,13 @@ private:
   std::atomic<bool> tightBoundedSegments_{true};
 
   /// Composited rendering mode requested by the UI thread. See
-  /// `setCompositedRenderingMode`. Default `On` preserves the pre-setting
-  /// behavior: full compositing.
-  std::atomic<CompositedRenderingMode> compositedRenderingMode_{CompositedRenderingMode::On};
+  /// `setCompositedRenderingMode`. Default `Auto` uses the direct-first policy.
+  std::atomic<CompositedRenderingMode> compositedRenderingMode_{CompositedRenderingMode::Auto};
 
   /// Worker-thread-only: the mode the live compositor (or its absence) was
   /// built for. A mismatch against `compositedRenderingMode_` tears down or
   /// reconstructs the compositor at the start of the iteration.
-  CompositedRenderingMode appliedCompositedRenderingMode_ = CompositedRenderingMode::On;
+  CompositedRenderingMode appliedCompositedRenderingMode_ = CompositedRenderingMode::Auto;
 
   /// Geode geometry debug overlay request from the UI thread. See
   /// `setGeometryDebugOverlayEnabled`. Default-off matches the

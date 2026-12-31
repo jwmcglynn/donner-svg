@@ -118,6 +118,7 @@ global:
   Symbol
   Symbol(Symbol.toStringTag)
   SyntaxError
+  TimeEvent
   TypeError
   UIEvent
   URIError
@@ -456,6 +457,7 @@ style.[[Prototype]]:
   backgroundColor
   baseline-shift
   baselineShift
+  clip
   clip-path
   clip-rule
   clipPath
@@ -495,6 +497,7 @@ style.[[Prototype]]:
   font-synthesis-small-caps
   font-synthesis-style
   font-variant
+  font-variant-caps
   font-variation-settings
   font-weight
   fontFamily
@@ -507,6 +510,7 @@ style.[[Prototype]]:
   fontSynthesisSmallCaps
   fontSynthesisStyle
   fontVariant
+  fontVariantCaps
   fontVariationSettings
   fontWeight
   getPropertyPriority
@@ -591,20 +595,34 @@ style.[[Prototype]]:
   text-decoration-line
   text-decoration-style
   text-decoration-thickness
+  text-emphasis
+  text-emphasis-color
+  text-emphasis-position
+  text-emphasis-style
   text-indent
   text-orientation
   text-rendering
+  text-shadow
   text-transform
+  text-underline-offset
+  text-underline-position
   textAnchor
   textDecoration
   textDecorationColor
   textDecorationLine
   textDecorationStyle
   textDecorationThickness
+  textEmphasis
+  textEmphasisColor
+  textEmphasisPosition
+  textEmphasisStyle
   textIndent
   textOrientation
   textRendering
+  textShadow
   textTransform
+  textUnderlineOffset
+  textUnderlinePosition
   transform-box
   transform-origin
   transformBox
@@ -617,7 +635,9 @@ style.[[Prototype]]:
   verticalAlign
   visibility
   white-space
+  white-space-collapse
   whiteSpace
+  whiteSpaceCollapse
   word-spacing
   word-wrap
   wordSpacing
@@ -1095,11 +1115,14 @@ global.Element.prototype:
   textContent
   toggleAttribute
 global.SVGElement.prototype:
+  blur
   className
   constructor
+  focus
   ownerSVGElement
   viewportElement
 global.Document.prototype:
+  activeElement
   constructor
   createElementNS
   documentElement
@@ -1146,6 +1169,10 @@ global.WheelEvent.prototype:
 global.FocusEvent.prototype:
   constructor
   relatedTarget
+global.TimeEvent.prototype:
+  constructor
+  detail
+  view
 global.SVGAnimatedString.prototype:
   animVal
   baseVal

@@ -226,9 +226,11 @@ declare global {
     };
     Module?: {
       _donner_set_overlay_state?: (key: number, enabled: number) => number;
+      _donner_set_composited_rendering_mode?: (mode: number) => number;
     };
     __donnerViewportStats?: ViewportStats;
     __donnerEditorFrameRequested?: boolean;
+    __donnerCompositedRenderingMode?: number;
     __donnerPresentationQueueStats?: {
       completedSerial: number;
       submittedSerial: number;
@@ -1931,6 +1933,21 @@ test("browser overlay control stays disabled after a normal editor frame", async
 test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edges", async ({ browserName, page }) => {
   armFailureCanvasEvidence(page, test.info());
   const failures = await openEditor(page, "overlay");
+  // Switch to All before opening Basic Shapes so the sample renders match startup All mode
+  // (including tile generation metadata). Wait for the gated test acknowledgment rather than a
+  // frame-count advance so queued startup async samples cannot satisfy the wait early.
+  const modeApplied = await page.evaluate(
+    () => window.Module?._donner_set_composited_rendering_mode?.(3) ?? 0,
+  );
+  expect(modeApplied).toBe(1);
+  await page.evaluate(() => {
+    window.__donnerEditorFrameRequested = true;
+  });
+  await page.waitForFunction(
+    () => window.__donnerCompositedRenderingMode === 3,
+    undefined,
+    { timeout: scaledMs(5_000) },
+  );
   const captureSentinelExpected = browserName === "firefox";
   if (captureSentinelExpected) await installCaptureSentinel(page);
   const {
@@ -1945,12 +1962,15 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
   );
   const rejectedControlInputs = await page.evaluate(() => {
     const control = window.Module?._donner_set_overlay_state;
+    const modeControl = window.Module?._donner_set_composited_rendering_mode;
     return [
       control?.(2, 1),
       control?.(0, 2),
+      modeControl?.(-1),
+      modeControl?.(4),
     ];
   });
-  expect(rejectedControlInputs).toEqual([0, 0]);
+  expect(rejectedControlInputs).toEqual([0, 0, 0, 0]);
   await attachEvidenceFile("overlay-baseline", baseline, "image/png");
   const captureOverlay = (timeoutMs?: number) =>
     page.context().browser()?.browserType().name() === "firefox"
@@ -2127,6 +2147,10 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
   }
   const geometryBaseline = restoredPng;
   await attachEvidenceFile("overlay-disabled-baseline", geometryBaseline, "image/png");
+  const modeRestored = await page.evaluate(
+    () => window.Module?._donner_set_composited_rendering_mode?.(0) ?? 0,
+  );
+  expect(modeRestored).toBe(1);
 
   // The blue rounded rectangle spans (32,32)-(212,152). Its emitted
   // triangles share the diagonal through (122,92). Dynamic Slug dilation

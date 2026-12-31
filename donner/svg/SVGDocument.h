@@ -451,6 +451,16 @@ public:
   SVGSVGElement svgElement() const;
 
   /**
+   * Get the element that has the focus, or the root element if none has it, as the DOM's
+   * `activeElement` does. To tell the two apart, use
+   * \ref donner::svg::DonnerController::focusedElement.
+   *
+   * An element keeps the focus if it is hidden later, or loses its `tabindex` or `href`. Browsers
+   * take the focus away at the next draw.
+   */
+  SVGElement activeElement() const;
+
+  /**
    * Set the canvas (output image) size to a fixed width and height, in pixels.
    *
    * This controls the rendered output dimensions and may differ from the SVG's viewBox. The
@@ -1142,6 +1152,14 @@ struct SVGDocument::Settings {
    * Images do not run scripts, so \ref donner::svg::parser::SVGParser runs none while it is called
    * from this callback. A callback that parses on another thread must set
    * `SVGParser::Options::runScripts` to false.
+   *
+   * In \ref ThreadingMode::ConcurrentDom, a draw calls this without access to the document, so it
+   * may wait for other threads that use the document, and several threads that draw can call it at
+   * the same time. The documents that it returns have to use the same mode. Do not make such a
+   * document refer to more files while another thread can draw it.
+   *
+   * The program stops if an SVG file that is not loaded yet is needed while a thread already holds
+   * access, or for a bounding box or a hit test. Draw the document once before.
    */
   SvgParseCallback svgParseCallback;
 

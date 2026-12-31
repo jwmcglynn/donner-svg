@@ -4011,6 +4011,212 @@ INSTANTIATE_TEST_SUITE_P(OpenScopes, UnclosedFrameStackTest,
                            return std::string(info.param);
                          });
 
+void PopFrameStack(RendererGeode& renderer, std::string_view kind) {
+  if (kind == "Layer") {
+    renderer.popIsolatedLayer();
+  } else if (kind == "Filter") {
+    renderer.popFilterLayer();
+  } else {
+    renderer.popMask();
+  }
+}
+
+/// Fills \p rect with \p color on \p renderer.
+void FillRect(RendererGeode& renderer, const Box2d& rect, const css::RGBA& color) {
+  renderer.setPaint(solidFill(color));
+  renderer.drawRect(rect, StrokeParams{});
+}
+
+/// Covers a layer, a filter layer and a mask that get no surface. Each test draws the refused
+/// group's content in red over the whole target, so any red pixel is content that got out.
+class RefusedFrameStackTest : public RendererGeodeTest,
+                              public testing::WithParamInterface<const char*> {
+protected:
+  static constexpr css::RGBA kGreen{0, 255, 0, 255};
+  static constexpr css::RGBA kBlue{0, 0, 255, 255};
+  static constexpr css::RGBA kRed{255, 0, 0, 255};
+
+  static Box2d wholeTarget() { return Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize); }
+  static Box2d topLeft() { return Box2d::FromXYWH(0.0, 0.0, 16.0, 16.0); }
+  static Box2d bottomRight() { return Box2d::FromXYWH(48.0, 48.0, 16.0, 16.0); }
+
+  /// Opens the group under test, which must get no surface, and draws its content.
+  void openRefusedGroup(RendererGeode& renderer) {
+    PushFrameStack(renderer, GetParam());
+    const RendererResourceStats stats = renderer.resourceStats();
+    // A filter layer can find out from its estimate, before it asks for a surface.
+    EXPECT_THAT(stats.surfaceBudgetRejected || stats.filterBudgetRejected, testing::IsTrue());
+    FillRect(renderer, wholeTarget(), kRed);
+    if (std::string_view(GetParam()) == "Mask") {
+      renderer.transitionMaskToContent();
+      FillRect(renderer, wholeTarget(), kRed);
+    }
+  }
+};
+
+TEST_P(RefusedFrameStackTest, ContentStaysOffThePictureBelow) {
+  RendererGeode renderer = createRenderer();
+  // The frame's own target takes the only surface.
+  renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/1u, /*maximumBytes=*/1u << 20);
+  beginFrame(renderer);
+  FillRect(renderer, topLeft(), kGreen);
+  openRefusedGroup(renderer);
+  PopFrameStack(renderer, GetParam());
+  FillRect(renderer, bottomRight(), kBlue);
+  renderer.endFrame();
+
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(bitmap, 8, 8), RgbaEq(0, 255, 0, 255));
+  EXPECT_THAT(PixelAt(bitmap, 32, 32), IsTransparent());
+  EXPECT_THAT(PixelAt(bitmap, 56, 56), RgbaEq(0, 0, 255, 255));
+  ExpectUnclosedStackCount(renderer.lastFrameTimings().counters, GetParam(), 0u);
+}
+
+TEST_P(RefusedFrameStackTest, GroupsInsideARefusedGroupStayHiddenAndBalanced) {
+  RendererGeode renderer = createRenderer();
+  renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/1u, /*maximumBytes=*/1u << 20);
+  beginFrame(renderer);
+  FillRect(renderer, topLeft(), kGreen);
+  openRefusedGroup(renderer);
+
+  for (const char* inner : {"Layer", "Filter", "Mask"}) {
+    SCOPED_TRACE(inner);
+    PushFrameStack(renderer, inner);
+    FillRect(renderer, wholeTarget(), kRed);
+    PopFrameStack(renderer, inner);
+    FillRect(renderer, wholeTarget(), kRed);
+  }
+  ResolvedClip clip;
+  clip.clipPaths.push_back({.path = PathBuilder().addEllipse(wholeTarget()).build()});
+  renderer.pushClip(clip);
+  FillRect(renderer, wholeTarget(), kRed);
+  renderer.popClip();
+  EXPECT_THAT(renderer.beginPatternTile(Box2d::FromXYWH(0.0, 0.0, 8.0, 8.0), Transform2d()),
+              testing::IsFalse());
+  FillRect(renderer, wholeTarget(), kRed);
+
+  PopFrameStack(renderer, GetParam());
+  FillRect(renderer, bottomRight(), kBlue);
+  renderer.endFrame();
+
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(bitmap, 8, 8), RgbaEq(0, 255, 0, 255));
+  EXPECT_THAT(PixelAt(bitmap, 32, 32), IsTransparent());
+  EXPECT_THAT(PixelAt(bitmap, 56, 56), RgbaEq(0, 0, 255, 255));
+  const geode::GeodeCounters counters = renderer.lastFrameTimings().counters;
+  EXPECT_THAT(counters.unclosedLayerScopes, testing::Eq(0u));
+  EXPECT_THAT(counters.unclosedFilterScopes, testing::Eq(0u));
+  EXPECT_THAT(counters.unclosedMaskScopes, testing::Eq(0u));
+}
+
+TEST_P(RefusedFrameStackTest, LaterGroupsWithRoomAndTheNextFrameDraw) {
+  RendererGeode renderer = createRenderer();
+  // Room for the frame's own target and one open layer.
+  renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/2u, /*maximumBytes=*/1u << 20);
+  for (int frame = 0; frame < 2; ++frame) {
+    SCOPED_TRACE(frame);
+    beginFrame(renderer);
+    EXPECT_THAT(renderer.resourceStats().surfaceBudgetRejected, testing::IsFalse());
+    renderer.pushIsolatedLayer(1.0, MixBlendMode::Normal);
+    FillRect(renderer, topLeft(), kGreen);
+    openRefusedGroup(renderer);
+    PopFrameStack(renderer, GetParam());
+    renderer.popIsolatedLayer();
+
+    // The first layer has closed, so this one takes its surface.
+    renderer.pushIsolatedLayer(1.0, MixBlendMode::Normal);
+    FillRect(renderer, bottomRight(), kBlue);
+    renderer.popIsolatedLayer();
+    renderer.endFrame();
+
+    const RendererBitmap bitmap = renderer.takeSnapshot();
+    EXPECT_THAT(PixelAt(bitmap, 8, 8), RgbaEq(0, 255, 0, 255));
+    EXPECT_THAT(PixelAt(bitmap, 32, 32), IsTransparent());
+    EXPECT_THAT(PixelAt(bitmap, 56, 56), RgbaEq(0, 0, 255, 255));
+  }
+}
+
+TEST_P(RefusedFrameStackTest, EndFrameKeepsThePictureBelowAnUnclosedRefusedGroup) {
+  RendererGeode renderer = createRenderer();
+  renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/1u, /*maximumBytes=*/1u << 20);
+  beginFrame(renderer);
+  FillRect(renderer, topLeft(), kGreen);
+  openRefusedGroup(renderer);
+  renderer.endFrame();
+
+  ExpectUnclosedStackCount(renderer.lastFrameTimings().counters, GetParam());
+  const RendererBitmap unclosed = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(unclosed, 8, 8), RgbaEq(0, 255, 0, 255));
+  EXPECT_THAT(PixelAt(unclosed, 32, 32), IsTransparent());
+
+  beginFrame(renderer);
+  FillRect(renderer, wholeTarget(), kBlue);
+  renderer.endFrame();
+  EXPECT_THAT(PixelAt(renderer.takeSnapshot(), 32, 32), RgbaEq(0, 0, 255, 255));
+}
+
+INSTANTIATE_TEST_SUITE_P(LayerFilterAndMask, RefusedFrameStackTest,
+                         testing::Values("Layer", "Filter", "Mask"),
+                         [](const testing::TestParamInfo<const char*>& info) {
+                           return std::string(info.param);
+                         });
+
+/// A mask that lost a layer hides its element, because the layer could have hidden a part of it. A
+/// layer at opacity 0 shows nothing, so the mask loses nothing with it.
+TEST_F(RendererGeodeTest, ARefusedLayerCountsAsLostInAMaskOnlyIfItWouldShow) {
+  for (const double opacity : {0.0, 0.5}) {
+    SCOPED_TRACE(opacity);
+    RendererGeode renderer = createRenderer();
+    // The frame's own target and the mask take every surface.
+    renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/3u, /*maximumBytes=*/1u << 20);
+    beginFrame(renderer);
+    const Box2d whole = Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize);
+    renderer.pushMask(std::nullopt, MaskType::Luminance);
+    FillRect(renderer, whole, css::RGBA(255, 255, 255, 255));
+    EXPECT_THAT(renderer.resourceStats().surfaceBudgetRejected, testing::IsFalse());
+    renderer.pushIsolatedLayer(opacity, MixBlendMode::Normal);
+    EXPECT_THAT(renderer.resourceStats().surfaceBudgetRejected, testing::IsTrue());
+    FillRect(renderer, whole, css::RGBA(0, 0, 0, 255));
+    renderer.popIsolatedLayer();
+    renderer.transitionMaskToContent();
+    FillRect(renderer, whole, css::RGBA(0, 255, 0, 255));
+    renderer.popMask();
+    renderer.endFrame();
+
+    const RendererBitmap bitmap = renderer.takeSnapshot();
+    if (opacity > 0.0) {
+      EXPECT_THAT(PixelAt(bitmap, 32, 32), IsTransparent());
+    } else {
+      EXPECT_THAT(PixelAt(bitmap, 32, 32), RgbaEq(0, 255, 0, 255));
+    }
+  }
+}
+
+/// A mask needs two surfaces. When only the first is available the mask is refused, and a later
+/// group of the same frame can take that surface.
+TEST_F(RendererGeodeTest, AMaskWithRoomForOneSurfaceIsRefusedAndReturnsIt) {
+  RendererGeode renderer = createRenderer();
+  renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/2u, /*maximumBytes=*/1u << 20);
+  beginFrame(renderer);
+  const Box2d whole = Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize);
+  renderer.pushMask(std::nullopt, MaskType::Alpha);
+  EXPECT_THAT(renderer.resourceStats().surfaceBudgetRejected, testing::IsTrue());
+  FillRect(renderer, whole, css::RGBA(255, 0, 0, 255));
+  renderer.transitionMaskToContent();
+  FillRect(renderer, whole, css::RGBA(255, 0, 0, 255));
+  renderer.popMask();
+
+  renderer.pushIsolatedLayer(1.0, MixBlendMode::Normal);
+  FillRect(renderer, Box2d::FromXYWH(48.0, 48.0, 16.0, 16.0), css::RGBA(0, 0, 255, 255));
+  renderer.popIsolatedLayer();
+  EXPECT_THAT(renderer.resourceStats().surfaceCount, testing::Eq(2u));
+  renderer.endFrame();
+
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(bitmap, 32, 32), IsTransparent());
+  EXPECT_THAT(PixelAt(bitmap, 56, 56), RgbaEq(0, 0, 255, 255));
+}
+
 TEST_F(RendererGeodeTest, AnUnclosedFilterDropsActiveAndSavedClipsAtFrameEnd) {
   RendererGeode renderer = createRenderer();
   beginFrame(renderer);
@@ -11132,6 +11338,12 @@ TEST_F(RendererGeodeTest, NullDeviceEntersNoOpModeWithoutCrashing) {
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warningSink);
   renderer.draw(document);  // Must not crash.
   EXPECT_TRUE(renderer.takeSnapshot().empty());
+
+  ParseWarningSink drawWarnings;
+  renderer.draw(document, drawWarnings);
+  EXPECT_THAT(drawWarnings.warnings(),
+              testing::ElementsAre(testing::Field(&ParseDiagnostic::reason,
+                                                  testing::HasSubstr("no usable GPU device"))));
 }
 
 /// A fill whose subpaths are all vertical segments produces horizontal band
@@ -15717,6 +15929,41 @@ TEST_F(RendererGeodeTest, LayerCompositeRetainedStateFollowsTheSurfaceBudget) {
   renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/4u, /*maximumBytes=*/1u << 20);
   renderer.draw(*document);
   EXPECT_THAT(renderer.layerCompositeTexturesForTesting(), testing::SizeIs(3u));
+}
+
+/// Nested masks hold their surfaces together. The innermost mask hides its element; when that mask
+/// gets no surface, the element and the mask's own content both stay hidden.
+TEST_F(RendererGeodeTest, AnElementWhoseNestedMaskGetsNoSurfaceStaysHidden) {
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <mask id="show" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="white"/>
+        </mask>
+        <mask id="hide" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="black"/>
+        </mask>
+        <g mask="url(#show)">
+          <rect width="16" height="16" fill="#00ff00"/>
+          <rect width="64" height="64" fill="red" mask="url(#hide)"/>
+        </g>
+        <rect x="48" y="48" width="16" height="16" fill="blue"/>
+      </svg>)svg",
+      document));
+
+  // Five surfaces hold the frame's target and both masks; three hold only the outer mask.
+  for (const std::size_t maximumSurfaces : {5u, 3u}) {
+    SCOPED_TRACE(maximumSurfaces);
+    RendererGeode renderer = createRenderer();
+    renderer.setSurfaceBudgetForTesting(maximumSurfaces, /*maximumBytes=*/1u << 20);
+    renderer.draw(*document);
+    EXPECT_THAT(renderer.resourceStats().surfaceBudgetRejected, testing::Eq(maximumSurfaces == 3u));
+
+    const RendererBitmap bitmap = renderer.takeSnapshot();
+    EXPECT_THAT(PixelAt(bitmap, 8, 8), RgbaEq(0, 255, 0, 255));
+    EXPECT_THAT(PixelAt(bitmap, 32, 32), IsTransparent());
+    EXPECT_THAT(PixelAt(bitmap, 56, 56), RgbaEq(0, 0, 255, 255));
+  }
 }
 
 /// Sibling layers take turns with one surface, so the surface budget admits every one of them,

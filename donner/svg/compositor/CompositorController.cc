@@ -413,15 +413,16 @@ CompositorController::CompositorController(
       styleWork_(styleWork ? std::move(styleWork)
                            : std::make_shared<components::StyleResourceBudget>()),
       mandatoryDetector_(config.mandatoryHintScope),
-      // Only carve subtrees into bucket layers when they're actually
-      // expensive to re-rasterize. `filterPenalty = 16` (default) plus the
-      // subtree's own entity cost puts any filter group well above this
-      // threshold, so filter-heavy subtrees still auto-bucket, while a lone
-      // `<rect>` or two-element `<g>` stays in the root where it belongs.
-      // `ComplexityBucketerConfig`'s docstring calls out the drawEntityRange
-      // edge case that the `minCostToBucket = 1` default can expose; this
-      // production value sidesteps it.
-      complexityBucketer_(ComplexityBucketerConfig{.minCostToBucket = 5}) {}
+      // INVARIANT: Keep both thresholds above 1 to avoid ComplexityBucketerConfig's drawEntityRange
+      // edge case. Explicit uses 5 so filterPenalty (16) plus entity cost auto-buckets filter
+      // groups; DirectFirst uses 48 (4 buckets, 1 reserved) so small groups stay direct.
+      complexityBucketer_(config.promotionPolicy == PromotionPolicy::DirectFirst
+                              ? ComplexityBucketerConfig{.targetBucketCount = 4,
+                                                         .reservedSlots = 1,
+                                                         .filterPenalty = 16,
+                                                         .maskPenalty = 8,
+                                                         .minCostToBucket = 48}
+                              : ComplexityBucketerConfig{.minCostToBucket = 5}) {}
 
 CompositorController::~CompositorController() = default;
 
@@ -1138,6 +1139,7 @@ void CompositorController::rasterizeAfterAdmissionWithdrawal(const RenderViewpor
     return;
   }
   static_cast<void>(resyncSegmentsToLayerSet(currentCanvasSize, surfaceFromCanvas));
+  static_cast<void>(rehydratePayloadlessSpansForInteraction());
   rasterizeDirtyStaticSegments(viewport, surfaceFromCanvas);
 }
 
@@ -1196,9 +1198,8 @@ void CompositorController::finishFrameAfterStaticSegments(Registry& registry,
                                                           const Transform2d& surfaceFromCanvas,
                                                           const ResolveOptions& resolveOptions,
                                                           const Vector2i& currentCanvasSize) {
-  // A pan or DOM edit at a fixed canvas size and content scale only materializes new tiles during
-  // the rasterize passes above. Re-check settled interaction admissions now so promotions whose
-  // retained tile set grew past the budget are withdrawn in the same frame and composed cleanly.
+  // INVARIANT: Recheck settled admissions after rasterizing; tiles that grew past the budget must
+  // withdraw before composing so the frame stays consistent.
   if (!isCancelled() &&
       withdrawMemoryGrownAdmissions(registry, viewport, surfaceFromCanvas, resolveOptions)) {
     if (layers_.empty()) {
@@ -1212,6 +1213,11 @@ void CompositorController::finishFrameAfterStaticSegments(Registry& registry,
   }
 
   updateSplitStaticLayersTarget(currentCanvasSize);
+  recordRetainedMemoryHighWater();
+  if (config_.promotionPolicy == PromotionPolicy::DirectFirst) {
+    evictForWorkingSetBudget(registry);
+    recordRetainedMemoryHighWater();
+  }
 
   {
     ZoneScopedN("Compositor::composeLayers");
@@ -1219,6 +1225,7 @@ void CompositorController::finishFrameAfterStaticSegments(Registry& registry,
   }
 
   recordSettledAdmissionMemory(viewport, surfaceFromCanvas);
+  recordRetainedMemoryHighWater();
 
   if (config_.verifyPixelIdentity) {
     verifyComposedPixelIdentity(viewport, surfaceFromCanvas);
@@ -1283,6 +1290,28 @@ void CompositorController::dropOversizedInteractionHintsForViewport(
   splitStaticLayersViewport_ = Vector2i::Zero();
 }
 
+namespace {
+
+void ClearWorkingSetEvictionLatch(CompositorLayer& layer) {
+  ImmediateLayerPlan plan = layer.immediatePlan();
+  if (plan.budgetImmediate && !plan.budgetRejected) {
+    plan.immediate = false;
+    plan.budgetImmediate = false;
+    plan.budgetCanvasSize = Vector2i::Zero();
+    layer.setImmediatePlan(plan);
+    layer.markDirty();
+  }
+}
+
+void ClearSpanWorkingSetEvictionLatch(CompositorController::StaticSpanPlan& plan) {
+  if (plan.budgetImmediate && !plan.budgetRejected) {
+    plan.budgetImmediate = false;
+    plan.budgetCanvasSize = Vector2i::Zero();
+  }
+}
+
+}  // namespace
+
 bool CompositorController::assignInteractionLayer(Registry& registry, Entity entity,
                                                   InteractionHint interactionKind,
                                                   bool needsExclusiveLayer,
@@ -1304,11 +1333,15 @@ bool CompositorController::assignInteractionLayer(Registry& registry, Entity ent
   reconcileLayers(registry);
   const auto* assignment = registry.try_get<ComputedLayerAssignmentComponent>(entity);
   if (assignment != nullptr && assignment->layerId != 0) {
+    retryEvictedSpansForInteraction_ = true;
     CompositorLayer* layer = findLayer(entity);
-    if (layer != nullptr && hasLastViewport_ && hasLastSurfaceFromCanvas_) {
-      layer->setAdmissionRaster(
-          CompositorLayer::AdmissionRaster{.canvasSize = BitmapDimensionsForViewport(lastViewport_),
-                                           .contentScale = ContentScale(lastSurfaceFromCanvas_)});
+    if (layer != nullptr) {
+      ClearWorkingSetEvictionLatch(*layer);
+      if (hasLastViewport_ && hasLastSurfaceFromCanvas_) {
+        layer->setAdmissionRaster(CompositorLayer::AdmissionRaster{
+            .canvasSize = BitmapDimensionsForViewport(lastViewport_),
+            .contentScale = ContentScale(lastSurfaceFromCanvas_)});
+      }
     }
     return true;
   }
@@ -1586,9 +1619,7 @@ FallbackReason CompositorController::fallbackReasonsOf(Entity entity) const {
 void CompositorController::warmFirstFrameCaches(const RenderViewport& viewport,
                                                 const Transform2d& surfaceFromCanvas) {
   if (!offscreenSupportKnown_) {
-    // Probe through the pool so a successful probe's instance is retained
-    // for the tile rasterizations below instead of being torn down (the
-    // teardown blocks on GPU-idle device polls on the browser backend).
+    // INVARIANT: Probe through the pool so the instance is reused below instead of torn down.
     if (auto probe = acquireOffscreen()) {
       recycleOffscreen(std::move(probe));
       offscreenSupported_ = true;
@@ -1633,10 +1664,7 @@ void CompositorController::warmFirstFrameCaches(const RenderViewport& viewport,
     if (isCancelled()) {
       return;
     }
-    // Seed segment state via the preserving resync path so
-    // `staticSegmentBoundaries_` is consistent with the new layer
-    // set. Nothing to preserve yet (segments are empty), so every
-    // slot is marked dirty and rasterized.
+    // INVARIANT: Seed segment slots through resync so staticSegmentBoundaries_ matches layers_.
     {
       ZoneScopedN("Compositor::resyncSegmentsToLayerSet (first)");
       resyncSegmentsToLayerSet(currentCanvasSize, surfaceFromCanvas);
@@ -1648,6 +1676,8 @@ void CompositorController::warmFirstFrameCaches(const RenderViewport& viewport,
       ZoneScopedN("Compositor::rasterizeDirtyStaticSegments (first)");
       rasterizeDirtyStaticSegments(viewport, surfaceFromCanvas);
     }
+    recordRetainedMemoryHighWater();
+    finishDirectFirstWarmup();
   } else {
     offscreenSupportKnown_ = true;
   }
@@ -1848,6 +1878,12 @@ bool CompositorController::tryPatchDirtyLayer(
   return rasterizeLayerDamage(layer, viewport, surfaceFromCanvas, *invalidation.damageBoundsCanvas);
 }
 
+namespace {
+bool ShouldWarmFirstFrameCaches(PromotionPolicy policy, bool hasLayers, bool hasOwningTilesDrag) {
+  return policy != PromotionPolicy::DirectFirst || hasLayers || hasOwningTilesDrag;
+}
+}  // namespace
+
 void CompositorController::renderWithoutPromotedLayers(const RenderViewport& viewport,
                                                        const Transform2d& surfaceFromCanvas,
                                                        const ResolveOptions& resolveOptions,
@@ -1872,9 +1908,7 @@ void CompositorController::renderWithoutPromotedLayers(const RenderViewport& vie
   }
   mainRendererHasCachedFrame_ = true;
   noteFlatFrameDrawn();
-  // The guarded draw runs preparation for the first frame. Defensively clear
-  // the rebuild flag so the eager-warmed compositor caches survive the next
-  // `renderFrame`.
+  // INVARIANT: Clear needsFullRebuild after the first guarded draw so warmed caches persist.
   if (registry.ctx().contains<components::RenderTreeState>()) {
     registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
   }
@@ -1892,10 +1926,12 @@ void CompositorController::renderWithoutPromotedLayers(const RenderViewport& vie
   rootDirty_ = false;
   documentPrepared_ = true;
 
-  // Populated RICs now exist. If the detectors haven't scanned yet, run
-  // them once against the populated view and rebuild `layers_`. A newly
-  // discovered mandatory filter/mask/isolated-layer promotes the affected
-  // subtree immediately.
+  if (shouldEnterDirectModeAfterFirstFrame(registry, viewport, surfaceFromCanvas)) {
+    return;
+  }
+  directModeEmpty_ = false;
+
+  // INVARIANT: Scan detectors once RICs exist so mandatory layers promote before warming caches.
   const auto firstFramePlanningStart = std::chrono::steady_clock::now();
   if (needsLayerPlanning) {
     ZoneScopedN("Compositor::firstFrameDetectorsAndWarmup");
@@ -1921,16 +1957,16 @@ void CompositorController::renderWithoutPromotedLayers(const RenderViewport& vie
     lastRenderFrameStats_.firstFramePlanningMs = elapsedMsSince(firstFramePlanningStart);
   }
 
-  // The flat output above is already the correct frame. Owners that allow flat first-frame
-  // presentation may defer the initial cache fill. Tile-only owners warm eagerly on every
-  // transition to an empty layer set, including a later selection demotion, so the root static
-  // segment remains publishable instead of disappearing until another promotion.
+  // INVARIANT: Tile-only owners warm eagerly when layers_ empties so the root segment publishes.
   if (config_.deferFirstFrameWarmup && needsLayerPlanning) {
     firstFrameWarmupPending_ = true;
   } else if (!config_.deferFirstFrameWarmup) {
-    const auto firstFrameWarmupStart = std::chrono::steady_clock::now();
-    warmFirstFrameCaches(viewport, surfaceFromCanvas);
-    lastRenderFrameStats_.firstFrameWarmupMs = elapsedMsSince(firstFrameWarmupStart);
+    if (ShouldWarmFirstFrameCaches(config_.promotionPolicy, !layers_.empty(),
+                                   owningTilesDragTarget_ != entt::null)) {
+      const auto firstFrameWarmupStart = std::chrono::steady_clock::now();
+      warmFirstFrameCaches(viewport, surfaceFromCanvas);
+      lastRenderFrameStats_.firstFrameWarmupMs = elapsedMsSince(firstFrameWarmupStart);
+    }
   }
 }
 
@@ -2110,6 +2146,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     fresh.offscreenRecycleTotal = lastRenderFrameStats_.offscreenRecycleTotal;
     fresh.textureAllocationFailureTotal = lastRenderFrameStats_.textureAllocationFailureTotal;
     fresh.composePayloadRefusalTotal = lastRenderFrameStats_.composePayloadRefusalTotal;
+    fresh.peakRetainedBytes = peakRetainedBytes_;
+    fresh.evictionTotal = evictionTotal_;
     lastRenderFrameStats_ = fresh;
   }
   surfaceBudgetExhaustedThisFrame_ = false;
@@ -2415,8 +2453,14 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   }
   // INVARIANT: An edit can lower memory use or change bounds, so a cached refusal is cleared before
   // the early return below.
-  const bool documentNeedsPrepare = !documentPrepared_ || documentDirty || rootDirty_;
+  bool documentNeedsPrepare = !documentPrepared_ || documentDirty || rootDirty_;
   clearCachedRefusalIfDocumentChanged(documentNeedsPrepare);
+
+  bool preparedThisFrame = false;
+  if (tryPrepareDirectFirstFrame(registry, viewport, surfaceFromCanvas, &documentNeedsPrepare,
+                                 &preparedThisFrame)) {
+    return;
+  }
 
   if (layers_.empty()) {
     renderWithoutPromotedLayers(viewport, surfaceFromCanvas, resolveOptions,
@@ -2426,19 +2470,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
 
   if (documentNeedsPrepare) {
     ZoneScopedN("Compositor::prepareDocumentPath");
-    ParseWarningSink warningSink;
-    {
-      ZoneScopedN("Compositor::prepareDocumentForRendering");
-      RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink,
-                                                 renderer_.get().preparationScheduler());
-    }
-    documentPrepared_ = true;
-    refreshLayerMetadata();
-
-    // INVARIANT: A rebuild request that stays set would rebuild every later frame.
-    if (registry.ctx().contains<components::RenderTreeState>()) {
-      registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
-    }
+    prepareDocumentIfNeeded(registry, preparedThisFrame);
 
     if (!hintsScanned_ || deferDetectorsToPostPrepare) {
       ZoneScopedN("Compositor::detectorsAfterFirstPrepare");
@@ -2565,7 +2597,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   bool anySegmentDirty = false;
   {
     ZoneScopedN("Compositor::resyncSegmentsToLayerSet");
-    anySegmentDirty = resyncSegmentsToLayerSet(currentCanvasSize, surfaceFromCanvas);
+    anySegmentDirty = resyncAndRehydrateSegments(currentCanvasSize, surfaceFromCanvas);
   }
   if (anySegmentDirty) {
     splitStaticLayersEntity_ = entt::null;
@@ -2743,6 +2775,431 @@ bool CompositorController::retainedMemoryAtBudget() const {
   return static_cast<std::uint64_t>(retainedBytes) + frameTargetBytes >=
              static_cast<std::uint64_t>(retainedMemoryBudgetBytes()) ||
          heapBitmapBytes >= heapBitmapBudgetBytes();
+}
+
+size_t EffectiveCompositorWorkingSetBudget(bool textureCompositing) {
+  (void)textureCompositing;
+#ifdef __EMSCRIPTEN__
+  return std::min<size_t>(EffectiveCompositorHeapBitmapBudget(), 64ULL * 1024 * 1024);
+#else
+  return std::min<size_t>(EffectiveCompositorMemoryBudget() / 2u, 128ULL * 1024 * 1024);
+#endif
+}
+
+bool CompositorController::shouldUseDirectMode(Registry& registry, const RenderViewport& viewport,
+                                               const Transform2d& surfaceFromCanvas) const {
+  (void)surfaceFromCanvas;
+  if (!activeHints_.empty() || owningTilesDragTarget_ != entt::null) {
+    return false;
+  }
+  const Entity rootEntity = document().svgElement().unsafeEntityHandle().entity();
+  const Vector2i canvasSize = BitmapDimensionsForViewport(viewport);
+  const bool textureCompositing = renderer().supportsTextureSnapshotCompositing();
+  const SceneDirectCostEstimate estimate =
+      EstimateSceneDirectCost(registry, rootEntity, canvasSize, textureCompositing);
+  return ShouldUseDirectFirstMode(estimate, canvasSize, textureCompositing);
+}
+
+namespace {
+
+bool RootHasVisibleBackground(const Registry& registry, Entity rootEntity) {
+  const auto* style = registry.try_get<components::ComputedStyleComponent>(rootEntity);
+  if (style == nullptr || !style->properties()) {
+    return false;
+  }
+  const auto& properties = *style->properties();
+  if (!properties.backgroundColor.isSpecified() || properties.display.get() == Display::None) {
+    return false;
+  }
+  const css::RGBA fallback =
+      properties.color.isSpecified()
+          ? properties.color.get().value().resolve(css::RGBA(0, 0, 0, 255), 1.0f)
+          : css::RGBA(0, 0, 0, 255);
+  return properties.backgroundColor.get().value().resolve(fallback, 1.0f).a != 0;
+}
+
+}  // namespace
+
+bool CompositorController::isDocumentEmptyOrOffCanvas(Registry& registry,
+                                                      const RenderViewport& viewport,
+                                                      const Transform2d& surfaceFromCanvas) const {
+  if (!config_.preserveCompleteTileSet) {
+    return false;
+  }
+  // INVARIANT: Check root background-color before scanning instances and delegate emptiness to
+  // computeEntityRangeBounds rather than geometry counts so root backgrounds and bound
+  // foreignObject render targets are never discarded as empty.
+  const Entity rootEntity = document().svgElement().unsafeEntityHandle().entity();
+  if (RootHasVisibleBackground(registry, rootEntity)) {
+    return false;
+  }
+  RenderingInstanceView view(registry);
+  if (view.done()) {
+    return true;
+  }
+  const Entity first = view.currentEntity();
+  Entity last = first;
+  while (!view.done()) {
+    last = view.currentEntity();
+    view.advance();
+  }
+  RendererDriver boundsDriver(renderer());
+  if (boundsDriver.computeEntityRangeBounds(registry, first, last, viewport, surfaceFromCanvas)
+          .has_value()) {
+    return false;
+  }
+  bool unclippedUnknown = false;
+  const std::optional<Box2d> unclipped = boundsDriver.computeEntityRangeBounds(
+      registry, first, last, viewport, surfaceFromCanvas,
+      RendererDriver::EntityRangeBoundsOptions{.clipToCanvas = false,
+                                               .outUnknown = &unclippedUnknown});
+  if (!unclipped.has_value()) {
+    return !unclippedUnknown;
+  }
+  return PaddedBoundsMissCanvas(*unclipped, /*paddingPx=*/1.0, viewport.size);
+}
+
+void CompositorController::releaseRetainedTilesForDirectMode(Registry& registry) {
+  mandatoryDetector_.clear();
+  complexityBucketer_.clear();
+  renderTargetHints_.clear();
+  activeHints_.clear();
+  pendingDemotions_.clear();
+  exclusiveInteractionRoot_ = entt::null;
+  selectedBucketDescendant_ = entt::null;
+  failedExclusiveInteractionRoot_ = entt::null;
+  failedExclusiveCanvasSize_ = Vector2i::Zero();
+  owningTilesDragTarget_ = entt::null;
+  retryEvictedSpansForInteraction_ = false;
+  maskedChildDragRefused_ = entt::null;
+  maskedChildDragPieces_.reset();
+  resolveLayerAssignments(registry);
+  reconcileLayers(registry);
+  staticSegments_.clear();
+  staticSegmentStyleWorkIncomplete_.clear();
+  staticSegmentTextures_.clear();
+  staticSegmentBoundaries_.clear();
+  staticSegmentDirty_.clear();
+  staticSegmentGeneration_.clear();
+  staticSegmentLastRasterizeMs_.clear();
+  staticSegmentOffsets_.clear();
+  staticSpanPlans_.clear();
+  staticSegmentsCanvas_ = Vector2i::Zero();
+  hasStaticSegmentsSurfaceFromCanvas_ = false;
+  staticSegmentsLayerCount_ = 0;
+  splitStaticLayersEntity_ = entt::null;
+  splitStaticLayersViewport_ = Vector2i::Zero();
+  hintsScanned_ = false;
+}
+
+void CompositorController::renderDirectModeFrame(const RenderViewport& viewport,
+                                                 const Transform2d& surfaceFromCanvas,
+                                                 bool markPrepared) {
+  const auto drawStart = std::chrono::steady_clock::now();
+  RendererDriver driver(renderer(), false, nullptr, styleWork_);
+  const bool completed = driver.drawInterruptibly(document(), viewport, surfaceFromCanvas,
+                                                  [this]() { return isCancelled(); });
+  lastRenderFrameStats_.firstFrameDrawMs =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - drawStart)
+          .count();
+  if (!completed) {
+    mainRendererHasCachedFrame_ = false;
+    directModeActive_ = false;
+    directModeEmpty_ = false;
+    return;
+  }
+  directModeActive_ = true;
+  directModeEmpty_ = isDocumentEmptyOrOffCanvas(document().registry(), viewport, surfaceFromCanvas);
+  mainRendererHasCachedFrame_ = true;
+  noteFlatFrameDrawn();
+  if (markPrepared) {
+    documentPrepared_ = true;
+  }
+  rootDirty_ = false;
+  if (document().registry().ctx().contains<components::RenderTreeState>()) {
+    document().registry().ctx().get<components::RenderTreeState>().needsFullRebuild = false;
+  }
+  lastRenderFrameStats_.directModeFrame = true;
+  recordRetainedMemoryHighWater();
+}
+
+bool CompositorController::hasAnyRetainedDirectModeState() const {
+  return !layers_.empty() || !staticSegments_.empty() || !staticSpanPlans_.empty() ||
+         !staticSegmentTextures_.empty() || !activeHints_.empty() || !pendingDemotions_.empty();
+}
+
+void CompositorController::prepareDocumentIfNeeded(Registry& registry, bool preparedThisFrame) {
+  if (preparedThisFrame) {
+    return;
+  }
+  ParseWarningSink warningSink;
+  {
+    ZoneScopedN("Compositor::prepareDocumentForRendering");
+    RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink,
+                                               renderer_.get().preparationScheduler());
+  }
+  documentPrepared_ = true;
+  refreshLayerMetadata();
+
+  // INVARIANT: A rebuild request that stays set would rebuild every later frame.
+  if (registry.ctx().contains<components::RenderTreeState>()) {
+    registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
+  }
+}
+
+bool CompositorController::tryPrepareDirectFirstFrame(Registry& registry,
+                                                      const RenderViewport& viewport,
+                                                      const Transform2d& surfaceFromCanvas,
+                                                      bool* documentNeedsPrepare,
+                                                      bool* preparedThisFrame) {
+  if (config_.promotionPolicy != PromotionPolicy::DirectFirst) {
+    return false;
+  }
+  if (documentPrepared_ && *documentNeedsPrepare) {
+    ZoneScopedN("Compositor::prepareDocumentForRendering");
+    ParseWarningSink warningSink;
+    const bool completed = RendererUtils::prepareDocumentForRenderingInterruptibly(
+        document(), /*verbose=*/false, warningSink, [this]() { return isCancelled(); },
+        renderer_.get().preparationScheduler());
+    if (!completed) {
+      return true;
+    }
+    if (registry.ctx().contains<components::RenderTreeState>()) {
+      registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
+    }
+    refreshLayerMetadata();
+    *preparedThisFrame = true;
+  }
+  if (!documentPrepared_) {
+    return false;
+  }
+  if (shouldUseDirectMode(registry, viewport, surfaceFromCanvas)) {
+    if (hasAnyRetainedDirectModeState()) {
+      releaseRetainedTilesForDirectMode(registry);
+    }
+    renderDirectModeFrame(viewport, surfaceFromCanvas, /*markPrepared=*/true);
+    return true;
+  }
+  if (directModeActive_) {
+    directModeActive_ = false;
+    directModeEmpty_ = false;
+    hintsScanned_ = false;
+    rootDirty_ = true;
+    // INVARIANT: Re-enter the prepare/detector block below so hintsScanned_ flips true on the
+    // transition frame instead of forcing the next drag-release frame off the fast path.
+    *documentNeedsPrepare = true;
+  }
+  return false;
+}
+
+bool CompositorController::shouldEnterDirectModeAfterFirstFrame(
+    Registry& registry, const RenderViewport& viewport, const Transform2d& surfaceFromCanvas) {
+  if (config_.promotionPolicy == PromotionPolicy::DirectFirst &&
+      shouldUseDirectMode(registry, viewport, surfaceFromCanvas)) {
+    directModeActive_ = true;
+    directModeEmpty_ = isDocumentEmptyOrOffCanvas(registry, viewport, surfaceFromCanvas);
+    lastRenderFrameStats_.directModeFrame = true;
+    recordRetainedMemoryHighWater();
+    return true;
+  }
+  directModeActive_ = false;
+  directModeEmpty_ = false;
+  return false;
+}
+
+void CompositorController::finishDirectFirstWarmup() {
+  if (config_.promotionPolicy != PromotionPolicy::DirectFirst) {
+    return;
+  }
+  evictForWorkingSetBudget(document().registry());
+  recordRetainedMemoryHighWater();
+}
+
+void CompositorController::recordRetainedMemoryHighWater() {
+  const size_t currentBytes = totalBitmapMemory();
+  if (currentBytes > peakRetainedBytes_) {
+    peakRetainedBytes_ = currentBytes;
+  }
+  lastRenderFrameStats_.peakRetainedBytes = peakRetainedBytes_;
+}
+
+bool CompositorController::evictLayerToDirect(CompositorLayer& layer) {
+  if (!layer.hasRenderablePayload()) {
+    return false;
+  }
+  layer.releasePayload();
+  ImmediateLayerPlan plan = layer.immediatePlan();
+  plan.immediate = true;
+  plan.budgetImmediate = true;
+  plan.budgetCanvasSize =
+      hasLastViewport_ ? BitmapDimensionsForViewport(lastViewport_) : Vector2i::Zero();
+  layer.setImmediatePlan(plan);
+  layer.clearDirty();
+  ++lastRenderFrameStats_.evictionCount;
+  ++evictionTotal_;
+  return true;
+}
+
+void CompositorController::evictBucketOnlyLayers(Registry& registry, size_t budget) {
+  for (CompositorLayer& layer : layers_) {
+    if (totalBitmapMemory() <= budget) {
+      return;
+    }
+    if (activeHints_.contains(layer.entity())) {
+      continue;
+    }
+    const auto* hints = registry.try_get<CompositorHintComponent>(layer.entity());
+    const bool bucketOnly =
+        hints != nullptr && !hints->entries.empty() &&
+        std::all_of(hints->entries.begin(), hints->entries.end(), [](const HintEntry& entry) {
+          return entry.source == HintSource::ComplexityBucket;
+        });
+    if (bucketOnly && evictLayerToDirect(layer)) {
+      complexityBucketer_.dropHint(layer.entity());
+    }
+  }
+}
+
+void CompositorController::evictFilterFreeLayers(Registry& registry, size_t budget) {
+  for (CompositorLayer& layer : layers_) {
+    if (totalBitmapMemory() <= budget) {
+      return;
+    }
+    if (activeHints_.contains(layer.entity())) {
+      continue;
+    }
+    const auto* instance = registry.try_get<components::RenderingInstanceComponent>(layer.entity());
+    if (instance == nullptr || !instance->resolvedFilter.has_value()) {
+      static_cast<void>(evictLayerToDirect(layer));
+    }
+  }
+}
+
+size_t CompositorController::findLargestEvictableStaticSegment() const {
+  size_t bestIdx = staticSegments_.size();
+  size_t bestBytes = 0;
+  for (size_t i = 0; i < staticSegments_.size() && i < staticSpanPlans_.size(); ++i) {
+    if (!IsStaticSpanImmediateSafe(staticSpanPlans_[i])) {
+      continue;
+    }
+    size_t slotBytes = staticSegments_[i].pixels.size();
+    if (i < staticSegmentTextures_.size() && staticSegmentTextures_[i] != nullptr) {
+      const Vector2i dims = staticSegmentTextures_[i]->dimensions();
+      if (dims.x > 0 && dims.y > 0) {
+        slotBytes += static_cast<size_t>(dims.x) * static_cast<size_t>(dims.y) * 4u;
+      }
+    }
+    if (slotBytes > bestBytes) {
+      bestBytes = slotBytes;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+void CompositorController::evictStaticSegment(size_t index) {
+  staticSegments_[index] = RendererBitmap{};
+  if (index < staticSegmentTextures_.size()) {
+    staticSegmentTextures_[index].reset();
+  }
+  if (index < staticSegmentStyleWorkIncomplete_.size()) {
+    staticSegmentStyleWorkIncomplete_[index] = false;
+  }
+  if (index < staticSegmentDirty_.size()) {
+    staticSegmentDirty_[index] = false;
+  }
+  staticSpanPlans_[index].mode = StaticSpanMode::Immediate;
+  staticSpanPlans_[index].budgetImmediate = true;
+  staticSpanPlans_[index].budgetCanvasSize =
+      hasLastViewport_ ? BitmapDimensionsForViewport(lastViewport_) : Vector2i::Zero();
+  ++lastRenderFrameStats_.evictionCount;
+  ++evictionTotal_;
+}
+
+void CompositorController::evictForWorkingSetBudget(Registry& registry) {
+  const size_t budget = workingSetMemoryBudgetBytes();
+  if (totalBitmapMemory() <= budget) {
+    return;
+  }
+  evictBucketOnlyLayers(registry, budget);
+  evictFilterFreeLayers(registry, budget);
+  while (totalBitmapMemory() > budget) {
+    const size_t bestIdx = findLargestEvictableStaticSegment();
+    if (bestIdx >= staticSegments_.size()) {
+      break;
+    }
+    evictStaticSegment(bestIdx);
+  }
+  lastRenderFrameStats_.evictionTotal = evictionTotal_;
+}
+
+bool CompositorController::resyncAndRehydrateSegments(const Vector2i& currentCanvasSize,
+                                                      const Transform2d& surfaceFromCanvas) {
+  const bool resynced = resyncSegmentsToLayerSet(currentCanvasSize, surfaceFromCanvas);
+  return rehydratePayloadlessSpansForInteraction() || resynced;
+}
+
+namespace {
+
+bool ShouldRehydratePayloadlessSpan(CompositorController::StaticSpanPlan& plan, bool hasPayload,
+                                    bool retryEvicted) {
+  if (plan.mode != StaticSpanMode::Immediate || hasPayload) {
+    return false;
+  }
+  if (!plan.budgetImmediate) {
+    return true;
+  }
+  if (!retryEvicted) {
+    return false;
+  }
+  ClearSpanWorkingSetEvictionLatch(plan);
+  return true;
+}
+
+}  // namespace
+
+bool CompositorController::rehydratePayloadlessSpansForInteraction() {
+  if (config_.promotionPolicy != PromotionPolicy::DirectFirst || activeHints_.empty()) {
+    retryEvictedSpansForInteraction_ = false;
+    return false;
+  }
+  const bool retryEvicted = std::exchange(retryEvictedSpansForInteraction_, false);
+  bool dirtiedAny = false;
+  for (size_t i = 0; i < staticSpanPlans_.size() && i < staticSegmentDirty_.size(); ++i) {
+    const bool hasPayload =
+        (i < staticSegments_.size() && !staticSegments_[i].empty()) ||
+        (i < staticSegmentTextures_.size() && staticSegmentTextures_[i] != nullptr);
+    if (ShouldRehydratePayloadlessSpan(staticSpanPlans_[i], hasPayload, retryEvicted)) {
+      staticSegmentDirty_[i] = true;
+      dirtiedAny = true;
+    }
+  }
+  return dirtiedAny;
+}
+
+bool CompositorController::hasPayloadlessImmediateSlot() const {
+  for (const CompositorLayer& layer : layers_) {
+    if (layer.isImmediate() && !layer.hasRenderablePayload()) {
+      return true;
+    }
+  }
+  for (size_t i = 0; i < staticSpanPlans_.size(); ++i) {
+    if (staticSpanPlans_[i].mode != StaticSpanMode::Immediate) {
+      continue;
+    }
+    const bool hasBitmap = i < staticSegments_.size() && !staticSegments_[i].empty();
+    const bool hasTexture =
+        i < staticSegmentTextures_.size() && staticSegmentTextures_[i] != nullptr;
+    if (!hasBitmap && !hasTexture) {
+      return true;
+    }
+  }
+  return false;
+}
+
+size_t CompositorController::workingSetMemoryBudgetBytes() const {
+  return config_.workingSetMemoryBudgetBytes.value_or(
+      EffectiveCompositorWorkingSetBudget(renderer().supportsTextureSnapshotCompositing()));
 }
 
 size_t CompositorController::retainedMemoryBudgetBytes() const {

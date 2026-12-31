@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <ostream>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -237,12 +238,19 @@ OpenTypeSvgGlyphResolverFn SetDefaultOpenTypeSvgGlyphResolver(OpenTypeSvgGlyphRe
   return std::exchange(gResolver, resolver);
 }
 
-const OpenTypeSvgGlyphResolution* OpenTypeSvgGlyphSelector::select(Registry& registry,
-                                                                   const FontManager& fontManager,
-                                                                   FontHandle font,
-                                                                   int glyphIndex) {
+std::ostream& operator<<(std::ostream& os, OpenTypeSvgGlyphSelector::SelectionStatus status) {
+  switch (status) {
+    case OpenTypeSvgGlyphSelector::SelectionStatus::Unavailable: return os << "Unavailable";
+    case OpenTypeSvgGlyphSelector::SelectionStatus::Selected: return os << "Selected";
+    case OpenTypeSvgGlyphSelector::SelectionStatus::RefusedByLimit: return os << "RefusedByLimit";
+  }
+  return os << "Unknown";
+}
+
+OpenTypeSvgGlyphSelector::SelectionResult OpenTypeSvgGlyphSelector::selectWithStatus(
+    Registry& registry, const FontManager& fontManager, FontHandle font, int glyphIndex) {
   if (gResolver == nullptr || !font || glyphIndex < 0 || !fontHasDocuments(fontManager, font)) {
-    return nullptr;
+    return {};
   }
   const std::uint64_t key =
       (static_cast<std::uint64_t>(static_cast<std::uint32_t>(font.entity())) << 32u) |
@@ -252,7 +260,17 @@ const OpenTypeSvgGlyphResolution* OpenTypeSvgGlyphSelector::select(Registry& reg
     order_.emplace_back(font, glyphIndex);
     entry->second = resolveWithinAllowance(registry, fontManager, font, glyphIndex);
   }
-  return entry->second ? &*entry->second : nullptr;
+  return SelectionResult{
+      .status = entry->second.status,
+      .resolution = entry->second.resolution ? &*entry->second.resolution : nullptr,
+  };
+}
+
+const OpenTypeSvgGlyphResolution* OpenTypeSvgGlyphSelector::select(Registry& registry,
+                                                                   const FontManager& fontManager,
+                                                                   FontHandle font,
+                                                                   int glyphIndex) {
+  return selectWithStatus(registry, fontManager, font, glyphIndex).resolution;
 }
 
 bool OpenTypeSvgGlyphSelector::fontHasDocuments(const FontManager& fontManager, FontHandle font) {
@@ -264,20 +282,23 @@ bool OpenTypeSvgGlyphSelector::fontHasDocuments(const FontManager& fontManager, 
   return tableFontHasDocuments_;
 }
 
-std::optional<OpenTypeSvgGlyphResolution> OpenTypeSvgGlyphSelector::resolveWithinAllowance(
+OpenTypeSvgGlyphSelector::Entry OpenTypeSvgGlyphSelector::resolveWithinAllowance(
     Registry& registry, const FontManager& fontManager, FontHandle font, int glyphIndex) {
   const std::optional<OpenTypeSvgGlyphMetrics> metrics =
       QueryOpenTypeSvgGlyph(fontManager, font, glyphIndex);
-  if (!metrics || distinctLeft_ == 0 || metrics->encodedLength > workBytesLeft_) {
-    return std::nullopt;
+  if (!metrics) {
+    return {};
+  }
+  if (distinctLeft_ == 0 || metrics->encodedLength > workBytesLeft_) {
+    return {.resolution = std::nullopt, .status = SelectionStatus::RefusedByLimit};
   }
   --distinctLeft_;
   OpenTypeSvgGlyphResolution resolution = gResolver(registry, fontManager, *metrics);
   workBytesLeft_ -= std::min(workBytesLeft_, resolution.workBytes);
   if (!resolution.eligible || resolution.unitsPerEm == 0) {
-    return std::nullopt;
+    return {};
   }
-  return resolution;
+  return {.resolution = std::move(resolution), .status = SelectionStatus::Selected};
 }
 
 }  // namespace donner::svg

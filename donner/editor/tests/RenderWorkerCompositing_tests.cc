@@ -937,6 +937,7 @@ TEST_P(RenderWorkerModeTest, ColdRenderWithoutSelectionProducesCompositorSegment
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::All);
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -977,6 +978,7 @@ TEST_P(RenderWorkerModeTest, EmptyDocumentProducesTransparentCompositorSegment) 
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::All);
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
@@ -2324,6 +2326,7 @@ TEST(RenderWorkerTest, SelectedSplashStylesheetSourceEditMatchesFreshCompositorP
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::All);
   const auto renderSelected = [&](std::uint64_t version) {
     RenderRequest request(renderer, app.document().document());
     request.version = version;

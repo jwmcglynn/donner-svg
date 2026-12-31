@@ -10,10 +10,14 @@ module(
     repo_name = "donner",
 )
 
-# Donner build-time feature configuration.
-# Downstream consumers can override these defaults via donner.configure() in their MODULE.bazel.
+# The features of builds in this repository. The test variants cover the other values. Modules that
+# depend on Donner do not get these settings, but the defaults of the extension or their own.
 donner = use_extension("//config:extensions.bzl", "donner")
-donner.configure()
+donner.configure(
+    renderer = "tiny_skia",
+    scripting = False,
+    text_full = False,
+)
 use_repo(donner, "donner_config")
 
 local_repository = use_repo_rule("//third_party:bazel/local.bzl", "local_repository")
@@ -160,7 +164,7 @@ single_version_override(
 )
 
 # Full text: HarfBuzz shaping and WOFF2 fonts, also in modules that depend on Donner. Donner's
-# libraries use these only with //donner/svg/renderer:text_full. The full-text license notice, and
+# libraries use these only with //donner/svg/renderer:text_full. The license notices, and
 # the font catalog tools where they are enabled, use them regardless of it.
 #
 # Each release tag's source archive, pinned by its SHA-256. The registry has no WOFF2 module, and its

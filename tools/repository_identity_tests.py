@@ -82,11 +82,16 @@ class RepositoryTest(unittest.TestCase):
                          bcr_source.source_url("1.2.3"))
         self.assertTrue(source["url"].startswith(f"https://github.com/{identity.NAME}/"))
 
-    def test_the_registry_presubmit_uses_the_module_name(self):
+    def test_the_registry_presubmit_uses_names_that_resolve(self):
+        own, consumer = _text(".bcr/presubmit.yml").split("\nbcr_test_module:\n")
+        repo_name = re.search(r'bazel_dep\(name = "%s",[^)]*repo_name = "([^"]+)"' %
+                              re.escape(bcr_source.MODULE_NAME),
+                              _text("examples/bazel_consumer/MODULE.bazel")).group(1)
         # The registry's own test module has no repo_name, so only the module's name resolves there.
-        repositories = re.findall(r"@+([^/\s\"']*)//", _text(".bcr/presubmit.yml"))
-        self.assertTrue(repositories)
-        self.assertEqual(set(repositories), {bcr_source.MODULE_NAME})
+        # The consumer gives the module another name, and only that one resolves in its tasks.
+        for tasks, expected in ((own, bcr_source.MODULE_NAME), (consumer, repo_name)):
+            with self.subTest(expected=expected):
+                self.assertEqual(set(re.findall(r"@([^/\s\"']*)//", tasks)), {expected})
 
 
 class AttestationTest(unittest.TestCase):

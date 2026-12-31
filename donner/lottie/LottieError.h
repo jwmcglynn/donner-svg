@@ -20,6 +20,7 @@ struct LottieError {
     NonFiniteValue,
     CyclicParent,
     AnimationNotFound,
+    UnsupportedFeature,
   };
 
   Code code = Code::InvalidSchema;  //!< Error category.
@@ -38,6 +39,7 @@ inline std::ostream& operator<<(std::ostream& os, LottieError::Code code) {
     case LottieError::Code::NonFiniteValue: return os << "NonFiniteValue";
     case LottieError::Code::CyclicParent: return os << "CyclicParent";
     case LottieError::Code::AnimationNotFound: return os << "AnimationNotFound";
+    case LottieError::Code::UnsupportedFeature: return os << "UnsupportedFeature";
   }
   return os << "Unknown";
 }
