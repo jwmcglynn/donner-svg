@@ -101,10 +101,10 @@ svg/geometry/parsing/cx-invalid.svg: OK
 
 svg/geometry/parsing/cx-valid.svg: OK
   FAIL e.style['cx'] = "0" should set the property value
-  FAIL e.style['cx'] = "-1px" should set the property value
-  FAIL e.style['cx'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['cx'] = "4%" should set the property value
-  FAIL e.style['cx'] = "5ch" should set the property value
+  PASS e.style['cx'] = "-1px" should set the property value
+  PASS e.style['cx'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['cx'] = "4%" should set the property value
+  PASS e.style['cx'] = "5ch" should set the property value
 
 svg/geometry/parsing/cy-attribute-invalid.svg: OK
   FAIL cy="auto" should be an invalid attribute value (ignored)
@@ -135,10 +135,10 @@ svg/geometry/parsing/cy-invalid.svg: OK
 
 svg/geometry/parsing/cy-valid.svg: OK
   FAIL e.style['cy'] = "0" should set the property value
-  FAIL e.style['cy'] = "-1px" should set the property value
-  FAIL e.style['cy'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['cy'] = "4%" should set the property value
-  FAIL e.style['cy'] = "5rem" should set the property value
+  PASS e.style['cy'] = "-1px" should set the property value
+  PASS e.style['cy'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['cy'] = "4%" should set the property value
+  PASS e.style['cy'] = "5rem" should set the property value
 
 svg/geometry/parsing/ellipse-rx-attribute-invalid.svg: OK
   FAIL rx="-10" should be an invalid attribute value (ignored)
@@ -258,10 +258,10 @@ svg/geometry/parsing/r-invalid.svg: OK
 
 svg/geometry/parsing/r-valid.svg: OK
   FAIL e.style['r'] = "0" should set the property value
-  FAIL e.style['r'] = "1px" should set the property value
-  FAIL e.style['r'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['r'] = "4%" should set the property value
-  FAIL e.style['r'] = "5vmin" should set the property value
+  PASS e.style['r'] = "1px" should set the property value
+  PASS e.style['r'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['r'] = "4%" should set the property value
+  PASS e.style['r'] = "5vmin" should set the property value
 
 svg/geometry/parsing/rx-attribute-invalid.svg: OK
   FAIL rx="-10" should be an invalid attribute value (ignored)
@@ -294,12 +294,12 @@ svg/geometry/parsing/rx-invalid.svg: OK
   PASS e.style['rx'] = "-1px" should not set the property value
 
 svg/geometry/parsing/rx-valid.svg: OK
-  FAIL e.style['rx'] = "auto" should set the property value
+  PASS e.style['rx'] = "auto" should set the property value
   FAIL e.style['rx'] = "0" should set the property value
-  FAIL e.style['rx'] = "1px" should set the property value
-  FAIL e.style['rx'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['rx'] = "4%" should set the property value
-  FAIL e.style['rx'] = "5vw" should set the property value
+  PASS e.style['rx'] = "1px" should set the property value
+  PASS e.style['rx'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['rx'] = "4%" should set the property value
+  PASS e.style['rx'] = "5vw" should set the property value
 
 svg/geometry/parsing/ry-attribute-invalid.svg: OK
   FAIL ry="-10" should be an invalid attribute value (ignored)
@@ -332,12 +332,12 @@ svg/geometry/parsing/ry-invalid.svg: OK
   PASS e.style['ry'] = "-1px" should not set the property value
 
 svg/geometry/parsing/ry-valid.svg: OK
-  FAIL e.style['ry'] = "auto" should set the property value
+  PASS e.style['ry'] = "auto" should set the property value
   FAIL e.style['ry'] = "0" should set the property value
-  FAIL e.style['ry'] = "1px" should set the property value
-  FAIL e.style['ry'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['ry'] = "4%" should set the property value
-  FAIL e.style['ry'] = "5vh" should set the property value
+  PASS e.style['ry'] = "1px" should set the property value
+  PASS e.style['ry'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['ry'] = "4%" should set the property value
+  PASS e.style['ry'] = "5vh" should set the property value
 
 svg/geometry/parsing/sizing-properties-computed.svg: OK
   FAIL Property width value '10px'
@@ -435,10 +435,10 @@ svg/geometry/parsing/x-invalid.svg: OK
 
 svg/geometry/parsing/x-valid.svg: OK
   FAIL e.style['x'] = "0" should set the property value
-  FAIL e.style['x'] = "-1px" should set the property value
-  FAIL e.style['x'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['x'] = "4%" should set the property value
-  FAIL e.style['x'] = "5cm" should set the property value
+  PASS e.style['x'] = "-1px" should set the property value
+  PASS e.style['x'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['x'] = "4%" should set the property value
+  PASS e.style['x'] = "5cm" should set the property value
 
 svg/geometry/parsing/y-attribute-invalid.svg: OK
   FAIL y="auto" should be an invalid attribute value (ignored)
@@ -469,10 +469,10 @@ svg/geometry/parsing/y-invalid.svg: OK
 
 svg/geometry/parsing/y-valid.svg: OK
   FAIL e.style['y'] = "0" should set the property value
-  FAIL e.style['y'] = "-1px" should set the property value
-  FAIL e.style['y'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['y'] = "4%" should set the property value
-  FAIL e.style['y'] = "5mm" should set the property value
+  PASS e.style['y'] = "-1px" should set the property value
+  PASS e.style['y'] = "calc(2em + 3ex)" should set the property value
+  PASS e.style['y'] = "4%" should set the property value
+  PASS e.style['y'] = "5mm" should set the property value
 
 svg/interact/inheritance.svg: OK
   FAIL Property pointer-events has initial value auto
@@ -526,58 +526,58 @@ svg/interact/scripted/focus-events.svg: TIMEOUT
   NOTRUN focusing on a focusable element fires a blur event at the previous focussed element
 
 svg/interact/scripted/focus-tabindex-default-value.svg: OK
-  FAIL The default value of tabIndex attribute must be 0 for elements that are focusable
-  FAIL The default value of tabIndex attribute must be -1 for elements that are not focusable
+  PASS The default value of tabIndex attribute must be 0 for elements that are focusable
+  PASS The default value of tabIndex attribute must be -1 for elements that are not focusable
 
 svg/interact/scripted/focus-tabindex-invalid-value.svg: OK
-  FAIL default value of anchor.tabIndex
-  FAIL changing tabindex from "3" to "" resets anchor.tabIndex
-  FAIL changing tabindex from "3" to "invalid" resets anchor.tabIndex
-  FAIL changing tabindex from "3" to " " resets anchor.tabIndex
-  FAIL changing tabindex from "3" to "9999999999" resets anchor.tabIndex
-  FAIL changing tabindex from "3" to "-9999999999" resets anchor.tabIndex
-  FAIL trailing garbage after the digits of anchor's tabindex is ignored
-  FAIL removing tabindex resets anchor.tabIndex
-  FAIL default value of rect.tabIndex
-  FAIL changing tabindex from "3" to "" resets rect.tabIndex
-  FAIL changing tabindex from "3" to "invalid" resets rect.tabIndex
-  FAIL changing tabindex from "3" to " " resets rect.tabIndex
-  FAIL changing tabindex from "3" to "9999999999" resets rect.tabIndex
-  FAIL changing tabindex from "3" to "-9999999999" resets rect.tabIndex
-  FAIL trailing garbage after the digits of rect's tabindex is ignored
-  FAIL removing tabindex resets rect.tabIndex
-  FAIL default value of g.tabIndex
-  FAIL changing tabindex from "3" to "" resets g.tabIndex
-  FAIL changing tabindex from "3" to "invalid" resets g.tabIndex
-  FAIL changing tabindex from "3" to " " resets g.tabIndex
-  FAIL changing tabindex from "3" to "9999999999" resets g.tabIndex
-  FAIL changing tabindex from "3" to "-9999999999" resets g.tabIndex
-  FAIL trailing garbage after the digits of g's tabindex is ignored
-  FAIL removing tabindex resets g.tabIndex
-  FAIL default value of circle.tabIndex
-  FAIL changing tabindex from "3" to "" resets circle.tabIndex
-  FAIL changing tabindex from "3" to "invalid" resets circle.tabIndex
-  FAIL changing tabindex from "3" to " " resets circle.tabIndex
-  FAIL changing tabindex from "3" to "9999999999" resets circle.tabIndex
-  FAIL changing tabindex from "3" to "-9999999999" resets circle.tabIndex
-  FAIL trailing garbage after the digits of circle's tabindex is ignored
-  FAIL removing tabindex resets circle.tabIndex
-  FAIL default value of text.tabIndex
-  FAIL changing tabindex from "3" to "" resets text.tabIndex
-  FAIL changing tabindex from "3" to "invalid" resets text.tabIndex
-  FAIL changing tabindex from "3" to " " resets text.tabIndex
-  FAIL changing tabindex from "3" to "9999999999" resets text.tabIndex
-  FAIL changing tabindex from "3" to "-9999999999" resets text.tabIndex
-  FAIL trailing garbage after the digits of text's tabindex is ignored
-  FAIL removing tabindex resets text.tabIndex
-  FAIL default value of nested.tabIndex
-  FAIL changing tabindex from "3" to "" resets nested.tabIndex
-  FAIL changing tabindex from "3" to "invalid" resets nested.tabIndex
-  FAIL changing tabindex from "3" to " " resets nested.tabIndex
-  FAIL changing tabindex from "3" to "9999999999" resets nested.tabIndex
-  FAIL changing tabindex from "3" to "-9999999999" resets nested.tabIndex
-  FAIL trailing garbage after the digits of nested's tabindex is ignored
-  FAIL removing tabindex resets nested.tabIndex
+  PASS default value of anchor.tabIndex
+  PASS changing tabindex from "3" to "" resets anchor.tabIndex
+  PASS changing tabindex from "3" to "invalid" resets anchor.tabIndex
+  PASS changing tabindex from "3" to " " resets anchor.tabIndex
+  PASS changing tabindex from "3" to "9999999999" resets anchor.tabIndex
+  PASS changing tabindex from "3" to "-9999999999" resets anchor.tabIndex
+  PASS trailing garbage after the digits of anchor's tabindex is ignored
+  PASS removing tabindex resets anchor.tabIndex
+  PASS default value of rect.tabIndex
+  PASS changing tabindex from "3" to "" resets rect.tabIndex
+  PASS changing tabindex from "3" to "invalid" resets rect.tabIndex
+  PASS changing tabindex from "3" to " " resets rect.tabIndex
+  PASS changing tabindex from "3" to "9999999999" resets rect.tabIndex
+  PASS changing tabindex from "3" to "-9999999999" resets rect.tabIndex
+  PASS trailing garbage after the digits of rect's tabindex is ignored
+  PASS removing tabindex resets rect.tabIndex
+  PASS default value of g.tabIndex
+  PASS changing tabindex from "3" to "" resets g.tabIndex
+  PASS changing tabindex from "3" to "invalid" resets g.tabIndex
+  PASS changing tabindex from "3" to " " resets g.tabIndex
+  PASS changing tabindex from "3" to "9999999999" resets g.tabIndex
+  PASS changing tabindex from "3" to "-9999999999" resets g.tabIndex
+  PASS trailing garbage after the digits of g's tabindex is ignored
+  PASS removing tabindex resets g.tabIndex
+  PASS default value of circle.tabIndex
+  PASS changing tabindex from "3" to "" resets circle.tabIndex
+  PASS changing tabindex from "3" to "invalid" resets circle.tabIndex
+  PASS changing tabindex from "3" to " " resets circle.tabIndex
+  PASS changing tabindex from "3" to "9999999999" resets circle.tabIndex
+  PASS changing tabindex from "3" to "-9999999999" resets circle.tabIndex
+  PASS trailing garbage after the digits of circle's tabindex is ignored
+  PASS removing tabindex resets circle.tabIndex
+  PASS default value of text.tabIndex
+  PASS changing tabindex from "3" to "" resets text.tabIndex
+  PASS changing tabindex from "3" to "invalid" resets text.tabIndex
+  PASS changing tabindex from "3" to " " resets text.tabIndex
+  PASS changing tabindex from "3" to "9999999999" resets text.tabIndex
+  PASS changing tabindex from "3" to "-9999999999" resets text.tabIndex
+  PASS trailing garbage after the digits of text's tabindex is ignored
+  PASS removing tabindex resets text.tabIndex
+  PASS default value of nested.tabIndex
+  PASS changing tabindex from "3" to "" resets nested.tabIndex
+  PASS changing tabindex from "3" to "invalid" resets nested.tabIndex
+  PASS changing tabindex from "3" to " " resets nested.tabIndex
+  PASS changing tabindex from "3" to "9999999999" resets nested.tabIndex
+  PASS changing tabindex from "3" to "-9999999999" resets nested.tabIndex
+  PASS trailing garbage after the digits of nested's tabindex is ignored
+  PASS removing tabindex resets nested.tabIndex
 
 svg/interact/scripted/module-01.svg: OK
   FAIL module script in SVG documents should be evaluated.
@@ -1467,9 +1467,9 @@ svg/path/property/inheritance.tentative.svg: OK
   FAIL Property path-length does not inherit
 
 svg/path/property/serialization.svg: OK
-  FAIL e.style['d'] = "path(\\"m 10 20 q 30 60 40 50 q 100 70 90 80\\")" should set the property value
+  PASS e.style['d'] = "path(\\"m 10 20 q 30 60 40 50 q 100 70 90 80\\")" should set the property value
   FAIL Property d value 'path("m 10 20 q 30 60 40 50 q 100 70 90 80")'
-  FAIL e.style['d'] = "path(\\"M 0 0 L 100 100 m 0 100 l 100 0 Z l 160 20 Z\\")" should set the property value
+  PASS e.style['d'] = "path(\\"M 0 0 L 100 100 m 0 100 l 100 0 Z l 160 20 Z\\")" should set the property value
   FAIL Property d value 'path("M 0 0 L 100 100 m 0 100 l 100 0 Z l 160 20 Z")'
   FAIL e.style['d'] = "path(\\"m 10 20   l 20 30   Z   l 50 60   Z   m 70 80   l 90 60   Z   t 70 120\\")" should set the property value
   FAIL Property d value 'path("m 10 20   l 20 30   Z   l 50 60   Z   m 70 80   l 90 60   Z   t 70 120")'
@@ -1477,11 +1477,11 @@ svg/path/property/serialization.svg: OK
   FAIL Property d value 'path("m 10.0 170.0 h 90.00 v 30.00 m 0 0 s 1 2 3 4 z c 9 8 7 6 5 4")'
   FAIL e.style['d'] = "  path(  \\"m 10 20 a 10 20 30 1 0 40 50 a 110 120 30 1 1 140 50\\"  )" should set the property value
   FAIL Property d value '  path(  "m 10 20 a 10 20 30 1 0 40 50 a 110 120 30 1 1 140 50"  )'
-  FAIL e.style['d'] = "path(\\"m 10 20 a 0 20 30 1 0 40 50 l 10 10\\")" should set the property value
+  PASS e.style['d'] = "path(\\"m 10 20 a 0 20 30 1 0 40 50 l 10 10\\")" should set the property value
   FAIL Property d value 'path("m 10 20 a 0 20 30 1 0 40 50 l 10 10")'
-  FAIL e.style['d'] = "path(\\"m 10 20 l 10 10 a 10 0 0 0 1 40 50\\")" should set the property value
+  PASS e.style['d'] = "path(\\"m 10 20 l 10 10 a 10 0 0 0 1 40 50\\")" should set the property value
   FAIL Property d value 'path("m 10 20 l 10 10 a 10 0 0 0 1 40 50")'
-  FAIL e.style['d'] = "path(\\"m 10 20 a 0 0 0 0 1 40 50\\")" should set the property value
+  PASS e.style['d'] = "path(\\"m 10 20 a 0 0 0 0 1 40 50\\")" should set the property value
   FAIL Property d value 'path("m 10 20 a 0 0 0 0 1 40 50")'
 
 svg/pservers/inheritance.svg: OK
@@ -1539,9 +1539,9 @@ svg/pservers/parsing/stop-opacity-invalid.svg: OK
   PASS e.style['stop-opacity'] = "2 3" should not set the property value
 
 svg/pservers/parsing/stop-opacity-valid.svg: OK
-  FAIL e.style['stop-opacity'] = "-1" should set the property value
-  FAIL e.style['stop-opacity'] = "0.5" should set the property value
-  FAIL e.style['stop-opacity'] = "3" should set the property value
+  PASS e.style['stop-opacity'] = "-1" should set the property value
+  PASS e.style['stop-opacity'] = "0.5" should set the property value
+  PASS e.style['stop-opacity'] = "3" should set the property value
   FAIL e.style['stop-opacity'] = "-100%" should set the property value
   FAIL e.style['stop-opacity'] = "50%" should set the property value
   FAIL e.style['stop-opacity'] = "300%" should set the property value
@@ -1646,7 +1646,7 @@ svg/styling/required-properties.svg: OK
   PASS Property "fill-rule" is supported
   PASS Property "filter" is supported
   PASS Property "flood-color" is supported
-  FAIL Property "flood-opacity" is supported
+  PASS Property "flood-opacity" is supported
   PASS Property "font" is supported
   PASS Property "font-family" is supported
   FAIL Property "font-feature-settings" is supported
@@ -1679,7 +1679,7 @@ svg/styling/required-properties.svg: OK
   PASS Property "pointer-events" is supported
   PASS Property "shape-rendering" is supported
   PASS Property "stop-color" is supported
-  FAIL Property "stop-opacity" is supported
+  PASS Property "stop-opacity" is supported
   PASS Property "stroke" is supported
   PASS Property "stroke-dasharray" is supported
   PASS Property "stroke-dashoffset" is supported
@@ -1700,7 +1700,7 @@ svg/styling/required-properties.svg: OK
   PASS Property "text-orientation" is supported
   FAIL Property "text-overflow" is supported
   PASS Property "text-rendering" is supported
-  FAIL Property "transform" is supported
+  PASS Property "transform" is supported
   PASS Property "transform-box" is supported
   PASS Property "transform-origin" is supported
   PASS Property "unicode-bidi" is supported

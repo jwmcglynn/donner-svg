@@ -494,6 +494,9 @@ style.[[Prototype]]:
   constructor
   cssText
   cursor
+  cx
+  cy
+  d
   direction
   display
   dominant-baseline
@@ -505,7 +508,9 @@ style.[[Prototype]]:
   fillRule
   filter
   flood-color
+  flood-opacity
   floodColor
+  floodOpacity
   font
   font-family
   font-kerning
@@ -537,6 +542,7 @@ style.[[Prototype]]:
   getPropertyValue
   glyph-orientation-vertical
   glyphOrientationVertical
+  height
   image-rendering
   imageRendering
   inline-size
@@ -588,12 +594,17 @@ style.[[Prototype]]:
   pathLength
   pointer-events
   pointerEvents
+  r
   removeProperty
+  rx
+  ry
   setProperty
   shape-rendering
   shapeRendering
   stop-color
+  stop-opacity
   stopColor
+  stopOpacity
   stroke
   stroke-dasharray
   stroke-dashoffset
@@ -643,6 +654,7 @@ style.[[Prototype]]:
   textTransform
   textUnderlineOffset
   textUnderlinePosition
+  transform
   transform-box
   transform-origin
   transformBox
@@ -658,12 +670,15 @@ style.[[Prototype]]:
   white-space-collapse
   whiteSpace
   whiteSpaceCollapse
+  width
   word-spacing
   word-wrap
   wordSpacing
   wordWrap
   writing-mode
   writingMode
+  x
+  y
 event.[[Prototype]]:
   bubbles
   cancelable
@@ -1140,6 +1155,7 @@ global.SVGElement.prototype:
   constructor
   focus
   ownerSVGElement
+  tabIndex
   viewportElement
 global.Document.prototype:
   activeElement
