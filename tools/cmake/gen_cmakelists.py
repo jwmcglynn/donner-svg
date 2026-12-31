@@ -465,10 +465,13 @@ def _quickjs_attributes(build_file: str) -> Dict[str, List[str]]:
     if len(calls) != 1 or not isinstance(calls[0]["copts"], ast.BinOp):
         raise RuntimeError("Update _quickjs_attributes with third_party/BUILD.quickjs")
     library = calls[0]
+    # The other operands select options for builds that are not optimized, and for WebAssembly.
+    copts = library["copts"]
+    while isinstance(copts, ast.BinOp):
+        copts = copts.left
     return {
         "srcs": ast.literal_eval(library["srcs"]),
-        # The other operand selects -O2 for builds that are not optimized.
-        "copts": ast.literal_eval(library["copts"].left),
+        "copts": ast.literal_eval(copts),
         "local_defines": ast.literal_eval(library["local_defines"]),
     }
 
@@ -503,6 +506,10 @@ def _write_quickjs(f, module_bazel: str, build_file: str) -> None:
     prepare_patch, patch_command = _patch_command(f"{archive.group(1)}/{archive.group(2)}")
     f.write(
         "if(DONNER_SCRIPTING)\n"
+        # Without the options of the Bazel build, a script could overflow the browser's stack.
+        "if(EMSCRIPTEN)\n"
+        '  message(FATAL_ERROR "DONNER_SCRIPTING is not supported with Emscripten. Use Bazel.")\n'
+        "endif()\n"
         f"{prepare_patch}"
         "FetchContent_Declare(quickjs_ng\n"
         f"  URL {archive.group(4)}\n"

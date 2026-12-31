@@ -106,9 +106,10 @@ error inside the engine itself.** See [Security](#security-and-privacy).
   - [x] Preview in the editor, with `async_svg_document_tests` and `editor_shell_tests`
   - [x] The setting `DONNER_SCRIPTING` for CMake: `gen_cmakelists_test`
   - [x] Turn the setting on in the desktop editor
-  - [x] The setting has no effect in WebAssembly: `wasm_no_script_dependency_audit_test`
-  - [ ] Scripts in WebAssembly and in the web editor, with a test that a script which calls itself
-        without end gets an error in a browser
+  - [x] Scripts in WebAssembly, where a script that calls itself without end gets an error:
+        `script_call_stack_test`
+  - [x] Turn the setting on in the web editor: `wasm_script_dependency_audit_test`, and
+        "Preview ends scripts that call without end" in `smoke.spec.ts` for the browsers
   - [x] Turn the setting on in the Full configuration: `extensions_tests`
 
 ## Proposed Architecture
@@ -251,6 +252,20 @@ engine therefore supports calls inside a call, with these rules:
   bindings refuse every call, the engine ends the script at its next check, and every function of the
   engine that is still active returns first.
 - **The stack is measured from the outermost call.** The thread needs at least 512 KiB of stack.
+- **WebAssembly has a second stack.** The engine measures the stack in linear memory. The browser keeps
+  another one for the calls, which nothing in the module can measure, and it stops the module if that
+  one overflows. The parser of the engine needs up to 16 times as much of it. So the engine is
+  compiled there with a compiler option that reports each function that starts and ends, and each
+  active function counts as 128 bytes more stack (`QuickJsCallStack.h`). The default limit is
+  128 KiB, enough for about 280 nested calls of a simple function. `script_call_stack_test` runs
+  scripts that call without end in many ways, with less stack than Chrome gives a worker. The
+  engine is always compiled with `-Oz` there, because the count depends on which functions are inlined.
+  Donner's own functions are not counted, and need more stack in a build without optimization, which
+  is not tested.
+- **A script cannot suspend its thread.** The web editor's fallback for browsers without JSPI is linked
+  with Asyncify, which makes functions much larger. Most of the engine is left out of that, so a wait
+  for the browser inside a script could not continue. `ScopedNoSuspend` ends the program at each
+  `ScopedSuspendPoint` inside a script: `base_tests`. Code that suspends has to use the latter.
 
 ### Lifetime
 
@@ -537,6 +552,7 @@ end the application, which is an accepted risk; `script_engine_fuzzer` looks for
 | Timers follow the rules for repeats and for time that moves back                                                                          | `script_dom_tests`                                                                                                             |
 | The editor never runs scripts of the file that is being edited                                                                            | A rule in `check_banned_patterns.py`, which the lint check runs                                                                |
 | `donner-svg --no-scripts` runs none                                                                                                       | `donner_svg_tool_scripts_tests`                                                                                                |
+| A script that calls itself without end in WebAssembly gets an error, in Node, Chrome, Firefox and WebKit                                  | `script_call_stack_test`, and "Preview ends scripts that call without end" in `smoke.spec.ts`                                  |
 | No engine code without the setting                                                                                                        | `script_dependency_audit_test` and `no_script_dependency_audit_test`                                                           |
 | Core libraries do not depend on scripting                                                                                                 | `svg_systems_facade_boundary_audit_test`, which forbids `//donner/script`                                                       |
 | No crash, leak or hang for any script                                                                                                     | `script_engine_fuzzer` and `script_dom_fuzzer` with AddressSanitizer                                                           |
@@ -558,13 +574,13 @@ depends on Donner does not fetch the archive if scripting is off.
 | -------------------------------------------- | -------------------------------- |
 | `donner.configure()`, the Full configuration | On                               |
 | `donner.tiny()`                              | Off                              |
-| Desktop editor                               | On, but only the preview runs it |
-| WebAssembly, and the web editor              | Off, whatever the setting is     |
+| Desktop and web editor                       | On, but only the preview runs it |
 
 [Issue #3855](https://github.com/jwmcglynn/donner-svg/issues/3855) tracks these settings.
 `scripting = False` in `MODULE.bazel` or `--@donner//donner/script:scripting=false` turns it off. The
 event system and `Options::runScripts` are always present; without the engine, the option has no
-effect. In the CMake build, `DONNER_SCRIPTING` is the setting, and `OFF` is its default.
+effect. In the CMake build, `DONNER_SCRIPTING` is the setting, and `OFF` is its default. It cannot be
+combined with Emscripten.
 
 Turning the setting off is also the way back if scripting causes problems: no other library changes.
 
@@ -591,9 +607,8 @@ Turning the setting off is also the way back if scripting causes problems: no ot
 - **Is 512 KiB of stack enough on every platform?** In an optimized build for x86-64 Linux, scripts that
   call themselves without end, also through DOM functions, use at most 295 KiB. Other platforms are not
   measured.
-- **How deep can a script call in WebAssembly?** The engine measures the stack in linear memory. The
-  browser keeps a second one for the calls themselves, which the engine cannot see. If that one
-  overflows first, the whole module ends.
+- **How much of their stack for calls do Safari and Firefox need for a script?** The browser test
+  shows that it is enough. Only for V8, the engine of Chrome and Node, is the use also measured.
 
 ## Future Work
 

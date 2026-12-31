@@ -1099,12 +1099,14 @@ test("CI discovers Firefox, WebKit, and real Safari compatibility regressions", 
   );
   assert.match(String(firefox.grep), /animation preview plays/);
   assert.match(String(firefox.grep), /page screenshots keep the canvas/);
+  assert.match(String(firefox.grep), /Preview ends scripts that call without end/);
 
   const webkit = projects.get("webkit-geode-carousel");
   assert.ok(webkit, "missing WebKit Geode carousel project");
   assert.equal(webkit.use.browserName, "webkit");
   assert.equal(webkit.timeout, 90000);
   assert.match(String(webkit.grep), /default editor runtime selection/);
+  assert.match(String(webkit.grep), /Preview ends scripts that call without end/);
   assert.match(
     String(webkit.grep),
     /carousel loads Basic Shapes on the first interactive frame/,

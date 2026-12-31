@@ -250,6 +250,7 @@ build:wasm-size --linkopt=-sFILESYSTEM=0
 #   bazel build --config=editor-wasm //donner/editor/wasm:wasm
 common:editor-wasm --config=wasm-geode
 common:editor-wasm --//donner/editor/wasm:enable_wasm=true
+common:editor-wasm --//donner/script:scripting=true
 common:editor-wasm --//donner/svg/renderer:text=true
 common:editor-wasm --//donner/svg/renderer:text_full=true
 build:editor-wasm --copt=-pthread

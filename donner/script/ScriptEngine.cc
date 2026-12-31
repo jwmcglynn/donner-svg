@@ -1,5 +1,9 @@
 #include "donner/script/ScriptEngine.h"
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/stack.h>
+#endif
+
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -9,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/AsyncifySuspendProbe.h"
 #include "donner/script/QuickJsSymbols.h"
 #include "donner/script/ScriptHeap.h"
 #include "quickjs.h"
@@ -158,6 +163,9 @@ public:
     if (stopped()) {
       return ScriptError{ScriptErrorType::Stopped, "The scripts reached a limit", {}};
     }
+    // INVARIANT: No script may suspend the thread. Most of the engine is linked without ASYNCIFY
+    // (asyncify.bzl), so it could not continue.
+    const ScopedNoSuspend noSuspend;
     const bool isOutermost = activeCalls_ == 0;
     ++activeCalls_;
     if (isOutermost) {
@@ -261,6 +269,12 @@ private:
     const auto existing = findUsage(scope);
     const Usage usage = existing != usages_.end() ? *existing : Usage();
     JS_UpdateStackTop(runtime_);
+#ifdef __EMSCRIPTEN__
+    // INVARIANT: Leave half of the stack to the functions that scripts call. Threads can have less
+    // than the limit, and in WebAssembly nothing stops a program that writes below its stack.
+    JS_SetMaxStackSize(runtime_,
+                       std::min(options_.limits.stackBytes, emscripten_stack_get_free() / 2));
+#endif
     checks_ = usage.checks;
     jobCount_ = usage.jobCount;
     writtenBytes_ = usage.writtenBytes;

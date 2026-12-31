@@ -1220,8 +1220,10 @@ class QuickjsInEmittedCMakeTest(unittest.TestCase):
             '"SHELL:-include donner/script/QuickJsSymbols.h" -std=gnu11 -w',
             "QJS_DISABLE_OS_CLOCK",
             "QJS_ENABLE_REF_COUNT_SATURATION",
+            'message(FATAL_ERROR "DONNER_SCRIPTING is not supported with Emscripten.',
         ):
             self.assertIn(expected, contents)
+        self.assertNotIn("QuickJsCallStack", contents)
         # The part of upstream that opens files and starts processes.
         self.assertNotIn("quickjs-libc", contents)
 

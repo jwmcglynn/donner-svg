@@ -1,0 +1,82 @@
+load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_python//python:defs.bzl", "py_test")
+load("//build_defs:rules.bzl", "ci_darwin_targets")
+load("//donner/editor/wasm:editor_wasm_transition.bzl", "editor_wasm_geode_transitioned_target")
+load("//donner/script:asyncify.bzl", "SCRIPT_ENGINE_ASYNCIFY_LINKOPTS")
+
+_COMPATIBLE_WITH = select({
+    "//donner/editor/wasm:wasm_enabled": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}) + select({
+    "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
+    "//conditions:default": [],
+})
+
+# The parser and the script engine in the editor's configuration. The scripts run on Node's main
+# thread, because Node can limit the stack of that one only.
+cc_binary(
+    name = "script_call_stack_module",
+    testonly = True,
+    srcs = ["ScriptCallStack.cc"],
+    copts = ["-pthread"],
+    linkopts = [
+        "-pthread",
+        "-sASYNCIFY",
+        "-sENVIRONMENT=node,worker",
+        "-sEXIT_RUNTIME=1",
+        "-sINITIAL_MEMORY=134217728",
+        "-sSTACK_SIZE=1048576",
+        # Puts the stack at the lowest addresses, the strictest case for the check of its limit.
+        "-Wl,--stack-first",
+    ] + SCRIPT_ENGINE_ASYNCIFY_LINKOPTS,
+    tags = [
+        "manual",
+        "wasm",
+    ],
+    target_compatible_with = _COMPATIBLE_WITH,
+    deps = [
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/parser",
+    ],
+)
+
+wasm_cc_binary(
+    name = "_script_call_stack_wasm",
+    testonly = True,
+    cc_target = ":script_call_stack_module",
+    # The glue loads the module by the linked binary's name.
+    outputs = [
+        "script_call_stack_module.js",
+        "script_call_stack_module.wasm",
+    ],
+    tags = [
+        "manual",
+        "wasm",
+    ],
+    target_compatible_with = _COMPATIBLE_WITH,
+)
+
+editor_wasm_geode_transitioned_target(
+    name = "_script_call_stack",
+    testonly = True,
+    dep = ":_script_call_stack_wasm",
+    visibility = ["//visibility:private"],
+)
+
+py_test(
+    name = "script_call_stack_test",
+    size = "medium",
+    srcs = ["script_call_stack_test.py"],
+    args = ["$(rlocationpaths :_script_call_stack)"],
+    data = [
+        ":_script_call_stack",
+        "@rules_nodejs//nodejs:current_node_runtime",
+    ],
+    env = {"DONNER_NODE_PATH": "$(NODE_PATH)"},
+    toolchains = ["@rules_nodejs//nodejs:current_node_runtime"],
+    deps = ["@rules_python//python/runfiles"],
+)
+
+ci_darwin_targets()

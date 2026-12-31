@@ -33,6 +33,7 @@ _DARWIN_WASM_TARGETS = [
     "//donner/editor/wasm/tests:ci_darwin_chromium_editor_jspi_startup_test",
     "//donner/editor/wasm/tests:ci_darwin_chromium_editor_smoke_test",
     "//donner/editor/wasm/tests:ci_darwin_standalone_geode_browser_renderer_test",
+    "//donner/script/tests/wasm:ci_darwin_script_call_stack_test",
 ]
 
 _DARWIN_TEST_PLATFORMS = [

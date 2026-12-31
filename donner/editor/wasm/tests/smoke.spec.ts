@@ -6417,3 +6417,88 @@ test("browser Open supports the native file input chooser", async ({ page }) => 
   expect(downloadedPath).not.toBeNull();
   expect(await readFile(downloadedPath!, "utf8")).toContain("fill=\"lime\"");
 });
+
+// The browser's own stack for calls differs between browsers, and the script engine cannot measure
+// it. If a script overflows it, the whole editor stops. donner/script/tests/wasm has more scripts.
+test("Preview ends scripts that call without end and keeps running", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "showOpenFilePicker", { value: undefined, configurable: true });
+  });
+  const fatalMessages = await openEditor(page, { postInitializationDwellMs: 0 });
+  await page.locator("canvas#canvas").focus();
+  const chooserEvent = page.waitForEvent("filechooser");
+  await page.keyboard.press("Control+o");
+  // Each script has its own time limit. The engine reports the end of a pattern as a SyntaxError.
+  const scripts = [
+    "function f() { f(); } f()",
+    "function f() { return [1].map(f); } f()",
+    "function f() { return 'a'.replace(/a/, f); } f()",
+    "eval('('.repeat(9999) + '1' + ')'.repeat(9999))",
+    "eval('(' + 'class{x='.repeat(9999) + '1' + '}'.repeat(9999) + ')')",
+    "JSON.parse('['.repeat(9999) + ']'.repeat(9999))",
+    "new RegExp('(?:'.repeat(9999) + ')'.repeat(9999))",
+    "const o = { toString() { return document.documentElement.getAttribute(o); } }; '' + o",
+  ].map((script) =>
+    `<script><![CDATA[
+      try { ${script} } catch (error) { if (/stack/.test(error.message)) ++globalThis.ended; }
+    ]]></script>`
+  );
+  await (await chooserEvent).setFiles({
+    name: "endless-calls.svg",
+    mimeType: "image/svg+xml",
+    buffer: Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="260">
+        <rect id="result" width="400" height="260" fill="gray"/>
+        <script>globalThis.ended = 0;</script>
+        ${scripts.join("\n")}
+        <script><![CDATA[
+          const root = document.documentElement;
+          root.addEventListener("again", () => root.dispatchEvent(new Event("again")));
+          root.dispatchEvent(new Event("again"));
+        ]]></script>
+        <script><![CDATA[
+          if (globalThis.ended === ${scripts.length}) {
+            document.getElementById("result").setAttribute("fill", "#74dfbb");
+          }
+        ]]></script>
+      </svg>`,
+    ),
+  });
+  await expect(page).toHaveTitle(/endless-calls\.svg/);
+
+  const viewport = page.viewportSize();
+  if (!viewport) throw new Error("the viewport is unavailable");
+  let screenshot = Buffer.alloc(0);
+  const find = async (target: "animation-mint" | "selection-teal", region: {
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+  }) => {
+    screenshot = await page.screenshot();
+    return readEditorPixelBoundsFromPng(screenshot, target, viewport, region);
+  };
+  const documentRegion = {
+    minX: 150,
+    minY: 150,
+    maxX: viewport.width - 430,
+    maxY: viewport.height * 0.58,
+  };
+  const modes = { minX: viewport.width - 410, minY: 0, maxX: viewport.width - 10, maxY: 120 };
+  try {
+    let edit: PixelBounds | null = null;
+    await expect.poll(async () => {
+      edit = await find("selection-teal", modes);
+      return edit !== null;
+    }, { message: "the Edit control is visible" }).toBe(true);
+    const { minX, minY, maxX, maxY } = edit!;
+    expect(await find("animation-mint", documentRegion), "no script runs in Edit").toBeNull();
+    await page.mouse.click((minX + maxX) / 2 + maxX - minX + 1, (minY + maxY) / 2);
+    await expect.poll(async () => (await find("animation-mint", documentRegion))?.pixels ?? 0, {
+      message: "every script of the document ended with a stack error",
+    }).toBeGreaterThan(1000);
+  } finally {
+    await test.info().attach("endless-calls", { body: screenshot, contentType: "image/png" });
+  }
+  expect(fatalMessages).toEqual([]);
+});
