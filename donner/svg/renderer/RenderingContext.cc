@@ -453,14 +453,27 @@ public:
     std::optional<ContextPaintServers> savedContextPaintServers;
   };
 
+  /// Whether \p instance is a text, or a part of one, that has content on a refused path.
+  bool lacksTextPath(const RenderingInstanceComponent& instance) const {
+    if (instance.textSpanRoot != entt::null) {
+      const auto* text = registry_.try_get<RenderingInstanceComponent>(instance.textSpanRoot);
+      return text != nullptr && text->lacksRefusedContent;
+    }
+    const auto* text = registry_.try_get<ComputedTextComponent>(instance.dataEntity);
+    return text != nullptr &&
+           std::ranges::any_of(text->spans, &ComputedTextComponent::TextSpan::textPathRefused);
+  }
+
   /// Counts \p instance if a limit refused its content. Its descendants count on their own.
   /// @param geometry Entity with the path of the instance.
   /// @return The count before that.
-  std::size_t countRefusedContent(const RenderingInstanceComponent& instance,
-                                  EntityHandle geometry) {
+  std::size_t countRefusedContent(RenderingInstanceComponent& instance, EntityHandle geometry) {
     const bool isRefused =
-        geometry.all_of<RefusedComputedPathComponent>() ||
+        geometry.all_of<RefusedComputedPathComponent>() || lacksTextPath(instance) ||
         IsRefusedUse(instance.styleHandle(registry_), instance.dataHandle(registry_));
+    // INVARIANT: Set this before the spans of a text are entered, because they read it. The value
+    // for the descendants is added in `finishTraversalNode`.
+    instance.lacksRefusedContent = isRefused;
     return std::exchange(refusedContents_, refusedContents_ + static_cast<std::size_t>(isRefused));
   }
 

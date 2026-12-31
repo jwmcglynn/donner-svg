@@ -7380,6 +7380,22 @@ const components::PaintResolvedReference* DrawnPattern(
   return ref != nullptr && (ref->subtreeInfo || ref->contentRefused) ? ref : nullptr;
 }
 
+#ifdef DONNER_TEXT_ENABLED
+/// Whether a draw of \p text with \p params lacks something of its span \p index because of a
+/// limit.
+bool LosesSpan(const PaintParams& paint, const components::ComputedTextComponent& text,
+               const TextParams& params, std::size_t index) {
+  const components::ComputedTextComponent::TextSpan& span = text.spans[index];
+  if (span.opacity <= 0.0 || !DrawsSpan(span, params)) {
+    return false;
+  }
+  return span.lostDecorations ||
+         (span.textPathRefused &&
+          (span.decorations != nullptr || TextRunFillCanLeaveMark(paint, text, index) ||
+           TextRunStrokeCanLeaveMark(paint, text, index)));
+}
+#endif
+
 }  // namespace
 
 std::optional<RendererDriver::ShownTextPatterns> RendererDriver::shownTextPatterns(
@@ -7443,9 +7459,10 @@ void RendererDriver::recordLostTextContent(const PaintParams& paint,
                                            const TextParams& params,
                                            const std::optional<ShownTextPatterns>& rendered) {
 #ifdef DONNER_TEXT_ENABLED
-  bool lost = std::ranges::any_of(text.spans, [&](const auto& span) {
-    return span.lostDecorations && span.opacity > 0.0 && DrawsSpan(span, params);
-  });
+  bool lost = false;
+  for (std::size_t i = 0; i < text.spans.size(); ++i) {
+    lost = lost || LosesSpan(paint, text, params, i);
+  }
   ForEachPatternShownByText(
       paint, text, params,
       [&](bool forStroke, const std::optional<std::uint64_t>& slot, bool isOwn) {
