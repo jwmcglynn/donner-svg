@@ -644,6 +644,7 @@ py_test(
         "//:.github/actions/pr-trust/classify.sh",
         "//:github_action_definitions",
         "bcr_preflight.py",
+        "//examples:bazel_consumer/MODULE.bazel",
     ],
     deps = [
         ":bcr_source",
