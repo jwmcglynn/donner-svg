@@ -819,6 +819,7 @@ TEST(RenderWorkerInlineTests, CompositorRenderAttributesTileYieldSuspendKind) {
   svg::SVGDocument document = ParseTestDocument();
   svg::Renderer renderer({.threading = svg::RendererThreading::Serial});
   RenderWorker worker({.mode = RenderThreadMode::Inline});
+  worker.setCompositedRenderingMode(CompositedRenderingMode::All);
 
   BeginSuspendFrame();
   RenderRequest request(renderer, document);
