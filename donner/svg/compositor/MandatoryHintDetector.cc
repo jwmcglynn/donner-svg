@@ -6,6 +6,7 @@
 
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/compositor/CompositorControllerInternal.h"
 #include "donner/svg/compositor/DrawnContent.h"
 
 namespace donner::svg::compositor {
@@ -36,7 +37,7 @@ namespace {
 /// composite the descendant twice and escape the ancestor's opacity or blend
 /// mode. Under `MandatoryHintScope::FilterOnly`, unpromoted isolation ancestors
 /// render inline, so extracting a descendant filter would split the group.
-bool HasCompositingBreakingAncestor(Registry& registry, Entity entity) {
+bool HasCompositingGroupAncestor(Registry& registry, Entity entity) {
   const auto* tree = registry.try_get<donner::components::TreeComponent>(entity);
   if (tree == nullptr) {
     return false;
@@ -61,35 +62,35 @@ bool HasCompositingBreakingAncestor(Registry& registry, Entity entity) {
 
 }  // namespace
 
+bool MandatoryHintDetector::needsLayer(Registry& registry, Entity entity,
+                                       const components::RenderingInstanceComponent& instance,
+                                       const std::vector<std::pair<int, int>>& drawnContent) const {
+  // INVARIANT: Mask, marker and pattern content reaches the frame only through the element that
+  // draws it. A layer of its own would be composed onto the frame as document content.
+  // INVARIANT: A layer inside a compositing group would split the group or draw content twice.
+  return qualifies(instance, scope_) && !InDrawOrderRanges(drawnContent, instance.drawOrder) &&
+         !HasCompositingGroupAncestor(registry, entity);
+}
+
 void MandatoryHintDetector::reconcile(Registry& registry) {
   stats_ = {};
+  lastBackdropBlendDrawOrder_ = scope_ == MandatoryHintScope::FilterOnly
+                                    ? LastBackdropBlendDrawOrder(registry)
+                                    : std::nullopt;
 
   auto view = registry.view<components::RenderingInstanceComponent>();
   const std::vector<std::pair<int, int>> drawnContent = DrawnContentDrawOrders(registry);
 
-  // Snapshot the entities that currently qualify.
   std::unordered_set<Entity> qualifying;
   for (auto entity : view) {
     ++stats_.candidatesEvaluated;
     const auto& instance = view.get<components::RenderingInstanceComponent>(entity);
-    if (!qualifies(instance, scope_)) {
-      continue;
+    if (needsLayer(registry, entity, instance, drawnContent)) {
+      qualifying.insert(entity);
     }
-    // Mask, marker and pattern content reaches the frame only through the element that draws it.
-    // A layer of its own would be composed onto the frame as document content.
-    if (InDrawOrderRanges(drawnContent, instance.drawOrder)) {
-      continue;
-    }
-    // Don't auto-promote if an ancestor's compositing group would be split or
-    // double-composited by extracting the subtree into its own cached layer.
-    if (HasCompositingBreakingAncestor(registry, entity)) {
-      continue;
-    }
-    qualifying.insert(entity);
   }
 
-  // Drop hints for entities that no longer qualify, or whose entity is no
-  // longer valid (destroyed between reconciles).
+  // INVARIANT: Also drop the hints of entities that were destroyed since the last call.
   std::vector<Entity> stale;
   stale.reserve(hints_.size());
   for (const auto& [entity, hint] : hints_) {
@@ -102,7 +103,6 @@ void MandatoryHintDetector::reconcile(Registry& registry) {
     ++stats_.hintsDropped;
   }
 
-  // Publish hints for newly-qualifying entities.
   for (Entity entity : qualifying) {
     if (hints_.count(entity) == 0) {
       hints_.emplace(entity, ScopedCompositorHint::Mandatory(registry, entity));

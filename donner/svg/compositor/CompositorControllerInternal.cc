@@ -120,6 +120,54 @@ bool HasCompositingBreakingAncestor(Registry& registry, Entity entity) {
   return false;
 }
 
+bool HasNonNormalOrUnknownBlendMode(Registry& registry,
+                                    const components::RenderingInstanceComponent& instance) {
+  const auto* style = instance.styleHandle(registry).try_get<components::ComputedStyleComponent>();
+  return style == nullptr || !style->properties() ||
+         style->properties()->mixBlendMode.get().value() != MixBlendMode::Normal;
+}
+
+namespace {
+
+/// True if a parent group ends the blending of @p entity. A `clip-path` also sets `isolatedLayer`,
+/// but content under it still blends with what is outside.
+bool HasBlendIsolatingAncestor(Registry& registry, Entity entity) {
+  using TreeComponent = donner::components::TreeComponent;
+  const auto* tree = registry.try_get<TreeComponent>(entity);
+  while (tree != nullptr && registry.valid(tree->parent())) {
+    const auto* instance = registry.try_get<components::RenderingInstanceComponent>(tree->parent());
+    if (instance != nullptr && instance->isolatedLayer && !instance->hasClipPath()) {
+      return true;
+    }
+    tree = registry.try_get<TreeComponent>(tree->parent());
+  }
+  return false;
+}
+
+}  // namespace
+
+std::optional<int> LastBackdropBlendDrawOrder(Registry& registry) {
+  std::optional<int> last;
+  auto view = registry.view<components::RenderingInstanceComponent>();
+  for (const Entity entity : view) {
+    const auto& instance = view.get<components::RenderingInstanceComponent>(entity);
+    // INVARIANT: Every blend mode sets isolatedLayer, so the style is read only for few elements.
+    if (instance.isolatedLayer && instance.drawOrder > last.value_or(-1) &&
+        HasNonNormalOrUnknownBlendMode(registry, instance) &&
+        !HasBlendIsolatingAncestor(registry, entity)) {
+      last = instance.drawOrder;
+    }
+  }
+  return last;
+}
+
+bool LayerWouldBreakBlending(const Registry& registry, Entity entity,
+                             std::optional<int> lastBlendDrawOrder) {
+  const auto* instance = registry.try_get<components::RenderingInstanceComponent>(entity);
+  return instance != nullptr && lastBlendDrawOrder.has_value() &&
+         instance->drawOrder <= *lastBlendDrawOrder;
+}
+
 /// True if @p maybeDescendant is a non-strict descendant of @p root in the DOM
 /// tree. Used by cache-range overlap guards before reusing promoted subtree
 /// bitmaps.
