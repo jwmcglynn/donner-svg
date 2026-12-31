@@ -46,10 +46,11 @@ inline constexpr std::size_t kElementViewCount = 9;
 enum class GeometryInterface : std::uint8_t {
   DOMPoint,
   DOMMatrix,
+  DOMRect,
 };
 
 /// Number of values of \ref GeometryInterface.
-inline constexpr std::size_t kGeometryInterfaceCount = 2;
+inline constexpr std::size_t kGeometryInterfaceCount = 3;
 
 /// A function of a script that waits for an event.
 struct ScriptListener {
@@ -120,6 +121,14 @@ public:
 
   /// Set the prototype of the objects for a view. Takes ownership of \p prototype.
   void setViewPrototype(JSContext* context, ElementView view, JSValue prototype);
+
+  /// Function run once on each newly created view object; returns false on failure.
+  using ViewInitializer = bool (*)(JSContext* context, JSValueConst object);
+
+  /// Register a per-instance initializer for views of kind \p view.
+  void setViewInitializer(ElementView view, ViewInitializer initializer) {
+    viewInitializers_[static_cast<std::size_t>(view)] = initializer;
+  }
 
   /**
    * Set the object of the document. Takes ownership of \p object.
@@ -377,7 +386,9 @@ private:
   std::size_t collectAtBytes_ = 0;  ///< Memory use at which \ref wrap calls \ref collect.
   JSClassID elementClass_ = 0;
   std::array<JSValue, svg::kElementTypeCount> elementPrototypes_;  ///< By \ref svg::ElementType.
-  std::array<JSValue, kGeometryInterfaceCount> geometryPrototypes_ = {JS_UNDEFINED, JS_UNDEFINED};
+  std::array<JSValue, kGeometryInterfaceCount> geometryPrototypes_ = {JS_UNDEFINED, JS_UNDEFINED,
+                                                                      JS_UNDEFINED};
+  std::array<ViewInitializer, kElementViewCount> viewInitializers_ = {};
   std::array<JSClassID, kElementViewCount> viewClasses_ = {};
   JSValue documentObject_ = JS_UNDEFINED;
   JSValue functionConstructor_ = JS_UNDEFINED;

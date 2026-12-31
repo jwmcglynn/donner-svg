@@ -7,6 +7,7 @@
 #include <limits>
 #include <optional>
 
+#include "donner/base/Box.h"
 #include "donner/script/DomCall.h"
 #include "donner/script/DomObjects.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -51,6 +52,49 @@ bool ReadOptionalNumberArg(DomCall& call, std::size_t index, double defaultValue
     return true;
   }
   return JS_ToFloat64(call.context(), &outValue, value) >= 0;
+}
+
+bool ReadOptionalBool(JSContext* context, JSValueConst object, const char* name, bool defaultValue,
+                      bool& outValue) {
+  const JSValue property = JS_GetPropertyStr(context, object, name);
+  if (JS_IsException(property)) {
+    return false;
+  }
+  if (JS_IsUndefined(property)) {
+    outValue = defaultValue;
+    return true;
+  }
+  const int boolean = JS_ToBool(context, property);
+  JS_FreeValue(context, property);
+  if (boolean < 0) {
+    return false;
+  }
+  outValue = boolean != 0;
+  return true;
+}
+
+bool PopulateRectObject(JSContext* context, JSValueConst object, double x, double y, double width,
+                        double height) {
+  return DefineNumberProperty(context, object, "x", x) &&
+         DefineNumberProperty(context, object, "y", y) &&
+         DefineNumberProperty(context, object, "width", width) &&
+         DefineNumberProperty(context, object, "height", height);
+}
+
+bool ReadBoundingBoxOptions(JSContext* context, JSValueConst value,
+                            svg::SVGBoundingBoxOptions& outOptions) {
+  outOptions = svg::SVGBoundingBoxOptions{};
+  if (JS_IsUndefined(value) || JS_IsNull(value)) {
+    return true;
+  }
+  if (!JS_IsObject(value)) {
+    JS_ThrowTypeError(context, "Argument is not an SVGBoundingBoxOptions object");
+    return false;
+  }
+  return ReadOptionalBool(context, value, "fill", true, outOptions.fill) &&
+         ReadOptionalBool(context, value, "stroke", false, outOptions.stroke) &&
+         ReadOptionalBool(context, value, "markers", false, outOptions.markers) &&
+         ReadOptionalBool(context, value, "clipped", false, outOptions.clipped);
 }
 
 bool PopulatePointObject(JSContext* context, JSValueConst object, double x, double y, double z,
@@ -321,6 +365,102 @@ JSValue GetScreenCtm(DomCall& call) {
   return matrix ? MakeDomMatrix(call.context(), *matrix) : JS_NULL;
 }
 
+namespace {
+
+JSValue ConstructDomRect(DomCall& call) {
+  double x = 0.0;
+  double y = 0.0;
+  double width = 0.0;
+  double height = 0.0;
+  if (!ReadOptionalNumberArg(call, 0, 0.0, x) || !ReadOptionalNumberArg(call, 1, 0.0, y) ||
+      !ReadOptionalNumberArg(call, 2, 0.0, width) || !ReadOptionalNumberArg(call, 3, 0.0, height)) {
+    return JS_EXCEPTION;
+  }
+  const JSValue object =
+      NewConstructorInstance(call.context(), call.self(), GeometryInterface::DOMRect);
+  if (JS_IsException(object)) {
+    return object;
+  }
+  if (!PopulateRectObject(call.context(), object, x, y, width, height)) {
+    JS_FreeValue(call.context(), object);
+    return JS_EXCEPTION;
+  }
+  return object;
+}
+
+JSValue RectFromRect(DomCall& call) {
+  double x = 0.0;
+  double y = 0.0;
+  double width = 0.0;
+  double height = 0.0;
+  if (!ReadRectInit(call.context(), call.argument(0), x, y, width, height)) {
+    return JS_EXCEPTION;
+  }
+  return MakeDomRect(call.context(), x, y, width, height);
+}
+
+enum class RectEdge : std::uint8_t { Top, Right, Bottom, Left };
+
+double MinEdge(double start, double end) {
+  if (std::isnan(start) || std::isnan(end)) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  if (start == end) {
+    return std::signbit(start) ? start : end;
+  }
+  return start < end ? start : end;
+}
+
+double MaxEdge(double start, double end) {
+  if (std::isnan(start) || std::isnan(end)) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  if (start == end) {
+    return std::signbit(start) ? end : start;
+  }
+  return start > end ? start : end;
+}
+
+template <RectEdge kEdge>
+JSValue GetRectEdge(DomCall& call) {
+  constexpr bool kVertical = kEdge == RectEdge::Top || kEdge == RectEdge::Bottom;
+  constexpr bool kMin = kEdge == RectEdge::Top || kEdge == RectEdge::Left;
+  double start = 0.0;
+  double extent = 0.0;
+  if (!RequireObjectReceiver(call.context(), call.self()) ||
+      !ReadOptionalNumber(call.context(), call.self(), kVertical ? "y" : "x", 0.0, start) ||
+      !ReadOptionalNumber(call.context(), call.self(), kVertical ? "height" : "width", 0.0,
+                          extent)) {
+    return JS_EXCEPTION;
+  }
+  const double end = start + extent;
+  return JS_NewFloat64(call.context(), kMin ? MinEdge(start, end) : MaxEdge(start, end));
+}
+
+constexpr std::array kRectMembers = {
+    Property<&GetRectEdge<RectEdge::Bottom>>("bottom"),
+    Property<&GetRectEdge<RectEdge::Left>>("left"),
+    Property<&GetRectEdge<RectEdge::Right>>("right"),
+    Property<&GetRectEdge<RectEdge::Top>>("top"),
+};
+
+}  // namespace
+
+JSValue GetBBox(DomCall& call) {
+  const std::optional<svg::SVGElement> element = call.thisElement();
+  const std::optional<svg::SVGGraphicsElement> graphics =
+      element ? element->tryCast<svg::SVGGraphicsElement>() : std::nullopt;
+  if (!graphics) {
+    return element ? JS_ThrowTypeError(call.context(), "Illegal invocation") : JS_EXCEPTION;
+  }
+  svg::SVGBoundingBoxOptions options;
+  if (!ReadBoundingBoxOptions(call.context(), call.argument(0), options)) {
+    return JS_EXCEPTION;
+  }
+  const Box2d box = graphics->getBBox(options);
+  return MakeDomRect(call.context(), box.topLeft.x, box.topLeft.y, box.size().x, box.size().y);
+}
+
 void AddGeometryFunctions(ClassBuilder& builder) {
   JSContext* const context = builder.context();
   DomObjects& objects = DomObjects::Of(context);
@@ -337,6 +477,13 @@ void AddGeometryFunctions(ClassBuilder& builder) {
   builder.addStaticMethod("DOMMatrix", "fromMatrix", &DomCall::Invoke<&MatrixFromMatrix, 0>, 0);
   builder.addGlobalAlias("DOMMatrix", "SVGMatrix");
   objects.setGeometryPrototype(context, GeometryInterface::DOMMatrix, matrixProto);
+
+  const JSValue rectProto =
+      builder.addClass("DOMRect", JS_NULL, &DomCall::InvokeIndexed<&ConstructDomRect>, 0);
+  builder.addMembers(rectProto, kRectMembers);
+  builder.addStaticMethod("DOMRect", "fromRect", &DomCall::Invoke<&RectFromRect, 0>, 0);
+  builder.addGlobalAlias("DOMRect", "SVGRect");
+  objects.setGeometryPrototype(context, GeometryInterface::DOMRect, rectProto);
 }
 
 JSValue MakeDomPoint(JSContext* context, double x, double y, double z, double w) {
@@ -383,6 +530,38 @@ bool ReadPointInit(JSContext* context, JSValueConst value, double& x, double& y,
          ReadOptionalNumber(context, value, "y", 0.0, y) &&
          ReadOptionalNumber(context, value, "z", 0.0, z) &&
          ReadOptionalNumber(context, value, "w", 1.0, w);
+}
+
+JSValue MakeDomRect(JSContext* context, double x, double y, double width, double height) {
+  const JSValueConst proto = DomObjects::Of(context).geometryPrototype(GeometryInterface::DOMRect);
+  const JSValue object = JS_NewObjectProto(context, proto);
+  if (JS_IsException(object)) {
+    return object;
+  }
+  if (!PopulateRectObject(context, object, x, y, width, height)) {
+    JS_FreeValue(context, object);
+    return JS_EXCEPTION;
+  }
+  return object;
+}
+
+bool ReadRectInit(JSContext* context, JSValueConst value, double& x, double& y, double& width,
+                  double& height) {
+  x = 0.0;
+  y = 0.0;
+  width = 0.0;
+  height = 0.0;
+  if (JS_IsUndefined(value) || JS_IsNull(value)) {
+    return true;
+  }
+  if (!JS_IsObject(value)) {
+    JS_ThrowTypeError(context, "Argument is not a DOMRectInit object");
+    return false;
+  }
+  return ReadOptionalNumber(context, value, "x", 0.0, x) &&
+         ReadOptionalNumber(context, value, "y", 0.0, y) &&
+         ReadOptionalNumber(context, value, "width", 0.0, width) &&
+         ReadOptionalNumber(context, value, "height", 0.0, height);
 }
 
 }  // namespace donner::script

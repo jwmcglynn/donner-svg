@@ -158,6 +158,14 @@ JSValue DomObjects::view(JSContext* context, JSValueConst elementObject, Element
   JS_DupValue(context, node.object);
   node.views.push_back(std::make_unique<View>(View{&node, view, attribute, object}));
   JS_SetOpaque(object, node.views.back().get());
+  if (const ViewInitializer init = viewInitializers_[static_cast<std::size_t>(view)];
+      init && !init(context, object)) {
+    JS_SetOpaque(object, nullptr);
+    node.views.pop_back();
+    JS_FreeValue(context, node.object);
+    JS_FreeValue(context, object);
+    return JS_EXCEPTION;
+  }
   return JS_DupValue(context, object);
 }
 

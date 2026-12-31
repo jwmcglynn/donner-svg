@@ -9,6 +9,7 @@ global:
   DOMException
   DOMMatrix
   DOMPoint
+  DOMRect
   DOMTokenList
   Date
   DisposableStack
@@ -411,6 +412,11 @@ global.DOMPoint:
   prototype
 global.DOMMatrix:
   fromMatrix
+  length
+  name
+  prototype
+global.DOMRect:
+  fromRect
   length
   name
   prototype
@@ -1196,6 +1202,12 @@ global.DOMMatrix.prototype:
   inverse
   multiply
   transformPoint
+global.DOMRect.prototype:
+  bottom
+  constructor
+  left
+  right
+  top
 global.SVGAnimatedString.prototype:
   animVal
   baseVal
@@ -1208,12 +1220,6 @@ global.SVGAnimatedRect.prototype:
   animVal
   baseVal
   constructor
-global.SVGRect.prototype:
-  constructor
-  height
-  width
-  x
-  y
 global.SVGAnimatedLength.prototype:
   animVal
   baseVal
@@ -1239,6 +1245,7 @@ global.SVGLength.prototype:
   valueInSpecifiedUnits
 global.SVGGraphicsElement.prototype:
   constructor
+  getBBox
   getCTM
   getScreenCTM
 global.SVGGeometryElement.prototype:

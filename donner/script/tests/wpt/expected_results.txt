@@ -24,7 +24,7 @@ svg/animations/repeat-event.svg: OK
   FAIL repeat-event
 
 svg/animations/repeat-iteration-event-001.svg: OK
-  FAIL repeat-iteration-event-001
+  PASS repeat-iteration-event-001
 
 svg/animations/repeat-iteration-event-002.svg: OK
   FAIL repeat-iteration-event-002
@@ -1170,7 +1170,7 @@ svg/painting/scripted/paint-order-computed-value-01.svg: OK
   FAIL undefined, "fill markers stroke foo" => "normal" (presentation attribute)
 
 svg/path/error-handling/bounding.svg: OK
-  FAIL bounding
+  PASS bounding
 
 svg/path/interfaces/SVGAnimatedPathData-removed.svg: OK
   PASS SVGAnimatedPathData-removed
@@ -1805,10 +1805,10 @@ svg/text/scripted/textlength-inconsistent.svg: OK
   FAIL The first characters should be on the left of the second character.
 
 svg/text/scripted/textpath-textlength-text-anchor-001.tentative.svg: OK
-  FAIL textpath-textlength-text-anchor-001
+  PASS textpath-textlength-text-anchor-001
 
 svg/text/scripted/textpath-textlength-text-anchor-002.tentative.svg: OK
-  FAIL textpath-textlength-text-anchor-002
+  PASS textpath-textlength-text-anchor-002
 
 svg/text/scripted/textpath-textlength-text-anchor-003.tentative.svg: OK
   FAIL textpath-textlength-text-anchor-003
@@ -1915,7 +1915,7 @@ svg/types/scripted/SVGGraphicsElement-padding.svg: OK
   FAIL getScreenCTM with border-width and rotation
 
 svg/types/scripted/SVGGraphicsElement.svg: OK
-  FAIL getBBox() returns instance of SVGRect
+  PASS getBBox() returns instance of SVGRect
   FAIL getCTM() returns instance of SVGMatrix
   FAIL getScreenCTM() returns instance of SVGMatrix
 

@@ -172,6 +172,7 @@ constexpr std::array kGeometryMembers = {
 };
 
 constexpr std::array kGraphicsMembers = {
+    Method<&GetBBox, 0>("getBBox"),
     Method<&GetCtm, 0>("getCTM"),
     Method<&GetScreenCtm, 0>("getScreenCTM"),
 };
