@@ -300,7 +300,7 @@ invocation (or set `pch = False` on a specific target if it requires custom flag
 defaults to `off` in `build_defs/pch/BUILD.bazel` and is enabled only in Donner's `.bazelrc`, so
 external BCR consumers, CMake builds, GCC builds, WebAssembly builds, coverage builds, and
 `--config=clang-tidy` never use it. To ensure missing `#include`s are still caught, the
-GitHub-hosted nightly full-tree build (`github_hosted_nightly.yml`) explicitly runs with
+GitHub-hosted nightly full-tree build (`tools/ci/hosted_nightly_build.sh`) explicitly runs with
 `--//build_defs/pch:mode=off`, alongside the PR GCC consumer build (`gcc_consumer.yml`) and the
 CMake and BCR preflight builds.
 
