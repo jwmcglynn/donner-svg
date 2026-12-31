@@ -1911,8 +1911,8 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::parsePaintServerDocumen
   }
 
   const auto parse = svgParseCallback_;
-  const SubDocumentCache::ParseCallback parseCallback = RequireSecureStatic(
-      GuardSvgParseCallback(registry_, url, *parse, remainingResourceBytes_));
+  const SubDocumentCache::ParseCallback parseCallback =
+      RequireSecureStatic(GuardSvgParseCallback(registry_, url, *parse, remainingResourceBytes_));
   return registry_.ctx().get<SubDocumentCache>().getOrParse(
       key, std::get<std::vector<uint8_t>>(content), parseCallback, warningSink);
 }
