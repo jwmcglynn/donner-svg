@@ -780,7 +780,8 @@ void CaptureSpanCustomEmphasisFont(const TextEngine& textEngine, const TextRun& 
       textEngine.shapedTextOutlineResultWithFallback(
           run.font, markSize, firstGrapheme, families, span.fontWeight,
           static_cast<int>(span.fontStyle.faceStyle()), static_cast<int>(span.fontStretch),
-          outlineBudget, ResolveEmphasisVariations(run, span), AllowsSyntheticOblique(span));
+          outlineBudget, ResolveEmphasisVariations(run, span), AllowsSyntheticOblique(span),
+          span.fontVariant, span.fontSynthesisSmallCaps);
   if (selected.font) {
     span.emphasis->snapshotCustomMarkFont = captureFont(selected.font);
   }

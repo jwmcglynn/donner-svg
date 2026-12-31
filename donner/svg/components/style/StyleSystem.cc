@@ -4391,6 +4391,7 @@ void StyleSystem::finishComputeProperties(const Registry& registry, PendingStyle
   const double rootFontSizePx = ComputedRootFontSize(registry, handle.entity(), properties);
   properties.resolveTextDecorationThickness(rootFontSizePx);
   properties.resolveTextUnderlineOffset(rootFontSizePx);
+  properties.resolveTextEmphasisStyle();
   properties.resolveTextShadows(rootFontSizePx);
   properties.resolveInsetClipLengths(rootFontSizePx);
   ResolveAnimatedFontSizeUnits(registry, dataEntity, rootFontSizePx, properties);
@@ -5927,6 +5928,9 @@ void ResolvePseudoRelativeFontProperties(
                            rootCtx.rootVertical, resolvedPtr);
   filtered.resolveTextDecorationThickness(rootCtx.rootFontSizePx);
   filtered.resolveTextUnderlineOffset(rootCtx.rootFontSizePx);
+  filtered.resolveTextEmphasisStyle(isVertical(filtered.writingMode.state == PropertyState::Set
+                                                   ? filtered.writingMode.get().value()
+                                                   : base.writingMode.get().value()));
   filtered.resolveTextShadows(rootCtx.rootFontSizePx);
   ResolvePseudoFontMetricLengths(registry, entity, base, rootCtx, resolvedPtr, parentFontSizePx,
                                  parentLineHeightPx, filtered, metricsResolver);

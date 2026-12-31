@@ -6670,6 +6670,25 @@ void PropertyRegistry::resolveTextUnderlineOffset(double rootFontSizePx) {
   textUnderlineOffset.substitute(resolved);
 }
 
+void PropertyRegistry::resolveTextEmphasisStyle(std::optional<bool> verticalWritingMode) {
+  const auto* stored = textEmphasisStyle.getStoredValue();
+  if (!stored) {
+    return;
+  }
+  const bool vertical = verticalWritingMode.value_or(isVertical(writingMode.get().value()));
+  TextEmphasisStyle resolved = *stored;
+  if (resolved.kind == TextEmphasisStyle::Kind::FilledAutoShape) {
+    resolved.kind =
+        vertical ? TextEmphasisStyle::Kind::FilledSesame : TextEmphasisStyle::Kind::FilledCircle;
+  } else if (resolved.kind == TextEmphasisStyle::Kind::OpenAutoShape) {
+    resolved.kind =
+        vertical ? TextEmphasisStyle::Kind::OpenSesame : TextEmphasisStyle::Kind::OpenCircle;
+  } else {
+    return;
+  }
+  textEmphasisStyle.substitute(std::move(resolved));
+}
+
 void PropertyRegistry::resolveTextShadows(double rootFontSizePx) {
   const auto* stored = textShadow.getStoredValue();
   if (!stored || stored->empty()) {

@@ -1522,6 +1522,8 @@ struct EmphasisOutlineQuery {
   int style = 0;
   int stretch = 5;
   bool allowSyntheticOblique = true;
+  FontVariant fontVariant = FontVariant::Normal;
+  FontSynthesisSmallCaps fontSynthesisSmallCaps = FontSynthesisSmallCaps::Auto;
 };
 
 EmphasisOutlineQuery ResolveEmphasisOutlineQuery(
@@ -1537,6 +1539,8 @@ EmphasisOutlineQuery ResolveEmphasisOutlineQuery(
   query.allowSyntheticOblique = span->fontSynthesisStyle == FontSynthesisStyle::Auto ||
                                 (span->fontSynthesisStyle == FontSynthesisStyle::ObliqueOnly &&
                                  span->fontStyle.style == FontStyle::Oblique);
+  query.fontVariant = span->fontVariant;
+  query.fontSynthesisSmallCaps = span->fontSynthesisSmallCaps;
   if (span->emphasis && span->emphasis->customMarkFont) {
     query.font = span->emphasis->customMarkFont;
     query.families = {};
@@ -1566,7 +1570,8 @@ Path BuildEmphasisStringMark(const RcString& text, double markSize, FontHandle f
       engine
           .shapedTextOutlineResultWithFallback(
               query.font, static_cast<float>(markSize), firstGrapheme, query.families, query.weight,
-              query.style, query.stretch, outlineBudget, variations, query.allowSyntheticOblique)
+              query.style, query.stretch, outlineBudget, variations, query.allowSyntheticOblique,
+              query.fontVariant, query.fontSynthesisSmallCaps)
           .outline;
   if (outline.empty()) {
     return Path();
@@ -1658,10 +1663,16 @@ Path BuildEmphasisMarkPath(const TextEmphasisStyle& style, bool vertical, double
   return builder.build();
 }
 
+bool IsSpaceSeparatorCodepoint(char32_t cp) {
+  return cp == 0x0020 || cp == 0x00A0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) ||
+         cp == 0x202F || cp == 0x205F || cp == 0x3000;
+}
+
 struct GraphemeSpan {
   std::size_t start = 0;
   std::size_t end = 0;
   char32_t firstCodepoint = U'x';
+  bool skipEmphasis = false;
   bool blocked = false;
   bool hasCombined = false;
   bool emitted = false;
@@ -1711,9 +1722,18 @@ std::vector<GraphemeSpan> SegmentGraphemeSpans(std::string_view text) {
     }
     const auto step = static_cast<std::size_t>(byteCount);
     if (breaker.breakBefore(codepoint) || spans.empty()) {
-      spans.push_back({.start = offset, .end = offset + step, .firstCodepoint = codepoint});
+      spans.push_back({.start = offset,
+                       .end = offset + step,
+                       .firstCodepoint = codepoint,
+                       .skipEmphasis = ShouldSkipEmphasisCodepoint(codepoint)});
     } else {
       spans.back().end = offset + step;
+      // SPEC: CSS Text Decoration 3 section 3.1 keeps marks on spaces combined with combining
+      // characters (unlike bare space separators).
+      if (spans.back().skipEmphasis && IsSpaceSeparatorCodepoint(spans.back().firstCodepoint) &&
+          !ShouldSkipEmphasisCodepoint(codepoint)) {
+        spans.back().skipEmphasis = false;
+      }
     }
     offset += step;
   }
@@ -1883,34 +1903,34 @@ EmphasisClusterData CollectEmphasisClusterData(const TextRun& run, std::string_v
   return data;
 }
 
-std::vector<char32_t> EmphasisUnitsForGlyph(const TextGlyph& glyph, std::string_view spanText,
-                                            const EmphasisClusterData& clusterData,
-                                            std::size_t clusterBaseOffset) {
+std::vector<std::uint8_t> EmphasisUnitsForGlyph(const TextGlyph& glyph, std::string_view spanText,
+                                                const EmphasisClusterData& clusterData,
+                                                std::size_t clusterBaseOffset) {
   if (spanText.empty() || clusterBaseOffset >= spanText.size() ||
       glyph.cluster >= spanText.size() - clusterBaseOffset) {
-    return {U'x'};
+    return {0};
   }
   const auto idx = FindClusterSpanIndex(static_cast<uint32_t>(glyph.cluster + clusterBaseOffset),
                                         clusterData.clusters);
   if (!idx) {
-    return {U'x'};
+    return {0};
   }
   const ClusterSpanInfo& cluster = clusterData.clusters[*idx];
-  std::vector<char32_t> units;
-  units.reserve(cluster.graphemeCount);
+  std::vector<std::uint8_t> skipUnits;
+  skipUnits.reserve(cluster.graphemeCount);
   for (std::size_t k = 0; k < cluster.graphemeCount; ++k) {
     const GraphemeSpan& grapheme = clusterData.graphemes[cluster.firstGrapheme + k];
     if (grapheme.start < clusterBaseOffset) {
       continue;
     }
-    units.push_back(grapheme.firstCodepoint);
+    skipUnits.push_back(grapheme.skipEmphasis ? 1 : 0);
   }
   // INVARIANT: Keep 1 mark per visible glyph when shaping splits a cluster into advancing glyphs;
   // zero-advance combining glyphs do not consume grapheme units.
-  if (units.size() > 1 && cluster.visibleGlyphCount > 1) {
-    units.resize(1);
+  if (skipUnits.size() > 1 && cluster.visibleGlyphCount > 1) {
+    skipUnits.resize(1);
   }
-  return units;
+  return skipUnits;
 }
 
 Transform2d VerticalPathEmphasisTransform(const TextGlyph& glyph, bool right, double halfEm,
@@ -1986,18 +2006,18 @@ void EmitValidEmphasisMark(const Path& mark, const Transform2d& localFromMark,
   }
 }
 
-bool EmitUnitMarkList(const TextGlyph& glyph, std::span<const char32_t> units,
+bool EmitUnitMarkList(const TextGlyph& glyph, std::span<const std::uint8_t> skipUnits,
                       const EmphasisPlacementContext& ctx, std::size_t& remainingWork,
                       const std::function<void(const Path&)>& emit) {
-  for (std::size_t unitIndex = 0; unitIndex < units.size(); ++unitIndex) {
-    if (!ctx.spanText.empty() && ShouldSkipEmphasisCodepoint(units[unitIndex])) {
+  for (std::size_t unitIndex = 0; unitIndex < skipUnits.size(); ++unitIndex) {
+    if (!ctx.spanText.empty() && skipUnits[unitIndex] != 0) {
       continue;
     }
     if (!ChargeDecorationWork(ctx.markPoints, remainingWork)) {
       return false;
     }
     const double fraction =
-        (static_cast<double>(unitIndex) + 0.5) / static_cast<double>(units.size());
+        (static_cast<double>(unitIndex) + 0.5) / static_cast<double>(skipUnits.size());
     const Transform2d localFromMark =
         ctx.vertical && ctx.onPath
             ? VerticalPathEmphasisTransform(glyph, ctx.right, ctx.halfEm, ctx.markSize, fraction)
@@ -2039,13 +2059,14 @@ bool EmitEmphasisUnitsForGlyph(const TextGlyph& glyph, const EmphasisPlacementCo
       return true;
     }
     entry.emitted = true;
-    const std::array<char32_t, 1> singleUnit{entry.firstCodepoint};
+    const std::array<std::uint8_t, 1> singleUnit{entry.skipEmphasis ? std::uint8_t{1}
+                                                                    : std::uint8_t{0}};
     return EmitUnitMarkList(entry.combinedGlyph, singleUnit, ctx, remainingWork, emit);
   }
-  const std::vector<char32_t> units =
+  const std::vector<std::uint8_t> units =
       ctx.clusterData != nullptr
           ? EmphasisUnitsForGlyph(glyph, ctx.spanText, *ctx.clusterData, ctx.clusterBaseOffset)
-          : std::vector<char32_t>{U'x'};
+          : std::vector<std::uint8_t>{0};
   return EmitUnitMarkList(glyph, units, ctx, remainingWork, emit);
 }
 

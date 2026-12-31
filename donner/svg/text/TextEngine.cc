@@ -14024,18 +14024,22 @@ bool IsValidTextOutlineRequest(const TextBackend* backend, FontHandle font, floa
 
 std::optional<TextBackend::ShapedRun> ShapeBoundedRun(
     const TextBackend& backend, FontHandle font, float pixelHeight, std::string_view utf8,
+    FontVariant fontVariant, FontSynthesisSmallCaps fontSynthesisSmallCaps,
     const FontVariationSettings* variations, const TextEngine::ShapedTextOutlineBudget& budget,
     bool& budgetExhausted) {
   if (budgetExhausted ||
       !ConsumeOutlineWork(std::max<std::size_t>(1, utf8.size()), budget, budgetExhausted)) {
     return std::nullopt;
   }
+  const FontVariant effectiveVariant =
+      EffectiveSmallCapsVariant(backend, font, fontVariant, fontSynthesisSmallCaps, utf8, 0,
+                                utf8.size(), false, TextOrientation::Mixed, nullptr);
   TextBackend::ShapedRun shaped =
       (variations != nullptr && !variations->empty())
           ? backend.shapeRunWithVariations(font, pixelHeight, utf8, 0, utf8.size(), false,
-                                           TextOrientation::Mixed, FontVariant::Normal, false,
+                                           TextOrientation::Mixed, effectiveVariant, false,
                                            TextBackend::VariationRequest(*variations))
-          : backend.shapeRun(font, pixelHeight, utf8, 0, utf8.size(), false, FontVariant::Normal,
+          : backend.shapeRun(font, pixelHeight, utf8, 0, utf8.size(), false, effectiveVariant,
                              false);
   if (!ConsumeOutlineWork(std::max<std::size_t>(1, shaped.glyphs.size()), budget,
                           budgetExhausted)) {
@@ -14087,15 +14091,17 @@ Path BuildShapedRunOutline(const TextEngine& engine, const TextBackend& backend,
 
 Path TryShapeOutline(const TextEngine& engine, const TextBackend& backend,
                      const FontManager& fontManager, FontHandle font, float pixelHeight,
-                     std::string_view utf8, bool allowSyntheticOblique,
+                     std::string_view utf8, FontVariant fontVariant,
+                     FontSynthesisSmallCaps fontSynthesisSmallCaps, bool allowSyntheticOblique,
                      const FontVariationSettings* variations,
                      const TextEngine::ShapedTextOutlineBudget& budget, bool& hasMissingGlyph,
                      bool& budgetExhausted) {
   hasMissingGlyph = false;
   const FontVariationSettings applied = ResolveAppliedOutlineVariations(engine, font, variations);
   const FontVariationSettings* effectiveVariations = applied.empty() ? nullptr : &applied;
-  const auto shaped = ShapeBoundedRun(backend, font, pixelHeight, utf8, effectiveVariations, budget,
-                                      budgetExhausted);
+  const auto shaped =
+      ShapeBoundedRun(backend, font, pixelHeight, utf8, fontVariant, fontSynthesisSmallCaps,
+                      effectiveVariations, budget, budgetExhausted);
   const float scale = backend.scaleForPixelHeight(font, pixelHeight);
   if (!shaped || !(scale > 0.0f) || !std::isfinite(scale)) {
     return Path();
@@ -14130,15 +14136,16 @@ void AppendDistinctFallbackFaces(FontManager& fontManager, FontHandle primaryFon
 TextEngine::ShapedTextOutlineResult SearchFallbackTextOutline(
     const TextEngine& engine, const TextBackend& backend, FontManager& fontManager,
     std::span<const FontHandle> candidates, float pixelHeight, std::string_view utf8,
+    FontVariant fontVariant, FontSynthesisSmallCaps fontSynthesisSmallCaps,
     bool allowSyntheticOblique, const FontVariationSettings* variations,
     const TextEngine::ShapedTextOutlineBudget& budget, Path firstNonEmpty,
     FontHandle firstNonEmptyFont) {
   bool hasMissing = false;
   bool budgetExhausted = false;
   for (const FontHandle face : candidates) {
-    Path candidate =
-        TryShapeOutline(engine, backend, fontManager, face, pixelHeight, utf8,
-                        allowSyntheticOblique, variations, budget, hasMissing, budgetExhausted);
+    Path candidate = TryShapeOutline(engine, backend, fontManager, face, pixelHeight, utf8,
+                                     fontVariant, fontSynthesisSmallCaps, allowSyntheticOblique,
+                                     variations, budget, hasMissing, budgetExhausted);
     if (budgetExhausted) {
       return {};
     }
@@ -14173,15 +14180,17 @@ TextEngine::ShapedTextOutlineResult TextEngine::shapedTextOutlineResultWithFallb
     FontHandle primaryFont, float pixelHeight, std::string_view utf8,
     std::span<const RcString> families, int weight, int style, int stretch,
     const ShapedTextOutlineBudget& budget, const FontVariationSettings* variations,
-    bool allowSyntheticOblique) const {
+    bool allowSyntheticOblique, FontVariant fontVariant,
+    FontSynthesisSmallCaps fontSynthesisSmallCaps) const {
   if (!IsValidTextOutlineRequest(backend_.get(), primaryFont, pixelHeight, utf8)) {
     return {};
   }
   bool hasMissing = false;
   bool budgetExhausted = false;
   Path firstNonEmpty =
-      TryShapeOutline(*this, *backend_, fontManager_, primaryFont, pixelHeight, utf8,
-                      allowSyntheticOblique, variations, budget, hasMissing, budgetExhausted);
+      TryShapeOutline(*this, *backend_, fontManager_, primaryFont, pixelHeight, utf8, fontVariant,
+                      fontSynthesisSmallCaps, allowSyntheticOblique, variations, budget, hasMissing,
+                      budgetExhausted);
   FontHandle firstNonEmptyFont = firstNonEmpty.empty() ? FontHandle() : primaryFont;
   if (budgetExhausted) {
     return {};
@@ -14193,8 +14202,8 @@ TextEngine::ShapedTextOutlineResult TextEngine::shapedTextOutlineResultWithFallb
   AppendDistinctFallbackFaces(fontManager_, primaryFont, families, weight, style, stretch,
                               candidates);
   return SearchFallbackTextOutline(*this, *backend_, fontManager_, candidates, pixelHeight, utf8,
-                                   allowSyntheticOblique, variations, budget,
-                                   std::move(firstNonEmpty), firstNonEmptyFont);
+                                   fontVariant, fontSynthesisSmallCaps, allowSyntheticOblique,
+                                   variations, budget, std::move(firstNonEmpty), firstNonEmptyFont);
 }
 
 FontVariationSettings TextEngine::appliedFontVariations(

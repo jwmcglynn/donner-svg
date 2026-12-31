@@ -818,6 +818,71 @@ TEST(TextEmphasis, GeometrySkipsSpacesAndPunctuationAndResolvesAutoShape) {
   EXPECT_THAT(marks[0].commands(), testing::SizeIs(5));
 }
 
+TEST(TextEmphasis, RetainsMarkOnSpaceWithCombiningCharacter) {
+  auto doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& engine = doc.registry().ctx().get<TextEngine>();
+  TextRun run;
+  run.font = doc.registry().ctx().get<FontManager>().defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0},
+      {.glyphIndex = 3, .xPosition = 10, .yPosition = 40, .xAdvance = 10, .cluster = 1},
+  };
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::FilledDot, {}};
+  emp.color = css::RGBA::RGB(255, 0, 0);
+  EmitTextEmphasisPaths(run, emp, " \x20\xCC\x81", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  EXPECT_THAT((marks[0].bounds().topLeft.x + marks[0].bounds().bottomRight.x) * 0.5,
+              testing::DoubleNear(15.0, 0.25));
+}
+
+TEST(TextEmphasis, CustomMarkPreservesFontVariantAndSmallCapsSynthesis) {
+  class VariantRecordingBackend final : public tests::DecorationBackend {
+  public:
+    explicit VariantRecordingBackend(std::vector<FontVariant>& seen) : seen_(seen) {}
+    using tests::DecorationBackend::shapeRun;
+    ShapedRun shapeRun(FontHandle font, float size, std::string_view text, size_t begin,
+                       size_t length, bool vertical, FontVariant variant,
+                       bool forceLogicalOrder) const override {
+      seen_.push_back(variant);
+      return tests::DecorationBackend::shapeRun(font, size, text, begin, length, vertical, variant,
+                                                forceLogicalOrder);
+    }
+
+  private:
+    std::vector<FontVariant>& seen_;
+  };
+  std::vector<FontVariant> seen;
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  registry.ctx().erase<TextEngine>();
+  registry.ctx().emplace<TextEngine>(fonts, registry,
+                                     std::make_unique<VariantRecordingBackend>(seen));
+  auto& engine = registry.ctx().get<TextEngine>();
+  TextRun run;
+  run.font = fonts.defaultFont();
+  run.glyphs = {{.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0}};
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::String, RcString("a")};
+  emp.color = css::RGBA::RGB(255, 0, 0);
+  components::ComputedTextComponent::TextSpan span;
+  span.fontVariant = FontVariant::SmallCaps;
+  span.fontSynthesisSmallCaps = FontSynthesisSmallCaps::Auto;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  std::vector<Path> marks;
+  EmitTextEmphasisPaths(
+      run, emp, "X", 20.0f, engine, work, [&](const Path& p) { marks.push_back(p); }, &span);
+  span.fontSynthesisSmallCaps = FontSynthesisSmallCaps::None;
+  EmitTextEmphasisPaths(
+      run, emp, "X", 20.0f, engine, work, [&](const Path& p) { marks.push_back(p); }, &span);
+  EXPECT_THAT(seen, testing::ElementsAre(FontVariant::SmallCaps, FontVariant::Normal));
+}
+
 TEST(TextEmphasis, RendersFilledOpenAndCurrentColorMarksExactly) {
   constexpr std::string_view kOneRedGlyph = "<rect x='10' y='38' width='1' height='2' fill='red'/>";
   // DecorationBackend at font-size 20: ascent 16, descent -4, markSize 10.

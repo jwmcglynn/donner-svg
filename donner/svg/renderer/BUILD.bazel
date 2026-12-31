@@ -856,15 +856,8 @@ donner_cc_library(
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_tier",
     ] + select({
-        ":text_enabled": [":placed_text_geometry"],
-        "//conditions:default": [],
-    }) + select({
         ":renderer_backend_geode": [":renderer_geode"],
         "//conditions:default": [":renderer_tiny_skia"],
-    }),
-    local_defines = select({
-        ":text_enabled": ["DONNER_TEXT_ENABLED"],
-        "//conditions:default": [],
     }),
     visibility = ["//visibility:public"],
     deps = [

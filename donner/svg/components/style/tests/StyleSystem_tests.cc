@@ -2013,6 +2013,29 @@ TEST_F(StyleSystemTest, UnderlineShadowAndEmphasisInheritAndResolveFontUnits) {
           testing::Field(&TextEmphasisPosition::vertical, TextEmphasisPosition::Vertical::Left))));
 }
 
+TEST_F(StyleSystemTest, EmphasisAutoShapeResolvesBeforeInheritance) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <g style="text-emphasis-style: filled">
+        <text id="fromHoriz" style="writing-mode: vertical-rl">A</text>
+      </g>
+      <g style="writing-mode: vertical-rl; text-emphasis-style: open">
+        <text id="fromVert" style="writing-mode: horizontal-tb">B</text>
+      </g>
+    </svg>
+  )svg");
+  const auto fromHoriz = document.querySelector("#fromHoriz")->entityHandle();
+  const auto fromVert = document.querySelector("#fromVert")->entityHandle();
+  const auto& horizProps = *fromHoriz.get<ComputedStyleComponent>().properties();
+  const auto& vertProps = *fromVert.get<ComputedStyleComponent>().properties();
+  EXPECT_THAT(horizProps.textEmphasisStyle.get(),
+              testing::Optional(
+                  testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::FilledCircle)));
+  EXPECT_THAT(vertProps.textEmphasisStyle.get(),
+              testing::Optional(
+                  testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::OpenSesame)));
+}
+
 TEST_F(StyleSystemTest, RejectedDecorationValuesPreserveNestedInheritance) {
   for (const auto value : {"1unknown", "calc()", "calc(1px + 2deg)"}) {
     auto document = ParseAndComputeStyles(

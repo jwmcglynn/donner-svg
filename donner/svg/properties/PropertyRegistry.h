@@ -938,6 +938,11 @@ public:
   /// @param rootFontSizePx Root computed font size for rem units.
   void resolveTextUnderlineOffset(double rootFontSizePx = 16.0);
 
+  /// Compute omitted `text-emphasis-style` shapes (`filled`/`open`) against writing mode before
+  /// inheritance.
+  /// @param verticalWritingMode Explicit writing-mode override, or nullopt to use this element's.
+  void resolveTextEmphasisStyle(std::optional<bool> verticalWritingMode = std::nullopt);
+
   /// Compute font-relative `text-shadow` lengths before inheritance.
   /// @param rootFontSizePx Root computed font size for rem units.
   void resolveTextShadows(double rootFontSizePx = 16.0);

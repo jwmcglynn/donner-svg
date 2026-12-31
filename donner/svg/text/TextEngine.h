@@ -275,7 +275,8 @@ public:
       FontHandle primaryFont, float pixelHeight, std::string_view utf8,
       std::span<const RcString> families, int weight, int style, int stretch,
       const ShapedTextOutlineBudget& budget, const FontVariationSettings* variations = nullptr,
-      bool allowSyntheticOblique = true) const;
+      bool allowSyntheticOblique = true, FontVariant fontVariant = FontVariant::Normal,
+      FontSynthesisSmallCaps fontSynthesisSmallCaps = FontSynthesisSmallCaps::Auto) const;
   /// Return the requested coordinates that \p font can apply, clamped to its axis ranges. Static
   /// faces return an empty list, so caches can share their glyphs between requests.
   FontVariationSettings appliedFontVariations(FontHandle font,

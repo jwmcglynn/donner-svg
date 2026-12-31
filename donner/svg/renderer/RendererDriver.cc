@@ -4556,6 +4556,15 @@ void AccumulateDecorationReach(const components::ComputedTextComponent::TextSpan
   }
 }
 
+const FontVariationSettings* ResolveRunVariationsForEmphasis(
+    const TextRun& run, const components::ComputedTextComponent::TextSpan* span) {
+  if (!run.fontVariationSettings.empty()) {
+    return &run.fontVariationSettings;
+  }
+  return (span != nullptr && !span->fontVariationSettings.empty()) ? &span->fontVariationSettings
+                                                                   : nullptr;
+}
+
 double SpanEmphasisPadding(Registry& registry,
                            const components::ComputedTextComponent::TextSpan& span,
                            std::size_t index, const TextParams& params, double spanFontSize) {
@@ -4570,12 +4579,9 @@ double SpanEmphasisPadding(Registry& registry,
   if (textEngine == nullptr || run == nullptr || !run->font) {
     return spanFontSize * 1.4;
   }
-  const FontVariationSettings* variations =
-      !run->fontVariationSettings.empty()   ? &run->fontVariationSettings
-      : !span.fontVariationSettings.empty() ? &span.fontVariationSettings
-                                            : nullptr;
   return MeasureTextEmphasisPadding(span.emphasis->style, spanFontSize, run->font, *textEngine,
-                                    &span, params.fontFamilies, variations);
+                                    &span, params.fontFamilies,
+                                    ResolveRunVariationsForEmphasis(*run, &span));
 }
 
 void AccumulateSpanPadding(Registry& registry,
@@ -4782,6 +4788,37 @@ void DrawTextWithShadows(RendererInterface& renderer, Registry& registry,
 #endif  // DONNER_TEXT_ENABLED
 
 }  // namespace
+
+double RendererDriver::MeasureTextEmphasisPaddingForRun(
+    Registry& registry, const components::ComputedTextGeometryComponent& geometry,
+    const components::ComputedTextComponent* text, const PropertyRegistry& props,
+    std::size_t runIndex, double safeFontPx) {
+  const TextEmphasisStyle emphasisStyle = props.textEmphasisStyle.get().value();
+  if (emphasisStyle.kind == TextEmphasisStyle::Kind::None) {
+    return 0.0;
+  }
+#ifdef DONNER_TEXT_ENABLED
+  const TextEngine* textEngine = registry.ctx().find<TextEngine>();
+  const TextRun* run = runIndex < geometry.runs.size() ? &geometry.runs[runIndex] : nullptr;
+  if (textEngine == nullptr || run == nullptr || !run->font) {
+    return safeFontPx * 1.4;
+  }
+  const components::ComputedTextComponent::TextSpan* span =
+      (text != nullptr && runIndex < text->spans.size()) ? &text->spans[runIndex] : nullptr;
+  const auto* fontFamilies = props.fontFamily.getStoredValue();
+  const std::span<const RcString> fallbackFamilies = fontFamilies != nullptr
+                                                         ? std::span<const RcString>(*fontFamilies)
+                                                         : std::span<const RcString>{};
+  return MeasureTextEmphasisPadding(emphasisStyle, safeFontPx, run->font, *textEngine, span,
+                                    fallbackFamilies, ResolveRunVariationsForEmphasis(*run, span));
+#else
+  (void)registry;
+  (void)geometry;
+  (void)text;
+  (void)runIndex;
+  return safeFontPx * 1.4;
+#endif
+}
 
 void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& registry,
                                         const components::RenderingInstanceComponent& instance,
