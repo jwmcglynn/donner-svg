@@ -263,8 +263,8 @@ TEST(LottieImageSvgTest, AppliesTransformsClipPathOpacityAndMask) {
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)"
       R"(<defs><clipPath id="c"><rect x="16" y="8" width="16" height="16"/></clipPath>)"
       R"(<mask id="m"><rect x="0" y="0" width="64" height="32" fill="white"/></mask></defs>)"
-      R"(<image x="0" y="0" width="64" height="32" transform="translate(8,8)" )"
-      R"(opacity="0.5" clip-path="url(#c)" mask="url(#m)" href=")" +
+      R"svg(<image x="0" y="0" width="64" height="32" transform="translate(8,8)" )svg"
+      R"svg(opacity="0.5" clip-path="url(#c)" mask="url(#m)" href=")svg" +
       dataUri + R"("/></svg>)";
   SVGDocument doc = ParseSvgOrFail(svg);
   ExpectSvgMatchesOracle(
