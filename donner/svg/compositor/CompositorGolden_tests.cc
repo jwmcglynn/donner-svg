@@ -4844,6 +4844,259 @@ RendererBitmap ComposeUploadedTilesViaRenderer(svg::Renderer& renderer,
   return renderer.takeSnapshot();
 }
 
+/// The compositor settings of the editor's `FilterOnly` mode.
+CompositorConfig FilterOnlyModeConfig() {
+  CompositorConfig config;
+  config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
+  config.autoPromoteAnimations = false;
+  config.complexityBucketing = false;
+  config.deferFirstFrameWarmup = false;
+  return config;
+}
+
+/// The compositor settings of the editor's `Auto` mode.
+CompositorConfig AutoModeConfig() {
+  CompositorConfig config;
+  config.promotionPolicy = PromotionPolicy::DirectFirst;
+  config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
+  config.autoPromoteAnimations = false;
+  config.complexityBucketing = true;
+  config.preserveCompleteTileSet = true;
+  config.deferFirstFrameWarmup = false;
+  return config;
+}
+
+struct EditorModeCase {
+  const char* name;
+  CompositorConfig config;
+};
+
+/// The editor modes that use `MandatoryHintScope::FilterOnly`.
+std::vector<EditorModeCase> FilterOnlyScopeModes() {
+  return {{"filter_only", FilterOnlyModeConfig()}, {"auto", AutoModeConfig()}};
+}
+
+/// Renders a frame. Checks it, and the picture that the editor makes from it, against a direct
+/// render of the document.
+void ExpectFrameAndTilesMatchDirectRender(CompositorController& compositor, svg::Renderer& renderer,
+                                          SVGDocument& document, const RenderViewport& viewport,
+                                          const std::string& label) {
+  compositor.renderFrame(viewport);
+  const RendererBitmap frame = renderer.takeSnapshot();
+  svg::Renderer referenceRenderer;
+  referenceRenderer.draw(document);
+  const RendererBitmap reference = referenceRenderer.takeSnapshot();
+  editor::tests::CompareBitmapToBitmap(frame, reference, label + "_frame",
+                                       editor::tests::PixelmatchIdentityParams());
+  if (compositor.hasCompleteTileSetForPresentation()) {
+    editor::tests::CompareBitmapToBitmap(ComposedTiles(compositor, reference), reference,
+                                         label + "_tiles",
+                                         editor::tests::PixelmatchIdentityParams());
+  } else {
+    EXPECT_THAT(compositor.composedFrameStandsInForTiles(), testing::IsTrue())
+        << label << ": the editor can show neither the tiles nor the frame";
+  }
+}
+
+/// A document with #below under @p body, on a white background.
+std::string BlendDocument(std::string_view body) {
+  return std::string(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <defs>
+        <filter id="filter" x="0" y="0" width="1" height="1"><feOffset dx="0" dy="0"/></filter>
+        <clipPath id="clip"><rect x="50" y="0" width="100" height="100"/></clipPath>
+      </defs>
+      <rect width="200" height="100" fill="white"/>
+      <rect id="below" x="20" y="20" width="80" height="60" fill="orange"/>)svg") +
+         std::string(body) + R"svg(
+      <rect id="above" x="150" y="70" width="30" height="20" fill="seagreen"/>
+    </svg>)svg";
+}
+
+constexpr std::string_view kMultiplyRect =
+    R"svg(<rect id="blend" x="60" y="10" width="80" height="50" fill="skyblue"
+              style="mix-blend-mode: multiply"/>)svg";
+
+/// @p count elements that blend with #below, more than a compositor can have layers.
+std::string ManyMultiplyRects(int count) {
+  std::string result;
+  for (int i = 0; i < count; ++i) {
+    result += "<rect x=\"" + std::to_string(22 + (i % 10) * 7) + "\" y=\"" +
+              std::to_string(24 + (i / 10) * 12) +
+              "\" width=\"5\" height=\"8\" fill=\"skyblue\" style=\"mix-blend-mode: multiply\"/>";
+  }
+  return result;
+}
+
+// An element with a blend mode mixes with everything below it, also when the editor holds one of
+// those elements, or the blending element itself, and moves it.
+TEST_F(CompositorGoldenTest, BlendModeReadsAHeldElementBelowInFilterOnlyScope) {
+  struct Case {
+    const char* name;
+    std::string body;
+    const char* heldSelector;
+  };
+  const std::string rect(kMultiplyRect);
+  const Case kCases[] = {
+      {"element", rect, "#below"},
+      {"in_group", "<g>" + rect + "</g>", "#below"},
+      {"in_clipped_group", R"svg(<g clip-path="url(#clip)">)svg" + rect + "</g>", "#below"},
+      {"forty_elements", ManyMultiplyRects(40), "#below"},
+      {"held_itself", rect, "#blend"},
+      {"in_held_group", R"(<g id="group">)" + rect + "</g>", "#group"},
+  };
+  for (const EditorModeCase& mode : FilterOnlyScopeModes()) {
+    for (const Case& item : kCases) {
+      const std::string label = std::string("blend_held_") + mode.name + "_" + item.name;
+      SCOPED_TRACE(label);
+      SVGDocument document = parseDocument(BlendDocument(item.body));
+      SVGElement held = document.querySelector(item.heldSelector).value();
+      const Entity heldEntity = held.unsafeEntityHandle().entity();
+      svg::Renderer renderer;
+      CompositorController compositor(document, renderer, mode.config);
+      ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                           label + "_open");
+      EXPECT_THAT(compositor.layerCount(), testing::Eq(0u))
+          << "A blend mode alone must not make layers";
+
+      (void)compositor.promoteEntity(heldEntity, InteractionHint::Selection);
+      ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                           label + "_selected");
+
+      ASSERT_THAT(document.querySelector("#below")->setAttribute("fill", "yellow"), Succeeds());
+      ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                           label + "_edited");
+
+      for (int step = 1; step <= 2; ++step) {
+        (void)compositor.promoteEntity(heldEntity, InteractionHint::ActiveDrag);
+        ASSERT_THAT(held.setAttribute("transform", "translate(" + std::to_string(step * 6) + " 4)"),
+                    Succeeds());
+        ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                             label + "_dragged_" + std::to_string(step));
+      }
+    }
+  }
+}
+
+// A filter and a group with many elements get a layer without a selection. An element with a blend
+// mode above them mixes with them from the first frame on.
+TEST_F(CompositorGoldenTest, BlendModeReadsAFilterOrBucketBelowInFilterOnlyScope) {
+#ifndef DONNER_FILTERS_ENABLED
+  GTEST_SKIP() << "This build has no filters";
+#endif
+  std::string group = "<g>";
+  for (int i = 0; i < 60; ++i) {
+    group += "<rect x=\"" + std::to_string(62 + (i % 12) * 6) + "\" y=\"" +
+             std::to_string(12 + (i / 12) * 9) + "\" width=\"4\" height=\"7\" fill=\"gold\"/>";
+  }
+  group += "</g>";
+  struct Case {
+    const char* name;
+    std::string body;
+    size_t layers;
+  };
+  const Case kCases[] = {
+      {"filter",
+       R"svg(<rect x="70" y="20" width="40" height="30" fill="gold" filter="url(#filter)"/>)svg" +
+           std::string(kMultiplyRect),
+       0u},
+      {"bucket",
+       group + std::string(kMultiplyRect) +
+           R"svg(<rect x="10" y="85" width="20" height="10" filter="url(#filter)"/>)svg",
+       1u},
+  };
+  for (const EditorModeCase& mode : FilterOnlyScopeModes()) {
+    for (const Case& item : kCases) {
+      const std::string label = std::string("blend_open_") + mode.name + "_" + item.name;
+      SCOPED_TRACE(label);
+      SVGDocument document = parseDocument(BlendDocument(item.body));
+      svg::Renderer renderer;
+      CompositorController compositor(document, renderer, mode.config);
+      ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                           label + "_first");
+      ASSERT_THAT(compositor.isDirectModeActive(), testing::IsFalse())
+          << "Premise: the compositor can use layers";
+      ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                           label + "_second");
+      EXPECT_THAT(compositor.layerCount(), testing::Eq(item.layers))
+          << "Only the content above the blend mode can have a layer";
+    }
+  }
+}
+
+// An edit can add a blend mode above the held element, and remove it again.
+TEST_F(CompositorGoldenTest, BlendModeEditAboveAHeldElementInFilterOnlyScope) {
+  for (const EditorModeCase& mode : FilterOnlyScopeModes()) {
+    const std::string label = std::string("blend_edit_") + mode.name;
+    SCOPED_TRACE(label);
+    SVGDocument document = parseDocument(
+        BlendDocument(R"(<rect id="blend" x="60" y="10" width="80" height="50" fill="skyblue"/>)"));
+    const Entity below = document.querySelector("#below")->unsafeEntityHandle().entity();
+    SVGElement blend = document.querySelector("#blend").value();
+    svg::Renderer renderer;
+    CompositorController compositor(document, renderer, mode.config);
+    compositor.renderFrame(viewport_);
+    ASSERT_THAT(compositor.promoteEntity(below, InteractionHint::Selection),
+                testing::Eq(CompositorController::PromoteResult::PromotedLayer));
+    ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                         label + "_before");
+
+    ASSERT_THAT(blend.setAttribute("style", "mix-blend-mode: multiply"), Succeeds());
+    ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                         label + "_added");
+
+    ASSERT_THAT(blend.setAttribute("style", "mix-blend-mode: normal"), Succeeds());
+    ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                         label + "_removed");
+    EXPECT_THAT(compositor.promoteEntity(below, InteractionHint::Selection),
+                testing::Eq(CompositorController::PromoteResult::PromotedLayer))
+        << "Without a blend mode the held element can have a layer again";
+    ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                         label + "_held_again");
+  }
+}
+
+// The held element keeps its own layer where nothing above it blends with it: an isolated group
+// ends the blending, and content below the held element does not read it.
+TEST_F(CompositorGoldenTest, HeldElementKeepsItsLayerWhereNothingBlendsWithIt) {
+  struct Case {
+    const char* name;
+    std::string body;
+    const char* heldSelector;
+  };
+  const Case kCases[] = {
+      {"isolated_group",
+       R"svg(<g style="isolation: isolate">
+               <rect x="50" y="15" width="40" height="30" fill="gold"/>)svg" +
+           std::string(kMultiplyRect) + "</g>",
+       "#below"},
+      {"held_above", std::string(kMultiplyRect), "#above"},
+  };
+  for (const EditorModeCase& mode : FilterOnlyScopeModes()) {
+    for (const Case& item : kCases) {
+      const std::string label = std::string("blend_kept_") + mode.name + "_" + item.name;
+      SCOPED_TRACE(label);
+      SVGDocument document = parseDocument(BlendDocument(item.body));
+      SVGElement held = document.querySelector(item.heldSelector).value();
+      const Entity heldEntity = held.unsafeEntityHandle().entity();
+      svg::Renderer renderer;
+      CompositorController compositor(document, renderer, mode.config);
+      compositor.renderFrame(viewport_);
+      for (const InteractionHint hint : {InteractionHint::Selection, InteractionHint::ActiveDrag}) {
+        EXPECT_THAT(compositor.promoteEntity(heldEntity, hint),
+                    testing::Eq(CompositorController::PromoteResult::PromotedLayer));
+        ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                             label + "_held");
+        EXPECT_THAT(compositor.layerCount(), testing::Eq(1u))
+            << "Only the held element has a layer";
+      }
+      ASSERT_THAT(held.setAttribute("transform", "translate(-6 -4)"), Succeeds());
+      ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                           label + "_dragged");
+    }
+  }
+}
+
 TEST_F(CompositorGoldenTest, UploadedTilesApplyDeferredRootOpacityForTranslucentMarkers) {
   SVGDocument document = parseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
