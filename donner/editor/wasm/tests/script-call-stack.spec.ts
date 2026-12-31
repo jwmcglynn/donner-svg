@@ -9,8 +9,9 @@ import { expect, type Page, test } from "@playwright/test";
 // Asyncify, as the editor for browsers without JSPI is.
 //
 // The limit is provisional. The test "measure the depth" goes until the browser stops the module.
-// Then the limit can be based on real depths. It only reports, as "report larger limits" does: these
-// runs may end their worker, and no other test sees that.
+// Then the limit can be based on real depths. It always fails, so that CI prints what it measured. It
+// is the last test, after the one with the requirements. "report larger limits" only reports. The runs
+// of both may end their worker, and no other test sees that.
 const baseUrl = process.env.DONNER_WASM_BASE_URL || "http://127.0.0.1:8000";
 const moduleUrl = `${baseUrl}/script_call_stack_module.js`;
 
@@ -170,5 +171,9 @@ test.describe("script call stack", () => {
         report(state, shape, await measureDepth(page, before, shape, normal, double));
       }
     }
+    // A failed test makes CI print the lines above.
+    throw new Error(
+      "This version only measures the depth of scripts. Remove this test before the merge.",
+    );
   });
 });
