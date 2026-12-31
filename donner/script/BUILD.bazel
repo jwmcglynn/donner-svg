@@ -199,6 +199,17 @@ donner_cc_test(
     ],
 )
 
+donner_cc_test(
+    name = "script_expression_tests",
+    srcs = ["tests/ScriptExpressions_tests.cc"],
+    deps = [
+        ":quickjs_symbols",
+        ":script_engine",
+        "@com_google_gtest//:gtest_main",
+        "@quickjs-ng//:quickjs",
+    ],
+)
+
 donner_cc_library(
     name = "dom_bindings_test_utils",
     testonly = 1,
