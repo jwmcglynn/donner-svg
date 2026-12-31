@@ -2413,6 +2413,70 @@ double TextStrokeReach(Registry& registry, const components::RenderingInstanceCo
   return reach;
 }
 
+/// Whether a text with \p style, or a decoration that starts there, can paint outside the glyphs
+/// and their strokes, by a distance that the author sets. False without a style.
+bool PaintsAwayFromGlyphs(const PropertyRegistry* style) {
+  if (style == nullptr) {
+    return false;
+  }
+  if (!style->textShadow.get().value().empty() ||
+      style->textEmphasisStyle.get().value().kind != TextEmphasisStyle::Kind::None) {
+    return true;
+  }
+  return hasDrawableDecoration(style->textDecoration.get().value()) &&
+         (style->textUnderlineOffset.get().value().kind == TextUnderlineOffset::Kind::Length ||
+          style->textUnderlinePosition.get().value() != TextUnderlinePosition::Auto ||
+          style->textDecorationThickness.get().value().kind ==
+              TextDecorationThickness::Kind::Length);
+}
+
+/// \ref PaintsAwayFromGlyphs for the computed style of \p element.
+bool ElementPaintsAwayFromGlyphs(const Registry& registry, Entity element) {
+  const auto* style = registry.try_get<components::ComputedStyleComponent>(element);
+  return style != nullptr && style->properties() && PaintsAwayFromGlyphs(&*style->properties());
+}
+
+/// \ref PaintsAwayFromGlyphs for an ancestor of \p text. True if there are too many to look at.
+bool AncestorPaintsAwayFromGlyphs(const Registry& registry, Entity text) {
+  // SPEC: CSS Text Decoration 3, 2: a decoration of an ancestor is drawn on the text with the
+  // values of the ancestor.
+  constexpr int kMaximumAncestors = 64;
+  Entity element = text;
+  for (int i = 0; i < kMaximumAncestors; ++i) {
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(element);
+    if (tree == nullptr || tree->parent() == entt::null) {
+      return false;
+    }
+    element = tree->parent();
+    if (ElementPaintsAwayFromGlyphs(registry, element)) {
+      return true;
+    }
+  }
+  return true;
+}
+
+/// Whether a part of the text that \p instance draws can paint outside its glyphs and their
+/// strokes.
+/// @param textRoot Entity with the spans of the text.
+bool TextPaintsAwayFromGlyphs(Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              Entity textRoot) {
+  const EntityHandle text = instance.styleHandle(registry);
+  bool paintsAway = AncestorPaintsAwayFromGlyphs(registry, text.entity());
+  donner::components::ForAllChildrenRecursive(text, [&](EntityHandle element) {
+    paintsAway = paintsAway || ElementPaintsAwayFromGlyphs(registry, element.entity());
+  });
+  const auto* computed = registry.try_get<components::ComputedTextComponent>(textRoot);
+  if (paintsAway || computed == nullptr) {
+    return paintsAway;
+  }
+  return std::ranges::any_of(computed->spans, [](const auto& span) {
+    return PaintsAwayFromGlyphs(span.pseudoStyle.get()) ||
+           PaintsAwayFromGlyphs(span.firstLineDecorationStyle.style.get()) ||
+           PaintsAwayFromGlyphs(span.firstLetterDecorationStyle.style.get());
+  });
+}
+
 /// Surface bounds of the fill and stroke of a text with the object bounding box \p box, or nullopt
 /// when its stroke has no finite reach.
 std::optional<Box2d> TextFillAndStrokeBounds(Registry& registry,
@@ -6055,6 +6119,10 @@ private:
         RenderingObjectBoundingBox(registry_, instance.styleHandle(registry_));
     if (IsTextBoxIncomplete(registry_, textRoot, box)) {
       TraceBoundReason(entity, "text without a complete box");
+      return std::nullopt;
+    }
+    if (TextPaintsAwayFromGlyphs(registry_, instance, textRoot)) {
+      TraceBoundReason(entity, "text that paints away from its glyphs");
       return std::nullopt;
     }
     return TextFillAndStrokeBounds(registry_, instance, box.value_or(Box2d()), strokeMode,
