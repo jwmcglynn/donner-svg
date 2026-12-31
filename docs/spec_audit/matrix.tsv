@@ -229,7 +229,7 @@ shapes_paths	attr:y1@line	conformant	-	-	yes
 shapes_paths	attr:y2@line	conformant	-	-	yes
 shapes_paths	prop:cx	conformant	-	-	yes
 shapes_paths	prop:cy	conformant	-	-	yes
-shapes_paths	prop:r	partial	low	S	yes
+shapes_paths	prop:r	conformant	-	-	yes
 shapes_paths	prop:rx	conformant	-	-	yes
 shapes_paths	prop:ry	conformant	-	-	yes
 shapes_paths	prop:x	conformant	-	-	yes

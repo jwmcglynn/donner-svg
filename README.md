@@ -26,15 +26,18 @@ and you can embed it in your own application.
   editor's Preview mode, or export an animated GIF from the command line.
 - **Rendering**: Donner supports SVG 2 with CSS3 styling, including gradients, patterns, markers,
   masks, clipping, and all 17 filter primitives. CI checks the results against the resvg test suite.
-- **CPU or GPU**: Both renderers share one API. The default is tiny_skia, a compact CPU renderer.
-  Geode renders on the GPU with Vulkan, Metal, or WebGPU, and it's what draws the editor's canvas.
-- **Text**: The small built-in font stack handles `<text>`, `<tspan>`, and `<textPath>`. For more
-  complex scripts and WOFF2 web fonts, switch to the full stack, which uses FreeType and HarfBuzz.
+- **CPU or GPU**: Both renderers share one API. Geode renders on the GPU with Vulkan, Metal, or
+  WebGPU, and tiny_skia is a compact CPU renderer. Bazel modules get Geode by default, and CMake
+  builds get tiny_skia.
+- **Text**: The full font stack uses FreeType and HarfBuzz, for complex scripts and WOFF2 web fonts.
+  Bazel modules get it by default. A small built-in stack, the default in CMake builds, handles
+  `<text>`, `<tspan>`, and `<textPath>`.
   The [text layout notes](docs/design_docs/0069-bidi_text_layout.md#current-implementation-scope)
   explain what works today for right-to-left and mixed-direction text.
 - **Security**: Donner is designed to open files you don't trust. Parsing and decoding have limits,
   fuzzers run every day, and the library never touches the network unless your application provides
-  a resource loader.
+  a resource loader. Bazel modules also run the scripts in a file by default, so
+  [turn them off](docs/getting_started.md#GettingStartedFeatures) for files you don't trust.
 - **Embedding**: Add Donner to your project as a Bazel module or with CMake. The C++20 API doesn't
   use exceptions or RTTI, and there's a build optimized for size.
 

@@ -99,6 +99,9 @@ CI_MACOS_LANE = "--test_env=DONNER_CI_MACOS_LANE=macos-ci"
 # (//build_defs:geode_test_scheduling_tests holds the reviewed reason). It replaces the
 # unconditional local_gpu=1 for that key only and changes no action key.
 MACOS_CI_LOCAL_GPU = "--local_resources=local_gpu=4"
+# --config=ci-macos keeps only exported names in the test programs, which halves their size. The flag
+# is part of the link keys, so every macOS lane must take it from this config.
+CI_MACOS_TEST_SYMBOLS = "--//build_defs:macos_test_symbols=exported"
 _LOCAL_GPU_UNITS = re.compile(r"^--local_resources=local_gpu=(\S+)$")
 # The main.yml lanes that must compute identical action keys. Every macOS job, in any workflow,
 # selects the pinned Xcode and fails without it.
@@ -347,8 +350,10 @@ def _bazelrc_problems(bazelrc):
         problems.append("--config=ci-macos must set %s exactly once" % CI_MACOS_LANE)
     if rc.count(MACOS_CI_LOCAL_GPU) != 1:
         problems.append("--config=ci-macos must set %s exactly once" % MACOS_CI_LOCAL_GPU)
+    if rc.count(CI_MACOS_TEST_SYMBOLS) != 1:
+        problems.append("--config=ci-macos must set %s exactly once" % CI_MACOS_TEST_SYMBOLS)
     rc = [line for line in rc
-          if line not in (CI_MACOS_HOME, CI_MACOS_LANE, MACOS_CI_LOCAL_GPU)]
+          if line not in (CI_MACOS_HOME, CI_MACOS_LANE, MACOS_CI_LOCAL_GPU, CI_MACOS_TEST_SYMBOLS)]
     paths = [re.fullmatch(r"--(action_env|host_action_env)=PATH=(\S+)", line) for line in rc]
     if (len(rc) != 2 or not all(paths) or
             {match.group(1) for match in paths} != {"action_env", "host_action_env"} or
@@ -807,6 +812,9 @@ class MacosCacheKeyParityTest(unittest.TestCase):
                     lanes.MACOS_TEST[SELF_HOSTED][0], lanes.MACOS_TEST[SELF_HOSTED][0],
                     "--local_resources=local_gpu=1"), "test"),
                 "macos-self-hosted step 'Build and test' runs GPU tests with local_gpu=1"),
+            "ci-macos stops shrinking the test programs": (None, self.bazelrc.replace(
+                "build:ci-macos %s\n" % CI_MACOS_TEST_SYMBOLS, "", 1), None,
+                "must set %s exactly once" % CI_MACOS_TEST_SYMBOLS),
             "ci-macos stops giving tests a fixed HOME": (None, self.bazelrc.replace(
                 "build:ci-macos %s\n" % CI_MACOS_HOME, "", 1), None,
                 "must set %s exactly once" % CI_MACOS_HOME),

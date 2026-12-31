@@ -3431,6 +3431,30 @@ const components::ComputedSizedElementComponent* ResolveInstanceSizedElement(
   return instance.dataHandle(registry).try_get<components::ComputedSizedElementComponent>();
 }
 
+/// Whether a limit refused the content of a `<use>` with the data \p data, a copy or another file.
+/// @param style Entity with the copies of this occurrence of the element.
+/// @param data Entity with the attributes of the element.
+bool IsRefusedUse(EntityHandle style, EntityHandle data) {
+  const auto* trees = style.try_get<components::ComputedShadowTreeComponent>();
+  return (trees != nullptr && trees->isRefused(components::ShadowBranchType::Main)) ||
+         data.all_of<components::RefusedExternalUseComponent>();
+}
+
+/// Whether \p length is a size of zero that the document gives.
+bool IsZeroSize(const std::optional<Lengthd>& length) {
+  return length.has_value() && !length->hasMathExpr() && length->value == 0.0;
+}
+
+/// Whether a limit refused \p image of the element \p data, and the element has a size to show it.
+bool IsVisibleRefusedImage(const components::LoadedImageComponent& image, EntityHandle data) {
+  if (!image.refusedByLimit) {
+    return false;
+  }
+  const components::SizedElementProperties size =
+      components::PresentedSizedElementProperties(*data.registry(), data.entity());
+  return !IsZeroSize(size.width.get()) && !IsZeroSize(size.height.get());
+}
+
 std::optional<ImageParams> toImageParams(const components::RenderingInstanceComponent& instance,
                                          Entity entity,
                                          const components::ComputedStyleComponent& style,
@@ -4463,9 +4487,7 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
     if (textFrameCache_->lostText) {
       recordLostContent();
     }
-  } else if (const auto* trees =
-                 instance.styleHandle(registry).try_get<components::ComputedShadowTreeComponent>();
-             trees && trees->isRefused(components::ShadowBranchType::Main)) {
+  } else if (IsRefusedUse(instance.styleHandle(registry), data)) {
     recordLostContent();
   } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
@@ -4511,12 +4533,13 @@ void RendererDriver::drawElementImage(Registry& registry,
                                       Entity entity,
                                       const components::ComputedStyleComponent& style,
                                       const components::LoadedImageComponent& image) {
+  const EntityHandle data = instance.dataHandle(registry);
   const std::optional<ImageParams> imageParams =
       toImageParams(instance, entity, style, image, registry);
   if (!imageParams.has_value()) {
+    recordRefusedContent(IsVisibleRefusedImage(image, data));
     return;
   }
-  const EntityHandle data = instance.dataHandle(registry);
   const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
   if (sizedElement == nullptr) {
     renderer_.drawImage(*image.image, *imageParams);

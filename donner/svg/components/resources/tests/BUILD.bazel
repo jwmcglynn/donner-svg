@@ -34,6 +34,7 @@ donner_cc_test(
         "//donner/css",
         "//donner/css/parser",
         "//donner/svg",
+        "//donner/svg/components:document_resource_family_budget",
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/parser",
         "//donner/svg/resources:font_source_support",

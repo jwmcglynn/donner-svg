@@ -192,6 +192,13 @@ void SetSubDocumentUrl(const Registry& parent, const RcString& url,
       RcString(ResolveDocumentUrl(parentUrl, url));
 }
 
+/// Tell the cache of \p registry that a limit stopped the parse that runs now.
+void NoteLimitInParse(Registry& registry) {
+  if (auto* cache = registry.ctx().find<SubDocumentCache>()) {
+    cache->noteLimitInParse();
+  }
+}
+
 /// Wrap \p callback, which parses the file at \p url, with the checks that every caller needs.
 SubDocumentCache::ParseCallback GuardSvgParseCallback(
     Registry& registry, const RcString& url, const SubDocumentCache::ParseCallback& callback,
@@ -226,7 +233,9 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
           svgContent.size());
       auto maybeExpandedSvg = Decompress::Gzip(compressedSvg, expandedLimit);
       if (maybeExpandedSvg.hasError()) {
+        // INVARIANT: A file that does not expand uses up the budget, so it counts as a limit too.
         remainingResourceBytes = 0;
+        NoteLimitInParse(registry);
         warningSink.add(std::move(maybeExpandedSvg).error());
         return std::nullopt;
       }
@@ -286,12 +295,21 @@ bool HasExternalFontFacesToLoad(std::span<const css::FontFace> fontFaces,
   return false;
 }
 
-void RememberImageFailure(VectorSet<RcString>& failedUrls, const RcString& href) {
-  if (failedUrls.size() >= ResourceManagerContext::kMaximumResourceFetchAttempts) {
-    return;
+/// The URLs of images that did not load.
+struct ImageFailures {
+  VectorSet<RcString>& urls;         ///< All of them.
+  VectorSet<RcString>& refusedUrls;  ///< The ones that a limit refused.
+
+  void remember(const RcString& url, bool isRefused) {
+    if (urls.size() >= ResourceManagerContext::kMaximumResourceFetchAttempts) {
+      return;
+    }
+    urls.insert(url);
+    if (isRefused) {
+      refusedUrls.insert(url);
+    }
   }
-  failedUrls.insert(href);
-}
+};
 
 SubDocumentCache& PrepareSubDocumentCache(Registry& registry) {
   if (!registry.ctx().contains<SubDocumentCache>()) {
@@ -430,16 +448,21 @@ void WarnAboutUnescapedHash(const ImageTarget& target, ParseWarningSink& warning
   }
 }
 
+/// Note that the image element \p entity has no image, and if a limit is the reason.
+void AttachNoImage(Registry& registry, Entity entity, bool isRefused) {
+  registry.emplace<LoadedImageComponent>(entity).refusedByLimit = isRefused;
+}
+
 void LoadSvgImage(Registry& registry, Entity entity, const ImageTarget& target,
                   SvgImageContent& svgContent,
                   const SubDocumentCache::ParseCallback& svgParseCallback,
-                  size_t& remainingResourceBytes, VectorSet<RcString>& failedUrls,
+                  size_t& remainingResourceBytes, ImageFailures failures,
                   ParseWarningSink& warningSink) {
   if (!svgParseCallback) {
     warningSink.add(ParseDiagnostic::Error("SVG image references require an SVG parse callback",
                                            FileOffset::Offset(0)));
-    RememberImageFailure(failedUrls, target.url);
-    registry.emplace<LoadedImageComponent>(entity);
+    failures.remember(target.url, /*isRefused=*/false);
+    AttachNoImage(registry, entity, /*isRefused=*/false);
     return;
   }
 
@@ -455,8 +478,17 @@ void LoadSvgImage(Registry& registry, Entity entity, const ImageTarget& target,
   if (!cache.get(target.url)) {
     WarnAboutUnescapedHash(target, warningSink);
   }
-  RememberImageFailure(failedUrls, FailureKey(registry, target));
-  registry.emplace<LoadedImageComponent>(entity);
+  const RcString key = FailureKey(registry, target);
+  const bool isRefused = cache.isRefusedByLimit(key);
+  failures.remember(key, isRefused);
+  AttachNoImage(registry, entity, isRefused);
+}
+
+/// Whether \p result is the error for a file over a size limit.
+template <typename Result>
+bool IsOverSizeLimit(const Result& result) {
+  const auto* error = std::get_if<UrlLoaderError>(&result);
+  return error != nullptr && *error == UrlLoaderError::ResourceTooLarge;
 }
 
 struct BudgetedImageLoadResult {
@@ -577,24 +609,26 @@ bool PrepareDeferredImageRetry(Registry& registry, Entity entity, const RcString
 
 void HandleImageLoadError(Registry& registry, Entity entity, const ImageComponent& image,
                           const ImageTarget& target, UrlLoaderError error,
-                          const std::optional<size_t>& deferredBytes,
-                          VectorSet<RcString>& failedUrls, ParseWarningSink& warningSink) {
+                          const std::optional<size_t>& deferredBytes, ImageFailures failures,
+                          ParseWarningSink& warningSink) {
   warningSink.add(
       ParseDiagnostic::Error(RcString(std::string(ToString(error))), FileOffset::Offset(0)));
   if (deferredBytes) {
     registry.emplace_or_replace<DeferredDecodedImageComponent>(
         entity, DeferredDecodedImageComponent{image.href, *deferredBytes});
-    registry.emplace<LoadedImageComponent>(entity);
+    AttachNoImage(registry, entity, /*isRefused=*/true);
     return;
   }
-  if (error != UrlLoaderError::ResourceTooLarge) {
+  const bool isRefused = error == UrlLoaderError::ResourceTooLarge;
+  if (!isRefused) {
     WarnAboutUnescapedHash(target, warningSink);
   }
-  RememberImageFailure(failedUrls, FailureKey(registry, target));
-  registry.emplace<LoadedImageComponent>(entity);
+  failures.remember(FailureKey(registry, target), isRefused);
+  AttachNoImage(registry, entity, isRefused);
 }
 
-/// True if the file of \p target, or that view of it, is known not to load.
+/// True if the file of \p target, or that view of it, is known not to load. With only the URLs that
+/// a limit refused as \p failedUrls, true if a limit is the reason.
 bool HasFailed(const Registry& registry, const ImageTarget& target,
                const VectorSet<RcString>& failedUrls) {
   return failedUrls.contains(target.url) || failedUrls.contains(target.viewKey()) ||
@@ -632,7 +666,7 @@ bool ShouldDeferUncachedExternal(const ExternalFetchCache* fetchedOnlyCache, std
 
 void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface& loader,
                      const SubDocumentCache::ParseCallback& svgParseCallback,
-                     size_t& remainingResourceBytes, VectorSet<RcString>& failedUrls,
+                     size_t& remainingResourceBytes, ImageFailures failures,
                      ResourceManagerContext::FetchSecurityStats& securityStats,
                      ParseWarningSink& warningSink, bool loadSvgSubDocuments = true,
                      VectorMap<std::string, size_t>* prechargedBytes = nullptr,
@@ -648,14 +682,18 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
   if (ShouldDeferUncachedExternal(fetchedOnlyCache, target.url)) {
     return;
   }
-  // Documents that are already loaded stay usable when another view of the file fails.
-  if (DeferredImageStillBlocked(registry, entity, image.href) ||
-      AttachCachedSubDocument(registry, entity, target)) {
+  if (DeferredImageStillBlocked(registry, entity, image.href)) {
+    AttachNoImage(registry, entity, /*isRefused=*/true);
     return;
   }
-  if (HasFailed(registry, target, failedUrls)) {
+  // INVARIANT: Look for a loaded document before the failed URLs, or a view of a file that failed
+  // hides the other views of it.
+  if (AttachCachedSubDocument(registry, entity, target)) {
+    return;
+  }
+  if (HasFailed(registry, target, failures.urls)) {
     ++securityStats.cacheHits;
-    registry.emplace<LoadedImageComponent>(entity);
+    AttachNoImage(registry, entity, HasFailed(registry, target, failures.refusedUrls));
     return;
   }
 
@@ -669,7 +707,7 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
     FinalizePrechargedBudget(prechargedBytes, target.url, remainingResourceBytes,
                              remainingBytesCandidate, prechargedCredit, error);
     HandleImageLoadError(registry, entity, image, target, *error, loadedResult.deferredBytes,
-                         failedUrls, warningSink);
+                         failures, warningSink);
     return;
   }
   if (auto* svgContent = std::get_if<SvgImageContent>(&imageResult)) {
@@ -679,7 +717,7 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
     FinalizePrechargedBudget(prechargedBytes, target.url, remainingResourceBytes,
                              remainingBytesCandidate, prechargedCredit, nullptr);
     LoadSvgImage(registry, entity, target, *svgContent, svgParseCallback, remainingResourceBytes,
-                 failedUrls, warningSink);
+                 failures, warningSink);
     return;
   }
   FinalizePrechargedBudget(prechargedBytes, target.url, remainingResourceBytes,
@@ -692,18 +730,19 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
 
 void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
                 const SubDocumentCache::ParseCallback& svgParseCallback,
-                size_t& remainingResourceBytes, VectorSet<RcString>& failedUrls,
+                size_t& remainingResourceBytes, ImageFailures failures,
                 ResourceManagerContext::FetchSecurityStats& securityStats,
                 bool allowExternalResources, ParseWarningSink& warningSink,
                 bool loadSvgSubDocuments = true,
                 VectorMap<std::string, size_t>* prechargedBytes = nullptr,
                 const ExternalFetchCache* fetchedOnlyCache = nullptr) {
   for (auto view = registry.view<ImageComponent>(); auto entity : view) {
-    // Secure-mode external references must not consult either the loader or a warmed cache.
+    // INVARIANT: Skip blocked references before the loader and the caches, or a document in secure
+    // mode shows external files.
     if (IsBlockedImageReference(&view.get<ImageComponent>(entity), allowExternalResources)) {
       continue;
     }
-    LoadImageEntity(registry, entity, loader, svgParseCallback, remainingResourceBytes, failedUrls,
+    LoadImageEntity(registry, entity, loader, svgParseCallback, remainingResourceBytes, failures,
                     securityStats, warningSink, loadSvgSubDocuments, prechargedBytes,
                     fetchedOnlyCache);
   }
@@ -941,6 +980,7 @@ void ResourceManagerContext::setResourceLoader(std::unique_ptr<ResourceLoaderInt
   inFlightReservedFetchAttempts_ = 0;
   layeredFontOrderRevision_.reset();
   failedImageUrls_.clear();
+  refusedImageUrls_.clear();
   for (const Entity entity : registry_.view<DeferredDecodedImageComponent>()) {
     registry_.remove<LoadedImageComponent>(entity);
   }
@@ -954,13 +994,26 @@ void ResourceManagerContext::setResourceLoader(std::unique_ptr<ResourceLoaderInt
   loader_ = std::move(loader);
 }
 
+bool ResourceManagerContext::isExternalSVGRefused(std::string_view url) const {
+  if (loader_ == nullptr || processingMode_ == ProcessingMode::SecureStatic ||
+      processingMode_ == ProcessingMode::SecureAnimated) {
+    return false;
+  }
+  if (const auto error = UrlLoader::validateExternalUriRepresentation(url)) {
+    return *error == UrlLoaderError::ResourceTooLarge;
+  }
+  const auto* cache = registry_.ctx().find<SubDocumentCache>();
+  return cache != nullptr && !hasDeferredInFlightFetch(url) &&
+         cache->isRefusedByLimit(RcString(url));
+}
+
 void ResourceManagerContext::loadResources(ParseWarningSink& warningSink,
                                            const FontSourceCheck& checkFont) {
   NullResourceLoader nullLoader;
   if (processingMode_ == ProcessingMode::SecureStatic ||
       processingMode_ == ProcessingMode::SecureAnimated) {
-    LoadImages(registry_, nullLoader, svgParseCallback_, remainingResourceBytes_, failedImageUrls_,
-               fetchSecurityStats_, false, warningSink);
+    LoadImages(registry_, nullLoader, svgParseCallback_, remainingResourceBytes_,
+               {failedImageUrls_, refusedImageUrls_}, fetchSecurityStats_, false, warningSink);
     return;
   }
 
@@ -981,9 +1034,10 @@ void ResourceManagerContext::loadResources(ParseWarningSink& warningSink,
 
   const bool deferUncachedExternal =
       remainingResourceFetchAttempts_ == 0 && inFlightReservedFetchAttempts_ > 0;
-  LoadImages(registry_, cachedLoader, svgParseCallback_, remainingResourceBytes_, failedImageUrls_,
-             fetchSecurityStats_, true, warningSink, /*loadSvgSubDocuments=*/true,
-             &prechargedExternalBytes_, deferUncachedExternal ? &externalFetchCache_ : nullptr);
+  LoadImages(registry_, cachedLoader, svgParseCallback_, remainingResourceBytes_,
+             {failedImageUrls_, refusedImageUrls_}, fetchSecurityStats_, true, warningSink,
+             /*loadSvgSubDocuments=*/true, &prechargedExternalBytes_,
+             deferUncachedExternal ? &externalFetchCache_ : nullptr);
   loadPendingFontFaces(cachedLoader, deferUncachedExternal, checkFont, warningSink);
 }
 
@@ -1471,7 +1525,11 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
     err.reason = std::string("Failed to load external SVG '") + std::string(url) +
                  "': " + std::string(ToString(loaderError));
     warningSink.add(std::move(err));
-    cache.rememberFailure(boundedUrl);
+    if (loaderError == UrlLoaderError::ResourceTooLarge) {
+      cache.rememberRefusal(boundedUrl);
+    } else {
+      cache.rememberFailure(boundedUrl);
+    }
     return std::nullopt;
   }
   auto& data = std::get<UrlLoader::Result>(fetchResult).data;
@@ -1752,8 +1810,9 @@ std::optional<Vector2i> ResourceManagerContext::getImageSize(Entity entity) cons
 void ResourceManagerContext::loadInlineImageResources() {
   NullResourceLoader nullLoader;
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  LoadImages(registry_, nullLoader, svgParseCallback_, remainingResourceBytes_, failedImageUrls_,
-             fetchSecurityStats_, /*allowExternalResources=*/false, disabledSink,
+  LoadImages(registry_, nullLoader, svgParseCallback_, remainingResourceBytes_,
+             {failedImageUrls_, refusedImageUrls_}, fetchSecurityStats_,
+             /*allowExternalResources=*/false, disabledSink,
              /*loadSvgSubDocuments=*/false);
 }
 
@@ -1810,10 +1869,8 @@ const LoadedImageComponent* ResourceManagerContext::getLoadedImageComponent(Enti
     return nullptr;
   }
 
-  RememberImageFailure(failedImageUrls_, target.url);
-
-  // TODO(jwm): Plumb loading error out, and handle SvgImageContent once sub-document
-  // rendering is implemented.
+  ImageFailures{failedImageUrls_, refusedImageUrls_}.remember(target.url,
+                                                              IsOverSizeLimit(imageResult));
   return nullptr;
 }
 

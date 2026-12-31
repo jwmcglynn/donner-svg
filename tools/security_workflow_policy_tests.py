@@ -3175,23 +3175,37 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         queries = [command for command in plan if command.argv[:2] == ("bazelisk", "cquery")]
         return consumer, step, queries, audits
 
+    def _assert_bcr_closure_audit(self, plan, query, audit, configuration, workspace):
+        """One query of the libraries' closure, and the audit that reads it."""
+        self.assertEqual(query.cwd, workspace)
+        self.assertEqual(audit.argv[:2], ("python3", "-B"))
+        self.assertEqual(audit.argv[audit.argv.index("--configuration") + 1], configuration)
+        expression = query.argv[-2]
+        for library in ("base:base", "css:css", "svg:svg", "svg/renderer:renderer"):
+            self.assertIn("@donner//donner/%s" % library, expression)
+        self.assertTrue(expression.startswith("deps("))
+        self.assertEqual(query.argv[-1], "--output=label_kind")
+        labels = audit.argv[audit.argv.index("--labels") + 1]
+        self.assertIsNotNone(query.stdout)
+        self.assertEqual(query.stdout, labels, "the audit must read the file the query wrote")
+        self.assertEqual(plan.index(audit), plan.index(query) + 1)
+
     def _assert_bcr_consumer_audit(self, preflight, plan):
         consumer, step, queries, audits = self._bcr_consumer_audit(preflight, plan)
         # The step runs only the consumer lane, with the default fail-fast shell, so the lane's
         # status (the first failing command's) is the step's.
         self.assertNotIn("continue-on-error", consumer)
         self.assertEqual("        run: python3 -B -m tools.bcr_preflight consumer\n", step)
-        self.assertEqual(len(audits), 1)
-        self.assertEqual(len(queries), 1)
-        query, audit = queries[0], audits[0]
-        # The audit is the lane's last command, so its status is the lane's.
-        self.assertIs(plan[-1], audit, "a command after the audit would replace its status")
-        self.assertEqual(audit.argv[:2], ("python3", "-B"))
-        expression = query.argv[-2]
-        for library in ("base:base", "css:css", "svg:svg", "svg/renderer:renderer"):
-            self.assertIn("@donner//donner/%s" % library, expression)
-        self.assertTrue(expression.startswith("deps("))
-        self.assertEqual(query.argv[-1], "--output=label_kind")
+        self.assertEqual(len(audits), 2)
+        self.assertEqual(len(queries), 2)
+        # An audit is the lane's last command, so its status is the lane's.
+        self.assertIs(plan[-1], audits[-1], "a command after the audit would replace its status")
+        # The settings that a consumer gets without choosing any, then the CPU with basic text.
+        default = queries[0].cwd
+        self.assertTrue(default.endswith("/consumer"), default)
+        self._assert_bcr_closure_audit(plan, queries[0], audits[0], "default", default)
+        self._assert_bcr_closure_audit(plan, queries[1], audits[1], "cpu", f"{default}-cpu")
+        self.assertNotEqual(queries[0].stdout, queries[1].stdout)
         for command in plan:
             for narrowing in ("--noimplicit_deps", "--notool_deps", "--implicit_deps=",
                               "--tool_deps=", "--keep_going"):
@@ -3200,25 +3214,20 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             # Each workspace selects its features in MODULE.bazel (tools/bcr_source_tests.py).
             self.assertFalse(any(part.startswith("--@donner//") for part in command.argv),
                              command.argv)
-        labels = audit.argv[audit.argv.index("--labels") + 1]
-        self.assertIsNotNone(query.stdout)
-        self.assertEqual(query.stdout, labels, "the audit must read the file the query wrote")
         builds = [index for index, command in enumerate(plan)
                   if command.argv[:2] == ("bazelisk", "build")]
-        # The audited default configuration, then Geode with full text.
-        self.assertEqual([plan[index].cwd for index in builds],
-                         [query.cwd, f"{query.cwd}-full"])
-        self.assertTrue(query.cwd.endswith("/consumer"), query.cwd)
+        # The libraries are built in both audited configurations.
+        self.assertEqual([plan[index].cwd for index in builds], [default, f"{default}-cpu"])
         self.assertEqual([command.cwd for command in plan
                           if command.argv[:2] == ("bazelisk", "test")],
-                         [query.cwd, f"{query.cwd}-tiny"])
-        self.assertLess(builds[-1], plan.index(query))
+                         [default, f"{default}-cpu", f"{default}-tiny"])
+        self.assertLess(builds[-1], plan.index(queries[0]))
         # The audit tools and MODULE.bazel come from the source commit's checkout.
         heads = [index for index, command in enumerate(plan)
                  if command.argv[-2:] == ("rev-parse", "HEAD")]
         self.assertEqual(len(heads), 1)
         self.assertEqual(plan[heads[0]].expect_stdout, _BCR_COMMIT)
-        self.assertLess(heads[0], plan.index(query))
+        self.assertLess(heads[0], plan.index(queries[0]))
         self.assertIn("matrix:", consumer)
         self.assertIn("os: [ubuntu-24.04, xcode-27]", consumer)
         self.assertIn("bazel: ['7.x', '8.x', '9.x']", consumer)
@@ -3254,7 +3263,12 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         run = "        run: python3 -B -m tools.bcr_preflight consumer\n"
         plan = _bcr_consumer_plan()
         query = next(command for command in plan if command.argv[:2] == ("bazelisk", "cquery"))
+        default_audit = plan[plan.index(query) + 1]
         audit = plan[-1]
+
+        def without(verb, workspace):
+            return [command for command in plan
+                    if command.argv[1] != verb or not command.cwd.endswith(workspace)]
 
         def with_changed_query(**changes):
             changed = dataclasses.replace(query, **changes)
@@ -3286,11 +3300,16 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "implicit deps false": with_query("--implicit_deps=false"),
             "tool deps false": with_query("--tool_deps=false"),
             "command after the audit": plan + [bcr_preflight.Command("Pass", ("true",))],
-            "no audit": plan[:-1],
-            "no full build": [command for command in plan
-                              if command.argv[1] != "build" or not command.cwd.endswith("-full")],
-            "no tiny test": [command for command in plan
-                             if not (command.cwd or "").endswith("-tiny")],
+            "no CPU audit": plan[:-1],
+            "no default audit": [command for command in plan if command is not default_audit],
+            "no default query and audit": [command for command in plan
+                                           if command not in (query, default_audit)],
+            "default audited as the CPU configuration": [
+                dataclasses.replace(command, argv=(*command.argv[:-1], "cpu"))
+                if command is default_audit else command for command in plan],
+            "no CPU build": without("build", "-cpu"),
+            "no CPU test": without("test", "-cpu"),
+            "no tiny test": without("test", "-tiny"),
             "libraries built with full text": [
                 dataclasses.replace(command, argv=(
                     *command.argv[:2], full_text, *command.argv[2:]))

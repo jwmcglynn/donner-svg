@@ -109,6 +109,15 @@ bool CanLeaveMark(const components::ResolvedPaintServer& paint, const css::RGBA&
   if (const auto* solid = std::get_if<PaintServer::Solid>(&paint)) {
     return opacity > 0.0 && IsVisibleColor(solid->color, currentColor, NarrowToFloat(opacity));
   }
+  if (const auto* inlineGradient = std::get_if<std::shared_ptr<const InlineGradient>>(&paint)) {
+    if (opacity <= 0.0 || *inlineGradient == nullptr) {
+      return false;
+    }
+    const float narrowOpacity = NarrowToFloat(opacity);
+    return std::ranges::any_of((*inlineGradient)->stops, [&](const GradientStop& stop) {
+      return IsVisibleColor(stop.color, currentColor, stop.opacity * narrowOpacity);
+    });
+  }
   const auto* reference = std::get_if<components::PaintResolvedReference>(&paint);
   return reference != nullptr && CanLeaveMark(*reference, currentColor, opacity);
 }

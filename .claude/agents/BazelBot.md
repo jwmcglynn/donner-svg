@@ -89,6 +89,7 @@ with SPDX license kinds and upstream URLs. The data comes from `donner_notice_fi
 `//third_party/licenses:notice_*` (implemented in `build_defs/licenses.bzl`) that aggregate
 `rules_license` metadata from the BCR overlay.
 
+- `:notice` is the notice for modules that depend on `//:donner`, in the configuration of the build.
 - Report variants: `notice_default`, `notice_text_full`, and `notice_editor` (a
   `donner_notice_file_auto` that auto-detects licenses from the editor dep graph).
   `notice_skia_text_full` still exists but is an empty legacy stub.

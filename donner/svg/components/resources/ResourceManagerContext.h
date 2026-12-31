@@ -287,6 +287,12 @@ public:
   std::optional<SVGDocumentHandle> loadAdmittedExternalSVG(std::string_view url,
                                                            ParseWarningSink& warningSink);
 
+  /// Whether a limit is the reason that \ref loadExternalSVG gave no document for \p url. A missing
+  /// file, a parse error and a processing mode without external files are not limits. Ask directly
+  /// after the request.
+  /// @param url URL whose last request failed.
+  bool isExternalSVGRefused(std::string_view url) const;
+
   /// Start a new admission pass for \ref loadAdmittedExternalSVG: every URL is admitted again.
   /// Call this at the start of each full render-tree rebuild.
   void beginExternalSVGAdmissionPass() { admittedExternalSvgs_.clear(); }
@@ -469,6 +475,9 @@ private:
 
   /// Bounded negative cache for image fetch, parse, and decode failures.
   mutable VectorSet<RcString> failedImageUrls_;
+
+  /// The \ref failedImageUrls_ that a limit refused.
+  mutable VectorSet<RcString> refusedImageUrls_;
 
   /// Configured per-document cap on external fetch calls (upper bound for unused refunds).
   size_t maximumResourceFetchAttempts_;
