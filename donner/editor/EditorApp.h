@@ -215,11 +215,10 @@ public:
   /// Set the visibility of @p element by toggling its `display` presentation
   /// attribute. Hiding captures the element's current author `display` value
   /// (if any) before overwriting it with `display="none"`. Showing restores
-  /// that captured value when it is a genuine, non-`none` author value (e.g.
-  /// `display="block"`), so a hide/show round trip does not clobber it;
-  /// otherwise (no captured value, or the element was never hidden through
-  /// this toggle this session) it writes `display="inline"` (a definitively
-  /// visible value, observable through the computed-style visibility check).
+  /// that value unless it hides the element, as `contents` does for a shape. It
+  /// then removes the attribute, as it does when there was no value. Without an
+  /// earlier Hide, the current value counts. Neither shows an element that
+  /// `style` or a stylesheet rule hides.
   /// Routes through `applyMutation` so the Layers panel eye button and
   /// context menu share one code path. Visibility toggles are intentionally
   /// NOT lock-gated. Each toggle records one undo entry that restores the
@@ -913,9 +912,9 @@ private:
 
   /// Per-session memory of the author `display` value an element carried
   /// immediately before `setElementVisible` hid it, so the matching Show
-  /// restores that value instead of clobbering it with `display="inline"`.
-  /// `std::nullopt` for the captured value means the element had no author
-  /// `display` attribute at all. The entry is kept after Show, so a Show
+  /// restores that value instead of removing the attribute.
+  /// `std::nullopt` for the captured value means that the element had no
+  /// `display` attribute, or one that hides it. The entry is kept after Show, so a Show
   /// after an undone Show restores the same value. Because each entry owns an `SVGElement` handle,
   /// a frame that detaches or replaces its element prunes the entry (see
   /// \ref pruneHiddenElementDisplayCache), so a stale handle cannot retain

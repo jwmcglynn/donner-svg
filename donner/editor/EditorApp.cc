@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -41,6 +42,7 @@
 #include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/core/Display.h"
 #include "donner/svg/core/Stroke.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/ClockValueParser.h"
@@ -2813,6 +2815,29 @@ void EditorApp::setSelection(std::vector<svg::SVGElement> elements) {
   refreshFirstSelectionCache();
 }
 
+namespace {
+
+/// The `display` attribute of \p element that Show can restore, or nullopt if there is none or if
+/// its value hides the element.
+std::optional<std::string> DisplayToRestore(const svg::SVGElement& element) {
+  const std::optional<RcString> attribute = element.getAttribute("display");
+  if (!attribute.has_value()) {
+    return std::nullopt;
+  }
+
+  svg::PropertyRegistry parsed;
+  std::ignore = parsed.parsePresentationAttribute("display", *attribute);
+  const svg::Display* value = parsed.display.getStoredValue();
+  // INVARIANT: Ask the computed style only for `contents`, which hides a shape but not a group, and
+  // for values such as `inherit`. For others, it can be `none` because of `style` or a rule.
+  const bool dependsOnElement = value == nullptr || *value == svg::Display::Contents;
+  const svg::Display display =
+      dependsOnElement ? element.getComputedStyle().display.getOr(svg::Display::Inline) : *value;
+  return display == svg::Display::None ? std::nullopt : std::optional(std::string(*attribute));
+}
+
+}  // namespace
+
 bool IsLockGatedCommand(const EditorCommand& command) {
   // INVARIANT: Check only commands that change geometry or delete. Visibility and lock changes are
   // SetAttribute commands and must pass, or a locked layer could not be hidden or unlocked.
@@ -2837,10 +2862,7 @@ void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
   if (!visible) {
     // INVARIANT: Capture the `display` value of the author before it is overwritten, so that Show
     // can restore it, and replace the value of an earlier Hide.
-    std::optional<RcString> authorDisplay = element.getAttribute("display");
-    std::optional<std::string> capturedValue =
-        authorDisplay.has_value() ? std::optional<std::string>(std::string(*authorDisplay))
-                                  : std::nullopt;
+    std::optional<std::string> capturedValue = DisplayToRestore(element);
     if (entryIt != hiddenElementAuthorDisplay_.end()) {
       entryIt->second = std::move(capturedValue);
     } else {
@@ -2851,20 +2873,17 @@ void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
     return;
   }
 
-  // INVARIANT: Restore the captured value only if it shows the element. Without one, or with
-  // `none`, Show must write `inline`. Keep the entry, because Show can be undone, and the next Show
-  // must restore the same value.
-  if (entryIt != hiddenElementAuthorDisplay_.end()) {
-    const std::optional<std::string> authorDisplay = entryIt->second;
-    if (authorDisplay.has_value() && *authorDisplay != "none") {
-      recordUndoStepFromHere("Show layer", selection_);
-      applyMutation(EditorCommand::SetAttributeCommand(element, "display", *authorDisplay));
-      return;
-    }
-  }
-
+  // INVARIANT: Keep the entry, because Show can be undone, and the next Show must restore the same
+  // value.
+  std::optional<std::string> restoredValue =
+      entryIt != hiddenElementAuthorDisplay_.end() ? entryIt->second : DisplayToRestore(element);
   recordUndoStepFromHere("Show layer", selection_);
-  applyMutation(EditorCommand::SetAttributeCommand(element, "display", "inline"));
+  if (restoredValue.has_value()) {
+    applyMutation(
+        EditorCommand::SetAttributeCommand(element, "display", std::move(*restoredValue)));
+  } else {
+    applyMutation(EditorCommand::RemoveAttributeCommand(element, "display"));
+  }
 }
 
 void EditorApp::deselectElementAndDescendants(svg::SVGElement element) {
