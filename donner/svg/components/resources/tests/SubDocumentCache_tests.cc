@@ -895,15 +895,21 @@ TEST(ResourceManagerContextAggregateBudgetTest, AppliesBudgetAcrossExternalSvgLo
   EXPECT_TRUE(warnings.hasWarnings());
 }
 
-/// Load everything as a draw in \ref ThreadingMode::ConcurrentDom does.
-void LoadWithPendingFiles(ResourceManagerContext& resourceManager,
-                          std::span<const std::string_view> externalUseUrls) {
+/// Fetch files as a draw in \ref ThreadingMode::ConcurrentDom does.
+void FetchFiles(ResourceManagerContext& resourceManager,
+                std::span<const std::string_view> externalUseUrls) {
   const auto fetches = resourceManager.collectPendingExternalFetches(
       /*includeImages=*/true, /*includeStylesheetImports=*/false, /*includeFonts=*/false,
       externalUseUrls);
   resourceManager.commitFetchedExternalResources(
       fetches.cacheGeneration, fetches.urls,
       ResourceManagerContext::fetchPendingExternalResources(fetches), fetches.attemptsReserved);
+}
+
+/// Load everything as a draw in \ref ThreadingMode::ConcurrentDom does.
+void LoadWithPendingFiles(ResourceManagerContext& resourceManager,
+                          std::span<const std::string_view> externalUseUrls) {
+  FetchFiles(resourceManager, externalUseUrls);
   ParseWarningSink warnings;
   int rounds = 0;
   while (auto pending = resourceManager.collectPendingSvgFile(externalUseUrls, warnings)) {
@@ -981,6 +987,50 @@ TEST(ResourceManagerContextAggregateBudgetTest, ChargesAFileOnceWhileItIsParsedL
       EXPECT_FALSE(resourceManager.loadExternalSVG("too_much.svg", warnings).has_value());
     }
   }
+}
+
+TEST(ResourceManagerContextPendingSvgFileTest, ANewLoaderEndsTheSharingOfAParse) {
+  Registry registry;
+  auto& resourceManager = registry.ctx().emplace<ResourceManagerContext>(registry);
+  const auto useLoaderWithContent = [&resourceManager](uint8_t content) {
+    auto loader = std::make_unique<TestResourceLoader>();
+    loader->addFile("a.svg", {content});
+    resourceManager.setResourceLoader(std::move(loader));
+    FetchFiles(resourceManager, {});
+  };
+  std::vector<uint8_t> parsedContent;
+  resourceManager.setSvgParseCallback(
+      [&parsedContent](const std::vector<uint8_t>& content,
+                       ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
+        parsedContent.push_back(content.front());
+        return MakeDocumentWithCanvas(content.front()).handle();
+      });
+  registry.emplace<ImageComponent>(registry.create(), ImageComponent{RcString("a.svg")});
+
+  ParseWarningSink warnings;
+  useLoaderWithContent(1);
+  auto oldFile = resourceManager.collectPendingSvgFile({}, warnings);
+  ASSERT_THAT(oldFile, testing::Ne(std::nullopt));
+
+  // Only another thread can share the parse that is still in progress.
+  useLoaderWithContent(2);
+  std::optional<ResourceManagerContext::PendingSvgFile> newFile;
+  std::thread([&] {
+    ParseWarningSink threadWarnings;
+    newFile = resourceManager.collectPendingSvgFile({}, threadWarnings);
+  }).join();
+  ASSERT_THAT(newFile, testing::Ne(std::nullopt));
+
+  ResourceManagerContext::parseSvgFile(*oldFile);
+  resourceManager.commitSvgFile(std::move(*oldFile), warnings);
+  const auto& cache = registry.ctx().get<SubDocumentCache>();
+  EXPECT_THAT(cache.documents(), testing::IsEmpty());
+
+  ResourceManagerContext::parseSvgFile(*newFile);
+  const SVGDocumentHandle newDocument = newFile->document.value_or(SVGDocumentHandle());
+  resourceManager.commitSvgFile(std::move(*newFile), warnings);
+  EXPECT_THAT(cache.documents(), testing::ElementsAre(newDocument));
+  EXPECT_THAT(parsedContent, testing::ElementsAre(1, 2));
 }
 
 TEST(ResourceManagerContextAggregateBudgetTest, IncludesDecodedImageBytes) {
