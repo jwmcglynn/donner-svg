@@ -78,7 +78,7 @@ bool DomObjects::start(JSContext* context, ScriptEngine& engine) {
       {"DOMTokenList", &TokenListIndexes()},
   }};
   JS_NewClassID(runtime, &elementClass_);
-  if (!events_.start(context) || !urls_.start(context) ||
+  if (!events_.start(context) || !urls_.start(context) || !styleSheets_.start(context) ||
       JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
     return false;
   }
@@ -387,6 +387,7 @@ void DomObjects::FinalizeElement(JSRuntime* runtime, JSValueConst value) {
       JS_FreeValueRT(runtime, listener.type);
       JS_FreeValueRT(runtime, listener.callback);
     }
+    JS_FreeValueRT(runtime, std::exchange(node->styleSheet, JS_UNDEFINED));
     JS_FreeValueRT(runtime, std::exchange(node->next, JS_UNDEFINED));
   }
 }
@@ -401,6 +402,7 @@ void DomObjects::MarkElement(JSRuntime* runtime, JSValueConst value, JS_MarkFunc
       JS_MarkValue(runtime, listener.type, mark);
       JS_MarkValue(runtime, listener.callback, mark);
     }
+    JS_MarkValue(runtime, node->styleSheet, mark);
     JS_MarkValue(runtime, node->next, mark);
   }
 }

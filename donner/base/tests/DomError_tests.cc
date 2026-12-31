@@ -23,6 +23,7 @@ TEST(DomError, NamesAreTheOnesScriptsSee) {
   EXPECT_THAT(DomErrorName(DomErrorType::InvalidStateError), Eq("InvalidStateError"));
   EXPECT_THAT(DomErrorName(DomErrorType::SyntaxError), Eq("SyntaxError"));
   EXPECT_THAT(DomErrorName(DomErrorType::NamespaceError), Eq("NamespaceError"));
+  EXPECT_THAT(DomErrorName(DomErrorType::SecurityError), Eq("SecurityError"));
   EXPECT_THAT(DomErrorName(DomErrorType::OperationError), Eq("OperationError"));
   EXPECT_THAT(DomErrorName(DomErrorType::TypeError), Eq("TypeError"));
 }

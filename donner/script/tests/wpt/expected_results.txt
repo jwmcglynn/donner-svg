@@ -1713,12 +1713,12 @@ svg/styling/required-properties.svg: OK
   PASS Property "writing-mode" is supported
 
 svg/styling/style-sheet-interfaces.svg: OK
-  FAIL sheet_property
+  PASS sheet_property
   FAIL sheet_property_updates
-  FAIL CSSStyleSheet_properties
-  FAIL CSSStyleSheet_property_values
-  FAIL StyleSheet_properties
-  FAIL StyleSheet_property_values
+  PASS CSSStyleSheet_properties
+  PASS CSSStyleSheet_property_values
+  PASS StyleSheet_properties
+  PASS StyleSheet_property_values
 
 svg/text/inheritance.svg: OK
   FAIL Property inline-size has initial value auto

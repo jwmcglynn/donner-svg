@@ -27,6 +27,7 @@
 #include "donner/script/DomGeometry.h"
 #include "donner/script/DomLinks.h"
 #include "donner/script/DomStyle.h"
+#include "donner/script/DomStyleSheets.h"
 #include "donner/script/DomTokenList.h"
 #include "donner/script/DomUrl.h"
 #include "donner/script/ScriptTimers.h"
@@ -743,6 +744,16 @@ JSValue Blur(DomCall& call) {
   return JS_UNDEFINED;
 }
 
+JSValue GetStyleSheets(DomCall& call) {
+  if (!call.isThisDocument()) {
+    return JS_EXCEPTION;
+  }
+  const SearchRoot root{call.document().svgElement(), /*isDocument=*/false};
+  return StyleSheetsOf(call, Search(call, root, [](const SVGElement& element) {
+                         return element.type() == svg::ElementType::Style;
+                       }));
+}
+
 JSValue DocumentElement(DomCall& call) {
   return call.isThisDocument()
              ? call.result(std::make_optional<SVGElement>(call.document().svgElement()))
@@ -899,6 +910,7 @@ constexpr std::array kSvgElementMembers = {
 constexpr std::array kDocumentMembers = {
     Property<&DocumentElement>("documentElement"),
     Property<&DocumentElement>("rootElement"),
+    Property<&GetStyleSheets>("styleSheets"),
     Property<&DocumentNodeName>("nodeName"),
     Property<&NodeType<9>>("nodeType"),
     Method<&CreateElementNS, 2>("createElementNS"),
@@ -939,6 +951,7 @@ bool AddDomFunctions(JSContext* context) {
   AddTimerFunctions(builder);
   AddAnimatedValueClasses(builder);
   AddElementClasses(builder, svgElement);
+  AddStyleSheetFunctions(builder);
   AddLinkFunctions(builder);
   AddUrlFunctions(builder);
   JS_FreeValue(context, svgElement);

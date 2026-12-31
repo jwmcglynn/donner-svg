@@ -16,6 +16,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/parser/SVGParser.h"
 
 using testing::Eq;
@@ -83,6 +84,24 @@ TEST_F(ScriptConcurrencyTest, BothThreadsChangeTheTree) {
   bindings.reset();
   EXPECT_THAT(parent.firstChild(), Eq(std::nullopt));
   EXPECT_THAT(document->elementCount(), Eq(3u));
+}
+
+/// One thread gives the element new text while the script changes the rules of its sheet.
+TEST_F(ScriptConcurrencyTest, BothThreadsChangeAStyleSheet) {
+  svg::SVGStyleElement style = svg::SVGStyleElement::Create(*document);
+  ASSERT_TRUE(document->svgElement().appendChild(style).has_value());
+  runTogether(
+      "{ const sheet = document.styleSheets[0];"
+      "  sheet.insertRule('b { fill: blue }', sheet.cssRules.length);"
+      "  sheet.cssRules[0].style.stroke = 'red'; sheet.cssRules[0].selectorText = 'c';"
+      "  sheet.ownerNode?.sheet.cssRules.length; sheet.deleteRule(0); }",
+      [&] {
+        style.setContents("a { fill: red }");
+        style.setDisabled(true);
+      });
+
+  style.setContents("a { fill: red }");
+  EXPECT_THAT(style.rules().text, Eq("a { fill: red }"));
 }
 
 /// One thread takes elements out of trees that the script removes, which decides whether the script
