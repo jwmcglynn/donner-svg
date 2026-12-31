@@ -1054,6 +1054,7 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
                                    isUnderlineOffset;
   context.emitPxForMixedLengths = isMaskLengthList || isUnderlineOffset;
   context.preserveCommaLayers = isMaskLengthList;
+  context.textShadowValue = attribute == "text-shadow";
   context.numberPair = HasTrait(traits, AttributeTrait::NumberPair);
   context.integerValue = HasTrait(traits, AttributeTrait::Integer);
   if (traits.name == "order") {

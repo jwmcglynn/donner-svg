@@ -11880,6 +11880,14 @@ void RendererGeode::popIsolatedLayer() {
   impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
 }
 
+bool RendererGeode::supportsFilterLayers() const {
+#ifdef DONNER_FILTERS_ENABLED
+  return true;
+#else
+  return false;
+#endif
+}
+
 void RendererGeode::pushFilterLayer(const components::FilterGraph& filterGraph,
                                     const std::optional<Box2d>& filterRegion) {
   impl_->flushPendingBatch();

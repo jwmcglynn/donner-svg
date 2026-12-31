@@ -706,6 +706,9 @@ donner_cc_library(
     local_defines = select({
         ":text_enabled": ["DONNER_TEXT_ENABLED"],
         "//conditions:default": [],
+    }) + select({
+        ":filters_enabled": ["DONNER_FILTERS_ENABLED"],
+        "//conditions:default": [],
     }),
     # Gate behind the same enable_geode build flag as the Geode device and
     # shader targets. The ordinary native renderer excludes wgpu-native.

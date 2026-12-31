@@ -554,6 +554,45 @@ TEST_F(StyleSystemTest, AnimatedTextShadowAndUnderlinePositionUpdateComputedStyl
               testing::Optional(TextUnderlinePosition::Under | TextUnderlinePosition::Left));
 }
 
+TEST_F(StyleSystemTest, AnimatedTextShadowInterpolatesOffsetsBlurAndColor) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <text id="t">a
+        <animate attributeName="text-shadow" from="0px 0px red" to="20px 0px 4px blue" dur="10s"/>
+      </text>
+      <text id="fromNone">a
+        <animate attributeName="text-shadow" from="none" to="10px 4px 2px red" dur="10s"/>
+      </text>
+    </svg>)svg");
+  auto& registry = document.registry();
+  const auto target = document.querySelector("#t")->entityHandle();
+  const auto fromNone = document.querySelector("#fromNone")->entityHandle();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  registry.ctx().emplace<AnimationStyleContext>().enabled = true;
+
+  AnimationSystem().advance(registry, 5.0, nullptr);
+  styleSystem.invalidateComputed(target);
+  styleSystem.invalidateComputed(fromNone);
+  const auto& mid = *styleSystem.computeStyle(target, warnings).properties();
+  ASSERT_THAT(mid.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*mid.textShadow.getStoredValue(), testing::SizeIs(1));
+  const TextShadow& shadow = (*mid.textShadow.getStoredValue())[0];
+  EXPECT_DOUBLE_EQ(shadow.offsetX.value, 10.0);
+  EXPECT_EQ(shadow.offsetX.unit, Lengthd::Unit::Px);
+  EXPECT_DOUBLE_EQ(shadow.offsetY.value, 0.0);
+  EXPECT_DOUBLE_EQ(shadow.blurRadius.value, 2.0);
+  EXPECT_THAT(shadow.color, testing::Optional(css::Color(css::RGBA(128, 0, 128, 255))));
+
+  const auto& midNone = *styleSystem.computeStyle(fromNone, warnings).properties();
+  ASSERT_THAT(midNone.textShadow.getStoredValue(), testing::NotNull());
+  ASSERT_THAT(*midNone.textShadow.getStoredValue(), testing::SizeIs(1));
+  const TextShadow& noneShadow = (*midNone.textShadow.getStoredValue())[0];
+  EXPECT_DOUBLE_EQ(noneShadow.offsetX.value, 5.0);
+  EXPECT_DOUBLE_EQ(noneShadow.offsetY.value, 2.0);
+  EXPECT_DOUBLE_EQ(noneShadow.blurRadius.value, 1.0);
+  EXPECT_THAT(noneShadow.color, testing::Optional(css::Color(css::RGBA(128, 0, 0, 128))));
+}
+
 TEST_F(StyleSystemTest, AnimatedUnderlineOffsetMixedUnitsUpdatesComputedStyle) {
   auto document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
