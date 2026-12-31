@@ -38,7 +38,8 @@ install_doxygen() {
   local directory="${workspace}/doxygen"
   local archive="${directory}/doxygen.tar.gz"
   mkdir -p "${directory}"
-  curl -fL "${DOXYGEN_URL}" -o "${archive}"
+  curl -fL "${DOXYGEN_URL}" -o "${archive}" --retry 4 --retry-delay 2 --retry-all-errors \
+    --connect-timeout 15 --max-time 300
   # The digest is checked before the archive is extracted.
   echo "${DOXYGEN_SHA256}  ${archive}" | sha256sum --check --strict
   tar xzf "${archive}" -C "${directory}"
