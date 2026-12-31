@@ -4,6 +4,7 @@ load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//build_defs:embed_resources.bzl", "embed_resources")
 load("//build_defs:rules.bzl", "ci_darwin_targets")
 load("//donner/editor/wasm:editor_wasm_transition.bzl", "editor_wasm_geode_transitioned_target")
+load("//donner/editor/wasm:web_package.bzl", "web_package")
 load("//donner/script:asyncify.bzl", "SCRIPT_ENGINE_ASYNCIFY_LINKOPTS")
 
 _COMPATIBLE_WITH = select({
@@ -95,6 +96,29 @@ editor_wasm_geode_transitioned_target(
     testonly = True,
     dep = ":_script_call_stack_wasm",
     visibility = ["//visibility:private"],
+)
+
+# The same module for the browser tests in //donner/editor/wasm/tests.
+web_package(
+    name = "script_call_stack_web_package",
+    testonly = True,
+    tags = [
+        "manual",
+        "wasm",
+    ],
+    target_compatible_with = _COMPATIBLE_WITH,
+    wasm_deps = [":_script_call_stack_wasm"],
+)
+
+editor_wasm_geode_transitioned_target(
+    name = "_script_call_stack_package",
+    testonly = True,
+    dep = ":script_call_stack_web_package",
+    tags = [
+        "manual",
+        "wasm",
+    ],
+    visibility = ["//donner/editor/wasm/tests:__pkg__"],
 )
 
 py_test(

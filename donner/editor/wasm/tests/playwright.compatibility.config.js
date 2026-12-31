@@ -36,6 +36,7 @@ module.exports = defineConfig({
         /animation preview plays/,
         /page screenshots keep the canvas/,
         /Preview ends scripts that call without end/,
+        /script call stack/,
       ],
       use: {
         ...devices["Desktop Firefox"],
@@ -52,6 +53,7 @@ module.exports = defineConfig({
         /default editor runtime selection/,
         /carousel loads Basic Shapes on the first interactive frame/,
         /Preview ends scripts that call without end/,
+        /script call stack/,
         /WebKit Geode survives a burst of drag wakeups without fatal errors/,
       ],
       use: {
