@@ -205,15 +205,16 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     OperatorsThatBindEarlier, ScriptGroupingTest,
-    testing::Values(Grouping{"a @ -b", "a @ (-b)"}, Grouping{"a @ +b", "a @ (+b)"},
-                    Grouping{"a @ !b", "a @ (!b)"}, Grouping{"a @ ~b", "a @ (~b)"},
-                    Grouping{"a @ typeof b", "a @ (typeof b)"},
-                    Grouping{"a @ void b", "a @ (void b)"},
-                    Grouping{"a @ delete b.c", "a @ (delete b.c)"},
-                    Grouping{"a @ ++b", "a @ (++b)"}, Grouping{"a @ b--", "a @ (b--)"},
-                    Grouping{"++a @ b", "(++a) @ b"}, Grouping{"a-- @ b", "(a--) @ b"},
-                    Grouping{"a.b @ c(d)[e]", "(a.b) @ (c(d)[e])"},
-                    Grouping{"new a @ new b(c)", "(new a) @ (new b(c))"}));
+    testing::Values(
+        Grouping{"a @ -b", "a @ (-b)"}, Grouping{"a @ +b", "a @ (+b)"},
+        Grouping{"a @ !b", "a @ (!b)"}, Grouping{"a @ ~b", "a @ (~b)"},
+        Grouping{"a @ typeof b", "a @ (typeof b)"}, Grouping{"a @ void b", "a @ (void b)"},
+        Grouping{"a @ delete b.c", "a @ (delete b.c)"}, Grouping{"a @ ++b", "a @ (++b)"},
+        Grouping{"a @ b--", "a @ (b--)"}, Grouping{"++a @ b", "(++a) @ b"},
+        Grouping{"a-- @ b", "(a--) @ b"}, Grouping{"a.b @ c(d)[e]", "(a.b) @ (c(d)[e])"},
+        Grouping{"new a @ new b(c)", "(new a) @ (new b(c))"}, Grouping{"a @ !-b", "a @ (!(-b))"},
+        Grouping{"a @ typeof - -b", "a @ (typeof (-(-b)))"},
+        Grouping{"async () => a @ await b", "async () => a @ (await b)"}));
 
 /// @test These operators cannot stand before the left side of `**`.
 TEST_F(ScriptExpressionTest, UnaryOperatorsBindBeforeAllOperatorsExceptPower) {
@@ -230,6 +231,63 @@ TEST_F(ScriptExpressionTest, UnaryOperatorsBindBeforeAllOperatorsExceptPower) {
                     Eq(bytecode(WithOperator("(" + operand + ") @ c", binary.text))))
             << expression;
       }
+    }
+  }
+}
+
+/// @test `&&` binds before `||`, in all chains of up to four of these operators. Parentheses stand
+/// only around operands of `||` that have a `&&`. So both expressions have the same jumps.
+TEST_F(ScriptExpressionTest, AndBindsBeforeOr) {
+  constexpr std::array<std::string_view, 5> kOperands = {"a", "b | c", "d", "e == f", "g"};
+  for (std::size_t count = 1; count < kOperands.size(); ++count) {
+    for (unsigned ands = 0; ands < 1u << count; ++ands) {
+      std::string plain;
+      std::string grouped;
+      for (std::size_t i = 0; i <= count; ++i) {
+        const bool andBefore = i > 0 && (ands >> (i - 1) & 1) != 0;
+        const bool andAfter = i < count && (ands >> i & 1) != 0;
+        const std::string before = i == 0 ? "" : andBefore ? " && " : " || ";
+        plain += before + std::string(kOperands[i]);
+        grouped += before + (andAfter && !andBefore ? "(" : "") + std::string(kOperands[i]) +
+                   (andBefore && !andAfter ? ")" : "");
+      }
+      EXPECT_THAT(bytecode(plain), Eq(bytecode(grouped))) << plain << " and " << grouped;
+    }
+  }
+}
+
+/// @test Chains of `&&` and `||` evaluate only the operands that they need, for all operands that
+/// are true or false. The expected result does not come from the engine.
+TEST_F(ScriptExpressionTest, AndAndOrStopAtTheRightOperand) {
+  constexpr std::size_t kCount = 4;
+  ASSERT_THAT(engine->run({.code = R"(
+    var log = '';
+    const operand = (name, value) => { log += name; return value; };
+  )"}),
+              Eq(std::nullopt));
+  for (unsigned ands = 0; ands < 1u << (kCount - 1); ++ands) {
+    for (unsigned values = 0; values < 1u << kCount; ++values) {
+      std::string expression;
+      std::string log;
+      bool result = false;
+      bool ended = false;
+      for (std::size_t i = 0; i < kCount; ++i) {
+        const bool isAnd = i > 0 && (ands >> (i - 1) & 1) != 0;
+        const bool value = (values >> i & 1) != 0;
+        const std::string name(1, static_cast<char>('a' + i));
+        expression += i == 0 ? "" : isAnd ? " && " : " || ";
+        expression += "operand('" + name + "', " + (value ? "true" : "false") + ")";
+        // After a true operand of `||`, nothing is evaluated.
+        ended = ended || (i > 0 && !isAnd && result);
+        if (!ended && (!isAnd || result)) {
+          log += name;
+          result = value;
+        }
+      }
+      EXPECT_THAT(
+          engine->run({.code = "log = ''; var result = " + expression + "; log += ' ' + result;"}),
+          Eq(std::nullopt));
+      EXPECT_THAT(evaluate("log"), Eq(log + (result ? " true" : " false"))) << expression;
     }
   }
 }
@@ -320,6 +378,8 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     LogicalConditionalAndAssignment, ScriptExpressionValueTest,
     testing::Values(
+        ExpressionCase{"!!5 && - -5", "5"}, ExpressionCase{"typeof void 0", "undefined"},
+        ExpressionCase{"(0 && 1) ?? 2", "0"}, ExpressionCase{"null ?? undefined ?? 3", "3"},
         ExpressionCase{"1 || 2 && 0", "1"}, ExpressionCase{"0 && 1 || 2 | 4", "6"},
         ExpressionCase{"null ?? 1 | 2", "3"}, ExpressionCase{"0 ?? 1 | 2", "0"},
         ExpressionCase{"(null ?? 0) || 5", "5"}, ExpressionCase{"null ?? (0 || 6)", "6"},
@@ -358,6 +418,9 @@ INSTANTIATE_TEST_SUITE_P(
         ExpressionCase{"new class { #x; f() { return #x in this & 3 | 4; } }().f()", "5"},
         ExpressionCase{"new class { #x; f() { return 4 | 3 & #x in this; } }().f()", "5"},
         ExpressionCase{"new class { #x; f() { return #x in this && 2; } }().f()", "2"},
+        ExpressionCase{"new class { #x; f() { return 1 && #x in this; } }().f()", "true"},
+        ExpressionCase{"new class { #x; f() { return 0 || #x in this; } }().f()", "true"},
+        ExpressionCase{"new class { #x; f() { return null ?? #x in this; } }().f()", "true"},
         ExpressionCase{"new class { #x; f() { return #x in this ? 'yes' : 'no'; } }().f()", "yes"},
         ExpressionCase{"new class { #x = 6; f() { return this.#x / 2 + 1; } }().f()", "4"}));
 
@@ -392,14 +455,22 @@ INSTANTIATE_TEST_SUITE_P(Operators, ScriptExpressionErrorTest,
 
 INSTANTIATE_TEST_SUITE_P(MixedWithNullishCoalescing, ScriptExpressionErrorTest,
                          testing::Values("a && b ?? c;", "a || b ?? c;", "a ?? b && c;",
-                                         "a ?? b || c;", "a | b && c ?? d;", "a ?? b | c || d;"));
+                                         "a ?? b || c;", "a | b && c ?? d;", "a ?? b | c || d;",
+                                         "a && b && c ?? d;", "a && b || c ?? d;",
+                                         "a || b && c ?? d;", "a || b || c ?? d;",
+                                         "a ?? b ?? c && d;"));
+INSTANTIATE_TEST_SUITE_P(LogicalWithoutOperand, ScriptExpressionErrorTest,
+                         testing::Values("a &&;", "a ||;", "&& a;", "|| a;", "a && || b;",
+                                         "a || && b;", "a || b &&;", "a && b ||;"));
 
-INSTANTIATE_TEST_SUITE_P(InOfAForLoop, ScriptExpressionErrorTest,
-                         testing::Values("for (var i = 'a' in b; ;) {}",
-                                         "for (var i = 1 + 'a' in b; ;) {}",
-                                         "for (var i = 1 == 'a' in b; ;) {}",
-                                         "for (var i = 1 ? 2 : 'a' in b; ;) {}",
-                                         "class A { #x; f() { for (var i = #x in b; ;) {} } }"));
+INSTANTIATE_TEST_SUITE_P(
+    InOfAForLoop, ScriptExpressionErrorTest,
+    testing::Values("for (var i = 'a' in b; ;) {}", "for (var i = 1 + 'a' in b; ;) {}",
+                    "for (var i = 1 == 'a' in b; ;) {}", "for (var i = 1 ? 2 : 'a' in b; ;) {}",
+                    "for (var i = 1 && 'a' in b; ;) {}", "for (var i = 1 || 'a' in b; ;) {}",
+                    "for (var i = 1 || 2 && 'a' in b; ;) {}",
+                    "for (var i = null ?? 'a' in b; ;) {}",
+                    "class A { #x; f() { for (var i = #x in b; ;) {} } }"));
 
 INSTANTIATE_TEST_SUITE_P(PrivateNames, ScriptExpressionErrorTest,
                          testing::Values("#x in a;", "class A { #x; f() { #x; } }",
@@ -433,7 +504,9 @@ INSTANTIATE_TEST_SUITE_P(Operators, ScriptSyntaxErrorPositionTest,
                                          ErrorPositionCase{"1 * 2 +\n   3 <\n > 4;", "3:2"},
                                          ErrorPositionCase{"1 | 2 ^\n    ;", "2:5"},
                                          ErrorPositionCase{"-1\n ** 2;", "2:2"},
-                                         ErrorPositionCase{"1 && 2 | 3\n   ?? 4;", "2:4"}));
+                                         ErrorPositionCase{"1 && 2 | 3\n   ?? 4;", "2:4"},
+                                         ErrorPositionCase{"1 || 2 && 3\n  ?? 4;", "2:3"},
+                                         ErrorPositionCase{"1 && 2 ||\n    ;", "2:5"}));
 
 }  // namespace
 }  // namespace donner::script
