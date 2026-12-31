@@ -318,9 +318,10 @@ donner::ParseResult<donner::svg::SVGDocument> ParseWithScripts(
       warnings, options);
 }
 
-/// Runs \p script and returns the class of the document.
-std::string RunScript(std::string_view script, const donner::script::ScriptLimits& limits) {
-  donner::ParseWarningSink warnings;
+/// Runs \p script and returns the class of the document. \p warnings gets the errors that the
+/// script did not catch.
+std::string RunScript(std::string_view script, const donner::script::ScriptLimits& limits,
+                      donner::ParseWarningSink& warnings) {
   auto document = ParseWithScripts("<script><![CDATA[" + std::string(script) + "]]></script>",
                                    limits, warnings);
   if (!document.hasResult()) {
@@ -332,12 +333,14 @@ std::string RunScript(std::string_view script, const donner::script::ScriptLimit
 
 /// Runs the script of \p shape and then \p script, and returns the class of the document.
 std::string RunShape(const Shape& shape, std::string_view script, std::size_t factor) {
-  return RunScript(std::string(shape.script) + std::string(script), LimitsWithStack(factor));
+  donner::ParseWarningSink warnings;
+  return RunScript(std::string(shape.script) + std::string(script), LimitsWithStack(factor),
+                   warnings);
 }
 
 /// Prints how deep scripts get when they go too deep again and again, before and after other
-/// scripts that a limit ends inside of listeners. Also prints what the engine still counts after
-/// each.
+/// scripts that a limit ends inside of listeners. Also prints how many stack errors were reported
+/// instead of thrown, and what the engine still counts after each.
 void PrintRepeats() {
   std::printf("RUN repeat\n");
   std::fflush(stdout);
@@ -349,8 +352,14 @@ void PrintRepeats() {
   for (const auto& [script, scriptLimits] :
        {std::pair(kRepeat, limits), std::pair(kEndlessTime, noTime),
         std::pair(kEndlessMemory, noMemory), std::pair(kRepeat, limits)}) {
-    const std::string depths = RunScript(script, scriptLimits);
-    std::printf("REPEAT counted=%d depths=%s\n", donner_quickjs_call_bytes, depths.c_str());
+    donner::ParseWarningSink warnings;
+    const std::string depths = RunScript(script, scriptLimits, warnings);
+    const auto reported = std::ranges::count_if(warnings.warnings(), [](const auto& warning) {
+      return std::string_view(warning.reason).find("call stack size exceeded") !=
+             std::string_view::npos;
+    });
+    std::printf("REPEAT counted=%d reported=%d depths=%s\n", donner_quickjs_call_bytes,
+                static_cast<int>(reported), depths.c_str());
   }
   std::fflush(stdout);
 }

@@ -114,13 +114,19 @@ class ScriptCallStackTest(unittest.TestCase):
     def test_calls_into_donner_count_only_until_they_end(self):
         result, transcript = self._run(LARGE_STACK_KIB, ("0", "1", "1", "repeat"))
         self.assertEqual(result.returncode, 0, transcript)
-        repeats = re.findall(r"^REPEAT counted=(-?\d+) depths=(\S*)$", result.stdout, re.MULTILINE)
-        self.assertEqual([counted for counted, _ in repeats], ["0"] * 4, transcript)
-        first, no_time, no_memory, last = (depths for _, depths in repeats)
+        repeats = re.findall(r"^REPEAT counted=(-?\d+) reported=(\d+) depths=(\S*)$", result.stdout,
+                             re.MULTILINE)
+        self.assertEqual([counted for counted, _, _ in repeats], ["0"] * 4, transcript)
+        first, no_time, no_memory, last = (repeat[1:] for repeat in repeats)
+        reported, depths = first
         # The same errors at the same depths each time: for events, and for a name of an attribute.
-        self.assertRegex(first, r"^RangeError:(\d+),RangeError:(\d+)"
-                         r"(,RangeError:\1,RangeError:\2){2}$")
-        self.assertEqual((no_time, no_memory), ("", ""))
+        self.assertRegex(depths, r"^(RangeError|undefined):(\d+),RangeError:(\d+)"
+                         r"(,\1:\2,RangeError:\3){2}$")
+        # SPEC: DOM, section 2.9 (inner invoke): an exception of a listener is reported, and
+        # dispatchEvent() does not throw it. So if the limit is reached where a listener starts, the
+        # script that sent the event does not get the error.
+        self.assertEqual(int(reported), depths.count("undefined"), transcript)
+        self.assertEqual((no_time, no_memory), (("0", ""), ("0", "")))
         self.assertEqual(last, first)
 
     def test_every_script_ends_with_an_error_of_the_engine(self):
