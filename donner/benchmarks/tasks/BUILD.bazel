@@ -136,8 +136,9 @@ py_test(
         ":task_scheduler_peer_bench",
         ":task_scheduler_peer_bench_no_threads",
     ],
-    # Compiles Donner again without threading, which is slow on the few macOS executors.
-    tags = ["ci-darwin-full-run-only"],
+    # Compiles Donner again without threading, so affected-target pull requests leave it to `main`,
+    # like the `ci_no_threads_*` variants.
+    tags = ["threading_disabled"],
     deps = [
         ":peer_bench_report",
         ":run_peer_bench_lib",
