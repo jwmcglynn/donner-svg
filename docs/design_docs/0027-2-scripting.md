@@ -531,7 +531,7 @@ Four measures reduce the risk:
 - **No engine without a script.** A document that has no `<script>` element and no event attribute
   never creates an engine.
 - **Fast updates.** The engine is pinned to a release, with five patches that each update has to carry
-  over: one for the time limit, one that lets the parser use less stack for nested expressions, one that
+  over: one for the time limit, two that let the parser use less stack for nested expressions, one that
   makes it keep the error of a limit, and one that helps to count the active calls in WebAssembly. Its
   release notes and issue tracker are checked for memory errors before each Donner release.
 

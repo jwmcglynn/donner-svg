@@ -4,7 +4,7 @@ of the engine's stack limit.
 `donner/script/QuickJsCallStack.cc` counts the active functions of the engine by their addresses.
 `JS_CallInternal` counts for more than the others, and is static. It also counts calls from the engine
 into Donner, which must not start if too little stack is left. Apply this patch after
-quickjs-parse-operators-in-a-loop.patch.
+quickjs-keep-limit-error-in-parser.patch.
 
 diff --git a/quickjs.c b/quickjs.c
 index 8b9cc7a..c474c2b 100644

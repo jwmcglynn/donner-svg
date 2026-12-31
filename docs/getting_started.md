@@ -318,7 +318,8 @@ There are two ways to keep scripts from running:
 
 Scripts never run in SVG files that an `<image>` element shows, or in documents with the processing
 mode `SecureAnimated` or `SecureStatic`. The desktop and web editors run them only in Preview, in a
-copy of the document. `donner-cli --no-scripts` turns them off for the command-line tool. See \ref ThreatModelScripts for the risk.
+copy of the document. `donner-cli --no-scripts` turns them off for the command-line tool. See
+\ref ThreatModelScripts for the risk.
 
 ## Showing Host Content in a foreignObject {#GettingStartedForeignObject}
 
