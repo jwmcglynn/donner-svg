@@ -5771,15 +5771,47 @@ std::optional<ParseDiagnostic> PropertyRegistry::parseProperty(const css::Declar
   return std::nullopt;
 }
 
-bool PropertyRegistry::supportsDeclaration(const css::Declaration& declaration) {
+std::span<const std::string_view> PropertyRegistry::supportedPropertyNames() {
+  static const auto names = [] {
+    const std::span<const std::string_view> stored = propertyNames();
+    std::array<std::string_view, kProperties.kSize + 3 + kDeferredPropertyValidators.size()> result;
+    const auto deferred = std::ranges::copy(stored, result.begin()).out;
+    std::ranges::transform(kDeferredPropertyValidators, deferred,
+                           [](const auto& entry) { return entry.first; });
+    std::ranges::sort(result);
+    return result;
+  }();
+  return names;
+}
+
+bool PropertyRegistry::isSupportedPropertyName(std::string_view name) {
+  return std::ranges::binary_search(supportedPropertyNames(), name);
+}
+
+namespace {
+
+bool IsSupportedAt(const css::Declaration& declaration, css::Specificity specificity) {
   const std::string_view name(declaration.name);
-  const std::span<const std::string_view> names = propertyNames();
-  if (!name.starts_with("--") && std::ranges::find(names, name) == names.end() &&
-      kDeferredValidators.find(name) == nullptr) {
+  if (!name.starts_with("--") && !PropertyRegistry::isSupportedPropertyName(name)) {
     return false;
   }
   PropertyRegistry scratch;
-  return !scratch.parseProperty(declaration, css::Specificity()).has_value();
+  return !scratch.parseProperty(declaration, specificity).has_value();
+}
+
+}  // namespace
+
+bool PropertyRegistry::supportsDeclaration(const css::Declaration& declaration) {
+  return IsSupportedAt(declaration, css::Specificity());
+}
+
+std::optional<css::Declaration> PropertyRegistry::withStyleAttributeUnit(
+    const css::Declaration& declaration) {
+  return WithSizeUnit(declaration);
+}
+
+bool PropertyRegistry::supportsStyleAttributeDeclaration(const css::Declaration& declaration) {
+  return IsSupportedAt(declaration, css::Specificity::StyleAttribute());
 }
 
 bool PropertyRegistry::parseInlineResourceColor(

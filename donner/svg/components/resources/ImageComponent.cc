@@ -111,4 +111,58 @@ LoadedImageComponent& LoadedImageComponent::operator=(LoadedImageComponent&& oth
   return *this;
 }
 
+LoadedLottieImageComponent::LoadedLottieImageComponent() : revision_(NextRevision()) {}
+
+LoadedLottieImageComponent::LoadedLottieImageComponent(
+    std::shared_ptr<const LottieImageInstance> loadedAnimation,
+    std::shared_ptr<DecodedImageReservation> reservation)
+    : animation(std::move(loadedAnimation)),
+      displayedFrame(animation ? animation->inPoint() : 0.0),
+      revision_(NextRevision()),
+      reservation_(std::move(reservation)) {}
+
+LoadedLottieImageComponent::~LoadedLottieImageComponent() {
+  animation.reset();
+  reservation_.reset();
+}
+
+LoadedLottieImageComponent::LoadedLottieImageComponent(const LoadedLottieImageComponent& other)
+    : displayedFrame(other.displayedFrame),
+      targetTimeSeconds(other.targetTimeSeconds),
+      revision_(other.revision_) {
+  if (other.reservation_) {
+    reservation_ = other.reservation_->duplicate();
+    if (!reservation_) {
+      return;
+    }
+  }
+  animation = other.animation;
+}
+
+LoadedLottieImageComponent& LoadedLottieImageComponent::operator=(
+    const LoadedLottieImageComponent& other) {
+  if (this != &other) {
+    LoadedLottieImageComponent copy(other);
+    *this = std::move(copy);
+  }
+  return *this;
+}
+
+LoadedLottieImageComponent::LoadedLottieImageComponent(
+    LoadedLottieImageComponent&& other) noexcept = default;
+
+LoadedLottieImageComponent& LoadedLottieImageComponent::operator=(
+    LoadedLottieImageComponent&& other) noexcept {
+  if (this != &other) {
+    animation.reset();
+    reservation_.reset();
+    animation = std::move(other.animation);
+    displayedFrame = other.displayedFrame;
+    targetTimeSeconds = other.targetTimeSeconds;
+    revision_ = other.revision_;
+    reservation_ = std::move(other.reservation_);
+  }
+  return *this;
+}
+
 }  // namespace donner::svg::components

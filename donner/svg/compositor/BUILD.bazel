@@ -31,6 +31,7 @@ _COMPOSITOR_GOLDEN_TEST_DEPS = [
     "//donner/svg/internal:transient_transform",
     "//donner/svg/renderer",
     "//donner/svg/renderer:renderer_interface",
+    "//donner/svg/renderer/tests:renderer_test_backend",
     "//donner/svg/resources:resource_loader_interface",
     "//donner/svg/source:source_view",
     "@com_google_gtest//:gtest_main",

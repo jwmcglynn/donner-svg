@@ -103,6 +103,32 @@ inline constexpr std::uint64_t kMaximumFilterWorkUnits = 256ULL * 1024 * 1024;
 /// that bounded workload while rejecting a fourth full-envelope blur and large repeated graphs.
 inline constexpr std::uint64_t kMaximumFilterFrameWorkUnits = 512ULL * 1024 * 1024;
 
+/// A filter may spend up to this part of its work and pixels, one in this many, on content outside
+/// the surface that it moves into view. They do not count against the limits of the frame, such as
+/// \ref kMaximumFilterFrameWorkUnits, so a frame can do that part more. The rule looks at one
+/// filter only and never at what is left of those limits, so it gives a filter a raster of the same
+/// size when only a part of the document is drawn again. The bounds of its content come from a scan
+/// that has a limit for each pass; past it, the content counts as unknown.
+inline constexpr std::uint64_t kFilterMarginWorkDivisor = 4;
+
+/// Work outside the surface that every filter may do, for small surfaces, where
+/// \ref kFilterMarginWorkDivisor allows only a few pixels. All the 1024 filters that a frame can
+/// run stay within that part of the frame limit together.
+inline constexpr std::uint64_t kSmallFilterMarginWorkUnits =
+    kMaximumFilterFrameWorkUnits / kFilterMarginWorkDivisor / 1024;
+
+/// Pixels outside the surface that every filter may have for \ref kSmallFilterMarginWorkUnits. A
+/// shadow without blur, the cheapest function that needs such pixels, does 12 units for each.
+inline constexpr std::uint64_t kSmallFilterMarginPixels = kSmallFilterMarginWorkUnits / 12;
+
+/// Whether a filter that counts for \p counted units may have \p value of them.
+/// @param value Work or pixels with content outside the surface. @param counted Those that count.
+/// @param small Amount that every filter may add.
+inline constexpr bool IsWithinFilterMargin(std::uint64_t value, std::uint64_t counted,
+                                           std::uint64_t small) {
+  return value <= counted + std::max(counted / kFilterMarginWorkDivisor, small);
+}
+
 /// Maximum estimated bytes retained by filter intermediates during one execution.
 ///
 /// This keeps ordinary production-sized filters available while preventing one graph from
@@ -739,6 +765,11 @@ struct FilterGraph {
 
   /// The filter region in user-space coordinates.
   std::optional<Box2d> filterRegion;
+
+  /// Bounds of the input of a filter without a \ref filterRegion, such as a CSS filter function, in
+  /// user-space coordinates. They are infinite if they are unknown. Without a value, the input is
+  /// only what lies on the surface. Set by the renderer driver.
+  std::optional<Box2d> contentBounds;
 
   /// Referencing SVG viewport in user coordinates, independent of filter raster allocation.
   std::optional<Box2d> primitiveViewport;

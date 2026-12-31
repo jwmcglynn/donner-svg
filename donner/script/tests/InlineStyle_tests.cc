@@ -122,6 +122,22 @@ INSTANTIATE_TEST_SUITE_P(
                     std::pair("width", "-1px"), std::pair("height", "-1px"),
                     std::pair("inline-size", "20"), std::pair("inline-size", "-10px")));
 
+TEST(InlineStyleTest, InvalidGeometryDeclarationsDoNotCount) {
+  InlineStyle style("r: 5px; r: -5px; cx: 10; rx: -1%; fill: red");
+  EXPECT_THAT(style.toText(), Eq("r: 5px; fill: red;"));
+  EXPECT_TRUE(style.set("fill", "blue", false));
+  EXPECT_THAT(style.toText(), Eq("r: 5px; fill: blue;"));
+}
+
+// The attribute may give a size without a unit, which counts as pixels.
+TEST(InlineStyleTest, GivesASizeWithoutAUnitItsUnit) {
+  InlineStyle style("width: 100; height: -5; fill: red");
+  EXPECT_TRUE(style.set("fill", "blue", false));
+  EXPECT_THAT(style.toText(), Eq("width: 100px; fill: blue;"));
+  EXPECT_THAT(InlineStyle("width: 1.5 !important; height: 0").toText(),
+              Eq("width: 1.5px !important; height: 0;"));
+}
+
 TEST(InlineStyleTest, OnlyTheEmptyStringRemovesAProperty) {
   InlineStyle style("fill: red; --a: 1; font-family: a; stroke-dasharray: 1");
   EXPECT_FALSE(style.set("font-family", " ", false));

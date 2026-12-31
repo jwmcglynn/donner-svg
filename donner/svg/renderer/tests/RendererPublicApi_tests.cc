@@ -783,6 +783,24 @@ TEST(RendererPublicApiTest, MediaSettingsReachTheDocumentsThatADocumentDraws) {
   }
 }
 
+TEST(RendererPublicApiTest, MediaSettingsReplaceStylesReadBeforeTheFirstDraw) {
+  SVGDocument document = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><style>
+        rect { fill: red } @media (prefers-color-scheme: dark) { rect { fill: blue } }
+      </style><rect width="8" height="8"/></svg>)svg");
+  const std::optional<SVGElement> rect = document.querySelector("rect");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  ASSERT_THAT(
+      rect->getComputedStyle().fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
+
+  document.setMediaSettings({.colorScheme = css::ColorScheme::Dark});
+  Renderer renderer;
+  renderer.draw(document);
+  EXPECT_THAT(PixelAt(NormalizeSnapshot(renderer.takeSnapshot()), 4, 4),
+              test::Rgba(0, 0, 255, 255));
+}
+
 /// The center pixel of \p document drawn with a square canvas of \p canvasExtent pixels.
 auto CenterPixelAtCanvasSize(Renderer& renderer, SVGDocument& document, int canvasExtent) {
   document.setCanvasSize(canvasExtent, canvasExtent);
@@ -13907,6 +13925,41 @@ TEST(RendererPublicApiTest, RenderElementBoundsWorkIsLinearInEffectOwningTextSpa
   const std::size_t visitsFor32 = ElementBoundsVisitsForClippedSpans(32);
   EXPECT_THAT(visitsFor32, testing::Ge(std::size_t{32}));
   EXPECT_THAT(ElementBoundsVisitsForClippedSpans(128), testing::Eq(4 * visitsFor32));
+}
+
+TEST(RendererSurfaceBudgetTest, SurfacesOnALargerFilterLayerFitWhereOrdinaryOnesDo) {
+  constexpr std::size_t kSurfaces = 16;
+  const auto reserve = [](RendererSurfaceBudget& budget, int width) {
+    return budget.reserve(width, 1024, kSurfaces);
+  };
+  RendererSurfaceBudget ordinary;
+  EXPECT_TRUE(reserve(ordinary, 4096)) << "exactly the limit";
+
+  RendererSurfaceBudget larger;
+  larger.allowFilterMargins(/*bytesPerPixel=*/4);
+  EXPECT_TRUE(reserve(larger, 4096 + 1024));
+
+  larger.reset();
+  EXPECT_FALSE(reserve(larger, 4096 + 1024)) << "the next frame has the ordinary limit";
+}
+
+/// An estimate counts a filter without the content outside the surface, so its textures can be a
+/// quarter larger. A frame must accept what an ordinary frame accepts, and nothing that would not
+/// fit with the larger textures.
+TEST(RendererSurfaceBudgetTest, EstimateInAFrameWithMarginsHasRoomForThem) {
+  constexpr std::uint64_t kMebibyte = 1024 * 1024;
+  constexpr std::size_t kSurfaces = 7;
+  RendererSurfaceBudget ordinary;
+  EXPECT_TRUE(ordinary.reserve(4096, 3072, 3)) << "144 MiB";
+  EXPECT_TRUE(ordinary.canReserveBytes(112 * kMebibyte, kSurfaces));
+  EXPECT_FALSE(ordinary.canReserveBytes(113 * kMebibyte, kSurfaces));
+
+  RendererSurfaceBudget larger;
+  larger.allowFilterMargins(/*bytesPerPixel=*/16);
+  EXPECT_TRUE(larger.reserve(4096, 3072, 3));
+  EXPECT_TRUE(larger.canReserveBytes(112 * kMebibyte, kSurfaces));
+  EXPECT_FALSE(larger.canReserveBytes(200 * kMebibyte, kSurfaces))
+      << "250 MiB with a quarter more, and about 219 MiB are left";
 }
 
 TEST(RendererPublicApiTest, RenderElementBoundsIncludeTextShadow) {

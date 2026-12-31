@@ -18,7 +18,8 @@ namespace donner::svg::components {
 class SubDocumentAdmission;
 
 /**
- * Cache for parsed SVG sub-documents referenced by `<image>` or `<use>` elements.
+ * Cache for parsed SVG sub-documents referenced by `<image>` or `<use>` elements, or by the `fill`
+ * and `stroke` properties.
  *
  * Default sub-document parsing uses \ref ProcessingMode::SecureStatic, which blocks external
  * fetching. Nested data resources also pass shared family admission and bounded cycle checks.
@@ -199,6 +200,9 @@ public:
   /// walks its whole retained resource graph.
   size_t cachedDocumentAdmissions() const { return cachedDocumentAdmissions_; }
 
+  /// Number of calls of \ref bindFamily, each of which walks everything that the registry retains.
+  size_t familyBinds() const { return familyBinds_; }
+
 private:
   friend class SubDocumentAdmission;
   std::shared_ptr<SubDocumentAdmission> admission_;
@@ -236,6 +240,7 @@ private:
   size_t rootEntityCount_ = 0;
   size_t rootPayloadBytes_ = 0;
   mutable size_t cachedDocumentAdmissions_ = 0;
+  size_t familyBinds_ = 0;
 };
 
 }  // namespace donner::svg::components

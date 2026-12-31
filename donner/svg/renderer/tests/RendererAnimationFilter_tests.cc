@@ -636,5 +636,29 @@ TEST(RendererAnimationFilter, AdditiveAnimationsBelowZeroClampAfterHigherLayers)
   }
 }
 
+TEST(RendererAnimationFilter, ConvolveKernelUnitLengthMatchesAuthored) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Active renderer backend does not support filter effects";
+  }
+
+  auto expected = FilterDocument(
+      "<feConvolveMatrix order='3' kernelMatrix='1 1 1 1 1 1 1 1 1' kernelUnitLength='4 2'/>");
+  auto base = FilterDocument(
+      "<feConvolveMatrix order='3' kernelMatrix='1 1 1 1 1 1 1 1 1' kernelUnitLength='1 1'/>");
+  auto animated = FilterDocument(
+      "<feConvolveMatrix id='p' order='3' kernelMatrix='1 1 1 1 1 1 1 1 1' "
+      "kernelUnitLength='1 1'/>",
+      "<set href='#p' attributeName='kernelUnitLength' to='4 2' dur='1s' fill='freeze'/>");
+  animated.setTime(1.0);
+  const auto renderedAnimated = RenderDocumentWithActiveBackend(animated);
+  const auto renderedExpected = RenderDocumentWithActiveBackend(expected);
+  const auto renderedBase = RenderDocumentWithActiveBackend(base);
+  editor::tests::ExpectMismatchCountAbove(renderedAnimated, renderedBase,
+                                          "convolve_kernel_unit_length_changes_pixels", 0);
+  editor::tests::CompareBitmapToBitmap(renderedAnimated, renderedExpected,
+                                       "convolve_kernel_unit_length_animated",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

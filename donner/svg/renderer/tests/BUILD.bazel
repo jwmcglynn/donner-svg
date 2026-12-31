@@ -287,6 +287,7 @@ donner_cc_library(
     visibility = [
         "//donner/lottie:__pkg__",
         "//donner/script:__pkg__",
+        "//donner/svg:__subpackages__",
     ],
     implementation_deps = [
         "//donner/svg/renderer",
@@ -1437,6 +1438,35 @@ donner_cc_test(
         "//donner/svg/resources:resource_loader_interface",
         "//donner/svg/resources:url_reference",
         "//donner/svg/text:text_tier_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "external_paint_server_tests",
+    srcs = ["ExternalPaintServer_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "no_text",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        ":renderer_test_backend",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base:threading_config",
+        "//donner/base/encoding:base64",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/components:document_resource_family_budget",
+        "//donner/svg/components/resources:resource_manager_context",
+        "//donner/svg/compositor",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/resources:resource_loader_interface",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -3584,6 +3614,20 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "filter_function_region_tests",
+    srcs = ["FilterFunctionRegion_tests.cc"],
+    opens_gpu_device = True,
+    variants = ["geode"],
+    deps = [
+        ":image_comparison_test_fixture",
+        ":renderer_test_backend",
+        ":rgba_test_matchers",
+        "//donner/svg/tests:parser_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "fractional_clip_tests",
     srcs = ["FractionalClip_tests.cc"],
     opens_gpu_device = True,
@@ -4101,6 +4145,51 @@ donner_perf_cc_test(
         "@com_google_gtest//:gtest_main",
     ],
 )
+
+donner_cc_test(
+    name = "lottie_image_svg_tests_impl",
+    srcs = ["LottieImageSvg_tests.cc"],
+    # Runs only in the transitioned variants below, which enable Lottie.
+    tags = ["manual"],
+    target_compatible_with = select({
+        "//donner/lottie:lottie_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":renderer_test_backend",
+        "//donner/base",
+        "//donner/base/encoding:base64",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/components:document_resource_family_budget",
+        "//donner/svg/components/animation:animation_system",
+        "//donner/svg/components/resources:gif_playback",
+        "//donner/svg/components/resources:resource_manager_context",
+        "//donner/svg/parser",
+        "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/resources:resource_loader_interface",
+        "//third_party:zlib",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+[
+    donner_multi_transitioned_test(
+        name = "lottie_image_svg_tests" + ("" if backend == "tiny_skia" else "_geode"),
+        dep = ":lottie_image_svg_tests_impl",
+        lottie = "true",
+        opens_gpu_device = True,
+        renderer_backend = backend,
+        testonly = True,
+        text = "true",
+    )
+    for backend in [
+        "tiny_skia",
+        "geode",
+    ]
+]
 
 geode_threading_incompatibility_tests()
 

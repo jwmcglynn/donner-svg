@@ -1103,14 +1103,32 @@ public:
   bool parseAnimatedCssProperty(std::string_view name, std::string_view value);
 
   /**
-   * Returns all CSS property names understood by this registry.
+   * Returns the names of the CSS properties whose parsed values this registry stores. This leaves
+   * out properties such as `cx` and `transform`, see \ref supportedPropertyNames.
    *
    * The names preserve registry insertion order and are suitable for editor tooling such as
    * autocomplete.
    *
-   * @return Known CSS property names.
+   * @return Names of the stored CSS properties.
    */
   static std::span<const std::string_view> propertyNames();
+
+  /**
+   * Returns the names of all CSS properties that \ref supportsDeclaration can accept: those of
+   * \ref propertyNames, and the properties that this registry checks but that other systems parse,
+   * such as `cx`, `transform` and `stop-opacity`.
+   *
+   * @return Names of the supported CSS properties in alphabetical order, each of them once.
+   */
+  static std::span<const std::string_view> supportedPropertyNames();
+
+  /**
+   * Returns true if \p name is one of \ref supportedPropertyNames. The work does not depend on the
+   * length of \p name, which can come from a script.
+   *
+   * @param name Property name in lower case.
+   */
+  static bool isSupportedPropertyName(std::string_view name);
 
   /**
    * Returns true if a declaration has a known property and a value that parses, which is what the
@@ -1120,6 +1138,23 @@ public:
    * @param declaration Declaration to test.
    */
   static bool supportsDeclaration(const css::Declaration& declaration);
+
+  /**
+   * Like \ref supportsDeclaration, for a declaration of a `style` attribute. This also accepts a
+   * `width` or `height` without a unit, see \ref parseProperty.
+   *
+   * @param declaration Declaration to test.
+   */
+  static bool supportsStyleAttributeDeclaration(const css::Declaration& declaration);
+
+  /**
+   * Returns a declaration of a `style` attribute with the unit `px` if it is a `width` or `height`
+   * other than zero without a unit, or `std::nullopt` if there is no unit to add.
+   *
+   * @param declaration Declaration of a `style` attribute.
+   */
+  static std::optional<css::Declaration> withStyleAttributeUnit(
+      const css::Declaration& declaration);
 
   /**
    * Returns the stable keyword spellings for a named CSS property with a keyword table.

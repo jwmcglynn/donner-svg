@@ -36,6 +36,7 @@ struct ComputedStyleComponent;
 struct ComputedTextComponent;
 struct ComputedTextGeometryComponent;
 struct LoadedImageComponent;
+struct LoadedLottieImageComponent;
 struct LoadedSVGImageComponent;
 struct MaskComponent;
 }  // namespace components
@@ -969,6 +970,11 @@ private:
                           const components::ComputedStyleComponent& style, const PaintParams& paint,
                           const std::optional<ShownTextPatterns>& textPatterns,
                           const std::function<bool()>& shouldCancel = {});
+  /// Draw embedded image, external `<use>`, Lottie, or host render-target content for \p entity.
+  void drawElementEmbeddedContent(Registry& registry,
+                                  const components::RenderingInstanceComponent& instance,
+                                  Entity entity, const components::ComputedStyleComponent& style,
+                                  const EntityHandle& data);
   /// Draw the SVG document an `<image>` references into its viewport.
   void drawElementSvgImage(Registry& registry,
                            const components::RenderingInstanceComponent& instance, Entity entity,
@@ -977,6 +983,10 @@ private:
   void drawElementImage(Registry& registry, const components::RenderingInstanceComponent& instance,
                         Entity entity, const components::ComputedStyleComponent& style,
                         const components::LoadedImageComponent& image);
+  /// Draw a Lottie `<image>` placed in, and clipped to, its viewport.
+  void drawElementLottieImage(Registry& registry,
+                              const components::RenderingInstanceComponent& instance, Entity entity,
+                              const components::LoadedLottieImageComponent& lottieImage);
 
   /**
    * Draw the frame a host bound to the `foreignObject` element @p instance draws, stretched over

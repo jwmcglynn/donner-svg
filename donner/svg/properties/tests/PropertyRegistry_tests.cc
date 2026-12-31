@@ -281,6 +281,40 @@ TEST(PropertyRegistry, PropertyNamesExposeCssRegistryKeys) {
   EXPECT_FALSE(PropertyRegistry::isPresentationAttributeName("marker"));
 }
 
+TEST(PropertyRegistry, SupportedPropertyNamesAddTheNamesOfOtherSystems) {
+  const auto stored = PropertyRegistry::propertyNames();
+  std::vector<std::string_view> expected(stored.begin(), stored.end());
+  expected.insert(expected.end(), {"cx", "cy", "d", "flood-opacity", "height", "r", "rx", "ry",
+                                   "stop-opacity", "transform", "width", "x", "y"});
+  std::ranges::sort(expected);
+  EXPECT_THAT(PropertyRegistry::supportedPropertyNames(), testing::ElementsAreArray(expected));
+}
+
+/// Scripts get one accessor for each name, so a name must not be in two of the lists.
+TEST(PropertyRegistry, SupportedPropertyNamesAreUnique) {
+  const auto names = PropertyRegistry::supportedPropertyNames();
+  const auto duplicate = std::ranges::adjacent_find(names);
+  EXPECT_THAT(duplicate, Eq(names.end())) << *duplicate << " is there twice";
+}
+
+TEST(PropertyRegistry, IsSupportedPropertyName) {
+  for (const std::string_view name : PropertyRegistry::supportedPropertyNames()) {
+    EXPECT_TRUE(PropertyRegistry::isSupportedPropertyName(name)) << name;
+  }
+  for (const std::string_view name : {"", "a", "c", "cxx", "strok", "zz", "--cx", "CX"}) {
+    EXPECT_FALSE(PropertyRegistry::isSupportedPropertyName(name)) << name;
+  }
+}
+
+TEST(PropertyRegistry, EverySupportedPropertyNameHasASupportedDeclaration) {
+  for (const std::string_view name : PropertyRegistry::supportedPropertyNames()) {
+    SCOPED_TRACE(name);
+    const auto declarations = css::CSS::ParseStyleAttribute(std::string(name) + ": inherit");
+    ASSERT_THAT(declarations, testing::SizeIs(1));
+    EXPECT_TRUE(PropertyRegistry::supportsDeclaration(declarations.front()));
+  }
+}
+
 TEST(Property, GetStoredValueOnlyReturnsExplicitConcreteValue) {
   Property<int> property("integer", []() -> std::optional<int> { return 5; });
   EXPECT_EQ(property.get(), 5);
@@ -1951,6 +1985,7 @@ TEST(PropertyRegistry, OtherCssNeedsAUnitForASize) {
                 Optional(testing::_));
     EXPECT_THAT(registry.unparsedProperties, testing::IsEmpty());
     EXPECT_FALSE(PropertyRegistry::supportsDeclaration(declarations.front()));
+    EXPECT_TRUE(PropertyRegistry::supportsStyleAttributeDeclaration(declarations.front()));
   }
 }
 
