@@ -39,7 +39,7 @@ donner_cc_library(
     hdrs = ["DotLottie.h"],
     implementation_deps = [
         ":json_parser",
-        "@zlib",
+        "//third_party:zlib",
     ],
     visibility = ["//donner/lottie:__subpackages__"],
     deps = [
@@ -130,7 +130,7 @@ donner_cc_test(
     deps = [
         ":dot_lottie",
         "@com_google_gtest//:gtest_main",
-        "@zlib",
+        "//third_party:zlib",
     ],
 )
 
@@ -145,7 +145,7 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/renderer/tests:renderer_test_backend",
         "@com_google_gtest//:gtest_main",
-        "@zlib",
+        "//third_party:zlib",
     ],
 )
 
@@ -164,7 +164,7 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/renderer/tests:renderer_test_backend",
         "@com_google_gtest//:gtest_main",
-        "@zlib",
+        "//third_party:zlib",
     ],
 )
 
