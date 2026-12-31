@@ -18,10 +18,11 @@ constexpr int kBytesPerCall = 976;
 constexpr int kMoreBytesForCallInternal = 400;
 
 /// What a call from the engine into Donner counts for. It has to be enough for all functions of
-/// Donner between a function of the script and the next one. Moving the focus sets it, which sends
-/// an event to a listener. Functions that call no script can need more, but they end before the
-/// next ones start. They use the stack that the limit leaves free.
-constexpr int kBytesPerDonnerCall = 13056;
+/// Donner between a function of the script and the next one. Moving the focus sets it, which takes
+/// the focus from another element first and sends that element an event. Functions that call no
+/// script can need more, but they end before the next ones start. They use the stack that the limit
+/// leaves free.
+constexpr int kBytesPerDonnerCall = 13824;
 
 int BytesOf(const void* function) {
   return function == donner_quickjs_call_internal ? kBytesPerCall + kMoreBytesForCallInternal
