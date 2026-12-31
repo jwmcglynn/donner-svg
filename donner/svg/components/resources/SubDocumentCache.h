@@ -152,6 +152,10 @@ public:
   /// Return true when the URL has a negative cache entry.
   bool isRejected(const RcString& resolvedUrl) const;
 
+  /// Give the next parse of each file its own reservation, because the content of files can be
+  /// different now. Reservations that threads already hold stay valid.
+  void endReservationSharing();
+
   /// Clear failed-URL entries when the application replaces its resource loader.
   void clearFailures();
 

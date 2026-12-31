@@ -272,7 +272,7 @@ public:
   void setProcessingMode(ProcessingMode mode) {
     if (processingMode_ != mode) {
       processingMode_ = mode;
-      cacheGeneration_ = NextCacheGeneration();
+      startCacheGeneration();
     }
   }
 
@@ -297,7 +297,7 @@ public:
     svgParseCallback_ =
         std::make_shared<const SubDocumentCache::ParseCallback>(std::move(callback));
     svgParseCallbackIsBuiltIn_ = false;
-    cacheGeneration_ = NextCacheGeneration();
+    startCacheGeneration();
   }
 
   /**
@@ -440,6 +440,9 @@ private:
 
   static uint64_t NextCacheGeneration();
   uint64_t cacheGeneration_ = NextCacheGeneration();
+
+  /// Change \ref cacheGeneration, and let no new parse share the content of one in progress.
+  void startCacheGeneration();
 
   void onStylesheetDestroy(Registry& registry, Entity entity);
 

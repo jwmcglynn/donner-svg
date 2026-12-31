@@ -236,6 +236,10 @@ bool SubDocumentCache::isRejected(const RcString& resolvedUrl) const {
   return rejectAll_ || rejected_.contains(resolvedUrl);
 }
 
+void SubDocumentCache::endReservationSharing() {
+  reservations_.clear();
+}
+
 void SubDocumentCache::clearFailures() {
   rejected_.clear();
   rejectAll_ = false;

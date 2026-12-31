@@ -1052,8 +1052,15 @@ uint64_t ResourceManagerContext::NextCacheGeneration() {
   return next.fetch_add(1, std::memory_order_relaxed);
 }
 
-void ResourceManagerContext::setResourceLoader(std::unique_ptr<ResourceLoaderInterface>&& loader) {
+void ResourceManagerContext::startCacheGeneration() {
   cacheGeneration_ = NextCacheGeneration();
+  if (auto* cache = registry_.ctx().find<SubDocumentCache>()) {
+    cache->endReservationSharing();
+  }
+}
+
+void ResourceManagerContext::setResourceLoader(std::unique_ptr<ResourceLoaderInterface>&& loader) {
+  startCacheGeneration();
   inFlightReservedFetchAttempts_ = 0;
   layeredFontOrderRevision_.reset();
   failedImageUrls_.clear();
