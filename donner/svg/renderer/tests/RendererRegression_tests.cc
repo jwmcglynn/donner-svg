@@ -19140,6 +19140,22 @@ void ExpectMiddlePixelInEachFrame(SVGDocument& document, const std::array<uint8_
   }
 }
 
+/// Draws \p document, whose mask has a black box at the right, three times with one renderer.
+/// Expects that the mask shows the middle, or nothing if \p refused, and never what the box hides.
+void ExpectMiddleWithoutBoxInEachFrame(SVGDocument& document, bool refused) {
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  for (int frame = 0; frame < 3; ++frame) {
+    SCOPED_TRACE(testing::Message() << "frame=" << frame);
+    renderer->draw(document);
+    const RendererBitmap image = renderer->takeSnapshot();
+    EXPECT_THAT(PixelAt(image, 32, 32),
+                testing::ElementsAreArray(refused ? std::array<uint8_t, 4>{0, 0, 0, 0}
+                                                  : std::array<uint8_t, 4>{0, 128, 0, 255}));
+    EXPECT_THAT(PixelAt(image, 52, 32), testing::ElementsAre(0, 0, 0, 0)) << "behind the box";
+  }
+}
+
 /// \ref ExpectMiddlePixelInEachFrame for \ref DocumentWithMask.
 void ExpectPixelBehindMaskInEachFrame(std::string_view maskContent,
                                       const std::array<uint8_t, 4>& expected) {
@@ -20115,15 +20131,19 @@ TEST_F(RendererRegressionTests, MaskWithAnImageWithoutAPathDoesNotShowWhatItHide
       EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg";
   for (const bool refused : {false, true}) {
     SCOPED_TRACE(testing::Message() << "refused=" << refused);
-    SVGDocument document = DocumentWithMask(content);
+    components::DocumentResourceFamilyBudget::Limits limits;
     if (refused) {
-      components::DocumentResourceFamilyBudget::Limits limits;
       limits.geometryBytes = kPreparedPathBytes;
-      document.registry().ctx().insert_or_assign(components::DocumentResourceFamilyContext{
-          std::make_shared<components::DocumentResourceFamilyBudget>(limits)});
     }
-    ExpectMiddlePixelInEachFrame(document, refused ? std::array<uint8_t, 4>{0, 0, 0, 0}
-                                                   : std::array<uint8_t, 4>{0, 128, 0, 255});
+    // The document of the image gets the budget that the settings have when they are parsed.
+    SVGDocument::Settings settings;
+    settings.resourceFamilyBudget =
+        std::make_shared<components::DocumentResourceFamilyBudget>(limits);
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(SourceWithMask(content), warnings,
+                                              parser::SVGParser::Options(), std::move(settings));
+    ASSERT_THAT(parsed, NoParseError());
+    ExpectMiddleWithoutBoxInEachFrame(parsed.result(), refused);
   }
 }
 
@@ -23866,8 +23886,7 @@ TEST_F(RendererRegressionTests, MaskWithAClipAroundAFileWithoutItsPathDoesNotSho
                                            R"svg(<rect width="64" height="64" fill="white"/>)svg" +
                                            std::string(content)),
                             files, limits);
-      ExpectMiddlePixelInEachFrame(document, refused ? std::array<uint8_t, 4>{0, 0, 0, 0}
-                                                     : std::array<uint8_t, 4>{0, 128, 0, 255});
+      ExpectMiddleWithoutBoxInEachFrame(document, refused);
     }
   }
 }
