@@ -17952,21 +17952,20 @@ TEST_F(RendererRegressionTests, CssMaskTinySkiaSurfaceRejectionStopsRemainingCom
 }
 
 TEST_F(RendererRegressionTests, CssMaskNestedMaskBudgetExhaustionClearsEnclosingExcludeMask) {
-  // The two layers of the element take two passes, and the layers of the first nested shape take
-  // four. The second shape gets only two of its four passes, and the third one none.
-  constexpr std::uint64_t kPasses = 8;
+  // The two layers of the element take two passes. The nested shape needs three, because its last
+  // `none` takes none, and gets only two. The nested mask then has no coverage, and `exclude` would
+  // show the element if the loss did not reach the enclosing mask.
+  constexpr std::uint64_t kPasses = 4;
   const std::string innerMaskList = "url(#inner), none, none, none";
-  std::string nestedShapes;
-  for (int i = 0; i < 3; ++i) {
-    nestedShapes += R"svg(<rect class="exhaust" width="16" height="16" fill="white"/>)svg";
-  }
+  const std::string nestedShape =
+      R"svg(<rect class="exhaust" width="16" height="16" fill="white"/>)svg";
   const std::string source =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)svg"
       R"svg(<defs>)svg"
       R"svg(<mask id="opaque"><rect width="16" height="16" fill="white"/></mask>)svg"
       R"svg(<mask id="inner"><rect width="16" height="16" fill="white"/></mask>)svg"
       "<mask id=\"nested\">" +
-      nestedShapes +
+      nestedShape +
       "</mask>"
       "</defs>"
       "<style>rect.exhaust { mask-image: " +
