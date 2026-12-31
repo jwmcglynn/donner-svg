@@ -2,7 +2,10 @@
 /// @file
 
 #include <cstdint>
+#include <optional>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/svg/compositor/ScopedCompositorHint.h"
@@ -20,7 +23,11 @@ namespace donner::svg::compositor {
  * `pushClip` / `pushMask` / `pushFilterLayer` path when no hint is published
  * (that inline path is what entities under compositing-breaking ancestors
  * already use), so narrowing the scope trades retained-layer caching for
- * per-frame re-render cost without changing pixels.
+ * re-render cost without changing pixels.
+ *
+ * An inline blend mode needs everything below it in the same raster. In
+ * `FilterOnly`, `CompositorController` therefore gives no layer to content
+ * below such an element; see `MandatoryHintDetector::lastBackdropBlendDrawOrder`.
  */
 enum class MandatoryHintScope : uint8_t {
   /// Publish hints for every signal: `isolatedLayer` (opacity < 1,
@@ -65,7 +72,9 @@ struct MandatoryHintDetectorStats {
  *   - `mask.has_value()` (SVG `mask`).
  *
  * Under `MandatoryHintScope::FilterOnly`, only the filter signal qualifies;
- * the other signals render through the driver's inline isolation path.
+ * the other signals render through the driver's inline isolation path. The
+ * detector then also finds the last element that blends with the content below
+ * it, because no layer may lie below that element.
  *
  * Other fallback-inducing features (`clipPath`, markers, external paint
  * servers) intentionally do NOT force a mandatory promotion - that's the
@@ -112,8 +121,11 @@ public:
 
   /// Drop all held hints. Callers use this when the registry is being reset
   /// (e.g. `CompositorController::resetAllLayers`) so stale hints don't
-  /// linger into the rebuilt document.
-  void clear() { hints_.clear(); }
+  /// linger into the rebuilt document. Also forgets `lastBackdropBlendDrawOrder()`.
+  void clear() {
+    hints_.clear();
+    lastBackdropBlendDrawOrder_.reset();
+  }
 
   /// Defuse every outstanding hint's registry pointer, then drop them.
   /// Used from `CompositorController::resetAllLayers` when the underlying
@@ -129,7 +141,14 @@ public:
     for (auto& [entity, hint] : hints_) {
       hint.release();
     }
-    hints_.clear();
+    clear();
+  }
+
+  /// Draw order, at the last `reconcile()`, of the last element that blends with content outside
+  /// its parent groups. A layer at or before it would hide content from that element. Always
+  /// `std::nullopt` in \ref MandatoryHintScope::All, where such an element has a layer itself.
+  [[nodiscard]] std::optional<int> lastBackdropBlendDrawOrder() const {
+    return lastBackdropBlendDrawOrder_;
   }
 
   /// Stats from the most recent `reconcile()` call. Zeroed on entry.
@@ -141,12 +160,21 @@ private:
   [[nodiscard]] static bool qualifies(const components::RenderingInstanceComponent& instance,
                                       MandatoryHintScope scope);
 
+  /// Returns true if @p entity must have a layer: it qualifies and can be drawn by itself.
+  /// @p drawnContent is the result of `DrawnContentDrawOrders`.
+  [[nodiscard]] bool needsLayer(Registry& registry, Entity entity,
+                                const components::RenderingInstanceComponent& instance,
+                                const std::vector<std::pair<int, int>>& drawnContent) const;
+
   /// Which signals publish hints. Fixed at construction; a consumer that
   /// changes scope reconstructs its compositor.
   MandatoryHintScope scope_ = MandatoryHintScope::All;
 
   /// One scoped `Mandatory` hint per currently-qualifying entity.
   std::unordered_map<Entity, ScopedCompositorHint> hints_;
+
+  /// See \ref lastBackdropBlendDrawOrder.
+  std::optional<int> lastBackdropBlendDrawOrder_;
 
   MandatoryHintDetectorStats stats_;
 };
