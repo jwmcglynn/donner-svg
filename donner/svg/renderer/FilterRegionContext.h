@@ -1042,6 +1042,29 @@ inline std::optional<FilterInputBuffer> PixelAlignedFilterRaster(
                            static_cast<int>(-left), static_cast<int>(-top)};
 }
 
+/// \p input, the bounds of what the last primitive of \p graph reads, with the part of its blur
+/// that this primitive can move into the \p viewport if it is a drop shadow.
+inline Box2d IncludeVisibleShadowBlur(const Box2d& input, const components::FilterGraph& graph,
+                                      const Transform2d& deviceFromFilter,
+                                      const Vector2d& viewport) {
+  const auto* shadow =
+      std::get_if<components::filter_primitive::DropShadow>(&graph.nodes.back().primitive);
+  if (!shadow) {
+    return input;
+  }
+  // INVARIANT: A drop shadow blurs its input before it moves the result, so the part of the blur
+  // that the offset can move into view must fit into the raster as well.
+  const FilterInputMarginBuilder builder = MakeFilterInputMarginBuilder(graph, deviceFromFilter);
+  const Vector2d blur =
+      FinishFilterReach(builder.blurReach(shadow->stdDeviationX, shadow->stdDeviationY));
+  const Vector2d shift = builder.offsetReach(shadow->dx, shadow->dy);
+  const Vector2d room(shift.x > 0.0 ? shift.x + 1.0 : 0.0, shift.y > 0.0 ? shift.y + 1.0 : 0.0);
+  const std::optional<Box2d> blurred =
+      IntersectFilterBoxes(Box2d(input.topLeft - blur, input.bottomRight + blur),
+                           Box2d(Vector2d::Zero() - room, viewport + room));
+  return blurred ? Box2d::Union(input, *blurred) : input;
+}
+
 /**
  * Lay out the input raster for a filter layer without a filter region, such as a CSS filter
  * function. It is the viewport, and past each edge as much of \ref
@@ -1079,22 +1102,8 @@ inline FilterInputBuffer ComputeUnboundedFilterInputBuffer(const components::Fil
     const Vector2d before =
         ComputeFilterSamplingReach(graph, deviceFromFilter, graph.nodes.size() - 1).pixels;
     moved = Box2d(content.topLeft - before, content.bottomRight + before);
-    // INVARIANT: A drop shadow blurs its input before it moves the result, so of a last one the
-    // part of the blur that the offset can move into view must fit as well.
-    if (const auto* shadow =
-            std::get_if<components::filter_primitive::DropShadow>(&graph.nodes.back().primitive)) {
-      const FilterInputMarginBuilder builder =
-          MakeFilterInputMarginBuilder(graph, deviceFromFilter);
-      const Vector2d blur =
-          FinishFilterReach(builder.blurReach(shadow->stdDeviationX, shadow->stdDeviationY));
-      const Vector2d shift = builder.offsetReach(shadow->dx, shadow->dy);
-      const Vector2d room(shift.x > 0.0 ? shift.x + 1.0 : 0.0, shift.y > 0.0 ? shift.y + 1.0 : 0.0);
-      if (const std::optional<Box2d> blurred = IntersectFilterBoxes(
-              Box2d(moved.topLeft - blur, moved.bottomRight + blur),
-              Box2d(Vector2d::Zero() - room, Vector2d(viewportWidth, viewportHeight) + room))) {
-        moved = Box2d::Union(moved, *blurred);
-      }
-    }
+    moved = IncludeVisibleShadowBlur(moved, graph, deviceFromFilter,
+                                     Vector2d(viewportWidth, viewportHeight));
   }
   const FilterInputAxis x =
       RoundFilterInputAxis(LayoutFilterInputAxis({moved.topLeft.x, moved.bottomRight.x}, reach.x,
