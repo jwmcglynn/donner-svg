@@ -1125,6 +1125,7 @@ global.Document.prototype:
   constructor
   createElementNS
   documentElement
+  elementFromPoint
   getElementById
   getElementsByClassName
   getElementsByTagName
