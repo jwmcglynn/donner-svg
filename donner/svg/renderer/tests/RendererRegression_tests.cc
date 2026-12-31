@@ -21321,55 +21321,77 @@ TEST_F(RendererRegressionTests, RotatedShapePastDoubleDoesNotChangeOtherShapes) 
   }
 }
 
-/// Expects that the shape of \p label, which \p draw draws, loses nothing without a paint that
-/// leaves a mark.
-void ExpectNoLossOfAHugeBoxWithoutAPaint(
-    std::string_view label,
+/// A paint for \ref ExpectNoLossOfAHugeBox.
+struct LabeledPaint {
+  std::string_view label;
+  PaintParams paint;
+};
+
+LabeledPaint NoPaint() {
+  PaintParams paint;
+  paint.fill = PaintServer::None{};
+  paint.stroke = PaintServer::None{};
+  return {"none", paint};
+}
+
+LabeledPaint TransparentPaint() {
+  PaintParams paint;
+  paint.fill = PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 0)));
+  paint.stroke = PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 0)));
+  return {"transparent", paint};
+}
+
+LabeledPaint BlackPaintWithOpacity0() {
+  PaintParams paint;
+  paint.fill = PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)));
+  paint.stroke = PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)));
+  paint.fillOpacity = 0.0;
+  paint.strokeOpacity = 0.0;
+  return {"opacity_0", paint};
+}
+
+/// Expects that the shape of \p label, which \p draw draws, loses nothing with \p paints that leave
+/// no mark.
+void ExpectNoLossOfAHugeBox(
+    std::string_view label, std::initializer_list<LabeledPaint> paints,
     const std::function<void(RendererInterface&, const Box2d&, const StrokeParams&)>& draw) {
-  const auto withPaint = [](components::ResolvedPaintServer fill,
-                            components::ResolvedPaintServer stroke) {
-    PaintParams paint;
-    paint.fill = std::move(fill);
-    paint.stroke = std::move(stroke);
-    return paint;
-  };
-  const PaintServer::Solid black(css::Color(css::RGBA(0, 0, 0, 255)));
-  const PaintServer::Solid clear(css::Color(css::RGBA(0, 0, 0, 0)));
-  PaintParams withoutOpacity = withPaint(black, black);
-  withoutOpacity.fillOpacity = 0.0;
-  withoutOpacity.strokeOpacity = 0.0;
-  const std::pair<std::string_view, PaintParams> paints[] = {
-      {"none", withPaint(PaintServer::None{}, PaintServer::None{})},
-      {"transparent", withPaint(clear, clear)},
-      {"opacity_0", withoutOpacity},
-  };
   StrokeParams stroke;
   stroke.strokeWidth = 1.0;
-  for (const auto& [paintLabel, paint] : paints) {
-    SCOPED_TRACE(paintLabel);
-    ExpectPixelBehindMaskWithHugeBox(
-        {label,
-         [&, &paint = paint](RendererInterface& renderer, const Box2d& box) {
-           renderer.setPaint(paint);
-           draw(renderer, box, stroke);
-         }},
-        {0, 128, 0, 255});
+  for (const LabeledPaint& labeledPaint : paints) {
+    SCOPED_TRACE(labeledPaint.label);
+    ExpectPixelBehindMaskWithHugeBox({label,
+                                      [&](RendererInterface& renderer, const Box2d& box) {
+                                        renderer.setPaint(labeledPaint.paint);
+                                        draw(renderer, box, stroke);
+                                      }},
+                                     {0, 128, 0, 255});
   }
 }
 
 /// The same boxes lose nothing without a paint that leaves a mark.
 TEST_F(RendererRegressionTests, MaskWithAnInvisibleRectThatCannotBeDrawnShowsItsContent) {
-  ExpectNoLossOfAHugeBoxWithoutAPaint(
-      "rect", [](RendererInterface& renderer, const Box2d& box, const StrokeParams& stroke) {
-        renderer.drawRect(box, stroke);
-      });
+  ExpectNoLossOfAHugeBox("rect", {NoPaint(), TransparentPaint(), BlackPaintWithOpacity0()},
+                         [](RendererInterface& renderer, const Box2d& box,
+                            const StrokeParams& stroke) { renderer.drawRect(box, stroke); });
 }
 
-TEST_F(RendererRegressionTests, MaskWithAnInvisibleEllipseThatCannotBeDrawnShowsItsContent) {
-  ExpectNoLossOfAHugeBoxWithoutAPaint(
-      "ellipse", [](RendererInterface& renderer, const Box2d& box, const StrokeParams& stroke) {
-        renderer.drawEllipse(box, stroke);
-      });
+/// The same for ellipses. The paints have separate tests, because an ellipse takes long to draw.
+void ExpectNoLossOfAHugeEllipse(const LabeledPaint& paint) {
+  ExpectNoLossOfAHugeBox("ellipse", {paint},
+                         [](RendererInterface& renderer, const Box2d& box,
+                            const StrokeParams& stroke) { renderer.drawEllipse(box, stroke); });
+}
+
+TEST_F(RendererRegressionTests, MaskWithAnUnpaintedEllipseThatCannotBeDrawnShowsItsContent) {
+  ExpectNoLossOfAHugeEllipse(NoPaint());
+}
+
+TEST_F(RendererRegressionTests, MaskWithATransparentEllipseThatCannotBeDrawnShowsItsContent) {
+  ExpectNoLossOfAHugeEllipse(TransparentPaint());
+}
+
+TEST_F(RendererRegressionTests, MaskWithAnEllipseOfOpacity0ThatCannotBeDrawnShowsItsContent) {
+  ExpectNoLossOfAHugeEllipse(BlackPaintWithOpacity0());
 }
 
 TEST_F(RendererRegressionTests, MaskWithAnInvisibleImageThatCannotBeDrawnShowsItsContent) {
@@ -21950,6 +21972,8 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
     const char* completeStyle = "";
   };
   const auto noLimit = [](RendererInterface&) {};
+  // The documents within the limits differ only in this style, so each one is drawn once.
+  std::set<std::string_view> checkedCompleteStyles;
   for (const Case& c : {
            Case{"layers over the limit of one mask", "mask-image: " + tooManyLayers, noLimit},
            Case{"gradient stops of the frame",
@@ -21980,6 +22004,7 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
     if (NeedsFiltersThatAreNotBuiltIn(c.shapeStyle)) {
       continue;
     }
+    const bool checksCompleteStyle = checkedCompleteStyles.insert(c.completeStyle).second;
     for (const char* hostMask : {"url(#m)", "url(#m), none"}) {
       for (const ThreadingMode mode :
            {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
@@ -22019,9 +22044,11 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
           return frames;
         };
 
-        for (const RendererBitmap& complete : drawTwoFrames(/*limited=*/false)) {
-          ASSERT_THAT(PixelAt(complete, 16, 24), testing::ElementsAre(0, 128, 0, 255));
-          ASSERT_THAT(PixelAt(complete, 48, 24), testing::ElementsAre(0, 0, 0, 0));
+        if (checksCompleteStyle) {
+          for (const RendererBitmap& complete : drawTwoFrames(/*limited=*/false)) {
+            ASSERT_THAT(PixelAt(complete, 16, 24), testing::ElementsAre(0, 128, 0, 255));
+            ASSERT_THAT(PixelAt(complete, 48, 24), testing::ElementsAre(0, 0, 0, 0));
+          }
         }
         int frame = 0;
         for (const RendererBitmap& actual : drawTwoFrames(/*limited=*/true)) {
@@ -22431,7 +22458,8 @@ TEST_F(RendererRegressionTests, GradientMaskWithoutAClipCoversOnlyWhatAnEnclosin
 
 /// A shape that cannot be drawn is no loss under a clip that leaves nothing visible. The shapes
 /// after it are still drawn, whether they hide the content or show it.
-TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsALossUnderAnEmptyClip) {
+/// \p embedded puts the content of the mask into an embedded document.
+void ExpectWhatFollowsALossUnderAnEmptyClip(bool embedded) {
   const std::string lost =
       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/><rect width="1" height="1"/>)svg";
   struct ClippedLoss {
@@ -22472,26 +22500,24 @@ TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsALossUnderAnEmptyClip) 
     for (const LastShape& shape : kLastShapes) {
       const std::string rest = std::string(kEmptyClips) + loss.element + std::string(shape.last);
       const RendererBitmap expected = ImageOf(shape.expected);
-      for (const bool embedded : {false, true}) {
-        for (const char* mask : {"url(#m)", "url(#m) luminance", "url(#m), none"}) {
-          for (const ThreadingMode mode :
-               {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
-            SCOPED_TRACE(testing::Message()
-                         << loss.name << ", " << shape.name << ", " << mask << ", embedded "
-                         << embedded << ", snapshot " << (mode == ThreadingMode::ConcurrentDom));
-            SVGDocument document = ParseSvg(
-                R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
-                  <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg" +
-                std::string(shape.first) + (embedded ? embed(rest) : rest) +
-                R"svg(</mask><rect width="64" height="64" fill="#008000" style="mask: )svg" + mask +
-                R"svg("/></svg>)svg");
-            document.setThreadingMode(mode);
-            for (int frame = 0; const RendererBitmap& actual : DrawThreeFrames(document)) {
-              SCOPED_TRACE(testing::Message() << "frame=" << frame++);
-              editor::tests::CompareBitmapToBitmap(actual, expected,
-                                                   "mask_layers_with_a_loss_under_a_clip",
-                                                   editor::tests::PixelmatchIdentityParams());
-            }
+      for (const char* mask : {"url(#m)", "url(#m) luminance", "url(#m), none"}) {
+        for (const ThreadingMode mode :
+             {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+          SCOPED_TRACE(testing::Message()
+                       << loss.name << ", " << shape.name << ", " << mask << ", embedded "
+                       << embedded << ", snapshot " << (mode == ThreadingMode::ConcurrentDom));
+          SVGDocument document = ParseSvg(
+              R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg" +
+              std::string(shape.first) + (embedded ? embed(rest) : rest) +
+              R"svg(</mask><rect width="64" height="64" fill="#008000" style="mask: )svg" + mask +
+              R"svg("/></svg>)svg");
+          document.setThreadingMode(mode);
+          for (int frame = 0; const RendererBitmap& actual : DrawThreeFrames(document)) {
+            SCOPED_TRACE(testing::Message() << "frame=" << frame++);
+            editor::tests::CompareBitmapToBitmap(actual, expected,
+                                                 "mask_layers_with_a_loss_under_a_clip",
+                                                 editor::tests::PixelmatchIdentityParams());
           }
         }
       }
@@ -22499,25 +22525,25 @@ TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsALossUnderAnEmptyClip) 
   }
 }
 
-/// A loss that the driver finds, and not the renderer, hides the masked element if one could see
-/// the loss, and only then. This does not depend on whether the renderer draws a snapshot, on the
-/// kind of mask, or on whether the loss is in an embedded document.
-TEST_F(RendererRegressionTests, MaskLayersShowTheSameThroughASnapshotIfTheDriverLosesContent) {
-  struct Loss {
-    std::string_view label;
-    std::string definitions;
-    std::string attributes;  ///< Attributes of a shape that is lost.
-  };
-  const std::string tooManyLayers = GradientsOverTheLayerLimit();
-  const std::string merge = R"svg(filter="url(#merge)")svg";
-  const std::string refusedImage = R"svg(filter="url(#refused-image)")svg";
-  const Loss losses[] = {
-      {"pattern", std::string(kDefinitionsThatCannotBeDrawn), R"svg(fill="url(#tile)")svg"},
-      {"clip", ClipPathsWithManyReferences(), R"svg(clip-path="url(#nested64)")svg"},
-      {"mask", "", R"svg(style="mask-image: )svg" + tooManyLayers + R"svg(")svg"},
-      {"filter", FiltersThatLoseContent(merge), merge},
-      {"filter_image", FiltersThatLoseContent(refusedImage), refusedImage},
-  };
+TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsALossUnderAnEmptyClip) {
+  ExpectWhatFollowsALossUnderAnEmptyClip(/*embedded=*/false);
+}
+
+TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsALossUnderAnEmptyClipInAnImage) {
+  ExpectWhatFollowsALossUnderAnEmptyClip(/*embedded=*/true);
+}
+
+/// Content of a mask that the driver loses, and not the renderer.
+struct LossOfTheDriver {
+  std::string_view label;
+  std::string definitions;
+  std::string attributes;  ///< Attributes of a shape that is lost.
+};
+
+/// Expects that each of \p losses hides the masked element if one could see the loss, and only
+/// then. This does not depend on whether the renderer draws a snapshot, on the kind of mask, or on
+/// whether the loss is in an embedded document.
+void ExpectTheSameThroughASnapshot(std::initializer_list<LossOfTheDriver> losses) {
   struct Group {
     std::string_view label;
     std::string_view start;
@@ -22539,10 +22565,7 @@ TEST_F(RendererRegressionTests, MaskLayersShowTheSameThroughASnapshotIfTheDriver
   };
   const RendererBitmap all = ImageOf(R"svg(<rect width="64" height="64" fill="#008000"/>)svg");
   const RendererBitmap nothing = ImageOf("");
-  for (const Loss& loss : losses) {
-    if (NeedsFiltersThatAreNotBuiltIn(loss.attributes)) {
-      continue;
-    }
+  for (const LossOfTheDriver& loss : losses) {
     const std::string lost = "<defs>" + loss.definitions +
                              R"svg(</defs><rect width="64" height="64" )svg" + loss.attributes +
                              "/>";
@@ -22573,6 +22596,24 @@ TEST_F(RendererRegressionTests, MaskLayersShowTheSameThroughASnapshotIfTheDriver
       }
     }
   }
+}
+
+TEST_F(RendererRegressionTests, MaskLayersShowTheSameThroughASnapshotIfTheDriverLosesContent) {
+  ExpectTheSameThroughASnapshot({
+      {"pattern", std::string(kDefinitionsThatCannotBeDrawn), R"svg(fill="url(#tile)")svg"},
+      {"clip", ClipPathsWithManyReferences(), R"svg(clip-path="url(#nested64)")svg"},
+      {"mask", "", R"svg(style="mask-image: )svg" + GradientsOverTheLayerLimit() + R"svg(")svg"},
+  });
+}
+
+TEST_F(RendererRegressionTests, MaskLayersShowTheSameThroughASnapshotIfAFilterLosesContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  const std::string merge = R"svg(filter="url(#merge)")svg";
+  const std::string refusedImage = R"svg(filter="url(#refused-image)")svg";
+  ExpectTheSameThroughASnapshot({
+      {"filter", FiltersThatLoseContent(merge), merge},
+      {"filter_image", FiltersThatLoseContent(refusedImage), refusedImage},
+  });
 }
 
 /// What a filter loses is no loss for a mask if the clip or the opacity of the filtered element
