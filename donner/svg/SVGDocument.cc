@@ -1178,7 +1178,7 @@ void ReconcileImageComponentHref(EntityHandle handle, const std::optional<RcStri
   if (removeWhenEmpty && nextHref.empty()) {
     if (existing) {
       handle.remove<components::ImageComponent, components::LoadedImageComponent,
-                    components::LoadedSVGImageComponent>();
+                    components::LoadedSVGImageComponent, components::LoadedLottieImageComponent>();
       components::LayoutSystem().invalidate(handle);
     }
     return;
@@ -1188,7 +1188,8 @@ void ReconcileImageComponentHref(EntityHandle handle, const std::optional<RcStri
   }
   if (!existing || prevHref != nextHref) {
     handle.get_or_emplace<components::ImageComponent>().href = nextHref;
-    handle.remove<components::LoadedImageComponent, components::LoadedSVGImageComponent>();
+    handle.remove<components::LoadedImageComponent, components::LoadedSVGImageComponent,
+                  components::LoadedLottieImageComponent>();
     components::LayoutSystem().invalidate(handle);
   }
 }

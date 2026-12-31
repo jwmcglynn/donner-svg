@@ -138,6 +138,9 @@ donner_cc_library(
     local_defines = select({
         ":webp_enabled": ["DONNER_WEBP_ENABLED"],
         "//conditions:default": [],
+    }) + select({
+        "//donner/lottie:lottie_enabled": ["DONNER_LOTTIE_ENABLED"],
+        "//conditions:default": [],
     }),
     visibility = [
         "//donner/svg:__subpackages__",
