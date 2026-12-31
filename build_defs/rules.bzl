@@ -495,6 +495,9 @@ def _multi_transition_impl(settings, attr):
     scripting = settings["//donner/script:scripting"]
     if attr.scripting != "inherit" and not disabled:
         scripting = attr.scripting == "true"
+    lottie = settings["//donner/lottie:lottie"]
+    if attr.lottie != "inherit" and not disabled:
+        lottie = attr.lottie == "true"
     text = settings["//donner/svg/renderer:text"]
     text_full = settings["//donner/svg/renderer:text_full"]
     if attr.full_text_only:
@@ -504,6 +507,7 @@ def _multi_transition_impl(settings, attr):
         text = attr.text == "true" or attr.text_full == "true"
         text_full = attr.text_full == "true"
     return {
+        "//donner/lottie:lottie": lottie,
         "//donner/script:scripting": scripting,
         "//donner/svg/renderer:filters": filters,
         "//donner/svg/renderer:renderer_backend": backend,
@@ -516,6 +520,7 @@ _multi_transition = variant_transition(
     implementation = _multi_transition_impl,
     inputs = [
         "//build_defs:disable_backend_test_transition",
+        "//donner/lottie:lottie",
         "//donner/script:scripting",
         "//donner/svg/renderer:filters",
         "//donner/svg/renderer:renderer_backend",
@@ -524,6 +529,7 @@ _multi_transition = variant_transition(
         "//donner/svg/renderer/geode:enable_geode",
     ],
     outputs = [
+        "//donner/lottie:lottie",
         "//donner/script:scripting",
         "//donner/svg/renderer:filters",
         "//donner/svg/renderer:renderer_backend",
@@ -549,6 +555,7 @@ _donner_multi_transitioned_test = rule(
             cfg = _multi_transition,
         ),
         "filters": _FEATURE_ATTR,
+        "lottie": _FEATURE_ATTR,
         "scripting": _FEATURE_ATTR,
         "renderer_backend": attr.string(
             mandatory = True,
@@ -579,6 +586,7 @@ variant_analysis_test = rule(
     attrs = {
         "dep": attr.label(mandatory = True, cfg = _multi_transition),
         "filters": _FEATURE_ATTR,
+        "lottie": _FEATURE_ATTR,
         "scripting": _FEATURE_ATTR,
         "full_text_only": attr.bool(default = False),
         "renderer_backend": attr.string(default = "inherit", values = ["geode", "inherit"]),
@@ -923,6 +931,7 @@ _donner_multi_transitioned_binary = rule(
             cfg = _multi_transition,
         ),
         "filters": _FEATURE_ATTR,
+        "lottie": _FEATURE_ATTR,
         "scripting": _FEATURE_ATTR,
         "renderer_backend": attr.string(
             mandatory = True,

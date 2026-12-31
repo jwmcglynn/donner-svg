@@ -4103,14 +4103,14 @@ donner_perf_cc_test(
 )
 
 donner_cc_test(
-    name = "lottie_image_svg_tests",
+    name = "lottie_image_svg_tests_impl",
     srcs = ["LottieImageSvg_tests.cc"],
-    opens_gpu_device = True,
+    # Runs only in the transitioned variants below, which enable Lottie.
+    tags = ["manual"],
     target_compatible_with = select({
         "//donner/lottie:lottie_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    variants = ["geode"],
     deps = [
         ":renderer_test_backend",
         "//donner/base",
@@ -4126,10 +4126,26 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/resources:resource_loader_interface",
+        "//third_party:zlib",
         "@com_google_gtest//:gtest_main",
-        "@zlib",
     ],
 )
+
+[
+    donner_multi_transitioned_test(
+        name = "lottie_image_svg_tests" + ("" if backend == "tiny_skia" else "_geode"),
+        dep = ":lottie_image_svg_tests_impl",
+        lottie = "true",
+        opens_gpu_device = True,
+        renderer_backend = backend,
+        testonly = True,
+        text = "true",
+    )
+    for backend in [
+        "tiny_skia",
+        "geode",
+    ]
+]
 
 geode_threading_incompatibility_tests()
 
