@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -11,7 +12,12 @@
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/filter/FilterEffect.h"
+#include "donner/svg/components/filter/FilterSupport.h"
+#include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/compositor/CompositorHintComponent.h"
+#include "donner/svg/core/Isolation.h"
+#include "donner/svg/graph/Reference.h"
 
 namespace donner::svg::compositor {
 
@@ -228,21 +234,72 @@ TEST(MandatoryHintDetectorTest, FilterOnlyScopeFindsTheLastElementThatBlendsWith
     instance.drawOrder = drawOrder;
     return entity;
   };
+  const auto setIsolation = [&registry](Entity entity, Isolation isolation) {
+    auto style = std::make_shared<components::ComputedStyle>();
+    style->properties.isolation.set(isolation, css::Specificity());
+    registry.emplace<components::ComputedStyleComponent>(entity).style = std::move(style);
+  };
   addIsolated(entt::null, 3);
-  const Entity group = addIsolated(entt::null, 5);
-  addIsolated(group, 6);
+  const Entity unisolatedGroup = addIsolated(entt::null, 5);
+  setIsolation(unisolatedGroup, Isolation::Auto);
+  addIsolated(unisolatedGroup, 6);
+  const Entity isolatedGroup = addIsolated(entt::null, 7);
+  setIsolation(isolatedGroup, Isolation::Isolate);
+  addIsolated(isolatedGroup, 8);
   registry.emplace<RenderingInstanceComponent>(makeTreeEntity(registry, entt::null)).drawOrder = 9;
 
   MandatoryHintDetector detector(MandatoryHintScope::FilterOnly);
   detector.reconcile(registry);
-  EXPECT_THAT(detector.lastBackdropBlendDrawOrder(), testing::Optional(5))
-      << "The group isolates its content, and the last element isolates nothing";
+  EXPECT_THAT(detector.lastBackdropBlendDrawOrder(), testing::Optional(6))
+      << "Only a group with an effect that isolates ends the blending of its content";
   detector.clear();
   EXPECT_THAT(detector.lastBackdropBlendDrawOrder(), testing::Eq(std::nullopt));
 
   MandatoryHintDetector allScopeDetector;
   allScopeDetector.reconcile(registry);
   EXPECT_THAT(allScopeDetector.lastBackdropBlendDrawOrder(), testing::Eq(std::nullopt));
+}
+
+// A filter ends the blending of the content only if it is applied.
+TEST(MandatoryHintDetectorTest, FilterOnlyScopeFindsBlendingUnderAFilterThatIsNotApplied) {
+  const FilterEffect blur(FilterEffect::Blur{Lengthd(1), Lengthd(1)});
+  Registry filterRegistry;
+  if (components::ResolveFilterEffects(EntityHandle(filterRegistry, filterRegistry.create()),
+                                       {blur}) == std::nullopt) {
+    GTEST_SKIP() << "This build has no filters";
+  }
+  const FilterEffect missing(FilterEffect::ElementReference(Reference("#missing")));
+  struct Case {
+    const char* name;
+    std::vector<FilterEffect> effects;
+    bool isolates;
+  };
+  const Case kCases[] = {
+      {"function", {blur}, true},
+      {"missing reference", {}, false},
+      {"only none", {FilterEffect::None()}, false},
+      {"missing reference and function", {missing, blur}, false},
+      {"too many functions", std::vector<FilterEffect>(33, blur), false},
+  };
+  for (const Case& item : kCases) {
+    SCOPED_TRACE(item.name);
+    Registry registry;
+    const Entity group = makeTreeEntity(registry, entt::null);
+    auto& groupInstance = registry.emplace<RenderingInstanceComponent>(group);
+    groupInstance.isolatedLayer = true;
+    groupInstance.drawOrder = 1;
+    groupInstance.resolvedFilter = item.effects;
+    registry.emplace<components::ComputedStyleComponent>(group).style =
+        std::make_shared<components::ComputedStyle>();
+    auto& blend = registry.emplace<RenderingInstanceComponent>(makeTreeEntity(registry, group));
+    blend.isolatedLayer = true;
+    blend.drawOrder = 2;
+
+    MandatoryHintDetector detector(MandatoryHintScope::FilterOnly);
+    detector.reconcile(registry);
+    EXPECT_THAT(detector.lastBackdropBlendDrawOrder(),
+                testing::Eq(item.isolates ? std::nullopt : std::optional<int>(2)));
+  }
 }
 
 TEST(MandatoryHintDetectorTest, FilterOnlyScopeSkipsFilterUnderInlineIsolationAncestor) {

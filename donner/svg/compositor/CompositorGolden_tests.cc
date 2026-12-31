@@ -4917,6 +4917,14 @@ constexpr std::string_view kMultiplyRect =
     R"svg(<rect id="blend" x="60" y="10" width="80" height="50" fill="skyblue"
               style="mix-blend-mode: multiply"/>)svg";
 
+/// The same without a blend mode.
+constexpr std::string_view kPlainRect =
+    R"svg(<rect id="blend" x="60" y="10" width="80" height="50" fill="skyblue"/>)svg";
+
+/// Gets a layer from its filter. The filter changes nothing.
+constexpr std::string_view kFilteredRectInCorner =
+    R"svg(<rect x="10" y="85" width="20" height="10" filter="url(#filter)"/>)svg";
+
 /// @p count elements that blend with #below, more than a compositor can have layers.
 std::string ManyMultiplyRects(int count) {
   std::string result;
@@ -4935,16 +4943,24 @@ TEST_F(CompositorGoldenTest, BlendModeReadsAHeldElementBelowInFilterOnlyScope) {
     const char* name;
     std::string body;
     const char* heldSelector;
+    size_t layersAbove = 0;
   };
   const std::string rect(kMultiplyRect);
   const Case kCases[] = {
       {"element", rect, "#below"},
       {"in_group", "<g>" + rect + "</g>", "#below"},
       {"in_clipped_group", R"svg(<g clip-path="url(#clip)">)svg" + rect + "</g>", "#below"},
+      {"in_group_with_missing_filter", R"svg(<g filter="url(#missing)">)svg" + rect + "</g>",
+       "#below"},
       {"forty_elements", ManyMultiplyRects(40), "#below"},
       {"held_itself", rect, "#blend"},
       {"in_held_group", R"(<g id="group">)" + rect + "</g>", "#group"},
+#ifdef DONNER_FILTERS_ENABLED
+      {"below_a_filter", rect + std::string(kFilteredRectInCorner), "#below", 1u},
+      {"itself_below_a_filter", rect + std::string(kFilteredRectInCorner), "#blend", 1u},
+#endif
   };
+  const auto refused = testing::Eq(CompositorController::PromoteResult::OwningTilesRequired);
   for (const EditorModeCase& mode : FilterOnlyScopeModes()) {
     for (const Case& item : kCases) {
       const std::string label = std::string("blend_held_") + mode.name + "_" + item.name;
@@ -4956,10 +4972,14 @@ TEST_F(CompositorGoldenTest, BlendModeReadsAHeldElementBelowInFilterOnlyScope) {
       CompositorController compositor(document, renderer, mode.config);
       ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
                                            label + "_open");
-      EXPECT_THAT(compositor.layerCount(), testing::Eq(0u))
+      EXPECT_THAT(compositor.layerCount(), testing::Eq(item.layersAbove))
           << "A blend mode alone must not make layers";
+      if (item.layersAbove > 0) {
+        ASSERT_THAT(compositor.isDirectModeActive(), testing::IsFalse())
+            << "Premise: the compositor can use layers";
+      }
 
-      (void)compositor.promoteEntity(heldEntity, InteractionHint::Selection);
+      EXPECT_THAT(compositor.promoteEntity(heldEntity, InteractionHint::Selection), refused);
       ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
                                            label + "_selected");
 
@@ -4968,48 +4988,63 @@ TEST_F(CompositorGoldenTest, BlendModeReadsAHeldElementBelowInFilterOnlyScope) {
                                            label + "_edited");
 
       for (int step = 1; step <= 2; ++step) {
-        (void)compositor.promoteEntity(heldEntity, InteractionHint::ActiveDrag);
+        EXPECT_THAT(compositor.promoteEntity(heldEntity, InteractionHint::ActiveDrag), refused);
         ASSERT_THAT(held.setAttribute("transform", "translate(" + std::to_string(step * 6) + " 4)"),
                     Succeeds());
         ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
                                              label + "_dragged_" + std::to_string(step));
+        EXPECT_THAT(compositor.layerCount(), testing::Eq(item.layersAbove));
       }
     }
   }
 }
 
-// A filter and a group with many elements get a layer without a selection. An element with a blend
-// mode above them mixes with them from the first frame on.
-TEST_F(CompositorGoldenTest, BlendModeReadsAFilterOrBucketBelowInFilterOnlyScope) {
+// A filter gets a layer without a selection, and in `Auto` so does a group with an opacity and many
+// elements. An element with a blend mode above them mixes with them from the first frame on.
+TEST_F(CompositorGoldenTest, BlendModeReadsALayerThatNeedsNoSelectionInFilterOnlyScope) {
 #ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "This build has no filters";
 #endif
-  std::string group = "<g>";
+  // The colors with an opacity of 0.4 are exact in 8 bits.
+  std::string group = R"(<g opacity="0.4">)";
   for (int i = 0; i < 60; ++i) {
     group += "<rect x=\"" + std::to_string(62 + (i % 12) * 6) + "\" y=\"" +
-             std::to_string(12 + (i / 12) * 9) + "\" width=\"4\" height=\"7\" fill=\"gold\"/>";
+             std::to_string(12 + (i / 12) * 9) + "\" width=\"4\" height=\"7\" fill=\"blue\"/>";
   }
   group += "</g>";
   struct Case {
     const char* name;
-    std::string body;
-    size_t layers;
+    std::string before;  // The document before the element that can blend, and after it.
+    std::string after;
+    size_t layers;                   // With the blend mode.
+    size_t plainLayersInFilterOnly;  // Without it.
+    size_t plainLayersInAuto;
   };
   const Case kCases[] = {
       {"filter",
-       R"svg(<rect x="70" y="20" width="40" height="30" fill="gold" filter="url(#filter)"/>)svg" +
-           std::string(kMultiplyRect),
-       0u},
-      {"bucket",
-       group + std::string(kMultiplyRect) +
-           R"svg(<rect x="10" y="85" width="20" height="10" filter="url(#filter)"/>)svg",
-       1u},
+       R"svg(<rect x="70" y="20" width="40" height="30" fill="gold" filter="url(#filter)"/>)svg",
+       "", 0u, 1u, 1u},
+      {"missing_filter", R"svg(<g filter="url(#missing)">)svg", "</g>", 0u, 1u, 1u},
+      {"opacity_group", group, std::string(kFilteredRectInCorner), 1u, 1u, 2u},
   };
   for (const EditorModeCase& mode : FilterOnlyScopeModes()) {
     for (const Case& item : kCases) {
       const std::string label = std::string("blend_open_") + mode.name + "_" + item.name;
       SCOPED_TRACE(label);
-      SVGDocument document = parseDocument(BlendDocument(item.body));
+      {
+        SVGDocument document =
+            parseDocument(BlendDocument(item.before + std::string(kPlainRect) + item.after));
+        svg::Renderer renderer;
+        CompositorController compositor(document, renderer, mode.config);
+        compositor.renderFrame(viewport_);
+        compositor.renderFrame(viewport_);
+        ASSERT_THAT(compositor.layerCount(),
+                    testing::Eq(mode.config.complexityBucketing ? item.plainLayersInAuto
+                                                                : item.plainLayersInFilterOnly))
+            << "Premise: the content below gets a layer if nothing blends with it";
+      }
+      SVGDocument document =
+          parseDocument(BlendDocument(item.before + std::string(kMultiplyRect) + item.after));
       svg::Renderer renderer;
       CompositorController compositor(document, renderer, mode.config);
       ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
@@ -5133,6 +5168,46 @@ TEST_F(CompositorGoldenTest, HeldElementKeepsItsLayerWhereNothingBlendsWithIt) {
       ASSERT_THAT(held.setAttribute("transform", "translate(-6 -4)"), Succeeds());
       ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
                                            label + "_dragged");
+    }
+  }
+}
+
+// A style edit removes the computed style until the next frame, so no blend mode can be read then.
+// A promotion in between is refused, as after every style edit, and it does not change the layer of
+// a held element. The next frame ends that: an opacity is no blend mode.
+TEST_F(CompositorGoldenTest, StyleEditOfAnOpacityElementAboveKeepsTheHeldLayer) {
+  struct Edit {
+    const char* attribute;
+    const char* value;
+  };
+  const Edit kEdits[] = {{"opacity", "0.8"}, {"style", "fill: red"}};
+  for (const EditorModeCase& mode : FilterOnlyScopeModes()) {
+    const std::string label = std::string("blend_opacity_edit_") + mode.name;
+    SCOPED_TRACE(label);
+    SVGDocument document = parseDocument(BlendDocument(
+        R"(<rect id="tint" x="60" y="10" width="80" height="50" fill="blue" opacity="0.4"/>)"));
+    const Entity below = document.querySelector("#below")->unsafeEntityHandle().entity();
+    SVGElement tint = document.querySelector("#tint").value();
+    svg::Renderer renderer;
+    CompositorController compositor(document, renderer, mode.config);
+    compositor.renderFrame(viewport_);
+    size_t layersBefore = 0;
+    for (const Edit& edit : kEdits) {
+      SCOPED_TRACE(edit.attribute);
+      ASSERT_THAT(tint.setAttribute(edit.attribute, edit.value), Succeeds());
+      EXPECT_THAT(compositor.promoteEntity(below, InteractionHint::ActiveDrag),
+                  testing::Eq(CompositorController::PromoteResult::OwningTilesRequired));
+      ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                           label + "_" + edit.attribute + "_edited");
+      EXPECT_THAT(compositor.layerCount(), testing::Eq(layersBefore));
+      for (const InteractionHint hint : {InteractionHint::Selection, InteractionHint::ActiveDrag}) {
+        EXPECT_THAT(compositor.promoteEntity(below, hint),
+                    testing::Eq(CompositorController::PromoteResult::PromotedLayer));
+        ExpectFrameAndTilesMatchDirectRender(compositor, renderer, document, viewport_,
+                                             label + "_" + edit.attribute + "_held");
+        EXPECT_THAT(compositor.layerCount(), testing::Eq(1u));
+      }
+      layersBefore = 1;
     }
   }
 }
