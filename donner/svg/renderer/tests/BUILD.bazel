@@ -287,6 +287,7 @@ donner_cc_library(
     visibility = [
         "//donner/lottie:__pkg__",
         "//donner/script:__pkg__",
+        "//donner/svg:__subpackages__",
     ],
     implementation_deps = [
         "//donner/svg/renderer",
@@ -3608,6 +3609,20 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/parser",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "filter_function_region_tests",
+    srcs = ["FilterFunctionRegion_tests.cc"],
+    opens_gpu_device = True,
+    variants = ["geode"],
+    deps = [
+        ":image_comparison_test_fixture",
+        ":renderer_test_backend",
+        ":rgba_test_matchers",
+        "//donner/svg/tests:parser_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )

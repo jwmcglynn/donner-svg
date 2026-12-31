@@ -20730,6 +20730,111 @@ TEST_F(RendererRegressionTests, MaskWithAMissingOrInvisibleFileShowsItsContent) 
   }
 }
 
+/// A group with \p content whose shadow is black and lies 40 pixels to the right. The content can
+/// use the clip paths `right`, from 40 to 64, and `far`, from 176 to 200.
+std::string GroupWithAShadow(std::string_view content) {
+  return R"svg(<clipPath id="right"><rect x="40" width="24" height="64"/></clipPath>
+               <clipPath id="far"><rect x="176" width="24" height="64"/></clipPath>
+               <g style="filter: drop-shadow(40px 0 0 black)">)svg" +
+         std::string(content) + "</g>";
+}
+
+/// A shadow can move something from outside the picture over the middle. So a refused copy there is
+/// a loss, although its clip path is outside the picture too. It is none if the shadow stays
+/// outside.
+TEST_F(RendererRegressionTests, MaskWithARefusedCopyThatAShadowMovesIntoViewHidesItsContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+    std::array<uint8_t, 4> expected;
+  };
+  for (const Case& c : {
+           Case{"within reach",
+                R"svg(<g transform="translate(-64)">
+                        <use href="#box" clip-path="url(#right)"/></g>)svg",
+                {0, 0, 0, 0}},
+           Case{"too far away",
+                R"svg(<g transform="translate(-200)">
+                        <use href="#box" clip-path="url(#right)"/></g>)svg",
+                {0, 128, 0, 255}},
+       }) {
+    for (const bool refusesCopies : {false, true}) {
+      SCOPED_TRACE(testing::Message() << c.label << ", refusesCopies=" << refusesCopies);
+      const std::string svg = DocumentWithCopies(GroupWithAShadow(c.content), refusesCopies);
+      ExpectMaskedPixelInEachFrame(
+          R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
+              EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg",
+          c.expected);
+    }
+  }
+}
+
+/// The same for a path over the limit. It is no loss if nobody would see it.
+TEST_F(RendererRegressionTests, MaskWithARefusedPathThatAShadowMovesIntoViewHidesItsContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  struct Case {
+    std::string_view label;
+    int offset = 0;
+    std::string_view attributes;
+    bool shown = false;
+  };
+  for (const Case& c : {
+           Case{"within reach", -64, "", false},
+           Case{"stroke within reach", -64, R"svg(fill="none" stroke="black")svg", false},
+           Case{"unpainted", -64, R"svg(fill="none")svg", true},
+           Case{"too far away", -200, "", true},
+       }) {
+    SCOPED_TRACE(c.label);
+    ExpectMaskedImageWithFewPathBytes(
+        GroupWithAShadow(
+            R"svg(<g transform="translate()svg" + std::to_string(c.offset) + R"svg()">)svg" +
+            PathOverTheLimit(R"svg(clip-path="url(#right)" )svg" + std::string(c.attributes)) +
+            "</g>"),
+        /*refused=*/true, c.shown);
+  }
+}
+
+/// The same for a refused file. An image that gets its size from the file can reach any clip path.
+TEST_F(RendererRegressionTests, MaskWithARefusedFileThatAShadowMovesIntoViewHidesItsContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+    std::array<uint8_t, 4> expected;
+  };
+  for (const Case& c : {
+           Case{"loaded use",
+                R"svg(<g transform="translate(-64)">
+                        <use href="box.svg#b" clip-path="url(#right)"/></g>)svg",
+                {0, 0, 0, 0}},
+           Case{"refused use",
+                R"svg(<g transform="translate(-64)">
+                        <use href="large.svg#b" clip-path="url(#right)"/></g>)svg",
+                {0, 0, 0, 0}},
+           Case{"refused use too far away",
+                R"svg(<g transform="translate(-200)">
+                        <use href="large.svg#b" clip-path="url(#right)"/></g>)svg",
+                {0, 128, 0, 255}},
+           Case{"refused image with a size",
+                R"svg(<g transform="translate(-200)">
+                        <image href="large.png" width="200" height="64"
+                               clip-path="url(#far)"/></g>)svg",
+                {0, 0, 0, 0}},
+           Case{"refused image without a size",
+                R"svg(<g transform="translate(-200)">
+                        <image href="large.png" clip-path="url(#far)"/></g>)svg",
+                {0, 0, 0, 0}},
+           Case{"refused image without a width",
+                R"svg(<g transform="translate(-200)">
+                        <image href="large.png" height="64" clip-path="url(#far)"/></g>)svg",
+                {0, 0, 0, 0}},
+       }) {
+    SCOPED_TRACE(c.label);
+    ExpectPixelBehindMaskWithFiles(GroupWithAShadow(c.content), c.expected);
+  }
+}
+
 /// A refused `<use>` inside a `<clipPath>` (direct or nested) makes the clip incomplete, so a mask
 /// containing that clipped shape hides its element.
 TEST_F(RendererRegressionTests, MaskWithARefusedUseInClipPathDoesNotShowWhatItHides) {
@@ -20880,6 +20985,91 @@ TEST_F(RendererRegressionTests, MaskWithAHiddenRefusedUseCountsVisibleTargetsOnl
 /// the copy of its positions would be refused before the layout.
 std::string TextThatIsNotLaidOut() {
   return std::string(1'000'001, 'a');
+}
+
+/// The same as \ref MaskWithARefusedFileThatAShadowMovesIntoViewHidesItsContent for a text. A limit
+/// refuses all of it or only the part on a path. What is left is far from the clip path. A mask
+/// draws a copy of its text, and an image draws the text itself.
+TEST_F(RendererRegressionTests, MaskWithARefusedTextThatAShadowMovesIntoViewHidesItsContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string textOnAPath = R"svg(a<textPath href="#curve" method="stretch">b</textPath>)svg";
+  struct Case {
+    std::string_view label;
+    std::string text;
+    int offset = -64;
+    /// Limit on the work to measure the paths of texts.
+    std::size_t pathWork = FamilyBudget::Limits().textPathMeasurementWorkUnits;
+    bool refusesLayout = false;
+    bool refusesPart = false;
+    std::array<uint8_t, 4> expected;
+  };
+  for (const Case& c : {
+           Case{.label = "short text", .text = "a", .expected = {0, 128, 0, 255}},
+           Case{.label = "refused text",
+                .text = TextThatIsNotLaidOut(),
+                .refusesLayout = true,
+                .expected = {0, 0, 0, 0}},
+           Case{.label = "text on a path", .text = textOnAPath, .expected = {0, 128, 0, 255}},
+           Case{.label = "refused text on a path",
+                .text = textOnAPath,
+                .pathWork = 1,
+                .refusesPart = true,
+                .expected = {0, 0, 0, 0}},
+           Case{.label = "refused text on a path too far away",
+                .text = textOnAPath,
+                .offset = -200,
+                .pathWork = 1,
+                .refusesPart = true,
+                .expected = {0, 128, 0, 255}},
+       }) {
+    SCOPED_TRACE(c.label);
+    const auto prepare = [&](const std::string& svg) {
+      FamilyBudget::Limits limits;
+      limits.textPathMeasurementWorkUnits = c.pathWork;
+      return PrepareInFamily(svg, std::make_shared<FamilyBudget>(limits));
+    };
+    const std::string content = GroupWithAShadow(
+        R"svg(<defs><path id="curve" d="M0 0C0 -20 30 -20 30 0"/></defs>
+              <g transform="translate()svg" +
+        std::to_string(c.offset) +
+        R"svg()"><text id="t" font-size="4" clip-path="url(#right)">)svg" + c.text + "</text></g>");
+
+    SVGDocument textDocument =
+        prepare(R"svg(<svg xmlns="http://www.w3.org/2000/svg">)svg" + content + "</svg>");
+    const std::optional<SVGElement> text = textDocument.querySelector("#t");
+    ASSERT_THAT(text, testing::Optional(testing::_));
+    const components::ComputedTextGeometryComponent& geometry =
+        textDocument.registry().ctx().get<TextEngine>().ensureComputedTextGeometryComponent(
+            text->unsafeEntityHandle());
+    EXPECT_THAT(geometry.layoutRefused, testing::Eq(c.refusesLayout));
+    EXPECT_THAT(std::ranges::any_of(geometry.runs, &TextRun::refused), testing::Eq(c.refusesPart));
+    EXPECT_THAT(geometry.emBoxBounds.bottomRight.x, testing::Lt(20.0));
+
+    for (const bool inImage : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "inImage=" << inImage);
+      SVGDocument document =
+          prepare(SourceWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" +
+                                 (inImage ? ImageElementOf(content) : content)));
+      ExpectMiddlePixelInEachFrame(document, c.expected);
+    }
+  }
+}
+
+/// The same without a limit. A copy of a vertical text is left of the picture. Its shadow must look
+/// like the text drawn 40 pixels further to the right.
+TEST_F(RendererRegressionTests, CopyOfAVerticalTextThatAShadowMovesIntoViewIsDrawn) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string copy = R"svg(
+      <defs><text id="t" x="-20" y="8" font-size="16" writing-mode="vertical-rl">MMM</text></defs>
+      <use href="#t"/>)svg";
+  ExpectImageOf(ImageOf(copy), "", "vertical_text_outside_the_picture");
+  const RendererBitmap expected = ImageOf("<g transform=\"translate(40)\">" + copy + "</g>");
+  AssertVisibleFixture(expected, "vertical_text_moved_into_view");
+  editor::tests::CompareBitmapToBitmap(ImageOf(GroupWithAShadow(copy)), expected,
+                                       "shadow_of_a_vertical_text",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 /// A text element in the middle of a \ref DocumentWithMask.

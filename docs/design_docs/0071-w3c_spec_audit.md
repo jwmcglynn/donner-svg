@@ -34,9 +34,9 @@ The matrix has 4,141 rows in 17 ledgers:
 
 | Class                 | Rows  | Meaning                                                                |
 | --------------------- | ----- | ---------------------------------------------------------------------- |
-| `conformant`          | 2,205 | The code was read and a named test asserts the behavior.               |
+| `conformant`          | 2,204 | The code was read and a named test asserts the behavior.               |
 | `conformant-untested` | 265   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 507   | Implemented with named missing values, cases or sub-features.          |
+| `partial`             | 508   | Implemented with named missing values, cases or sub-features.          |
 | `divergent`           | 141   | Implemented, and behaves differently from the specification.           |
 | `missing`             | 594   | Not implemented.                                                       |
 | `not-applicable`      | 355   | Outside what a script-free XML renderer must do, with a stated reason. |
@@ -44,8 +44,8 @@ The matrix has 4,141 rows in 17 ledgers:
 | `legacy`              | 30    | Donner implements something the CR or the dependent TR removed.        |
 
 These counts are not a conformance percentage;
-[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,242
-`partial`, `divergent` and `missing` rows, 2 are rated high impact, 105 medium and 1,135 low. The 2
+[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,243
+`partial`, `divergent` and `missing` rows, 2 are rated high impact, 105 medium and 1,136 low. The 2
 high rows are both about fonts.
 
 The findings that matter most, those against the CR's own chapters first:
@@ -536,7 +536,7 @@ Per ledger:
 | [text_layout](../spec_audit/text_layout.md)                                   | 185   | 130          | 7                     | 17        | 6           | 6         | 8                | 3                | 8        | 0                    | 2      | 27    |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) | 199   | 144          | 11                    | 25        | 6           | 6         | 4                | 2                | 1        | 0                    | 0      | 37    |
 | [clipping_masking](../spec_audit/clipping_masking.md)                         | 192   | 80           | 2                     | 18        | 7           | 76        | 5                | 4                | 0        | 0                    | 15     | 86    |
-| [filters_core](../spec_audit/filters_core.md)                                 | 212   | 157          | 20                    | 17        | 5           | 4         | 4                | 4                | 1        | 0                    | 2      | 24    |
+| [filters_core](../spec_audit/filters_core.md)                                 | 212   | 156          | 20                    | 18        | 5           | 4         | 4                | 4                | 1        | 0                    | 2      | 25    |
 | [filters_generators_lighting](../spec_audit/filters_generators_lighting.md)   | 151   | 101          | 0                     | 18        | 15          | 7         | 2                | 6                | 2        | 0                    | 1      | 39    |
 | [animation](../spec_audit/animation.md)                                       | 145   | 100          | 7                     | 21        | 2           | 8         | 6                | 1                | 0        | 0                    | 4      | 27    |
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 58           | 6                     | 69        | 9           | 22        | 68               | 1                | 0        | 0                    | 5      | 95    |
@@ -548,7 +548,7 @@ Per ledger:
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 191          | 28                    | 14        | 8           | 61        | 43               | 5                | 1        | 0                    | 0      | 83    |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 145          | 25                    | 22        | 4           | 16        | 38               | 4                | 0        | 0                    | 3      | 39    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 66           | 5                     | 31        | 29          | 19        | 10               | 2                | 0        | 0                    | 5      | 74    |
-| **Total**                                                                     | 4,141 | 2,205        | 265                   | 507       | 141         | 594       | 355              | 44               | 30       | 2                    | 105    | 1,135 |
+| **Total**                                                                     | 4,141 | 2,204        | 265                   | 508       | 141         | 594       | 355              | 44               | 30       | 2                    | 105    | 1,136 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -557,14 +557,14 @@ Per ledger:
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 2     | 2         | 0           | 0         |
 | medium | 105   | 47        | 13          | 45        |
-| low    | 1,135 | 458       | 128         | 549       |
+| low    | 1,136 | 459       | 128         | 549       |
 
 | Size | S     | M   | L   | XL |
 | ---- | ----- | --- | --- | -- |
-| Rows | 904   | 234 | 98  | 6  |
+| Rows | 905   | 234 | 98  | 6  |
 
-508 of these 1,242 rows have a test that touches the area; 734 have none. Of the 2,470 rows in the
-two conformant classes, 2,205 name an asserting test and 265 do not.
+509 of these 1,243 rows have a test that touches the area; 734 have none. Of the 2,469 rows in the
+two conformant classes, 2,204 name an asserting test and 265 do not.
 
 ## Audit Method
 
@@ -606,7 +606,7 @@ that does not assert the behavior.
   the cited lines.
 - The sample puts the rate of `conformant` rows that are not actually conformant at about 5 percent
   (2 of 42), and the rate of rows whose named test does not assert the behavior at about 5 percent
-  more. The 2,205 `conformant` total should be read with that error rate: outside the sample and the
+  more. The 2,204 `conformant` total should be read with that error rate: outside the sample and the
   rows whose code changed, the class was read once.
 - Test evidence is a named test read far enough to see what it asserts. For resvg cases it is the
   registration in `donner/svg/renderer/tests/resvg_test_suite.cc` (compared, thresholded,
@@ -871,13 +871,13 @@ resvg cases on both renderers. 65 of the 76 `missing` rows are the CSS `mask` lo
 
 ### Filter Effects: filter element, properties and the first primitives
 
-Ledger: [filters_core](../spec_audit/filters_core.md). 212 rows: 157 `conformant`, 20
-`conformant-untested`, 17 `partial`, 5 `divergent`, 4 `missing`, 4 `not-applicable`, 4
+Ledger: [filters_core](../spec_audit/filters_core.md). 212 rows: 156 `conformant`, 20
+`conformant-untested`, 18 `partial`, 5 `divergent`, 4 `missing`, 4 `not-applicable`, 4
 `spec-ambiguity`, 1 `legacy`.
 
 The `filter` element, filter region and subregions, input and result routing including
 `BackgroundImage`, `FillPaint` and `StrokePaint`, `color-interpolation-filters`, every shorthand
-filter function, and `feBlend` through `feDropShadow` are implemented on both renderers; 157 rows
+filter function, and `feBlend` through `feDropShadow` are implemented on both renderers; 156 rows
 are conformant with tests. Nine `feBlend` modes have a parse test and no render test, and are
 conformant by reading only: `val:mode/overlay`, `val:mode/color-dodge`, `val:mode/hard-light`,
 `val:mode/soft-light`, `val:mode/difference`, `val:mode/exclusion`, `val:mode/saturation`,
