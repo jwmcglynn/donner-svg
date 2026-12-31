@@ -154,9 +154,11 @@ constexpr auto kCases = std::to_array<Case>({
         const add = (name) => p.appendChild(document.createElementNS(p.namespaceURI, name));
         for (let i = 0; i < 240; i++) p = add('g');
         add('path').setAttribute('d', 'M0 0H9V9H0Z');
-        const hit = () => document.elementFromPoint(5, 5);
-        if (hit()?.localName !== 'path') throw 'no hit';
-        function f() { try { f(); } catch (e) { hit(); throw e; } } f())"},
+        let hit;
+        function f() {
+          try { f(); } catch (e) { hit ??= [document.elementFromPoint(5, 5)]; throw e; }
+        }
+        try { f(); } catch (e) { if (hit?.[0]?.localName !== 'path') throw 'no hit'; throw e; })"},
     {"url", "const o = { toString() { return new URL(o, 'http://a').href; } }; '' + o"},
     {"eventOptions",
      "const o = { get bubbles() { return new Event('a', o).bubbles; } }; new Event('a', o)"},
