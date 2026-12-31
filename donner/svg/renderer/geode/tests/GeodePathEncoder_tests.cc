@@ -600,6 +600,51 @@ TEST(GeodePathEncoder, EncodedGeometryItemLimitRejectsBeforeRetainingVectors) {
   EXPECT_TRUE(encoded.rejected());
 }
 
+TEST(GeodePathEncoder, EnforcesMaximumCurvesPerBandOnBothAxes) {
+  const auto makeStackedRects = [](int count, bool horizontalBand) {
+    PathBuilder builder;
+    for (int i = 0; i < count; ++i) {
+      const double pos = static_cast<double>(i) * 0.5;
+      if (horizontalBand) {
+        builder.addRect(Box2d({pos, 0.0}, {pos + 0.25, 4.0}));
+      } else {
+        builder.addRect(Box2d({0.0, pos}, {4.0, pos + 0.25}));
+      }
+    }
+    return builder.build();
+  };
+
+  const GeodePathEncoder::Limits limits{.maximumCurvesPerBand = 8u};
+  for (const bool horizontalBand : {true, false}) {
+    SCOPED_TRACE(horizontalBand ? "horizontal band" : "vertical band");
+    // 4 disjoint rects contribute 8 cross-axis edges in every band; 5 contribute 10.
+    const EncodedPath fits = GeodePathEncoder::encode(makeStackedRects(4, horizontalBand),
+                                                      FillRule::NonZero, 0.1, limits);
+    EXPECT_EQ(fits.outcome, EncodedPath::Outcome::Ready);
+    EXPECT_FALSE(fits.rejected());
+
+    const EncodedPath tooDense = GeodePathEncoder::encode(makeStackedRects(5, horizontalBand),
+                                                          FillRule::NonZero, 0.1, limits);
+    EXPECT_EQ(tooDense.outcome, EncodedPath::Outcome::Rejected);
+    EXPECT_TRUE(tooDense.rejected());
+    EXPECT_TRUE(tooDense.empty());
+  }
+}
+
+TEST(GeodePathEncoder, RejectsFineDashExceedingCurvesPerBand) {
+  const Path line = PathBuilder().moveTo({0.0, 0.5}).lineTo({64.0, 0.5}).build();
+  StrokeStyle style;
+  style.width = 1.0;
+  style.dashArray = {1e-4, 1e-6};
+  const Path stroked = line.strokeToFill(style, /*tolerance=*/0.1);
+  ASSERT_FALSE(stroked.empty());
+
+  const EncodedPath encoded = GeodePathEncoder::encode(stroked, FillRule::NonZero);
+  EXPECT_EQ(encoded.outcome, EncodedPath::Outcome::Rejected);
+  EXPECT_TRUE(encoded.rejected());
+  EXPECT_TRUE(encoded.empty());
+}
+
 TEST(GeodePathEncoder, BoundingPolygonIsSmallAndCounterClockwise) {
   Path path = PathBuilder().addRect(Box2d({0, 0}, {100, 100})).build();
 
