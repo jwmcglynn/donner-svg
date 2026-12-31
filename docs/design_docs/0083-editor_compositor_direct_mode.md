@@ -1,6 +1,6 @@
 # Design: Direct-First Editor Composited Rendering
 
-**Status:** Draft (implementation and headless software-Vulkan/TinySkia benchmarks complete; PR validation in progress)
+**Status:** Draft (implementation complete; current-policy benchmark measurements pending; PR validation in progress)
 **Author:** Donner Contributors
 **Model:** Not recorded
 **Created:** 2026-12-30
@@ -58,10 +58,12 @@ latency gates and tail latency).
 
 ## Next Steps
 
-- Re-run `compositor_mode_bench` on native hardware GPUs (Metal/Vulkan) to complement the headless
-  software-Vulkan (`llvmpipe`) and TinySkia baselines recorded below.
-- Investigate pre-existing cross-mode hash differences on `splash` and TinySkia `medium` /
-  `heavy_filter` (where `Auto` matches `FilterOnly`).
+- Run `//donner/svg/compositor/benchmarks:compositor_mode_bench` for the current `auto`
+  configuration (`preserveCompleteTileSet = true`), `auto-payloadless`, `direct`, `filter-only`,
+  and `all` after `GeodeDevice::waitForQueueIdle()` synchronization on both headless `llvmpipe` /
+  TinySkia and native hardware GPUs (Metal/Vulkan).
+- Investigate cross-mode pixel hash differences on `splash` and TinySkia `medium` / `heavy_filter`
+  (tracked separately from `DirectFirst` policy gating).
 - Finish CI review and PR validation for #4010.
 
 ## Implementation Plan
@@ -70,7 +72,8 @@ latency gates and tail latency).
   - [x] Add `//donner/svg/compositor/benchmarks:compositor_mode_bench` covering TinySkia and Geode
         across `simple`, `medium`, `heavy_vector`, `heavy_filter`, and `splash` scenes at
         1280x720, 3840x2160, and 5120x2880 for `idle`, `drag`, `pan`, `zoom`, and `anim`.
-  - [x] Capture baseline measurements for `direct`, `filter-only`, and `all`.
+  - [ ] Capture current-policy measurements for `direct`, `filter-only`, `all`, `auto`, and
+        `auto-payloadless`.
 - [x] Milestone 2: Direct-first `Auto` policy and memory bounds
   - [x] Add `PromotionPolicy::{Explicit, DirectFirst}` and `workingSetMemoryBudgetBytes` to
         `CompositorConfig`, plus deterministic `EstimateSceneDirectCost` /
@@ -92,7 +95,7 @@ latency gates and tail latency).
   - [x] Add unit tests in `//donner/svg/compositor:compositor_tests` covering direct-first bypass,
         filter-triggered transition, working-set eviction bounds, payloadless immediate span
         composition safety, and zero readbacks on texture-snapshot composition.
-  - [x] Record measured before/after benchmark tables below.
+  - [ ] Record current-policy before/after benchmark tables below.
   - [ ] Finish full affected test suite, Geode editor integration lane, lint, format, and CMake
         checks, and independent review.
 
@@ -136,7 +139,7 @@ All decisions use deterministic scene geometry, effect flags, canvas size, and
   presentation, then returns to direct mode once demotion hysteresis clears.
 - **No empty-layer warmup allocation:** When `DirectFirst` leaves `layers_.empty()`,
   `renderWithoutPromotedLayers` does not call `warmFirstFrameCaches`, eliminating both the
-  full-canvas offscreen allocation (3.69 MiB at 720p, 33.2 MiB at 4K, 59.0 MiB at 5K) and the
+  full-canvas offscreen allocation (3.52 MiB at 720p, 31.64 MiB at 4K, 56.25 MiB at 5K) and the
   second full-scene render per frame. When `warmFirstFrameCaches` does run (for selective layers),
   it records the high-water mark and enforces `evictForWorkingSetBudget` before finishing frame 1.
 - **Static span cost weighting:** Under `DirectFirst`, `EstimateStaticSpanPresentationCost` sets
@@ -206,72 +209,29 @@ All decisions use deterministic scene geometry, effect flags, canvas size, and
 
 ## Performance
 
-Measured on Linux x86_64 (`-c opt`, headless), TinySkia CPU rasterizer and Geode over headless
-software Vulkan (`llvmpipe` via `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`). Because
-`llvmpipe` executes Vulkan shaders on CPU rather than a discrete/integrated GPU, absolute Geode
-frame times reflect CPU-emulated rasterization; memory counts and relative direct-vs-cached ratios
-reflect the compositor policy directly. Every row recorded `readback_count=0` and
-`shared_tail_bytes=0`. `CompositorModeBench` calls `GeodeDevice::waitForQueueIdle()` after warmup
-and each timed Geode frame to drain submitted GPU work without introducing timed readbacks; the
-recorded tables below capture the earlier run before that synchronization was added (re-capture on
-native GPU hardware remains open under Next Steps).
+Current-policy benchmark measurements remain pending under **Next Steps**.
 
-Note: `3840x2160 heavy_filter drag` `auto` reflects the earlier standalone `auto-payloadless`
-configuration (`preserveCompleteTileSet = false`); immediate redraw trades higher `llvmpipe` frame
-time (`16.82 ms` vs `8.25 ms` at 720p, `92.40 ms` vs `37.21 ms` at 4K) for `69%` less retained
-memory (`14.95 MB` vs `48.12 MB` at 4K). `CompositorModeBench` now mirrors `RenderWorker` in
-`auto` (`preserveCompleteTileSet = true`) and exposes `auto-payloadless` separately. On `Geode
-5120x2880 simple idle`, `direct` and
-`filter-only` medians reflect `llvmpipe` command-buffer batching (with `478.3 ms` max and
-`271.1 ms` p95 spikes), whereas `auto` records synchronous completion (`160.14 ms`).
+`//donner/svg/compositor/benchmarks:compositor_mode_bench` measures TinySkia and Geode (`llvmpipe`
+or native Metal/Vulkan) across `simple`, `medium`, `heavy_vector`, `heavy_filter`, and `splash`
+scenes at 1280x720, 3840x2160, and 5120x2880 for `idle`, `drag`, `pan`, `zoom`, and `anim`
+workloads across five modes:
 
-### 1280x720 (`--iterations=10 --warmup=2`)
+- `direct` (no `CompositorController`), plus `filter-only` and `all` (`PromotionPolicy::Explicit`).
+- `auto` (`PromotionPolicy::DirectFirst`, `preserveCompleteTileSet = true`, matching
+  `RenderWorker`).
+- `auto-payloadless` (`PromotionPolicy::DirectFirst`, `preserveCompleteTileSet = false`,
+  diagnostic mode).
 
-| Backend | Scene | Workload | `direct` p50 / mem | `filter-only` p50 / mem | `all` p50 / mem | `auto` p50 (p95) / mem |
-| --- | --- | --- | --- | --- | --- | --- |
-| Geode | `simple` | `idle` | 19.29 ms / 0 B | 40.01 ms / 3.69 MB | 17.30 ms / 3.93 MB | **15.94 ms** (19.59) / **0 B** |
-| Geode | `medium` | `idle` | 78.67 ms / 0 B | 163.01 ms / 3.69 MB | 16.13 ms / 6.61 MB | **75.90 ms** (79.11) / **0 B** |
-| Geode | `heavy_vector` | `idle` | 39.13 ms / 0 B | 77.48 ms / 3.69 MB | 79.77 ms / 3.69 MB | **37.87 ms** (41.64) / **0 B** |
-| Geode | `heavy_vector` | `drag` | 40.41 ms / 0 B | 5.67 ms / 3.74 MB | 4.27 ms / 3.74 MB | **4.77 ms** (8.86, 1/10 > 8.33) / **3.74 MB** |
-| Geode | `heavy_vector` | `anim` | 48.21 ms / 0 B | 88.32 ms / 3.69 MB | 15.45 ms / 3.77 MB | **42.99 ms** (45.46) / **0 B** |
-| Geode | `heavy_filter` | `idle` | 176.08 ms / 0 B | 9.07 ms / 5.68 MB | 13.31 ms / 5.38 MB | **15.67 ms** (26.15) / **1.99 MB** (-65%) |
-| Geode | `heavy_filter` | `drag` | 180.30 ms / 0 B | 8.25 ms / 5.38 MB | 12.36 ms / 5.38 MB | **16.82 ms** (19.58) / **1.69 MB** (-69%) |
-| Geode | `splash` | `idle` | 112.94 ms / 0 B | 4.32 ms / 6.66 MB | 25.34 ms / 8.95 MB | **14.71 ms** (18.78) / **5.57 MB** (-38% vs `all`) |
-| TinySkia | `simple` | `idle` | 26.32 ms / 0 B | 53.28 ms / 3.69 MB | 24.63 ms / 3.93 MB | **25.87 ms** (26.21) / **0 B** |
-| TinySkia | `medium` | `idle` | 146.61 ms / 0 B | 298.02 ms / 3.69 MB | 59.44 ms / 6.61 MB | **39.18 ms** (39.66) / **6.76 MB** |
-| TinySkia | `heavy_vector` | `idle` | 17.12 ms / 0 B | 35.97 ms / 3.69 MB | 35.88 ms / 3.69 MB | **17.79 ms** (18.17) / **0 B** |
-| TinySkia | `heavy_vector` | `drag` | 20.36 ms / 0 B | 21.88 ms / 3.74 MB | 21.78 ms / 3.74 MB | **22.27 ms** (22.51) / **3.74 MB** |
-| TinySkia | `heavy_vector` | `anim` | 47.03 ms / 0 B | 91.90 ms / 3.69 MB | 48.25 ms / 3.77 MB | **49.21 ms** (50.22) / **0 B** |
-| TinySkia | `heavy_filter` | `idle` | 185.63 ms / 0 B | 33.93 ms / 5.68 MB | 51.97 ms / 5.38 MB | **14.64 ms** (14.76) / **1.99 MB** (-65%) |
-| TinySkia | `heavy_filter` | `drag` | 192.58 ms / 0 B | 32.22 ms / 5.38 MB | 53.22 ms / 5.38 MB | **12.98 ms** (13.11) / **1.69 MB** (-69%) |
-| TinySkia | `splash` | `idle` | 170.88 ms / 0 B | 40.16 ms / 6.66 MB | 100.34 ms / 8.95 MB | **40.11 ms** (40.29) / **6.66 MB** |
-
-### Large Canvases: 3840x2160 and 5120x2880 (`--iterations=5 --warmup=1..2`)
-
-| Backend | Size | Scene | Workload | `direct` p50 / mem / surf peak | `filter-only` p50 / mem / surf peak | `all` p50 / mem / surf peak | `auto` p50 / mem / surf peak |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Geode | 3840x2160 | `simple` | `idle` | 72.86 ms / 0 B / 66.4 MB | 152.57 ms / 33.18 MB / 99.5 MB | 70.88 ms / 35.31 MB / 66.4 MB | **68.16 ms / 0 B / 66.4 MB** |
-| TinySkia | 3840x2160 | `simple` | `idle` | 225.87 ms / 0 B / 66.4 MB | 461.09 ms / 33.18 MB / 132.7 MB | 229.77 ms / 35.31 MB / 100.1 MB | **226.31 ms / 0 B / 66.4 MB** |
-| Geode | 5120x2880 | `simple` | `idle` | 0.08 ms (max 478.3) / 0 B / 118.0 MB | 0.36 ms (p95 271.1) / 58.98 MB / 176.9 MB | 119.99 ms / 62.77 MB / 118.0 MB | **160.14 ms / 0 B / 118.0 MB** |
-| TinySkia | 5120x2880 | `simple` | `idle` | 409.53 ms / 0 B / 118.0 MB | 854.81 ms / 58.98 MB / 235.9 MB | 555.07 ms / 62.77 MB / 177.9 MB | **422.37 ms / 0 B / 118.0 MB** |
-| Geode | 3840x2160 | `heavy_filter` | `drag` | 1868.13 ms / 0 B / 96.5 MB | 37.21 ms / 48.12 MB / 33.2 MB | 59.49 ms / 48.13 MB / 66.4 MB | **92.40 ms / 14.95 MB (-69%) / 33.2 MB** |
-| TinySkia | 3840x2160 | `heavy_filter` | `drag` | 1657.02 ms / 0 B / 80.1 MB | 279.09 ms / 48.12 MB / 33.2 MB | 467.44 ms / 48.13 MB / 66.4 MB | **99.48 ms / 14.95 MB (-69%) / 33.2 MB** |
-
-### Pixel Hash Observations
-
-- On Geode, `simple`, `medium`, `heavy_vector`, and `heavy_filter` produce identical 1280x720 idle
-  FNV-1a hashes across `direct`, `filter-only`, `all`, and `auto`.
-- On TinySkia, `simple` and `heavy_vector` match across all four modes. On `heavy_filter` and
-  `splash`, `auto` matches `filter-only` identically (`373f4fb34b4b4960` and `03ffadf73a922a76`).
-- Cross-mode hash differences remain on `splash` (both backends) and TinySkia `medium` /
-  `heavy_filter` across `direct`, `filter-only`, and `all` (`Auto` inherits `FilterOnly` scope on
-  `splash` and `heavy_filter`, and matches `medium` selective layer behavior). Investigating those
-  differences is tracked separately from `DirectFirst` policy gating.
+For Geode timing accuracy without introducing timed readbacks, `CompositorModeBench` calls
+`GeodeDevice::waitForQueueIdle()` after each rendered Geode frame. Pixel hashing
+via `takeSnapshot()` runs strictly outside the timed loop on `1280x720` `idle` frames; the
+benchmark reports `readback_count`, `shared_tail_bytes`, retained memory, surface peak, and
+frame-time quantiles against the 8.33 ms (120 Hz) budget.
 
 ## Alternatives Considered
 
-- **Default to `Direct`:** Eliminates all tile memory on simple scenes, but loses 10x-50x caching
-  wins on multi-primitive `<filter>` blurs and 8x-10x wins on heavy static backgrounds during drag.
+- **Default to `Direct`:** Eliminates all tile memory on simple scenes, but loses caching wins on
+  multi-primitive `<filter>` blurs and heavy static backgrounds during drag.
 - **Default to `FilterOnly`:** Eliminates opacity/mask/bucket promotions, but eagerly allocates
-  full-canvas static segment surfaces (3.69 MB at 720p, 33.18 MB at 4K, 58.98 MB at 5K) and
+  full-canvas static segment surfaces (3.52 MiB at 720p, 31.64 MiB at 4K, 56.25 MiB at 5K) and
   double-renders filter-free scenes with zero promoted layers.
