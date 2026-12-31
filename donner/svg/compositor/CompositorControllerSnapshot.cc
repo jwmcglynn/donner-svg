@@ -428,6 +428,7 @@ void CompositorController::resetAllLayers(bool documentReplaced) {
   firstFrameWarmupPending_ = false;
   directModeActive_ = false;
   directModeEmpty_ = false;
+  retryEvictedSpansForInteraction_ = false;
   if (documentReplaced) {
     peakRetainedBytes_ = 0;
     evictionTotal_ = 0;

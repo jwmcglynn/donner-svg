@@ -285,11 +285,13 @@ std::optional<CompositorConfig> MakeCompositorConfig(std::string_view mode) {
   }
   CompositorConfig config;
   config.deferFirstFrameWarmup = false;
-  if (mode == "auto") {
+  if (mode == "auto" || mode == "auto-payloadless") {
     config.promotionPolicy = donner::svg::compositor::PromotionPolicy::DirectFirst;
     config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
     config.autoPromoteAnimations = false;
     config.complexityBucketing = true;
+    // INVARIANT: Mirror RenderWorker's Auto policy; auto-payloadless measures standalone default.
+    config.preserveCompleteTileSet = (mode == "auto");
     return config;
   }
   if (mode == "filter-only") {
@@ -517,7 +519,8 @@ bool RunCase(const BenchConfig& config, std::string_view backend, std::string_vi
 bool RunBenchModesAndWorkloads(const BenchConfig& config, std::string_view backend,
                                std::string_view scene, const BenchSize& size,
                                const std::shared_ptr<donner::geode::GeodeDevice>& device) {
-  const std::vector<std::string_view> modes = {"direct", "auto", "filter-only", "all"};
+  const std::vector<std::string_view> modes = {"direct", "auto", "auto-payloadless", "filter-only",
+                                               "all"};
   const std::vector<std::string_view> workloads = {"idle", "drag", "pan", "zoom", "anim"};
   for (const std::string_view mode : modes) {
     if (!MatchesFilter(config.mode, mode)) {

@@ -4745,4 +4745,62 @@ TEST_F(CompositorControllerTest, DirectFirstKeepsRootBackgroundFrameNonEmpty) {
   EXPECT_FALSE(compositor.isDirectModeEmpty());
 }
 
+TEST_F(CompositorControllerTest, DirectFirstDoesNotThrashWorkingSetEvictedSpanDuringInteraction) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  constexpr Vector2i kCanvasSize(64, 64);
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#112233" />
+        <stop offset="1" stop-color="#334455" />
+      </linearGradient>
+      <filter id="blur"><feGaussianBlur stdDeviation="1" /></filter>
+    </defs>
+    <rect id="bg" x="2" y="2" width="16" height="16" fill="url(#bgGrad)" />
+    <rect id="filtered" x="24" y="24" width="20" height="20" fill="red" filter="url(#blur)" />
+  )svg",
+                                      kCanvasSize);
+
+  const auto makeLargeSnapshot = []() {
+    RendererBitmap large;
+    large.dimensions = Vector2i(4, 4);
+    large.rowBytes = 16;
+    large.pixels.assign(64, 255);
+    return large;
+  };
+  ON_CALL(renderer_, takeSnapshot()).WillByDefault(makeLargeSnapshot);
+  ON_CALL(renderer_, createOffscreenInstance()).WillByDefault([makeLargeSnapshot]() {
+    auto offscreen = std::make_unique<NiceMock<MockRendererInterface>>();
+    ON_CALL(*offscreen, takeSnapshot()).WillByDefault(makeLargeSnapshot);
+    ON_CALL(*offscreen, createOffscreenInstance()).WillByDefault([]() { return nullptr; });
+    return offscreen;
+  });
+
+  CompositorConfig config;
+  config.promotionPolicy = PromotionPolicy::DirectFirst;
+  config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
+  config.autoPromoteAnimations = false;
+  config.complexityBucketing = true;
+  config.workingSetMemoryBudgetBytes = 72u;
+  CompositorController compositor(document, renderer_, config);
+
+  compositor.renderFrame(RenderViewport{kCanvasSize});
+  ASSERT_GT(compositor.totalEvictionCount(), 0u);
+
+  auto filtered = document.querySelector("#filtered");
+  ASSERT_TRUE(filtered.has_value());
+  ASSERT_EQ(compositor.promoteEntity(filtered->unsafeEntityHandle().entity(),
+                                     InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::PromotedLayer);
+  compositor.renderFrame(RenderViewport{kCanvasSize});
+  EXPECT_GT(compositor.lastRenderFrameStats().evictionCount, 0u);
+
+  compositor.renderFrame(RenderViewport{kCanvasSize});
+  EXPECT_EQ(compositor.lastRenderFrameStats().evictionCount, 0u)
+      << "Still-over-budget spans must not retry and evict on every unchanged interaction frame";
+  EXPECT_EQ(compositor.lastRenderFrameStats().offscreenCreateCount +
+                compositor.lastRenderFrameStats().offscreenRecycleCount,
+            0);
+}
+
 }  // namespace donner::svg::compositor

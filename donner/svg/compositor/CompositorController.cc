@@ -1326,6 +1326,7 @@ bool CompositorController::assignInteractionLayer(Registry& registry, Entity ent
   reconcileLayers(registry);
   const auto* assignment = registry.try_get<ComputedLayerAssignmentComponent>(entity);
   if (assignment != nullptr && assignment->layerId != 0) {
+    retryEvictedSpansForInteraction_ = true;
     CompositorLayer* layer = findLayer(entity);
     if (layer != nullptr) {
       ClearWorkingSetEvictionLatch(*layer);
@@ -2862,6 +2863,7 @@ void CompositorController::releaseRetainedTilesForDirectMode(Registry& registry)
   failedExclusiveInteractionRoot_ = entt::null;
   failedExclusiveCanvasSize_ = Vector2i::Zero();
   owningTilesDragTarget_ = entt::null;
+  retryEvictedSpansForInteraction_ = false;
   maskedChildDragRefused_ = entt::null;
   maskedChildDragPieces_.reset();
   resolveLayerAssignments(registry);
@@ -3130,20 +3132,37 @@ bool CompositorController::resyncAndRehydrateSegments(const Vector2i& currentCan
   return rehydratePayloadlessSpansForInteraction() || resynced;
 }
 
-bool CompositorController::rehydratePayloadlessSpansForInteraction() {
-  if (config_.promotionPolicy != PromotionPolicy::DirectFirst || activeHints_.empty()) {
+namespace {
+
+bool ShouldRehydratePayloadlessSpan(CompositorController::StaticSpanPlan& plan, bool hasPayload,
+                                    bool retryEvicted) {
+  if (plan.mode != StaticSpanMode::Immediate || hasPayload) {
     return false;
   }
+  if (!plan.budgetImmediate) {
+    return true;
+  }
+  if (!retryEvicted) {
+    return false;
+  }
+  ClearSpanWorkingSetEvictionLatch(plan);
+  return true;
+}
+
+}  // namespace
+
+bool CompositorController::rehydratePayloadlessSpansForInteraction() {
+  if (config_.promotionPolicy != PromotionPolicy::DirectFirst || activeHints_.empty()) {
+    retryEvictedSpansForInteraction_ = false;
+    return false;
+  }
+  const bool retryEvicted = std::exchange(retryEvictedSpansForInteraction_, false);
   bool dirtiedAny = false;
   for (size_t i = 0; i < staticSpanPlans_.size() && i < staticSegmentDirty_.size(); ++i) {
-    if (staticSpanPlans_[i].mode != StaticSpanMode::Immediate) {
-      continue;
-    }
-    const bool hasBitmap = i < staticSegments_.size() && !staticSegments_[i].empty();
-    const bool hasTexture =
-        i < staticSegmentTextures_.size() && staticSegmentTextures_[i] != nullptr;
-    if (!hasBitmap && !hasTexture) {
-      ClearSpanWorkingSetEvictionLatch(staticSpanPlans_[i]);
+    const bool hasPayload =
+        (i < staticSegments_.size() && !staticSegments_[i].empty()) ||
+        (i < staticSegmentTextures_.size() && staticSegmentTextures_[i] != nullptr);
+    if (ShouldRehydratePayloadlessSpan(staticSpanPlans_[i], hasPayload, retryEvicted)) {
       staticSegmentDirty_[i] = true;
       dirtiedAny = true;
     }

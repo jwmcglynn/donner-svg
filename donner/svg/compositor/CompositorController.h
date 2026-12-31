@@ -2108,6 +2108,7 @@ private:
 
   bool directModeActive_ = false;
   bool directModeEmpty_ = false;
+  bool retryEvictedSpansForInteraction_ = false;
   size_t peakRetainedBytes_ = 0;
   uint64_t evictionTotal_ = 0;
 

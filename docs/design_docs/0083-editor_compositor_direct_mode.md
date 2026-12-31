@@ -216,12 +216,12 @@ and each timed Geode frame to drain submitted GPU work without introducing timed
 recorded tables below capture the earlier run before that synchronization was added (re-capture on
 native GPU hardware remains open under Next Steps).
 
-Note: `3840x2160 heavy_filter drag` `auto` reflects immediate static-segment behavior for solid
-backgrounds when `activeHints_` is empty and `preserveCompleteTileSet` is false (the standalone
-`CompositorController` default); immediate redraw trades higher `llvmpipe` frame time (`16.82 ms`
-vs `8.25 ms` at 720p, `92.40 ms` vs `37.21 ms` at 4K) for `69%` less retained memory (`14.95 MB`
-vs `48.12 MB` at 4K). `RenderWorker` enables `preserveCompleteTileSet = true` so filtered scenes
-keep tile-level reuse and avoid that slower redraw. On `Geode 5120x2880 simple idle`, `direct` and
+Note: `3840x2160 heavy_filter drag` `auto` reflects the earlier standalone `auto-payloadless`
+configuration (`preserveCompleteTileSet = false`); immediate redraw trades higher `llvmpipe` frame
+time (`16.82 ms` vs `8.25 ms` at 720p, `92.40 ms` vs `37.21 ms` at 4K) for `69%` less retained
+memory (`14.95 MB` vs `48.12 MB` at 4K). `CompositorModeBench` now mirrors `RenderWorker` in
+`auto` (`preserveCompleteTileSet = true`) and exposes `auto-payloadless` separately. On `Geode
+5120x2880 simple idle`, `direct` and
 `filter-only` medians reflect `llvmpipe` command-buffer batching (with `478.3 ms` max and
 `271.1 ms` p95 spikes), whereas `auto` records synchronous completion (`160.14 ms`).
 
