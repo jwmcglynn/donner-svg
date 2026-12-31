@@ -3647,23 +3647,6 @@ bool IsTextBoxIncomplete(const Registry& registry, Entity textRoot,
 #endif
 }
 
-/// Whether a limit refused the content of \p instance, and its place is not known: a `<use>`, or an
-/// image that gets its size from the file.
-/// @param data Entity with the attributes of the element.
-bool IsRefusedContentWithoutBounds(const components::RenderingInstanceComponent& instance,
-                                   EntityHandle data) {
-  if (components::IsRefusedUse(instance.styleHandle(*data.registry()), data)) {
-    return true;
-  }
-  const auto* image = data.try_get<components::LoadedImageComponent>();
-  if (image == nullptr || !IsVisibleRefusedImage(*image, data)) {
-    return false;
-  }
-  const components::SizedElementProperties size =
-      components::PresentedSizedElementProperties(*data.registry(), data.entity());
-  return !size.width.get() || !size.height.get();
-}
-
 std::optional<ImageParams> toImageParams(const components::RenderingInstanceComponent& instance,
                                          Entity entity,
                                          const components::ComputedStyleComponent& style,
@@ -3717,6 +3700,25 @@ bool IsRefusedUseOrShape(Registry& registry, const components::RenderingInstance
                          const components::ComputedStyleComponent& style) {
   return components::IsRefusedUse(instance.styleHandle(registry), instance.dataHandle(registry)) ||
          IsVisibleRefusedShape(registry, instance, style);
+}
+
+/// Whether a limit refused the content of \p instance, and its place is not known: a `<use>`, a
+/// shape that would be seen, or an image that gets its size from the file.
+/// @param data Entity with the attributes of the element.
+bool IsRefusedContentWithoutBounds(Registry& registry,
+                                   const components::RenderingInstanceComponent& instance,
+                                   const components::ComputedStyleComponent& style,
+                                   EntityHandle data) {
+  if (IsRefusedUseOrShape(registry, instance, style)) {
+    return true;
+  }
+  const auto* image = data.try_get<components::LoadedImageComponent>();
+  if (image == nullptr || !IsVisibleRefusedImage(*image, data)) {
+    return false;
+  }
+  const components::SizedElementProperties size =
+      components::PresentedSizedElementProperties(registry, data.entity());
+  return !size.width.get() || !size.height.get();
 }
 
 /// Whether the clip of \p instance is placed by a box that lacks refused content. Such a clip can
@@ -6065,7 +6067,7 @@ private:
     if (filterObjectBounds_) {
       // INVARIANT: Refused content is not empty. If the filter could move it into view, the filter
       // raster must reach as far, or a clip outside the raster drops the loss.
-      if (IsRefusedContentWithoutBounds(instance, data)) {
+      if (IsRefusedContentWithoutBounds(registry_, instance, style, data)) {
         TraceBoundReason(entity, "refused content");
         return {.bounds = std::nullopt, .unknown = true};
       }
