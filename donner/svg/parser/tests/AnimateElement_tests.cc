@@ -2380,7 +2380,7 @@ TEST_P(AnimatedColorProperty, BlendsNamesOfColors) {
 
 INSTANTIATE_TEST_SUITE_P(AnimatedNames, AnimatedColorProperty,
                          testing::Values("color", "fill", "stroke", "stop-color", "flood-color",
-                                         "lighting-color"),
+                                         "lighting-color", "text-emphasis-color"),
                          [](const auto& info) {
                            std::string name(info.param);
                            std::replace(name.begin(), name.end(), '-', '_');
