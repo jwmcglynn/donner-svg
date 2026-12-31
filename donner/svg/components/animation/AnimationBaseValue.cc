@@ -294,6 +294,44 @@ std::optional<std::string> SerializeMaskSizeList(const std::vector<MaskSize>& va
   });
 }
 
+std::string SerializeTextUnderlineOffset(const TextUnderlineOffset& value) {
+  if (value.kind == TextUnderlineOffset::Kind::Auto) {
+    return "auto";
+  }
+  return std::string(std::string_view(value.value.toRcString()));
+}
+
+std::optional<std::string> SerializeTextShadowList(const std::vector<TextShadow>& value,
+                                                   const AnimationValueContext& context,
+                                                   AnimationResourceBudget* budget) {
+  if (value.empty()) {
+    return std::string("none");
+  }
+  std::string result;
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    const TextShadow& shadow = value[i];
+    std::string item = std::string(std::string_view(shadow.offsetX.toRcString()));
+    item.push_back(' ');
+    item.append(std::string_view(shadow.offsetY.toRcString()));
+    item.push_back(' ');
+    item.append(std::string_view(shadow.blurRadius.toRcString()));
+    if (shadow.color.has_value()) {
+      item.push_back(' ');
+      item.append(shadow.color->resolve(context.currentColor, 1).toHexString());
+    }
+    const std::size_t added = item.size() + (i > 0 ? 2 : 0);
+    if (added > AnimationResourceBudget::kMaximumOutputBytes - result.size() ||
+        (budget && !budget->reserveOutput(added))) {
+      return std::nullopt;
+    }
+    if (i > 0) {
+      result += ", ";
+    }
+    result += item;
+  }
+  return result;
+}
+
 template <typename T>
 std::optional<std::string> SerializeValue(const T& value, const AnimationValueContext& context,
                                           AnimationResourceBudget* budget = nullptr) {
@@ -305,6 +343,10 @@ std::optional<std::string> SerializeValue(const T& value, const AnimationValueCo
     }
   } else if constexpr (std::is_same_v<T, Lengthd>) {
     return std::string(std::string_view(value.toRcString()));
+  } else if constexpr (std::is_same_v<T, TextUnderlineOffset>) {
+    return SerializeTextUnderlineOffset(value);
+  } else if constexpr (std::is_same_v<T, std::vector<TextShadow>>) {
+    return SerializeTextShadowList(value, context, budget);
   } else if constexpr (std::is_enum_v<T> || std::is_same_v<T, FontStyleValue>) {
     return StreamValueToString(
         [](std::ostream& out, const void* ptr) { out << *static_cast<const T*>(ptr); }, &value);
@@ -851,7 +893,8 @@ template <typename PropertyType>
     result = SerializeValue(*value, context, &budget);
   } else {
     using Value = std::remove_cvref_t<decltype(*property.getStoredValue())>;
-    if constexpr (std::is_same_v<Value, StrokeDasharray> || std::is_same_v<Value, Reference>) {
+    if constexpr (std::is_same_v<Value, StrokeDasharray> || std::is_same_v<Value, Reference> ||
+                  std::is_same_v<Value, std::vector<TextShadow>>) {
       result = "none";
     }
   }
@@ -1039,10 +1082,13 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
       HasTrait(traits, AttributeTrait::MarkerAngle) && registry.all_of<MarkerComponent>(target);
   context.referenceValue = HasTrait(traits, AttributeTrait::Reference);
   const bool isMaskLengthList = attribute == "mask-size" || attribute == "mask-position";
+  const bool isUnderlineOffset = attribute == "text-underline-offset";
   context.preserveCalcPercentage = attribute == "stroke-width" || attribute == "stroke-dasharray" ||
-                                   attribute == "stroke-dashoffset" || isMaskLengthList;
-  context.emitPxForMixedLengths = isMaskLengthList;
+                                   attribute == "stroke-dashoffset" || isMaskLengthList ||
+                                   isUnderlineOffset;
+  context.emitPxForMixedLengths = isMaskLengthList || isUnderlineOffset;
   context.preserveCommaLayers = isMaskLengthList;
+  context.textShadowValue = attribute == "text-shadow";
   context.numberPair = HasTrait(traits, AttributeTrait::NumberPair);
   context.integerValue = HasTrait(traits, AttributeTrait::Integer);
   if (traits.name == "order") {
@@ -1054,8 +1100,9 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
 /// Whether the animated value of \p attribute is read by a parser that takes `calc()`, so that its
 /// font-relative units can be converted there.
 bool ReadsAnimatedMath(Registry& registry, Entity target, std::string_view attribute) {
-  static constexpr std::array<std::string_view, 5> kStyle = {
-      "stroke-width", "stroke-dasharray", "stroke-dashoffset", "letter-spacing", "word-spacing"};
+  static constexpr std::array<std::string_view, 6> kStyle = {
+      "stroke-width",   "stroke-dasharray", "stroke-dashoffset",
+      "letter-spacing", "word-spacing",     "text-underline-offset"};
   static constexpr std::array<std::string_view, 4> kSize = {"x", "y", "width", "height"};
   return std::find(kStyle.begin(), kStyle.end(), attribute) != kStyle.end() ||
          (std::find(kSize.begin(), kSize.end(), attribute) != kSize.end() &&

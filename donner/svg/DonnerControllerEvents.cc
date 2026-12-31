@@ -8,10 +8,9 @@
 #include <unordered_set>
 #include <utility>
 
+#include "donner/svg/DocumentFocus.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
-#include "donner/svg/components/accessibility/AccessibilitySystem.h"
-#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/RenderingContext.h"
@@ -37,27 +36,6 @@ std::vector<SVGElement> InclusiveAncestors(const SVGElement& element) {
     result.push_back(*current);
   }
   return result;
-}
-
-bool IsFocusable(const SVGElement& element) {
-  return element.withReadAccess([](DocumentReadAccess&, EntityHandle handle) {
-    return components::AccessibilitySystem().isFocusable(handle);
-  });
-}
-
-bool IsRendered(const SVGDocument& document, const SVGElement& element) {
-  const DocumentWriteAccess access = document.writeAccess();
-  return components::RenderingContext(access.registry()).isRendered(element.entity());
-}
-
-/// Get the nearest element that a press on an element gives the focus to: a rendered link or
-/// element with a `tabindex`.
-std::optional<SVGElement> FocusTargetOf(const SVGDocument& document,
-                                        std::optional<SVGElement> element) {
-  while (element && !(IsFocusable(*element) && IsRendered(document, *element))) {
-    element = element->parentElement();
-  }
-  return element;
 }
 
 /// Get the path from an element to the root of the content that a `<use>` element has now, from the
@@ -448,14 +426,15 @@ bool DonnerController::sendActionEvents(PointerAction action, const PointerInput
   if (action == PointerAction::Down && sendsMouseEvents && mouseAllowed) {
     // INVARIANT: A press on content that cannot take the focus takes the focus away. It does not
     // give it to the root element, although a call to focus() can.
-    moveFocus(FocusTargetOf(document_, change.to.target().element));
+    DocumentFocus documentFocus(document_, input_);
+    documentFocus.moveTo(documentFocus.targetOfPress(change.to.target().element));
   }
   return pointerAllowed && mouseAllowed;
 }
 
 DonnerController::PointerEventResult DonnerController::dispatchPointerEvent(
     PointerAction action, const Vector2d& point, const PointerInput& input) {
-  if (!acceptsInput()) {
+  if (!AcceptsInput(document_)) {
     return PointerEventResult();
   }
   return dispatchToPath(action, point, input, IsLeaving(action) ? PointerPath() : pathAt(point));
@@ -499,7 +478,7 @@ DonnerController::PointerEventResult DonnerController::dispatchToPath(PointerAct
                                                                       const Vector2d& point,
                                                                       const PointerInput& input,
                                                                       PointerPath path) {
-  if (!acceptsInput() ||
+  if (!AcceptsInput(document_) ||
       (IsButtonAction(action) && (input.button < 0 || input.button >= kButtonCount))) {
     return PointerEventResult();
   }
@@ -630,7 +609,7 @@ void DonnerController::sendClick(const PointerChange& change, const PointerInput
 
 bool DonnerController::dispatchWheelEvent(const Vector2d& point, const Vector2d& delta,
                                           const PointerInput& input) {
-  if (!acceptsInput()) {
+  if (!AcceptsInput(document_)) {
     return true;
   }
   DomPointerData data = MakePointerData(document_, point, input);
@@ -642,67 +621,18 @@ bool DonnerController::dispatchWheelEvent(const Vector2d& point, const Vector2d&
   return send("wheel", pathAt(point).target(), BubblingInit(data));
 }
 
-bool DonnerController::acceptsInput() const {
-  const DocumentReadAccess access = document_.readAccess();
-  return access.registry().ctx().get<components::ResourceManagerContext>().processingMode() ==
-         ProcessingMode::DynamicInteractive;
-}
-
-bool DonnerController::canFocus(const SVGElement& element) const {
-  // SPEC: SVG 2, section 15.7 (Focus): a non-rendered element can never receive focus.
-  return acceptsInput() && element.belongsToRegistry(&document_.handle()->registry()) &&
-         IsAttached(element) && (IsFocusable(element) || element == document_.svgElement()) &&
-         IsRendered(document_, element);
-}
-
 bool DonnerController::focus(const SVGElement& element) {
-  if (!canFocus(element)) {
-    return false;
-  }
-  moveFocus(element);
-  return focusedElement() == element;
+  const InputScope inputScope(*this);
+  return DocumentFocus(document_, input_).give(SVGElement(element));
 }
 
 void DonnerController::blur() {
-  moveFocus(std::nullopt);
+  const InputScope inputScope(*this);
+  DocumentFocus(document_, input_).moveTo(std::nullopt);
 }
 
 std::optional<SVGElement> DonnerController::focusedElement() const {
-  return focused_ && IsAttached(*focused_) ? focused_ : std::nullopt;
-}
-
-void DonnerController::moveFocus(const std::optional<SVGElement>& next) {
-  const std::optional<SVGElement> previous = focusedElement();
-  if (previous == next) {
-    // INVARIANT: focused_ does not keep an element that was removed. It would have the focus again
-    // when it is inserted later, although blur() was called.
-    focused_ = next;
-    return;
-  }
-
-  const InputScope inputScope(*this);
-  // SPEC: UI Events, section 3.3.2 (Focus Event Order): blur, focusout, focus, focusin. Only the
-  // events that end in "in" and "out" bubble.
-  const auto sendTo = [&](std::string_view type, const SVGElement& element, bool bubbles,
-                          const std::optional<SVGElement>& related) {
-    send(type, EventTarget{.element = element, .instances = {}},
-         DomEventInit{.bubbles = bubbles, .relatedTarget = related});
-  };
-  // INVARIANT: No element has the focus while blur and focusout are sent. A listener that moves the
-  // focus then sends no events to an element that never got it.
-  focused_.reset();
-  if (previous) {
-    sendTo("blur", *previous, /*bubbles=*/false, next);
-    sendTo("focusout", *previous, /*bubbles=*/true, next);
-  }
-  if (!next || focusedElement() || !canFocus(*next)) {
-    return;
-  }
-  focused_ = next;
-  sendTo("focus", *next, /*bubbles=*/false, previous);
-  if (focusedElement() == next) {
-    sendTo("focusin", *next, /*bubbles=*/true, previous);
-  }
+  return DocumentFocus(document_).element();
 }
 
 }  // namespace donner::svg

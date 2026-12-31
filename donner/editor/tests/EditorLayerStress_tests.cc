@@ -526,6 +526,7 @@ TEST_F(EditorLayerStressTest, DragZoomWritebackStressKeepsCompositionAlignedAndD
 // Regression coverage for #601: repeated zoom/drag stress now avoids building replacement
 // render requests from live document state after the worker starts.
 TEST_F(EditorLayerStressTest, RepeatedScreenSpaceZoomDragKeepsActiveTileAnchoredAndDoesNotHang) {
+  renderWorker_.setCompositedRenderingMode(CompositedRenderingMode::All);
   ExpectSettledMatchesReference("cold screen-space stress");
 
   const Vector2d startDoc(112.0, 44.0);

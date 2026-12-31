@@ -13,6 +13,7 @@ std::vector<FileDialogFilter> EditorOpenFileDialogFilters() {
   return {
       FileDialogFilter{.description = "SVG Image", .extensions = {"svg"}},
       FileDialogFilter{.description = "Adobe Photoshop Document", .extensions = {"psd"}},
+      FileDialogFilter{.description = "Adobe Illustrator", .extensions = {"ai"}},
   };
 }
 

@@ -476,7 +476,8 @@ private:
   /// A chosen file that waits for the user to give up the unsaved edits of the current document.
   struct PendingFileOpen {
     std::string name;  //!< Path of the file, or its name when a browser picker supplied the source.
-    std::optional<std::string> browserSource;  //!< SVG text read by the browser picker.
+    std::optional<std::string>
+        browserSource;  //!< SVG text or raw file bytes read by the browser picker.
   };
 
   /// Whether replacing or closing the document now would lose edits, including text typed in the
@@ -510,6 +511,9 @@ private:
   [[nodiscard]] std::optional<float> nextDiscardChangesPromptWake() const;
   void cancelDiscardChangesPrompt();
   void confirmDiscardChangesPrompt();
+  bool loadImportedBytes(std::span<const uint8_t> bytes, std::string_view name,
+                         std::optional<std::string> pathForSave, bool* adoptedSaveTarget,
+                         std::string* error);
   bool tryOpenPath(std::string_view path, std::string* error);
   bool tryLoadSource(std::string_view source, std::optional<std::string> path, std::string* error);
   /// Start creating a blank document, deferring the replacement to a safe
@@ -2073,11 +2077,11 @@ private:
   /// Render-pane frame-timing/perf overlay mode. Off by default; set via the
   /// View menu's Performance Overlay submenu.
   PerfOverlayMode perfOverlayMode_ = PerfOverlayMode::Off;
-  /// How the render worker uses the compositor (full / filters only / not at
-  /// all). Full compositing by default; set via the View menu's Composited
-  /// Rendering submenu and applied to the render worker through
-  /// `RenderWorker::setCompositedRenderingMode`.
-  CompositedRenderingMode compositedRenderingMode_ = CompositedRenderingMode::On;
+  /// How the render worker uses the compositor (`Auto` / `Direct` /
+  /// `FilterOnly` / `All`). Direct-first `Auto` by default; set via the View
+  /// menu's Composited Rendering submenu and applied to the render worker
+  /// through `RenderWorker::setCompositedRenderingMode`.
+  CompositedRenderingMode compositedRenderingMode_ = CompositedRenderingMode::Auto;
   /// Whether the Geode geometry debug overlay is enabled on the document
   /// renderer. It shows the dynamically-dilated post-vertex Slug quad
   /// triangles in one frame-final root-target pass. While enabled, the editor

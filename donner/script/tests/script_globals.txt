@@ -496,6 +496,7 @@ style.[[Prototype]]:
   font-synthesis-small-caps
   font-synthesis-style
   font-variant
+  font-variant-caps
   font-variation-settings
   font-weight
   fontFamily
@@ -508,6 +509,7 @@ style.[[Prototype]]:
   fontSynthesisSmallCaps
   fontSynthesisStyle
   fontVariant
+  fontVariantCaps
   fontVariationSettings
   fontWeight
   getPropertyPriority
@@ -592,20 +594,34 @@ style.[[Prototype]]:
   text-decoration-line
   text-decoration-style
   text-decoration-thickness
+  text-emphasis
+  text-emphasis-color
+  text-emphasis-position
+  text-emphasis-style
   text-indent
   text-orientation
   text-rendering
+  text-shadow
   text-transform
+  text-underline-offset
+  text-underline-position
   textAnchor
   textDecoration
   textDecorationColor
   textDecorationLine
   textDecorationStyle
   textDecorationThickness
+  textEmphasis
+  textEmphasisColor
+  textEmphasisPosition
+  textEmphasisStyle
   textIndent
   textOrientation
   textRendering
+  textShadow
   textTransform
+  textUnderlineOffset
+  textUnderlinePosition
   transform-box
   transform-origin
   transformBox
@@ -1098,11 +1114,14 @@ global.Element.prototype:
   textContent
   toggleAttribute
 global.SVGElement.prototype:
+  blur
   className
   constructor
+  focus
   ownerSVGElement
   viewportElement
 global.Document.prototype:
+  activeElement
   constructor
   createElementNS
   documentElement
