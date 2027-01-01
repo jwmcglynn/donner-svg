@@ -83,6 +83,48 @@ def _replace_corpus(merged_files: list[Path], corpus_dir: Path) -> None:
             raise
 
 
+def _merge_corpora(target: FuzzerTarget, inputs: list[Path], merge_output: Path,
+                   persistent_target_dir: Path, result: dict) -> None:
+    """Replace the persistent corpus of a target with the merged inputs. Updates `result`."""
+    try:
+        proc = subprocess.run(
+            fuzzer_command(target.binary_path, ["-merge=1", merge_output, *inputs],
+                           repo=REPO_ROOT, read_only=inputs, writable=[merge_output]),
+            env=fuzzer_environment(target.binary_path),
+            capture_output=True,
+            text=True,
+            timeout=300,  # 5 minute timeout for merge
+        )
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
+        result["status"] = f"error ({type(e).__name__})"
+        return
+
+    if proc.returncode != 0:
+        result["status"] = f"error (exit code {proc.returncode})"
+        # Print stderr for debugging
+        if proc.stderr:
+            for line in proc.stderr.strip().splitlines()[-5:]:
+                print(f"    {line}")
+        return
+
+    merged_files = [f for f in merge_output.iterdir() if f.is_file()]
+    if not merged_files:
+        result["status"] = "error (the merge kept no input)"
+        return
+    try:
+        _replace_corpus(merged_files, persistent_target_dir)
+    except OSError as e:
+        result["status"] = f"error (the old corpus stays: {e})"
+        return
+
+    result["after"] = len(merged_files)
+
+
+def _count_files(directory: Path) -> int:
+    """Number of files in a directory. 0 if it does not exist."""
+    return len([f for f in directory.iterdir() if f.is_file()]) if directory.is_dir() else 0
+
+
 def minimize_target(
     target: FuzzerTarget,
     run_corpus_dir: Path,
@@ -106,14 +148,10 @@ def minimize_target(
         return result
 
     # Count inputs before
-    run_files = list(run_corpus_dir.iterdir()) if run_corpus_dir.is_dir() else []
-    result["before_run"] = len([f for f in run_files if f.is_file()])
+    result["before_run"] = _count_files(run_corpus_dir)
 
     persistent_target_dir = persistent_dir / target.name
-    if persistent_target_dir.is_dir():
-        result["before_persistent"] = len(
-            [f for f in persistent_target_dir.iterdir() if f.is_file()]
-        )
+    result["before_persistent"] = _count_files(persistent_target_dir)
 
     if result["before_run"] == 0 and result["before_persistent"] == 0:
         result["status"] = "empty"
@@ -129,45 +167,13 @@ def minimize_target(
         inputs = [run_corpus_dir] if result["before_run"] > 0 else []
         inputs += [persistent_target_dir] if result["before_persistent"] > 0 else []
         inputs += [target.corpus_dir] if target.corpus_dir and target.corpus_dir.is_dir() else []
-        try:
-            proc = subprocess.run(
-                fuzzer_command(target.binary_path, ["-merge=1", merge_output, *inputs],
-                               repo=REPO_ROOT, read_only=inputs, writable=[merge_output]),
-                env=fuzzer_environment(target.binary_path),
-                capture_output=True,
-                text=True,
-                timeout=300,  # 5 minute timeout for merge
-            )
-        except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
-            result["status"] = f"error ({type(e).__name__})"
-            return result
-
-        if proc.returncode != 0:
-            result["status"] = f"error (exit code {proc.returncode})"
-            # Print stderr for debugging
-            if proc.stderr:
-                for line in proc.stderr.strip().splitlines()[-5:]:
-                    print(f"    {line}")
-            return result
-
-        merged_files = [f for f in merge_output.iterdir() if f.is_file()]
-        if not merged_files:
-            result["status"] = "error (the merge kept no input)"
-            return result
-        try:
-            _replace_corpus(merged_files, persistent_target_dir)
-        except OSError as e:
-            result["status"] = f"error (the old corpus stays: {e})"
-            return result
-
-        result["after"] = len(merged_files)
+        _merge_corpora(target, inputs, merge_output, persistent_target_dir, result)
 
     return result
 
 
-def cmd_minimize(args: argparse.Namespace) -> None:
-    """Minimize corpus from a run into the persistent corpus."""
-    # Find the run directory
+def _chosen_run_dir(args: argparse.Namespace) -> Path:
+    """The run directory that the arguments name. Exits with an error if there is none."""
     if args.latest:
         run_dir = find_latest_run()
         if run_dir is None:
@@ -182,7 +188,12 @@ def cmd_minimize(args: argparse.Namespace) -> None:
     if not run_dir.is_dir():
         print(f"ERROR: Run directory not found: {run_dir}", file=sys.stderr)
         sys.exit(1)
+    return run_dir
 
+
+def cmd_minimize(args: argparse.Namespace) -> None:
+    """Minimize corpus from a run into the persistent corpus."""
+    run_dir = _chosen_run_dir(args)
     print(f"Minimizing corpus from: {run_dir}")
     print(f"Persistent corpus: {PERSISTENT_CORPUS_DIR}")
 

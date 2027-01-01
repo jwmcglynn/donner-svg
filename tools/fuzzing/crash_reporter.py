@@ -170,6 +170,24 @@ def _is_ignored(function: str) -> bool:
     return name in IGNORED_FUNCTIONS or name.startswith(IGNORED_FUNCTION_PREFIXES)
 
 
+def _read_frame(line: str, frames: list[str], stack_done: bool) -> bool:
+    """Add the function of a stack frame to `frames`. Returns whether the first stack is over."""
+    match = FRAME_RE.match(line.strip())
+    stack_done = stack_done or bool(match and frames and match.group(1) == "0")
+    if not match or stack_done:
+        return stack_done
+    function = FRAME_LOCATION_RE.split(match.group(2), maxsplit=1)[0]
+    if function.startswith(FUZZ_ENTRY_POINT):
+        # Below the entry point there is only libFuzzer. A check in the fuzzer itself has no
+        # other function to name.
+        if not frames:
+            frames.append(function)
+        return True
+    if not _is_ignored(function):
+        frames.append(function)
+    return False
+
+
 def parse_stack_trace(stderr: str) -> tuple[str, list[str], str]:
     """Parse the first sanitizer or libFuzzer report in a fuzzer's stderr.
 
@@ -189,19 +207,7 @@ def parse_stack_trace(stderr: str) -> tuple[str, list[str], str]:
         trace_lines.append(line)
         if "SUMMARY:" in line:
             break
-
-        match = FRAME_RE.match(line.strip())
-        stack_done = stack_done or bool(match and frames and match.group(1) == "0")
-        if not match or stack_done:
-            continue
-        function = FRAME_LOCATION_RE.split(match.group(2), maxsplit=1)[0]
-        if function.startswith(FUZZ_ENTRY_POINT):
-            # Below the entry point there is only libFuzzer. A check in the fuzzer itself has no
-            # other function to name.
-            stack_done = True
-            frames = frames or [function]
-        elif not _is_ignored(function):
-            frames.append(function)
+        stack_done = _read_frame(line, frames, stack_done)
     return "\n".join(trace_lines), frames, signal
 
 
@@ -589,6 +595,15 @@ def confirm_crashes(run_dir: Path, targets: list[FuzzerTarget]) -> list[CrashInf
     return list(confirmed.values())
 
 
+def _preview_issues(crashes: list[CrashInfo]) -> None:
+    """Print the issues that would be filed."""
+    for crash in crashes:
+        try:
+            print("\n{}\n\n{}".format(*render_issue(crash)))
+        except ValueError as e:
+            print(f"  {crash.signature}: would be kept here: {e}")
+
+
 def process_crashes(
     run_dir: Path,
     targets: list[FuzzerTarget],
@@ -601,11 +616,7 @@ def process_crashes(
     """
     crashes = confirm_crashes(run_dir, targets)
     if dry_run:
-        for crash in crashes:
-            try:
-                print("\n{}\n\n{}".format(*render_issue(crash)))
-            except ValueError as e:
-                print(f"  {crash.signature}: would be kept here: {e}")
+        _preview_issues(crashes)
     if dry_run or not crashes:
         print(f"{len(crashes)} confirmed crash(es), nothing filed.")
         return crashes
