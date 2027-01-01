@@ -130,6 +130,8 @@ donner_cc_library(
         "DomBindings.cc",
         "DomCall.cc",
         "DomCall.h",
+        "DomCss.cc",
+        "DomCss.h",
         "DomElementClasses.cc",
         "DomElementClasses.h",
         "DomEvents.cc",

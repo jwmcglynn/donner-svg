@@ -73,7 +73,10 @@ INSTANTIATE_TEST_SUITE_P(
                        "others(false, ['--', 'x'], ['-a', 'x'], ['--a', 'x;'], ['--a', 'x;y'],"
                        "    ['--a', 'x ! y'], ['--a', '}'], ['--a', 'var(1)'])",
                        ""},
-        ExpressionCase{"EmptyValue", "others(false, ['fill', ''], ['fill', ' '], ['', ''])", ""},
+        ExpressionCase{"EmptyValue",
+                       "others(false, ['fill', ''], ['fill', ' '], ['stroke-dasharray', ''], "
+                       "'(stroke-dasharray:)')",
+                       ""},
         // `!important` belongs to a declaration, and not to its value.
         ExpressionCase{"Important",
                        "others(false, ['fill', 'red !important'], ['fill', 'red!IMPORTANT'],"

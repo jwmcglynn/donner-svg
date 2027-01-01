@@ -22,6 +22,7 @@
 #include "donner/script/ClassBuilder.h"
 #include "donner/script/DomAnimatedValues.h"
 #include "donner/script/DomCall.h"
+#include "donner/script/DomCss.h"
 #include "donner/script/DomElementClasses.h"
 #include "donner/script/DomEvents.h"
 #include "donner/script/DomGeometry.h"
@@ -954,6 +955,7 @@ bool AddDomFunctions(JSContext* context) {
   AddStyleSheetFunctions(builder);
   AddLinkFunctions(builder);
   AddUrlFunctions(builder);
+  AddCssFunctions(builder);
   JS_FreeValue(context, svgElement);
   JS_FreeValue(context, document);
   JS_FreeValue(context, element);

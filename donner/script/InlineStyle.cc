@@ -8,6 +8,7 @@
 #include "donner/base/RcString.h"
 #include "donner/css/CSS.h"
 #include "donner/css/Serialize.h"
+#include "donner/css/VariableSubstitution.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/properties/PropertySerialization.h"
 
@@ -64,6 +65,20 @@ bool IsSupported(const css::Declaration& declaration) {
   return (canBeEmpty || !declaration.values.empty()) &&
          std::ranges::none_of(declaration.values, IsInvalidEverywhere) &&
          svg::PropertyRegistry::supportsDeclaration(declaration);
+}
+
+/// Whether \p value cannot be in a declaration, except inside a function or block.
+bool IsInvalidAtTopLevel(const css::ComponentValue& value) {
+  // SPEC: CSS Syntax 3, section 8.2, `<declaration-value>`.
+  const auto* delim = value.tryGetToken<css::Token::Delim>();
+  return value.isToken<css::Token::Semicolon>() || (delim != nullptr && delim->value == '!');
+}
+
+/// Whether `CSS.supports()` is true for the declaration. PropertyRegistry keeps a custom property
+/// without looking at its value, so this function does.
+bool IsSupportedForScripts(const css::Declaration& declaration) {
+  return declaration.variableReferences != css::VariableReferences::Invalid &&
+         std::ranges::none_of(declaration.values, IsInvalidAtTopLevel) && IsSupported(declaration);
 }
 
 /// Whether a declaration counts. A property that Donner does not know stays, because it can matter
@@ -180,6 +195,25 @@ std::string InlineStyle::toText() const {
     result += declaration.important ? " !important;" : ";";
   }
   return result;
+}
+
+bool SupportsProperty(std::string_view name, std::string_view value) {
+  std::optional<std::vector<css::ComponentValue>> values = css::CSS::ParseValue(value);
+  if (!values) {
+    return false;
+  }
+  css::Declaration declaration(css::NormalizePropertyName(RcString(name)), std::move(*values));
+  declaration.variableReferences = css::InspectVariableReferences(declaration.values);
+  return IsSupportedForScripts(declaration);
+}
+
+bool SupportsCondition(std::string_view condition) {
+  // SPEC: CSS Conditional Rules 3, section 7.5, supports(conditionText): if the text is not true,
+  // it can still be true in parentheses. Then it can be a declaration.
+  return css::CSS::EvaluateSupportsCondition(condition, &IsSupportedForScripts).value_or(false) ||
+         css::CSS::EvaluateSupportsCondition("(" + std::string(condition) + ")",
+                                             &IsSupportedForScripts)
+             .value_or(false);
 }
 
 std::string ScriptNameOfProperty(std::string_view name) {

@@ -1,7 +1,9 @@
 #pragma once
 /// @file
 
+#include <optional>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/css/Stylesheet.h"
@@ -72,6 +74,26 @@ public:
    * @return Parsed selector, or std::nullopt if the selector is invalid.
    */
   static std::optional<Selector> ParseSelector(std::string_view str);
+
+  /**
+   * Parse the value of a declaration, without checking which property it is for.
+   *
+   * @param str Value, e.g. "rgb(1, 2, 3)".
+   * @return Parsed value, or std::nullopt if it is nested too deeply or too long for a stylesheet.
+   */
+  static std::optional<std::vector<ComponentValue>> ParseValue(std::string_view str);
+
+  /**
+   * Evaluate the condition of an `@supports` rule.
+   *
+   * @param condition Condition, e.g. "(fill: red) and (not selector(:unknown))". A selector with a
+   *   namespace prefix is not supported.
+   * @param supportsDeclaration Decides whether one declaration is supported.
+   * @return Whether the condition is true, or std::nullopt if it is not valid, or if it is nested
+   *   too deeply or too long for a stylesheet.
+   */
+  static std::optional<bool> EvaluateSupportsCondition(
+      std::string_view condition, bool (*supportsDeclaration)(const Declaration& declaration));
 };
 
 }  // namespace donner::css
