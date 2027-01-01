@@ -636,6 +636,28 @@ TEST(LayerTreeModelTest, EyeStaysOpenWhileCssShowsTheElement) {
   }
 }
 
+// Show cannot win over `style` or a rule either. It then changes neither the eye nor the file.
+TEST(LayerTreeModelTest, ShowChangesNothingWhileCssHidesTheElement) {
+  for (const std::string_view content :
+       {R"(<rect id="target" style="display: none"/>)",
+        R"(<style>rect { display: none }</style><rect id="target"/>)",
+        R"(<style>rect { display: none !important }</style><rect id="target"/>)",
+        R"(<style>* { display: none }</style><rect id="target"/>)"}) {
+    SCOPED_TRACE(content);
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg">)" +
+                                   std::string(content) + "</svg>"));
+    const std::string source(app.document().sourceText());
+    app.setElementVisible(FindElement(app, "target").value(), /*visible=*/true);
+    app.flushFrame();
+    LayerTreeModel model;
+    model.refresh(app);
+    EXPECT_EQ(EyeStateOf(model, "target"), "target: hidden");
+    EXPECT_EQ(app.document().sourceText(), source);
+    EXPECT_FALSE(app.canUndo());
+  }
+}
+
 // `contents` hides a shape, but a group with it still shows its content. So a `display` attribute
 // with this value does not decide the eye by itself. The computed style does.
 TEST(LayerTreeModelTest, EyeStateOfDisplayContentsFollowsComputedDisplay) {
