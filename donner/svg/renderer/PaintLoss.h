@@ -16,11 +16,16 @@
 
 namespace donner::svg {
 
+/// Whether \p paint names a gradient of a document that a limit refused.
+/// @param paint Fill or stroke.
+bool IsContentRefused(const components::PaintResolvedReference& paint);
+
 /**
  * Whether something that is painted with \p paint can leave a mark. It cannot if the paint is
  * absent or transparent, and then a mask loses nothing when a renderer cannot draw it. Black leaves
  * a mark, although a luminance mask gets no coverage from it, because it can hide what is below.
- * A pattern leaves a mark if \p opacity permits it, because its content is not looked at.
+ * A pattern leaves a mark if \p opacity permits it, because its content is not looked at. So does a
+ * gradient of a document that a limit refused.
  *
  * @param paint Fill or stroke.
  * @param currentColor Value of `currentColor`.

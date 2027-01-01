@@ -1948,6 +1948,11 @@ SubDocumentCache& ResourceManagerContext::preparePaintServerCache() {
 
 namespace {
 
+/// The key in the \ref SubDocumentCache of the document that a paint server uses from \p url.
+RcString PaintServerKey(const RcString& url) {
+  return RcString(url + "#");
+}
+
 /// Whether an earlier attempt to load \p key failed and nothing loaded it since. \p cache is null
 /// if the document has loaded nothing yet.
 bool HasFailed(const SubDocumentCache* cache, const RcString& key) {
@@ -1955,6 +1960,12 @@ bool HasFailed(const SubDocumentCache* cache, const RcString& key) {
 }
 
 }  // namespace
+
+bool ResourceManagerContext::isPaintServerDocumentRefused(const Reference& reference) const {
+  const auto* cache = registry_.ctx().find<SubDocumentCache>();
+  return *svgParseCallback_ && cache != nullptr &&
+         cache->isRefusedByLimit(PaintServerKey(ImageTarget(reference).url));
+}
 
 std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument(
     const Reference& reference, ParseWarningSink& warningSink) {
@@ -1965,7 +1976,7 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument
   if (auto admitted = reuseAdmission(admittedPaintServerDocuments_, target.url)) {
     return admitted;
   }
-  const RcString key(target.url + "#");
+  const RcString key = PaintServerKey(target.url);
   if (const auto* existing = registry_.ctx().find<SubDocumentCache>(); HasFailed(existing, key)) {
     warnIfPaintServerLimitReached(*existing, warningSink);
     return std::nullopt;
@@ -2001,6 +2012,7 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::parsePaintServerDocumen
   const auto content = DecodeSvgDataUrl(url, remainingResourceBytes_);
   if (const auto* error = std::get_if<UrlLoaderError>(&content)) {
     if (*error == UrlLoaderError::ResourceTooLarge) {
+      registry_.ctx().get<SubDocumentCache>().rememberRefusal(key);
       warnAboutPaintServerLimit(warningSink);
     } else {
       warningSink.add(

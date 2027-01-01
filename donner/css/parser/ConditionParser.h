@@ -55,6 +55,19 @@ std::optional<bool> EvaluateSupportsCondition(std::span<const ComponentValue> co
                                               SupportsDeclarationFn supportsDeclaration);
 
 /**
+ * Evaluate a `<supports-condition>` in text form, such as the argument of `CSS.supports()` in a
+ * script. There is no `@namespace` rule for it, so a selector with a namespace prefix is not
+ * supported.
+ *
+ * @param condition Text of the condition.
+ * @param supportsDeclaration Decides whether one declaration is supported.
+ * @return Whether the condition is true, or std::nullopt if it does not follow the grammar or is
+ *   over the limits of a rule in a style sheet.
+ */
+std::optional<bool> EvaluateSupportsCondition(std::string_view condition,
+                                              SupportsDeclarationFn supportsDeclaration);
+
+/**
  * Evaluate the argument of an `@import` rule's `supports()` function, which is either a
  * `<supports-condition>` or a single declaration.
  *

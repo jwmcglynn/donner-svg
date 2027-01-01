@@ -1922,11 +1922,11 @@ TEST(PropertyRegistry, IsPresentationAttributeInherited) {
 }
 
 TEST(PropertyRegistry, InlineSize) {
-  // Default (unspecified) resolves to 0 (no wrapping area) and is not marked specified.
+  // The initial value is `auto`.
   {
     PropertyRegistry registry;
     EXPECT_FALSE(registry.inlineSize.isSpecified());
-    EXPECT_THAT(registry.inlineSize.get(), Optional(LengthValueIs(0.0, Lengthd::Unit::None)));
+    EXPECT_THAT(registry.inlineSize.get(), Eq(std::nullopt));
   }
 
   // Recognized as a valid presentation attribute (parsed from both attributes and CSS).
@@ -1953,12 +1953,29 @@ TEST(PropertyRegistry, InlineSize) {
     EXPECT_THAT(registry.inlineSize.get(), Optional(LengthValueIs(50.0, Lengthd::Unit::Percent)));
   }
 
-  // `auto` and negative values both collapse to 0 (no wrapping area).
+  // `auto` and zero are different values, although neither gives a wrapping area.
+  for (const std::string_view value : {"auto", "AUTO", "initial", "unset"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("inline-size: 150px; inline-size: " + std::string(value));
+    EXPECT_TRUE(registry.inlineSize.isSpecified());
+    EXPECT_THAT(registry.inlineSize.get(), Eq(std::nullopt));
+  }
   {
     PropertyRegistry registry;
-    registry.parseStyle("inline-size: auto");
+    registry.parseStyle("inline-size: 0");
     EXPECT_THAT(registry.inlineSize.get(), Optional(LengthValueIs(0.0, Lengthd::Unit::None)));
   }
+
+  // `inherit` takes the `auto` of the parent.
+  {
+    PropertyRegistry child;
+    child.parseStyle("inline-size: inherit");
+    child.inherit(PropertyRegistry());
+    EXPECT_THAT(child.inlineSize.get(), Eq(std::nullopt));
+  }
+
+  // A negative value is zero in the presentation attribute.
   {
     PropertyRegistry registry;
     EXPECT_THAT(registry.parsePresentationAttribute("inline-size", "-40"), ParseResultIs(true));

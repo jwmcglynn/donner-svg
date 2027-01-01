@@ -14230,5 +14230,31 @@ TEST(RendererPublicApiTest, SupportsFilterLayersMatchesBackendFilterExecution) {
       "supports_filter_layers_capability", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererPublicApiTest, RedrawAfterChildMoveMatchesNewDocument) {
+  // The group turns around a corner of its bounds, which change when the child moves.
+  constexpr std::string_view source = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">
+      <g style="transform-box: fill-box; transform-origin: 100% 0; transform: rotate(30deg)">
+        <rect x="20" y="20" width="12" height="12" fill="orange"/>
+        <rect id="moved" x="40" y="20" width="16" height="12" fill="teal"/>
+      </g>
+    </svg>)svg";
+  const auto moveChild = [](SVGDocument& document) {
+    document.querySelector("#moved")->cast<SVGGraphicsElement>().setTransform(
+        Transform2d::Translate(Vector2d(14, 6)));
+  };
+  SVGDocument document = ParseDocument(source);
+  Renderer renderer;
+  renderer.draw(document);
+  moveChild(document);
+  renderer.draw(document);
+
+  SVGDocument newDocument = ParseDocument(source);
+  moveChild(newDocument);
+  editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()),
+                                       RenderPublicDocument(newDocument), "redraw_after_child_move",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

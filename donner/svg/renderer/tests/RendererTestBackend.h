@@ -2,6 +2,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -154,6 +155,8 @@ struct BackendOps {
   std::unique_ptr<RendererInterface> (*createInstance)(bool verbose);
   /// Wait for work submitted by instances from this backend before a test snapshot.
   void (*waitForSubmittedFrame)() = nullptr;
+  /// Lowers the limit on the glyph decode work of a frame, for an instance of this backend.
+  void (*limitGlyphDecodeWork)(RendererInterface& renderer, std::size_t maximumWork) = nullptr;
 };
 
 /**
@@ -284,6 +287,10 @@ RendererBitmap RenderDocumentWithActiveBackendForAscii(SVGDocument& document);
  * @return A new renderer instance.
  */
 std::unique_ptr<RendererInterface> CreateActiveRendererInstance(bool verbose = false);
+
+/// Lower the limit on the glyph decode work of a frame, for an instance returned by
+/// CreateActiveRendererInstance.
+void LimitGlyphDecodeWork(RendererInterface& renderer, std::size_t maximumWork);
 
 /// Capture a frame from an instance returned by CreateActiveRendererInstance after its draw
 /// completes. Software GPU test backends keep their normal bounded wait and pixel assertions.

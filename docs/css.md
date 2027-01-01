@@ -281,6 +281,9 @@ that is accepted without being parsed, such as `glyph-orientation-horizontal`, i
 is false, so `not` makes it true. A rule whose condition does not follow the grammar is ignored with
 a warning.
 
+\ref donner::css::CSS::EvaluateSupportsCondition evaluates a condition without a stylesheet. Scripts
+use it for `CSS.supports()`.
+
 ## Stylesheet Imports
 
 CSS `@import` is supported in SVG `<style>` elements. Loading is split between the CSS library and

@@ -3,12 +3,29 @@
 
 #include <cstddef>
 #include <optional>
+#include <vector>
 
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
 #include "donner/svg/SVGGeometryElement.h"
 
 namespace donner::svg {
+
+/// One command segment returned by \ref SVGPathElement::getPathData.
+struct SVGPathSegment {
+  char type = 0;               ///< SVG path command letter (`M`, `m`, ..., `Z`).
+  std::vector<double> values;  ///< Command parameters in SVG path data order.
+
+  /// Equality operator.
+  bool operator==(const SVGPathSegment& other) const = default;
+};
+
+/// Options for \ref SVGPathElement::getPathData, matching `SVGPathDataSettings`.
+struct SVGPathDataOptions {
+  /// When true, converts relative commands, shorthand curves, quadratics, and arcs into
+  /// absolute `M`, `L`, `C`, and `Z` segments.
+  bool normalize = false;
+};
 
 /**
  * @page xml_path &lt;path&gt;
@@ -153,6 +170,19 @@ public:
    * @param spline Path spline.
    */
   void setSpline(const Path& spline);
+
+  /**
+   * Get the segments of the `d` attribute, as `getPathData()` of the SVG Paths draft does.
+   *
+   * Like browsers, this ignores the value that styles and animations give, which \ref
+   * computedSpline returns. Repeated commands without a letter become segments of their own, and
+   * closepath is always `Z`. If the data has an error, the result has the segments before it.
+   *
+   * @param options Whether to convert the segments to absolute `M`, `L`, `C` and `Z`.
+   * @return The segments, which are empty if the element has no valid path data.
+   * @see https://svgwg.org/specs/paths/#__svg__SVGPathData__getPathData
+   */
+  std::vector<SVGPathSegment> getPathData(SVGPathDataOptions options = {}) const;
 
   /**
    * Find the path command that is \p distance along the path, as `getPathSegmentAtLength` of the

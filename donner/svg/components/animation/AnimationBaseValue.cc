@@ -898,6 +898,10 @@ template <typename PropertyType>
     if constexpr (std::is_same_v<Value, StrokeDasharray> || std::is_same_v<Value, Reference> ||
                   std::is_same_v<Value, std::vector<TextShadow>>) {
       result = "none";
+    } else if constexpr (std::is_same_v<Value, Lengthd>) {
+      if (property.name == "inline-size") {
+        result = "auto";
+      }
     }
   }
 }
