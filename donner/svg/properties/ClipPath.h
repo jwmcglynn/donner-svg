@@ -3,8 +3,10 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <ostream>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -122,6 +124,19 @@ struct ClipPath {
   explicit ClipPath(PathClipPath path) : value(std::move(path)) {}
   /// Construct a geometry-box-only clip path. @param geometryBox Selected reference box.
   explicit ClipPath(GeometryBoxClipPath geometryBox) : value(geometryBox) {}
+
+  /// Return the box that places the basic shape, or nullopt for a reference.
+  std::optional<RadialClipPath::Box> referenceBox() const {
+    return std::visit(
+        [](const auto& shape) -> std::optional<RadialClipPath::Box> {
+          if constexpr (std::is_same_v<std::decay_t<decltype(shape)>, Reference>) {
+            return std::nullopt;
+          } else {
+            return shape.box;
+          }
+        },
+        value);
+  }
 
   /// Return the basic shape's interior rule; references provide their own rules.
   ClipRule clipRule() const {

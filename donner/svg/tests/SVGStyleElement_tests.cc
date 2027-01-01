@@ -3,7 +3,10 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -17,6 +20,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGTitleElement.h"
 #include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -300,6 +304,142 @@ TEST(SVGStyleElementTests, DisabledNeedsACssStylesheet) {
   EXPECT_FALSE(style.disabled());
   style.setType("text/css");
   EXPECT_TRUE(style.disabled());
+}
+
+/// Color of the first rectangle of a document.
+std::optional<PaintServer> RectFill(SVGDocument& document) {
+  return document.querySelector("rect")->getComputedStyle().fill.get();
+}
+
+PaintServer SolidPaint(css::RGBA color) {
+  return PaintServer::Solid(css::Color(color));
+}
+
+TEST(SVGStyleElementTests, SetRulesKeepsTheText) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style>rect { fill: red }</style><rect/></svg>)",
+      warnings);
+  ASSERT_FALSE(parsed.hasError());
+  SVGDocument document = std::move(parsed.result());
+  auto style = document.querySelector("style")->cast<SVGStyleElement>();
+  EXPECT_THAT(style.rules().text, testing::Eq("rect { fill: red }"));
+  const std::uint64_t version = style.rules().version;
+  EXPECT_THAT(RectFill(document), testing::Optional(SolidPaint(css::RGBA(0xFF, 0, 0, 0xFF))));
+
+  style.setDisabled(true);
+  const std::optional<std::uint64_t> changed = style.setRules("rect { fill: blue }");
+  EXPECT_THAT(changed, testing::Optional(testing::Ne(version)));
+  EXPECT_THAT(style.rules().version, testing::Eq(changed));
+  EXPECT_THAT(style.rules().text, testing::Eq("rect { fill: blue }"));
+  EXPECT_THAT(style.contents(), testing::Eq("rect { fill: red }"));
+  EXPECT_THAT(style.textContent(), testing::Eq("rect { fill: red }"));
+  EXPECT_TRUE(style.disabled());
+  style.setDisabled(false);
+  EXPECT_THAT(RectFill(document), testing::Optional(SolidPaint(css::RGBA(0, 0, 0xFF, 0xFF))));
+
+  auto clone = style.cloneNode(true).cast<SVGStyleElement>();
+  EXPECT_THAT(clone.rules().text, testing::Eq("rect { fill: red }"));
+
+  // The same text again is a new stylesheet as well.
+  style.setContents("rect { fill: red }");
+  EXPECT_THAT(style.rules().text, testing::Eq("rect { fill: red }"));
+  EXPECT_THAT(style.rules().version, testing::AllOf(testing::Ne(version), testing::Ne(changed)));
+  EXPECT_THAT(RectFill(document), testing::Optional(SolidPaint(css::RGBA(0xFF, 0, 0, 0xFF))));
+}
+
+TEST(SVGStyleElementTests, SetRulesNeedsACssStylesheet) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  EXPECT_THAT(style.rules().text, testing::Eq(""));
+  style.setType("text/plain");
+  EXPECT_THAT(style.setRules("rect { fill: blue }"), testing::Eq(std::nullopt));
+  EXPECT_THAT(style.rules().text, testing::Eq(""));
+}
+
+TEST(SVGStyleElementTests, SetRulesRefusesStylesheetExceedingBudget) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  auto& context = document.registry().ctx();
+  context.erase<components::ParsedPayloadResourceBudget>();
+  context.emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 100'000});
+  EXPECT_THAT(style.setRules("rect { fill: blue }"), testing::Ne(std::nullopt));
+  const std::uint64_t version = style.rules().version;
+  EXPECT_THAT(style.setRules(MakeManyRulesStylesheet(200, "a { }")), testing::Eq(std::nullopt));
+  EXPECT_THAT(style.rules().text, testing::Eq("rect { fill: blue }"));
+  EXPECT_THAT(style.rules().version, testing::Eq(version));
+}
+
+/// New rules would hide that the style sheet of the element was lost to a limit.
+TEST(SVGStyleElementTests, SetRulesKeepsTheMarkOfALostStylesheet) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 2;
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style>rect { fill: red }<![CDATA[ ]]><!-- -->)"
+      R"(<![CDATA[ ]]></style><rect/></svg>)",
+      warnings, options);
+  ASSERT_FALSE(parsed.hasError());
+  SVGDocument document = std::move(parsed.result());
+  auto style = document.querySelector("style")->cast<SVGStyleElement>();
+  const auto& budget = document.registry().ctx().get<components::ParsedPayloadResourceBudget>();
+  ASSERT_THAT(budget.refusedContents(), testing::ElementsAre(style.entityHandle().entity()));
+
+  EXPECT_THAT(style.setRules("rect { fill: blue }"), testing::Eq(std::nullopt));
+  EXPECT_THAT(budget.refusedContents(), testing::ElementsAre(style.entityHandle().entity()));
+
+  style.setContents("rect { fill: red }");
+  EXPECT_THAT(budget.refusedContents(), testing::IsEmpty());
+  EXPECT_THAT(style.setRules("rect { fill: blue }"), testing::Ne(std::nullopt));
+}
+
+/// The rules are not in the source, so an edit must not take them for what is there.
+TEST(SVGStyleElementTests, SourceEditAfterSetRules) {
+  // `lime` and `blue` have the same length, so the size of the text does not show the difference.
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style>rect { fill: lime } a { }</style>)"
+      R"(<rect/></svg>)";
+  ParseWarningSink warnings;
+  auto opened = source::SourceView::Open(kSource, warnings);
+  ASSERT_FALSE(opened.hasError());
+  source::SourceView view = std::move(opened).result();
+  SVGDocument& document = view.document();
+  auto style = document.querySelector("style")->cast<SVGStyleElement>();
+  ASSERT_THAT(style.setRules("rect { fill: blue } a { }"), testing::Ne(std::nullopt));
+
+  const auto& sheet = style.entityHandle().get<components::StylesheetComponent>();
+  EXPECT_THAT(RuleTexts(view.sourceText(), sheet,
+                        components::FindStylesheetPositions(*style.entityHandle().registry(),
+                                                            style.entityHandle().entity(), sheet)),
+              testing::ElementsAre("none", "none"));
+  const std::vector<SVGMatchedStyleRule> matched =
+      CollectMatchedStyleRules(document.querySelector("rect").value(), true);
+  ASSERT_THAT(matched, testing::Not(testing::IsEmpty()));
+  for (const SVGMatchedStyleRule& rule : matched) {
+    EXPECT_THAT(rule.ruleSourceRange, testing::Eq(std::nullopt));
+    EXPECT_THAT(rule.declarationSourceRanges, testing::IsEmpty());
+    ASSERT_THAT(rule.ruleCssRange, testing::Ne(std::nullopt));
+    EXPECT_FALSE(VisitAuthoredStylesheetDeclarations(
+        style, rule.ruleIndex, *rule.ruleCssRange,
+        [](std::string_view, std::span<const css::Declaration>) {}));
+  }
+
+  const auto edit = [&view](std::string_view before, std::string_view after) {
+    const std::size_t start = view.sourceText().find(before);
+    return view
+        .applyEdit(source::SourceEdit{.start = start,
+                                      .end = start + before.size(),
+                                      .replacement = std::string(after),
+                                      .expectedVersion = view.sourceVersion()})
+        .accepted;
+  };
+  EXPECT_TRUE(edit("<rect/>", "<rect id=\"r\"/>"));
+  EXPECT_THAT(RectFill(document), testing::Optional(SolidPaint(css::RGBA(0, 0, 0xFF, 0xFF))));
+
+  EXPECT_TRUE(edit("a { }", "b { }"));
+  EXPECT_THAT(style.rules().text, testing::Eq("rect { fill: lime } b { }"));
+  EXPECT_THAT(RectFill(document), testing::Optional(SolidPaint(css::RGBA(0, 0xFF, 0, 0xFF))));
 }
 
 TEST(SVGStyleElementTests, EnablingCssTypeEnforcesParsedPayloadBudget) {

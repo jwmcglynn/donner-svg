@@ -7,10 +7,13 @@
 #include <array>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -138,6 +141,9 @@ TEST(PropertyRegistryTest, KeywordValuesExposeSupportedSpellings) {
   EXPECT_THAT(PropertyRegistry::keywordValues("font-size"), testing::Contains("larger"));
   EXPECT_THAT(PropertyRegistry::keywordValues("font-weight"), testing::Contains("bolder"));
   EXPECT_THAT(PropertyRegistry::keywordValues("cursor"), testing::Contains("crosshair"));
+  EXPECT_THAT(PropertyRegistry::keywordValues("display"),
+              testing::AllOf(testing::Contains("flow-root"), testing::Contains("inline-flex"),
+                             testing::Not(testing::Contains("-webkit-box"))));
   EXPECT_THAT(PropertyRegistry::keywordValues("fill"),
               testing::ElementsAre("none", "context-fill", "context-stroke"));
   EXPECT_THAT(PropertyRegistry::keywordValues("stroke"),
@@ -288,6 +294,51 @@ TEST(PropertyRegistry, SupportedPropertyNamesAddTheNamesOfOtherSystems) {
                                    "stop-opacity", "transform", "width", "x", "y"});
   std::ranges::sort(expected);
   EXPECT_THAT(PropertyRegistry::supportedPropertyNames(), testing::ElementsAreArray(expected));
+}
+
+/// Names of the stored values that a property sets.
+std::set<std::string_view> ValuesSetBy(std::string_view name) {
+  PropertyRegistry registry;
+  registry.parseStyle(std::string(name) + ": initial");
+  std::set<std::string_view> result;
+  const auto addIfSet = [&result](const auto& property) {
+    if (property.isSpecified()) {
+      result.insert(property.name);
+    }
+  };
+  std::apply([&addIfSet](const auto&... property) { (addIfSet(property), ...); },
+             registry.allProperties());
+  return result;
+}
+
+/// The table must know each property whose values another property sets too.
+TEST(PropertyRegistry, LonghandsOfAShorthandSetItsValues) {
+  std::map<std::string_view, std::set<std::string_view>> values;
+  for (const std::string_view name : PropertyRegistry::supportedPropertyNames()) {
+    values[name] = ValuesSetBy(name);
+  }
+  const auto isLonghand = [](std::string_view longhand, std::string_view shorthand) {
+    return std::ranges::find(PropertyRegistry::longhandsOf(shorthand), longhand) !=
+           PropertyRegistry::longhandsOf(shorthand).end();
+  };
+  for (const auto& [shorthand, all] : values) {
+    for (const std::string_view longhand : PropertyRegistry::longhandsOf(shorthand)) {
+      EXPECT_THAT(values[longhand], testing::Not(testing::IsEmpty())) << longhand;
+      EXPECT_THAT(all, testing::IsSupersetOf(values[longhand])) << shorthand << ", " << longhand;
+    }
+    // Properties whose values this one sets too, and those that the table connects with this one.
+    std::set<std::string_view> parts;
+    std::set<std::string_view> related;
+    for (const auto& [other, some] : values) {
+      if (other != shorthand && !some.empty() && std::ranges::includes(all, some)) {
+        parts.insert(other);
+      }
+      if (isLonghand(other, shorthand) || isLonghand(shorthand, other)) {
+        related.insert(other);
+      }
+    }
+    EXPECT_THAT(related, testing::IsSupersetOf(parts)) << shorthand;
+  }
 }
 
 /// Scripts get one accessor for each name, so a name must not be in two of the lists.
@@ -818,7 +869,8 @@ TEST(PropertyRegistry, Fill) {
     EXPECT_THAT(registry.fill.get(), Optional(PaintServer(PaintServer::ElementReference("#test"))));
 
     registry.parseStyle("fill: url(#test) none");
-    EXPECT_THAT(registry.fill.get(), Optional(PaintServer(PaintServer::ElementReference("#test"))));
+    EXPECT_THAT(registry.fill.get(),
+                Optional(PaintServer(PaintServer::ElementReference::WithNoneFallback("#test"))));
 
     registry.parseStyle("fill: url(#test) green");
     EXPECT_THAT(registry.fill.get(), Optional(PaintServer(PaintServer::ElementReference(
@@ -882,11 +934,29 @@ TEST(PropertyRegistry, PaintUrlsSupportFallbacks) {
         PropertyRegistry registry;
         EXPECT_THAT(registry.parsePresentationAttribute(property, value), ParseResultIs(true));
         const auto& paint = property == "fill" ? registry.fill : registry.stroke;
-        const std::optional<Color> fallbackColor =
-            fallback == "none" ? std::nullopt : std::optional<Color>(Color(RGBA(255, 0, 0, 255)));
-        EXPECT_THAT(paint.get(),
-                    Optional(PaintServer(PaintServer::ElementReference("#paint", fallbackColor))));
+        EXPECT_THAT(
+            paint.get(),
+            Optional(PaintServer(
+                fallback == "none"
+                    ? PaintServer::ElementReference::WithNoneFallback("#paint")
+                    : PaintServer::ElementReference("#paint", Color(RGBA(255, 0, 0, 255))))));
       }
+    }
+  }
+}
+
+/// The fallback `none` paints like a missing fallback, but it is a part of the computed value.
+TEST(PropertyRegistry, PaintKeepsTheFallbackNone) {
+  for (const std::string_view value : {"url(#a) none", "url(#a) NONE", "url('#a') none"}) {
+    for (const bool attribute : {false, true}) {
+      SCOPED_TRACE(testing::Message() << value << (attribute ? " as attribute" : " in style"));
+      PropertyRegistry registry;
+      if (attribute) {
+        EXPECT_THAT(registry.parsePresentationAttribute("fill", value), ParseResultIs(true));
+      } else {
+        registry.parseStyle("fill: " + std::string(value));
+      }
+      EXPECT_THAT(registry.fill.get(), Optional(ToStringIs("PaintServer(url(#a) none)")));
     }
   }
 }
@@ -926,7 +996,7 @@ TEST(PropertyRegistry, CommonPaintPresentationAttributesAvoidComponentTokenizati
       {"#1234", PaintServer(PaintServer::Solid(Color(RGBA(0x11, 0x22, 0x33, 0x44))))},
       {"#112233", PaintServer(PaintServer::Solid(Color(RGBA(0x11, 0x22, 0x33, 0xFF))))},
       {"#11223380", PaintServer(PaintServer::Solid(Color(RGBA(0x11, 0x22, 0x33, 0x80))))},
-      {"url(#g) none", PaintServer(PaintServer::ElementReference("#g"))},
+      {"url(#g) none", PaintServer(PaintServer::ElementReference::WithNoneFallback("#g"))},
       {"url(#g) red",
        PaintServer(PaintServer::ElementReference("#g", Color(RGBA(0xFF, 0, 0, 0xFF))))},
       {"url(#g) currentColor",
@@ -1063,7 +1133,7 @@ TEST(PropertyRegistry, Stroke) {
 
     registry.parseStyle("stroke: url(#test) none");
     EXPECT_THAT(registry.stroke.get(),
-                Optional(PaintServer(PaintServer::ElementReference("#test"))));
+                Optional(PaintServer(PaintServer::ElementReference::WithNoneFallback("#test"))));
 
     registry.parseStyle("stroke: url(#test) green");
     EXPECT_THAT(registry.stroke.get(), Optional(PaintServer(PaintServer::ElementReference(
@@ -1852,11 +1922,11 @@ TEST(PropertyRegistry, IsPresentationAttributeInherited) {
 }
 
 TEST(PropertyRegistry, InlineSize) {
-  // Default (unspecified) resolves to 0 (no wrapping area) and is not marked specified.
+  // The initial value is `auto`.
   {
     PropertyRegistry registry;
     EXPECT_FALSE(registry.inlineSize.isSpecified());
-    EXPECT_THAT(registry.inlineSize.get(), Optional(LengthValueIs(0.0, Lengthd::Unit::None)));
+    EXPECT_THAT(registry.inlineSize.get(), Eq(std::nullopt));
   }
 
   // Recognized as a valid presentation attribute (parsed from both attributes and CSS).
@@ -1883,12 +1953,29 @@ TEST(PropertyRegistry, InlineSize) {
     EXPECT_THAT(registry.inlineSize.get(), Optional(LengthValueIs(50.0, Lengthd::Unit::Percent)));
   }
 
-  // `auto` and negative values both collapse to 0 (no wrapping area).
+  // `auto` and zero are different values, although neither gives a wrapping area.
+  for (const std::string_view value : {"auto", "AUTO", "initial", "unset"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("inline-size: 150px; inline-size: " + std::string(value));
+    EXPECT_TRUE(registry.inlineSize.isSpecified());
+    EXPECT_THAT(registry.inlineSize.get(), Eq(std::nullopt));
+  }
   {
     PropertyRegistry registry;
-    registry.parseStyle("inline-size: auto");
+    registry.parseStyle("inline-size: 0");
     EXPECT_THAT(registry.inlineSize.get(), Optional(LengthValueIs(0.0, Lengthd::Unit::None)));
   }
+
+  // `inherit` takes the `auto` of the parent.
+  {
+    PropertyRegistry child;
+    child.parseStyle("inline-size: inherit");
+    child.inherit(PropertyRegistry());
+    EXPECT_THAT(child.inlineSize.get(), Eq(std::nullopt));
+  }
+
+  // A negative value is zero in the presentation attribute.
   {
     PropertyRegistry registry;
     EXPECT_THAT(registry.parsePresentationAttribute("inline-size", "-40"), ParseResultIs(true));
@@ -2446,6 +2533,132 @@ TEST(PropertyRegistry, InvalidStrokeLinejoinPreservesEarlierDeclaration) {
     PropertyRegistry registry;
     registry.parseStyle(std::string("stroke-linejoin: round; stroke-linejoin: ") + invalid);
     EXPECT_THAT(registry.strokeLinejoin.get(), Optional(StrokeLinejoin::Round));
+  }
+}
+
+TEST(PropertyRegistry, DisplayAcceptsEveryValueOfCssDisplay) {
+  struct Case {
+    std::string_view value;
+    std::string_view computed;
+  };
+  // The shortest form of each value is from the table in CSS Display 3 section 2.
+  constexpr Case kCases[] = {
+      {"block", "block"},
+      {"inline", "inline"},
+      {"run-in", "run-in"},
+      {"flow", "block"},
+      {"flow-root", "flow-root"},
+      {"table", "table"},
+      {"flex", "flex"},
+      {"grid", "grid"},
+      {"ruby", "ruby"},
+      {"list-item", "list-item"},
+      {"none", "none"},
+      {"contents", "contents"},
+      {"table-row-group", "table-row-group"},
+      {"table-header-group", "table-header-group"},
+      {"table-footer-group", "table-footer-group"},
+      {"table-row", "table-row"},
+      {"table-cell", "table-cell"},
+      {"table-column-group", "table-column-group"},
+      {"table-column", "table-column"},
+      {"table-caption", "table-caption"},
+      {"ruby-base", "ruby-base"},
+      {"ruby-text", "ruby-text"},
+      {"ruby-base-container", "ruby-base-container"},
+      {"ruby-text-container", "ruby-text-container"},
+      {"inline-block", "inline-block"},
+      {"inline-table", "inline-table"},
+      {"inline-flex", "inline-flex"},
+      {"inline-grid", "inline-grid"},
+
+      {"block flow", "block"},
+      {"block flow-root", "flow-root"},
+      {"block table", "table"},
+      {"block flex", "flex"},
+      {"block grid", "grid"},
+      {"block ruby", "block ruby"},
+      {"inline flow", "inline"},
+      {"inline flow-root", "inline-block"},
+      {"inline table", "inline-table"},
+      {"inline flex", "inline-flex"},
+      {"inline grid", "inline-grid"},
+      {"inline ruby", "ruby"},
+      {"run-in flow", "run-in"},
+      {"run-in flow-root", "run-in flow-root"},
+      {"run-in table", "run-in table"},
+      {"run-in flex", "run-in flex"},
+      {"run-in grid", "run-in grid"},
+      {"run-in ruby", "run-in ruby"},
+
+      {"block list-item", "list-item"},
+      {"flow list-item", "list-item"},
+      {"block flow list-item", "list-item"},
+      {"flow-root list-item", "flow-root list-item"},
+      {"block flow-root list-item", "flow-root list-item"},
+      {"inline list-item", "inline list-item"},
+      {"inline flow list-item", "inline list-item"},
+      {"inline flow-root list-item", "inline flow-root list-item"},
+      {"run-in list-item", "run-in list-item"},
+      {"run-in flow list-item", "run-in list-item"},
+      {"run-in flow-root list-item", "run-in flow-root list-item"},
+
+      // The keywords can be in any order, and their case does not matter.
+      {"flex block", "flex"},
+      {"flow-root inline", "inline-block"},
+      {"ruby  block", "block ruby"},
+      {"list-item inline flow-root", "inline flow-root list-item"},
+      {"flow-root list-item inline", "inline flow-root list-item"},
+      {"list-item flow block", "list-item"},
+      {"Inline-FLEX", "inline-flex"},
+      {"BLOCK Grid", "grid"},
+      {"inline/**/flex", "inline-flex"},
+
+      // Browsers also accept these names from before the flexbox standard.
+      {"-webkit-box", "-webkit-box"},
+      {"-webkit-inline-box", "-webkit-inline-box"},
+      {"-webkit-flex", "flex"},
+      {"-webkit-inline-flex", "inline-flex"},
+  };
+
+  for (const auto& [value, computed] : kCases) {
+    SCOPED_TRACE(value);
+    const auto declarations = css::CSS::ParseStyleAttribute("display: " + std::string(value));
+    ASSERT_THAT(declarations, testing::SizeIs(1));
+    PropertyRegistry registry;
+    EXPECT_THAT(registry.parseProperty(declarations.front(), Specificity()), Eq(std::nullopt));
+    ASSERT_TRUE(registry.display.isSpecified());
+    std::ostringstream text;
+    text << registry.display.get().value();
+    EXPECT_THAT(text.str(), Eq(computed));
+  }
+}
+
+TEST(PropertyRegistry, DisplayDropsOtherValues) {
+  constexpr std::string_view kValues[] = {
+      "invalid", "flexbox", "-moz-box", "-webkit-grid", "1", "'block'", "block, flex", "flex()",
+
+      // Values with one keyword only.
+      "none flow", "none list-item", "table-row flow", "block table-cell", "inline-block flow",
+      "inline inline-flex", "grid inline-grid", "block -webkit-box", "contents list-item",
+      "block contents",
+
+      // Two keywords of the same kind.
+      "block block", "block inline", "inline run-in", "flow flow", "flow flow-root", "flex grid",
+      "table ruby", "list-item list-item", "list-item block block", "block list-item block",
+      "flow list-item flow", "block flow list-item flow",
+
+      // A list item has no other inner layout.
+      "flex list-item", "list-item grid", "table list-item", "inline ruby list-item"};
+
+  for (const std::string_view value : kValues) {
+    SCOPED_TRACE(value);
+    const auto declarations = css::CSS::ParseStyleAttribute("display: " + std::string(value));
+    ASSERT_THAT(declarations, testing::SizeIs(1));
+    PropertyRegistry registry;
+    EXPECT_THAT(registry.parseProperty(declarations.front(), Specificity()),
+                ParseErrorIs("Invalid display value"));
+    EXPECT_FALSE(registry.display.isSpecified());
   }
 }
 
@@ -3100,11 +3313,14 @@ TEST(PropertyRegistry, PaintOrderGrammar) {
     const std::pair<const char*, PaintOrder> cases[] = {
         {"normal", PaintOrder{}},
         {"stroke",
-         PaintOrder{{PaintComponent::Stroke, PaintComponent::Fill, PaintComponent::Markers}}},
+         PaintOrder{{PaintComponent::Stroke, PaintComponent::Fill, PaintComponent::Markers},
+                    false}},
         {"markers fill",
-         PaintOrder{{PaintComponent::Markers, PaintComponent::Fill, PaintComponent::Stroke}}},
+         PaintOrder{{PaintComponent::Markers, PaintComponent::Fill, PaintComponent::Stroke},
+                    false}},
         {"stroke markers fill",
-         PaintOrder{{PaintComponent::Stroke, PaintComponent::Markers, PaintComponent::Fill}}},
+         PaintOrder{{PaintComponent::Stroke, PaintComponent::Markers, PaintComponent::Fill},
+                    false}},
     };
 
     for (const auto& [value, expected] : cases) {
@@ -3133,6 +3349,22 @@ TEST(PropertyRegistry, PaintOrderGrammar) {
                   ParseErrorIs("Invalid paint-order value"))
           << property;
     }
+  }
+}
+
+/// SVG 2 gives `paint-order` the computed value "as specified", so a list is not `normal`, also if
+/// it paints in the same order.
+TEST(PropertyRegistry, PaintOrderKeepsNormalApartFromAList) {
+  const auto parsed = [](std::string_view value) {
+    PropertyRegistry registry;
+    registry.parseStyle("paint-order: " + std::string(value));
+    return registry.paintOrder.get();
+  };
+  EXPECT_THAT(parsed("normal"), Eq(PropertyRegistry().paintOrder.get()));
+  for (const std::string_view value : {"fill", "fill stroke", "fill stroke markers"}) {
+    SCOPED_TRACE(value);
+    EXPECT_THAT(parsed(value), Ne(parsed("normal")));
+    EXPECT_THAT(parsed(value), Eq(parsed("fill")));
   }
 }
 
@@ -3941,7 +4173,7 @@ TEST(PropertyRegistry, PaintReferenceTransformOriginAndFilterFunctionEdges) {
     registry.parseStyle("fill: url(#paint) none");
     ASSERT_TRUE(registry.fill.isSpecified());
     EXPECT_THAT(registry.fill.get(),
-                Optional(PaintServer(PaintServer::ElementReference("#paint"))));
+                Optional(PaintServer(PaintServer::ElementReference::WithNoneFallback("#paint"))));
   }
 
   {
@@ -6377,6 +6609,31 @@ TEST(PropertyRegistry, ClipPathAcceptsGeometryBoxAloneAndRejectsDuplicateBoxes) 
                 Optional(testing::Field(&ClipPath::value,
                                         testing::VariantWith<GeometryBoxClipPath>(
                                             GeometryBoxClipPath{RadialClipPath::Box::Fill}))));
+  }
+}
+
+TEST(PropertyRegistry, TextDecorationLineOfErrors) {
+  for (const std::string_view line : {"spelling-error", "grammar-error"}) {
+    for (const std::string_view property : {"text-decoration-line", "text-decoration"}) {
+      const std::string name(property);
+      SCOPED_TRACE(name + ": " + std::string(line));
+      PropertyRegistry registry;
+      registry.parseStyle(name + ": " + std::string(line));
+      EXPECT_THAT(registry.textDecoration.get(), Optional(ToStringIs(std::string(line))));
+
+      // It cannot be combined with another line.
+      for (const std::string_view other :
+           {"none", "underline", "blink", "spelling-error", "grammar-error"}) {
+        for (const std::string& value : {std::string(line) + " " + std::string(other),
+                                         std::string(other) + " " + std::string(line)}) {
+          const css::Declaration declaration =
+              css::CSS::ParseStyleAttribute(name + ": " + value).at(0);
+          EXPECT_THAT(PropertyRegistry().parseProperty(declaration, Specificity()),
+                      ParseErrorIs("Invalid text-decoration value"))
+              << value;
+        }
+      }
+    }
   }
 }
 

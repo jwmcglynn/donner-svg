@@ -204,7 +204,7 @@ public:
  * | `vertical-align` | shorthand for the two longhands below | `baseline` |
  * | `alignment-baseline` | \ref alignmentBaseline | `baseline` |
  * | `baseline-shift` | \ref baselineShift | `0` |
- * | `inline-size` | \ref inlineSize | `0` |
+ * | `inline-size` | \ref inlineSize | `auto` |
  * | `text-indent` | \ref textIndent | `0px` |
  * | `color-rendering` | \ref colorRendering | `auto` |
  * | `shape-rendering` | \ref shapeRendering | `auto` |
@@ -684,14 +684,15 @@ public:
 
   /// `inline-size` property (SVG2). When set to a positive length on a `<text>` element it
   /// establishes an automatic wrapping area whose measure (extent in the inline axis) is the
-  /// given length; text greedily wraps to that measure. Not inherited. The initial value `0`
-  /// means "no wrapping area" (the text behaves as ordinary single-line SVG text).
+  /// given length; text greedily wraps to that measure. Not inherited. The initial value `auto`,
+  /// stored as `std::nullopt`, and the length zero both mean "no wrapping area" (the text behaves
+  /// as ordinary single-line SVG text).
   ///
   /// Uses Donner's current per-line wrapping and text-anchor profile in horizontal and vertical
   /// writing modes.
   /// @see https://www.w3.org/TR/SVG2/text.html#InlineSizeProperty
-  Property<Lengthd> inlineSize{
-      "inline-size", []() -> std::optional<Lengthd> { return Lengthd(0, Lengthd::Unit::None); }};
+  Property<Lengthd> inlineSize{"inline-size",
+                               []() -> std::optional<Lengthd> { return std::nullopt; }};
 
   /// `mix-blend-mode` property. Controls how an element composites with its backdrop.
   /// Not inherited. Defaults to Normal (SourceOver).
@@ -1157,6 +1158,16 @@ public:
    * @return Read-only parser keyword spellings with static lifetime.
    */
   static std::span<const std::string_view> keywordValues(std::string_view name);
+
+  /**
+   * Returns the properties that a shorthand sets, for example `marker-start`, `marker-mid` and
+   * `marker-end` for `marker`. An old name such as `word-wrap` counts as a shorthand of the new
+   * one.
+   *
+   * @param name Property name in lower case.
+   * @return Names with static lifetime, or nothing if the property is not a shorthand.
+   */
+  static std::span<const std::string_view> longhandsOf(std::string_view name);
 
   /**
    * Returns true if a name is a valid SVG presentation attribute.

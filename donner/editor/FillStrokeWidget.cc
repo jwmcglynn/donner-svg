@@ -152,6 +152,8 @@ std::string SvgPaintStringForSlot(const ToolbarPaintSlotState& slot) {
       paint += fallback.isCurrentColor()
                    ? " currentColor"
                    : " " + slot.authoredColor.value_or(fallback.asRGBA().toHexString());
+    } else if (slot.reference->hasNoneFallback) {
+      paint += " none";
     }
     return paint;
   }

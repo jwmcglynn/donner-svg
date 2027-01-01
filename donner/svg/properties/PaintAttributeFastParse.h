@@ -28,6 +28,7 @@ struct FastParsedPaintServer {
   css::Color color{css::RGBA()};                         ///< Color when `kind == Solid`.
   std::string_view referenceHref;                        ///< Borrowed URL slice for references.
   std::optional<css::Color> fallback;                    ///< Optional reference fallback color.
+  bool hasNoneFallback = false;                          ///< Whether the fallback is `none`.
 };
 
 /**

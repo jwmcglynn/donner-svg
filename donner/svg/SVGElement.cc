@@ -31,6 +31,7 @@
 #include "donner/svg/InsertedSvgNames.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGQuerySelector.h"
+#include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/UseReference.h"
 #include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ClassComponent.h"
@@ -45,6 +46,7 @@
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/events/EventListeners.h"
 #include "donner/svg/components/filter/FilterSupport.h"
@@ -151,8 +153,25 @@ ParseResult<bool> TrySetCommonPresentationAttribute(const ElementAnchor& handle,
         "Presentation attribute exceeds the document parsed-payload budget",
         SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
   }
+  candidate.maskAttributeRefused = false;
   handle.get_or_emplace<components::StyleComponent>(access) = std::move(candidate);
   return result;
+}
+
+/// Notes whether the budget refused the attribute \p name, which was stored as invalid. Its value
+/// \p value is only refused if it has no syntax error.
+void NoteRefusedMaskAttribute(const ElementAnchor& handle, DocumentWriteAccess& access,
+                              std::string_view name, std::string_view value) {
+  if (name != "mask") {
+    return;
+  }
+  const bool isRefused =
+      PropertyRegistry().parsePresentationAttribute(name, value, EntityHandle()).hasResult();
+  if (auto* style = handle.try_get<components::StyleComponent>(access)) {
+    style->maskAttributeRefused = isRefused;
+  } else if (isRefused) {
+    handle.get_or_emplace<components::StyleComponent>(access).maskAttributeRefused = true;
+  }
 }
 
 /// SMIL timing attributes share the `fill` name with the paint property; route them to XML
@@ -1210,9 +1229,8 @@ std::optional<ParseDiagnostic> SVGElement::setStyleImpl(std::string_view style) 
   // INVARIANT: Removing the style only frees memory, so it is never refused. If the properties that
   // remain do not fit, the element keeps the charge that it had.
   if (parsed && !SyncExpandedStylePayload(handle_, candidate) && !style.empty()) {
-    if (auto* existing = handle_.try_get<components::StyleComponent>(access)) {
-      existing->styleParseRejected = true;
-    }
+    handle_.get_or_emplace<components::StyleComponent>(access).styleParseRejected = true;
+    MarkFullClassOrStyleEdit(handle_);
     return ParseDiagnostic::Error("Style attribute exceeds the document parsed-payload budget",
                                   SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
   }
@@ -1919,6 +1937,7 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualif
 
     if (trySetResult.hasError()) {
       setInvalidPresentationAttributeImpl<kLiveStyle>(name.name, value);
+      NoteRefusedMaskAttribute(handle_, access, name.name, value);
       return std::move(trySetResult).error();
     }
   }
@@ -2462,6 +2481,23 @@ bool TreeContentIsText(EntityHandle element, const RcString& text) {
          !node->nextSibling().has_value();
 }
 
+/**
+ * Undo changes of a stylesheet that are not in the text of its element.
+ *
+ * SPEC: HTML, "update a style block": the element gets a new stylesheet, also if its text is the
+ * same as before.
+ *
+ * @param element Any element.
+ * @param handle Handle of \p element.
+ * @param text Text of \p element.
+ */
+void ResetChangedStylesheet(SVGElement& element, EntityHandle handle, const RcString& text) {
+  const auto* stylesheet = handle.try_get<components::StylesheetComponent>();
+  if (stylesheet != nullptr && (stylesheet->ownRules() || stylesheet->disabled)) {
+    element.cast<SVGStyleElement>().setContents(text);
+  }
+}
+
 Expected<void, DomError> ReplaceTextWithObserver(EntityHandle element, const RcString& newText) {
   std::vector<donner::components::TreeChange> group;
   Registry& registry = *element.registry();
@@ -2513,14 +2549,12 @@ Expected<void, DomError> SVGElement::setTextContent(std::string_view text) {
 
   // INVARIANT: Copy the text first. It can refer to the source or to text that this call replaces.
   const RcString newText(text);
-  if (HasTreeObserver(*element.registry())) {
-    if (TreeContentIsText(element, newText) && textContent() == newText) {
-      return {};
-    }
-    return ReplaceTextWithObserver(element, newText);
-  }
   if (TreeContentIsText(element, newText) && textContent() == newText) {
+    ResetChangedStylesheet(*this, element, newText);
     return {};
+  }
+  if (HasTreeObserver(*element.registry())) {
+    return ReplaceTextWithObserver(element, newText);
   }
 
   DocumentMutationBatch mutation = handle_.mutationBatch();

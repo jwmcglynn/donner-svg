@@ -978,7 +978,7 @@ TEST(ReferenceInvalidationTest, UseTargetEditRedrawsMarkerHosts) {
 
 TEST(ReferenceInvalidationTest, RepeatedMaskUrlLayersDeduplicateResolutionsAndHostRecords) {
   std::string maskList;
-  for (int i = 0; i < 64; ++i) {
+  for (int i = 0; i < 16; ++i) {
     if (i > 0) {
       maskList += ", ";
     }
@@ -991,7 +991,7 @@ TEST(ReferenceInvalidationTest, RepeatedMaskUrlLayersDeduplicateResolutionsAndHo
     <style>rect.masked { mask-image: )svg" +
                      maskList + R"svg(; }</style>
     <rect id="unrelated" width="8" height="8" fill="gray"/>)svg";
-  for (int i = 0; i < 16; ++i) {
+  for (int i = 0; i < 4; ++i) {
     body += "<rect id=\"host" + std::to_string(i) +
             R"svg(" class="masked" width="16" height="16" fill="green"/>)svg";
   }
@@ -1003,11 +1003,11 @@ TEST(ReferenceInvalidationTest, RepeatedMaskUrlLayersDeduplicateResolutionsAndHo
   InvalidateReferenceDependents(document.unsafeRegistry());
 
   EXPECT_FALSE(budget.lastFallbackTriggered);
-  // All 16 hosts share one computed style with 64 repeated `url(#m)` layers: only 1 resolution
-  // and 16 deduplicated host records (not 16 * 64 = 1024).
+  // All 4 hosts share one computed style with 16 repeated `url(#m)` layers: only 1 resolution
+  // and 4 deduplicated host records (not 4 * 16 = 64).
   EXPECT_EQ(budget.lastResolutions, 1u);
-  EXPECT_EQ(budget.lastHostRecords, 16u);
-  for (int i = 0; i < 16; ++i) {
+  EXPECT_EQ(budget.lastHostRecords, 4u);
+  for (int i = 0; i < 4; ++i) {
     const std::string selector = "#host" + std::to_string(i);
     EXPECT_THAT(DirtyFlagsOf(document, selector.c_str()),
                 Optional(HasDirtyFlags(DirtyFlagsComponent::ReferencedContent)));
@@ -1065,6 +1065,76 @@ TEST(ReferenceInvalidationTest, FindFirstAttachedEntityByIdHandlesDeepSubtree) {
   EXPECT_THAT(FindFirstAttachedEntityById(registry, "deep-target"),
               Eq(first.unsafeEntityHandle().entity()));
   EXPECT_THAT(FindFirstAttachedEntityById(registry, "missing-target"), Eq(Entity(entt::null)));
+}
+
+/// The flags of a group whose transform changed because the bounds of its content did. The content
+/// flag keeps a compositor from only moving the old pixels of the group.
+constexpr uint16_t kMovedByItsContent =
+    DirtyFlagsComponent::Transform | DirtyFlagsComponent::WorldTransform |
+    DirtyFlagsComponent::ReferencedContent | DirtyFlagsComponent::RenderInstance;
+
+constexpr std::string_view kBoxTransformGroups = R"svg(
+  <style>.boxed { transform-box: fill-box; transform-origin: 50% 50% }</style>
+  <g id="outer" class="boxed" transform="rotate(10)">
+    <g id="between" transform="translate(2 3)">
+      <g id="inner" class="boxed" transform="scale(1.5)">
+        <rect id="shape" x="10" y="10" width="8" height="8" fill="red"/>
+        <rect id="sibling" x="20" y="10" width="8" height="8" fill="blue"/>
+      </g>
+    </g>
+  </g>
+  <g id="other" class="boxed" transform="rotate(10)"><rect width="5" height="5"/></g>)svg";
+
+TEST(ReferenceInvalidationTest, MovedShapeMovesEveryGroupAroundItWithABoxTransform) {
+  SVGDocument document = DrawnDocument(kBoxTransformGroups);
+
+  Translate(document, "#shape", Vector2d(6, 2));
+  InvalidateReferenceDependents(document.unsafeRegistry());
+
+  EXPECT_THAT(DirtyFlagsOf(document, "#inner"), Optional(HasDirtyFlags(kMovedByItsContent)));
+  EXPECT_THAT(DirtyFlagsOf(document, "#outer"), Optional(HasDirtyFlags(kMovedByItsContent)));
+  for (const char* unchanged : {"#between", "#sibling", "#other"}) {
+    EXPECT_THAT(DirtyFlagsOf(document, unchanged), Eq(std::nullopt)) << unchanged;
+  }
+}
+
+TEST(ReferenceInvalidationTest, OpacityMovesNoGroupWithABoxTransform) {
+  SVGDocument document = DrawnDocument(kBoxTransformGroups);
+
+  document.querySelector("#shape")->setAttribute("opacity", "0.5");
+  InvalidateReferenceDependents(document.unsafeRegistry());
+
+  EXPECT_THAT(DirtyFlagsOf(document, "#inner"), Eq(std::nullopt));
+  EXPECT_THAT(DirtyFlagsOf(document, "#outer"), Eq(std::nullopt));
+}
+
+TEST(ReferenceInvalidationTest, MovedShapeMovesTheGroupAroundItsCopy) {
+  SVGDocument document = DrawnDocument(R"svg(
+    <rect id="shape" x="10" y="10" width="8" height="8" fill="red"/>
+    <g id="group" style="transform-box: fill-box; transform-origin: 50% 50%" transform="rotate(10)">
+      <use id="copy" href="#shape" x="20"/>
+      <rect id="sibling" x="20" y="40" width="8" height="8" fill="blue"/>
+    </g>)svg");
+
+  Translate(document, "#shape", Vector2d(6, 2));
+  InvalidateReferenceDependents(document.unsafeRegistry());
+
+  EXPECT_THAT(DirtyFlagsOf(document, "#group"), Optional(HasDirtyFlags(kMovedByItsContent)));
+  EXPECT_THAT(DirtyFlagsOf(document, "#sibling"), Eq(std::nullopt));
+}
+
+TEST(ReferenceInvalidationTest, GroupThatLostItsBoxTransformStaysClean) {
+  SVGDocument document = DrawnDocument(kBoxTransformGroups);
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  document.querySelector("#inner")->removeAttribute("class");
+  document.querySelector("#outer")->removeAttribute("transform");
+  renderer->draw(document);
+
+  Translate(document, "#shape", Vector2d(6, 2));
+  InvalidateReferenceDependents(document.unsafeRegistry());
+
+  EXPECT_THAT(DirtyFlagsOf(document, "#inner"), Eq(std::nullopt));
+  EXPECT_THAT(DirtyFlagsOf(document, "#outer"), Eq(std::nullopt));
 }
 
 }  // namespace

@@ -89,6 +89,9 @@ public:
   /// Add a constant to a class, which scripts find on its constructor and on its objects.
   void addConstant(JSValueConst prototype, const char* name, int value);
 
+  /// Create a global object that only holds functions, as Web IDL does for a namespace.
+  void addNamespace(const char* name, std::span<const Member> functions);
+
   /// Add a global variable that scripts cannot replace. Takes ownership of \p value.
   void addGlobal(const char* name, JSValue value);
 

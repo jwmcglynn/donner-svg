@@ -37,8 +37,9 @@ inline std::ostream& operator<<(std::ostream& os, PaintComponent value) {
  * markers of a shape/text are painted.
  *
  * Per the spec, fewer than three keywords fills the remainder in the canonical
- * order (fill, stroke, markers), and `normal` is equivalent to `fill stroke
- * markers`.
+ * order (fill, stroke, markers), and `normal` paints like `fill stroke
+ * markers`. The computed value is "as specified", so `normal` is not equal to a
+ * list. Compare \ref order to know whether two values paint alike.
  *
  * @see https://www.w3.org/TR/SVG2/painting.html#PaintOrder
  */
@@ -46,6 +47,8 @@ struct PaintOrder {
   /// The painting order. Always a permutation of {Fill, Stroke, Markers}.
   std::array<PaintComponent, 3> order = {PaintComponent::Fill, PaintComponent::Stroke,
                                          PaintComponent::Markers};
+  /// Whether the value is the keyword `normal` and not a list. \ref order is then the default.
+  bool isNormal = true;
 
   /// Whether stroke paints before fill in this order.
   bool strokeBeforeFill() const {
@@ -66,6 +69,9 @@ struct PaintOrder {
 
 /// ostream output operator for \ref PaintOrder.
 inline std::ostream& operator<<(std::ostream& os, const PaintOrder& value) {
+  if (value.isNormal) {
+    return os << "PaintOrder(normal)";
+  }
   os << "PaintOrder(" << value.order[0] << " " << value.order[1] << " " << value.order[2] << ")";
   return os;
 }

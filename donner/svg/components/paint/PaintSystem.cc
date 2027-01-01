@@ -1,7 +1,13 @@
 #include "donner/svg/components/paint/PaintSystem.h"
 
+#include <algorithm>
+#include <optional>
+#include <type_traits>
+#include <vector>
+
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/EvaluatedReferenceComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
@@ -248,6 +254,57 @@ EntityHandle ResolveGradientStopSource(Registry& registry, EntityHandle handle,
   return EntityHandle();
 }
 
+/// Whether \p last, the end of \p inheritanceChain, has a template that is not in the chain
+/// because of the limit on references.
+template <typename Component>
+bool IsTemplateOverLimit(Registry& registry, const std::vector<Entity>& inheritanceChain,
+                         const Component& last) {
+  const auto kind = std::is_same_v<Component, PatternComponent>
+                        ? ReferenceResolutionBudget::Kind::Pattern
+                        : ReferenceResolutionBudget::Kind::Gradient;
+  if (!GetReferenceResolutionBudget(registry).stats(kind).rejected) {
+    return false;
+  }
+  const std::optional<ResolvedReference> target = last.href->resolve(registry);
+  return target && target->handle.template all_of<Component>() &&
+         std::ranges::find(inheritanceChain, target->handle.entity()) == inheritanceChain.end();
+}
+
+/// Whether a limit refused style values of an element in \p inheritanceChain, or the last of them
+/// names a template that lost its id or is too far away.
+template <typename Component>
+bool LacksChainValues(Registry& registry, const std::vector<Entity>& inheritanceChain) {
+  if (std::ranges::any_of(inheritanceChain, [&registry](Entity entity) {
+        const auto* style = registry.try_get<ComputedStyleComponent>(entity);
+        return style != nullptr && style->isRefused();
+      })) {
+    return true;
+  }
+  const auto* last = registry.try_get<Component>(inheritanceChain.back());
+  return last != nullptr && last->href &&
+         (IsReferenceLost(registry, *last->href) ||
+          IsTemplateOverLimit(registry, inheritanceChain, *last));
+}
+
+/// Adds the stops that are children of \p stopSource to \p computedGradient.
+void AppendGradientStops(EntityHandle stopSource, ComputedGradientComponent& computedGradient) {
+  const Registry& registry = *stopSource.registry();
+  const auto& tree = stopSource.get<donner::components::TreeComponent>();
+  for (auto cur = tree.firstChild(); cur != entt::null;
+       cur = registry.get<donner::components::TreeComponent>(cur).nextSibling()) {
+    if (const auto* stop = registry.try_get<ComputedStopComponent>(cur);
+        stop && HasSvgNamespace(registry, cur)) {
+      computedGradient.stops.emplace_back(
+          GradientStop{stop->properties.offset, stop->properties.stopColor.get().value(),
+                       NarrowToFloat(stop->properties.stopOpacity.get().value())});
+      const auto* style = registry.try_get<ComputedStyleComponent>(cur);
+      computedGradient.lacksRefusedValues = computedGradient.lacksRefusedValues ||
+                                            registry.all_of<NoAttributeRoomComponent>(cur) ||
+                                            (style != nullptr && style->isRefused());
+    }
+  }
+}
+
 }  // namespace
 
 const ComputedStopComponent& PaintSystem::createComputedStop(EntityHandle handle,
@@ -348,20 +405,11 @@ void PaintSystem::initializeComputedGradient(EntityHandle handle,
   computedGradient.fontMetrics =
       LayoutSystem::resolveFontMetrics(registry, handle.entity(), gradientViewBox);
 
-  const EntityHandle treeEntity = ResolveGradientStopSource(registry, handle, inheritanceChain);
-  if (!treeEntity) {
-    return;
-  }
-
-  const auto& tree = treeEntity.get<donner::components::TreeComponent>();
-  for (auto cur = tree.firstChild(); cur != entt::null;
-       cur = registry.get<donner::components::TreeComponent>(cur).nextSibling()) {
-    if (const auto* stop = registry.try_get<ComputedStopComponent>(cur);
-        stop && HasSvgNamespace(registry, cur)) {
-      computedGradient.stops.emplace_back(
-          GradientStop{stop->properties.offset, stop->properties.stopColor.get().value(),
-                       NarrowToFloat(stop->properties.stopOpacity.get().value())});
-    }
+  computedGradient.lacksRefusedValues =
+      LacksChainValues<GradientComponent>(registry, inheritanceChain);
+  if (const EntityHandle stopSource =
+          ResolveGradientStopSource(registry, handle, inheritanceChain)) {
+    AppendGradientStops(stopSource, computedGradient);
   }
 }
 
@@ -380,6 +428,8 @@ void PaintSystem::initializeComputedPattern(EntityHandle handle,
   for (auto it = inheritanceChain.rbegin(); it != inheritanceChain.rend(); ++it) {
     ApplyPatternAttributes(EntityHandle(registry, *it), computedPattern);
   }
+  computedPattern.lacksRefusedValues =
+      LacksChainValues<PatternComponent>(registry, inheritanceChain);
   InheritPaintTransform(handle, inheritanceChain);
 
   const auto& style = handle.get<ComputedStyleComponent>();

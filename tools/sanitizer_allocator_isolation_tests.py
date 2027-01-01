@@ -57,17 +57,10 @@ def _step_parts(job, step):
     return [part for part in _parts(job) if not only or part["part"] == only.group(1)]
 
 
-def partition_problems(job):
-    """Ways the parts of a lane could together miss part of //donner/...
-
-    Whatever one command of a lane leaves out, another command of that lane must select.
-    """
-    phases = [value.split() for part in _parts(job) for key, value in part.items() if key != "part"]
-    selected = [pattern for phase in phases for pattern in phase if not pattern.startswith("-")]
-    problems = [] if selected.count("//donner/...") == 1 else ["no single part selects //donner/..."]
-    return problems + ["%s is left out of the whole lane" % pattern[1:]
-                       for phase in phases for pattern in phase
-                       if pattern.startswith("-") and pattern[1:] not in selected]
+def _target_patterns(arguments):
+    """(whether it subtracts, pattern) of each target pattern in a Bazel command, in order."""
+    return [(argument.startswith("-"), argument.removeprefix("-"))
+            for argument in arguments if re.match(r"^-?//", argument)]
 
 
 def later_step_problems(workflow):
@@ -163,8 +156,9 @@ class SanitizerWorkflowFixture(unittest.TestCase):
                                QUERY_SUITES=json.dumps(query_suites), RUNNER_TEMP=str(root),
                                FAIL_TEST_COMMANDS=",".join(str(position) for position in failing))
             environment["PATH"] = str(self.fixture_bin) + os.pathsep + environment["PATH"]
+            # GitHub gives a key that the part does not have an empty value.
             environment.update(
-                (variable, part[key]) for variable, key in
+                (variable, part.get(key, "")) for variable, key in
                 re.findall(r"(?m)^          (\w+): \$\{\{ matrix\.(\w+) }}$", step))
             result = subprocess.run(
                 ["bash", "-euo", "pipefail", "-c", script],
@@ -201,18 +195,39 @@ class SanitizerWorkflowFixture(unittest.TestCase):
 class SanitizerAllocatorIsolationTest(SanitizerWorkflowFixture):
     @classmethod
     def _selects(cls, arguments, target):
-        patterns = [argument for argument in arguments if re.match(r"^-?//", argument)]
+        """Whether a Bazel command selects a target. The last pattern that matches it decides."""
+        selected = False
+        for negative, pattern in _target_patterns(arguments):
+            if pattern.endswith("/..."):
+                package = target.split(":", 1)[0]
+                matches = (package + "/").startswith(pattern[:-3])
+            else:
+                # Bazel subtracts a suite itself, not its tests.
+                matches = target in ([pattern] if negative else cls._expand_suite(pattern))
+            if matches:
+                selected = not negative
+        return selected
 
-        def matches(pattern):
-            if not pattern.endswith("/..."):
-                return target in cls._expand_suite(pattern)
-            package = target.split(":", 1)[0]
-            root = pattern[:-4]
-            return package == root or package.startswith(root + "/")
+    def _partition_problems(self, sanitizer):
+        """Tests of //donner/... that the phases of a lane together run never or more than once.
 
-        return any(matches(pattern) for pattern in patterns if not pattern.startswith("-")) and not any(
-            matches(pattern[1:]) for pattern in patterns if pattern.startswith("-")
-        )
+        Which commands select a test depends only on the patterns that match it. So these stand for
+        all tests: each test that a pattern names, and another one in each package that a recursive
+        pattern starts at.
+        """
+        commands = self._commands(sanitizer)
+        targets = {"//donner:any_test"}
+        for command in commands:
+            for _, pattern in _target_patterns(command):
+                targets.update([pattern[:-4] + ":any_test"] if pattern.endswith("/...")
+                               else self._expand_suite(pattern))
+        not_run = set(self._expand_suite(f"//tools/ci:{sanitizer.lower()}_exclusions"))
+        if sanitizer == "ASan":
+            not_run -= set(self._expand_suite("//tools/ci:asan_no_leak_tests"))
+        runs = {target: sum(self._selects(command, target) for command in commands)
+                for target in targets}
+        return {target: count for target, count in runs.items()
+                if count != (0 if target in not_run else 1)}
 
     def test_workflow_fixture_ignores_an_unrelated_inherited_python(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -264,21 +279,63 @@ class SanitizerAllocatorIsolationTest(SanitizerWorkflowFixture):
                         f"{sanitizer} must retain its allocator when running {target}",
                     )
 
-    def test_a_part_leaves_out_only_what_another_command_of_its_lane_selects(self):
-        for name in ("asan", "ubsan"):
-            job = _jobs(self.workflow)[name]
-            self.assertEqual(partition_problems(job), [], name)
-            whole = "            targets: //donner/... "
-            self.assertEqual(job.count(whole), 1, name)
-            weakened = {
-                "extra exclusion": (whole + "-//donner/css/... ",
-                                    "//donner/css/... is left out of the whole lane"),
-                "narrower part": ("            targets: //donner/svg/... ",
-                                  "no single part selects //donner/..."),
-            }
-            for case, (targets, expected) in weakened.items():
-                with self.subTest(job=name, case=case):
-                    self.assertEqual(partition_problems(job.replace(whole, targets)), [expected])
+    def test_a_later_pattern_overrides_an_earlier_one(self):
+        arguments = ["//donner/...", "-//donner/gpu/...", "//donner/gpu:gpu_tests"]
+        self.assertTrue(self._selects(arguments, "//donner/gpu:gpu_tests"))
+        self.assertFalse(self._selects(arguments, "//donner/gpu:other_tests"))
+        self.assertFalse(self._selects([*arguments, "-//donner/gpu:gpu_tests"],
+                                       "//donner/gpu:gpu_tests"))
+
+    def test_every_test_is_in_exactly_one_phase_of_one_part(self):
+        for sanitizer in ("ASan", "UBSan"):
+            with self.subTest(sanitizer=sanitizer):
+                self.assertEqual(self._partition_problems(sanitizer), {})
+
+    def test_a_test_in_no_part_or_in_two_parts_is_reported(self):
+        tests = "//donner/svg/renderer/tests"
+        moved = {tests + ":resvg_test_suite_geode", tests + ":resvg_test_suite_geode_max_text"}
+        no_leak = {tests + ":renderer_geode_golden_tests", tests + ":renderer_geode_tests"}
+        no_leak_phase = "            no_leak_targets: //donner/svg/renderer/geode/..."
+        # Each case changes the first place, which is in the ASan job unless it names UBSan.
+        cases = {
+            "moved tests in no part": ("ASan", " //tools/ci:asan_geode_resvg_tests\n", "\n",
+                                       dict.fromkeys(moved, 0)),
+            "moved tests in two parts": ("ASan", "//tools/ci:asan_renderer_part_exclusions",
+                                         "//tools/ci:asan_exclusions", dict.fromkeys(moved, 2)),
+            "package in no part": ("ASan", "//donner/... ", "//donner/... -//donner/css/... ",
+                                   {"//donner/css:any_test": 0}),
+            "package in two parts": ("ASan", f" -{tests}/... ", " ", {tests + ":any_test": 2}),
+            "no part has the whole tree": ("ASan", " //donner/... ", " //donner/svg/... ",
+                                           {"//donner:any_test": 0}),
+            "no-leak tests in no part": ("ASan", " //tools/ci:asan_no_leak_tests\n", "\n",
+                                         dict.fromkeys(no_leak, 0)),
+            "no-leak tests in two parts": (
+                "ASan", "          - part: other\n",
+                "            no_leak_targets: //tools/ci:asan_no_leak_tests\n"
+                "          - part: other\n", dict.fromkeys(no_leak, 2)),
+            "no-leak package also in the main phase": (
+                "ASan", " -//donner/svg/renderer/geode/... ", " ",
+                {"//donner/svg/renderer/geode:any_test": 2}),
+            "no-leak package in no part": (
+                "ASan", no_leak_phase, "            no_leak_targets:",
+                {"//donner/svg/renderer/geode:any_test": 0}),
+            "UBSan package in two parts": ("UBSan", f" -{tests}/...\n", "\n",
+                                           {tests + ":any_test": 2}),
+        }
+        for name, (sanitizer, old, new, expected) in cases.items():
+            with self.subTest(case=name):
+                self.assertIn(old, self.workflow)
+                with mock.patch.object(self, "workflow", self.workflow.replace(old, new, 1)):
+                    self.assertEqual(self._partition_problems(sanitizer), expected)
+
+    def test_target_lists_that_are_not_split_are_reported(self):
+        for variable, array in (("TARGETS", "targets"), ("NO_LEAK_TARGETS", "no_leak_targets")):
+            with self.subTest(variable=variable):
+                old = '-- "${%s[@]}"' % array
+                self.assertIn(old, self.workflow)
+                unsplit = self.workflow.replace(old, '-- "${%s}"' % variable, 1)
+                with mock.patch.object(self, "workflow", unsplit):
+                    self.assertNotEqual(self._partition_problems("ASan"), {})
 
     def test_the_parts_of_a_lane_together_run_each_test_once(self):
         targets = (
@@ -292,6 +349,7 @@ class SanitizerAllocatorIsolationTest(SanitizerWorkflowFixture):
             "//donner/svg/renderer/tests:renderer_geode_golden_tests",
             "//donner/svg/renderer/tests:renderer_geode_tests",
             "//donner/svg/renderer/tests:resvg_test_suite_geode",
+            "//donner/svg/renderer/tests:resvg_test_suite_geode_max_text",
             "//donner/svg/renderer/tests/qualification:nested_package_tests",
         )
         for sanitizer in ("ASan", "UBSan"):
@@ -318,9 +376,9 @@ class SanitizerPhaseContinuationTest(SanitizerWorkflowFixture):
                     status, commands = self._run_step(name, part, failing)
                     self.assertEqual(commands, green)
                     self.assertEqual(status, TESTS_FAILED)
-        # Each part of ASan: leak-checked and no-leak tests. Each part of UBSan: its tests. The three
-        # UBSan corpora run in one part.
-        self.assertEqual(phases, 9)
+        # Each part of ASan: its leak-checked tests. One of them: the no-leak tests. Each part of
+        # UBSan: its tests. The three UBSan corpora run in one part.
+        self.assertEqual(phases, 8)
 
     def test_a_red_part_does_not_cancel_the_other_part(self):
         for job_name in ("asan", "ubsan"):

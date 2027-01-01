@@ -4,6 +4,7 @@
 
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGStyleElement.h"
+#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/SourceViewInternal.h"
 
@@ -33,7 +34,9 @@ std::string CollectTextContent(const xml::XMLNode& node) {
 
 std::optional<SourceRange> SourceView::mapStylesheetRange(const SVGStyleElement& styleElement,
                                                           const SourceRange& cssRange) const {
-  if (!IsValidRange(cssRange)) {
+  const auto* stylesheet =
+      styleElement.unsafeEntityHandle().try_get<components::StylesheetComponent>();
+  if (!IsValidRange(cssRange) || (stylesheet != nullptr && stylesheet->ownRules())) {
     return std::nullopt;
   }
   const std::optional<SourceRange> content =

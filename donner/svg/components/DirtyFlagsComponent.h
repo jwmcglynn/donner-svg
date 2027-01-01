@@ -259,6 +259,8 @@ struct RenderTreeState {
     uint64_t replacedSubtreeVisits = 0;
     /// Elements visited to measure the bounds of shapes, texts and the elements around them.
     uint64_t boundsVisits = 0;
+    /// Elements visited to find out whether an id or a style sheet was lost to a limit.
+    uint64_t lostValueVisits = 0;
   };
 
   /// Work counters for this document.

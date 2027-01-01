@@ -62,7 +62,7 @@ struct LayerTreeRow {
   /// The eye state the Layers panel draws for this row, and the value the eye
   /// toggle inverts. True when the element is shown on both axes: the
   /// `display` axis, read from the element's own `display` attribute when that
-  /// attribute names a value and from computed style otherwise, and the
+  /// attribute names a value other than `contents` and from computed style otherwise, and the
   /// `visibility` axis, always read from computed style. The axes are
   /// asymmetric about ancestors, following CSS inheritance: `visibility`
   /// inherits, so a row inside a `visibility="hidden"` group reads hidden

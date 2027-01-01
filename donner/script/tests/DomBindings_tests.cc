@@ -6,9 +6,9 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "donner/script/tests/DomBindingsTestUtils.h"
 #include "donner/svg/DonnerController.h"
@@ -580,6 +580,10 @@ INSTANTIATE_TEST_SUITE_P(
             "  a.style.item(0), a.style.length, a.getAttribute('style')].join('|'))",
             "rgb(255, 0, 0)|5px|0px|fill: rgb(255, 0, 0); width: 5px; r: 0px;|fill|3|"
             "fill:#F00;width:5;r:0 ; x:9"},
+        ExpressionCase{"ReadingAUrlKeepsTheAttribute",
+                       "(a.setAttribute('style', 'fill:url( #a )'),"
+                       " [a.style.fill, a.style.cssText, a.getAttribute('style')].join('|'))",
+                       R"(url("#a")|fill: url("#a");|fill:url( #a ))"},
         ExpressionCase{"WritingGivesAllValuesTheirCanonicalText",
                        "(a.setAttribute('style', 'fill:#F00;other:#F00'), a.style.r = 0,"
                        " a.getAttribute('style'))",
@@ -891,6 +895,7 @@ TEST_F(DomBindingsTest, ReachingALimitDoesNotSkipTheCheckOfTheDepth) {
     deep = "<g>" + deep + "</g>";
     chain = "<g>" + chain + "</g>";
   }
+  // The limits are checked once for each 1024 elements, so nine times before the nested ones.
   std::string wide;
   for (int i = 0; i < 10000; ++i) {
     wide += "<g/>";
@@ -899,27 +904,31 @@ TEST_F(DomBindingsTest, ReachingALimitDoesNotSkipTheCheckOfTheDepth) {
   svg::SVGElement root = document->svgElement();
   svg::SVGElement outermost = root.firstChild().value();
   svg::SVGElement child = root.lastChild().value();
-  std::set<ScriptErrorType> errors;
-  for (std::uint64_t checks = 1; checks <= 40; ++checks) {
+  std::vector<ScriptErrorType> errors;
+  for (std::uint64_t checks = 1;
+       checks <= 40 && (errors.empty() || errors.back() == ScriptErrorType::TimeLimit); ++checks) {
     SCOPED_TRACE(checks);
     ScriptOptions options = TestOptions();
     options.limits.timeChecks = checks;
     bindings.reset();
     bindings = DomBindings::Create(*document, std::move(options));
-    if (bindings == nullptr || run("const deep = document.getElementById('deep');"
-                                   "const child = document.documentElement.lastElementChild;")) {
+    // Each run can use all checks. These need only a few, so the limits start at a few as well.
+    if (bindings == nullptr || run("const deep = document.getElementById('deep')") ||
+        run("const root = document.documentElement") ||
+        run("const child = root.lastElementChild")) {
       continue;  // The limit is too small to start.
     }
     // The parent is not in the document, so that the limits of the source do not matter.
     outermost.remove();
     const std::optional<ScriptError> error = run("deep.appendChild(child)");
     ASSERT_THAT(error, Ne(std::nullopt));
-    errors.insert(error->type);
+    errors.push_back(error->type);
     EXPECT_THAT(child.parentElement(), testing::Optional(Eq(root)));
     ASSERT_THAT(root.insertBefore(outermost, child).has_value(), Eq(true));
   }
-  EXPECT_THAT(errors, testing::UnorderedElementsAre(ScriptErrorType::Exception,
-                                                    ScriptErrorType::TimeLimit));
+  // Four checks come after the measuring, so at least as many time limits are reached inside of it.
+  ASSERT_THAT(errors, testing::SizeIs(Ge(9)));
+  EXPECT_THAT(errors.back(), Eq(ScriptErrorType::Exception));
 }
 
 TEST_F(DomBindingsTest, SearchForManyClassNames) {
@@ -930,6 +939,12 @@ TEST_F(DomBindingsTest, SearchForManyClassNames) {
                   "document.getElementById('a').setAttribute('class', names);"),
               Eq(std::nullopt));
   EXPECT_THAT(evaluate("document.getElementsByClassName(names).length"), Eq("1"));
+}
+
+TEST_F(DomBindingsTest, SearchForOneClassNameManyTimes) {
+  ScriptOptions options = TestOptions();
+  options.limits.timeChecks = 1'000'000;
+  load(R"(<g class="n1"/><g class="n1 n2"/>)", std::move(options));
   EXPECT_THAT(evaluate("document.getElementsByClassName('n1 '.repeat(1000000)).length"), Eq("2"));
 }
 
@@ -1022,9 +1037,11 @@ INSTANTIATE_TEST_SUITE_P(
 TEST_F(DomBindingsTest, MemoryLimitCountsCopiesOfArguments) {
   for (const char* function : {"add", "remove"}) {
     SCOPED_TRACE(function);
-    load(R"(<g id="a"/>)");
+    ScriptOptions options = TestOptions();
+    options.limits.memoryBytes = 4 * 1024 * 1024;
+    load(R"(<g id="a"/>)", std::move(options));
     const std::string call = "document.getElementById('a').classList." + std::string(function);
-    EXPECT_THAT(run("const names = (n) => Array(n).fill('x'.repeat(1000000));"
+    EXPECT_THAT(run("const names = (n) => Array(n).fill('x'.repeat(250000));"
                     "for (let i = 0; i < 5; ++i) {"
                     "  try { " +
                     call +
@@ -1069,14 +1086,15 @@ TEST_F(DomBindingsTest, ScriptCannotCatchALimit) {
 }
 
 /// A script keeps a removed element until a collection, so there must be one before a small limit.
+/// The object of an element needs at least 120 bytes, so fewer than 9000 fit.
 TEST_F(DomBindingsTest, SmallMemoryLimitWithManyRemovedElements) {
   ScriptOptions options = TestOptions();
-  options.limits.memoryBytes = 2 * 1024 * 1024;
+  options.limits.memoryBytes = 1024 * 1024;
   options.limits.nodes = 1'000'000;
   options.limits.timeChecks = 10'000'000;
   load("", std::move(options));
   EXPECT_THAT(run("const uri = document.documentElement.namespaceURI;"
-                  "for (let i = 0; i < 50000; ++i) document.createElementNS(uri, 'g').data = i;"),
+                  "for (let i = 0; i < 15000; ++i) document.createElementNS(uri, 'g').data = i;"),
               Eq(std::nullopt));
 }
 
@@ -1101,18 +1119,23 @@ TEST_F(DomBindingsTest, TooLittleMemory) {
   EXPECT_THAT(DomBindings::Create(Parse(""), std::move(options)), testing::IsNull());
 }
 
-/// Objects for many elements do not fit, but the engine ends in an orderly way.
+/// Objects for many elements do not fit, but the engine ends in an orderly way. Ten searches find
+/// them.
 TEST_F(DomBindingsTest, MemoryLimitWithElements) {
   std::string contents;
   for (int i = 0; i < 2000; ++i) {
+    contents += i % 200 == 0 ? "<g>" : "";
     contents += "<g/>";
+    contents += i % 200 == 199 ? "</g>" : "";
   }
   ScriptOptions options = TestOptions();
   options.limits.memoryBytes = 512 * 1024;
   load(contents, std::move(options));
-  EXPECT_THAT(run("const all = document.querySelectorAll('*'); for (const g of all) g.x = 'y' + g"),
-              IsError(ScriptErrorType::MemoryLimit));
-  EXPECT_THAT(document->elementCount(), Eq(2001u));
+  EXPECT_THAT(
+      run("const all = document.documentElement.children.map((g) => g.querySelectorAll('*'));"
+          "for (const g of all.flat()) g.x = 'y' + g"),
+      IsError(ScriptErrorType::MemoryLimit));
+  EXPECT_THAT(document->elementCount(), Eq(2011u));
 }
 
 TEST_F(DomBindingsTest, ElementFromPointUsesViewportCoordinatesAndHitRules) {

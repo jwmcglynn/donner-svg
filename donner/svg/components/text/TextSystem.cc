@@ -14,8 +14,10 @@
 #include "donner/base/Utf8.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimationBaseValue.h"
@@ -550,7 +552,9 @@ void resolveTextPath(Registry& registry, Entity textPathEntity, const TextPathCo
   }
   std::optional<Path> geometry = resolveTextPathGeometry(registry, textPath, inlinePath);
   if (!geometry) {
-    span.textPathRefused = targetHandle && targetHandle.all_of<RefusedComputedPathComponent>();
+    span.textPathRefused = targetHandle ? targetHandle.all_of<RefusedComputedPathComponent>()
+                                        : !textPath.href.empty() &&
+                                              IsReferenceLost(registry, Reference(textPath.href));
     return;
   }
 
@@ -612,10 +616,25 @@ struct PendingTextSpan {
   LanguageTags languageTags{};
 };
 
+// INVARIANT: An element that lost its whole style lost its mask and opacity too, so do not show it.
 bool IsHiddenByStyle(EntityHandle handle) {
   const auto* style = handle.try_get<ComputedStyleComponent>();
-  return style && style->properties() &&
-         style->properties()->display.get().value() == Display::None;
+  return style && style->style &&
+         (style->style->hasOnlyInitialValues ||
+          style->properties()->display.get().value() == Display::None);
+}
+
+/// Whether a limit refused the attributes of \p handle or a part of its style.
+bool LacksTextValues(EntityHandle handle) {
+  const auto* style = handle.try_get<ComputedStyleComponent>();
+  return handle.all_of<NoAttributeRoomComponent>() || (style && style->isRefused());
+}
+
+/// Whether a limit refused the characters of \p handle, not those of the elements in it.
+bool LacksCharacters(EntityHandle handle) {
+  const auto* budget = handle.registry()->ctx().find<ParsedPayloadResourceBudget>();
+  return handle.all_of<TextPartsOverLimitComponent>() ||
+         (budget && budget->refusedContents().contains(handle.entity()));
 }
 
 bool IsHiddenByConditionalProcessing(EntityHandle handle,
@@ -857,6 +876,7 @@ public:
     computed_.firstLineRootBox.reset();
     computed_.textLengthOwnerFontSizes.clear();
     computed_.ownerSpanRanges.clear();
+    computed_.lacksContent = false;
     computed_.positioningListProbes = 0;
     computed_.hasAuthoredPositionLists = false;
 
@@ -906,6 +926,13 @@ private:
     }
   }
 
+  /// Marks the text if a limit refused something of \p handle that could be seen. What \p handle
+  /// lost can be the reason that it is hidden itself.
+  void noteLostContent(EntityHandle handle, bool parentHidden, bool isHidden) {
+    computed_.lacksContent |=
+        (!parentHidden && LacksTextValues(handle)) || (!isHidden && LacksCharacters(handle));
+  }
+
   std::optional<CollectFrame> prepareCollectFrame(EntityHandle handle, size_t depth,
                                                   bool parentHidden,
                                                   LanguageTags inheritedLanguage) {
@@ -934,6 +961,7 @@ private:
         .preserveSpaces = legacyPreserve || PreservesSpaces(mode),
         .nextChild = NextChildSplittingText(registry_, handle.entity(), /*fromParent=*/true),
     };
+    noteLostContent(handle, parentHidden, frame.isHidden);
     const auto& text = handle.get<TextComponent>();
     if (text.textChunks.empty()) {
       emitFrameChunk(frame, text.text);
@@ -1021,9 +1049,10 @@ private:
     computed_.positioningListProbes += depth;
   }
 
-  /// Positioning lists authored on \p entity, or null for a `<textPath>`, which has none.
+  /// Positioning lists authored on \p entity, or null for a `<textPath>`, which has none, and for
+  /// `display: contents`, where they have no effect.
   const TextPositioningComponent* authoredPositioning(Entity entity) const {
-    return registry_.any_of<TextPathComponent>(entity)
+    return registry_.any_of<TextPathComponent>(entity) || HasDisplayContents(registry_, entity)
                ? nullptr
                : registry_.try_get<TextPositioningComponent>(entity);
   }
@@ -1139,7 +1168,8 @@ private:
     span.end = static_cast<std::size_t>(pending.text.size());
 
     const bool isTextPath = pending.handle.all_of<TextPathComponent>();
-    const bool applyPositioning = pending.applyElementPositioning && !isTextPath;
+    const bool applyPositioning = pending.applyElementPositioning && !isTextPath &&
+                                  !HasDisplayContents(registry_, pending.handle.entity());
     const size_t charCount = countCodepoints(pending.text);
     enterSpanAncestors(pending.handle);
     populatePositionLists(charCount, span);

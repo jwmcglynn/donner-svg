@@ -686,7 +686,7 @@ TEST_F(StyleSystemTest, AnimatedUnderlineOffsetMixedUnitsUpdatesComputedStyle) {
   ASSERT_THAT(pxPctProps.textUnderlineOffset.get().has_value(), testing::IsTrue());
   EXPECT_THAT(pxPctProps.textUnderlineOffset.get()->kind,
               testing::Eq(TextUnderlineOffset::Kind::Length));
-  const Lengthd& pctOffset = pxPctProps.textUnderlineOffset.get()->value;
+  const Lengthd pctOffset = pxPctProps.textUnderlineOffset.get()->value;
   ASSERT_THAT(pctOffset.hasMathExpr(), testing::IsTrue());
   const auto bound = pctOffset.mathExpr->bindDeclaringLengths(20.0, 16.0, 20.0);
   EXPECT_THAT(bound->evaluate(Box2d::FromXYWH(0, 0, 100, 100),
@@ -4187,6 +4187,29 @@ TEST_F(StyleSystemTest, DirtyOnlyPassCountsItsBudgetRejection) {
                     Field("rulesTested", &StyleCascadeCounters::rulesTested, 1u),
                     Field("fullClears", &StyleCascadeCounters::fullClears, 0u),
                     Field("budgetRejections", &StyleCascadeCounters::budgetRejections, 1u)));
+}
+
+/// The author sheet has a rule for no element, so each element looks at it.
+TEST_F(StyleSystemTest, EachElementPastTheLimitVisitsOnlyTheAuthorSheet) {
+  std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">)";
+  for (int i = 0; i < 20; ++i) {
+    source += R"(<svg><rect width="5" height="5"/></svg>)";
+  }
+  auto document = ParseSVG(source + "<style>.none { fill: red }</style></svg>");
+  StyleResourceBudget::Limits limits;
+  limits.ruleElementMatches = 0;
+  SetStyleLimits(document, limits);
+
+  ParseWarningSink warningSink;
+  styleSystem.computeAllStyles(document.registry(), warningSink);
+
+  const std::size_t builtInRules =
+      document.svgElement().entityHandle().get<StylesheetComponent>().stylesheet.rules().size();
+  EXPECT_THAT(CascadeMetricsOf(document).counters,
+              AllOf(Field("elementsCascaded", &StyleCascadeCounters::elementsCascaded, 42u),
+                    Field("builtInRulesPastLimit", &StyleCascadeCounters::builtInRulesPastLimit,
+                          42u * builtInRules),
+                    Field("sheetsPastLimit", &StyleCascadeCounters::sheetsPastLimit, 42u)));
 }
 
 TEST_F(StyleSystemTest, DeclarationBudgetRefusalCountsOnlyAdmittedDeclarations) {

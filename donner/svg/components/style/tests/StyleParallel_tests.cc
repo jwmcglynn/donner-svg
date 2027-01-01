@@ -215,6 +215,33 @@ TEST(StyleParallel, WideSiblingsMatchSerialAtEachWidth) {
   }
 }
 
+/// An inline style with too many declarations has no effect, so the element looks like the elements
+/// without a style. Only its own record says that it lost them.
+TEST(StyleParallel, OnlyElementsWithARefusedInlineStyleAreMarked) {
+  std::string tooMany;
+  for (int i = 0; i < 4097; ++i) {
+    tooMany += "r:0;";
+  }
+  std::string source =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style>rect { fill: red }</style>)";
+  for (int i = 0; i < 1200; ++i) {
+    source += i % 500 == 7 ? "<rect style='" + tooMany + "'/>" : "<rect/>";
+  }
+  source += "</svg>";
+  for (const std::size_t workers : {0u, 1u, 4u}) {
+    SCOPED_TRACE(testing::Message() << "workers=" << workers);
+    Frame frame = FirstFrame(source, {.workerCount = workers});
+    const std::vector<SVGElement> rects = frame.doc.querySelectorAll("rect");
+    std::vector<std::size_t> marked;
+    for (std::size_t i = 0; i < rects.size(); ++i) {
+      if (rects[i].entityHandle().get<ComputedStyleComponent>().isRefused()) {
+        marked.push_back(i);
+      }
+    }
+    EXPECT_THAT(marked, testing::ElementsAre(7u, 507u, 1007u));
+  }
+}
+
 TEST(StyleParallel, ColorSchemeOfTheRootStaysEligibleForScheduling) {
   std::string source = SiblingScene(1200);
   source.replace(0, std::string_view("<svg").size(), "<svg style='color-scheme: light dark'");

@@ -82,6 +82,7 @@ error inside the engine itself.** See [Security](#security-and-privacy).
   - [x] `document`, elements, attributes, text and tree changes, with the lifetime rules:
         `script_dom_tests`, `script_lifetime_tests` and `script_concurrency_tests`
   - [x] Selectors, `classList` and `style`: `script_dom_tests`
+  - [x] Style sheets and their rules: `script_dom_tests`
   - [x] `script_dom_fuzzer`: random sequences of DOM calls
 - [x] Milestone 5: Events in scripts
   - [x] `addEventListener`, `dispatchEvent` and event objects: `script_dom_tests`
@@ -282,6 +283,9 @@ one:
 - **`classList`, `relList`, `style` and `className` belong to the object of their element.** So do
   lengths such as `rect.width`. They keep it alive, and it keeps them, so they stay the same objects
   as well.
+- **A style sheet, its rules and its element keep each other.** The text of a rule is in the memory of
+  the engine, so the memory limit counts it. A rule that was deleted, or a sheet that its element does
+  not use any more, stays usable and changes nothing in the document.
 - **Order of destruction.** The document destroys its `DocumentScripts` first, then the `Registry`.
   Sending an event and `setTime` hold a handle to the document, so a script that causes the
   application to release the last one does not destroy the engine that it runs in.
@@ -304,6 +308,11 @@ shows the same value as `baseVal`. It is read-only, except for the rectangle of 
 percentage in `startOffset` refers to the viewport there, as for all lengths, and not to the path as
 in the layout.
 
+The sheet of a `<style>` element has one object for each rule, with the text of the rule. When a script
+changes a rule, `SVGStyleElement::setRules` parses the whole sheet again. As in CSSOM, the text of the
+element stays the same, so the change is not saved with the document. When the text changes, the
+element gets a new sheet.
+
 Every change goes through the public DOM (`setAttribute`, `insertBefore` and so on), exactly as if a
 C++ program had made it. Style, layout and source updates follow from that. A `DomError` becomes a
 JavaScript exception. A function that needs layout, such as `getBBox()`, brings the layout up to date
@@ -314,11 +323,32 @@ Scripts see some differences from a browser:
 - Lists of elements, such as `children` and the result of `getElementsByTagName`, are arrays that do
   not change with the document.
 - Text and comments are not nodes. `textContent` reads and writes the text of an element.
+- `getPathData()` returns plain objects, and there is no `SVGPathSegment`. Like browsers, it reads the
+  `d` attribute and not the CSS property, and `setPathData()` writes the segments before the first
+  invalid one. Coordinates have the type `double`, so they are not rounded to `float`.
 - `createElementNS` creates only elements in the SVG namespace, and there is no `createElement`. An
   attribute in a namespace needs a name with a prefix.
 - `style` keeps shorthand properties such as `font` as one declaration, and shows the names of the
-  CSS properties that Donner supports. A value stays as the script wrote it. Properties that Donner
-  does not know are kept.
+  CSS properties that Donner supports. Most values have the same text as in browsers; the others
+  stay as the script wrote them. Properties that Donner does not know are kept.
+- `CSS` has only `supports()`. It is stricter than `@supports` in a style sheet, which does not look
+  for errors in the value of a custom property and accepts some properties without a value.
+- `cssRules`, `media` and `document.styleSheets` are arrays. Only `cssRules` changes with the sheet,
+  and a script that changes the array itself does not change the sheet. `media` cannot be changed.
+- Rules inside a rule, such as those of `@media`, are only in its `cssText`. So are declarations of a
+  style rule that come after a rule inside it.
+- Each change of a rule counts the text of the whole sheet as written. A change after which the
+  sheet is larger than the parser allows throws an `OperationError`. The sheet is written with few
+  spaces, but it can become a little longer than the original.
+- `cssRules` can have rules that Donner ignores: a rule with a namespace prefix that the sheet does not
+  declare, an `@supports` rule with an invalid condition, and an `@layer` rule with an invalid name.
+  `@import` and `@namespace` rules after them are not in `cssRules`, and stop applying when a script
+  changes the sheet.
+- The sheet of an `@import` rule has no `cssRules`, `insertRule` or `deleteRule`. They throw a
+  `SecurityError`, as for a sheet from another origin.
+- `document.styleSheets` has only the sheets of `<style>` elements, not those of
+  `<?xml-stylesheet?>`. A `<style>` element that a script removes and inserts again keeps the rules
+  that the script changed.
 - Inserting an element can change its prefix or add an `xmlns` attribute to it, so that it stays in
   the SVG namespace when the document is saved.
 - Promise callbacks of a listener run after the listener. `preventDefault` has no effect there on an
@@ -495,9 +525,9 @@ Four measures reduce the risk:
 - **Stopping at the first exceeded limit**, as described above.
 - **No engine without a script.** A document that has no `<script>` element and no event attribute
   never creates an engine.
-- **Fast updates.** The engine is pinned to a release, with one patch for the time limit that each
-  update has to carry over. Its release notes and issue tracker are checked for memory errors before
-  each Donner release.
+- **Fast updates.** The engine is pinned to a release, with two patches that each update has to carry
+  over: one for the time limit, and one that lets the parser use less stack for nested expressions. Its
+  release notes and issue tracker are checked for memory errors before each Donner release.
 
 A script can set an address, for example of an image. If the application has a resource loader, Donner
 asks it for that address, as for one in the file. The loader decides what may be loaded.
@@ -519,6 +549,7 @@ end the application, which is an accepted risk; `script_engine_fuzzer` looks for
 | Long built-in calls, text searches, sorting and parsing reach the time limit                                                              | `ScriptBuiltInTimeTest` in `script_engine_tests`                                                                               |
 | Each limit of the bindings does so too, and leaves the document usable                                                                    | `script_dom_tests`                                                                                                             |
 | A limit that is reached inside a nested call ends the engine only when the outermost call returns                                         | `script_engine_tests`                                                                                                          |
+| The patched parser groups operators, evaluates operands and reports errors as before                                                      | `script_expression_tests`                                                                                                      |
 | The document is freed although a script keeps elements and listeners in global variables                                                  | `script_lifetime_tests`                                                                                                        |
 | An event reaches the script listeners of an element that is removed while the event is sent                                               | `script_dom_tests`                                                                                                             |
 | Creating, listening to and removing elements again and again, also in one call, stays within the limits                                   | `script_dom_tests`                                                                                                             |
