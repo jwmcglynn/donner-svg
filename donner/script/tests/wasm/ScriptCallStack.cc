@@ -10,12 +10,12 @@
 /// Usage: script_call_stack_module [SHARD SHARDS [FACTOR [NAME...]]]. Runs every SHARDS-th script
 /// from number SHARD, or only those with a NAME, and allows them FACTOR times the normal stack.
 /// Some names mean something else: `depth` prints how deep scripts can go, `deep:SHAPE` goes too
-/// deep in one way, `warm:RUNS` first lets the browser compile the functions that scripts use, or
-/// with `warm:RUNS:SHAPE` only those for one way,
-/// `repeat` goes too deep several times in one document, and `listenerErrors` runs the script
-/// `listenerError` from every depth up to the limit. If the stack of Node overflows in `deep`, the
-/// program prints how many functions were active and what the engine counted.
-/// Browsers run it too, see `donner/editor/wasm/tests/script-call-stack.spec.ts`.
+/// deep in one way and prints the error that ended it, `warm:RUNS` first lets the browser compile
+/// the functions that scripts use, or with `warm:RUNS:SHAPE` only those for one way, `repeat` goes
+/// too deep several times in one document, and `listenerErrors` runs the script `listenerError`
+/// from every depth up to the limit. If the stack of Node overflows in `deep`, the program prints
+/// how many functions were active and what the engine counted. Browsers run it too, see
+/// `donner/editor/wasm/tests/script-call-stack.spec.ts`.
 
 #include <emscripten/em_asm.h>
 #include <emscripten/emscripten.h>
@@ -156,7 +156,7 @@ constexpr auto kCases = std::to_array<Case>({
      "const r = document.documentElement, send = () => r.dispatchEvent(new Event('a'));"
      "let error;"
      "r.addEventListener('a', () => {"
-     "  throw { toString() { try { send(); } catch (e) { error ??= e; } return ''; } };"
+     "  throw { toString() { try { send(); } catch (e) { error = error ?? e; } return ''; } };"
      "});"
      "send(); throw error"},
     {"attributeName",
@@ -192,7 +192,8 @@ constexpr auto kCases = std::to_array<Case>({
     {"deepSelector",
      "const s = ':is('.repeat(60) + '*' + ')'.repeat(60);"
      "let found;"
-     "function f() { try { f(); } catch (e) { found ??= document.querySelector(s); throw e; } }"
+     "function f() { try { f(); } catch (e) { found = found ?? document.querySelector(s); throw e; "
+     "} }"
      "f()"},
     {"deepStyle",
      "const s = 'width:' + 'calc('.repeat(60) + '1px' + ')'.repeat(60), r = "
@@ -201,7 +202,7 @@ constexpr auto kCases = std::to_array<Case>({
     {"deepSupports",
      "const s = '('.repeat(60) + 'fill: red' + ')'.repeat(60);"
      "let found;"
-     "function f() { try { f(); } catch (e) { found ??= CSS.supports(s); throw e; } }"
+     "function f() { try { f(); } catch (e) { found = found ?? CSS.supports(s); throw e; } }"
      "try { f(); } catch (e) { if (!found) throw 'not supported'; throw e; }"},
     {"deepBox", R"(
         let p = document.getElementById('g');
@@ -502,6 +503,25 @@ void PrintWhenStopped() {
   // clang-format on
 }
 
+/// The reasons of \p warnings, each after a space.
+std::string Reasons(const donner::ParseWarningSink& warnings) {
+  std::ostringstream reasons;
+  for (const donner::ParseDiagnostic& warning : warnings.warnings()) {
+    reasons << ' ' << warning.reason;
+  }
+  return reasons.str();
+}
+
+/// Goes too deep in one way. If that does not stop the module, prints the error that ended it.
+void GoTooDeep(const Shape& shape, std::size_t factor) {
+  PrintWhenStopped();
+  donner::ParseWarningSink warnings;
+  RunScript(std::string(shape.script) + "run(" + std::string(kTooDeep) + ");",
+            LimitsWithStack(factor), warnings);
+  std::printf("DEEP errors=%s\n", Reasons(warnings).c_str());
+  std::fflush(stdout);
+}
+
 /// Runs one script and prints what became of it.
 void RunCase(const Case& test, std::size_t factor) {
   std::printf("RUN %.*s\n", static_cast<int>(test.name.size()), test.name.data());
@@ -517,12 +537,8 @@ void RunCase(const Case& test, std::size_t factor) {
       std::chrono::steady_clock::now() - start);
   const bool works =
       document.hasResult() && document.result().svgElement().getAttribute("width") == "7";
-  std::ostringstream errors;
-  for (const donner::ParseDiagnostic& warning : warnings.warnings()) {
-    errors << ' ' << warning.reason;
-  }
   std::printf("CASE %.*s ms=%d works=%d errors=%s\n", static_cast<int>(test.name.size()),
-              test.name.data(), static_cast<int>(time.count()), works, errors.str().c_str());
+              test.name.data(), static_cast<int>(time.count()), works, Reasons(warnings).c_str());
   std::fflush(stdout);
 }
 
@@ -553,8 +569,7 @@ bool RunNamed(std::string_view name, std::size_t factor) {
   } else if (name.starts_with(kDeep)) {
     const auto shape = std::ranges::find(kShapes, name.substr(kDeep.size()), &Shape::name);
     if (shape != kShapes.end()) {
-      PrintWhenStopped();
-      RunShape(*shape, "run(" + std::string(kTooDeep) + ");", factor);
+      GoTooDeep(*shape, factor);
     }
   } else if (const auto test = std::ranges::find(kCases, name, &Case::name); test != kCases.end()) {
     RunCase(*test, factor);

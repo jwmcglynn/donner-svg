@@ -9,8 +9,8 @@ import { expect, type Page, test } from "@playwright/test";
 // Asyncify, as the editor for browsers without JSPI is.
 //
 // The first test runs scripts with twice the limit, which the engine has to end. The second one goes
-// until the browser itself stops the module, and compares the depth with the one that the limit allows.
-// That ends the worker, and no other run sees it.
+// until the browser itself stops the module, and compares that depth with the one that the limit
+// allows. This ends the worker, and no other run sees it.
 const baseUrl = process.env.DONNER_WASM_BASE_URL || "http://127.0.0.1:8000";
 const moduleUrl = `${baseUrl}/script_call_stack_module.js`;
 
@@ -119,9 +119,9 @@ async function readDepths(page: Page, factor: number): Promise<Depths> {
 }
 
 /**
- * Goes too deep in one way, and returns how deep the browser let it go: a number, infinity if the
- * limit of the engine came first, or not a number if the browser did not tell. The engine counts the
- * same bytes for each level, so two depths that it allows give the rest.
+ * Goes too deep in one way, and returns how deep the browser let it go: a number, infinity if a
+ * stack error of the engine came first, or not a number if neither of them ended the script. The
+ * engine counts the same bytes for each level, so two depths that it allows give the rest.
  */
 async function measureDepth(
   page: Page,
@@ -131,8 +131,8 @@ async function measureDepth(
   double: Depths,
 ): Promise<number> {
   const before = runsBefore ? [`warm:${runsBefore}:${shape}`] : [];
-  const { stopped } = await runModule(page, kMeasuredFactor, [...before, `deep:${shape}`]);
-  if (!stopped) return Infinity;
+  const { lines, stopped } = await runModule(page, kMeasuredFactor, [...before, `deep:${shape}`]);
+  if (!stopped) return lines.some((line) => /^DEEP errors=.*stack/i.test(line)) ? Infinity : NaN;
   if (!stopped.usedBytes) return NaN;
   const bytesPerLevel = (double.bytes - normal.bytes) / (double[shape] - normal[shape]);
   return Math.floor(normal[shape] + (stopped.usedBytes - normal.bytes) / bytesPerLevel);
@@ -176,7 +176,7 @@ test.describe("script call stack", () => {
       for (const [state, runsBefore] of Object.entries(kStates)) {
         const depth = await measureDepth(page, runsBefore, shape, normal, double);
         const text = `${shape}, ${state}: ${
-          depth === Infinity ? `more than ${kMeasuredFactor} times the limit` : depth
+          depth === Infinity ? "the limit of the engine came first" : depth
         }, the limit allows ${normal[shape]}`;
         console.log(`script-stack-depth: ${browserName}, ${text}`);
         depths.push(text);
