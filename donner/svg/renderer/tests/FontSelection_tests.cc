@@ -49,6 +49,7 @@
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/TextLayoutParams.h"
 #include "donner/svg/text/tests/SfntTableTestUtils.h"
+#include "donner/svg/text/tests/TextTierTestUtils.h"
 
 namespace donner::svg {
 namespace {
@@ -1824,10 +1825,18 @@ TEST(FontSelection, PerClusterFallbackKeepsAMarkWithABaseThatNoFaceHas) {
               Each(Field("drawn", &GlyphFace::drawn, Eq(false))));
 }
 
-/// A font file and the only character that its face is used for, or every character if unset.
+TEST(FontSelection, PerClusterFallbackDoesNotSplitAClusterAfterAJoinerAlone) {
+  // No face has U+10300. A joiner needs no glyph, so it is not a part that a face has, and the mark
+  // stays with its base in the first face.
+  EXPECT_THAT(LayOutGlyphFaces("\u200d\U00010300\u0301", {"Yellowtail", "Noto Serif"}),
+              AllOf(testing::Not(testing::IsEmpty()), Each(GlyphFrom("Yellowtail-Regular.ttf"))));
+}
+
+/// A font file and the characters that its face is used for, which are all of them if unset.
 struct LimitedFace {
   std::string file;
-  std::optional<uint32_t> codepoint = std::nullopt;
+  std::optional<uint32_t> codepoint = std::nullopt;  ///< The only character, or the first one.
+  std::optional<uint32_t> last = std::nullopt;       ///< The last character of a range.
 };
 
 /// Two faces that share the characters of one cluster: "Base" draws the base and "Marks" the mark.
@@ -1876,7 +1885,7 @@ private:
     face.familyName = RcString(family);
     face.sources.push_back(std::move(source));
     if (limited.codepoint) {
-      face.unicodeRange.push_back({*limited.codepoint, *limited.codepoint});
+      face.unicodeRange.push_back({*limited.codepoint, limited.last.value_or(*limited.codepoint)});
     }
     fontManager_.addFontFace(face);
     families_.emplace_back(RcString(family));
@@ -1949,6 +1958,17 @@ TEST(FontSelection, AClusterThatThePrimaryFaceDrawsIsNotSplit) {
                     Each(Field("font", &TextGlyph::font, Eq(FontHandle())))));
 }
 
+TEST(FontSelection, TheBuiltInFaceComposesAClusterThatNoFaceCovers) {
+  DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+  // No face has U+0338, and the range of the first face has `=` without it. The built-in face has
+  // U+2260, which is the same as the whole cluster, so the cluster is not split.
+  SharedClusterFontSet fonts({"Yellowtail-Regular.ttf", U' ', U'='},
+                             {"NotoSans-Regular.ttf", 0x0301});
+  EXPECT_THAT(fonts.layOut("=\u0338"),
+              ElementsAre(AllOf(IsDrawnGlyph(),
+                                Field("font", &TextGlyph::font, testing::Ne(FontHandle())))));
+}
+
 TEST(FontSelection, AMarkOfAnotherFaceGetsNoDottedCircle) {
   // Full shaping adds U+25CC to a Devanagari mark without a base. This mark has one in another
   // face.
@@ -1960,15 +1980,17 @@ TEST(FontSelection, AMarkOfAnotherFaceGetsNoDottedCircle) {
 /// A font manager with a face that covers no Latin letters as "Primary", \p decoys more such faces,
 /// Yellowtail as "Covering", and Noto Sans Arabic as "Marks" if \p marks is set. Spans list the
 /// families in that order, so a Latin cluster's fallback search tries every decoy before the
-/// covering face.
+/// covering face. If \p decoyRange is set, it is the `unicode-range` of the decoys.
 class FallbackBudgetFontSet {
 public:
-  explicit FallbackBudgetFontSet(int decoys, bool marks = false) : fontManager_(registry_) {
+  explicit FallbackBudgetFontSet(int decoys, bool marks = false,
+                                 std::optional<css::UnicodeRange> decoyRange = std::nullopt)
+      : fontManager_(registry_) {
     add("NotoEmoji-Regular.ttf", "Primary");
     for (int index = 0; index < decoys; ++index) {
       // Distinct trailing padding keeps identical font bytes from sharing one loaded face.
       add("NotoEmoji-Regular.ttf", "Decoy" + std::to_string(index),
-          4u * static_cast<size_t>(index + 1));
+          4u * static_cast<size_t>(index + 1), decoyRange);
     }
     add("Yellowtail-Regular.ttf", "Covering");
     if (marks) {
@@ -2009,7 +2031,8 @@ public:
   std::size_t coverageEntries() const { return coverageEntries_; }
 
 private:
-  void add(const std::string& file, const std::string& family, size_t padding = 0) {
+  void add(const std::string& file, const std::string& family, size_t padding = 0,
+           std::optional<css::UnicodeRange> range = std::nullopt) {
     std::vector<uint8_t> bytes = ReadFile(TestFontsDir() / file);
     bytes.resize(bytes.size() + padding, 0);
     css::FontFaceSource source;
@@ -2019,6 +2042,9 @@ private:
     css::FontFace face;
     face.familyName = RcString(family);
     face.sources.push_back(std::move(source));
+    if (range) {
+      face.unicodeRange.push_back(*range);
+    }
     fontManager_.addFontFace(face);
     families_.emplace_back(RcString(family));
   }
@@ -2086,6 +2112,17 @@ TEST(FontSelection, AMarkTakesNoCoverageQueryFromLaterCharacters) {
       FallbackBudgetFontSet(50, true).layOut("q\u064eB"),
       ElementsAre(drawnFrom("Yellowtail-Regular.ttf"), drawnFrom("NotoSansArabic-Regular.ttf"),
                   drawnFrom("Yellowtail-Regular.ttf")));
+}
+
+TEST(FontSelection, AFaceWithAPartOfAClusterInItsRangeTakesNoQueryFromWholeClusters) {
+  // The `unicode-range` of 130 faces has `q` without the mark, so they can only match a part of the
+  // cluster. Their queries for `q` use most of the grant for parts. The grant for whole clusters is
+  // one query more than the number of faces, and `B` still gets its queries from it.
+  const Matcher<GlyphFace> drawn = Field("drawn", &GlyphFace::drawn, Eq(true));
+  EXPECT_THAT(FallbackBudgetFontSet(130, true, css::UnicodeRange{U'q', U'q'}).layOut("q\u064eB"),
+              AllOf(Each(drawn), ElementsAre(GlyphFrom("Yellowtail-Regular.ttf"),
+                                             GlyphFrom("NotoSansArabic-Regular.ttf"),
+                                             GlyphFrom("Yellowtail-Regular.ttf"))));
 }
 
 TEST(FontSelection, AMarkIsNotDrawnOnceTheQueryGrantForPartsIsSpent) {
