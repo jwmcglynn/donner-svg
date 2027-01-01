@@ -22,6 +22,8 @@ struct AnimationInterval {
   double begin = 0;           ///< Inclusive start time.
   double end = 0;             ///< Exclusive active end time.
   double repeatDuration = 0;  ///< End of repeating content relative to begin.
+  /// Order of activation among the intervals of all animations with the same begin, lowest first.
+  std::size_t activationRank = 0;
 
   /// Equality operator.
   bool operator==(const AnimationInterval&) const = default;
@@ -43,7 +45,7 @@ struct AnimationStateComponent {
   /// Resolved begin time in seconds (from timing attributes).
   double beginTime = 0.0;
 
-  /// Order of activation among the animations with the same \ref beginTime, lowest first.
+  /// The \ref AnimationInterval::activationRank of the interval at \ref beginTime.
   std::size_t activationRank = 0;
 
   /// Retained runtime begin instance times, sorted in document seconds.

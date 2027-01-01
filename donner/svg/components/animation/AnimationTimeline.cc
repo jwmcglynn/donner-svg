@@ -8,6 +8,7 @@
 #include <optional>
 #include <queue>
 #include <set>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -133,6 +134,8 @@ struct TimelineNode {
   std::vector<AnimationTimeSpecifier> endSpecs;
   InstanceTimes begins;
   InstanceTimes ends;
+  /// The times in \ref begins that depend on no other animation, in order.
+  std::vector<double> independentBegins;
   /// The intervals in order, after \ref skipped ones that end before the document begins.
   std::vector<AnimationInterval> intervals;
   /// Planned end of each interval before any restart truncation, parallel to \ref intervals.
@@ -271,6 +274,7 @@ bool ConnectNodes(Registry& registry, const NodeIndices& indices, std::vector<Ti
       }
       donner::CompactSort(instances.times.begin(), instances.times.end());
     }
+    node.independentBegins = node.begins.times;
   }
   return true;
 }
@@ -724,53 +728,52 @@ private:
   std::size_t totalIntervals_ = 0;
 };
 
-/// The index of the last interval of \p node that begins at or before \p time.
-std::optional<std::size_t> CurrentInterval(const TimelineNode& node, double time) {
-  const auto next = std::ranges::upper_bound(node.intervals, time, {}, &AnimationInterval::begin);
-  const auto count = static_cast<std::size_t>(next - node.intervals.begin());
-  return count > node.skipped ? std::optional(count - 1) : std::nullopt;
+/// The interval of \p node that begins at \p time, if only another animation makes it begin then.
+/// @return Its index among the intervals that are not skipped.
+std::optional<std::size_t> DependentInterval(const TimelineNode& node, double time) {
+  const std::span intervals = std::span(node.intervals).subspan(node.skipped);
+  const auto it = std::ranges::lower_bound(intervals, time, {}, &AnimationInterval::begin);
+  if (it == intervals.end() || it->begin != time ||
+      std::ranges::binary_search(node.independentBegins, time)) {
+    return std::nullopt;
+  }
+  return static_cast<std::size_t>(it - intervals.begin());
 }
 
-/// Whether \p node begins at \p time without the help of another animation.
-bool HasIndependentBegin(const TimelineNode& node, const AnimationStateComponent& state,
-                         double time) {
-  return std::ranges::binary_search(state.eventBeginTimes, time) ||
-         std::ranges::any_of(node.beginSpecs, [time](const AnimationTimeSpecifier& spec) {
-           return spec.kind == AnimationTimeSpecifier::Kind::Offset && spec.offset == time;
-         });
-}
-
-/// For each of \p nodes, the other ones that begin at the same time because of it. This looks only
-/// at the current intervals at \p time.
-std::vector<std::vector<std::size_t>> SimultaneousDependents(const Registry& registry,
-                                                             std::span<const TimelineNode> nodes,
-                                                             double time) {
-  std::vector<std::optional<std::size_t>> current(nodes.size());
-  std::vector<std::optional<double>> dependentBegin(nodes.size());
-  for (std::size_t i = 0; i < nodes.size(); ++i) {
-    current[i] = CurrentInterval(nodes[i], time);
-    if (current[i]) {
-      const double begin = nodes[i].intervals[*current[i]].begin;
-      const auto& state = registry.get<AnimationStateComponent>(nodes[i].entity);
-      if (!HasIndependentBegin(nodes[i], state, begin)) {
-        dependentBegin[i] = begin;
-      }
-    }
+/// For each interval of \p nodes, those of other nodes that begin at the same time because of it.
+/// The intervals have consecutive numbers, in the order of the nodes and without skipped ones.
+/// @return \c std::nullopt if the intervals exceed a limit.
+std::optional<std::vector<std::vector<std::size_t>>> SimultaneousDependents(
+    std::span<const TimelineNode> nodes) {
+  std::vector<std::size_t> firstIntervals;
+  std::size_t count = 0;
+  for (const TimelineNode& node : nodes) {
+    firstIntervals.push_back(count);
+    count += node.intervals.size() - node.skipped;
   }
 
-  std::vector<std::vector<std::size_t>> result(nodes.size());
+  std::vector<std::vector<std::size_t>> result(count);
+  std::size_t steps = 0;
   for (std::size_t i = 0; i < nodes.size(); ++i) {
-    if (!current[i]) {
-      continue;
-    }
     const TimelineNode& node = nodes[i];
-    const AnimationInterval& interval = node.intervals[*current[i]];
-    for (const TimeDependency& dependency : node.dependents) {
-      if (dependency.begin && dependency.node != i &&
-          dependentBegin[dependency.node] == interval.begin &&
-          DependentTime(dependency, node.simpleDuration, interval, node.plannedEnds[*current[i]]) ==
-              interval.begin) {
-        result[i].push_back(dependency.node);
+    for (std::size_t k = node.skipped; k < node.intervals.size(); ++k) {
+      // INVARIANT: Limit the steps here too. TimelineResolver counted the same ones, except for the
+      // last intervals of a node that notifies its dependents no longer.
+      steps += node.dependents.size();
+      if (steps > kMaximumDependencySteps) {
+        return std::nullopt;
+      }
+      const AnimationInterval& interval = node.intervals[k];
+      for (const TimeDependency& dependency : node.dependents) {
+        if (!dependency.begin || dependency.node == i ||
+            DependentTime(dependency, node.simpleDuration, interval, node.plannedEnds[k]) !=
+                interval.begin) {
+          continue;
+        }
+        if (const auto dependent = DependentInterval(nodes[dependency.node], interval.begin)) {
+          result[firstIntervals[i] + k - node.skipped].push_back(firstIntervals[dependency.node] +
+                                                                 *dependent);
+        }
       }
     }
   }
@@ -863,6 +866,24 @@ std::vector<std::size_t> ActivationRanks(std::vector<std::vector<std::size_t>> d
   return ranks;
 }
 
+/// Sets the rank of each interval of \p nodes. Intervals with different begin times never depend on
+/// each other here, so the other begin times do not influence the order at one of them.
+/// @return False if the intervals exceed a limit.
+bool AssignActivationRanks(std::span<TimelineNode> nodes) {
+  auto dependents = SimultaneousDependents(nodes);
+  if (!dependents) {
+    return false;
+  }
+  const std::vector<std::size_t> ranks = ActivationRanks(std::move(*dependents));
+  auto rank = ranks.begin();
+  for (TimelineNode& node : nodes) {
+    for (AnimationInterval& interval : std::span(node.intervals).subspan(node.skipped)) {
+      interval.activationRank = *rank++;
+    }
+  }
+  return true;
+}
+
 void SelectInterval(AnimationStateComponent& state, TimelineNode& node, double time) {
   state.phase = AnimationPhase::Before;
   state.simpleDuration = node.simpleDuration;
@@ -873,6 +894,7 @@ void SelectInterval(AnimationStateComponent& state, TimelineNode& node, double t
       break;
     }
     state.beginTime = interval.begin;
+    state.activationRank = interval.activationRank;
     state.activeDuration = interval.end - interval.begin;
     state.repeatDuration = interval.repeatDuration;
     state.phase = time < interval.end ? AnimationPhase::Active : AnimationPhase::After;
@@ -957,15 +979,12 @@ bool ResolveAnimationTimeline(Registry& registry, std::span<const Entity> animat
   if (!InitializeNodes(registry, animations, nodes, indices, budget)) {
     return false;
   }
-  if (!TimelineResolver(registry, nodes, std::max(time, until.value_or(time))).resolve()) {
+  if (!TimelineResolver(registry, nodes, std::max(time, until.value_or(time))).resolve() ||
+      !AssignActivationRanks(nodes)) {
     return false;
   }
-  const std::vector<std::size_t> ranks =
-      ActivationRanks(SimultaneousDependents(registry, nodes, time));
-  for (std::size_t i = 0; i < nodes.size(); ++i) {
-    TimelineNode& node = nodes[i];
+  for (TimelineNode& node : nodes) {
     auto& state = registry.get<AnimationStateComponent>(node.entity);
-    state.activationRank = ranks[i];
     const auto restart = registry.get<AnimationTimingComponent>(node.entity).restart;
     state.beginWithoutEnd = TimelineResolver::beginWithoutEnd(node, restart, time);
     SelectInterval(state, node, time);

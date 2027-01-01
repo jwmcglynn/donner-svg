@@ -1918,6 +1918,71 @@ TEST(SVGAnimateElement, FrozenPartialToOnlyValueOfDependentUsesSyncbaseLayer) {
   }
 }
 
+// The order of two animations belongs to the time at which both begin. In each case here, `a` and
+// `b` begin together at 0s and at 5s, and the order at 5s is the reverse of the one at 0s. The
+// value that freezes at 1s keeps the order of 0s.
+TEST(SVGAnimateElement, FrozenPartialToOnlyValueKeepsPrioritiesOfItsBegin) {
+  struct Case {
+    std::string_view name;
+    std::string_view attribute;
+    std::string_view animations;
+    std::string_view frozen;
+    std::string_view restarted;
+  };
+  constexpr Case kCases[] = {
+      {"dependent at 5s only", "x",
+       "<set id='b' attributeName='x' to='10' begin='0s;a.begin' dur='2s'/>"
+       "<set id='a' attributeName='x' to='20' begin='0s;5s' dur='2s'/>"
+       "<animate attributeName='x' to='200' dur='2s' repeatCount='0.5' fill='freeze'/>",
+       "110", "10"},
+      {"dependent at 0s only", "x",
+       "<set id='b' attributeName='x' to='10' begin='a.begin;5s' dur='2s'/>"
+       "<set id='a' attributeName='x' to='20' begin='0s;5s' dur='2s'/>"
+       "<animate attributeName='x' to='200' dur='2s' repeatCount='0.5' fill='freeze'/>",
+       "105", "20"},
+      // At 0s, `s` starts `a`, which starts `b`.
+      {"cycle at 0s only", "x",
+       "<set id='b' attributeName='x' to='10' begin='a.begin;5s' dur='2s'/>"
+       "<set id='a' attributeName='x' to='20' begin='b.begin;s.begin;5s' dur='2s'/>"
+       "<set id='s' attributeName='y' to='1' begin='0s'/>"
+       "<animate attributeName='x' to='200' dur='2s' repeatCount='0.5' fill='freeze'/>",
+       "105", "20"},
+      {"without a length", "opacity",
+       "<set id='b' attributeName='opacity' to='0' begin='0s;a.begin' dur='2s'/>"
+       "<set id='a' attributeName='opacity' to='0.5' begin='0s;5s' dur='2s'/>"
+       "<animate attributeName='opacity' to='1' dur='2s' repeatCount='0.5' fill='freeze'/>",
+       "0.75", "0"},
+  };
+  for (const Case& test : kCases) {
+    SCOPED_TRACE(test.name);
+    auto document = parseSVGWithExperimental(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' x='0' opacity='0'>" +
+        std::string(test.animations) + "</rect></svg>");
+    for (const auto& [time, expected] :
+         {std::pair(1.0, test.frozen), std::pair(5.5, test.restarted),
+          std::pair(8.0, test.frozen)}) {
+      SCOPED_TRACE(time);
+      EXPECT_THAT(getAnimatedValue(document, "#r", std::string(test.attribute), time),
+                  testing::Optional(testing::StrEq(expected)));
+    }
+  }
+}
+
+// `a` starts `b`, which starts `c`. A later restart of `b` changes nothing for `a` and `c`.
+TEST(SVGAnimateElement, IndirectDependentKeepsPriorityAfterRestartBetween) {
+  auto document = parseSVGWithExperimental(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
+      <set id="c" attributeName="width" to="10" begin="b.begin" restart="never"/>
+      <set id="b" attributeName="y" to="1" begin="a.begin;3s"/>
+      <set id="a" attributeName="width" to="20" begin="0s"/>
+    </rect></svg>)svg");
+  for (const double time : {1.0, 4.0}) {
+    SCOPED_TRACE(time);
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", time),
+                testing::Optional(testing::StrEq("10")));
+  }
+}
+
 TEST(SVGAnimateElement, FrozenPartialToOnlyValueRebuildsInactiveLowerLayer) {
   auto document = parseSVGWithExperimental(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg"><rect id="r" opacity="0">

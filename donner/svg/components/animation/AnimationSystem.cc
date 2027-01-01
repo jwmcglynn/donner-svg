@@ -180,7 +180,7 @@ std::optional<AnimationSamplePosition> SamplePositionAtTime(const AnimationState
       .iteration = iteration,
       .sampleTime = cappedTime,
       .beginTime = selected->begin,
-      .activationRank = state.activationRank,
+      .activationRank = selected->activationRank,
       .repeatingContentEnded = sampleTime >= selected->begin + selected->repeatDuration,
       .phase = phase};
 }
