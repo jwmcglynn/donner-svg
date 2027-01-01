@@ -46,6 +46,7 @@
 #include "donner/gpu/DeviceLost.h"
 #include "donner/gpu/ExclusiveUseCheck.h"
 #include "donner/gpu/GpuLimits.h"
+#include "donner/gpu/metal/CommandBufferFailure.h"
 #include "donner/gpu/metal/MetalSurface.h"
 #include "donner/gpu/metal/ScopedAutoreleasePool.h"
 #include "donner/gpu/shader/MslBindingMap.h"
@@ -118,11 +119,12 @@ NS::SharedPtr<NS::String> ToNSString(std::string_view text) {
   return NS::TransferPtr(StringFromBytes::Create(text));
 }
 
-/// Extracts a readable message from an NS::Error, falling back to \p fallback when null.
+/// Extracts a readable message from an NS::Error, falling back to \p fallback when it has none.
 std::string DescribeNSError(const NS::Error* error, std::string_view fallback) {
   if (error != nullptr) {
-    if (const NS::String* description = error->localizedDescription()) {
-      return std::string(description->utf8String());
+    const NS::String* description = error->localizedDescription();
+    if (const char* text = description != nullptr ? description->utf8String() : nullptr) {
+      return std::string(text);
     }
   }
   return std::string(fallback);
@@ -429,8 +431,9 @@ struct SubmissionOutcome {
   explicit SubmissionOutcome(size_t buffers) : buffersRemaining(buffers) {}
 
   std::atomic<size_t> buffersRemaining;  //!< Buffers whose handlers have not run yet.
-  std::mutex mutex;                      //!< Guards firstError.
+  std::mutex mutex;                      //!< Guards firstError and failures.
   NS::SharedPtr<NS::Error> firstError;   //!< First execution error any buffer reported.
+  std::string failures;                  //!< Describes each failed buffer, in reporting order.
 };
 
 /**
@@ -532,40 +535,55 @@ void PublishCompletion(CompletionState& state, uint64_t serial, const NS::Error*
   }
 }
 
-/// Records one command buffer's outcome. The buffer leaves the count in flight at once, as this
+/// Records the error of one failed command buffer, with the times Metal gives for the buffer.
+/// @param outcome Outcome of the buffer's submission. @param buffer The completed buffer.
+/// @param bufferError Error the buffer reported. @param serial Serial of the submission.
+/// @param bufferIndex Zero-based position in the submission.
+/// @param encoders Encoders the buffer holds.
+void RecordCommandBufferFailure(SubmissionOutcome& outcome, const MTL::CommandBuffer& buffer,
+                                NS::Error& bufferError, uint64_t serial, size_t bufferIndex,
+                                const EncoderCounts& encoders) {
+  const CommandBufferFailure failure{
+      .serial = serial,
+      .bufferIndex = bufferIndex,
+      .error = DescribeNSError(&bufferError, "no error description"),
+      .gpuStartSeconds = buffer.GPUStartTime(),
+      .gpuEndSeconds = buffer.GPUEndTime(),
+      .kernelStartSeconds = buffer.kernelStartTime(),
+      .kernelEndSeconds = buffer.kernelEndTime(),
+      .encoders = encoders,
+  };
+  std::lock_guard<std::mutex> lock(outcome.mutex);
+  AppendCommandBufferFailure(outcome.failures, failure);
+  if (!outcome.firstError) {
+    outcome.firstError = NS::RetainPtr(&bufferError);
+  }
+}
+
+/// Counts one finished command buffer. The buffer leaves the count in flight at once, as this
 /// device's progress, whatever becomes of its submission's completion. The last buffer of its
 /// submission to finish then publishes the submission's completion, failed when any buffer reported
-/// an error, or parks it when a test holds it.
+/// an error, or parks it when a test holds it. A failed buffer's error is recorded before this; see
+/// \ref RecordCommandBufferFailure.
 /// @param state Completion state of the device. @param outcome Outcome of the buffer's submission.
-/// @param bufferError Error this buffer reported, or null. @param serial Serial of the submission.
-/// @param bufferIndex Zero-based position in the submission.
+/// @param serial Serial of the submission.
 /// @param held Whether a test holds this submission's completion.
 /// @param uploadBytes Staging bytes to return. @param payloadBytes Payload bytes to return.
-void FinishCommandBuffer(CompletionState& state, SubmissionOutcome& outcome,
-                         const NS::Error* bufferError, uint64_t serial, size_t bufferIndex,
+void FinishCommandBuffer(CompletionState& state, SubmissionOutcome& outcome, uint64_t serial,
                          bool held, uint64_t uploadBytes, uint64_t payloadBytes) {
   {
     std::lock_guard<std::mutex> lock(state.watermarkMutex);
-    // Every buffer is counted in before it is committed, so none can finish uncounted. A debug
-    // build stops on an accounting bug here; a release build keeps the count from wrapping.
+    // INVARIANT: noteCommitted() counts every buffer before it is committed, so the count is never
+    // 0 here. If it is, a debug build stops, and a release build keeps the count from wrapping.
     assert(state.buffersOutstanding > 0 && "a Metal command buffer finished without being counted");
     if (state.buffersOutstanding > 0) {
       --state.buffersOutstanding;
     }
     state.noteProgressLocked();
-    // After the progress stamp, so a case that sees the count also sees the progress it made.
+    // INVARIANT: Count after noteProgressLocked(), so that a test that sees the count also sees the
+    // progress.
     state.commandBuffersCompleted.fetch_add(1, std::memory_order_release);
     state.completionAdvanced.notify_all();
-  }
-  if (bufferError != nullptr) {
-    std::lock_guard<std::mutex> lock(outcome.mutex);
-    if (!outcome.firstError) {
-      outcome.firstError = NS::RetainPtr(
-          MakeNSError(bufferError->domain(), bufferError->code(),
-                      std::format("submission {}, command buffer {}: {}", serial, bufferIndex,
-                                  DescribeNSError(bufferError, "no error description")),
-                      bufferError));
-    }
   }
   if (outcome.buffersRemaining.fetch_sub(1, std::memory_order_acq_rel) != 1) {
     return;
@@ -573,7 +591,10 @@ void FinishCommandBuffer(CompletionState& state, SubmissionOutcome& outcome,
   NS::SharedPtr<NS::Error> executionError;
   {
     std::lock_guard<std::mutex> lock(outcome.mutex);
-    executionError = std::move(outcome.firstError);
+    if (const NS::SharedPtr<NS::Error> error = std::move(outcome.firstError)) {
+      executionError =
+          NS::RetainPtr(MakeNSError(error->domain(), error->code(), outcome.failures, error.get()));
+    }
   }
   bool parked = false;
   if (held) {
@@ -841,6 +862,7 @@ struct MetalDevice::Impl {
     /// hit. Reset whenever an encoder begins.
     std::optional<ResourceIdentity> lengthTableGroup;
     std::vector<MTL::Buffer*> hostReadBuffers;  //!< GPU-written buffers needing CPU visibility.
+    EncoderCounts encoders;                     //!< Encoders opened, for the message of a failure.
   };
 
   /// Marks the fixed length table and vertex-visible resource arguments occupied by the layout.
@@ -2171,6 +2193,7 @@ Status MetalDevice::Impl::beginEncodedRenderPass(EncodingState& state,
   state.indexBinding.reset();
   state.renderInputsDirty = true;
   state.renderEncoder = state.commandBuffer->renderCommandEncoder(passDescriptor);
+  ++state.encoders.render;
   if (state.renderEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "Metal render command encoder creation failed"};
   }
@@ -2492,6 +2515,7 @@ Status MetalDevice::Impl::encodeCopyTextureToBuffer(EncodingState& state,
                     "copyTextureToBuffer: source texture or destination buffer is missing"};
   }
   MTL::BlitCommandEncoder* blitEncoder = state.commandBuffer->blitCommandEncoder();
+  ++state.encoders.blit;
   if (blitEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "Metal blit command encoder creation failed"};
   }
@@ -2520,6 +2544,7 @@ Status MetalDevice::Impl::encodeCopyTextureToTexture(EncodingState& state,
                     "copyTextureToTexture: source or destination texture is missing"};
   }
   MTL::BlitCommandEncoder* blitEncoder = state.commandBuffer->blitCommandEncoder();
+  ++state.encoders.blit;
   if (blitEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "Metal blit command encoder creation failed"};
   }
@@ -2562,6 +2587,7 @@ std::optional<Status> MetalDevice::Impl::encodeRenderCommand(EncodingState& stat
 Status MetalDevice::Impl::beginEncodedComputePass(EncodingState& state) {
   state.lengthTableGroup.reset();
   state.computeEncoder = state.commandBuffer->computeCommandEncoder();
+  ++state.encoders.compute;
   if (state.computeEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "Metal compute command encoder creation failed"};
   }
@@ -2660,29 +2686,32 @@ void MetalDevice::Impl::attachCompletionHandler(std::span<EncodingState> states,
     sharedState->heldSerial = submissionSerial;
   }
 
-  // Every buffer of the submission reports its own outcome, and the submission completes when the
-  // last of them has, whatever order their handlers run in: a frame is several buffers, and a
-  // failure in any one of them is the submission's failure.
   auto outcome = std::make_shared<SubmissionOutcome>(states.size());
-  // The handoff token. A plain pointer is copied into each handler without an instrumented copy
-  // helper, so the handler can read it before the acquire and then read the rest of what it
-  // captured.
+  // INVARIANT: Capture the token as a plain pointer. Copying it needs no instrumented copy helper,
+  // so a handler can read it before the acquire. It must not read anything else that it captured
+  // before that.
   const SubmissionOutcome* const handoff = outcome.get();
   for (size_t index = 0; index < states.size(); ++index) {
+    const EncoderCounts encoders = states[index].encoders;
     states[index].commandBuffer->addCompletedHandler(^(MTL::CommandBuffer* completedBuffer) {
       ReceiveCompletionHandoff(handoff);
-      // Metal's completion queue need not drain a pool per handler, so this one drains its own.
+      // INVARIANT: Drain a pool in each handler. Metal's completion queue does not promise to drain
+      // one after each handler.
       const ScopedAutoreleasePool autoreleasePool;
-      const NS::Error* bufferError = completedBuffer->error();
+      NS::Error* bufferError = completedBuffer->error();
       if (bufferError == nullptr && injectedFailureIndex == index) {
         bufferError = InjectedCommandBufferFailure();
       }
-      FinishCommandBuffer(*sharedState, *outcome, bufferError, submissionSerial, index, held,
-                          uploadBytes, payloadBytes);
+      if (bufferError != nullptr) {
+        RecordCommandBufferFailure(*outcome, *completedBuffer, *bufferError, submissionSerial,
+                                   index, encoders);
+      }
+      FinishCommandBuffer(*sharedState, *outcome, submissionSerial, held, uploadBytes,
+                          payloadBytes);
     });
   }
-  // Every handler is attached and none can run before its buffer is committed, which the caller
-  // does next.
+  // INVARIANT: Publish after the last handler is attached and before the caller commits a buffer.
+  // No handler can run before its buffer is committed.
   PublishCompletionHandoff(handoff);
 }
 
@@ -2698,6 +2727,7 @@ Status MetalDevice::Impl::encodeHostCoherencySync(EncodingState& state) {
     return OkStatus();
   }
   MTL::BlitCommandEncoder* blitEncoder = state.commandBuffer->blitCommandEncoder();
+  ++state.encoders.blit;
   if (blitEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState,
                     "Metal blit command encoder creation failed for the host-coherency sync"};
@@ -2733,6 +2763,7 @@ Status MetalDevice::Impl::encodePendingWrites(EncodingState& state) {
     ++hostWritePublishCount;
   }
   MTL::BlitCommandEncoder* blit = state.commandBuffer->blitCommandEncoder();
+  ++state.encoders.blit;
   if (blit == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "Metal queue-write blit encoder creation failed"};
   }

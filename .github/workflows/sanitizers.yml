@@ -287,3 +287,92 @@ jobs:
         with:
           name: sanitizers-${{ github.job }}-${{ matrix.part }}-${{ runner.os }}
           testlogs: ${{ runner.temp }}/donner-sanitizer-testlogs
+
+  tsan:
+    name: tsan
+    runs-on: ubuntu-26.04
+    needs: gatekeeper
+    if: needs.gatekeeper.outputs.should_run == 'true'
+    # The read-write BuildBuddy key is a secret of the buildbuddy-write environment. Only
+    # runs allowed to write bind it, so other runs never receive that key.
+    environment:
+      name: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') && 'buildbuddy-write' || '' }}
+      deployment: false
+    # Pull requests leave these tests to main, which reuses cached results. This job repeats them.
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free hosted runner disk
+        run: tools/ci/free_runner_disk.sh
+
+      - name: Install system dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            pkg-config libfontconfig1-dev libfreetype6-dev mesa-vulkan-drivers libvulkan1
+            libvulkan-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+            libgl1-mesa-dev libosmesa6
+
+      - name: Setup Bazel
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        with:
+          bazelisk-cache: true
+          repository-cache: true
+          external-cache: true
+          cache-save: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+      - name: Configure BuildBuddy remote cache
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/buildbuddy-cache
+        with:
+          api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          download-outputs: minimal
+
+      - name: Test the ThreadSanitizer variants
+        id: tsan
+        timeout-minutes: 100
+        run: |
+          diag_root="${RUNNER_TEMP:-/tmp}/donner-sanitizer-diagnostics"
+          mkdir -p "${diag_root}/tsan"
+          bazelisk test --config=tsan-lane \
+            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
+            --build_event_json_file="${diag_root}/tsan/bep.json" \
+            --nobuild_event_json_file_path_conversion \
+            //donner/...
+
+      - name: Report sanitizer test timing
+        if: ${{ !cancelled() && steps.tsan.outcome != 'skipped' }}
+        run: python3 tools/ci/sanitizer_timing_report.py --diagnostics-dir "${RUNNER_TEMP}/donner-sanitizer-diagnostics" --output "${RUNNER_TEMP}/donner-sanitizer-diagnostics/timing-report.md" --step-summary "${GITHUB_STEP_SUMMARY:-}"
+
+      - name: Upload sanitizer test timing
+        if: ${{ !cancelled() && steps.tsan.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sanitizers-${{ github.job }}-${{ runner.os }}-timing
+          path: ${{ runner.temp }}/donner-sanitizer-diagnostics/timing-report.md
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Collect sanitizer failure diagnostics
+        if: failure()
+        run: python3 tools/ci/collect_sanitizer_diagnostics.py --diagnostics-dir "${RUNNER_TEMP}/donner-sanitizer-diagnostics" --stage-testlogs "${RUNNER_TEMP}/donner-sanitizer-testlogs"
+
+      - name: Upload sanitizer failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sanitizers-${{ github.job }}-${{ runner.os }}-diagnostics
+          path: ${{ runner.temp }}/donner-sanitizer-diagnostics/summary.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Retain failed test evidence
+        if: failure()
+        uses: ./.github/actions/upload-bazel-test-artifacts
+        with:
+          name: sanitizers-${{ github.job }}-${{ runner.os }}
+          testlogs: ${{ runner.temp }}/donner-sanitizer-testlogs

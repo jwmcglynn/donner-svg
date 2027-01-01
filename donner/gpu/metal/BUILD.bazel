@@ -8,7 +8,16 @@ load("//build_defs:visibility.bzl", "donner_internal_visibility")
 # and presentation to a Core Animation Metal layer. macOS-only; C++ on Apple's
 # metal-cpp, which also links the system frameworks. The MetalDevice header
 # hides metal-cpp behind a pimpl; the other headers include it and stay in
-# `srcs` because only this target's implementation files include them.
+# `srcs` because only this target's implementation files include them. The text
+# of a command buffer failure is a target of its own, without Metal, so that its
+# tests run on every platform.
+
+donner_cc_library(
+    name = "command_buffer_failure",
+    srcs = ["CommandBufferFailure.cc"],
+    hdrs = ["CommandBufferFailure.h"],
+    visibility = donner_internal_visibility(),
+)
 
 donner_cc_library(
     name = "metal_device",
@@ -32,6 +41,7 @@ donner_cc_library(
     }),
     visibility = donner_internal_visibility(),
     deps = [
+        ":command_buffer_failure",
         "//donner/base",
         "//donner/gpu",
         "//donner/gpu:device_lost",
