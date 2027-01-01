@@ -648,8 +648,13 @@ async function wakeGesture(driver, point, direction, label, initialHeapBytes, wa
     };
   `);
   await click(driver, point.x, point.y);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  const beforeResults = Number((await readState(driver)).worker?.completedResults || 0);
+  // The click can cause a render of its own, which must not pass for the render of the drag.
+  const clicked = await waitForSettledWorker(
+    driver,
+    `${label} click`,
+    (interaction) => !interaction.pendingClick,
+  );
+  const beforeResults = clicked.completedResults;
   await driver.actions([
     pointerMove(point.x, point.y, 40),
     { type: "pause", duration: 30 },
@@ -828,16 +833,20 @@ async function runRegression(driver, editorUrl, result) {
     [sampleClickPoint.x, sampleClickPoint.y],
   );
   await click(driver, sampleClickPoint.x, sampleClickPoint.y);
-  await new Promise((resolve) => setTimeout(resolve, 250));
-  result.sampleClickProbe.after = await driver.execute(`
-    return {
-      events: window.__donnerSafariClickProbeEvents || [],
-      activeSample: window.__donnerActiveSampleStats || null,
-      mainLoopRenderedFrames: window.__donnerMainLoopRenderedFrames || 0,
-      editorFrameRequested: Boolean(window.__donnerEditorFrameRequested),
-      worker: window.__donnerWorkerStats || null,
-    };
-  `);
+  await poll(`${sample.label} click events`, async () => {
+    result.sampleClickProbe.after = await driver.execute(`
+      return {
+        events: window.__donnerSafariClickProbeEvents || [],
+        activeSample: window.__donnerActiveSampleStats || null,
+        mainLoopRenderedFrames: window.__donnerMainLoopRenderedFrames || 0,
+        editorFrameRequested: Boolean(window.__donnerEditorFrameRequested),
+        worker: window.__donnerWorkerStats || null,
+      };
+    `);
+    return result.sampleClickProbe.after.events.some((event) =>
+      event.type === "pointerup" || event.type === "mouseup"
+    );
+  });
   assertTrustedClickAtPoint(
     `${sample.label} click`,
     result.sampleClickProbe.after.events,
