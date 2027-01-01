@@ -8063,6 +8063,14 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     return;
   }
 
+  // INVARIANT: Limit the open tiles here too. Content that was instantiated for an element outside
+  // all patterns can also be drawn deep inside of them.
+  if (activePatternTiles_.size() >= components::RenderingContext::kMaximumOffscreenReferenceDepth) {
+    recordLostContent();
+    skipSubtree();
+    return;
+  }
+
   bool lost = false;
   const std::optional<PatternPlacement> placement = ResolveDrawablePatternPlacement(
       registry, instance, ref, target, *computedPattern, surfaceFromEntity, lost);
