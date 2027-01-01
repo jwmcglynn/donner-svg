@@ -7,6 +7,7 @@
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/svg/graph/Reference.h"
 
 namespace donner::svg::components {
 
@@ -44,5 +45,29 @@ std::optional<std::size_t> AttributePayloadBytes(
  * @return False if the attributes do not fit.
  */
 bool ReserveAttributes(EntityHandle element);
+
+/// Whether an element in the document has no room for its attributes, see \ref
+/// NoAttributeRoomComponent.
+/// @param registry Document registry.
+bool HasElementWithoutAttributes(Registry& registry);
+
+/**
+ * Whether an element in the document can have lost the id \p id, because it has no room for its
+ * attributes. No element knows which id it lost, so this is true for each id that no element has.
+ *
+ * @param registry Document registry.
+ * @param id Id that a reference names.
+ */
+bool IsIdLost(Registry& registry, const RcString& id);
+
+/// Whether a `<style>` in the document lost its style sheet, because there was no room for its
+/// contents or its attributes. Its rules can have been for any element.
+/// @param registry Document registry.
+bool HasLostStylesheet(Registry& registry);
+
+/// Whether \p reference names an element of the same document and finds none, and \ref IsIdLost.
+/// @param registry Document registry.
+/// @param reference Reference to resolve.
+bool IsReferenceLost(Registry& registry, const Reference& reference);
 
 }  // namespace donner::svg::components

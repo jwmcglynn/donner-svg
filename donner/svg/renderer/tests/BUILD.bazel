@@ -651,6 +651,7 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base:gtest_timeout_main",
         "//donner/base/encoding:base64",
+        "//donner/base/xml",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/components",
         "//donner/svg/components/filter:components",

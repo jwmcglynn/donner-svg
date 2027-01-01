@@ -182,6 +182,34 @@ public:
   template <RuleIndexElement Element>
   std::size_t collectCandidates(const Element& element,
                                 std::vector<std::uint32_t>& candidates) const {
+    BucketHits hits = findHits(element);
+    return gatherHits(hits, candidates);
+  }
+
+  /// Whether any rule can match \p element. The work is one lookup per key that it carries.
+  /// @param element The element, read only for the key kinds this index has.
+  template <RuleIndexElement Element>
+  bool hasCandidates(const Element& element) const {
+    return universalCount_ != 0 || findHits(element).size() != 0;
+  }
+
+private:
+  /// The rules filed under one key: `entries_[firstEntry, firstEntry + count)`.
+  struct Bucket {
+    RcString key;              //!< Key text; shares the selector's storage unless lowercased.
+    std::uint32_t firstEntry;  //!< First position in \ref entries_.
+    std::uint32_t count;       //!< Number of rule positions.
+  };
+
+  /// A bucket an element's key found: its first position in \ref entries_, which identifies the
+  /// bucket across all key kinds, and its entry count.
+  using BucketHit = std::pair<std::uint32_t, std::uint32_t>;
+  /// Buckets found so far for one element; may repeat a bucket until compacted.
+  using BucketHits = SmallVector<BucketHit, 16>;
+
+  /// The buckets of all keys of \p element.
+  template <RuleIndexElement Element>
+  BucketHits findHits(const Element& element) const {
     BucketHits hits;
     if (!ids_.empty()) {
       if (const std::string_view id = element.id(); !id.empty()) {
@@ -199,9 +227,10 @@ public:
     if (!types_.empty()) {
       addHit(findBucket(types_, element.typeName(), true), hits);
     }
-    return gatherHits(hits, candidates);
+    return hits;
   }
 
+public:
   /// Whether a declaration's component tree stays within the scheduled style depth limit.
   static bool IsDeclarationShallowForParallelCascade(const css::Declaration& declaration);
 
@@ -224,19 +253,6 @@ public:
   std::size_t retainedBytes() const { return retainedBytes_; }
 
 private:
-  /// The rules filed under one key: `entries_[firstEntry, firstEntry + count)`.
-  struct Bucket {
-    RcString key;              //!< Key text; shares the selector's storage unless lowercased.
-    std::uint32_t firstEntry;  //!< First position in \ref entries_.
-    std::uint32_t count;       //!< Number of rule positions.
-  };
-
-  /// A bucket an element's key found: its first position in \ref entries_, which identifies the
-  /// bucket across all key kinds, and its entry count.
-  using BucketHit = std::pair<std::uint32_t, std::uint32_t>;
-  /// Buckets found so far for one element; may repeat a bucket until compacted.
-  using BucketHits = SmallVector<BucketHit, 16>;
-
   /// The bucket filed under \p key, or nullptr; \p lowercase compares ignoring ASCII case.
   static const Bucket* findBucket(const std::vector<Bucket>& buckets, std::string_view key,
                                   bool lowercase);

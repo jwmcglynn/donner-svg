@@ -4189,6 +4189,29 @@ TEST_F(StyleSystemTest, DirtyOnlyPassCountsItsBudgetRejection) {
                     Field("budgetRejections", &StyleCascadeCounters::budgetRejections, 1u)));
 }
 
+/// The author sheet has a rule for no element, so each element looks at it.
+TEST_F(StyleSystemTest, EachElementPastTheLimitVisitsOnlyTheAuthorSheet) {
+  std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">)";
+  for (int i = 0; i < 20; ++i) {
+    source += R"(<svg><rect width="5" height="5"/></svg>)";
+  }
+  auto document = ParseSVG(source + "<style>.none { fill: red }</style></svg>");
+  StyleResourceBudget::Limits limits;
+  limits.ruleElementMatches = 0;
+  SetStyleLimits(document, limits);
+
+  ParseWarningSink warningSink;
+  styleSystem.computeAllStyles(document.registry(), warningSink);
+
+  const std::size_t builtInRules =
+      document.svgElement().entityHandle().get<StylesheetComponent>().stylesheet.rules().size();
+  EXPECT_THAT(CascadeMetricsOf(document).counters,
+              AllOf(Field("elementsCascaded", &StyleCascadeCounters::elementsCascaded, 42u),
+                    Field("builtInRulesPastLimit", &StyleCascadeCounters::builtInRulesPastLimit,
+                          42u * builtInRules),
+                    Field("sheetsPastLimit", &StyleCascadeCounters::sheetsPastLimit, 42u)));
+}
+
 TEST_F(StyleSystemTest, DeclarationBudgetRefusalCountsOnlyAdmittedDeclarations) {
   auto document = ParseSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">

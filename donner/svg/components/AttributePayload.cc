@@ -1,9 +1,12 @@
 #include "donner/svg/components/AttributePayload.h"
 
+#include <algorithm>
 #include <limits>
 
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
+#include "donner/svg/components/AttachedIdLookup.h"
+#include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -77,6 +80,35 @@ bool ReserveAttributes(EntityHandle element) {
     context->bumpMutationRevision();
   }
   return false;
+}
+
+bool HasElementWithoutAttributes(Registry& registry) {
+  const auto marked = registry.view<NoAttributeRoomComponent>();
+  return std::any_of(marked.begin(), marked.end(), [&registry](Entity entity) {
+    return IsEntityAttachedToDocument(registry, entity);
+  });
+}
+
+bool IsIdLost(Registry& registry, const RcString& id) {
+  return !id.empty() && HasElementWithoutAttributes(registry) &&
+         FindAttachedEntityById(registry, id) == entt::null;
+}
+
+bool HasLostStylesheet(Registry& registry) {
+  const auto isAttachedStyle = [&registry](Entity entity) {
+    const auto* type = registry.try_get<ElementTypeComponent>(entity);
+    return type != nullptr && type->type() == ElementType::Style &&
+           IsEntityAttachedToDocument(registry, entity);
+  };
+  const auto marked = registry.view<NoAttributeRoomComponent>();
+  const auto* budget = registry.ctx().find<ParsedPayloadResourceBudget>();
+  return std::any_of(marked.begin(), marked.end(), isAttachedStyle) ||
+         (budget != nullptr && std::ranges::any_of(budget->refusedContents(), isAttachedStyle));
+}
+
+bool IsReferenceLost(Registry& registry, const Reference& reference) {
+  return HasElementWithoutAttributes(registry) &&
+         IsIdLost(registry, reference.sameDocumentId(registry));
 }
 
 }  // namespace donner::svg::components

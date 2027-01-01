@@ -57,16 +57,22 @@ public:
                       double seconds) const = 0;
 };
 
+/// Result of a \ref LottieParseCallback.
+struct LottieParseResult {
+  std::shared_ptr<const LottieImageInstance> animation;  //!< Parsed animation, or null on failure.
+  bool refusedByLimit = false;  //!< Whether a limit is the reason that there is no animation.
+};
+
 /**
  * Callback that parses raw Lottie JSON or `.lottie` ZIP bytes into a \ref LottieImageInstance.
  *
  * @param bytes Raw input bytes.
  * @param maxRetainedBytes Maximum retained memory budget allowed for the parsed animation.
  * @param warningSink Sink receiving parse or limit diagnostics.
- * @return Parsed animation instance, or nullptr on failure.
+ * @return Parsed animation instance, or why there is none.
  */
-using LottieParseCallback = std::function<std::shared_ptr<const LottieImageInstance>(
-    std::span<const std::uint8_t> bytes, std::size_t maxRetainedBytes,
-    ParseWarningSink& warningSink)>;
+using LottieParseCallback =
+    std::function<LottieParseResult(std::span<const std::uint8_t> bytes,
+                                    std::size_t maxRetainedBytes, ParseWarningSink& warningSink)>;
 
 }  // namespace donner::svg::components

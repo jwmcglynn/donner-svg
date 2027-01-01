@@ -10,6 +10,7 @@
 
 #include "donner/svg/SVGDocumentHandle.h"
 #include "donner/svg/components/AttachedIdLookup.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
@@ -167,7 +168,8 @@ EntityHandle EnsureCopy(Registry& registry, const RcString& href, ImportedGradie
   return EntityHandle(registry, gradient.copy);
 }
 
-/// Make \p gradient the stand-in for a gradient of a document that a limit refused.
+/// Make \p gradient the stand-in for a gradient that is not known, because a limit refused its
+/// document or its id.
 void SetRefused(Registry& registry, const RcString& href, ImportedGradient& gradient) {
   DestroyCopy(registry, gradient);
   auto& computed = EnsureCopy(registry, href, gradient).emplace<ComputedGradientComponent>();
@@ -176,7 +178,8 @@ void SetRefused(Registry& registry, const RcString& href, ImportedGradient& grad
 }
 
 /// Copy the gradient \p id of \p document to the entity of \p gradient, creating that entity if
-/// there is none. Destroys it if the document has no such gradient.
+/// there is none. Destroys it if the document has no such gradient, or makes it a stand-in if an
+/// element there lost its id.
 void CopyGradient(Registry& registry, const std::optional<SVGDocumentHandle>& document,
                   const RcString& id, const RcString& href, ImportedGradient& gradient) {
   if (!document) {
@@ -186,11 +189,18 @@ void CopyGradient(Registry& registry, const std::optional<SVGDocumentHandle>& do
   const DocumentWriteAccess access = (*document)->write();
   const EntityHandle source(access.registry(), FindAttachedEntityById(access.registry(), id));
   if (!source || !source.all_of<ComputedGradientComponent>()) {
-    DestroyCopy(registry, gradient);
+    if (IsIdLost(access.registry(), id)) {
+      SetRefused(registry, href, gradient);
+    } else {
+      DestroyCopy(registry, gradient);
+    }
     return;
   }
   const EntityHandle target = EnsureCopy(registry, href, gradient);
   CopyComponent<ComputedGradientComponent>(source, target);
+  if (HasLostStylesheet(access.registry())) {
+    target.get<ComputedGradientComponent>().lacksRefusedValues = true;
+  }
   CopyComponent<ComputedLinearGradientComponent>(source, target);
   CopyComponent<ComputedRadialGradientComponent>(source, target);
   const auto* transform = source.try_get<ComputedLocalTransformComponent>();

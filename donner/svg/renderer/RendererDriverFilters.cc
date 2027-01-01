@@ -23,6 +23,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/AttachedIdLookup.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
@@ -1112,6 +1113,10 @@ CollectedFilterStages collectFilterStages(Registry& registry,
     if (effect.is<FilterEffect::ElementReference>()) {
       const auto reference =
           resolveFilterReference(registry, effect.get<FilterEffect::ElementReference>());
+      if (!reference && components::IsReferenceLost(
+                            registry, effect.get<FilterEffect::ElementReference>().reference)) {
+        return {.status = FilterStageStatus::Rejected};
+      }
       if (!reference) {
         // INVARIANT: One invalid URL invalidates the entire CSS filter chain.
         return {.status = FilterStageStatus::Resolved};
@@ -1471,8 +1476,11 @@ std::optional<std::size_t> RendererDriver::preparedFilterStageCount(Entity entit
   return it != filters_->graphs.end() ? std::optional(it->second.size()) : std::nullopt;
 }
 
-bool RendererDriver::preparedFilterLostContent(Entity entity) const {
-  return filters_->withLostContent.contains(entity);
+bool RendererDriver::preparedFilterLostContent(
+    Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance) {
+  return filters_->withLostContent.contains(entity) ||
+         (instance.resolvedFilter.has_value() && boxLacksContent(registry, instance) &&
+          FilterResolvesAgainstObjectBounds(registry, *instance.resolvedFilter));
 }
 
 std::uint64_t RendererDriver::preparedFilterReplayWork(Entity entity) const {

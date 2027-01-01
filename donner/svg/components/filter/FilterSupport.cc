@@ -9,6 +9,7 @@
 #include <variant>
 
 #include "donner/base/parser/NumberParser.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ReferenceQueries.h"
 #include "donner/svg/components/filter/FilterAttributeParser.h"
 #include "donner/svg/components/filter/FilterComponent.h"
@@ -216,14 +217,16 @@ std::optional<ResolvedFilterEffect> ResolveFilterEffects(EntityHandle element,
   if (effects.size() != 1 || !effects.front().is<FilterEffect::ElementReference>()) {
     return effects;
   }
-  const Registry& registry = *element.registry();
-  const auto resolved =
-      effects.front().get<FilterEffect::ElementReference>().reference.resolve(*element.registry());
+  Registry& registry = *element.registry();
+  const Reference& reference = effects.front().get<FilterEffect::ElementReference>().reference;
+  const auto resolved = reference.resolve(registry);
   if (resolved && HasSvgNamespace(registry, *resolved) &&
       resolved->handle.all_of<FilterComponent>()) {
     return *resolved;
   }
-  return std::vector<FilterEffect>();
+  // INVARIANT: Keep a reference to a filter that lost its id to a limit. The renderer hides the
+  // element for it, but draws it without a filter for an empty list.
+  return IsReferenceLost(registry, reference) ? effects : std::vector<FilterEffect>();
 }
 
 bool FilterMakesLayer(const Registry& registry, const ResolvedFilterEffect& filter) {

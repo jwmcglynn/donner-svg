@@ -31,6 +31,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/AttachedIdLookup.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentMedia.h"
@@ -2917,44 +2918,16 @@ Transform2d FoldOuterClipShapeTransform(
   return path.parentFromEntity * userFromEntryBase;
 }
 
-/// True when any instance inside \p instance's subtree is a `<use>` whose copy was refused.
-bool SubtreeHasRefusedUse(Registry& registry,
-                          const components::RenderingInstanceComponent& instance) {
-  if (!instance.subtreeInfo.has_value()) {
-    return false;
-  }
-  const auto shadowView = registry.view<const components::ComputedShadowTreeComponent>();
-  if (shadowView.empty()) {
-    return false;
-  }
-  const int firstOrder = instance.drawOrder;
-  const int lastOrder = renderer_detail::SubtreeLastDrawOrder(registry, instance);
-  for (const Entity entity : shadowView) {
-    const auto* current = registry.try_get<const components::RenderingInstanceComponent>(entity);
-    if (!current || current->drawOrder < firstOrder || current->drawOrder > lastOrder) {
-      continue;
-    }
-    if (shadowView.get<const components::ComputedShadowTreeComponent>(entity).isRefused(
-            components::ShadowBranchType::Main)) {
-      return true;
-    }
-  }
-  return false;
+/// Whether \p instance has a `<clipPath>` that is placed by the box of the element.
+bool HasClipPathOnItsBox(const components::RenderingInstanceComponent& instance) {
+  return instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox;
 }
 
-bool ApplyRefusedClipContent(Registry& registry,
-                             const components::RenderingInstanceComponent& instance,
-                             const components::ComputedClipPathsComponent& clipPaths,
-                             bool needsObjectBounds, ResolvedClip& clip) {
-  if (needsObjectBounds && SubtreeHasRefusedUse(registry, instance)) {
-    clip.clipPaths.emplace_back();
-    clip.contentRefused = true;
-    return true;
-  }
-  if (clipPaths.contentRefused()) {
-    clip.contentRefused = true;
-  }
-  return false;
+/// Replaces the shapes of \p clip with an empty one, so that it hides everything.
+void HideEverything(ResolvedClip& clip) {
+  clip.clipPaths.assign(1, ClipPathShape());
+  clip.clipPathUnitsTransform = Transform2d();
+  clip.sourceEntity = EntityHandle();
 }
 
 ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instance,
@@ -2966,15 +2939,12 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
 
   if (const auto* clipPaths =
           instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>()) {
-    const bool needsObjectBounds =
-        instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox;
-    if (ApplyRefusedClipContent(registry, instance, *clipPaths, needsObjectBounds, clip)) {
-      return clip;
-    }
+    clip.contentRefused = clipPaths->contentRefused();
     const OuterClipTransforms outerTransforms = ResolveOuterClipTransforms(
         *clipPaths, instance.clipPath,
-        needsObjectBounds ? RenderingObjectBoundingBox(registry, instance.styleHandle(registry))
-                          : std::nullopt);
+        HasClipPathOnItsBox(instance)
+            ? RenderingObjectBoundingBox(registry, instance.styleHandle(registry))
+            : std::nullopt);
     clip.clipPathUnitsTransform =
         outerTransforms.foldOuterClipTransform
             ? Transform2d()
@@ -3706,36 +3676,63 @@ bool IsRefusedUseOrShape(Registry& registry, const components::RenderingInstance
          IsVisibleRefusedShape(registry, instance, style);
 }
 
-/// Whether a limit refused the content of \p instance, and its place is not known: a `<use>`, a
-/// shape that would be seen, or an image that gets its size from the file.
-/// @param data Entity with the attributes of the element.
-bool IsRefusedContentWithoutBounds(Registry& registry,
-                                   const components::RenderingInstanceComponent& instance,
-                                   const components::ComputedStyleComponent& style,
-                                   EntityHandle data) {
-  if (IsRefusedUseOrShape(registry, instance, style)) {
-    return true;
-  }
-  const auto* image = data.try_get<components::LoadedImageComponent>();
-  if (image == nullptr || !IsVisibleRefusedImage(*image, data)) {
+/// Whether \p paint comes from an ancestor, and its place depends on a box that lacks refused
+/// content.
+bool IsPaintPlacedByIncompleteBox(const components::ResolvedPaintServer& paint) {
+  const auto* ref = std::get_if<components::PaintResolvedReference>(&paint);
+  if (ref == nullptr || !ref->contextRemap || !ref->contextRemap->lacksRefusedContent) {
     return false;
   }
-  const components::SizedElementProperties size =
-      components::PresentedSizedElementProperties(registry, data.entity());
-  return !size.width.get() || !size.height.get();
+  const EntityHandle server = ref->reference.handle;
+  if (const auto* gradient = server.try_get<components::ComputedGradientComponent>()) {
+    return gradient->gradientUnits == GradientUnits::ObjectBoundingBox;
+  }
+  const auto* pattern = server.try_get<components::ComputedPatternComponent>();
+  return pattern != nullptr &&
+         (pattern->patternUnits == PatternUnits::ObjectBoundingBox ||
+          pattern->patternContentUnits == PatternContentUnits::ObjectBoundingBox);
 }
 
-/// Whether the clip of \p instance is placed by a box that lacks refused content. Such a clip can
-/// be empty or elsewhere, and then no loss inside it counts. In a container, content that would not
-/// be seen counts too, which can hide more than the document asks for. A shape or image that would
-/// not be seen does not count for its own clip.
-bool IsClippedByIncompleteBox(Registry& registry,
-                              const components::RenderingInstanceComponent& instance,
-                              const components::ComputedStyleComponent& style) {
-  const bool usesBox =
-      instance.basicClipPath || (instance.clipPath.has_value() &&
-                                 instance.clipPath->units == ClipPathUnits::ObjectBoundingBox);
-  if (!usesBox || !instance.lacksRefusedContent) {
+/// Whether \p paint shows a fill or stroke that is placed by an incomplete box.
+bool ShowsPaintOfIncompleteBox(const PaintParams& paint) {
+  return (IsPaintPlacedByIncompleteBox(paint.fill) && FillCanLeaveMark(paint)) ||
+         (IsPaintPlacedByIncompleteBox(paint.stroke) &&
+          StrokeCanLeaveMark(paint, paint.strokeParams.strokeWidth));
+}
+
+/// Whether the transform of \p instance depends on the box of its own content.
+bool TransformUsesOwnBox(Registry& registry, const components::RenderingInstanceComponent& instance,
+                         const components::ComputedStyleComponent& style) {
+  if (style.properties()->transformBox.get().value() == TransformBox::ViewBox ||
+      style.properties()->display.get().value() == Display::Contents) {
+    return false;
+  }
+  const auto* transform =
+      instance.styleHandle(registry).try_get<components::ComputedLocalTransformComponent>();
+  return transform != nullptr &&
+         (transform->rawCssTransform.usesViewBox() || !transform->parentFromEntity.isTranslation());
+}
+
+/// Whether the box of its own content places the clip of \p instance.
+bool ClipUsesOwnBox(const components::RenderingInstanceComponent& instance,
+                    const components::ComputedStyleComponent& style) {
+  if (instance.clipPath.has_value()) {
+    return instance.clipPath->units == ClipPathUnits::ObjectBoundingBox;
+  }
+  const ClipPath* clip =
+      instance.basicClipPath ? style.properties()->clipPath.getStoredValue() : nullptr;
+  return clip != nullptr && clip->referenceBox() != RadialClipPath::Box::View;
+}
+
+/// Whether the clip or the transform of \p instance is placed by a box that lacks refused content.
+/// Such a clip can be empty or elsewhere, and then no loss inside it counts. In a container,
+/// content that would not be seen counts too, which can hide more than the document asks for. A
+/// shape or image that would not be seen does not count for its own box.
+bool IsPlacedByIncompleteBox(Registry& registry,
+                             const components::RenderingInstanceComponent& instance,
+                             const components::ComputedStyleComponent& style) {
+  if (!instance.lacksRefusedContent ||
+      (!ClipUsesOwnBox(instance, style) && !TransformUsesOwnBox(registry, instance, style))) {
     return false;
   }
   const EntityHandle data = instance.dataHandle(registry);
@@ -4674,6 +4671,23 @@ bool RendererDriver::pushViewportClip(Registry& registry,
   return true;
 }
 
+namespace {
+
+/// Whether a limit refused a value of \p instance, a reference of it, or a part of its text.
+// INVARIANT: Do not ask whether the instance is visible, because its `visibility` can be one of the
+// values that it lost.
+bool LacksValuesOrText(Registry& registry, const components::RenderingInstanceComponent& instance) {
+  if (instance.lacksReference || components::LacksRefusedValues(instance.styleHandle(registry),
+                                                                instance.dataHandle(registry))) {
+    return true;
+  }
+  const Entity textRoot = InstanceTextRootEntity(registry, instance);
+  return textRoot != entt::null &&
+         registry.get<components::ComputedTextComponent>(textRoot).lacksContent;
+}
+
+}  // namespace
+
 ResolvedClip RendererDriver::resolveElementClip(
     const components::RenderingInstanceComponent& instance,
     const components::ComputedStyleComponent& style, Registry& registry) {
@@ -4689,8 +4703,16 @@ ResolvedClip RendererDriver::resolveElementClip(
       (clipGeometryCopyBudget_->rejected() || PreparedClipGeometryWasRefused(instance, registry))) {
     recordLostContent();
   }
-  recordRefusedContent(IsClippedByIncompleteBox(registry, instance, style));
   applyExternalUseClipBounds(clip, registry, instance);
+  // INVARIANT: Ask after the box is measured, because that updates the mark of an external `<use>`.
+  recordRefusedContent(IsPlacedByIncompleteBox(registry, instance, style) ||
+                       LacksValuesOrText(registry, instance));
+  // INVARIANT: Hide an element that lacks refused content or values if its box places the clip,
+  // also outside masks. The clip would lie elsewhere and show what it must hide. The loss is
+  // counted above, where content that would not be seen can be left out.
+  if (ClipUsesOwnBox(instance, style) && boxLacksContent(registry, instance)) {
+    HideEverything(clip);
+  }
   if (!IsDocumentRoot(registry, instance)) {
     clip.clipRect = std::nullopt;
   }
@@ -4749,7 +4771,8 @@ bool RendererDriver::shouldCullEarlyLeaf(Registry& registry,
                                          const components::ComputedStyleComponent& style,
                                          const std::vector<DeferredPop>& markers) const {
   if (!earlyLeafViewportCulling_ || !IsPlainVisibleLeaf(instance) ||
-      !HasNeutralLeafCompositing(style) || hasOpenFilterLayer(markers)) {
+      !HasNeutralLeafCompositing(style) || hasOpenFilterLayer(markers) ||
+      LacksValuesOrText(registry, instance)) {
     return false;
   }
   const auto bounds = DeviceDrawableBoundsWithStroke(
@@ -5157,6 +5180,7 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
   if (isMaskedInstanceSuppressed(instance)) {
     return;
   }
+  recordRefusedContent(ShowsPaintOfIncompleteBox(paint));
   const EntityHandle data = instance.dataHandle(registry);
   if (const auto* path = components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
                              .try_get<components::ComputedPathComponent>()) {
@@ -5425,7 +5449,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     if (deferred.hasEntityClip) {
       pushElementClip(entityClip);
     }
-    pushFilterLoss(deferred, entity, filterHidesElement);
+    pushFilterLoss(deferred, registry, entity, instance, filterHidesElement);
 
     const bool drawsElement = instance.visible && !filterHidesElement;
     const std::optional<ShownTextPatterns> textPatterns =
@@ -6113,12 +6137,6 @@ private:
       return {.bounds = pathBound.bounds, .unknown = pathBound.unknown};
     }
     if (filterObjectBounds_) {
-      // INVARIANT: Refused content is not empty. If the filter could move it into view, the filter
-      // raster must reach as far, or a clip outside the raster drops the loss.
-      if (IsRefusedContentWithoutBounds(registry_, instance, style, data)) {
-        TraceBoundReason(entity, "refused content");
-        return {.bounds = std::nullopt, .unknown = true};
-      }
       if (const std::optional<ScannedRangeBounds> bound = boundTextOrImage(
               entity, instance, style, data, surfaceFromCanvas, surfaceFromEntity)) {
         return *bound;
@@ -6195,9 +6213,27 @@ private:
       return {.bounds = std::nullopt, .unknown = true};
     }
     if (!output.region.has_value()) {
-      return {};
+      TraceBoundReason(entity, "refused filter");
+      return {.bounds = std::nullopt, .unknown = true};
     }
     return {.bounds = surfaceFromEntity.transformBox(*output.region), .unknown = false};
+  }
+
+  /// Whether a limit refused something in \p instance, and the scan bounds what a filter reads.
+  // INVARIANT: Refused content is not empty. If the filter could move it into view, the filter
+  // raster must reach as far, or a clip outside the raster drops the loss. A hidden `<use>` can
+  // have a visible target.
+  bool isRefusedFilterInput(const components::RenderingInstanceComponent& instance) const {
+    return filterObjectBounds_ && (instance.lacksRefusedContent || instance.lacksReference);
+  }
+
+  /// Whether the scan ignores the clip path of \p instance, because a limit refused a part of it.
+  // INVARIANT: The loss counts wherever the content without the clip path or mask would be seen.
+  bool ignoresClipPath(const components::RenderingInstanceComponent& instance) const {
+    const auto* clipPaths =
+        instance.styleHandle(registry_).try_get<components::ComputedClipPathsComponent>();
+    return filterObjectBounds_ && clipPaths != nullptr &&
+           (clipPaths->geometryRefused || clipPaths->contentRefused());
   }
 
   ScannedRangeBounds applyInstanceClipsAndMask(
@@ -6207,14 +6243,15 @@ private:
       subtreeBounds = IntersectRangeBoxes(
           subtreeBounds, TransformPositiveBox(surfaceFromEntity, *instance.clipRect));
     }
-    if (instance.hasClipPath()) {
+    if (instance.hasClipPath() && !ignoresClipPath(instance)) {
       const ScannedRangeBounds clipBounds = evaluateClipPathBounds(instance, surfaceFromEntity);
       if (clipBounds.unknown) {
         return {.bounds = std::nullopt, .unknown = true};
       }
       subtreeBounds = IntersectRangeBoxes(subtreeBounds, clipBounds.bounds);
     }
-    if (instance.mask.has_value() && instance.mask->valid()) {
+    if (instance.mask.has_value() && instance.mask->valid() &&
+        !(filterObjectBounds_ && instance.mask->isRejected())) {
       const ScannedRangeBounds maskBounds = evaluateMaskBounds(instance, surfaceFromEntity, depth);
       if (maskBounds.unknown) {
         return {.bounds = std::nullopt, .unknown = true};
@@ -6263,6 +6300,10 @@ private:
                                           std::size_t& cursor, Entity lastMainEntity,
                                           int maxMainDrawOrder, bool& reachedRangeEnd,
                                           const Transform2d& surfaceFromCanvas, int depth) {
+    if (isRefusedFilterInput(instance)) {
+      TraceBoundReason(entity, "refused content");
+      return {.bounds = std::nullopt, .unknown = true};
+    }
     const Entity descendantLast = resolveDescendantScanEnd(entity, instance, lastMainEntity,
                                                            maxMainDrawOrder, reachedRangeEnd);
     const auto& style = instance.styleHandle(registry_).get<components::ComputedStyleComponent>();
@@ -6619,12 +6660,14 @@ RendererDriver::DeferredPop RendererDriver::pushElementLayers(
   if (deferred.hasEntityClip) {
     pushElementClip(entityClip);
   }
-  pushFilterLoss(deferred, entity, filterHidesElement && !isMaskElement);
+  pushFilterLoss(deferred, registry, entity, instance, filterHidesElement && !isMaskElement);
   return deferred;
 }
 
-void RendererDriver::pushFilterLoss(DeferredPop& deferred, Entity entity, bool filterHidesElement) {
-  if (preparedFilterLostContent(entity)) {
+void RendererDriver::pushFilterLoss(DeferredPop& deferred, Registry& registry, Entity entity,
+                                    const components::RenderingInstanceComponent& instance,
+                                    bool filterHidesElement) {
+  if (preparedFilterLostContent(registry, entity, instance)) {
     recordLostContent();
   }
   if (filterHidesElement) {
@@ -7035,13 +7078,17 @@ bool ClosedMaskContourCoversViewport(const Path& path, const Transform2d& surfac
          (fillRule == FillRule::EvenOdd ? winding % 2 != 0 : winding != 0);
 }
 
-bool MaskProofNodeIsNeutral(const components::RenderingInstanceComponent& node,
-                            const components::ComputedStyleComponent* style) {
-  return style && style->properties() && HasNeutralLeafCompositing(*style) && !node.hasClipPath() &&
-         !node.clipRect && !node.mask && !node.resolvedFilter && !HasMarkers(node) &&
-         node.textSpanRoot == entt::null &&
+bool UsesNoPaintServer(const components::RenderingInstanceComponent& node) {
+  return !node.lacksReference &&
          !std::holds_alternative<components::PaintResolvedReference>(node.resolvedFill) &&
          !std::holds_alternative<components::PaintResolvedReference>(node.resolvedStroke);
+}
+
+bool MaskProofNodeIsNeutral(const components::RenderingInstanceComponent& node,
+                            const components::ComputedStyleComponent* style) {
+  return style && style->properties() && UsesNoPaintServer(node) &&
+         HasNeutralLeafCompositing(*style) && !node.hasClipPath() && !node.clipRect && !node.mask &&
+         !node.resolvedFilter && !HasMarkers(node) && node.textSpanRoot == entt::null;
 }
 
 bool OpaqueMaskFill(const components::RenderingInstanceComponent& node,
@@ -7060,10 +7107,12 @@ bool IsMaskProofWrapper(ElementType type) {
 }
 
 /// Type of the element with the attributes \p data and the copies \p style, or null if it is a
-/// `<use>` whose content the proof cannot see, because it is in another file or was refused.
+/// `<use>` whose content the proof cannot see, because it is in another file or was refused, or an
+/// element that lost values.
 const components::ElementTypeComponent* KnownMaskProofType(const EntityHandle& style,
                                                            const EntityHandle& data) {
-  return data.all_of<components::ExternalUseComponent>() || components::IsRefusedUse(style, data)
+  return data.all_of<components::ExternalUseComponent>() || components::IsRefusedUse(style, data) ||
+                 components::LacksRefusedValues(style, data)
              ? nullptr
              : data.try_get<components::ElementTypeComponent>();
 }
@@ -7346,6 +7395,13 @@ bool IsIdentityNoneMaskLayer(const components::ResolvedMaskLayer& layer, MaskCom
   return layer.isNone && (op == MaskComposite::Add || op == MaskComposite::Exclude);
 }
 
+/// Whether \p layer is a gradient that the fill box or the stroke box of the element places or
+/// cuts. Without a clip it covers the stroke box too.
+bool IsPlacedByObjectBox(const components::ResolvedMaskLayer& layer) {
+  return layer.isCssImage() &&
+         (layer.origin != MaskGeometryBox::ViewBox || layer.clip != MaskGeometryBox::ViewBox);
+}
+
 }  // namespace
 
 struct RendererDriver::MaskLayerContext {
@@ -7362,7 +7418,7 @@ struct RendererDriver::MaskElementPlacement {
   MaskType type = MaskType::Luminance;    ///< Source of the coverage.
   ColorInterpolation colorInterpolation;  ///< Color space of luminance.
   MaskContentUnits contentUnits;          ///< Units of the mask content.
-  bool boundsIncomplete = false;          ///< Refused `<use>` invalidated object bounds.
+  bool boundsIncomplete = false;          ///< Whether a used box lacks refused content.
 
   /// Whether the content can cover anything. A stroked line has an object bounding box without an
   /// area, which only matters to a region or content that is measured in units of that box.
@@ -7383,7 +7439,6 @@ std::optional<RendererDriver::MaskElementPlacement> RendererDriver::resolveMaskE
   const bool needsObjectBounds =
       maskComponent->maskUnits == MaskUnits::ObjectBoundingBox ||
       maskComponent->maskContentUnits == MaskContentUnits::ObjectBoundingBox;
-  const bool boundsIncomplete = needsObjectBounds && SubtreeHasRefusedUse(registry, instance);
   const Box2d objectBounds = maskObjectBounds(registry, instance, *maskComponent);
   const auto [maskType, colorInterpolation] = MaskPaintOptions(maskHandle);
   return MaskElementPlacement{
@@ -7392,7 +7447,8 @@ std::optional<RendererDriver::MaskElementPlacement> RendererDriver::resolveMaskE
       .type = ApplyMaskModeOverride(maskType, mode),
       .colorInterpolation = colorInterpolation,
       .contentUnits = maskComponent->maskContentUnits,
-      .boundsIncomplete = boundsIncomplete,
+      // INVARIANT: Ask after the box is measured, because that finds what other files lack.
+      .boundsIncomplete = needsObjectBounds && boxLacksContent(registry, instance),
   };
 }
 
@@ -7678,13 +7734,18 @@ std::optional<RendererDriver::MaskLayerContext> RendererDriver::resolveMaskLayer
   MaskLayerContext context;
   if (std::any_of(layers.begin(), layers.end(),
                   [](const components::ResolvedMaskLayer& layer) { return layer.isCssImage(); })) {
+    const bool usesObjectBox = std::ranges::any_of(layers, IsPlacedByObjectBox);
     // INVARIANT: Measure the stroke first. That also measures the fill of the external content, for
     // the object bounding box.
     const ObjectStrokeBounds& stroke = objectStrokeBounds(registry, styleHandle.entity());
-    if (stroke.isIncomplete) {
+    if (usesObjectBox && stroke.isIncomplete) {
       return std::nullopt;
     }
     const std::optional<Box2d> fill = objectBoundingBox(registry, styleHandle.entity());
+    // INVARIANT: Ask after the boxes are measured, because that finds what other files lack.
+    if (usesObjectBox && boxLacksContent(registry, instance)) {
+      return std::nullopt;
+    }
     context.fillBox = fill.value_or(Box2d());
     context.strokeBox = stroke.bounds.value_or(context.fillBox);
     if (fill) {
@@ -7912,13 +7973,13 @@ void RendererDriver::recordRefusedHiddenUse(Registry& registry,
   if (instance.visible || filterHidesElement || cullDraw) {
     return;
   }
+  const EntityHandle data = instance.dataHandle(registry);
   const auto* trees =
       instance.styleHandle(registry).try_get<components::ComputedShadowTreeComponent>();
-  if (trees && trees->isRefused(components::ShadowBranchType::Main) &&
-      components::ShadowTreeSystem::refusedUseHasVisibleTarget(registry,
-                                                               instance.dataHandle(registry))) {
-    recordLostContent();
-  }
+  // INVARIANT: A target that lost its id is not known, so it can be visible.
+  recordRefusedContent(data.all_of<components::RefusedUseContentComponent>() ||
+                       (trees && trees->isRefused(components::ShadowBranchType::Main) &&
+                        components::ShadowTreeSystem::refusedUseHasVisibleTarget(registry, data)));
 }
 
 void RendererDriver::recordLostContent() {
@@ -8193,6 +8254,28 @@ const components::PaintResolvedReference* DrawnPattern(
 }
 
 #ifdef DONNER_TEXT_ENABLED
+/// Whether the glyphs of \p span would cast a shadow. A transparent fill or stroke casts one too,
+/// but `none` does not.
+bool SpanCastsShadow(const PaintParams& paint,
+                     const components::ComputedTextComponent::TextSpan& span) {
+  const bool hasShadow = SpanHasActiveShadow(span, span.effectOwner);
+  const auto isNone = [](const components::ResolvedPaintServer& server) {
+    return std::holds_alternative<PaintServer::None>(server);
+  };
+  return hasShadow && (!isNone(span.ownsFill() ? span.resolvedFill : paint.fill) ||
+                       (span.strokeWidth > 0.0 && !isNone(span.resolvedStroke)));
+}
+
+/// Whether span \p index of \p text would leave a mark if it had its glyphs.
+bool SpanGlyphsCanLeaveMark(const PaintParams& paint, const components::ComputedTextComponent& text,
+                            std::size_t index) {
+  const components::ComputedTextComponent::TextSpan& span = text.spans[index];
+  const bool hasEmphasis = span.emphasis.has_value() && span.emphasis->color.a > 0;
+  return hasEmphasis || span.decorations != nullptr || SpanCastsShadow(paint, span) ||
+         TextRunFillCanLeaveMark(paint, text, index) ||
+         TextRunStrokeCanLeaveMark(paint, text, index);
+}
+
 /// Whether a draw of \p text with \p params lacks something of its span \p index because of a
 /// limit.
 bool LosesSpan(const PaintParams& paint, const components::ComputedTextComponent& text,
@@ -8202,9 +8285,7 @@ bool LosesSpan(const PaintParams& paint, const components::ComputedTextComponent
     return false;
   }
   return span.lostDecorations ||
-         (span.textPathRefused &&
-          (span.decorations != nullptr || TextRunFillCanLeaveMark(paint, text, index) ||
-           TextRunStrokeCanLeaveMark(paint, text, index)));
+         (span.textPathRefused && SpanGlyphsCanLeaveMark(paint, text, index));
 }
 #endif
 
@@ -8912,8 +8993,11 @@ public:
             EntityHandle(host, host.ctx().get<components::SVGDocumentContext>().rootEntity)) {
     const auto* treeStorage = std::as_const(child).storage<donner::components::TreeComponent>();
     const std::size_t treeSize = treeStorage != nullptr ? treeStorage->size() : 0;
-    if (!style.style || child.ctx().contains<components::ExternalUseStyleContext>() ||
-        !ReserveExternalWork(*work, charge, treeSize)) {
+    if (!style.style || child.ctx().contains<components::ExternalUseStyleContext>()) {
+      return;
+    }
+    if (!ReserveExternalWork(*work, charge, treeSize)) {
+      isRefused_ = true;
       return;
     }
     if (auto overlay = hostFonts()) {
@@ -8949,6 +9033,9 @@ public:
 
   bool installed() const { return installed_; }
 
+  /// Whether the frame has no work left for the content. It is not installed then.
+  bool isRefused() const { return isRefused_; }
+
   ExternalUseStyleScope(const ExternalUseStyleScope&) = delete;
   ExternalUseStyleScope& operator=(const ExternalUseStyleScope&) = delete;
 
@@ -8968,6 +9055,7 @@ private:
   std::optional<ExternalUseHostFontScope> hostFonts_;
   std::array<ElementAnchor, 2> resourceLeases_;
   bool installed_ = false;
+  bool isRefused_ = false;
 };
 
 /**
@@ -9133,12 +9221,14 @@ void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view 
   SetSubDocumentMedia(subDocument, media.settings, media.viewportSize);
   const Entity root = ExternalUseRoot(child, fragment);
   if (root == entt::null || !style.properties()) {
+    recordRefusedContent(components::IsIdLost(child, components::DecodeFragmentId(fragment)));
     return;
   }
   ExternalUseStyleScope scope(child, root, hostRegistry, style, instance.resolvedFill,
                               instance.resolvedStroke, externalUseStyleWork_, warningSink_,
                               verbose_, [&] { return hostFontOverlay(hostRegistry, child); });
   if (!scope.installed()) {
+    recordRefusedContent(scope.isRefused());
     return;
   }
   textFrameCache_->roots.erase(&child);
@@ -9394,7 +9484,7 @@ std::optional<Box2d> RendererDriver::objectBoundingBox(Registry& registry, Entit
   std::optional<Box2d> bounds =
       RenderingObjectBoundingBox(registry, instance.styleHandle(registry));
   const Transform2d entityFromWorld = instance.worldFromEntityTransform.inverse();
-  for (const auto& [drawOrder, use] : externalUsesInSubtree(registry, instance)) {
+  for (const Entity use : externalUsesInSubtree(registry, instance)) {
     const auto& useInstance = registry.get<components::RenderingInstanceComponent>(use);
     const std::optional<Box2d> content = components::BoundGeometryPieces(
         externalUseGeometry(registry, use), useInstance.worldFromEntityTransform * entityFromWorld);
@@ -9413,7 +9503,7 @@ void RendererDriver::collectObjectGeometry(Registry& registry, Entity entity,
   CollectRenderingObjectGeometry(registry, instance.styleHandle(registry), spaceFromEntity,
                                  geometryCollector(pieces));
   const Transform2d entityFromWorld = instance.worldFromEntityTransform.inverse();
-  for (const auto& [drawOrder, use] : externalUsesInSubtree(registry, instance)) {
+  for (const Entity use : externalUsesInSubtree(registry, instance)) {
     const auto& useInstance = registry.get<components::RenderingInstanceComponent>(use);
     const Transform2d spaceFromUse =
         useInstance.worldFromEntityTransform * entityFromWorld * spaceFromEntity;
@@ -9435,43 +9525,81 @@ Box2d RendererDriver::maskObjectBounds(Registry& registry,
       .value_or(Box2d());
 }
 
-std::span<const std::pair<int, Entity>> RendererDriver::externalUsesInSubtree(
+std::vector<Entity> RendererDriver::externalUsesInSubtree(
     Registry& registry, const components::RenderingInstanceComponent& instance) {
-  const std::vector<std::pair<int, Entity>>& uses = externalUseInstances(registry);
-  const auto first =
-      std::lower_bound(uses.begin(), uses.end(), std::pair(instance.drawOrder, Entity()));
+  const std::vector<ExternalUseInstance>& uses = externalUseInstances(registry);
   const int lastDrawOrder = SubtreeLastDrawOrder(registry, instance);
-  const auto last = std::partition_point(
-      first, uses.end(), [lastDrawOrder](const auto& use) { return use.first <= lastDrawOrder; });
-  return std::span<const std::pair<int, Entity>>(first, last);
+  std::vector<Entity> result;
+  for (auto use =
+           std::ranges::lower_bound(uses, instance.drawOrder, {}, &ExternalUseInstance::drawOrder);
+       use != uses.end() && use->drawOrder <= lastDrawOrder; ++use) {
+    // INVARIANT: Leave out what a mask, marker or pattern of the subtree draws. Its content begins
+    // after the instance. Content that contains the instance itself begins before it.
+    if (use->contentStart <= instance.drawOrder) {
+      result.push_back(use->entity);
+    }
+  }
+  return result;
 }
 
 bool RendererDriver::externalUseLacksContent(
     Registry& registry, const components::RenderingInstanceComponent& instance) {
-  return std::ranges::any_of(externalUsesInSubtree(registry, instance), [&](const auto& use) {
-    return registry.get<components::RenderingInstanceComponent>(use.second).lacksRefusedContent;
+  return std::ranges::any_of(externalUsesInSubtree(registry, instance), [&](Entity use) {
+    return registry.get<components::RenderingInstanceComponent>(use).lacksRefusedContent;
   });
 }
 
-const std::vector<std::pair<int, Entity>>& RendererDriver::externalUseInstances(
+bool RendererDriver::boxLacksContent(Registry& registry,
+                                     const components::RenderingInstanceComponent& instance) {
+  return instance.lacksRefusedContent || externalUseLacksContent(registry, instance);
+}
+
+void RendererDriver::setContentStarts(Registry& registry, std::vector<ExternalUseInstance>& uses) {
+  std::vector<std::pair<int, int>> contents;
+  for (const auto& [entity, instance] :
+       std::as_const(registry).view<const components::RenderingInstanceComponent>().each()) {
+    ForEachDrawnContent(instance, [&](const components::SubtreeInfo& content) {
+      const auto* first =
+          registry.try_get<components::RenderingInstanceComponent>(content.firstRenderedEntity);
+      if (first != nullptr) {
+        contents.emplace_back(first->drawOrder, SubtreeLastDrawOrder(registry, *first));
+      }
+    });
+  }
+  std::ranges::sort(contents);
+  std::vector<std::pair<int, int>> open;
+  auto next = contents.begin();
+  for (ExternalUseInstance& use : uses) {
+    for (; next != contents.end() && next->first <= use.drawOrder; ++next) {
+      open.push_back(*next);
+    }
+    while (!open.empty() && open.back().second < use.drawOrder) {
+      open.pop_back();
+    }
+    use.contentStart = open.empty() ? -1 : open.back().first;
+  }
+}
+
+const std::vector<RendererDriver::ExternalUseInstance>& RendererDriver::externalUseInstances(
     Registry& registry) {
   const auto [entry, inserted] = externalUseInstances_.try_emplace(&registry);
   const auto externalUses = std::as_const(registry).view<const components::ExternalUseComponent>();
   if (!inserted || externalUses.begin() == externalUses.end()) {
     return entry->second;
   }
-  // INVARIANT: feImage shadows number their own draw orders and are not drawn in the main tree, so
-  // leave them out.
-  const std::vector<Entity> feImageShadowEntities = CollectOffscreenFeImageShadowEntities(registry);
+  // INVARIANT: The draw orders of an feImage fragment follow all others, so an element of the main
+  // tree or of another fragment does not find the uses of this one.
   for (auto view = std::as_const(registry).view<const components::RenderingInstanceComponent>();
        const Entity entity : view) {
     const auto& instance = view.get<const components::RenderingInstanceComponent>(entity);
-    if (instance.dataHandle(registry).all_of<components::ExternalUseComponent>() &&
-        !std::binary_search(feImageShadowEntities.begin(), feImageShadowEntities.end(), entity)) {
-      entry->second.emplace_back(instance.drawOrder, entity);
+    if (instance.dataHandle(registry).all_of<components::ExternalUseComponent>()) {
+      entry->second.push_back({.drawOrder = instance.drawOrder, .entity = entity});
     }
   }
-  std::sort(entry->second.begin(), entry->second.end());
+  std::ranges::sort(entry->second, {}, &ExternalUseInstance::drawOrder);
+  if (!entry->second.empty()) {
+    setContentStarts(registry, entry->second);
+  }
   return entry->second;
 }
 
@@ -9502,14 +9630,65 @@ void RendererDriver::resetFrameEffectState() {
   pushedFilterLayers_ = 0;
   filterCaptureBounds_.clear();
   openLossScopes_ = 0;
+  externalUseBasicClipBudget_ = {};
+}
+
+namespace {
+
+/// The basic shape that clips \p instance, or null if it has none or the shape is placed by the
+/// `view-box`, which does not depend on the content.
+const ClipPath* BasicClipOnContentBox(Registry& registry,
+                                      const components::RenderingInstanceComponent& instance) {
+  const auto* style = instance.styleHandle(registry).try_get<components::ComputedStyleComponent>();
+  const ClipPath* clip = instance.basicClipPath && style != nullptr
+                             ? style->properties()->clipPath.getStoredValue()
+                             : nullptr;
+  const std::optional<RadialClipPath::Box> box =
+      clip != nullptr ? clip->referenceBox() : std::nullopt;
+  return box.has_value() && *box != RadialClipPath::Box::View ? clip : nullptr;
+}
+
+}  // namespace
+
+void RendererDriver::applyExternalUseBasicClip(
+    ResolvedClip& clip, Registry& registry,
+    const components::RenderingInstanceComponent& instance) {
+  const ClipPath* shape = BasicClipOnContentBox(registry, instance);
+  if (shape == nullptr || clip.clipPaths.size() != 1 || clipGeometryCopyBudget_->rejected() ||
+      PreparedClipGeometryWasRefused(instance, registry) ||
+      externalUsesInSubtree(registry, instance).empty()) {
+    return;
+  }
+  const EntityHandle styleHandle = instance.styleHandle(registry);
+  std::optional<Box2d> box;
+  if (shape->referenceBox() == RadialClipPath::Box::Stroke) {
+    // INVARIANT: Measure the stroke first. That also measures the fill of the external content.
+    const ObjectStrokeBounds& stroke = objectStrokeBounds(registry, styleHandle.entity());
+    recordRefusedContent(stroke.isIncomplete);
+    box = stroke.bounds;
+  }
+  if (const std::optional<Box2d> fill = objectBoundingBox(registry, styleHandle.entity())) {
+    box = Box2d::Union(box.value_or(*fill), *fill);
+  }
+  // INVARIANT: Ask after the box is measured, because that finds what the external uses lack.
+  recordRefusedContent(externalUseLacksContent(registry, instance));
+  if (!box) {
+    return;
+  }
+  clip.clipPaths.front().path = components::ShapeSystem().basicShapeClipPath(
+      styleHandle, *shape, externalUseBasicClipBudget_, box);
+  recordRefusedContent(externalUseBasicClipBudget_.rejected);
 }
 
 void RendererDriver::applyExternalUseClipBounds(
     ResolvedClip& clip, Registry& registry,
     const components::RenderingInstanceComponent& instance) {
   const auto externalUses = std::as_const(registry).view<const components::ExternalUseComponent>();
-  if (!instance.clipPath || instance.clipPath->units != ClipPathUnits::ObjectBoundingBox ||
-      externalUses.begin() == externalUses.end()) {
+  if (externalUses.begin() == externalUses.end()) {
+    return;
+  }
+  applyExternalUseBasicClip(clip, registry, instance);
+  if (!HasClipPathOnItsBox(instance)) {
     return;
   }
   const auto bounds = objectBoundingBox(registry, instance.styleHandle(registry).entity());
@@ -9579,7 +9758,7 @@ void RendererDriver::addObjectStrokeBounds(Registry& registry, Entity entity,
       components::ShapeSystem().getStrokeBounds(instance.styleHandle(registry), targetFromEntity));
   const Transform2d targetFromWorld =
       instance.worldFromEntityTransform.inverse() * targetFromEntity;
-  for (const auto& [drawOrder, use] : externalUsesInSubtree(registry, instance)) {
+  for (const Entity use : externalUsesInSubtree(registry, instance)) {
     if (result.isIncomplete) {
       return;
     }
@@ -9598,6 +9777,10 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
   if (externalUse == nullptr || !externalUse->subDocument) {
     return {};
   }
+  // INVARIANT: Set this in each frame that measures the content, also if nothing is missing. A
+  // change of the host can build the instance of the `<use>` again, without the mark, or keep it
+  // while the content changes.
+  instance.lacksRefusedContent = LacksValuesOrText(hostRegistry, instance);
   const auto& style = instance.styleHandle(hostRegistry).get<components::ComputedStyleComponent>();
   SVGDocument subDocument = SVGDocument::CreateFromHandle(externalUse->subDocument);
   const auto access = subDocument.writeAccess();
@@ -9612,6 +9795,8 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
   SetSubDocumentMedia(subDocument, media.settings, media.viewportSize);
   const Entity root = ExternalUseRoot(child, externalUse->fragment);
   if (root == entt::null || !style.properties()) {
+    instance.lacksRefusedContent |=
+        components::IsIdLost(child, components::DecodeFragmentId(externalUse->fragment));
     return {};
   }
   // INVARIANT: Measuring has its own frame allowance. It recurses into the external uses of the
@@ -9622,6 +9807,7 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
       externalUseStyleWork_, warningSink_, verbose_,
       [&] { return hostFontOverlay(hostRegistry, child); }, ExternalWorkCharge::Measure);
   if (!scope.installed()) {
+    instance.lacksRefusedContent |= scope.isRefused();
     if (stroke != nullptr) {
       stroke->result.isIncomplete = true;
     }
@@ -9660,11 +9846,8 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measurePreparedExte
       addObjectStrokeBounds(child, root, useFromRoot * stroke->targetFromUse, stroke->result);
     }
     collectObjectGeometry(child, root, useFromRoot, geometry);
-    // INVARIANT: Set this in each frame that measures the content. A change of the host can build
-    // the instance of the `<use>` again, without the mark.
-    if (rootInstance->lacksRefusedContent || externalUseLacksContent(child, *rootInstance)) {
-      use.lacksRefusedContent = true;
-    }
+    use.lacksRefusedContent |=
+        rootInstance->lacksRefusedContent || externalUseLacksContent(child, *rootInstance);
   } else {
     const Transform2d useFromRoot = components::LayoutSystem().getEntityFromWorldTransform(target);
     if (stroke != nullptr) {

@@ -259,47 +259,67 @@ public:
                             StrokeStyleOverride* styleOverride = nullptr,
                             std::optional<VectorEffect> vectorEffect = std::nullopt);
 
+  /// Resolve any basic clipping shape in element-local coordinates; invalid geometry is empty.
+  /// @param handle Styled element supplying reference geometry and length metrics.
+  /// @param clip Parsed shape, not a reference.
+  /// @param budget Shared admission budget for the render preparation.
+  /// @param referenceBox Box to use instead of the one that \p handle has, if given.
+  Path basicShapeClipPath(EntityHandle handle, const ClipPath& clip,
+                          CircleClipGeometryBudget& budget,
+                          const std::optional<Box2d>& referenceBox = std::nullopt);
+
   /// Resolve a circle clipping shape in element-local coordinates; invalid geometry is empty.
   /// @param handle Styled element supplying reference geometry and length metrics.
   /// @param circle Parsed circle and reference-box selection.
   /// @param budget Shared admission budget for the render preparation.
+  /// @param referenceBox Box to use instead of the one that \p handle has, if given.
   Path circleClipPath(EntityHandle handle, const CircleClipPath& circle,
-                      CircleClipGeometryBudget& budget);
+                      CircleClipGeometryBudget& budget,
+                      const std::optional<Box2d>& referenceBox = std::nullopt);
 
   /// Resolve an ellipse clipping shape in element-local coordinates.
   /// @param handle Styled element supplying reference geometry and length metrics.
   /// @param ellipse Parsed ellipse and reference-box selection.
   /// @param budget Shared admission budget for the render preparation.
+  /// @param referenceBox Box to use instead of the one that \p handle has, if given.
   Path ellipseClipPath(EntityHandle handle, const EllipseClipPath& ellipse,
-                       CircleClipGeometryBudget& budget);
+                       CircleClipGeometryBudget& budget,
+                       const std::optional<Box2d>& referenceBox = std::nullopt);
 
   /// Resolve a polygon clipping shape in element-local coordinates.
   /// @param handle Styled element supplying reference geometry and length metrics.
   /// @param polygon Parsed vertices and reference-box selection.
   /// @param budget Shared admission budget for render preparation.
+  /// @param referenceBox Box to use instead of the one that \p handle has, if given.
   Path polygonClipPath(EntityHandle handle, const PolygonClipPath& polygon,
-                       CircleClipGeometryBudget& budget);
+                       CircleClipGeometryBudget& budget,
+                       const std::optional<Box2d>& referenceBox = std::nullopt);
 
   /// Resolve a non-rounded inset clipping shape in element-local coordinates.
   /// @param handle Styled element supplying reference geometry and length metrics.
   /// @param inset Parsed offsets and reference-box selection.
   /// @param budget Shared admission budget for render preparation.
+  /// @param referenceBox Box to use instead of the one that \p handle has, if given.
   Path insetClipPath(EntityHandle handle, const InsetClipPath& inset,
-                     CircleClipGeometryBudget& budget);
+                     CircleClipGeometryBudget& budget,
+                     const std::optional<Box2d>& referenceBox = std::nullopt);
 
   /// Resolve an SVG path clipping shape in element-local coordinates.
   /// @param handle Styled element supplying reference geometry.
   /// @param path Parsed path and reference-box selection.
   /// @param budget Shared admission budget for render preparation.
-  Path pathClipPath(EntityHandle handle, const PathClipPath& path,
-                    CircleClipGeometryBudget& budget);
+  /// @param referenceBox Box to use instead of the one that \p handle has, if given.
+  Path pathClipPath(EntityHandle handle, const PathClipPath& path, CircleClipGeometryBudget& budget,
+                    const std::optional<Box2d>& referenceBox = std::nullopt);
 
   /// Resolve a geometry-box-only clipping path in element-local coordinates.
   /// @param handle Styled element supplying reference geometry.
   /// @param geometryBox Selected reference box.
   /// @param budget Shared admission budget for render preparation.
+  /// @param referenceBox Box to use instead of the one that \p handle has, if given.
   Path geometryBoxClipPath(EntityHandle handle, const GeometryBoxClipPath& geometryBox,
-                           CircleClipGeometryBudget& budget);
+                           CircleClipGeometryBudget& budget,
+                           const std::optional<Box2d>& referenceBox = std::nullopt);
 
   /**
    * Get the bounds for the given entity in world space, if it has a shape component.

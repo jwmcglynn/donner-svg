@@ -11,6 +11,7 @@
 
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/css/parser/ColorParser.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
@@ -326,6 +327,7 @@ bool hasFilterPrimitiveChildren(const Registry& registry, EntityHandle handle) {
   return false;
 }
 
+/// The filters that \p handle takes values from, itself first, or none if a limit refused one.
 std::vector<EntityHandle> getInheritanceChain(EntityHandle handle, ParseWarningSink& warningSink) {
   Registry& registry = *handle.registry();
   auto& budget = GetReferenceResolutionBudget(registry);
@@ -355,6 +357,9 @@ std::vector<EntityHandle> getInheritanceChain(EntityHandle handle, ParseWarningS
       ParseDiagnostic err;
       err.reason = "Filter element href=\"" + filter->href->href + "\" failed to resolve";
       warningSink.add(std::move(err));
+      if (IsReferenceLost(registry, *filter->href)) {
+        return {};
+      }
       break;
     }
 
@@ -537,6 +542,25 @@ void RejectFilterOverLimit(EntityHandle handle, std::string_view reason,
   if (renderUnfiltered) {
     handle.emplace<FilterPrimitiveLimitExceededComponent>();
   }
+}
+
+/// The reason to reject a filter if \p primitive lacks attributes, its own or those of a child or
+/// of an element that it shows, because they did not fit in a limit.
+std::optional<std::string_view> LostPrimitiveReason(Registry& registry, Entity primitive) {
+  const auto isLost = [&registry](Entity entity) {
+    return registry.all_of<NoAttributeRoomComponent>(entity);
+  };
+  bool lost = isLost(primitive);
+  const auto& tree = registry.get<donner::components::TreeComponent>(primitive);
+  for (Entity child = tree.firstChild(); child != entt::null && !lost;
+       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+    lost = isLost(child);
+  }
+  if (const auto* image = registry.try_get<FEImageComponent>(primitive); image && !lost) {
+    lost = IsReferenceLost(registry, Reference(image->href));
+  }
+  return lost ? std::optional<std::string_view>("Filter primitive attribute limit exceeded")
+              : std::nullopt;
 }
 
 void AttachAnimatedRegion(Registry& registry, Entity primitive, FilterGraph& graph,
@@ -993,7 +1017,7 @@ void FilterSystem::createComputedFilter(EntityHandle handle, const FilterCompone
     }
 
     const std::size_t previousNodeCount = filterGraph.nodes.size();
-    std::optional<std::string_view> limitExceeded;
+    std::optional<std::string_view> limitExceeded = LostPrimitiveReason(registry, cur);
     AppendPrimitiveNode({registry, cur, filterGraph, effectChain, primitive, primitiveCIF,
                          computedBudget, warningSink, limitExceeded});
     if (limitExceeded) {
