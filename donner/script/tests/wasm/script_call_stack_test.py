@@ -55,6 +55,16 @@ MAXIMUM_DEPTH = {
 # function that calls itself. Then scripts can nest less deep.
 MAXIMUM_FUNCTIONS_PER_LEVEL = {"parentheses": 2, "functions": 7}
 
+# The most stack that browsers may need for each byte that the engine counts. With more, twice the
+# normal limit would not fit into the smallest stack that a worker gets.
+MAXIMUM_STACK_FOR_COUNTED_BYTE = 1.125
+# The calculation of the values in QuickJsCallStack.cc assumes that browsers can need twice as much
+# stack for a function as Node, and this much more.
+MORE_BYTES_FOR_FUNCTION = 624
+# Two stacks for Node, too small for 32 times the normal limit.
+SMALLER_STACK_KIB = 200
+LARGER_STACK_KIB = 640
+
 STACK_ERROR = r"(?i)call stack size exceeded|stack overflow"
 # The report for a thrown object that is not an Error, if too little stack is left to call its
 # toString().
@@ -70,6 +80,12 @@ def _shard():
     return os.environ.get("TEST_SHARD_INDEX", "0"), os.environ.get("TEST_TOTAL_SHARDS", "1")
 
 
+def _runs_in_shard(number):
+    """Returns whether this shard runs a test that only one of them has to run."""
+    shard, shards = (int(value) for value in _shard())
+    return shard == number % shards
+
+
 def _depths(output):
     """Returns the depth for each way to call or nest."""
     line = re.search(r"^DEPTH (.*)$", output, re.MULTILINE)
@@ -77,14 +93,14 @@ def _depths(output):
 
 
 class ScriptCallStackTest(unittest.TestCase):
-    def _run(self, stack_kib, args):
+    def _run(self, stack_kib, args, node_options=()):
         glue = [path for path in sys.argv[1:] if path.endswith(".js")]
         self.assertEqual(len(glue), 1, sys.argv[1:])
         return wasm_module.run(
             glue[0],
             # The second option selects the first compiler of V8. Its code needs the most stack for
             # a call.
-            node_options=["--stack-size=%d" % stack_kib, "--liftoff-only"],
+            node_options=["--stack-size=%d" % stack_kib, "--liftoff-only", *node_options],
             args=args)
 
     def test_twice_the_limit_doubles_the_depth(self):
@@ -136,9 +152,36 @@ class ScriptCallStackTest(unittest.TestCase):
         self.assertEqual((no_time, no_memory), (("0", ""), ("0", "")))
         self.assertEqual(last, first)
 
+    def test_call_into_donner_counts_enough_for_the_longest_way(self):
+        if not _runs_in_shard(1):
+            self.skipTest("Another shard runs this")
+        # The script "blur" goes the longest way through Donner that leads back to a script. Node
+        # stops it where its stack is full. The difference between two sizes of the stack leaves out
+        # what is active before the script.
+        stops = []
+        for stack_kib in (SMALLER_STACK_KIB, LARGER_STACK_KIB):
+            result, transcript = self._run(stack_kib, ("0", "1", "32", "deep:blur"),
+                                           node_options=["--stack-trace-limit=100000"])
+            stop = re.search(r"^RangeError functions=(\d+) counted=(\d+)$", result.stdout,
+                             re.MULTILINE)
+            self.assertIsNotNone(stop, "Node has to stop the script before the limit of the engine "
+                                 "does.\n" + transcript)
+            stops.append([int(value) for value in stop.groups()])
+        (functions, counted), (more_functions, more_counted) = stops
+        needed = (MORE_BYTES_FOR_FUNCTION * (more_functions - functions) + 2 * 1024 *
+                  (LARGER_STACK_KIB - SMALLER_STACK_KIB))
+        ratio = needed / (more_counted - counted)
+        print("Stack for each counted byte: %.3f, stops: %s" % (ratio, stops))
+        self.assertLess(
+            ratio, MAXIMUM_STACK_FOR_COUNTED_BYTE,
+            "Calls into Donner need more stack than they count for. Did the way from focus() to a "
+            "listener for blur get longer? Then calculate kBytesPerDonnerCall in "
+            "donner/script/QuickJsCallStack.cc again, and make it larger. If the version of Node or "
+            "the engine changed, check MORE_BYTES_FOR_FUNCTION in this file and kBytesPerCall too.")
+
     def test_listener_error_reports_from_every_depth(self):
-        if _shard()[0] != "0":
-            self.skipTest("The first shard runs this")
+        if not _runs_in_shard(0):
+            self.skipTest("Another shard runs this")
         for factor in ("1", "2"):
             result, transcript = self._run(LARGE_STACK_KIB, ("0", "1", factor, "listenerErrors"))
             self.assertEqual(result.returncode, 0, transcript)

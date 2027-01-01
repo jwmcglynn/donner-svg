@@ -12,9 +12,11 @@
 /// Some names mean something else: `depth` prints how deep scripts can go, `deep:SHAPE` goes too
 /// deep in one way, `warm:RUNS` first lets the browser compile the functions that scripts use,
 /// `repeat` goes too deep several times in one document, and `listenerErrors` runs the script
-/// `listenerError` from every depth up to the limit.
+/// `listenerError` from every depth up to the limit. If the stack of Node overflows in `deep`, the
+/// program prints how many functions were active and what the engine counted.
 /// Browsers run it too, see `donner/editor/wasm/tests/script-call-stack.spec.ts`.
 
+#include <emscripten/em_asm.h>
 #include <emscripten/emscripten.h>
 #include <emscripten/stack.h>
 
@@ -442,6 +444,22 @@ void WarmUp(std::size_t runs) {
   std::this_thread::sleep_for(std::chrono::milliseconds(runs < 1000 ? 500 : 3000));
 }
 
+/// When the stack of Node overflows, print how many functions of the module are active and what the
+/// engine counts as its stack. The browser test reads the second value itself.
+void PrintWhenStopped() {
+  // clang-format off
+  EM_ASM({
+    if (typeof process !== "object") return;
+    process.once("uncaughtException", function(error) {
+      const functions = String(error.stack).split("wasm-function[").length - 1;
+      const counted = Module["_script_call_stack_used_bytes"]();
+      console.log(error.name + " functions=" + functions + " counted=" + counted);
+      process.exit(1);
+    });
+  });
+  // clang-format on
+}
+
 /// Runs one script and prints what became of it.
 void RunCase(const Case& test, std::size_t factor) {
   std::printf("RUN %.*s\n", static_cast<int>(test.name.size()), test.name.data());
@@ -493,6 +511,7 @@ bool RunNamed(std::string_view name, std::size_t factor) {
   } else if (name.starts_with(kDeep)) {
     const auto shape = std::ranges::find(kShapes, name.substr(kDeep.size()), &Shape::name);
     if (shape != kShapes.end()) {
+      PrintWhenStopped();
       RunShape(*shape, "run(" + std::string(kTooDeep) + ");", factor);
     }
   } else if (const auto test = std::ranges::find(kCases, name, &Case::name); test != kCases.end()) {
