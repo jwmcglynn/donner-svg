@@ -164,7 +164,7 @@ INSTANTIATE_TEST_SUITE_P(
                     TextCase{"lighting-color", "rgba(1,2,3,1.0)", "rgb(1, 2, 3)"},
                     TextCase{"color", "hsla(0deg, 100%, 100%, 0.4)", "rgba(255, 255, 255, 0.4)"},
                     TextCase{"fill", "hwb(120 0% 0%)", "rgb(0, 255, 0)"},
-                    TextCase{"stroke", "url(#A) #00f", "url(#A) rgb(0, 0, 255)"},
+                    TextCase{"stroke", "url(#A) #00f", "url(\"#A\") rgb(0, 0, 255)"},
                     TextCase{"fill", "url(\"a b\") #F00", "url(\"a b\") rgb(255, 0, 0)"},
                     TextCase{"fill", "RGB(1 2 3 / 0)", "rgba(1, 2, 3, 0)"},
                     TextCase{"text-emphasis-color", "#F00", "rgb(255, 0, 0)"},
@@ -221,11 +221,33 @@ INSTANTIATE_TEST_SUITE_P(AsWritten, CanonicalTextTest,
                                          TextCase{"fill-opacity", "var(--A)", "var(--A)"},
                                          TextCase{"--a", "#FFF 0 50% RED", "#FFF 0 50% RED"},
                                          TextCase{"font-family", "Arial, 'B'", "Arial, \"B\""},
-                                         TextCase{"marker-start", "url(#Aa)", "url(#Aa)"}));
+                                         TextCase{"fill", "var(--A, url(#a))", "var(--A, url(#a))"},
+                                         TextCase{"--a", "url(#a)", "url(#a)"}));
+
+INSTANTIATE_TEST_SUITE_P(
+    Url, CanonicalTextTest,
+    testing::Values(TextCase{"fill", "url( #a )", R"(url("#a"))"},
+                    TextCase{"stroke", "URL('#a') none", R"(url("#a") none)"},
+                    TextCase{"marker", "url(#a)", R"(url("#a"))"},
+                    TextCase{"marker-start", "url(#Aa)", R"(url("#Aa"))"},
+                    TextCase{"clip-path", "url(#a)", R"(url("#a"))"},
+                    TextCase{"mask", "url(#a)", R"(url("#a"))"},
+                    TextCase{"mask-image", "url(#a), url(#b)", R"(url("#a"), url("#b"))"},
+                    TextCase{"filter", "url(#a) blur(1px)", R"(url("#a") blur(1px))"}));
+
+/// The escapes are those of a string, not those of a URL without quotes.
+INSTANTIATE_TEST_SUITE_P(EscapedUrl, CanonicalTextTest,
+                         testing::Values(TextCase{"fill", R"(url(#a\"b))", R"(url("#a\"b"))"},
+                                         TextCase{"fill", R"(url('#a"b'))", R"(url("#a\"b"))"},
+                                         TextCase{"fill", R"(url(#a\\b))", R"(url("#a\\b"))"},
+                                         TextCase{"fill", R"(url(#a\)b\ c))", R"(url("#a)b c"))"},
+                                         TextCase{"fill", R"(url("#a'b"))", R"(url("#a'b"))"},
+                                         TextCase{"fill", R"(url("#a\a b"))", R"(url("#a\a b"))"}));
 
 /// The attribute can have a property that Donner does not know, or a value that a parser refuses.
 TEST(PropertySerializationTest, UnreadableValueStaysAsWritten) {
   EXPECT_THAT(Canonical("other", "#FFF 0 50% RED"), Eq("#FFF 0 50% RED"));
+  EXPECT_THAT(Canonical("other", "url(#a)"), Eq("url(#a)"));
   EXPECT_THAT(Canonical("fill", "rgb(1)"), Eq("rgb(1)"));
   EXPECT_THAT(Canonical("stop-color", "#12345"), Eq("#12345"));
   EXPECT_THAT(Canonical("paint-order", "fill fill"), Eq("fill fill"));
