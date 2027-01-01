@@ -61,10 +61,11 @@ public:
    * those whose condition holds.
    *
    * A rule with too many component values, or with values that are nested too deeply, is dropped
-   * alone, see \ref RuleParser::ParseStylesheet. Every other limit ends the parse, and the rules
-   * before that point are kept. If any limit drops content,
-   * \ref Stylesheet::SecurityStats::rejected is set, and \p warningSink receives one warning for
-   * the stylesheet, at the first rule that is affected.
+   * alone, see \ref RuleParser::ParseStylesheet. So is a rule with too many or too deeply nested
+   * cascade layers, and an `@namespace` rule after too many others; each of them has a warning of
+   * its own. Every other limit ends the parse, and the rules before that point are kept, with one
+   * warning for the stylesheet, at the first rule that is affected. If any limit drops content,
+   * \ref Stylesheet::SecurityStats::rejected is set.
    *
    * An entry of an `@font-face` rule's `src` descriptor that does not match the grammar of CSS
    * Fonts 4 is dropped, and so is one that \ref StylesheetParserOptions::supportsFontSource

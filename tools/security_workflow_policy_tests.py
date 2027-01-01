@@ -55,6 +55,8 @@ SECRET_USES = {
          "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID"},
     (".github/workflows/badges.yaml", "update-badges", "Publish badges", None, "<run>"): {
          "GIST_SECRET"},
+    (".github/workflows/coverage.yml", "build", "Configure BuildBuddy remote cache", None,
+     "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY"},
     (".github/workflows/coverage.yml", "upload-coverage", "Upload coverage to Codecov", None,
      "codecov/codecov-action"): {"CODECOV_TOKEN"},
     (".github/workflows/editor_wasm.yml", "build", "Configure BuildBuddy remote cache", None,
@@ -301,6 +303,7 @@ BUILDBUDDY_RUNTIME_ONLY_APT_PACKAGES = frozenset({"xvfb", "xauth"})
 # Every Bazel lane on the BuildBuddy remote cache. The release-candidate CLI builds in
 # bcr_preflight.yml stay off it: their attested bytes must not depend on a third-party cache.
 BUILDBUDDY_JOBS = {
+    (".github/workflows/coverage.yml", "build"),
     (".github/workflows/editor_wasm.yml", "build"),
     (".github/workflows/github_hosted_nightly.yml", "build"),
     (".github/workflows/main.yml", "linux"),
@@ -4369,6 +4372,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
     def test_linux_buildbuddy_apt_packages_are_accounted_for_in_package_digest(self):
         jobs, packages = _buildbuddy_linux_apt_packages(self.supply_chain_files)
         self.assertEqual({
+            (".github/workflows/coverage.yml", "build"),
             (".github/workflows/github_hosted_nightly.yml", "build"),
             (".github/workflows/main.yml", "linux"),
             (".github/workflows/sanitizers-pr.yml", "asan-geode"),
