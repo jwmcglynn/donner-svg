@@ -44,7 +44,10 @@ planes and uses it for a file without layers, and for a file with layers in thes
 A 16-bit file also uses it, with `omitted_layers`, if a visible layer is an adjustment layer or a
 pattern fill. An 8-bit file leaves out only that layer, so that the others can be edited.
 
-If the flat picture cannot be used, because it is damaged or has more pixels than
+Photoshop can save a placeholder as the flat picture, if the option to maximize compatibility is off.
+Image resource 1057 says so, and the import then does not use that picture for a file with layers.
+
+If the flat picture cannot be used, because it is a placeholder, is damaged or has more pixels than
 `maxRasterEmbedPixels`, the import leaves out the layers that are too large, with a warning. In the
 other cases it returns the error of the layers. The flat picture starts after the layer section. If
 the length of that section is damaged, the import does not search for the picture and returns an

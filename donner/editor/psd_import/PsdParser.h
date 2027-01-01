@@ -100,6 +100,8 @@ struct PsdDocument {
   double resolutionDpiX = 72.0;
   bool hasIccProfile = false;
   bool hasMergedAlpha = false;
+  /// Whether the flat picture shows the document. Photoshop can save a placeholder instead.
+  bool hasRealMergedData = true;
   std::vector<PsdPathResource> pathResources;
   std::vector<PsdLayer> layers;
   /// Why the layers could not be read.

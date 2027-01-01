@@ -2085,7 +2085,7 @@ Expected<PsdImportResult, PsdImportError> ImportPsdToSvg(std::span<const uint8_t
   bool isMissingVisibleLayer = false;
   auto result = ConvertPsdDocumentToSvg(*doc, options, &isMissingVisibleLayer);
   auto warning = FlatPictureWarning(*doc, result, isMissingVisibleLayer);
-  if (!warning) {
+  if (!warning || !doc->hasRealMergedData) {
     return result;
   }
   *doc = PsdDocument{};

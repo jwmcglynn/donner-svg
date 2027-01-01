@@ -20,6 +20,7 @@ constexpr uint16_t kMinSpecChannels = 1;
 constexpr uint16_t kMaxSpecChannels = 56;
 constexpr uint16_t kResourceResolutionInfo = 1005;
 constexpr uint16_t kResourceIccProfile = 1039;
+constexpr uint16_t kResourceVersionInfo = 1057;
 constexpr uint16_t kResourcePathFirst = 2000;
 constexpr uint16_t kResourcePathLast = 2997;
 
@@ -106,6 +107,15 @@ void ParseResolutionResource(ByteReader* res, PsdDocument* doc) {
   }
 }
 
+/// Reads whether the flat picture is real. Treats it as real if the resource is too short.
+void ParseVersionInfoResource(ByteReader* res, PsdDocument* doc) {
+  // SPEC: Adobe Photoshop File Format, "Image Resource IDs", 1057: a 4-byte version comes before
+  // the 1-byte `hasRealMergedData`.
+  const auto version = res->readU32BE();
+  const auto hasRealMergedData = version ? res->readU8() : std::nullopt;
+  doc->hasRealMergedData = hasRealMergedData.value_or(1) != 0;
+}
+
 Expected<void, PsdImportError> ParsePathResource(uint16_t id, std::string_view name,
                                                  ByteReader* res, const PsdImportLimits& limits,
                                                  PsdDocument* doc) {
@@ -133,6 +143,10 @@ Expected<void, PsdImportError> DispatchResourcePayload(uint16_t id, std::string_
   }
   if (id == kResourceIccProfile) {
     doc->hasIccProfile = true;
+    return {};
+  }
+  if (id == kResourceVersionInfo) {
+    ParseVersionInfoResource(dataReader, doc);
     return {};
   }
   if (id >= kResourcePathFirst && id <= kResourcePathLast) {
@@ -1485,6 +1499,20 @@ Expected<void, PsdImportError> ParseImageResourcesSection(ByteReader* reader,
   return ParseImageResources(&*resourcesReaderOpt, limits, doc);
 }
 
+/// Reads the flat picture of a file without usable layers. Returns the error of the layers, if they
+/// have one and the file has no usable flat picture.
+Expected<void, PsdImportError> ParseFlatPicture(ByteReader* reader, const PsdImportOptions& options,
+                                                size_t* totalDecompressedBytes, PsdDocument* doc) {
+  if (doc->layerError && !doc->hasRealMergedData) {
+    return Unexpected(*doc->layerError);
+  }
+  auto status = ParseMergedImageData(reader, options, totalDecompressedBytes, doc);
+  if (doc->layerError && !doc->mergedImage) {
+    return Unexpected(*doc->layerError);
+  }
+  return status;
+}
+
 }  // namespace
 
 PsdImportLimits BrowserPsdImportLimits() {
@@ -1529,12 +1557,8 @@ Expected<PsdDocument, PsdImportError> ParsePsdDocument(std::span<const uint8_t> 
     return Unexpected(std::move(lmiStatus).error());
   }
   if (doc->layers.empty()) {
-    const auto picture = ParseMergedImageData(&reader, options, &totalDecompressedBytes, &*doc);
-    if (doc->layerError && !doc->mergedImage) {
-      return Unexpected(*doc->layerError);
-    }
-    if (!picture) {
-      return Unexpected(picture.error());
+    if (auto status = ParseFlatPicture(&reader, options, &totalDecompressedBytes, &*doc); !status) {
+      return Unexpected(std::move(status).error());
     }
   }
   return doc;
