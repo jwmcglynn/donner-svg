@@ -44,6 +44,7 @@
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
@@ -7501,12 +7502,13 @@ struct RendererDriver::MaskElementPlacement {
   MaskType type = MaskType::Luminance;    ///< Source of the coverage.
   ColorInterpolation colorInterpolation;  ///< Color space of luminance.
   MaskContentUnits contentUnits;          ///< Units of the mask content.
-  bool boundsIncomplete = false;          ///< Whether a used box lacks refused content.
+  /// Whether a used box lacks refused content, or the mask an animation.
+  bool placeIsLost = false;
 
   /// Whether the content can cover anything. A stroked line has an object bounding box without an
   /// area, which only matters to a region or content that is measured in units of that box.
   [[nodiscard]] bool drawsContent() const {
-    return !boundsIncomplete && !(region && region->isEmpty()) &&
+    return !placeIsLost && !(region && region->isEmpty()) &&
            !(contentUnits == MaskContentUnits::ObjectBoundingBox && objectBounds.isEmpty());
   }
 };
@@ -7531,7 +7533,9 @@ std::optional<RendererDriver::MaskElementPlacement> RendererDriver::resolveMaskE
       .colorInterpolation = colorInterpolation,
       .contentUnits = maskComponent->maskContentUnits,
       // INVARIANT: Ask after the box is measured, because that finds what other files lack.
-      .boundsIncomplete = needsObjectBounds && boxLacksContent(registry, instance),
+      // The lost animation can be what gives the mask an area.
+      .placeIsLost = (needsObjectBounds && boxLacksContent(registry, instance)) ||
+                     components::HasLostAnimation(*maskHandle.registry(), maskHandle.entity()),
   };
 }
 
@@ -7567,7 +7571,7 @@ int RendererDriver::renderSingleMaskElement(RenderingInstanceView& view, Registr
   const std::uint64_t savedRefusals =
       std::exchange(maskRefusalsBefore_, cssMaskWorkBudget_->refusals);
   const Transform2d savedSurfaceFromCanvas = pushMaskElement(*placement, surfaceFromEntity);
-  recordRefusedContent(placement->boundsIncomplete);
+  recordRefusedContent(placement->placeIsLost);
   if (mask.subtreeInfo.has_value()) {
     renderMaskContents(view, registry, instance, mask, placement->drawsContent());
   }
@@ -7632,7 +7636,7 @@ bool RendererDriver::drawMaskElementLayer(RenderingInstanceView& replayView, Reg
 
   renderer_.setTransform(context.surfaceFromEntity);
   const Transform2d savedSurfaceFromCanvas = pushMaskElement(*placement, context.surfaceFromEntity);
-  recordRefusedContent(placement->boundsIncomplete);
+  recordRefusedContent(placement->placeIsLost);
   bool replayed = true;
   if (layer.subtreeInfo.has_value() && placement->drawsContent()) {
     replayed = replayMaskSubtree(replayView, registry, *layer.subtreeInfo);
@@ -8848,6 +8852,10 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   if (!markerComponent) {
     return;
   }
+  // INVARIANT: Count this before the size is known, because the animation can be what gives the
+  // marker a size.
+  recordRefusedContent(
+      components::HasLostAnimation(*markerHandle.registry(), markerHandle.entity()));
 
   components::LayoutSystem layoutSystem;
   const Box2d markerPercentViewport = layoutSystem.getViewBoxAround(markerHandle);
