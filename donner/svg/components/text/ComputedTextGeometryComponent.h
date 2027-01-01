@@ -108,7 +108,8 @@ struct ComputedTextGeometryComponent {
   std::vector<OutlinelessGlyph> outlinelessGlyphs;  ///< Glyphs that may still have a bitmap.
 
   /// Text spans with a glyph that may be a color glyph, because a limit stopped the reading of its
-  /// paints. Its outline is in \ref glyphs, but it cannot stand for the glyph in a conversion.
+  /// paints. Its outline, if it has one, is in \ref glyphs, but cannot stand for the glyph in a
+  /// conversion.
   std::vector<entt::entity> spansWithUnreadColorGlyphs;
 
   /// Text content entity that owns each layout run. A `::first-line` rule can split a span where

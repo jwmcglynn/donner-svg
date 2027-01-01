@@ -538,8 +538,10 @@ TEST(BitmapGlyphPaintOrderTest, ClipBoxesBoundColorGlyphsPastTheWorkLimit) {
 }
 
 TEST(BitmapGlyphPaintOrderTest, FontBoundsHoldColorGlyphsWithoutAClipBoxPastTheWorkLimit) {
-  // Layout measures at most 4096 layers.
-  const SceneRender many = RenderLayeredColorGlyphs(std::string(80, 'A'), 60, std::nullopt);
+  // Layout measures at most 4096 layers. The renderer may decode nothing, because this is only
+  // about the bounds, and drawing that many layers takes long.
+  const SceneRender many = RenderLayeredColorGlyphs(std::string(80, 'A'), 60, std::nullopt,
+                                                    /*maximumDecodeWork=*/1);
   ASSERT_THAT(many.characterInk, testing::SizeIs(80));
   EXPECT_THAT(many.characterInk, testing::Not(testing::Contains(std::nullopt)));
   // The box of the font goes from (0, -200) to (949, 800) in units of 1/16 pixel.
