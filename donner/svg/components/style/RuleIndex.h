@@ -193,6 +193,27 @@ public:
     return universalCount_ != 0 || findHits(element).size() != 0;
   }
 
+  /// Whether a declaration's component tree stays within the scheduled style depth limit.
+  static bool IsDeclarationShallowForParallelCascade(const css::Declaration& declaration);
+
+  /// Whether every rule stays within the recursive CSS depth supported by scheduled style tasks.
+  bool shallowForParallelCascade() const { return shallowForParallelCascade_; }
+
+  /// Whether any rule in the index targets a supported pseudo-element (`::first-line` /
+  /// `::first-letter`).
+  bool hasPseudoElementRules() const { return hasPseudoElementRules_; }
+
+  /// Number of rules the index was built from.
+  std::size_t ruleCount() const { return ruleCount_; }
+
+  /// Number of filed entries: one per selector-list entry, less entries of one rule with the same
+  /// key.
+  std::size_t entryCount() const { return entries_.size(); }
+
+  /// Bytes the index retains: vector capacities, plus the text of type and attribute keys, which
+  /// may be lowercased copies.
+  std::size_t retainedBytes() const { return retainedBytes_; }
+
 private:
   /// The rules filed under one key: `entries_[firstEntry, firstEntry + count)`.
   struct Bucket {
@@ -230,29 +251,6 @@ private:
     return hits;
   }
 
-public:
-  /// Whether a declaration's component tree stays within the scheduled style depth limit.
-  static bool IsDeclarationShallowForParallelCascade(const css::Declaration& declaration);
-
-  /// Whether every rule stays within the recursive CSS depth supported by scheduled style tasks.
-  bool shallowForParallelCascade() const { return shallowForParallelCascade_; }
-
-  /// Whether any rule in the index targets a supported pseudo-element (`::first-line` /
-  /// `::first-letter`).
-  bool hasPseudoElementRules() const { return hasPseudoElementRules_; }
-
-  /// Number of rules the index was built from.
-  std::size_t ruleCount() const { return ruleCount_; }
-
-  /// Number of filed entries: one per selector-list entry, less entries of one rule with the same
-  /// key.
-  std::size_t entryCount() const { return entries_.size(); }
-
-  /// Bytes the index retains: vector capacities, plus the text of type and attribute keys, which
-  /// may be lowercased copies.
-  std::size_t retainedBytes() const { return retainedBytes_; }
-
-private:
   /// The bucket filed under \p key, or nullptr; \p lowercase compares ignoring ASCII case.
   static const Bucket* findBucket(const std::vector<Bucket>& buckets, std::string_view key,
                                   bool lowercase);
