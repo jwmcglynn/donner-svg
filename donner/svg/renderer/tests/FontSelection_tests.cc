@@ -54,10 +54,12 @@ namespace donner::svg {
 namespace {
 
 using ::testing::AllOf;
+using ::testing::DoubleNear;
 using ::testing::Each;
 using ::testing::ElementsAre;
 using ::testing::Eq;
 using ::testing::Field;
+using ::testing::Matcher;
 using ::testing::SizeIs;
 
 /// Sentinel source name reported when a lookup resolved to the built-in Public Sans face.
@@ -1680,6 +1682,11 @@ std::ostream& operator<<(std::ostream& os, const GlyphFace& face) {
             << ", source=\"" << face.source << "\", drawn=" << face.drawn << "}";
 }
 
+/// Matches a glyph drawn with the face of the vendored font file \p source.
+Matcher<GlyphFace> GlyphFrom(const std::string& source) {
+  return Field("source", &GlyphFace::source, Eq(source));
+}
+
 /**
  * Lays out @p utf8 as one span and reports the face that draws each glyph, in source order, so a
  * per-cluster selection error names the cluster and the face instead of a pixel count.
@@ -1778,6 +1785,176 @@ TEST(FontSelection, PerClusterFallbackKeepsAnIndicSyllableInOneFace) {
   EXPECT_THAT(std::vector<GlyphFace>(faces.begin() + 1, faces.end()),
               Each(AllOf(Field("source", &GlyphFace::source, Eq("NotoSansDevanagari-Regular.ttf")),
                          Field("drawn", &GlyphFace::drawn, Eq(true)))));
+}
+
+TEST(FontSelection, PerClusterFallbackMatchesTheRemainingMarksAlone) {
+  // No face has the whole cluster `q` U+0320 U+064E. Yellowtail has the base, Noto Serif has the
+  // base and the first mark, and Amiri has the second mark. The longest part that a listed family
+  // covers stays together, and the mark after it is matched as a character of its own.
+  const Matcher<GlyphFace> isDrawn = Field("drawn", &GlyphFace::drawn, Eq(true));
+  EXPECT_THAT(
+      LayOutGlyphFaces("aq\u0320\u064eb", {"Yellowtail", "Noto Serif"}),
+      AllOf(Each(isDrawn),
+            ElementsAre(GlyphFrom("Yellowtail-Regular.ttf"), GlyphFrom("NotoSerif-Regular.ttf"),
+                        GlyphFrom("NotoSerif-Regular.ttf"), GlyphFrom("Amiri-Regular.ttf"),
+                        GlyphFrom("Yellowtail-Regular.ttf"))));
+}
+
+TEST(FontSelection, PerClusterFallbackKeepsTheBaseInTheListedFamilies) {
+  // Amiri has `q` and U+064E but is not listed. The listed Yellowtail has the base, so it draws it,
+  // and each mark comes from a face that has it.
+  const Matcher<GlyphFace> isDrawn = Field("drawn", &GlyphFace::drawn, Eq(true));
+  EXPECT_THAT(LayOutGlyphFaces("q\u064e\u05b8", {"Yellowtail", "Noto Serif"}),
+              AllOf(Each(isDrawn),
+                    ElementsAre(GlyphFrom("Yellowtail-Regular.ttf"), GlyphFrom("Amiri-Regular.ttf"),
+                                GlyphFrom("MPLUS1p-Regular.ttf"))));
+}
+
+TEST(FontSelection, PerClusterFallbackDrawsTheBaseOfAMarkThatNoFaceHas) {
+  // No face has U+20DD. Noto Emoji has no Latin letters, so Yellowtail draws the base.
+  const auto isDrawn = [](bool drawn) { return Field("drawn", &GlyphFace::drawn, Eq(drawn)); };
+  EXPECT_THAT(LayOutGlyphFaces("q\u20dd", {"Noto Emoji", "Yellowtail"}),
+              ElementsAre(AllOf(GlyphFrom("Yellowtail-Regular.ttf"), isDrawn(true)),
+                          AllOf(GlyphFrom("Yellowtail-Regular.ttf"), isDrawn(false))));
+}
+
+TEST(FontSelection, PerClusterFallbackKeepsAMarkWithABaseThatNoFaceHas) {
+  // No face has U+10300. A mark is not drawn without its base.
+  EXPECT_THAT(LayOutGlyphFaces("\U00010300\u0301", {"Yellowtail", "Noto Serif"}),
+              Each(Field("drawn", &GlyphFace::drawn, Eq(false))));
+}
+
+/// A font file and the only character that its face is used for, or every character if unset.
+struct LimitedFace {
+  std::string file;
+  std::optional<uint32_t> codepoint = std::nullopt;
+};
+
+/// Two faces that share the characters of one cluster: "Base" draws the base and "Marks" the mark.
+class SharedClusterFontSet {
+public:
+  SharedClusterFontSet(const LimitedFace& base, const LimitedFace& marks)
+      : fontManager_(registry_) {
+    add(base, "Base", 0);
+    // Distinct trailing padding keeps identical font bytes from sharing one loaded face.
+    add(marks, "Marks", 4);
+  }
+
+  /// Lays out \p utf8 as one span and returns its glyphs in the order in which they are placed.
+  std::vector<TextGlyph> layOut(std::string_view utf8,
+                                WritingMode writingMode = WritingMode::HorizontalTb) {
+    TextEngine engine(fontManager_, registry_);
+    components::ComputedTextComponent text;
+    components::ComputedTextComponent::TextSpan span;
+    span.text = RcString(utf8);
+    span.start = 0;
+    span.end = span.text.size();
+    span.startsNewChunk = true;
+    text.spans.push_back(span);
+    TextLayoutParams params;
+    params.fontFamilies = families_;
+    params.fontSize = Lengthd(kFontSize, Lengthd::Unit::Px);
+    params.viewBox = Box2d(Vector2d::Zero(), Vector2d(200, 200));
+    params.fontMetrics = FontMetrics();
+    params.writingMode = writingMode;
+    const std::vector<TextRun> runs = engine.layout(text, params);
+    EXPECT_THAT(runs, SizeIs(1));
+    return runs.empty() ? std::vector<TextGlyph>() : runs[0].glyphs;
+  }
+
+  static constexpr double kFontSize = 32.0;
+
+private:
+  void add(const LimitedFace& limited, const std::string& family, size_t padding) {
+    std::vector<uint8_t> bytes = ReadFile(TestFontsDir() / limited.file);
+    bytes.resize(bytes.size() + padding, 0);
+    css::FontFaceSource source;
+    source.kind = css::FontFaceSource::Kind::Data;
+    source.payload = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+    source.trusted = true;
+    css::FontFace face;
+    face.familyName = RcString(family);
+    face.sources.push_back(std::move(source));
+    if (limited.codepoint) {
+      face.unicodeRange.push_back({*limited.codepoint, *limited.codepoint});
+    }
+    fontManager_.addFontFace(face);
+    families_.emplace_back(RcString(family));
+  }
+
+  Registry registry_;
+  FontManager fontManager_;
+  SmallVector<RcString, 1> families_;
+};
+
+/// Matches a glyph that is not `.notdef`.
+MATCHER(IsDrawnGlyph, "") {
+  return arg.glyphIndex != 0;
+}
+
+TEST(FontSelection, AMarkOfAnotherFaceFollowsItsBase) {
+  // A Latin mark has its ink to the left of its origin, so it starts at the end of its base.
+  SharedClusterFontSet fonts({"Yellowtail-Regular.ttf"}, {"NotoSans-Regular.ttf", 0x0301});
+  const std::vector<TextGlyph> glyphs = fonts.layOut("q\u0301");
+  ASSERT_THAT(glyphs, ElementsAre(IsDrawnGlyph(), IsDrawnGlyph()));
+  EXPECT_THAT(glyphs[1].xPosition, DoubleNear(glyphs[0].xPosition + glyphs[0].xAdvance, 1e-3));
+  EXPECT_THAT(glyphs[1].yPosition, DoubleNear(glyphs[0].yPosition, 1e-3));
+  EXPECT_THAT(glyphs[1].cluster, Eq(glyphs[0].cluster));
+}
+
+TEST(FontSelection, AMarkOfAnotherFacePrecedesItsRightToLeftBase) {
+  // An Arabic mark has its ink to the right of its origin, so it starts where its base starts.
+  SharedClusterFontSet fonts({"Amiri-Regular.ttf", 0x062F}, {"Amiri-Regular.ttf", 0x064E});
+  const std::vector<TextGlyph> glyphs = fonts.layOut("\u062f\u064e");
+  ASSERT_THAT(glyphs, ElementsAre(IsDrawnGlyph(), IsDrawnGlyph()));
+  EXPECT_THAT(glyphs[0].xAdvance, DoubleNear(0.0, 1e-3));
+  EXPECT_THAT(glyphs[1].xAdvance, testing::Gt(1.0));
+  EXPECT_THAT(glyphs[0].xPosition, DoubleNear(glyphs[1].xPosition, 1e-3));
+  EXPECT_THAT(glyphs[0].cluster, Eq(glyphs[1].cluster));
+}
+
+TEST(FontSelection, AMarkOfAnotherFaceStaysUprightOnItsVerticalBase) {
+  // The ideograph stands upright and is centered on the line. Its mark is drawn in the same frame,
+  // at the end of the base as in horizontal text, and does not turn like a character of its own.
+  SharedClusterFontSet fonts({"MPLUS1p-Regular.ttf", 0x65E5}, {"NotoSans-Regular.ttf", 0x0301});
+  const std::vector<TextGlyph> horizontal = fonts.layOut("\u65e5\u0301");
+  ASSERT_THAT(horizontal, ElementsAre(IsDrawnGlyph(), IsDrawnGlyph()));
+  const std::vector<TextGlyph> glyphs = fonts.layOut("\u65e5\u0301", WritingMode::VerticalRl);
+  ASSERT_THAT(glyphs, ElementsAre(IsDrawnGlyph(), IsDrawnGlyph()));
+  EXPECT_THAT(glyphs, Each(Field("sideways", &TextGlyph::sideways, Eq(false))));
+  EXPECT_THAT(glyphs[1].xPosition - glyphs[0].xPosition,
+              DoubleNear(horizontal[1].xPosition - horizontal[0].xPosition, 0.1));
+  EXPECT_THAT(glyphs[1].yPosition, DoubleNear(glyphs[0].yPosition, 1e-3));
+  EXPECT_THAT(glyphs[1].yAdvance, DoubleNear(0.0, 1e-3));
+}
+
+TEST(FontSelection, AMarkOfAnotherFaceTurnsWithItsRotatedBase) {
+  // The line has an upright ideograph and a rotated letter. The mark turns with its letter and
+  // starts at the end of it along the line.
+  SharedClusterFontSet fonts({"MPLUS1p-Regular.ttf"}, {"NotoSans-Regular.ttf", 0x20F0});
+  const std::vector<TextGlyph> glyphs = fonts.layOut("\u65e5q\u20f0", WritingMode::VerticalRl);
+  ASSERT_THAT(glyphs, ElementsAre(IsDrawnGlyph(), IsDrawnGlyph(), IsDrawnGlyph()));
+  EXPECT_THAT(glyphs, ElementsAre(Field("sideways", &TextGlyph::sideways, Eq(false)),
+                                  Field("sideways", &TextGlyph::sideways, Eq(true)),
+                                  Field("sideways", &TextGlyph::sideways, Eq(true))));
+  EXPECT_THAT(glyphs[2].yPosition, DoubleNear(glyphs[1].yPosition + glyphs[1].yAdvance, 1e-3));
+}
+
+TEST(FontSelection, AClusterThatThePrimaryFaceDrawsIsNotSplit) {
+  // The listed faces have one character of the cluster each. The built-in face, which is the
+  // primary one here because neither listed face has a space, draws all of it.
+  SharedClusterFontSet fonts({"NotoSerif-Regular.ttf", U'e'}, {"NotoSans-Regular.ttf", 0x0301});
+  EXPECT_THAT(fonts.layOut("e\u0301"),
+              AllOf(testing::Not(testing::IsEmpty()), Each(IsDrawnGlyph()),
+                    Each(Field("font", &TextGlyph::font, Eq(FontHandle())))));
+}
+
+TEST(FontSelection, AMarkOfAnotherFaceGetsNoDottedCircle) {
+  // Full shaping adds U+25CC to a Devanagari mark without a base. This mark has one in another
+  // face.
+  SharedClusterFontSet fonts({"Yellowtail-Regular.ttf"},
+                             {"NotoSansDevanagari-Regular.ttf", 0x0901});
+  EXPECT_THAT(fonts.layOut("q\u0901"), ElementsAre(IsDrawnGlyph(), IsDrawnGlyph()));
 }
 
 /// A font manager with a face that covers no Latin letters as "Primary", \p decoys more such faces,
