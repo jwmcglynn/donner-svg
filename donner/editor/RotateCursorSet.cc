@@ -3,12 +3,15 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
@@ -189,6 +192,46 @@ void ApplyBrowserCursor(int cursorId, int cornerIndex) {
     diagnostics.lastSvgSupported = entry.svgSupported;
   }
   }, cursorId, cornerIndex);
+}
+
+/// Cursor identity of the document's cursor in the browser registry, after those of the editor.
+constexpr int kDocumentCursorId = static_cast<int>(kEditorCursors.size());
+
+/// Put the cursor of a document into the registry, in place of the last one.
+///
+/// Posted, because this runs inside a frame. \ref ApplyBrowserCursor is posted after it, so the
+/// page sees both in order.
+bool RegisterBrowserDocumentCursor(const svg::ResolvedCursor& cursor) {
+  const std::string css = DocumentCursorCss(cursor);
+  std::ostringstream fallback;
+  fallback << cursor.fallback;
+  const std::string text = css + fallback.str();
+  // INVARIANT: The callback runs later, and frees this copy after it has read it.
+  char* const transfer = ::strdup(text.c_str());
+  if (transfer == nullptr) {
+    return false;
+  }
+  MAIN_THREAD_ASYNC_EM_ASM({
+  const text = $0;
+  const cssLength = $1;
+  const fallbackLength = $2;
+  const cssValue = UTF8ToString(text, cssLength);
+  const fallback = UTF8ToString(text + cssLength, fallbackLength);
+  _free(text);
+  const registry = Module["__donnerBrowserCursorRegistry"];
+  if (!registry) {
+    return;
+  }
+
+  const supported = !globalThis.CSS || globalThis.CSS.supports("cursor", cssValue);
+  const entry = {};
+  entry.cssValue = supported ? cssValue : fallback;
+  entry.fallback = fallback;
+  registry.entries.set($3 + ":0", entry);
+  registry.activeKey = null;
+  }, transfer, static_cast<int>(css.size()), static_cast<int>(text.size() - css.size()),
+     kDocumentCursorId);
+  return true;
 }
 
 void ClearBrowserCursor() {
@@ -417,6 +460,40 @@ bool ApplyBrowserCursorVariant(EditorCursor cursor, SelectionTransformCorner cor
   // the whole set unless every variant registered, and each caller has already
   // checked valid_, so the variant this asks for is always in the registry.
   return true;
+}
+#endif
+
+#ifndef __EMSCRIPTEN__
+/// The standard GLFW cursors. The platform cursors that GLFW does not have are not in the list.
+constexpr auto kStandardCursorShapes = std::to_array<std::pair<svg::PlatformCursor, int>>({
+    {svg::PlatformCursor::PointingHand, GLFW_POINTING_HAND_CURSOR},
+    {svg::PlatformCursor::Crosshair, GLFW_CROSSHAIR_CURSOR},
+    {svg::PlatformCursor::IBeam, GLFW_IBEAM_CURSOR},
+    {svg::PlatformCursor::VerticalIBeam, GLFW_IBEAM_CURSOR},
+    {svg::PlatformCursor::NotAllowed, GLFW_NOT_ALLOWED_CURSOR},
+    {svg::PlatformCursor::ResizeAll, GLFW_RESIZE_ALL_CURSOR},
+    {svg::PlatformCursor::ResizeEW, GLFW_RESIZE_EW_CURSOR},
+    {svg::PlatformCursor::ResizeNS, GLFW_RESIZE_NS_CURSOR},
+    {svg::PlatformCursor::ResizeNESW, GLFW_RESIZE_NESW_CURSOR},
+    {svg::PlatformCursor::ResizeNWSE, GLFW_RESIZE_NWSE_CURSOR},
+});
+
+/// Create a GLFW cursor with the image of \p cursor, or else with its standard shape.
+/// @return The cursor, which the caller owns, or null if it has neither.
+GLFWcursor* CreateDocumentCursor(const svg::ResolvedCursor& cursor) {
+  if (cursor.image) {
+    if (std::optional<DocumentCursorImage> image = ScaleDocumentCursorImage(*cursor.image)) {
+      const GLFWimage glfwImage{
+          .width = image->width, .height = image->height, .pixels = image->rgba.data()};
+      if (GLFWcursor* const created =
+              glfwCreateCursor(&glfwImage, image->hotspotX, image->hotspotY)) {
+        return created;
+      }
+    }
+  }
+  const auto shape = std::ranges::find(kStandardCursorShapes, cursor.platformCursor,
+                                       &std::pair<svg::PlatformCursor, int>::first);
+  return shape != kStandardCursorShapes.end() ? glfwCreateStandardCursor(shape->second) : nullptr;
 }
 #endif
 
@@ -748,7 +825,7 @@ bool RotateCursorSet::setRotateCursor(SelectionTransformCorner corner) {
     return false;
   }
 
-  glfwSetCursor(window_, cursor);
+  setNativeCursor(cursor);
 #endif
   activeCursor_ = EditorCursorVariant{EditorCursor::Rotate, corner};
   return true;
@@ -769,7 +846,7 @@ bool RotateCursorSet::setScaleCursor(SelectionTransformCorner corner) {
     return false;
   }
 
-  glfwSetCursor(window_, cursor);
+  setNativeCursor(cursor);
 #endif
   activeCursor_ = EditorCursorVariant{EditorCursor::Scale, corner};
   return true;
@@ -790,7 +867,7 @@ bool RotateCursorSet::setSelectCursor(bool direct) {
   if (cursor == nullptr) {
     return false;
   }
-  glfwSetCursor(window_, cursor);
+  setNativeCursor(cursor);
 #endif
   activeCursor_ = EditorCursorVariant{direct ? EditorCursor::DirectSelect : EditorCursor::Select};
   return true;
@@ -818,7 +895,7 @@ bool RotateCursorSet::setFixedCursor(EditorCursor cursor, GLFWcursor* nativeCurs
   if (nativeCursor == nullptr) {
     return false;
   }
-  glfwSetCursor(window_, nativeCursor);
+  setNativeCursor(nativeCursor);
 #endif
   activeCursor_ = EditorCursorVariant{cursor};
   return true;
@@ -841,7 +918,7 @@ bool RotateCursorSet::setPanCursor(PanCursorKind kind) {
     return false;
   }
 
-  glfwSetCursor(window_, cursor);
+  setNativeCursor(cursor);
 #endif
   activeCursor_ = EditorCursorVariant{kind == PanCursorKind::OpenHand ? EditorCursor::PanOpen
                                                                       : EditorCursor::PanClosed};
@@ -871,7 +948,7 @@ bool RotateCursorSet::setPenCursor(PenCursorHint hint) {
     return false;
   }
 
-  glfwSetCursor(window_, cursor);
+  setNativeCursor(cursor);
 #endif
   activeCursor_ = EditorCursorVariant{cursorId};
   return true;
@@ -903,17 +980,52 @@ bool RotateCursorSet::setCursor(EditorCursor cursor) {
   }
 }
 
+bool RotateCursorSet::showDocumentCursor(const svg::ResolvedCursor& cursor) {
+  if (!valid_ || window_ == nullptr) {
+    return false;
+  }
+
+#if defined(__EMSCRIPTEN__)
+  if (!RegisterBrowserDocumentCursor(cursor)) {
+    return false;
+  }
+  ApplyBrowserCursor(kDocumentCursorId, /*cornerIndex=*/0);
+#else
+  GLFWcursor* const previous = std::exchange(documentCursor_, CreateDocumentCursor(cursor));
+  GLFWcursor* shown = documentCursor_;
+  if (shown == nullptr && cursor.platformCursor == svg::PlatformCursor::OpenHand) {
+    shown = panCursors_[PanCursorIndex(PanCursorKind::OpenHand)];
+  } else if (shown == nullptr && cursor.platformCursor == svg::PlatformCursor::ClosedHand) {
+    shown = panCursors_[PanCursorIndex(PanCursorKind::ClosedHand)];
+  }
+  setNativeCursor(shown, /*hidden=*/documentCursor_ == nullptr &&
+                             cursor.platformCursor == svg::PlatformCursor::Hidden);
+  if (previous != nullptr) {
+    glfwDestroyCursor(previous);
+  }
+#endif
+  activeCursor_ = ActiveDocumentCursor();
+  return true;
+}
+
+#ifndef __EMSCRIPTEN__
+void RotateCursorSet::setNativeCursor(GLFWcursor* cursor, bool hidden) {
+  glfwSetCursor(window_, cursor);
+  glfwSetInputMode(window_, GLFW_CURSOR, hidden ? GLFW_CURSOR_HIDDEN : GLFW_CURSOR_NORMAL);
+}
+#endif
+
 void RotateCursorSet::clearIfActive() {
-  if (!activeCursor_ || window_ == nullptr) {
+  if (std::holds_alternative<std::monostate>(activeCursor_) || window_ == nullptr) {
     return;
   }
 
 #if defined(__EMSCRIPTEN__)
   ClearBrowserCursor();
 #else
-  glfwSetCursor(window_, nullptr);
+  setNativeCursor(nullptr);
 #endif
-  activeCursor_.reset();
+  activeCursor_ = std::monostate();
 }
 
 void RotateCursorSet::destroy() {
@@ -944,6 +1056,7 @@ void RotateCursorSet::destroy() {
   destroyOne(pathModifyCursor_);
   destroyOne(textCursor_);
   destroyOne(crosshairCursor_);
+  destroyOne(documentCursor_);
 #endif
   window_ = nullptr;
   valid_ = false;
