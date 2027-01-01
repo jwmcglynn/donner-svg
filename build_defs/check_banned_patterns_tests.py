@@ -610,6 +610,28 @@ class CheckBannedPatternsTests(unittest.TestCase):
         self.assertEqual(1, len(descriptions))
         self.assertIn("smart quote", descriptions[0])
 
+    def test_checks_javascript_modules(self):
+        for suffix in (".mjs", ".cjs"):
+            with self.subTest(suffix=suffix):
+                source = self._write_source("// An em dash: \u2014\n", "helper" + suffix)
+                self.assertEqual(
+                    [source], check_banned_patterns._iter_source_files([source.parents[2]])
+                )
+                self.assertEqual(
+                    ["em dash (U+2014 EM DASH)"],
+                    [error[1] for error in check_banned_patterns.check_file(source)],
+                )
+
+    def test_lint_scans_javascript_modules(self):
+        for name in ("helper.mjs", "helper.cjs"):
+            with self.subTest(name=name):
+                completed = self._run_lint_in_git_repo(
+                    current_decision_points=10, provide_origin_main=True,
+                    extra_source=(f"donner/base/{name}", "// An em dash: \u2014\n"),
+                )
+                self.assertNotEqual(0, completed.returncode)
+                self.assertIn(f"donner/base/{name}:1: em dash", completed.stdout)
+
     def test_allows_other_intentional_unicode_literals(self):
         descriptions = self._descriptions_for(
             'const char* arrow = "\u2192";\n'
@@ -1299,6 +1321,7 @@ const char* text = "it's quoted";
         baseline_comment: str = "",
         added_comment: str = "",
         changed_cpp: bool = False,
+        extra_source: tuple[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as temp_dir:
             repo = Path(temp_dir)
@@ -1354,6 +1377,8 @@ const char* text = "it's quoted";
             if missing_allowlisted_file:
                 (repo / missing_allowlisted_file).unlink()
             write_source(10)
+            if extra_source:
+                (repo / extra_source[0]).write_text(extra_source[1], encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=repo, check=True)
             subprocess.run(
                 ["git", "commit", "-m", "baseline"], cwd=repo, check=True, capture_output=True

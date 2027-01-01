@@ -44,7 +44,7 @@ collect_sources() {
   local root="$1"
   local find_args=("${root}" \( -name .git -o -name node_modules -o -name third_party -o -name 'bazel-*' \) -prune -o -type f \( -name '*.cc' -o -name '*.h' -o -name '*.cpp' -o -name '*.hpp' \
     -o -name '*.mm' -o -name '*.bzl' -o -name '*.css' -o -name '*.html' -o -name '*.js' \
-    -o -name '*.py' -o -name '*.sh' -o -name '*.ts' -o -name '*.tsx' \))
+    -o -name '*.mjs' -o -name '*.cjs' -o -name '*.py' -o -name '*.sh' -o -name '*.ts' -o -name '*.tsx' \))
   local excluded
   for excluded in "${kExcludedPaths[@]}"; do
     find_args+=(! -path "${excluded}")

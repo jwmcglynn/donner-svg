@@ -185,15 +185,17 @@ class LintChangesTest(unittest.TestCase):
 
     def test_changed_non_cpp_source_in_governed_tree_runs_banned_patterns(self):
         Path("tools").mkdir(parents=True, exist_ok=True)
-        Path("tools/example.py").write_text("value = 1\n")
+        names = ["tools/example.cjs", "tools/example.mjs", "tools/example.py"]
+        for name in names:
+            Path(name).write_text("value = 1\n")
         git("config", "user.email", "tests@example.invalid")
         git("config", "user.name", "Test")
-        git("add", "tools/example.py")
-        git("commit", "-m", "add governed python file")
-        phases = dict(lint.commands(["tools/example.py"], self.head))
+        git("add", *names)
+        git("commit", "-m", "add governed files")
+        phases = dict(lint.commands(names, self.head))
         self.assertEqual(
             phases["Check changed non-C++ source for banned patterns"],
-            [sys.executable, "build_defs/check_banned_patterns.py", "--", "tools/example.py"],
+            [sys.executable, "build_defs/check_banned_patterns.py", "--", *names],
         )
 
 

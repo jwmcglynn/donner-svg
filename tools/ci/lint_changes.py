@@ -13,7 +13,7 @@ from build_defs.check_text_tier_defines import is_governed as text_tier_governed
 from tools.rust_boundary.rust_scopes import is_build_graph_path, is_rust_source_path
 
 CPP = (".cc", ".h", ".cpp", ".hpp", ".mm")
-NON_CPP_BANNED = (".bzl", ".css", ".html", ".js", ".py", ".sh", ".ts", ".tsx")
+NON_CPP_BANNED = (".bzl", ".cjs", ".css", ".html", ".js", ".mjs", ".py", ".sh", ".ts", ".tsx")
 BANNED_ROOTS = ("donner/", "examples/", "tools/", "benchmarks/", "build_defs/")
 BANNED_EXCLUDED_PATHS = ("examples/render_test.cc", "examples/wasm_reproducer.cc")
 JS = (".js", ".jsx", ".es6", ".mjs")
