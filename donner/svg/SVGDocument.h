@@ -1149,6 +1149,9 @@ struct SVGDocument::Settings {
    * fonts, keeps the access of that document while it waits for the access of the documents in it,
    * so threads that use documents of such a circle can wait for each other forever.
    *
+   * The application can keep a document that the callback returned, and edit it later. Such an edit
+   * is only sure to be drawn after something in this document changed too.
+   *
    * Images do not run scripts, so \ref donner::svg::parser::SVGParser runs none while it is called
    * from this callback. A callback that parses on another thread must set
    * `SVGParser::Options::runScripts` to false.
