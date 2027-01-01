@@ -1036,8 +1036,11 @@ TEST(ExternalPaintServerTests, AMaskHidesItsElementIfTheApplicationsDocumentLost
     xml::XMLNode style = *xml::XMLNode::TryCast(Get(*kept, "style").entityHandle());
     const xml::XMLNode part = xml::XMLNode::CreateDataNode(tree, " ");
     style.appendChild(part);
+    // An edit of the other document is drawn with the next change of this one.
+    Get(document, "#m").setAttribute("class", "edited");
     expectFrames(document, hidden, "lost_by_an_edit");
     style.removeChild(part);
+    Get(document, "#m").setAttribute("class", "edited-back");
     expectFrames(document, whole, "edited_back");
   }
 }
