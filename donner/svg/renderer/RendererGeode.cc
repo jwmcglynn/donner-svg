@@ -7022,9 +7022,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return localFromDevice.transformBox(Box2d(-margin, size + margin));
   }
 
-  /// Most dashes of a stroke that is built without regard to the view. All of them can lie in one
-  /// band of the encoded path. On a straight line, a dash has at most 16 curves there, unless it is
-  /// wider than 100 and has round caps.
+  /// Most dashes of a stroke that is built without regard to the view, so that one band of the
+  /// encoded path can hold all of them: on a straight line, a dash has at most 16 curves in a band,
+  /// unless it is wider than 100 and has round caps. This does not keep the outline below the limit
+  /// on all encoded items, which can refuse an outline with fewer dashes.
   static constexpr std::size_t kMaximumDashesOutOfView =
       geode::GeodePathEncoder::Limits{}.maximumCurvesPerBand / 16;
   static_assert(kMaximumDashesOutOfView <= Path::kMaximumDashesPerSubpath);
@@ -7032,11 +7033,21 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// Area to build the dashes of a stroke for, or nullopt for all of them. Only a stroke with so
   /// many dashes that they could be too many for one outline, or for one band of the encoded path,
   /// depends on the view. It gets the dashes around the view too, so a small pan reuses the
-  /// outline.
+  /// outline. If these are all of its dashes, the outline does not depend on the view, and every
+  /// `<use>` of the path shares it.
+  /// @param geometry Path to stroke.
   /// @param dashWorkUnits Result of \ref EstimateDashWorkUnits for the stroke.
-  [[nodiscard]] std::optional<Box2d> dashBoundsFor(std::size_t dashWorkUnits) const {
+  [[nodiscard]] std::optional<Box2d> dashBoundsFor(const Path& geometry,
+                                                   std::size_t dashWorkUnits) const {
     constexpr double kPanPadding = 0.5;
-    return dashWorkUnits > kMaximumDashesOutOfView ? localTargetBounds(kPanPadding) : std::nullopt;
+    if (dashWorkUnits <= kMaximumDashesOutOfView) {
+      return std::nullopt;
+    }
+    const std::optional<Box2d> area = localTargetBounds(kPanPadding);
+    const Box2d bounds = geometry.bounds();
+    const bool holdsAllDashes =
+        area.has_value() && area->contains(bounds.topLeft) && area->contains(bounds.bottomRight);
+    return holdsAllDashes ? std::nullopt : area;
   }
 
   /// Whether draws go to the coverage of an open mask, directly or through a layer in it.
@@ -10267,7 +10278,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (!dashWorkUnits.has_value()) {
         return result;
       }
-      const std::optional<Box2d> dashBounds = dashBoundsFor(*dashWorkUnits);
+      const std::optional<Box2d> dashBounds = dashBoundsFor(geometry, *dashWorkUnits);
       bool leftOutDashes = false;
       Path stroked =
           buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBounds, &leftOutDashes);
@@ -10307,8 +10318,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (!dashWorkUnits.has_value()) {
       return result;
     }
-    strokeScratchPath =
-        buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBoundsFor(*dashWorkUnits));
+    strokeScratchPath = buildStrokeOutline(geometry, strokeStyle, flattenTolerance,
+                                           dashBoundsFor(geometry, *dashWorkUnits));
     if (strokeScratchPath.empty()) {
       return result;
     }

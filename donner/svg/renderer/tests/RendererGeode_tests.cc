@@ -9932,6 +9932,29 @@ TEST_F(RendererGeodeTest, LongDashedStrokeOutlineFollowsTheView) {
   EXPECT_EQ(flattensInView(Transform2d::Scale(0.1)), 1u) << "a view ten times as wide";
 }
 
+/// All copies of a path in view share one outline of its stroke, however many dashes it has, if the
+/// outline holds all of them. The copies are more than half a view apart.
+TEST_F(RendererGeodeTest, CopiesOfAManyDashedStrokeShareOneOutline) {
+  std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><defs><path id="p" fill="none" stroke="red" stroke-dasharray="0.25" d="M1 1)svg";
+  for (int i = 0; i < 20; ++i) {
+    source += "h30v1h-30v1";
+  }
+  source += R"svg("/></defs>)svg";
+  source += R"svg(<use href="#p"/><use href="#p" x="150"/></svg>)svg";
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+  RendererGeode renderer = createRenderer();
+  for (const std::uint64_t expectedOutlines : {1u, 0u}) {
+    renderer.draw(*document);
+    EXPECT_FALSE(renderer.resourceStats().geometryBudgetRejected);
+    EXPECT_THAT(renderer.resourceStats().dashWorkUnits, testing::Gt(2 * 2048u))
+        << "Premise: an outline that does not hold all of these dashes depends on the view";
+    EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlineFlattens,
+                testing::Eq(expectedOutlines));
+  }
+}
+
 /// A draw the frame's geometry budget refuses keeps the draws before it too: a solid rect, then a
 /// path with more encoded items than the lowered frame limit leaves, then another rect. The frame
 /// must equal the unbounded rendering of the first rect alone.
