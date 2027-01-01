@@ -445,6 +445,9 @@ public:
     std::array<uint32_t, 3> openTypeLanguageTags{};
     /// Context script cached by the simple backend, independently of HarfBuzz properties.
     mutable std::optional<uint32_t> simpleUnicodeScript;
+    /// Whether the shaped range continues a cluster whose base another face draws. A mark at its
+    /// start then gets no dotted circle as a base.
+    bool continuesCluster = false;
   };
 
   /// Work that one text layout spends on variable glyphs, with the metrics it already measured.

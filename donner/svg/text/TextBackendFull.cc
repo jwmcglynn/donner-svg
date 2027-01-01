@@ -2731,6 +2731,9 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
                                             spanText, byteOffset, shapingContext);
       hb_buffer_set_script(range.buffer.get(), detectedScript);
       hb_buffer_set_language(range.buffer.get(), detectedLanguage);
+      if (featureContext && featureContext->continuesCluster) {
+        hb_buffer_set_flags(range.buffer.get(), HB_BUFFER_FLAG_DO_NOT_INSERT_DOTTED_CIRCLE);
+      }
       return range;
     };
 
