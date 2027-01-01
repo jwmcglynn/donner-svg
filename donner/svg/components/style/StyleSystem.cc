@@ -435,6 +435,28 @@ void ReportRefusedStyleWork(StyleResourceBudget& budget, bool refused,
   }
 }
 
+/// Warns at its end if a limit refused style work for the first time during its life.
+class FirstRefusalReport {
+public:
+  FirstRefusalReport(Registry& registry UTILS_LIFETIME_BOUND,
+                     ParseWarningSink& warningSink UTILS_LIFETIME_BOUND)
+      : budget_(GetStyleResourceBudget(registry)),
+        warningSink_(warningSink),
+        wasRejected_(budget_.rejected()) {}
+  ~FirstRefusalReport() {
+    // INVARIANT: Ignore later refusals. A query can compute more styles after a draw that warned,
+    // and the next draw must not warn again.
+    ReportRefusedStyleWork(budget_, !wasRejected_ && budget_.rejected(), warningSink_);
+  }
+  FirstRefusalReport(const FirstRefusalReport&) = delete;
+  FirstRefusalReport& operator=(const FirstRefusalReport&) = delete;
+
+private:
+  StyleResourceBudget& budget_;
+  ParseWarningSink& warningSink_;
+  bool wasRejected_;
+};
+
 /// The ancestor filter of one style pass, or none while the registry holds
 /// \ref UnfilteredCascadeForTesting. Adds the filter's disables to the counters when the pass
 /// ends, from any return path.
@@ -3175,6 +3197,7 @@ const ComputedStyleComponent& StyleSystem::computeStyle(EntityHandle handle,
     return *existing;
   }
   EnsureFontSizeStates(registry);
+  const FirstRefusalReport refusalReport(registry, warningSink);
   SerialCascade cascade(registry, warningSink, nullptr, false);
   if (!alreadyComputed) {
     cascade.compute(handle.entity());
@@ -6361,7 +6384,7 @@ bool HasNonEmptyPathDataString(std::string_view d) {
 const PropertyRegistry* EnsureReferencedShapeStyle(EntityHandle handle) {
   const auto* computed = handle.try_get<ComputedStyleComponent>();
   if ((!computed || !computed->style) && !GetStyleResourceBudget(*handle.registry()).rejected()) {
-    ParseWarningSink sink;
+    ParseWarningSink sink = ParseWarningSink::Disabled();
     StyleSystem().computeStyle(handle, sink);
     computed = handle.try_get<ComputedStyleComponent>();
   }
@@ -6987,7 +7010,7 @@ bool ResolveOccurrencePseudoVariables(
   ComputedStyle tempRecord;
   tempRecord.properties = rawLayer;
   tempRecord.customProperties = currentCustomProperties;
-  ParseWarningSink localWarnings;
+  ParseWarningSink localWarnings = ParseWarningSink::Disabled();
   if (!ResolvePseudoVariables(tempRecord, styleBudget, metrics, /*layers=*/nullptr,
                               localWarnings)) {
     return false;
@@ -7282,7 +7305,7 @@ std::shared_ptr<const CustomPropertyMap> ReplayOccurrenceCustomPropertyChain(
       .cache = tempCache,
       .layers = layers,
   };
-  ParseWarningSink localWarnings;
+  ParseWarningSink localWarnings = ParseWarningSink::Disabled();
   for (const Entity descEntity : chain) {
     if (!styleBudget.reserveRuleElementMatch()) {
       return nullptr;
@@ -7365,6 +7388,7 @@ void StyleSystem::computeTextPseudoStylesForEntity(Registry& registry, Entity en
     registry.remove<ComputedTextPseudoStylesComponent>(entity);
     return;
   }
+  const FirstRefusalReport refusalReport(registry, warningSink);
   const std::shared_ptr<const DocumentLayerOrder> layers = DocumentLayerOrder::Build(registry);
   ComputeTextPseudoStylesForEntityWithLayers(registry, entity, layers, warningSink);
 }
@@ -7585,16 +7609,12 @@ void StyleSystem::discardComputedStylesForFullRestyle(Registry& registry) {
 
 void StyleSystem::computeStylesFor(Registry& registry, std::span<const Entity> entities,
                                    ParseWarningSink& warningSink) {
-  StyleResourceBudget& budget = GetStyleResourceBudget(registry);
-  const bool wasRejected = budget.rejected();
+  const FirstRefusalReport refusalReport(registry, warningSink);
   SerialCascade cascade(registry, warningSink, nullptr, true, true);
   const StyleTimeScope timeScope(GetStyleCascadeMetrics(registry));
   for (Entity entity : entities) {
     cascade.compute(entity);
   }
-  // INVARIANT: Report only the first refusal. A query can compute more styles after a draw that
-  // warned, and the next draw must not warn again.
-  ReportRefusedStyleWork(budget, !wasRejected && budget.rejected(), warningSink);
 }
 
 bool StyleSystem::anyStylesheetUsesAttributeInSelector(Registry& registry,
