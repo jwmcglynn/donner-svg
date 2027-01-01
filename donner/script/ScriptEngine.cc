@@ -238,8 +238,7 @@ public:
     const ScriptLimits& limits = options_.limits;
     if (heap_.limitReached()) {
       limitError_ = ScriptErrorType::MemoryLimit;
-    } else if (limits.timeChecks ? checks_ > *limits.timeChecks
-                                 : std::chrono::steady_clock::now() >= deadline_) {
+    } else if (limits.timeChecks ? checks_ > *limits.timeChecks : limitNow() >= deadline_) {
       limitError_ = ScriptErrorType::TimeLimit;
     }
     return !limitError_;
@@ -273,6 +272,11 @@ private:
     std::chrono::steady_clock::duration time = {};
   };
 
+  /// Get the time that counts for the time limit.
+  std::chrono::steady_clock::time_point limitNow() const {
+    return options_.limitClock ? options_.limitClock() : std::chrono::steady_clock::now();
+  }
+
   std::vector<Usage>::iterator findUsage(const ScopeFlag& scope) {
     return std::ranges::find(usages_, scope, &Usage::scope);
   }
@@ -292,7 +296,7 @@ private:
     checks_ = usage.checks;
     jobCount_ = usage.jobCount;
     writtenBytes_ = usage.writtenBytes;
-    deadline_ = std::chrono::steady_clock::now() + (options_.limits.runTime - usage.time);
+    deadline_ = limitNow() + (options_.limits.runTime - usage.time);
   }
 
   /// Remember what the outermost call used, for the next one with the same \p scope.
@@ -304,7 +308,7 @@ private:
                 .checks = checks_,
                 .jobCount = jobCount_,
                 .writtenBytes = writtenBytes_,
-                .time = options_.limits.runTime - (deadline_ - std::chrono::steady_clock::now())};
+                .time = options_.limits.runTime - (deadline_ - limitNow())};
     const auto existing = findUsage(scope);
     if (existing != usages_.end()) {
       *existing = std::move(usage);

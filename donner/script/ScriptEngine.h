@@ -26,6 +26,10 @@ struct ScriptOptions {
   /// Returns the time for `Date`, in nanoseconds since 1970. If empty, the time is always 1970.
   std::function<std::int64_t()> clock;
 
+  /// Returns the time that counts for \ref ScriptLimits::runTime, which must not go back. If empty,
+  /// this is the real time.
+  std::function<std::chrono::steady_clock::time_point()> limitClock;
+
   int timezoneOffsetMinutes = 0;  ///< Difference from UTC to local time, positive to the west.
   std::uint64_t randomSeed = 0;   ///< Start value for `Math.random`.
 
