@@ -148,7 +148,8 @@ and stretch. Coverage is checked by shaping single codepoints, memoized per face
 each text element and bounded by a grant of 32 queries per byte of text, raised for each element to
 at least one query per fallback candidate plus one, so a short span can try every face once.
 If no face covers a whole cluster, the face that covers the longest part from its start draws that
-part, with the listed families before the others, and each codepoint after it is matched alone.
+part, with the listed families before the others, and each codepoint after it is matched alone. The
+queries for parts of clusters have a grant of their own with the same size.
 Joiners and variation selectors never force a fallback. Adjacent clusters that share a face are
 shaped together, each as one part of its chunk: the chunk is HarfBuzz's pre- and post-context, so
 joining continues across faces. A range with no script of its own takes the chunk's direction,

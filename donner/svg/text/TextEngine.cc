@@ -7382,7 +7382,14 @@ size_t ClusterEnd(std::string_view text, size_t start, size_t end) {
  */
 class FallbackCoverage {
 public:
-  /// Adds the query allowance for a span of \p textBytes UTF-8 bytes, which bounds its
+  /// What a query is for. Each purpose has an allowance of the same size, so a query for a part of
+  /// a cluster never uses one that a whole cluster needs.
+  enum class Purpose : uint8_t {
+    Cluster,  ///< Find a face for a whole cluster.
+    Part,     ///< Find the faces for the parts of a cluster that no face covers.
+  };
+
+  /// Adds the query allowances for a span of \p textBytes UTF-8 bytes, which bounds its
   /// codepoint count.
   void grant(size_t textBytes) { add(textBytes * kQueriesPerByte); }
 
@@ -7394,27 +7401,30 @@ public:
     }
   }
 
-  /// Whether the element's query grant is spent, after which no new coverage can be learned.
-  bool exhausted() const { return remaining_ == 0; }
+  /// Whether the element's query grant for \p purpose is spent, after which it can learn no new
+  /// coverage.
+  bool exhausted(Purpose purpose) const { return remaining(purpose) == 0; }
 
   /// Number of retained coverage answers.
   std::size_t entries() const { return cache_.size(); }
 
   /// Whether \p font maps \p codepoint, from the cache or one budgeted backend query.
-  bool covers(const TextBackend& backend, FontHandle font, float sizePx, uint32_t codepoint) {
+  bool covers(const TextBackend& backend, FontHandle font, float sizePx, uint32_t codepoint,
+              Purpose purpose) {
     const uint64_t key =
         (static_cast<uint64_t>(static_cast<uint32_t>(font.entity())) << 32) | codepoint;
     if (const auto cached = cache_.find(key); cached != cache_.end()) {
       return cached->second;
     }
-    if (remaining_ == 0) {
+    if (exhausted(purpose)) {
       return false;
     }
-    --remaining_;
+    --remaining_[static_cast<size_t>(purpose)];
     const bool covered = fontSupportsCodepoint(backend, font, sizePx, codepoint);
     // INVARIANT: Answers past the bound are recomputed when asked again and charged to the grant,
-    // so memory stays fixed.
-    if (cache_.size() < TextEngine::kMaximumFallbackCoverageEntries) {
+    // so memory stays fixed. Answers for parts take no space that whole clusters need.
+    if (purpose == Purpose::Cluster &&
+        cache_.size() < TextEngine::kMaximumFallbackCoverageEntries) {
       cache_.emplace(key, covered);
     }
     return covered;
@@ -7424,14 +7434,18 @@ private:
   /// Enough to try every face of a typical fallback chain for each codepoint.
   static constexpr size_t kQueriesPerByte = 32;
 
+  size_t remaining(Purpose purpose) const { return remaining_[static_cast<size_t>(purpose)]; }
+
   void add(size_t queries) {
     granted_ += queries;
-    remaining_ += queries;
+    for (size_t& remaining : remaining_) {
+      remaining += queries;
+    }
   }
 
   std::unordered_map<uint64_t, bool> cache_;
-  size_t granted_ = 0;
-  size_t remaining_ = 0;
+  size_t granted_ = 0;                 ///< Queries granted for each purpose.
+  std::array<size_t, 2> remaining_{};  ///< Queries left, by \ref Purpose.
 };
 
 /**
@@ -8360,6 +8374,8 @@ private:
     std::optional<ChunkRange> continuedCluster;
   };
 
+  using Purpose = FallbackCoverage::Purpose;
+
   /// The face that covers the longest part of a cluster, counted from its start.
   struct ClusterMatch {
     FontHandle face;          ///< Unset when no face covers the start of the cluster.
@@ -8416,7 +8432,7 @@ private:
       appendItem(items, {{start, end}, run_.font, std::nullopt});
       return;
     }
-    const ClusterMatch match = matchCluster(start, end);
+    const ClusterMatch match = matchCluster(start, end, Purpose::Cluster);
     if (match.coveredBytes == end - start) {
       appendItem(items, {{start, end}, match.face, std::nullopt});
     } else if (primaryDraws || !match.face) {
@@ -8436,7 +8452,7 @@ private:
     appendItem(items, {{cluster.byteStart, position}, match.face, std::nullopt});
     while (position < cluster.byteEnd) {
       const size_t end = characterEnd(position, cluster.byteEnd);
-      FontHandle face = matchCluster(position, end).face;
+      FontHandle face = matchCluster(position, end, Purpose::Part).face;
       if (!face) {
         // INVARIANT: A character that no face has stays with the face before it, which draws it as
         // a missing glyph or as a part of a composed one.
@@ -8660,19 +8676,21 @@ private:
   }
 
   /// The match for a cluster whose primary glyphs include `.notdef` or whose `unicode-range`
-  /// requires per-cluster composite matching. Repeated clusters reuse the first answer, bounding
-  /// the coverage queries per span by its distinct missing clusters.
-  ClusterMatch matchCluster(size_t start, size_t end) const {
-    const auto [entry, inserted] = clusterMatches_.try_emplace(text_.substr(start, end - start));
+  /// requires per-cluster composite matching, or for the part of such a cluster if \p purpose says
+  /// so. Repeated clusters reuse the first answer, bounding the coverage queries per span by its
+  /// distinct missing clusters.
+  ClusterMatch matchCluster(size_t start, size_t end, Purpose purpose) const {
+    auto& matches = purpose == Purpose::Part ? partMatches_ : clusterMatches_;
+    const auto [entry, inserted] = matches.try_emplace(text_.substr(start, end - start));
     if (inserted) {
       // INVARIANT: Check the coverage first, because a backend may report `.notdef` for a joiner
       // that the face need not map. Resolve the candidates before the exhaustion check, because
       // that applies the element's minimum grant.
-      const size_t primaryBytes = composite_ ? 0 : coveredBytes(run_.font, start, end);
+      const size_t primaryBytes = composite_ ? 0 : coveredBytes(run_.font, start, end, purpose);
       if (primaryBytes == end - start) {
         entry->second = {run_.font, primaryBytes};
-      } else if (!candidates().empty() && !fallback_.coverage.exhausted()) {
-        entry->second = findMatch(start, end, primaryBytes);
+      } else if (!candidates().empty() && !fallback_.coverage.exhausted(purpose)) {
+        entry->second = findMatch(start, end, primaryBytes, purpose);
       }
     }
     return entry->second;
@@ -8680,42 +8698,53 @@ private:
 
   /// Whether \p font's `unicode-range` includes every non-joiner codepoint of [start, end).
   bool coversUnicodeRange(FontHandle font, size_t start, size_t end) const {
-    for (size_t position = start; position < end;) {
-      const uint32_t codepoint = decodeUtf8(text_, position);
-      if (!IsClusterJoiner(codepoint) &&
-          !fallback_.fontManager.unicodeRangeIncludes(font, codepoint)) {
-        return false;
-      }
-    }
-    return true;
+    return unicodeRangeEnd(font, start, end) == end;
   }
 
-  /// Number of bytes from \p start to the first codepoint in [start, end), other than a joiner,
-  /// that \p font does not map or that its `unicode-range` excludes.
-  size_t coveredBytes(FontHandle font, size_t start, size_t end) const {
+  /// Position of the first codepoint in [start, end), other than a joiner, that \p font's
+  /// `unicode-range` excludes, or \p end.
+  size_t unicodeRangeEnd(FontHandle font, size_t start, size_t end) const {
     for (size_t position = start; position < end;) {
       const size_t codepointStart = position;
       const uint32_t codepoint = decodeUtf8(text_, position);
       if (!IsClusterJoiner(codepoint) &&
-          (!fallback_.fontManager.unicodeRangeIncludes(font, codepoint) ||
-           !fallback_.coverage.covers(backend_, font, run_.usedFontSizePx, codepoint))) {
+          !fallback_.fontManager.unicodeRangeIncludes(font, codepoint)) {
+        return codepointStart;
+      }
+    }
+    return end;
+  }
+
+  /// Number of bytes from \p start to the first codepoint in [start, end), other than a joiner,
+  /// that \p font does not map or that its `unicode-range` excludes.
+  size_t coveredBytes(FontHandle font, size_t start, size_t end, Purpose purpose) const {
+    const size_t rangeEnd = unicodeRangeEnd(font, start, end);
+    if (rangeEnd != end) {
+      // INVARIANT: This face can only match a part, so its queries use the allowance for parts.
+      purpose = Purpose::Part;
+    }
+    for (size_t position = start; position < rangeEnd;) {
+      const size_t codepointStart = position;
+      const uint32_t codepoint = decodeUtf8(text_, position);
+      if (!IsClusterJoiner(codepoint) &&
+          !fallback_.coverage.covers(backend_, font, run_.usedFontSizePx, codepoint, purpose)) {
         return codepointStart - start;
       }
     }
-    return end - start;
+    return rangeEnd - start;
   }
 
   /// The first fallback face covering the cluster at [start, end), or else the face covering the
   /// longest part from its start. For a part, the listed families come before all other faces, and
   /// the first of several equal faces is used. \p primaryBytes is the length of the part that the
   /// primary face covers, or zero if the primary face is one of the candidates.
-  ClusterMatch findMatch(size_t start, size_t end, size_t primaryBytes) const {
+  ClusterMatch findMatch(size_t start, size_t end, size_t primaryBytes, Purpose purpose) const {
     const std::vector<FontHandle>& faces = candidates();
     ClusterMatch listed;
     ClusterMatch other;
     updateLongest(listed, run_.font, primaryBytes);
     for (size_t index = 0; index < faces.size(); ++index) {
-      const size_t covered = coveredBytes(faces[index], start, end);
+      const size_t covered = coveredBytes(faces[index], start, end, purpose);
       if (covered == end - start) {
         return {faces[index], covered};
       }
@@ -8795,6 +8824,8 @@ private:
   bool composite_ = false;
   /// Matches keyed by cluster text, which views the span text.
   mutable std::unordered_map<std::string_view, ClusterMatch> clusterMatches_;
+  /// Matches for parts of clusters, keyed in the same way.
+  mutable std::unordered_map<std::string_view, ClusterMatch> partMatches_;
   mutable std::vector<FontHandle> candidates_;
   /// Number of \ref candidates_ that belong to the listed families. They come first.
   mutable size_t listedCandidates_ = 0;
