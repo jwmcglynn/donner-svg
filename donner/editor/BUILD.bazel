@@ -184,6 +184,7 @@ donner_cc_library(
         ":pan_cursor_svg",
         ":path_modify_cursor_svg",
         ":pen_cursor_svg",
+        ":preview_cursor",
         ":rotate_cursor_svg",
         ":scale_cursor_svg",
         ":editor_cursor",
@@ -196,6 +197,18 @@ donner_cc_library(
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "@glfw",
+    ],
+)
+
+donner_cc_library(
+    name = "preview_cursor",
+    srcs = ["PreviewCursor.cc"],
+    hdrs = ["PreviewCursor.h"],
+    deps = [
+        "//donner/base",
+        "//donner/base/encoding:base64",
+        "//donner/svg",
+        "//donner/svg/renderer:renderer_image_io",
     ],
 )
 
@@ -1478,6 +1491,7 @@ donner_cc_library(
         ":native_dialog_coordinator",
         ":paint_popup_controller",
         ":pen_tool",
+        ":preview_cursor",
         ":render_coordinator",
         ":render_pane_presenter",
         ":rotate_cursor_set",

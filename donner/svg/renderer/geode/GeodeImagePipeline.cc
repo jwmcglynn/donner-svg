@@ -40,18 +40,14 @@ GeodeImagePipeline::GeodeImagePipeline(gpu::Device& device, gpu::TextureFormat c
 
   shaderModule_ = UnwrapOrAbort(createImageBlitShader(device), "ImageBlit shader module");
 
-  // ----- Fragment / blending -----
-  // Same premultiplied-source-over as the Slug fill pipeline. The fragment
-  // shader premultiplies the straight-alpha texture sample before emitting
-  // the color so this blend equation is correct.
+  // INVARIANT: The shader must output premultiplied color, also for a texture with straight alpha.
+  // This blend does not multiply the source by its alpha.
   const gpu::BlendState blend{
       gpu::BlendComponent{gpu::BlendFactor::One, gpu::BlendFactor::OneMinusSrcAlpha,
                           gpu::BlendOperation::Add},
       gpu::BlendComponent{gpu::BlendFactor::One, gpu::BlendFactor::OneMinusSrcAlpha,
                           gpu::BlendOperation::Add}};
 
-  // ----- Render pipeline -----
-  // No vertex buffers - the shader generates corners from vertex_index.
   gpu::RenderPipelineDescriptor descriptor{
       "GeodeImageBlit",
       pipelineLayout_,
@@ -65,23 +61,19 @@ GeodeImagePipeline::GeodeImagePipeline(gpu::Device& device, gpu::TextureFormat c
   pipeline_ =
       UnwrapOrAbort(device.createRenderPipeline(descriptor), "GeodeImageBlit createRenderPipeline");
 
-  // A mix-blend-mode shader computes the complete result using a frozen destination. Applying
-  // source-over again double-counts the backdrop wherever the result has partial alpha.
+  // INVARIANT: Do not blend. The shader output already includes the backdrop, and source-over would
+  // count it twice wherever the result has partial alpha.
   descriptor.label = "GeodeImageComposite";
   descriptor.fragment.targets.front().blend.reset();
   compositePipeline_ = UnwrapOrAbort(device.createRenderPipeline(descriptor),
                                      "GeodeImageComposite createRenderPipeline");
 
-  // ----- Samplers -----
-  // Linear (bilinear) sampler - the default for SVG's "smooth" image
-  // rendering. Clamp-to-edge addressing is the WebGPU sampler default.
   linearSampler_ =
       UnwrapOrAbort(device.createSampler(gpu::SamplerDescriptor{
                         "GeodeImageBlitLinear", gpu::FilterMode::Linear, gpu::FilterMode::Linear,
                         gpu::AddressMode::ClampToEdge, gpu::AddressMode::ClampToEdge}),
                     "GeodeImageBlitLinear createSampler");
 
-  // Nearest sampler for crisp-edge and explicit nearest sampling.
   nearestSampler_ =
       UnwrapOrAbort(device.createSampler(gpu::SamplerDescriptor{
                         "GeodeImageBlitNearest", gpu::FilterMode::Nearest, gpu::FilterMode::Nearest,

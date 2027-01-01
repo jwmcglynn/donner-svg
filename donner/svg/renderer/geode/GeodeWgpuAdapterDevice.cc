@@ -1,8 +1,6 @@
-// Exactly one translation unit in the binary must define `WEBGPU_CPP_IMPLEMENTATION` before
-// including `<webgpu/webgpu.hpp>`. The header ships the body of every C++ wrapper method inside a
-// `#ifdef WEBGPU_CPP_IMPLEMENTATION` block; without this define the wrapper methods are declared
-// but never defined, and linking fails with unresolved `wgpu::Instance::requestAdapter` and
-// friends.
+// INVARIANT: Define this in exactly one translation unit, before `<webgpu/webgpu.hpp>` is included.
+// The header has the bodies of its C++ wrapper methods only under this macro, so linking fails when
+// no file defines it.
 #define WEBGPU_CPP_IMPLEMENTATION
 #include "donner/svg/renderer/geode/GeodeWgpuAdapterDevice.h"
 
@@ -148,21 +146,19 @@ void OnUncapturedError(WGPUDevice const* /*device*/, WGPUErrorType type, WGPUStr
 /// Device-lost callback wired onto a selected device. Fires at most once per device; `userdata1`
 /// carries a retained reference to the root's loss condition so a spontaneous callback can
 /// outlive everything that registered it. A driver-reported loss sets the same condition that
-/// bounded-wait timeouts set, so both failure modes surface as one detectable state.
+/// bounded-wait timeouts set, so both failure modes surface as one detectable state. A loss that
+/// teardown causes, by destroying the device or dropping the instance, is expected and not
+/// reported.
 void OnDeviceLost(WGPUDevice const* /*device*/, WGPUDeviceLostReason reason, WGPUStringView message,
                   void* userdata1, void* /*userdata2*/) {
   const std::shared_ptr<gpu::DeviceLostState> state = ConsumeDeviceLostCallbackState(userdata1);
   if (reason == WGPUDeviceLostReason_Destroyed || reason == WGPUDeviceLostReason_InstanceDropped) {
-    // Expected teardown paths, not a driver failure.
     return;
   }
   std::fprintf(stderr, "[Geode/wgpu-native] Device lost (reason=%d): %.*s\n",
                static_cast<int>(reason), static_cast<int>(message.length),
                message.data ? message.data : "");
   if (state) {
-    // Route through the shared declarer rather than storing the flag: it is what leaves
-    // `timedOutSite` empty, which is how a report tells a driver-reported loss from one a bounded
-    // wait's deadline discovered.
     gpu::DeclareDeviceLost(*state);
   }
 }
@@ -362,17 +358,15 @@ std::shared_ptr<WgpuReferenceRoot> SelectWgpuReferenceRoot(
     std::string_view label, std::shared_ptr<gpu::DeviceLostState> lostState) {
   GeodeWgpuRoots handles;
   PartialSelection partial(handles);
-  // 1. Create the instance. `wgpuCreateInstance` is synchronous and never blocks on I/O; the
-  //    returned handle is the root of the object graph.
   const wgpu::BackendType backendType = RequestedBackend();
   handles.instance = CreateSelectionInstance(backendType);
   if (!handles.instance) {
     std::fprintf(stderr, "[Geode/wgpu-native] wgpuCreateInstance returned null\n");
     return nullptr;
   }
-  // 2. Request an adapter. The synchronous form in webgpu-cpp internally calls the async C API
-  //    with a lambda that parks the result on the stack - wgpu-native invokes the callback before
-  //    returning from the request, so the sync form is safe on native targets.
+  // INVARIANT: Use the blocking forms of `requestAdapter` and `requestDevice` only with
+  // wgpu-native. They give the callback a pointer into their own stack frame, which is safe only
+  // because wgpu-native runs the callback before the request returns.
   wgpu::RequestAdapterOptions adapterOptions = {};
   adapterOptions.backendType = backendType;
   adapterOptions.forceFallbackAdapter = wgpuForceFallbackAdapterRequested();
@@ -388,22 +382,15 @@ std::shared_ptr<WgpuReferenceRoot> SelectWgpuReferenceRoot(
     }
   }
 
-  // 3. Create the device. Error diagnostics are wired through the descriptor; the callbacks stay
-  //    valid for the device's lifetime.
   wgpu::DeviceDescriptor deviceDesc = {};
   deviceDesc.label = wgpu::StringView{label};
   deviceDesc.uncapturedErrorCallbackInfo.callback = OnUncapturedError;
   deviceDesc.uncapturedErrorCallbackInfo.userdata1 = nullptr;
   deviceDesc.uncapturedErrorCallbackInfo.userdata2 = nullptr;
 
-  // Only a null device return is retried here. The deterministic failures (null instance, no
-  // adapter for the requested backend) already returned above, and a device lost after successful
-  // creation is out of scope.
   for (int attempt = 0;; ++attempt) {
-    // A fresh retained loss-condition reference per attempt: each successfully created device
-    // eventually consumes its userdata exactly once through OnDeviceLost, including the
-    // Destroyed-at-teardown delivery. An attempt that returns a null device strands at most one
-    // small retained block, bounded by the retry count.
+    // INVARIANT: Create a new token for each attempt. A failed attempt frees its token below, so a
+    // device created by a later attempt would call back with a dangling pointer.
     handles.deviceLostCallbackToken = CreateDeviceLostCallbackToken(lostState);
     deviceDesc.deviceLostCallbackInfo.mode = wgpu::CallbackMode::AllowSpontaneous;
     deviceDesc.deviceLostCallbackInfo.callback = OnDeviceLost;
@@ -422,7 +409,6 @@ std::shared_ptr<WgpuReferenceRoot> SelectWgpuReferenceRoot(
     }
   }
 
-  // 4. Grab the default queue.
   handles.queue = handles.device.getQueue();
   if (!handles.queue) {
     std::fprintf(stderr, "[Geode/wgpu-native] Failed to get queue.\n");
@@ -458,9 +444,8 @@ WgpuReferenceRoot::WgpuReferenceRoot(GeodeWgpuRoots handles,
 
 WgpuReferenceRoot::~WgpuReferenceRoot() {
   if (lostState_->lost.load(std::memory_order_acquire)) {
-    // A lost device is a process-fatal condition for GPU rendering, and releasing it calls into a
-    // driver that has stopped answering. Leak one root's worth of driver objects rather than risk
-    // a blocking call into a hung driver.
+    // INVARIANT: Leak the driver objects of a lost root. Releasing them calls into a driver that
+    // has stopped answering, and that call can block forever.
     ReleaseDeviceLostCallbackToken(handles_.deviceLostCallbackToken, /*callbackCannotRun=*/false);
     return;
   }
@@ -796,17 +781,16 @@ void ApplyBindingType(wgpu::BindGroupLayoutEntry& entry,
 GeodeWgpuAdapterDevice::GeodeWgpuAdapterDevice(std::shared_ptr<const WgpuReferenceRoot> root)
     : root_(std::move(root)) {
   UTILS_RELEASE_ASSERT(root_ != nullptr);
-  // Every runtime device over one backend root answers the same question about whether that root
-  // has stopped answering, so take the root's condition rather than minting a private one.
+  // INVARIANT: Share the root's loss condition. With private ones, the runtime devices over one
+  // root would disagree on whether that root still answers.
   adoptLostState(root_->lostState());
 }
 
 GeodeWgpuAdapterDevice::~GeodeWgpuAdapterDevice() {
-  // Wait for in-flight submissions so deferred destructions drain before the slot vectors
-  // release the remaining wgpu objects. On timeout teardown proceeds anyway: wgpu retains every
-  // resource referenced by a submitted command buffer until it completes. That tolerance is why
-  // the drain declares nothing - it is nobody's deadline, it overruns on a loaded host, and the
-  // other contexts over this root are still rendering through it.
+  // INVARIANT: Drain the submitted work first, so that deferred destructions run before the slot
+  // tables release the remaining wgpu objects. A timeout is safe, because wgpu keeps every resource
+  // of a submitted command buffer until it completes. It must not declare a loss: a loaded host can
+  // overrun the budget while other contexts still render through this root.
   if (lastSubmittedSerial() > completedSerial()) {
     waitForSerialBounded(lastSubmittedSerial(), kTeardownDrainSeconds, LossOnTimeout::Tolerate);
   }
@@ -814,8 +798,6 @@ GeodeWgpuAdapterDevice::~GeodeWgpuAdapterDevice() {
 }
 
 uint64_t GeodeWgpuAdapterDevice::completedSerial() const {
-  // The ceiling is `kNoCompletedSerialCeiling` outside the tests that hold submitted work
-  // incomplete, so this is the backend's own answer everywhere else.
   return std::min(completionState_->completedSerial.load(std::memory_order_acquire),
                   completedSerialCeiling_.load(std::memory_order_relaxed));
 }
@@ -839,18 +821,17 @@ bool GeodeWgpuAdapterDevice::waitForSerialBounded(uint64_t serial, double timeou
       return true;
     }
     if (isLost()) {
-      // Nothing will complete on a lost device, so the budget is not spent waiting for something
-      // that can never arrive - and polling a lost wgpu device is what hangs on some drivers.
+      // INVARIANT: Return before the poll. Nothing completes on a lost device, and polling one
+      // hangs on some drivers.
       return false;
     }
     if (std::chrono::steady_clock::now() >= deadline) {
       return giveUpOnSerialWait(start, timeoutSeconds, onTimeout);
     }
-    // Never a blocking poll: one that waits for pending work cannot be interrupted at the
-    // deadline, so a stalled submission would hold the caller in the driver indefinitely. A
-    // nonblocking poll runs whatever completion callbacks are ready, outside the lock because
-    // they complete through it, and the rest of the slice waits for a completion another
-    // thread's poll delivers.
+    // INVARIANT: Never use a blocking poll. It cannot be interrupted at the deadline, so a stalled
+    // submission would hold the caller in the driver. Poll without the lock, because the completion
+    // callbacks that the poll runs take it. The wait below is for completions that another thread's
+    // poll delivers.
     root_->device().poll(false, nullptr);
     std::unique_lock lock(state.mutex);
     state.progressed.wait_until(
@@ -861,12 +842,7 @@ bool GeodeWgpuAdapterDevice::waitForSerialBounded(uint64_t serial, double timeou
 
 bool GeodeWgpuAdapterDevice::giveUpOnSerialWait(std::chrono::steady_clock::time_point start,
                                                 double timeoutSeconds, LossOnTimeout onTimeout) {
-  // A budget of zero is a question about what is already known rather than a wait, so its
-  // negative answer is no evidence that the device stopped answering.
   if (onTimeout == LossOnTimeout::Declare && timeoutSeconds > 0.0) {
-    // Report the wait that actually ran, not the budget it was given: the budget is a constant
-    // the reader already knows, while the measurement says whether the wait gave up on schedule
-    // or overran under load.
     markLostAfterWaitTimeout(gpu::DeviceLostWaitSite::QueueIdle,
                              std::chrono::duration_cast<std::chrono::milliseconds>(
                                  std::chrono::steady_clock::now() - start),
@@ -882,8 +858,6 @@ bool GeodeWgpuAdapterDevice::onOwnsTextureBacking(uint32_t slotIndex) const {
 
 void GeodeWgpuAdapterDevice::onDestroyTextureBacking(uint32_t slotIndex) {
   if (slotIndex < slotTextures_.size()) {
-    // A registration of a sibling's export leaves `ownedTexture` empty, so this destroys only
-    // what this adapter allocated; the sibling's texture is left to the sibling.
     slotTextures_[slotIndex].ownedTexture.destroyBackingAndReset();
   }
 }
@@ -956,8 +930,8 @@ gpu::Status GeodeWgpuAdapterDevice::onRegisterTexture(uint32_t slotIndex,
     return GpuError{GpuErrorType::DeviceMismatch,
                     "registerTexture: the owning adapter submits to a different queue"};
   }
-  // A registration names the texture without allocating it, so nothing is counted, and the empty
-  // owned handle is what makes onOwnsTextureBacking report it as borrowed.
+  // INVARIANT: Leave the owned handle empty. It marks the texture as borrowed, and an owned one
+  // would let this adapter destroy a texture that its sibling still uses.
   SetSlot(slotTextures_, slotIndex,
           TextureSlot{ScopedWgpuHandle<wgpu::Texture>(), exported.texture()});
   return OkStatus();
@@ -1000,15 +974,11 @@ gpu::Status GeodeWgpuAdapterDevice::onMapBufferAsync(uint32_t mappingSlotIndex,
                     std::format("buffer slot {} has no wgpu buffer", bufferSlotIndex)};
   }
   if (isLost()) {
-    // A lost device never delivers the completion, so refuse the map rather than hand back a
-    // handle whose wait can only ever run out its budget.
     return GpuError{GpuErrorType::InvalidState, "the device is lost, so buffers cannot be mapped"};
   }
 
   MappingSlot slot;
   slot.completion = new MappingSlot::Completion();
-  // The completion keeps a reference of its own, so a map abandoned in flight still has a buffer
-  // to unmap once it finishes.
   slot.completion->buffer = buffer;
   slot.completion->buffer.addRef();
   slot.buffer = buffer;
@@ -1021,14 +991,13 @@ gpu::Status GeodeWgpuAdapterDevice::onMapBufferAsync(uint32_t mappingSlotIndex,
     auto* completion = static_cast<MappingSlot::Completion*>(userdata1);
     completion->ok.store(status == WGPUMapAsyncStatus_Success, std::memory_order_relaxed);
     completion->done.store(true, std::memory_order_release);
-    // The mapping may already be gone, in which case nothing else can give the buffer back.
     completion->unmapIfAbandoned();
     completion->release();
   };
   callbackInfo.userdata1 = slot.completion;
   callbackInfo.userdata2 = nullptr;
-  // Spontaneous delivery is what lets a wait slice observe the completion from inside the
-  // backend call it makes, rather than only at an explicit processing point.
+  // INVARIANT: Allow spontaneous callbacks. The wait slices only poll the device, so nothing would
+  // serve a callback that waits for the instance to process events.
   callbackInfo.mode = wgpu::CallbackMode::AllowSpontaneous;
   slot.mapFuture = buffer.mapAsync(wgpu::MapMode::Read, offsetBytes, byteCount, callbackInfo);
 
@@ -1038,11 +1007,8 @@ gpu::Status GeodeWgpuAdapterDevice::onMapBufferAsync(uint32_t mappingSlotIndex,
 
 gpu::MapSliceState GeodeWgpuAdapterDevice::sliceStateOf(
     const MappingSlot::Completion& completion) const {
-  // Total over the completion state on purpose. A wait that returns without the map having
-  // completed - a timed wait that expired, a poll that found nothing - has learned nothing about
-  // whether the map will succeed, and reading only the success flag there reports a map that is
-  // merely not finished yet as a failed one. Every caller reads the state through here so that
-  // mistake cannot be made at one site and not another.
+  // INVARIANT: Read `ok` only after `done`. It is false until the map completes, so on its own it
+  // reports an unfinished map as a failed one.
   if (completion.done.load(std::memory_order_acquire)) {
     return completion.ok.load(std::memory_order_relaxed) ? gpu::MapSliceState::Ready
                                                          : gpu::MapSliceState::Failed;
@@ -1068,25 +1034,20 @@ gpu::MapSliceReport GeodeWgpuAdapterDevice::onWaitMappingSlice(uint32_t mappingS
   }
   MappingSlot::Completion& completion = *slotMappings_[mappingSlotIndex].completion;
   if (completion.done.load(std::memory_order_acquire) || isLost()) {
-    // Nothing was waited on, so no completion event was used to learn it.
     return gpu::MapSliceReport{.state = sliceStateOf(completion),
                                .waitKind = gpu::MapWaitKind::Polled};
   }
 
-  // The polls below can run the completion callback or let an abandonment release the record, so
-  // it is retained until the slice ends.
+  // INVARIANT: Retain the completion until the slice ends. The polls below can run the callback,
+  // and the mapping can be abandoned meanwhile, so both other references can go.
   completion.references.fetch_add(1, std::memory_order_relaxed);
   const auto releaseCompletion = [](MappingSlot::Completion* value) { value->release(); };
   const std::unique_ptr<MappingSlot::Completion, decltype(releaseCompletion)> retainedCompletion(
       &completion, releaseCompletion);
   const wgpu::Future future = slotMappings_[mappingSlotIndex].mapFuture;
 
-  // Wait out the slice the caller allowed rather than returning the moment one poll finds
-  // nothing: the waiter's budget is wall time, so a slice that returns immediately turns a map
-  // that is merely not ready yet into a burst of fast calls against that budget.
-  //
-  // Microseconds, not milliseconds: the readback path slices below a millisecond, and rounding
-  // a 100 us slice up to 1 ms would coarsen the cadence that path is tuned to.
+  // INVARIANT: Keep the slice in microseconds. The readback path uses slices below a millisecond,
+  // and rounding those up would delay when it sees a finished map.
   const auto slice = std::chrono::duration_cast<std::chrono::microseconds>(
       std::chrono::duration<double>(sliceSeconds));
 
@@ -1129,12 +1090,8 @@ void GeodeWgpuAdapterDevice::onUnmapBuffer(uint32_t mappingSlotIndex) {
     return;
   }
   MappingSlot& slot = slotMappings_[mappingSlotIndex];
-  // From here the completion is the only thing that can give the buffer back, whether the map
-  // has already finished or is still in flight.
   slot.completion->abandoned.store(true, std::memory_order_release);
   slot.completion->unmapIfAbandoned();
-  // The pending callback holds the other reference and releases it when it runs, so a map that
-  // is still in flight when the mapping is dropped cannot leave the state behind either way.
   slot.completion->release();
   slot.completion = nullptr;
   slot.buffer = wgpu::Buffer();
@@ -1181,7 +1138,7 @@ gpu::Status GeodeWgpuAdapterDevice::onCreateTexture(uint32_t slotIndex,
 
 gpu::Status GeodeWgpuAdapterDevice::onCreateTextureView(
     uint32_t slotIndex, uint32_t textureSlotIndex, const gpu::TextureViewDescriptor& descriptor) {
-  (void)descriptor;  // Views cover the whole texture; wgpu's default view matches.
+  (void)descriptor;
   wgpu::Texture texture = textureSlotIndex < slotTextures_.size()
                               ? slotTextures_[textureSlotIndex].texture
                               : wgpu::Texture();
@@ -1203,14 +1160,14 @@ gpu::Status GeodeWgpuAdapterDevice::onCreateTextureView(
 
 gpu::Status GeodeWgpuAdapterDevice::onCreateSampler(uint32_t slotIndex,
                                                     const gpu::SamplerDescriptor& descriptor) {
-  // `{wgpu::Default}` fills lodMaxClamp and, critically, `maxAnisotropy = 1`, which wgpu-native
-  // validates as non-zero (see GeodeImagePipeline's sampler creation).
   wgpu::SamplerDescriptor samplerDescriptor{wgpu::Default};
   samplerDescriptor.label = wgpuLabel(std::string_view(descriptor.label));
   samplerDescriptor.magFilter = ToWgpuFilterMode(descriptor.magFilter);
   samplerDescriptor.minFilter = ToWgpuFilterMode(descriptor.minFilter);
   samplerDescriptor.addressModeU = ToWgpuAddressMode(descriptor.addressModeU);
   samplerDescriptor.addressModeV = ToWgpuAddressMode(descriptor.addressModeV);
+  // SPEC: WebGPU, section 7.1.2 (Sampler Creation): maxAnisotropy must be at least 1.
+  // `wgpu::Default` leaves it at 0.
   samplerDescriptor.maxAnisotropy = 1;
 
   wgpu::Sampler sampler = root_->device().createSampler(samplerDescriptor);
@@ -1251,8 +1208,6 @@ gpu::Status GeodeWgpuAdapterDevice::onCreateBindGroupLayout(
 
 gpu::Status GeodeWgpuAdapterDevice::onCreateBindGroup(uint32_t slotIndex,
                                                       const gpu::BindGroupDescriptor& descriptor) {
-  // Creation-time layout lookup only (the base class just validated the reference); the created
-  // wgpu bind group retains its layout internally, so encoding never resolves layouts by slot.
   wgpu::BindGroupLayout layout = GetHandle(slotBindGroupLayouts_, descriptor.layout.slotIndex());
   if (!layout) {
     return GpuError{
@@ -1353,8 +1308,6 @@ gpu::Status GeodeWgpuAdapterDevice::onCreateShaderModule(
     return GpuError{GpuErrorType::Unsupported, "the wgpu adapter compiles WGSL only"};
   }
 
-  // Same WGSL chaining as GeodeShaders.cc's createShaderFromWgsl: the source text rides a
-  // ShaderSourceWGSL chained struct whose sType `setDefault()` fills in.
   const std::string_view source(descriptor.sourceText);
   wgpu::ShaderSourceWGSL wgslSource{wgpu::Default};
   wgslSource.code.data = source.data();
@@ -1389,7 +1342,8 @@ gpu::Status GeodeWgpuAdapterDevice::onCreateRenderPipeline(
                                 std::string_view(descriptor.label))};
   }
 
-  // Per-buffer attribute arrays must stay alive until createRenderPipeline returns.
+  // INVARIANT: Keep the attribute arrays alive until createRenderPipeline returns. The vertex
+  // buffer layouts point into them.
   std::vector<std::vector<wgpu::VertexAttribute>> attributeStorage(
       descriptor.vertex.buffers.size());
   std::vector<wgpu::VertexBufferLayout> vertexBuffers(descriptor.vertex.buffers.size());
@@ -1531,14 +1485,11 @@ bool GeodeWgpuAdapterDevice::clearPipelineSlot(std::string_view resourceName, ui
 }
 
 void GeodeWgpuAdapterDevice::onDestroyResource(std::string_view resourceName, uint32_t slotIndex) {
-  // Clearing a slot releases the owned wgpu reference (imported external textures carry no
-  // owned reference, so their backing object is untouched).
   if (clearResourceSlot(resourceName, slotIndex) || clearPipelineSlot(resourceName, slotIndex)) {
     return;
   }
-  // A resource kind this adapter does not track would leak its wgpu object silently. Loud in
-  // debug so a new kind added to the runtime is wired up here; release-safe no-op (the base
-  // class owns the bookkeeping either way).
+  // INVARIANT: Handle every resource kind of the runtime above. The wgpu objects of a kind that is
+  // missing there leak, and only debug builds report it.
   assert(false && "GeodeWgpuAdapterDevice::onDestroyResource: unknown resource kind");
 }
 
@@ -1549,8 +1500,8 @@ gpu::Status GeodeWgpuAdapterDevice::onWriteBuffer(uint32_t slotIndex, uint64_t o
     return GpuError{GpuErrorType::InvalidState,
                     std::format("buffer slot {} has no wgpu buffer", slotIndex)};
   }
-  // WebGPU's writeBuffer requires 4-byte-aligned offset and size ("GPUQueue.writeBuffer"
-  // validation); fail closed here instead of surfacing an asynchronous device error.
+  // SPEC: WebGPU, section 19.2 (GPUQueue): writeBuffer takes an offset and a size that are
+  // multiples of 4 bytes. Refuse others here, because wgpu does not return the error to the caller.
   if (offsetBytes % 4 != 0 || data.size() % 4 != 0) {
     return GpuError{GpuErrorType::Unsupported,
                     std::format("writeBuffer: offsetBytes {} / byteCount {} must be 4-byte "
@@ -1617,8 +1568,8 @@ gpu::Status GeodeWgpuAdapterDevice::encodeBeginRenderPass(
     colorAttachments[i].storeOp = ToWgpuStoreOp(attachment.storeOp);
     colorAttachments[i].clearValue = {attachment.clearColor[0], attachment.clearColor[1],
                                       attachment.clearColor[2], attachment.clearColor[3]};
-    // Dawn (browser WebGPU) rejects depthSlice=0 on non-3D views; wgpu-native is lenient. Set
-    // the UNDEFINED sentinel for cross-backend compatibility (see GeoEncoder).
+    // SPEC: WebGPU, section 17.1.1.1 (Color Attachments): depthSlice must not be provided for a
+    // view that is not 3D. The zero that the descriptor starts with counts as provided.
     colorAttachments[i].depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
   }
 
@@ -1832,9 +1783,6 @@ gpu::Status GeodeWgpuAdapterDevice::encodeCopyTextureToTexture(
 
 gpu::Status GeodeWgpuAdapterDevice::encodeCommand(EncodingState& state,
                                                   const gpu::Command& command) {
-  // Exhaustive dispatch: every `gpu::Command` alternative has a handler, so adding a new
-  // command to the variant without wiring it here is a compile error instead of a validated,
-  // submitted, "completed", never-executed no-op.
   return std::visit(
       Overloaded{
           [&](const gpu::BeginRenderPassCommand& beginPass) -> gpu::Status {
@@ -1893,8 +1841,8 @@ void GeodeWgpuAdapterDevice::holdSubmittedWorkForTesting(uint64_t completedSeria
 }
 
 void GeodeWgpuAdapterDevice::CompletionState::notifyProgress() {
-  // Taking the lock orders the publication before the wake: a wait that has just checked and is
-  // about to sleep holds it, so it either sees what was published or is asleep for the signal.
+  // INVARIANT: Take the lock before the signal, although it guards nothing here. A waiter holds it
+  // from its check until it sleeps, so without it the signal can fall between the two and be lost.
   { std::scoped_lock lock(mutex); }
   progressed.notify_all();
 }
@@ -1942,8 +1890,8 @@ gpu::Status GeodeWgpuAdapterDevice::encodeSubmittedCommandBuffer(
     return GpuError{GpuErrorType::InvalidState, "wgpu command encoder creation failed"};
   }
 
-  // On any encoding failure, close an open pass before returning so the un-finished command
-  // encoder tears down cleanly, then fail closed.
+  // INVARIANT: End an open pass before returning an error. The caller then drops the encoder
+  // without finishing it, and it must not have an open pass at that point.
   const auto failEncoding = [&state](gpu::Status error) -> gpu::Status {
     if (state.pass) {
       state.pass.get().end();
@@ -1964,7 +1912,6 @@ gpu::Status GeodeWgpuAdapterDevice::encodeSubmittedCommandBuffer(
   }
 
   if (state.pass || state.computePass) {
-    // The encoder state machine guarantees passes are ended before finish; fail closed anyway.
     return failEncoding(
         GpuError{GpuErrorType::InvalidState, "submitted command stream left a pass open"});
   }
@@ -1973,11 +1920,9 @@ gpu::Status GeodeWgpuAdapterDevice::encodeSubmittedCommandBuffer(
 
 gpu::Status GeodeWgpuAdapterDevice::onSubmit(
     uint64_t submissionSerial, std::span<const gpu::SubmittedCommandBuffer> commandBuffers) {
-  // The transitional adapter leaves acceptance to wgpu even after the shared root reports loss;
-  // its queue can answer asynchronously. Native backends refuse a lost root before recording work.
-  // Each submitted buffer gets its own encoder, so the caller's split survives to the queue; they
-  // are finished but not submitted until all of them encode, and then handed over together, which
-  // keeps the submission ordered and completing once.
+  // INVARIANT: Encode every buffer before submitting any, and submit them in one call. A failed
+  // encode then submits nothing, and the submission stays in order and completes once. Unlike the
+  // native backends, this adapter does not refuse a lost root: wgpu decides whether to accept work.
   std::vector<ScopedWgpuHandle<wgpu::CommandBuffer>> finished;
   finished.reserve(commandBuffers.size());
   for (const gpu::SubmittedCommandBuffer& commandBuffer : commandBuffers) {
