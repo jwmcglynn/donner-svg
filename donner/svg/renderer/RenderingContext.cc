@@ -160,6 +160,14 @@ bool IsInstanceRoot(const Registry& registry, Entity entity) {
   return entity == ExternalUseInstanceRoot(registry) && type && type->type() == ElementType::Symbol;
 }
 
+/// Whether \p entity is the root of the content that a `<use>` shows, which inherits from the
+/// `<use>`. The roots of other copies inherit from the place of their element in the document.
+bool IsRootOfUseContent(const Registry& registry, Entity entity) {
+  return registry.all_of<ShadowTreeRootComponent>(entity) &&
+         !registry.all_of<OffscreenBranchPlaceComponent>(entity) &&
+         ReferencedPatternOrMarkerRoot(registry, entity) == entt::null;
+}
+
 /// Whether a limit refused the whole style of an element.
 bool HasOnlyInitialStyle(const ComputedStyleComponent& style) {
   return style.style && style.style->hasOnlyInitialValues;
@@ -542,14 +550,14 @@ public:
     return isLost;
   }
 
-  /// Whether \p element can lack a value that the element in the document inherits. An instance
-  /// that a `<use>` creates inherits from the `<use>`, which counts on its own.
+  /// Whether \p element can lack a value that the element in the document inherits. The content
+  /// that a `<use>` shows inherits from the `<use>`, which counts on its own.
   bool canLackInheritedAnimation(EntityHandle element) const {
     if (registry_.view<const LostInheritedAnimationTag>().empty()) {
       return false;
     }
     Entity entity = element.entity();
-    while (entity != entt::null && !registry_.all_of<ShadowTreeRootComponent>(entity)) {
+    while (entity != entt::null && !IsRootOfUseContent(registry_, entity)) {
       entity = registry_.get<donner::components::TreeComponent>(entity).parent();
     }
     return entity == entt::null;

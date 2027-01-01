@@ -56,8 +56,8 @@ struct LostAnimationTag {};
 
 /**
  * Marks an element that inherits and uses the value of a property whose animation is lost on an
- * element around it, see \ref LostAnimationTag. An instance that a `<use>` creates inherits from
- * the `<use>` instead.
+ * element around it, see \ref LostAnimationTag. The content that a `<use>` shows inherits from the
+ * `<use>` instead.
  */
 struct LostInheritedAnimationTag {};
 

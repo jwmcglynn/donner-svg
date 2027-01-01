@@ -27362,61 +27362,152 @@ TEST_F(RendererRegressionTests, MaskWithAnAnimatedPathOverItsLimitHidesItsElemen
                             tooLong, 40);
 }
 
+/// A mask in a group whose animation is lost past the limit on animation work.
+struct InheritedLossCase {
+  std::string_view label;
+  std::string_view attributes;  ///< Of the group around the mask.
+  std::string_view animation;
+  std::string maskContent;
+  bool isLost;  ///< Whether the mask lacks a value.
+};
+
+/// Draws \p c within the limit, where the mask shows 40 pixels, and past it.
+void ExpectInheritedLoss(const InheritedLossCase& c) {
+  const std::string source = SourceWithMaskInGroup(c.attributes, c.animation, c.maskContent);
+  for (const bool refused : {false, true}) {
+    SCOPED_TRACE(testing::Message() << c.label << ", refused=" << refused);
+    SVGDocument document = ParseSvg(
+        refused ? WithContentAtTheEnd(source, TooMuchAnimationWork("dur=\"9s\"")) : source);
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused && c.isLost ? 0 : 40),
+                                           c.label, editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// The content of a mask inherits from the elements around the mask. A lost animation there counts
 /// for each element that takes its value from it.
 TEST_F(RendererRegressionTests, MaskThatInheritsALostAnimationHidesItsElement) {
   const std::string later = R"svg(x="40" width="24" height="64")svg";
-  struct Case {
-    std::string_view label;
-    std::string_view attributes;  ///< Of the group around the mask.
-    std::string_view animation;
-    std::string maskContent;
-    bool isLost;  ///< Whether the mask lacks a value.
-  };
-  for (const Case& c : {
-           Case{"fill", R"(fill="white")", R"svg(<set attributeName="fill" to="black"/>)svg",
-                "<rect " + later + "/>", true},
-           Case{"nested", R"(fill="white")", R"svg(<set attributeName="fill" to="black"/>)svg",
-                "<g><g><rect " + later + "/></g></g>", true},
-           Case{"visibility", R"(visibility="hidden")",
-                R"svg(<set attributeName="visibility" to="visible"/>)svg",
-                "<rect fill=\"black\" " + later + "/>", true},
-           Case{"current_color", R"(color="white")",
-                R"svg(<set attributeName="color" to="black"/>)svg",
-                R"svg(<linearGradient id="r"><stop stop-color="currentColor"/></linearGradient>
+  for (const InheritedLossCase& c : {
+           InheritedLossCase{"fill", R"(fill="white")",
+                             R"svg(<set attributeName="fill" to="black"/>)svg",
+                             "<rect " + later + "/>", true},
+           InheritedLossCase{"nested", R"(fill="white")",
+                             R"svg(<set attributeName="fill" to="black"/>)svg",
+                             "<g><g><rect " + later + "/></g></g>", true},
+           InheritedLossCase{"visibility", R"(visibility="hidden")",
+                             R"svg(<set attributeName="visibility" to="visible"/>)svg",
+                             "<rect fill=\"black\" " + later + "/>", true},
+           InheritedLossCase{
+               "current_color", R"(color="white")",
+               R"svg(<set attributeName="color" to="black"/>)svg",
+               R"svg(<linearGradient id="r"><stop stop-color="currentColor"/></linearGradient>
                       <rect fill="url(#r)" )svg" +
-                    later + "/>",
-                true},
-           Case{"use", R"(fill="white")", R"svg(<set attributeName="fill" to="black"/>)svg",
-                "<defs><rect id=\"b\" " + later + "/></defs><use href=\"#b\"/>", true},
+                   later + "/>",
+               true},
+           InheritedLossCase{"use", R"(fill="white")",
+                             R"svg(<set attributeName="fill" to="black"/>)svg",
+                             "<defs><rect id=\"b\" " + later + "/></defs><use href=\"#b\"/>", true},
+           InheritedLossCase{
+               "use_of_group", R"(fill="white")", R"svg(<set attributeName="fill" to="black"/>)svg",
+               "<defs><g id=\"b\"><rect " + later + "/></g></defs><use href=\"#b\"/>", true},
+           InheritedLossCase{
+               "pattern", R"(fill="white")", R"svg(<set attributeName="fill" to="black"/>)svg",
+               R"svg(<pattern id="r" patternUnits="userSpaceOnUse" width="64" height="64">
+                     <rect width="64" height="64"/></pattern><rect fill="url(#r)" )svg" +
+                   later + "/>",
+               true},
+           InheritedLossCase{
+               "pattern_with_template", R"(fill="white")",
+               R"svg(<set attributeName="fill" to="black"/>)svg",
+               R"svg(<pattern id="t" patternUnits="userSpaceOnUse" width="64" height="64">
+                     <rect width="64" height="64"/></pattern><pattern id="r" href="#t"/>
+                     <rect fill="url(#r)" )svg" +
+                   later + "/>",
+               true},
+           InheritedLossCase{"marker", R"(fill="white")",
+                             R"svg(<set attributeName="fill" to="black"/>)svg",
+                             R"svg(<marker id="r" markerUnits="userSpaceOnUse" markerWidth="24"
+                     markerHeight="64"><rect width="24" height="64"/></marker>
+                     <path d="M40 0H41" fill="none" marker-start="url(#r)"/>)svg",
+                             true},
+           // The group uses the color for its own mask.
+           InheritedLossCase{
+               "mask_gradient", R"(color="transparent")",
+               R"svg(<set attributeName="color" to="black"/>)svg",
+               R"svg(<g style="mask-image: linear-gradient(currentColor, currentColor)">
+                     <rect color="black" )svg" +
+                   later + "/></g>",
+               true},
            // The element has a value of its own.
-           Case{"own_value", R"(fill="white")", R"svg(<set attributeName="fill" to="black"/>)svg",
-                "<g fill=\"black\"><rect " + later + "/></g>", false},
+           InheritedLossCase{"own_value", R"(fill="white")",
+                             R"svg(<set attributeName="fill" to="black"/>)svg",
+                             "<g fill=\"black\"><rect " + later + "/></g>", false},
            // A mask, group, gradient or stop does not show the fill that it inherits.
-           Case{"resource", R"(fill="white")", R"svg(<set attributeName="fill" to="black"/>)svg",
-                R"svg(<linearGradient id="r"><stop stop-color="black"/></linearGradient>
+           InheritedLossCase{
+               "resource", R"(fill="white")", R"svg(<set attributeName="fill" to="black"/>)svg",
+               R"svg(<linearGradient id="r"><stop stop-color="black"/></linearGradient>
                       <g><rect fill="url(#r)" )svg" +
-                    later + "/></g>",
-                false},
+                   later + "/></g>",
+               false},
            // The instance inherits from the `<use>`, which has a value of its own.
-           Case{"use_with_own_value", R"(fill="white")",
-                R"svg(<set attributeName="fill" to="black"/><defs><rect id="b" x="40" width="24"
+           InheritedLossCase{
+               "use_with_own_value", R"(fill="white")",
+               R"svg(<set attributeName="fill" to="black"/><defs><rect id="b" x="40" width="24"
                       height="64"/></defs>)svg",
-                R"svg(<use href="#b" fill="black"/>)svg", false},
+               R"svg(<use href="#b" fill="black"/>)svg", false},
+           InheritedLossCase{"use_of_group_with_own_value", R"(fill="white")",
+                             R"svg(<set attributeName="fill" to="black"/>)svg",
+                             "<defs><g id=\"b\"><rect " + later +
+                                 "/></g></defs><use href=\"#b\" fill=\"black\"/>",
+                             false},
            // This property does not inherit.
-           Case{"opacity", R"(opacity="0.5")", R"svg(<set attributeName="opacity" to="1"/>)svg",
-                "<rect fill=\"black\" " + later + "/>", false},
+           InheritedLossCase{"opacity", R"(opacity="0.5")",
+                             R"svg(<set attributeName="opacity" to="1"/>)svg",
+                             "<rect fill=\"black\" " + later + "/>", false},
        }) {
-    const std::string source = SourceWithMaskInGroup(c.attributes, c.animation, c.maskContent);
-    for (const bool refused : {false, true}) {
-      SCOPED_TRACE(testing::Message() << c.label << ", refused=" << refused);
-      SVGDocument document = ParseSvg(
-          refused ? WithContentAtTheEnd(source, TooMuchAnimationWork("dur=\"9s\"")) : source);
-      for (const RendererBitmap& frame : DrawThreeFrames(document)) {
-        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused && c.isLost ? 0 : 40),
-                                             c.label, editor::tests::PixelmatchIdentityParams());
-      }
-    }
+    ExpectInheritedLoss(c);
+  }
+}
+
+/// The same for a group that uses what it inherits for its filter, and for the element that a
+/// `<feImage>` shows, which inherits from its own place in the document.
+TEST_F(RendererRegressionTests, MaskWithAFilterThatInheritsALostAnimationHidesItsElement) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  const std::string image =
+      R"svg(<filter id="e" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"
+            color-interpolation-filters="sRGB"><feImage href="#t"/></filter>
+            <rect width="64" height="64" fill="white" filter="url(#e)"/>)svg";
+  const std::string shadow =
+      R"svg(filter="drop-shadow(24px 0 0 currentColor)">
+            <rect x="16" width="24" height="64" fill="white" color="black"/></g>)svg";
+  for (const InheritedLossCase& c : {
+           InheritedLossCase{"drop_shadow", R"(color="white")",
+                             R"svg(<set attributeName="color" to="black"/>)svg", "<g " + shadow,
+                             true},
+           InheritedLossCase{"drop_shadow_with_own_color", R"(color="white")",
+                             R"svg(<set attributeName="color" to="black"/>)svg",
+                             "<g color=\"black\" " + shadow, false},
+           InheritedLossCase{
+               "fill_paint", R"(fill="white")", R"svg(<set attributeName="fill" to="black"/>)svg",
+               R"svg(<filter id="e" filterUnits="userSpaceOnUse" x="40" y="0" width="24" height="64"
+                     color-interpolation-filters="sRGB"><feOffset in="FillPaint"/></filter>
+                     <g filter="url(#e)"><rect width="64" height="64" fill="white"/></g>)svg",
+               true},
+           InheritedLossCase{
+               "image", R"(fill="white")", R"svg(<set attributeName="fill" to="black"/>)svg",
+               R"svg(<defs><g id="t"><rect x="40" width="24" height="64"/></g></defs>)svg" + image,
+               true},
+           InheritedLossCase{
+               "image_with_own_value", R"(fill="white")",
+               R"svg(<set attributeName="fill" to="black"/>)svg",
+               R"svg(<defs><g id="t" fill="black"><rect x="40" width="24" height="64"/></g>
+                     </defs>)svg" +
+                   image,
+               false},
+       }) {
+    ExpectInheritedLoss(c);
   }
 }
 

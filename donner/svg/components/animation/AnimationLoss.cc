@@ -56,9 +56,9 @@ bool InheritsProperty(const Registry& registry, Entity entity, std::string_view 
   return result;
 }
 
-/// Whether an element of type \p type uses the inherited property \p name itself, and does not only
-/// pass it on to its children.
-bool UsesInheritedProperty(ElementType type, std::string_view name) {
+/// Whether \p entity uses the inherited property \p name itself, and does not only pass it on to
+/// its children. \p entity has a computed style.
+bool UsesInheritedProperty(const Registry& registry, Entity entity, std::string_view name) {
   constexpr std::array kTypesWithoutPaint = {
       ElementType::A,    ElementType::ClipPath,       ElementType::Defs,
       ElementType::G,    ElementType::LinearGradient, ElementType::Marker,
@@ -70,11 +70,17 @@ bool UsesInheritedProperty(ElementType type, std::string_view name) {
       name == "color-interpolation-filters") {
     return true;
   }
+  const ElementType type = registry.get<ElementTypeComponent>(entity).type();
   // INVARIANT: The colors of a stop or a filter primitive can be `currentColor`.
   if (type == ElementType::Stop || IsFilterElementFamily(type)) {
     return name == "color";
   }
-  return std::ranges::find(kTypesWithoutPaint, type) == kTypesWithoutPaint.end();
+  // INVARIANT: The filter of a group can read the paint of the group. Its colors, and those of a
+  // gradient in `mask-image`, can be `currentColor`.
+  const PropertyRegistry& style = *registry.get<ComputedStyleComponent>(entity).properties();
+  const auto* filter = style.filter.getStoredValue();
+  return (filter != nullptr && !filter->empty()) || (name == "color" && style.hasMaskLayers()) ||
+         std::ranges::find(kTypesWithoutPaint, type) == kTypesWithoutPaint.end();
 }
 
 /// Marks the elements that lack the value of an animation, and the elements that inherit it.
@@ -119,7 +125,7 @@ private:
            child = registry_.get<donner::components::TreeComponent>(child).nextSibling()) {
         if (!registry_.all_of<ShadowEntityComponent>(child) &&
             InheritsProperty(registry_, child, property)) {
-          if (UsesInheritedProperty(registry_.get<ElementTypeComponent>(child).type(), property)) {
+          if (UsesInheritedProperty(registry_, child, property)) {
             registry_.emplace_or_replace<LostInheritedAnimationTag>(child);
           }
           pending.push_back(child);
