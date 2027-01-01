@@ -1018,12 +1018,18 @@ struct StraightDecorationSegment {
     right = std::max(right, end);
   }
 
+  /// Ends the segment if \p glyph does not follow the last glyph in visual order.
   template <typename Fn>
-  void advance(const TextGlyph& glyph, const Fn& segment) {
+  void follow(const TextGlyph& glyph, const Fn& segment) {
     if (!consecutive(glyph)) {
       flush(segment);
     }
     previousOrder = glyph.visualOrder;
+  }
+
+  template <typename Fn>
+  void advance(const TextGlyph& glyph, const Fn& segment) {
+    follow(glyph, segment);
     if (DecorationGlyphVisible(glyph)) {
       add(glyph, segment);
     }
@@ -1164,11 +1170,37 @@ Transform2d LocalFromTurnedFrame(double rotateDegrees) {
   return Transform2d::Rotate(rotateDegrees * MathConstants<double>::kDegToRad);
 }
 
+/// Finds the glyphs of a run on a path that have a part of a line. These are the visible glyphs,
+/// and the characters between them that the font has no glyph for.
+class PathDecorationCoverage {
+public:
+  explicit PathDecorationCoverage(const TextRun& run)
+      : visible_(std::count_if(run.glyphs.begin(), run.glyphs.end(), DecorationGlyphVisible)),
+        visibleLeft_(visible_) {}
+
+  /// Whether \p glyph has a part of the line. Call this once for each glyph of the run, in order.
+  bool covers(const TextGlyph& glyph) {
+    if (DecorationGlyphVisible(glyph)) {
+      --visibleLeft_;
+      return true;
+    }
+    // INVARIANT: A character that does not fit on its path has no glyph and no rotation either, and
+    // its position has no meaning. Only a rotation of zero tells a missing glyph apart.
+    return visibleLeft_ > 0 && visibleLeft_ < visible_ && glyph.glyphIndex == 0 &&
+           glyph.xAdvance > 0 && glyph.textPathLocalRotateDegrees == 0.0;
+  }
+
+private:
+  std::ptrdiff_t visible_;
+  std::ptrdiff_t visibleLeft_;
+};
+
 /// Calls `segment(left, baseline, right, rotation)` for each decoration segment of a horizontal run
 /// on a path, in the frame that is turned by `rotation` degrees. Glyphs on a straight part of the
 /// path share a segment, as they do on a line without a path. On a curve each glyph has its own,
 /// which goes on over the spacing up to the next glyph. A glyph that `rotate` turns has its own
-/// too, up to \ref DecorationEnd.
+/// too, up to \ref DecorationEnd. A character without a glyph has a part of the line if it is
+/// between two glyphs.
 ///
 /// \p visual holds the glyphs in visual order if the run has bidirectional text, or else nothing.
 template <typename SegmentFn>
@@ -1179,6 +1211,7 @@ void ForEachPathSegment(const TextRun& run, std::span<const VisualDecorationGlyp
   const auto withRotation = [&](double left, double baseline, double right) {
     segment(left, baseline, right, current.rotation);
   };
+  PathDecorationCoverage coverage(run);
   double spacingBeforeGlyph = 0;
   ForEachDecorationGlyph(run, visual, [&](const TextGlyph& source, std::size_t chunk) {
     current.nextChunk = chunk;
@@ -1189,22 +1222,23 @@ void ForEachPathSegment(const TextRun& run, std::span<const VisualDecorationGlyp
     TextGlyph glyph = source;
     glyph.xPosition = position.x;
     glyph.yPosition = position.y;
-    const bool visible = DecorationGlyphVisible(glyph);
-    if (visible) {
+    const bool covered = coverage.covers(source);
+    if (covered) {
       if (chunk == current.chunk && (visual.empty() || current.consecutive(glyph))) {
         current.right += spacingBeforeGlyph;
       }
       spacingBeforeGlyph = 0;
     }
-    const bool turned = visible && source.textPathLocalRotateDegrees.value_or(0) != 0;
+    const bool turned = covered && source.textPathLocalRotateDegrees.value_or(0) != 0;
     if (turned) {
       current.flush(withRotation);
       const auto index = static_cast<std::size_t>(&source - run.glyphs.data());
       glyph.xAdvance = DecorationEnd(run, index) - source.xPosition;
     }
     if (!visual.empty()) {
-      current.advance(glyph, withRotation);
-    } else if (visible) {
+      current.follow(glyph, withRotation);
+    }
+    if (covered) {
       current.add(glyph, withRotation);
     }
     if (turned) {

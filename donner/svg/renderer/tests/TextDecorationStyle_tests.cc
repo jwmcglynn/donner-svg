@@ -714,6 +714,133 @@ TEST(TextDecorationStyle, LineOfRightToLeftTextOnACurveCoversTheSpacing) {
   }
 }
 
+/// The lines that the first run of a text emits, and what is left of the work allowance.
+struct EmittedLines {
+  std::vector<std::vector<Vector2d>> parts;  ///< Points of each path.
+  std::size_t remaining = 0;                 ///< Allowance that is left.
+  bool refused = false;                      ///< Whether the allowance refused a part.
+};
+
+/// Emits the solid \p line of the text in \p body, as if the font had no glyph for the characters
+/// at the indices \p missing.
+EmittedLines EmitWithoutGlyphs(std::string_view body, const std::vector<std::size_t>& missing,
+                               TextDecoration line = TextDecoration::Underline,
+                               std::size_t allowance = Path::kMaximumGeometryQueryWork) {
+  auto document = DecorationDocument(body);
+  (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
+  const auto& engine = document.registry().ctx().get<TextEngine>();
+  const auto& runs =
+      engine
+          .ensureComputedTextGeometryComponent(document.querySelector("text")->unsafeEntityHandle())
+          .runs;
+  const auto first = std::find_if(runs.begin(), runs.end(),
+                                  [](const TextRun& run) { return !run.glyphs.empty(); });
+  EmittedLines result;
+  if (first == runs.end()) {
+    ADD_FAILURE() << "the text has no glyphs";
+    return result;
+  }
+  TextRun run = *first;
+  for (const std::size_t index : missing) {
+    run.glyphs.at(index).glyphIndex = 0;
+  }
+  components::TextDecorationOrigin origin;
+  origin.lines = line;
+  origin.thickness = {TextDecorationThickness::Kind::Length, Lengthd(2)};
+  result.remaining = allowance;
+  result.refused = EmitTextDecorationPaths(run, origin, origin.lines, 1, 20, engine, Transform2d(),
+                                           result.remaining, [&](const Path& path) {
+                                             result.parts.emplace_back(path.points().begin(),
+                                                                       path.points().end());
+                                           });
+  return result;
+}
+
+/// Text on an arc that is about 126 units long.
+std::string TextOnAnArc(std::string_view attributes, std::string_view content) {
+  return "<path id='arc' d='M10 60A40 40 0 0 1 90 60'/><text font-size='20' " +
+         std::string(attributes) + "><textPath href='#arc'>" + std::string(content) +
+         "</textPath></text>";
+}
+
+/// On a curve, the line goes on over a character between two glyphs that the font has no glyph for,
+/// as in text without a path. So the line is the same as if the font had the glyph.
+TEST(TextDecorationStyle, LineOnACurveCoversCharactersWithoutAGlyph) {
+  for (const std::string_view content : {"XXXX", "&#x5d0;&#x5d1;&#x5d2;&#x5d3;"}) {
+    for (const int letterSpacing : {0, 4, -3}) {
+      const std::string body =
+          TextOnAnArc("letter-spacing='" + std::to_string(letterSpacing) + "'", content);
+      for (const TextDecoration line :
+           {TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough}) {
+        const auto expected = EmitWithoutGlyphs(body, {}, line).parts;
+        ASSERT_THAT(expected, testing::SizeIs(4));
+        for (const std::vector<std::size_t>& missing :
+             {std::vector<std::size_t>{1}, std::vector<std::size_t>{2},
+              std::vector<std::size_t>{1, 2}}) {
+          SCOPED_TRACE(testing::Message() << content << ", letter spacing " << letterSpacing
+                                          << ", line " << static_cast<int>(line) << ", missing "
+                                          << testing::PrintToString(missing));
+          const auto actual = EmitWithoutGlyphs(body, missing, line).parts;
+          ASSERT_THAT(actual, testing::SizeIs(expected.size()));
+          for (std::size_t i = 0; i < expected.size(); ++i) {
+            ASSERT_THAT(actual[i], testing::SizeIs(expected[i].size())) << "part " << i;
+            for (std::size_t j = 0; j < expected[i].size(); ++j) {
+              EXPECT_THAT((actual[i][j] - expected[i][j]).length(), testing::Lt(1e-6))
+                  << "part " << i << ", point " << j;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Characters that have no part of the line: the ones without a glyph at the start and the end of
+/// the text, as in text without a path, the ones that do not fit on the path, and the ones without
+/// a glyph that `rotate` turns.
+TEST(TextDecorationStyle, LineOnACurveLeavesOutOtherCharactersWithoutAGlyph) {
+  struct Case {
+    std::string_view label;
+    std::string_view attributes;
+    std::vector<std::size_t> missing;
+    std::size_t parts;
+  };
+  const std::vector<Case> cases = {
+      {"at_the_start", "", {0}, 3},
+      {"at_the_end", "", {3}, 3},
+      {"at_both_ends", "", {0, 3}, 2},
+      {"all", "", {0, 1, 2, 3}, 0},
+      // The second character is 130 units from the start, and the third is beside the first again.
+      {"does_not_fit_on_the_path", "dx='0 120 -120'", {}, 3},
+      {"turned", "rotate='30'", {1}, 3},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    EXPECT_THAT(EmitWithoutGlyphs(TextOnAnArc(c.attributes, "XXXX"), c.missing).parts,
+                testing::SizeIs(c.parts));
+  }
+}
+
+/// The part of a character without a glyph is charged to the work allowance before it is built.
+TEST(TextDecorationStyle, LineOfACharacterWithoutAGlyphCountsForTheAllowance) {
+  const std::string body = TextOnAnArc("", "XXXX");
+  constexpr std::size_t kAllowance = Path::kMaximumGeometryQueryWork;
+  const auto all = EmitWithoutGlyphs(body, {1});
+  ASSERT_THAT(all.parts, testing::SizeIs(4));
+  EXPECT_THAT(all.refused, testing::IsFalse());
+  const std::size_t work = kAllowance - all.remaining;
+
+  const auto exact = EmitWithoutGlyphs(body, {1}, TextDecoration::Underline, work);
+  EXPECT_THAT(exact.parts, testing::SizeIs(4));
+  EXPECT_THAT(exact.refused, testing::IsFalse());
+  EXPECT_THAT(exact.remaining, testing::Eq(0u));
+
+  const auto tooMuch = EmitWithoutGlyphs(body, {1}, TextDecoration::Underline, work - 1);
+  EXPECT_THAT(tooMuch.parts, testing::SizeIs(3));
+  EXPECT_THAT(tooMuch.refused, testing::IsTrue());
+  EXPECT_THAT(tooMuch.remaining, testing::Eq(0u));
+}
+
 /// A glyph that `rotate` turns on a path turns its part of the line with it. The part ends at the
 /// advance, or at the x coordinate of the next glyph if that is less, as in text without a path.
 TEST(TextDecorationStyle, RotatedGlyphOnAPathTurnsItsPartOfTheLine) {
