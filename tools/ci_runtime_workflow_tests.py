@@ -495,7 +495,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         mixed = self._mixed_step()
         self.assertIn("--nobuild_tests_only", mixed)
         self.assertIn('cat "$ordinary" "$linux"', mixed)
-        self.assertIn('--target_pattern_file="$patterns"', mixed)
+        self.assertIn('bazel_test test "$patterns"', mixed)
 
     def test_hosted_browser_tests_run_alone_after_the_suite(self):
         # A browser starved of CPU misses its wall-clock deadlines, so on the three-core
@@ -557,9 +557,17 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
     def test_native_browser_roots_join_the_same_iteration_as_the_selected_darwin_build(self):
         step = self._mixed_step()
         self.assertEqual(step.count('darwin_selection.py variants < "$linux.jsonl" > "$ordinary"'), 1)
-        self.assertEqual(step.count('--target_pattern_file="$patterns"'), 1)
+        self.assertEqual(step.count('bazel_test test "$patterns"'), 1)
         preflight = step.split('if [[ "$RUN_BROWSER" == true ]]; then', 1)[1].split("\n          fi", 1)[0]
-        self.assertIn("suites+=(//tools/ci:unified_mac_browser_archive)", preflight)
+        self.assertIn("suites+=(//tools/ci:unified_mac_browser_archive //tools/ci:unified_editor_package)",
+                      preflight)
+        # The package builds first. Only a failed test may continue, because the main command reports it.
+        self.assertIn(
+            '          if [[ "$RUN_BROWSER" == true ]]; then\n'
+            '            echo //tools/ci:unified_editor_package > "$RUNNER_TEMP/editor-package-pattern.txt"\n'
+            '            bazel_test build "$RUNNER_TEMP/editor-package-pattern.txt" || [[ $? == 3 ]]\n'
+            '          fi\n'
+            '          bazel_test test "$patterns"\n', step)
         self.assertIn('--ordinary "$ordinary" --linux "$linux"', step)
         self.assertNotIn("continue-on-error", step)
 

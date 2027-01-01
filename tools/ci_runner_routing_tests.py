@@ -159,7 +159,7 @@ class CiRunnerRoutingTest(unittest.TestCase):
         self.assertIn("--strategy=TestRunner=remote,local --remote_local_fallback=false", step)
         self.assertIn("RUN_METAL: ${{ needs.determine-targets.outputs.metal_affected == 'true' || "
                       "needs.determine-targets.outputs.fallback == 'true' }}", step)
-        self.assertIn('--target_pattern_file="$patterns"', step)
+        self.assertIn('bazel_test test "$patterns"', step)
         self.assertIn('--invocation_policy="$policy"', step)
         self.assertIn('--experimental_google_legacy_api', step)
         self.assertLess(step.index("ci_remote_gpu_targets.py --check-results"),

@@ -884,6 +884,8 @@ runs the Linux tests, and builds and tests the Darwin selection when enabled. Fi
 binaries still compile through build-only targets. The two Vulkan display tests use the
 coordinator's Xvfb. The venue check requires remote execution for other uncached tests.
 The deterministic soak joins every run, and affected WebGPU changes select the reference suite.
+When browser tests are affected, the same command first runs alone for the package test of the
+editor's WebAssembly package, so that those tests do not wait for the package at the end.
 The job's invocation policy resets `--linkopt` and `--host_linkopt`, so library paths that the
 coordinator's own rc file adds reach no link. Options that a target or a transition sets are kept.
 

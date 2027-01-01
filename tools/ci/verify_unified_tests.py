@@ -409,6 +409,11 @@ def darwin_classes(evidence, compatible):
     return counts
 
 
+# The suites whose results may come from the cache. The step has already run the package suite once.
+CACHEABLE_SUITES = frozenset(("//tools/ci:unified_editor_geode", "//tools/ci:linux_wgpu_resvg_reference",
+                              "//tools/ci:unified_editor_package"))
+
+
 def _suite_requirements(members, suites):
     mandatory = set()
     fresh = set()
@@ -416,7 +421,7 @@ def _suite_requirements(members, suites):
         if not members.get(suite):
             raise ValueError(f"No test suite expansion for {suite}")
         mandatory.update(members[suite])
-        if suite not in ("//tools/ci:unified_editor_geode", "//tools/ci:linux_wgpu_resvg_reference"):
+        if suite not in CACHEABLE_SUITES:
             fresh.update(members[suite])
     return mandatory, fresh
 

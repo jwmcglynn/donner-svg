@@ -442,6 +442,23 @@ class UnifiedTest(unittest.TestCase):
         verify(records, [SUITE, METAL, "//tools/ci:unified_editor_geode"],
                ordinary=[darwin_impl], linux=[impl])
 
+    def test_package_suite_accepts_the_result_of_the_first_command(self):
+        suite = "//tools/ci:unified_editor_package"
+        package = "//donner/editor/wasm:catalog_package_integrity_test"
+        for status, selected in (("PASSED", []), ("PASSED", [package]), ("FAILED", [])):
+            with self.subTest(status=status, selected=selected):
+                records = list(events()) + self._passed_test(package)
+                records[0]["expanded"]["testSuiteExpansions"].append(
+                    {"suiteLabel": suite, "testLabels": [package]})
+                for record in records:
+                    if record.get("id", {}).get("testResult", {}).get("label") == package:
+                        record["testResult"].update(cachedLocally=True, status=status)
+                if status == "PASSED":
+                    verify(records, [SUITE, METAL, suite], linux=selected)
+                else:
+                    with self.assertRaisesRegex(ValueError, "incomplete remote shards"):
+                        verify(records, [SUITE, METAL, suite], linux=selected)
+
     def test_variant_fuzzer_tags_exempt_only_tagged_fuzzers(self):
         linux_label = "//donner/svg/renderer/geode:geode_svg_geometry_budget_fuzzer"
         darwin_label = "//donner/svg/renderer/geode:ci_darwin_geode_svg_geometry_budget_fuzzer"
