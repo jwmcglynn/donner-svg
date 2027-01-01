@@ -23,10 +23,11 @@ a shared group is wanted.
 
 The head-commit setting shares one group per workflow and pull request among the events that carry
 a new or restored head commit (opened, synchronize, reopened), and cancels only for them. Every
-other run gets a group keyed on its own run ID and `cancel-in-progress` false: schedules, dispatches, releases, label and edit events, and main.yml called from
-pr_base_change.yml for an `edited` event (a called workflow sees its caller's event). An edit
-therefore never cancels a current-head run. tools/ci_pull_request_events_tests.py evaluates the
-expressions for each of those events.
+other run gets a group keyed on its own run ID and `cancel-in-progress` false: pushes to other
+branches, schedules, dispatches, releases, label and edit events, and main.yml called from
+pr_base_change.yml for an `edited` event (a called workflow sees its caller's event). Pushes to main
+do too in the workflows of EVERY_MAIN_PUSH_WORKFLOWS. An edit therefore never cancels a current-head
+run. tools/ci_pull_request_events_tests.py evaluates the expressions for each of those events.
 
 The continuous main setting adds one more shared group, for pushes to main: one run at a time, and
 the newest push waits. A rerun (attempt 2 or later) keeps a group of its own. In the shared group it
@@ -142,6 +143,13 @@ def _settings(workflow):
         yield values.get("group"), values.get("cancel-in-progress")
 
 
+def _standard_group(name):
+    """Return the shared group that this file requires of a workflow, or None."""
+    if name in CONTINUOUS_MAIN_WORKFLOWS:
+        return CONTINUOUS_MAIN_GROUP
+    return HEAD_COMMIT_GROUP if name in SUPERSEDED_HEAD_WORKFLOWS else None
+
+
 def _unique_per_run(group):
     return "github.run_id" in group and "&&" not in group and "||" not in group
 
@@ -210,9 +218,8 @@ class ConcurrencyPolicyTest(unittest.TestCase):
         for name in sorted(SUPERSEDED_HEAD_WORKFLOWS):
             with self.subTest(workflow=name):
                 workflow = self.workflows[name]
-                group = (CONTINUOUS_MAIN_GROUP if name in CONTINUOUS_MAIN_WORKFLOWS
-                         else HEAD_COMMIT_GROUP)
-                self.assertEqual(list(_settings(workflow)), [(group, HEAD_COMMIT_CANCEL)])
+                self.assertEqual(list(_settings(workflow)),
+                                 [(_standard_group(name), HEAD_COMMIT_CANCEL)])
                 self.assertIn("\nconcurrency:\n  group: ", workflow,
                               "the setting must be workflow-level, not job-level")
 
@@ -243,9 +250,7 @@ class ConcurrencyPolicyTest(unittest.TestCase):
         for name, workflow in self.workflows.items():
             for group, _ in _settings(workflow):
                 self.assertTrue(group, f"{name}: a concurrency setting without a group")
-                if name in SUPERSEDED_HEAD_WORKFLOWS and group == HEAD_COMMIT_GROUP:
-                    continue
-                if name in CONTINUOUS_MAIN_WORKFLOWS and group == CONTINUOUS_MAIN_GROUP:
+                if group == _standard_group(name):
                     continue
                 key = (name, "*") if (name, "*") in SHARED_GROUPS else (name, group)
                 if not _unique_per_run(group) or key in SHARED_GROUPS:

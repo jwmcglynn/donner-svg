@@ -129,9 +129,9 @@ since the last run that finished. To test one exact commit, rerun its run.
 
 Nothing else cancels: other branch pushes, schedules, dispatches, releases, label and edit events,
 reruns of `main` runs, base-change runs and `pr_metadata.yml` each run in a group of their own.
-`tools/ci_concurrency_policy_tests.py` pins the setting. Reopening a PR restarts its head's runs in place. Never rerun a run for a commit that
-is no longer the PR's head: the rerun keeps its original event, rejoins the PR's group and cancels
-the current head's run.
+`tools/ci_concurrency_policy_tests.py` pins the setting. Reopening a PR restarts its head's runs in
+place. Never rerun a run for a commit that is no longer the PR's head: the rerun keeps its original
+event, rejoins the PR's group and cancels the current head's run.
 
 - **gatekeeper** — two outputs:
   - `is_duplicate_push`: a push to a branch that already has an open PR is skipped green
