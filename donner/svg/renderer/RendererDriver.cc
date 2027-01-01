@@ -2566,6 +2566,17 @@ Transform2d PatternContentFromPatternTile(const components::ComputedPatternCompo
              : Transform2d();
 }
 
+/// The object bounding box that the fill and stroke of \p instance refer to.
+Box2d PaintObjectBoundingBox(Registry& registry,
+                             const components::RenderingInstanceComponent& instance) {
+  // SPEC: SVG 2, section 11.2: objectBoundingBox units are relative to the entire text element,
+  // even for a paint that only a part of the text shows.
+  const EntityHandle element = instance.textSpanRoot != entt::null
+                                   ? EntityHandle(registry, instance.textSpanRoot)
+                                   : instance.styleHandle(registry);
+  return RenderingObjectBoundingBox(registry, element).value_or(Box2d());
+}
+
 /// Resolve pattern placement without changing renderer state or retaining component borrows.
 /// @param[out] lost Set if the pattern has a place, but its transform is not finite.
 /// @return The placement, or nullopt if the pattern paints nothing.
@@ -2581,10 +2592,8 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
   const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
   // INVARIANT: Paint inherited through `context-fill` or `context-stroke` resolves
   // objectBoundingBox units against the context element, not against the shape that consumes it.
-  const Box2d pathBounds =
-      ref.contextRemap
-          ? ref.contextRemap->contextBounds
-          : RenderingObjectBoundingBox(registry, instance.styleHandle(registry)).value_or(Box2d());
+  const Box2d pathBounds = ref.contextRemap ? ref.contextRemap->contextBounds
+                                            : PaintObjectBoundingBox(registry, instance);
 
   const bool objectBoundingBox = pattern.patternUnits == PatternUnits::ObjectBoundingBox;
 

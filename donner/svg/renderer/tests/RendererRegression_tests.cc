@@ -21967,6 +21967,52 @@ TEST_F(RendererRegressionTests, MaskWithAnImageThatLosesThePatternOfAUse) {
   }
 }
 
+TEST_F(RendererRegressionTests, PatternContinuesOverASpanWithAClipPath) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The tile has the size of the whole text, of which the span is a part.
+  struct Case {
+    std::string_view label;
+    std::string_view attributes;
+    std::string_view content = R"svg(Te<tspan @>xt</tspan>)svg";
+  };
+  constexpr Case kCases[] = {
+      {"horizontal", R"svg(x="20" y="120")svg"},
+      {"vertical", R"svg(x="100" y="20" writing-mode="vertical-rl")svg"},
+      {"text_path", "",
+       R"svg(<textPath href="#line">Te</textPath><textPath href="#line" startOffset="90" @>xt</textPath>)svg"},
+      {"turned", R"svg(x="20" y="120" transform="rotate(20 100 100)")svg"},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    const auto body = [&](std::string_view clip) {
+      std::string content(c.content);
+      content.replace(content.find('@'), 1, clip);
+      return SpanPatternDefinitions() +
+             R"svg(<pattern id="box" width="0.2" height="0.3" viewBox="0 0 2 2">
+                     <rect width="2" height="2" fill="green"/><rect width="1" height="2" fill="blue"/>
+                   </pattern>
+                   <path id="line" d="M10 60L190 150" fill="none"/>
+                   <text font-family="Noto Sans" font-size="60" fill="url(#box)"
+                     text-decoration="underline" )svg" +
+             std::string(c.attributes) + ">" + content + "</text>";
+    };
+    const std::string clipped = body(R"svg(clip-path="url(#everything)")svg");
+    const RendererBitmap expected = RenderSpanPatternDocument(body(""));
+    AssertVisibleFixture(expected, "continued_pattern_visible");
+    editor::tests::CompareBitmapToBitmap(RenderSpanPatternDocumentThroughSnapshot(clipped),
+                                         expected, "continued_pattern_snapshot",
+                                         editor::tests::PixelmatchIdentityParams());
+    SVGDocument document =
+        instantiateSubtree(clipped, parser::SVGParser::Options(), Vector2i(200, 200));
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+    for (int frame = 0; const RendererBitmap& actual : DrawThreeFrames(document)) {
+      SCOPED_TRACE(testing::Message() << "frame=" << frame++);
+      editor::tests::CompareBitmapToBitmap(actual, expected, "continued_pattern",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// A `<tspan>` with a clip path of its own has a tile for the pattern of a decoration around it, so
 /// a mask loses nothing. A tile that cannot be drawn is still a loss, because the decoration could
 /// have hidden something. Only the document of an image has such spans in a mask, because the
