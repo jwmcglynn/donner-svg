@@ -1538,19 +1538,22 @@ bool HasAuthorStyleRule(const svg::SVGElement& element) {
   });
 }
 
-bool MatchedAuthorRuleDeclaresStrokeWidth(const svg::SVGElement& element) {
+/// Whether an author stylesheet rule that matches @p element sets @p property, or @p ifUnknown if
+/// the rules are too many to check.
+bool MatchedAuthorRuleSets(const svg::SVGElement& element, std::string_view property,
+                           bool ifUnknown) {
   svg::SVGStyleQueryBudget budget;
   const auto matchedSelectors = svg::CollectMatchedStyleSelectors(element, &budget);
   if (budget.rejected) {
-    return true;
+    return ifUnknown;
   }
   for (const svg::SVGMatchedStyleSelector& selector : matchedSelectors) {
     if (selector.isUserAgentStylesheet) {
       continue;
     }
     for (const svg::SVGMatchedStyleDeclaration& decl : selector.declarations) {
-      if (std::find(decl.affectedProperties.begin(), decl.affectedProperties.end(),
-                    "stroke-width") != decl.affectedProperties.end()) {
+      if (std::find(decl.affectedProperties.begin(), decl.affectedProperties.end(), property) !=
+          decl.affectedProperties.end()) {
         return true;
       }
     }
@@ -1572,7 +1575,8 @@ Lengthd AuthoredOrComputedStrokeWidth(const svg::SVGElement& element,
   if (specified->strokeWidth.specificity.isStyleAttribute()) {
     return *stored;
   }
-  return MatchedAuthorRuleDeclaresStrokeWidth(element) ? computedWidth : *stored;
+  return MatchedAuthorRuleSets(element, "stroke-width", /*ifUnknown=*/true) ? computedWidth
+                                                                            : *stored;
 }
 
 /// A `<g>` whose attributes alone say a child can be lifted out of it: it carries only structural
@@ -2821,9 +2825,15 @@ namespace {
 bool IsDisplayedByCss(const svg::SVGElement& element) {
   const auto& display = element.getComputedStyle().display;
   // INVARIANT: Leave out an animation. Its value can end, and then the attribute counts.
-  return display.getOr(svg::Display::Inline) != svg::Display::None &&
-         display.specificity > css::Specificity() &&
-         display.specificity != css::Specificity::Animation();
+  if (!display.isSpecified() || display.getOr(svg::Display::Inline) == svg::Display::None ||
+      display.specificity == css::Specificity::Animation()) {
+    return false;
+  }
+  // INVARIANT: A rule without specificity, such as one for `*`, looks like the attribute here, but
+  // it wins over the attribute.
+  return display.specificity > css::Specificity() ||
+         (display.specificity == css::Specificity() &&
+          MatchedAuthorRuleSets(element, "display", /*ifUnknown=*/false));
 }
 
 /// The `display` attribute of \p element that Show can restore, or nullopt if there is none or if
