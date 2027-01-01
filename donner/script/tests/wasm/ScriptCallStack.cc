@@ -240,6 +240,11 @@ constexpr auto kShapes = std::to_array<Shape>({
      "let left = 0; const o = { toString() {"
      "  return left-- > 0 ? document.documentElement.getAttribute(o) : 'id'; } };"
      "const run = (depth) => { left = depth; '' + o; };"},
+    // The value of the property is text that the script makes, and it sets the property again.
+    {"setter",
+     "let left = 0; const o = { toString() {"
+     "  if (left-- > 0) document.documentElement.style.fill = o; return 'red'; } };"
+     "const run = (depth) => { left = depth; '' + o; };"},
     {"events",
      "let left = 0; const r = document.documentElement;"
      "r.addEventListener('a', () => { if (left-- > 0) r.dispatchEvent(new Event('a')); });"

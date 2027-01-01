@@ -23,14 +23,16 @@ VERY_LARGE_STACK_KIB = 1800
 
 # How deep scripts can go with the normal limit, a little less than calculated: calls of a simple
 # function, nested JSON, parentheses and function expressions that are called at once, a function that
-# getAttribute() calls, events that send events, and listeners that move the focus when it is taken
-# away. The values are provisional, until the limit is based on measured depths.
+# getAttribute() calls, one that setting a style property calls, events that send events, and listeners
+# that move the focus when it is taken away. The values are provisional, until the limit is based on
+# measured depths.
 MINIMUM_DEPTH = {
     "function": 73,
     "json": 105,
     "parentheses": 48,
     "functions": 14,
     "attribute": 4,
+    "setter": 3,
     "events": 5,
     "blur": 5,
 }
