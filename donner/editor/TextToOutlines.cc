@@ -52,8 +52,8 @@ bool copyAttributeIfPresent(const svg::SVGElement& textElement, std::string_view
 /// Serialize a resolved \ref svg::PaintServer to an SVG attribute value, resolving `currentColor`
 /// against \p currentColor so the outlined geometry paints identically once detached from the
 /// source text (which may carry the `color` that defines `currentColor`). Solid colors serialize
-/// to hex; paint-server references serialize back to `url(#id)` (with an optional resolved
-/// fallback color).
+/// to hex; paint-server references serialize back to `url(#id)` with their fallback, whose color
+/// is resolved.
 std::string serializePaint(const svg::PaintServer& paint, const css::RGBA& currentColor) {
   if (paint.is<svg::PaintServer::None>()) {
     return "none";
@@ -69,11 +69,10 @@ std::string serializePaint(const svg::PaintServer& paint, const css::RGBA& curre
   }
   if (paint.is<svg::PaintServer::ElementReference>()) {
     const auto& ref = paint.get<svg::PaintServer::ElementReference>();
-    std::string out = "url(" + css::SerializeUrlTokenValue(ref.reference.href) + ")";
-    if (ref.fallback.has_value()) {
-      out += " " + ref.fallback->resolve(currentColor, 1.0f).toHexString();
-    }
-    return out;
+    return "url(" + css::SerializeUrlTokenValue(ref.reference.href) + ")" +
+           ref.fallbackText([&currentColor](const css::Color& color) {
+             return color.resolve(currentColor, 1.0f).toHexString();
+           });
   }
   return "none";
 }

@@ -28,11 +28,13 @@ namespace donner::svg {
  * @see https://www.w3.org/TR/SVG2/text.html#TextDecorationProperties
  */
 enum class TextDecoration : uint8_t {
-  None = 0,              ///< [DEFAULT] No text decoration.
-  Underline = 1 << 0,    ///< Draw a line below the text.
-  Overline = 1 << 1,     ///< Draw a line above the text.
-  LineThrough = 1 << 2,  ///< Draw a line through the middle of the text.
-  Blink = 1 << 3,        ///< Valid CSS keyword; user agent does not blink the text.
+  None = 0,                ///< [DEFAULT] No text decoration.
+  Underline = 1 << 0,      ///< Draw a line below the text.
+  Overline = 1 << 1,       ///< Draw a line above the text.
+  LineThrough = 1 << 2,    ///< Draw a line through the middle of the text.
+  Blink = 1 << 3,          ///< Valid CSS keyword; user agent does not blink the text.
+  SpellingError = 1 << 4,  ///< Mark a spelling error. Not combined with other lines.
+  GrammarError = 1 << 5,   ///< Mark a grammar error. Not combined with other lines.
 };
 
 /**
@@ -134,7 +136,8 @@ constexpr bool hasFlag(TextDecoration value, TextDecoration flags) {
 
 /// Bitmask of decoration line flags that produce visible geometry.
 inline constexpr TextDecoration kDrawableTextDecorationLines =
-    TextDecoration::Underline | TextDecoration::Overline | TextDecoration::LineThrough;
+    TextDecoration::Underline | TextDecoration::Overline | TextDecoration::LineThrough |
+    TextDecoration::SpellingError | TextDecoration::GrammarError;
 
 /// Returns true if \p value includes at least one drawable decoration line.
 constexpr bool hasDrawableDecoration(TextDecoration value) {
@@ -162,6 +165,8 @@ inline std::ostream& operator<<(std::ostream& os, TextDecoration value) {
   emit(TextDecoration::Overline, "overline");
   emit(TextDecoration::LineThrough, "line-through");
   emit(TextDecoration::Blink, "blink");
+  emit(TextDecoration::SpellingError, "spelling-error");
+  emit(TextDecoration::GrammarError, "grammar-error");
   return os;
 }
 

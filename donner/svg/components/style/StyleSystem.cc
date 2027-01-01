@@ -189,6 +189,27 @@ void VisitCascadeStylesheets(const Registry& registry, const DocumentLayerOrder*
   }
 }
 
+/// Like \ref VisitCascadeStylesheets, but only with author sheets once \p budget refused work.
+// INVARIANT: No budget counts the visits after that. Each nested `<svg>` has a built-in sheet, so
+// each element must not visit all of them.
+template <typename Visitor>
+void VisitStylesheetsWithinLimit(const Registry& registry, const DocumentLayerOrder* layers,
+                                 const StyleResourceBudget& budget, Visitor visit) {
+  if (!layers) {
+    VisitCascadeStylesheets(registry, layers, visit);
+    return;
+  }
+  const std::span<const Entity> sheets = layers->stylesheets();
+  for (std::size_t i = 0; i < sheets.size(); ++i) {
+    if (budget.rejected()) {
+      i = layers->nextAuthorStylesheet(i);
+    }
+    if (i >= sheets.size() || !visit(registry.get<StylesheetComponent>(sheets[i]), sheets[i])) {
+      return;
+    }
+  }
+}
+
 class RuleLayerRanks {
 public:
   RuleLayerRanks(const DocumentLayerOrder* layers, bool userAgent, const css::Stylesheet& sheet)
@@ -1311,6 +1332,26 @@ void AdmitRuleDeclarations(const css::SelectorRule& rule, css::Specificity speci
   }
 }
 
+/// Calls \p visitor with the declarations of the built-in rules that match an element, after the
+/// limit on style work.
+// INVARIANT: Do not charge these rules. Without them each element past the limit loses its
+// `transform-origin` and its `overflow`. The rules of the two built-in sheets are few and look only
+// at an element and its parent. A sheet that the program gives the document can cost more.
+template <typename Visitor>
+void VisitBuiltInDeclarations(std::span<const css::SelectorRule> rules,
+                              const ShadowedElementAdapter& element, StyleCascadeCounters& counters,
+                              Visitor&& visitor) {
+  for (const css::SelectorRule& rule : rules) {
+    ++counters.builtInRulesPastLimit;
+    if (const auto match = MatchSelectorRule(rule, element, /*budget=*/nullptr)) {
+      const auto specificity = CascadeSpecificity(match->specificity, /*isUserAgent=*/true);
+      for (const css::Declaration& declaration : rule.declarations) {
+        visitor(declaration, specificity);
+      }
+    }
+  }
+}
+
 void ParseRuleDeclaration(const css::Declaration& declaration, css::Specificity specificity,
                           PropertyRegistry& properties, ParseWarningSink& warningSink) {
   if (auto error = properties.parseProperty(declaration, specificity)) {
@@ -1476,15 +1517,15 @@ private:
     return bool(changes_[i].value);
   }
 
-  bool resolve(const ComputedStyle& record, StyleSystem::CascadePass& pass,
-               ParseWarningSink& warnings) {
+  bool resolve(ComputedStyle& record, StyleSystem::CascadePass& pass, ParseWarningSink& warnings) {
     const css::VariableOutputs outputs{
         [&](std::size_t i) -> std::optional<CustomTokens> {
           return changes_[i].value ? std::optional(changes_[i].value->tokens()) : std::nullopt;
         },
         [&](std::size_t i, css::VariableSubstitutionResult value) {
-          if (value.status == css::VariableSubstitutionStatus::LimitExceeded &&
-              pass.budget.reportVariableLimitWarning()) {
+          const bool isOverLimit = value.status == css::VariableSubstitutionStatus::LimitExceeded;
+          record.isRefused |= isOverLimit;
+          if (isOverLimit && pass.budget.reportVariableLimitWarning()) {
             warnings.add(ParseDiagnostic::Error("CSS variable substitution limit exceeded",
                                                 FileOffset::Offset(0)));
           }
@@ -1520,6 +1561,7 @@ private:
   if (!accepted) {
     // INVARIANT: A refused override must not expose the inherited value that it replaced.
     record.customProperties.reset();
+    record.isRefused = true;
     pass.cache.clear();
     pass.budget.noteRetainedCustomPropertyRefusal();
   }
@@ -1557,7 +1599,30 @@ void RetainComputedRecord(StyleSystem::CascadePass& pass, ComputedStyle& record,
     record.customProperties.reset();
     record.unresolvedAnimationBases.reset();
     record.resourceOpacities = ComputedResourceOpacities();
+    record.isRefused = true;
+    record.hasOnlyInitialValues = true;
   }
+}
+
+/// Whether a limit refused the inline style or the `mask` attribute of the element, which has the
+/// declarations \p local.
+bool LacksLocalValue(const StyleComponent* local) {
+  return local != nullptr && (local->styleParseRejected || local->maskAttributeRefused);
+}
+
+/// Whether a limit refused the inline style of the element, a `mask` attribute that nothing
+/// overrides, a value that \p record inherits from \p parent, or a declaration of its resource
+/// opacities.
+bool LacksLocalOrInheritedValue(const ComputedStyle& record, const StyleComponent* local,
+                                const ComputedStyleComponent* parent,
+                                const StyleResourceBudget& budget) {
+  if ((local != nullptr && (local->styleParseRejected || local->lacksMask(record.properties))) ||
+      (parent != nullptr && parent->isRefused())) {
+    return true;
+  }
+  return budget.rejected() &&
+         std::ranges::any_of(ResourceOpacityDeclarations(record.properties),
+                             [](const css::Declaration* item) { return item != nullptr; });
 }
 
 bool FindAndInstallMatchedStyle(const Registry& registry, MatchedPropertiesCache& cache,
@@ -2264,6 +2329,24 @@ std::unique_ptr<CascadeAncestorFilter> MakeAncestorFilter(const Registry& regist
   const auto* provider = registry.ctx().find<CascadeAncestorFilters>();
   return provider && provider->create ? provider->create(registry, counters) : nullptr;
 }
+
+/// Record \ref RenderTreeState::lacksStylesheetRules for the style sheets of the cascade.
+void RecordLostStylesheetRules(Registry& registry, const DocumentLayerOrder* layers) {
+  auto* renderState = registry.ctx().find<RenderTreeState>();
+  if (renderState == nullptr) {
+    return;
+  }
+  bool lacksRules = layers != nullptr && layers->isRefused();
+  VisitCascadeStylesheets(
+      registry, layers, [&](const StylesheetComponent& stylesheet, Entity entity) {
+        lacksRules = lacksRules ||
+                     (stylesheet.lacksRules() && !stylesheet.isUserAgentStylesheet &&
+                      stylesheet.isActive() &&
+                      (stylesheet.isDocumentLinkedStylesheet || HasSvgNamespace(registry, entity)));
+        return !lacksRules;
+      });
+  renderState->lacksStylesheetRules = lacksRules;
+}
 }  // namespace
 
 /// Owns the serial-only operations for one synchronous cascade, including missing parents.
@@ -2283,6 +2366,7 @@ public:
     if (pass_.layers) {
       pass_.layers->reportRefusal(warnings);
     }
+    RecordLostStylesheetRules(registry, pass_.layers);
     pass_.ancestorFilter = ancestorFilter_.get();
     if (enableTestFilter) {
       testFilter_ = MakeAncestorFilter(registry, pass_.counters);
@@ -2431,8 +2515,8 @@ private:
 
   static bool defaultStyleInputs(const Registry& registry, Entity entity,
                                  const StyleComponent* local) {
-    return (!local || local->hasEmptyDeclarations()) && !registry.all_of<StopComponent>(entity) &&
-           !FilterFloodOpacity(registry, entity);
+    return (!local || local->hasEmptyDeclarations()) && !LacksLocalValue(local) &&
+           !registry.all_of<StopComponent>(entity) && !FilterFloodOpacity(registry, entity);
   }
 
   static bool sameParentStyle(const Registry& registry, Entity parentEntity,
@@ -3010,6 +3094,8 @@ std::shared_ptr<const ComputedStyle> StyleSystem::StagedRecords::retain(Computed
   if (!page) {
     page = std::make_unique<Storage::Page>();
   }
+  // INVARIANT: Leave out the marks for refused values. This record only helps to match other
+  // elements of this batch, and the owner computes the record that the element gets.
   auto& staged = (*page)[count % Storage::kPerPage].emplace();
   staged.cachePlacement = firstRecord_ + static_cast<std::uint32_t>(count);
   staged.properties = std::move(record.properties);
@@ -3164,7 +3250,10 @@ bool StyleSystem::updateStyle(EntityHandle handle, std::string_view style,
       existingDeclarations, updateDeclarations, existingSpellings, updateSpellings);
   // INVARIANT: Apply the update itself in authored order, or a later invalid value displaces a
   // valid one before it. The merged attribute only supplies source offsets.
-  if (!candidate.updateStyle(style)) {
+  // If a limit refused the earlier declarations, apply them first, or they stay lost.
+  const bool isWhole = !candidate.styleParseRejected || !existingStyleValue.has_value() ||
+                       candidate.setStyle(existingStyle);
+  if (!isWhole || !candidate.updateStyle(style)) {
     return false;
   }
   css::parser::DeclarationListParser::SecurityStats mergedStats;
@@ -3247,9 +3336,43 @@ struct StyleSystem::PendingStyleDeclarations {
     }
   }
 
+  /// Records whether the limit on style work kept back a rule of a sheet that can match the
+  /// element. Returns whether the element needs the next sheets.
+  bool visitSheetLimit(const StyleResourceBudget& budget, const RuleIndex& index, bool isUserAgent,
+                       const RuleIndexElementView& keys) {
+    if (!budget.rejected()) {
+      return true;
+    }
+    lacksRules = lacksRules || (!isUserAgent && index.hasCandidates(keys));
+    return !lacksRules;
+  }
+
+  /// Admits the built-in rules after the limit on style work.
+  // INVARIANT: Each nested `<svg>` has a copy of the built-in sheet. Use only the sheet of the
+  // document root, so that this work does not grow with the number of copies.
+  void admitBuiltInRules(const Registry& registry, Entity dataEntity,
+                         const ShadowedElementAdapter& element, const StyleComponent* local,
+                         ParseWarningSink& sink, StyleCascadeCounters& counters) {
+    const auto* context = registry.ctx().find<SVGDocumentContext>();
+    const Entity root = context ? context->rootEntity : entt::null;
+    const auto* sheet =
+        registry.valid(root) ? registry.try_get<StylesheetComponent>(root) : nullptr;
+    if (!sheet || !sheet->isUserAgentStylesheet ||
+        !IsApplicableStylesheet(registry, *sheet, root, dataEntity)) {
+      return;
+    }
+    VisitBuiltInDeclarations(
+        sheet->stylesheet.rules(), element, counters,
+        [&](const css::Declaration& declaration, css::Specificity specificity) {
+          admit(declaration, specificity, local, sink);
+        });
+  }
+
   SmallVector<Pending, 4> entries;
   std::shared_ptr<ComputedStyle> streamed;
   bool hasVariableInputs = false;
+  /// Whether a limit kept back a rule that can match the element.
+  bool lacksRules = false;
 
   bool requiresPrivateResolution() const { return streamed || hasVariableInputs; }
 };
@@ -3304,7 +3427,10 @@ void StyleSystem::applyStylesheetRules(const Registry& registry, Entity treeEnti
                               bool isUserAgentStylesheet) {
     const RuleLayerRanks ranks(layers, isUserAgentStylesheet, sheet);
     const std::span<const css::SelectorRule> rules = sheet.rules();
-    CollectCandidateRules(rules, index, elementKeys, unindexed, candidates);
+    candidates.clear();
+    if (!styleBudget.rejected()) {
+      CollectCandidateRules(rules, index, elementKeys, unindexed, candidates);
+    }
     for (const std::uint32_t position : candidates) {
       const css::SelectorRule& rule = rules[position];
       const auto rank = ranks.rank(rule.layer);
@@ -3312,7 +3438,7 @@ void StyleSystem::applyStylesheetRules(const Registry& registry, Entity treeEnti
         continue;
       }
       if (!styleBudget.reserveRuleElementMatch()) {
-        return false;
+        break;
       }
       ++counters.rulesTested;
       const auto match = filterCheck.evaluate(index, position, [&] {
@@ -3328,10 +3454,11 @@ void StyleSystem::applyStylesheetRules(const Registry& registry, Entity treeEnti
       recording.append(matched);
       admitMatch(matched);
     }
-    return true;
+    return declarations.visitSheetLimit(styleBudget, index, isUserAgentStylesheet, elementKeys);
   };
 
   const auto applyStylesheet = [&](const StylesheetComponent& stylesheet, Entity stylesheetEntity) {
+    counters.sheetsPastLimit += styleBudget.rejected() ? 1 : 0;
     if (!IsApplicableStylesheet(registry, stylesheet, stylesheetEntity, dataEntity)) {
       return true;
     }
@@ -3342,7 +3469,10 @@ void StyleSystem::applyStylesheetRules(const Registry& registry, Entity treeEnti
                       stylesheet.stylesheet, stylesheet.ruleIndex,
                       stylesheet.isUserAgentStylesheet);
   };
-  VisitCascadeStylesheets(registry, layers, applyStylesheet);
+  VisitStylesheetsWithinLimit(registry, layers, styleBudget, applyStylesheet);
+  if (styleBudget.rejected()) {
+    declarations.admitBuiltInRules(registry, dataEntity, adapter, local, warningSink, counters);
+  }
 }
 
 ResolvedPaintServer StyleSystem::externalHostPaint(Registry& registry, bool stroke) {
@@ -4189,6 +4319,7 @@ void StyleSystem::resolveRelativeFontProperties(const Registry& registry, Entity
       [&](std::size_t count, std::size_t bytes) {
         return pass.budget.reserveGeneratedDeclarationWork(count, bytes);
       });
+  record.isRefused |= exhaustedAt.has_value();
   if (exhaustedAt && pass.budget.reportVariableLimitWarning()) {
     warnings.add(ParseDiagnostic::Warning("CSS variable expansion exceeds the style work limit",
                                           *exhaustedAt));
@@ -4208,7 +4339,9 @@ bool HasInlineVariableInputs(const StyleComponent* local) {
 }
 
 bool CanShareDeclarationValues(bool streamedOrVariable, const StyleComponent* local) {
-  return !streamedOrVariable && !HasInlineVariableInputs(local);
+  // INVARIANT: The cache key does not say that the inline style was refused. Do not share the
+  // record of such an element, or an element that lost nothing gets its mark, or the reverse.
+  return !streamedOrVariable && !HasInlineVariableInputs(local) && !LacksLocalValue(local);
 }
 
 constexpr std::array<std::string_view, 4> kSizedElementGeometryNames = {"x", "y", "width",
@@ -4423,6 +4556,9 @@ void StyleSystem::finishComputeProperties(const Registry& registry, PendingStyle
   ApplyDisplayContents(registry, frame.entity, dataEntity, properties);
 
   record->cachePlacement = static_cast<std::uint32_t>(frame.entity);
+  record->isRefused |=
+      frame.declarations.lacksRules ||
+      LacksLocalOrInheritedValue(*record, styleComponent, cacheState.parentStyle, styleBudget);
   RetainComputedRecord(pass, *record, computedStyle, resourceOpacities, pendingUnresolvedBaseBytes);
 
   // SPEC: CSS Fonts 4, section 2.5 (Font size): the computed `font-size` is an absolute length, and

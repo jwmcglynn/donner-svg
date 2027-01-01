@@ -47,7 +47,14 @@ public:
   /// Author and UA sheets in live tree order when layering is active or multiple sheets exist.
   std::span<const Entity> stylesheets() const UTILS_LIFETIME_BOUND;
 
-  /// Reports a bounded diagnostic when a layer or import exceeded a document limit.
+  /// Index in \ref stylesheets of the first author sheet at or after \p index, or their number if
+  /// there is none.
+  std::size_t nextAuthorStylesheet(std::size_t index) const;
+
+  /// Whether a layer or import exceeded a document limit, so that its rules have no rank.
+  bool isRefused() const;
+
+  /// Reports a bounded diagnostic if \ref isRefused.
   void reportRefusal(ParseWarningSink& warnings) const;
 
 private:

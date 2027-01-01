@@ -95,6 +95,9 @@ struct ComputedPatternComponent {
   /// True if \ref tileRect has no area only because it is so far from the origin that its size does
   /// not change its coordinates.
   bool isTileSizeLost = false;
+  /// Whether a limit refused values of an element of the `href` chain, which starts with this
+  /// pattern.
+  bool lacksRefusedValues = false;
   /// The preserveAspectRatio of the pattern, defaults to \ref PreserveAspectRatio::None.
   PreserveAspectRatio preserveAspectRatio;
   /// The viewBox of the pattern, or \c std::nullopt if not set.

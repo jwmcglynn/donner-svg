@@ -35,6 +35,11 @@ jobs:
   # already produced, instead of repeating the whole instrumented build.
   build:
     runs-on: ubuntu-26.04
+    # The read-write BuildBuddy key is a secret of the buildbuddy-write environment. Only
+    # runs allowed to write bind it, so other runs never receive that key.
+    environment:
+      name: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') && 'buildbuddy-write' || '' }}
+      deployment: false
     env:
       # The complete product tree. GPU implementation files enter the report
       # as SVG and editor dependencies, so their owning tests must run too; an
@@ -84,6 +89,15 @@ jobs:
             mesa-vulkan-drivers libvulkan1 libvulkan-dev
             libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
             libgl1-mesa-dev libosmesa6-dev
+
+      # Reuses unchanged results of earlier nights. Results are uploaded as they finish, so a run
+      # that is cancelled at its limit still leaves its work to the next one.
+      - name: Configure BuildBuddy remote cache
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/buildbuddy-cache
+        with:
+          api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          download-outputs: toplevel
 
       - id: coverage
         name: Generate coverage

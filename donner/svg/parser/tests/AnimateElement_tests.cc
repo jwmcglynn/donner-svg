@@ -10,6 +10,7 @@
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "donner/base/tests/ParseResultTestUtils.h"
@@ -2417,6 +2418,52 @@ TEST(SVGAnimateElement, TextUnderlineOffsetToOnlyUsesStyleBase) {
   EXPECT_EQ(offset->kind, TextUnderlineOffset::Kind::Length);
   EXPECT_EQ(offset->value.unit, Lengthd::Unit::Px);
   EXPECT_DOUBLE_EQ(offset->value.value, 20.0);
+}
+
+/// A paint reference with each kind of fallback, as authored and as its text with a resolved color.
+constexpr std::pair<std::string_view, std::string_view> kPaintReferences[] = {
+    {"url(#missing)", R"(url("#missing"))"},
+    {"url(#missing) none", R"(url("#missing") none)"},
+    {"url(#missing) red", R"(url("#missing") #ff0000)"},
+};
+
+TEST(SVGAnimateElement, ToOnlyKeepsTheFallbackOfTheUnderlyingPaint) {
+  for (const auto& reference : kPaintReferences) {
+    SCOPED_TRACE(reference.first);
+    auto document = parseSVGWithExperimental(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="10" height="10" fill=")" +
+        std::string(reference.first) +
+        R"("><animate attributeName="fill" to="blue" calcMode="discrete" dur="4s"/></rect></svg>)");
+    const auto rect = document.querySelector("#r");
+    ASSERT_THAT(rect, testing::Ne(std::nullopt));
+    PropertyRegistry authored;
+    authored.parseStyle("fill: " + std::string(reference.first));
+
+    EXPECT_THAT(getAnimatedFill(document, *rect, 3), testing::Optional(std::string("#0000ff")));
+    document.setTime(1);
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    RendererUtils::prepareDocumentForRendering(document, false, warnings);
+    EXPECT_THAT(rect->getComputedStyle().fill.get(), testing::Eq(authored.fill.get()));
+  }
+}
+
+TEST(SVGAnimateElement, BaseValueOfAPaintKeepsItsFallback) {
+  for (const auto& [authored, expected] : kPaintReferences) {
+    SCOPED_TRACE(authored);
+    auto document = parseSVGWithExperimental(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="10" height="10" fill=")" +
+        std::string(authored) + R"("><set attributeName="x" to="1"/></rect></svg>)");
+    EXPECT_THAT(getAnimatedValue(document, "#r", "x", 0), testing::Optional(std::string("1")));
+
+    const auto rect = document.querySelector("#r");
+    ASSERT_THAT(rect, testing::Ne(std::nullopt));
+    auto& registry = document.registry();
+    auto& budget = registry.ctx().get<components::AnimationResourceBudget>();
+    const Entity entity = rect->entityHandle().entity();
+    const auto context = components::AnimationContextFor(registry, entity, "fill", budget);
+    EXPECT_THAT(components::BaseAnimationValue(registry, entity, "fill", context, budget),
+                testing::Optional(std::string(expected)));
+  }
 }
 
 TEST(SVGAnimateElement, ConditionalProcessingDisablesFailedSystemLanguageAndRequiredExtensions) {

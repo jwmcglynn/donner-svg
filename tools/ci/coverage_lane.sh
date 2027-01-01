@@ -34,7 +34,9 @@ disk() {
 printf "Coverage targets:\n"
 printf "  %s\n" "${targets[@]}"
 disk before
-tools/coverage.sh --quiet --no-html "${targets[@]}"
+# A command-line flag overrides .bazelrc, so coverage.sh has to be told to keep the cache that the
+# workflow configures there. Without a configured cache the option changes nothing.
+tools/coverage.sh --quiet --no-html --remote-cache "${targets[@]}"
 disk after
 
 if [[ -f coverage-report/coverage_skipped ]]; then

@@ -14,8 +14,12 @@ def editor_browser_test(
         specs,
         sources,
         package = "//donner/editor/wasm:_wasm_web_package_for_serve",
+        module = "editor.wasm",
         remote_only = False):
-    """Runs the selected Playwright specs on a Darwin worker with a desktop session."""
+    """Runs the selected Playwright specs on a Darwin worker with a desktop session.
+
+    The setup fails unless the server sends the `module` of the declared `package`.
+    """
     engine = "chromium" if project == "composited-chromium" else project.split("-")[0]
     archive = _ARCHIVES[engine]
     comparator = "//donner/editor/tests:standalone_geode_browser_png_compare"
@@ -48,6 +52,7 @@ def editor_browser_test(
                 "DONNER_WASM_BACKEND": "geode",
                 "DONNER_WASM_EXPECTED_HEADLESS_BACKEND": "browser",
                 "DONNER_WASM_PACKAGE_DIR": "$(rootpath %s)" % package,
+                "DONNER_WASM_PACKAGE_MODULE": module,
                 "DONNER_WASM_REQUIRE_WEBGPU": "1",
                 "DONNER_WASM_TEST_SERVER": "$(rootpath :remote-webserver.mjs)",
                 "DONNER_%s_ARCHIVE" % engine.upper(): "$(rootpath %s)" % archive,

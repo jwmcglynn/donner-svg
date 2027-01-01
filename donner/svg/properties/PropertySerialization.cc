@@ -317,6 +317,9 @@ std::string SerializeColor(css::RGBA color) {
 }
 
 std::string SerializePaintOrder(const PaintOrder& value) {
+  if (value.isNormal) {
+    return "normal";
+  }
   const auto name = [](PaintComponent component) -> std::string {
     return component == PaintComponent::Fill     ? "fill"
            : component == PaintComponent::Stroke ? "stroke"

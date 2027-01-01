@@ -2987,6 +2987,7 @@ KEY_NEUTRAL_OPTIONS = {
     **dict.fromkeys(("jobs", "strategy", "spawn_strategy", "remote_local_fallback",
                      "incompatible_remote_local_fallback_for_remote_cache", "remote_timeout",
                      "remote_download_outputs", "remote_download_regex",
+                     "remote_execution_priority",
                      "remote_upload_local_results"),
                     "Schedules actions or moves their results."),
     **dict.fromkeys(("test_output", "verbose_failures", "profile", "execution_log_compact_file",

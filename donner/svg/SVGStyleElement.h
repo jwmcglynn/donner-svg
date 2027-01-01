@@ -215,7 +215,8 @@ public:
    *
    * @param rules CSS text of all rules.
    * @return The new \ref Rules::version, or `std::nullopt` if nothing changed, because the
-   *   stylesheet is not of type `text/css` or the rules need too much memory.
+   *   stylesheet is not of type `text/css`, the rules need too much memory, or a limit refused the
+   *   text of the element.
    */
   std::optional<std::uint64_t> setRules(std::string_view rules);
 

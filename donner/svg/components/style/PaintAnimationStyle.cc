@@ -47,8 +47,8 @@ std::optional<std::string> SerializePaintValue(const PaintServer& paint,
     return std::nullopt;
   }
   auto result = SerializeAnimationUrl(href);
-  if (result && reference.fallback) {
-    *result += " " + ColorText(*reference.fallback);
+  if (result) {
+    *result += reference.fallbackText(ColorText);
   }
   return result;
 }

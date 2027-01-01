@@ -274,6 +274,16 @@ public:
   /// @param variations Variation settings of the text.
   Path colrBoxOutline(FontHandle font, int glyphIndex, const Box2d& box, float scale,
                       bool allowSyntheticOblique, const FontVariationSettings& variations) const;
+  /// Transform from the coordinates of a color glyph layer's gradient to the pixels of
+  /// \ref colrLayerOutline.
+  /// @param font Face of the color glyph.
+  /// @param layer Layer from \ref QueryColrGlyphLayers that has a gradient.
+  /// @param scale Font-unit to pixel scale.
+  /// @param allowSyntheticOblique Per-glyph permission to synthesize an oblique outline.
+  /// @param variations Variation settings of the text.
+  Transform2d colrLayerPixelFromGradient(FontHandle font, const ColrGlyphLayer& layer, float scale,
+                                         bool allowSyntheticOblique,
+                                         const FontVariationSettings& variations) const;
   /// Result of shaping a short UTF-8 string into an outline with optional family fallback.
   struct ShapedTextOutlineResult {
     Path outline;     ///< Combined glyph outlines, or empty when unavailable or rejected.
@@ -370,7 +380,8 @@ public:
                                   components::ComputedTextComponent& text,
                                   const TextStyleContext* styleContext = nullptr) const;
 
-  /// Ensure cached text geometry exists for the text root containing \p handle.
+  /// Ensure cached text geometry exists for the text root containing \p handle. Returns an empty
+  /// geometry if \p handle is not inside a text element.
   const components::ComputedTextGeometryComponent& ensureComputedTextGeometryComponent(
       EntityHandle handle) const;
 
@@ -445,9 +456,9 @@ public:
   /**
    * @brief The root \ref xml_text element that \p handle takes part in, if any.
    *
-   * Every geometry query here resolves through the text root and requires one to exist. Element
-   * types that carry text components without always being text content, notably \ref xml_a, reach
-   * those queries from outside any text element, so callers test this first.
+   * Every geometry query here resolves through the text root. Outside of a text element there is no
+   * text layout, so the queries find no characters, glyphs or bounds. An \ref xml_a there can still
+   * have a box, which comes from its children, so callers that need a box test this first.
    *
    * @param handle The element to resolve.
    * @return The root text entity, or `entt::null` when \p handle is not inside a text element.

@@ -249,7 +249,8 @@ inline constexpr size_t kBrowserCompositorMemoryBytes = RendererSurfaceBudget::k
 /// main renderer charges beside the tiles it rasterizes. The canvas of the frame that follows the
 /// request can differ from the most recent one. It is not a cap on retained pixels: an entity that
 /// already holds a hint is refreshed without the comparison, mandatory filter, mask and isolated
-/// layers and static segments are not gated by it, and nothing is evicted to meet it.
+/// layers and static segments are not gated by it. Nothing is evicted to meet it, except under
+/// `PromotionPolicy::DirectFirst` during an interaction, where the working-set cap waits for it.
 /// `CompositorConfig::retainedMemoryBudgetBytes` replaces it for one controller.
 [[nodiscard]] size_t EffectiveCompositorMemoryBudget();
 
@@ -362,7 +363,8 @@ struct CompositorConfig {
   std::optional<size_t> heapBitmapBudgetBytes;
 
   /// Working-set cap on compositor-owned retained tiles and layers under
-  /// `PromotionPolicy::DirectFirst`, in bytes. Unset uses
+  /// `PromotionPolicy::DirectFirst`, in bytes. It applies while no element is promoted for an
+  /// interaction; during one, only the two limits above evict. Unset uses
   /// `EffectiveCompositorWorkingSetBudget(renderer().supportsTextureSnapshotCompositing())`.
   std::optional<size_t> workingSetMemoryBudgetBytes;
 
@@ -686,7 +688,7 @@ public:
   [[nodiscard]] size_t heapBitmapBudgetBytes() const;
 
   /// Working-set cap applied under `PromotionPolicy::DirectFirst` before evicting low-priority
-  /// retained tiles and layers.
+  /// retained tiles and layers. See `CompositorConfig::workingSetMemoryBudgetBytes`.
   [[nodiscard]] size_t workingSetMemoryBudgetBytes() const;
 
   /// Controller-lifetime high-water mark of \ref totalBitmapMemory, in bytes.
@@ -2100,8 +2102,13 @@ private:
   void finishDirectFirstWarmup();
   /// Update `peakRetainedBytes_` and `lastRenderFrameStats_.peakRetainedBytes`.
   void recordRetainedMemoryHighWater();
+  /// True while an interaction lasts. It starts when `promoteEntity` gives an element its layer. It
+  /// ends when `demoteEntity` queues the demotion, or when the hint is dropped, as for a deleted
+  /// element. Releasing the pointer does not end it, because the element stays selected.
+  [[nodiscard]] bool hasLiveInteraction() const;
   /// Evict low-priority retained tiles/layers when `PromotionPolicy::DirectFirst` exceeds
-  /// `workingSetMemoryBudgetBytes()`.
+  /// `workingSetMemoryBudgetBytes()`. During an interaction this waits until the interaction ends,
+  /// unless \ref retainedMemoryAtBudget.
   void evictForWorkingSetBudget(Registry& registry);
   bool evictLayerToDirect(CompositorLayer& layer);
   void evictBucketOnlyLayers(Registry& registry, size_t budget);
