@@ -298,6 +298,21 @@ test("a .psb file reaches the editor as bytes, so that its error names the forma
   assert.deepEqual(Array.from(result.sourceBytes), Array.from(raw));
 });
 
+test("a .psb file above the size limit still gets the error that names the format", async () => {
+  const api = fixture({
+    showOpenFilePicker: async () => [{
+      getFile: async () => ({
+        name: "large.PSB",
+        size: 8 * 1024 * 1024 + 1,
+        arrayBuffer: async () => assert.fail("an oversized file must not be read"),
+      }),
+    }],
+  });
+  const result = await api.run(1, 0, "", "", false);
+  assert.equal(result.status, 2);
+  assert.equal(result.error, "PSB (version 2) large document format is not supported");
+});
+
 test("the input fallback offers every format and reads .psd files as bytes", async () => {
   const input = {
     addEventListener(type, listener) {
