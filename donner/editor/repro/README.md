@@ -178,6 +178,9 @@ Line N: {"f":N,"t":seconds,"dt":milliseconds,"mx":X,"my":Y,
 | `resize`        | `w`, `h` (int)                            | `ImGuiIO::DisplaySize` changed           |
 | `focus`         | `on` (0/1)                                | Window focus gained/lost                 |
 
+While there is no mouse position, for example after the window lost the
+focus, `mx` and `my` keep the last one. Before the first one they are -1.
+
 The continuous signal (`mx, my, btn, mod`) is captured every frame;
 discrete events are emitted only on transitions. Replay logic can
 rely on the continuous signal as the source of truth and treat

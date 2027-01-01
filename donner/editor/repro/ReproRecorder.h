@@ -118,9 +118,10 @@ private:
   ReproFile file_;
   std::chrono::steady_clock::time_point startTime_;
   bool started_ = false;
+  /// The last position that ImGui had. ImGui has none after the window lost the focus.
+  double lastMouseX_ = kReproMouseBeforeFirstPosition;
+  double lastMouseY_ = kReproMouseBeforeFirstPosition;
   // Previous-frame state for diffing discrete events.
-  double prevMouseX_ = 0.0;
-  double prevMouseY_ = 0.0;
   int prevButtonMask_ = 0;
   int prevModifiers_ = 0;
   int prevWindowWidth_ = 0;

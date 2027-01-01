@@ -200,8 +200,6 @@ void ReproRecorder::snapshotFrame(const FrameContext& context) {
   if (!started_) {
     startTime_ = std::chrono::steady_clock::now();
     started_ = true;
-    prevMouseX_ = io.MousePos.x;
-    prevMouseY_ = io.MousePos.y;
     prevButtonMask_ = CurrentMouseButtonMask();
     prevModifiers_ = PackCurrentModifiers();
   }
@@ -212,8 +210,12 @@ void ReproRecorder::snapshotFrame(const FrameContext& context) {
   frame.index = file_.frames.size();
   frame.timestampSeconds = elapsed;
   PopulateFrameTimingDeltas(context, static_cast<double>(io.DeltaTime), frame);
-  frame.mouseX = io.MousePos.x;
-  frame.mouseY = io.MousePos.y;
+  if (ImGui::IsMousePosValid(&io.MousePos)) {
+    lastMouseX_ = io.MousePos.x;
+    lastMouseY_ = io.MousePos.y;
+  }
+  frame.mouseX = lastMouseX_;
+  frame.mouseY = lastMouseY_;
   frame.mouseButtonMask = CurrentMouseButtonMask();
   frame.modifiers = PackCurrentModifiers();
   if (context.viewport.has_value()) {
@@ -233,8 +235,6 @@ void ReproRecorder::snapshotFrame(const FrameContext& context) {
 
   prevButtonMask_ = frame.mouseButtonMask;
   file_.frames.push_back(std::move(frame));
-  prevMouseX_ = io.MousePos.x;
-  prevMouseY_ = io.MousePos.y;
   prevModifiers_ = PackCurrentModifiers();
 }
 

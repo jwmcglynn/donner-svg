@@ -121,7 +121,7 @@ each subsequent line is one frame.
 | `f` | int | Monotonic frame index (0-based) |
 | `t` | float | Seconds since recording started |
 | `dt` | float | `ImGuiIO::DeltaTime` this frame, in **milliseconds** |
-| `mx`, `my` | float | Mouse position in logical window coordinates |
+| `mx`, `my` | float | Mouse position in logical window coordinates; the last one while there is none, and -1 before the first one |
 | `btn` | int | Bitmask of held mouse buttons (bit N = button N down) |
 | `mod` | int | Modifier bitmask: `1<<0`=Ctrl, `1<<1`=Shift, `1<<2`=Alt, `1<<3`=Super |
 | `e` | `[Event, …]` | Optional list of discrete events that fired during this frame |
