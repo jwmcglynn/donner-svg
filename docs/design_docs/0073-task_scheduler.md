@@ -290,18 +290,20 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         record takes the platform, the frequency governor, and on macOS the power source,
         thermal state and core counts; the compiler, the peers' pins and switches and each
         peer's sleep primitive are supplied with `--record` for each run.
-  - [ ] Runs on the three native platforms and the editor Wasm build, with results recorded in
-        this document (1.5 days). Each platform runs every gated cell at 8 participating threads
+  - [ ] Runs on the three native platforms, with results recorded in this document (1.5 days with
+        the browser runs). Each platform runs every gated cell at 8 participating threads
         (W1 to W5 and W8), W7's scaling subset (W2 with the 25 ns body at grain 256, W3 with
         cutoff 12, and W8 at 5,137 elements with the 5 us body, at 1, 2, 4 and 8 threads and the
         full count) and W6, about 260 cases: the whole registered matrix, near 1,000 cases with
         15 interleaved repetitions each and W5's 100 s processes, does not fit a quiet-machine
-        window. `run_peer_bench` runs the full matrix when given every case. The test-only
+        window. `run_peer_bench` runs the full matrix when given every case. Native acceptance
+        needs a quiet run of each platform's comparison set.
+  - [x] Runs of the editor Wasm build, recorded under
+        [Browser Measurements](#browser-measurements). The test-only
         `//donner/editor/wasm/tests:scheduler_wasm_perf_test` runs Donner's W1, W2 and W8 cells,
         while `scheduler_wasm_perf_w5_external_test` and `scheduler_wasm_perf_w5_local_test` each
         run one real 10,000-sample W5 cell. All three use the editor's two-worker scheduler in a
         COOP/COEP browser and report 52 measurements across the three JSON attachments.
-        Native acceptance needs a quiet run of each platform's comparison set.
   - [x] Verify, before relying on them, that each peer builds in the repository's configuration
         (exceptions and RTTI off) and toolchains, as recorded per peer under
         [Peer benchmarks](#peer-benchmarks). Taskflow, enkiTS, Filament and libfork build and pass
@@ -405,6 +407,37 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         module.
   - [x] Bit-identical output between serial and threaded runs for every client that ships,
         asserted by that client's differential tests at 0, 1 and N workers.
+
+### Completion Conditions
+
+[#2697](https://github.com/jwmcglynn/donner/issues/2697) is done when all six of these conditions
+hold. The `ci_tsan_`, `ci_asan_` and `ci_no_threads_` variants run in the native Linux CI on `main`.
+
+1. **The scheduler with its tests, sanitizer lanes and deterministic mode: met.** The tests are in
+   `//donner/base/tasks`. `SANITIZER_VARIANT_PACKAGES` in `build_defs/sanitizer_variants.bzl` adds
+   ThreadSanitizer and AddressSanitizer variants of each eligible one. The seeded mode is covered by
+   `//donner/base/tasks:seeded_scheduler_tests`, and random fork-join programs by
+   `//donner/base/tasks:task_scheduler_fuzzer`.
+2. **The peer thresholds met, or each miss recorded with data: open.** The native runs of Milestone
+   S6 are missing. The [browser measurements](#browser-measurements) do not replace them.
+3. **Bit-identical serial and threaded output for every shipped client: met.** The style pass is the
+   only shipped client. `//donner/svg/components/style:style_parallel_tests` compares its computed
+   styles, work counters and warnings without workers against 1, 2, 4 and 8 workers.
+   `//donner/svg/renderer/tests:renderer_options_tests` compares the pixels of a rendered document.
+4. **Every threading configuration green in CI: met.** Threads on is the default of every test.
+   Threads disabled at run time is covered by `//donner/svg/renderer/tests:renderer_options_tests`
+   and `//donner/svg/tool:donner_svg_tool_threads_tests`. Threads compiled out is covered by the
+   `ci_no_threads_` variants listed in `build_defs/threading_variants.bzl`,
+   `//donner:threading_symbol_check_test` and
+   `//donner/svg/renderer/wasm:threading_symbol_check_test`.
+5. **The asynchronous renderer change, with its callers migrated: met by `editor::RenderWorker`.**
+   `//donner/editor/tests:render_worker_tests` and `//donner/editor/tests:rnr_replay_tests` run it
+   in `Dedicated` and `Inline` mode. The maintainer has still to confirm this shape in place of a
+   merge into `svg::Renderer` (see [Open Questions](#open-questions)).
+6. **The configuration documented: met.** `docs/building.md` describes the build setting, the module
+   attribute and the CMake option, and `docs/multithreading.md` the run-time options.
+
+### Estimates
 
 | Milestone | Days |
 | --------- | ---: |
@@ -1916,6 +1949,70 @@ or 256 complete joins. Both W5 phases verify execution on a worker. The local-pu
 also verifies that the second branch runs before the first is released. Each phase records
 the browser version, the requested and actual worker count, and the complete case list.
 Store the three JSON attachments together so that a partial result is visible.
+
+#### Browser Measurements
+
+These are the 52 measurements of the three browser targets in Chromium 161.0.8219.4 on AArch64
+macOS, with the requested two workers running, from the nightly Perf workflow at commit 46797b3e7
+([run 53107513936](https://github.com/jwmcglynn/donner/actions/runs/53107513936)). Run the three
+targets again with `-c opt` to replace them. They cover Donner only, so they decide no acceptance
+threshold. W1, W2 and W8 show the median of 15 samples with the minimum and maximum. W5 shows
+10,000 samples for each origin. The browser cannot report W5's idle CPU. Values have three
+significant digits.
+
+W1, with an adopted caller, in nanoseconds per task or per join:
+
+| W1 case                            | Median | Minimum | Maximum |
+| ---------------------------------- | -----: | ------: | ------: |
+| Spawn and join, K = 1              |    325 |    90.2 |   1,900 |
+| Spawn and join, K = 64             |    160 |     101 |     342 |
+| Spawn and join, K = 4,096          |    100 |    40.3 |     898 |
+| Unstolen `Join`, both workers held |    234 |     213 |     390 |
+| Stolen `Join`                      | 11,500 |   3,690 |  89,200 |
+
+W2, with an adopted caller, in million items per second:
+
+| W2 grain  |        5 ns body |        25 ns body |         100 ns body |
+| --------- | ---------------: | ----------------: | ------------------: |
+| Automatic | 649 (190 to 869) | 134 (88.5 to 243) | 35.9 (23.6 to 47.9) |
+| 1         | 570 (207 to 885) |  173 (115 to 236) | 33.2 (21.8 to 48.8) |
+| 16        | 548 (162 to 790) | 164 (98.8 to 179) | 38.8 (26.2 to 49.4) |
+| 256       | 485 (263 to 637) | 134 (74.3 to 231) | 40.5 (27.5 to 50.2) |
+| 4,096     | 513 (124 to 755) | 102 (89.4 to 221) | 36.9 (29.4 to 49.4) |
+
+W5, in microseconds:
+
+| W5 wake origin          | Median |   p99 | Maximum |
+| ----------------------- | -----: | ----: | ------: |
+| Thread outside the pool |   84.7 |   630 |  19,600 |
+| Worker's local push     |   39.9 | 2,170 |  14,700 |
+
+W8, in milliseconds:
+
+| W8 elements | Body |                 Serial |      Non-worker waiter |         Adopted waiter |
+| ----------: | ---: | ---------------------: | ---------------------: | ---------------------: |
+|         200 | 1 us | 0.260 (0.255 to 0.280) | 0.250 (0.220 to 0.750) | 0.200 (0.170 to 0.445) |
+|         200 | 5 us |  0.950 (0.885 to 1.30) | 0.750 (0.670 to 0.790) | 0.760 (0.705 to 0.805) |
+|         622 | 1 us | 0.520 (0.505 to 0.535) |  0.425 (0.380 to 4.50) |  0.535 (0.355 to 1.51) |
+|         622 | 5 us |    3.01 (2.74 to 13.5) |    1.46 (1.26 to 2.31) |    1.48 (1.45 to 2.23) |
+|       1,000 | 1 us |  0.835 (0.815 to 1.03) | 0.790 (0.635 to 0.935) | 0.620 (0.485 to 0.835) |
+|       1,000 | 5 us |    5.63 (4.46 to 7.06) |    2.82 (2.71 to 3.70) |    3.48 (2.78 to 45.6) |
+|       4,425 | 1 us |    3.68 (3.62 to 4.31) |    2.33 (1.83 to 5.76) |    2.21 (1.93 to 2.70) |
+|       4,425 | 5 us |    21.0 (19.6 to 25.5) |    11.7 (10.3 to 13.3) |    10.8 (9.41 to 11.2) |
+|       5,137 | 1 us |    4.30 (4.24 to 6.27) |    2.75 (2.46 to 3.15) |    2.59 (2.53 to 2.72) |
+|       5,137 | 5 us |    23.2 (22.8 to 26.2) |    14.7 (13.0 to 17.6) |    14.0 (11.6 to 18.4) |
+
+- **Loops.** The browser case for the automatic grain passes grain 1, so its row and the grain 1 row
+  measure the same code. Their medians differ by 8 to 29 percent, so smaller differences between
+  grains mean nothing here.
+- **Style pass.** With the 5 us body, the medians are faster than the serial walk at every size: 1.3
+  times at 200 elements and 1.6 to 2.1 times from 622 elements. With the 1 us body, both forms are at
+  least 1.5 times faster only from 4,425 elements. At 622 elements the adopted form is no faster than
+  the serial walk.
+- **Adoption.** The adopted form has the lower median in six of the ten W8 cases, and the ranges of
+  the two forms overlap in all ten. This does not decide whether adoption stays.
+- **Small tasks.** The absolute goals under [Goals](#goals) are for the native benchmark. In the
+  browser, a spawned task takes 100 ns at K = 4,096 and an unstolen join takes 234 ns.
 
 ## Security / Privacy
 
