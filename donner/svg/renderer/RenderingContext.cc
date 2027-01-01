@@ -3928,6 +3928,19 @@ void RecordUnrenderedChangesBeforePrepare(Registry& registry, RenderTreeState& r
 
 namespace {
 
+/// Warns about what the prepared frame of \p registry lacks, if no warning has told it yet.
+void ReportMissingParts(Registry& registry, ParseWarningSink& warningSink) {
+  ReportOmittedFilters(registry, warningSink);
+  // INVARIANT: Ask here and not in the passes. A query without a warning sink can have prepared the
+  // frame.
+  StyleSystem::reportUnreportedLimit(registry, warningSink);
+  auto* animations = registry.ctx().find<AnimationResourceBudget>();
+  if (animations && warningSink.isEnabled() && animations->reportLimitWarning()) {
+    warningSink.add(ParseDiagnostic::Warning(
+        "Animation work limit exceeded; some elements lack animations", FileOffset::Offset(0)));
+  }
+}
+
 bool IsRenderTreeCurrent(const RenderTreeState& renderState, bool hasDirtyEntities) {
   return renderState.hasBeenBuilt && !renderState.needsFullStyleRecompute &&
          !renderState.needsFullRebuild && !renderState.needsInstanceRebuild && !hasDirtyEntities;
@@ -3969,12 +3982,13 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   }
 
   auto& renderState = getRenderTreeState(registry_);
+  StyleSystem::beginDraw(registry_);
   const ContentFrameMarksAside contentFrames(registry_);
   const bool hasDirtyEntities = !registry_.view<DirtyFlagsComponent>().empty();
 
   if (IsRenderTreeCurrent(renderState, hasDirtyEntities)) {
     renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
-    ReportOmittedFilters(registry_, warningSink);
+    ReportMissingParts(registry_, warningSink);
     return true;
   }
   const StyleResourceBudget::ScopedOccurrenceWork preparationStyleWork(registry_);
@@ -4002,7 +4016,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
   renderState.markPreRenderQueriesCurrent();
-  ReportOmittedFilters(registry_, warningSink);
+  ReportMissingParts(registry_, warningSink);
   return true;
 }
 

@@ -191,6 +191,11 @@ public:
     timelineRejected_ = true;
   }
 
+  /// Returns true once if the sample or a consumer was refused, to warn about it.
+  bool reportLimitWarning() {
+    return (rejected_ || contextualWorkRefused_) && !std::exchange(limitWarning_, true);
+  }
+
   /// Whether it is unknown which animations are in effect, see \ref rejectTimeline.
   bool timelineRejected() const { return timelineRejected_; }
 
@@ -203,6 +208,7 @@ private:
   bool rejected_ = false;
   bool timelineRejected_ = false;
   bool contextualWorkRefused_ = false;
+  bool limitWarning_ = false;
   std::size_t geometryWork_ = 0;
   std::size_t referenceWork_ = 0;
   std::size_t refusedValues_ = 0;

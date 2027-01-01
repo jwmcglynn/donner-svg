@@ -298,6 +298,37 @@ source archive. The affected members are intentionally omitted here to avoid red
 inventory before publication. Archive readers reject absolute paths, traversal, duplicates,
 links, special files, excessive members, and excessive expanded bytes.
 
+### Parts that a limit refused {#ThreatModelLostParts}
+
+A document that exceeds a limit is still drawn, without the part that the limit refused. That part
+can be an element, its attributes or style values, or its animation. The warnings of the parser and
+of `Renderer::draw` tell which limit was reached; see [Render-time
+warnings](#ParserDiagnosticsRenderTime).
+
+**Inside a mask** the lost part could have hidden something. The mask therefore hides the element
+that it is applied to. This also covers what the content of the mask uses, such as gradients,
+patterns, clip paths and filters. When the document is within the limits again, the element is back.
+
+**Outside masks** an element stays visible and has the values that it would have without the lost
+ones. A lost `fill` rule, for example, leaves the element black, and an element without its animation
+stays at its place. The drawing can therefore differ from what the document asks for. Hiding such an
+element would lose more content than it protects.
+
+If the lost part belongs to the box of an element, the box can be too small. What the box places can
+then be elsewhere:
+
+| What the box places | Result outside masks |
+| --- | --- |
+| A filter region | The element is drawn with the smaller region. |
+| A transform with `transform-box: fill-box` | The element is drawn where the smaller box puts it. |
+| A basic shape in the `clip-path` of a `<clipPath>` | The clipped element is drawn with that shape. |
+| A gradient or pattern with `objectBoundingBox` units that the content of a `<use>` takes from it with `context-fill` or `context-stroke` | The content is drawn with the paint where the smaller box puts it. |
+| The element's own clip path or mask | The element is hidden. |
+
+An element is also hidden if its clip path or mask itself is lost, because either could have hidden
+all of it. The same is true if no value of its style could be kept, so that it is not known whether it
+had one.
+
 ## Refusal and recovery {#ThreatModelRecovery}
 
 A limit violation is an expected error. It must not call `abort`, weaken a later check, leave a

@@ -27009,6 +27009,210 @@ void ExpectNothingWithTooMuchAnimation(std::string_view maskContent,
   }
 }
 
+/// Leaves no room for the style rules of \p document.
+void RefuseStyleRules(SVGDocument& document) {
+  components::StyleResourceBudget::Limits limits;
+  limits.ruleElementMatches = 0;
+  document.registry().ctx().erase<components::StyleResourceBudget>();
+  document.registry().ctx().emplace<components::StyleResourceBudget>(limits);
+}
+
+/// An element outside of masks that lost something to a limit.
+struct ElementWithALoss {
+  std::string_view label;
+  std::string content;
+  std::string_view drawn;    ///< What the document shows.
+  std::string_view warning;  ///< A part of the warning about the loss.
+  bool refusesStyleRules = false;
+};
+
+constexpr std::string_view kNoRoomForAttributes = "Attributes exceed the document parsed-payload";
+
+/// Draws \p element, and expects its image in each frame and its warning while it is parsed or
+/// drawn for the first time.
+void ExpectDrawnWithAWarning(const ElementWithALoss& element) {
+  SCOPED_TRACE(element.label);
+  components::DocumentResourceFamilyBudget::Limits limits;
+  if (element.content.find(kLongAttribute) != std::string::npos) {
+    limits.parsedPayloadBytes = kFewPayloadBytes;
+  }
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+          WithLongAttributes(element.content) + "</svg>",
+      warnings, parser::SVGParser::Options(),
+      SettingsWithFiles({}, std::make_shared<components::DocumentResourceFamilyBudget>(limits)));
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  if (element.refusesStyleRules) {
+    RefuseStyleRules(document);
+  }
+  CreateRendererInstance(ActiveRendererBackend())->draw(document, warnings);
+  EXPECT_THAT(warnings.warnings(),
+              testing::Contains(testing::Field("reason", &ParseDiagnostic::reason,
+                                               testing::HasSubstr(element.warning))));
+  const RendererBitmap expected = ImageOf(element.drawn);
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, expected, element.label,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// Outside of masks, an element that lost style values or an animation to a limit is drawn without
+/// them.
+TEST_F(RendererRegressionTests, ElementOutsideMasksIsDrawnWithoutWhatALimitRefused) {
+  constexpr std::string_view kBlack = R"svg(<rect width="40" height="64"/>)svg";
+  constexpr std::string_view kGreen = R"svg(<rect width="40" height="64" fill="#008000"/>)svg";
+  const std::string styled = R"svg(.x { fill: #008000 }</style>
+      <rect class="x" width="40" height="64"/>)svg";
+  for (const ElementWithALoss& element : {
+           ElementWithALoss{"attributes", R"svg(<g LONG fill="#008000">
+               <rect width="40" height="64"/></g>)svg",
+                            kBlack, kNoRoomForAttributes},
+           ElementWithALoss{"rules_of_a_large_style_sheet",
+                            "<style>" + RepeatJoined("a{}", 4096, "") + styled, kBlack,
+                            "CSS stylesheet exceeds a parser limit"},
+           ElementWithALoss{"style_work", "<style>" + styled, kBlack,
+                            "CSS rules exceed the style work limit", /*refusesStyleRules=*/true},
+           ElementWithALoss{"animation_without_its_path", R"svg(
+               <defs><path id="p" LONG d="M24 0H25"/></defs>
+               <rect width="40" height="64" fill="#008000"><animateMotion dur="9s">
+               <mpath href="#p"/></animateMotion></rect>)svg",
+                            kGreen, kNoRoomForAttributes},
+           ElementWithALoss{"animation_work",
+                            R"svg(<rect width="40" height="64" fill="#008000">
+               <set attributeName="width" to="64"/></rect>)svg" +
+                                TooMuchAnimationWork("dur=\"9s\""),
+                            kGreen, "Animation work limit exceeded"},
+       }) {
+    ExpectDrawnWithAWarning(element);
+  }
+}
+
+/// The box of an element is too small without the part that a limit refused. What the box places is
+/// then drawn elsewhere, but a clip path or mask that the box places hides its element.
+TEST_F(RendererRegressionTests, ElementOutsideMasksWithABoxThatLacksAPartIsDrawn) {
+  constexpr std::string_view kParts = R"svg(<rect width="40" height="64" fill="#008000"/>
+      <rect LONG x="40" width="24" height="64" fill="#008000"/></g>)svg";
+  const auto groupWith = [&](std::string_view attributes) {
+    return "<g " + std::string(attributes) + ">" + std::string(kParts);
+  };
+  for (const ElementWithALoss& element : {
+           // The shape is the left 40 pixels of the whole box.
+           ElementWithALoss{"shape_on_a_clip_path", R"svg(
+               <clipPath id="c" clip-path="inset(0 24px 0 0)"><rect width="40" height="64"/>
+               <rect LONG x="40" width="24" height="64"/></clipPath>
+               <rect width="64" height="64" fill="#008000" clip-path="url(#c)"/>)svg",
+                            R"svg(<rect width="16" height="64" fill="#008000"/>)svg",
+                            kNoRoomForAttributes},
+           ElementWithALoss{"transform_box", groupWith(R"svg(style="transform-box: fill-box;
+               transform-origin: 100% 0; transform: scale(0.5, 1)")svg"),
+                            R"svg(<path d="M20 0H40V64H20Z" fill="#008000"/>)svg",
+                            kNoRoomForAttributes},
+           // The gradient belongs to the box of the `<use>`.
+           ElementWithALoss{"context_paint", R"svg(
+               <linearGradient id="half"><stop offset="0.5" stop-color="#008000"/>
+               <stop offset="0.5" stop-opacity="0"/></linearGradient><defs><g id="shapes">
+               <rect width="40" height="64" fill="context-fill"/>
+               <rect LONG x="40" width="24" height="64"/></g></defs>
+               <use href="#shapes" fill="url(#half)"/>)svg",
+                            R"svg(<rect width="20" height="64" fill="#008000"/>)svg",
+                            kNoRoomForAttributes},
+           ElementWithALoss{"clip_path_on_the_box", groupWith(R"svg(clip-path="inset(0)")svg"), "",
+                            kNoRoomForAttributes},
+           ElementWithALoss{
+               "mask_on_the_box",
+               R"svg(<mask id="m"><rect width="64" height="64" fill="white"/></mask>)svg" +
+                   groupWith(R"svg(mask="url(#m)")svg"),
+               "", kNoRoomForAttributes},
+       }) {
+    ExpectDrawnWithAWarning(element);
+  }
+}
+
+/// The same for a filter region: the flood fills what is left of the box.
+TEST_F(RendererRegressionTests, FilteredElementOutsideMasksWithABoxThatLacksAPartIsDrawn) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  ExpectDrawnWithAWarning({"filter_region", R"svg(
+      <filter id="f" x="0" y="0" width="1" height="1"><feFlood flood-color="#008000"/></filter>
+      <g filter="url(#f)"><rect width="40" height="64"/>
+      <rect LONG x="40" width="24" height="64"/></g>)svg",
+                           R"svg(<rect width="40" height="64" fill="#008000"/>)svg",
+                           kNoRoomForAttributes});
+}
+
+/// Draws \p document, and returns the number of warnings about \p limit.
+std::ptrdiff_t CountWarningsOfADraw(SVGDocument& document, std::string_view limit) {
+  ParseWarningSink warnings;
+  CreateRendererInstance(ActiveRendererBackend())->draw(document, warnings);
+  return std::ranges::count_if(warnings.warnings(), [&](const ParseDiagnostic& warning) {
+    return std::string_view(warning.reason).find(limit) != std::string_view::npos;
+  });
+}
+
+/// One draw computes styles before and after it copies the content of a `<use>`, and again for
+/// sizes that depend on the font. All of them together warn once about a limit, and a draw without
+/// a change does not warn again.
+TEST_F(RendererRegressionTests, LimitOnStyleWorkWarnsOnceInADraw) {
+  const std::string variable =
+      "--a: " + NestedCalc(40, "24px") + "; stroke-width: " + NestedCalc(40, "var(--a)");
+  for (const bool refusesStyleRules : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "refusesStyleRules=" << refusesStyleRules);
+    SVGDocument document = ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64"
+        height="64"><g style="font-size: 2ex"><rect id="s" width="4em" height="8" style=")svg" +
+                                    (refusesStyleRules ? "" : variable) +
+                                    R"svg("/><use href="#s" y="16"/></g></svg>)svg");
+    if (refusesStyleRules) {
+      RefuseStyleRules(document);
+    }
+    EXPECT_THAT(CountWarningsOfADraw(document, "style work limit"), testing::Eq(1));
+    EXPECT_THAT(CountWarningsOfADraw(document, "style work limit"), testing::Eq(0));
+  }
+}
+
+/// A query before the draw has no place for warnings, so the draw gives them.
+TEST_F(RendererRegressionTests, LimitReachedByAQueryWarnsInTheNextDraw) {
+  struct Case {
+    std::string_view label;
+    std::string_view limit;
+    void (*query)(SVGDocument& document);
+  };
+  const auto queryStyle = [](SVGDocument& document) {
+    SVGElement rect = document.querySelector("#s").value();
+    std::ignore = rect.getComputedStyle();
+    // The second query computes the styles of the whole document.
+    rect.setAttribute("class", "x");
+    std::ignore = rect.getComputedStyle();
+  };
+  const auto queryBox = [](SVGDocument& document) {
+    std::ignore = document.querySelector("#s")->cast<SVGGraphicsElement>().getBBox();
+  };
+  // This one leaves a frame that the draw uses as it is.
+  const auto queryHit = [](SVGDocument& document) {
+    SVGSVGElement root = document.svgElement();
+    std::ignore = root.checkIntersection(root, Box2d::FromXYWH(0, 0, 8, 8));
+  };
+  for (const Case& c : {
+           Case{"style", "style work limit", queryStyle},
+           Case{"box", "style work limit", queryBox},
+           Case{"hit", "style work limit", queryHit},
+           Case{"animation", "Animation work limit", queryHit},
+       }) {
+    SCOPED_TRACE(c.label);
+    const bool isAnimated = c.label == "animation";
+    SVGDocument document =
+        ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64"
+        height="64"><rect id="s" width="40" height="64"/>)svg" +
+                 (isAnimated ? TooMuchAnimationWork("dur=\"9s\"") : "") + "</svg>");
+    if (!isAnimated) {
+      RefuseStyleRules(document);
+    }
+    c.query(document);
+    EXPECT_THAT(CountWarningsOfADraw(document, c.limit), testing::Eq(1));
+    EXPECT_THAT(CountWarningsOfADraw(document, c.limit), testing::Eq(0));
+  }
+}
+
 /// Past a limit on animation work no animation has an effect. The mask must not show what an
 /// animated element would hide.
 TEST_F(RendererRegressionTests, MaskWithAnAnimatedElementPastTheAnimationLimitHidesItsElement) {

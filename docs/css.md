@@ -137,6 +137,10 @@ toward the import pass or the memory estimate of the document, because none of t
 | Aggregate declaration work | 16,777,216 component units and 16 MiB source text |
 | Retained complex property data | 64 MiB per style budget, also charged to its document family |
 
+An element that lost rules or values to a limit is drawn without them, but a mask with such an element
+hides what it is applied to; see [Parts that a limit refused](#ThreatModelLostParts). A draw whose
+styles reached a limit gives one warning; see [Render-time warnings](#ParserDiagnosticsRenderTime).
+
 The resource loader remains the trust boundary for external imports. It controls reachable URLs;
 secure processing modes and the editor do not provide an external loader. Import cycles, invalid
 UTF-8, disallowed media types and exhausted fetch budgets are diagnosed and skipped.
