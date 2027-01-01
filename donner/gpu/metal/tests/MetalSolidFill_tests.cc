@@ -36,6 +36,7 @@
 #include "donner/gpu/shader/tests/CompiledCheckerboard.h"
 #include "donner/gpu/shader/tests/StageIoTestModules.h"
 #include "donner/gpu/tests/CheckerboardPixelTests.h"
+#include "donner/gpu/tests/GpuTestUtils.h"
 #include "donner/gpu/tests/SolidFillGolden.h"
 #include "donner/gpu/tests/SolidFillScene.h"
 #include "donner/gpu/tests/SubmissionOrderScene.h"
@@ -588,7 +589,7 @@ TEST_F(MetalSolidFillTest, ASpanAtTheSubmissionBoundDoesNotBlockOnItsOwnCommandB
   ASSERT_THAT(serial, HasResult());
   EXPECT_THAT(serial.result(), testing::Eq(before + 1))
       << Device::kMaxCommandBuffersPerSubmission << " command buffers must consume one serial";
-  EXPECT_THAT(device_->waitForSerial(serial.result(), 10.0), testing::IsTrue())
+  EXPECT_THAT(device_->waitForSerial(serial.result(), kHangGuardSeconds), testing::IsTrue())
       << "submission " << serial.result() << " did not complete";
   EXPECT_THAT(device_->lastErrorForTest(), testing::IsEmpty());
 }

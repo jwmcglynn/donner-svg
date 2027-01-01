@@ -176,6 +176,7 @@ vulkan_driver_test(
         "//donner/gpu:flat_interface_scene",
         "//donner/gpu:float_texture_scene",
         "//donner/gpu:flood_scene",
+        "//donner/gpu:gpu_test_utils",
         "//donner/gpu:image_blit_scene",
         "//donner/gpu:lighting_scene",
         "//donner/gpu:merge_scene",

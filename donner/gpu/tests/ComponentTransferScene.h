@@ -254,7 +254,7 @@ void CheckComponentTransferStorage(DeviceType& device, const shader::CompiledSha
     ASSERT_THAT(commands, HasResult());
     auto serial = device.submit(std::move(commands).result());
     ASSERT_THAT(serial, HasResult());
-    ASSERT_THAT(device.waitForSerial(serial.result(), 5.0), testing::IsTrue());
+    ASSERT_THAT(device.waitForSerial(serial.result(), kHangGuardSeconds), testing::IsTrue());
     const auto bytes = readbackBuffer(readback.result());
     ASSERT_THAT(bytes, HasResult());
     ASSERT_THAT(bytes.result(), testing::SizeIs(testing::Ge(1024u)));
