@@ -1298,6 +1298,14 @@ global.SVGGeometryElement.prototype:
   pathLength
 global.SVGTextContentElement.prototype:
   constructor
+  getCharNumAtPosition
+  getComputedTextLength
+  getEndPositionOfChar
+  getExtentOfChar
+  getNumberOfChars
+  getRotationOfChar
+  getStartPositionOfChar
+  getSubStringLength
   textLength
 global.SVGTextPositioningElement.prototype:
   constructor

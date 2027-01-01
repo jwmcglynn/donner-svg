@@ -1802,7 +1802,7 @@ svg/text/parsing/text-decoration-style-computed.svg: OK
   FAIL Property text-decoration-style value 'wavy'
 
 svg/text/scripted/textlength-inconsistent.svg: OK
-  FAIL The first characters should be on the left of the second character.
+  PASS The first characters should be on the left of the second character.
 
 svg/text/scripted/textpath-textlength-text-anchor-001.tentative.svg: OK
   PASS textpath-textlength-text-anchor-001
