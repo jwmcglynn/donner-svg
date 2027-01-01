@@ -77,7 +77,6 @@ std::optional<FloatAffine> Invert(const FloatAffine& ts) {
 }  // namespace
 
 std::optional<NearestTexelRows> NearestTexelRowsFor(const Transform2d& targetFromTexel) {
-  // Transform2d stores [a b c d e f] with x' = a*x + c*y + e and y' = b*x + d*y + f.
   const FloatAffine narrowed{
       static_cast<float>(targetFromTexel.data[0]), static_cast<float>(targetFromTexel.data[1]),
       static_cast<float>(targetFromTexel.data[2]), static_cast<float>(targetFromTexel.data[3]),

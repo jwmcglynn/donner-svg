@@ -687,8 +687,7 @@ std::optional<Box2d> DeviceDrawableBoundsWithStroke(
 ///
 /// Not `TextComponent`: `<a>` carries one unconditionally so that it can act as a text content
 /// element when nested in text, but outside text it is an ordinary group whose box comes from its
-/// children's shapes. Asking the text engine for that element's box would trip its assertion that
-/// a text root exists.
+/// children's shapes. The text engine has an empty box for it.
 const TextEngine* ObjectBoxTextEngine(Registry& registry, EntityHandle handle) {
   const auto* textEngine = registry.ctx().find<TextEngine>();
   return textEngine && textEngine->textRootEntity(handle) != entt::null ? textEngine : nullptr;
@@ -7301,13 +7300,39 @@ bool RendererDriver::skipOpaqueDamageMask(RenderingInstanceView& view, Registry&
   return opaque;
 }
 
+namespace {
+
+/// Counts a mask, marker or pattern as open while its content is drawn.
+class OffscreenReferenceScope {
+public:
+  explicit OffscreenReferenceScope(std::size_t& count) : count_(count) { ++count_; }
+  ~OffscreenReferenceScope() { --count_; }
+
+  OffscreenReferenceScope(const OffscreenReferenceScope&) = delete;
+  OffscreenReferenceScope& operator=(const OffscreenReferenceScope&) = delete;
+
+private:
+  std::size_t& count_;
+};
+
+}  // namespace
+
+bool RendererDriver::isAtOffscreenReferenceLimit() const {
+  return openOffscreenReferences_ >= components::RenderingContext::kMaximumOffscreenReferenceDepth;
+}
+
 void RendererDriver::renderMaskContents(RenderingInstanceView& view, Registry& registry,
                                         const components::RenderingInstanceComponent& instance,
                                         const components::ResolvedMask& mask, bool drawsContent) {
   const bool subtreeAhead =
       registry.get<components::RenderingInstanceComponent>(mask.subtreeInfo->firstRenderedEntity)
           .drawOrder > instance.drawOrder;
-  if (drawsContent) {
+  const bool isTooDeep = drawsContent && isAtOffscreenReferenceLimit();
+  // INVARIANT: A mask whose content is not drawn must hide the element, and so must a mask around
+  // it.
+  recordRefusedContent(isTooDeep);
+  if (drawsContent && !isTooDeep) {
+    const OffscreenReferenceScope openReference(openOffscreenReferences_);
     const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
     const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
     RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_,
@@ -7550,6 +7575,10 @@ void RendererDriver::suppressMaskedInstance(
 
 bool RendererDriver::replayMaskSubtree(RenderingInstanceView& replayView, Registry& registry,
                                        const components::SubtreeInfo& subtree) {
+  if (isAtOffscreenReferenceLimit()) {
+    return false;
+  }
+  const OffscreenReferenceScope openReference(openOffscreenReferences_);
   ++maskReplayDepth_;
   const int savedLossScopes = std::exchange(openLossScopes_, 0);
   const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
@@ -7905,6 +7934,7 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
   };
   activePatternTiles_.push_back(ActivePatternTile{&registry, pattern});
   const ActivePatternScope activePattern{activePatternTiles_};
+  const OffscreenReferenceScope openReference(openOffscreenReferences_);
   // INVARIANT: A filter around the pattern sees only the finished tile, so it cannot move content
   // from outside the tile into view.
   const std::size_t savedPushedFilterLayers = std::exchange(pushedFilterLayers_, 0);
@@ -8105,6 +8135,34 @@ bool RendererDriver::drawPatternTile(RenderingInstanceView& view, Registry& regi
   return true;
 }
 
+bool RendererDriver::canDrawPatternTile(Registry& registry,
+                                        const components::RenderingInstanceComponent& instance,
+                                        EntityHandle pattern,
+                                        const components::ComputedPatternComponent& computed) {
+  // INVARIANT: A pending host pattern would override the fallback paint of the referenced document.
+  if (instance.dataHandle(registry).all_of<components::ExternalUseComponent>()) {
+    return false;
+  }
+
+  if (!admitPatternTile(computed)) {
+    return false;
+  }
+
+  // INVARIANT: A pattern that is already being drawn closes a cycle. Stop here, or it recurses
+  // without end.
+  if (isActivePatternTile(registry, pattern.entity())) {
+    return false;
+  }
+
+  // INVARIANT: Limit this here too. Content that was instantiated for an element outside all masks,
+  // markers and patterns can also be drawn deep inside of them.
+  if (isAtOffscreenReferenceLimit()) {
+    recordLostContent();
+    return false;
+  }
+  return true;
+}
+
 void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& registry,
                                    const components::RenderingInstanceComponent& instance,
                                    const components::PaintResolvedReference& refIn, bool forStroke,
@@ -8142,20 +8200,7 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     }
   };
 
-  // INVARIANT: A pending host pattern would override the fallback paint of the referenced document.
-  if (instance.dataHandle(registry).all_of<components::ExternalUseComponent>()) {
-    skipSubtree();
-    return;
-  }
-
-  if (!admitPatternTile(*computedPattern)) {
-    skipSubtree();
-    return;
-  }
-
-  // INVARIANT: A pattern that is already being drawn closes a cycle. Stop here, or it recurses
-  // without end.
-  if (isActivePatternTile(registry, target.entity())) {
+  if (!canDrawPatternTile(registry, instance, target, *computedPattern)) {
     skipSubtree();
     return;
   }
@@ -8743,6 +8788,28 @@ std::optional<Box2d> MarkerViewBox(components::LayoutSystem& layoutSystem,
 
 }  // namespace
 
+void RendererDriver::drawMarkerContent(RenderingInstanceView& view, Registry& registry,
+                                       const components::ResolvedMarker& marker) {
+  if (!marker.subtreeInfo || isAtOffscreenReferenceLimit()) {
+    recordRefusedContent(marker.subtreeInfo || marker.contentRefused);
+    return;
+  }
+
+  const OffscreenReferenceScope openReference(openOffscreenReferences_);
+  const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
+  const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
+  RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_, registry);
+  // INVARIANT: A shared marker subtree can lie behind the cursor of the caller. Rewind to find
+  // it, then restore the position, because `drawMarkers` skips inline subtrees itself.
+  const RenderingInstanceView::SavedState savedPosition = view.save();
+  view.restore(RenderingInstanceView::SavedState{0});
+  traverseRange(view, registry, marker.subtreeInfo->firstRenderedEntity,
+                marker.subtreeInfo->lastRenderedEntity);
+  view.restore(savedPosition);
+  maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
+  currentEntityMaskSuppressed_ = savedCurrentSuppressed;
+}
+
 void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
                                 const components::RenderingInstanceComponent& instance,
                                 const components::ResolvedMarker& marker,
@@ -8832,23 +8899,7 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
     renderer_.pushClip(markerClip);
   }
 
-  if (marker.subtreeInfo) {
-    const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
-    const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
-    RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_,
-                                                                          registry);
-    // INVARIANT: A shared marker subtree can lie behind the cursor of the caller. Rewind to find
-    // it, then restore the position, because `drawMarkers` skips inline subtrees itself.
-    const RenderingInstanceView::SavedState savedPosition = view.save();
-    view.restore(RenderingInstanceView::SavedState{0});
-    traverseRange(view, registry, marker.subtreeInfo->firstRenderedEntity,
-                  marker.subtreeInfo->lastRenderedEntity);
-    view.restore(savedPosition);
-    maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
-    currentEntityMaskSuppressed_ = savedCurrentSuppressed;
-  } else {
-    recordRefusedContent(marker.contentRefused);
-  }
+  drawMarkerContent(view, registry, marker);
 
   if (needsClip) {
     renderer_.popClip();

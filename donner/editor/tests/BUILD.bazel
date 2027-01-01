@@ -559,7 +559,6 @@ donner_cc_test(
     opens_gpu_device = True,
     # INVARIANT: Shard software-GPU cases so a single process stays within the target timeout.
     shard_count = 4,
-    variants = ["geode"],
     deps = [
         ":bitmap_golden_compare",
         ":compositor_debug_panel_test_access",
@@ -611,8 +610,8 @@ _DISPLAY_HOST_ENV = [
 sh_test(
     name = "editor_window_vulkan_surface_tests",
     srcs = ["RunEditorWindowVulkanSurfaceTests.sh"],
-    args = ["$(location :editor_window_tests_geode)"],
-    data = [":editor_window_tests_geode"],
+    args = ["$(location :editor_window_tests)"],
+    data = [":editor_window_tests"],
     env_inherit = _DISPLAY_HOST_ENV,
     tags = [
         "external",
@@ -630,10 +629,10 @@ sh_test(
     name = "editor_window_vulkan_default_tests",
     srcs = ["RunEditorWindowVulkanSurfaceTests.sh"],
     args = [
-        "$(location :editor_window_tests_geode)",
+        "$(location :editor_window_tests)",
         "default",
     ],
-    data = [":editor_window_tests_geode"],
+    data = [":editor_window_tests"],
     env_inherit = _DISPLAY_HOST_ENV,
     tags = [
         "external",
@@ -659,7 +658,6 @@ donner_cc_test(
         "GITHUB_ACTIONS",
     ],
     opens_gpu_device = True,
-    variants = ["geode"],
     deps = [
         "//donner/base:base_test_utils",
         "//donner/editor/gui:editor_window",
@@ -863,7 +861,6 @@ donner_cc_test(
     srcs = ["DocumentPresenter_tests.cc"],
     # Depends on Geode-only document_presenter and frame_presentation.
     variant_neutral = False,
-    variants = ["geode"],
     deps = [
         ":frame_presentation_test_access",
         "//donner/base",
@@ -1174,7 +1171,6 @@ donner_cc_test(
     ],
     opens_gpu_device = True,
     shard_count = 2,
-    variants = ["geode"],
     deps = [":render_worker_coordinator_test_utils"] + _RENDER_WORKER_COORDINATOR_TEST_DEPS,
 )
 
@@ -1189,7 +1185,6 @@ donner_cc_test(
     ],
     opens_gpu_device = True,
     shard_count = 2,
-    variants = ["geode"],
     deps = [":render_worker_coordinator_test_utils"] + _RENDER_WORKER_COORDINATOR_TEST_DEPS,
 )
 
@@ -1272,7 +1267,6 @@ donner_cc_test(
     # Compiles with Geode headers and devices.
     variant_neutral = False,
     opens_gpu_device = True,
-    variants = ["geode"],
     deps = [
         "//donner/editor:editor_app",
         "//donner/editor:frame_presentation",
@@ -1913,7 +1907,6 @@ donner_cc_test(
         "@platforms//os:linux": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    variants = ["geode"],
     deps = [
         ":bitmap_golden_compare",
         "//donner/base:gtest_timeout_main",
@@ -2337,7 +2330,6 @@ donner_cc_test(
     # INVARIANT: Shard software Vulkan panel renders so the remote lane can run them in
     # parallel without relying on a physical GPU.
     shard_count = 4,
-    variants = ["geode"],
     deps = [
         ":bitmap_golden_compare",
         "//donner/base:base_test_utils",
@@ -2447,6 +2439,7 @@ donner_cc_test(
         "FrameMissTelemetry_tests.cc",
         "KeyboardShortcutPolicy_tests.cc",
         "NativeWindowChrome_tests.cc",
+        "PreviewCursor_tests.cc",
         "RopeSimulation_tests.cc",
         "RotateCursorSet_tests.cc",
         "SelectionTransformHandles_tests.cc",
@@ -2475,6 +2468,7 @@ donner_cc_test(
         "//donner/editor:keyboard_shortcut_policy",
         "//donner/editor:menu_bar_presenter",
         "//donner/editor:native_window_chrome",
+        "//donner/editor:preview_cursor",
         "//donner/editor:rope_simulation",
         "//donner/editor:rotate_cursor_set",
         "//donner/editor:selection_transform_handles",
@@ -2486,7 +2480,9 @@ donner_cc_test(
         "//donner/editor:transform_syntax_preserving",
         "//donner/editor:viewport_interaction_controller",
         "//donner/editor:xml_autocomplete",
+        "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/renderer:renderer_image_io",
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/source:source_view",
         "//donner/svg/source:source_view_internal",
@@ -2522,7 +2518,6 @@ donner_cc_test(
     srcs = ["SvgSuiteAnimation_tests.cc"],
     data = glob(["svg_suite_animation/*"]),
     opens_gpu_device = True,
-    variants = ["geode"],
     deps = [
         ":bitmap_golden_compare",
         ":frame_presentation_test_access",
