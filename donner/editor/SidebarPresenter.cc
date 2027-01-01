@@ -9,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -42,6 +43,7 @@
 #include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/core/Display.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -629,25 +631,9 @@ std::string FormatComputedValue(const Lengthd& value) {
 }
 
 std::string FormatComputedValue(svg::Display value) {
-  constexpr std::array<std::string_view, 15> kDisplayNames = {
-      "inline",
-      "block",
-      "list-item",
-      "inline-block",
-      "table",
-      "inline-table",
-      "table-row-group",
-      "table-header-group",
-      "table-footer-group",
-      "table-row",
-      "table-column-group",
-      "table-column",
-      "table-cell",
-      "table-caption",
-      "none",
-  };
-  const auto index = static_cast<std::size_t>(value);
-  return std::string(index < kDisplayNames.size() ? kDisplayNames[index] : "inline");
+  std::ostringstream text;
+  text << value;
+  return text.str();
 }
 
 std::string FormatComputedValue(svg::Visibility value) {
