@@ -1037,6 +1037,54 @@ TEST(PainterTest, DashedZeroLengthSubpathDrawsCapsWhenCoveredByDash) {
   EXPECT_EQ(renderDot(/*closed=*/false, *dashCovered, LineCap::Butt), 0u);
 }
 
+// SVG 2 section 13.5.7: for a point, the end of a dash belongs to the dash, and the end of a gap to
+// the gap.
+TEST(PainterTest, DashedPointHasTheEntryThatEndsAtItsOffset) {
+  struct TestCase {
+    std::vector<float> dashes;
+    float offset;
+    bool hasDot;
+  };
+  const std::vector<TestCase> testCases = {
+      {{1.0f, 1.0f}, 1.0f, true},
+      {{1.0f, 1.0f}, 2.0f, true},
+      {{1.0f, 1.0f}, 1.001f, false},
+      {{1.0f, 1.0f}, -1.0f, true},
+      {{1.0f, 2.0f, 3.0f, 4.0f}, 1.0f, true},
+      {{1.0f, 2.0f, 3.0f, 4.0f}, 3.0f, false},
+      {{1.0f, 2.0f, 3.0f, 4.0f}, 3.001f, true},
+      {{1.0f, 2.0f, 3.0f, 4.0f}, 6.0f, true},
+      {{1.0f, 2.0f, 3.0f, 4.0f}, 10.0f, true},
+      {{5.0f, 5.0f, 0.0f, 5.0f}, 10.0f, false},
+      {{0.0f, 5.0f}, 5.0f, true},
+      // The ends are not exact in floats.
+      {{0.1f, 0.1f}, 0.7f, true},
+      {{0.1f, 0.1f}, 0.6f, true},
+  };
+  for (const TestCase& testCase : testCases) {
+    SCOPED_TRACE(::testing::Message() << "dashes " << ::testing::PrintToString(testCase.dashes)
+                                      << ", offset " << testCase.offset);
+    PathBuilder builder;
+    builder.moveTo(16.0f, 16.0f);
+    builder.close();
+    const auto path = builder.finish();
+    ASSERT_THAT(path, ::testing::Optional(::testing::_));
+
+    Paint paint;
+    paint.setColorRgba8(0, 0, 0, 255);
+    Stroke stroke;
+    stroke.width = 10.0f;
+    stroke.lineCap = LineCap::Square;
+    stroke.dash = StrokeDash::create(testCase.dashes, testCase.offset);
+    ASSERT_THAT(stroke.dash, ::testing::Optional(::testing::_));
+
+    auto pixmap = Pixmap::fromSize(32, 32);
+    auto view = pixmap->mutableView();
+    tiny_skia::Painter::strokePath(view, *path, paint, stroke, Transform::identity());
+    EXPECT_EQ(pixmap->pixel(16, 16)->alpha(), testCase.hasDot ? 255u : 0u);
+  }
+}
+
 TEST(PainterTest, ZeroLengthSubpathSquareCapFollowsPathDirectionality) {
   const auto render = [](const Path& path) {
     Paint paint;

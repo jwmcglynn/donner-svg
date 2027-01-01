@@ -457,6 +457,10 @@ TEST_F(RendererRegressionTests, DashedPointHasCapsOnlyInsideADash) {
   const std::vector<TestCase> testCases = {
       {R"(stroke-dasharray="1 1")", true},
       {R"(stroke-dasharray="1 1" stroke-dashoffset="1.5")", false},
+      // The end of a dash belongs to the dash, and the end of a gap to the gap.
+      {R"(stroke-dasharray="1 1" stroke-dashoffset="1")", true},
+      {R"(stroke-dasharray="1 2 3 4" stroke-dashoffset="3")", false},
+      {R"(stroke-dasharray="1 2 3 4" stroke-dashoffset="6")", true},
       {R"(stroke-dasharray="10% 10%" stroke-dashoffset="3" pathLength="0")", true},
       {R"(stroke-dasharray="10% 10%" stroke-dashoffset="-3")", false},
       {R"(stroke-dasharray="1 1" stroke-dashoffset="10%")", true},

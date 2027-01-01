@@ -256,13 +256,33 @@ std::pair<float, std::size_t> findFirstInterval(const std::vector<float>& dashAr
 
 bool isEven(std::size_t x) { return (x % 2) == 0; }
 
+/// Donner addition: whether a contour without a length has a dash, per SVG 2 section 13.5.7. The
+/// first entry of the pattern that ends at the offset or after it decides. So the end of a dash
+/// belongs to the dash, and the end of a gap to the gap. A contour with a length starts with the
+/// next entry there (see findFirstInterval).
+bool pointHasDash(const std::vector<float>& dashArray, const DashParams& params) {
+  // Rounding can move the offset a little past the end of an entry, or just below the end of the
+  // whole pattern, which is the start of the next one.
+  const float tolerance = params.intervalLen * 1e-6f;
+  const float offset =
+      params.intervalLen - params.adjustedOffset <= tolerance ? 0.0f : params.adjustedOffset;
+  float entryEnd = 0.0f;
+  for (std::size_t i = 0; i < dashArray.size(); ++i) {
+    entryEnd += dashArray[i];
+    if (entryEnd + tolerance >= offset) {
+      return isEven(i);
+    }
+  }
+  return false;
+}
+
 /// Donner addition: emits the dash on a contour without a length. Only its first point is a place
 /// on the path, so it has a dash there or none.
 /// @param contourDirections As in Path::dash, or null.
 /// @param direction Direction of the square caps of the dash.
-void pushPoint(const ContourMeasure& contour, const DashParams& params, PathBuilder& pb,
+void pushPoint(const ContourMeasure& contour, bool hasDash, PathBuilder& pb,
                std::vector<Point>* contourDirections, Point direction) {
-  if (!contour.hasSegments || !isEven(params.firstIndex) || contour.points.empty()) {
+  if (!contour.hasSegments || !hasDash || contour.points.empty()) {
     return;
   }
   const Point pt = contour.points[0];
@@ -737,7 +757,8 @@ std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resS
     bool addedSegment = false;
     float length = contour->length;
     if (length == 0.0f) {
-      pushPoint(*contour, *params, pb, contourDirections, precedingDirection);
+      pushPoint(*contour, pointHasDash(dash.array, *params), pb, contourDirections,
+                precedingDirection);
       continue;
     }
     if (contourDirections != nullptr) {
