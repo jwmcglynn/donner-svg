@@ -1128,16 +1128,19 @@ const char* text = "it's quoted";
         self.assertEqual(1, len(errors))
         self.assertIn("complex method (12 decision points; limit 10)", errors[0][1])
 
-    def test_complexity_check_time_follows_the_size_of_the_source(self):
-        # Matching braces again for every method took minutes for a source of this size. The limit
-        # of the test itself is the assertion.
+    def test_complexity_check_matches_the_braces_of_a_source_once(self):
+        # Matching them again for every method took minutes for a large test file.
         methods = "".join(f"  int get{i}() {{ return {{{i}}}.value; }}\n" for i in range(20))
         source = "namespace example {\n" + "".join(
-            f"class Example{i} {{\n{methods}}};\n" for i in range(400)
+            f"class Example{i} {{\n{methods}}};\n" for i in range(20)
         ) + "}\n"
+        per_source = (check_banned_patterns._brace_pairs, check_banned_patterns._scopes)
+        for function in per_source:
+            function.cache_clear()
         complexities = check_banned_patterns._method_complexities(source)
-        self.assertEqual(8000, len(complexities))
-        self.assertIn("example::Example399::get19()", complexities)
+        self.assertEqual(400, len(complexities))
+        self.assertIn("example::Example19::get19()", complexities)
+        self.assertEqual([1, 1], [function.cache_info().misses for function in per_source])
 
     def test_complexity_scopes_survive_unbalanced_braces(self):
         # Preprocessor branches can leave either brace without a partner.
