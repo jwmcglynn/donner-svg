@@ -1615,6 +1615,9 @@ std::optional<Box2d> ShapeSystem::getLocalTransformReferenceBox(EntityHandle han
   if (IsDisplayNone(handle, disabledSink)) {
     return std::nullopt;
   }
+  if (auto* renderState = handle.registry()->ctx().find<RenderTreeState>()) {
+    ++renderState->counters.transformReferenceBoxes;
+  }
   const ScopedTextPathBoundsWorkEpoch textPathWorkEpoch(*handle.registry());
   const Transform2d identity;
   ReferenceBoundsAccumulator accumulator(*this, handle, identity, includeStroke,
