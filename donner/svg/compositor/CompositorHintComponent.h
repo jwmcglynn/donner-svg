@@ -17,19 +17,17 @@ namespace donner::svg::compositor {
  * also has `opacity < 1` receives both a `Mandatory` and an `Interaction`
  * or `Explicit` hint).
  *
- * All five values are defined; today only `Mandatory` and `Explicit` are
- * produced. `Animation`, `Interaction`, and `ComplexityBucket` are reserved
- * for future sources and must compile/resolve cleanly even though no source
- * publishes them yet.
+ * `ResolveOptions` can disable `Animation`, `Interaction` and `ComplexityBucket`
+ * hints. `Mandatory` and `Explicit` hints always count.
  */
 enum class HintSource : uint8_t {
   /// SVG semantics force isolation (opacity < 1, filter, mask, etc.). Infinite weight.
   Mandatory,
-  /// Published by the animation system on animated subtrees. Reserved.
+  /// Published by `CompositorController` for an entity that has a `RenderTargetComponent`.
   Animation,
-  /// Published by the editor selection/drag subsystem. Reserved.
+  /// Published by `CompositorController` for an entity that is selected or dragged.
   Interaction,
-  /// Published by the complexity bucketer at load / structural rebuild. Reserved.
+  /// Published by `ComplexityBucketer` on costly top-level subtrees.
   ComplexityBucket,
   /// Escape hatch for explicit callers (tests, `CompositorController::promoteEntity`).
   Explicit,
@@ -104,7 +102,6 @@ struct CompositorHintComponent {
         return std::numeric_limits<uint32_t>::max();
       }
       const uint32_t next = sum + static_cast<uint32_t>(entry.weight);
-      // Defensive clamp; keep below UINT32_MAX so Mandatory remains distinguishable.
       if (next < sum) {
         sum = std::numeric_limits<uint32_t>::max() - 1;
       } else {

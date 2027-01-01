@@ -64,7 +64,8 @@ private:
   static constexpr std::size_t kMaximumRules = 128;
   SmallVector<Rule, 4> rules_;
   std::size_t ruleHash_ = 0;
-  // Revisions distinguish equality, but cannot move the clock bucket across identical parses.
+  /// Hash of the rules without their sheet revisions. It selects the bucket, so that parsing the
+  /// same stylesheet again does not change which entries compete for a bucket.
   std::size_t placementRuleHash_ = 0;
   bool tooManyRules_ = false;
 };
@@ -125,6 +126,8 @@ private:
     SmallVector<Slot, 1> slots;
     std::size_t hand = 0;
 
+    /// The next slot whose reference bit is not set, starting at the hand. It clears the bits that
+    /// it passes, so it ends after at most one turn. The bucket must be full.
     Slot& nextVictim();
   };
 
@@ -134,7 +137,8 @@ private:
   static constexpr std::size_t kBuckets = 4096 / kSlotsPerBucket;
   static constexpr std::size_t kMaximumStringCapacity = 4096;
   static constexpr std::size_t kMaximumKeyPayloadBytes = 1024 * 1024;
-  // A bucket can retain its inline slot and an eight-slot heap allocation at the same time.
+  /// Upper bound on the metadata that the document cache retains. A bucket can hold its inline slot
+  /// and a heap allocation of eight slots at the same time.
   static constexpr std::size_t kMaximumMetadataBytes =
       kBuckets *
           (sizeof(std::unique_ptr<Bucket>) + sizeof(Bucket) + kSlotsPerBucket * sizeof(Slot)) +
@@ -143,7 +147,8 @@ private:
   static constexpr std::size_t kWorkerBuckets = 16;
   static constexpr std::size_t kWorkerLocalCapacity = 512;
   static constexpr std::size_t kWorkerRuleCapacity = 4;
-  // Worker keys stay in their four inline rule slots.
+  /// Upper bound on what one bucket of a worker cache retains. The rules of a worker key add
+  /// nothing, because \ref kWorkerRuleCapacity keeps them in their inline slots.
   static constexpr std::size_t kWorkerBucketBytes =
       sizeof(Bucket) + kSlotsPerBucket * (sizeof(Slot) + kWorkerLocalCapacity + 1);
   std::size_t bucketCount_;
