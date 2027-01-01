@@ -1128,6 +1128,25 @@ const char* text = "it's quoted";
         self.assertEqual(1, len(errors))
         self.assertIn("complex method (12 decision points; limit 10)", errors[0][1])
 
+    def test_complexity_check_time_follows_the_size_of_the_source(self):
+        # Matching braces again for every method took minutes for a source of this size. The limit
+        # of the test itself is the assertion.
+        methods = "".join(f"  int get{i}() {{ return {{{i}}}.value; }}\n" for i in range(20))
+        source = "namespace example {\n" + "".join(
+            f"class Example{i} {{\n{methods}}};\n" for i in range(400)
+        ) + "}\n"
+        complexities = check_banned_patterns._method_complexities(source)
+        self.assertEqual(8000, len(complexities))
+        self.assertIn("example::Example399::get19()", complexities)
+
+    def test_complexity_scopes_survive_unbalanced_braces(self):
+        # Preprocessor branches can leave either brace without a partner.
+        source = "}\nnamespace outer {\nclass First {\n  int a() { return 1; }\n};\nint b() { return 2; }\n"
+        self.assertEqual(
+            {"outer::First::a()": 0, "outer::b()": 0},
+            check_banned_patterns._method_complexities(source),
+        )
+
     def test_allows_methods_at_the_local_complexity_limit(self):
         branches = "\n".join(
             f"  if (value == {index}) {{ value += {index}; }}" for index in range(10)
