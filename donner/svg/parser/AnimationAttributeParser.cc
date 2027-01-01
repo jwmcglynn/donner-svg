@@ -370,11 +370,47 @@ bool ParseMotionAttribute(EntityHandle handle, AnimationParseContext& context,
   return true;
 }
 
+std::optional<RcString> ResolveNamespacePrefix(const Registry& registry, Entity entity,
+                                               const xml::components::XMLNamespaceContext* nsCtx,
+                                               std::string_view prefix) {
+  if (prefix.empty() || nsCtx == nullptr) {
+    return std::nullopt;
+  }
+  return nsCtx->getNamespaceUri(registry, entity, RcString(prefix));
+}
+
+/// The part of \p name before its first colon, or an empty string if it has no colon.
+std::string_view QualifiedNamePrefix(std::string_view name) {
+  const std::size_t colon = name.find(':');
+  return colon == std::string_view::npos ? std::string_view() : name.substr(0, colon);
+}
+
+/// Resolve the prefix in the `attributeName` of the animation \p handle.
+/// @return `xlink:href` for `href` in the XLink namespace with any prefix, and \p value for other
+///   names. Empty if \p value is `xlink:href` with a prefix of another namespace.
+std::string ResolveAnimatedAttributeName(EntityHandle handle, std::string_view value) {
+  constexpr std::string_view kCanonicalXLinkHref = "xlink:href";
+  const std::string_view prefix = QualifiedNamePrefix(value);
+  if (prefix.empty()) {
+    return std::string(value);
+  }
+  const Registry& registry = *handle.registry();
+  const XMLQualifiedNameRef name(prefix, value.substr(prefix.size() + 1));
+  if (xml::components::IsXLinkAttribute(registry, handle.entity(), name, "href")) {
+    return std::string(kCanonicalXLinkHref);
+  }
+  const auto* nsCtx = registry.ctx().find<xml::components::XMLNamespaceContext>();
+  const bool isForeign =
+      value == kCanonicalXLinkHref &&
+      ResolveNamespacePrefix(registry, handle.entity(), nsCtx, prefix).has_value();
+  return isForeign ? std::string() : std::string(value);
+}
+
 bool ParseSpecificAnimationAttribute(EntityHandle handle, AnimationParseContext& context,
                                      const XMLQualifiedNameRef& name, std::string_view value) {
   if (auto* component = handle.try_get<components::AnimateValueComponent>()) {
     if (name == XMLQualifiedNameRef("attributeName")) {
-      component->attributeName = std::string(value);
+      component->attributeName = ResolveAnimatedAttributeName(handle, value);
       return true;
     }
     return ParseAnimationValues(handle, context, *component, name, value);
@@ -393,7 +429,7 @@ bool ParseSpecificAnimationAttribute(EntityHandle handle, AnimationParseContext&
   }
   if (auto* component = handle.try_get<components::SetAnimationComponent>()) {
     if (name == XMLQualifiedNameRef("attributeName")) {
-      component->attributeName = std::string(value);
+      component->attributeName = ResolveAnimatedAttributeName(handle, value);
     } else if (name == XMLQualifiedNameRef("to")) {
       component->to = std::string(value);
     } else if (ParseAnimationHref(handle, component->href, name, value)) {
@@ -480,13 +516,21 @@ void MixHashBytes(uint64_t& hash, std::string_view value) {
   hash *= 1099511628211ULL;
 }
 
-std::optional<RcString> ResolveAttributeNamespaceUri(
+/// Returns the namespace URI of the prefix in the value of `attributeName`, and std::nullopt for
+/// other attributes.
+std::optional<RcString> ResolveAnimatedAttributeNamespaceUri(
     const Registry& registry, Entity entity, const xml::components::XMLNamespaceContext* nsCtx,
-    const XMLQualifiedNameRef& name) {
-  if (name.namespacePrefix.empty() || nsCtx == nullptr) {
+    const XMLQualifiedNameRef& name, const std::optional<RcString>& value) {
+  if (!value || name != XMLQualifiedNameRef("attributeName")) {
     return std::nullopt;
   }
-  return nsCtx->getNamespaceUri(registry, entity, name.namespacePrefix);
+  return ResolveNamespacePrefix(registry, entity, nsCtx,
+                                QualifiedNamePrefix(std::string_view(*value)));
+}
+
+void MixHashOptional(uint64_t& hash, const std::optional<RcString>& value) {
+  MixHashBytes(hash, value ? "1" : "0");
+  MixHashBytes(hash, value ? std::string_view(*value) : std::string_view());
 }
 
 bool HashAnimationAttribute(const Registry& registry, Entity entity,
@@ -494,17 +538,20 @@ bool HashAnimationAttribute(const Registry& registry, Entity entity,
                             const xml::components::XMLNamespaceContext* nsCtx,
                             const XMLQualifiedNameRef& name, std::size_t& total, uint64_t& hash) {
   const auto value = attributes.getAttribute(name);
-  const auto nsUri = ResolveAttributeNamespaceUri(registry, entity, nsCtx, name);
+  const auto nsUri = ResolveNamespacePrefix(registry, entity, nsCtx, name.namespacePrefix);
+  const auto valueNsUri =
+      ResolveAnimatedAttributeNamespaceUri(registry, entity, nsCtx, name, value);
   const std::size_t bytes = name.name.size() + name.namespacePrefix.size() +
-                            (value ? value->size() : 0) + (nsUri ? nsUri->size() : 0);
+                            (value ? value->size() : 0) + (nsUri ? nsUri->size() : 0) +
+                            (valueNsUri ? valueNsUri->size() : 0);
   if (bytes > components::AnimationResourceBudget::kMaximumSourceBytes - total) {
     return false;
   }
   total += bytes;
   MixHashBytes(hash, name.namespacePrefix);
   MixHashBytes(hash, name.name);
-  MixHashBytes(hash, nsUri ? "1" : "0");
-  MixHashBytes(hash, nsUri ? std::string_view(*nsUri) : std::string_view());
+  MixHashOptional(hash, nsUri);
+  MixHashOptional(hash, valueNsUri);
   MixHashBytes(hash, value ? std::string_view(*value) : std::string_view());
   return true;
 }

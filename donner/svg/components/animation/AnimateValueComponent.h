@@ -24,7 +24,8 @@ inline bool AcceptsEmptyAnimationValue(std::string_view attribute) {
  * The `values` list takes precedence when present.
  */
 struct AnimateValueComponent : AnimationInterpolation {
-  /// The `attributeName` identifying which attribute to animate.
+  /// The `attributeName` identifying which attribute to animate. It is `xlink:href` for `href` in
+  /// the XLink namespace, whatever its prefix.
   std::string attributeName;
 
   /// Optional `href` pointing to the target element. If absent, targets the parent element.

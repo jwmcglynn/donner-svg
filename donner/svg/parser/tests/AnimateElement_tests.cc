@@ -1672,6 +1672,53 @@ TEST(SVGAnimateElement, EmptyItemInValuesIsAnEmptyReference) {
               testing::Optional(testing::StrEq("#b")));
 }
 
+// SVG Animations Level 2, 'attributeName' attribute: "an XMLNS prefix may be used to indicate the
+// XML namespace for the attribute. The prefix will be interpreted in the scope of the current
+// (i.e., the referencing) animation element".
+// https://w3c.github.io/svgwg/specs/animations/#AttributeNameAttribute
+TEST(SVGAnimateElement, AttributeNamePrefixIsResolved) {
+  struct Case {
+    std::string_view declaration;
+    std::string_view attributeName;
+    std::optional<std::string> expected;
+  };
+  constexpr std::string_view kXLinkAsX = "xmlns:x='http://www.w3.org/1999/xlink'";
+  for (const Case& test : {
+           Case{kXLinkAsX, "x:href", "#b"},
+           Case{"xmlns:xlink='http://www.w3.org/1999/xlink'", "xlink:href", "#b"},
+           Case{"", "xlink:href", "#b"},
+           Case{"xmlns:x='urn:other'", "x:href", std::nullopt},
+           Case{"xmlns:xlink='urn:other'", "xlink:href", std::nullopt},
+           Case{"", "x:href", std::nullopt},
+           Case{kXLinkAsX, "x:title", std::nullopt},
+           Case{kXLinkAsX, "href", std::nullopt},
+       }) {
+    for (const std::string_view operands : {"<animate values='#a;#b' ", "<set to='#b' "}) {
+      SCOPED_TRACE(testing::Message()
+                   << operands << test.declaration << " attributeName=" << test.attributeName);
+      auto document = parseSVGWithExperimental(
+          "<svg xmlns='http://www.w3.org/2000/svg'><rect id='a'/><rect id='b'/><use id='u'>" +
+          std::string(operands) + std::string(test.declaration) + " attributeName='" +
+          std::string(test.attributeName) + "' dur='2s'/></use></svg>");
+      EXPECT_THAT(getAnimatedValue(document, "#u", "xlink:href", 1.5), testing::Eq(test.expected));
+    }
+  }
+}
+
+TEST(SVGAnimateElement, AttributeNamePrefixFollowsNamespaceChanges) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:other">
+      <rect id="a"/><rect id="b"/>
+      <use id="u"><animate attributeName="x:href" values="#a;#b" dur="2s"/></use>
+    </svg>)");
+  EXPECT_THAT(getAnimatedValue(document, "#u", "xlink:href", 1.5), testing::Eq(std::nullopt));
+  document.svgElement().setAttribute({"xmlns", "x"}, "http://www.w3.org/1999/xlink");
+  EXPECT_THAT(getAnimatedValue(document, "#u", "xlink:href", 1.5),
+              testing::Optional(testing::StrEq("#b")));
+  document.svgElement().setAttribute({"xmlns", "x"}, "urn:other");
+  EXPECT_THAT(getAnimatedValue(document, "#u", "xlink:href", 1.5), testing::Eq(std::nullopt));
+}
+
 TEST(SVGAnimateElement, EmptyItemsInTimingListsAreIgnored) {
   auto document = parseSVGWithExperimental(R"(
     <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
