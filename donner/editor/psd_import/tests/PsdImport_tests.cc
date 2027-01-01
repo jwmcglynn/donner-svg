@@ -1709,6 +1709,43 @@ TEST(PsdImportTest, Keeps8BitLayersNextToAnAdjustmentLayerOrWithoutAFlatPicture)
                        HasWarnings(ElementsAre("raster_layer_too_large")))));
 }
 
+TEST(PsdImportTest, KeepsTheLayersWhenOnlyHiddenOnesAreMissing) {
+  const LayerSpec small = MakeSmall8BitLayer("Small");
+  LayerSpec hidden = MakeSmall8BitLayer("Hidden");
+  hidden.flags = 0x02;
+  const LayerSpec large = MakeFlatLayers(128, 1).front();
+  LayerSpec hiddenLarge = large;
+  hiddenLarge.flags = 0x02;
+  LayerSpec clippedLarge = large;
+  clippedLarge.clipping = 1;
+  PsdImportOptions fewPixels;
+  fewPixels.limits.maxRasterEmbedPixels = 16;
+  PsdImportOptions fewImageBytes;
+  fewImageBytes.limits.maxTotalRasterEmbedBytes = 100;
+  const struct {
+    std::string_view name;
+    std::vector<LayerSpec> layers;
+    PsdImportOptions options;
+    std::vector<std::string> remaining;
+    std::string_view warning;
+  } cases[] = {
+      {"too large", {small, hiddenLarge}, fewPixels, {"Small"}, "raster_layer_too_large"},
+      {"clipped to a hidden layer",
+       {small, hidden, clippedLarge},
+       fewPixels,
+       {"Small", "Hidden"},
+       "raster_layer_too_large"},
+      {"over the image limit", {small, hidden}, fewImageBytes, {"Small"}, "raster_encode_skipped"},
+  };
+  for (const auto& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    const auto result =
+        ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, testCase.layers), testCase.options);
+    EXPECT_THAT(result, HoldsValue(AllOf(HasLayers(Eq(testCase.remaining)),
+                                         HasWarnings(ElementsAre(Eq(testCase.warning))))));
+  }
+}
+
 TEST(PsdImportTest, ReportsADamagedGlobalBlock) {
   const std::array<uint8_t, 2> sample = {0x20, 0x00};
   std::vector<uint8_t> deepBlocks =
