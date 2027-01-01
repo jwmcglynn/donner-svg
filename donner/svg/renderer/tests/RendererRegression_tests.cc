@@ -19602,7 +19602,7 @@ TEST_F(RendererRegressionTests, PathShorterThanFineDashesIsDrawnOnlyInsideADash)
 }
 
 /// A point in a path with fine dashes has its caps only if the dash offset is in a dash, like a
-/// point with dashes of any length.
+/// point with dashes of any length. The same holds for a subpath that is shorter than the gap.
 TEST_F(RendererRegressionTests, PointBesideFineDashesHasCapsOnlyInsideADash) {
   struct TestCase {
     std::string_view label;
@@ -19618,6 +19618,11 @@ TEST_F(RendererRegressionTests, PointBesideFineDashesHasCapsOnlyInsideADash) {
       {"curves_and_a_closed_line", "M15 15h0M85 15C85 15 85 15 85 15",
        "M50 85Q60 70 70 85C75 90 80 90 85 85M20 50H60V60Z",
        R"(stroke-width="6" stroke-linecap="round")"},
+      // Each is shorter than the rest of the gap, which is 5e-4 long.
+      {"lines_in_the_gap", "M15 85h4e-4M15 15v4e-4", "M50 85H80",
+       R"(stroke-width="20" stroke-linecap="square")"},
+      {"curve_in_the_gap", "M15 85q2e-4 1e-4 4e-4 0", "M50 85H80",
+       R"(stroke-width="20" stroke-linecap="round")"},
   };
   const auto parse = [](const std::string& d, std::string_view stroke, std::string_view dashes) {
     return instantiateSubtree("<path id=\"path\" d=\"" + d + "\" fill=\"none\" stroke=\"black\" " +
@@ -19641,6 +19646,48 @@ TEST_F(RendererRegressionTests, PointBesideFineDashesHasCapsOnlyInsideADash) {
                                            editor::tests::PixelmatchIdentityParams());
     }
   }
+}
+
+/// A subpath next to a line with fine dashes is drawn if it is long enough to reach a dash.
+TEST_F(RendererRegressionTests, ShortLineBesideFineDashesIsDrawnIfItReachesADash) {
+  const auto render = [](std::string_view dashes) {
+    return RenderReferenceContract(R"svg(<path d="M15 45h8e-4M40 45H60" stroke="black"
+                                         stroke-width="20" stroke-linecap="square" )svg" +
+                                   std::string(dashes) + "/>");
+  };
+  const RendererBitmap solid = render("");
+  AssertVisibleFixture(solid, "short_line_beside_fine_dashes_visible");
+  editor::tests::CompareBitmapToBitmap(
+      render(R"(stroke-dasharray="1e-3" stroke-dashoffset="1.5e-3")"), solid,
+      "short_line_beside_fine_dashes", editor::tests::PixelmatchIdentityParams());
+}
+
+/// A contour of a glyph that is shorter than a gap of fine dashes can lie in it, and is then not
+/// drawn. In a dash it is drawn like a solid stroke.
+TEST_F(RendererRegressionTests, GlyphInAGapOfFineDashesIsNotDrawn) {
+  // The full stop is about 0.04 pixels around, and a dash or a gap is 0.06 pixels long.
+  const auto text = [](std::string_view dashes) {
+    return R"svg(<text font-family="Noto Sans" font-size="10" fill="none" stroke="black"
+              stroke-width="4000" stroke-linecap="square"
+              transform="translate(60 60) scale(0.01)" )svg" +
+           std::string(dashes) +
+           R"svg(>.</text><rect x="120" y="120" width="20" height="20" fill="blue"/>)svg";
+  };
+  const std::string solidText = text("");
+  if (NeedsTextThatIsNotBuiltIn(solidText)) {
+    GTEST_SKIP() << "Needs text";
+  }
+  const RendererBitmap solid = RenderTextOpacityCase(solidText);
+  const RendererBitmap nextAlone =
+      RenderTextOpacityCase(R"svg(<rect x="120" y="120" width="20" height="20" fill="blue"/>)svg");
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(solid, nextAlone, "glyph_visible"),
+              testing::Gt(0));
+  editor::tests::CompareBitmapToBitmap(
+      RenderTextOpacityCase(text(R"(stroke-dasharray="6" stroke-dashoffset="0.5")")), solid,
+      "glyph_in_dash", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderTextOpacityCase(text(R"(stroke-dasharray="6" stroke-dashoffset="6.5")")), nextAlone,
+      "glyph_in_gap", editor::tests::PixelmatchIdentityParams());
 }
 
 /// A new dash offset takes the caps of a point away and gives them back, although the rest of the

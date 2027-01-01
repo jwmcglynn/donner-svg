@@ -2844,7 +2844,7 @@ bool AllStrokePointsCoincident(std::span<const Vector2d> pts) {
 void EmitZeroLengthStroke(const FlatSubpath& subpath, double halfWidth, const StrokeStyle& style,
                           double flattenTolerance, PathBuilder& builder) {
   const auto& pts = subpath.points;
-  if (style.cap == LineCap::Butt || !style.pointsHaveCaps) {
+  if (style.cap == LineCap::Butt) {
     return;
   }
   const Vector2d p = pts[0];
@@ -3023,10 +3023,11 @@ struct ResolvedDashPattern {
   std::optional<Box2d> reachableBox;
 };
 
-/// Whether the entry of \p pattern at its start phase is a dash, by the rule of SVG 2 section
-/// 13.5.7: the first entry that ends at the phase or after it. The end of a dash therefore belongs
-/// to the dash, and the end of a gap to the gap, whatever entry follows.
-bool PointHasDash(const ResolvedDashPattern& pattern) {
+/// Length of the gap of \p pattern that is left at its start phase, or nullopt if the phase is in a
+/// dash. By the rule of SVG 2 section 13.5.7, the phase is in the first entry that ends at it or
+/// after it. The end of a dash therefore belongs to the dash, and the end of a gap to the gap,
+/// whatever entry follows.
+std::optional<double> GapAtStartPhase(const ResolvedDashPattern& pattern) {
   const double epsilon = pattern.totalLength * 1e-12;
   // INVARIANT: Rounding can leave the phase of a whole pattern just below its length. Without this,
   // a point would be in the last gap instead of the first dash.
@@ -3036,10 +3037,10 @@ bool PointHasDash(const ResolvedDashPattern& pattern) {
   for (size_t i = 0; i < pattern.lengths.size(); ++i) {
     entryEnd += pattern.lengths[i];
     if (entryEnd + epsilon >= phase) {
-      return i % 2u == 0u;
+      return i % 2u == 0u ? std::nullopt : std::optional(std::max(entryEnd - phase, 0.0));
     }
   }
-  return false;
+  return 0.0;
 }
 
 /// Resolve the effective (repeat-doubled) dash pattern and the normalized
@@ -3054,7 +3055,7 @@ bool PointHasDash(const ResolvedDashPattern& pattern) {
 ///   pathLength refers to the whole path, so multi-subpath strokes must
 ///   share one scale factor rather than rescaling per subpath.
 /// \p pathLength is the SVG pathLength attribute (0 means unused).
-std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>& rawDashes,
+std::optional<ResolvedDashPattern> resolveDashPattern(std::span<const double> rawDashes,
                                                       double dashOffset, double totalPathArc,
                                                       double pathLength) {
   ResolvedDashPattern result;
@@ -3096,7 +3097,7 @@ std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>&
     phase += result.totalLength;
   }
   result.startPhase = phase;
-  result.pointHasDash = PointHasDash(result);
+  result.pointHasDash = !GapAtStartPhase(result).has_value();
   return result;
 }
 
@@ -3900,12 +3901,55 @@ bool StrokeStyle::DescribesDashes(std::span<const double> dashArray) {
          std::ranges::any_of(dashArray, [](double value) { return value != 0.0; });
 }
 
-bool StrokeStyle::PointHasDash(const std::vector<double>& dashArray, double dashOffset) {
+std::optional<double> StrokeStyle::GapAtStart(std::span<const double> dashArray,
+                                              double dashOffset) {
   const std::optional<ResolvedDashPattern> pattern =
       DescribesDashes(dashArray)
           ? resolveDashPattern(dashArray, dashOffset, /*totalPathArc=*/0.0, /*pathLength=*/0.0)
           : std::nullopt;
-  return !pattern.has_value() || pattern->pointHasDash;
+  return pattern.has_value() ? GapAtStartPhase(*pattern) : std::nullopt;
+}
+
+Path Path::withoutSubpathsUpTo(double length) const {
+  Path result;
+  for (size_t begin = 0; begin < commands_.size();) {
+    size_t end = begin + 1;
+    while (end < commands_.size() && commands_[end].verb != Verb::MoveTo) {
+      ++end;
+    }
+    if (isSubpathLongerThan(begin, end, length)) {
+      appendSubpathTo(result, begin, end);
+    }
+    begin = end;
+  }
+  return result;
+}
+
+bool Path::isSubpathLongerThan(size_t begin, size_t end, double length) const {
+  const Vector2d& start = points_[commands_[begin].pointIndex];
+  for (size_t i = begin + 1; i < end; ++i) {
+    // INVARIANT: A vertex is never farther from the start than along the path. Most long subpaths
+    // end here, so they are not measured.
+    if ((endPointOfCommand(commands_, points_, i) - start).length() > length) {
+      return true;
+    }
+  }
+  Path subpath;
+  appendSubpathTo(subpath, begin, end);
+  return !(subpath.pathLength() <= length);
+}
+
+void Path::appendSubpathTo(Path& target, size_t begin, size_t end) const {
+  const size_t firstPoint = commands_[begin].pointIndex;
+  const size_t endPoint = end < commands_.size() ? commands_[end].pointIndex : points_.size();
+  const size_t targetPoint = target.points_.size();
+  const std::span<const Vector2d> points =
+      std::span(points_).subspan(firstPoint, endPoint - firstPoint);
+  target.points_.insert(target.points_.end(), points.begin(), points.end());
+  for (Command command : std::span(commands_).subspan(begin, end - begin)) {
+    command.pointIndex = static_cast<uint32_t>(command.pointIndex - firstPoint + targetPoint);
+    target.commands_.push_back(command);
+  }
 }
 
 bool Path::hasCurveShorterThan(double length) const {
@@ -3950,6 +3994,12 @@ Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance, bool*
   }
   if (commands_.empty() || !HasValidStrokeInputs(style, flattenTolerance)) {
     return Path();
+  }
+  if (style.gapAtStart.has_value()) {
+    StrokeStyle styleOfOthers = style;
+    styleOfOthers.gapAtStart.reset();
+    return withoutSubpathsUpTo(*style.gapAtStart)
+        .strokeToFill(styleOfOthers, flattenTolerance, usedCoarserOutline, refusal, dashBounds);
   }
 
   const double halfWidth = style.width * 0.5;

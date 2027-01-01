@@ -85,7 +85,7 @@ bool operator==(const RetainedSpanKey& lhs, const RetainedSpanKey& rhs) {
   return TransformsEqual(lhs.deviceFromLocal, rhs.deviceFromLocal) && lhs.paint == rhs.paint &&
          lhs.stroke == rhs.stroke && lhs.clipEpoch == rhs.clipEpoch &&
          lhs.surfaceSize == rhs.surfaceSize && lhs.fillRule == rhs.fillRule &&
-         lhs.openDashSeam == rhs.openDashSeam && lhs.pointsHaveCaps == rhs.pointsHaveCaps;
+         lhs.openDashSeam == rhs.openDashSeam && lhs.gapAtStart == rhs.gapAtStart;
 }
 
 void EnsureRetainedSpanInvalidationWired(Registry& registry) {

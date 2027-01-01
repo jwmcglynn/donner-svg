@@ -92,11 +92,6 @@ private:
 [[nodiscard]] std::optional<std::size_t> EstimateDashWorkUnits(const Path& path,
                                                                const StrokeStyle& style);
 
-/// Length of the pattern that \p dashes repeat along a path. An odd number of lengths is repeated
-/// once, as SVG specifies.
-/// @param dashes Lengths of the dashes and gaps in turn.
-[[nodiscard]] double DashPatternLength(std::span<const double> dashes);
-
 /// The longest dash pattern, in device pixels, that \ref ReplaceFineDashes replaces. On a straight
 /// part of a line that does not cross itself, the coverage of a pixel then differs from the mean
 /// coverage of the dashes by at most 1/32. For corners and crossings see \ref ReplaceFineDashes.
@@ -119,6 +114,8 @@ struct DrawnDashes {
   /// Corners of the stroke. In place of fine dashes, a solid stroke has the corners that the caps
   /// of the dashes give it.
   StrokeCorners corners;
+  /// For a solid stroke in place of dashes, see \ref StrokeStyle::gapAtStart.
+  std::optional<double> gapAtStart;
 };
 
 /**
@@ -145,23 +142,21 @@ struct DrawnDashes {
  * - No dash goes on from the end of a closed subpath to its start, but the solid stroke has a join
  *   there.
  *
- * The result does not say if a subpath without a length has caps. That depends on the dash offset,
- * see \ref StrokeStyle::PointHasDash.
- *
- * This does not hold for a path that is shorter than \ref DashPatternLength. It can lie in a gap,
- * and then nothing of it is drawn. The result does not say so, because it does not know the path.
+ * A subpath that is shorter than the pattern can lie in a gap, and then nothing of it is drawn. The
+ * solid stroke leaves it out because of \ref DrawnDashes::gapAtStart.
  *
  * @param dashes Lengths of the dashes and gaps in turn, in the units of the stroke. An odd number
  *   of lengths is repeated once, as SVG specifies.
+ * @param dashOffset Position in the pattern at the start of each subpath.
  * @param width Width of the stroke.
  * @param cap Cap of each dash, which covers a part of the gaps and reaches over the corners.
  * @param corners Corners of the stroke, which a dash has if it lies on a corner.
  * @param deviceFromStroke Transform from the units of the stroke to device pixels.
- * @return No lengths, the coverage and the corners of the solid stroke if the pattern is at most
+ * @return No lengths, but the other values of the solid stroke if the pattern is at most
  *   \ref kLongestFineDashPattern long. Otherwise \p dashes and \p corners with the coverage 1.
  */
 [[nodiscard]] DrawnDashes ReplaceFineDashes(std::span<const double> dashes UTILS_LIFETIME_BOUND,
-                                            double width, StrokeLinecap cap,
+                                            double dashOffset, double width, StrokeLinecap cap,
                                             const StrokeCorners& corners,
                                             const Transform2d& deviceFromStroke);
 

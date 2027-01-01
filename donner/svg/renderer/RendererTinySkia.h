@@ -593,11 +593,11 @@ private:
   /// Returns the path to stroke for \p path.
   /// @param tinyPath Converts the path with its contours unchanged when it is needed.
   /// @param openDashSeam Whether closed contours end with a line, so that a dash can start there.
-  /// @param pointsHaveCaps See \ref StrokeParams::pointsHaveCaps.
+  /// @param gapAtStart See \ref StrokeStyle::gapAtStart.
   /// @param scratch Holds a path that is not in a cache, and must outlive the use of the result.
   [[nodiscard]] const tiny_skia::Path& resolveStrokePath(
       const PathShape& path, const std::function<const tiny_skia::Path&()>& tinyPath,
-      bool openDashSeam, bool pointsHaveCaps, tiny_skia::Path& scratch);
+      bool openDashSeam, const std::optional<double>& gapAtStart, tiny_skia::Path& scratch);
   /// Counts a stroke of \p outlines glyph outlines as a refusal of \ref cssMaskWorkBudget_ if
   /// \p lengths stand for dashes, but \p dash has none because a value does not fit in floats.
   /// Without an outline, no dash is lost.

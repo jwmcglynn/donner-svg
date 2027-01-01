@@ -895,46 +895,6 @@ tiny_skia::Path toTinyPath(
   return builder.finish().value_or(tiny_skia::Path());
 }
 
-/// The contours of \p path that have a length.
-tiny_skia::Path WithoutPoints(const tiny_skia::Path& path) {
-  tiny_skia::PathBuilder kept;
-  tiny_skia::PathBuilder contour;
-  const auto endContour = [&] {
-    const std::optional<tiny_skia::Path> ended = contour.finish();
-    if (ended.has_value() &&
-        std::ranges::any_of(ended->points(), [&](const tiny_skia::Point& point) {
-          return point != ended->points().front();
-        })) {
-      kept.pushPath(*ended);
-    }
-  };
-  const tiny_skia::Point* points = path.points().data();
-  for (const tiny_skia::PathVerb verb : path.verbs()) {
-    switch (verb) {
-      case tiny_skia::PathVerb::Move:
-        endContour();
-        contour.moveTo(points[0].x, points[0].y);
-        points += 1;
-        break;
-      case tiny_skia::PathVerb::Line:
-        contour.lineTo(points[0].x, points[0].y);
-        points += 1;
-        break;
-      case tiny_skia::PathVerb::Quad:
-        contour.quadToPt(points[0], points[1]);
-        points += 2;
-        break;
-      case tiny_skia::PathVerb::Cubic:
-        contour.cubicToPt(points[0], points[1], points[2]);
-        points += 3;
-        break;
-      case tiny_skia::PathVerb::Close: contour.close(); break;
-    }
-  }
-  endContour();
-  return kept.finish().value_or(tiny_skia::Path());
-}
-
 /// Marks a registry whose conversion-cache invalidation listeners are already connected.
 ///
 /// The sentinel lives in the registry's context store, so it dies with the registry: a later
@@ -1063,7 +1023,8 @@ const tiny_skia::Path& ResolveTinyPath(const PathShape& shape, TinyPathCloseBeha
 /**
  * A text run's glyph paths for its fill and stroke passes. When the stroke's dash has only
  * zero-length gaps, each glyph's stroke path ends its contours with explicit closing lines instead
- * of ClosePath, as a dashed path stroke's does, so the dash stroker caps each contour start.
+ * of ClosePath, as a dashed path stroke's does, so the dash stroker caps each contour start. When
+ * the stroke is solid in place of dashes, its paths have no contours that lie in a gap.
  */
 class TinyRunGlyphPaths {
 public:
@@ -1073,11 +1034,16 @@ public:
   /// Sets whether the run's stroke dash has only zero-length gaps; call before \ref add.
   void setOpenDashSeam(bool openDashSeam) { openDashSeam_ = openDashSeam; }
 
+  /// Sets \ref StrokeStyle::gapAtStart of the run's stroke; call before \ref add.
+  void setGapAtStart(const std::optional<double>& gapAtStart) { gapAtStart_ = gapAtStart; }
+
   /// Adds a placed glyph outline.
   void add(const Path& glyph) {
     fill_.push_back(toTinyPath(glyph));
     if (openDashSeam_) {
       stroke_.push_back(toTinyPath(glyph, TinyPathCloseBehavior::EndWithLine));
+    } else if (gapAtStart_.has_value()) {
+      stroke_.push_back(toTinyPath(glyph.withoutSubpathsUpTo(*gapAtStart_)));
     }
   }
 
@@ -1087,11 +1053,13 @@ public:
   [[nodiscard]] std::span<const tiny_skia::Path> fill() const UTILS_LIFETIME_BOUND { return fill_; }
   /// Paths for the stroke pass, borrowed from this object until the next \ref add.
   [[nodiscard]] std::span<const tiny_skia::Path> stroke() const UTILS_LIFETIME_BOUND {
-    return openDashSeam_ ? std::span<const tiny_skia::Path>(stroke_) : fill();
+    return openDashSeam_ || gapAtStart_.has_value() ? std::span<const tiny_skia::Path>(stroke_)
+                                                    : fill();
   }
 
 private:
   bool openDashSeam_;
+  std::optional<double> gapAtStart_;
   std::vector<tiny_skia::Path> fill_;
   std::vector<tiny_skia::Path> stroke_;
 };
@@ -3765,13 +3733,14 @@ std::optional<tiny_skia::StrokeDash> RendererTinySkia::makePathStrokeDash(
 
 const tiny_skia::Path& RendererTinySkia::resolveStrokePath(
     const PathShape& path, const std::function<const tiny_skia::Path&()>& tinyPath,
-    bool openDashSeam, bool pointsHaveCaps, tiny_skia::Path& scratch) {
+    bool openDashSeam, const std::optional<double>& gapAtStart, tiny_skia::Path& scratch) {
   if (openDashSeam) {
     return ResolveTinyPath(path, TinyPathCloseBehavior::EndWithLine, scratch,
                            cacheWiringCheckedRegistry_, frameCounters_);
   }
-  if (!pointsHaveCaps) {
-    scratch = WithoutPoints(tinyPath());
+  if (gapAtStart.has_value()) {
+    ++frameCounters_.pathConversions;
+    scratch = toTinyPath(path.pathOrEmpty().withoutSubpathsUpTo(*gapAtStart));
     return scratch;
   }
   return tinyPath();
@@ -3916,7 +3885,7 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
     const auto strokePath = [&]() -> const tiny_skia::Path& {
       if (resolvedStrokePath == nullptr) {
         resolvedStrokePath = &resolveStrokePath(path, tinyPath, openDashSeam,
-                                                adjustedStroke.pointsHaveCaps, uncachedStrokePath);
+                                                adjustedStroke.gapAtStart, uncachedStrokePath);
       }
       return *resolvedStrokePath;
     };
@@ -3934,7 +3903,7 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
     key.clipEpoch = clipEpoch_;
     key.surfaceSize = pixmapView.size();
     key.openDashSeam = openDashSeam;
-    key.pointsHaveCaps = adjustedStroke.pointsHaveCaps;
+    key.gapAtStart = adjustedStroke.gapAtStart;
 
     RetainedSpanSlot* slot =
         (retained && !paintBorrowsPattern(*strokePaint)) ? &retained.entry->stroke : nullptr;
@@ -4701,9 +4670,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       spanPaintOrder = span.paintOrder;
       spanOpacity = span.opacity;
       const css::RGBA spanCurrentColor = paint_.currentColor;
-      spanDashes = ReplaceFineDashes(span.strokeDashLengths(), span.strokeWidth, span.strokeLinecap,
-                                     {span.strokeLinejoin, span.strokeMiterLimit},
-                                     deviceFromLocalTransform_);
+      spanDashes = ReplaceFineDashes(
+          span.strokeDashLengths(), span.strokeDashOffset, span.strokeWidth, span.strokeLinecap,
+          {span.strokeLinejoin, span.strokeMiterLimit}, deviceFromLocalTransform_);
       const float spanStrokeOpacity =
           spanPaintOpacity(span.strokeOpacity * spanDashes.coverage, span.opacity);
 
@@ -4718,6 +4687,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
                                              spanDashHasOnlyZeroLengthGaps);
       runGlyphPaths.setOpenDashSeam(
           HasOpenDashSeam(spanTinyStroke.dash, spanDashHasOnlyZeroLengthGaps));
+      runGlyphPaths.setGapAtStart(spanDashes.gapAtStart);
 
       if (span.strokeWidth > 0.0) {
         if (const auto* solid = std::get_if<PaintServer::Solid>(&span.resolvedStroke)) {

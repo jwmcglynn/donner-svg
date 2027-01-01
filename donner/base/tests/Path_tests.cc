@@ -2865,13 +2865,50 @@ TEST(Path, StrokeToFillDashedPointHasCapsOnlyInsideADash) {
 
       EXPECT_THAT(closed.strokeToFill(dashed, kFlattenTolerance), testing::Eq(expected));
       EXPECT_THAT(line.strokeToFill(dashed, kFlattenTolerance), testing::Eq(expected));
-      EXPECT_THAT(StrokeStyle::PointHasDash(testCase.dashes, testCase.offset),
-                  testing::Eq(testCase.hasCaps));
+      EXPECT_THAT(StrokeStyle::GapAtStart(testCase.dashes, testCase.offset).has_value(),
+                  testing::Ne(testCase.hasCaps));
     }
   }
 }
 
-TEST(Path, StrokeToFillLeavesOutTheCapsOfPointsOnRequest) {
+TEST(StrokeStyle, GapAtStartReachesToTheNextDash) {
+  const auto gap = [](const std::vector<double>& dashes, double offset) {
+    return StrokeStyle::GapAtStart(dashes, offset);
+  };
+  const auto isGapOf = [](double length) {
+    return testing::Optional(testing::DoubleNear(length, 1e-9));
+  };
+  EXPECT_THAT(gap({1, 3}, 0.5), testing::Eq(std::nullopt));
+  EXPECT_THAT(gap({1, 3}, 1.5), isGapOf(2.5));
+  EXPECT_THAT(gap({1, 3}, 4.0), testing::Eq(std::nullopt)) << "a whole pattern";
+  EXPECT_THAT(gap({1, 3}, -0.5), isGapOf(0.5));
+  EXPECT_THAT(gap({1, 2, 3, 4}, 3.0), isGapOf(0.0)) << "the end of a gap";
+  EXPECT_THAT(gap({1, 2, 4}, 7.5), isGapOf(0.5)) << "the pattern is 1 2 4 1 2 4";
+  EXPECT_THAT(gap({}, 1.5), testing::Eq(std::nullopt));
+  EXPECT_THAT(gap({0, 0}, 1.5), testing::Eq(std::nullopt));
+}
+
+TEST(Path, WithoutSubpathsUpToKeepsLongerSubpaths) {
+  const Path path = PathBuilder()
+                        .moveTo({50, 50})
+                        .lineTo({52, 50})
+                        .moveTo({0, 0})
+                        .quadTo({5, 5}, {10, 0})
+                        .closePath()
+                        .moveTo({7, 7})
+                        .moveTo({20, 0})
+                        .curveTo({20, 1}, {20, 2}, {20, 3})
+                        .build();
+  const Path longOnly = PathBuilder().moveTo({0, 0}).quadTo({5, 5}, {10, 0}).closePath().build();
+  EXPECT_THAT(path.withoutSubpathsUpTo(3.5), testing::Eq(longOnly));
+  EXPECT_THAT(path.withoutSubpathsUpTo(2.5).pathLength(),
+              testing::DoubleNear(longOnly.pathLength() + 3.0, 1e-6));
+  EXPECT_THAT(countSubpaths(path.withoutSubpathsUpTo(2.0)), testing::Eq(2u)) << "the same length";
+  EXPECT_THAT(countSubpaths(path.withoutSubpathsUpTo(0.0)), testing::Eq(3u));
+  EXPECT_THAT(path.withoutSubpathsUpTo(1000.0).empty(), testing::IsTrue());
+}
+
+TEST(Path, StrokeToFillLeavesOutSubpathsInTheGapAtTheStart) {
   const Path line = PathBuilder().moveTo({0, 0}).lineTo({7, 0}).build();
   const Path both = PathBuilder()
                         .moveTo({50, 50})
@@ -2880,15 +2917,17 @@ TEST(Path, StrokeToFillLeavesOutTheCapsOfPointsOnRequest) {
                         .lineTo({7, 0})
                         .moveTo({90, 50})
                         .closePath()
+                        .moveTo({90, 90})
+                        .lineTo({90, 92})
                         .build();
   for (const LineCap cap : {LineCap::Round, LineCap::Square}) {
     SCOPED_TRACE(testing::Message() << "cap " << static_cast<int>(cap));
     StrokeStyle style{.width = 4.0, .cap = cap};
     EXPECT_THAT(countSubpaths(both.strokeToFill(style, kFlattenTolerance)),
-                testing::Eq(countSubpaths(line.strokeToFill(style, kFlattenTolerance)) + 2u));
-    style.pointsHaveCaps = false;
-    EXPECT_THAT(both.strokeToFill(style, kFlattenTolerance),
-                testing::Eq(line.strokeToFill(style, kFlattenTolerance)));
+                testing::Gt(countSubpaths(line.strokeToFill(style, kFlattenTolerance)) + 2u));
+    const Path lineOutline = line.strokeToFill(style, kFlattenTolerance);
+    style.gapAtStart = 2.5;
+    EXPECT_THAT(both.strokeToFill(style, kFlattenTolerance), testing::Eq(lineOutline));
   }
 }
 
