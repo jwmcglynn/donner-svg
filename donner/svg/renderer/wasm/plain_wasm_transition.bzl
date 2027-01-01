@@ -188,3 +188,35 @@ plain_wasm_threading_disabled_test = analysistest.make(
         str(Label("//donner/base:threading")): True,
     },
 )
+
+def _checks_shipped_libraries_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    checks = [
+        action
+        for action in analysistest.target_actions(env)
+        if action.mnemonic == "ThreadingSymbolCheck"
+    ]
+    asserts.equals(env, 1, len(checks))
+    libraries = [
+        file
+        for action in checks
+        for file in action.inputs.to_list()
+        if file.extension == "a" and file.short_path.startswith("donner/")
+    ]
+    asserts.true(env, libraries, "the check reads no Donner library")
+    asserts.equals(
+        env,
+        [],
+        [file.path for file in libraries if "-opt" not in file.root.path],
+        "the check must read the libraries of the shipped module, not of a second build",
+    )
+    return analysistest.end(env)
+
+checks_shipped_libraries_test = analysistest.make(
+    _checks_shipped_libraries_test_impl,
+    config_settings = {
+        "//command_line_option:compilation_mode": "opt",
+        str(Label("//donner/svg/renderer:renderer_backend")): "tiny_skia",
+        str(Label("//donner/svg/renderer/wasm:enable_wasm")): True,
+    },
+)
