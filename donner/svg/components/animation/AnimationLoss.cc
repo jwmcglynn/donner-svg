@@ -30,6 +30,7 @@
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationStateComponent.h"
+#include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationTimeline.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -393,10 +394,14 @@ bool CanLackAnimations(Registry& registry) {
              ProcessingMode::SecureStatic;
 }
 
-std::vector<Entity> AttachedAnimations(const Registry& registry) {
+/// The animations of the document that can have an effect at some time. One that lost its
+/// attributes is among them, because it is not known whether it had a condition that fails.
+std::vector<Entity> AnimationsThatCanRun(Registry& registry) {
   std::vector<Entity> animations;
+  SvgNamespaceResults namespaces;
   for (const Entity entity : registry.view<const AnimationTimingComponent>()) {
-    if (IsEntityAttachedToDocument(registry, entity) && HasSvgNamespace(registry, entity)) {
+    if (IsEntityAttachedToDocument(registry, entity) &&
+        CanAnimationRun(registry, entity, namespaces)) {
       animations.push_back(entity);
     }
   }
@@ -466,7 +471,7 @@ void MarkLostValues(Registry& registry) {
   registry.clear<LostAnimationTag, LostInheritedValueTag, LostPropertiesComponent,
                  LostForChildrenComponent>();
   if (CanLackAnimations(registry)) {
-    const std::vector<Entity> animations = AttachedAnimations(registry);
+    const std::vector<Entity> animations = AnimationsThatCanRun(registry);
     MarkTargetsOfRefusedAnimations(registry, animations);
     // INVARIANT: Look at the motion paths last, because a path can lack an animation too.
     MarkTargetsOfMotionsWithoutPath(registry, animations);
