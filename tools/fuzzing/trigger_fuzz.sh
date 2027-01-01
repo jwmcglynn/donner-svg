@@ -307,20 +307,26 @@ run_fuzzing() {
     log "  Max total time: ${FUZZ_MAX_TOTAL}s"
     log "  Log file: $log_file"
 
-    # A failed run can have found crashes too, so all steps always run.
-    local configuration fuzz_exit=0 report_exit=0
+    # A failed run can have found crashes too, so all steps always run. Each crash is reported while
+    # its configuration is still built, and all reports share the limit of issues.
+    local configuration run_dir fuzz_exit=0 report_exit=0
+    local batch="$(date '+%Y%m%d-%H%M%S')-$$"
     for configuration in $FUZZ_CONFIGURATIONS; do
+        run_dir="$FUZZ_STATE_DIR/runs/$(date '+%Y%m%d-%H%M%S')-$configuration"
         python3 "$SCRIPT_DIR/run_continuous_fuzz.py" \
             --configuration="$configuration" \
             --workers="$FUZZ_WORKERS" \
             --fuzzer-time="$FUZZ_FUZZER_TIME" \
             --plateau-timeout="$FUZZ_PLATEAU" \
             --max-total-time="$FUZZ_MAX_TOTAL" \
+            --output-dir="$run_dir" \
             --minimize \
             9>&- 2>&1 | tee -a "$log_file" || fuzz_exit=${PIPESTATUS[0]}
 
         log "Processing crashes..."
-        python3 "$SCRIPT_DIR/crash_reporter.py" report --latest \
+        python3 "$SCRIPT_DIR/crash_reporter.py" report \
+            --run-dir="$run_dir" \
+            --batch="$batch" \
             9>&- 2>&1 | tee -a "$log_file" || report_exit=${PIPESTATUS[0]}
     done
 

@@ -323,7 +323,8 @@ commands that reproduce the crash, with the input as base64. It holds no path, a
 
 - The ledger `~/.donner-fuzz/known_crashes.json` is written before the request. If the answer does not
   arrive, the crash is not filed again at once: a later run first looks for the issue in the list.
-- A run files at most 5 issues.
+- A run files at most 5 issues. A trigger that fuzzes several configurations files at most 5 for all
+  of them together.
 - Inputs over 24 KB, and inputs that look like they hold a credential or a local path, are not
   published.
 

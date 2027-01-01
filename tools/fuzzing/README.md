@@ -226,7 +226,7 @@ applies to all).
 │         │    ├─ run fuzzers in parallel          │
 │         │    ├─ plateau detection → stop early   │
 │         │    └─ corpus minimize (post-run)        │
-│         └─ crash_reporter.py report --latest     │
+│         └─ crash_reporter.py report              │
 │              ├─ replay each crash twice          │
 │              ├─ deduplicate by stack signature   │
 │              └─ log what is confirmed            │

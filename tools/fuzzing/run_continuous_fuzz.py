@@ -752,8 +752,9 @@ def main() -> None:
     if args.dry_run:
         print("\nDry run complete. Would run the following fuzzers:")
         for t in targets:
-            print(f"  {t.name} -> {t.binary_path}")
-        return
+            if t.binary_path:
+                print(f"  {t.name} -> {t.binary_path}")
+        sys.exit(any(t.binary_path is None for t in targets))
 
     # Compute global deadline
     global_deadline = 0.0

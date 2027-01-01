@@ -401,7 +401,8 @@ def _submission_is_pending(entry: dict) -> bool:
         datetime.now(timezone.utc) - datetime.fromisoformat(submitted) < PENDING_TIMEOUT)
 
 
-def file_crash(crash: CrashInfo, reported: dict[str, dict]) -> tuple[bool, str]:
+def file_crash(crash: CrashInfo, reported: dict[str, dict],
+               batch: Optional[str] = None) -> tuple[bool, str]:
     """File one confirmed crash unless it has an issue. Returns (submitted, what happened)."""
     known = load_known_crashes()
     entry = known.get(crash.signature, {})
@@ -430,6 +431,7 @@ def file_crash(crash: CrashInfo, reported: dict[str, dict]) -> tuple[bool, str]:
         "date": now,
         "crash_file": str(crash.crash_file),
         "pending": now,
+        "batch": batch,
     }
     save_known_crashes(known)
     try:
@@ -591,8 +593,12 @@ def process_crashes(
     run_dir: Path,
     targets: list[FuzzerTarget],
     dry_run: bool = False,
+    batch: Optional[str] = None,
 ) -> list[CrashInfo]:
-    """Confirm the crashes of a run and file the new ones. Returns the confirmed crashes."""
+    """Confirm the crashes of a run and file the new ones. Returns the confirmed crashes.
+
+    Calls with the same `batch` share the limit of issues. Without one, the call has its own.
+    """
     crashes = confirm_crashes(run_dir, targets)
     if dry_run:
         for crash in crashes:
@@ -609,12 +615,13 @@ def process_crashes(
         print(f"Nothing filed, because the known issues cannot be read: {e}")
         return crashes
 
-    submitted = 0
+    submitted = sum(batch is not None and entry.get("batch") == batch
+                    for entry in load_known_crashes().values())
     for crash in crashes:
-        if submitted == MAX_ISSUES_PER_RUN:
+        if submitted >= MAX_ISSUES_PER_RUN:
             print(f"  {crash.signature}: kept here: {MAX_ISSUES_PER_RUN} issues per run")
             continue
-        was_submitted, message = file_crash(crash, reported)
+        was_submitted, message = file_crash(crash, reported, batch)
         submitted += was_submitted
         print(f"  {crash.signature}: {message}")
         webhook_url = load_config().get("webhook_url")
@@ -655,7 +662,7 @@ def cmd_report(args: argparse.Namespace) -> None:
     if not build_targets(REPO_ROOT, targets, configuration):
         sys.exit(1)
 
-    process_crashes(run_dir, targets, dry_run=args.dry_run)
+    process_crashes(run_dir, targets, dry_run=args.dry_run, batch=args.batch)
 
 
 def cmd_list(args: argparse.Namespace) -> None:
@@ -689,6 +696,9 @@ def main() -> None:
     p_report = subparsers.add_parser("report", help="Process and report crashes")
     p_report.add_argument("--run-dir", type=str, help="Path to a specific run directory")
     p_report.add_argument("--latest", action="store_true", help="Use the most recent run")
+    p_report.add_argument("--batch",
+                          help=f"Any name. All reports with the same one file at most "
+                               f"{MAX_ISSUES_PER_RUN} issues together")
     p_report.add_argument("--dry-run", action="store_true",
                           help="Confirm crashes and print the issues without contacting GitHub")
 
