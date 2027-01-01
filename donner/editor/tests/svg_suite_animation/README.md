@@ -1,9 +1,8 @@
 # Native animation and pointer scenarios
 
-Run `bazel test //donner/editor/tests:svg_suite_animation_tests` for the software
-renderer, or `bazel test //donner/editor/tests:svg_suite_animation_tests_geode` for
-Geode. Both use the production Renderer facade, GoogleTest and the existing
-pixelmatch identity comparator (threshold 0, mismatch allowance 0, includeAA true).
+Run `bazel test //donner/editor/tests:svg_suite_animation_tests`. The tests render with
+Geode and use the production Renderer facade, GoogleTest and the existing pixelmatch
+identity comparator (threshold 0, mismatch allowance 0, includeAA true).
 No browser, JavaScript, Python, sleep, or wall clock is used by these tests.
 
 The tests exercise `SVGDocument::setTime`, `restartAnimations`, `beginAnimation`,

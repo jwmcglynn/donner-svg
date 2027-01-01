@@ -187,7 +187,7 @@ checks are claimed. Required coverage includes corpus completeness, deterministi
 missing/malformed PNGs, dimension mismatch, exact and tolerant comparison, per-engine policy,
 artifact identity, and pass/fail/skip accounting. Use real failing images to test triage.
 
-Run `//donner/editor/tests:svg_suite_animation_tests` and its Geode variant for focused native
+Run `//donner/editor/tests:svg_suite_animation_tests`, which renders with Geode, for focused native
 scenarios using the actual clock, host-control, event and renderer APIs. Compare one second renderer's
 results through the same harness. A backend or font tier not executed remains unverified. Preserve
 the existing resvg lane until its replacement has demonstrated parity.

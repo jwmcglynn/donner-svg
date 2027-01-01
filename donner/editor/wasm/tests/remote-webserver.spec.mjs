@@ -120,6 +120,17 @@ test("the served Wasm module must match the declared package", async (t) => {
   await assert.rejects(verifyServedEditor(url, b), /differs from the declared package/);
 });
 
+test("a package without the editor is accepted only for the module it names", async (t) => {
+  const served = packageDirectory(t, "served");
+  const declared = packageDirectory(t, "declared");
+  writeFileSync(path.join(served, "other.wasm"), "served module");
+  writeFileSync(path.join(declared, "other.wasm"), "different module");
+  const url = await startServer(t, served).url;
+  await verifyServedEditor(url, served, "other.wasm");
+  await assert.rejects(verifyServedEditor(url, declared, "other.wasm"), /other\.wasm differs/);
+  await assert.rejects(verifyServedEditor(url, served), /returned HTTP 404/);
+});
+
 test("the served fallback Wasm must match the declared dual package", async (t) => {
   const served = packageDirectory(t, "served");
   const declared = packageDirectory(t, "declared");
