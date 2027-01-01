@@ -461,6 +461,7 @@ donner_multi_transitioned_test(
 donner_cc_test(
     name = "geode_path_encoder_tests",
     srcs = ["tests/GeodePathEncoder_tests.cc"],
+    shard_count = 3,
     deps = [
         ":geode_path_encoder",
         "//donner/base",
