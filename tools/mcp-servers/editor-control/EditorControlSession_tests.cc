@@ -2979,6 +2979,11 @@ TEST(EditorControlSessionTest, AppliesExecutionFrameBudgetToEveryMcpReplayMode) 
                            {"include_frame_results", false}});
     EXPECT_TRUE(result.isError) << result.body.dump(2);
     EXPECT_THAT(result.body.value("error", ""), ::testing::HasSubstr("execution frame budget"));
+    EXPECT_THAT(
+        result.body.value("error", ""),
+        ::testing::HasSubstr(
+            std::to_string(repro::ReplayExecutionResourceBudget::kMaximumPixelFrames) + " pixels"))
+        << "the error must name the limit";
   }
 }
 
