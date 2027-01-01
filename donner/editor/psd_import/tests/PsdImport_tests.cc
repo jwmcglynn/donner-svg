@@ -1180,7 +1180,8 @@ std::vector<uint8_t> MakeLr16Block(std::vector<uint8_t> body) {
 /// the flat picture is black.
 std::vector<uint8_t> BuildPsdWithGlobalBlocks(uint32_t size, uint16_t depth,
                                               std::span<const uint8_t> globalBlocks,
-                                              const std::vector<LayerSpec>& sectionLayers = {}) {
+                                              const std::vector<LayerSpec>& sectionLayers = {},
+                                              std::span<const uint8_t> imageResources = {}) {
   PsdBuilder lmi;
   if (sectionLayers.empty()) {
     lmi.u32(0);
@@ -1197,7 +1198,7 @@ std::vector<uint8_t> BuildPsdWithGlobalBlocks(uint32_t size, uint16_t depth,
   PsdBuilder psd;
   psd.header(1, 1, size, size, depth, 1);
   psd.u32(0);
-  psd.u32(0);
+  psd.section(imageResources);
   psd.section(lmi.data());
   psd.u16(0);
   psd.rawBytes(std::vector<uint8_t>(static_cast<size_t>(size) * size * (depth / 8)));
@@ -1710,6 +1711,78 @@ TEST(PsdImportTest, Keeps8BitLayersNextToAnAdjustmentLayerOrWithoutAFlatPicture)
                      OptionsWithoutFlatPicture()),
       HoldsValue(AllOf(HasLayers(ElementsAre("Small")),
                        HasWarnings(ElementsAre("raster_layer_too_large")))));
+}
+
+/// Encodes image resource 1057, which holds a 4-byte version and then says with one byte whether
+/// the flat picture is real.
+std::vector<uint8_t> MakeVersionInfoResource(std::span<const uint8_t> payload) {
+  PsdBuilder resource;
+  resource.raw("8BIM");
+  resource.u16(1057);
+  resource.pascal("", 2);
+  resource.section(payload);
+  if (payload.size() % 2 != 0) {
+    resource.u8(0);
+  }
+  return resource.data();
+}
+
+constexpr std::array<uint8_t, 5> kVersionInfoWithoutRealPicture = {0, 0, 0, 1, 0};
+constexpr std::array<uint8_t, 5> kVersionInfoWithRealPicture = {0, 0, 0, 1, 1};
+
+TEST(PsdImportTest, KeepsTheLayersWhenTheFlatPictureIsAPlaceholder) {
+  const std::array<uint8_t, 2> deepSample = {0x20, 0x00};
+  const std::vector<uint8_t> deepBlocks = MakeLr16Block(MakeLayerInfoBody(
+      {MakeGrayPixelLayer("Small", deepSample), MakeFlatZip16Layer("Large", 128)}));
+  const std::vector<LayerSpec> shallow = {MakeSmall8BitLayer("Small"),
+                                          MakeFlatLayers(128, 1).front()};
+  const auto resources = MakeVersionInfoResource(kVersionInfoWithoutRealPicture);
+  PsdImportOptions options;
+  options.limits.maxRasterEmbedPixels = 16;
+  for (const std::vector<uint8_t>& file :
+       {BuildPsdWithGlobalBlocks(4, 8, {}, shallow, resources),
+        BuildPsdWithGlobalBlocks(4, 16, deepBlocks, {}, resources)}) {
+    SCOPED_TRACE(testing::Message() << int{file[23]} << " bits");
+    EXPECT_THAT(ImportPsdToSvg(file, options),
+                HoldsValue(AllOf(HasLayers(ElementsAre("Small")),
+                                 HasWarnings(ElementsAre("raster_layer_too_large")))));
+  }
+}
+
+TEST(PsdImportTest, ReportsTheErrorOfTheLayersWhenTheFlatPictureIsAPlaceholder) {
+  const auto resources = MakeVersionInfoResource(kVersionInfoWithoutRealPicture);
+  ExpectErrorCode(
+      ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, {MakeCut8BitLayer()}, resources)),
+      PsdImportErrorCode::DecompressionFailed);
+  ExpectErrorCode(ImportPsdToSvg(BuildPsdWithGlobalBlocks(
+                      4, 8, MakeCutGlobalBlock(), {MakeSmall8BitLayer("Small")}, resources)),
+                  PsdImportErrorCode::MalformedLayerSection);
+}
+
+TEST(PsdImportTest, UsesTheFlatPictureUnlessTheFileCallsItAPlaceholder) {
+  const auto realPicture = MakeVersionInfoResource(kVersionInfoWithRealPicture);
+  const auto cutResource =
+      MakeVersionInfoResource(std::span(kVersionInfoWithoutRealPicture).first(4));
+  const std::vector<LayerSpec> layers = {MakeSmall8BitLayer("Small"),
+                                         MakeFlatLayers(128, 1).front()};
+  PsdImportOptions options;
+  options.limits.maxRasterEmbedPixels = 16;
+  const struct {
+    std::string_view name;
+    std::vector<uint8_t> resources;
+  } cases[] = {{"real picture", realPicture}, {"cut resource", cutResource}, {"no resource", {}}};
+  for (const auto& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    EXPECT_THAT(
+        ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, layers, testCase.resources), options),
+        HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre("omitted_layers")))));
+  }
+}
+
+TEST(PsdImportTest, ShowsThePlaceholderOfAFileWithoutLayers) {
+  const auto resources = MakeVersionInfoResource(kVersionInfoWithoutRealPicture);
+  EXPECT_THAT(ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, {}, resources)),
+              HoldsValue(AllOf(IsFlatPicture(), HasWarnings(IsEmpty()))));
 }
 
 TEST(PsdImportTest, KeepsTheLayersWhenOnlyHiddenOnesAreMissing) {
