@@ -1216,11 +1216,10 @@ bool ParseFrameTimingFields(std::string_view line, ReproParseBudget& budget, Rep
   return ParseOptionalRepeatDeltaMs(line, budget, frame.repeatDeltaMs);
 }
 
-/// Whether \p frame holds the value that old recordings have while ImGui had no mouse position.
+/// Whether \p frame holds exactly the value that old recordings have while ImGui had no mouse
+/// position.
 bool HasOldNoMousePosition(const ReproFrame& frame) {
-  constexpr double kRounding = 1.0e33;
-  return std::abs(frame.mouseX - kOldReproNoMousePosition) < kRounding &&
-         std::abs(frame.mouseY - kOldReproNoMousePosition) < kRounding;
+  return frame.mouseX == kOldReproNoMousePosition && frame.mouseY == kOldReproNoMousePosition;
 }
 
 /// Reads the mouse position of a frame. Returns false if it is absent or out of range.
