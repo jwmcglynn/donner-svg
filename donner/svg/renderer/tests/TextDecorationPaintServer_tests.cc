@@ -907,9 +907,13 @@ TEST(TextDecorationPaintServer, SpanWithAnEffectHasThePaintServersOfTheTextBox) 
     SCOPED_TRACE(testing::Message() << "effect: " << effect);
     for (const Case& testCase : kCases) {
       SCOPED_TRACE(testCase.label);
-      ExpectSceneMatches(definitions + WithEffect(testCase.content, effect),
-                         definitions + WithUserSpacePatterns(WithEffect(testCase.content, "")),
-                         "effect_span_" + std::string(testCase.label));
+      const std::string label = "effect_span_" + std::string(testCase.label);
+      const RendererBitmap expected = RenderDecorationScene(
+          definitions + WithUserSpacePatterns(WithEffect(testCase.content, "")));
+      ExpectVisible(expected, label);
+      editor::tests::CompareBitmapToBitmap(
+          RenderDecorationScene(definitions + WithEffect(testCase.content, effect)), expected,
+          label, editor::tests::PixelmatchIdentityParams());
     }
   }
 }

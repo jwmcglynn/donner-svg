@@ -26873,8 +26873,21 @@ TEST_F(RendererRegressionTests, MaskWithAnAnimationWithoutAPartDoesNotShowWhatIt
                  <rect x="-100" width="24" height="64">
                  <set begin="b.begin" attributeName="x" to="40"/></rect>)svg",
        }) {
-    ExpectNothingWithoutLongAttributes(SourceWithMask(
+    const std::string source = WithLongAttributes(SourceWithMask(
         R"svg(<rect width="64" height="64" fill="white"/>)svg" + std::string(content)));
+    for (const bool refused : {false, true}) {
+      SCOPED_TRACE(testing::Message() << content << ", refused=" << refused);
+      components::DocumentResourceFamilyBudget::Limits limits;
+      if (refused) {
+        limits.parsedPayloadBytes = kFewPayloadBytes;
+      }
+      SVGDocument document = ParseSvgWithFiles(source, {}, limits);
+      for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40),
+                                             "animation_without_a_part",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
   }
 }
 
@@ -27241,8 +27254,21 @@ TEST_F(RendererRegressionTests, MasksWithTheSameElementCountALossInItsPatternOrM
     for (const std::string_view element :
          {R"svg(<path id="b" d="M40 0H64V64H40Z" fill="url(#p)"/>)svg",
           R"svg(<path id="b" d="M40 0H41" fill="none" marker-start="url(#k)"/>)svg"}) {
-      ExpectNothingWithoutLongAttributes(
+      const std::string source = WithLongAttributes(
           SourceWithTwoMasksOfOneElement(std::string(definitions) + std::string(element)));
+      for (const bool refused : {false, true}) {
+        SCOPED_TRACE(testing::Message() << definitions << element << ", refused=" << refused);
+        components::DocumentResourceFamilyBudget::Limits limits;
+        if (refused) {
+          limits.parsedPayloadBytes = kFewPayloadBytes;
+        }
+        SVGDocument document = ParseSvgWithFiles(source, {}, limits);
+        for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+          editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40),
+                                               "pattern_or_marker",
+                                               editor::tests::PixelmatchIdentityParams());
+        }
+      }
     }
   }
 
