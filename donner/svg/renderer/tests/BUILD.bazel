@@ -3828,6 +3828,7 @@ donner_cc_test(
     deps = [
         ":decoration_test_scene",
         ":image_comparison_test_fixture",
+        ":rgba_test_matchers",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/components/text:components",
         "//donner/svg/renderer:placed_text_geometry",

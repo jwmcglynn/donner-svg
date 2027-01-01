@@ -653,8 +653,8 @@ bool AppendStyledDecoration(PathBuilder& builder, TextDecorationStyle style, Tex
 /// glyph if that is less.
 ///
 /// The latter is where the next glyph starts only if both are on one horizontal baseline, as kerned
-/// glyphs are. The band of a glyph that `rotate` or a path turns runs along its turned advance, but
-/// the distance to the next glyph is still measured along x. So it can end too early.
+/// glyphs are. The band of a glyph that `rotate` turns runs along its turned advance, but the
+/// distance to the next glyph is still measured along x. So it can end too early.
 double DecorationEnd(const TextRun& run, std::size_t index) {
   const double start = run.glyphs[index].xPosition;
   const double end = start + run.glyphs[index].xAdvance;
@@ -1000,8 +1000,9 @@ struct StraightDecorationSegment {
   /// Extends the segment over \p glyph up to \p end, or starts another one.
   template <typename Fn>
   void add(const TextGlyph& glyph, double end, const Fn& segment) {
-    if (active && (std::abs(glyph.yPosition - baseline) >= 1e-6 ||
-                   glyph.rotateDegrees != rotation || leavesChunk(glyph.xPosition, end))) {
+    if (active &&
+        (std::abs(glyph.yPosition - baseline) >= 1e-6 ||
+         std::abs(glyph.rotateDegrees - rotation) >= 1e-6 || leavesChunk(glyph.xPosition, end))) {
       flush(segment);
     }
     chunk = nextChunk;
@@ -1158,6 +1159,82 @@ void ForEachStraightSegment(const TextRun& run, std::span<const VisualDecoration
   current.flush(segment);
 }
 
+/// Transform to the text from the frame that is turned by \p rotateDegrees around its origin.
+Transform2d LocalFromTurnedFrame(double rotateDegrees) {
+  return Transform2d::Rotate(rotateDegrees * MathConstants<double>::kDegToRad);
+}
+
+/// Calls `segment(left, baseline, right, rotation)` for each decoration segment of a horizontal run
+/// on a path, in the frame that is turned by `rotation` degrees. Glyphs on a straight part of the
+/// path share a segment, as they do on a line without a path. On a curve each glyph has its own,
+/// which goes on over the spacing up to the next glyph.
+///
+/// \p visual holds the glyphs in visual order if the run has bidirectional text, or else nothing.
+template <typename SegmentFn>
+void ForEachPathSegment(const TextRun& run, std::span<const VisualDecorationGlyph> visual,
+                        const SegmentFn& segment) {
+  StraightDecorationSegment current{.maximumChunkGap =
+                                        kMaximumDecorationGapEm * run.usedFontSizePx};
+  const auto withRotation = [&](double left, double baseline, double right) {
+    segment(left, baseline, right, current.rotation);
+  };
+  double spacingBeforeGlyph = 0;
+  ForEachDecorationGlyph(run, visual, [&](const TextGlyph& source, std::size_t chunk) {
+    current.nextChunk = chunk;
+    spacingBeforeGlyph += source.xKern;
+    const Vector2d position = LocalFromTurnedFrame(source.rotateDegrees)
+                                  .inverse()
+                                  .transformPosition({source.xPosition, source.yPosition});
+    TextGlyph glyph = source;
+    glyph.xPosition = position.x;
+    glyph.yPosition = position.y;
+    if (DecorationGlyphVisible(glyph)) {
+      if (chunk == current.chunk && (visual.empty() || current.consecutive(glyph))) {
+        current.right += spacingBeforeGlyph;
+      }
+      spacingBeforeGlyph = 0;
+    }
+    if (!visual.empty()) {
+      current.advance(glyph, withRotation);
+    } else if (DecorationGlyphVisible(glyph)) {
+      current.add(glyph, withRotation);
+    }
+    spacingBeforeGlyph += source.trailingSpacing;
+  });
+  current.flush(withRotation);
+}
+
+/// Emits the line \p band of \p run, a horizontal run on a path.
+/// @return Whether \p remainingWork refused a part.
+bool EmitPathDecoration(const TextRun& run, const DecorationBand& band,
+                        const Transform2d& deviceFromLocal, std::size_t& remainingWork,
+                        const std::function<void(const Path&)>& emit) {
+  const auto visual = VisualDecorationGlyphs(run, remainingWork);
+  if (!visual) {
+    return true;
+  }
+  bool refused = false;
+  ForEachPathSegment(
+      run, *visual, [&](double left, double baseline, double right, double rotation) {
+        const Transform2d localFromSegment = LocalFromTurnedFrame(rotation);
+        const auto [top, width] = ResolveDecorationBand(band, localFromSegment * deviceFromLocal);
+        const std::size_t points = StyledDecorationPoints(band.style, right - left, width);
+        if (points == 0 || refused) {
+          return;
+        }
+        if (!ChargeDecorationWork(points, remainingWork)) {
+          refused = true;
+          return;
+        }
+        PathBuilder builder(points);
+        if (AppendStyledDecoration(builder, band.style, band.line, left, baseline + top, right,
+                                   width, ResolveDoubleOutwardSign(band))) {
+          emit(builder.build().transformed(localFromSegment));
+        }
+      });
+  return refused;
+}
+
 /// Emits the line \p band of \p run.
 /// @return Whether \p remainingWork refused a part.
 bool EmitStraightDecoration(const TextRun& run, const DecorationBand& band, double top,
@@ -1185,6 +1262,20 @@ bool EmitStraightDecoration(const TextRun& run, const DecorationBand& band, doub
     emit(builder.build());
   }
   return false;
+}
+
+/// Emits the line \p band of \p run, a horizontal run. \p rotated says whether it has a turned
+/// glyph.
+/// @return Whether \p remainingWork refused a part.
+bool EmitHorizontalDecoration(const TextRun& run, const DecorationBand& band, bool rotated,
+                              const Transform2d& deviceFromLocal, std::size_t& remainingWork,
+                              const std::function<void(const Path&)>& emit) {
+  if (!rotated) {
+    const auto [top, width] = ResolveDecorationBand(band, deviceFromLocal);
+    return EmitStraightDecoration(run, band, top, width, remainingWork, emit);
+  }
+  return run.onPath ? EmitPathDecoration(run, band, deviceFromLocal, remainingWork, emit)
+                    : EmitRotatedDecoration(run, band, deviceFromLocal, remainingWork, emit);
 }
 
 }  // namespace
@@ -1242,11 +1333,8 @@ bool EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
         refused |= EmitVerticalDecoration(run, band, metrics.central, deviceFromLocal,
                                           remainingWork, emit);
       }
-    } else if (rotated) {
-      refused |= EmitRotatedDecoration(run, band, deviceFromLocal, remainingWork, emit);
     } else {
-      const auto [top, width] = ResolveDecorationBand(band, deviceFromLocal);
-      refused |= EmitStraightDecoration(run, band, top, width, remainingWork, emit);
+      refused |= EmitHorizontalDecoration(run, band, rotated, deviceFromLocal, remainingWork, emit);
     }
   }
   return refused;

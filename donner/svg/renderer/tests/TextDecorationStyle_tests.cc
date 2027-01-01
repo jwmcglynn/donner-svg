@@ -7,8 +7,11 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cmath>
 #include <cstdio>
+#include <iomanip>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -19,6 +22,7 @@
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #include "donner/svg/renderer/tests/DecorationTestScene.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
+#include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/TextEngine.h"
@@ -549,6 +553,135 @@ TEST(TextDecorationStyle, RotatedSegmentsTellWhenTheAllowanceRefusesOne) {
                                 [&](const Path&) { ++segments; });
     EXPECT_THAT(segments, testing::Eq(allowance == 15 ? 1u : 2u));
     EXPECT_THAT(refused, testing::Eq(allowance == 15));
+  }
+}
+
+/// The points of the lines of the `<text>` in \p body, one list for each path that they draw.
+std::vector<std::vector<Vector2d>> LinePoints(std::string_view body, TextDecoration line,
+                                              TextDecorationStyle style) {
+  auto document = DecorationDocument(body);
+  (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
+  const auto& engine = document.registry().ctx().get<TextEngine>();
+  components::TextDecorationOrigin origin;
+  origin.lines = line;
+  origin.style = style;
+  origin.thickness = {TextDecorationThickness::Kind::Length, Lengthd(2)};
+  std::size_t remaining = Path::kMaximumGeometryQueryWork;
+  std::vector<std::vector<Vector2d>> points;
+  for (const TextRun& run : engine
+                                .ensureComputedTextGeometryComponent(
+                                    document.querySelector("text")->unsafeEntityHandle())
+                                .runs) {
+    EmitTextDecorationPaths(
+        run, origin, origin.lines, 1, 20, engine, Transform2d(), remaining,
+        [&](const Path& path) { points.emplace_back(path.points().begin(), path.points().end()); });
+  }
+  return points;
+}
+
+/// The path element `#line` from the origin, 200 units long, at an angle of \p degrees.
+std::string SlopedPath(double degrees) {
+  const Vector2d end =
+      Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad).transformVector({200, 0});
+  std::ostringstream path;
+  path << std::setprecision(17) << "<path id='line' d='M0 0L" << end.x << " " << end.y << "'/>";
+  return path.str();
+}
+
+/// On a straight path, a line is the line of the same text without a path, turned. So it has no
+/// gaps and is as long as the text.
+TEST(TextDecorationStyle, LineOnASlopedPathIsTheTurnedLineOfTheText) {
+  struct Case {
+    std::string_view label;
+    std::string_view attributes;
+    std::string_view content;
+  };
+  constexpr Case kCases[] = {
+      {"letters", "", "XXXX"},
+      {"letter_spacing", "letter-spacing='6'", "XXXX"},
+      {"negative_letter_spacing", "letter-spacing='-3'", "XXXX"},
+      {"space_at_the_end", "style='white-space:pre'", "XX "},
+      {"dx", "dx='0 7 0 -3'", "XXXX"},
+      {"dy", "dy='0 0 5'", "XXXX"},
+      {"two_spans", "", "XX<tspan>XX</tspan>"},
+      {"right_to_left", "", "&#x5d0;&#x5d1;&#x5d2;"},
+      {"both_directions", "", "XX&#x5d0;&#x5d1;X"},
+  };
+  for (const Case& c : kCases) {
+    const auto text = [&](std::string_view before, std::string_view after) {
+      return "<text font-size='20' " + std::string(c.attributes) + ">" + std::string(before) +
+             std::string(c.content) + std::string(after) + "</text>";
+    };
+    for (const TextDecoration line :
+         {TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough}) {
+      for (const TextDecorationStyle style :
+           {TextDecorationStyle::Solid, TextDecorationStyle::Dashed, TextDecorationStyle::Wavy}) {
+        const auto flat = LinePoints(text("", ""), line, style);
+        ASSERT_THAT(flat, testing::Not(testing::IsEmpty())) << c.label;
+        for (const double degrees : {20.0, 45.0, 90.0, 135.0, 180.0, -60.0}) {
+          SCOPED_TRACE(testing::Message()
+                       << c.label << ", line " << static_cast<int>(line) << ", style "
+                       << static_cast<int>(style) << ", " << degrees << " degrees");
+          const auto sloped = LinePoints(
+              SlopedPath(degrees) + text("<textPath href='#line'>", "</textPath>"), line, style);
+          const Transform2d turn = Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad);
+          ASSERT_THAT(sloped, testing::SizeIs(flat.size()));
+          for (std::size_t i = 0; i < flat.size(); ++i) {
+            ASSERT_THAT(sloped[i], testing::SizeIs(flat[i].size())) << "path " << i;
+            for (std::size_t j = 0; j < flat[i].size(); ++j) {
+              EXPECT_THAT((sloped[i][j] - turn.transformPosition(flat[i][j])).length(),
+                          testing::Lt(1e-4))
+                  << "path " << i << ", point " << j;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/// On a curve, each glyph has a piece of the line that is as long as its advance and the spacing
+/// up to the next glyph.
+TEST(TextDecorationStyle, LineOnACurveCoversTheSpacing) {
+  struct Case {
+    int letterSpacing;
+    std::vector<double> lengths;
+  };
+  for (const Case& c : {Case{0, {10, 10, 10, 10}}, Case{4, {14, 14, 14, 10}}}) {
+    SCOPED_TRACE(c.letterSpacing);
+    const auto points = LinePoints(
+        "<path id='arc' d='M10 60A40 40 0 0 1 90 60'/><text font-size='20' letter-spacing='" +
+            std::to_string(c.letterSpacing) + "'><textPath href='#arc'>XXXX</textPath></text>",
+        TextDecoration::Underline, TextDecorationStyle::Solid);
+    std::vector<double> lengths;
+    for (const std::vector<Vector2d>& piece : points) {
+      ASSERT_THAT(piece, testing::SizeIs(testing::Ge(2u)));
+      lengths.push_back((piece[1] - piece[0]).length());
+    }
+    EXPECT_THAT(lengths, testing::Pointwise(testing::DoubleNear(1e-4), c.lengths));
+  }
+}
+
+/// The middle of a 4 pixel wide underline is opaque over the whole text and ends with it.
+TEST(TextDecorationStyle, UnderlineOnASlopedPathHasNoGaps) {
+  for (const double degrees : {20.0, 45.0, 90.0, 135.0, 180.0, -60.0}) {
+    SCOPED_TRACE(degrees);
+    const RendererBitmap bitmap = RenderDecorationScene(
+        "<g transform='translate(50 50)'>" + SlopedPath(degrees) +
+        "<text font-size='20' fill='red' letter-spacing='2' style='text-decoration:underline;"
+        "text-decoration-thickness:4px'><textPath href='#line'>XXXX</textPath></text></g>");
+    const Transform2d turn = Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad);
+    // The text is 46 units long: four advances of 10 units with 2 units between them.
+    for (int distance = -2; distance <= 48; ++distance) {
+      if (std::abs(distance) < 2 || std::abs(distance - 46) < 2) {
+        continue;
+      }
+      const Vector2d position = Vector2d(50, 50) + turn.transformPosition(Vector2d(distance, 2));
+      const auto pixel =
+          test::PixelAt(bitmap, static_cast<int>(position.x), static_cast<int>(position.y));
+      EXPECT_THAT(static_cast<int>(pixel[3]), testing::Eq(distance > 0 && distance < 46 ? 255 : 0))
+          << "at " << distance << " of 46 units";
+    }
   }
 }
 
