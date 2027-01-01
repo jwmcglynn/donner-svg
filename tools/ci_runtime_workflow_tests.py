@@ -1172,7 +1172,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
                     self.assertIn('"%s"' % tag, target)
                 self.assertNotIn('"exclusive-if-local"', target)
                 self.assertNotIn('"local-gpu-isolated"', target)
-                self.assertIn('data = [":editor_window_tests_geode"]', target)
+                self.assertIn('data = [":editor_window_tests"]', target)
         self.assertIn("export DONNER_GPU_BACKEND=vulkan", self.xvfb_runner)
         self.assertIn("xvfb-run -a", self.xvfb_runner)
         # The server must not reset when a case closes its last connection, or the next case's

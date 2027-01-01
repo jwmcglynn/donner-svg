@@ -160,9 +160,9 @@ When creating a pull request:
      On Intel Arc Xe hosts the Geode lane needs `--test_env=VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json --test_env=XDG_RUNTIME_DIR=/tmp` to fall back to llvmpipe.
      Also run, separately:
    - **Geode editor integration:** for renderer changes, also run `bazel test --config=geode`
-     with `//donner/editor/tests:editor_window_tests_geode`, `//donner/editor/tests:layer_thumbnail_golden_tests_geode`,
+     with `//donner/editor/tests:editor_window_tests`, `//donner/editor/tests:layer_thumbnail_golden_tests_geode`,
      `//donner/editor/tests:render_worker_tests_geode`, `//donner/editor/tests:rnr_replay_tests_geode`, and
-     `//donner/editor/tests:gl_rnr_replay_tests_geode`. This matches the separate CI editor lane;
+     `//donner/editor/tests:gl_rnr_replay_tests`. This matches the separate CI editor lane;
      run it explicitly in addition to the Geode variants covered by the default `//...` gate.
    - **`tools/lint.sh`** (~3 s) - the banned-patterns gate over `donner/`, `examples/` and `tools/` C++ (`.cc`, `.h`, `.cpp`, `.hpp`, `.mm`): `long long`, `std::aligned_storage`, user-defined literal operators, hidden Unicode whitespace/punctuation, hand-rolled XML markup searches, and the comment policy. This is one repo-wide scan, not a bazel test; it replaced 476 per-target `*_lint` py_tests that cost 31% of the suite's CPU to do the same work.
    - **Workflow changes:** run `bazel test //tools:ci_concurrency_policy_tests

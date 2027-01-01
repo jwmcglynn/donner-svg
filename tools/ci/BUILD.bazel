@@ -342,7 +342,6 @@ test_suite(
         ":asan_no_leak_tests",
         ":sanitizer_allocator_exclusions",
         ":sanitizer_wasm_package_exclusions",
-        "//donner/editor/tests:gl_rnr_replay_tests",
     ],
 )
 
