@@ -195,6 +195,14 @@ public:
     shell.app_.document().setPreviewScriptLimits(PreviewScriptTestLimits());
     shell.setAnimationPreview(enabled);
   }
+
+  /// The errors of the Preview scripts since the last call, for the message of a failed test. They
+  /// say if a limit ended the scripts.
+  static std::string PreviewScriptErrors(EditorShell& shell) {
+    return "Script errors: " +
+           testing::PrintToString(
+               shell.app_.document().presentedDocument().takeScriptDiagnostics());
+  }
   static void SeekPausedPreview(EditorShell& shell, double seconds) {
     shell.previewPaused_ = true;
     shell.pendingPreviewSeek_ = seconds;
