@@ -85,10 +85,15 @@ function runModule(page: Page, factor: number, names: string[]): Promise<Run> {
     }), { url: moduleUrl, args: ["0", "1", String(factor), ...names] });
 }
 
-/** Returns what went wrong, or null if the engine ended each of the scripts with a stack error. */
+const kStackError = /^CASE .* works=1 errors=.*stack/i;
+// This script throws an object that is not an Error, and the report has no other text if too little
+// stack is left to call the object's toString(). The test in Node shows when that happens.
+const kNoText = /^CASE listenerError .* works=1 errors=.*Unknown error/;
+
+/** Returns what went wrong, or null if the engine ended each of the scripts at its stack limit. */
 function problem({ lines, stopped }: Run, runs: number): string | null {
   if (stopped) return `the browser stopped it: ${stopped.error}`;
-  const good = lines.filter((line) => /^CASE .* works=1 errors=.*stack/i.test(line));
+  const good = lines.filter((line) => kStackError.test(line) || kNoText.test(line));
   return good.length === runs ? null : lines.join("; ");
 }
 

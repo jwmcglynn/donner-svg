@@ -10,8 +10,9 @@
 /// Usage: script_call_stack_module [SHARD SHARDS [FACTOR [NAME...]]]. Runs every SHARDS-th script
 /// from number SHARD, or only those with a NAME, and allows them FACTOR times the normal stack.
 /// Some names mean something else: `depth` prints how deep scripts can go, `deep:SHAPE` goes too
-/// deep in one way, `warm:RUNS` first lets the browser compile the functions that scripts use, and
-/// `repeat` goes too deep several times in one document.
+/// deep in one way, `warm:RUNS` first lets the browser compile the functions that scripts use,
+/// `repeat` goes too deep several times in one document, and `listenerErrors` runs the script
+/// `listenerError` from every depth up to the limit.
 /// Browsers run it too, see `donner/editor/wasm/tests/script-call-stack.spec.ts`.
 
 #include <emscripten/emscripten.h>
@@ -282,6 +283,18 @@ constexpr std::string_view kRepeat = R"(
     }
     r.setAttribute('class', found.join());)";
 
+/// The script `listenerError`, inside of \c calls calls of a function. Stores the error that the
+/// script caught in an attribute of the document.
+constexpr std::string_view kListenerError = R"(
+    const r = document.documentElement, send = () => r.dispatchEvent(new Event('a'));
+    let error;
+    r.addEventListener('a', () => {
+      throw { toString() { try { send(); } catch (e) { error ??= e; } return ''; } };
+    });
+    const start = (left) => { if (left > 0) start(left - 1); else send(); };
+    try { start(calls); } catch (e) { error ??= e; }
+    r.setAttribute('class', String(error));)";
+
 /// Runs without end inside of a few listeners, so a limit ends the script there.
 constexpr std::string_view kEndlessTime = R"(
     const r = document.documentElement;
@@ -364,6 +377,30 @@ void PrintRepeats() {
   std::fflush(stdout);
 }
 
+/// Runs \ref kListenerError from each depth until it has no stack left to send the first event.
+/// Prints what the script caught and what was reported, in this order. So the limit is reached at
+/// each place of the script that is reached at all.
+void PrintListenerErrors(std::size_t factor) {
+  std::printf("RUN listenerErrors\n");
+  std::fflush(stdout);
+  constexpr int kMostCalls = 1000;
+  bool sent = true;
+  for (int calls = 0; sent && calls < kMostCalls; ++calls) {
+    donner::ParseWarningSink warnings;
+    const std::string caught =
+        RunScript("const calls = " + std::to_string(calls) + ";" + std::string(kListenerError),
+                  LimitsWithStack(factor), warnings);
+    std::ostringstream reports;
+    for (const donner::ParseDiagnostic& warning : warnings.warnings()) {
+      reports << '[' << warning.reason << ']';
+    }
+    std::printf("START calls=%d caught=%s reports=%s\n", calls, caught.c_str(),
+                reports.str().c_str());
+    sent = warnings.hasWarnings();
+  }
+  std::fflush(stdout);
+}
+
 /// Prints how deep each shape can go, and the limit of the stack in bytes.
 void PrintDepth(std::size_t factor) {
   std::printf("RUN depth\n");
@@ -432,6 +469,8 @@ bool RunNamed(std::string_view name, std::size_t factor) {
     PrintDepth(factor);
   } else if (name == "repeat") {
     PrintRepeats();
+  } else if (name == "listenerErrors") {
+    PrintListenerErrors(factor);
   } else if (name.starts_with(kWarm)) {
     WarmUp(std::strtoul(name.data() + kWarm.size(), nullptr, 10));
   } else if (name.starts_with(kDeep)) {

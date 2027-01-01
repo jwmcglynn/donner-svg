@@ -5,6 +5,7 @@ active calls instead (donner/script/QuickJsCallStack.h). If that does not stop a
 throws a RangeError through the module, and this test names the script.
 """
 
+import collections
 import os
 import re
 import sys
@@ -53,6 +54,9 @@ MAXIMUM_DEPTH = {
 MAXIMUM_FUNCTIONS_PER_LEVEL = {"parentheses": 2, "functions": 7}
 
 STACK_ERROR = r"(?i)call stack size exceeded|stack overflow"
+# The report for a thrown object that is not an Error, if too little stack is left to call its
+# toString().
+NO_TEXT = "Unknown error"
 
 
 def _shard():
@@ -129,6 +133,35 @@ class ScriptCallStackTest(unittest.TestCase):
         self.assertEqual((no_time, no_memory), (("0", ""), ("0", "")))
         self.assertEqual(last, first)
 
+    def test_listener_error_reports_from_every_depth(self):
+        for factor in ("1", "2"):
+            result, transcript = self._run(LARGE_STACK_KIB, ("0", "1", factor, "listenerErrors"))
+            self.assertEqual(result.returncode, 0, transcript)
+            starts = re.findall(r"^START calls=(\d+) caught=(.*?) reports=(.*)$", result.stdout,
+                                re.MULTILINE)
+            self.assertTrue(starts, transcript)
+            ends = collections.Counter()
+            for calls, caught, reports in starts:
+                # Without "Script error" and the line.
+                texts = [report.partition(": ")[2] for report in re.findall(r"\[(.*?)\]", reports)]
+                with self.subTest(factor=factor, calls=calls):
+                    if caught == "undefined":
+                        # The script got no error. So the innermost listener could not start, or the
+                        # text of what it threw could not be made. This is reported first.
+                        self.assertRegex(texts.pop(0) if texts else "", STACK_ERROR + "|" + NO_TEXT,
+                                         reports)
+                        ends[NO_TEXT if NO_TEXT in reports else "reported"] += 1
+                    else:
+                        self.assertRegex(caught, STACK_ERROR, reports)
+                        ends["caught"] += 1
+                    # All other objects have their own text, which is empty.
+                    self.assertEqual("".join(texts), "", reports)
+            print("Ends of listenerError with %s times the limit, from %d depths: %s" %
+                  (factor, len(starts), dict(ends)))
+            # The last script had too little stack to send an event, so no depth is missing.
+            self.assertRegex(starts[-1][1], STACK_ERROR)
+            self.assertEqual(starts[-1][2], "")
+
     def test_every_script_ends_with_an_error_of_the_engine(self):
         result, transcript = self._run(STACK_KIB, _shard())
         cases = re.findall(r"^CASE (\w+) ms=(\d+) works=(\d) errors=(.*)$", result.stdout,
@@ -149,7 +182,9 @@ class ScriptCallStackTest(unittest.TestCase):
         for name, _, works, errors in cases:
             with self.subTest(script=name):
                 self.assertEqual(works, "1", errors)
-                self.assertRegex(errors, STACK_ERROR)
+                # test_listener_error_reports_from_every_depth shows when this script has no text.
+                expected = STACK_ERROR + "|" + NO_TEXT if name == "listenerError" else STACK_ERROR
+                self.assertRegex(errors, expected)
 
 
 if __name__ == "__main__":
