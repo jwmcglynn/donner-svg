@@ -1,6 +1,6 @@
 {
   "tree": {
-    "lines": 5855,
+    "lines": 5860,
     "comment_lines": 592,
     "multiline_runs": 69,
     "longest_run": 225,
@@ -105,10 +105,10 @@
       "longest_if": 166
     },
     ".github/workflows/main.yml": {
-      "lines": 991,
+      "lines": 996,
       "comment_lines": 154,
       "multiline_runs": 7,
-      "longest_run": 50,
+      "longest_run": 52,
       "run_expressions": 6,
       "longest_if": 271
     },

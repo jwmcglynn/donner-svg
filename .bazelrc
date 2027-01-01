@@ -754,19 +754,17 @@ common:ci --nobuild_event_json_file_path_conversion
 common:ci --nobuild_event_binary_file_path_conversion
 common:ci --nobuild_event_text_file_path_conversion
 
-# Remote-execution queue priority convention: CI actions run at priority 0, the
-# floor of the server-supported range (0-2147483647; the backend rejects
-# negative values), while interactive development clients set higher values in
-# their user bazelrc, so an interactive build always wins queue position over
-# queued CI work. The remote scheduler orders its queue by REAPI
-# ExecutionPolicy.priority; a HIGHER integer is scheduled sooner (priority is
-# the primary sort key, insert order the tiebreaker). The explicit
-# `--remote_execution_priority=0` for CI lives in the CI runner's system bazelrc `build:ci` stanza, next to
-# the remote-executor endpoint it applies to; it is deliberately NOT repeated
-# here, because the same option expanding from `--config=ci` in two rc files
-# fires a duplicate-expansion warning on every CI invocation. This is queue
-# ordering only, not preemption: actions already running hold their slot
-# until done.
+# Remote-execution queue priority convention: the remote scheduler orders its queue by REAPI
+# ExecutionPolicy.priority. A HIGHER integer is scheduled sooner (priority is the primary sort key,
+# insert order the tiebreaker), the range is 0-2147483647, and the backend rejects negative values.
+# Pull request runs send the number that tools/ci/remote_priority.py prints: older runs first, light
+# runs before heavy ones. A large local build that should stand in the same line passes
+# `--remote_execution_priority=$(tools/ci/remote_priority.py --local)`. Every other CI build stays at
+# 0, the floor; that explicit `--remote_execution_priority=0` lives in the CI runner's system bazelrc
+# `build:ci` stanza, next to the remote-executor endpoint it applies to. It is deliberately NOT
+# repeated here, because the same option expanding from `--config=ci` in two rc files fires a
+# duplicate-expansion warning on every CI invocation. This is queue ordering only, not preemption:
+# actions already running hold their slot until done.
 
 # Keep runner-sensitive wall-clock perf tests OFF the PR gate — they belong on
 # the nightly `perf.yml` (which runs them via an explicit `--test_tag_filters=perf`
