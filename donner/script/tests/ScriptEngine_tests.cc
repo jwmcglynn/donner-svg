@@ -782,14 +782,23 @@ INSTANTIATE_TEST_SUITE_P(
         "[1, 2, 3].values().map(x => x * 2).filter(x => x > 2).take(5).toArray(); eval('var "
         "z;');"));
 
-TEST(ScriptEngine, TheMemoryLimitCanBeReachedInsideNestedBlocks) {
+/// Number of parts of \ref ScriptNestedBlocksMemoryTest. Each has other memory limits, so that they
+/// can run at the same time.
+constexpr std::size_t kNestedBlocksParts = 8;
+
+/// The parameter is the index of the part.
+class ScriptNestedBlocksMemoryTest : public testing::TestWithParam<std::size_t> {};
+
+TEST_P(ScriptNestedBlocksMemoryTest, TheLimitCanBeReachedAnywhere) {
   // The parser needs one more scope for each block, in an array that grows.
   std::string code = "function f() {";
   for (int i = 0; i < 100'000; ++i) {
     code += "if (0) a;";
   }
   code += "}";
-  for (std::size_t memory = 2 * 1024 * 1024; memory < 24 * 1024 * 1024; memory += 512 * 1024) {
+  constexpr std::size_t kStep = 512 * 1024;
+  for (std::size_t memory = 2 * 1024 * 1024 + GetParam() * kStep; memory < 24 * 1024 * 1024;
+       memory += kNestedBlocksParts * kStep) {
     const auto engine =
         ScriptEngine::Create({.limits = {.memoryBytes = memory, .runTime = std::chrono::hours(1)}});
     ASSERT_THAT(engine, NotNull());
@@ -798,6 +807,9 @@ TEST(ScriptEngine, TheMemoryLimitCanBeReachedInsideNestedBlocks) {
         << "with " << memory << " bytes";
   }
 }
+
+INSTANTIATE_TEST_SUITE_P(Parts, ScriptNestedBlocksMemoryTest,
+                         testing::Range<std::size_t>(0, kNestedBlocksParts));
 
 TEST(ScriptEngine, TooLittleMemoryToStartIsNotACrash) {
   bool started = false;

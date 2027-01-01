@@ -8,6 +8,8 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <sstream>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -19,6 +21,7 @@
 #include "donner/css/parser/ColorParser.h"
 #include "donner/css/parser/CssMathParser.h"
 #include "donner/css/parser/ValueParser.h"
+#include "donner/svg/core/Display.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::svg {
@@ -39,6 +42,7 @@ enum class TextRule {
   Dashes,          ///< Commas separate the values.
   Clip,            ///< Commas separate the sides of `rect()`, and zero gets the unit `px`.
   PaintOrder,      ///< Keywords that follow from the others are left out.
+  Display,         ///< The shortest keywords for the same value.
 };
 
 std::uint64_t& ComponentReads() {
@@ -54,6 +58,7 @@ std::optional<TextRule> RuleOf(std::string_view name) {
           {"color", TextRule::Color},
           {"cx", TextRule::Length},
           {"cy", TextRule::Length},
+          {"display", TextRule::Display},
           {"fill", TextRule::Color},
           {"fill-opacity", TextRule::Opacity},
           {"flood-color", TextRule::Color},
@@ -247,6 +252,16 @@ css::ComponentValue CanonicalComponent(TextRule rule, const css::ComponentValue&
   return rule == TextRule::Color ? CanonicalColor(value) : value;
 }
 
+/// The text of \p values, each in its canonical form.
+std::string ComponentsText(TextRule rule, std::span<const css::ComponentValue> values) {
+  std::vector<css::ComponentValue> canonical;
+  canonical.reserve(values.size());
+  for (const css::ComponentValue& value : values) {
+    canonical.push_back(CanonicalComponent(rule, value));
+  }
+  return css::SerializeComponentValues(canonical);
+}
+
 /// The text of \p values with commas between them.
 std::string ListText(TextRule rule, std::span<const css::ComponentValue> values) {
   std::string text;
@@ -265,6 +280,20 @@ std::string ListText(TextRule rule, std::span<const css::ComponentValue> values)
 bool IsRect(std::span<const css::ComponentValue> values) {
   return values.size() == 1 && values.front().is<css::Function>() &&
          values.front().get<css::Function>().name.equalsLowercase("rect");
+}
+
+/// The text of a `display` declaration. A keyword for all properties, such as `inherit`, stays.
+std::string DisplayText(const css::Declaration& declaration) {
+  PropertyRegistry parsed;
+  parsed.parseProperty(declaration, css::Specificity::StyleAttribute());
+  const Display* value = parsed.display.getStoredValue();
+  if (value == nullptr) {
+    return ComponentsText(TextRule::Display, declaration.values);
+  }
+  // SPEC: CSS Display 3, section 2: equivalent values have the text of the column "Short display".
+  std::ostringstream text;
+  text << *value;
+  return text.str();
 }
 
 }  // namespace
@@ -316,12 +345,10 @@ std::string SerializePropertyValue(const css::Declaration& declaration) {
     const PaintOrder* value = parsed.paintOrder.getStoredValue();
     return value ? SerializePaintOrder(*value) : css::SerializeComponentValues(declaration.values);
   }
-  std::vector<css::ComponentValue> values;
-  values.reserve(declaration.values.size());
-  for (const css::ComponentValue& value : declaration.values) {
-    values.push_back(CanonicalComponent(*rule, value));
+  if (rule == TextRule::Display) {
+    return DisplayText(declaration);
   }
-  return css::SerializeComponentValues(values);
+  return ComponentsText(*rule, declaration.values);
 }
 
 std::uint64_t PropertySerializationReadsForTesting() {

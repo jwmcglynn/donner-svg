@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -43,6 +44,44 @@ TEST(InlineStyleTest, WorkForManyPropertiesIsNotQuadratic) {
   EXPECT_THAT(style.valueOf("--p0"), Eq("2"));
   EXPECT_THAT(InlineStyle::NameComparisonsForTesting() - before, testing::Lt(100 * kCount));
 }
+
+/// A change to a style.
+struct ChangeCase {
+  std::string_view name;
+  bool (*change)(InlineStyle& style);
+  bool result;  ///< What the change returns.
+};
+
+std::ostream& operator<<(std::ostream& os, const ChangeCase& value) {
+  return os << value.name;
+}
+
+class InlineStyleChangeCostTest : public testing::TestWithParam<ChangeCase> {};
+
+/// A script chooses the name, and the time limit cannot interrupt the change.
+TEST_P(InlineStyleChangeCostTest, LooksUpTheNameOnceForAnyNumberOfDeclarations) {
+  for (const std::size_t count : {std::size_t{1}, std::size_t{1000}}) {
+    std::string text;
+    for (std::size_t i = 0; i < count; ++i) {
+      text += "--p" + std::to_string(i) + ":1;";
+    }
+    InlineStyle style(text);
+    ASSERT_THAT(style.declarations(), testing::SizeIs(count));
+    const std::uint64_t before = InlineStyle::NameComparisonsForTesting();
+    EXPECT_THAT(GetParam().change(style), Eq(GetParam().result));
+    EXPECT_THAT(InlineStyle::NameComparisonsForTesting() - before, Eq(1)) << count;
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Changes, InlineStyleChangeCostTest,
+    testing::Values(
+        ChangeCase{"Remove", [](InlineStyle& style) { return style.remove("unknown"); }, false},
+        ChangeCase{"SetToNothing",
+                   [](InlineStyle& style) { return style.set("unknown", "", false); }, false},
+        ChangeCase{"SetCustomProperty",
+                   [](InlineStyle& style) { return style.set("--new", "1", false); }, true}),
+    [](const auto& info) { return std::string(info.param.name); });
 
 TEST(InlineStyleTest, DeclarationWithoutAValueDoesNotApply) {
   EXPECT_THAT(InlineStyle("stroke-dasharray: 4; stroke-dasharray: ;").toText(),
@@ -148,6 +187,13 @@ TEST(InlineStyleTest, HasTheCanonicalTextOfValues) {
   EXPECT_THAT(InlineStyle(style.toText()).toText(), Eq(style.toText()));
 }
 
+TEST(InlineStyleTest, HasTheShortestTextOfDisplayValues) {
+  InlineStyle style("display: flow-root inline; fill: red");
+  EXPECT_THAT(style.valueOf("display"), Eq("inline-block"));
+  EXPECT_TRUE(style.set("display", "inline flex", false));
+  EXPECT_THAT(style.toText(), Eq("display: inline-flex; fill: red;"));
+}
+
 /// Each access to `element.style` reads the whole attribute, but needs few of its values.
 TEST(InlineStyleTest, ReadingTheAttributeMakesNoText) {
   const std::uint64_t before = svg::PropertySerializationReadsForTesting();
@@ -157,6 +203,86 @@ TEST(InlineStyleTest, ReadingTheAttributeMakesNoText) {
   EXPECT_THAT(style.toText(),
               Eq("fill: rgb(255, 0, 0); stroke-dasharray: 1, 2, 3; r: 5px; width: 100px;"));
   EXPECT_THAT(svg::PropertySerializationReadsForTesting() - before, Eq(6));
+}
+
+/// Writing a property to a style, and the text of the style after it.
+struct ShorthandCase {
+  std::string_view attribute;
+  std::string_view name;
+  std::string_view value;
+  std::string_view text;
+};
+
+void PrintTo(const ShorthandCase& value, std::ostream* os) {
+  *os << value.attribute << " with " << value.name << ": " << value.value;
+}
+
+class InlineStyleShorthandTest : public testing::TestWithParam<ShorthandCase> {};
+
+TEST_P(InlineStyleShorthandTest, WrittenValueApplies) {
+  const auto& [attribute, name, value, text] = GetParam();
+  InlineStyle style(attribute);
+  EXPECT_THAT(style.set(name, value, false), Eq(true));
+  EXPECT_THAT(style.toText(), Eq(text));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Shorthands, InlineStyleShorthandTest,
+    testing::Values(
+        ShorthandCase{"font-size: 10px; fill: red", "font", "20px serif",
+                      "fill: red; font: 20px serif;"},
+        ShorthandCase{"font: 10px serif; font-kerning: none; font-size: 5px", "font", "20px serif",
+                      "font: 20px serif;"},
+        ShorthandCase{"line-height: 2 !important; fill: red", "font", "20px serif",
+                      "fill: red; font: 20px serif;"},
+        ShorthandCase{"marker: none; marker-mid: none; fill: red", "marker", "none",
+                      "marker: none; fill: red;"},
+        ShorthandCase{"mask-image: none; mask-size: auto", "mask", "none", "mask: none;"},
+        ShorthandCase{"text-decoration-color: red; text-decoration-line: overline",
+                      "text-decoration", "underline", "text-decoration: underline;"},
+        ShorthandCase{"baseline-shift: 1px; alignment-baseline: middle", "vertical-align",
+                      "baseline", "vertical-align: baseline;"},
+        ShorthandCase{"white-space-collapse: preserve; fill: red", "white-space", "nowrap",
+                      "fill: red; white-space: nowrap;"},
+        ShorthandCase{"font-variant-caps: small-caps; fill: red", "font-variant", "normal",
+                      "fill: red; font-variant: normal;"},
+        ShorthandCase{"font-variant-caps: small-caps", "font", "20px serif", "font: 20px serif;"},
+        ShorthandCase{"text-emphasis-color: red; text-emphasis-style: dot", "text-emphasis",
+                      "open circle", "text-emphasis: open circle;"},
+        ShorthandCase{"text-emphasis-position: under", "text-emphasis", "dot",
+                      "text-emphasis-position: under; text-emphasis: dot;"},
+        ShorthandCase{"text-underline-offset: 2px", "text-decoration", "underline",
+                      "text-underline-offset: 2px; text-decoration: underline;"},
+        ShorthandCase{"text-orientation: upright", "glyph-orientation-vertical", "auto",
+                      "glyph-orientation-vertical: auto;"}));
+
+INSTANTIATE_TEST_SUITE_P(
+    LonghandsAfterShorthand, InlineStyleShorthandTest,
+    testing::Values(ShorthandCase{"font-size: 5px; font: 20px serif", "font-size", "10px",
+                                  "font: 20px serif; font-size: 10px;"},
+                    ShorthandCase{"font: 20px serif; font-size: 5px; fill: red", "font-size",
+                                  "10px", "font: 20px serif; font-size: 10px; fill: red;"},
+                    ShorthandCase{"font: 20px serif; fill: red", "font-size", "10px",
+                                  "font: 20px serif; fill: red; font-size: 10px;"},
+                    ShorthandCase{"white-space-collapse: collapse; white-space: pre",
+                                  "white-space-collapse", "discard",
+                                  "white-space: pre; white-space-collapse: discard;"},
+                    ShorthandCase{"text-emphasis-color: red; text-emphasis: dot",
+                                  "text-emphasis-color", "blue",
+                                  "text-emphasis: dot; text-emphasis-color: blue;"},
+                    ShorthandCase{"overflow-wrap: normal; word-wrap: normal", "overflow-wrap",
+                                  "anywhere", "word-wrap: normal; overflow-wrap: anywhere;"}));
+
+INSTANTIATE_TEST_SUITE_P(Removed, InlineStyleShorthandTest,
+                         testing::Values(ShorthandCase{"font-size: 10px; fill: red", "font", "",
+                                                       "fill: red;"},
+                                         ShorthandCase{"marker: none; marker-mid: none; fill: red",
+                                                       "marker", "", "fill: red;"}));
+
+TEST(InlineStyleTest, InvalidShorthandChangesNothing) {
+  InlineStyle style("font-size: 10px; fill: red");
+  EXPECT_THAT(style.set("font", "bogus", false), Eq(false));
+  EXPECT_THAT(style.toText(), Eq("font-size: 10px; fill: red;"));
 }
 
 TEST(InlineStyleTest, OnlyTheEmptyStringRemovesAProperty) {
