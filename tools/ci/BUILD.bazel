@@ -705,6 +705,18 @@ py_test(
 )
 
 py_test(
+    name = "remote_priority_tests",
+    size = "small",
+    srcs = [
+        "remote_priority.py",
+        "remote_priority_tests.py",
+    ],
+    data = ["//:.github/workflows/main.yml"],
+    imports = ["."],
+    deps = ["@rules_python//python/runfiles"],
+)
+
+py_test(
     name = "lint_lane_tests",
     size = "small",
     srcs = ["lint_lane_tests.py"],
