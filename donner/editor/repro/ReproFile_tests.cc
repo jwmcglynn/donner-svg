@@ -3,11 +3,13 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cfloat>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <ostream>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -138,9 +140,22 @@ void BeginImGuiFrame(ImVec2 displaySize, float deltaSeconds = 1.0f / 60.0f) {
   ImGui::NewFrame();
 }
 
-/// Gives ImGui a mouse position. Recorded frames without one cannot be read back.
-void MoveMouseIntoWindow() {
-  ImGui::GetIO().AddMousePosEvent(12.0f, 34.0f);
+/// Describes the mouse in each frame, as `<frame>: <x>,<y>`, followed by the left button's changes.
+std::vector<std::string> MousePositions(const ReproFile& file) {
+  std::vector<std::string> result;
+  for (const ReproFrame& frame : file.frames) {
+    std::ostringstream description;
+    description << frame.index << ": " << frame.mouseX << ',' << frame.mouseY;
+    for (const ReproEvent& event : frame.events) {
+      if (event.kind == ReproEvent::Kind::MouseDown) {
+        description << " press";
+      } else if (event.kind == ReproEvent::Kind::MouseUp) {
+        description << " release";
+      }
+    }
+    result.push_back(description.str());
+  }
+  return result;
 }
 
 /// Describes the recorded key and focus events in order, as `<frame>: <event>`.
@@ -542,7 +557,6 @@ TEST(ReproFileTest, ReproRecorderRecordsKeypadKeysThatTheEditorUses) {
   ReproRecorder recorder({.outputPath = path, .windowWidth = 640, .windowHeight = 480});
 
   ImGuiIO& io = ImGui::GetIO();
-  MoveMouseIntoWindow();
   const auto recordFrame = [&] {
     BeginImGuiFrame(ImVec2(640.0f, 480.0f));
     recorder.snapshotFrame();
@@ -574,7 +588,6 @@ TEST(ReproFileTest, ReproRecorderRecordsFocusUntilItReallyReturns) {
   ReproRecorder recorder({.outputPath = path, .windowWidth = 640, .windowHeight = 480});
 
   ImGuiIO& io = ImGui::GetIO();
-  MoveMouseIntoWindow();
   bool previous = true;
   for (const bool focused : {true, true, false, false, false, true, true, false}) {
     // The window tells ImGui about each change, but not about each frame.
@@ -607,7 +620,6 @@ std::optional<ReproFile> RecordKeyHeldDuringFocusLoss(ImGuiKey key,
   ReproRecorder recorder({.outputPath = path, .windowWidth = 640, .windowHeight = 480});
 
   ImGuiIO& io = ImGui::GetIO();
-  MoveMouseIntoWindow();
   bool focused = true;
   const auto recordFrame = [&] {
     BeginImGuiFrame(ImVec2(640.0f, 480.0f));
@@ -678,6 +690,71 @@ TEST(ReproFileTest, ReproRecorderReleasesHeldKeysWhenTheFocusIsLost) {
                             "6: LeftArrow down", "7: LeftArrow up"));
     EXPECT_THAT(FramesThatPressKeyInReplay(*file, ImGuiKey_LeftArrow), ElementsAre(1u, 6u))
         << "a replay must do both presses";
+  }
+}
+
+TEST(ReproFileTest, ReproRecorderKeepsTheLastMousePositionWhileThereIsNone) {
+  ImGuiContextGuard imgui;
+  const auto path = TempFile("recorder_no_mouse");
+  ReproRecorder recorder({.outputPath = path, .windowWidth = 640, .windowHeight = 480});
+
+  ImGuiIO& io = ImGui::GetIO();
+  const auto recordFrame = [&] {
+    BeginImGuiFrame(ImVec2(640.0f, 480.0f));
+    recorder.snapshotFrame();
+    ImGui::Render();
+  };
+
+  // The pointer has not been over the window yet.
+  recordFrame();
+  io.AddMousePosEvent(12.0f, 34.0f);
+  recordFrame();
+  io.AddMouseButtonEvent(0, true);
+  recordFrame();
+  // ImGui forgets the position and the held button when the window loses the focus.
+  io.AddFocusEvent(false);
+  recordFrame();
+  recordFrame();
+  io.AddFocusEvent(true);
+  io.AddMousePosEvent(56.0f, 78.0f);
+  recordFrame();
+  // The pointer leaves the window.
+  io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+  recordFrame();
+
+  ASSERT_TRUE(recorder.flush());
+  const std::optional<ReproFile> loaded = ReadReproFile(path);
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+
+  ASSERT_TRUE(loaded.has_value()) << "the recording must be readable";
+  EXPECT_THAT(MousePositions(*loaded),
+              ElementsAre("0: -1,-1", "1: 12,34", "2: 12,34 press", "3: 12,34 release", "4: 12,34",
+                          "5: 56,78", "6: 56,78"));
+}
+
+TEST(ReproFileTest, ReadsFramesThatHoldImGuisValueForNoMouse) {
+  // Donner 0.8.1 and earlier recorded -FLT_MAX while ImGui had no mouse position.
+  const auto frameLine = [](int index, std::string_view mouse) {
+    return R"({"f":)" + std::to_string(index) + R"(,"t":0,"dt":16,)" + std::string(mouse) +
+           R"(,"btn":0,"mod":0})" + "\n";
+  };
+  const std::string noMouse = R"("mx":-3.40282e+38,"my":-3.40282e+38)";
+
+  const auto parsed = ParseReproFile(MetadataLineWith("") + frameLine(0, noMouse) +
+                                     frameLine(1, R"("mx":12,"my":34)") + frameLine(2, noMouse));
+  ASSERT_TRUE(parsed.has_value()) << "an old recording must be readable";
+  EXPECT_THAT(MousePositions(*parsed), ElementsAre("0: -1,-1", "1: 12,34", "2: 12,34"));
+}
+
+TEST(ReproFileTest, RejectsOtherUnsafeMousePositions) {
+  for (const std::string_view mouse :
+       {R"("mx":-3.40282e+38,"my":1)", R"("mx":1,"my":-3.40282e+38)",
+        R"("mx":3.40282e+38,"my":3.40282e+38)", R"("mx":-1e10,"my":-1e10)",
+        R"("mx":-1e300,"my":-1e300)", R"("mx":1)", R"("my":1)"}) {
+    const std::string input = MetadataLineWith("") + R"({"f":0,"t":0,"dt":16,)" +
+                              std::string(mouse) + R"(,"btn":0,"mod":0})" + "\n";
+    EXPECT_FALSE(ParseReproFile(input).has_value()) << input;
   }
 }
 
