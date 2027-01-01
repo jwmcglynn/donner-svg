@@ -51,6 +51,17 @@ enum class RectMatch {
 void ForgetMissingFallbackFontReport(Registry& registry);
 
 /**
+ * Add the warnings of a repeated preparation to a sink, without those that an earlier one gave.
+ *
+ * @param warnings Warnings of the preparation. Create this sink with \ref
+ *   ParseWarningSink::remainingAllowance for \p reported.
+ * @param reported Warnings of the earlier preparations. Receives the new ones.
+ * @param destination Receives the new warnings.
+ */
+void MergeNewWarnings(const ParseWarningSink& warnings, std::vector<ParseDiagnostic>& reported,
+                      ParseWarningSink& destination);
+
+/**
  * Whether \p entity is a same-document `<use>` left unexpanded because it sits in a `<defs>`
  * reached only through `<g>` ancestors. Inside an external use's instance, the walk stops at the
  * installed instance root, so a definition use is expanded while that instance presents it.

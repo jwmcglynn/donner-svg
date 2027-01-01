@@ -1266,6 +1266,9 @@ private:
   void prepareSubDocument(SVGDocument& document);
   /// Prepare @p document, routing its warnings as described for the constructor's warning sink.
   void prepareDocument(SVGDocument& document);
+  /// Prepare @p document like \ref prepareDocument, without the warnings in @p reported, which
+  /// earlier calls for the same drawing gave. Adds the new ones to it.
+  void prepareDocumentAgain(SVGDocument& document, std::vector<ParseDiagnostic>& reported);
   /// Write access to a prepared document, and the scope of its style work.
   struct PreparedDocument;
   /**

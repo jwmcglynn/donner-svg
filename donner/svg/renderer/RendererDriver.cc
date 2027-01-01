@@ -4292,10 +4292,24 @@ struct RendererDriver::PreparedDocument {
   std::optional<components::StyleResourceBudget::ActiveRegistryScope> activeRegistry;
 };
 
+void RendererDriver::prepareDocumentAgain(SVGDocument& document,
+                                          std::vector<ParseDiagnostic>& reported) {
+  if (warningSink_ == nullptr) {
+    prepareDocument(document);
+    return;
+  }
+  ParseWarningSink warnings = warningSink_->remainingAllowance(reported);
+  ParseWarningSink* const destination = std::exchange(warningSink_, &warnings);
+  prepareDocument(document);
+  warningSink_ = destination;
+  components::MergeNewWarnings(warnings, reported, *destination);
+}
+
 bool RendererDriver::prepareWithPrefetchedResources(SVGDocument& document,
                                                     PreparedDocument& prepared) {
   const bool callerHasAccess = document.handle()->currentThreadHasAccess();
   const components::StyleResourceBudget::FrameUsage styleWork = externalUseStyleWork_->frameUsage();
+  std::vector<ParseDiagnostic> reported;
   for (bool isFirst = true;; isFirst = false) {
     auto acquired = acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
     if (!acquired) {
@@ -4303,7 +4317,7 @@ bool RendererDriver::prepareWithPrefetchedResources(SVGDocument& document,
     }
     prepared.access.emplace(std::move(*acquired));
     prepared.activeRegistry.emplace(*externalUseStyleWork_, document.registry());
-    prepareDocument(document);
+    prepareDocumentAgain(document, reported);
 
     // INVARIANT: Only the preparation finds the files that paint uses. If some are missing, release
     // the document, because the resource loader is client code, and prepare it again with them.

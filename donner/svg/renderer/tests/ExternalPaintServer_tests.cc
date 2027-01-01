@@ -936,10 +936,10 @@ TEST(ExternalPaintServerTests, UsesTheParserOfTheApplicationWithoutTheLock) {
     SVGDocument document = Parse(Host(kCallbackContent), std::move(settings));
     document.setThreadingMode(mode);
     host = &document;
-    Get(document, "#shape").setAttribute("fill", PaintUrl(gradient) + " lime");
+    UsePaint(document, PaintUrl(gradient) + " lime");
 
     SVGDocument expected = Parse(Host(gradient + kCallbackContent));
-    Get(expected, "#shape").setAttribute("fill", "url(#g)");
+    UsePaint(expected, "url(#g)");
     Get(expected, "#other").setAttribute("width", "20");
     ParseWarningSink warnings;
     for (int frame = 0; frame < 3; ++frame) {
@@ -1349,6 +1349,39 @@ TEST(ExternalPaintServerTests, ARepeatedPassNeedsNoRoomForItsWarnings) {
                               Field(&ParseDiagnostic::reason, HasSubstr("'#alsoMissing'"))));
     }
     EXPECT_FALSE(warnings.resourceLimitExceeded());
+  }
+}
+
+/// The same if the document is prepared a second time because it was locked the first time.
+TEST(ExternalPaintServerTests, ASecondPreparationRepeatsNoWarning) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
+  for (const std::size_t room : {1u, 2u}) {
+    SCOPED_TRACE(testing::Message() << "room for " << room);
+    const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+    SVGDocument* host = nullptr;
+    SVGDocument::Settings settings;
+    settings.resourceFamilyBudget = family;
+    settings.svgParseCallback = [&](const std::vector<uint8_t>& bytes, ParseWarningSink& warnings) {
+      Get(*host, "#other").remove();
+      return ParseForCallback(bytes, warnings, family);
+    };
+    SVGDocument document =
+        Parse(Host("<use href=\"#missing\"/>" + kCallbackContent), std::move(settings));
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);
+    host = &document;
+    Get(document, "#shape").setAttribute("fill", PaintUrl(Linear("red", "blue")));
+    ParseWarningSink warnings =
+        ParseWarningSink::Bounded(room, ParseWarningSink::kMaximumWarningBytes);
+    Renderer renderer;
+    renderer.draw(document, warnings);
+    EXPECT_THAT(warnings.warnings(),
+                ElementsAre(Field(&ParseDiagnostic::reason, HasSubstr("'#missing'"))));
+    EXPECT_FALSE(warnings.resourceLimitExceeded());
+    const DocumentReadAccess access = document.readAccess();
+    EXPECT_GE(access.registry().ctx().get<components::RenderTreeState>().counters.fullRebuilds, 2u)
+        << "Without a second computation, no warning can be repeated.";
   }
 }
 

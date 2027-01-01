@@ -3887,10 +3887,6 @@ void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& war
   std::ignore = instantiateRenderTreeInterruptibly(verbose, warningSink, {}, std::move(scheduler));
 }
 
-namespace {
-
-/// Add the warnings of a pass to \p destination, except for those in \p reported, which earlier
-/// passes gave. Adds the new ones to \p reported.
 void MergeNewWarnings(const ParseWarningSink& warnings, std::vector<ParseDiagnostic>& reported,
                       ParseWarningSink& destination) {
   std::vector<ParseDiagnostic> added;
@@ -3903,8 +3899,6 @@ void MergeNewWarnings(const ParseWarningSink& warnings, std::vector<ParseDiagnos
                             [&](std::size_t index) { return added[index]; });
   reported.insert(reported.end(), added.begin(), added.end());
 }
-
-}  // namespace
 
 bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
                                                           ParseWarningSink& warningSink,
