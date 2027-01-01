@@ -662,9 +662,9 @@ TEST(ColrGlyphTest, PlacesLayerBeforeTheClipBox) {
 
 TEST(ColrGlyphTest, AppliesTheClipBoxOfANestedGlyphInItsOwnSpace) {
   // The nested glyph is turned by a right angle, so its x axis points up and its y axis left.
-  const Transform2d turn = Transform2d::Rotate(MathConstants<double>::kPi / 2.0);
+  const Transform2d glyphFromBox = Transform2d::Rotate(MathConstants<double>::kPi / 2.0);
   ColrGlyphLayer layer{.clipBoxes = {{Box2d(Vector2d(-90, 0), Vector2d(1000, 1000)), {}},
-                                     {Box2d(Vector2d(20, -50), Vector2d(60, 100)), turn}}};
+                                     {Box2d(Vector2d(20, -50), Vector2d(60, 100)), glyphFromBox}}};
   const Path outline =
       PathBuilder().addRect(Box2d(Vector2d(-200, -200), Vector2d(200, 200))).build();
   const Box2d bounds = PlaceColrLayerOutline(outline, layer, 0.5).bounds();
