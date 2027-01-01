@@ -1944,21 +1944,25 @@ TEST_F(UnselectedCameraTest, SlowZoomRendersEachStep) {
 
 TEST_F(UnselectedCameraTest, ZoomThatEndsDuringARenderStillGetsItsOwnRender) {
   // The editor asks again once the worker is done. Other callers may ask while it is busy.
+  RenderWorker& worker = coordinator_.renderWorker();
   for (const bool asksWhileBusy : {false, true}) {
     SCOPED_TRACE(asksWhileBusy ? "asks while busy" : "asks after the render");
+    // Hold the next render until the zoom has gone on, also if it is cancelled before that.
+    worker.setReplayRenderDelayIgnoresCancellationForTesting(true);
+    worker.setReplayRenderDelayForTesting(tests::kUnelapsedDelay);
     zoomBy(1.2);
     requestRender();
     advance(kSettleDelay);
-    coordinator_.renderWorker().setReplayRenderDelayForTesting(std::chrono::milliseconds(100));
     requestRender();
-    ASSERT_THAT(coordinator_.renderWorker().isBusy(), testing::IsTrue());
+    ASSERT_THAT(worker.isBusy(), testing::IsTrue());
 
     zoomBy(1.2);
     if (asksWhileBusy) {
       EXPECT_THAT(requestRender(), testing::IsFalse());
     }
+    worker.setReplayRenderDelayForTesting(std::chrono::milliseconds(0));
+    worker.setReplayRenderDelayIgnoresCancellationForTesting(false);
     finishRender();
-    coordinator_.renderWorker().setReplayRenderDelayForTesting(std::chrono::milliseconds(0));
     EXPECT_THAT(finishedRendersInFrame(), testing::Eq(0));
 
     advance(kSettleDelay);
