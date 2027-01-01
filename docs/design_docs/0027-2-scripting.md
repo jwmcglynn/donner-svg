@@ -233,9 +233,9 @@ options.runScripts = false;            // <script> elements stay in the document
   `Math.random` always gives the same sequence. The application can supply a real clock and a seed.
 - **Errors.** An exception ends that script or listener, and the next one runs. During parsing, errors
   go to the `ParseWarningSink`. Later ones are kept for `SVGDocument::takeScriptDiagnostics`, at most
-  100 of them, followed by the number that was dropped. `ParseDiagnostic::kind` says if only one script
-  failed or if all scripts of the document ended. The text of an exception is controlled by the script,
-  so an application must not trust it.
+  100 of them, followed by the number that was dropped. The error that ended all scripts of the
+  document is never dropped. `ParseDiagnostic::kind` says if an error is that one, or if only one script
+  failed. The text of an exception is controlled by the script, so an application must not trust it.
 
 ### Calls from inside a call
 
