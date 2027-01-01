@@ -105,9 +105,17 @@ class FindFixedWaitsTest(unittest.TestCase):
             (_TEST, 'parse(R"(a " // b)"); usleep(1);'),
             ("donner/editor/wasm/tests/smoke.spec.ts",
              "await page.goto('https://example.test'); await page.waitForTimeout(1);"),
+            ("donner/editor/wasm/tests/helper.mjs",
+             "await page.goto(`http://localhost:${port}/`); await page.waitForTimeout(1);"),
         ):
             with self.subTest(code=code):
                 self.assertEqual([(2, "sleep")], _find(path, code))
+
+    def test_a_template_literal_of_several_lines_does_not_hide_code(self):
+        code = "const page = `<a href=\n'http://localhost/'>\n\\`//`; setTimeout(resolve, 5);"
+        self.assertEqual([(4, "sleep")], _find("donner/editor/wasm/tests/helper.mjs", code))
+        # Elsewhere a backtick is no literal. Two of them in comments enclose no text.
+        self.assertEqual([(3, "sleep")], _find(_TEST, "// a ` here\nusleep(1);  // usleep ` there"))
 
     def test_reads_test_sources_only(self):
         for path in (
@@ -173,6 +181,12 @@ class TablesTest(unittest.TestCase):
         for message in messages:
             self.assertIn(message, output)
 
+    def _assert_passes(self, result, *messages):
+        status, output = result
+        self.assertEqual(0, status, output)
+        for message in messages:
+            self.assertIn(message, output)
+
     def test_counts_that_match_both_tables_pass(self):
         base = self._commit_base({_TEST: _SLEEP * 3, _OTHER: "int x;\n"}, {_TEST: 1},
                                  f"{_TEST!r}: (2, REASON)")
@@ -231,13 +245,93 @@ class TablesTest(unittest.TestCase):
 
         # A new wait fits under the number, and still fails.
         self._write({_TEST: waits[1] + waits[2]})
-        for options in ([], ["--stale-is-note"]):
-            self._assert_fails(self._check(merged, {_TEST: 2}, options=options),
-                               f"{_TEST}: 2 fixed waits, but 1 at {merged}\n"
-                               f"  {_TEST}:1: sleep: usleep(2);")
+        self._assert_fails(self._check(merged, {_TEST: 2}),
+                           f"{_TEST}: 2 fixed waits, but 1 at {merged}\n"
+                           f"  {_TEST}:1: sleep: usleep(2);")
         # Removing the last one leaves the number too high by more than before.
         self._write({_TEST: "int example;\n"})
         self._assert_fails(self._check(merged, {_TEST: 2}), "0 fixed waits, but")
+
+    def test_a_wait_from_before_the_check_does_not_turn_main_red(self):
+        self._write({_TEST: _SLEEP, _OTHER: "int x;\n"})
+        self._git("add", ".")
+        self._git("commit", "-q", "-m", "before the check")
+        # 1. A change adds a wait. Its lint is green, because there is no check yet.
+        self._git("checkout", "-q", "-b", "waits")
+        self._write({_TEST: _SLEEP * 2})
+        self._git("commit", "-q", "-a", "-m", "add a wait")
+        # 2. The check lands, and the change merges without a new run.
+        self._git("checkout", "-q", "main")
+        check_landed = self._commit_base({}, {_TEST: 1})
+        self._git("merge", "-q", "--no-edit", "waits")
+        note = (f"NOTE: {_TEST}: 2 fixed waits, but {check._OWN_PATH} allows 1\n"
+                f"  {_TEST}:1: sleep: {_SLEEP}  {_TEST}:2: sleep: {_SLEEP}")
+        self._assert_passes(
+            self._check(check_landed, {_TEST: 1}, options=["--stale-is-note"]), note,
+            "Replace the wait that is too many. The number in BACKLOG may not grow.")
+
+        # 3. Later changes that touch a test did nothing wrong.
+        merged = self._git("rev-parse", "HEAD")
+        self._write({_OTHER: "int y;\n"})
+        self._assert_passes(self._check(merged, {_TEST: 1}), note)
+        self._write({_TEST: "int y;\n" + _SLEEP * 2})
+        self._assert_passes(self._check(merged, {_TEST: 1}), f"NOTE: {_TEST}: 2 fixed waits")
+        self._write({_TEST: _SLEEP})
+        self._assert_passes(self._check(merged, {_TEST: 1}), "OK: ")
+
+        # A change that adds a wait to this file fails, also if it gives a reason for another one.
+        self._write({_TEST: _SLEEP * 3})
+        self._assert_fails(self._check(merged, {_TEST: 1}), f"{_TEST}: 3 fixed waits, but")
+        self._assert_fails(self._check(merged, {}, {_TEST: (1, "Subject of the test.")}),
+                           f"{_TEST}: 3 fixed waits, but")
+
+    def test_an_older_change_that_adds_a_wait_fails_after_the_merge_with_main(self):
+        self._write({_TEST: _SLEEP})
+        self._git("add", ".")
+        self._git("commit", "-q", "-m", "before the check")
+        self._git("checkout", "-q", "-b", "older")
+        self._write({_TEST: _SLEEP * 2, _OTHER: _SLEEP})
+        self._git("add", ".")
+        self._git("commit", "-q", "-m", "add waits")
+        self._git("checkout", "-q", "main")
+        main = self._commit_base({}, {_TEST: 1})
+        self._git("checkout", "-q", "older")
+        self._git("merge", "-q", "--no-edit", "main")
+        self._assert_fails(self._check(main, {_TEST: 1}),
+                           f"{_TEST}: 2 fixed waits, but {check._OWN_PATH} allows 1",
+                           f"{_OTHER}: 1 fixed wait, but {check._OWN_PATH} allows 0",
+                           "2 problem(s)")
+
+    def test_a_wider_pattern_does_not_fail_for_waits_that_were_there(self):
+        source = _SLEEP + "nap(5);\n"
+        base = self._commit_base({_TEST: source, _OTHER: source}, {_TEST: 1, _OTHER: 1})
+        suffixes, kinds = check._RULES[0]
+        nap = check._Kind("nap", ("nap",), check.re.compile(r"\bnap\("), "Do not nap.")
+        with mock.patch.object(check, "_RULES", ((suffixes, (*kinds, nap)),)):
+            self._write({_TEST: "int x;\n" + source})
+            self._assert_passes(self._check(base, {_TEST: 1, _OTHER: 1}),
+                                f"NOTE: {_TEST}: 2 fixed waits", f"NOTE: {_OTHER}: 2 fixed waits")
+            self._write({_TEST: source + "nap(6);\n"})
+            self._assert_fails(self._check(base, {_TEST: 1, _OTHER: 1}),
+                               f"{_TEST}: 3 fixed waits, but", "1 problem(s)")
+
+    def test_a_number_that_got_too_low_fails(self):
+        base = self._commit_base({_TEST: _SLEEP * 2}, {_TEST: 2})
+        self._assert_fails(self._check(base, {_TEST: 1}),
+                           f"{_TEST}: 2 fixed waits, but {check._OWN_PATH} allows 1")
+
+    def test_a_listed_file_that_was_already_gone_is_a_note(self):
+        before = self._commit_base({_TEST: _SLEEP, _OTHER: _SLEEP}, {_TEST: 1, _OTHER: 1})
+        self._git("rm", "-q", _TEST)
+        gone = f"{_TEST}: listed in {check._OWN_PATH}, but there is no such test source"
+        self._assert_fails(self._check(before, {_TEST: 1, _OTHER: 1}), gone, "1 problem(s)")
+        self._assert_passes(self._check(before, {_TEST: 1, _OTHER: 1},
+                                        options=["--stale-is-note"]), "NOTE: " + gone)
+        self._git("commit", "-q", "-m", "remove a test")
+        self._assert_passes(self._check("HEAD", {_TEST: 1, _OTHER: 1}), "NOTE: " + gone)
+        # An entry that is new since the base is a mistake of this change.
+        self._assert_fails(self._check("HEAD", {_OTHER: 1}, {"gone_tests.py": (1, "A reason.")}),
+                           "gone_tests.py: listed in")
 
     def test_a_new_wait_with_a_reason_passes(self):
         base = self._commit_base({_TEST: _SLEEP * 2}, {_TEST: 1}, f"{_TEST!r}: (1, REASON)")
