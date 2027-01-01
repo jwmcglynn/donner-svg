@@ -491,7 +491,8 @@ inline constexpr std::size_t kMaximumReproSvgPathComponents = 256;
 /// `path`, so a crash mid-write never truncates an existing file.
 [[nodiscard]] bool WriteReproFile(const std::filesystem::path& path, const ReproFile& file);
 
-/// Parse an in-memory NDJSON repro document.
+/// Parse an in-memory NDJSON repro document. Writes the reason to `stderr` if a frame is malformed
+/// or passes a limit for the length of a recording.
 [[nodiscard]] std::optional<ReproFile> ParseReproFile(std::string_view contents);
 
 /// Parse an NDJSON repro file. Returns `std::nullopt` on any error
@@ -499,5 +500,12 @@ inline constexpr std::size_t kMaximumReproSvgPathComponents = 256;
 /// to `stderr`. When reading a v1 file, the v2-only fields stay
 /// default-constructed.
 [[nodiscard]] std::optional<ReproFile> ReadReproFile(const std::filesystem::path& path);
+
+/// Explains why \p file is too long to be read or to be replayed to its end.
+///
+/// @param file Recording to check against the limits in this header.
+/// @return A clause that names the first refused frame and the limit, or `std::nullopt` if the
+///   recording is within the limits for its length.
+[[nodiscard]] std::optional<std::string> DescribeReplayLengthProblem(const ReproFile& file);
 
 }  // namespace donner::editor::repro

@@ -58,10 +58,11 @@ revisit.)
 - **Warm up the compositor first.** Mouse over the render pane for a
   second before triggering the bug. The first frame or two involve
   startup rendering that's sometimes different from steady state.
-- **Capture just the bug.** Long recordings are fine (~5 MB per 10
-  min at 60 fps) but harder to reason about. If the bug is a
-  single click-drag-release, record a 5-second session, not a
-  5-minute one.
+- **Capture just the bug.** A replay has limits for its length: 1,024
+  frames, and 134,217,728 pixels over all frames. The pixels are often
+  used up first: a window of 1600x900 at scale 1 reaches them after 93
+  frames, and at scale 2 after 23. Use a small window at scale 1. The
+  editor warns at the end if the recording is too long.
 - **Don't resize the window mid-recording.** Resize events are
   recorded faithfully, but playback of a resize event triggers a lot
   of downstream invalidation; keep the window a fixed size if you
@@ -270,7 +271,8 @@ crashed, the buffer wasn't flushed.
 **Loader rejects the file.** Check the stderr output — it prints
 the specific line and error. Common causes: file truncation
 (flush didn't complete), version mismatch (file from an older
-format), hand-edit broke a line's JSON syntax.
+format), hand-edit broke a line's JSON syntax. A recording that is too
+long is also refused; the error names the frame and the limit.
 
 **Frame count is huge for a short session.** Expected: the recorder
 snapshots every frame the editor renders, which includes

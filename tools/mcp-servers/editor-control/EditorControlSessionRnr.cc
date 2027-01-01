@@ -831,7 +831,8 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
     const std::size_t height = static_cast<std::size_t>(frameSize.y);
     if (height > std::numeric_limits<std::size_t>::max() / width ||
         !executionBudget.reserveFrame(width * height)) {
-      error = "replay execution frame budget exceeded before frame " + std::to_string(frame.index);
+      error = "replay execution frame budget exceeded before frame " + std::to_string(frame.index) +
+              ": it is over " + executionBudget.describeFrameLimit(width * height);
       return false;
     }
     return true;
