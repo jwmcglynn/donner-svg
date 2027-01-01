@@ -1550,22 +1550,22 @@ svg/pservers/scripted/stop-color-inheritance-currentcolor.svg: OK
   FAIL "currentcolor" is inherited as a keyword
 
 svg/scripted/text-attrs-dxdy-have-length.svg: OK
-  FAIL text-attrs-dxdy-have-length
+  PASS text-attrs-dxdy-have-length
 
 svg/scripted/text-attrs-xyrotate-have-length.svg: OK
-  FAIL text-attrs-xyrotate-have-length
+  PASS text-attrs-xyrotate-have-length
 
 svg/scripted/text-tspan-attrs-have-length.svg: OK
-  FAIL text-tspan-attrs-have-length
+  PASS text-tspan-attrs-have-length
 
 svg/scripted/text-tspan-attrs-indexed-access.svg: OK
-  FAIL text-tspan-attrs-indexed-access
+  PASS text-tspan-attrs-indexed-access
 
 svg/scripted/tspan-attrs-dxdy-have-length.svg: OK
-  FAIL tspan-attrs-dxdy-have-length
+  PASS tspan-attrs-dxdy-have-length
 
 svg/scripted/tspan-attrs-xyrotate-have-length.svg: OK
-  FAIL tspan-attrs-xyrotate-have-length
+  PASS tspan-attrs-xyrotate-have-length
 
 svg/shapes/line-getPointAtLength.svg: OK
   PASS line supports getPointAtLength

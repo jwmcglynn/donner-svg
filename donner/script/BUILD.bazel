@@ -263,6 +263,7 @@ donner_cc_test(
         "tests/DomBindings_tests.cc",
         "tests/DomGeometry_tests.cc",
         "tests/DomLinks_tests.cc",
+        "tests/DomLists_tests.cc",
         "tests/DomStyleSheets_tests.cc",
         "tests/DomText_tests.cc",
         "tests/InlineStyle_tests.cc",
