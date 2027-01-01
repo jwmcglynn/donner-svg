@@ -5,7 +5,6 @@
 #include <cmath>
 #include <limits>
 #include <optional>
-#include <ranges>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -32,6 +31,14 @@ bool IsFolderDivider(const PsdLayer& layer) {
 /// Returns whether \p layer marks the start of a group.
 bool IsBoundingDivider(const PsdLayer& layer) {
   return layer.hasSectionDivider && layer.sectionDivider == PsdSectionDivider::BoundingDivider;
+}
+
+/// Returns whether \p layer of \p doc calls for the flat picture, because the SVG lacks it or a
+/// part of it. An 8-bit file keeps its other layers when it has an adjustment layer or a pattern
+/// fill.
+bool IsMissing(const PsdDocument& doc, const PsdLayer& layer) {
+  return layer.isMissingPixels ||
+         (doc.bitDepth == 16 && (layer.hasAdjustmentLayer || layer.hasPatternFill));
 }
 
 bool IsAsciiAlpha(char ch) {
@@ -357,6 +364,10 @@ public:
     }
     return assembleSvg();
   }
+
+  /// Returns whether the SVG lacks a visible layer, or a part of one, that calls for the flat
+  /// picture.
+  [[nodiscard]] bool isMissingVisibleLayer() const { return isMissingVisibleLayer_; }
 
 private:
   struct LayerNode {
@@ -729,6 +740,7 @@ private:
                    "Skipped raster image because total embedded raster budget was reached");
         rasterBudgetExhausted_ = true;
       }
+      noteMissingLayer();
       return std::nullopt;
     }
     const size_t remainingBudget = options_.limits.maxTotalRasterEmbedBytes - totalRasterBytes_;
@@ -738,6 +750,7 @@ private:
         rasterBudgetExhausted_ = true;
       }
       AddWarning(&warnings_, options_.limits, "raster_encode_skipped", png.error().message);
+      noteMissingLayer();
       return std::nullopt;
     }
     totalRasterBytes_ += png->size();
@@ -1476,9 +1489,12 @@ private:
     size_t i = 0;
     while (i < children.size()) {
       const size_t clipEnd = findClipRunEnd(children, i);
+      const size_t hidden = IsHidden(children[i]) ? 1 : 0;
+      hiddenDepth_ += hidden;
       if (!emitClippingGroup(children, i, clipEnd, indent)) {
         return false;
       }
+      hiddenDepth_ -= hidden;
       i = clipEnd;
     }
     return true;
@@ -1943,10 +1959,28 @@ private:
            (!maskDisabled && layer.originShape && !layer.originShape->invalidated);
   }
 
+  static bool IsHidden(const LayerNode& node) {
+    return node.layer != nullptr && node.layer->hidden;
+  }
+
+  /// Records that the SVG lacks a layer or a part of it, unless that is hidden anyway.
+  void noteMissingLayer() { isMissingVisibleLayer_ |= hiddenDepth_ == 0; }
+
   bool emitNode(const LayerNode& node, size_t indent, bool omitOpacity) {
     if (node.layer == nullptr) {
       return true;
     }
+    const size_t hidden = IsHidden(node) ? 1 : 0;
+    hiddenDepth_ += hidden;
+    if (IsMissing(doc_, *node.layer)) {
+      noteMissingLayer();
+    }
+    const bool emitted = emitNodeContent(node, indent, omitOpacity);
+    hiddenDepth_ -= hidden;
+    return emitted;
+  }
+
+  bool emitNodeContent(const LayerNode& node, size_t indent, bool omitOpacity) {
     const PsdLayer& layer = *node.layer;
     if (node.isGroup) {
       return emitGroupNode(node, indent, omitOpacity);
@@ -1979,6 +2013,8 @@ private:
   bool opaqueClipBase_ = false;
   bool preserveBasePaintAlpha_ = false;
   bool outputExceeded_ = false;
+  size_t hiddenDepth_ = 0;  ///< How many hidden layers and groups contain the current layer.
+  bool isMissingVisibleLayer_ = false;
 };
 
 }  // namespace
@@ -1989,57 +2025,24 @@ bool IsPsdData(std::span<const uint8_t> bytes) {
 }
 
 Expected<PsdImportResult, PsdImportError> ConvertPsdDocumentToSvg(const PsdDocument& doc,
-                                                                  const PsdImportOptions& options) {
+                                                                  const PsdImportOptions& options,
+                                                                  bool* isMissingVisibleLayer) {
   SvgBuilder builder(doc, options);
-  return builder.build();
+  auto result = builder.build();
+  if (isMissingVisibleLayer != nullptr) {
+    *isMissingVisibleLayer = builder.isMissingVisibleLayer();
+  }
+  return result;
 }
 
 namespace {
 
-/// Returns whether \p layer of \p doc calls for the flat picture, because the SVG lacks it or a
-/// part of it. An 8-bit file keeps its other layers when it has an adjustment layer or a pattern
-/// fill.
-bool IsMissing(const PsdDocument& doc, const PsdLayer& layer) {
-  return layer.isMissingPixels ||
-         (doc.bitDepth == 16 && (layer.hasAdjustmentLayer || layer.hasPatternFill));
-}
-
-/// Returns whether the SVG lacks a visible layer of \p doc, or a part of one. Layers in a hidden
-/// group are not visible.
-bool IsMissingVisibleLayer(const PsdDocument& doc) {
-  size_t depth = 0;
-  std::optional<size_t> hiddenDepth;
-  for (const PsdLayer& layer : std::views::reverse(doc.layers)) {
-    const bool visible = !layer.hidden && !hiddenDepth;
-    if (visible && IsMissing(doc, layer)) {
-      return true;
-    }
-    if (IsFolderDivider(layer)) {
-      ++depth;
-      hiddenDepth = visible ? std::nullopt : std::optional(hiddenDepth.value_or(depth));
-    } else if (IsBoundingDivider(layer) && depth > 0) {
-      if (hiddenDepth == depth) {
-        hiddenDepth.reset();
-      }
-      --depth;
-    }
-  }
-  return false;
-}
-
-/// Returns whether \p result lacks images, because all of them together exceed the limit.
-bool IsMissingImages(const PsdImportResult& result) {
-  return std::any_of(
-      result.warnings.begin(), result.warnings.end(), [](const PsdImportWarning& warning) {
-        return warning.code == "raster_encode_skipped" || warning.code == "raster_budget_exceeded";
-      });
-}
-
 /// Returns the warning for a file with layers that needs its flat picture, because \p result failed
 /// or lacks a visible layer. Empty if the file does not need it.
 std::optional<PsdImportWarning> FlatPictureWarning(
-    const PsdDocument& doc, const Expected<PsdImportResult, PsdImportError>& result) {
-  if (doc.layers.empty() || (result && !IsMissingVisibleLayer(doc) && !IsMissingImages(*result))) {
+    const PsdDocument& doc, const Expected<PsdImportResult, PsdImportError>& result,
+    bool isMissingVisibleLayer) {
+  if (doc.layers.empty() || (result && !isMissingVisibleLayer)) {
     return std::nullopt;
   }
   if (result) {
@@ -2079,8 +2082,9 @@ Expected<PsdImportResult, PsdImportError> ImportPsdToSvg(std::span<const uint8_t
   if (!doc) {
     return Unexpected(std::move(doc).error());
   }
-  auto result = ConvertPsdDocumentToSvg(*doc, options);
-  auto warning = FlatPictureWarning(*doc, result);
+  bool isMissingVisibleLayer = false;
+  auto result = ConvertPsdDocumentToSvg(*doc, options, &isMissingVisibleLayer);
+  auto warning = FlatPictureWarning(*doc, result, isMissingVisibleLayer);
   if (!warning) {
     return result;
   }
