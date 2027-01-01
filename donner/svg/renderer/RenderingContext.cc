@@ -45,6 +45,8 @@
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationValueMath.h"
+#include "donner/svg/components/filter/FilterComponent.h"
+#include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -3920,7 +3922,8 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   constexpr int kMaximumPasses = 8;
   std::vector<ParseDiagnostic> reported;
   const auto update = [&] {
-    ParseWarningSink passWarnings = warningSink.remainingAllowance();
+    // INVARIANT: Leave room for the warnings of earlier passes. They come again and are not merged.
+    ParseWarningSink passWarnings = warningSink.remainingAllowance(reported);
     const bool isUpdated = updateRenderTree(verbose, passWarnings, shouldCancel, scheduler);
     MergeNewWarnings(passWarnings, reported, warningSink);
     return isUpdated;
@@ -6979,45 +6982,101 @@ std::vector<Entity> BuildIsolatedTargetSpine(const Registry& registry, Entity ro
   return isolatedSpine;
 }
 
-/// Whether \p element is drawn when one of \p targets is: it is that element or inside it.
-bool IsDrawnInside(const Registry& registry, Entity element,
-                   const std::unordered_set<Entity>& targets) {
-  for (Entity current = element; current != entt::null;
-       current = registry.get<donner::components::TreeComponent>(current).parent()) {
-    const auto* style = registry.try_get<ComputedStyleComponent>(current);
-    if (style && style->properties()->display.get() == Display::None) {
-      return false;
-    }
-    if (targets.contains(current)) {
-      return true;
-    }
-  }
-  return false;
-}
+/// Acquires the gradients of other documents for the elements that an `<feImage>` draws. Their
+/// instances are created while the document is drawn, when nothing can be loaded. Starts from the
+/// filters of the rendering instances, because a filter that nothing uses draws nothing, and its
+/// gradients would count toward the limits of the document.
+class FeImagePaintFinder {
+public:
+  FeImagePaintFinder(Registry& registry, ParseWarningSink& warningSink)
+      : registry_(registry), warningSink_(warningSink) {}
 
-/// Acquire the gradients of other documents for elements that an `<feImage>` draws. Their instances
-/// are created while the document is drawn, when nothing can be loaded.
-void AcquireFeImagePaint(Registry& registry, ParseWarningSink& warningSink) {
-  std::unordered_set<Entity> targets;
-  for (const auto& [entity, image] : registry.view<const FEImageComponent>().each()) {
-    if (const auto target = Reference(image.href).resolve(registry)) {
-      targets.insert(target->handle.entity());
+  void run() {
+    for (const auto& [entity, instance] :
+         registry_.view<const RenderingInstanceComponent>().each()) {
+      if (!instance.resolvedFilter) {
+        continue;
+      }
+      if (const auto* filter = std::get_if<ResolvedReference>(&*instance.resolvedFilter)) {
+        addImages(filter->handle.entity());
+      } else {
+        addFilters(std::get<std::vector<FilterEffect>>(*instance.resolvedFilter));
+      }
     }
-  }
-  if (targets.empty()) {
-    return;
-  }
-  for (const auto& [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
-    for (const auto* property : {&style.properties()->fill, &style.properties()->stroke}) {
-      const PaintServer* paint = property->getStoredValue();
-      const auto* ref = paint ? std::get_if<PaintServer::ElementReference>(&paint->value) : nullptr;
-      if (ref && !std::string_view(ref->reference.href).starts_with("#") &&
-          IsDrawnInside(registry, entity, targets)) {
-        std::ignore = ImportedGradients::Acquire(registry, ref->reference, warningSink);
+    while (!pending_.empty()) {
+      const Entity element = pending_.back();
+      pending_.pop_back();
+      // INVARIANT: Visit each element once. Filters can draw elements that use the same filters.
+      if (visited_.insert(element).second) {
+        visit(element);
       }
     }
   }
-}
+
+private:
+  void addFilters(const std::vector<FilterEffect>& effects) {
+    for (const FilterEffect& effect : effects) {
+      if (!effect.is<FilterEffect::ElementReference>()) {
+        continue;
+      }
+      const Reference& reference = effect.get<FilterEffect::ElementReference>().reference;
+      if (const auto filter = reference.resolve(registry_)) {
+        addImages(filter->handle.entity());
+      }
+    }
+  }
+
+  /// Add the elements that the `<feImage>` primitives of \p filter draw.
+  void addImages(Entity filter) {
+    const auto* computed = registry_.try_get<ComputedFilterComponent>(filter);
+    if (computed == nullptr || !visitedFilters_.insert(filter).second) {
+      return;
+    }
+    for (const FilterNode& node : computed->filterGraph.nodes) {
+      const auto* image = std::get_if<filter_primitive::Image>(&node.primitive);
+      if (image == nullptr || !image->isFragmentReference) {
+        continue;
+      }
+      if (const auto target = Reference(image->href).resolve(registry_)) {
+        pending_.push_back(target->handle.entity());
+      }
+    }
+  }
+
+  void visit(Entity element) {
+    if (const auto* style = registry_.try_get<ComputedStyleComponent>(element)) {
+      const PropertyRegistry& properties = *style->properties();
+      if (properties.display.get() == Display::None) {
+        return;
+      }
+      acquirePaint(properties);
+      if (const std::vector<FilterEffect>* effects = properties.filter.getStoredValue()) {
+        addFilters(*effects);
+      }
+    }
+    for (Entity child = registry_.get<donner::components::TreeComponent>(element).firstChild();
+         child != entt::null;
+         child = registry_.get<donner::components::TreeComponent>(child).nextSibling()) {
+      pending_.push_back(child);
+    }
+  }
+
+  void acquirePaint(const PropertyRegistry& properties) {
+    for (const auto* property : {&properties.fill, &properties.stroke}) {
+      const PaintServer* paint = property->getStoredValue();
+      const auto* ref = paint ? std::get_if<PaintServer::ElementReference>(&paint->value) : nullptr;
+      if (ref && !std::string_view(ref->reference.href).starts_with("#")) {
+        std::ignore = ImportedGradients::Acquire(registry_, ref->reference, warningSink_);
+      }
+    }
+  }
+
+  Registry& registry_;
+  ParseWarningSink& warningSink_;
+  std::vector<Entity> pending_;
+  std::unordered_set<Entity> visited_;
+  std::unordered_set<Entity> visitedFilters_;
+};
 
 }  // namespace
 
@@ -7062,7 +7121,7 @@ bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
     StyleSystem::discardComputedStylesForFullRestyle(registry_);
     return false;
   }
-  AcquireFeImagePaint(registry_, warningSink);
+  FeImagePaintFinder(registry_, warningSink).run();
   ImportedGradients::EndPass(registry_);
 
   registry_.sort<RenderingInstanceComponent>(
