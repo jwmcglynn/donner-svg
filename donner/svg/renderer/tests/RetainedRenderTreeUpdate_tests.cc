@@ -1554,5 +1554,74 @@ TEST(RetainedRenderTreeUpdateTest, GroupThatGetsAndLosesATransformBoxMatchesFull
   expectFrame("moved_with_transform", moveTo(5.0), "#target");
 }
 
+/// A mask or pattern that has a group with a `transform-box` as its content.
+struct BoxTransformResourceCase {
+  const char* name;         ///< Case name.
+  std::string_view source;  ///< Document with the unpainted `#target` in the group.
+};
+
+void PrintTo(const BoxTransformResourceCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+class BoxTransformResourceTest : public testing::TestWithParam<BoxTransformResourceCase> {};
+
+// A move in the content of a mask or pattern takes the full rebuild, which also places the group
+// again. `#target` paints nothing, so the picture changes only if the group follows its bounds.
+TEST_P(BoxTransformResourceTest, MoveInTheContentMatchesANewDocument) {
+  const auto moveTarget = [](SVGDocument& document, int frame) {
+    Element(document, "#target").setTransform(Transform2d::Translate(Vector2d(6.0 * frame, 0.0)));
+  };
+  SVGDocument document = Parse(GetParam().source);
+  Renderer renderer;
+  renderer.draw(document);
+  RendererBitmap previous = renderer.takeSnapshot();
+  const RenderTreeState::Counters before = ReadCounters(document);
+  for (int frame = 1; frame <= kFrames; ++frame) {
+    const std::string label =
+        std::string("box-transform-") + GetParam().name + "-frame-" + std::to_string(frame);
+    moveTarget(document, frame);
+    renderer.draw(document);
+    RendererBitmap actual = renderer.takeSnapshot();
+
+    SVGDocument newDocument = Parse(GetParam().source);
+    moveTarget(newDocument, frame);
+    Renderer newRenderer;
+    newRenderer.draw(newDocument);
+    editor::tests::CompareBitmapToBitmap(actual, newRenderer.takeSnapshot(), label,
+                                         editor::tests::PixelmatchIdentityParams());
+    EXPECT_FALSE(actual.pixels == previous.pixels) << label << ": the group did not move";
+    previous = std::move(actual);
+  }
+  const RenderTreeState::Counters after = ReadCounters(document);
+  EXPECT_EQ(after.retainedUpdates - before.retainedUpdates, 0u);
+  EXPECT_EQ(after.fullRebuilds - before.fullRebuilds, kFrames);
+}
+
+INSTANTIATE_TEST_SUITE_P(Resources, BoxTransformResourceTest,
+                         testing::Values(BoxTransformResourceCase{"mask", R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">
+          <mask id="resource" maskUnits="userSpaceOnUse" width="96" height="96">
+            <g style="transform-box: fill-box; transform-origin: 100% 0; transform: rotate(20deg)">
+              <rect x="20" y="20" width="12" height="12" fill="white"/>
+              <rect id="target" x="40" y="20" width="10" height="10" fill="none"/>
+            </g>
+          </mask>
+          <rect width="96" height="96" fill="teal" mask="url(#resource)"/>
+        </svg>)svg"},
+                                         BoxTransformResourceCase{"pattern", R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">
+          <pattern id="resource" patternUnits="userSpaceOnUse" width="48" height="48">
+            <g style="transform-box: fill-box; transform-origin: 100% 0; transform: rotate(20deg)">
+              <rect x="10" y="20" width="10" height="10" fill="orange"/>
+              <rect id="target" x="20" y="20" width="10" height="10" fill="none"/>
+            </g>
+          </pattern>
+          <rect width="96" height="96" fill="url(#resource)"/>
+        </svg>)svg"}),
+                         [](const testing::TestParamInfo<BoxTransformResourceCase>& info) {
+                           return std::string(info.param.name);
+                         });
+
 }  // namespace
 }  // namespace donner::svg::tests
