@@ -134,6 +134,8 @@ class ScriptCallStackTest(unittest.TestCase):
         self.assertEqual(last, first)
 
     def test_listener_error_reports_from_every_depth(self):
+        if _shard()[0] != "0":
+            self.skipTest("The first shard runs this")
         for factor in ("1", "2"):
             result, transcript = self._run(LARGE_STACK_KIB, ("0", "1", factor, "listenerErrors"))
             self.assertEqual(result.returncode, 0, transcript)
