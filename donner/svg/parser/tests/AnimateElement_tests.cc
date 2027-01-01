@@ -2299,9 +2299,9 @@ TEST(SVGAnimateElement, TextUnderlineOffsetToOnlyUsesStyleBase) {
 
 /// A paint reference with each kind of fallback, as authored and as its text with a resolved color.
 constexpr std::pair<std::string_view, std::string_view> kPaintReferences[] = {
-    {"url(#missing)", "url(#missing)"},
-    {"url(#missing) none", "url(#missing) none"},
-    {"url(#missing) red", "url(#missing) #ff0000"},
+    {"url(#missing)", R"(url("#missing"))"},
+    {"url(#missing) none", R"(url("#missing") none)"},
+    {"url(#missing) red", R"(url("#missing") #ff0000)"},
 };
 
 TEST(SVGAnimateElement, ToOnlyKeepsTheFallbackOfTheUnderlyingPaint) {
