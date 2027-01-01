@@ -33,17 +33,22 @@ have no SVG equivalent in the import.
 ## The Flat Picture
 
 A `.psd` file also holds one flat picture of the whole document. The import reads its color and alpha
-planes and uses it for a file without layers, and for a 16-bit file in these cases:
+planes and uses it for a file without layers, and for a file with layers in these cases:
 
 | Case | Warning |
 | ---- | ------- |
-| The layers cannot be read, or their groups are nested too deep. | `unreadable_layers` |
-| A visible layer is too large, or is an adjustment layer or a pattern fill. | `omitted_layers` |
+| The layers or the blocks around them cannot be read, or the groups are nested too deep. | `unreadable_layers` |
+| A visible layer or its mask is too large to embed, or all images together are. | `omitted_layers` |
 | The SVG of the layers would be too large. | `oversized_layers` |
 
+A 16-bit file also uses it, with `omitted_layers`, if a visible layer is an adjustment layer or a
+pattern fill. An 8-bit file leaves out only that layer, so that the others can be edited.
+
 If the flat picture cannot be used, because it is damaged or has more pixels than
-`maxRasterEmbedPixels`, the import behaves as it does for 8-bit files. It leaves out visible layers
-that it cannot import, with a warning. In the other two cases it returns the error of the layers.
+`maxRasterEmbedPixels`, the import leaves out the layers that are too large, with a warning. In the
+other cases it returns the error of the layers. The flat picture starts after the layer section. If
+the length of that section is damaged, the import does not search for the picture and returns an
+error.
 
 Photoshop keeps the layers of 16-bit files in the global `Lr16` block. A negative layer count there,
 or in the layer section, means that the flat picture has transparency.
