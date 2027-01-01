@@ -222,6 +222,13 @@ INSTANTIATE_TEST_SUITE_P(
                        "((rule) => { rule.style.fill = 'url( #a )';"
                        " return [rule.style.fill, rule.cssText].join('|'); })(sheet.cssRules[1])",
                        R"(url("#a")|rect { fill: url("#a"); stroke: blue; })"},
+        ExpressionCase{"ShorthandInARule",
+                       "((rule) => { rule.style = 'font-size: 5px; fill: red';"
+                       " rule.style.font = '20px serif'; const text = rule.cssText;"
+                       " rule.style.fontSize = '10px'; return [text, rule.cssText].join('|'); })"
+                       "(sheet.cssRules[1])",
+                       "rect { fill: red; font: 20px serif; }|"
+                       "rect { fill: red; font: 20px serif; font-size: 10px; }"},
         ExpressionCase{"StyleText",
                        "((rule) => { rule.style = 'fill: green; width: 5'; return rule.cssText; })"
                        "(sheet.cssRules[1])",

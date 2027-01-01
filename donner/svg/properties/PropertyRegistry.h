@@ -1159,6 +1159,16 @@ public:
   static std::span<const std::string_view> keywordValues(std::string_view name);
 
   /**
+   * Returns the properties that a shorthand sets, for example `marker-start`, `marker-mid` and
+   * `marker-end` for `marker`. An old name such as `word-wrap` counts as a shorthand of the new
+   * one.
+   *
+   * @param name Property name in lower case.
+   * @return Names with static lifetime, or nothing if the property is not a shorthand.
+   */
+  static std::span<const std::string_view> longhandsOf(std::string_view name);
+
+  /**
    * Returns true if a name is a valid SVG presentation attribute.
    *
    * @param name Attribute name.
