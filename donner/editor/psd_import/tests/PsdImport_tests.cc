@@ -1283,6 +1283,48 @@ TEST(PsdImportTest, FallsBackToTheFlatPictureWhenThe16BitLayersMakeTooLargeAnSvg
   EXPECT_EQ(tooSmall.error().code, PsdImportErrorCode::OutputTooLarge);
 }
 
+TEST(PsdImportTest, FlatPictureOfA16BitFileKeepsItsTransparency) {
+  const std::array<uint8_t, 2> sample = {0x20, 0x00};
+  LayerSpec cut = MakeGrayPixelLayer("Cut", sample);
+  cut.channels[0].second.pop_back();
+  const struct {
+    std::string_view warning;
+    std::vector<LayerSpec> layers;
+  } cases[] = {
+      {"unreadable_16_bit_layers", {cut}},
+      {"oversized_16_bit_layers", std::vector<LayerSpec>(40, MakeGrayPixelLayer("Layer", sample))},
+  };
+  for (const auto& testCase : cases) {
+    SCOPED_TRACE(testCase.warning);
+    std::vector<uint8_t> body = MakeLayerInfoBody(testCase.layers);
+    // A negative layer count marks the last channel of the flat picture as transparency.
+    const auto count = static_cast<uint16_t>(-static_cast<int>(testCase.layers.size()));
+    body[0] = static_cast<uint8_t>(count >> 8);
+    body[1] = static_cast<uint8_t>(count & 0xFFu);
+
+    PsdBuilder lmi;
+    lmi.u32(0);
+    lmi.u32(0);
+    lmi.rawBytes(MakeLr16Block(body));
+    PsdBuilder psd;
+    psd.header(1, 2, 1, 1, 16, 1);
+    psd.u32(0);
+    psd.u32(0);
+    psd.section(lmi.data());
+    psd.u16(0);
+    psd.u16(0x2000);
+    psd.u16(0x8000);
+
+    PsdImportOptions options;
+    options.limits.maxOutputSvgBytes = 2048;
+    const auto result = ImportPsdToSvg(psd.data(), options);
+    ASSERT_TRUE(result.has_value()) << result.error();
+    EXPECT_THAT(result->warnings,
+                ElementsAre(Field(&PsdImportWarning::code, Eq(testCase.warning))));
+    EXPECT_THAT(ExtractAndVerifyPngScanline(result->svg, 1, 1), ElementsAre(0, 32, 32, 32, 128));
+  }
+}
+
 /// Limits under which the flat picture of a file of 32 by 32 pixels is too large to embed.
 PsdImportOptions OptionsWithoutFlatPicture() {
   PsdImportOptions options;
@@ -1294,10 +1336,10 @@ TEST(PsdImportTest, ReportsUnreadable16BitLayersWithoutAFlatPicture) {
   const std::array<uint8_t, 2> sample = {0x20, 0x00};
   LayerSpec cut = MakeGrayPixelLayer("Cut", sample);
   cut.channels[0].second.pop_back();
-  const auto result =
+  ExpectErrorCode(
       ImportPsdToSvg(BuildPsdWithGlobalBlocks(32, 16, MakeLr16Block(MakeLayerInfoBody({cut}))),
-                     OptionsWithoutFlatPicture());
-  EXPECT_FALSE(result.has_value());
+                     OptionsWithoutFlatPicture()),
+      PsdImportErrorCode::DecompressionFailed);
 }
 
 TEST(PsdImportTest, ReportsOversized16BitLayersWithoutAFlatPicture) {
