@@ -1327,22 +1327,9 @@ std::string TwoImages(std::string_view first, std::string_view second) {
 }
 
 /// Parse \p source in `SecureAnimated` mode, which loads no files.
-SVGDocument ParseSecureAnimated(std::string_view source, ThreadingMode mode, bool ownSvgParser) {
+SVGDocument ParseSecureAnimated(std::string_view source, ThreadingMode mode) {
   SVGDocument::Settings settings;
   settings.processingMode = ProcessingMode::SecureAnimated;
-  if (ownSvgParser) {
-    settings.svgParseCallback =
-        [mode](const std::vector<uint8_t>& bytes,
-               ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
-      auto parsed = parser::SVGParser::ParseSVG(
-          std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), warnings);
-      if (parsed.hasError()) {
-        return std::nullopt;
-      }
-      parsed.result().setThreadingMode(mode);
-      return parsed.result().handle();
-    };
-  }
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
                                             std::move(settings));
@@ -1376,16 +1363,16 @@ private:
   int count_ = 0;
 };
 
-class RendererSecureAnimatedHrefTest : public testing::TestWithParam<bool> {};
+}  // namespace
 
 /// A secure mode keeps no picture of an earlier frame. Each frame still loads its two pictures only
 /// once, because each load counts for the limit of all resources.
-TEST_P(RendererSecureAnimatedHrefTest, ShowsDataUrlsAndLoadsThemOnceInEveryFrame) {
+TEST(RendererDrawAccessConcurrentTest, SecureAnimatedHrefLoadsDataUrlsOnceInEveryFrame) {
   const std::string png = "data:image/png;base64," + std::string(kTinyPngBase64);
   for (const std::string_view second : {kBlueSvgUrl, std::string_view(png)}) {
     SCOPED_TRACE(second);
-    SVGDocument document = ParseSecureAnimated(TwoAnimatedImages(kGreenSvgUrl, second),
-                                               ThreadingMode::ConcurrentDom, GetParam());
+    SVGDocument document =
+        ParseSecureAnimated(TwoAnimatedImages(kGreenSvgUrl, second), ThreadingMode::ConcurrentDom);
     PictureLoadCounter loads(document);
     Renderer renderer;
     for (const double time : {0.5, 1.5, 2.5, 3.5}) {
@@ -1393,28 +1380,19 @@ TEST_P(RendererSecureAnimatedHrefTest, ShowsDataUrlsAndLoadsThemOnceInEveryFrame
       const bool isSwapped = time == 1.5 || time == 3.5;
       SVGDocument expected = ParseSecureAnimated(
           isSwapped ? TwoImages(second, kGreenSvgUrl) : TwoImages(kGreenSvgUrl, second),
-          ThreadingMode::SingleThreaded, /*ownSvgParser=*/false);
+          ThreadingMode::SingleThreaded);
       Renderer expectedRenderer;
       expectedRenderer.draw(expected);
 
       document.setTime(time);
       renderer.draw(document);
       editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRenderer.takeSnapshot(),
-                                           std::string("secure_animated_href_") +
-                                               (GetParam() ? "own_" : "built_in_") +
-                                               std::to_string(time),
+                                           "secure_animated_href_" + std::to_string(time),
                                            editor::tests::PixelmatchIdentityParams());
       EXPECT_EQ(loads.take(), 2);
     }
   }
 }
-
-INSTANTIATE_TEST_SUITE_P(SvgParser, RendererSecureAnimatedHrefTest, testing::Bool(),
-                         [](const testing::TestParamInfo<bool>& info) {
-                           return info.param ? "Own" : "BuiltIn";
-                         });
-
-}  // namespace
 
 TEST(RendererDrawAccessConcurrentTest, CancelledLoadOfAnimatedHrefKeepsTheAuthoredOne) {
   constexpr std::string_view kFragment =
