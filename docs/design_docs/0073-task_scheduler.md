@@ -488,7 +488,8 @@ with workers on needs the release gate.
   ptrace that LeakSanitizer needs, and the hosted lane shares the same variant definition; an
   invocation that sets a sanitizer config of its own skips the variants and runs the plain tests
   under that config), and the nightly Sanitizers workflow runs the AddressSanitizer and
-  UndefinedBehaviorSanitizer lanes over `//donner/...` and repeats the ThreadSanitizer variants. Repository rules keep one native Bazel
+  UndefinedBehaviorSanitizer lanes over `//donner/...` and repeats the ThreadSanitizer variants.
+  Repository rules keep one native Bazel
   invocation in CI and express variants as target-level transitions, and correctness tests carry no
   short deadlines; hang guards only.
 - **WebAssembly.** The plain `wasm` configuration does not pass `-pthread`. The editor's Wasm build

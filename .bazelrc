@@ -612,6 +612,7 @@ test:ubsan-lane --build_tag_filters=-fuzz_target,-ci-remote-gpu
 test:tsan-lane --config=ci
 test:tsan-lane --config=latest_llvm
 test:tsan-lane --test_output=errors
+test:tsan-lane --jobs=64
 test:tsan-lane --build_tests_only
 test:tsan-lane --test_tag_filters=sanitizer_tsan
 test:tsan-lane --build_tag_filters=sanitizer_tsan

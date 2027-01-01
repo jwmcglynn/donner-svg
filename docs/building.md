@@ -902,7 +902,8 @@ AddressSanitizer variants (`ci_asan_*`, tag `sanitizer_asan`) and the ThreadSani
 tests. Pushes to `main` and pull requests with the full selection run all of them; add
 `ci:full-test` to a pull request that needs them before it merges, such as one that changes how
 threads share data. The nightly Sanitizers workflow runs the ThreadSanitizer variants five times
-each (`--config=tsan-lane`). A Darwin variant runs in at most four shards, because the macOS workers are few.
+each (`--config=tsan-lane`). A Darwin variant runs in at most four shards, because the macOS
+workers are few.
 
 Affected Metal changes add full validation, preflight, offline compilation and native device
 tests. Metal, the four platform probes and the archive preflight require fresh remote results.

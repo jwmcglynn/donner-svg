@@ -4653,6 +4653,10 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                                    "--test_env=ASAN_OPTIONS=detect_leaks=0", *filters],
             "ubsan-lane": ["--config=ubsan", "--test_output=errors", "--jobs=64", *filters],
             "asan-geode-pr": ["--config=asan", "--config=geode", "--test_output=errors"],
+            "tsan-lane": ["--config=ci", "--config=latest_llvm", "--test_output=errors", "--jobs=64",
+                          "--build_tests_only", "--test_tag_filters=sanitizer_tsan",
+                          "--build_tag_filters=sanitizer_tsan", "--nocache_test_results",
+                          "--runs_per_test=5"],
         }
         for lane, flags in expected.items():
             self.assertEqual(_lane_config_flags(lane), flags, lane)
@@ -4716,6 +4720,14 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "            --nobuild_event_json_file_path_conversion \\\n"
             '            -- "${targets[@]}"\n',
             ubsan,
+        )
+        self.assertIn(
+            "          bazelisk test --config=tsan-lane \\\n"
+            "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
+            '            --build_event_json_file="${diag_root}/tsan/bep.json" \\\n'
+            "            --nobuild_event_json_file_path_conversion \\\n"
+            "            //donner/...\n",
+            _step_body(self.sanitizers, "Test the ThreadSanitizer variants") + "\n",
         )
         pull_request = _read(".github/workflows/sanitizers-pr.yml")
         self.assertIn("run: bazelisk test --config=asan-geode-pr //tools/ci:asan_geode_pr\n",
