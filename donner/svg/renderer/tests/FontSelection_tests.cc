@@ -2017,6 +2017,7 @@ public:
     coverageEntries_ = engine.fallbackCoverageEntriesForTesting();
     EXPECT_THAT(runs, SizeIs(1));
     std::vector<GlyphFace> result;
+    refused_ = std::ranges::any_of(runs, &TextRun::refused);
     for (const TextRun& run : runs) {
       for (const TextGlyph& glyph : run.glyphs) {
         result.push_back({std::get<0>(Utf8::NextCodepoint(utf8.substr(glyph.cluster))),
@@ -2029,6 +2030,9 @@ public:
 
   /// Coverage answers fallback retained during the last \ref layOut.
   std::size_t coverageEntries() const { return coverageEntries_; }
+
+  /// Whether a limit refused a part of the text of the last \ref layOut.
+  bool refused() const { return refused_; }
 
 private:
   void add(const std::string& file, const std::string& family, size_t padding = 0,
@@ -2053,6 +2057,7 @@ private:
   FontManager fontManager_;
   SmallVector<RcString, 1> families_;
   std::size_t coverageEntries_ = 0;
+  bool refused_ = false;
 };
 
 TEST(FontSelection, FallbackReadsTheDeclaredFacesOncePerLayout) {
@@ -2135,6 +2140,23 @@ TEST(FontSelection, AMarkIsNotDrawnOnceTheQueryGrantForPartsIsSpent) {
                           AllOf(GlyphFrom("NotoSansArabic-Regular.ttf"), isDrawn(true))));
   EXPECT_THAT(FallbackBudgetFontSet(100, true).layOut("q\u20dd\u064e"),
               ElementsAre(drawnBase, isDrawn(false), isDrawn(false)));
+}
+
+TEST(FontSelection, ARunIsRefusedIfALimitEndsTheSearchForACharacter) {
+  const auto isRefused = [](int decoys, bool marks, std::string_view text) {
+    FallbackBudgetFontSet fonts(decoys, marks);
+    fonts.layOut(text);
+    return fonts.refused();
+  };
+  // The limits are the same as in the tests above.
+  EXPECT_THAT(isRefused(40, false, "BCDEFGHIJKLMNOPQ"), Eq(true));
+  EXPECT_THAT(isRefused(100, true, "q\u20dd\u064e"), Eq(true));
+  // Every character has a glyph.
+  EXPECT_THAT(isRefused(40, false, "B"), Eq(false));
+  EXPECT_THAT(isRefused(50, true, "q\u064eB"), Eq(false));
+  // No face has these characters, and every face was asked.
+  EXPECT_THAT(isRefused(40, false, "\u4e00"), Eq(false));
+  EXPECT_THAT(isRefused(40, true, "q\u20dd\u064e"), Eq(false));
 }
 
 TEST(FontSelection, FallbackCoverageMemoryStaysBoundedForManyDistinctCodepoints) {

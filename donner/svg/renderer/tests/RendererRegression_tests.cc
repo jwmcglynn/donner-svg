@@ -21768,6 +21768,78 @@ TEST_F(RendererRegressionTests, MaskWithAnInvisibleTextThatIsNotLaidOutShowsItsC
       {0, 128, 0, 255});
 }
 
+/// Adds \p count faces without Latin letters, of which the first is "First", and Yellowtail, which
+/// has Latin letters.
+void AddFacesBeforeYellowtail(SVGDocument& document, int count) {
+  const auto makeFace = [](std::string_view file, const std::string& family, std::size_t padding) {
+    std::ifstream stream(ResvgResourceRoot() / "fonts" / file, std::ios::binary);
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
+                               std::istreambuf_iterator<char>());
+    EXPECT_THAT(bytes, testing::Not(testing::IsEmpty())) << file;
+    bytes.resize(bytes.size() + padding, 0);
+    css::FontFaceSource source;
+    source.kind = css::FontFaceSource::Kind::Data;
+    source.payload = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+    source.trusted = true;
+    css::FontFace face;
+    face.familyName = RcString(family);
+    face.sources.push_back(std::move(source));
+    return face;
+  };
+  std::vector<css::FontFace> faces;
+  for (int i = 0; i < count; ++i) {
+    // The padding keeps equal font files from sharing one loaded face.
+    faces.push_back(makeFace("NotoSansArabic-Regular.ttf",
+                             i == 0 ? "First" : "F" + std::to_string(i),
+                             4u * static_cast<std::size_t>(i)));
+  }
+  faces.push_back(makeFace("Yellowtail-Regular.ttf", "Yellowtail", 0));
+  document.registry().ctx().get<components::ResourceManagerContext>().addFontFaces(faces);
+}
+
+/// A text can ask its fonts a limited number of times whether they have its characters. With 40
+/// faces before the one with Latin letters, two letters need more than that, so the second one has
+/// no glyph. The mask does not know what it hides, and shows nothing.
+TEST_F(RendererRegressionTests, MaskWithATextPastTheLimitOfFontQueriesDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  const auto text = [](std::string_view content, std::string_view attributes = "") {
+    return TextElementInAMask("font-family=\"First\" " + std::string(attributes), content);
+  };
+  const std::string clipped = "<clipPath id=\"c\">" + text("BC") +
+                              R"svg(</clipPath><rect y="50" width="64" height="14"
+                                clip-path="url(#c)"/>)svg";
+  struct Case {
+    std::string_view label;
+    int faces;
+    std::string content;
+    std::array<uint8_t, 4> expected;
+  };
+  for (const Case& c : {
+           Case{"two letters", 40, text("BC"), kHidden},
+           Case{"second letter in a part", 40, text("B<tspan>C</tspan>"), kHidden},
+           Case{"two letters in a clip path", 40, clipped, kHidden},
+           Case{"two letters with fewer faces", 2, text("BC"), kShown},
+           Case{"two letters in a clip path with fewer faces", 2, clipped, kShown},
+           Case{"one letter", 40, text("B"), kShown},
+           Case{"a character that no face has", 40, text("&#x4E00;"), kShown},
+           Case{"two hidden letters", 40, text("BC", "visibility=\"hidden\""), kShown},
+           Case{"two letters that are not displayed", 40, text("BC", "display=\"none\""), kShown},
+           Case{"two transparent letters", 40, text("BC", "opacity=\"0\""), kShown},
+           Case{"two letters under an empty clip", 40,
+                "<clipPath id=\"e\"/>" + text("BC", "clip-path=\"url(#e)\""), kShown},
+           Case{"second letter in a hidden part", 40,
+                text("B<tspan visibility=\"hidden\">C</tspan>"), kShown},
+       }) {
+    SCOPED_TRACE(c.label);
+    SVGDocument document =
+        DocumentWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" + c.content);
+    AddFacesBeforeYellowtail(document, c.faces);
+    ExpectMiddlePixelInEachFrame(document, c.expected);
+  }
+}
+
 /// A span with more bytes than the layout can break into lines at any place, but not too many
 /// characters for the text. Only the span is not laid out.
 std::string TextWithASpanThatIsNotLaidOut(std::string_view spanAttributes) {
