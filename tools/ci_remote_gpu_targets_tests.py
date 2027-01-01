@@ -50,14 +50,13 @@ class CiRemoteGpuTargetsTest(unittest.TestCase):
         no_threads_gpu = rule("//pkg:ci_no_threads_gpu_tests", "threading_disabled",
                               "local-gpu-isolated")
         asan = rule("//pkg:ci_asan_worker_tests", "sanitizer_asan", "ci-linux-only")
-        # TSan variants stay on pull requests.
         tsan = rule("//pkg:ci_tsan_worker_tests", "sanitizer_tsan", "ci-linux-only")
         ordinary = rule("//pkg:worker_tests")
         rules = [no_threads, no_threads_gpu, asan, tsan, ordinary]
         full = ["//pkg:ci_asan_worker_tests", "//pkg:ci_linux_build_ci_no_threads_gpu_tests",
                 "//pkg:ci_no_threads_worker_tests", "//pkg:ci_tsan_worker_tests",
                 "//pkg:worker_tests"]
-        incremental = ["//pkg:ci_tsan_worker_tests", "//pkg:worker_tests"]
+        incremental = ["//pkg:worker_tests"]
         self.assertEqual(
             linux_native_patterns(rules),
             full,

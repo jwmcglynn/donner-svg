@@ -196,12 +196,13 @@ Facts that matter when reading reports (all set in `.bazelrc`):
   the triggering input to the fuzzer corpus — see donner-fuzzing §3's crash-fix protocol.
   Sanitizer findings and fuzzer findings are the same bug class caught by different harnesses.
 
-CI: `sanitizers.yml` runs `--config=asan` and `--config=ubsan` over `//donner/...` nightly (with a
-gatekeeper that skips idle days). `sanitizers-pr.yml` runs `--config=asan --config=geode //donner/svg/renderer/tests:resvg_test_suite_geode` on PRs touching Geode renderer paths. The
+CI: `sanitizers.yml` runs `--config=asan` and `--config=ubsan` over `//donner/...` nightly, and the
+`ci_tsan_` variants five times each with `--config=tsan-lane` (with a gatekeeper that skips idle
+days). `sanitizers-pr.yml` runs `--config=asan --config=geode //donner/svg/renderer/tests:resvg_test_suite_geode` on PRs touching Geode renderer paths. The
 packages in `SANITIZER_VARIANT_PACKAGES` (`build_defs/sanitizer_variants.bzl`; today only
 `//donner/base/tasks`) give eligible C++ tests ThreadSanitizer and AddressSanitizer variants
 (`ci_tsan_<test>`, `ci_asan_<test>`). The main CI invocation runs those variants on Linux, except
-that affected-target PRs leave the `ci_asan_` ones to `main` (`ci:full-test` runs them on a PR).
+that affected-target PRs leave them to `main` (`ci:full-test` runs them on a PR).
 Manual and fuzzer corpus targets keep their own scheduling. An invocation with
 `--config=asan`, `--config=ubsan`, or `--config=tsan` skips the generated sanitizer variants
 and runs the plain tests under the selected sanitizer.

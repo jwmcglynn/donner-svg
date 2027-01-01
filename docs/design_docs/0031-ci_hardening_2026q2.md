@@ -239,6 +239,6 @@ Specific acceptance gates:
 ## Future Work
 
 - [ ] Historical `misc-include-cleaner` debt tracked in [#559](https://github.com/jwmcglynn/donner/issues/559); clear it in directory-scoped waves while the diff-only gate keeps new debt from growing.
-- [ ] ThreadSanitizer nightly once threaded code lands.
+- [x] ThreadSanitizer nightly once threaded code lands: the `tsan` job of `sanitizers.yml`.
 - [ ] Per-backend pixel-diff threshold auto-calibration (0016 Category 4).
 - [ ] Un-skip the 18 tests guarded under [#566](https://github.com/jwmcglynn/donner/issues/566) (1 tiny-tier text assumption, 17 Geode-tier real backend bugs) once the underlying issues are fixed.

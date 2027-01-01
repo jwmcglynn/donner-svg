@@ -64,7 +64,7 @@ REQUIRED_EVIDENCE_JOBS = {
     "coverage": (("build",), ("upload-coverage",)),
     "fuzz": (("linux",), ("macos",)),
     "sanitizers": (("asan (renderer-tests)",), ("asan (other)",),
-                   ("ubsan (renderer-tests)",), ("ubsan (other)",)),
+                   ("ubsan (renderer-tests)",), ("ubsan (other)",), ("tsan",)),
 }
 REVIEW_NAMES = {"security", "supply-chain"}
 RECORD_FILES = frozenset({
