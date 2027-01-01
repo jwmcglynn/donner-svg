@@ -269,18 +269,19 @@ engine therefore supports calls inside a call, with these rules:
   that send an event. It does not start if too little stack is left for it: the script gets the same
   `RangeError` as for its own calls. All functions of Donner that can lead back to a script pass
   through `DomCall::Run`, which does this in WebAssembly only.
-  **These values are provisional.** They are calculated from the compiled module and from the source
-  code of browsers, not measured, so that twice the limit should fit into the smallest stack that a
-  worker gets. Until then, a simple function can call itself about 75 times in the web editor. Function
-  expressions that are called at once can be nested about 14 times, and calls that go through Donner,
-  such as events that send events, only about 5 times. **Scripts that need more run in a native
-  application, but not in the web editor.** One limit applies to all browsers. `script_call_stack_test`
-  runs scripts that call without end in many ways, and checks how deep scripts can go.
-  `script-call-stack.spec.ts` runs some of them in browsers with twice the limit, and measures where
-  the browser stops the module. The engine is always compiled with `-Oz` there, because the count
-  depends on which functions are inlined. Functions of Donner that call no script, such as those for
-  the layout, can need more than a call into Donner counts for. They use the stack that the limit
-  leaves free. They need more in a build without optimization, which is not tested.
+  The values are calculated from the compiled module and from the source code of browsers, so that
+  twice the limit fits into the smallest stack that a worker gets. A simple function can call itself
+  about 75 times in the web editor. Function expressions that are called at once can be nested about
+  14 times, and calls that go through Donner, such as events that send events, only about 5 times.
+  **Scripts that need more run in a native application, but not in the web editor.** One limit applies
+  to all browsers. `script_call_stack_test` runs scripts that call without end in many ways, and checks
+  how deep scripts can go. `script-call-stack.spec.ts` runs some of them in Chromium, Firefox and WebKit
+  with twice the limit. It also goes on until the browser stops the module, and fails if that happens at
+  less than twice the depth that the limit allows. The engine is always compiled with `-Oz` there,
+  because the count depends on which functions are inlined. Functions of Donner that call no script,
+  such as those for the layout, can need more than a call into Donner counts for. They use the stack
+  that the limit leaves free. They need more in a build without optimization, which is not tested
+  ([#4177](https://github.com/jwmcglynn/donner-svg/issues/4177)).
 - **A script cannot suspend its thread.** The web editor's fallback for browsers without JSPI is linked
   with Asyncify, which makes functions much larger. Most of the engine is left out of that, so a wait
   for the browser inside a script could not continue. `ScopedNoSuspend` ends the program at each
@@ -486,7 +487,9 @@ What happens at a limit depends on the kind:
 
 - **Length of a script:** the script does not run. Nothing went wrong in the engine, so the others run.
 - **Stack:** the script gets a `RangeError` that it can handle, as in browsers. Other scripts go on. This
-  also ends a listener that sends its own event again without end.
+  also ends a listener that sends its own event again without end. If the limit is reached where a
+  listener starts, the error is reported, like every exception of a listener, and the script that sent
+  the event does not get it.
 - **Time to load:** the remaining `<script>` elements do not run. Listeners, event attributes and timers
   still do.
 - **Everything else ends scripting for that document**, also too little free stack in WebAssembly. The
@@ -661,9 +664,8 @@ Turning the setting off is also the way back if scripting causes problems: no ot
 - **Is 512 KiB of stack enough on every platform?** In an optimized build for x86-64 Linux, scripts that
   call themselves without end, also through DOM functions, use at most 295 KiB. Other platforms are not
   measured.
-- **How deep can a script go in each browser?** The limit is provisional until
-  `script-call-stack.spec.ts` has measured it. Safari on iPhone and iPad is not tested, and may have less
-  stack.
+- **Is the limit in WebAssembly low enough for Safari on iPhone and iPad?** It is not tested there, and
+  may have less stack than the browsers in which `script-call-stack.spec.ts` runs.
 
 ## Future Work
 

@@ -48,6 +48,18 @@ update `_EMSCRIPTEN_VERSION` in `third_party/licenses/BUILD.bazel`:
 `//donner/svg/renderer/wasm:renderer_wasm_notice_tests` fail if a WebAssembly NOTICE loses one of
 the components. Check the release for runtime libraries that this list does not cover yet.
 
+Another compiler can also change how much of the browser's stack each function needs. The values in
+`donner/script/QuickJsCallStack.cc` leave about 5% of room for that, and only for the functions of
+today. So do this after each update:
+
+1. Run `//donner/script/tests/wasm:script_call_stack_test`. It notices when calls into Donner need more
+   stack, or when the compiler inlines other functions of the script engine.
+2. Run `chromium_script_call_stack_test`, `firefox_script_call_stack_test` and
+   `webkit_script_call_stack_test` in `//donner/editor/wasm/tests`. They fail if a browser does not have
+   the stack for twice the depth that the limit allows.
+3. Calculate the values again from the new modules, both with JSPI and with Asyncify, as step 5 under
+   "QuickJS-NG" below says. The tests run only some of the scripts that are possible.
+
 ## libwebp
 
 Donner builds the decoder and demuxer of libwebp from the upstream release archive with

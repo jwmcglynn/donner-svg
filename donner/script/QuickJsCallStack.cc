@@ -1,9 +1,9 @@
 /// @file
-/// The values here are provisional. They are calculated from the size of the functions in the
-/// compiled modules and from the source code of browsers, not measured, so that twice the normal
-/// limit should fit into the stack that a script finds. They leave about 5% more room than the
-/// calculation asks for, because the functions can change. `script-call-stack.spec.ts` measures
-/// the real depths.
+/// The values here are calculated from the size of the functions in the compiled modules and from
+/// the source code of browsers, so that twice the normal limit fits into the stack that a script
+/// finds. They leave about 5% more room than the calculation asks for, because the functions can
+/// change. `script-call-stack.spec.ts` checks in each browser that scripts can go at least twice as
+/// deep as the limit allows.
 
 #include "donner/script/QuickJsCallStack.h"
 
