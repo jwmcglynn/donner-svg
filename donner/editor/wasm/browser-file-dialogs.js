@@ -15,6 +15,7 @@
     { extension: ".psd", product: "Adobe Photoshop" },
     { extension: ".psb", product: "Adobe Photoshop" },
   ];
+  const unsupportedLargeDocument = "PSB (version 2) large document format is not supported";
   const saveTypes = [{ description: "SVG image", accept: { "image/svg+xml": [".svg"] } }];
 
   class BrowserFileDialogs {
@@ -68,7 +69,9 @@
       const fileName = typeof file.name === "string" ? file.name.toLowerCase() : "";
       const binaryFormat = binaryFormats.find(({ extension }) => fileName.endsWith(extension));
       if (binaryFormat) {
-        const tooLarge = `${binaryFormat.product} files must be no larger than 8 MiB.`;
+        const tooLarge = binaryFormat.extension === ".psb"
+          ? unsupportedLargeDocument
+          : `${binaryFormat.product} files must be no larger than 8 MiB.`;
         if (file.size > maximumBytes) throw new Error(tooLarge);
         const sourceBytes = new Uint8Array(await file.arrayBuffer());
         if (sourceBytes.length > maximumBytes) throw new Error(tooLarge);
