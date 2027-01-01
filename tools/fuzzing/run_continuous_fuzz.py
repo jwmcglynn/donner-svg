@@ -101,6 +101,8 @@ class FuzzerStats:
 REPO_ROOT = Path(
     os.environ.get("FUZZ_REPO_DIR") or Path(__file__).resolve().parent.parent.parent).resolve()
 STATE_DIR = Path(os.environ.get("FUZZ_STATE_DIR") or Path.home() / ".donner-fuzz").expanduser()
+# One empty file for each fuzzer. Its time says when the fuzzer ran last.
+LAST_TURNS_DIR = STATE_DIR / "last_turns"
 
 
 @dataclass(frozen=True)
@@ -553,6 +555,20 @@ def run_fuzzer(
     return stats
 
 
+def last_turn(name: str) -> int:
+    """When the fuzzer ran last, as a file time. 0 if it never ran."""
+    try:
+        return (LAST_TURNS_DIR / name).stat().st_mtime_ns
+    except FileNotFoundError:
+        return 0
+
+
+def remember_turn(name: str) -> None:
+    """Records that the fuzzer has just run, so that the others go first in the next run."""
+    LAST_TURNS_DIR.mkdir(parents=True, exist_ok=True)
+    (LAST_TURNS_DIR / name).touch()
+
+
 def did_not_run(stats: FuzzerStats) -> bool:
     """True if the fuzzer could not start or failed without a crash."""
     return stats.exit_reason == "no_binary" or stats.exit_reason.startswith("error")
@@ -748,6 +764,8 @@ def main() -> None:
         sys.exit(1)
     skipped = [t.name for t in targets if t.skipped]
     targets = [t for t in targets if not t.skipped]
+    # A time limit can end the run before the last fuzzer, so those that waited longest go first.
+    targets.sort(key=lambda t: last_turn(t.name))
 
     if args.dry_run:
         print("\nDry run complete. Would run the following fuzzers:")
@@ -796,6 +814,8 @@ def main() -> None:
             plateau_timeout=args.plateau_timeout,
             global_deadline=global_deadline,
         )
+        if stats.duration_secs > 0:
+            remember_turn(target.name)
         with print_lock:
             completed_count += 1
             print(

@@ -249,7 +249,8 @@ for line in fuzzer_stderr:
 ```
 
 **Resource safeguards:**
-- `--max-total-time=14400` (4 hours) hard cap on entire run
+- `--max-total-time=14400` (4 hours) hard cap on entire run. The fuzzers that waited longest go first
+  in the next run.
 - `--max-fuzzer-time=3600` (1 hour) per fuzzer hard cap (overridden by plateau detection)
 - RSS limit via libFuzzer's `-rss_limit_mb`
 
@@ -343,6 +344,7 @@ All persistent state lives under `~/.donner-fuzz/`:
   config.json              # Configuration (webhook URL, parallelism, timeouts)
   last_run_timestamp       # Unix timestamp of last run start
   last_run_commit          # Git SHA of the last successful fuzzing run
+  last_turns/              # One empty file per fuzzer; its time says when the fuzzer ran last
   corpus/                  # Persistent merged corpus (per-target subdirs)
   known_crashes.json       # Stack signature → Issue number mapping
   stats/

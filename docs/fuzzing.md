@@ -68,6 +68,12 @@ python3 tools/fuzzing/run_continuous_fuzz.py --configuration=text-full
 python3 tools/fuzzing/run_continuous_fuzz.py --minimize
 ```
 
+## Fuzzer Order
+
+`--max-total-time` can end a run before every fuzzer had a turn. The fuzzers that waited longest go
+first in the next run, and new ones before all others. A fuzzer that the limit cut short counts as
+run. To start again in the order of the names, delete `~/.donner-fuzz/last_turns/`.
+
 ## Plateau Detection
 
 Fuzzers stop automatically when edge coverage stops growing. The `--plateau-timeout` flag

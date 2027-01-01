@@ -157,7 +157,7 @@ FUZZ_WORKERS=4 FUZZ_MAX_TOTAL=7200 docker compose up -d
 | `FUZZ_WORKERS` | 8 | Parallel fuzzer count |
 | `FUZZ_FUZZER_TIME` | 900 (15m) | Max time per fuzzer |
 | `FUZZ_PLATEAU` | 120 (2m) | Stop a fuzzer after this long with no new coverage |
-| `FUZZ_MAX_TOTAL` | 3600 (1h) | Max total wall time per run and configuration |
+| `FUZZ_MAX_TOTAL` | 3600 (1h) | Max total wall time per run and configuration. Fuzzers without a turn go first in the next run |
 | `FUZZ_CONFIGURATIONS` | `default` | Configurations to fuzz in turn: `default`, `text-full`, `geode` |
 | `FUZZ_QUIET_MODE` | `reduce` | `reduce`, `skip`, or `ignore` when host is busy |
 | `FUZZ_QUIET_WORKERS` | 2 | Workers in quiet mode |
