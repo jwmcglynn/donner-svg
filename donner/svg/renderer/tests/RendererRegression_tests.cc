@@ -7888,6 +7888,7 @@ TEST_F(RendererRegressionTests, TextStrokePastALimitEndsTheFrameAndAnOverflowing
   // A text stroke with too many dashes ends the frame, so nothing after it is drawn. A text stroke
   // whose outline cannot be represented reaches no limit. It is skipped alone, and the shape after
   // it is drawn. A `<path>` stroke does the same.
+  // The text with the dashes stays below 65536 pixels, the largest size that FreeType accepts.
   const auto render = [](const std::string& body) {
     SVGDocument document =
         instantiateSubtree(body, parser::SVGParser::Options(), Vector2i(200, 200));
@@ -7903,7 +7904,7 @@ TEST_F(RendererRegressionTests, TextStrokePastALimitEndsTheFrameAndAnOverflowing
   AssertVisibleFixture(render(text(R"svg(stroke-width="2")svg")), "text_stroke_visible");
 
   editor::tests::CompareBitmapToBitmap(
-      render(before + text(R"svg(font-size="1e6" stroke-dasharray="1")svg") + after),
+      render(before + text(R"svg(font-size="40000" stroke-dasharray="0.08")svg") + after),
       render(before), "text_stroke_with_too_many_dashes",
       editor::tests::PixelmatchIdentityParams());
   editor::tests::CompareBitmapToBitmap(
