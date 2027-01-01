@@ -328,6 +328,213 @@ TEST(EditorShellTest, EyedropperSamplesDonnerTextAndShowsEdgeLoupe) {
 
 namespace {
 
+/// The screen position of \p offset inside the fill and stroke widget of the tool palette.
+ImVec2 PaintWidgetPoint(const EditorShell& shell, const ImVec2& offset) {
+  const Box2d palette = EditorShellTestAccess::ToolPaletteRect(shell);
+  const float slotWidth =
+      EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize + internal::kToolPaletteGap;
+  const double centerY = (palette.topLeft.y + palette.bottomRight.y) * 0.5;
+  return ImVec2(
+      static_cast<float>(palette.topLeft.x) + internal::kToolPalettePadding +
+          static_cast<float>(kToolbarSlotCount) * slotWidth + offset.x,
+      static_cast<float>(centerY) - internal::kToolPalettePaintWidgetHeight * 0.5f + offset.y);
+}
+
+/// Runs frames until several in a row have no render that runs, is requested or has a wake time.
+/// Returns how many renders the frames asked for.
+int RunFramesUntilRendersEnd(gui::EditorWindow& window, EditorShell& shell) {
+  constexpr int kQuietFrames = 4;
+  int renders = 0;
+  int quietFrames = 0;
+  for (const tests::HangGuard guard; guard.active();) {
+    RunShellFrame(window, shell);
+    renders += EditorShellTestAccess::RenderRequestsPosted(shell);
+    const bool quiet = !EditorShellTestAccess::InteractionWorkerBusyForStats(shell) &&
+                       !EditorShellTestAccess::HasPendingRenderWorkForIdleStats(shell) &&
+                       !EditorShellTestAccess::ViewportRenderWake(shell);
+    quietFrames = quiet ? quietFrames + 1 : 0;
+    if (quietFrames == kQuietFrames) {
+      return renders;
+    }
+    (void)shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline());
+  }
+  ADD_FAILURE() << "the editor did not stop drawing the document after " << renders << " renders";
+  return renders;
+}
+
+/// The paint that new shapes get, and the swatch that the eyedropper and None change.
+struct AuthoringPaint {
+  bool strokeIsActive = false;
+  std::string fill;
+  std::string stroke;
+
+  bool operator==(const AuthoringPaint&) const = default;
+  friend std::ostream& operator<<(std::ostream& os, const AuthoringPaint& paint) {
+    return os << (paint.strokeIsActive ? "stroke" : "fill") << " is active, fill " << paint.fill
+              << ", stroke " << paint.stroke;
+  }
+};
+
+AuthoringPaint CurrentPaint(const EditorShell& shell) {
+  const ActivePaintStyle& style = EditorShellTestAccess::App(shell).activePaintStyle();
+  return {EditorShellTestAccess::ActivePaintTargetIsStroke(shell), style.fill, style.stroke};
+}
+
+}  // namespace
+
+TEST(EditorShellTest, EyedropperFollowsTheActiveSwatchThroughStrokeNoneAndFill) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Eyedropper and paint swatches test",
+      .initialWidth = 1600,
+      .initialHeight = 900,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  constexpr std::string_view kTwoColors =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120">
+<rect width="120" height="120" fill="#53c4f1"/>
+<rect x="120" width="120" height="120" fill="#e2543a"/></svg>)";
+  EditorShell shell(window, OptionsWithSource(kTwoColors));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunFramesUntilRendersEnd(window, shell);
+  ASSERT_THAT(EditorShellTestAccess::AdaptiveUiLayout(shell).showPaintControls, testing::IsTrue());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string source(app.document().sourceText());
+  const std::uint64_t version = app.document().currentFrameVersion();
+  const std::string fill = CurrentPaint(shell).fill;
+  const std::string stroke = CurrentPaint(shell).stroke;
+
+  // All of this changes the paint of new shapes only.
+  const auto expectPaint = [&](const AuthoringPaint& expected) {
+    EXPECT_THAT(CurrentPaint(shell), testing::Eq(expected));
+    EXPECT_THAT(EditorShellTestAccess::ActiveToolIsEyedropper(shell), testing::IsFalse());
+    EXPECT_THAT(app.selectedElements(), testing::IsEmpty());
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
+    EXPECT_THAT(app.document().currentFrameVersion(), testing::Eq(version));
+    EXPECT_THAT(app.canUndo(), testing::IsFalse());
+  };
+  const auto clickWidget = [&](const ImVec2& offset) {
+    RunFramesUntilRendersEnd(window, shell);
+    const ImVec2 point = PaintWidgetPoint(shell, offset);
+    int renders = 0;
+    for (const bool down : {false, true, false}) {
+      RunFrameWithMouse(window, shell, point, down);
+      renders += EditorShellTestAccess::RenderRequestsPosted(shell);
+    }
+    renders += RunFramesUntilRendersEnd(window, shell);
+    EXPECT_THAT(renders, testing::Eq(0)) << "the click must not draw the document again";
+  };
+  const auto sampleAt = [&](const Vector2d& documentPoint) {
+    ASSERT_THAT(WaitForDocumentPixelCapture(window, shell), testing::NotNull());
+    const Vector2d screen = shell.viewportForReadback().documentToScreen(documentPoint);
+    ClickAt(window, shell, ImVec2(static_cast<float>(screen.x), static_cast<float>(screen.y)));
+  };
+  constexpr ImVec2 kStrokeSwatch(37.0f, 36.0f);
+  constexpr ImVec2 kNone(56.0f, 33.0f);
+  constexpr ImVec2 kFillSwatch(8.0f, 8.0f);
+
+  expectPaint({.strokeIsActive = false, .fill = fill, .stroke = stroke});
+  clickWidget(kStrokeSwatch);
+  expectPaint({.strokeIsActive = true, .fill = fill, .stroke = stroke});
+
+  const ViewportState& viewport = shell.viewportForReadback();
+  ClickAt(window, shell,
+          ToolbarSlotCenter(shell,
+                            ImVec2(static_cast<float>(viewport.paneOrigin.x),
+                                   static_cast<float>(viewport.paneOrigin.y)),
+                            ImVec2(static_cast<float>(viewport.paneSize.x),
+                                   static_cast<float>(viewport.paneSize.y)),
+                            ToolbarSlot::Eyedropper));
+  ASSERT_THAT(EditorShellTestAccess::ActiveToolIsEyedropper(shell), testing::IsTrue());
+  sampleAt(Vector2d(60.0, 80.0));
+  expectPaint({.strokeIsActive = true, .fill = fill, .stroke = "#53c4f1"});
+
+  clickWidget(kNone);
+  expectPaint({.strokeIsActive = true, .fill = fill, .stroke = "none"});
+  clickWidget(kFillSwatch);
+  expectPaint({.strokeIsActive = false, .fill = fill, .stroke = "none"});
+
+  DriveGlobalShortcut(shell, {ImGuiKey_I});
+  ASSERT_THAT(EditorShellTestAccess::ActiveToolIsEyedropper(shell), testing::IsTrue());
+  sampleAt(Vector2d(180.0, 80.0));
+  expectPaint({.strokeIsActive = false, .fill = "#e2543a", .stroke = "none"});
+}
+
+/// The View menu turns each overlay on and off for a document that does not change.
+TEST(EditorShellTest, ViewOverlaysShowTileLabelsAndTriangleEdgesAndRestoreTheDocument) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "View overlays test",
+      .initialWidth = 1600,
+      .initialHeight = 900,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  constexpr std::string_view kRoundedRect =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400">
+<rect width="640" height="400" fill="#ffffff"/>
+<rect x="32" y="32" width="180" height="120" rx="20" fill="#2d6ee6"/></svg>)";
+  EditorShell shell(window, OptionsWithSource(kRoundedRect));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunFramesUntilRendersEnd(window, shell);
+
+  const auto capture = [&] { return CaptureFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f)); };
+  const auto crop = [&](const svg::RendererBitmap& frame, const Box2d& documentRect) {
+    return CropDocumentRect(frame, shell.viewportForReadback(), window.displayScale(),
+                            documentRect);
+  };
+  const auto expectSame = [&](const svg::RendererBitmap& actual,
+                              const svg::RendererBitmap& expected, const Box2d& documentRect,
+                              std::string_view label) {
+    ASSERT_THAT(crop(expected, documentRect).empty(), testing::IsFalse()) << label;
+    tests::CompareBitmapToBitmap(crop(actual, documentRect), crop(expected, documentRect), label,
+                                 tests::PixelmatchIdentityParams());
+  };
+  const auto expectDifferent = [&](const svg::RendererBitmap& actual,
+                                   const svg::RendererBitmap& expected, const Box2d& documentRect,
+                                   std::string_view label) {
+    tests::ExpectMismatchCountAbove(crop(actual, documentRect), crop(expected, documentRect), label,
+                                    /*pixels=*/4);
+  };
+  const auto toggle = [&](const MenuBarActions& action) {
+    EditorShellTestAccess::ApplyMenuActions(shell, action);
+    return RunFramesUntilRendersEnd(window, shell);
+  };
+  const MenuBarActions tileOverlay{.toggleCompositorTileOverlay = true};
+  const MenuBarActions geometryOverlay{.toggleGeometryDebugOverlay = true};
+
+  const Box2d document = Box2d::FromXYWH(0.0, 0.0, 640.0, 400.0);
+  const Box2d insideTheRect = Box2d::FromXYWH(74.0, 114.0, 12.0, 12.0);
+  // The label starts 4 by 3 pixels inside the tile, which begins at the corner of the document.
+  const double pixel = 1.0 / shell.viewportForReadback().pixelsPerDocUnit();
+  const Box2d tileLabel(Vector2d(6.0, 4.0) * pixel, Vector2d(40.0, 14.0) * pixel);
+  const svg::RendererBitmap plain = capture();
+
+  EXPECT_THAT(toggle(tileOverlay), testing::Ge(1)) << "the tile overlay needs a new render";
+  const svg::RendererBitmap tiles = capture();
+  expectDifferent(tiles, plain, tileLabel, "tile_overlay_label");
+  expectSame(tiles, plain, insideTheRect, "tile_overlay_inside");
+  toggle(tileOverlay);
+  expectSame(capture(), plain, document, "tile_overlay_off");
+
+  // Two triangles cover the rectangle and share its diagonal. The shader moves the outer edges
+  // slightly outwards.
+  EXPECT_THAT(toggle(geometryOverlay), testing::Ge(1)) << "the geometry overlay needs a new render";
+  const svg::RendererBitmap triangles = capture();
+  expectDifferent(triangles, plain, Box2d::FromXYWH(119.0, 89.0, 6.0, 6.0), "shared_triangle_edge");
+  expectDifferent(triangles, plain, Box2d::FromXYWH(208.0, 88.0, 8.0, 8.0), "outer_triangle_edge");
+  expectSame(triangles, plain, insideTheRect, "between_triangle_edges");
+  EXPECT_THAT(toggle(geometryOverlay), testing::Ge(1)) << "the document needs a new render";
+  expectSame(capture(), plain, document, "geometry_overlay_off");
+}
+
+namespace {
+
 /// Source with enough lines before and after a resource that a focus partition computed against
 /// stale line numbers lands on unrelated markup.
 std::string SourceFocusInsertionSvg() {
