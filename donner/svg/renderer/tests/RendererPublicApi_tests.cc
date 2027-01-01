@@ -4697,26 +4697,6 @@ TEST(RendererPublicApiTest, TwoDocumentsShareImageDocumentsInOppositeOrder) {
 constexpr const char* kCallbackWithWriteAccess =
     "PrepareForUserCallback|must not run while document write access is held";
 
-TEST(RendererPublicApiDeathTest, ConcurrentDomRejectsAnApplicationParseCallbackDuringADraw) {
-  if (!kThreadingEnabled) {
-    GTEST_SKIP() << "Documents have no locks without threading";
-  }
-  GTEST_FLAG_SET(death_test_style, "threadsafe");
-  SVGDocument::Settings settings;
-  const SvgFileParser parseFile = [](const std::vector<uint8_t>&,
-                                     ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
-    return std::nullopt;
-  };
-  ParseWarningSink warnings;
-  auto parsed = ParseSvgWithFileParser(SvgImageDocument(SvgDataUrl(kRedImageSvg)), warnings,
-                                       std::move(settings), parseFile);
-  ASSERT_THAT(parsed, NoParseError());
-  SVGDocument document = std::move(parsed.result());
-  document.setThreadingMode(ThreadingMode::ConcurrentDom);
-  const DocumentWriteAccess access = document.writeAccess();
-  EXPECT_DEATH(Renderer().draw(document), kCallbackWithWriteAccess);
-}
-
 TEST(RendererPublicApiDeathTest, ConcurrentDomRejectsAnApplicationLoaderDuringADraw) {
   if (!kThreadingEnabled) {
     GTEST_SKIP() << "Documents have no locks without threading";

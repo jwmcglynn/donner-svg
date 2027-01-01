@@ -218,8 +218,7 @@ void UseTestFontsInImages(
   parser::SVGParser::Options subOptions = options;
   // Image resources are independent documents, even when the parent was parsed inline.
   subOptions.parseAsInlineSVG = false;
-  auto& resources = document.registry().ctx().get<components::ResourceManagerContext>();
-  resources.setSvgParseCallback(
+  document.registry().ctx().get<components::ResourceManagerContext>().setSvgParseCallback(
       [subOptions, resourceFamily, fontDirs](
           const std::vector<uint8_t>& svgContent,
           ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
@@ -244,8 +243,6 @@ void UseTestFontsInImages(
         }
         return image.handle();
       });
-  // INVARIANT: The callback runs no application code.
-  resources.markSvgParseCallbackBuiltIn();
 }
 
 bool isEnabledFromEnv(const char* name, bool defaultValue) {

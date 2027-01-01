@@ -1093,8 +1093,7 @@ void InstallImageParser(Registry& registry, const SVGParser::Options& options,
   // INVARIANT: An image is an independent document, so it needs its own namespace declaration even
   // if the parent was parsed inline.
   subOptions.parseAsInlineSVG = false;
-  auto& resources = registry.ctx().get<components::ResourceManagerContext>();
-  resources.setSvgParseCallback(
+  registry.ctx().get<components::ResourceManagerContext>().setSvgParseCallback(
       [resourceFamily = std::move(resourceFamily), subOptions](
           const std::vector<uint8_t>& svgContent,
           ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
@@ -1121,7 +1120,6 @@ void InstallImageParser(Registry& registry, const SVGParser::Options& options,
 #endif
         return document;
       });
-  resources.markSvgParseCallbackBuiltIn();
 }
 
 /// Run the scripts of a document that was just parsed, if they are enabled.
