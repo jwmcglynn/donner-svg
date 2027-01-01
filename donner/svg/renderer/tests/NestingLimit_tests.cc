@@ -28,15 +28,20 @@ namespace {
 using editor::tests::CompareBitmapToBitmap;
 using editor::tests::PixelmatchIdentityParams;
 
-/// Draws a 32x32 document that holds \p content.
-RendererBitmap Draw(std::string_view content) {
+/// Parses a 32x32 document that holds \p content.
+SVGDocument Parse(std::string_view content) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   auto parsed = parser::SVGParser::ParseSVG(
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\">" +
           std::string(content) + "</svg>",
       warnings);
   EXPECT_THAT(parsed, NoParseError());
-  SVGDocument document = std::move(parsed).result();
+  return std::move(parsed).result();
+}
+
+/// Draws a 32x32 document that holds \p content.
+RendererBitmap Draw(std::string_view content) {
+  SVGDocument document = Parse(content);
   Renderer renderer;
   renderer.draw(document);
   return renderer.takeSnapshot();
@@ -233,6 +238,48 @@ TEST(NestingLimitFilterTests, EmptyFilterImageIsNotUsedAgain) {
   CompareBitmapToBitmap(
       Draw(Chain(Kind::Marker, "c", 25, image) + Halves(Use(Kind::Marker, "c"), image)),
       Draw(Halves("", Square("white"))), "lower_half", PixelmatchIdentityParams());
+}
+
+/// One half of the document draws an embedded document too deep, and the other one draws the same
+/// document without markers around it. The stored filter image of one half must not show up in the
+/// other one, in either order and in later frames.
+TEST(NestingLimitFilterTests, StoredFilterImageIsNotUsedPastTheLimit) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  const std::string image = ImageWithFilterImage(40);
+  const std::string chain = Chain(Kind::Marker, "c", 25, image);
+  const std::string deep = Use(Kind::Marker, "c");
+  SVGDocument deepLast = Parse(chain + Halves(image, deep));
+  SVGDocument deepFirst = Parse(chain + Halves(deep, image));
+  const RendererBitmap upper = Draw(Halves(Square("white"), ""));
+  const RendererBitmap lower = Draw(Halves("", Square("white")));
+  Renderer deepLastRenderer;
+  Renderer deepFirstRenderer;
+  for (int frame = 0; frame < 3; ++frame) {
+    SCOPED_TRACE(testing::Message() << "frame " << frame);
+    deepLastRenderer.draw(deepLast);
+    CompareBitmapToBitmap(deepLastRenderer.takeSnapshot(), upper, "deep_last",
+                          PixelmatchIdentityParams());
+    deepFirstRenderer.draw(deepFirst);
+    CompareBitmapToBitmap(deepFirstRenderer.takeSnapshot(), lower, "deep_first",
+                          PixelmatchIdentityParams());
+  }
+}
+
+/// A mask at the nesting limit hides its element in each frame, also if the filter image that it
+/// lost is stored for another place.
+TEST(NestingLimitFilterTests, MaskHidesItsElementInEachFrame) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  const std::string image = ImageWithFilterImage(40);
+  SVGDocument document = Parse(Chain(Kind::Marker, "c", 24, image) +
+                               Halves(MaskedSquare(Use(Kind::Marker, "c")), image));
+  const RendererBitmap expected = Draw(Halves("", Square("white")));
+  Renderer renderer;
+  for (int frame = 0; frame < 3; ++frame) {
+    SCOPED_TRACE(testing::Message() << "frame " << frame);
+    renderer.draw(document);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expected, "mask_hides",
+                          PixelmatchIdentityParams());
+  }
 }
 
 TEST(NestingLimitFallbackTests, PatternPastTheLimitUsesItsFallback) {

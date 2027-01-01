@@ -2291,6 +2291,7 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
         .preserveAspectRatio = imageNode->preserveAspectRatio,
         .media = {components::DocumentMediaEnvironment(registry).settings, *userSize},
         .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
+        .openOffscreenReferences = openOffscreenReferences_,
     };
     materializeSvgFeImage(subDoc, *imageNode, std::move(cacheKey), targetSize, *imageBytes,
                           registry, hostEntity);
@@ -2451,6 +2452,7 @@ void RendererDriver::renderFeImageFragmentNode(
       .media = components::DocumentMediaEnvironment(registry),
       .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
       .activeFragments = std::move(activeFragments),
+      .openOffscreenReferences = openOffscreenReferences_,
   };
   // INVARIANT: External <use> lends its inherited paints to this document without changing its
   // revision. The same target can have a different fill even in the next occurrence of this frame.
