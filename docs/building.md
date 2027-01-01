@@ -897,10 +897,12 @@ portable C++ tests and tests tagged `ci-darwin-full-run-only`, which Linux still
 selections leave out what compiles Donner again without threading (tag `threading_disabled`): the
 `ci_no_threads_*` variants, `//donner:threading_symbol_check_test` and
 `//donner/benchmarks/tasks:peer_bench_variant_tests`. The Linux selection also leaves out the
-AddressSanitizer variants (`ci_asan_*`, tag `sanitizer_asan`). ThreadSanitizer variants stay. This
-holds even when the pull request changes one of these tests. Pushes to `main` and pull requests
-with the full selection run all of them; add `ci:full-test` to a pull request that needs them
-before it merges. A Darwin variant runs in at most four shards, because the macOS workers are few.
+AddressSanitizer variants (`ci_asan_*`, tag `sanitizer_asan`) and the ThreadSanitizer variants
+(`ci_tsan_*`, tag `sanitizer_tsan`). This holds even when the pull request changes one of these
+tests. Pushes to `main` and pull requests with the full selection run all of them; add
+`ci:full-test` to a pull request that needs them before it merges, such as one that changes how
+threads share data. The nightly Sanitizers workflow runs the ThreadSanitizer variants five times
+each (`--config=tsan-lane`). A Darwin variant runs in at most four shards, because the macOS workers are few.
 
 Affected Metal changes add full validation, preflight, offline compilation and native device
 tests. Metal, the four platform probes and the archive preflight require fresh remote results.

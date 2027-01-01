@@ -80,6 +80,8 @@ SECRET_USES = {
      "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY"},
     (".github/workflows/sanitizers.yml", "ubsan", "Configure BuildBuddy remote cache", None,
      "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY"},
+    (".github/workflows/sanitizers.yml", "tsan", "Configure BuildBuddy remote cache", None,
+     "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY"},
 }
 
 # The only jobs that call a reusable workflow: (caller, job) to (callee, forwarded secrets). A
@@ -305,6 +307,7 @@ BUILDBUDDY_JOBS = {
     (".github/workflows/sanitizers-pr.yml", "asan-geode"),
     (".github/workflows/sanitizers.yml", "asan"),
     (".github/workflows/sanitizers.yml", "ubsan"),
+    (".github/workflows/sanitizers.yml", "tsan"),
 }
 # Internal execution clients receive no BuildBuddy credential.
 SELF_HOSTED_BUILDBUDDY_JOBS = set()
@@ -4370,6 +4373,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             (".github/workflows/sanitizers-pr.yml", "asan-geode"),
             (".github/workflows/sanitizers.yml", "asan"),
             (".github/workflows/sanitizers.yml", "ubsan"),
+            (".github/workflows/sanitizers.yml", "tsan"),
         }, jobs)
         # `ci_runtime_workflow_tests` pins `no-cache` on the `requires_xvfb` targets that run them.
         self.assertLessEqual(BUILDBUDDY_RUNTIME_ONLY_APT_PACKAGES, packages)

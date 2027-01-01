@@ -363,6 +363,16 @@ class SanitizerVariantsTest(unittest.TestCase):
         wrapper_text = _runfile("build_defs/worker_llvm_symbolizer.sh").read_text()
         self.assertIn(expected_binary, wrapper_text)
 
+    def test_nightly_thread_sanitizer_lane_repeats_every_variant(self):
+        """Pull requests skip these tests, and main may reuse results, so the nightly must run them."""
+        flags = _expand_test_flags("tsan-lane", self.rc_configs)
+        self.assertEqual("sanitizer_tsan", _values(flags, "test_tag_filters")[-1])
+        self.assertEqual("sanitizer_tsan", _values(flags, "build_tag_filters")[-1])
+        self.assertIn("--nocache_test_results", flags)
+        self.assertGreater(int(_values(flags, "runs_per_test")[-1]), 1)
+        # A sanitizer config of its own would make every variant incompatible, and Bazel skips those.
+        self.assertEqual([], _values(flags, "//build_defs:sanitizer"))
+
     def test_asan_runs_test_actions_locally_and_keeps_leak_detection(self):
         asan_sections = sorted(section for section, name in self.rc_configs if name == "asan")
         self.assertEqual(["build", "test"], asan_sections)
