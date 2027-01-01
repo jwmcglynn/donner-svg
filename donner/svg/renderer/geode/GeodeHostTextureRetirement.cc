@@ -37,8 +37,9 @@ void GeodeHostTextureRetirement::release(std::shared_ptr<HostTextureLoan> loan) 
 void GeodeHostTextureRetirement::retireCompleted(uint64_t lastSubmittedSerial,
                                                  uint64_t completedSerial) {
   std::lock_guard lock(mutex_);
-  // Every submission that sampled a released loan was made before it was released, so it is at or
-  // before the last submission now.
+  // INVARIANT: Hold a released loan until the last submission so far completes. Every submission
+  // that sampled the loan was made before its release, so none of them can still read the texture
+  // then.
   for (std::shared_ptr<HostTextureLoan>& loan : released_) {
     fenced_.push_back(Fenced{std::move(loan), lastSubmittedSerial});
   }
