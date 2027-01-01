@@ -85,7 +85,13 @@ bool ReserveContentProjection(SVGParserContext& context, EntityHandle handle,
   if (chunkCount > context.options().maximumContentProjectionChunks ||
       chunkCount > std::numeric_limits<std::size_t>::max() / kEstimatedProjectionBytesPerChunk ||
       !CheckedAdd(estimatedBytes, chunkCount * kEstimatedProjectionBytesPerChunk)) {
-    budget.recordRejection();
+    // INVARIANT: Only a `<style>` keeps this refusal in the budget. A text has a
+    // TextPartsOverLimitComponent, and a descriptive text is never drawn.
+    if (category == components::ParsedPayloadResourceBudget::Category::Stylesheet) {
+      budget.recordRefusal(handle.entity(), category);
+    } else {
+      budget.recordRejection();
+    }
   } else if (budget.reserve(handle.entity(), estimatedBytes, category)) {
     if (reservedBytes != nullptr) {
       *reservedBytes = estimatedBytes;
@@ -183,13 +189,16 @@ void ParseTextContents(SVGParserContext& context, SVGElement element, const XMLN
   if (!size) {
     return;
   }
-  if (!ReserveContentProjection(
-          context, element.unsafeEntityHandle(), size->contentBytes, size->chunkCount,
-          components::ParsedPayloadResourceBudget::Category::ProjectedText, "Text content")) {
+  const EntityHandle handle = element.unsafeEntityHandle();
+  if (size->chunkCount > context.options().maximumContentProjectionChunks) {
+    handle.emplace_or_replace<components::TextPartsOverLimitComponent>(size->chunkCount);
+  }
+  if (!ReserveContentProjection(context, handle, size->contentBytes, size->chunkCount,
+                                components::ParsedPayloadResourceBudget::Category::ProjectedText,
+                                "Text content")) {
     return;
   }
 
-  const EntityHandle handle = element.unsafeEntityHandle();
   components::ProjectDirectText(handle.get_or_emplace<components::TextComponent>(), handle,
                                 size->contentBytes);
 }
@@ -328,7 +337,7 @@ void StoreStylesheet(SVGParserContext& context, EntityHandle style, std::string_
     return;
   }
   if (!retainedBytes.has_value()) {
-    payloadBudget.recordRejection();
+    payloadBudget.recordRefusal(style.entity(), ParsedPayloadResourceBudget::Category::Stylesheet);
   }
   stylesheetComponent = stylesheetComponent.withoutContents();
   DropStylesheetOverBudget(context, style);
@@ -1044,21 +1053,23 @@ private:
 
 void InstallBuiltInLottieParser(Registry& registry) {
   auto& resources = registry.ctx().get<components::ResourceManagerContext>();
-  resources.setLottieParseCallback(
-      [](std::span<const std::uint8_t> bytes, std::size_t maxRetainedBytes,
-         ParseWarningSink& warnings) -> std::shared_ptr<const components::LottieImageInstance> {
-        lottie::LottieLimits limits;
-        limits.maxInputBytes = std::min(limits.maxInputBytes, maxRetainedBytes);
-        limits.maxUncompressedBytes = std::min(limits.maxUncompressedBytes, maxRetainedBytes);
-        limits.maxTotalImageBytes = std::min(limits.maxTotalImageBytes, maxRetainedBytes);
-        auto parsed = lottie::Animation::FromBytes(bytes, limits);
-        if (const auto* err = std::get_if<lottie::LottieError>(&parsed)) {
-          warnings.add(ParseDiagnostic::Error(RcString(err->message), FileOffset::Offset(0)));
-          return nullptr;
-        }
-        return std::make_shared<BuiltInLottieImageInstance>(
-            std::get<lottie::Animation>(std::move(parsed)));
-      });
+  resources.setLottieParseCallback([](std::span<const std::uint8_t> bytes,
+                                      std::size_t maxRetainedBytes,
+                                      ParseWarningSink& warnings) -> components::LottieParseResult {
+    lottie::LottieLimits limits;
+    limits.maxInputBytes = std::min(limits.maxInputBytes, maxRetainedBytes);
+    limits.maxUncompressedBytes = std::min(limits.maxUncompressedBytes, maxRetainedBytes);
+    limits.maxTotalImageBytes = std::min(limits.maxTotalImageBytes, maxRetainedBytes);
+    auto parsed = lottie::Animation::FromBytes(bytes, limits);
+    if (const auto* err = std::get_if<lottie::LottieError>(&parsed)) {
+      warnings.add(ParseDiagnostic::Error(RcString(err->message), FileOffset::Offset(0)));
+      return {.animation = nullptr,
+              .refusedByLimit = err->code == lottie::LottieError::Code::InputTooLarge ||
+                                err->code == lottie::LottieError::Code::LimitExceeded};
+    }
+    return {.animation = std::make_shared<BuiltInLottieImageInstance>(
+                std::get<lottie::Animation>(std::move(parsed)))};
+  });
   resources.markLottieParseCallbackBuiltIn();
 }
 #endif

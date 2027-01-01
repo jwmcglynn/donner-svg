@@ -42,6 +42,7 @@ struct StyleComponent {
   StyleComponent() = default;
   StyleComponent(const StyleComponent& other)
       : styleParseRejected(other.styleParseRejected),
+        maskAttributeRefused(other.maskAttributeRefused),
         properties_(other.properties_),
         presentationProperties_(other.presentationProperties_ ? std::make_unique<PropertyRegistry>(
                                                                     *other.presentationProperties_)
@@ -52,6 +53,7 @@ struct StyleComponent {
   StyleComponent& operator=(const StyleComponent& other) {
     if (this != &other) {
       styleParseRejected = other.styleParseRejected;
+      maskAttributeRefused = other.maskAttributeRefused;
       properties_ = other.properties_;
       presentationProperties_ =
           other.presentationProperties_
@@ -98,6 +100,7 @@ struct StyleComponent {
   /// Remove one presentation declaration and update the lookup hash when it changes.
   PropertyRegistry::PresentationAttributeClear clearPresentationAttribute(std::string_view name) {
     using Clear = PropertyRegistry::PresentationAttributeClear;
+    const bool hadRefusedMask = name == "mask" && std::exchange(maskAttributeRefused, false);
     const Clear propertiesResult = properties_.clearPresentationAttribute(name);
     Clear presentationResult = Clear::NotSet;
     if (presentationProperties_) {
@@ -107,7 +110,7 @@ struct StyleComponent {
       refreshDeclarationHash();
       return Clear::Cleared;
     }
-    if (presentationResult == Clear::Cleared) {
+    if (presentationResult == Clear::Cleared || hadRefusedMask) {
       return Clear::Cleared;
     }
     return propertiesResult;
@@ -122,8 +125,21 @@ struct StyleComponent {
     }
   }
 
-  /// True when the most recent inline-style parse exceeded its resource budget.
+  /// Whether a limit refused the last value of the `style` attribute, so that the element does not
+  /// have its declarations.
   bool styleParseRejected = false;
+
+  /// Whether the budget for parsed values refused the last value of the `mask` attribute, which is
+  /// valid. \ref properties then has the initial value for it.
+  bool maskAttributeRefused = false;
+
+  /// Whether the element should have the mask of its refused `mask` attribute, because no other
+  /// declaration set a mask in its computed style \p computed. An element with `display: contents`
+  /// has no mask.
+  bool lacksMask(const PropertyRegistry& computed) const {
+    return maskAttributeRefused && computed.maskImage.getStoredValue() == nullptr &&
+           computed.display.get().value() != Display::Contents;
+  }
 
   /**
    * Sets the properties from the value of the element's `style=""` attribute, replacing the
@@ -193,7 +209,7 @@ struct StyleComponent {
   /**
    * Updates the properties from the value of the element's `style=""` attribute, adding new
    * properties or updating existing ones. Does not remove existing `style=""` attribute
-   * information.
+   * information, and keeps \ref styleParseRejected if it is set.
    *
    * @param style The update style to apply, as a CSS style string (e.g. "fill:red;").
    */
@@ -210,7 +226,6 @@ struct StyleComponent {
         hasStyleAttribute_ = true;
       }
       refreshDeclarationHash();
-      styleParseRejected = false;
       return true;
     }
 
@@ -219,7 +234,7 @@ struct StyleComponent {
       hasStyleAttribute_ = true;
     }
     refreshDeclarationHash();
-    styleParseRejected = !accepted;
+    styleParseRejected = styleParseRejected || !accepted;
     return accepted;
   }
 

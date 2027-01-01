@@ -1471,18 +1471,22 @@ private:
   bool emitClippedStack(const std::vector<LayerNode>& children, size_t start, size_t end,
                         const PsdLayer* baseLayer, const std::optional<std::string>& maskOrClipId,
                         bool isAlphaMask, size_t indent) {
-    if (!maskOrClipId) {
+    std::string attrs;
+    if (maskOrClipId) {
+      attrs = (isAlphaMask ? " mask=\"url(#" : " clip-path=\"url(#") + *maskOrClipId + ")\"";
+    } else {
       AddWarning(&warnings_, options_.limits, "clipping_base_unavailable",
                  "Could not build clipping geometry for layer group");
+    }
+    if (baseLayer != nullptr && baseLayer->hidden) {
+      attrs += " display=\"none\"";
+    }
+    if (attrs.empty()) {
       return emitNodeRange(children, start, end, indent);
     }
     const std::string pad(indent * 2, ' ');
-    const std::string hiddenAttr =
-        (baseLayer != nullptr && baseLayer->hidden) ? " display=\"none\"" : "";
-    const std::string refAttr =
-        (isAlphaMask ? "<g mask=\"url(#" : "<g clip-path=\"url(#") + *maskOrClipId + ")\"";
-    return append(pad + refAttr + hiddenAttr + ">\n") &&
-           emitNodeRange(children, start, end, indent + 1) && append(pad + "</g>\n");
+    return append(pad + "<g" + attrs + ">\n") && emitNodeRange(children, start, end, indent + 1) &&
+           append(pad + "</g>\n");
   }
 
   bool emitChildrenWithClipping(const std::vector<LayerNode>& children, size_t indent) {

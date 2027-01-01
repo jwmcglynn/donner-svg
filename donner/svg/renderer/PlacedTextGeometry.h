@@ -68,6 +68,15 @@ struct TextDrawGeometry {
 void RecordRefusedText(RendererInterface& renderer, const TextDrawGeometry& geometry,
                        const components::ComputedTextComponent& text, Entity spanEffectOwner);
 
+/// Records a decoration or emphasis mark as lost content of \p renderer if a part of it was
+/// refused.
+/// @param renderer Renderer that draws the text.
+/// @param refused Whether a limit refused a part of the decoration or emphasis mark.
+/// @param fillLeavesMark Whether the fill of the decoration or emphasis mark can leave a mark.
+/// @param strokeLeavesMark Whether the stroke of the decoration can leave a mark.
+void RecordRefusedDecoration(RendererInterface& renderer, bool refused, bool fillLeavesMark,
+                             bool strokeLeavesMark);
+
 /**
  * @brief Apply an affine transform to every point of a path.
  *
@@ -366,7 +375,8 @@ bool PaintTextGlyphFillInOrder(std::size_t glyphCount,
 /// @param deviceFromLocal Transform used to resolve each segment's thickness direction.
 /// @param remainingWork Shared per-draw geometry work allowance.
 /// @param emit Paint callback for each generated path.
-void EmitTextDecorationPaths(const TextRun& run, const components::TextDecorationOrigin& origin,
+/// @return Whether the allowance refused a part of the decoration.
+bool EmitTextDecorationPaths(const TextRun& run, const components::TextDecorationOrigin& origin,
                              TextDecoration emittedLines, std::size_t originCount, float fontSize,
                              const TextEngine& engine, const Transform2d& deviceFromLocal,
                              std::size_t& remainingWork,
@@ -426,7 +436,8 @@ struct CrossSpanEmphasisCache {
 /// @param cache Per-draw cache reused across runs in one `drawText` call.
 /// @param fallbackFamilies Element-level fallback families when the owning span has none.
 /// @param outlineBudget Optional admission callbacks for custom string-mark shaping and decoding.
-void EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
+/// @return Whether the allowance refused a mark.
+bool EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
                                  std::span<const components::ComputedTextComponent::TextSpan> spans,
                                  std::size_t runIndex,
                                  const components::ResolvedTextEmphasis& emphasis, float fontSize,
@@ -480,7 +491,8 @@ struct EmphasisPaddingCache {
 /// @param outlineBudget Optional admission callbacks for custom string-mark shaping and decoding.
 /// @param externalClusterBounds Byte offsets of glyphs in other jointly-shaped runs.
 /// @param clusterBaseOffset Byte offset of \p run within \p spanText when extended across runs.
-void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
+/// @return Whether the allowance refused a mark.
+bool EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
                            std::string_view spanText, float fontSize, const TextEngine& engine,
                            std::size_t& remainingWork, const std::function<void(const Path&)>& emit,
                            const components::ComputedTextComponent::TextSpan* span = nullptr,

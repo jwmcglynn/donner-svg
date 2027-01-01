@@ -17,6 +17,7 @@
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shape/BoundsGeometry.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StylePassScheduler.h"
 #include "donner/svg/core/MarkerOrient.h"
@@ -644,12 +645,22 @@ private:
                                           std::uint64_t bytes);
   void observePreparedFilterImageDocument(const std::weak_ptr<const void>& document);
 
+  /// The inputs, other than the source graphic, that the filters prepared for \p entity read.
+  components::FilterStandardInputUsage preparedFilterInputs(Entity entity) const;
   /// Number of filter layers prepared for \p entity. Zero means that it is drawn unfiltered. No
   /// value means that it has no filter, or that preparing its filter failed and it must not be
   /// drawn.
   std::optional<std::size_t> preparedFilterStageCount(Entity entity) const;
-  /// Whether a limit removed content from the filter of \p entity, or the whole filter.
-  bool preparedFilterLostContent(Entity entity) const;
+  /// Whether a limit removed content from the filter of \p entity, or the whole filter, or content
+  /// from the box that places the filter. \p instance is the instance of \p entity.
+  bool preparedFilterLostContent(Registry& registry, Entity entity,
+                                 const components::RenderingInstanceComponent& instance);
+  /// Whether a filter prepared for \p entity reads the fill or stroke of the element, and that
+  /// paint is seen and placed by a box that lacks refused content. \p instance is the instance of
+  /// \p entity.
+  bool preparedFilterReadsPaintOfIncompleteBox(
+      Registry& registry, Entity entity,
+      const components::RenderingInstanceComponent& instance) const;
   /// Work units of the filters prepared for \p entity when a mask draws it again.
   std::uint64_t preparedFilterReplayWork(Entity entity) const;
   /// Extend \p bounds by the regions that the filters prepared for \p entity can fill with its
@@ -847,7 +858,8 @@ private:
   void recordRefusedPattern(Registry& registry,
                             const components::RenderingInstanceComponent& instance,
                             const components::PaintResolvedReference& ref);
-  /// Calls \ref recordLostContent for a hidden `<use>` whose refused target could still be visible.
+  /// Calls \ref recordLostContent for a hidden `<use>` whose refused or lost target could still be
+  /// visible.
   void recordRefusedHiddenUse(Registry& registry,
                               const components::RenderingInstanceComponent& instance,
                               bool filterHidesElement, bool cullDraw);
@@ -1057,15 +1069,29 @@ private:
   /// mask or content units.
   Box2d maskObjectBounds(Registry& registry, const components::RenderingInstanceComponent& instance,
                          const components::MaskComponent& mask);
-  /// Instances in @p registry that draw an external `<use>`, as (draw order, entity) in draw order.
-  /// Built once per frame per registry.
-  const std::vector<std::pair<int, Entity>>& externalUseInstances(Registry& registry);
-  /// The \ref externalUseInstances entries inside @p instance's subtree.
-  std::span<const std::pair<int, Entity>> externalUsesInSubtree(
-      Registry& registry, const components::RenderingInstanceComponent& instance);
+  /// An instance that draws an external `<use>`.
+  struct ExternalUseInstance {
+    int drawOrder = 0;  ///< Place of the instance in the draw order.
+    /// Draw order at which the innermost mask, marker or pattern content that contains the instance
+    /// begins, or -1 if none contains it.
+    int contentStart = -1;
+    Entity entity = entt::null;  ///< Entity of the instance.
+  };
+  /// Instances in @p registry that draw an external `<use>`, in draw order. Built once per frame
+  /// per registry.
+  const std::vector<ExternalUseInstance>& externalUseInstances(Registry& registry);
+  /// Sets \ref ExternalUseInstance::contentStart of @p uses, which are in draw order.
+  static void setContentStarts(Registry& registry, std::vector<ExternalUseInstance>& uses);
+  /// The \ref externalUseInstances in @p instance's subtree, without the content that a mask,
+  /// marker or pattern draws for it.
+  std::vector<Entity> externalUsesInSubtree(Registry& registry,
+                                            const components::RenderingInstanceComponent& instance);
   /// Whether \ref objectBoundingBox found refused content in an external `<use>` of @p instance.
   bool externalUseLacksContent(Registry& registry,
                                const components::RenderingInstanceComponent& instance);
+  /// Whether a limit refused content of \p instance, so that its box can be too small. Content in
+  /// other files counts once \ref objectBoundingBox measured it.
+  bool boxLacksContent(Registry& registry, const components::RenderingInstanceComponent& instance);
   /// Forget bounds and instance lists measured in @p registry.
   void forgetEffectBounds(const Registry& registry);
   /// Forget bounds and instance lists measured in every registry.
@@ -1077,6 +1103,10 @@ private:
   /// elements in its subtree draw, which @p clip's own resolution cannot see.
   void applyExternalUseClipBounds(ResolvedClip& clip, Registry& registry,
                                   const components::RenderingInstanceComponent& instance);
+  /// Resolves the basic shape clip of @p instance again if its box contains external `<use>`
+  /// elements, which @p clip's own resolution cannot see.
+  void applyExternalUseBasicClip(ResolvedClip& clip, Registry& registry,
+                                 const components::RenderingInstanceComponent& instance);
   /// Resolves the clip that applies to the filtered result of @p instance: its clip paths and, for
   /// the document's root, its viewport. CSS Overflow 3 applies the root's `overflow` to
   /// the viewport instead of the element.
@@ -1196,7 +1226,9 @@ private:
   /// Counts what the filter of \p entity lost, and opens a layer with opacity 0 if that filter
   /// hides the element. Call it when the isolated layer, the mask and the clip of the element are
   /// open, so that an empty clip or an opacity of 0 drops the loss.
-  void pushFilterLoss(DeferredPop& deferred, Entity entity, bool filterHidesElement);
+  void pushFilterLoss(DeferredPop& deferred, Registry& registry, Entity entity,
+                      const components::RenderingInstanceComponent& instance,
+                      bool filterHidesElement);
   /// Call it after a layer with opacity 0 was pushed. The layer itself can be refused, and that
   /// counts.
   /// @return Refusals to pass to \ref leaveInvisibleLayer.
@@ -1341,6 +1373,8 @@ private:
   /// Charges each clip shape as one outline within \ref kClipGeometryCopyLimits.
   RendererTextMaterializationBudget ownedClipGeometryCopyBudget_{kClipGeometryCopyLimits};
   RendererTextMaterializationBudget* clipGeometryCopyBudget_ = &ownedClipGeometryCopyBudget_;
+  /// Work left in this draw for \ref applyExternalUseBasicClip.
+  components::CircleClipGeometryBudget externalUseBasicClipBudget_;
   RendererCssMaskWorkBudget ownedCssMaskWorkBudget_;
   RendererCssMaskWorkBudget* cssMaskWorkBudget_ = &ownedCssMaskWorkBudget_;
   std::size_t maximumSnapshotCommands_ = RenderSnapshot::kMaximumCommandCount;
@@ -1412,7 +1446,7 @@ private:
   /// Path copies the measured external `<use>` geometry shares this frame.
   components::BoundsGeometryPaths externalUseGeometryPaths_;
   /// Per-registry external `<use>` instances in draw order; see \ref externalUseInstances.
-  std::unordered_map<const Registry*, std::vector<std::pair<int, Entity>>> externalUseInstances_;
+  std::unordered_map<const Registry*, std::vector<ExternalUseInstance>> externalUseInstances_;
 };
 
 }  // namespace donner::svg

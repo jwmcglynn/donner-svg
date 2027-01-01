@@ -491,17 +491,21 @@ TEST(EditorShellInternalTest, SvgPaintStringForSlotCoversNoneSolidAndReference) 
   EXPECT_EQ(internal::SvgPaintStringForSlot(context), "context-fill");
 }
 
-TEST(EditorShellInternalTest, ReferencedPaintSerializerRetainsUnresolvedFallbackColors) {
+TEST(EditorShellInternalTest, ReferencedPaintSerializerRetainsUnresolvedFallbacks) {
+  using Reference = svg::PaintServer::ElementReference;
   const css::RGBA currentColor = css::RGBA::RGB(0x33, 0x66, 0x99);
-  for (const auto& [color, expected] : std::vector<std::pair<css::Color, std::string>>{
-           {css::Color(css::RGBA::RGB(255, 0, 0)), "url(#missing) #ff0000"},
-           {css::Color(css::RGBA(0x33, 0x66, 0x99, 0x80)), "url(#missing) #33669980"},
-           {css::Color(css::Color::CurrentColor()), "url(#missing) currentColor"}}) {
+  for (const auto& [reference, expected] : std::vector<std::pair<Reference, std::string>>{
+           {Reference("#missing"), "url(#missing)"},
+           {Reference::WithNoneFallback("#missing"), "url(#missing) none"},
+           {Reference("#missing", css::Color(css::RGBA::RGB(255, 0, 0))), "url(#missing) #ff0000"},
+           {Reference("#missing", css::Color(css::RGBA(0x33, 0x66, 0x99, 0x80))),
+            "url(#missing) #33669980"},
+           {Reference("#missing", css::Color(css::Color::CurrentColor())),
+            "url(#missing) currentColor"}}) {
     SCOPED_TRACE(expected);
-    const svg::PaintServer paint(svg::PaintServer::ElementReference("#missing", color));
-    const auto state =
-        internal::ToolbarPaintSlotStateForPaintServer(paint, currentColor, nullptr, std::nullopt);
-    EXPECT_EQ(internal::SvgPaintStringForSlot(state), expected);
+    const auto state = internal::ToolbarPaintSlotStateForPaintServer(
+        svg::PaintServer(reference), currentColor, nullptr, std::nullopt);
+    EXPECT_THAT(internal::SvgPaintStringForSlot(state), testing::Eq(expected));
   }
 }
 

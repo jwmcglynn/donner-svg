@@ -1706,12 +1706,35 @@ std::optional<Box2d> ShapeSystem::getStrokeBounds(EntityHandle handle,
   return getTransformedShapeBounds(handle, targetFromWorld, /*includeStroke=*/true);
 }
 
+Path ShapeSystem::basicShapeClipPath(EntityHandle handle, const ClipPath& clip,
+                                     CircleClipGeometryBudget& budget,
+                                     const std::optional<Box2d>& referenceBox) {
+  if (const auto* circle = std::get_if<CircleClipPath>(&clip.value)) {
+    return circleClipPath(handle, *circle, budget, referenceBox);
+  }
+  if (const auto* polygon = std::get_if<PolygonClipPath>(&clip.value)) {
+    return polygonClipPath(handle, *polygon, budget, referenceBox);
+  }
+  if (const auto* inset = std::get_if<InsetClipPath>(&clip.value)) {
+    return insetClipPath(handle, *inset, budget, referenceBox);
+  }
+  if (const auto* path = std::get_if<PathClipPath>(&clip.value)) {
+    return pathClipPath(handle, *path, budget, referenceBox);
+  }
+  if (const auto* geometryBox = std::get_if<GeometryBoxClipPath>(&clip.value)) {
+    return geometryBoxClipPath(handle, *geometryBox, budget, referenceBox);
+  }
+  return ellipseClipPath(handle, std::get<EllipseClipPath>(clip.value), budget, referenceBox);
+}
+
 Path ShapeSystem::circleClipPath(EntityHandle handle, const CircleClipPath& circle,
-                                 CircleClipGeometryBudget& budget) {
+                                 CircleClipGeometryBudget& budget,
+                                 const std::optional<Box2d>& referenceBox) {
   if (budget.rejected) {
     return {};
   }
-  const std::optional<Box2d> box = getCircleReferenceBox(handle, circle.box, budget);
+  const std::optional<Box2d> box =
+      referenceBox ? referenceBox : getCircleReferenceBox(handle, circle.box, budget);
   const auto* style = handle.try_get<ComputedStyleComponent>();
   if (!box || !style || !style->properties()) {
     return {};
@@ -1734,11 +1757,13 @@ Path ShapeSystem::circleClipPath(EntityHandle handle, const CircleClipPath& circ
 }
 
 Path ShapeSystem::ellipseClipPath(EntityHandle handle, const EllipseClipPath& ellipse,
-                                  CircleClipGeometryBudget& budget) {
+                                  CircleClipGeometryBudget& budget,
+                                  const std::optional<Box2d>& referenceBox) {
   if (budget.rejected) {
     return {};
   }
-  const std::optional<Box2d> box = getCircleReferenceBox(handle, ellipse.box, budget);
+  const std::optional<Box2d> box =
+      referenceBox ? referenceBox : getCircleReferenceBox(handle, ellipse.box, budget);
   const auto* style = handle.try_get<ComputedStyleComponent>();
   if (!box || !style || !style->properties()) {
     return {};
@@ -1766,7 +1791,8 @@ Path ShapeSystem::ellipseClipPath(EntityHandle handle, const EllipseClipPath& el
 }
 
 Path ShapeSystem::polygonClipPath(EntityHandle handle, const PolygonClipPath& polygon,
-                                  CircleClipGeometryBudget& budget) {
+                                  CircleClipGeometryBudget& budget,
+                                  const std::optional<Box2d>& referenceBox) {
   const std::size_t count = polygon.vertices.size();
   if (count > PolygonClipPath::kMaximumVertices || !budget.reserve(count * 2 + 1)) {
     return {};
@@ -1774,7 +1800,8 @@ Path ShapeSystem::polygonClipPath(EntityHandle handle, const PolygonClipPath& po
   if (count < 3) {
     return {};
   }
-  const std::optional<Box2d> box = getCircleReferenceBox(handle, polygon.box, budget);
+  const std::optional<Box2d> box =
+      referenceBox ? referenceBox : getCircleReferenceBox(handle, polygon.box, budget);
   const auto* style = handle.try_get<ComputedStyleComponent>();
   if (!box || !style || !style->properties()) {
     return {};
@@ -1784,11 +1811,13 @@ Path ShapeSystem::polygonClipPath(EntityHandle handle, const PolygonClipPath& po
 }
 
 Path ShapeSystem::insetClipPath(EntityHandle handle, const InsetClipPath& inset,
-                                CircleClipGeometryBudget& budget) {
+                                CircleClipGeometryBudget& budget,
+                                const std::optional<Box2d>& referenceBox) {
   if (!budget.reserve(inset.hasRoundedCorners() ? 27 : 9)) {
     return {};
   }
-  const std::optional<Box2d> box = getCircleReferenceBox(handle, inset.box, budget);
+  const std::optional<Box2d> box =
+      referenceBox ? referenceBox : getCircleReferenceBox(handle, inset.box, budget);
   const auto* style = handle.try_get<ComputedStyleComponent>();
   if (!box || !style || !style->properties()) {
     return {};
@@ -1818,11 +1847,13 @@ Path ShapeSystem::insetClipPath(EntityHandle handle, const InsetClipPath& inset,
 }
 
 Path ShapeSystem::geometryBoxClipPath(EntityHandle handle, const GeometryBoxClipPath& geometryBox,
-                                      CircleClipGeometryBudget& budget) {
+                                      CircleClipGeometryBudget& budget,
+                                      const std::optional<Box2d>& referenceBox) {
   if (!budget.reserve(9)) {
     return {};
   }
-  const std::optional<Box2d> box = getCircleReferenceBox(handle, geometryBox.box, budget);
+  const std::optional<Box2d> box =
+      referenceBox ? referenceBox : getCircleReferenceBox(handle, geometryBox.box, budget);
   if (!box || box->isEmpty()) {
     return {};
   }
@@ -1835,7 +1866,8 @@ Path ShapeSystem::geometryBoxClipPath(EntityHandle handle, const GeometryBoxClip
 }
 
 Path ShapeSystem::pathClipPath(EntityHandle handle, const PathClipPath& path,
-                               CircleClipGeometryBudget& budget) {
+                               CircleClipGeometryBudget& budget,
+                               const std::optional<Box2d>& referenceBox) {
   const std::size_t points = path.data.points().size();
   const std::size_t commands = path.data.commands().size();
   if (points > parser::PathParser::kMaximumPoints ||
@@ -1848,7 +1880,8 @@ Path ShapeSystem::pathClipPath(EntityHandle handle, const PathClipPath& path,
   if (!budget.reserve(2 * points + 2 * commands + 1)) {
     return {};
   }
-  const std::optional<Box2d> box = getCircleReferenceBox(handle, path.box, budget);
+  const std::optional<Box2d> box =
+      referenceBox ? referenceBox : getCircleReferenceBox(handle, path.box, budget);
   if (!box || !PathClipCoordinatesFit(path.data, box->topLeft)) {
     return {};
   }
