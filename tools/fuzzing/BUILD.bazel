@@ -1,17 +1,38 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
-py_test(
-    name = "reporting_safety_tests",
-    size = "medium",
-    srcs = [
-        "crash_reporter.py",
-        "fuzzer_sandbox.py",
-        "manage_corpus.py",
-        "run_continuous_fuzz.py",
-        "tests/test_reporting_safety.py",
-    ],
-    data = ["trigger_fuzz.sh"],
-    main = "tests/test_reporting_safety.py",
-    # The trigger and the sandbox exist on Linux only.
-    target_compatible_with = ["@platforms//os:linux"],
+py_library(
+    name = "fuzzing_tools",
+    srcs = glob(["*.py"]),
 )
+
+py_library(
+    name = "tool_test_case",
+    testonly = True,
+    srcs = ["tests/tool_test_case.py"],
+)
+
+# They start trigger_fuzz.sh, which runs on Linux only, like the sandbox of the fuzzers.
+_LINUX_TESTS = [
+    "tests/test_reporting_safety.py",
+]
+
+# One target for each test file, so a new file runs in CI without a change here.
+# tests/test_trigger_fuzz.py is not in the list yet, because it needs pytest.
+[
+    py_test(
+        name = test_file.removeprefix("tests/").removesuffix(".py"),
+        size = "small",
+        srcs = [test_file],
+        data = ["trigger_fuzz.sh"] if test_file in _LINUX_TESTS else [],
+        main = test_file,
+        target_compatible_with = ["@platforms//os:linux"] if test_file in _LINUX_TESTS else [],
+        deps = [
+            ":fuzzing_tools",
+            ":tool_test_case",
+        ],
+    )
+    for test_file in glob(
+        ["tests/test_*.py"],
+        exclude = ["tests/test_trigger_fuzz.py"],
+    )
+]

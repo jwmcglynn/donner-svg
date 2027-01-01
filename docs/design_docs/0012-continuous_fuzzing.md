@@ -327,7 +327,7 @@ commands that reproduce the crash, with the input as base64. It holds no path, a
 - Inputs over 24 KB, and inputs that look like they hold a credential or a local path, are not
   published.
 
-`tools/fuzzing:reporting_safety_tests` checks these rules.
+`bazel test //tools/fuzzing:test_reporting_safety` checks these rules.
 
 **Notifications:** Beyond GitHub Issues, support an optional webhook URL (configured in
 `~/.donner-fuzz/config.json`) for Slack/email/etc. notifications. The webhook receives a JSON
@@ -373,7 +373,7 @@ All persistent state lives under `~/.donner-fuzz/`:
 ## Testing and Validation
 
 - **Unit tests for Python scripts:** Test coverage plateau detection, stats parsing, crash
-  deduplication, and corpus merge logic. Use pytest.
+  deduplication, and corpus merge logic. `bazel test //tools/fuzzing:all` runs them.
 - **Integration test:** A small end-to-end test that builds one fuzzer, runs for 10 seconds,
   verifies corpus output and stats logging. Can run in CI.
 - **Manual validation:** Run the full harness on the VM and verify:
