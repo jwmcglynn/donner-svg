@@ -1403,7 +1403,7 @@ animation	val:rotate/auto-reverse	conformant	-	-	yes
 animation	val:rotate/number	conformant	-	-	yes
 animation	val:origin/default	conformant-untested	-	-	no
 animation	val:path/svg-path	conformant	-	-	yes
-animation	val:values/motion-coordinate-pairs	partial	low	S	yes
+animation	val:values/motion-coordinate-pairs	conformant	-	-	yes
 animation	val:href/mpath-path-element	conformant	-	-	yes
 animation	val:href/mpath-shape-element	conformant	-	-	yes
 animation	val:href/absent-parent-target	conformant	-	-	yes

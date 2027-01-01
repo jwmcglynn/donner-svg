@@ -661,7 +661,7 @@ std::optional<std::pair<std::string, std::string>> SampleOrdinaryOverride(
                                 transformComp, underlying, context, &budget);
   }
   auto motionSample = SampleAnimationMotion(registry, entity, *motionComp, sample.progress,
-                                            sample.iteration, budget);
+                                            sample.iteration, context, budget);
   std::string& motion = motionSample.transform;
   const auto [base, inserted] = motionBases.tryEmplace(target, underlying);
   const std::string& prefix = motionSample.additive ? underlying : base->second;
