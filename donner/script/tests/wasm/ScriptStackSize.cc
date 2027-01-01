@@ -25,6 +25,7 @@
 
 namespace {
 
+using donner::DiagnosticKind;
 using donner::ParseDiagnostic;
 using donner::ParseWarningSink;
 using donner::svg::SVGDocument;
@@ -79,7 +80,8 @@ void Print(std::string_view name, SVGDocument& document,
            std::span<const ParseDiagnostic> diagnostics) {
   std::ostringstream errors;
   for (const ParseDiagnostic& diagnostic : diagnostics) {
-    errors << '[' << diagnostic.reason << ']';
+    const bool isStack = diagnostic.kind == DiagnosticKind::ScriptLowStack;
+    errors << '[' << (isStack ? "stack: " : "") << diagnostic.reason << ']';
   }
   const bool ran = document.svgElement().getAttribute("ran").has_value();
   std::printf("%.*s ran=%d color=%s errors=%s\n", static_cast<int>(name.size()), name.data(), ran,

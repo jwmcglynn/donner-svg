@@ -4562,7 +4562,35 @@ std::string WithThousandsSeparators(std::size_t value) {
   return text;
 }
 
+/// Get the first line of a text in UTF-8, or the start of it if it is long.
+std::string StartOfFirstLine(std::string_view text) {
+  constexpr std::size_t kMaximumBytes = 160;
+  const std::string_view line = text.substr(0, text.find('\n'));
+  if (line.size() <= kMaximumBytes) {
+    return std::string(line);
+  }
+  std::size_t end = kMaximumBytes;
+  // INVARIANT: Do not cut a character. Its bytes after the first one are 10xxxxxx.
+  while (end > 0 && (static_cast<unsigned char>(line[end]) & 0xC0u) == 0x80u) {
+    --end;
+  }
+  return std::string(line.substr(0, end)) + "...";
+}
+
 }  // namespace
+
+std::string PreviewScriptMessageFor(const ParseDiagnostic& error) {
+  if (error.kind == DiagnosticKind::ScriptLowStack) {
+    return "The scripts of this document stopped, because the editor has too little free stack "
+           "memory for them. This is a fault of the editor, not of the document.";
+  }
+  std::string message = StartOfFirstLine(error.reason);
+  if (error.kind == DiagnosticKind::ScriptsStopped) {
+    message +=
+        ". All scripts of this document stopped. Click Edit, then Preview to start them again.";
+  }
+  return message;
+}
 
 DocumentLoadFailureNotice DocumentLoadFailureNoticeFor(std::string_view reason,
                                                        std::optional<std::size_t> line) {

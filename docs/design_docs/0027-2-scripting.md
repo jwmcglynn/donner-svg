@@ -233,8 +233,9 @@ options.runScripts = false;            // <script> elements stay in the document
   `Math.random` always gives the same sequence. The application can supply a real clock and a seed.
 - **Errors.** An exception ends that script or listener, and the next one runs. During parsing, errors
   go to the `ParseWarningSink`. Later ones are kept for `SVGDocument::takeScriptDiagnostics`, at most
-  100 of them, followed by the number that was dropped. The text of an exception is controlled by the
-  script, so an application must not trust it.
+  100 of them, followed by the number that was dropped. `ParseDiagnostic::kind` says if only one script
+  failed or if all scripts of the document ended. The text of an exception is controlled by the script,
+  so an application must not trust it.
 
 ### Calls from inside a call
 
@@ -439,6 +440,10 @@ in contrast to other events, and a `<tspan>` that turns `pointer-events` on in a
 gets no events. Preview sends the left mouse button and the keys that are held with it, but no other
 button, no wheel and no keyboard events. Seeking back in Preview does not undo what
 scripts did, and runs only their animation frames. Starting Preview again starts the scripts again.
+
+The bar with the playback controls shows the last error of a script. If all scripts stopped, it shows
+why instead, and how to start them again. `AsyncSVGDocument::previewScriptError` has this error, also
+if the scripts could not start and there is no copy.
 
 The editor calls the parser in several places. All of them use the options from
 `EditorParseOptions()`, which turns scripts off, or those for the copy. The lint check fails if a
