@@ -6,6 +6,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -605,34 +606,43 @@ TEST(TextDecorationStyle, LineOnASlopedPathIsTheTurnedLineOfTheText) {
       {"dy", "dy='0 0 5'", "XXXX"},
       {"two_spans", "", "XX<tspan>XX</tspan>"},
       {"right_to_left", "", "&#x5d0;&#x5d1;&#x5d2;"},
+      {"right_to_left_letter_spacing", "letter-spacing='6'", "&#x5d0;&#x5d1;&#x5d2;"},
       {"both_directions", "", "XX&#x5d0;&#x5d1;X"},
+      {"both_directions_letter_spacing", "letter-spacing='6'", "XX&#x5d0;&#x5d1;X"},
+      {"parts_of_a_span_apart", "",
+       "<tspan>XX &#x5d0;&#x5d1;</tspan><tspan>&#x5d2;&#x5d3;</tspan>"},
   };
   for (const Case& c : kCases) {
     const auto text = [&](std::string_view before, std::string_view after) {
       return "<text font-size='20' " + std::string(c.attributes) + ">" + std::string(before) +
              std::string(c.content) + std::string(after) + "</text>";
     };
+    // The number of paths is not compared, because text without a path puts separate lines in one.
+    const auto allPoints = [](std::string_view body, TextDecoration line,
+                              TextDecorationStyle style) {
+      std::vector<Vector2d> points;
+      for (const std::vector<Vector2d>& path : LinePoints(body, line, style)) {
+        points.insert(points.end(), path.begin(), path.end());
+      }
+      return points;
+    };
     for (const TextDecoration line :
          {TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough}) {
       for (const TextDecorationStyle style :
            {TextDecorationStyle::Solid, TextDecorationStyle::Dashed, TextDecorationStyle::Wavy}) {
-        const auto flat = LinePoints(text("", ""), line, style);
+        const auto flat = allPoints(text("", ""), line, style);
         ASSERT_THAT(flat, testing::Not(testing::IsEmpty())) << c.label;
-        for (const double degrees : {20.0, 45.0, 90.0, 135.0, 180.0, -60.0}) {
+        for (const double degrees : {0.0, 20.0, 45.0, 90.0, 135.0, 180.0, -60.0}) {
           SCOPED_TRACE(testing::Message()
                        << c.label << ", line " << static_cast<int>(line) << ", style "
                        << static_cast<int>(style) << ", " << degrees << " degrees");
-          const auto sloped = LinePoints(
+          const auto sloped = allPoints(
               SlopedPath(degrees) + text("<textPath href='#line'>", "</textPath>"), line, style);
           const Transform2d turn = Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad);
           ASSERT_THAT(sloped, testing::SizeIs(flat.size()));
           for (std::size_t i = 0; i < flat.size(); ++i) {
-            ASSERT_THAT(sloped[i], testing::SizeIs(flat[i].size())) << "path " << i;
-            for (std::size_t j = 0; j < flat[i].size(); ++j) {
-              EXPECT_THAT((sloped[i][j] - turn.transformPosition(flat[i][j])).length(),
-                          testing::Lt(1e-4))
-                  << "path " << i << ", point " << j;
-            }
+            EXPECT_THAT((sloped[i] - turn.transformPosition(flat[i])).length(), testing::Lt(1e-4))
+                << "point " << i;
           }
         }
       }
@@ -660,6 +670,105 @@ TEST(TextDecorationStyle, LineOnACurveCoversTheSpacing) {
     }
     EXPECT_THAT(lengths, testing::Pointwise(testing::DoubleNear(1e-4), c.lengths));
   }
+}
+
+/// All characters are equally wide. So on a curve, the line of right-to-left and mixed text is the
+/// line of left-to-right text: it covers the spacing from the first to the last glyph.
+TEST(TextDecorationStyle, LineOfRightToLeftTextOnACurveCoversTheSpacing) {
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+  };
+  constexpr Case kCases[] = {
+      {"right_to_left", "&#x5d0;&#x5d1;&#x5d2;&#x5d3;"},
+      {"right_to_left_first", "&#x5d0;&#x5d1;XX"},
+      {"right_to_left_last", "XX&#x5d0;&#x5d1;"},
+      {"right_to_left_in_the_middle", "X&#x5d0;&#x5d1;X"},
+  };
+  for (const int letterSpacing : {0, 4, -3}) {
+    for (const TextDecoration line :
+         {TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough}) {
+      const auto points = [&](std::string_view content) {
+        return LinePoints(
+            "<path id='arc' d='M10 60A40 40 0 0 1 90 60'/><text font-size='20' letter-spacing='" +
+                std::to_string(letterSpacing) + "'><textPath href='#arc'>" + std::string(content) +
+                "</textPath></text>",
+            line, TextDecorationStyle::Solid);
+      };
+      const auto expected = points("XXXX");
+      ASSERT_THAT(expected, testing::SizeIs(4));
+      for (const Case& c : kCases) {
+        SCOPED_TRACE(testing::Message() << c.label << ", line " << static_cast<int>(line)
+                                        << ", letter spacing " << letterSpacing);
+        const auto actual = points(c.content);
+        ASSERT_THAT(actual, testing::SizeIs(expected.size()));
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+          ASSERT_THAT(actual[i], testing::SizeIs(expected[i].size())) << "glyph " << i;
+          for (std::size_t j = 0; j < expected[i].size(); ++j) {
+            EXPECT_THAT((actual[i][j] - expected[i][j]).length(), testing::Lt(1e-4))
+                << "glyph " << i << ", point " << j;
+          }
+        }
+      }
+    }
+  }
+}
+
+/// A glyph that `rotate` turns on a path turns its part of the line with it. The part ends at the
+/// advance, or at the x coordinate of the next glyph if that is less, as in text without a path.
+TEST(TextDecorationStyle, RotatedGlyphOnAPathTurnsItsPartOfTheLine) {
+  constexpr double kAdvance = 10;
+  constexpr int kGlyphs = 4;
+  for (const int letterSpacing : {0, 6}) {
+    for (const double rotate : {30.0, 90.0, 180.0}) {
+      for (const double degrees : {0.0, 20.0, 45.0, 135.0, -60.0}) {
+        SCOPED_TRACE(testing::Message() << "rotate " << rotate << " on a path at " << degrees
+                                        << " degrees, letter spacing " << letterSpacing);
+        std::ostringstream text;
+        text << SlopedPath(degrees) << "<text font-size='20' rotate='" << rotate
+             << "' letter-spacing='" << letterSpacing
+             << "'><textPath href='#line'>XXXX</textPath></text>";
+        const auto points =
+            LinePoints(text.str(), TextDecoration::Underline, TextDecorationStyle::Solid);
+        ASSERT_THAT(points, testing::SizeIs(kGlyphs));
+        const double toRadians = MathConstants<double>::kDegToRad;
+        const Vector2d step =
+            Transform2d::Rotate(degrees * toRadians).transformVector({kAdvance + letterSpacing, 0});
+        const Transform2d turn = Transform2d::Rotate((degrees + rotate) * toRadians);
+        for (int i = 0; i < kGlyphs; ++i) {
+          const bool nextIsNearer = i + 1 < kGlyphs && step.x > 0;
+          const double length = nextIsNearer ? std::min(kAdvance, step.x) : kAdvance;
+          const std::array<Vector2d, 4> expected = {Vector2d(0, 1), Vector2d(length, 1),
+                                                    Vector2d(length, 3), Vector2d(0, 3)};
+          ASSERT_THAT(points[i], testing::SizeIs(expected.size()));
+          for (std::size_t j = 0; j < expected.size(); ++j) {
+            EXPECT_THAT(
+                (points[i][j] - step * static_cast<double>(i) - turn.transformVector(expected[j]))
+                    .length(),
+                testing::Lt(1e-4))
+                << "glyph " << i << ", point " << j;
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Glyphs beside a turned glyph keep a line without gaps.
+TEST(TextDecorationStyle, LineBesideARotatedGlyphOnASlopedPathHasNoGaps) {
+  const auto points = LinePoints(SlopedPath(45) +
+                                     "<text font-size='20' rotate='0 30 0' letter-spacing='2'>"
+                                     "<textPath href='#line'>XXXX</textPath></text>",
+                                 TextDecoration::Underline, TextDecorationStyle::Solid);
+  std::vector<double> lengths;
+  for (const std::vector<Vector2d>& piece : points) {
+    ASSERT_THAT(piece, testing::SizeIs(4));
+    lengths.push_back((piece[1] - piece[0]).length());
+  }
+  // The turned glyph ends 12 cos 45 units after its start, and the last two share a line.
+  EXPECT_THAT(lengths, testing::ElementsAre(testing::DoubleNear(12, 1e-4),
+                                            testing::DoubleNear(8.485281374, 1e-4),
+                                            testing::DoubleNear(22, 1e-4)));
 }
 
 /// The middle of a 4 pixel wide underline is opaque over the whole text and ends with it.

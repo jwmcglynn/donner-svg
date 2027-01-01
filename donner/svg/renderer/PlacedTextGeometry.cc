@@ -1167,7 +1167,8 @@ Transform2d LocalFromTurnedFrame(double rotateDegrees) {
 /// Calls `segment(left, baseline, right, rotation)` for each decoration segment of a horizontal run
 /// on a path, in the frame that is turned by `rotation` degrees. Glyphs on a straight part of the
 /// path share a segment, as they do on a line without a path. On a curve each glyph has its own,
-/// which goes on over the spacing up to the next glyph.
+/// which goes on over the spacing up to the next glyph. A glyph that `rotate` turns has its own
+/// too, up to \ref DecorationEnd.
 ///
 /// \p visual holds the glyphs in visual order if the run has bidirectional text, or else nothing.
 template <typename SegmentFn>
@@ -1188,16 +1189,26 @@ void ForEachPathSegment(const TextRun& run, std::span<const VisualDecorationGlyp
     TextGlyph glyph = source;
     glyph.xPosition = position.x;
     glyph.yPosition = position.y;
-    if (DecorationGlyphVisible(glyph)) {
+    const bool visible = DecorationGlyphVisible(glyph);
+    if (visible) {
       if (chunk == current.chunk && (visual.empty() || current.consecutive(glyph))) {
         current.right += spacingBeforeGlyph;
       }
       spacingBeforeGlyph = 0;
     }
+    const bool turned = visible && source.textPathLocalRotateDegrees.value_or(0) != 0;
+    if (turned) {
+      current.flush(withRotation);
+      const auto index = static_cast<std::size_t>(&source - run.glyphs.data());
+      glyph.xAdvance = DecorationEnd(run, index) - source.xPosition;
+    }
     if (!visual.empty()) {
       current.advance(glyph, withRotation);
-    } else if (DecorationGlyphVisible(glyph)) {
+    } else if (visible) {
       current.add(glyph, withRotation);
+    }
+    if (turned) {
+      current.flush(withRotation);
     }
     spacingBeforeGlyph += source.trailingSpacing;
   });
