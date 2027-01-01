@@ -20411,6 +20411,62 @@ TEST_F(RendererRegressionTests, MaskWithAContextPaintWithoutAPathDoesNotShowWhat
             <use href="#shapes" fill="url(#half)"/>)svg");
 }
 
+/// The same for a part of a text that has a context paint of its own. The text lies beside the
+/// middle pixel, so that pixel shows only whether the loss counts.
+TEST_F(RendererRegressionTests, MaskWithAContextPaintInATextPartWithoutAPathHidesItsContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kFill = R"svg(fill="url(#box)" stroke="none")svg";
+  struct Case {
+    std::string_view label;
+    std::string_view usePaint;
+    std::string_view part;
+    bool usesBox;
+  };
+  for (const Case& c : {
+           Case{"fill", kFill, R"svg(<tspan fill="context-fill">M</tspan>)svg", true},
+           Case{"stroke", R"svg(fill="none" stroke="url(#box)")svg",
+                R"svg(<tspan fill="none" stroke="context-stroke">M</tspan>)svg", true},
+           Case{"fill_from_stroke", R"svg(fill="none" stroke="url(#box)")svg",
+                R"svg(<tspan fill="context-stroke">M</tspan>)svg", true},
+           Case{"decoration", kFill,
+                R"svg(<tspan fill="context-fill" style="text-decoration: underline"><tspan
+                        fill="white">M</tspan></tspan>)svg",
+                true},
+           Case{"decoration_stroke", R"svg(fill="none" stroke="url(#box)")svg",
+                R"svg(<tspan fill="none" stroke="context-stroke"
+                        style="text-decoration: underline"><tspan fill="white"
+                        stroke="none">M</tspan></tspan>)svg",
+                true},
+           Case{"plain", kFill, R"svg(<tspan fill="white">M</tspan>)svg", false},
+           Case{"transparent", kFill,
+                R"svg(<tspan fill="context-fill" fill-opacity="0">M</tspan>)svg", false},
+           Case{"hidden", kFill,
+                R"svg(<tspan fill="context-fill" visibility="hidden">M</tspan>)svg", false},
+           Case{"user_space", R"svg(fill="url(#user)" stroke="none")svg",
+                R"svg(<tspan fill="context-fill">M</tspan>)svg", false},
+       }) {
+    for (const bool refused : {false, true}) {
+      SCOPED_TRACE(testing::Message() << c.label << ", refused=" << refused);
+      const std::string path = refused
+                                   ? PathOverTheLimit(R"svg(fill="none" stroke="none")svg")
+                                   : R"svg(<path d="M0 0H64V64H0Z" fill="none" stroke="none"/>)svg";
+      SVGDocument document = DocumentWithMask(
+          R"svg(<rect width="64" height="64" fill="white"/>
+                <linearGradient id="box"><stop stop-color="white"/><stop offset="1"/>
+                </linearGradient><linearGradient id="user" href="#box" gradientUnits="userSpaceOnUse"
+                  x2="64"/><defs><g id="shapes">)svg" +
+          path + R"svg(<text x="44" y="20" font-size="8" fill="white" stroke="none">M)svg" +
+          std::string(c.part) + R"svg(</text></g></defs><use href="#shapes" )svg" +
+          std::string(c.usePaint) + "/>");
+      const auto& budget = LimitPreparedPaths(document, kPreparedPathBytes);
+      ExpectMiddlePixelInEachFrame(document, refused && c.usesBox
+                                                 ? std::array<uint8_t, 4>{0, 0, 0, 0}
+                                                 : std::array<uint8_t, 4>{0, 128, 0, 255});
+      EXPECT_THAT(budget.rejected(), testing::Eq(refused));
+    }
+  }
+}
+
 /// A mask that is placed by the box of its element can show what it should hide if a path of the
 /// element is refused, so the element is hidden.
 TEST_F(RendererRegressionTests, GroupWithAMaskOnItsBoxIsHiddenWithoutItsPath) {

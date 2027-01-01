@@ -8158,20 +8158,17 @@ const components::PaintResolvedReference* PatternReference(
              : nullptr;
 }
 
-/// Calls \p show for each pattern that the glyphs and decorations of span \p index of \p text show,
-/// with whether it is a stroke, with its span pattern slot, and with whether it is the pattern of
-/// the element, which has the paint \p paint and needs no slot.
+/// Calls \p show for each paint that the glyphs and decorations of span \p index of \p text show,
+/// with whether it is a stroke, and with its span pattern slot. The element has the paint \p paint.
 template <typename Show>
-void ForEachPatternShownBySpan(const PaintParams& paint,
-                               const components::ComputedTextComponent& text, std::size_t index,
-                               const Show& show) {
+void ForEachPaintShownBySpan(const PaintParams& paint,
+                             const components::ComputedTextComponent& text, std::size_t index,
+                             const Show& show) {
   const components::ComputedTextComponent::TextSpan& span = text.spans[index];
   const auto showIfVisible = [&](const components::ResolvedPaintServer& server, bool forStroke,
                                  const std::optional<std::uint64_t>& slot, bool canLeaveMark) {
-    const auto* pattern = canLeaveMark ? PatternReference(server) : nullptr;
-    if (pattern != nullptr) {
-      const auto* own = PatternReference(forStroke ? paint.stroke : paint.fill);
-      show(forStroke, slot, own != nullptr && own->reference.handle == pattern->reference.handle);
+    if (canLeaveMark) {
+      show(server, forStroke, slot);
     }
   };
   showIfVisible(span.ownsFill() ? span.resolvedFill : paint.fill, /*forStroke=*/false,
@@ -8190,6 +8187,25 @@ void ForEachPatternShownBySpan(const PaintParams& paint,
         decoration.strokeWidth > 0.0 && CanLeaveMark(decoration.stroke, paint.currentColor,
                                                      decoration.strokeOpacity * span.opacity));
   }
+}
+
+/// Calls \p show for each pattern that the glyphs and decorations of span \p index of \p text show,
+/// with whether it is a stroke, with its span pattern slot, and with whether it is the pattern of
+/// the element, which has the paint \p paint and needs no slot.
+template <typename Show>
+void ForEachPatternShownBySpan(const PaintParams& paint,
+                               const components::ComputedTextComponent& text, std::size_t index,
+                               const Show& show) {
+  ForEachPaintShownBySpan(
+      paint, text, index,
+      [&](const components::ResolvedPaintServer& server, bool forStroke,
+          const std::optional<std::uint64_t>& slot) {
+        if (const auto* pattern = PatternReference(server)) {
+          const auto* own = PatternReference(forStroke ? paint.stroke : paint.fill);
+          show(forStroke, slot,
+               own != nullptr && own->reference.handle == pattern->reference.handle);
+        }
+      });
 }
 
 /// Whether a draw of a text with \p params draws something of its span \p span.
@@ -8276,15 +8292,28 @@ bool SpanGlyphsCanLeaveMark(const PaintParams& paint, const components::Computed
          TextRunStrokeCanLeaveMark(paint, text, index);
 }
 
-/// Whether a draw of \p text with \p params lacks something of its span \p index because of a
-/// limit.
+/// Whether span \p index of \p text shows a paint that is placed by an incomplete box.
+bool SpanShowsPaintOfIncompleteBox(const PaintParams& paint,
+                                   const components::ComputedTextComponent& text,
+                                   std::size_t index) {
+  bool result = false;
+  ForEachPaintShownBySpan(paint, text, index,
+                          [&](const components::ResolvedPaintServer& server, bool /*forStroke*/,
+                              const std::optional<std::uint64_t>& /*slot*/) {
+                            result = result || IsPaintPlacedByIncompleteBox(server);
+                          });
+  return result;
+}
+
+/// Whether a draw of \p text with \p params lacks something of its span \p index, or shows it in
+/// the wrong place, because of a limit.
 bool LosesSpan(const PaintParams& paint, const components::ComputedTextComponent& text,
                const TextParams& params, std::size_t index) {
   const components::ComputedTextComponent::TextSpan& span = text.spans[index];
   if (span.opacity <= 0.0 || !DrawsSpan(span, params)) {
     return false;
   }
-  return span.lostDecorations ||
+  return span.lostDecorations || SpanShowsPaintOfIncompleteBox(paint, text, index) ||
          (span.textPathRefused && SpanGlyphsCanLeaveMark(paint, text, index));
 }
 #endif
