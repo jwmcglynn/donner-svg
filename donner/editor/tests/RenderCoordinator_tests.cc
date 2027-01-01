@@ -297,14 +297,12 @@ TEST(RenderCoordinatorPolicyTest, RejectedOverviewKeepsCoverageDemandBehindOther
 }
 
 TEST(RenderCoordinatorPolicyTest, PendingSelectedLayerRasterizationBypassesViewportDefer) {
-  const Entity selectedEntity = static_cast<Entity>(7);
-
-  EXPECT_TRUE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+  EXPECT_TRUE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/false,
       /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/false));
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+  EXPECT_FALSE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/false,
       /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/true))
       << "A style/fill edit marks the selected layer pixels stale; the coordinator must request "
@@ -312,31 +310,25 @@ TEST(RenderCoordinatorPolicyTest, PendingSelectedLayerRasterizationBypassesViewp
          "viewport.";
 }
 
-TEST(RenderCoordinatorPolicyTest, SelectedViewportRefreshDeferRequiresEveryPredicate) {
-  const Entity selectedEntity = static_cast<Entity>(7);
-
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      entt::null, /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+TEST(RenderCoordinatorPolicyTest, ViewportRefreshDeferRequiresEveryPredicate) {
+  EXPECT_FALSE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/true, /*currentVersion=*/8, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/false,
       /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/false));
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/true, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+  EXPECT_FALSE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/false, /*currentVersion=*/9, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/false,
       /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/false));
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/false, /*currentVersion=*/9, /*displayedDocVersion=*/8,
-      /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/false,
-      /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/false));
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+  EXPECT_FALSE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/false, /*rasterViewportSettled=*/false,
       /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/false));
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+  EXPECT_FALSE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/true,
       /*needsOverviewInfill=*/false, /*pendingSelectedLayerRasterization=*/false));
-  EXPECT_FALSE(ShouldDeferSelectedViewportRefresh(
-      selectedEntity, /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
+  EXPECT_FALSE(ShouldDeferViewportRefresh(
+      /*hasActiveDrag=*/false, /*currentVersion=*/8, /*displayedDocVersion=*/8,
       /*hasCachedPresentation=*/true, /*rasterViewportSettled=*/false,
       /*needsOverviewInfill=*/true, /*pendingSelectedLayerRasterization=*/false));
 }
