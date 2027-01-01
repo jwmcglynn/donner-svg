@@ -268,6 +268,9 @@ public:
     /// when a vertical alternate keeps it upright. Unset, which also means sideways, when the
     /// backend does not look for alternates.
     std::optional<bool> verticalTrSideways;
+    /// Whether this is the missing glyph of a character for which a limit ended the search for a
+    /// font. Backends leave it unset.
+    bool searchRefused = false;
 
     /// Prints every field, for debugging and test failure messages.
     friend std::ostream& operator<<(std::ostream& os, const ShapedGlyph& glyph) {
@@ -278,6 +281,9 @@ public:
          << ", fontSizeScale=" << glyph.fontSizeScale;
       if (glyph.verticalTrSideways.has_value()) {
         os << ", verticalTrSideways=" << (*glyph.verticalTrSideways ? "true" : "false");
+      }
+      if (glyph.searchRefused) {
+        os << ", searchRefused=true";
       }
       return os << "}";
     }

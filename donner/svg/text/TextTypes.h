@@ -175,7 +175,9 @@ struct TextRun {
       false;  ///< True when this run's first chunk was jointly shaped with the preceding run.
   /// Whether the text shaped jointly with the preceding run goes from right to left.
   bool joinedRightToLeft = false;
-  bool refused = false;  ///< Whether a limit removed the glyphs of this run.
+  /// Whether a limit removed the glyphs of this run, or ended the search for a font of one of its
+  /// characters, which then has no glyph.
+  bool refused = false;
   std::shared_ptr<const StretchedTextPath> stretchedTextPath;  ///< Shared nonlinear path mapping.
   WritingMode writingMode = WritingMode::HorizontalTb;  ///< Layout frame for ordinary decorations.
 };

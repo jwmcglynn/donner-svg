@@ -2012,15 +2012,24 @@ public:
   /// the path it is on.
   static bool clipLacksTextContent(EntityHandle text) {
     const auto& computed = text.get<ComputedTextComponent>();
-    return computed.lacksContent ||
-           std::ranges::any_of(computed.spans, [&](const ComputedTextComponent::TextSpan& span) {
-             if (!span.textPathRefused || span.start == span.end) {
-               return false;
-             }
-             const auto* style =
-                 text.registry()->try_get<ComputedStyleComponent>(span.sourceEntity);
-             return style == nullptr || clipChildIsVisible(*style->properties(), true);
-           });
+    if (computed.lacksContent) {
+      return true;
+    }
+    const auto* geometry = text.try_get<ComputedTextGeometryComponent>();
+    for (std::size_t i = 0; i < computed.spans.size(); ++i) {
+      const ComputedTextComponent::TextSpan& span = computed.spans[i];
+      const bool refused =
+          span.textPathRefused ||
+          (geometry != nullptr && i < geometry->runs.size() && geometry->runs[i].refused);
+      if (!refused || span.start == span.end) {
+        continue;
+      }
+      const auto* style = text.registry()->try_get<ComputedStyleComponent>(span.sourceEntity);
+      if (style == nullptr || clipChildIsVisible(*style->properties(), true)) {
+        return true;
+      }
+    }
+    return false;
   }
 #endif
 

@@ -7409,6 +7409,9 @@ public:
   /// Number of retained coverage answers.
   std::size_t entries() const { return cache_.size(); }
 
+  /// Number of queries that a spent grant refused.
+  std::size_t refusals() const { return refusals_; }
+
   /// Whether \p font maps \p codepoint, from the cache or one budgeted backend query.
   bool covers(const TextBackend& backend, FontHandle font, float sizePx, uint32_t codepoint,
               Purpose purpose) {
@@ -7418,6 +7421,7 @@ public:
       return cached->second;
     }
     if (exhausted(purpose)) {
+      ++refusals_;
       return false;
     }
     --remaining_[static_cast<size_t>(purpose)];
@@ -7447,6 +7451,7 @@ private:
   std::unordered_map<uint64_t, bool> cache_;
   size_t granted_ = 0;                 ///< Queries granted for each purpose.
   std::array<size_t, 2> remaining_{};  ///< Queries left, by \ref Purpose.
+  std::size_t refusals_ = 0;
 };
 
 /**
@@ -8357,13 +8362,16 @@ public:
     if (!clusters.anyNotdef && !needsUnicodeRangeSplit) {
       return primary;
     }
+    unsearchedClusters_.clear();
     std::vector<Item> items = itemize(chunk, clusters);
     if (items.size() == 1 && items.front().face == run_.font) {
+      markUnsearchedGlyphs(primary);
       return primary;
     }
     const bool backward = BackwardShapedGroups(primary);
     auto result = shapeItems(items, chunk, context, faces, orientation, backward);
     result.backward = backward;
+    markUnsearchedGlyphs(result);
     return result;
   }
 
@@ -8382,6 +8390,8 @@ private:
   struct ClusterMatch {
     FontHandle face;          ///< Unset when no face covers the start of the cluster.
     size_t coveredBytes = 0;  ///< Length of the covered part.
+    /// Whether a limit ended the search before a face that covers the whole cluster was found.
+    bool searchRefused = false;
   };
 
   /// Per-byte flags from the primary shaping of one chunk.
@@ -8440,6 +8450,7 @@ private:
       appendItem(items, {{start, end}, match.face, std::nullopt});
       return;
     }
+    noteUnsearched(match, {start, end});
     const FontHandle unmatched = fallbackWhenUnmatched(start, end);
     if (primaryDraws || !match.face || composesCluster(unmatched, start, end)) {
       appendItem(items, {{start, end}, unmatched, std::nullopt});
@@ -8470,8 +8481,10 @@ private:
     appendItem(items, {{cluster.byteStart, position}, match.face, std::nullopt});
     while (position < cluster.byteEnd) {
       const size_t end = characterEnd(position, cluster.byteEnd);
-      FontHandle face = matchCluster(position, end, Purpose::Part).face;
+      const ClusterMatch part = matchCluster(position, end, Purpose::Part);
+      FontHandle face = part.face;
       if (!face) {
+        noteUnsearched(part, cluster);
         // INVARIANT: A character that no face has stays with the face before it, which draws it as
         // a missing glyph or as a part of a composed one.
         const FontHandle previous = items.back().face;
@@ -8481,6 +8494,40 @@ private:
       appendItem(items, {{position, end}, face, cluster});
       position = end;
     }
+  }
+
+  /// Remembers \p cluster if a limit ended the search of \p match. Clusters come in logical order.
+  void noteUnsearched(const ClusterMatch& match, const ChunkRange& cluster) const {
+    if (!match.searchRefused) {
+      return;
+    }
+    if (!unsearchedClusters_.empty() && unsearchedClusters_.back().byteEnd >= cluster.byteStart) {
+      unsearchedClusters_.back().byteEnd = cluster.byteEnd;
+    } else {
+      unsearchedClusters_.push_back(cluster);
+    }
+  }
+
+  /// Marks the missing glyphs of \p run that are in the \ref unsearchedClusters_.
+  void markUnsearchedGlyphs(TextBackend::ShapedRun& run) const {
+    if (unsearchedClusters_.empty()) {
+      return;
+    }
+    for (TextBackend::ShapedGlyph& glyph : run.glyphs) {
+      if (glyph.glyphIndex == 0) {
+        glyph.searchRefused = isUnsearched(glyph.cluster);
+      }
+    }
+  }
+
+  /// Whether the character at \p byte is in one of the \ref unsearchedClusters_ and needs a glyph.
+  bool isUnsearched(size_t byte) const {
+    const auto next =
+        std::ranges::upper_bound(unsearchedClusters_, byte, {}, &ChunkRange::byteStart);
+    if (next == unsearchedClusters_.begin() || byte >= std::prev(next)->byteEnd) {
+      return false;
+    }
+    return !IsClusterJoiner(decodeUtf8(text_, byte));
   }
 
   /// Adds \p item to \p items, or extends the last one when both are drawn together.
@@ -8704,11 +8751,18 @@ private:
       // INVARIANT: Check the coverage first, because a backend may report `.notdef` for a joiner
       // that the face need not map. Resolve the candidates before the exhaustion check, because
       // that applies the element's minimum grant.
+      const size_t refusalsBefore = fallback_.coverage.refusals();
       const size_t primaryBytes = composite_ ? 0 : coveredBytes(run_.font, start, end, purpose);
       if (primaryBytes == end - start) {
         entry->second = {run_.font, primaryBytes};
-      } else if (!candidates().empty() && !fallback_.coverage.exhausted(purpose)) {
-        entry->second = findMatch(start, end, primaryBytes, purpose);
+      } else if (!candidates().empty()) {
+        const bool exhausted = fallback_.coverage.exhausted(purpose);
+        if (!exhausted) {
+          entry->second = findMatch(start, end, primaryBytes, purpose);
+        }
+        entry->second.searchRefused =
+            entry->second.coveredBytes != end - start &&
+            (exhausted || fallback_.coverage.refusals() != refusalsBefore);
       }
     }
     return entry->second;
@@ -8850,6 +8904,9 @@ private:
   mutable std::unordered_map<std::string_view, ClusterMatch> clusterMatches_;
   /// Matches for parts of clusters, keyed in the same way.
   mutable std::unordered_map<std::string_view, ClusterMatch> partMatches_;
+  /// The clusters of the last fragment for which a limit ended the search for a face, in logical
+  /// order. Adjacent ones are joined.
+  mutable std::vector<ChunkRange> unsearchedClusters_;
   mutable std::vector<FontHandle> candidates_;
   /// Number of \ref candidates_ that belong to the listed families. They come first.
   mutable size_t listedCandidates_ = 0;
@@ -11514,6 +11571,7 @@ private:
     glyph.verticalInlineOffset = glyph.yPosition - state.penY;
     glyph.xPosition += state.verticalBaselineOffset;
     rotateDetachedVerticalMark(state, glyph);
+    state.run.refused = state.run.refused || shapedGlyph.searchRefused;
     if (state.span->pathSpline) {
       glyph.xPosition -= state.penX;
       glyph.yPosition -= state.penY;
@@ -11639,6 +11697,7 @@ private:
     TextGlyph glyph = makeHorizontalGlyph(state, shapedGlyph, positioningCluster, charIndex);
     glyph.font = prepared.face(glyphIndex);
     rotateDetachedMark(state, hasAbsoluteX, hasAbsoluteY, glyph);
+    state.run.refused = state.run.refused || shapedGlyph.searchRefused;
     recordBidiPlacement(state, prepared, glyphIndex, codepoint, positioningCluster, glyph);
     glyph.trailingSpacing = spacingAfter(state, prepared, glyphIndex, codepoint);
     state.run.glyphs.push_back(glyph);
