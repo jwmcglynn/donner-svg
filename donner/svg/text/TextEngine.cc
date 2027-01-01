@@ -13305,9 +13305,9 @@ private:
   static bool sameDecorationOrigin(const components::TextDecorationOrigin& a,
                                    const components::TextDecorationOrigin& b) {
     const auto originTuple = [](const components::TextDecorationOrigin& o) {
-      return std::tie(o.lines, o.fillOpacity, o.strokeOpacity, o.strokeWidth, o.paintOrder, o.style,
-                      o.thickness, o.underlineOffset, o.underlinePosition, o.fillPatternSlot,
-                      o.strokePatternSlot);
+      return std::tie(o.lines, o.fillOpacity, o.strokeOpacity, o.strokeWidth, o.paintOrder.order,
+                      o.style, o.thickness, o.underlineOffset, o.underlinePosition,
+                      o.fillPatternSlot, o.strokePatternSlot);
     };
     const bool sameFont =
         a.font.has_value() == b.font.has_value() &&
@@ -13346,7 +13346,7 @@ private:
     const auto paintTuple = [](const TextSpan& s) {
       return std::tie(s.hasComputedPaint, s.fillPatternSlot, s.strokePatternSlot, s.fillOpacity,
                       s.strokeOpacity, s.strokeWidth, s.strokeLinecap, s.strokeLinejoin,
-                      s.strokeMiterLimit, s.strokeDashOffset, s.opacity, s.paintOrder,
+                      s.strokeMiterLimit, s.strokeDashOffset, s.opacity, s.paintOrder.order,
                       s.textDecoration, s.emphasis, s.letterSpacingPx, s.wordSpacingPx);
     };
     const auto dashA = span.strokeDashLengths();
@@ -13971,6 +13971,17 @@ Path TextEngine::colrBoxOutline(FontHandle font, int glyphIndex, const Box2d& bo
              ? transformPath(outline,
                              Transform2d::SkewX(-std::atan(TextBackend::kSyntheticObliqueSlant)))
              : outline;
+}
+
+Transform2d TextEngine::colrLayerPixelFromGradient(FontHandle font, const ColrGlyphLayer& layer,
+                                                   float scale, bool allowSyntheticOblique,
+                                                   const FontVariationSettings& variations) const {
+  const Transform2d pixelFromGradient =
+      layer.glyphFromGradient * Transform2d::Scale(Vector2d(scale, -scale));
+  return allowSyntheticOblique && backend_->synthesizesOblique(font, layer.glyphIndex, variations)
+             ? pixelFromGradient *
+                   Transform2d::SkewX(-std::atan(TextBackend::kSyntheticObliqueSlant))
+             : pixelFromGradient;
 }
 #endif
 

@@ -1113,6 +1113,28 @@ TEST_F(DomBindingsTest, InvalidAttributeNamesChangeNothing) {
   EXPECT_THAT(view.sourceText(), Eq(source));
 }
 
+/// The objects of the elements stay until the engine ends, so they count in its memory.
+TEST_F(DomBindingsTest, SearchEndsAtTheFirstElementThatDoesNotFit) {
+  constexpr std::size_t kLimit = 512 * 1024;
+  std::string contents;
+  for (int i = 0; i < 6000; ++i) {
+    contents += "<g/>";
+  }
+  ScriptOptions options = TestOptions();
+  options.limits.memoryBytes = kLimit;
+  load(contents, std::move(options));
+
+  std::size_t memoryUsed = 0;
+  // The engine ends after the outer call, so its memory can still be read after the search.
+  const std::optional<ScriptError> error = bindings->engine().call([&](JSContext*) {
+    EXPECT_THAT(run("document.querySelectorAll('*')"), IsError(ScriptErrorType::Stopped));
+    memoryUsed = bindings->engine().memoryUsed();
+    return true;
+  });
+  EXPECT_THAT(error, IsError(ScriptErrorType::MemoryLimit));
+  EXPECT_THAT(memoryUsed, testing::AllOf(testing::Gt(kLimit / 2), testing::Lt(kLimit * 9 / 8)));
+}
+
 TEST_F(DomBindingsTest, TooLittleMemory) {
   ScriptOptions options = TestOptions();
   options.limits.memoryBytes = 64 * 1024;

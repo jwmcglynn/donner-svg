@@ -57,6 +57,30 @@ std::vector<std::string> LayerNames(const PsdImportResult& result) {
   return names;
 }
 
+/// Adds the names of the layers and groups in \p parent to \p names, without the hidden ones.
+void AddVisibleLayerNames(const xml::XMLNode& parent, std::vector<std::string>& names) {
+  for (auto child = parent.firstChild(); child; child = child->nextSibling()) {
+    if (child->getAttribute("display") == "none") {
+      continue;
+    }
+    if (const auto name = child->getAttribute("data-name")) {
+      names.push_back(name->str());
+    }
+    AddVisibleLayerNames(*child, names);
+  }
+}
+
+/// Returns the names of the layers and groups that \p result shows, in the order of the SVG.
+std::vector<std::string> VisibleLayerNames(const PsdImportResult& result) {
+  const auto document = xml::XMLParser::Parse(result.svg);
+  if (document.hasError()) {
+    return {"invalid XML: " + document.error().reason.str()};
+  }
+  std::vector<std::string> names;
+  AddVisibleLayerNames(document.result().root(), names);
+  return names;
+}
+
 /// Returns the codes of the warnings of \p result.
 std::vector<std::string> WarningCodes(const PsdImportResult& result) {
   std::vector<std::string> codes;
@@ -70,6 +94,12 @@ std::vector<std::string> WarningCodes(const PsdImportResult& result) {
 template <typename Matcher>
 auto HasLayers(const Matcher& names) {
   return testing::ResultOf("layer names", LayerNames, names);
+}
+
+/// Matches an import result that shows layers and groups with names that match \p names.
+template <typename Matcher>
+auto HasVisibleLayers(const Matcher& names) {
+  return testing::ResultOf("names of visible layers", VisibleLayerNames, names);
 }
 
 /// Matches an import result whose warnings have codes that match \p codes.
@@ -1838,6 +1868,51 @@ TEST(PsdImportTest, KeepsTheLayersWhenOnlyHiddenOnesAreMissing) {
         ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, testCase.layers), testCase.options);
     EXPECT_THAT(result, HoldsValue(AllOf(HasLayers(Eq(testCase.remaining)),
                                          HasWarnings(ElementsAre(Eq(testCase.warning))))));
+  }
+}
+
+TEST(PsdImportTest, HidesClippedLayersWithAHiddenBaseThatGivesNoClipShape) {
+  const LayerSpec small = MakeSmall8BitLayer("Small");
+  LayerSpec clipped = MakeSmall8BitLayer("Clipped");
+  clipped.clipping = 1;
+  LayerSpec hiddenLarge = MakeFlatLayers(128, 1).front();
+  hiddenLarge.flags = 0x02;
+  LayerSpec groupStart;
+  groupStart.name = "</Layer group>";
+  groupStart.additionalInfo = MakeSectionDividerBlock(3);
+  LayerSpec group;
+  group.name = "Group";
+  group.additionalInfo = MakeSectionDividerBlock(1);
+  LayerSpec hiddenGroup = group;
+  hiddenGroup.flags = 0x02;
+  const LayerSpec inner = MakeSmall8BitLayer("Inner");
+  const struct {
+    std::string_view name;
+    std::vector<LayerSpec> layers;
+    std::vector<std::string> all;
+    std::vector<std::string> visible;
+  } cases[] = {
+      {"hidden layer that is too large",
+       {small, hiddenLarge, clipped},
+       {"Small", "Clipped"},
+       {"Small"}},
+      {"hidden group",
+       {small, groupStart, inner, hiddenGroup, clipped},
+       {"Small", "Group", "Inner", "Clipped"},
+       {"Small"}},
+      {"visible group",
+       {small, groupStart, inner, group, clipped},
+       {"Small", "Group", "Inner", "Clipped"},
+       {"Small", "Group", "Inner", "Clipped"}},
+  };
+  PsdImportOptions options;
+  options.limits.maxRasterEmbedPixels = 16;
+  for (const auto& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    EXPECT_THAT(
+        ImportPsdToSvg(BuildPsdWithGlobalBlocks(4, 8, {}, testCase.layers), options),
+        HoldsValue(AllOf(HasLayers(Eq(testCase.all)), HasVisibleLayers(Eq(testCase.visible)),
+                         HasWarnings(Contains("clipping_base_unavailable")))));
   }
 }
 

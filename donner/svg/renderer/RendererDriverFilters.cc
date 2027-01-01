@@ -23,6 +23,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/AttachedIdLookup.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
@@ -1112,6 +1113,10 @@ CollectedFilterStages collectFilterStages(Registry& registry,
     if (effect.is<FilterEffect::ElementReference>()) {
       const auto reference =
           resolveFilterReference(registry, effect.get<FilterEffect::ElementReference>());
+      if (!reference && components::IsReferenceLost(
+                            registry, effect.get<FilterEffect::ElementReference>().reference)) {
+        return {.status = FilterStageStatus::Rejected};
+      }
       if (!reference) {
         // INVARIANT: One invalid URL invalidates the entire CSS filter chain.
         return {.status = FilterStageStatus::Resolved};
@@ -1471,8 +1476,28 @@ std::optional<std::size_t> RendererDriver::preparedFilterStageCount(Entity entit
   return it != filters_->graphs.end() ? std::optional(it->second.size()) : std::nullopt;
 }
 
-bool RendererDriver::preparedFilterLostContent(Entity entity) const {
-  return filters_->withLostContent.contains(entity);
+components::FilterStandardInputUsage RendererDriver::preparedFilterInputs(Entity entity) const {
+  components::FilterStandardInputUsage result;
+  const auto it = filters_->graphs.find(entity);
+  if (it == filters_->graphs.end()) {
+    return result;
+  }
+  for (const components::FilterGraph& graph : it->second) {
+    const components::FilterStandardInputUsage usage = components::StandardInputUsage(graph);
+    result.sourceAlpha |= usage.sourceAlpha;
+    result.fillPaint |= usage.fillPaint;
+    result.strokePaint |= usage.strokePaint;
+    result.backgroundImage |= usage.backgroundImage;
+    result.backgroundAlpha |= usage.backgroundAlpha;
+  }
+  return result;
+}
+
+bool RendererDriver::preparedFilterLostContent(
+    Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance) {
+  return filters_->withLostContent.contains(entity) ||
+         (instance.resolvedFilter.has_value() && boxLacksContent(registry, instance) &&
+          FilterResolvesAgainstObjectBounds(registry, *instance.resolvedFilter));
 }
 
 std::uint64_t RendererDriver::preparedFilterReplayWork(Entity entity) const {
@@ -2197,6 +2222,7 @@ void RendererDriver::materializeSvgFeImage(SVGDocument& subDocument,
 
   RendererDriver subDriver(*offscreen, verbose_, nullptr, externalUseStyleWork_, warningSink_);
   subDriver.renderingSize_ = targetSize;
+  subDriver.openOffscreenReferences_ = openOffscreenReferences_;
   subDriver.filters_->budget = filters_->budget;
   subDriver.filters_->cacheWrites = filters_->cacheWrites;
   subDriver.filters_->observations = filters_->observations;
@@ -2290,6 +2316,7 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
         .preserveAspectRatio = imageNode->preserveAspectRatio,
         .media = {components::DocumentMediaEnvironment(registry).settings, *userSize},
         .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
+        .openOffscreenReferences = openOffscreenReferences_,
     };
     materializeSvgFeImage(subDoc, *imageNode, std::move(cacheKey), targetSize, *imageBytes,
                           registry, hostEntity);
@@ -2450,6 +2477,7 @@ void RendererDriver::renderFeImageFragmentNode(
       .media = components::DocumentMediaEnvironment(registry),
       .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
       .activeFragments = std::move(activeFragments),
+      .openOffscreenReferences = openOffscreenReferences_,
   };
   // INVARIANT: External <use> lends its inherited paints to this document without changing its
   // revision. The same target can have a different fill even in the next occurrence of this frame.
@@ -2496,6 +2524,7 @@ void RendererDriver::renderFeImageFragmentNode(
 
   RendererDriver subDriver(*offscreen, verbose_, nullptr, externalUseStyleWork_, warningSink_);
   subDriver.renderingSize_ = renderingSize_;
+  subDriver.openOffscreenReferences_ = openOffscreenReferences_;
   subDriver.filters_->fragmentGuard = filters_->fragmentGuard;
   subDriver.filters_->fragmentDepth = filters_->fragmentDepth + 1;
   subDriver.filters_->budget = filters_->budget;

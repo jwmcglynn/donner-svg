@@ -452,6 +452,27 @@ TEST(TextToOutlines, PreservesStyleAndPaintOrder) {
   EXPECT_LT(groupPos, overPos);
 }
 
+TEST(TextToOutlines, PaintReferenceKeepsItsFallback) {
+  for (const auto& [authored, expected] : std::vector<std::pair<std::string, std::string>>{
+           {"url(#missing)", "url(#missing)"},
+           {"url(#missing) none", "url(#missing) none"},
+           {"url(#missing) red", "url(#missing) #ff0000"}}) {
+    SCOPED_TRACE(authored);
+    svg::SVGDocument document = Parse(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+<text id="t" x="10" y="120" font-size="64" fill=")" +
+        authored + R"(">SVG</text>
+</svg>)");
+    svg::SVGElement text = TextElement(document);
+
+    ConvertTextToOutlinesResult result = convertTextToOutlines(document, text);
+    ASSERT_THAT(result.ok, testing::IsTrue()) << result.error;
+
+    svg::SVGDocument reparsed = Parse(ApplyConversion(document, text, result));
+    EXPECT_THAT(Attribute(reparsed, "#t_outlines", "fill"), Optional(expected));
+  }
+}
+
 // `opacity` on the text root and on its spans: the outline group carries the text root's own
 // opacity, and each converted run folds the product of the opacities between its source span and
 // that root into its `fill-opacity`, as the renderer folds it into the run's paint alpha. The two

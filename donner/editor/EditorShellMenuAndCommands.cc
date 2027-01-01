@@ -497,6 +497,7 @@ ToolbarPaintSlotState ToolbarPaintSlotStateForPaintServer(const svg::PaintServer
     state.isCustom = true;
     state.reference = ToolbarPaintReferenceStateFor(document, source, ref.reference);
     state.reference->fallback = ref.fallback;
+    state.reference->hasNoneFallback = ref.hasNoneFallback;
     if (ref.fallback.has_value()) {
       state.color = ref.fallback->resolve(currentColor, 1.0f);
     }
@@ -1153,6 +1154,7 @@ void EditorShell::resetPreviewPointer() {
   previewPressedDoubleClick_ = false;
   previewPressedPoint_.reset();
   previewPointerOverflow_ = false;
+  previewCursor_ = {};
 }
 
 namespace {
@@ -1352,6 +1354,28 @@ bool EditorShell::canApplyPreviewPointerInput() const {
   return animationPreview_ && !animationResetPending_ && animationFramePresented() &&
          !renderCoordinator_.renderWorker().isBusy() &&
          animationPreviewDocumentGeneration_ == app_.document().documentGeneration();
+}
+
+void EditorShell::updatePreviewCursor() {
+  // INVARIANT: The query waits for the document. Skip the frame if another thread has it, or this
+  // thread stops until that one is done.
+  if (!previewPointerInput_.documentPoint || !canApplyPreviewPointerInput() ||
+      previewPointerInput_.documentGeneration != app_.document().documentGeneration() ||
+      !app_.document().presentedDocument().tryWriteAccess()) {
+    return;
+  }
+  const PreviewCursor::Query query{
+      .documentPoint = *previewPointerInput_.documentPoint,
+      .frameVersion = app_.document().currentFrameVersion(),
+      .deviceScaleFactor = RotateCursorSet::DocumentCursorScale(window_.contentScale().x),
+  };
+  SetImGuiOsCursorManagementEnabled(
+      !previewCursor_.update(app_.document().presentedDocument(), query, rotateCursorSet_));
+}
+
+bool EditorShell::keepsCanvasCursor(bool showPanCursor) const {
+  return showPanCursor ||
+         (previewPointerInput_.point.has_value() && rotateCursorSet_.showsDocumentCursor());
 }
 
 bool EditorShell::hasPreviewPointerChanges() const {

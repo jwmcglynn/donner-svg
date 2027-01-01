@@ -344,6 +344,8 @@ struct PreparedColrLayer {
   Path path;
   std::optional<css::RGBA> color;
   double foregroundAlpha = 1.0;
+  std::optional<InlineGradient> gradient;  ///< Fills the layer instead of \ref color.
+  Transform2d localFromGradient;           ///< Transform of \ref gradient.
 };
 
 using PreparedSvgGlyphRun = std::vector<std::shared_ptr<const PreparedOpenTypeSvgGlyph>>;
@@ -386,6 +388,9 @@ std::optional<RendererTextMaterializationBudget::Cost> GlyphPredecodeCost(
 bool ReserveGeodeColrPredecode(const FontManager& fontManager, const TextEngine& textEngine,
                                const TextRun& run, FontHandle font, const ColrGlyphLayer& layer,
                                RendererTextMaterializationBudget& budget, bool& hasComplexity) {
+  if (layer.gradient && !budget.reserveGradientStops(layer.gradient->stops.size())) {
+    return false;
+  }
   const auto complexity = textEngine.colrLayerComplexity(font, layer, run.fontVariationSettings);
   hasComplexity = complexity.has_value();
   if (hasComplexity) {
@@ -449,7 +454,12 @@ std::optional<std::vector<PreparedColrLayer>> PrepareGeodeColrLayers(
       rejected = true;
       return std::nullopt;
     }
-    built.push_back(PreparedColrLayer{std::move(layerPath), layer.color, layer.foregroundAlpha});
+    const Transform2d localFromGradient =
+        textEngine.colrLayerPixelFromGradient(
+            face.font, layer, glyphScale, glyph.allowSyntheticOblique, run.fontVariationSettings) *
+        localFromGlyph;
+    built.push_back(PreparedColrLayer{std::move(layerPath), layer.color, layer.foregroundAlpha,
+                                      layer.gradient, localFromGradient});
   }
   return built;
 }
@@ -1218,6 +1228,16 @@ bool IsGradientLost(const GradientStopCharge& charge, const ResolvedGradientPain
           !FitsGradientShader(*paint.linearParams(), geometryBounds)) ||
          (paint.radialParams() != nullptr &&
           !FitsGradientShader(*paint.radialParams(), geometryBounds));
+}
+
+/// Sets the transform from the space of the path to the space of the gradient in \p paint.
+void SetGradientFromPath(ResolvedGradientPaint& paint, const Transform2d& gradientFromPath) {
+  if (paint.linear) {
+    paint.linear->gradientFromPath = gradientFromPath;
+  }
+  if (paint.radial && paint.radial->gradient) {
+    paint.radial->gradient->gradientFromPath = gradientFromPath;
+  }
 }
 
 struct RendererGeodeTextureKey {
@@ -7870,6 +7890,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     bool strokeLeavesMark = true;            //!< Whether the stroke can leave a mark.
     std::optional<StrokeStyle> strokeStyle;  //!< Set when the decoration is stroked.
     PaintOrder paintOrder;                   //!< Order of the decoration's fill and stroke.
+
+    /// Whether the decoration has a stroke that can leave a mark.
+    [[nodiscard]] bool isStrokeSeen() const { return strokeStyle.has_value() && strokeLeavesMark; }
   };
 
   /**
@@ -8054,6 +8077,36 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return true;
   }
 
+  /// Draw a layer of a color glyph that a gradient fills.
+  /// @param layer Layer with a gradient.
+  /// @param foregroundFill Color of the text, if it is one color.
+  /// @param foregroundHasSpanOpacity Whether \p foregroundFill includes \p opacity.
+  /// @param opacity Opacity of the text, between 0 and 1.
+  void drawColrGradientLayer(const PreparedColrLayer& layer,
+                             std::optional<css::RGBA> foregroundFill, bool foregroundHasSpanOpacity,
+                             double opacity) {
+    if (IsSingular(layer.localFromGradient) ||
+        leaveOutPathPastFloat(layer.path, deviceFromLocalTransform)) {
+      return;
+    }
+    if (foregroundFill && !foregroundHasSpanOpacity) {
+      foregroundFill->a = static_cast<uint8_t>(std::lround(foregroundFill->a * opacity));
+    }
+    ResolvedGradientPaint resolved;
+    GradientStopCharge charge = gradientStopCharge();
+    const InlineGradient gradient =
+        ResolveColrGradientColors(*layer.gradient, foregroundFill, opacity);
+    resolveInlineGradient(gradient, layer.path, 1.0f, gradientStopScratch, charge, resolved);
+    SetGradientFromPath(resolved, layer.localFromGradient.inverse());
+    if (!resolved.refused && IsGradientLost(charge, resolved, layer.path.bounds())) {
+      if (CanLeaveMark(gradient, css::RGBA(), 1.0) && isVisibleOnTarget(&layer.path)) {
+        cssMaskWorkBudget->recordRefusal();
+      }
+      return;
+    }
+    (void)drawResolvedGradient(resolved, layer.path, FillRule::NonZero, nullptr, nullptr, nullptr);
+  }
+
   void drawColrGlyphLayers(std::span<const PreparedColrLayer> layers,
                            const std::optional<css::RGBA>& foregroundFill,
                            bool foregroundHasSpanOpacity, double opacity) {
@@ -8064,6 +8117,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     flushPendingBatch();
     syncTransform();
     for (const PreparedColrLayer& layer : layers) {
+      if (layer.gradient) {
+        drawColrGradientLayer(layer, foregroundFill, foregroundHasSpanOpacity, clampedOpacity);
+        continue;
+      }
       std::optional<css::RGBA> resolved = layer.color;
       if (resolved) {
         resolved->a =
@@ -13149,8 +13206,9 @@ void ApplyGeodeShadowCoverageToDecoration(bool drawAsShadowCoverage, bool hasSpa
   }
 }
 
-void DrawGeodeEmphasis(std::span<const TextRun> runs, const components::ComputedTextComponent& text,
-                       std::size_t runIndex, float spanFontSizePx, TextEngine& textEngine,
+void DrawGeodeEmphasis(RendererGeode& renderer, std::span<const TextRun> runs,
+                       const components::ComputedTextComponent& text, std::size_t runIndex,
+                       float spanFontSizePx, TextEngine& textEngine,
                        std::span<const RcString> fallbackFamilies, css::RGBA currentColor,
                        bool drawAsShadowCoverage, std::size_t& decorationWorkRemaining,
                        RendererTextMaterializationBudget& budget,
@@ -13174,11 +13232,13 @@ void DrawGeodeEmphasis(std::span<const TextRun> runs, const components::Computed
     return;
   }
   const std::size_t workBefore = decorationWorkRemaining;
-  EmitCachedTextEmphasisPaths(
+  const bool refused = EmitCachedTextEmphasisPaths(
       runs, text.spans, runIndex, emphasis, spanFontSizePx, textEngine, decorationWorkRemaining,
       [&](const Path& path) { emit(path, emphasisRgba); }, emphasisCache, fallbackFamilies,
       MakeTextOutlineBudget(budget));
   budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
+  RecordRefusedDecoration(renderer, refused, /*fillLeavesMark=*/true,
+                          /*strokeLeavesMark=*/false);
 }
 
 /// Whether a run has no fill, stroke, decoration or emphasis to paint, leaving only color
@@ -13668,13 +13728,15 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                 span.opacity, currentColor, decorationPaint,
                 [](const StrokeParams& sp) { return toStrokeStyle(sp); });
             const std::size_t workBefore = decorationWorkRemaining;
-            EmitTextDecorationPaths(
+            const bool refused = EmitTextDecorationPaths(
                 run, decoration, emittedLines, origins.size(), spanFontSizePx, textEngine,
                 impl_->deviceFromLocalTransform, decorationWorkRemaining, [&](const Path& path) {
                   impl_->paintTextDecorationPath(path, textBoundsPath, decorationPaint, textShapes);
                 });
             impl_->textMaterializationBudget->consumeDecorationWork(workBefore -
                                                                     decorationWorkRemaining);
+            RecordRefusedDecoration(*this, refused, decorationPaint.fillLeavesMark,
+                                    decorationPaint.isStrokeSeen());
           });
     };
 
@@ -13689,7 +13751,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
 
     // SPEC: CSS Text Decoration 3 section 5.1 paints emphasis marks beneath line-throughs.
     DrawGeodeEmphasis(
-        runs, text, runIndex, spanFontSizePx, textEngine,
+        *this, runs, text, runIndex, spanFontSizePx, textEngine,
         std::span<const RcString>(params.fontFamilies.data(), params.fontFamilies.size()),
         currentColor, params.drawAsShadowCoverage, decorationWorkRemaining,
         *impl_->textMaterializationBudget, emphasisCache,

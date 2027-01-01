@@ -40,7 +40,6 @@ bool IsProperDescendant(Registry& registry, Entity entity, Entity ancestor) {
 }
 
 void RemoveAssignmentsWithoutHints(Registry& registry) {
-  // Collect before removing: changing the component storage invalidates an active view.
   std::vector<Entity> stale;
   auto assignmentView = registry.view<ComputedLayerAssignmentComponent>();
   for (Entity entity : assignmentView) {
@@ -61,7 +60,6 @@ void LayerResolver::resolve(Registry& registry, uint32_t maxLayers, const Resolv
 
   RemoveAssignmentsWithoutHints(registry);
 
-  // Collect candidates. An entity qualifies when it has at least one hint entry.
   std::vector<Candidate> mandatoryCandidates;
   std::vector<Candidate> contestedCandidates;
 
@@ -74,9 +72,9 @@ void LayerResolver::resolve(Registry& registry, uint32_t maxLayers, const Resolv
     ++stats_.candidatesEvaluated;
 
     if (IsProperDescendant(registry, entity, options.exclusiveInteractionRoot)) {
-      // The exclusive parent's range draws this subtree with its original mask, clip and opacity
-      // context. A second layer assignment here would paint the descendant twice. Keep its hint
-      // untouched so ending the interaction restores mandatory/bucket promotion on the next pass.
+      // INVARIANT: Remove the assignment. The range of the exclusive parent draws this subtree with
+      // its original mask, clip and opacity context, so a layer of its own would paint it twice.
+      // Keep the hint, or the entity is not promoted again when the interaction ends.
       registry.remove<ComputedLayerAssignmentComponent>(entity);
       continue;
     }
@@ -84,23 +82,20 @@ void LayerResolver::resolve(Registry& registry, uint32_t maxLayers, const Resolv
         std::ranges::all_of(hint.entries, [](const HintEntry& entry) {
           return entry.source == HintSource::ComplexityBucket;
         })) {
-      // A complexity bucket is a performance hint, not an SVG compositing context. Temporarily
-      // dissolve it around a selected child so that child can own a complete interaction tile.
-      // Keep the hint itself so the bucket returns as soon as selection changes.
+      // INVARIANT: Dissolve only complexity buckets around the selected child, so that the child
+      // can own a complete interaction tile. A bucket is a performance hint. Any other hint can
+      // stand for an SVG compositing context. Keep the hint, or the bucket does not return when the
+      // selection changes.
       registry.remove<ComputedLayerAssignmentComponent>(entity);
       continue;
     }
 
-    // Compute the effective total weight, honoring per-source gates. A hint
-    // from a disabled source contributes 0; an entity whose only hints are
-    // from disabled sources thus totals 0 and never gets a layer. Mandatory
-    // and Explicit are always honored - SVG semantics and the escape hatch.
     uint32_t effectiveWeight = 0;
     bool hasMandatory = false;
     for (const HintEntry& entry : hint.entries) {
       if (entry.source == HintSource::Mandatory) {
         hasMandatory = true;
-        continue;  // Mandatory short-circuits below.
+        continue;
       }
       const bool enabled =
           (entry.source == HintSource::Explicit) ||
@@ -117,8 +112,6 @@ void LayerResolver::resolve(Registry& registry, uint32_t maxLayers, const Resolv
     if (hasMandatory) {
       effectiveWeight = std::numeric_limits<uint32_t>::max();
     } else if (effectiveWeight == 0) {
-      // All hints on this entity are from disabled sources; skip. Ensure no
-      // stale assignment lingers.
       registry.remove<ComputedLayerAssignmentComponent>(entity);
       continue;
     }
@@ -134,17 +127,12 @@ void LayerResolver::resolve(Registry& registry, uint32_t maxLayers, const Resolv
     }
   }
 
-  // Sort mandatory candidates deterministically by entity id ascending. All of
-  // them take layers as long as budget holds; over-budget mandatory sets both
-  // log and count toward `budgetExhaustions` so tests can detect the condition.
   donner::CompactSort(mandatoryCandidates.begin(), mandatoryCandidates.end(),
                       [](const Candidate& a, const Candidate& b) {
                         return static_cast<std::uint32_t>(a.entity) <
                                static_cast<std::uint32_t>(b.entity);
                       });
 
-  // Sort contested candidates by weight descending, ties broken by entity id ascending.
-  // TODO: break ties by draw order once RenderingInstanceComponent participates.
   donner::CompactSort(contestedCandidates.begin(), contestedCandidates.end(),
                       [](const Candidate& a, const Candidate& b) {
                         if (a.totalWeight != b.totalWeight) {
@@ -154,13 +142,11 @@ void LayerResolver::resolve(Registry& registry, uint32_t maxLayers, const Resolv
                                static_cast<std::uint32_t>(b.entity);
                       });
 
-  // Assignment pass.
   uint32_t nextLayerId = 1;
   uint32_t budgetRemaining = maxLayers;
 
   auto assignOrSkip = [&](Entity entity) {
     if (budgetRemaining == 0) {
-      // Lost to the budget cap. Ensure no stale assignment lingers.
       registry.remove<ComputedLayerAssignmentComponent>(entity);
       return false;
     }
@@ -180,7 +166,6 @@ void LayerResolver::resolve(Registry& registry, uint32_t maxLayers, const Resolv
 
   for (const Candidate& candidate : mandatoryCandidates) {
     if (budgetRemaining == 0) {
-      // Over-budget mandatory candidate: log it, there is no slot left to honour it.
       std::fprintf(stderr,
                    "LayerResolver: mandatory candidate %u exceeds maxLayers=%u; "
                    "evicting from layer assignment.\n",

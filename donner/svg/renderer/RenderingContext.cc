@@ -25,6 +25,7 @@
 #include "donner/base/Utils.h"
 #include "donner/base/parser/LengthParser.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/CurrentView.h"
@@ -81,6 +82,7 @@
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/ExternalUseStyleContext.h"
 #include "donner/svg/components/style/OwnerMeasuredViewportContext.h"
+#include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
@@ -116,6 +118,13 @@ RenderTreeState& getRenderTreeState(Registry& registry) {
   return registry.ctx().get<RenderTreeState>();
 }
 
+/// Which paints of an element use a paint server that a limit refused, or a part of one other than
+/// the content of a pattern.
+struct LostPaints {
+  bool fill = false;    ///< Whether the fill does.
+  bool stroke = false;  ///< Whether the stroke does.
+};
+
 /**
  * The current value of the context-fill and context-stroke paint servers, based on the rules
  * described here: https://www.w3.org/TR/SVG2/painting.html#SpecifyingPaint
@@ -130,6 +139,10 @@ struct ContextPaintServers {
   /// Bounding box of the context element in its own user space, for resolving `objectBoundingBox`
   /// paint units of inherited gradients/patterns. Empty when unknown or zero-size.
   Box2d contextBounds;
+  /// Whether \ref contextBounds lacks content that a limit refused.
+  bool lacksRefusedContent = false;
+  /// What a limit refused of \ref contextFill and \ref contextStroke.
+  LostPaints lost;
   /// True when this context was established by marker instantiation: consuming instances live in
   /// the marker's offscreen coordinate space, which is placed per path vertex at draw time, so
   /// paint remaps must be resolved by the renderer driver at draw time.
@@ -145,6 +158,11 @@ bool IsInstanceRoot(const Registry& registry, Entity entity) {
   }
   const auto* type = registry.try_get<ElementTypeComponent>(entity);
   return entity == ExternalUseInstanceRoot(registry) && type && type->type() == ElementType::Symbol;
+}
+
+/// Whether a limit refused the whole style of an element.
+bool HasOnlyInitialStyle(const ComputedStyleComponent& style) {
+  return style.style && style.style->hasOnlyInitialValues;
 }
 
 /// Whether a sized element has a zero size, or a `viewBox` with one, which disables its rendering.
@@ -245,7 +263,7 @@ std::optional<ClipGeometry> PrepareClipGeometry(EntityHandle entity, bool enforc
   const EntityHandle textEntity = dataEntity;
   const bool isText = false;
 #endif
-  if ((!path && !isText) || !style) {
+  if ((!path && !isText) || !style || HasOnlyInitialStyle(*style)) {
     return std::nullopt;
   }
   const auto& properties = *style->properties();
@@ -462,15 +480,20 @@ public:
     std::optional<ContextPaintServers> savedContextPaintServers;
   };
 
-  /// Whether \p instance is a text, or a part of one, that has content on a refused path.
-  bool lacksTextPath(const RenderingInstanceComponent& instance) const {
-    if (instance.textSpanRoot != entt::null) {
-      const auto* text = registry_.try_get<RenderingInstanceComponent>(instance.textSpanRoot);
-      return text != nullptr && text->lacksRefusedContent;
-    }
-    const auto* text = registry_.try_get<ComputedTextComponent>(instance.dataEntity);
+  /// Whether \p instance is a part of a text that has content on a refused path.
+  bool isInTextWithoutPath(const RenderingInstanceComponent& instance) const {
+    const auto* text = instance.textSpanRoot != entt::null
+                           ? registry_.try_get<RenderingInstanceComponent>(instance.textSpanRoot)
+                           : nullptr;
+    return text != nullptr && text->lacksRefusedContent;
+  }
+
+  /// Whether \p data is a text that has content on a refused path, or lacks some.
+  static bool lacksTextContent(EntityHandle data) {
+    const auto* text = data.try_get<ComputedTextComponent>();
     return text != nullptr &&
-           std::ranges::any_of(text->spans, &ComputedTextComponent::TextSpan::textPathRefused);
+           (text->lacksContent ||
+            std::ranges::any_of(text->spans, &ComputedTextComponent::TextSpan::textPathRefused));
   }
 
   /// Whether a limit refused the image of \p data, and the size of its box is that of the image.
@@ -483,17 +506,25 @@ public:
     return !size.width.get() || !size.height.get();
   }
 
+  /// Whether a limit refused content of an element, not of its descendants.
+  /// @param style Entity with the computed style of this occurrence of the element.
+  /// @param data Entity with the attributes of the element.
+  bool isContentRefused(EntityHandle style, EntityHandle data) const {
+    return ShapeSystem::geometryHandle(style).all_of<RefusedComputedPathComponent>() ||
+           lacksTextContent(data) || lacksImageSize(data) || LacksRefusedValues(style, data) ||
+           IsRefusedUse(style, data);
+  }
+
   /// Counts \p instance if a limit refused its content. Its descendants count on their own.
-  /// @param geometry Entity with the path of the instance.
   /// @return The count before that.
-  std::size_t countRefusedContent(RenderingInstanceComponent& instance, EntityHandle geometry) {
+  std::size_t countRefusedContent(RenderingInstanceComponent& instance) {
     const bool isRefused =
-        geometry.all_of<RefusedComputedPathComponent>() || lacksTextPath(instance) ||
-        lacksImageSize(instance.dataHandle(registry_)) ||
-        IsRefusedUse(instance.styleHandle(registry_), instance.dataHandle(registry_));
+        documentLostStylesheet_ || isInTextWithoutPath(instance) ||
+        isContentRefused(instance.styleHandle(registry_), instance.dataHandle(registry_));
     // INVARIANT: Set this before the spans of a text are entered, because they read it. The value
     // for the descendants is added in `finishTraversalNode`.
     instance.lacksRefusedContent = isRefused;
+    instance.lacksReference = documentLostStylesheet_;
     return std::exchange(refusedContents_, refusedContents_ + static_cast<std::size_t>(isRefused));
   }
 
@@ -665,7 +696,11 @@ public:
     instance.clipRect = clipRect;
     instance.dataEntity = dataHandle.entity();
     instance.textSpanRoot = textSpanRoot;
-    const std::size_t refusedContentsBefore = countRefusedContent(instance, geometryHandle);
+    const std::size_t refusedContentsBefore = countRefusedContent(instance);
+    // INVARIANT: An element that lost its whole style keeps an instance, which draws nothing, so
+    // that the renderer counts the loss.
+    instance.visible = !HasOnlyInitialStyle(styleComponent);
+    traverseChildren &= instance.visible;
 
     if (verbose_) {
       std::cout << "Instantiating " << dataHandle.get<ElementTypeComponent>().type() << " ";
@@ -699,12 +734,7 @@ public:
         instantiateClipPath(dataHandle, styleEntity, instance, *clip);
       }
 
-      if (properties.hasMaskLayers()) {
-        if (auto resolved = resolveMaskLayers(EntityHandle(registry_, styleEntity), properties);
-            resolved.valid()) {
-          instance.mask = std::move(resolved);
-        }
-      }
+      instantiateMask(styleEntity, instance, properties);
     }
 
     // INVARIANT: Resolve fill and stroke before the markers, whose content can inherit them through
@@ -712,6 +742,7 @@ public:
     const ShadowTreeComponent* shadowTree = dataHandle.try_get<ShadowTreeComponent>();
     const bool setsContextColors = shadowTree && shadowTree->setsContextColors;
 
+    LostPaints lostPaints;
     if (setsContextColors ||
         (instance.visible && (isShape || dataHandle.all_of<ComputedTextComponent>() ||
                               instance.textSpanRoot != entt::null))) {
@@ -729,14 +760,18 @@ public:
       }
 
       resolveSpanContextPaints(dataHandle, instance);
+      lostPaints = findLostPaints(properties, setsContextColors, instance);
 
       if (setsContextColors) {
         instance.contentStagesPaint = !hasFilterEffect;
         savedContextPaintServers = contextPaintServers_;
         contextPaintServers_.contextFill = instance.resolvedFill;
         contextPaintServers_.contextStroke = instance.resolvedStroke;
+        contextPaintServers_.lost = lostPaints;
         contextPaintServers_.worldFromContextTransform = instance.worldFromEntityTransform;
-        contextPaintServers_.contextBounds = computeSubtreeContextBounds(treeEntity);
+        contextPaintServers_.lacksRefusedContent = false;
+        contextPaintServers_.contextBounds =
+            computeSubtreeContextBounds(treeEntity, contextPaintServers_.lacksRefusedContent);
         if (verbose_) {
           std::cout << "Context bounds for " << treeEntity << ": "
                     << contextPaintServers_.contextBounds << "\n";
@@ -751,8 +786,10 @@ public:
       const ContextPaintServers savedForMarkers = contextPaintServers_;
       contextPaintServers_.contextFill = instance.resolvedFill;
       contextPaintServers_.contextStroke = instance.resolvedStroke;
+      contextPaintServers_.lost = lostPaints;
       contextPaintServers_.worldFromContextTransform = instance.worldFromEntityTransform;
       contextPaintServers_.contextBounds = PreparedPathBounds(geometryHandle);
+      contextPaintServers_.lacksRefusedContent = false;
       contextPaintServers_.resolveAtDrawTime = true;
 
       const bool ownsMarkerResolutionSession = activeMarkerStack_.empty();
@@ -790,6 +827,7 @@ public:
       if (ownsMarkerResolutionSession) {
         cyclicMarkerReferences_.clear();
       }
+      findLostMarkers(properties, instance);
 
       contextPaintServers_ = savedForMarkers;
     }
@@ -841,6 +879,15 @@ public:
     return ImportedGradients::Acquire(registry_, reference, warningSink_);
   }
 
+  /// Whether the element that \p styleEntity shows has a `mask` attribute that found no room, and
+  /// no other mask in its computed style \p properties.
+  bool lacksMaskAttribute(Entity styleEntity, const PropertyRegistry& properties) const {
+    const auto* shadow = registry_.try_get<ShadowEntityComponent>(styleEntity);
+    const auto* local =
+        registry_.try_get<StyleComponent>(shadow != nullptr ? shadow->lightEntity : styleEntity);
+    return local != nullptr && local->lacksMask(properties);
+  }
+
 #ifdef DONNER_TEXT_ENABLED
   /// True when this text content element declares an effect that needs its own rendering layer.
   bool textSpanDeclaresEffect(Entity entity) const {
@@ -852,6 +899,7 @@ public:
     const auto& properties = *style->properties();
     const std::vector<FilterEffect>* filterEffects = properties.filter.getStoredValue();
     return properties.clipPath.getStoredValue() != nullptr || properties.hasMaskLayers() ||
+           lacksMaskAttribute(entity, properties) ||
            (filterEffects != nullptr && !filterEffects->empty());
   }
 
@@ -899,6 +947,7 @@ public:
     /// Sorted (pattern, source, kind) keys already in \ref patterns, so the walk stays bounded.
     std::vector<std::uint64_t> recorded;
     std::vector<Entity> effectSpans;
+    bool lacksReference = false;  ///< Whether a limit refused the paint of a span.
   };
 
   static bool InsertRecordedKey(std::vector<std::uint64_t>& recorded, std::uint64_t key) {
@@ -923,6 +972,29 @@ public:
     return std::nullopt;
   }
 
+  /// Resolves the pattern \p resolvedRef of a text span and instantiates its content. An active
+  /// pattern closes a cycle and has no content here. Past the nesting limit, the content is
+  /// refused.
+  PaintResolvedReference resolveSpanPattern(Entity styleEntity, Entity dataEntity,
+                                            ShadowBranchType branch,
+                                            const PaintServer::ElementReference& ref,
+                                            const ResolvedReference& resolvedRef) {
+    const Entity pattern = resolvedRef.handle.entity();
+    const bool isCycle = activePatternElements_.contains(pattern);
+    if (isCycle || isAtOffscreenReferenceLimit()) {
+      return PaintResolvedReference{resolvedRef, ref.fallback, std::nullopt, std::nullopt,
+                                    /*contentRefused=*/!isCycle};
+    }
+    activePatternElements_.insert(pattern);
+    auto subtree = instantiateSpanPatternSubtree(styleEntity, dataEntity, branch);
+    activePatternElements_.erase(pattern);
+    const bool refused =
+        !subtree && (isOffscreenTreeRefused(EntityHandle(registry_, styleEntity), branch) ||
+                     isOffscreenTreeRefused(EntityHandle(registry_, dataEntity), branch));
+    return PaintResolvedReference{resolvedRef, ref.fallback, std::move(subtree), std::nullopt,
+                                  refused};
+  }
+
   /// Records a direct `url(#...)` pattern reference on a text span. A gradient in a `data:` URL is
   /// imported here, because spans resolve their paint again while they are drawn.
   void collectDirectSpanPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
@@ -942,13 +1014,8 @@ public:
                            SpanPatternKey(pattern, forStroke, SpanPatternSource::OwnReference))) {
       return;
     }
-    auto subtree = instantiateSpanPatternSubtree(styleEntity, dataEntity, branch);
-    const bool refused =
-        !subtree && (isOffscreenTreeRefused(EntityHandle(registry_, styleEntity), branch) ||
-                     isOffscreenTreeRefused(EntityHandle(registry_, dataEntity), branch));
     walk.patterns.push_back(
-        SpanPatternPaint{PaintResolvedReference{*resolved, elementRef.fallback, std::move(subtree),
-                                                std::nullopt, refused},
+        SpanPatternPaint{resolveSpanPattern(styleEntity, dataEntity, branch, elementRef, *resolved),
                          forStroke, SpanPatternSource::OwnReference});
   }
 
@@ -970,9 +1037,28 @@ public:
     walk.patterns.push_back(SpanPatternPaint{*contextRef, forStroke, source});
   }
 
+  /// Whether a limit refused the paint server of \p paint, which a text span uses, or a part of it
+  /// other than the content of a pattern.
+  bool isSpanPaintLost(const PaintServer& paint, const TextSpanWalk& walk) {
+    if (paint.is<PaintServer::ContextFill>()) {
+      return isPaintLost(paint, walk.spanContextFill);
+    }
+    if (paint.is<PaintServer::ContextStroke>()) {
+      return isPaintLost(paint, walk.spanContextStroke);
+    }
+    if (!paint.is<PaintServer::ElementReference>()) {
+      return false;
+    }
+    const Reference& reference = paint.get<PaintServer::ElementReference>().reference;
+    const std::optional<ResolvedReference> resolved = resolvePaintServerReference(reference);
+    return resolved ? LacksPaintServerValues(resolved->handle)
+                    : IsReferenceLost(registry_, reference);
+  }
+
   void collectSpanPaintPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
                                ShadowBranchType branch, const PaintServer& paint,
                                TextSpanWalk& walk) {
+    walk.lacksReference = walk.lacksReference || isSpanPaintLost(paint, walk);
     if (paint.is<PaintServer::ElementReference>()) {
       collectDirectSpanPattern(styleEntity, dataEntity, forStroke, branch,
                                paint.get<PaintServer::ElementReference>(), walk);
@@ -1220,8 +1306,12 @@ public:
   }
 
   /// Records in \p walk the patterns of the lines at \p span, a span of the text \p textRoot. It
-  /// has an instance of its own and so cannot use the tiles of the elements around it.
+  /// has an instance of its own and so cannot use the tiles of the elements around it. Does nothing
+  /// if \p textRoot is null, because \p span is then a whole text.
   void collectDecorationPatterns(Entity span, Entity textRoot, TextSpanWalk& walk) {
+    if (textRoot == entt::null) {
+      return;
+    }
     for (const Entity element : decorationPaintElements(span)) {
       for (const bool forStroke : {false, true}) {
         if (decorationPatternCount_ >= kMaxDecorationPatternPaints) {
@@ -1310,6 +1400,9 @@ public:
     if (instance == nullptr) {
       return {};
     }
+    if (HasOnlyInitialStyle(registry_.get<ComputedStyleComponent>(treeEntity))) {
+      return {};
+    }
     const EntityHandle dataHandle = instance->dataHandle(registry_);
     TextSpanWalk walk;
     walk.claimsEffectSpans = registry_.all_of<TextRootComponent>(treeEntity);
@@ -1329,13 +1422,15 @@ public:
       collectPseudoSpanPatterns(walkRoot, textSpanRoot, walk);
     }
     walkTextSpans(walkRoot, walk);
-    if (walk.collectsPatterns && textSpanRoot != entt::null) {
+    if (walk.collectsPatterns) {
       collectDecorationPatterns(walkRoot, textSpanRoot, walk);
     }
 
+    // INVARIANT: The walk can add instances, so do not use the earlier one.
+    auto& textInstance = registry_.get<RenderingInstanceComponent>(treeEntity);
+    textInstance.lacksReference = textInstance.lacksReference || walk.lacksReference;
     if (!walk.patterns.empty()) {
-      registry_.get<RenderingInstanceComponent>(treeEntity).spanPatternPaints =
-          std::move(walk.patterns);
+      textInstance.spanPatternPaints = std::move(walk.patterns);
     }
     return std::move(walk.effectSpans);
   }
@@ -1713,23 +1808,7 @@ public:
   }
 
   Path basicShapeClipPath(EntityHandle entity, const ClipPath& clip) {
-    if (const auto* circle = std::get_if<CircleClipPath>(&clip.value)) {
-      return ShapeSystem().circleClipPath(entity, *circle, circleClipBudget_);
-    }
-    if (const auto* polygon = std::get_if<PolygonClipPath>(&clip.value)) {
-      return ShapeSystem().polygonClipPath(entity, *polygon, circleClipBudget_);
-    }
-    if (const auto* inset = std::get_if<InsetClipPath>(&clip.value)) {
-      return ShapeSystem().insetClipPath(entity, *inset, circleClipBudget_);
-    }
-    if (const auto* path = std::get_if<PathClipPath>(&clip.value)) {
-      return ShapeSystem().pathClipPath(entity, *path, circleClipBudget_);
-    }
-    if (const auto* geometryBox = std::get_if<GeometryBoxClipPath>(&clip.value)) {
-      return ShapeSystem().geometryBoxClipPath(entity, *geometryBox, circleClipBudget_);
-    }
-    return ShapeSystem().ellipseClipPath(entity, std::get<EllipseClipPath>(clip.value),
-                                         circleClipBudget_);
+    return ShapeSystem().basicShapeClipPath(entity, clip, circleClipBudget_);
   }
 
   void appendClipShapeEntry(std::shared_ptr<const Path> path, const Transform2d& rootClipFromEntity,
@@ -1890,6 +1969,15 @@ public:
     return collection.valid;
   }
 
+  /// Marks the clip as refused if \p reference, a clip path that does not resolve, lost its id.
+  void appendLostNestedClip(const Reference& reference, ClipPathCollection& collection) {
+    if (IsReferenceLost(registry_, reference)) {
+      appendClipShapeEntry(emptyClipGeometry_, Transform2d(), ClipRule::NonZero, true,
+                           collection.layer + 1, collection);
+      collection.geometryRefused = true;
+    }
+  }
+
   bool collectNestedClipForEntity(EntityHandle entity, const ComputedPathComponent* clipPathData,
                                   ClipPathCollection& collection) {
     const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(entity);
@@ -1910,6 +1998,7 @@ public:
     }
     const ResolvedClipPath resolved = resolveClipPath(entity, *clip);
     if (!resolved.valid()) {
+      appendLostNestedClip(std::get<Reference>(clip->value), collection);
       return true;
     }
     if (collection.state.guard.hasRecursion(resolved.reference.handle)) {
@@ -1937,16 +2026,19 @@ public:
   }
 
 #ifdef DONNER_TEXT_ENABLED
-  /// Whether a visible part of \p text is not in a clip because a limit refused the path it is on.
-  static bool clipLacksTextPath(EntityHandle text) {
-    return std::ranges::any_of(
-        text.get<ComputedTextComponent>().spans, [&](const ComputedTextComponent::TextSpan& span) {
-          if (!span.textPathRefused || span.start == span.end) {
-            return false;
-          }
-          const auto* style = text.registry()->try_get<ComputedStyleComponent>(span.sourceEntity);
-          return style == nullptr || clipChildIsVisible(*style->properties(), true);
-        });
+  /// Whether a part of \p text that can be visible is not in a clip because a limit refused it or
+  /// the path it is on.
+  static bool clipLacksTextContent(EntityHandle text) {
+    const auto& computed = text.get<ComputedTextComponent>();
+    return computed.lacksContent ||
+           std::ranges::any_of(computed.spans, [&](const ComputedTextComponent::TextSpan& span) {
+             if (!span.textPathRefused || span.start == span.end) {
+               return false;
+             }
+             const auto* style =
+                 text.registry()->try_get<ComputedStyleComponent>(span.sourceEntity);
+             return style == nullptr || clipChildIsVisible(*style->properties(), true);
+           });
   }
 #endif
 
@@ -2022,7 +2114,7 @@ public:
               }
             }
             geometry.geometryRefused =
-                budget.refusals != refusalsBefore || clipLacksTextPath(textEntity);
+                budget.refusals != refusalsBefore || clipLacksTextContent(textEntity);
             // INVARIANT: every clip child has a record. A nested clip without records clips
             // nothing.
             if (geometry.paths.empty()) {
@@ -2040,11 +2132,37 @@ public:
 #endif
   }
 
-  /// Marks the clip as refused if a limit refused the path of its child \p entity.
+  /// Whether an element with the data \p data has a shape for the clip path that contains it.
+  static bool isClipShape(EntityHandle data) {
+    switch (data.get<ElementTypeComponent>().type()) {
+      case ElementType::Circle:
+      case ElementType::Ellipse:
+      case ElementType::Path:
+      case ElementType::Polygon:
+      case ElementType::Polyline:
+      case ElementType::Rect:
+      case ElementType::Text:
+      case ElementType::Use: return true;
+      default: return false;
+    }
+  }
+
+  /// Whether a limit refused the path of the clip path child \p entity, its attributes or its
+  /// style.
+  bool isRefusedClipChild(EntityHandle entity) const {
+    if (ShapeSystem::geometryHandle(entity).all_of<RefusedComputedPathComponent>()) {
+      return true;
+    }
+    const auto* shadow = entity.try_get<ShadowEntityComponent>();
+    const EntityHandle data = shadow ? EntityHandle(registry_, shadow->lightEntity) : entity;
+    return (documentLostStylesheet_ || LacksRefusedValues(entity, data)) && isClipShape(data);
+  }
+
+  /// Marks the clip as refused if a limit refused its child \p entity.
   void appendRefusedClipChild(EntityHandle entity, bool enforceVisibility,
                               ClipPathCollection& collection) {
     const auto* style = entity.try_get<ComputedStyleComponent>();
-    if (!ShapeSystem::geometryHandle(entity).all_of<RefusedComputedPathComponent>() || !style ||
+    if (!isRefusedClipChild(entity) || !style ||
         !clipChildIsVisible(*style->properties(), enforceVisibility)) {
       return;
     }
@@ -2089,6 +2207,7 @@ public:
   void appendPreparedClipGeometry(EntityHandle entity, const ClipGeometry& geometry,
                                   ClipPathCollection& collection) {
     collection.hasAnyChildren = true;
+    collection.geometryRefused = collection.geometryRefused || isRefusedClipChild(entity);
     const Transform2d referenceFromEntity =
         clipPathFromEntityTransform(entity, collection.clipPathRoot);
     const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
@@ -2156,14 +2275,18 @@ public:
     collection.valid = appendClipGroup(contentBegin, collection.layer, collection);
   }
 
-  /// Marks the clip as refused if a limit refused the copy of the `<use>` \p child. The copy shows
-  /// nothing, so its own `clip-path` is not needed. That clip can need the box of the missing copy,
-  /// and the child would then be dropped with the mark.
-  /// @return Whether the copy was refused.
+  /// Marks the clip as refused if a limit refused the copy of the `<use>` \p child, or the target
+  /// of the `<use>` lost its id. Such a `<use>` shows nothing, so its own `clip-path` is not
+  /// needed. That clip can need the box of the missing copy, and the child would then be dropped
+  /// with the mark.
+  /// @return Whether the copy was refused or the target is lost.
   bool recordRefusedClipUse(EntityHandle child, bool useVisible,
                             const ComputedShadowTreeComponent* shadow,
                             ClipPathCollection& collection) {
-    if (!shadow || !shadow->isRefused(ShadowBranchType::Main)) {
+    // INVARIANT: A target that lost its id is not known, so it can be visible.
+    const bool isTargetLost = child.all_of<RefusedUseContentComponent>();
+    useVisible = useVisible || isTargetLost;
+    if (!isTargetLost && (!shadow || !shadow->isRefused(ShadowBranchType::Main))) {
       return false;
     }
     if (useVisible || ShadowTreeSystem::refusedUseHasVisibleTarget(registry_, child)) {
@@ -2178,7 +2301,7 @@ public:
 
   void appendClipUseChild(EntityHandle child, ClipPathCollection& collection) {
     const auto* useStyle = child.try_get<ComputedStyleComponent>();
-    if (!useStyle || !useStyle->properties() ||
+    if (!useStyle || !useStyle->properties() || HasOnlyInitialStyle(*useStyle) ||
         useStyle->properties()->display.get().value() == Display::None) {
       return;
     }
@@ -2497,10 +2620,13 @@ public:
                                               const PaintServer::ElementReference& ref,
                                               const ResolvedReference& resolvedRef) {
     const Entity patternElement = resolvedRef.handle.entity();
-    if (activePatternElements_.contains(patternElement) ||
-        activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth) {
+    if (activePatternElements_.contains(patternElement)) {
       return ref.fallback ? ResolvedPaintServer(PaintServer::Solid(ref.fallback.value()))
                           : ResolvedPaintServer(PaintServer::None());
+    }
+    if (isAtOffscreenReferenceLimit()) {
+      return PaintResolvedReference{resolvedRef, ref.fallback, std::nullopt, std::nullopt,
+                                    /*contentRefused=*/true};
     }
     activePatternElements_.insert(patternElement);
     const EntityHandle treeHost = patternTreeHost(styleHandle, branchType, patternElement);
@@ -2593,8 +2719,12 @@ public:
       // its `objectBoundingBox` units would refer to the wrong element.
       const Box2d contextBounds = augmented.contextRemap ? augmented.contextRemap->contextBounds
                                                          : contextPaintServers_.contextBounds;
-      augmented.contextRemap = PaintContextRemap{contextBounds, Transform2d(),
-                                                 /*resolveAtDrawTime=*/true, seededFromStroke};
+      const bool lacksRefusedContent = augmented.contextRemap
+                                           ? augmented.contextRemap->lacksRefusedContent
+                                           : contextPaintServers_.lacksRefusedContent;
+      augmented.contextRemap =
+          PaintContextRemap{contextBounds, Transform2d(), /*resolveAtDrawTime=*/true,
+                            seededFromStroke, lacksRefusedContent};
     } else {
       const Transform2d entityFromContextTransform =
           contextPaintServers_.worldFromContextTransform * worldFromEntity.inverse();
@@ -2606,7 +2736,8 @@ public:
       } else {
         augmented.contextRemap =
             PaintContextRemap{contextPaintServers_.contextBounds, entityFromContextTransform,
-                              /*resolveAtDrawTime=*/false, /*seededFromStroke=*/false};
+                              /*resolveAtDrawTime=*/false, /*seededFromStroke=*/false,
+                              contextPaintServers_.lacksRefusedContent};
       }
     }
 
@@ -2624,9 +2755,10 @@ public:
    * rotated subtrees produce the same (level-wise AABB) context box as the reference renders.
    *
    * @param rootEntity Style/shadow entity of the shadow-tree host (e.g. the \ref xml_use element).
+   * @param[out] lacksContent Set if a limit refused content of the box.
    */
-  Box2d computeSubtreeContextBounds(Entity rootEntity) {
-    return subtreeBoundsInLocalSpace(rootEntity).value_or(Box2d());
+  Box2d computeSubtreeContextBounds(Entity rootEntity, bool& lacksContent) {
+    return subtreeBoundsInLocalSpace(rootEntity, lacksContent).value_or(Box2d());
   }
 
   /// Object bounding box of a `<text>` element (light or shadow occurrence) in its local space,
@@ -2692,7 +2824,7 @@ public:
     Entity nextChild = entt::null;
   };
 
-  std::optional<SubtreeBoundsFrame> prepareSubtreeBoundsFrame(Entity entity) {
+  std::optional<SubtreeBoundsFrame> prepareSubtreeBoundsFrame(Entity entity, bool& lacksContent) {
     const auto* shadowEntityComponent = registry_.try_get<ShadowEntityComponent>(entity);
     const EntityHandle dataHandle(
         registry_, shadowEntityComponent ? shadowEntityComponent->lightEntity : entity);
@@ -2705,6 +2837,7 @@ public:
       return std::nullopt;
     }
 
+    lacksContent = lacksContent || isContentRefused(EntityHandle(registry_, entity), dataHandle);
     SubtreeBoundsFrame frame{
         .worldFromEntity = *maybeWorldFromEntity,
         .entityFromWorld = maybeWorldFromEntity->inverse(),
@@ -2734,9 +2867,10 @@ public:
    * established by @p rootEntity (i.e. the space its children live in). See
    * \ref computeSubtreeContextBounds.
    */
-  std::optional<Box2d> subtreeBoundsInLocalSpace(Entity rootEntity) {
+  std::optional<Box2d> subtreeBoundsInLocalSpace(Entity rootEntity, bool& lacksContent) {
     std::vector<SubtreeBoundsFrame> stack;
-    if (std::optional<SubtreeBoundsFrame> rootFrame = prepareSubtreeBoundsFrame(rootEntity)) {
+    if (std::optional<SubtreeBoundsFrame> rootFrame =
+            prepareSubtreeBoundsFrame(rootEntity, lacksContent)) {
       stack.push_back(std::move(*rootFrame));
     } else {
       return std::nullopt;
@@ -2747,7 +2881,8 @@ public:
       if (frame.nextChild != entt::null) {
         const Entity cur = frame.nextChild;
         frame.nextChild = registry_.get<donner::components::TreeComponent>(cur).nextSibling();
-        if (std::optional<SubtreeBoundsFrame> childFrame = prepareSubtreeBoundsFrame(cur)) {
+        if (std::optional<SubtreeBoundsFrame> childFrame =
+                prepareSubtreeBoundsFrame(cur, lacksContent)) {
           stack.push_back(std::move(*childFrame));
         }
         continue;
@@ -2769,11 +2904,75 @@ public:
     return std::nullopt;
   }
 
+  /// Whether a limit refused a part of the paint server \p handle other than the content of a
+  /// pattern.
+  static bool LacksPaintServerValues(EntityHandle handle) {
+    const auto* gradient = handle.try_get<ComputedGradientComponent>();
+    const auto* pattern = handle.try_get<ComputedPatternComponent>();
+    return (gradient && gradient->lacksRefusedValues) || (pattern && pattern->lacksRefusedValues);
+  }
+
+  /// Whether a limit refused the paint server of \p paint, or a part of it other than the content
+  /// of a pattern.
+  /// @param paint Paint of an element.
+  /// @param resolved What \ref resolvePaint returned for \p paint.
+  bool isPaintLost(const std::optional<PaintServer>& paint, const ResolvedPaintServer& resolved) {
+    if (const auto* reference = std::get_if<PaintResolvedReference>(&resolved)) {
+      return LacksPaintServerValues(reference->reference.handle);
+    }
+    if (!paint) {
+      return false;
+    }
+    if (paint->is<PaintServer::ContextFill>()) {
+      return contextPaintServers_.lost.fill;
+    }
+    if (paint->is<PaintServer::ContextStroke>()) {
+      return contextPaintServers_.lost.stroke;
+    }
+    return paint->is<PaintServer::ElementReference>() &&
+           IsReferenceLost(registry_, paint->get<PaintServer::ElementReference>().reference);
+  }
+
+  /// Finds which paints of \p instance a limit refused, and marks the instance, unless they are
+  /// only for the `context-fill` and `context-stroke` of its content.
+  LostPaints findLostPaints(const PropertyRegistry& properties, bool setsContextColors,
+                            RenderingInstanceComponent& instance) {
+    const LostPaints lost{.fill = isPaintLost(properties.fill.get(), instance.resolvedFill),
+                          .stroke = isPaintLost(properties.stroke.get(), instance.resolvedStroke)};
+    instance.lacksReference |= !setsContextColors && (lost.fill || lost.stroke);
+    return lost;
+  }
+
+  /// Marks \p instance if it is visible and one of its markers lost its id.
+  void findLostMarkers(const PropertyRegistry& properties, RenderingInstanceComponent& instance) {
+    const auto isLost = [this](const std::optional<Reference>& marker) {
+      return marker && IsReferenceLost(registry_, *marker);
+    };
+    if (instance.visible &&
+        (isLost(properties.markerStart.get()) || isLost(properties.markerMid.get()) ||
+         isLost(properties.markerEnd.get()))) {
+      instance.lacksReference = true;
+    }
+  }
+
+  /// Clips \p instance with a basic shape, or with nothing if \p clip refers to a clip path that a
+  /// limit refused.
+  void setBasicClip(const ClipPath& clip, RenderingInstanceComponent& instance,
+                    ComputedClipPathsComponent& paths) {
+    const bool isLost = std::holds_alternative<Reference>(clip.value);
+    instance.basicClipPath = true;
+    paths.basicShape.emplace(isLost ? emptyClipGeometry_
+                                    : std::make_shared<const Path>(basicShapeClipPath(
+                                          instance.styleHandle(registry_), clip)),
+                             Transform2d(), isLost ? ClipRule::NonZero : clip.clipRule(), true, 0);
+    paths.geometryRefused = isLost || circleClipBudget_.rejected;
+  }
+
   void instantiateClipPath(EntityHandle dataHandle, Entity styleEntity,
                            RenderingInstanceComponent& instance, const ClipPath& clip) {
-    const bool isBasicShape = !std::holds_alternative<Reference>(clip.value);
+    const auto* reference = std::get_if<Reference>(&clip.value);
     const ResolvedClipPath resolved = resolveClipPath(dataHandle, clip);
-    if (!isBasicShape && !resolved.valid()) {
+    if (reference && !resolved.valid() && !IsReferenceLost(registry_, *reference)) {
       return;
     }
     auto& paths = registry_.emplace<ComputedClipPathsComponent>(styleEntity);
@@ -2784,12 +2983,8 @@ public:
       capture.emplace(*fontManager, paths.fontDependencies);
     }
 #endif
-    if (isBasicShape) {
-      instance.basicClipPath = true;
-      paths.basicShape.emplace(std::make_shared<const Path>(
-                                   basicShapeClipPath(EntityHandle(registry_, styleEntity), clip)),
-                               Transform2d(), clip.clipRule(), true, 0);
-      paths.geometryRefused = circleClipBudget_.rejected;
+    if (!resolved.valid()) {
+      setBasicClip(clip, instance, paths);
     } else {
       instance.clipPath = resolved;
       RecursionGuard guard;
@@ -2827,11 +3022,10 @@ public:
   }
 
   /// Whether resolving \p maskHandle would recurse, because it or the mask of its own `mask`
-  /// property is active, or because the reference depth limit is reached.
+  /// property is active.
   bool maskHasDirectCycle(EntityHandle maskHandle) const {
     const Entity maskElement = maskHandle.entity();
-    if (activeMaskElements_.contains(maskElement) ||
-        activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth) {
+    if (activeMaskElements_.contains(maskElement)) {
       return true;
     }
     // INVARIANT: Look one mask ahead. A mask whose own mask is already active is part of a cycle,
@@ -2891,9 +3085,15 @@ public:
                                                   const ComputedShadowTreeComponent* computedShadow,
                                                   const Reference& ref, ResolvedMaskLayer& layer) {
     auto resolvedRef = ref.resolve(*styleHandle.registry());
+    if (!resolvedRef && IsReferenceLost(registry_, ref)) {
+      return MaskElementLayerStatus::BudgetRejected;
+    }
     if (!resolvedRef || !IsValidMask(resolvedRef->handle) ||
         maskHasDirectCycle(resolvedRef->handle)) {
       return MaskElementLayerStatus::InvalidOrAbsent;
+    }
+    if (isAtOffscreenReferenceLimit()) {
+      return MaskElementLayerStatus::BudgetRejected;
     }
     const Entity maskElement = resolvedRef->handle.entity();
     if (computedShadow == nullptr ||
@@ -3078,6 +3278,20 @@ public:
     return anyValidLayer ? FinalizeResolvedMask(std::move(shared), styleOwner) : ResolvedMask{};
   }
 
+  /// Sets the mask of \p instance. If the `mask` attribute found no room, the mask is a rejected
+  /// one, which hides the element.
+  void instantiateMask(Entity styleEntity, RenderingInstanceComponent& instance,
+                       const PropertyRegistry& properties) {
+    if (properties.hasMaskLayers()) {
+      if (auto resolved = resolveMaskLayers(EntityHandle(registry_, styleEntity), properties);
+          resolved.valid()) {
+        instance.mask = std::move(resolved);
+      }
+    } else if (lacksMaskAttribute(styleEntity, properties)) {
+      instance.mask = MakeRejectedMask();
+    }
+  }
+
   std::optional<ResolvedMarkerLengths> resolveMarkerLengths(EntityHandle dataHandle,
                                                             EntityHandle markerHandle) {
     Registry& registry = *dataHandle.registry();
@@ -3118,7 +3332,7 @@ public:
       }
       return true;
     }
-    return activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth;
+    return false;
   }
 
   ResolvedMarker resolveMarker(EntityHandle dataHandle, EntityHandle styleHandle,
@@ -3134,15 +3348,17 @@ public:
 
     const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
     const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
-    const bool refused = computedShadow && computedShadow->isRefused(branchType);
-    if (!computedShadow ||
-        (!refused && !computedShadow->findOffscreenShadow(branchType).has_value())) {
+    const bool isTooDeep = isAtOffscreenReferenceLimit();
+    const bool refused = isTooDeep || (computedShadow && computedShadow->isRefused(branchType));
+    if (!refused &&
+        (!computedShadow || !computedShadow->findOffscreenShadow(branchType).has_value())) {
       return ResolvedMarker{ResolvedReference{EntityHandle()}, std::nullopt, MarkerUnits::Default};
     }
 
     activeMarkerElements_.insert(markerElement);
     activeMarkerStack_.push_back(markerElement);
-    auto subtree = instantiateOffscreenSubtree(shadowTreeHost, branchType);
+    auto subtree =
+        isTooDeep ? std::nullopt : instantiateOffscreenSubtree(shadowTreeHost, branchType);
     activeMarkerStack_.pop_back();
     activeMarkerElements_.erase(markerElement);
     return ResolvedMarker{
@@ -3167,6 +3383,8 @@ private:
   ScopedClipBitmapDecodeEpoch clipBitmapDecodeEpoch_{EnsureResourceFamily(registry_)};
   /// Geometry of group markers and of text without glyph shapes, which have no path of their own.
   const std::shared_ptr<const Path> emptyClipGeometry_ = std::make_shared<const Path>();
+  /// Value of \ref HasLostStylesheet when this pass started.
+  const bool documentLostStylesheet_ = HasLostStylesheet(registry_);
   CircleClipGeometryBudget circleClipBudget_;  //!< Shared by all basic-shape clips in this pass.
   bool verbose_;                               //!< If true, enable verbose logging.
   ParseWarningSink& warningSink_;              //!< Receives warnings about external paint.
@@ -3239,11 +3457,15 @@ private:
                                         .supportedExtensions = supportedExtensions_};
   }
 
-  static constexpr std::size_t kMaximumOffscreenReferenceDepth = 64;
-
   std::size_t activeOffscreenReferenceDepth() const {
     return activeMaskElements_.size() + activeMarkerElements_.size() +
            activePatternElements_.size();
+  }
+
+  /// Whether as many masks, markers and patterns are open as can be inside each other. The content
+  /// of one more is refused.
+  bool isAtOffscreenReferenceLimit() const {
+    return activeOffscreenReferenceDepth() >= RenderingContext::kMaximumOffscreenReferenceDepth;
   }
 
   /// Tracks mask elements currently being rendered to detect mutual recursion
@@ -3468,6 +3690,7 @@ bool IsUnpresentedDefinition(const Registry& registry, Entity entity) {
 
 void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSink) {
   registry.ctx().get<ResourceManagerContext>().beginExternalSVGAdmissionPass();
+  registry.clear<RefusedUseContentComponent>();
   for (auto view = registry.view<ShadowTreeComponent>(); auto entity : view) {
     auto [shadowTreeComponent] = view.get(entity);
     if (IsDormantDefinitionUse(registry, entity, shadowTreeComponent)) {
@@ -3501,6 +3724,9 @@ void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSin
         err.reason = std::string("Warning: Failed to resolve shadow tree target with href '") +
                      shadowTreeComponent.mainHref().value_or("") + "'";
         warningSink.add(std::move(err));
+        if (IsReferenceLost(registry, Reference(href))) {
+          registry.emplace<RefusedUseContentComponent>(entity);
+        }
       }
     }
   }
@@ -3511,7 +3737,12 @@ void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSin
 bool IsRefusedUse(EntityHandle style, EntityHandle data) {
   const auto* trees = style.try_get<ComputedShadowTreeComponent>();
   return (trees != nullptr && trees->isRefused(ShadowBranchType::Main)) ||
-         data.all_of<RefusedExternalUseComponent>();
+         data.all_of<RefusedUseContentComponent>();
+}
+
+bool LacksRefusedValues(EntityHandle style, EntityHandle data) {
+  const auto* computed = style.try_get<ComputedStyleComponent>();
+  return (computed != nullptr && computed->isRefused()) || data.all_of<NoAttributeRoomComponent>();
 }
 
 bool IsDormantDefinitionUse(Registry& registry, Entity entity,

@@ -182,24 +182,15 @@ public:
   template <RuleIndexElement Element>
   std::size_t collectCandidates(const Element& element,
                                 std::vector<std::uint32_t>& candidates) const {
-    BucketHits hits;
-    if (!ids_.empty()) {
-      if (const std::string_view id = element.id(); !id.empty()) {
-        addHit(findBucket(ids_, id, false), hits);
-      }
-    }
-    if (!classes_.empty()) {
-      element.forEachClassName(
-          [&](std::string_view name) { addHit(findBucket(classes_, name, false), hits); });
-    }
-    if (!attributes_.empty()) {
-      element.forEachAttributeLocalName(
-          [&](std::string_view name) { addHit(findBucket(attributes_, name, true), hits); });
-    }
-    if (!types_.empty()) {
-      addHit(findBucket(types_, element.typeName(), true), hits);
-    }
+    BucketHits hits = findHits(element);
     return gatherHits(hits, candidates);
+  }
+
+  /// Whether any rule can match \p element. The work is one lookup per key that it carries.
+  /// @param element The element, read only for the key kinds this index has.
+  template <RuleIndexElement Element>
+  bool hasCandidates(const Element& element) const {
+    return universalCount_ != 0 || findHits(element).size() != 0;
   }
 
   /// Whether a declaration's component tree stays within the scheduled style depth limit.
@@ -236,6 +227,29 @@ private:
   using BucketHit = std::pair<std::uint32_t, std::uint32_t>;
   /// Buckets found so far for one element; may repeat a bucket until compacted.
   using BucketHits = SmallVector<BucketHit, 16>;
+
+  /// The buckets of all keys of \p element.
+  template <RuleIndexElement Element>
+  BucketHits findHits(const Element& element) const {
+    BucketHits hits;
+    if (!ids_.empty()) {
+      if (const std::string_view id = element.id(); !id.empty()) {
+        addHit(findBucket(ids_, id, false), hits);
+      }
+    }
+    if (!classes_.empty()) {
+      element.forEachClassName(
+          [&](std::string_view name) { addHit(findBucket(classes_, name, false), hits); });
+    }
+    if (!attributes_.empty()) {
+      element.forEachAttributeLocalName(
+          [&](std::string_view name) { addHit(findBucket(attributes_, name, true), hits); });
+    }
+    if (!types_.empty()) {
+      addHit(findBucket(types_, element.typeName(), true), hits);
+    }
+    return hits;
+  }
 
   /// The bucket filed under \p key, or nullptr; \p lowercase compares ignoring ASCII case.
   static const Bucket* findBucket(const std::vector<Bucket>& buckets, std::string_view key,
