@@ -189,12 +189,13 @@ std::string BuildDisplayName(const svg::SVGElement& element) {
  * back the way the cascade reads them rather than compared as text. The
  * CSS-wide keywords (`inherit`, `initial`, `unset`) name no value of their own
  * and are reported as absent, so callers fall through to computed style for
- * them.
+ * them. So is `contents`, which hides a shape but not a group: only the
+ * computed style knows which.
  *
  * @param element Element to read the attribute from.
  * @return The display value named by the local attribute, or `std::nullopt`
  *   when the element has no `display` attribute or the attribute names no
- *   concrete value.
+ *   concrete value or `contents`.
  */
 std::optional<svg::Display> LocalDisplayOverride(const svg::SVGElement& element) {
   const std::optional<RcString> localDisplay = element.getAttribute("display");
@@ -208,7 +209,10 @@ std::optional<svg::Display> LocalDisplayOverride(const svg::SVGElement& element)
   }
 
   const svg::Display* value = localOnly.display.getStoredValue();
-  return value != nullptr ? std::optional<svg::Display>(*value) : std::nullopt;
+  if (value == nullptr || *value == svg::Display::Contents) {
+    return std::nullopt;
+  }
+  return *value;
 }
 
 /**
@@ -219,8 +223,8 @@ std::optional<svg::Display> LocalDisplayOverride(const svg::SVGElement& element)
  * element's own `display` presentation attribute:
  *
  * - `display` comes from the element's own `display` attribute when that
- *   attribute names a value, and from the cascaded computed `display`
- *   otherwise. Preferring the local attribute keeps the eye in agreement with
+ *   attribute names a value other than `contents`, and from the cascaded
+ *   computed `display` otherwise. Preferring the local attribute keeps the eye in agreement with
  *   the value the toggle owns, so Hide followed by Show returns the eye to the
  *   state it started from even when a stylesheet rule wins the cascade.
  * - `visibility` always comes from the cascaded computed style, whether it was
