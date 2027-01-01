@@ -16,6 +16,7 @@
 #include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/editor/EditorApp.h"
+#include "donner/editor/GeometryResizeEdit.h"
 #include "donner/editor/SelectionAabb.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -2228,6 +2229,17 @@ TEST_F(SelectToolGeometryResizeTest, ALockedShapeKeepsItsGeometry) {
     EXPECT_EQ(source(), Document(element));
     EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
   }
+}
+
+TEST_F(SelectToolGeometryResizeTest, AnEditOfALockedShapeDoesNotBegin) {
+  ASSERT_NO_FATAL_FAILURE(
+      loadTarget(R"(<rect class="target" x="30" y="30" width="40" height="20"/>)"));
+  const auto begin = [this] {
+    return GeometryResizeEdit::Begin(app, elementById(".target"), Transform2d(), Transform2d());
+  };
+  EXPECT_THAT(begin(), testing::Ne(std::nullopt));
+  elementById(".target").setAttribute("data-donner-locked", "true");
+  EXPECT_THAT(begin(), testing::Eq(std::nullopt));
 }
 
 TEST_F(SelectToolGeometryResizeTest, AGestureWithoutReleaseGetsItsUndoStep) {

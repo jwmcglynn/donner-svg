@@ -46,8 +46,8 @@ public:
    * @param element Element to resize.
    * @param parentFromEntity Transform of \p element.
    * @param documentFromEntity Mapping from the coordinates of the geometry to the document.
-   * @return The resize, or \c std::nullopt if the stroke scales with the element, because of
-   *   \ref EditorApp::scaleStrokes or because \ref GeometryResize does not support it.
+   * @return The resize, or \c std::nullopt if \p element is locked or its stroke scales with it,
+   *   because of \ref EditorApp::scaleStrokes or because \ref GeometryResize does not support it.
    */
   [[nodiscard]] static std::optional<GeometryResizeEdit> Begin(
       EditorApp& app, const svg::SVGElement& element, const Transform2d& parentFromEntity,

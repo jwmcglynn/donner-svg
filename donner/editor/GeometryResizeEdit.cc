@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <utility>
 
+#include "donner/editor/LockState.h"
+
 namespace donner::editor {
 
 namespace {
@@ -18,6 +20,17 @@ bool SameTransform(const Transform2d& lhs, const Transform2d& rhs) {
 
 bool IsFinite(const Transform2d& transform) {
   return std::ranges::all_of(transform.data, [](double value) { return std::isfinite(value); });
+}
+
+/// Whether a resize of \p element may write attributes in place of a transform.
+bool MayWriteGeometry(const EditorApp& app, const svg::SVGElement& element,
+                      const Transform2d& documentFromEntity) {
+  // INVARIANT: The editor drops a transform for a locked element, but not an attribute.
+  if (app.scaleStrokes() || IsLocked(element)) {
+    return false;
+  }
+  const double determinant = documentFromEntity.determinant();
+  return std::isfinite(determinant) && determinant != 0.0;
 }
 
 /// Whether \p documentFromStartDocument leaves the element a width and a height. The axes of the
@@ -38,8 +51,7 @@ std::optional<GeometryResizeEdit> GeometryResizeEdit::Begin(EditorApp& app,
                                                             const svg::SVGElement& element,
                                                             const Transform2d& parentFromEntity,
                                                             const Transform2d& documentFromEntity) {
-  const double determinant = documentFromEntity.determinant();
-  if (app.scaleStrokes() || !std::isfinite(determinant) || determinant == 0.0) {
+  if (!MayWriteGeometry(app, element, documentFromEntity)) {
     return std::nullopt;
   }
   std::optional<GeometryResize> geometry =
