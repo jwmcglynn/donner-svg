@@ -332,6 +332,8 @@ jobs:
     needs: [gatekeeper, determine-targets]
     if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && needs.determine-targets.outputs.docs_only_skip != 'true' && needs.gatekeeper.outputs.use_self_hosted_linux == 'true' }}
     timeout-minutes: 165
+    outputs:
+      class: ${{ steps.classify.outputs.class }}
     steps:
       - name: Checkout turnstile action
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -539,6 +541,7 @@ jobs:
         if: needs.gatekeeper.outputs.unified_macos == 'true'
         timeout-minutes: ${{ needs.determine-targets.outputs.affected == '//tools/ci:no_affected_targets' && 10 || 150 }}
         env:
+          RUN_CLASS: ${{ needs.linux-self-hosted-turnstile.outputs.class }}
           WGPU_REFERENCE: ${{ needs.determine-targets.outputs.wgpu_reference }}
           RUN_METAL: ${{ needs.determine-targets.outputs.metal_affected == 'true' || needs.determine-targets.outputs.fallback == 'true' }}
           DONNER_CI_LINUX_HARDWARE_GPU: ${{ vars.DONNER_CI_LINUX_HARDWARE_GPU == 'true' }}
@@ -553,6 +556,8 @@ jobs:
           if [[ "$RUN_METAL" == true ]]; then
             suites+=(//tools/ci:unified_metal_{full_validation,preflight,offline_compiler,native})
           fi
+          # Older runs go first on the shared executor. After --config=ci, where the host sets 0.
+          priority=$(python3 tools/ci/remote_priority.py)
           options=()
           ordinary="$RUNNER_TEMP/darwin-targets.txt"
           linux="$RUNNER_TEMP/linux-targets.txt"
@@ -588,7 +593,7 @@ jobs:
           # --linkopt back. This command sets none of its own; transitions add theirs afterwards.
           policy+=' flag_policies {flag_name:"linkopt" commands:"test" use_default {}} flag_policies {flag_name:"host_linkopt" commands:"test" use_default {}}'
           env -u DONNER_CI_XCODE_IDENTITY tools/ci/bazel_watchdog.sh "$DIAG_DIR/test/console.log" bazelisk --invocation_policy="$policy" test \
-            --config=ci --config=ci-platforms --jobs=64 --repo_env=CC="$coordinator_cc" --test_output=errors \
+            --config=ci --config=ci-platforms --remote_execution_priority="$priority" --jobs=64 --repo_env=CC="$coordinator_cc" --test_output=errors \
             --aspects=//tools/ci:linux_test_venue.bzl%linux_test_venue --experimental_google_legacy_api --noexperimental_merged_skyframe_analysis_execution \
             --strategy=TestRunner=remote,local --remote_local_fallback=false --incompatible_remote_local_fallback_for_remote_cache=false \
             --remote_timeout=60s --remote_download_outputs=minimal --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
