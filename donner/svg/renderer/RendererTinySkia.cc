@@ -1469,8 +1469,9 @@ std::optional<tiny_skia::Shader> MakeLinearOrRadialShader(
 
 /// Makes the shader of the gradient that \p ref names.
 ///
-/// @param[out] lost Set if the gradient has something to paint, but its numbers cannot be used. A
-///   singular transform or two equal circles paint nothing. A budget counts what it refuses itself.
+/// @param[out] lost Set if the gradient has something to paint, but its numbers cannot be used, or
+///   if a limit refused its document. A singular transform or two equal circles paint nothing. A
+///   budget counts what it refuses itself.
 /// @return The shader, or nullopt for a paint server that is not a gradient or paints nothing here.
 std::optional<tiny_skia::Shader> instantiateGradientShader(
     RendererDrawBudget& drawBudget, const components::PaintResolvedReference& ref,
@@ -1481,6 +1482,10 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
   const auto* computedGradient =
       handle ? handle.try_get<components::ComputedGradientComponent>() : nullptr;
   if (computedGradient == nullptr || !computedGradient->initialized) {
+    return std::nullopt;
+  }
+  if (computedGradient->contentRefused) {
+    lost = true;
     return std::nullopt;
   }
 
