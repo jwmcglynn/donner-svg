@@ -8544,8 +8544,8 @@ TEST_F(CompositorGoldenTest, RealSplashDragLatencyOnTinySkia) {
   // The steady-state budget is the one that matters for interactive
   // feel; anything over 20 ms shows as perceptible drag lag.
   EXPECT_LT(steady.trimmedAvgMs, 20.0) << "interactive-feel budget blown - drag will feel laggy";
-  // In 11 nightly runs, the slowest frame took at most 16.4 ms and the fastest full render 38.9 ms.
-  // So two frames that render everything again fail here.
+  // In 11 nightly runs without a stall, the slowest frame took at most 16.4 ms and the fastest full
+  // render 38.9 ms. So two frames that render everything again fail here.
   EXPECT_LT(steady.secondMaxMs, 30.0) << "steady-state drag frames spiked way above budget";
   // The times do not judge a single slow frame, so count the frames that did more work.
   EXPECT_EQ(countersAfterSteady.fastPathFrames - countersBeforeSteady.fastPathFrames,
@@ -8624,6 +8624,7 @@ TEST_F(CompositorGoldenTest, RealSplashBlueCenterBurstEllipseDragLatency) {
   EXPECT_EQ(burstRowAfterFirstDrag->rasterizeCount, coldRasterizeCount)
       << "Click-to-drag should reuse the mandatory burst bitmap instead of rerasterizing it.";
 
+  const auto countersBeforeSteady = compositor.fastPathCountersForTesting();
   constexpr int kSteadyFrames = 20;
   std::vector<double> steadyFrameMs;
   for (int i = 2; i <= kSteadyFrames + 1; ++i) {
@@ -8633,6 +8634,7 @@ TEST_F(CompositorGoldenTest, RealSplashBlueCenterBurstEllipseDragLatency) {
     compositor.renderFrame(fullViewport);
     steadyFrameMs.push_back(elapsedMs(tFrame));
   }
+  const auto countersAfterSteady = compositor.fastPathCountersForTesting();
   const SteadyFrameTimes steady = SummarizeSteadyFrames(steadyFrameMs);
 
   const auto rowsAfterSteady = compositor.snapshotLayerInspectorRows();
@@ -8649,6 +8651,13 @@ TEST_F(CompositorGoldenTest, RealSplashBlueCenterBurstEllipseDragLatency) {
   EXPECT_LT(steady.trimmedAvgMs, 10.0)
       << "burst ellipse steady drag should stay comfortably interactive";
   EXPECT_LT(steady.secondMaxMs, 30.0) << "burst ellipse steady drag frames spiked above budget";
+  // The times do not judge a single slow frame, so count the frames that did more work.
+  EXPECT_EQ(countersAfterSteady.fastPathFrames - countersBeforeSteady.fastPathFrames,
+            static_cast<uint64_t>(kSteadyFrames))
+      << "every steady-state drag frame must take the compositor fast path";
+  EXPECT_EQ(countersAfterSteady.slowPathFramesWithDirty,
+            countersBeforeSteady.slowPathFramesWithDirty)
+      << "steady-state drag must not rasterize layers again";
 }
 
 // The editor's drag-end path: source-pane writeback fires a
