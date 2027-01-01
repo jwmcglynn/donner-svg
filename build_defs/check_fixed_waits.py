@@ -64,13 +64,15 @@ ALLOWED = {
         1, "A guard that kills a hung child."),
     "donner/editor/tests/EditorWindowOffscreenTarget_tests.cc": (
         1, "GPU work that is slower than the limit under test."),
+    "donner/editor/tests/RenderWorkerInline_tests.cc": (
+        1, "Uses up the idle budget. Without it, later work that ignores the budget passes."),
     "donner/editor/wasm/tests/browser-watchdog.mjs": (
         1, "Polls for the end of a process group, which sends no event."),
     "donner/editor/wasm/tests/canvas-capture-fault.ts": (1, _INPUT_PACE),
     "donner/editor/wasm/tests/drag-input-stream.mjs": (2, _INPUT_PACE),
     "donner/editor/wasm/tests/gesture-streams.ts": (3, _INPUT_PACE),
     "donner/editor/wasm/tests/safari-geode-regression.mjs": (
-        7, "Pauses inside gestures, and the sampling period of a memory measurement."),
+        9, "Pauses in gestures, two polling loops, and time for Safari to fail at teardown."),
     "donner/editor/wasm/tests/smoke.spec.ts": (
         3, "Two faults of a known length, and the pace of a pointer gesture."),
     "donner/svg/renderer/tests/RendererGeode_tests.cc": (
@@ -87,6 +89,8 @@ ALLOWED = {
         1, "A command that outlasts the progress interval under test."),
     "tools/mcp-servers/editor-control/editor_control_gl_readback_tests.py": (
         1, "Wakes each second to check the deadline of a read."),
+    "tools/mcp-servers/editor-control/EditorControlSession_tests.cc": (
+        1, "Keeps a cancelled render running. Without it, a replay that does not wait passes."),
     "tools/native_delivery_tests.py": (1, _HUNG_CHILD),
     "tools/py_test_sharding_tests.py": (1, _HUNG_CHILD),
     "tools/svg_suite/ProcessRenderer_tests.cc": (1, _HUNG_CHILD),
@@ -112,7 +116,6 @@ BACKLOG = {
     "donner/editor/tests/FilterDragReproTestUtils.cc": 1,
     "donner/editor/tests/RenderCoordinator_tests.cc": 4,
     "donner/editor/tests/RenderWorkerCoordinator_tests.cc": 5,
-    "donner/editor/tests/RenderWorkerInline_tests.cc": 1,
     "donner/editor/tests/RnrReplay_tests.cc": 1,
     "donner/editor/tests/SampleThumbnailAsync_tests.cc": 2,
     "donner/editor/tests/ShapeTool_tests.cc": 1,
@@ -129,7 +132,7 @@ BACKLOG = {
     "donner/editor/wasm/tests/jspi-capability.spec.ts": 1,
     "donner/editor/wasm/tests/remote-webserver.spec.mjs": 1,
     "donner/editor/wasm/tests/safari-driver-capability.spec.mjs": 1,
-    "donner/editor/wasm/tests/safari-geode-regression.mjs": 4,
+    "donner/editor/wasm/tests/safari-geode-regression.mjs": 2,
     "donner/editor/wasm/tests/smoke.spec.ts": 11,
     "donner/editor/wasm/tests/static-host-isolation.spec.ts": 1,
     "donner/gpu/metal/tests/MetalSerialWait_tests.cc": 1,
@@ -150,7 +153,7 @@ BACKLOG = {
     "examples/svg_viewer_test.mjs": 2,
     "tools/cmake/gen_cmakelists_test.py": 1,
     "tools/fuzzing/tests/test_run_continuous_fuzz.py": 4,
-    "tools/mcp-servers/editor-control/EditorControlSession_tests.cc": 2,
+    "tools/mcp-servers/editor-control/EditorControlSession_tests.cc": 1,
 }
 
 _CPP = (".cc", ".h", ".cpp", ".hpp", ".mm")
