@@ -704,6 +704,32 @@ echo "$@" >> "{calls}"
             batches.append(steps[0][3])
         self.assertNotEqual(*batches, "the next trigger must have a limit of its own")
 
+    def fuzz_in_turn(self, *arguments: str) -> list[str]:
+        """A run with one fuzzer at a time. Returns the fuzzers in the order of the run."""
+        result = self.run_tool("run_continuous_fuzz.py", "--workers=1", "--fuzzer-time=5", *arguments)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        return re.findall(r"^\[\d+/\d+\] (\w+):", result.stdout, re.MULTILINE)
+
+    def test_fuzzers_that_waited_longest_run_first(self):
+        self.set_fuzzers(a_fuzzer="built", b_fuzzer="built", c_fuzzer="built")
+        self.set_found("fine")
+        turns = self.state / "last_turns"
+        turns.mkdir()
+        for name, time in {"a_fuzzer": 200, "b_fuzzer": 100}.items():
+            (turns / name).touch()
+            os.utime(turns / name, (time, time))
+        self.assertEqual(self.fuzz_in_turn("--filter=b_"), ["b_fuzzer"])
+        self.assertEqual(self.fuzz_in_turn(), ["c_fuzzer", "a_fuzzer", "b_fuzzer"],
+                         "first the one that never ran, last the one that has just run")
+
+    def test_fuzzer_without_time_keeps_its_place(self):
+        self.set_fuzzers(a_fuzzer="built", b_fuzzer="built")
+        self.set_found("fine")
+        # Less than a whole second is left when the first fuzzer would start, so none starts.
+        self.fuzz_in_turn("--filter=a_", "--max-total-time=1")
+        self.assertFalse(list((self.state / "runs").glob("*/a_fuzzer")), "the fuzzer ran")
+        self.assertEqual(self.fuzz_in_turn(), ["a_fuzzer", "b_fuzzer"])
+
     def test_run_without_any_fuzzer_fails(self):
         for state in ("broken", "incompatible"):
             with self.subTest(state):
