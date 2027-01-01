@@ -27293,103 +27293,297 @@ TEST_F(RendererRegressionTests, MasksWithTheSameElementCountALossInItsPatternOrM
   }
 }
 
-/// Something that uses the pattern `#p`, and whether it shows the pattern.
-struct PatternUse {
+/// Something that uses the pattern `#p`, the marker `#k` or a mask with a lost animation, and
+/// whether it shows that content.
+struct ContentUse {
   std::string_view label;
   std::string_view content;
   bool isShown;
 };
 
 /// A document with a mask of a white rectangle, a black box from 40 on, and the content of \p use,
-/// which adds only black to the box. The pattern `#p` lost an animation.
-SVGDocument DocumentWithMaskOf(const PatternUse& use) {
+/// which adds only black to the box. The pattern `#p` and the marker `#k` lost an animation.
+SVGDocument DocumentWithMaskOf(const ContentUse& use) {
   return ParseSvgWithoutLongAttributes(
       SourceWithMask(std::string(kLostAnimation) + R"svg(<rect width="64" height="64" fill="white"/>
                                           <rect x="40" width="24" height="64"/>)svg" +
                      std::string(use.content)));
 }
 
+/// Expects that the mask of \ref DocumentWithMaskOf hides its element only if \p use shows what
+/// lost an animation.
+void ExpectLossOnlyWhereItIsShown(const ContentUse& use) {
+  SCOPED_TRACE(use.label);
+  SVGDocument document = DocumentWithMaskOf(use);
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(use.isShown ? 0 : 40), use.label,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// A mask lacks nothing if a pattern that it does not show lost an animation.
 TEST_F(RendererRegressionTests, MaskCountsALossInAPatternOnlyWhereItIsShown) {
-  for (const PatternUse& use : {
-           PatternUse{"stroke", R"svg(<path d="M52 0V64" stroke="url(#p)" stroke-width="8"/>)svg",
+  for (const ContentUse& use : {
+           ContentUse{"stroke", R"svg(<path d="M52 0V64" stroke="url(#p)" stroke-width="8"/>)svg",
                       true},
-           PatternUse{"stroke_without_width",
+           ContentUse{"stroke_without_width",
                       R"svg(<path d="M52 0V64" stroke="url(#p)" stroke-width="0"/>)svg", false},
-           PatternUse{"transparent_stroke",
+           ContentUse{"transparent_stroke",
                       R"svg(<path d="M52 0V64" stroke="url(#p)" stroke-opacity="0"/>)svg", false},
-           PatternUse{"transparent_fill",
+           ContentUse{"transparent_fill",
                       R"svg(<rect x="40" width="24" height="64" fill="url(#p)"
                             fill-opacity="0"/>)svg",
                       false},
-           PatternUse{"context_fill",
+           ContentUse{"context_fill",
                       R"svg(<defs><rect id="c" x="40" width="24" height="64"
                             fill="context-fill"/></defs><use href="#c" fill="url(#p)"/>)svg",
                       true},
-           PatternUse{"context_paints_that_are_not_shown",
+           ContentUse{"context_paints_that_are_not_shown",
                       R"svg(<defs><path id="c" d="M40 0H64V64H40Z" fill="context-fill"
                             fill-opacity="0" stroke="context-stroke" stroke-width="0"/></defs>
                             <use href="#c" fill="url(#p)" stroke="url(#p)"/>)svg",
                       false},
-           PatternUse{"pattern_in_a_pattern",
+           ContentUse{"pattern_in_a_pattern",
                       R"svg(<pattern id="q" patternUnits="userSpaceOnUse" width="64" height="64">
                             <rect width="64" height="64" fill="url(#p)"/></pattern>
                             <rect x="40" width="24" height="64" fill="url(#q)"/>)svg",
                       true},
-           PatternUse{"pattern_that_its_pattern_does_not_show",
+           ContentUse{"pattern_that_its_pattern_does_not_show",
                       R"svg(<pattern id="q" patternUnits="userSpaceOnUse" width="64" height="64">
                             <rect width="64" height="64" stroke="url(#p)" stroke-width="0"/>
                             </pattern><rect x="40" width="24" height="64" fill="url(#q)"/>)svg",
                       false},
-           PatternUse{"pattern_in_a_pattern_that_is_not_shown",
+           ContentUse{"pattern_in_a_pattern_that_is_not_shown",
                       R"svg(<pattern id="q" patternUnits="userSpaceOnUse" width="64" height="64">
                             <rect width="64" height="64" fill="url(#p)"/></pattern>
                             <rect x="40" width="24" height="64" fill="url(#q)"
                             fill-opacity="0"/>)svg",
                       false},
        }) {
-    SCOPED_TRACE(use.label);
-    SVGDocument document = DocumentWithMaskOf(use);
+    ExpectLossOnlyWhereItIsShown(use);
+  }
+}
+
+/// The same for a marker, which is drawn only at a vertex and only if it has a size.
+TEST_F(RendererRegressionTests, MaskCountsALossInAMarkerOnlyWhereItIsDrawn) {
+  for (const ContentUse& use : {
+           ContentUse{"start", R"svg(<path d="M40 0H41" fill="none" marker-start="url(#k)"/>)svg",
+                      true},
+           ContentUse{"middle", R"svg(<path d="M39 0H40V1" fill="none" marker-mid="url(#k)"/>)svg",
+                      true},
+           ContentUse{"end", R"svg(<path d="M39 0H40" fill="none" marker-end="url(#k)"/>)svg",
+                      true},
+           ContentUse{"path_without_a_middle",
+                      R"svg(<path d="M40 0H41" fill="none" marker-mid="url(#k)"/>)svg", false},
+           ContentUse{"path_without_points",
+                      R"svg(<path d="" marker-start="url(#k)" marker-mid="url(#k)"
+                            marker-end="url(#k)"/>)svg",
+                      false},
+           ContentUse{"hidden_path",
+                      R"svg(<path d="M40 0H41" visibility="hidden" marker-start="url(#k)"/>)svg",
+                      false},
+           ContentUse{"marker_without_a_width",
+                      R"svg(<marker id="q" markerUnits="userSpaceOnUse" markerWidth="0"
+                            markerHeight="64"><rect width="24" height="64">
+                            <set LONG attributeName="stroke" to="black"/></rect></marker>
+                            <path d="M40 0H41" fill="none" marker-start="url(#q)"/>)svg",
+                      false},
+           ContentUse{"marker_with_an_empty_view_box",
+                      R"svg(<marker id="q" markerUnits="userSpaceOnUse" markerWidth="24"
+                            markerHeight="64" viewBox="0 0 0 64"><rect width="24" height="64">
+                            <set LONG attributeName="stroke" to="black"/></rect></marker>
+                            <path d="M40 0H41" fill="none" marker-start="url(#q)"/>)svg",
+                      false},
+           ContentUse{"marker_in_units_of_no_stroke_width",
+                      R"svg(<marker id="q" markerWidth="24" markerHeight="64">
+                            <rect width="24" height="64">
+                            <set LONG attributeName="stroke" to="black"/></rect></marker>
+                            <path d="M40 0H41" stroke-width="0" marker-start="url(#q)"/>)svg",
+                      false},
+           ContentUse{"marker_in_a_marker",
+                      R"svg(<marker id="q" markerUnits="userSpaceOnUse" markerWidth="24"
+                            markerHeight="64"><path d="M0 0H1" marker-start="url(#k)"/></marker>
+                            <path d="M40 0H41" fill="none" marker-start="url(#q)"/>)svg",
+                      true},
+           ContentUse{"marker_that_its_marker_does_not_draw",
+                      R"svg(<marker id="q" markerUnits="userSpaceOnUse" markerWidth="24"
+                            markerHeight="64"><path d="M0 0H1" marker-mid="url(#k)"/></marker>
+                            <path d="M40 0H41" fill="none" marker-start="url(#q)"/>)svg",
+                      false},
+           ContentUse{"marker_in_a_pattern",
+                      R"svg(<pattern id="q" patternUnits="userSpaceOnUse" width="64" height="64">
+                            <path d="M40 0H41" fill="none" marker-start="url(#k)"/></pattern>
+                            <rect x="40" width="24" height="64" fill="url(#q)"/>)svg",
+                      true},
+           ContentUse{"marker_in_a_pattern_that_is_not_shown",
+                      R"svg(<pattern id="q" patternUnits="userSpaceOnUse" width="64" height="64">
+                            <path d="M40 0H41" fill="none" marker-start="url(#k)"/></pattern>
+                            <rect x="40" width="24" height="64" fill="url(#q)"
+                            fill-opacity="0"/>)svg",
+                      false},
+           ContentUse{"marker_with_a_context_paint",
+                      R"svg(<marker id="q" markerUnits="userSpaceOnUse" markerWidth="24"
+                            markerHeight="64"><rect width="24" height="64" fill="context-stroke"/>
+                            </marker><path d="M40 0H41" fill="none" stroke="url(#p)"
+                            stroke-width="0" marker-start="url(#q)"/>)svg",
+                      true},
+           ContentUse{"marker_with_a_context_paint_that_is_not_shown",
+                      R"svg(<marker id="q" markerUnits="userSpaceOnUse" markerWidth="24"
+                            markerHeight="64"><path d="M0 0H24V64H0Z" stroke="context-stroke"
+                            stroke-width="0"/></marker><path d="M40 0H41" fill="none"
+                            stroke="url(#p)" stroke-width="0" marker-start="url(#q)"/>)svg",
+                      false},
+       }) {
+    ExpectLossOnlyWhereItIsShown(use);
+  }
+}
+
+/// A marker can lose the animation that gives it a size. Nothing of it is drawn then, and the loss
+/// counts at each vertex that has the marker.
+TEST_F(RendererRegressionTests, MaskCountsTheLostSizeOfAMarkerOnlyWhereAVertexHasIt) {
+  for (const ContentUse& use : {
+           ContentUse{"width",
+                      R"svg(<marker id="q" markerUnits="userSpaceOnUse" markerWidth="0"
+                            markerHeight="64"><set LONG attributeName="markerWidth" to="24"/>
+                            <rect width="24" height="64"/></marker>
+                            <path d="M40 0H41" fill="none" marker-start="url(#q)"/>)svg",
+                      true},
+           ContentUse{"view_box",
+                      R"svg(<marker id="q" markerUnits="userSpaceOnUse" markerWidth="24"
+                            markerHeight="64" viewBox="0 0 0 64">
+                            <set LONG attributeName="viewBox" to="0 0 24 64"/>
+                            <rect width="24" height="64"/></marker>
+                            <path d="M40 0H41" fill="none" marker-start="url(#q)"/>)svg",
+                      true},
+           ContentUse{"path_without_a_middle",
+                      R"svg(<marker id="q" markerUnits="userSpaceOnUse" markerWidth="0"
+                            markerHeight="64"><set LONG attributeName="markerWidth" to="24"/>
+                            <rect width="24" height="64"/></marker>
+                            <path d="M40 0H41" fill="none" marker-mid="url(#q)"/>)svg",
+                      false},
+       }) {
+    ExpectLossOnlyWhereItIsShown(use);
+  }
+}
+
+/// Two elements with one marker, each in its own mask. Only the stroke width tells which of them
+/// draws the marker, and the order does not matter.
+TEST_F(RendererRegressionTests, MasksWithOneMarkerCountItsLossOnlyWhereItIsDrawn) {
+  for (const bool drawnFirst : {true, false}) {
+    SCOPED_TRACE(testing::Message() << "drawnFirst=" << drawnFirst);
+    const auto mask = [](std::string_view id, bool isDrawn) {
+      return R"svg(<mask id=")svg" + std::string(id) +
+             R"svg(" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+               <rect width="64" height="64" fill="white"/><rect x="40" width="24" height="64"/>
+               <use href="#b" stroke-width=")svg" +
+             (isDrawn ? "1" : "0") + R"svg("/></mask>)svg";
+    };
+    SVGDocument document = ParseSvgWithoutLongAttributes(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+              <marker id="q" markerWidth="24" markerHeight="64"><rect width="24" height="64">
+              <set LONG attributeName="stroke" to="black"/></rect></marker>
+              <path id="b" d="M40 0H41" fill="none" marker-start="url(#q)"/></defs>)svg" +
+        mask("m1", drawnFirst) + mask("m2", !drawnFirst) +
+        R"svg(<rect width="64" height="32" fill="#008000" mask="url(#m1)"/>
+              <rect y="32" width="64" height="32" fill="#008000" mask="url(#m2)"/></svg>)svg");
+    const RendererBitmap expected =
+        ImageOf(drawnFirst ? R"svg(<rect y="32" width="40" height="32" fill="#008000"/>)svg"
+                           : R"svg(<rect width="40" height="32" fill="#008000"/>)svg");
     for (const RendererBitmap& frame : DrawThreeFrames(document)) {
-      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(use.isShown ? 0 : 40), use.label,
+      editor::tests::CompareBitmapToBitmap(frame, expected, "one_marker",
                                            editor::tests::PixelmatchIdentityParams());
     }
+  }
+}
+
+/// The same for a mask in a mask, which draws its content only if it covers an area.
+TEST_F(RendererRegressionTests, MaskCountsALossInAnInnerMaskOnlyWhereItIsDrawn) {
+  for (const ContentUse& use : {
+           ContentUse{"inner_mask",
+                      R"svg(<mask id="i" maskUnits="userSpaceOnUse" x="0" y="0" width="64"
+                            height="64"><rect width="64" height="64" fill="white">
+                            <set LONG attributeName="fill" to="black"/></rect></mask>
+                            <rect x="40" width="24" height="64" mask="url(#i)"/>)svg",
+                      true},
+           ContentUse{"inner_mask_without_an_area",
+                      R"svg(<mask id="i" maskUnits="userSpaceOnUse" x="0" y="0" width="0"
+                            height="64"><rect width="64" height="64" fill="white">
+                            <set LONG attributeName="fill" to="black"/></rect></mask>
+                            <rect x="40" width="24" height="64" mask="url(#i)"/>)svg",
+                      false},
+           ContentUse{"inner_mask_that_lost_its_area",
+                      R"svg(<mask id="i" maskUnits="userSpaceOnUse" x="0" y="0" width="0"
+                            height="64"><set LONG attributeName="width" to="64"/>
+                            <rect width="64" height="64" fill="white"/></mask>
+                            <rect x="40" width="24" height="64" mask="url(#i)"/>)svg",
+                      true},
+           ContentUse{"layer_without_an_area",
+                      R"svg(<mask id="i" maskUnits="userSpaceOnUse" x="0" y="0" width="0"
+                            height="64"><rect width="64" height="64" fill="white">
+                            <set LONG attributeName="fill" to="black"/></rect></mask>
+                            <mask id="j" maskUnits="userSpaceOnUse" x="0" y="0" width="64"
+                            height="64"><rect width="64" height="64" fill="white"/></mask>
+                            <rect x="40" width="24" height="64"
+                            style="mask-image: url(#i), url(#j)"/>)svg",
+                      false},
+           ContentUse{"layer_that_lost_its_area",
+                      R"svg(<mask id="i" maskUnits="userSpaceOnUse" x="0" y="0" width="0"
+                            height="64"><set LONG attributeName="width" to="64"/>
+                            <rect width="64" height="64" fill="white"/></mask>
+                            <mask id="j" maskUnits="userSpaceOnUse" x="0" y="0" width="64"
+                            height="64"><rect width="64" height="64" fill="white"/></mask>
+                            <rect x="40" width="24" height="64"
+                            style="mask-image: url(#i), url(#j)"/>)svg",
+                      true},
+       }) {
+    ExpectLossOnlyWhereItIsShown(use);
   }
 }
 
 /// The same for the glyphs and the lines of a text.
 TEST_F(RendererRegressionTests, MaskCountsALossInAPatternOfATextOnlyWhereItIsShown) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  for (const PatternUse& use : {
-           PatternUse{"glyphs",
+  for (const ContentUse& use : {
+           ContentUse{"glyphs",
                       R"svg(<text x="44" y="40" font-size="16" fill="url(#p)">a</text>)svg", true},
-           PatternUse{"glyphs_of_a_span",
+           ContentUse{"glyphs_of_a_span",
                       R"svg(<text x="44" y="40" font-size="16"><tspan
                             fill="url(#p)">a</tspan></text>)svg",
                       true},
-           PatternUse{"line",
+           ContentUse{"line",
                       R"svg(<text x="44" y="40" font-size="16" fill="url(#p)"
                             text-decoration="underline"><tspan fill="black">a</tspan></text>)svg",
                       true},
-           PatternUse{"glyphs_and_line_that_are_transparent",
+           ContentUse{"glyphs_and_line_that_are_transparent",
                       R"svg(<text x="44" y="40" font-size="16" fill="url(#p)" fill-opacity="0"
                             text-decoration="underline">a</text>)svg",
                       false},
-           PatternUse{"stroke_without_width",
+           ContentUse{"stroke_without_width",
                       R"svg(<text x="44" y="40" font-size="16" stroke="url(#p)" stroke-width="0"
                             text-decoration="underline">a</text>)svg",
                       false},
-           PatternUse{"stroke_of_a_span_without_width",
+           ContentUse{"stroke_of_a_span_without_width",
                       R"svg(<text x="44" y="40" font-size="16"><tspan stroke="url(#p)"
                             stroke-width="0" text-decoration="underline">a</tspan></text>)svg",
                       false},
+           ContentUse{"first_letter",
+                      R"svg(<style>text::first-letter { fill: url(#p) }</style>
+                            <text x="44" y="40" font-size="16">a</text>)svg",
+                      true},
+           ContentUse{"transparent_first_letter",
+                      R"svg(<style>text::first-letter { fill: url(#p) }</style>
+                            <text x="44" y="40" font-size="16" fill-opacity="0">a</text>)svg",
+                      false},
+           ContentUse{"first_line",
+                      R"svg(<style>text::first-line { fill: url(#p) }</style>
+                            <text x="44" y="40" font-size="16">a</text>)svg",
+                      true},
+           ContentUse{"transparent_first_line",
+                      R"svg(<style>text::first-line { fill: url(#p) }</style>
+                            <text x="44" y="40" font-size="16" fill-opacity="0">a</text>)svg",
+                      false},
        }) {
-    SCOPED_TRACE(use.label);
-    SVGDocument document = DocumentWithMaskOf(use);
-    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
-      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(use.isShown ? 0 : 40), use.label,
-                                           editor::tests::PixelmatchIdentityParams());
-    }
+    ExpectLossOnlyWhereItIsShown(use);
   }
 }
 
