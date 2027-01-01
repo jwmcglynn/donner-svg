@@ -105,10 +105,11 @@ TEST(PaintComponentTest, OstreamOutput) {
 }
 
 TEST(PaintOrderTest, DefaultOrderAndOstreamOutput) {
-  EXPECT_THAT(PaintOrder(), ToStringIs("PaintOrder(fill stroke markers)"));
+  EXPECT_THAT(PaintOrder(), ToStringIs("PaintOrder(normal)"));
 
   PaintOrder strokeFirst{
       .order = {PaintComponent::Stroke, PaintComponent::Fill, PaintComponent::Markers},
+      .isNormal = false,
   };
   EXPECT_THAT(strokeFirst, ToStringIs("PaintOrder(stroke fill markers)"));
   EXPECT_NE(strokeFirst, PaintOrder());

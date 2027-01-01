@@ -689,6 +689,8 @@ std::string FormatComputedValue(const svg::PaintServer& paint) {
     if (ref.fallback) {
       out += ' ';
       out += FormatComputedValue(*ref.fallback);
+    } else if (ref.hasNoneFallback) {
+      out += " none";
     }
   }
   out += ')';

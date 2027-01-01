@@ -61,6 +61,11 @@ bool CanReserveStylesheetBytes(components::ParsedPayloadResourceBudget* budget, 
   return true;
 }
 
+/// Whether a limit refused the style sheet of \p entity, so that it has no rules in use.
+bool IsStylesheetRefused(const components::ParsedPayloadResourceBudget* budget, Entity entity) {
+  return budget != nullptr && budget->refusedContents().contains(entity);
+}
+
 std::optional<std::size_t> EstimateNonCssStyleBytes(std::string_view style) {
   return style.empty() ? std::optional<std::size_t>(0)
                        : components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(
@@ -209,11 +214,13 @@ SVGStyleElement::Rules SVGStyleElement::rules() const {
 
 std::optional<std::uint64_t> SVGStyleElement::setRules(std::string_view rules) {
   DocumentWriteAccess rulesAccess = handle_.writeAccess();
-  if (!isCssType()) {
+  auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
+  // INVARIANT: Refuse rules for a sheet that was lost to a limit. New rules would reserve bytes,
+  // and the sheet would no longer count as lost, although its own rules are still missing.
+  if (!isCssType() || IsStylesheetRefused(budget, handle_.entity())) {
     return std::nullopt;
   }
   auto& stylesheet = components::GetOrCreateStylesheet(unsafeEntityHandle());
-  auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
   // INVARIANT: The text of the element and the rules both stay in memory, so both count.
   const std::size_t bytes = stylesheet.text.size() + rules.size();
   const std::optional<std::size_t> textBytes =

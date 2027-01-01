@@ -7870,6 +7870,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     bool strokeLeavesMark = true;            //!< Whether the stroke can leave a mark.
     std::optional<StrokeStyle> strokeStyle;  //!< Set when the decoration is stroked.
     PaintOrder paintOrder;                   //!< Order of the decoration's fill and stroke.
+
+    /// Whether the decoration has a stroke that can leave a mark.
+    [[nodiscard]] bool isStrokeSeen() const { return strokeStyle.has_value() && strokeLeavesMark; }
   };
 
   /**
@@ -13149,8 +13152,9 @@ void ApplyGeodeShadowCoverageToDecoration(bool drawAsShadowCoverage, bool hasSpa
   }
 }
 
-void DrawGeodeEmphasis(std::span<const TextRun> runs, const components::ComputedTextComponent& text,
-                       std::size_t runIndex, float spanFontSizePx, TextEngine& textEngine,
+void DrawGeodeEmphasis(RendererGeode& renderer, std::span<const TextRun> runs,
+                       const components::ComputedTextComponent& text, std::size_t runIndex,
+                       float spanFontSizePx, TextEngine& textEngine,
                        std::span<const RcString> fallbackFamilies, css::RGBA currentColor,
                        bool drawAsShadowCoverage, std::size_t& decorationWorkRemaining,
                        RendererTextMaterializationBudget& budget,
@@ -13174,11 +13178,13 @@ void DrawGeodeEmphasis(std::span<const TextRun> runs, const components::Computed
     return;
   }
   const std::size_t workBefore = decorationWorkRemaining;
-  EmitCachedTextEmphasisPaths(
+  const bool refused = EmitCachedTextEmphasisPaths(
       runs, text.spans, runIndex, emphasis, spanFontSizePx, textEngine, decorationWorkRemaining,
       [&](const Path& path) { emit(path, emphasisRgba); }, emphasisCache, fallbackFamilies,
       MakeTextOutlineBudget(budget));
   budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
+  RecordRefusedDecoration(renderer, refused, /*fillLeavesMark=*/true,
+                          /*strokeLeavesMark=*/false);
 }
 
 /// Whether a run has no fill, stroke, decoration or emphasis to paint, leaving only color
@@ -13668,13 +13674,15 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                 span.opacity, currentColor, decorationPaint,
                 [](const StrokeParams& sp) { return toStrokeStyle(sp); });
             const std::size_t workBefore = decorationWorkRemaining;
-            EmitTextDecorationPaths(
+            const bool refused = EmitTextDecorationPaths(
                 run, decoration, emittedLines, origins.size(), spanFontSizePx, textEngine,
                 impl_->deviceFromLocalTransform, decorationWorkRemaining, [&](const Path& path) {
                   impl_->paintTextDecorationPath(path, textBoundsPath, decorationPaint, textShapes);
                 });
             impl_->textMaterializationBudget->consumeDecorationWork(workBefore -
                                                                     decorationWorkRemaining);
+            RecordRefusedDecoration(*this, refused, decorationPaint.fillLeavesMark,
+                                    decorationPaint.isStrokeSeen());
           });
     };
 
@@ -13689,7 +13697,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
 
     // SPEC: CSS Text Decoration 3 section 5.1 paints emphasis marks beneath line-throughs.
     DrawGeodeEmphasis(
-        runs, text, runIndex, spanFontSizePx, textEngine,
+        *this, runs, text, runIndex, spanFontSizePx, textEngine,
         std::span<const RcString>(params.fontFamilies.data(), params.fontFamilies.size()),
         currentColor, params.drawAsShadowCoverage, decorationWorkRemaining,
         *impl_->textMaterializationBudget, emphasisCache,

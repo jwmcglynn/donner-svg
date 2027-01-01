@@ -37,8 +37,9 @@ namespace donner::svg::components {
  * @param element Element that has the property.
  * @param effects Its value, which is not empty.
  * @return The filter to draw with. An empty effect list means that the only effect is a reference
- *   that does not name a \ref xml_filter element. `std::nullopt` in a build without filters, which
- *   draws the element as if it had no filter; \ref InstantiateComputedFilters reports it.
+ *   that does not name a \ref xml_filter element, unless a limit refused the id of that element.
+ *   `std::nullopt` in a build without filters, which draws the element as if it had no filter;
+ *   \ref InstantiateComputedFilters reports it.
  */
 std::optional<ResolvedFilterEffect> ResolveFilterEffects(EntityHandle element,
                                                          const std::vector<FilterEffect>& effects);
@@ -46,7 +47,8 @@ std::optional<ResolvedFilterEffect> ResolveFilterEffects(EntityHandle element,
 /**
  * Whether an element with \p filter is surely drawn into a layer of its own, or hidden. A filter
  * that names a missing element, or that has too many primitives, leaves the element as if it had
- * none. False also for a list of several effects with a reference in it, which can be either.
+ * none. False also for a list with a reference in it, which can be either. That includes a single
+ * reference to a filter that lost its id to a limit.
  *
  * @param registry Registry with the computed filters.
  * @param filter Result of \ref ResolveFilterEffects.

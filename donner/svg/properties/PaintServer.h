@@ -2,6 +2,7 @@
 /// @file
 
 #include <optional>
+#include <string>
 #include <variant>
 
 #include "donner/css/Color.h"
@@ -53,9 +54,35 @@ struct PaintServer {
     /// paint will fallback to \ref None.
     std::optional<css::Color> fallback;
 
+    /// Whether the fallback is the keyword `none`. It paints like a missing fallback, but it is a
+    /// part of the computed value.
+    bool hasNoneFallback = false;
+
     /// Construct a reference to another element with the given reference and fallback color.
     ElementReference(Reference reference, std::optional<css::Color> fallback = std::nullopt)
         : reference(std::move(reference)), fallback(fallback) {}
+
+    /// Construct a reference to another element with the fallback `none`.
+    static ElementReference WithNoneFallback(Reference reference) {
+      ElementReference result(std::move(reference));
+      result.hasNoneFallback = true;
+      return result;
+    }
+
+    /**
+     * Text of the fallback as it follows the `url()` in CSS: a space and the fallback, or nothing
+     * if there is none.
+     *
+     * @param colorText Returns the text of the fallback color, so the caller decides how to write
+     * `currentColor`.
+     */
+    template <typename ColorText>
+    std::string fallbackText(const ColorText& colorText) const {
+      if (fallback) {
+        return " " + colorText(*fallback);
+      }
+      return hasNoneFallback ? " none" : "";
+    }
 
     /// Equality operator.
     bool operator==(const ElementReference&) const = default;

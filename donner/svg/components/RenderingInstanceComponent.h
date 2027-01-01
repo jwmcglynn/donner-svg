@@ -72,6 +72,9 @@ struct PaintContextRemap {
   /// the context (`false` = the shape's fill, `true` = the shape's stroke), so the driver can
   /// chain through the shape's own context remap if its paint was itself inherited.
   bool seededFromStroke = false;
+
+  /// Whether \ref contextBounds lacks content that a limit refused.
+  bool lacksRefusedContent = false;
 };
 
 /**
@@ -365,6 +368,10 @@ struct RenderingInstanceComponent {
   /// Whether a limit refused content of this instance or of a rendered descendant, so that its box
   /// can be too small. Content that would not be seen counts too, because it is a part of the box.
   bool lacksRefusedContent = false;
+
+  /// Whether a limit refused a paint server or marker that this instance uses, or a part of one
+  /// other than its content, or the style sheet of a `<style>` in the document.
+  bool lacksReference = false;
 
   /// Whether the element is visible. Note that elements may still influence rendering behavior when
   /// they are hidden, such as \ref xml_pattern elements.

@@ -17,6 +17,8 @@ TEST(TextDecorationTest, OstreamOutput) {
   EXPECT_THAT(TextDecoration::Overline, ToStringIs("overline"));
   EXPECT_THAT(TextDecoration::LineThrough, ToStringIs("line-through"));
   EXPECT_THAT(TextDecoration::Blink, ToStringIs("blink"));
+  EXPECT_THAT(TextDecoration::SpellingError, ToStringIs("spelling-error"));
+  EXPECT_THAT(TextDecoration::GrammarError, ToStringIs("grammar-error"));
   EXPECT_THAT(TextDecoration::Underline | TextDecoration::Blink, ToStringIs("underline blink"));
   EXPECT_FALSE(hasDrawableDecoration(TextDecoration::None));
   EXPECT_FALSE(hasDrawableDecoration(TextDecoration::Blink));

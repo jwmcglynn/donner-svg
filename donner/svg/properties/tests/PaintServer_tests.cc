@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "donner/base/tests/BaseTestUtils.h"
+
 namespace donner::svg {
 
 using css::Color;
@@ -19,6 +21,8 @@ TEST(PaintServer, Output) {
             "PaintServer(solid rgba(255, 0, 0, 255))");
   EXPECT_EQ((std::ostringstream() << PaintServer(PaintServer::ElementReference("#test"))).str(),
             "PaintServer(url(#test))");
+  EXPECT_THAT(PaintServer(PaintServer::ElementReference::WithNoneFallback("#test")),
+              ToStringIs("PaintServer(url(#test) none)"));
   EXPECT_EQ((std::ostringstream() << PaintServer(
                  PaintServer::ElementReference("#test", Color(RGBA(0, 0xFF, 0, 0xFF)))))
                 .str(),

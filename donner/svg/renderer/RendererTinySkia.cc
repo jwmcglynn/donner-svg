@@ -4496,7 +4496,7 @@ void ApplyTinyShadowCoverageToDecoration(
           : std::nullopt;
 }
 
-void DrawTinyTextEmphasis(std::span<const TextRun> runs,
+void DrawTinyTextEmphasis(RendererTinySkia& renderer, std::span<const TextRun> runs,
                           std::span<const components::ComputedTextComponent::TextSpan> spans,
                           std::size_t runIndex, float spanFontSizePx, TextEngine& textEngine,
                           std::span<const RcString> fallbackFamilies,
@@ -4529,7 +4529,7 @@ void DrawTinyTextEmphasis(std::span<const TextRun> runs,
   }
   const tiny_skia::Paint emphasisPaint = makeSolidPaint(emphasisRgba);
   const std::size_t workBefore = decorationWorkRemaining;
-  EmitCachedTextEmphasisPaths(
+  const bool refused = EmitCachedTextEmphasisPaths(
       runs, spans, runIndex, emphasis, spanFontSizePx, textEngine, decorationWorkRemaining,
       [&](const Path& path) {
         tiny_skia::Painter::fillPath(pixmapView, toTinyPath(path), emphasisPaint,
@@ -4538,6 +4538,8 @@ void DrawTinyTextEmphasis(std::span<const TextRun> runs,
       },
       emphasisCache, fallbackFamilies, MakeTextOutlineBudget(budget));
   budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
+  RecordRefusedDecoration(renderer, refused, /*fillLeavesMark=*/true,
+                          /*strokeLeavesMark=*/false);
 }
 
 }  // namespace
@@ -4733,10 +4735,12 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
               PaintFillAndStroke(decoration.paintOrder, fillDecoration, strokeDecoration);
             };
             const std::size_t workBefore = decorationWorkRemaining;
-            EmitTextDecorationPaths(run, decoration, emittedLines, origins.size(), spanFontSizePx,
-                                    textEngine, deviceFromLocalTransform_, decorationWorkRemaining,
-                                    drawDecoPath);
+            const bool refused = EmitTextDecorationPaths(
+                run, decoration, emittedLines, origins.size(), spanFontSizePx, textEngine,
+                deviceFromLocalTransform_, decorationWorkRemaining, drawDecoPath);
             textMaterializationBudget_->consumeDecorationWork(workBefore - decorationWorkRemaining);
+            RecordRefusedDecoration(*this, refused, decoFillPaint.has_value(),
+                                    decoStrokePaint.has_value());
           });
     };
 
@@ -4850,7 +4854,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
 
     // SPEC: CSS Text Decoration 3 section 5.1 paints emphasis marks beneath line-throughs.
     DrawTinyTextEmphasis(
-        runs, text.spans, runIndex, spanFontSizePx, textEngine,
+        *this, runs, text.spans, runIndex, spanFontSizePx, textEngine,
         std::span<const RcString>(params.fontFamilies.data(), params.fontFamilies.size()),
         deviceFromLocalTransform_, mask, paint_.currentColor, params.drawAsShadowCoverage,
         makeSolidPaint, [](const Path& p) { return toTinyPath(p); }, pixmapView,
