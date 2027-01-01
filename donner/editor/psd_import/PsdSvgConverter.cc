@@ -1989,16 +1989,34 @@ Expected<PsdImportResult, PsdImportError> ConvertPsdDocumentToSvg(const PsdDocum
 
 namespace {
 
-/// Imports the flat picture of a 16-bit file whose layers make too large an SVG. Fails if the file
-/// has none, or if it is too large to embed.
+/// Returns the warning for a 16-bit file that needs its flat picture, because \p result failed.
+/// Empty if \p doc or \p result does not call for it.
+std::optional<PsdImportWarning> FlatPictureWarning(
+    const PsdDocument& doc, const Expected<PsdImportResult, PsdImportError>& result) {
+  if (!doc.hasDeepLayers || result) {
+    return std::nullopt;
+  }
+  if (result.error().code == PsdImportErrorCode::OutputTooLarge) {
+    return PsdImportWarning{
+        "oversized_16_bit_layers",
+        "Imported one flat picture, because the SVG of the 16-bit layers would be too large"};
+  }
+  return PsdImportWarning{
+      "unreadable_16_bit_layers",
+      "Imported one flat picture, because the 16-bit layers could not be read: " +
+          result.error().message};
+}
+
+/// Imports the flat picture of a 16-bit file and adds \p warning. Fails if the file has none, or if
+/// it is too large to embed.
 std::optional<PsdImportResult> ImportFlatPicture(std::span<const uint8_t> bytes,
-                                                 const PsdImportOptions& options) {
+                                                 const PsdImportOptions& options,
+                                                 PsdImportWarning warning) {
   auto doc = ParsePsdDocument(bytes, options, DeepLayerMode::Skip);
   if (!doc || !doc->mergedImage) {
     return std::nullopt;
   }
-  AddWarning(&doc->warnings, options.limits, "oversized_16_bit_layers",
-             "Imported one flat picture, because the SVG of the 16-bit layers would be too large");
+  AddWarning(&doc->warnings, options.limits, std::move(warning.code), std::move(warning.message));
   auto result = ConvertPsdDocumentToSvg(*doc, options);
   return result ? std::optional(std::move(*result)) : std::nullopt;
 }
@@ -2012,11 +2030,12 @@ Expected<PsdImportResult, PsdImportError> ImportPsdToSvg(std::span<const uint8_t
     return Unexpected(std::move(doc).error());
   }
   auto result = ConvertPsdDocumentToSvg(*doc, options);
-  if (result || result.error().code != PsdImportErrorCode::OutputTooLarge || !doc->hasDeepLayers) {
+  auto warning = FlatPictureWarning(*doc, result);
+  if (!warning) {
     return result;
   }
   *doc = PsdDocument{};
-  if (auto flat = ImportFlatPicture(bytes, options)) {
+  if (auto flat = ImportFlatPicture(bytes, options, std::move(*warning))) {
     return std::move(*flat);
   }
   return result;
