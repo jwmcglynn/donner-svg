@@ -325,6 +325,7 @@ Scripts see some differences from a browser:
 - Text and comments are not nodes. `textContent` reads and writes the text of an element.
 - `createElementNS` creates only elements in the SVG namespace, and there is no `createElement`. An
   attribute in a namespace needs a name with a prefix.
+- Text elements have no `selectSubString`, because Donner has no text selection.
 - `style` keeps shorthand properties such as `font` as one declaration, and shows the names of the
   CSS properties that Donner supports. Most values have the same text as in browsers; the others
   stay as the script wrote them. Properties that Donner does not know are kept.

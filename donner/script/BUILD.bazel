@@ -148,6 +148,8 @@ donner_cc_library(
         "DomStyle.h",
         "DomStyleSheets.cc",
         "DomStyleSheets.h",
+        "DomText.cc",
+        "DomText.h",
         "DomTokenList.cc",
         "DomTokenList.h",
         "DomUrl.cc",

@@ -11,6 +11,7 @@
 #include "donner/script/DomLengths.h"
 #include "donner/script/DomObjects.h"
 #include "donner/script/DomStyleSheets.h"
+#include "donner/script/DomText.h"
 #include "donner/svg/ElementType.h"
 
 namespace donner::script {
@@ -154,6 +155,14 @@ constexpr std::array kMarkerMembers = {
 
 constexpr std::array kTextMembers = {
     Property<&GetAnimatedLength<Attribute::TextLength>>("textLength"),
+    Method<&GetCharNumAtPosition, 0>("getCharNumAtPosition"),
+    Method<&GetComputedTextLength, 0>("getComputedTextLength"),
+    Method<&GetEndPositionOfChar, 1>("getEndPositionOfChar"),
+    Method<&GetExtentOfChar, 1>("getExtentOfChar"),
+    Method<&GetNumberOfChars, 0>("getNumberOfChars"),
+    Method<&GetRotationOfChar, 1>("getRotationOfChar"),
+    Method<&GetStartPositionOfChar, 1>("getStartPositionOfChar"),
+    Method<&GetSubStringLength, 2>("getSubStringLength"),
 };
 
 constexpr std::array kTextPathMembers = {
