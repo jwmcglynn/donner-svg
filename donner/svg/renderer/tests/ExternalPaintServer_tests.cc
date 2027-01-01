@@ -1621,6 +1621,34 @@ TEST(ExternalPaintServerTests, OnlyAUsedFilterNeedsThePaintOfItsFeImage) {
   }
 }
 
+/// A filter on a `<mask>` has no effect, so it needs no paint.
+TEST(ExternalPaintServerTests, TheFilterOfAMaskThatFeImageDrawsNeedsNoPaint) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not available";
+  }
+  const std::string size = " width=\"32\" height=\"32\"";
+  const std::string space = "Units=\"userSpaceOnUse\"" + size;
+  const auto content = [&](std::string_view maskFilter) {
+    return "<defs><rect id=\"painted\"" + size + " fill=\"" + PaintUrl(Linear("red", "blue")) +
+           "\"/><mask id=\"m\" mask" + space + std::string(maskFilter) +
+           "><rect width=\"12\" height=\"20\" fill=\"white\"/></mask><rect id=\"masked\"" + size +
+           " fill=\"lime\" mask=\"url(#m)\"/></defs><filter id=\"inner\" filter" + space +
+           "><feImage href=\"#painted\"/></filter><filter id=\"outer\" filter" + space +
+           "><feImage href=\"#masked\"/></filter><rect" + size + " filter=\"url(#outer)\"/>";
+  };
+  const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+  int calls = 0;
+  SVGDocument::Settings settings;
+  settings.resourceFamilyBudget = family;
+  settings.svgParseCallback = [&](const std::vector<uint8_t>& bytes, ParseWarningSink& warnings) {
+    ++calls;
+    return ParseForCallback(bytes, warnings, family);
+  };
+  SVGDocument document = Parse(Host(content(" filter=\"url(#inner)\"")), std::move(settings));
+  ExpectDraws(document, content(""), "fe_image_filter_of_mask");
+  EXPECT_EQ(calls, 0);
+}
+
 /// `feImage` draws its element after the render tree is complete, unless the element is in the
 /// tree itself.
 TEST(ExternalPaintServerTests, ReachesAnElementThatFeImageDraws) {

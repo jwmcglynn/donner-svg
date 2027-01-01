@@ -7110,7 +7110,9 @@ private:
     const PropertyRegistry& properties =
         *registry_.get<ComputedStyleComponent>(entity).properties();
     AcquireImportedPaint(registry_, properties, warningSink_);
-    if (const std::vector<FilterEffect>* effects = properties.filter.getStoredValue()) {
+    // INVARIANT: The filter of a `<mask>` is never drawn, see `resolveElementFilter`.
+    if (const std::vector<FilterEffect>* effects = properties.filter.getStoredValue();
+        effects != nullptr && typeOf(entity) != ElementType::Mask) {
       addFilters(*effects);
     }
     if (const auto* pseudo = registry_.try_get<ComputedTextPseudoStylesComponent>(entity)) {
