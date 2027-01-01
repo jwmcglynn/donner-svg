@@ -3,19 +3,34 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <initializer_list>
 #include <limits>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/Path.h"
+#include "donner/base/Vector2.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/core/tests/PathTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
+using testing::_;
+using testing::AllOf;
+using testing::DoubleNear;
+using testing::Each;
 using testing::ElementsAre;
+using testing::ElementsAreArray;
 using testing::Eq;
+using testing::Field;
+using testing::Ge;
+using testing::IsEmpty;
+using testing::Le;
+using testing::Not;
 using testing::Optional;
+using testing::SizeIs;
 
 namespace donner::svg {
 
@@ -36,6 +51,16 @@ MATCHER_P(ComputedSplineIs, matchers, "") {
     *result_listener << "spline is empty";
     return false;
   }
+}
+
+/// Matches a segment with a type and values that are almost equal.
+auto SegmentIs(char type, std::initializer_list<double> values) {
+  std::vector<testing::Matcher<double>> matchers;
+  for (const double value : values) {
+    matchers.push_back(DoubleNear(value, 1e-9));
+  }
+  return AllOf(Field("type", &SVGPathSegment::type, type),
+               Field("values", &SVGPathSegment::values, ElementsAreArray(matchers)));
 }
 
 }  // namespace
@@ -358,57 +383,100 @@ TEST(SVGPathElementTests, PathSegmentAtLengthErrors) {
   EXPECT_THAT(tooLong->getPathSegmentAtLength(0), IsDomError(DomErrorType::InvalidStateError));
 }
 
-TEST(SVGPathElementTests, GetPathDataRawAndNormalized) {
+TEST(SVGPathElementTests, GetPathDataAsWritten) {
   auto path = instantiateSubtreeElementAs<SVGPathElement>(
       R"(<path d="m 10 20 10 0 h 5 v 5 q 0 10 10 10 z"/>)");
   EXPECT_THAT(path->getPathData(),
               ElementsAre(SVGPathSegment{'m', {10, 20}}, SVGPathSegment{'l', {10, 0}},
                           SVGPathSegment{'h', {5}}, SVGPathSegment{'v', {5}},
                           SVGPathSegment{'q', {0, 10, 10, 10}}, SVGPathSegment{'Z', {}}));
+}
 
-  const std::vector<SVGPathSegment> normalized = path->getPathData({.normalize = true});
-  ASSERT_EQ(normalized.size(), 6U);
-  EXPECT_EQ(normalized[0], (SVGPathSegment{'M', {10, 20}}));
-  EXPECT_EQ(normalized[1], (SVGPathSegment{'L', {20, 20}}));
-  EXPECT_EQ(normalized[2], (SVGPathSegment{'L', {25, 20}}));
-  EXPECT_EQ(normalized[3], (SVGPathSegment{'L', {25, 25}}));
-  EXPECT_EQ(normalized[4].type, 'C');
-  ASSERT_EQ(normalized[4].values.size(), 6U);
-  EXPECT_DOUBLE_EQ(normalized[4].values[0], 25.0);
-  EXPECT_DOUBLE_EQ(normalized[4].values[1], 25.0 + 10.0 * (2.0 / 3.0));
-  EXPECT_DOUBLE_EQ(normalized[4].values[2], 35.0 - 10.0 * (2.0 / 3.0));
-  EXPECT_DOUBLE_EQ(normalized[4].values[3], 35.0);
-  EXPECT_DOUBLE_EQ(normalized[4].values[4], 35.0);
-  EXPECT_DOUBLE_EQ(normalized[4].values[5], 35.0);
-  EXPECT_EQ(normalized[5], (SVGPathSegment{'Z', {}}));
+TEST(SVGPathElementTests, GetPathDataNormalized) {
+  auto path = instantiateSubtreeElementAs<SVGPathElement>(
+      R"(<path d="m 10 20 10 0 h 5 v 5 q 0 10 10 10 z"/>)");
+  EXPECT_THAT(path->getPathData({.normalize = true}),
+              ElementsAre(SegmentIs('M', {10, 20}), SegmentIs('L', {20, 20}),
+                          SegmentIs('L', {25, 20}), SegmentIs('L', {25, 25}),
+                          SegmentIs('C', {25, 25 + 20.0 / 3, 35 - 20.0 / 3, 35, 35, 35}),
+                          SegmentIs('Z', {})));
+}
 
-  auto empty = instantiateSubtreeElementAs<SVGPathElement>("<path/>");
-  EXPECT_THAT(empty->getPathData(), testing::IsEmpty());
-  EXPECT_THAT(empty->getPathData({.normalize = true}), testing::IsEmpty());
+TEST(SVGPathElementTests, GetPathDataWithoutCommands) {
+  for (const std::string_view source : {R"(<path/>)", R"(<path d=""/>)", R"(<path d="L 1 2"/>)"}) {
+    SCOPED_TRACE(source);
+    auto path = instantiateSubtreeElementAs<SVGPathElement>(source);
+    EXPECT_THAT(path->getPathData(), IsEmpty());
+    EXPECT_THAT(path->getPathData({.normalize = true}), IsEmpty());
+  }
+}
 
-  auto partial = instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 0 0 L 1 2 C 3 4"/>)");
-  EXPECT_THAT(partial->getPathData(),
-              ElementsAre(SVGPathSegment{'M', {0, 0}}, SVGPathSegment{'L', {1, 2}}));
+TEST(SVGPathElementTests, GetPathDataUntilTheError) {
+  auto path = instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 0 0 L 1 2 C 3 4"/>)");
+  for (const bool normalize : {false, true}) {
+    EXPECT_THAT(path->getPathData({.normalize = normalize}),
+                ElementsAre(SVGPathSegment{'M', {0, 0}}, SVGPathSegment{'L', {1, 2}}));
+  }
+}
 
+TEST(SVGPathElementTests, GetPathDataNormalizesClosepaths) {
   auto repeated = instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 0 0 L 10 0 Z Z"/>)");
   EXPECT_THAT(repeated->getPathData({.normalize = true}),
               ElementsAre(SVGPathSegment{'M', {0, 0}}, SVGPathSegment{'L', {10, 0}},
                           SVGPathSegment{'Z', {}}, SVGPathSegment{'Z', {}}));
 
   auto afterClose =
-      instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 0 0 L 10 0 Z L 0 10"/>)");
+      instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 5 5 L 10 0 Z q 3 0 3 3"/>)");
   EXPECT_THAT(afterClose->getPathData({.normalize = true}),
-              ElementsAre(SVGPathSegment{'M', {0, 0}}, SVGPathSegment{'L', {10, 0}},
-                          SVGPathSegment{'Z', {}}, SVGPathSegment{'L', {0, 10}}));
+              ElementsAre(SegmentIs('M', {5, 5}), SegmentIs('L', {10, 0}), SegmentIs('Z', {}),
+                          SegmentIs('C', {7, 5, 8, 6, 8, 8})));
+}
 
+TEST(SVGPathElementTests, GetPathDataNormalizesArcs) {
   auto arc = instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 0 0 A 10 10 0 0 1 20 0"/>)");
-  const std::vector<SVGPathSegment> normalizedArc = arc->getPathData({.normalize = true});
-  ASSERT_GE(normalizedArc.size(), 2U);
-  EXPECT_EQ(normalizedArc.front(), (SVGPathSegment{'M', {0, 0}}));
-  for (std::size_t i = 1; i < normalizedArc.size(); ++i) {
-    EXPECT_EQ(normalizedArc[i].type, 'C');
-    EXPECT_EQ(normalizedArc[i].values.size(), 6U);
+  const std::vector<SVGPathSegment> segments = arc->getPathData({.normalize = true});
+  std::string types;
+  for (const SVGPathSegment& segment : segments) {
+    types += segment.type;
   }
+  EXPECT_THAT(types, testing::MatchesRegex("MCC+"));
+  ASSERT_THAT(segments, Not(IsEmpty()));
+  EXPECT_THAT(segments.back().values,
+              ElementsAre(_, _, _, _, DoubleNear(20, 1e-9), DoubleNear(0, 1e-9)));
+}
+
+// SPEC: The draft says that this is the value of the `d` property, but browsers and the web
+// platform tests use the attribute.
+TEST(SVGPathElementTests, GetPathDataIgnoresStyle) {
+  auto path = instantiateSubtreeElementAs<SVGPathElement>(
+      R"svg(<path d="M 0 0 L 10 10" style="d: path('M 1 1 L 2 2')"/>)svg");
+  EXPECT_THAT(path->computedSpline(), Optional(testing::Property(&Path::points, SizeIs(2))));
+  for (const bool normalize : {false, true}) {
+    EXPECT_THAT(path->getPathData({.normalize = normalize}),
+                ElementsAre(SVGPathSegment{'M', {0, 0}}, SVGPathSegment{'L', {10, 10}}));
+  }
+}
+
+TEST(SVGPathElementTests, GetPathDataIgnoresAnimations) {
+  auto path = instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 0 0 L 10 10"/>)");
+  path->entityHandle().emplace<components::AnimatedPathComponent>(RcString("M 1 1 L 2 2"));
+  EXPECT_THAT(
+      path->computedSpline(),
+      Optional(testing::Property(&Path::points, ElementsAre(Vector2d(1, 1), Vector2d(2, 2)))));
+  for (const bool normalize : {false, true}) {
+    EXPECT_THAT(path->getPathData({.normalize = normalize}),
+                ElementsAre(SVGPathSegment{'M', {0, 0}}, SVGPathSegment{'L', {10, 10}}));
+  }
+}
+
+/// The distance between the points is larger than any number.
+TEST(SVGPathElementTests, GetPathDataStaysFinite) {
+  auto path =
+      instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M -1e308 0 Q 1e308 0 1e308 0"/>)");
+  EXPECT_THAT(
+      path->getPathData({.normalize = true}),
+      ElementsAre(SVGPathSegment{'M', {-1e308, 0}},
+                  Field("values", &SVGPathSegment::values, Each(AllOf(Ge(-1e308), Le(1.01e308))))));
 }
 
 }  // namespace donner::svg
