@@ -1335,7 +1335,6 @@ std::optional<ReproFrame> ParseFrameLine(std::string_view line, ReproParseBudget
 
   auto actionsStart = FindKey(line, "a", budget);
   if (!actionsStart.empty()) {
-    // Find the opening '[' then parse objects separated by commas until ']'.
     std::size_t p = 0;
     while (p < actionsStart.size() && actionsStart[p] != '[') {
       ++p;
@@ -1372,7 +1371,6 @@ std::optional<ReproFrame> ParseFrameLine(std::string_view line, ReproParseBudget
 
   auto eventsStart = FindKey(line, "e", budget);
   if (!eventsStart.empty()) {
-    // Find the opening '[' then parse objects separated by commas until ']'.
     std::size_t p = 0;
     while (p < eventsStart.size() && eventsStart[p] != '[') {
       ++p;
@@ -1552,7 +1550,6 @@ std::optional<ReproFile> ParseReproFile(std::string_view contents) {
       return std::nullopt;
     }
     if (!gotMeta) {
-      // Metadata: `{"v":N,"svg":"...","wnd":[W,H],"scale":S,"exp":0|1,...}`.
       auto r = FindKey(view, "v", budget);
       if (r.empty()) {
         std::fprintf(stderr, "ReproFile: first line missing `v` field\n");
@@ -1580,7 +1577,6 @@ std::optional<ReproFile> ParseReproFile(std::string_view contents) {
           return std::nullopt;
         }
       }
-      // wnd parsed as two numbers between `[` `]`.
       auto wndRest = FindKey(view, "wnd", budget);
       if (!wndRest.empty()) {
         std::size_t p = 0;
