@@ -857,4 +857,11 @@ std::optional<Box2d> QueryColrGlyphBox(const FontManager& manager, FontHandle fo
   return bounds ? bounds : record.clipBox;
 }
 
+bool HasColrGlyphRecord(const FontManager& manager, FontHandle font, int glyphIndex) {
+  const auto tables = ReadColrFontTables(manager, font, glyphIndex);
+  return tables &&
+         FindColorRecord(Reader(tables->colr), *tables, static_cast<std::uint16_t>(glyphIndex))
+             .found;
+}
+
 }  // namespace donner::svg

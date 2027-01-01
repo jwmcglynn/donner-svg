@@ -973,6 +973,17 @@ TEST(ColrGlyphTest, FindsABoxWithoutThePaints) {
   EXPECT_THAT(QueryColrGlyphBox(version0.manager, version0.font, 2), Eq(std::nullopt));
 }
 
+TEST(ColrGlyphTest, FindsARecordWithoutThePaints) {
+  const ColrFont version1(BuildGoodAndRefusedGlyph({}));
+  EXPECT_THAT(HasColrGlyphRecord(version1.manager, version1.font, 1), testing::IsTrue());
+  EXPECT_THAT(HasColrGlyphRecord(version1.manager, version1.font, 2), testing::IsFalse());
+  EXPECT_THAT(HasColrGlyphRecord(version1.manager, version1.font, 3), testing::IsTrue());
+
+  const ColrFont version0(BuildColrV0Table(1u, {{2u, 0u}}));
+  EXPECT_THAT(HasColrGlyphRecord(version0.manager, version0.font, 1), testing::IsTrue());
+  EXPECT_THAT(HasColrGlyphRecord(version0.manager, version0.font, 2), testing::IsFalse());
+}
+
 TEST(ColrGlyphTest, BoundsOfLayersUseTheOutermostClipBoxOrTheFont) {
   const std::optional<Box2d> font = Box2d({-1, -2}, {3, 4});
   ColrGlyphLayer plain;

@@ -137,6 +137,8 @@ struct SceneRender {
   Box2d inkBounds;
   std::vector<std::optional<Box2d>> characterInk;  ///< Extents of the characters.
   std::vector<Box2d> glyphPathBounds;
+  std::size_t convertedOutlines = 0;      ///< Number of outlines that the text converts to.
+  std::size_t convertedPartOutlines = 0;  ///< The same for the element with the ID "part".
   bool bitmapMetricsAvailable = false;
   bool bitmapDecoded = false;
   bool scalableOutlineAvailable = false;
@@ -239,6 +241,10 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
   }
   for (const Path& path : engine.computedGlyphPaths(selected->entityHandle())) {
     result.glyphPathBounds.push_back(path.bounds());
+  }
+  result.convertedOutlines = engine.computedGlyphOutlines(selected->entityHandle()).size();
+  if (const std::optional<SVGElement> part = document.querySelector("#part")) {
+    result.convertedPartOutlines = engine.computedGlyphOutlines(part->entityHandle()).size();
   }
   for (const TextRun& run : geometry.runs) {
     if (run.glyphs.empty()) {
@@ -407,6 +413,8 @@ struct LayeredFontOptions {
   std::uint8_t emptyLayers = 0;
   bool refuseA = false;   ///< Whether "A" is refused after all its layers were read.
   bool refusedB = false;  ///< Whether "B" has a color record that is refused, and the clip box.
+  bool colorB = false;    ///< Whether "B" is a color glyph with the same layers as "A".
+  std::string_view part;  ///< Text of a `<tspan>` with the ID "part" at the end.
   /// Number of font units by which a PaintTranslate moves each layer that is not empty to the
   /// right.
   std::int16_t layerShift = 0;
@@ -421,7 +429,7 @@ SceneRender RenderLayeredColorGlyphs(const std::string& text, std::uint8_t layer
                                      const LayeredFontOptions& options = {}) {
   const std::vector<std::uint8_t> cpal = {0, 0, 0,  1, 0, 1, 0, 1,    0,
                                           0, 0, 14, 0, 0, 0, 0, 0xff, 0xff};
-  const std::uint8_t records = options.refusedB ? 2 : 1;
+  const std::uint8_t records = options.refusedB || options.colorB ? 2 : 1;
   const auto entries =
       static_cast<std::uint8_t>(layers + options.emptyLayers + (options.refuseA ? 1 : 0));
   const std::size_t layerList = 38u + records * 6u;
@@ -446,6 +454,10 @@ SceneRender RenderLayeredColorGlyphs(const std::string& text, std::uint8_t layer
   if (options.refusedB) {
     colr.insert(colr.end(), {0, 3});
     tests::AppendBe32(colr, static_cast<std::uint32_t>(paintOfB - 34));
+  }
+  if (options.colorB) {
+    colr.insert(colr.end(), {0, 3});
+    tests::AppendBe32(colr, static_cast<std::uint32_t>(paints - 34));
   }
   tests::AppendBe32(colr, entries);
   for (std::size_t i = 0; i < layers; ++i) {
@@ -484,10 +496,13 @@ SceneRender RenderLayeredColorGlyphs(const std::string& text, std::uint8_t layer
   for (std::size_t i = 0; i < text.size(); ++i) {
     positions += i + 1 == text.size() ? "56" : "16 ";
   }
-  return RenderScene("<text id=\"probe\" y=\"80\" x=\"" + positions + "\">" + text + "</text>",
-                     /*includeSbix=*/false, "#probe", /*corruptSbixPng=*/false, /*svgGlyph=*/{},
-                     /*trustedFont=*/true, /*captureConversions=*/false,
-                     {{"CPAL", cpal}, {"COLR", colr}}, maximumDecodeWork);
+  const std::string part =
+      options.part.empty() ? "" : "<tspan id=\"part\">" + std::string(options.part) + "</tspan>";
+  return RenderScene(
+      "<text id=\"probe\" y=\"80\" x=\"" + positions + "\">" + text + part + "</text>",
+      /*includeSbix=*/false, "#probe", /*corruptSbixPng=*/false, /*svgGlyph=*/{},
+      /*trustedFont=*/true, /*captureConversions=*/false, {{"CPAL", cpal}, {"COLR", colr}},
+      maximumDecodeWork);
 }
 
 /// A box around the whole glyph.
@@ -618,6 +633,19 @@ TEST(BitmapGlyphPaintOrderTest, BoundsHoldTheOutlineOfARefusedGlyphPastTheLimitO
                                              testing::Field(&Vector2d::y, testing::Gt(1))));
   EXPECT_THAT(Box2d::Union(*many.characterInk.back(), outline),
               testing::Eq(*many.characterInk.back()));
+}
+
+TEST(BitmapGlyphPaintOrderTest, ColorGlyphPastTheLimitOnPaintsIsNotConvertedWithoutItsColors) {
+  const auto render = [](const std::string& text, bool colorB) {
+    return RenderLayeredColorGlyphs(text, 1, std::nullopt, std::nullopt,
+                                    {.emptyLayers = 42, .colorB = colorB, .part = "B"});
+  };
+  const std::string manyGlyphs(80, 'A');
+  EXPECT_THAT(render("A", /*colorB=*/true).convertedPartOutlines, testing::Eq(0u));
+  EXPECT_THAT(render(manyGlyphs, /*colorB=*/true).convertedPartOutlines, testing::Eq(0u));
+  EXPECT_THAT(render(manyGlyphs, /*colorB=*/true).convertedOutlines, testing::Eq(0u));
+  // A plain glyph still has its outline.
+  EXPECT_THAT(render(manyGlyphs, /*colorB=*/false).convertedPartOutlines, testing::Eq(1u));
 }
 
 TEST(BitmapGlyphPaintOrderTest, TooMuchClippingRefusesTheText) {

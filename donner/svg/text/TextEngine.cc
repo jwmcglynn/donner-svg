@@ -5985,6 +5985,7 @@ Box2d OpenTypeSvgGlyphExtent(const OpenTypeSvgGlyphResolution& svg, const Box2d&
 /// What is known about a glyph without decoding its color layers. By default, it is a plain glyph.
 struct ColrGlyphBounds {
   bool replacesOutline = false;      ///< Whether the glyph certainly has color layers.
+  bool paintsUnread = false;         ///< Whether it has a color record, but its paints are unknown.
   std::optional<Box2d> layerBounds;  ///< Box around the color layers that it has or can have.
 };
 
@@ -14685,7 +14686,9 @@ ColrGlyphBounds FindColrGlyphBounds(const FontManager& fonts, FontHandle font, i
   if (work.colrPaintsLeft == 0) {
     // INVARIANT: The unread paints may be refused, which brings back the plain outline. So the
     // extent must hold both.
-    return {.replacesOutline = false, .layerBounds = QueryColrGlyphBox(fonts, font, glyphIndex)};
+    return {.replacesOutline = false,
+            .paintsUnread = HasColrGlyphRecord(fonts, font, glyphIndex),
+            .layerBounds = QueryColrGlyphBox(fonts, font, glyphIndex)};
   }
   return ReadColrLayers(fonts, font, glyphIndex, work)
              ? work.colrGlyphBounds.at(std::pair(font.entity(), glyphIndex))
@@ -14824,6 +14827,28 @@ void RecordOutlinelessGlyph(components::ComputedTextGeometryComponent& cache, En
   }
 }
 
+/// Remembers the span of a glyph that may be a color glyph, if a limit stopped the reading of its
+/// paints.
+void RecordUnreadColorGlyph(components::ComputedTextGeometryComponent& cache, Entity source,
+                            const TextGeometryWork& work, FontHandle font, int glyphIndex,
+                            bool retainOutlines) {
+#ifdef DONNER_TEXT_ENABLED
+  const auto known = work.colrGlyphBounds.find(std::pair(font.entity(), glyphIndex));
+  auto& spans = cache.spansWithUnreadColorGlyphs;
+  if (retainOutlines && known != work.colrGlyphBounds.end() && known->second.paintsUnread &&
+      (spans.empty() || spans.back() != source)) {
+    spans.push_back(source);
+  }
+#else
+  (void)cache;
+  (void)source;
+  (void)work;
+  (void)font;
+  (void)glyphIndex;
+  (void)retainOutlines;
+#endif
+}
+
 void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fontManager,
                          Entity textRootEntity, const TextRun& run,
                          const components::ComputedTextComponent::TextSpan& span,
@@ -14842,13 +14867,15 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
   const FontHandle font = GlyphFont(run, glyph);
   const float emScale = font ? engine.scaleForEmToPixels(font, runFontSizePx) : 0.0f;
   std::optional<Box2d> intrinsicStrokedExtent;
-  if (!run.stretchedTextPath &&
-      CacheIntrinsicGlyphGeometry(engine, registry, fontManager, font, run, glyph, emScale,
-                                  runFontSizePx * glyph.fontSizeScale, work, charGeom, cache,
-                                  hasInkBounds, intrinsicStrokedExtent)) {
-    RecordIntrinsicGlyph(cache, span.sourceEntity, runIndex, glyphIndex, intrinsicStrokedExtent,
-                         retainOutlines);
-    return;
+  if (!run.stretchedTextPath) {
+    if (CacheIntrinsicGlyphGeometry(engine, registry, fontManager, font, run, glyph, emScale,
+                                    runFontSizePx * glyph.fontSizeScale, work, charGeom, cache,
+                                    hasInkBounds, intrinsicStrokedExtent)) {
+      RecordIntrinsicGlyph(cache, span.sourceEntity, runIndex, glyphIndex, intrinsicStrokedExtent,
+                           retainOutlines);
+      return;
+    }
+    RecordUnreadColorGlyph(cache, span.sourceEntity, work, font, glyph.glyphIndex, retainOutlines);
   }
   const bool outlineAdmitted =
       !run.stretchedTextPath ||
@@ -15568,10 +15595,13 @@ std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle,
 
 std::vector<TextEngine::GlyphOutline> TextEngine::computedGlyphOutlines(EntityHandle handle) const {
   const auto& cache = ensureComputedTextGeometryComponent(handle);
-  if (std::any_of(cache.intrinsicGlyphs.begin(), cache.intrinsicGlyphs.end(),
-                  [&](const auto& glyph) {
-                    return isDescendantOf(registry_, glyph.sourceEntity, handle.entity());
-                  })) {
+  const auto isInHandle = [&](Entity source) {
+    return isDescendantOf(registry_, source, handle.entity());
+  };
+  if (std::ranges::any_of(
+          cache.intrinsicGlyphs, isInHandle,
+          &components::ComputedTextGeometryComponent::IntrinsicGlyph::sourceEntity) ||
+      std::ranges::any_of(cache.spansWithUnreadColorGlyphs, isInHandle)) {
     return {};
   }
   std::vector<GlyphOutline> result;

@@ -108,4 +108,14 @@ struct ColrGlyphLayer {
 [[nodiscard]] std::optional<Box2d> QueryColrGlyphBox(const FontManager& manager, FontHandle font,
                                                      int glyphIndex);
 
+/**
+ * Returns whether a glyph has a color record, without a look at its paints. They can still be
+ * refused.
+ *
+ * @param manager Owner of the font.
+ * @param font Font to look in.
+ * @param glyphIndex Glyph to look for.
+ */
+[[nodiscard]] bool HasColrGlyphRecord(const FontManager& manager, FontHandle font, int glyphIndex);
+
 }  // namespace donner::svg
