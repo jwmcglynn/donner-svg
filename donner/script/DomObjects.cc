@@ -124,6 +124,10 @@ JSValue DomObjects::wrap(JSContext* context, const svg::SVGElement& element) {
   if (const auto it = nodes_.find(element.entity()); it != nodes_.end()) {
     return JS_DupValue(context, it->second->object);
   }
+  // INVARIANT: The engine ends after it has used more than its limit, so a list ends here as well.
+  if (engine_->memoryUsed() > engine_->limits().memoryBytes) {
+    return JS_ThrowOutOfMemory(context);
+  }
   if (engine_->memoryUsed() >= collectAtBytes_) {
     collect(context, svg::SVGElement(element).ownerDocument());
     // INVARIANT: The next limit is below the memory limit, so that removed elements are freed

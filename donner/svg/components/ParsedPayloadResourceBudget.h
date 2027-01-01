@@ -74,7 +74,8 @@ public:
         stats_(other.stats_),
         family_(std::move(other.family_)),
         reservations_(std::move(other.reservations_)),
-        refusedContents_(std::move(other.refusedContents_)) {
+        refusedContents_(std::move(other.refusedContents_)),
+        contentsOverOtherLimit_(std::move(other.contentsOverOtherLimit_)) {
     other.stats_.retainedBytes = 0;
     other.stats_.attributeBytes = 0;
     other.stats_.stylesheetBytes = 0;
@@ -140,7 +141,7 @@ public:
     } else {
       categoryReservations.insert_or_assign(entity, bytes);
       if (isForContents(category)) {
-        refusedContents_.erase(entity);
+        forgetRefusedContents(entity);
       }
     }
     return true;
@@ -169,14 +170,30 @@ public:
   /// Let \ref hasChanged report later changes only.
   void clearChanged() { changed_ = false; }
 
-  /// The elements whose text or style sheet found no room, in the document or removed from it. An
-  /// element stays here until it reserves bytes for contents or is destroyed.
+  /// The elements whose text or style sheet found no room, or whose style sheet has too many parts,
+  /// in the document or removed from it. An element stays here until it reserves bytes for contents
+  /// or is destroyed.
   [[nodiscard]] const std::unordered_set<Entity>& refusedContents() const UTILS_LIFETIME_BOUND {
     return refusedContents_;
   }
 
   /// Remove \p entity from \ref refusedContents, before its contents are read again.
-  void forgetRefusedContents(Entity entity) { refusedContents_.erase(entity); }
+  void forgetRefusedContents(Entity entity) {
+    refusedContents_.erase(entity);
+    contentsOverOtherLimit_.erase(entity);
+  }
+
+  /// Whether \ref noteContentsOverOtherLimit was called for \p entity since its last refusal.
+  [[nodiscard]] bool areContentsOverOtherLimit(Entity entity) const {
+    return contentsOverOtherLimit_.contains(entity);
+  }
+
+  /// Record that the contents of \p entity, which is in \ref refusedContents, are also over a limit
+  /// that does not depend on free bytes, such as the number of parts.
+  void noteContentsOverOtherLimit(Entity entity) { contentsOverOtherLimit_.insert(entity); }
+
+  /// Forget \ref noteContentsOverOtherLimit when the nodes in \p entity change.
+  void forgetOtherLimit(Entity entity) { contentsOverOtherLimit_.erase(entity); }
 
   /// Add \p copy to \ref refusedContents if \p source is there.
   void copyRefusedContents(Entity source, Entity copy) {
@@ -187,7 +204,7 @@ public:
 
   /// Release every parsed-payload reservation owned by one entity.
   void release(Entity entity) {
-    refusedContents_.erase(entity);
+    forgetRefusedContents(entity);
     for (std::size_t index = 0; index < reservations_.size(); ++index) {
       release(entity, static_cast<Category>(index));
     }
@@ -226,6 +243,7 @@ public:
     if (isForContents(category)) {
       release(entity, category);
       refusedContents_.insert(entity);
+      contentsOverOtherLimit_.erase(entity);
     }
   }
 
@@ -399,7 +417,8 @@ private:
   // INVARIANT: An element in here has no text or style sheet in use and no bytes for them. So the
   // division of the budget removes nothing from it, and reads its nodes once there is room.
   std::unordered_set<Entity> refusedContents_;
-  bool changed_ = true;  ///< See \ref hasChanged.
+  std::unordered_set<Entity> contentsOverOtherLimit_;  ///< See \ref noteContentsOverOtherLimit.
+  bool changed_ = true;                                ///< See \ref hasChanged.
 };
 
 }  // namespace donner::svg::components

@@ -885,6 +885,23 @@ TEST(SidebarPresenterTest, RefreshSnapshotCapturesXmlAttributesAndComputedStyle)
   EXPECT_EQ(swatches[8], std::optional<ImU32>(IM_COL32(0, 0, 0, 255)));
 }
 
+TEST(SidebarPresenterTest, InspectorShowsTheFallbackNoneOfAPaint) {
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(#a) none" stroke="url(#a)"/></svg>)svg";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSource));
+  app.setCleanSourceText(kSource);
+  app.setSelection(app.document().document().querySelector("rect").value());
+
+  SidebarPresenter presenter;
+  presenter.refreshSnapshot(app);
+  const auto style = presenter.inspectorComputedStyleForTesting();
+  EXPECT_THAT(FindInspectorValue(style, "fill"),
+              ::testing::Pointee(std::string("PaintServer(url(#a) none) (set)")));
+  EXPECT_THAT(FindInspectorValue(style, "stroke"),
+              ::testing::Pointee(std::string("PaintServer(url(#a)) (set)")));
+}
+
 TEST(SidebarPresenterTest, FormatsComputedStyleValuesAsCssWithSeparateProvenance) {
   const InspectorStyleDisplayValue solid =
       FormatInspectorStyleValue("PaintServer(solid rgba(255, 0, 0, 255)) (set)");

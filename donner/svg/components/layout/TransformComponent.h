@@ -44,6 +44,14 @@ struct ComputedLocalTransformComponent {
 };
 
 /**
+ * Marks an entity whose \ref ComputedLocalTransformComponent was resolved against the bounds of the
+ * entity or its content, because of its `transform-box`. A change inside such an entity can move
+ * all of it. \ref LayoutSystem sets or removes the tag each time that it computes the local
+ * transform.
+ */
+struct BoxDependentTransformTag {};
+
+/**
  * Stores the computed absolute transform for an entity - the full cascade of
  * ancestor transforms composed together.
  */

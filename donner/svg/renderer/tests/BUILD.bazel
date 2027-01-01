@@ -651,6 +651,7 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base:gtest_timeout_main",
         "//donner/base/encoding:base64",
+        "//donner/base/xml",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/components",
         "//donner/svg/components/filter:components",
@@ -1444,6 +1445,32 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "nesting_limit_tests",
+    srcs = ["NestingLimit_tests.cc"],
+    opens_gpu_device = True,
+    shard_count = 4,
+    variants = [
+        "tiny",
+        "no_text",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        ":renderer_test_backend",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/encoding:base64",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/tests:parser_test_utils",
+        "//donner/svg/text:text_tier_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "external_paint_server_tests",
     srcs = ["ExternalPaintServer_tests.cc"],
     opens_gpu_device = True,
@@ -1690,6 +1717,8 @@ donner_cc_test(
         "//donner/svg/renderer:placed_text_geometry",
         "//donner/svg/resources:font_manager",
         "//donner/svg/source:source_view",
+        "//donner/svg/text:colr_glyph",
+        "//donner/svg/text:text_backend",
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",

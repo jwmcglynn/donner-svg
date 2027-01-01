@@ -28,6 +28,7 @@ donner_cc_test(
     srcs = [
         "SourceView_tests.cc",
     ],
+    shard_count = 3,
     deps = [
         "//donner/base:base_test_utils",
         "//donner/base:optional_test_utils",
@@ -187,6 +188,7 @@ donner_cc_test(
     srcs = [
         "DraftPositions_tests.cc",
     ],
+    shard_count = 3,
     deps = [
         ":source_view_test_utils",
         "//donner/base:base_test_utils",
@@ -308,7 +310,7 @@ donner_cc_test(
     srcs = [
         "TypedEdits_tests.cc",
     ],
-    shard_count = 3,
+    shard_count = 6,
     deps = [
         ":source_view_test_utils",
         "//donner/base",
@@ -572,6 +574,7 @@ donner_cc_test(
     srcs = [
         "SourceContents_tests.cc",
     ],
+    shard_count = 3,
     deps = [
         ":source_view_test_utils",
         "//donner/base",

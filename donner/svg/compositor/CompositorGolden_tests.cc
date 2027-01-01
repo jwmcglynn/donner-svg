@@ -1,5 +1,6 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <time.h>
 
 #include <algorithm>
 #include <array>
@@ -9,6 +10,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <ostream>
 #include <sstream>
@@ -177,6 +179,42 @@ SVGDocument parseDocument(std::string_view svgSource) {
 
 bool HasTilePayload(const CompositorTile& tile) {
   return !tile.bitmap.empty() || tile.textureSnapshot != nullptr;
+}
+
+/// Processor time that the calling thread has used, in milliseconds. It stands still while the
+/// machine runs something else, so unlike elapsed time it shows only the work of a frame. The time
+/// of the whole process would also count other threads, such as those of a graphics driver.
+double ThreadCpuMs() {
+  timespec time = {};
+  EXPECT_EQ(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time), 0);
+  return 1000.0 * static_cast<double>(time.tv_sec) + static_cast<double>(time.tv_nsec) / 1e6;
+}
+
+/// Elapsed times of the frames of a steady drag, in milliseconds. Shared machines sometimes stop a
+/// process for one frame, so tests judge the values that leave out the slowest frame, and the
+/// processor time of every frame.
+struct SteadyFrameTimes {
+  double avgMs = 0.0;
+  double trimmedAvgMs = 0.0;  ///< Average without the slowest frame.
+  double secondMaxMs = 0.0;   ///< Second slowest frame.
+  double maxMs = 0.0;
+
+  friend std::ostream& operator<<(std::ostream& os, const SteadyFrameTimes& times) {
+    return os << "steadyAvg=" << times.avgMs << " ms, steadyTrimmedAvg=" << times.trimmedAvgMs
+              << " ms, steadySecondMax=" << times.secondMaxMs << " ms, steadyMax=" << times.maxMs
+              << " ms";
+  }
+};
+
+/// Summarize the times of at least two frames.
+SteadyFrameTimes SummarizeSteadyFrames(std::vector<double> frameMs) {
+  std::sort(frameMs.begin(), frameMs.end());
+  const double total = std::accumulate(frameMs.begin(), frameMs.end(), 0.0);
+  const double count = static_cast<double>(frameMs.size());
+  return {.avgMs = total / count,
+          .trimmedAvgMs = (total - frameMs.back()) / (count - 1.0),
+          .secondMaxMs = frameMs[frameMs.size() - 2],
+          .maxMs = frameMs.back()};
 }
 
 class CompositorGoldenTest : public ::testing::Test {
@@ -4340,6 +4378,44 @@ TEST_F(CompositorGoldenTest, DragFrameComposesAndStandsInWhileASpanIsDrawnDirect
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// The tiles of a dragged shape reach the hard limit on retained pixels: the background, the shape
+// and the frame target need more than two canvas-sized surfaces. The background then gives up its
+// tile during the drag, and every frame must still show the whole document with the shape in its
+// place.
+TEST_F(CompositorGoldenTest, DragAtTheRetainedMemoryLimitStillShowsTheWholeDocument) {
+  SVGDocument document = parseDocument(kDragStandInSvg);
+  CompositorConfig config = CachedSpanBudgetConfig();
+  config.promotionPolicy = PromotionPolicy::DirectFirst;
+  config.preserveCompleteTileSet = true;
+  config.workingSetMemoryBudgetBytes = kGoldenCanvasBytes / 4u;
+  config.retainedMemoryBudgetBytes = 2u * kGoldenCanvasBytes;
+  CompositorController compositor(document, renderer_, config);
+  compositor.setSkipMainComposeDuringSplit(true);
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, ::testing::Optional(::testing::_));
+  compositor.renderFrame(viewport_);
+  ASSERT_EQ(
+      compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag),
+      CompositorController::PromoteResult::PromotedLayer);
+  for (int frame = 1; frame <= 3; ++frame) {
+    SCOPED_TRACE(frame);
+    const Transform2d move = Transform2d::Translate(Vector2d(20.0 * frame, 5.0 * frame));
+    target->cast<SVGGraphicsElement>().setTransform(move);
+    compositor.renderFrame(viewport_);
+    EXPECT_TRUE(compositor.composedFrameStandsInForTiles());
+
+    SVGDocument moved = parseDocument(kDragStandInSvg);
+    moved.querySelector("#target")->cast<SVGGraphicsElement>().setTransform(move);
+    svg::Renderer movedRenderer;
+    RendererDriver(movedRenderer).draw(moved, RenderViewport{Vector2d(200, 100)}, Transform2d());
+    editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(), movedRenderer.takeSnapshot(),
+                                         "drag_at_memory_limit_" + std::to_string(frame),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  EXPECT_THAT(compositor.totalEvictionCount(), ::testing::Gt(0u))
+      << "the background must be evicted for this case to mean anything";
+}
+
 // While a slot is drawn directly the editor holds the composed frame it presents beside the next
 // frame's target, so admission counts two canvas-sized surfaces. With a retained budget of two
 // canvases and almost nothing retained, a new promotion is then refused for memory.
@@ -8450,19 +8526,21 @@ TEST_F(CompositorGoldenTest, RealSplashDragLatencyOnTinySkia) {
   const double firstDragFrameMs = elapsedMs(t1);
 
   // Phase 3 - steady-state. Fast path + skipMainCompose → near-zero.
-  double steadyMaxMs = 0.0;
-  double steadyTotalMs = 0.0;
   constexpr int kSteadyFrames = 20;
+  std::vector<double> steadyFrameMs;
+  double steadyMaxCpuMs = 0.0;
+  const auto countersBeforeSteady = compositor.fastPathCountersForTesting();
   for (int i = 2; i <= kSteadyFrames + 1; ++i) {
     firstLetter->cast<SVGGraphicsElement>().setTransform(
         Transform2d::Translate(Vector2d(static_cast<double>(i) * 4.0, 0.0)));
+    const double cpuStartMs = ThreadCpuMs();
     const auto tFrame = Clock::now();
     compositor.renderFrame(fullViewport);
-    const double frameMs = elapsedMs(tFrame);
-    steadyMaxMs = std::max(steadyMaxMs, frameMs);
-    steadyTotalMs += frameMs;
+    steadyFrameMs.push_back(elapsedMs(tFrame));
+    steadyMaxCpuMs = std::max(steadyMaxCpuMs, ThreadCpuMs() - cpuStartMs);
   }
-  const double steadyAvgMs = steadyTotalMs / kSteadyFrames;
+  const SteadyFrameTimes steady = SummarizeSteadyFrames(steadyFrameMs);
+  const auto countersAfterSteady = compositor.fastPathCountersForTesting();
 
   // Phase 4 - drag-end replay. Simulates the editor's `setDocument` →
   // `resetAllLayers(documentReplaced=true)` → fresh render sequence.
@@ -8473,15 +8551,25 @@ TEST_F(CompositorGoldenTest, RealSplashDragLatencyOnTinySkia) {
   const double postResetRenderMs = elapsedMs(t4);
 
   std::cerr << "[PERF] RealSplashDragLatency (TinySkia, real donner_splash.svg): cold="
-            << coldRenderMs << " ms, firstDrag=" << firstDragFrameMs
-            << " ms, steadyAvg=" << steadyAvgMs << " ms, steadyMax=" << steadyMaxMs
-            << " ms, postReset=" << postResetRenderMs << " ms\n";
+            << coldRenderMs << " ms, firstDrag=" << firstDragFrameMs << " ms, " << steady
+            << ", steadyMaxCpu=" << steadyMaxCpuMs << " ms"
+            << ", postReset=" << postResetRenderMs << " ms\n";
 
   // Budgets are loose - the real splash is expensive on any backend.
   // The steady-state budget is the one that matters for interactive
   // feel; anything over 20 ms shows as perceptible drag lag.
-  EXPECT_LT(steadyAvgMs, 20.0) << "interactive-feel budget blown - drag will feel laggy";
-  EXPECT_LT(steadyMaxMs, 100.0) << "a steady-state drag frame spiked way above budget";
+  EXPECT_LT(steady.trimmedAvgMs, 20.0) << "interactive-feel budget blown - drag will feel laggy";
+  // In 11 nightly runs without a stall, the slowest frame took at most 16.4 ms and the fastest full
+  // render 38.9 ms. So two frames that render everything again fail here.
+  EXPECT_LT(steady.secondMaxMs, 30.0) << "steady-state drag frames spiked way above budget";
+  // The elapsed times do not judge a single slow frame, so check its work and count redrawn frames.
+  EXPECT_LT(steadyMaxCpuMs, 100.0) << "one steady-state drag frame did far too much work";
+  EXPECT_EQ(countersAfterSteady.fastPathFrames - countersBeforeSteady.fastPathFrames,
+            static_cast<uint64_t>(kSteadyFrames))
+      << "every steady-state drag frame must take the compositor fast path";
+  EXPECT_EQ(countersAfterSteady.slowPathFramesWithDirty,
+            countersBeforeSteady.slowPathFramesWithDirty)
+      << "steady-state drag must not rasterize layers again";
   // First-drag and post-reset are known-expensive on the splash. Budget
   // at 2× the observed TinySkia numbers so an unrelated regression is
   // loud, but small fluctuations in path tessellation don't flake the
@@ -8552,19 +8640,21 @@ TEST_F(CompositorGoldenTest, RealSplashBlueCenterBurstEllipseDragLatency) {
   EXPECT_EQ(burstRowAfterFirstDrag->rasterizeCount, coldRasterizeCount)
       << "Click-to-drag should reuse the mandatory burst bitmap instead of rerasterizing it.";
 
-  double steadyMaxMs = 0.0;
-  double steadyTotalMs = 0.0;
+  const auto countersBeforeSteady = compositor.fastPathCountersForTesting();
   constexpr int kSteadyFrames = 20;
+  std::vector<double> steadyFrameMs;
+  double steadyMaxCpuMs = 0.0;
   for (int i = 2; i <= kSteadyFrames + 1; ++i) {
     burstEllipse->cast<SVGGraphicsElement>().setTransform(
         Transform2d::Translate(Vector2d(static_cast<double>(i) * 4.0, 0.0)));
+    const double cpuStartMs = ThreadCpuMs();
     const auto tFrame = Clock::now();
     compositor.renderFrame(fullViewport);
-    const double frameMs = elapsedMs(tFrame);
-    steadyMaxMs = std::max(steadyMaxMs, frameMs);
-    steadyTotalMs += frameMs;
+    steadyFrameMs.push_back(elapsedMs(tFrame));
+    steadyMaxCpuMs = std::max(steadyMaxCpuMs, ThreadCpuMs() - cpuStartMs);
   }
-  const double steadyAvgMs = steadyTotalMs / kSteadyFrames;
+  const auto countersAfterSteady = compositor.fastPathCountersForTesting();
+  const SteadyFrameTimes steady = SummarizeSteadyFrames(steadyFrameMs);
 
   const auto rowsAfterSteady = compositor.snapshotLayerInspectorRows();
   const auto burstRowAfterSteady = findLayerRow(rowsAfterSteady, burstEntity);
@@ -8573,13 +8663,22 @@ TEST_F(CompositorGoldenTest, RealSplashBlueCenterBurstEllipseDragLatency) {
   EXPECT_EQ(burstRowAfterSteady->rasterizeCount, coldRasterizeCount);
 
   std::cerr << "[PERF] RealSplashBlueCenterBurstEllipseDragLatency: cold=" << coldRenderMs
-            << " ms, firstDrag=" << firstDragFrameMs << " ms, steadyAvg=" << steadyAvgMs
-            << " ms, steadyMax=" << steadyMaxMs << " ms\n";
+            << " ms, firstDrag=" << firstDragFrameMs << " ms, " << steady
+            << ", steadyMaxCpu=" << steadyMaxCpuMs << " ms" << "\n";
 
   EXPECT_LT(firstDragFrameMs, 300.0)
       << "burst ellipse click-to-drag should reuse its mandatory layer even at high zoom.";
-  EXPECT_LT(steadyAvgMs, 10.0) << "burst ellipse steady drag should stay comfortably interactive";
-  EXPECT_LT(steadyMaxMs, 30.0) << "burst ellipse steady drag frame spiked above budget";
+  EXPECT_LT(steady.trimmedAvgMs, 10.0)
+      << "burst ellipse steady drag should stay comfortably interactive";
+  EXPECT_LT(steady.secondMaxMs, 30.0) << "burst ellipse steady drag frames spiked above budget";
+  // The elapsed times do not judge a single slow frame, so check its work and count redrawn frames.
+  EXPECT_LT(steadyMaxCpuMs, 30.0) << "one burst ellipse drag frame did far too much work";
+  EXPECT_EQ(countersAfterSteady.fastPathFrames - countersBeforeSteady.fastPathFrames,
+            static_cast<uint64_t>(kSteadyFrames))
+      << "every steady-state drag frame must take the compositor fast path";
+  EXPECT_EQ(countersAfterSteady.slowPathFramesWithDirty,
+            countersBeforeSteady.slowPathFramesWithDirty)
+      << "steady-state drag must not rasterize layers again";
 }
 
 // The editor's drag-end path: source-pane writeback fires a
@@ -9601,6 +9700,134 @@ std::string SixColorImage(std::string_view attributes) {
   return R"svg(<image id="target" image-rendering="pixelated" )svg" + std::string(attributes) +
          R"svg( href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAI0lEQVR42mP438Dwn2HB/wMaJwIaGE5oLPj//z+DAwMDw38Ari8MarxRuBEAAAAASUVORK5CYII="/>)svg";
 }
+
+/// A document in which `#moved` is in a group whose `transform-box` is the box of its content.
+struct BoxTransformLayerCase {
+  const char* name;         ///< Case name.
+  std::string_view source;  ///< Document of 200x100 units.
+  bool dragged;             ///< Whether `#moved` has a layer of its own, as in a drag.
+  /// Whether `#group` has a layer that lies inside the canvas. A move of the group can then shift
+  /// the old pixels of the layer.
+  bool groupLayerInsideCanvas = false;
+};
+
+void PrintTo(const BoxTransformLayerCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+class CompositorBoxTransformTest : public testing::TestWithParam<BoxTransformLayerCase> {};
+
+// The transform of the group follows the bounds of its content, so a move of one shape moves all
+// shapes of the group, also those in other layers and segments. All positions are whole pixels, so
+// that a moved layer has the pixels of a fresh render.
+TEST_P(CompositorBoxTransformTest, MovedShapeMovesItsGroupAsInAFreshRender) {
+  const BoxTransformLayerCase& item = GetParam();
+  const RenderViewport viewport{Vector2d(200, 100)};
+  SVGDocument document = parseDocument(item.source);
+  SVGDocument reference = parseDocument(item.source);
+  svg::Renderer renderer;
+  CompositorConfig config;
+  config.deferFirstFrameWarmup = false;
+  CompositorController compositor(document, renderer, config);
+  compositor.renderFrame(viewport);
+  const Entity moved = document.querySelector("#moved")->unsafeEntityHandle().entity();
+  if (item.dragged) {
+    ASSERT_THAT(compositor.promoteEntity(moved, InteractionHint::ActiveDrag),
+                testing::Eq(CompositorController::PromoteResult::PromotedLayer));
+    compositor.renderFrame(viewport);
+  }
+  if (item.groupLayerInsideCanvas) {
+    const Entity group = document.querySelector("#group")->unsafeEntityHandle().entity();
+    const CompositorLayer* layer = compositor.findLayerForTest(group);
+    ASSERT_THAT(layer, testing::NotNull());
+    ASSERT_TRUE(layer->hasRenderablePayload());
+    ASSERT_TRUE(layer->payloadRaster().has_value());
+    ASSERT_EQ(layer->payloadRaster()->clippedCanvasEdges, CompositorLayer::kClipEdgeNone);
+  }
+  for (const Vector2d& move : {Vector2d(8, 4), Vector2d(20, -4)}) {
+    const std::string label =
+        std::string("box_transform_") + item.name + "_" + std::to_string(static_cast<int>(move.x));
+    SCOPED_TRACE(label);
+    for (SVGDocument* target : {&document, &reference}) {
+      target->querySelector("#moved")->cast<SVGGraphicsElement>().setTransform(
+          Transform2d::Translate(move));
+    }
+    compositor.renderFrame(viewport);
+    svg::Renderer referenceRenderer;
+    RendererDriver(referenceRenderer).draw(reference, viewport, Transform2d());
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                         label, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Layers, CompositorBoxTransformTest,
+    testing::Values(
+        // `#moved` splits the group into two segments with its layer between them.
+        BoxTransformLayerCase{"dragged_child", R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <rect width="200" height="100" fill="white"/>
+              <g style="transform-box: fill-box; transform: translate(25%, 25%)">
+                <rect x="60" y="20" width="12" height="12" fill="orange"/>
+                <rect id="moved" x="80" y="20" width="20" height="16" fill="teal"/>
+                <rect x="60" y="40" width="12" height="12" fill="purple"/>
+              </g>
+            </svg>)svg",
+                              /*dragged=*/true},
+        // The mask covers the canvas, so the layer of the group does too. It is drawn again when
+        // the group moves, because its old pixels end at the edges of the canvas.
+        BoxTransformLayerCase{"masked_group", R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="100">
+                <rect width="200" height="100" fill="white"/></mask></defs>
+              <rect width="200" height="100" fill="white"/>
+              <g mask="url(#m)" style="transform-box: fill-box; transform: translate(25%, 25%)">
+                <rect x="60" y="20" width="12" height="12" fill="orange"/>
+                <rect id="moved" x="80" y="20" width="20" height="16" fill="teal"/>
+              </g>
+            </svg>)svg",
+                              /*dragged=*/false},
+        // The layer lies inside the canvas, so its old pixels could move with the group. In them,
+        // `#moved` has its old distance to the other shape.
+        BoxTransformLayerCase{"small_mask_group", R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <defs><mask id="m" maskUnits="userSpaceOnUse" x="50" y="10" width="80" height="50">
+                <rect x="50" y="10" width="80" height="50" fill="white"/></mask></defs>
+              <rect width="200" height="100" fill="white"/>
+              <g id="group" mask="url(#m)"
+                 style="transform-box: fill-box; transform: translate(25%, 25%)">
+                <rect x="60" y="20" width="12" height="12" fill="orange"/>
+                <rect id="moved" x="80" y="20" width="20" height="16" fill="teal"/>
+              </g>
+            </svg>)svg",
+                              /*dragged=*/false, /*groupLayerInsideCanvas=*/true},
+        // As above, without a mask.
+        BoxTransformLayerCase{"isolated_group", R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <rect width="200" height="100" fill="white"/>
+              <g id="group" style="isolation: isolate; transform-box: fill-box;
+                                   transform: translate(25%, 25%)">
+                <rect x="60" y="20" width="12" height="12" fill="orange"/>
+                <rect id="moved" x="80" y="20" width="20" height="16" fill="teal"/>
+              </g>
+            </svg>)svg",
+                              /*dragged=*/false, /*groupLayerInsideCanvas=*/true},
+        // `#moved` stays inside the bounds of the group, so the group keeps its place and only its
+        // content changes.
+        BoxTransformLayerCase{"move_inside_bounds", R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <rect width="200" height="100" fill="white"/>
+              <g id="group" style="isolation: isolate; transform-box: fill-box;
+                                   transform: translate(25%, 25%)">
+                <rect x="60" y="16" width="12" height="12" fill="orange"/>
+                <rect id="moved" x="80" y="30" width="20" height="16" fill="teal"/>
+                <rect x="128" y="64" width="12" height="12" fill="purple"/>
+              </g>
+            </svg>)svg",
+                              /*dragged=*/false, /*groupLayerInsideCanvas=*/true}),
+    [](const testing::TestParamInfo<BoxTransformLayerCase>& info) {
+      return std::string(info.param.name);
+    });
 
 /// An element that paints content placed in a viewport of its own.
 struct ElementContentCase {

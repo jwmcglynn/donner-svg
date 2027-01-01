@@ -47,6 +47,10 @@ TextLayoutParams ToTextLayoutParams(const TextParams& params) {
 
 namespace {
 
+/// Charge for reading one paint or layer record of a color glyph, in the unit of
+/// \ref FontManager::GlyphOutlineComplexity::work.
+constexpr std::size_t kDecodeWorkPerColrPaint = 64;
+
 bool IsRunChainUnmasked(std::span<const TextRun> src, std::span<const std::uint8_t> mask,
                         std::size_t chainStart, std::size_t& chainEnd) {
   bool anyUnmasked = chainStart < mask.size() && mask[chainStart] != 0;
@@ -132,6 +136,13 @@ void RecordRefusedText(RendererInterface& renderer, const TextDrawGeometry& geom
       renderer.recordLostContent();
       return;
     }
+  }
+}
+
+void RecordRefusedDecoration(RendererInterface& renderer, bool refused, bool fillLeavesMark,
+                             bool strokeLeavesMark) {
+  if (refused && (fillLeavesMark || strokeLeavesMark)) {
+    renderer.recordLostContent();
   }
 }
 
@@ -336,6 +347,34 @@ std::optional<TextBackend::BitmapGlyph> AdmitBitmapGlyph(TextEngine& textEngine,
   return bitmap;
 }
 
+std::optional<std::vector<ColrGlyphLayer>> ColrGlyphReader::read(
+    const FontManager& fontManager, FontHandle font, int glyphIndex,
+    RendererTextMaterializationBudget& budget, bool& rejected) {
+  // INVARIANT: The renderers go on to the next text after the frame's limit has ended, so nothing
+  // may be read then.
+  rejected = budget.rejected();
+  if (rejected) {
+    return std::nullopt;
+  }
+  const auto key = std::pair(font.entity(), glyphIndex);
+  if (refused_.contains(key)) {
+    return std::nullopt;
+  }
+  std::size_t paintsRead = 0;
+  auto layers = QueryColrGlyphLayers(fontManager, font, glyphIndex, &paintsRead);
+  if (paintsRead == 0) {
+    return layers;
+  }
+  if (!budget.reserve({.decodeWork = paintsRead * kDecodeWorkPerColrPaint})) {
+    rejected = true;
+    return std::nullopt;
+  }
+  if (!layers) {
+    refused_.insert(key);
+  }
+  return layers;
+}
+
 GlyphFaceScale ResolveGlyphFace(const TextEngine& textEngine, const TextRun& run,
                                 const TextGlyph& glyph, float runScale, bool runBitmapOnly) {
   if (!glyph.font) {
@@ -460,8 +499,9 @@ bool AppendDecorationRect(PathBuilder& builder, double left, double top, double 
   return true;
 }
 
-/// Sanity bound on dash, dot or half-wave elements in one segment, which keeps the integer element
-/// counts in range. The per-draw work allowance, charged point by point, is the effective limit.
+/// Bound on the count of dash, dot or half-wave elements in one segment, which keeps the integer
+/// element counts in range. A count at the bound has more points than the work allowance of a draw,
+/// so the allowance refuses it.
 constexpr double kMaximumStyledDecorationElements =
     static_cast<double>(Path::kMaximumGeometryQueryWork);
 
@@ -480,25 +520,27 @@ double StyledElementCount(TextDecorationStyle style, double length, double width
   UTILS_UNREACHABLE();
 }
 
+/// \ref StyledElementCount up to \ref kMaximumStyledDecorationElements.
+double BoundedStyledElementCount(TextDecorationStyle style, double length, double width) {
+  return std::min(StyledElementCount(style, length, width), kMaximumStyledDecorationElements);
+}
+
 /// Points \ref AppendStyledDecoration adds for one segment, or 0 when it draws nothing. Callers
 /// size their bounded builders and charge the shared work allowance with this count.
+/// A rectangle has four points, and a circle has a start point and four cubic segments. A wavy line
+/// has two edges of quadratic half-waves, the start point and the joining line.
 std::size_t StyledDecorationPoints(TextDecorationStyle style, double length, double width) {
   if (!(length > 0 && width > 0) || !std::isfinite(length) || !std::isfinite(width)) {
     return 0;
   }
-  const double count = StyledElementCount(style, length, width);
-  if (!(count <= kMaximumStyledDecorationElements)) {
-    return 0;
-  }
-  constexpr std::size_t kRectPoints = 4;     // moveTo and three lineTo.
-  constexpr std::size_t kCirclePoints = 13;  // moveTo and four cubic segments.
-  const auto elements = static_cast<std::size_t>(count);
+  constexpr std::size_t kRectPoints = 4;
+  constexpr std::size_t kCirclePoints = 13;
+  const auto elements = static_cast<std::size_t>(BoundedStyledElementCount(style, length, width));
   switch (style) {
     case TextDecorationStyle::Solid: return kRectPoints;
     case TextDecorationStyle::Double: return 2 * kRectPoints;
     case TextDecorationStyle::Dashed: return elements * kRectPoints;
     case TextDecorationStyle::Dotted: return elements * kCirclePoints;
-    // Two edges of quadratic half-waves, the start point and the joining line.
     case TextDecorationStyle::Wavy: return 2 + 4 * elements;
   }
   UTILS_UNREACHABLE();
@@ -590,7 +632,7 @@ bool AppendStyledDecoration(PathBuilder& builder, TextDecorationStyle style, Tex
       !std::all_of(extents.begin(), extents.end(), ValidDecorationCoordinate)) {
     return false;
   }
-  const int count = static_cast<int>(StyledElementCount(style, right - left, width));
+  const int count = static_cast<int>(BoundedStyledElementCount(style, right - left, width));
   switch (style) {
     case TextDecorationStyle::Solid:
       return AppendDecorationRect(builder, left, top, right, top + width);
@@ -762,30 +804,32 @@ std::pair<double, double> ResolveDecorationBand(const DecorationBand& band,
           width};
 }
 
-void EmitVerticalPathDecoration(const TextRun& run, const DecorationBand& band, double central,
+/// Emits the line \p band of \p run.
+/// @return Whether \p remainingWork refused a part.
+bool EmitVerticalPathDecoration(const TextRun& run, const DecorationBand& band, double central,
                                 const Transform2d& deviceFromLocal, std::size_t& remainingWork,
                                 const std::function<void(const Path&)>& emit) {
   for (const auto& glyph : run.glyphs) {
     if (!DecorationGlyphVisible(glyph)) {
       continue;
     }
-    // Upright vertical textPath glyphs carry a -90 deg orientation turn in rotateDegrees; sideways
-    // glyphs already align with the path tangent. Undo the upright turn to recover the path-tangent
-    // frame.
+    // INVARIANT: Upright vertical textPath glyphs carry a -90 deg orientation turn in
+    // rotateDegrees; sideways glyphs already align with the path tangent. Undo the upright turn to
+    // recover the path-tangent frame.
     const double segmentRotationDeg = glyph.rotateDegrees + (glyph.sideways ? 0.0 : 90.0);
     const double segmentRotationRad = segmentRotationDeg * MathConstants<double>::kDegToRad;
     const double cosA = std::cos(segmentRotationRad);
     const double sinA = std::sin(segmentRotationRad);
     const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
     const double crossOffset = glyph.verticalCrossOffset;
-    // PlaceTextPathClusters placed the glyph at
+    // INVARIANT: PlaceTextPathClusters placed the glyph at
     // origin + Rotate(angle) * (inlineOffset, -crossOffset - verticalBaselineOffset).
     // Subtract the intrinsic glyph offsets to land on the glyph's central baseline along the path.
     const double originX = glyph.xPosition - (inlineOffset * cosA + crossOffset * sinA);
     const double originY = glyph.yPosition - (inlineOffset * sinA - crossOffset * cosA);
-    // Shift by +central along the local normal so band.offset (measured from the alphabetic
-    // baseline) places overline/underline/line-through at the same offsets from the central
-    // baseline as flat vertical text.
+    // INVARIANT: Shift by +central along the local normal so band.offset (measured from the
+    // alphabetic baseline) places overline/underline/line-through at the same offsets from the
+    // central baseline as flat vertical text.
     const Transform2d localFromSegment = Transform2d::Translate(0.0, central) *
                                          Transform2d::Rotate(segmentRotationRad) *
                                          Transform2d::Translate(originX, originY);
@@ -796,7 +840,7 @@ void EmitVerticalPathDecoration(const TextRun& run, const DecorationBand& band, 
       continue;
     }
     if (!ChargeDecorationWork(points, remainingWork)) {
-      return;
+      return true;
     }
     PathBuilder builder(points);
     if (!AppendStyledDecoration(builder, band.style, band.line, 0, top, length, width,
@@ -810,9 +854,12 @@ void EmitVerticalPathDecoration(const TextRun& run, const DecorationBand& band, 
       emit(path);
     }
   }
+  return false;
 }
 
-void EmitRotatedDecoration(const TextRun& run, const DecorationBand& band,
+/// Emits the line \p band of \p run.
+/// @return Whether \p remainingWork refused a part.
+bool EmitRotatedDecoration(const TextRun& run, const DecorationBand& band,
                            const Transform2d& deviceFromLocal, std::size_t& remainingWork,
                            const std::function<void(const Path&)>& emit) {
   for (std::size_t index = 0; index < run.glyphs.size(); ++index) {
@@ -833,7 +880,7 @@ void EmitRotatedDecoration(const TextRun& run, const DecorationBand& band,
       continue;
     }
     if (!ChargeDecorationWork(points, remainingWork)) {
-      return;
+      return true;
     }
     PathBuilder builder(points);
     if (!AppendStyledDecoration(builder, band.style, band.line, 0, top, length, width,
@@ -847,6 +894,7 @@ void EmitRotatedDecoration(const TextRun& run, const DecorationBand& band,
       emit(path);
     }
   }
+  return false;
 }
 
 /// A glyph of a run in visual order.
@@ -1056,12 +1104,14 @@ void EmitVerticalSegment(const DecorationBand& band, WritingMode mode, double le
   }
 }
 
-void EmitVerticalDecoration(const TextRun& run, const DecorationBand& band, double central,
+/// Emits the line \p band of \p run.
+/// @return Whether \p remainingWork refused a part.
+bool EmitVerticalDecoration(const TextRun& run, const DecorationBand& band, double central,
                             const Transform2d& deviceFromLocal, std::size_t& remainingWork,
                             const std::function<void(const Path&)>& emit) {
   const auto visual = VisualDecorationGlyphs(run, remainingWork);
   if (!visual) {
-    return;
+    return true;
   }
   detail::DecorationWorkBudget<std::size_t> budget(remainingWork);
   ForEachVerticalSegment(
@@ -1074,13 +1124,14 @@ void EmitVerticalDecoration(const TextRun& run, const DecorationBand& band, doub
       });
   remainingWork = budget.remaining();
   if (budget.exceeded() || budget.points() == 0) {
-    return;
+    return budget.exceeded();
   }
   ForEachVerticalSegment(run, *visual, central,
                          [&](double left, double baseline, double right, double rotation) {
                            EmitVerticalSegment(band, run.writingMode, left, baseline, right,
                                                rotation, deviceFromLocal, emit);
                          });
+  return false;
 }
 
 /// Calls `segment(left, baseline, right)` for each straight decoration segment of a run: one for
@@ -1107,21 +1158,23 @@ void ForEachStraightSegment(const TextRun& run, std::span<const VisualDecoration
   current.flush(segment);
 }
 
-void EmitStraightDecoration(const TextRun& run, const DecorationBand& band, double top,
+/// Emits the line \p band of \p run.
+/// @return Whether \p remainingWork refused a part.
+bool EmitStraightDecoration(const TextRun& run, const DecorationBand& band, double top,
                             double width, std::size_t& remainingWork,
                             const std::function<void(const Path&)>& emit) {
   const auto visual = VisualDecorationGlyphs(run, remainingWork);
   if (!visual) {
-    return;
+    return true;
   }
-  // Size the bounded builder for every segment before appending any of them.
+  // INVARIANT: Size the bounded builder for every segment before appending any of them.
   detail::DecorationWorkBudget<std::size_t> budget(remainingWork);
   ForEachStraightSegment(run, *visual, [&](double left, double, double right) {
     budget.add(StyledDecorationPoints(band.style, right - left, width));
   });
   remainingWork = budget.remaining();
   if (budget.exceeded() || budget.points() == 0) {
-    return;
+    return budget.exceeded();
   }
   PathBuilder builder(budget.points());
   ForEachStraightSegment(run, *visual, [&](double left, double baseline, double right) {
@@ -1131,11 +1184,12 @@ void EmitStraightDecoration(const TextRun& run, const DecorationBand& band, doub
   if (!builder.empty()) {
     emit(builder.build());
   }
+  return false;
 }
 
 }  // namespace
 
-void EmitTextDecorationPaths(const TextRun& run, const components::TextDecorationOrigin& origin,
+bool EmitTextDecorationPaths(const TextRun& run, const components::TextDecorationOrigin& origin,
                              TextDecoration emittedLines, std::size_t originCount, float fontSize,
                              const TextEngine& engine, const Transform2d& deviceFromLocal,
                              std::size_t& remainingWork,
@@ -1146,18 +1200,19 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
       static_cast<std::size_t>(hasFlag(lines, TextDecoration::Overline)) +
       static_cast<std::size_t>(hasFlag(lines, TextDecoration::LineThrough));
   if (lineCount == 0) {
-    return;
+    return false;
   }
   // INVARIANT: Each glyph costs 4 work units for each emitted line, so the passes beneath and above
   // the text together charge an origin once for each of its lines.
   if (run.glyphs.size() > remainingWork / (4 * lineCount)) {
     remainingWork = 0;
-    return;
+    return true;
   }
   remainingWork -= run.glyphs.size() * 4 * lineCount;
   const DecorationMetrics metrics = GetDecorationMetrics(run, origin, fontSize, engine);
   const bool rotated = std::any_of(run.glyphs.begin(), run.glyphs.end(),
                                    [](const auto& glyph) { return glyph.rotateDegrees != 0; });
+  bool refused = false;
   for (const auto line :
        {TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough}) {
     if (!hasFlag(origin.lines, line) || !hasFlag(emittedLines, line)) {
@@ -1181,18 +1236,20 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
                               origin.underlinePosition};
     if (isVertical(run.writingMode)) {
       if (run.onPath) {
-        EmitVerticalPathDecoration(run, band, metrics.central, deviceFromLocal, remainingWork,
-                                   emit);
+        refused |= EmitVerticalPathDecoration(run, band, metrics.central, deviceFromLocal,
+                                              remainingWork, emit);
       } else {
-        EmitVerticalDecoration(run, band, metrics.central, deviceFromLocal, remainingWork, emit);
+        refused |= EmitVerticalDecoration(run, band, metrics.central, deviceFromLocal,
+                                          remainingWork, emit);
       }
     } else if (rotated) {
-      EmitRotatedDecoration(run, band, deviceFromLocal, remainingWork, emit);
+      refused |= EmitRotatedDecoration(run, band, deviceFromLocal, remainingWork, emit);
     } else {
       const auto [top, width] = ResolveDecorationBand(band, deviceFromLocal);
-      EmitStraightDecoration(run, band, top, width, remainingWork, emit);
+      refused |= EmitStraightDecoration(run, band, top, width, remainingWork, emit);
     }
   }
+  return refused;
 }
 
 namespace {
@@ -2495,7 +2552,9 @@ void PopulateChainRunAggregates(const TextRun& run, std::size_t baseOffset,
   }
 }
 
-void EmitEmphasisRunWithContext(const TextRun& run,
+/// Emits the emphasis marks of \p run, whose text is a part of \p spanText.
+/// @return Whether \p remainingWork refused a mark.
+bool EmitEmphasisRunWithContext(const TextRun& run,
                                 const components::ResolvedTextEmphasis& emphasis, float fontSize,
                                 const TextEngine& engine, std::size_t& remainingWork,
                                 const std::function<void(const Path&)>& emit,
@@ -2515,7 +2574,7 @@ void EmitEmphasisRunWithContext(const TextRun& run,
   const Path mark = BuildEmphasisMarkPath(emphasis.style, vertical, markSize, run.font, engine,
                                           span, fallbackFamilies, variations, effectiveBudget);
   if (mark.empty()) {
-    return;
+    return remainingWork == 0;
   }
   const double scale = engine.scaleForPixelHeight(run.font, fontSize);
   const auto vMetrics = engine.fontVMetrics(run.font);
@@ -2538,14 +2597,15 @@ void EmitEmphasisRunWithContext(const TextRun& run,
   };
   for (const TextGlyph& glyph : run.glyphs) {
     if (!EmitEmphasisUnitsForGlyph(glyph, ctx, remainingWork, emit)) {
-      return;
+      return true;
     }
   }
+  return false;
 }
 
 }  // namespace
 
-void EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
+bool EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
                                  std::span<const components::ComputedTextComponent::TextSpan> spans,
                                  std::size_t runIndex,
                                  const components::ResolvedTextEmphasis& emphasis, float fontSize,
@@ -2555,20 +2615,22 @@ void EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
                                  std::span<const RcString> fallbackFamilies,
                                  const TextEngine::ShapedTextOutlineBudget& outlineBudget) {
   if (runIndex >= runs.size() || runIndex >= spans.size() ||
-      !CanEmitTextEmphasis(runs[runIndex], emphasis, fontSize) || remainingWork == 0) {
-    return;
+      !CanEmitTextEmphasis(runs[runIndex], emphasis, fontSize)) {
+    return false;
+  }
+  if (remainingWork == 0) {
+    return true;
   }
   EmphasisChainData& chain = EnsureEmphasisChainData(runs, spans, runIndex, cache);
   if (chain.chainEnd == chain.chainStart + 1 || chain.exceededLimit) {
-    EmitTextEmphasisPaths(runs[runIndex], emphasis, SafeEmphasisSpanText(spans[runIndex]), fontSize,
-                          engine, remainingWork, emit, &spans[runIndex], fallbackFamilies,
-                          outlineBudget);
-    return;
+    return EmitTextEmphasisPaths(runs[runIndex], emphasis, SafeEmphasisSpanText(spans[runIndex]),
+                                 fontSize, engine, remainingWork, emit, &spans[runIndex],
+                                 fallbackFamilies, outlineBudget);
   }
   const std::size_t baseOffset = chain.baseOffsets[runIndex - chain.chainStart];
-  EmitEmphasisRunWithContext(runs[runIndex], emphasis, fontSize, engine, remainingWork, emit,
-                             &spans[runIndex], fallbackFamilies, outlineBudget, chain.combinedText,
-                             &chain.clusterData, baseOffset);
+  return EmitEmphasisRunWithContext(runs[runIndex], emphasis, fontSize, engine, remainingWork, emit,
+                                    &spans[runIndex], fallbackFamilies, outlineBudget,
+                                    chain.combinedText, &chain.clusterData, baseOffset);
 }
 
 double MeasureTextEmphasisPadding(const TextEmphasisStyle& style, double fontSizePx,
@@ -2582,7 +2644,7 @@ double MeasureTextEmphasisPadding(const TextEmphasisStyle& style, double fontSiz
                                         variations, outlineBudget, cache);
 }
 
-void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
+bool EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
                            std::string_view spanText, float fontSize, const TextEngine& engine,
                            std::size_t& remainingWork, const std::function<void(const Path&)>& emit,
                            const components::ComputedTextComponent::TextSpan* span,
@@ -2590,8 +2652,11 @@ void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmp
                            const TextEngine::ShapedTextOutlineBudget& outlineBudget,
                            std::span<const std::size_t> externalClusterBounds,
                            std::size_t clusterBaseOffset) {
-  if (!CanEmitTextEmphasis(run, emphasis, fontSize) || remainingWork == 0) {
-    return;
+  if (!CanEmitTextEmphasis(run, emphasis, fontSize)) {
+    return false;
+  }
+  if (remainingWork == 0) {
+    return true;
   }
   TextEngine::ShapedTextOutlineBudget effectiveBudget = outlineBudget;
   effectiveBudget.remainingWork = &remainingWork;
@@ -2604,7 +2669,7 @@ void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmp
   const Path mark = BuildEmphasisMarkPath(emphasis.style, vertical, markSize, run.font, engine,
                                           span, fallbackFamilies, variations, effectiveBudget);
   if (mark.empty()) {
-    return;
+    return remainingWork == 0;
   }
   const double scale = engine.scaleForPixelHeight(run.font, fontSize);
   const auto vMetrics = engine.fontVMetrics(run.font);
@@ -2629,9 +2694,10 @@ void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmp
   };
   for (const TextGlyph& glyph : run.glyphs) {
     if (!EmitEmphasisUnitsForGlyph(glyph, ctx, remainingWork, emit)) {
-      return;
+      return true;
     }
   }
+  return false;
 }
 
 }  // namespace donner::svg

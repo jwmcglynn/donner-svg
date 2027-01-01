@@ -301,6 +301,10 @@ public:
    * entity-from-world transform. Invalidating the document's current view also invalidates the root
    * `<svg>`, which takes its viewport attributes from it.
    *
+   * Also drops the cached absolute transforms in each ancestor whose transform depends on the
+   * bounds of its content. The next frame marks these ancestors dirty, see \ref
+   * InvalidateReferenceDependents.
+   *
    * @param entity Current entity.
    * @param viewportChanged Also invalidate descendant viewport-dependent layout caches.
    */

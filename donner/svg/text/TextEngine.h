@@ -49,6 +49,8 @@ std::optional<TextStyleContext> BuildShadowTextStyleContext(
     Registry& registry, Entity root, const components::ComputedTextComponent& text,
     std::size_t* remainingWork = nullptr);
 
+struct ColrGlyphLayer;
+
 namespace text_engine_detail {
 struct PseudoFontCache;
 
@@ -242,6 +244,46 @@ public:
   /// Extract an outline at the effective OpenType variation coordinates.
   Path glyphOutline(FontHandle font, int glyphIndex, float scale, bool allowSyntheticOblique,
                     const FontVariationSettings& variations) const;
+  /// Return the complexity of \ref colrLayerOutline. It includes the check whether a clip box cuts
+  /// the outline, but not the clipping.
+  /// @param font Face of the color glyph.
+  /// @param layer Layer from \ref QueryColrGlyphLayers.
+  /// @param variations Variation settings of the text.
+  /// @return The complexity, or `std::nullopt` if that of the layer's glyph is not known.
+  std::optional<FontManager::GlyphOutlineComplexity> colrLayerComplexity(
+      FontHandle font, const ColrGlyphLayer& layer, const FontVariationSettings& variations) const;
+  /// Extract the outline of one layer of a color glyph, placed in that glyph and clipped to its
+  /// clip boxes.
+  /// @param font Face of the color glyph.
+  /// @param layer Layer from \ref QueryColrGlyphLayers.
+  /// @param scale Font-unit to pixel scale.
+  /// @param allowSyntheticOblique Per-glyph permission to synthesize an oblique outline.
+  /// @param variations Variation settings of the text.
+  /// @param admitClip Admits the clipping, see \ref PlaceColrLayerOutline.
+  /// @return The outline of the layer. It is empty if the layer draws nothing, or if \p admitClip
+  /// refused.
+  Path colrLayerOutline(FontHandle font, const ColrGlyphLayer& layer, float scale,
+                        bool allowSyntheticOblique, const FontVariationSettings& variations,
+                        const std::function<bool(std::size_t)>& admitClip = {}) const;
+  /// Return a box in a color glyph as a path that is placed like \ref colrLayerOutline.
+  /// @param font Face of the color glyph.
+  /// @param glyphIndex Index of the color glyph.
+  /// @param box Box in design units, with y pointing up.
+  /// @param scale Font-unit to pixel scale.
+  /// @param allowSyntheticOblique Per-glyph permission to synthesize an oblique outline.
+  /// @param variations Variation settings of the text.
+  Path colrBoxOutline(FontHandle font, int glyphIndex, const Box2d& box, float scale,
+                      bool allowSyntheticOblique, const FontVariationSettings& variations) const;
+  /// Transform from the coordinates of a color glyph layer's gradient to the pixels of
+  /// \ref colrLayerOutline.
+  /// @param font Face of the color glyph.
+  /// @param layer Layer from \ref QueryColrGlyphLayers that has a gradient.
+  /// @param scale Font-unit to pixel scale.
+  /// @param allowSyntheticOblique Per-glyph permission to synthesize an oblique outline.
+  /// @param variations Variation settings of the text.
+  Transform2d colrLayerPixelFromGradient(FontHandle font, const ColrGlyphLayer& layer, float scale,
+                                         bool allowSyntheticOblique,
+                                         const FontVariationSettings& variations) const;
   /// Result of shaping a short UTF-8 string into an outline with optional family fallback.
   struct ShapedTextOutlineResult {
     Path outline;     ///< Combined glyph outlines, or empty when unavailable or rejected.

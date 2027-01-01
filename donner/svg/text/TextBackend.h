@@ -145,6 +145,21 @@ public:
     return glyphOutline(font, glyphIndex, scale, allowSyntheticOblique);
   }
 
+  /// Horizontal shift of a synthesized oblique per unit of height.
+  static constexpr double kSyntheticObliqueSlant = 0.22;
+
+  /// Whether the outline of a glyph is slanted if a synthesized oblique is permitted.
+  /// @param font Face of the glyph.
+  /// @param glyphIndex Glyph to check.
+  /// @param variations Variation settings of the text.
+  virtual bool synthesizesOblique(FontHandle font, int glyphIndex,
+                                  const FontVariationSettings& variations) const {
+    (void)font;
+    (void)glyphIndex;
+    (void)variations;
+    return false;
+  }
+
   /// Backend-specific predecode complexity when variation processing adds work to the base glyph.
   virtual std::optional<FontManager::GlyphOutlineComplexity> variableGlyphOutlineComplexity(
       FontHandle, int, const FontVariationSettings&) const {

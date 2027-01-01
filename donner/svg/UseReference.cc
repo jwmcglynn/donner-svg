@@ -21,7 +21,7 @@ void InvalidateUseInstance(EntityHandle handle) {
   components::LayoutSystem().invalidate(handle);
   components::ShadowTreeSystem().teardownInstances(handle);
   handle.remove<components::ComputedShadowTreeComponent, components::ExternalUseComponent,
-                components::RefusedExternalUseComponent>();
+                components::RefusedUseContentComponent>();
   components::RenderingContext(*handle.registry()).invalidateRenderTree();
 }
 
@@ -95,7 +95,7 @@ void RetargetUseFromAttributes(EntityHandle handle) {
   }
 
   components::LayoutSystem().invalidate(handle);
-  handle.remove<components::ExternalUseComponent, components::RefusedExternalUseComponent>();
+  handle.remove<components::ExternalUseComponent, components::RefusedUseContentComponent>();
   handle.get_or_emplace<components::DirtyFlagsComponent>().mark(
       components::DirtyFlagsComponent::ShadowTree |
       components::DirtyFlagsComponent::RenderInstance);

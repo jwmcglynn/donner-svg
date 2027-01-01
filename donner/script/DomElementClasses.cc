@@ -11,6 +11,7 @@
 #include "donner/script/DomLengths.h"
 #include "donner/script/DomLists.h"
 #include "donner/script/DomObjects.h"
+#include "donner/script/DomPathData.h"
 #include "donner/script/DomStyleSheets.h"
 #include "donner/script/DomText.h"
 #include "donner/svg/ElementType.h"
@@ -204,6 +205,11 @@ constexpr std::array kGeometryMembers = {
     Method<&IsPointInStroke, 0>("isPointInStroke"),
 };
 
+constexpr std::array kPathMembers = {
+    Method<&GetPathData, 0>("getPathData"),
+    Method<&SetPathData, 1>("setPathData"),
+};
+
 constexpr std::array kGraphicsMembers = {
     Method<&GetBBox, 0>("getBBox"),
     Method<&GetCtm, 0>("getCTM"),
@@ -270,7 +276,7 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGMarkerElement", "SVGElement", ElementType::Marker, kMarkerMembers},
     {"SVGMaskElement", "SVGElement", ElementType::Mask, kRegionMembers},
     {"SVGMetadataElement", "SVGElement", ElementType::Metadata},
-    {"SVGPathElement", "SVGGeometryElement", ElementType::Path},
+    {"SVGPathElement", "SVGGeometryElement", ElementType::Path, kPathMembers},
     {"SVGPatternElement", "SVGElement", ElementType::Pattern, kPatternMembers},
     {"SVGPolygonElement", "SVGGeometryElement", ElementType::Polygon},
     {"SVGPolylineElement", "SVGGeometryElement", ElementType::Polyline},

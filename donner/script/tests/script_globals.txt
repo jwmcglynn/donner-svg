@@ -4,6 +4,7 @@ global:
   AsyncDisposableStack
   BigInt
   Boolean
+  CSS
   CSSImportRule
   CSSRule
   CSSRuleList
@@ -472,6 +473,8 @@ global.URL:
   name
   parse
   prototype
+global.CSS:
+  supports
 global.[[Prototype]]:
   __defineGetter__
   __defineSetter__
@@ -1561,6 +1564,8 @@ global.SVGMetadataElement.prototype:
   constructor
 global.SVGPathElement.prototype:
   constructor
+  getPathData
+  setPathData
 global.SVGPatternElement.prototype:
   constructor
   height

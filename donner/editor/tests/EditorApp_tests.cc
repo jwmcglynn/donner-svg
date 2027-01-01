@@ -1592,6 +1592,25 @@ TEST(EditorAppTest, SetStrokeWidthOnSelectionOverridesExistingStyleProperty) {
   EXPECT_EQ(updatedR1->getAttribute("style"), "stroke: black; stroke-width: 2.5");
 }
 
+TEST(EditorAppTest, SelectedPaintReferencesKeepTheirFallback) {
+  for (const auto& [authored, expected] : std::vector<std::pair<std::string, std::string>>{
+           {"url(#missing)", "url(#missing)"},
+           {"url(#missing) none", "url(#missing) none"},
+           {"url(#missing) red", "url(#missing) #ff0000"}}) {
+    SCOPED_TRACE(authored);
+    EditorApp app;
+    ASSERT_THAT(
+        app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="target" fill=")" +
+                           authored + R"(" stroke=")" + authored + R"("/></svg>)"),
+        testing::IsTrue());
+    const auto target = app.document().document().querySelector("#target");
+    ASSERT_THAT(target, testing::Ne(std::nullopt));
+    app.setSelection(*target);
+    EXPECT_THAT(app.activePaintStyle().fill, testing::Eq(expected));
+    EXPECT_THAT(app.activePaintStyle().stroke, testing::Eq(expected));
+  }
+}
+
 TEST(EditorAppTest, SetActiveStrokeWidthClampsNegativeValues) {
   EditorApp app;
 

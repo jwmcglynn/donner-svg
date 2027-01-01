@@ -8,6 +8,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/GeometryPreparationResourceBudget.h"
@@ -24,15 +25,18 @@ namespace donner::svg::components {
 
 namespace {
 
-bool IsExternalNestedShadow(const Registry& registry, const ShadowTreeComponent& nestedShadow) {
+/// Whether \p nestedShadow, which has no target in the document, is that of a `<use>` with content
+/// that rendering must know of: an external file, or an element that lost its id.
+bool IsUseWithoutLocalTarget(Registry& registry, const ShadowTreeComponent& nestedShadow) {
   const std::optional<RcString> href = nestedShadow.mainHref();
-  return href.has_value() && Reference(*href).isExternal(registry);
+  return href.has_value() &&
+         (Reference(*href).isExternal(registry) || IsReferenceLost(registry, Reference(*href)));
 }
 
 enum class NestedShadowPreflight : uint8_t {
   None,
   Skip,
-  ExternalLeaf,
+  UseLeaf,
   SameDocumentTarget,
 };
 
@@ -46,8 +50,8 @@ NestedShadowPreflight ClassifyNestedShadow(Registry& registry, Entity entity,
   }
   outTarget = nestedShadow->mainTargetEntity(registry);
   if (!outTarget.has_value()) {
-    return IsExternalNestedShadow(registry, *nestedShadow) ? NestedShadowPreflight::ExternalLeaf
-                                                           : NestedShadowPreflight::Skip;
+    return IsUseWithoutLocalTarget(registry, *nestedShadow) ? NestedShadowPreflight::UseLeaf
+                                                            : NestedShadowPreflight::Skip;
   }
   if (shadowHostParents.count(outTarget->handle) != 0 ||
       activeReferences.count(outTarget->handle) != 0) {
@@ -184,7 +188,7 @@ std::optional<ShadowExpansionCost> PreflightShadowExpansion(
     cost.maximumReferenceDepth = std::max(cost.maximumReferenceDepth, work.referenceDepth);
     cost.maximumTraversalDepth = std::max(cost.maximumTraversalDepth, work.traversalDepth);
 
-    if (nestedKind == NestedShadowPreflight::ExternalLeaf) {
+    if (nestedKind == NestedShadowPreflight::UseLeaf) {
       continue;
     }
 
@@ -351,7 +355,7 @@ bool EnqueueRefusedUseTarget(Registry& registry, const ShadowTreeComponent& shad
                              std::unordered_set<Entity>& visited, std::vector<Entity>& stack) {
   const std::optional<ResolvedReference> target = shadow.mainTargetEntity(registry);
   if (!target.has_value()) {
-    return IsExternalNestedShadow(registry, shadow);
+    return IsUseWithoutLocalTarget(registry, shadow);
   }
   return EnqueueRefusedUseNode(target->handle.entity(), visited, stack);
 }
@@ -693,9 +697,9 @@ Entity ShadowTreeSystem::createShadowAndChildren(
       }
 
       return shadow;
-    } else if (IsExternalNestedShadow(registry, *nestedShadow)) {
-      // INVARIANT: The target of an external `<use>` is in another document. Create a shadow leaf
-      // that refers to the light `<use>`, so that rendering dispatches its `ExternalUseComponent`.
+    } else if (IsUseWithoutLocalTarget(registry, *nestedShadow)) {
+      // INVARIANT: Create a shadow leaf that refers to the light `<use>`, so that rendering
+      // dispatches its `ExternalUseComponent` or finds its `RefusedUseContentComponent`.
       return createShadowEntity(registry, branchType, storage, lightTarget, shadowParent);
     } else {
       ParseDiagnostic err;

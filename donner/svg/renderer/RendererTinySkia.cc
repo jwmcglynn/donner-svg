@@ -287,11 +287,14 @@ struct TinyColrLayer {
   Path path;
   std::optional<css::RGBA> color;
   double foregroundAlpha = 1.0;
+  std::optional<InlineGradient> gradient;  ///< Fills the layer instead of \ref color.
+  Transform2d localFromGradient;           ///< Transform of \ref gradient.
 };
 
 struct TinyColorGlyphOccurrence {
   std::shared_ptr<const PreparedOpenTypeSvgGlyph> svg;
-  std::vector<TinyColrLayer> colrLayers;
+  /// Color layers to draw. A color glyph can have none that are visible.
+  std::optional<std::vector<TinyColrLayer>> colrLayers;
   std::optional<TextBackend::BitmapGlyph> bitmap;
 };
 
@@ -303,70 +306,84 @@ enum class TinyColorGlyphResult {
   Aborted,
 };
 
-Path BuildColrLayerPath(TextEngine& textEngine, const TextRun& run, const TextGlyph& glyph,
-                        const GlyphFaceScale& face, const ColrGlyphLayer& layer,
-                        const Transform2d& localFromGlyph) {
-  const float glyphScale = face.scale * glyph.fontSizeScale;
-  Path raw = textEngine.glyphOutline(face.font, layer.glyphIndex, glyphScale,
-                                     glyph.allowSyntheticOblique, run.fontVariationSettings);
-  if (raw.empty()) {
-    return raw;
-  }
-  if (layer.glyphFromLayer.isIdentity()) {
-    return TransformPath(raw, localFromGlyph);
-  }
-  Transform2d pixelFromDesign;
-  pixelFromDesign.data[0] = layer.glyphFromLayer.data[0];
-  pixelFromDesign.data[1] = -layer.glyphFromLayer.data[1];
-  pixelFromDesign.data[2] = -layer.glyphFromLayer.data[2];
-  pixelFromDesign.data[3] = layer.glyphFromLayer.data[3];
-  pixelFromDesign.data[4] = layer.glyphFromLayer.data[4] * glyphScale;
-  pixelFromDesign.data[5] = -layer.glyphFromLayer.data[5] * glyphScale;
-  return raw.transformed(pixelFromDesign * localFromGlyph);
+/// Charge the copy of the gradient of \p layer to \p budget, if it has one.
+/// @return Whether the layer may be prepared.
+bool ReserveColrGradientStops(RendererTextMaterializationBudget& budget,
+                              const ColrGlyphLayer& layer) {
+  return !layer.gradient || budget.reserveGradientStops(layer.gradient->stops.size());
 }
 
 template <typename AdmitPredecodeFn, typename AdmitPlacedFn>
-std::vector<TinyColrLayer> PrepareTinyColrLayers(const FontManager& fontManager,
-                                                 TextEngine& textEngine, const TextRun& run,
-                                                 const TextGlyph& glyph, const GlyphFaceScale& face,
-                                                 const Transform2d& localFromGlyph,
-                                                 AdmitPredecodeFn&& admitPredecode,
-                                                 AdmitPlacedFn&& admitPlaced, bool& rejected) {
-  rejected = false;
-  const auto colrLayers = QueryColrGlyphLayers(fontManager, face.font, glyph.glyphIndex);
+std::optional<std::vector<TinyColrLayer>> PrepareTinyColrLayers(
+    const FontManager& fontManager, TextEngine& textEngine, const TextRun& run,
+    const TextGlyph& glyph, const GlyphFaceScale& face, const Transform2d& localFromGlyph,
+    ColrGlyphReader& colrReader, RendererTextMaterializationBudget& budget,
+    AdmitPredecodeFn&& admitPredecode, AdmitPlacedFn&& admitPlaced, bool& rejected) {
+  const auto colrLayers =
+      colrReader.read(fontManager, face.font, glyph.glyphIndex, budget, rejected);
   if (!colrLayers) {
-    return {};
+    return std::nullopt;
   }
+  const float glyphScale = face.scale * glyph.fontSizeScale;
   std::vector<TinyColrLayer> built;
   built.reserve(colrLayers->size());
   for (const ColrGlyphLayer& layer : *colrLayers) {
     bool hasComplexity = false;
-    if (!admitPredecode(layer.glyphIndex, hasComplexity)) {
+    if (!ReserveColrGradientStops(budget, layer) || !admitPredecode(layer, hasComplexity)) {
       rejected = true;
-      return {};
+      return std::nullopt;
     }
-    Path layerPath = BuildColrLayerPath(textEngine, run, glyph, face, layer, localFromGlyph);
-    if (!admitPlaced(hasComplexity, layerPath)) {
+    Path layerPath = TransformPath(
+        textEngine.colrLayerOutline(
+            face.font, layer, glyphScale, glyph.allowSyntheticOblique, run.fontVariationSettings,
+            [&budget](std::size_t clipWork) { return budget.reserve({.decodeWork = clipWork}); }),
+        localFromGlyph);
+    // INVARIANT: The complexity of the outline does not cover what clipping adds to the path.
+    if (budget.rejected() || !admitPlaced(hasComplexity && layer.clipBoxes.empty(), layerPath)) {
       rejected = true;
-      return {};
+      return std::nullopt;
     }
-    if (!layerPath.empty()) {
-      built.push_back(TinyColrLayer{std::move(layerPath), layer.color, layer.foregroundAlpha});
+    if (layerPath.empty()) {
+      continue;
     }
+    const Transform2d localFromGradient =
+        textEngine.colrLayerPixelFromGradient(
+            face.font, layer, glyphScale, glyph.allowSyntheticOblique, run.fontVariationSettings) *
+        localFromGlyph;
+    built.push_back(TinyColrLayer{std::move(layerPath), layer.color, layer.foregroundAlpha,
+                                  layer.gradient, localFromGradient});
   }
   return built;
 }
 
-template <typename MakeSolidPaint, typename ConvertPath>
+/// Color of a text fill, or `std::nullopt` if the text has no fill or the fill is not one color.
+std::optional<css::RGBA> TinyFillColor(const std::optional<tiny_skia::Paint>& fillPaint) {
+  const auto* color = fillPaint ? std::get_if<tiny_skia::Color>(&fillPaint->shader) : nullptr;
+  if (color == nullptr) {
+    return std::nullopt;
+  }
+  const tiny_skia::ColorU8 bytes = color->toColorU8();
+  return css::RGBA(bytes.red(), bytes.green(), bytes.blue(), bytes.alpha());
+}
+
+template <typename MakeSolidPaint, typename MakeGradientPaint, typename ConvertPath>
 void DrawTinyColrLayers(tiny_skia::MutablePixmapView& pixmap, std::span<const TinyColrLayer> layers,
                         const std::optional<tiny_skia::Paint>& fillPaint,
                         const tiny_skia::Transform& fillTransform, const tiny_skia::Mask* mask,
                         const RendererDrawBudget& drawBudget, double opacity,
-                        MakeSolidPaint&& makeSolidPaint, ConvertPath&& convertPath) {
+                        MakeSolidPaint&& makeSolidPaint, MakeGradientPaint&& makeGradientPaint,
+                        ConvertPath&& convertPath) {
   for (const TinyColrLayer& layer : layers) {
     const tiny_skia::Path tinyLayerPath = convertPath(layer.path);
     const std::span<const tiny_skia::Path> onePath(&tinyLayerPath, 1);
-    if (layer.color) {
+    if (layer.gradient) {
+      const std::optional<tiny_skia::Paint> layerPaint = makeGradientPaint(
+          ResolveColrGradientColors(*layer.gradient, TinyFillColor(fillPaint), opacity),
+          layer.localFromGradient);
+      if (layerPaint) {
+        FillTinyTextRun(pixmap, onePath, *layerPaint, fillTransform, mask, drawBudget);
+      }
+    } else if (layer.color) {
       css::RGBA rgba = *layer.color;
       rgba.a = static_cast<uint8_t>(
           std::lround(static_cast<double>(rgba.a) * std::clamp(opacity, 0.0, 1.0)));
@@ -392,7 +409,7 @@ TinyColorGlyphResult PrepareTinyColorGlyph(
     const OpenTypeSvgGlyphContextPaint& contextPaint,
     RendererTextMaterializationBudget& materializationBudget, RendererDrawBudget& drawBudget,
     const std::function<bool()>& shouldCancel, OpenTypeSvgGlyphTextCache& svgGlyphs,
-    AdmitPredecodeFn&& admitPredecode, AdmitPlacedFn&& admitPlaced,
+    ColrGlyphReader& colrReader, AdmitPredecodeFn&& admitPredecode, AdmitPlacedFn&& admitPlaced,
     TinyColorGlyphRun& colorGlyphs) {
   if (run.stretchedTextPath) {
     return TinyColorGlyphResult::NoColorResource;
@@ -407,17 +424,18 @@ TinyColorGlyphResult PrepareTinyColorGlyph(
   }
   if (prepared) {
     colorGlyphs[glyphIndex] = TinyColorGlyphOccurrence{
-        .svg = std::move(prepared), .colrLayers = {}, .bitmap = std::nullopt};
+        .svg = std::move(prepared), .colrLayers = std::nullopt, .bitmap = std::nullopt};
     return TinyColorGlyphResult::Queued;
   }
   bool colrRejected = false;
-  auto colr = PrepareTinyColrLayers(fontManager, textEngine, run, glyph, face, localFromGlyph,
-                                    admitPredecode, admitPlaced, colrRejected);
+  auto colr =
+      PrepareTinyColrLayers(fontManager, textEngine, run, glyph, face, localFromGlyph, colrReader,
+                            materializationBudget, admitPredecode, admitPlaced, colrRejected);
   if (colrRejected) {
     drawBudget.reject();
     return TinyColorGlyphResult::Aborted;
   }
-  if (!colr.empty()) {
+  if (colr) {
     colorGlyphs[glyphIndex] = TinyColorGlyphOccurrence{
         .svg = nullptr, .colrLayers = std::move(colr), .bitmap = std::nullopt};
     return TinyColorGlyphResult::Queued;
@@ -430,14 +448,15 @@ TinyColorGlyphResult PrepareTinyColorGlyph(
     return TinyColorGlyphResult::Aborted;
   }
   if (bitmap) {
-    colorGlyphs[glyphIndex] =
-        TinyColorGlyphOccurrence{.svg = nullptr, .colrLayers = {}, .bitmap = std::move(bitmap)};
+    colorGlyphs[glyphIndex] = TinyColorGlyphOccurrence{
+        .svg = nullptr, .colrLayers = std::nullopt, .bitmap = std::move(bitmap)};
     return TinyColorGlyphResult::Queued;
   }
   return TinyColorGlyphResult::NoColorResource;
 }
 
-template <typename MakeBitmapPaint, typename MakeSolidPaint, typename ConvertPath>
+template <typename MakeBitmapPaint, typename MakeSolidPaint, typename MakeGradientPaint,
+          typename ConvertPath>
 void PaintTinyTextRunWithColorGlyphs(
     RendererInterface& renderer, tiny_skia::MutablePixmapView& pixmap,
     std::span<const tiny_skia::Path> paths, std::span<const std::size_t> outlineGlyphIndices,
@@ -445,7 +464,8 @@ void PaintTinyTextRunWithColorGlyphs(
     const std::optional<tiny_skia::Paint>& fillPaint, const tiny_skia::Transform& fillTransform,
     const tiny_skia::Mask* mask, const RendererDrawBudget& drawBudget, double opacity,
     const Transform2d& deviceFromLocal, MakeBitmapPaint&& makeBitmapPaint,
-    MakeSolidPaint&& makeSolidPaint, ConvertPath&& convertPath) {
+    MakeSolidPaint&& makeSolidPaint, MakeGradientPaint&& makeGradientPaint,
+    ConvertPath&& convertPath) {
   const auto drawResources = [&](std::size_t first, std::size_t end) {
     for (std::size_t glyphIndex = first; glyphIndex < end; ++glyphIndex) {
       std::optional<TinyColorGlyphOccurrence>& color = colorGlyphs[glyphIndex];
@@ -458,9 +478,9 @@ void PaintTinyTextRunWithColorGlyphs(
                                            OpenTypeSvgGlyphPlacementTransform(glyph), opacity);
         continue;
       }
-      if (!color->colrLayers.empty()) {
-        DrawTinyColrLayers(pixmap, color->colrLayers, fillPaint, fillTransform, mask, drawBudget,
-                           opacity, makeSolidPaint, convertPath);
+      if (color->colrLayers) {
+        DrawTinyColrLayers(pixmap, *color->colrLayers, fillPaint, fillTransform, mask, drawBudget,
+                           opacity, makeSolidPaint, makeGradientPaint, convertPath);
         continue;
       }
       TextBackend::BitmapGlyph& bitmap = *color->bitmap;
@@ -1484,8 +1504,9 @@ std::optional<tiny_skia::Shader> MakeLinearOrRadialShader(
 
 /// Makes the shader of the gradient that \p ref names.
 ///
-/// @param[out] lost Set if the gradient has something to paint, but its numbers cannot be used. A
-///   singular transform or two equal circles paint nothing. A budget counts what it refuses itself.
+/// @param[out] lost Set if the gradient has something to paint, but its numbers cannot be used, or
+///   if a limit refused its document. A singular transform or two equal circles paint nothing. A
+///   budget counts what it refuses itself.
 /// @return The shader, or nullopt for a paint server that is not a gradient or paints nothing here.
 std::optional<tiny_skia::Shader> instantiateGradientShader(
     RendererDrawBudget& drawBudget, const components::PaintResolvedReference& ref,
@@ -1496,6 +1517,10 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
   const auto* computedGradient =
       handle ? handle.try_get<components::ComputedGradientComponent>() : nullptr;
   if (computedGradient == nullptr || !computedGradient->initialized) {
+    return std::nullopt;
+  }
+  if (computedGradient->contentRefused) {
+    lost = true;
     return std::nullopt;
   }
 
@@ -1601,6 +1626,32 @@ std::optional<tiny_skia::Shader> instantiateInlineGradientShader(RendererDrawBud
   return gradient.type == InlineGradient::Type::Linear
              ? instantiateInlineLinearGradient(gradient, std::move(stops), spread, lost)
              : instantiateInlineRadialGradient(gradient, std::move(stops), spread, lost);
+}
+
+/// Fill \p paint with the gradient of a color glyph's layer.
+/// @param paint Paint that gets the gradient.
+/// @param drawBudget Budget that the stops are charged to.
+/// @param cssMaskWorkBudget Budget that records a gradient which cannot be drawn.
+/// @param gradient Gradient whose stops have their final colors.
+/// @param localFromGradient Transform of the gradient.
+/// @return The paint, or `std::nullopt` if there is nothing to draw.
+std::optional<tiny_skia::Paint> MakeColrGradientPaint(tiny_skia::Paint paint,
+                                                      RendererDrawBudget& drawBudget,
+                                                      RendererCssMaskWorkBudget& cssMaskWorkBudget,
+                                                      const InlineGradient& gradient,
+                                                      const Transform2d& localFromGradient) {
+  bool lost = false;
+  std::optional<tiny_skia::Shader> shader =
+      instantiateInlineGradientShader(drawBudget, gradient, css::RGBA(0, 0, 0, 0), 1.0f, lost);
+  if (!shader) {
+    if (lost && CanLeaveMark(gradient, css::RGBA(), 1.0)) {
+      cssMaskWorkBudget.recordRefusal();
+    }
+    return std::nullopt;
+  }
+  tiny_skia::transformShader(*shader, toTinyTransform(localFromGradient));
+  paint.shader = std::move(*shader);
+  return paint;
 }
 
 std::optional<tiny_skia::Paint> tryMakeInlineGradientPaint(
@@ -4277,15 +4328,13 @@ bool RendererTinySkia::admitTextGlyphBatch(const std::vector<TextRun>& runs,
   return true;
 }
 
-bool RendererTinySkia::admitGlyphPredecode(const TextEngine& textEngine,
-                                           const FontManager& fontManager, FontHandle font,
-                                           int glyphIndex, const FontVariationSettings& variations,
-                                           bool warped, bool& hasComplexity) {
+bool RendererTinySkia::admitGlyphPredecode(
+    const FontManager& fontManager, FontHandle font,
+    const std::optional<FontManager::GlyphOutlineComplexity>& complexity, bool warped,
+    bool& hasComplexity) {
   if (drawBudget_->rejected()) {
     return false;
   }
-  const std::optional<FontManager::GlyphOutlineComplexity> complexity =
-      textEngine.glyphOutlineComplexity(font, glyphIndex, variations);
   hasComplexity = complexity.has_value();
   if (complexity.has_value()) {
     const std::optional<RendererTextMaterializationBudget::Cost> cost =
@@ -4508,7 +4557,7 @@ void ApplyTinyShadowCoverageToDecoration(
           : std::nullopt;
 }
 
-void DrawTinyTextEmphasis(std::span<const TextRun> runs,
+void DrawTinyTextEmphasis(RendererTinySkia& renderer, std::span<const TextRun> runs,
                           std::span<const components::ComputedTextComponent::TextSpan> spans,
                           std::size_t runIndex, float spanFontSizePx, TextEngine& textEngine,
                           std::span<const RcString> fallbackFamilies,
@@ -4541,7 +4590,7 @@ void DrawTinyTextEmphasis(std::span<const TextRun> runs,
   }
   const tiny_skia::Paint emphasisPaint = makeSolidPaint(emphasisRgba);
   const std::size_t workBefore = decorationWorkRemaining;
-  EmitCachedTextEmphasisPaths(
+  const bool refused = EmitCachedTextEmphasisPaths(
       runs, spans, runIndex, emphasis, spanFontSizePx, textEngine, decorationWorkRemaining,
       [&](const Path& path) {
         tiny_skia::Painter::fillPath(pixmapView, toTinyPath(path), emphasisPaint,
@@ -4550,6 +4599,8 @@ void DrawTinyTextEmphasis(std::span<const TextRun> runs,
       },
       emphasisCache, fallbackFamilies, MakeTextOutlineBudget(budget));
   budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
+  RecordRefusedDecoration(renderer, refused, /*fillLeavesMark=*/true,
+                          /*strokeLeavesMark=*/false);
 }
 
 }  // namespace
@@ -4613,6 +4664,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, textMaterializationBudget_->remainingDecorationWork());
   OpenTypeSvgGlyphTextCache svgGlyphs(params.svgGlyphSelector);
+  ColrGlyphReader colrReader;
   CrossSpanEmphasisCache emphasisCache;
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
@@ -4744,10 +4796,12 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
               PaintFillAndStroke(decoration.paintOrder, fillDecoration, strokeDecoration);
             };
             const std::size_t workBefore = decorationWorkRemaining;
-            EmitTextDecorationPaths(run, decoration, emittedLines, origins.size(), spanFontSizePx,
-                                    textEngine, deviceFromLocalTransform_, decorationWorkRemaining,
-                                    drawDecoPath);
+            const bool refused = EmitTextDecorationPaths(
+                run, decoration, emittedLines, origins.size(), spanFontSizePx, textEngine,
+                deviceFromLocalTransform_, decorationWorkRemaining, drawDecoPath);
             textMaterializationBudget_->consumeDecorationWork(workBefore - decorationWorkRemaining);
+            RecordRefusedDecoration(*this, refused, decoFillPaint.has_value(),
+                                    decoStrokePaint.has_value());
           });
     };
 
@@ -4771,10 +4825,12 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       const TinyColorGlyphResult colorResult = PrepareTinyColorGlyph(
           *this, registry, fontManager, textEngine, run, glyph, face, spanFontSizePx, glyphIndex,
           deviceFromLocalTransform_, svgGlyphContext, *textMaterializationBudget_, *drawBudget_,
-          params.shouldCancel, svgGlyphs,
-          [&](int layerGlyphIndex, bool& hasComplexity) {
-            return admitGlyphPredecode(textEngine, fontManager, face.font, layerGlyphIndex,
-                                       run.fontVariationSettings, false, hasComplexity);
+          params.shouldCancel, svgGlyphs, colrReader,
+          [&](const ColrGlyphLayer& layer, bool& hasComplexity) {
+            return admitGlyphPredecode(
+                fontManager, face.font,
+                textEngine.colrLayerComplexity(face.font, layer, run.fontVariationSettings), false,
+                hasComplexity);
           },
           [&](bool hasComplexity, const Path& layerPath) {
             return admitPlacedGlyph(hasComplexity, layerPath);
@@ -4793,8 +4849,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       Path glyphPath;
       if (!face.bitmapOnly) {
         bool hasComplexity = false;
-        if (!admitGlyphPredecode(textEngine, fontManager, face.font, glyph.glyphIndex,
-                                 run.fontVariationSettings,
+        if (!admitGlyphPredecode(fontManager, face.font,
+                                 textEngine.glyphOutlineComplexity(face.font, glyph.glyphIndex,
+                                                                   run.fontVariationSettings),
                                  static_cast<bool>(run.stretchedTextPath), hasComplexity)) {
           drawBudget_->reject();
           return;
@@ -4827,7 +4884,12 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
             return makePixmapPaint(currentPixmap(),
                                    FilterQualityForImageRendering(ImageRendering::Auto));
           },
-          makeSolidPaint, [](const Path& p) { return toTinyPath(p); });
+          makeSolidPaint,
+          [&](const InlineGradient& gradient, const Transform2d& localFromGradient) {
+            return MakeColrGradientPaint(makeSolidPaint(css::RGBA(0, 0, 0, 0xFF)), *drawBudget_,
+                                         *cssMaskWorkBudget_, gradient, localFromGradient);
+          },
+          [](const Path& p) { return toTinyPath(p); });
     };
     const auto drawRunStroke = [&]() {
       if (!spanStrokePaint) {
@@ -4858,7 +4920,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
 
     // SPEC: CSS Text Decoration 3 section 5.1 paints emphasis marks beneath line-throughs.
     DrawTinyTextEmphasis(
-        runs, text.spans, runIndex, spanFontSizePx, textEngine,
+        *this, runs, text.spans, runIndex, spanFontSizePx, textEngine,
         std::span<const RcString>(params.fontFamilies.data(), params.fontFamilies.size()),
         deviceFromLocalTransform_, mask, paint_.currentColor, params.drawAsShadowCoverage,
         makeSolidPaint, [](const Path& p) { return toTinyPath(p); }, pixmapView,

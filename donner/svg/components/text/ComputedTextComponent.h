@@ -557,7 +557,7 @@ struct ComputedTextComponent {
     /// True when a \ref xml_textPath element's href could not be resolved. Per SVG spec,
     /// a textPath with an invalid or missing href does not render.
     bool textPathFailed = false;
-    /// Whether \ref textPathFailed is set because a limit refused the path of the target shape.
+    /// Whether \ref textPathFailed is set because a limit refused the target shape or its path.
     bool textPathRefused = false;
     /// Resolved permission to synthesize an oblique face for this span.
     FontSynthesisStyle fontSynthesisStyle = FontSynthesisStyle::Auto;
@@ -567,6 +567,9 @@ struct ComputedTextComponent {
 
   /// Computed spans with positioning data for rendering.
   SmallVector<TextSpan, 1> spans;
+  /// Whether a limit refused the attributes, a part of the style or the characters of the text
+  /// element or of an element in it.
+  bool lacksContent = false;
   /// The box of the text element on the first line, as a span without text that has the
   /// `::first-line` style. It sets the least height of that line, also if all text is in tspans.
   /// Null without a `::first-line` rule, or if a resource budget refuses the style.

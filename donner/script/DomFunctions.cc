@@ -22,6 +22,7 @@
 #include "donner/script/ClassBuilder.h"
 #include "donner/script/DomAnimatedValues.h"
 #include "donner/script/DomCall.h"
+#include "donner/script/DomCss.h"
 #include "donner/script/DomElementClasses.h"
 #include "donner/script/DomEvents.h"
 #include "donner/script/DomGeometry.h"
@@ -947,6 +948,9 @@ bool AddDomFunctions(JSContext* context) {
   AddGeometryFunctions(builder);
   const JSValue global = JS_GetGlobalObject(context);
   objects.setFunctionConstructor(JS_GetPropertyStr(context, global, "Function"));
+  const JSValue symbol = JS_GetPropertyStr(context, global, "Symbol");
+  objects.setIteratorSymbol(JS_GetPropertyStr(context, symbol, "iterator"));
+  JS_FreeValue(context, symbol);
   JS_FreeValue(context, global);
   AddTimerFunctions(builder);
   AddAnimatedValueClasses(builder);
@@ -954,6 +958,7 @@ bool AddDomFunctions(JSContext* context) {
   AddStyleSheetFunctions(builder);
   AddLinkFunctions(builder);
   AddUrlFunctions(builder);
+  AddCssFunctions(builder);
   JS_FreeValue(context, svgElement);
   JS_FreeValue(context, document);
   JS_FreeValue(context, element);
