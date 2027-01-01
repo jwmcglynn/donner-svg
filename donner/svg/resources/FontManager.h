@@ -151,7 +151,6 @@ public:
   /// Destructor.
   ~FontManager();
 
-  // Non-copyable, non-movable.
   FontManager(const FontManager&) = delete;
   FontManager& operator=(const FontManager&) = delete;
   FontManager(FontManager&&) = delete;
@@ -627,15 +626,16 @@ public:
    */
   void setFontProvider(const FontFamilyProvider* provider) {
     if (provider != provider_) {
-      // Another provider may answer the same request with different bytes, so nothing resolved
-      // through the previous one carries over.
+      // INVARIANT: Drop everything that was resolved through the previous provider, since another
+      // provider may answer the same request with different bytes.
       provider_ = provider;
       providerFonts_.clear();
       providerFailures_.clear();
       providerDependencies_.clear();
       providerResolvedFamiliesLower_.clear();
       fontDependenciesOverflowed_ = false;
-      // A family the previous provider lacked was resolved without recording a dependency.
+      // INVARIANT: Change the revision even without a recorded dependency. A family that the
+      // previous provider lacked was resolved without recording one.
       familySelectionRevision_ = ++fontResourceRevision_;
       cache_.clear();
       clearLentSetCaches();

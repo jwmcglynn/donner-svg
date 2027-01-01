@@ -23,7 +23,6 @@ public:
   TextBackendFull(FontManager& fontManager, Registry& registry);
   ~TextBackendFull() override;
 
-  // Non-copyable (owns HarfBuzz/FreeType resources).
   TextBackendFull(const TextBackendFull&) = delete;
   TextBackendFull& operator=(const TextBackendFull&) = delete;
 
@@ -39,6 +38,8 @@ public:
   Path glyphOutlineWithVariations(FontHandle font, int glyphIndex, float scale,
                                   bool allowSyntheticOblique,
                                   const FontVariationSettings& variations) const override;
+  bool synthesizesOblique(FontHandle font, int glyphIndex,
+                          const FontVariationSettings& variations) const override;
   std::optional<FontManager::GlyphOutlineComplexity> variableGlyphOutlineComplexity(
       FontHandle font, int glyphIndex, const FontVariationSettings& variations) const override;
   bool isBitmapOnly(FontHandle font) const override;

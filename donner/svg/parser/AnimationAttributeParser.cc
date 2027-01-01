@@ -58,7 +58,6 @@ ParseResult<std::vector<std::string>> parseSemicolonList(std::string_view str) {
   while (!str.empty()) {
     const auto pos = str.find(';');
     std::string_view item = (pos != std::string_view::npos) ? str.substr(0, pos) : str;
-    // Trim whitespace.
     while (!item.empty() && (item.front() == ' ' || item.front() == '\t')) {
       item.remove_prefix(1);
     }
@@ -224,7 +223,9 @@ bool ParseTimingDuration(components::AnimationTimingComponent& timing,
     return false;
   }
   auto result = ClockValueParser::Parse(value);
-  // The specifications do not say what a `repeatDur` of zero means. Chrome ignores it.
+  // WORKAROUND: The specifications do not say what a `repeatDur` of zero means. Chrome ignores it,
+  // and so does this parser. See SVGAnimationElementTests.DurationAttributesNotAboveZeroAreIgnored;
+  // remove this rule for `repeatDur` when a specification defines it.
   const bool mustBePositive = name != XMLQualifiedNameRef("min");
   if (result.hasResult() && (!mustBePositive || result.result().seconds() > 0)) {
     *destination = result.result();

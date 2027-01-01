@@ -47,6 +47,10 @@ TextLayoutParams ToTextLayoutParams(const TextParams& params) {
 
 namespace {
 
+/// Charge for reading one paint or layer record of a color glyph, in the unit of
+/// \ref FontManager::GlyphOutlineComplexity::work.
+constexpr std::size_t kDecodeWorkPerColrPaint = 64;
+
 bool IsRunChainUnmasked(std::span<const TextRun> src, std::span<const std::uint8_t> mask,
                         std::size_t chainStart, std::size_t& chainEnd) {
   bool anyUnmasked = chainStart < mask.size() && mask[chainStart] != 0;
@@ -334,6 +338,34 @@ std::optional<TextBackend::BitmapGlyph> AdmitBitmapGlyph(TextEngine& textEngine,
       *metrics, bitmap ? TextEngine::BitmapGlyphDecodeResult::Decoded
                        : TextEngine::BitmapGlyphDecodeResult::Unavailable);
   return bitmap;
+}
+
+std::optional<std::vector<ColrGlyphLayer>> ColrGlyphReader::read(
+    const FontManager& fontManager, FontHandle font, int glyphIndex,
+    RendererTextMaterializationBudget& budget, bool& rejected) {
+  // INVARIANT: The renderers go on to the next text after the frame's limit has ended, so nothing
+  // may be read then.
+  rejected = budget.rejected();
+  if (rejected) {
+    return std::nullopt;
+  }
+  const auto key = std::pair(font.entity(), glyphIndex);
+  if (refused_.contains(key)) {
+    return std::nullopt;
+  }
+  std::size_t paintsRead = 0;
+  auto layers = QueryColrGlyphLayers(fontManager, font, glyphIndex, &paintsRead);
+  if (paintsRead == 0) {
+    return layers;
+  }
+  if (!budget.reserve({.decodeWork = paintsRead * kDecodeWorkPerColrPaint})) {
+    rejected = true;
+    return std::nullopt;
+  }
+  if (!layers) {
+    refused_.insert(key);
+  }
+  return layers;
 }
 
 GlyphFaceScale ResolveGlyphFace(const TextEngine& textEngine, const TextRun& run,

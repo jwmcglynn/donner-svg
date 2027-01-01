@@ -907,6 +907,20 @@ protected:
   RendererTinySkia renderer_;
 };
 
+TEST(ColrGlyphReaderTest, TellsThatTheBudgetHasEndedWithoutALook) {
+  Registry registry;
+  const FontManager manager(registry);
+  RendererTextMaterializationBudget budget;
+  ColrGlyphReader reader;
+  bool rejected = true;
+  EXPECT_THAT(reader.read(manager, FontHandle(), 1, budget, rejected), testing::Eq(std::nullopt));
+  EXPECT_THAT(rejected, testing::IsFalse());
+
+  budget.reject();
+  EXPECT_THAT(reader.read(manager, FontHandle(), 1, budget, rejected), testing::Eq(std::nullopt));
+  EXPECT_THAT(rejected, testing::IsTrue());
+}
+
 TEST_F(TinySkiaBitmapAdmissionTest, GeometryRevisionTracksDecodeChangesAndBoundedEviction) {
   TextEngine& engine = registry_.ctx().get<TextEngine>();
   using Result = TextEngine::BitmapGlyphDecodeResult;

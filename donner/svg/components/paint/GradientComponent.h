@@ -100,6 +100,10 @@ struct ComputedGradientComponent {
   /// Viewport around the gradient definition for resolving `userSpaceOnUse` percentages.
   std::optional<Box2d> userSpaceViewBox;
 
+  /// Whether a limit refused the document that defines the gradient. There are no \ref stops then,
+  /// so it paints its fallback, but what it should have painted is unknown.
+  bool contentRefused = false;
+
   /**
    * Resolve unspecified attributes to default values or inherit from the given base gradient
    * element. This method is used to propagate attributes such as `x1`, `y1`, `cx`,

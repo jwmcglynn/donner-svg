@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <string>
@@ -24,6 +25,9 @@ public:
     std::string error;    //!< User-facing failure message.
   };
 
+  /// Largest file that a request can open or save.
+  static constexpr std::size_t kMaximumSourceBytes = 8u * 1024u * 1024u;
+
   /// Register a thread-safe wake callback for completed browser requests.
   /// @param wake Nonblocking callback; its captured host must outlive this object.
   explicit BrowserFileDialog(std::function<void()> wake);
@@ -35,7 +39,7 @@ public:
   [[nodiscard]] static bool available();
   /// Whether a picker/write is running or its completion still awaits consumption.
   [[nodiscard]] bool pending() const;
-  /// Request one SVG or PDF-compatible `.ai` file through the browser's native picker.
+  /// Request one SVG, PDF-compatible `.ai` or `.psd` file through the browser's native picker.
   bool open();
   /// Adopt the selected open handle only after the editor accepts its SVG contents.
   /// @param accepted Whether parsing and loading succeeded.

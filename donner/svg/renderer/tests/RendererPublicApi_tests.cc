@@ -783,6 +783,36 @@ TEST(RendererPublicApiTest, MediaSettingsReachTheDocumentsThatADocumentDraws) {
   }
 }
 
+TEST(RendererPublicApiTest, AnyDisplayValueButNoneShowsAShape) {
+  constexpr std::string_view kValues[] = {"inline",
+                                          "block",
+                                          "flow-root",
+                                          "flex",
+                                          "grid",
+                                          "ruby",
+                                          "list-item",
+                                          "inline-flex",
+                                          "inline-block",
+                                          "table-cell",
+                                          "ruby-text",
+                                          "run-in",
+                                          "block flex",
+                                          "inline flow-root",
+                                          "inline list-item",
+                                          "-webkit-box"};
+  for (const std::string_view value : kValues) {
+    SCOPED_TRACE(value);
+    SVGDocument document = ParseDocument(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><style>"
+        "rect { display: none } #shape { display: " +
+        std::string(value) + " }</style><rect id='shape' width='8' height='8' fill='lime'/></svg>");
+    Renderer renderer;
+    renderer.draw(document);
+    EXPECT_THAT(PixelAt(NormalizeSnapshot(renderer.takeSnapshot()), 4, 4),
+                test::Rgba(0, 255, 0, 255));
+  }
+}
+
 TEST(RendererPublicApiTest, MediaSettingsReplaceStylesReadBeforeTheFirstDraw) {
   SVGDocument document = ParseDocument(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><style>
@@ -14198,6 +14228,32 @@ TEST(RendererPublicApiTest, SupportsFilterLayersMatchesBackendFilterExecution) {
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(renderer.takeSnapshot()), RenderPublicDocument(expectedDocument),
       "supports_filter_layers_capability", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, RedrawAfterChildMoveMatchesNewDocument) {
+  // The group turns around a corner of its bounds, which change when the child moves.
+  constexpr std::string_view source = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">
+      <g style="transform-box: fill-box; transform-origin: 100% 0; transform: rotate(30deg)">
+        <rect x="20" y="20" width="12" height="12" fill="orange"/>
+        <rect id="moved" x="40" y="20" width="16" height="12" fill="teal"/>
+      </g>
+    </svg>)svg";
+  const auto moveChild = [](SVGDocument& document) {
+    document.querySelector("#moved")->cast<SVGGraphicsElement>().setTransform(
+        Transform2d::Translate(Vector2d(14, 6)));
+  };
+  SVGDocument document = ParseDocument(source);
+  Renderer renderer;
+  renderer.draw(document);
+  moveChild(document);
+  renderer.draw(document);
+
+  SVGDocument newDocument = ParseDocument(source);
+  moveChild(newDocument);
+  editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()),
+                                       RenderPublicDocument(newDocument), "redraw_after_child_move",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

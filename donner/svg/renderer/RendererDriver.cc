@@ -3245,8 +3245,10 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
   params.wordSpacingPx = properties.wordSpacing.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
 
-  params.inlineSizePx = properties.inlineSize.get().value().toPixels(
-      params.viewBox, params.fontMetrics, Lengthd::Extent::X);
+  if (const auto inlineSize = properties.inlineSize.get()) {
+    params.inlineSizePx =
+        inlineSize->toPixels(params.viewBox, params.fontMetrics, Lengthd::Extent::X);
+  }
 
   if (textComp) {
     params.textLength = textComp->textLength;
@@ -4733,7 +4735,7 @@ void RendererDriver::popElementLayers(const DeferredPop& deferred) {
 }
 
 bool RendererDriver::hasOpenFilterLayer(const std::vector<DeferredPop>& markers) const {
-  return insideEnclosingFilterLayer_ ||
+  return pushedFilterLayers_ != 0 || insideEnclosingFilterLayer_ ||
          std::any_of(markers.begin(), markers.end(),
                      [](const DeferredPop& marker) { return marker.filterLayerCount != 0; });
 }
@@ -5396,7 +5398,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     }
 
     if (shouldCullEarlyLeaf(registry, instance, style, subtreeMarkers_)) {
-      components::ScopedFontResourceRender::recordDraw(registry, entity, /*culled=*/true);
+      skipCulledLeaf(view, registry, instance, entity);
       popEndedSubtrees(subtreeMarkers_, entity);
       continue;
     }
@@ -6685,7 +6687,7 @@ void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& 
   }
 
   if (shouldCullEarlyLeaf(registry, instance, style, localDeferred)) {
-    components::ScopedFontResourceRender::recordDraw(registry, entity, /*culled=*/true);
+    skipCulledLeaf(view, registry, instance, entity);
     popEndedSubtrees(localDeferred, entity);
     return;
   }
@@ -7806,6 +7808,9 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
   };
   activePatternTiles_.push_back(ActivePatternTile{&registry, pattern});
   const ActivePatternScope activePattern{activePatternTiles_};
+  // INVARIANT: A filter around the pattern sees only the finished tile, so it cannot move content
+  // from outside the tile into view.
+  const std::size_t savedPushedFilterLayers = std::exchange(pushedFilterLayers_, 0);
 
   // INVARIANT: A tile has its own coordinate system. The raster window of a fragment or the damage
   // rectangle of the frame must not cull its content.
@@ -7835,6 +7840,7 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
     view.restore(savedPosition);
   }
 
+  pushedFilterLayers_ = savedPushedFilterLayers;
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
   rasterFromSurfaceScale_ = savedRasterFromSurfaceScale;
   maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
@@ -8329,6 +8335,20 @@ void RendererDriver::skipPatternContent(RenderingInstanceView& view, Registry& r
       registry.get<components::RenderingInstanceComponent>(ref.subtreeInfo->firstRenderedEntity)
               .drawOrder > instance.drawOrder) {
     skipDrawnContent(view, registry, *ref.subtreeInfo);
+  }
+}
+
+void RendererDriver::skipCulledLeaf(RenderingInstanceView& view, Registry& registry,
+                                    const components::RenderingInstanceComponent& instance,
+                                    Entity entity) {
+  components::ScopedFontResourceRender::recordDraw(registry, entity, /*culled=*/true);
+  // INVARIANT: The content of a pattern follows the shape in draw order. Without this, the
+  // traversal would draw it as a part of the document.
+  for (const components::ResolvedPaintServer* paint :
+       {&instance.resolvedFill, &instance.resolvedStroke}) {
+    if (const components::PaintResolvedReference* pattern = DrawnPattern(*paint)) {
+      skipPatternContent(view, registry, instance, *pattern);
+    }
   }
 }
 

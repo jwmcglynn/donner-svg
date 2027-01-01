@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <cstdlib>
+#include <limits>
 #include <string_view>
 
 #include "donner/svg/renderer/RendererTinySkia.h"
@@ -120,15 +122,27 @@ RendererBitmap TinySkiaRenderForAscii(SVGDocument& document) {
   return RenderSettled(renderer, document);
 }
 
+void TinySkiaLimitGlyphDecodeWork(RendererInterface& renderer, std::size_t maximumWork) {
+  constexpr std::size_t kNoLimit = std::numeric_limits<std::size_t>::max();
+  static_cast<RendererTinySkia&>(renderer).setTextMaterializationBudgetForTesting(
+      {.uniqueOutlines = kNoLimit,
+       .commands = kNoLimit,
+       .points = kNoLimit,
+       .bytes = kNoLimit,
+       .decodeWork = maximumWork});
+}
+
 }  // namespace
 
 void RegisterTinySkiaBackend() {
-  RegisterBackendOps(RendererBackend::TinySkia, BackendOps{
-                                                    .render = &TinySkiaRender,
-                                                    .renderForAscii = &TinySkiaRenderForAscii,
-                                                    .supportsFeature = &TinySkiaSupportsFeature,
-                                                    .createInstance = &TinySkiaCreateInstance,
-                                                });
+  RegisterBackendOps(RendererBackend::TinySkia,
+                     BackendOps{
+                         .render = &TinySkiaRender,
+                         .renderForAscii = &TinySkiaRenderForAscii,
+                         .supportsFeature = &TinySkiaSupportsFeature,
+                         .createInstance = &TinySkiaCreateInstance,
+                         .limitGlyphDecodeWork = &TinySkiaLimitGlyphDecodeWork,
+                     });
 }
 
 }  // namespace donner::svg

@@ -346,6 +346,26 @@ test_suite(
     ],
 )
 
+# The nightly ASan workflow runs these renderer tests in its other part. They open a GPU, so they
+# run one at a time and take their whole run time with them.
+test_suite(
+    name = "asan_geode_resvg_tests",
+    tags = ["manual"],
+    tests = [
+        "//donner/svg/renderer/tests:resvg_test_suite_geode",
+        "//donner/svg/renderer/tests:resvg_test_suite_geode_max_text",
+    ],
+)
+
+test_suite(
+    name = "asan_renderer_part_exclusions",
+    tags = ["manual"],
+    tests = [
+        ":asan_exclusions",
+        ":asan_geode_resvg_tests",
+    ],
+)
+
 filegroup(
     name = "linker_canary",
     testonly = True,
@@ -817,6 +837,23 @@ py_test(
     data = [
         "docs_lane.sh",
         "lane.sh",
+    ],
+    deps = [
+        "//tools:test_executable_fixtures",
+        "//tools:test_timing",
+        "@rules_python//python/runfiles",
+    ],
+)
+
+# The parts of the GitHub-hosted nightly full build, which together build every target.
+py_test(
+    name = "hosted_nightly_build_tests",
+    size = "small",
+    srcs = ["hosted_nightly_build_tests.py"],
+    data = [
+        "hosted_nightly_build.sh",
+        "//:.github/workflows/github_hosted_nightly.yml",
+        "//build_defs:sanitizer_variants.bzl",
     ],
     deps = [
         "//tools:test_executable_fixtures",

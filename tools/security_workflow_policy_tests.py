@@ -329,7 +329,8 @@ SECRET_NAMES_BUILDBUDDY = ("BUILDBUDDY_API_KEY", "BUILDBUDDY_API_KEY_READONLY")
 # Anything that can start Bazel: the client itself, directly or by path, and the repository's
 # wrappers that run it.
 BAZEL_COMMAND = re.compile(r"(?:^|[\s/\"'(=])bazel(?:isk)?\b(?!-)|\$\{?bazel_bin\b|"
-                           r"ci_bazel_test\.sh|run-browser-ci\.sh|test_with_exclusions\.py")
+                           r"ci_bazel_test\.sh|run-browser-ci\.sh|test_with_exclusions\.py|"
+                           r"hosted_nightly_build\.sh")
 
 
 def _exports_trust(workflow, name):
@@ -3881,7 +3882,8 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 "          trusted-pr: ${{ needs.gatekeeper.outputs.trusted_pr }}\n",
                 "          trusted-pr: 'true'\n", 1), "neither main nor a trusted"),
             "key outside the action": (nightly, files[nightly].replace(
-                "      - name: Build //...\n", "      - name: Build //...\n        env:\n"
+                "      - name: Build this part of //...\n",
+                "      - name: Build this part of //...\n        env:\n"
                 "          KEY: ${{ secrets.BUILDBUDDY_API_KEY }}\n", 1), "outside the action"),
             "pull request lane without Renovate reader": (main, files[main].replace(
                 "      - name: Configure BuildBuddy read-only cache\n" + reader_if +
@@ -3897,6 +3899,11 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 "        run: bazel build //donner/base\n\n"
                 "      - name: Restore Bazel action cache\n", 1),
                 "runs Bazel before configuring BuildBuddy"),
+            "nightly build before the cache": (nightly, files[nightly].replace(
+                "      - name: Configure BuildBuddy remote cache\n", "      - name: Early build\n"
+                "        run: tools/ci/hosted_nightly_build.sh core\n\n"
+                "      - name: Configure BuildBuddy remote cache\n", 1),
+                "runs Bazel before configuring BuildBuddy"),
             "wrapper before the cache": (wasm, files[wasm].replace(
                 "      - name: Restore Bazel action cache\n", "      - name: Early browser run\n"
                 "        run: bash tools/run-browser-ci.sh\n\n"
@@ -3908,8 +3915,8 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "fallback turned off for one step": (main, fallback_off,
                 "overrides the BuildBuddy local fallback"),
             "fallback turned off for the job": (nightly, files[nightly].replace(
-                "        linker: [default, gold]\n    steps:\n",
-                "        linker: [default, gold]\n    env:\n      FLAGS: "
+                "          - core\n    steps:\n",
+                "          - core\n    env:\n      FLAGS: "
                 "--noincompatible_remote_local_fallback_for_remote_cache\n    steps:\n", 1),
                 "overrides the BuildBuddy local fallback"),
             "fallback turned off for the workflow": (nightly, files[nightly].replace(
@@ -4652,14 +4659,16 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         # The parts' target patterns are the lanes' scope, so they are pinned like the commands.
         matrix = ("    strategy:\n      fail-fast: false\n      matrix:\n        include:\n"
                   "          - part: renderer-tests\n"
-                  "            targets: //donner/svg/renderer/tests/...\n%s"
+                  "            targets: //donner/svg/renderer/tests/...%s\n"
                   "          - part: other\n"
                   "            targets: //donner/... -//donner/svg/renderer/tests/...%s\n")
         jobs = _jobs(self.sanitizers)
         for job, parts in {
-            "asan": ("            no_leak_targets: //tools/ci:asan_no_leak_tests\n",
-                     " -//donner/svg/renderer/geode/...\n"
-                     "            no_leak_targets: //donner/svg/renderer/geode/..."),
+            "asan": ("\n            excluded_tests: //tools/ci:asan_renderer_part_exclusions",
+                     " -//donner/svg/renderer/geode/... //tools/ci:asan_geode_resvg_tests\n"
+                     "            excluded_tests: //tools/ci:asan_exclusions\n"
+                     "            no_leak_targets: //donner/svg/renderer/geode/..."
+                     " //tools/ci:asan_no_leak_tests"),
             "ubsan": ("", ""),
         }.items():
             # The comment after the matrix starts the next job key.
@@ -4667,11 +4676,13 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             self.assertEqual(jobs[job].count("matrix:"), 1, job)
         asan = _step_body(self.sanitizers, "Test //donner/... with ASan")
         for variable in ("TARGETS: ${{ matrix.targets }}",
+                         "EXCLUDED_TESTS: ${{ matrix.excluded_tests }}",
                          "NO_LEAK_TARGETS: ${{ matrix.no_leak_targets }}"):
             self.assertIn("          %s\n" % variable, asan)
-        self.assertIn('          read -ra targets <<< "${TARGETS}"\n', asan)
+        self.assertIn('          read -ra targets <<< "${TARGETS}"\n'
+                      '          read -ra no_leak_targets <<< "${NO_LEAK_TARGETS}"\n', asan)
         self.assertIn(
-            "--exclude-suite //tools/ci:asan_exclusions -- \\\n"
+            '--exclude-suite "${EXCLUDED_TESTS}" -- \\\n'
             "            bazelisk test --config=asan-lane \\\n"
             "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
             '            --build_event_json_file="${diag_root}/asan-main/bep.json" \\\n'
@@ -4680,11 +4691,14 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             asan,
         )
         self.assertIn(
-            "bazelisk test --config=asan-lane-no-leaks \\\n"
-            "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
-            '            --build_event_json_file="${diag_root}/asan-no-leaks/bep.json" \\\n'
-            "            --nobuild_event_json_file_path_conversion \\\n"
-            '            "${NO_LEAK_TARGETS}" || failed=$?\n',
+            "          if [[ ${#no_leak_targets[@]} -gt 0 ]]; then\n"
+            '            mkdir -p "${diag_root}/asan-no-leaks"\n'
+            "            bazelisk test --config=asan-lane-no-leaks \\\n"
+            "              --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
+            '              --build_event_json_file="${diag_root}/asan-no-leaks/bep.json" \\\n'
+            "              --nobuild_event_json_file_path_conversion \\\n"
+            '              -- "${no_leak_targets[@]}" || failed=$?\n'
+            "          fi\n",
             asan,
         )
         ubsan = _step_body(self.sanitizers, "Test //donner/... with UBSan")

@@ -52,7 +52,6 @@ public:
         return std::move(maybeFunc.error());
       }
 
-      // Skip whitespace after function open paren, '('.
       skipWhitespace();
 
       ParseResult<TransformFunction> maybeFunction =
@@ -61,7 +60,8 @@ public:
         return std::move(maybeFunction.error());
       }
 
-      // Each function applies before the ones to its left.
+      // SPEC: CSS Transforms 1, section 3 (The Transform Rendering Model): functions are multiplied
+      // from left to right, so each function applies before the ones to its left.
       const Transform2d localFromInner = maybeFunction.result().parentFromLocal();
       parentFromLocal = localFromInner * parentFromLocal;
 
@@ -94,12 +94,10 @@ private:
 
       return TransformFunction::Matrix(parentFromLocal);
     } else if (func == "translate") {
-      // If only one parameter is provided, Ty is implicitly 0.0.
       return readOneOrTwoNumbers().map<TransformFunction>([](const OneOrTwoNumbers& numbers) {
         return TransformFunction::Translate(Vector2d(numbers.first, numbers.second.value_or(0.0)));
       });
     } else if (func == "scale") {
-      // If only one parameter is provided, use Sx for both x and y.
       return readOneOrTwoNumbers().map<TransformFunction>([](const OneOrTwoNumbers& numbers) {
         return TransformFunction::Scale(
             Vector2d(numbers.first, numbers.second.value_or(numbers.first)));
@@ -184,7 +182,6 @@ private:
       return err;
     }
 
-    // Whitespace before closing ')'
     skipWhitespace();
 
     if (!remaining_.starts_with(')')) {
@@ -208,7 +205,6 @@ private:
       } else if (isWhitespace(remaining_[i])) {
         std::string_view func = take(i);
 
-        // Skip whitespace between function name and '(', such as "matrix ("
         skipWhitespace();
 
         if (remaining_.starts_with('(')) {

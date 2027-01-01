@@ -92,7 +92,8 @@ bool AppendScriptRuns(const char32_t* scalars, uint32_t start, uint32_t end, uin
     budget.rejected = true;
     return false;
   }
-  // Script runs arrive in logical order; a right-to-left run shows them right to left.
+  // SPEC: UAX #9, section 3.4 (Reordering Resolved Levels), rule L2: a run at an odd level is
+  // reversed. The script runs arrive in logical order.
   if (level % 2 != 0) {
     std::reverse(result.begin() + static_cast<std::ptrdiff_t>(first), result.end());
   }
@@ -242,7 +243,6 @@ struct BidiParagraph::State {
       if (!budget.consume(budget.remaining.runs, 1)) {
         return false;
       }
-      // Without reordering every scalar shares level zero on the left-to-right fast path.
       result.push_back({start, end, 0});
       return true;
     }
@@ -274,7 +274,9 @@ struct BidiParagraph::State {
       const uint32_t first = std::max(start, scalarAt(run.start));
       const uint32_t last = std::min(end, scalarAt(run.end));
       if (first >= last) {
-        continue;  // A run of injected controls only.
+        // INVARIANT: Skip a run that has only injected controls, because it holds no scalar of the
+        // text.
+        continue;
       }
       if (!overrideScalars.empty()) {
         if (!AppendScriptRuns(overrideScalars.data(), first, last, run.level, budget, result)) {

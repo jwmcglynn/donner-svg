@@ -40,7 +40,6 @@ std::optional<ParseDiagnostic> ParseStopOpacity(StopProperties& properties,
 ParseResult<bool> ParseStopPresentationAttributeImpl(std::string_view name,
                                                      const parser::PropertyParseFnParams& params,
                                                      StopProperties& properties) {
-  // TODO(jwmcglynn): Case insensitive?
   if (name == "stop-color") {
     if (auto maybeError = ParseStopColor(properties, params)) {
       return std::move(maybeError.value());
@@ -86,7 +85,6 @@ ComputedStopComponent::ComputedStopComponent(
                                style.resourceOpacities()->stopSpecificity);
   }
 
-  // Evaluate stopColor if it is currentColor.
   if (properties.stopColor.isSpecified() && properties.stopColor.get().value().isCurrentColor()) {
     const auto& currentColor = style.properties()->color;
     properties.stopColor.set(currentColor.get().value(), currentColor.specificity);

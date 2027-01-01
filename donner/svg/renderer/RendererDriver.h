@@ -1174,12 +1174,16 @@ private:
   /// Closes the layers and clips that \p deferred counts, from the inner to the outer.
   void popElementLayers(const DeferredPop& deferred);
   /// True when one of @p markers, or a host of the document being drawn, has a filter layer open.
-  /// Surface culling is unsafe then: a filter can move content from outside the surface into view.
+  /// Also true for the content of a marker or mask while a filter layer is open around it. Surface
+  /// culling is unsafe then: a filter can move content from outside the surface into view.
   bool hasOpenFilterLayer(const std::vector<DeferredPop>& markers) const;
   [[nodiscard]] bool shouldCullEarlyLeaf(Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
                                          const components::ComputedStyleComponent& style,
                                          const std::vector<DeferredPop>& markers) const;
+  /// Moves \p view past the pattern content of a shape that \ref shouldCullEarlyLeaf leaves out.
+  void skipCulledLeaf(RenderingInstanceView& view, Registry& registry,
+                      const components::RenderingInstanceComponent& instance, Entity entity);
   void traverseRangeEntity(RenderingInstanceView& view, Registry& registry,
                            std::vector<DeferredPop>& localDeferred);
   /// Opens the isolated layer, the mask and the clip of \p instance, which its filter stages
@@ -1301,7 +1305,8 @@ private:
   std::unique_ptr<RendererDriverTextFrameCache> textFrameCache_;
   std::shared_ptr<components::StyleResourceBudget> externalUseStyleWork_;
 
-  /// Filter layers currently pushed on the renderer by this driver.
+  /// Filter layers that this driver has open on the current surface. A pattern tile is a surface of
+  /// its own and starts with none.
   std::size_t pushedFilterLayers_ = 0;
 
   /// For each of these layers, the part of the surface that can be drawn into it. It can be larger

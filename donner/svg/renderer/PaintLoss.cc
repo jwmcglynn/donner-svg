@@ -86,6 +86,14 @@ bool IsVisibleColor(const css::Color& color, const css::RGBA& currentColor, floa
 
 }  // namespace
 
+bool IsContentRefused(const components::PaintResolvedReference& paint) {
+  const auto* gradient =
+      paint.reference.handle
+          ? paint.reference.handle.try_get<components::ComputedGradientComponent>()
+          : nullptr;
+  return gradient != nullptr && gradient->contentRefused;
+}
+
 bool CanLeaveMark(const components::PaintResolvedReference& paint, const css::RGBA& currentColor,
                   double opacity) {
   if (opacity <= 0.0) {
@@ -99,7 +107,8 @@ bool CanLeaveMark(const components::PaintResolvedReference& paint, const css::RG
       paint.reference.handle
           ? paint.reference.handle.try_get<components::ComputedGradientComponent>()
           : nullptr;
-  return gradient == nullptr || std::ranges::any_of(gradient->stops, [&](const GradientStop& stop) {
+  return gradient == nullptr || gradient->contentRefused ||
+         std::ranges::any_of(gradient->stops, [&](const GradientStop& stop) {
            return IsVisibleColor(stop.color, currentColor, stop.opacity * narrowOpacity);
          });
 }

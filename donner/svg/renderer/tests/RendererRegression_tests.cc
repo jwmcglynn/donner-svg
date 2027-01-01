@@ -66,6 +66,7 @@
 #include "donner/svg/renderer/geode/GeodeNearestSampling.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
+#include "donner/svg/resources/ImageLoader.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
@@ -21586,6 +21587,42 @@ TEST_F(RendererRegressionTests, PaintServerWithASingularTransformPaintsNothing) 
   }
 }
 
+/// A text span with its own gradient or pattern never takes the paint of the text, also if that
+/// gradient or pattern paints nothing.
+TEST_F(RendererRegressionTests,
+       TextSpanWithAPaintServerThatPaintsNothingIsNotPaintedWithTheTextPaint) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto document = [](const std::string& server, std::string_view property,
+                           std::string_view paint) {
+    return server + "<text x='0' y='40' font-family='Noto Sans' font-size='40' fill='blue' " +
+           "stroke='green'>A<tspan " + std::string(property) + "='" + std::string(paint) +
+           "'>B</tspan></text>";
+  };
+  std::vector<std::pair<std::string, std::string>> servers = {
+      {"without_stops", "<linearGradient id='g'/>"},
+      {"negative_radius", "<radialGradient id='g' r='-1'><stop/></radialGradient>"},
+      {"pattern_without_size", "<pattern id='g' width='0' height='0'><rect/></pattern>"},
+  };
+  for (const PaintServerMarkup& server : kPaintServers) {
+    servers.emplace_back("singular_" + std::string(server.label), server.element("scale(1 0)"));
+  }
+  for (const std::string_view property : {"fill", "stroke"}) {
+    const RendererBitmap none = RenderSpanPatternDocument(document("", property, "none"));
+    const RendererBitmap red = RenderSpanPatternDocument(document("", property, "red"));
+    AssertVisibleFixture(none, "span_without_paint_" + std::string(property));
+    for (const auto& [label, server] : servers) {
+      SCOPED_TRACE(testing::Message() << property << " " << label);
+      const std::string name = "span_" + std::string(property) + "_" + label;
+      editor::tests::CompareBitmapToBitmap(
+          RenderSpanPatternDocument(document(server, property, "url(#g)")), none, name,
+          editor::tests::PixelmatchIdentityParams());
+      editor::tests::CompareBitmapToBitmap(
+          RenderSpanPatternDocument(document(server, property, "url(#g) red")), red,
+          name + "_fallback", editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// The transform of the shape can magnify the rounding error of a singular paint server transform.
 TEST_F(RendererRegressionTests, PaintServerWithASingularTransformPaintsNothingOnAFlattenedShape) {
   constexpr std::string_view kGreen = R"svg(<rect width="64" height="64" fill="#008000"/>)svg";
@@ -24508,27 +24545,49 @@ TEST_F(RendererRegressionTests, MaskWithAClipAroundAFileWithoutItsPathDoesNotSho
   }
 }
 
+/// The box in a file of \ref DocumentWithTheMostFiles.
+constexpr std::string_view kBoxOfAFile =
+    R"svg(<rect id="b" width="8" height="8" fill="#008000"/>)svg";
+
+/// `d` of \p shape and \p lines more lines, which have no length and add no ink.
+std::string DataWithLinesWithoutLength(std::string_view shape, int lines) {
+  std::string data(shape);
+  data += "M0 0";
+  for (int i = 0; i < lines; ++i) {
+    data += "h0";
+  }
+  return data;
+}
+
+/// A drawing in which each \p element shows another file with a green box, in rows of 8. It uses as
+/// many files as a document can load, so that they fill the 64 by 64 pixels. The box of the last
+/// file is \p lastBox. The blue path "added" on top draws nothing until a test sets its `d`.
+SVGDocument DocumentWithTheMostFiles(std::string_view element, const std::string& lastBox) {
+  const std::size_t limit = components::SubDocumentCache::Limits().maximumDocuments;
+  EXPECT_THAT(limit, testing::Eq(64u)) << "The files must fill the image, with 8 in each row.";
+  SvgFiles files;
+  std::string content;
+  for (std::size_t i = 0; i < limit; ++i) {
+    const std::string name = "cell-" + std::to_string(i) + ".svg";
+    files.emplace_back(name,
+                       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">)svg" +
+                           (i + 1 == limit ? lastBox : std::string(kBoxOfAFile)) + "</svg>");
+    content += "<" + std::string(element) + " href=\"" + name + (element == "use" ? "#b" : "") +
+               "\" x=\"" + std::to_string(i % 8 * 8) + "\" y=\"" + std::to_string(i / 8 * 8) +
+               "\" width=\"8\" height=\"8\"/>";
+  }
+  return ParseSvgWithFiles(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+          R"svg(<path id="added" fill="blue"/></svg>)svg",
+      files);
+}
+
 /// The shape of each file is there, also if a document uses as many files as it can load. A cache
 /// of one file that does not fit must not refuse the paths of the files after it.
 TEST_F(RendererRegressionTests, DocumentWithTheMostFilesShowsTheShapeOfEachFile) {
-  const std::size_t limit = components::SubDocumentCache::Limits().maximumDocuments;
-  ASSERT_THAT(limit, testing::Eq(64u)) << "The files must fill the image, with 8 in each row.";
   for (const std::string_view element : {"use", "image"}) {
     SCOPED_TRACE(element);
-    SvgFiles files;
-    std::string content;
-    for (std::size_t i = 0; i < limit; ++i) {
-      const std::string name = "cell-" + std::to_string(i) + ".svg";
-      files.emplace_back(name, R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
-                                   <rect id="b" width="8" height="8" fill="#008000"/></svg>)svg");
-      content += "<" + std::string(element) + " href=\"" + name + (element == "use" ? "#b" : "") +
-                 "\" x=\"" + std::to_string(i % 8 * 8) + "\" y=\"" + std::to_string(i / 8 * 8) +
-                 "\" width=\"8\" height=\"8\"/>";
-    }
-    SVGDocument document = ParseSvgWithFiles(
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
-            "</svg>",
-        files);
+    SVGDocument document = DocumentWithTheMostFiles(element, std::string(kBoxOfAFile));
     ExpectImageInEachFrame(document, ImageOfTheLeft(64), "document_with_the_most_files");
 
     const std::unique_ptr<RendererInterface> renderer =
@@ -24544,6 +24603,119 @@ TEST_F(RendererRegressionTests, DocumentWithTheMostFilesShowsTheShapeOfEachFile)
                     .rejectedReservations,
                 testing::Eq(0u));
   }
+}
+
+/// The shape of the last file is there, also if its path is larger than what the caches of the
+/// files before it leave free.
+TEST_F(RendererRegressionTests, CachesOfTheMostFilesLeaveRoomForALargePathInTheLastFile) {
+  // The path needs at least 1.2 MiB, and the caches of the other files leave less than 1 MiB.
+  const std::string lastBox = R"svg(<path id="b" fill="#008000" d=")svg" +
+                              DataWithLinesWithoutLength("M0 0H8V8H0z", 45'000) + "\"/>";
+  for (const std::string_view element : {"use", "image"}) {
+    SCOPED_TRACE(element);
+    SVGDocument document = DocumentWithTheMostFiles(element, lastBox);
+    ExpectImageInEachFrame(document, ImageOfTheLeft(64), "large_path_in_the_last_file");
+    EXPECT_THAT(document.registry()
+                    .ctx()
+                    .get<components::DocumentResourceFamilyContext>()
+                    .budget->securityStats()
+                    .rejectedReservations,
+                testing::Eq(0u));
+  }
+}
+
+/// Draws \p document, which is green. Then gives the path "added" the data of a blue box at the
+/// right with \p lines more lines, and draws again with the same renderer. Expects that the box is
+/// there, and that the document refuses nothing. After the first frame, Geode must keep \p
+/// keptBytes or more.
+void ExpectPathIsAddedBetweenFrames(SVGDocument& document, int lines, std::size_t keptBytes) {
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  renderer->draw(document);
+  editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), ImageOfTheLeft(64),
+                                       "before_the_added_path",
+                                       editor::tests::PixelmatchIdentityParams());
+  if (ActiveRendererBackend() == RendererBackend::Geode) {
+    EXPECT_THAT(renderer->resourceStats().geometryRetainedBytes, testing::Ge(keptBytes))
+        << "Premise: the caches are nearly full";
+  }
+
+  const auto edit = document.querySelector("#added")->setAttribute(
+      "d", DataWithLinesWithoutLength("M32 0H64V64H32z", lines));
+  EXPECT_THAT(edit.has_value(), testing::IsTrue()) << "the document refused the edit";
+  renderer->draw(document);
+  ExpectImageOf(renderer->takeSnapshot(), R"svg(<rect width="32" height="64" fill="#008000"/>
+                                                <rect x="32" width="32" height="64" fill="blue"/>)svg",
+                "with_the_added_path");
+  EXPECT_THAT(document.registry()
+                  .ctx()
+                  .get<components::DocumentResourceFamilyContext>()
+                  .budget->securityStats()
+                  .rejectedReservations,
+              testing::Eq(0u));
+}
+
+/// A long path that is added after the caches of many files are full is accepted and drawn, with
+/// the default limits.
+TEST_F(RendererRegressionTests, CachesOfTheMostFilesLeaveRoomForAPathThatIsAddedLater) {
+  SVGDocument document = DocumentWithTheMostFiles("image", std::string(kBoxOfAFile));
+  // The path needs at least 1.2 MiB, and the caches leave less than 1 MiB of 64.
+  ExpectPathIsAddedBetweenFrames(document, 45'000, /*keptBytes=*/63 * 1024 * 1024);
+}
+
+/// A WebP file of 1000 by 1000 green pixels.
+std::string LargeGreenWebp() {
+  constexpr std::array<std::uint8_t, 34> kFile = {
+      'R',  'I',  'F',  'F',  26,   0,    0,    0,    'W',  'E',  'B',  'P',
+      'V',  'P',  '8',  'L',  13,   0,    0,    0,    0x2f, 0xe7, 0xc3, 0xf9,
+      0x10, 0x28, 0x60, 0x01, 0x0a, 0xd0, 0xff, 0x02, 0x00, 0x00};
+  std::string file(kFile.begin(), kFile.end());
+  // The loader refuses a file that decodes to more than 4096 times its size.
+  file.resize(1024);
+  return file;
+}
+
+/// Adds a path with \p lines lines to a drawing with a large photo. The document has 1/16 of the
+/// default limits. A photo of 1000 by 1000 pixels fills the same part of them as one of 4000 by
+/// 4000 pixels fills of the default limits, but the test takes less time.
+///
+/// The photo has 4,000,000 bytes, and a texture of it as many. Of the 8,388,608 bytes for the
+/// document, 388,608 are then free. The attributes of the path need 64 for each character, and the
+/// path itself 28 or more for each line.
+void ExpectPathIsAddedToALargePhoto(int lines) {
+  const components::DocumentResourceFamilyBudget::Limits defaults;
+  const components::DocumentResourceFamilyBudget::Limits limits{
+      .parsedPayloadBytes = defaults.parsedPayloadBytes / 16,
+      .geometryBytes = defaults.geometryBytes / 16,
+      .computedFilterBytes = defaults.computedFilterBytes / 16,
+      .computedStyleBytes = defaults.computedStyleBytes / 16,
+      .maximumTotalRetainedBytes = defaults.maximumTotalRetainedBytes / 16,
+      .decodedImageBytes = defaults.decodedImageBytes / 16,
+  };
+  ASSERT_THAT(limits.maximumTotalRetainedBytes, testing::Eq(8'388'608u));
+  SVGDocument document = ParseSvgWithFiles(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <image href="photo.webp" x="-8" y="-8" width="80" height="80"/>
+              <path id="added" fill="blue"/></svg>)svg",
+      {{"photo.webp", LargeGreenWebp()}}, limits);
+  ExpectPathIsAddedBetweenFrames(document, lines, /*keptBytes=*/4'000'000);
+}
+
+/// The texture that a renderer keeps of a large photo must not take the bytes of a path that is
+/// added later. Here the attributes of the path would fit next to the texture, but not the path.
+TEST_F(RendererRegressionTests, LargePhotoLeavesRoomForAPathThatIsAddedLater) {
+  if (!ImageLoader::IsWebpBuiltIn()) {
+    GTEST_SKIP() << "The photo is a WebP file";
+  }
+  ExpectPathIsAddedToALargePhoto(2'600);
+}
+
+/// As above, with a path whose attributes alone would not fit next to the texture.
+TEST_F(RendererRegressionTests, LargePhotoLeavesRoomForTheAttributesOfAPathThatIsAddedLater) {
+  if (!ImageLoader::IsWebpBuiltIn()) {
+    GTEST_SKIP() << "The photo is a WebP file";
+  }
+  ExpectPathIsAddedToALargePhoto(4'000);
 }
 
 /// A change of the document builds its instances again. The mask must still not show what the path

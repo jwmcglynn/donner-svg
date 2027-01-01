@@ -198,7 +198,8 @@ std::optional<Vector2d> ParseFilterNumberPair(std::string_view value) {
 }
 
 std::optional<Vector2d> ParseKernelUnitLength(std::string_view value) {
-  // A third number already makes the value invalid, so a long list is not stored.
+  // INVARIANT: Stop at the third number, which already makes the value invalid, or a long list is
+  // stored for nothing.
   const NumberList list = ParseNumberList(value, /*maximumCount=*/3);
   const std::vector<double>& values = list.values;
   if (!list.valid || values.empty() || values.size() > 2 ||
@@ -335,7 +336,7 @@ bool ParseFilterAttribute(LightSourceComponent& component, std::string_view name
       {"azimuth", &Light::azimuth},
       {"elevation", &Light::elevation},
   };
-  // A point light has the first three.
+  // INVARIANT: Keep x, y and z first. A point light accepts only the first three.
   static constexpr NumberField<Light> kSpotNumbers[] = {
       {"x", &Light::x},
       {"y", &Light::y},

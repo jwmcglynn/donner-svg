@@ -178,12 +178,10 @@ ParseResult<components::ClockValue> ClockValueParser::Parse(std::string_view str
     return err;
   }
 
-  // Check for "indefinite".
   if (str == "indefinite") {
     return components::ClockValue::Indefinite();
   }
 
-  // Check for sign (negative offsets are allowed in begin/end values).
   bool negative = false;
   if (str.front() == '-') {
     negative = true;
@@ -194,7 +192,6 @@ ParseResult<components::ClockValue> ClockValueParser::Parse(std::string_view str
     str = TrimLeadingClockWhitespace(str);
   }
 
-  // Try to parse clock values with colons (full or partial clock).
   if (str.find(':') != std::string_view::npos) {
     return ParseColonClock(str, negative);
   }

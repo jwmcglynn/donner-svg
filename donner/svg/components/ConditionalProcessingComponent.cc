@@ -168,8 +168,8 @@ std::vector<RcString> NormalizeSupportedExtensions(std::vector<RcString> extensi
 
 bool RequiredExtensionsSupported(std::string_view requiredExtensions,
                                  std::span<const RcString> supportedExtensions) {
-  // Per SVG 2 section 5.6.4, a present `requiredExtensions` attribute with an empty (or
-  // whitespace-only) list evaluates to false.
+  // SPEC: SVG 2, section 5.6.4 (The requiredExtensions attribute): an empty list evaluates to
+  // false.
   bool hasTokens = false;
   return VisitRequiredExtensions(
              requiredExtensions,
@@ -184,8 +184,8 @@ bool RequiredExtensionsSupported(std::string_view requiredExtensions,
 
 bool NonLanguageConditionalProcessingPasses(const ConditionalProcessingComponent& conditional,
                                             std::span<const RcString> supportedExtensions) {
-  // `requiredFeatures` is deprecated in SVG2 and always evaluates to true (matching resvg, which
-  // ignores it) - intentionally not checked here.
+  // SPEC: SVG 2, section 5.6.2 (Definitions): the conditional processing attributes are only
+  // `requiredExtensions` and `systemLanguage`, so `requiredFeatures` from SVG 1.1 is ignored.
   return !conditional.requiredExtensions.has_value() ||
          RequiredExtensionsSupported(*conditional.requiredExtensions, supportedExtensions);
 }
@@ -197,8 +197,6 @@ bool EvaluateConditionalProcessing(const ConditionalProcessingComponent& conditi
   }
 
   if (conditional.systemLanguage.has_value()) {
-    // The attribute passes if any user-preferred language matches. An empty language list
-    // therefore evaluates any present `systemLanguage` to false.
     return SystemLanguageMatchRank(*conditional.systemLanguage, context.userLanguages).has_value();
   }
 
@@ -206,8 +204,6 @@ bool EvaluateConditionalProcessing(const ConditionalProcessingComponent& conditi
 }
 
 bool EvaluateConditionalProcessing(const ConditionalProcessingComponent& conditional) {
-  // Default user language list of `{"en"}`, matching resvg's default (the resvg-test-suite goldens
-  // are rendered with it), and no declared extensions.
   static const std::vector<RcString> kDefaultUserLanguages = {RcString("en")};
   return EvaluateConditionalProcessing(
       conditional, ConditionalProcessingContext{.userLanguages = kDefaultUserLanguages});

@@ -32,7 +32,7 @@ MEASURES = ("lines", "comment_lines", "multiline_runs", "longest_run", "run_expr
 SUMMED = ("lines", "comment_lines", "multiline_runs", "run_expressions")
 # Keys whose value may be a flat flow sequence such as `[a, b]`: job and trigger wiring and the
 # matrix axes the workflows use. None of them holds logic.
-FLOW_KEYS = ("branches", "bazel", "instance", "linker", "needs", "options", "os", "permissions",
+FLOW_KEYS = ("branches", "bazel", "instance", "needs", "options", "os", "permissions",
              "runs-on", "types", "workflows")
 
 _KEY = re.compile(r"^(?P<indent> *)(?P<dash>(?:- +)?)(?P<key>[A-Za-z0-9_.-]+)"

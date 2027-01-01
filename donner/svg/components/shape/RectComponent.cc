@@ -95,9 +95,8 @@ ParseResult<bool> ParseRectPresentationAttribute(EntityHandle handle, std::strin
     if (maybeError) {
       return std::move(maybeError).value();
     } else {
-      // Property found and parsed successfully. Drop stale computed geometry so
-      // on-demand readers (computedSpline, worldBounds, editor overlay chrome)
-      // see the new values - matching SVGRectElement::invalidate().
+      // INVARIANT: Drop the computed geometry, as SVGRectElement::invalidate() does, or on-demand
+      // readers (computedSpline, worldBounds, the editor overlay) see the old values.
       handle.remove<ComputedRectComponent>();
       handle.remove<ComputedPathComponent>();
       return true;

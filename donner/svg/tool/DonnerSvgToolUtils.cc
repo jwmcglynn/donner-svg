@@ -133,10 +133,9 @@ void CompositeAABBRect(RendererBitmap& bitmap, const Box2d& bounds,
   const int totalSubX = imageInfo.columns * 2;
   const int totalSubY = imageInfo.rows * 2;
 
-  // The sampler uses a cell-based mapping for quarter-pixel mode (2x2 per cell):
-  //   cell c samples startPixel = int(c * 2 * scale)
-  //   sub-pixel s within cell has offset (s % 2)
-  //   so sub-pixel s maps to image pixel: int(floor(s/2) * 2 * scale) + (s % 2)
+  // INVARIANT: Use the mapping of the terminal sampler for quarter-pixel mode, or the box is drawn
+  // on pixels that are not shown. Cell c starts at pixel int(c * 2 * scale), and each cell shows
+  // 2x2 adjacent pixels from there.
 
   const auto subPixelToImage = [](int subPixel, double scale, int imageSize) -> int {
     const double mapped = static_cast<double>(subPixel / 2) * 2.0 * scale + (subPixel % 2);
@@ -148,10 +147,6 @@ void CompositeAABBRect(RendererBitmap& bitmap, const Box2d& bounds,
   auto subPixelToImgX = [&](int s) -> int { return subPixelToImage(s, sx, imgW); };
   auto subPixelToImgY = [&](int s) -> int { return subPixelToImage(s, sy, imgH); };
 
-  // Find the sub-pixel index containing an image coordinate.
-  // We need the inverse: given pixel p, find s such that subPixelToImg(s) == p.
-  // For the cell: cell = floor(p / (2 * scale)), but the offset within the cell matters.
-  // Simpler: brute-force search within a small range, or compute from the cell.
   const auto imageToSubPixel = [](double imagePosition, double scale, int imageSize,
                                   int totalSubPixels, const auto& subPixelToImage) -> int {
     const double boundedPosition =
@@ -161,7 +156,6 @@ void CompositeAABBRect(RendererBitmap& bitmap, const Box2d& bounds,
         std::clamp(rawCell, 0.0, static_cast<double>((totalSubPixels - 1) / 2));
     const int cell = static_cast<int>(boundedCell);
     const int s0 = std::clamp(cell * 2, 0, totalSubPixels - 1);
-    // Check if the coordinate is closer to sub-pixel s0 or s0+1.
     if (s0 + 1 < totalSubPixels &&
         static_cast<double>(subPixelToImage(s0 + 1)) <= boundedPosition) {
       return s0 + 1;
@@ -175,11 +169,9 @@ void CompositeAABBRect(RendererBitmap& bitmap, const Box2d& bounds,
     return imageToSubPixel(p, sy, imgH, totalSubY, subPixelToImgY);
   };
 
-  // Sub-pixel indices for the AABB edges. For the max edges, use the last sub-pixel
-  // that is strictly inside the AABB (exclusive upper bound).
   const int sLeft = imgToSubPixelX(bounds.topLeft.x);
   const int sTop = imgToSubPixelY(bounds.topLeft.y);
-  // Right/bottom: find the sub-pixel containing the last pixel inside the bounds.
+  // INVARIANT: The right and bottom bounds are exclusive, so use the last pixel inside the box.
   const int sRight = imgToSubPixelX(std::max(0.0, bounds.bottomRight.x - 1.0));
   const int sBottom = imgToSubPixelY(std::max(0.0, bounds.bottomRight.y - 1.0));
 
@@ -195,11 +187,9 @@ void CompositeAABBRect(RendererBitmap& bitmap, const Box2d& bounds,
     }
   };
 
-  // Horizontal span: image pixels for the full range of sub-pixels from sLeft to sRight.
   const int horzLo = subPixelToImgX(sLeft);
-  const int horzHi = subPixelToImgX(sRight) + 1;  // inclusive -> exclusive
+  const int horzHi = subPixelToImgX(sRight) + 1;
 
-  // Top edge: color the single image pixel for each sub-pixel across the span.
   {
     const int py = subPixelToImgY(sTop);
     for (int x = horzLo; x < horzHi; ++x) {
@@ -207,7 +197,6 @@ void CompositeAABBRect(RendererBitmap& bitmap, const Box2d& bounds,
     }
   }
 
-  // Bottom edge.
   {
     const int py = subPixelToImgY(sBottom);
     for (int x = horzLo; x < horzHi; ++x) {
@@ -215,7 +204,6 @@ void CompositeAABBRect(RendererBitmap& bitmap, const Box2d& bounds,
     }
   }
 
-  // Left edge (between top and bottom, exclusive of corners).
   {
     const int px = subPixelToImgX(sLeft);
     for (int s = sTop + 1; s < sBottom; ++s) {
@@ -223,7 +211,6 @@ void CompositeAABBRect(RendererBitmap& bitmap, const Box2d& bounds,
     }
   }
 
-  // Right edge.
   {
     const int px = subPixelToImgX(sRight);
     for (int s = sTop + 1; s < sBottom; ++s) {

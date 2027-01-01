@@ -216,10 +216,126 @@ constexpr std::pair<std::string_view, Display> kDisplayKeywords[] = {
     {"table-cell", Display::TableCell},
     {"table-caption", Display::TableCaption},
     {"none", Display::None},
+    {"contents", Display::Contents},
+    {"flow", Display::Block},
+    {"flow-root", Display::FlowRoot},
+    {"flex", Display::Flex},
+    {"inline-flex", Display::InlineFlex},
+    {"grid", Display::Grid},
+    {"inline-grid", Display::InlineGrid},
+    {"ruby", Display::Ruby},
+    {"ruby-base", Display::RubyBase},
+    {"ruby-text", Display::RubyText},
+    {"ruby-base-container", Display::RubyBaseContainer},
+    {"ruby-text-container", Display::RubyTextContainer},
+    {"run-in", Display::RunIn},
 };
+
+/// Older names that browsers accept. \ref PropertyRegistry::keywordValues does not list them.
+constexpr std::pair<std::string_view, Display> kDisplayLegacyKeywords[] = {
+    {"-webkit-box", Display::WebkitBox},
+    {"-webkit-inline-box", Display::WebkitInlineBox},
+    {"-webkit-flex", Display::Flex},
+    {"-webkit-inline-flex", Display::InlineFlex},
+};
+
+/// Row of \ref kDisplayPairs and \ref kDisplayListItems for each `<display-outside>` keyword.
+constexpr std::pair<std::string_view, std::size_t> kDisplayOutsideKeywords[] = {
+    {"block", 0},
+    {"inline", 1},
+    {"run-in", 2},
+};
+
+/// Column of \ref kDisplayPairs for each `<display-inside>` keyword. The first two are also the
+/// columns of \ref kDisplayListItems.
+constexpr std::pair<std::string_view, std::size_t> kDisplayInsideKeywords[] = {
+    {"flow", 0}, {"flow-root", 1}, {"table", 2}, {"flex", 3}, {"grid", 4}, {"ruby", 5},
+};
+
+/// The value of a `<display-outside>` and a `<display-inside>` keyword together.
+constexpr std::array<std::array<Display, 6>, 3> kDisplayPairs = {{
+    {Display::Block, Display::FlowRoot, Display::Table, Display::Flex, Display::Grid,
+     Display::BlockRuby},
+    {Display::Inline, Display::InlineBlock, Display::InlineTable, Display::InlineFlex,
+     Display::InlineGrid, Display::Ruby},
+    {Display::RunIn, Display::RunInFlowRoot, Display::RunInTable, Display::RunInFlex,
+     Display::RunInGrid, Display::RunInRuby},
+}};
+
+/// The value of `list-item` together with a `<display-outside>` keyword and `flow` or `flow-root`.
+constexpr std::array<std::array<Display, 2>, 3> kDisplayListItems = {{
+    {Display::ListItem, Display::FlowRootListItem},
+    {Display::InlineListItem, Display::InlineFlowRootListItem},
+    {Display::RunInListItem, Display::RunInFlowRootListItem},
+}};
+
+/// The parts of a `display` value that has two or three keywords.
+struct DisplayKeywords {
+  std::optional<std::size_t> outside;  ///< Index in \ref kDisplayOutsideKeywords.
+  std::optional<std::size_t> inside;   ///< Index in \ref kDisplayInsideKeywords.
+  bool listItem = false;               ///< Whether the value contains `list-item`.
+
+  /// Adds \p keyword. Returns false if it is not a part of a `display` value or is there already.
+  bool add(const RcString& keyword) {
+    if (const auto row = LookupKeyword(keyword, kDisplayOutsideKeywords); row && !outside) {
+      outside = row;
+      return true;
+    }
+    if (const auto column = LookupKeyword(keyword, kDisplayInsideKeywords); column && !inside) {
+      inside = column;
+      return true;
+    }
+    if (!listItem && keyword.equalsLowercase("list-item")) {
+      listItem = true;
+      return true;
+    }
+    return false;
+  }
+};
+
+/// Reads the keywords of a `display` value in any order, or returns nullopt if one is not valid.
+std::optional<DisplayKeywords> ReadDisplayKeywords(
+    std::span<const css::ComponentValue> components) {
+  DisplayKeywords keywords;
+  for (const css::ComponentValue& component : components) {
+    if (component.tryGetToken<css::Token::Whitespace>()) {
+      continue;
+    }
+    const auto* ident = component.tryGetToken<css::Token::Ident>();
+    if (!ident || !keywords.add(ident->value)) {
+      return std::nullopt;
+    }
+  }
+  return keywords;
+}
+
+/// Parses the `display` values that have two or three keywords, in any order.
+std::optional<Display> ParseMultiKeywordDisplay(std::span<const css::ComponentValue> components) {
+  const std::optional<DisplayKeywords> keywords = ReadDisplayKeywords(components);
+  if (!keywords) {
+    return std::nullopt;
+  }
+
+  // SPEC: CSS Display 3 section 2.3 (Generating Marker Boxes): only `flow` and `flow-root` combine
+  // with `list-item`. Without an inner or an outer keyword, `flow` and `block` apply.
+  if (keywords->listItem) {
+    const auto& row = kDisplayListItems[keywords->outside.value_or(0)];
+    const std::size_t column = keywords->inside.value_or(0);
+    return column < row.size() ? std::optional(row[column]) : std::nullopt;
+  }
+  return keywords->outside && keywords->inside
+             ? std::optional(kDisplayPairs[*keywords->outside][*keywords->inside])
+             : std::nullopt;
+}
 
 ParseResult<Display> ParseDisplay(std::span<const css::ComponentValue> components) {
   if (const auto value = ParseKeyword(components, kDisplayKeywords)) {
+    return *value;
+  }
+  if (const auto value = ParseKeyword(components, kDisplayLegacyKeywords)) {
+    return *value;
+  }
+  if (const auto value = ParseMultiKeywordDisplay(components)) {
     return *value;
   }
 
@@ -1474,29 +1590,23 @@ std::optional<ParseDiagnostic> NegativeLengthError(
   return err;
 }
 
-/// Parse the SVG2 `inline-size` value: a non-negative `<length-percentage>`. The `auto` keyword is
-/// treated as `0` (no wrapping area), matching the property's initial value. A negative length is
-/// an error in CSS, and `0` in the presentation attribute.
-ParseResult<Lengthd> ParseInlineSize(std::span<const css::ComponentValue> components,
-                                     bool allowUserUnits) {
-  if (components.size() == 1) {
-    if (const auto* ident = components.front().tryGetToken<css::Token::Ident>()) {
-      if (ident->value.equalsLowercase("auto")) {
-        return Lengthd(0, Lengthd::Unit::None);
-      }
-    }
-  }
-
-  auto result = parser::ParseLengthPercentage(components, allowUserUnits, /*allowPercentage=*/true,
-                                              /*minClamp=*/0.0);
-  if (result.hasError()) {
+/// Parse the SVG2 `inline-size` value: `auto`, returned as `std::nullopt`, or a non-negative
+/// `<length-percentage>`. A negative length is an error in CSS, and `0` in the presentation
+/// attribute.
+ParseResult<std::optional<Lengthd>> ParseInlineSize(std::span<const css::ComponentValue> components,
+                                                    bool allowUserUnits) {
+  auto result = parser::ParseLengthPercentageOrAuto(components, allowUserUnits, /*minClamp=*/0.0);
+  if (result.hasError() || !result.result()) {
     return result;
   }
-  auto negative = NegativeLengthError(result.result(), components);
-  if (negative && allowUserUnits) {
-    return Lengthd(0, result.result().unit);
+  auto negative = NegativeLengthError(*result.result(), components);
+  if (!negative) {
+    return result;
   }
-  return negative ? ParseResult<Lengthd>(std::move(*negative)) : result;
+  if (!allowUserUnits) {
+    return std::move(*negative);
+  }
+  return std::optional<Lengthd>(Lengthd(0, result.result()->unit));
 }
 
 /// Parse text-indent `<length-percentage>` (including CSS Values 4 units and math expressions).
@@ -5771,6 +5881,44 @@ std::optional<ParseDiagnostic> PropertyRegistry::parseProperty(const css::Declar
   return std::nullopt;
 }
 
+std::span<const std::string_view> PropertyRegistry::longhandsOf(std::string_view name) {
+  static constexpr std::string_view kFont[] = {"font-family",       "font-size",
+                                               "font-size-adjust",  "font-kerning",
+                                               "font-stretch",      "font-optical-sizing",
+                                               "font-style",        "font-variant",
+                                               "font-variant-caps", "font-variation-settings",
+                                               "font-weight",       "line-height"};
+  static constexpr std::string_view kFontVariant[] = {"font-variant-caps"};
+  static constexpr std::string_view kGlyphOrientation[] = {"text-orientation"};
+  static constexpr std::string_view kMarker[] = {"marker-start", "marker-mid", "marker-end"};
+  static constexpr std::string_view kMask[] = {"mask-clip",   "mask-composite", "mask-image",
+                                               "mask-mode",   "mask-origin",    "mask-position",
+                                               "mask-repeat", "mask-size"};
+  static constexpr std::string_view kTextDecoration[] = {
+      "text-decoration-color", "text-decoration-line", "text-decoration-style",
+      "text-decoration-thickness"};
+  static constexpr std::string_view kTextEmphasis[] = {"text-emphasis-color",
+                                                       "text-emphasis-style"};
+  static constexpr std::string_view kVerticalAlign[] = {"alignment-baseline", "baseline-shift"};
+  static constexpr std::string_view kWhiteSpace[] = {"white-space-collapse"};
+  static constexpr std::string_view kWordWrap[] = {"overflow-wrap"};
+  static constexpr auto kShorthands = makeCompileTimeMap(
+      std::to_array<std::pair<std::string_view, std::span<const std::string_view>>>({
+          {"font", kFont},
+          {"font-variant", kFontVariant},
+          {"glyph-orientation-vertical", kGlyphOrientation},
+          {"marker", kMarker},
+          {"mask", kMask},
+          {"text-decoration", kTextDecoration},
+          {"text-emphasis", kTextEmphasis},
+          {"vertical-align", kVerticalAlign},
+          {"white-space", kWhiteSpace},
+          {"word-wrap", kWordWrap},
+      }));
+  const auto* longhands = kShorthands.find(name);
+  return longhands ? *longhands : std::span<const std::string_view>();
+}
+
 std::span<const std::string_view> PropertyRegistry::supportedPropertyNames() {
   static const auto names = [] {
     const std::span<const std::string_view> stored = propertyNames();
@@ -5803,11 +5951,6 @@ bool IsSupportedAt(const css::Declaration& declaration, css::Specificity specifi
 
 bool PropertyRegistry::supportsDeclaration(const css::Declaration& declaration) {
   return IsSupportedAt(declaration, css::Specificity());
-}
-
-std::optional<css::Declaration> PropertyRegistry::withStyleAttributeUnit(
-    const css::Declaration& declaration) {
-  return WithSizeUnit(declaration);
 }
 
 bool PropertyRegistry::supportsStyleAttributeDeclaration(const css::Declaration& declaration) {

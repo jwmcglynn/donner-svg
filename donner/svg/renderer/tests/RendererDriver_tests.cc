@@ -1397,6 +1397,53 @@ TEST_F(RendererDriverTest, EmitsIsolatedLayerForMixBlendMode) {
   EXPECT_EQ(pushLayerCount, popLayerCount) << "push/pop should be paired";
 }
 
+// The content of a pattern comes after the shape that it paints. If that shape is left out, its
+// content must be left out too, and must not be drawn as a part of the document. Each pattern has
+// content of another size. The fill of the 6x6 content is a pattern itself, and its 3x3 content
+// comes after the last element of the outer pattern, so the skip must not end there.
+TEST_F(RendererDriverTest, DamageCullingSkipsThePatternContentOfAShapeOutside) {
+  SVGDocument document = makeDocument(R"svg(
+    <pattern id="nested" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="3" height="3" fill="blue"/>
+    </pattern>
+    <pattern id="in_fill" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="6" height="6" fill="url(#nested)"/>
+    </pattern>
+    <pattern id="in_stroke" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="5" height="5" fill="blue"/>
+    </pattern>
+    <pattern id="in_mask" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="4" height="4" fill="blue"/>
+    </pattern>
+    <mask id="mask">
+      <rect x="40" y="40" width="9" height="9" fill="url(#in_mask)"/>
+      <rect width="30" height="30" fill="white"/>
+    </mask>
+    <rect id="first" x="40" y="40" width="9" height="9" fill="url(#in_fill)"/>
+    <rect x="40" y="50" width="9" height="9" fill="red" stroke="url(#in_stroke)"/>
+    <rect id="last" x="2" y="2" width="10" height="10" fill="red" mask="url(#mask)"/>
+  )svg",
+                                      Vector2i(64, 64));
+  ParseWarningSink warningSink;
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warningSink);
+  RenderViewport viewport;
+  viewport.size = Vector2d(64, 64);
+
+  std::vector<Vector2d> drawnSizes;
+  ON_CALL(renderer, drawPath(_, _)).WillByDefault([&](const PathShape& path, const StrokeParams&) {
+    drawnSizes.push_back(path.pathOrEmpty().bounds().size());
+  });
+
+  driver.setConservativeEarlyLeafCulling(true);
+  EXPECT_THAT(
+      driver.drawEntityRangeIntoCurrentFrameInterruptibly(
+          document.registry(), document.querySelector("#first")->unsafeEntityHandle().entity(),
+          document.querySelector("#last")->unsafeEntityHandle().entity(), viewport, Transform2d(),
+          Box2d(Vector2d(0, 0), Vector2d(20, 20)), {}),
+      testing::IsTrue());
+  EXPECT_THAT(drawnSizes, ElementsAre(Vector2dEq(Vector2d(30, 30)), Vector2dEq(Vector2d(10, 10))));
+}
+
 TEST_F(RendererDriverTest, EmitsPatternTileForPatternFill) {
   SVGDocument document = makeDocument(R"svg(
     <defs>
@@ -1929,6 +1976,72 @@ TEST_F(RendererDriverTest, CullsAShapeOnlyIfItsPlaceIsKnown) {
                 Transform2d());
 
     EXPECT_THAT(draws, testing::Eq(c.draws));
+    testing::Mock::VerifyAndClearExpectations(&renderer);
+  }
+}
+
+/// Culling skips the content of a marker, mask or pattern outside the picture, unless a filter
+/// around it is open. A filter cannot move the content of a pattern into its tile, and the mask of
+/// an element applies after the filter of the same element.
+TEST_F(RendererDriverTest, CullsMarkerMaskAndPatternContentOnlyOutsideFilters) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+    int draws;
+  };
+  constexpr Case kCases[] = {
+      {"marker", R"svg(<path d="M5 5 H6" marker-start="url(#marker)"/>)svg", 0},
+      {"marker of a filtered path",
+       R"svg(<path d="M5 5 H6" marker-start="url(#marker)" filter="url(#f)"/>)svg", 1},
+      {"marker in a filtered group",
+       R"svg(<g filter="url(#f)"><path d="M5 5 H6" marker-start="url(#marker)"/></g>)svg", 1},
+      {"marker after a filtered group",
+       R"svg(<g filter="url(#f)"><rect width="8" height="8"/></g>
+             <path d="M5 5 H6" marker-start="url(#marker)"/>)svg",
+       0},
+      {"mask", R"svg(<rect width="8" height="8" mask="url(#mask)"/>)svg", 0},
+      {"mask of a filtered shape",
+       R"svg(<rect width="8" height="8" mask="url(#mask)" filter="url(#f)"/>)svg", 0},
+      {"mask in a filtered group",
+       R"svg(<g filter="url(#f)"><rect width="8" height="8" mask="url(#mask)"/></g>)svg", 1},
+      {"mask layers", R"svg(<rect width="8" height="8" style="mask-image: url(#mask), none"/>)svg",
+       0},
+      {"mask layers in a filtered group",
+       R"svg(<g filter="url(#f)">
+               <rect width="8" height="8" style="mask-image: url(#mask), none"/></g>)svg",
+       1},
+      {"pattern", R"svg(<rect width="8" height="8" fill="url(#outside)"/>)svg", 0},
+      {"pattern in a filtered group",
+       R"svg(<g filter="url(#f)"><rect width="8" height="8" fill="url(#outside)"/></g>)svg", 0},
+      {"pattern with content in its tile, in a filtered group",
+       R"svg(<g filter="url(#f)"><rect width="8" height="8" fill="url(#inside)"/></g>)svg", 1},
+  };
+  ON_CALL(renderer, beginPatternTile(_, _)).WillByDefault(::testing::Return(true));
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    SVGDocument document = makeDocument(std::string(R"svg(
+        <filter id="f" filterUnits="userSpaceOnUse" x="-200" y="-200" width="600" height="600">
+          <feOffset dx="-90"/></filter>
+        <marker id="marker" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8"
+                overflow="visible"><rect x="100" width="3" height="5"/></marker>
+        <mask id="mask" maskUnits="userSpaceOnUse" x="-200" y="-200" width="600" height="600">
+          <rect x="100" width="3" height="5" fill="white"/></mask>
+        <pattern id="outside" width="8" height="8" patternUnits="userSpaceOnUse">
+          <rect x="100" width="3" height="5"/></pattern>
+        <pattern id="inside" width="8" height="8" patternUnits="userSpaceOnUse">
+          <rect width="3" height="5"/></pattern>)svg") +
+                                            std::string(testCase.content),
+                                        Vector2i(20, 20));
+    int draws = 0;
+    EXPECT_CALL(renderer, drawPath(_, _))
+        .WillRepeatedly([&](const PathShape& shape, const StrokeParams&) {
+          draws += shape.pathOrEmpty().bounds().size() == Vector2d(3, 5) ? 1 : 0;
+        });
+
+    driver.draw(document);
+
+    EXPECT_THAT(draws, testing::Eq(testCase.draws));
     testing::Mock::VerifyAndClearExpectations(&renderer);
   }
 }

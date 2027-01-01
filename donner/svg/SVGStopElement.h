@@ -154,6 +154,8 @@ public:
 
   /**
    * Get the offset of the gradient stop on the element, within the range of `[0, 1]`.
+   *
+   * The offset is not a presentation property, so its computed value is the same.
    */
   float offset() const;
 
@@ -168,8 +170,6 @@ public:
    * Get the opacity of the gradient stop on the element, within the range of `[0, 1]`.
    */
   double stopOpacity() const;
-
-  // NOTE: offset is not a presentation property, so it is not different when computed.
 
   /**
    * Applies stylesheet rules to the element, and returns the computed value of the `stop-color`

@@ -110,6 +110,7 @@ export async function stopCompositedProbe(page, testInfo, gesture) {
         host: window.__donnerHostFrameTiming ?? null,
         viewport: window.__donnerViewportStats ?? null,
         deviceLoss: window.__donnerPresentationDeviceLoss ?? null,
+        timeline: window.__donnerPresentationTimeline ?? null,
       },
     };
   });
