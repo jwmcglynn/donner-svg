@@ -146,14 +146,19 @@ def commands(paths, base):
                              [p for p in existing if p.endswith(".py") and Path(p).is_file() and not Path(p).is_symlink()])
     if set(paths) - set(existing) or "build_defs/check_banned_patterns.py" in paths:
         yield "Check retained source exemptions", [py, "build_defs/check_banned_patterns.py", "--allowlist-only"]
-    # The check compares whole files with its tables, also for a deleted file, and takes about 2 s.
-    if "build_defs/check_fixed_waits.py" in paths or any(fixed_wait_path(p) for p in paths):
-        # Two pull requests can each lower a number from the same value. Nobody can fix that before
-        # main has both, so it must not turn main red.
-        on_main = ["--stale-is-note"] if os.environ.get("GITHUB_REF") == "refs/heads/main" else []
-        yield "Check fixed waits in tests", [py, "build_defs/check_fixed_waits.py", "--base-ref", base,
-                                             *on_main]
+    yield from fixed_wait_commands(paths, base)
     yield from relationship_commands(paths)
+
+
+def fixed_wait_commands(paths, base):
+    # The check compares whole files with its tables, also for a deleted file, and takes about 2 s.
+    if "build_defs/check_fixed_waits.py" not in paths and not any(fixed_wait_path(p) for p in paths):
+        return
+    # Two pull requests can each lower a number from the same value. Nobody can fix that before
+    # main has both, so it must not turn main red.
+    on_main = ["--stale-is-note"] if os.environ.get("GITHUB_REF") == "refs/heads/main" else []
+    yield "Check fixed waits in tests", [sys.executable, "build_defs/check_fixed_waits.py", "--base-ref", base,
+                                         *on_main]
 
 
 def tracked_sources(suffixes):
