@@ -25,6 +25,8 @@ struct AnimationInterpolation {
   bool additive = false;                 ///< Add to the underlying value.
   bool accumulate = false;               ///< Add completed iterations' final values.
   bool valid = true;                     ///< False after a malformed interpolation attribute.
+  /// False after a malformed `keySplines` attribute, which only \ref CalcMode::Spline uses.
+  bool keySplinesValid = true;
 };
 
 /// Selected keyframe interval and its eased progress.
