@@ -1,6 +1,7 @@
 #pragma once
 /// @file
-/// Bounded OpenType `COLR` (v0 and solid/transformed/clipped v1 subset) + `CPAL` glyph inspection.
+/// Bounded OpenType `COLR` (v0, and v1 with solid colors, linear and radial
+/// gradients, transforms and clip boxes) + `CPAL` glyph inspection.
 
 #include <cstddef>
 #include <functional>
@@ -12,6 +13,7 @@
 #include "donner/base/Path.h"
 #include "donner/base/Transform.h"
 #include "donner/css/Color.h"
+#include "donner/svg/core/Gradient.h"
 #include "donner/svg/resources/FontManager.h"
 
 namespace donner::svg {
@@ -40,6 +42,13 @@ struct ColrGlyphLayer {
   /// COLR v0).
   Transform2d glyphFromLayer;
 
+  /// Gradient that fills the layer instead of \ref color. A stop in the color of the text has
+  /// `css::Color::CurrentColor` as its color.
+  std::optional<InlineGradient> gradient;
+
+  /// Transform from the coordinates of \ref gradient to the color glyph's design coordinates.
+  Transform2d glyphFromGradient;
+
   /// Clip boxes of the color glyph and of the color glyphs nested in it that contain the layer,
   /// from the outside in. Only what is inside all of them is drawn.
   std::vector<ColrClipBox> clipBoxes;
@@ -53,8 +62,8 @@ struct ColrGlyphLayer {
 /// @param manager Owner of the font.
 /// @param font Font to look in.
 /// @param glyphIndex Glyph to look for.
-/// @param[in,out] paintsRead If not null, the number of paints and layer records that were read is
-/// added to it, also if the result is `std::nullopt`.
+/// @param[in,out] paintsRead If not null, the number of paints, color stops and layer records that
+/// were read is added to it, also if the result is `std::nullopt`.
 [[nodiscard]] std::optional<std::vector<ColrGlyphLayer>> QueryColrGlyphLayers(
     const FontManager& manager, FontHandle font, int glyphIndex, std::size_t* paintsRead = nullptr);
 
@@ -117,5 +126,18 @@ struct ColrGlyphLayer {
  * @param glyphIndex Glyph to look for.
  */
 [[nodiscard]] bool HasColrGlyphRecord(const FontManager& manager, FontHandle font, int glyphIndex);
+
+/**
+ * Give the stops of a layer's gradient their final colors.
+ *
+ * @param gradient Gradient of a layer.
+ * @param foreground Color of the text with its opacity, or `std::nullopt` if it is not one color.
+ *   Stops in the color of the text are transparent then.
+ * @param opacity Opacity for the stops that have a color of their own.
+ * @return The gradient, in which each stop has a color and an opacity of 1.
+ */
+[[nodiscard]] InlineGradient ResolveColrGradientColors(const InlineGradient& gradient,
+                                                       const std::optional<css::RGBA>& foreground,
+                                                       double opacity);
 
 }  // namespace donner::svg

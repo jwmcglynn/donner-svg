@@ -138,7 +138,6 @@ gpu::Result<GpuBackendKind> ResolveGpuBackendKind(const GpuRootSelection& option
                                      "metal, vulkan",
                                      request)};
   }
-  // The browser device is the only one a WebAssembly build can select.
   return buildDefault.value_or(GpuBackendKind::Browser);
 }
 

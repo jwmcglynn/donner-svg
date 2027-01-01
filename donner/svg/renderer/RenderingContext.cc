@@ -1021,6 +1021,29 @@ public:
     return std::nullopt;
   }
 
+  /// Resolves the pattern \p resolvedRef of a text span and instantiates its content. An active
+  /// pattern closes a cycle and has no content here. Past the nesting limit, the content is
+  /// refused.
+  PaintResolvedReference resolveSpanPattern(Entity styleEntity, Entity dataEntity,
+                                            ShadowBranchType branch,
+                                            const PaintServer::ElementReference& ref,
+                                            const ResolvedReference& resolvedRef) {
+    const Entity pattern = resolvedRef.handle.entity();
+    const bool isCycle = activePatternElements_.contains(pattern);
+    if (isCycle || isAtOffscreenReferenceLimit()) {
+      return PaintResolvedReference{resolvedRef, ref.fallback, std::nullopt, std::nullopt,
+                                    /*contentRefused=*/!isCycle};
+    }
+    activePatternElements_.insert(pattern);
+    auto subtree = instantiateSpanPatternSubtree(styleEntity, dataEntity, branch);
+    activePatternElements_.erase(pattern);
+    const bool refused =
+        !subtree && (isOffscreenTreeRefused(EntityHandle(registry_, styleEntity), branch) ||
+                     isOffscreenTreeRefused(EntityHandle(registry_, dataEntity), branch));
+    return PaintResolvedReference{resolvedRef, ref.fallback, std::move(subtree), std::nullopt,
+                                  refused};
+  }
+
   /// Records a direct `url(#...)` pattern reference on a text span. A gradient in a `data:` URL is
   /// imported here, because spans resolve their paint again while they are drawn.
   void collectDirectSpanPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
@@ -1040,13 +1063,8 @@ public:
                            SpanPatternKey(pattern, forStroke, SpanPatternSource::OwnReference))) {
       return;
     }
-    auto subtree = instantiateSpanPatternSubtree(styleEntity, dataEntity, branch);
-    const bool refused =
-        !subtree && (isOffscreenTreeRefused(EntityHandle(registry_, styleEntity), branch) ||
-                     isOffscreenTreeRefused(EntityHandle(registry_, dataEntity), branch));
     walk.patterns.push_back(
-        SpanPatternPaint{PaintResolvedReference{*resolved, elementRef.fallback, std::move(subtree),
-                                                std::nullopt, refused},
+        SpanPatternPaint{resolveSpanPattern(styleEntity, dataEntity, branch, elementRef, *resolved),
                          forStroke, SpanPatternSource::OwnReference});
   }
 
@@ -2665,10 +2683,13 @@ public:
                                               const PaintServer::ElementReference& ref,
                                               const ResolvedReference& resolvedRef) {
     const Entity patternElement = resolvedRef.handle.entity();
-    if (activePatternElements_.contains(patternElement) ||
-        activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth) {
+    if (activePatternElements_.contains(patternElement)) {
       return ref.fallback ? ResolvedPaintServer(PaintServer::Solid(ref.fallback.value()))
                           : ResolvedPaintServer(PaintServer::None());
+    }
+    if (isAtOffscreenReferenceLimit()) {
+      return PaintResolvedReference{resolvedRef, ref.fallback, std::nullopt, std::nullopt,
+                                    /*contentRefused=*/true};
     }
     activePatternElements_.insert(patternElement);
     const EntityHandle treeHost = patternTreeHost(styleHandle, branchType, patternElement);
@@ -3064,11 +3085,10 @@ public:
   }
 
   /// Whether resolving \p maskHandle would recurse, because it or the mask of its own `mask`
-  /// property is active, or because the reference depth limit is reached.
+  /// property is active.
   bool maskHasDirectCycle(EntityHandle maskHandle) const {
     const Entity maskElement = maskHandle.entity();
-    if (activeMaskElements_.contains(maskElement) ||
-        activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth) {
+    if (activeMaskElements_.contains(maskElement)) {
       return true;
     }
     // INVARIANT: Look one mask ahead. A mask whose own mask is already active is part of a cycle,
@@ -3131,6 +3151,10 @@ public:
     }
     if (!resolvedRef || !IsValidMask(resolvedRef->handle) ||
         maskHasDirectCycle(resolvedRef->handle)) {
+      return {};
+    }
+    if (isAtOffscreenReferenceLimit()) {
+      outRefused = true;
       return {};
     }
     const auto* computedShadow =
@@ -3387,7 +3411,7 @@ public:
       }
       return true;
     }
-    return activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth;
+    return false;
   }
 
   ResolvedMarker resolveMarker(EntityHandle dataHandle, EntityHandle styleHandle,
@@ -3403,15 +3427,17 @@ public:
 
     const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
     const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
-    const bool refused = computedShadow && computedShadow->isRefused(branchType);
-    if (!computedShadow ||
-        (!refused && !computedShadow->findOffscreenShadow(branchType).has_value())) {
+    const bool isTooDeep = isAtOffscreenReferenceLimit();
+    const bool refused = isTooDeep || (computedShadow && computedShadow->isRefused(branchType));
+    if (!refused &&
+        (!computedShadow || !computedShadow->findOffscreenShadow(branchType).has_value())) {
       return ResolvedMarker{ResolvedReference{EntityHandle()}, std::nullopt, MarkerUnits::Default};
     }
 
     activeMarkerElements_.insert(markerElement);
     activeMarkerStack_.push_back(markerElement);
-    auto subtree = instantiateOffscreenSubtree(shadowTreeHost, branchType);
+    auto subtree =
+        isTooDeep ? std::nullopt : instantiateOffscreenSubtree(shadowTreeHost, branchType);
     activeMarkerStack_.pop_back();
     activeMarkerElements_.erase(markerElement);
     return ResolvedMarker{
@@ -3513,11 +3539,15 @@ private:
                                         .supportedExtensions = supportedExtensions_};
   }
 
-  static constexpr std::size_t kMaximumOffscreenReferenceDepth = 64;
-
   std::size_t activeOffscreenReferenceDepth() const {
     return activeMaskElements_.size() + activeMarkerElements_.size() +
            activePatternElements_.size();
+  }
+
+  /// Whether as many masks, markers and patterns are open as can be inside each other. The content
+  /// of one more is refused.
+  bool isAtOffscreenReferenceLimit() const {
+    return activeOffscreenReferenceDepth() >= RenderingContext::kMaximumOffscreenReferenceDepth;
   }
 
   /// Tracks mask elements currently being rendered to detect mutual recursion

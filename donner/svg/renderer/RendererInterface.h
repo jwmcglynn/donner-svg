@@ -35,6 +35,7 @@
 #include "donner/svg/core/Direction.h"
 #include "donner/svg/core/FontStretch.h"
 #include "donner/svg/core/FontStyle.h"
+#include "donner/svg/core/Gradient.h"
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/core/LengthAdjust.h"
 #include "donner/svg/core/MaskType.h"
@@ -359,6 +360,9 @@ struct RendererFilterImageCacheKey {
   css::MediaEnvironment media;
   std::vector<RendererFilterImageDocumentRevision> activeDocuments;  //!< Recursion context.
   std::vector<std::uint64_t> activeFragments;                        //!< Fragment recursion chain.
+  /// Number of masks, markers and patterns around this occurrence. It decides how much of the
+  /// source the nesting limit allows.
+  std::size_t openOffscreenReferences = 0;
 
   /// Whether any document identity needed to validate this raster has expired.
   [[nodiscard]] bool expired() const {
@@ -377,6 +381,7 @@ struct RendererFilterImageCacheKey {
         userToPixelScale != other.userToPixelScale ||
         !(preserveAspectRatio == other.preserveAspectRatio) || !(media == other.media) ||
         activeFragments != other.activeFragments ||
+        openOffscreenReferences != other.openOffscreenReferences ||
         activeDocuments.size() != other.activeDocuments.size()) {
       return false;
     }
@@ -388,14 +393,15 @@ struct RendererFilterImageCacheKey {
     return true;
   }
 
-  /// Same logical reference and backend form, irrespective of revision or raster window.
+  /// Same logical reference, backend form and nesting, irrespective of revision or raster window.
   [[nodiscard]] bool sameSubject(const RendererFilterImageCacheKey& other) const {
     return kind == other.kind && textureCompositing == other.textureCompositing &&
            !host.document.owner_before(other.host.document) &&
            !other.host.document.owner_before(host.document) &&
            !source.document.owner_before(other.source.document) &&
            !other.source.document.owner_before(source.document) &&
-           hostIdentity == other.hostIdentity && sourceIdentity == other.sourceIdentity;
+           hostIdentity == other.hostIdentity && sourceIdentity == other.sourceIdentity &&
+           openOffscreenReferences == other.openOffscreenReferences;
   }
 };
 
@@ -1089,6 +1095,16 @@ public:
       return false;
     }
     return reserve({.commands = commands, .points = points, .bytes = *retainedBytes * 2});
+  }
+
+  /// Charges the color stops that a prepared layer of a color glyph keeps until it is drawn. The
+  /// stops exist twice while it is drawn, with and without their final colors.
+  [[nodiscard]] bool reserveGradientStops(std::size_t stops) {
+    if (stops > kMaximumBytes / (2u * sizeof(GradientStop))) {
+      rejected_ = true;
+      return false;
+    }
+    return reserve({.bytes = 2u * sizeof(GradientStop) * stops, .decodeWork = stops});
   }
 
   /// Tightens aggregate test limits without raising existing capacities.

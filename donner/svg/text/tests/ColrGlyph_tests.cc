@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -459,7 +460,7 @@ TEST(ColrGlyphTest, AppliesForegroundAlphaOnPaletteIndex0xFFFF) {
   EXPECT_DOUBLE_EQ((*layers)[0].foregroundAlpha, 0.5);
 }
 
-TEST(ColrGlyphTest, RejectsTransformInsidePaintGlyph) {
+TEST(ColrGlyphTest, TransformInsidePaintGlyphLeavesOneColorAlone) {
   std::vector<std::uint8_t> fontBytes = BaseFontBytes();
   ASSERT_FALSE(fontBytes.empty());
   const std::vector<std::uint8_t> cpal = BuildCpalTable({css::RGBA(0x10, 0xA0, 0x20, 0xFF)});
@@ -484,7 +485,11 @@ TEST(ColrGlyphTest, RejectsTransformInsidePaintGlyph) {
   FontManager manager(registry);
   const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
   ASSERT_TRUE(static_cast<bool>(font));
-  EXPECT_EQ(QueryColrGlyphLayers(manager, font, 1), std::nullopt);
+  const auto layers = QueryColrGlyphLayers(manager, font, 1);
+  ASSERT_THAT(layers, Optional(SizeIs(1u)));
+  EXPECT_THAT(layers->front().glyphFromLayer.isIdentity(), testing::IsTrue())
+      << "The transform is for the paint, not for the outline";
+  EXPECT_THAT(layers->front().color, Optional(css::RGBA(0x10, 0xA0, 0x20, 0xFF)));
 }
 
 /// Query glyph 1 of a font in which glyphs 1 and 3 are glyph 2 in one color, with a clip list.
@@ -603,6 +608,235 @@ TEST(ColrGlyphTest, RejectsMalformedClipLists) {
   EXPECT_THAT(QueryWithClipList(BuildClipList(1u, 1u, {0, 400, 300, 0})), Eq(std::nullopt));
   EXPECT_THAT(QueryWithClipList(BuildClipList(1u, 1u, sides, /*boxFormat=*/2u)), Eq(std::nullopt))
       << "The box varies with the axes of the font";
+}
+
+/// Values of a `ColorStop` record: offset and alpha in units of 1/16384, and the palette index.
+struct TestStop {
+  std::int16_t offset = 0;
+  std::uint16_t paletteIndex = 0;
+  std::int16_t alpha = 0x4000;
+};
+
+constexpr css::RGBA kGreen(0x10, 0xA0, 0x20, 0xFF);
+constexpr css::RGBA kBlue(0x20, 0x30, 0xF0, 0xFF);
+
+/// Query a color glyph that is the outline of glyph 2 with a gradient.
+/// @param format Format of the gradient table: 4 for linear, 6 for radial.
+/// @param geometry Points and radii of the gradient table.
+/// @param stops Color stops, whose palette is \ref kGreen and \ref kBlue.
+/// @param extend Extend mode of the color line.
+/// @param translate Offset of a `PaintTranslate` between the outline and the gradient.
+/// @param[in,out] paintsRead Passed on to \ref QueryColrGlyphLayers.
+std::optional<std::vector<ColrGlyphLayer>> QueryGradient(
+    std::uint8_t format, const std::array<std::int16_t, 6>& geometry,
+    const std::vector<TestStop>& stops, std::uint8_t extend = 0u,
+    std::optional<std::array<std::int16_t, 2>> translate = std::nullopt,
+    std::size_t* paintsRead = nullptr) {
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, 0u);
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, 10u);
+  colr.push_back(10u);
+  AppendBe24(colr, 6u);
+  tests::AppendBe16(colr, 2u);
+  if (translate) {
+    colr.push_back(14u);
+    AppendBe24(colr, 8u);
+    tests::AppendBe16(colr, static_cast<std::uint16_t>((*translate)[0]));
+    tests::AppendBe16(colr, static_cast<std::uint16_t>((*translate)[1]));
+  }
+  colr.push_back(format);
+  AppendBe24(colr, 16u);
+  for (const std::int16_t value : geometry) {
+    tests::AppendBe16(colr, static_cast<std::uint16_t>(value));
+  }
+  colr.push_back(extend);
+  tests::AppendBe16(colr, static_cast<std::uint16_t>(stops.size()));
+  for (const TestStop& stop : stops) {
+    tests::AppendBe16(colr, static_cast<std::uint16_t>(stop.offset));
+    tests::AppendBe16(colr, stop.paletteIndex);
+    tests::AppendBe16(colr, static_cast<std::uint16_t>(stop.alpha));
+  }
+
+  std::vector<std::uint8_t> fontBytes =
+      tests::WithSfntTable(BaseFontBytes(), "CPAL", BuildCpalTable({kGreen, kBlue}));
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  EXPECT_THAT(static_cast<bool>(font), testing::IsTrue());
+  return QueryColrGlyphLayers(manager, font, 1, paintsRead);
+}
+
+/// The gradient of the only layer, or an empty gradient with a test failure.
+InlineGradient OnlyGradient(const std::optional<std::vector<ColrGlyphLayer>>& layers) {
+  if (!layers || layers->size() != 1u || !layers->front().gradient) {
+    ADD_FAILURE() << "Expected one layer with a gradient";
+    return {};
+  }
+  EXPECT_THAT(layers->front().glyphIndex, Eq(2));
+  return *layers->front().gradient;
+}
+
+/// Matches a stop with an offset, a color and an opacity.
+MATCHER_P3(StopIs, offset, color, opacity, "") {
+  return std::abs(arg.offset - static_cast<float>(offset)) < 1e-6f && arg.color == color &&
+         std::abs(arg.opacity - static_cast<float>(opacity)) < 1e-4f;
+}
+
+const std::vector<TestStop> kTwoStops = {{0, 0u}, {0x4000, 1u}};
+constexpr std::array<std::int16_t, 6> kLinear = {0, 0, 100, 0, 0, 100};
+
+/// Matches the result for a color glyph that paints nothing.
+MATCHER(PaintsNothing, "") {
+  return arg.has_value() && arg->empty();
+}
+
+TEST(ColrGlyphTest, ReadsLinearGradient) {
+  const InlineGradient gradient =
+      OnlyGradient(QueryGradient(4u, {10, 20, 110, 20, 10, 80}, kTwoStops));
+  EXPECT_THAT(gradient.type, Eq(InlineGradient::Type::Linear));
+  EXPECT_THAT(gradient.start, Eq(Vector2d(10, 20)));
+  EXPECT_THAT(gradient.end, Eq(Vector2d(110, 20)));
+  EXPECT_THAT(gradient.spreadMethod, Eq(GradientSpreadMethod::Pad));
+  EXPECT_THAT(gradient.stops, testing::ElementsAre(StopIs(0.0, css::Color(kGreen), 1.0),
+                                                   StopIs(1.0, css::Color(kBlue), 1.0)));
+}
+
+TEST(ColrGlyphTest, LinearGradientRunsAcrossItsThirdPoint) {
+  // Lines of one color are parallel to the line from p0 to p2, which is at 45 degrees.
+  const InlineGradient gradient =
+      OnlyGradient(QueryGradient(4u, {0, 0, 100, 0, 50, 50}, kTwoStops));
+  EXPECT_THAT(gradient.start, Eq(Vector2d(0, 0)));
+  EXPECT_THAT(gradient.end.x, testing::DoubleNear(50, 1e-9));
+  EXPECT_THAT(gradient.end.y, testing::DoubleNear(-50, 1e-9));
+}
+
+TEST(ColrGlyphTest, GradientStopsAreSortedAndScaled) {
+  const InlineGradient gradient = OnlyGradient(
+      QueryGradient(4u, kLinear, {{0x6000, 1u}, {0x2000, 0u}, {0x4000, 0xFFFFu, 0x2000}}, 1u));
+  // The offsets are 0.5, 1 and 1.5, and the interval between them is what repeats.
+  EXPECT_THAT(gradient.start, Eq(Vector2d(50, 0)));
+  EXPECT_THAT(gradient.end, Eq(Vector2d(150, 0)));
+  EXPECT_THAT(gradient.spreadMethod, Eq(GradientSpreadMethod::Repeat));
+  EXPECT_THAT(gradient.stops,
+              testing::ElementsAre(StopIs(0.0, css::Color(kGreen), 1.0),
+                                   StopIs(0.5, css::Color(css::Color::CurrentColor()), 0.5),
+                                   StopIs(1.0, css::Color(kBlue), 1.0)));
+}
+
+TEST(ColrGlyphTest, GradientWithOneStopHasOneColor) {
+  const InlineGradient gradient = OnlyGradient(QueryGradient(4u, kLinear, {{0x2000, 1u}}, 2u));
+  EXPECT_THAT(gradient.spreadMethod, Eq(GradientSpreadMethod::Pad));
+  EXPECT_THAT(gradient.stops, testing::ElementsAre(StopIs(0.0, css::Color(kBlue), 1.0),
+                                                   StopIs(1.0, css::Color(kBlue), 1.0)));
+}
+
+TEST(ColrGlyphTest, GradientStopsAtOneOffsetMakeAnEdge) {
+  const std::vector<TestStop> stops = {{0x2000, 0u}, {0x2000, 1u}};
+  const InlineGradient gradient = OnlyGradient(QueryGradient(4u, kLinear, stops));
+  EXPECT_THAT(gradient.start, Eq(Vector2d(0, 0)));
+  EXPECT_THAT(gradient.end, Eq(Vector2d(100, 0)));
+  EXPECT_THAT(gradient.stops, testing::ElementsAre(StopIs(0.0, css::Color(kGreen), 1.0),
+                                                   StopIs(0.5, css::Color(kGreen), 1.0),
+                                                   StopIs(0.5, css::Color(kBlue), 1.0),
+                                                   StopIs(1.0, css::Color(kBlue), 1.0)));
+
+  // An edge outside 0 to 1 makes the gradient longer.
+  const InlineGradient after =
+      OnlyGradient(QueryGradient(4u, kLinear, {{0x6000, 0u}, {0x6000, 1u}}));
+  EXPECT_THAT(after.start, Eq(Vector2d(0, 0)));
+  EXPECT_THAT(after.end, Eq(Vector2d(150, 0)));
+  ASSERT_THAT(after.stops, SizeIs(testing::Ge(3u)));
+  EXPECT_THAT(after.stops[2], StopIs(1.0, css::Color(kBlue), 1.0));
+  const InlineGradient before =
+      OnlyGradient(QueryGradient(4u, kLinear, {{-0x4000, 0u}, {-0x4000, 1u}}));
+  EXPECT_THAT(before.start, Eq(Vector2d(-100, 0)));
+  EXPECT_THAT(before.end, Eq(Vector2d(100, 0)));
+  ASSERT_THAT(before.stops, SizeIs(testing::Ge(2u)));
+  EXPECT_THAT(before.stops[1], StopIs(0.0, css::Color(kGreen), 1.0));
+
+  // The circles of a radial gradient stay as the font gives them.
+  const InlineGradient radial = OnlyGradient(QueryGradient(6u, {0, 0, 0, 0, 0, 100}, stops));
+  EXPECT_THAT(radial.focalRadius, Eq(0.0));
+  EXPECT_THAT(radial.radius, Eq(100.0));
+  ASSERT_THAT(radial.stops, SizeIs(testing::Ge(3u)));
+  EXPECT_THAT(radial.stops[2], StopIs(0.5, css::Color(kBlue), 1.0));
+
+  EXPECT_THAT(QueryGradient(4u, kLinear, stops, 1u), PaintsNothing());
+  EXPECT_THAT(QueryGradient(4u, kLinear, stops, 2u), PaintsNothing());
+}
+
+TEST(ColrGlyphTest, ReadsRadialGradient) {
+  const InlineGradient gradient = OnlyGradient(
+      QueryGradient(6u, {10, 20, 30, 110, 120, 230}, {{0x2000, 0u}, {0x4000, 1u}}, 2u));
+  EXPECT_THAT(gradient.type, Eq(InlineGradient::Type::Radial));
+  EXPECT_THAT(gradient.focal, Eq(Vector2d(60, 70)));
+  EXPECT_THAT(gradient.focalRadius, testing::DoubleNear(130, 1e-9));
+  EXPECT_THAT(gradient.start, Eq(Vector2d(110, 120)));
+  EXPECT_THAT(gradient.radius, testing::DoubleNear(230, 1e-9));
+  EXPECT_THAT(gradient.spreadMethod, Eq(GradientSpreadMethod::Reflect));
+}
+
+TEST(ColrGlyphTest, RadialGradientCanEndInAPoint) {
+  const InlineGradient gradient = OnlyGradient(QueryGradient(6u, {0, 0, 100, 0, 0, 0}, kTwoStops));
+  EXPECT_THAT(gradient.focalRadius, Eq(100.0));
+  EXPECT_THAT(gradient.radius, testing::AllOf(testing::Gt(0.0), testing::Lt(0.1)))
+      << "A radius of zero is one color in SVG";
+}
+
+TEST(ColrGlyphTest, IllFormedGradientsPaintNothing) {
+  EXPECT_THAT(QueryGradient(4u, {5, 5, 5, 5, 9, 9}, kTwoStops), PaintsNothing()) << "p1 is p0";
+  EXPECT_THAT(QueryGradient(4u, {5, 5, 9, 9, 5, 5}, kTwoStops), PaintsNothing()) << "p2 is p0";
+  EXPECT_THAT(QueryGradient(4u, {0, 0, 10, 10, -20, -20}, kTwoStops), PaintsNothing())
+      << "The lines to p1 and p2 are parallel";
+  EXPECT_THAT(QueryGradient(6u, {5, 5, 7, 5, 5, 7}, kTwoStops), PaintsNothing()) << "Same circles";
+  EXPECT_THAT(QueryGradient(6u, {0, 0, 0, 9, 9, 0}, kTwoStops), PaintsNothing()) << "No radius";
+  EXPECT_THAT(QueryGradient(4u, kLinear, {}), PaintsNothing()) << "No stops";
+}
+
+TEST(ColrGlyphTest, RejectsGradientsThatCannotBeDrawnAsAsked) {
+  EXPECT_THAT(QueryGradient(6u, {0, 0, 0, 0, 0, 100}, {{-0x4000, 0u}, {0x4000, 1u}}),
+              Eq(std::nullopt))
+      << "The first stop has a negative radius";
+  EXPECT_THAT(QueryGradient(4u, kLinear, {{0, 0u}, {0x4000, 2u}}), Eq(std::nullopt))
+      << "The palette has two colors";
+  EXPECT_THAT(QueryGradient(4u, kLinear, std::vector<TestStop>(4097u)), Eq(std::nullopt))
+      << "Too many stops";
+}
+
+TEST(ColrGlyphTest, CountsTheColorStopsThatItReads) {
+  std::size_t paintsRead = 0;
+  EXPECT_THAT(QueryGradient(4u, kLinear, {{0, 0u}, {0x2000, 1u}, {0x4000, 0u}}, 0u, std::nullopt,
+                            &paintsRead),
+              Optional(SizeIs(1)));
+  EXPECT_THAT(paintsRead, Eq(5u)) << "PaintGlyph, the gradient and three stops";
+  paintsRead = 0;
+  EXPECT_THAT(QueryGradient(4u, kLinear, {{0, 0u}, {0x2000, 1u}, {0x3000, 0u}, {0x4000, 2u}}, 0u,
+                            std::nullopt, &paintsRead),
+              Eq(std::nullopt))
+      << "The last stop is not in the palette";
+  EXPECT_THAT(paintsRead, Eq(6u)) << "Stops of a refused gradient must count";
+}
+
+TEST(ColrGlyphTest, TransformBelowTheOutlineMovesOnlyTheGradient) {
+  const auto layers =
+      QueryGradient(4u, kLinear, kTwoStops, 0u, std::array<std::int16_t, 2>{30, -40});
+  ASSERT_THAT(OnlyGradient(layers).end, Eq(Vector2d(100, 0)));
+  EXPECT_THAT(layers->front().glyphFromLayer.isIdentity(), testing::IsTrue());
+  EXPECT_THAT(layers->front().glyphFromGradient.transformPosition(Vector2d(1, 2)),
+              Eq(Vector2d(31, -38)));
+}
+
+TEST(ColrGlyphTest, GradientStopsGetTheColorOfTheText) {
+  InlineGradient gradient;
+  gradient.stops = {{0.0f, css::Color(css::RGBA(10, 20, 30, 200)), 1.0f},
+                    {1.0f, css::Color(css::Color::CurrentColor()), 0.5f}};
+  EXPECT_THAT(ResolveColrGradientColors(gradient, css::RGBA(1, 2, 3, 100), 0.5).stops,
+              testing::ElementsAre(StopIs(0.0, css::Color(css::RGBA(10, 20, 30, 100)), 1.0),
+                                   StopIs(1.0, css::Color(css::RGBA(1, 2, 3, 50)), 1.0)));
+  EXPECT_THAT(ResolveColrGradientColors(gradient, std::nullopt, 1.0).stops.back(),
+              StopIs(1.0, css::Color(css::RGBA(0, 0, 0, 0)), 1.0));
 }
 
 TEST(ColrGlyphTest, ReadsClipBoxesOfNestedGlyphs) {

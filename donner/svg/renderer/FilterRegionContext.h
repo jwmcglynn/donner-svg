@@ -193,7 +193,8 @@ struct FilterInputMarginBuilder {
     const double* m = deviceFromFilter.data;
     const double userX = axisPixels.x / scale.x;
     const double userY = axisPixels.y / scale.y;
-    // A slanted reach can exceed the per-axis radius bound; the raster layout bounds it later.
+    // INVARIANT: A slanted reach can exceed the per-axis radius bound, so cap it at the largest
+    // filter surface. The raster layout bounds it later.
     const double limit = static_cast<double>(components::kMaximumFilterSurfaceDimension);
     const auto device = [&](double reach, double axisReach) {
       return std::isfinite(reach) ? std::clamp(reach, axisReach, std::max(axisReach, limit))
@@ -345,7 +346,6 @@ struct FilterInputMarginBuilder {
     const Box2d source = Box2d::FromXYWH(input->x->value, input->y->value, input->width->value,
                                          input->height->value);
     margin.userCapture = margin.userCapture ? Box2d::Union(*margin.userCapture, source) : source;
-    // The primitives before the tile read past its source subregion.
     margin.captureReach = Vector2d(std::max(margin.captureReach.x, margin.pixels.x),
                                    std::max(margin.captureReach.y, margin.pixels.y));
   }
@@ -534,7 +534,7 @@ inline bool FilterOutputIsBlurred(const components::FilterGraph& graph, const Ve
   for (size_t index = 0; index < graph.nodes.size(); ++index) {
     const components::FilterNode& node = graph.nodes[index];
     if (std::holds_alternative<components::filter_primitive::Flood>(node.primitive)) {
-      // A generator does not inherit the previous node's blur.
+      // INVARIANT: feFlood reads no input, so it must not inherit the blur of the previous node.
       continue;
     }
     const size_t slots = BlurPathInputCount(node, splitShadow && index + 1 == graph.nodes.size());
@@ -1393,7 +1393,8 @@ struct FilterRegionContext {
   /// @param input Input reference.
   Box2d resolveInputSubregion(const FilterInput& input) const {
     if (const auto* named = std::get_if<FilterInput::Named>(&input.value)) {
-      // The latest recorded primitive with the name wins, as it does for the result itself.
+      // SPEC: Filter Effects 1, section 9.2 (Common filter primitive attributes): a reference to a
+      // repeated result name uses the closest preceding primitive with that name.
       for (std::size_t index = namedSubregions_.size(); index-- > 0;) {
         if (namedSubregions_[index].result == named->name) {
           return namedSubregions_[index].bounds;
