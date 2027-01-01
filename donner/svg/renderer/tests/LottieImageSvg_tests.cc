@@ -82,8 +82,9 @@ void AppendLe32(std::vector<uint8_t>& out, uint32_t value) {
   out.push_back(static_cast<uint8_t>((value >> 24u) & 0xFFu));
 }
 
-std::vector<uint8_t> BuildStoredDotLottieZip(std::string_view animationJson) {
-  constexpr std::string_view kManifest = R"({"version":"1","animations":[{"id":"a"}]})";
+std::vector<uint8_t> BuildStoredDotLottieZip(
+    std::string_view animationJson,
+    std::string_view manifest = R"({"version":"1","animations":[{"id":"a"}]})") {
   struct Entry {
     std::string_view name;
     std::string_view data;
@@ -91,7 +92,7 @@ std::vector<uint8_t> BuildStoredDotLottieZip(std::string_view animationJson) {
     uint32_t offset = 0;
   };
   std::vector<Entry> entries = {
-      {.name = "manifest.json", .data = kManifest},
+      {.name = "manifest.json", .data = manifest},
       {.name = "animations/a.json", .data = animationJson},
   };
   std::vector<uint8_t> zip;
@@ -368,14 +369,16 @@ constexpr std::string_view kTooDeepLottie = R"({
 /// Expects that a mask of a white rectangle and an image of \p animation with \p attributes shows
 /// its green element, or nothing of it if not \p shown.
 void ExpectMaskWithLottieImage(std::string_view animation, std::string_view attributes, bool shown,
-                               std::string_view label) {
+                               std::string_view label,
+                               std::string_view type = "application/lottie+json") {
   SCOPED_TRACE(label);
   const std::string svg =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">)"
       R"(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="32">)"
       R"(<rect width="64" height="32" fill="white"/>)"
-      R"(<image href="data:application/lottie+json;base64,)" +
-      EncodeBase64Data(ToBytes(animation)) + "\" " + std::string(attributes) +
+      R"(<image href="data:)" +
+      std::string(type) + ";base64," + EncodeBase64Data(ToBytes(animation)) + "\" " +
+      std::string(attributes) +
       R"svg(/></mask><rect width="64" height="32" fill="green" mask="url(#m)"/></svg>)svg";
   SVGDocument document = ParseSvgOrFail(svg);
   ExpectSvgMatchesOracle(
@@ -393,6 +396,21 @@ TEST(LottieImageSvgTest, MaskWithARefusedAnimationHidesItsElement) {
   ExpectMaskWithLottieImage(R"({"fr":1000,"ip":0,"op":30,"w":64,"h":32,"layers":[]})", kSize,
                             /*shown=*/false, "lottie_mask_refused");
   ExpectMaskWithLottieImage(R"({"fr":)", kSize, /*shown=*/true, "lottie_mask_broken");
+}
+
+/// The list of animations in a `.lottie` file has limits of its own.
+TEST(LottieImageSvgTest, MaskWithAnAnimationInAFileWithARefusedManifestHidesItsElement) {
+  const auto expectMask = [](std::string_view more, bool shown, std::string_view label) {
+    const std::vector<uint8_t> file = BuildStoredDotLottieZip(
+        R"({"fr":30,"ip":0,"op":30,"w":64,"h":32,"layers":[]})",
+        R"({"version":"1","animations":[{"id":"a"}],"x":)" + std::string(more) + "}");
+    ExpectMaskWithLottieImage(std::string(file.begin(), file.end()), R"(width="64" height="32")",
+                              shown, label, "application/zip+dotlottie");
+  };
+  expectMask("[]", /*shown=*/true, "lottie_mask_manifest");
+  expectMask(std::string(40, '[') + std::string(40, ']'), /*shown=*/false,
+             "lottie_mask_manifest_refused");
+  expectMask("[", /*shown=*/true, "lottie_mask_manifest_broken");
 }
 
 /// The same for an animation that is drawn only in part, but not if the image has no size to show

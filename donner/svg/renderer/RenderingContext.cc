@@ -530,15 +530,29 @@ public:
   }
 
   /// Whether a limit refused an animation of \p text, of an element in it, or of a path that its
-  /// characters are on.
-  bool lacksTextAnimation(EntityHandle text) const {
+  /// characters are on. Values that they inherit from around the text count if \p withInherited.
+  bool lacksTextAnimation(EntityHandle text, bool withInherited) const {
     bool isLost = false;
     donner::components::ForAllChildrenRecursive(text, [&](EntityHandle element) {
       const auto* path = element.try_get<TextPathLaidOutTargetComponent>();
-      isLost = isLost || HasLostAnimation(registry_, element.entity()) ||
-               (path && path->target != entt::null && HasLostAnimation(registry_, path->target));
+      isLost = isLost || HasLostAnimation(registry_, element.entity(), withInherited) ||
+               (path && path->target != entt::null &&
+                HasLostAnimation(registry_, path->target, /*withInherited=*/false));
     });
     return isLost;
+  }
+
+  /// Whether \p element can lack a value that the element in the document inherits. An instance
+  /// that a `<use>` creates inherits from the `<use>`, which counts on its own.
+  bool canLackInheritedAnimation(EntityHandle element) const {
+    if (registry_.view<const LostInheritedAnimationTag>().empty()) {
+      return false;
+    }
+    Entity entity = element.entity();
+    while (entity != entt::null && !registry_.all_of<ShadowTreeRootComponent>(entity)) {
+      entity = registry_.get<donner::components::TreeComponent>(entity).parent();
+    }
+    return entity == entt::null;
   }
 
   /// Whether a limit refused an animation of \p element, which can be an instance of the element.
@@ -548,8 +562,10 @@ public:
     }
     const auto* shadow = element.try_get<ShadowEntityComponent>();
     const EntityHandle data = shadow ? EntityHandle(registry_, shadow->lightEntity) : element;
-    return data.all_of<TextRootComponent>() ? lacksTextAnimation(data)
-                                            : HasLostAnimation(registry_, data.entity());
+    const bool withInherited = canLackInheritedAnimation(element);
+    return data.all_of<TextRootComponent>()
+               ? lacksTextAnimation(data, withInherited)
+               : HasLostAnimation(registry_, data.entity(), withInherited);
   }
 
   /// Counts \p element if it lacks an animation and \p isDrawn. An animation can change whether the
@@ -694,7 +710,7 @@ public:
     }
 
     const std::size_t lostAnimationsBefore =
-        countLostAnimation(dataHandle, /*isDrawn=*/!isShadowOnlyInLightTree);
+        countLostAnimation(EntityHandle(registry_, treeEntity), !isShadowOnlyInLightTree);
 
     const auto& styleComponent = registry_.get<ComputedStyleComponent>(styleEntity);
     const auto& properties = *styleComponent.properties();
@@ -2174,7 +2190,8 @@ public:
     }
     const auto* shadow = entity.try_get<ShadowEntityComponent>();
     const EntityHandle data = shadow ? EntityHandle(registry_, shadow->lightEntity) : entity;
-    return (documentLostStylesheet_ || LacksRefusedValues(entity, data) || lacksAnimation(data)) &&
+    return (documentLostStylesheet_ || LacksRefusedValues(entity, data) ||
+            lacksAnimation(entity)) &&
            isClipShape(data);
   }
 
@@ -2186,6 +2203,11 @@ public:
         !(clipChildIsVisible(*style->properties(), enforceVisibility) || lacksAnimation(entity))) {
       return;
     }
+    appendRefusedClipRecord(collection);
+  }
+
+  /// Adds an empty clip child, and marks the clip as refused.
+  void appendRefusedClipRecord(ClipPathCollection& collection) {
     // INVARIANT: Every clip child has a record, or a clip path that lost its only child has no list
     // to hold the mark.
     appendClipShapeEntry(emptyClipGeometry_, Transform2d(), ClipRule::NonZero, false,
@@ -2217,6 +2239,7 @@ public:
       return;
     }
     if (!collectNestedClipForEntity(entity, geometry->path, collection)) {
+      collection.geometryRefused = collection.geometryRefused || isRefusedClipChild(entity);
       collection.valid = false;
       return;
     }
@@ -2360,6 +2383,7 @@ public:
     const ClipTransformBounds savedTransformBounds = collection.transformBounds;
     const bool hadChildren = collection.hasAnyChildren;
     const bool savedContentRefused = collection.contentRefused;
+    const bool savedGeometryRefused = collection.geometryRefused;
     appendClipChildGeometryAndUse(child, collection);
     if (!collection.valid) {
       collection.entries.erase(collection.entries.begin() + entryCount, collection.entries.end());
@@ -2369,6 +2393,9 @@ public:
       if (!collection.state.budgetExceeded) {
         collection.contentRefused = savedContentRefused;
         collection.valid = true;
+        if (collection.geometryRefused && !savedGeometryRefused) {
+          appendRefusedClipRecord(collection);
+        }
       }
     }
   }

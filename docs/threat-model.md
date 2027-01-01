@@ -180,6 +180,22 @@ and live intermediate memory. The default frame-memory ceiling is 128 MiB for We
 256 MiB for native rendering. New allocation and dispatch paths must check the applicable budget
 before work begins; a limit in a later rendering stage does not cover earlier work.
 
+### Limits and errors in masks {#ThreatModelMaskLimits}
+
+A mask that lacks a part because of a limit hides the element that it is applied to, because the part
+could have hidden the element. An error of the document is different: it has a defined result, and the
+mask shows that result. These cases are easy to confuse:
+
+- A `calc()` with more than 512 parts, or nested more than 64 deep, is an error. CSS Values and Units
+  treats such a calculation as invalid, so its declaration is ignored. CSS requires support for 32
+  parts and 32 levels.
+- A relative URL in a style sheet from a `data:` URL is an error, because such a sheet has no base
+  URL. A style sheet whose own URL is longer than 4,096 bytes is not loaded, which is a limit.
+- A file that uses itself through other files, without an end, reaches the limit of 64 loaded files,
+  so the `<use>` that is refused counts as a limit.
+- An event that a limit refused is not a part of the document. The document stays as it was before the
+  event.
+
 ## Editor boundaries {#ThreatModelEditor}
 
 The v0.8 editor parses and renders untrusted SVG in its own process. A document can therefore reach

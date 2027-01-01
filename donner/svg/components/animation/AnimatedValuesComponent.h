@@ -54,6 +54,13 @@ inline bool HasAnimationState(const Registry& registry) {
  */
 struct LostAnimationTag {};
 
+/**
+ * Marks an element that inherits and uses the value of a property whose animation is lost on an
+ * element around it, see \ref LostAnimationTag. An instance that a `<use>` creates inherits from
+ * the `<use>` instead.
+ */
+struct LostInheritedAnimationTag {};
+
 /// Whether \ref HasLostAnimation can be true for an element. The work does not depend on the number
 /// of elements.
 /// @param registry Document registry.
@@ -67,8 +74,10 @@ inline bool HasAnyLostAnimation(const Registry& registry) {
 /// were sampled or when a length among them was resolved.
 /// @param registry Document registry.
 /// @param entity Element with the animation, not an instance of it.
-inline bool HasLostAnimation(const Registry& registry, Entity entity) {
-  if (registry.all_of<LostAnimationTag>(entity)) {
+/// @param withInherited Whether a value that the element inherits counts too.
+inline bool HasLostAnimation(const Registry& registry, Entity entity, bool withInherited = true) {
+  if (registry.all_of<LostAnimationTag>(entity) ||
+      (withInherited && registry.all_of<LostInheritedAnimationTag>(entity))) {
     return true;
   }
   const auto* values = registry.try_get<AnimatedValuesComponent>(entity);

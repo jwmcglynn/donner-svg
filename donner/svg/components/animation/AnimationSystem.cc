@@ -767,6 +767,20 @@ bool ProcessAnimation(Registry& registry, Entity entity, double documentTime,
       resourceBudget);
 }
 
+/// \ref ProcessAnimation, which also records whether a limit refused a value of \p entity.
+bool ProcessAnimationAndRecordLoss(Registry& registry, Entity entity, double documentTime,
+                                   AnimationResourceBudget& resourceBudget,
+                                   VectorMap<Entity, std::string>& motionBases,
+                                   ContextualRecipes& recipes,
+                                   std::span<const Entity> documentAnimations) {
+  const std::size_t refusedBefore = resourceBudget.refusedValues();
+  const bool isWithinLimits = ProcessAnimation(registry, entity, documentTime, resourceBudget,
+                                               motionBases, recipes, documentAnimations);
+  registry.get<AnimationStateComponent>(entity).lacksValue =
+      resourceBudget.refusedValues() != refusedBefore;
+  return isWithinLimits;
+}
+
 void ClearSampledAnimationValues(Registry& registry, VectorSet<Entity>* invalidatedText = nullptr) {
   bool hadPathLength = false;
   for (auto [entity, values] : registry.view<AnimatedValuesComponent>().each()) {
@@ -1243,8 +1257,8 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
       recipes.clear();
       publishedRecipes = true;
     }
-    if (!ProcessAnimation(registry, animations[index], documentTime, resourceBudget, motionBases,
-                          recipes, documentAnimations)) {
+    if (!ProcessAnimationAndRecordLoss(registry, animations[index], documentTime, resourceBudget,
+                                       motionBases, recipes, documentAnimations)) {
       ClearSampledAnimationValues(registry, &invalidatedText);
       recipes.clear();
       publishedRecipes = true;

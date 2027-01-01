@@ -43,8 +43,7 @@ namespace donner::svg::components {
 namespace {
 
 std::string CopyMotionSource(std::string_view source, AnimationResourceBudget& budget) {
-  if (source.size() > AnimationResourceBudget::kMaximumPathValueBytes ||
-      !budget.reserveGeometryWork(source.size())) {
+  if (!budget.admitPathValue(source.size()) || !budget.reserveGeometryWork(source.size())) {
     return {};
   }
   return std::string(source);
@@ -52,8 +51,8 @@ std::string CopyMotionSource(std::string_view source, AnimationResourceBudget& b
 
 std::optional<Path> CopyMotionSpline(const Path& spline, AnimationResourceBudget& budget) {
   const auto bytes = spline.retainedBytes();
-  if (!bytes || *bytes > AnimationResourceBudget::kMaximumPathValueBytes ||
-      !budget.reserveOutput(*bytes) || !budget.reserveGeometryWork(spline.verbCount())) {
+  if (!bytes || !budget.admitPathValue(*bytes) || !budget.reserveOutput(*bytes) ||
+      !budget.reserveGeometryWork(spline.verbCount())) {
     return std::nullopt;
   }
   return spline;
@@ -319,8 +318,7 @@ std::optional<std::vector<Vector2d>> ParseAnimatedPolyPoints(Registry& registry,
     return std::nullopt;
   }
   hasOverride = true;
-  if (it->second.size() > AnimationResourceBudget::kMaximumPathValueBytes ||
-      !budget.reserveSourceBytes(it->second.size())) {
+  if (!budget.admitPathValue(it->second.size()) || !budget.reserveSourceBytes(it->second.size())) {
     return std::nullopt;
   }
   const auto parsed = parser::PointsListParser::Parse(it->second);

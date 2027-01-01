@@ -141,6 +141,11 @@ The resource loader remains the trust boundary for external imports. It controls
 secure processing modes and the editor do not provide an external loader. Import cycles, invalid
 UTF-8, disallowed media types and exhausted fetch budgets are diagnosed and skipped.
 
+A `calc()` with more than 512 parts, or nested more than 64 deep, makes its declaration invalid, as
+CSS Values and Units requires. An `<?xml-stylesheet?>` instruction with more than 64
+pseudo-attributes, or with one that is too long, is ignored with a warning. Both limits of the
+instruction count as a lost style sheet for masks.
+
 ## Performance and Observability
 
 The rule index, ancestor filter, immutable records and matched-properties cache reduce ordinary

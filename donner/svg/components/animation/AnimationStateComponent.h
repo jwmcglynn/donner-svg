@@ -63,6 +63,9 @@ struct AnimationStateComponent {
 
   /// Computed active duration in seconds.
   double activeDuration = 0.0;
+
+  /// Whether a limit refused a value that this animation needs at the time of the frame.
+  bool lacksValue = false;
 };
 
 }  // namespace donner::svg::components
