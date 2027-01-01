@@ -7,6 +7,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "donner/svg/SVGDocumentHandle.h"
 #include "donner/svg/components/AttachedIdLookup.h"
@@ -64,6 +65,9 @@ struct ImportedGradientStore {
   /// one long URL, and this avoids hashing it for each of them.
   std::unordered_map<const char*, AuthoredReference> authored;
   std::uint64_t pass = 1;
+  /// Documents that the current pass could not prepare, see \ref ImportedGradients::LoadMissed.
+  std::vector<SVGDocumentHandle> unprepared;
+  bool isLoading = false;  //!< Whether \ref ImportedGradients::LoadMissed is running.
 
   std::optional<Entity> findAuthored(const RcString& href) const {
     const auto it = authored.find(href.data());
@@ -111,14 +115,26 @@ std::uint64_t PreparationCount(const Registry& document) {
   return state != nullptr ? state->counters.fullRebuilds + state->counters.retainedUpdates : 0;
 }
 
+/// Whether \p document was prepared with other media settings than \p media.
+bool HasOtherMedia(const Registry& document, const css::MediaEnvironment& media) {
+  const auto& context = document.ctx().get<SVGDocumentContext>();
+  return context.mediaSettings != media.settings || context.mediaViewport != media.viewportSize;
+}
+
+/// Whether \ref PrepareDocument has anything to do.
+bool NeedsPreparation(const Registry& host, Registry& document) {
+  const auto* state = document.ctx().find<RenderTreeState>();
+  return state == nullptr || state->needsFullStyleRecompute || state->needsFullRebuild ||
+         HasOtherMedia(document, DocumentMediaEnvironment(host)) ||
+         !document.view<DirtyFlagsComponent>().empty();
+}
+
 /// Compute the styles and the layout of \p document with the media settings of \p host. This does
 /// nothing if neither of them changed since the last time.
 void PrepareDocument(const Registry& host, Registry& document) {
   const css::MediaEnvironment media = DocumentMediaEnvironment(host);
-  const auto& documentContext = document.ctx().get<SVGDocumentContext>();
   RenderingContext context(document);
-  if (documentContext.mediaSettings != media.settings ||
-      documentContext.mediaViewport != media.viewportSize) {
+  if (HasOtherMedia(document, media)) {
     std::ignore = context.setMedia(media.settings, media.viewportSize);
   }
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
@@ -134,16 +150,24 @@ bool HasLostStylesheetIn(const std::optional<SVGDocumentHandle>& document) {
   return HasLostStylesheet(access.registry());
 }
 
-/// Load and prepare the document in the `data:` URL of \p reference, once in each pass.
-void UpdateDocument(Registry& registry, const Reference& reference, ImportedDocument& imported,
-                    ParseWarningSink& warningSink) {
+/// Load and prepare the document that \p reference names, once in each pass. What needs code of the
+/// application is left to \ref ImportedGradients::LoadMissed.
+void UpdateDocument(Registry& registry, const Reference& reference, ImportedGradientStore& store,
+                    ImportedDocument& imported, ParseWarningSink& warningSink) {
   auto* resources = registry.ctx().find<ResourceManagerContext>();
   std::optional<SVGDocumentHandle> document =
-      resources != nullptr ? resources->loadPaintServerDocument(reference, warningSink)
-                           : std::nullopt;
+      resources != nullptr && !resources->deferPaintServerDocument(reference)
+          ? resources->loadPaintServerDocument(reference, warningSink)
+          : std::nullopt;
   std::uint64_t preparations = 0;
   if (document) {
     const DocumentWriteAccess access = (*document)->write();
+    // INVARIANT: A document from the parser of the application can have callbacks too, and the
+    // application can change it later. Prepare it only outside a pass, and keep the copies so far.
+    if (!resources->svgParseCallbackIsBuiltIn() && NeedsPreparation(registry, access.registry())) {
+      store.unprepared.push_back(*document);
+      return;
+    }
     PrepareDocument(registry, access.registry());
     preparations = PreparationCount(access.registry());
   }
@@ -259,6 +283,7 @@ void ImportedGradients::BeginPass(Registry& registry) {
   if (auto* store = registry.ctx().find<ImportedGradientStore>()) {
     ++store->pass;
     store->authored.clear();
+    store->unprepared.clear();
   }
   if (auto* resources = registry.ctx().find<ResourceManagerContext>()) {
     resources->beginPaintServerPass();
@@ -272,6 +297,33 @@ void ImportedGradients::EndPass(Registry& registry) {
       it = it->second.gradients.empty() ? store->documents.erase(it) : std::next(it);
     }
   }
+}
+
+bool ImportedGradients::LoadMissed(Registry& registry, ParseWarningSink& warningSink) {
+  auto* store = registry.ctx().find<ImportedGradientStore>();
+  auto* resources = registry.ctx().find<ResourceManagerContext>();
+  // INVARIANT: A pass that starts while this runs loads nothing itself. This call already does.
+  if (store == nullptr || resources == nullptr || store->isLoading) {
+    return false;
+  }
+  std::vector<SVGDocumentHandle> documents = std::exchange(store->unprepared, {});
+  const std::vector<Reference> missed = resources->takeMissedPaintServers();
+  if (documents.empty() && missed.empty()) {
+    return false;
+  }
+  store->isLoading = true;
+  for (const Reference& reference : missed) {
+    if (auto document = resources->loadPaintServerDocument(reference, warningSink)) {
+      documents.push_back(std::move(*document));
+    }
+  }
+  for (const SVGDocumentHandle& document : documents) {
+    const DocumentWriteAccess access = document->write();
+    PrepareDocument(registry, access.registry());
+  }
+  store->isLoading = false;
+  resources->markPaintServersLoaded();
+  return true;
 }
 
 std::optional<ResolvedReference> ImportedGradients::Acquire(Registry& registry,
@@ -298,7 +350,7 @@ std::optional<ResolvedReference> ImportedGradients::Acquire(Registry& registry,
 
   ImportedDocument& document = store->documents[name->url];
   if (document.pass != store->pass) {
-    UpdateDocument(registry, reference, document, warningSink);
+    UpdateDocument(registry, reference, *store, document, warningSink);
     document.pass = store->pass;
   }
   ImportedGradient& gradient = document.gradients[name->id];

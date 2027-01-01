@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -281,6 +282,10 @@ public:
   /// Identity of the resource loader, processing mode and SVG parse callback for derived caches.
   uint64_t cacheGeneration() const { return cacheGeneration_; }
 
+  /// A number that changes with \ref cacheGeneration, and when a paint server in another document
+  /// was loaded or prepared after a pass had left it out.
+  uint64_t contentGeneration() const { return std::max(cacheGeneration_, paintServerGeneration_); }
+
   /// Current processing policy, shared with non-resource document systems.
   ProcessingMode processingMode() const { return processingMode_; }
 
@@ -379,7 +384,24 @@ public:
 
   /// Start a new pass for \ref loadPaintServerDocument. Call this at the start of each pass that
   /// instantiates the render tree.
-  void beginPaintServerPass() { paintServerCachePrepared_ = false; }
+  void beginPaintServerPass() {
+    paintServerCachePrepared_ = false;
+    missedPaintServers_.clear();
+  }
+
+  /**
+   * Whether the document of a paint server must be loaded after the current pass. This is so if it
+   * needs an SVG parse callback that is not built in. Records the reference in that case.
+   *
+   * @param reference Reference to a `data:` URL.
+   */
+  bool deferPaintServerDocument(const Reference& reference);
+
+  /// Get the references that \ref deferPaintServerDocument recorded, and forget them.
+  std::vector<Reference> takeMissedPaintServers();
+
+  /// Change \ref contentGeneration, because paint can look different now.
+  void markPaintServersLoaded() { paintServerGeneration_ = NextCacheGeneration(); }
 
   /**
    * Parse the document in the `data:` URL of \p reference, for a paint server that it defines.
@@ -668,6 +690,12 @@ private:
 
   /// Whether \ref warnAboutPaintServerLimit has warned.
   bool paintServerLimitReported_ = false;
+
+  /// See \ref deferPaintServerDocument. The authored references by the URL of their document.
+  VectorMap<RcString, RcString> missedPaintServers_;
+
+  /// The generation in which a missed paint server was loaded last, see \ref contentGeneration.
+  uint64_t paintServerGeneration_ = 0;
 
   /// External fetch resource-limit accounting.
   mutable FetchSecurityStats fetchSecurityStats_;

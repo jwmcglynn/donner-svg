@@ -1967,6 +1967,29 @@ bool ResourceManagerContext::isPaintServerDocumentRefused(const Reference& refer
          cache->isRefusedByLimit(PaintServerKey(ImageTarget(reference).url));
 }
 
+bool ResourceManagerContext::deferPaintServerDocument(const Reference& reference) {
+  if (!*svgParseCallback_ || svgParseCallbackIsBuiltIn_ || isParserBlockedByWriteAccess()) {
+    return false;
+  }
+  const RcString url = ImageTarget(reference).url;
+  const RcString key = PaintServerKey(url);
+  if (const auto* cache = registry_.ctx().find<SubDocumentCache>();
+      cache != nullptr && (cache->contains(key) || cache->isRejected(key))) {
+    return false;
+  }
+  missedPaintServers_.tryEmplace(url, reference.href);
+  return true;
+}
+
+std::vector<Reference> ResourceManagerContext::takeMissedPaintServers() {
+  std::vector<Reference> result;
+  for (const auto& [url, href] : missedPaintServers_) {
+    result.emplace_back(href);
+  }
+  missedPaintServers_.clear();
+  return result;
+}
+
 std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument(
     const Reference& reference, ParseWarningSink& warningSink) {
   if (!*svgParseCallback_) {

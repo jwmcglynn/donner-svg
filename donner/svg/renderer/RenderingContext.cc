@@ -4,6 +4,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -44,6 +45,7 @@
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationValueMath.h"
+#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
@@ -3882,6 +3884,25 @@ void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& war
   std::ignore = instantiateRenderTreeInterruptibly(verbose, warningSink, {}, std::move(scheduler));
 }
 
+namespace {
+
+/// Add the warnings of a pass to \p destination, except for those in \p reported, which earlier
+/// passes gave. Adds the new ones to \p reported.
+void MergeNewWarnings(const ParseWarningSink& warnings, std::vector<ParseDiagnostic>& reported,
+                      ParseWarningSink& destination) {
+  std::vector<ParseDiagnostic> added;
+  std::copy_if(warnings.warnings().begin(), warnings.warnings().end(), std::back_inserter(added),
+               [&](const ParseDiagnostic& warning) {
+                 return std::find(reported.begin(), reported.end(), warning) == reported.end();
+               });
+  destination.mergeRecorded(added.size(), warnings.warningAttempts(),
+                            warnings.resourceLimitExceeded(),
+                            [&](std::size_t index) { return added[index]; });
+  reported.insert(reported.end(), added.begin(), added.end());
+}
+
+}  // namespace
+
 bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
                                                           ParseWarningSink& warningSink,
                                                           const std::function<bool()>& shouldCancel,
@@ -3890,6 +3911,37 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   // have released elements.
   NodeLifetimeCollector::CollectPutOff(registry_);
   const auto deferral = DeferDetachedNodeCollection(registry_);
+  StyleResourceBudget* const styleWork = StyleResourceBudget::ActiveBudget(registry_);
+  const auto usageBefore =
+      styleWork != nullptr ? std::make_optional(styleWork->frameUsage()) : std::nullopt;
+  // INVARIANT: Limit the passes. Each one can load documents with code of the application, which
+  // can change the document so that the next pass needs others. Those are loaded for the next
+  // frame.
+  constexpr int kMaximumPasses = 8;
+  std::vector<ParseDiagnostic> reported;
+  const auto update = [&] {
+    ParseWarningSink passWarnings = warningSink.remainingAllowance();
+    const bool isUpdated = updateRenderTree(verbose, passWarnings, shouldCancel, scheduler);
+    MergeNewWarnings(passWarnings, reported, warningSink);
+    return isUpdated;
+  };
+  for (int pass = 1; update(); ++pass) {
+    if (pass == kMaximumPasses || !ImportedGradients::LoadMissed(registry_, warningSink)) {
+      ReportOmittedFilters(registry_, warningSink);
+      return true;
+    }
+    // INVARIANT: Only the repeated pass is drawn, so only its work counts for the frame.
+    if (usageBefore) {
+      styleWork->restoreFrameUsage(*usageBefore);
+    }
+    getRenderTreeState(registry_).needsInstanceRebuild = true;
+  }
+  return false;
+}
+
+bool RenderingContext::updateRenderTree(bool verbose, ParseWarningSink& warningSink,
+                                        const std::function<bool()>& shouldCancel,
+                                        const StylePassScheduler& scheduler) {
   if (IsPreparationCancelled(shouldCancel)) {
     return false;
   }
@@ -3904,7 +3956,6 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
 
   if (IsRenderTreeCurrent(renderState, hasDirtyEntities)) {
     renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
-    ReportOmittedFilters(registry_, warningSink);
     return true;
   }
   const StyleResourceBudget::ScopedOccurrenceWork preparationStyleWork(registry_);
@@ -3932,7 +3983,6 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
   renderState.markPreRenderQueriesCurrent();
-  ReportOmittedFilters(registry_, warningSink);
   return true;
 }
 
@@ -6929,6 +6979,46 @@ std::vector<Entity> BuildIsolatedTargetSpine(const Registry& registry, Entity ro
   return isolatedSpine;
 }
 
+/// Whether \p element is drawn when one of \p targets is: it is that element or inside it.
+bool IsDrawnInside(const Registry& registry, Entity element,
+                   const std::unordered_set<Entity>& targets) {
+  for (Entity current = element; current != entt::null;
+       current = registry.get<donner::components::TreeComponent>(current).parent()) {
+    const auto* style = registry.try_get<ComputedStyleComponent>(current);
+    if (style && style->properties()->display.get() == Display::None) {
+      return false;
+    }
+    if (targets.contains(current)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Acquire the gradients of other documents for elements that an `<feImage>` draws. Their instances
+/// are created while the document is drawn, when nothing can be loaded.
+void AcquireFeImagePaint(Registry& registry, ParseWarningSink& warningSink) {
+  std::unordered_set<Entity> targets;
+  for (const auto& [entity, image] : registry.view<const FEImageComponent>().each()) {
+    if (const auto target = Reference(image.href).resolve(registry)) {
+      targets.insert(target->handle.entity());
+    }
+  }
+  if (targets.empty()) {
+    return;
+  }
+  for (const auto& [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
+    for (const auto* property : {&style.properties()->fill, &style.properties()->stroke}) {
+      const PaintServer* paint = property->getStoredValue();
+      const auto* ref = paint ? std::get_if<PaintServer::ElementReference>(&paint->value) : nullptr;
+      if (ref && !std::string_view(ref->reference.href).starts_with("#") &&
+          IsDrawnInside(registry, entity, targets)) {
+        std::ignore = ImportedGradients::Acquire(registry, ref->reference, warningSink);
+      }
+    }
+  }
+}
+
 }  // namespace
 
 bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
@@ -6972,6 +7062,7 @@ bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
     StyleSystem::discardComputedStylesForFullRestyle(registry_);
     return false;
   }
+  AcquireFeImagePaint(registry_, warningSink);
   ImportedGradients::EndPass(registry_);
 
   registry_.sort<RenderingInstanceComponent>(

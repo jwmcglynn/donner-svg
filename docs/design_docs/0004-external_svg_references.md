@@ -88,6 +88,16 @@ If a limit refuses the document, the copy is an empty gradient that says so. It 
 or nothing without one, but a `<mask>` that uses it shows nothing, because the gradient could have
 hidden something. A URL that cannot be read is not a refusal: it uses the fallback in a mask, too.
 
+A parser that the application supplies runs outside the pass, because it can read styles or edit the
+document. A pass that needs it records the reference and uses the fallback. After the pass,
+`RenderingContext::instantiateRenderTreeInterruptibly` loads what is missing and repeats the pass.
+The number of passes is limited, and what is still missing then is loaded for the next frame. The
+same applies if the document that such a parser returned must be prepared again, because the
+application edited it or the media settings changed. Elements that an `<feImage>` draws get their
+instances only during the drawing, so the pass looks up their paint in advance. If such an element is
+a copy that `<use>` makes, its paint can be found only in the drawing, and the document is loaded
+before the next one.
+
 **`RendererDriver`** (`donner/svg/renderer/RendererDriver.cc`)
 
 Handles three sub-document rendering paths:
