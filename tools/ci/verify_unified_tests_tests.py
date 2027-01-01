@@ -16,7 +16,6 @@ from verify_unified_tests import (
     WASM_CHECKS,
     darwin_classes,
     editor_browser_cases,
-    firefox_cases,
     report_kernels,
     verify,
 )
@@ -131,7 +130,7 @@ class UnifiedTest(unittest.TestCase):
             verify(records + [built, aspect], [SUITE, METAL], linux=[label])
 
     def test_missing_build_and_incompatible_headed_browser_fail(self):
-        label = "//donner/editor/wasm/tests:ci_darwin_animation_preview_browser_test"
+        label = "//donner/editor/wasm/tests:ci_darwin_firefox_editor_compatibility_test"
         skipped = {"id": {"targetCompleted": {"label": label}}, "aborted": {"reason": "SKIPPED"}}
         for extra in [[], [skipped]]:
             with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "did not finish"):
@@ -264,17 +263,6 @@ class UnifiedTest(unittest.TestCase):
                 with self.subTest(body=body), self.assertRaisesRegex(ValueError, "case count"):
                     log.write_text(body)
                     editor_browser_cases(log)
-
-    def test_headed_firefox_requires_executed_cases(self):
-        with tempfile.TemporaryDirectory() as directory:
-            log = Path(directory) / "test.log"
-            log.write_bytes(b"Browser output\n  \x1b[32m4 passed\x1b[39m (1.3m)\n")
-            self.assertEqual(firefox_cases(log), 4)
-            for trailer in ("1 skipped", "0 passed", "3 passed (50s)\n1 skipped",
-                            "1 flaky\n4 passed (2m)", "no test output"):
-                with self.subTest(trailer=trailer), self.assertRaisesRegex(ValueError, "complete passing"):
-                    log.write_text(trailer)
-                    firefox_cases(log)
 
     def test_shortened_canary_cannot_pass(self):
         records = list(events())

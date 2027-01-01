@@ -506,59 +506,6 @@ function assertDocsLane({ lane, tags, specFiles }) {
   assert.doesNotMatch(lane, /wasm_web_package|DONNER_WASM_REQUIRE_WEBGPU/);
 }
 
-// The Editor WASM chromium-default lane runs every case of smoke.spec.ts in Chromium: the default
-// config discovers it, the lane runs that config with no filter, and a selected case has no skip
-// that could leave Chromium out.
-function assertChromiumDefaultLaneRuns(lane) {
-  const defaultConfig = require("./playwright.config.js");
-  assert.equal(defaultConfig.testMatch, "**/*.spec.ts");
-  assert.ok(!defaultConfig.testIgnore.includes("smoke.spec.ts"));
-  assert.equal(defaultConfig.projects, undefined);
-  const browserCi = readFileSync(path.join(repositoryRoot, "tools/run-browser-ci.sh"), "utf8");
-  assert.ok(browserCi.includes(
-    "run_lane \"chromium-default\" \\\n  bash donner/editor/wasm/tests/run_tests.sh --headed\n",
-  ));
-  const spec = readFileSync(path.join(testDirectory, "smoke.spec.ts"), "utf8");
-  const grep = /"--grep=([^"]+)"/.exec(lane)?.[1];
-  assert.ok(grep, "the lane selects its cases with --grep");
-  const pattern = new RegExp(grep);
-  const declarations = [...spec.matchAll(/^test(?:\.\w+)?\(\s*"([^"]+)"/gm)];
-  const selected = declarations.filter(([, title]) => pattern.test(title));
-  assert.ok(selected.length > 0, `${grep} selects smoke cases`);
-  for (const match of selected) {
-    const next = spec.indexOf("\ntest", match.index + 1);
-    const body = spec.slice(match.index, next === -1 ? undefined : next);
-    assert.doesNotMatch(body, /test\.(?:skip|fixme)\(/, `${match[1]} runs in Chromium`);
-  }
-}
-
-function assertAnimationLane({ lane, tags, specFiles }, grep) {
-  assert.deepEqual(specFiles, ["smoke.spec.ts"]);
-  assert.ok(tags.includes("launches-browser"));
-  assert.ok(tags.includes("requires_desktop_session"));
-  assert.ok(!tags.includes("manual") && !tags.includes("perf"));
-  assert.match(lane, /--config=\$\(rootpath :playwright\.animation\.bazel\.config\.js\)/);
-  assert.match(lane, grep);
-  assert.doesNotMatch(lane, /--project(?:=|"|\s)/, "the config, not the lane, names the browser");
-  assert.match(lane, /"DONNER_WASM_REQUIRE_WEBGPU": "1"/);
-  assert.match(lane, /"NODE_OPTIONS": ""/);
-  assert.ok(lane.includes("\"chromium-launch-env.cjs\""));
-  // Firefox only: the Chromium copy of these cases is the Editor WASM chromium-default lane's.
-  assert.ok(lane.includes("\"DONNER_FIREFOX_ARCHIVE\":"));
-  assert.ok(lane.includes("\"@playwright-firefox-mac14-arm64//file\""));
-  assert.doesNotMatch(lane, /DONNER_CHROMIUM_ARCHIVE|@playwright_chromium_mac_arm64|@playwright\/\/:chromium/);
-  const config = readFileSync(
-    path.join(testDirectory, "playwright.animation.bazel.config.js"),
-    "utf8",
-  );
-  assert.deepEqual([...config.matchAll(/name: "([^"]+)"/g)].map((match) => match[1]), [
-    "firefox-animation",
-  ]);
-  assert.match(config, /metadata: \{ pinnedBrowsers: \["firefox"\] \}/);
-  assertChromiumDefaultLaneRuns(lane);
-  assert.match(config, /globalSetup: require\.resolve\("\.\/prepare-browser-archives\.js"\)/);
-}
-
 function assertBrowserLane(lane) {
   const contract = parseBrowserLane(lane);
   assertCommonBrowserLane(contract);
@@ -567,10 +514,6 @@ function assertBrowserLane(lane) {
     assertPerformanceLane(contract);
   } else if (isSchedulerPerformanceLane(laneName)) {
     assertSchedulerPerformanceLane(contract);
-  } else if (laneName === "animation_preview_browser_test") {
-    assertAnimationLane(contract, /--grep=animation\.preview\.plays/);
-  } else if (laneName === "canvas_snapshot_browser_test") {
-    assertAnimationLane(contract, /--grep=page screenshots keep the canvas/);
   } else if (laneName === "docs_selector_browser_tests") {
     assertDocsLane(contract);
   } else if (laneName === "font_reference_probe") {
@@ -642,8 +585,6 @@ test("Bazel owns hermetic browser regression and manual performance lanes", () =
     lanes.map((lane) => /name = "([^"]+)"/.exec(lane)?.[1]).sort(),
     [
       "_browser_responsiveness_perf_driver",
-      "animation_preview_browser_test",
-      "canvas_snapshot_browser_test",
       "docs_selector_browser_tests",
       "font_reference_probe",
       "optical_pill_browser_reference_test",
@@ -844,12 +785,6 @@ const kChromiumDefaultLaneSpecs = [
   "browser-surface-recovery.spec.ts",
   "smoke.spec.ts",
 ];
-// Bazel lanes that may still name one of those specs, because they run a browser project the
-// chromium-default lane does not.
-const kNonDefaultBrowserLanesOverDefaultSpecs = {
-  animation_preview_browser_test: "smoke.spec.ts",
-  canvas_snapshot_browser_test: "smoke.spec.ts",
-};
 
 function assertDefaultLaneDiscovers(spec) {
   const defaultConfig = require("./playwright.config.js");
@@ -899,14 +834,11 @@ test("the Editor WASM chromium-default lane owns the Chromium editor specs", () 
   const buildFile = readFileSync(path.join(testDirectory, "BUILD.bazel"), "utf8");
   for (const [, body] of buildFile.matchAll(/playwright_bin\.playwright_test\(([\s\S]*?)\n\)\n/g)) {
     const { laneName, specFiles } = parseBrowserLane(body);
-    for (const spec of specFiles.filter((file) => kChromiumDefaultLaneSpecs.includes(file))) {
-      assert.equal(
-        kNonDefaultBrowserLanesOverDefaultSpecs[laneName],
-        spec,
-        `${laneName} runs ${spec}, whose Chromium cases the Editor WASM chromium-default lane `
-          + "already runs; a Bazel lane over it must run only cases that lane does not",
-      );
-    }
+    assert.deepEqual(
+      specFiles.filter((file) => kChromiumDefaultLaneSpecs.includes(file)),
+      [],
+      `${laneName} repeats cases that an editor_browser_test() lane already runs`,
+    );
   }
 });
 
@@ -2835,9 +2767,28 @@ test("catalog browser gate admits resource failure and warm update acceptance wi
   assertDefaultLaneDiscovers("smoke.spec.ts");
 });
 
-// The first-boot case takes each browser's one-time startup cost, so the animation cases after it
-// budget only their own boot and probes. That holds only while the lane runs one worker, in
-// declaration order, with every case selected by the lane's grep.
+// Firefox runs these cases only in firefox_editor_compatibility_test. Chromium runs every smoke
+// case in its default lane. A skip inside a case would pass both lanes without running it.
+test("animation preview and page capture cases run in Firefox and in Chromium", () => {
+  const firefox = require("./playwright.compatibility.config.js").projects
+    .find((project) => project.name === "firefox-geode-resize");
+  const spec = readFileSync(path.join(testDirectory, "smoke.spec.ts"), "utf8");
+  const declarations = [...spec.matchAll(/^test(?:\.\w+)?\(\s*"([^"]+)"/gm)];
+  for (const [title, count] of [["animation preview ", 5], ["page screenshots keep the canvas", 1]]) {
+    const cases = declarations.filter((match) => match[1].startsWith(title));
+    assert.equal(cases.length, count, `${title} cases in smoke.spec.ts`);
+    for (const match of cases) {
+      assert.ok(firefox.grep.some((pattern) => pattern.test(match[1])), `Firefox runs ${match[1]}`);
+      const next = spec.indexOf("\ntest", match.index + 1);
+      const body = spec.slice(match.index, next === -1 ? undefined : next);
+      assert.doesNotMatch(body, /test\.(?:skip|fixme)\(/, `${match[1]} is not skipped`);
+    }
+  }
+});
+
+// The first-boot case, or a case before it, takes each browser's one-time startup cost, so the
+// animation cases after it budget only their own boot and probes. That holds only while a lane
+// runs one worker, in declaration order.
 test("each animation preview browser boots in its own case before the timed cases", () => {
   const spec = readFileSync(path.join(testDirectory, "smoke.spec.ts"), "utf8");
   const titles = [
@@ -2857,25 +2808,19 @@ test("each animation preview browser boots in its own case before the timed case
     .map(([, title]) => title);
   assert.deepEqual(animationCases, titles, "no other animation preview case runs before it");
 
-  const buildFile = readFileSync(path.join(testDirectory, "BUILD.bazel"), "utf8");
-  const lane = buildFile
-    .split("playwright_bin.playwright_test(\n")
-    .find((body) => body.startsWith("    name = \"animation_preview_browser_test\","))
-    ?.split("\n)\n")[0];
-  assert.ok(lane, "the animation lane is declared");
-  const grep = /"--grep=([^"]+)"/.exec(lane)?.[1];
-  assert.ok(grep, "the animation lane selects its cases with --grep");
-  for (const title of titles) assert.match(title, new RegExp(grep), `${title} matches the lane`);
-  assert.doesNotMatch(lane, /shard_count/, "the animation lane is not sharded");
+  const macro = readFileSync(path.join(testDirectory, "editor_browser_test.bzl"), "utf8");
+  assert.doesNotMatch(macro, /shard_count/, "the editor browser lanes are not sharded");
 
   const configs = [
-    "playwright.animation.bazel.config.js",
+    "playwright.compatibility.config.js",
     "playwright.bazel.config.js",
     "playwright.config.js",
+    "playwright.editor-ci.config.js",
   ].map((file) => readFileSync(path.join(testDirectory, file), "utf8"));
   for (const config of configs) assert.doesNotMatch(config, /fullyParallel/);
-  assert.match(configs[1], /^ {2}workers: 1,$/m, "the lane runs one Playwright worker");
-  assert.doesNotMatch(configs[0], /workers/, "the animation config keeps the one worker");
+  assert.match(configs[0], /^ {2}workers: 1,$/m, "the Firefox lane runs one Playwright worker");
+  assert.match(configs[1], /^ {2}workers: 1,$/m, "the Chromium lane runs one Playwright worker");
+  assert.doesNotMatch(configs[3], /workers/, "the lane config keeps the one worker");
   assert.doesNotMatch(spec, /describe\.configure|test\.describe\.parallel/);
 });
 
@@ -2886,7 +2831,7 @@ test("every config that uses the Firefox launch helper takes the full launch opt
   const users = configs.filter((file) =>
     readFileSync(path.join(testDirectory, file), "utf8").includes("firefox-launch-env.cjs")
   );
-  assert.ok(users.includes("playwright.animation.bazel.config.js"), "the scan finds the configs");
+  assert.ok(users.includes("playwright.editor-ci.config.js"), "the scan finds the configs");
   for (const file of users) {
     const source = readFileSync(path.join(testDirectory, file), "utf8");
     assert.doesNotMatch(source, /firefoxLaunchEnvironment/, `${file} uses the full launch options`);
