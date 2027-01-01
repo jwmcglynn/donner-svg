@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <iostream>
 #include <map>
 #include <numeric>
@@ -180,8 +181,15 @@ bool HasTilePayload(const CompositorTile& tile) {
   return !tile.bitmap.empty() || tile.textureSnapshot != nullptr;
 }
 
-/// Times of the frames of a steady drag, in milliseconds. Shared machines sometimes stop a process
-/// for one frame, so tests judge the values that leave out the slowest frame.
+/// Processor time that this process has used, in milliseconds. It stands still while the machine
+/// runs something else, so unlike elapsed time it shows only the work of a frame.
+double ProcessCpuMs() {
+  return 1000.0 * static_cast<double>(std::clock()) / CLOCKS_PER_SEC;
+}
+
+/// Elapsed times of the frames of a steady drag, in milliseconds. Shared machines sometimes stop a
+/// process for one frame, so tests judge the values that leave out the slowest frame, and the
+/// processor time of every frame.
 struct SteadyFrameTimes {
   double avgMs = 0.0;
   double trimmedAvgMs = 0.0;  ///< Average without the slowest frame.
@@ -8517,13 +8525,16 @@ TEST_F(CompositorGoldenTest, RealSplashDragLatencyOnTinySkia) {
   // Phase 3 - steady-state. Fast path + skipMainCompose → near-zero.
   constexpr int kSteadyFrames = 20;
   std::vector<double> steadyFrameMs;
+  double steadyMaxCpuMs = 0.0;
   const auto countersBeforeSteady = compositor.fastPathCountersForTesting();
   for (int i = 2; i <= kSteadyFrames + 1; ++i) {
     firstLetter->cast<SVGGraphicsElement>().setTransform(
         Transform2d::Translate(Vector2d(static_cast<double>(i) * 4.0, 0.0)));
+    const double cpuStartMs = ProcessCpuMs();
     const auto tFrame = Clock::now();
     compositor.renderFrame(fullViewport);
     steadyFrameMs.push_back(elapsedMs(tFrame));
+    steadyMaxCpuMs = std::max(steadyMaxCpuMs, ProcessCpuMs() - cpuStartMs);
   }
   const SteadyFrameTimes steady = SummarizeSteadyFrames(steadyFrameMs);
   const auto countersAfterSteady = compositor.fastPathCountersForTesting();
@@ -8538,6 +8549,7 @@ TEST_F(CompositorGoldenTest, RealSplashDragLatencyOnTinySkia) {
 
   std::cerr << "[PERF] RealSplashDragLatency (TinySkia, real donner_splash.svg): cold="
             << coldRenderMs << " ms, firstDrag=" << firstDragFrameMs << " ms, " << steady
+            << ", steadyMaxCpu=" << steadyMaxCpuMs << " ms"
             << ", postReset=" << postResetRenderMs << " ms\n";
 
   // Budgets are loose - the real splash is expensive on any backend.
@@ -8547,7 +8559,8 @@ TEST_F(CompositorGoldenTest, RealSplashDragLatencyOnTinySkia) {
   // In 11 nightly runs without a stall, the slowest frame took at most 16.4 ms and the fastest full
   // render 38.9 ms. So two frames that render everything again fail here.
   EXPECT_LT(steady.secondMaxMs, 30.0) << "steady-state drag frames spiked way above budget";
-  // The times do not judge a single slow frame, so count the frames that did more work.
+  // The elapsed times do not judge a single slow frame, so check its work and count redrawn frames.
+  EXPECT_LT(steadyMaxCpuMs, 100.0) << "one steady-state drag frame did far too much work";
   EXPECT_EQ(countersAfterSteady.fastPathFrames - countersBeforeSteady.fastPathFrames,
             static_cast<uint64_t>(kSteadyFrames))
       << "every steady-state drag frame must take the compositor fast path";
@@ -8627,12 +8640,15 @@ TEST_F(CompositorGoldenTest, RealSplashBlueCenterBurstEllipseDragLatency) {
   const auto countersBeforeSteady = compositor.fastPathCountersForTesting();
   constexpr int kSteadyFrames = 20;
   std::vector<double> steadyFrameMs;
+  double steadyMaxCpuMs = 0.0;
   for (int i = 2; i <= kSteadyFrames + 1; ++i) {
     burstEllipse->cast<SVGGraphicsElement>().setTransform(
         Transform2d::Translate(Vector2d(static_cast<double>(i) * 4.0, 0.0)));
+    const double cpuStartMs = ProcessCpuMs();
     const auto tFrame = Clock::now();
     compositor.renderFrame(fullViewport);
     steadyFrameMs.push_back(elapsedMs(tFrame));
+    steadyMaxCpuMs = std::max(steadyMaxCpuMs, ProcessCpuMs() - cpuStartMs);
   }
   const auto countersAfterSteady = compositor.fastPathCountersForTesting();
   const SteadyFrameTimes steady = SummarizeSteadyFrames(steadyFrameMs);
@@ -8644,14 +8660,16 @@ TEST_F(CompositorGoldenTest, RealSplashBlueCenterBurstEllipseDragLatency) {
   EXPECT_EQ(burstRowAfterSteady->rasterizeCount, coldRasterizeCount);
 
   std::cerr << "[PERF] RealSplashBlueCenterBurstEllipseDragLatency: cold=" << coldRenderMs
-            << " ms, firstDrag=" << firstDragFrameMs << " ms, " << steady << "\n";
+            << " ms, firstDrag=" << firstDragFrameMs << " ms, " << steady
+            << ", steadyMaxCpu=" << steadyMaxCpuMs << " ms" << "\n";
 
   EXPECT_LT(firstDragFrameMs, 300.0)
       << "burst ellipse click-to-drag should reuse its mandatory layer even at high zoom.";
   EXPECT_LT(steady.trimmedAvgMs, 10.0)
       << "burst ellipse steady drag should stay comfortably interactive";
   EXPECT_LT(steady.secondMaxMs, 30.0) << "burst ellipse steady drag frames spiked above budget";
-  // The times do not judge a single slow frame, so count the frames that did more work.
+  // The elapsed times do not judge a single slow frame, so check its work and count redrawn frames.
+  EXPECT_LT(steadyMaxCpuMs, 30.0) << "one burst ellipse drag frame did far too much work";
   EXPECT_EQ(countersAfterSteady.fastPathFrames - countersBeforeSteady.fastPathFrames,
             static_cast<uint64_t>(kSteadyFrames))
       << "every steady-state drag frame must take the compositor fast path";
