@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -218,20 +219,23 @@ class FuzzingToolsTest(unittest.TestCase):
     def github(self) -> dict:
         return json.loads((self.log / "github.json").read_text())
 
-    def add_run(self, *inputs: str | bytes) -> Path:
-        """A finished run of the current commit and fuzzer that found `inputs`."""
+    def add_run(self, *inputs: str | bytes, name: str = "parser_fuzzer",
+                configuration: str = "default") -> Path:
+        """A finished run of the current commit and one fuzzer that found `inputs`."""
         number = len(list((self.state / "runs").glob("*")))
         run = self.state / "runs" / f"20260101-00000{number}"
-        crashes = run / "parser_fuzzer" / "crashes"
+        crashes = run / name / "crashes"
         crashes.mkdir(parents=True)
+        binary = self.fuzzer.with_name(name.removesuffix(".geode") + "_bin")
         for index, data in enumerate(inputs):
             (crashes / f"crash-{index}").write_bytes(
                 data.encode() if isinstance(data, str) else data)
         (run / "run_report.json").write_text(json.dumps({
             "commit": self.git("rev-parse", "HEAD"),
+            "configuration": configuration,
             "fuzzers": [{
-                "name": "parser_fuzzer",
-                "binary_sha256": hashlib.sha256(self.fuzzer.read_bytes()).hexdigest(),
+                "name": name,
+                "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
             }],
         }))
         return run
@@ -333,11 +337,22 @@ class FuzzingToolsTest(unittest.TestCase):
         self.assert_filed([prefix + "(anonymous namespace)::first",
                            prefix + "(anonymous namespace)::second"], output)
 
-    def test_at_most_five_issues_per_run(self):
-        self.add_run(*[crash_report(f"donner::function{i}()") for i in range(6)])
-        output = self.report()
-        self.assertEqual(len(self.github()["requests"]), 5, output)
-        self.assertEqual(output.count("kept here: 5 issues per run"), 1, output)
+    def test_two_configurations_file_at_most_five_issues_together(self):
+        self.set_fuzzers(parser_fuzzer="built", other_fuzzer="geode")
+        # An earlier trigger has used up its own limit.
+        (self.state / "known_crashes.json").write_text(json.dumps(
+            {str(i): {"issue_url": "https://example.invalid", "batch": "1"} for i in range(5)}))
+        outputs = []
+        for name, configuration in (("parser_fuzzer", "default"), ("other_fuzzer.geode", "geode")):
+            run = self.add_run(*[crash_report(f"donner::{configuration}{i}()") for i in range(3)],
+                               name=name, configuration=configuration)
+            outputs.append(self.report("--run-dir", str(run), "--batch=2"))
+        prefix = "heap-buffer-overflow in donner::"
+        self.assert_filed(
+            [f"Fuzzing crash: parser_fuzzer - {prefix}default{i}" for i in range(3)] +
+            [f"Fuzzing crash: other_fuzzer.geode - {prefix}geode{i}" for i in range(2)],
+            "".join(outputs))
+        self.assertEqual(outputs[1].count("kept here: 5 issues per run"), 1, outputs[1])
 
     def test_dry_run_prints_the_issue_and_does_not_contact_github(self):
         self.set_github(offline=True)
@@ -585,11 +600,12 @@ exit 77
         self.assertIn("local changes", result.stdout)
         self.assertFalse((self.state / "runs").exists(), result.stdout)
 
-    def test_trigger_reports_crashes_of_an_earlier_step_when_fuzzing_fails(self):
-        self.add_run(crash_report("donner::Foo::bar()"))
-        (self.bin / "python3").write_text(
-            f'#!/bin/sh\ncase "$1" in *run_continuous_fuzz.py) exit 3 ;; esac\n'
-            f'exec "{sys.executable}" "$@"\n')
+    def test_trigger_reports_crashes_when_fuzzing_fails(self):
+        self.set_found(crash_report("donner::Foo::bar()"))
+        self.script(self.bin / "python3", f"""#!/bin/sh
+"{sys.executable}" "$@" || exit
+case "$1" in *run_continuous_fuzz.py) exit 3 ;; esac
+""")
         result = self.run_tool("trigger_fuzz.sh", "--force")
         self.assert_filed(
             ["Fuzzing crash: parser_fuzzer - heap-buffer-overflow in donner::Foo::bar"],
@@ -630,6 +646,12 @@ exit 77
                          {"broken_fuzzer": "no_binary", "first_fuzzer": "completed"}, result.stdout)
         self.assertIn("not built: //donner/test:broken_fuzzer_bin", result.stdout)
 
+    def test_dry_run_with_a_build_error_fails(self):
+        self.set_fuzzers(first_fuzzer="built", broken_fuzzer="broken")
+        result = self.run_tool("run_continuous_fuzz.py", "--dry-run")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertRegex(result.stdout, r"Would run the following fuzzers:\n  first_fuzzer -> .*\n$")
+
     def test_run_of_another_configuration_has_its_own_fuzzers_and_corpus(self):
         self.set_fuzzers(first_fuzzer="built", other_fuzzer="geode")
         self.set_found("fine")
@@ -659,15 +681,28 @@ exit 77
         self.assertIn("bazel build --config=geode --config=asan-fuzzer "
                       "//donner/test:other_fuzzer_bin", self.github()["requests"][0]["body"])
 
-    def test_trigger_runs_each_configuration(self):
-        self.set_fuzzers(first_fuzzer="built", other_fuzzer="geode")
-        self.set_found("fine")
-        result = self.run_tool("trigger_fuzz.sh", FUZZ_CONFIGURATIONS="default geode")
-        self.assertEqual(result.returncode, 0, result.stdout)
-        reports = [json.loads(path.read_text())
-                   for path in sorted((self.state / "runs").glob("*/run_report.json"))]
-        self.assertEqual([[fuzzer["name"] for fuzzer in report["fuzzers"]] for report in reports],
-                         [["first_fuzzer"], ["other_fuzzer.geode"]], result.stdout)
+    def test_trigger_reports_each_configuration_by_itself_with_one_limit(self):
+        # Records the calls of the tools, and lets the first configuration fail.
+        calls = self.log / "calls"
+        self.script(self.bin / "python3", f"""#!/bin/sh
+echo "$@" >> "{calls}"
+[ "$2" != --configuration=default ]
+""")
+        batches = []
+        for _ in range(2):
+            calls.unlink(missing_ok=True)
+            result = self.run_tool("trigger_fuzz.sh", "--force", FUZZ_CONFIGURATIONS="default geode")
+            self.assertEqual(result.returncode, 1, result.stdout)
+            pattern = (r".*run_continuous_fuzz.py --configuration=(\S+) .*--output-dir=(\S+).*\n"
+                       r".*crash_reporter.py report --run-dir=(\S+) --batch=(\S+)\n")
+            steps = re.findall(pattern, calls.read_text())
+            self.assertEqual([step[0] for step in steps], ["default", "geode"], calls.read_text())
+            for configuration, fuzzed, reported, _ in steps:
+                self.assertEqual(reported, fuzzed, f"the report of {configuration} is for its run")
+            self.assertNotEqual(steps[0][1], steps[1][1])
+            self.assertEqual(steps[0][3], steps[1][3], "both reports must share one limit")
+            batches.append(steps[0][3])
+        self.assertNotEqual(*batches, "the next trigger must have a limit of its own")
 
     def test_run_without_any_fuzzer_fails(self):
         for state in ("broken", "incompatible"):
