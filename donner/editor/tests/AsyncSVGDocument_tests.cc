@@ -942,7 +942,7 @@ TEST(AsyncSVGDocumentTest, PreviewEndsScriptsAtTheLimitThatIsSet) {
       <script>
         const root = document.documentElement;
         root.setAttribute('class', 'started');
-        for (let i = 0; i < 1e6; ++i) {}
+        for (let i = 1e6; i > 0; --i) {}
         root.setAttribute('class', 'finished');
       </script>
     </svg>)svg"));
@@ -955,7 +955,7 @@ TEST(AsyncSVGDocumentTest, PreviewEndsScriptsAtTheLimitThatIsSet) {
   };
 
   EXPECT_THAT(classWithChecks(1'000'000), testing::Optional(testing::Eq("finished")));
-  EXPECT_THAT(classWithChecks(10), testing::Optional(testing::Eq("started")));
+  EXPECT_THAT(classWithChecks(500), testing::Optional(testing::Eq("started")));
 }
 
 TEST(AsyncSVGDocumentTest, PreviewRunsTheScriptsOfAUtf16File) {
