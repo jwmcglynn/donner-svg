@@ -606,6 +606,18 @@ test:ubsan-lane --jobs=64
 test:ubsan-lane --build_tests_only
 test:ubsan-lane --test_tag_filters=-fuzz_target,-ci-remote-gpu
 test:ubsan-lane --build_tag_filters=-fuzz_target,-ci-remote-gpu
+# The ThreadSanitizer variants (`ci_tsan_*`, build_defs/sanitizer_variants.bzl). `--config=tsan` would
+# skip them. A race shows only in some thread schedules, so every test runs five times and never
+# comes from the cache.
+test:tsan-lane --config=ci
+test:tsan-lane --config=latest_llvm
+test:tsan-lane --test_output=errors
+test:tsan-lane --jobs=64
+test:tsan-lane --build_tests_only
+test:tsan-lane --test_tag_filters=sanitizer_tsan
+test:tsan-lane --build_tag_filters=sanitizer_tsan
+test:tsan-lane --nocache_test_results
+test:tsan-lane --runs_per_test=5
 # Untrusted-input fuzzer corpora replayed deterministically under UBSan, per build variant (the
 # Fuzz workflow owns exploratory mutation).
 test:ubsan-corpus --config=ubsan
