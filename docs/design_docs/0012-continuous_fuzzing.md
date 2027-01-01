@@ -113,7 +113,9 @@ This means adding a new fuzzer only requires defining it with `donner_cc_fuzzer(
 configuration changes needed. The corpus directory for each target is derived from the Bazel
 `data` attribute (the `_corpus` filegroup) so that mapping is also automatic.
 
-Some fuzzers need another build configuration, for example full text or Geode. The run names them,
+Some fuzzers need another build configuration, full text or Geode. `--configuration` selects it, and
+the fuzzers with its tag (`fuzz_text_full`, `fuzz_geode`). Each configuration has its own corpus,
+because a merge drops inputs that only add coverage in another one. The run names the others,
 records them as `skipped` in its report, and fuzzes the others. A fuzzer with a build error does not
 stop the others either, but the run then fails. What was built is read from Bazel's build events,
 because `bazel-bin` can still hold the binary of an earlier commit.

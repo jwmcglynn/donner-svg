@@ -20,10 +20,13 @@
 #   FUZZ_REPO_DIR       Checkout to fuzz, without local changes
 #                       (default: script's repo root)
 #   FUZZ_STATE_DIR      State directory (default: ~/.donner-fuzz)
+#   FUZZ_CONFIGURATIONS Build configurations to fuzz, one after the other:
+#                       "default" (default), "text-full", "geode"
 #   FUZZ_WORKERS        Number of parallel fuzzers (default: 8)
 #   FUZZ_FUZZER_TIME    Max time per fuzzer in seconds (default: 900 = 15 min)
 #   FUZZ_PLATEAU        Plateau timeout in seconds (default: 120 = 2 min)
-#   FUZZ_MAX_TOTAL      Max total run time in seconds (default: 3600 = 1 hour)
+#   FUZZ_MAX_TOTAL      Max total run time of each configuration in seconds
+#                       (default: 3600 = 1 hour)
 #   FUZZ_SANDBOX        Set to "1" to run fuzzers in a sandbox (needs bwrap).
 #                       Crashes are filed on GitHub only with the sandbox.
 #   FUZZ_LOG_DIR        Log directory (default: $FUZZ_STATE_DIR/trigger-logs)
@@ -47,6 +50,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FUZZ_REPO_DIR="${FUZZ_REPO_DIR:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 FUZZ_STATE_DIR="${FUZZ_STATE_DIR:-$HOME/.donner-fuzz}"
 FUZZ_MIN_INTERVAL="${FUZZ_MIN_INTERVAL:-7200}"
+FUZZ_CONFIGURATIONS="${FUZZ_CONFIGURATIONS:-default}"
 FUZZ_WORKERS="${FUZZ_WORKERS:-8}"
 FUZZ_FUZZER_TIME="${FUZZ_FUZZER_TIME:-900}"
 FUZZ_PLATEAU="${FUZZ_PLATEAU:-120}"
@@ -303,19 +307,22 @@ run_fuzzing() {
     log "  Max total time: ${FUZZ_MAX_TOTAL}s"
     log "  Log file: $log_file"
 
-    # A failed run can have found crashes too, so both steps always run.
-    local fuzz_exit=0 report_exit=0
-    python3 "$SCRIPT_DIR/run_continuous_fuzz.py" \
-        --workers="$FUZZ_WORKERS" \
-        --fuzzer-time="$FUZZ_FUZZER_TIME" \
-        --plateau-timeout="$FUZZ_PLATEAU" \
-        --max-total-time="$FUZZ_MAX_TOTAL" \
-        --minimize \
-        9>&- 2>&1 | tee "$log_file" || fuzz_exit=${PIPESTATUS[0]}
+    # A failed run can have found crashes too, so all steps always run.
+    local configuration fuzz_exit=0 report_exit=0
+    for configuration in $FUZZ_CONFIGURATIONS; do
+        python3 "$SCRIPT_DIR/run_continuous_fuzz.py" \
+            --configuration="$configuration" \
+            --workers="$FUZZ_WORKERS" \
+            --fuzzer-time="$FUZZ_FUZZER_TIME" \
+            --plateau-timeout="$FUZZ_PLATEAU" \
+            --max-total-time="$FUZZ_MAX_TOTAL" \
+            --minimize \
+            9>&- 2>&1 | tee -a "$log_file" || fuzz_exit=${PIPESTATUS[0]}
 
-    log "Processing crashes..."
-    python3 "$SCRIPT_DIR/crash_reporter.py" report --latest \
-        9>&- 2>&1 | tee -a "$log_file" || report_exit=${PIPESTATUS[0]}
+        log "Processing crashes..."
+        python3 "$SCRIPT_DIR/crash_reporter.py" report --latest \
+            9>&- 2>&1 | tee -a "$log_file" || report_exit=${PIPESTATUS[0]}
+    done
 
     log "Run complete (fuzzing: $fuzz_exit, crash report: $report_exit)"
     log "  Log: $log_file"

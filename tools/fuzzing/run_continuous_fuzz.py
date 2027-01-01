@@ -58,7 +58,9 @@ class FuzzerTarget:
     """A discovered fuzzer target."""
     # Full Bazel label, e.g. //donner/css/parser:color_parser_fuzzer_bin
     label: str
-    # Short name, e.g. color_parser_fuzzer
+    # Short name, e.g. color_parser_fuzzer. Outside of the default configuration it ends with the
+    # configuration, so that each one has its own corpus: a merge drops inputs that only add
+    # coverage in another one.
     name: str
     # Path to the built binary (populated after build)
     binary_path: Optional[Path] = None
@@ -99,6 +101,22 @@ class FuzzerStats:
 REPO_ROOT = Path(
     os.environ.get("FUZZ_REPO_DIR") or Path(__file__).resolve().parent.parent.parent).resolve()
 STATE_DIR = Path(os.environ.get("FUZZ_STATE_DIR") or Path.home() / ".donner-fuzz").expanduser()
+
+
+@dataclass(frozen=True)
+class Configuration:
+    """A build configuration with fuzzers of its own."""
+    tag: str  # The Bazel tag of its fuzzers.
+    options: tuple[str, ...] = ()
+
+
+DEFAULT_CONFIGURATION = "default"
+CONFIGURATIONS = {
+    DEFAULT_CONFIGURATION: Configuration("fuzz_target"),
+    "text-full": Configuration("fuzz_text_full", ("--config=text-full",)),
+    "geode": Configuration("fuzz_geode", ("--config=geode",)),
+}
+
 DEFAULT_FUZZER_TIME = 300  # 5 minutes per fuzzer
 DEFAULT_INPUT_TIMEOUT = 30  # Per-input timeout
 DEFAULT_RSS_LIMIT_MB = 4096
@@ -175,11 +193,12 @@ def parse_bazel_query_output(
     return results
 
 
-def discover_targets(repo_root: Path, name_filter: Optional[str] = None) -> list[FuzzerTarget]:
-    """Discover fuzzer targets via Bazel query."""
+def discover_targets(repo_root: Path, name_filter: Optional[str] = None,
+                     configuration: str = DEFAULT_CONFIGURATION) -> list[FuzzerTarget]:
+    """Discover the fuzzer targets of a configuration via Bazel query."""
     print("Discovering fuzzer targets...")
     query = (
-        'attr(tags, "fuzz_target", //...) intersect '
+        f'attr(tags, "{CONFIGURATIONS[configuration].tag}", //...) intersect '
         'kind("^(cc_binary|donner_multi_transitioned_binary) rule$", //...)'
     )
     result = subprocess.run(
@@ -195,7 +214,8 @@ def discover_targets(repo_root: Path, name_filter: Optional[str] = None) -> list
 
     targets = []
     for label, name in parse_bazel_query_output(result.stdout, name_filter):
-        target = FuzzerTarget(label=label, name=name)
+        suffix = "" if configuration == DEFAULT_CONFIGURATION else f".{configuration}"
+        target = FuzzerTarget(label=label, name=name + suffix)
         target.corpus_dir = find_corpus_dir(repo_root, label, name)
         targets.append(target)
 
@@ -249,8 +269,23 @@ def read_build_outcomes(events_file: Path) -> dict[str, str]:
     return outcomes
 
 
-def build_targets(repo_root: Path, targets: list[FuzzerTarget]) -> bool:
-    """Build all fuzzer targets with --config=asan-fuzzer. Returns if there is a fuzzer to run.
+def build_command(configuration: str) -> list[str]:
+    """The command that builds fuzzers in a configuration, without the targets."""
+    return ["bazel", "build", *CONFIGURATIONS[configuration].options, "--config=asan-fuzzer"]
+
+
+def run_configuration(run_dir: Path) -> str:
+    """The configuration of a run. Runs from before the option have the default one."""
+    try:
+        report = json.loads((run_dir / "run_report.json").read_text())
+    except (OSError, ValueError):
+        return DEFAULT_CONFIGURATION
+    return report.get("configuration", DEFAULT_CONFIGURATION)
+
+
+def build_targets(repo_root: Path, targets: list[FuzzerTarget],
+                  configuration: str = DEFAULT_CONFIGURATION) -> bool:
+    """Build all fuzzer targets in a configuration. Returns if there is a fuzzer to run.
 
     Sets `binary_path` of each fuzzer that was built, and `skipped` of each one that needs another
     configuration. The build events decide this, because bazel-bin can hold the binary of an
@@ -262,7 +297,7 @@ def build_targets(repo_root: Path, targets: list[FuzzerTarget]) -> bool:
         events_file = Path(tmp) / "build_events.json"
         events_file.touch()
         subprocess.run(
-            ["bazel", "build", "--config=asan-fuzzer", "--keep_going",
+            [*build_command(configuration), "--keep_going",
              "--skip_incompatible_explicit_targets", f"--build_event_json_file={events_file}",
              *labels],
             cwd=repo_root,
@@ -566,7 +601,8 @@ def print_summary(all_stats: list[FuzzerStats], total_duration: float) -> None:
 
 
 def write_run_report(all_stats: list[FuzzerStats], output_dir: Path, total_duration: float,
-                     targets: Sequence[FuzzerTarget] = (), skipped: Sequence[str] = ()) -> None:
+                     targets: Sequence[FuzzerTarget] = (), skipped: Sequence[str] = (),
+                     configuration: str = DEFAULT_CONFIGURATION) -> None:
     """Write a JSON run report to the output directory.
 
     The commit and the hash of each binary let crash_reporter.py see if it replays a crash with the
@@ -578,6 +614,7 @@ def write_run_report(all_stats: list[FuzzerStats], output_dir: Path, total_durat
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "total_duration_secs": total_duration,
         "total_fuzzers": len(all_stats),
+        "configuration": configuration,
         "skipped": list(skipped),
         "total_crashes": sum(s.crashes_found for s in all_stats),
         "fuzzers": [],
@@ -638,6 +675,12 @@ def main() -> None:
         help="Only run fuzzers whose name contains this substring",
     )
     parser.add_argument(
+        "--configuration",
+        choices=CONFIGURATIONS,
+        default=DEFAULT_CONFIGURATION,
+        help="Build configuration to fuzz, with the fuzzers that are tagged for it",
+    )
+    parser.add_argument(
         "--output-dir",
         type=str,
         default=None,
@@ -684,13 +727,14 @@ def main() -> None:
         output_dir = Path(args.output_dir)
     else:
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        output_dir = STATE_DIR / "runs" / timestamp
+        suffix = "" if args.configuration == DEFAULT_CONFIGURATION else f"-{args.configuration}"
+        output_dir = STATE_DIR / "runs" / (timestamp + suffix)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     persistent_corpus_dir = STATE_DIR / "corpus"
 
     # Discover targets
-    targets = discover_targets(REPO_ROOT, name_filter=args.filter)
+    targets = discover_targets(REPO_ROOT, args.filter, args.configuration)
     if not targets:
         print("No fuzzer targets found.", file=sys.stderr)
         sys.exit(1)
@@ -700,7 +744,7 @@ def main() -> None:
         print(f"  {t.name}{corpus_info}")
 
     # Build
-    if not build_targets(REPO_ROOT, targets):
+    if not build_targets(REPO_ROOT, targets, args.configuration):
         sys.exit(1)
     skipped = [t.name for t in targets if t.skipped]
     targets = [t for t in targets if not t.skipped]
@@ -776,7 +820,8 @@ def main() -> None:
 
     # Summary
     print_summary(all_stats, total_duration)
-    write_run_report(all_stats, output_dir, total_duration, targets, skipped)
+    write_run_report(all_stats, output_dir, total_duration, targets, skipped,
+                     args.configuration)
 
     # Post-run corpus minimization
     if args.minimize:

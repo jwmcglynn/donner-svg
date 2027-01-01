@@ -40,12 +40,15 @@ from fuzzer_sandbox import (
     symbolizer_path,
 )
 from run_continuous_fuzz import (
+    DEFAULT_CONFIGURATION,
     REPO_ROOT,
     STATE_DIR,
     FuzzerTarget,
+    build_command,
     build_targets,
     discover_targets,
     file_sha256,
+    run_configuration,
     source_revision,
 )
 from manage_corpus import find_latest_run
@@ -123,6 +126,7 @@ class CrashInfo:
         self.stack_frames: list[str] = []
         self.signature: str = ""
         self.commit: str = ""
+        self.configuration: str = DEFAULT_CONFIGURATION
         self.binary_sha256: str = ""
         self.input_bytes: bytes = b""
         # The input crashed the same binary twice in the same way.
@@ -342,7 +346,7 @@ At the commit above:
 
 ```sh
 python3 -c 'import base64; open("repro.bin", "wb").write(base64.b64decode("{encoded}"))'
-bazel build --config=asan-fuzzer {crash.fuzzer_label}
+{" ".join(build_command(crash.configuration))} {crash.fuzzer_label}
 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./bazel-bin/{package}/{binary} -runs=1 repro.bin
 ```
 
@@ -576,6 +580,7 @@ def confirm_crashes(run_dir: Path, targets: list[FuzzerTarget]) -> list[CrashInf
         except (OSError, ValueError) as e:
             print(f"  {name}: kept here: {e}")
             continue
+        crash.configuration = run_configuration(run_dir)
         print(f"  {name}: {fault_name(crash.signal)} in {function_name(crash.top_frame)}, "
               f"signature {crash.signature}")
         confirmed.setdefault(crash.signature, crash)
@@ -641,12 +646,13 @@ def cmd_report(args: argparse.Namespace) -> None:
 
     print(f"Processing crashes from: {run_dir}")
 
-    targets = discover_targets(REPO_ROOT)
+    configuration = run_configuration(run_dir)
+    targets = discover_targets(REPO_ROOT, configuration=configuration)
     if not targets:
         print("ERROR: No fuzzer targets found.", file=sys.stderr)
         sys.exit(1)
 
-    if not build_targets(REPO_ROOT, targets):
+    if not build_targets(REPO_ROOT, targets, configuration):
         sys.exit(1)
 
     process_crashes(run_dir, targets, dry_run=args.dry_run)

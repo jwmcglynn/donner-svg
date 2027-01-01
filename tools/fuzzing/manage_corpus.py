@@ -39,6 +39,7 @@ from run_continuous_fuzz import (
     STATE_DIR,
     discover_targets,
     build_targets,
+    run_configuration,
     FuzzerTarget,
 )
 
@@ -186,12 +187,13 @@ def cmd_minimize(args: argparse.Namespace) -> None:
     print(f"Persistent corpus: {PERSISTENT_CORPUS_DIR}")
 
     # Discover and build targets (need binaries for -merge=1)
-    targets = discover_targets(REPO_ROOT)
+    configuration = run_configuration(run_dir)
+    targets = discover_targets(REPO_ROOT, configuration=configuration)
     if not targets:
         print("ERROR: No fuzzer targets found.", file=sys.stderr)
         sys.exit(1)
 
-    if not build_targets(REPO_ROOT, targets):
+    if not build_targets(REPO_ROOT, targets, configuration):
         sys.exit(1)
 
     PERSISTENT_CORPUS_DIR.mkdir(parents=True, exist_ok=True)

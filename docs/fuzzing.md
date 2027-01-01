@@ -61,6 +61,9 @@ python3 tools/fuzzing/run_continuous_fuzz.py --workers=8 --fuzzer-time=900 --max
 # Filter to specific fuzzers:
 python3 tools/fuzzing/run_continuous_fuzz.py --filter=svg_parser
 
+# Fuzz another build configuration (text-full or geode), with the fuzzers that are tagged for it:
+python3 tools/fuzzing/run_continuous_fuzz.py --configuration=text-full
+
 # Run + auto-minimize corpus afterward:
 python3 tools/fuzzing/run_continuous_fuzz.py --minimize
 ```
