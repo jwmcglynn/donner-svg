@@ -406,8 +406,20 @@ struct DocumentLayerOrder::Data {
     std::vector<LayerNode>().swap(nodes);
   }
 
+  void findAuthorSheets(const Registry& registry) {
+    std::size_t next = orderedSheets.size();
+    nextAuthorSheet.assign(next + 1, next);
+    for (std::size_t i = next; i-- > 0;) {
+      if (!registry.get<StylesheetComponent>(orderedSheets[i]).isUserAgentStylesheet) {
+        next = i;
+      }
+      nextAuthorSheet[i] = next;
+    }
+  }
+
   std::vector<LayerNode> nodes{1};
   std::vector<Entity> orderedSheets;
+  std::vector<std::size_t> nextAuthorSheet;  ///< See \ref nextAuthorStylesheet.
   std::unordered_map<LayerNameKey, css::LayerId, LayerNameKeyHash> names;
   VectorMap<const css::Stylesheet*, SheetLayers> sheets;
   std::uint16_t rootRank = 0;
@@ -432,11 +444,12 @@ std::unique_ptr<DocumentLayerOrder> DocumentLayerOrder::Build(const Registry& re
   std::unique_ptr<DocumentLayerOrder> order(new DocumentLayerOrder());
   auto& sheets = order->data_->orderedSheets;
   sheets = SheetOrder(registry);
+  order->data_->findAuthorSheets(registry);
   if (!hasAnyLayers) {
     return order;
   }
   if (std::ranges::none_of(sheets, usesLayers)) {
-    // Only detached sheets use layers. Preserve connected sheets in document order.
+    // INVARIANT: Preserve connected sheets in document order. Only detached sheets use layers.
     return order;
   }
   for (Entity entity : sheets) {
@@ -476,6 +489,10 @@ std::vector<Entity> DocumentLayerOrder::StylesheetsInDocumentOrder(const Registr
 
 std::span<const Entity> DocumentLayerOrder::stylesheets() const {
   return data_->orderedSheets;
+}
+
+std::size_t DocumentLayerOrder::nextAuthorStylesheet(std::size_t index) const {
+  return data_->nextAuthorSheet[index];
 }
 
 void DocumentLayerOrder::reportRefusal(ParseWarningSink& warnings) const {

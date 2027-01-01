@@ -311,7 +311,7 @@ void AttachExternalUse(Registry& registry, Entity entity, const RcString& href,
                        ParseWarningSink& warningSink) {
   const Reference ref(href);
   auto& resourceManager = registry.ctx().get<ResourceManagerContext>();
-  registry.remove<RefusedExternalUseComponent>(entity);
+  registry.remove<RefusedUseContentComponent>(entity);
   if (std::optional<SVGDocumentHandle> subDocument =
           resourceManager.loadAdmittedExternalSVG(ref.documentUrl(), warningSink)) {
     registry.emplace_or_replace<ExternalUseComponent>(entity, std::move(*subDocument),
@@ -321,7 +321,7 @@ void AttachExternalUse(Registry& registry, Entity entity, const RcString& href,
     // is still drawn.
     registry.remove<ExternalUseComponent>(entity);
     if (resourceManager.isExternalSVGRefused(ref.documentUrl())) {
-      registry.emplace<RefusedExternalUseComponent>(entity);
+      registry.emplace<RefusedUseContentComponent>(entity);
     }
   }
 }

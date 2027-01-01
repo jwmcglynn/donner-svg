@@ -248,8 +248,8 @@ struct ExternalUseComponent {
   RcString fragment;
 };
 
-/// Marks a `<use>` of an external SVG file that a limit refused, instead of an
-/// \ref ExternalUseComponent.
-struct RefusedExternalUseComponent {};
+/// Marks a `<use>` whose content a limit refused: an external SVG file, instead of an
+/// \ref ExternalUseComponent, or an element of the same document that lost its id.
+struct RefusedUseContentComponent {};
 
 }  // namespace donner::svg::components

@@ -56,7 +56,7 @@ public:
    * @param reference Reference of a `fill` or `stroke`.
    * @param warningSink Receives a warning if the document in the URL cannot be used.
    * @return The copy, or `std::nullopt` if \p reference is not a `data:` URL or names no gradient.
-   *   If a limit refused the document, a gradient with \ref
+   *   If a limit refused the document, or an element in it lost its id, a gradient with \ref
    *   ComputedGradientComponent::contentRefused, since the document may define it.
    */
   static std::optional<ResolvedReference> Acquire(Registry& registry, const Reference& reference,

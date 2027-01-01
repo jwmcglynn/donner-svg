@@ -1360,8 +1360,9 @@ struct ResolvedClip {
   bool boundsFallbackWhenStacked = false;
   /// Entity whose computed clip paths produced \ref clipPaths, set by the driver. Backends that
   /// cache per-clip geometry key it off this entity and index into \ref clipPaths, and drop the
-  /// cache when the entity's computed clip paths change. A null handle (the default) means
-  /// nothing may be cached.
+  /// cache when the entity's computed clip paths change. The driver can also build a path again for
+  /// a draw, so a backend must compare the path. A null handle (the default) means nothing may be
+  /// cached.
   EntityHandle sourceEntity;
   /// True when a limit refused content or bounds needed by this clip.
   bool contentRefused = false;

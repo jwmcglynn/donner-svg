@@ -824,14 +824,14 @@ void LoadLottieImage(Registry& registry, Entity entity, const ImageTarget& targe
         std::min(maxRetainedBytes,
                  familyBudget->availableBytes(DocumentResourceFamilyBudget::Kind::DecodedImage));
   }
-  std::shared_ptr<const LottieImageInstance> instance =
-      lottieParseCallback(lottieContent.data, maxRetainedBytes, warningSink);
-  if (!instance) {
+  LottieParseResult parsed = lottieParseCallback(lottieContent.data, maxRetainedBytes, warningSink);
+  if (!parsed.animation) {
     WarnAboutUnescapedHash(target, warningSink);
-    failures.remember(target.url, /*isRefused=*/false);
-    AttachNoImage(registry, entity, /*isRefused=*/false);
+    failures.remember(target.url, parsed.refusedByLimit);
+    AttachNoImage(registry, entity, parsed.refusedByLimit);
     return;
   }
+  std::shared_ptr<const LottieImageInstance> instance = std::move(parsed.animation);
 
   const size_t retainedBytes = instance->retainedBytes();
   std::shared_ptr<DecodedImageReservation> reservation;
