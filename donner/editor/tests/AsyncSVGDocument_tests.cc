@@ -16,6 +16,7 @@
 #include "donner/base/encoding/Base64.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/editor/tests/PreviewScriptTestUtils.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -903,6 +904,7 @@ TEST(AsyncSVGDocumentTest, PreviewRunsScriptsInACopy) {
     return doc.presentedDocument().querySelector("#r")->getAttribute(name);
   };
 
+  doc.setPreviewScriptLimits(PreviewScriptTestLimits());
   doc.startPreview();
   ASSERT_TRUE(doc.isPreviewCopyPresented());
   EXPECT_NE(doc.documentGeneration(), generation);
@@ -933,12 +935,36 @@ TEST(AsyncSVGDocumentTest, PreviewRunsScriptsInACopy) {
   EXPECT_EQ(doc.sourceText(), source);
 }
 
+TEST(AsyncSVGDocumentTest, PreviewEndsScriptsAtTheLimitThatIsSet) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <script>
+        const root = document.documentElement;
+        root.setAttribute('class', 'started');
+        for (let i = 0; i < 1e6; ++i) {}
+        root.setAttribute('class', 'finished');
+      </script>
+    </svg>)svg"));
+  const auto classWithChecks = [&doc](std::uint64_t timeChecks) {
+    script::ScriptLimits limits = PreviewScriptTestLimits();
+    limits.timeChecks = timeChecks;
+    doc.setPreviewScriptLimits(limits);
+    doc.startPreview();
+    return doc.presentedDocument().svgElement().getAttribute("class");
+  };
+
+  EXPECT_THAT(classWithChecks(1'000'000), testing::Optional(testing::Eq("finished")));
+  EXPECT_THAT(classWithChecks(10), testing::Optional(testing::Eq("started")));
+}
+
 TEST(AsyncSVGDocumentTest, PreviewRunsTheScriptsOfAUtf16File) {
   const std::string declaration = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>";
   const std::string element(kScriptedSource.substr(kScriptedSource.find('<')));
   AsyncSVGDocument doc;
   ASSERT_THAT(doc.loadFromString(AsciiAsUtf16(declaration + element)), testing::IsTrue());
 
+  doc.setPreviewScriptLimits(PreviewScriptTestLimits());
   doc.startPreview();
 
   ASSERT_THAT(doc.isPreviewCopyPresented(), testing::IsTrue());
