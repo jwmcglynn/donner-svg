@@ -1447,6 +1447,7 @@ donner_cc_test(
     name = "nesting_limit_tests",
     srcs = ["NestingLimit_tests.cc"],
     opens_gpu_device = True,
+    shard_count = 4,
     variants = [
         "tiny",
         "no_text",
