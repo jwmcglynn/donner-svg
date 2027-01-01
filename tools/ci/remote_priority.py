@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Prints the remote-execution priority of a build: the older a build is, the sooner it runs.
+
+Builds that share the remote executor and send equal priorities share every scarce worker, so all
+of them finish late together. With a priority that falls with the start time, the oldest build gets
+a free worker first and younger builds fill the rest, so no worker stays idle for the order.
+
+The scheduler runs a higher number sooner, accepts 0 to 2147483647 and never stops a running
+action (see "Remote-execution queue priority convention" in .bazelrc). The number is a band plus
+the minutes that are left in it. Bands never overlap, so a higher one always goes first:
+
+  LABELLED  a pull request with the label `ci:priority`;
+  LIGHT     a run that the turnstile admitted as light: few targets, done in minutes;
+  HEAVY     every other pull request run, and a large local build (`--local`);
+  OTHER     a run without a pull request.
+
+In CI the time is the pull request's `updated_at` in the event that started the run. A rerun
+repeats that event, so it keeps its place.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+
+# Minutes in one band, about 190 years from 1970, so the order holds within every band.
+BAND_MINUTES = 100_000_000
+OTHER, HEAVY, LIGHT, LABELLED = range(4)
+PRIORITY_LABEL = "ci:priority"
+
+
+def priority(band: int, started: datetime.datetime) -> int:
+    """The number for a build of `band` that started at `started`, which has a time zone."""
+    minutes = int(started.timestamp() // 60)
+    if not 0 <= minutes < BAND_MINUTES:
+        raise ValueError(f"start time out of range: {started.isoformat()}")
+    return (band + 1) * BAND_MINUTES - minutes
+
+
+def run_priority(event: Mapping, run_class: str, now: datetime.datetime) -> int:
+    """The number for the CI run that `event` started, admitted as `run_class`."""
+    pull_request = event.get("pull_request")
+    if not pull_request:
+        return priority(OTHER, now)
+    started = datetime.datetime.fromisoformat(pull_request["updated_at"].replace("Z", "+00:00"))
+    if PRIORITY_LABEL in (label["name"] for label in pull_request["labels"]):
+        return priority(LABELLED, started)
+    return priority(LIGHT if run_class == "light" else HEAVY, started)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Prints the remote-execution priority of a build.")
+    parser.add_argument("--local", action="store_true",
+                        help="a large local build that starts now, in line with the heavy CI runs")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if parser.parse_args(argv).local:
+        print(priority(HEAVY, now))
+        return 0
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    print(run_priority(event, os.environ.get("RUN_CLASS", ""), now))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

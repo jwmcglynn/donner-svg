@@ -562,6 +562,37 @@ editor_browser_test(
     specs = ["browser-presentation-regression.spec.ts", "default-runtime-selection.spec.ts", "smoke.spec.ts"],
 )
 
+# The module of //donner/script/tests/wasm:script_call_stack_test, in the stack of each browser.
+editor_browser_test(
+    name = "chromium_script_call_stack_test",
+    module = "script_call_stack_module.wasm",
+    package = "//donner/script/tests/wasm:_script_call_stack_package",
+    project = "chromium-default",
+    remote_only = True,
+    sources = [],
+    specs = ["script-call-stack.spec.ts"],
+)
+
+editor_browser_test(
+    name = "firefox_script_call_stack_test",
+    module = "script_call_stack_module.wasm",
+    package = "//donner/script/tests/wasm:_script_call_stack_package",
+    project = "firefox-geode-resize",
+    remote_only = True,
+    sources = [],
+    specs = ["script-call-stack.spec.ts"],
+)
+
+editor_browser_test(
+    name = "webkit_script_call_stack_test",
+    module = "script_call_stack_module.wasm",
+    package = "//donner/script/tests/wasm:_script_call_stack_package",
+    project = "webkit-geode-carousel",
+    remote_only = True,
+    sources = [],
+    specs = ["script-call-stack.spec.ts"],
+)
+
 editor_browser_test(
     name = "chromium_composited_invariants_test",
     project = "composited-chromium",

@@ -1,9 +1,9 @@
 """Configured product audits: full-text editors can coexist with smaller core SVG builds."""
 
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
-load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
+load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
-load(":editor_product_config.bzl", "editor_full_text_guard")
+load(":editor_product_config.bzl", "editor_full_text_guard", "editor_test_variants_error")
 
 _EDITOR_ROOTS = {
     # The macOS app-bundle rule wraps the transitioned binary; the configured
@@ -84,6 +84,36 @@ _guard_accepts_full_text_test = analysistest.make(
     },
 )
 
+def _editor_test_variants_impl(ctx):
+    env = unittest.begin(ctx)
+
+    asserts.equals(env, None, editor_test_variants_error("a_tests", "geode", []))
+    asserts.equals(env, None, editor_test_variants_error("a_tests", "tiny_skia", ["geode"]))
+    asserts.equals(env, None, editor_test_variants_error("a_tests", "inherit", ["geode"]))
+
+    asserts.equals(
+        env,
+        "Editor test 'a_tests': variant 'geode' runs the same tests in the same configuration as " +
+        "'a_tests' (renderer_backend = \"geode\"). Remove the variant, or give the test another " +
+        "renderer_backend",
+        editor_test_variants_error("a_tests", "geode", ["geode"]),
+    )
+    asserts.equals(
+        env,
+        "Editor test 'a_tests': variant 'text_full' runs the same tests in the same configuration " +
+        "as 'a_tests_geode' (renderer_backend = \"geode\"). Remove the variant, or give the test " +
+        "another renderer_backend",
+        editor_test_variants_error("a_tests", "tiny_skia", ["geode", "text_full"]),
+    )
+    asserts.equals(
+        env,
+        "Editor tests require full text; unsupported variant 'tiny'",
+        editor_test_variants_error("a_tests", "geode", ["tiny"]),
+    )
+    return unittest.end(env)
+
+_editor_test_variants_test = unittest.make(_editor_test_variants_impl)
+
 def editor_product_dependency_tests():
     """Audit actual products and representative integration tests under smaller ambient tiers."""
     editor_full_text_guard(
@@ -97,7 +127,8 @@ def editor_product_dependency_tests():
         "editor_guard_rejects_text_full_without_text_test": _guard_rejects_text_full_without_text_test,
         "editor_guard_accepts_full_text_test": _guard_accepts_full_text_test,
     }
-    tests = []
+    _editor_test_variants_test(name = "editor_test_variants_test")
+    tests = [":editor_test_variants_test"]
     for name, guard_test in guard_tests.items():
         guard_test(name = name, target_under_test = ":_editor_full_text_guard_probe")
         tests.append(":" + name)
