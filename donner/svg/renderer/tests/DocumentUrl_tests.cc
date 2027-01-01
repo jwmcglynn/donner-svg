@@ -290,7 +290,7 @@ TEST_F(DocumentUrlTest, OtherDocumentsAreStillLoaded) {
     requests_.clear();
     EXPECT_THAT(PixelAt(render(WithUrl(kFill, testCase.reference), testCase.documentUrl), 5, 5),
                 IsTransparent());
-    EXPECT_THAT(requests_, IsEmpty());
+    EXPECT_THAT(requests_, ElementsAre(testCase.reference));
   }
 }
 
