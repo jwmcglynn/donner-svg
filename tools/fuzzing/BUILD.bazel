@@ -11,17 +11,18 @@ py_library(
     srcs = ["tests/tool_test_case.py"],
 )
 
-# They start trigger_fuzz.sh, which runs on Linux only, like the sandbox of the fuzzers.
+# They start trigger_fuzz.sh, which runs on Linux only, like the sandbox of the fuzzers. Each case
+# starts many short processes, so they take longer than the others on a busy host.
 _LINUX_TESTS = [
     "tests/test_reporting_safety.py",
+    "tests/test_trigger_fuzz.py",
 ]
 
 # One target for each test file, so a new file runs in CI without a change here.
-# tests/test_trigger_fuzz.py is not in the list yet, because it needs pytest.
 [
     py_test(
         name = test_file.removeprefix("tests/").removesuffix(".py"),
-        size = "small",
+        size = "medium" if test_file in _LINUX_TESTS else "small",
         srcs = [test_file],
         data = ["trigger_fuzz.sh"] if test_file in _LINUX_TESTS else [],
         main = test_file,
@@ -31,8 +32,5 @@ _LINUX_TESTS = [
             ":tool_test_case",
         ],
     )
-    for test_file in glob(
-        ["tests/test_*.py"],
-        exclude = ["tests/test_trigger_fuzz.py"],
-    )
+    for test_file in glob(["tests/test_*.py"])
 ]

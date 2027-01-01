@@ -1,6 +1,6 @@
 """What the fuzzing tools publish, change and keep, seen from outside.
 
-Each test runs the real command line tools in a small Git repository. `bazel`, `gh` and the fuzzer
+Each test runs the real command line tools on a small Git repository. `bazel`, `gh` and the fuzzer
 are fakes on PATH, so nothing is built and nothing reaches GitHub.
 """
 
@@ -94,30 +94,31 @@ if github["answer"] == "url":
 """
 
 # Runs the program behind "--" with the environment of --setenv only.
-FAKE_BWRAP = """
-import os, sys
-end = sys.argv.index("--")
-options, program = sys.argv[1:end], sys.argv[end + 1:]
-environment = {options[i + 1]: options[i + 2]
-               for i, option in enumerate(options) if option == "--setenv"}
-os.execve(program[0], program, environment)
+FAKE_BWRAP = """#!/bin/bash
+environment=()
+while [ "$1" != -- ]; do
+    [ "$1" = --setenv ] && environment+=("$2=$3")
+    shift
+done
+shift
+exec env -i "${environment[@]}" "$@"
 """
 
 # Crashes when the input says so: each line of the input is a line of its report.
 # With an artifact prefix it is a fuzzing run, which leaves what the seed file tells it.
 FAKE_FUZZER = """#!/bin/sh
-echo "fuzzer ${GH_TOKEN:-none}" >> "$(dirname "$0")/tokens"
+echo "fuzzer ${GH_TOKEN:-none}" >> "${0%/*}/tokens"
 for argument in "$@"; do
     case "$argument" in
         -merge=1) merge=1 ;;
         -artifact_prefix=*) artifacts="${argument#-artifact_prefix=}" ;;
         -*) ;;
-        *) [ -n "$merge" ] && { cp "$(dirname "$0")/found" "$argument/seed"; exit 0; }
+        *) [ -n "$merge" ] && { cp "${0%/*}/found" "$argument/seed"; exit 0; }
            input="$argument" ;;
     esac
 done
 if [ -n "$artifacts" ]; then
-    input="$(dirname "$0")/found"
+    input="${0%/*}/found"
     cp "$input" "${artifacts}crash-found"
 fi
 cat "$input" >&2
@@ -141,6 +142,18 @@ def crash_report(*functions: str, error: str = OVERFLOW) -> str:
 class FuzzingToolsTest(unittest.TestCase):
     maxDiff = None
 
+    @classmethod
+    def setUpClass(cls):
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.shared = Path(directory.name)
+        repo = cls.shared / "repo"
+        repo.mkdir()
+        (repo / ".gitignore").write_text("bazel-*\n")
+        for arguments in (["init", "-q", "-b", "main", "--template="], ["add", "."],
+                          ["commit", "-q", "-m", "Fixture"]):
+            cls.git_in(repo, *arguments)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -150,17 +163,9 @@ class FuzzingToolsTest(unittest.TestCase):
         self.repo = self.root / "repo"
         self.bin = self.root / "bin"
         self.log = self.root / "log"
-        for path in (self.state, self.repo, self.bin, self.log):
+        for path in (self.state, self.bin, self.log):
             path.mkdir(parents=True)
-
-        tools = self.repo / "tools" / "fuzzing"
-        tools.mkdir(parents=True)
-        for path in [*TOOLS.glob("*.py"), TOOLS / "trigger_fuzz.sh"]:
-            shutil.copy(path, tools)
-        (self.repo / ".gitignore").write_text("bazel-*\n__pycache__\n")
-        self.git("init", "-q", "-b", "main")
-        self.git("add", ".")
-        self.commit()
+        shutil.copytree(self.shared / "repo", self.repo)
 
         self.fuzzer = self.repo / "bazel-bin" / "donner" / "test" / "parser_fuzzer_bin"
         self.fuzzer.parent.mkdir(parents=True)
@@ -168,7 +173,7 @@ class FuzzingToolsTest(unittest.TestCase):
         self.python_script(self.bin / "bazel", FAKE_BAZEL)
         self.set_fuzzers(parser_fuzzer="built")
         self.python_script(self.bin / "gh", FAKE_GH)
-        self.python_script(self.bin / "bwrap", FAKE_BWRAP)
+        self.script(self.bin / "bwrap", FAKE_BWRAP)
         self.script(self.bin / "python3", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
         self.set_github()
 
@@ -179,16 +184,20 @@ class FuzzingToolsTest(unittest.TestCase):
         path.chmod(0o755)
 
     def python_script(self, path: Path, text: str) -> None:
-        # The path of the interpreter can be too long for a "#!" line.
+        # The path of the interpreter can be too long for a "#!" line. -I and -S make the start faster.
         code = path.with_suffix(".py")
         code.write_text(text)
-        self.script(path, f'#!/bin/sh\nexec "{sys.executable}" "{code}" "$@"\n')
+        self.script(path, f'#!/bin/sh\nexec "{sys.executable}" -I -S "{code}" "$@"\n')
 
-    def git(self, *arguments: str) -> str:
+    @staticmethod
+    def git_in(repo: Path, *arguments: str) -> str:
         return subprocess.run(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-             "-C", str(self.repo), *arguments],
+             "-C", str(repo), *arguments],
             check=True, capture_output=True, text=True).stdout.strip()
+
+    def git(self, *arguments: str) -> str:
+        return self.git_in(self.repo, *arguments)
 
     def commit(self) -> None:
         self.git("commit", "-q", "--allow-empty", "-m", "Fixture")
@@ -229,12 +238,13 @@ class FuzzingToolsTest(unittest.TestCase):
 
     def environment(self, **changes: str) -> dict[str, str]:
         return {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home),
-                "TEST_LOG": str(self.log), "PYTHONDONTWRITEBYTECODE": "1", "GH_TOKEN": TOKEN,
+                "TEST_LOG": str(self.log), "GH_TOKEN": TOKEN,
+                "PYTHONPYCACHEPREFIX": str(self.shared / "pycache"),
                 "FUZZ_SANDBOX": "1", "FUZZ_STATE_DIR": str(self.state),
                 "FUZZ_REPO_DIR": str(self.repo), "FUZZ_QUIET_MODE": "ignore", **changes}
 
     def run_tool(self, tool: str, *arguments: str, **environment: str):
-        command = [str(self.repo / "tools" / "fuzzing" / tool), *arguments]
+        command = [str(TOOLS / tool), *arguments]
         if tool.endswith(".py"):
             command.insert(0, sys.executable)
         return subprocess.run(command, env=self.environment(**environment), cwd=self.repo,
@@ -301,13 +311,12 @@ class FuzzingToolsTest(unittest.TestCase):
                 crash_report("donner::(anonymous namespace)::Foo::operator()(int) const"),
                 "heap-buffer-overflow in donner::(anonymous namespace)::Foo::operator()"),
         }
-        for name, (data, expected) in cases.items():
+        self.add_run(*[data for data, _ in cases.values()])
+        output = self.report()
+        titles = [request["title"] for request in self.github()["requests"]]
+        for name, (_, expected) in cases.items():
             with self.subTest(name):
-                self.set_github(issues=[], requests=[])
-                (self.state / "known_crashes.json").unlink(missing_ok=True)
-                self.add_run(data)
-                output = self.report()
-                self.assert_filed([f"Fuzzing crash: parser_fuzzer - {expected}"], output)
+                self.assertIn(f"Fuzzing crash: parser_fuzzer - {expected}", titles, output)
 
     def test_inputs_for_the_same_crash_make_one_issue(self):
         report = crash_report("abort", "donner::Foo::bar()", error="libFuzzer: deadly signal")
@@ -325,10 +334,10 @@ class FuzzingToolsTest(unittest.TestCase):
                            prefix + "(anonymous namespace)::second"], output)
 
     def test_at_most_five_issues_per_run(self):
-        self.add_run(*[crash_report(f"donner::function{i}()") for i in range(7)])
+        self.add_run(*[crash_report(f"donner::function{i}()") for i in range(6)])
         output = self.report()
         self.assertEqual(len(self.github()["requests"]), 5, output)
-        self.assertEqual(output.count("kept here: 5 issues per run"), 2, output)
+        self.assertEqual(output.count("kept here: 5 issues per run"), 1, output)
 
     def test_dry_run_prints_the_issue_and_does_not_contact_github(self):
         self.set_github(offline=True)
@@ -374,14 +383,13 @@ class FuzzingToolsTest(unittest.TestCase):
         self.assert_filed([], self.report())
 
     def test_input_with_private_or_too_much_data_stays_here(self):
-        report = crash_report("donner::Foo::bar()")
-        for name, extra in {"credential": "password=abc", "key": "-----BEGIN PRIVATE KEY-----",
-                            "local path": str(self.home), "size": "a" * (24 * 1024)}.items():
-            with self.subTest(name):
-                self.add_run(f"{extra}\n{report}")
-                output = self.report()
-                self.assert_filed([], output)
-                self.assertIn("kept here", output)
+        inputs = {"credential": "password=abc", "key": "-----BEGIN PRIVATE KEY-----",
+                  "local_path": str(self.home), "size": "a" * (24 * 1024)}
+        self.add_run(*[f"{extra}\n" + crash_report(f"donner::{name}()")
+                       for name, extra in inputs.items()])
+        output = self.report()
+        self.assert_filed([], output)
+        self.assertEqual(output.count("kept here"), len(inputs), output)
 
     def test_crash_that_differs_between_replays_is_not_filed(self):
         self.script(self.fuzzer, """#!/bin/sh
@@ -406,16 +414,17 @@ exit 77
         self.assertEqual(output.count("is not reported automatically"), 2, output)
 
     def test_crash_with_an_issue_is_not_filed_again_without_the_ledger(self):
-        self.add_run(crash_report("donner::Foo::bar()"))
+        self.add_run(crash_report("donner::first()"), crash_report("donner::second()"))
         self.report()
-        for state in ("open", "closed"):
-            with self.subTest(state):
-                (self.state / "known_crashes.json").unlink(missing_ok=True)
-                issue = {**self.github()["issues"][0], "state": state}
-                self.set_github(issues=[issue], requests=[])
-                output = self.report()
-                self.assert_filed([], output)
-                self.assertIn(issue["url"], output, "the issue is not named")
+        issues = self.github()["issues"]
+        self.assertEqual(len(issues), 2)
+        issues[1]["state"] = "closed"
+        self.set_github(issues=issues, requests=[])
+        (self.state / "known_crashes.json").unlink()
+        output = self.report()
+        self.assert_filed([], output)
+        for issue in issues:
+            self.assertIn(issue["url"], output, f"the {issue['state']} issue is not named")
 
     def test_nothing_is_filed_when_the_known_issues_cannot_be_read(self):
         self.add_run(crash_report("donner::Foo::bar()"))
@@ -426,33 +435,35 @@ exit 77
         self.report()
         self.assertEqual(len(self.github()["requests"]), 1, "a later run must file the crash")
 
-    def let_an_hour_pass(self) -> None:
+    def let_an_hour_pass(self, function: str) -> None:
+        """Makes the request for the crash in `function` old."""
         ledger = self.state / "known_crashes.json"
         known = json.loads(ledger.read_text())
-        for entry in known.values():
-            entry["pending"] = "2026-01-01T00:00:00+00:00"
+        [entry] = [entry for entry in known.values() if entry["top_frame"] == function]
+        entry["pending"] = "2026-01-01T00:00:00+00:00"
         ledger.write_text(json.dumps(known))
 
-    def test_request_without_a_clear_answer_is_repeated_only_later(self):
-        for answer in ("error", "nothing"):
-            with self.subTest(answer):
-                (self.state / "known_crashes.json").unlink(missing_ok=True)
-                self.set_github(answer=answer, issues=[], requests=[])
-                self.add_run(crash_report("donner::Foo::bar()"))
-                self.report()
-                output = self.report()
-                self.assertEqual(len(self.github()["requests"]), 1, f"Repeated at once:\n{output}")
+    def check_that_a_request_is_repeated_only_later(self, answer: str) -> None:
+        self.set_github(answer=answer)
+        self.add_run(crash_report("donner::first()"), crash_report("donner::second()"))
+        self.report()
+        self.let_an_hour_pass("donner::first")
+        self.set_github(answer="url")
+        output = self.report()
+        prefix = "Fuzzing crash: parser_fuzzer - heap-buffer-overflow in donner::"
+        self.assert_filed([prefix + "first", prefix + "second", prefix + "first"], output)
 
-                self.let_an_hour_pass()
-                self.set_github(answer="url")
-                output = self.report()
-                self.assertEqual(len(self.github()["requests"]), 2, f"Not repeated:\n{output}")
+    def test_request_with_an_error_is_repeated_only_later(self):
+        self.check_that_a_request_is_repeated_only_later("error")
+
+    def test_request_without_an_answer_is_repeated_only_later(self):
+        self.check_that_a_request_is_repeated_only_later("nothing")
 
     def test_request_with_a_lost_answer_is_not_repeated(self):
-        self.add_run(crash_report("donner::Foo::bar()"))
+        self.add_run(crash_report("donner::first()"))
         self.set_github(answer="lost")
         self.report()
-        self.let_an_hour_pass()
+        self.let_an_hour_pass("donner::first")
         self.set_github(answer="url")
         output = self.report()
         self.assertEqual(len(self.github()["requests"]), 1, f"Filed twice:\n{output}")

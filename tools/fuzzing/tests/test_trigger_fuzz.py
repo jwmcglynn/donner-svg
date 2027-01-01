@@ -4,275 +4,198 @@ Tests the shell script's eligibility logic (rate limiting, commit checking,
 locking) using subprocess calls with controlled state directories.
 """
 
+import functools
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
+import unittest
 
-import pytest
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from tests.tool_test_case import ToolTestCase
+
+SCRIPT = Path(__file__).parent.parent / "trigger_fuzz.sh"
 
 
-SCRIPT = Path(__file__).resolve().parent.parent / "trigger_fuzz.sh"
+class TriggerTestCase(ToolTestCase):
+    """Starts the trigger with --dry-run in a small repository of the test.
 
+    `sleep` and `who` are fakes on PATH. So the CPU steal time is measured without a wait, and nobody
+    else is logged in. How busy the host is only counts in TestQuietHours.
+    """
 
-def fixture_repo(state_dir: Path) -> Path:
-    """A clean checkout with one commit, so that the tests do not depend on the caller's."""
-    repo = state_dir / "source"
-    if not repo.exists():
+    @functools.cached_property
+    def repo(self) -> Path:
+        """A clean checkout with one commit."""
+        repo = self.tmp_path / "source"
         git = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
         subprocess.run([*git, "init", "-q", "-b", "main", str(repo)], check=True)
         subprocess.run([*git, "-C", str(repo), "commit", "--allow-empty", "-qm", "Fixture"],
                        check=True)
-    return repo
+        return repo
 
+    def head(self) -> str:
+        return subprocess.check_output(
+            ["git", "-C", str(self.repo), "rev-parse", "HEAD"], text=True).strip()
 
-def fixture_head(state_dir: Path) -> str:
-    return subprocess.check_output(
-        ["git", "-C", str(fixture_repo(state_dir)), "rev-parse", "HEAD"], text=True).strip()
+    def last_run(self, seconds_ago: int, commit: str = "0" * 40) -> None:
+        """Leaves the state of an earlier run."""
+        (self.tmp_path / "last_run_timestamp").write_text(str(int(time.time()) - seconds_ago))
+        (self.tmp_path / "last_run_commit").write_text(commit)
 
-
-def run_trigger(state_dir: Path, extra_env: dict = None, args: list = None) -> subprocess.CompletedProcess:
-    """Run trigger_fuzz.sh with a controlled state directory."""
-    env = os.environ.copy()
-    env["FUZZ_STATE_DIR"] = str(state_dir)
-    env["FUZZ_REPO_DIR"] = str(fixture_repo(state_dir))
-    if extra_env:
-        env.update(extra_env)
-
-    cmd = [str(SCRIPT)] + (args or [])
-    return subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        env=env,
-    )
-
-
-class TestRateLimit:
-    def test_first_run_passes_rate_limit(self, tmp_path):
-        """First run (no timestamp file) should pass rate limit check."""
-        result = run_trigger(tmp_path, args=["--dry-run"])
-        assert result.returncode == 0
-        assert "Rate limit OK" in result.stdout or "First run" in result.stdout
-
-    def test_recent_run_is_rate_limited(self, tmp_path):
-        """A run within the minimum interval should be rate limited."""
-        ts_file = tmp_path / "last_run_timestamp"
-        ts_file.write_text(str(int(time.time())))
-
-        # Also need to set a commit file so commit check passes
-        commit_file = tmp_path / "last_run_commit"
-        commit_file.write_text("0000000000000000000000000000000000000000")
-
-        result = run_trigger(tmp_path, args=["--dry-run"])
-        assert result.returncode == 0
-        assert "Rate limited" in result.stdout or "Not eligible" in result.stdout
-
-    def test_old_run_passes_rate_limit(self, tmp_path):
-        """A run older than the minimum interval should pass."""
-        ts_file = tmp_path / "last_run_timestamp"
-        ts_file.write_text(str(int(time.time()) - 8000))  # > 7200s ago
-
-        result = run_trigger(tmp_path, args=["--dry-run"])
-        assert result.returncode == 0
-        assert "Rate limit OK" in result.stdout
-
-    def test_custom_interval(self, tmp_path):
-        """Custom FUZZ_MIN_INTERVAL should be respected."""
-        ts_file = tmp_path / "last_run_timestamp"
-        ts_file.write_text(str(int(time.time()) - 10))  # 10 seconds ago
-
-        result = run_trigger(
-            tmp_path,
-            extra_env={"FUZZ_MIN_INTERVAL": "5"},  # 5 second interval
-            args=["--dry-run"],
+    def trigger(self, *arguments: str, **settings: str) -> str:
+        """What the trigger prints in a dry run. Fails if it does not exit with 0."""
+        tools = self.tmp_path / "bin"
+        tools.mkdir(exist_ok=True)
+        for name in ("sleep", "who"):
+            (tools / name).write_text("#!/bin/sh\n")
+            (tools / name).chmod(0o755)
+        result = subprocess.run(
+            [str(SCRIPT), "--dry-run", *arguments],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=30,
+            env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}",
+                 "FUZZ_STATE_DIR": str(self.tmp_path), "FUZZ_REPO_DIR": str(self.repo),
+                 "FUZZ_QUIET_MODE": "ignore", **settings},
         )
-        assert result.returncode == 0
-        assert "Rate limit OK" in result.stdout
+        self.assertEqual(result.returncode, 0, result.stdout)
+        return result.stdout
 
 
-class TestCommitCheck:
-    def test_no_previous_commit_is_first_run(self, tmp_path):
+class TestRateLimit(TriggerTestCase):
+    def test_first_run_passes_rate_limit(self):
+        """First run (no timestamp file) should pass rate limit check."""
+        output = self.trigger()
+        self.assertIn("Rate limit OK", output)
+        self.assertIn("would start fuzzing now", output)
+
+    def test_recent_run_is_rate_limited(self):
+        """A run within the minimum interval should be rate limited."""
+        self.last_run(seconds_ago=0)
+        output = self.trigger()
+        self.assertIn("Rate limited", output)
+        self.assertNotIn("would start fuzzing", output)
+
+    def test_old_run_passes_rate_limit(self):
+        """A run older than the minimum interval should pass."""
+        self.last_run(seconds_ago=8000)
+        self.assertIn("would start fuzzing now", self.trigger())
+
+    def test_custom_interval(self):
+        """Custom FUZZ_MIN_INTERVAL should be respected."""
+        self.last_run(seconds_ago=10)
+        self.assertIn("would start fuzzing now", self.trigger(FUZZ_MIN_INTERVAL="5"))
+
+
+class TestCommitCheck(TriggerTestCase):
+    def test_no_previous_commit_is_first_run(self):
         """No commit file = first run, should pass."""
-        result = run_trigger(tmp_path, args=["--dry-run"])
-        assert result.returncode == 0
-        assert "First run" in result.stdout
+        self.assertIn("First run", self.trigger())
 
-    def test_same_commit_skips(self, tmp_path):
+    def test_same_commit_skips(self):
         """Same commit as last run should skip."""
-        commit_file = tmp_path / "last_run_commit"
-        commit_file.write_text(fixture_head(tmp_path))
+        self.last_run(seconds_ago=8000, commit=self.head())
+        output = self.trigger()
+        self.assertIn("No new commits", output)
+        self.assertNotIn("would start fuzzing", output)
 
-        # Also make rate limit pass
-        ts_file = tmp_path / "last_run_timestamp"
-        ts_file.write_text("0")
-
-        result = run_trigger(tmp_path, args=["--dry-run"])
-        assert result.returncode == 0
-        assert "No new commits" in result.stdout
-
-    def test_different_commit_proceeds(self, tmp_path):
+    def test_different_commit_proceeds(self):
         """Different commit should proceed."""
-        commit_file = tmp_path / "last_run_commit"
-        commit_file.write_text("0000000000000000000000000000000000000000")
-
-        ts_file = tmp_path / "last_run_timestamp"
-        ts_file.write_text("0")
-
-        result = run_trigger(tmp_path, args=["--dry-run"])
-        assert result.returncode == 0
-        assert "New commits" in result.stdout or "First run" in result.stdout
+        self.last_run(seconds_ago=8000)
+        output = self.trigger()
+        self.assertIn("New commits", output)
+        self.assertIn("would start fuzzing now", output)
 
 
-class TestForceFlag:
-    def test_force_bypasses_rate_limit(self, tmp_path):
-        """--force should bypass rate limiting."""
-        ts_file = tmp_path / "last_run_timestamp"
-        ts_file.write_text(str(int(time.time())))  # Just ran
-
-        commit_file = tmp_path / "last_run_commit"
-        # Set to current HEAD so commit check would normally skip
-        commit_file.write_text(fixture_head(tmp_path))
-
-        result = run_trigger(tmp_path, args=["--force", "--dry-run"])
-        assert result.returncode == 0
-        assert "bypassed" in result.stdout.lower()
-        assert "would start fuzzing" in result.stdout.lower()
+class TestForceFlag(TriggerTestCase):
+    def test_force_bypasses_rate_limit(self):
+        """--force should bypass rate limiting and the commit check."""
+        self.last_run(seconds_ago=0, commit=self.head())
+        output = self.trigger("--force")
+        self.assertIn("Rate limit bypassed", output)
+        self.assertIn("Commit check bypassed", output)
+        self.assertIn("would start fuzzing now", output)
 
 
-class TestLocking:
-    def test_releases_the_lock(self, tmp_path):
+class TestLocking(TriggerTestCase):
+    def test_releases_the_lock(self):
         """Two runs in turn both get the lock."""
         for _ in range(2):
-            result = run_trigger(tmp_path, args=["--dry-run"])
-            assert result.returncode == 0
-            assert "would start fuzzing" in result.stdout.lower()
+            self.assertIn("would start fuzzing now", self.trigger())
 
-    def test_content_of_the_lock_file_does_not_matter(self, tmp_path):
+    def test_content_of_the_lock_file_does_not_matter(self):
         """Only the lock of the kernel counts, not a file that an earlier run left."""
-        (tmp_path / "trigger.lock").write_text("999999999")
-
-        result = run_trigger(tmp_path, args=["--dry-run"])
-        assert result.returncode == 0
-        assert "would start fuzzing" in result.stdout.lower()
+        (self.tmp_path / "trigger.lock").write_text("999999999")
+        self.assertIn("would start fuzzing now", self.trigger())
 
 
-class TestQuietHours:
-    def test_ignore_mode_runs_full_speed(self, tmp_path):
+class TestQuietHours(TriggerTestCase):
+    # Steal time is a percentage, so a host is always busy at 0 and never at 101.
+
+    def trigger_on_busy_host(self, mode: str = "reduce", **settings: str) -> str:
+        return self.trigger(FUZZ_QUIET_MODE=mode, FUZZ_STEAL_THRESHOLD="0", **settings)
+
+    def trigger_on_idle_host(self, **settings: str) -> str:
+        return self.trigger(FUZZ_QUIET_MODE="reduce", FUZZ_STEAL_THRESHOLD="101", **settings)
+
+    def test_ignore_mode_runs_full_speed(self):
         """FUZZ_QUIET_MODE=ignore should always run at full capacity."""
-        result = run_trigger(
-            tmp_path,
-            extra_env={"FUZZ_QUIET_MODE": "ignore"},
-            args=["--dry-run"],
-        )
-        assert result.returncode == 0
-        assert "disabled" in result.stdout.lower()
-        assert "would start fuzzing now" in result.stdout.lower()
+        output = self.trigger_on_busy_host("ignore")
+        self.assertIn("Quiet hours: disabled", output)
+        self.assertIn("would start fuzzing now", output)
 
-    def test_no_contention_full_speed(self, tmp_path):
+    def test_no_contention_full_speed(self):
         """When no contention signals, run at full capacity."""
-        # Disable steal check (set to 100% - impossible to exceed) to test
-        # the no-contention path predictably
-        result = run_trigger(
-            tmp_path,
-            extra_env={"FUZZ_STEAL_THRESHOLD": "100"},
-            args=["--dry-run"],
-        )
-        assert result.returncode == 0
-        assert "idle" in result.stdout.lower() or "would start fuzzing" in result.stdout.lower()
+        output = self.trigger_on_idle_host()
+        self.assertIn("host is idle", output)
+        self.assertIn("would start fuzzing now", output)
 
-    def test_steal_time_logged(self, tmp_path):
+    def test_steal_time_logged(self):
         """CPU steal time should be checked and logged."""
-        result = run_trigger(
-            tmp_path,
-            extra_env={"FUZZ_STEAL_THRESHOLD": "100"},  # Won't trigger
-            args=["--force", "--dry-run"],
-        )
-        assert result.returncode == 0
-        assert "steal time" in result.stdout.lower()
+        self.assertRegex(self.trigger_on_idle_host(), r"CPU steal time \d+% \(threshold: 101%\)")
 
-    def test_high_steal_triggers_quiet(self, tmp_path):
+    def test_high_steal_triggers_quiet(self):
         """Steal threshold of 0% should always trigger quiet mode."""
-        result = run_trigger(
-            tmp_path,
-            extra_env={
-                "FUZZ_QUIET_MODE": "reduce",
-                "FUZZ_STEAL_THRESHOLD": "0",  # 0% = always triggers
-                "FUZZ_QUIET_WORKERS": "2",
-            },
-            args=["--force", "--dry-run"],
-        )
-        assert result.returncode == 0
-        # steal >= 0 always true, so quiet should activate
-        assert "reducing" in result.stdout.lower()
-        assert "quiet mode" in result.stdout.lower()
+        output = self.trigger_on_busy_host()
+        self.assertRegex(output, r"CPU steal time \(\d+%\) >= threshold \(0%\)")
+        self.assertIn("quiet mode", output)
 
-    def test_load_threshold_below(self, tmp_path):
+    def test_load_threshold_below(self):
         """Load below threshold should not trigger quiet mode."""
-        result = run_trigger(
-            tmp_path,
-            extra_env={
-                "FUZZ_QUIET_MODE": "reduce",
-                "FUZZ_LOAD_THRESHOLD": "9999",  # Unreachably high
-                "FUZZ_STEAL_THRESHOLD": "100",   # Disable steal check
-            },
-            args=["--dry-run"],
-        )
-        assert result.returncode == 0
-        assert "idle" in result.stdout.lower() or "would start fuzzing" in result.stdout.lower()
+        output = self.trigger_on_idle_host(FUZZ_LOAD_THRESHOLD="999999")
+        self.assertIn("host is idle", output)
+        self.assertIn("would start fuzzing now", output)
 
-    def test_skip_mode_exits_when_busy(self, tmp_path):
+    def test_skip_mode_exits_when_busy(self):
         """FUZZ_QUIET_MODE=skip should exit when contention is detected."""
-        result = run_trigger(
-            tmp_path,
-            extra_env={
-                "FUZZ_QUIET_MODE": "skip",
-                "FUZZ_STEAL_THRESHOLD": "0",  # Always triggers
-            },
-            args=["--force", "--dry-run"],
-        )
-        assert result.returncode == 0
-        assert "skipping" in result.stdout.lower()
+        output = self.trigger_on_busy_host("skip")
+        self.assertIn("skipping fuzzing", output)
+        self.assertNotIn("would start fuzzing", output)
 
-    def test_reduce_mode_shows_reduced_workers(self, tmp_path):
+    def test_reduce_mode_shows_reduced_workers(self):
         """FUZZ_QUIET_MODE=reduce should log the reduced worker count."""
-        result = run_trigger(
-            tmp_path,
-            extra_env={
-                "FUZZ_QUIET_MODE": "reduce",
-                "FUZZ_STEAL_THRESHOLD": "0",  # Always triggers
-                "FUZZ_QUIET_WORKERS": "3",
-            },
-            args=["--force", "--dry-run"],
-        )
-        assert result.returncode == 0
-        assert "reducing" in result.stdout.lower()
-        assert "3 workers" in result.stdout
-        assert "quiet mode" in result.stdout.lower()
+        output = self.trigger_on_busy_host(FUZZ_QUIET_WORKERS="3")
+        self.assertIn("reducing to 3 workers", output)
 
-    def test_quiet_dry_run_message(self, tmp_path):
+    def test_quiet_dry_run_message(self):
         """Dry run in quiet mode should mention quiet mode."""
-        result = run_trigger(
-            tmp_path,
-            extra_env={
-                "FUZZ_QUIET_MODE": "reduce",
-                "FUZZ_STEAL_THRESHOLD": "0",  # Always triggers
-            },
-            args=["--force", "--dry-run"],
-        )
-        assert result.returncode == 0
-        assert "quiet mode" in result.stdout.lower()
+        self.assertIn("would start fuzzing in quiet mode (2 workers)", self.trigger_on_busy_host())
 
 
-class TestDryRun:
-    def test_dry_run_does_not_modify_state(self, tmp_path):
+class TestDryRun(TriggerTestCase):
+    def test_dry_run_does_not_modify_state(self):
         """--dry-run should not create timestamp or commit files."""
-        result = run_trigger(tmp_path, args=["--dry-run"])
-        assert result.returncode == 0
-        assert not (tmp_path / "last_run_timestamp").exists()
-        assert not (tmp_path / "last_run_commit").exists()
+        self.trigger()
+        self.assertFalse((self.tmp_path / "last_run_timestamp").exists())
+        self.assertFalse((self.tmp_path / "last_run_commit").exists())
 
-    def test_dry_run_message(self, tmp_path):
-        result = run_trigger(tmp_path, args=["--dry-run"])
-        assert "Dry run" in result.stdout or "would start fuzzing" in result.stdout.lower()
+    def test_dry_run_message(self):
+        self.assertIn("Dry run: would start fuzzing now", self.trigger())
+
+
+if __name__ == "__main__":
+    unittest.main()
