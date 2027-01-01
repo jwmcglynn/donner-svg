@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include "donner/script/ScriptLimits.h"
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::editor {
@@ -25,9 +26,13 @@ inline svg::parser::SVGParser::Options EditorParseOptions() {
 
 /// Parse options for the copy of the document that Preview plays and then throws away. Its scripts
 /// run, if Donner was built with scripting. Never save this copy.
-inline svg::parser::SVGParser::Options PreviewCopyParseOptions() {
+///
+/// @param scriptLimits What the scripts can use.
+inline svg::parser::SVGParser::Options PreviewCopyParseOptions(
+    const script::ScriptLimits& scriptLimits) {
   svg::parser::SVGParser::Options options = EditorParseOptions();
   options.runScripts = true;
+  options.scriptLimits = scriptLimits;
   return options;
 }
 
