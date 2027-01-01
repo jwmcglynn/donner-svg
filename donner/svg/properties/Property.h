@@ -197,6 +197,8 @@ struct Property {
   /**
    * Inherit the property from the parent element in place, with the result of \ref inheritFrom.
    *
+   * The specificity of this property does not change.
+   *
    * @param parent Parent property to inherit into this one. Must not be this property.
    * @param options Options to control how inheritance is performed, to conditionally disable
    *   inheritance.
@@ -205,8 +207,9 @@ struct Property {
                PropertyInheritOptions options = PropertyInheritOptions::All) {
     if constexpr (kCascade == PropertyCascade::Inherit ||
                   kCascade == PropertyCascade::PaintInherit) {
-      // A parent still in the Inherit state had no ancestor to inherit from, such as `inherit` on
-      // the root; its get() returns the initial value, which is the CSS result for that case.
+      // SPEC: CSS Cascade 5, section 7.2 (Inheritance): the inherited value of the root element is
+      // the initial value. A parent still in the Inherit state had no ancestor to inherit from, and
+      // its get() returns the initial value.
       const bool isPaint = kCascade == PropertyCascade::PaintInherit;
       const bool canInherit = options == PropertyInheritOptions::All ||
                               (options == PropertyInheritOptions::NoPaint && !isPaint);
@@ -214,17 +217,13 @@ struct Property {
       if (parent.isSpecified() && canInherit &&
           (state == PropertyState::NotSet || state == PropertyState::Inherit ||
            state == PropertyState::ExplicitUnset)) {
-        // Inherit from parent.
         value = parent.get();
-        // Keep current specificity.
         state = PropertyState::Set;
         inherited = true;
       }
     } else {
-      // Inherit only if the state is Inherit.
       if (state == PropertyState::Inherit) {
         value = parent.get();
-        // Keep current specificity.
         state = PropertyState::Set;
         inherited = true;
       }

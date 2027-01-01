@@ -665,6 +665,33 @@ TEST(OpenTypeSvgGlyphRendererTest, PreparesBackendNativePayloadAndDrawsAtBaselin
       editor::tests::PixelmatchIdentityParams());
 }
 
+/// The bytes that limit the number of kept glyph documents include what Geode keeps to draw them.
+TEST(OpenTypeSvgGlyphRendererTest, RetainedBytesIncludeTheCachesOfTheRenderer) {
+  if (ActiveRendererBackend() != RendererBackend::Geode) {
+    GTEST_SKIP() << "Only Geode charges its caches to a document";
+  }
+  SVGDocument document = MakeHostDocument();
+  Registry& registry = document.registry();
+  FontManager& fontManager = HostFontManager(registry);
+  const FontHandle font =
+      fontManager.loadFontData(LoadSvgGlyphRendererFont(), FontDataTrust::Trusted);
+  ASSERT_THAT(ResolveOpenTypeSvgGlyphDocument(registry, fontManager, font, 5).eligible,
+              testing::IsTrue());
+  const std::size_t beforeDraw = OpenTypeSvgGlyphCacheUsageForTesting(registry).retainedBytes;
+
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  ASSERT_THAT(renderer, testing::NotNull());
+  RendererTextMaterializationBudget budget;
+  ASSERT_THAT(
+      PrepareOpenTypeSvgGlyph(*renderer, registry, fontManager, font, 5, 64.0, Transform2d(),
+                              SolidGlyphContext(css::RGBA(0, 0, 0, 255)), budget),
+      testing::Optional(testing::_));
+
+  // The first buffer for kept geometry has 1 MiB. The rest of the glyph document needs far less.
+  EXPECT_THAT(OpenTypeSvgGlyphCacheUsageForTesting(registry).retainedBytes,
+              testing::Ge(beforeDraw + 1024 * 1024));
+}
+
 TEST(OpenTypeSvgGlyphRendererTest, RasterExtentTracksNontrivialDeviceScaleAndPhase) {
   SVGDocument document = MakeHostDocument();
   Registry& registry = document.registry();
@@ -1089,6 +1116,24 @@ TEST(OpenTypeSvgGlyphRendererTest, ForbiddenOrUnboundableContentMakesTheGlyphIne
         testing::Eq(std::nullopt));
     renderer->endFrame();
   }
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, PaintInADataUrlUsesItsFallback) {
+  // The limits of a glyph document cover its own bytes, so it must not parse another document.
+  constexpr std::string_view kGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect y="-2048" width="1024" height="2048" fill="url(data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3ClinearGradient%20id=%22g%22%3E%3Cstop%20stop-color=%22red%22/%3E%3C/linearGradient%3E%3C/svg%3E#g) lime"/>
+      <rect x="1024" y="-2048" width="1024" height="2048" fill="url(data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3ClinearGradient%20id=%22g%22%3E%3Cstop%20stop-color=%22red%22/%3E%3C/linearGradient%3E%3C/svg%3E#g)"/>
+    </svg>)svg";
+  const RendererBitmap bitmap =
+      RenderGlyphDocument(kGlyph, SolidGlyphContext(css::RGBA(0, 0, 255, 255)));
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(bitmap, Vector2i(30, 40), Vector2i(4, 4)),
+      SolidPatch({0, 255, 0, 255}), "svg_glyph_data_url_fallback",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(bitmap, Vector2i(62, 40), Vector2i(4, 4)), SolidPatch({0, 0, 0, 0}),
+      "svg_glyph_data_url_without_fallback", editor::tests::PixelmatchIdentityParams());
 }
 
 /// A glyph document of exactly \p elements elements: the root, one square and empty groups. The

@@ -825,6 +825,23 @@ py_test(
     ],
 )
 
+# The parts of the GitHub-hosted nightly full build, which together build every target.
+py_test(
+    name = "hosted_nightly_build_tests",
+    size = "small",
+    srcs = ["hosted_nightly_build_tests.py"],
+    data = [
+        "hosted_nightly_build.sh",
+        "//:.github/workflows/github_hosted_nightly.yml",
+        "//build_defs:sanitizer_variants.bzl",
+    ],
+    deps = [
+        "//tools:test_executable_fixtures",
+        "//tools:test_timing",
+        "@rules_python//python/runfiles",
+    ],
+)
+
 # The GitHub-hosted macOS disk cleanup.
 py_test(
     name = "free_hosted_macos_disk_tests",

@@ -27,7 +27,8 @@ public:
       if (i != 0) {
         skipCommaWhitespace();
       }
-      // The width and height cannot be negative, so a math function is clamped to 0 there.
+      // SPEC: SVG 2, section 8.6 (The viewBox attribute): a negative width or height is an error.
+      // CSS Values 4, section 10.12 (Range Checking): a math function is clamped to 0.
       auto number = readCssNumber(/*minClamp=*/i < 2 ? std::numeric_limits<double>::lowest() : 0.0);
       if (number.hasError()) {
         return std::move(number.error());

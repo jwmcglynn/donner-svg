@@ -4,9 +4,17 @@ global:
   AsyncDisposableStack
   BigInt
   Boolean
+  CSSImportRule
+  CSSRule
+  CSSRuleList
   CSSStyleDeclaration
+  CSSStyleRule
+  CSSStyleSheet
   CustomEvent
   DOMException
+  DOMMatrix
+  DOMPoint
+  DOMRect
   DOMTokenList
   Date
   DisposableStack
@@ -24,6 +32,7 @@ global:
   JSON
   Map
   Math
+  MediaList
   MouseEvent
   NaN
   Node
@@ -89,9 +98,11 @@ global:
   SVGMPathElement
   SVGMarkerElement
   SVGMaskElement
+  SVGMatrix
   SVGMetadataElement
   SVGPathElement
   SVGPatternElement
+  SVGPoint
   SVGPolygonElement
   SVGPolylineElement
   SVGRadialGradientElement
@@ -114,6 +125,8 @@ global:
   SVGViewElement
   Set
   String
+  StyleSheet
+  StyleSheetList
   SuppressedError
   Symbol
   Symbol(Symbol.toStringTag)
@@ -400,6 +413,21 @@ global.DOMException:
   name
   prototype
 global.document:
+global.DOMPoint:
+  fromPoint
+  length
+  name
+  prototype
+global.DOMMatrix:
+  fromMatrix
+  length
+  name
+  prototype
+global.DOMRect:
+  fromRect
+  length
+  name
+  prototype
 global.performance:
   now
 global.SVGLength:
@@ -414,6 +442,22 @@ global.SVGLength:
   SVG_LENGTHTYPE_PT
   SVG_LENGTHTYPE_PX
   SVG_LENGTHTYPE_UNKNOWN
+  length
+  name
+  prototype
+global.CSSRule:
+  CHARSET_RULE
+  COUNTER_STYLE_RULE
+  FONT_FACE_RULE
+  IMPORT_RULE
+  KEYFRAMES_RULE
+  KEYFRAME_RULE
+  MARGIN_RULE
+  MEDIA_RULE
+  NAMESPACE_RULE
+  PAGE_RULE
+  STYLE_RULE
+  SUPPORTS_RULE
   length
   name
   prototype
@@ -474,6 +518,9 @@ style.[[Prototype]]:
   constructor
   cssText
   cursor
+  cx
+  cy
+  d
   direction
   display
   dominant-baseline
@@ -485,7 +532,9 @@ style.[[Prototype]]:
   fillRule
   filter
   flood-color
+  flood-opacity
   floodColor
+  floodOpacity
   font
   font-family
   font-kerning
@@ -517,6 +566,7 @@ style.[[Prototype]]:
   getPropertyValue
   glyph-orientation-vertical
   glyphOrientationVertical
+  height
   image-rendering
   imageRendering
   inline-size
@@ -568,12 +618,17 @@ style.[[Prototype]]:
   pathLength
   pointer-events
   pointerEvents
+  r
   removeProperty
+  rx
+  ry
   setProperty
   shape-rendering
   shapeRendering
   stop-color
+  stop-opacity
   stopColor
+  stopOpacity
   stroke
   stroke-dasharray
   stroke-dashoffset
@@ -623,6 +678,7 @@ style.[[Prototype]]:
   textTransform
   textUnderlineOffset
   textUnderlinePosition
+  transform
   transform-box
   transform-origin
   transformBox
@@ -638,12 +694,15 @@ style.[[Prototype]]:
   white-space-collapse
   whiteSpace
   whiteSpaceCollapse
+  width
   word-spacing
   word-wrap
   wordSpacing
   wordWrap
   writing-mode
   writingMode
+  x
+  y
 event.[[Prototype]]:
   bubbles
   cancelable
@@ -1120,12 +1179,14 @@ global.SVGElement.prototype:
   constructor
   focus
   ownerSVGElement
+  tabIndex
   viewportElement
 global.Document.prototype:
   activeElement
   constructor
   createElementNS
   documentElement
+  elementFromPoint
   getElementById
   getElementsByClassName
   getElementsByTagName
@@ -1135,6 +1196,7 @@ global.Document.prototype:
   querySelector
   querySelectorAll
   rootElement
+  styleSheets
 global.CustomEvent.prototype:
   constructor
   detail
@@ -1173,6 +1235,20 @@ global.TimeEvent.prototype:
   constructor
   detail
   view
+global.DOMPoint.prototype:
+  constructor
+  matrixTransform
+global.DOMMatrix.prototype:
+  constructor
+  inverse
+  multiply
+  transformPoint
+global.DOMRect.prototype:
+  bottom
+  constructor
+  left
+  right
+  top
 global.SVGAnimatedString.prototype:
   animVal
   baseVal
@@ -1185,12 +1261,6 @@ global.SVGAnimatedRect.prototype:
   animVal
   baseVal
   constructor
-global.SVGRect.prototype:
-  constructor
-  height
-  width
-  x
-  y
 global.SVGAnimatedLength.prototype:
   animVal
   baseVal
@@ -1216,8 +1286,15 @@ global.SVGLength.prototype:
   valueInSpecifiedUnits
 global.SVGGraphicsElement.prototype:
   constructor
+  getBBox
+  getCTM
+  getScreenCTM
 global.SVGGeometryElement.prototype:
   constructor
+  getPointAtLength
+  getTotalLength
+  isPointInFill
+  isPointInStroke
   pathLength
 global.SVGTextContentElement.prototype:
   constructor
@@ -1474,7 +1551,13 @@ global.SVGRectElement.prototype:
   x
   y
 global.SVGSVGElement.prototype:
+  checkEnclosure
+  checkIntersection
   constructor
+  createSVGPoint
+  createSVGRect
+  getEnclosureList
+  getIntersectionList
   height
   viewBox
   width
@@ -1489,6 +1572,7 @@ global.SVGStopElement.prototype:
   constructor
 global.SVGStyleElement.prototype:
   constructor
+  sheet
 global.SVGSwitchElement.prototype:
   constructor
 global.SVGSymbolElement.prototype:
@@ -1512,6 +1596,57 @@ global.SVGUseElement.prototype:
 global.SVGViewElement.prototype:
   constructor
   viewBox
+global.StyleSheet.prototype:
+  constructor
+  disabled
+  href
+  media
+  ownerNode
+  parentStyleSheet
+  title
+  type
+global.CSSStyleSheet.prototype:
+  constructor
+  cssRules
+  deleteRule
+  insertRule
+  ownerRule
+global.CSSRule.prototype:
+  CHARSET_RULE
+  COUNTER_STYLE_RULE
+  FONT_FACE_RULE
+  IMPORT_RULE
+  KEYFRAMES_RULE
+  KEYFRAME_RULE
+  MARGIN_RULE
+  MEDIA_RULE
+  NAMESPACE_RULE
+  PAGE_RULE
+  STYLE_RULE
+  SUPPORTS_RULE
+  constructor
+  cssText
+  parentRule
+  parentStyleSheet
+  type
+global.CSSStyleRule.prototype:
+  constructor
+  selectorText
+  style
+global.CSSImportRule.prototype:
+  constructor
+  href
+  media
+  styleSheet
+global.CSSRuleList.prototype:
+  constructor
+  item
+global.MediaList.prototype:
+  constructor
+  item
+global.StyleSheetList.prototype:
+  constructor
+  item
 global.URL.prototype:
   constructor
   hash

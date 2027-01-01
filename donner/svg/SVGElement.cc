@@ -31,6 +31,7 @@
 #include "donner/svg/InsertedSvgNames.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGQuerySelector.h"
+#include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/UseReference.h"
 #include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ClassComponent.h"
@@ -45,6 +46,7 @@
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/events/EventListeners.h"
 #include "donner/svg/components/filter/FilterSupport.h"
@@ -72,6 +74,7 @@
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
+#include "donner/svg/renderer/ImportedGradients.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
@@ -2461,6 +2464,23 @@ bool TreeContentIsText(EntityHandle element, const RcString& text) {
          !node->nextSibling().has_value();
 }
 
+/**
+ * Undo changes of a stylesheet that are not in the text of its element.
+ *
+ * SPEC: HTML, "update a style block": the element gets a new stylesheet, also if its text is the
+ * same as before.
+ *
+ * @param element Any element.
+ * @param handle Handle of \p element.
+ * @param text Text of \p element.
+ */
+void ResetChangedStylesheet(SVGElement& element, EntityHandle handle, const RcString& text) {
+  const auto* stylesheet = handle.try_get<components::StylesheetComponent>();
+  if (stylesheet != nullptr && (stylesheet->ownRules() || stylesheet->disabled)) {
+    element.cast<SVGStyleElement>().setContents(text);
+  }
+}
+
 Expected<void, DomError> ReplaceTextWithObserver(EntityHandle element, const RcString& newText) {
   std::vector<donner::components::TreeChange> group;
   Registry& registry = *element.registry();
@@ -2512,14 +2532,12 @@ Expected<void, DomError> SVGElement::setTextContent(std::string_view text) {
 
   // INVARIANT: Copy the text first. It can refer to the source or to text that this call replaces.
   const RcString newText(text);
-  if (HasTreeObserver(*element.registry())) {
-    if (TreeContentIsText(element, newText) && textContent() == newText) {
-      return {};
-    }
-    return ReplaceTextWithObserver(element, newText);
-  }
   if (TreeContentIsText(element, newText) && textContent() == newText) {
+    ResetChangedStylesheet(*this, element, newText);
     return {};
+  }
+  if (HasTreeObserver(*element.registry())) {
+    return ReplaceTextWithObserver(element, newText);
   }
 
   DocumentMutationBatch mutation = handle_.mutationBatch();
@@ -2688,7 +2706,12 @@ std::optional<PaintServer> SVGElement::resolvedFillPaint() const {
 
   const auto& resolved = std::get<components::PaintResolvedReference>(instance->resolvedFill);
   RcString href;
-  if (resolved.reference.valid()) {
+  if (const auto* imported =
+          resolved.reference.valid()
+              ? resolved.reference.handle.try_get<components::ImportedGradientComponent>()
+              : nullptr) {
+    href = imported->href;
+  } else if (resolved.reference.valid()) {
     const SVGElement target(resolved.reference.handle);
     if (const RcString id = target.id(); !id.empty()) {
       href = Reference::UrlForId(id);

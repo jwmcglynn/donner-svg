@@ -647,6 +647,47 @@ void ApplySymbolInstanceDisplay(entt::basic_handle<const Registry> handle, Entit
   }
 }
 
+/// Whether an element of \p type with `display: contents` shows its content in its place.
+bool ShowsContentsInPlace(ElementType type) {
+  switch (type) {
+    case ElementType::A:
+    case ElementType::G:
+    case ElementType::SVG:
+    case ElementType::TSpan:
+    case ElementType::Use: return true;
+    default: return false;
+  }
+}
+
+/// Finishes the computed style of an element with `display: contents`.
+void ApplyDisplayContents(const Registry& registry, Entity treeEntity, Entity dataEntity,
+                          PropertyRegistry& properties) {
+  if (properties.display.get().value() != Display::Contents) {
+    return;
+  }
+
+  // SPEC: CSS Display 3 appendix B (SVG Elements): `contents` computes to `none` on the outermost
+  // `<svg>` and on every element whose content cannot take its place. The specification shows
+  // the content of `<switch>` and `<textPath>`, but Chromium, Firefox and WebKit do not draw it.
+  const auto* type = registry.try_get<ElementTypeComponent>(dataEntity);
+  const auto* document = registry.ctx().find<SVGDocumentContext>();
+  const bool isOutermostSvg = document && document->rootEntity == treeEntity &&
+                              ExternalRootContext(registry, treeEntity) == nullptr;
+  if (!type || !ShowsContentsInPlace(type->type()) || isOutermostSvg) {
+    properties.display.set(Display::None, properties.display.specificity);
+    return;
+  }
+
+  // INVARIANT: Reset the properties that act on the box, so that code which reads them does not
+  // have to look at `display`. Otherwise the element makes a layer or a clip that it must not have.
+  const auto reset = [](auto&... property) {
+    (property.set(PropertyState::ExplicitInitial, property.specificity), ...);
+  };
+  reset(properties.opacity, properties.clipPath, properties.maskImage, properties.filter,
+        properties.mixBlendMode, properties.isolation, properties.overflow,
+        properties.baselineShift, properties.alignmentBaseline, properties.unicodeBidi);
+}
+
 void ApplyUserAgentRootColor(const Registry& registry, Entity treeEntity,
                              PropertyRegistry& properties) {
   const auto* uaRootColor = registry.ctx().find<UserAgentRootColorContext>();
@@ -4379,6 +4420,7 @@ void StyleSystem::finishComputeProperties(const Registry& registry, PendingStyle
     return;
   }
   inheritComputedParent(registry, frame.entity, parent, properties, computedStyle, late, serial);
+  ApplyDisplayContents(registry, frame.entity, dataEntity, properties);
 
   record->cachePlacement = static_cast<std::uint32_t>(frame.entity);
   RetainComputedRecord(pass, *record, computedStyle, resourceOpacities, pendingUnresolvedBaseBytes);
@@ -5171,7 +5213,7 @@ std::optional<SourceRange> MapEmbeddedStylesheetRange(Registry& registry, Entity
                                                       const SourceRange& cssRange,
                                                       StylesheetSourceMapMode mode) {
   const auto* sheet = registry.try_get<StylesheetComponent>(stylesheetEntity);
-  if (!sheet || sheet->isUserAgentStylesheet) {
+  if (!sheet || sheet->isUserAgentStylesheet || sheet->ownRules()) {
     return std::nullopt;
   }
   const auto start = cssRange.start.offset;

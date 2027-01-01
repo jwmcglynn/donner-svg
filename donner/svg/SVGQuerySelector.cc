@@ -301,7 +301,8 @@ std::vector<SVGElement> QuerySelectorAllSearch(const css::Selector& selector, En
                                                     return VisitResult::Continue;
                                                   });
   if (!completed) {
-    // A partial list would silently drop later matches; report an exhausted search as empty.
+    // INVARIANT: Report an exhausted search as empty. A partial list would silently drop later
+    // matches.
     found.clear();
   }
   return found;
@@ -313,7 +314,8 @@ bool MatchesSelector(const css::Selector& selector, EntityHandle element,
   css::SelectorMatchOptions<QueryElement> options;
   options.scopeElement = &scope;
   options.traversalBudget = &traversalBudget;
-  // The element is both the candidate and the scoping root, so a subject `:scope` matches it.
+  // SPEC: Selectors 4, section 8.4 (:scope): `:scope` represents the scoping root. The element is
+  // both the candidate and the scoping root here, so a subject `:scope` matches it.
   options.allowScopeOnlyMatch = true;
 
   const css::SelectorMatchResult result = selector.matches(scope, options);
@@ -326,7 +328,8 @@ std::optional<SVGElement> ClosestSearch(const css::Selector& selector, EntityHan
   css::SelectorMatchOptions<QueryElement> options;
   options.scopeElement = &scope;
   options.traversalBudget = &traversalBudget;
-  // The first candidate is the scoping root, so a subject `:scope` matches it.
+  // SPEC: Selectors 4, section 8.4 (:scope): `:scope` represents the scoping root. The first
+  // candidate is the scoping root here, so a subject `:scope` matches it.
   options.allowScopeOnlyMatch = true;
 
   Registry& registry = *element.registry();

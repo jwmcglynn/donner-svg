@@ -10,7 +10,7 @@ namespace donner::svg::parser {
 
 namespace {
 
-// Presentation attributes have a specificity of 0.
+// SPEC: SVG 2, section 6.6 (Presentation attributes): presentation attributes have specificity 0.
 static constexpr css::Specificity kSpecificityPresentationAttribute =
     css::Specificity::FromABC(0, 0, 0);
 
@@ -78,7 +78,8 @@ PropertyParseFnParams PropertyParseFnParams::CreateForAttribute(std::string_view
   params.parseBehavior = parser::PropertyParseBehavior::AllowUserUnits;
 
   params.explicitState = CssWideKeywordState(StringUtils::TrimCssWhitespace(value));
-  // Only a comment or an escape makes the text of a keyword differ from its token.
+  // INVARIANT: Only a comment or an escape makes the text of a keyword differ from its token.
+  // Tokenize only such a value here, or every attribute pays for it.
   if (params.explicitState == PropertyState::NotSet &&
       (value.find('\\') != std::string_view::npos || value.find("/*") != std::string_view::npos)) {
     if (const std::optional<RcString> ident =

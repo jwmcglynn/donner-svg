@@ -1,13 +1,15 @@
 # Keep the source that CMake downloads identical to the Bazel source. FetchContent may run a patch
 # step again after reconfiguration, so accept only a clean apply or an exact already-applied patch.
-# A file in the source contains the hash of the patch that it got. Without it, a new patch that lacks
-# a part of the old one, or that changes other places, would leave the old change in the source.
+# For each patch, a file in the source contains the hash of the version that it got. Without it, a new
+# version that lacks a part of the old one, or that changes other places, would leave the old change in
+# the source.
 if(NOT DEFINED SOURCE_DIR OR NOT EXISTS "${SOURCE_DIR}" OR NOT DEFINED PATCH_FILE
    OR NOT EXISTS "${PATCH_FILE}" OR NOT DEFINED PATCH_SHA256)
   message(FATAL_ERROR "Patch source, patch file and its hash are required")
 endif()
 set(how_to_repair "Delete that directory and its \"-subbuild\" directory, and configure again")
-set(applied_file "${SOURCE_DIR}/.donner_patch_sha256")
+get_filename_component(patch_name "${PATCH_FILE}" NAME)
+set(applied_file "${SOURCE_DIR}/.donner_${patch_name}.sha256")
 if(EXISTS "${applied_file}")
   file(READ "${applied_file}" applied_sha256)
   if(NOT applied_sha256 STREQUAL PATCH_SHA256)

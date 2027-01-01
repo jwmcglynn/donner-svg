@@ -31,7 +31,8 @@ std::optional<PathValue> ParsePath(std::string_view source, AnimationResourceBud
     return PathValue{};
   }
   auto parsed = parser::PathParser::ParseCommands(source);
-  // Static d parsing also retains the completed prefix when a later command is malformed.
+  // SPEC: SVG 2, section 9.5.4 (Error handling in path data): keep the commands before the first
+  // error, as the static `d` attribute does.
   if (!parsed.hasResult()) {
     return std::nullopt;
   }
@@ -196,7 +197,8 @@ std::optional<PathValue> InterpolatePath(const PathOperands& paths, double progr
   }
   AnimationInterpolation options = value;
   if (options.calcMode == CalcMode::Paced) {
-    // SVG defines no distance for path data; use its permitted linear fallback.
+    // SPEC: SVG Animations Level 2, section 2.8 (Paced animation and complex types): there is no
+    // distance function for path data, so a linear calcMode is allowed instead.
     options.calcMode = CalcMode::Linear;
     options.keyTimes.clear();
     options.keySplines.clear();
@@ -273,7 +275,9 @@ std::optional<std::size_t> CountExpandedGeometryCommands(const Path& path) {
   std::size_t count = 0;
   for (const auto& command : path.commands()) {
     if (IsInternalMoveTo(command)) {
-      continue;  // Not in the path data, and written out it would add a vertex.
+      // INVARIANT: An internal MoveTo is not in the path data. Written out, it would add a vertex.
+      // BuildGeometryValue() must skip the same commands.
+      continue;
     }
     const std::size_t expanded =
         command.verb == Path::Verb::ClosePath ? std::size_t{1} + command.repeatedCloses : 1;
@@ -300,7 +304,9 @@ bool BuildGeometryValue(const Path& path, std::size_t count, PathValue& value) {
   value.parameters.reserve(count * 6);
   for (const auto& command : path.commands()) {
     if (IsInternalMoveTo(command)) {
-      continue;  // Not in the path data, and written out it would add a vertex.
+      // INVARIANT: Skip the commands that CountExpandedGeometryCommands() skips, or the value gets
+      // more commands than were counted.
+      continue;
     }
     if (!AppendGeometryCommand(path, command, value)) {
       return false;

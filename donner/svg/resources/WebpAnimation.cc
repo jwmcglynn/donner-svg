@@ -23,9 +23,10 @@ using Demuxer = std::unique_ptr<WebPDemuxer, decltype(&WebPDemuxDelete)>;
 
 /// Size of the start of \p bytes that ends with the first frame, or null when there is no whole
 /// frame.
+/// The chunks follow a RIFF header of 12 bytes.
 std::optional<std::size_t> FirstFrameEnd(std::span<const std::uint8_t> bytes) {
   constexpr std::size_t kChunkHeader = 8;
-  std::size_t offset = 12;  // The RIFF header.
+  std::size_t offset = 12;
   while (offset <= bytes.size() && bytes.size() - offset >= kChunkHeader) {
     const std::span<const std::uint8_t> header = bytes.subspan(offset, kChunkHeader);
     const std::uint64_t size = std::uint64_t{header[4]} | std::uint64_t{header[5]} << 8 |
@@ -98,7 +99,7 @@ std::vector<WebpFrame> IndexFrames(const WebPDemuxer* demuxer, std::span<const s
 void BlendPixel(const std::uint8_t* source, std::uint8_t* destination) {
   const std::uint32_t sourceWeight = source[3] * 255u;
   const std::uint32_t destinationWeight = destination[3] * (255u - source[3]);
-  const std::uint32_t weight = sourceWeight + destinationWeight;  // The new alpha times 255.
+  const std::uint32_t weight = sourceWeight + destinationWeight;
   if (weight == 0) {
     return;
   }
@@ -231,13 +232,14 @@ bool WebpFrameDecoder::drawFrame(std::size_t index, std::vector<std::uint8_t>& c
   const WebpFrame& frame = frames[index];
   const int canvasWidth = animation_->size().x;
   if (index == 0) {
-    // The canvas is clear, so blending and replacing give the same pixels.
+    // INVARIANT: The canvas is clear for the first frame, so blending and replacing give the same
+    // pixels, and the frame can be decoded directly into the canvas.
     return decode(frame, std::span(canvas).subspan(RowOffset(frame, 0, canvasWidth)),
                   canvasWidth * 4);
   }
 
   if (pixels_.empty()) {
-    // Reserve what was charged, so that a larger frame later does not grow past it.
+    // INVARIANT: Reserve what was charged, so that a larger frame later does not grow past it.
     pixels_.reserve(*animation_->retainedBytes() - canvas.size());
   }
   const std::size_t rowBytes = std::size_t(frame.width) * 4u;

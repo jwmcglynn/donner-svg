@@ -103,6 +103,32 @@ inline constexpr std::uint64_t kMaximumFilterWorkUnits = 256ULL * 1024 * 1024;
 /// that bounded workload while rejecting a fourth full-envelope blur and large repeated graphs.
 inline constexpr std::uint64_t kMaximumFilterFrameWorkUnits = 512ULL * 1024 * 1024;
 
+/// A filter may spend up to this part of its work and pixels, one in this many, on content outside
+/// the surface that it moves into view. They do not count against the limits of the frame, such as
+/// \ref kMaximumFilterFrameWorkUnits, so a frame can do that part more. The rule looks at one
+/// filter only and never at what is left of those limits, so it gives a filter a raster of the same
+/// size when only a part of the document is drawn again. The bounds of its content come from a scan
+/// that has a limit for each pass; past it, the content counts as unknown.
+inline constexpr std::uint64_t kFilterMarginWorkDivisor = 4;
+
+/// Work outside the surface that every filter may do, for small surfaces, where
+/// \ref kFilterMarginWorkDivisor allows only a few pixels. All the 1024 filters that a frame can
+/// run stay within that part of the frame limit together.
+inline constexpr std::uint64_t kSmallFilterMarginWorkUnits =
+    kMaximumFilterFrameWorkUnits / kFilterMarginWorkDivisor / 1024;
+
+/// Pixels outside the surface that every filter may have for \ref kSmallFilterMarginWorkUnits. A
+/// shadow without blur, the cheapest function that needs such pixels, does 12 units for each.
+inline constexpr std::uint64_t kSmallFilterMarginPixels = kSmallFilterMarginWorkUnits / 12;
+
+/// Whether a filter that counts for \p counted units may have \p value of them.
+/// @param value Work or pixels with content outside the surface. @param counted Those that count.
+/// @param small Amount that every filter may add.
+inline constexpr bool IsWithinFilterMargin(std::uint64_t value, std::uint64_t counted,
+                                           std::uint64_t small) {
+  return value <= counted + std::max(counted / kFilterMarginWorkDivisor, small);
+}
+
 /// Maximum estimated bytes retained by filter intermediates during one execution.
 ///
 /// This keeps ordinary production-sized filters available while preventing one graph from
@@ -446,7 +472,8 @@ inline bool ConvolveKernelHasDecimalZeroSum(std::span<const double> kernel) {
   if (kernel.size() > kMaximumFilterKernelValues) {
     return false;
   }
-  // Binary64 scientific spellings fit these powers, including 17 digits at exponent -324.
+  // INVARIANT: These powers cover every binary64 value in scientific notation, including 17 digits
+  // at exponent -324, or a valid coefficient would be rejected.
   constexpr int kLowestPower =
       std::numeric_limits<double>::min_exponent10 - 2 * std::numeric_limits<double>::max_digits10;
   constexpr int kHighestPower = std::numeric_limits<double>::max_exponent10 + 5;
@@ -456,7 +483,8 @@ inline bool ConvolveKernelHasDecimalZeroSum(std::span<const double> kernel) {
       return false;
     }
   }
-  // Each bin is at most 9*4096 before carrying; signed carries add less than 4096.
+  // INVARIANT: Each bin is at most 9*4096 before carrying, and a signed carry adds less than 4096,
+  // so the 32-bit sums cannot overflow.
   for (std::size_t index = 0; index + 1 < digits.size(); ++index) {
     if (digits[index] % 10 != 0) {
       return false;
@@ -601,21 +629,18 @@ struct LightSource {
 
   Type type = Type::Distant;  ///< Which kind of light source is represented.
 
-  // feDistantLight
-  double azimuth = 0.0;    ///< Angle in the XY plane (degrees).
-  double elevation = 0.0;  ///< Angle above the XY plane (degrees).
+  double azimuth = 0.0;    ///< Distant light: angle in the XY plane (degrees).
+  double elevation = 0.0;  ///< Distant light: angle above the XY plane (degrees).
 
-  // fePointLight / feSpotLight
-  double x = 0.0;  ///< X position.
-  double y = 0.0;  ///< Y position.
-  double z = 0.0;  ///< Z position.
+  double x = 0.0;  ///< Point light and spotlight: X position.
+  double y = 0.0;  ///< Point light and spotlight: Y position.
+  double z = 0.0;  ///< Point light and spotlight: Z position.
 
-  // feSpotLight
-  double pointsAtX = 0.0;                   ///< X target.
-  double pointsAtY = 0.0;                   ///< Y target.
-  double pointsAtZ = 0.0;                   ///< Z target.
-  double spotExponent = 1.0;                ///< Spotlight exponent.
-  std::optional<double> limitingConeAngle;  ///< Cone angle limit (degrees).
+  double pointsAtX = 0.0;                   ///< Spotlight: X target.
+  double pointsAtY = 0.0;                   ///< Spotlight: Y target.
+  double pointsAtZ = 0.0;                   ///< Spotlight: Z target.
+  double spotExponent = 1.0;                ///< Spotlight: exponent.
+  std::optional<double> limitingConeAngle;  ///< Spotlight: cone angle limit (degrees).
 };
 
 /// Parameters for \c feDiffuseLighting.
@@ -740,6 +765,11 @@ struct FilterGraph {
   /// The filter region in user-space coordinates.
   std::optional<Box2d> filterRegion;
 
+  /// Bounds of the input of a filter without a \ref filterRegion, such as a CSS filter function, in
+  /// user-space coordinates. They are infinite if they are unknown. Without a value, the input is
+  /// only what lies on the surface. Set by the renderer driver.
+  std::optional<Box2d> contentBounds;
+
   /// Referencing SVG viewport in user coordinates, independent of filter raster allocation.
   std::optional<Box2d> primitiveViewport;
 
@@ -795,7 +825,8 @@ inline std::uint64_t GpuFilterParameterAllocationBound(std::uint64_t requested) 
   if (!requested) {
     return 0;
   }
-  // Slots occupy at most half a block, so at least half of every abandoned block was used.
+  // INVARIANT: Slots occupy at most half a block, so at least half of every abandoned block was
+  // used. The bound of twice the request depends on it.
   if (requested > (kMaximumFilterFrameBytes - kGpuFilterParameterBlockBytes) / 2) {
     return kMaximumFilterFrameBytes + 1;
   }
@@ -893,21 +924,25 @@ inline bool ComputeGpuFilterWorkingSet(const FilterGraph& graph, GpuFilterWorkin
       namedValues +=
           graph.nodes[prior].result && lastUse[prior] >= index && nextDefinition[prior] >= index;
     }
-    std::uint64_t scratch = 2;  // Primitive output and node clip.
+    // INVARIANT: Count every scratch texture, or the estimate admits a graph that exceeds the
+    // memory limit. Most primitives need their output and a node clip. A blur or morphology needs
+    // two ping-pong textures and a possible separate clip. A drop shadow needs a blur pair, the
+    // shadow composition and a clip.
+    std::uint64_t scratch = 2;
     if (std::holds_alternative<fp::GaussianBlur>(node.primitive) ||
         std::holds_alternative<fp::Morphology>(node.primitive)) {
-      scratch = 3;  // Two ping-pong textures and a possible separate clip.
+      scratch = 3;
     } else if (std::holds_alternative<fp::DropShadow>(node.primitive)) {
-      scratch = 4;  // Blur pair, shadow composition, and clip.
+      scratch = 4;
     } else if (std::holds_alternative<fp::Merge>(node.primitive)) {
       if (node.inputs.size() > kMaximumFilterMergeInputs) {
         return false;
       }
       scratch = std::max<std::uint64_t>(2, node.inputs.size());
     }
-    // SourceGraphic may need one float representation; SourceAlpha, the backdrop, its alpha and
-    // retained logical values may need both color representations. The previous output can also
-    // be unnamed.
+    // INVARIANT: Count both color representations, or the estimate is too low. SourceGraphic may
+    // need one float representation; SourceAlpha, the backdrop, its alpha and retained logical
+    // values may need both. The previous output can also be unnamed.
     result.floatTextures =
         std::max(result.floatTextures, 1 + (sourceAlpha ? 2u : 0u) + backdropTextures +
                                            namedValues * 2 + (index ? 2u : 0u) + scratch);
@@ -948,7 +983,9 @@ inline bool ComputeGpuFilterWorkingSet(const FilterGraph& graph, GpuFilterWorkin
     }
   }
   if (!graph.empty()) {
-    result.runtimeUniformBytes += 1024;  // SourceAlpha and final conversion/resolve parameters.
+    // INVARIANT: The SourceAlpha and final conversion/resolve parameters use this buffer space too,
+    // so the estimate must include it.
+    result.runtimeUniformBytes += 1024;
   }
   return true;
 }
@@ -996,7 +1033,9 @@ inline std::uint64_t GpuBlurAxisConservativeTaps(double pixelStdDeviation, bool 
   const double clampedSigma =
       std::min(pixelStdDeviation, static_cast<double>(kMaximumFilterPixelRadius));
   if (clampedSigma >= 2.0) {
-    constexpr double kWindowScale = 1.8799712059732503;  // 3 * sqrt(2 * pi) / 4.
+    // SPEC: Filter Effects 1, section 9.14 (feGaussianBlur): the box size is floor(s * 3 * sqrt(2 *
+    // pi) / 4 + 0.5).
+    constexpr double kWindowScale = 1.8799712059732503;
     const std::uint64_t window =
         static_cast<std::uint64_t>(std::max(1.0, std::floor(clampedSigma * kWindowScale + 0.5)));
     if (window > 1) {
@@ -1025,7 +1064,9 @@ inline std::uint64_t GpuBlurAxisLineLoads(double pixelStdDeviation, bool transpa
     return 0;
   }
   const double sigma = std::min(pixelStdDeviation, static_cast<double>(kMaximumFilterPixelRadius));
-  constexpr double kWindowScale = 1.8799712059732503;  // 3 * sqrt(2 * pi) / 4.
+  // SPEC: Filter Effects 1, section 9.14 (feGaussianBlur): the box size is floor(s * 3 * sqrt(2 *
+  // pi) / 4 + 0.5).
+  constexpr double kWindowScale = 1.8799712059732503;
   const std::uint64_t window =
       static_cast<std::uint64_t>(std::max(1.0, std::floor(sigma * kWindowScale + 0.5)));
   if (sigma < 2.0 || window < kMinimumGpuRunningSumBoxWindow) {
@@ -1034,10 +1075,11 @@ inline std::uint64_t GpuBlurAxisLineLoads(double pixelStdDeviation, bool transpa
   if (!transparentEdge) {
     return GpuBlurAxisConservativeTaps(sigma, /*transparentEdge=*/false) + 6 * (lineLength - 1);
   }
-  // The transparent cascade initializes the final sum, both second-stage boundaries, and the
-  // three (odd window) or four (even window) distinct first-stage boundaries. Each later output
-  // advances those first-stage boundaries with two samples apiece. Out-of-range samples resolve
-  // to transparent black before loading, so this remains a conservative bound near an edge.
+  // INVARIANT: This must stay an upper bound on the loads, or the work limit admits too much. The
+  // transparent cascade initializes the final sum, both second-stage boundaries, and the three (odd
+  // window) or four (even window) distinct first-stage boundaries. Each later output advances those
+  // first-stage boundaries with two samples apiece. Out-of-range samples resolve to transparent
+  // black before loading, so the bound also holds near an edge.
   if ((window & 1U) != 0U) {
     return 10 * window - 4 + 6 * (lineLength - 1);
   }
@@ -1302,7 +1344,8 @@ struct CpuTransientBufferCount {
 /// Computes the maximum live CPU float-buffer count across the graph.
 inline std::uint64_t CpuRetainedBuffers(const FilterGraph& graph) {
   const FilterStandardInputUsage usage = StandardInputUsage(graph);
-  // The backdrop is one float buffer, and BackgroundAlpha derives a second from it.
+  // INVARIANT: Count the backdrop twice when BackgroundAlpha is used, or the estimate is too low:
+  // the backdrop is one float buffer, and BackgroundAlpha derives a second from it.
   const std::uint64_t fixedBuffers = 1 + static_cast<std::uint64_t>(usage.sourceAlpha) +
                                      static_cast<std::uint64_t>(usage.fillPaint) +
                                      static_cast<std::uint64_t>(usage.strokePaint) +
@@ -1510,8 +1553,8 @@ public:
     liveCpuCaptureBytes_ = 0;
     rejectionReason_ = RejectionReason::None;
     rejected_ = false;
-    // A memory refusal latches the frame, and a latched frame counts no further refusals, so the
-    // refusal it withdraws is the latest one.
+    // INVARIANT: Withdraw only the latest refusal. A memory refusal latches the frame, and a
+    // latched frame counts no further refusals, so the latest one is the memory refusal.
     if (std::exchange(memoryRefusalLatched_, false)) {
       --refusedGraphs_;
       lastRefusalReason_ = priorRefusalReason_;
@@ -1694,7 +1737,9 @@ private:
   /// Record a refused graph, latching the frame for frame-wide reasons or once attempts run out.
   void refuse(RejectionReason reason) {
     if (rejected_) {
-      return;  // A latched frame refuses everything; only the refusal that latched it counts.
+      // INVARIANT: A latched frame refuses everything, and only the refusal that latched it counts.
+      // beginChunkAfterSubmit() withdraws exactly that one.
+      return;
     }
     ++refusedGraphs_;
     priorRefusalReason_ = std::exchange(lastRefusalReason_, reason);

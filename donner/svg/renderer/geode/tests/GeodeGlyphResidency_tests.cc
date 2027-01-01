@@ -257,8 +257,7 @@ TEST(GeodeGlyphCacheTest, SharedDocumentFamilyRejectsSecondSubdocumentAtCapPlusO
     GeodeGlyphCache secondCache(/*deviceId=*/1u, secondDocument);
     ASSERT_NE(firstCache.insert(MakeKey(/*glyphIndex=*/1), std::move(firstOutline), EncodedPath()),
               nullptr);
-    EXPECT_EQ(family->retainedBytes(svg::components::DocumentResourceFamilyBudget::Kind::Geometry),
-              entryBytes);
+    EXPECT_EQ(family->securityStats().cacheBytes, entryBytes);
 
     EXPECT_EQ(
         secondCache.insert(MakeKey(/*glyphIndex=*/2), std::move(secondOutline), EncodedPath()),
@@ -267,8 +266,7 @@ TEST(GeodeGlyphCacheTest, SharedDocumentFamilyRejectsSecondSubdocumentAtCapPlusO
     EXPECT_EQ(secondCache.size(), 0u);
   }
 
-  EXPECT_EQ(family->retainedBytes(svg::components::DocumentResourceFamilyBudget::Kind::Geometry),
-            0u)
+  EXPECT_EQ(family->securityStats().cacheBytes, 0u)
       << "Destroying every subdocument cache must release the exact family reservation.";
 }
 
@@ -284,8 +282,10 @@ TEST(GeodeDocumentGeometryBudgetTest, RefusedCachesLeaveTheFamilyOpen) {
 
   EXPECT_FALSE(document.reserveResidentBytes(kLimit + 1));
   EXPECT_TRUE(family->canReserve(Family::Kind::Geometry, kLimit)) << "after resident bytes";
+  EXPECT_THAT(family->securityStats().cacheBytes, testing::Eq(0u)) << "after resident bytes";
   EXPECT_FALSE(document.replaceCacheBytes(/*previous=*/0, kLimit + 1));
   EXPECT_TRUE(family->canReserve(Family::Kind::Geometry, kLimit)) << "after cache bytes";
+  EXPECT_THAT(family->securityStats().cacheBytes, testing::Eq(0u)) << "after cache bytes";
   EXPECT_THAT(family->securityStats().rejectedReservations, testing::Eq(0u));
   EXPECT_TRUE(document.rejected());
 }
@@ -325,8 +325,7 @@ TEST(GeodeGlyphCacheTest, FamilyReservationTracksDuplicateAndEvictionExactly) {
   }
 
   EXPECT_EQ(document->cacheBytes(), 0u);
-  EXPECT_EQ(family->retainedBytes(svg::components::DocumentResourceFamilyBudget::Kind::Geometry),
-            0u);
+  EXPECT_EQ(family->securityStats().cacheBytes, 0u);
 }
 
 TEST(GeodeGlyphCacheTest, EntryCountBudgetDropsTheLeastRecentlyUsedFirst) {
@@ -449,12 +448,10 @@ TEST(GeodeOccurrenceRecordsTest, SharedFamilyBoundsProjectedOccurrenceStorage) {
     ASSERT_TRUE(first.reserveOccurrence(firstDocument));
     ASSERT_TRUE(first.appendReservedOccurrence(GeodeRecordSlab::Slot{}));
     EXPECT_FALSE(second.reserveOccurrence(secondDocument));
-    EXPECT_EQ(family->retainedBytes(svg::components::DocumentResourceFamilyBudget::Kind::Geometry),
-              occurrenceBytes);
+    EXPECT_EQ(family->securityStats().cacheBytes, occurrenceBytes);
   }
 
-  EXPECT_EQ(family->retainedBytes(svg::components::DocumentResourceFamilyBudget::Kind::Geometry),
-            0u);
+  EXPECT_EQ(family->securityStats().cacheBytes, 0u);
 }
 
 TEST(GeodeOccurrenceRecordsTest, ChargedOccurrenceMovesAndReleasesExactlyOnce) {

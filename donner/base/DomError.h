@@ -29,6 +29,7 @@ enum class DomErrorType : std::uint8_t {
   InvalidStateError,  ///< The object is in a state that does not allow the operation.
   SyntaxError,        ///< A string does not match the expected syntax.
   NamespaceError,     ///< The namespace does not allow this name.
+  SecurityError,      ///< The operation is not allowed for security reasons.
   /// Donner cannot do the operation, though the DOM has no rule against it. For example, a search
   /// reached its work limit.
   OperationError,
@@ -54,6 +55,7 @@ inline std::string_view DomErrorName(DomErrorType type) {
       "InvalidStateError",
       "SyntaxError",
       "NamespaceError",
+      "SecurityError",
       "OperationError",
       "TypeError",
   };

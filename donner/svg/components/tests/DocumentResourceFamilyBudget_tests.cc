@@ -97,6 +97,63 @@ TEST(DocumentResourceFamilyBudgetTest, TryReserveRefusesWithoutLatching) {
   EXPECT_THAT(budget.reserve(DocumentResourceFamilyBudget::Kind::Geometry, 0), IsTrue());
 }
 
+TEST(DocumentResourceFamilyBudgetTest, FullCachesLeaveTheWholeLimitsToContent) {
+  using Kind = DocumentResourceFamilyBudget::Kind;
+  DocumentResourceFamilyBudget budget(MakeLimits(/*perKindBytes=*/60, /*totalBytes=*/100));
+  ASSERT_THAT(budget.tryReserveCache(60), IsTrue());
+  EXPECT_THAT(budget.tryReserveCache(1), IsFalse()) << "caches must fit in the geometry limit";
+  EXPECT_EQ(budget.totalRetainedBytes(), 0u);
+  EXPECT_EQ(budget.availableBytes(Kind::Geometry), 60u);
+
+  EXPECT_THAT(budget.canReserve(Kind::Geometry, 60), IsTrue());
+  EXPECT_THAT(budget.reserve(Kind::Geometry, 60), IsTrue());
+  EXPECT_THAT(budget.tryReserve(Kind::DecodedImage, 40), IsTrue());
+  EXPECT_EQ(budget.availableBytes(Kind::ParsedPayload), 0u);
+  EXPECT_THAT(budget.securityStats().retainedBytes, ElementsAre(0, 60, 0, 0, 40));
+  EXPECT_EQ(budget.totalRetainedBytes(), 100u);
+  EXPECT_EQ(budget.securityStats().cacheBytes, 60u);
+
+  // The content has grown into the bytes of the caches, so what is left for them is below zero.
+  EXPECT_THAT(budget.tryReserveCache(1), IsFalse());
+  EXPECT_THAT(budget.tryReserveCache(std::numeric_limits<std::size_t>::max()), IsFalse());
+  EXPECT_EQ(budget.securityStats().cacheBytes, 60u);
+  EXPECT_EQ(budget.securityStats().rejectedReservations, 0u);
+  EXPECT_THAT(budget.securityStats().rejected, IsFalse());
+
+  budget.release(Kind::Geometry, 60);
+  budget.release(Kind::DecodedImage, 40);
+  EXPECT_EQ(budget.totalRetainedBytes(), 0u);
+  EXPECT_EQ(budget.securityStats().cacheBytes, 60u) << "content must not release caches";
+  budget.releaseCache(60);
+  EXPECT_EQ(budget.securityStats().cacheBytes, 0u);
+  EXPECT_THAT(budget.tryReserveCache(60), IsTrue()) << "a refused cache must not refuse later ones";
+}
+
+TEST(DocumentResourceFamilyBudgetTest, CachesGetOnlyWhatContentLeavesFree) {
+  using Kind = DocumentResourceFamilyBudget::Kind;
+  DocumentResourceFamilyBudget budget(MakeLimits(/*perKindBytes=*/60, /*totalBytes=*/100));
+  ASSERT_THAT(budget.reserve(Kind::Geometry, 25), IsTrue());
+  EXPECT_THAT(budget.tryReserveCache(36), IsFalse()) << "over the geometry limit";
+  EXPECT_THAT(budget.tryReserveCache(35), IsTrue());
+  budget.releaseCache(35);
+
+  ASSERT_THAT(budget.reserve(Kind::DecodedImage, 60), IsTrue());
+  EXPECT_THAT(budget.tryReserveCache(16), IsFalse()) << "over the total limit";
+  EXPECT_THAT(budget.tryReserveCache(15), IsTrue());
+  EXPECT_THAT(budget.securityStats().rejected, IsFalse());
+}
+
+TEST(DocumentResourceFamilyBudgetTest, RefusedContentRefusesLaterCaches) {
+  using Kind = DocumentResourceFamilyBudget::Kind;
+  DocumentResourceFamilyBudget budget(MakeLimits(/*perKindBytes=*/60, /*totalBytes=*/100));
+  ASSERT_THAT(budget.tryReserveCache(10), IsTrue());
+  ASSERT_THAT(budget.reserve(Kind::Geometry, 61), IsFalse());
+  EXPECT_THAT(budget.tryReserveCache(1), IsFalse());
+  budget.releaseCache(std::numeric_limits<std::size_t>::max());
+  EXPECT_EQ(budget.securityStats().cacheBytes, 0u);
+  EXPECT_THAT(budget.tryReserveCache(0), IsFalse());
+}
+
 TEST(DocumentResourceFamilyBudgetTest, RejectsPerKindBoundaryWithoutChargingTotal) {
   DocumentResourceFamilyBudget budget(MakeLimits(10, 100));
   EXPECT_THAT(budget.reserve(DocumentResourceFamilyBudget::Kind::ComputedFilter, 10), IsTrue());

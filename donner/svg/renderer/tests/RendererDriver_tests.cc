@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "donner/base/ThreadingConfig.h"
+#include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/css/Specificity.h"
 #include "donner/svg/SVGForeignObjectElement.h"
@@ -57,8 +58,10 @@
 using ::testing::_;
 using ::testing::AllOf;
 using ::testing::AtLeast;
+using ::testing::ElementsAre;
 using ::testing::Eq;
 using ::testing::Field;
+using ::testing::Optional;
 using ::testing::SizeIs;
 
 namespace donner::svg {
@@ -1394,6 +1397,53 @@ TEST_F(RendererDriverTest, EmitsIsolatedLayerForMixBlendMode) {
   EXPECT_EQ(pushLayerCount, popLayerCount) << "push/pop should be paired";
 }
 
+// The content of a pattern comes after the shape that it paints. If that shape is left out, its
+// content must be left out too, and must not be drawn as a part of the document. Each pattern has
+// content of another size. The fill of the 6x6 content is a pattern itself, and its 3x3 content
+// comes after the last element of the outer pattern, so the skip must not end there.
+TEST_F(RendererDriverTest, DamageCullingSkipsThePatternContentOfAShapeOutside) {
+  SVGDocument document = makeDocument(R"svg(
+    <pattern id="nested" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="3" height="3" fill="blue"/>
+    </pattern>
+    <pattern id="in_fill" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="6" height="6" fill="url(#nested)"/>
+    </pattern>
+    <pattern id="in_stroke" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="5" height="5" fill="blue"/>
+    </pattern>
+    <pattern id="in_mask" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="4" height="4" fill="blue"/>
+    </pattern>
+    <mask id="mask">
+      <rect x="40" y="40" width="9" height="9" fill="url(#in_mask)"/>
+      <rect width="30" height="30" fill="white"/>
+    </mask>
+    <rect id="first" x="40" y="40" width="9" height="9" fill="url(#in_fill)"/>
+    <rect x="40" y="50" width="9" height="9" fill="red" stroke="url(#in_stroke)"/>
+    <rect id="last" x="2" y="2" width="10" height="10" fill="red" mask="url(#mask)"/>
+  )svg",
+                                      Vector2i(64, 64));
+  ParseWarningSink warningSink;
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warningSink);
+  RenderViewport viewport;
+  viewport.size = Vector2d(64, 64);
+
+  std::vector<Vector2d> drawnSizes;
+  ON_CALL(renderer, drawPath(_, _)).WillByDefault([&](const PathShape& path, const StrokeParams&) {
+    drawnSizes.push_back(path.pathOrEmpty().bounds().size());
+  });
+
+  driver.setConservativeEarlyLeafCulling(true);
+  EXPECT_THAT(
+      driver.drawEntityRangeIntoCurrentFrameInterruptibly(
+          document.registry(), document.querySelector("#first")->unsafeEntityHandle().entity(),
+          document.querySelector("#last")->unsafeEntityHandle().entity(), viewport, Transform2d(),
+          Box2d(Vector2d(0, 0), Vector2d(20, 20)), {}),
+      testing::IsTrue());
+  EXPECT_THAT(drawnSizes, ElementsAre(Vector2dEq(Vector2d(30, 30)), Vector2dEq(Vector2d(10, 10))));
+}
+
 TEST_F(RendererDriverTest, EmitsPatternTileForPatternFill) {
   SVGDocument document = makeDocument(R"svg(
     <defs>
@@ -1926,6 +1976,72 @@ TEST_F(RendererDriverTest, CullsAShapeOnlyIfItsPlaceIsKnown) {
                 Transform2d());
 
     EXPECT_THAT(draws, testing::Eq(c.draws));
+    testing::Mock::VerifyAndClearExpectations(&renderer);
+  }
+}
+
+/// Culling skips the content of a marker, mask or pattern outside the picture, unless a filter
+/// around it is open. A filter cannot move the content of a pattern into its tile, and the mask of
+/// an element applies after the filter of the same element.
+TEST_F(RendererDriverTest, CullsMarkerMaskAndPatternContentOnlyOutsideFilters) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+    int draws;
+  };
+  constexpr Case kCases[] = {
+      {"marker", R"svg(<path d="M5 5 H6" marker-start="url(#marker)"/>)svg", 0},
+      {"marker of a filtered path",
+       R"svg(<path d="M5 5 H6" marker-start="url(#marker)" filter="url(#f)"/>)svg", 1},
+      {"marker in a filtered group",
+       R"svg(<g filter="url(#f)"><path d="M5 5 H6" marker-start="url(#marker)"/></g>)svg", 1},
+      {"marker after a filtered group",
+       R"svg(<g filter="url(#f)"><rect width="8" height="8"/></g>
+             <path d="M5 5 H6" marker-start="url(#marker)"/>)svg",
+       0},
+      {"mask", R"svg(<rect width="8" height="8" mask="url(#mask)"/>)svg", 0},
+      {"mask of a filtered shape",
+       R"svg(<rect width="8" height="8" mask="url(#mask)" filter="url(#f)"/>)svg", 0},
+      {"mask in a filtered group",
+       R"svg(<g filter="url(#f)"><rect width="8" height="8" mask="url(#mask)"/></g>)svg", 1},
+      {"mask layers", R"svg(<rect width="8" height="8" style="mask-image: url(#mask), none"/>)svg",
+       0},
+      {"mask layers in a filtered group",
+       R"svg(<g filter="url(#f)">
+               <rect width="8" height="8" style="mask-image: url(#mask), none"/></g>)svg",
+       1},
+      {"pattern", R"svg(<rect width="8" height="8" fill="url(#outside)"/>)svg", 0},
+      {"pattern in a filtered group",
+       R"svg(<g filter="url(#f)"><rect width="8" height="8" fill="url(#outside)"/></g>)svg", 0},
+      {"pattern with content in its tile, in a filtered group",
+       R"svg(<g filter="url(#f)"><rect width="8" height="8" fill="url(#inside)"/></g>)svg", 1},
+  };
+  ON_CALL(renderer, beginPatternTile(_, _)).WillByDefault(::testing::Return(true));
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    SVGDocument document = makeDocument(std::string(R"svg(
+        <filter id="f" filterUnits="userSpaceOnUse" x="-200" y="-200" width="600" height="600">
+          <feOffset dx="-90"/></filter>
+        <marker id="marker" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8"
+                overflow="visible"><rect x="100" width="3" height="5"/></marker>
+        <mask id="mask" maskUnits="userSpaceOnUse" x="-200" y="-200" width="600" height="600">
+          <rect x="100" width="3" height="5" fill="white"/></mask>
+        <pattern id="outside" width="8" height="8" patternUnits="userSpaceOnUse">
+          <rect x="100" width="3" height="5"/></pattern>
+        <pattern id="inside" width="8" height="8" patternUnits="userSpaceOnUse">
+          <rect width="3" height="5"/></pattern>)svg") +
+                                            std::string(testCase.content),
+                                        Vector2i(20, 20));
+    int draws = 0;
+    EXPECT_CALL(renderer, drawPath(_, _))
+        .WillRepeatedly([&](const PathShape& shape, const StrokeParams&) {
+          draws += shape.pathOrEmpty().bounds().size() == Vector2d(3, 5) ? 1 : 0;
+        });
+
+    driver.draw(document);
+
+    EXPECT_THAT(draws, testing::Eq(testCase.draws));
     testing::Mock::VerifyAndClearExpectations(&renderer);
   }
 }
@@ -3350,7 +3466,7 @@ TEST_F(RendererDriverTest, DrawConvertsTextClipChildrenToPlacedGlyphOutlines) {
   driver.draw(document);
 }
 
-TEST_F(RendererDriverTest, DrawRejectsNestedClipOnTextChildWithoutLeakingLayerRecords) {
+TEST_F(RendererDriverTest, DrawGroupsTheGlyphsOfATextChildWithItsOwnClip) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
@@ -3367,8 +3483,41 @@ TEST_F(RendererDriverTest, DrawRejectsNestedClipOnTextChildWithoutLeakingLayerRe
                                       Vector2i(100, 100));
 
   EXPECT_CALL(renderer, pushClip(_)).WillOnce([](const ResolvedClip& clip) {
-    ASSERT_THAT(clip.clipPaths, SizeIs(1));
-    EXPECT_TRUE(clip.clipPaths.front().path.empty());
+    // The clip of the text, its two glyphs, and the marker that makes them a group.
+    const auto shape = [](int layer, bool isEmpty, std::size_t groupPathCount) {
+      return AllOf(
+          Field("layer", &ClipPathShape::layer, layer),
+          Field("path", &ClipPathShape::path, ::testing::Property("empty", &Path::empty, isEmpty)),
+          Field("groupPathCount", &ClipPathShape::groupPathCount, groupPathCount));
+    };
+    EXPECT_THAT(clip.clipPaths, ElementsAre(shape(1, false, 0), shape(1, false, 0),
+                                            shape(1, false, 0), shape(0, true, 2)));
+  });
+
+  driver.draw(document);
+}
+
+/// The clip of a `<use>` of one shape needs no group, which would cost another mask.
+TEST_F(RendererDriverTest, DrawMakesNoGroupForAUseOfOneShapeWithItsOwnClip) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <clipPath id="inner"><rect x="20" y="20" width="60" height="60" /></clipPath>
+      <rect id="shape" width="50" height="50" />
+      <clipPath id="outer"><use href="#shape" clip-path="url(#inner)" /></clipPath>
+    </defs>
+    <rect width="100" height="100" fill="green" clip-path="url(#outer)" />
+  )svg",
+                                      Vector2i(100, 100));
+
+  EXPECT_CALL(renderer, pushClip(_)).WillOnce([](const ResolvedClip& clip) {
+    const auto shape = [](int layer, const Box2d& bounds) {
+      return AllOf(
+          Field("layer", &ClipPathShape::layer, layer),
+          Field("path", &ClipPathShape::path, ::testing::Property("bounds", &Path::bounds, bounds)),
+          Field("groupPathCount", &ClipPathShape::groupPathCount, 0u));
+    };
+    EXPECT_THAT(clip.clipPaths, ElementsAre(shape(1, Box2d({20, 20}, {80, 80})),
+                                            shape(0, Box2d({0, 0}, {50, 50}))));
   });
 
   driver.draw(document);
@@ -6950,6 +7099,143 @@ TEST_F(RendererDriverTest, PropagatesRenderingHintsToPaintAndTextParams) {
   EXPECT_THAT(textParams[1],
               AllOf(Field(&TextParams::textRendering, TextRendering::OptimizeSpeed),
                     Field(&TextParams::colorRendering, ColorRendering::OptimizeQuality)));
+}
+
+/// Matches the bounds of content that nothing is known about.
+testing::Matcher<const Box2d&> IsUnbounded() {
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  return BoxEq(Vector2d(-kInfinity, -kInfinity), Vector2d(kInfinity, kInfinity));
+}
+
+class RendererDriverFilterInputTest : public RendererDriverTest {
+protected:
+  /// The content bounds of each filter layer that drawing \p content opens, in order. `$F` in
+  /// \p content stands for a style with \p functions.
+  std::vector<std::optional<Box2d>> contentBounds(
+      std::string content, std::string_view functions = "drop-shadow(24px 0 0 blue)") {
+    const std::string style = "style=\"filter: " + std::string(functions) + "\"";
+    for (std::size_t at = content.find("$F"); at != std::string::npos; at = content.find("$F")) {
+      content.replace(at, 2, style);
+    }
+    SVGDocument document = makeDocument(content, Vector2i(64, 64));
+    std::vector<std::optional<Box2d>> result;
+    ON_CALL(renderer, pushFilterLayer(_, _))
+        .WillByDefault([&](const components::FilterGraph& graph, const std::optional<Box2d>&) {
+          result.push_back(graph.contentBounds);
+        });
+    driver.draw(document);
+    return result;
+  }
+};
+
+TEST_F(RendererDriverFilterInputTest, ShapeInItsOwnUserSpace) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(<g transform="translate(-50 0)">
+                <rect x="30" y="24" width="16" height="16" $F/></g>)svg"),
+              ElementsAre(Optional(BoxEq(Vector2d(30, 24), Vector2d(46, 40)))));
+}
+
+TEST_F(RendererDriverFilterInputTest, GroupHoldsItsChildrenWithTheirClips) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(
+                <clipPath id="c"><rect x="-30" width="40" height="10"/></clipPath>
+                <g $F><rect x="-200" width="400" height="400" clip-path="url(#c)"/>
+                  <rect x="20" y="20" width="10" height="10"/></g>)svg"),
+              ElementsAre(Optional(BoxEq(Vector2d(-30, 0), Vector2d(30, 30)))));
+}
+
+TEST_F(RendererDriverFilterInputTest, OwnClipPathAppliesAfterTheFilter) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(
+                <clipPath id="c"><rect width="64" height="64"/></clipPath>
+                <rect x="-20" y="24" width="16" height="16" clip-path="url(#c)" $F/>)svg"),
+              ElementsAre(Optional(BoxEq(Vector2d(-20, 24), Vector2d(-4, 40)))));
+}
+
+TEST_F(RendererDriverFilterInputTest, GroupThatDrawsNothing) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(<g $F><rect x="-20" width="16" height="16"
+                                             visibility="hidden"/></g>)svg"),
+              ElementsAre(Optional(BoxEq(Vector2d(), Vector2d()))));
+}
+
+TEST_F(RendererDriverFilterInputTest, FilterRegionBoundsADescendant) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(
+                <filter id="f" filterUnits="userSpaceOnUse" x="-50" y="0" width="60" height="20">
+                  <feFlood flood-color="red"/></filter>
+                <g $F><rect width="1" height="1" filter="url(#f)"/></g>)svg"),
+              ElementsAre(Optional(BoxEq(Vector2d(-50, 0), Vector2d(10, 20))), Eq(std::nullopt)));
+}
+
+TEST_F(RendererDriverFilterInputTest, FunctionOnADescendantHasNoBounds) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(
+      contentBounds(R"svg(<g $F><rect x="-20" y="24" width="16" height="16" $F/></g>)svg"),
+      ElementsAre(Optional(IsUnbounded()), Optional(BoxEq(Vector2d(-20, 24), Vector2d(-4, 40)))));
+}
+
+TEST_F(RendererDriverFilterInputTest, MarkersHaveNoBounds) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(
+                <marker id="m" markerWidth="16" markerHeight="16"><rect width="9" height="9"/></marker>
+                <path d="M10 10 H20" marker-start="url(#m)" $F/>)svg"),
+              ElementsAre(Optional(IsUnbounded())));
+}
+
+TEST_F(RendererDriverFilterInputTest, TextThatPaintsAwayFromItsGlyphsHasNoBounds) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The first layer is the one of the filter function. A text shadow can open more.
+  const auto textBounds = [this](std::string_view content) {
+    const std::vector<std::optional<Box2d>> bounds = contentBounds(std::string(content));
+    return bounds.empty() ? std::nullopt : bounds.front();
+  };
+  for (const std::string_view text : {
+           R"svg(<text y="20" $F>X</text>)svg",
+           R"svg(<g text-decoration="underline"><text y="20" $F>X</text></g>)svg",
+           R"svg(<g style="text-underline-offset: 90px"><text y="20" $F>X</text></g>)svg",
+       }) {
+    SCOPED_TRACE(text);
+    EXPECT_THAT(textBounds(text), Optional(testing::Not(IsUnbounded())));
+  }
+  for (const std::string_view text : {
+           R"svg(<g $F><text y="20" style="text-shadow: 90px 0 blue">X</text></g>)svg",
+           R"svg(<g $F><text y="20">X
+                   <tspan style="text-shadow: 90px 0 blue">X</tspan></text></g>)svg",
+           R"svg(<style>text::first-line { text-shadow: 90px 0 blue }</style>
+                 <text y="20" $F>X</text>)svg",
+           R"svg(<g $F><text y="20" style="text-emphasis: filled dot">X</text></g>)svg",
+           R"svg(<g style="text-decoration: underline; text-underline-offset: 90px">
+                   <text y="20" $F>X</text></g>)svg",
+           R"svg(<g style="text-decoration: underline; text-underline-offset: 90px">
+                   <g style="text-underline-offset: auto"><text y="20" $F>X</text></g></g>)svg",
+           R"svg(<g style="text-decoration: underline; text-underline-position: under">
+                   <text y="20" $F>X</text></g>)svg",
+           R"svg(<g style="text-decoration: underline 90px"><text y="20" $F>X</text></g>)svg",
+       }) {
+    SCOPED_TRACE(text);
+    EXPECT_THAT(textBounds(text), Optional(IsUnbounded()));
+  }
+}
+
+TEST_F(RendererDriverFilterInputTest, ReferenceBetweenFunctionsBoundsTheLaterOnes) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  // The layer of the last function opens first.
+  EXPECT_THAT(contentBounds(R"svg(
+                <filter id="f" filterUnits="userSpaceOnUse" x="-90" y="0" width="100" height="50">
+                  <feOffset dy="4"/></filter>
+                <rect x="-36" y="20" width="16" height="16" $F/>)svg",
+                            "drop-shadow(20px 0 0 blue) url(#f) blur(2px)"),
+              ElementsAre(Optional(BoxEq(Vector2d(-90, 0), Vector2d(10, 50))), Eq(std::nullopt),
+                          Optional(BoxEq(Vector2d(-36, 20), Vector2d(-20, 36)))));
+}
+
+TEST_F(RendererDriverFilterInputTest, ColorFunctionsAreNotMeasured) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(<rect x="-20" y="24" width="16" height="16" $F/>)svg",
+                            "grayscale(1) opacity(0.5)"),
+              ElementsAre(Eq(std::nullopt)));
 }
 
 }  // namespace

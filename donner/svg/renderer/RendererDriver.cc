@@ -82,6 +82,7 @@
 #include "donner/svg/renderer/CssMaskImage.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/ImageSampling.h"
+#include "donner/svg/renderer/ImportedGradients.h"
 #include "donner/svg/renderer/PaintLoss.h"
 #include "donner/svg/renderer/PatternTile.h"
 #ifdef DONNER_TEXT_ENABLED
@@ -763,6 +764,9 @@ components::ResolvedPaintServer resolvePaintServer(Registry& registry, const Pai
     // INVARIANT: Only a gradient or pattern paints. A reference to any other element takes the
     // fallback or paints nothing, as it does for a shape.
     auto resolvedRef = ref.reference.resolve(registry);
+    if (!resolvedRef) {
+      resolvedRef = components::ImportedGradients::Find(registry, ref.reference);
+    }
     if (resolvedRef && resolvedRef->handle &&
         resolvedRef->handle.any_of<components::ComputedGradientComponent,
                                    components::ComputedPatternComponent>()) {
@@ -2413,6 +2417,87 @@ double TextStrokeReach(Registry& registry, const components::RenderingInstanceCo
   return reach;
 }
 
+/// Whether a text with \p style, or a decoration that starts there, can paint outside the glyphs
+/// and their strokes, by a distance that the author sets. False without a style.
+bool PaintsAwayFromGlyphs(const PropertyRegistry* style) {
+  if (style == nullptr) {
+    return false;
+  }
+  if (!style->textShadow.get().value().empty() ||
+      style->textEmphasisStyle.get().value().kind != TextEmphasisStyle::Kind::None) {
+    return true;
+  }
+  return hasDrawableDecoration(style->textDecoration.get().value()) &&
+         (style->textUnderlineOffset.get().value().kind == TextUnderlineOffset::Kind::Length ||
+          style->textUnderlinePosition.get().value() != TextUnderlinePosition::Auto ||
+          style->textDecorationThickness.get().value().kind ==
+              TextDecorationThickness::Kind::Length);
+}
+
+/// \ref PaintsAwayFromGlyphs for the computed style of \p element.
+bool ElementPaintsAwayFromGlyphs(const Registry& registry, Entity element) {
+  const auto* style = registry.try_get<components::ComputedStyleComponent>(element);
+  return style != nullptr && style->properties() && PaintsAwayFromGlyphs(&*style->properties());
+}
+
+/// \ref PaintsAwayFromGlyphs for an ancestor of \p text. True if there are too many to look at.
+bool AncestorPaintsAwayFromGlyphs(const Registry& registry, Entity text) {
+  // SPEC: CSS Text Decoration 3, 2: a decoration of an ancestor is drawn on the text with the
+  // values of the ancestor.
+  constexpr int kMaximumAncestors = 64;
+  Entity element = text;
+  for (int i = 0; i < kMaximumAncestors; ++i) {
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(element);
+    if (tree == nullptr || tree->parent() == entt::null) {
+      return false;
+    }
+    element = tree->parent();
+    if (ElementPaintsAwayFromGlyphs(registry, element)) {
+      return true;
+    }
+  }
+  return true;
+}
+
+/// Whether a part of the text that \p instance draws can paint outside its glyphs and their
+/// strokes.
+/// @param textRoot Entity with the spans of the text.
+bool TextPaintsAwayFromGlyphs(Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              Entity textRoot) {
+  const EntityHandle text = instance.styleHandle(registry);
+  bool paintsAway = AncestorPaintsAwayFromGlyphs(registry, text.entity());
+  donner::components::ForAllChildrenRecursive(text, [&](EntityHandle element) {
+    paintsAway = paintsAway || ElementPaintsAwayFromGlyphs(registry, element.entity());
+  });
+  const auto* computed = registry.try_get<components::ComputedTextComponent>(textRoot);
+  if (paintsAway || computed == nullptr) {
+    return paintsAway;
+  }
+  return std::ranges::any_of(computed->spans, [](const auto& span) {
+    return PaintsAwayFromGlyphs(span.pseudoStyle.get()) ||
+           PaintsAwayFromGlyphs(span.firstLineDecorationStyle.style.get()) ||
+           PaintsAwayFromGlyphs(span.firstLetterDecorationStyle.style.get());
+  });
+}
+
+/// Surface bounds of the fill and stroke of a text with the object bounding box \p box, or nullopt
+/// when its stroke has no finite reach.
+std::optional<Box2d> TextFillAndStrokeBounds(Registry& registry,
+                                             const components::RenderingInstanceComponent& instance,
+                                             const Box2d& box, NonScalingStrokeMode strokeMode,
+                                             const Transform2d& surfaceFromCanvas) {
+  // INVARIANT: Glyphs can reach outside the object bounding box, so the box alone would cut their
+  // paint.
+  const double reach =
+      std::min(box.width(), box.height()) + TextStrokeReach(registry, instance, strokeMode);
+  if (!std::isfinite(reach)) {
+    return std::nullopt;
+  }
+  return (instance.worldFromEntityTransform * surfaceFromCanvas)
+      .transformBox(box.inflatedBy(reach));
+}
+
 /// Surface bounds of the fill and stroke of a shape or text, or nullopt when its stroke has no
 /// finite reach. Markers are painted on their own and do not count.
 std::optional<Box2d> FillAndStrokeBounds(Registry& registry,
@@ -2429,16 +2514,9 @@ std::optional<Box2d> FillAndStrokeBounds(Registry& registry,
                             strokeMode, instance.worldFromEntityTransform, surfaceFromCanvas);
   }
 
-  const Box2d box = RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d());
-  // INVARIANT: Glyphs can reach outside the object bounding box, so the box alone would cut their
-  // paint.
-  const double reach =
-      std::min(box.width(), box.height()) + TextStrokeReach(registry, instance, strokeMode);
-  if (!std::isfinite(reach)) {
-    return std::nullopt;
-  }
-  return (instance.worldFromEntityTransform * surfaceFromCanvas)
-      .transformBox(box.inflatedBy(reach));
+  return TextFillAndStrokeBounds(
+      registry, instance, RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d()),
+      strokeMode, surfaceFromCanvas);
 }
 
 /// Raster limit for a pattern under a filter, whose reach the surface of \p surfaceSize pixels does
@@ -3552,6 +3630,27 @@ bool IsVisibleRefusedImage(const components::LoadedImageComponent& image, Entity
   return !IsZeroSize(size.width.get()) && !IsZeroSize(size.height.get());
 }
 
+/// Whether \p box leaves out content of the text \p textRoot, because a limit refused a part of the
+/// text or because the text has characters but no box.
+bool IsTextBoxIncomplete(const Registry& registry, Entity textRoot,
+                         const std::optional<Box2d>& box) {
+#ifdef DONNER_TEXT_ENABLED
+  if (!box) {
+    const auto* text = registry.try_get<components::ComputedTextComponent>(textRoot);
+    return text != nullptr &&
+           std::ranges::any_of(text->spans, [](const auto& span) { return span.end > span.start; });
+  }
+  const auto* geometry = registry.try_get<components::ComputedTextGeometryComponent>(textRoot);
+  return geometry != nullptr &&
+         (geometry->layoutRefused || std::ranges::any_of(geometry->runs, &TextRun::refused));
+#else
+  (void)registry;
+  (void)textRoot;
+  (void)box;
+  return false;
+#endif
+}
+
 std::optional<ImageParams> toImageParams(const components::RenderingInstanceComponent& instance,
                                          Entity entity,
                                          const components::ComputedStyleComponent& style,
@@ -3605,6 +3704,25 @@ bool IsRefusedUseOrShape(Registry& registry, const components::RenderingInstance
                          const components::ComputedStyleComponent& style) {
   return components::IsRefusedUse(instance.styleHandle(registry), instance.dataHandle(registry)) ||
          IsVisibleRefusedShape(registry, instance, style);
+}
+
+/// Whether a limit refused the content of \p instance, and its place is not known: a `<use>`, a
+/// shape that would be seen, or an image that gets its size from the file.
+/// @param data Entity with the attributes of the element.
+bool IsRefusedContentWithoutBounds(Registry& registry,
+                                   const components::RenderingInstanceComponent& instance,
+                                   const components::ComputedStyleComponent& style,
+                                   EntityHandle data) {
+  if (IsRefusedUseOrShape(registry, instance, style)) {
+    return true;
+  }
+  const auto* image = data.try_get<components::LoadedImageComponent>();
+  if (image == nullptr || !IsVisibleRefusedImage(*image, data)) {
+    return false;
+  }
+  const components::SizedElementProperties size =
+      components::PresentedSizedElementProperties(registry, data.entity());
+  return !size.width.get() || !size.height.get();
 }
 
 /// Whether the clip of \p instance is placed by a box that lacks refused content. Such a clip can
@@ -4615,7 +4733,7 @@ void RendererDriver::popElementLayers(const DeferredPop& deferred) {
 }
 
 bool RendererDriver::hasOpenFilterLayer(const std::vector<DeferredPop>& markers) const {
-  return insideEnclosingFilterLayer_ ||
+  return pushedFilterLayers_ != 0 || insideEnclosingFilterLayer_ ||
          std::any_of(markers.begin(), markers.end(),
                      [](const DeferredPop& marker) { return marker.filterLayerCount != 0; });
 }
@@ -5059,13 +5177,23 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
   } else if (IsRefusedUseOrShape(registry, instance, style)) {
     recordLostContent();
     skipInlineMarkerContent(view, registry, instance);
-  } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
+  } else {
+    drawElementEmbeddedContent(registry, instance, entity, style, data);
+  }
+}
+
+void RendererDriver::drawElementEmbeddedContent(
+    Registry& registry, const components::RenderingInstanceComponent& instance, Entity entity,
+    const components::ComputedStyleComponent& style, const EntityHandle& data) {
+  if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
     if (externalUse->subDocument) {
       SVGDocument subDoc = SVGDocument::CreateFromHandle(externalUse->subDocument);
       drawExternalUse(subDoc, externalUse->fragment, instance, style, registry, entity);
     }
+  } else if (const auto* lottieImage = data.try_get<components::LoadedLottieImageComponent>()) {
+    drawElementLottieImage(registry, instance, entity, *lottieImage);
   } else if (const auto* image = data.try_get<components::LoadedImageComponent>()) {
     drawElementImage(registry, instance, entity, style, *image);
   } else {
@@ -5121,6 +5249,37 @@ void RendererDriver::drawElementImage(Registry& registry,
   renderer_.pushTransform(ElementPreserveAspectRatio(data).elementContentFromViewBoxTransform(
       sizedElement->bounds, imageParams->targetRect));
   renderer_.drawImage(*image.image, *imageParams);
+  renderer_.popTransform();
+  renderer_.popClip();
+}
+
+void RendererDriver::drawElementLottieImage(
+    Registry& registry, const components::RenderingInstanceComponent& instance, Entity entity,
+    const components::LoadedLottieImageComponent& lottieImage) {
+  if (!lottieImage.animation) {
+    return;
+  }
+  const Vector2d size = lottieImage.animation->size();
+  if (!std::isfinite(size.x) || !std::isfinite(size.y) || size.x <= 0.0 || size.y <= 0.0) {
+    return;
+  }
+  const Box2d viewBox = Box2d::WithSize(size);
+  const EntityHandle data = instance.dataHandle(registry);
+  const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
+  if (sizedElement == nullptr) {
+    if (!lottieImage.animation->render(renderer_, viewBox, lottieImage.targetTimeSeconds)) {
+      recordLostContent();
+    }
+    return;
+  }
+  ResolvedClip imageClip;
+  imageClip.clipRect = sizedElement->bounds;
+  renderer_.pushClip(imageClip);
+  renderer_.pushTransform(ElementPreserveAspectRatio(data).elementContentFromViewBoxTransform(
+      sizedElement->bounds, viewBox));
+  if (!lottieImage.animation->render(renderer_, viewBox, lottieImage.targetTimeSeconds)) {
+    recordLostContent();
+  }
   renderer_.popTransform();
   renderer_.popClip();
 }
@@ -5237,7 +5396,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     }
 
     if (shouldCullEarlyLeaf(registry, instance, style, subtreeMarkers_)) {
-      components::ScopedFontResourceRender::recordDraw(registry, entity, /*culled=*/true);
+      skipCulledLeaf(view, registry, instance, entity);
       popEndedSubtrees(subtreeMarkers_, entity);
       continue;
     }
@@ -5464,6 +5623,9 @@ const char* UnmodeledContentKind(Registry& registry,
   }
   if (data.try_get<components::LoadedSVGImageComponent>()) {
     return "svg image";
+  }
+  if (data.try_get<components::LoadedLottieImageComponent>()) {
+    return "lottie image";
   }
   if (data.try_get<components::LoadedImageComponent>()) {
     return "image";
@@ -5739,9 +5901,17 @@ private:
 
 class ScaleInvariantBoundsScanner {
 public:
+  /// @param registry Registry with the prepared render tree. @param entities Instances to draw.
+  /// @param securityStats Optional diagnostics destination.
+  /// @param filterObjectBounds Object bounding boxes for filter regions. With it, the scan also
+  /// bounds filters that have a region, text and images.
   ScaleInvariantBoundsScanner(Registry& registry, std::span<const Entity> entities,
-                              RendererDriver::SecurityStats* securityStats)
-      : registry_(registry), entities_(entities), budget_(securityStats) {
+                              RendererDriver::SecurityStats* securityStats,
+                              renderer_detail::FilterObjectBoundsSource filterObjectBounds = {})
+      : registry_(registry),
+        entities_(entities),
+        budget_(securityStats),
+        filterObjectBounds_(std::move(filterObjectBounds)) {
     indexByEntity_.reserve(entities.size());
     for (std::size_t i = 0; i < entities.size(); ++i) {
       indexByEntity_.emplace(entities[i], i);
@@ -5760,6 +5930,37 @@ public:
       return {.bounds = std::nullopt, .unknown = true};
     }
     return scanned;
+  }
+
+  /// Bound what \p entity passes to its own filter, in the space of the entity.
+  ScannedRangeBounds scanFilterInput(Entity entity) {
+    const auto found = indexByEntity_.find(entity);
+    if (found == indexByEntity_.end() || !budget_.reserveInstance()) {
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    const auto& instance = registry_.get<components::RenderingInstanceComponent>(entity);
+    const auto& style = instance.styleHandle(registry_).get<components::ComputedStyleComponent>();
+    const Transform2d entityFromCanvas = instance.worldFromEntityTransform.inverse();
+    ScannedRangeBounds result =
+        boundOwnVisibleContent(entity, instance, style, entityFromCanvas, Transform2d());
+    if (const Entity last = SubtreeLastOrSelf(entity, instance);
+        !result.unknown && last != entity) {
+      std::size_t cursor = found->second + 1;
+      skipOwnOffscreenContent(cursor, instance);
+      const ScannedRangeBounds children =
+          scanSubtreeRange(cursor, last, entityFromCanvas, /*depth=*/1);
+      MergeOptionalRangeBound(result.bounds, children.bounds);
+      result.unknown = children.unknown;
+    }
+    if (result.unknown || budget_.rejected()) {
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    if (instance.clipRect.has_value()) {
+      result.bounds = IntersectRangeBoxes(result.bounds, instance.clipRect);
+    }
+    result.bounds = WithRootBackgroundBounds(registry_, entity, entityFromCanvas, result.bounds,
+                                             /*unknown=*/false);
+    return result;
   }
 
 private:
@@ -5911,6 +6112,18 @@ private:
           registry_, entity, instance, style, surfaceFromCanvas, *path, /*scaleInvariant=*/true);
       return {.bounds = pathBound.bounds, .unknown = pathBound.unknown};
     }
+    if (filterObjectBounds_) {
+      // INVARIANT: Refused content is not empty. If the filter could move it into view, the filter
+      // raster must reach as far, or a clip outside the raster drops the loss.
+      if (IsRefusedContentWithoutBounds(registry_, instance, style, data)) {
+        TraceBoundReason(entity, "refused content");
+        return {.bounds = std::nullopt, .unknown = true};
+      }
+      if (const std::optional<ScannedRangeBounds> bound = boundTextOrImage(
+              entity, instance, style, data, surfaceFromCanvas, surfaceFromEntity)) {
+        return *bound;
+      }
+    }
     if (const char* reason = UnmodeledContentKind(registry_, instance, data)) {
       TraceBoundReason(entity, reason);
       return {.bounds = std::nullopt, .unknown = true};
@@ -5920,6 +6133,71 @@ private:
       return {.bounds = targetBound.bounds, .unknown = targetBound.unknown};
     }
     return {};
+  }
+
+  /// Bound text by its box and glyph reach, and an image by the viewport that clips it. Returns
+  /// nothing for other content.
+  std::optional<ScannedRangeBounds> boundTextOrImage(
+      Entity entity, const components::RenderingInstanceComponent& instance,
+      const components::ComputedStyleComponent& style, const EntityHandle& data,
+      const Transform2d& surfaceFromCanvas, const Transform2d& surfaceFromEntity) const {
+    if (const Entity textRoot = InstanceTextRootEntity(registry_, instance);
+        textRoot != entt::null) {
+      const std::optional<Box2d> box =
+          boundText(entity, instance, style, textRoot, surfaceFromCanvas);
+      return ScannedRangeBounds{.bounds = box, .unknown = !box.has_value()};
+    }
+    if (data.any_of<components::LoadedSVGImageComponent, components::LoadedImageComponent>()) {
+      const RangeBoundContribution image = BoundRenderTarget(entity, data, surfaceFromEntity);
+      return ScannedRangeBounds{.bounds = image.bounds, .unknown = image.unknown};
+    }
+    return std::nullopt;
+  }
+
+  /// Bound a text or a part of it. Returns nothing if the bounds are not known.
+  std::optional<Box2d> boundText(Entity entity,
+                                 const components::RenderingInstanceComponent& instance,
+                                 const components::ComputedStyleComponent& style, Entity textRoot,
+                                 const Transform2d& surfaceFromCanvas) const {
+    const NonScalingStrokeMode strokeMode = ShapeNonScalingStrokeMode(instance, style);
+    if (strokeMode != NonScalingStrokeMode::Scaling) {
+      return std::nullopt;
+    }
+    // INVARIANT: Do not use the box of a refused text. The filter could move the refused part into
+    // view, and a clip outside the filter raster drops the loss. A refused copy has no box.
+    const std::optional<Box2d> box =
+        RenderingObjectBoundingBox(registry_, instance.styleHandle(registry_));
+    if (IsTextBoxIncomplete(registry_, textRoot, box)) {
+      TraceBoundReason(entity, "text without a complete box");
+      return std::nullopt;
+    }
+    if (TextPaintsAwayFromGlyphs(registry_, instance, textRoot)) {
+      TraceBoundReason(entity, "text that paints away from its glyphs");
+      return std::nullopt;
+    }
+    return TextFillAndStrokeBounds(registry_, instance, box.value_or(Box2d()), strokeMode,
+                                   surfaceFromCanvas);
+  }
+
+  /// Bound a filtered instance by its filter region. The result is unknown without one, or without
+  /// a source of object bounding boxes.
+  ScannedRangeBounds boundFilterOutput(Entity entity,
+                                       const components::RenderingInstanceComponent& instance,
+                                       const Transform2d& surfaceFromEntity) const {
+    if (!filterObjectBounds_) {
+      TraceBoundReason(entity, "filter (no object bounds source)");
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    const renderer_detail::FilterOutputBounds output =
+        renderer_detail::BoundFilterOutput(registry_, entity, instance, filterObjectBounds_);
+    if (output.unknownReason != nullptr) {
+      TraceBoundReason(entity, output.unknownReason);
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    if (!output.region.has_value()) {
+      return {};
+    }
+    return {.bounds = surfaceFromEntity.transformBox(*output.region), .unknown = false};
   }
 
   ScannedRangeBounds applyInstanceClipsAndMask(
@@ -5994,12 +6272,15 @@ private:
       }
       return {};
     }
+    const Transform2d surfaceFromEntity = instance.worldFromEntityTransform * surfaceFromCanvas;
     if (instance.resolvedFilter) {
-      TraceBoundReason(entity, "filter (no object bounds source)");
-      return {.bounds = std::nullopt, .unknown = true};
+      const ScannedRangeBounds output = boundFilterOutput(entity, instance, surfaceFromEntity);
+      if (!output.unknown && descendantLast != entt::null) {
+        skipSubtreeThroughEntity(cursor, descendantLast);
+      }
+      return output;
     }
 
-    const Transform2d surfaceFromEntity = instance.worldFromEntityTransform * surfaceFromCanvas;
     ScannedRangeBounds result =
         boundOwnVisibleContent(entity, instance, style, surfaceFromCanvas, surfaceFromEntity);
     if (result.unknown) {
@@ -6053,10 +6334,29 @@ private:
   Registry& registry_;
   std::span<const Entity> entities_;
   RangeBoundsScanBudget budget_;
+  renderer_detail::FilterObjectBoundsSource filterObjectBounds_;
   std::unordered_map<Entity, std::size_t> indexByEntity_;
 };
 
 }  // namespace
+
+std::vector<Box2d> renderer_detail::MeasureFilterInputs(
+    Registry& registry, std::span<const Entity> entities, std::span<const Entity> filtered,
+    const FilterObjectBoundsSource& objectBounds) {
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  const Box2d everywhere(Vector2d(-kInfinity, -kInfinity), Vector2d(kInfinity, kInfinity));
+  std::vector<Box2d> result;
+  if (filtered.empty()) {
+    return result;
+  }
+  ScaleInvariantBoundsScanner scanner(registry, entities, /*securityStats=*/nullptr, objectBounds);
+  result.reserve(filtered.size());
+  for (const Entity entity : filtered) {
+    const ScannedRangeBounds input = scanner.scanFilterInput(entity);
+    result.push_back(input.unknown ? everywhere : input.bounds.value_or(Box2d()));
+  }
+  return result;
+}
 
 std::optional<Box2d> RendererDriver::computeEntityRangeBounds(
     Registry& registry, Entity firstEntity, Entity lastEntity, const RenderViewport& viewport,
@@ -6385,7 +6685,7 @@ void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& 
   }
 
   if (shouldCullEarlyLeaf(registry, instance, style, localDeferred)) {
-    components::ScopedFontResourceRender::recordDraw(registry, entity, /*culled=*/true);
+    skipCulledLeaf(view, registry, instance, entity);
     popEndedSubtrees(localDeferred, entity);
     return;
   }
@@ -7506,6 +7806,9 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
   };
   activePatternTiles_.push_back(ActivePatternTile{&registry, pattern});
   const ActivePatternScope activePattern{activePatternTiles_};
+  // INVARIANT: A filter around the pattern sees only the finished tile, so it cannot move content
+  // from outside the tile into view.
+  const std::size_t savedPushedFilterLayers = std::exchange(pushedFilterLayers_, 0);
 
   // INVARIANT: A tile has its own coordinate system. The raster window of a fragment or the damage
   // rectangle of the frame must not cull its content.
@@ -7535,6 +7838,7 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
     view.restore(savedPosition);
   }
 
+  pushedFilterLayers_ = savedPushedFilterLayers;
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
   rasterFromSurfaceScale_ = savedRasterFromSurfaceScale;
   maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
@@ -8029,6 +8333,20 @@ void RendererDriver::skipPatternContent(RenderingInstanceView& view, Registry& r
       registry.get<components::RenderingInstanceComponent>(ref.subtreeInfo->firstRenderedEntity)
               .drawOrder > instance.drawOrder) {
     skipDrawnContent(view, registry, *ref.subtreeInfo);
+  }
+}
+
+void RendererDriver::skipCulledLeaf(RenderingInstanceView& view, Registry& registry,
+                                    const components::RenderingInstanceComponent& instance,
+                                    Entity entity) {
+  components::ScopedFontResourceRender::recordDraw(registry, entity, /*culled=*/true);
+  // INVARIANT: The content of a pattern follows the shape in draw order. Without this, the
+  // traversal would draw it as a part of the document.
+  for (const components::ResolvedPaintServer* paint :
+       {&instance.resolvedFill, &instance.resolvedStroke}) {
+    if (const components::PaintResolvedReference* pattern = DrawnPattern(*paint)) {
+      skipPatternContent(view, registry, instance, *pattern);
+    }
   }
 }
 
@@ -8914,6 +9232,39 @@ void EnsureSubDocumentOccurrenceViewport(SVGDocument& subDocument, const Box2d& 
   }
 }
 
+std::optional<Box2d> PositiveSizeBox(const Vector2d& size) {
+  if (!std::isfinite(size.x) || !std::isfinite(size.y) || size.x <= 0.0 || size.y <= 0.0) {
+    return std::nullopt;
+  }
+  return Box2d::WithSize(size);
+}
+
+std::optional<Box2d> ResolveImageIntrinsicRect(
+    Registry& registry, const components::RenderingInstanceComponent& instance,
+    const EntityHandle& data, const Box2d& viewport) {
+  if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
+    if (!svgImage->subDocument) {
+      return std::nullopt;
+    }
+    SVGDocument subDocument = SVGDocument::CreateFromHandle(svgImage->subDocument);
+    const auto access = subDocument.writeAccess();
+    SetSubDocumentMedia(subDocument, ImageDocumentMediaSettings(registry, instance),
+                        viewport.size());
+    EnsureSubDocumentOccurrenceViewport(subDocument, viewport);
+    const Vector2i imageSize = subDocument.canvasSize();
+    return PositiveSizeBox(Vector2d(imageSize.x, imageSize.y));
+  }
+  if (const auto* lottieImage = data.try_get<components::LoadedLottieImageComponent>();
+      lottieImage != nullptr && lottieImage->animation != nullptr) {
+    return PositiveSizeBox(lottieImage->animation->size());
+  }
+  if (const auto* image = data.try_get<components::LoadedImageComponent>();
+      image != nullptr && image->image.has_value()) {
+    return PositiveSizeBox(Vector2d(image->image->width, image->image->height));
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 std::optional<Box2d> RendererDriver::ImagePaintedRect(
@@ -8924,30 +9275,14 @@ std::optional<Box2d> RendererDriver::ImagePaintedRect(
     return std::nullopt;
   }
   const Box2d& viewport = sizedElement->bounds;
-
-  Vector2i imageSize;
-  if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
-    if (!svgImage->subDocument) {
-      return std::nullopt;
-    }
-    SVGDocument subDocument = SVGDocument::CreateFromHandle(svgImage->subDocument);
-    const auto access = subDocument.writeAccess();
-    SetSubDocumentMedia(subDocument, ImageDocumentMediaSettings(registry, instance),
-                        viewport.size());
-    EnsureSubDocumentOccurrenceViewport(subDocument, viewport);
-    imageSize = subDocument.canvasSize();
-  } else if (const auto* image = data.try_get<components::LoadedImageComponent>();
-             image != nullptr && image->image.has_value()) {
-    imageSize = Vector2i(image->image->width, image->image->height);
-  }
-  if (imageSize.x <= 0 || imageSize.y <= 0) {
+  const std::optional<Box2d> imageRect =
+      ResolveImageIntrinsicRect(registry, instance, data, viewport);
+  if (!imageRect.has_value()) {
     return std::nullopt;
   }
-
-  const Box2d imageRect = Box2d::WithSize(Vector2d(imageSize.x, imageSize.y));
   const Box2d placed = ElementPreserveAspectRatio(data)
-                           .elementContentFromViewBoxTransform(viewport, imageRect)
-                           .transformBox(imageRect);
+                           .elementContentFromViewBoxTransform(viewport, *imageRect)
+                           .transformBox(*imageRect);
   const Vector2d topLeft(std::max(placed.topLeft.x, viewport.topLeft.x),
                          std::max(placed.topLeft.y, viewport.topLeft.y));
   const Vector2d bottomRight(std::min(placed.bottomRight.x, viewport.bottomRight.x),

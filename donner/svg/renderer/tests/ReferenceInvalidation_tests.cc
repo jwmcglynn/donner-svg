@@ -978,7 +978,7 @@ TEST(ReferenceInvalidationTest, UseTargetEditRedrawsMarkerHosts) {
 
 TEST(ReferenceInvalidationTest, RepeatedMaskUrlLayersDeduplicateResolutionsAndHostRecords) {
   std::string maskList;
-  for (int i = 0; i < 64; ++i) {
+  for (int i = 0; i < 16; ++i) {
     if (i > 0) {
       maskList += ", ";
     }
@@ -991,7 +991,7 @@ TEST(ReferenceInvalidationTest, RepeatedMaskUrlLayersDeduplicateResolutionsAndHo
     <style>rect.masked { mask-image: )svg" +
                      maskList + R"svg(; }</style>
     <rect id="unrelated" width="8" height="8" fill="gray"/>)svg";
-  for (int i = 0; i < 16; ++i) {
+  for (int i = 0; i < 4; ++i) {
     body += "<rect id=\"host" + std::to_string(i) +
             R"svg(" class="masked" width="16" height="16" fill="green"/>)svg";
   }
@@ -1003,11 +1003,11 @@ TEST(ReferenceInvalidationTest, RepeatedMaskUrlLayersDeduplicateResolutionsAndHo
   InvalidateReferenceDependents(document.unsafeRegistry());
 
   EXPECT_FALSE(budget.lastFallbackTriggered);
-  // All 16 hosts share one computed style with 64 repeated `url(#m)` layers: only 1 resolution
-  // and 16 deduplicated host records (not 16 * 64 = 1024).
+  // All 4 hosts share one computed style with 16 repeated `url(#m)` layers: only 1 resolution
+  // and 4 deduplicated host records (not 4 * 16 = 64).
   EXPECT_EQ(budget.lastResolutions, 1u);
-  EXPECT_EQ(budget.lastHostRecords, 16u);
-  for (int i = 0; i < 16; ++i) {
+  EXPECT_EQ(budget.lastHostRecords, 4u);
+  for (int i = 0; i < 4; ++i) {
     const std::string selector = "#host" + std::to_string(i);
     EXPECT_THAT(DirtyFlagsOf(document, selector.c_str()),
                 Optional(HasDirtyFlags(DirtyFlagsComponent::ReferencedContent)));

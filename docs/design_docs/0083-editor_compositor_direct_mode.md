@@ -120,9 +120,9 @@ flowchart TD
 
 | `CompositedRenderingMode` | View Menu Label | Default | Behavior |
 | --- | --- | --- | --- |
-| `Auto` | `Auto` | Yes | `PromotionPolicy::DirectFirst`, `MandatoryHintScope::FilterOnly`, `autoPromoteAnimations = false`, `complexityBucketing = true` (`minCostToBucket = 48`). Renders cheap/non-filtered scenes directly with zero tile memory; selectively promotes filters and heavy scenes within the working-set budget. |
+| `Auto` | `Auto` | Yes | `PromotionPolicy::DirectFirst`, `MandatoryHintScope::FilterOnly`, `autoPromoteAnimations = false`, `complexityBucketing = true` (`minCostToBucket = 48`). Renders cheap/non-filtered scenes directly with zero tile memory; selectively promotes filters and heavy scenes within the working-set budget. Nothing below an element with a blend mode gets a layer. |
 | `Direct` | `Direct` | No | No `CompositorController`; every frame renders directly through `RendererDriver::drawInterruptibly`. |
-| `FilterOnly` | `Filters Only` | No | Legacy `Explicit` policy: caches `<filter>` layers only; animation promotion and complexity bucketing disabled. |
+| `FilterOnly` | `Filters Only` | No | Legacy `Explicit` policy: caches `<filter>` layers only, and none below an element with a blend mode; animation promotion and complexity bucketing disabled. |
 | `All` | `All` | No | Legacy `Explicit` policy: `MandatoryHintScope::All`, animation promotion, and complexity bucketing (`minCostToBucket = 5`). |
 
 ### Cost and Memory Policy

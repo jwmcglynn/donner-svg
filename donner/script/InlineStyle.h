@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-#include "donner/base/RcString.h"
+#include "donner/css/Declaration.h"
 
 namespace donner::script {
 
@@ -19,22 +19,26 @@ namespace donner::script {
  */
 class InlineStyle {
 public:
-  /// One declaration, such as `fill: red`.
-  struct Declaration {
-    RcString name;     ///< Name in lowercase, except for custom properties.
-    std::string text;  ///< Value without `!important`.
-    bool isImportant = false;
+  /// Where declarations come from.
+  enum class Origin : std::uint8_t {
+    Attribute,   ///< A `style` attribute, where a length does not need a unit.
+    StyleSheet,  ///< A rule of a style sheet.
   };
 
-  /// Read the value of a `style` attribute. If a property occurs more than once, the declaration
-  /// that applies stays.
-  explicit InlineStyle(std::string_view attribute);
+  /// Read a list of declarations. If a property occurs more than once, the declaration that applies
+  /// stays.
+  explicit InlineStyle(std::string_view text, Origin origin = Origin::Attribute);
 
   /// Find the declaration of a property, or null if there is none.
-  const Declaration* find(std::string_view name) const;
+  const css::Declaration* find(std::string_view name) const;
+
+  /// Get the text of the value of a property without `!important`, or an empty text if there is no
+  /// declaration.
+  std::string valueOf(std::string_view name) const;
 
   /**
-   * Set a property. An empty value removes it.
+   * Set a property. An empty value removes it. A shorthand such as `font` replaces the declarations
+   * of its longhands, for example `font-size`.
    *
    * @param name Name of the property.
    * @param value Value without `!important`.
@@ -44,7 +48,7 @@ public:
   bool set(std::string_view name, std::string_view value, bool isImportant);
 
   /**
-   * Remove a property.
+   * Remove a property. A shorthand also removes its longhands.
    *
    * @param name Name of the property.
    * @return Whether it was there.
@@ -52,16 +56,17 @@ public:
   bool remove(std::string_view name);
 
   /// All declarations in their order.
-  const std::vector<Declaration>& declarations() const { return declarations_; }
+  const std::vector<css::Declaration>& declarations() const { return declarations_; }
 
   /// Get the text for the `style` attribute.
   std::string toText() const;
 
-  /// Number of names that this thread compared while it read attributes, for tests of the cost.
+  /// Number of names that this thread compared while it read attributes, or whose longhands it
+  /// looked up, for tests of the cost.
   static std::uint64_t NameComparisonsForTesting();
 
 private:
-  std::vector<Declaration> declarations_;
+  std::vector<css::Declaration> declarations_;
 };
 
 /// Get the name that a CSS property has in scripts. For example, `stroke-width` becomes

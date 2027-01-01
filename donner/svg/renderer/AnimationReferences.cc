@@ -255,8 +255,8 @@ void InvalidateReference(Registry& registry, Entity entity, ElementType type) {
   EntityHandle handle(registry, entity);
   ShadowTreeSystem().teardownInstances(handle);
   registry.remove<ComputedShadowTreeComponent, ExternalUseComponent, RefusedExternalUseComponent,
-                  LoadedImageComponent, LoadedSVGImageComponent, DeferredDecodedImageComponent,
-                  EvaluatedReferenceComponent<PaintSystem>>(entity);
+                  LoadedImageComponent, LoadedSVGImageComponent, LoadedLottieImageComponent,
+                  DeferredDecodedImageComponent, EvaluatedReferenceComponent<PaintSystem>>(entity);
   if (type == ElementType::LinearGradient || type == ElementType::RadialGradient ||
       type == ElementType::Pattern) {
     registry.remove<ShadowTreeComponent>(entity);

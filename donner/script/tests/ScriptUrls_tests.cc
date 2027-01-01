@@ -106,9 +106,9 @@ INSTANTIATE_TEST_SUITE_P(
 /// The engine's memory holds the texts, so its limit also ends a script that keeps many.
 TEST_F(DomBindingsTest, UrlsReachTheMemoryLimit) {
   ScriptOptions options = TestOptions();
-  options.limits.memoryBytes = 4 * 1024 * 1024;
+  options.limits.memoryBytes = 1024 * 1024;
   load("", std::move(options));
-  EXPECT_THAT(run("const text = 'http://h/' + 'x'.repeat(100000);"
+  EXPECT_THAT(run("const text = 'http://h/' + 'x'.repeat(20000);"
                   "for (let i = 0; i < 200; ++i) new URL(text).hash = i;"),
               Eq(std::nullopt));
   EXPECT_THAT(run("const kept = []; for (let i = 0; i < 200; ++i) kept.push(new URL(text));"),

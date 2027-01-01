@@ -287,8 +287,9 @@ inline constexpr size_t kBrowserCompositorMemoryBytes = RendererSurfaceBudget::k
  * cannot be turned off entirely - but `mandatoryHintScope` can narrow which
  * signals publish hints. Narrowing never changes pixels: an unhinted signal
  * renders through the driver's inline isolation path (the same path entities
- * under compositing-breaking ancestors already take); it only trades retained
- * layer caching for per-frame re-render cost.
+ * under compositing-breaking ancestors already take), and nothing below an
+ * unhinted blend mode gets a layer. It only trades retained layer caching for
+ * re-render cost.
  */
 struct CompositorConfig {
   /// Scene-level promotion strategy. `Explicit` preserves legacy unconditional compositing;
@@ -310,7 +311,8 @@ struct CompositorConfig {
   /// hints for. `FilterOnly` is the editor's "filter-only" composited
   /// rendering mode: filters (the expensive re-render case) keep their cached
   /// isolated layers while opacity groups, blend modes, and masks render
-  /// inline every frame. Fixed at construction - changing it means
+  /// inline. Content below a blend mode gets no layer, not even when it is
+  /// selected. Fixed at construction - changing it means
   /// reconstructing the controller.
   MandatoryHintScope mandatoryHintScope = MandatoryHintScope::All;
 
@@ -1681,6 +1683,14 @@ private:
   /// document keeps no layers (see `DocumentReadsFilterBackdrop`).
   bool documentReadsFilterBackdrop(Registry& registry);
 
+  /// True when @p entity cannot have a layer, because a filter or a blend mode reads what is drawn
+  /// below it. Such an entity is drawn in the tile that owns it.
+  bool mustStayInBackdropTile(Registry& registry, Entity entity);
+
+  /// Remove the layer assignments of content that an element with a blend mode needs below it. Has
+  /// no effect in \ref MandatoryHintScope::All.
+  void withholdLayersBelowBlending(Registry& registry);
+
   /// Apply the runtime hint gates and the transient exclusive-parent boundary to one resolver
   /// pass. The latter withholds overlapping descendant assignments while their hints stay live.
   void resolveLayerAssignments(Registry& registry, ResolveOptions options = {});
@@ -1782,14 +1792,19 @@ private:
   /// `pendingDemotions_` and reuses the cached bitmap.
   void processPendingDemotions(Registry& registry);
 
+  /// True when the held @p entity cannot have a layer of its own any more; see
+  /// \ref dropUnsafeInteractionHints.
+  bool isUnsafeInteractionLayer(Registry& registry, Entity entity) const;
+
   /// Drop interaction hints for entities that can no longer own a safe independent layer.
   ///
   /// Demotion hysteresis deliberately keeps released drag layers alive for a short window, but an
   /// entity that just became `display:none` has left paint order. A selected entity whose ancestor
   /// just became an opacity/blend/filter/mask/isolation context must likewise rejoin that context
   /// instead of remaining extracted. An interaction layer also cannot overlap a newly assigned
-  /// ancestor or descendant layer. Returns true when the layer assignment must be re-resolved and
-  /// every static segment should be rebuilt.
+  /// ancestor or descendant layer, and cannot lie below content that now blends with it in
+  /// \ref MandatoryHintScope::FilterOnly. Returns true when the layer assignment must be
+  /// re-resolved and every static segment should be rebuilt.
   bool dropUnsafeInteractionHints(Registry& registry);
 
   /// Returns true when @p entity has a non-pending ActiveDrag interaction hint.

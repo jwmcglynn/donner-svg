@@ -36,6 +36,7 @@ struct ComputedStyleComponent;
 struct ComputedTextComponent;
 struct ComputedTextGeometryComponent;
 struct LoadedImageComponent;
+struct LoadedLottieImageComponent;
 struct LoadedSVGImageComponent;
 struct MaskComponent;
 }  // namespace components
@@ -969,6 +970,11 @@ private:
                           const components::ComputedStyleComponent& style, const PaintParams& paint,
                           const std::optional<ShownTextPatterns>& textPatterns,
                           const std::function<bool()>& shouldCancel = {});
+  /// Draw embedded image, external `<use>`, Lottie, or host render-target content for \p entity.
+  void drawElementEmbeddedContent(Registry& registry,
+                                  const components::RenderingInstanceComponent& instance,
+                                  Entity entity, const components::ComputedStyleComponent& style,
+                                  const EntityHandle& data);
   /// Draw the SVG document an `<image>` references into its viewport.
   void drawElementSvgImage(Registry& registry,
                            const components::RenderingInstanceComponent& instance, Entity entity,
@@ -977,6 +983,10 @@ private:
   void drawElementImage(Registry& registry, const components::RenderingInstanceComponent& instance,
                         Entity entity, const components::ComputedStyleComponent& style,
                         const components::LoadedImageComponent& image);
+  /// Draw a Lottie `<image>` placed in, and clipped to, its viewport.
+  void drawElementLottieImage(Registry& registry,
+                              const components::RenderingInstanceComponent& instance, Entity entity,
+                              const components::LoadedLottieImageComponent& lottieImage);
 
   /**
    * Draw the frame a host bound to the `foreignObject` element @p instance draws, stretched over
@@ -1164,12 +1174,16 @@ private:
   /// Closes the layers and clips that \p deferred counts, from the inner to the outer.
   void popElementLayers(const DeferredPop& deferred);
   /// True when one of @p markers, or a host of the document being drawn, has a filter layer open.
-  /// Surface culling is unsafe then: a filter can move content from outside the surface into view.
+  /// Also true for the content of a marker or mask while a filter layer is open around it. Surface
+  /// culling is unsafe then: a filter can move content from outside the surface into view.
   bool hasOpenFilterLayer(const std::vector<DeferredPop>& markers) const;
   [[nodiscard]] bool shouldCullEarlyLeaf(Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
                                          const components::ComputedStyleComponent& style,
                                          const std::vector<DeferredPop>& markers) const;
+  /// Moves \p view past the pattern content of a shape that \ref shouldCullEarlyLeaf leaves out.
+  void skipCulledLeaf(RenderingInstanceView& view, Registry& registry,
+                      const components::RenderingInstanceComponent& instance, Entity entity);
   void traverseRangeEntity(RenderingInstanceView& view, Registry& registry,
                            std::vector<DeferredPop>& localDeferred);
   /// Opens the isolated layer, the mask and the clip of \p instance, which its filter stages
@@ -1291,7 +1305,8 @@ private:
   std::unique_ptr<RendererDriverTextFrameCache> textFrameCache_;
   std::shared_ptr<components::StyleResourceBudget> externalUseStyleWork_;
 
-  /// Filter layers currently pushed on the renderer by this driver.
+  /// Filter layers that this driver has open on the current surface. A pattern tile is a surface of
+  /// its own and starts with none.
   std::size_t pushedFilterLayers_ = 0;
 
   /// For each of these layers, the part of the surface that can be drawn into it. It can be larger

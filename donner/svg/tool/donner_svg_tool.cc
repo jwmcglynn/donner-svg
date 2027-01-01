@@ -10,10 +10,9 @@
 int main(int argc, char* argv[]) {
   donner::InstallFailureSignalHandler();
 
-  // When launched via `bazel run`, Bazel sets BUILD_WORKING_DIRECTORY to the
-  // directory where the user invoked the command.  Changing to that directory
-  // lets relative paths (input files, --output) resolve naturally without
-  // requiring --run_under.
+  // INVARIANT: `bazel run` starts the tool in another directory and sets BUILD_WORKING_DIRECTORY to
+  // the directory of the user. Change to it, or relative paths (input files, --output) do not
+  // resolve.
   if (const char* bwd = std::getenv("BUILD_WORKING_DIRECTORY")) {
     std::filesystem::current_path(bwd);
   }

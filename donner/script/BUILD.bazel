@@ -101,10 +101,22 @@ donner_cc_library(
     srcs = ["InlineStyle.cc"],
     hdrs = ["InlineStyle.h"],
     implementation_deps = [
-        "//donner/css",
+        "//donner/base",
         "//donner/svg:svg_core",
     ],
-    deps = ["//donner/base"],
+    deps = ["//donner/css"],
+)
+
+# The rules of a style sheet, as text that scripts can change.
+donner_cc_library(
+    name = "style_sheet_rules",
+    srcs = ["StyleSheetRules.cc"],
+    hdrs = ["StyleSheetRules.h"],
+    implementation_deps = ["//donner/base"],
+    deps = [
+        ":inline_style",
+        "//donner/css",
+    ],
 )
 
 # Gives scripts access to an SVG document.
@@ -124,6 +136,8 @@ donner_cc_library(
         "DomEvents.h",
         "DomFunctions.cc",
         "DomFunctions.h",
+        "DomGeometry.cc",
+        "DomGeometry.h",
         "DomLengths.cc",
         "DomLengths.h",
         "DomLinks.cc",
@@ -132,6 +146,8 @@ donner_cc_library(
         "DomObjects.h",
         "DomStyle.cc",
         "DomStyle.h",
+        "DomStyleSheets.cc",
+        "DomStyleSheets.h",
         "DomTokenList.cc",
         "DomTokenList.h",
         "DomUrl.cc",
@@ -139,6 +155,8 @@ donner_cc_library(
         "DomUrlParts.h",
         "ScriptEvents.cc",
         "ScriptEvents.h",
+        "ScriptStyleSheets.cc",
+        "ScriptStyleSheets.h",
         "ScriptTimers.cc",
         "ScriptTimers.h",
         "ScriptUrls.cc",
@@ -148,6 +166,7 @@ donner_cc_library(
     implementation_deps = [
         ":inline_style",
         ":quickjs_symbols",
+        ":style_sheet_rules",
         "//donner/base/parser:url",
         "//donner/base/xml",
         "//donner/svg/parser:parser_core",
@@ -188,7 +207,18 @@ donner_cc_test(
 donner_cc_test(
     name = "script_engine_tests",
     srcs = ["tests/ScriptEngine_tests.cc"],
-    shard_count = 4,
+    shard_count = 6,
+    deps = [
+        ":quickjs_symbols",
+        ":script_engine",
+        "@com_google_gtest//:gtest_main",
+        "@quickjs-ng//:quickjs",
+    ],
+)
+
+donner_cc_test(
+    name = "script_expression_tests",
+    srcs = ["tests/ScriptExpressions_tests.cc"],
     deps = [
         ":quickjs_symbols",
         ":script_engine",
@@ -227,17 +257,21 @@ donner_cc_test(
     name = "script_dom_tests",
     srcs = [
         "tests/DomBindings_tests.cc",
+        "tests/DomGeometry_tests.cc",
         "tests/DomLinks_tests.cc",
+        "tests/DomStyleSheets_tests.cc",
         "tests/InlineStyle_tests.cc",
         "tests/ScriptEvents_tests.cc",
         "tests/ScriptTimers_tests.cc",
         "tests/ScriptUrls_tests.cc",
+        "tests/StyleSheetRules_tests.cc",
     ],
-    shard_count = 4,
+    shard_count = 6,
     deps = [
         ":dom_bindings",
         ":dom_bindings_test_utils",
         ":inline_style",
+        ":style_sheet_rules",
         "//donner/svg",
         "@com_google_gtest//:gtest_main",
     ],

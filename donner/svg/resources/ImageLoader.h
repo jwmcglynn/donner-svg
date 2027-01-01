@@ -19,6 +19,15 @@ struct SvgImageContent {
 };
 
 /**
+ * Contains raw Lottie animation bytes (`.json` or `.lottie` ZIP container), returned by
+ * \ref ImageLoader when Lottie support is built in.
+ */
+struct LottieImageContent {
+  /// Raw Lottie JSON or `.lottie` ZIP bytes.
+  std::vector<uint8_t> data;
+};
+
+/**
  * Utility class for loading images from a URI. Supports raster images (PNG, JPEG, GIF, and
  * still-image WebP) and SVG images. Raster images are decoded into pixel data
  * (\ref ImageResource), while SVG images are returned as raw bytes (\ref SvgImageContent) for
@@ -39,9 +48,9 @@ public:
   /// Minimum decoded-byte allowance for small encoded image inputs.
   static constexpr size_t kMinimumDecodedImageAllowance = 1 * 1024 * 1024;
 
-  /// Result type returned by \ref fromUri. Contains either decoded raster pixels, raw SVG content,
-  /// or an error.
-  using Result = std::variant<ImageResource, SvgImageContent, UrlLoaderError>;
+  /// Result type returned by \ref fromUri. Contains decoded raster pixels, raw SVG content, raw
+  /// Lottie content, or an error.
+  using Result = std::variant<ImageResource, SvgImageContent, LottieImageContent, UrlLoaderError>;
 
   /// Callback that reserves exact decoded RGBA bytes after dimensions are known but before decode.
   /// Returning false fails the load with `UrlLoaderError::ResourceTooLarge` without exhausting the
@@ -78,6 +87,12 @@ public:
    * \ref UrlLoaderError::WebpNotBuiltIn.
    */
   static bool IsWebpBuiltIn();
+
+  /**
+   * Whether this build recognizes Lottie animation references (`.json`, `.lottie`, and matching
+   * `data:` URIs). Controlled by the `//donner/lottie:lottie` build flag.
+   */
+  static bool IsLottieBuiltIn();
 
   /// Destructor.
   ~ImageLoader() = default;

@@ -15,6 +15,7 @@
 #include "donner/script/QuickJsSymbols.h"
 #include "donner/script/ScriptEngine.h"
 #include "donner/script/ScriptEvents.h"
+#include "donner/script/ScriptStyleSheets.h"
 #include "donner/script/ScriptTimers.h"
 #include "donner/script/ScriptUrls.h"
 #include "donner/svg/ElementType.h"
@@ -41,6 +42,16 @@ enum class ElementView : std::uint8_t {
 
 /// Number of values of \ref ElementView.
 inline constexpr std::size_t kElementViewCount = 9;
+
+/// Intrinsic geometry interface prototypes retained independently of `globalThis`.
+enum class GeometryInterface : std::uint8_t {
+  DOMPoint,
+  DOMMatrix,
+  DOMRect,
+};
+
+/// Number of values of \ref GeometryInterface.
+inline constexpr std::size_t kGeometryInterfaceCount = 3;
 
 /// A function of a script that waits for an event.
 struct ScriptListener {
@@ -100,8 +111,25 @@ public:
     return elementPrototypes_[static_cast<std::size_t>(type)];
   }
 
+  /// Set an intrinsic geometry interface prototype. Takes ownership of \p prototype.
+  void setGeometryPrototype(JSContext* context, GeometryInterface geometryInterface,
+                            JSValue prototype);
+
+  /// Get a borrowed intrinsic geometry interface prototype.
+  JSValueConst geometryPrototype(GeometryInterface geometryInterface) const {
+    return geometryPrototypes_[static_cast<std::size_t>(geometryInterface)];
+  }
+
   /// Set the prototype of the objects for a view. Takes ownership of \p prototype.
   void setViewPrototype(JSContext* context, ElementView view, JSValue prototype);
+
+  /// Function run once on each newly created view object; returns false on failure.
+  using ViewInitializer = bool (*)(JSContext* context, JSValueConst object);
+
+  /// Register a per-instance initializer for views of kind \p view.
+  void setViewInitializer(ElementView view, ViewInitializer initializer) {
+    viewInitializers_[static_cast<std::size_t>(view)] = initializer;
+  }
 
   /**
    * Set the object of the document. Takes ownership of \p object.
@@ -176,6 +204,22 @@ public:
 
   /// Objects of the class `URL`.
   ScriptUrls& urls() { return urls_; }
+
+  /// Objects of the style sheets.
+  ScriptStyleSheets& styleSheets() { return styleSheets_; }
+
+  /// Get the result of \ref setStyleSheetOf, or `undefined`. \p elementObject must be the object of
+  /// an element.
+  JSValueConst styleSheetOf(JSValueConst elementObject) const {
+    return static_cast<const Node*>(JS_GetOpaque(elementObject, elementClass_))->styleSheet;
+  }
+
+  /// Keep the object of a style sheet as long as the object of its element. Takes ownership of
+  /// \p sheet.
+  void setStyleSheetOf(JSContext* context, JSValueConst elementObject, JSValue sheet) const {
+    auto* node = static_cast<Node*>(JS_GetOpaque(elementObject, elementClass_));
+    JS_FreeValue(context, std::exchange(node->styleSheet, sheet));
+  }
 
   /// Functions that wait for a time.
   ScriptTimers& timers() { return timers_; }
@@ -302,6 +346,7 @@ private:
                                     ///< \ref collect runs.
     /// The views that a script used. Each has its own allocation, because objects point to it.
     std::vector<std::unique_ptr<View>> views;
+    JSValue styleSheet = JS_UNDEFINED;      ///< See \ref setStyleSheetOf. Owned.
     JSValue next = JS_UNDEFINED;            ///< Next object in a removed tree. Owned. Only for
                                             ///< \ref collect.
     std::vector<ScriptListener> listeners;  ///< In the order in which they were added.
@@ -359,11 +404,15 @@ private:
   std::size_t collectAtBytes_ = 0;  ///< Memory use at which \ref wrap calls \ref collect.
   JSClassID elementClass_ = 0;
   std::array<JSValue, svg::kElementTypeCount> elementPrototypes_;  ///< By \ref svg::ElementType.
+  std::array<JSValue, kGeometryInterfaceCount> geometryPrototypes_ = {JS_UNDEFINED, JS_UNDEFINED,
+                                                                      JS_UNDEFINED};
+  std::array<ViewInitializer, kElementViewCount> viewInitializers_ = {};
   std::array<JSClassID, kElementViewCount> viewClasses_ = {};
   JSValue documentObject_ = JS_UNDEFINED;
   JSValue functionConstructor_ = JS_UNDEFINED;
   std::unordered_map<Entity, std::unique_ptr<Node>> nodes_;
   ScriptEvents events_;
+  ScriptStyleSheets styleSheets_;
   ScriptTimers timers_;
   ScriptUrls urls_;
   std::vector<ScriptListener> documentListeners_;

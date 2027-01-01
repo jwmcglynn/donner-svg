@@ -19,6 +19,7 @@ std::optional<Lengthd> ParseLengthItem(const css::ComponentValue& item) {
   return length.hasResult() ? std::make_optional(length.result()) : std::nullopt;
 }
 
+/// Parses a number. One that depends on font metrics, such as `calc(1em / 1px)`, is not supported.
 std::optional<double> ParseNumberItem(const css::ComponentValue& item) {
   if (const auto* number = item.tryGetToken<css::Token::Number>()) {
     return number->value;
@@ -29,7 +30,6 @@ std::optional<double> ParseNumberItem(const css::ComponentValue& item) {
 
   const auto number = css::parser::ParseMathNumber(item, std::numeric_limits<double>::lowest(),
                                                    std::numeric_limits<double>::max());
-  // A number that depends on font metrics, such as `calc(1em / 1px)`, is not supported here.
   if (number.hasError() || !number.result().isConstant()) {
     return std::nullopt;
   }

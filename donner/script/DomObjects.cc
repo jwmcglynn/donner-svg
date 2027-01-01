@@ -78,7 +78,7 @@ bool DomObjects::start(JSContext* context, ScriptEngine& engine) {
       {"DOMTokenList", &TokenListIndexes()},
   }};
   JS_NewClassID(runtime, &elementClass_);
-  if (!events_.start(context) || !urls_.start(context) ||
+  if (!events_.start(context) || !urls_.start(context) || !styleSheets_.start(context) ||
       JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
     return false;
   }
@@ -103,6 +103,12 @@ std::optional<svg::SVGDocument> DomObjects::document() const {
     return std::nullopt;
   }
   return svg::SVGDocument::CreateFromHandle(std::move(handle));
+}
+
+void DomObjects::setGeometryPrototype(JSContext* context, GeometryInterface geometryInterface,
+                                      JSValue prototype) {
+  JSValue& slot = geometryPrototypes_[static_cast<std::size_t>(geometryInterface)];
+  JS_FreeValue(context, std::exchange(slot, prototype));
 }
 
 void DomObjects::setViewPrototype(JSContext* context, ElementView view, JSValue prototype) {
@@ -152,6 +158,14 @@ JSValue DomObjects::view(JSContext* context, JSValueConst elementObject, Element
   JS_DupValue(context, node.object);
   node.views.push_back(std::make_unique<View>(View{&node, view, attribute, object}));
   JS_SetOpaque(object, node.views.back().get());
+  if (const ViewInitializer init = viewInitializers_[static_cast<std::size_t>(view)];
+      init && !init(context, object)) {
+    JS_SetOpaque(object, nullptr);
+    node.views.pop_back();
+    JS_FreeValue(context, node.object);
+    JS_FreeValue(context, object);
+    return JS_EXCEPTION;
+  }
   return JS_DupValue(context, object);
 }
 
@@ -373,6 +387,7 @@ void DomObjects::FinalizeElement(JSRuntime* runtime, JSValueConst value) {
       JS_FreeValueRT(runtime, listener.type);
       JS_FreeValueRT(runtime, listener.callback);
     }
+    JS_FreeValueRT(runtime, std::exchange(node->styleSheet, JS_UNDEFINED));
     JS_FreeValueRT(runtime, std::exchange(node->next, JS_UNDEFINED));
   }
 }
@@ -387,6 +402,7 @@ void DomObjects::MarkElement(JSRuntime* runtime, JSValueConst value, JS_MarkFunc
       JS_MarkValue(runtime, listener.type, mark);
       JS_MarkValue(runtime, listener.callback, mark);
     }
+    JS_MarkValue(runtime, node->styleSheet, mark);
     JS_MarkValue(runtime, node->next, mark);
   }
 }

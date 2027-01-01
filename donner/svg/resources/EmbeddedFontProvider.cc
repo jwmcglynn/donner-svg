@@ -99,8 +99,9 @@ std::vector<uint8_t> EmbeddedFontProvider::loadFamilyData(
     return {};
   }
   if (deferred_) {
-    // A miss is metadata-only. Only the application coordinator can queue approved visible or
-    // explicit-output demand; layout may also inspect fonts belonging to offscreen text.
+    // INVARIANT: A miss must not queue a download. Layout also inspects fonts of offscreen text, so
+    // only the application coordinator queues demand, for text that is visible or that an explicit
+    // output needs.
     const auto bytes = store_->encodedBytes(asset->contentId);
     return bytes ? std::vector<uint8_t>(bytes->begin(), bytes->end()) : std::vector<uint8_t>{};
   }

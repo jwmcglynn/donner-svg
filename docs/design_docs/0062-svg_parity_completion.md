@@ -174,9 +174,8 @@ Reducing the raw totals is useful, but correctness and classification are the ac
         still required before changing comparison policy.
   - [ ] Extend the unified rendering object bounding box through image, group, and mask unit paths.
   - [x] Add placed vector glyph outlines to clip geometry and activate the four directly targeted
-        resvg text-child cases in both TinyGolden and GeodeGolden modes. Keep a text child with its
-        own nested clip fail-closed until the explicit clip-expression work below can preserve that
-        child's grouping.
+        resvg text-child cases in both TinyGolden and GeodeGolden modes. The glyphs of a text child
+        with its own nested clip form one clipped group.
   - [x] Define and implement shared clip silhouettes for bitmap-only glyphs.
   - [ ] Replace the integer nested-clip layer convention with an explicit union and intersection
         expression consumed identically by TinySkia and Geode.

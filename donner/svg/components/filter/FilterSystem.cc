@@ -262,7 +262,6 @@ css::Color resolveLightingColor(const Registry& registry, entt::entity cur,
     lightingColor = comp->lightingColor;
   }
 
-  // Overlay computed CSS properties (from attributes, inline styles, or stylesheet rules).
   if (const auto* style = registry.try_get<ComputedStyleComponent>(cur)) {
     if (style->properties()) {
       const auto& computedColor = style->properties()->lightingColor;
@@ -287,7 +286,6 @@ css::Color resolveLightingColor(const Registry& registry, entt::entity cur,
       }
     }
 
-    // Resolve currentColor.
     if (lightingColor.isSpecified() && lightingColor.get().value().isCurrentColor()) {
       const auto& currentColor = style->properties()->color;
       lightingColor.set(currentColor.get().value(), currentColor.specificity);
@@ -973,7 +971,6 @@ void FilterSystem::createComputedFilter(EntityHandle handle, const FilterCompone
   std::vector<FilterEffect> effectChain;
   FilterGraph filterGraph;
 
-  // Find the first filter in the inheritance chain that contributes primitive children.
   const donner::components::TreeComponent& tree =
       primitiveSource.get<donner::components::TreeComponent>();
   for (auto cur = tree.firstChild(); cur != entt::null;
@@ -985,10 +982,10 @@ void FilterSystem::createComputedFilter(EntityHandle handle, const FilterCompone
     const FilterPrimitiveComponent primitive =
         PresentedFilterParameters<AnimatedFilterPrimitiveComponent>(registry, cur, *authored);
 
-    // Resolve per-primitive color-interpolation-filters (overrides filter-level default).
     const auto primitiveCIF = resolveColorInterpolationFilters(registry, cur);
 
-    // Checked before building, so an extra feImage never copies its pixels.
+    // INVARIANT: Check the limit before building the node, or an extra feImage copies its pixels
+    // first.
     if (filterGraph.nodes.size() >= kMaximumFilterGraphNodes && PrimitiveAddsNode(registry, cur)) {
       RejectFilterOverLimit(handle, "Filter primitive limit exceeded", warningSink,
                             /*renderUnfiltered=*/true);
@@ -997,7 +994,6 @@ void FilterSystem::createComputedFilter(EntityHandle handle, const FilterCompone
 
     const std::size_t previousNodeCount = filterGraph.nodes.size();
     std::optional<std::string_view> limitExceeded;
-    // Determine which filter primitive we have.
     AppendPrimitiveNode({registry, cur, filterGraph, effectChain, primitive, primitiveCIF,
                          computedBudget, warningSink, limitExceeded});
     if (limitExceeded) {

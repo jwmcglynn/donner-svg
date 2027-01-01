@@ -7,8 +7,10 @@
 #include <string_view>
 
 #include "donner/script/DomAnimatedValues.h"
+#include "donner/script/DomGeometry.h"
 #include "donner/script/DomLengths.h"
 #include "donner/script/DomObjects.h"
+#include "donner/script/DomStyleSheets.h"
 #include "donner/svg/ElementType.h"
 
 namespace donner::script {
@@ -68,6 +70,12 @@ constexpr std::array kRootMembers = {
     Property<&GetAnimatedLength<Attribute::RootWidth>>("width"),
     Property<&GetAnimatedLength<Attribute::RootHeight>>("height"),
     Property<&GetViewBox>("viewBox"),
+    Method<&CheckEnclosure, 2>("checkEnclosure"),
+    Method<&CheckIntersection, 2>("checkIntersection"),
+    Method<&CreateSvgPoint, 0>("createSVGPoint"),
+    Method<&CreateSvgRect, 0>("createSVGRect"),
+    Method<&GetEnclosureList, 2>("getEnclosureList"),
+    Method<&GetIntersectionList, 2>("getIntersectionList"),
 };
 
 constexpr std::array kRegionMembers = {
@@ -162,18 +170,32 @@ constexpr std::array kPatternMembers = {
     Property<&GetViewBox>("viewBox"),
 };
 
+constexpr std::array kStyleElementMembers = {
+    Property<&GetSheet>("sheet"),
+};
+
 constexpr std::array kViewBoxMembers = {
     Property<&GetViewBox>("viewBox"),
 };
 
 constexpr std::array kGeometryMembers = {
     Property<&GetPathLength>("pathLength"),
+    Method<&GetPointAtLength, 1>("getPointAtLength"),
+    Method<&GetTotalLength, 0>("getTotalLength"),
+    Method<&IsPointInFill, 0>("isPointInFill"),
+    Method<&IsPointInStroke, 0>("isPointInStroke"),
+};
+
+constexpr std::array kGraphicsMembers = {
+    Method<&GetBBox, 0>("getBBox"),
+    Method<&GetCtm, 0>("getCTM"),
+    Method<&GetScreenCtm, 0>("getScreenCTM"),
 };
 
 // SPEC: The IDL of SVG 2 (appendix IDL), SVG Animations, Filter Effects 1 and CSS Masking 1.
 // INVARIANT: A class is below its parent class.
 constexpr std::array kElementClasses = std::to_array<ElementClass>({
-    {"SVGGraphicsElement", "SVGElement"},
+    {"SVGGraphicsElement", "SVGElement", ElementType::Unknown, kGraphicsMembers},
     {"SVGGeometryElement", "SVGGraphicsElement", ElementType::Unknown, kGeometryMembers},
     {"SVGTextContentElement", "SVGGraphicsElement", ElementType::Unknown, kTextMembers},
     {"SVGTextPositioningElement", "SVGTextContentElement"},
@@ -240,7 +262,7 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGScriptElement", "SVGElement", ElementType::Script, kReferenceMembers},
     {"SVGSetElement", "SVGAnimationElement", ElementType::Set},
     {"SVGStopElement", "SVGElement", ElementType::Stop},
-    {"SVGStyleElement", "SVGElement", ElementType::Style},
+    {"SVGStyleElement", "SVGElement", ElementType::Style, kStyleElementMembers},
     {"SVGSwitchElement", "SVGGraphicsElement", ElementType::Switch},
     {"SVGSymbolElement", "SVGGraphicsElement", ElementType::Symbol, kViewBoxMembers},
     {"SVGTSpanElement", "SVGTextPositioningElement", ElementType::TSpan},

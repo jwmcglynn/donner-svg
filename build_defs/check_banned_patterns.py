@@ -1142,10 +1142,8 @@ _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/editor/TextEditor.h": 1,
     "donner/svg/SVGTextContentElement.cc": 1,
     "donner/svg/components/layout/LayoutSystem.cc": 4,
-    "donner/svg/components/paint/StopComponent.cc": 1,
     "donner/svg/components/shadow/ComputedShadowTreeComponent.h": 1,
     "donner/svg/components/shadow/ShadowTreeSystem.cc": 1,
-    "donner/svg/components/shadow/ShadowTreeSystem.h": 1,
     "donner/svg/components/text/TextSystem.cc": 1,
     "donner/svg/compositor/LayerResolver.cc": 1,
     "donner/svg/core/tests/Path_tests.cc": 4,
@@ -1172,6 +1170,7 @@ _CLASSIFIED_COMMENT_PATHS: Tuple[str, ...] = (
     "donner/base/parser/",
     "donner/base/tasks/",
     "donner/css/",
+    "donner/svg/components/filter/",
 )
 
 

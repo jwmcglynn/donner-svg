@@ -443,7 +443,7 @@ def _write_libwebp(f, module_bazel: str, build_file: str) -> None:
 
 _QUICKJS_ARCHIVE = re.compile(
     r'http_archive\(\s*name\s*=\s*"quickjs-ng",[^)]*?'
-    r'patches\s*=\s*\["//([^":]+):([^"]+)"\][^)]*?'
+    r'patches\s*=\s*\[([^]]+)\][^)]*?'
     r'sha256\s*=\s*"([0-9a-f]{64})"[^)]*?urls\s*=\s*\["(https://[^"]+)"\]',
     re.DOTALL,
 )
@@ -473,22 +473,29 @@ def _quickjs_attributes(build_file: str) -> Dict[str, List[str]]:
     }
 
 
-def _patch_command(patch: str) -> Tuple[str, str]:
-    """Return what to write before FetchContent_Declare, and its PATCH_COMMAND, for a patch.
+def _patch_command(*patches: str) -> Tuple[str, str]:
+    """Return what to write before FetchContent_Declare, and its PATCH_COMMAND, for patches.
 
     CMake runs the step again in an existing build directory only if the command changes, so the
-    command contains the hash of the patch.
+    command contains the hash of each patch.
     """
-    path = f"${{CMAKE_CURRENT_SOURCE_DIR}}/{patch}"
-    return (
-        f'file(SHA256 "{path}" donner_patch_sha256)\n'
-        f'set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "{path}")\n',
-        "  PATCH_COMMAND ${CMAKE_COMMAND}\n"
-        "    \"-DSOURCE_DIR=<SOURCE_DIR>\"\n"
-        f"    \"-DPATCH_FILE={path}\"\n"
-        "    \"-DPATCH_SHA256=${donner_patch_sha256}\"\n"
-        "    -P \"${CMAKE_CURRENT_SOURCE_DIR}/tools/cmake/apply_patch.cmake\"\n",
-    )
+    prepare = ""
+    command = ""
+    for index, patch in enumerate(patches):
+        path = f"${{CMAKE_CURRENT_SOURCE_DIR}}/{patch}"
+        sha256 = f"donner_patch{index}_sha256"
+        prepare += (
+            f'file(SHA256 "{path}" {sha256})\n'
+            f'set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "{path}")\n'
+        )
+        command += (
+            f"  {'COMMAND' if index else 'PATCH_COMMAND'} ${{CMAKE_COMMAND}}\n"
+            "    \"-DSOURCE_DIR=<SOURCE_DIR>\"\n"
+            f"    \"-DPATCH_FILE={path}\"\n"
+            f"    \"-DPATCH_SHA256=${{{sha256}}}\"\n"
+            "    -P \"${CMAKE_CURRENT_SOURCE_DIR}/tools/cmake/apply_patch.cmake\"\n"
+        )
+    return prepare, command
 
 
 def _write_quickjs(f, module_bazel: str, build_file: str) -> None:
@@ -500,13 +507,14 @@ def _write_quickjs(f, module_bazel: str, build_file: str) -> None:
     copts = attributes["copts"]
     include = copts.index("-include")
     options = [f'"SHELL:-include {copts[include + 1]}"', *copts[:include], *copts[include + 2:]]
-    prepare_patch, patch_command = _patch_command(f"{archive.group(1)}/{archive.group(2)}")
+    patches = re.findall(r'"//([^":]+):([^"]+)"', archive.group(1))
+    prepare_patch, patch_command = _patch_command(*("/".join(patch) for patch in patches))
     f.write(
         "if(DONNER_SCRIPTING)\n"
         f"{prepare_patch}"
         "FetchContent_Declare(quickjs_ng\n"
-        f"  URL {archive.group(4)}\n"
-        f"  URL_HASH SHA256={archive.group(3)}\n"
+        f"  URL {archive.group(3)}\n"
+        f"  URL_HASH SHA256={archive.group(2)}\n"
         f"{patch_command}"
         # Without a CMakeLists.txt there, FetchContent only downloads.
         "  SOURCE_SUBDIR not-built-by-its-own-project\n"

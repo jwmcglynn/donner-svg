@@ -217,13 +217,6 @@ void SortLayersByDrawOrder(Registry& registry, std::vector<CompositorLayer>& lay
                    });
 }
 
-bool HasNonNormalOrUnknownBlendMode(Registry& registry,
-                                    const components::RenderingInstanceComponent& instance) {
-  const auto* style = instance.styleHandle(registry).try_get<components::ComputedStyleComponent>();
-  return style == nullptr || !style->properties() ||
-         style->properties()->mixBlendMode.get().value() != MixBlendMode::Normal;
-}
-
 bool HasExternalPaintReference(const components::RenderingInstanceComponent& instance) {
   return std::holds_alternative<components::PaintResolvedReference>(instance.resolvedFill) ||
          std::holds_alternative<components::PaintResolvedReference>(instance.resolvedStroke);
@@ -445,18 +438,39 @@ bool CompositorController::documentReadsFilterBackdrop(Registry& registry) {
                                      document().svgElement().unsafeEntityHandle().entity());
 }
 
+bool CompositorController::mustStayInBackdropTile(Registry& registry, Entity entity) {
+  if (documentReadsFilterBackdrop(registry)) {
+    return true;
+  }
+  // INVARIANT: Search again here. In direct mode the detector holds no result.
+  return config_.mandatoryHintScope == MandatoryHintScope::FilterOnly &&
+         LayerWouldBreakBlending(registry, entity, LastBackdropBlendDrawOrder(registry));
+}
+
+void CompositorController::withholdLayersBelowBlending(Registry& registry) {
+  const std::optional<int> lastBlend = mandatoryDetector_.lastBackdropBlendDrawOrder();
+  std::vector<Entity> withheld;
+  for (const Entity entity : registry.view<ComputedLayerAssignmentComponent>()) {
+    if (LayerWouldBreakBlending(registry, entity, lastBlend)) {
+      withheld.push_back(entity);
+    }
+  }
+  for (const Entity entity : withheld) {
+    registry.remove<ComputedLayerAssignmentComponent>(entity);
+  }
+}
+
 void CompositorController::resolveLayerAssignments(Registry& registry, ResolveOptions options) {
   if (documentReadsFilterBackdrop(registry)) {
-    // A layer rasterizes its subtree against transparency, and a tile composes source-over onto
-    // whatever lies below it. Neither gives a BackgroundImage or BackgroundAlpha reader the
-    // content painted before it, so such a document keeps no layers: its one static span
-    // rasterizes in paint order, exactly as a full render does.
+    // INVARIANT: No layers here. A layer is drawn against transparency and a tile composes
+    // source-over, so a BackgroundImage or BackgroundAlpha reader would miss the content below it.
     registry.clear<ComputedLayerAssignmentComponent>();
     return;
   }
   options.exclusiveInteractionRoot = exclusiveInteractionRoot_;
   options.selectedInteractionDescendant = selectedBucketDescendant_;
   resolver_.resolve(registry, kMaxCompositorLayers, options);
+  withholdLayersBelowBlending(registry);
 }
 
 void CompositorController::recoverFailedExclusivePromotion() {

@@ -300,7 +300,7 @@ invocation (or set `pch = False` on a specific target if it requires custom flag
 defaults to `off` in `build_defs/pch/BUILD.bazel` and is enabled only in Donner's `.bazelrc`, so
 external BCR consumers, CMake builds, GCC builds, WebAssembly builds, coverage builds, and
 `--config=clang-tidy` never use it. To ensure missing `#include`s are still caught, the
-GitHub-hosted nightly full-tree build (`github_hosted_nightly.yml`) explicitly runs with
+GitHub-hosted nightly full-tree build (`tools/ci/hosted_nightly_build.sh`) explicitly runs with
 `--//build_defs/pch:mode=off`, alongside the PR GCC consumer build (`gcc_consumer.yml`) and the
 CMake and BCR preflight builds.
 
@@ -893,10 +893,14 @@ transition. The two headed Firefox cases exercise presented WebGPU pixels and re
 access from the execution worker. Browser and Geode tests can overlap on the physical GPU.
 
 On a trusted pull request with an affected-target selection, the Darwin selection leaves out
-portable C++ tests, `ci_no_threads_*` variants and tests tagged `ci-darwin-full-run-only`. Linux
-still runs the portable and the tagged tests. Pushes to `main` and pull requests with the full
-selection run all of them on macOS. A Darwin variant runs in at most four shards, because the macOS
-workers are few.
+portable C++ tests and tests tagged `ci-darwin-full-run-only`, which Linux still runs. Both
+selections leave out what compiles Donner again without threading (tag `threading_disabled`): the
+`ci_no_threads_*` variants, `//donner:threading_symbol_check_test` and
+`//donner/benchmarks/tasks:peer_bench_variant_tests`. The Linux selection also leaves out the
+AddressSanitizer variants (`ci_asan_*`, tag `sanitizer_asan`). ThreadSanitizer variants stay. This
+holds even when the pull request changes one of these tests. Pushes to `main` and pull requests
+with the full selection run all of them; add `ci:full-test` to a pull request that needs them
+before it merges. A Darwin variant runs in at most four shards, because the macOS workers are few.
 
 Affected Metal changes add full validation, preflight, offline compilation and native device
 tests. Metal, the four platform probes and the archive preflight require fresh remote results.
