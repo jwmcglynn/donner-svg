@@ -4,6 +4,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -44,6 +45,18 @@ std::vector<Entity> CollectAnimationEntities(
 /// @param entity Element to validate.
 /// @return False for foreign, unbound-prefix, or excessively deep ancestry.
 bool IsAnimationInSvgNamespace(Registry& registry, Entity entity);
+
+/// Elements with the result of \ref IsAnimationInSvgNamespace for them. Valid until the document
+/// changes.
+using SvgNamespaceResults = std::unordered_map<Entity, bool>;
+
+/// Whether \p animation can have an effect at some time: it and its ancestors are in the SVG
+/// namespace, and its own conditional processing attributes pass.
+/// @param registry Document storage.
+/// @param animation Animation element.
+/// @param results Results for other animations of the document, which it uses and adds to, so that
+///   many animations do not ask their common ancestors again.
+bool CanAnimationRun(Registry& registry, Entity animation, SvgNamespaceResults& results);
 
 /// Evaluates declarative SVG animation elements at a document time and applies their values.
 class AnimationSystem {

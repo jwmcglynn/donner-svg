@@ -456,9 +456,11 @@ private:
   /// \p url still needs the external loader.
   bool hasDeferredInFlightFetch(std::string_view url) const;
 
-  /// Fetch one resolved stylesheet import through the guarded, budgeted, caching loader.
+  /// Fetch one resolved stylesheet import through the guarded, budgeted, caching loader. Sets
+  /// \p limitExceeded if a limit is the reason that there is no result.
   std::variant<UrlLoader::Result, RcString> fetchStylesheetImport(std::string_view url,
-                                                                  size_t maximumBytes);
+                                                                  size_t maximumBytes,
+                                                                  bool& limitExceeded);
 
   /**
    * Get the \ref LoadedImageComponent for an entity. This will synchronously load the image if it

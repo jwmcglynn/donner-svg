@@ -168,6 +168,7 @@ def _editor_wasm_config_probe_impl(ctx):
         "renderer_wasm_enabled={}".format(
             ctx.attr._renderer_wasm_enabled[BuildSettingInfo].value,
         ),
+        "scripting={}".format(ctx.attr._scripting[BuildSettingInfo].value),
         "text={}".format(ctx.attr._text[BuildSettingInfo].value),
         "text_full={}".format(ctx.attr._text_full[BuildSettingInfo].value),
     ]
@@ -187,6 +188,7 @@ editor_wasm_config_probe = rule(
         "_renderer_wasm_enabled": attr.label(
             default = "//donner/svg/renderer/wasm:enable_wasm",
         ),
+        "_scripting": attr.label(default = "//donner/script:scripting"),
         "_text": attr.label(default = "//donner/svg/renderer:text"),
         "_text_full": attr.label(default = "//donner/svg/renderer:text_full"),
     },

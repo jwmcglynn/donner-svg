@@ -12,8 +12,9 @@ _Date: <unreleased>_
   - To limit these files, set `SVGParser::Options`. Its limits apply to them too.
   - To refuse or replace a file, return an error or other content from
     `SVGDocument::Settings::resourceLoader`.
-  - There is no replacement for an embedded SVG that is animated or loads files itself, for one
-    parsed document that several images share, or for refusing an SVG in a `data:` URL.
+  - There is no replacement for an embedded SVG that is animated or loads files itself, or for
+    refusing an SVG in a `data:` URL. Several documents cannot share one parsed file for now. Images
+    of one document still do.
   - A document from the `SVGDocument` constructor can no longer show SVG files, because only this
     setting could give it a parser. Parse a small document with `SVGParser::ParseSVG()` instead,
     such as `<svg xmlns="http://www.w3.org/2000/svg"/>`, and add the elements to it.

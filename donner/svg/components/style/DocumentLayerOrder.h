@@ -51,7 +51,10 @@ public:
   /// there is none.
   std::size_t nextAuthorStylesheet(std::size_t index) const;
 
-  /// Reports a bounded diagnostic when a layer or import exceeded a document limit.
+  /// Whether a layer or import exceeded a document limit, so that its rules have no rank.
+  bool isRefused() const;
+
+  /// Reports a bounded diagnostic if \ref isRefused.
   void reportRefusal(ParseWarningSink& warnings) const;
 
 private:

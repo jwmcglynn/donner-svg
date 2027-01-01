@@ -66,6 +66,10 @@ std::unique_ptr<DomBindings> DomBindings::Create(const svg::SVGDocument& documen
       new DomBindings(std::make_unique<DomObjects>(document)));  // NOLINT: Private constructor.
   DomObjects& objects = *bindings->objects_;
   objects.setErrorHandler(std::move(onError));
+  if (const std::optional<ScriptError> error = ScriptEngine::CheckStack()) {
+    objects.report(error);
+    return nullptr;
+  }
   options.onEnd = [&objects, onEnd = std::move(options.onEnd)] {
     objects.releaseAll();
     if (onEnd) {
@@ -85,6 +89,9 @@ std::unique_ptr<DomBindings> DomBindings::Create(const svg::SVGDocument& documen
   const std::optional<ScriptError> error = engine.call([&](JSContext* context) {
     return objects.start(context, engine) && AddDomFunctions(context);
   });
+  if (error && error->type == ScriptErrorType::StackTooSmall) {
+    objects.report(error);
+  }
   return error ? nullptr : std::move(bindings);
 }
 

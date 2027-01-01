@@ -152,7 +152,7 @@ struct StylesheetComponent {
   /// Positions of successful loads in their original import streams.
   std::vector<StylesheetImportOrigin> importOrigins;
 
-  /// The rules that \ref replaceRules set, which are used instead of \ref text, or nullopt.
+  /// The rules that \ref withRules set, which are used instead of \ref text, or nullopt.
   const std::optional<RcString>& ownRules() const UTILS_LIFETIME_BOUND { return ownRules_; }
 
   /// Identity of the contents: changes when \ref stylesheet is set, but not when an import is
@@ -160,12 +160,18 @@ struct StylesheetComponent {
   std::uint64_t contentId() const { return contentId_; }
 
   /**
-   * Use other rules than those in \ref text, which stays the same. The next parse of the text ends
-   * this.
+   * Returns this stylesheet with other rules than those in \ref text, which stays the same. The
+   * next parse of the text ends this.
    *
    * @param rules CSS text of the rules.
    */
-  void replaceRules(const RcStringOrRef& rules);
+  StylesheetComponent withRules(const RcStringOrRef& rules) const;
+
+  /// Whether a limit dropped rules of this stylesheet or of its imports, or a whole import. Those
+  /// of \ref text stay lost with other rules from \ref withRules, whose author may not know them.
+  bool lacksRules() const {
+    return textLacksRules_ || importsLackRules_ || stylesheet.securityStats().rejected;
+  }
 
   /// Candidate-rule index of \ref stylesheet, rebuilt whenever it or its imports change.
   RuleIndex ruleIndex;
@@ -208,9 +214,11 @@ struct StylesheetComponent {
    * @param imported Imported stylesheets in cascade order.
    * @param generation Resource-manager generation the imports were resolved for.
    * @param origins Original positions of the successful imports, parallel to \p imported.
+   * @param lackRules Whether a limit left out an import or a part of one, see \ref lacksRules.
    */
   void setImportedStylesheets(std::vector<css::Stylesheet>&& imported, std::uint64_t generation,
-                              std::vector<StylesheetImportOrigin> origins = {});
+                              std::vector<StylesheetImportOrigin> origins = {},
+                              bool lackRules = false);
 
   /**
    * Returns true if the \ref xml_style element has either no `type` attribute, or if it has been
@@ -328,6 +336,8 @@ private:
   std::uint64_t contentRevision_ = 0;
   std::uint64_t contentId_ = 0;       ///< See \ref contentId.
   std::optional<RcString> ownRules_;  ///< See \ref ownRules.
+  bool textLacksRules_ = false;       ///< Whether a limit dropped rules of \ref text.
+  bool importsLackRules_ = false;     ///< Whether a limit left out a part of the current imports.
 };
 
 /**

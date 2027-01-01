@@ -110,4 +110,21 @@ private:
   std::chrono::steady_clock::time_point start_;
 };
 
+/// Marks a call during which the calling thread must not suspend, because functions on its stack
+/// are compiled without ASYNCIFY and could not continue. A \ref ScopedSuspendPoint inside it ends
+/// the program.
+class ScopedNoSuspend {
+public:
+  /// Forbid suspends on this thread.
+  ScopedNoSuspend();
+
+  /// Allow them again, unless an outer scope forbids them.
+  ~ScopedNoSuspend();
+
+  ScopedNoSuspend(const ScopedNoSuspend&) = delete;
+  ScopedNoSuspend& operator=(const ScopedNoSuspend&) = delete;
+  ScopedNoSuspend(ScopedNoSuspend&&) = delete;
+  ScopedNoSuspend& operator=(ScopedNoSuspend&&) = delete;
+};
+
 }  // namespace donner

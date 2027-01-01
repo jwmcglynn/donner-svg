@@ -210,12 +210,13 @@ def evaluate(expression, context):
     return _Evaluator(match.group(1), context).evaluate()
 
 
-def _event(event_name, ref, workflow="CI", action="", number=7, run_id=1001):
+def _event(event_name, ref, workflow="CI", action="", number=7, run_id=1001, attempt="1"):
     return {
         "github.event_name": event_name,
         "github.ref": ref,
         "github.workflow": workflow,
         "github.run_id": run_id,
+        "github.run_attempt": attempt,
         "github.event.action": action,
         "github.event.pull_request.number": number if event_name == "pull_request" else None,
     }
@@ -236,6 +237,7 @@ MAIN_RUNS = {
                                       run_id=1010),
     "main-push": _event("push", "refs/heads/main", run_id=1006),
     "main-push-next": _event("push", "refs/heads/main", run_id=1007),
+    "main-push-rerun": _event("push", "refs/heads/main", run_id=1016, attempt="2"),
     "branch-push": _event("push", "refs/heads/feature", run_id=1008),
     "branch-push-next": _event("push", "refs/heads/feature", run_id=1009),
     "other-pr-push": _event("pull_request", "refs/pull/8/merge", action="synchronize",
@@ -357,10 +359,16 @@ class CiPullRequestEventsTest(unittest.TestCase):
         self.assertNotEqual(again_group, base_group)
         self.assertFalse(again_cancel)
 
+    def test_pushes_to_main_wait_in_one_group_and_cancel_no_started_run(self):
+        for run in ("main-push", "main-push-next"):
+            with self.subTest(run=run):
+                self.assertEqual(self._main_concurrency(run), ("ci-CI-main", False))
+
     def test_every_other_run_keeps_its_own_never_cancelled_group(self):
         head_group, _ = self._main_concurrency("pr-push")
-        groups = {head_group}
-        for run in ("main-push", "main-push-next", "branch-push", "branch-push-next",
+        main_group, _ = self._main_concurrency("main-push")
+        groups = {head_group, main_group}
+        for run in ("main-push-rerun", "branch-push", "branch-push-next",
                     "pr-labeled", "schedule", "dispatch", "release"):
             with self.subTest(run=run):
                 group, cancel = self._main_concurrency(run)
