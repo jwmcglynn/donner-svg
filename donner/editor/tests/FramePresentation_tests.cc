@@ -833,6 +833,40 @@ TEST(FramePresentationTest, IncompatibleOverviewCannotPublishAnEmptyPrimaryFrame
   EXPECT_THAT(frame->tiles(), SizeIs(1));
 }
 
+TEST(FramePresentationTest, SelectionBoxesWithAndWithoutTheStrokeFollowTheDrag) {
+  EditorApp app;
+  ASSERT_TRUE(
+      app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+    <rect id="rect" x="10" y="10" width="20" height="20" stroke="black" stroke-width="8"/></svg>)"));
+  app.setSelection(*app.document().document().querySelector("#rect"));
+  SelectTool tool;
+  tool.onMouseDown(app, Vector2d(20, 20), MouseModifiers{});
+  const auto capture = Capture(app, 1);
+  const auto resources = FramePresentationTestAccess::resources(
+      capture, {RectTile(capture->selection().front(), 6, 0)});
+  tool.onMouseMove(app, Vector2d(45, 35), true);
+
+  const auto frame = FramePresentation::Build(resources, Input(app, tool, 1)).frame;
+  ASSERT_NE(frame, nullptr);
+  ASSERT_TRUE(frame->followsPointer());
+  EXPECT_THAT(frame->selectionBounds(), testing::ElementsAre(Box2d::FromXYWH(35, 25, 20, 20)));
+  EXPECT_THAT(frame->chrome().aabbsDoc, testing::ElementsAre(Box2d::FromXYWH(35, 25, 20, 20)));
+  EXPECT_THAT(frame->selectionPaintBounds(), testing::ElementsAre(Box2d::FromXYWH(31, 21, 28, 28)));
+}
+
+TEST(FramePresentationTest, CapturedPaintAreaOfAShapeIncludesItsStroke) {
+  EditorApp app;
+  ASSERT_TRUE(
+      app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+    <rect id="rect" x="10" y="10" width="20" height="20" stroke="black" stroke-width="8"/></svg>)"));
+  app.setSelection(*app.document().document().querySelector("#rect"));
+
+  const auto capture = Capture(app, 1);
+  ASSERT_THAT(capture->objects(), SizeIs(1));
+  EXPECT_THAT(capture->objects().front().paintBoundsDoc,
+              testing::ElementsAre(Box2d::FromXYWH(6, 6, 28, 28)));
+}
+
 TEST(FramePresentationTest, QueuedResizeSharesPathBoundsAndTileTransform) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kRect));

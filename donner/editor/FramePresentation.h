@@ -216,6 +216,10 @@ public:
   [[nodiscard]] const std::vector<Box2d>& selectionBounds() const UTILS_LIFETIME_BOUND {
     return selectionBounds_;
   }
+  /// The selected bounds with strokes included, for presses on the selection.
+  [[nodiscard]] const std::vector<Box2d>& selectionPaintBounds() const UTILS_LIFETIME_BOUND {
+    return selectionPaintBounds_;
+  }
   /// Whether selection geometry belongs to this frame's selected object set.
   [[nodiscard]] bool hasSelectionGeometry() const { return hasSelectionGeometry_; }
   /**
@@ -292,6 +296,7 @@ private:
   std::vector<PresentationPose> overrides_;
   SelectionChromeSnapshot chrome_;
   std::vector<Box2d> selectionBounds_;
+  std::vector<Box2d> selectionPaintBounds_;
   std::optional<SelectionChromeSnapshot> replacementPaint_;
   std::shared_ptr<const CapturedPresentation> livePathCapture_;
   std::optional<Entity>

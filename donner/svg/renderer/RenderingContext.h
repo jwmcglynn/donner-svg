@@ -331,19 +331,22 @@ public:
   /// The reference source and the mapping from source document space to this instance.
   std::optional<std::pair<Entity, Transform2d>> useReference(Entity use);
 
-  /// Document-space bounds, including stroke, of an instantiated use's shadow content.
-  std::optional<Box2d> useWorldBounds(Entity use);
+  /// Document-space bounds of an instantiated use's shadow content, with or without its stroke.
+  std::optional<Box2d> useWorldBounds(Entity use, bool includeStroke = true);
 
   /// Bounds of other rendered occurrences of the same use definition.
   std::vector<Box2d> sharedUseWorldBounds(Entity use);
   std::vector<Transform2d> sharedUseTransforms(Entity use);
 
-  /// World bounds of authored elements as instantiated inside one `<use>` occurrence.
+  /// World bounds of authored elements as instantiated inside one `<use>` occurrence, with or
+  /// without their stroke.
   std::vector<std::optional<Box2d>> useContentWorldBounds(Entity use,
-                                                          std::span<const Entity> lightEntities);
-  /// Union requested light-DOM content separately in the active use and every shared occurrence.
+                                                          std::span<const Entity> lightEntities,
+                                                          bool includeStroke = true);
+  /// Union requested light-DOM content separately in the active use and every shared occurrence,
+  /// with or without its stroke.
   std::vector<std::optional<Box2d>> sharedUseContentWorldBounds(
-      Entity use, std::span<const Entity> lightEntities);
+      Entity use, std::span<const Entity> lightEntities, bool includeStroke = true);
 
   /// Find painted leaves of an instantiated use intersecting a document-space marquee.
   std::vector<Entity> findUseIntersections(Entity use, const Box2d& rect,

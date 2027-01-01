@@ -4898,7 +4898,7 @@ std::optional<std::pair<Entity, Transform2d>> RenderingContext::useReference(Ent
   return std::pair(source, instanceFromSource);
 }
 
-std::optional<Box2d> RenderingContext::useWorldBounds(Entity use) {
+std::optional<Box2d> RenderingContext::useWorldBounds(Entity use, bool includeStroke) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
@@ -4907,7 +4907,7 @@ std::optional<Box2d> RenderingContext::useWorldBounds(Entity use) {
     return std::nullopt;
   }
   return ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, tree->mainBranch->shadowRoot()),
-                                           /*includeStroke=*/true);
+                                           includeStroke);
 }
 
 std::vector<Box2d> RenderingContext::sharedUseWorldBounds(Entity use) {
@@ -4982,7 +4982,7 @@ std::vector<Transform2d> RenderingContext::sharedUseTransforms(Entity use) {
 }
 
 std::vector<std::optional<Box2d>> RenderingContext::useContentWorldBounds(
-    Entity use, std::span<const Entity> lightEntities) {
+    Entity use, std::span<const Entity> lightEntities, bool includeStroke) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
@@ -5003,8 +5003,8 @@ std::vector<std::optional<Box2d>> RenderingContext::useContentWorldBounds(
         nested && nested->mainBranch && nested->mainBranch->shadowRoot() != entt::null) {
       boundsRoot = nested->mainBranch->shadowRoot();
     }
-    if (const auto bounds = ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, boundsRoot),
-                                                              /*includeStroke=*/true)) {
+    if (const auto bounds =
+            ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, boundsRoot), includeStroke)) {
       auto& destination = result[found->second];
       destination = destination ? std::make_optional(Box2d::Union(*destination, *bounds)) : bounds;
     }
@@ -5038,7 +5038,8 @@ std::vector<Entity> SharedUseOccurrences(Registry& registry, Entity use) {
 
 std::vector<std::optional<Box2d>> RequestedOccurrenceBounds(Registry& registry,
                                                             std::span<const Entity> occurrences,
-                                                            std::span<const Entity> lightEntities) {
+                                                            std::span<const Entity> lightEntities,
+                                                            bool includeStroke) {
   std::vector<std::optional<Box2d>> result(occurrences.size());
   std::unordered_map<Entity, std::size_t> occurrenceIndices;
   occurrenceIndices.reserve(occurrences.size());
@@ -5058,8 +5059,8 @@ std::vector<std::optional<Box2d>> RequestedOccurrenceBounds(Registry& registry,
         nested && nested->mainBranch && nested->mainBranch->shadowRoot() != entt::null) {
       boundsRoot = nested->mainBranch->shadowRoot();
     }
-    if (const auto bounds = ShapeSystem().getShapeWorldBounds(EntityHandle(registry, boundsRoot),
-                                                              /*includeStroke=*/true)) {
+    if (const auto bounds =
+            ShapeSystem().getShapeWorldBounds(EntityHandle(registry, boundsRoot), includeStroke)) {
       auto& destination = result[occurrence->second];
       destination = destination ? std::make_optional(Box2d::Union(*destination, *bounds)) : bounds;
     }
@@ -5070,12 +5071,12 @@ std::vector<std::optional<Box2d>> RequestedOccurrenceBounds(Registry& registry,
 }  // namespace
 
 std::vector<std::optional<Box2d>> RenderingContext::sharedUseContentWorldBounds(
-    Entity use, std::span<const Entity> lightEntities) {
+    Entity use, std::span<const Entity> lightEntities, bool includeStroke) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   const std::vector<Entity> occurrences = SharedUseOccurrences(registry_, use);
-  return RequestedOccurrenceBounds(registry_, occurrences, lightEntities);
+  return RequestedOccurrenceBounds(registry_, occurrences, lightEntities, includeStroke);
 }
 
 namespace {
