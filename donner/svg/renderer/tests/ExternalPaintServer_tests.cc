@@ -1581,13 +1581,21 @@ TEST(ExternalPaintServerTests, OnlyAUsedFilterNeedsThePaintOfItsFeImage) {
     return "<defs><rect id=\"s\" x=\"2\" y=\"2\" width=\"12\" height=\"20\" fill=\"" +
            std::string(paint) +
            "\"/><g id=\"nested\"><rect width=\"32\" height=\"32\" filter=\"url(#f)\"/></g></defs>" +
-           filter("f", "s") + filter("outer", "nested") +
+           filter("f", "s") + filter("outer", "nested") + filter("masked", "byMask") +
+           filter("patterned", "byPattern") +
+           "<mask id=\"m\" maskUnits=\"userSpaceOnUse\" width=\"32\" height=\"32\"><rect "
+           "width=\"32\" "
+           "height=\"32\" filter=\"url(#f)\"/></mask><pattern id=\"p\" "
+           "patternUnits=\"userSpaceOnUse\" width=\"32\" height=\"32\"><rect width=\"32\" "
+           "height=\"32\" filter=\"url(#f)\"/></pattern><defs><rect id=\"byMask\" width=\"32\" "
+           "height=\"32\" mask=\"url(#m)\"/><rect id=\"byPattern\" width=\"32\" height=\"32\" "
+           "fill=\"url(#p)\"/></defs>"
            "<rect width=\"32\" height=\"32\" display=\"none\" filter=\"url(#f)\"/>"
            "<rect id=\"user\" width=\"32\" height=\"32\" fill=\"lime\"/>";
   };
   const std::string gradient = Linear("red", "blue");
-  for (const std::string_view use :
-       {"url(#f)", "url(#outer)", "opacity(1) url(#f)", "url(#outer) opacity(1)"}) {
+  for (const std::string_view use : {"url(#f)", "url(#outer)", "url(#masked)", "url(#patterned)",
+                                     "opacity(1) url(#f)", "url(#outer) opacity(1)"}) {
     SCOPED_TRACE(use);
     const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
     int calls = 0;

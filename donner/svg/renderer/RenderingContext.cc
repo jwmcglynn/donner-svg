@@ -7078,42 +7078,6 @@ private:
            (type == ElementType::Mask && origin != Origin::Parent);
   }
 
-  void visit(const Content& content) {
-    const Entity entity = content.entity;
-    const PropertyRegistry& properties =
-        *registry_.get<ComputedStyleComponent>(entity).properties();
-    AcquireImportedPaint(registry_, properties, warningSink_);
-    if (const auto* pseudo = registry_.try_get<ComputedTextPseudoStylesComponent>(entity)) {
-      for (const auto* style : {pseudo->firstLine.get(), pseudo->firstLetter.get()}) {
-        if (style != nullptr) {
-          AcquireImportedPaint(registry_, *style, warningSink_);
-        }
-      }
-    }
-    addResources(entity);
-    // INVARIANT: A filter has no effect on a `<mask>`, see `resolveElementFilter`.
-    if (const std::vector<FilterEffect>* effects = properties.filter.getStoredValue();
-        effects != nullptr && typeOf(entity) != ElementType::Mask) {
-      addFilters(*effects);
-    }
-
-    // INVARIANT: A `<use>`, or a pattern without content, shows its target and not its children.
-    if (const auto* tree = registry_.try_get<ShadowTreeComponent>(entity)) {
-      if (const auto target = tree->mainTargetEntity(registry_)) {
-        pending_.push_back({target->handle.entity(),
-                            typeOf(entity) == ElementType::Use ? Origin::Use : Origin::Resource});
-      }
-      return;
-    }
-    addChildren(entity, content.inText || typeOf(entity) == ElementType::Text);
-  }
-
-  void addTarget(const Reference& reference, Origin origin) {
-    if (const auto target = reference.resolve(registry_)) {
-      pending_.push_back({target->handle.entity(), origin});
-    }
-  }
-
   void addFilters(const std::vector<FilterEffect>& effects) {
     for (const FilterEffect& effect : effects) {
       if (!effect.is<FilterEffect::ElementReference>()) {
@@ -7134,9 +7098,44 @@ private:
     }
     for (const FilterNode& node : computed->filterGraph.nodes) {
       const auto* image = std::get_if<filter_primitive::Image>(&node.primitive);
-      if (image != nullptr && image->isFragmentReference) {
-        addTarget(Reference(image->href), Origin::FeImage);
+      if (image == nullptr || !image->isFragmentReference) {
+        continue;
       }
+      addTarget(Reference(image->href), Origin::FeImage);
+    }
+  }
+
+  void visit(const Content& content) {
+    const Entity entity = content.entity;
+    const PropertyRegistry& properties =
+        *registry_.get<ComputedStyleComponent>(entity).properties();
+    AcquireImportedPaint(registry_, properties, warningSink_);
+    if (const std::vector<FilterEffect>* effects = properties.filter.getStoredValue()) {
+      addFilters(*effects);
+    }
+    if (const auto* pseudo = registry_.try_get<ComputedTextPseudoStylesComponent>(entity)) {
+      for (const auto* style : {pseudo->firstLine.get(), pseudo->firstLetter.get()}) {
+        if (style != nullptr) {
+          AcquireImportedPaint(registry_, *style, warningSink_);
+        }
+      }
+    }
+    addResources(entity);
+
+    // INVARIANT: A `<use>`, or a pattern without content, shows its target and not its children.
+    if (const auto* tree = registry_.try_get<ShadowTreeComponent>(entity)) {
+      if (const auto target = tree->mainTargetEntity(registry_)) {
+        pending_.push_back({target->handle.entity(),
+                            typeOf(entity) == ElementType::Use ? Origin::Use : Origin::Resource});
+      }
+      return;
+    }
+    addChildren(entity, content.inText || typeOf(entity) == ElementType::Text);
+  }
+
+  void addTarget(const Reference& reference, Origin origin) {
+    if (const auto target = reference.resolve(registry_)) {
+      pending_.push_back({target->handle.entity(), origin});
     }
   }
 
