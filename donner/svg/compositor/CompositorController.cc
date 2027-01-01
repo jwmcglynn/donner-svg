@@ -1384,8 +1384,10 @@ CompositorController::PromoteResult CompositorController::promoteEntity(
   }
   endOwningTilesDragOf(entity);
 
+  // INVARIANT: Retry the evicted spans when this cancels a queued demotion. The working-set cap
+  // applied again since then, and the layer that is reused below never asks for those spans.
+  retryEvictedSpansForInteraction_ |= pendingDemotions_.erase(entity) > 0;
   // A selection hint can upgrade to ActiveDrag without dropping its retained tile.
-  pendingDemotions_.erase(entity);
   if (refreshExistingInteraction(entity, interactionKind)) {
     return PromoteResult{PromoteResult::PromotedLayer};
   }
@@ -3118,9 +3120,19 @@ void CompositorController::evictStaticSegment(size_t index) {
   ++evictionTotal_;
 }
 
+bool CompositorController::hasLiveInteraction() const {
+  return std::ranges::any_of(
+      activeHints_, [this](const auto& entry) { return !pendingDemotions_.contains(entry.first); });
+}
+
 void CompositorController::evictForWorkingSetBudget(Registry& registry) {
   const size_t budget = workingSetMemoryBudgetBytes();
   if (totalBitmapMemory() <= budget) {
+    return;
+  }
+  // INVARIANT: Keep every tile during an interaction. A slot without a tile makes each pointer move
+  // compose the document. Only the hard limits on retained pixels still evict.
+  if (hasLiveInteraction() && !retainedMemoryAtBudget()) {
     return;
   }
   evictBucketOnlyLayers(registry, budget);
