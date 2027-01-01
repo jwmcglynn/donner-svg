@@ -165,22 +165,23 @@ TEST_P(NestingLimitTests, MaskWithContentPastTheLimitShowsNothing) {
 }
 
 /// The upper half instantiates the end of the chain. The lower half draws it again inside the rest
-/// of the chain.
+/// of the chain. The end is short because both halves together must stay below the 256 surfaces
+/// that the CPU renderer can use in a frame. Each `MaskLayers` takes several of them.
 TEST_P(NestingLimitTests, LimitCountsWhereContentIsDrawn) {
   const auto halves = [](int length, bool inMask) {
     const std::string lower = Use(GetParam(), "c");
-    return Chain(GetParam(), "end", 40, Square("white")) +
+    return Chain(GetParam(), "end", 10, Square("white")) +
            Chain(GetParam(), "c", length, Use(GetParam(), "end")) +
            Halves(Use(GetParam(), "end"), inMask ? MaskedSquare(lower) : lower);
   };
   const std::string onlyUpper = Halves(Square("white"), "");
-  CompareBitmapToBitmap(Draw(halves(24, false)), Draw(Square("white")), "drawn_at_limit",
+  CompareBitmapToBitmap(Draw(halves(54, false)), Draw(Square("white")), "drawn_at_limit",
                         PixelmatchIdentityParams());
-  CompareBitmapToBitmap(Draw(halves(25, false)), Draw(onlyUpper), "drawn_past_limit",
+  CompareBitmapToBitmap(Draw(halves(55, false)), Draw(onlyUpper), "drawn_past_limit",
                         PixelmatchIdentityParams());
-  CompareBitmapToBitmap(Draw(halves(23, true)), Draw(Halves(Square("white"), Square("lime"))),
+  CompareBitmapToBitmap(Draw(halves(53, true)), Draw(Halves(Square("white"), Square("lime"))),
                         "drawn_in_mask_at_limit", PixelmatchIdentityParams());
-  CompareBitmapToBitmap(Draw(halves(24, true)), Draw(onlyUpper), "drawn_in_mask_past_limit",
+  CompareBitmapToBitmap(Draw(halves(54, true)), Draw(onlyUpper), "drawn_in_mask_past_limit",
                         PixelmatchIdentityParams());
 }
 
