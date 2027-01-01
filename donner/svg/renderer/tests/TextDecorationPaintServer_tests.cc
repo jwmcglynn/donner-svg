@@ -903,14 +903,14 @@ TEST(TextDecorationPaintServer, SpanWithAnEffectHasThePaintServersOfTheTextBox) 
       std::string(kTextBoxPaintServers) + std::string(kEffectsWithoutAnEffect);
   std::vector<std::string_view> effects = SpanEffects();
   effects.push_back("");  // The same text is right without an effect.
-  for (const std::string_view effect : effects) {
-    SCOPED_TRACE(testing::Message() << "effect: " << effect);
-    for (const Case& testCase : kCases) {
-      SCOPED_TRACE(testCase.label);
-      const std::string label = "effect_span_" + std::string(testCase.label);
-      const RendererBitmap expected = RenderDecorationScene(
-          definitions + WithUserSpacePatterns(WithEffect(testCase.content, "")));
-      ExpectVisible(expected, label);
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    const std::string label = "effect_span_" + std::string(testCase.label);
+    const RendererBitmap expected = RenderDecorationScene(
+        definitions + WithUserSpacePatterns(WithEffect(testCase.content, "")));
+    ExpectVisible(expected, label);
+    for (const std::string_view effect : effects) {
+      SCOPED_TRACE(testing::Message() << "effect: " << effect);
       editor::tests::CompareBitmapToBitmap(
           RenderDecorationScene(definitions + WithEffect(testCase.content, effect)), expected,
           label, editor::tests::PixelmatchIdentityParams());
