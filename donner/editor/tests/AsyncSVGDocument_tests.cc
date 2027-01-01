@@ -987,6 +987,7 @@ TEST(AsyncSVGDocumentTest, PreviewWithoutScriptsKeepsTheDocument) {
 TEST(AsyncSVGDocumentTest, ReplacingTheDocumentEndsThePreviewCopy) {
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(kScriptedSource));
+  doc.setPreviewScriptLimits(PreviewScriptTestLimits());
   doc.startPreview();
   ASSERT_TRUE(doc.isPreviewCopyPresented());
   ASSERT_TRUE(doc.loadFromString(kTrivialSvg));

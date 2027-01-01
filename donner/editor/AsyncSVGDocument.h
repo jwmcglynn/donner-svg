@@ -184,8 +184,8 @@ public:
    */
   void startPreview();
 
-  /// Set what the scripts of the next \ref startPreview can use. The time limits of the default
-  /// measure real time, so on a busy computer they can end a script that does little.
+  /// Set what the scripts of the next \ref startPreview can use. The default limits measure real
+  /// time, so a busy computer can end a script that does little.
   void setPreviewScriptLimits(const script::ScriptLimits& limits) { previewScriptLimits_ = limits; }
 
   /// End what \ref startPreview started, and throw the copy away.
