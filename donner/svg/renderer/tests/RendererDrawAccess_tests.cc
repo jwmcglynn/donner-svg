@@ -34,6 +34,7 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -1197,6 +1198,72 @@ INSTANTIATE_TEST_SUITE_P(Files, RendererAnimatedHrefTest, testing::ValuesIn(kAni
                          });
 
 }  // namespace
+
+TEST(RendererDrawAccessConcurrentTest, MissingFileOfAnimatedHrefIsRequestedOnce) {
+  constexpr std::string_view kFragment =
+      R"(<image width="20" height="20"><animate attributeName="href" values="none.png;green.svg"
+             dur="2s" repeatCount="indefinite"/></image>
+         <use><set attributeName="href" to="none.svg#shape"/></use>)";
+  std::vector<std::string> requests;
+  SVGDocument document =
+      ParseAnimatedHref(kFragment, ThreadingMode::ConcurrentDom,
+                        [&](std::string_view url) { requests.emplace_back(url); });
+  Renderer renderer;
+  for (const double time : {0.0, 0.5, 1.0, 2.0, 3.0, 4.0}) {
+    SCOPED_TRACE(testing::Message() << "time " << time);
+    document.setTime(time);
+    renderer.draw(document);
+    renderer.draw(document);
+    EXPECT_EQ(DrawsAnything(renderer.takeSnapshot()), time == 1.0 || time == 3.0);
+  }
+  EXPECT_THAT(requests, testing::UnorderedElementsAre("none.png", "none.svg", "green.svg"));
+}
+
+TEST(RendererDrawAccessConcurrentTest, FilesOfAnimatedHrefCountForTheLimit) {
+  constexpr std::size_t kLimit = components::ResourceManagerContext::kMaximumResourceFetchAttempts;
+  constexpr std::size_t kFrames = kLimit + 4;
+  std::string fragment = R"(<image width="20" height="20">)";
+  for (std::size_t i = 0; i < kFrames; ++i) {
+    const std::string index = std::to_string(i);
+    fragment += "<set attributeName=\"href\" to=\"" + index + ".png\" begin=\"" + index + "s\"/>";
+  }
+  fragment += "</image>";
+  std::vector<std::string> requests;
+  SVGDocument document =
+      ParseAnimatedHref(fragment, ThreadingMode::ConcurrentDom,
+                        [&](std::string_view url) { requests.emplace_back(url); });
+  Renderer renderer;
+  for (std::size_t i = 0; i < kFrames; ++i) {
+    document.setTime(static_cast<double>(i));
+    renderer.draw(document);
+  }
+  ASSERT_THAT(requests, testing::SizeIs(kLimit));
+  EXPECT_EQ(requests.back(), std::to_string(kLimit - 1) + ".png");
+}
+
+/// The preparation refuses all animations here, after the files of the animated references loaded.
+/// The mask has its authored picture then, and has lost nothing.
+TEST(RendererDrawAccessConcurrentTest, MaskKeepsAuthoredPictureIfAnimationsExceedTheLimit) {
+  std::string fragment =
+      R"svg(<mask id="m"><image href="green.svg" width="20" height="20">
+             <set attributeName="href" to="blue.svg"/></image></mask>
+           <rect width="20" height="20" fill="red" mask="url(#m)"/><rect>)svg";
+  for (std::size_t i = 0; i < components::AnimationResourceBudget::kMaximumAnimations; ++i) {
+    fragment += R"(<set attributeName="x" to="1"/>)";
+  }
+  fragment += "</rect>";
+  const auto draw = [&](ThreadingMode mode) {
+    SVGDocument document = ParseAnimatedHref(fragment, mode, [](std::string_view) {});
+    Renderer renderer;
+    renderer.draw(document);
+    return renderer.takeSnapshot();
+  };
+  const RendererBitmap expected = draw(ThreadingMode::SingleThreaded);
+  EXPECT_TRUE(DrawsAnything(expected));
+  editor::tests::CompareBitmapToBitmap(draw(ThreadingMode::ConcurrentDom), expected,
+                                       "animated_href_over_animation_limit",
+                                       editor::tests::PixelmatchIdentityParams());
+}
 
 TEST(RendererDrawAccessConcurrentTest, CancelledLoadOfAnimatedHrefKeepsTheAuthoredOne) {
   constexpr std::string_view kFragment =
