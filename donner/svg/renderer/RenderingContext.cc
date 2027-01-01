@@ -96,6 +96,7 @@
 #include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/core/SupportedColorSchemes.h"
 #include "donner/svg/core/TextDecoration.h"
+#include "donner/svg/core/TransformReferenceBoxProvider.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/TransformParser.h"
@@ -1668,6 +1669,7 @@ public:
     if (entity.entity() == clipPathRoot) {
       return Transform2d();
     }
+    const ScopedTransformReferenceBoxPass referenceBoxPass(registry_);
     Transform2d clipPathFromEntity;
     Entity current = entity.entity();
     LayoutSystem layout;
@@ -6909,6 +6911,7 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
     return std::nullopt;
   }
 
+  LayoutSystem().cacheAbsoluteTransforms(registry_, trees.back());
   RenderingContextImpl impl(registry_, verbose, disabledSink);
   impl.beginFeImageFragment();
   Entity lastEntity = entt::null;
@@ -6958,6 +6961,24 @@ std::vector<Entity> BuildIsolatedTargetSpine(const Registry& registry, Entity ro
   return isolatedSpine;
 }
 
+/// The elements whose transform depends on the bounds of their content. With an \p instanceRoot,
+/// only those in that external instance: the absolute transforms of the elements around it are
+/// different when another instance is drawn from the same document.
+std::vector<Entity> DrawnBoxDependentEntities(Registry& registry, Entity instanceRoot) {
+  const auto boxDependent = registry.view<BoxDependentTransformTag>();
+  if (boxDependent.empty() || instanceRoot == entt::null) {
+    return {boxDependent.begin(), boxDependent.end()};
+  }
+  std::vector<Entity> drawn;
+  donner::components::ForAllChildrenRecursive(EntityHandle(registry, instanceRoot),
+                                              [&](EntityHandle element) {
+                                                if (element.all_of<BoxDependentTransformTag>()) {
+                                                  drawn.push_back(element.entity());
+                                                }
+                                              });
+  return drawn;
+}
+
 }  // namespace
 
 bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
@@ -6995,6 +7016,10 @@ bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
   RenderingContextImpl impl(registry_, verbose, warningSink, initialContext,
                             /*ignoreNonrenderable=*/false, shouldCancel ? &shouldCancel : nullptr,
                             isolatedSpine);
+  // INVARIANT: Compute these transforms together. The traversal asks for one after the other, and
+  // would measure the content of nested groups again for each.
+  LayoutSystem().cacheAbsoluteTransforms(registry_,
+                                         DrawnBoxDependentEntities(registry_, instanceRoot));
   impl.traverseTree(rootEntity);
   if (impl.wasCancelled()) {
     invalidateRenderTree();

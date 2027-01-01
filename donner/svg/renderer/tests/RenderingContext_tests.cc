@@ -56,6 +56,7 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
+#include "donner/svg/core/TransformReferenceBoxProvider.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/BoundingBoxQuery.h"
@@ -4969,6 +4970,27 @@ TEST_F(RenderingContextTest, BoundingBoxQueryMeasuresAgainAfterItExpandsAUse) {
   // The content is placed from (-10, -10) to (30, 30), and the clip from (0, 0) to (40, 20).
   EXPECT_THAT(GraphicsElement(document, "#outer").getBBox({.clipped = true}),
               BoxEq(Vector2Near(0, 0), Vector2Near(30, 20)));
+}
+
+/// A pass has one box for each group, and no box is left once it ends.
+TEST_F(RenderingContextTest, TransformReferenceBoxesLastForOnePass) {
+  constexpr int kLevels = 10;
+  SVGDocument document = ParseSVG(NestedTransformBoxes(kLevels));
+  Registry& registry = document.registry();
+  RenderingContext(registry).instantiateRenderTree(false, warningSink_);
+  const auto countBoxes = [&registry] {
+    const auto& boxes = registry.ctx().get<TransformReferenceBoxes>();
+    return boxes.byElement[0].size() + boxes.byElement[1].size();
+  };
+  EXPECT_THAT(countBoxes(), Eq(0u)) << "after a frame";
+  {
+    const ScopedTransformReferenceBoxPass pass(registry);
+    (void)GraphicsElement(document, "#g5").getCTM();
+    (void)GraphicsElement(document, "#g10").getCTM();
+    EXPECT_THAT(countBoxes(), Eq(static_cast<std::size_t>(kLevels)));
+  }
+  EXPECT_THAT(countBoxes(), Eq(0u)) << "after the pass";
+  EXPECT_THAT(registry.ctx().get<TransformReferenceBoxes>().openPasses, Eq(0));
 }
 
 /// The transform of each group depends on the bounds of its content, which the groups in it move.
