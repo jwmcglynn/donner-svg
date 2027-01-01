@@ -45,6 +45,8 @@
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationValueMath.h"
+#include "donner/svg/components/filter/FilterComponent.h"
+#include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -3921,7 +3923,8 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   constexpr int kMaximumPasses = 8;
   std::vector<ParseDiagnostic> reported;
   const auto update = [&] {
-    ParseWarningSink passWarnings = warningSink.remainingAllowance();
+    // INVARIANT: Leave room for the warnings of earlier passes. They come again and are not merged.
+    ParseWarningSink passWarnings = warningSink.remainingAllowance(reported);
     const bool isUpdated = updateRenderTree(verbose, passWarnings, shouldCancel, scheduler);
     MergeNewWarnings(passWarnings, reported, warningSink);
     return isUpdated;
@@ -6994,7 +6997,9 @@ void AcquireImportedPaint(Registry& registry, const PropertyRegistry& properties
 
 /// Acquires the gradients of other documents for all that an `<feImage>` draws: its element, and
 /// what that refers to with `<use>`, or as a mask, pattern or marker. A clip path has no paint. The
-/// instances are created while the document is drawn, when nothing can be loaded.
+/// instances are created while the document is drawn, when nothing can be loaded. Starts from the
+/// filters of the rendering instances, because a filter that nothing uses draws nothing, and its
+/// gradients would count toward the limits of the document.
 class FeImagePaintFinder {
 public:
   FeImagePaintFinder(Registry& registry, ParseWarningSink& warningSink)
@@ -7005,8 +7010,16 @@ public:
             .supportedExtensions = registry.ctx().get<SVGDocumentContext>().supportedExtensions} {}
 
   void run() {
-    for (const auto& [entity, image] : registry_.view<const FEImageComponent>().each()) {
-      addTarget(Reference(image.href), Origin::FeImage);
+    for (const auto& [entity, instance] :
+         registry_.view<const RenderingInstanceComponent>().each()) {
+      if (!instance.resolvedFilter) {
+        continue;
+      }
+      if (const auto* filter = std::get_if<ResolvedReference>(&*instance.resolvedFilter)) {
+        addImages(filter->handle.entity());
+      } else {
+        addFilters(std::get<std::vector<FilterEffect>>(*instance.resolvedFilter));
+      }
     }
     while (!pending_.empty()) {
       const Content content = pending_.back();
@@ -7073,8 +7086,9 @@ private:
 
   void visit(const Content& content) {
     const Entity entity = content.entity;
-    AcquireImportedPaint(registry_, *registry_.get<ComputedStyleComponent>(entity).properties(),
-                         warningSink_);
+    const PropertyRegistry& properties =
+        *registry_.get<ComputedStyleComponent>(entity).properties();
+    AcquireImportedPaint(registry_, properties, warningSink_);
     if (const auto* pseudo = registry_.try_get<ComputedTextPseudoStylesComponent>(entity)) {
       for (const auto* style : {pseudo->firstLine.get(), pseudo->firstLetter.get()}) {
         if (style != nullptr) {
@@ -7083,6 +7097,11 @@ private:
       }
     }
     addResources(entity);
+    // INVARIANT: A filter has no effect on a `<mask>`, see `resolveElementFilter`.
+    if (const std::vector<FilterEffect>* effects = properties.filter.getStoredValue();
+        effects != nullptr && typeOf(entity) != ElementType::Mask) {
+      addFilters(*effects);
+    }
 
     // INVARIANT: A `<use>`, or a pattern without content, shows its target and not its children.
     if (const auto* tree = registry_.try_get<ShadowTreeComponent>(entity)) {
@@ -7098,6 +7117,32 @@ private:
   void addTarget(const Reference& reference, Origin origin) {
     if (const auto target = reference.resolve(registry_)) {
       pending_.push_back({target->handle.entity(), origin});
+    }
+  }
+
+  void addFilters(const std::vector<FilterEffect>& effects) {
+    for (const FilterEffect& effect : effects) {
+      if (!effect.is<FilterEffect::ElementReference>()) {
+        continue;
+      }
+      const Reference& reference = effect.get<FilterEffect::ElementReference>().reference;
+      if (const auto filter = reference.resolve(registry_)) {
+        addImages(filter->handle.entity());
+      }
+    }
+  }
+
+  /// Add the elements that the `<feImage>` primitives of \p filter draw.
+  void addImages(Entity filter) {
+    const auto* computed = registry_.try_get<ComputedFilterComponent>(filter);
+    if (computed == nullptr || !visitedFilters_.insert(filter).second) {
+      return;
+    }
+    for (const FilterNode& node : computed->filterGraph.nodes) {
+      const auto* image = std::get_if<filter_primitive::Image>(&node.primitive);
+      if (image != nullptr && image->isFragmentReference) {
+        addTarget(Reference(image->href), Origin::FeImage);
+      }
     }
   }
 
@@ -7144,6 +7189,7 @@ private:
   ConditionalProcessingContext conditions_;
   std::vector<Content> pending_;
   std::unordered_set<Entity> visited_;
+  std::unordered_set<Entity> visitedFilters_;
   std::unordered_set<const Reference*> visitedMaskLists_;
 };
 

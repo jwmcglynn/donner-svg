@@ -55,6 +55,7 @@ using testing::Optional;
 using testing::SizeIs;
 using testing::StartsWith;
 using testing::UnorderedElementsAre;
+using testing::VariantWith;
 
 namespace donner::svg {
 namespace {
@@ -849,10 +850,12 @@ void UseDocumentInCallback(SVGDocument& document) {
     EXPECT_FALSE(access.registry().ctx().get<components::RenderTreeState>().needsFullRebuild);
   }
   const SVGElement shape = Get(document, "#shape");
-  EXPECT_TRUE(shape.getComputedStyle().fill.get().has_value());
+  EXPECT_THAT(shape.getComputedStyle().fill.get(),
+              Optional(Field(&PaintServer::value, VariantWith<PaintServer::ElementReference>(_))));
   EXPECT_EQ(shape.cast<SVGGraphicsElement>().getBBox(), Box2d::FromXYWH(0, 0, 32, 16));
   Get(document, "#other").setAttribute("width", "20");
-  EXPECT_TRUE(shape.getComputedStyle().stroke.get().has_value());
+  EXPECT_THAT(shape.getComputedStyle().stroke.get(),
+              Optional(Field(&PaintServer::value, VariantWith<PaintServer::Solid>(_))));
 }
 
 /// A document without paint from other documents, which \ref UsePaint adds.
@@ -1313,6 +1316,42 @@ TEST(ExternalPaintServerTests, ARepeatedPassRepeatsNoWarning) {
       << "Without a second computation, no warning can be repeated.";
 }
 
+/// The warnings that a repeated pass gives again need no room in the sink of the caller.
+TEST(ExternalPaintServerTests, ARepeatedPassNeedsNoRoomForItsWarnings) {
+  const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+  const std::string content =
+      "<use href=\"#missing\"/>" + kCallbackContent + "<use id=\"second\" href=\"#shape\"/>";
+  for (const std::size_t room : {1u, 2u}) {
+    SCOPED_TRACE(testing::Message() << "room for " << room);
+    SVGDocument* host = nullptr;
+    SVGDocument::Settings settings;
+    settings.resourceFamilyBudget = family;
+    settings.svgParseCallback = [&](const std::vector<uint8_t>& bytes, ParseWarningSink& warnings) {
+      Get(*host, "#other").remove();
+      if (room == 2) {
+        Get(*host, "#second").setAttribute("href", "#alsoMissing");
+      }
+      return ParseForCallback(bytes, warnings, family);
+    };
+    SVGDocument document = Parse(Host(content), std::move(settings));
+    host = &document;
+    Get(document, "#shape").setAttribute("fill", PaintUrl(Linear("red", "blue")));
+    ParseWarningSink warnings =
+        ParseWarningSink::Bounded(room, ParseWarningSink::kMaximumWarningBytes);
+    Renderer renderer;
+    renderer.draw(document, warnings);
+    if (room == 1) {
+      EXPECT_THAT(warnings.warnings(),
+                  ElementsAre(Field(&ParseDiagnostic::reason, HasSubstr("'#missing'"))));
+    } else {
+      EXPECT_THAT(warnings.warnings(),
+                  ElementsAre(Field(&ParseDiagnostic::reason, HasSubstr("'#missing'")),
+                              Field(&ParseDiagnostic::reason, HasSubstr("'#alsoMissing'"))));
+    }
+    EXPECT_FALSE(warnings.resourceLimitExceeded());
+  }
+}
+
 /// A pass that is repeated is not drawn, so its style work does not count toward the limit of a
 /// frame. The text of the `<use>` is styled in each pass.
 TEST(ExternalPaintServerTests, ARepeatedPassCountsItsStyleWorkOnce) {
@@ -1489,6 +1528,53 @@ TEST(ExternalPaintServerTests, FeImageDrawsAUseWithPaintFromTheParserOfTheApplic
     SVGDocument document = Parse(Host(uses[i].second), std::move(settings));
     for (int frame = 0; frame < 3; ++frame) {
       ExpectDraws(document, gradient + expected[i].second, "parser_fe_image_" + uses[i].first);
+    }
+    EXPECT_EQ(calls, 1);
+  }
+}
+
+/// A filter that no drawn element uses needs no paint, so it calls no parser and uses up no limit.
+/// A filter can also be reached through an element that another `<feImage>` draws, or in a list.
+TEST(ExternalPaintServerTests, OnlyAUsedFilterNeedsThePaintOfItsFeImage) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not available";
+  }
+  const auto content = [](std::string_view paint) {
+    const auto filter = [](std::string_view id, std::string_view target) {
+      return "<filter id=\"" + std::string(id) +
+             "\" filterUnits=\"userSpaceOnUse\" width=\"32\" height=\"32\"><feImage href=\"#" +
+             std::string(target) + "\"/></filter>";
+    };
+    return "<defs><rect id=\"s\" x=\"2\" y=\"2\" width=\"12\" height=\"20\" fill=\"" +
+           std::string(paint) +
+           "\"/><g id=\"nested\"><rect width=\"32\" height=\"32\" filter=\"url(#f)\"/></g></defs>" +
+           filter("f", "s") + filter("outer", "nested") +
+           "<rect width=\"32\" height=\"32\" display=\"none\" filter=\"url(#f)\"/>"
+           "<rect id=\"user\" width=\"32\" height=\"32\" fill=\"lime\"/>";
+  };
+  const std::string gradient = Linear("red", "blue");
+  for (const std::string_view use :
+       {"url(#f)", "url(#outer)", "opacity(1) url(#f)", "url(#outer) opacity(1)"}) {
+    SCOPED_TRACE(use);
+    const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+    int calls = 0;
+    SVGDocument::Settings settings;
+    settings.resourceFamilyBudget = family;
+    settings.svgParseCallback = [&](const std::vector<uint8_t>& bytes, ParseWarningSink& warnings) {
+      ++calls;
+      return ParseForCallback(bytes, warnings, family);
+    };
+    SVGDocument document = Parse(Host(content(PaintUrl(gradient))), std::move(settings));
+    SVGDocument expected = Parse(Host(gradient + content("url(#g)")));
+    CompareBitmapToBitmap(Draw(document), Draw(expected), "fe_image_unused",
+                          PixelmatchIdentityParams());
+    EXPECT_EQ(calls, 0);
+
+    Get(document, "#user").setAttribute("filter", use);
+    Get(expected, "#user").setAttribute("filter", use);
+    for (int frame = 0; frame < 2; ++frame) {
+      CompareBitmapToBitmap(Draw(document), Draw(expected), "fe_image_used",
+                            PixelmatchIdentityParams());
     }
     EXPECT_EQ(calls, 1);
   }
@@ -1731,6 +1817,67 @@ TEST(ExternalPaintServerFileTests, ReachesAUseThatOnlyFeImageDraws) {
       document.setThreadingMode(mode);
       for (int frame = 0; frame < 3; ++frame) {
         ExpectDraws(document, gradient + expected[i].second, "file_fe_image_" + uses[i].first);
+        EXPECT_EQ(LinearGradientCount(document), 1u);
+      }
+      EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
+    }
+  }
+}
+
+/// A filter loads the file only when a drawn element uses it. It can also be used by what another
+/// `<feImage>` draws.
+TEST(ExternalPaintServerFileTests, OnlyAUsedFilterRequestsThePaintOfItsFeImage) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not available";
+  }
+  const std::string size = " width=\"32\" height=\"32\"";
+  const std::string space = "Units=\"userSpaceOnUse\"" + size;
+  const std::string filtered = "<rect" + size + " filter=\"url(#inner)\"/>";
+  const std::pair<std::string_view, std::string> targets[] = {
+      {"painted element", "<use id=\"s\" href=\"#r\"/>"},
+      {"element with a filter", "<g id=\"s\">" + filtered + "</g>"},
+      {"use of it", "<g id=\"k\">" + filtered + "</g><use id=\"s\" href=\"#k\"/>"},
+      {"use with a filter",
+       "<circle id=\"k\" r=\"9\"/><use id=\"s\" href=\"#k\" filter=\"url(#inner)\"/>"},
+      {"mask", "<mask id=\"k\" mask" + space + ">" + filtered + "</mask><rect id=\"s\"" + size +
+                   " mask=\"url(#k)\"/>"},
+      {"pattern", "<pattern id=\"k\" pattern" + space + ">" + filtered +
+                      "</pattern><rect id=\"s\"" + size + " fill=\"url(#k)\"/>"},
+      {"marker",
+       "<marker id=\"k\" markerUnits=\"userSpaceOnUse\" markerWidth=\"32\" "
+       "markerHeight=\"32\">" +
+           filtered + "</marker><path id=\"s\" d=\"M0 0H9\" marker-start=\"url(#k)\"/>"},
+  };
+  const auto content = [&](const std::string& target, std::string_view paint) {
+    const auto filter = [&](std::string_view id, std::string_view image) {
+      return "<filter id=\"" + std::string(id) + "\" filter" + space + "><feImage href=\"#" +
+             std::string(image) + "\"/></filter>";
+    };
+    return "<defs><rect id=\"r\" x=\"2\" y=\"2\" width=\"12\" height=\"20\" fill=\"" +
+           std::string(paint) + "\"/>" + target + "</defs>" + filter("inner", "r") +
+           filter("outer", "s") + "<rect id=\"user\"" + size + " fill=\"lime\"/>";
+  };
+  const std::string gradient = Linear("red", "blue");
+  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    if (!kThreadingEnabled && mode == ThreadingMode::ConcurrentDom) {
+      continue;
+    }
+    for (const auto& [label, target] : targets) {
+      SCOPED_TRACE(testing::Message()
+                   << label << ", concurrent " << (mode == ThreadingMode::ConcurrentDom));
+      const auto server = ServerWith({{"paint.svg", Svg("", gradient)}});
+      SVGDocument document = ParseWithFiles(Host(content(target, "url(paint.svg#g)")), server);
+      document.setThreadingMode(mode);
+      SVGDocument expected = Parse(Host(gradient + content(target, "url(#g)")));
+      CompareBitmapToBitmap(Draw(document), Draw(expected), "file_fe_image_unused",
+                            PixelmatchIdentityParams());
+      EXPECT_THAT(server->requests, IsEmpty());
+
+      Get(document, "#user").setAttribute("filter", "url(#outer)");
+      Get(expected, "#user").setAttribute("filter", "url(#outer)");
+      for (int frame = 0; frame < 2; ++frame) {
+        CompareBitmapToBitmap(Draw(document), Draw(expected), "file_fe_image_used",
+                              PixelmatchIdentityParams());
         EXPECT_EQ(LinearGradientCount(document), 1u);
       }
       EXPECT_THAT(server->requests, ElementsAre("paint.svg"));

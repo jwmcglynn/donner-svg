@@ -102,8 +102,9 @@ document. A pass that needs them records the reference and uses the fallback. Af
 The number of passes is limited, and what is still missing then is loaded for the next frame. The
 same applies if the document that such a parser returned must be prepared again, because the
 application edited it or the media settings changed. Elements that an `<feImage>` draws get their
-instances only during the drawing, so the pass looks up their paint in advance, also in the targets
-of each `<use>`, the masks, the patterns and the markers among them.
+instances only during the drawing, so the pass looks up their paint in advance, for the filters that
+drawn elements use. This includes the targets of each `<use>`, the masks, the patterns, the markers
+and the filters among them.
 
 In `ThreadingMode::ConcurrentDom`, the loader and the parser of the application must also not run
 while the document is locked, so the references stay recorded.
