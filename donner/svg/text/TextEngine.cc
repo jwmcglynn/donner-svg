@@ -7375,10 +7375,11 @@ size_t ClusterEnd(std::string_view text, size_t start, size_t end) {
  * Memoizes and bounds the codepoint coverage queries that cluster fallback makes for one text
  * element. Each query shapes one codepoint, so a document with many faces and many distinct
  * unmapped codepoints could otherwise demand faces times codepoints shaping calls. Each span grants
- * a fixed number of queries per byte of its text; once the grant is spent, unknown pairs report no
- * coverage and their clusters stay `.notdef`. At most
- * \ref TextEngine::kMaximumFallbackCoverageEntries answers are retained, so memory does not grow
- * with text length times face count.
+ * a fixed number of queries per byte of its text, once for whole clusters and once for parts of
+ * clusters. When a grant is spent, its unknown pairs report no coverage, and the clusters or the
+ * parts stay `.notdef`. At most \ref TextEngine::kMaximumFallbackCoverageEntries answers for whole
+ * clusters are retained, and none for parts, so memory does not grow with text length times face
+ * count.
  */
 class FallbackCoverage {
 public:
@@ -8235,8 +8236,9 @@ private:
 
 bool BackwardShapedGroups(const TextBackend::ShapedRun& shaped);
 
-/// Shapes one span's chunks with its primary face, except clusters that face cannot render, which
-/// take the first fallback face that can, as CSS per-character font fallback does.
+/// Shapes one span's chunks with its primary face, except clusters that face cannot render. Those
+/// take the first fallback face that can, or are split among several faces if none can, as CSS
+/// cluster matching does.
 class ChunkShaper {
 public:
   ChunkShaper(const TextBackend& backend, TextBackend::VariationWork& variationWork,
@@ -8390,7 +8392,8 @@ private:
   };
 
   /// A shaper merges a syllable or a base with its marks into one cluster and reports every glyph
-  /// of it at the cluster's first byte, so fallback never splits a backend cluster.
+  /// of it at the cluster's first byte, so fallback looks for a face for the whole backend cluster
+  /// before it splits one.
   static PrimaryClusters primaryClusters(const TextBackend::ShapedRun& primary,
                                          const ChunkRange& chunk) {
     PrimaryClusters result{std::vector<bool>(chunk.byteEnd - chunk.byteStart, false),
@@ -8435,11 +8438,26 @@ private:
     const ClusterMatch match = matchCluster(start, end, Purpose::Cluster);
     if (match.coveredBytes == end - start) {
       appendItem(items, {{start, end}, match.face, std::nullopt});
-    } else if (primaryDraws || !match.face) {
-      appendItem(items, {{start, end}, fallbackWhenUnmatched(start, end), std::nullopt});
+      return;
+    }
+    const FontHandle unmatched = fallbackWhenUnmatched(start, end);
+    if (primaryDraws || !match.face || composesCluster(unmatched, start, end)) {
+      appendItem(items, {{start, end}, unmatched, std::nullopt});
     } else {
       appendSplitCluster(items, {start, end}, match);
     }
+  }
+
+  /// Whether \p font, which is not the primary face and lacks a character of the cluster at
+  /// [start, end), draws all of it, for example with a precomposed glyph.
+  bool composesCluster(FontHandle font, size_t start, size_t end) const {
+    if (font == run_.font) {
+      return false;
+    }
+    const auto shaped = shapeWith(font, {start, end}, nullptr, orientation_);
+    return !shaped.glyphs.empty() &&
+           std::none_of(shaped.glyphs.begin(), shaped.glyphs.end(),
+                        [](const auto& glyph) { return glyph.glyphIndex == 0; });
   }
 
   /// Adds the part of \p cluster that \p match covers and matches each character after it alone.
@@ -8716,22 +8734,28 @@ private:
   }
 
   /// Number of bytes from \p start to the first codepoint in [start, end), other than a joiner,
-  /// that \p font does not map or that its `unicode-range` excludes.
+  /// that \p font does not map or that its `unicode-range` excludes. Zero if that part has only
+  /// joiners.
   size_t coveredBytes(FontHandle font, size_t start, size_t end, Purpose purpose) const {
     const size_t rangeEnd = unicodeRangeEnd(font, start, end);
     if (rangeEnd != end) {
       // INVARIANT: This face can only match a part, so its queries use the allowance for parts.
       purpose = Purpose::Part;
     }
-    for (size_t position = start; position < rangeEnd;) {
-      const size_t codepointStart = position;
-      const uint32_t codepoint = decodeUtf8(text_, position);
-      if (!IsClusterJoiner(codepoint) &&
-          !fallback_.coverage.covers(backend_, font, run_.usedFontSizePx, codepoint, purpose)) {
-        return codepointStart - start;
+    bool hasCharacter = false;
+    size_t position = start;
+    while (position < rangeEnd) {
+      size_t next = position;
+      const uint32_t codepoint = decodeUtf8(text_, next);
+      if (!IsClusterJoiner(codepoint)) {
+        if (!fallback_.coverage.covers(backend_, font, run_.usedFontSizePx, codepoint, purpose)) {
+          break;
+        }
+        hasCharacter = true;
       }
+      position = next;
     }
-    return rangeEnd - start;
+    return hasCharacter || position == end ? position - start : 0;
   }
 
   /// The first fallback face covering the cluster at [start, end), or else the face covering the
