@@ -102,9 +102,8 @@ document. A pass that needs them records the reference and uses the fallback. Af
 The number of passes is limited, and what is still missing then is loaded for the next frame. The
 same applies if the document that such a parser returned must be prepared again, because the
 application edited it or the media settings changed. Elements that an `<feImage>` draws get their
-instances only during the drawing, so the pass looks up their paint in advance. If such an element is
-a copy that `<use>` makes, its paint can be found only in the drawing, and the document is loaded
-before the next one.
+instances only during the drawing, so the pass looks up their paint in advance, also for the elements
+that a `<use>` among them copies.
 
 In `ThreadingMode::ConcurrentDom`, the loader must also not run while the document is locked, so the
 files stay recorded. `RendererDriver::acquireWriteAccessWithPrefetchedResources` fetches them before

@@ -6979,42 +6979,48 @@ std::vector<Entity> BuildIsolatedTargetSpine(const Registry& registry, Entity ro
   return isolatedSpine;
 }
 
-/// Whether \p element is drawn when one of \p targets is: it is that element or inside it.
-bool IsDrawnInside(const Registry& registry, Entity element,
-                   const std::unordered_set<Entity>& targets) {
-  for (Entity current = element; current != entt::null;
-       current = registry.get<donner::components::TreeComponent>(current).parent()) {
-    const auto* style = registry.try_get<ComputedStyleComponent>(current);
-    if (style && style->properties()->display.get() == Display::None) {
-      return false;
-    }
-    if (targets.contains(current)) {
-      return true;
+/// Acquire the gradients of other documents that \p properties paint with.
+void AcquireImportedPaint(Registry& registry, const PropertyRegistry& properties,
+                          ParseWarningSink& warningSink) {
+  for (const auto* property : {&properties.fill, &properties.stroke}) {
+    const PaintServer* paint = property->getStoredValue();
+    const auto* ref = paint ? std::get_if<PaintServer::ElementReference>(&paint->value) : nullptr;
+    if (ref && !std::string_view(ref->reference.href).starts_with("#")) {
+      std::ignore = ImportedGradients::Acquire(registry, ref->reference, warningSink);
     }
   }
-  return false;
 }
 
-/// Acquire the gradients of other documents for elements that an `<feImage>` draws. Their instances
-/// are created while the document is drawn, when nothing can be loaded.
+/// Acquire the gradients of other documents for elements that an `<feImage>` draws, also through a
+/// `<use>`. Their instances are created while the document is drawn, when nothing can be loaded.
 void AcquireFeImagePaint(Registry& registry, ParseWarningSink& warningSink) {
-  std::unordered_set<Entity> targets;
-  for (const auto& [entity, image] : registry.view<const FEImageComponent>().each()) {
-    if (const auto target = Reference(image.href).resolve(registry)) {
-      targets.insert(target->handle.entity());
+  std::vector<Entity> pending;
+  const auto addTarget = [&](const std::optional<ResolvedReference>& target) {
+    if (target) {
+      pending.push_back(target->handle.entity());
     }
+  };
+  for (const auto& [entity, image] : registry.view<const FEImageComponent>().each()) {
+    addTarget(Reference(image.href).resolve(registry));
   }
-  if (targets.empty()) {
-    return;
-  }
-  for (const auto& [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
-    for (const auto* property : {&style.properties()->fill, &style.properties()->stroke}) {
-      const PaintServer* paint = property->getStoredValue();
-      const auto* ref = paint ? std::get_if<PaintServer::ElementReference>(&paint->value) : nullptr;
-      if (ref && !std::string_view(ref->reference.href).starts_with("#") &&
-          IsDrawnInside(registry, entity, targets)) {
-        std::ignore = ImportedGradients::Acquire(registry, ref->reference, warningSink);
-      }
+  // INVARIANT: Visit each element once. Elements can be used many times, and in a circle.
+  std::unordered_set<Entity> visited;
+  while (!pending.empty()) {
+    const Entity entity = pending.back();
+    pending.pop_back();
+    const auto* style = registry.try_get<ComputedStyleComponent>(entity);
+    if (!visited.insert(entity).second || !style ||
+        style->properties()->display.get() == Display::None) {
+      continue;
+    }
+    AcquireImportedPaint(registry, *style->properties(), warningSink);
+    if (const auto* use = registry.try_get<ShadowTreeComponent>(entity)) {
+      addTarget(use->mainTargetEntity(registry));
+    }
+    const auto& tree = registry.get<donner::components::TreeComponent>(entity);
+    for (Entity child = tree.lastChild(); child != entt::null;
+         child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
+      pending.push_back(child);
     }
   }
 }

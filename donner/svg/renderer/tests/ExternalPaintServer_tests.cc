@@ -1277,6 +1277,57 @@ TEST(ExternalPaintServerTests, FeImageDrawsPaintFromTheParserOfTheApplication) {
   EXPECT_EQ(calls, 1);
 }
 
+/// Documents in which only the drawing of a filter reaches an element with the paint \p paint,
+/// through a `<use>`.
+std::vector<std::pair<std::string, std::string>> FeImageUses(const std::string& paint) {
+  const std::string shape = "x=\"2\" y=\"2\" width=\"12\" height=\"20\"";
+  const std::string painted = "<rect id=\"r\" " + shape + " fill=\"" + paint + "\"/>";
+  const std::string filter =
+      "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" width=\"32\" height=\"32\">"
+      "<feImage href=\"#s\"/></filter><rect width=\"32\" height=\"32\" filter=\"url(#f)\"/>";
+  const auto with = [&](const std::string& definitions) {
+    return "<defs>" + definitions + "</defs>" + filter;
+  };
+  return {
+      {"in_group", with(painted + "<g id=\"s\"><use href=\"#r\" x=\"4\"/></g>")},
+      {"target", with(painted + "<use id=\"s\" href=\"#r\" x=\"4\"/>")},
+      {"use_of_use",
+       with(painted +
+            "<g id=\"u\"><use href=\"#r\" x=\"4\"/></g><g id=\"s\"><use href=\"#u\"/></g>")},
+      {"inherited", with("<rect id=\"r\" " + shape + "/><g id=\"s\"><use href=\"#r\" stroke=\"" +
+                         paint + "\" stroke-width=\"4\"/></g>")},
+      {"symbol",
+       with("<symbol id=\"y\">" + painted + "</symbol><g id=\"s\"><use href=\"#y\"/></g>")},
+      {"circle", with("<g id=\"s\">" + painted + "<use href=\"#s\"/></g>")},
+  };
+}
+
+/// The same for the copies that a `<use>` in such an element makes.
+TEST(ExternalPaintServerTests, FeImageDrawsAUseWithPaintFromTheParserOfTheApplication) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not available";
+  }
+  const std::string gradient = Linear("red", "blue");
+  const auto uses = FeImageUses(PaintUrl(gradient) + " lime");
+  const auto expected = FeImageUses("url(#g)");
+  for (std::size_t i = 0; i < uses.size(); ++i) {
+    SCOPED_TRACE(uses[i].first);
+    const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+    int calls = 0;
+    SVGDocument::Settings settings;
+    settings.resourceFamilyBudget = family;
+    settings.svgParseCallback = [&](const std::vector<uint8_t>& bytes, ParseWarningSink& warnings) {
+      ++calls;
+      return ParseForCallback(bytes, warnings, family);
+    };
+    SVGDocument document = Parse(Host(uses[i].second), std::move(settings));
+    for (int frame = 0; frame < 3; ++frame) {
+      ExpectDraws(document, gradient + expected[i].second, "parser_fe_image_" + uses[i].first);
+    }
+    EXPECT_EQ(calls, 1);
+  }
+}
+
 /// `feImage` draws its element after the render tree is complete, unless the element is in the
 /// tree itself.
 TEST(ExternalPaintServerTests, ReachesAnElementThatFeImageDraws) {
@@ -1456,6 +1507,50 @@ TEST(ExternalPaintServerFileTests, ReachesAnElementThatOnlyFeImageDraws) {
     }
     EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
   }
+}
+
+/// A `<use>` in such an element makes its copies only during the drawing. The file is there before.
+TEST(ExternalPaintServerFileTests, ReachesAUseThatOnlyFeImageDraws) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not available";
+  }
+  const std::string gradient = Linear("red", "blue");
+  const auto uses = FeImageUses("url(paint.svg#g) lime");
+  const auto expected = FeImageUses("url(#g)");
+  const auto fallback = FeImageUses("lime");
+  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    if (!kThreadingEnabled && mode == ThreadingMode::ConcurrentDom) {
+      continue;
+    }
+    for (std::size_t i = 0; i < uses.size(); ++i) {
+      SCOPED_TRACE(testing::Message()
+                   << uses[i].first << ", concurrent " << (mode == ThreadingMode::ConcurrentDom));
+      ExpectDifferentDrawing(gradient + expected[i].second, fallback[i].second,
+                             "file_fe_image_" + uses[i].first);
+      const auto server = ServerWith({{"paint.svg", Svg("", gradient)}});
+      SVGDocument document = ParseWithFiles(Host(uses[i].second), server);
+      document.setThreadingMode(mode);
+      for (int frame = 0; frame < 3; ++frame) {
+        ExpectDraws(document, gradient + expected[i].second, "file_fe_image_" + uses[i].first);
+        EXPECT_EQ(LinearGradientCount(document), 1u);
+      }
+      EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
+    }
+  }
+}
+
+/// What the `<use>` does not show needs no file.
+TEST(ExternalPaintServerFileTests, AUseThatOnlyFeImageDrawsRequestsNoHiddenPaint) {
+  const auto server = ServerWith({});
+  SVGDocument document = ParseWithFiles(
+      Host("<defs><g id=\"r\"><rect width=\"9\" height=\"9\" fill=\"url(hidden.svg#g)\" "
+           "display=\"none\"/></g><rect width=\"9\" height=\"9\" fill=\"url(unused.svg#g)\"/>"
+           "<g id=\"s\"><use href=\"#r\"/></g></defs><filter id=\"f\"><feImage "
+           "href=\"#s\"/></filter>"
+           "<rect width=\"32\" height=\"32\" filter=\"url(#f)\"/>"),
+      server);
+  Draw(document);
+  EXPECT_THAT(server->requests, IsEmpty());
 }
 
 /// A renderer keeps the images that `<feImage>` draws. They must not keep the fallback.
