@@ -90,6 +90,34 @@ TEST(TextDecorationStyle, BlinkKeepsTheOtherLinesAndDrawsNothing) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+/// CSS Text Decoration 4, section 2.1: the lines of errors disregard the other properties of
+/// decorations, and the paint of the text. They often are a red and a green wavy underline.
+TEST(TextDecorationStyle, LinesOfErrorsAreWavyUnderlines) {
+  struct Case {
+    std::string_view line;
+    std::string_view color;
+  };
+  for (const Case& c : {Case{"spelling-error", "red"}, Case{"grammar-error", "green"}}) {
+    SCOPED_TRACE(c.line);
+    const auto text = [](std::string_view paint, std::string_view style) {
+      return "<text x='10' y='40' font-size='20' " + std::string(paint) + " style='" +
+             std::string(style) + "'>XX</text>";
+    };
+    constexpr std::string_view kPaint =
+        "fill='blue' fill-opacity='0.5' stroke='blue' stroke-width='3' paint-order='stroke'";
+    editor::tests::CompareBitmapToBitmap(
+        RenderDecorationScene(
+            text(kPaint, "text-decoration-line:" + std::string(c.line) +
+                             ";text-decoration-style:dotted;text-decoration-color:yellow;"
+                             "text-decoration-thickness:6px;text-underline-offset:10px;"
+                             "text-underline-position:under")),
+        RenderDecorationScene(
+            text("fill='none'", "text-decoration:underline wavy " + std::string(c.color)) +
+            text(kPaint, "")),
+        "decoration_" + std::string(c.line), editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// `sideways-*` text is horizontal text turned by a quarter turn, with its decorations.
 TEST(TextDecorationStyle, SidewaysWritingModesTurnHorizontalDecorations) {
   struct Case {

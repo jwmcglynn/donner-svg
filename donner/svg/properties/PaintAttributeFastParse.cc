@@ -129,10 +129,12 @@ std::optional<FastParsedPaintServer> TryParseUnquotedUrlPaintFast(std::string_vi
     return std::nullopt;
   }
   const std::string_view remainder = TrimCssWhitespace(afterOpen.substr(closeParen + 1));
-  if (remainder.empty() || StringUtils::EqualsLowercase(remainder, std::string_view("none"))) {
+  const bool hasNoneFallback = StringUtils::EqualsLowercase(remainder, std::string_view("none"));
+  if (remainder.empty() || hasNoneFallback) {
     return FastParsedPaintServer{
         .kind = FastPaintServerKind::ElementReference,
         .referenceHref = innerUrl,
+        .hasNoneFallback = hasNoneFallback,
     };
   }
   if (const std::optional<css::Color> fallback = TryParseSimpleColorFast(remainder)) {

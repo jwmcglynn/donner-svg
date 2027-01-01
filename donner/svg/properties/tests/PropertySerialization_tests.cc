@@ -315,6 +315,13 @@ TEST(PropertySerializationTest, ColorsKeepTheirValue) {
   }
 }
 
+TEST(PropertySerializationTest, PaintOrderNormalIsNotAList) {
+  for (const std::string_view value : {"normal", "fill"}) {
+    EXPECT_THAT(SerializePaintOrder(Registry("paint-order", value).paintOrder.get().value()),
+                Eq(value));
+  }
+}
+
 TEST(PropertySerializationTest, PaintOrderKeepsItsValueInTheShortestText) {
   std::array<std::string_view, 3> names = {"fill", "markers", "stroke"};
   do {
