@@ -62,6 +62,11 @@ DashWorkCounter CountPath(const Path& path, std::span<const double> dashes) {
   return counter;
 }
 
+/// How often \p dashes are in one pattern. An odd number of lengths is repeated once.
+std::size_t DashPatternRepeats(std::span<const double> dashes) {
+  return dashes.size() % 2 == 0 ? 1 : 2;
+}
+
 /// The longest device length of a vector with the length 1: the larger singular value of the linear
 /// part, from half the sum and half the difference of the two.
 double LongestUnitVector(const Transform2d& deviceFromStroke) {
@@ -124,21 +129,24 @@ std::optional<std::size_t> EstimateDashWorkUnits(const Path& path, const StrokeS
   return CountPath(path, scaledDashes).workUnits();
 }
 
+double DashPatternLength(std::span<const double> dashes) {
+  return static_cast<double>(DashPatternRepeats(dashes)) *
+         std::accumulate(dashes.begin(), dashes.end(), 0.0);
+}
+
 DrawnDashes ReplaceFineDashes(std::span<const double> dashes, double width, StrokeLinecap cap,
                               const StrokeCorners& corners, const Transform2d& deviceFromStroke) {
   const DrawnDashes unchanged{.lengths = dashes, .corners = corners};
   if (!StrokeStyle::DescribesDashes(dashes)) {
     return unchanged;
   }
-  const std::size_t repeats = dashes.size() % 2 == 0 ? 1 : 2;
-  const double pattern =
-      static_cast<double>(repeats) * std::accumulate(dashes.begin(), dashes.end(), 0.0);
+  const double pattern = DashPatternLength(dashes);
   if (!(pattern * LongestUnitVector(deviceFromStroke) <= kLongestFineDashPattern)) {
     return unchanged;
   }
   double gaps = 0.0;
   double uncovered = 0.0;
-  for (std::size_t i = 1; i < dashes.size() * repeats; i += 2) {
+  for (std::size_t i = 1; i < dashes.size() * DashPatternRepeats(dashes); i += 2) {
     const double gap = dashes[i % dashes.size()];
     gaps += gap;
     uncovered += UncoveredGap(gap, width, cap);
