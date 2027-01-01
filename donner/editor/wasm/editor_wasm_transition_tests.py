@@ -19,6 +19,7 @@ linkopt_pthread=True
 linkopt_oz=True
 renderer_backend=geode
 renderer_wasm_enabled=True
+scripting=True
 text=True
 text_full=True
 """

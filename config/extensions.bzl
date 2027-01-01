@@ -50,8 +50,8 @@ Threading:
 Scripts:
   - scripting=True:  Documents run their scripts when they are parsed, without access to files or the
                      network (default). An application can turn this off for each document with
-                     SVGParser::Options::runScripts. WebAssembly builds never link the script
-                     engine, so this has no effect there.
+                     SVGParser::Options::runScripts. A WebAssembly module needs
+                     -sSTACK_SIZE=524288 or more for scripts.
   - scripting=False: Scripts do not run, and the script engine is not linked. Same as
                      --@donner//donner/script:scripting=false.
 
