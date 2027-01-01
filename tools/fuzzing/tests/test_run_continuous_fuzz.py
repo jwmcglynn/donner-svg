@@ -3,6 +3,7 @@
 import functools
 import json
 import os
+import select
 import shutil
 import subprocess
 import textwrap
@@ -421,11 +422,8 @@ class TestRunFuzzerIntegration(ToolTestCase):
             #!/bin/bash
             # Mimic libFuzzer output on stderr
             echo "#5	INITED cov: 100 ft: 200 corp: 3/50b exec/s: 0 rss: 30Mb" >&2
-            sleep 0.1
             echo "#100	NEW    cov: 150 ft: 300 corp: 5/80b exec/s: 5000 rss: 30Mb" >&2
-            sleep 0.1
             echo "#500	NEW    cov: 200 ft: 400 corp: 8/120b exec/s: 10000 rss: 30Mb" >&2
-            sleep 0.1
             echo "#1000	REDUCE cov: 200 ft: 400 corp: 8/110b exec/s: 10000 rss: 30Mb" >&2
             echo "stat::number_of_executed_units: 1000" >&2
             echo "stat::peak_rss_mb: 30" >&2
@@ -456,23 +454,32 @@ class TestRunFuzzerIntegration(ToolTestCase):
         return script
 
     @functools.cached_property
-    def plateau_fuzzer(self):
-        """Fuzzer that reaches coverage then stalls."""
-        script = self.tmp_path / "plateau_fuzzer.sh"
+    def endless_fuzzer(self):
+        """Fuzzer that reaches coverage 200 and then prints lines without new coverage forever."""
+        script = self.tmp_path / "endless_fuzzer.sh"
         script.write_text(textwrap.dedent("""\
             #!/bin/bash
             echo "#5	INITED cov: 100 ft: 200 corp: 3/50b exec/s: 1000 rss: 30Mb" >&2
             echo "#50	NEW    cov: 200 ft: 400 corp: 8/120b exec/s: 5000 rss: 30Mb" >&2
-            # Stall - keep emitting same coverage
-            i=0
             while true; do
-                i=$((i + 1))
-                echo "#$((50 + i))	REDUCE cov: 200 ft: 400 corp: 8/110b exec/s: 5000 rss: 30Mb" >&2
-                sleep 0.5
+                echo "#51	REDUCE cov: 200 ft: 400 corp: 8/110b exec/s: 5000 rss: 30Mb" >&2
             done
         """))
         script.chmod(0o755)
         return script
+
+    def step_clock(self) -> None:
+        """Replaces the clock. One second passes each time the runner waits for output."""
+        now = 1000
+
+        def wait(*arguments):
+            nonlocal now
+            now += 1
+            self.assertLess(now, 1060, "the fuzzer still runs after a minute")
+            return select.select(*arguments)
+
+        self.replace("run_continuous_fuzz.select", mock.Mock(select=wait))
+        self.replace("run_continuous_fuzz.time", mock.Mock(monotonic=lambda: now))
 
     def test_basic_run(self):
         output_dir = self.tmp_path / "output"
@@ -516,35 +523,34 @@ class TestRunFuzzerIntegration(ToolTestCase):
         self.assertIn("crash-abc123def456", " ".join(map(str, stats.crash_files)))
 
     def test_plateau_detection(self):
-        output_dir = self.tmp_path / "output"
+        self.step_clock()
         target = FuzzerTarget(
             label="//test:fuzzer_bin", name="plateau_fuzzer",
-            binary_path=self.plateau_fuzzer,
+            binary_path=self.endless_fuzzer,
         )
         stats = run_fuzzer(
-            target, output_dir, fuzzer_time=60, input_timeout=2,
+            target, self.tmp_path / "output", fuzzer_time=3600, input_timeout=2,
             rss_limit_mb=512, persistent_corpus_dir=None,
-            plateau_timeout=3,  # 3 second plateau timeout
+            plateau_timeout=30,
         )
-        self.assertIn("plateau", stats.exit_reason)
+        self.assertEqual(stats.exit_reason, "plateau (30s)")
         self.assertEqual(stats.peak_coverage, 200)
-        self.assertLess(stats.duration_secs, 30)  # Should stop well before 60s
+        self.assertGreater(stats.duration_secs, 30, "the time counts from the last new coverage")
 
     def test_global_deadline(self):
-        output_dir = self.tmp_path / "output"
+        self.step_clock()
         target = FuzzerTarget(
             label="//test:fuzzer_bin", name="deadline_fuzzer",
-            binary_path=self.plateau_fuzzer,
+            binary_path=self.endless_fuzzer,
         )
-        deadline = time.monotonic() + 3
         stats = run_fuzzer(
-            target, output_dir, fuzzer_time=60, input_timeout=2,
+            target, self.tmp_path / "output", fuzzer_time=3600, input_timeout=2,
             rss_limit_mb=512, persistent_corpus_dir=None,
             plateau_timeout=0,  # Disable plateau
-            global_deadline=deadline,
+            global_deadline=1030,
         )
         self.assertEqual(stats.exit_reason, "deadline")
-        self.assertLess(stats.duration_secs, 15)
+        self.assertEqual(stats.duration_secs, 30)
 
     def test_corpus_seeding(self):
         """Verify corpus files are seeded into the working directory."""

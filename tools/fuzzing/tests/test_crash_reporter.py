@@ -273,13 +273,14 @@ class TestReproduceCrash(ToolTestCase):
         self.assertIn("error output", result)
 
     def test_timeout_handling(self):
+        """The limit of 0 s has passed at the first look at the running fuzzer."""
         script = self.tmp_path / "slow_fuzzer.sh"
         script.write_text("#!/bin/bash\nsleep 60\n")
         script.chmod(0o755)
         crash_file = self.tmp_path / "crash-abc"
         crash_file.write_bytes(b"input")
 
-        result = reproduce_crash(script, crash_file, timeout=1)
+        result = reproduce_crash(script, crash_file, timeout=0)
         self.assertIn("timed out", result)
 
     def test_missing_binary(self):
