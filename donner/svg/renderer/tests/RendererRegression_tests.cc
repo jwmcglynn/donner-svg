@@ -16,6 +16,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <numbers>
 #include <optional>
@@ -25977,24 +25978,54 @@ TEST_F(RendererRegressionTests, MaskIsLostWithAStyleSheetOverALimitOfTheParser) 
   }
 }
 
-/// The mask is whole again once the style sheet fits, or no longer applies. New rules from a script
-/// do not bring back the rules that were lost.
-TEST_F(RendererRegressionTests, MaskIsWholeAgainWithoutTheStyleSheetOverALimit) {
+/// A change of a document with \ref SourceWithStyleInMask, and what the mask shows after it.
+struct StyleSheetStep {
+  std::string_view label;
+  std::function<void()> change;
+  int width;
+};
+
+/// Makes each change in \p steps to \p document, and expects its picture in three frames.
+void ExpectMaskAfterEachStep(SVGDocument& document, std::span<const StyleSheetStep> steps) {
+  std::map<int, RendererBitmap> expected;
+  for (const StyleSheetStep& step : steps) {
+    SCOPED_TRACE(step.label);
+    step.change();
+    RendererBitmap& image = expected[step.width];
+    if (image.empty()) {
+      image = ImageOfTheLeft(step.width);
+    }
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, image, step.label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// The mask is whole again while the style sheet does not apply.
+TEST_F(RendererRegressionTests, MaskIsWholeAgainWhileTheStyleSheetOverALimitIsOff) {
   const StyleSheetNearALimit css = StyleSheetsNearALimitOfTheParser().front();
   SVGDocument document = ParseSvg(SourceWithStyleInMask(css.fits));
   auto style = document.querySelector("style")->cast<SVGStyleElement>();
-  struct Step {
-    std::string_view label;
-    std::function<void()> change;
-    int width;
-  };
-  const Step steps[] = {
+  const StyleSheetStep steps[] = {
       {.label = "fits", .change = [] {}, .width = 40},
       {.label = "lost", .change = [&] { style.setContents(css.lost); }, .width = 0},
       {.label = "disabled", .change = [&] { style.setDisabled(true); }, .width = 64},
       {.label = "enabled", .change = [&] { style.setDisabled(false); }, .width = 0},
       {.label = "other_media", .change = [&] { style.setMedia("print"); }, .width = 64},
       {.label = "all_media", .change = [&] { style.setMedia("all"); }, .width = 0},
+  };
+  ExpectMaskAfterEachStep(document, steps);
+}
+
+/// The mask is whole again once the style sheet fits or is removed. New rules from a script do not
+/// bring back the rules that were lost.
+TEST_F(RendererRegressionTests, MaskIsWholeAgainWithoutTheStyleSheetOverALimit) {
+  const StyleSheetNearALimit css = StyleSheetsNearALimitOfTheParser().front();
+  SVGDocument document = ParseSvg(SourceWithStyleInMask(css.fits));
+  auto style = document.querySelector("style")->cast<SVGStyleElement>();
+  const StyleSheetStep steps[] = {
+      {.label = "lost", .change = [&] { style.setContents(css.lost); }, .width = 0},
       {.label = "rules_of_a_script",
        .change = [&] { EXPECT_THAT(style.setRules("a{}"), testing::Ne(std::nullopt)); },
        .width = 0},
@@ -26002,14 +26033,7 @@ TEST_F(RendererRegressionTests, MaskIsWholeAgainWithoutTheStyleSheetOverALimit) 
       {.label = "lost_again", .change = [&] { style.setContents(css.lost); }, .width = 0},
       {.label = "removed", .change = [&] { style.remove(); }, .width = 64},
   };
-  for (const Step& step : steps) {
-    SCOPED_TRACE(step.label);
-    step.change();
-    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
-      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(step.width), step.label,
-                                           editor::tests::PixelmatchIdentityParams());
-    }
-  }
+  ExpectMaskAfterEachStep(document, steps);
 }
 
 class MaskWithImportsNearALimitTest : public testing::TestWithParam<std::string_view> {};
