@@ -397,6 +397,7 @@ TEST(EditorShellTest, EyedropperFollowsTheActiveSwatchThroughStrokeNoneAndFill) 
 <rect x="120" width="120" height="120" fill="#e2543a"/></svg>)";
   EditorShell shell(window, OptionsWithSource(kTwoColors));
   ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorShellTestAccess::SetSourcePaneVisible(shell, true);
   RunFramesUntilRendersEnd(window, shell);
   ASSERT_THAT(EditorShellTestAccess::AdaptiveUiLayout(shell).showPaintControls, testing::IsTrue());
   EditorApp& app = EditorShellTestAccess::App(shell);
@@ -452,9 +453,13 @@ TEST(EditorShellTest, EyedropperFollowsTheActiveSwatchThroughStrokeNoneAndFill) 
 
   clickWidget(kNone);
   expectPaint({.strokeIsActive = true, .fill = fill, .stroke = "none"});
+  // With the focus in the source, the next key would be text. The click takes the focus away.
+  ASSERT_THAT(FindSourceEditorWindow(), testing::NotNull());
+  ImGui::FocusWindow(FindSourceEditorWindow());
+  RunShellFrame(window, shell);
+  ASSERT_THAT(EditorShellTestAccess::Source(shell).isFocused(), testing::IsTrue());
   clickWidget(kFillSwatch);
   expectPaint({.strokeIsActive = false, .fill = fill, .stroke = "none"});
-  // The next key is a shortcut only if it does not go to the text of the document.
   EXPECT_THAT(EditorShellTestAccess::Source(shell).isFocused(), testing::IsFalse());
 
   DriveGlobalShortcut(shell, {ImGuiKey_I});
