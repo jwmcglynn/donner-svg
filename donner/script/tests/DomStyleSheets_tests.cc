@@ -218,6 +218,10 @@ INSTANTIATE_TEST_SUITE_P(
                        "     .join('|'); })(sheet.cssRules[1])",
                        "rect(0px, 1px, auto, 2px)|preserve-breaks|rect { clip: rect(0px, 1px, auto,"
                        " 2px); white-space-collapse: preserve-breaks; }"},
+        ExpressionCase{"UrlInARule",
+                       "((rule) => { rule.style.fill = 'url( #a )';"
+                       " return [rule.style.fill, rule.cssText].join('|'); })(sheet.cssRules[1])",
+                       R"(url("#a")|rect { fill: url("#a"); stroke: blue; })"},
         ExpressionCase{"StyleText",
                        "((rule) => { rule.style = 'fill: green; width: 5'; return rule.cssText; })"
                        "(sheet.cssRules[1])",
