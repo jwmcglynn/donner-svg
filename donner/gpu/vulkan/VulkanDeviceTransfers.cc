@@ -32,6 +32,33 @@
 
 namespace donner::gpu::vulkan {
 
+namespace {
+
+/// Makes the next transfer write to a range of a buffer wait for every earlier use of that range,
+/// so a draw or dispatch that still reads the buffer cannot see the new bytes.
+///
+/// @param api Entry points of the device.
+/// @param commandBuffer Command buffer to record into, outside a render pass.
+/// @param buffer Buffer that the transfer writes.
+/// @param offset First byte of the range.
+/// @param size Length of the range in bytes, or `VK_WHOLE_SIZE`.
+void RecordBarrierBeforeBufferWrite(const VulkanApi& api, VkCommandBuffer commandBuffer,
+                                    VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size) {
+  VkBufferMemoryBarrier barrier = {};
+  barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+  barrier.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+  barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.buffer = buffer;
+  barrier.offset = offset;
+  barrier.size = size;
+  api.vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &barrier, 0, nullptr);
+}
+
+}  // namespace
+
 Status VulkanDevice::onWriteBuffer(uint32_t slotIndex, uint64_t offsetBytes,
                                    std::span<const uint8_t> data) {
   DONNER_VULKAN_DEVICE_ENTRY();
@@ -89,18 +116,8 @@ Status VulkanDevice::Impl::encodePendingBufferWrites(EncodingState& state) {
     }
     std::memcpy(static_cast<uint8_t*>(state.bufferWriteStaging.allocation.mapped) + stagingOffset,
                 write.bytes.data(), write.bytes.size());
-    VkBufferMemoryBarrier beforeCopy = {};
-    beforeCopy.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-    beforeCopy.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    beforeCopy.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    beforeCopy.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    beforeCopy.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    beforeCopy.buffer = destination->buffer;
-    beforeCopy.offset = write.offsetBytes;
-    beforeCopy.size = write.bytes.size();
-    api->vkCmdPipelineBarrier(state.commandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &beforeCopy, 0,
-                              nullptr);
+    RecordBarrierBeforeBufferWrite(*api, state.commandBuffer, destination->buffer,
+                                   write.offsetBytes, write.bytes.size());
     const VkBufferCopy copy{stagingOffset, write.offsetBytes, write.bytes.size()};
     api->vkCmdCopyBuffer(state.commandBuffer, state.bufferWriteStaging.buffer, destination->buffer,
                          1, &copy);
@@ -738,10 +755,9 @@ Status VulkanDevice::Impl::encodeCopyTextureToBuffer(EncodingState& state,
     return GpuError{GpuErrorType::InvalidState,
                     "copyTextureToBuffer: source texture or destination buffer is missing"};
   }
-  // The shared validation enforces texel-size alignment; enforce 4-byte alignment on top,
-  // uniformly. Vulkan's buffer-image copy rules ("Copies to and from Buffer Memory")
-  // additionally require 4-byte-aligned bufferOffset for some queue/format combinations, so
-  // rejecting the rare sub-4-byte offset (possible only for R8) keeps every copy portable.
+  // SPEC: Vulkan, vkCmdCopyImageToBuffer: some combinations of queue and format need a bufferOffset
+  // that is a multiple of 4. The shared validation asks only for a multiple of the texel size,
+  // which is less for R8. Such an offset is refused for every queue, to keep copies portable.
   if (copy.layout.offsetBytes % 4 != 0) {
     return GpuError{
         GpuErrorType::Unsupported,
@@ -752,6 +768,7 @@ Status VulkanDevice::Impl::encodeCopyTextureToBuffer(EncodingState& state,
 
   transitionTexture(state.commandBuffer, copy.textureId.slotIndex, *texture,
                     TextureUsageKind::TransferRead);
+  RecordBarrierBeforeBufferWrite(*api, state.commandBuffer, buffer->buffer, 0, VK_WHOLE_SIZE);
 
   const uint32_t texelSize = TextureFormatBytesPerTexel(texture->format);
   VkBufferImageCopy copyRegion = {};
@@ -764,8 +781,8 @@ Status VulkanDevice::Impl::encodeCopyTextureToBuffer(EncodingState& state,
   api->vkCmdCopyImageToBuffer(state.commandBuffer, texture->image,
                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer->buffer, 1, &copyRegion);
 
-  // A CopyDst buffer may next be consumed through any other declared BufferUsage in this stream.
-  // Preserve host readback while making the write visible to draw, shader, and transfer commands.
+  // INVARIANT: The host and every later draw, dispatch and copy see the copied bytes, because a
+  // CopyDst buffer can have any other usage too.
   VkBufferMemoryBarrier bufferBarrier = {};
   bufferBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
   bufferBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
