@@ -6,8 +6,8 @@ first one starts at once and tests a commit that is no longer the newest one, an
 newest commit waits until it ends.
 
   wait    The first step of each workflow in WORKFLOWS, for the first attempt of a push to main.
-          Waits until the push is SETTLE_SECONDS old. A run that waited behind another one is
-          older than that and starts at once.
+          Waits until the push is SETTLE_SECONDS old, and LISTING_SECONDS more. A run that waited
+          behind another one is older than that and starts at once.
   cancel  The one step of main_settle.yml, which every push to main starts. Cancels the older runs
           that are still waiting when that push arrives. The concurrency group of each workflow
           then starts the run of the newest push, which waits in turn.
@@ -16,8 +16,10 @@ Both commands use the same rule, `superseded`. It looks only at the times at whi
 the runs, so they agree without talking to each other. A series of pushes cannot hold main back for
 longer than MAX_SERIES_SECONDS.
 
-An older run is cancelled only if the newer push has an unfinished run of the same workflow. Any
-failed request makes the run go on and test its commit: an error here costs time, never a test.
+An older run is cancelled only if the newer push has an unfinished run of the same workflow, and
+only until CANCEL_GRACE_SECONDS after its wait. A run that cannot read the list, or that nobody
+cancels, waits until that time has passed and then tests its commit. So an error costs time, and no
+run is cancelled after it has started its work.
 """
 
 from __future__ import annotations
@@ -34,9 +36,12 @@ from dataclasses import dataclass
 
 # How long a push waits for the next one.
 SETTLE_SECONDS = 120
+# How long a new run may be missing from GitHub's list. A run decides this long after its wait, so it
+# sees every push that came during the wait.
+LISTING_SECONDS = 15
 # After this time, the run of the newest push in a series starts without a wait.
 MAX_SERIES_SECONDS = 600
-# How long a superseded run waits for its cancellation before it tests its commit after all.
+# How long after its wait a superseded run can be cancelled. After that, it tests its commit.
 CANCEL_GRACE_SECONDS = 180
 POLL_SECONDS = 15
 
@@ -107,31 +112,37 @@ def list_runs(repository: str, workflow: str,
 def wait(run_id: int, runs: Callable[[], list[Run] | None], clock: Callable[[], float] = time.time,
          sleep: Callable[[float], None] = time.sleep) -> None:
     """Returns when the run `run_id` should start its work."""
-    known = runs()
-    own = next((run for run in known or () if run.id == run_id), None)
-    if known is None or own is None:
-        print("::warning::This run is not in the list of runs; starting without a wait.")
-        return
-    start = start_time(own, known)
-    while (remaining := start - clock()) > 0:
-        print(f"Waiting {remaining:.0f} s for more merges.", flush=True)
-        sleep(min(remaining, POLL_SECONDS))
-    give_up = clock() + CANCEL_GRACE_SECONDS
-    while superseded(own, runs() or ()):
-        if clock() >= give_up:
-            print("::warning::A newer run waits, but this one was not cancelled; starting.")
+    # The push is not newer than this moment, so after this time `cancel` leaves the run alone.
+    give_up = clock() + SETTLE_SECONDS + CANCEL_GRACE_SECONDS
+    while clock() < give_up:
+        known = runs()
+        own = next((run for run in known or () if run.id == run_id), None)
+        if known is None or own is None:
+            print("This run is not in the list of runs yet.", flush=True)
+            pause = POLL_SECONDS
+        elif (remaining := start_time(own, known) + LISTING_SECONDS - clock()) > 0:
+            print(f"Waiting {remaining:.0f} s for more merges.", flush=True)
+            pause = min(remaining, POLL_SECONDS)
+        elif superseded(own, known):
+            print("A newer run waits. This one is about to be cancelled.", flush=True)
+            pause = POLL_SECONDS
+        else:
+            print("No newer merge; starting.")
             return
-        print("A newer run waits. This one is about to be cancelled.", flush=True)
-        sleep(POLL_SECONDS)
-    print("No newer merge; starting.")
+        sleep(pause)
+    print("::warning::GitHub did not answer, or did not cancel this run for a newer one; starting.")
 
 
-def cancel(repository: str, gh: Callable[..., str | None] = _gh) -> None:
+def cancel(repository: str, gh: Callable[..., str | None] = _gh,
+           clock: Callable[[], float] = time.time) -> None:
     """Cancels the runs that a newer push superseded while they waited."""
     for workflow in WORKFLOWS:
         runs = list_runs(repository, workflow, gh)
         for run in runs or ():
             if run.finished or not superseded(run, runs):
+                continue
+            if clock() >= start_time(run, runs) + CANCEL_GRACE_SECONDS:
+                print(f"{workflow} run {run.number}: too late to cancel, it may have started")
                 continue
             done = gh("--method", "POST", f"repos/{repository}/actions/runs/{run.id}/cancel")
             print(f"{workflow} run {run.number}: "

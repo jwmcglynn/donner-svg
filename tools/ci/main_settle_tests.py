@@ -1,11 +1,14 @@
 """Simulates series of pushes to main with a fake clock and a fake GitHub."""
 
+import contextlib
 import datetime
+import io
 import json
 import unittest
 
 from tools.ci import main_settle
-from tools.ci.main_settle import CANCEL_GRACE_SECONDS, MAX_SERIES_SECONDS, SETTLE_SECONDS, Run
+from tools.ci.main_settle import (CANCEL_GRACE_SECONDS, LISTING_SECONDS, MAX_SERIES_SECONDS,
+                                  SETTLE_SECONDS, Run)
 
 START = 1_800_000_000
 
@@ -39,6 +42,22 @@ class Clock:
     @property
     def elapsed(self):
         return self.now - START
+
+
+def _cancelled(listings, clock):
+    """Returns the IDs of the runs that a push cancels, for `listings` by workflow file."""
+    cancelled = []
+
+    def gh(*args):
+        if args[:2] == ("--method", "POST"):
+            cancelled.append(int(args[2].removesuffix("/cancel").rsplit("/", 1)[1]))
+            return ""
+        path, _, query = args[0].partition("?")
+        assert "branch=main&event=push" in query, query
+        return listings.get(path.split("/")[-2], _listing())
+
+    main_settle.cancel("owner/repository", gh, clock)
+    return cancelled
 
 
 class RuleTest(unittest.TestCase):
@@ -88,7 +107,7 @@ class WaitTest(unittest.TestCase):
 
     def test_waits_for_the_rest_of_the_two_minutes(self):
         run = _run(5, 0)
-        self.assertEqual(self._wait(run, [[run]], Clock(9)), SETTLE_SECONDS)
+        self.assertEqual(self._wait(run, [[run]], Clock(9)), SETTLE_SECONDS + LISTING_SECONDS)
 
     def test_a_run_that_waited_behind_a_long_one_starts_at_once(self):
         run = _run(5, 0)
@@ -101,52 +120,70 @@ class WaitTest(unittest.TestCase):
         self.assertGreaterEqual(end, SETTLE_SECONDS + CANCEL_GRACE_SECONDS)
         self.assertLess(end, SETTLE_SECONDS + CANCEL_GRACE_SECONDS + 60)
 
-    def test_starts_without_an_answer_from_github(self):
+    def test_one_failed_request_changes_nothing(self):
         run = _run(5, 0)
-        self.assertEqual(self._wait(run, [None], Clock(5)), 5)
-        self.assertEqual(self._wait(run, [[_run(4, -500)]], Clock(5)), 5)
-        self.assertEqual(self._wait(run, [[run], None], Clock(5)), SETTLE_SECONDS)
+        for listings in ([None, [run]], [[_run(4, -500)], [run]], [[run], None, [run]]):
+            with self.subTest(listings=listings):
+                self.assertEqual(self._wait(run, listings, Clock(5)),
+                                 SETTLE_SECONDS + LISTING_SECONDS)
+
+    def test_starts_without_an_answer_only_when_it_cannot_be_cancelled_any_more(self):
+        older, newer = _run(5, 0), _run(6, 30)
+        for listings in ([None], [[newer]], [[older], None]):
+            with self.subTest(listings=listings):
+                clock = Clock(5)
+                end = self._wait(older, listings, clock)
+                self.assertLess(end, SETTLE_SECONDS + CANCEL_GRACE_SECONDS + 60)
+                self.assertEqual(_cancelled({"main.yml": _listing(older, newer)}, clock), [])
+
+    def test_a_run_is_never_cancelled_after_it_has_started(self):
+        older, cancelled = _run(5, 0), 0
+        # The newer push comes at any second, GitHub lists its run late, and that run cancels late.
+        for pushed in range(1, SETTLE_SECONDS + 60):
+            for listed in (0, LISTING_SECONDS // 2, LISTING_SECONDS):
+                newer, clock = _run(6, pushed), Clock(5)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    main_settle.wait(
+                        older.id, lambda: [newer, older]
+                        if clock.elapsed >= newer.created - START + listed else [older],
+                        clock, clock.sleep)
+                    for late in range(0, 2 * (SETTLE_SECONDS + CANCEL_GRACE_SECONDS), 10):
+                        when = Clock(pushed + late)
+                        if _cancelled({"main.yml": _listing(older, newer)}, when):
+                            cancelled += 1
+                            self.assertLess(when.elapsed, clock.elapsed, (pushed, listed, late))
+        self.assertGreater(cancelled, 0)
 
 
 class CancelTest(unittest.TestCase):
-    def _cancelled(self, listings):
-        """Returns the IDs of the runs that a push cancels, for `listings` by workflow file."""
-        cancelled = []
-
-        def gh(*args):
-            if args[:2] == ("--method", "POST"):
-                cancelled.append(int(args[2].removesuffix("/cancel").rsplit("/", 1)[1]))
-                return ""
-            workflow = args[0].split("/workflows/", 1)[1].split("/", 1)[0]
-            self.assertIn("branch=main&event=push", args[0])
-            return listings.get(workflow, _listing())
-
-        main_settle.cancel("owner/repository", gh)
-        return cancelled
-
     def test_seven_merges_in_eighty_seconds_leave_the_last_run(self):
         runs = [_run(number, number * 13) for number in range(7)]
         # The concurrency group has already replaced the runs between the first and the last one.
         runs = [runs[0]] + [_run(r.number, r.created - START, True) for r in runs[1:-1]] + runs[-1:]
-        self.assertEqual(self._cancelled({"main.yml": _listing(*runs)}), [runs[0].id])
+        self.assertEqual(_cancelled({"main.yml": _listing(*runs)}, Clock(80)), [runs[0].id])
 
     def test_a_run_that_tests_already_is_not_cancelled(self):
-        self.assertEqual(
-            self._cancelled({"main.yml": _listing(_run(5, 0), _run(6, SETTLE_SECONDS + 1))}), [])
+        runs = _listing(_run(5, 0), _run(6, SETTLE_SECONDS + 1))
+        self.assertEqual(_cancelled({"main.yml": runs}, Clock(SETTLE_SECONDS + 5)), [])
+
+    def test_a_late_cancellation_leaves_a_run_that_may_have_started(self):
+        runs, last = _listing(_run(5, 0), _run(6, 30)), SETTLE_SECONDS + CANCEL_GRACE_SECONDS
+        self.assertEqual(_cancelled({"main.yml": runs}, Clock(last - 1)), [1005])
+        self.assertEqual(_cancelled({"main.yml": runs}, Clock(last)), [])
 
     def test_reruns_are_neither_cancelled_nor_counted(self):
         first, rerun = _run(6, 30), _run(5, 0)
         both = json.dumps({"workflow_runs":
                            json.loads(_listing(first))["workflow_runs"]
                            + json.loads(_listing(rerun, attempt=2))["workflow_runs"]})
-        self.assertEqual(self._cancelled({"main.yml": both}), [])
+        self.assertEqual(_cancelled({"main.yml": both}, Clock(40)), [])
         self.assertEqual(main_settle.parse_runs(both), [first])
 
     def test_each_workflow_is_checked_even_if_one_cannot_be_read(self):
         pair = _listing(_run(5, 0), _run(6, 30))
         self.assertEqual(
-            self._cancelled({"cmake.yml": None, "gcc_consumer.yml": '{"message": "no"}',
-                             "main.yml": pair}), [1005])
+            _cancelled({"cmake.yml": None, "gcc_consumer.yml": '{"message": "no"}',
+                        "main.yml": pair}, Clock(40)), [1005])
 
 
 if __name__ == "__main__":
