@@ -4,6 +4,9 @@
 #include <gtest/gtest.h>
 
 #include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
 
 #include "donner/css/parser/tests/TokenTestUtils.h"
 
@@ -29,6 +32,26 @@ TEST(ValueParser, Basic) {
                                      TokenIsNumber(2, "2", NumberType::Integer)))));
   EXPECT_THAT(ValueParser::Parse("one two"),
               ElementsAre(TokenIsIdent("one"), TokenIsWhitespace(" "), TokenIsIdent("two")));
+}
+
+TEST(ValueParser, ParseWithinLimits) {
+  for (const std::string_view text :
+       {"", " ", " a  b ", "rgb(0, 1, 2", "a /* b */ c /*", "{a;b} !"}) {
+    EXPECT_THAT(ValueParser::ParseWithinLimits(text),
+                Optional(testing::ElementsAreArray(ValueParser::Parse(text))))
+        << text;
+  }
+}
+
+TEST(ValueParser, ParseWithinLimitsRejectsALargeValue) {
+  const auto nested = [](std::size_t depth) {
+    return std::string(depth, '(') + "a" + std::string(depth, ')');
+  };
+  EXPECT_THAT(ValueParser::ParseWithinLimits(nested(64)), Optional(testing::SizeIs(1)));
+  EXPECT_THAT(ValueParser::ParseWithinLimits(nested(65)), Eq(std::nullopt));
+  EXPECT_THAT(ValueParser::ParseWithinLimits(std::string(16 * 1024, '+')),
+              Optional(testing::SizeIs(16 * 1024)));
+  EXPECT_THAT(ValueParser::ParseWithinLimits(std::string(16 * 1024 + 1, '+')), Eq(std::nullopt));
 }
 
 TEST(ValueParser, ParseResolution) {

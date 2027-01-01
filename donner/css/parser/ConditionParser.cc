@@ -533,11 +533,27 @@ private:
   bool hasUnknownPart_ = false;
 };
 
-bool IsSelectorSupported(const Selector& selector);
+/// What a supports condition is tested with.
+struct SupportsContext {
+  SupportsDeclarationFn supportsDeclaration;
+  bool canHavePrefixes;  ///< Whether `@namespace` rules can declare a prefix in a selector.
+};
+
+bool IsSelectorSupported(const Selector& selector, const SupportsContext& context);
+
+/// Whether \p simple names a namespace with a prefix. `*|a` and `|a` do not.
+bool HasNamespacePrefix(const CompoundSelector::Entry& simple) {
+  if (const auto* type = std::get_if<TypeSelector>(&simple)) {
+    return type->namespaceMatch == TypeNamespaceMatch::Prefixed;
+  }
+  const auto* attribute = std::get_if<AttributeSelector>(&simple);
+  return attribute != nullptr && !attribute->name.name.namespacePrefix.empty() &&
+         attribute->name.name.namespacePrefix != "*";
+}
 
 /// Whether every argument of a pseudo-class survived parsing. The forgiving pseudo-classes drop the
 /// arguments they do not understand, but `selector()` tests whether all of them are understood.
-bool HasSupportedArguments(const PseudoClassSelector& pseudo) {
+bool HasSupportedArguments(const PseudoClassSelector& pseudo, const SupportsContext& context) {
   if (!pseudo.selector) {
     return true;
   }
@@ -551,25 +567,28 @@ bool HasSupportedArguments(const PseudoClassSelector& pseudo) {
       return false;
     }
   }
-  return IsSelectorSupported(*pseudo.selector);
+  return IsSelectorSupported(*pseudo.selector, context);
 }
 
-bool IsSelectorSupported(const Selector& selector) {
-  return std::ranges::all_of(selector.entries, [](const ComplexSelector& complex) {
-    return complex.isValid() && std::ranges::all_of(complex.entries, [](const auto& entry) {
-             return std::ranges::all_of(entry.compoundSelector.entries, [](const auto& simple) {
-               const auto* pseudo = std::get_if<PseudoClassSelector>(&simple);
-               return !pseudo || HasSupportedArguments(*pseudo);
-             });
+bool IsSelectorSupported(const Selector& selector, const SupportsContext& context) {
+  const auto isSupported = [&context](const CompoundSelector::Entry& simple) {
+    const auto* pseudo = std::get_if<PseudoClassSelector>(&simple);
+    return (context.canHavePrefixes || !HasNamespacePrefix(simple)) &&
+           (!pseudo || HasSupportedArguments(*pseudo, context));
+  };
+  return std::ranges::all_of(selector.entries, [&isSupported](const ComplexSelector& complex) {
+    return complex.isValid() &&
+           std::ranges::all_of(complex.entries, [&isSupported](const auto& entry) {
+             return std::ranges::all_of(entry.compoundSelector.entries, isSupported);
            });
   });
 }
 
 /// Evaluate `selector( <complex-selector> )`.
-bool SupportsSelector(Values argument) {
+bool SupportsSelector(Values argument, const SupportsContext& context) {
   const ParseResult<Selector> selector = SelectorParser::ParseComponents(argument);
   return selector.hasResult() && selector.result().entries.size() == 1 &&
-         IsSelectorSupported(selector.result());
+         IsSelectorSupported(selector.result(), context);
 }
 
 /// Evaluate a single declaration, or return std::nullopt if \p values are not one.
@@ -588,11 +607,19 @@ std::optional<bool> SupportsDeclaration(Values values, SupportsDeclarationFn sup
   return supportsDeclaration != nullptr && supportsDeclaration(declarations.front());
 }
 
+std::optional<bool> EvaluateSupports(Values condition, const SupportsContext& context);
+
+/// Evaluate a `<supports-condition>` or a single declaration.
+std::optional<bool> EvaluateSupportsOrDeclaration(Values values, const SupportsContext& context) {
+  const std::optional<bool> condition = EvaluateSupports(values, context);
+  return condition ? condition : SupportsDeclaration(values, context.supportsDeclaration);
+}
+
 std::optional<Truth> EvaluateSupportsInParens(const ComponentValue& value,
-                                              SupportsDeclarationFn supportsDeclaration) {
+                                              const SupportsContext& context) {
   if (const auto* function = std::get_if<Function>(&value.value)) {
     return ToTruth(function->name.equalsLowercase("selector") &&
-                   SupportsSelector(function->values));
+                   SupportsSelector(function->values, context));
   }
   const auto* contents = Parenthesized(value);
   if (!contents) {
@@ -600,7 +627,14 @@ std::optional<Truth> EvaluateSupportsInParens(const ComponentValue& value,
   }
   // SPEC: CSS Conditional 3, section 6 (Feature queries): a block that is neither a condition nor a
   // declaration is <general-enclosed>, which is false rather than invalid.
-  return ToTruth(EvaluateImportSupports(*contents, supportsDeclaration).value_or(false));
+  return ToTruth(EvaluateSupportsOrDeclaration(*contents, context).value_or(false));
+}
+
+std::optional<bool> EvaluateSupports(Values condition, const SupportsContext& context) {
+  const std::optional<Truth> result = EvaluateCondition(
+      ConditionReader(condition), /*allowOr=*/true,
+      [&context](const ComponentValue& value) { return EvaluateSupportsInParens(value, context); });
+  return result ? std::optional(*result == Truth::True) : std::nullopt;
 }
 
 }  // namespace
@@ -631,20 +665,25 @@ MediaQueryResult EvaluateMediaQueryList(std::string_view query,
 
 std::optional<bool> EvaluateSupportsCondition(std::span<const ComponentValue> condition,
                                               SupportsDeclarationFn supportsDeclaration) {
-  const std::optional<Truth> result =
-      EvaluateCondition(ConditionReader(condition), /*allowOr=*/true,
-                        [supportsDeclaration](const ComponentValue& value) {
-                          return EvaluateSupportsInParens(value, supportsDeclaration);
-                        });
-  return result ? std::optional(*result == Truth::True) : std::nullopt;
+  return EvaluateSupports(condition,
+                          {.supportsDeclaration = supportsDeclaration, .canHavePrefixes = true});
+}
+
+std::optional<bool> EvaluateSupportsCondition(std::string_view condition,
+                                              SupportsDeclarationFn supportsDeclaration) {
+  const std::optional<std::vector<ComponentValue>> values =
+      ValueParser::ParseWithinLimits(condition);
+  if (!values) {
+    return std::nullopt;
+  }
+  return EvaluateSupports(*values,
+                          {.supportsDeclaration = supportsDeclaration, .canHavePrefixes = false});
 }
 
 std::optional<bool> EvaluateImportSupports(std::span<const ComponentValue> argument,
                                            SupportsDeclarationFn supportsDeclaration) {
-  if (const auto condition = EvaluateSupportsCondition(argument, supportsDeclaration)) {
-    return condition;
-  }
-  return SupportsDeclaration(argument, supportsDeclaration);
+  return EvaluateSupportsOrDeclaration(
+      argument, {.supportsDeclaration = supportsDeclaration, .canHavePrefixes = true});
 }
 
 }  // namespace donner::css::parser
