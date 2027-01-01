@@ -435,7 +435,7 @@ private:
     return PsdImportError{PsdImportErrorCode::OutputTooLarge, 0,
                           "The SVG of this file would be larger than the limit of " +
                               std::to_string(options_.limits.maxOutputSvgBytes / 1024) +
-                              " KiB. Merge layers and try again"};
+                              " KiB. Make the picture smaller"};
   }
 
   bool appendTo(std::string* target, std::string_view chunk) {
