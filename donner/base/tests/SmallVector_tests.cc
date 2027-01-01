@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 
 namespace donner {
 
@@ -850,6 +851,70 @@ TEST(SmallVector, MovePushBackReserveAndOverAlignedTypes) {
   for (std::uint64_t i = 0; i < 6; ++i) {
     aligned.push_back(OverAligned{i});
     EXPECT_EQ(reinterpret_cast<std::uintptr_t>(&aligned[static_cast<std::size_t>(i)]) % 64u, 0u);
+  }
+}
+
+TEST(SmallVector, AddsItsOwnElements) {
+  const std::string a(40, 'a');
+  const std::string b(40, 'b');
+
+  {
+    SCOPED_TRACE("Growth from the inline storage to the heap");
+    SmallVector<std::string, 2> vec = {a, b};
+    vec.push_back(vec[0]);
+    EXPECT_THAT(vec, ElementsAre(a, b, a));
+  }
+
+  {
+    SCOPED_TRACE("Growth on the heap");
+    SmallVector<std::string, 1> vec = {a, b};
+    ASSERT_EQ(vec.size(), vec.capacity());
+    vec.push_back(vec[0]);
+    EXPECT_THAT(vec, ElementsAre(a, b, a));
+  }
+
+  {
+    SCOPED_TRACE("emplace_back()");
+    SmallVector<std::string, 2> vec = {a, b};
+    EXPECT_EQ(vec.emplace_back(vec[1]), b);
+    EXPECT_THAT(vec, ElementsAre(a, b, b));
+  }
+
+  {
+    SCOPED_TRACE("Move of an element");
+    SmallVector<std::string, 2> vec = {a, b};
+    vec.push_back(std::move(vec[0]));
+    ASSERT_EQ(vec.size(), 3u);
+    EXPECT_EQ(vec[1], b);
+    EXPECT_EQ(vec[2], a);
+  }
+}
+
+TEST(SmallVector, InsertsItsOwnElements) {
+  const std::string a(40, 'a');
+  const std::string b(40, 'b');
+
+  {
+    SCOPED_TRACE("Without growth");
+    SmallVector<std::string, 4> vec = {a, b};
+    vec.insert(vec.begin(), vec[1]);
+    EXPECT_THAT(vec, ElementsAre(b, a, b));
+  }
+
+  {
+    SCOPED_TRACE("With growth");
+    SmallVector<std::string, 2> vec = {a, b};
+    vec.insert(vec.begin(), vec[1]);
+    EXPECT_THAT(vec, ElementsAre(b, a, b));
+  }
+
+  {
+    SCOPED_TRACE("Move of an element");
+    SmallVector<std::string, 4> vec = {a, b};
+    vec.insert(vec.begin(), std::move(vec[1]));
+    ASSERT_EQ(vec.size(), 3u);
+    EXPECT_EQ(vec[0], b);
+    EXPECT_EQ(vec[1], a);
   }
 }
 
