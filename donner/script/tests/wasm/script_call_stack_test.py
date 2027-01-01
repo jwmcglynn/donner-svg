@@ -187,6 +187,22 @@ class ScriptCallStackTest(unittest.TestCase):
             "donner/script/QuickJsCallStack.cc again, and make it larger. If the version of Node or "
             "the engine changed, check MORE_BYTES_FOR_FUNCTION in this file and kBytesPerCall too.")
 
+    def _check_listener_error(self, caught, reports):
+        """Checks one start of the script listenerError. Returns how it ended."""
+        # Without "Script error" and the line.
+        texts = [report.partition(": ")[2] for report in re.findall(r"\[(.*?)\]", reports)]
+        if caught == "undefined":
+            # The script got no error. So the innermost listener could not start, or the text of
+            # what it threw could not be made. This is reported first.
+            self.assertRegex(texts.pop(0) if texts else "", STACK_ERROR + "|" + NO_TEXT, reports)
+            end = NO_TEXT if NO_TEXT in reports else "reported"
+        else:
+            self.assertRegex(caught, STACK_ERROR, reports)
+            end = "caught"
+        # All other objects have their own text, which is empty.
+        self.assertEqual("".join(texts), "", reports)
+        return end
+
     def test_listener_error_reports_from_every_depth(self):
         if not _runs_in_shard(0):
             self.skipTest("Another shard runs this")
@@ -198,20 +214,8 @@ class ScriptCallStackTest(unittest.TestCase):
             self.assertTrue(starts, transcript)
             ends = collections.Counter()
             for calls, caught, reports in starts:
-                # Without "Script error" and the line.
-                texts = [report.partition(": ")[2] for report in re.findall(r"\[(.*?)\]", reports)]
                 with self.subTest(factor=factor, calls=calls):
-                    if caught == "undefined":
-                        # The script got no error. So the innermost listener could not start, or the
-                        # text of what it threw could not be made. This is reported first.
-                        self.assertRegex(texts.pop(0) if texts else "", STACK_ERROR + "|" + NO_TEXT,
-                                         reports)
-                        ends[NO_TEXT if NO_TEXT in reports else "reported"] += 1
-                    else:
-                        self.assertRegex(caught, STACK_ERROR, reports)
-                        ends["caught"] += 1
-                    # All other objects have their own text, which is empty.
-                    self.assertEqual("".join(texts), "", reports)
+                    ends[self._check_listener_error(caught, reports)] += 1
             print("Ends of listenerError with %s times the limit, from %d depths: %s" %
                   (factor, len(starts), dict(ends)))
             # The last script had too little stack to send an event, so no depth is missing.
