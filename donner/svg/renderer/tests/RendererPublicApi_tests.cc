@@ -2356,6 +2356,47 @@ TEST(RendererPublicApiTest, ExternalUseHonorsTransformBoxFillBox) {
   }
 }
 
+// Uses of two nested groups of one file, whose transforms both depend on the bounds of their
+// content. The transform of the outer group applies to a use of that group only, in each order.
+TEST(RendererPublicApiTest, ExternalUsesOfNestedTransformBoxesAreIndependent) {
+  constexpr std::string_view kSvg = R"(<svg xmlns="http://www.w3.org/2000/svg")";
+  const std::string target = R"svg(
+      <style>g { transform-box: fill-box; transform-origin: 50% 50% }</style>
+      <g id="outer" transform="scale(.5)">
+        <g id="inner" transform="scale(.5)">
+          <rect x="4" y="4" width="16" height="8" fill="blue"/>
+        </g>
+      </g>)svg";
+  const auto host = [&](const std::string& defs, const std::string& file) {
+    const std::string inner = "<use href=\"" + file + "#inner\"/>";
+    const std::string outer = "<use href=\"" + file + "#outer\"/>";
+    return std::string(kSvg) + R"( width="96" height="32"><defs>)" + defs + "</defs>" + inner +
+           R"(<svg x="32" width="32" height="32">)" + outer + "</svg>" +
+           R"(<svg x="64" width="32" height="32">)" + inner + "</svg></svg>";
+  };
+  auto fixture =
+      MakeExternalUseFixture(host("", "external.svg"),
+                             std::string(kSvg) + R"( width="32" height="32">)" + target + "</svg>");
+  const RendererBitmap expected =
+      RenderInlineDocument(std::string(kSvg) + R"( width="96" height="32">
+      <g fill="blue">
+        <rect x="8" y="6" width="8" height="4"/>
+        <rect x="42" y="7" width="4" height="2"/>
+        <rect x="72" y="6" width="8" height="4"/>
+      </g></svg>)");
+  editor::tests::CompareBitmapToBitmap(RenderInlineDocument(host(target, "")), expected,
+                                       "nested_transform_boxes_of_the_same_document",
+                                       editor::tests::PixelmatchIdentityParams());
+  Renderer renderer;
+  for (const std::string_view frame : {"first frame", "second frame"}) {
+    SCOPED_TRACE(frame);
+    renderer.draw(fixture.document);
+    editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()), expected,
+                                         "nested_transform_boxes_of_another_file",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // The same for a `<use>` in the content of a pattern or a mask, whose viewport is the one around
 // the definition.
 TEST(RendererPublicApiTest, ExternalUseTransformsInAPatternOrAMaskOfTheHost) {
