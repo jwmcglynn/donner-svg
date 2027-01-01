@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
@@ -1886,6 +1887,55 @@ TEST(PathOpsTest, FilledPathIntersectsRectRespectsEvenOddCancellation) {
 
   EXPECT_FALSE(FilledPathIntersectsRect(canceledBar, FillRule::EvenOdd, Transform2d(), marquee));
   EXPECT_TRUE(FilledPathIntersectsRect(canceledBar, FillRule::NonZero, Transform2d(), marquee));
+}
+
+/// A closed path through points all over a square of about 100 by 100 units.
+/// @param segments Number of segments. @param addSegment Adds one that ends at a point.
+Path TangledPath(int segments,
+                 const std::function<void(PathBuilder&, const Vector2d& end)>& addSegment) {
+  PathBuilder builder;
+  builder.moveTo({0, 0});
+  for (int i = 1; i <= segments; ++i) {
+    addSegment(builder, Vector2d(i * 41 % 101, i * 66 % 97));
+  }
+  return builder.closePath().build();
+}
+
+/// @test A rectangle with filled area in it is found between the edges of a path whose whole
+/// intersection with the rectangle exceeds the caps of \ref ApplyPathBoolean.
+TEST(PathOpsTest, FilledPathIntersectsRectFindsAreaOfAPathOverTheBooleanCaps) {
+  const Path lines =
+      TangledPath(129, [](PathBuilder& builder, const Vector2d& end) { builder.lineTo(end); });
+  const Path curves = TangledPath(48, [](PathBuilder& builder, const Vector2d& end) {
+    builder.curveTo({end.y, 100 - end.x}, {100 - end.y, end.x}, end);
+  });
+  for (const auto& [path, rect] : {std::pair(lines, Box2d::FromXYWH(10, 90, 2, 2)),
+                                   std::pair(curves, Box2d::FromXYWH(85, 55, 5, 5))}) {
+    SCOPED_TRACE(rect);
+    ASSERT_THAT(FindFilledArea(path, FillRule::NonZero, Transform2d(), rect).bounds,
+                testing::Ne(std::nullopt));
+    EXPECT_THAT(FilledPathIntersectsRect(path, FillRule::NonZero, Transform2d(), rect),
+                testing::IsTrue());
+  }
+}
+
+/// @test A rectangle with filled area in it is found if \ref ApplyPathBoolean cannot close the
+/// outline of that area. The curves lie so close together that rounding mixes up their ends.
+TEST(PathOpsTest, FilledPathIntersectsRectFindsAreaBetweenCurvesThatNearlyCoincide) {
+  PathBuilder builder;
+  builder.moveTo({0, 0});
+  for (int i = 1; i <= 24; ++i) {
+    const double offset = i * 2e-7;
+    builder.curveTo({0, 100 + offset}, {100, -offset}, {100, 100});
+    builder.curveTo({100, offset}, {0, 100 - offset}, {0, 0});
+  }
+  const Path path = builder.build();
+  const Box2d rect = Box2d::FromXYWH(0, 20, 30, 30);
+
+  ASSERT_THAT(FindFilledArea(path, FillRule::NonZero, Transform2d(), rect).bounds,
+              testing::Ne(std::nullopt));
+  EXPECT_THAT(FilledPathIntersectsRect(path, FillRule::NonZero, Transform2d(), rect),
+              testing::IsTrue());
 }
 
 /// Matches the \ref FilledArea of a path that is not too complex.
