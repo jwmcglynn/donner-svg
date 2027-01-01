@@ -1,5 +1,6 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <time.h>
 
 #include <algorithm>
 #include <array>
@@ -7,7 +8,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#include <ctime>
 #include <iostream>
 #include <map>
 #include <numeric>
@@ -181,10 +181,13 @@ bool HasTilePayload(const CompositorTile& tile) {
   return !tile.bitmap.empty() || tile.textureSnapshot != nullptr;
 }
 
-/// Processor time that this process has used, in milliseconds. It stands still while the machine
-/// runs something else, so unlike elapsed time it shows only the work of a frame.
-double ProcessCpuMs() {
-  return 1000.0 * static_cast<double>(std::clock()) / CLOCKS_PER_SEC;
+/// Processor time that the calling thread has used, in milliseconds. It stands still while the
+/// machine runs something else, so unlike elapsed time it shows only the work of a frame. The time
+/// of the whole process would also count other threads, such as those of a graphics driver.
+double ThreadCpuMs() {
+  timespec time = {};
+  EXPECT_EQ(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time), 0);
+  return 1000.0 * static_cast<double>(time.tv_sec) + static_cast<double>(time.tv_nsec) / 1e6;
 }
 
 /// Elapsed times of the frames of a steady drag, in milliseconds. Shared machines sometimes stop a
@@ -8530,11 +8533,11 @@ TEST_F(CompositorGoldenTest, RealSplashDragLatencyOnTinySkia) {
   for (int i = 2; i <= kSteadyFrames + 1; ++i) {
     firstLetter->cast<SVGGraphicsElement>().setTransform(
         Transform2d::Translate(Vector2d(static_cast<double>(i) * 4.0, 0.0)));
-    const double cpuStartMs = ProcessCpuMs();
+    const double cpuStartMs = ThreadCpuMs();
     const auto tFrame = Clock::now();
     compositor.renderFrame(fullViewport);
     steadyFrameMs.push_back(elapsedMs(tFrame));
-    steadyMaxCpuMs = std::max(steadyMaxCpuMs, ProcessCpuMs() - cpuStartMs);
+    steadyMaxCpuMs = std::max(steadyMaxCpuMs, ThreadCpuMs() - cpuStartMs);
   }
   const SteadyFrameTimes steady = SummarizeSteadyFrames(steadyFrameMs);
   const auto countersAfterSteady = compositor.fastPathCountersForTesting();
@@ -8644,11 +8647,11 @@ TEST_F(CompositorGoldenTest, RealSplashBlueCenterBurstEllipseDragLatency) {
   for (int i = 2; i <= kSteadyFrames + 1; ++i) {
     burstEllipse->cast<SVGGraphicsElement>().setTransform(
         Transform2d::Translate(Vector2d(static_cast<double>(i) * 4.0, 0.0)));
-    const double cpuStartMs = ProcessCpuMs();
+    const double cpuStartMs = ThreadCpuMs();
     const auto tFrame = Clock::now();
     compositor.renderFrame(fullViewport);
     steadyFrameMs.push_back(elapsedMs(tFrame));
-    steadyMaxCpuMs = std::max(steadyMaxCpuMs, ProcessCpuMs() - cpuStartMs);
+    steadyMaxCpuMs = std::max(steadyMaxCpuMs, ThreadCpuMs() - cpuStartMs);
   }
   const auto countersAfterSteady = compositor.fastPathCountersForTesting();
   const SteadyFrameTimes steady = SummarizeSteadyFrames(steadyFrameMs);
