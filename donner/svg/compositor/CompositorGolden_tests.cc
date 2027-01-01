@@ -9607,6 +9607,9 @@ struct BoxTransformLayerCase {
   const char* name;         ///< Case name.
   std::string_view source;  ///< Document of 200x100 units.
   bool dragged;             ///< Whether `#moved` has a layer of its own, as in a drag.
+  /// Whether `#group` has a layer that lies inside the canvas. A move of the group can then shift
+  /// the old pixels of the layer.
+  bool groupLayerInsideCanvas = false;
 };
 
 void PrintTo(const BoxTransformLayerCase& value, std::ostream* os) {
@@ -9633,6 +9636,14 @@ TEST_P(CompositorBoxTransformTest, MovedShapeMovesItsGroupAsInAFreshRender) {
     ASSERT_THAT(compositor.promoteEntity(moved, InteractionHint::ActiveDrag),
                 testing::Eq(CompositorController::PromoteResult::PromotedLayer));
     compositor.renderFrame(viewport);
+  }
+  if (item.groupLayerInsideCanvas) {
+    const Entity group = document.querySelector("#group")->unsafeEntityHandle().entity();
+    const CompositorLayer* layer = compositor.findLayerForTest(group);
+    ASSERT_THAT(layer, testing::NotNull());
+    ASSERT_TRUE(layer->hasRenderablePayload());
+    ASSERT_TRUE(layer->payloadRaster().has_value());
+    ASSERT_EQ(layer->payloadRaster()->clippedCanvasEdges, CompositorLayer::kClipEdgeNone);
   }
   for (const Vector2d& move : {Vector2d(8, 4), Vector2d(20, -4)}) {
     const std::string label =
@@ -9664,7 +9675,8 @@ INSTANTIATE_TEST_SUITE_P(
               </g>
             </svg>)svg",
                               /*dragged=*/true},
-        // The group has the layer, so its old pixels could move with its new transform.
+        // The mask covers the canvas, so the layer of the group does too. It is drawn again when
+        // the group moves, because its old pixels end at the edges of the canvas.
         BoxTransformLayerCase{"masked_group", R"svg(
             <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
               <defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="100">
@@ -9675,7 +9687,45 @@ INSTANTIATE_TEST_SUITE_P(
                 <rect id="moved" x="80" y="20" width="20" height="16" fill="teal"/>
               </g>
             </svg>)svg",
-                              /*dragged=*/false}),
+                              /*dragged=*/false},
+        // The layer lies inside the canvas, so its old pixels could move with the group. In them,
+        // `#moved` has its old distance to the other shape.
+        BoxTransformLayerCase{"small_mask_group", R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <defs><mask id="m" maskUnits="userSpaceOnUse" x="50" y="10" width="80" height="50">
+                <rect x="50" y="10" width="80" height="50" fill="white"/></mask></defs>
+              <rect width="200" height="100" fill="white"/>
+              <g id="group" mask="url(#m)"
+                 style="transform-box: fill-box; transform: translate(25%, 25%)">
+                <rect x="60" y="20" width="12" height="12" fill="orange"/>
+                <rect id="moved" x="80" y="20" width="20" height="16" fill="teal"/>
+              </g>
+            </svg>)svg",
+                              /*dragged=*/false, /*groupLayerInsideCanvas=*/true},
+        // As above, without a mask.
+        BoxTransformLayerCase{"isolated_group", R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <rect width="200" height="100" fill="white"/>
+              <g id="group" style="isolation: isolate; transform-box: fill-box;
+                                   transform: translate(25%, 25%)">
+                <rect x="60" y="20" width="12" height="12" fill="orange"/>
+                <rect id="moved" x="80" y="20" width="20" height="16" fill="teal"/>
+              </g>
+            </svg>)svg",
+                              /*dragged=*/false, /*groupLayerInsideCanvas=*/true},
+        // `#moved` stays inside the bounds of the group, so the group keeps its place and only its
+        // content changes.
+        BoxTransformLayerCase{"move_inside_bounds", R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <rect width="200" height="100" fill="white"/>
+              <g id="group" style="isolation: isolate; transform-box: fill-box;
+                                   transform: translate(25%, 25%)">
+                <rect x="60" y="16" width="12" height="12" fill="orange"/>
+                <rect id="moved" x="80" y="30" width="20" height="16" fill="teal"/>
+                <rect x="128" y="64" width="12" height="12" fill="purple"/>
+              </g>
+            </svg>)svg",
+                              /*dragged=*/false, /*groupLayerInsideCanvas=*/true}),
     [](const testing::TestParamInfo<BoxTransformLayerCase>& info) {
       return std::string(info.param.name);
     });
