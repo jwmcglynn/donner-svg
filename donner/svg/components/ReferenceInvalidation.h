@@ -52,6 +52,11 @@ struct ReferenceInvalidationBudget {
  *   DirtyFlagsComponent::ReferencedContent. The paints of `::first-line` and `::first-letter`
  *   count for the text they apply to.
  *
+ * It also marks each element whose `transform-box` is the box of its content, if an element in it,
+ * or the source of a `<use>` copy in it, changed in a way that can change that box. Its transform
+ * follows the box, so the element moves with everything in it. It gets the transform flags and
+ * \ref DirtyFlagsComponent::ReferencedContent.
+ *
  * A marked element is itself a change for the `feImage`, `<use>`, clip path, mask, and paint-server
  * references.
  *

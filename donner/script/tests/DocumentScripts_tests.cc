@@ -16,6 +16,7 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLParser.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/DomEvent.h"
 #include "donner/svg/SVGAnimationElement.h"
 #include "donner/svg/SVGDocument.h"
@@ -23,6 +24,7 @@
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/RendererImage.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/source/SourceView.h"
 
@@ -35,6 +37,7 @@ using svg::SVGElement;
 using svg::parser::SVGParser;
 using testing::ElementsAre;
 using testing::Eq;
+using testing::Gt;
 using testing::HasSubstr;
 using testing::IsEmpty;
 using testing::Not;
@@ -669,6 +672,41 @@ TEST_F(DocumentScriptsTest, FocusSeesChangesOfDisplayAtOnce) {
   EXPECT_EQ(Log(document),
             "start true;attribute false;without attribute true;rule false;other class true;"
             "variable false;other variable true;");
+}
+
+TEST_F(DocumentScriptsTest, DrawAfterAScriptResizesAChildMatchesANewDocument) {
+  // The group turns around a corner of its bounds, which change with the width of the child.
+  const auto source = [](std::string_view width) {
+    return Source(R"svg(<g style="transform-box: fill-box; transform-origin: 100% 0;
+                                  transform: rotate(30deg)">
+                          <rect x="10" y="20" width="8" height="8" fill="orange"/>
+                          <rect id="child" x="22" y="20" height="8" fill="teal" width=")svg" +
+                      std::string(width) + R"svg("/></g>
+                        <script>
+                          document.getElementById('root').addEventListener('click', () => {
+                            document.getElementById('child').setAttribute('width', '24');
+                          });
+                        </script>)svg",
+                  "width=\"64\" height=\"64\"");
+  };
+  const auto draw = [](svg::Renderer& renderer, SVGDocument& document) {
+    renderer.draw(document);
+    return renderer.takeSnapshot();
+  };
+  svg::Renderer expectedRenderer;
+  SVGDocument expectedDocument = parse(source("24"));
+  const svg::RendererBitmap expected = draw(expectedRenderer, expectedDocument);
+
+  svg::Renderer renderer;
+  SVGDocument document = parse(source("8"));
+  ASSERT_THAT(editor::tests::IdentityMismatchCount(draw(renderer, document), expected,
+                                                   "script_resizes_child_premise"),
+              Gt(0))
+      << "Premise: the width changes the picture";
+  Send(document, "root", "click");
+
+  editor::tests::CompareBitmapToBitmap(draw(renderer, document), expected, "script_resizes_child",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(DocumentScriptsTest, DrawAfterFocusShowsTheChangedDocument) {
