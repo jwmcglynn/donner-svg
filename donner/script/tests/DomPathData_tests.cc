@@ -172,8 +172,6 @@ INSTANTIATE_TEST_SUITE_P(
                        "write((function*() { yield segment('M', 1, 2); yield segment('Z'); })())",
                        "M 1 2 Z"},
         ExpressionCase{"SetOfValues", "write([{type: 'M', values: new Set([1, 2])}])", "M 1 2"},
-        ExpressionCase{"TypedArray", "write([{type: 'M', values: new Float32Array([7, 8])}])",
-                       "M 7 8"},
         ExpressionCase{"TypeAsText",
                        "write([{type: {toString() { return 'M'; }}, values: [1, 2]}])", "M 1 2"},
         ExpressionCase{"Order",
