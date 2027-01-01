@@ -1309,15 +1309,12 @@ Expected<ByteReader, PsdImportError> ReadLayerInfoSection(ByteReader* lmi) {
   return *section;
 }
 
-/// Reads the layer count, whose sign says whether the flat picture has transparency.
-Expected<size_t, PsdImportError> ReadLayerCount(ByteReader* layerInfo, PsdDocument* doc) {
-  const auto signedLayerCount = layerInfo->readI16BE();
-  if (!signedLayerCount) {
-    return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection,
-                                 layerInfo->absoluteOffset(), "Truncated layer count"));
+/// Reads from the sign of the layer count whether the flat picture has transparency. Takes a copy
+/// of the reader, so that the layers can still be read.
+void ReadMergedAlpha(ByteReader layerInfo, PsdDocument* doc) {
+  if (const auto signedLayerCount = layerInfo.readI16BE()) {
+    doc->hasMergedAlpha = *signedLayerCount < 0;
   }
-  doc->hasMergedAlpha = (*signedLayerCount < 0);
-  return static_cast<size_t>(std::abs(static_cast<int32_t>(*signedLayerCount)));
 }
 
 /// Parses the layer count, records and channel data. Does nothing if \p layerInfo is empty.
@@ -1328,15 +1325,17 @@ Expected<void, PsdImportError> ParseLayerInfo(ByteReader* layerInfo,
   if (layerInfo->remaining() == 0) {
     return {};
   }
-  const auto layerCount = ReadLayerCount(layerInfo, doc);
-  if (!layerCount) {
-    return Unexpected(layerCount.error());
+  const auto signedLayerCount = layerInfo->readI16BE();
+  if (!signedLayerCount) {
+    return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection,
+                                 layerInfo->absoluteOffset(), "Truncated layer count"));
   }
-  if (*layerCount > options.limits.maxLayers) {
+  const auto layerCount = static_cast<size_t>(std::abs(static_cast<int32_t>(*signedLayerCount)));
+  if (layerCount > options.limits.maxLayers) {
     return Unexpected(LayerError(PsdImportErrorCode::LimitExceeded, layerInfo->absoluteOffset(),
                                  "Layer count exceeds configured limit"));
   }
-  return ReadLayerRecordsAndChannels(layerInfo, *layerCount, options, descriptorBudget,
+  return ReadLayerRecordsAndChannels(layerInfo, layerCount, options, descriptorBudget,
                                      totalDecompressedBytes, doc);
 }
 
@@ -1360,6 +1359,7 @@ Expected<std::optional<ByteReader>, PsdImportError> ReadGlobalBlocks(
                            if (block.key == "Lr16" && doc->bitDepth == 16) {
                              if (!deepLayers && HasLayerCount(block.payload)) {
                                deepLayers = ByteReader(block.payload, block.offset);
+                               ReadMergedAlpha(*deepLayers, doc);
                              }
                              return {};
                            }
@@ -1373,25 +1373,24 @@ Expected<std::optional<ByteReader>, PsdImportError> ReadGlobalBlocks(
   return deepLayers;
 }
 
-/// Parses the layers of a 16-bit file. On an error, leaves \p doc without layers, so that the
-/// import uses the flat picture.
-void ParseDeepLayers(ByteReader* deepLayers, const PsdImportOptions& options,
-                     PsdDescriptorBudget* descriptorBudget, size_t* totalDecompressedBytes,
-                     PsdDocument* doc) {
+/// Parses the layers. On an error, leaves \p doc without layers, so that the import uses the flat
+/// picture.
+void ParseLayersOrUseFlatPicture(ByteReader* layerInfo, const PsdImportOptions& options,
+                                 PsdDescriptorBudget* descriptorBudget,
+                                 size_t* totalDecompressedBytes, PsdDocument* doc) {
   const auto warningCount = static_cast<std::ptrdiff_t>(doc->warnings.size());
   const auto status =
-      ParseLayerInfo(deepLayers, options, descriptorBudget, totalDecompressedBytes, doc);
+      ParseLayerInfo(layerInfo, options, descriptorBudget, totalDecompressedBytes, doc);
   if (status) {
-    doc->hasDeepLayers = true;
     return;
   }
   doc->layers.clear();
   doc->warnings.erase(doc->warnings.begin() + warningCount, doc->warnings.end());
   *totalDecompressedBytes = 0;
-  AddWarning(&doc->warnings, options.limits, "unreadable_layers",
-             "Imported one flat picture, because the 16-bit layers could not be read: " +
-                 status.error().message);
-  doc->deepLayerError = status.error();
+  AddWarning(
+      &doc->warnings, options.limits, "unreadable_layers",
+      "Imported one flat picture, because the layers could not be read: " + status.error().message);
+  doc->layerError = status.error();
 }
 
 /// Skips the global layer mask, if \p lmi still holds one.
@@ -1407,9 +1406,11 @@ Expected<void, PsdImportError> SkipGlobalMask(ByteReader* lmi) {
   return {};
 }
 
-Expected<void, PsdImportError> ParseLayerAndMaskSection(
-    ByteReader* reader, const PsdImportOptions& options, PsdDescriptorBudget* descriptorBudget,
-    size_t* totalDecompressedBytes, DeepLayerMode deepLayerMode, PsdDocument* doc) {
+Expected<void, PsdImportError> ParseLayerAndMaskSection(ByteReader* reader,
+                                                        const PsdImportOptions& options,
+                                                        PsdDescriptorBudget* descriptorBudget,
+                                                        size_t* totalDecompressedBytes,
+                                                        LayerMode layerMode, PsdDocument* doc) {
   const auto layerMaskLen = reader->readU32BE();
   if (!layerMaskLen) {
     return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection,
@@ -1433,6 +1434,7 @@ Expected<void, PsdImportError> ParseLayerAndMaskSection(
   if (!layerInfo) {
     return Unexpected(std::move(layerInfo).error());
   }
+  ReadMergedAlpha(*layerInfo, doc);
   if (auto status = SkipGlobalMask(&*lmiOpt); !status) {
     return status;
   }
@@ -1440,15 +1442,11 @@ Expected<void, PsdImportError> ParseLayerAndMaskSection(
   if (!deepLayers.has_value()) {
     return Unexpected(std::move(deepLayers).error());
   }
-  if (*deepLayers) {
-    if (deepLayerMode == DeepLayerMode::Read) {
-      ParseDeepLayers(&**deepLayers, options, descriptorBudget, totalDecompressedBytes, doc);
-    } else {
-      (void)ReadLayerCount(&**deepLayers, doc);
-    }
-    return {};
+  if (layerMode == LayerMode::Read) {
+    ByteReader layers = deepLayers->value_or(*layerInfo);
+    ParseLayersOrUseFlatPicture(&layers, options, descriptorBudget, totalDecompressedBytes, doc);
   }
-  return ParseLayerInfo(&*layerInfo, options, descriptorBudget, totalDecompressedBytes, doc);
+  return {};
 }
 
 Expected<void, PsdImportError> ValidateTopLevelInput(std::span<const uint8_t> bytes,
@@ -1504,7 +1502,7 @@ void AddWarning(std::vector<PsdImportWarning>* warnings, const PsdImportLimits& 
 
 Expected<PsdDocument, PsdImportError> ParsePsdDocument(std::span<const uint8_t> bytes,
                                                        const PsdImportOptions& options,
-                                                       DeepLayerMode deepLayerMode) {
+                                                       LayerMode layerMode) {
   if (auto valid = ValidateTopLevelInput(bytes, options.limits); !valid) {
     return Unexpected(std::move(valid).error());
   }
@@ -1525,14 +1523,14 @@ Expected<PsdDocument, PsdImportError> ParsePsdDocument(std::span<const uint8_t> 
   PsdDescriptorBudget descriptorBudget;
   size_t totalDecompressedBytes = 0;
   if (auto lmiStatus = ParseLayerAndMaskSection(&reader, options, &descriptorBudget,
-                                                &totalDecompressedBytes, deepLayerMode, &*doc);
+                                                &totalDecompressedBytes, layerMode, &*doc);
       !lmiStatus) {
     return Unexpected(std::move(lmiStatus).error());
   }
   if (doc->layers.empty()) {
     const auto picture = ParseMergedImageData(&reader, options, &totalDecompressedBytes, &*doc);
-    if (doc->deepLayerError && !doc->mergedImage) {
-      return Unexpected(*doc->deepLayerError);
+    if (doc->layerError && !doc->mergedImage) {
+      return Unexpected(*doc->layerError);
     }
     if (!picture) {
       return Unexpected(picture.error());

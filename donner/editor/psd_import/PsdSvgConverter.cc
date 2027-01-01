@@ -1996,9 +1996,12 @@ Expected<PsdImportResult, PsdImportError> ConvertPsdDocumentToSvg(const PsdDocum
 
 namespace {
 
-/// Returns whether the SVG lacks \p layer, or a part of it.
-bool IsMissing(const PsdLayer& layer) {
-  return layer.isMissingPixels || layer.hasAdjustmentLayer || layer.hasPatternFill;
+/// Returns whether \p layer of \p doc calls for the flat picture, because the SVG lacks it or a
+/// part of it. An 8-bit file keeps its other layers when it has an adjustment layer or a pattern
+/// fill.
+bool IsMissing(const PsdDocument& doc, const PsdLayer& layer) {
+  return layer.isMissingPixels ||
+         (doc.bitDepth == 16 && (layer.hasAdjustmentLayer || layer.hasPatternFill));
 }
 
 /// Returns whether the SVG lacks a visible layer of \p doc, or a part of one. Layers in a hidden
@@ -2008,7 +2011,7 @@ bool IsMissingVisibleLayer(const PsdDocument& doc) {
   std::optional<size_t> hiddenDepth;
   for (const PsdLayer& layer : std::views::reverse(doc.layers)) {
     const bool visible = !layer.hidden && !hiddenDepth;
-    if (visible && IsMissing(layer)) {
+    if (visible && IsMissing(doc, layer)) {
       return true;
     }
     if (IsFolderDivider(layer)) {
@@ -2032,35 +2035,34 @@ bool IsMissingImages(const PsdImportResult& result) {
       });
 }
 
-/// Returns the warning for a 16-bit file that needs its flat picture, because \p result failed or
-/// lacks a visible layer. Empty if the file does not need it.
+/// Returns the warning for a file with layers that needs its flat picture, because \p result failed
+/// or lacks a visible layer. Empty if the file does not need it.
 std::optional<PsdImportWarning> FlatPictureWarning(
     const PsdDocument& doc, const Expected<PsdImportResult, PsdImportError>& result) {
-  if (!doc.hasDeepLayers || (result && !IsMissingVisibleLayer(doc) && !IsMissingImages(*result))) {
+  if (doc.layers.empty() || (result && !IsMissingVisibleLayer(doc) && !IsMissingImages(*result))) {
     return std::nullopt;
   }
   if (result) {
     return PsdImportWarning{"omitted_layers",
-                            "Imported one flat picture, because a 16-bit layer is too large or of "
+                            "Imported one flat picture, because a layer is too large or of "
                             "a kind that the import does not support"};
   }
   if (result.error().code == PsdImportErrorCode::OutputTooLarge) {
     return PsdImportWarning{
         "oversized_layers",
-        "Imported one flat picture, because the SVG of the 16-bit layers would be too large"};
+        "Imported one flat picture, because the SVG of the layers would be too large"};
   }
   return PsdImportWarning{
       "unreadable_layers",
-      "Imported one flat picture, because the 16-bit layers could not be read: " +
-          result.error().message};
+      "Imported one flat picture, because the layers could not be read: " + result.error().message};
 }
 
-/// Imports the flat picture of a 16-bit file and adds \p warning. Fails if the file has none, or if
-/// it is too large to embed.
+/// Imports the flat picture of a file with layers and adds \p warning. Fails if the file has none,
+/// or if it is too large to embed.
 std::optional<PsdImportResult> ImportFlatPicture(std::span<const uint8_t> bytes,
                                                  const PsdImportOptions& options,
                                                  PsdImportWarning warning) {
-  auto doc = ParsePsdDocument(bytes, options, DeepLayerMode::Skip);
+  auto doc = ParsePsdDocument(bytes, options, LayerMode::Skip);
   if (!doc || !doc->mergedImage) {
     return std::nullopt;
   }
