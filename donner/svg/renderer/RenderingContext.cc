@@ -6916,6 +6916,26 @@ std::optional<RenderingContext::FeImageSubtreeResult> FeImageBranchRange(
   return RenderingContext::FeImageSubtreeResult{root, lastEntity};
 }
 
+/// Computes what the new copies \p fragment of an `<feImage>` target need before they get rendering
+/// instances, and builds the trees of the patterns that they inherit.
+void PrepareFeImageFragment(Registry& registry, std::span<const Entity> fragment,
+                            ParseWarningSink& warningSink) {
+  StyleSystem().computeStylesFor(registry, fragment, warningSink);
+  // INVARIANT: Share pattern trees only inside the fragment. Each fragment is destroyed alone.
+  NestedPaintTreeBuilder nestedTrees(registry, warningSink);
+  nestedTrees.add(fragment);
+  std::vector<std::vector<Entity>> trees = nestedTrees.build();
+  trees.emplace_back(fragment.begin(), fragment.end());
+  for (const std::vector<Entity>& tree : trees) {
+    LayoutSystem().sizeNestedUseInstances(registry, tree, warningSink);
+    ShapeSystem().instantiateShadowComputedPaths(registry, tree, warningSink);
+    // INVARIANT: The tree of a pattern whose template refers back to it is empty.
+    if (!tree.empty()) {
+      MarkInheritedLosses(registry, tree.front());
+    }
+  }
+}
+
 }  // namespace
 
 std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFeImageShadowTree(
@@ -6960,26 +6980,11 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
 
   const std::span<const Entity> fragmentEntities =
       computedShadow.offscreenShadowEntities(maybeIndex.value());
-  StyleSystem().computeStylesFor(registry_, fragmentEntities, disabledSink);
-  // INVARIANT: Share pattern trees only inside the fragment. Each fragment is destroyed alone.
-  NestedPaintTreeBuilder nestedTrees(registry_, disabledSink);
-  nestedTrees.add(fragmentEntities);
-  std::vector<std::vector<Entity>> trees = nestedTrees.build();
-  trees.emplace_back(fragmentEntities.begin(), fragmentEntities.end());
-  for (const std::vector<Entity>& tree : trees) {
-    LayoutSystem().sizeNestedUseInstances(registry_, tree, disabledSink);
-    ShapeSystem().instantiateShadowComputedPaths(registry_, tree, disabledSink);
-  }
+  PrepareFeImageFragment(registry_, fragmentEntities, disabledSink);
 
   const Entity shadowRoot = computedShadow.offscreenShadowRoot(maybeIndex.value());
   if (shadowRoot == entt::null) {
     return std::nullopt;
-  }
-  for (const std::vector<Entity>& tree : trees) {
-    // INVARIANT: The tree of a pattern whose template refers back to it is empty.
-    if (!tree.empty()) {
-      MarkInheritedLosses(registry_, tree.front());
-    }
   }
 
   RenderingContextImpl impl(registry_, verbose, disabledSink);
