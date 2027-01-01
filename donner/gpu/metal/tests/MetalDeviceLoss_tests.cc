@@ -12,6 +12,7 @@
 #include <format>
 #include <functional>
 #include <memory>
+#include <string>
 #include <utility>
 
 #include "donner/gpu/CommandEncoder.h"
@@ -28,6 +29,7 @@ namespace {
 using gpu::tests::kMappingSceneByteSize;
 using gpu::tests::MappingScene;
 using gpu::tests::SceneWaitParams;
+using testing::ContainsRegex;
 using testing::Eq;
 using testing::HasSubstr;
 using testing::IsFalse;
@@ -189,6 +191,51 @@ TEST_F(MetalDeviceLossTest, AFailedEarlierCommandBufferFailsItsWholeSubmission) 
                   "submission {}, command buffer 1: injected command buffer failure", serial)));
   EXPECT_THAT(device_->isLost(), IsTrue());
   EXPECT_THAT(sibling->isLost(), IsTrue());
+}
+
+TEST_F(MetalDeviceLossTest, AFailedCommandBufferReportsItsGpuTimeAndItsEncoders) {
+  const Extent2d extent{4, 4};
+  const Texture source = GetResultOrFail(
+      device_->createTexture({"source", extent, TextureFormat::RGBA8Unorm,
+                              TextureUsage::RenderAttachment | TextureUsage::CopySrc}));
+  const Texture destination = GetResultOrFail(device_->createTexture(
+      {"destination", extent, TextureFormat::RGBA8Unorm, TextureUsage::CopyDst}));
+  const TextureView view = GetResultOrFail(device_->createTextureView(source, {}));
+  RenderPassDescriptor clear;
+  clear.colorAttachments.push_back(RenderPassColorAttachment{
+      TextureViewRef(view), LoadOp::Clear, StoreOp::Store, {0.0, 0.0, 0.0, 1.0}});
+  const std::unique_ptr<CommandEncoder> encoder = GetResultOrFail(device_->createCommandEncoder());
+  for (int pass = 0; pass < 2; ++pass) {
+    ASSERT_THAT(GetResultOrFail(encoder->beginRenderPass(clear))->end(), IsOk());
+  }
+  ASSERT_THAT(GetResultOrFail(encoder->beginComputePass({}))->end(), IsOk());
+  ASSERT_THAT(encoder->copyTextureToTexture(source, destination, extent), IsOk());
+
+  device_->failNextSubmissionForTest(/*commandBufferIndex=*/1);
+  std::array<CommandBuffer, 2> frame{emptyCommandBuffer(), GetResultOrFail(encoder->finish())};
+  const uint64_t serial = GetResultOrFail(device_->submit(frame));
+  ASSERT_THAT(device_->waitForCompletionHandlersForTest(1, 30.0), IsTrue());
+
+  const std::string message = device_->lastErrorForTest();
+  EXPECT_THAT(message,
+              HasSubstr(std::format(
+                  "submission {}, command buffer 1: injected command buffer failure", serial)));
+  // The injected buffer ran, so its times are in order. A driver may also give none.
+  EXPECT_THAT(message,
+              ContainsRegex("GPU time ([0-9]+\\.[0-9]+ ms|unknown \\(Metal gave no times)"));
+  EXPECT_THAT(message, HasSubstr("encoders: 2 render, 1 compute, 1 blit"));
+}
+
+TEST_F(MetalDeviceLossTest, AFailedCommandBufferCountsTheUploadAheadOfItsOwnCopy) {
+  device_->failNextSubmissionForTest();
+  MappingScene scene;
+  ASSERT_NO_FATAL_FAILURE(gpu::tests::BuildMappingScene(*device_, scene));
+  ASSERT_THAT(device_->waitForCompletionHandlersForTest(1, 30.0), IsTrue());
+
+  // One blit encoder uploads and one copies. Without unified memory a third synchronizes the
+  // readback buffer.
+  EXPECT_THAT(device_->lastErrorForTest(),
+              ContainsRegex("encoders: 0 render, 0 compute, [23] blit"));
 }
 
 TEST_F(MetalDeviceLossTest, ALaterSuccessDoesNotCompleteAnEarlierSubmissionStillFinishing) {
