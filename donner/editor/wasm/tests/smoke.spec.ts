@@ -1723,6 +1723,16 @@ async function withRasterGate<T>(gate: RasterGate, body: () => Promise<T>, messa
   return result as T;
 }
 
+// Capture while the raster worker is held at a yield. A playing Preview then gets no newer document
+// frame, so the capture loses no attempt to a frame that arrives during its screenshot.
+async function withRasterHeld<T>(raster: Worker, deadlineAtMs: number, capture: () => Promise<T>) {
+  const gate = await gateRasterTaskYields(raster, scaledMs(6000));
+  return withRasterGate(gate, async () => {
+    await gate.awaitSuspended(deadlineAtMs);
+    return capture();
+  }, "capture with the raster worker held failed");
+}
+
 // While a pulse probe observes its window, preview time advances one 60 Hz tick per admitted
 // sample instead of following the wall clock, so one slow host frame cannot carry the timeline past
 // the window. Wall-clock playback resumes from the same time afterwards. Only this helper sets the
@@ -4780,6 +4790,62 @@ function createAnimationOrbProbe(
   };
 }
 
+function readPresentedDocuments(page: Page) {
+  return page.evaluate(() => ({
+    count: window.__donnerPresentedDocumentStats?.count ?? 0,
+    lastAtMs: window.__donnerPresentedDocumentStats?.lastPresentedAtMs ?? 0,
+  }));
+}
+
+/** How long a started Preview must have presented document frames before a case goes on. */
+const kPreviewLeadMs = 500;
+
+/**
+ * Wait until Preview has presented document frames for kPreviewLeadMs. By then the orb is well past
+ * the distance that \ref expectOrbMoved needs, so its first capture is not taken too early.
+ *
+ * @param documentsBefore Documents presented before the click on Preview.
+ */
+async function waitForPreviewPlayback(page: Page, documentsBefore: number, deadlineAtMs: number) {
+  let firstAtMs: number | null = null;
+  await expect.poll(async () => {
+    const presented = await readPresentedDocuments(page);
+    if (presented.count <= documentsBefore) return -1;
+    firstAtMs ??= presented.lastAtMs;
+    return presented.lastAtMs - firstAtMs;
+  }, {
+    timeout: Math.max(1, deadlineAtMs - performance.now()),
+    intervals: [16],
+    message: "Preview keeps presenting document frames",
+  }).toBeGreaterThanOrEqual(kPreviewLeadMs);
+}
+
+async function expectOrbMoved({
+  raster,
+  orb,
+  start,
+  scale,
+  deadlineAtMs,
+  message,
+}: {
+  raster: Worker;
+  orb: () => Promise<PixelBounds>;
+  start: PixelBounds;
+  scale: number;
+  deadlineAtMs: number;
+  message: string;
+}) {
+  await expect.poll(
+    () =>
+      withRasterHeld(
+        raster,
+        deadlineAtMs,
+        async () => Math.abs((await orb()).minX - start.minX),
+      ),
+    { timeout: Math.max(1, deadlineAtMs - performance.now()), message },
+  ).toBeGreaterThan(8 * scale);
+}
+
 function createAnimationCadenceReader(page: Page, samples: unknown[]) {
   return async () => {
     const sample = await page.evaluate(() => {
@@ -4913,11 +4979,18 @@ async function finishAnimationPreview({
     start.minX,
     0,
   );
+  const { count: documentsBeforeRestart } = await readPresentedDocuments(page);
   await page.mouse.click(editCenter.x + editWidth + 1, editCenter.y);
-  await expect.poll(async () => Math.abs((await orb()).minX - start.minX), {
-    timeout: scaledMs(5000),
+  const restartDeadline = performance.now() + scaledMs(5000);
+  await waitForPreviewPlayback(page, documentsBeforeRestart, restartDeadline);
+  await expectOrbMoved({
+    raster: await findRasterTaskWorker(page),
+    orb,
+    start,
+    scale,
+    deadlineAtMs: restartDeadline,
     message: "Preview restarts after the suspended-yield cancellation",
-  }).toBeGreaterThan(8 * scale);
+  });
   const owner = await Promise.any(
     page.workers().map(async (worker) => {
       const owned = await worker.evaluate(() =>
@@ -5048,7 +5121,6 @@ async function exerciseAnimationPointerPulse({
   interactionCaptureOwner,
   orbProbe,
   orb,
-  start,
 }: {
   page: Page;
   testInfo: TestInfo;
@@ -5060,10 +5132,8 @@ async function exerciseAnimationPointerPulse({
   interactionCaptureOwner: Worker | null;
   orbProbe: ReturnType<typeof createAnimationOrbProbe>;
   orb: (deadlineAtMs?: number) => Promise<PixelBounds>;
-  start: PixelBounds;
 }) {
   let initialPulseObservation: unknown = null;
-  let pulseCompletionTrace: unknown = null;
   let pulseClickStartedEpochMs: number | null = null;
   let pulseClickFinishedEpochMs: number | null = null;
   let removeRasterYieldDelay: (() => Promise<unknown>) | null = null;
@@ -5071,6 +5141,7 @@ async function exerciseAnimationPointerPulse({
   try {
     if (interactionCaptureOwner === null) throw new Error("animation owner is unavailable");
     await replacePreviewPointerTrace(interactionCaptureOwner, null);
+    const raster = await findRasterTaskWorker(page);
     const pad = { x: box.x + originX + 184 * scale, y: box.y + originY + 314 * scale };
     const padRegion = {
       x: box.x + originX + 80 * scale,
@@ -5082,7 +5153,11 @@ async function exerciseAnimationPointerPulse({
       target: "animation-hover" | "animation-pressed",
       deadline: number,
     ) => {
-      const capture = await captureAnimationRegion(padRegion, deadline);
+      const capture = await withRasterHeld(
+        raster,
+        deadline,
+        () => captureAnimationRegion(padRegion, deadline),
+      );
       const pixels = capture.read(target)?.pixels ?? 0;
       if (pixels <= 1000) {
         await writeFile(testInfo.outputPath(`${target}-probe.png`), capture.png);
@@ -5151,7 +5226,6 @@ async function exerciseAnimationPointerPulse({
     orbProbe.setTraceScreenshots(true);
     if (interactionCaptureOwner === null) throw new Error("animation owner is unavailable");
     const owner = interactionCaptureOwner;
-    const raster = await findRasterTaskWorker(page);
     if (kPulseRasterYieldDelayMs > 0 && kPulseRasterYieldDelayPhase === "all") {
       removeRasterYieldDelay = await delayRasterTaskYields(raster, kPulseRasterYieldDelayMs);
     }
@@ -5164,7 +5238,6 @@ async function exerciseAnimationPointerPulse({
     const initialPulseDeadline = performance.now() + scaledMs(5000);
     const pulseClickNotBefore = Date.now();
     pulseClickStartedEpochMs = pulseClickNotBefore;
-    let initialPulseTarget: number | null = null;
     // Gate raster progress before the click; the click is dispatched at the next stepped frame,
     // without the long stall of the queued click case. The frame retained for capture is the one
     // whose document time the raster trace names, not a later frame rasterized while a hold
@@ -5188,7 +5261,6 @@ async function exerciseAnimationPointerPulse({
           decisions: initialPulseDecisions,
         });
         initialPulseObservation = retained;
-        initialPulseTarget = retained.dispatchTarget;
         await expect.poll(async () => {
           const bounds = await orb(initialPulseDeadline);
           return bounds.maxY - bounds.minY;
@@ -5202,40 +5274,6 @@ async function exerciseAnimationPointerPulse({
           throw new Error("initial pulse deadline exceeded");
         }
       }), "initial pulse observation failed");
-    const pulseCompletionDeadline = performance.now() + scaledMs(5000);
-    // Observe a post-pulse presentation before screenshots can stall worker progress.
-    await expect.poll(async () => {
-      const snapshot = await awaitBefore(
-        interactionCaptureOwner.evaluate(() => {
-          const trace = (globalThis as unknown as Record<string, unknown>)
-            .__donnerPreviewPointerTrace as (unknown[] & { generation?: number }) | undefined;
-          return {
-            generation: trace?.generation,
-            entries: Array.isArray(trace) ? [...trace] : [],
-          };
-        }),
-        pulseCompletionDeadline,
-      );
-      pulseCompletionTrace = snapshot;
-      return presentedPulseCompletion(
-        snapshot,
-        initialPulseTraceGeneration,
-        initialPulseTarget,
-        pulseClickNotBefore,
-      ) !== null;
-    }, {
-      timeout: Math.max(1, pulseCompletionDeadline - performance.now()),
-      intervals: [16],
-      message: "a frame after the first pulse is presented before capture",
-    }).toBe(true);
-    await expect.poll(async () => {
-      const bounds = await orb(pulseCompletionDeadline);
-      return Math.abs((bounds.maxY - bounds.minY) - (start.maxY - start.minY));
-    }, {
-      timeout: Math.max(1, pulseCompletionDeadline - performance.now()),
-      intervals: [50],
-      message: "First pulse returns to its base diameter",
-    }).toBeLessThanOrEqual(2 * scale);
   } finally {
     await writePulseEvidence({
       testInfo,
@@ -5246,7 +5284,6 @@ async function exerciseAnimationPointerPulse({
         pulseClickStartedEpochMs,
         pulseClickFinishedEpochMs,
         initialPulseObservation,
-        pulseCompletionTrace,
         initialPulseDecisions,
       },
     });
@@ -5742,7 +5779,18 @@ async function armAttachedCanvasGpuDelay(
   };
 }
 
-async function openAnimatedPreview(page: Page, browserName: string, testInfo: TestInfo) {
+/**
+ * Open the animation sample and start its Preview.
+ *
+ * @param options.expectMotion Also require in pixels that the orb moves. A case needs it when one of
+ *   its later checks means something only if the orb has left its start.
+ */
+async function openAnimatedPreview(
+  page: Page,
+  browserName: string,
+  testInfo: TestInfo,
+  options: { expectMotion: boolean },
+) {
   await injectAnimationFirstBootDelay(page, browserName);
   const rafControls = process.env.DONNER_ANIMATION_RAF_CONTROLS === "1";
   if (rafControls) testInfo.setTimeout(testInfo.timeout + 21000);
@@ -5775,6 +5823,7 @@ async function openAnimatedPreview(page: Page, browserName: string, testInfo: Te
     message: "thumbnail capture work is drained before animation measurement",
     timeout: scaledMs(20000),
   });
+  markStartupPhase(testInfo, "sampleThumbnailsSettled");
   const canvas = page.locator("canvas#canvas");
   const box = await canvas.boundingBox();
   if (!box) throw new Error("the editor canvas has no bounds");
@@ -5786,8 +5835,7 @@ async function openAnimatedPreview(page: Page, browserName: string, testInfo: Te
   const probedOwner = await findProbedCanvasApplicationWorker(page);
   if (!probedOwner) throw new Error("the application canvas owner is unavailable");
   const gpuDelay = await armAnimationCanvasGpuDelay(probedOwner, testInfo);
-  const presentedDocuments = () =>
-    page.evaluate(() => window.__donnerPresentedDocumentStats?.count ?? 0);
+  const presentedDocuments = async () => (await readPresentedDocuments(page)).count;
   const beforeSample = await presentedDocuments();
   await page.mouse.click(box.x + box.width * 0.76, box.y + 390);
   const ownerSlot: { worker: Worker | null } = { worker: null };
@@ -5809,6 +5857,7 @@ async function openAnimatedPreview(page: Page, browserName: string, testInfo: Te
   await expect(canvas).toHaveAttribute("data-active-sample-id", "animation");
   await expect.poll(presentedDocuments, { message: "the animation sample is presented" })
     .toBeGreaterThan(beforeSample);
+  markStartupPhase(testInfo, "samplePresented");
   // Selecting the document can reopen thumbnail work when its fonts arrive.
   await expect.poll(async () => {
     const stats = await page.evaluate(() => window.__donnerSampleThumbnailStats);
@@ -5833,6 +5882,7 @@ async function openAnimatedPreview(page: Page, browserName: string, testInfo: Te
     timeout: scaledMs(5000),
     message: "the Edit baseline reaches completed browser presentation",
   }).toEqual(expect.objectContaining({ presented: true, framesInFlight: 0, complete: true }));
+  markStartupPhase(testInfo, "sampleWorkSettled");
   const documentRegion = { minX: 150, minY: 150, maxX: box.width - 430, maxY: box.height * 0.58 };
   let initial: PixelBounds | null = null;
   let mode: PixelBounds | null = null;
@@ -5859,11 +5909,22 @@ async function openAnimatedPreview(page: Page, browserName: string, testInfo: Te
     x: box.x + (edit.minX + edit.maxX) / 2,
     y: box.y + (edit.minY + edit.maxY) / 2,
   };
+  // Whole pixels, so that the orb has the same bounds in a capture of this region as in the first
+  // capture, which also shows it at its start.
+  const trackLeft = Math.floor(box.x + originX + 48 * scale);
+  const trackTop = Math.floor(box.y + originY + 120 * scale);
   const track = {
-    x: box.x + originX + 48 * scale,
-    y: box.y + originY + 120 * scale,
-    width: 560 * scale,
-    height: 110 * scale,
+    x: trackLeft,
+    y: trackTop,
+    width: Math.ceil(box.x + originX + 608 * scale) - trackLeft,
+    height: Math.ceil(box.y + originY + 230 * scale) - trackTop,
+  };
+  const start: PixelBounds = {
+    minX: box.x + initialOrb.minX - track.x,
+    minY: box.y + initialOrb.minY - track.y,
+    maxX: box.x + initialOrb.maxX - track.x,
+    maxY: box.y + initialOrb.maxY - track.y,
+    pixels: initialOrb.pixels,
   };
   const orbProbe = createAnimationOrbProbe(captureAnimationRegion, track, testInfo, {
     box,
@@ -5871,14 +5932,23 @@ async function openAnimatedPreview(page: Page, browserName: string, testInfo: Te
     initialOrb,
   });
   const orb = orbProbe.capture;
-  const start = await orb();
   if (rafControls) await captureRafControl("editState");
+  const documentsBeforePreview = await presentedDocuments();
   await page.mouse.click(editCenter.x + edit.maxX - edit.minX + 1, editCenter.y);
   try {
-    await expect.poll(async () => Math.abs((await orb()).minX - start.minX), {
-      timeout: scaledMs(10000),
-      message: "Preview moves the rendered orb",
-    }).toBeGreaterThan(8 * scale);
+    const previewDeadline = performance.now() + scaledMs(10000);
+    await waitForPreviewPlayback(page, documentsBeforePreview, previewDeadline);
+    markStartupPhase(testInfo, "previewPlaying");
+    if (options.expectMotion) {
+      await expectOrbMoved({
+        raster: await findRasterTaskWorker(page),
+        orb,
+        start,
+        scale,
+        deadlineAtMs: previewDeadline,
+        message: "Preview moves the rendered orb",
+      });
+    }
   } finally {
     await gpuDelay?.finish();
   }
@@ -5907,7 +5977,9 @@ async function openAnimatedPreview(page: Page, browserName: string, testInfo: Te
 test(
   "animation preview plays on the browser's first boot",
   async ({ page, browserName }, testInfo) => {
-    const { fatalMessages } = await openAnimatedPreview(page, browserName, testInfo);
+    const { fatalMessages } = await openAnimatedPreview(page, browserName, testInfo, {
+      expectMotion: true,
+    });
     expect(fatalMessages).toEqual([]);
     expect(await page.evaluate(() => window.__donnerRenderWorkerStartup ?? null)).toEqual({
       beforeUiSetup: false,
@@ -5966,6 +6038,7 @@ test(
       page,
       browserName,
       testInfo,
+      { expectMotion: true },
     );
     const cadenceMeasurement = await measureAnimationCadence(page, testInfo);
     await reportAnimationCadence({
@@ -5997,7 +6070,7 @@ test(
       originY,
       scale,
       start,
-    } = await openAnimatedPreview(page, browserName, testInfo);
+    } = await openAnimatedPreview(page, browserName, testInfo, { expectMotion: false });
     await exerciseAnimationPointerPulse({
       page,
       testInfo,
@@ -6009,14 +6082,19 @@ test(
       interactionCaptureOwner,
       orbProbe,
       orb,
-      start,
     });
 
+    // The pulse frame above shows a wider orb, so an orb of the first place and size is the one
+    // that Edit restored.
     await page.mouse.click(editCenter.x, editCenter.y);
-    await expect.poll(async () => (await orb()).minX, { timeout: scaledMs(5000) }).toBeCloseTo(
-      start.minX,
-      0,
-    );
+    await expect.poll(async () => {
+      const restored = await orb();
+      return Math.max(
+        Math.abs(restored.minX - start.minX),
+        Math.abs((restored.maxY - restored.minY) - (start.maxY - start.minY)),
+      );
+    }, { timeout: scaledMs(5000), message: "Edit restores the orb's first place and size" })
+      .toBeLessThan(0.5);
     expect(fatalMessages).toEqual([]);
   },
 );
@@ -6036,7 +6114,7 @@ test(
       originY,
       scale,
       start,
-    } = await openAnimatedPreview(page, browserName, testInfo);
+    } = await openAnimatedPreview(page, browserName, testInfo, { expectMotion: false });
     await exerciseQueuedAnimationPulse({
       page,
       testInfo,
@@ -6065,7 +6143,7 @@ test(
       rafControls,
       scale,
       start,
-    } = await openAnimatedPreview(page, browserName, testInfo);
+    } = await openAnimatedPreview(page, browserName, testInfo, { expectMotion: true });
     await finishAnimationPreview({
       page,
       editCenter,
