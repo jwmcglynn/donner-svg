@@ -8,14 +8,13 @@ import { expect, type Page, test } from "@playwright/test";
 // and never go back, so each state is measured in a worker of its own. The module is linked with
 // Asyncify, as the editor for browsers without JSPI is.
 //
-// The limit is provisional. The test "measure the depth" goes until the browser stops the module.
-// Then the limit can be based on real depths. It and "report larger limits" always fail, so that CI
-// prints what they found. The requirements are in the first test. The runs of the other two may end
-// their worker, and no other test sees that.
+// The first test runs scripts with twice the limit, which the engine has to end. The second one goes
+// until the browser itself stops the module, and compares the depth with the one that the limit allows.
+// That ends the worker, and no other run sees it.
 const baseUrl = process.env.DONNER_WASM_BASE_URL || "http://127.0.0.1:8000";
 const moduleUrl = `${baseUrl}/script_call_stack_module.js`;
 
-// Names from ScriptCallStack.cc: the scripts of the smoke test, six that call themselves through
+// Names from ScriptCallStack.cc: the scripts of the smoke test, eight that call themselves through
 // functions of Donner, and two that call functions of Donner that need much stack when little is
 // left. The test in Node runs all.
 const kScripts = [
@@ -32,16 +31,28 @@ const kScripts = [
   "listenerError",
   "focus",
   "blur",
+  "pathValue",
+  "supports",
   "deepBox",
   "deepHit",
 ];
 const kRounds = 5;
-// More than scripts must be safe with. The test only reports which of them still end well.
-const kLargerFactors = [3, 4];
 
-// Shapes from ScriptCallStack.cc, and what each worker runs before it measures one.
-const kShapes = ["function", "json", "parentheses", "functions", "attribute", "events", "blur"];
-const kStates = { fresh: [], warm: ["warm:50"], hot: ["warm:5000"] };
+// Shapes from ScriptCallStack.cc, and how often each worker runs one before it measures it.
+const kShapes = [
+  "function",
+  "json",
+  "parentheses",
+  "functions",
+  "attribute",
+  "setter",
+  "pathData",
+  "events",
+  "blur",
+];
+const kStates = { fresh: 0, warm: 50, hot: 5000 };
+// The depth is measured with this many times the normal limit.
+const kMeasuredFactor = 16;
 
 type Run = {
   lines: string[];
@@ -108,32 +119,27 @@ async function readDepths(page: Page, factor: number): Promise<Depths> {
 }
 
 /**
- * Goes too deep in one way with 16 times the normal limit, and returns how deep the browser let it
- * go. The engine counts the same bytes for each level, so two depths that it allows give the rest.
+ * Goes too deep in one way, and returns how deep the browser let it go: a number, infinity if the
+ * limit of the engine came first, or not a number if the browser did not tell. The engine counts the
+ * same bytes for each level, so two depths that it allows give the rest.
  */
 async function measureDepth(
   page: Page,
-  before: string[],
+  runsBefore: number,
   shape: string,
   normal: Depths,
   double: Depths,
-): Promise<string> {
-  const { stopped } = await runModule(page, 16, [...before, `deep:${shape}`]);
-  if (!stopped) return "more than 16 times the limit";
-  if (!stopped.usedBytes) return `unknown (${stopped.error})`;
+): Promise<number> {
+  const before = runsBefore ? [`warm:${runsBefore}:${shape}`] : [];
+  const { stopped } = await runModule(page, kMeasuredFactor, [...before, `deep:${shape}`]);
+  if (!stopped) return Infinity;
+  if (!stopped.usedBytes) return NaN;
   const bytesPerLevel = (double.bytes - normal.bytes) / (double[shape] - normal[shape]);
-  return String(Math.round(normal[shape] + (stopped.usedBytes - normal.bytes) / bytesPerLevel));
-}
-
-/** Makes CI print the log, which it does for failed tests only. */
-function failOnPurpose(): never {
-  throw new Error(
-    "This version only measures the depth of scripts. Remove this check before the merge.",
-  );
+  return Math.floor(normal[shape] + (stopped.usedBytes - normal.bytes) / bytesPerLevel);
 }
 
 test.describe("script call stack", () => {
-  test.describe.configure({ timeout: 300_000 });
+  test.describe.configure({ timeout: 400_000 });
 
   test.beforeEach(async ({ page }) => {
     // Any page of the server will do: workers need its origin and its isolation headers.
@@ -153,39 +159,31 @@ test.describe("script call stack", () => {
     for (let round = 1; round <= kRounds; ++round) {
       const state = round === kRounds ? "warm" : "fresh";
       for (const name of kScripts) {
-        const found = problem(await runModule(page, 2, [...kStates[state], name]), 1);
+        const before = kStates[state] ? [`warm:${kStates[state]}`] : [];
+        const found = problem(await runModule(page, 2, [...before, name]), 1);
         if (found) problems.push(`round ${round}, ${state}, ${name}: ${found}`);
       }
     }
     expect(problems).toEqual([]);
   });
 
-  test("report larger limits", async ({ browserName, page }) => {
-    for (const factor of kLargerFactors) {
-      for (const name of kScripts) {
-        const found = problem(await runModule(page, factor, [name]), 1)?.slice(0, 300);
-        console.log(
-          `script-stack-depth: browser=${browserName} script=${name} factor=${factor} ` +
-            `result=${found ?? "safe"}`,
-        );
-      }
-    }
-    failOnPurpose();
-  });
-
-  test("measure the depth", async ({ browserName, page }) => {
+  test("the browser has stack for twice the depth", async ({ browserName, page }) => {
     const normal = await readDepths(page, 1);
     const double = await readDepths(page, 2);
-    const report = (state: string, shape: string, depth: string) =>
-      console.log(
-        `script-stack-depth: browser=${browserName} shape=${shape} state=${state} depth=${depth}`,
-      );
+    const depths: string[] = [];
+    const problems: string[] = [];
     for (const shape of kShapes) {
-      report("limit", shape, String(normal[shape]));
-      for (const [state, before] of Object.entries(kStates)) {
-        report(state, shape, await measureDepth(page, before, shape, normal, double));
+      for (const [state, runsBefore] of Object.entries(kStates)) {
+        const depth = await measureDepth(page, runsBefore, shape, normal, double);
+        const text = `${shape}, ${state}: ${
+          depth === Infinity ? `more than ${kMeasuredFactor} times the limit` : depth
+        }, the limit allows ${normal[shape]}`;
+        console.log(`script-stack-depth: ${browserName}, ${text}`);
+        depths.push(text);
+        // An unknown depth is a problem too.
+        if (!(depth >= 2 * normal[shape])) problems.push(text);
       }
     }
-    failOnPurpose();
+    expect(problems, `all depths in ${browserName}:\n${depths.join("\n")}\n`).toEqual([]);
   });
 });
