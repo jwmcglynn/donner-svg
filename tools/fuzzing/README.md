@@ -33,7 +33,8 @@ That's it. Docker will:
 2. Start a long-lived container that loops every 30 minutes:
    - Clones the donner repo on first start (incremental fetches after)
    - Checks for new commits on `main`
-   - Builds all fuzzer targets with ASAN + libFuzzer
+   - Builds all fuzzer targets with ASAN + libFuzzer, and names those that
+     need another build configuration
    - Runs all fuzzers in parallel until coverage plateaus
    - Minimizes and merges the corpus
    - Replays the crashes and logs those that it can confirm

@@ -38,6 +38,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -63,6 +64,8 @@ class FuzzerTarget:
     binary_path: Optional[Path] = None
     # In-tree corpus directory (populated during discovery)
     corpus_dir: Optional[Path] = None
+    # The fuzzer needs another build configuration.
+    skipped: bool = False
 
 
 @dataclass
@@ -232,30 +235,59 @@ def find_corpus_dir(repo_root: Path, label: str, name: str) -> Optional[Path]:
 # Build
 # ---------------------------------------------------------------------------
 
+def read_build_outcomes(events_file: Path) -> dict[str, str]:
+    """"built", "skipped" or "failed" for each target of a build, from its build events."""
+    outcomes = {}
+    for line in events_file.read_text().splitlines():
+        event = json.loads(line)
+        label = event["id"].get("targetCompleted", {}).get("label")
+        if label and event.get("completed", {}).get("success"):
+            outcomes[label] = "built"
+        elif label:
+            skipped = event.get("aborted", {}).get("reason") == "SKIPPED"
+            outcomes[label] = "skipped" if skipped else "failed"
+    return outcomes
+
+
 def build_targets(repo_root: Path, targets: list[FuzzerTarget]) -> bool:
-    """Build all fuzzer targets with --config=asan-fuzzer."""
+    """Build all fuzzer targets with --config=asan-fuzzer. Returns if there is a fuzzer to run.
+
+    Sets `binary_path` of each fuzzer that was built, and `skipped` of each one that needs another
+    configuration. The build events decide this, because bazel-bin can hold the binary of an
+    earlier commit.
+    """
     labels = [t.label for t in targets]
-    print(f"Building {len(labels)} fuzzer targets...")
-    result = subprocess.run(
-        ["bazel", "build", "--config=asan-fuzzer"] + labels,
-        cwd=repo_root,
-        env=bazel_environment(),
-    )
-    if result.returncode != 0:
-        print("ERROR: bazel build failed", file=sys.stderr)
-        return False
+    print(f"Building {len(labels)} fuzzer targets...", flush=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        events_file = Path(tmp) / "build_events.json"
+        events_file.touch()
+        subprocess.run(
+            ["bazel", "build", "--config=asan-fuzzer", "--keep_going",
+             "--skip_incompatible_explicit_targets", f"--build_event_json_file={events_file}",
+             *labels],
+            cwd=repo_root,
+            env=bazel_environment(),
+        )
+        outcomes = read_build_outcomes(events_file)
 
-    # Resolve binary paths
     for target in targets:
-        # //donner/css/parser:color_parser_fuzzer_bin -> bazel-bin/donner/css/parser/color_parser_fuzzer_bin
-        package = target.label.split(":")[0].lstrip("/")
-        bin_name = target.label.split(":")[-1]
+        # //donner/css/parser:color_fuzzer_bin -> bazel-bin/donner/css/parser/color_fuzzer_bin
+        package, bin_name = target.label.lstrip("/").split(":")
         binary = repo_root / "bazel-bin" / package / bin_name
-        if binary.exists():
+        outcome = outcomes.get(target.label)
+        target.skipped = outcome == "skipped"
+        if outcome == "built" and binary.exists():
             target.binary_path = binary
-        else:
-            print(f"WARNING: binary not found at {binary}", file=sys.stderr)
+        elif not target.skipped:
+            print(f"ERROR: not built: {target.label}", file=sys.stderr)
 
+    skipped = [target.name for target in targets if target.skipped]
+    if skipped:
+        print(f"{len(skipped)} fuzzer(s) cannot be built in this configuration: "
+              f"{', '.join(skipped)}")
+    if not any(target.binary_path for target in targets):
+        print("ERROR: No fuzzer to run", file=sys.stderr)
+        return False
     return True
 
 
@@ -534,7 +566,7 @@ def print_summary(all_stats: list[FuzzerStats], total_duration: float) -> None:
 
 
 def write_run_report(all_stats: list[FuzzerStats], output_dir: Path, total_duration: float,
-                     targets: Sequence[FuzzerTarget] = ()) -> None:
+                     targets: Sequence[FuzzerTarget] = (), skipped: Sequence[str] = ()) -> None:
     """Write a JSON run report to the output directory.
 
     The commit and the hash of each binary let crash_reporter.py see if it replays a crash with the
@@ -546,6 +578,7 @@ def write_run_report(all_stats: list[FuzzerStats], output_dir: Path, total_durat
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "total_duration_secs": total_duration,
         "total_fuzzers": len(all_stats),
+        "skipped": list(skipped),
         "total_crashes": sum(s.crashes_found for s in all_stats),
         "fuzzers": [],
     }
@@ -669,6 +702,8 @@ def main() -> None:
     # Build
     if not build_targets(REPO_ROOT, targets):
         sys.exit(1)
+    skipped = [t.name for t in targets if t.skipped]
+    targets = [t for t in targets if not t.skipped]
 
     if args.dry_run:
         print("\nDry run complete. Would run the following fuzzers:")
@@ -741,7 +776,7 @@ def main() -> None:
 
     # Summary
     print_summary(all_stats, total_duration)
-    write_run_report(all_stats, output_dir, total_duration, targets)
+    write_run_report(all_stats, output_dir, total_duration, targets, skipped)
 
     # Post-run corpus minimization
     if args.minimize:

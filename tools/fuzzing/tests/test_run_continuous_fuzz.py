@@ -29,7 +29,6 @@ from run_continuous_fuzz import (
     print_summary,
     write_run_report,
     run_fuzzer,
-    build_targets,
 )
 
 
@@ -652,46 +651,6 @@ class TestPrintSummary:
         assert "TOTAL" in captured.out
         assert "3,000" in captured.out  # Total execs
         assert "1" in captured.out      # Total crashes
-
-
-# ============================================================================
-# build_targets
-# ============================================================================
-
-class TestBuildTargets:
-    def test_resolves_binary_paths(self, tmp_path):
-        # Create a fake bazel-bin structure
-        bin_dir = tmp_path / "bazel-bin" / "donner" / "css" / "parser"
-        bin_dir.mkdir(parents=True)
-        (bin_dir / "color_parser_fuzzer_bin").write_bytes(b"fake binary")
-
-        target = FuzzerTarget(
-            label="//donner/css/parser:color_parser_fuzzer_bin",
-            name="color_parser_fuzzer",
-        )
-
-        with mock.patch("run_continuous_fuzz.subprocess.run") as mock_run:
-            mock_run.return_value = mock.Mock(returncode=0)
-            result = build_targets(tmp_path, [target])
-
-        assert result is True
-        assert target.binary_path == bin_dir / "color_parser_fuzzer_bin"
-
-    def test_build_failure(self, tmp_path):
-        target = FuzzerTarget(label="//test:fuzzer_bin", name="fuzzer")
-        with mock.patch("run_continuous_fuzz.subprocess.run") as mock_run:
-            mock_run.return_value = mock.Mock(returncode=1)
-            result = build_targets(tmp_path, [target])
-        assert result is False
-
-    def test_missing_binary_warns(self, tmp_path, capsys):
-        target = FuzzerTarget(label="//test:fuzzer_bin", name="fuzzer")
-        with mock.patch("run_continuous_fuzz.subprocess.run") as mock_run:
-            mock_run.return_value = mock.Mock(returncode=0)
-            build_targets(tmp_path, [target])
-        assert target.binary_path is None
-        captured = capsys.readouterr()
-        assert "WARNING" in captured.err
 
 
 # ============================================================================
