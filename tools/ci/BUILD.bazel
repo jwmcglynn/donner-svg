@@ -344,7 +344,6 @@ test_suite(
         ":asan_no_leak_tests",
         ":sanitizer_allocator_exclusions",
         ":sanitizer_wasm_package_exclusions",
-        "//donner/editor/tests:gl_rnr_replay_tests",
     ],
 )
 
@@ -700,10 +699,23 @@ py_test(
     srcs = ["lint_changes.py", "lint_changes_tests.py"],
     imports = ["."],
     deps = [
+        "//build_defs:check_fixed_waits",
         "//build_defs:check_gpu_routing",
         "//build_defs:check_text_tier_defines",
         "//tools/rust_boundary:rust_scopes",
     ],
+)
+
+py_test(
+    name = "remote_priority_tests",
+    size = "small",
+    srcs = [
+        "remote_priority.py",
+        "remote_priority_tests.py",
+    ],
+    data = ["//:.github/workflows/main.yml"],
+    imports = ["."],
+    deps = ["@rules_python//python/runfiles"],
 )
 
 py_test(

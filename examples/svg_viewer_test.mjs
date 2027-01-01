@@ -83,7 +83,7 @@ function startServer(port) {
         // WASM package is a flat directory of sibling files (svg_viewer.js,
         // svg_viewer.wasm, svg_viewer.data, etc.), so basename-only access
         // is sufficient. CodeQL (alert #21) flagged the unchecked join as
-        // "uncontrolled data used in path expression" — this sanitizer runs
+        // "uncontrolled data used in path expression" - this sanitizer runs
         // before the path is built, which makes the taint flow terminate.
         const safeName = basename(url);
         if (!safeName || safeName === "." || safeName === "..") {
@@ -193,7 +193,7 @@ try {
   console.log("Navigating to page...");
   await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "networkidle" });
 
-  // Wait for rendering to stabilize — the viewer prints "Donner SVG Viewer started."
+  // Wait for rendering to stabilize - the viewer prints "Donner SVG Viewer started."
   // when the main loop begins. Give it a few frames to render.
   console.log("Waiting for rendering to stabilize...");
   try {
@@ -223,7 +223,7 @@ try {
   console.log(`Canvas CSS: ${canvasInfo.cssWidth}x${canvasInfo.cssHeight}, ` +
               `buffer: ${canvasInfo.bufWidth}x${canvasInfo.bufHeight}, dpr: ${canvasInfo.dpr}`);
 
-  // Use page screenshot — WebGL canvas content is captured via compositor.
+  // Use page screenshot - WebGL canvas content is captured via compositor.
   const screenshot = await page.screenshot({ type: "png" });
   console.log(`Screenshot: ${screenshot.length} bytes`);
 
@@ -264,10 +264,10 @@ try {
 
   const passed = analysis.redPixels >= RED_THRESHOLD && analysis.bluePixels >= BLUE_THRESHOLD;
   if (passed) {
-    console.log("\n✅ PASS — red and blue pixels detected from rendered SVG.");
+    console.log("\n✅ PASS - red and blue pixels detected from rendered SVG.");
     exitCode = 0;
   } else {
-    console.error(`\n❌ FAIL — expected ≥${RED_THRESHOLD} red and ≥${BLUE_THRESHOLD} blue pixels.`);
+    console.error(`\n❌ FAIL - expected ≥${RED_THRESHOLD} red and ≥${BLUE_THRESHOLD} blue pixels.`);
     console.error(`  Got: red=${analysis.redPixels}, blue=${analysis.bluePixels}`);
     exitCode = 1;
   }
