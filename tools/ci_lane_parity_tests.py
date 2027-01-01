@@ -1252,7 +1252,7 @@ def _mixed_darwin_differences(workflow, job, manifest=None):
         "selected Darwin variants": 'tools/ci/darwin_selection.py variants < "$linux.jsonl" > "$ordinary"',
         "all build roots": 'cat "$ordinary" "$linux"',
         "Geode suite": "suites+=(//tools/ci:unified_editor_geode)",
-        "browser preflight": "suites+=(//tools/ci:unified_mac_browser_archive)",
+        "browser preflight": "suites+=(//tools/ci:unified_mac_browser_archive //tools/ci:unified_editor_package)",
         "native Metal": "suites+=(//tools/ci:unified_metal_{full_validation,preflight,offline_compiler,native})",
         "build non-test products": "--nobuild_tests_only",
         "single pattern file": 'bazel_test test "$patterns"',

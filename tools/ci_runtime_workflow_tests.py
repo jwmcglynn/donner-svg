@@ -559,7 +559,15 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertEqual(step.count('darwin_selection.py variants < "$linux.jsonl" > "$ordinary"'), 1)
         self.assertEqual(step.count('bazel_test test "$patterns"'), 1)
         preflight = step.split('if [[ "$RUN_BROWSER" == true ]]; then', 1)[1].split("\n          fi", 1)[0]
-        self.assertIn("suites+=(//tools/ci:unified_mac_browser_archive)", preflight)
+        self.assertIn("suites+=(//tools/ci:unified_mac_browser_archive //tools/ci:unified_editor_package)",
+                      preflight)
+        # The package builds first. Only a failed test may continue, because the main command reports it.
+        self.assertIn(
+            '          if [[ "$RUN_BROWSER" == true ]]; then\n'
+            '            echo //tools/ci:unified_editor_package > "$RUNNER_TEMP/editor-package-pattern.txt"\n'
+            '            bazel_test build "$RUNNER_TEMP/editor-package-pattern.txt" || [[ $? == 3 ]]\n'
+            '          fi\n'
+            '          bazel_test test "$patterns"\n', step)
         self.assertIn('--ordinary "$ordinary" --linux "$linux"', step)
         self.assertNotIn("continue-on-error", step)
 

@@ -568,7 +568,7 @@ jobs:
           if [[ "$WGPU_REFERENCE" == true ]]; then suites+=(//tools/ci:linux_wgpu_resvg_reference); fi
           suites+=(//tools/ci:unified_editor_geode)
           if [[ "$RUN_BROWSER" == true ]]; then
-            suites+=(//tools/ci:unified_mac_browser_archive)
+            suites+=(//tools/ci:unified_mac_browser_archive //tools/ci:unified_editor_package)
           fi
           if [[ "$WORKER_QUALIFICATION" == true ]]; then
             suites+=(//tools/ci:unified_worker_qualification)
