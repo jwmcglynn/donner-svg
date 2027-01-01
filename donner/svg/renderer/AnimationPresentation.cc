@@ -12,6 +12,7 @@
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
+#include "donner/svg/components/animation/AnimationLoss.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -312,14 +313,16 @@ void ApplyAnimationPresentation(Registry& registry, AnimationPass pass) {
     RecomputeAnimationStyles(registry, true);
   }
 
-  if (!ReserveAnimationGeometryBackups(registry, registry.ctx().get<AnimationResourceBudget>()) ||
-      !ApplyAnimationReferences(registry) || !ApplyAnimationAttributes(registry)) {
+  auto& budget = registry.ctx().get<AnimationResourceBudget>();
+  if (!ReserveAnimationGeometryBackups(registry, budget) || !ApplyAnimationReferences(registry) ||
+      !ApplyAnimationAttributes(registry)) {
+    budget.reject();
     RestoreRejectedAnimationPresentation(registry, pass);
-    return;
+  } else {
+    FinalizeAnimationReferences(registry, pass);
+    ApplyAnimatedOverrides(registry);
   }
-
-  FinalizeAnimationReferences(registry, pass);
-  ApplyAnimatedOverrides(registry);
+  MarkLostAnimations(registry);
 }
 
 }  // namespace donner::svg::components

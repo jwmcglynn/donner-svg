@@ -373,6 +373,11 @@ struct RenderingInstanceComponent {
   /// other than its content, or rules of a style sheet of the document.
   bool lacksReference = false;
 
+  /// Whether a limit refused an animation of this element, of a descendant, or of the content of a
+  /// mask, pattern or marker that they use. Counts as a loss only in masks. Elsewhere it can only
+  /// enlarge the raster of a filter.
+  bool lacksAnimation = false;
+
   /// Whether the element is visible. Note that elements may still influence rendering behavior when
   /// they are hidden, such as \ref xml_pattern elements.
   bool visible = true;

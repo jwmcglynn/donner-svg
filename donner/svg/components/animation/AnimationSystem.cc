@@ -785,8 +785,7 @@ void ClearSampledAnimationValues(Registry& registry, VectorSet<Entity>* invalida
 }
 
 void PublishContextualRecipes(Registry& registry, ContextualRecipes& recipes,
-                              const AnimationResourceBudget& budget,
-                              VectorSet<Entity>& invalidatedText) {
+                              AnimationResourceBudget& budget, VectorSet<Entity>& invalidatedText) {
   if (budget.rejected()) {
     return;
   }
@@ -797,6 +796,7 @@ void PublishContextualRecipes(Registry& registry, ContextualRecipes& recipes,
       hasPathLength |= attribute == "pathLength";
       const auto recipe = ContextualLengthRecipe::Create(std::move(samples));
       if (!recipe) {
+        budget.reject();
         ClearSampledAnimationValues(registry, &invalidatedText);
         return;
       }
@@ -1213,6 +1213,7 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
   auto animations =
       CollectAnimationEntities(registry, AnimationCollectionMode::DiscardExcludedState);
   if (!ResolveAnimationTimeline(registry, animations, documentTime, resourceBudget)) {
+    resourceBudget.rejectTimeline();
     return;
   }
   const std::vector<Entity> documentAnimations = animations;

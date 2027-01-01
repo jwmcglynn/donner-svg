@@ -51,6 +51,8 @@
 #include "donner/svg/components/GeometryPreparationResourceBudget.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/animation/AnimatedValuesComponent.h"
+#include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
@@ -26791,6 +26793,410 @@ TEST_F(RendererRegressionTests, MaskWithAReferenceToAMissingElementShowsItsConte
                                         {}, limits);
   for (const RendererBitmap& frame : DrawThreeFrames(other)) {
     editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "found_element",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// An animation can be what moves a black shape over the content to hide. If the animation lost its
+/// attributes, its motion path or the animation that it waits for, the mask must not show what the
+/// shape would hide.
+TEST_F(RendererRegressionTests, MaskWithAnAnimationWithoutAPartDoesNotShowWhatItHides) {
+  for (const std::string_view content : {
+           // The path of the motion lost its id.
+           R"svg(<defs><path id="p" LONG d="M140 0H141"/></defs>
+                 <rect x="-100" width="24" height="64"><animateMotion dur="9s">
+                 <mpath href="#p"/></animateMotion></rect>)svg",
+           R"svg(<defs><path id="p" d="M140 0H141"/></defs>
+                 <rect x="-100" width="24" height="64"><animateMotion dur="9s">
+                 <mpath LONG href="#p"/></animateMotion></rect>)svg",
+           // The animation lost its attributes.
+           R"svg(<rect x="-100" width="24" height="64">
+                 <set LONG attributeName="x" to="40"/></rect>)svg",
+           R"svg(<rect x="40" width="24" height="64" display="none">
+                 <set LONG attributeName="display" to="inline"/></rect>)svg",
+           R"svg(<rect id="box" x="-100" width="24" height="64"/>
+                 <defs><set LONG href="#box" attributeName="x" to="40"/></defs>)svg",
+           // Another animation starts it, directly or through a third one.
+           R"svg(<defs><g><set id="a" LONG attributeName="fill" to="red"/></g></defs>
+                 <rect x="-100" width="24" height="64">
+                 <set begin="a.begin" attributeName="x" to="40"/></rect>)svg",
+           R"svg(<defs><g><set id="a" LONG attributeName="fill" to="red"/>
+                          <set id="b" begin="a.begin" attributeName="fill" to="red"/></g></defs>
+                 <rect x="-100" width="24" height="64">
+                 <set begin="b.begin" attributeName="x" to="40"/></rect>)svg",
+       }) {
+    ExpectNothingWithoutLongAttributes(SourceWithMask(
+        R"svg(<rect width="64" height="64" fill="white"/>)svg" + std::string(content)));
+  }
+}
+
+/// Animations that need more than the animation work of a frame, so that no animation of the
+/// document has an effect while they run.
+/// @param timing Timing attributes of the animations.
+std::string TooMuchAnimationWork(std::string_view timing) {
+  constexpr std::size_t kPathBytes = 60000;
+  static_assert(kPathBytes < components::AnimationResourceBudget::kMaximumPathValueBytes);
+  std::string path = "M0 0";
+  while (path.size() < kPathBytes) {
+    path += "h0 ";
+  }
+  std::string result;
+  for (std::size_t i = 0; i <= components::AnimationResourceBudget::kMaximumGeometryWork;
+       i += kPathBytes) {
+    result += "<g><animateMotion " + std::string(timing) + " path=\"" + path + "\"/></g>";
+  }
+  return result;
+}
+
+/// Source of \p source with \p content after everything else.
+std::string WithContentAtTheEnd(std::string source, std::string_view content) {
+  return source.insert(source.rfind("</svg>"), content);
+}
+
+/// Draws a mask of a white rectangle and \p maskContent. Expects \p expected, and nothing if the
+/// animations of the document exceed a limit.
+void ExpectNothingWithTooMuchAnimation(std::string_view maskContent,
+                                       const RendererBitmap& expected = ImageOfTheLeft(40)) {
+  const std::string source = SourceWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" +
+                                            std::string(maskContent));
+  for (const bool refused : {false, true}) {
+    SCOPED_TRACE(testing::Message() << maskContent << ", refused=" << refused);
+    SVGDocument document = ParseSvg(
+        refused ? WithContentAtTheEnd(source, TooMuchAnimationWork("dur=\"9s\"")) : source);
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, refused ? ImageOfTheLeft(0) : expected,
+                                           "with_too_much_animation",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// Past a limit on animation work no animation has an effect. The mask must not show what an
+/// animated element would hide.
+TEST_F(RendererRegressionTests, MaskWithAnAnimatedElementPastTheAnimationLimitHidesItsElement) {
+  for (
+      const std::string_view content : {
+          R"svg(<rect x="-100" width="24" height="64"><set attributeName="x" to="40"/></rect>)svg",
+          R"svg(<rect x="40" width="24" height="64" display="none">
+                 <set attributeName="display" to="inline"/></rect>)svg",
+          // The layer of the group drops what its content records.
+          R"svg(<g opacity="0"><set attributeName="opacity" to="1"/>
+                 <rect x="40" width="24" height="64"/></g>)svg",
+          R"svg(<rect width="0" x="40" height="64"><set attributeName="width" to="24"/></rect>)svg",
+          // The mask itself.
+          R"svg(<set href="#m" attributeName="width" to="40"/>)svg",
+          R"svg(<defs><rect id="box" x="-100" width="24" height="64">
+                 <set attributeName="x" to="40"/></rect></defs><use href="#box"/>)svg",
+      }) {
+    ExpectNothingWithTooMuchAnimation(content);
+  }
+}
+
+/// The same for an animation of a gradient, pattern, marker, clip path or mask that the content of
+/// the mask uses.
+TEST_F(RendererRegressionTests, MaskWithAnAnimatedResourcePastTheAnimationLimitHidesItsElement) {
+  for (const std::string_view content : {
+           R"svg(<linearGradient id="r"><stop stop-color="white">
+                 <set attributeName="stop-color" to="black"/></stop></linearGradient>
+                 <path d="M40 0H64V64H40Z" fill="url(#r)"/>)svg",
+           R"svg(<linearGradient id="t" gradientUnits="userSpaceOnUse" x1="100" x2="101">
+                 <set attributeName="x1" to="-10"/><set attributeName="x2" to="-9"/>
+                 <stop stop-color="white"/><stop offset="1" stop-color="black"/></linearGradient>
+                 <linearGradient id="r" href="#t"/>
+                 <path d="M40 0H64V64H40Z" fill="url(#r)"/>)svg",
+           R"svg(<pattern id="r" width="1" height="1"><rect width="64" height="64" fill="white">
+                 <set attributeName="fill" to="black"/></rect></pattern>
+                 <path d="M40 0H64V64H40Z" fill="url(#r)"/>)svg",
+           R"svg(<marker id="r" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="64">
+                 <rect width="24" height="64" fill="white">
+                 <set attributeName="fill" to="black"/></rect></marker>
+                 <path d="M40 0H41" fill="none" marker-start="url(#r)"/>)svg",
+           R"svg(<clipPath id="r"><rect x="-100" width="24" height="64">
+                 <set attributeName="x" to="40"/></rect></clipPath>
+                 <rect width="64" height="64" clip-path="url(#r)"/>)svg",
+           R"svg(<clipPath id="r"><rect x="40" width="24" height="64" display="none">
+                 <set attributeName="display" to="inline"/></rect></clipPath>
+                 <rect width="64" height="64" clip-path="url(#r)"/>)svg",
+           R"svg(<clipPath id="r" clipPathUnits="objectBoundingBox">
+                 <set attributeName="clipPathUnits" to="userSpaceOnUse"/>
+                 <rect x="40" width="24" height="64"/></clipPath>
+                 <rect width="64" height="64" clip-path="url(#r)"/>)svg",
+           R"svg(<mask id="r" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                 <rect width="64" height="64"><set attributeName="fill" to="white"/></rect></mask>
+                 <path d="M40 0H64V64H40Z" mask="url(#r)"/>)svg",
+       }) {
+    ExpectNothingWithTooMuchAnimation(content);
+  }
+}
+
+/// The same for an animation of a filter, a primitive, or the element that an `feImage` shows.
+TEST_F(RendererRegressionTests, MaskWithAnAnimatedFilterPastTheAnimationLimitHidesItsElement) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  for (const std::string_view content : {
+           R"svg(<filter id="f" x="0" y="0" width="1" height="1"><feFlood flood-color="white">
+                 <set attributeName="flood-color" to="black"/></feFlood></filter>
+                 <path d="M40 0H64V64H40Z" filter="url(#f)"/>)svg",
+           R"svg(<filter id="t" x="0" y="0" width="0" height="1">
+                 <set attributeName="width" to="1"/><feFlood flood-color="black"/></filter>
+                 <filter id="f" href="#t"/>
+                 <path d="M40 0H64V64H40Z" fill="white" filter="url(#f)"/>)svg",
+           R"svg(<defs><rect id="b" width="64" height="64" fill="white">
+                 <set attributeName="fill" to="black"/></rect></defs>
+                 <filter id="f" x="0" y="0" width="1" height="1"><feImage href="#b"/></filter>
+                 <path d="M40 0H64V64H40Z" filter="url(#f)"/>)svg",
+       }) {
+    ExpectNothingWithTooMuchAnimation(content);
+  }
+}
+
+/// The same for an animation of a text, of a part of it, or of the path that it is on.
+TEST_F(RendererRegressionTests, MaskWithAnAnimatedTextPastTheAnimationLimitHidesItsElement) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    std::string_view animated;
+    std::string_view still;  ///< What the animation makes of it.
+  };
+  for (
+      const Case& c : {
+          Case{
+              R"svg(<text x="-100" y="40" font-size="16"><set attributeName="x" to="44"/>a</text>)svg",
+              R"svg(<text x="44" y="40" font-size="16">a</text>)svg"},
+          Case{R"svg(<text x="44" y="40" font-size="16"><tspan fill="white"><set
+                      attributeName="fill" to="black"/>a</tspan></text>)svg",
+               R"svg(<text x="44" y="40" font-size="16"><tspan fill="black">a</tspan></text>)svg"},
+          Case{R"svg(<defs><path id="p" d="M-100 40H-50">
+                      <set attributeName="d" to="M44 40H94"/></path></defs>
+                      <text font-size="16"><textPath href="#p">a</textPath></text>)svg",
+               R"svg(<defs><path id="p" d="M44 40H94"/></defs>
+                      <text font-size="16"><textPath href="#p">a</textPath></text>)svg"},
+      }) {
+    SVGDocument still = DocumentWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" +
+                                         std::string(c.still));
+    ExpectNothingWithTooMuchAnimation(c.animated,
+                                      RenderDocumentWithBackend(still, ActiveRendererBackend()));
+  }
+}
+
+/// A length is resolved after the animations are sampled, within another limit. An element that
+/// keeps its length without the animation must count as lost too.
+TEST_F(RendererRegressionTests, MaskWithAnAnimatedLengthPastTheWorkLimitHidesItsElement) {
+  SVGDocument document = DocumentWithMask(
+      R"svg(<rect width="64" height="64" fill="white"/><rect x="-100" width="24" height="64">
+            <set attributeName="x" to="40"/></rect>)svg");
+  const auto work = std::make_shared<components::AnimationContextualWorkBudget>();
+  document.registry().ctx().emplace<components::AnimationContextualWorkContext>(
+      components::AnimationContextualWorkContext{work});
+  for (const bool refused : {true, false}) {
+    SCOPED_TRACE(testing::Message() << "refused=" << refused);
+    work->reset();
+    if (refused) {
+      ASSERT_THAT(work->reserve(components::AnimationContextualWorkBudget::kMaximumWork),
+                  testing::IsTrue());
+    }
+    document.setTime(refused ? 1.0 : 2.0);
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40),
+                                           "animated_length",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// Past the limit on the number of animations it is not known which of them have started, so each
+/// one counts.
+TEST_F(RendererRegressionTests, MaskWithAnAnimationInADocumentWithTooManyHidesItsElement) {
+  std::string animations = "<g>";
+  for (std::size_t i = 0; i < components::AnimationResourceBudget::kMaximumAnimations; ++i) {
+    animations += "<set/>";
+  }
+  animations += "</g>";
+  for (const bool isInMask : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "isInMask=" << isInMask);
+    const std::string_view animation = R"svg(<set attributeName="fill" begin="5s" to="white"/>)svg";
+    SVGDocument document = ParseSvg(WithContentAtTheEnd(
+        SourceWithMask(
+            R"svg(<rect width="64" height="64" fill="white"/><path d="M40 0H64V64H40Z">)svg" +
+            std::string(isInMask ? animation : "") + "</path>"),
+        animations + std::string(isInMask ? "" : animation)));
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(isInMask ? 0 : 40),
+                                           "too_many_animations",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A mask shows its content again in a frame that is within the limits.
+TEST_F(RendererRegressionTests, MaskShowsItsContentAgainWhenTheAnimationsAreWithinTheLimit) {
+  SVGDocument document = ParseSvg(WithContentAtTheEnd(
+      SourceWithMask(
+          R"svg(<rect width="64" height="64" fill="white"/><rect x="-100" width="24" height="64">
+                <set attributeName="x" to="40"/></rect>)svg"),
+      TooMuchAnimationWork("begin=\"1s\" dur=\"1s\"")));
+  for (const double time : {0.5, 1.5, 2.5, 1.5, 0.5}) {
+    SCOPED_TRACE(testing::Message() << "time=" << time);
+    document.setTime(time);
+    const bool refused = time == 1.5;
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40),
+                                           "within_the_limit_again",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+    EXPECT_THAT(components::HasAnyLostAnimation(document.registry()), testing::Eq(refused));
+  }
+}
+
+/// A lost animation that changes nothing in the mask must not hide the masked element: one outside
+/// of the mask, one of an element that the mask does not use, and one that has not started.
+TEST_F(RendererRegressionTests, MaskIgnoresLostAnimationsOfOtherElements) {
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <defs><path id="p" LONG d="M0 0H1"/></defs>
+        <g><animateTransform attributeName="transform" type="translate" from="0" to="0" dur="9s"/>
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="white"/>
+          <defs><rect id="unused"><set attributeName="x" to="1"/></rect></defs>
+          <pattern id="alsoUnused"><set attributeName="x" to="1"/></pattern>
+          <path d="M40 0H64V64H40Z"><set attributeName="fill" begin="5s" to="white"/></path>
+        </mask>
+        <rect width="64" height="64" fill="#008000" mask="url(#m)">
+          <set LONG attributeName="fill" to="#008000"/>
+          <animateMotion dur="9s"><mpath href="#p"/></animateMotion>
+        </rect></g></svg>)svg";
+  components::DocumentResourceFamilyBudget::Limits fewPayloadBytes;
+  fewPayloadBytes.parsedPayloadBytes = kFewPayloadBytes;
+  struct Case {
+    std::string_view label;
+    std::string source;
+    components::DocumentResourceFamilyBudget::Limits limits;
+  };
+  for (const Case& c :
+       {Case{"lost_attributes", WithLongAttributes(kSource), fewPayloadBytes},
+        Case{"too_much_work",
+             WithContentAtTheEnd(WithLongAttributes(kSource), TooMuchAnimationWork("dur=\"9s\"")),
+             {}}}) {
+    SCOPED_TRACE(c.label);
+    SVGDocument document = ParseSvgWithFiles(c.source, {}, c.limits);
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), c.label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+    EXPECT_THAT(components::HasAnyLostAnimation(document.registry()), testing::IsTrue());
+  }
+}
+
+/// Source of two halves of a green square. Each half has its own mask, which shows `#b` of
+/// \p definitions on white. Both occurrences of `#b` use the same tree of a pattern or marker.
+std::string SourceWithTwoMasksOfOneElement(std::string_view definitions) {
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg" +
+         std::string(definitions) + R"svg(</defs>
+        <mask id="m1" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="white"/><use href="#b"/></mask>
+        <mask id="m2" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="white"/><use href="#b"/></mask>
+        <rect width="64" height="32" fill="#008000" mask="url(#m1)"/>
+        <rect y="32" width="64" height="32" fill="#008000" mask="url(#m2)"/></svg>)svg";
+}
+
+/// Parses \p source with room for the long attributes of no element.
+SVGDocument ParseSvgWithoutLongAttributes(std::string_view source) {
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.parsedPayloadBytes = kFewPayloadBytes;
+  return ParseSvgWithFiles(WithLongAttributes(source), {}, limits);
+}
+
+/// Each occurrence of an element must count a loss in the pattern or marker that they share, and
+/// none of them may count one in a pattern that it does not show.
+TEST_F(RendererRegressionTests, MasksWithTheSameElementCountALossInItsPatternOrMarkerAlike) {
+  constexpr std::string_view kLostPaint = R"svg(
+      <linearGradient id="lost" LONG><stop/></linearGradient>
+      <pattern id="p" patternUnits="userSpaceOnUse" width="64" height="64">
+        <rect width="64" height="64" fill="url(#lost)"/></pattern>
+      <marker id="k" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="64">
+        <rect width="24" height="64" fill="url(#lost)"/></marker>)svg";
+  constexpr std::string_view kLostAnimation = R"svg(
+      <pattern id="p" patternUnits="userSpaceOnUse" width="64" height="64">
+        <rect width="64" height="64"><set LONG attributeName="stroke" to="black"/></rect></pattern>
+      <marker id="k" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="64">
+        <rect width="24" height="64"><set LONG attributeName="stroke" to="black"/></rect>
+      </marker>)svg";
+  for (const std::string_view definitions : {kLostPaint, kLostAnimation}) {
+    for (const std::string_view element :
+         {R"svg(<path id="b" d="M40 0H64V64H40Z" fill="url(#p)"/>)svg",
+          R"svg(<path id="b" d="M40 0H41" fill="none" marker-start="url(#k)"/>)svg"}) {
+      ExpectNothingWithoutLongAttributes(
+          SourceWithTwoMasksOfOneElement(std::string(definitions) + std::string(element)));
+    }
+  }
+
+  constexpr std::string_view kNotShown =
+      R"svg(<path id="b" d="M40 0H64V64H40Z" stroke="url(#p)" stroke-width="0"/>)svg";
+  const std::string notShown = std::string(kLostPaint) + std::string(kNotShown);
+  SVGDocument masked = ParseSvgWithoutLongAttributes(SourceWithTwoMasksOfOneElement(notShown));
+  for (const RendererBitmap& frame : DrawThreeFrames(masked)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "pattern_not_shown",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  SVGDocument direct = ParseSvgWithoutLongAttributes(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg" + notShown +
+      R"svg(</defs><use href="#b"/><use href="#b" x="-40"/></svg>)svg");
+  const RendererBitmap expected = ImageOf(R"svg(<path d="M40 0H64V64H40ZM0 0H24V64H0Z"/>)svg");
+  for (const RendererBitmap& frame : DrawThreeFrames(direct)) {
+    editor::tests::CompareBitmapToBitmap(frame, expected, "pattern_not_shown_without_a_mask",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A lost animation is not a lost reference. Each occurrence of an element has the same marks for
+/// what the pattern that they share lost.
+TEST_F(RendererRegressionTests, OccurrencesOfAnElementHaveTheSameMarksForALossInTheirPattern) {
+  struct Case {
+    std::string_view label;
+    std::string_view patternContent;
+    bool lacksAnimation;
+  };
+  for (const Case& c : {Case{"paint",
+                             R"svg(<linearGradient id="lost" LONG><stop/></linearGradient>
+                                   <rect width="8" height="8" fill="url(#lost)"/>)svg",
+                             false},
+                        Case{"animation",
+                             R"svg(<rect width="8" height="8">
+                                   <set LONG attributeName="fill" to="red"/></rect>)svg",
+                             true}}) {
+    SCOPED_TRACE(c.label);
+    SVGDocument document = ParseSvgWithoutLongAttributes(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+              <pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">)svg" +
+        std::string(c.patternContent) +
+        R"svg(</pattern><rect id="b" width="64" height="64" fill="url(#p)"/></defs>
+              <use href="#b"/><use href="#b"/></svg>)svg");
+    (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
+
+    const Registry& registry = document.registry();
+    const Entity element = document.querySelector("#b")->unsafeEntityHandle().entity();
+    std::vector<std::pair<bool, bool>> marks;
+    for (const auto [entity, instance] :
+         registry.view<const components::RenderingInstanceComponent>().each()) {
+      if (instance.dataEntity == element) {
+        marks.emplace_back(instance.lacksReference, instance.lacksAnimation);
+      }
+    }
+    EXPECT_THAT(marks, testing::ElementsAre(testing::Pair(false, c.lacksAnimation),
+                                            testing::Pair(false, c.lacksAnimation)));
+  }
+}
+
+/// An animation that is wrong in itself has no effect, and no limit is the reason for that.
+TEST_F(RendererRegressionTests, MaskWithAnInvalidAnimationShowsItsContent) {
+  SVGDocument document = DocumentWithMask(
+      R"svg(<rect width="64" height="64" fill="white"/>
+            <path d="M40 0H64V64H40Z">
+              <animateMotion dur="9s"><mpath href="#no"/></animateMotion>
+              <animateMotion dur="9s"/>
+              <set attributeName="fill" begin="no.begin" to="white"/>
+            </path><set href="#no" attributeName="fill" to="white"/>)svg");
+  for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "invalid_animation",
                                          editor::tests::PixelmatchIdentityParams());
   }
 }

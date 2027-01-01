@@ -4707,6 +4707,11 @@ bool LacksValuesOrText(Registry& registry, const components::RenderingInstanceCo
          registry.get<components::ComputedTextComponent>(textRoot).lacksContent;
 }
 
+/// Whether \p instance counts as a loss in a mask, wherever its content is.
+bool IsLossInMask(Registry& registry, const components::RenderingInstanceComponent& instance) {
+  return instance.lacksAnimation || LacksValuesOrText(registry, instance);
+}
+
 }  // namespace
 
 ResolvedClip RendererDriver::resolveElementClip(
@@ -4727,7 +4732,7 @@ ResolvedClip RendererDriver::resolveElementClip(
   applyExternalUseClipBounds(clip, registry, instance);
   // INVARIANT: Ask after the box is measured, because that updates the mark of an external `<use>`.
   recordRefusedContent(IsPlacedByIncompleteBox(registry, instance, style) ||
-                       LacksValuesOrText(registry, instance));
+                       IsLossInMask(registry, instance));
   // INVARIANT: Hide an element that lacks refused content or values if its box places the clip,
   // also outside masks. The clip would lie elsewhere and show what it must hide. The loss is
   // counted above, where content that would not be seen can be left out.
@@ -4793,7 +4798,7 @@ bool RendererDriver::shouldCullEarlyLeaf(Registry& registry,
                                          const std::vector<DeferredPop>& markers) const {
   if (!earlyLeafViewportCulling_ || !IsPlainVisibleLeaf(instance) ||
       !HasNeutralLeafCompositing(style) || hasOpenFilterLayer(markers) ||
-      LacksValuesOrText(registry, instance)) {
+      IsLossInMask(registry, instance)) {
     return false;
   }
   const auto bounds = DeviceDrawableBoundsWithStroke(
@@ -6245,7 +6250,8 @@ private:
   // raster must reach as far, or a clip outside the raster drops the loss. A hidden `<use>` can
   // have a visible target.
   bool isRefusedFilterInput(const components::RenderingInstanceComponent& instance) const {
-    return filterObjectBounds_ && (instance.lacksRefusedContent || instance.lacksReference);
+    return filterObjectBounds_ &&
+           (instance.lacksRefusedContent || instance.lacksReference || instance.lacksAnimation);
   }
 
   /// Whether the scan ignores the clip path of \p instance, because a limit refused a part of it.
@@ -7116,15 +7122,16 @@ bool ClosedMaskContourCoversViewport(const Path& path, const Transform2d& surfac
          (fillRule == FillRule::EvenOdd ? winding % 2 != 0 : winding != 0);
 }
 
-bool UsesNoPaintServer(const components::RenderingInstanceComponent& node) {
-  return !node.lacksReference &&
+/// Whether \p node has no paint server, and no limit refused a reference or an animation of it.
+bool HasOnlyKnownColors(const components::RenderingInstanceComponent& node) {
+  return !node.lacksReference && !node.lacksAnimation &&
          !std::holds_alternative<components::PaintResolvedReference>(node.resolvedFill) &&
          !std::holds_alternative<components::PaintResolvedReference>(node.resolvedStroke);
 }
 
 bool MaskProofNodeIsNeutral(const components::RenderingInstanceComponent& node,
                             const components::ComputedStyleComponent* style) {
-  return style && style->properties() && UsesNoPaintServer(node) &&
+  return style && style->properties() && HasOnlyKnownColors(node) &&
          HasNeutralLeafCompositing(*style) && !node.hasClipPath() && !node.clipRect && !node.mask &&
          !node.resolvedFilter && !HasMarkers(node) && node.textSpanRoot == entt::null;
 }
