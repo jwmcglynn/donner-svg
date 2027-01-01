@@ -92,6 +92,11 @@ private:
 [[nodiscard]] std::optional<std::size_t> EstimateDashWorkUnits(const Path& path,
                                                                const StrokeStyle& style);
 
+/// Length of the pattern that \p dashes repeat along a path. An odd number of lengths is repeated
+/// once, as SVG specifies.
+/// @param dashes Lengths of the dashes and gaps in turn.
+[[nodiscard]] double DashPatternLength(std::span<const double> dashes);
+
 /// The longest dash pattern, in device pixels, that \ref ReplaceFineDashes replaces. On a straight
 /// part of a line that does not cross itself, the coverage of a pixel then differs from the mean
 /// coverage of the dashes by at most 1/32. For corners and crossings see \ref ReplaceFineDashes.
@@ -142,6 +147,9 @@ struct DrawnDashes {
  *
  * The result does not say if a subpath without a length has caps. That depends on the dash offset,
  * see \ref StrokeStyle::PointHasDash.
+ *
+ * This does not hold for a path that is shorter than \ref DashPatternLength. It can lie in a gap,
+ * and then nothing of it is drawn. The result does not say so, because it does not know the path.
  *
  * @param dashes Lengths of the dashes and gaps in turn, in the units of the stroke. An odd number
  *   of lengths is repeated once, as SVG specifies.

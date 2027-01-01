@@ -19553,6 +19553,54 @@ TEST_F(RendererRegressionTests, FineDashesDrawAsTheirMeanCoverage) {
   }
 }
 
+/// A path that is shorter than one dash pattern can lie in a gap. Then it has no caps, and nothing
+/// of it is drawn. In a dash it looks like a solid line. The shape after it is drawn in both cases.
+TEST_F(RendererRegressionTests, PathShorterThanFineDashesIsDrawnOnlyInsideADash) {
+  struct ShortPathCase {
+    std::string_view label;
+    std::string_view path;
+    std::string_view dashes;
+    std::string_view offsetInDash;
+    std::string_view offsetInGap;
+  };
+  constexpr ShortPathCase kCases[] = {
+      {"line", R"svg(d="M32 32h0.001")svg", "0.01 0.01", "0.005", "0.015"},
+      {"path_length", R"svg(d="M32 32h0.001" pathLength="1")svg", "10 10", "5", "15"},
+      // The dashes are measured on the canvas, where the path is 0.001 long.
+      {"non_scaling_stroke",
+       R"svg(d="M32000 16000h1" transform="scale(0.001 0.002)"
+             vector-effect="non-scaling-stroke")svg",
+       "0.01 0.01", "0.005", "0.015"},
+  };
+  constexpr std::string_view kNext =
+      R"svg(<rect x="50" y="50" width="10" height="10" fill="blue"/>)svg";
+  const RendererBitmap nextAlone = RenderReferenceContract(kNext);
+  for (const ShortPathCase& pathCase : kCases) {
+    for (const std::string_view cap : {"square", "round"}) {
+      SCOPED_TRACE(testing::Message() << pathCase.label << " " << cap);
+      const auto render = [&](const std::string& dashAttributes) {
+        return RenderReferenceContract("<path " + std::string(pathCase.path) + dashAttributes +
+                                       " fill=\"none\" stroke=\"green\" stroke-width=\"20\"" +
+                                       " stroke-linecap=\"" + std::string(cap) + "\"/>" +
+                                       std::string(kNext));
+      };
+      const auto renderDashed = [&](std::string_view offset) {
+        return render(" stroke-dasharray=\"" + std::string(pathCase.dashes) +
+                      "\" stroke-dashoffset=\"" + std::string(offset) + "\"");
+      };
+      const std::string label = std::string(pathCase.label) + "_" + std::string(cap);
+      const RendererBitmap solid = render("");
+      AssertVisibleFixture(solid, "short_path_visible_" + label);
+      editor::tests::CompareBitmapToBitmap(renderDashed(pathCase.offsetInDash), solid,
+                                           "short_path_in_dash_" + label,
+                                           editor::tests::PixelmatchIdentityParams());
+      editor::tests::CompareBitmapToBitmap(renderDashed(pathCase.offsetInGap), nextAlone,
+                                           "short_path_in_gap_" + label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// A point in a path with fine dashes has its caps only if the dash offset is in a dash, like a
 /// point with dashes of any length.
 TEST_F(RendererRegressionTests, PointBesideFineDashesHasCapsOnlyInsideADash) {
