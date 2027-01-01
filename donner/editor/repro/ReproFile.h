@@ -498,7 +498,8 @@ inline constexpr std::size_t kMaximumReproSvgPathComponents = 256;
 /// `path`, so a crash mid-write never truncates an existing file.
 [[nodiscard]] bool WriteReproFile(const std::filesystem::path& path, const ReproFile& file);
 
-/// Parse an in-memory NDJSON repro document.
+/// Parse an in-memory NDJSON repro document. The first line is the metadata,
+/// `{"v":N,"svg":"...","wnd":[W,H],"scale":S,"exp":0|1,...}`, and every other line is one frame.
 [[nodiscard]] std::optional<ReproFile> ParseReproFile(std::string_view contents);
 
 /// Parse an NDJSON repro file. Returns `std::nullopt` on any error
