@@ -399,7 +399,8 @@ class FuzzingToolsTest(unittest.TestCase):
 
     def test_input_with_private_or_too_much_data_stays_here(self):
         inputs = {"credential": "password=abc", "key": "-----BEGIN PRIVATE KEY-----",
-                  "local_path": str(self.home), "size": "a" * (24 * 1024)}
+                  "local_path": str(self.home), "size": "a" * (24 * 1024),
+                  **{f"{folder}_folder": f"/{folder}/somebody/file" for folder in ("home", "Users")}}
         self.add_run(*[f"{extra}\n" + crash_report(f"donner::{name}()")
                        for name, extra in inputs.items()])
         output = self.report()

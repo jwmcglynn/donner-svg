@@ -288,7 +288,7 @@ ISSUE_MARKER_RE = re.compile(r"<!-- donner-fuzz:v2:([0-9a-f]{16}) -->")
 ISSUE_URL_RE = re.compile(rf"https://github\.com/{re.escape(REPO)}/issues/\d+")
 # Text that a fuzzer cannot have invented. It would come from the machine.
 PRIVATE_INPUT_RE = re.compile(
-    rb"PRIVATE KEY|github_pat_|gh[pousr]_[A-Za-z0-9]{20}|Authorization:|/home/|/Users/"
+    rb"PRIVATE KEY|github_pat_|gh[pousr]_[A-Za-z0-9]{20}|Authorization:|/(?:home|Users)/"
     rb"|(?:api[_-]?key|token|password)\s*[=:]", re.IGNORECASE)
 
 
