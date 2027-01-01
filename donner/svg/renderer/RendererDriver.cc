@@ -686,8 +686,7 @@ std::optional<Box2d> DeviceDrawableBoundsWithStroke(
 ///
 /// Not `TextComponent`: `<a>` carries one unconditionally so that it can act as a text content
 /// element when nested in text, but outside text it is an ordinary group whose box comes from its
-/// children's shapes. Asking the text engine for that element's box would trip its assertion that
-/// a text root exists.
+/// children's shapes. The text engine has an empty box for it.
 const TextEngine* ObjectBoxTextEngine(Registry& registry, EntityHandle handle) {
   const auto* textEngine = registry.ctx().find<TextEngine>();
   return textEngine && textEngine->textRootEntity(handle) != entt::null ? textEngine : nullptr;
