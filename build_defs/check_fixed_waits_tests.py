@@ -149,20 +149,22 @@ class TablesTest(unittest.TestCase):
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             Path(path).write_text(source, encoding="utf-8")
 
-    def _commit_base(self, files, backlog):
-        """Commits `files` and a version of the check with `backlog`; returns the commit."""
-        self._write({**files, check._OWN_PATH: f"ALLOWED = {{}}\nBACKLOG = {backlog!r}\n"})
+    def _commit_base(self, files, backlog, allowed=None):
+        """Commits `files` and a version of the check with these tables; returns the commit."""
+        rows = "".join(f"    {path!r}: {number},\n" for path, number in backlog.items())
+        self._write({**files, check._OWN_PATH: f"REASON = 'reason'\nALLOWED = {{{allowed or ''}}}\n"
+                                               f"BACKLOG = {{\n{rows}}}\n"})
         self._git("add", ".")
         self._git("commit", "-q", "-m", "base")
         return self._git("rev-parse", "HEAD")
 
-    def _check(self, base, backlog, allowed=None):
+    def _check(self, base, backlog, allowed=None, options=()):
         """The exit status and the output of the check with these tables."""
         output = io.StringIO()
         with mock.patch.object(check, "BACKLOG", backlog), \
              mock.patch.object(check, "ALLOWED", allowed or {}), \
              contextlib.redirect_stdout(output):
-            status = check.main(["--base-ref", base])
+            status = check.main(["--base-ref", base, *options])
         return status, output.getvalue()
 
     def _assert_fails(self, result, *messages):
@@ -172,7 +174,8 @@ class TablesTest(unittest.TestCase):
             self.assertIn(message, output)
 
     def test_counts_that_match_both_tables_pass(self):
-        base = self._commit_base({_TEST: _SLEEP * 3, _OTHER: "int x;\n"}, {_TEST: 1})
+        base = self._commit_base({_TEST: _SLEEP * 3, _OTHER: "int x;\n"}, {_TEST: 1},
+                                 f"{_TEST!r}: (2, REASON)")
         status, output = self._check(base, {_TEST: 1}, {_TEST: (2, "Subject of the test.")})
         self.assertEqual((0, "OK: 2 test sources, 1 fixed waits in the backlog.\n"),
                          (status, output))
@@ -202,6 +205,45 @@ class TablesTest(unittest.TestCase):
 
         self._assert_fails(self._check(base, {}, {_TEST: (2, "Subject of the test.")}),
                            "Lower the number of this file in ALLOWED by 1")
+
+    def test_two_changes_that_remove_a_wait_each_do_not_turn_main_red(self):
+        waits = [f"usleep({i});\n" + "int example;\n" * 8 for i in (1, 2, 3)]
+        self._commit_base({_TEST: "".join(waits)}, {_TEST: 3})
+        self._git("checkout", "-q", "-b", "second")
+        self._commit_base({_TEST: "".join(waits[:2])}, {_TEST: 2})
+        self._git("checkout", "-q", "main")
+        first = self._commit_base({_TEST: "".join(waits[1:])}, {_TEST: 2})
+        self._git("merge", "-q", "--no-edit", "second")
+        self.assertEqual(waits[1], Path(_TEST).read_text(encoding="utf-8"))
+
+        # The second pull request fails as long as it can still be changed.
+        self._assert_fails(self._check(first, {_TEST: 2}),
+                           f"{_TEST}: 1 fixed wait, but {check._OWN_PATH} lists 2")
+        # On main, and for later changes, it is a note.
+        note = (f"NOTE: {_TEST}: 1 fixed wait, but {check._OWN_PATH} lists 2\n"
+                "    Lower the number of this file in BACKLOG by 1")
+        merged = self._git("rev-parse", "HEAD")
+        for result in (self._check(first, {_TEST: 2}, options=["--stale-is-note"]),
+                       self._check(merged, {_TEST: 2})):
+            self.assertEqual(0, result[0], result[1])
+            self.assertIn(note, result[1])
+        self.assertEqual(0, self._check(merged, {_TEST: 1})[0])
+
+        # A new wait fits under the number, and still fails.
+        self._write({_TEST: waits[1] + waits[2]})
+        for options in ([], ["--stale-is-note"]):
+            self._assert_fails(self._check(merged, {_TEST: 2}, options=options),
+                               f"{_TEST}: 2 fixed waits, but 1 at {merged}\n"
+                               f"  {_TEST}:1: sleep: usleep(2);")
+        # Removing the last one leaves the number too high by more than before.
+        self._write({_TEST: "int example;\n"})
+        self._assert_fails(self._check(merged, {_TEST: 2}), "0 fixed waits, but")
+
+    def test_a_new_wait_with_a_reason_passes(self):
+        base = self._commit_base({_TEST: _SLEEP * 2}, {_TEST: 1}, f"{_TEST!r}: (1, REASON)")
+        self._write({_TEST: _SLEEP * 3})
+        status, output = self._check(base, {_TEST: 1}, {_TEST: (2, "Subject of the test.")})
+        self.assertEqual(0, status, output)
 
     def test_the_backlog_cannot_grow(self):
         base = self._commit_base({_TEST: _SLEEP}, {_TEST: 1})
@@ -241,7 +283,8 @@ class TablesTest(unittest.TestCase):
             with self.subTest(base=missing):
                 with self.assertRaisesRegex(SystemExit, "^ERROR: cannot compare the backlog"):
                     self._check(missing, {_TEST: 1})
-        for source in ("ALLOWED = {}\n", "BACKLOG = {\n", "BACKLOG = load()\n"):
+        for source in ("ALLOWED = {}\n", "BACKLOG = {}\n", "ALLOWED = {}\nBACKLOG = {\n",
+                       "ALLOWED = {}\nBACKLOG = load()\n"):
             with self.subTest(source=source):
                 self._write({check._OWN_PATH: source})
                 self._git("commit", "-q", "-a", "-m", "no table")

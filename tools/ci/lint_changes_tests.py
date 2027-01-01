@@ -187,9 +187,14 @@ class LintChangesTest(unittest.TestCase):
         command = [sys.executable, "build_defs/check_fixed_waits.py", "--base-ref", self.base]
         for path in ("build_defs/check_fixed_waits.py", "donner/base/tests/Deleted_tests.cc",
                      "donner/editor/wasm/tests/helper.mjs", "tools/example_tests.py"):
-            with self.subTest(path=path):
+            with self.subTest(path=path), mock.patch.dict(os.environ, {"GITHUB_REF": ""}):
                 checks = dict(lint.commands([path], self.base))
                 self.assertEqual(checks.get("Check fixed waits in tests"), command)
+        for ref, options in (("refs/heads/main", ["--stale-is-note"]),
+                             ("refs/pull/1/merge", []), ("refs/heads/feature", [])):
+            with self.subTest(ref=ref), mock.patch.dict(os.environ, {"GITHUB_REF": ref}):
+                checks = dict(lint.commands(["tools/example_tests.py"], self.base))
+                self.assertEqual(checks.get("Check fixed waits in tests"), command + options)
         for path in ("donner/base/Path.cc", "docs/testing.md", "shared.txt"):
             with self.subTest(path=path):
                 self.assertNotIn("Check fixed waits in tests",

@@ -10,9 +10,12 @@ two tables:
   BACKLOG  Waits from before this check that somebody still has to replace. It may only shrink. A
            number that grew since the base commit fails, and so does a new file.
 
-A number that is too high fails as well, so the change that removes a wait also lowers the number.
+The change that removes a wait also lowers the number, or the check fails. But two changes can each
+remove a wait from one file and lower the number from 3 to 2. Git merges them without a conflict,
+and then the number is too high by one. That is only a note on main (--stale-is-note) and for
+changes that did not cause it. A new wait fails also under a number that is too high.
 
-Usage: python3 build_defs/check_fixed_waits.py --base-ref COMMIT
+Usage: python3 build_defs/check_fixed_waits.py --base-ref COMMIT [--stale-is-note]
 Run it from the repository root. tools/lint.sh passes the commit that it compares complexity and
 comments with, and the Lint workflow passes the base of the tested merge. A base that cannot be read
 is an error.
@@ -302,91 +305,145 @@ def _plural(number):
     return f"{number} fixed wait" + ("" if number == 1 else "s")
 
 
-def _count_problem(path, waits):
-    """The message for a file whose number of fixed waits differs from the tables, or None."""
-    allowed = ALLOWED.get(path, (0, ""))[0]
-    expected = allowed + BACKLOG.get(path, 0)
-    if len(waits) == expected:
-        return None
-    if len(waits) < expected:
-        table = "BACKLOG" if path in BACKLOG else "ALLOWED"
-        return (f"{path}: {_plural(len(waits))}, but {_OWN_PATH} lists {expected}\n"
-                f"    Lower the number of this file in {table} by {expected - len(waits)}, and "
-                "remove the entry at 0.")
-    message = [f"{path}: {_plural(len(waits))}, but {_OWN_PATH} allows {expected}"]
-    for wait in waits:
-        message.append(f"  {path}:{wait.line}: {wait.kind}: {wait.text}")
-    message.extend("    " + advice for advice in sorted({wait.advice for wait in waits}))
-    return "\n".join(message)
+def _listing(headline, path, waits):
+    """`headline`, the place of each wait, and what to use instead."""
+    lines = [headline]
+    lines.extend(f"  {path}:{wait.line}: {wait.kind}: {wait.text}" for wait in waits)
+    lines.extend("    " + advice for advice in sorted({wait.advice for wait in waits}))
+    return "\n".join(lines)
 
 
-def _backlog_of(source):
-    """The BACKLOG table of an earlier version of this file."""
+def _too_high(path, number, expected):
+    table = "BACKLOG" if path in BACKLOG else "ALLOWED"
+    return (f"{path}: {_plural(number)}, but {_OWN_PATH} lists {expected}\n"
+            f"    Lower the number of this file in {table} by {expected - number}, and "
+            "remove the entry at 0.")
+
+
+def _table_of(source, name):
+    """{path: number} of the table `name` in an earlier version of this file."""
     for node in ast.parse(source).body:
-        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "BACKLOG":
-            return ast.literal_eval(node.value)
-    raise ValueError("it has no BACKLOG table")
+        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == name:
+            values = [value.elts[0] if isinstance(value, ast.Tuple) else value
+                      for value in node.value.values]
+            return {ast.literal_eval(key): ast.literal_eval(value)
+                    for key, value in zip(node.value.keys, values)}
+    raise ValueError(f"it has no {name} table")
 
 
-def _read_base_backlog(base):
-    """The backlog at `base`, None if this check did not exist yet; exits if it cannot be read."""
-    resolved = _git("rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{tree}")
+class _Base:
+    """The tables and the tests at the commit that the change is compared with."""
+
+    def __init__(self, ref, source):
+        self.ref = ref
+        self._allowed = _table_of(source, "ALLOWED")
+        self._backlog = _table_of(source, "BACKLOG")
+        self._renames = {}
+        self._changed = set()
+        diff = _git("diff", "--name-status", "--find-renames", "-z", ref, "--")
+        if diff.returncode:
+            raise ValueError(diff.stderr.decode().strip())
+        fields = iter(os.fsdecode(field) for field in diff.stdout.split(b"\0"))
+        for status in fields:
+            if status.startswith("R"):
+                before = next(fields)
+                self._renames[next(fields)] = before
+            elif status:
+                self._changed.add(next(fields))
+
+    def _path(self, path):
+        return self._renames.get(path, path)
+
+    def allowed(self, path):
+        return self._allowed.get(self._path(path), 0)
+
+    def backlog(self, path):
+        return self._backlog.get(self._path(path), 0)
+
+    def count(self, path, number):
+        """The fixed waits of this file at the base. `number` is the count now."""
+        if path not in self._changed and path not in self._renames:
+            return number
+        shown = _git("show", f"{self.ref}:{self._path(path)}")
+        if shown.returncode:
+            return 0
+        return len(find_fixed_waits(path, shown.stdout.decode(errors="replace")))
+
+
+def _read_base(ref):
+    """The base, None if this check did not exist there; exits if it cannot be read."""
+    resolved = _git("rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{tree}")
     if resolved.returncode:
-        raise SystemExit(f"ERROR: cannot compare the backlog of fixed waits: no commit '{base}'. "
+        raise SystemExit(f"ERROR: cannot compare the backlog of fixed waits: no commit '{ref}'. "
                          "Fetch it, or name another one with DONNER_LINT_BASE_REF.")
     listed = _git("ls-tree", "--name-only", resolved.stdout.decode().strip(), "--", _OWN_PATH)
     if listed.returncode == 0 and not listed.stdout:
         return None
-    shown = _git("show", f"{base}:{_OWN_PATH}")
+    shown = _git("show", f"{ref}:{_OWN_PATH}")
     try:
         if shown.returncode:
             raise ValueError(shown.stderr.decode().strip())
-        return _backlog_of(shown.stdout.decode())
-    except (SyntaxError, ValueError) as error:
+        return _Base(ref, shown.stdout.decode())
+    except (AttributeError, SyntaxError, ValueError) as error:
         raise SystemExit("ERROR: cannot compare the backlog of fixed waits: cannot read "
-                         f"{_OWN_PATH} at {base}: {error}") from error
+                         f"{_OWN_PATH} at {ref}: {error}") from error
 
 
-def _renames_since(base):
-    """{new path: old path} of the files that were renamed since `base`."""
-    diff = _git("diff", "--name-status", "--find-renames", "--diff-filter=R", "-z", base, "--")
-    if diff.returncode:
-        raise SystemExit("ERROR: git diff failed: " + diff.stderr.decode().strip())
-    fields = [os.fsdecode(field) for field in diff.stdout.split(b"\0")]
-    return {fields[i + 2]: fields[i + 1] for i in range(0, len(fields) - 2, 3)}
+def _check_count(path, waits, base, stale_is_note):
+    """(problem, note) about the number of fixed waits of one file; each can be None."""
+    number = len(waits)
+    allowed = ALLOWED.get(path, (0, ""))[0]
+    expected = allowed + BACKLOG.get(path, 0)
+    if number > expected:
+        return _listing(f"{path}: {_plural(number)}, but {_OWN_PATH} allows {expected}",
+                        path, waits), None
+
+    before = base.count(path, number) if base else number
+    listed_again = base and BACKLOG.get(path, 0) > base.backlog(path)  # See _growth_problems().
+    if base and not listed_again and number - before > max(0, allowed - base.allowed(path)):
+        # The listed number was too high, so it does not show the new wait.
+        return _listing(f"{path}: {_plural(number)}, but {before} at {base.ref}", path, waits), None
+    if number == expected:
+        return None, None
+
+    stale_before = base.allowed(path) + base.backlog(path) - before if base else 0
+    message = _too_high(path, number, expected)
+    if stale_is_note or expected - number <= stale_before:
+        return None, message
+    return message, None
 
 
-def _growth_problems(base, earlier):
-    """Entries of BACKLOG that grew or are new since `base`. A renamed file keeps its number."""
-    renames = _renames_since(base)
-    problems = []
-    for path, number in sorted(BACKLOG.items()):
-        before = earlier.get(path, earlier.get(renames.get(path), 0))
-        if number > before:
-            problems.append(f"{path}: BACKLOG may only shrink, but this number grew from {before} "
-                            f"to {number} since {base}. Replace the new wait.")
-    return problems
+def _growth_problems(base):
+    """Entries of BACKLOG that grew or are new since the base. A renamed file keeps its number."""
+    return [f"{path}: BACKLOG may only shrink, but this number grew from {base.backlog(path)} to "
+            f"{number} since {base.ref}. Replace the new wait."
+            for path, number in sorted(BACKLOG.items()) if number > base.backlog(path)]
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--base-ref", required=True, help="commit to compare BACKLOG with")
-    base = parser.parse_args(argv).base_ref
+    parser.add_argument("--base-ref", required=True, help="commit to compare with")
+    parser.add_argument("--stale-is-note", action="store_true",
+                        help="a number that is too high never fails; for runs on main")
+    args = parser.parse_args(argv)
 
-    earlier = _read_base_backlog(base)
+    base = _read_base(args.base_ref)
     found = {}
     for path in _source_files():
         with open(path, encoding="utf-8", errors="replace") as file:
             found[path] = find_fixed_waits(path, file.read())
-    problems = _table_problems(found)
-    problems += [problem for path in found if (problem := _count_problem(path, found[path]))]
-    if earlier is not None:
-        problems += _growth_problems(base, earlier)
+    results = [_check_count(path, found[path], base, args.stale_is_note) for path in found]
+    problems = _table_problems(found) + [problem for problem, _ in results if problem]
+    problems += _growth_problems(base) if base else []
     for problem in problems:
         print(problem)
-    if earlier is None:
-        print(f"NOTE: {base} has no {_OWN_PATH}. The backlog was NOT compared with an earlier one.")
+    for _, note in results:
+        if note:
+            print("NOTE: " + note)
+    if not base:
+        print(f"NOTE: {args.base_ref} has no {_OWN_PATH}. The backlog was NOT compared with an "
+              "earlier one.")
     if problems:
         print(f"\n{len(problems)} problem(s). Tests must not wait for a fixed time; see AGENTS.md.")
         return 1
