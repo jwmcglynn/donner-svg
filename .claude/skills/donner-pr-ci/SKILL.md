@@ -119,10 +119,17 @@ PR's earlier head in `main.yml`, `cmake.yml`, `gcc_consumer.yml`, `lint.yml`, `b
 `editor_wasm.yml` and `sanitizers-pr.yml`: each groups those runs per workflow and PR number. A
 cancelled run for a superseded commit is expected, not a failure, and needs no rerun. Merging or
 closing a PR cancels its remaining runs in the same workflows (`pr_closed.yml`; never rerun that
-workflow for a PR that was reopened). Nothing else cancels: pushes
-(including `main`), schedules, dispatches, releases, label and edit events, base-change runs and
-`pr_metadata.yml` each run in a group of their own. `tools/ci_concurrency_policy_tests.py` pins
-the setting. Reopening a PR restarts its head's runs in place. Never rerun a run for a commit that
+workflow for a PR that was reopened).
+
+`main` builds continuously: in `main.yml`, `cmake.yml`, `gcc_consumer.yml` and `codeql.yml`, the
+pushes to `main` share one group. One run at a time tests the newest commit. A newer push replaces
+the run that still waits, which then shows as cancelled: this is expected, and the newer run covers
+its commit. A run that has started always finishes. A red run can therefore come from any commit
+since the last run that finished. To test one exact commit, rerun its run.
+
+Nothing else cancels: other branch pushes, schedules, dispatches, releases, label and edit events,
+reruns of `main` runs, base-change runs and `pr_metadata.yml` each run in a group of their own.
+`tools/ci_concurrency_policy_tests.py` pins the setting. Reopening a PR restarts its head's runs in place. Never rerun a run for a commit that
 is no longer the PR's head: the rerun keeps its original event, rejoins the PR's group and cancels
 the current head's run.
 
