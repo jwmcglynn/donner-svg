@@ -1590,29 +1590,23 @@ std::optional<ParseDiagnostic> NegativeLengthError(
   return err;
 }
 
-/// Parse the SVG2 `inline-size` value: a non-negative `<length-percentage>`. The `auto` keyword is
-/// treated as `0` (no wrapping area), matching the property's initial value. A negative length is
-/// an error in CSS, and `0` in the presentation attribute.
-ParseResult<Lengthd> ParseInlineSize(std::span<const css::ComponentValue> components,
-                                     bool allowUserUnits) {
-  if (components.size() == 1) {
-    if (const auto* ident = components.front().tryGetToken<css::Token::Ident>()) {
-      if (ident->value.equalsLowercase("auto")) {
-        return Lengthd(0, Lengthd::Unit::None);
-      }
-    }
-  }
-
-  auto result = parser::ParseLengthPercentage(components, allowUserUnits, /*allowPercentage=*/true,
-                                              /*minClamp=*/0.0);
-  if (result.hasError()) {
+/// Parse the SVG2 `inline-size` value: `auto`, returned as `std::nullopt`, or a non-negative
+/// `<length-percentage>`. A negative length is an error in CSS, and `0` in the presentation
+/// attribute.
+ParseResult<std::optional<Lengthd>> ParseInlineSize(std::span<const css::ComponentValue> components,
+                                                    bool allowUserUnits) {
+  auto result = parser::ParseLengthPercentageOrAuto(components, allowUserUnits, /*minClamp=*/0.0);
+  if (result.hasError() || !result.result()) {
     return result;
   }
-  auto negative = NegativeLengthError(result.result(), components);
-  if (negative && allowUserUnits) {
-    return Lengthd(0, result.result().unit);
+  auto negative = NegativeLengthError(*result.result(), components);
+  if (!negative) {
+    return result;
   }
-  return negative ? ParseResult<Lengthd>(std::move(*negative)) : result;
+  if (!allowUserUnits) {
+    return std::move(*negative);
+  }
+  return std::optional<Lengthd>(Lengthd(0, result.result()->unit));
 }
 
 /// Parse text-indent `<length-percentage>` (including CSS Values 4 units and math expressions).

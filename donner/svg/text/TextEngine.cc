@@ -437,9 +437,11 @@ TextLayoutParams buildTextLayoutParams(Registry& registry, EntityHandle handle,
   params.lengthAdjust = components::PresentedLengthAdjust(registry, handle.entity());
 
   // SPEC: SVG 2 section 11.4.1: `inline-size` applies to `<text>` elements and is not inherited, so
-  // only the root element's value counts. Zero sets no wrapping area.
-  const Lengthd inlineSize = properties.inlineSize.get().value();
-  params.inlineSizePx = inlineSize.toPixels(params.viewBox, params.fontMetrics, Lengthd::Extent::X);
+  // only the root element's value counts. `auto` and zero set no wrapping area.
+  if (const auto inlineSize = properties.inlineSize.get()) {
+    params.inlineSizePx =
+        inlineSize->toPixels(params.viewBox, params.fontMetrics, Lengthd::Extent::X);
+  }
   params.textIndentPx =
       ResolveTextIndentPx(registry, handle.entity(), properties, params.inlineSizePx,
                           params.viewBox, params.fontMetrics);
