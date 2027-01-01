@@ -27,7 +27,10 @@ namespace donner::gpu::metal {
 namespace {
 
 using gpu::tests::kMappingSceneByteSize;
+using gpu::tests::kMappingSceneBytesPerRow;
+using gpu::tests::kMappingSceneExtent;
 using gpu::tests::MappingScene;
+using gpu::tests::MappingSceneUpload;
 using gpu::tests::SceneWaitParams;
 using testing::ContainsRegex;
 using testing::Eq;
@@ -227,15 +230,30 @@ TEST_F(MetalDeviceLossTest, AFailedCommandBufferReportsItsGpuTimeAndItsEncoders)
 }
 
 TEST_F(MetalDeviceLossTest, AFailedCommandBufferCountsTheUploadAheadOfItsOwnCopy) {
-  device_->failNextSubmissionForTest();
+  // The first submission reads the texture and is not finished yet, so the next write to the
+  // texture is an upload on the GPU. A write to an unused texture is a copy on the CPU.
+  device_->holdNextCompletionForTest();
   MappingScene scene;
   ASSERT_NO_FATAL_FAILURE(gpu::tests::BuildMappingScene(*device_, scene));
-  ASSERT_THAT(device_->waitForCompletionHandlersForTest(1, 30.0), IsTrue());
 
+  device_->failNextSubmissionForTest();
+  const Extent2d extent{kMappingSceneExtent, kMappingSceneExtent};
+  const TexelCopyBufferLayout layout{0, kMappingSceneBytesPerRow, kMappingSceneExtent};
+  ASSERT_THAT(device_->writeTexture(scene.texture, MappingSceneUpload(), layout, extent), IsOk());
+  const std::unique_ptr<CommandEncoder> encoder = GetResultOrFail(device_->createCommandEncoder());
+  ASSERT_THAT(encoder->copyTextureToBuffer(TexelCopyTextureInfo{scene.texture}, scene.readback,
+                                           layout, extent),
+              IsOk());
+  const uint64_t serial = GetResultOrFail(device_->submit(GetResultOrFail(encoder->finish())));
+  ASSERT_THAT(device_->waitForCompletionHandlersForTest(2, 30.0), IsTrue());
+
+  const std::string message = device_->lastErrorForTest();
+  EXPECT_THAT(message, HasSubstr(std::format("submission {}, command buffer 0:", serial)));
   // One blit encoder uploads and one copies. Without unified memory a third synchronizes the
   // readback buffer.
-  EXPECT_THAT(device_->lastErrorForTest(),
-              ContainsRegex("encoders: 0 render, 0 compute, [23] blit"));
+  EXPECT_THAT(message, ContainsRegex("encoders: 0 render, 0 compute, [23] blit"));
+
+  device_->releaseHeldCompletionForTest();
 }
 
 TEST_F(MetalDeviceLossTest, ALaterSuccessDoesNotCompleteAnEarlierSubmissionStillFinishing) {

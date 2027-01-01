@@ -9,8 +9,9 @@
 
 namespace donner::gpu::metal {
 
-/// Encoders opened in one command buffer, by kind. Each render or compute pass is one encoder; the
-/// copies, uploads and host synchronization are blit encoders.
+/// Encoders opened in one command buffer, by kind. Each render or compute pass is one encoder.
+/// Copies, host synchronization and uploads into resources that earlier work still uses are blit
+/// encoders. An upload into an unused resource is a copy on the CPU and has no encoder.
 struct EncoderCounts {
   uint32_t render = 0;   //!< Render encoders.
   uint32_t compute = 0;  //!< Compute encoders.
