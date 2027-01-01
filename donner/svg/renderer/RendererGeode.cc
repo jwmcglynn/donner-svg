@@ -7022,14 +7022,21 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return localFromDevice.transformBox(Box2d(-margin, size + margin));
   }
 
-  /// Area to build the dashes of a stroke for, or nullopt for all of them. Only a stroke with more
-  /// dashes than one outline may hold depends on the view. It gets the dashes around the view too,
-  /// so a small pan reuses the outline.
+  /// Most dashes of a stroke that is built without regard to the view. All of them can lie in one
+  /// band of the encoded path. On a straight line, a dash has at most 16 curves there, unless it is
+  /// wider than 100 and has round caps.
+  static constexpr std::size_t kMaximumDashesOutOfView =
+      geode::GeodePathEncoder::Limits{}.maximumCurvesPerBand / 16;
+  static_assert(kMaximumDashesOutOfView <= Path::kMaximumDashesPerSubpath);
+
+  /// Area to build the dashes of a stroke for, or nullopt for all of them. Only a stroke with so
+  /// many dashes that they could be too many for one outline, or for one band of the encoded path,
+  /// depends on the view. It gets the dashes around the view too, so a small pan reuses the
+  /// outline.
   /// @param dashWorkUnits Result of \ref EstimateDashWorkUnits for the stroke.
   [[nodiscard]] std::optional<Box2d> dashBoundsFor(std::size_t dashWorkUnits) const {
     constexpr double kPanPadding = 0.5;
-    return dashWorkUnits > Path::kMaximumDashesPerSubpath ? localTargetBounds(kPanPadding)
-                                                          : std::nullopt;
+    return dashWorkUnits > kMaximumDashesOutOfView ? localTargetBounds(kPanPadding) : std::nullopt;
   }
 
   /// Whether draws go to the coverage of an open mask, directly or through a layer in it.
@@ -13076,10 +13083,10 @@ struct GeodeEffectiveRunPaint {
 
 GeodeEffectiveRunPaint ResolveGeodeEffectiveRunPaint(
     bool drawAsShadowCoverage, const components::ResolvedPaintServer& fillServer,
-    css::RGBA currentColor, double spanOpacity, css::RGBA spanFill, bool fillIsGradient,
-    bool usePatternFill, bool defaultFillLeavesMark, std::optional<css::RGBA> strokeColor,
-    std::optional<StrokeStyle> strokeStyle, bool strokeIsGradient, bool usePatternStroke,
-    bool defaultStrokeLeavesMark) {
+    css::RGBA currentColor, double spanOpacity, double dashCoverage, css::RGBA spanFill,
+    bool fillIsGradient, bool usePatternFill, bool defaultFillLeavesMark,
+    std::optional<css::RGBA> strokeColor, std::optional<StrokeStyle> strokeStyle,
+    bool strokeIsGradient, bool usePatternStroke, bool defaultStrokeLeavesMark) {
   GeodeEffectiveRunPaint out{
       .spanFill = spanFill,
       .hasFill = spanFill.a != 0,
@@ -13097,17 +13104,20 @@ GeodeEffectiveRunPaint ResolveGeodeEffectiveRunPaint(
         out.strokeColor.has_value() || out.strokeIsGradient || out.usePatternStroke;
     return out;
   }
-  const css::RGBA coverage =
-      css::Color(css::RGBA::RGB(0, 0, 0)).resolve(currentColor, NarrowToFloat(spanOpacity));
-  out.spanFill =
-      std::holds_alternative<PaintServer::None>(fillServer) ? css::RGBA(0, 0, 0, 0) : coverage;
+  const auto coverage = [&](double opacity) {
+    return css::Color(css::RGBA::RGB(0, 0, 0)).resolve(currentColor, NarrowToFloat(opacity));
+  };
+  out.spanFill = std::holds_alternative<PaintServer::None>(fillServer) ? css::RGBA(0, 0, 0, 0)
+                                                                       : coverage(spanOpacity);
   out.hasFill = out.spanFill.a != 0;
   out.fillIsGradient = false;
   out.usePatternFill = false;
   out.fillLeavesMark = out.hasFill;
   out.strokeIsGradient = false;
   out.usePatternStroke = false;
-  out.strokeColor = out.strokeStyle.has_value() ? std::optional<css::RGBA>(coverage) : std::nullopt;
+  out.strokeColor = out.strokeStyle.has_value()
+                        ? std::optional<css::RGBA>(coverage(spanOpacity * dashCoverage))
+                        : std::nullopt;
   out.strokeLeavesMark = out.strokeColor.has_value();
   out.hasStrokePaint = out.strokeColor.has_value() || out.strokeIsGradient || out.usePatternStroke;
   return out;
@@ -13368,6 +13378,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     std::optional<StrokeStyle> strokeStyle;
     const components::ResolvedPaintServer* strokeServer = &impl_->paint.stroke;
     double strokeOpacity = impl_->paint.strokeOpacity;
+    double dashCoverage = 1.0;
     bool spanOverridesStroke = false;
     {
       StrokeParams runStrokeParams = params.strokeParams;
@@ -13380,16 +13391,19 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         runStrokeParams.lineCap = span.strokeLinecap;
         runStrokeParams.lineJoin = span.strokeLinejoin;
         runStrokeParams.miterLimit = span.strokeMiterLimit;
-        const std::span<const double> spanDash = span.strokeDashLengths();
-        runStrokeParams.dashArray.assign(spanDash.begin(), spanDash.end());
+        const DrawnDashes dashes =
+            ReplaceFineDashes(span.strokeDashLengths(), span.strokeWidth, span.strokeLinecap,
+                              impl_->deviceFromLocalTransform);
+        dashCoverage = dashes.coverage;
+        runStrokeParams.dashArray.assign(dashes.lengths.begin(), dashes.lengths.end());
         runStrokeParams.dashOffset = span.strokeDashOffset;
         runHasStroke = !std::holds_alternative<PaintServer::None>(span.resolvedStroke);
         if (runHasStroke) {
           spanOverridesStroke = true;
           strokeServer = &span.resolvedStroke;
-          strokeOpacity = span.strokeOpacity * span.opacity;
-          color = TextSolidPaint(span.resolvedStroke, span.strokeOpacity * span.opacity,
-                                 currentColor, strokeTile != nullptr);
+          strokeOpacity = span.strokeOpacity * dashCoverage * span.opacity;
+          color = TextSolidPaint(span.resolvedStroke, strokeOpacity, currentColor,
+                                 strokeTile != nullptr);
         }
       }
       if (runHasStroke && runStrokeParams.strokeWidth > 0.0) {
@@ -13453,7 +13467,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     const PreparedColrGlyphRun& colrGlyphs = colorGlyphs->colr;
     PreparedBitmapGlyphRun& bitmapGlyphs = colorGlyphs->bitmap;
     const GeodeEffectiveRunPaint effectivePaint = ResolveGeodeEffectiveRunPaint(
-        params.drawAsShadowCoverage, fillServer, currentColor, spanOpacity, spanFill,
+        params.drawAsShadowCoverage, fillServer, currentColor, spanOpacity, dashCoverage, spanFill,
         fillIsGradient, usePatternFill, TextRunFillCanLeaveMark(impl_->paint, text, runIndex),
         strokeColor, strokeStyle, strokeIsGradient, usePatternStroke,
         TextRunStrokeCanLeaveMark(impl_->paint, text, runIndex));

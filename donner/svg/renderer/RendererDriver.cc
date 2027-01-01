@@ -81,6 +81,7 @@
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/renderer/CssMaskImage.h"
+#include "donner/svg/renderer/DashWork.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/ImageSampling.h"
 #include "donner/svg/renderer/ImportedGradients.h"
@@ -5205,8 +5206,7 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
   const EntityHandle data = instance.dataHandle(registry);
   if (const auto* path = components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
                              .try_get<components::ComputedPathComponent>()) {
-    drawPathWithPaintOrder(view, registry, instance, *path, style, paint,
-                           instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
+    drawPathWithFineDashes(view, registry, instance, *path, style, paint);
   } else if (const Entity textRootEntity = InstanceTextRootEntity(registry, instance);
              textRootEntity != entt::null) {
     textFrameCache_->lostText = false;
@@ -8496,6 +8496,31 @@ void RendererDriver::skipCulledLeaf(RenderingInstanceView& view, Registry& regis
       skipPatternContent(view, registry, instance, *pattern);
     }
   }
+}
+
+void RendererDriver::drawPathWithFineDashes(RenderingInstanceView& view, Registry& registry,
+                                            const components::RenderingInstanceComponent& instance,
+                                            const components::ComputedPathComponent& path,
+                                            const components::ComputedStyleComponent& style,
+                                            const PaintParams& paint) {
+  const Transform2d deviceFromLocal =
+      instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
+  const Transform2d surfaceFromStroke =
+      UseHostSpaceStroke(instance, style, paint) ? surfaceFromCanvasTransform_ : deviceFromLocal;
+  const StrokeParams& stroke = paint.strokeParams;
+  const DrawnDashes dashes =
+      ReplaceFineDashes(stroke.dashArray, stroke.strokeWidth, stroke.lineCap,
+                        surfaceFromStroke * Transform2d::Scale(rasterFromSurfaceScale_));
+  if (dashes.lengths.size() == stroke.dashArray.size()) {
+    drawPathWithPaintOrder(view, registry, instance, path, style, paint, deviceFromLocal);
+    return;
+  }
+  PaintParams solidPaint = paint;
+  solidPaint.strokeParams.dashArray.clear();
+  solidPaint.strokeOpacity *= dashes.coverage;
+  renderer_.setPaint(solidPaint);
+  drawPathWithPaintOrder(view, registry, instance, path, style, solidPaint, deviceFromLocal);
+  renderer_.setPaint(paint);
 }
 
 void RendererDriver::drawPathWithPaintOrder(RenderingInstanceView& view, Registry& registry,

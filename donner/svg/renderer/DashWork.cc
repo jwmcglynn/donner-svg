@@ -1,6 +1,8 @@
 #include "donner/svg/renderer/DashWork.h"
 
 #include <algorithm>
+#include <cmath>
+#include <numeric>
 #include <vector>
 
 namespace donner::svg {
@@ -60,6 +62,30 @@ DashWorkCounter CountPath(const Path& path, std::span<const double> dashes) {
   return counter;
 }
 
+/// The longest device length of a vector with the length 1: the larger singular value of the linear
+/// part, from half the sum and half the difference of the two.
+double LongestUnitVector(const Transform2d& deviceFromStroke) {
+  const auto& [a, b, c, d, e, f] = deviceFromStroke.data;
+  return 0.5 * (std::hypot(a + d, b - c) + std::hypot(a - d, b + c));
+}
+
+/// Mean length of \p gap that the caps of the dashes around it leave uncovered, over the width of
+/// the stroke. At the distance y from the center line, two round caps cover
+/// 2 * sqrt(radius^2 - y^2), which is less than the gap where y is more than `touchY`.
+double UncoveredGap(double gap, double width, StrokeLinecap cap) {
+  if (cap == StrokeLinecap::Butt || !(width > 0.0)) {
+    return gap;
+  }
+  if (cap == StrokeLinecap::Square) {
+    return std::max(0.0, gap - width);
+  }
+  const double radius = 0.5 * width;
+  const double touchSine = std::min(1.0, gap / width);
+  const double touchY = radius * std::sqrt(1.0 - touchSine * touchSine);
+  const double coveredBeyondTouch = radius * std::asin(touchSine) - touchY * touchSine;
+  return std::max(0.0, gap * (1.0 - touchY / radius) - coveredBeyondTouch);
+}
+
 }  // namespace
 
 std::optional<std::size_t> EstimateDashWorkUnits(const Path& path, const StrokeStyle& style) {
@@ -75,6 +101,24 @@ std::optional<std::size_t> EstimateDashWorkUnits(const Path& path, const StrokeS
     dash *= counter.totalLength() / style.pathLength;
   }
   return CountPath(path, scaledDashes).workUnits();
+}
+
+DrawnDashes ReplaceFineDashes(std::span<const double> dashes, double width, StrokeLinecap cap,
+                              const Transform2d& deviceFromStroke) {
+  if (!StrokeStyle::DescribesDashes(dashes)) {
+    return {dashes};
+  }
+  const std::size_t repeats = dashes.size() % 2 == 0 ? 1 : 2;
+  const double pattern =
+      static_cast<double>(repeats) * std::accumulate(dashes.begin(), dashes.end(), 0.0);
+  if (!(pattern * LongestUnitVector(deviceFromStroke) <= kLongestFineDashPattern)) {
+    return {dashes};
+  }
+  double uncovered = 0.0;
+  for (std::size_t i = 1; i < dashes.size() * repeats; i += 2) {
+    uncovered += UncoveredGap(dashes[i % dashes.size()], width, cap);
+  }
+  return {{}, std::clamp(1.0 - uncovered / pattern, 0.0, 1.0)};
 }
 
 }  // namespace donner::svg

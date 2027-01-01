@@ -7,7 +7,10 @@
 #include <span>
 
 #include "donner/base/Path.h"
+#include "donner/base/Transform.h"
+#include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
+#include "donner/svg/core/Stroke.h"
 
 namespace donner::svg {
 
@@ -88,5 +91,35 @@ private:
  */
 [[nodiscard]] std::optional<std::size_t> EstimateDashWorkUnits(const Path& path,
                                                                const StrokeStyle& style);
+
+/// The longest dash pattern, in device pixels, that \ref ReplaceFineDashes replaces. The coverage
+/// of a pixel then differs from the mean coverage of the dashes by at most 1/32.
+inline constexpr double kLongestFineDashPattern = 0.125;
+
+/// The dashes to draw a stroke with, see \ref ReplaceFineDashes.
+struct DrawnDashes {
+  /// Lengths of the dashes and gaps in turn. Empty for a stroke without dashes.
+  std::span<const double> lengths;
+  /// What to multiply the opacity of the stroke with.
+  double coverage = 1.0;
+};
+
+/**
+ * Replaces dashes that are too fine to see one by one with the share of the stroke that they cover.
+ *
+ * A stroke with such dashes looks like a solid stroke with a lower opacity. To draw each dash takes
+ * much work, and a renderer can refuse the stroke because of a limit on dashes or on curves.
+ *
+ * @param dashes Lengths of the dashes and gaps in turn, in the units of the stroke. An odd number
+ * of lengths is repeated once, as SVG specifies.
+ * @param width Width of the stroke.
+ * @param cap Cap of each dash, which covers a part of the gaps.
+ * @param deviceFromStroke Transform from the units of the stroke to device pixels.
+ * @return No lengths and the coverage if the pattern is at most \ref kLongestFineDashPattern long,
+ *   and \p dashes with the coverage 1 otherwise.
+ */
+[[nodiscard]] DrawnDashes ReplaceFineDashes(std::span<const double> dashes UTILS_LIFETIME_BOUND,
+                                            double width, StrokeLinecap cap,
+                                            const Transform2d& deviceFromStroke);
 
 }  // namespace donner::svg

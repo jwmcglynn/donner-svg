@@ -7859,6 +7859,27 @@ TEST_F(RendererRegressionTests, DashedTextStrokeIsChargedToTheFrameDashBudget) {
   }
 }
 
+/// The shadow of a text stroke with fine dashes is as light as the stroke, although a shadow does
+/// not depend on `stroke-opacity`. It does depend on the `opacity` of a span.
+TEST_F(RendererRegressionTests, ShadowOfFineTextDashesHasTheirMeanCoverage) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  const auto render = [](std::string_view spanAttribute) {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="4" y="-140" font-size="60" fill="none" stroke="black" stroke-width="8"
+                    style="text-shadow: 0 200px black"><tspan )svg" +
+            std::string(spanAttribute) + ">ab</tspan></text>",
+        parser::SVGParser::Options(), Vector2i(100, 100));
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  const RendererBitmap expected = render(R"svg(opacity="0.5")svg");
+  AssertVisibleFixture(expected, "fine_dashes_shadow_visible");
+  editor::tests::CompareBitmapToBitmap(render(R"svg(stroke-dasharray="1e-3")svg"), expected,
+                                       "fine_dashes_shadow",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST_F(RendererRegressionTests, TextStrokePastALimitEndsTheFrameAndAnOverflowingOneDoesNot) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A text stroke with too many dashes ends the frame, so nothing after it is drawn. A text stroke
@@ -7871,16 +7892,17 @@ TEST_F(RendererRegressionTests, TextStrokePastALimitEndsTheFrameAndAnOverflowing
     return RenderDocumentWithBackend(document, ActiveRendererBackend());
   };
   const auto text = [](std::string_view strokeAttributes) {
-    return R"svg(<text x="60" y="120" font-family="Noto Sans" font-size="60" fill="none" stroke="red" )svg" +
-           std::string(strokeAttributes) + ">ab</text>";
+    return R"svg(<g font-size="60"><text x="60" y="120" font-family="Noto Sans" fill="none" stroke="red" )svg" +
+           std::string(strokeAttributes) + ">ab</text></g>";
   };
   const std::string before = R"svg(<rect width="40" height="200" fill="blue"/>)svg";
   const std::string after = R"svg(<rect x="160" width="40" height="200" fill="green"/>)svg";
   AssertVisibleFixture(render(text(R"svg(stroke-width="2")svg")), "text_stroke_visible");
 
   editor::tests::CompareBitmapToBitmap(
-      render(before + text(R"svg(stroke-dasharray="0.00001")svg") + after), render(before),
-      "text_stroke_with_too_many_dashes", editor::tests::PixelmatchIdentityParams());
+      render(before + text(R"svg(font-size="1e6" stroke-dasharray="1")svg") + after),
+      render(before), "text_stroke_with_too_many_dashes",
+      editor::tests::PixelmatchIdentityParams());
   editor::tests::CompareBitmapToBitmap(
       render(before + text(R"svg(stroke-width="1e300")svg") + after), render(before + after),
       "text_stroke_that_overflows", editor::tests::PixelmatchIdentityParams());
@@ -12290,8 +12312,8 @@ TEST_F(RendererRegressionTests, AuthorPathLengthScalesDashes) {
       {"zero_large_gap", line,
        R"(pathLength="0" stroke-dasharray="0 1 1e40" stroke-linecap="round")",
        R"(stroke-dasharray="0 1000" stroke-linecap="round")"},
-      // Too many dashes stop at the same limit as without an author path length.
-      {"dash_limit", line, R"(pathLength="1e9" stroke-dasharray="1 1")",
+      // Dashes too fine to see cover the same share as without an author path length.
+      {"fine_dashes", line, R"(pathLength="1e9" stroke-dasharray="1 1")",
        R"(stroke-dasharray="1e-7 1e-7")"},
       {"none_overrides_zero", line,
        R"(pathLength="0" style="path-length: none" stroke-dasharray="10 5")",
@@ -19279,8 +19301,6 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatIt
        R"svg(<text y="48" font-size="40" stroke="black" stroke-width="1e300">MM</text>)svg"},
       {"fill_past_float", R"svg(<path d="M-1e300 -1e300H1e300V1e300H-1e300Z"/>)svg"},
       {"fill_past_integers", R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/>)svg"},
-      {"dashes_past_one_outline",
-       R"svg(<path d="M0 32H64" stroke="black" stroke-width="64" stroke-dasharray="1e-4 1e-6"/>)svg"},
       {"hairline_past_integers",
        R"svg(<path d="M-1e12 32.5H1e12" stroke="black" stroke-width="1"/>)svg"},
       {"transform_past_float", R"svg(<path d="M-1 -1H1V1H-1Z" transform="scale(1e39)"/>)svg"},
@@ -19364,6 +19384,195 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatIt
     }
     SCOPED_TRACE(shapeCase.label);
     ExpectMaskedPixelInEachFrame(shapeCase.element, {0, 0, 0, 0});
+  }
+}
+
+/// A mask hides its content if a stroke in it has more dashes than one outline holds. The line goes
+/// from side to side many times, so that all of its dashes are in view and long enough to see.
+TEST_F(RendererRegressionTests, MaskWithMoreDashesThanOneOutlineHoldsHidesItsContent) {
+  std::string data = "M0 32";
+  for (int i = 0; i < 300; ++i) {
+    data += "H64H0";
+  }
+  ExpectMaskedPixelInEachFrame(
+      "<path d='" + data + "' stroke='black' stroke-width='64' stroke-dasharray='0.2 0.001'/>",
+      {0, 0, 0, 0});
+}
+
+/// Dashes that are too fine to see draw like a solid stroke with their mean coverage as opacity, on
+/// shapes and on text. The shape after such a stroke is drawn too.
+TEST_F(RendererRegressionTests, FineDashesDrawAsTheirMeanCoverage) {
+  struct FineDashCase {
+    std::string_view label;
+    std::string_view fine;
+    std::string_view solid;
+  };
+  constexpr FineDashCase kCases[] = {
+      {"line_with_narrow_gaps",
+       R"svg(<path d="M4 20.5H92" stroke="black" stroke-dasharray="1e-4 1e-6"/>)svg",
+       R"svg(<path d="M4 20.5H92" stroke="black" stroke-opacity="0.990099"/>)svg"},
+      {"more_dashes_than_a_frame_may_draw",
+       R"svg(<path d="M4 20.5H92" stroke="black" stroke-dasharray="1e-6"/>)svg",
+       R"svg(<path d="M4 20.5H92" stroke="black" stroke-opacity="0.5"/>)svg"},
+      {"with_stroke_opacity_offset_and_caps",
+       R"svg(<path d="M4 20H92" stroke="red" stroke-width="8" stroke-opacity="0.5"
+              stroke-linecap="square" stroke-dashoffset="7" stroke-dasharray="1e-3 3e-3"/>)svg",
+       R"svg(<path d="M4 20H92" stroke="red" stroke-width="8" stroke-opacity="0.5"
+              stroke-linecap="square"/>)svg"},
+      {"fill_and_stroke_of_a_rect",
+       R"svg(<rect x="10" y="10" width="60" height="40" fill="yellow" stroke="blue" stroke-width="6"
+              stroke-dasharray="3e-3 1e-3"/>)svg",
+       R"svg(<rect x="10" y="10" width="60" height="40" fill="yellow" stroke="blue" stroke-width="6"
+              stroke-opacity="0.75"/>)svg"},
+      {"stroke_before_fill",
+       R"svg(<circle cx="40" cy="40" r="25" fill="yellow" stroke="blue" stroke-width="6"
+              paint-order="stroke" stroke-dasharray="3e-3 1e-3"/>)svg",
+       R"svg(<circle cx="40" cy="40" r="25" fill="yellow" stroke="blue" stroke-width="6"
+              paint-order="stroke" stroke-opacity="0.75"/>)svg"},
+      {"gradient",
+       R"svg(<linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+              </linearGradient><rect x="10" y="10" width="60" height="40" fill="none"
+              stroke="url(#g)" stroke-width="6" stroke-dasharray="1e-3"/>)svg",
+       R"svg(<linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+              </linearGradient><rect x="10" y="10" width="60" height="40" fill="none"
+              stroke="url(#g)" stroke-width="6" stroke-opacity="0.5"/>)svg"},
+      {"path_length",
+       R"svg(<path d="M4 20H92" stroke="black" stroke-width="6" pathLength="88000"
+              stroke-dasharray="1"/>)svg",
+       R"svg(<path d="M4 20H92" stroke="black" stroke-width="6" stroke-opacity="0.5"/>)svg"},
+      {"small_scale",
+       R"svg(<path d="M400 2000H9200" transform="scale(0.01)" stroke="black" stroke-width="600"
+              stroke-dasharray="3 1"/>)svg",
+       R"svg(<path d="M400 2000H9200" transform="scale(0.01)" stroke="black" stroke-width="600"
+              stroke-opacity="0.75"/>)svg"},
+      {"non_scaling_stroke",
+       R"svg(<path d="M400 2000H9200" transform="scale(0.01)" stroke="black" stroke-width="6"
+              vector-effect="non-scaling-stroke" stroke-dasharray="3e-3 1e-3"/>)svg",
+       R"svg(<path d="M400 2000H9200" transform="scale(0.01)" stroke="black" stroke-width="6"
+              vector-effect="non-scaling-stroke" stroke-opacity="0.75"/>)svg"},
+      {"text",
+       R"svg(<text x="4" y="60" font-size="60" fill="none" stroke="black" stroke-width="3"
+              stroke-dasharray="1e-5">ab</text>)svg",
+       R"svg(<text x="4" y="60" font-size="60" fill="none" stroke="black" stroke-width="3"
+              stroke-opacity="0.5">ab</text>)svg"},
+  };
+  const auto parse = [](std::string_view element) {
+    SVGDocument document = instantiateSubtree(
+        std::string(element) + R"svg(<rect x="80" y="70" width="20" height="30" fill="green"/>)svg",
+        parser::SVGParser::Options(), Vector2i(100, 100));
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+    return document;
+  };
+  for (const FineDashCase& dashCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(dashCase.fine)) {
+      continue;
+    }
+    SCOPED_TRACE(dashCase.label);
+    SVGDocument solid = parse(dashCase.solid);
+    const RendererBitmap expected = RenderDocumentWithBackend(solid, ActiveRendererBackend());
+    AssertVisibleFixture(expected, "fine_dashes_visible_" + std::string(dashCase.label));
+    SVGDocument fine = parse(dashCase.fine);
+    for (const RendererBitmap& actual : DrawThreeFrames(fine)) {
+      editor::tests::CompareBitmapToBitmap(actual, expected,
+                                           "fine_dashes_" + std::string(dashCase.label),
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A pattern tile is drawn with its own scale, and that scale decides if the dashes in it are too
+/// fine to see.
+TEST_F(RendererRegressionTests, DashesInAPatternAreMeasuredInThePixelsOfTheTile) {
+  struct PatternCase {
+    std::string_view label;
+    std::string_view pattern;
+    std::string_view expectedPattern;
+  };
+  constexpr PatternCase kCases[] = {
+      {"short_dashes_in_an_enlarged_tile",
+       R"svg(width="1" height="1" patternTransform="scale(64)">
+             <path d="M0 0.5H1" stroke="blue" stroke-width="0.5" stroke-dasharray="0.0625"/>)svg",
+       R"svg(width="64" height="64">
+             <path d="M0 32H64" stroke="blue" stroke-width="32" stroke-dasharray="4"/>)svg"},
+      {"long_dashes_in_a_reduced_tile",
+       R"svg(width="64000" height="64000" patternTransform="scale(0.001)">
+             <path d="M0 32000H64000" stroke="blue" stroke-width="32000" stroke-dasharray="10"/>)svg",
+       R"svg(width="64000" height="64000" patternTransform="scale(0.001)">
+             <path d="M0 32000H64000" stroke="blue" stroke-width="32000" stroke-opacity="0.5"/>)svg"},
+  };
+  const auto parse = [](std::string_view pattern) {
+    return ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <pattern id="p" patternUnits="userSpaceOnUse" )svg" +
+        std::string(pattern) +
+        R"svg(</pattern><rect width="64" height="64" fill="url(#p)"/></svg>)svg");
+  };
+  for (const PatternCase& patternCase : kCases) {
+    SCOPED_TRACE(patternCase.label);
+    SVGDocument expectedDocument = parse(patternCase.expectedPattern);
+    const RendererBitmap expected =
+        RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+    AssertVisibleFixture(expected, "pattern_dashes_visible_" + std::string(patternCase.label));
+    SVGDocument document = parse(patternCase.pattern);
+    for (const RendererBitmap& actual : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(actual, expected,
+                                           "pattern_dashes_" + std::string(patternCase.label),
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A zoom turns dashes into a solid stroke and back. A renderer that keeps what it drew at one size
+/// draws each size like a new renderer.
+TEST_F(RendererRegressionTests, FineDashesFollowTheZoom) {
+  const auto parse = [](std::string_view stroke) {
+    return ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8000 8000">
+      <rect x="1000" y="1000" width="6000" height="6000" fill="yellow" stroke="blue"
+            stroke-width="800" )svg" +
+                    std::string(stroke) + "/></svg>");
+  };
+  constexpr std::string_view kDashes = R"svg(stroke-dasharray="30 10")svg";
+  SVGDocument document = parse(kDashes);
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  for (const int canvas : {20, 400, 20}) {
+    SCOPED_TRACE(canvas);
+    SVGDocument expectedDocument = parse(canvas == 20 ? R"svg(stroke-opacity="0.75")svg" : kDashes);
+    expectedDocument.setCanvasSize(canvas, canvas);
+    const RendererBitmap expected =
+        RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+    AssertVisibleFixture(expected, "zoomed_dashes_visible");
+    document.setCanvasSize(canvas, canvas);
+    renderer->draw(document);
+    editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), expected, "zoomed_dashes",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// Fine dashes lose nothing in a mask: they hide the share that they cover.
+TEST_F(RendererRegressionTests, MaskWithFineDashesHidesTheirMeanCoverage) {
+  struct MaskCase {
+    std::string_view dashes;
+    std::string_view opacity;
+  };
+  constexpr MaskCase kCases[] = {{"1e-3 0", "1"}, {"1e-3", "0.5"}, {"0 1e-3", "0"}};
+  const auto maskDocument = [](std::string_view strokeAttribute) {
+    return DocumentWithMask(
+        R"svg(<rect width="64" height="64" fill="white"/>
+              <path d="M0 32H64" stroke="black" stroke-width="64" )svg" +
+        std::string(strokeAttribute) + "/>");
+  };
+  for (const MaskCase& maskCase : kCases) {
+    SCOPED_TRACE(maskCase.dashes);
+    SVGDocument solid =
+        maskDocument(R"svg(stroke-opacity=")svg" + std::string(maskCase.opacity) + "\"");
+    const RendererBitmap expected = RenderDocumentWithBackend(solid, ActiveRendererBackend());
+    SVGDocument fine =
+        maskDocument(R"svg(stroke-dasharray=")svg" + std::string(maskCase.dashes) + "\"");
+    for (const RendererBitmap& actual : DrawThreeFrames(fine)) {
+      editor::tests::CompareBitmapToBitmap(actual, expected, "mask_with_fine_dashes",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 

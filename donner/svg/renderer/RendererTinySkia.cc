@@ -4446,7 +4446,8 @@ void ResetTinyStagedPatterns(bool retain, auto& fillPaint, auto& strokePaint, au
 void ApplyTinyShadowCoveragePaints(
     bool drawAsShadowCoverage, const PaintParams& paintState,
     const components::ComputedTextComponent& text, std::size_t runIndex, double elementStrokeWidth,
-    double spanOpacity, const std::function<tiny_skia::Paint(const css::RGBA&)>& makeSolidPaint,
+    double spanOpacity, double dashCoverage,
+    const std::function<tiny_skia::Paint(const css::RGBA&)>& makeSolidPaint,
     std::optional<tiny_skia::Paint>& spanFillPaint,
     std::optional<tiny_skia::Paint>& spanStrokePaint) {
   if (!drawAsShadowCoverage) {
@@ -4456,21 +4457,22 @@ void ApplyTinyShadowCoveragePaints(
                                      TextRunStrokeCanLeaveMark(paintState, text, runIndex));
     return;
   }
-  const tiny_skia::Paint coverage =
-      makeSolidPaint(css::Color(css::RGBA::RGB(0, 0, 0))
-                         .resolve(paintState.currentColor, NarrowToFloat(spanOpacity)));
+  const auto coverage = [&](double opacity) {
+    return makeSolidPaint(css::Color(css::RGBA::RGB(0, 0, 0))
+                              .resolve(paintState.currentColor, NarrowToFloat(opacity)));
+  };
   const bool hasSpan = runIndex < text.spans.size();
   const components::ResolvedPaintServer& fillServer = hasSpan && text.spans[runIndex].ownsFill()
                                                           ? text.spans[runIndex].resolvedFill
                                                           : paintState.fill;
   spanFillPaint = std::holds_alternative<PaintServer::None>(fillServer)
                       ? std::nullopt
-                      : std::optional<tiny_skia::Paint>(coverage);
+                      : std::optional<tiny_skia::Paint>(coverage(spanOpacity));
   const components::ResolvedPaintServer& strokeServer =
       hasSpan ? text.spans[runIndex].resolvedStroke : paintState.stroke;
   const double strokeWidth = hasSpan ? text.spans[runIndex].strokeWidth : elementStrokeWidth;
   spanStrokePaint = strokeWidth > 0.0 && !std::holds_alternative<PaintServer::None>(strokeServer)
-                        ? std::optional<tiny_skia::Paint>(coverage)
+                        ? std::optional<tiny_skia::Paint>(coverage(spanOpacity * dashCoverage))
                         : std::nullopt;
 }
 
@@ -4622,7 +4624,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     std::optional<tiny_skia::Paint> spanFillPaint = fillPaint;
     std::optional<tiny_skia::Paint> spanStrokePaint = strokePaint;
     tiny_skia::Stroke spanTinyStroke = tinyStroke;
-    std::span<const double> spanDashLengths = params.strokeParams.dashArray;
+    DrawnDashes spanDashes{params.strokeParams.dashArray};
     PaintOrder spanPaintOrder;
     double spanOpacity = 1.0;
     const OpenTypeSvgGlyphContextPaint svgGlyphContext = TextRunSvgGlyphContextPaint(
@@ -4641,7 +4643,10 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       spanPaintOrder = span.paintOrder;
       spanOpacity = span.opacity;
       const css::RGBA spanCurrentColor = paint_.currentColor;
-      const float spanStrokeOpacity = spanPaintOpacity(span.strokeOpacity, span.opacity);
+      spanDashes = ReplaceFineDashes(span.strokeDashLengths(), span.strokeWidth, span.strokeLinecap,
+                                     deviceFromLocalTransform_);
+      const float spanStrokeOpacity =
+          spanPaintOpacity(span.strokeOpacity * spanDashes.coverage, span.opacity);
 
       spanFillPaint = resolveSpanFillPaint(span, fillPaint, textBounds, params.fillColor);
 
@@ -4650,9 +4655,8 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       spanTinyStroke.lineCap = toTinyLineCap(span.strokeLinecap);
       spanTinyStroke.lineJoin = toTinyLineJoin(span.strokeLinejoin);
       bool spanDashHasOnlyZeroLengthGaps = false;
-      spanDashLengths = span.strokeDashLengths();
-      spanTinyStroke.dash =
-          ToTinyStrokeDash(spanDashLengths, span.strokeDashOffset, spanDashHasOnlyZeroLengthGaps);
+      spanTinyStroke.dash = ToTinyStrokeDash(spanDashes.lengths, span.strokeDashOffset,
+                                             spanDashHasOnlyZeroLengthGaps);
       runGlyphPaths.setOpenDashSeam(
           HasOpenDashSeam(spanTinyStroke.dash, spanDashHasOnlyZeroLengthGaps));
 
@@ -4682,8 +4686,8 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       }
     }
     ApplyTinyShadowCoveragePaints(params.drawAsShadowCoverage, paint_, text, runIndex,
-                                  params.strokeParams.strokeWidth, spanOpacity, makeSolidPaint,
-                                  spanFillPaint, spanStrokePaint);
+                                  params.strokeParams.strokeWidth, spanOpacity, spanDashes.coverage,
+                                  makeSolidPaint, spanFillPaint, spanStrokePaint);
     runPaintLosses.end();
 
     // SPEC: CSS Text Decoration 3 sections 2 and 5.1 (Painting Order of Text Decorations), adopted
@@ -4829,7 +4833,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       if (!spanStrokePaint) {
         return;
       }
-      recordLostDashes(spanTinyStroke.dash, spanDashLengths, runGlyphPaths.size());
+      recordLostDashes(spanTinyStroke.dash, spanDashes.lengths, runGlyphPaths.size());
       // INVARIANT: The glyph strokes of one text chunk are one path, so an overlap of adjacent
       // glyphs is covered once. A dashed run charges the frame's dash work before any of it is
       // stroked, so a refused run draws no part of its stroke.

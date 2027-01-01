@@ -9600,22 +9600,28 @@ TEST_F(RendererGeodeTest, RefusedStrokeEndsTheFrameLikeTinySkia) {
     std::string_view label;
     /// What the refused element draws before its stroke.
     std::string_view fill;
-    std::string_view element;
+    std::string element;
   };
+  // All of this line is in view, so the outline of its stroke has every dash.
+  std::string foldedLine = "M4 24";
+  for (int i = 0; i < 250; ++i) {
+    foldedLine += "H124H4";
+  }
   const std::array<StrokeCase, 6> cases = {{
       {"many_dashes", "",
-       R"svg(<path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.05"/>)svg"},
+       R"svg(<path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/>)svg"},
       {"many_dashes_of_a_filled_shape",
-       R"svg(<rect x="40" y="8" width="32" height="32" fill="#20a020"/>)svg",
-       R"svg(<rect x="40" y="8" width="32" height="32" fill="#20a020" stroke="red" stroke-width="4" stroke-dasharray="0.00001"/>)svg"},
+       R"svg(<rect x="40" y="8" width="32" height="110000" fill="#20a020"/>)svg",
+       R"svg(<rect x="40" y="8" width="32" height="110000" fill="#20a020" stroke="red" stroke-width="4" stroke-dasharray="0.1"/>)svg"},
       {"many_dashes_by_path_length", "",
-       R"svg(<path d="M4 24H124" pathLength="1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/>)svg"},
+       R"svg(<path d="M-1000000 24H1000000" pathLength="1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/>)svg"},
       {"many_dashes_in_a_layer", "",
-       R"svg(<g opacity="0.5"><path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.05"/></g>)svg"},
+       R"svg(<g opacity="0.5"><path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/></g>)svg"},
       {"dash_length_is_not_finite", "",
        R"svg(<path d="M-1e308 24H1e308" fill="none" stroke="red" stroke-width="8" stroke-dasharray="5"/>)svg"},
       {"many_outline_points", "",
-       R"svg(<path d="M0 24H60000" stroke="red" stroke-width="40" stroke-linecap="round" stroke-dasharray="1"/>)svg"},
+       R"svg(<path fill="none" stroke="red" stroke-width="40" stroke-linecap="round" stroke-dasharray="1" d=")svg" +
+           foldedLine + R"svg("/>)svg"},
   }};
   constexpr std::string_view kBefore = R"svg(<rect width="32" height="48" fill="#2020d0"/>)svg";
   constexpr std::string_view kAfter =
@@ -9820,7 +9826,13 @@ TEST_F(RendererGeodeTest, LongDashedStrokesDrawTheDashesInView) {
     std::string_view body;
     std::string_view reference;
   };
-  const std::array<LongDashCase, 10> cases = {{
+  const std::array<LongDashCase, 12> cases = {{
+      {"more_dashes_than_one_band_holds",
+       R"svg(<path d="M-40000 50H40000" stroke-dasharray="1"/>)svg",
+       R"svg(<path d="M-20 50H120" stroke-dasharray="1"/>)svg"},
+      {"more_round_dots_than_one_band_holds",
+       R"svg(<path d="M-20000 50H20000" stroke-linecap="round" stroke-dasharray="0 4"/>)svg",
+       R"svg(<path d="M-20 50H120" stroke-linecap="round" stroke-dasharray="0 4"/>)svg"},
       {"dash_limit_in_view", R"svg(<path d="M-655310 50H100" stroke-dasharray="5"/>)svg",
        R"svg(<path d="M-20 50H100" stroke-dasharray="5"/>)svg"},
       {"dash_limit_before_the_view",

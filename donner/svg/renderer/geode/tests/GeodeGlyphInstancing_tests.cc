@@ -841,7 +841,7 @@ TEST_F(GeodeGlyphInstancingTest, DashedTextStrokeExpansionIsChargedAsItIsProduce
   SVGDocument document =
       parse(std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"
           font-family="Noto Sans" font-size="16"><text x="10" y="100" fill="none" stroke="black"
-          stroke-width="0.5" stroke-dasharray="0.05 0.05">)svg") +
+          stroke-width="0.5" stroke-dasharray="0.07 0.07">)svg") +
             std::string(kGlyphs, 'e') + "</text></svg>");
   RendererGeode renderer(sharedDevice());
   constexpr std::uint64_t kFrameBytes = std::uint64_t{1} << 20;
