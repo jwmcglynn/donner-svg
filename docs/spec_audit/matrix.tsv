@@ -1327,7 +1327,7 @@ animation	attr:href@animate, animateMotion, animateTransform, set	partial	low	S	
 animation	attr:href@animate, animateMotion, animateTransform, set#2	conformant	-	-	yes
 animation	attr:href@mpath	partial	low	S	yes
 animation	attr:keyPoints@animateMotion	conformant	-	-	yes
-animation	attr:keySplines@animate, animateMotion, animateTransform	partial	low	S	yes
+animation	attr:keySplines@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	attr:keyTimes@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	attr:max@animate, animateMotion, animateTransform, set	conformant	-	-	yes
 animation	attr:min@animate, animateMotion, animateTransform, set	conformant	-	-	yes

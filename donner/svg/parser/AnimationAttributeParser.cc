@@ -85,10 +85,38 @@ ParseResult<std::vector<std::string>> parseSemicolonList(std::string_view str,
   return result;
 }
 
+/// Parse the whitespace/comma-separated numbers of one list item and add them to \p result.
+std::optional<ParseDiagnostic> AppendDoubles(std::string_view item, size_t itemOffset,
+                                             std::vector<double>& result) {
+  std::string_view remaining = item;
+  while (!remaining.empty()) {
+    if (remaining.front() == ' ' || remaining.front() == '\t' || remaining.front() == ',') {
+      remaining.remove_prefix(1);
+      continue;
+    }
+
+    const auto maybeNumber = donner::parser::NumberParser::Parse(remaining);
+    if (maybeNumber.hasError()) {
+      return ParseDiagnostic::Error("Invalid animation numeric list",
+                                    FileOffset::Offset(itemOffset));
+    }
+    if (result.size() >= ListParser::kMaximumItems) {
+      return ParseDiagnostic::Error(
+          "Animation numeric list item limit exceeded",
+          FileOffset::Offset(itemOffset + item.size() - remaining.size()));
+    }
+    result.push_back(maybeNumber.result().number);
+    remaining.remove_prefix(maybeNumber.result().consumedChars);
+  }
+  return std::nullopt;
+}
+
 /// Parse a semicolon-separated list of doubles. Each semicolon group may contain multiple
-/// whitespace/comma-separated numbers (e.g., keyTimes "0; 0.5; 1").
-ParseResult<std::vector<double>> parseDoubleList(std::string_view str) {
-  auto itemResult = parseSemicolonList(str, EmptyItems::Skip);
+/// whitespace/comma-separated numbers (e.g., keyTimes "0; 0.5; 1"). With \p numbersPerItem, each
+/// group must have exactly that many.
+ParseResult<std::vector<double>> parseDoubleList(
+    std::string_view str, std::optional<size_t> numbersPerItem = std::nullopt) {
+  auto itemResult = parseSemicolonList(str, numbersPerItem ? EmptyItems::Keep : EmptyItems::Skip);
   if (itemResult.hasError()) {
     return std::move(itemResult.error());
   }
@@ -101,25 +129,13 @@ ParseResult<std::vector<double>> parseDoubleList(std::string_view str) {
       itemOffset = searchOffset;
     }
     searchOffset = std::min(str.size(), itemOffset + item.size());
-    std::string_view remaining = item;
-    while (!remaining.empty()) {
-      if (remaining.front() == ' ' || remaining.front() == '\t' || remaining.front() == ',') {
-        remaining.remove_prefix(1);
-        continue;
-      }
-
-      const auto maybeNumber = donner::parser::NumberParser::Parse(remaining);
-      if (maybeNumber.hasError()) {
-        return ParseDiagnostic::Error("Invalid animation numeric list",
-                                      FileOffset::Offset(itemOffset));
-      }
-      if (result.size() >= ListParser::kMaximumItems) {
-        return ParseDiagnostic::Error(
-            "Animation numeric list item limit exceeded",
-            FileOffset::Offset(itemOffset + item.size() - remaining.size()));
-      }
-      result.push_back(maybeNumber.result().number);
-      remaining.remove_prefix(maybeNumber.result().consumedChars);
+    const size_t previousCount = result.size();
+    if (auto error = AppendDoubles(item, itemOffset, result)) {
+      return std::move(*error);
+    }
+    if (numbersPerItem && result.size() - previousCount != *numbersPerItem) {
+      return ParseDiagnostic::Error("Wrong number count in animation list item",
+                                    FileOffset::Offset(itemOffset));
     }
   }
   return result;
@@ -142,14 +158,15 @@ void ParseCalculationMode(components::AnimationInterpolation& options, std::stri
 void ParseInterpolationList(AnimationParseContext& context,
                             components::AnimationInterpolation& options,
                             const XMLQualifiedNameRef& name, std::string_view value) {
-  auto result = parseDoubleList(value);
-  auto& destination =
-      name == XMLQualifiedNameRef("keyTimes") ? options.keyTimes : options.keySplines;
+  constexpr size_t kNumbersPerSpline = 4;
+  const bool isKeyTimes = name == XMLQualifiedNameRef("keyTimes");
+  auto result = isKeyTimes ? parseDoubleList(value) : parseDoubleList(value, kNumbersPerSpline);
+  auto& destination = isKeyTimes ? options.keyTimes : options.keySplines;
   if (result.hasResult() && !result.result().empty()) {
     destination = std::move(result.result());
   } else {
     destination.clear();
-    options.valid = false;
+    (isKeyTimes ? options.valid : options.keySplinesValid) = false;
     if (result.hasError()) {
       context.diagnostic = std::move(result.error());
     }
@@ -406,6 +423,23 @@ void RejectEmptyAnimationValues(EntityHandle handle) {
   }
 }
 
+/// Make an animation invalid if its `keySplines` are malformed and its `calcMode` uses them.
+template <typename Component>
+void RejectMalformedKeySplines(EntityHandle handle) {
+  auto* component = handle.try_get<Component>();
+  if (component && component->calcMode == components::CalcMode::Spline) {
+    component->valid &= component->keySplinesValid;
+  }
+}
+
+/// Check the rules that depend on more than one attribute.
+void ValidateAnimationElement(EntityHandle handle) {
+  RejectEmptyAnimationValues(handle);
+  RejectMalformedKeySplines<components::AnimateValueComponent>(handle);
+  RejectMalformedKeySplines<components::AnimateTransformComponent>(handle);
+  RejectMalformedKeySplines<components::AnimateMotionComponent>(handle);
+}
+
 struct AnimationAttributeRevision {
   uint64_t hash = 0;
   bool initialized = false;
@@ -488,7 +522,7 @@ void ReparseAnimationElement(EntityHandle handle,
       (void)ParseAnimationAttribute(handle, name, std::string_view(*value));
     }
   }
-  RejectEmptyAnimationValues(handle);
+  ValidateAnimationElement(handle);
 }
 
 bool RefreshAnimationAttributes(Registry& registry, std::span<const Entity> animations) {

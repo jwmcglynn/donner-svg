@@ -142,6 +142,20 @@ TEST(SVGAnimateMotionElement, EmptyItemInValuesDisablesAnimation) {
               testing::Optional(testing::StrEq("translate(50, 0)")));
 }
 
+// The default calcMode of animateMotion is paced, which ignores keySplines.
+TEST(SVGAnimateMotionElement, MalformedKeySplinesAreIgnoredInPacedMode) {
+  auto document = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="paced"><animateMotion path="M0 0L100 0" keySplines="bad" dur="2s"/></rect>
+      <rect id="spline">
+        <animateMotion path="M0 0L100 0" keySplines="bad" calcMode="spline" dur="2s"/>
+      </rect>
+    </svg>)svg");
+  EXPECT_THAT(MotionAt(document, 1, "#paced"),
+              testing::Optional(testing::StrEq("translate(50, 0)")));
+  EXPECT_THAT(MotionAt(document, 1, "#spline"), testing::Eq(std::nullopt));
+}
+
 TEST(SVGAnimateMotionElement, KeyPointsAndTimesControlPathProgress) {
   auto document = ParseMotion(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">

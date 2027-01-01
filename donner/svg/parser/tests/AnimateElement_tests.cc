@@ -1681,6 +1681,80 @@ TEST(SVGAnimateElement, EmptyItemsInTimingListsAreIgnored) {
               testing::Optional(testing::StrEq("25")));
 }
 
+// SVG Animations Level 2, 'keySplines' attribute: "This attribute is ignored unless the calcMode is
+// set to spline". https://w3c.github.io/svgwg/specs/animations/#KeySplinesAttribute
+TEST(SVGAnimateElement, MalformedKeySplinesAreIgnoredUnlessCalcModeIsSpline) {
+  struct Case {
+    std::string_view calcMode;
+    std::string_view expected;
+  };
+  for (const Case& test : {Case{"", "75"}, Case{"calcMode='linear'", "75"},
+                           Case{"calcMode='paced'", "75"}, Case{"calcMode='discrete'", "100"}}) {
+    for (const std::string_view keySplines : {"bad", "", "0 0 1", "0 0; 1 1", "2 0 1 1"}) {
+      SCOPED_TRACE(testing::Message() << test.calcMode << " keySplines='" << keySplines << "'");
+      auto document = parseSVGWithExperimental(
+          "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+          "<animate attributeName='width' values='0;100' dur='2s' " +
+          std::string(test.calcMode) + " keySplines='" + std::string(keySplines) +
+          "'/></rect></svg>");
+      EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.5),
+                  testing::Optional(testing::StrEq(std::string(test.expected))));
+    }
+  }
+}
+
+// "The attribute value is a semicolon-separated list of control point descriptions", and "each
+// control point description is a set of four values".
+TEST(SVGAnimateElement, KeySplinesNeedFourNumbersInEachItem) {
+  struct Case {
+    std::string_view values;
+    std::string_view keySplines;
+  };
+  for (const Case& test : {
+           Case{"0;10;100", "0 0; 1 1 0 0 1 1"},
+           Case{"0;10;100", "0 0 1 1 0;0 1 1"},
+           Case{"0;10;100", "0 0 1 1 0 0 1 1"},
+           Case{"0;10;100", "0 0 1 1;;0 0 1 1"},
+           Case{"100", "0 0 1"},
+           Case{"100", "bad"},
+       }) {
+    SCOPED_TRACE(testing::Message() << test.values << " keySplines='" << test.keySplines << "'");
+    auto document = parseSVGWithExperimental(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+        "<animate attributeName='width' dur='2s' calcMode='spline' values='" +
+        std::string(test.values) + "' keySplines='" + std::string(test.keySplines) +
+        "'/></rect></svg>");
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0), testing::Eq(std::nullopt));
+  }
+}
+
+TEST(SVGAnimateElement, KeySplinesAcceptCommasAndFinalSemicolon) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
+      <animate attributeName="width" values="0;10;100" keySplines="0 0 1 1; 0,0,1,1 ;"
+        calcMode="spline" dur="2s"/>
+    </rect></svg>)");
+  const auto value = getAnimatedValue(document, "#r", "width", 1.5);
+  ASSERT_THAT(value, testing::Ne(std::nullopt));
+  EXPECT_NEAR(std::stod(*value), 55, 0.001);
+}
+
+TEST(SVGAnimateElement, ChangeOfCalcModeAppliesMalformedKeySplines) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
+      <animate id="a" attributeName="width" values="0;100" keySplines="bad" dur="2s"/>
+    </rect></svg>)");
+  auto animation = document.querySelector("#a");
+  ASSERT_THAT(animation, testing::Ne(std::nullopt));
+  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("50")));
+  animation->setAttribute("calcMode", "spline");
+  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0), testing::Eq(std::nullopt));
+  animation->setAttribute("calcMode", "linear");
+  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("50")));
+}
+
 TEST(SVGAnimateElement, TransformDiscreteUsesNonuniformKeyTimes) {
   auto document = parseSVGWithExperimental(R"(
     <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
