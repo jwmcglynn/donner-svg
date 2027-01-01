@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <limits>
 #include <utility>
 
@@ -1281,6 +1282,17 @@ Expected<ByteReader, PsdImportError> ReadLayerInfoSection(ByteReader* lmi) {
   return *section;
 }
 
+/// Reads the layer count, whose sign says whether the flat picture has transparency.
+Expected<size_t, PsdImportError> ReadLayerCount(ByteReader* layerInfo, PsdDocument* doc) {
+  const auto signedLayerCount = layerInfo->readI16BE();
+  if (!signedLayerCount) {
+    return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection,
+                                 layerInfo->absoluteOffset(), "Truncated layer count"));
+  }
+  doc->hasMergedAlpha = (*signedLayerCount < 0);
+  return static_cast<size_t>(std::abs(static_cast<int32_t>(*signedLayerCount)));
+}
+
 /// Parses the layer count, records and channel data. Does nothing if \p layerInfo is empty.
 Expected<void, PsdImportError> ParseLayerInfo(ByteReader* layerInfo,
                                               const PsdImportOptions& options,
@@ -1289,20 +1301,16 @@ Expected<void, PsdImportError> ParseLayerInfo(ByteReader* layerInfo,
   if (layerInfo->remaining() == 0) {
     return {};
   }
-  const auto signedLayerCount = layerInfo->readI16BE();
-  if (!signedLayerCount) {
-    return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection,
-                                 layerInfo->absoluteOffset(), "Truncated layer count"));
+  const auto layerCount = ReadLayerCount(layerInfo, doc);
+  if (!layerCount) {
+    return Unexpected(layerCount.error());
   }
-  doc->hasMergedAlpha = (*signedLayerCount < 0);
-  const int32_t absCount =
-      *signedLayerCount < 0 ? -static_cast<int32_t>(*signedLayerCount) : *signedLayerCount;
-  if (static_cast<size_t>(absCount) > options.limits.maxLayers) {
+  if (*layerCount > options.limits.maxLayers) {
     return Unexpected(LayerError(PsdImportErrorCode::LimitExceeded, layerInfo->absoluteOffset(),
                                  "Layer count exceeds configured limit"));
   }
-  return ReadLayerRecordsAndChannels(layerInfo, static_cast<size_t>(absCount), options,
-                                     descriptorBudget, totalDecompressedBytes, doc);
+  return ReadLayerRecordsAndChannels(layerInfo, *layerCount, options, descriptorBudget,
+                                     totalDecompressedBytes, doc);
 }
 
 /// Returns whether \p layerInfo starts with a layer count other than zero.
@@ -1408,6 +1416,8 @@ Expected<void, PsdImportError> ParseLayerAndMaskSection(
   if (*deepLayers) {
     if (deepLayerMode == DeepLayerMode::Read) {
       ParseDeepLayers(&**deepLayers, options, descriptorBudget, totalDecompressedBytes, doc);
+    } else {
+      (void)ReadLayerCount(&**deepLayers, doc);
     }
     return {};
   }
