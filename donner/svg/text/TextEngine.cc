@@ -3045,7 +3045,10 @@ void StageTextPathRun(TextRun& run, size_t runIndex,
       state.advance += glyph.xKern;
     }
     if (gi == 0 || charIndex != state.clusters.back().charIndex) {
-      state.advance += TextPathDisplacement(dxList, charIndex, params, metrics, Lengthd::Extent::X);
+      const double dx =
+          TextPathDisplacement(dxList, charIndex, params, metrics, Lengthd::Extent::X);
+      glyph.dxBefore = NarrowToFloat(dx);
+      state.advance += dx;
       state.dy += TextPathDisplacement(dyList, charIndex, params, metrics, Lengthd::Extent::Y);
       state.clusters.push_back(
           {runIndex, gi, gi + 1, charIndex, state.advance, defaultY + state.dy});
@@ -3424,6 +3427,7 @@ void PlaceStretchedGlyph(TextGlyph& glyph, double pen, double scale, bool vertic
   } else {
     glyph.xPosition = pen;
     glyph.xAdvance *= scale;
+    glyph.dxBefore *= NarrowToFloat(scale);
   }
 }
 
@@ -4355,6 +4359,7 @@ private:
       // that is found from them is not where the advance starts.
       glyph.xPosition *= scale;
       glyph.xAdvance *= scale;
+      glyph.dxBefore *= NarrowToFloat(scale);
       glyph.trailingSpacing *= scale;
       ScaleInlineOffsets(glyph, scale, vertical_);
       StretchGlyphAlongInlineAxis(glyph, scale, vertical_);
@@ -11435,6 +11440,10 @@ private:
     applyHorizontalPosition(state, groupX, groupY, groupDx, groupDy, yOverride);
     TextGlyph glyph = makeHorizontalGlyph(state, shapedGlyph, positioningCluster, charIndex);
     glyph.font = prepared.face(glyphIndex);
+    glyph.dxBefore = NarrowToFloat(
+        groupDx ? groupDx->toPixels(params_.viewBox, SpanFontMetrics(*state.span, params_),
+                                    Lengthd::Extent::X)
+                : 0.0);
     rotateDetachedMark(state, hasAbsoluteX, hasAbsoluteY, glyph);
     recordBidiPlacement(state, prepared, glyphIndex, codepoint, positioningCluster, glyph);
     glyph.trailingSpacing = spacingAfter(state, prepared, glyphIndex, codepoint);
@@ -13061,6 +13070,14 @@ private:
     return {x.has_value(), y.has_value()};
   }
 
+  /// Distance that `dx` puts between \p character and the one of the placement \p previous, which
+  /// is before it in visual order. `dx` also moves all later characters of the text. In
+  /// right-to-left text those are to the left, so the distance is the difference of the two shifts.
+  double bidiDxBefore(const NormalBidiPlan::Character& character,
+                      std::optional<size_t> previous) const {
+    return previous ? character.dx - bidiCharacter(*previous).dx : 0.0;
+  }
+
   bool placeBidiGlyph(size_t index, std::optional<size_t> previous, BidiPen& pen) {
     const auto& item = bidiPlacements_[index];
     const auto& source = normalBidi_.characters[item.character];
@@ -13086,6 +13103,7 @@ private:
                                    (pen.firstVisual && pen.absoluteInline);
     pen.firstVisual = false;
     if (!isVertical(params_.writingMode)) {
+      glyph.dxBefore = NarrowToFloat(bidiDxBefore(source, previous));
       rotateBidiMark(glyph, item, previous);
     }
     if (!HasFiniteFlatGlyphGeometry(glyph)) {

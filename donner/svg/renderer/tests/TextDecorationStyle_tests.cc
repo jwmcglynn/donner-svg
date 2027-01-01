@@ -15,6 +15,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "donner/base/Utf8.h"
@@ -557,10 +558,9 @@ TEST(TextDecorationStyle, RotatedSegmentsTellWhenTheAllowanceRefusesOne) {
   }
 }
 
-/// The points of the lines of the `<text>` in \p body, one list for each path that they draw.
-std::vector<std::vector<Vector2d>> LinePoints(std::string_view body, TextDecoration line,
+/// The points of the lines of the `<text>` in \p document, one list for each path that they draw.
+std::vector<std::vector<Vector2d>> LinePoints(SVGDocument document, TextDecoration line,
                                               TextDecorationStyle style) {
-  auto document = DecorationDocument(body);
   (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
   const auto& engine = document.registry().ctx().get<TextEngine>();
   components::TextDecorationOrigin origin;
@@ -578,6 +578,12 @@ std::vector<std::vector<Vector2d>> LinePoints(std::string_view body, TextDecorat
         [&](const Path& path) { points.emplace_back(path.points().begin(), path.points().end()); });
   }
   return points;
+}
+
+/// The same with the test font.
+std::vector<std::vector<Vector2d>> LinePoints(std::string_view body, TextDecoration line,
+                                              TextDecorationStyle style) {
+  return LinePoints(DecorationDocument(body), line, style);
 }
 
 /// The path element `#line` from the origin, 200 units long, at an angle of \p degrees.
@@ -896,6 +902,331 @@ TEST(TextDecorationStyle, LineBesideARotatedGlyphOnASlopedPathHasNoGaps) {
   EXPECT_THAT(lengths, testing::ElementsAre(testing::DoubleNear(12, 1e-4),
                                             testing::DoubleNear(8.485281374, 1e-4),
                                             testing::DoubleNear(22, 1e-4)));
+}
+
+/// Start and end of each part of a solid line along the text, in the order of the text.
+using LineParts = std::vector<std::pair<double, double>>;
+
+/// Splits the points of solid lines, which are rectangles, into parts.
+/// @param paths Points of each path. @param degrees Angle of the text.
+LineParts PartsAlongText(const std::vector<std::vector<Vector2d>>& paths, double degrees = 0) {
+  const Transform2d textFromLocal =
+      Transform2d::Rotate(-degrees * MathConstants<double>::kDegToRad);
+  LineParts parts;
+  for (const std::vector<Vector2d>& path : paths) {
+    for (std::size_t i = 0; i + 3 < path.size(); i += 4) {
+      parts.emplace_back(textFromLocal.transformPosition(path[i]).x,
+                         textFromLocal.transformPosition(path[i + 1]).x);
+    }
+  }
+  return parts;
+}
+
+/// Moves \p parts so that the first one starts at zero.
+LineParts FromFirstPart(LineParts parts) {
+  const double start = parts.empty() ? 0 : parts.front().first;
+  for (auto& [partStart, partEnd] : parts) {
+    partStart -= start;
+    partEnd -= start;
+  }
+  return parts;
+}
+
+auto PartsAre(const LineParts& expected) {
+  std::vector<testing::Matcher<std::pair<double, double>>> matchers;
+  for (const auto& [start, end] : expected) {
+    matchers.push_back(
+        testing::Pair(testing::DoubleNear(start, 1e-4), testing::DoubleNear(end, 1e-4)));
+  }
+  return testing::ElementsAreArray(matchers);
+}
+
+constexpr std::array<TextDecoration, 3> kAllLines = {
+    TextDecoration::Underline, TextDecoration::Overline, TextDecoration::LineThrough};
+
+/// A line has a gap where `dx` moves a character away from the one before it. Each character is 10
+/// units wide. The gap is only as long as the `dx`, so the spacing before it stays covered.
+TEST(TextDecorationStyle, LineHasAGapWhereDxMovesACharacter) {
+  struct Case {
+    std::string_view label;
+    std::string_view attributes;
+    std::string_view content;
+    LineParts parts;
+  };
+  const std::vector<Case> cases = {
+      {"no_dx", "", "XXXX", {{0, 40}}},
+      {"dx", "dx='0 0 7'", "XXXX", {{0, 20}, {27, 47}}},
+      {"dx_wider_than_a_chunk_gap", "dx='0 0 25'", "XXXX", {{0, 20}, {45, 65}}},
+      {"every_character", "dx='0 3 3 3'", "XXXX", {{0, 10}, {13, 23}, {26, 36}, {39, 49}}},
+      {"first_character", "dx='7'", "XXXX", {{7, 47}}},
+      {"tspan", "", "XX<tspan dx='7'>XX</tspan>", {{0, 20}, {27, 47}}},
+      {"inside_a_tspan", "", "X<tspan dx='0 7'>XXX</tspan>", {{0, 10}, {10, 20}, {27, 47}}},
+      {"letter_spacing", "letter-spacing='5' dx='0 0 7'", "XXXX", {{0, 30}, {37, 62}}},
+      {"word_spacing", "word-spacing='6' dx='0 0 7'", "X XX", {{0, 26}, {33, 53}}},
+      {"character_that_is_not_shown",
+       "dx='0 0 7'",
+       "XX<tspan display='none'>X</tspan>XX",
+       {{0, 20}, {27, 47}}},
+      {"negative_dx", "dx='0 0 -4'", "XXXX", {{0, 36}}},
+      {"negative_dx_and_dx", "dx='0 0 -4 9'", "XXXX", {{0, 26}, {35, 45}}},
+      {"dx_inside_an_overlap", "dx='0 0 -15 3'", "XXXX", {{0, 28}}},
+      {"dx_and_dy", "dx='0 0 7' dy='0 0 5'", "XXXX", {{0, 20}, {27, 47}}},
+      {"dy", "dy='0 0 5'", "XXXX", {{0, 20}, {20, 40}}},
+  };
+  for (const Case& c : cases) {
+    const auto text = [&](std::string_view before, std::string_view after) {
+      return "<text font-size='20' " + std::string(c.attributes) + ">" + std::string(before) +
+             std::string(c.content) + std::string(after) + "</text>";
+    };
+    for (const TextDecoration line : kAllLines) {
+      SCOPED_TRACE(testing::Message() << c.label << ", line " << static_cast<int>(line));
+      EXPECT_THAT(PartsAlongText(LinePoints(text("", ""), line, TextDecorationStyle::Solid)),
+                  PartsAre(c.parts))
+          << "without a path";
+      for (const double degrees : {0.0, 30.0, 135.0}) {
+        EXPECT_THAT(PartsAlongText(LinePoints(SlopedPath(degrees) +
+                                                  text("<textPath href='#line'>", "</textPath>"),
+                                              line, TextDecorationStyle::Solid),
+                                   degrees),
+                    PartsAre(c.parts))
+            << "on a straight path at " << degrees << " degrees";
+      }
+    }
+  }
+}
+
+/// A font with one glyph for "fi" and a combining acute accent that takes no room.
+class LigatureBackend final : public tests::DecorationBackend {
+public:
+  using tests::DecorationBackend::shapeRun;
+  ShapedRun shapeRun(FontHandle font, float size, std::string_view text, size_t begin,
+                     size_t length, bool vertical, FontVariant variant,
+                     bool forceLogicalOrder) const override {
+    ShapedRun run = tests::DecorationBackend::shapeRun(font, size, text, begin, length, vertical,
+                                                       variant, forceLogicalOrder);
+    std::erase_if(run.glyphs, [&](const auto& glyph) {
+      return glyph.cluster > begin && text.substr(glyph.cluster - 1, 2) == "fi";
+    });
+    for (auto& glyph : run.glyphs) {
+      if (text.substr(glyph.cluster, 2) == "\xCC\x81") {
+        glyph.xAdvance = 0;
+      }
+    }
+    return run;
+  }
+};
+
+/// A `dx` at a character that has no place of its own counts at the next character that has one.
+TEST(TextDecorationStyle, DxInsideALigatureOrAtAMarkMovesTheNextCharacter) {
+  for (const std::string_view content : {"XfiXX", "XX&#x301;XX"}) {
+    for (const bool onPath : {false, true}) {
+      SCOPED_TRACE(testing::Message() << content << (onPath ? " on a path" : ""));
+      const std::string inner =
+          onPath ? "<textPath href='#line'>" + std::string(content) + "</textPath>"
+                 : std::string(content);
+      SVGDocument document = DecorationDocument(SlopedPath(0) + "<text font-size='20' dx='0 0 7'>" +
+                                                inner + "</text>");
+      auto& registry = document.registry();
+      auto& fonts = registry.ctx().get<FontManager>();
+      registry.ctx().erase<TextEngine>();
+      registry.ctx().emplace<TextEngine>(fonts, registry, std::make_unique<LigatureBackend>());
+      EXPECT_THAT(PartsAlongText(
+                      LinePoints(document, TextDecoration::Underline, TextDecorationStyle::Solid)),
+                  PartsAre({{0, 20}, {27, 47}}));
+    }
+  }
+}
+
+/// `x` starts a text chunk, which a line joins over a gap of up to half the font size. A `dx` at
+/// the same character does not change that.
+TEST(TextDecorationStyle, DxAtATextChunkKeepsTheRuleForChunks) {
+  const auto parts = [](std::string_view attributes) {
+    return PartsAlongText(
+        LinePoints("<text font-size='20' " + std::string(attributes) + ">XXXX</text>",
+                   TextDecoration::Underline, TextDecorationStyle::Solid));
+  };
+  EXPECT_THAT(parts("x='0 10 29'"), PartsAre({{0, 49}}));
+  EXPECT_THAT(parts("x='0 10 25' dx='0 0 4'"), PartsAre({{0, 49}}));
+  EXPECT_THAT(parts("x='0 10 31'"), PartsAre({{0, 20}, {31, 51}}));
+}
+
+/// `dx` moves all later characters of the text too. In right-to-left text these are to the left. So
+/// a positive `dx` moves them over the characters before them, and a negative one opens the gap. On
+/// a path, `dx` is a distance along the path before the character.
+TEST(TextDecorationStyle, LineOfRightToLeftTextHasAGapWhereDxOpensOne) {
+  struct Case {
+    std::string_view dx;
+    LineParts flat;
+    LineParts onPath;
+  };
+  const std::vector<Case> cases = {
+      {"0 0 7", {{0, 33}}, {{0, 10}, {17, 47}}},
+      {"0 0 -7", {{0, 20}, {27, 47}}, {{0, 33}}},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.dx);
+    const auto text = [&](std::string_view before, std::string_view after) {
+      return "<text font-size='20' dx='" + std::string(c.dx) + "'>" + std::string(before) +
+             "&#x5d0;&#x5d1;&#x5d2;&#x5d3;" + std::string(after) + "</text>";
+    };
+    EXPECT_THAT(FromFirstPart(PartsAlongText(LinePoints(text("", ""), TextDecoration::Underline,
+                                                        TextDecorationStyle::Solid))),
+                PartsAre(c.flat));
+    for (const double degrees : {0.0, 30.0}) {
+      EXPECT_THAT(
+          FromFirstPart(PartsAlongText(
+              LinePoints(SlopedPath(degrees) + text("<textPath href='#line'>", "</textPath>"),
+                         TextDecoration::Underline, TextDecorationStyle::Solid),
+              degrees)),
+          PartsAre(c.onPath))
+          << "on a straight path at " << degrees << " degrees";
+    }
+  }
+}
+
+/// In vertical text, `dx` moves characters across the line. So the line goes on beside the first
+/// part. `dy` moves them along the line, which goes on over the distance.
+TEST(TextDecorationStyle, LineOfVerticalTextWithDxAndDy) {
+  const auto bounds = [](std::string_view attributes) {
+    std::vector<Box2d> result;
+    for (const std::vector<Vector2d>& path :
+         LinePoints("<text font-size='20' writing-mode='vertical-rl' " + std::string(attributes) +
+                        ">XXXX</text>",
+                    TextDecoration::LineThrough, TextDecorationStyle::Solid)) {
+      Box2d box = Box2d::CreateEmpty(path.at(0));
+      for (const Vector2d& point : path) {
+        box.addPoint(point);
+      }
+      result.push_back(box);
+    }
+    return result;
+  };
+  const auto across = bounds("dx='0 0 7'");
+  ASSERT_THAT(across, testing::SizeIs(2));
+  EXPECT_THAT(across[0].topLeft.y, testing::DoubleNear(0, 1e-4));
+  EXPECT_THAT(across[0].bottomRight.y, testing::DoubleNear(20, 1e-4));
+  EXPECT_THAT(across[1].topLeft.y, testing::DoubleNear(20, 1e-4));
+  EXPECT_THAT(across[1].bottomRight.y, testing::DoubleNear(40, 1e-4));
+  EXPECT_THAT(across[1].topLeft.x - across[0].topLeft.x, testing::DoubleNear(7, 1e-4));
+
+  const auto along = bounds("dy='0 0 7'");
+  ASSERT_THAT(along, testing::SizeIs(1));
+  EXPECT_THAT(along[0].topLeft.y, testing::DoubleNear(0, 1e-4));
+  EXPECT_THAT(along[0].bottomRight.y, testing::DoubleNear(47, 1e-4));
+}
+
+/// Dashes, dots and waves start again after the gap, as they do at the start of a line.
+TEST(TextDecorationStyle, PatternOfALineStartsAgainAfterDx) {
+  const auto points = [](std::string_view attributes, std::string_view content,
+                         TextDecorationStyle style) {
+    std::vector<Vector2d> result;
+    for (const std::vector<Vector2d>& path :
+         LinePoints("<text font-size='20' " + std::string(attributes) + ">" + std::string(content) +
+                        "</text>",
+                    TextDecoration::Underline, style)) {
+      result.insert(result.end(), path.begin(), path.end());
+    }
+    return result;
+  };
+  for (const TextDecorationStyle style : {TextDecorationStyle::Double, TextDecorationStyle::Dashed,
+                                          TextDecorationStyle::Dotted, TextDecorationStyle::Wavy}) {
+    SCOPED_TRACE(static_cast<int>(style));
+    std::vector<Vector2d> expected = points("", "XX", style);
+    for (const Vector2d& point : points("x='27'", "XX", style)) {
+      expected.push_back(point);
+    }
+    const std::vector<Vector2d> actual = points("dx='0 0 7'", "XXXX", style);
+    ASSERT_THAT(actual, testing::SizeIs(expected.size()));
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+      EXPECT_THAT((actual[i] - expected[i]).length(), testing::Lt(1e-4)) << "point " << i;
+    }
+  }
+}
+
+/// A curve has a gap at `dx` too. A negative `dx` shortens the part before it, so that the two
+/// parts do not overlap.
+TEST(TextDecorationStyle, LineOnACurveWithDx) {
+  struct Case {
+    std::string_view attributes;
+    std::vector<double> lengths;
+  };
+  const std::vector<Case> cases = {
+      {"dx='0 0 7'", {10, 10, 10, 10}},
+      {"dx='0 0 7' letter-spacing='4'", {14, 14, 14, 10}},
+      {"dx='0 0 -4'", {10, 6, 10, 10}},
+      {"dx='0 0 -15'", {10, 10, 10, 10}},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.attributes);
+    std::vector<double> lengths;
+    for (const auto& part : EmitWithoutGlyphs(TextOnAnArc(c.attributes, "XXXX"), {}).parts) {
+      ASSERT_THAT(part, testing::SizeIs(4));
+      lengths.push_back((part[1] - part[0]).length());
+    }
+    EXPECT_THAT(lengths, testing::Pointwise(testing::DoubleNear(1e-4), c.lengths));
+  }
+}
+
+/// A character without a glyph keeps its part of the line between two glyphs when `dx` moves it.
+TEST(TextDecorationStyle, LineWithDxBeforeACharacterWithoutAGlyph) {
+  const std::string text = "<text font-size='20' dx='0 0 7'>XXXX</text>";
+  EXPECT_THAT(PartsAlongText(EmitWithoutGlyphs(text, {2}).parts), PartsAre({{0, 20}, {27, 47}}));
+  EXPECT_THAT(PartsAlongText(EmitWithoutGlyphs(text, {2, 3}).parts), PartsAre({{0, 20}}));
+}
+
+/// Each part is charged to the work allowance before any is built.
+TEST(TextDecorationStyle, LinePartsBetweenGapsCountForTheAllowance) {
+  const std::string text = "<text font-size='20' dx='0 3 3 3'>XXXX</text>";
+  constexpr std::size_t kAllowance = Path::kMaximumGeometryQueryWork;
+  const auto all = EmitWithoutGlyphs(text, {});
+  ASSERT_THAT(PartsAlongText(all.parts), testing::SizeIs(4));
+  const std::size_t work = kAllowance - all.remaining;
+  const auto whole = EmitWithoutGlyphs("<text font-size='20'>XXXX</text>", {});
+  EXPECT_THAT(work, testing::Eq(4 * (kAllowance - whole.remaining)));
+
+  const auto exact = EmitWithoutGlyphs(text, {}, TextDecoration::Underline, work);
+  EXPECT_THAT(PartsAlongText(exact.parts), testing::SizeIs(4));
+  EXPECT_THAT(exact.refused, testing::IsFalse());
+
+  const auto tooMuch = EmitWithoutGlyphs(text, {}, TextDecoration::Underline, work - 1);
+  EXPECT_THAT(tooMuch.parts, testing::IsEmpty());
+  EXPECT_THAT(tooMuch.refused, testing::IsTrue());
+  EXPECT_THAT(tooMuch.remaining, testing::Eq(0u));
+}
+
+/// The pictures of a text with `dx`, without a path and on a straight one. With a negative `dx`, a
+/// translucent line has one tone.
+TEST(TextDecorationStyle, PictureOfALineWithDx) {
+  struct Case {
+    std::string_view label;
+    std::string_view dx;
+    std::array<int, 4> glyphs;
+    std::string_view lineParts;
+  };
+  constexpr Case kCases[] = {
+      {"dx_gap", "0 0 7", {10, 20, 37, 47}, "M10 41H30V43H10ZM37 41H57V43H37Z"},
+      {"dx_overlap", "0 0 -4", {10, 20, 26, 36}, "M10 41H46V43H10Z"},
+  };
+  for (const Case& c : kCases) {
+    std::string expected =
+        "<path fill='red' fill-opacity='0.5' d='" + std::string(c.lineParts) + "'/>";
+    for (const int x : c.glyphs) {
+      expected += "<rect fill='red' fill-opacity='0.5' x='" + std::to_string(x) +
+                  "' y='38' width='1' height='2'/>";
+    }
+    const std::string attributes =
+        "font-size='20' fill='red' fill-opacity='0.5' dx='" + std::string(c.dx) +
+        "' style='text-decoration:underline;text-decoration-thickness:2px'";
+    editor::tests::CompareBitmapToBitmap(
+        RenderDecorationScene("<text x='10' y='40' " + attributes + ">XXXX</text>"),
+        RenderDecorationScene(expected), std::string(c.label),
+        editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(
+        RenderDecorationScene("<path id='p' fill='none' d='M10 40H90'/><text " + attributes +
+                              "><textPath href='#p'>XXXX</textPath></text>"),
+        RenderDecorationScene(expected), std::string(c.label) + "_on_a_path",
+        editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// The middle of a 4 pixel wide underline is opaque over the whole text and ends with it.

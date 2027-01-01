@@ -99,6 +99,9 @@ struct TextGlyph {
   float fontSizeScale = 1.0f;            ///< Per-glyph font size multiplier (< 1.0 for small-caps).
   float stretchScaleX = 1.0f;            ///< Additional X-axis glyph stretch from lengthAdjust.
   float stretchScaleY = 1.0f;            ///< Additional Y-axis glyph stretch from lengthAdjust.
+  float dxBefore = 0.0f;                 ///< Distance that `dx` puts between this glyph and the
+                                         ///< one before it in visual order, negative if it moves
+                                         ///< them together. Zero in vertical text without a path.
   std::optional<double> textPathOrigin;  ///< Logical path distance for a stretched outline origin.
   double textPathNormalOffset = 0.0;     ///< Offset from the path along its left normal.
   /// Authored rotation of a glyph on a path, without the turn of the path.
