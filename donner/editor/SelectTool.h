@@ -291,8 +291,11 @@ private:
   bool handleFocusDoubleClick(EditorApp& editor, const std::optional<svg::SVGElement>& hit);
   void finishMarquee(EditorApp& editor);
 
+  /// Cancel the gesture that just started if one of its elements is locked, and flash that element.
+  void cancelLockedGesture();
+
   /// Let the gesture that just started resize the geometry of its element instead of scaling its
-  /// transform, if the gesture and the element allow it.
+  /// transform, if the gesture and the element allow it. Does nothing if it was canceled.
   void beginGeometryResize(EditorApp& editor);
 
   /// Record the geometry resize that is going on as one undo step. Does nothing if there is none.

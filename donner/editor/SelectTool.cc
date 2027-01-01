@@ -524,6 +524,7 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
             .currentDocumentPoint = documentPoint,
             .committedDocumentPoint = documentPoint,
         };
+        cancelLockedGesture();
         beginGeometryResize(editor);
         return;
       }
@@ -611,6 +612,7 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
       .currentDocumentPoint = documentPoint,
       .committedDocumentPoint = documentPoint,
   };
+  cancelLockedGesture();
 }
 
 void SelectTool::requestLockedRejectionFlash(const svg::SVGElement& element) {
@@ -705,7 +707,27 @@ SelectTool::parentFromEntityTransformsAfterDocumentGesture(
   return result;
 }
 
+void SelectTool::cancelLockedGesture() {
+  // INVARIANT: Cancel before the first step. The preview would move the element on the canvas and
+  // wait after the release for a document that has the new place.
+  const auto isLocked = [](const PerElementDrag& participant) {
+    return IsLocked(participant.element);
+  };
+  const auto lockedExtra = std::ranges::find_if(dragState_->extras, isLocked);
+  if (isLocked(dragState_->primary)) {
+    requestLockedRejectionFlash(dragState_->primary.element);
+  } else if (lockedExtra != dragState_->extras.end()) {
+    requestLockedRejectionFlash(lockedExtra->element);
+  } else {
+    return;
+  }
+  dragState_.reset();
+}
+
 void SelectTool::beginGeometryResize(EditorApp& editor) {
+  if (!dragState_.has_value()) {
+    return;
+  }
   if (dragState_->gestureKind != DragState::GestureKind::Resize || !dragState_->extras.empty()) {
     return;
   }

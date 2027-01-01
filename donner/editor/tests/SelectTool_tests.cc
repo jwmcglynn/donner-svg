@@ -2211,6 +2211,25 @@ TEST_F(SelectToolGeometryResizeTest, ReturningToTheStartLeavesNoUndoStep) {
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
 }
 
+TEST_F(SelectToolGeometryResizeTest, ALockedShapeKeepsItsGeometry) {
+  constexpr std::string_view kLockedRect =
+      R"(<rect class="target" data-donner-locked="true" x="30" y="30" width="40" height="20"/>)";
+  constexpr std::string_view kRectInLockedGroup =
+      R"(<g data-donner-locked="true">
+           <rect class="target" x="30" y="30" width="40" height="20"/></g>)";
+  for (const std::string_view element : {kLockedRect, kRectInLockedGroup}) {
+    SCOPED_TRACE(element);
+    ASSERT_NO_FATAL_FAILURE(loadTarget(element));
+    tool.onMouseDown(app, Vector2d(70, 50), MouseModifiers{});
+    EXPECT_THAT(tool.isDragging(), testing::IsFalse());
+    move(90, 60);
+    EXPECT_EQ(source(), Document(element));
+    release(90, 60);
+    EXPECT_EQ(source(), Document(element));
+    EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
+  }
+}
+
 TEST_F(SelectToolGeometryResizeTest, AGestureWithoutReleaseGetsItsUndoStep) {
   constexpr std::string_view kRect =
       R"(<rect class="target" x="30" y="30" width="40" height="20"/>)";
@@ -2413,6 +2432,68 @@ TEST_F(SelectToolTest, RotateInsideTransformedAncestorUsesDocumentSpace) {
   EXPECT_THAT(documentFromElementOf("#target"),
               TransformEq(documentFromElementBefore * rotatedDocumentFromDocument));
 }
+
+struct LockedGestureCase {
+  std::string_view name;
+  std::string_view content;  ///< Elements with the class `target` are selected.
+  Vector2d from;
+  Vector2d to;
+};
+
+std::ostream& operator<<(std::ostream& os, const LockedGestureCase& value) {
+  return os << value.name;
+}
+
+class SelectToolLockedGestureTest : public SelectToolTest,
+                                    public testing::WithParamInterface<LockedGestureCase> {};
+
+TEST_P(SelectToolLockedGestureTest, DoesNotBegin) {
+  const std::string document =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">)" +
+      std::string(GetParam().content) + "</svg>";
+  ASSERT_NO_FATAL_FAILURE(loadSvg(document));
+  const std::vector<svg::SVGElement> targets =
+      app.document().document().querySelectorAll(".target");
+  app.setSelection(targets);
+
+  tool.onMouseDown(app, GetParam().from, MouseModifiers{});
+  EXPECT_THAT(tool.isDragging(), testing::IsFalse());
+  EXPECT_THAT(tool.lockedRejectionFlash(),
+              testing::Optional(testing::Field(
+                  &SelectTool::LockedRejectionFlash::element,
+                  testing::ResultOf(
+                      "id", [](const svg::SVGElement& element) { return element.id(); },
+                      testing::Eq("locked")))));
+  tool.onMouseMove(app, GetParam().to, /*buttonHeld=*/true);
+  tool.onMouseUp(app, GetParam().to);
+  (void)app.flushFrame();
+
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(document));
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
+  EXPECT_THAT(app.selectedElements(), testing::ElementsAreArray(targets));
+}
+
+constexpr std::string_view kLockedRect =
+    R"(<rect id="locked" class="target" data-donner-locked="true" x="10" y="10" width="20" height="20"/>)";
+constexpr std::string_view kLockedGroup =
+    R"(<g id="locked" class="target" data-donner-locked="true"><rect x="10" y="10" width="20" height="20"/></g>)";
+constexpr std::string_view kLockedRectAndFreeRect =
+    R"(<rect id="locked" class="target" data-donner-locked="true" x="10" y="10" width="20" height="20"/>
+       <rect class="target" x="100" y="100" width="40" height="40"/>)";
+
+const LockedGestureCase kLockedGestures[] = {
+    {"ResizeOfAGroup", kLockedGroup, Vector2d(30.0, 30.0), Vector2d(50.0, 40.0)},
+    {"Rotation", kLockedRect, Vector2d(44.0, 20.0), Vector2d(20.0, 44.0)},
+    {"ResizeWithAnUnlockedShape", kLockedRectAndFreeRect, Vector2d(140.0, 140.0),
+     Vector2d(160.0, 150.0)},
+    {"MoveWithAnUnlockedShape", kLockedRectAndFreeRect, Vector2d(120.0, 120.0),
+     Vector2d(130.0, 125.0)},
+};
+
+INSTANTIATE_TEST_SUITE_P(Cases, SelectToolLockedGestureTest, testing::ValuesIn(kLockedGestures),
+                         [](const testing::TestParamInfo<LockedGestureCase>& info) {
+                           return std::string(info.param.name);
+                         });
 
 TEST_F(SelectToolTest, ActiveRotationBoundsPreviewClearsOnMouseUp) {
   tool.onMouseDown(app, Vector2d(15.0, 15.0), MouseModifiers{});
