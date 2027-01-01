@@ -3704,11 +3704,11 @@ TEST(PsdImportTest, PreservesBooleanMaskAlphaAndOverlappingTranslucentStrokeColo
   const auto psd =
       BuildPsdWithLayers(100, 100, 3, 8, 3,
                          {LayerSpec{.name = "BoolBase", .additionalInfo = boolInfo.data()},
-                          LayerSpec{.name = "BoolHiddenClip", .flags = 0x02, .clipping = 1},
+                          LayerSpec{.name = "BoolHiddenClip", .clipping = 1, .flags = 0x02},
                           LayerSpec{.name = "HalfStrokeBase", .additionalInfo = halfInfo.data()},
-                          LayerSpec{.name = "HalfHiddenClip", .flags = 0x02, .clipping = 1},
+                          LayerSpec{.name = "HalfHiddenClip", .clipping = 1, .flags = 0x02},
                           LayerSpec{.name = "ZeroStrokeBase", .additionalInfo = zeroInfo.data()},
-                          LayerSpec{.name = "ZeroHiddenClip", .flags = 0x02, .clipping = 1}});
+                          LayerSpec{.name = "ZeroHiddenClip", .clipping = 1, .flags = 0x02}});
   auto res = ImportPsdToSvg(psd);
   ASSERT_TRUE(res.has_value()) << res.error();
   EXPECT_THAT(res->svg, HasSubstr("<g opacity=\"0\"><rect fill=\"#ff0000\" mask=\"url(#bool-"));
