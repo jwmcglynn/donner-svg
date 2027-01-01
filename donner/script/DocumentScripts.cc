@@ -168,7 +168,8 @@ private:
   /// Return whether this thread can enter the engine. Adds a diagnostic if not.
   bool canRun();
 
-  /// Keep a diagnostic for \ref takeDiagnostics, unless there are too many.
+  /// Keep a diagnostic for \ref takeDiagnostics, unless there are too many. The error that ended
+  /// all scripts is always kept.
   void addDiagnostic(ParseDiagnostic diagnostic);
 
   std::weak_ptr<svg::DocumentState> document_;
@@ -260,9 +261,14 @@ std::vector<ParseDiagnostic> DocumentScripts::takeDiagnostics() {
 }
 
 void DocumentScripts::addDiagnostic(ParseDiagnostic diagnostic) {
-  constexpr std::size_t kMaximumDiagnostics = 100;
+  constexpr std::size_t kMaximumErrors = 100;
+  const bool stoppedScripts = diagnostic.kind == DiagnosticKind::ScriptsStopped ||
+                              diagnostic.kind == DiagnosticKind::ScriptLowStack;
+  // INVARIANT: At most 101 diagnostics wait. The last place is only for the error that ended all
+  // scripts, which comes once and must not be dropped.
+  const std::size_t maximum = kMaximumErrors + (stoppedScripts ? 1 : 0);
   const donner::LockGuard lock(mutex_);
-  if (diagnostics_.size() < kMaximumDiagnostics) {
+  if (diagnostics_.size() < maximum) {
     diagnostics_.push_back(std::move(diagnostic));
   } else {
     ++droppedDiagnostics_;

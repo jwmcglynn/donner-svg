@@ -320,6 +320,22 @@ TEST_F(DocumentScriptsTest, KeepsAtMostOneHundredErrors) {
   EXPECT_EQ(reasons.back(), "3 more script errors were dropped");
 }
 
+TEST_F(DocumentScriptsTest, KeepsTheErrorThatStoppedAllScriptsAfterOneHundredOthers) {
+  SVGDocument document = parse(Source(R"(<script>
+    for (let i = 100; i > 0; --i) {
+      setTimeout(() => { throw i; });
+    }
+    setTimeout(() => { for (;;) {} });
+  </script>)"));
+  EXPECT_THAT(warnings, IsEmpty());
+
+  document.setTime(1.0);
+  const std::vector<ParseDiagnostic> diagnostics = document.takeScriptDiagnostics();
+  ASSERT_THAT(diagnostics, SizeIs(101));
+  EXPECT_EQ(diagnostics.back().kind, DiagnosticKind::ScriptsStopped);
+  EXPECT_THAT(std::string(diagnostics.back().reason), HasSubstr("takes too long"));
+}
+
 TEST_F(DocumentScriptsTest, LoadTimeCoversAllElements) {
   SVGParser::Options options = TestOptions();
   options.scriptLimits.loadTime = std::chrono::milliseconds(0);

@@ -516,8 +516,9 @@ public:
 
   /**
    * Return the errors of the document's scripts since the last call, oldest first. Errors during
-   * parsing go to the \ref donner::ParseWarningSink instead. At most 100 errors are kept.
-   * \ref donner::ParseDiagnostic::kind says if an error ended all scripts of the document.
+   * parsing go to the \ref donner::ParseWarningSink instead. At most 100 errors are kept. The
+   * one that ended all scripts of the document, which has its own
+   * \ref donner::ParseDiagnostic::kind, is kept even if there are more.
    *
    * A script controls the text of its exceptions, so do not trust it.
    */
