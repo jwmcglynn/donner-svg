@@ -190,7 +190,8 @@ discrete events as hints — the next frame's state wins regardless.
 - Mouse position + button state, every frame
 - Mouse wheel deltas
 - Keyboard key transitions (for the curated watchlist — letters,
-  digits, function keys, modifiers, nav, arrow keys, common symbols)
+  digits, function keys, modifiers, nav, arrow keys, common symbols,
+  keypad Enter, `+` and `-`)
 - Character input (everything typed into an `InputText` widget)
 - Window resize / focus
 - Starting SVG path, original filename basename, embedded initial SVG

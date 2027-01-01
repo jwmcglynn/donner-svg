@@ -102,6 +102,13 @@ public:
   [[nodiscard]] std::size_t frameCount() const { return file_.frames.size(); }
 
 private:
+  /// Append a resize event if the window size differs from the one in the previous frame.
+  void appendResizeEvent(int width, int height, ReproFrame& frame);
+
+  /// Append a focus event if the window lost or got back the focus since the previous frame. The
+  /// first known state is only the start to compare with.
+  void appendFocusEvent(const FrameContext& context, ReproFrame& frame);
+
   ReproRecorderOptions options_;
   ReproFile file_;
   std::chrono::steady_clock::time_point startTime_;
@@ -113,7 +120,7 @@ private:
   int prevModifiers_ = 0;
   int prevWindowWidth_ = 0;
   int prevWindowHeight_ = 0;
-  bool prevWindowFocused_ = true;
+  std::optional<bool> prevWindowFocused_;
 };
 
 }  // namespace donner::editor::repro
