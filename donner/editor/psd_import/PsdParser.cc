@@ -1081,7 +1081,11 @@ Expected<void, PsdImportError> ParseMergedImageData(ByteReader* reader,
                                                     const PsdImportOptions& options,
                                                     size_t* totalDecompressedBytes,
                                                     PsdDocument* doc) {
-  if (!options.embedRasterLayers || reader->remaining() < 2) {
+  if (reader->remaining() < 2) {
+    return Unexpected(LayerError(PsdImportErrorCode::MalformedHeader, reader->absoluteOffset(),
+                                 "Truncated or missing image data in flattened PSD"));
+  }
+  if (!options.embedRasterLayers) {
     return {};
   }
   const uint64_t pixelCount = static_cast<uint64_t>(doc->width) * doc->height;
@@ -1506,16 +1510,12 @@ Expected<PsdDocument, PsdImportError> ParsePsdDocument(std::span<const uint8_t> 
     return Unexpected(std::move(lmiStatus).error());
   }
   if (doc->layers.empty()) {
-    if (reader.remaining() < 2) {
-      return Unexpected(LayerError(PsdImportErrorCode::MalformedHeader, reader.absoluteOffset(),
-                                   "Truncated or missing image data in flattened PSD"));
-    }
-    if (auto mergedRes = ParseMergedImageData(&reader, options, &totalDecompressedBytes, &*doc);
-        !mergedRes) {
-      return Unexpected(std::move(mergedRes).error());
-    }
+    const auto picture = ParseMergedImageData(&reader, options, &totalDecompressedBytes, &*doc);
     if (doc->deepLayerError && !doc->mergedImage) {
       return Unexpected(*doc->deepLayerError);
+    }
+    if (!picture) {
+      return Unexpected(picture.error());
     }
   }
   return doc;

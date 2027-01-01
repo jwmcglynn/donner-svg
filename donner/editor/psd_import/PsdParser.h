@@ -123,8 +123,8 @@ void AddWarning(std::vector<PsdImportWarning>* warnings, const PsdImportLimits& 
 
 /// How to read the layers of a 16-bit file, which are in the global `Lr16` block.
 enum class DeepLayerMode : uint8_t {
-  /// Read the layers. If that fails, read the flat picture and add a warning. Without a flat
-  /// picture, return the error.
+  /// Read the layers. If that fails, read the flat picture and add a warning. If that fails too,
+  /// return the error of the layers.
   Read,
   Skip,  ///< Read only the flat picture.
 };
