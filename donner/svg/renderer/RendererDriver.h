@@ -867,6 +867,12 @@ private:
   /// True when \p pattern of \p registry's document is already being rendered further up the
   /// active chain.
   bool isActivePatternTile(const Registry& registry, Entity pattern) const;
+  /// Whether the tile of \p pattern can be drawn for \p instance: it has an area, closes no cycle
+  /// and is not past the limit on content inside each other. Records a refusal by a limit.
+  bool canDrawPatternTile(Registry& registry,
+                          const components::RenderingInstanceComponent& instance,
+                          EntityHandle pattern,
+                          const components::ComputedPatternComponent& computed);
   /**
    * Render the tile of the pattern \p ref names for \p instance and stage it for the next draw.
    *

@@ -8039,6 +8039,34 @@ bool RendererDriver::drawPatternTile(RenderingInstanceView& view, Registry& regi
   return true;
 }
 
+bool RendererDriver::canDrawPatternTile(Registry& registry,
+                                        const components::RenderingInstanceComponent& instance,
+                                        EntityHandle pattern,
+                                        const components::ComputedPatternComponent& computed) {
+  // INVARIANT: A pending host pattern would override the fallback paint of the referenced document.
+  if (instance.dataHandle(registry).all_of<components::ExternalUseComponent>()) {
+    return false;
+  }
+
+  if (!admitPatternTile(computed)) {
+    return false;
+  }
+
+  // INVARIANT: A pattern that is already being drawn closes a cycle. Stop here, or it recurses
+  // without end.
+  if (isActivePatternTile(registry, pattern.entity())) {
+    return false;
+  }
+
+  // INVARIANT: Limit this here too. Content that was instantiated for an element outside all masks,
+  // markers and patterns can also be drawn deep inside of them.
+  if (isAtOffscreenReferenceLimit()) {
+    recordLostContent();
+    return false;
+  }
+  return true;
+}
+
 void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& registry,
                                    const components::RenderingInstanceComponent& instance,
                                    const components::PaintResolvedReference& refIn, bool forStroke,
@@ -8076,28 +8104,7 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     }
   };
 
-  // INVARIANT: A pending host pattern would override the fallback paint of the referenced document.
-  if (instance.dataHandle(registry).all_of<components::ExternalUseComponent>()) {
-    skipSubtree();
-    return;
-  }
-
-  if (!admitPatternTile(*computedPattern)) {
-    skipSubtree();
-    return;
-  }
-
-  // INVARIANT: A pattern that is already being drawn closes a cycle. Stop here, or it recurses
-  // without end.
-  if (isActivePatternTile(registry, target.entity())) {
-    skipSubtree();
-    return;
-  }
-
-  // INVARIANT: Limit this here too. Content that was instantiated for an element outside all masks,
-  // markers and patterns can also be drawn deep inside of them.
-  if (isAtOffscreenReferenceLimit()) {
-    recordLostContent();
+  if (!canDrawPatternTile(registry, instance, target, *computedPattern)) {
     skipSubtree();
     return;
   }
