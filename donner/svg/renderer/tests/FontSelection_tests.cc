@@ -1958,11 +1958,12 @@ TEST(FontSelection, AMarkOfAnotherFaceGetsNoDottedCircle) {
 }
 
 /// A font manager with a face that covers no Latin letters as "Primary", \p decoys more such faces,
-/// and Yellowtail as "Covering". Spans list the families in that order, so a Latin cluster's
-/// fallback search tries every decoy before the covering face.
+/// Yellowtail as "Covering", and Noto Sans Arabic as "Marks" if \p marks is set. Spans list the
+/// families in that order, so a Latin cluster's fallback search tries every decoy before the
+/// covering face.
 class FallbackBudgetFontSet {
 public:
-  explicit FallbackBudgetFontSet(int decoys) : fontManager_(registry_) {
+  explicit FallbackBudgetFontSet(int decoys, bool marks = false) : fontManager_(registry_) {
     add("NotoEmoji-Regular.ttf", "Primary");
     for (int index = 0; index < decoys; ++index) {
       // Distinct trailing padding keeps identical font bytes from sharing one loaded face.
@@ -1970,6 +1971,9 @@ public:
           4u * static_cast<size_t>(index + 1));
     }
     add("Yellowtail-Regular.ttf", "Covering");
+    if (marks) {
+      add("NotoSansArabic-Regular.ttf", "Marks");
+    }
   }
 
   /// Lays out \p utf8 in "Primary" and reports the face that draws each glyph.
@@ -2070,6 +2074,18 @@ TEST(FontSelection, FallbackStopsSearchingOnceTheQueryGrantIsSpent) {
   ASSERT_THAT(faces, SizeIs(16));
   EXPECT_THAT(faces.front(), Eq(GlyphFace{U'B', "Yellowtail-Regular.ttf", true}));
   EXPECT_THAT(faces.back(), Eq(GlyphFace{U'Q', "NotoEmoji-Regular.ttf", false}));
+}
+
+TEST(FontSelection, AMarkIsNotDrawnOnceTheQueryGrantIsSpent) {
+  // The three bytes of the cluster grant 96 coverage queries. The base and the mark each ask the
+  // decoys, the primary face and the face with the mark, and the covering face answers both.
+  const auto isDrawn = [](bool drawn) { return Field("drawn", &GlyphFace::drawn, Eq(drawn)); };
+  const Matcher<GlyphFace> drawnBase = AllOf(GlyphFrom("Yellowtail-Regular.ttf"), isDrawn(true));
+  EXPECT_THAT(
+      FallbackBudgetFontSet(40, true).layOut("q\u064e"),
+      ElementsAre(drawnBase, AllOf(GlyphFrom("NotoSansArabic-Regular.ttf"), isDrawn(true))));
+  EXPECT_THAT(FallbackBudgetFontSet(50, true).layOut("q\u064e"),
+              ElementsAre(drawnBase, AllOf(GlyphFrom("Yellowtail-Regular.ttf"), isDrawn(false))));
 }
 
 TEST(FontSelection, FallbackCoverageMemoryStaysBoundedForManyDistinctCodepoints) {
