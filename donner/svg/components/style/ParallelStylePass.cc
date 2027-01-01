@@ -29,7 +29,7 @@ using donner::components::TreeComponent;
 using Batch = StyleSystem::PreparedBatch;
 constexpr std::size_t kThreshold = 1000;
 constexpr std::size_t kGrain = 64;
-// Client working space above the scheduler's reporting reserve.
+/// Stack that a task of this pass needs, on top of \ref tasks::kStackReserveBytes.
 constexpr std::size_t kCascadeStackBytes = 64 * 1024;
 constexpr std::size_t kCascadeHeadroom = kCascadeStackBytes + tasks::kStackReserveBytes;
 
@@ -133,6 +133,8 @@ struct Forest {
     return nodes.size() >= threshold;
   }
 
+  /// The phase of \p entity. A collected entity keeps it in its node. \p outside holds it for all
+  /// others, such as retained ancestors.
   Phase& phaseOf(Entity entity, VectorMap<Entity, Phase>& outside) {
     const Index index = indexOf(entity);
     return index != kEnd ? nodes[index].phase : outside[entity];
@@ -167,8 +169,6 @@ struct Forest {
     if (!document || !registry.valid(document->rootEntity)) {
       return false;
     }
-    // Collected entities already have a dense slot. Only retained ancestors outside the
-    // requested set need a separate entry when classifying a selective pass.
     VectorMap<Entity, Phase> outside;
     phaseOf(entt::null, outside) = Phase::Serial;
     phaseOf(document->rootEntity, outside) = Phase::Main;
@@ -291,7 +291,6 @@ public:
     } else if (selection == StylePassSelection::Missing && planMainFrontier(initial, workers)) {
       runMainFrontier(workers);
     } else {
-      // The document owner can execute its own ready ranges before joining the other workers.
       run(initial, true, forest_.nodes.size() / (workers + 1));
     }
   }
@@ -304,6 +303,11 @@ public:
 private:
   static constexpr std::size_t kMaximumWorkerChunks = 12;
 
+  /// Divide the main roots, or the children of a single main root, into chunks that all workers
+  /// claim from one cursor. A single root must be published before a worker can claim its children.
+  /// A small subtree is never split between workers.
+  /// @return False if the tree does not suit this: a subtree is larger than the grain, or there
+  ///   are too few chunks to share or more than the limits allow.
   bool planMainFrontier(Range initial, std::size_t workers) {
     if (initial.first == kEnd) {
       return false;
@@ -314,8 +318,6 @@ private:
       frontierParent_ = initial.first;
       first = root.child;
     }
-    // Share ready main roots or the children of a single root after it is published.
-    // Keep every small subtree local to its claimant and bound the descriptor count.
     constexpr std::size_t kMaximumChunks = 128;
     std::size_t work = 0;
     for (Index i = first; i != kEnd; i = forest_.nodes[i].next) {
@@ -349,9 +351,10 @@ private:
       finishMain(worker);
       return;
     }
-    // A descriptor is immutable after enqueue. Reserve one range for the owner, then let
-    // every participant claim the remaining ready ranges from the same cursor. Cap each
-    // worker's claims so a single scheduler callback cannot drain the whole frontier.
+    // INVARIANT: Do not change frontier_ after the first spawn. The workers read it without a lock,
+    // and nextChunk_ is relaxed, so it only makes each claim unique. Chunk 0 is the owner's. Cap
+    // the claims of each worker, or one task can drain the whole frontier. The owner has no cap,
+    // because it must take every chunk that the workers leave.
     const auto claimLimit =
         std::min(kMaximumWorkerChunks, 2 * ((frontier_.size() + workers) / (workers + 1)));
     for (std::size_t i = 0; i < workers; ++i) {
@@ -388,8 +391,9 @@ private:
     }
   }
 
+  /// Walk one claimed chunk. All of it counts as owner work, so that no part of it is offered as
+  /// another task.
   void walkFrontierChunk(std::size_t chunk, Batch::Worker& worker) {
-    // This prevents a claimed subtree from enqueueing outside the shared frontier.
     walk(frontier_[chunk], true, worker, std::numeric_limits<std::size_t>::max());
   }
 
@@ -420,6 +424,9 @@ private:
     }
   }
 
+  /// Split \p range into groups of about \ref grain_ elements and offer them as tasks. The last
+  /// group stays in \p local, and so do the first groups until they use up \p ownerWork, the
+  /// share that the document owner keeps, so that it does not only wait for the workers.
   void split(Range range, bool main, RangeStack& local, std::size_t& ownerWork) {
     Index group = range.first;
     Index work = 0;
@@ -464,7 +471,9 @@ private:
   }
 
   void finishMain(Batch::Worker* worker) {
-    // The last main task publishes all completed main-tree records before offscreen roots start.
+    // INVARIANT: Offscreen roots start only after the last main task, because they can inherit from
+    // records in the main tree. The decrement must stay acquire-release: it makes the records and
+    // the aborted_ flag that every other main task wrote visible to the last one.
     if (outstandingMain_.fetch_sub(1, std::memory_order_acq_rel) == 1 && completed() &&
         forest_.offscreenRoots != kEnd) {
       if (hooks_ && hooks_->beforeOffscreen) {
@@ -472,7 +481,9 @@ private:
       }
       const Range offscreen{forest_.offscreenRoots, kEnd};
       if (!enqueue(offscreen, false)) {
-        // The main walk has returned. Reuse this context without nesting another range frame.
+        // INVARIANT: Walk here, after the main walk has returned, and not inside it. The stack
+        // check before the main walk covers one RangeStack, not two. A pass that did not abort has
+        // a worker, because a task without one aborts the pass.
         UTILS_RELEASE_ASSERT(worker);
         walk(offscreen, false, *worker, 0);
       }
@@ -542,7 +553,8 @@ private:
 };
 
 bool CanEnterStyleScope(const tasks::TaskScheduler* scheduler) {
-  // The owner holds document access, which an unrelated task could need.
+  // INVARIANT: Do not start the pass where its join can run unrelated tasks. The owner holds
+  // document access, so an unrelated task that needs it can deadlock.
   return scheduler && scheduler->canJoinWithoutRunningUnrelatedTasks() &&
          scheduler->schedulingWidth() != 0 &&
          (!kNativeStyleStackAdmission || scheduler->workerCount() == 0 ||

@@ -32,7 +32,8 @@ inline double FillCubicToleranceFor(const Transform2d& deviceFromLocal) {
     }
     largestCoefficient = std::max(largestCoefficient, std::abs(coefficient));
   }
-  // Clamp before squaring large coefficients in the singular-value calculation.
+  // INVARIANT: Clamp before MaxAbsScaleFactor squares the coefficients. If the squares overflow, it
+  // can return 0, and a very large scale would get the coarsest tolerance.
   if (largestCoefficient >= kFillCubicDevicePixels / kMinFillCubicTolerance) {
     return kMinFillCubicTolerance;
   }

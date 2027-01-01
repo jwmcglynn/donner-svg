@@ -1496,6 +1496,18 @@ test("openEditor marks each startup phase before the wait it starts", () => {
   assert.match(evidence, /report === null \|\| report\.firstCaseInWorker\n\s*\? null/);
 });
 
+test("the startup report keeps every phase that the smoke cases mark", async () => {
+  const { startupPhaseReport } = await import("./startup-phases.mjs");
+  const smokeTest = readFileSync(path.join(testDirectory, "smoke.spec.ts"), "utf8");
+  const marked = [...smokeTest.matchAll(/markStartupPhase\(testInfo, "(\w+)"\)/g)]
+    .map(([, phase]) => phase);
+  assert.ok(marked.includes("previewPlaying"), "the scan finds the animation marks");
+  const marks = Object.fromEntries(marked.map((phase, index) => [phase, 1_000 + index]));
+  const report = startupPhaseReport({ testStart: 1_000, ...marks }, 30_000);
+  // The report lists the phases in its own order, which must be the order of the case.
+  assert.deepEqual(Object.keys(report.sinceTestStartMs), ["testStart", ...marked]);
+});
+
 test("drag failure readbacks are archived after sampling with exact frame identities", async () => {
   const { attachCompositedReadbacks } = await import("./composited-probe-evidence.mjs");
   const temporary = mkdtempSync(path.join(tmpdir(), "donner-readback-evidence-"));

@@ -557,19 +557,52 @@ _METHOD_DECISION_RE = re.compile(
 _NON_FUNCTION_DEFINITION_NAMES = {"if", "for", "while", "switch", "catch"}
 
 
+class _Scope(NamedTuple):
+    """A class or namespace definition and the offsets its body spans."""
+
+    start: int
+    opening_brace: int
+    body_end: int
+    kind: str
+    name: str
+
+
+@functools.lru_cache(maxsize=2)
+def _brace_pairs(stripped: str) -> Dict[int, int]:
+    """Map each opening brace to its closing brace, or to the end of the source."""
+    pairs: Dict[int, int] = {}
+    unclosed: List[int] = []
+    for match in re.finditer(r"[{}]", stripped):
+        if match.group() == "{":
+            unclosed.append(match.start())
+        elif unclosed:
+            pairs[unclosed.pop()] = match.start()
+    pairs.update(dict.fromkeys(unclosed, len(stripped)))
+    return pairs
+
+
+@functools.lru_cache(maxsize=2)
+def _scopes(stripped: str) -> List[_Scope]:
+    """Return every class and namespace definition ordered by its source position."""
+    scopes = []
+    for match in _SCOPE_DEFINITION_RE.finditer(stripped):
+        opening_brace = match.end() - 1
+        class_name = match.group("class")
+        name = class_name or match.group("namespace")
+        kind = "class" if class_name else "namespace"
+        body_end = _method_body_end(stripped, opening_brace)
+        # An unnamed namespace has one identity per enclosing namespace in a translation unit.
+        scopes.append(_Scope(match.start(), opening_brace, body_end, kind, name or "<anonymous>"))
+    return scopes
+
+
 def _enclosing_scopes(stripped: str, match: re.Match) -> list[tuple[int, str, str]]:
     """Return containing namespace/class scopes ordered by their source position."""
-    enclosing = []
-    for scope_match in _SCOPE_DEFINITION_RE.finditer(stripped, 0, match.start()):
-        opening_brace = stripped.find("{", scope_match.start(), scope_match.end())
-        if match.start() >= _method_body_end(stripped, opening_brace):
-            continue
-        class_name = scope_match.group("class")
-        name = class_name or scope_match.group("namespace")
-        kind = "class" if class_name else "namespace"
-        # An unnamed namespace has one identity per enclosing namespace in a translation unit.
-        enclosing.append((scope_match.start(), kind, name or "<anonymous>"))
-    return sorted(enclosing)
+    return [
+        (scope.start, scope.kind, scope.name)
+        for scope in _scopes(stripped)
+        if scope.opening_brace < match.start() < scope.body_end
+    ]
 
 
 def _method_definitions(stripped: str):
@@ -588,15 +621,7 @@ def _method_definitions(stripped: str):
 
 def _method_body_end(stripped: str, opening_brace: int) -> int:
     """Return the matching closing brace offset, or the end of the source."""
-    depth = 0
-    for offset in range(opening_brace, len(stripped)):
-        if stripped[offset] == "{":
-            depth += 1
-        elif stripped[offset] == "}":
-            depth -= 1
-            if depth == 0:
-                return offset
-    return len(stripped)
+    return _brace_pairs(stripped)[opening_brace]
 
 
 def _method_signature(match: re.Match) -> str:
@@ -1145,7 +1170,6 @@ _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/svg/components/shadow/ComputedShadowTreeComponent.h": 1,
     "donner/svg/components/shadow/ShadowTreeSystem.cc": 1,
     "donner/svg/components/text/TextSystem.cc": 1,
-    "donner/svg/compositor/LayerResolver.cc": 1,
     "donner/svg/core/tests/Path_tests.cc": 4,
     "donner/svg/parser/tests/PointsListParser_tests.cc": 1,
     "donner/svg/parser/tests/SVGParser_tests.cc": 3,
@@ -1171,6 +1195,9 @@ _CLASSIFIED_COMMENT_PATHS: Tuple[str, ...] = (
     "donner/base/tasks/",
     "donner/css/",
     "donner/svg/components/filter/",
+    "donner/svg/graph/",
+    "donner/svg/renderer/benchmarks/",
+    "donner/svg/renderer/wasm/",
 )
 
 

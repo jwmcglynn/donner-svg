@@ -984,8 +984,9 @@ toolchain's `objdump`, and fails with the library, object, function and symbol o
 outside the allow list. `//donner:threading_symbol_check_test` runs it on `@donner//:donner` in its
 default configuration (tiny-skia, base text, filters) on Linux and macOS (but not on a trusted pull
 request with an affected-target selection), and
-`//donner/svg/renderer/wasm:threading_symbol_check_test` on the shipped plain Wasm module in the
-Wasm CI job. No collected object may reference `pthread_create`, `pthread_once`, `pthread_cond_*`,
+`//donner/svg/renderer/wasm:threading_symbol_check_test` checks the libraries of the shipped plain
+Wasm module, without a build of their own, in the Wasm CI job. It does not see debug-only code. No
+collected object may reference `pthread_create`, `pthread_once`, `pthread_cond_*`,
 `pthread_mutex_*`, `std::thread`, `std::jthread`, `std::async` and its shared states,
 `std::condition_variable`, `std::mutex` and the other standard mutex types, `std::call_once`,
 `__cxa_guard_acquire`, `__cxa_guard_release` and `__cxa_guard_abort`, the standard libraries' atomic
