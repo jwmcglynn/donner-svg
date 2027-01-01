@@ -9,6 +9,7 @@
 #include "donner/script/DomAnimatedValues.h"
 #include "donner/script/DomGeometry.h"
 #include "donner/script/DomLengths.h"
+#include "donner/script/DomLists.h"
 #include "donner/script/DomObjects.h"
 #include "donner/script/DomStyleSheets.h"
 #include "donner/script/DomText.h"
@@ -165,6 +166,14 @@ constexpr std::array kTextMembers = {
     Method<&GetSubStringLength, 2>("getSubStringLength"),
 };
 
+constexpr std::array kTextPositioningMembers = {
+    Property<&GetAnimatedList<ListAttribute::X>>("x"),
+    Property<&GetAnimatedList<ListAttribute::Y>>("y"),
+    Property<&GetAnimatedList<ListAttribute::Dx>>("dx"),
+    Property<&GetAnimatedList<ListAttribute::Dy>>("dy"),
+    Property<&GetAnimatedList<ListAttribute::Rotate>>("rotate"),
+};
+
 constexpr std::array kTextPathMembers = {
     Property<&GetAnimatedLength<Attribute::StartOffset>>("startOffset"),
     Property<&GetAnimatedString<StringAttribute::Href>>("href"),
@@ -207,7 +216,8 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGGraphicsElement", "SVGElement", ElementType::Unknown, kGraphicsMembers},
     {"SVGGeometryElement", "SVGGraphicsElement", ElementType::Unknown, kGeometryMembers},
     {"SVGTextContentElement", "SVGGraphicsElement", ElementType::Unknown, kTextMembers},
-    {"SVGTextPositioningElement", "SVGTextContentElement"},
+    {"SVGTextPositioningElement", "SVGTextContentElement", ElementType::Unknown,
+     kTextPositioningMembers},
     {"SVGGradientElement", "SVGElement", ElementType::Unknown, kReferenceMembers},
     {"SVGAnimationElement", "SVGElement"},
     {"SVGComponentTransferFunctionElement", "SVGElement"},

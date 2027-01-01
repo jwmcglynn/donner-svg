@@ -202,7 +202,14 @@ JSValue DomCall::writeAttribute(svg::SVGElement& element, const xml::XMLQualifie
                     /*attributes=*/1)) {
     return limitReached();
   }
-  return result(element.setAttribute(name, value));
+  const Expected<void, DomError> change = element.setAttribute(name, value);
+  objects_.synchronizeLists(context_, element);
+  return result(change);
+}
+
+void DomCall::removeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name) {
+  element.removeAttribute(name);
+  objects_.synchronizeLists(context_, element);
 }
 
 JSValue DomCall::fail(const DomError& error) {

@@ -430,7 +430,7 @@ JSValue RemoveAttribute(DomCall& call) {
   if (!name) {
     return JS_EXCEPTION;
   }
-  element->removeAttribute(SplitName(*name));
+  call.removeAttribute(*element, SplitName(*name));
   return JS_UNDEFINED;
 }
 
@@ -459,7 +459,7 @@ JSValue ToggleAttribute(DomCall& call) {
       return result;
     }
   } else if (!isWanted && isPresent) {
-    element->removeAttribute(qualifiedName);
+    call.removeAttribute(*element, qualifiedName);
   }
   return call.result(isWanted);
 }
@@ -500,7 +500,7 @@ JSValue RemoveAttributeNS(DomCall& call) {
     return JS_EXCEPTION;
   }
   if (arguments->name) {
-    arguments->element.removeAttribute(*arguments->name);
+    call.removeAttribute(arguments->element, *arguments->name);
   }
   return JS_UNDEFINED;
 }

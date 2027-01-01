@@ -1,0 +1,140 @@
+#include "donner/script/ScriptLists.h"
+
+#include <utility>
+
+#include "donner/base/VectorUtils.h"
+#include "donner/svg/parser/TextPositionListParser.h"
+
+namespace donner::script {
+
+namespace {
+
+/// Parse the text of an attribute. It has no values if one of them is invalid.
+std::vector<Lengthd> ParseList(ListAttribute attribute, std::string_view text) {
+  std::vector<Lengthd> result;
+  if (attribute == ListAttribute::Rotate) {
+    if (const auto numbers = svg::parser::ParseTextRotateList(text); numbers.hasResult()) {
+      for (const double number : numbers.result()) {
+        result.emplace_back(number);
+      }
+    }
+  } else if (const auto lengths = svg::parser::ParseTextLengthList(text); lengths.hasResult()) {
+    result.assign(lengths.result().begin(), lengths.result().end());
+  }
+  return result;
+}
+
+}  // namespace
+
+bool ScriptListItems::start(JSContext* context) {
+  JSRuntime* const runtime = JS_GetRuntime(context);
+  constexpr std::array<const char*, kListItemKindCount> kNames = {"SVGLength", "SVGNumber"};
+  for (std::size_t i = 0; i < kListItemKindCount; ++i) {
+    const JSClassDef itemClass = {
+        .class_name = kNames[i],
+        .finalizer = &ScriptListItems::Finalize,
+        .gc_mark = &ScriptListItems::Mark,
+    };
+    JS_NewClassID(runtime, &classes_[i]);
+    if (JS_NewClass(runtime, classes_[i], &itemClass) != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+JSValue ScriptListItems::create(JSContext* context, ListItemKind kind, ScriptListItem item) const {
+  const JSValue object = JS_NewObjectClass(context, classOf(kind));
+  if (JS_IsException(object)) {
+    JS_FreeValue(context, item.listObject);
+    return object;
+  }
+  // INVARIANT: The memory limit does not count the item itself, but each one has an object, which
+  // counts.
+  JS_SetOpaque(object, new ScriptListItem(std::move(item)));
+  return object;
+}
+
+void ScriptListItems::Finalize(JSRuntime* runtime, JSValueConst value) {
+  JSClassID classId = 0;
+  if (auto* const item = static_cast<ScriptListItem*>(JS_GetAnyOpaque(value, &classId))) {
+    JS_FreeValueRT(runtime, item->listObject);
+    delete item;
+  }
+}
+
+void ScriptListItems::Mark(JSRuntime* runtime, JSValueConst value, JS_MarkFunc* mark) {
+  JSClassID classId = 0;
+  if (const auto* item = static_cast<const ScriptListItem*>(JS_GetAnyOpaque(value, &classId))) {
+    JS_MarkValue(runtime, item->listObject, mark);
+  }
+}
+
+std::string_view ScriptList::attributeName() const {
+  constexpr std::array<std::string_view, 5> kNames = {"x", "y", "dx", "dy", "rotate"};
+  return kNames[static_cast<std::size_t>(attribute_)];
+}
+
+std::vector<Lengthd> ScriptList::values() const {
+  return ParseList(attribute_, text_);
+}
+
+void ScriptList::synchronize(JSContext* context, const svg::SVGElement& element) {
+  RcString text = element.getAttribute(attributeName()).value_or(RcString());
+  if (text == text_) {
+    return;
+  }
+  text_ = std::move(text);
+  const std::vector<Lengthd> values = this->values();
+  size_ = values.size();
+  // SPEC: SVG 2, section 4.5.4, "synchronize a list interface object": only the items past the new
+  // end are detached. The others stay the same objects and get the new values.
+  while (items_.size() > size_) {
+    const Entry entry = items_.back();
+    items_.pop_back();
+    entry.item->list = nullptr;
+    JS_FreeValue(context, std::exchange(entry.item->listObject, JS_UNDEFINED));
+    JS_FreeValue(context, entry.object);
+  }
+  ReleaseSpareCapacity(items_);
+  for (std::size_t i = 0; i < items_.size(); ++i) {
+    items_[i].item->value = values[i];
+  }
+}
+
+JSValue ScriptList::item(JSContext* context, const ScriptListItems& items, JSValueConst self,
+                         std::size_t index) {
+  if (index >= size_) {
+    return JS_NULL;
+  }
+  // INVARIANT: This creates all missing objects at once. Otherwise a loop over the list would parse
+  // the whole text for each item.
+  if (items_.size() < size_) {
+    const std::vector<Lengthd> values = this->values();
+    while (items_.size() < size_) {
+      const std::size_t next = items_.size();
+      const JSValue object =
+          items.create(context, itemKind(), {values[next], this, next, JS_DupValue(context, self)});
+      if (JS_IsException(object)) {
+        return object;
+      }
+      items_.push_back({object, items.find(object, itemKind())});
+    }
+  }
+  return JS_DupValue(context, items_[index].object);
+}
+
+void ScriptList::finalize(JSRuntime* runtime) {
+  // INVARIANT: The engine can have freed the items before the list, so this uses only the objects.
+  for (const Entry& entry : std::exchange(items_, {})) {
+    JS_FreeValueRT(runtime, entry.object);
+  }
+}
+
+void ScriptList::mark(JSRuntime* runtime, JS_MarkFunc* mark) const {
+  for (const Entry& entry : items_) {
+    JS_MarkValue(runtime, entry.object, mark);
+  }
+}
+
+}  // namespace donner::script

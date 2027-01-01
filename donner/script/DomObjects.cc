@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "donner/base/VectorUtils.h"
+#include "donner/script/DomLists.h"
 #include "donner/script/DomTokenList.h"
 
 namespace donner::script {
@@ -72,6 +73,10 @@ bool DomObjects::start(JSContext* context, ScriptEngine& engine) {
       {"SVGAnimatedString"},
       {"SVGAnimatedLength"},
       {"SVGLength"},
+      {"SVGAnimatedLengthList"},
+      {"SVGLengthList", &ListIndexes(ListItemKind::Length)},
+      {"SVGAnimatedNumberList"},
+      {"SVGNumberList", &ListIndexes(ListItemKind::Number)},
       {"SVGAnimatedNumber"},
       {"SVGAnimatedRect"},
       {"SVGRect"},
@@ -79,7 +84,7 @@ bool DomObjects::start(JSContext* context, ScriptEngine& engine) {
   }};
   JS_NewClassID(runtime, &elementClass_);
   if (!events_.start(context) || !urls_.start(context) || !styleSheets_.start(context) ||
-      JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
+      !listItems_.start(context) || JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
     return false;
   }
   for (std::size_t i = 0; i < kElementViewCount; ++i) {
@@ -185,6 +190,27 @@ std::optional<svg::SVGElement> DomObjects::viewElement(const svg::SVGDocument& d
 std::size_t DomObjects::viewAttribute(JSValueConst value, ElementView view) const {
   return static_cast<const View*>(JS_GetOpaque(value, viewClasses_[static_cast<std::size_t>(view)]))
       ->attribute;
+}
+
+ScriptList& DomObjects::list(JSValueConst value, ElementView view) const {
+  auto* const shown =
+      static_cast<View*>(JS_GetOpaque(value, viewClasses_[static_cast<std::size_t>(view)]));
+  if (!shown->list) {
+    shown->list = std::make_unique<ScriptList>(shown->attribute);
+  }
+  return *shown->list;
+}
+
+void DomObjects::synchronizeLists(JSContext* context, const svg::SVGElement& element) const {
+  const auto it = nodes_.find(element.entity());
+  if (it == nodes_.end()) {
+    return;
+  }
+  for (const std::unique_ptr<View>& view : it->second->views) {
+    if (view->list) {
+      view->list->synchronize(context, element);
+    }
+  }
 }
 
 std::vector<ScriptListener>* DomObjects::listeners(JSContext* context, JSValueConst target) {
@@ -410,6 +436,9 @@ void DomObjects::MarkElement(JSRuntime* runtime, JSValueConst value, JS_MarkFunc
 void DomObjects::FinalizeView(JSRuntime* runtime, JSValueConst value) {
   JSClassID classId = 0;
   if (const auto* view = static_cast<const View*>(JS_GetAnyOpaque(value, &classId))) {
+    if (view->list) {
+      view->list->finalize(runtime);
+    }
     JS_FreeValueRT(runtime, view->node->object);
   }
 }
@@ -418,6 +447,9 @@ void DomObjects::MarkView(JSRuntime* runtime, JSValueConst value, JS_MarkFunc* m
   JSClassID classId = 0;
   if (const auto* view = static_cast<const View*>(JS_GetAnyOpaque(value, &classId))) {
     JS_MarkValue(runtime, view->node->object, mark);
+    if (view->list) {
+      view->list->mark(runtime, mark);
+    }
   }
 }
 
