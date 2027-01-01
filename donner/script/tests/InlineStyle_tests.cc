@@ -148,6 +148,13 @@ TEST(InlineStyleTest, HasTheCanonicalTextOfValues) {
   EXPECT_THAT(InlineStyle(style.toText()).toText(), Eq(style.toText()));
 }
 
+TEST(InlineStyleTest, HasTheShortestTextOfDisplayValues) {
+  InlineStyle style("display: flow-root inline; fill: red");
+  EXPECT_THAT(style.valueOf("display"), Eq("inline-block"));
+  EXPECT_TRUE(style.set("display", "inline flex", false));
+  EXPECT_THAT(style.toText(), Eq("display: inline-flex; fill: red;"));
+}
+
 /// Each access to `element.style` reads the whole attribute, but needs few of its values.
 TEST(InlineStyleTest, ReadingTheAttributeMakesNoText) {
   const std::uint64_t before = svg::PropertySerializationReadsForTesting();
