@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <string_view>
@@ -1090,6 +1091,53 @@ TEST(PainterTest, ZeroLengthSubpathSquareCapFollowsPathDirectionality) {
     const Pixmap pixmap = render(*path);
     EXPECT_EQ(pixmap.pixel(109, 109)->alpha(), 255u);
     EXPECT_EQ(pixmap.pixel(112, 100)->alpha(), 0u);
+  }
+}
+
+// A dash without a length has square caps that are turned with the path, on lines and on curves.
+TEST(PainterTest, SquareDotsAreTurnedWithTheirPath) {
+  const auto render = [](PathBuilder& builder) {
+    Paint paint;
+    paint.setColorRgba8(0, 0, 0, 255);
+    paint.antiAlias = true;
+    Stroke stroke;
+    stroke.width = 20.0f;
+    stroke.lineCap = LineCap::Square;
+    stroke.dash = StrokeDash::create({0.0f, 1000.0f}, 0.0f);
+
+    const auto path = builder.finish();
+    EXPECT_THAT(path, ::testing::Optional(::testing::_));
+    auto pixmap = Pixmap::fromSize(200, 200);
+    auto view = pixmap->mutableView();
+    if (path.has_value()) {
+      tiny_skia::Painter::strokePath(view, *path, paint, stroke, Transform::identity());
+    }
+    return std::move(*pixmap);
+  };
+  // Each path starts at (100, 100) in the direction (1, 1).
+  PathBuilder line;
+  line.moveTo(100.0f, 100.0f);
+  line.lineTo(140.0f, 140.0f);
+  PathBuilder quad;
+  quad.moveTo(100.0f, 100.0f);
+  quad.quadTo(140.0f, 140.0f, 180.0f, 100.0f);
+  PathBuilder cubic;
+  cubic.moveTo(100.0f, 100.0f);
+  cubic.cubicTo(140.0f, 140.0f, 180.0f, 140.0f, 180.0f, 100.0f);
+  // The line before has another direction.
+  PathBuilder afterAnotherLine;
+  afterAnotherLine.moveTo(20.0f, 20.0f);
+  afterAnotherLine.lineTo(60.0f, 20.0f);
+  afterAnotherLine.moveTo(100.0f, 100.0f);
+  afterAnotherLine.lineTo(140.0f, 140.0f);
+
+  for (auto& [label, builder] : std::initializer_list<std::pair<const char*, PathBuilder&>>{
+           {"line", line}, {"quad", quad}, {"cubic", cubic}, {"two lines", afterAnotherLine}}) {
+    SCOPED_TRACE(label);
+    const Pixmap pixmap = render(builder);
+    EXPECT_EQ(pixmap.pixel(100, 100)->alpha(), 255u);
+    EXPECT_EQ(pixmap.pixel(112, 100)->alpha(), 255u) << "a corner of the turned square";
+    EXPECT_EQ(pixmap.pixel(108, 108)->alpha(), 0u) << "outside of the turned square";
   }
 }
 

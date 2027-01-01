@@ -482,6 +482,43 @@ TEST_F(RendererRegressionTests, DashedPointHasCapsOnlyInsideADash) {
   }
 }
 
+// A dash without a length has square caps that are turned with its line. A point next to a line has
+// the direction of the line, per SVG 2 section 9.4 (Path Directionality).
+TEST_F(RendererRegressionTests, SquareDotsAreTurnedWithTheirLine) {
+  struct TestCase {
+    std::string_view label;
+    /// Begins with a line out of view too, so that both paths are clipped.
+    std::string_view dashed;
+    /// Points in place of the dots. Each takes the direction of the line before it, which is out of
+    /// view.
+    std::string_view points;
+  };
+  constexpr TestCase kCases[] = {
+      {"line", "M-100 -100L-64 -52M8 8L44 56", "M-100 -100L-64 -52M8 8h0M20 24h0M32 40h0"},
+      {"two_lines", "M-100 -100L-64 -52M8 8L44 56M56 20V60",
+       "M-100 -100L-64 -52M8 8h0M20 24h0M32 40h0M-100 -100V-60M56 20h0M56 40h0"},
+      {"corner", "M-100 -100L-64 -52M8 8L44 56H60",
+       "M-100 -100L-64 -52M8 8h0M20 24h0M32 40h0M-100 -100H-60M44 56h0"},
+      {"point_after_a_line", "M-100 -100L-64 -52M8 8L44 56M50 10h0",
+       "M-100 -100L-64 -52M8 8h0M20 24h0M32 40h0M50 10h0"},
+      {"point_before_a_line", "M50 10h0M-100 -100L-64 -52M8 8L44 56",
+       "M-100 -100L-64 -52M50 10h0M8 8h0M20 24h0M32 40h0"},
+  };
+  const auto render = [](std::string_view d, std::string_view dashes) {
+    return RenderReferenceContract("<path d=\"" + std::string(d) + "\" " + std::string(dashes) +
+                                   " fill=\"none\" stroke=\"green\" stroke-width=\"10\""
+                                   " stroke-linecap=\"square\"/>");
+  };
+  for (const TestCase& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    const RendererBitmap expected = render(testCase.points, "");
+    AssertVisibleFixture(expected, "square_dots_visible_" + std::string(testCase.label));
+    editor::tests::CompareBitmapToBitmap(render(testCase.dashed, "stroke-dasharray=\"0 20\""),
+                                         expected, "square_dots_" + std::string(testCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(RendererRegressionTests, PlusLighterClampsPremultipliedColorAndAlpha) {
   const RendererBitmap actual = RenderReferenceContract(R"svg(
       <rect width="64" height="64" fill="#c8140a"/>
@@ -6585,9 +6622,10 @@ TEST_F(RendererRegressionTests, DashedTextStrokeMatchesDashedGlyphOutlines) {
   // stroke-dasharray and stroke-dashoffset apply to text as to any shape: the stroked run matches
   // a `<path>` of the same glyph outlines with the same dashed stroke. "5 0" has only zero-length
   // gaps, so each dash still ends with a cap where a contour starts.
-  constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kDashes = {{
+  constexpr std::array<std::pair<std::string_view, std::string_view>, 3> kDashes = {{
       {"gaps", R"svg(stroke-dasharray="6 4" stroke-dashoffset="2")svg"},
       {"zero_gaps", R"svg(stroke-dasharray="5 0" stroke-linecap="square")svg"},
+      {"square_dots", R"svg(stroke-dasharray="0 5" stroke-linecap="square")svg"},
   }};
   for (const auto& [label, dash] : kDashes) {
     SCOPED_TRACE(label);

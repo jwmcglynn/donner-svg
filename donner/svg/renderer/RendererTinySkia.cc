@@ -574,6 +574,7 @@ void KeepTinyStrokeExpansion(tiny_skia::Path expanded, TinyTextChunkExpansion& e
  * \p charge, then charges the expansion to the text budget before it is kept (see
  * \ref KeepTinyStrokeExpansion).
  *
+ * @param contourDirections Directions of the dashes that \p piece consists of, or empty.
  * @return False when a limit or a charge stopped it; \p expansion is then marked rejected.
  */
 template <typename Charge>
@@ -581,9 +582,11 @@ bool ExpandTinyStrokePiece(const tiny_skia::Path& piece, const tiny_skia::Stroke
                            float resScale, tiny_skia::StrokeLimits& limits, const Charge& charge,
                            TinyTextChunkExpansion& expansion,
                            RendererTextMaterializationBudget& textBudget,
-                           std::uint64_t& limitedStrokes) {
+                           std::uint64_t& limitedStrokes,
+                           std::span<const tiny_skia::Point> contourDirections = {}) {
   ++limitedStrokes;
-  std::optional<tiny_skia::Path> expanded = piece.stroke(stroke, resScale, &limits);
+  std::optional<tiny_skia::Path> expanded =
+      piece.stroke(stroke, resScale, &limits, contourDirections);
   if (!charge(limits)) {
     expansion.rejected = true;
     return false;
@@ -626,8 +629,12 @@ TinyTextChunkExpansion ExpandTinyTextChunkStroke(std::span<const tiny_skia::Path
     }
     const std::optional<tiny_skia::Path> chunk = source.finish();
     tiny_skia::StrokeLimits limits = newLimits();
+    std::vector<tiny_skia::Point> directions;
+    std::vector<tiny_skia::Point>* const squareCapDirections =
+        stroke.lineCap == tiny_skia::LineCap::Square ? &directions : nullptr;
     const std::optional<tiny_skia::Path> dashed =
-        chunk.has_value() ? chunk->dash(*stroke.dash, resScale, &limits) : std::nullopt;
+        chunk.has_value() ? chunk->dash(*stroke.dash, resScale, &limits, squareCapDirections)
+                          : std::nullopt;
     if (!dashed.has_value()) {
       expansion.rejected = !charge(limits);
       return expansion;
@@ -635,7 +642,7 @@ TinyTextChunkExpansion ExpandTinyTextChunkStroke(std::span<const tiny_skia::Path
     tiny_skia::Stroke solid = stroke;
     solid.dash.reset();
     ExpandTinyStrokePiece(*dashed, solid, resScale, limits, charge, expansion, textBudget,
-                          limitedStrokes);
+                          limitedStrokes, directions);
     return expansion;
   }
   for (const tiny_skia::Path& glyph : glyphs) {

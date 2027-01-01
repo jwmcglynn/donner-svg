@@ -256,6 +256,39 @@ std::pair<float, std::size_t> findFirstInterval(const std::vector<float>& dashAr
 
 bool isEven(std::size_t x) { return (x % 2) == 0; }
 
+/// Donner addition: emits the dash on a contour without a length. Only its first point is a place
+/// on the path, so it has a dash there or none.
+/// @param contourDirections As in Path::dash, or null.
+/// @param direction Direction of the square caps of the dash.
+void pushPoint(const ContourMeasure& contour, const DashParams& params, PathBuilder& pb,
+               std::vector<Point>* contourDirections, Point direction) {
+  if (!contour.hasSegments || !isEven(params.firstIndex) || contour.points.empty()) {
+    return;
+  }
+  const Point pt = contour.points[0];
+  pb.moveTo(pt.x, pt.y);
+  pb.lineTo(pt.x, pt.y);
+  if (contourDirections != nullptr) {
+    contourDirections->push_back(direction);
+  }
+}
+
+/// Donner addition: the direction that points after \p contour take from it, per SVG 2 section 9.4
+/// (Path Directionality). Points before the first contour with a length have the direction zero in
+/// \p contourDirections and take the direction of its start.
+/// @param precedingDirection Direction that points before \p contour take, or zero.
+Point directionAfter(const ContourMeasure& contour, Point precedingDirection,
+                     std::vector<Point>& contourDirections) {
+  if (contour.segments.empty()) {
+    return precedingDirection;
+  }
+  if (precedingDirection == Point::zero()) {
+    std::ranges::replace(contourDirections, Point::zero(),
+                         contour.directionAt(0, NormalizedF32::ZERO));
+  }
+  return contour.directionAt(contour.segments.size() - 1, NormalizedF32::ONE);
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -303,8 +336,29 @@ std::optional<DashParams> DashParams::create(const StrokeDash& dash) {
 // ContourMeasure
 // ---------------------------------------------------------------------------
 
-void ContourMeasure::pushSegment(float startD, float stopD, bool startWithMoveTo,
-                                 PathBuilder& pb) const {
+Point ContourMeasure::directionAt(std::size_t segIndex, NormalizedF32 t) const {
+  if (t == NormalizedF32::ONE && segIndex + 1 < segments.size()) {
+    segIndex += 1;
+    t = NormalizedF32::ZERO;
+  }
+  const Segment& seg = segments[segIndex];
+  Point direction = Point::zero();
+  computePosTan(&points[seg.pointIndex], seg.kind, t, nullptr, &direction);
+  return direction;
+}
+
+void ContourMeasure::startDash(std::size_t segIndex, NormalizedF32 t, PathBuilder& pb,
+                               std::vector<Point>* contourDirections) const {
+  Point p = Point::zero();
+  computePosTan(&points[segments[segIndex].pointIndex], segments[segIndex].kind, t, &p, nullptr);
+  pb.moveTo(p.x, p.y);
+  if (contourDirections != nullptr) {
+    contourDirections->push_back(directionAt(segIndex, t));
+  }
+}
+
+void ContourMeasure::pushSegment(float startD, float stopD, bool startWithMoveTo, PathBuilder& pb,
+                                 std::vector<Point>* contourDirections) const {
   if (startD < 0.0f) {
     startD = 0.0f;
   }
@@ -333,10 +387,8 @@ void ContourMeasure::pushSegment(float startD, float stopD, bool startWithMoveTo
 
   assert(segIndex <= stopSegIndex);
 
-  Point p = Point::zero();
   if (startWithMoveTo) {
-    computePosTan(&points[seg.pointIndex], seg.kind, startT, &p, nullptr);
-    pb.moveTo(p.x, p.y);
+    startDash(segIndex, startT, pb, contourDirections);
   }
 
   if (seg.pointIndex == stopSeg.pointIndex) {
@@ -647,7 +699,7 @@ std::optional<ContourMeasure> ContourMeasureIter::next() {
 // ---------------------------------------------------------------------------
 
 std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resScale,
-                             StrokeLimits* limits) {
+                             StrokeLimits* limits, std::vector<Point>* contourDirections) {
   // Donner addition: nothing more is dashed once the caller's limit is exceeded.
   const auto exceeded = [limits] { return limits != nullptr && limits->exceeded; };
   if (exceeded()) {
@@ -674,6 +726,7 @@ std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resS
 
   PathBuilder pb;
   float dashCount = 0.0f;
+  Point precedingDirection = Point::zero();
 
   ContourMeasureIter contourIter(src, resScale, limits);
   while (auto contour = contourIter.next()) {
@@ -684,12 +737,11 @@ std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resS
     bool addedSegment = false;
     float length = contour->length;
     if (length == 0.0f) {
-      if (contour->hasSegments && isEven(params->firstIndex) && !contour->points.empty()) {
-        const Point pt = contour->points[0];
-        pb.moveTo(pt.x, pt.y);
-        pb.lineTo(pt.x, pt.y);
-      }
+      pushPoint(*contour, *params, pb, contourDirections, precedingDirection);
       continue;
+    }
+    if (contourDirections != nullptr) {
+      precedingDirection = directionAfter(*contour, precedingDirection, *contourDirections);
     }
     std::size_t index = params->firstIndex;
 
@@ -719,7 +771,7 @@ std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resS
       addedSegment = false;
       if (isEven(index) && !skipFirstSegment) {
         addedSegment = true;
-        contour->pushSegment(distance, distance + dLen, true, pb);
+        contour->pushSegment(distance, distance + dLen, true, pb, contourDirections);
       }
 
       distance += dLen;
@@ -741,7 +793,7 @@ std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resS
     // extend if we ended on a segment and we need to join up with
     // the (skipped) initial segment
     if (contour->isClosed && isEven(params->firstIndex) && params->firstLen >= 0.0f) {
-      contour->pushSegment(0.0f, params->firstLen, !addedSegment, pb);
+      contour->pushSegment(0.0f, params->firstLen, !addedSegment, pb, contourDirections);
     }
   }
 
@@ -758,8 +810,8 @@ std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resS
 // ---------------------------------------------------------------------------
 
 std::optional<Path> Path::dash(const StrokeDash& dashPattern, float resScale,
-                               StrokeLimits* limits) const {
-  return dashImpl(*this, dashPattern, resScale, limits);
+                               StrokeLimits* limits, std::vector<Point>* contourDirections) const {
+  return dashImpl(*this, dashPattern, resScale, limits, contourDirections);
 }
 
 }  // namespace tiny_skia
