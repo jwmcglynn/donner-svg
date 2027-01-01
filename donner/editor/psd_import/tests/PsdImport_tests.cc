@@ -17,6 +17,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/encoding/Decompress.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/editor/psd_import/PsdCompression.h"
 #include "donner/editor/psd_import/PsdImporter.h"
@@ -26,17 +27,60 @@
 namespace donner::editor::psd_import {
 namespace {
 
+using testing::AllOf;
 using testing::Contains;
 using testing::ElementsAre;
 using testing::Eq;
 using testing::Field;
 using testing::HasSubstr;
+using testing::IsEmpty;
 using testing::Not;
 
 template <typename T>
 void ExpectErrorCode(const Expected<T, PsdImportError>& result, PsdImportErrorCode expected) {
   ASSERT_FALSE(result.has_value()) << "Expected error " << expected << " but succeeded";
   EXPECT_EQ(result.error().code, expected) << "Full error: " << result.error();
+}
+
+/// Returns the names of the layers and groups in \p result, in the order of the SVG.
+std::vector<std::string> LayerNames(const PsdImportResult& result) {
+  constexpr std::string_view kAttribute = " data-name=\"";
+  std::vector<std::string> names;
+  size_t pos = result.svg.find(kAttribute);
+  while (pos != std::string::npos) {
+    const size_t start = pos + kAttribute.size();
+    const size_t end = result.svg.find('"', start);
+    names.push_back(result.svg.substr(start, end - start));
+    pos = result.svg.find(kAttribute, end);
+  }
+  return names;
+}
+
+/// Returns the codes of the warnings of \p result.
+std::vector<std::string> WarningCodes(const PsdImportResult& result) {
+  std::vector<std::string> codes;
+  for (const PsdImportWarning& warning : result.warnings) {
+    codes.push_back(warning.code);
+  }
+  return codes;
+}
+
+/// Matches an import result whose layers and groups have names that match \p names.
+template <typename Matcher>
+auto HasLayers(const Matcher& names) {
+  return testing::ResultOf("layer names", LayerNames, names);
+}
+
+/// Matches an import result whose warnings have codes that match \p codes.
+template <typename Matcher>
+auto HasWarnings(const Matcher& codes) {
+  return testing::ResultOf("warning codes", WarningCodes, codes);
+}
+
+/// Matches an import result that shows the flat picture, and no layers.
+auto IsFlatPicture() {
+  return AllOf(Field(&PsdImportResult::svg, HasSubstr("<image id=\"background\"")),
+               HasLayers(IsEmpty()));
 }
 
 uint32_t ReadU32BEAt(std::span<const uint8_t> bytes, size_t offset) {
@@ -1193,10 +1237,8 @@ TEST(PsdImportTest, ReadsTheLayersOf16BitFilesFromTheirGlobalBlock) {
       MakeLr16Block(MakeLayerInfoBody(
           {MakeGrayPixelLayer("Lower", dark), MakeGrayPixelLayer("Upper", light)})));
   const auto result = ImportPsdToSvg(psd);
-  ASSERT_TRUE(result.has_value()) << result.error();
-  EXPECT_THAT(result->svg, HasSubstr("data-name=\"Lower\""));
-  EXPECT_THAT(result->svg, HasSubstr("data-name=\"Upper\""));
-  EXPECT_THAT(result->warnings, testing::IsEmpty());
+  ASSERT_THAT(result,
+              HoldsValue(AllOf(HasLayers(ElementsAre("Lower", "Upper")), HasWarnings(IsEmpty()))));
   EXPECT_THAT(ExtractAndVerifyPngScanline(result->svg, 1, 1), ElementsAre(0, 32, 32, 32, 255));
   VerifySvgRoundTrips(result->svg);
 }
@@ -1208,9 +1250,7 @@ TEST(PsdImportTest, PrefersTheGlobal16BitLayersOverTheCompatibilityCopy) {
       1, 16, MakeLr16Block(MakeLayerInfoBody({MakeGrayPixelLayer("Deep", deep)})),
       {MakeGrayPixelLayer("Shallow", shallow)});
   const auto result = ImportPsdToSvg(psd);
-  ASSERT_TRUE(result.has_value()) << result.error();
-  EXPECT_THAT(result->svg, HasSubstr("data-name=\"Deep\""));
-  EXPECT_THAT(result->svg, Not(HasSubstr("Shallow")));
+  EXPECT_THAT(result, HoldsValue(HasLayers(ElementsAre("Deep"))));
 }
 
 TEST(PsdImportTest, SkipsGlobalLayerBlocksOfAnotherBitDepth) {
@@ -1220,11 +1260,8 @@ TEST(PsdImportTest, SkipsGlobalLayerBlocksOfAnotherBitDepth) {
       1, 8, MakeLr16Block(MakeLayerInfoBody({MakeGrayPixelLayer("Deep", deep)})),
       {MakeGrayPixelLayer("Shallow", shallow)});
   const auto result = ImportPsdToSvg(psd);
-  ASSERT_TRUE(result.has_value()) << result.error();
-  EXPECT_THAT(result->svg, HasSubstr("data-name=\"Shallow\""));
-  EXPECT_THAT(result->svg, Not(HasSubstr("Deep")));
-  EXPECT_THAT(result->warnings,
-              ElementsAre(Field(&PsdImportWarning::code, Eq("unsupported_lr16_block"))));
+  EXPECT_THAT(result, HoldsValue(AllOf(HasLayers(ElementsAre("Shallow")),
+                                       HasWarnings(ElementsAre("unsupported_lr16_block")))));
 }
 
 TEST(PsdImportTest, ReadsHighlyCompressed16BitLayers) {
@@ -1233,9 +1270,7 @@ TEST(PsdImportTest, ReadsHighlyCompressed16BitLayers) {
   EXPECT_GT(decodedBytes / layer.channels[0].second.size(), 128u);
   const auto result =
       ImportPsdToSvg(BuildPsdWithGlobalBlocks(256, 16, MakeLr16Block(MakeLayerInfoBody({layer}))));
-  ASSERT_TRUE(result.has_value()) << result.error();
-  EXPECT_THAT(result->svg, HasSubstr("data-name=\"Opaque\""));
-  EXPECT_THAT(result->warnings, testing::IsEmpty());
+  EXPECT_THAT(result, HoldsValue(AllOf(HasLayers(ElementsAre("Opaque")), HasWarnings(IsEmpty()))));
 }
 
 TEST(PsdImportTest, FallsBackToTheFlatPictureWhenThe16BitLayersCannotBeRead) {
@@ -1253,11 +1288,8 @@ TEST(PsdImportTest, FallsBackToTheFlatPictureWhenThe16BitLayersCannotBeRead) {
   };
   for (const std::vector<uint8_t>& file : files) {
     const auto result = ImportPsdToSvg(file, options);
-    ASSERT_TRUE(result.has_value()) << result.error();
-    EXPECT_THAT(result->svg, HasSubstr("<image"));
-    EXPECT_THAT(result->svg, Not(HasSubstr("data-name=\"A\"")));
-    EXPECT_THAT(result->warnings,
-                ElementsAre(Field(&PsdImportWarning::code, Eq("unreadable_16_bit_layers"))));
+    EXPECT_THAT(result, HoldsValue(AllOf(IsFlatPicture(),
+                                         HasWarnings(ElementsAre("unreadable_16_bit_layers")))));
   }
 }
 
@@ -1271,16 +1303,11 @@ TEST(PsdImportTest, FallsBackToTheFlatPictureWhenThe16BitLayersMakeTooLargeAnSvg
   PsdImportOptions options;
   options.limits.maxOutputSvgBytes = 2048;
   const auto result = ImportPsdToSvg(psd, options);
-  ASSERT_TRUE(result.has_value()) << result.error();
-  EXPECT_THAT(result->svg, HasSubstr("<image id=\"background\""));
-  EXPECT_THAT(result->svg, Not(HasSubstr("Layer")));
-  EXPECT_THAT(result->warnings,
-              ElementsAre(Field(&PsdImportWarning::code, Eq("oversized_16_bit_layers"))));
+  EXPECT_THAT(result, HoldsValue(AllOf(IsFlatPicture(),
+                                       HasWarnings(ElementsAre("oversized_16_bit_layers")))));
 
   options.limits.maxOutputSvgBytes = 64;
-  const auto tooSmall = ImportPsdToSvg(psd, options);
-  ASSERT_FALSE(tooSmall.has_value());
-  EXPECT_EQ(tooSmall.error().code, PsdImportErrorCode::OutputTooLarge);
+  ExpectErrorCode(ImportPsdToSvg(psd, options), PsdImportErrorCode::OutputTooLarge);
 }
 
 TEST(PsdImportTest, FlatPictureOfA16BitFileKeepsItsTransparency) {
@@ -1318,9 +1345,8 @@ TEST(PsdImportTest, FlatPictureOfA16BitFileKeepsItsTransparency) {
     PsdImportOptions options;
     options.limits.maxOutputSvgBytes = 2048;
     const auto result = ImportPsdToSvg(psd.data(), options);
-    ASSERT_TRUE(result.has_value()) << result.error();
-    EXPECT_THAT(result->warnings,
-                ElementsAre(Field(&PsdImportWarning::code, Eq(testCase.warning))));
+    ASSERT_THAT(result,
+                HoldsValue(AllOf(IsFlatPicture(), HasWarnings(ElementsAre(Eq(testCase.warning))))));
     EXPECT_THAT(ExtractAndVerifyPngScanline(result->svg, 1, 1), ElementsAre(0, 32, 32, 32, 128));
   }
 }
@@ -1349,8 +1375,7 @@ TEST(PsdImportTest, ReportsOversized16BitLayersWithoutAFlatPicture) {
   options.limits.maxOutputSvgBytes = 2048;
   const auto result = ImportPsdToSvg(
       BuildPsdWithGlobalBlocks(32, 16, MakeLr16Block(MakeLayerInfoBody(layers))), options);
-  ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code, PsdImportErrorCode::OutputTooLarge);
+  ExpectErrorCode(result, PsdImportErrorCode::OutputTooLarge);
 }
 
 TEST(PsdImportTest, DropsTheWarningsOfDiscarded16BitLayers) {
@@ -1364,15 +1389,11 @@ TEST(PsdImportTest, DropsTheWarningsOfDiscarded16BitLayers) {
   cut.channels[0].second.pop_back();
   const auto readable = ImportPsdToSvg(
       BuildPsdWithGlobalBlocks(1, 16, MakeLr16Block(MakeLayerInfoBody({adjustment}))));
-  ASSERT_TRUE(readable.has_value()) << readable.error();
-  ASSERT_THAT(readable->warnings,
-              ElementsAre(Field(&PsdImportWarning::code, Eq("unsupported_adjustment_layer"))));
+  ASSERT_THAT(readable, HoldsValue(HasWarnings(ElementsAre("unsupported_adjustment_layer"))));
 
   const auto result = ImportPsdToSvg(
       BuildPsdWithGlobalBlocks(1, 16, MakeLr16Block(MakeLayerInfoBody({adjustment, cut}))));
-  ASSERT_TRUE(result.has_value()) << result.error();
-  EXPECT_THAT(result->warnings,
-              ElementsAre(Field(&PsdImportWarning::code, Eq("unreadable_16_bit_layers"))));
+  EXPECT_THAT(result, HoldsValue(HasWarnings(ElementsAre("unreadable_16_bit_layers"))));
 }
 
 std::vector<uint8_t> MakeUserMaskMeta(int32_t top, int32_t left, int32_t bottom, int32_t right,
@@ -1412,11 +1433,8 @@ TEST(PsdImportTest, UsesTheFlatPictureWhenAVisible16BitLayerWouldBeMissing) {
     const std::vector<LayerSpec> layers = {MakeGrayPixelLayer("Small", sample), missing};
     const auto result = ImportPsdToSvg(
         BuildPsdWithGlobalBlocks(4, 16, MakeLr16Block(MakeLayerInfoBody(layers))), options);
-    ASSERT_TRUE(result.has_value()) << result.error();
-    EXPECT_THAT(result->svg, HasSubstr("<image id=\"background\""));
-    EXPECT_THAT(result->svg, Not(HasSubstr("data-name")));
-    EXPECT_THAT(result->warnings,
-                ElementsAre(Field(&PsdImportWarning::code, Eq("omitted_16_bit_layers"))));
+    EXPECT_THAT(result, HoldsValue(AllOf(IsFlatPicture(),
+                                         HasWarnings(ElementsAre("omitted_16_bit_layers")))));
   }
 }
 
@@ -1430,11 +1448,8 @@ TEST(PsdImportTest, UsesTheFlatPictureWhenAll16BitLayersTogetherExceedTheImageBu
   PsdImportOptions options;
   options.limits.maxTotalRasterEmbedBytes = 100;
   const auto result = ImportPsdToSvg(psd, options);
-  ASSERT_TRUE(result.has_value()) << result.error();
-  EXPECT_THAT(result->svg, HasSubstr("<image id=\"background\""));
-  EXPECT_THAT(result->svg, Not(HasSubstr("data-name")));
-  EXPECT_THAT(result->warnings,
-              ElementsAre(Field(&PsdImportWarning::code, Eq("omitted_16_bit_layers"))));
+  EXPECT_THAT(result, HoldsValue(AllOf(IsFlatPicture(),
+                                       HasWarnings(ElementsAre("omitted_16_bit_layers")))));
 }
 
 TEST(PsdImportTest, KeepsThe16BitLayersWhenTheMissingOneIsHiddenOrThereIsNoFlatPicture) {
@@ -1454,9 +1469,15 @@ TEST(PsdImportTest, KeepsThe16BitLayersWhenTheMissingOneIsHiddenOrThereIsNoFlatP
     std::string_view name;
     std::vector<LayerSpec> layers;
     uint32_t canvasSize;
-  } cases[] = {{"hidden layer", {small, hidden}, 4},
-               {"layer in a hidden group", {small, groupStart, large, hiddenGroup}, 4},
-               {"flat picture too large as well", {small, large}, 32}};
+    std::vector<std::string> remaining;
+  } cases[] = {
+      {"hidden layer", {small, hidden}, 4, {"Small"}},
+      {"layer in a hidden group",
+       {small, groupStart, large, hiddenGroup},
+       4,
+       {"Small", "HiddenGroup"}},
+      {"flat picture too large as well", {small, large}, 32, {"Small"}},
+  };
   PsdImportOptions options;
   options.limits.maxRasterEmbedPixels = 16;
   for (const auto& testCase : cases) {
@@ -1465,10 +1486,8 @@ TEST(PsdImportTest, KeepsThe16BitLayersWhenTheMissingOneIsHiddenOrThereIsNoFlatP
         ImportPsdToSvg(BuildPsdWithGlobalBlocks(testCase.canvasSize, 16,
                                                 MakeLr16Block(MakeLayerInfoBody(testCase.layers))),
                        options);
-    ASSERT_TRUE(result.has_value()) << result.error();
-    EXPECT_THAT(result->svg, HasSubstr("data-name=\"Small\""));
-    EXPECT_THAT(result->warnings,
-                ElementsAre(Field(&PsdImportWarning::code, Eq("raster_layer_too_large"))));
+    EXPECT_THAT(result, HoldsValue(AllOf(HasLayers(Eq(testCase.remaining)),
+                                         HasWarnings(ElementsAre("raster_layer_too_large")))));
   }
 }
 
@@ -1482,10 +1501,8 @@ TEST(PsdImportTest, UsesTheFlatPictureWhen16BitGroupsAreNestedTooDeep) {
       BuildPsdWithGlobalBlocks(
           1, 16, MakeLr16Block(MakeLayerInfoBody(std::vector<LayerSpec>(3, divider)))),
       options);
-  ASSERT_TRUE(result.has_value()) << result.error();
-  EXPECT_THAT(result->svg, HasSubstr("<image id=\"background\""));
-  EXPECT_THAT(result->warnings,
-              ElementsAre(Field(&PsdImportWarning::code, Eq("unreadable_16_bit_layers"))));
+  EXPECT_THAT(result, HoldsValue(AllOf(IsFlatPicture(),
+                                       HasWarnings(ElementsAre("unreadable_16_bit_layers")))));
 }
 
 TEST(PsdImportTest, ReportsTheErrorOfThe16BitLayersWhenTheFlatPictureIsDamagedToo) {
@@ -1531,7 +1548,7 @@ TEST(PsdImportTest, ReadsOnlyTheColorAndAlphaPlanesOfTheFlatPicture) {
     SCOPED_TRACE(testing::Message() << "compression " << int{picture.data()[1]});
     const auto result =
         ImportPsdToSvg(BuildPsdWithLayers(2, 1, 4, 8, 1, {}, {}, picture.data()), options);
-    ASSERT_TRUE(result.has_value()) << result.error();
+    ASSERT_THAT(result, HoldsValue(IsFlatPicture()));
     EXPECT_THAT(ExtractAndVerifyPngScanline(result->svg, 2, 1),
                 ElementsAre(0, 10, 10, 10, 255, 20, 20, 20, 255));
   }
@@ -1557,14 +1574,11 @@ TEST(PsdImportTest, UsesTheFirst16BitBlockThatHasLayers) {
     blocks.insert(blocks.end(), block.begin(), block.end());
   }
   const auto result = ImportPsdToSvg(BuildPsdWithGlobalBlocks(1, 16, blocks));
-  ASSERT_TRUE(result.has_value()) << result.error();
-  EXPECT_THAT(result->svg, HasSubstr("data-name=\"First\""));
-  EXPECT_THAT(result->svg, Not(HasSubstr("Second")));
+  EXPECT_THAT(result, HoldsValue(HasLayers(ElementsAre("First"))));
 
   const auto sectionOnly = ImportPsdToSvg(BuildPsdWithGlobalBlocks(
       1, 16, MakeLr16Block(MakeLayerInfoBody({})), {MakeGrayPixelLayer("Section", sample)}));
-  ASSERT_TRUE(sectionOnly.has_value()) << sectionOnly.error();
-  EXPECT_THAT(sectionOnly->svg, HasSubstr("data-name=\"Section\""));
+  EXPECT_THAT(sectionOnly, HoldsValue(HasLayers(ElementsAre("Section"))));
 }
 
 /// \p count opaque gray layers of \p size by \p size pixels, made of 128-pixel PackBits runs.
@@ -1593,8 +1607,7 @@ TEST(PsdImportTest, BrowserLimitsRejectSmallFilesThatNeedTooMuchMemory) {
   const auto large = BuildPsdWithLayers(2048, 2048, 1, 8, 1, MakeFlatLayers(2048, 5));
   EXPECT_LT(large.size(), 512u * 1024u);
   const auto rejected = ImportPsdToSvg(large, options);
-  ASSERT_FALSE(rejected.has_value());
-  EXPECT_EQ(rejected.error().code, PsdImportErrorCode::LimitExceeded);
+  ExpectErrorCode(rejected, PsdImportErrorCode::LimitExceeded);
   EXPECT_THAT(rejected.error().message, HasSubstr("Layer pixels"));
 }
 
@@ -1617,7 +1630,7 @@ TEST(PsdImportTest, StandaloneUserMasksCountTowardTheLayerPixelLimit) {
   PsdImportOptions options;
   options.limits.maxTotalLayerPixelBytes = 256u * 256u * 4u;
   const auto one = ImportPsdToSvg(BuildPsdWithLayers(256, 256, 1, 8, 1, {layer}), options);
-  EXPECT_TRUE(one.has_value()) << one.error();
+  EXPECT_THAT(one, HoldsValue(HasLayers(ElementsAre("Flat"))));
   ExpectErrorCode(ImportPsdToSvg(BuildPsdWithLayers(256, 256, 1, 8, 1, {layer, layer}), options),
                   PsdImportErrorCode::LimitExceeded);
 }
