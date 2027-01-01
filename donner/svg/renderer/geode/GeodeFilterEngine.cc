@@ -129,7 +129,9 @@ struct FilterResourceCache {
       return true;
     }
     if (device.runtimeDevice().writeBuffer(block.buffer, slot.offset, data).hasError()) {
-      // A failed write may have changed any of the range, which other slots' bytes overlap.
+      // INVARIANT: A failed write can change any part of its range, and slots of earlier frames can
+      // overlap that range. Forget every known byte, or a later upload is skipped against bytes
+      // that the buffer does not hold.
       std::fill(block.knownBytesAt.begin(), block.knownBytesAt.end(), 0);
       return false;
     }
@@ -180,7 +182,6 @@ struct FilterResourceCache {
     if (!created.hasResult()) {
       return nullptr;
     }
-    // No count here: the runtime counts the bind group it creates.
     auto [it, inserted] = bindGroups_.tryEmplace(
         lookupKey_,
         CachedBindGroup{std::make_unique<gpu::BindGroup>(std::move(created).result()), frame_});
@@ -201,7 +202,7 @@ struct FilterResourceCache {
       (void)unusedKey;
       liveViews.insert(IdentityWord(cached.view->slotIndex(), cached.view->generation()));
     }
-    // A group naming a view that was just destroyed could never validate again.
+    // INVARIANT: Drop every group that names a destroyed view, because it can never validate again.
     bindGroups_.eraseIf([&](const auto& entry) {
       return entry.second.lastUsedFrame != frame_ || !NamesOnlyViewsIn(entry.first, liveViews);
     });
@@ -249,7 +250,9 @@ private:
     return (uint64_t{slotIndex} << 32) | generation;
   }
 
-  /// Appends a tag word (binding and kind) and the resource's identity, plus range for a buffer.
+  /// Appends a tag word (binding and kind) and the resource's identity, plus the offset and size of
+  /// a buffer. A key is the layout's identity followed by these words for each entry. \ref
+  /// NamesView and \ref NamesOnlyViewsIn step over them by kind, so the three must agree.
   static void AppendEntryWords(const gpu::BindGroupEntry& entry, std::vector<uint64_t>& key) {
     const auto tag = [&](EntryKind kind) {
       return (uint64_t{entry.binding} << 8) | static_cast<uint64_t>(kind);
@@ -270,7 +273,6 @@ private:
 
   /// True when \p key binds \p viewId.
   static bool NamesView(const std::vector<uint64_t>& key, uint64_t viewId) {
-    // Word 0 is the layout; then each entry is a tag, an identity, and a buffer's range.
     for (size_t index = 1; index < key.size();) {
       const auto kind = static_cast<EntryKind>(key[index] & 0xff);
       if (kind == EntryKind::TextureView && key[index + 1] == viewId) {
@@ -284,7 +286,6 @@ private:
   /// True when every view \p key binds is in \p liveViews.
   static bool NamesOnlyViewsIn(const std::vector<uint64_t>& key,
                                const VectorSet<uint64_t>& liveViews) {
-    // Word 0 is the layout; then each entry is a tag, an identity, and a buffer's range.
     for (size_t index = 1; index < key.size();) {
       const auto kind = static_cast<EntryKind>(key[index] & 0xff);
       if (kind == EntryKind::TextureView && !liveViews.contains(key[index + 1])) {
@@ -296,7 +297,9 @@ private:
   }
 
   static uint64_t align(size_t size) {
-    // Every parameter payload is bounded below one block by the graph and primitive limits.
+    // INVARIANT: A slot takes at most half a block, or GpuFilterParameterAllocationBound
+    // underestimates the blocks that a graph needs. The graph and primitive limits keep every
+    // parameter payload within that size.
     UTILS_RELEASE_ASSERT(size <= svg::components::kGpuFilterParameterBlockBytes / 2);
     return (static_cast<uint64_t>(size) + kUniformOffsetAlignment - 1u) &
            ~(kUniformOffsetAlignment - 1u);
@@ -325,7 +328,8 @@ struct FilterResourceArena {
         frameSink_(frameSink) {}
   ~FilterResourceArena() {
     for (auto& owned : textures_) {
-      // A detached output left its record behind with a null handle; the caller owns it now.
+      // INVARIANT: A detached output leaves a null handle in its record. The caller owns that
+      // texture, so do not release it here.
       if (owned.texture.isValid()) {
         if (executionFailed_ && (submissionUncertain_ || forceRetain_ || framePendingChunks_ != 0 ||
                                  completedQueueChunks_ != queueSubmittedChunks_)) {
@@ -390,7 +394,8 @@ struct FilterResourceArena {
             return (value.srgb == texture || value.linear == texture) &&
                    (live(value.srgb) || live(value.linear));
           });
-      // Queue uploads can precede earlier reads that are recorded but not yet submitted.
+      // INVARIANT: Never reuse a texture that takes queue uploads. An upload can run before reads
+      // that are recorded but not yet submitted, and they would then see the new contents.
       owned.available = !gpu::HasAllFlags(owned.desc.usage, gpu::TextureUsage::CopyDst) &&
                         !live(texture) && !representationIsLive;
     }
@@ -409,7 +414,8 @@ struct FilterResourceArena {
       if (owned.available && owned.desc.size == desc.size && owned.desc.format == desc.format &&
           owned.desc.usage == desc.usage && owned.desc.sampleCount == desc.sampleCount) {
         const FilterTexture texture{&owned.texture, &owned.desc};
-        // The physical allocation now carries a new logical value.
+        // INVARIANT: Forget the color representations of the old value, or a conversion of that
+        // value returns this texture after it holds something else.
         std::erase_if(colorValues_, [&](const ColorValue& value) {
           return value.srgb == texture || value.linear == texture;
         });
@@ -563,9 +569,9 @@ struct FilterResourceArena {
       return;
     }
 #ifdef __EMSCRIPTEN__
-    // The browser backend does not wait for the queue here: a queue wait there hands this
-    // thread's event loop to the browser from inside filter execution. Declaring the device lost
-    // instead guarantees that no later work relies on this arena's backing.
+    // INVARIANT: Do not wait for the queue in the browser. The wait hands this thread's event loop
+    // to the browser from inside filter execution. Declaring the device lost instead guarantees
+    // that no later work relies on this arena's backing.
     device_.markDeviceLost("failed browser filter execution has unproven accepted work");
 #else
     if (device_.waitForQueueIdle() == GpuWaitResult::Complete) {
@@ -634,20 +640,19 @@ struct FilterResourceArena {
     if (device_.isDeviceLost()) {
       return false;
     }
-    // Without a frame collecting them, a chunk boundary is a cross-submit edge inside one filter
-    // graph: pass N writes a storage texture in the submitted buffer while pass N+1 samples it
-    // from the next submission. On hardware Vulkan (and conservatively on external devices whose
-    // underlying backend could not be positively identified as non-Vulkan), the automatic
-    // cross-submit storage-write to sampled-read barrier can race the async queue and produce
-    // nondeterministic large-area filter corruption, so force the submitted work to complete
-    // before recording continues.
+    // INVARIANT: Without a frame that collects them, a chunk boundary is a cross-submit edge inside
+    // one filter graph: pass N writes a storage texture in the submitted buffer, and pass N+1
+    // samples it from the next submission. On hardware Vulkan, the automatic barrier between the
+    // storage write and the sampled read can race the async queue and corrupt large areas of the
+    // result at random. Let the submitted work complete before recording continues. External
+    // devices take the same wait unless their backend is known not to be Vulkan.
     //
-    // A chunk that joined a frame takes no wait here: it is one buffer of the frame's submission,
-    // and the barrier the sampling buffer records is what orders it against the writing one. A
-    // frame that has to split across submissions takes the same wait at the point it splits.
+    // A chunk that joined a frame needs no wait here. It is one buffer of the frame's submission,
+    // and the barrier that the sampling buffer records orders it after the writing one. A frame
+    // that has to split across submissions takes the same wait where it splits.
     //
-    // The wait is bounded: a timeout declares device loss and fails this execution, so no output
-    // or accepted-work backing can be detached or returned to a reusable pool.
+    // The wait is bounded. A timeout declares device loss and fails this execution, so neither its
+    // output nor the backing of accepted work can be detached or returned to a reusable pool.
     if (device_.requiresChunkBoundaryFilterSync()) {
       if (device_.waitForQueueIdle() != GpuWaitResult::Complete) {
         return false;
@@ -662,8 +667,8 @@ struct FilterResourceArena {
     if (!commandEncoder_) {
       return true;
     }
-    // Read before the chunk closes: passes in a chunk that is dropped rather than accepted never
-    // reach a command buffer, so they must not be left counted against the bound.
+    // INVARIANT: Reset the count before the chunk closes. Passes of a chunk that is dropped never
+    // reach a command buffer, so they must not stay counted against the bound.
     passesInOpenChunk_ = 0;
     gpu::Result<gpu::CommandBuffer> commands = commandEncoder_->finish();
     commandEncoder_.reset();
@@ -804,8 +809,9 @@ constexpr int kTurbBLen = gpu::shader::programs::kTurbulenceBaseTableSize;
 constexpr int kTurbBLenPlus2 = kTurbBLen + 2;
 constexpr int kTurbTableSize = gpu::shader::programs::kTurbulenceTableSize;
 
-// Park-Miller LCG constants matching tiny-skia/resvg.
-constexpr long kRandM = 2147483647;  // 2^31 - 1  // NOLINT
+// SPEC: Filter Effects 1, section 9.21 (Filter primitive feTurbulence): these are the constants of
+// the generator that the noise tables must come from.
+constexpr long kRandM = 2147483647;  // NOLINT
 constexpr long kRandA = 16807;       // NOLINT
 constexpr long kRandQ = 127773;      // NOLINT
 constexpr long kRandR = 2836;        // NOLINT
@@ -848,7 +854,6 @@ std::array<float, 4> PremultipliedFloodColor(const css::Color& floodColor, doubl
 
 /// Generate permutation + gradient tables from seed, matching tiny-skia exactly.
 void generateTurbulenceTables(double seedVal, TurbulenceTables& tables) {
-  // Seed clamping matching resvg.
   seedVal = boundedTurbulenceSeed(seedVal);
   long seed;  // NOLINT
   if (seedVal <= 0) {
@@ -859,10 +864,8 @@ void generateTurbulenceTables(double seedVal, TurbulenceTables& tables) {
     seed = static_cast<long>(seedVal);  // NOLINT
   }
 
-  // Temporary double-precision gradient storage during generation.
   double gradient[4][kTurbTableSize][2] = {};
 
-  // Generate gradient tables for all 4 channels.
   for (int ch = 0; ch < 4; ch++) {
     for (int k = 0; k < kTurbBLen; k++) {
       if (ch == 0) {
@@ -876,7 +879,6 @@ void generateTurbulenceTables(double seedVal, TurbulenceTables& tables) {
       gradient[ch][k][1] =
           static_cast<double>((seed % (kTurbBLen + kTurbBLen)) - kTurbBLen) / kTurbBLen;
 
-      // Normalize to unit length.
       const double mag = std::sqrt(gradient[ch][k][0] * gradient[ch][k][0] +
                                    gradient[ch][k][1] * gradient[ch][k][1]);
       if (mag > 1e-10) {
@@ -886,14 +888,12 @@ void generateTurbulenceTables(double seedVal, TurbulenceTables& tables) {
     }
   }
 
-  // Fisher-Yates shuffle of the lattice selector.
   for (int i = kTurbBLen - 1; i > 0; i--) {
     seed = turbulenceRandom(seed);
     const int target = static_cast<int>(seed % kTurbBLen);
     std::swap(tables.lattice[i], tables.lattice[target]);
   }
 
-  // Duplicate entries for wrapping.
   for (int i = 0; i < kTurbBLenPlus2; i++) {
     tables.lattice[kTurbBLen + i] = tables.lattice[i];
     for (int ch = 0; ch < 4; ch++) {
@@ -902,7 +902,6 @@ void generateTurbulenceTables(double seedVal, TurbulenceTables& tables) {
     }
   }
 
-  // Convert to float SOA layout matching WGSL struct.
   for (int ch = 0; ch < 4; ch++) {
     for (int idx = 0; idx < kTurbTableSize; idx++) {
       tables.gradX[ch * kTurbTableSize + idx] = static_cast<float>(gradient[ch][idx][0]);
@@ -1373,11 +1372,10 @@ FilterColorMatrixParams buildColorMatrix(
   FilterColorMatrixParams params{};
 
   auto setIdentity = [&]() {
-    // Identity: R'=R, G'=G, B'=B, A'=A, offsets=0.
-    params.col0[0] = 1.0f;  // R' from R
-    params.col1[1] = 1.0f;  // G' from G
-    params.col2[2] = 1.0f;  // B' from B
-    params.col3[3] = 1.0f;  // A' from A
+    params.col0[0] = 1.0f;
+    params.col1[1] = 1.0f;
+    params.col2[2] = 1.0f;
+    params.col3[3] = 1.0f;
   };
 
   using Type = svg::components::filter_primitive::ColorMatrix::Type;
@@ -1385,7 +1383,6 @@ FilterColorMatrixParams buildColorMatrix(
   switch (primitive.type) {
     case Type::Matrix: {
       if (primitive.values.size() == 20) {
-        // Row-major 4x5 → column-major 5×4.
         for (int row = 0; row < 4; ++row) {
           params.col0[row] = static_cast<float>(primitive.values[row * 5 + 0]);
           params.col1[row] = static_cast<float>(primitive.values[row * 5 + 1]);
@@ -1405,11 +1402,7 @@ FilterColorMatrixParams buildColorMatrix(
         break;
       }
       const float s = primitive.values.empty() ? 1.0f : static_cast<float>(primitive.values[0]);
-      // SVG spec saturate matrix:
-      //   | 0.213+0.787s  0.715-0.715s  0.072-0.072s  0  0 |
-      //   | 0.213-0.213s  0.715+0.285s  0.072-0.072s  0  0 |
-      //   | 0.213-0.213s  0.715-0.715s  0.072+0.928s  0  0 |
-      //   | 0             0             0              1  0 |
+      // SPEC: Filter Effects 1, section 9.6 (Filter primitive feColorMatrix): the saturate matrix.
       params.col0[0] = 0.213f + 0.787f * s;
       params.col0[1] = 0.213f - 0.213f * s;
       params.col0[2] = 0.213f - 0.213f * s;
@@ -1435,7 +1428,7 @@ FilterColorMatrixParams buildColorMatrix(
       const double rad = angleDeg * std::numbers::pi / 180.0;
       const float c = static_cast<float>(std::cos(rad));
       const float s = static_cast<float>(std::sin(rad));
-      // SVG spec hueRotate matrix (from the spec table).
+      // SPEC: Filter Effects 1, section 9.6 (Filter primitive feColorMatrix): the hueRotate matrix.
       params.col0[0] = 0.213f + 0.787f * c - 0.213f * s;
       params.col0[1] = 0.213f - 0.213f * c + 0.143f * s;
       params.col0[2] = 0.213f - 0.213f * c - 0.787f * s;
@@ -1453,7 +1446,8 @@ FilterColorMatrixParams buildColorMatrix(
     }
 
     case Type::LuminanceToAlpha: {
-      // R'=0, G'=0, B'=0, A'= 0.2126*R + 0.7152*G + 0.0722*B.
+      // SPEC: Filter Effects 1, section 9.6 (Filter primitive feColorMatrix): luminanceToAlpha has
+      // four-digit coefficients, unlike the three-digit ones of saturate and hueRotate.
       params.col0[3] = 0.2126f;
       params.col1[3] = 0.7152f;
       params.col2[3] = 0.0722f;
@@ -1494,7 +1488,8 @@ std::optional<ComponentTransferData> BuildComponentTransferData(
     tableCount += function->tableValues.size();
   }
   ComponentTransferData result;
-  // The runtime storage array requires one element even when no channel uses a table.
+  // INVARIANT: The runtime storage array needs at least one element, even when no channel uses a
+  // table.
   result.resize(kComponentTransferHeaderWords + std::max<size_t>(tableCount, 1));
   float* word = result.data();
   uint32_t offset = 0;
@@ -1695,7 +1690,6 @@ bool GeodeFilterEngine::hasAllProgramsForTesting() const {
 }
 
 void GeodeFilterEngine::createColorTransferTable() {
-  // The transfer table is immutable process data shared by resolve and color-space conversion.
   {
     const auto& samples = gpu::shader::programs::ColorTransferSamples();
     static_assert(sizeof(samples) ==
@@ -1733,7 +1727,7 @@ GeodeFilterEngine::CachedBindingCounts GeodeFilterEngine::cachedBindingCountsFor
   return CachedBindingCounts{views, bindGroups};
 }
 
-namespace {}  // namespace
+namespace {}
 
 using FilterExecutionCoordinates = svg::FilterRegionContext;
 
@@ -1936,7 +1930,9 @@ struct BoxBlurPlan {
 };
 
 BoxBlurPlan computeBoxPasses(double sigma) {
-  // Same window-size formula as tiny-skia: window = round(sigma * 3*sqrt(2π)/4).
+  // SPEC: Filter Effects 1, section 9.14 (Filter primitive feGaussianBlur): the size of the three
+  // box blurs is floor(s * 3 * sqrt(2 * pi) / 4 + 0.5), and an even size needs three different
+  // boxes.
   constexpr double kMaxSigma = svg::components::kMaximumFilterPixelRadius;
   if (!std::isfinite(sigma) || sigma > kMaxSigma) {
     sigma = kMaxSigma;
@@ -2394,13 +2390,14 @@ FilterExecutionResult GeodeFilterEngine::execute(
     const gpu::Texture* backdrop, const gpu::TextureDescriptor* backdropDesc,
     const Box2d* outputClipRegion, FilterImageTextureSource* imageTextures,
     FilterAuxiliaryInputs auxiliaryInputs) {
-  // Loss is terminal for this runtime. Refuse before the graph can allocate textures or record
-  // another chunk, which also bounds backing retained by an earlier uncertain execution.
+  // INVARIANT: Device loss is final for this runtime. Refuse before the graph can allocate textures
+  // or record another chunk, which also bounds the backing that an earlier uncertain execution
+  // retained.
   if (device_.isDeviceLost()) {
     return {};
   }
-  // Borrowed for the call: the caller owns the source graphic and its descriptor, and both
-  // outlive the execution.
+  // INVARIANT: A FilterTexture borrows what it points to. The caller owns the source graphic and
+  // its descriptor, and both must outlive the execution.
   const FilterTexture source{&sourceGraphic, &sourceGraphicDesc};
   const auto matchSourceExtent =
       [&](const gpu::Texture* texture,
@@ -2412,7 +2409,8 @@ FilterExecutionResult GeodeFilterEngine::execute(
     }
     return std::nullopt;
   };
-  // An auxiliary input that does not share the source's extent cannot be placed in its raster.
+  // INVARIANT: Ignore an auxiliary input whose extent differs from the source's, because it cannot
+  // be placed in the source's raster.
   const std::optional<FilterTexture> backdropSource = matchSourceExtent(backdrop, backdropDesc);
   const std::optional<FilterTexture> fillPaintSource =
       matchSourceExtent(auxiliaryInputs.fillPaint, auxiliaryInputs.fillPaintDesc);
@@ -2441,8 +2439,8 @@ FilterExecutionResult GeodeFilterEngine::execute(
     result.kind = FilterExecutionResult::Kind::SourceGraphic;
     return result;
   }
-  // Detaching before the arena unwinds is what hands the caller the output instead of releasing
-  // it with the intermediates around it.
+  // INVARIANT: Detach the output before the arena is destroyed, or the arena releases it with the
+  // intermediates.
   result.texture = execution.arena.detachTexture(output, &result.desc);
   if (result.texture.isValid()) {
     result.kind = FilterExecutionResult::Kind::Output;
@@ -2496,7 +2494,8 @@ FilterTexture FilterGraphExecution::clipOutputToFilterRegion(FilterTexture outpu
   if (!axisAligned) {
     return clip(output, outputRegion, /*transformed=*/true, /*resolve=*/true);
   }
-  // Whole-pixel bounds make the shader's pixel-center test keep exactly the centered pixels.
+  // INVARIANT: Pass whole-pixel bounds, so that the shader's pixel-center test keeps exactly the
+  // pixels whose centers lie in the region.
   const Box2d pixelAABB = coordinates.deviceFromFilter.transformBox(outputRegion);
   return engine.applySubregionClip(
       arena, output, Transform2d(),
@@ -2507,10 +2506,8 @@ FilterTexture FilterGraphExecution::clipOutputToFilterRegion(FilterTexture outpu
 }
 
 void FilterGraphExecution::indexNamedResults() {
-  // A named input reads the latest earlier node with that result name. Admission bounds the graph
-  // to kMaximumFilterGraphNodes nodes, so the backward search costs at most that many name
-  // comparisons per input, once per execution. Only a graph with more inputs than the inline
-  // capacity of inputProducers moves that table to the heap.
+  // INVARIANT: Admission bounds the graph to kMaximumFilterGraphNodes nodes. The backward search
+  // below relies on it: each input costs at most that many name comparisons, once per execution.
   const size_t nodeCount = graph.nodes.size();
   inputProducers.clear();
   firstInput.clear();
@@ -2524,6 +2521,8 @@ void FilterGraphExecution::indexNamedResults() {
     for (const svg::components::FilterInput& input : graph.nodes[reader].inputs) {
       uint32_t producer = kNoNode;
       if (const auto* named = std::get_if<svg::components::FilterInput::Named>(&input.value)) {
+        // SPEC: Filter Effects 1, section 9.2 (Common filter primitive attributes): a reference to
+        // a repeated result name uses the closest preceding primitive with that name.
         for (size_t candidate = reader; candidate-- > 0;) {
           if (graph.nodes[candidate].result == named->name) {
             producer = static_cast<uint32_t>(candidate);
@@ -2620,7 +2619,6 @@ FilterTexture FilterGraphExecution::runTiled(const FilterTilePlan& plan) {
   if (!output) {
     return {};
   }
-  // Backdrop and paint inputs are tiled alongside the source graphic.
   const std::optional<FilterTexture> fullBackdrop = backdropSource;
   const std::optional<FilterTexture> fullFillPaint = fillPaintSource;
   const std::optional<FilterTexture> fullStrokePaint = strokePaintSource;
@@ -2845,7 +2843,8 @@ std::optional<Box2d> FilterNodeExecution::blurClip(double sx, double sy) const {
                                std::ceil(pixels.bottomRight.y) - execution.tileOrigin.y));
   const std::array<double, 4> corners{rounded.topLeft.x, rounded.topLeft.y, rounded.bottomRight.x,
                                       rounded.bottomRight.y};
-  // The folded clip uses i32 uniforms; extreme and NaN corners retain the separate float clip.
+  // INVARIANT: A clip that is folded into the blur uses i32 uniforms, which cannot hold extreme or
+  // NaN corners. Those keep the separate float clip.
   if (!std::all_of(corners.begin(), corners.end(), [](double value) {
         return value >= double{std::numeric_limits<int32_t>::min()} &&
                value <= double{std::numeric_limits<int32_t>::max()};
@@ -2876,9 +2875,9 @@ FilterTexture FilterNodeExecution::apply(const fp::Offset& primitive) {
   fp::Offset scaled = primitive;
   scaled.dx = svg::BoundedFilterOffsetPixels(offset.x);
   scaled.dy = svg::BoundedFilterOffsetPixels(offset.y);
-  // A whole-pixel shift only moves pixels, so it keeps its input's space. A fractional shift
-  // blends neighboring colors, which happens in this primitive's color-interpolation-filters
-  // space.
+  // INVARIANT: A whole-pixel shift only moves pixels, so it keeps its input's color space. A
+  // fractional shift blends neighboring colors, so it needs this primitive's
+  // color-interpolation-filters space, as on the CPU backend.
   if (scaled.dx == std::floor(scaled.dx) && scaled.dy == std::floor(scaled.dy)) {
     outputLinear = arena.isLinearRgb(input);
     return engine.applyOffset(arena, input, scaled);
@@ -2900,8 +2899,8 @@ FilterTexture FilterNodeExecution::apply(const fp::Flood& primitive) {
 }
 
 FilterTexture FilterNodeExecution::apply(const fp::Merge&) {
-  // feMerge reads every child, so each resolves like any other primitive input. The graph bounds
-  // the child count before execution.
+  // INVARIANT: Admission limits the inputs of an feMerge to kMaximumFilterMergeInputs, so a
+  // document cannot make this list or the number of merge passes grow without bound.
   SmallVector<FilterTexture, 8> inputs;
   for (size_t index = 0; index < node.inputs.size(); ++index) {
     inputs.push_back(execution.inputFor(nodeIndex, index));
@@ -2924,7 +2923,8 @@ FilterTexture FilterNodeExecution::apply(const fp::Blend& primitive) {
 }
 
 FilterTexture FilterNodeExecution::apply(const fp::Morphology& primitive) {
-  // Test signed SVG radii before toPixelX/Y turn them into magnitudes.
+  // SPEC: Filter Effects 1, section 9.17 (Filter primitive feMorphology): a negative radius passes
+  // the input through. Test the sign here, because toPixelX and toPixelY return magnitudes.
   if (primitive.radiusX < 0 || primitive.radiusY < 0 ||
       (primitive.radiusX == 0 && primitive.radiusY == 0)) {
     outputLinear = arena.isLinearRgb(input);
@@ -3038,21 +3038,22 @@ FilterTexture FilterNodeExecution::apply(const fp::Image& primitive) {
 
 FilterTexture FilterNodeExecution::apply(const fp::Tile&) {
   const Box2d source = coordinates.resolveInputSubregion(svg::FilterInputOrDefault(node, 0));
-  // transformBox normalizes inverted rectangles, so reject empty user-space bounds first.
+  // INVARIANT: Reject empty user-space bounds first. transformBox normalizes an inverted rectangle,
+  // which would then tile as a positive one.
   if (source.width() <= 0.0 || source.height() <= 0.0) {
     outputLinear = arena.isLinearRgb(input);
     return engine.applyTile(arena, input, 0, 0, 0, 0);
   }
   const Transform2d& deviceFromFilter = coordinates.deviceFromFilter;
   if (!NearZero(deviceFromFilter.data[1], 1e-6) || !NearZero(deviceFromFilter.data[2], 1e-6)) {
-    // Transformed feTile performs bilinear blending, so evaluate in the node's
-    // color-interpolation-filters space (matching fractional feOffset and the CPU backend).
+    // INVARIANT: A transformed feTile blends neighboring pixels, so it needs this primitive's
+    // color-interpolation-filters space, like a fractional feOffset and the CPU backend.
     outputLinear = linearRgb;
     return engine.applyTransformedTile(arena, toNodeSpace(input), deviceFromFilter, source);
   }
   outputLinear = arena.isLinearRgb(input);
-  // The tile is the block of whole pixels the input's subregion touches, so it repeats exactly the
-  // pixels that subregion kept.
+  // INVARIANT: The tile is the block of whole pixels that the input's subregion touches, so it
+  // repeats exactly the pixels that the subregion clip kept.
   const Box2d pixels = deviceFromFilter.transformBox(source);
   constexpr int32_t kMaximumExtent = svg::components::kMaximumFilterPixelOffset;
   const int32_t left = boundedFloorInt32(pixels.topLeft.x, -kMaximumExtent, kMaximumExtent);
@@ -3394,14 +3395,12 @@ FilterTexture GeodeFilterEngine::applyMerge(FilterResourceArena& arena,
     return applyColorSpaceConversion(arena, texture, linearRGB);
   };
 
-  // Resolve first input as the initial accumulator.
   FilterTexture accumulator = inWorkingSpace(inputs[0]);
 
   if (!accumulator) {
     return {};
   }
 
-  // Alpha-over composite each subsequent input on top.
   for (size_t i = 1; i < inputs.size(); ++i) {
     FilterTexture src = inWorkingSpace(inputs[i]);
     accumulator = runMergePass(arena, src, accumulator, width, height);
@@ -3560,8 +3559,9 @@ FilterTexture GeodeFilterEngine::applyComponentTransfer(
 
 namespace {
 
-// The largest admitted kernel must fit one runtime parameter slot, which the slot allocator
-// release-asserts holds at most half a parameter block.
+// INVARIANT: The largest admitted kernel must fit one runtime parameter slot, which holds at most
+// half a parameter block. The slot allocator release-asserts that limit, so a larger kernel in a
+// document would end the process.
 static_assert(svg::components::kMaximumFilterKernelValues * sizeof(float) <=
                   svg::components::kGpuFilterParameterBlockBytes / 2,
               "the largest convolution kernel must fit one runtime parameter slot");
@@ -4208,6 +4208,15 @@ std::optional<ImageParams> ImageParamsFromTransform(
   return params;
 }
 
+/// Sampling parameters of an feImage that references an element, or nullopt for other images.
+///
+/// Fragment raster pixels map to the user space of the referenced content, \p origin places that
+/// content in the user space of the filtered element, and \p deviceFromFilter maps it to output
+/// pixels. This one transform covers translated, scaled and rotated filtered elements.
+/// @param primitive Image primitive.
+/// @param graph Graph that holds the raster scale.
+/// @param deviceFromFilter Filter-to-device transform.
+/// @param origin Origin of the primitive.
 std::optional<ImageParams> CreateFragmentImageParams(
     const svg::components::filter_primitive::Image& primitive,
     const svg::components::FilterGraph& graph, const Transform2d& deviceFromFilter,
@@ -4215,9 +4224,6 @@ std::optional<ImageParams> CreateFragmentImageParams(
   if (!primitive.isFragmentReference) {
     return std::nullopt;
   }
-  // Fragment raster pixels map to the referenced content's user space, the primitive origin
-  // places that content in the filtered element's user space, and the filter transform maps it to
-  // output pixels. This one transform covers translated, scaled and rotated filtered elements.
   return ImageParamsFromTransform(
       primitive, primitive.resolvedFragmentUserFromPixel(graph.userToPixelScale) *
                      Transform2d::Translate(origin.x, origin.y) * deviceFromFilter);
@@ -4295,7 +4301,7 @@ GeodeFilterEngine::ImageSource GeodeFilterEngine::residentImageSource(
   if (described.hasError()) {
     return {};
   }
-  // The image pass addresses the whole texture, so its extent must be the raster's.
+  // INVARIANT: The image pass addresses the whole texture, so its extent must be the raster's.
   const gpu::TextureDescriptor& found = described.result();
   const bool eightBitRgba = found.format == gpu::TextureFormat::RGBA8Unorm ||
                             found.format == gpu::TextureFormat::BGRA8Unorm;
@@ -4311,16 +4317,15 @@ GeodeFilterEngine::ImageSource GeodeFilterEngine::residentImageSource(
 
 GeodeFilterEngine::ImageSource GeodeFilterEngine::uploadImageSource(
     FilterResourceArena& arena, const svg::components::filter_primitive::Image& primitive) {
-  // Empty, malformed, degenerate, or device-oversized sources remain transparent.
+  // SPEC: Filter Effects 1, section 9.15 (Filter primitive feImage): an image that is empty or
+  // cannot be displayed is transparent black. That includes malformed pixel data and an image
+  // larger than the device's texture limit.
   const std::optional<uint32_t> uploadRowPitch =
       FilterImageUploadRowPitch(primitive, device_.maxTextureDimension2D());
   if (!uploadRowPitch) {
     return {};
   }
 
-  // Upload the image's straight-alpha RGBA pixels as a premultiplied
-  // texture - Geode operates in premultiplied throughout the filter graph
-  // (consistent with feFlood / feMerge).
   const uint32_t imgW = static_cast<uint32_t>(primitive.imageWidth);
   const uint32_t imgH = static_cast<uint32_t>(primitive.imageHeight);
   std::vector<uint8_t> premultiplied = svg::PremultiplyRgba(*primitive.imageData);
