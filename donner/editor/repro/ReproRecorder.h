@@ -40,6 +40,10 @@ struct FrameContext {
   /// When set, `ReproFrame::deltaMs` records this wall-clock delta and `ReproFrame::repeatDeltaMs`
   /// records the post-`NewFrame` clamped `ImGuiIO::DeltaTime` whenever the two differ.
   std::optional<double> wallClockDeltaSeconds;
+  /// Whether the editor window has the input focus in this frame. Changes are recorded as `focus`
+  /// events, and without a value none are recorded. ImGui cannot tell: `ImGuiIO::AppFocusLost` is
+  /// set only in the frame that loses the focus, and ImGui drops the event that brings it back.
+  std::optional<bool> windowFocused;
 };
 
 /// Options passed at construction. All fields populated from editor
