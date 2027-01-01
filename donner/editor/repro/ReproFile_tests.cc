@@ -138,6 +138,11 @@ void BeginImGuiFrame(ImVec2 displaySize, float deltaSeconds = 1.0f / 60.0f) {
   ImGui::NewFrame();
 }
 
+/// Gives ImGui a mouse position. Recorded frames without one cannot be read back.
+void MoveMouseIntoWindow() {
+  ImGui::GetIO().AddMousePosEvent(12.0f, 34.0f);
+}
+
 /// Describes the recorded key and focus events in order, as `<frame>: <event>`.
 std::vector<std::string> KeyAndFocusEvents(const ReproFile& file) {
   std::vector<std::string> result;
@@ -537,6 +542,7 @@ TEST(ReproFileTest, ReproRecorderRecordsKeypadKeysThatTheEditorUses) {
   ReproRecorder recorder({.outputPath = path, .windowWidth = 640, .windowHeight = 480});
 
   ImGuiIO& io = ImGui::GetIO();
+  MoveMouseIntoWindow();
   const auto recordFrame = [&] {
     BeginImGuiFrame(ImVec2(640.0f, 480.0f));
     recorder.snapshotFrame();
@@ -568,6 +574,7 @@ TEST(ReproFileTest, ReproRecorderRecordsFocusUntilItReallyReturns) {
   ReproRecorder recorder({.outputPath = path, .windowWidth = 640, .windowHeight = 480});
 
   ImGuiIO& io = ImGui::GetIO();
+  MoveMouseIntoWindow();
   bool previous = true;
   for (const bool focused : {true, true, false, false, false, true, true, false}) {
     // The window tells ImGui about each change, but not about each frame.
@@ -600,6 +607,7 @@ std::optional<ReproFile> RecordKeyHeldDuringFocusLoss(ImGuiKey key,
   ReproRecorder recorder({.outputPath = path, .windowWidth = 640, .windowHeight = 480});
 
   ImGuiIO& io = ImGui::GetIO();
+  MoveMouseIntoWindow();
   bool focused = true;
   const auto recordFrame = [&] {
     BeginImGuiFrame(ImVec2(640.0f, 480.0f));
