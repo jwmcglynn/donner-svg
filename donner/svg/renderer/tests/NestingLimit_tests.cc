@@ -224,6 +224,16 @@ TEST(NestingLimitFilterTests, FilterImageCountsTheReferencesAroundItsDocument) {
                         PixelmatchIdentityParams());
 }
 
+/// The upper half draws the document too deep, so its filter image is empty. The lower half draws
+/// the same document without markers around it.
+TEST(NestingLimitFilterTests, EmptyFilterImageIsNotUsedAgain) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  const std::string image = ImageWithFilterImage(40);
+  CompareBitmapToBitmap(
+      Draw(Chain(Kind::Marker, "c", 25, image) + Halves(Use(Kind::Marker, "c"), image)),
+      Draw(Halves("", Square("white"))), "lower_half", PixelmatchIdentityParams());
+}
+
 TEST(NestingLimitFallbackTests, PatternPastTheLimitUsesItsFallback) {
   CompareBitmapToBitmap(
       Draw(Define(Kind::Pattern, "end", Square("red")) +
