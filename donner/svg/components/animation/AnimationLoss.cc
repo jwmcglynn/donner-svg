@@ -90,7 +90,8 @@ PropertySet InheritedProperty(std::string_view name) {
   return result;
 }
 
-/// The inherited properties that an element with \p style takes from its parent.
+/// The inherited properties that an element with \p style takes from its parent. That is always so
+/// for the font size, because an own one can be in `em` or in percent. The style only has pixels.
 PropertySet PropertiesFromParent(const PropertyRegistry& style) {
   PropertySet result;
   const auto properties = style.allProperties();
@@ -100,7 +101,8 @@ PropertySet PropertiesFromParent(const PropertyRegistry& style) {
       // INVARIANT: If the parent has no value, the state stays that of the declaration.
       result[i.value] = property.inherited || property.state == PropertyState::NotSet ||
                         property.state == PropertyState::Inherit ||
-                        property.state == PropertyState::ExplicitUnset;
+                        property.state == PropertyState::ExplicitUnset ||
+                        property.name == "font-size";
     }
   });
   return result;

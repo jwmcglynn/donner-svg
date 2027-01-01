@@ -27796,6 +27796,7 @@ TEST_F(RendererRegressionTests, MaskThatInheritsALostAttributeHidesItsElement) {
   const std::string bare = "<path " + line + "/>";
   const std::string black = "<path stroke=\"black\" " + line + "/>";
   const std::string defs = "<defs><path id=\"b\" " + line + "/></defs>";
+  const std::string wideAsFont = R"svg(stroke="black" d="M52 0V64" stroke-width="1em")svg";
   for (const InheritedLossCase& c : {
            InheritedLossCase{"attribute", R"(stroke="black" LONG)", "", bare, true},
            InheritedLossCase{"nested", R"(stroke="black" LONG)", "", "<g>" + bare + "</g>", true},
@@ -27819,6 +27820,11 @@ TEST_F(RendererRegressionTests, MaskThatInheritsALostAttributeHidesItsElement) {
                              "<style>.b path { stroke: black }</style>", bare, true},
            InheritedLossCase{"animation", "",
                              R"svg(<set LONG attributeName="stroke" to="black"/>)svg", bare, true},
+           // An own font size in `em` depends on the lost one.
+           InheritedLossCase{"own_font_size", R"(font-size="4" LONG)", "",
+                             "<path " + wideAsFont + " font-size=\"6em\"/>", true},
+           InheritedLossCase{"font_size_between", R"(font-size="4" LONG)", "",
+                             "<g font-size=\"600%\"><path " + wideAsFont + "/></g>", true},
            // The content does not use what is lost.
            InheritedLossCase{"own_value", R"(stroke="red" LONG)", "", black, false},
            InheritedLossCase{"use_with_own_value", R"(stroke="red" LONG)", "",
