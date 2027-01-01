@@ -10,7 +10,8 @@
 /// Usage: script_call_stack_module [SHARD SHARDS [FACTOR [NAME...]]]. Runs every SHARDS-th script
 /// from number SHARD, or only those with a NAME, and allows them FACTOR times the normal stack.
 /// Some names mean something else: `depth` prints how deep scripts can go, `deep:SHAPE` goes too
-/// deep in one way, `warm:RUNS` first lets the browser compile the functions that scripts use,
+/// deep in one way, `warm:RUNS` first lets the browser compile the functions that scripts use, or
+/// with `warm:RUNS:SHAPE` only those for one way,
 /// `repeat` goes too deep several times in one document, and `listenerErrors` runs the script
 /// `listenerError` from every depth up to the limit. If the stack of Node overflows in `deep`, the
 /// program prints how many functions were active and what the engine counted.
@@ -197,6 +198,11 @@ constexpr auto kCases = std::to_array<Case>({
      "const s = 'width:' + 'calc('.repeat(60) + '1px' + ')'.repeat(60), r = "
      "document.documentElement;"
      "function f() { try { f(); } catch (e) { r.setAttribute('style', s); throw e; } } f()"},
+    {"deepSupports",
+     "const s = '('.repeat(60) + 'fill: red' + ')'.repeat(60);"
+     "let found;"
+     "function f() { try { f(); } catch (e) { found ??= CSS.supports(s); throw e; } }"
+     "try { f(); } catch (e) { if (!found) throw 'not supported'; throw e; }"},
     {"deepBox", R"(
         let p = document.getElementById('g');
         const add = (name) => p.appendChild(document.createElementNS(p.namespaceURI, name));
@@ -216,6 +222,30 @@ constexpr auto kCases = std::to_array<Case>({
           try { f(); } catch (e) { hit ??= [document.elementFromPoint(5, 5)]; throw e; }
         }
         try { f(); } catch (e) { if (hit?.[0]?.localName !== 'path') throw 'no hit'; throw e; })"},
+    // `setPathData()` reads a sequence of objects, and each step can call the script: the iterator,
+    // the members of a segment, and the conversion of their values.
+    {"pathIterator",
+     "const p = document.createElementNS(document.documentElement.namespaceURI, 'path');"
+     "const o = { [Symbol.iterator]() { p.setPathData(o); return [].values(); } };"
+     "p.setPathData(o)"},
+    {"pathNext",
+     "const p = document.createElementNS(document.documentElement.namespaceURI, 'path');"
+     "const o = { [Symbol.iterator]() { return this; },"
+     "  next() { p.setPathData(o); return { done: true }; } };"
+     "p.setPathData(o)"},
+    {"pathType",
+     "const p = document.createElementNS(document.documentElement.namespaceURI, 'path');"
+     "const s = { get type() { p.setPathData([s]); return 'Z'; }, values: [] };"
+     "p.setPathData([s])"},
+    {"pathValue",
+     "const p = document.createElementNS(document.documentElement.namespaceURI, 'path');"
+     "const o = { valueOf() { p.setPathData([{ type: 'M', values: [o, 0] }]); return 0; } }; +o"},
+    {"pathSettings",
+     "const p = document.createElementNS(document.documentElement.namespaceURI, 'path');"
+     "const o = { get normalize() { p.getPathData(o); return true; } }; p.getPathData(o)"},
+    {"supports", "const o = { toString() { CSS.supports(o); return ''; } }; '' + o"},
+    {"supportsValue",
+     "const o = { toString() { CSS.supports('fill', o); return 'red'; } }; '' + o"},
     {"url", "const o = { toString() { return new URL(o, 'http://a').href; } }; '' + o"},
     {"eventOptions",
      "const o = { get bubbles() { return new Event('a', o).bubbles; } }; new Event('a', o)"},
@@ -247,6 +277,12 @@ constexpr auto kShapes = std::to_array<Shape>({
      "let left = 0; const o = { toString() {"
      "  if (left-- > 0) document.documentElement.style.fill = o; return 'red'; } };"
      "const run = (depth) => { left = depth; '' + o; };"},
+    // Each level converts a value of a segment, inside of the iterator for the values.
+    {"pathData",
+     "const p = document.createElementNS(document.documentElement.namespaceURI, 'path');"
+     "let left = 0; const o = { valueOf() {"
+     "  if (left-- > 0) p.setPathData([{ type: 'M', values: [o, 0] }]); return 0; } };"
+     "const run = (depth) => { left = depth; +o; };"},
     {"events",
      "let left = 0; const r = document.documentElement;"
      "r.addEventListener('a', () => { if (left-- > 0) r.dispatchEvent(new Event('a')); });"
@@ -433,13 +469,19 @@ void PrintDepth(std::size_t factor) {
   std::fflush(stdout);
 }
 
-/// Runs each shape \p runs times without going deep, and then waits for the browser, which compiles
-/// functions that run often on other threads.
-void WarmUp(std::size_t runs) {
+/// Runs each shape several times without going deep, and then waits for the browser, which compiles
+/// functions that run often on other threads. \p argument is the number of runs. A colon and the
+/// name of a shape can follow, which then is the only one.
+void WarmUp(std::string_view argument) {
   std::printf("RUN warm\n");
   std::fflush(stdout);
+  const std::size_t colon = argument.find(':');
+  const std::string runsText(argument.substr(0, colon));
+  const std::size_t runs = std::strtoul(runsText.c_str(), nullptr, 10);
   for (const Shape& shape : kShapes) {
-    RunShape(shape, "for (let i = 0; i < " + std::to_string(runs) + "; i++) run(3);", 1);
+    if (colon == std::string_view::npos || shape.name == argument.substr(colon + 1)) {
+      RunShape(shape, "for (let i = 0; i < " + runsText + "; i++) run(3);", 1);
+    }
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(runs < 1000 ? 500 : 3000));
 }
@@ -507,7 +549,7 @@ bool RunNamed(std::string_view name, std::size_t factor) {
   } else if (name == "listenerErrors") {
     PrintListenerErrors(factor);
   } else if (name.starts_with(kWarm)) {
-    WarmUp(std::strtoul(name.data() + kWarm.size(), nullptr, 10));
+    WarmUp(name.substr(kWarm.size()));
   } else if (name.starts_with(kDeep)) {
     const auto shape = std::ranges::find(kShapes, name.substr(kDeep.size()), &Shape::name);
     if (shape != kShapes.end()) {
