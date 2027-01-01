@@ -166,6 +166,18 @@ constexpr auto kCases = std::to_array<Case>({
     {"selector", "const o = { toString() { return document.querySelector(o); } }; '' + o"},
     {"className",
      "const o = { toString() { document.documentElement.classList.add(o); } }; '' + o"},
+    {"insertRule",
+     "const s = document.createElementNS('http://www.w3.org/2000/svg', 'style');"
+     "document.documentElement.appendChild(s);"
+     "const o = { toString() { s.sheet.insertRule(o); return ''; } }; '' + o"},
+    {"deleteRule",
+     "const s = document.createElementNS('http://www.w3.org/2000/svg', 'style');"
+     "document.documentElement.appendChild(s);"
+     "const o = { valueOf() { s.sheet.deleteRule(o); return 0; } }; +o"},
+    {"ruleItem",
+     "const s = document.createElementNS('http://www.w3.org/2000/svg', 'style');"
+     "document.documentElement.appendChild(s);"
+     "const o = { valueOf() { s.sheet.cssRules.item(o); return 0; } }; +o"},
     {"intersectionList",
      "const r = document.documentElement;"
      "const o = { get x() { return r.getIntersectionList(o, null).length; },"
