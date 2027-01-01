@@ -6006,8 +6006,8 @@ struct TextGeometryWork {
   std::size_t colrPaintsLeft = 1u << 15;
   bool colrBudgetExhausted = false;
 #ifdef DONNER_TEXT_ENABLED
-  /// Glyphs whose paints were refused, and all glyphs that were looked up after the budget had
-  /// ended, by font and glyph index.
+  /// Glyphs whose paints were read, also if they were refused, and glyphs that were looked up after
+  /// the budget had ended, by font and glyph index.
   std::map<std::pair<Entity, int>, ColrGlyphBounds> colrGlyphBounds;
 #endif
 };
@@ -14663,15 +14663,19 @@ void AddColrLayerExtent(TextEngine& engine, const FontManager& fonts, FontHandle
   addBox(charGeom.extent, charGeom.hasExtent, extent);
 }
 
-/// Read the color layers of a glyph, and charge the paints to the text.
+/// Read the color layers of a glyph, charge the paints to the text, and remember the bounds.
 std::optional<std::vector<ColrGlyphLayer>> ReadColrLayers(const FontManager& fonts, FontHandle font,
                                                           int glyphIndex, TextGeometryWork& work) {
   std::size_t paintsRead = 0;
   auto layers = QueryColrGlyphLayers(fonts, font, glyphIndex, &paintsRead);
   work.colrPaintsLeft -= std::min(paintsRead, work.colrPaintsLeft);
-  if (!layers && paintsRead > 0) {
-    // INVARIANT: Refused paints use up no other budget, so they are read only once.
-    work.colrGlyphBounds.try_emplace(std::pair(font.entity(), glyphIndex));
+  const auto key = std::pair(font.entity(), glyphIndex);
+  if ((layers || paintsRead > 0) && !work.colrGlyphBounds.contains(key)) {
+    work.colrGlyphBounds.emplace(
+        key, layers ? ColrGlyphBounds{.replacesOutline = true,
+                                      .layerBounds =
+                                          ColrLayersBounds(*layers, QueryFontBounds(fonts, font))}
+                    : ColrGlyphBounds());
   }
   return layers;
 }
@@ -14683,11 +14687,9 @@ ColrGlyphBounds FindColrGlyphBounds(const FontManager& fonts, FontHandle font, i
     // extent must hold both.
     return {.replacesOutline = false, .layerBounds = QueryColrGlyphBox(fonts, font, glyphIndex)};
   }
-  const auto colrLayers = ReadColrLayers(fonts, font, glyphIndex, work);
-  return colrLayers ? ColrGlyphBounds{.replacesOutline = true,
-                                      .layerBounds = ColrLayersBounds(*colrLayers,
-                                                                      QueryFontBounds(fonts, font))}
-                    : ColrGlyphBounds();
+  return ReadColrLayers(fonts, font, glyphIndex, work)
+             ? work.colrGlyphBounds.at(std::pair(font.entity(), glyphIndex))
+             : ColrGlyphBounds();
 }
 
 /// Add a box around a color glyph to the extent instead of its layers, and report whether it
@@ -14731,7 +14733,9 @@ bool CacheColrGlyphGeometry(TextEngine& engine, const FontManager& fonts, FontHa
   const float glyphScale = scale * glyph.fontSizeScale;
   work.colrBudgetExhausted = work.colrBudgetExhausted || work.colrPaintsLeft == 0;
   if (!work.colrBudgetExhausted) {
-    if (work.colrGlyphBounds.contains(std::pair(font.entity(), glyph.glyphIndex))) {
+    // INVARIANT: Refused paints use up no other budget, so they are read only once.
+    const auto known = work.colrGlyphBounds.find(std::pair(font.entity(), glyph.glyphIndex));
+    if (known != work.colrGlyphBounds.end() && !known->second.replacesOutline) {
       return false;
     }
     const auto colrLayers = ReadColrLayers(fonts, font, glyph.glyphIndex, work);

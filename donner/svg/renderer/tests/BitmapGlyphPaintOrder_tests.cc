@@ -407,6 +407,9 @@ struct LayeredFontOptions {
   std::uint8_t emptyLayers = 0;
   bool refuseA = false;   ///< Whether "A" is refused after all its layers were read.
   bool refusedB = false;  ///< Whether "B" has a color record that is refused, and the clip box.
+  /// Number of font units by which a PaintTranslate moves each layer that is not empty to the
+  /// right.
+  std::int16_t layerShift = 0;
 };
 
 /// Draw \p text, where "A" is a version 1 color glyph with \p layers equal layers, and a clip box
@@ -423,12 +426,15 @@ SceneRender RenderLayeredColorGlyphs(const std::string& text, std::uint8_t layer
       static_cast<std::uint8_t>(layers + options.emptyLayers + (options.refuseA ? 1 : 0));
   const std::size_t layerList = 38u + records * 6u;
   // Behind the layer list: PaintColrLayers, PaintGlyph and PaintSolid. Then each PaintTranslate,
-  // PaintGlyph and PaintSolid of the empty layers, and PaintColrGlyph for "B".
+  // PaintGlyph and PaintSolid of the empty layers, PaintColrGlyph for "B", and PaintTranslate,
+  // PaintGlyph and PaintSolid of a moved layer.
   const std::size_t paints = layerList + 4u + entries * 4u;
   constexpr std::size_t kTransforms = 14;
   const std::size_t emptyLayer = paints + 17u;
   const std::size_t paintOfB = emptyLayer + (options.emptyLayers > 0 ? kTransforms * 8u + 11u : 0u);
-  const std::size_t clipList = paintOfB + (options.refusedB ? 3u : 0u);
+  const std::size_t movedLayer = paintOfB + (options.refusedB ? 3u : 0u);
+  const std::size_t clipList = movedLayer + (options.layerShift != 0 ? 19u : 0u);
+  const std::size_t layer = options.layerShift != 0 ? movedLayer : paints + 6u;
   std::vector<std::uint8_t> colr = {0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
   tests::AppendBe32(colr, 34);  // Base glyph list.
   tests::AppendBe32(colr, static_cast<std::uint32_t>(layerList));
@@ -443,7 +449,7 @@ SceneRender RenderLayeredColorGlyphs(const std::string& text, std::uint8_t layer
   }
   tests::AppendBe32(colr, entries);
   for (std::size_t i = 0; i < layers; ++i) {
-    tests::AppendBe32(colr, static_cast<std::uint32_t>(paints - layerList + 6));
+    tests::AppendBe32(colr, static_cast<std::uint32_t>(layer - layerList));
   }
   for (std::size_t i = 0; i < options.emptyLayers; ++i) {
     tests::AppendBe32(colr, static_cast<std::uint32_t>(emptyLayer - layerList));
@@ -461,6 +467,11 @@ SceneRender RenderLayeredColorGlyphs(const std::string& text, std::uint8_t layer
   }
   if (options.refusedB) {
     colr.insert(colr.end(), {11, 0, 3});  // Glyph 3 draws itself.
+  }
+  if (options.layerShift != 0) {
+    colr.insert(colr.end(), {14, 0, 0, 8});
+    tests::AppendBe16(colr, static_cast<std::uint16_t>(options.layerShift));
+    colr.insert(colr.end(), {0, 0, 10, 0, 0, 6, 0, 2, 2, 0, 0, 0x40, 0});
   }
   if (box) {
     colr.insert(colr.end(), {1, 0, 0, 0, 1, 0, 2, 0,
@@ -555,6 +566,24 @@ TEST(BitmapGlyphPaintOrderTest, FontBoundsHoldColorGlyphsPastTheLimitOnPaints) {
   ASSERT_THAT(manyAndPlain.characterInk, testing::SizeIs(81));
   EXPECT_THAT(fewAndPlain.characterInk.back(), testing::Ne(std::nullopt));
   EXPECT_THAT(manyAndPlain.characterInk.back(), testing::Eq(fewAndPlain.characterInk.back()));
+}
+
+TEST(BitmapGlyphPaintOrderTest, BoundsHoldTheMovedLayersOfAKnownGlyphPastTheLimitOnPaints) {
+  // The layer of "A" is moved out of the box of the font. Its paints were read before the limit.
+  const LayeredFontOptions options = {.emptyLayers = 42, .layerShift = 2000};
+  const SceneRender few = RenderLayeredColorGlyphs("AA", 1, std::nullopt, std::nullopt, options);
+  const SceneRender many =
+      RenderLayeredColorGlyphs(std::string(80, 'A'), 1, std::nullopt, std::nullopt, options);
+  ASSERT_THAT(few.characterInk, testing::SizeIs(2));
+  ASSERT_THAT(many.characterInk, testing::SizeIs(80));
+  ASSERT_THAT(few.characterInk.back(), testing::Ne(std::nullopt));
+  ASSERT_THAT(many.characterInk.back(), testing::Ne(std::nullopt));
+  const Box2d ink = *few.characterInk.back();
+  // The box of the font around the last glyph ends at 115.3125.
+  EXPECT_THAT(ink.topLeft.x, testing::Gt(115.3125));
+  // The last glyph is past the limit, so its bounds are larger than its ink.
+  EXPECT_THAT(many.characterInk.back(), testing::Not(testing::Optional(ink)));
+  EXPECT_THAT(Box2d::Union(*many.characterInk.back(), ink), testing::Eq(*many.characterInk.back()));
 }
 
 TEST(BitmapGlyphPaintOrderTest, RefusedPaintsAreReadOnceForTheBounds) {
