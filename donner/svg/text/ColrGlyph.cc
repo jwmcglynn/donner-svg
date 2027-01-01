@@ -685,15 +685,16 @@ std::optional<ColrFontTables> ReadColrFontTables(const FontManager& manager, Fon
 }
 
 /// Convert a transform in design units with y pointing up to pixels with y pointing down.
-Transform2d PixelsFromDesignTransform(const Transform2d& design, double pixelsPerDesignUnit) {
-  Transform2d pixels;
-  pixels.data[0] = design.data[0];
-  pixels.data[1] = -design.data[1];
-  pixels.data[2] = -design.data[2];
-  pixels.data[3] = design.data[3];
-  pixels.data[4] = design.data[4] * pixelsPerDesignUnit;
-  pixels.data[5] = -design.data[5] * pixelsPerDesignUnit;
-  return pixels;
+Transform2d PixelsFromDesignTransform(const Transform2d& destFromSourceDesign,
+                                      double pixelsPerDesignUnit) {
+  Transform2d destFromSourcePixels;
+  destFromSourcePixels.data[0] = destFromSourceDesign.data[0];
+  destFromSourcePixels.data[1] = -destFromSourceDesign.data[1];
+  destFromSourcePixels.data[2] = -destFromSourceDesign.data[2];
+  destFromSourcePixels.data[3] = destFromSourceDesign.data[3];
+  destFromSourcePixels.data[4] = destFromSourceDesign.data[4] * pixelsPerDesignUnit;
+  destFromSourcePixels.data[5] = -destFromSourceDesign.data[5] * pixelsPerDesignUnit;
+  return destFromSourcePixels;
 }
 
 /// Clipping work for one point of a path and one box, in the unit of
