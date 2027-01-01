@@ -392,6 +392,23 @@ TEST_F(FontSynthesisStyleTest, ColorLayerIsSlantedLikeAGlyphThatCannotVary) {
   expectColorLayerIsSlantedLikeThePlainGlyph();
 }
 
+TEST_F(FontSynthesisStyleTest, ObliqueSlantsTheGradientOfAColorGlyph) {
+  const auto oblique = geometry("auto");
+  ASSERT_THAT(oblique.runs, SizeIs(1));
+  const TextRun& run = oblique.runs.front();
+  ASSERT_THAT(run.glyphs, SizeIs(1));
+  const auto& engine = document_->registry().ctx().get<TextEngine>();
+  const ColrGlyphLayer layer{.glyphIndex = run.glyphs.front().glyphIndex,
+                             .glyphFromGradient = Transform2d::Translate(30, 0)};
+  const auto pixelOf = [&](bool allowSyntheticOblique, const Vector2d& point) {
+    return engine.colrLayerPixelFromGradient(run.font, layer, 0.5f, allowSyntheticOblique, {})
+        .transformPosition(point);
+  };
+  EXPECT_THAT(pixelOf(false, {10, 200}), Vector2Near(20, -100));
+  EXPECT_THAT(pixelOf(true, {10, 200}),
+              Vector2Near(20 + 100 * TextBackend::kSyntheticObliqueSlant, -100));
+}
+
 TEST_F(FontSynthesisStyleTest, CheckingTheClipBoxesOfAColorLayerCountsAsWork) {
   const auto text = geometry("auto");
   ASSERT_THAT(text.runs, SizeIs(1));

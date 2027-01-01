@@ -35,6 +35,7 @@
 #include "donner/svg/core/Direction.h"
 #include "donner/svg/core/FontStretch.h"
 #include "donner/svg/core/FontStyle.h"
+#include "donner/svg/core/Gradient.h"
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/core/LengthAdjust.h"
 #include "donner/svg/core/MaskType.h"
@@ -1094,6 +1095,16 @@ public:
       return false;
     }
     return reserve({.commands = commands, .points = points, .bytes = *retainedBytes * 2});
+  }
+
+  /// Charges the color stops that a prepared layer of a color glyph keeps until it is drawn. The
+  /// stops exist twice while it is drawn, with and without their final colors.
+  [[nodiscard]] bool reserveGradientStops(std::size_t stops) {
+    if (stops > kMaximumBytes / (2u * sizeof(GradientStop))) {
+      rejected_ = true;
+      return false;
+    }
+    return reserve({.bytes = 2u * sizeof(GradientStop) * stops, .decodeWork = stops});
   }
 
   /// Tightens aggregate test limits without raising existing capacities.
