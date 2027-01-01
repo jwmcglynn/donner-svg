@@ -1,0 +1,114 @@
+Parse the levels of binary operators in a loop.
+
+The parser called itself once for each of the eight levels of binary operators, also for an
+expression without any operator. Those calls were a large part of the stack that each pair of
+parentheses inside another one needs. Browsers have little stack for calls.
+
+- `js_parse_expr_binary` parses the first operand once, and then the operators of each level, from the
+  one that binds first.
+- `js_parse_expr_binary_level` is the old loop over the operators of one level, without a change.
+- The left side of `#x in object` is not an expression. After it, parsing continues with the level
+  after the one of `in`, as before.
+
+The order of the tokens that are read and of the instructions that are written stays the same.
+`script_expression_tests` compares the instructions for each pair of operators, and the positions of
+errors. Apply this patch after quickjs-check-time-in-built-ins.patch.
+
+diff --git a/quickjs.c b/quickjs.c
+index d55d335..8b9cc7a 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -28559,39 +28559,16 @@ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
+     return 0;
+ }
+ 
+-/* allowed parse_flags: PF_IN_ACCEPTED */
+ static __exception int js_parse_expr_binary(JSParseState *s, int level,
+-                                            int parse_flags)
++                                            int parse_flags);
++
++/* Parse the operators of one level. The caller has parsed the first
++   operand. allowed parse_flags: PF_IN_ACCEPTED */
++static __exception int js_parse_expr_binary_level(JSParseState *s, int level,
++                                                  int parse_flags)
+ {
+     int op, opcode;
+ 
+-    if (level == 0) {
+-        return js_parse_unary(s, PF_POW_ALLOWED);
+-    } else if (s->token.val == TOK_PRIVATE_NAME &&
+-               (parse_flags & PF_IN_ACCEPTED) && level == 4 &&
+-               peek_token(s, false) == TOK_IN) {
+-        JSAtom atom;
+-        atom = JS_DupAtom(s->ctx, s->token.u.ident.atom);
+-        if (next_token(s))
+-            goto fail_private_in;
+-        if (s->token.val != TOK_IN)
+-            goto fail_private_in;
+-        if (next_token(s))
+-            goto fail_private_in;
+-        if (js_parse_expr_binary(s, level - 1, parse_flags)) {
+-        fail_private_in:
+-            JS_FreeAtom(s->ctx, atom);
+-            return -1;
+-        }
+-        emit_op(s, OP_scope_in_private_field);
+-        emit_atom(s, atom);
+-        emit_u16(s, s->cur_func->scope_level);
+-        JS_FreeAtom(s->ctx, atom);
+-        return 0;
+-    } else {
+-        if (js_parse_expr_binary(s, level - 1, parse_flags))
+-            return -1;
+-    }
+     for(;;) {
+         op = s->token.val;
+         switch(level) {
+@@ -28723,6 +28700,47 @@ static __exception int js_parse_expr_binary(JSParseState *s, int level,
+     return 0;
+ }
+ 
++/* Parse the levels in a loop. With a recursive call for each level, an
++   expression in parentheses would need much more stack.
++   allowed parse_flags: PF_IN_ACCEPTED */
++static __exception int js_parse_expr_binary(JSParseState *s, int level,
++                                            int parse_flags)
++{
++    int i;
++
++    if (s->token.val == TOK_PRIVATE_NAME &&
++        (parse_flags & PF_IN_ACCEPTED) && level >= 4 &&
++        peek_token(s, false) == TOK_IN) {
++        JSAtom atom;
++        atom = JS_DupAtom(s->ctx, s->token.u.ident.atom);
++        if (next_token(s))
++            goto fail_private_in;
++        if (s->token.val != TOK_IN)
++            goto fail_private_in;
++        if (next_token(s))
++            goto fail_private_in;
++        if (js_parse_expr_binary(s, 3, parse_flags)) {
++        fail_private_in:
++            JS_FreeAtom(s->ctx, atom);
++            return -1;
++        }
++        emit_op(s, OP_scope_in_private_field);
++        emit_atom(s, atom);
++        emit_u16(s, s->cur_func->scope_level);
++        JS_FreeAtom(s->ctx, atom);
++        i = 5;
++    } else {
++        if (js_parse_unary(s, PF_POW_ALLOWED))
++            return -1;
++        i = 1;
++    }
++    for(; i <= level; i++) {
++        if (js_parse_expr_binary_level(s, i, parse_flags))
++            return -1;
++    }
++    return 0;
++}
++
+ /* allowed parse_flags: PF_IN_ACCEPTED */
+ static __exception int js_parse_logical_and_or(JSParseState *s, int op,
+                                                int parse_flags)
