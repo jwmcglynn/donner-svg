@@ -2085,7 +2085,8 @@ Expected<PsdImportResult, PsdImportError> ImportPsdToSvg(std::span<const uint8_t
   }
   bool isMissingVisibleLayer = false;
   auto result = ConvertPsdDocumentToSvg(*doc, options, &isMissingVisibleLayer);
-  // The flat picture already takes the place of unreadable layers, so nothing else is left to show.
+  // INVARIANT: The flat picture already takes the place of unreadable layers, so nothing else is
+  // left to show.
   if (result && isMissingVisibleLayer && doc->layerError) {
     return Unexpected(*doc->layerError);
   }
