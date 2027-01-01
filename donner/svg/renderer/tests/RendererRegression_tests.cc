@@ -41,6 +41,7 @@
 #include "donner/svg/SVGFEOffsetElement.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGImageElement.h"
+#include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
@@ -53,6 +54,7 @@
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/resources/StylesheetImportLoader.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
@@ -25826,6 +25828,191 @@ TEST_F(RendererRegressionTests, MaskIsLostWithAStyleSheetOfTooManyParts) {
   }
 }
 
+/// A style sheet that hides the right side of \ref SourceWithStyleInMask. With a few more rules, a
+/// limit drops what hides it.
+struct StyleSheetNearALimit {
+  std::string_view label;
+  std::string fits;
+  std::string lost;
+};
+
+/// A mask of a white rectangle and a white path at its right side, with a `<style>` of \p css.
+std::string SourceWithStyleInMask(std::string_view css) {
+  return SourceWithMask("<style>" + std::string(css) + R"svg(</style>
+        <rect width="64" height="64" fill="white"/>
+        <path d="M40 0H64V64H40Z" fill="white"/>)svg");
+}
+
+constexpr std::string_view kBlackPaths = "path{fill:black}";
+
+/// The name of a layer with \p depth parts.
+std::string LayerName(std::size_t depth) {
+  return RepeatJoined("a", depth, ".");
+}
+
+std::vector<StyleSheetNearALimit> StyleSheetsNearALimitOfTheParser() {
+  const auto rules = [](std::size_t count) {
+    return RepeatJoined("a{}", count, "") + std::string(kBlackPaths);
+  };
+  const auto nested = [](std::size_t depth) {
+    return RepeatJoined("g{", depth, "") + RepeatJoined("}", depth, "") + std::string(kBlackPaths);
+  };
+  const auto layer = [](std::size_t depth) {
+    return "@layer " + LayerName(depth) + "{" + std::string(kBlackPaths) + "}";
+  };
+  const auto layerInRule = [](std::size_t depth) {
+    return "mask{@layer " + LayerName(depth) + "{path{fill:black}}}";
+  };
+  const auto namespaces = [](std::size_t count) {
+    std::string css;
+    for (std::size_t i = 0; i < count; ++i) {
+      css += "@namespace n" + std::to_string(i) + " url(urn:n);";
+    }
+    return css + "@namespace svg url(http://www.w3.org/2000/svg);svg|path{fill:black}";
+  };
+  return {{.label = "rules", .fits = rules(4095), .lost = rules(4096)},
+          {.label = "nesting", .fits = nested(4), .lost = nested(40)},
+          {.label = "layer", .fits = layer(32), .lost = layer(33)},
+          {.label = "layer_in_rule", .fits = layerInRule(32), .lost = layerInRule(33)},
+          {.label = "namespaces", .fits = namespaces(255), .lost = namespaces(256)}};
+}
+
+/// A rule that a limit drops can be for any element, so no mask knows what it hides.
+TEST_F(RendererRegressionTests, MaskIsLostWithAStyleSheetOverALimitOfTheParser) {
+  for (const StyleSheetNearALimit& css : StyleSheetsNearALimitOfTheParser()) {
+    for (const bool lost : {false, true}) {
+      SCOPED_TRACE(testing::Message() << css.label << ", lost=" << lost);
+      SVGDocument document = ParseSvg(SourceWithStyleInMask(lost ? css.lost : css.fits));
+      for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(lost ? 0 : 40), css.label,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+/// The mask is whole again once the style sheet fits, or no longer applies. New rules from a script
+/// do not bring back the rules that were lost.
+TEST_F(RendererRegressionTests, MaskIsWholeAgainWithoutTheStyleSheetOverALimit) {
+  const StyleSheetNearALimit css = StyleSheetsNearALimitOfTheParser().front();
+  SVGDocument document = ParseSvg(SourceWithStyleInMask(css.fits));
+  auto style = document.querySelector("style")->cast<SVGStyleElement>();
+  struct Step {
+    std::string_view label;
+    std::function<void()> change;
+    int width;
+  };
+  const Step steps[] = {
+      {.label = "fits", .change = [] {}, .width = 40},
+      {.label = "lost", .change = [&] { style.setContents(css.lost); }, .width = 0},
+      {.label = "disabled", .change = [&] { style.setDisabled(true); }, .width = 64},
+      {.label = "enabled", .change = [&] { style.setDisabled(false); }, .width = 0},
+      {.label = "other_media", .change = [&] { style.setMedia("print"); }, .width = 64},
+      {.label = "all_media", .change = [&] { style.setMedia("all"); }, .width = 0},
+      {.label = "rules_of_a_script",
+       .change = [&] { EXPECT_THAT(style.setRules("a{}"), testing::Ne(std::nullopt)); },
+       .width = 0},
+      {.label = "fits_again", .change = [&] { style.setContents(css.fits); }, .width = 40},
+      {.label = "lost_again", .change = [&] { style.setContents(css.lost); }, .width = 0},
+      {.label = "removed", .change = [&] { style.remove(); }, .width = 64},
+  };
+  for (const Step& step : steps) {
+    SCOPED_TRACE(step.label);
+    step.change();
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(step.width), step.label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// The same is so for each limit on `@import`, also after an edit in both directions.
+TEST_F(RendererRegressionTests, MaskIsLostWithAnImportOverALimit) {
+  using components::StylesheetImportBudget;
+  const auto import = [](std::string_view url, std::string_view layer = "") {
+    return "@import '" + std::string(url) + "'" + std::string(layer) + ";";
+  };
+  const std::string black(kBlackPaths);
+  const std::string halfOfTheBytes(StylesheetImportBudget::kMaximumBytes / 2, ' ');
+  const std::string manyRules = RepeatJoined("a{}", 3000, "");
+  SvgFiles files = {
+      {"empty.css", "a{}"},
+      {"black.css", black},
+      {"half.css", halfOfTheBytes},
+      {"half-black.css", halfOfTheBytes + black},
+      {"rules.css", manyRules},
+      {"rules-black.css", manyRules + black},
+      {"too-many-rules.css", RepeatJoined("a{}", 4096, "") + black},
+      {"layer.css", "@layer " + LayerName(20) + "{" + black + "}"},
+      {"chain0.css", black},
+  };
+  for (std::size_t i = 1; i <= StylesheetImportBudget::kMaximumDepth; ++i) {
+    files.emplace_back("chain" + std::to_string(i) + ".css",
+                       import("chain" + std::to_string(i - 1) + ".css"));
+  }
+  const auto chain = [&](std::size_t depth) {
+    return import("chain" + std::to_string(depth - 1) + ".css");
+  };
+  const auto many = [&](std::size_t count) {
+    return RepeatJoined(import("empty.css"), count - 1, "") + import("black.css");
+  };
+  const StyleSheetNearALimit cases[] = {
+      {.label = "depth",
+       .fits = chain(StylesheetImportBudget::kMaximumDepth),
+       .lost = chain(StylesheetImportBudget::kMaximumDepth + 1)},
+      {.label = "count",
+       .fits = many(StylesheetImportBudget::kMaximumImports),
+       .lost = many(StylesheetImportBudget::kMaximumImports + 1)},
+      {.label = "bytes",
+       .fits = import("half-black.css"),
+       .lost = import("half.css") + import("half-black.css")},
+      {.label = "rules",
+       .fits = import("rules-black.css"),
+       .lost = import("rules.css") + import("rules-black.css")},
+      {.label = "rules_of_one_sheet",
+       .fits = import("black.css"),
+       .lost = import("too-many-rules.css")},
+      {.label = "layers",
+       .fits = import("layer.css", " layer(" + LayerName(12) + ")"),
+       .lost = import("layer.css", " layer(" + LayerName(13) + ")")},
+  };
+  for (const StyleSheetNearALimit& css : cases) {
+    SVGDocument document = ParseSvgWithFiles(SourceWithStyleInMask(css.lost), files);
+    auto style = document.querySelector("style")->cast<SVGStyleElement>();
+    for (const bool lost : {true, false, true}) {
+      SCOPED_TRACE(testing::Message() << css.label << ", lost=" << lost);
+      style.setContents(lost ? css.lost : css.fits);
+      for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(lost ? 0 : 40), css.label,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+/// A style sheet that is wrong or cannot be loaded is not over a limit. The mask then shows what it
+/// shows without the sheet.
+TEST_F(RendererRegressionTests, MaskIsNotLostWithAWrongStyleSheet) {
+  const SvgFiles files = {{"cycle.css", "@import 'cycle.css';"}};
+  for (const std::string_view css : {
+           "@import 'missing.css';",
+           "@import url(data:text/plain,path%7Bfill:black%7D);",
+           "@import 'cycle.css';",
+           "path{fill black}",
+           "path:::{fill:black}",
+           "@unknown{path{fill:black}}",
+           "@layer 1{path{fill:black}}",
+           "missing|path{fill:black}",
+       }) {
+    SCOPED_TRACE(css);
+    SVGDocument document = ParseSvgWithFiles(SourceWithStyleInMask(css), files);
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(64), "wrong_style_sheet",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// Free bytes do not help a style sheet with too many parts. So only the first change after a parse
 /// looks for room in the whole document, and only a change of the style sheet can bring it back.
 TEST_F(RendererRegressionTests, StyleSheetOfTooManyPartsIsReadAgainOnlyAfterItsOwnChange) {
@@ -25943,6 +26130,61 @@ TEST_F(RendererRegressionTests, MaskWithAPaintLostInADataUrlDoesNotShowWhatItHid
       SCOPED_TRACE(testing::Message() << lost.label << ": " << content);
       ExpectMiddlePixelWithOptions(content, parser::SVGParser::Options(), {0, 128, 0, 255});
       ExpectMiddlePixelWithOptions(content, lost.refused, {0, 0, 0, 0});
+    }
+  }
+}
+
+/// A style sheet over a limit in a `data:` URL or another file counts only for what uses that
+/// document.
+TEST_F(RendererRegressionTests, StyleSheetOverALimitCountsOnlyForItsOwnDocument) {
+  const auto style = [](std::size_t rules) {
+    return "<style>" + RepeatJoined("a{}", rules, "") +
+           "stop{stop-color:black}path{fill:black}</style>";
+  };
+  const auto pathInFile = [&](std::size_t rules) {
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+           style(rules) + R"svg(<path id="p" d="M40 0H64V64H40Z" fill="white"/></svg>)svg";
+  };
+  const auto pathWithPaint = [&](std::size_t rules) {
+    return R"svg(<path d="M40 0H64V64H40Z" fill=")svg" +
+           PaintInDataUrl(style(rules) + R"svg(<linearGradient id="p"><stop stop-color="white"/>
+                                               </linearGradient>)svg") +
+           R"svg("/>)svg";
+  };
+  const SvgFiles files = {{"fits.svg", pathInFile(1)}, {"lost.svg", pathInFile(4096)}};
+  const StyleSheetNearALimit contents[] = {
+      {.label = "data_url", .fits = pathWithPaint(1), .lost = pathWithPaint(4096)},
+      {.label = "file",
+       .fits = R"svg(<use href="fits.svg#p"/>)svg",
+       .lost = R"svg(<use href="lost.svg#p"/>)svg"},
+  };
+  for (const StyleSheetNearALimit& content : contents) {
+    struct Case {
+      std::string_view label;
+      std::string inMask;
+      std::string behind;  ///< Drawn where the visible part of the masked rectangle covers it.
+      int width;
+    };
+    const Case cases[] = {
+        {.label = "fits", .inMask = content.fits, .behind = "", .width = 40},
+        {.label = "lost_in_mask", .inMask = content.lost, .behind = "", .width = 0},
+        {.label = "lost_behind", .inMask = content.fits, .behind = content.lost, .width = 40},
+    };
+    for (const Case& testCase : cases) {
+      SCOPED_TRACE(testing::Message() << content.label << ", " << testCase.label);
+      SVGDocument document = ParseSvgWithFiles(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+            <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+              <rect width="64" height="64" fill="white"/>)svg" +
+              testCase.inMask + R"svg(</mask>
+            <g transform="translate(-40)">)svg" +
+              testCase.behind + R"svg(</g>
+            <rect width="64" height="64" fill="#008000" mask="url(#m)"/></svg>)svg",
+          files);
+      for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+        editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(testCase.width), testCase.label,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
     }
   }
 }

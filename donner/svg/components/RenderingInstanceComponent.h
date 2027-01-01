@@ -370,7 +370,7 @@ struct RenderingInstanceComponent {
   bool lacksRefusedContent = false;
 
   /// Whether a limit refused a paint server or marker that this instance uses, or a part of one
-  /// other than its content, or the style sheet of a `<style>` in the document.
+  /// other than its content, or rules of a style sheet of the document.
   bool lacksReference = false;
 
   /// Whether the element is visible. Note that elements may still influence rendering behavior when

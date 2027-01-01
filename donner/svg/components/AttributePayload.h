@@ -74,9 +74,11 @@ bool HasElementWithoutAttributes(Registry& registry);
  */
 bool IsIdLost(Registry& registry, const RcString& id);
 
-/// Whether a `<style>` in the document lost its style sheet, because there was no room for its
-/// contents or its attributes. Its rules can have been for any element. This looks at each element
-/// that lost its attributes or its contents, so call it once for a pass and not for each element.
+/// Whether the document lost rules of a style sheet to a limit. Either there was no room for the
+/// contents or the attributes of a `<style>`, or a style sheet lost rules as of the last style
+/// pass, see \ref RenderTreeState::lacksStylesheetRules. The rules can have been for any element.
+/// This looks at each element that lost its attributes or its contents, so call it once for a pass
+/// and not for each element.
 /// @param registry Document registry.
 bool HasLostStylesheet(Registry& registry);
 
