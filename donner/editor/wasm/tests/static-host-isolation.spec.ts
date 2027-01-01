@@ -1,8 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { kCarouselSamples } from "./carousel-samples.mjs";
 
 declare global {
   interface Window {
     __donnerCanStartWasm?: boolean;
+    __donnerSampleThumbnailStats?: { ready: number };
   }
 }
 
@@ -61,6 +63,11 @@ test("secure static host isolation fallback enables Wasm threads", async ({ page
   await expect
     .poll(async () => page.evaluate(() => window.__donnerBackend))
     .toBe("geode");
-  await page.waitForTimeout(1000);
-  expect(fatalMessages).toEqual([]);
+  // The render worker is a Wasm thread, and it draws the thumbnails of the start page.
+  await expect
+    .poll(async () => ({
+      thumbnails: await page.evaluate(() => window.__donnerSampleThumbnailStats?.ready ?? 0),
+      fatalMessages,
+    }), { message: "expected the render worker to draw every thumbnail of the start page" })
+    .toEqual({ thumbnails: kCarouselSamples.length, fatalMessages: [] });
 });
