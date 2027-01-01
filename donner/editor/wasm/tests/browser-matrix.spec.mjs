@@ -338,21 +338,30 @@ test("graph browser targets declare each project and all imports used by its spe
   assert.deepEqual(projects.get("chromium-default").sort(), regular.sort());
 });
 
+// The projects the editor-ci config resolves for a lane, as plain data.
+function editorLaneProjects(lane) {
+  const script = `
+    const { projects } = require("./playwright.editor-ci.config.js");
+    console.log(JSON.stringify(projects.map(({ name, timeout, use }) => ({ name, timeout, use }))));`;
+  return JSON.parse(execFileSync(process.execPath, ["-e", script], {
+    cwd: testDirectory,
+    env: {
+      ...process.env,
+      DONNER_EDITOR_BROWSER_PROJECT: lane,
+      DONNER_WASM_TEST_SERVER: path.join(testDirectory, "remote-webserver.mjs"),
+      DONNER_WASM_PACKAGE_DIR: testDirectory,
+      TEST_TMPDIR: process.env.TEST_TMPDIR || tmpdir(),
+    },
+    encoding: "utf8",
+  }));
+}
+
 test("editor graph browser projects retain the committed overlay snapshot names", () => {
   const build = readFileSync(path.join(testDirectory, "BUILD.bazel"), "utf8");
   const inputs = /name = "editor_browser_presentation_sources",([\s\S]*?)\n\)/.exec(build)[1];
   for (const [lane, expected] of [["chromium-default", ""], ["firefox-geode-resize", "firefox-geode-resize"]]) {
-    const project = execFileSync(process.execPath, ["-p", 'require("./playwright.editor-ci.config.js").projects[0].name'], {
-      cwd: testDirectory,
-      env: {
-        ...process.env,
-        DONNER_EDITOR_BROWSER_PROJECT: lane,
-        DONNER_WASM_TEST_SERVER: path.join(testDirectory, "remote-webserver.mjs"),
-        DONNER_WASM_PACKAGE_DIR: testDirectory,
-        TEST_TMPDIR: process.env.TEST_TMPDIR || tmpdir(),
-      },
-      encoding: "utf8",
-    }).trim();
+    // The overlay snapshot belongs to the lane's last project.
+    const project = editorLaneProjects(lane).at(-1).name;
     assert.equal(project, expected);
     const suffix = project ? "-" + project : "";
     const golden = "browser-presentation-regression.spec.ts-snapshots/basic-shapes-compositor-tile-overlay"
@@ -1040,8 +1049,6 @@ test("CI discovers Firefox, WebKit, and real Safari compatibility regressions", 
     String(firefox.grep),
     /Firefox never exposes the checkerboard while dragging a Splash letter/,
   );
-  assert.match(String(firefox.grep), /animation preview plays/);
-  assert.match(String(firefox.grep), /page screenshots keep the canvas/);
   assert.match(String(firefox.grep), /Preview ends scripts that call without end/);
 
   const webkit = projects.get("webkit-geode-carousel");
@@ -1118,7 +1125,7 @@ test("CI discovers Firefox, WebKit, and real Safari compatibility regressions", 
   const laneCommands = [
     "run_lane \"chromium-default\" bash donner/editor/wasm/tests/run_tests.sh --headed",
     "run_lane \"firefox-geode-resize\" npm --prefix donner/editor/wasm/tests"
-    + " run test:compatibility -- --project=firefox-geode-resize --headed",
+    + " run test:compatibility -- --project=firefox-animation --project=firefox-geode-resize --headed",
     "run_lane \"webkit-geode-carousel\" npm --prefix donner/editor/wasm/tests"
     + " run test:compatibility -- --project=webkit-geode-carousel --headed",
     "run_lane \"firefox-composited-invariants\" bash"
@@ -2769,16 +2776,39 @@ test("catalog browser gate admits resource failure and warm update acceptance wi
 
 // Firefox runs these cases only in firefox_editor_compatibility_test. Chromium runs every smoke
 // case in its default lane. A skip inside a case would pass both lanes without running it.
-test("animation preview and page capture cases run in Firefox and in Chromium", () => {
-  const firefox = require("./playwright.compatibility.config.js").projects
-    .find((project) => project.name === "firefox-geode-resize");
+test("animation preview and page capture cases run first in Firefox, and in Chromium", () => {
+  const lane = editorLaneProjects("firefox-geode-resize");
+  assert.deepEqual(lane.map((project) => project.name), [
+    "firefox-animation",
+    "firefox-geode-resize",
+  ]);
+  const { devices } = require("@playwright/test");
+  const [animation] = lane;
+  assert.equal(animation.timeout, 90000);
+  const { launchOptions, ...use } = animation.use;
+  assert.deepEqual(use, {
+    ...devices["Desktop Firefox"],
+    browserName: "firefox",
+    headless: false,
+    ignoreHTTPSErrors: true,
+  });
+  assert.deepEqual(launchOptions.firefoxUserPrefs, { "dom.webgpu.enabled": true });
+  assert.equal(launchOptions.timeout, require("./test-timing.cjs").kBrowserLaunchTimeoutMs);
+
+  const projects = require("./playwright.compatibility.config.js").projects
+    .filter((project) => project.use.browserName === "firefox");
   const spec = readFileSync(path.join(testDirectory, "smoke.spec.ts"), "utf8");
   const declarations = [...spec.matchAll(/^test(?:\.\w+)?\(\s*"([^"]+)"/gm)];
-  for (const [title, count] of [["animation preview ", 5], ["page screenshots keep the canvas", 1]]) {
+  for (
+    const [title, count] of [["animation preview ", 5], ["page screenshots keep the canvas", 1]]
+  ) {
     const cases = declarations.filter((match) => match[1].startsWith(title));
     assert.equal(cases.length, count, `${title} cases in smoke.spec.ts`);
     for (const match of cases) {
-      assert.ok(firefox.grep.some((pattern) => pattern.test(match[1])), `Firefox runs ${match[1]}`);
+      const selecting = projects.filter((project) =>
+        project.grep.some((pattern) => pattern.test(match[1]))
+      );
+      assert.deepEqual(selecting.map((project) => project.name), ["firefox-animation"], match[1]);
       const next = spec.indexOf("\ntest", match.index + 1);
       const body = spec.slice(match.index, next === -1 ? undefined : next);
       assert.doesNotMatch(body, /test\.(?:skip|fixme)\(/, `${match[1]} is not skipped`);
@@ -2786,8 +2816,8 @@ test("animation preview and page capture cases run in Firefox and in Chromium", 
   }
 });
 
-// The first-boot case, or a case before it, takes each browser's one-time startup cost, so the
-// animation cases after it budget only their own boot and probes. That holds only while a lane
+// Each browser pays its one-time startup cost in the first-boot case or, in Chromium, before it, so
+// the animation cases after it budget only their own boot and probes. That holds only while a lane
 // runs one worker, in declaration order.
 test("each animation preview browser boots in its own case before the timed cases", () => {
   const spec = readFileSync(path.join(testDirectory, "smoke.spec.ts"), "utf8");
