@@ -4,6 +4,10 @@
 #include <limits>
 #include <utility>
 
+#ifdef __EMSCRIPTEN__
+#include "donner/script/QuickJsCallStack.h"
+#endif
+
 namespace donner::script {
 
 namespace {
@@ -59,6 +63,13 @@ JSValue DomCall::ThrowMissingArguments(JSContext* context, int required, int pre
 
 JSValue DomCall::Run(Function function, JSContext* context, JSValueConst self,
                      std::span<JSValueConst> arguments, int functionIndex) {
+#ifdef __EMSCRIPTEN__
+  // INVARIANT: The function can call the script again, so it must not start without enough stack.
+  const ScopedDonnerCall countedCall(context);
+  if (!countedCall) {
+    return JS_EXCEPTION;
+  }
+#endif
   DomObjects& objects = DomObjects::Of(context);
   if (!objects.engine().checkLimits()) {
     return ThrowLimit(context);

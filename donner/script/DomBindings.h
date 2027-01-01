@@ -44,9 +44,12 @@ public:
    * @param document Document that the scripts can change.
    * @param options Settings of the engine.
    * @param onError Called with each error of an event listener or timer, which nothing else
-   *     reports. It must not use the engine. It runs on the thread that sends the event or sets the
-   *     time, so it can run on several threads at once.
-   * @return The bindings, or null if the memory or time limit is too small to start the engine.
+   *     reports. It must not use the engine or run scripts in another way, such as by sending an
+   *     event. It runs on the thread that sends the event or sets the time, so it can run on
+   *     several threads at once. Also called with the error of \ref ScriptEngine::CheckStack, if
+   *     the engine does not start because of it.
+   * @return The bindings, or null if the memory or time limit or the stack of this thread is too
+   *     small to start the engine.
    */
   static std::unique_ptr<DomBindings> Create(const svg::SVGDocument& document,
                                              ScriptOptions options = {},
