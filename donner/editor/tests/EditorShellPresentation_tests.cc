@@ -390,9 +390,7 @@ TEST(EditorShellTest, EyedropperFollowsTheActiveSwatchThroughStrokeNoneAndFill) 
       .forceOffscreenRenderTarget = true,
       .enableFramebufferReadback = true,
   }));
-  if (!window.valid()) {
-    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
-  }
+  ASSERT_THAT(window.valid(), testing::IsTrue());
   constexpr std::string_view kTwoColors =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120">
 <rect width="120" height="120" fill="#53c4f1"/>
@@ -456,6 +454,8 @@ TEST(EditorShellTest, EyedropperFollowsTheActiveSwatchThroughStrokeNoneAndFill) 
   expectPaint({.strokeIsActive = true, .fill = fill, .stroke = "none"});
   clickWidget(kFillSwatch);
   expectPaint({.strokeIsActive = false, .fill = fill, .stroke = "none"});
+  // The next key is a shortcut only if it does not go to the text of the document.
+  EXPECT_THAT(EditorShellTestAccess::Source(shell).isFocused(), testing::IsFalse());
 
   DriveGlobalShortcut(shell, {ImGuiKey_I});
   ASSERT_THAT(EditorShellTestAccess::ActiveToolIsEyedropper(shell), testing::IsTrue());
@@ -472,9 +472,7 @@ TEST(EditorShellTest, ViewOverlaysShowTileLabelsAndTriangleEdgesAndRestoreTheDoc
       .forceOffscreenRenderTarget = true,
       .enableFramebufferReadback = true,
   }));
-  if (!window.valid()) {
-    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
-  }
+  ASSERT_THAT(window.valid(), testing::IsTrue());
   constexpr std::string_view kRoundedRect =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400">
 <rect width="640" height="400" fill="#ffffff"/>
