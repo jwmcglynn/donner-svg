@@ -23,7 +23,6 @@
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #include "donner/svg/renderer/tests/DecorationTestScene.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
-#include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/TextEngine.h"
@@ -901,26 +900,33 @@ TEST(TextDecorationStyle, LineBesideARotatedGlyphOnASlopedPathHasNoGaps) {
                                             testing::DoubleNear(22, 1e-4)));
 }
 
-/// The middle of a 4 pixel wide underline is opaque over the whole text and ends with it.
+/// The underline of a text on a sloped path looks like one bar, turned with the path, that is as
+/// long as the text.
 TEST(TextDecorationStyle, UnderlineOnASlopedPathHasNoGaps) {
   for (const double degrees : {20.0, 45.0, 90.0, 135.0, 180.0, -60.0}) {
     SCOPED_TRACE(degrees);
-    const RendererBitmap bitmap = RenderDecorationScene(
-        "<g transform='translate(50 50)'>" + SlopedPath(degrees) +
-        "<text font-size='20' fill='red' letter-spacing='2' style='text-decoration:underline;"
-        "text-decoration-thickness:4px'><textPath href='#line'>XXXX</textPath></text></g>");
-    const Transform2d turn = Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad);
+    const auto scene = [&](std::string_view bar, std::string_view style) {
+      return RenderDecorationScene(
+          "<g transform='translate(50.3 50.2)'>" + SlopedPath(degrees) + std::string(bar) +
+          "<text font-size='20' fill='red' letter-spacing='2' style='" + std::string(style) +
+          "'><textPath href='#line'>XXXX</textPath></text></g>");
+    };
     // The text is 46 units long: four advances of 10 units with 2 units between them.
-    for (int distance = -2; distance <= 48; ++distance) {
-      if (std::abs(distance) < 2 || std::abs(distance - 46) < 2) {
-        continue;
-      }
-      const Vector2d position = Vector2d(50, 50) + turn.transformPosition(Vector2d(distance, 2));
-      const auto pixel =
-          test::PixelAt(bitmap, static_cast<int>(position.x), static_cast<int>(position.y));
-      EXPECT_THAT(static_cast<int>(pixel[3]), testing::Eq(distance > 0 && distance < 46 ? 255 : 0))
-          << "at " << distance << " of 46 units";
+    const Transform2d turn = Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad);
+    std::ostringstream bar;
+    bar << std::setprecision(17) << "<path fill='red' d='";
+    char command = 'M';
+    for (const Vector2d& corner :
+         {Vector2d(0, 0), Vector2d(46, 0), Vector2d(46, 4), Vector2d(0, 4)}) {
+      const Vector2d point = turn.transformPosition(corner);
+      bar << command << point.x << " " << point.y;
+      command = 'L';
     }
+    bar << "Z'/>";
+    editor::tests::CompareBitmapToBitmap(
+        scene("", "text-decoration:underline;text-decoration-thickness:4px"), scene(bar.str(), ""),
+        "underline_at_" + std::to_string(static_cast<int>(degrees)) + "_degrees",
+        editor::tests::PixelmatchIdentityParams());
   }
 }
 
