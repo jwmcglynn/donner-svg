@@ -4,8 +4,8 @@
 #
 # CI uses --changed BASE. With no arguments, the complete audit runs these checks:
 #
-#   - tools/lint.sh: banned patterns, the pinned clang-format over every tracked C++ file, and
-#     changed-method complexity
+#   - tools/lint.sh: banned patterns, the pinned clang-format over every tracked C++ file,
+#     changed-method complexity and fixed waits in tests
 #   - tools/lint_braces_tests.py: brace enforcement through tools/lint.sh itself
 #   - tools/check_design_doc_provenance.py (also //tools:design_doc_provenance_test)
 #   - tools/check_design_doc_index.py (also //tools:design_doc_index_test)
