@@ -443,6 +443,19 @@ TEST(SVGAnimateTransformElement, TwoNumberRotateIsInvalid) {
   }
 }
 
+// https://w3c.github.io/svgwg/specs/animations/#ValuesAttribute
+TEST(SVGAnimateTransformElement, EmptyItemInValuesDisablesAnimation) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="r" width="100" height="100">
+        <animateTransform attributeName="transform" type="rotate" values="0;;90" dur="2s" />
+      </rect>
+    </svg>
+  )");
+
+  EXPECT_THAT(getAnimatedTransform(document, "#r", 1.0), testing::Eq(std::nullopt));
+}
+
 TEST(SVGAnimateTransformElement, OptionalNumbersOfEachTypeStayOptional) {
   struct Case {
     std::string_view type;

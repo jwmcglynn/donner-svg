@@ -1622,6 +1622,65 @@ TEST(SVGAnimateElement, InvalidKeyframeTimingDisablesAnimation) {
   }
 }
 
+// SVG Animations Level 2, 'values' attribute: split at each semicolon, strip white space, remove
+// the final value if it is the empty string, then parse each value with the rules of the attribute.
+// https://w3c.github.io/svgwg/specs/animations/#ValuesAttribute
+TEST(SVGAnimateElement, EmptyItemInValuesDisablesAnimation) {
+  for (const std::string_view values : {"0;;100", "0; ;100", ";0;100", "0;100;;", ";"}) {
+    SCOPED_TRACE(values);
+    auto document = parseSVGWithExperimental(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+        "<animate attributeName='width' from='0' to='100' dur='2s' values='" +
+        std::string(values) + "'/></rect></svg>");
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0), testing::Eq(std::nullopt));
+  }
+}
+
+TEST(SVGAnimateElement, EmptyItemInPaintValuesKeepsBasePaint) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="10" height="10" fill="lime">
+      <animate attributeName="fill" values="red;;blue" dur="2s"/>
+    </rect></svg>)");
+  const auto rect = document.querySelector("#r");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  EXPECT_THAT(getAnimatedFill(document, *rect, 1.0), testing::Optional(testing::StrEq("#00ff00")));
+}
+
+TEST(SVGAnimateElement, WhitespaceAndFinalSemicolonInValuesAreIgnored) {
+  for (const std::string_view values :
+       {"0;100;", "0;100; ", "0;100;&#10;", " 0 ; 100 ", "&#10;0&#13;;&#9;100", ""}) {
+    SCOPED_TRACE(values);
+    auto document = parseSVGWithExperimental(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+        "<animate attributeName='width' from='0' to='100' dur='2s' values='" +
+        std::string(values) + "'/></rect></svg>");
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0),
+                testing::Optional(testing::StrEq("50")));
+  }
+}
+
+TEST(SVGAnimateElement, EmptyItemInValuesIsAnEmptyReference) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="a"/><rect id="b"/>
+      <use id="u" href="#a"><animate attributeName="href" values="#a;;#b" dur="3s"/></use>
+    </svg>)");
+  EXPECT_THAT(getAnimatedValue(document, "#u", "href", 0.5),
+              testing::Optional(testing::StrEq("#a")));
+  EXPECT_THAT(getAnimatedValue(document, "#u", "href", 1.5), testing::Optional(testing::IsEmpty()));
+  EXPECT_THAT(getAnimatedValue(document, "#u", "href", 2.5),
+              testing::Optional(testing::StrEq("#b")));
+}
+
+TEST(SVGAnimateElement, EmptyItemsInTimingListsAreIgnored) {
+  auto document = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
+      <animate attributeName="width" from="0" to="100" begin="5s;;1s" end="9s;;3s" dur="4s"/>
+    </rect></svg>)");
+  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 2.0),
+              testing::Optional(testing::StrEq("25")));
+}
+
 TEST(SVGAnimateElement, TransformDiscreteUsesNonuniformKeyTimes) {
   auto document = parseSVGWithExperimental(R"(
     <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">

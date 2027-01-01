@@ -1,10 +1,12 @@
 #include "donner/svg/parser/AnimationAttributeParser.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <string>
 #include <vector>
 
+#include "donner/base/StringUtils.h"
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
@@ -51,27 +53,30 @@ bool ParseAnimationHref(EntityHandle handle, Href& href, const XMLQualifiedNameR
   return true;
 }
 
-/// Parse a semicolon-separated list of values, trimming whitespace.
-ParseResult<std::vector<std::string>> parseSemicolonList(std::string_view str) {
+/// What \ref parseSemicolonList does with an empty item that is not the last one.
+enum class EmptyItems {
+  Skip,  ///< Leave it out of the result.
+  Keep,  ///< Add it to the result as an empty string.
+};
+
+/// Parse a semicolon-separated list of values, trimming whitespace. The last item is left out if it
+/// is empty, so the list can end with a semicolon.
+ParseResult<std::vector<std::string>> parseSemicolonList(std::string_view str,
+                                                         EmptyItems emptyItems) {
   std::vector<std::string> result;
   size_t consumed = 0;
   while (!str.empty()) {
     const auto pos = str.find(';');
-    std::string_view item = (pos != std::string_view::npos) ? str.substr(0, pos) : str;
-    while (!item.empty() && (item.front() == ' ' || item.front() == '\t')) {
-      item.remove_prefix(1);
-    }
-    while (!item.empty() && (item.back() == ' ' || item.back() == '\t')) {
-      item.remove_suffix(1);
-    }
-    if (!item.empty()) {
+    const bool isLast = pos == std::string_view::npos;
+    const std::string_view item = StringUtils::TrimWhitespace(str.substr(0, pos));
+    if (!item.empty() || (!isLast && emptyItems == EmptyItems::Keep)) {
       if (result.size() >= ListParser::kMaximumItems) {
         return ParseDiagnostic::Error("Animation list item limit exceeded",
                                       FileOffset::Offset(consumed));
       }
       result.emplace_back(item);
     }
-    if (pos == std::string_view::npos) {
+    if (isLast) {
       break;
     }
     str.remove_prefix(pos + 1);
@@ -83,7 +88,7 @@ ParseResult<std::vector<std::string>> parseSemicolonList(std::string_view str) {
 /// Parse a semicolon-separated list of doubles. Each semicolon group may contain multiple
 /// whitespace/comma-separated numbers (e.g., keyTimes "0; 0.5; 1").
 ParseResult<std::vector<double>> parseDoubleList(std::string_view str) {
-  auto itemResult = parseSemicolonList(str);
+  auto itemResult = parseSemicolonList(str, EmptyItems::Skip);
   if (itemResult.hasError()) {
     return std::move(itemResult.error());
   }
@@ -178,7 +183,7 @@ bool ParseAnimationInterpolation(AnimationParseContext& context,
 
 ParseResult<std::optional<components::ClockValue>> ParseEarliestOffset(std::string_view listValue) {
   std::optional<components::ClockValue> bestOffset;
-  auto itemResult = parseSemicolonList(listValue);
+  auto itemResult = parseSemicolonList(listValue, EmptyItems::Skip);
   if (itemResult.hasError()) {
     return std::move(itemResult.error());
   }
@@ -293,7 +298,7 @@ bool ParseAnimationValues(EntityHandle handle, AnimationParseContext& context, C
   } else if (ParseAnimationHref(handle, component.href, name, value)) {
     return true;
   } else if (name == XMLQualifiedNameRef("values")) {
-    auto parsed = parseSemicolonList(value);
+    auto parsed = parseSemicolonList(value, EmptyItems::Keep);
     if (parsed.hasResult()) {
       component.values = std::move(parsed.result());
     } else {
@@ -390,6 +395,17 @@ bool ParseSpecificAnimationAttribute(EntityHandle handle, AnimationParseContext&
   return false;
 }
 
+/// Make an `<animate>` invalid if its `values` list has an empty item that is not a value of the
+/// target attribute. The other animation elements check this when they parse their values.
+void RejectEmptyAnimationValues(EntityHandle handle) {
+  auto* animate = handle.try_get<components::AnimateValueComponent>();
+  if (animate && !components::AcceptsEmptyAnimationValue(animate->attributeName) &&
+      std::ranges::any_of(animate->values,
+                          [](const std::string& value) { return value.empty(); })) {
+    animate->valid = false;
+  }
+}
+
 struct AnimationAttributeRevision {
   uint64_t hash = 0;
   bool initialized = false;
@@ -472,6 +488,7 @@ void ReparseAnimationElement(EntityHandle handle,
       (void)ParseAnimationAttribute(handle, name, std::string_view(*value));
     }
   }
+  RejectEmptyAnimationValues(handle);
 }
 
 bool RefreshAnimationAttributes(Registry& registry, std::span<const Entity> animations) {

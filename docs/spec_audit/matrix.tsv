@@ -1343,7 +1343,7 @@ animation	attr:rotate@animateMotion	conformant	-	-	yes
 animation	attr:to@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	attr:to@set	conformant	-	-	yes
 animation	attr:type@animateTransform	conformant	-	-	yes
-animation	attr:values@animate, animateMotion, animateTransform	partial	low	S	yes
+animation	attr:values@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	val:begin/offset-value	conformant	-	-	yes
 animation	val:begin/syncbase-value	conformant	-	-	yes
 animation	val:begin/event-value	partial	low	M	yes

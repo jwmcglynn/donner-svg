@@ -130,6 +130,18 @@ TEST(SVGAnimateMotionElement, AnimationHrefPrecedesXlinkHref) {
   EXPECT_THAT(MotionAt(document, 1, "#legacy"), testing::Eq(std::nullopt));
 }
 
+// https://w3c.github.io/svgwg/specs/animations/#ValuesAttribute
+TEST(SVGAnimateMotionElement, EmptyItemInValuesDisablesAnimation) {
+  auto document = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="empty"><animateMotion values="0 0;;100 0" dur="2s"/></rect>
+      <rect id="final"><animateMotion values="0 0;100 0;" dur="2s"/></rect>
+    </svg>)svg");
+  EXPECT_THAT(MotionAt(document, 1, "#empty"), testing::Eq(std::nullopt));
+  EXPECT_THAT(MotionAt(document, 1, "#final"),
+              testing::Optional(testing::StrEq("translate(50, 0)")));
+}
+
 TEST(SVGAnimateMotionElement, KeyPointsAndTimesControlPathProgress) {
   auto document = ParseMotion(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">

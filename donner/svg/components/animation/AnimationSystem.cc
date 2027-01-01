@@ -285,12 +285,6 @@ Entity ResolveAuthoredAnimationTarget(Registry& registry, Entity entity,
                                      budget);
 }
 
-/// Whether an empty string is a value of \p attribute, rather than the absence of a value.
-bool AcceptsEmptyValue(std::string_view attribute) {
-  return attribute == "href" || attribute == "xlink:href" || attribute == "result" ||
-         attribute == "d" || attribute == "gradientTransform" || attribute == "patternTransform";
-}
-
 bool IsValidAnimateMotionTarget(const Registry& registry, Entity target) {
   constexpr std::array kAllowedTargets = {
       ElementType::SVG,     ElementType::G,     ElementType::Defs,
@@ -584,7 +578,7 @@ std::optional<UnderlyingValue> RebuildFrozenUnderlyingValue(
     if (!sampled) {
       continue;
     }
-    if (sampled->second.empty() && !AcceptsEmptyValue(sampled->first)) {
+    if (sampled->second.empty() && !AcceptsEmptyAnimationValue(sampled->first)) {
       continue;
     }
     if (!budget.reserveOutput(sampled->second.size())) {
@@ -686,7 +680,7 @@ bool StoreAnimationOverride(Registry& registry, Entity target,
   if (!sampled) {
     return true;
   }
-  if (sampled->second.empty() && !AcceptsEmptyValue(sampled->first)) {
+  if (sampled->second.empty() && !AcceptsEmptyAnimationValue(sampled->first)) {
     return true;
   }
   if (!budget.reserveOutput(sampled->second.size())) {
