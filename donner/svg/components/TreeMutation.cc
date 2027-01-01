@@ -167,6 +167,7 @@ void MarkAttachedSubtree(EntityHandle root) {
       }
     }
     lifetime.markAttached();
+    UpdateAttributeRoomTag(node);
     if (node.all_of<ElementTypeComponent>()) {
       (void)ReserveAttributes(node);
     }
@@ -191,6 +192,7 @@ void MarkDetachedSubtree(EntityHandle root, Entity detachedRoot) {
       }
     }
     lifetime.markDetached(detachedRoot);
+    UpdateAttributeRoomTag(node);
   });
   UpdateCurrentViewInSubtree(root);
 }
@@ -264,9 +266,18 @@ struct DirectTextStats {
   std::size_t elements = 0;  ///< Child elements.
 };
 
+/// Let the refused contents of \p parent be read again after its children changed, see \ref
+/// ParsedPayloadResourceBudget::noteContentsOverOtherLimit.
+void ForgetOtherLimit(Registry& registry, Entity parent) {
+  if (auto* budget = registry.ctx().find<ParsedPayloadResourceBudget>()) {
+    budget->forgetOtherLimit(parent);
+  }
+}
+
 /// Update the \ref TextPartsOverLimitComponent of \p parent after \p child was added or removed.
 /// Call it for each parent that a change affects, before the text of any of them is read.
 void UpdatePartsOverLimit(Registry& registry, Entity parent, EntityHandle child, bool added) {
+  ForgetOtherLimit(registry, parent);
   auto* overLimit =
       parent != entt::null ? registry.try_get<TextPartsOverLimitComponent>(parent) : nullptr;
   if (overLimit == nullptr || !(SplitsDirectText(child) || IsTextDataNode(child))) {
@@ -963,6 +974,8 @@ void TreeMutation::ReplaceElementKeepingChildren(EntityHandle oldElement, Entity
   }
   oldElement.remove<TextPartsOverLimitComponent>();
   newElement.remove<TextPartsOverLimitComponent>();
+  ForgetOtherLimit(reg, oldElement.entity());
+  ForgetOtherLimit(reg, newElement.entity());
 
   if (parentEntity != entt::null) {
     EntityHandle parent(reg, parentEntity);

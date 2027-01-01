@@ -67,6 +67,12 @@ bool IsDormantDefinitionUse(Registry& registry, Entity entity,
 /// @param data Entity with the attributes of the element.
 bool IsRefusedUse(EntityHandle style, EntityHandle data);
 
+/// Whether a limit refused the attributes or the computed style of an element. The lost values can
+/// decide what the element shows, or whether it shows anything.
+/// @param style Entity with the computed style of this occurrence of the element.
+/// @param data Entity with the attributes of the element.
+bool LacksRefusedValues(EntityHandle style, EntityHandle data);
+
 /// Limits the work that one hit test or rectangle query does to build stroke outlines. A stroke
 /// whose path has more commands than there is budget left is tested by its distance to the path,
 /// which ignores caps and joins, or in a rectangle query by the bounds of its path segments.

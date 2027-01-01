@@ -491,17 +491,21 @@ TEST(EditorShellInternalTest, SvgPaintStringForSlotCoversNoneSolidAndReference) 
   EXPECT_EQ(internal::SvgPaintStringForSlot(context), "context-fill");
 }
 
-TEST(EditorShellInternalTest, ReferencedPaintSerializerRetainsUnresolvedFallbackColors) {
+TEST(EditorShellInternalTest, ReferencedPaintSerializerRetainsUnresolvedFallbacks) {
+  using Reference = svg::PaintServer::ElementReference;
   const css::RGBA currentColor = css::RGBA::RGB(0x33, 0x66, 0x99);
-  for (const auto& [color, expected] : std::vector<std::pair<css::Color, std::string>>{
-           {css::Color(css::RGBA::RGB(255, 0, 0)), "url(#missing) #ff0000"},
-           {css::Color(css::RGBA(0x33, 0x66, 0x99, 0x80)), "url(#missing) #33669980"},
-           {css::Color(css::Color::CurrentColor()), "url(#missing) currentColor"}}) {
+  for (const auto& [reference, expected] : std::vector<std::pair<Reference, std::string>>{
+           {Reference("#missing"), "url(#missing)"},
+           {Reference::WithNoneFallback("#missing"), "url(#missing) none"},
+           {Reference("#missing", css::Color(css::RGBA::RGB(255, 0, 0))), "url(#missing) #ff0000"},
+           {Reference("#missing", css::Color(css::RGBA(0x33, 0x66, 0x99, 0x80))),
+            "url(#missing) #33669980"},
+           {Reference("#missing", css::Color(css::Color::CurrentColor())),
+            "url(#missing) currentColor"}}) {
     SCOPED_TRACE(expected);
-    const svg::PaintServer paint(svg::PaintServer::ElementReference("#missing", color));
-    const auto state =
-        internal::ToolbarPaintSlotStateForPaintServer(paint, currentColor, nullptr, std::nullopt);
-    EXPECT_EQ(internal::SvgPaintStringForSlot(state), expected);
+    const auto state = internal::ToolbarPaintSlotStateForPaintServer(
+        svg::PaintServer(reference), currentColor, nullptr, std::nullopt);
+    EXPECT_THAT(internal::SvgPaintStringForSlot(state), testing::Eq(expected));
   }
 }
 
@@ -1399,6 +1403,122 @@ TEST(EditorShellTest, PreviewStartsAfterATimelineKeyThatWaitsForTheRenderer) {
               testing::Optional(
                   testing::ResultOf([](const RcString& values) { return std::string(values); },
                                     testing::Not(testing::HasSubstr("#last")))));
+}
+
+/// Start Preview, and wait until the cursors of the editor are ready and the canvas shows the
+/// document.
+/// @return The positions of \p documentPoints on the screen, or fewer on timeout.
+std::vector<ImVec2> StartPreviewWithCursors(gui::EditorWindow& window, EditorShell& shell,
+                                            std::initializer_list<Vector2d> documentPoints) {
+  for (const tests::HangGuard guard;
+       !EditorShellTestAccess::CursorSet(shell).valid() && guard.active();) {
+    RunShellFrame(window, shell);
+  }
+  EXPECT_TRUE(EditorShellTestAccess::CursorSet(shell).valid());
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  std::vector<ImVec2> result;
+  for (const Vector2d& documentPoint : documentPoints) {
+    const std::optional<Vector2d> point = AwaitPreviewPointerTarget(window, shell, documentPoint);
+    if (!point) {
+      break;
+    }
+    result.emplace_back(static_cast<float>(point->x), static_cast<float>(point->y));
+  }
+  return result;
+}
+
+/// Move the pointer, and run frames until the canvas is idle.
+/// @return GLFW's cursor mode, which is GLFW_CURSOR_HIDDEN for `cursor: none`.
+int CursorModeAt(gui::EditorWindow& window, EditorShell& shell, const ImVec2& point) {
+  ImGui::GetIO().AddMousePosEvent(point.x, point.y);
+  RunIdleFramesToQuiescence(window, shell);
+  return glfwGetInputMode(window.rawHandle(), GLFW_CURSOR);
+}
+
+/// Whether the editor sets the pointer itself, and not ImGui.
+bool EditorSetsThePointer() {
+  return (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_NoMouseCursorChange) != 0;
+}
+
+TEST(EditorShellTest, PreviewShowsTheCursorOfTheElementUnderThePointer) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect x="10" y="10" width="30" height="80" cursor="none"/>
+      <a href="https://example.com/"><rect x="60" y="10" width="30" height="80"/></a>
+    </svg>)svg"));
+  const std::vector<ImVec2> points =
+      StartPreviewWithCursors(window, shell, {Vector2d(25, 50), Vector2d(75, 50)});
+  ASSERT_THAT(points, testing::SizeIs(2));
+  const ImVec2 hidden = points[0];
+  const ImVec2 link = points[1];
+
+  EXPECT_EQ(CursorModeAt(window, shell, hidden), GLFW_CURSOR_HIDDEN);
+  EXPECT_EQ(CursorModeAt(window, shell, link), GLFW_CURSOR_NORMAL);
+  EXPECT_TRUE(EditorSetsThePointer()) << "A link has a cursor of its own";
+
+  EXPECT_EQ(CursorModeAt(window, shell, hidden), GLFW_CURSOR_HIDDEN);
+  EXPECT_EQ(CursorModeAt(window, shell, ImVec2(-50.0f, -50.0f)), GLFW_CURSOR_NORMAL);
+  EXPECT_FALSE(EditorSetsThePointer()) << "ImGui sets the pointer outside the canvas";
+
+  EXPECT_EQ(CursorModeAt(window, shell, hidden), GLFW_CURSOR_HIDDEN);
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Space, true);
+  EXPECT_EQ(CursorModeAt(window, shell, hidden), GLFW_CURSOR_NORMAL);
+  EXPECT_THAT(
+      EditorShellTestAccess::CursorSet(shell).activeCursor(),
+      testing::Optional(testing::Field("kind", &EditorCursorVariant::kind, EditorCursor::PanOpen)));
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Space, false);
+  EXPECT_EQ(CursorModeAt(window, shell, hidden), GLFW_CURSOR_HIDDEN);
+
+  EditorShellTestAccess::SetAnimationPreview(shell, false);
+  EXPECT_EQ(CursorModeAt(window, shell, hidden), GLFW_CURSOR_NORMAL);
+  EXPECT_THAT(
+      EditorShellTestAccess::CursorSet(shell).activeCursor(),
+      testing::Optional(testing::Field("kind", &EditorCursorVariant::kind, EditorCursor::Select)))
+      << "The tools have their own cursors while the user edits";
+}
+
+TEST(EditorShellTest, PreviewCursorFollowsAnElementThatMovesUnderThePointer) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect x="10" y="10" width="80" height="80" cursor="none"/>
+      <rect x="10" y="10" width="80" height="80" fill="red">
+        <set attributeName="x" to="200" begin="1s"/>
+      </rect>
+    </svg>)svg"));
+  const std::vector<ImVec2> points = StartPreviewWithCursors(window, shell, {Vector2d(50, 50)});
+  ASSERT_THAT(points, testing::SizeIs(1));
+  EditorShellTestAccess::SeekPausedPreview(shell, 0.0);
+  EXPECT_EQ(CursorModeAt(window, shell, points[0]), GLFW_CURSOR_NORMAL);
+
+  EditorShellTestAccess::SeekPausedPreview(shell, 2.0);
+  RunIdleFramesToQuiescence(window, shell);
+  EXPECT_EQ(glfwGetInputMode(window.rawHandle(), GLFW_CURSOR), GLFW_CURSOR_HIDDEN);
+}
+
+TEST(EditorShellTest, PreviewCursorDoesNotWaitForARender) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect x="10" y="10" width="30" height="80" cursor="none"/>
+      <rect x="60" y="10" width="30" height="80"/>
+    </svg>)svg"));
+  const std::vector<ImVec2> points =
+      StartPreviewWithCursors(window, shell, {Vector2d(25, 50), Vector2d(75, 50)});
+  ASSERT_THAT(points, testing::SizeIs(2));
+  EXPECT_EQ(CursorModeAt(window, shell, points[1]), GLFW_CURSOR_NORMAL);
+
+  ASSERT_NO_FATAL_FAILURE(RunWhileARenderHoldsTheDocument(window, shell, [&] {
+    ImGui::GetIO().AddMousePosEvent(points[0].x, points[0].y);
+    RunShellFrame(window, shell);
+    EXPECT_TRUE(EditorShellTestAccess::RendererBusy(shell)) << "The frame did not wait";
+    EXPECT_EQ(glfwGetInputMode(window.rawHandle(), GLFW_CURSOR), GLFW_CURSOR_NORMAL);
+  }));
+  EXPECT_EQ(CursorModeAt(window, shell, points[0]), GLFW_CURSOR_HIDDEN);
 }
 
 TEST(EditorShellTest, PreviewScriptSeesAButtonReleasedOutsideTheCanvas) {

@@ -61,7 +61,8 @@ struct StorageCost {
       return;
     }
     text += string.size();
-    // Conservatively cover the owned character array, terminator and backing vector.
+    // INVARIANT: Charge the characters, the terminator and the vector that owns them, even if the
+    // string is stored inline. The charge must never be below the real allocation.
     bytes += string.size() + 1 + sizeof(std::vector<char>);
   }
 };

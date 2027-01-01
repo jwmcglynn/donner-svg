@@ -90,6 +90,34 @@ TEST(TextDecorationStyle, BlinkKeepsTheOtherLinesAndDrawsNothing) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+/// CSS Text Decoration 4, section 2.1: the lines of errors disregard the other properties of
+/// decorations, and the paint of the text. They often are a red and a green wavy underline.
+TEST(TextDecorationStyle, LinesOfErrorsAreWavyUnderlines) {
+  struct Case {
+    std::string_view line;
+    std::string_view color;
+  };
+  for (const Case& c : {Case{"spelling-error", "red"}, Case{"grammar-error", "green"}}) {
+    SCOPED_TRACE(c.line);
+    const auto text = [](std::string_view paint, std::string_view style) {
+      return "<text x='10' y='40' font-size='20' " + std::string(paint) + " style='" +
+             std::string(style) + "'>XX</text>";
+    };
+    constexpr std::string_view kPaint =
+        "fill='blue' fill-opacity='0.5' stroke='blue' stroke-width='3' paint-order='stroke'";
+    editor::tests::CompareBitmapToBitmap(
+        RenderDecorationScene(
+            text(kPaint, "text-decoration-line:" + std::string(c.line) +
+                             ";text-decoration-style:dotted;text-decoration-color:yellow;"
+                             "text-decoration-thickness:6px;text-underline-offset:10px;"
+                             "text-underline-position:under")),
+        RenderDecorationScene(
+            text("fill='none'", "text-decoration:underline wavy " + std::string(c.color)) +
+            text(kPaint, "")),
+        "decoration_" + std::string(c.line), editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// `sideways-*` text is horizontal text turned by a quarter turn, with its decorations.
 TEST(TextDecorationStyle, SidewaysWritingModesTurnHorizontalDecorations) {
   struct Case {
@@ -482,14 +510,45 @@ TEST(TextDecorationStyle, StraightSegmentsRespectTheExactSharedAllowance) {
     SCOPED_TRACE(allowance);
     std::size_t remaining = allowance;
     std::vector<std::size_t> points;
-    EmitTextDecorationPaths(run, origin, origin.lines, 1, 20, engine, Transform2d(), remaining,
-                            [&](const Path& path) { points.push_back(path.points().size()); });
+    const bool refused =
+        EmitTextDecorationPaths(run, origin, origin.lines, 1, 20, engine, Transform2d(), remaining,
+                                [&](const Path& path) { points.push_back(path.points().size()); });
     EXPECT_EQ(remaining, 0u);
+    EXPECT_THAT(refused, testing::Eq(allowance == 15));
     if (allowance == 16) {
       EXPECT_THAT(points, testing::ElementsAre(8u));
     } else {
       EXPECT_THAT(points, testing::IsEmpty());
     }
+  }
+}
+
+TEST(TextDecorationStyle, RotatedSegmentsTellWhenTheAllowanceRefusesOne) {
+  auto document = DecorationDocument("");
+  const auto& engine = document.registry().ctx().get<TextEngine>();
+  TextRun run;
+  for (int index = 0; index < 2; ++index) {
+    TextGlyph glyph;
+    glyph.glyphIndex = 3;
+    glyph.xPosition = index * 10;
+    glyph.xAdvance = 10;
+    glyph.rotateDegrees = 45;
+    run.glyphs.push_back(glyph);
+  }
+  components::TextDecorationOrigin origin;
+  origin.lines = TextDecoration::Underline;
+  origin.style = TextDecorationStyle::Solid;
+  origin.thickness = {TextDecorationThickness::Kind::Length, Lengthd(2)};
+  // Each glyph needs 4 units and the 4 points of its rectangle.
+  for (const std::size_t allowance : {15u, 16u}) {
+    SCOPED_TRACE(allowance);
+    std::size_t remaining = allowance;
+    std::size_t segments = 0;
+    const bool refused =
+        EmitTextDecorationPaths(run, origin, origin.lines, 1, 20, engine, Transform2d(), remaining,
+                                [&](const Path&) { ++segments; });
+    EXPECT_THAT(segments, testing::Eq(allowance == 15 ? 1u : 2u));
+    EXPECT_THAT(refused, testing::Eq(allowance == 15));
   }
 }
 

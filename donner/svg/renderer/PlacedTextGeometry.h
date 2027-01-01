@@ -13,7 +13,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "donner/base/Box.h"
@@ -23,6 +25,7 @@
 #include "donner/base/Transform.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/renderer/RendererInterfaceFwd.h"
+#include "donner/svg/text/ColrGlyph.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/TextTypes.h"
 
@@ -64,6 +67,15 @@ struct TextDrawGeometry {
 /// @param spanEffectOwner Only spans with this `effectOwner` are drawn.
 void RecordRefusedText(RendererInterface& renderer, const TextDrawGeometry& geometry,
                        const components::ComputedTextComponent& text, Entity spanEffectOwner);
+
+/// Records a decoration or emphasis mark as lost content of \p renderer if a part of it was
+/// refused.
+/// @param renderer Renderer that draws the text.
+/// @param refused Whether a limit refused a part of the decoration or emphasis mark.
+/// @param fillLeavesMark Whether the fill of the decoration or emphasis mark can leave a mark.
+/// @param strokeLeavesMark Whether the stroke of the decoration can leave a mark.
+void RecordRefusedDecoration(RendererInterface& renderer, bool refused, bool fillLeavesMark,
+                             bool strokeLeavesMark);
 
 /**
  * @brief Apply an affine transform to every point of a path.
@@ -194,6 +206,31 @@ std::optional<TextBackend::BitmapGlyph> AdmitBitmapGlyph(TextEngine& textEngine,
                                                          int glyphIndex, float scale,
                                                          RendererTextMaterializationBudget& budget,
                                                          bool& rejected);
+
+/**
+ * Reads the color layers of the glyphs of one text draw and charges the reads to the frame's text
+ * budget.
+ *
+ * A glyph whose paints are refused is read once. Its other occurrences cost nothing.
+ */
+class ColrGlyphReader {
+public:
+  /**
+   * Returns the color layers of a glyph, or `std::nullopt` if it is not drawn from color layers.
+   *
+   * @param fontManager Owner of the font.
+   * @param font Face that draws the glyph.
+   * @param glyphIndex Glyph within \p font.
+   * @param budget Budget that each paint and layer record is charged to.
+   * @param[out] rejected Whether the budget has ended, after which the caller stops drawing.
+   */
+  [[nodiscard]] std::optional<std::vector<ColrGlyphLayer>> read(
+      const FontManager& fontManager, FontHandle font, int glyphIndex,
+      RendererTextMaterializationBudget& budget, bool& rejected);
+
+private:
+  std::set<std::pair<Entity, int>> refused_;  ///< Font and glyph index.
+};
 
 /// The face that draws one glyph, with its outline scale and whether it has only bitmap glyphs.
 struct GlyphFaceScale {
@@ -338,7 +375,8 @@ bool PaintTextGlyphFillInOrder(std::size_t glyphCount,
 /// @param deviceFromLocal Transform used to resolve each segment's thickness direction.
 /// @param remainingWork Shared per-draw geometry work allowance.
 /// @param emit Paint callback for each generated path.
-void EmitTextDecorationPaths(const TextRun& run, const components::TextDecorationOrigin& origin,
+/// @return Whether the allowance refused a part of the decoration.
+bool EmitTextDecorationPaths(const TextRun& run, const components::TextDecorationOrigin& origin,
                              TextDecoration emittedLines, std::size_t originCount, float fontSize,
                              const TextEngine& engine, const Transform2d& deviceFromLocal,
                              std::size_t& remainingWork,
@@ -398,7 +436,8 @@ struct CrossSpanEmphasisCache {
 /// @param cache Per-draw cache reused across runs in one `drawText` call.
 /// @param fallbackFamilies Element-level fallback families when the owning span has none.
 /// @param outlineBudget Optional admission callbacks for custom string-mark shaping and decoding.
-void EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
+/// @return Whether the allowance refused a mark.
+bool EmitCachedTextEmphasisPaths(std::span<const TextRun> runs,
                                  std::span<const components::ComputedTextComponent::TextSpan> spans,
                                  std::size_t runIndex,
                                  const components::ResolvedTextEmphasis& emphasis, float fontSize,
@@ -452,7 +491,8 @@ struct EmphasisPaddingCache {
 /// @param outlineBudget Optional admission callbacks for custom string-mark shaping and decoding.
 /// @param externalClusterBounds Byte offsets of glyphs in other jointly-shaped runs.
 /// @param clusterBaseOffset Byte offset of \p run within \p spanText when extended across runs.
-void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
+/// @return Whether the allowance refused a mark.
+bool EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
                            std::string_view spanText, float fontSize, const TextEngine& engine,
                            std::size_t& remainingWork, const std::function<void(const Path&)>& emit,
                            const components::ComputedTextComponent::TextSpan* span = nullptr,

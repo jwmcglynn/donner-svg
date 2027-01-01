@@ -152,7 +152,8 @@ Reducing the raw totals is useful, but correctness and classification are the ac
   - [x] Add bounded cursor resource loading (`CursorLoader`), `image-set()` option selection,
         failure advancement, strict 128x128 / 64 KiB decoded-frame caps, and `PlatformCursor`
         mapping via `DonnerController::resolveCursorAt`.
-  - [ ] Connect `cursorAt` / `resolveCursorAt` to the editor UI without adding paint commands.
+  - [x] Connect `cursorAt` / `resolveCursorAt` to the Preview of the editor without adding paint
+        commands.
   - [ ] Verify every pointer-events value and cursor fallback path with
         `//donner/svg/properties/tests:properties_tests`,
         `//donner/svg/renderer/tests:renderer_driver_tests`, and `//donner/svg/tests:svg_tests`.

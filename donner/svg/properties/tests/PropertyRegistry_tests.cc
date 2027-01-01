@@ -869,7 +869,8 @@ TEST(PropertyRegistry, Fill) {
     EXPECT_THAT(registry.fill.get(), Optional(PaintServer(PaintServer::ElementReference("#test"))));
 
     registry.parseStyle("fill: url(#test) none");
-    EXPECT_THAT(registry.fill.get(), Optional(PaintServer(PaintServer::ElementReference("#test"))));
+    EXPECT_THAT(registry.fill.get(),
+                Optional(PaintServer(PaintServer::ElementReference::WithNoneFallback("#test"))));
 
     registry.parseStyle("fill: url(#test) green");
     EXPECT_THAT(registry.fill.get(), Optional(PaintServer(PaintServer::ElementReference(
@@ -933,11 +934,29 @@ TEST(PropertyRegistry, PaintUrlsSupportFallbacks) {
         PropertyRegistry registry;
         EXPECT_THAT(registry.parsePresentationAttribute(property, value), ParseResultIs(true));
         const auto& paint = property == "fill" ? registry.fill : registry.stroke;
-        const std::optional<Color> fallbackColor =
-            fallback == "none" ? std::nullopt : std::optional<Color>(Color(RGBA(255, 0, 0, 255)));
-        EXPECT_THAT(paint.get(),
-                    Optional(PaintServer(PaintServer::ElementReference("#paint", fallbackColor))));
+        EXPECT_THAT(
+            paint.get(),
+            Optional(PaintServer(
+                fallback == "none"
+                    ? PaintServer::ElementReference::WithNoneFallback("#paint")
+                    : PaintServer::ElementReference("#paint", Color(RGBA(255, 0, 0, 255))))));
       }
+    }
+  }
+}
+
+/// The fallback `none` paints like a missing fallback, but it is a part of the computed value.
+TEST(PropertyRegistry, PaintKeepsTheFallbackNone) {
+  for (const std::string_view value : {"url(#a) none", "url(#a) NONE", "url('#a') none"}) {
+    for (const bool attribute : {false, true}) {
+      SCOPED_TRACE(testing::Message() << value << (attribute ? " as attribute" : " in style"));
+      PropertyRegistry registry;
+      if (attribute) {
+        EXPECT_THAT(registry.parsePresentationAttribute("fill", value), ParseResultIs(true));
+      } else {
+        registry.parseStyle("fill: " + std::string(value));
+      }
+      EXPECT_THAT(registry.fill.get(), Optional(ToStringIs("PaintServer(url(#a) none)")));
     }
   }
 }
@@ -977,7 +996,7 @@ TEST(PropertyRegistry, CommonPaintPresentationAttributesAvoidComponentTokenizati
       {"#1234", PaintServer(PaintServer::Solid(Color(RGBA(0x11, 0x22, 0x33, 0x44))))},
       {"#112233", PaintServer(PaintServer::Solid(Color(RGBA(0x11, 0x22, 0x33, 0xFF))))},
       {"#11223380", PaintServer(PaintServer::Solid(Color(RGBA(0x11, 0x22, 0x33, 0x80))))},
-      {"url(#g) none", PaintServer(PaintServer::ElementReference("#g"))},
+      {"url(#g) none", PaintServer(PaintServer::ElementReference::WithNoneFallback("#g"))},
       {"url(#g) red",
        PaintServer(PaintServer::ElementReference("#g", Color(RGBA(0xFF, 0, 0, 0xFF))))},
       {"url(#g) currentColor",
@@ -1114,7 +1133,7 @@ TEST(PropertyRegistry, Stroke) {
 
     registry.parseStyle("stroke: url(#test) none");
     EXPECT_THAT(registry.stroke.get(),
-                Optional(PaintServer(PaintServer::ElementReference("#test"))));
+                Optional(PaintServer(PaintServer::ElementReference::WithNoneFallback("#test"))));
 
     registry.parseStyle("stroke: url(#test) green");
     EXPECT_THAT(registry.stroke.get(), Optional(PaintServer(PaintServer::ElementReference(
@@ -1903,11 +1922,11 @@ TEST(PropertyRegistry, IsPresentationAttributeInherited) {
 }
 
 TEST(PropertyRegistry, InlineSize) {
-  // Default (unspecified) resolves to 0 (no wrapping area) and is not marked specified.
+  // The initial value is `auto`.
   {
     PropertyRegistry registry;
     EXPECT_FALSE(registry.inlineSize.isSpecified());
-    EXPECT_THAT(registry.inlineSize.get(), Optional(LengthValueIs(0.0, Lengthd::Unit::None)));
+    EXPECT_THAT(registry.inlineSize.get(), Eq(std::nullopt));
   }
 
   // Recognized as a valid presentation attribute (parsed from both attributes and CSS).
@@ -1934,12 +1953,29 @@ TEST(PropertyRegistry, InlineSize) {
     EXPECT_THAT(registry.inlineSize.get(), Optional(LengthValueIs(50.0, Lengthd::Unit::Percent)));
   }
 
-  // `auto` and negative values both collapse to 0 (no wrapping area).
+  // `auto` and zero are different values, although neither gives a wrapping area.
+  for (const std::string_view value : {"auto", "AUTO", "initial", "unset"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("inline-size: 150px; inline-size: " + std::string(value));
+    EXPECT_TRUE(registry.inlineSize.isSpecified());
+    EXPECT_THAT(registry.inlineSize.get(), Eq(std::nullopt));
+  }
   {
     PropertyRegistry registry;
-    registry.parseStyle("inline-size: auto");
+    registry.parseStyle("inline-size: 0");
     EXPECT_THAT(registry.inlineSize.get(), Optional(LengthValueIs(0.0, Lengthd::Unit::None)));
   }
+
+  // `inherit` takes the `auto` of the parent.
+  {
+    PropertyRegistry child;
+    child.parseStyle("inline-size: inherit");
+    child.inherit(PropertyRegistry());
+    EXPECT_THAT(child.inlineSize.get(), Eq(std::nullopt));
+  }
+
+  // A negative value is zero in the presentation attribute.
   {
     PropertyRegistry registry;
     EXPECT_THAT(registry.parsePresentationAttribute("inline-size", "-40"), ParseResultIs(true));
@@ -3277,11 +3313,14 @@ TEST(PropertyRegistry, PaintOrderGrammar) {
     const std::pair<const char*, PaintOrder> cases[] = {
         {"normal", PaintOrder{}},
         {"stroke",
-         PaintOrder{{PaintComponent::Stroke, PaintComponent::Fill, PaintComponent::Markers}}},
+         PaintOrder{{PaintComponent::Stroke, PaintComponent::Fill, PaintComponent::Markers},
+                    false}},
         {"markers fill",
-         PaintOrder{{PaintComponent::Markers, PaintComponent::Fill, PaintComponent::Stroke}}},
+         PaintOrder{{PaintComponent::Markers, PaintComponent::Fill, PaintComponent::Stroke},
+                    false}},
         {"stroke markers fill",
-         PaintOrder{{PaintComponent::Stroke, PaintComponent::Markers, PaintComponent::Fill}}},
+         PaintOrder{{PaintComponent::Stroke, PaintComponent::Markers, PaintComponent::Fill},
+                    false}},
     };
 
     for (const auto& [value, expected] : cases) {
@@ -3310,6 +3349,22 @@ TEST(PropertyRegistry, PaintOrderGrammar) {
                   ParseErrorIs("Invalid paint-order value"))
           << property;
     }
+  }
+}
+
+/// SVG 2 gives `paint-order` the computed value "as specified", so a list is not `normal`, also if
+/// it paints in the same order.
+TEST(PropertyRegistry, PaintOrderKeepsNormalApartFromAList) {
+  const auto parsed = [](std::string_view value) {
+    PropertyRegistry registry;
+    registry.parseStyle("paint-order: " + std::string(value));
+    return registry.paintOrder.get();
+  };
+  EXPECT_THAT(parsed("normal"), Eq(PropertyRegistry().paintOrder.get()));
+  for (const std::string_view value : {"fill", "fill stroke", "fill stroke markers"}) {
+    SCOPED_TRACE(value);
+    EXPECT_THAT(parsed(value), Ne(parsed("normal")));
+    EXPECT_THAT(parsed(value), Eq(parsed("fill")));
   }
 }
 
@@ -4118,7 +4173,7 @@ TEST(PropertyRegistry, PaintReferenceTransformOriginAndFilterFunctionEdges) {
     registry.parseStyle("fill: url(#paint) none");
     ASSERT_TRUE(registry.fill.isSpecified());
     EXPECT_THAT(registry.fill.get(),
-                Optional(PaintServer(PaintServer::ElementReference("#paint"))));
+                Optional(PaintServer(PaintServer::ElementReference::WithNoneFallback("#paint"))));
   }
 
   {
@@ -6554,6 +6609,31 @@ TEST(PropertyRegistry, ClipPathAcceptsGeometryBoxAloneAndRejectsDuplicateBoxes) 
                 Optional(testing::Field(&ClipPath::value,
                                         testing::VariantWith<GeometryBoxClipPath>(
                                             GeometryBoxClipPath{RadialClipPath::Box::Fill}))));
+  }
+}
+
+TEST(PropertyRegistry, TextDecorationLineOfErrors) {
+  for (const std::string_view line : {"spelling-error", "grammar-error"}) {
+    for (const std::string_view property : {"text-decoration-line", "text-decoration"}) {
+      const std::string name(property);
+      SCOPED_TRACE(name + ": " + std::string(line));
+      PropertyRegistry registry;
+      registry.parseStyle(name + ": " + std::string(line));
+      EXPECT_THAT(registry.textDecoration.get(), Optional(ToStringIs(std::string(line))));
+
+      // It cannot be combined with another line.
+      for (const std::string_view other :
+           {"none", "underline", "blink", "spelling-error", "grammar-error"}) {
+        for (const std::string& value : {std::string(line) + " " + std::string(other),
+                                         std::string(other) + " " + std::string(line)}) {
+          const css::Declaration declaration =
+              css::CSS::ParseStyleAttribute(name + ": " + value).at(0);
+          EXPECT_THAT(PropertyRegistry().parseProperty(declaration, Specificity()),
+                      ParseErrorIs("Invalid text-decoration value"))
+              << value;
+        }
+      }
+    }
   }
 }
 

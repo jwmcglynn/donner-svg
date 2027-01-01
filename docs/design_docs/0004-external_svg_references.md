@@ -84,6 +84,10 @@ drawing would otherwise need the access of that document, and another use of it 
 gradient. The document in the URL is separate from an `<image>` of the same URL, whose viewport
 differs. `userSpaceOnUse` percentages refer to the viewport around the gradient in its own document.
 
+If a limit refuses the document, the copy is an empty gradient that says so. It paints the fallback,
+or nothing without one, but a `<mask>` that uses it shows nothing, because the gradient could have
+hidden something. A URL that cannot be read is not a refusal: it uses the fallback in a mask, too.
+
 **`RendererDriver`** (`donner/svg/renderer/RendererDriver.cc`)
 
 Handles three sub-document rendering paths:

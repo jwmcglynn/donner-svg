@@ -87,6 +87,18 @@ void ClassBuilder::addConstant(JSValueConst prototype, const char* name, int val
   JS_FreeValue(context_, constructor);
 }
 
+void ClassBuilder::addNamespace(const char* name, std::span<const Member> functions) {
+  const JSValue object = JS_NewObject(context_);
+  if (JS_IsException(object)) {
+    succeeded_ = false;
+    return;
+  }
+  addMembers(object, functions);
+  // SPEC: https://webidl.spec.whatwg.org/#define-the-global-property-references
+  check(JS_DefinePropertyValueStr(context_, global_, name, object,
+                                  JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE));
+}
+
 void ClassBuilder::addGlobal(const char* name, JSValue value) {
   check(JS_DefinePropertyValueStr(context_, global_, name, value, JS_PROP_ENUMERABLE));
 }

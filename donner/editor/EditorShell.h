@@ -53,6 +53,7 @@
 #include "donner/editor/NativeDialogCoordinator.h"
 #include "donner/editor/PaintPopupController.h"
 #include "donner/editor/PenTool.h"
+#include "donner/editor/PreviewCursor.h"
 #include "donner/editor/RenderCoordinator.h"
 #include "donner/editor/RenderPanePresenter.h"
 #include "donner/editor/RotateCursorSet.h"
@@ -1227,6 +1228,12 @@ private:
                                   const std::optional<svg::SVGElement>& target,
                                   std::vector<PreviewMouseDispatch>& events);
   void resetPreviewPointer();
+  /// Show the CSS cursor of the document under the pointer, if the frame on screen is current and
+  /// no render holds the document. Otherwise the pointer keeps its cursor until the next frame.
+  void updatePreviewCursor();
+  /// Whether the cursor of the canvas stays, although no tool may use the canvas.
+  /// @param showPanCursor Whether the hand for panning shows.
+  [[nodiscard]] bool keepsCanvasCursor(bool showPanCursor) const;
   std::optional<RcString> pendingPreviewWebUrl_;
   PreviewPointerInput previewPointerInput_;
   std::vector<PreviewPointerInput> previewPointerEdges_;
@@ -1240,6 +1247,7 @@ private:
   /// Last position in the document while a button is down that a script's document saw pressed.
   std::optional<Vector2d> previewPressedPoint_;
   bool previewPointerOverflow_ = false;
+  PreviewCursor previewCursor_;
 
   Box2d animationPreviewControlRect_;
   /// One-shot host context; every frame consumes it before any early return.

@@ -94,11 +94,20 @@ struct ComputedGradientComponent {
   /// Parsed gradient stops from \ref xml_stop child elements.
   std::vector<GradientStop> stops;
 
+  /// Whether a limit refused values of a stop, or of an element of the `href` chain, which starts
+  /// with this gradient.
+  bool lacksRefusedValues = false;
+
   /// Resolved font metrics of the gradient element for `em`/`rem` length evaluation.
   FontMetrics fontMetrics;
 
   /// Viewport around the gradient definition for resolving `userSpaceOnUse` percentages.
   std::optional<Box2d> userSpaceViewBox;
+
+  /// Whether a limit refused the document that defines the gradient, or the id of an element in it
+  /// that can be the gradient. There are no \ref stops then, so it paints its fallback, but what it
+  /// should have painted is unknown.
+  bool contentRefused = false;
 
   /**
    * Resolve unspecified attributes to default values or inherit from the given base gradient

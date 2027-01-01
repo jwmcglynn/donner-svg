@@ -69,6 +69,22 @@ private:
   std::vector<css::Declaration> declarations_;
 };
 
+/**
+ * Whether Donner supports a property with a value, as `CSS.supports()` tells scripts.
+ *
+ * @param name Name of the property in any case, or of a custom property. It is not parsed, so
+ *   spaces and escapes are part of the name.
+ * @param value Value without `!important`.
+ */
+bool SupportsProperty(std::string_view name, std::string_view value);
+
+/**
+ * Whether a condition is true, as `CSS.supports()` tells scripts.
+ *
+ * @param condition Condition of an `@supports` rule, or a declaration without parentheses.
+ */
+bool SupportsCondition(std::string_view condition);
+
 /// Get the name that a CSS property has in scripts. For example, `stroke-width` becomes
 /// `strokeWidth`.
 std::string ScriptNameOfProperty(std::string_view name);

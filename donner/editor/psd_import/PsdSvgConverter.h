@@ -14,9 +14,11 @@ namespace donner::editor::psd_import {
  *
  * @param doc Parsed PSD document.
  * @param options Conversion options and output byte caps.
+ * @param isMissingVisibleLayer If not null, receives whether the SVG lacks a visible layer, or a
+ * part of one, that calls for the flat picture.
  * @return Converted SVG result with warnings on success, or OutputTooLarge / LimitExceeded.
  */
 [[nodiscard]] Expected<PsdImportResult, PsdImportError> ConvertPsdDocumentToSvg(
-    const PsdDocument& doc, const PsdImportOptions& options);
+    const PsdDocument& doc, const PsdImportOptions& options, bool* isMissingVisibleLayer = nullptr);
 
 }  // namespace donner::editor::psd_import

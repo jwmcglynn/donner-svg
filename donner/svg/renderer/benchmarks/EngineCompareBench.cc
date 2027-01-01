@@ -252,9 +252,9 @@ bool applyMutation(donner::svg::SVGDocument& document, const std::string& mode) 
     return false;
   }
 
-  // Prepend rather than replace: the element may already carry the transform that places the
-  // whole drawing, and overwriting it would change how much of the surface the frame covers,
-  // which is the very thing being timed.
+  // INVARIANT: Prepend to the transform instead of replacing it. It can be the one that places the
+  // whole drawing, and without it the frame covers a different part of the surface, which changes
+  // the time being measured.
   const std::optional<donner::RcString> original = target->getAttribute("transform");
   std::string value = "translate(1, 0)";
   if (original.has_value()) {
@@ -347,11 +347,10 @@ bool runAllocationPass(const std::string& source, MakeRenderer makeRenderer,
   return true;
 }
 
+/// Print one ALLOC line. `scope=cpp_heap_only` marks that only C++ `operator new` and `delete` are
+/// counted, so the numbers of two engines are not comparable. See the caveats at the top.
 void printAllocation(std::string_view engine, std::string_view phase,
                      const AllocationSnapshot& snapshot) {
-  // scope=cpp_heap_only: only C++ operator new/delete are counted, so
-  // wgpu-native's Rust-side allocations are invisible; do not compare these
-  // numbers across engines (see the file header).
   std::printf("ALLOC engine=%.*s phase=%.*s calls=%" PRIu64 " bytes=%" PRIu64 " frees=%" PRIu64
               " scope=cpp_heap_only\n",
               static_cast<int>(engine.size()), engine.data(), static_cast<int>(phase.size()),
@@ -397,8 +396,8 @@ int main(int argc, char* argv[]) {
     return 1;
   }
 
-  // One-time setup, measured separately: Geode initializes a GPU device;
-  // TinySkia constructs its renderer (no GPU). Setup does not recur per frame.
+  // INVARIANT: Time the setup apart from the frames, because it happens once and not per frame. For
+  // Geode it is the GPU device, for TinySkia only the construction of a renderer.
   const std::uint64_t rssBeforeKb = readCurrentRssKb();
   const auto setupStart = Clock::now();
   donner::benchmarks::allocations::Scope setupAllocationScope;
@@ -487,8 +486,8 @@ int main(int argc, char* argv[]) {
       static_cast<std::uint64_t>(rssAfterSetupKb), static_cast<std::uint64_t>(peakRssKb),
       kRssSupported ? 1 : 0, fingerprint.hash, fingerprint.nonzeroBytes);
   if (!geodeMode && config.retainedSpans) {
-    // Untimed pass whose only job is to report what the retained mode held and did on a
-    // settled frame, so the memory the mode costs is measured rather than estimated.
+    // INVARIANT: Keep this pass out of the timed loop. It only reports what the retained mode held
+    // and did on a settled frame, so that its memory cost is measured and not estimated.
     donner::svg::SVGDocument retainedDocument;
     if (parseDocument(source, retainedDocument)) {
       donner::svg::RendererTinySkia retainedRenderer(/*verbose=*/false);
