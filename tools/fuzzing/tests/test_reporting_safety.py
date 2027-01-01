@@ -1,0 +1,571 @@
+"""What the fuzzing tools publish, change and keep, seen from outside.
+
+Each test runs the real command line tools in a small Git repository. `bazel`, `gh` and the fuzzer
+are fakes on PATH, so nothing is built and nothing reaches GitHub.
+"""
+
+import base64
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+TOOLS = Path(__file__).parent.parent
+sys.path.insert(0, str(TOOLS))
+
+from manage_corpus import minimize_target
+from run_continuous_fuzz import FuzzerTarget
+
+LABEL = "//donner/test:parser_fuzzer_bin"
+TOKEN = "token-of-the-reporter"
+
+FAKE_BAZEL = f"""#!/bin/sh
+echo "bazel ${{GH_TOKEN:-none}}" >> "$TEST_LOG/tokens"
+[ "$1" = query ] && echo "{LABEL}"
+exit 0
+"""
+
+# Keeps the issues in a file. Knows the call of `gh issue create` and the two calls of `gh api`.
+# "answer" says how it answers a new issue: "url", "error" and "nothing" (both without an issue), or
+# "lost" (the issue exists, but the answer does not arrive).
+FAKE_GH = """
+import json, os, sys
+store = os.path.join(os.environ["TEST_LOG"], "github.json")
+github = json.load(open(store))
+arguments = sys.argv[1:]
+def value(name):
+    return arguments[arguments.index(name) + 1]
+if github["offline"]:
+    sys.exit("error connecting to api.github.com")
+if arguments[0] == "api" and "GET" in arguments:
+    for issue in github["issues"]:
+        if "crash" in issue["labels"]:
+            print(json.dumps({key: issue[key] for key in ("url", "state", "body")}))
+    sys.exit(0)
+if arguments[0] == "api":
+    request = json.load(sys.stdin)
+else:
+    request = {"title": value("--title"), "body": value("--body"), "type": None,
+               "labels": value("--label").split(",")}
+number = github["next_number"]
+github["next_number"] += 1
+github["requests"].append(request)
+url = f"https://github.com/jwmcglynn/donner-svg/issues/{number}"
+if github["answer"] in ("url", "lost"):
+    github["issues"].append({**request, "url": url, "state": "open"})
+json.dump(github, open(store, "w"))
+if github["answer"] in ("error", "lost"):
+    sys.exit("HTTP 502")
+if github["answer"] == "url":
+    print(url)
+"""
+
+# Runs the program behind "--" with the environment of --setenv only.
+FAKE_BWRAP = """
+import os, sys
+end = sys.argv.index("--")
+options, program = sys.argv[1:end], sys.argv[end + 1:]
+environment = {options[i + 1]: options[i + 2]
+               for i, option in enumerate(options) if option == "--setenv"}
+os.execve(program[0], program, environment)
+"""
+
+# Crashes when the input says so: each line of the input is a line of its report.
+# With an artifact prefix it is a fuzzing run, which leaves what the seed file tells it.
+FAKE_FUZZER = """#!/bin/sh
+echo "fuzzer ${GH_TOKEN:-none}" >> "$(dirname "$0")/tokens"
+for argument in "$@"; do
+    case "$argument" in
+        -merge=1) merge=1 ;;
+        -artifact_prefix=*) artifacts="${argument#-artifact_prefix=}" ;;
+        -*) ;;
+        *) [ -n "$merge" ] && { cp "$(dirname "$0")/found" "$argument/seed"; exit 0; }
+           input="$argument" ;;
+    esac
+done
+if [ -n "$artifacts" ]; then
+    input="$(dirname "$0")/found"
+    cp "$input" "${artifacts}crash-found"
+fi
+cat "$input" >&2
+grep -q "ERROR:\\|runtime error:" "$input" || exit 0
+exit 77
+"""
+
+
+OVERFLOW = "AddressSanitizer: heap-buffer-overflow on address 0x12"
+
+
+def crash_report(*functions: str, error: str = OVERFLOW) -> str:
+    """The text that a fuzzer prints for a crash in `functions`, the innermost first."""
+    lines = [f"==12==ERROR: {error}"]
+    for index, function in enumerate([*functions, "LLVMFuzzerTestOneInput",
+                                      "fuzzer::Fuzzer::RunOne(unsigned char const*)"]):
+        lines.append(f"    #{index} 0x55{index} in {function} /build/donner/file.cc:1:2")
+    return "\n".join([*lines, "SUMMARY: " + error.split(":")[0], ""])
+
+
+class FuzzingToolsTest(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.home = self.root / "home"
+        self.state = self.home / ".donner-fuzz"
+        self.repo = self.root / "repo"
+        self.bin = self.root / "bin"
+        self.log = self.root / "log"
+        for path in (self.state, self.repo, self.bin, self.log):
+            path.mkdir(parents=True)
+
+        tools = self.repo / "tools" / "fuzzing"
+        tools.mkdir(parents=True)
+        for path in [*TOOLS.glob("*.py"), TOOLS / "trigger_fuzz.sh"]:
+            shutil.copy(path, tools)
+        (self.repo / ".gitignore").write_text("bazel-*\n__pycache__\n")
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.commit()
+
+        self.fuzzer = self.repo / "bazel-bin" / "donner" / "test" / "parser_fuzzer_bin"
+        self.fuzzer.parent.mkdir(parents=True)
+        self.script(self.fuzzer, FAKE_FUZZER)
+        self.script(self.bin / "bazel", FAKE_BAZEL)
+        self.python_script(self.bin / "gh", FAKE_GH)
+        self.python_script(self.bin / "bwrap", FAKE_BWRAP)
+        self.script(self.bin / "python3", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        self.set_github()
+
+    # Helpers -----------------------------------------------------------------------------------
+
+    def script(self, path: Path, text: str) -> None:
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def python_script(self, path: Path, text: str) -> None:
+        # The path of the interpreter can be too long for a "#!" line.
+        code = path.with_suffix(".py")
+        code.write_text(text)
+        self.script(path, f'#!/bin/sh\nexec "{sys.executable}" "{code}" "$@"\n')
+
+    def git(self, *arguments: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+             "-C", str(self.repo), *arguments],
+            check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self) -> None:
+        self.git("commit", "-q", "--allow-empty", "-m", "Fixture")
+
+    def set_github(self, **changes) -> None:
+        path = self.log / "github.json"
+        github = json.loads(path.read_text()) if path.exists() else {
+            "issues": [], "requests": [], "next_number": 1, "offline": False, "answer": "url"}
+        path.write_text(json.dumps({**github, **changes}))
+
+    def github(self) -> dict:
+        return json.loads((self.log / "github.json").read_text())
+
+    def add_run(self, *inputs: str | bytes) -> Path:
+        """A finished run of the current commit and fuzzer that found `inputs`."""
+        number = len(list((self.state / "runs").glob("*")))
+        run = self.state / "runs" / f"20260101-00000{number}"
+        crashes = run / "parser_fuzzer" / "crashes"
+        crashes.mkdir(parents=True)
+        for index, data in enumerate(inputs):
+            (crashes / f"crash-{index}").write_bytes(
+                data.encode() if isinstance(data, str) else data)
+        (run / "run_report.json").write_text(json.dumps({
+            "commit": self.git("rev-parse", "HEAD"),
+            "fuzzers": [{
+                "name": "parser_fuzzer",
+                "binary_sha256": hashlib.sha256(self.fuzzer.read_bytes()).hexdigest(),
+            }],
+        }))
+        return run
+
+    def environment(self, **changes: str) -> dict[str, str]:
+        return {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home),
+                "TEST_LOG": str(self.log), "PYTHONDONTWRITEBYTECODE": "1", "GH_TOKEN": TOKEN,
+                "FUZZ_SANDBOX": "1", "FUZZ_STATE_DIR": str(self.state),
+                "FUZZ_REPO_DIR": str(self.repo), "FUZZ_QUIET_MODE": "ignore", **changes}
+
+    def run_tool(self, tool: str, *arguments: str, **environment: str):
+        command = [str(self.repo / "tools" / "fuzzing" / tool), *arguments]
+        if tool.endswith(".py"):
+            command.insert(0, sys.executable)
+        return subprocess.run(command, env=self.environment(**environment), cwd=self.repo,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              timeout=60)
+
+    def report(self, *arguments: str, **environment: str) -> str:
+        """Runs the reporter on the latest run and returns what it prints."""
+        result = self.run_tool("crash_reporter.py", "report", "--latest", *arguments, **environment)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        return result.stdout
+
+    def assert_filed(self, titles: list[str], output: str) -> None:
+        filed = [request["title"] for request in self.github()["requests"]]
+        self.assertEqual(filed, titles, f"Titles of the issues sent to GitHub. Output:\n{output}")
+
+    # What is filed -----------------------------------------------------------------------------
+
+    def test_crash_is_filed_once_with_everything_to_reproduce_it(self):
+        data = crash_report("donner::Parser::parse(char const*, unsigned long)")
+        self.add_run(data)
+        output = self.report()
+        self.assert_filed(
+            ["Fuzzing crash: parser_fuzzer - heap-buffer-overflow in donner::Parser::parse"],
+            output)
+
+        issue = self.github()["requests"][0]
+        self.assertEqual((issue["labels"], issue["type"]), (["crash"], "Bug"))
+        self.assertIn(base64.b64encode(data.encode()).decode(), issue["body"],
+                      "the input is missing")
+        self.assertIn(self.git("rev-parse", "HEAD"), issue["body"], "the commit is missing")
+        self.assertIn(LABEL, issue["body"], "the fuzzer is missing")
+        for private in (str(self.root), "/build/", "0x12", "==12=="):
+            self.assertNotIn(private, issue["title"] + issue["body"])
+
+        self.add_run(data)
+        self.assertEqual(len(self.github()["requests"]), 1)
+        output = self.report()
+        self.assertEqual(len(self.github()["requests"]), 1, f"The crash was filed again:\n{output}")
+
+    def test_reports_name_the_fault_and_the_function(self):
+        cases = {
+            "segmentation fault": (
+                crash_report("donner::Foo::bar()",
+                             error="AddressSanitizer: SEGV on unknown address"),
+                "SEGV in donner::Foo::bar"),
+            "check inside the library": (
+                crash_report("__sanitizer_print_stack_trace", "fuzzer::PrintStackTrace()",
+                             "__pthread_kill_implementation", "gsignal", "abort",
+                             "__gnu_cxx::__verbose_terminate_handler()", "std::terminate()",
+                             "donner::Foo::bar()",
+                             error="libFuzzer: deadly signal"),
+                "deadly-signal in donner::Foo::bar"),
+            "check inside the fuzzer": (
+                crash_report("fuzzer::PrintStackTrace()", "abort",
+                             error="libFuzzer: deadly signal"),
+                "deadly-signal in LLVMFuzzerTestOneInput"),
+            "undefined behavior": (
+                "donner/Foo.cc:5:1: runtime error: signed integer overflow: 1 + 2\n"
+                "    #0 0x1 in donner::Foo::bar(int) donner/Foo.cc:5:1\n"
+                "SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior\n",
+                "undefined-behavior in donner::Foo::bar"),
+            "anonymous namespace": (
+                crash_report("donner::(anonymous namespace)::Foo::operator()(int) const"),
+                "heap-buffer-overflow in donner::(anonymous namespace)::Foo::operator()"),
+        }
+        for name, (data, expected) in cases.items():
+            with self.subTest(name):
+                self.set_github(issues=[], requests=[])
+                (self.state / "known_crashes.json").unlink(missing_ok=True)
+                self.add_run(data)
+                output = self.report()
+                self.assert_filed([f"Fuzzing crash: parser_fuzzer - {expected}"], output)
+
+    def test_inputs_for_the_same_crash_make_one_issue(self):
+        report = crash_report("abort", "donner::Foo::bar()", error="libFuzzer: deadly signal")
+        self.add_run("first input\n" + report, "second input\n" + report)
+        output = self.report()
+        self.assert_filed(["Fuzzing crash: parser_fuzzer - deadly-signal in donner::Foo::bar"],
+                          output)
+
+    def test_crashes_in_two_functions_of_an_anonymous_namespace_make_two_issues(self):
+        self.add_run(crash_report("donner::(anonymous namespace)::first(int)"),
+                     crash_report("donner::(anonymous namespace)::second(int)"))
+        output = self.report()
+        prefix = "Fuzzing crash: parser_fuzzer - heap-buffer-overflow in donner::"
+        self.assert_filed([prefix + "(anonymous namespace)::first",
+                           prefix + "(anonymous namespace)::second"], output)
+
+    def test_at_most_five_issues_per_run(self):
+        self.add_run(*[crash_report(f"donner::function{i}()") for i in range(7)])
+        output = self.report()
+        self.assertEqual(len(self.github()["requests"]), 5, output)
+        self.assertEqual(output.count("kept here: 5 issues per run"), 2, output)
+
+    def test_dry_run_prints_the_issue_and_does_not_contact_github(self):
+        self.set_github(offline=True)
+        self.add_run(crash_report("donner::Foo::bar()"))
+        output = self.report("--dry-run")
+        self.assertIn("heap-buffer-overflow in donner::Foo::bar", output)
+        self.assertIn("base64.b64decode", output)
+        self.assert_filed([], output)
+
+    # What is not filed -------------------------------------------------------------------------
+
+    def test_input_that_the_fuzzer_accepts_is_not_filed(self):
+        self.add_run("<svg/>")
+        self.assert_filed([], self.report())
+
+    def test_failure_to_start_is_not_filed(self):
+        self.script(self.fuzzer, "#!/bin/sh\necho 'shared library missing' >&2\nexit 127\n")
+        self.add_run("<svg/>")
+        self.assert_filed([], self.report())
+
+    def test_crash_of_another_commit_is_not_filed(self):
+        self.add_run(crash_report("donner::Foo::bar()"))
+        self.commit()
+        self.assert_filed([], self.report())
+
+    def test_crash_of_another_binary_is_not_filed(self):
+        self.add_run(crash_report("donner::Foo::bar()"))
+        self.script(self.fuzzer, FAKE_FUZZER + "# built again\n")
+        self.assert_filed([], self.report())
+
+    def test_crash_without_the_sandbox_is_not_filed(self):
+        self.add_run(crash_report("donner::Foo::bar()"))
+        output = self.report(FUZZ_SANDBOX="0")
+        self.assert_filed([], output)
+        self.assertIn("base64.b64decode", self.report("--dry-run", FUZZ_SANDBOX="0"),
+                      "a person must be able to file the crash")
+
+    def test_link_in_the_crash_folder_is_not_published(self):
+        private = self.root / "private"
+        private.write_text(crash_report("donner::Foo::bar()"))
+        run = self.add_run()
+        (run / "parser_fuzzer" / "crashes" / "crash-link").symlink_to(private)
+        self.assert_filed([], self.report())
+
+    def test_input_with_private_or_too_much_data_stays_here(self):
+        report = crash_report("donner::Foo::bar()")
+        for name, extra in {"credential": "password=abc", "key": "-----BEGIN PRIVATE KEY-----",
+                            "local path": str(self.home), "size": "a" * (24 * 1024)}.items():
+            with self.subTest(name):
+                self.add_run(f"{extra}\n{report}")
+                output = self.report()
+                self.assert_filed([], output)
+                self.assertIn("kept here", output)
+
+    def test_crash_that_differs_between_replays_is_not_filed(self):
+        self.script(self.fuzzer, """#!/bin/sh
+count="$(dirname "$0")/count"
+echo >> "$count"
+echo "==1==ERROR: AddressSanitizer: SEGV on unknown address" >&2
+echo "    #0 0x1 in donner::function$(grep -c '' "$count")() /file.cc:1" >&2
+exit 77
+""")
+        self.add_run("input")
+        output = self.report()
+        self.assert_filed([], output)
+        self.assertEqual((self.fuzzer.parent / "count").read_text(), "\n\n", "replays")
+
+    def test_timeouts_and_lack_of_memory_are_not_filed(self):
+        run = self.add_run()
+        for name in ("timeout-1", "oom-1"):
+            (run / "parser_fuzzer" / "crashes" / name).write_text(
+                crash_report("donner::Foo::bar()"))
+        output = self.report()
+        self.assert_filed([], output)
+        self.assertEqual(output.count("is not reported automatically"), 2, output)
+
+    def test_crash_with_an_issue_is_not_filed_again_without_the_ledger(self):
+        self.add_run(crash_report("donner::Foo::bar()"))
+        self.report()
+        for state in ("open", "closed"):
+            with self.subTest(state):
+                (self.state / "known_crashes.json").unlink(missing_ok=True)
+                issue = {**self.github()["issues"][0], "state": state}
+                self.set_github(issues=[issue], requests=[])
+                output = self.report()
+                self.assert_filed([], output)
+                self.assertIn(issue["url"], output, "the issue is not named")
+
+    def test_nothing_is_filed_when_the_known_issues_cannot_be_read(self):
+        self.add_run(crash_report("donner::Foo::bar()"))
+        self.set_github(offline=True)
+        output = self.report()
+        self.assertIn("Nothing filed", output)
+        self.set_github(offline=False)
+        self.report()
+        self.assertEqual(len(self.github()["requests"]), 1, "a later run must file the crash")
+
+    def let_an_hour_pass(self) -> None:
+        ledger = self.state / "known_crashes.json"
+        known = json.loads(ledger.read_text())
+        for entry in known.values():
+            entry["pending"] = "2026-01-01T00:00:00+00:00"
+        ledger.write_text(json.dumps(known))
+
+    def test_request_without_a_clear_answer_is_repeated_only_later(self):
+        for answer in ("error", "nothing"):
+            with self.subTest(answer):
+                (self.state / "known_crashes.json").unlink(missing_ok=True)
+                self.set_github(answer=answer, issues=[], requests=[])
+                self.add_run(crash_report("donner::Foo::bar()"))
+                self.report()
+                output = self.report()
+                self.assertEqual(len(self.github()["requests"]), 1, f"Repeated at once:\n{output}")
+
+                self.let_an_hour_pass()
+                self.set_github(answer="url")
+                output = self.report()
+                self.assertEqual(len(self.github()["requests"]), 2, f"Not repeated:\n{output}")
+
+    def test_request_with_a_lost_answer_is_not_repeated(self):
+        self.add_run(crash_report("donner::Foo::bar()"))
+        self.set_github(answer="lost")
+        self.report()
+        self.let_an_hour_pass()
+        self.set_github(answer="url")
+        output = self.report()
+        self.assertEqual(len(self.github()["requests"]), 1, f"Filed twice:\n{output}")
+        self.assertIn(self.github()["issues"][0]["url"], output, "the issue is not named")
+
+    # Credentials and the sandbox ---------------------------------------------------------------
+
+    def test_build_and_fuzzers_do_not_get_the_token(self):
+        for sandbox in ("0", "1"):
+            with self.subTest(FUZZ_SANDBOX=sandbox):
+                self.add_run(crash_report("donner::Foo::bar()"))
+                self.report(FUZZ_SANDBOX=sandbox)
+                seen = (self.log / "tokens").read_text() + (
+                    self.fuzzer.parent / "tokens").read_text()
+                self.assertIn("fuzzer none", seen)
+                self.assertNotIn(TOKEN, seen)
+
+    def test_missing_sandbox_is_not_replaced_by_none(self):
+        self.add_run(crash_report("donner::Foo::bar()"))
+        (self.bin / "bwrap").unlink()
+        for tool in ("bash", "sh", "git", "env", "dirname", "cat", "cp", "grep"):
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        output = self.report(PATH=str(self.bin))
+        self.assert_filed([], output)
+        self.assertFalse((self.fuzzer.parent / "tokens").exists(), "the fuzzer ran unprotected")
+
+    def test_sandbox_hides_the_home_folder_processes_and_network(self):
+        bubblewrap = shutil.which("bwrap")
+        if not bubblewrap or subprocess.run(
+                [bubblewrap, "--unshare-all", "--ro-bind", "/", "/", "true"],
+                capture_output=True).returncode:
+            self.skipTest("bubblewrap is missing or may not create a sandbox here")
+        (self.bin / "bwrap").unlink()
+        (self.bin / "bwrap").symlink_to(bubblewrap)
+        (self.home / "secret").write_text("secret")
+        self.script(self.fuzzer, f"""#!/bin/sh
+seen=Nothing
+[ -e "{self.home}/secret" ] && seen="$seen"Home
+[ -e "{self.repo}/.git/config" ] && seen="$seen"Git
+[ -e /proc/{os.getpid()} ] && seen="$seen"Processes
+[ "$(grep -c : /proc/net/dev)" -gt 1 ] && seen="$seen"Network
+touch "{self.repo}/written" 2>/dev/null && seen="$seen"Writes
+echo "==1==ERROR: AddressSanitizer: SEGV on unknown address" >&2
+echo "    #0 0x1 in donner::saw$seen() /file.cc:1" >&2
+exit 77
+""")
+        self.add_run("input")
+        output = self.report()
+        self.assert_filed(["Fuzzing crash: parser_fuzzer - SEGV in donner::sawNothing"], output)
+
+    # The corpus --------------------------------------------------------------------------------
+
+    def minimize(self, **patches) -> tuple[dict, list[str]]:
+        """Merges a run into a corpus that holds "old", and returns the result and the corpus."""
+        corpus = self.root / "corpus" / "parser_fuzzer"
+        corpus.mkdir(parents=True)
+        (corpus / "old").write_text("old")
+        run = self.root / "run"
+        run.mkdir()
+        (run / "new").write_text("new")
+        (self.fuzzer.parent / "found").write_text("new")
+        target = FuzzerTarget(label=LABEL, name="parser_fuzzer", binary_path=self.fuzzer)
+        with mock.patch.dict(os.environ, {"FUZZ_SANDBOX": "0"}), mock.patch.multiple(
+                "manage_corpus", **patches) if patches else mock.patch.dict(os.environ):
+            try:
+                status = minimize_target(target, run, corpus.parent)
+            except (OSError, subprocess.SubprocessError) as error:
+                status = {"status": f"raised {error!r}"}
+        return status, sorted(path.name for path in corpus.iterdir())
+
+    def test_merge_replaces_the_corpus(self):
+        status, files = self.minimize()
+        self.assertEqual(files, ["seed"], status)
+
+    def test_full_disk_keeps_the_old_corpus(self):
+        full = mock.Mock(wraps=shutil)
+        full.copy2.side_effect = OSError("No space left on device")
+        status, files = self.minimize(shutil=full)
+        self.assertEqual(files, ["old"], status)
+        self.assertIn("No space left", status["status"])
+        self.assertNotIn("raised", status["status"], "one full corpus stops all the others")
+
+    def test_slow_merge_keeps_the_old_corpus_and_goes_on(self):
+        slow = mock.Mock(wraps=subprocess, TimeoutExpired=subprocess.TimeoutExpired)
+        slow.run.side_effect = subprocess.TimeoutExpired("fuzzer", 300)
+        status, files = self.minimize(subprocess=slow)
+        self.assertEqual(files, ["old"], status)
+        self.assertEqual(status["status"], "error (TimeoutExpired)")
+
+    # The trigger -------------------------------------------------------------------------------
+
+    def set_found(self, data: str) -> None:
+        """The next soak leaves `data` as a crash input."""
+        (self.fuzzer.parent / "found").write_text(data)
+
+    def test_trigger_reports_a_crash_and_remembers_the_commit(self):
+        self.set_found(crash_report("donner::Foo::bar()"))
+        result = self.run_tool("trigger_fuzz.sh")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assert_filed(
+            ["Fuzzing crash: parser_fuzzer - heap-buffer-overflow in donner::Foo::bar"],
+            result.stdout)
+        self.assertEqual((self.state / "last_run_commit").read_text().strip(),
+                         self.git("rev-parse", "HEAD"))
+
+    def test_trigger_does_not_change_the_checkout(self):
+        self.git("checkout", "-q", "-b", "work")
+        self.commit()
+        before = self.git("rev-parse", "HEAD")
+        self.set_found("fine")
+        result = self.run_tool("trigger_fuzz.sh")
+        self.assertEqual((self.git("branch", "--show-current"), self.git("rev-parse", "HEAD")),
+                         ("work", before), result.stdout)
+
+    def test_trigger_refuses_a_checkout_with_changes(self):
+        (self.repo / "changed").write_text("not committed")
+        result = self.run_tool("trigger_fuzz.sh", "--force")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("local changes", result.stdout)
+        self.assertFalse((self.state / "runs").exists(), result.stdout)
+
+    def test_trigger_reports_crashes_of_an_earlier_step_when_fuzzing_fails(self):
+        self.add_run(crash_report("donner::Foo::bar()"))
+        (self.bin / "python3").write_text(
+            f'#!/bin/sh\ncase "$1" in *run_continuous_fuzz.py) exit 3 ;; esac\n'
+            f'exec "{sys.executable}" "$@"\n')
+        result = self.run_tool("trigger_fuzz.sh", "--force")
+        self.assert_filed(
+            ["Fuzzing crash: parser_fuzzer - heap-buffer-overflow in donner::Foo::bar"],
+            result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertFalse((self.state / "last_run_commit").exists(),
+                         "a failed run must not count as done for its commit")
+
+    def test_only_one_trigger_runs(self):
+        with open(self.state / "trigger.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = self.run_tool("trigger_fuzz.sh", "--force", "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Another trigger is running", result.stdout)
+        self.assertNotIn("would start fuzzing", result.stdout)
+
+    def test_run_fails_when_a_fuzzer_does_not_start(self):
+        self.script(self.fuzzer, "#!/bin/sh\nexit 127\n")
+        result = self.run_tool("run_continuous_fuzz.py", "--fuzzer-time=5")
+        self.assertEqual(result.returncode, 1, result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

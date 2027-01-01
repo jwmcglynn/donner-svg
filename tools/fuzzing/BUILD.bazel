@@ -1,0 +1,16 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "reporting_safety_tests",
+    size = "medium",
+    srcs = [
+        "crash_reporter.py",
+        "manage_corpus.py",
+        "run_continuous_fuzz.py",
+        "tests/test_reporting_safety.py",
+    ],
+    data = ["trigger_fuzz.sh"],
+    main = "tests/test_reporting_safety.py",
+    # The trigger and the sandbox exist on Linux only.
+    target_compatible_with = ["@platforms//os:linux"],
+)
