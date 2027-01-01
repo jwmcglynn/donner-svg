@@ -117,6 +117,10 @@ std::unique_ptr<RendererInterface> CreateActiveRendererInstance(bool verbose) {
   return CreateRendererInstance(ActiveRendererBackend(), verbose);
 }
 
+void LimitGlyphDecodeWork(RendererInterface& renderer, std::size_t maximumWork) {
+  OpsFor(ActiveRendererBackend()).limitGlyphDecodeWork(renderer, maximumWork);
+}
+
 RendererBitmap SnapshotActiveFrame(RendererInterface& renderer) {
   if (const auto wait = OpsFor(ActiveRendererBackend()).waitForSubmittedFrame) {
     wait();

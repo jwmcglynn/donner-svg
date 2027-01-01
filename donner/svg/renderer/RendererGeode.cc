@@ -347,7 +347,9 @@ struct PreparedColrLayer {
 };
 
 using PreparedSvgGlyphRun = std::vector<std::shared_ptr<const PreparedOpenTypeSvgGlyph>>;
-using PreparedColrGlyphRun = std::vector<std::vector<PreparedColrLayer>>;
+/// Color layers of each glyph, or `std::nullopt` for a glyph without color layers. A color glyph
+/// can have none that are visible.
+using PreparedColrGlyphRun = std::vector<std::optional<std::vector<PreparedColrLayer>>>;
 using PreparedBitmapGlyphRun = std::vector<std::optional<TextBackend::BitmapGlyph>>;
 
 struct PreparedColorGlyphRun {
@@ -381,33 +383,10 @@ private:
 std::optional<RendererTextMaterializationBudget::Cost> GlyphPredecodeCost(
     const FontManager::GlyphOutlineComplexity& complexity, std::size_t expansion = 1u);
 
-Path BuildGeodeColrLayerPath(TextEngine& textEngine, const TextRun& run, const TextGlyph& glyph,
-                             const GlyphFaceScale& face, const ColrGlyphLayer& layer,
-                             const Transform2d& localFromGlyph) {
-  const float glyphScale = face.scale * glyph.fontSizeScale;
-  Path raw = textEngine.glyphOutline(face.font, layer.glyphIndex, glyphScale,
-                                     glyph.allowSyntheticOblique, run.fontVariationSettings);
-  if (raw.empty()) {
-    return raw;
-  }
-  if (layer.glyphFromLayer.isIdentity()) {
-    return TransformPath(raw, localFromGlyph);
-  }
-  Transform2d pixelFromDesign;
-  pixelFromDesign.data[0] = layer.glyphFromLayer.data[0];
-  pixelFromDesign.data[1] = -layer.glyphFromLayer.data[1];
-  pixelFromDesign.data[2] = -layer.glyphFromLayer.data[2];
-  pixelFromDesign.data[3] = layer.glyphFromLayer.data[3];
-  pixelFromDesign.data[4] = layer.glyphFromLayer.data[4] * glyphScale;
-  pixelFromDesign.data[5] = -layer.glyphFromLayer.data[5] * glyphScale;
-  return raw.transformed(pixelFromDesign * localFromGlyph);
-}
-
 bool ReserveGeodeColrPredecode(const FontManager& fontManager, const TextEngine& textEngine,
-                               const TextRun& run, FontHandle font, int layerGlyphIndex,
+                               const TextRun& run, FontHandle font, const ColrGlyphLayer& layer,
                                RendererTextMaterializationBudget& budget, bool& hasComplexity) {
-  const auto complexity =
-      textEngine.glyphOutlineComplexity(font, layerGlyphIndex, run.fontVariationSettings);
+  const auto complexity = textEngine.colrLayerComplexity(font, layer, run.fontVariationSettings);
   hasComplexity = complexity.has_value();
   if (hasComplexity) {
     const auto cost = GlyphPredecodeCost(*complexity);
@@ -434,46 +413,56 @@ bool ReserveGeodeColrLayerPath(const Path& layerPath, bool hasComplexity,
   return budget.reservePathCopy(layerPath);
 }
 
-std::vector<PreparedColrLayer> PrepareGeodeColrLayers(const FontManager& fontManager,
-                                                      TextEngine& textEngine, const TextRun& run,
-                                                      const TextGlyph& glyph,
-                                                      const GlyphFaceScale& face,
-                                                      RendererTextMaterializationBudget& budget,
-                                                      bool& rejected) {
-  rejected = false;
-  const auto colrLayers = QueryColrGlyphLayers(fontManager, face.font, glyph.glyphIndex);
+std::optional<std::vector<PreparedColrLayer>> PrepareGeodeColrLayers(
+    const FontManager& fontManager, TextEngine& textEngine, const TextRun& run,
+    const TextGlyph& glyph, const GlyphFaceScale& face, ColrGlyphReader& colrReader,
+    RendererTextMaterializationBudget& budget, bool& rejected) {
+  const auto colrLayers =
+      colrReader.read(fontManager, face.font, glyph.glyphIndex, budget, rejected);
   if (!colrLayers) {
-    return {};
+    return std::nullopt;
   }
+  const float glyphScale = face.scale * glyph.fontSizeScale;
   std::vector<PreparedColrLayer> built;
   built.reserve(colrLayers->size());
   const Transform2d localFromGlyph = OpenTypeSvgGlyphPlacementTransform(glyph);
   for (const ColrGlyphLayer& layer : *colrLayers) {
     bool hasComplexity = false;
-    if (!ReserveGeodeColrPredecode(fontManager, textEngine, run, face.font, layer.glyphIndex,
-                                   budget, hasComplexity)) {
+    if (!ReserveGeodeColrPredecode(fontManager, textEngine, run, face.font, layer, budget,
+                                   hasComplexity)) {
       rejected = true;
-      return {};
+      return std::nullopt;
     }
-    Path layerPath = BuildGeodeColrLayerPath(textEngine, run, glyph, face, layer, localFromGlyph);
+    Path layerPath = TransformPath(
+        textEngine.colrLayerOutline(
+            face.font, layer, glyphScale, glyph.allowSyntheticOblique, run.fontVariationSettings,
+            [&budget](std::size_t clipWork) { return budget.reserve({.decodeWork = clipWork}); }),
+        localFromGlyph);
+    if (budget.rejected()) {
+      rejected = true;
+      return std::nullopt;
+    }
     if (layerPath.empty()) {
       continue;
     }
     if (!ReserveGeodeColrLayerPath(layerPath, hasComplexity, budget)) {
       rejected = true;
-      return {};
+      return std::nullopt;
     }
     built.push_back(PreparedColrLayer{std::move(layerPath), layer.color, layer.foregroundAlpha});
   }
   return built;
 }
 
-bool PrepareSingleColorGlyph(
-    RendererInterface& renderer, Registry& registry, const FontManager& fontManager,
-    const TextRun& run, TextEngine& textEngine, float runScale, bool runBitmapOnly,
-    const OpenTypeSvgGlyphContextPaint& contextPaint, const Transform2d& deviceFromLocal,
-    RendererTextMaterializationBudget& textBudget, const std::function<bool()>& shouldCancel,
-    OpenTypeSvgGlyphTextCache& cache, std::size_t glyphIndex, PreparedColorGlyphRun& result) {
+bool PrepareSingleColorGlyph(RendererInterface& renderer, Registry& registry,
+                             const FontManager& fontManager, const TextRun& run,
+                             TextEngine& textEngine, float runScale, bool runBitmapOnly,
+                             const OpenTypeSvgGlyphContextPaint& contextPaint,
+                             const Transform2d& deviceFromLocal,
+                             RendererTextMaterializationBudget& textBudget,
+                             const std::function<bool()>& shouldCancel,
+                             OpenTypeSvgGlyphTextCache& cache, ColrGlyphReader& colrReader,
+                             std::size_t glyphIndex, PreparedColorGlyphRun& result) {
   const TextGlyph& glyph = run.glyphs[glyphIndex];
   const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, runScale, runBitmapOnly);
   const Transform2d deviceFromGlyph = OpenTypeSvgGlyphPlacementTransform(glyph) * deviceFromLocal;
@@ -487,12 +476,12 @@ bool PrepareSingleColorGlyph(
     return true;
   }
   bool colrRejected = false;
-  result.colr[glyphIndex] =
-      PrepareGeodeColrLayers(fontManager, textEngine, run, glyph, face, textBudget, colrRejected);
+  result.colr[glyphIndex] = PrepareGeodeColrLayers(fontManager, textEngine, run, glyph, face,
+                                                   colrReader, textBudget, colrRejected);
   if (colrRejected) {
     return false;
   }
-  if (!result.colr[glyphIndex].empty()) {
+  if (result.colr[glyphIndex]) {
     return true;
   }
   bool rejected = false;
@@ -507,7 +496,7 @@ std::optional<PreparedColorGlyphRun> PrepareColorGlyphRun(
     const TextRun& run, TextEngine& textEngine, float runScale, bool runBitmapOnly,
     const OpenTypeSvgGlyphContextPaint& contextPaint, const Transform2d& deviceFromLocal,
     RendererTextMaterializationBudget& textBudget, const std::function<bool()>& shouldCancel,
-    OpenTypeSvgGlyphTextCache& cache) {
+    OpenTypeSvgGlyphTextCache& cache, ColrGlyphReader& colrReader) {
   PreparedColorGlyphRun result{.svg = PreparedSvgGlyphRun(run.glyphs.size()),
                                .colr = PreparedColrGlyphRun(run.glyphs.size()),
                                .bitmap = PreparedBitmapGlyphRun(run.glyphs.size())};
@@ -523,7 +512,7 @@ std::optional<PreparedColorGlyphRun> PrepareColorGlyphRun(
     }
     if (!PrepareSingleColorGlyph(renderer, registry, fontManager, run, textEngine, runScale,
                                  runBitmapOnly, contextPaint, deviceFromLocal, textBudget,
-                                 shouldCancel, cache, glyphIndex, result)) {
+                                 shouldCancel, cache, colrReader, glyphIndex, result)) {
       return std::nullopt;
     }
   }
@@ -540,7 +529,7 @@ bool ShouldMaterializeVectorGlyph(const PreparedSvgGlyphRun& svgGlyphs,
                                   const PreparedBitmapGlyphRun& bitmapGlyphs,
                                   std::size_t glyphIndex, const TextGlyph& glyph,
                                   const GlyphFaceScale& face) {
-  return !svgGlyphs[glyphIndex] && colrGlyphs[glyphIndex].empty() && !bitmapGlyphs[glyphIndex] &&
+  return !svgGlyphs[glyphIndex] && !colrGlyphs[glyphIndex] && !bitmapGlyphs[glyphIndex] &&
          glyph.glyphIndex != 0 && !face.bitmapOnly;
 }
 
@@ -8037,14 +8026,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   /// Draw intrinsic SVG, COLR, or bitmap resources in the half-open glyph range.
+  /// COLR layers in the color of the text (palette index 0xFFFF) use its solid fill. If the fill is
+  /// a gradient or pattern, they use its solid fallback color, if it has one.
   bool drawColorGlyphRange(RendererInterface& renderer, const TextRun& run,
                            const PreparedSvgGlyphRun& svgGlyphs,
                            const PreparedColrGlyphRun& colrGlyphs,
                            PreparedBitmapGlyphRun& bitmapGlyphs, bool hasFill,
                            const css::RGBA& spanFill, bool foregroundHasSpanOpacity, double opacity,
                            std::size_t first, std::size_t end) {
-    // COLR foreground layers (palette index 0xFFFF) currently paint solid fills only on Geode;
-    // gradient/pattern foreground paint servers fall back to the resolved solid color if present.
     const std::optional<css::RGBA> foregroundFill =
         hasFill ? std::optional<css::RGBA>(spanFill) : std::nullopt;
     for (std::size_t glyphIndex = first; glyphIndex < end; ++glyphIndex) {
@@ -8055,8 +8044,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                           OpenTypeSvgGlyphPlacementTransform(glyph), opacity)) {
           return false;
         }
-      } else if (!colrGlyphs[glyphIndex].empty()) {
-        drawColrGlyphLayers(colrGlyphs[glyphIndex], foregroundFill, foregroundHasSpanOpacity,
+      } else if (colrGlyphs[glyphIndex]) {
+        drawColrGlyphLayers(*colrGlyphs[glyphIndex], foregroundFill, foregroundHasSpanOpacity,
                             opacity);
       } else if (bitmapGlyphs[glyphIndex]) {
         drawBitmapGlyph(glyph, std::move(*bitmapGlyphs[glyphIndex]), opacity);
@@ -10372,8 +10361,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// Resolves \p ref against \p geometryBounds into \p out, converting its stops into \p stops
   /// once \p charge admits them. Once the frame's stop budget or geometry budget has refused a
   /// draw, the frame draws nothing more, as on the CPU renderer, so nothing is resolved or
-  /// converted and \p out is marked refused. A gradient whose numbers cannot be evaluated counts as
-  /// a refusal for the masks if it can be seen.
+  /// converted and \p out is marked refused. A gradient whose numbers cannot be evaluated, or whose
+  /// document a limit refused, counts as a refusal for the masks if it can be seen.
   /// @param paintedPath Path that is painted, or null if it is not known.
   void resolveGradient(const components::PaintResolvedReference& ref, const Box2d& geometryBounds,
                        const Path* paintedPath, float opacity,
@@ -10392,7 +10381,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                                paint.currentColor, opacity, stops, charge);
     }
     out.refused = charge.refused;
-    if (IsGradientLost(charge, out, geometryBounds) &&
+    if ((IsContentRefused(ref) || IsGradientLost(charge, out, geometryBounds)) &&
         CanLeaveMark(ref, paint.currentColor, opacity) && isVisibleOnTarget(paintedPath)) {
       cssMaskWorkBudget->recordRefusal();
     }
@@ -13320,6 +13309,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, impl_->textMaterializationBudget->remainingDecorationWork());
   OpenTypeSvgGlyphTextCache svgGlyphCache(params.svgGlyphSelector);
+  ColrGlyphReader colrReader;
   CrossSpanEmphasisCache emphasisCache;
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
@@ -13445,10 +13435,10 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         text, runIndex);
     const double spanOpacity = TextRunOpacity(text, runIndex);
     PaintLossScope colorGlyphLosses(*impl_->cssMaskWorkBudget, spanOpacity > 0.0);
-    std::optional<PreparedColorGlyphRun> colorGlyphs =
-        PrepareColorGlyphRun(!run.stretchedTextPath, *this, registry, fontManager, run, textEngine,
-                             scale, runBitmapOnly, svgGlyphContext, impl_->deviceFromLocalTransform,
-                             *impl_->textMaterializationBudget, params.shouldCancel, svgGlyphCache);
+    std::optional<PreparedColorGlyphRun> colorGlyphs = PrepareColorGlyphRun(
+        !run.stretchedTextPath, *this, registry, fontManager, run, textEngine, scale, runBitmapOnly,
+        svgGlyphContext, impl_->deviceFromLocalTransform, *impl_->textMaterializationBudget,
+        params.shouldCancel, svgGlyphCache, colrReader);
     colorGlyphLosses.end();
     if (!colorGlyphs) {
       return;

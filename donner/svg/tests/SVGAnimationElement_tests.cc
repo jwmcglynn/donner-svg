@@ -1278,6 +1278,30 @@ TEST(SVGAnimationElementTests, VerticalAlignAnimatesThroughItsLonghandsOnly) {
   }
 }
 
+// CSS cannot interpolate between `auto` and a length, so the value changes at half the duration.
+TEST(SVGAnimationElementTests, InlineSizeToAnimationFromAutoIsDiscrete) {
+  const auto sampleAt = [](std::string_view attributes, double time) {
+    auto document =
+        ParseContent("<text " + std::string(attributes) +
+                     R"(><animate attributeName="inline-size" to="200px" dur="2s"/>A</text>)");
+    document.registry().ctx().erase<components::AnimationStyleContext>();
+    document.registry().ctx().emplace<components::AnimationStyleContext>(
+        components::AnimationStyleContext{.enabled = true});
+    const SVGElement text = document.querySelector("text").value();
+    std::ignore = text.getComputedStyle();
+
+    components::AnimationSystem().advance(document.registry(), time);
+    document.registry().remove<components::ComputedStyleComponent>(text.entityHandle().entity());
+    return text.getComputedStyle().inlineSize.get();
+  };
+
+  for (const std::string_view attributes : {"", R"(inline-size="100" style="inline-size: auto")"}) {
+    SCOPED_TRACE(attributes);
+    EXPECT_THAT(sampleAt(attributes, 0.5), Eq(std::nullopt));
+    EXPECT_THAT(sampleAt(attributes, 1.5), Optional(Lengthd(200.0, Lengthd::Unit::Px)));
+  }
+}
+
 TEST(SVGAnimationElementTests, MaskSizeToOnlyAnimationInterpolatesFromSingleLengthBase) {
   // Sample each timestamp on a fresh document because removing and recomputing
   // ComputedStyleComponent folds the animated override back into the cached base.

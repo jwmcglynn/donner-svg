@@ -95,6 +95,16 @@ export interface PresentedFrameRecord {
   deviceCompletedSerial: number;
   /** `performance.now()` when the editor first published this completion. */
   completedAtMs: number;
+  /** `performance.now()` when the frame took its input. */
+  inputSealedAtMs: number;
+  /** Counts the submitted UI frames, up to the completed one. */
+  admissionSequence: number;
+  /** Counts the UI frames that the editor held back because the submission queue was not ready. */
+  coalescedFrames: number;
+  /** UI frames submitted but not complete. */
+  framesInFlight: number;
+  /** UI frames that may be in flight at once. */
+  submissionLimit: number;
 }
 
 /**
@@ -432,6 +442,11 @@ export async function installCompositedProbe(
         submittedSerial: Number(queue.submittedSerial),
         deviceCompletedSerial: Number(queue.deviceCompletedSerial),
         completedAtMs: Number(queue.completedAtMs),
+        inputSealedAtMs: Number(queue.inputSealedAtMs),
+        admissionSequence: Number(queue.admissionSequence),
+        coalescedFrames: Number(queue.coalescedFrames),
+        framesInFlight: Number(queue.framesInFlight),
+        submissionLimit: Number(queue.submissionLimit),
       };
     };
     const matchesContentPixel = (window as unknown as {

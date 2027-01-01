@@ -686,7 +686,7 @@ TEST_F(StyleSystemTest, AnimatedUnderlineOffsetMixedUnitsUpdatesComputedStyle) {
   ASSERT_THAT(pxPctProps.textUnderlineOffset.get().has_value(), testing::IsTrue());
   EXPECT_THAT(pxPctProps.textUnderlineOffset.get()->kind,
               testing::Eq(TextUnderlineOffset::Kind::Length));
-  const Lengthd& pctOffset = pxPctProps.textUnderlineOffset.get()->value;
+  const Lengthd pctOffset = pxPctProps.textUnderlineOffset.get()->value;
   ASSERT_THAT(pctOffset.hasMathExpr(), testing::IsTrue());
   const auto bound = pctOffset.mathExpr->bindDeclaringLengths(20.0, 16.0, 20.0);
   EXPECT_THAT(bound->evaluate(Box2d::FromXYWH(0, 0, 100, 100),

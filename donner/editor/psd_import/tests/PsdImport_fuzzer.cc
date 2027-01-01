@@ -38,6 +38,7 @@ PsdImportOptions FuzzOptions() {
   options.limits.maxFilterPrimitives = 48;
   options.limits.maxDecompressedChannelBytes = 64 * 1024;
   options.limits.maxTotalDecompressedBytes = 128 * 1024;
+  options.limits.maxTotalLayerPixelBytes = 64 * 1024;
   options.limits.maxExpansionRatio = 32;
   options.limits.maxRasterEmbedPixels = 4096;
   options.limits.maxTotalRasterEmbedBytes = 64 * 1024;

@@ -25,7 +25,7 @@ struct PendingDialog {
 std::mutex dialogsMutex;
 std::unordered_map<unsigned int, PendingDialog> dialogs;
 unsigned int nextId = 1;
-constexpr std::size_t kMaximumSourceBytes = 8u * 1024u * 1024u;
+constexpr std::size_t kMaximumSourceBytes = BrowserFileDialog::kMaximumSourceBytes;
 
 // Takes ownership of the copied request strings; the browser thread releases them after decoding.
 void DispatchBrowserRequest(unsigned int id, unsigned int generation, int operation,

@@ -144,6 +144,12 @@ public:
   /// The constructor `Function`.
   JSValueConst functionConstructor() const { return functionConstructor_; }
 
+  /// Set `Symbol.iterator`, because a script can replace `Symbol` later. Takes ownership.
+  void setIteratorSymbol(JSValue symbol) { iteratorSymbol_ = symbol; }
+
+  /// The symbol `Symbol.iterator`.
+  JSValueConst iteratorSymbol() const { return iteratorSymbol_; }
+
   /// Get the object of the document. The caller owns the result.
   JSValue documentObject(JSContext* context) const { return JS_DupValue(context, documentObject_); }
 
@@ -410,6 +416,7 @@ private:
   std::array<JSClassID, kElementViewCount> viewClasses_ = {};
   JSValue documentObject_ = JS_UNDEFINED;
   JSValue functionConstructor_ = JS_UNDEFINED;
+  JSValue iteratorSymbol_ = JS_UNDEFINED;
   std::unordered_map<Entity, std::unique_ptr<Node>> nodes_;
   ScriptEvents events_;
   ScriptStyleSheets styleSheets_;

@@ -80,6 +80,25 @@ inline std::ostream& operator<<(std::ostream& os, PsdCompression compression) {
     size_t offset);
 
 /**
+ * Decode the first \p height rows of a ZIP stream that can hold more rows after them. The rest of
+ * the stream is not decoded.
+ *
+ * @param compression \ref PsdCompression::Zip or \ref PsdCompression::ZipWithPrediction.
+ * @param encoded ZIP stream (excluding the 2-byte compression header).
+ * @param width Row width in pixels.
+ * @param height Number of rows to decode.
+ * @param bitDepth Bits per sample (8 or 16).
+ * @param limits Resource limits, which apply to the decoded rows.
+ * @param totalDecompressedBytes Running counter incremented by decoded byte count.
+ * @param offset File offset for diagnostics.
+ * @return Decoded bytes in big-endian sample order.
+ */
+[[nodiscard]] Expected<std::vector<uint8_t>, PsdImportError> DecodeLeadingZipRows(
+    PsdCompression compression, std::span<const uint8_t> encoded, uint32_t width, uint32_t height,
+    uint16_t bitDepth, const PsdImportLimits& limits, size_t* totalDecompressedBytes,
+    size_t offset);
+
+/**
  * Decode PackBits RLE scanlines from a byte span into an exact row-major buffer.
  *
  * @param encoded Encoded PackBits data after the row-byte-count table.

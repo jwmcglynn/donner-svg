@@ -4659,14 +4659,16 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         # The parts' target patterns are the lanes' scope, so they are pinned like the commands.
         matrix = ("    strategy:\n      fail-fast: false\n      matrix:\n        include:\n"
                   "          - part: renderer-tests\n"
-                  "            targets: //donner/svg/renderer/tests/...\n%s"
+                  "            targets: //donner/svg/renderer/tests/...%s\n"
                   "          - part: other\n"
                   "            targets: //donner/... -//donner/svg/renderer/tests/...%s\n")
         jobs = _jobs(self.sanitizers)
         for job, parts in {
-            "asan": ("            no_leak_targets: //tools/ci:asan_no_leak_tests\n",
-                     " -//donner/svg/renderer/geode/...\n"
-                     "            no_leak_targets: //donner/svg/renderer/geode/..."),
+            "asan": ("\n            excluded_tests: //tools/ci:asan_renderer_part_exclusions",
+                     " -//donner/svg/renderer/geode/... //tools/ci:asan_geode_resvg_tests\n"
+                     "            excluded_tests: //tools/ci:asan_exclusions\n"
+                     "            no_leak_targets: //donner/svg/renderer/geode/..."
+                     " //tools/ci:asan_no_leak_tests"),
             "ubsan": ("", ""),
         }.items():
             # The comment after the matrix starts the next job key.
@@ -4674,11 +4676,13 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             self.assertEqual(jobs[job].count("matrix:"), 1, job)
         asan = _step_body(self.sanitizers, "Test //donner/... with ASan")
         for variable in ("TARGETS: ${{ matrix.targets }}",
+                         "EXCLUDED_TESTS: ${{ matrix.excluded_tests }}",
                          "NO_LEAK_TARGETS: ${{ matrix.no_leak_targets }}"):
             self.assertIn("          %s\n" % variable, asan)
-        self.assertIn('          read -ra targets <<< "${TARGETS}"\n', asan)
+        self.assertIn('          read -ra targets <<< "${TARGETS}"\n'
+                      '          read -ra no_leak_targets <<< "${NO_LEAK_TARGETS}"\n', asan)
         self.assertIn(
-            "--exclude-suite //tools/ci:asan_exclusions -- \\\n"
+            '--exclude-suite "${EXCLUDED_TESTS}" -- \\\n'
             "            bazelisk test --config=asan-lane \\\n"
             "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
             '            --build_event_json_file="${diag_root}/asan-main/bep.json" \\\n'
@@ -4687,11 +4691,14 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             asan,
         )
         self.assertIn(
-            "bazelisk test --config=asan-lane-no-leaks \\\n"
-            "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
-            '            --build_event_json_file="${diag_root}/asan-no-leaks/bep.json" \\\n'
-            "            --nobuild_event_json_file_path_conversion \\\n"
-            '            "${NO_LEAK_TARGETS}" || failed=$?\n',
+            "          if [[ ${#no_leak_targets[@]} -gt 0 ]]; then\n"
+            '            mkdir -p "${diag_root}/asan-no-leaks"\n'
+            "            bazelisk test --config=asan-lane-no-leaks \\\n"
+            "              --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
+            '              --build_event_json_file="${diag_root}/asan-no-leaks/bep.json" \\\n'
+            "              --nobuild_event_json_file_path_conversion \\\n"
+            '              -- "${no_leak_targets[@]}" || failed=$?\n'
+            "          fi\n",
             asan,
         )
         ubsan = _step_body(self.sanitizers, "Test //donner/... with UBSan")
