@@ -9819,12 +9819,14 @@ std::string LongDashTestDocument(std::string_view body) {
 
 /// A stroke draws the dashes in view, however many dashes the path has before and after them, and
 /// the frame goes on after it. Each reference is a short path whose dashes have the same positions
-/// in view. Dash edges are on whole pixels.
+/// in view. The CPU renderer draws the reference if all dash edges are on whole pixels. It covers
+/// the pixels of round edges differently, so Geode draws the reference for round dots.
 TEST_F(RendererGeodeTest, LongDashedStrokesDrawTheDashesInView) {
   struct LongDashCase {
     std::string_view label;
     std::string_view body;
     std::string_view reference;
+    bool roundEdges = false;
   };
   const std::array<LongDashCase, 12> cases = {{
       {"more_dashes_than_one_band_holds",
@@ -9832,7 +9834,8 @@ TEST_F(RendererGeodeTest, LongDashedStrokesDrawTheDashesInView) {
        R"svg(<path d="M-20 50H120" stroke-dasharray="1"/>)svg"},
       {"more_round_dots_than_one_band_holds",
        R"svg(<path d="M-20000 50H20000" stroke-linecap="round" stroke-dasharray="0 4"/>)svg",
-       R"svg(<path d="M-20 50H120" stroke-linecap="round" stroke-dasharray="0 4"/>)svg"},
+       R"svg(<path d="M-20 50H120" stroke-linecap="round" stroke-dasharray="0 4"/>)svg",
+       /*roundEdges=*/true},
       {"dash_limit_in_view", R"svg(<path d="M-655310 50H100" stroke-dasharray="5"/>)svg",
        R"svg(<path d="M-20 50H100" stroke-dasharray="5"/>)svg"},
       {"dash_limit_before_the_view",
@@ -9878,8 +9881,17 @@ TEST_F(RendererGeodeTest, LongDashedStrokesDrawTheDashesInView) {
     RendererGeode renderer = createRenderer();
     renderer.draw(*document);
     EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
-    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(),
-                                         RenderWithTinySkia(*referenceDocument),
+    RendererGeode referenceRenderer = createRenderer();
+    if (dashCase.roundEdges) {
+      referenceRenderer.draw(*referenceDocument);
+    }
+    const RendererBitmap reference = dashCase.roundEdges ? referenceRenderer.takeSnapshot()
+                                                         : RenderWithTinySkia(*referenceDocument);
+    if (dashCase.roundEdges) {
+      EXPECT_THAT(PixelAt(reference, 96, 100), RgbaEq(255, 0, 0, 255)) << "in a dot";
+      EXPECT_THAT(PixelAt(reference, 100, 100), IsTransparent()) << "between two dots";
+    }
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), reference,
                                          "long_dashed_stroke_" + std::string(dashCase.label),
                                          editor::tests::PixelmatchIdentityParams());
   }
