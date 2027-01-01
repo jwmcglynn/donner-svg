@@ -1862,7 +1862,9 @@ std::variant<std::vector<uint8_t>, UrlLoaderError> ResourceManagerContext::fetch
   const size_t prechargedCredit = PeekPrechargedCredit(&prechargedExternalBytes_, url);
   size_t remainingBytesForUrl = remainingResourceBytes_ + prechargedCredit;
   UrlLoader urlLoader(cachedLoader, UrlLoader::kDefaultMaximumResourceSize, &remainingBytesForUrl);
+  const bool wasFetching = std::exchange(isFetchingSvgFile_, true);
   auto result = urlLoader.fromUri(url);
+  isFetchingSvgFile_ = wasFetching;
   charged = remainingResourceBytes_ + prechargedCredit - remainingBytesForUrl;
   FinalizePrechargedBudget(&prechargedExternalBytes_, url, remainingResourceBytes_,
                            remainingBytesForUrl, prechargedCredit,
@@ -2036,7 +2038,9 @@ bool ResourceManagerContext::needsPaintServerRequest(const RcString& url) const 
   // INVARIANT: A limit that is already reached is no reason to wait. The file is then refused,
   // which the contents of a mask must show.
   const bool isWithinLimits = remainingResourceFetchAttempts_ > 0 && remainingResourceBytes_ > 0;
-  return isWithinLimits || hasDeferredInFlightFetch(url);
+  // INVARIANT: While the loader runs, it can have the last request that is allowed. A drawing that
+  // it starts then must wait for the answer and not refuse the file.
+  return isWithinLimits || isFetchingSvgFile_ || hasDeferredInFlightFetch(url);
 }
 
 bool ResourceManagerContext::deferPaintServerDocument(const Reference& reference) {

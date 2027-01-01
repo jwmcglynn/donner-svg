@@ -726,6 +726,9 @@ private:
   /// Whether paint referred to another file in this pass.
   bool paintServerFilesUsed_ = false;
 
+  /// Whether \ref fetchSvgFile is running. Its loader can draw this document.
+  bool isFetchingSvgFile_ = false;
+
   /// See \ref hasMissedPaintServers. The authored references by the URL of their document.
   VectorMap<RcString, RcString> missedPaintServers_;
 

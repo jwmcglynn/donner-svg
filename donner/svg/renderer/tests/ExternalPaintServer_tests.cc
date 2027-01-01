@@ -1800,6 +1800,27 @@ TEST(ExternalPaintServerFileTests, MaskShowsNothingAfterTooManyRequests) {
   }
 }
 
+/// The loader draws the document while it answers the last request that is allowed.
+TEST(ExternalPaintServerFileTests, ADrawingInTheLastRequestDoesNotRefuseTheFile) {
+  constexpr size_t kLimit =
+      components::ResourceManagerContext::kDefaultMaximumExternalFetchAttempts;
+  std::string content;
+  for (size_t i = 0; i + 1 < kLimit; ++i) {
+    content += "<rect x=\"-9\" width=\"3\" height=\"3\" fill=\"url(missing" + std::to_string(i) +
+               ".svg#g)\"/>";
+  }
+  const std::string gradient = Linear("red", "blue");
+  const auto server = ServerWith({{"paint.svg", Svg("", gradient)}});
+  SVGDocument document = ParseWithFiles(Host(content + kFileRect), server);
+  server->onRequest = [&] {
+    if (server->requests.back() == "paint.svg") {
+      Draw(document);
+    }
+  };
+  ExpectDraws(document, gradient + kLocalRect, "file_last_request");
+  EXPECT_THAT(server->requests, SizeIs(kLimit));
+}
+
 /// The application has the file only after the first frames, and gives the document a new loader.
 TEST(ExternalPaintServerFileTests, AFileThatArrivesLaterReachesTheNextFrame) {
   const std::string gradient = Linear("red", "blue");
