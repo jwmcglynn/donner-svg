@@ -470,7 +470,7 @@ use_repo(python, "python_3_12")
 # Toolchain
 #
 
-bazel_dep(name = "toolchains_llvm", version = "1.13.0", dev_dependency = True)
+bazel_dep(name = "toolchains_llvm", version = "1.15.0", dev_dependency = True)
 
 # Local toolchains_llvm patches: compile-input header declarations, worker toolchain paths, and
 # interface stubs for shared library links.
