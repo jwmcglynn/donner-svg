@@ -1596,6 +1596,21 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "geometry_resize",
+    srcs = ["GeometryResize.cc"],
+    hdrs = ["GeometryResize.h"],
+    deps = [
+        ":element_dependents",
+        "//donner/base",
+        "//donner/base/parser",
+        "//donner/base/xml",
+        "//donner/css",
+        "//donner/svg",
+        "//donner/svg/internal:transient_transform",
+    ],
+)
+
+donner_cc_library(
     name = "select_tool",
     srcs = ["SelectTool.cc"],
     hdrs = ["SelectTool.h"],

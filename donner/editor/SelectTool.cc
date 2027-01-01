@@ -186,14 +186,13 @@ struct InlineStyleTransformBaseline {
 };
 
 InlineStyleTransformBaseline CaptureInlineStyleTransformBaseline(const svg::SVGElement& element) {
-  const svg::internal::CssTransformCascade transformCascade =
+  const svg::internal::CssCascade transformCascade =
       svg::internal::ClassifyCssCascadedTransform(element);
   const std::optional<RcString> sourceStyleAttributeValue = element.withReadAccess(
       [&element](svg::DocumentReadAccess&, EntityHandle) { return element.getAttribute("style"); });
   return InlineStyleTransformBaseline{
-      .writesToInlineStyle = transformCascade != svg::internal::CssTransformCascade::None,
-      .writesImportantInlineStyle =
-          transformCascade == svg::internal::CssTransformCascade::Important,
+      .writesToInlineStyle = transformCascade != svg::internal::CssCascade::None,
+      .writesImportantInlineStyle = transformCascade == svg::internal::CssCascade::Important,
       .sourceStyleAttributeValue = sourceStyleAttributeValue,
   };
 }

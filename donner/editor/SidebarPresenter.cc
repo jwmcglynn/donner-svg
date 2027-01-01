@@ -2829,11 +2829,10 @@ SidebarPresenter::TransformEditState SidebarPresenter::captureTransformBaseline(
     state.parentFromDocument = state.documentFromParent.inverse();
   }
   state.sourceTransformAttributeValue = element.getAttribute("transform");
-  const svg::internal::CssTransformCascade transformCascade =
+  const svg::internal::CssCascade transformCascade =
       svg::internal::ClassifyCssCascadedTransform(element);
-  state.writesToInlineStyle = transformCascade != svg::internal::CssTransformCascade::None;
-  state.writesImportantInlineStyle =
-      transformCascade == svg::internal::CssTransformCascade::Important;
+  state.writesToInlineStyle = transformCascade != svg::internal::CssCascade::None;
+  state.writesImportantInlineStyle = transformCascade == svg::internal::CssCascade::Important;
   state.sourceStyleAttributeValue = element.getAttribute("style");
   state.unitViewBox = PercentReference(app.document().document());
   state.unitFontMetrics = TypedUnitFontMetrics(app.document().document().svgElement(), element);
