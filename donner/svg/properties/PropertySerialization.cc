@@ -28,9 +28,11 @@ namespace donner::svg {
 
 namespace {
 
-/// How the parts of a value get their canonical text. Every rule writes keywords and units in
-/// lowercase. A length that `calc()` gives without relative units becomes its result.
+/// How the parts of a value get their canonical text. Every rule writes URLs with quotes. Every
+/// rule except \c Url writes keywords and units in lowercase. A length that `calc()` gives without
+/// relative units becomes its result.
 enum class TextRule {
+  Url,             ///< Nothing but a URL changes.
   Keyword,         ///< Nothing else changes.
   Length,          ///< Zero gets the unit `px`.
   Size,            ///< Every number gets the unit `px`.
@@ -87,8 +89,11 @@ std::optional<TextRule> RuleOf(std::string_view name) {
   if (const TextRule* rule = kRules.find(name)) {
     return *rule;
   }
-  return PropertyRegistry::keywordValues(name).empty() ? std::nullopt
-                                                       : std::optional(TextRule::Keyword);
+  if (!PropertyRegistry::keywordValues(name).empty()) {
+    return TextRule::Keyword;
+  }
+  return PropertyRegistry::isSupportedPropertyName(name) ? std::optional(TextRule::Url)
+                                                         : std::nullopt;
 }
 
 css::ComponentValue ComponentFrom(std::string_view text) {
@@ -208,8 +213,32 @@ css::ComponentValue CanonicalMath(const css::ComponentValue& value) {
   return ComponentFrom("calc(" + SerializeLength(length.result()) + ")");
 }
 
+/// The canonical form of \p value if it is a URL: the function `url()` with a string.
+std::optional<css::ComponentValue> CanonicalUrl(const css::ComponentValue& value) {
+  css::Function result("url", FileOffset::Offset(0));
+  if (const auto* url = value.tryGetToken<css::Token::Url>()) {
+    result.values.emplace_back(css::Token(css::Token::String(url->value), 0));
+    return css::ComponentValue(std::move(result));
+  }
+  if (!value.is<css::Function>() || !value.get<css::Function>().name.equalsLowercase("url")) {
+    return std::nullopt;
+  }
+  result.values = value.get<css::Function>().values;
+  std::erase_if(result.values, [](const css::ComponentValue& argument) {
+    return argument.isToken<css::Token::Whitespace>();
+  });
+  return css::ComponentValue(std::move(result));
+}
+
 css::ComponentValue CanonicalComponent(TextRule rule, const css::ComponentValue& value) {
   ++ComponentReads();
+  // SPEC: CSSOM, "serialize a URL": `url("` and the escaped text of a string.
+  if (auto url = CanonicalUrl(value)) {
+    return std::move(*url);
+  }
+  if (rule == TextRule::Url) {
+    return value;
+  }
   if (const auto* ident = value.tryGetToken<css::Token::Ident>()) {
     return css::ComponentValue(
         css::Token(css::Token::Ident(RcString(StringUtils::ToLowerAscii(ident->value))), 0));

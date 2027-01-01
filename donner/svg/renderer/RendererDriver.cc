@@ -5396,7 +5396,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     }
 
     if (shouldCullEarlyLeaf(registry, instance, style, subtreeMarkers_)) {
-      components::ScopedFontResourceRender::recordDraw(registry, entity, /*culled=*/true);
+      skipCulledLeaf(view, registry, instance, entity);
       popEndedSubtrees(subtreeMarkers_, entity);
       continue;
     }
@@ -6685,7 +6685,7 @@ void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& 
   }
 
   if (shouldCullEarlyLeaf(registry, instance, style, localDeferred)) {
-    components::ScopedFontResourceRender::recordDraw(registry, entity, /*culled=*/true);
+    skipCulledLeaf(view, registry, instance, entity);
     popEndedSubtrees(localDeferred, entity);
     return;
   }
@@ -8333,6 +8333,20 @@ void RendererDriver::skipPatternContent(RenderingInstanceView& view, Registry& r
       registry.get<components::RenderingInstanceComponent>(ref.subtreeInfo->firstRenderedEntity)
               .drawOrder > instance.drawOrder) {
     skipDrawnContent(view, registry, *ref.subtreeInfo);
+  }
+}
+
+void RendererDriver::skipCulledLeaf(RenderingInstanceView& view, Registry& registry,
+                                    const components::RenderingInstanceComponent& instance,
+                                    Entity entity) {
+  components::ScopedFontResourceRender::recordDraw(registry, entity, /*culled=*/true);
+  // INVARIANT: The content of a pattern follows the shape in draw order. Without this, the
+  // traversal would draw it as a part of the document.
+  for (const components::ResolvedPaintServer* paint :
+       {&instance.resolvedFill, &instance.resolvedStroke}) {
+    if (const components::PaintResolvedReference* pattern = DrawnPattern(*paint)) {
+      skipPatternContent(view, registry, instance, *pattern);
+    }
   }
 }
 
