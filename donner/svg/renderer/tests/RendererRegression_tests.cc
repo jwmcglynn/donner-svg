@@ -27136,6 +27136,68 @@ TEST_F(RendererRegressionTests, MaskIgnoresLostAnimationsOfOtherElements) {
   }
 }
 
+/// An animation that never runs changes nothing, so no limit can take its value away. That is one
+/// with a condition that fails, and one inside an element of another namespace. An animation that
+/// lost its attributes can have had such a condition, but no one knows, so it counts as lost.
+TEST_F(RendererRegressionTests, MaskIgnoresALostAnimationThatNeverRuns) {
+  const std::string tooManyAnimations =
+      "<g>" + RepeatJoined("<set/>", components::AnimationResourceBudget::kMaximumAnimations, "") +
+      "</g>";
+  components::DocumentResourceFamilyBudget::Limits fewPayloadBytes;
+  fewPayloadBytes.parsedPayloadBytes = kFewPayloadBytes;
+  // Past the limit on their number it is not known which animations have started. Without the
+  // attributes of `#a` it is not known when those that wait for it start.
+  enum class Limit { Count, Attributes };
+  struct Case {
+    std::string_view label;
+    std::string_view animations;
+    Limit limit;
+    bool isLost;
+  };
+  for (const Case& c : {
+           Case{"never_run_past_the_count",
+                R"svg(<set requiredExtensions="urn:none" href="#b" attributeName="x" to="0"/>
+                      <x:g xmlns:x="urn:x"><set href="#b" attributeName="x" to="0"/></x:g>)svg",
+                Limit::Count, false},
+           // A condition of the group does not keep an animation in it from running.
+           Case{"in_a_group_past_the_count",
+                R"svg(<g requiredExtensions="urn:none">
+                      <set href="#b" attributeName="x" to="0"/></g>)svg",
+                Limit::Count, true},
+           Case{"condition",
+                R"svg(<set requiredExtensions="urn:none" begin="a.begin" href="#b"
+                      attributeName="x" to="0"/>)svg",
+                Limit::Attributes, false},
+           Case{"other_namespace",
+                R"svg(<x:g xmlns:x="urn:x"><set begin="a.begin" href="#b"
+                      attributeName="x" to="0"/></x:g>)svg",
+                Limit::Attributes, false},
+           Case{"lost_condition",
+                R"svg(<set LONG requiredExtensions="urn:none" attributeName="x" to="0"/>)svg",
+                Limit::Attributes, true},
+           Case{"in_a_group",
+                R"svg(<g requiredExtensions="urn:none"><set begin="a.begin" href="#b"
+                      attributeName="x" to="0"/></g>)svg",
+                Limit::Attributes, true},
+       }) {
+    SCOPED_TRACE(c.label);
+    const bool hasTooMany = c.limit == Limit::Count;
+    const std::string source = WithContentAtTheEnd(
+        SourceWithMask(R"svg(<defs><g><set id="a" LONG attributeName="fill" to="red"/></g></defs>
+                             <rect width="64" height="64" fill="white"/>
+                             <rect id="b" x="40" width="24" height="64">)svg" +
+                       std::string(c.animations) + "</rect>"),
+        hasTooMany ? tooManyAnimations : "");
+    SVGDocument document = ParseSvgWithFiles(
+        WithLongAttributes(source), {},
+        hasTooMany ? components::DocumentResourceFamilyBudget::Limits() : fewPayloadBytes);
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(c.isLost ? 0 : 40), c.label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// Source of two halves of a green square. Each half has its own mask, which shows `#b` of
 /// \p definitions on white. Both occurrences of `#b` use the same tree of a pattern or marker.
 std::string SourceWithTwoMasksOfOneElement(std::string_view definitions) {
@@ -27156,21 +27218,25 @@ SVGDocument ParseSvgWithoutLongAttributes(std::string_view source) {
   return ParseSvgWithFiles(WithLongAttributes(source), {}, limits);
 }
 
-/// Each occurrence of an element must count a loss in the pattern or marker that they share, and
-/// none of them may count one in a pattern that it does not show.
-TEST_F(RendererRegressionTests, MasksWithTheSameElementCountALossInItsPatternOrMarkerAlike) {
-  constexpr std::string_view kLostPaint = R"svg(
+/// A pattern `#p` and a marker `#k` of black boxes that lost a part of their paint.
+constexpr std::string_view kLostPaint = R"svg(
       <linearGradient id="lost" LONG><stop/></linearGradient>
       <pattern id="p" patternUnits="userSpaceOnUse" width="64" height="64">
         <rect width="64" height="64" fill="url(#lost)"/></pattern>
       <marker id="k" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="64">
         <rect width="24" height="64" fill="url(#lost)"/></marker>)svg";
-  constexpr std::string_view kLostAnimation = R"svg(
+
+/// The same that lost an animation.
+constexpr std::string_view kLostAnimation = R"svg(
       <pattern id="p" patternUnits="userSpaceOnUse" width="64" height="64">
         <rect width="64" height="64"><set LONG attributeName="stroke" to="black"/></rect></pattern>
       <marker id="k" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="64">
         <rect width="24" height="64"><set LONG attributeName="stroke" to="black"/></rect>
       </marker>)svg";
+
+/// Each occurrence of an element must count a loss in the pattern or marker that they share, and
+/// none of them may count one in a pattern that it does not show.
+TEST_F(RendererRegressionTests, MasksWithTheSameElementCountALossInItsPatternOrMarkerAlike) {
   for (const std::string_view definitions : {kLostPaint, kLostAnimation}) {
     for (const std::string_view element :
          {R"svg(<path id="b" d="M40 0H64V64H40Z" fill="url(#p)"/>)svg",
@@ -27182,38 +27248,164 @@ TEST_F(RendererRegressionTests, MasksWithTheSameElementCountALossInItsPatternOrM
 
   constexpr std::string_view kNotShown =
       R"svg(<path id="b" d="M40 0H64V64H40Z" stroke="url(#p)" stroke-width="0"/>)svg";
-  const std::string notShown = std::string(kLostPaint) + std::string(kNotShown);
-  SVGDocument masked = ParseSvgWithoutLongAttributes(SourceWithTwoMasksOfOneElement(notShown));
-  for (const RendererBitmap& frame : DrawThreeFrames(masked)) {
-    editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "pattern_not_shown",
-                                         editor::tests::PixelmatchIdentityParams());
-  }
-  SVGDocument direct = ParseSvgWithoutLongAttributes(
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg" + notShown +
-      R"svg(</defs><use href="#b"/><use href="#b" x="-40"/></svg>)svg");
-  const RendererBitmap expected = ImageOf(R"svg(<path d="M40 0H64V64H40ZM0 0H24V64H0Z"/>)svg");
-  for (const RendererBitmap& frame : DrawThreeFrames(direct)) {
-    editor::tests::CompareBitmapToBitmap(frame, expected, "pattern_not_shown_without_a_mask",
-                                         editor::tests::PixelmatchIdentityParams());
+  for (const std::string_view definitions : {kLostPaint, kLostAnimation}) {
+    SCOPED_TRACE(definitions);
+    const std::string notShown = std::string(definitions) + std::string(kNotShown);
+    SVGDocument masked = ParseSvgWithoutLongAttributes(SourceWithTwoMasksOfOneElement(notShown));
+    for (const RendererBitmap& frame : DrawThreeFrames(masked)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(40), "pattern_not_shown",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+    SVGDocument direct = ParseSvgWithoutLongAttributes(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg" +
+        notShown + R"svg(</defs><use href="#b"/><use href="#b" x="-40"/></svg>)svg");
+    const RendererBitmap expected = ImageOf(R"svg(<path d="M40 0H64V64H40ZM0 0H24V64H0Z"/>)svg");
+    for (const RendererBitmap& frame : DrawThreeFrames(direct)) {
+      editor::tests::CompareBitmapToBitmap(frame, expected, "pattern_not_shown_without_a_mask",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
-/// A lost animation is not a lost reference. Each occurrence of an element has the same marks for
-/// what the pattern that they share lost.
-TEST_F(RendererRegressionTests, OccurrencesOfAnElementHaveTheSameMarksForALossInTheirPattern) {
+/// Something that uses the pattern `#p`, and whether it shows the pattern.
+struct PatternUse {
+  std::string_view label;
+  std::string_view content;
+  bool isShown;
+};
+
+/// A document with a mask of a white rectangle, a black box from 40 on, and the content of \p use,
+/// which adds only black to the box. The pattern `#p` lost an animation.
+SVGDocument DocumentWithMaskOf(const PatternUse& use) {
+  return ParseSvgWithoutLongAttributes(
+      SourceWithMask(std::string(kLostAnimation) + R"svg(<rect width="64" height="64" fill="white"/>
+                                          <rect x="40" width="24" height="64"/>)svg" +
+                     std::string(use.content)));
+}
+
+/// A mask lacks nothing if a pattern that it does not show lost an animation.
+TEST_F(RendererRegressionTests, MaskCountsALossInAPatternOnlyWhereItIsShown) {
+  for (const PatternUse& use : {
+           PatternUse{"stroke", R"svg(<path d="M52 0V64" stroke="url(#p)" stroke-width="8"/>)svg",
+                      true},
+           PatternUse{"stroke_without_width",
+                      R"svg(<path d="M52 0V64" stroke="url(#p)" stroke-width="0"/>)svg", false},
+           PatternUse{"transparent_stroke",
+                      R"svg(<path d="M52 0V64" stroke="url(#p)" stroke-opacity="0"/>)svg", false},
+           PatternUse{"transparent_fill",
+                      R"svg(<rect x="40" width="24" height="64" fill="url(#p)"
+                            fill-opacity="0"/>)svg",
+                      false},
+           PatternUse{"context_fill",
+                      R"svg(<defs><rect id="c" x="40" width="24" height="64"
+                            fill="context-fill"/></defs><use href="#c" fill="url(#p)"/>)svg",
+                      true},
+           PatternUse{"context_paints_that_are_not_shown",
+                      R"svg(<defs><path id="c" d="M40 0H64V64H40Z" fill="context-fill"
+                            fill-opacity="0" stroke="context-stroke" stroke-width="0"/></defs>
+                            <use href="#c" fill="url(#p)" stroke="url(#p)"/>)svg",
+                      false},
+           PatternUse{"pattern_in_a_pattern",
+                      R"svg(<pattern id="q" patternUnits="userSpaceOnUse" width="64" height="64">
+                            <rect width="64" height="64" fill="url(#p)"/></pattern>
+                            <rect x="40" width="24" height="64" fill="url(#q)"/>)svg",
+                      true},
+           PatternUse{"pattern_that_its_pattern_does_not_show",
+                      R"svg(<pattern id="q" patternUnits="userSpaceOnUse" width="64" height="64">
+                            <rect width="64" height="64" stroke="url(#p)" stroke-width="0"/>
+                            </pattern><rect x="40" width="24" height="64" fill="url(#q)"/>)svg",
+                      false},
+           PatternUse{"pattern_in_a_pattern_that_is_not_shown",
+                      R"svg(<pattern id="q" patternUnits="userSpaceOnUse" width="64" height="64">
+                            <rect width="64" height="64" fill="url(#p)"/></pattern>
+                            <rect x="40" width="24" height="64" fill="url(#q)"
+                            fill-opacity="0"/>)svg",
+                      false},
+       }) {
+    SCOPED_TRACE(use.label);
+    SVGDocument document = DocumentWithMaskOf(use);
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(use.isShown ? 0 : 40), use.label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// The same for the glyphs and the lines of a text.
+TEST_F(RendererRegressionTests, MaskCountsALossInAPatternOfATextOnlyWhereItIsShown) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const PatternUse& use : {
+           PatternUse{"glyphs",
+                      R"svg(<text x="44" y="40" font-size="16" fill="url(#p)">a</text>)svg", true},
+           PatternUse{"glyphs_of_a_span",
+                      R"svg(<text x="44" y="40" font-size="16"><tspan
+                            fill="url(#p)">a</tspan></text>)svg",
+                      true},
+           PatternUse{"line",
+                      R"svg(<text x="44" y="40" font-size="16" fill="url(#p)"
+                            text-decoration="underline"><tspan fill="black">a</tspan></text>)svg",
+                      true},
+           PatternUse{"glyphs_and_line_that_are_transparent",
+                      R"svg(<text x="44" y="40" font-size="16" fill="url(#p)" fill-opacity="0"
+                            text-decoration="underline">a</text>)svg",
+                      false},
+           PatternUse{"stroke_without_width",
+                      R"svg(<text x="44" y="40" font-size="16" stroke="url(#p)" stroke-width="0"
+                            text-decoration="underline">a</text>)svg",
+                      false},
+           PatternUse{"stroke_of_a_span_without_width",
+                      R"svg(<text x="44" y="40" font-size="16"><tspan stroke="url(#p)"
+                            stroke-width="0" text-decoration="underline">a</tspan></text>)svg",
+                      false},
+       }) {
+    SCOPED_TRACE(use.label);
+    SVGDocument document = DocumentWithMaskOf(use);
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(use.isShown ? 0 : 40), use.label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A pattern can lose the animation that gives its tile a place. Nothing of the content is drawn
+/// then, and the loss counts all the same.
+TEST_F(RendererRegressionTests, MaskWithAPatternThatLostTheAnimationOfItsPlaceHidesItsElement) {
+  for (const bool refused : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "refused=" << refused);
+    components::DocumentResourceFamilyBudget::Limits limits;
+    if (refused) {
+      limits.parsedPayloadBytes = kFewPayloadBytes;
+    }
+    SVGDocument document = ParseSvgWithFiles(
+        WithLongAttributes(SourceWithMask(
+            R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="64" height="64"
+                    patternTransform="scale(0)"><animateTransform LONG
+                    attributeName="patternTransform" type="scale" from="1" to="1" dur="9s"/>
+                    <rect width="64" height="64"/></pattern>
+                  <rect width="64" height="64" fill="white"/>
+                  <rect x="40" width="24" height="64" fill="url(#p)"/>)svg")),
+        {}, limits);
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(refused ? 0 : 40),
+                                           "pattern_without_a_place",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// No occurrence of an element has a mark for what the content of its pattern lost, because only
+/// the renderer knows whether the element shows the pattern.
+TEST_F(RendererRegressionTests, OccurrencesOfAnElementHaveNoMarksForALossInTheirPattern) {
   struct Case {
     std::string_view label;
     std::string_view patternContent;
-    bool lacksAnimation;
   };
   for (const Case& c : {Case{"paint",
                              R"svg(<linearGradient id="lost" LONG><stop/></linearGradient>
-                                   <rect width="8" height="8" fill="url(#lost)"/>)svg",
-                             false},
+                                   <rect width="8" height="8" fill="url(#lost)"/>)svg"},
                         Case{"animation",
                              R"svg(<rect width="8" height="8">
-                                   <set LONG attributeName="fill" to="red"/></rect>)svg",
-                             true}}) {
+                                   <set LONG attributeName="fill" to="red"/></rect>)svg"}}) {
     SCOPED_TRACE(c.label);
     SVGDocument document = ParseSvgWithoutLongAttributes(
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
@@ -27232,8 +27424,8 @@ TEST_F(RendererRegressionTests, OccurrencesOfAnElementHaveTheSameMarksForALossIn
         marks.emplace_back(instance.lacksReference, instance.lacksAnimation);
       }
     }
-    EXPECT_THAT(marks, testing::ElementsAre(testing::Pair(false, c.lacksAnimation),
-                                            testing::Pair(false, c.lacksAnimation)));
+    EXPECT_THAT(marks,
+                testing::ElementsAre(testing::Pair(false, false), testing::Pair(false, false)));
   }
 }
 
