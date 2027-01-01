@@ -127,6 +127,12 @@ TEST(ReplaceFineDashes, RepeatsAnOddNumberOfLengths) {
   EXPECT_THAT(Replace({3e-3, 1e-3, 2e-3}), IsReplacedBy(0.5));
 }
 
+TEST(DashPatternLength, RepeatsAnOddNumberOfLengths) {
+  EXPECT_THAT(DashPatternLength(std::vector<double>{3.0, 1.0}), Eq(4.0));
+  EXPECT_THAT(DashPatternLength(std::vector<double>{3.0, 1.0, 2.0}), Eq(12.0));
+  EXPECT_THAT(DashPatternLength({}), Eq(0.0));
+}
+
 TEST(ReplaceFineDashes, KeepsDashesThatCanBeSeen) {
   const std::vector<double> dashes = {0.1, 0.03};
   EXPECT_THAT(Replace(dashes), Keeps(dashes));
