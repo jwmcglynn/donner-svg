@@ -813,47 +813,6 @@ TEST(ExternalPaintServerTests, DrawsADocumentThatOtherThreadsUse) {
   ExpectDraws(document, gradient + content + "url(#g)\"/>", "concurrent");
 }
 
-/// The parser of an application runs only while the document is not locked.
-TEST(ExternalPaintServerTests, UsesTheParserOfTheApplicationUnlessTheDocumentIsLocked) {
-  const std::string gradient = Linear("red", "blue");
-  const std::string content = "<rect width=\"32\" height=\"32\" fill=\"";
-  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
-    if (!kThreadingEnabled && mode == ThreadingMode::ConcurrentDom) {
-      continue;
-    }
-    const bool locked = mode == ThreadingMode::ConcurrentDom;
-    SCOPED_TRACE(testing::Message() << "locked " << locked);
-    int calls = 0;
-    const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
-    SVGDocument::Settings settings;
-    settings.resourceFamilyBudget = family;
-    settings.svgParseCallback =
-        [&calls, family](const std::vector<uint8_t>& bytes,
-                         ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
-      ++calls;
-      SVGDocument::Settings childSettings;
-      childSettings.processingMode = ProcessingMode::SecureStatic;
-      childSettings.resourceFamilyBudget = family;
-      auto parsed =
-          parser::SVGParser::ParseSVG(std::string(bytes.begin(), bytes.end()), warnings,
-                                      parser::SVGParser::Options(), std::move(childSettings));
-      return parsed.hasError() ? std::nullopt : std::make_optional(parsed.result().handle());
-    };
-    SVGDocument document =
-        Parse(Host(content + PaintUrl(gradient) + " lime\"/>"), std::move(settings));
-    document.setThreadingMode(mode);
-    ParseWarningSink warnings;
-    Renderer renderer;
-    renderer.draw(document, warnings);
-    CompareBitmapToBitmap(
-        renderer.takeSnapshot(),
-        DrawHost(locked ? content + "lime\"/>" : gradient + content + "url(#g)\"/>"),
-        "external_paint_application_parser", PixelmatchIdentityParams());
-    EXPECT_EQ(calls, locked ? 0 : 1);
-    EXPECT_THAT(warnings.warnings(), SizeIs(locked ? 1 : 0));
-  }
-}
-
 /// SVG 2 requires secure static mode for a document that a style property references.
 TEST(ExternalPaintServerTests, RefusesAParserThatIsNotSecureStatic) {
   const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
@@ -949,6 +908,180 @@ TEST(ExternalPaintServerTests, TheParserOfTheApplicationCanUseTheDocument) {
                           PixelmatchIdentityParams());
   }
   EXPECT_EQ(calls, 1);
+}
+
+/// The parser of the application runs only while the document is not locked and its render tree is
+/// not being built. The first frame is complete.
+TEST(ExternalPaintServerTests, UsesTheParserOfTheApplicationWithoutTheLock) {
+  const std::string gradient = Linear("red", "blue");
+  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    if (!kThreadingEnabled && mode == ThreadingMode::ConcurrentDom) {
+      continue;
+    }
+    SCOPED_TRACE(testing::Message() << "concurrent " << (mode == ThreadingMode::ConcurrentDom));
+    const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+    SVGDocument* host = nullptr;
+    int calls = 0;
+    SVGDocument::Settings settings;
+    settings.resourceFamilyBudget = family;
+    settings.svgParseCallback = [&](const std::vector<uint8_t>& bytes, ParseWarningSink& warnings) {
+      ++calls;
+      EXPECT_FALSE(host->handle()->currentThreadHasAccess());
+      UseDocumentInCallback(*host);
+      return ParseForCallback(bytes, warnings, family);
+    };
+    SVGDocument document = Parse(Host(kCallbackContent), std::move(settings));
+    document.setThreadingMode(mode);
+    host = &document;
+    Get(document, "#shape").setAttribute("fill", PaintUrl(gradient) + " lime");
+
+    SVGDocument expected = Parse(Host(gradient + kCallbackContent));
+    Get(expected, "#shape").setAttribute("fill", "url(#g)");
+    Get(expected, "#other").setAttribute("width", "20");
+    ParseWarningSink warnings;
+    for (int frame = 0; frame < 3; ++frame) {
+      Renderer renderer;
+      renderer.draw(document, warnings);
+      CompareBitmapToBitmap(renderer.takeSnapshot(), Draw(expected),
+                            "external_paint_application_parser", PixelmatchIdentityParams());
+    }
+    EXPECT_EQ(calls, 1);
+    EXPECT_THAT(warnings.warnings(), IsEmpty());
+  }
+}
+
+/// A thread that keeps the document locked gets the fallback. The next frame without the lock calls
+/// the parser.
+TEST(ExternalPaintServerTests, ALockedDocumentWaitsForTheParserOfTheApplication) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
+  const std::string gradient = Linear("red", "blue");
+  const std::string content = "<rect width=\"32\" height=\"32\" fill=\"";
+  const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+  int calls = 0;
+  SVGDocument::Settings settings;
+  settings.resourceFamilyBudget = family;
+  settings.svgParseCallback = [&](const std::vector<uint8_t>& bytes, ParseWarningSink& warnings) {
+    ++calls;
+    return ParseForCallback(bytes, warnings, family);
+  };
+  SVGDocument document =
+      Parse(Host(content + PaintUrl(gradient) + " lime\"/>"), std::move(settings));
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  {
+    const DocumentWriteAccess access = document.writeAccess();
+    for (int frame = 0; frame < 2; ++frame) {
+      ExpectDraws(document, content + "lime\"/>", "parser_locked");
+    }
+    EXPECT_EQ(calls, 0);
+  }
+  for (int frame = 0; frame < 2; ++frame) {
+    ExpectDraws(document, gradient + content + "url(#g)\"/>", "parser_unlocked");
+  }
+  EXPECT_EQ(calls, 1);
+}
+
+/// A document that cannot be used is parsed once, and warned about once.
+TEST(ExternalPaintServerTests, AsksTheParserOfTheApplicationOnceForAnUnusableDocument) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
+  const std::string content = "<rect width=\"32\" height=\"32\" fill=\"";
+  for (const bool isParsed : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "is parsed " << isParsed);
+    int calls = 0;
+    SVGDocument::Settings settings;
+    settings.svgParseCallback =
+        [&](const std::vector<uint8_t>& bytes,
+            ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+      ++calls;
+      if (!isParsed) {
+        warnings.add(ParseDiagnostic::Warning("Not parsed", FileOffset::Offset(0)));
+        return std::nullopt;
+      }
+      // Not in secure static mode.
+      return Parse(std::string(bytes.begin(), bytes.end())).handle();
+    };
+    SVGDocument document =
+        Parse(Host(content + PaintUrl(Linear("red", "blue")) + " lime\"/>"), std::move(settings));
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);
+    ParseWarningSink warnings;
+    for (int frame = 0; frame < 3; ++frame) {
+      Renderer renderer;
+      renderer.draw(document, warnings);
+      CompareBitmapToBitmap(renderer.takeSnapshot(), DrawHost(content + "lime\"/>"),
+                            "external_paint_parser_unusable", PixelmatchIdentityParams());
+    }
+    EXPECT_EQ(calls, 1);
+    EXPECT_THAT(warnings.warnings(), SizeIs(1));
+  }
+}
+
+/// The document that the parser of the application returned has such a parser too. It reads an
+/// image while neither document is locked, and never under a lock that the caller of the drawing
+/// holds.
+TEST(ExternalPaintServerTests, TheParserOfAnotherDocumentRunsWithoutTheLocks) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
+  const auto image = [](std::string_view color) {
+    return DataUrl(Svg("", "<rect width=\"9\" height=\"9\" fill=\"" + std::string(color) + "\"/>"));
+  };
+  const std::string gradient = Linear("red", "blue");
+  const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+  SVGDocument* host = nullptr;
+  std::optional<SVGDocument> kept;
+  int imageCalls = 0;
+  const SVGDocument::SvgParseCallback parseImage = [&](const std::vector<uint8_t>& bytes,
+                                                       ParseWarningSink& warnings) {
+    ++imageCalls;
+    EXPECT_FALSE(host->handle()->currentThreadHasAccess());
+    EXPECT_FALSE(kept->handle()->currentThreadHasAccess());
+    return ParseForCallback(bytes, warnings, family);
+  };
+  SVGDocument::Settings settings;
+  settings.resourceFamilyBudget = family;
+  settings.svgParseCallback = [&](const std::vector<uint8_t>& bytes, ParseWarningSink& warnings) {
+    auto document = ParseForCallback(bytes, warnings, family, parseImage);
+    if (document) {
+      kept.emplace(SVGDocument::CreateFromHandle(*document));
+      kept->setThreadingMode(ThreadingMode::ConcurrentDom);
+    }
+    return document;
+  };
+  SVGDocument document = Parse(Host(kCallbackContent), std::move(settings));
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  host = &document;
+  Get(document, "#shape")
+      .setAttribute("fill", PaintUrl(gradient + "<image id=\"i\" width=\"9\" height=\"9\" href=\"" +
+                                     image("red") + "\"/>"));
+  const auto expectShape = [&](std::string_view startColor, std::string_view label) {
+    SVGDocument expected = Parse(Host(Linear(startColor, "blue") + kCallbackContent));
+    Get(expected, "#shape").setAttribute("fill", "url(#g)");
+    CompareBitmapToBitmap(Draw(document), Draw(expected), "external_paint_" + std::string(label),
+                          PixelmatchIdentityParams());
+  };
+  for (int frame = 0; frame < 2; ++frame) {
+    expectShape("red", "nested_parser");
+  }
+  ASSERT_TRUE(kept.has_value());
+  EXPECT_EQ(imageCalls, 1);
+
+  Get(*kept, "#g > stop").setAttribute("stop-color", "lime");
+  Get(*kept, "#i").setAttribute("href", image("lime"));
+  // An edit of the other document is drawn with the next change of this one.
+  Get(document, "#shape").setAttribute("class", "first");
+  {
+    const DocumentWriteAccess access = document.writeAccess();
+    expectShape("red", "nested_parser_locked");
+  }
+  EXPECT_EQ(imageCalls, 1);
+  Get(document, "#shape").setAttribute("class", "second");
+  for (int frame = 0; frame < 2; ++frame) {
+    expectShape("lime", "nested_parser_unlocked");
+  }
+  EXPECT_EQ(imageCalls, 2);
 }
 
 /// The application keeps the document that its parser returned, and adds an image to it. That
@@ -1456,6 +1589,39 @@ TEST(ExternalPaintServerFileTests, PaintsLikeAGradientInTheDocument) {
       }
       EXPECT_THAT(server->requests, ElementsAre("lib/paint.svg"));
     }
+  }
+}
+
+/// The loader and the parser of the application both run without the lock, and the first frame is
+/// complete.
+TEST(ExternalPaintServerFileTests, UsesTheParserOfTheApplicationWithoutTheLock) {
+  const std::string gradient = Linear("red", "blue");
+  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    if (!kThreadingEnabled && mode == ThreadingMode::ConcurrentDom) {
+      continue;
+    }
+    SCOPED_TRACE(testing::Message() << "concurrent " << (mode == ThreadingMode::ConcurrentDom));
+    const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+    const auto server = ServerWith({{"paint.svg", Svg("", gradient)}});
+    SVGDocument* host = nullptr;
+    int calls = 0;
+    SVGDocument::Settings settings;
+    settings.resourceFamilyBudget = family;
+    settings.resourceLoader = std::make_unique<RecordingLoader>(server);
+    settings.svgParseCallback = [&](const std::vector<uint8_t>& bytes, ParseWarningSink& warnings) {
+      ++calls;
+      EXPECT_FALSE(host->handle()->currentThreadHasAccess());
+      return ParseForCallback(bytes, warnings, family);
+    };
+    SVGDocument document = Parse(Host(kFileRect), std::move(settings));
+    document.setThreadingMode(mode);
+    host = &document;
+    server->onRequest = [&] { EXPECT_FALSE(document.handle()->currentThreadHasAccess()); };
+    for (int frame = 0; frame < 3; ++frame) {
+      ExpectDraws(document, gradient + kLocalRect, "file_application_parser");
+    }
+    EXPECT_EQ(calls, 1);
+    EXPECT_THAT(server->requests, ElementsAre("paint.svg"));
   }
 }
 

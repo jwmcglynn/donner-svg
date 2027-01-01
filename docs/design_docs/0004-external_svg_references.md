@@ -105,9 +105,10 @@ application edited it or the media settings changed. Elements that an `<feImage>
 instances only during the drawing, so the pass looks up their paint in advance, also for the elements
 that a `<use>` among them copies.
 
-In `ThreadingMode::ConcurrentDom`, the loader must also not run while the document is locked, so the
-files stay recorded. `RendererDriver::acquireWriteAccessWithPrefetchedResources` fetches them before
-the next pass, and a fetched file invalidates the rendering instances and the stored filter images.
+In `ThreadingMode::ConcurrentDom`, the loader and the parser of the application must also not run
+while the document is locked, so the references stay recorded.
+`RendererDriver::acquireWriteAccessWithPrefetchedResources` fetches and parses the documents before
+the next pass, and each of them invalidates the rendering instances and the stored filter images.
 `RendererDriver::draw` and `captureRenderSnapshot` repeat the pass at once, so their first frame is
 complete. A caller that holds the lock itself, `drawInterruptibly` and `Renderer::renderElement`
 paint the fallback until the next frame.

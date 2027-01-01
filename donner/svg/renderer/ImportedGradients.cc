@@ -146,6 +146,22 @@ void PrepareDocument(const Registry& host, Registry& document) {
   context.ensureComputedComponents(disabledSink);
 }
 
+/// Call \ref PrepareDocument for \p document outside a pass of \p host. Returns false if that must
+/// wait until \p host is not locked.
+bool PrepareMissedDocument(const Registry& host, const ResourceManagerContext& hostResources,
+                           const SVGDocumentHandle& document) {
+  const DocumentWriteAccess access = document->write();
+  const auto* resources = access.registry().ctx().find<ResourceManagerContext>();
+  // INVARIANT: No parser of the application runs while the host is locked. `RendererDriver` loads
+  // the images of the document before it takes the lock.
+  if (hostResources.isParserBlockedByWriteAccess() && resources != nullptr &&
+      resources->canCallParserForImages()) {
+    return false;
+  }
+  PrepareDocument(host, access.registry());
+  return true;
+}
+
 /// Whether \p document lost a style sheet to a limit.
 bool HasLostStylesheetIn(const std::optional<SVGDocumentHandle>& document) {
   if (!document) {
@@ -322,13 +338,15 @@ bool ImportedGradients::LoadMissed(Registry& registry, ParseWarningSink& warning
       documents.push_back(std::move(*document));
     }
   }
+  bool changed = !missed.empty();
   for (const SVGDocumentHandle& document : documents) {
-    const DocumentWriteAccess access = document->write();
-    PrepareDocument(registry, access.registry());
+    changed |= PrepareMissedDocument(registry, *resources, document);
   }
   store->isLoading = false;
-  resources->markPaintServersLoaded();
-  return true;
+  if (changed) {
+    resources->markPaintServersLoaded();
+  }
+  return changed;
 }
 
 std::optional<ResolvedReference> ImportedGradients::Acquire(Registry& registry,

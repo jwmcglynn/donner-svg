@@ -211,15 +211,17 @@ public:
     RcString viewId;
     std::optional<SvgViewSpec> viewSpec;  ///< View that the document displays instead.
     std::string externalUseUrl;           ///< URL of a file for a `<use>` element, otherwise empty.
+    RcString paintServerHref;             ///< Reference of a `fill` or `stroke`, otherwise empty.
 
     std::optional<SVGDocumentHandle> document;  ///< Result of \ref parseSvgFile.
     ParseWarningSink warnings;                  ///< Warnings of \ref parseSvgFile.
   };
 
   /**
-   * Load the images, and the external documents of `<use>` elements, whose content is available
-   * without the application, up to the first SVG file that the application has to parse. Does
-   * nothing if the library parses SVG files, because its parser may run under write access.
+   * Load the images, the external documents of `<use>` elements, and the documents that \ref
+   * deferPaintServerDocument recorded, whose content is available without the application, up to
+   * the first SVG file that the application has to parse. Does nothing if the library parses SVG
+   * files, because its parser may run under write access.
    *
    * The result is charged to the limits of the document. Pass it to \ref parseSvgFile and
    * \ref commitSvgFile, and repeat this until it returns no file.
@@ -401,13 +403,21 @@ public:
   bool deferPaintServerDocument(const Reference& reference);
 
   /// Whether \ref deferPaintServerDocument recorded anything in the current pass. \ref
-  /// collectPendingExternalFetches collects the files among it, and committing one invalidates the
-  /// rendering instances.
+  /// collectPendingExternalFetches collects the files among it, and \ref collectPendingSvgFile the
+  /// documents for the parser of the application. Committing one invalidates the rendering
+  /// instances.
   bool hasMissedPaintServers() const { return !missedPaintServers_.empty(); }
 
   /// Get the references that the current pass recorded, and forget them. Returns none while this
   /// thread holds write access, because nothing can be loaded then.
   std::vector<Reference> takeMissedPaintServers();
+
+  /// Whether the parser belongs to the application, and must wait until the document is not locked.
+  bool isParserBlockedByWriteAccess() const;
+
+  /// Whether computing the styles and the layout of this document can call the parser of the
+  /// application, because an image is not loaded yet.
+  bool canCallParserForImages() const;
 
   /// Change \ref contentGeneration, because paint can look different now.
   void markPaintServersLoaded() { paintServerGeneration_ = NextCacheGeneration(); }
@@ -554,8 +564,21 @@ private:
                                                             const RcString& key,
                                                             ParseWarningSink& warningSink);
 
-  /// Whether the parser belongs to the application, and must wait until the document is not locked.
-  bool isParserBlockedByWriteAccess() const;
+  /// Get the content of \p url for \ref parsePaintServerDocument, or warn that there is none.
+  std::optional<std::vector<uint8_t>> readPaintServerDocument(const RcString& url,
+                                                              const RcString& key,
+                                                              ParseWarningSink& warningSink);
+
+  /// Collect the next recorded document of a paint server that the application has to parse, for
+  /// \ref collectPendingSvgFile.
+  std::optional<PendingSvgFile> collectPendingPaintServer(ParseWarningSink& warningSink);
+
+  /// Remember that the document that \p reference names cannot be used, and warn if the reason is a
+  /// limit or an unescaped '#'.
+  void rememberPaintServerFailure(const Reference& reference, ParseWarningSink& warningSink);
+
+  /// Make the next pass update everything that was drawn with the fallback of a paint server.
+  void invalidatePaintServerInstances();
 
   /// Call \ref warnAboutPaintServerLimit if a limit of \p cache or the limit on resource bytes is
   /// reached. Returns whether one is.

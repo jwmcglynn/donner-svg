@@ -57,7 +57,7 @@ public:
    *
    * @param registry Registry of the referencing document.
    * @param warningSink Receives a warning for each document that cannot be used.
-   * @return Whether there were any. The pass must then be repeated.
+   * @return Whether it loaded or prepared any. The pass must then be repeated.
    */
   static bool LoadMissed(Registry& registry, ParseWarningSink& warningSink);
 
