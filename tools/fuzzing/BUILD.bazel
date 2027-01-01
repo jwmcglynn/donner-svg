@@ -5,6 +5,7 @@ py_test(
     size = "medium",
     srcs = [
         "crash_reporter.py",
+        "fuzzer_sandbox.py",
         "manage_corpus.py",
         "run_continuous_fuzz.py",
         "tests/test_reporting_safety.py",

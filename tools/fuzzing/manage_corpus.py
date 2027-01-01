@@ -33,6 +33,7 @@ from typing import Optional
 
 # Re-use discovery from the runner
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fuzzer_sandbox import fuzzer_command, fuzzer_environment
 from run_continuous_fuzz import (
     REPO_ROOT,
     STATE_DIR,
@@ -60,6 +61,25 @@ def find_latest_run() -> Optional[Path]:
         if r.is_dir() and (r / "run_report.json").exists():
             return r
     return None
+
+
+def _replace_corpus(merged_files: list[Path], corpus_dir: Path) -> None:
+    """Replace a corpus. A failed copy, for example on a full disk, changes nothing."""
+    corpus_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".replace-", dir=corpus_dir.parent) as tmp:
+        staged = Path(tmp) / "new"
+        staged.mkdir()
+        for f in merged_files:
+            shutil.copy2(f, staged / f.name)
+        old = Path(tmp) / "old"
+        if corpus_dir.exists():
+            os.replace(corpus_dir, old)
+        try:
+            os.replace(staged, corpus_dir)
+        except OSError:
+            if old.exists():
+                os.replace(old, corpus_dir)
+            raise
 
 
 def minimize_target(
@@ -103,31 +123,23 @@ def minimize_target(
         merge_output = Path(tmp) / "merged"
         merge_output.mkdir()
 
-        # Build the merge command: output_corpus input_corpus1 [input_corpus2 ...]
-        cmd = [
-            str(target.binary_path),
-            "-merge=1",
-            str(merge_output),
-        ]
-
-        # Add run corpus as input
-        if run_corpus_dir.is_dir() and result["before_run"] > 0:
-            cmd.append(str(run_corpus_dir))
-
-        # Add existing persistent corpus as input
-        if persistent_target_dir.is_dir() and result["before_persistent"] > 0:
-            cmd.append(str(persistent_target_dir))
-
-        # Add in-tree corpus as input (to preserve seed coverage)
-        if target.corpus_dir and target.corpus_dir.is_dir():
-            cmd.append(str(target.corpus_dir))
-
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=300,  # 5 minute timeout for merge
-        )
+        # The output directory comes first, then the run, persistent and in-tree corpora. The
+        # in-tree corpus keeps the coverage of the seeds.
+        inputs = [run_corpus_dir] if result["before_run"] > 0 else []
+        inputs += [persistent_target_dir] if result["before_persistent"] > 0 else []
+        inputs += [target.corpus_dir] if target.corpus_dir and target.corpus_dir.is_dir() else []
+        try:
+            proc = subprocess.run(
+                fuzzer_command(target.binary_path, ["-merge=1", merge_output, *inputs],
+                               repo=REPO_ROOT, read_only=inputs, writable=[merge_output]),
+                env=fuzzer_environment(target.binary_path),
+                capture_output=True,
+                text=True,
+                timeout=300,  # 5 minute timeout for merge
+            )
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
+            result["status"] = f"error ({type(e).__name__})"
+            return result
 
         if proc.returncode != 0:
             result["status"] = f"error (exit code {proc.returncode})"
@@ -137,14 +149,15 @@ def minimize_target(
                     print(f"    {line}")
             return result
 
-        # Replace persistent corpus with merged result
-        if persistent_target_dir.exists():
-            shutil.rmtree(persistent_target_dir)
-        persistent_target_dir.mkdir(parents=True, exist_ok=True)
-
         merged_files = [f for f in merge_output.iterdir() if f.is_file()]
-        for f in merged_files:
-            shutil.copy2(f, persistent_target_dir / f.name)
+        if not merged_files:
+            result["status"] = "error (the merge kept no input)"
+            return result
+        try:
+            _replace_corpus(merged_files, persistent_target_dir)
+        except OSError as e:
+            result["status"] = f"error (the old corpus stays: {e})"
+            return result
 
         result["after"] = len(merged_files)
 

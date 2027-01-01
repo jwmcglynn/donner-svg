@@ -2,9 +2,12 @@
 #
 # Trigger script for continuous fuzzing of Donner.
 #
-# Designed to be called by a systemd timer (every 30 minutes) or cron.
-# Checks if main has new commits since the last run and enforces a minimum
+# Designed to be called by entrypoint.sh or by a scheduler. Checks if the
+# checkout has another commit than the last run and enforces a minimum
 # interval between runs (default: 2 hours).
+#
+# Fuzzes the commit that is checked out. The caller updates the checkout: this
+# script never changes it, because other work may use it.
 #
 # Usage:
 #   ./trigger_fuzz.sh                  # Normal operation
@@ -14,12 +17,15 @@
 #
 # Environment variables:
 #   FUZZ_MIN_INTERVAL   Minimum seconds between runs (default: 7200 = 2 hours)
-#   FUZZ_REPO_DIR       Path to the donner repo (default: script's repo root)
+#   FUZZ_REPO_DIR       Checkout to fuzz, without local changes
+#                       (default: script's repo root)
 #   FUZZ_STATE_DIR      State directory (default: ~/.donner-fuzz)
 #   FUZZ_WORKERS        Number of parallel fuzzers (default: 8)
 #   FUZZ_FUZZER_TIME    Max time per fuzzer in seconds (default: 900 = 15 min)
 #   FUZZ_PLATEAU        Plateau timeout in seconds (default: 120 = 2 min)
 #   FUZZ_MAX_TOTAL      Max total run time in seconds (default: 3600 = 1 hour)
+#   FUZZ_SANDBOX        Set to "1" to run fuzzers in a sandbox (needs bwrap).
+#                       Crashes are filed on GitHub only with the sandbox.
 #   FUZZ_LOG_DIR        Log directory (default: $FUZZ_STATE_DIR/trigger-logs)
 #   FUZZ_QUIET_MODE     When host contention is detected: "reduce" (default),
 #                       "skip" (don't fuzz at all), or "ignore" (full speed)
@@ -52,6 +58,8 @@ FUZZ_QUIET_MAX_TOTAL="${FUZZ_QUIET_MAX_TOTAL:-1800}"
 FUZZ_LOAD_THRESHOLD="${FUZZ_LOAD_THRESHOLD:-0}"
 FUZZ_STEAL_THRESHOLD="${FUZZ_STEAL_THRESHOLD:-10}"
 
+export FUZZ_REPO_DIR FUZZ_STATE_DIR
+
 TIMESTAMP_FILE="$FUZZ_STATE_DIR/last_run_timestamp"
 COMMIT_FILE="$FUZZ_STATE_DIR/last_run_commit"
 LOCK_FILE="$FUZZ_STATE_DIR/trigger.lock"
@@ -64,7 +72,7 @@ for arg in "$@"; do
         --force) FORCE=1 ;;
         --dry-run) DRY_RUN=1 ;;
         --help|-h)
-            head -25 "$0" | grep '^#' | sed 's/^# \?//'
+            head -28 "$0" | grep '^#' | sed 's/^# \?//'
             exit 0
             ;;
     esac
@@ -89,24 +97,13 @@ die() {
 
 acquire_lock() {
     mkdir -p "$FUZZ_STATE_DIR"
-    if [ -f "$LOCK_FILE" ]; then
-        local lock_pid
-        lock_pid=$(cat "$LOCK_FILE" 2>/dev/null || echo "")
-        if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
-            log "Another trigger is running (PID $lock_pid). Exiting."
-            exit 0
-        fi
-        log "Stale lock file found (PID $lock_pid not running). Removing."
-        rm -f "$LOCK_FILE"
+    # The kernel releases the lock when this process ends, however it ends.
+    exec 9>>"$LOCK_FILE"
+    if ! flock --nonblock 9; then
+        log "Another trigger is running. Exiting."
+        exit 0
     fi
-    echo $$ > "$LOCK_FILE"
 }
-
-release_lock() {
-    rm -f "$LOCK_FILE"
-}
-
-trap release_lock EXIT
 
 # ---------------------------------------------------------------------------
 # Eligibility checks
@@ -133,25 +130,27 @@ check_rate_limit() {
     return 0
 }
 
+read_checkout() {
+    # Sets CURRENT_HEAD. A crash is only useful with the commit that it belongs to.
+    CURRENT_HEAD=$(git -C "$FUZZ_REPO_DIR" rev-parse HEAD) || die "No checkout at $FUZZ_REPO_DIR"
+    local changes
+    changes=$(git -C "$FUZZ_REPO_DIR" status --porcelain) || die "Cannot read $FUZZ_REPO_DIR"
+    if [ -n "$changes" ]; then
+        die "The checkout has local changes, so its commit does not name what would be fuzzed"
+    fi
+}
+
 check_new_commits() {
     if [ "$FORCE" -eq 1 ]; then
         log "Commit check bypassed (--force)"
         return 0
     fi
 
-    # Fetch latest main
-    log "Fetching origin/main..."
-    git -C "$FUZZ_REPO_DIR" fetch origin main --quiet 2>/dev/null || {
-        log "WARNING: git fetch failed, proceeding with local state"
-    }
-
-    local current_head last_commit
-    current_head=$(git -C "$FUZZ_REPO_DIR" rev-parse origin/main 2>/dev/null || \
-                   git -C "$FUZZ_REPO_DIR" rev-parse main)
+    local last_commit
     last_commit=$(cat "$COMMIT_FILE" 2>/dev/null || echo "")
 
-    if [ "$current_head" = "$last_commit" ]; then
-        log "No new commits on main (HEAD: ${current_head:0:12})"
+    if [ "$CURRENT_HEAD" = "$last_commit" ]; then
+        log "No new commits (HEAD: ${CURRENT_HEAD:0:12})"
         return 1
     fi
 
@@ -159,8 +158,8 @@ check_new_commits() {
         log "First run - no previous commit recorded"
     else
         local count
-        count=$(git -C "$FUZZ_REPO_DIR" rev-list --count "$last_commit".."$current_head" 2>/dev/null || echo "?")
-        log "New commits on main: ${count} commits since ${last_commit:0:12} (HEAD: ${current_head:0:12})"
+        count=$(git -C "$FUZZ_REPO_DIR" rev-list --count "$last_commit".."$CURRENT_HEAD" 2>/dev/null || echo "?")
+        log "New commits: ${count} since ${last_commit:0:12} (HEAD: ${CURRENT_HEAD:0:12})"
     fi
     return 0
 }
@@ -289,54 +288,43 @@ check_quiet_hours() {
 # ---------------------------------------------------------------------------
 
 run_fuzzing() {
-    local current_head
-    current_head=$(git -C "$FUZZ_REPO_DIR" rev-parse origin/main 2>/dev/null || \
-                   git -C "$FUZZ_REPO_DIR" rev-parse main)
-    local now
-    now=$(date +%s)
-
-    # Update checkout to latest main
-    log "Updating repo to ${current_head:0:12}..."
-    git -C "$FUZZ_REPO_DIR" checkout main --quiet 2>/dev/null || true
-    git -C "$FUZZ_REPO_DIR" pull --ff-only --quiet 2>/dev/null || {
-        log "WARNING: git pull failed, running on current state"
-    }
+    # Written first, so that a run that fails at once is not repeated at once.
+    date +%s > "$TIMESTAMP_FILE"
 
     # Set up logging
     mkdir -p "$FUZZ_LOG_DIR"
     local log_file="$FUZZ_LOG_DIR/$(date '+%Y%m%d-%H%M%S').log"
 
     log "Starting fuzzing run..."
+    log "  Commit: ${CURRENT_HEAD:0:12}"
     log "  Workers: $FUZZ_WORKERS"
     log "  Fuzzer time: ${FUZZ_FUZZER_TIME}s"
     log "  Plateau timeout: ${FUZZ_PLATEAU}s"
     log "  Max total time: ${FUZZ_MAX_TOTAL}s"
     log "  Log file: $log_file"
 
-    # Run the fuzzer with minimize
+    # A failed run can have found crashes too, so both steps always run.
+    local fuzz_exit=0 report_exit=0
     python3 "$SCRIPT_DIR/run_continuous_fuzz.py" \
         --workers="$FUZZ_WORKERS" \
         --fuzzer-time="$FUZZ_FUZZER_TIME" \
         --plateau-timeout="$FUZZ_PLATEAU" \
         --max-total-time="$FUZZ_MAX_TOTAL" \
         --minimize \
-        2>&1 | tee "$log_file"
+        9>&- 2>&1 | tee "$log_file" || fuzz_exit=${PIPESTATUS[0]}
 
-    local fuzz_exit=${PIPESTATUS[0]}
-
-    # Process crashes
     log "Processing crashes..."
-    python3 "$SCRIPT_DIR/crash_reporter.py" report --latest 2>&1 | tee -a "$log_file"
+    python3 "$SCRIPT_DIR/crash_reporter.py" report --latest \
+        9>&- 2>&1 | tee -a "$log_file" || report_exit=${PIPESTATUS[0]}
 
-    # Record successful run
-    echo "$now" > "$TIMESTAMP_FILE"
-    echo "$current_head" > "$COMMIT_FILE"
-
-    log "Run complete (exit code: $fuzz_exit)"
-    log "  Commit: ${current_head:0:12}"
+    log "Run complete (fuzzing: $fuzz_exit, crash report: $report_exit)"
     log "  Log: $log_file"
+    if [ "$fuzz_exit" -ne 0 ] || [ "$report_exit" -ne 0 ]; then
+        return 1
+    fi
 
-    return $fuzz_exit
+    # The next run skips this commit.
+    echo "$CURRENT_HEAD" > "$COMMIT_FILE"
 }
 
 # ---------------------------------------------------------------------------
@@ -349,6 +337,7 @@ main() {
     log "  State: $FUZZ_STATE_DIR"
 
     acquire_lock
+    read_checkout
 
     # Check eligibility
     local eligible=1

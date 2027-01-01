@@ -1,7 +1,7 @@
 # Donner Continuous Fuzzing
 
 Long-lived Docker container that continuously fuzzes all Donner parser
-targets, files GitHub Issues for crashes, and maintains a growing corpus.
+targets, confirms the crashes that it finds, and maintains a growing corpus.
 
 No repo clone needed on the host — Docker pulls everything from GitHub.
 
@@ -11,7 +11,6 @@ No repo clone needed on the host — Docker pulls everything from GitHub.
 
 - Docker Engine 24+ with Compose V2
 - At least 8 CPU cores and 16 GB RAM available for the container
-- (Optional) A GitHub personal access token for crash issue filing
 
 ### 1. Download the compose file and create data directory
 
@@ -21,18 +20,7 @@ curl -O https://raw.githubusercontent.com/jwmcglynn/donner-svg/main/tools/fuzzin
 mkdir -p fuzz-data/donner
 ```
 
-### 2. (Optional) Set up crash reporting
-
-To have crashes automatically filed as GitHub Issues, create a token at
-https://github.com/settings/tokens with `repo` scope, then uncomment
-the `GH_TOKEN` line in `docker-compose.yml`:
-
-```yaml
-environment:
-  - GH_TOKEN=ghp_your_token_here
-```
-
-### 3. Start
+### 2. Start
 
 ```sh
 docker compose up -d
@@ -41,21 +29,21 @@ docker compose up -d
 That's it. Docker will:
 
 1. Build the fuzzing image (pulls Dockerfile from GitHub, installs
-   Bazel + clang + gh CLI)
+   Bazel + clang)
 2. Start a long-lived container that loops every 30 minutes:
    - Clones the donner repo on first start (incremental fetches after)
    - Checks for new commits on `main`
    - Builds all fuzzer targets with ASAN + libFuzzer
    - Runs all fuzzers in parallel until coverage plateaus
    - Minimizes and merges the corpus
-   - Reports any new crashes via GitHub Issues
+   - Replays the crashes and logs those that it can confirm
 3. If the host is under load (CPU steal > 10%), automatically reduces
    to 2 workers
 
 The first run takes longer (~5-10 min) to clone and build from scratch.
 Subsequent runs use the Bazel cache and only rebuild what changed.
 
-### 4. Verify it's running
+### 3. Verify it's running
 
 ```sh
 docker compose logs -f donner
@@ -111,6 +99,20 @@ docker compose run --rm donner-once
 docker compose exec donner python3 tools/fuzzing/crash_reporter.py list
 ```
 
+### File a crash
+
+The container files no issues and needs no credential. Print the issue for
+each confirmed crash, and file it by hand:
+
+```sh
+docker compose exec donner python3 tools/fuzzing/crash_reporter.py report --latest --dry-run
+```
+
+`crash_reporter.py report` files issues itself only with `FUZZ_SANDBOX=1`. The
+fuzzers then run under [bubblewrap](https://github.com/containers/bubblewrap),
+with no network, home folder or credentials, next to a `gh` that is logged in.
+That works on a Linux host. A container usually may not create the sandbox.
+
 ### Corpus stats
 
 ```sh
@@ -158,7 +160,6 @@ FUZZ_WORKERS=4 FUZZ_MAX_TOTAL=7200 docker compose up -d
 | `FUZZ_QUIET_MODE` | `reduce` | `reduce`, `skip`, or `ignore` when host is busy |
 | `FUZZ_QUIET_WORKERS` | 2 | Workers in quiet mode |
 | `FUZZ_STEAL_THRESHOLD` | 10 | CPU steal % that triggers quiet mode |
-| `GH_TOKEN` | (unset) | GitHub token for crash issue filing |
 
 ## Adding more repos
 
@@ -214,8 +215,8 @@ applies to all).
 │  Docker container (donner-fuzz)                  │
 │                                                  │
 │  entrypoint.sh (loop every 30 min)               │
+│    ├─ git fetch, reset to origin/main            │
 │    └─ trigger_fuzz.sh                            │
-│         ├─ git fetch origin main                 │
 │         ├─ check: new commits? rate limit?       │
 │         ├─ check: CPU steal (quiet hours)        │
 │         ├─ run_continuous_fuzz.py --minimize      │
@@ -224,9 +225,9 @@ applies to all).
 │         │    ├─ plateau detection → stop early   │
 │         │    └─ corpus minimize (post-run)        │
 │         └─ crash_reporter.py report --latest     │
-│              ├─ reproduce crashes                │
+│              ├─ replay each crash twice          │
 │              ├─ deduplicate by stack signature   │
-│              └─ gh issue create (if GH_TOKEN)    │
+│              └─ log what is confirmed            │
 │                                                  │
 │  Volumes:                                        │
 │    /home/fuzzer/.donner-fuzz  (state)            │

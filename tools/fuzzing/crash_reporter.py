@@ -1,70 +1,111 @@
 #!/usr/bin/env python3
-"""Crash detection, deduplication, and reporting for Donner continuous fuzzing.
+"""Crash confirmation and reporting for Donner continuous fuzzing.
 
-Processes crash artifacts from fuzzing runs, reproduces them to capture stack
-traces, deduplicates by stack signature, and files GitHub Issues via `gh` CLI.
+Replays the crash inputs of a run twice, recognizes crashes that were reported before, and files
+one GitHub issue for each new crash through the `gh` CLI. Whatever is not confirmed, or must not be
+published, stays on this machine and is listed with the reason.
 
 Usage:
-    # Process crashes from the latest run:
-    python3 tools/fuzzing/crash_reporter.py report --latest
-
-    # Process a specific run:
-    python3 tools/fuzzing/crash_reporter.py report --run-dir=~/.donner-fuzz/runs/20260406-203045
-
-    # Dry run (detect and dedup but don't file issues):
+    # Confirm the crashes of the latest run and print the issues without filing them:
     python3 tools/fuzzing/crash_reporter.py report --latest --dry-run
+
+    # Confirm and file the crashes of one run. Filing needs the sandbox:
+    FUZZ_SANDBOX=1 python3 tools/fuzzing/crash_reporter.py report \
+        --run-dir=~/.donner-fuzz/runs/20260406-203045
 
     # Show known crashes:
     python3 tools/fuzzing/crash_reporter.py list
 """
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 import re
-import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fuzzer_sandbox import (
+    fuzzer_command,
+    fuzzer_environment,
+    sandbox_enabled,
+    symbolizer_path,
+)
 from run_continuous_fuzz import (
     REPO_ROOT,
     STATE_DIR,
     FuzzerTarget,
-    discover_targets,
     build_targets,
+    discover_targets,
+    file_sha256,
+    source_revision,
 )
-from manage_corpus import find_latest_run, RUNS_DIR
+from manage_corpus import find_latest_run
 
 
 KNOWN_CRASHES_FILE = STATE_DIR / "known_crashes.json"
 CONFIG_FILE = STATE_DIR / "config.json"
 
-# Regex for parsing ASAN/UBSAN stack frames
-# Example: #0 0x5555557a1234 in FunctionName /path/to/file.cc:42:13
-FRAME_RE = re.compile(
-    r"#(\d+)\s+0x[0-9a-f]+\s+in\s+(\S+)\s+(\S+)"
+REPO = "jwmcglynn/donner-svg"
+MAX_ISSUES_PER_RUN = 5
+# An issue body holds at most 65,536 characters, and base64 adds a third to the input.
+MAX_PUBLISHED_INPUT_BYTES = 24 * 1024
+# A submission without an answer may have reached GitHub. Later runs see the issue in the list.
+PENDING_TIMEOUT = timedelta(hours=1)
+SIGNATURE_FRAMES = 5
+
+REPORT_START_RE = re.compile(
+    r"ERROR: (?:AddressSanitizer|UndefinedBehaviorSanitizer|LeakSanitizer|libFuzzer):"
+    r"|: runtime error: ")
+FRAME_RE = re.compile(r"#(\d+)\s+0x[0-9a-f]+\s+in\s+(.+)")
+# What follows the function: a source path, or "(binary+0x12) (BuildId: ...)".
+FRAME_LOCATION_RE = re.compile(r"\s+(?:/|\(\S+\+0x|[\w.+/-]+:\d+)")
+FUZZ_ENTRY_POINT = "LLVMFuzzerTestOneInput"
+
+# Functions that report or start a crash. They are on the stack of unrelated crashes too.
+IGNORED_FUNCTIONS = {
+    "abort", "calloc", "free", "gsignal", "main", "malloc", "raise", "realloc", "_start",
+}
+IGNORED_FUNCTION_PREFIXES = (
+    "__asan_",
+    "__assert_fail",
+    "__clang_call_terminate",
+    "__cxa_",
+    "__gnu_cxx::__verbose_terminate_handler",
+    "__GI_",
+    "__interceptor_",
+    "__libc_start_",
+    "__lsan_",
+    "__pthread_kill",
+    "__restore_rt",
+    "__sanitizer_",
+    "__ubsan_",
+    "_sigtramp",
+    "fuzzer::",
+    "operator delete",
+    "operator new",
+    "pthread_kill",
+    "std::__terminate",
+    "std::terminate",
 )
 
-# Frames to exclude from stack signatures (common runtime/fuzzer frames)
-IGNORE_FRAME_PREFIXES = (
-    "__asan_",
-    "__ubsan_",
-    "__sanitizer_",
-    "__interceptor_",
-    "__GI_",
-    "__libc_start_",
-    "fuzzer::Fuzzer::",
-    "fuzzer::RunOneTest",
-    "LLVMFuzzerTestOneInput",
-    "main(",
-    "_start",
-)
+# The first word of a sanitizer's report, where it does not name the fault by itself.
+FAULT_NAMES = {
+    "attempting": "bad-free",
+    "allocator": "out-of-memory",
+    "deadly": "deadly-signal",
+    "detected": "memory-leak",
+    "fuzz": "fuzz-target-exited",
+    "requested": "allocation-size-too-big",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -79,11 +120,15 @@ class CrashInfo:
         self.crash_file: Path = Path()
         self.crash_type: str = "unknown"  # crash, timeout, oom, leak
         self.signal: str = ""
-        self.stack_trace: str = ""
         self.stack_frames: list[str] = []
         self.signature: str = ""
         self.commit: str = ""
-        self.binary_path: Path = Path()
+        self.binary_sha256: str = ""
+        self.input_bytes: bytes = b""
+        # The input crashed the same binary twice in the same way.
+        self.confirmed: bool = False
+        # Both replays ran in the sandbox.
+        self.isolated: bool = False
 
     @property
     def top_frame(self) -> str:
@@ -108,49 +153,80 @@ def classify_crash_type(filename: str) -> str:
     return "unknown"
 
 
-def parse_stack_trace(stderr: str) -> tuple[str, list[str], str]:
-    """Parse a sanitizer stack trace from fuzzer stderr.
+def function_name(frame: str) -> str:
+    """The qualified name without arguments, which can differ between builds and hosts."""
+    protected = frame.replace("(anonymous namespace)", "{anonymous}")
+    protected = protected.replace("operator()", "operator{call}")
+    name = protected.split("(", 1)[0].strip()
+    return name.replace("{anonymous}", "(anonymous namespace)").replace("{call}", "()")
 
-    Returns (full_trace, filtered_frames, signal_info).
+
+def _is_ignored(function: str) -> bool:
+    name = function_name(function)
+    return name in IGNORED_FUNCTIONS or name.startswith(IGNORED_FUNCTION_PREFIXES)
+
+
+def parse_stack_trace(stderr: str) -> tuple[str, list[str], str]:
+    """Parse the first sanitizer or libFuzzer report in a fuzzer's stderr.
+
+    Returns (trace, frames, signal): the lines of the report, the functions of its first stack that
+    belong to the crash, and the line that names the fault. A report can hold more stacks, for
+    example of the allocation, and libFuzzer can print a second report. Neither counts.
     """
-    lines = stderr.splitlines()
     trace_lines = []
     frames = []
     signal = ""
-    in_trace = False
-
-    for line in lines:
-        # Detect start of stack trace
-        if "ERROR:" in line and ("AddressSanitizer" in line or "UndefinedBehaviorSanitizer" in line):
-            in_trace = True
-            trace_lines.append(line)
-            # Extract signal/error type
+    stack_done = False
+    for line in stderr.splitlines():
+        if not frames and REPORT_START_RE.search(line):
             signal = line.strip()
+        elif not signal:
             continue
-
+        trace_lines.append(line)
         if "SUMMARY:" in line:
-            trace_lines.append(line)
-            in_trace = False
+            break
+
+        match = FRAME_RE.match(line.strip())
+        stack_done = stack_done or bool(match and frames and match.group(1) == "0")
+        if not match or stack_done:
             continue
-
-        if in_trace:
-            trace_lines.append(line)
-            m = FRAME_RE.match(line.strip())
-            if m:
-                func_name = m.group(2)
-                # Filter out noise frames
-                if any(func_name.startswith(p) for p in IGNORE_FRAME_PREFIXES):
-                    continue
-                frames.append(func_name)
-
-    full_trace = "\n".join(trace_lines)
-    return full_trace, frames, signal
+        function = FRAME_LOCATION_RE.split(match.group(2), maxsplit=1)[0]
+        if function.startswith(FUZZ_ENTRY_POINT):
+            # Below the entry point there is only libFuzzer. A check in the fuzzer itself has no
+            # other function to name.
+            stack_done = True
+            frames = frames or [function]
+        elif not _is_ignored(function):
+            frames.append(function)
+    return "\n".join(trace_lines), frames, signal
 
 
-def compute_signature(frames: list[str], top_n: int = 5) -> str:
+def fault_name(signal: str) -> str:
+    """The kind of fault, for example "heap-buffer-overflow". Empty if it is not known."""
+    if ": runtime error: " in signal:
+        return "undefined-behavior"
+    match = re.search(r"(?:Sanitizer|libFuzzer): ([A-Za-z][A-Za-z-]*)", signal)
+    return FAULT_NAMES.get(match.group(1), match.group(1)) if match else ""
+
+
+def published_frames(frames: list[str]) -> list[str]:
+    """The function names that identify the crash. They hold no path, address or value."""
+    names = [function_name(frame)[:180] for frame in frames]
+    return [name for name in names
+            if re.fullmatch(r"[\w:<>,~*&()+ .=!\[\]{}$'-]+", name)][:SIGNATURE_FRAMES]
+
+
+def compute_signature(frames: list[str], top_n: int = SIGNATURE_FRAMES) -> str:
     """Compute a deduplication signature from the top N stack frames."""
     sig_input = "\n".join(frames[:top_n])
     return hashlib.sha256(sig_input.encode()).hexdigest()[:16]
+
+
+def crash_signature(label: str, fault: str, frames: list[str]) -> str:
+    """Identifies a crash across runs, inputs and, for a crash in the library, across fuzzers."""
+    in_library = frames[0].startswith("donner::")
+    return compute_signature([fault, *([] if in_library else [label]), *frames],
+                             top_n=SIGNATURE_FRAMES + 2)
 
 
 # ---------------------------------------------------------------------------
@@ -158,18 +234,22 @@ def compute_signature(frames: list[str], top_n: int = 5) -> str:
 # ---------------------------------------------------------------------------
 
 def reproduce_crash(binary_path: Path, crash_file: Path, timeout: int = 30) -> str:
-    """Run the fuzzer binary on a crash input to capture the stack trace."""
+    """Replay one input and return its stderr, or nothing if the fuzzer accepts the input."""
     try:
-        proc = subprocess.run(
-            [str(binary_path), str(crash_file)],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-        return proc.stderr
+        command = fuzzer_command(
+            binary_path, ["-runs=1", "-timeout=10", "-rss_limit_mb=2048", crash_file],
+            repo=REPO_ROOT, read_only=[crash_file.parent])
+        with tempfile.TemporaryFile() as stderr:
+            proc = subprocess.run(
+                command, env=fuzzer_environment(binary_path), stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=stderr, timeout=timeout)
+            if proc.returncode == 0:
+                return ""
+            stderr.seek(0)
+            return stderr.read(256 * 1024).decode("utf-8", errors="replace")
     except subprocess.TimeoutExpired:
         return "(reproduction timed out)"
-    except Exception as e:
+    except (OSError, RuntimeError) as e:
         return f"(reproduction failed: {e})"
 
 
@@ -186,72 +266,176 @@ def load_known_crashes() -> dict:
 
 
 def save_known_crashes(crashes: dict) -> None:
-    """Save the known crashes ledger."""
+    """Save the known crashes ledger. An interrupted write leaves the old one."""
     KNOWN_CRASHES_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(KNOWN_CRASHES_FILE, "w") as f:
+    staged = KNOWN_CRASHES_FILE.with_name(KNOWN_CRASHES_FILE.name + ".new")
+    with open(staged, "w") as f:
         json.dump(crashes, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(staged, KNOWN_CRASHES_FILE)
 
 
 # ---------------------------------------------------------------------------
-# GitHub Issue filing
+# GitHub issues
 # ---------------------------------------------------------------------------
 
-def file_github_issue(crash: CrashInfo, repo: str = "jwmcglynn/donner-svg") -> Optional[str]:
-    """File a GitHub Issue for a crash via `gh` CLI. Returns the issue URL or None."""
-    title = f"Fuzzing crash: {crash.fuzzer_name} - {crash.crash_type} in {crash.top_frame}"
-    if len(title) > 120:
-        title = title[:117] + "..."
+ISSUE_MARKER_RE = re.compile(r"<!-- donner-fuzz:v2:([0-9a-f]{16}) -->")
+ISSUE_URL_RE = re.compile(rf"https://github\.com/{re.escape(REPO)}/issues/\d+")
+# Text that a fuzzer cannot have invented. It would come from the machine.
+PRIVATE_INPUT_RE = re.compile(
+    rb"PRIVATE KEY|github_pat_|gh[pousr]_[A-Za-z0-9]{20}|Authorization:|/home/|/Users/"
+    rb"|(?:api[_-]?key|token|password)\s*[=:]", re.IGNORECASE)
 
-    body = f"""## Fuzzing Crash Report
 
-**Fuzzer:** `{crash.fuzzer_label}`
-**Crash type:** {crash.crash_type}
-**Signal:** {crash.signal or "N/A"}
-**Commit:** {crash.commit}
-**Date:** {datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-**Signature:** `{crash.signature}`
+def withheld_input_reason(data: bytes) -> Optional[str]:
+    """Why an input must not be published, or None."""
+    if len(data) > MAX_PUBLISHED_INPUT_BYTES:
+        return f"the input has more than {MAX_PUBLISHED_INPUT_BYTES} bytes"
+    local_names = (str(Path.home()), str(REPO_ROOT), socket.gethostname())
+    if PRIVATE_INPUT_RE.search(data) or any(
+            name and name.encode() in data for name in local_names):
+        return "the input looks like it holds a credential or a local path"
+    return None
 
-### Stack Trace
+
+def render_issue(crash: CrashInfo) -> tuple[str, str]:
+    """Title and body of the issue. Raises ValueError for a crash that must not be published."""
+    fault = fault_name(crash.signal)
+    frames = published_frames(crash.stack_frames)
+    if not crash.confirmed:
+        raise ValueError("the crash is not confirmed")
+    if not fault or not frames:
+        raise ValueError("the report names no fault or no function")
+    if not (re.fullmatch(r"//[\w./-]+:\w+", crash.fuzzer_label)
+            and re.fullmatch(r"[0-9a-f]{40}", crash.commit)
+            and re.fullmatch(r"[0-9a-f]{16}", crash.signature)
+            and re.fullmatch(r"[0-9a-f]{64}", crash.binary_sha256)):
+        raise ValueError("the source revision or the binary is not known")
+    reason = withheld_input_reason(crash.input_bytes)
+    if reason:
+        raise ValueError(reason)
+
+    title = f"Fuzzing crash: {crash.fuzzer_name} - {fault} in {frames[0]}"
+    encoded = base64.b64encode(crash.input_bytes).decode("ascii")
+    stack = "\n".join(frames)
+    package, binary = crash.fuzzer_label[2:].split(":")
+    body = f"""A fuzzer found an input that stops the program. Two replays gave the same result.
+
+<!-- donner-fuzz:v2:{crash.signature} -->
+
+- Fault: `{fault}`
+- Fuzzer: `{crash.fuzzer_label}`
+- Commit: `{crash.commit}`
+- Input: {len(crash.input_bytes)} bytes, SHA-256 `{hashlib.sha256(crash.input_bytes).hexdigest()}`
+- Fuzzer binary: SHA-256 `{crash.binary_sha256}`
+
+### Stack
+
+```text
+{stack}
 ```
-{crash.stack_trace}
-```
 
-### Reproduction
+### Reproduce
+
+At the commit above:
+
 ```sh
+python3 -c 'import base64; open("repro.bin", "wb").write(base64.b64decode("{encoded}"))'
 bazel build --config=asan-fuzzer {crash.fuzzer_label}
-{crash.binary_path} <crash_input_file>
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./bazel-bin/{package}/{binary} -runs=1 repro.bin
 ```
 
-The crash input ({crash.crash_file.stat().st_size} bytes) should be added to the
-fuzzer's corpus directory as a regression test after the fix.
+Add the input to the fuzzer's corpus with the repair.
 """
+    return (title if len(title) <= 120 else title[:117] + "..."), body
 
-    if not shutil.which("gh"):
-        print("    WARNING: `gh` CLI not found, cannot file issue", file=sys.stderr)
-        return None
 
+def _run_gh(arguments: list[str], stdin: str = "") -> str:
+    """Output of one `gh api` call. Raises RuntimeError if there is no usable answer."""
     try:
-        proc = subprocess.run(
-            [
-                "gh", "issue", "create",
-                "--repo", repo,
-                "--title", title,
-                "--label", "fuzzing,crash,automated",
-                "--body", body,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if proc.returncode == 0:
-            url = proc.stdout.strip()
-            return url
-        else:
-            print(f"    WARNING: gh issue create failed: {proc.stderr.strip()}", file=sys.stderr)
-            return None
-    except Exception as e:
-        print(f"    WARNING: gh issue create failed: {e}", file=sys.stderr)
-        return None
+        proc = subprocess.run(["gh", "api", *arguments], input=stdin, capture_output=True,
+                              text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError(f"gh api: {type(e).__name__}") from e
+    if proc.returncode != 0:
+        raise RuntimeError(f"gh api: {proc.stderr.strip()[:200]}")
+    return proc.stdout
+
+
+def list_reported_crashes() -> dict[str, dict]:
+    """Every crash that has an issue, open or closed, by signature.
+
+    Lists the issues by label instead of searching them: GitHub's search index lags behind.
+    """
+    lines = _run_gh(["--method", "GET", "--paginate",
+                     f"repos/{REPO}/issues?labels=crash&state=all&per_page=100",
+                     "--jq", ".[] | {url: .html_url, state, body} | tojson"])
+    reported: dict[str, dict] = {}
+    for line in lines.splitlines():
+        issue = json.loads(line)
+        for signature in ISSUE_MARKER_RE.findall(issue["body"] or ""):
+            if ISSUE_URL_RE.fullmatch(issue["url"]) and (
+                    signature not in reported or issue["state"] == "open"):
+                reported[signature] = {"url": issue["url"], "state": issue["state"]}
+    return reported
+
+
+def create_issue(title: str, body: str) -> str:
+    """Create the issue and return its URL. Raises RuntimeError if that is not certain."""
+    request = {"title": title, "body": body, "labels": ["crash"], "type": "Bug"}
+    url = _run_gh(["--method", "POST", f"repos/{REPO}/issues", "--input", "-",
+                   "--jq", ".html_url"], stdin=json.dumps(request)).strip()
+    if not ISSUE_URL_RE.fullmatch(url):
+        raise RuntimeError("gh api: the answer holds no issue")
+    return url
+
+
+def _submission_is_pending(entry: dict) -> bool:
+    submitted = entry.get("pending")
+    return bool(submitted) and (
+        datetime.now(timezone.utc) - datetime.fromisoformat(submitted) < PENDING_TIMEOUT)
+
+
+def file_crash(crash: CrashInfo, reported: dict[str, dict]) -> tuple[bool, str]:
+    """File one confirmed crash unless it has an issue. Returns (submitted, what happened)."""
+    known = load_known_crashes()
+    entry = known.get(crash.signature, {})
+    issue = reported.get(crash.signature)
+    if issue and issue["state"] == "closed":
+        return False, (f"happens again at {crash.commit[:12]}, but its issue is closed: "
+                       f"{issue['url']}")
+    if issue or entry.get("issue_url"):
+        return False, f"known: {issue['url'] if issue else entry['issue_url']}"
+    if _submission_is_pending(entry):
+        return False, "submitted before, without an answer from GitHub yet"
+    if not crash.isolated:
+        return False, "kept here: crashes are only filed with FUZZ_SANDBOX=1"
+    try:
+        title, body = render_issue(crash)
+    except ValueError as e:
+        return False, f"kept here: {e}"
+
+    # Written before the request, so that an interrupted run does not file the crash twice.
+    now = datetime.now(timezone.utc).isoformat()
+    known[crash.signature] = {
+        "fuzzer": crash.fuzzer_name,
+        "crash_type": fault_name(crash.signal),
+        "top_frame": function_name(crash.top_frame),
+        "commit": crash.commit,
+        "date": now,
+        "crash_file": str(crash.crash_file),
+        "pending": now,
+    }
+    save_known_crashes(known)
+    try:
+        url = create_issue(title, body)
+    except RuntimeError as e:
+        return True, f"the issue may not exist, a later run checks: {e}"
+    del known[crash.signature]["pending"]
+    known[crash.signature]["issue_url"] = url
+    save_known_crashes(known)
+    return True, f"filed: {url}"
 
 
 # ---------------------------------------------------------------------------
@@ -304,38 +488,98 @@ def send_webhook(crash: CrashInfo, webhook_url: str) -> None:
 # Process crashes from a run
 # ---------------------------------------------------------------------------
 
-def get_current_commit() -> str:
-    """Get the current HEAD commit SHA."""
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-        )
-        return result.stdout.strip()[:12] if result.returncode == 0 else "unknown"
-    except Exception:
-        return "unknown"
-
-
 def find_crashes_in_run(run_dir: Path) -> list[tuple[str, Path]]:
-    """Find all crash artifacts in a run directory.
+    """Find all crash artifacts in a run directory. A link could publish another file.
 
     Returns list of (fuzzer_name, crash_file_path) tuples.
     """
     crashes = []
     for fuzzer_dir in sorted(run_dir.iterdir()):
-        if not fuzzer_dir.is_dir():
-            continue
         crash_dir = fuzzer_dir / "crashes"
-        if not crash_dir.is_dir():
+        if fuzzer_dir.is_symlink() or crash_dir.is_symlink() or not crash_dir.is_dir():
             continue
         for f in sorted(crash_dir.iterdir()):
-            if f.is_file() and any(
+            if f.is_file() and not f.is_symlink() and any(
                 f.name.startswith(p) for p in ("crash-", "timeout-", "oom-", "leak-")
             ):
                 crashes.append((fuzzer_dir.name, f))
     return crashes
+
+
+def load_run_binaries(run_dir: Path, commit: str) -> dict[str, str]:
+    """SHA-256 of each fuzzer of the run. Raises ValueError if it did not fuzz `commit`."""
+    try:
+        report = json.loads((run_dir / "run_report.json").read_text())
+    except (OSError, ValueError) as e:
+        raise ValueError("the run has no readable run_report.json") from e
+    if not re.fullmatch(r"[0-9a-f]{40}", commit) or report.get("commit") != commit:
+        raise ValueError(f"the run fuzzed {report.get('commit')}, and the checkout is at {commit}")
+    return {item["name"]: item.get("binary_sha256", "") for item in report.get("fuzzers", [])}
+
+
+def confirm_crash(target: FuzzerTarget, crash_file: Path, commit: str,
+                  recorded_sha256: str) -> CrashInfo:
+    """Replay a crash twice. Raises ValueError with the reason if it is not confirmed."""
+    crash = CrashInfo()
+    crash.fuzzer_name = target.name
+    crash.fuzzer_label = target.label
+    crash.crash_file = crash_file
+    crash.crash_type = classify_crash_type(crash_file.name)
+    crash.commit = commit
+    if crash.crash_type not in ("crash", "leak"):
+        # These depend on how busy the machine is.
+        raise ValueError(f"a {crash.crash_type} is not reported automatically")
+    crash.binary_sha256 = file_sha256(target.binary_path)
+    if crash.binary_sha256 != recorded_sha256:
+        raise ValueError("the fuzzer was built again since the run")
+
+    crash.input_bytes = crash_file.read_bytes()
+    crash.isolated = sandbox_enabled()
+    replays = []
+    for _ in range(2):
+        _, frames, signal = parse_stack_trace(reproduce_crash(target.binary_path, crash_file))
+        if not frames or not fault_name(signal) or not published_frames(frames):
+            hint = "" if symbolizer_path() else " (llvm-symbolizer is not found)"
+            raise ValueError("the input does not crash the fuzzer again with a readable stack" + hint)
+        replays.append((fault_name(signal), published_frames(frames)))
+    if replays[0] != replays[1]:
+        raise ValueError("the input crashes the fuzzer in two different ways")
+    crash.stack_frames = frames
+    crash.signal = signal
+    crash.signature = crash_signature(target.label, *replays[0])
+    crash.confirmed = True
+    return crash
+
+
+def confirm_crashes(run_dir: Path, targets: list[FuzzerTarget]) -> list[CrashInfo]:
+    """The confirmed crashes of a run. Prints the reason for each of the others."""
+    artifacts = find_crashes_in_run(run_dir)
+    if not artifacts:
+        print("No crash artifacts found.")
+        return []
+    commit = source_revision(REPO_ROOT)
+    try:
+        binaries = load_run_binaries(run_dir, commit)
+    except ValueError as e:
+        print(f"{len(artifacts)} crash artifact(s) kept here: {e}")
+        return []
+
+    target_map = {target.name: target for target in targets if target.binary_path}
+    confirmed: dict[str, CrashInfo] = {}
+    for fuzzer_name, crash_file in artifacts:
+        name = f"{fuzzer_name}/{crash_file.name}"
+        try:
+            if fuzzer_name not in target_map:
+                raise ValueError("there is no binary of this fuzzer")
+            crash = confirm_crash(target_map[fuzzer_name], crash_file, commit,
+                                  binaries.get(fuzzer_name, ""))
+        except (OSError, ValueError) as e:
+            print(f"  {name}: kept here: {e}")
+            continue
+        print(f"  {name}: {fault_name(crash.signal)} in {function_name(crash.top_frame)}, "
+              f"signature {crash.signature}")
+        confirmed.setdefault(crash.signature, crash)
+    return list(confirmed.values())
 
 
 def process_crashes(
@@ -343,87 +587,35 @@ def process_crashes(
     targets: list[FuzzerTarget],
     dry_run: bool = False,
 ) -> list[CrashInfo]:
-    """Process all crashes from a run: reproduce, dedup, report."""
-    target_map = {t.name: t for t in targets}
-    known = load_known_crashes()
-    config = load_config()
-    webhook_url = config.get("webhook_url")
-    commit = get_current_commit()
+    """Confirm the crashes of a run and file the new ones. Returns the confirmed crashes."""
+    crashes = confirm_crashes(run_dir, targets)
+    if dry_run:
+        for crash in crashes:
+            try:
+                print("\n{}\n\n{}".format(*render_issue(crash)))
+            except ValueError as e:
+                print(f"  {crash.signature}: would be kept here: {e}")
+    if dry_run or not crashes:
+        print(f"{len(crashes)} confirmed crash(es), nothing filed.")
+        return crashes
+    try:
+        reported = list_reported_crashes()
+    except (RuntimeError, ValueError) as e:
+        print(f"Nothing filed, because the known issues cannot be read: {e}")
+        return crashes
 
-    raw_crashes = find_crashes_in_run(run_dir)
-    if not raw_crashes:
-        print("No crash artifacts found.")
-        return []
-
-    print(f"Found {len(raw_crashes)} crash artifact(s). Processing...\n")
-
-    processed = []
-    new_count = 0
-    dup_count = 0
-
-    for fuzzer_name, crash_file in raw_crashes:
-        target = target_map.get(fuzzer_name)
-        if target is None or target.binary_path is None:
-            print(f"  {fuzzer_name}/{crash_file.name}: SKIP (no binary)")
+    submitted = 0
+    for crash in crashes:
+        if submitted == MAX_ISSUES_PER_RUN:
+            print(f"  {crash.signature}: kept here: {MAX_ISSUES_PER_RUN} issues per run")
             continue
-
-        crash = CrashInfo()
-        crash.fuzzer_name = fuzzer_name
-        crash.fuzzer_label = target.label
-        crash.crash_file = crash_file
-        crash.crash_type = classify_crash_type(crash_file.name)
-        crash.binary_path = target.binary_path
-        crash.commit = commit
-
-        # Reproduce to get stack trace
-        print(f"  Reproducing {fuzzer_name}/{crash_file.name}...", end=" ", flush=True)
-        stderr = reproduce_crash(target.binary_path, crash_file)
-        crash.stack_trace, crash.stack_frames, crash.signal = parse_stack_trace(stderr)
-
-        if not crash.stack_frames:
-            crash.signature = f"no-trace-{hashlib.sha256(crash_file.read_bytes()).hexdigest()[:16]}"
-        else:
-            crash.signature = compute_signature(crash.stack_frames)
-
-        # Check deduplication
-        if crash.signature in known:
-            existing = known[crash.signature]
-            print(f"DUPLICATE (sig={crash.signature}, issue={existing.get('issue_url', 'N/A')})")
-            dup_count += 1
-            processed.append(crash)
-            continue
-
-        print(f"NEW (sig={crash.signature}, top={crash.top_frame})")
-        new_count += 1
-
-        if dry_run:
-            print(f"    [dry-run] Would file issue for {crash.crash_type} in {crash.top_frame}")
-        else:
-            issue_url = file_github_issue(crash)
-            if issue_url:
-                known[crash.signature] = {
-                    "fuzzer": fuzzer_name,
-                    "crash_type": crash.crash_type,
-                    "top_frame": crash.top_frame,
-                    "issue_url": issue_url,
-                    "commit": commit,
-                    "date": datetime.now(timezone.utc).isoformat(),
-                    "crash_file": str(crash_file),
-                }
-                print(f"    Filed: {issue_url}")
-            else:
-                print(f"    WARNING: Issue creation failed, crash will be retried next run")
-
-            if webhook_url:
-                send_webhook(crash, webhook_url)
-
-        processed.append(crash)
-
-    if not dry_run:
-        save_known_crashes(known)
-
-    print(f"\nSummary: {new_count} new, {dup_count} duplicates, {len(processed)} total")
-    return processed
+        was_submitted, message = file_crash(crash, reported)
+        submitted += was_submitted
+        print(f"  {crash.signature}: {message}")
+        webhook_url = load_config().get("webhook_url")
+        if was_submitted and webhook_url:
+            send_webhook(crash, webhook_url)
+    return crashes
 
 
 # ---------------------------------------------------------------------------
@@ -491,7 +683,8 @@ def main() -> None:
     p_report = subparsers.add_parser("report", help="Process and report crashes")
     p_report.add_argument("--run-dir", type=str, help="Path to a specific run directory")
     p_report.add_argument("--latest", action="store_true", help="Use the most recent run")
-    p_report.add_argument("--dry-run", action="store_true", help="Detect and dedup but don't file issues")
+    p_report.add_argument("--dry-run", action="store_true",
+                          help="Confirm crashes and print the issues without contacting GitHub")
 
     subparsers.add_parser("list", help="List known crashes")
 

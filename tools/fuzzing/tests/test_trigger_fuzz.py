@@ -13,14 +13,29 @@ import pytest
 
 
 SCRIPT = Path(__file__).resolve().parent.parent / "trigger_fuzz.sh"
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+
+
+def fixture_repo(state_dir: Path) -> Path:
+    """A clean checkout with one commit, so that the tests do not depend on the caller's."""
+    repo = state_dir / "source"
+    if not repo.exists():
+        git = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+        subprocess.run([*git, "init", "-q", "-b", "main", str(repo)], check=True)
+        subprocess.run([*git, "-C", str(repo), "commit", "--allow-empty", "-qm", "Fixture"],
+                       check=True)
+    return repo
+
+
+def fixture_head(state_dir: Path) -> str:
+    return subprocess.check_output(
+        ["git", "-C", str(fixture_repo(state_dir)), "rev-parse", "HEAD"], text=True).strip()
 
 
 def run_trigger(state_dir: Path, extra_env: dict = None, args: list = None) -> subprocess.CompletedProcess:
     """Run trigger_fuzz.sh with a controlled state directory."""
     env = os.environ.copy()
     env["FUZZ_STATE_DIR"] = str(state_dir)
-    env["FUZZ_REPO_DIR"] = str(REPO_ROOT)
+    env["FUZZ_REPO_DIR"] = str(fixture_repo(state_dir))
     if extra_env:
         env.update(extra_env)
 
@@ -86,20 +101,8 @@ class TestCommitCheck:
 
     def test_same_commit_skips(self, tmp_path):
         """Same commit as last run should skip."""
-        # Use origin/main (what the trigger compares against), not local HEAD
-        head = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "rev-parse", "origin/main"],
-            capture_output=True, text=True,
-        ).stdout.strip()
-        if not head or head.startswith("fatal"):
-            # Fall back to main if origin/main doesn't exist
-            head = subprocess.run(
-                ["git", "-C", str(REPO_ROOT), "rev-parse", "main"],
-                capture_output=True, text=True,
-            ).stdout.strip()
-
         commit_file = tmp_path / "last_run_commit"
-        commit_file.write_text(head)
+        commit_file.write_text(fixture_head(tmp_path))
 
         # Also make rate limit pass
         ts_file = tmp_path / "last_run_timestamp"
@@ -130,11 +133,7 @@ class TestForceFlag:
 
         commit_file = tmp_path / "last_run_commit"
         # Set to current HEAD so commit check would normally skip
-        head = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
-            capture_output=True, text=True,
-        ).stdout.strip()
-        commit_file.write_text(head)
+        commit_file.write_text(fixture_head(tmp_path))
 
         result = run_trigger(tmp_path, args=["--force", "--dry-run"])
         assert result.returncode == 0
@@ -143,21 +142,20 @@ class TestForceFlag:
 
 
 class TestLocking:
-    def test_creates_lock_file(self, tmp_path):
-        """Running the trigger should create a lock file."""
+    def test_releases_the_lock(self, tmp_path):
+        """Two runs in turn both get the lock."""
+        for _ in range(2):
+            result = run_trigger(tmp_path, args=["--dry-run"])
+            assert result.returncode == 0
+            assert "would start fuzzing" in result.stdout.lower()
+
+    def test_content_of_the_lock_file_does_not_matter(self, tmp_path):
+        """Only the lock of the kernel counts, not a file that an earlier run left."""
+        (tmp_path / "trigger.lock").write_text("999999999")
+
         result = run_trigger(tmp_path, args=["--dry-run"])
         assert result.returncode == 0
-        # Lock should be cleaned up after exit (trap)
-        assert not (tmp_path / "trigger.lock").exists()
-
-    def test_stale_lock_is_cleaned(self, tmp_path):
-        """A lock file with a dead PID should be cleaned up."""
-        lock_file = tmp_path / "trigger.lock"
-        lock_file.write_text("999999999")  # Non-existent PID
-
-        result = run_trigger(tmp_path, args=["--dry-run"])
-        assert result.returncode == 0
-        assert "Stale lock" in result.stdout
+        assert "would start fuzzing" in result.stdout.lower()
 
 
 class TestQuietHours:

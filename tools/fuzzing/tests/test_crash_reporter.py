@@ -5,12 +5,9 @@ import textwrap
 from pathlib import Path
 from unittest import mock
 
-import pytest
-
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from run_continuous_fuzz import FuzzerTarget
 from crash_reporter import (
     CrashInfo,
     classify_crash_type,
@@ -294,63 +291,7 @@ class TestReproduceCrash:
 # ============================================================================
 
 class TestProcessCrashes:
-    @pytest.fixture
-    def run_with_crash(self, tmp_path):
-        """Set up a run directory with one crash artifact."""
-        run_dir = tmp_path / "run"
-        crash_dir = run_dir / "test_fuzzer" / "crashes"
-        crash_dir.mkdir(parents=True)
-        (crash_dir / "crash-abc123").write_bytes(b"crash input data")
-        return run_dir
-
-    @pytest.fixture
-    def fake_target(self, tmp_path):
-        """Create a target with a fake binary that outputs a stack trace."""
-        script = tmp_path / "fake_binary.sh"
-        script.write_text(textwrap.dedent("""\
-            #!/bin/bash
-            echo "==1==ERROR: AddressSanitizer: heap-buffer-overflow" >&2
-            echo "    #0 0xaaa in donner::Parser::parse() /src/parser.cc:10" >&2
-            echo "    #1 0xbbb in LLVMFuzzerTestOneInput /src/fuzz.cc:5" >&2
-            echo "SUMMARY: AddressSanitizer: heap-buffer-overflow" >&2
-            exit 1
-        """))
-        script.chmod(0o755)
-        return FuzzerTarget(
-            label="//donner/test:test_fuzzer_bin",
-            name="test_fuzzer",
-            binary_path=script,
-        )
-
-    def test_processes_new_crash(self, tmp_path, run_with_crash, fake_target, monkeypatch):
-        monkeypatch.setattr("crash_reporter.KNOWN_CRASHES_FILE", tmp_path / "known.json")
-        monkeypatch.setattr("crash_reporter.CONFIG_FILE", tmp_path / "config.json")
-
-        results = process_crashes(run_with_crash, [fake_target], dry_run=True)
-        assert len(results) == 1
-        assert results[0].crash_type == "crash"
-        assert results[0].fuzzer_name == "test_fuzzer"
-        assert "donner::Parser::parse()" in results[0].stack_frames
-
-    def test_deduplicates_known_crash(self, tmp_path, run_with_crash, fake_target, monkeypatch):
-        known_file = tmp_path / "known.json"
-        monkeypatch.setattr("crash_reporter.KNOWN_CRASHES_FILE", known_file)
-        monkeypatch.setattr("crash_reporter.CONFIG_FILE", tmp_path / "config.json")
-        monkeypatch.setattr("crash_reporter.file_github_issue", lambda crash, **kw: "https://github.com/test/issues/1")
-
-        # First run - new crash
-        results1 = process_crashes(run_with_crash, [fake_target], dry_run=False)
-        assert len(results1) == 1
-        sig = results1[0].signature
-
-        # Verify it was saved
-        known = load_known_crashes()
-        assert sig in known
-
-        # Second run - should be deduplicated
-        results2 = process_crashes(run_with_crash, [fake_target], dry_run=False)
-        assert len(results2) == 1
-        # The crash was found but it's a duplicate
+    """test_reporting_safety.py tests runs with crashes."""
 
     def test_no_crashes(self, tmp_path, monkeypatch):
         run_dir = tmp_path / "run"
@@ -359,14 +300,6 @@ class TestProcessCrashes:
         monkeypatch.setattr("crash_reporter.CONFIG_FILE", tmp_path / "config.json")
 
         results = process_crashes(run_dir, [], dry_run=True)
-        assert results == []
-
-    def test_skips_target_without_binary(self, tmp_path, run_with_crash, monkeypatch):
-        monkeypatch.setattr("crash_reporter.KNOWN_CRASHES_FILE", tmp_path / "known.json")
-        monkeypatch.setattr("crash_reporter.CONFIG_FILE", tmp_path / "config.json")
-
-        target = FuzzerTarget(label="//test:bin", name="test_fuzzer")
-        results = process_crashes(run_with_crash, [target], dry_run=True)
         assert results == []
 
 

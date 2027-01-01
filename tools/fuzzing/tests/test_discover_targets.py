@@ -61,6 +61,8 @@ class DiscoverTargetsTest(unittest.TestCase):
 
         def bazel_query(command, **kwargs):
             assert command[:2] == ["bazel", "query"]
+            environment = kwargs.pop("env")
+            assert "GH_TOKEN" not in environment and "GITHUB_TOKEN" not in environment
             assert kwargs == {"cwd": self.repo_root, "capture_output": True, "text": True}
             query = command[2]
             assert 'attr(tags, "fuzz_target", //...)' in query

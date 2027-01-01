@@ -87,15 +87,22 @@ python3 tools/fuzzing/manage_corpus.py stats
 ## Crash Reporting
 
 ```sh
-# Process crashes from the latest run (files GitHub Issues):
-python3 tools/fuzzing/crash_reporter.py report --latest
-
-# Dry run (detect + dedup only, no issue filing):
+# Confirm the crashes of the latest run and print the issues, without contacting GitHub:
 python3 tools/fuzzing/crash_reporter.py report --latest --dry-run
+
+# Confirm them and file GitHub issues for the new ones. Needs bubblewrap (Linux) and `gh`.
+# Both commands need llvm-symbolizer. Set ASAN_SYMBOLIZER_PATH if it is not found:
+FUZZ_SANDBOX=1 python3 tools/fuzzing/crash_reporter.py report --latest
 
 # List known crashes:
 python3 tools/fuzzing/crash_reporter.py list
 ```
+
+A crash is filed when its input stops the same fuzzer binary, built from the checked out commit,
+twice in the same way. Timeouts and out-of-memory reports are not filed. The issue has the input,
+so that anybody can reproduce the crash. An input over 24 KB, or one that looks like it holds a
+credential or a local path, is kept on the machine, and so are all crashes after the fifth of a
+run. The tool prints the reason for each crash that it does not file.
 
 ## Dashboard
 

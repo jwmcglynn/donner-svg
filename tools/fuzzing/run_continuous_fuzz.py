@@ -29,6 +29,7 @@ Usage:
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
 import re
@@ -42,7 +43,9 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
+
+from fuzzer_sandbox import fuzzer_command, fuzzer_environment
 
 
 # ---------------------------------------------------------------------------
@@ -90,8 +93,9 @@ class FuzzerStats:
 # Constants
 # ---------------------------------------------------------------------------
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-STATE_DIR = Path.home() / ".donner-fuzz"
+REPO_ROOT = Path(
+    os.environ.get("FUZZ_REPO_DIR") or Path(__file__).resolve().parent.parent.parent).resolve()
+STATE_DIR = Path(os.environ.get("FUZZ_STATE_DIR") or Path.home() / ".donner-fuzz").expanduser()
 DEFAULT_FUZZER_TIME = 300  # 5 minutes per fuzzer
 DEFAULT_INPUT_TIMEOUT = 30  # Per-input timeout
 DEFAULT_RSS_LIMIT_MB = 4096
@@ -108,6 +112,32 @@ STATS_LINE_RE = re.compile(
 EXECS_PER_SEC_RE = re.compile(r"exec/s:\s*(\d+)")
 # Final stats line: stat::number_of_executed_units: 12345
 FINAL_STAT_RE = re.compile(r"stat::(\w+):\s*(\d+)")
+
+
+# ---------------------------------------------------------------------------
+# Source and build identity
+# ---------------------------------------------------------------------------
+
+def source_revision(repo_root: Path) -> str:
+    """The commit of a checkout, with "-modified" if its files differ from that commit."""
+    def git(*arguments: str) -> str:
+        return subprocess.run(["git", "-C", str(repo_root), *arguments], capture_output=True,
+                              text=True, check=True).stdout.strip()
+    try:
+        return git("rev-parse", "HEAD") + ("-modified" if git("status", "--porcelain") else "")
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def file_sha256(path: Path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def bazel_environment() -> dict[str, str]:
+    """The environment for Bazel, without the credential for reporting crashes."""
+    return {name: value for name, value in os.environ.items()
+            if name not in ("GH_TOKEN", "GITHUB_TOKEN")}
 
 
 # ---------------------------------------------------------------------------
@@ -152,6 +182,7 @@ def discover_targets(repo_root: Path, name_filter: Optional[str] = None) -> list
     result = subprocess.run(
         ["bazel", "query", query],
         cwd=repo_root,
+        env=bazel_environment(),
         capture_output=True,
         text=True,
     )
@@ -208,6 +239,7 @@ def build_targets(repo_root: Path, targets: list[FuzzerTarget]) -> bool:
     result = subprocess.run(
         ["bazel", "build", "--config=asan-fuzzer"] + labels,
         cwd=repo_root,
+        env=bazel_environment(),
     )
     if result.returncode != 0:
         print("ERROR: bazel build failed", file=sys.stderr)
@@ -346,8 +378,7 @@ def run_fuzzer(
 
     _seed_corpus(target, work_corpus, persistent_corpus_dir)
 
-    cmd = [
-        str(target.binary_path),
+    arguments = [
         str(work_corpus),
         f"-max_total_time={effective_time}",
         f"-timeout={input_timeout}",
@@ -355,6 +386,8 @@ def run_fuzzer(
         "-print_final_stats=1",
         f"-artifact_prefix={crash_dir}/",
     ]
+    cmd = fuzzer_command(target.binary_path, arguments, repo=REPO_ROOT,
+                         writable=[output_dir / target.name])
 
     start_time = time.monotonic()
 
@@ -368,6 +401,7 @@ def run_fuzzer(
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             cwd=output_dir / target.name,
+            env=fuzzer_environment(target.binary_path),
         )
 
         # Use os-level fd for non-blocking reads with select() so we can
@@ -452,6 +486,11 @@ def run_fuzzer(
     return stats
 
 
+def did_not_run(stats: FuzzerStats) -> bool:
+    """True if the fuzzer could not start or failed without a crash."""
+    return stats.exit_reason == "no_binary" or stats.exit_reason.startswith("error")
+
+
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
@@ -494,9 +533,16 @@ def print_summary(all_stats: list[FuzzerStats], total_duration: float) -> None:
         print("\nNo crashes found.")
 
 
-def write_run_report(all_stats: list[FuzzerStats], output_dir: Path, total_duration: float) -> None:
-    """Write a JSON run report to the output directory."""
+def write_run_report(all_stats: list[FuzzerStats], output_dir: Path, total_duration: float,
+                     targets: Sequence[FuzzerTarget] = ()) -> None:
+    """Write a JSON run report to the output directory.
+
+    The commit and the hash of each binary let crash_reporter.py see if it replays a crash with the
+    code that crashed.
+    """
+    binaries = {t.name: file_sha256(t.binary_path) for t in targets if t.binary_path}
     report = {
+        "commit": source_revision(REPO_ROOT),
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "total_duration_secs": total_duration,
         "total_fuzzers": len(all_stats),
@@ -506,6 +552,7 @@ def write_run_report(all_stats: list[FuzzerStats], output_dir: Path, total_durat
     for s in all_stats:
         report["fuzzers"].append({
             "name": s.name,
+            "binary_sha256": binaries.get(s.name, ""),
             "duration_secs": s.duration_secs,
             "total_execs": s.total_execs,
             "peak_coverage": s.peak_coverage,
@@ -694,7 +741,7 @@ def main() -> None:
 
     # Summary
     print_summary(all_stats, total_duration)
-    write_run_report(all_stats, output_dir, total_duration)
+    write_run_report(all_stats, output_dir, total_duration, targets)
 
     # Post-run corpus minimization
     if args.minimize:
@@ -702,7 +749,10 @@ def main() -> None:
         from manage_corpus import minimize_target, _log_corpus_stats, PERSISTENT_CORPUS_DIR
         PERSISTENT_CORPUS_DIR.mkdir(parents=True, exist_ok=True)
         min_results = []
+        failed = {s.name for s in all_stats if did_not_run(s)}
         for target in targets:
+            if target.name in failed:
+                continue
             run_corpus = output_dir / target.name / "corpus"
             print(f"  {target.name}...", end=" ", flush=True)
             result = minimize_target(target, run_corpus, PERSISTENT_CORPUS_DIR)
@@ -714,6 +764,9 @@ def main() -> None:
         _log_corpus_stats(min_results)
         total_after = sum(r["after"] for r in min_results)
         print(f"  Persistent corpus: {total_after} total minimized inputs")
+
+    if any(did_not_run(s) for s in all_stats):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

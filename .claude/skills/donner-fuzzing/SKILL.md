@@ -124,14 +124,11 @@ On a crash, libFuzzer writes `crash-<sha1>` (or `leak-*` / `timeout-*` / `oom-*`
 A crash fix WITHOUT the crash input committed to the in-tree corpus is an unverified fix:
 nothing re-executes the crashing bytes, so the bug can silently regress.
 
-**Reproducing a fuzzer-filed GitHub issue:** the issue body carries the stack trace, commit, and
-a repro command template — but NOT the crash bytes. `crash_reporter.py` never attaches the input
-file (`file_github_issue` builds the body from the stack trace only; the `<crash_input_file>` in
-the repro command is a placeholder). The bytes exist only on the host that found the crash: look
-up the issue's signature in that host's `~/.donner-fuzz/known_crashes.json` and fetch the file at
-its `crash_file` path (for the Docker deployment, from inside the container — see
-`tools/fuzzing/README.md`). If the file is gone, re-find the crash by fuzzing that target (§4,
-`--filter=`).
+**Reproducing a fuzzer-filed GitHub issue:** the issue body carries the fault, the function names,
+the commit, the fuzzer's label, and commands that write the input (base64) to `repro.bin`, build the
+fuzzer and replay it. Save that input to the fuzzer's in-tree corpus as the red test. Crashes that
+were not filed stay in `~/.donner-fuzz/runs/<timestamp>/<fuzzer>/crashes/` on the host that found
+them; `crash_reporter.py report --run-dir=... --dry-run` confirms them and prints the issue text.
 
 ## 4. Continuous-fuzzing harness (`tools/fuzzing/`)
 
@@ -169,12 +166,13 @@ python3 tools/fuzzing/manage_corpus.py stats               # corpus sizes per fu
 `update-intree` prunes in-tree files absent from the minimized corpus; pass `--no-prune` to only
 add. Review the resulting `git diff` before committing corpus churn.
 
-Crash triage (dedups by top-5 stack-frame signature; ledger in
-`~/.donner-fuzz/known_crashes.json`):
+Crash triage (replays each input twice, dedups by fault and top-5 function names against the issues
+labeled `crash` and the ledger in `~/.donner-fuzz/known_crashes.json`). Filing needs
+`FUZZ_SANDBOX=1`, which runs the fuzzers under bubblewrap:
 
 ```sh
 python3 tools/fuzzing/crash_reporter.py report --latest --dry-run   # ALWAYS dry-run first
-python3 tools/fuzzing/crash_reporter.py report --latest             # files GitHub issues via gh
+FUZZ_SANDBOX=1 python3 tools/fuzzing/crash_reporter.py report --latest   # files GitHub issues via gh
 python3 tools/fuzzing/crash_reporter.py list                        # known-crash ledger
 python3 tools/fuzzing/dashboard.py                                  # summary of recent runs (--json for machine output)
 ```
