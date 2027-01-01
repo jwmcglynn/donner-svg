@@ -1459,9 +1459,15 @@ TEST(RendererDrawAccessConcurrentTest, SeveralThreadsDrawAnimatedHref) {
   const RendererBitmap expected = draw(expectedDocument);
   EXPECT_TRUE(DrawsAnything(expected));
 
-  SVGDocument document = ParseAnimatedHref(
-      kFragment, ThreadingMode::ConcurrentDom,
-      [](std::string_view) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); });
+  // The first request of each thread waits for the other threads, so all of them load at once.
+  std::latch loading(kThreads);
+  std::atomic<int> requests = 0;
+  SVGDocument document =
+      ParseAnimatedHref(kFragment, ThreadingMode::ConcurrentDom, [&](std::string_view) {
+        if (requests.fetch_add(1, std::memory_order_relaxed) < kThreads) {
+          loading.arrive_and_wait();
+        }
+      });
   std::latch started(kThreads);
   std::array<RendererBitmap, kThreads> bitmaps;
   std::vector<std::thread> threads;
