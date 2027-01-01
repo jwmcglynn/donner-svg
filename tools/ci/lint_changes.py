@@ -8,6 +8,7 @@ import subprocess
 import sys
 from urllib.parse import quote
 
+from build_defs.check_fixed_waits import is_checked as fixed_wait_path
 from build_defs.check_gpu_routing import checked_path as gpu_routing_path
 from build_defs.check_text_tier_defines import is_governed as text_tier_governed
 from tools.rust_boundary.rust_scopes import is_build_graph_path, is_rust_source_path
@@ -145,6 +146,9 @@ def commands(paths, base):
                              [p for p in existing if p.endswith(".py") and Path(p).is_file() and not Path(p).is_symlink()])
     if set(paths) - set(existing) or "build_defs/check_banned_patterns.py" in paths:
         yield "Check retained source exemptions", [py, "build_defs/check_banned_patterns.py", "--allowlist-only"]
+    # The check compares whole files with its tables, also for a deleted file, and takes about 2 s.
+    if "build_defs/check_fixed_waits.py" in paths or any(fixed_wait_path(p) for p in paths):
+        yield "Check fixed waits in tests", [py, "build_defs/check_fixed_waits.py", "--base-ref", base]
     yield from relationship_commands(paths)
 
 

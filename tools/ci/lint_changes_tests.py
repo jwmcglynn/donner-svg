@@ -183,6 +183,18 @@ class LintChangesTest(unittest.TestCase):
         self.assertIn("Check retained source exemptions", phases)
         self.assertEqual(list(lint.commands([], self.base)), [])
 
+    def test_changed_or_deleted_test_source_checks_fixed_waits(self):
+        command = [sys.executable, "build_defs/check_fixed_waits.py", "--base-ref", self.base]
+        for path in ("build_defs/check_fixed_waits.py", "donner/base/tests/Deleted_tests.cc",
+                     "donner/editor/wasm/tests/helper.mjs", "tools/example_tests.py"):
+            with self.subTest(path=path):
+                checks = dict(lint.commands([path], self.base))
+                self.assertEqual(checks.get("Check fixed waits in tests"), command)
+        for path in ("donner/base/Path.cc", "docs/testing.md", "shared.txt"):
+            with self.subTest(path=path):
+                self.assertNotIn("Check fixed waits in tests",
+                                 dict(lint.commands([path], self.base)))
+
     def test_changed_non_cpp_source_in_governed_tree_runs_banned_patterns(self):
         Path("tools").mkdir(parents=True, exist_ok=True)
         names = ["tools/example.cjs", "tools/example.mjs", "tools/example.py"]

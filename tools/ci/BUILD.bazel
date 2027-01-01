@@ -698,6 +698,7 @@ py_test(
     srcs = ["lint_changes.py", "lint_changes_tests.py"],
     imports = ["."],
     deps = [
+        "//build_defs:check_fixed_waits",
         "//build_defs:check_gpu_routing",
         "//build_defs:check_text_tier_defines",
         "//tools/rust_boundary:rust_scopes",

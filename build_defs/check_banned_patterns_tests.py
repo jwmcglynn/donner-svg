@@ -1344,6 +1344,14 @@ const char* text = "it's quoted";
             formatter = repo / "tools" / "fake-clang-format"
             formatter.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             formatter.chmod(0o755)
+            # The tables of this check name files of the real repository.
+            (repo / "build_defs" / "check_fixed_waits.py").write_text(
+                "import subprocess, sys\n"
+                "base = subprocess.check_output(\n"
+                "    ['git', 'merge-base', 'origin/main', 'HEAD'], text=True).strip()\n"
+                "print('fixed waits against', 'the merge base' if sys.argv[1:] == "
+                "['--base-ref', base] else sys.argv[1:])\n", encoding="utf-8",
+            )
 
             def write_source(decision_points: int) -> None:
                 branches = "\n".join(
@@ -1469,6 +1477,21 @@ const char* text = "it's quoted";
                 capture_output=True,
                 text=True,
             )
+
+    def test_lint_compares_fixed_waits_with_the_merge_base(self):
+        completed = self._run_lint_in_git_repo(
+            current_decision_points=9, provide_origin_main=True, diverged_target=True
+        )
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        self.assertIn("fixed waits against the merge base\n", completed.stdout)
+
+    def test_lint_on_explicit_paths_skips_fixed_waits(self):
+        completed = self._run_lint_in_git_repo(
+            current_decision_points=10, provide_origin_main=True,
+            lint_args=("donner/base/Example.cc",),
+        )
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        self.assertNotIn("fixed waits", completed.stdout)
 
     def test_lint_checks_detached_branch_diff_against_origin_main(self):
         completed = self._run_lint_in_git_repo(

@@ -19,7 +19,8 @@
 # supported out-of-line method definition above the local decision-point complexity limit, and the
 # C++ comment policy (AGENTS.md "Coding Style"): well-formed SPEC:/INVARIANT:/WORKAROUND:/ADR:
 # comments, no unlinked TODO/FIXME/HACK, and no new or edited comment without a prefix
-# outside test files.
+# outside test files. A run over the whole tree also rejects new fixed waits in tests
+# (build_defs/check_fixed_waits.py).
 #
 # Usage:
 #   tools/lint.sh                 # lint donner/, examples/, tools/, benchmarks/, build_defs/
@@ -200,6 +201,11 @@ if [[ ${#complexity_sources[@]} -gt 0 ]]; then
 fi
 
 [[ -z "$selected_base" ]] || exit 0
+
+# The numbers of fixed waits belong to the whole tree, so explicit paths skip this check.
+if [[ ${lint_explicit_roots} -eq 0 ]]; then
+  python3 build_defs/check_fixed_waits.py --base-ref "${complexity_base_ref}"
+fi
 
 # Mirror the Python XML and complexity failures before the external review gate.
 python_sources=()
