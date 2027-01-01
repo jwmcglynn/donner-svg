@@ -4,6 +4,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -53,23 +54,55 @@ std::string SpanSquare(std::string_view paint) {
          std::string(paint) + "\">I</tspan></text>";
 }
 
-using MakeSquare = std::string (*)(std::string_view paint);
+/// What a chain is made of. `Mixed` takes turns with patterns, masks and markers.
+enum class Kind { Pattern, SpanPattern, Mask, Marker, Mixed };
 
-/// A chain of \p length patterns, of which each one paints \p square with the next one and the last
-/// one with \p paint. The IDs are \p name and a number from 0. A tile is drawn with two pixels per
-/// unit, so each pattern halves its units, or the tiles would get twice as large with each pattern.
-std::string PatternChain(MakeSquare square, std::string_view name, int length,
-                         std::string_view paint) {
+/// The kind of the reference \p index of a chain of \p kind.
+Kind KindAt(Kind kind, int index) {
+  constexpr std::array<Kind, 3> kMixed = {Kind::Pattern, Kind::Mask, Kind::Marker};
+  return kind == Kind::Mixed ? kMixed[static_cast<size_t>(index) % kMixed.size()] : kind;
+}
+
+/// An element that uses \p id. It looks like a white square if what it uses holds one.
+std::string Use(Kind kind, const std::string& id) {
+  const std::string url = "url(#" + id + ")";
+  switch (KindAt(kind, 0)) {
+    case Kind::SpanPattern: return SpanSquare(url);
+    case Kind::Mask:
+      return "<rect width=\"64\" height=\"64\" fill=\"white\" mask=\"" + url + "\"/>";
+    case Kind::Marker: return "<path d=\"M0 0\" marker-start=\"" + url + "\"/>";
+    default: return Square(url);
+  }
+}
+
+/// A mask, marker or pattern that holds \p content. A tile is drawn with two pixels per unit, so a
+/// pattern halves its units, or the tiles would get twice as large with each pattern.
+std::string Define(Kind kind, const std::string& id, std::string_view content) {
+  switch (kind) {
+    case Kind::Mask:
+      return "<mask id=\"" + id +
+             "\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"64\" height=\"64\">" +
+             std::string(content) + "</mask>";
+    case Kind::Marker:
+      return "<marker id=\"" + id +
+             "\" markerUnits=\"userSpaceOnUse\" markerWidth=\"64\" markerHeight=\"64\">" +
+             std::string(content) + "</marker>";
+    default:
+      return "<pattern id=\"" + id +
+             "\" patternUnits=\"userSpaceOnUse\" width=\"64\" height=\"64\" "
+             "patternTransform=\"scale(.5)\">" +
+             std::string(content) + "</pattern>";
+  }
+}
+
+/// \p length masks, markers or patterns, of which each one uses the next one and the last one holds
+/// \p content. The IDs are \p name and a number from 0.
+std::string Chain(Kind kind, std::string_view name, int length, std::string_view content) {
+  const auto id = [&](int index) { return std::string(name) + std::to_string(index); };
   std::string result;
   for (int i = 0; i < length; ++i) {
-    const std::string id = std::string(name) + std::to_string(i);
-    const std::string next = i + 1 == length
-                                 ? std::string(paint)
-                                 : "url(#" + std::string(name) + std::to_string(i + 1) + ")";
-    result += "<pattern id=\"" + id +
-              "\" patternUnits=\"userSpaceOnUse\" width=\"64\" height=\"64\" "
-              "patternTransform=\"scale(.5)\">" +
-              square(next) + "</pattern>";
+    result += Define(KindAt(kind, i), id(i),
+                     i + 1 == length ? std::string(content) : Use(KindAt(kind, i + 1), id(i + 1)));
   }
   return result;
 }
@@ -77,104 +110,74 @@ std::string PatternChain(MakeSquare square, std::string_view name, int length,
 /// A lime square with a mask that holds a white square and then \p maskContent. Without the white
 /// square, a mask that lost \p maskContent would hide the lime square anyway.
 std::string MaskedSquare(std::string_view maskContent) {
-  return "<mask id=\"mask\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"32\" "
-         "height=\"32\">" +
-         Square("white") + std::string(maskContent) +
-         "</mask><rect width=\"64\" height=\"64\" fill=\"lime\" mask=\"url(#mask)\"/>";
+  return Define(Kind::Mask, "mask", Square("white") + std::string(maskContent)) +
+         "<rect width=\"64\" height=\"64\" fill=\"lime\" mask=\"url(#mask)\"/>";
 }
 
-TEST(NestingLimitTests, MaskShowsNothingWithAPatternPastTheLimit) {
-  const auto masked = [](int length) {
-    return PatternChain(&Square, "p", length, "white") + MaskedSquare(Square("url(#p0)"));
-  };
-  ExpectSameDrawing(masked(63), Square("lime"), "patterns_at_limit");
-  ExpectSameDrawing(masked(64), "", "patterns_past_limit");
+/// \p upper in the upper half of the document, and then \p lower in the lower half.
+std::string Halves(std::string_view upper, std::string_view lower) {
+  return "<svg width=\"32\" height=\"16\">" + std::string(upper) +
+         "</svg><svg y=\"16\" width=\"32\" height=\"16\">" + std::string(lower) + "</svg>";
 }
 
-TEST(NestingLimitTests, MaskShowsNothingWithAMarkerPastTheLimit) {
-  const auto masked = [](int length) {
-    std::string markers;
-    for (int i = 0; i < length; ++i) {
-      markers += "<marker id=\"k" + std::to_string(i) +
-                 "\" markerUnits=\"userSpaceOnUse\" markerWidth=\"32\" markerHeight=\"32\">" +
-                 (i + 1 == length ? Square("white")
-                                  : "<path d=\"M0 0\" marker-start=\"url(#k" +
-                                        std::to_string(i + 1) + ")\"/>") +
-                 "</marker>";
+class NestingLimitTests : public testing::TestWithParam<Kind> {
+protected:
+  void SetUp() override {
+    if (GetParam() == Kind::SpanPattern) {
+      DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+      ExpectSameDrawing(SpanSquare("lime"), Square("lime"), "span_covers_the_square");
     }
-    return markers + MaskedSquare("<path d=\"M0 0\" marker-start=\"url(#k0)\"/>");
-  };
-  ExpectSameDrawing(masked(63), Square("lime"), "markers_at_limit");
-  ExpectSameDrawing(masked(64), "", "markers_past_limit");
-}
+  }
+};
 
-/// The last mask shows or hides what is in the mask before it.
-TEST(NestingLimitTests, MaskShowsNothingWithAMaskPastTheLimit) {
-  const auto masked = [](int length, std::string_view last) {
-    std::string masks;
-    for (int i = 0; i < length; ++i) {
-      const std::string content =
-          i + 1 == length ? "fill=\"" + std::string(last) + "\""
-                          : "fill=\"white\" mask=\"url(#m" + std::to_string(i + 1) + ")\"";
-      masks += "<mask id=\"m" + std::to_string(i) +
-               "\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"32\" height=\"32\">"
-               "<rect width=\"32\" height=\"32\" " +
-               content + "/></mask>";
-    }
-    return masks + "<rect width=\"32\" height=\"32\" fill=\"lime\" mask=\"url(#m0)\"/>";
-  };
-  ExpectSameDrawing(masked(64, "white"), Square("lime"), "masks_at_limit");
-  ExpectSameDrawing(masked(65, "black"), "", "masks_past_limit");
-}
-
-TEST(NestingLimitTests, PatternPastTheLimitUsesItsFallback) {
-  ExpectSameDrawing(PatternChain(&Square, "end", 1, "red") +
-                        PatternChain(&Square, "p", 64, "url(#end0) green") + Square("url(#p0)"),
-                    Square("green"), "fallback");
-}
-
-/// The first square instantiates the end of the chain, and the second one draws it again inside the
-/// other patterns.
-TEST(NestingLimitTests, CountsWhereAPatternIsDrawn) {
-  const auto squares = [](int length) {
-    return PatternChain(&Square, "end", 40, "green") +
-           PatternChain(&Square, "p", length, "url(#end0)") +
-           "<rect width=\"32\" height=\"16\" fill=\"url(#end0)\"/>"
-           "<rect y=\"16\" width=\"32\" height=\"16\" fill=\"url(#p0)\"/>";
-  };
-  ExpectSameDrawing(squares(24), Square("green"), "drawn_at_limit");
-  ExpectSameDrawing(squares(25), "<rect width=\"32\" height=\"16\" fill=\"green\"/>",
-                    "drawn_past_limit");
-}
-
-TEST(NestingLimitTests, PatternsOfTextSpansCount) {
-  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  ExpectSameDrawing(SpanSquare("lime"), Square("lime"), "span_covers_the_square");
-
+TEST_P(NestingLimitTests, ContentPastTheLimitIsNotDrawn) {
   const auto chain = [](int length) {
-    return PatternChain(&SpanSquare, "p", length, "lime") + SpanSquare("url(#p0)");
+    return Chain(GetParam(), "c", length, Square("white")) + Use(GetParam(), "c0");
   };
-  ExpectSameDrawing(chain(64), Square("lime"), "spans_at_limit");
-  ExpectSameDrawing(chain(65), "", "spans_past_limit");
-
-  const auto masked = [](int length) {
-    return PatternChain(&SpanSquare, "p", length, "white") + MaskedSquare(SpanSquare("url(#p0)"));
-  };
-  ExpectSameDrawing(masked(63), Square("lime"), "spans_at_limit_in_mask");
-  ExpectSameDrawing(masked(64), "", "spans_past_limit_in_mask");
+  ExpectSameDrawing(chain(64), Square("white"), "at_limit");
+  ExpectSameDrawing(chain(65), "", "past_limit");
 }
 
-TEST(NestingLimitTests, CountsWhereAPatternOfATextSpanIsDrawn) {
-  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  const auto squares = [](int length) {
-    return PatternChain(&SpanSquare, "end", 40, "green") +
-           PatternChain(&SpanSquare, "p", length, "url(#end0)") +
-           "<svg width=\"32\" height=\"16\">" + SpanSquare("url(#end0)") +
-           "</svg><svg y=\"16\" width=\"32\" height=\"16\">" + SpanSquare("url(#p0)") + "</svg>";
+/// What the limit refuses could hide something, so the mask hides the lime square.
+TEST_P(NestingLimitTests, MaskWithContentPastTheLimitShowsNothing) {
+  const auto masked = [](int length) {
+    return Chain(GetParam(), "c", length, Square("white")) + MaskedSquare(Use(GetParam(), "c0"));
   };
-  ExpectSameDrawing(squares(24), Square("green"), "spans_drawn_at_limit");
-  ExpectSameDrawing(squares(25), "<rect width=\"32\" height=\"16\" fill=\"green\"/>",
-                    "spans_drawn_past_limit");
+  ExpectSameDrawing(masked(63), Square("lime"), "in_mask_at_limit");
+  ExpectSameDrawing(masked(64), "", "in_mask_past_limit");
+}
+
+/// The upper half instantiates the end of the chain. The lower half draws it again inside the rest
+/// of the chain.
+TEST_P(NestingLimitTests, LimitCountsWhereContentIsDrawn) {
+  const auto halves = [](int length, bool inMask) {
+    const std::string lower = Use(GetParam(), "c0");
+    return Chain(GetParam(), "end", 40, Square("white")) +
+           Chain(GetParam(), "c", length, Use(GetParam(), "end0")) +
+           Halves(Use(GetParam(), "end0"), inMask ? MaskedSquare(lower) : lower);
+  };
+  const std::string onlyUpper = Halves(Square("white"), "");
+  ExpectSameDrawing(halves(24, false), Square("white"), "drawn_at_limit");
+  ExpectSameDrawing(halves(25, false), onlyUpper, "drawn_past_limit");
+  ExpectSameDrawing(halves(23, true), Halves(Square("white"), Square("lime")),
+                    "drawn_in_mask_at_limit");
+  ExpectSameDrawing(halves(24, true), onlyUpper, "drawn_in_mask_past_limit");
+}
+
+INSTANTIATE_TEST_SUITE_P(Kinds, NestingLimitTests,
+                         testing::Values(Kind::Pattern, Kind::SpanPattern, Kind::Mask, Kind::Marker,
+                                         Kind::Mixed),
+                         [](const testing::TestParamInfo<Kind>& info) {
+                           constexpr std::array<const char*, 5> kNames = {
+                               "Pattern", "SpanPattern", "Mask", "Marker", "Mixed"};
+                           return std::string(kNames[static_cast<size_t>(info.param)]);
+                         });
+
+TEST(NestingLimitFallbackTests, PatternPastTheLimitUsesItsFallback) {
+  ExpectSameDrawing(Define(Kind::Pattern, "end", Square("red")) +
+                        Chain(Kind::Pattern, "c", 64, Square("url(#end) green")) +
+                        Use(Kind::Pattern, "c0"),
+                    Square("green"), "fallback");
 }
 
 }  // namespace

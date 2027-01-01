@@ -391,8 +391,7 @@ public:
   std::optional<FeImageSubtreeResult> createFeImageShadowTree(Entity hostEntity,
                                                               Entity targetEntity, bool verbose);
 
-  /// How many masks, markers and patterns can contain each other. Each level uses the stack, both
-  /// to instantiate its content and to draw it.
+  /// How many masks, markers and patterns can contain each other.
   static constexpr std::size_t kMaximumOffscreenReferenceDepth = 64;
 
   /**

@@ -738,6 +738,12 @@ private:
                   const components::ResolvedMarker& marker, const Vector2d& vertexPosition,
                   const Vector2d& direction, MarkerOrient::MarkerType markerOrientType,
                   const components::ComputedStyleComponent& style);
+  /// Draws the content of \p marker, which can lie behind the cursor of the caller.
+  void drawMarkerContent(RenderingInstanceView& view, Registry& registry,
+                         const components::ResolvedMarker& marker);
+  /// Whether as many masks, markers and patterns are open as can be inside each other. The content
+  /// of one more is not drawn and counts as refused.
+  bool isAtOffscreenReferenceLimit() const;
   /// Render one mask occurrence while preserving the caller's cursor for shared content. Skips the
   /// content when \p drawsContent is false.
   void renderMaskContents(RenderingInstanceView& view, Registry& registry,
@@ -1332,6 +1338,9 @@ private:
   /// \ref renderPatternTileContents adds and removes entries with a scoped guard, so the chain is
   /// empty between frames.
   std::vector<ActivePatternTile> activePatternTiles_;
+
+  /// Number of masks, markers and patterns whose content is being drawn, one inside the other.
+  std::size_t openOffscreenReferences_ = 0;
 
   /// Filter preparation of this driver. A build without filters leaves the type undefined and the
   /// pointer null.
