@@ -21,10 +21,13 @@ LARGE_STACK_KIB = 900
 # Enough for scripts with four times the normal limit.
 VERY_LARGE_STACK_KIB = 1800
 
-# How deep scripts can go with the normal limit, a little less than calculated: calls of a simple
-# function, nested JSON, parentheses and function expressions that are called at once, a function that
-# getAttribute() calls, one that setting a style property calls, one that setPathData() calls for a
-# number, events that send events, and listeners that move the focus when it is taken away.
+# How deep scripts can go with the normal limit: calls of a simple function, nested JSON, parentheses
+# and function expressions that are called at once, a function that getAttribute() calls, one that
+# setting a style property calls, one that setPathData() calls for a number, events that send events,
+# and listeners that move the focus when it is taken away. The optimized module that this test runs
+# reached 75, 108, 50, 14, 5, 4, 5, 5 and 5 with Emscripten 5.0.5 and QuickJS-ng 0.19.0. Most minimums
+# are a little lower. Those of the setter, the events and blur are not, but by calculation, another
+# function of the engine in each of their levels still fits.
 MINIMUM_DEPTH = {
     "function": 73,
     "json": 105,
@@ -41,16 +44,18 @@ MINIMUM_DEPTH = {
 # For nested code, it is a compiler that puts more functions of the parser into their callers. Those
 # then need more stack for each call, so calculate the values in QuickJsCallStack.cc again. For
 # everything else, it is the call into Donner. Scripts get deeper than a maximum only if those
-# values are so small that twice the limit no longer fits into the stack of browsers.
+# values are so small that twice the limit no longer fits into the stack of browsers. For the
+# setter, pathData, the events and blur, one more level can almost fit, so a small change of the
+# compiler can allow it. Their maximum is therefore one higher than the depth that was measured.
 MAXIMUM_DEPTH = {
     "function": 80,
     "parentheses": 55,
     "functions": 16,
     "attribute": 5,
-    "setter": 4,
-    "pathData": 5,
-    "events": 5,
-    "blur": 5,
+    "setter": 5,
+    "pathData": 6,
+    "events": 6,
+    "blur": 6,
 }
 
 # The most functions of the engine that are active for each level of nested code, without those that
