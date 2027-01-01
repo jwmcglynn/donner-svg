@@ -4,6 +4,7 @@
 #include <array>
 #include <bitset>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/AttributePayload.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -163,26 +165,51 @@ bool UsesInheritedProperty(const Registry& registry, Entity entity, std::string_
   return UsesPaintProperty(registry, entity, type, name);
 }
 
-/// Whether the attribute \p name of an element can set any property, as a list of declarations or
-/// because a rule of a style sheet names its value.
-bool CanSetEveryProperty(const Registry& registry, std::string_view name, const RcString& value) {
-  if (name != "id" && name != "class") {
-    return name == "style";
-  }
-  const auto namesValue = [&](const StylesheetComponent& sheet) {
-    const SelectorDependencySummary& summary = sheet.dependencySummary;
-    return name == "id" ? summary.idDependency(value) != 0
-                        : std::ranges::any_of(StringUtils::SplitAsciiWhitespace(value),
-                                              [&summary](std::string_view className) {
-                                                return summary.classDependency(className) != 0;
-                                              });
-  };
-  for (const auto& [entity, sheet] : registry.view<const StylesheetComponent>().each()) {
-    if (sheet.isActive() && namesValue(sheet)) {
-      return true;
+/// Finds out whether a rule of an active style sheet names an id or a class. All elements of a
+/// frame share the allowance of lookups.
+class RuleNames {
+public:
+  explicit RuleNames(const Registry& registry) {
+    for (const auto& [entity, sheet] : registry.view<const StylesheetComponent>().each()) {
+      if (sheet.isActive()) {
+        sheets_.push_back(&sheet.dependencySummary);
+      }
     }
   }
-  return false;
+
+  /// Whether a rule names the id \p value, or, for the attribute `class`, a class in it. Past the
+  /// allowance the answer is yes, which can only hide too much.
+  bool canName(std::string_view attribute, const RcString& value) {
+    if (attribute == "id") {
+      return canName(value, &SelectorDependencySummary::idDependency);
+    }
+    return std::ranges::any_of(
+        StringUtils::SplitAsciiWhitespace(value), [this](std::string_view className) {
+          return canName(className, &SelectorDependencySummary::classDependency);
+        });
+  }
+
+  /// The lookups so far.
+  std::size_t lookups() const { return lookups_; }
+
+private:
+  static constexpr std::size_t kMaximumLookups = 65536;
+
+  bool canName(std::string_view name,
+               std::uint8_t (SelectorDependencySummary::*dependency)(std::string_view) const) {
+    return std::ranges::any_of(sheets_, [&](const SelectorDependencySummary* sheet) {
+      return lookups_ == kMaximumLookups || (++lookups_, (sheet->*dependency)(name) != 0);
+    });
+  }
+
+  std::vector<const SelectorDependencySummary*> sheets_;
+  std::size_t lookups_ = 0;
+};
+
+/// Whether the attribute \p name of an element can set any property, as a list of declarations or
+/// because a rule of a style sheet names its value.
+bool CanSetEveryProperty(RuleNames& ruleNames, std::string_view name, const RcString& value) {
+  return name == "style" || ((name == "id" || name == "class") && ruleNames.canName(name, value));
 }
 
 /// Marks the target of \p animation, which lacks its value.
@@ -207,7 +234,7 @@ void MarkTarget(Registry& registry, Entity animation) {
 }
 
 /// Notes the inherited properties that \p element set with the attributes that it lost.
-void NoteLostAttributes(Registry& registry, Entity element) {
+void NoteLostAttributes(Registry& registry, RuleNames& ruleNames, Entity element) {
   const auto* attributes = registry.try_get<donner::components::AttributesComponent>(element);
   if (attributes == nullptr) {
     return;
@@ -217,11 +244,26 @@ void NoteLostAttributes(Registry& registry, Entity element) {
     if (!name.namespacePrefix.empty()) {
       continue;
     }
-    if (CanSetEveryProperty(registry, name.name, attributes->getAttribute(name).value())) {
+    if (CanSetEveryProperty(ruleNames, name.name, attributes->getAttribute(name).value())) {
       lost.set();
       return;
     }
     lost |= InheritedProperty(name.name);
+  }
+}
+
+/// \ref NoteLostAttributes for each element of the document without room for its attributes.
+void NoteAllLostAttributes(Registry& registry) {
+  const auto elements = registry.view<const AttachedWithoutAttributesTag>();
+  if (elements.empty()) {
+    return;
+  }
+  RuleNames ruleNames(registry);
+  for (const Entity element : elements) {
+    NoteLostAttributes(registry, ruleNames, element);
+  }
+  if (auto* renderState = registry.ctx().find<RenderTreeState>()) {
+    renderState->counters.lostValueVisits += ruleNames.lookups();
   }
 }
 
@@ -427,10 +469,7 @@ void MarkLostValues(Registry& registry) {
     // INVARIANT: Look at the motion paths last, because a path can lack an animation too.
     MarkTargetsOfMotionsWithoutPath(registry, animations);
   }
-  for (const Entity element : registry.view<const AttachedWithoutAttributesTag>()) {
-    NoteLostAttributes(registry, element);
-  }
-
+  NoteAllLostAttributes(registry);
   MarkInheritedLosses(registry, registry.ctx().get<SVGDocumentContext>().rootEntity);
   for (const Entity copy : registry.view<const ShadowEntityComponent>()) {
     if (registry.get<donner::components::TreeComponent>(copy).parent() == entt::null) {

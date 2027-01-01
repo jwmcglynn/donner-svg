@@ -27844,6 +27844,53 @@ TEST_F(RendererRegressionTests, MaskThatInheritsALostAttributeHidesItsElement) {
   }
 }
 
+/// A mask with content that inherits from \p groups elements without room for their attributes.
+/// Each has \p names classes, and no rule of the \p sheets style sheets names one of them.
+SVGDocument ParseWithManyLostClasses(int groups, int names, int sheets) {
+  const std::string classes = RepeatJoined("a", names, " ");
+  return ParseSvgWithoutLongAttributes(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+      RepeatJoined("<style>.b { stroke: red }</style>", sheets, "") +
+      RepeatJoined("<g LONG class=\"" + classes + "\">", groups, "") + R"svg(
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="white"/>
+          <path d="M52 0V64" stroke="black" stroke-width="24"/></mask>)svg" +
+      RepeatJoined("</g>", groups, "") + R"svg(
+        <rect width="64" height="64" fill="#008000" mask="url(#m)"/></svg>)svg");
+}
+
+/// The lost classes of a frame can be looked up 65536 times in the style sheets. Past that a class
+/// counts as one that a rule names, so the mask can hide too much. The style sheet of the document
+/// itself can count as one more.
+TEST_F(RendererRegressionTests, MaskInElementsWithTooManyLostClassesHidesItsElement) {
+  struct Case {
+    int groups;
+    int names;
+    int sheets;
+    int width;
+  };
+  for (const Case& c :
+       {Case{1, 9000, 6, 40}, Case{1, 9000, 8, 0}, Case{2, 4500, 6, 40}, Case{2, 4500, 8, 0}}) {
+    SCOPED_TRACE(testing::Message() << c.groups << " groups, " << c.sheets << " sheets");
+    SVGDocument document = ParseWithManyLostClasses(c.groups, c.names, c.sheets);
+    for (const RendererBitmap& frame : DrawThreeFrames(document)) {
+      editor::tests::CompareBitmapToBitmap(frame, ImageOfTheLeft(c.width), "many_lost_classes",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, LookupsOfLostClassesHaveALimitForAllElementsOfAFrame) {
+  for (const int groups : {1, 4}) {
+    SCOPED_TRACE(groups);
+    SVGDocument document = ParseWithManyLostClasses(groups, 36000 / groups, 8);
+    (void)RenderDocumentWithBackend(document, ActiveRendererBackend());
+    // The other visits are a few for each element of this small document.
+    EXPECT_THAT(LostValueVisits(document),
+                testing::AllOf(testing::Ge(65536u), testing::Le(65536u + 1000u)));
+  }
+}
+
 /// An element of another file inherits from the `<use>` that shows it. What the elements around it
 /// in the file lost does not count.
 TEST_F(RendererRegressionTests, MaskWithAFileThatLostAnAttributeAroundItsContentShowsIt) {
