@@ -167,6 +167,7 @@ void MarkAttachedSubtree(EntityHandle root) {
       }
     }
     lifetime.markAttached();
+    UpdateAttributeRoomTag(node);
     if (node.all_of<ElementTypeComponent>()) {
       (void)ReserveAttributes(node);
     }
@@ -191,6 +192,7 @@ void MarkDetachedSubtree(EntityHandle root, Entity detachedRoot) {
       }
     }
     lifetime.markDetached(detachedRoot);
+    UpdateAttributeRoomTag(node);
   });
   UpdateCurrentViewInSubtree(root);
 }

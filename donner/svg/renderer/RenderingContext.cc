@@ -1033,7 +1033,8 @@ public:
     }
     const Reference& reference = paint.get<PaintServer::ElementReference>().reference;
     const std::optional<ResolvedReference> resolved = resolvePaintServerReference(reference);
-    return resolved ? LacksPaintServerValues(resolved->handle) : isReferenceLost(reference);
+    return resolved ? LacksPaintServerValues(resolved->handle)
+                    : IsReferenceLost(registry_, reference);
   }
 
   void collectSpanPaintPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
@@ -1952,7 +1953,7 @@ public:
 
   /// Marks the clip as refused if \p reference, a clip path that does not resolve, lost its id.
   void appendLostNestedClip(const Reference& reference, ClipPathCollection& collection) {
-    if (isReferenceLost(reference)) {
+    if (IsReferenceLost(registry_, reference)) {
       appendClipShapeEntry(emptyClipGeometry_, Transform2d(), ClipRule::NonZero, true,
                            collection.layer + 1, collection);
       collection.geometryRefused = true;
@@ -2882,14 +2883,6 @@ public:
     return std::nullopt;
   }
 
-  /// Whether \p reference names an element that lost its id, see \ref IsReferenceLost.
-  bool isReferenceLost(const Reference& reference) {
-    if (!documentLostAttributes_) {
-      documentLostAttributes_ = HasElementWithoutAttributes(registry_);
-    }
-    return *documentLostAttributes_ && IsReferenceLost(registry_, reference);
-  }
-
   /// Whether a limit refused a part of the paint server \p handle other than the content of a
   /// pattern.
   static bool LacksPaintServerValues(EntityHandle handle) {
@@ -2916,7 +2909,7 @@ public:
       return contextPaintServers_.lost.stroke;
     }
     return paint->is<PaintServer::ElementReference>() &&
-           isReferenceLost(paint->get<PaintServer::ElementReference>().reference);
+           IsReferenceLost(registry_, paint->get<PaintServer::ElementReference>().reference);
   }
 
   /// Finds which paints of \p instance a limit refused, and marks the instance, unless they are
@@ -2932,7 +2925,7 @@ public:
   /// Marks \p instance if it is visible and one of its markers lost its id.
   void findLostMarkers(const PropertyRegistry& properties, RenderingInstanceComponent& instance) {
     const auto isLost = [this](const std::optional<Reference>& marker) {
-      return marker && isReferenceLost(*marker);
+      return marker && IsReferenceLost(registry_, *marker);
     };
     if (instance.visible &&
         (isLost(properties.markerStart.get()) || isLost(properties.markerMid.get()) ||
@@ -2958,7 +2951,7 @@ public:
                            RenderingInstanceComponent& instance, const ClipPath& clip) {
     const auto* reference = std::get_if<Reference>(&clip.value);
     const ResolvedClipPath resolved = resolveClipPath(dataHandle, clip);
-    if (reference && !resolved.valid() && !isReferenceLost(*reference)) {
+    if (reference && !resolved.valid() && !IsReferenceLost(registry_, *reference)) {
       return;
     }
     auto& paths = registry_.emplace<ComputedClipPathsComponent>(styleEntity);
@@ -3072,7 +3065,7 @@ public:
                                                   const ComputedShadowTreeComponent* computedShadow,
                                                   const Reference& ref, ResolvedMaskLayer& layer) {
     auto resolvedRef = ref.resolve(*styleHandle.registry());
-    if (!resolvedRef && isReferenceLost(ref)) {
+    if (!resolvedRef && IsReferenceLost(registry_, ref)) {
       return MaskElementLayerStatus::BudgetRejected;
     }
     if (!resolvedRef || !IsValidMask(resolvedRef->handle) ||
@@ -3365,8 +3358,7 @@ private:
   ScopedClipBitmapDecodeEpoch clipBitmapDecodeEpoch_{EnsureResourceFamily(registry_)};
   /// Geometry of group markers and of text without glyph shapes, which have no path of their own.
   const std::shared_ptr<const Path> emptyClipGeometry_ = std::make_shared<const Path>();
-  /// Value of \ref HasElementWithoutAttributes, when it is known.
-  std::optional<bool> documentLostAttributes_;
+  /// Value of \ref HasLostStylesheet when this pass started.
   const bool documentLostStylesheet_ = HasLostStylesheet(registry_);
   CircleClipGeometryBudget circleClipBudget_;  //!< Shared by all basic-shape clips in this pass.
   bool verbose_;                               //!< If true, enable verbose logging.

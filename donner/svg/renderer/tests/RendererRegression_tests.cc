@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -44,6 +45,7 @@
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/AttributePayload.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/GeometryPreparationResourceBudget.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -25335,6 +25337,60 @@ TEST_F(RendererRegressionTests, ElementWithAClipPathOrMaskWithoutItsIdIsNotDrawn
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
         R"svg(fill="#008000"/></svg>)svg");
   }
+}
+
+/// The number of visits to elements that \p document needed to find out what it lost to a limit.
+std::uint64_t LostValueVisits(const SVGDocument& document) {
+  return document.registry().ctx().get<components::RenderTreeState>().counters.lostValueVisits;
+}
+
+/// A document whose mask has \p count elements without room for their attributes in `#lost`, and
+/// as many references to ids that no element has.
+SVGDocument ParseWithManyLostElements(int count) {
+  std::string content = R"svg(<rect width="64" height="64" fill="white"/>
+      <path d="M40 0H64V64H40Z"/>)svg";
+  std::string lost;
+  for (int i = 0; i < count; ++i) {
+    content += "<use href=\"#none" + std::to_string(i) + "\"/>";
+    lost += "<path LONG/>";
+  }
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.parsedPayloadBytes = kFewPayloadBytes;
+  return ParseSvgWithFiles(
+      WithLongAttributes(SourceWithMask(content + "<g id=\"lost\">" + lost + "</g>")), {}, limits);
+}
+
+/// Each reference that finds nothing asks whether an element lost its id. This must not look at all
+/// elements that have no room for their attributes, and must not look at removed ones at all.
+TEST_F(RendererRegressionTests, ReferencesDoNotVisitEachElementWithoutItsAttributes) {
+  constexpr int kCount = 50;
+  SVGDocument document = ParseWithManyLostElements(kCount);
+  Registry& registry = document.registry();
+  const auto marked = registry.view<components::NoAttributeRoomComponent>();
+  const auto attached = registry.view<components::AttachedWithoutAttributesTag>();
+  ASSERT_THAT(marked.size(), testing::Eq(std::size_t{kCount}));
+  EXPECT_THAT(attached.size(), testing::Eq(std::size_t{kCount}));
+  ExpectImageInEachFrame(document, ImageOfTheLeft(0), "with_lost_elements");
+  const std::uint64_t visits = LostValueVisits(document);
+  EXPECT_THAT(visits, testing::Gt(0u));
+
+  // Twice as many elements and references need about twice as many visits, and not four times.
+  SVGDocument larger = ParseWithManyLostElements(2 * kCount);
+  ExpectImageInEachFrame(larger, ImageOfTheLeft(0), "with_more_lost_elements");
+  EXPECT_THAT(LostValueVisits(larger), testing::Le(3 * visits));
+
+  SVGElement lost = *document.querySelector("#lost");
+  SVGElement parent = *lost.parentElement();
+  lost.remove();
+  EXPECT_THAT(marked.size(), testing::Eq(std::size_t{kCount}));
+  EXPECT_THAT(attached.size(), testing::Eq(0u));
+  const std::uint64_t visitsBefore = LostValueVisits(document);
+  ExpectImageInEachFrame(document, ImageOfTheLeft(40), "without_lost_elements");
+  EXPECT_THAT(LostValueVisits(document), testing::Eq(visitsBefore));
+
+  EXPECT_TRUE(parent.appendChild(lost).has_value());
+  EXPECT_THAT(attached.size(), testing::Eq(std::size_t{kCount}));
+  ExpectImageInEachFrame(document, ImageOfTheLeft(0), "with_lost_elements_again");
 }
 
 /// A clip path whose only child is a `<use>` of an element without its id has no shape, so it hides

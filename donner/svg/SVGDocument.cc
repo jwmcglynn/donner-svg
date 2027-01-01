@@ -3723,6 +3723,7 @@ void SVGDocument::divideParsedPayloadBudget(Registry& registry) {
     components::AcceptSelectorTextValueProjection(element);
     UpdateAttributeValues(SVGElement(element), /*hasValues=*/true);
     element.remove<components::NoAttributeRoomComponent>();
+    components::UpdateAttributeRoomTag(element);
     // INVARIANT: The mark decides for each reference that finds nothing whether it is a loss, so
     // resolve all of them again.
     components::RenderingContext(registry).invalidateRenderTree();

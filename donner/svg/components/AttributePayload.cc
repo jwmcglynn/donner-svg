@@ -1,11 +1,13 @@
 #include "donner/svg/components/AttributePayload.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <limits>
 
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/components/AttachedIdLookup.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -30,7 +32,31 @@ bool IsHrefDataUrl(EntityHandle element, const xml::XMLQualifiedNameRef& name,
          ParsedPayloadResourceBudget::isDataUrlValue(value);
 }
 
+/// Whether \p predicate is true for one of \p elements. Counts the visits in
+/// \ref RenderTreeState::Counters::lostValueVisits.
+template <typename Elements, typename Predicate>
+bool AnyLostElement(Registry& registry, const Elements& elements, const Predicate& predicate) {
+  std::uint64_t visits = 0;
+  const bool found = std::any_of(elements.begin(), elements.end(), [&](Entity entity) {
+    ++visits;
+    return predicate(entity);
+  });
+  if (auto* renderState = registry.ctx().find<RenderTreeState>()) {
+    renderState->counters.lostValueVisits += visits;
+  }
+  return found;
+}
+
 }  // namespace
+
+void UpdateAttributeRoomTag(EntityHandle element) {
+  if (element.all_of<NoAttributeRoomComponent>() &&
+      IsEntityAttachedToDocument(*element.registry(), element.entity())) {
+    element.emplace_or_replace<AttachedWithoutAttributesTag>();
+  } else {
+    element.remove<AttachedWithoutAttributesTag>();
+  }
+}
 
 std::optional<std::size_t> AttributePayloadBytes(
     EntityHandle element, const std::optional<xml::XMLQualifiedNameRef>& editedName,
@@ -75,6 +101,7 @@ bool ReserveAttributes(EntityHandle element) {
   }
   (void)budget->reserve(element.entity(), 0, kAttribute);
   element.emplace_or_replace<NoAttributeRoomComponent>();
+  UpdateAttributeRoomTag(element);
   if (const auto* context = registry.ctx().find<SVGDocumentContext>()) {
     // INVARIANT: Only a batch with a change looks at the marked elements when it ends.
     context->bumpMutationRevision();
@@ -83,10 +110,8 @@ bool ReserveAttributes(EntityHandle element) {
 }
 
 bool HasElementWithoutAttributes(Registry& registry) {
-  const auto marked = registry.view<NoAttributeRoomComponent>();
-  return std::any_of(marked.begin(), marked.end(), [&registry](Entity entity) {
-    return IsEntityAttachedToDocument(registry, entity);
-  });
+  return AnyLostElement(registry, registry.view<AttachedWithoutAttributesTag>(),
+                        [](Entity) { return true; });
 }
 
 bool IsIdLost(Registry& registry, const RcString& id) {
@@ -100,10 +125,10 @@ bool HasLostStylesheet(Registry& registry) {
     return type != nullptr && type->type() == ElementType::Style &&
            IsEntityAttachedToDocument(registry, entity);
   };
-  const auto marked = registry.view<NoAttributeRoomComponent>();
   const auto* budget = registry.ctx().find<ParsedPayloadResourceBudget>();
-  return std::any_of(marked.begin(), marked.end(), isAttachedStyle) ||
-         (budget != nullptr && std::ranges::any_of(budget->refusedContents(), isAttachedStyle));
+  return AnyLostElement(registry, registry.view<AttachedWithoutAttributesTag>(), isAttachedStyle) ||
+         (budget != nullptr &&
+          AnyLostElement(registry, budget->refusedContents(), isAttachedStyle));
 }
 
 bool IsReferenceLost(Registry& registry, const Reference& reference) {

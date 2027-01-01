@@ -24,6 +24,19 @@ struct NoAttributeRoomComponent {
 };
 
 /**
+ * Marks each element in the document that has a \ref NoAttributeRoomComponent. A removed element
+ * keeps that component but not this one, so that the elements with this tag can be counted without
+ * a look at the removed ones. \ref UpdateAttributeRoomTag keeps it correct.
+ */
+struct AttachedWithoutAttributesTag {};
+
+/// Add or remove the \ref AttachedWithoutAttributesTag of \p element. Call this whenever the
+/// element gets or loses its \ref NoAttributeRoomComponent, and whenever it is attached or
+/// detached.
+/// @param element Element that changed.
+void UpdateAttributeRoomTag(EntityHandle element);
+
+/**
  * Estimate the bytes of the parsed attributes of \p element, as it is or after an edit.
  *
  * @param element Element whose attributes are measured.
@@ -47,7 +60,8 @@ std::optional<std::size_t> AttributePayloadBytes(
 bool ReserveAttributes(EntityHandle element);
 
 /// Whether an element in the document has no room for its attributes, see \ref
-/// NoAttributeRoomComponent.
+/// NoAttributeRoomComponent. The work does not depend on the number of such elements, so this can
+/// be called for each reference.
 /// @param registry Document registry.
 bool HasElementWithoutAttributes(Registry& registry);
 
@@ -61,7 +75,8 @@ bool HasElementWithoutAttributes(Registry& registry);
 bool IsIdLost(Registry& registry, const RcString& id);
 
 /// Whether a `<style>` in the document lost its style sheet, because there was no room for its
-/// contents or its attributes. Its rules can have been for any element.
+/// contents or its attributes. Its rules can have been for any element. This looks at each element
+/// that lost its attributes or its contents, so call it once for a pass and not for each element.
 /// @param registry Document registry.
 bool HasLostStylesheet(Registry& registry);
 
