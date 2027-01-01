@@ -1525,6 +1525,8 @@ global.SVGMetadataElement.prototype:
   constructor
 global.SVGPathElement.prototype:
   constructor
+  getPathData
+  setPathData
 global.SVGPatternElement.prototype:
   constructor
   height
