@@ -947,6 +947,9 @@ bool AddDomFunctions(JSContext* context) {
   AddGeometryFunctions(builder);
   const JSValue global = JS_GetGlobalObject(context);
   objects.setFunctionConstructor(JS_GetPropertyStr(context, global, "Function"));
+  const JSValue symbol = JS_GetPropertyStr(context, global, "Symbol");
+  objects.setIteratorSymbol(JS_GetPropertyStr(context, symbol, "iterator"));
+  JS_FreeValue(context, symbol);
   JS_FreeValue(context, global);
   AddTimerFunctions(builder);
   AddAnimatedValueClasses(builder);

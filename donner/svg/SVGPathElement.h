@@ -172,15 +172,14 @@ public:
   void setSpline(const Path& spline);
 
   /**
-   * Return the path's command segments, as `getPathData` of the SVG Paths draft defines it.
+   * Get the segments of the `d` attribute, as `getPathData()` of the SVG Paths draft does.
    *
-   * When \p options.normalize is false, returns the authored commands parsed from \ref d()
-   * (with implicit repetitions expanded and closepath normalized to `Z`). When true, returns
-   * absolute `M`, `L`, `C`, and `Z` segments derived from \ref computedSpline(), elevating
-   * quadratic Béziers to exact cubics.
+   * Like browsers, this ignores the value that styles and animations give, which \ref
+   * computedSpline returns. Repeated commands without a letter become segments of their own, and
+   * closepath is always `Z`. If the data has an error, the result has the segments before it.
    *
-   * @param options Controls whether segments are normalized to absolute `M`/`L`/`C`/`Z`.
-   * @return Path segments, or an empty vector when the path has no commands.
+   * @param options Whether to convert the segments to absolute `M`, `L`, `C` and `Z`.
+   * @return The segments, which are empty if the element has no valid path data.
    * @see https://svgwg.org/specs/paths/#__svg__SVGPathData__getPathData
    */
   std::vector<SVGPathSegment> getPathData(SVGPathDataOptions options = {}) const;

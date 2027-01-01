@@ -76,8 +76,10 @@ std::vector<SVGPathSegment> BuildNormalizedPathData(const Path& spline) {
       case Path::Verb::QuadTo: {
         const Vector2d control = points[cmd.pointIndex];
         const Vector2d end = points[cmd.pointIndex + 1];
-        const Vector2d c1 = current + (control - current) * (2.0 / 3.0);
-        const Vector2d c2 = end + (control - end) * (2.0 / 3.0);
+        // INVARIANT: Scale the points before adding them. The difference of two finite points can
+        // be infinite.
+        const Vector2d c1 = current * (1.0 / 3.0) + control * (2.0 / 3.0);
+        const Vector2d c2 = end * (1.0 / 3.0) + control * (2.0 / 3.0);
         segments.push_back({'C', {c1.x, c1.y, c2.x, c2.y, end.x, end.y}});
         current = end;
         break;
@@ -106,13 +108,16 @@ std::vector<SVGPathSegment> BuildNormalizedPathData(const Path& spline) {
 }  // namespace
 
 std::vector<SVGPathSegment> SVGPathElement::getPathData(SVGPathDataOptions options) const {
+  // INVARIANT: Read the attribute, not computedSpline(), which has the value that styles and
+  // animations give. setD() and setPathData() of scripts write the attribute.
+  const RcString data = getAttribute("d").value_or(RcString());
   if (options.normalize) {
-    const std::optional<Path> spline = computedSpline();
-    return spline ? BuildNormalizedPathData(*spline) : std::vector<SVGPathSegment>{};
+    const ParseResult<Path> path = parser::PathParser::Parse(data);
+    return path.hasResult() ? BuildNormalizedPathData(path.result())
+                            : std::vector<SVGPathSegment>{};
   }
-  const RcString raw = d();
   const ParseResult<parser::PathParser::CommandList> parsed =
-      parser::PathParser::ParseCommands(std::string_view(raw));
+      parser::PathParser::ParseCommands(data);
   if (!parsed.hasResult()) {
     return {};
   }

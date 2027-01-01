@@ -10,6 +10,7 @@
 #include "donner/script/DomGeometry.h"
 #include "donner/script/DomLengths.h"
 #include "donner/script/DomObjects.h"
+#include "donner/script/DomPathData.h"
 #include "donner/script/DomStyleSheets.h"
 #include "donner/svg/ElementType.h"
 

@@ -323,6 +323,9 @@ Scripts see some differences from a browser:
 - Lists of elements, such as `children` and the result of `getElementsByTagName`, are arrays that do
   not change with the document.
 - Text and comments are not nodes. `textContent` reads and writes the text of an element.
+- `getPathData()` returns plain objects, and there is no `SVGPathSegment`. Like browsers, it reads the
+  `d` attribute and not the CSS property, and `setPathData()` writes the segments before the first
+  invalid one. Coordinates have the type `double`, so they are not rounded to `float`.
 - `createElementNS` creates only elements in the SVG namespace, and there is no `createElement`. An
   attribute in a namespace needs a name with a prefix.
 - `style` keeps shorthand properties such as `font` as one declaration, and shows the names of the
