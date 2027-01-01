@@ -173,7 +173,8 @@ state from GLFW and before any widget has consumed it. It reads:
 - `io.MouseWheel / MouseWheelH` → wheel deltas (emitted as discrete
   `wheel` event when non-zero)
 - `ImGui::IsKeyPressed/Released` for a curated watchlist of keys →
-  `kdown`/`kup` events
+  `kdown`/`kup` events. A key that is held when the window loses the focus
+  gets its `kup` in that frame, because ImGui never reports its release.
 - `io.InputQueueCharacters` → `chr` events
 - `io.DisplaySize` vs previous-frame size → `resize` event
 - The focus of the GLFW window vs previous-frame focus state → `focus` event.

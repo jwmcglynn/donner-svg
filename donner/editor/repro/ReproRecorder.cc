@@ -184,19 +184,6 @@ void AppendWheelEvent(const ImGuiIO& io, ReproFrame& frame) {
   }
 }
 
-void AppendKeyEvents(ReproFrame& frame) {
-  for (const ImGuiKey key : kWatchedKeys) {
-    const bool pressed = ImGui::IsKeyPressed(key, /*repeat=*/false);
-    if (pressed || ImGui::IsKeyReleased(key)) {
-      ReproEvent ev;
-      ev.kind = pressed ? ReproEvent::Kind::KeyDown : ReproEvent::Kind::KeyUp;
-      ev.key = static_cast<int>(key);
-      ev.modifiers = frame.modifiers;
-      frame.events.push_back(ev);
-    }
-  }
-}
-
 void AppendCharacterEvents(const ImGuiIO& io, ReproFrame& frame) {
   for (const ImWchar character : io.InputQueueCharacters) {
     ReproEvent ev;
@@ -239,7 +226,7 @@ void ReproRecorder::snapshotFrame(const FrameContext& context) {
 
   AppendMouseButtonEvents(context, prevButtonMask_, frame);
   AppendWheelEvent(io, frame);
-  AppendKeyEvents(frame);
+  appendKeyEvents(frame);
   AppendCharacterEvents(io, frame);
   appendResizeEvent(static_cast<int>(io.DisplaySize.x), static_cast<int>(io.DisplaySize.y), frame);
   appendFocusEvent(context, frame);
@@ -249,6 +236,31 @@ void ReproRecorder::snapshotFrame(const FrameContext& context) {
   prevMouseX_ = io.MousePos.x;
   prevMouseY_ = io.MousePos.y;
   prevModifiers_ = PackCurrentModifiers();
+}
+
+void ReproRecorder::appendKeyEvents(ReproFrame& frame) {
+  // INVARIANT: When the window loses the focus, ImGui clears the keys and never reports them as
+  // released. Without a release here, a replay would leave out the next press of the key.
+  const bool releasesHeldKeys = ImGui::GetIO().AppFocusLost;
+  for (const ImGuiKey key : kWatchedKeys) {
+    const auto held = heldKeys_.find(static_cast<int>(key));
+    const bool isHeld = held != heldKeys_.end();
+    const bool pressed = ImGui::IsKeyPressed(key, /*repeat=*/false);
+    if (!pressed && !ImGui::IsKeyReleased(key) && !(isHeld && releasesHeldKeys)) {
+      continue;
+    }
+
+    ReproEvent ev;
+    ev.kind = pressed ? ReproEvent::Kind::KeyDown : ReproEvent::Kind::KeyUp;
+    ev.key = static_cast<int>(key);
+    ev.modifiers = frame.modifiers;
+    frame.events.push_back(ev);
+    if (pressed) {
+      heldKeys_.insert(ev.key);
+    } else if (isHeld) {
+      heldKeys_.erase(held);
+    }
+  }
 }
 
 void ReproRecorder::appendResizeEvent(int width, int height, ReproFrame& frame) {

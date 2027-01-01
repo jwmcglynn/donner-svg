@@ -191,7 +191,8 @@ discrete events as hints — the next frame's state wins regardless.
 - Mouse wheel deltas
 - Keyboard key transitions (for the curated watchlist — letters,
   digits, function keys, modifiers, nav, arrow keys, common symbols,
-  keypad Enter, `+` and `-`)
+  keypad Enter, `+` and `-`). A held key counts as released when the
+  window loses the focus
 - Character input (everything typed into an `InputText` widget)
 - Window resize / focus
 - Starting SVG path, original filename basename, embedded initial SVG

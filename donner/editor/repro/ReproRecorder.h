@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -102,6 +103,10 @@ public:
   [[nodiscard]] std::size_t frameCount() const { return file_.frames.size(); }
 
 private:
+  /// Append the presses and releases of keys in this frame. A key that is held when the window
+  /// loses the focus counts as released in that frame.
+  void appendKeyEvents(ReproFrame& frame);
+
   /// Append a resize event if the window size differs from the one in the previous frame.
   void appendResizeEvent(int width, int height, ReproFrame& frame);
 
@@ -121,6 +126,8 @@ private:
   int prevWindowWidth_ = 0;
   int prevWindowHeight_ = 0;
   std::optional<bool> prevWindowFocused_;
+  /// Keys, as `ImGuiKey` values, whose last recorded event is a press.
+  std::set<int> heldKeys_;
 };
 
 }  // namespace donner::editor::repro
